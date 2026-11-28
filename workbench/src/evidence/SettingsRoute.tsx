@@ -86,6 +86,258 @@ function evidenceCount(nodes: ReturnType<typeof useWorkbench.getState>['nodes'])
   return nodes.filter((node) => node.data.record !== null && node.data.record !== undefined).length;
 }
 
+interface DesktopRscriptStatus {
+  probed: boolean;
+  available: boolean;
+  executable: string | null;
+  source: string | null;
+  version: string | null;
+  customPath: string | null;
+}
+
+interface DesktopPackSummary {
+  packId: string;
+  name?: string;
+  activeVersion?: string | null;
+  previousVersion?: string | null;
+  enabled?: boolean;
+  status?: string;
+  pendingRestart?: boolean;
+}
+
+interface DesktopUpdaterState {
+  phase: string;
+  channel: 'stable' | 'beta';
+  currentVersion: string;
+  candidate?: { version: string; previouslyFailedOnDevice?: boolean } | null;
+  progressPct?: number;
+  lastErrorCode?: string | null;
+  bannerNotice?: { title: string; detail: string } | null;
+}
+
+interface DesktopBridgeWindow extends Window {
+  phytoryDesktop?: {
+    runtime?: {
+      rscriptStatus?: () => Promise<DesktopRscriptStatus | null>;
+      setRscriptPath?: (customPath: string | null) => Promise<DesktopRscriptStatus>;
+      reprobeRscript?: () => Promise<DesktopRscriptStatus>;
+    };
+    domainPacks?: {
+      list?: () => Promise<{ ok?: boolean; packs?: DesktopPackSummary[] }>;
+      importArchive?: (archivePath?: string, confirmed?: boolean) => Promise<Record<string, unknown>>;
+      setEnabled?: (packId: string, enabled: boolean) => Promise<Record<string, unknown>>;
+      rollback?: (packId: string) => Promise<Record<string, unknown>>;
+      bindDataset?: (packId: string, requirementId: string, directoryPath?: string) => Promise<Record<string, unknown>>;
+      restartEngine?: () => Promise<{ ok?: boolean }>;
+      onStatusChanged?: (cb: () => void) => () => void;
+    };
+    updater?: {
+      getState?: () => Promise<DesktopUpdaterState | null>;
+      check?: (opts?: { manual?: boolean }) => Promise<DesktopUpdaterState>;
+      download?: () => Promise<DesktopUpdaterState>;
+      requestInstall?: () => Promise<DesktopUpdaterState>;
+      cancelSafeWindow?: () => Promise<DesktopUpdaterState>;
+      switchChannel?: (channel: 'stable' | 'beta') => Promise<DesktopUpdaterState>;
+      onStateChanged?: (cb: (state: DesktopUpdaterState) => void) => () => void;
+    };
+  };
+}
+
+function DesktopRscriptCard() {
+  const desktopRuntime = (typeof window !== 'undefined' ? (window as DesktopBridgeWindow).phytoryDesktop?.runtime : undefined);
+  const [status, setStatus] = useState<DesktopRscriptStatus | null>(null);
+  const [customInput, setCustomInput] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (desktopRuntime?.rscriptStatus) {
+      void desktopRuntime.rscriptStatus().then((res) => {
+        if (res) {
+          setStatus(res);
+          setCustomInput(res.customPath ?? '');
+        }
+      }).catch(() => {});
+    }
+  }, [desktopRuntime]);
+
+  if (!desktopRuntime) return null;
+
+  const applyCustomPath = async () => {
+    if (!desktopRuntime.setRscriptPath) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      const next = await desktopRuntime.setRscriptPath(customInput.trim() || null);
+      setStatus(next);
+      setMessage(next.available ? `已探测到 ${next.version ?? 'Rscript'}` : '已保存路径，未探测到可执行 Rscript（auto 模式将静默降级至内置 Python）');
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '保存失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const reprobe = async () => {
+    if (!desktopRuntime.reprobeRscript) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      const next = await desktopRuntime.reprobeRscript();
+      setStatus(next);
+      setMessage(next.available ? `已探测到 ${next.version ?? 'Rscript'}` : '未探测到本机 Rscript（auto 模式将静默降级至内置 Python）');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="wb-settings-card" data-settings-section="desktop-runtime">
+      <h2>桌面运行环境与 Rscript</h2>
+      <p className="wb-settings-note">
+        内置只读 Python 3.13 默认可用；若本机安装了 Rscript，可在此覆写路径或重新探测。
+      </p>
+      <dl className="wb-settings-kv">
+        <dt>Rscript</dt>
+        <dd data-desktop-rscript-status="">
+          {status?.available
+            ? `${status.version ?? 'available'} (${status.source ?? 'detected'})`
+            : '未探测到（engine="auto" 将静默降级至 Python）'}
+        </dd>
+      </dl>
+      <div className="wb-topic-form">
+        <input
+          value={customInput}
+          onChange={(event) => setCustomInput(event.target.value)}
+          placeholder="可选自定义 Rscript 绝对路径"
+          data-desktop-rscript-input=""
+        />
+        <button type="button" className="wb-toolbar-btn" disabled={busy} onClick={() => { void applyCustomPath(); }} data-desktop-rscript-save="">
+          保存路径
+        </button>
+        <button type="button" className="wb-toolbar-btn" disabled={busy} onClick={() => { void reprobe(); }} data-desktop-rscript-reprobe="">
+          重新探测
+        </button>
+      </div>
+      {message ? <div className="wb-index-note" data-desktop-rscript-message="">{message}</div> : null}
+    </section>
+  );
+}
+
+function DesktopPacksAndUpdaterCard() {
+  const bridge = typeof window !== 'undefined' ? (window as DesktopBridgeWindow).phytoryDesktop : undefined;
+  const [packs, setPacks] = useState<DesktopPackSummary[]>([]);
+  const [updaterState, setUpdaterState] = useState<DesktopUpdaterState | null>(null);
+  const [packMessage, setPackMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!bridge) return undefined;
+    const refreshPacks = () => {
+      void bridge.domainPacks?.list?.().then((res) => {
+        if (Array.isArray(res?.packs)) setPacks(res.packs);
+      }).catch(() => {});
+    };
+    refreshPacks();
+    void bridge.updater?.getState?.().then((st) => {
+      if (st) setUpdaterState(st);
+    }).catch(() => {});
+    const offPack = bridge.domainPacks?.onStatusChanged?.(refreshPacks);
+    const offUpd = bridge.updater?.onStateChanged?.((st) => setUpdaterState(st));
+    return () => { offPack?.(); offUpd?.(); };
+  }, [bridge]);
+
+  if (!bridge?.domainPacks && !bridge?.updater) return null;
+
+  const importPack = async () => {
+    const preview = await bridge.domainPacks?.importArchive?.(undefined, false);
+    if (!preview || preview.canceled) return;
+    if (preview.ok === false) {
+      setPackMessage(String(preview.error || '导入校验失败'));
+      return;
+    }
+    const confirmed = await bridge.domainPacks?.importArchive?.(String(preview.archivePath || ''), true);
+    setPackMessage(confirmed?.ok ? `已安装 ${String(preview.packId)}（需重启后台引擎生效）` : String(confirmed?.error || '安装失败'));
+    const next = await bridge.domainPacks?.list?.();
+    if (Array.isArray(next?.packs)) setPacks(next.packs);
+  };
+
+  return (
+    <>
+      {bridge.domainPacks ? (
+        <section className="wb-settings-card" data-settings-section="desktop-domain-packs">
+          <h2>领域包（.phytorypack）</h2>
+          <p className="wb-settings-note">独立于通用工作台底座，启停、升级、数据集绑定与 N-1 回滚需重启后台引擎生效。</p>
+          <div className="wb-settings-actions">
+            <button type="button" className="wb-toolbar-btn" onClick={() => { void importPack(); }} data-desktop-pack-import="">
+              导入 .phytorypack
+            </button>
+            <button type="button" className="wb-toolbar-btn" onClick={() => { void bridge.domainPacks?.restartEngine?.(); }} data-desktop-restart-engine="">
+              重启后台引擎
+            </button>
+          </div>
+          {packs.length === 0 ? (
+            <div className="wb-index-state">当前未安装领域包</div>
+          ) : (
+            <ul className="wb-runs-root-list" data-desktop-packs-list="">
+              {packs.map((pack) => (
+                <li key={pack.packId}>
+                  <strong>{pack.name || pack.packId}</strong>
+                  <span>v{pack.activeVersion || '—'} · {pack.status || 'unknown'}{pack.pendingRestart ? '（待重启）' : ''}</span>
+                  <button type="button" className="wb-link-btn" onClick={() => { void bridge.domainPacks?.setEnabled?.(pack.packId, pack.enabled === false); }}>
+                    {pack.enabled === false ? '启用' : '禁用'}
+                  </button>
+                  {pack.previousVersion ? (
+                    <button type="button" className="wb-link-btn" onClick={() => { void bridge.domainPacks?.rollback?.(pack.packId); }}>
+                      回滚 v{pack.previousVersion}
+                    </button>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          )}
+          {packMessage ? <div className="wb-index-note">{packMessage}</div> : null}
+        </section>
+      ) : null}
+      {bridge.updater ? (
+        <section className="wb-settings-card" data-settings-section="desktop-updater">
+          <h2>桌面端自动更新</h2>
+          <dl className="wb-settings-kv">
+            <dt>当前版本</dt><dd>v{updaterState?.currentVersion ?? '0.1.0'}</dd>
+            <dt>更新频道</dt><dd>{updaterState?.channel === 'beta' ? '内测版（beta）' : '稳定版（stable）'}</dd>
+            <dt>状态</dt><dd>{updaterState?.phase ?? 'idle'}{updaterState?.candidate ? `（v${updaterState.candidate.version}）` : ''}</dd>
+          </dl>
+          <div className="wb-settings-actions">
+            <button type="button" className="wb-toolbar-btn" onClick={() => { void bridge.updater?.switchChannel?.(updaterState?.channel === 'beta' ? 'stable' : 'beta'); }}>
+              切换为{updaterState?.channel === 'beta' ? '稳定版' : '内测版'}
+            </button>
+            <button type="button" className="wb-toolbar-btn" onClick={() => { void bridge.updater?.check?.({ manual: true }); }}>
+              立即检查更新
+            </button>
+            {updaterState?.phase === 'available' ? (
+              <button type="button" className="wb-toolbar-btn" onClick={() => { void bridge.updater?.download?.(); }}>
+                确认下载 v{updaterState.candidate?.version}
+              </button>
+            ) : null}
+            {updaterState?.phase === 'ready' ? (
+              <button type="button" className="wb-toolbar-btn" onClick={() => { void bridge.updater?.requestInstall?.(); }}>
+                重启并安装
+              </button>
+            ) : null}
+            {updaterState?.phase === 'queued_safe_window' ? (
+              <button type="button" className="wb-toolbar-btn" onClick={() => { void bridge.updater?.cancelSafeWindow?.(); }}>
+                取消安全窗口排队
+              </button>
+            ) : null}
+          </div>
+          {updaterState?.bannerNotice ? (
+            <div className="wb-index-warning" role="status">{updaterState.bannerNotice.title}：{updaterState.bannerNotice.detail}</div>
+          ) : null}
+        </section>
+      ) : null}
+    </>
+  );
+}
+
 /**
  * Native aux/settings route. UI preferences live in localStorage and role
  * library persists via host state; credentials live strictly in the host
@@ -689,6 +941,8 @@ ${rows}
             </button>
           </div>
         </section>
+        <DesktopRscriptCard />
+        <DesktopPacksAndUpdaterCard />
         <details className="wb-settings-about" data-settings-section="brand">
           <summary>关于 {BRAND.displayName}</summary>
           <p>连接科学证据、本地工作区与推理画布，展开可审计的研究探索。</p>

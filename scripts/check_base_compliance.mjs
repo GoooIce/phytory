@@ -28,6 +28,9 @@ export const BASE_TARGET_PATHS = Object.freeze({
   protocolsDir: 'packages/workbench-protocols/src',
   workbenchSrcDir: 'workbench/src',
   workbenchDshDir: 'workbench/dsh',
+  desktopSrcDir: 'apps/desktop/src',
+  desktopConfigDir: 'apps/desktop/config',
+  smokePackDir: 'fixtures/smoke-fixture-pack',
   pythonModules: Object.freeze([
     'pipeline/stat_charts.py',
     'pipeline/dsh_invocation.py',
@@ -46,6 +49,10 @@ export const BASE_TARGET_PATHS = Object.freeze({
     '.dsh/skills/paper-review',
   ]),
   npmLockfile: 'workbench/package-lock.json',
+  npmLockfiles: Object.freeze([
+    { lockRel: 'workbench/package-lock.json', packageRootRel: 'workbench' },
+    { lockRel: 'apps/desktop/package-lock.json', packageRootRel: 'apps/desktop' },
+  ]),
   vendorLicenseFiles: Object.freeze([
     'vendor/deepseek-harness/LICENSE',
     'vendor/thoughtdag/LICENSE',
@@ -308,8 +315,7 @@ function findLineForNeedle(lines, needle, fallback = 1) {
   return idx >= 0 ? idx + 1 : fallback;
 }
 
-function scanNpmLockfile(root, violations) {
-  const lockRel = BASE_TARGET_PATHS.npmLockfile;
+function scanSingleNpmLockfile(root, lockRel, packageRootRel, violations) {
   const lockPath = join(root, lockRel);
   if (!existsSync(lockPath)) return 0;
 
@@ -324,7 +330,7 @@ function scanNpmLockfile(root, violations) {
     if (entry.dev === true) continue;
     checked += 1;
 
-    const pkgDir = join(root, 'workbench', pkgKey);
+    const pkgDir = join(root, packageRootRel, pkgKey);
     const licenseExpr = resolveLockEntryLicense(entry, pkgDir);
     if (!licenseExpr) continue;
 
@@ -339,6 +345,14 @@ function scanNpmLockfile(root, violations) {
         message: `Forbidden or incompatible license "${licenseExpr}" on production npm package "${pkgKey}"`,
       });
     }
+  }
+  return checked;
+}
+
+function scanNpmLockfile(root, violations) {
+  let checked = 0;
+  for (const item of BASE_TARGET_PATHS.npmLockfiles) {
+    checked += scanSingleNpmLockfile(root, item.lockRel, item.packageRootRel, violations);
   }
   return checked;
 }
@@ -591,6 +605,9 @@ export function scanBaseCompliance({ root = SCRIPT_REPO_ROOT, scope } = {}) {
         BASE_TARGET_PATHS.protocolsDir,
         BASE_TARGET_PATHS.workbenchSrcDir,
         BASE_TARGET_PATHS.workbenchDshDir,
+        BASE_TARGET_PATHS.desktopSrcDir,
+        BASE_TARGET_PATHS.desktopConfigDir,
+        BASE_TARGET_PATHS.smokePackDir,
         ...BASE_TARGET_PATHS.pythonModules,
         ...BASE_TARGET_PATHS.skillDirs,
       ];

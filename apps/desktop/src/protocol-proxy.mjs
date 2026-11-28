@@ -1,0 +1,186 @@
+/**
+ * Privileged protocol handler (`phytory-app://app/` and `phytory-app://shell/`)
+ * with main-process-exclusive host authentication cookie and D6 isolated
+ * domain panel static asset routing (`phytory-app://app/domain-packs/<packId>/*`).
+ */
+import { extname, resolve } from 'node:path';
+import {
+  DESKTOP_APP_ORIGIN,
+  DESKTOP_APP_SCHEME,
+  DESKTOP_SHELL_ORIGIN,
+} from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
+import { readConfinedAsset } from './fs-utils.mjs';
+
+const MIME_TYPES = Object.freeze({
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.json': 'application/json; charset=utf-8',
+  '.woff2': 'font/woff2',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+});
+
+const WITHHELD_RESPONSE_HEADERS = [
+  'set-cookie',
+  'content-encoding',
+  'content-length',
+  'transfer-encoding',
+  'connection',
+  'keep-alive',
+  'te',
+  'trailer',
+  'upgrade',
+  'proxy-authenticate',
+  'proxy-authorization',
+];
+
+const SHELL_BOOT_STUB = '<script>globalThis.__DSH_BOOT_READY__ = Promise.withResolvers()</script>';
+
+export function privilegedSchemeSpec() {
+  return [
+    {
+      scheme: DESKTOP_APP_SCHEME,
+      privileges: {
+        standard: true,
+        secure: true,
+        supportFetchAPI: true,
+        corsEnabled: true,
+        stream: true,
+        codeCache: true,
+      },
+    },
+  ];
+}
+
+export async function authenticateHostSession(authenticatedUrl) {
+  const response = await fetch(authenticatedUrl, { redirect: 'manual' });
+  const cookieHeader = response.headers.get('set-cookie');
+  await response.body?.cancel();
+  if (response.status !== 303 || !cookieHeader) {
+    throw new Error(`Desktop host authentication failed (status=${response.status})`);
+  }
+  const semi = cookieHeader.indexOf(';');
+  return semi < 0 ? cookieHeader : cookieHeader.slice(0, semi);
+}
+
+async function serveDirectoryAsset(request, rootDir, { injectBootStub = false } = {}) {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return new Response(null, { status: 405 });
+  }
+  const url = new URL(request.url);
+  let pathname;
+  try {
+    pathname = decodeURIComponent(url.pathname);
+  } catch {
+    return new Response(null, { status: 400 });
+  }
+  const cleanPath = pathname === '/' ? '/index.html' : pathname;
+  const asset = await readConfinedAsset(rootDir, cleanPath);
+  if (asset.status !== 200) {
+    return new Response(null, { status: asset.status });
+  }
+  const content =
+    injectBootStub && cleanPath === '/index.html'
+      ? asset.body.toString('utf8').replace('<head>', `<head>${SHELL_BOOT_STUB}`)
+      : new Uint8Array(asset.body);
+
+  return new Response(request.method === 'HEAD' ? null : content, {
+    status: 200,
+    headers: {
+      'content-type': MIME_TYPES[extname(asset.target).toLowerCase()] ?? 'application/octet-stream',
+      'cache-control': 'no-store',
+    },
+  });
+}
+
+/**
+ * Forward authenticated requests from `phytory-app://app/*` to loopback `hostBaseUrl`,
+ * holding the Host session cookie exclusively inside Electron main.
+ */
+export async function forwardToLoopbackHost(request, hostBaseUrl, hostCookie) {
+  const source = new URL(request.url);
+  const origin = request.headers.get('origin');
+  if (origin !== null && origin !== DESKTOP_APP_ORIGIN) {
+    return new Response(null, { status: 403 });
+  }
+  const target = new URL(hostBaseUrl);
+  target.pathname = source.pathname;
+  target.search = source.search;
+
+  const headers = new Headers(request.headers);
+  for (const name of ['host', 'origin', 'cookie', 'sec-fetch-site']) {
+    headers.delete(name);
+  }
+  headers.set('origin', target.origin);
+  headers.set('cookie', hostCookie);
+
+  const response = await fetch(target, {
+    method: request.method,
+    headers,
+    body: request.method === 'GET' || request.method === 'HEAD' ? undefined : request.body,
+    signal: request.signal,
+    duplex: request.method === 'GET' || request.method === 'HEAD' ? undefined : 'half',
+    redirect: 'manual',
+  });
+
+  const outgoing = new Headers(response.headers);
+  for (const name of WITHHELD_RESPONSE_HEADERS) {
+    outgoing.delete(name);
+  }
+  if (source.pathname.startsWith('/plugins/') || source.pathname.startsWith('/thoughtdag/')) {
+    outgoing.set('cache-control', 'no-store');
+  }
+  return new Response(response.body, { status: response.status, headers: outgoing });
+}
+
+export function createDesktopProtocolHandler({
+  shellDir,
+  webRootDir = null,
+  getHostSession, // () => { baseUrl, cookie } | null
+  resolveDomainPackAsset = null, // async (packId, relPath) => { body, mimeType } | null
+}) {
+  return async function handleProtocolRequest(request) {
+    const parsed = new URL(request.url);
+    const requestOrigin = `${parsed.protocol}//${parsed.host}`.toLowerCase();
+    if (requestOrigin === DESKTOP_SHELL_ORIGIN) {
+      return serveDirectoryAsset(request, shellDir);
+    }
+    if (requestOrigin !== DESKTOP_APP_ORIGIN) {
+      return new Response('Forbidden origin', { status: 403 });
+    }
+
+    // D6 isolated domain panels mounted under phytory-app://app/domain-packs/<packId>/<asset>
+    const domainPanelMatch = /^\/domain-packs\/([a-z0-9][a-z0-9-]{0,63})\/(.*)$/.exec(parsed.pathname);
+    if (domainPanelMatch && typeof resolveDomainPackAsset === 'function') {
+      const resolved = await resolveDomainPackAsset(domainPanelMatch[1], domainPanelMatch[2] || 'index.html');
+      if (resolved) {
+        return new Response(request.method === 'HEAD' ? null : resolved.body, {
+          status: 200,
+          headers: {
+            'content-type': resolved.mimeType || 'text/html; charset=utf-8',
+            'cache-control': 'no-store',
+            'x-content-type-options': 'nosniff',
+          },
+        });
+      }
+    }
+
+    const session = getHostSession?.();
+    if (session?.baseUrl && session?.cookie) {
+      // Static web assets if separately packaged
+      if (
+        webRootDir &&
+        (parsed.pathname === '/' || parsed.pathname === '/index.html' || parsed.pathname.startsWith('/assets/'))
+      ) {
+        const assetRes = await serveDirectoryAsset(request, webRootDir, { injectBootStub: true });
+        if (assetRes.status !== 404) return assetRes;
+      }
+      return forwardToLoopbackHost(request, session.baseUrl, session.cookie);
+    }
+
+    return new Response('Host session is not ready', { status: 503 });
+  };
+}

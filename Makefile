@@ -2,7 +2,7 @@ PYTHON ?= .venv/bin/python
 SYSTEM_PYTHON ?= python3
 PORT ?= 3080
 
-.PHONY: setup workbench-install workbench-build workbench-lint workbench-test check-compliance check-python check-protocols check-dsh check web verify-standalone
+.PHONY: setup workbench-install desktop-install workbench-build workbench-lint workbench-test check-compliance check-python check-protocols check-dsh check-desktop check web verify-standalone
 
 setup:
 	python3 -m venv .venv
@@ -10,6 +10,9 @@ setup:
 
 workbench-install:
 	npm --prefix workbench ci
+
+desktop-install:
+	npm --prefix apps/desktop ci
 
 workbench-build:
 	npm --prefix workbench run build
@@ -35,7 +38,10 @@ check-python:
 	$(SYSTEM_PYTHON) scripts/check_python_names.py
 	$(PYTHON) -m pytest tests/ -q
 
-check: check-compliance check-protocols check-dsh workbench-lint workbench-test workbench-build check-python
+check-desktop:
+	PHYTORY_PYTHON_BIN=$(CURDIR)/$(PYTHON) node --test apps/desktop/tests/*.test.mjs
+
+check: check-compliance check-protocols check-dsh workbench-lint workbench-test workbench-build check-python check-desktop
 
 web: workbench-build
 	$(PYTHON) -m pipeline.workbench_launcher --port $(PORT)

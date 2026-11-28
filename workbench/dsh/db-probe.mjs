@@ -6,6 +6,7 @@ import { basename, dirname, join, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { getSharedActiveTasksRegistry, buildSanitizedPythonEnv } from './active-tasks-registry.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -410,15 +411,23 @@ async function probeSqliteFile(targetReal) {
 
 async function probePythonEngine(engine, targetReal, config = {}) {
   const pythonBin = config.python ?? join(projectRoot, '.venv', 'bin', 'python');
+  const pythonFlags = Array.isArray(config.pythonArgs) && config.pythonArgs.length > 0
+    ? config.pythonArgs
+    : ['-E', '-s'];
   if (!existsSync(pythonBin)) {
     fail(503, 'python probe runtime unavailable');
   }
+  const registry = getSharedActiveTasksRegistry();
+  if (registry.isLocked()) {
+    fail(423, 'database probe deferred during update safe window');
+  }
+  const taskId = `dbprobe-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+  registry.begin({ id: taskId, kind: 'python_tool', label: `db-probe:${engine}` });
   try {
     const { stdout } = await execFileAsync(
       pythonBin,
       [
-        '-E',
-        '-s',
+        ...pythonFlags,
         probeScriptPath,
         '--engine',
         engine,
@@ -434,18 +443,14 @@ async function probePythonEngine(engine, targetReal, config = {}) {
         shell: false,
         timeout: PYTHON_TIMEOUT_MS,
         maxBuffer: PYTHON_MAX_BUFFER,
-        env: {
-          PATH: process.env.PATH ?? '',
-          HOME: process.env.HOME ?? '',
-          LANG: process.env.LANG ?? 'C.UTF-8',
-          LC_ALL: process.env.LC_ALL ?? 'C.UTF-8',
-        },
+        env: buildSanitizedPythonEnv(),
       },
     );
     const parsed = JSON.parse(stdout);
     if (!parsed || typeof parsed.engine !== 'string' || !Array.isArray(parsed.tables)) {
       fail(422, 'database probe returned invalid metadata');
     }
+    registry.finish(taskId, 'completed');
     return {
       engine: parsed.engine,
       tables: parsed.tables,
@@ -453,6 +458,7 @@ async function probePythonEngine(engine, targetReal, config = {}) {
       warnings: Array.isArray(parsed.warnings) ? parsed.warnings : [],
     };
   } catch (error) {
+    registry.finish(taskId, 'failed');
     if (error instanceof ProbeRouteError) throw error;
     if (error?.code === 'ENOENT') {
       fail(503, 'python probe runtime unavailable');

@@ -8,6 +8,7 @@ import { existsSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import { buildSanitizedPythonEnv, getSharedActiveTasksRegistry } from './active-tasks-registry.mjs'
 
 const execFileAsync = promisify(execFile)
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -34,38 +35,6 @@ function resolvePythonBin(options = {}) {
   }
   const venvPy = resolve(REPO_ROOT, '.venv', 'bin', 'python')
   return existsSync(venvPy) ? venvPy : 'python3'
-}
-
-function isSecretEnvKey(key) {
-  return key === 'DEEPSEEK_API_KEY'
-    || key === 'OPENAI_API_KEY'
-    || key === 'ANTHROPIC_API_KEY'
-    || /_API_KEY$/i.test(key)
-}
-
-function buildSanitizedEnv(envOverride) {
-  const env = {
-    PATH: process.env.PATH ?? '',
-    HOME: process.env.HOME ?? '',
-    LANG: process.env.LANG ?? 'C.UTF-8',
-    LC_ALL: process.env.LC_ALL ?? 'C.UTF-8',
-  }
-  if (typeof process.env.PHYTORY_RSCRIPT_BIN === 'string' && process.env.PHYTORY_RSCRIPT_BIN) {
-    env.PHYTORY_RSCRIPT_BIN = process.env.PHYTORY_RSCRIPT_BIN
-  }
-  if (typeof process.env.TMPDIR === 'string' && process.env.TMPDIR) {
-    env.TMPDIR = process.env.TMPDIR
-  }
-  if (envOverride && typeof envOverride === 'object') {
-    for (const [key, value] of Object.entries(envOverride)) {
-      if (value === undefined) delete env[key]
-      else env[key] = String(value)
-    }
-  }
-  for (const key of Object.keys(env)) {
-    if (isSecretEnvKey(key)) delete env[key]
-  }
-  return env
 }
 
 export function buildStatChartTool(options = {}) {
@@ -121,14 +90,26 @@ export function buildStatChartTool(options = {}) {
       if (typeof args.output_dir === 'string' && args.output_dir.trim()) {
         cliArgs.push('--output-dir', args.output_dir.trim())
       }
-      const { stdout } = await execFileAsync(pythonBin, cliArgs, {
-        cwd,
-        shell: false,
-        timeout: 60_000,
-        maxBuffer: 10 * 1024 * 1024,
-        env: buildSanitizedEnv(options.env),
-      })
-      return JSON.parse(stdout)
+      const registry = getSharedActiveTasksRegistry()
+      if (registry.isLocked()) {
+        throw new Error('Desktop update safe window is active; statistical tasks are locked')
+      }
+      const taskId = `stat-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
+      registry.begin({ id: taskId, kind: 'python_tool', label: `stat_charts:${args.chart_family}` })
+      try {
+        const { stdout } = await execFileAsync(pythonBin, cliArgs, {
+          cwd,
+          shell: false,
+          timeout: 60_000,
+          maxBuffer: 10 * 1024 * 1024,
+          env: buildSanitizedPythonEnv(options.env, options.rscriptPath),
+        })
+        registry.finish(taskId, 'completed')
+        return JSON.parse(stdout)
+      } catch (error) {
+        registry.finish(taskId, 'failed')
+        throw error
+      }
     },
   }
 }

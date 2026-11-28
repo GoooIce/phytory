@@ -22,7 +22,11 @@ function registerChartTools(ctx, config = {}) {
   if (!tools || typeof tools.register !== 'function') return () => {};
   const definitions = [
     buildAnalysisChartTool(),
-    buildStatChartTool({ pythonBin: config?.pythonBin, pythonArgs: config?.pythonArgs }),
+    buildStatChartTool({
+      pythonBin: config?.pythonBin ?? config?.python,
+      pythonArgs: config?.pythonArgs,
+      rscriptPath: config?.rscriptPath,
+    }),
   ];
   const mount = () => {
     const disposers = definitions.map(def => tools.register(def));

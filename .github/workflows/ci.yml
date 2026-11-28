@@ -23,7 +23,9 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: workbench/package-lock.json
+          cache-dependency-path: |
+            workbench/package-lock.json
+            apps/desktop/package-lock.json
 
       - name: Set up Python 3.13
         uses: actions/setup-python@v5
@@ -37,6 +39,7 @@ jobs:
       - name: Install Node and Python dependencies
         run: |
           npm --prefix workbench ci
+          npm --prefix apps/desktop ci
           python -m venv .venv
           .venv/bin/pip install -r requirements.txt -r requirements-dev.txt
 
@@ -63,3 +66,6 @@ jobs:
 
       - name: Run Python unit tests
         run: .venv/bin/python -m pytest tests/ -q
+
+      - name: Run desktop shell, domain-pack, and updater loopback tests
+        run: PHYTORY_PYTHON_BIN="$PWD/.venv/bin/python" node --test apps/desktop/tests/*.test.mjs

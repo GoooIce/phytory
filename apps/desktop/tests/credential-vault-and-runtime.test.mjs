@@ -1,0 +1,273 @@
+import assert from 'node:assert/strict';
+import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { existsSync } from 'node:fs';
+import { chmod, mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import { CredentialVault, CredentialVaultUnavailableError } from '../src/credential-vault.mjs';
+import { apply as applyCredentialsPlugin, createProcessCredentialRpc } from '../src/dsh-credentials-plugin.mjs';
+import { createDesktopProtocolHandler } from '../src/protocol-proxy.mjs';
+import {
+  buildManagedPythonEnv,
+  resolveManagedPythonRuntime,
+  RscriptDetector,
+  spawnManagedPython,
+} from '../src/python-runtime.mjs';
+import { generateDesktopRuntimeConfig } from '../src/runtime-overlay.mjs';
+import { clampWindowBounds } from '../src/window-state.mjs';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = resolve(__dirname, '../../..');
+
+function makeAesCryptoAdapter({ available = true } = {}) {
+  const key = scryptSync('test-passphrase', 'phytory-salt', 32);
+  return {
+    isEncryptionAvailable: () => available,
+    encryptString: (plain) => {
+      const iv = randomBytes(12);
+      const cipher = createCipheriv('aes-256-gcm', key, iv);
+      const encrypted = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+      const tag = cipher.getAuthTag();
+      return Buffer.concat([iv, tag, encrypted]);
+    },
+    decryptString: (buf) => {
+      const iv = buf.subarray(0, 12);
+      const tag = buf.subarray(12, 28);
+      const data = buf.subarray(28);
+      const decipher = createDecipheriv('aes-256-gcm', key, iv);
+      decipher.setAuthTag(tag);
+      return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+    },
+  };
+}
+
+test('CredentialVault encrypts at 0o600, honors vault > env precedence, strips describe() secrets, and fails closed', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'phytory-vault-'));
+  try {
+    const secretsFile = join(root, 'secrets.enc');
+    const unavailableVault = new CredentialVault({
+      filePath: secretsFile,
+      cryptoAdapter: makeAesCryptoAdapter({ available: false }),
+      envFallback: { DEEPSEEK_API_KEY: 'sk-env-secret' },
+    });
+    await assert.rejects(() => unavailableVault.initialize(), CredentialVaultUnavailableError);
+
+    const vault = new CredentialVault({
+      filePath: secretsFile,
+      cryptoAdapter: makeAesCryptoAdapter({ available: true }),
+      envFallback: { DEEPSEEK_API_KEY: 'sk-env-fallback' },
+    });
+    assert.deepEqual(await vault.describe('DEEPSEEK_API_KEY'), {
+      configured: true,
+      source: 'env',
+      writable: true,
+    });
+    assert.equal((await vault.resolve('DEEPSEEK_API_KEY'))?.value, 'sk-env-fallback');
+
+    await vault.set('DEEPSEEK_API_KEY', 'sk-vault-super-secret');
+    const described = await vault.describe('DEEPSEEK_API_KEY');
+    assert.deepEqual(described, { configured: true, source: 'vault', writable: true });
+    assert.ok(!JSON.stringify(described).includes('sk-vault'));
+
+    const rawCipher = await readFile(secretsFile, 'utf8');
+    assert.ok(!rawCipher.includes('sk-vault-super-secret'));
+    if (process.platform !== 'win32') {
+      const st = await stat(secretsFile);
+      assert.equal(st.mode & 0o777, 0o600);
+    }
+
+    // Re-open in fresh CredentialVault instance
+    const reloaded = new CredentialVault({
+      filePath: secretsFile,
+      cryptoAdapter: makeAesCryptoAdapter({ available: true }),
+      envFallback: { DEEPSEEK_API_KEY: 'sk-env-fallback' },
+    });
+    assert.equal((await reloaded.resolve('DEEPSEEK_API_KEY'))?.value, 'sk-vault-super-secret');
+
+    // Records support modify & list
+    await reloaded.writeRecord('llm-pi/default', { kind: 'api-key', key: 'rec-secret' });
+    assert.deepEqual(await reloaded.listRecords(), [{ key: 'llm-pi/default', kind: 'api-key' }]);
+    await reloaded.deleteRecord('llm-pi/default');
+    assert.equal(await reloaded.readRecord('llm-pi/default'), undefined);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('dsh-credentials-plugin proxies ctx.credentials over IPC without reading disk YAML', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'phytory-cred-plugin-'));
+  try {
+    const vault = new CredentialVault({
+      filePath: join(root, 'secrets.enc'),
+      cryptoAdapter: makeAesCryptoAdapter(),
+    });
+    const transport = new EventEmitter();
+    const rpc = createProcessCredentialRpc({
+      transport,
+      sendFn: async (msg) => {
+        if (msg.op === 'set') await vault.set(msg.ref, msg.value);
+        const result =
+          msg.op === 'resolve'
+            ? (await vault.resolve(msg.ref)) ?? null
+            : msg.op === 'describe'
+              ? await vault.describe(msg.ref)
+              : null;
+        transport.emit('message', { type: 'credentials-rpc-result', requestId: msg.requestId, ok: true, result });
+      },
+    });
+
+    class FakeBase {
+      constructor(ctx) {
+        this.ctx = ctx;
+      }
+      notifyUpdated(ref) {
+        this.ctx.events.push(['updated', ref]);
+      }
+    }
+    const ctx = {
+      events: [],
+      service: null,
+      plugin(Cls) {
+        ctx.service = new Cls(ctx);
+      },
+    };
+    await applyCredentialsPlugin(ctx, { rpc, CredentialProviderBase: FakeBase });
+    await ctx.service.set('DEEPSEEK_API_KEY', 'sk-ipc-123');
+    const info = await ctx.service.describe('DEEPSEEK_API_KEY');
+    assert.deepEqual(info, { configured: true, source: 'vault', writable: true });
+    assert.equal((await ctx.service.resolve('DEEPSEEK_API_KEY'))?.value, 'sk-ipc-123');
+    assert.deepEqual(ctx.events, [['updated', 'DEEPSEEK_API_KEY']]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('python-runtime strips secrets, caps BLAS, tracks tasks, and respects Rscript precedence', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'phytory-pyrt-'));
+  try {
+    const env = buildManagedPythonEnv({
+      baseEnv: {
+        PATH: '/usr/bin:/bin',
+        DEEPSEEK_API_KEY: 'secret-ds',
+        OPENAI_API_KEY: 'secret-oa',
+        CUSTOM_TOKEN: 'secret-tok',
+      },
+    });
+    assert.equal(env.DEEPSEEK_API_KEY, undefined);
+    assert.equal(env.OPENAI_API_KEY, undefined);
+    assert.equal(env.CUSTOM_TOKEN, undefined);
+    assert.equal(env.PYTHONDONTWRITEBYTECODE, '1');
+    assert.equal(env.OMP_NUM_THREADS, '2');
+
+    // Verify locked task rejection
+    assert.throws(
+      () =>
+        spawnManagedPython({
+          pythonBin: process.execPath,
+          flags: [],
+          args: ['-e', 'process.exit(0)'],
+          taskTracker: { isLocked: () => true },
+        }),
+      (err) => err.code === 'ERR_UPDATE_TASKS_LOCKED',
+    );
+
+    // RscriptDetector custom override persistence & silent fallback
+    const fakeR = join(root, 'fake-Rscript');
+    await writeFile(fakeR, '#!/bin/sh\necho "Rscript (R) version 4.4.1"\n');
+    await chmod(fakeR, 0o755);
+    const detector = new RscriptDetector({
+      settingsFile: join(root, 'desktop-settings.json'),
+      platform: 'linux',
+      env: {},
+    });
+    const updated = await detector.setCustomPath(fakeR);
+    assert.equal(updated.available, true);
+    assert.equal(updated.source, 'custom');
+    assert.ok(updated.version.includes('4.4.1'));
+
+    // Read-only python check with .venv if present
+    const runtime = resolveManagedPythonRuntime({ repoRoot: REPO_ROOT });
+    assert.equal(runtime.pythonMinor, '3.13');
+    if (existsSync(runtime.executable) && runtime.mode !== 'system-fallback') {
+      const child = spawnManagedPython({
+        pythonBin: runtime.executable,
+        flags: runtime.flags,
+        args: [
+          '-c',
+          'import os, json; print(json.dumps({"key": os.environ.get("DEEPSEEK_API_KEY"), "pybc": os.environ.get("PYTHONDONTWRITEBYTECODE"), "omp": os.environ.get("OMP_NUM_THREADS")}))',
+        ],
+        env: { ...process.env, DEEPSEEK_API_KEY: 'must-be-stripped' },
+      });
+      let out = '';
+      child.stdout.on('data', (d) => { out += d.toString(); });
+      const code = await new Promise((resolveExit) => child.once('close', resolveExit));
+      assert.equal(code, 0);
+      assert.deepEqual(JSON.parse(out), { key: null, pybc: '1', omp: '2' });
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('runtime overlay disables telemetry/sidebar/credentials-local and mounts thoughtdag', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'phytory-overlay-'));
+  try {
+    const out = await generateDesktopRuntimeConfig({
+      dshHomeDir: root,
+      repoRoot: REPO_ROOT,
+      dataDir: join(root, 'data'),
+      pythonRuntime: { executable: '/usr/bin/python3', flags: ['-s', '-B', '-E'] },
+    });
+    const pkg = JSON.parse(await readFile(join(out.profileDir, 'package.json'), 'utf8'));
+    assert.deepEqual(pkg.dsh.profile.bundles, ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app']);
+    const disabledIds = out.overlay.filter((row) => row.disabled === true).map((row) => row.id);
+    for (const id of [
+      'ui-sidebar',
+      'desktop-product-telemetry',
+      'product-analytics',
+      'deepseek-account',
+      'credentials',
+      'hmr',
+    ]) {
+      assert.ok(disabledIds.includes(id), `Expected ${id} to be disabled`);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('protocol-proxy routes shell, domain-packs, and clamps window bounds cleanly', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'phytory-proto-'));
+  try {
+    await writeFile(join(root, 'loading.html'), '<html><body>loading</body></html>');
+    const handler = createDesktopProtocolHandler({
+      shellDir: root,
+      getHostSession: () => null,
+      resolveDomainPackAsset: async (packId, relPath) =>
+        packId === 'smoke-fixture-pack' && relPath === 'index.html'
+          ? { body: Buffer.from('<h1>panel</h1>'), mimeType: 'text/html; charset=utf-8' }
+          : null,
+    });
+    const shellRes = await handler(new Request('phytory-app://shell/loading.html'));
+    assert.equal(shellRes.status, 200);
+    const outsideSecret = join(root, 'outside.txt');
+    await writeFile(outsideSecret, 'secret');
+    await symlink(outsideSecret, join(root, 'escape.txt'));
+    const escapeRes = await handler(new Request('phytory-app://shell/escape.txt'));
+    assert.equal(escapeRes.status, 403);
+    const packRes = await handler(new Request('phytory-app://app/domain-packs/smoke-fixture-pack/index.html'));
+    assert.equal(packRes.status, 200);
+    assert.equal(await packRes.text(), '<h1>panel</h1>');
+
+    const bounds = clampWindowBounds({ width: 5000, height: 4000, x: 2000, y: 2000 }, { x: 0, y: 0, width: 1440, height: 900 });
+    assert.equal(bounds.width, 1440);
+    assert.equal(bounds.height, 900);
+    assert.equal(bounds.x, 0);
+    assert.equal(bounds.y, 0);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
