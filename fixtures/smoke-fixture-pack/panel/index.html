@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Smoke Fixture Domain Panel</title>
+    <style>
+      body {
+        font-family: system-ui, -apple-system, sans-serif;
+        margin: 24px;
+        color: #1f2937;
+        background: #f9fafb;
+      }
+      .card {
+        background: #ffffff;
+        border: 1px solid #e5e7eb;
+        border-radius: 8px;
+        padding: 16px;
+        max-width: 640px;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <h1>Smoke Fixture Pack 隔离面板</h1>
+      <p id="status">等待宿主初始化…</p>
+    </main>
+    <script>
+      window.addEventListener('message', (event) => {
+        if (event.origin !== window.location.origin) return;
+        const msg = event.data;
+        if (msg && msg.type === 'phytory:panel-init') {
+          document.getElementById('status').textContent =
+            '已连接宿主：' + String(msg.panelId || 'smoke-panel');
+        }
+      });
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({ type: 'phytory:panel-ready', panelId: 'smoke-panel' }, window.location.origin);
+      }
+    </script>
+  </body>
+</html>

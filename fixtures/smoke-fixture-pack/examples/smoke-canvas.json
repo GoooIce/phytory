@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "smoke-canvas",
+  "title": "Neutral Smoke Canvas",
+  "nodes": [
+    {
+      "id": "smoke-node-1",
+      "kind": "note",
+      "title": "Neutral Domain Pack Verification",
+      "content": "Fixture canvas validating declarative domain pack example loading."
+    }
+  ],
+  "edges": []
+}
