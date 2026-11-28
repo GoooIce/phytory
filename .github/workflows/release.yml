@@ -227,7 +227,7 @@ jobs:
           node scripts/prepare_desktop_app.mjs --target win32-x64 --version "$env:PHYTORY_BUILD_VERSION" --skip-runtime-assembly
           node scripts/package_desktop.mjs --mode win-dir --version "$env:PHYTORY_BUILD_VERSION"
 
-      - name: Collect core PE archive for SignPath Stage 2
+      - name: Collect core PE archive and pack win-unpacked.tar.gz for Stage 2/3
         shell: pwsh
         run: |
           $manifest = Get-Content .build/dist/win-core-pe-manifest.json | ConvertFrom-Json
@@ -239,13 +239,19 @@ jobs:
             Copy-Item -LiteralPath (Join-Path ".build/dist/win-unpacked" $rel) -Destination $dst -Force
           }
           Compress-Archive -Path "$stage/*" -DestinationPath ".build/dist/win-core-pe.zip" -Force
+          tar -C .build/dist -czf .build/dist/win-unpacked.tar.gz win-unpacked
 
-      - name: Upload win-unpacked and core PE bundle
+      - name: Upload win-unpacked archive
         uses: actions/upload-artifact@v4
         with:
           name: win-stage1-unpacked
+          path: .build/dist/win-unpacked.tar.gz
+
+      - name: Upload Stage 1 core PE bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: win-stage1-core-pe
           path: |
-            .build/dist/win-unpacked
             .build/dist/win-core-pe-manifest.json
             .build/dist/win-core-pe.zip
 
@@ -253,10 +259,11 @@ jobs:
     needs: [prepare-meta, build-win]
     runs-on: ubuntu-latest
     steps:
-      - name: Download Stage 1 win-unpacked artifact
+      - name: Download Stage 1 core PE bundle (when SIGNPATH_ENABLED=true)
+        if: needs.prepare-meta.outputs.signpath_enabled == 'true'
         uses: actions/download-artifact@v4
         with:
-          name: win-stage1-unpacked
+          name: win-stage1-core-pe
           path: .build/dist
 
       - name: Sign core Windows PE bundle via SignPath (when SIGNPATH_ENABLED=true)
@@ -273,36 +280,16 @@ jobs:
           wait-for-completion: true
           wait-for-completion-timeout-in-seconds: 1800
 
-      - name: Merge signed core PEs into win-unpacked and refresh runtime.json digests
+      - name: Upload signed core PE bundle (when SIGNPATH_ENABLED=true)
         if: needs.prepare-meta.outputs.signpath_enabled == 'true'
-        run: |
-          unzip -o .build/dist/win-core-pe-signed.zip -d .build/dist/win-unpacked
-          node -e '
-            const fs = require("node:fs");
-            const path = require("node:path");
-            const { createHash } = require("node:crypto");
-            const pyRoot = path.resolve(".build/dist/win-unpacked/resources/runtime/python");
-            const manifestPath = path.join(pyRoot, "runtime.json");
-            if (fs.existsSync(manifestPath)) {
-              const m = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-              for (const rel of Object.keys(m.files || {})) {
-                const f = path.join(pyRoot, rel);
-                if (fs.existsSync(f)) m.files[rel] = createHash("sha256").update(fs.readFileSync(f)).digest("hex");
-              }
-              m.codesignedAt = new Date().toISOString();
-              fs.writeFileSync(manifestPath, JSON.stringify(m, null, 2) + "\n", "utf8");
-            }
-          '
+        uses: actions/upload-artifact@v4
+        with:
+          name: win-stage2-signed-pe
+          path: .build/dist/win-core-pe-signed.zip
 
       - name: Skip SignPath app PE signing in D8 initial unsigned release
         if: needs.prepare-meta.outputs.signpath_enabled != 'true'
         run: echo "SIGNPATH_ENABLED=false; skipping Stage 2 PE signing and keeping app-update.yml without publisherName."
-
-      - name: Upload Stage 2 win-unpacked artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: win-stage2-unpacked
-          path: .build/dist/win-unpacked
 
   package-win-installer:
     needs: [prepare-meta, sign-win-app]
@@ -323,11 +310,44 @@ jobs:
       - name: Install apps/desktop packager dependencies
         run: npm --prefix apps/desktop ci
 
-      - name: Download Stage 2 win-unpacked artifact
+      - name: Download Stage 1 win-unpacked.tar.gz
         uses: actions/download-artifact@v4
         with:
-          name: win-stage2-unpacked
-          path: .build/dist/win-unpacked
+          name: win-stage1-unpacked
+          path: .build/dist
+
+      - name: Download signed core PEs (when SIGNPATH_ENABLED=true)
+        if: needs.prepare-meta.outputs.signpath_enabled == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: win-stage2-signed-pe
+          path: .build/dist
+
+      - name: Extract win-unpacked and overlay signed core PEs
+        shell: pwsh
+        env:
+          SIGNPATH_ENABLED: ${{ needs.prepare-meta.outputs.signpath_enabled }}
+        run: |
+          tar -C .build/dist -xzf .build/dist/win-unpacked.tar.gz
+          if ($env:SIGNPATH_ENABLED -eq 'true') {
+            Expand-Archive -LiteralPath .build/dist/win-core-pe-signed.zip -DestinationPath .build/dist/win-unpacked -Force
+            node -e '
+              const fs = require("node:fs");
+              const path = require("node:path");
+              const { createHash } = require("node:crypto");
+              const pyRoot = path.resolve(".build/dist/win-unpacked/resources/runtime/python");
+              const manifestPath = path.join(pyRoot, "runtime.json");
+              if (fs.existsSync(manifestPath)) {
+                const m = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+                for (const rel of Object.keys(m.files || {})) {
+                  const f = path.join(pyRoot, rel);
+                  if (fs.existsSync(f)) m.files[rel] = createHash("sha256").update(fs.readFileSync(f)).digest("hex");
+                }
+                m.codesignedAt = new Date().toISOString();
+                fs.writeFileSync(manifestPath, JSON.stringify(m, null, 2) + "\n", "utf8");
+              }
+            '
+          }
 
       - name: Package NSIS installer from prepackaged directory
         env:
@@ -398,17 +418,50 @@ jobs:
       - name: Install apps/desktop dependencies
         run: npm --prefix apps/desktop ci
 
-      - name: Download signed/unpacked runtime and final NSIS installer
+      - name: Download Stage 1 win-unpacked.tar.gz
         uses: actions/download-artifact@v4
         with:
-          name: win-stage2-unpacked
-          path: .build/dist/win-unpacked
+          name: win-stage1-unpacked
+          path: .build/dist
+
+      - name: Download signed core PEs (when SIGNPATH_ENABLED=true)
+        if: needs.prepare-meta.outputs.signpath_enabled == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: win-stage2-signed-pe
+          path: .build/dist
 
       - name: Download final NSIS installer
         uses: actions/download-artifact@v4
         with:
           name: win-stage3-signed-installer
           path: .build/dist
+
+      - name: Extract win-unpacked and overlay signed core PEs
+        shell: pwsh
+        env:
+          SIGNPATH_ENABLED: ${{ needs.prepare-meta.outputs.signpath_enabled }}
+        run: |
+          tar -C .build/dist -xzf .build/dist/win-unpacked.tar.gz
+          if ($env:SIGNPATH_ENABLED -eq 'true') {
+            Expand-Archive -LiteralPath .build/dist/win-core-pe-signed.zip -DestinationPath .build/dist/win-unpacked -Force
+            node -e '
+              const fs = require("node:fs");
+              const path = require("node:path");
+              const { createHash } = require("node:crypto");
+              const pyRoot = path.resolve(".build/dist/win-unpacked/resources/runtime/python");
+              const manifestPath = path.join(pyRoot, "runtime.json");
+              if (fs.existsSync(manifestPath)) {
+                const m = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+                for (const rel of Object.keys(m.files || {})) {
+                  const f = path.join(pyRoot, rel);
+                  if (fs.existsSync(f)) m.files[rel] = createHash("sha256").update(fs.readFileSync(f)).digest("hex");
+                }
+                m.codesignedAt = new Date().toISOString();
+                fs.writeFileSync(manifestPath, JSON.stringify(m, null, 2) + "\n", "utf8");
+              }
+            '
+          }
 
       - name: Recalculate .exe.blockmap, generate YAML feed, and verify Windows signature
         env:

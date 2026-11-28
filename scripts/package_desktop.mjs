@@ -58,6 +58,9 @@ function createElectronBuilderConfig({
   const electronPkgPath = join(REPO_ROOT, 'apps', 'desktop', 'node_modules', 'electron', 'package.json');
   const electronVersion = JSON.parse(readFileSync(electronPkgPath, 'utf8')).version;
   const electronDist = join(REPO_ROOT, 'apps', 'desktop', 'node_modules', 'electron', 'dist');
+  const ebMacIdentity = unsigned
+    ? '-'
+    : String(identity || '').replace(/^Developer ID Application:\s*/i, '').trim();
   return {
     appId: 'org.phytory.desktop',
     productName: 'Phytory',
@@ -88,7 +91,7 @@ function createElectronBuilderConfig({
       icon: join(REPO_ROOT, 'packaging', 'icons', 'icon.png'),
       category: 'public.app-category.developer-tools',
       target: ['dir'],
-      identity: unsigned ? '-' : identity,
+      identity: ebMacIdentity,
       hardenedRuntime: true,
       gatekeeperAssess: false,
       entitlements: join(REPO_ROOT, 'packaging', 'macos', 'entitlements.mac.plist'),
