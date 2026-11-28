@@ -21,6 +21,7 @@ import {
   toSafeCredentialInfo,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import { CredentialVault, CredentialVaultUnavailableError } from './credential-vault.mjs';
+import { createDomainPackController } from './domain-packs/index.mjs';
 import { createExtensionHooks } from './extension-hooks.mjs';
 import { DesktopHostSupervisor, locateDshNodeModules } from './host-supervisor.mjs';
 import { buildDesktopMenuTemplate } from './menu.mjs';
@@ -38,6 +39,7 @@ import {
   quarantineAndRestore,
   SchemaDowngradeBlockedError,
 } from './snapshots.mjs';
+import { createUpdaterController } from './updater/index.mjs';
 import { loadWindowState, MIN_WINDOW_BOUNDS, saveWindowState } from './window-state.mjs';
 
 const require = createRequire(import.meta.url);
@@ -106,6 +108,30 @@ export function startDesktopApp({
   let pythonRuntime = null;
   let recoveryContext = null;
 
+  if (!hooks.getDomainPackController()) {
+    hooks.registerDomainPackController(createDomainPackController({ dirs }));
+  }
+  if (!hooks.getUpdaterController()) {
+    hooks.registerUpdaterController(
+      createUpdaterController({
+        openExternal: (targetUrl) => shell.openExternal(targetUrl),
+        onInstallHandoff: async () => {
+          quitting = true;
+          skipQuitConfirmation = true;
+          await hooks.stopDomainSidecars();
+          await hostSupervisor?.stop();
+          hooks.getUpdaterController()?.dispose?.();
+          app.quit();
+        },
+        onStateChanged: (nextState) => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send(DESKTOP_PRELOAD_CHANNELS.UPDATER_STATE_CHANGED, nextState);
+          }
+        },
+      }),
+    );
+  }
+
   app.on('second-instance', () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (!mainWindow.isVisible()) mainWindow.show();
@@ -150,6 +176,12 @@ export function startDesktopApp({
       appVersion: app.getVersion(),
       safeMode,
     });
+    if (prechecks?.updater?.recoveryWindow) {
+      const rw = prechecks.updater.recoveryWindow;
+      const err = new Error(rw.title || '升级启动恢复窗口已触发');
+      err.recoveryWindow = rw;
+      throw err;
+    }
     const effectiveSafeMode = Boolean(safeMode || prechecks?.updater?.safeMode);
 
     await inspectDataCompatibility({ dirs });
@@ -217,6 +249,9 @@ export function startDesktopApp({
     const ready = await hostSupervisor.start();
     const cookie = await authenticateHostSession(ready.url);
     hostSession = { baseUrl: ready.baseUrl, cookie };
+
+    // Start enabled domain pack Python sidecars non-blockingly (failures circuit-break without blocking canvas)
+    await hooks.getDomainPackController()?.startSidecars?.({ pythonRuntime, hostSupervisor });
 
     if (updaterController?.onHostReady) {
       await updaterController.onHostReady();
@@ -507,6 +542,7 @@ export function startDesktopApp({
     quitting = true;
     await hooks.stopDomainSidecars();
     await hostSupervisor?.stop();
+    hooks.getUpdaterController()?.dispose?.();
     skipQuitConfirmation = true;
     app.quit();
   });
@@ -586,15 +622,22 @@ export function startDesktopApp({
         await mainWindow.loadURL(`${DESKTOP_APP_ORIGIN}/thoughtdag`);
       }
     } catch (error) {
+      const failRes = await hooks.getUpdaterController()?.onHostBootFailure?.(
+        error instanceof Error ? error.message : String(error),
+      ).catch(() => null);
+      const rw = error?.recoveryWindow || failRes?.recoveryWindow || null;
       const isDowngrade = error instanceof SchemaDowngradeBlockedError;
       recoveryContext = {
-        title: isDowngrade ? '检测到更高版本的数据结构' : '禾络（Phytory）启动失败',
+        title: rw?.title || (isDowngrade ? '检测到更高版本的数据结构' : '禾络（Phytory）启动失败'),
         detail: isDowngrade
           ? `发现高于当前支持版本的 schemaVersion（v${error.foundVersion} > v${error.expectedVersion}），为防止数据损坏已以只读安全页拦截。`
           : error instanceof Error
             ? error.message
             : String(error),
-        summary: '可使用“安全模式重启”排查扩展，或“隔离异常目录并恢复迁移前快照”。',
+        summary: rw
+          ? `检测到 v${rw.failedVersion} 连续 ${rw.bootAttempts} 次启动异常，可进入安全模式、恢复快照或下载 v${rw.previousVersion}。`
+          : '可使用“安全模式重启”排查扩展，或“隔离异常目录并恢复迁移前快照”。',
+        downloadUrl: rw?.downloadUrl || null,
       };
       if (mainWindow && !mainWindow.isDestroyed()) {
         await mainWindow.loadURL(`${DESKTOP_SHELL_ORIGIN}/recovery.html`);
