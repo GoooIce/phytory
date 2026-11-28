@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "official": {
+    "id": "github-official",
+    "tier": "official",
+    "feedBaseByTarget": {
+      "win32-x64": "https://goooice.github.io/phytory/feeds/win-x64/",
+      "darwin-arm64": "https://goooice.github.io/phytory/feeds/mac-arm64/"
+    },
+    "policyUrl": "https://goooice.github.io/phytory/feeds/policy.json",
+    "releaseBaseUrl": "https://github.com/goooice/phytory/releases/download/"
+  },
+  "mirrors": [
+    {
+      "id": "https-mirror-ghproxy-net",
+      "tier": "mirror",
+      "feedBaseByTarget": {
+        "win32-x64": "https://ghproxy.net/https://goooice.github.io/phytory/feeds/win-x64/",
+        "darwin-arm64": "https://ghproxy.net/https://goooice.github.io/phytory/feeds/mac-arm64/"
+      },
+      "payloadPrefix": "https://ghproxy.net/"
+    },
+    {
+      "id": "https-mirror-gh-proxy-com",
+      "tier": "mirror",
+      "feedBaseByTarget": {
+        "win32-x64": "https://gh-proxy.com/https://goooice.github.io/phytory/feeds/win-x64/",
+        "darwin-arm64": "https://gh-proxy.com/https://goooice.github.io/phytory/feeds/mac-arm64/"
+      },
+      "payloadPrefix": "https://gh-proxy.com/"
+    }
+  ],
+  "allowedPageOrigins": [
+    "https://github.com",
+    "https://goooice.github.io"
+  ]
+}
