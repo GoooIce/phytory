@@ -4,8 +4,9 @@
  * privileged phytory-app:// protocol proxy, and pluggable D6/D7 extension hooks.
  */
 import { createRequire } from 'node:module';
+import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir } from 'node:fs/promises';
+import { lstat, mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -47,7 +48,11 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = resolve(__dirname, '..');
 const REPO_ROOT = resolve(APP_ROOT, '..', '..');
 
-function isAllowedOriginSender(event) {
+function isAllowedOriginSender(event, mainWindow) {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (event?.sender !== mainWindow.webContents || event?.senderFrame !== mainWindow.webContents.mainFrame) {
+    return false;
+  }
   const frameUrl = event?.senderFrame?.url;
   if (!frameUrl) return false;
   try {
@@ -115,17 +120,38 @@ export function startDesktopApp({
     hooks.registerUpdaterController(
       createUpdaterController({
         openExternal: (targetUrl) => shell.openExternal(targetUrl),
-        onInstallHandoff: async () => {
+        onInstallHandoff: async ({ downloadedPath, signingMode } = {}) => {
           quitting = true;
           skipQuitConfirmation = true;
           await hooks.stopDomainSidecars();
           await hostSupervisor?.stop();
           hooks.getUpdaterController()?.dispose?.();
+          if (downloadedPath && existsSync(downloadedPath)) {
+            if (process.platform === 'win32') {
+              const child = spawn(downloadedPath, ['/S'], {
+                detached: true,
+                stdio: 'ignore',
+                windowsHide: false,
+              });
+              child.unref();
+            } else if (process.platform === 'darwin' && signingMode !== 'mac-adhoc') {
+              void shell.openPath(downloadedPath);
+            }
+          }
           app.quit();
         },
         onStateChanged: (nextState) => {
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send(DESKTOP_PRELOAD_CHANNELS.UPDATER_STATE_CHANGED, nextState);
+          if (!mainWindow || mainWindow.isDestroyed()) return;
+          mainWindow.webContents.send(DESKTOP_PRELOAD_CHANNELS.UPDATER_STATE_CHANGED, nextState);
+          if (nextState?.phase === 'recovery_window' && nextState.recoveryWindow) {
+            const rw = nextState.recoveryWindow;
+            recoveryContext = {
+              title: rw.title || '升级启动恢复窗口已触发',
+              detail: `检测到 v${rw.failedVersion} 连续 ${rw.bootAttempts} 次未就绪，已保护原有数据目录。`,
+              summary: `可进入安全模式、恢复迁移前快照或下载上一稳定版 v${rw.previousVersion}。`,
+              downloadUrl: rw.downloadUrl || null,
+            };
+            void mainWindow.loadURL(`${DESKTOP_SHELL_ORIGIN}/recovery.html`);
           }
         },
       }),
@@ -143,7 +169,7 @@ export function startDesktopApp({
     let nextFlushId = 1;
     const pendingFlushes = new Map();
     ipcMain.on(DESKTOP_PRELOAD_CHANNELS.DRAFTS_FLUSH_RESULT, (event, payload) => {
-      if (!isAllowedOriginSender(event)) return;
+      if (!isAllowedOriginSender(event, mainWindow)) return;
       const entry = pendingFlushes.get(payload?.requestId);
       if (!entry) return;
       pendingFlushes.delete(payload.requestId);
@@ -171,21 +197,27 @@ export function startDesktopApp({
     await mkdir(dirs.dshHomeDir, { recursive: true, mode: 0o700 });
     await mkdir(dirs.logsDir, { recursive: true, mode: 0o700 });
 
-    const prechecks = await hooks.runBootPrechecks({
+    const updaterPrecheck = await hooks.runUpdaterBootPrecheck({
       dirs,
       appVersion: app.getVersion(),
       safeMode,
     });
-    if (prechecks?.updater?.recoveryWindow) {
-      const rw = prechecks.updater.recoveryWindow;
+    if (updaterPrecheck?.recoveryWindow) {
+      const rw = updaterPrecheck.recoveryWindow;
       const err = new Error(rw.title || '升级启动恢复窗口已触发');
       err.recoveryWindow = rw;
       throw err;
     }
-    const effectiveSafeMode = Boolean(safeMode || prechecks?.updater?.safeMode);
+    const effectiveSafeMode = Boolean(safeMode || updaterPrecheck?.safeMode);
 
     await inspectDataCompatibility({ dirs });
     await maybeCreatePreMigrationSnapshot({ dirs, appVersion: app.getVersion() });
+
+    await hooks.runDomainPackBootPrecheck({
+      dirs,
+      appVersion: app.getVersion(),
+      safeMode: effectiveSafeMode,
+    });
 
     credentialVault = new CredentialVault({
       filePath: dirs.secretsFile,
@@ -277,7 +309,7 @@ export function startDesktopApp({
 
   function registerIpcHandlers(flushDirtyDrafts) {
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.APP_INFO, (event) => {
-      if (!isAllowedOriginSender(event)) throw new Error('Unauthorized IPC sender');
+      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
       return {
         name: DESKTOP_APP_NAME,
         displayNameZh: DESKTOP_APP_DISPLAY_NAME_ZH,
@@ -296,51 +328,51 @@ export function startDesktopApp({
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RUNTIME_PYTHON_INFO, (event) => {
-      if (!isAllowedOriginSender(event)) throw new Error('Unauthorized IPC sender');
+      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
       return pythonRuntime
         ? { mode: pythonRuntime.mode, pythonMinor: pythonRuntime.pythonMinor, pythonVersion: pythonRuntime.pythonVersion }
         : null;
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RUNTIME_RSCRIPT_STATUS, (event) => {
-      if (!isAllowedOriginSender(event)) throw new Error('Unauthorized IPC sender');
+      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
       return rscriptDetector?.getStatus() ?? null;
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RUNTIME_SET_RSCRIPT_PATH, async (event, customPath) => {
-      if (!isAllowedOriginSender(event)) throw new Error('Unauthorized IPC sender');
+      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
       if (!rscriptDetector) throw new Error('RscriptDetector unavailable');
       return rscriptDetector.setCustomPath(customPath);
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RUNTIME_REPROBE_RSCRIPT, async (event) => {
-      if (!isAllowedOriginSender(event)) throw new Error('Unauthorized IPC sender');
+      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
       if (!rscriptDetector) throw new Error('RscriptDetector unavailable');
       return rscriptDetector.reprobe();
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_DESCRIBE, async (event, ref) => {
-      if (!isAllowedOriginSender(event)) throw new Error('Unauthorized IPC sender');
+      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
       if (!credentialVault) throw new CredentialVaultUnavailableError();
       return toSafeCredentialInfo(await credentialVault.describe(ref));
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_SET, async (event, ref, value) => {
-      if (!isAllowedOriginSender(event)) throw new Error('Unauthorized IPC sender');
+      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
       if (!credentialVault) throw new CredentialVaultUnavailableError();
       await credentialVault.set(ref, value);
       return toSafeCredentialInfo(await credentialVault.describe(ref));
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_UNSET, async (event, ref) => {
-      if (!isAllowedOriginSender(event)) throw new Error('Unauthorized IPC sender');
+      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
       if (!credentialVault) throw new CredentialVaultUnavailableError();
       await credentialVault.unset(ref);
       return toSafeCredentialInfo(await credentialVault.describe(ref));
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RECOVERY_STATUS, (event) => {
-      if (!isAllowedOriginSender(event)) throw new Error('Unauthorized IPC sender');
+      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
       return recoveryContext ?? {
         title: '禾络（Phytory）恢复模式',
         detail: '当前未触发启动故障恢复。',
@@ -349,7 +381,7 @@ export function startDesktopApp({
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RECOVERY_QUARANTINE_AND_RESTORE, async (event, snapshotId) => {
-      if (!isAllowedOriginSender(event)) throw new Error('Unauthorized IPC sender');
+      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
       const result = await quarantineAndRestore({ dirs, snapshotId });
       app.relaunch();
       skipQuitConfirmation = true;
@@ -358,14 +390,14 @@ export function startDesktopApp({
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RECOVERY_OPEN_BACKUP_DIR, async (event) => {
-      if (!isAllowedOriginSender(event)) throw new Error('Unauthorized IPC sender');
+      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
       await mkdir(dirs.backupsDir, { recursive: true, mode: 0o700 });
       await shell.openPath(dirs.backupsDir);
       return true;
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RECOVERY_RESTART_SAFE_MODE, (event) => {
-      if (!isAllowedOriginSender(event)) throw new Error('Unauthorized IPC sender');
+      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
       app.relaunch({ args: [...process.argv.slice(1).filter((a) => a !== '--safe-mode'), '--safe-mode'] });
       skipQuitConfirmation = true;
       app.quit();
@@ -373,7 +405,7 @@ export function startDesktopApp({
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RECOVERY_OPEN_DOWNLOAD_PAGE, async (event, rawUrl) => {
-      if (!isAllowedOriginSender(event)) throw new Error('Unauthorized IPC sender');
+      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
       const updaterController = hooks.getUpdaterController();
       if (updaterController?.openWhitelistedUrl) {
         return updaterController.openWhitelistedUrl(rawUrl);
@@ -383,23 +415,21 @@ export function startDesktopApp({
 
     // Pluggable D6/D7 preload IPC delegation
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_RESTART_ENGINE, async (event) => {
-      if (!isAllowedOriginSender(event)) throw new Error('Unauthorized IPC sender');
+      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
       await restartBackendEngine();
       return { ok: true };
     });
 
     const domainPackChannels = [
       [DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_LIST, 'list'],
-      [DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_IMPORT, 'importArchive'],
       [DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_CHECK_UPDATE, 'checkUpdate'],
       [DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_APPLY_UPDATE, 'applyUpdate'],
       [DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_SET_ENABLED, 'setEnabled'],
       [DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_ROLLBACK, 'rollback'],
-      [DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_BIND_DATASET, 'bindDataset'],
     ];
     for (const [channel, method] of domainPackChannels) {
       ipcMain.handle(channel, async (event, arg) => {
-        if (!isAllowedOriginSender(event)) throw new Error('Unauthorized IPC sender');
+        if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
         const ctrl = hooks.getDomainPackController();
         if (!ctrl || typeof ctrl[method] !== 'function') {
           return { ok: false, error: 'Domain pack controller not attached' };
@@ -407,6 +437,47 @@ export function startDesktopApp({
         return ctrl[method](arg);
       });
     }
+
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_IMPORT, async (event, arg) => {
+      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
+      const ctrl = hooks.getDomainPackController();
+      if (!ctrl) return { ok: false, error: 'Domain pack controller not attached' };
+      let archivePath = arg?.archivePath;
+      if (!archivePath) {
+        const picked = await dialog.showOpenDialog(mainWindow ?? undefined, {
+          title: '选择领域包归档 (.phytorypack)',
+          properties: ['openFile'],
+          filters: [{ name: 'Phytory Domain Pack', extensions: ['phytorypack', 'zip'] }],
+        });
+        if (picked.canceled || !picked.filePaths[0]) return { ok: false, canceled: true };
+        archivePath = picked.filePaths[0];
+      }
+      const st = await lstat(archivePath);
+      if (st.isSymbolicLink() || !st.isFile()) {
+        return { ok: false, error: 'Archive path must be a regular non-symlink file' };
+      }
+      return ctrl.importArchive({ ...arg, archivePath });
+    });
+
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_BIND_DATASET, async (event, arg) => {
+      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
+      const ctrl = hooks.getDomainPackController();
+      if (!ctrl) return { ok: false, error: 'Domain pack controller not attached' };
+      let directoryPath = arg?.directoryPath;
+      if (!directoryPath) {
+        const picked = await dialog.showOpenDialog(mainWindow ?? undefined, {
+          title: '选择只读科研数据集目录',
+          properties: ['openDirectory'],
+        });
+        if (picked.canceled || !picked.filePaths[0]) return { ok: false, canceled: true };
+        directoryPath = picked.filePaths[0];
+      }
+      const st = await lstat(directoryPath);
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        return { ok: false, error: 'Dataset path must be a non-symlink directory' };
+      }
+      return ctrl.bindDataset({ ...arg, directoryPath });
+    });
 
     const updaterChannels = [
       [DESKTOP_PRELOAD_CHANNELS.UPDATER_GET_STATE, 'getState'],
@@ -419,7 +490,7 @@ export function startDesktopApp({
     ];
     for (const [channel, method] of updaterChannels) {
       ipcMain.handle(channel, async (event, arg) => {
-        if (!isAllowedOriginSender(event)) throw new Error('Unauthorized IPC sender');
+        if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
         const ctrl = hooks.getUpdaterController();
         if (!ctrl || typeof ctrl[method] !== 'function') {
           return { ok: false, error: 'Updater controller not attached' };
@@ -559,6 +630,45 @@ export function startDesktopApp({
       // Deny microphone, camera, notifications, etc. inside desktop shell
       callback(false);
     });
+
+    // Inject main-owned host authentication cookie on loopback WebSocket connections
+    session.defaultSession.webRequest.onBeforeSendHeaders(
+      { urls: ['ws://127.0.0.1/*', 'wss://127.0.0.1/*'] },
+      (details, callback) => {
+        if (!hostSession || details.webContentsId !== mainWindow?.webContents.id) {
+          callback({});
+          return;
+        }
+        try {
+          const target = new URL(hostSession.baseUrl);
+          const requested = new URL(details.url);
+          if (
+            requested.host !== target.host ||
+            requested.protocol !== (target.protocol === 'https:' ? 'wss:' : 'ws:')
+          ) {
+            callback({});
+            return;
+          }
+          const headers = Object.fromEntries(
+            Object.entries(details.requestHeaders).map(([name, value]) => [name.toLowerCase(), value]),
+          );
+          if (headers.origin !== DESKTOP_APP_ORIGIN) {
+            callback({ cancel: true });
+            return;
+          }
+          callback({
+            requestHeaders: {
+              ...headers,
+              origin: target.origin,
+              cookie: hostSession.cookie,
+              'sec-fetch-site': 'same-origin',
+            },
+          });
+        } catch {
+          callback({});
+        }
+      },
+    );
 
     const flushDirtyDrafts = createWindowFlushBridge();
     registerIpcHandlers(flushDirtyDrafts);

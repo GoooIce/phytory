@@ -73,9 +73,24 @@ function buildOverlayExtensionEntry(packId, manifest, versionDir) {
     }
   }
 
-  const presets = Array.isArray(ext.presets)
-    ? ext.presets.map((p) => (typeof p === 'string' ? p : p.id)).filter(Boolean)
+  const presetDescriptors = Array.isArray(ext.presets)
+    ? ext.presets
+        .map((p) =>
+          typeof p === 'string'
+            ? { id: p, name: p }
+            : p && typeof p === 'object' && typeof p.id === 'string'
+              ? { id: p.id, name: p.name || p.id, scientific: Boolean(p.scientific) }
+              : null,
+        )
+        .filter(Boolean)
     : [];
+  const presets = presetDescriptors.map((p) => p.id);
+
+  const slashSkills = Array.isArray(ext.slashSkills)
+    ? ext.slashSkills
+    : Array.isArray(manifest.skills)
+      ? manifest.skills.map((s) => ({ name: s.name || s.id })).filter((s) => s.name)
+      : [];
 
   return {
     id: packId,
@@ -91,6 +106,13 @@ function buildOverlayExtensionEntry(packId, manifest, versionDir) {
     protocolPresets: ext.protocolPresets && typeof ext.protocolPresets === 'object'
       ? { ...ext.protocolPresets }
       : {},
+    descriptor: {
+      id: packId,
+      name: manifest.name || packId,
+      ledgerRoutes: ledgerRoutes.filter((r) => typeof r === 'object'),
+      presets: presetDescriptors,
+      slashSkills,
+    },
   };
 }
 
@@ -348,7 +370,13 @@ export function createDomainPackController({
         skipSidecar,
       });
 
-      if (manifest.workbenchExtensions || manifest.isolatedPanels) {
+      if (
+        manifest.workbenchExtensions ||
+        manifest.isolatedPanels ||
+        manifest.skills ||
+        manifest.examples ||
+        manifest.recordValidators
+      ) {
         domainExtensions.push(buildOverlayExtensionEntry(packId, manifest, versionDir));
       }
       if (manifest.dshPlugin?.entry) {
@@ -364,6 +392,9 @@ export function createDomainPackController({
                 packDir: versionDir,
                 bindings: packBindings,
                 dataReady: dataStatus === 'ready',
+                examples: manifest.examples || [],
+                skills: manifest.skills || [],
+                recordValidators: manifest.recordValidators || [],
               },
             },
           ],

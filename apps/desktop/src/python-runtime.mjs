@@ -5,10 +5,11 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { isAbsolute, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { DESKTOP_PYTHON_MINOR } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
+import { atomicWriteJson } from './fs-utils.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -267,10 +268,7 @@ export class RscriptDetector {
         }
       }
       const updated = { ...existing, schemaVersion: 1, rscriptPath: next };
-      await mkdir(dirname(this.#settingsFile), { recursive: true, mode: 0o700 });
-      const tmp = `${this.#settingsFile}.tmp`;
-      await writeFile(tmp, `${JSON.stringify(updated, null, 2)}\n`, { mode: 0o600 });
-      await rename(tmp, this.#settingsFile);
+      await atomicWriteJson(this.#settingsFile, updated);
     }
     return this.reprobe();
   }

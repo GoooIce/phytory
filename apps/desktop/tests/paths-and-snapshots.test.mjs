@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { resolveDesktopPaths } from '../src/paths.mjs';
 import {
@@ -123,6 +124,16 @@ test('snapshots capture version upgrades, keep at most 3, block schema downgrade
     assert.equal(restoredCanvas.title, 'before-0.5.0');
     const quarantinedCanvas = JSON.parse(await readFile(join(restored.quarantinePath, 'data', 'canvases.json'), 'utf8'));
     assert.equal(quarantinedCanvas.schemaVersion, 99);
+
+    // SQLite higher PRAGMA user_version must also block downgrade
+    const futureDbPath = join(dirs.dataDir, 'future-ledger.sqlite');
+    const db = new DatabaseSync(futureDbPath);
+    db.exec('PRAGMA user_version = 42');
+    db.close();
+    await assert.rejects(
+      () => inspectDataCompatibility({ dirs }),
+      (err) => err instanceof SchemaDowngradeBlockedError && err.foundVersion === 42,
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -14,14 +14,8 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { atomicWriteJson } from '../fs-utils.mjs';
 import { createSanitizedTraceEntry } from './state-machine.mjs';
-
-async function atomicWriteJson(filePath, value) {
-  await mkdir(dirname(filePath), { recursive: true, mode: 0o700 });
-  const temp = `${filePath}.${randomUUID()}.tmp`;
-  await writeFile(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-  await rename(temp, filePath);
-}
 
 async function readJsonSafe(filePath) {
   try {

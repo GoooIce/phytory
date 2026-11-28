@@ -11,13 +11,15 @@ import {
   readFile,
   rename,
   rm,
-  stat,
   writeFile,
 } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { DESKTOP_DATA_SCHEMA_VERSION } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
+import { atomicWriteJson } from './fs-utils.mjs';
 
 const MAX_RETAINED_SNAPSHOTS = 3;
+const SQLITE_EXTENSIONS = new Set(['.sqlite', '.sqlite3', '.db']);
 
 export class SchemaDowngradeBlockedError extends Error {
   constructor({ file, foundVersion, expectedVersion }) {
@@ -42,16 +44,10 @@ async function pathExists(target) {
   }
 }
 
-async function atomicWriteJson(filePath, value) {
-  await mkdir(dirname(filePath), { recursive: true, mode: 0o700 });
-  const temp = `${filePath}.${randomUUID()}.tmp`;
-  await writeFile(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-  await rename(temp, filePath);
-}
-
-async function collectJsonFiles(rootDir) {
-  if (!(await pathExists(rootDir))) return [];
-  const results = [];
+async function collectFiles(rootDir) {
+  if (!(await pathExists(rootDir))) return { jsonFiles: [], sqliteFiles: [] };
+  const jsonFiles = [];
+  const sqliteFiles = [];
   const stack = [rootDir];
   while (stack.length > 0) {
     const cur = stack.pop();
@@ -61,17 +57,44 @@ async function collectJsonFiles(rootDir) {
       if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
         stack.push(full);
-      } else if (entry.isFile() && entry.name.endsWith('.json')) {
-        results.push(full);
+      } else if (entry.isFile()) {
+        if (entry.name.endsWith('.json')) jsonFiles.push(full);
+        else {
+          const dot = entry.name.lastIndexOf('.');
+          if (dot >= 0 && SQLITE_EXTENSIONS.has(entry.name.slice(dot).toLowerCase())) {
+            sqliteFiles.push(full);
+          }
+        }
       }
     }
   }
-  return results.sort();
+  return { jsonFiles: jsonFiles.sort(), sqliteFiles: sqliteFiles.sort() };
+}
+
+function readSqliteSchemaVersion(filePath) {
+  let db;
+  try {
+    db = new DatabaseSync(filePath, { readOnly: true });
+    const row = db.prepare('PRAGMA user_version').get();
+    if (row && typeof row.user_version === 'number' && row.user_version > 0) {
+      return row.user_version;
+    }
+    const meta = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='schema_version'").get();
+    if (meta) {
+      const v = db.prepare('SELECT MAX(version) AS v FROM schema_version').get();
+      if (v && typeof v.v === 'number') return v.v;
+    }
+  } catch {
+    return null;
+  } finally {
+    try { db?.close(); } catch {}
+  }
+  return null;
 }
 
 /**
- * Verify all structured JSON files under data/ & dsh-home/ do not carry a schemaVersion
- * higher than the current build supports (ADR 0039 forward-only migration guard).
+ * Verify all structured JSON and SQLite files under data/ & dsh-home/ do not carry
+ * a schemaVersion higher than the current build supports (ADR 0039 forward-only guard).
  */
 export async function inspectDataCompatibility({
   dirs,
@@ -79,8 +102,8 @@ export async function inspectDataCompatibility({
 }) {
   const roots = [dirs.dataDir, dirs.dshHomeDir];
   for (const root of roots) {
-    const files = await collectJsonFiles(root);
-    for (const file of files) {
+    const { jsonFiles, sqliteFiles } = await collectFiles(root);
+    for (const file of jsonFiles) {
       let parsed;
       try {
         parsed = JSON.parse(await readFile(file, 'utf8'));
@@ -97,6 +120,16 @@ export async function inspectDataCompatibility({
         throw new SchemaDowngradeBlockedError({
           file,
           foundVersion: parsed.schemaVersion,
+          expectedVersion: expectedSchemaVersion,
+        });
+      }
+    }
+    for (const dbFile of sqliteFiles) {
+      const sqliteVer = readSqliteSchemaVersion(dbFile);
+      if (typeof sqliteVer === 'number' && sqliteVer > expectedSchemaVersion) {
+        throw new SchemaDowngradeBlockedError({
+          file: dbFile,
+          foundVersion: sqliteVer,
           expectedVersion: expectedSchemaVersion,
         });
       }
@@ -243,27 +276,34 @@ export async function quarantineAndRestore({
   await mkdir(quarantineTarget, { recursive: true, mode: 0o700 });
 
   if (await pathExists(dirs.dataDir)) {
-    const st = await stat(dirs.dataDir);
-    if (st.isDirectory()) {
-      await rename(dirs.dataDir, join(quarantineTarget, 'data'));
+    const st = await lstat(dirs.dataDir);
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new Error(`Refusing symlink or non-directory dataDir: ${dirs.dataDir}`);
     }
+    await rename(dirs.dataDir, join(quarantineTarget, 'data'));
   }
   if (await pathExists(dirs.dshHomeDir)) {
-    const st = await stat(dirs.dshHomeDir);
-    if (st.isDirectory()) {
-      await rename(dirs.dshHomeDir, join(quarantineTarget, 'dsh-home'));
+    const st = await lstat(dirs.dshHomeDir);
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new Error(`Refusing symlink or non-directory dshHomeDir: ${dirs.dshHomeDir}`);
     }
+    await rename(dirs.dshHomeDir, join(quarantineTarget, 'dsh-home'));
   }
 
+  const copySafeOptions = {
+    recursive: true,
+    dereference: false,
+    filter: async (src) => !(await lstat(src)).isSymbolicLink(),
+  };
   const snapData = join(chosen.path, 'data');
   const snapDshHome = join(chosen.path, 'dsh-home');
   if (await pathExists(snapData)) {
-    await cp(snapData, dirs.dataDir, { recursive: true });
+    await cp(snapData, dirs.dataDir, copySafeOptions);
   } else {
     await mkdir(dirs.dataDir, { recursive: true, mode: 0o700 });
   }
   if (await pathExists(snapDshHome)) {
-    await cp(snapDshHome, dirs.dshHomeDir, { recursive: true });
+    await cp(snapDshHome, dirs.dshHomeDir, copySafeOptions);
   } else {
     await mkdir(dirs.dshHomeDir, { recursive: true, mode: 0o700 });
   }

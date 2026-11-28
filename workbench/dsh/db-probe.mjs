@@ -6,7 +6,7 @@ import { basename, dirname, join, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { getSharedActiveTasksRegistry } from './active-tasks-registry.mjs';
+import { getSharedActiveTasksRegistry, buildSanitizedPythonEnv } from './active-tasks-registry.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -443,18 +443,7 @@ async function probePythonEngine(engine, targetReal, config = {}) {
         shell: false,
         timeout: PYTHON_TIMEOUT_MS,
         maxBuffer: PYTHON_MAX_BUFFER,
-        env: {
-          PATH: process.env.PATH ?? '',
-          HOME: process.env.HOME ?? '',
-          LANG: process.env.LANG ?? 'C.UTF-8',
-          LC_ALL: process.env.LC_ALL ?? 'C.UTF-8',
-          PYTHONDONTWRITEBYTECODE: '1',
-          OMP_NUM_THREADS: '2',
-          OPENBLAS_NUM_THREADS: '2',
-          MKL_NUM_THREADS: '2',
-          VECLIB_MAXIMUM_THREADS: '2',
-          NUMEXPR_NUM_THREADS: '2',
-        },
+        env: buildSanitizedPythonEnv(),
       },
     );
     const parsed = JSON.parse(stdout);

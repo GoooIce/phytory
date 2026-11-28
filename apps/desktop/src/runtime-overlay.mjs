@@ -4,17 +4,10 @@
  * disables ui-sidebar, production hmr, telemetry, analytics, deepseek-account,
  * and plaintext dsh-credentials-local.
  */
-import { randomUUID } from 'node:crypto';
-import { mkdir, rename, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-
-async function atomicWriteJson(filePath, data) {
-  await mkdir(dirname(filePath), { recursive: true, mode: 0o700 });
-  const tmp = `${filePath}.${randomUUID()}.tmp`;
-  await writeFile(tmp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
-  await rename(tmp, filePath);
-}
+import { atomicWriteJson } from './fs-utils.mjs';
 
 export async function generateDesktopRuntimeConfig({
   dshHomeDir,

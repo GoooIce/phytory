@@ -233,10 +233,12 @@ export function createSidecarSupervisor({
     entry.status = 'restarting';
 
     await new Promise((resolveWait) => {
+      entry.restartCancel = resolveWait;
       entry.restartTimer = setTimeout(resolveWait, backoffMs);
       entry.restartTimer.unref?.();
     });
     entry.restartTimer = null;
+    entry.restartCancel = null;
     if (entry.stopping) return;
 
     try {
@@ -291,6 +293,8 @@ export function createSidecarSupervisor({
           clearTimeout(entry.restartTimer);
           entry.restartTimer = null;
         }
+        entry.restartCancel?.();
+        entry.restartCancel = null;
         const child = entry.child;
         entry.child = null;
         if (child) {

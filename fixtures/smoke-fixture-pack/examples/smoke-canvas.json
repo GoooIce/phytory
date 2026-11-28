@@ -2,6 +2,12 @@
   "schemaVersion": 1,
   "id": "smoke-canvas",
   "title": "Neutral Smoke Canvas",
+  "fixture": true,
+  "citable": false,
+  "provenance": {
+    "kind": "smoke-fixture",
+    "nonCitable": true
+  },
   "nodes": [
     {
       "id": "smoke-node-1",

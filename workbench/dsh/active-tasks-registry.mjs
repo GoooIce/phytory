@@ -112,3 +112,51 @@ export function getSharedSidecarEndpoints() {
   }
   return globalThis[SIDECAR_ENDPOINTS_SYMBOL];
 }
+
+const SECRET_ENV_EXACT = new Set([
+  'DEEPSEEK_API_KEY',
+  'OPENAI_API_KEY',
+  'ANTHROPIC_API_KEY',
+]);
+const SECRET_ENV_RE = /(?:_API_KEY|_SECRET(?:_KEY)?|_ACCESS_TOKEN|_AUTH_TOKEN|_TOKEN)$/i;
+
+export function isSecretEnvKey(key) {
+  return SECRET_ENV_EXACT.has(key) || SECRET_ENV_RE.test(key);
+}
+
+export function buildSanitizedPythonEnv(envOverride = null, rscriptPath = null) {
+  const env = {
+    PATH: process.env.PATH ?? '',
+    HOME: process.env.HOME ?? '',
+    LANG: process.env.LANG ?? 'C.UTF-8',
+    LC_ALL: process.env.LC_ALL ?? 'C.UTF-8',
+    PYTHONDONTWRITEBYTECODE: '1',
+    OMP_NUM_THREADS: '2',
+    OPENBLAS_NUM_THREADS: '2',
+    MKL_NUM_THREADS: '2',
+    VECLIB_MAXIMUM_THREADS: '2',
+    NUMEXPR_NUM_THREADS: '2',
+  };
+  const effectiveRscript =
+    typeof process.env.PHYTORY_RSCRIPT_BIN === 'string' && process.env.PHYTORY_RSCRIPT_BIN
+      ? process.env.PHYTORY_RSCRIPT_BIN
+      : typeof rscriptPath === 'string' && rscriptPath
+        ? rscriptPath
+        : null;
+  if (effectiveRscript) {
+    env.PHYTORY_RSCRIPT_BIN = effectiveRscript;
+  }
+  if (typeof process.env.TMPDIR === 'string' && process.env.TMPDIR) {
+    env.TMPDIR = process.env.TMPDIR;
+  }
+  if (envOverride && typeof envOverride === 'object') {
+    for (const [key, value] of Object.entries(envOverride)) {
+      if (value === undefined) delete env[key];
+      else env[key] = String(value);
+    }
+  }
+  for (const key of Object.keys(env)) {
+    if (isSecretEnvKey(key)) delete env[key];
+  }
+  return env;
+}

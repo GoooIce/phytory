@@ -366,7 +366,7 @@ function isSafeSameOriginModuleUrl(rawUrl: string): boolean {
   }
   try {
     const parsed = new URL(rawUrl, window.location.origin);
-    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.origin === window.location.origin;
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'phytory-app:') && parsed.origin === window.location.origin;
   } catch {
     return false;
   }

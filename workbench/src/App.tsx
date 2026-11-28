@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, type KeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { CanvasRoute } from './canvas/CanvasRoute.tsx';
 import { EvidenceIndexRoute } from './evidence/EvidenceIndexRoute.tsx';
 import { ResearchRoute } from './evidence/ResearchRoute.tsx';
@@ -106,6 +106,65 @@ const LABELS = {
     edges: 'edges',
   },
 } as const;
+
+function DesktopStatusBanner() {
+  const desktop = typeof window !== 'undefined'
+    ? (window as unknown as {
+        phytoryDesktop?: {
+          updater?: {
+            getState?: () => Promise<Record<string, unknown> | null>;
+            onStateChanged?: (cb: (s: Record<string, unknown>) => void) => () => void;
+          };
+          domainPacks?: {
+            list?: () => Promise<{ packs?: Array<{ packId: string; status?: string; reason?: string }> }>;
+            onStatusChanged?: (cb: () => void) => () => void;
+          };
+        };
+      }).phytoryDesktop
+    : undefined;
+  const [upd, setUpd] = useState<Record<string, unknown> | null>(null);
+  const [degradedPacks, setDegradedPacks] = useState<Array<{ packId: string; status?: string; reason?: string }>>([]);
+
+  useEffect(() => {
+    if (!desktop) return undefined;
+    void desktop.updater?.getState?.().then((s) => { if (s) setUpd(s); }).catch(() => {});
+    const refreshPacks = () => {
+      void desktop.domainPacks?.list?.().then((res) => {
+        const flagged = (res?.packs ?? []).filter((p) =>
+          p.status === 'incompatible_disabled' || p.status === 'data_missing' || p.status === 'data_mismatch' || p.status === 'circuit_open',
+        );
+        setDegradedPacks(flagged);
+      }).catch(() => {});
+    };
+    refreshPacks();
+    const offU = desktop.updater?.onStateChanged?.((s) => setUpd(s));
+    const offP = desktop.domainPacks?.onStatusChanged?.(refreshPacks);
+    return () => { offU?.(); offP?.(); };
+  }, [desktop]);
+
+  if (!desktop) return null;
+  const policy = upd?.policyBanner as { active?: boolean; messageZh?: string } | undefined;
+  const phase = typeof upd?.phase === 'string' ? upd.phase : 'idle';
+  const candidate = upd?.candidate as { version?: string } | undefined;
+
+  return (
+    <>
+      {policy?.active && policy.messageZh ? (
+        <div className="wb-index-warning" role="status" data-desktop-policy-banner="">{policy.messageZh}</div>
+      ) : null}
+      {degradedPacks.length > 0 ? (
+        <div className="wb-index-warning" role="status" data-desktop-pack-degraded="">
+          部分领域包已降级运行（通用画布不受影响）：{degradedPacks.map((p) => `${p.packId} (${p.status})`).join('、')}
+        </div>
+      ) : null}
+      {phase === 'queued_safe_window' ? (
+        <div className="wb-index-note" role="status" data-desktop-safe-window="">
+          更新安全窗口排队中：等待 {(Array.isArray(upd?.activeTasks) ? upd.activeTasks.length : 0)} 项活跃任务完成后自动重启安装 v{candidate?.version ?? ''}。
+        </div>
+      ) : null}
+    </>
+  );
+}
 
 export function WorkbenchApp() {
   const ready = useWorkbench((state) => state.ready);
@@ -352,6 +411,7 @@ export function WorkbenchApp() {
         </div>
       ) : null}
       {syncError && !saveError ? <div className="wb-warning" role="status" data-shared-canvas-error="">{syncError}</div> : null}
+      <DesktopStatusBanner />
       {activeLedgerDescriptor && (activeLedgerDescriptor.navigationScopeZh || activeLedgerDescriptor.navigationScopeEn) ? (
         <p className="wb-navigation-scope" data-navigation-scope="">
           {locale === 'zh' ? activeLedgerDescriptor.navigationScopeZh : activeLedgerDescriptor.navigationScopeEn}

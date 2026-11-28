@@ -3,13 +3,13 @@
  * with main-process-exclusive host authentication cookie and D6 isolated
  * domain panel static asset routing (`phytory-app://app/domain-packs/<packId>/*`).
  */
-import { readFile } from 'node:fs/promises';
-import { extname, resolve, sep } from 'node:path';
+import { extname, resolve } from 'node:path';
 import {
   DESKTOP_APP_ORIGIN,
   DESKTOP_APP_SCHEME,
   DESKTOP_SHELL_ORIGIN,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
+import { readConfinedAsset } from './fs-utils.mjs';
 
 const MIME_TYPES = Object.freeze({
   '.html': 'text/html; charset=utf-8',
@@ -78,27 +78,19 @@ async function serveDirectoryAsset(request, rootDir, { injectBootStub = false } 
     return new Response(null, { status: 400 });
   }
   const cleanPath = pathname === '/' ? '/index.html' : pathname;
-  const resolvedRoot = resolve(rootDir);
-  const target = resolve(resolvedRoot, '.' + cleanPath);
-  if (target !== resolvedRoot && !target.startsWith(resolvedRoot + sep)) {
-    return new Response(null, { status: 403 });
-  }
-  let body;
-  try {
-    body = await readFile(target);
-  } catch (error) {
-    if (error?.code === 'ENOENT') return new Response(null, { status: 404 });
-    throw error;
+  const asset = await readConfinedAsset(rootDir, cleanPath);
+  if (asset.status !== 200) {
+    return new Response(null, { status: asset.status });
   }
   const content =
-    injectBootStub && (cleanPath === '/index.html')
-      ? body.toString('utf8').replace('<head>', `<head>${SHELL_BOOT_STUB}`)
-      : new Uint8Array(body);
+    injectBootStub && cleanPath === '/index.html'
+      ? asset.body.toString('utf8').replace('<head>', `<head>${SHELL_BOOT_STUB}`)
+      : new Uint8Array(asset.body);
 
   return new Response(request.method === 'HEAD' ? null : content, {
     status: 200,
     headers: {
-      'content-type': MIME_TYPES[extname(target).toLowerCase()] ?? 'application/octet-stream',
+      'content-type': MIME_TYPES[extname(asset.target).toLowerCase()] ?? 'application/octet-stream',
       'cache-control': 'no-store',
     },
   });

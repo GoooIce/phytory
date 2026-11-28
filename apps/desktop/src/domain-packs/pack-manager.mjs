@@ -18,6 +18,7 @@ import {
 } from 'node:fs/promises';
 import { extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { PACK_ID_RE } from './manifest-validator.mjs';
+import { atomicWriteJson } from '../fs-utils.mjs';
 import { validateArchiveEntryPath } from './zip-archive.mjs';
 
 const STATE_SCHEMA_VERSION = 1;
@@ -44,12 +45,7 @@ export class PackManagerError extends Error {
   }
 }
 
-export async function atomicWriteJson(filePath, data) {
-  await mkdir(resolve(filePath, '..'), { recursive: true, mode: 0o700 });
-  const tmp = `${filePath}.${randomUUID()}.tmp`;
-  await writeFile(tmp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
-  await rename(tmp, filePath);
-}
+export { atomicWriteJson };
 
 async function readJsonSafe(filePath, fallback) {
   if (!existsSync(filePath)) return fallback;

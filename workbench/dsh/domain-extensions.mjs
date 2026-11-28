@@ -28,9 +28,14 @@ function normalizeExtensions(rawList, prefix) {
       name: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : item.id,
       extensionModuleUrl: typeof item.extensionModuleUrl === 'string' && SAFE_RELATIVE_URL_RE.test(item.extensionModuleUrl)
         ? item.extensionModuleUrl
-        : `${prefix}/domain-packs/${item.id}/extension.mjs`,
+        : undefined,
+      ...(item.descriptor && typeof item.descriptor === 'object' && !Array.isArray(item.descriptor)
+        ? { descriptor: { id: item.id, ...item.descriptor } }
+        : {}),
       ledgerRoutes: Array.isArray(item.ledgerRoutes)
-        ? item.ledgerRoutes.filter(route => typeof route === 'string' && route.trim())
+        ? item.ledgerRoutes.filter(
+            route => (typeof route === 'string' && route.trim()) || (route && typeof route === 'object' && typeof route.id === 'string'),
+          )
         : [],
       presets: Array.isArray(item.presets)
         ? item.presets.filter(preset => typeof preset === 'string' && preset.trim())

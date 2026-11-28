@@ -2,11 +2,10 @@
  * Single main window geometry persistence (ADR 0040):
  * defaults to 1440x900 clamped to screen workArea, min 1024x680.
  */
-import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { readFile } from 'node:fs/promises';
 import { DESKTOP_DATA_SCHEMA_VERSION } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
+import { atomicWriteJson } from './fs-utils.mjs';
 
 export const DEFAULT_WINDOW_BOUNDS = Object.freeze({ width: 1440, height: 900 });
 export const MIN_WINDOW_BOUNDS = Object.freeze({ width: 1024, height: 680 });
@@ -56,7 +55,6 @@ export async function loadWindowState(filePath, workArea) {
 
 export async function saveWindowState(filePath, state) {
   if (!filePath) return;
-  await mkdir(dirname(filePath), { recursive: true, mode: 0o700 });
   const payload = {
     schemaVersion: DESKTOP_DATA_SCHEMA_VERSION,
     x: state.x,
@@ -66,7 +64,5 @@ export async function saveWindowState(filePath, state) {
     isMaximized: Boolean(state.isMaximized),
     updatedAt: new Date().toISOString(),
   };
-  const tmp = `${filePath}.${randomUUID()}.tmp`;
-  await writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
-  await rename(tmp, filePath);
+  await atomicWriteJson(filePath, payload);
 }

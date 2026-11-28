@@ -23,22 +23,23 @@ export function createExtensionHooks({
     getUpdaterController() {
       return activeUpdaterController;
     },
-    async runBootPrechecks(context) {
-      const results = {
-        updater: null,
-        domainPacks: null,
-      };
+    async runUpdaterBootPrecheck(context) {
       if (activeUpdaterController?.evaluateBoot) {
-        results.updater = await activeUpdaterController.evaluateBoot(context);
+        return activeUpdaterController.evaluateBoot(context);
       }
+      return null;
+    },
+    async runDomainPackBootPrecheck(context) {
       if (activeDomainPackController?.prepareForBoot) {
-        const safeMode = Boolean(context?.safeMode || results.updater?.safeMode);
-        results.domainPacks = await activeDomainPackController.prepareForBoot({
-          ...context,
-          safeMode,
-        });
+        return activeDomainPackController.prepareForBoot(context);
       }
-      return results;
+      return null;
+    },
+    async runBootPrechecks(context) {
+      const updater = await this.runUpdaterBootPrecheck(context);
+      const safeMode = Boolean(context?.safeMode || updater?.safeMode);
+      const domainPacks = await this.runDomainPackBootPrecheck({ ...context, safeMode });
+      return { updater, domainPacks };
     },
     getDomainPackOverlayContribution() {
       if (activeDomainPackController?.getOverlayContribution) {

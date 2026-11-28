@@ -8,7 +8,7 @@ import { existsSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { getSharedActiveTasksRegistry } from './active-tasks-registry.mjs'
+import { buildSanitizedPythonEnv, getSharedActiveTasksRegistry } from './active-tasks-registry.mjs'
 
 const execFileAsync = promisify(execFile)
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -35,47 +35,6 @@ function resolvePythonBin(options = {}) {
   }
   const venvPy = resolve(REPO_ROOT, '.venv', 'bin', 'python')
   return existsSync(venvPy) ? venvPy : 'python3'
-}
-
-function isSecretEnvKey(key) {
-  return key === 'DEEPSEEK_API_KEY'
-    || key === 'OPENAI_API_KEY'
-    || key === 'ANTHROPIC_API_KEY'
-    || /(?:_API_KEY|_SECRET(?:_KEY)?|_ACCESS_TOKEN|_AUTH_TOKEN|_TOKEN)$/i.test(key)
-}
-
-function buildSanitizedEnv(envOverride, rscriptPath) {
-  const env = {
-    PATH: process.env.PATH ?? '',
-    HOME: process.env.HOME ?? '',
-    LANG: process.env.LANG ?? 'C.UTF-8',
-    LC_ALL: process.env.LC_ALL ?? 'C.UTF-8',
-    PYTHONDONTWRITEBYTECODE: '1',
-    OMP_NUM_THREADS: '2',
-    OPENBLAS_NUM_THREADS: '2',
-    MKL_NUM_THREADS: '2',
-    VECLIB_MAXIMUM_THREADS: '2',
-    NUMEXPR_NUM_THREADS: '2',
-  }
-  const effectiveRscript = typeof process.env.PHYTORY_RSCRIPT_BIN === 'string' && process.env.PHYTORY_RSCRIPT_BIN
-    ? process.env.PHYTORY_RSCRIPT_BIN
-    : (typeof rscriptPath === 'string' && rscriptPath ? rscriptPath : null)
-  if (effectiveRscript) {
-    env.PHYTORY_RSCRIPT_BIN = effectiveRscript
-  }
-  if (typeof process.env.TMPDIR === 'string' && process.env.TMPDIR) {
-    env.TMPDIR = process.env.TMPDIR
-  }
-  if (envOverride && typeof envOverride === 'object') {
-    for (const [key, value] of Object.entries(envOverride)) {
-      if (value === undefined) delete env[key]
-      else env[key] = String(value)
-    }
-  }
-  for (const key of Object.keys(env)) {
-    if (isSecretEnvKey(key)) delete env[key]
-  }
-  return env
 }
 
 export function buildStatChartTool(options = {}) {
@@ -143,7 +102,7 @@ export function buildStatChartTool(options = {}) {
           shell: false,
           timeout: 60_000,
           maxBuffer: 10 * 1024 * 1024,
-          env: buildSanitizedEnv(options.env, options.rscriptPath),
+          env: buildSanitizedPythonEnv(options.env, options.rscriptPath),
         })
         registry.finish(taskId, 'completed')
         return JSON.parse(stdout)

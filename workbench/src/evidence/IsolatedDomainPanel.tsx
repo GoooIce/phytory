@@ -44,6 +44,8 @@ export function IsolatedDomainPanel({ panelId, title, url, payload }: IsolatedDo
   const sendInit = () => {
     const win = iframeRef.current?.contentWindow;
     if (!win || !safePanel.origin) return;
+    // With sandbox="allow-scripts" (no allow-same-origin), child origin is opaque ('null');
+    // targetOrigin '*' is restricted strictly to the validated child WindowProxy ref.
     win.postMessage(
       {
         type: 'phytory:panel-init',
@@ -52,7 +54,7 @@ export function IsolatedDomainPanel({ panelId, title, url, payload }: IsolatedDo
         projectId,
         payload: payload ?? null,
       },
-      safePanel.origin,
+      '*',
     );
   };
 
@@ -62,7 +64,7 @@ export function IsolatedDomainPanel({ panelId, title, url, payload }: IsolatedDo
     const onMessage = (event: MessageEvent<unknown>) => {
       const iframeWindow = iframeRef.current?.contentWindow;
       if (!iframeWindow || event.source !== iframeWindow) return;
-      if (event.origin !== safePanel.origin) return;
+      if (event.origin !== 'null' && event.origin !== safePanel.origin) return;
       const msg = event.data as BridgeMessage | null;
       if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return;
       if (msg.type === 'phytory:panel-ready') {
@@ -107,7 +109,7 @@ export function IsolatedDomainPanel({ panelId, title, url, payload }: IsolatedDo
         ref={iframeRef}
         src={safePanel.src}
         title={title}
-        sandbox="allow-scripts allow-same-origin"
+        sandbox="allow-scripts"
         onLoad={() => sendInit()}
         style={{ border: 'none', width: '100%', flex: 1, minHeight: '640px' }}
       />
