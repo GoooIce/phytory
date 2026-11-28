@@ -1,0 +1,58 @@
+import { useState } from 'react';
+import { answerCanvasQuestion } from '../lib/canvas-execution.ts';
+import type { canvasQuestionCard, ResearchQuestionAnswer } from '../lib/canvas-question.ts';
+import { researchQuestionReplyLimit } from '../lib/canvas-question.ts';
+
+export function ResearchQuestionPanel({ card, projectId, nodeId }: {
+  card: NonNullable<ReturnType<typeof canvasQuestionCard>>; projectId: string; nodeId: string;
+}) {
+  const storageKey = `phytory.question-draft:${card.key}`;
+  const legacyStorageKey = `genieyumi.question-draft:${card.key}`;
+  const empty = () => card.questions.map(question => ({ id: question.id, selected: [] as string[], custom: '' }));
+  const [answers, setAnswers] = useState<ResearchQuestionAnswer[]>(() => {
+    try {
+      const raw = localStorage.getItem(storageKey) ?? localStorage.getItem(legacyStorageKey);
+      const saved = JSON.parse(raw ?? 'null');
+      if (Array.isArray(saved) && saved.length === card.questions.length && saved.every((item, i) => item.id === card.questions[i].id
+        && Array.isArray(item.selected) && item.selected.every((label: unknown) => typeof label === 'string') && typeof item.custom === 'string')) return saved;
+    } catch { /* an unreadable local draft grants no authority */ }
+    return empty();
+  });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const update = (index: number, patch: Partial<ResearchQuestionAnswer>) => {
+    const next = answers.map((answer, i) => i === index ? { ...answer, ...patch } : answer);
+    setAnswers(next);
+    try { localStorage.setItem(storageKey, JSON.stringify(next)); setError(undefined); }
+    catch { setError('回复草稿保存失败；请保留当前页面'); }
+  };
+  const submit = async (skip = false) => {
+    if (busy || !card.answerable) return;
+    setBusy(true); setError(undefined);
+    try { await answerCanvasQuestion(projectId, nodeId, card.key, skip ? empty().map(({ id }) => ({ id, selected: [] })) : answers); }
+    catch (caught) { setError(caught instanceof Error ? caught.message : String(caught)); }
+    finally { setBusy(false); }
+  };
+  return <section aria-label="研究任务澄清" data-research-question={card.callId}>
+    <h3>{card.answerable ? '需要你补充' : '澄清提问记录'}</h3>
+    {card.questions.map((question, i) => <fieldset key={question.id} disabled={!card.answerable || busy}>
+      <legend>{question.question}</legend>
+      {question.detail ? <p>{question.detail}</p> : null}
+      {question.options?.map(option => <label className="wb-research-field" key={option.label}>
+        <span><input type={question.multiSelect ? 'checkbox' : 'radio'} name={`${card.key}:${question.id}`} aria-label={option.label} aria-description={option.description}
+          checked={answers[i].selected.includes(option.label)} onChange={event => update(i, { selected: question.multiSelect
+            ? event.target.checked ? [...answers[i].selected, option.label] : answers[i].selected.filter(label => label !== option.label)
+            : [option.label] })} />{option.label}</span>
+        {option.description ? <small>{option.description}</small> : null}
+      </label>)}
+      <label className="wb-research-field"><span>补充说明{question.id.startsWith('explanation-choice:') ? '（最多1000字）' : ''}</span><textarea rows={2} maxLength={researchQuestionReplyLimit(question)} value={answers[i].custom ?? ''}
+        onChange={event => update(i, { custom: event.target.value })} /></label>
+      {question.id.startsWith('scope-confirm:') ? <small>确认范围时请留空；改变范围请选择“停止并修改”。</small> : null}
+    </fieldset>)}
+    {card.answerable ? <div className="wb-confirm-actions">
+      <button type="button" className="wb-toolbar-btn" disabled={busy} data-research-question-skip="" onClick={() => void submit(true)}>跳过这些问题</button>
+      <button type="button" className="wb-toolbar-btn wb-toolbar-btn--primary" disabled={busy} data-research-question-answer="" onClick={() => void submit()}>提交回复并继续</button>
+    </div> : <p>此提问当前不可回答；请重新读取执行记录。过期回复不会另开执行。</p>}
+    {error ? <p role="alert">{error}</p> : null}
+  </section>;
+}

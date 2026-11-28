@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: workbench/package-lock.json
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Install Node and Python dependencies
+        run: |
+          npm --prefix workbench ci
+          python -m venv .venv
+          .venv/bin/pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Run OSS / IP / isolation compliance gate
+        run: |
+          node scripts/check_base_compliance.mjs
+          node --test scripts/check_base_compliance.test.mjs scripts/lib/workbench-browser.test.mjs
+
+      - name: Run static Python undefined-name checker
+        run: |
+          python -m unittest discover -s scripts -p 'check_python_names_test.py'
+          python scripts/check_python_names.py
+
+      - name: Run protocol and host adapter tests
+        run: |
+          node --test packages/workbench-protocols/tests/*.test.mjs
+          node --test workbench/dsh/*.test.mjs
+
+      - name: Lint, test, and build workbench
+        run: |
+          npm --prefix workbench run lint
+          npm --prefix workbench test
+          npm --prefix workbench run build
+
+      - name: Run Python unit tests
+        run: .venv/bin/python -m pytest tests/ -q

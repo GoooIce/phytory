@@ -1,0 +1,11 @@
+{
+  "name": "Phytory",
+  "chineseName": "禾络",
+  "displayName": "Phytory 禾络",
+  "filePrefix": "phytory",
+  "assets": {
+    "mark": "phytory-mark-v1.png",
+    "branch": "research-branch-v1.png",
+    "seeds": "seed-connections-v1.png"
+  }
+}

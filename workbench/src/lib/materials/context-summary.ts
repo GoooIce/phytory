@@ -1,0 +1,180 @@
+import { isContentKind, type WorkbenchEdge, type WorkbenchEdgeData, type WorkbenchNode } from '../model.ts';
+import type { ResearchMaterialSnapshot } from '../research-material-snapshot.ts';
+import { readResearchFileReference } from '../research-file.ts';
+
+export type MaterialContextCategory = 'textClip' | 'imageClip' | 'table' | 'note' | 'file' | 'turn';
+
+export interface MaterialContextCounts {
+  textClip: number;
+  imageClip: number;
+  table: number;
+  note: number;
+  file: number;
+  turn: number;
+}
+
+export interface MaterialContextSummaryInput {
+  scope: 'used' | 'next';
+  sourceIds: string[];
+  nodes: WorkbenchNode[];
+  snapshot?: ResearchMaterialSnapshot[];
+  hasHistory?: boolean;
+}
+
+export interface MaterialContextSummaryResult {
+  counts: MaterialContextCounts;
+  total: number;
+  description: string;
+  caption: string;
+}
+
+export function classifyNodeForContextSummary(node: WorkbenchNode): MaterialContextCategory | null {
+  if (node.data.archived || node.data.kind === 'frame' || node.data.canvasResearchView !== undefined) {
+    return null;
+  }
+  const excerpt = node.data.researchExcerpt as { kind?: unknown } | undefined;
+  if (excerpt && typeof excerpt === 'object') {
+    const kind = String(excerpt.kind ?? '');
+    if (kind === 'pdf-image' || kind === 'answer-image' || kind === 'answer-chart') return 'imageClip';
+    if (kind === 'pdf-text' || kind === 'answer-text') return 'textClip';
+  }
+  if (node.data.kind === 'note') return 'note';
+  if (node.data.kind === 'link') return 'file';
+  if (node.data.kind === 'file') {
+    const preview = node.data.materialPreview as { kind?: unknown } | undefined;
+    const isFolder = preview?.kind === 'folder'
+      || (node.data.researchFile as { kind?: unknown } | undefined)?.kind === 'local-folder'
+      || Array.isArray(node.data.entries);
+    if (isFolder) return 'file';
+    if (preview?.kind === 'table' || preview?.kind === 'excel') return 'table';
+    const rf = readResearchFileReference(node.data.researchFile);
+    const filename = (rf?.name ?? node.data.attachmentNames[0] ?? node.data.question ?? '').toLowerCase();
+    if (/\.(csv|tsv|xlsx|xls)$/i.test(filename)) return 'table';
+    return 'file';
+  }
+  if (node.data.kind === 'thought') return 'turn';
+  return null;
+}
+
+function classifySnapshotItem(item: ResearchMaterialSnapshot): MaterialContextCategory {
+  if (item.kind === 'excerpt') {
+    const provenanceKind = String((item.provenance as { kind?: unknown } | undefined)?.kind ?? '');
+    if (provenanceKind === 'pdf-image' || provenanceKind === 'answer-image' || provenanceKind === 'answer-chart') return 'imageClip';
+    return 'textClip';
+  }
+  if (item.kind === 'file-ref') {
+    if (item.materialKind === 'folder') return 'file';
+    if (item.frozenTable || item.materialKind === 'table' || item.materialKind === 'excel') return 'table';
+    if (/\.(csv|tsv|xlsx|xls)$/i.test(item.name)) return 'table';
+    return 'file';
+  }
+  if (/\.(csv|tsv|xlsx|xls)$/i.test(item.name)) return 'table';
+  return 'file';
+}
+
+export function formatMaterialContextCounts(counts: MaterialContextCounts): string {
+  const parts: string[] = [];
+  if (counts.textClip > 0) parts.push(`${counts.textClip} 段文字`);
+  if (counts.imageClip > 0) parts.push(`${counts.imageClip} 张截图`);
+  if (counts.table > 0) parts.push(`${counts.table} 份数据表`);
+  if (counts.note > 0) parts.push(`${counts.note} 张便签`);
+  if (counts.file > 0) parts.push(`${counts.file} 份文件`);
+  if (counts.turn > 0) parts.push(`${counts.turn} 轮问答`);
+  if (parts.length === 0) return '';
+  if (parts.length === 1) return parts[0];
+  return `${parts.slice(0, -1).join('、')}和 ${parts[parts.length - 1]}`;
+}
+
+export function summarizeMaterialContext(input: MaterialContextSummaryInput): MaterialContextSummaryResult {
+  const counts: MaterialContextCounts = {
+    textClip: 0,
+    imageClip: 0,
+    table: 0,
+    note: 0,
+    file: 0,
+    turn: 0,
+  };
+  const byId = new Map(input.nodes.map(node => [node.id, node]));
+  const countedIds = new Set<string>();
+
+  for (const rawId of input.sourceIds) {
+    if (!rawId || countedIds.has(rawId)) continue;
+    const node = byId.get(rawId);
+    if (!node) continue;
+    const cat = classifyNodeForContextSummary(node);
+    if (!cat) continue;
+    counts[cat] += 1;
+    countedIds.add(rawId);
+  }
+
+  if (input.snapshot) {
+    for (const item of input.snapshot) {
+      if (countedIds.has(item.nodeId)) continue;
+      const cat = classifySnapshotItem(item);
+      counts[cat] += 1;
+      countedIds.add(item.nodeId);
+    }
+  }
+
+  const total = counts.textClip + counts.imageClip + counts.table + counts.note + counts.file + counts.turn;
+  const description = formatMaterialContextCounts(counts);
+
+  let caption = '';
+  if (input.scope === 'used') {
+    caption = description ? `本轮引用了 ${description}` : '';
+  } else if (description) {
+    caption = input.hasHistory ? `沿用上文，新增 ${description}` : `新增 ${description}`;
+  } else {
+    caption = input.hasHistory ? '沿用上文' : '可拖入参考材料';
+  }
+
+  return { counts, total, description, caption };
+}
+
+export function usedRefKindForNode(node: WorkbenchNode | undefined): NonNullable<WorkbenchEdgeData['usedRefKind']> {
+  if (!node) return 'usedFile';
+  const cat = classifyNodeForContextSummary(node);
+  if (cat === 'textClip' || cat === 'imageClip') return 'usedClip';
+  if (cat === 'table') return 'usedTable';
+  if (cat === 'note') return 'usedNote';
+  if (cat === 'turn') return 'usedTurn';
+  return 'usedFile';
+}
+
+export function markUsedReferenceEdges(
+  edges: WorkbenchEdge[],
+  nodes: WorkbenchNode[],
+  targetId: string,
+  consumedSourceIds: string[],
+  mainParentTurnId?: string,
+): WorkbenchEdge[] {
+  const consumedSet = new Set(consumedSourceIds);
+  const byId = new Map(nodes.map(node => [node.id, node]));
+  let changed = false;
+  const next = edges.map(edge => {
+    if (edge.target !== targetId || edge.data.isWatch === true || edge.data.isEvidenceLineage === true) {
+      return edge;
+    }
+    const isMainlineTurnEdge = Boolean(
+      mainParentTurnId
+      && edge.source === mainParentTurnId
+      && !edge.data.isCrossLink
+      && !isContentKind(byId.get(edge.source)?.data.kind ?? 'thought'),
+    );
+    if (isMainlineTurnEdge) return edge;
+    if (!consumedSet.has(edge.source) && edge.data.isCrossLink !== true) return edge;
+    const usedRefKind = usedRefKindForNode(byId.get(edge.source));
+    if (edge.data.isUsedReference === true && edge.data.usedRefKind === usedRefKind) return edge;
+    changed = true;
+    return {
+      ...edge,
+      data: {
+        ...edge.data,
+        isCrossLink: true,
+        isUsedReference: true,
+        usedRefKind,
+      },
+    };
+  });
+  return changed ? next : edges;
+}

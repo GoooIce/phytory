@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1200" height="440" viewBox="0 0 1200 440"
+     role="img" aria-labelledby="phytory-arch-title phytory-arch-desc">
+  <title id="phytory-arch-title">Phytory System Architecture and Isolation Boundaries</title>
+  <desc id="phytory-arch-desc">Four-layer architecture of Phytory separating the native Shadow DOM UI, shared wire protocols, DeepSeek Harness host runtime and local compute, and isolated optional domain packs.</desc>
+
+  <rect x="0.75" y="0.75" width="1198.5" height="438.5" rx="16" fill="#F8F7F4" stroke="#D5DAE1" stroke-width="1.5"/>
+
+  <text x="48" y="46"
+        font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+        font-size="17" font-weight="600" letter-spacing="1" fill="#23476E">
+    ARCHITECTURE &amp; ISOLATION BOUNDARIES
+  </text>
+
+  <!-- Vertical spine connecting layers -->
+  <line x1="216" y1="144" x2="216" y2="344" stroke="#23476E" stroke-width="2" stroke-dasharray="4 4"/>
+
+  <!-- Layer 1 -->
+  <g id="layer-ui">
+    <rect x="48" y="68" width="1104" height="76" rx="10" fill="#FFFFFF" stroke="#23476E" stroke-width="2"/>
+    <text x="72" y="102"
+          font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif"
+          font-size="22" font-weight="700" fill="#111315">
+      1. Native Workbench UI
+    </text>
+    <text x="72" y="128"
+          font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+          font-size="17" fill="#23476E">
+      workbench/src/
+    </text>
+    <line x1="452" y1="84" x2="452" y2="128" stroke="#D5DAE1" stroke-width="1.5"/>
+    <text x="476" y="113"
+          font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif"
+          font-size="20" fill="#2C323B">
+      Shadow DOM isolation · React Flow DAG · Semantic zoom · Zero stored keys
+    </text>
+  </g>
+
+  <!-- Layer 2 -->
+  <g id="layer-protocols">
+    <rect x="48" y="160" width="1104" height="76" rx="10" fill="#FFFFFF" stroke="#D5DAE1" stroke-width="1.5"/>
+    <text x="72" y="194"
+          font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif"
+          font-size="22" font-weight="700" fill="#111315">
+      2. Shared Wire Protocols
+    </text>
+    <text x="72" y="220"
+          font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+          font-size="17" fill="#4A525D">
+      packages/workbench-protocols/
+    </text>
+    <line x1="452" y1="176" x2="452" y2="220" stroke="#D5DAE1" stroke-width="1.5"/>
+    <text x="476" y="205"
+          font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif"
+          font-size="20" fill="#2C323B">
+      Canvas view contract · Task control · Review snapshots · SQLite ledger core
+    </text>
+  </g>
+
+  <!-- Layer 3 -->
+  <g id="layer-host">
+    <rect x="48" y="252" width="1104" height="76" rx="10" fill="#FFFFFF" stroke="#D5DAE1" stroke-width="1.5"/>
+    <text x="72" y="286"
+          font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif"
+          font-size="22" font-weight="700" fill="#111315">
+      3. Host &amp; Local Compute
+    </text>
+    <text x="72" y="312"
+          font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+          font-size="16" fill="#4A525D">
+      workbench/dsh · pipeline · skills
+    </text>
+    <line x1="452" y1="268" x2="452" y2="312" stroke="#D5DAE1" stroke-width="1.5"/>
+    <text x="476" y="297"
+          font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif"
+          font-size="20" fill="#2C323B">
+      dsh plugin host · DuckDB Parquet probe · Python/R stat charts · 6 MIT skills
+    </text>
+  </g>
+
+  <!-- Layer 4 -->
+  <g id="layer-packs">
+    <rect x="48" y="344" width="1104" height="72" rx="10" fill="#EEF2F6" stroke="#23476E" stroke-width="1.8" stroke-dasharray="6 4"/>
+    <text x="72" y="376"
+          font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif"
+          font-size="22" font-weight="700" fill="#23476E">
+      4. Pluggable Domain Packs
+    </text>
+    <text x="72" y="402"
+          font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+          font-size="17" fill="#23476E">
+      .phytorypack (optional)
+    </text>
+    <line x1="452" y1="360" x2="452" y2="402" stroke="#B7C4D4" stroke-width="1.5"/>
+    <text x="476" y="388"
+          font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif"
+          font-size="20" fill="#111315">
+      Pure-asset packs + read-only datasets via hostContractVersion 1.0.0
+    </text>
+  </g>
+</svg>

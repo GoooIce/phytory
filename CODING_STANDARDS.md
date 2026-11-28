@@ -1,0 +1,24 @@
+# Coding Standards
+
+Engineering standards enforced in review and CI for the Phytory base workbench.
+
+## Architecture & Boundaries
+
+- **dsh owns the agent loop.** Keep agent turn orchestration, approvals, and tool admission inside `@deepseek-ai/dsh`. Never build a parallel model-calling loop in the browser UI.
+- **No browser-persisted secrets.** Provider API keys and sensitive runtime credentials stay host-local. `localStorage` and `IndexedDB` store transient UI state only (`scripts/check_base_compliance.mjs` fails on `thoughtdag.providers` / `thoughtdag.judge` browser reads or writes).
+- **One native runtime.** Keep the workbench mounted as a single first-party Shadow DOM application served from `/thoughtdag/workbench.mjs`. Do not reintroduce iframes, `dist-app` bundles, or `postMessage` canvas bridges.
+- **Read-only local inspection.** Raw workspace files and tabular/Parquet files inspected by `workbench/dsh/db-probe.py` must be opened read-only without mutating source files.
+- **Pluggable domain isolation.** Keep domain-specific schemas, datasets, presets, and validators out of base code. Extend via `@phytory/workbench-protocols` and declarative domain-extension registries (`workbench/dsh/domain-extensions.mjs`).
+
+## Evidence & Chart Contracts
+
+- **Missing is not zero.** Never fabricate or infer uncomputed values. Surface explicit absence states (`not_run` / `missing` / `not_recorded`).
+- **Fixtures stay marked and non-citable.** Sample corpora and fixtures carry explicit provenance flags and must not impersonate validated tool results or enter audit exports.
+- **Canvas writes preserve unknown fields.** Updating node position, collapse state, dimensions, or wiring must retain unknown envelope/node/edge fields losslessly.
+- **Statistical figures stay deterministic.** Base statistical computations in `pipeline/stat_charts.py` emit explicit `analysis-chart/1` envelopes with SHA-256 data provenance and honest `python` vs. `r` runtime attribution.
+
+## Licensing & Hygiene
+
+- Every runtime dependency (npm production dependencies and Python base packages) must use MIT-compatible permissive OSI licenses.
+- Zero private network hosts (`192.168.*`, `*.local`), personal filesystem paths, or domain-specific dataset hardcodes may enter tracked base files.
+- Before pushing or opening a PR, run `make check`.

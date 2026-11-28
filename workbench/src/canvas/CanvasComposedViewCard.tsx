@@ -1,0 +1,400 @@
+import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { z } from 'zod';
+import {
+  CopilotSurface,
+  createCopilotCatalogComponent,
+  useSurfaceValue,
+  type CopilotCatalogComponent,
+} from '../lib/copilotkit-bridge.tsx';
+import type { CanvasViewAction, CanvasViewComponent } from '../../../packages/workbench-protocols/src/canvas-view-control.mjs';
+import { canvasViewNodeId, canvasViewOrder, canvasViewRequest, savedCanvasView, type CanvasViewReceipt, type SavedCanvasView } from '../lib/canvas-composed-view.ts';
+import { canvasViewFigure, resolveCanvasViewMaterial, resolveCanvasViewPair, type CanvasViewMaterial, type CanvasViewPairSelection } from '../lib/canvas-view-material.ts';
+import {
+  ChildListSchema,
+  SurfaceCatalog,
+  createResearchPreviewProcessor,
+  researchPreviewVersion as version,
+  type SurfaceModel,
+} from '../lib/research-preview-surface.ts';
+import { useWorkbench } from '../store.ts';
+import { executionKey, useCanvasExecutions } from '../lib/canvas-execution.ts';
+import { investigationVerification } from '../lib/research-verification.ts';
+import { executionLabel } from '../lib/canvas-execution-state.ts';
+import { investigationForObservation } from '../lib/research-explanations.ts';
+import { previewInvestigation, previewOpportunity } from '../lib/research-preview.ts';
+import { investigationRecordTarget, opportunityRecordTarget, resolveResearchRecord, resolveResearchRecordRequest,
+  type SavedResearchRecord } from '../lib/research-evidence-locator.ts';
+import { evidenceAnatomy } from '../lib/evidence/anatomy.ts';
+import type { EvidenceRecord } from '../lib/evidence/types.ts';
+import { useCurrentRelationReading } from '../evidence/CurrentRelationReading.tsx';
+import { EvidenceSpecimen } from '../evidence/EvidenceSpecimen.tsx';
+import { ForestPlot } from '../figures/ForestPlot.tsx';
+import { CanvasResearchSurface, CriterionExcerptAction } from './CanvasResearchSurface.tsx';
+import { CanvasComposedViewControls } from './CanvasComposedViewControls.tsx';
+import { CanvasViewComparison } from './CanvasViewComparison.tsx';
+import { ResearchVerificationBranch } from './ResearchVerificationBranch.tsx';
+import { ResearchPreview } from './ResearchPreview.tsx';
+import type { WorkbenchCardProps } from './types.ts';
+import css from './canvas-composed-view.css?inline';
+
+const surfaceId = 'composed-view';
+const catalogId = 'urn:genieyumi:canvas-composed-view:1';
+const names = { criterion: 'ViewCriterion', quote: 'ViewQuote', reading: 'ViewReading', answer: 'ViewAnswer',
+  source: 'ViewSource', figure: 'ViewFigure', status: 'ViewStatus', preset: 'ViewPreset' } as const;
+const labels = { criterion: '判据原文', quote: '引用原文', reading: '配对读数', answer: '已接收回答',
+  source: '材料出处', figure: '科学图形', status: '执行状态', preset: '完整研究组件' } as const;
+const presetLabels = { ResearchScope: '研究范围', ResearchProgress: '研究进度', EvidenceLocator: '出处和产物',
+  ResearchFigure: '科学图形', ResearchQuestions: '建议下一问', EvidenceSpecimen: '完整证据卡', InvestigationPreview: '完整调查详情' } as const;
+type Slot = { component: CanvasViewComponent; material: CanvasViewMaterial };
+const Owner = createContext<{ view: SavedCanvasView; receipt: CanvasViewReceipt } | null>(null);
+const PairChoice = createContext<{ selected: CanvasViewPairSelection | null; choose: (choice: CanvasViewPairSelection | null) => void } | null>(null);
+function usePairChoice(component: CanvasViewComponent, record: EvidenceRecord | undefined) {
+  const choice = useContext(PairChoice);
+  const selected = choice?.selected;
+  const index = record && selected?.recordId === record.id && selected.raw === record.raw ? selected.index : undefined;
+  return { index, choose: (index: number) => {
+    if (record?.kind === 'entity_relations') choice?.choose({ componentId: component.id, recordId: record.id, raw: record.raw, index });
+  }, clear: () => choice?.choose(null) };
+}
+function allows(component: CanvasViewComponent, action: CanvasViewAction) {
+  return component.actions === undefined || component.actions.includes(action);
+}
+
+function MaterialSource({ component, material }: Slot) {
+  const owner = useContext(Owner)!;
+  const { nodeId, requestNodeId } = material;
+  function open(id: string) {
+    const state = useWorkbench.getState();
+    if (state.source !== 'project' || state.projectId !== owner.view.projectId || state.switchingProject) return;
+    const current = resolveCanvasViewMaterial(state.nodes, owner.view, owner.receipt, component);
+    if (current.issue || current.nodeId !== material.nodeId || current.requestNodeId !== material.requestNodeId
+      || current.record?.raw !== material.record?.raw) return;
+    if (!state.nodes.some(node => node.id === id && !node.data.archived)) return;
+    state.focusNode(id, { savedEvidence: id === nodeId && Boolean(material.record) });
+  }
+  return <nav className="wb-composed-sources" aria-label="当前材料出处">
+    {nodeId && allows(component, 'source') && <button type="button" className="wb-source-link" data-view-source-node={nodeId} onClick={() => open(nodeId)}>查看原材料</button>}
+    {requestNodeId && requestNodeId !== nodeId && allows(component, 'source') && <button type="button" className="wb-source-link"
+      data-view-source-request={requestNodeId} onClick={() => open(requestNodeId)}>查看原请求</button>}
+    {material.quote && <small>{material.quote.attribution}</small>}
+    {material.record && <small>记录 {material.record.id} · dataset {material.record.datasetVersion ?? '未记录'}</small>}
+  </nav>;
+}
+
+/** Small read unit shares the original anatomy and row identity. */
+function PairReading({ record, nodeId, component, selectPair = true }: { record: EvidenceRecord; nodeId?: string; component: CanvasViewComponent; selectPair?: boolean }) {
+  const projectId = useWorkbench(state => state.projectId);
+  const source = useWorkbench(state => state.source ?? 'unavailable');
+  const switchingProject = useWorkbench(state => state.switchingProject);
+  const { index, choose } = useCurrentRelationReading(record, { projectId, nodeId, source, switchingProject });
+  const pairChoice = usePairChoice(component, record);
+  const selectedIndex = pairChoice.index ?? index;
+  const anatomy = useMemo(() => evidenceAnatomy(record, selectedIndex), [record, selectedIndex]);
+  const primary = anatomy.primary;
+  return <div data-view-pair-reading="">
+    {selectPair && anatomy.relations.length > 1 && <label>当前配对<select className="wb-composed-pair" data-view-select-pair=""
+      value={anatomy.primaryRelationIndex} onChange={event => { const index = Number(event.target.value); choose(index); pairChoice.choose(index); }}>
+      {anatomy.relations.map(row => <option key={row.index} value={row.index}>{row.srcText ?? '来源未记录'} → {row.dstText ?? '目标未记录'}</option>)}
+    </select></label>}
+    {selectPair && record.kind === 'entity_relations' && <button type="button" className="wb-toolbar-btn" data-view-use-pair=""
+      onClick={() => pairChoice.choose(anatomy.primaryRelationIndex)}>选用当前配对</button>}
+    {selectPair && pairChoice.index !== undefined && <button type="button" className="wb-toolbar-btn" data-view-clear-pair="" onClick={pairChoice.clear}>清除配对选择</button>}
+    <p data-view-pair="">{anatomy.currentRelation
+      ? `${anatomy.currentRelation.src ?? '来源未记录'} → ${anatomy.currentRelation.dst ?? '目标未记录'}` : anatomy.header.pairText}</p>
+    <p>{anatomy.header.conditionText} · dataset {anatomy.header.datasetVersion}</p>
+    {primary.available ? <dl className="wb-specimen-kv">
+      <dt>统计量</dt><dd data-view-stat="">{primary.statText}</dd>
+      <dt>estimate</dt><dd>{primary.estimateText}</dd>
+      <dt>95% CI</dt><dd>{primary.ciText}</dd>
+      <dt>{primary.nEffLabel}</dt><dd data-view-effective-n="">{primary.nEffText}</dd>
+      <dt>p_raw</dt><dd>{primary.pRawText}</dd>
+      <dt>{primary.pAdjDetail}</dt><dd>{primary.pAdjText}</dd>
+    </dl> : primary.negative ? <><p>{primary.negative.headline}</p><p>{primary.negative.detail}</p></>
+      : <p>统计量未记录</p>}
+    {(record.kind === 'entity_relations' || record.kind === 'evidence_bundle') && <p data-view-significance="unrecorded">配对显著性：判定未记录</p>}
+    {primary.missing.length > 0 && <p>缺值：{primary.missing.join('、')}</p>}
+  </div>;
+}
+
+function QuoteReading({ slot, ownerKey }: { slot: Slot; ownerKey: string }) {
+  const owner = useContext(Owner)!;
+  const { material, component } = slot;
+  const quote = material.quote!;
+  const pairChoice = useContext(PairChoice);
+  const nodes = useWorkbench(state => state.nodes);
+  const projectId = useWorkbench(state => state.projectId);
+  const writable = useWorkbench(state => state.source === 'project' && state.projectId === owner.view.projectId
+    && !state.readOnly && !state.presentation && !state.switchingProject);
+  const requestId = material.requestNodeId;
+  const execution = useCanvasExecutions(state => requestId ? state.views[executionKey(owner.view.projectId, requestId)] : undefined);
+  type Prefill = NonNullable<Parameters<typeof ResearchVerificationBranch>[0]['prefill']>;
+  const [picked, setPicked] = useState<Prefill | null>(null);
+  const [preparing, setPreparing] = useState(false);
+  const [issue, setIssue] = useState('');
+  const context = { projectId, selectedId: execution?.execution.nodeId ?? null, nodes };
+  const source = execution && investigationVerification(execution, context);
+  const pair = pairChoice?.selected && requestId ? resolveCanvasViewPair(nodes, owner.view, owner.receipt, pairChoice.selected, requestId) : null;
+  const collectionInView = owner.receipt.declaration.components.some(item =>
+    ['reading', 'figure', 'preset'].includes(item.kind) && resolveCanvasViewMaterial(nodes, owner.view, owner.receipt, item).record?.kind === 'entity_relations');
+  const needsPair = material.record?.kind === 'entity_relations' || !material.record && collectionInView;
+  const pairNodeId = pair?.nodeId ?? (material.record?.kind === 'evidence_bundle' ? material.nodeId : undefined);
+  const pairIssue = pair?.issue ?? (material.record?.kind === 'evidence_bundle' && pair?.nodeId && pair.nodeId !== material.nodeId
+    ? '所选集合配对与这段配对证据不同，请从所选配对的原文起草。'
+    : needsPair && !pairNodeId ? '请先明确选择集合中的配对，再引用原文。' : undefined);
+  const canPrepare = writable && source && !pairIssue && (!pairNodeId || source.pairs.some(item => item.nodeId === pairNodeId));
+  const currentPick = picked?.text === quote.text && picked.predictionCallId === quote.predictionCallId
+    && picked.publicationCallId === quote.publicationCallId && picked.pairNodeId === pairNodeId ? picked : null;
+  const pick = (text: string, start: number, end: number) => {
+    const state = useWorkbench.getState();
+    const fresh = resolveCanvasViewMaterial(state.nodes, owner.view, owner.receipt, component);
+    const freshPair = pairChoice?.selected && requestId ? resolveCanvasViewPair(state.nodes, owner.view, owner.receipt, pairChoice.selected, requestId) : null;
+    if (!writable || state.projectId !== owner.view.projectId || state.readOnly || state.switchingProject
+      || fresh.issue || !fresh.quote || fresh.quote.text !== text || fresh.quote.predictionCallId !== quote.predictionCallId
+      || fresh.quote.publicationCallId !== quote.publicationCallId || freshPair?.issue || freshPair?.nodeId !== pair?.nodeId
+      || pairIssue || start < 0 || end <= start || end > text.length) {
+      setIssue('原文或来源已变化，请重新读取并选择。'); return;
+    }
+    setPicked({ text, start, end, predictionCallId: quote.predictionCallId, publicationCallId: quote.publicationCallId,
+      ...(pairNodeId ? { pairNodeId } : {}) });
+    setPreparing(false); setIssue('');
+  };
+  return <>
+    {material.record?.kind === 'entity_relations' && allows(component, 'select_pair')
+      && <PairReading component={component} record={material.record} nodeId={material.nodeId} />}
+    <CriterionExcerptAction.Provider value={writable && allows(component, 'quote') ? pick : null}>
+      <CanvasResearchSurface owner={ownerKey} value={{ kind: 'criterionSource', text: quote.text, source: quote.attribution }} />
+    </CriterionExcerptAction.Provider>
+    {currentPick && <blockquote className="wb-composed-excerpt" data-view-quoted-range={`${currentPick.start}:${currentPick.end}`}>
+      {currentPick.text.slice(currentPick.start, currentPick.end)}
+    </blockquote>}
+    {writable && allows(component, 'draft_verification') && <button type="button" className="wb-toolbar-btn" data-view-draft-verification="" disabled={!currentPick || !canPrepare}
+      onClick={() => setPreparing(true)}>从选中原文起草核验</button>}
+    {currentPick && !canPrepare && <p role="status">尚无可核对的核验配对或原生调查记录，请查看原请求。</p>}
+    {pairIssue && <p role="status" data-view-pair-issue="">{pairIssue}</p>}
+    {preparing && currentPick && canPrepare && allows(component, 'draft_verification') && <ResearchVerificationBranch key={JSON.stringify([ownerKey, currentPick])}
+      view={execution} context={context} prefill={currentPick} />}
+    {issue && <p role="alert">{issue}</p>}
+  </>;
+}
+
+/** The declaration chooses a named native preset. Its data still belongs to
+ * the resolved request and the original successful native receipts. */
+function PresetReading({ slot, ownerKey }: { slot: Slot; ownerKey: string }) {
+  const { component, material } = slot;
+  const owner = useContext(Owner)!;
+  const nodes = useWorkbench(state => state.nodes);
+  const pairChoice = usePairChoice(component, material.record);
+  const native = useCanvasExecutions(state => material.requestNodeId
+    ? state.views[executionKey(owner.view.projectId, material.requestNodeId)] : undefined);
+  const preset = component.kind === 'preset' ? component.preset : undefined;
+  if (!preset || preset === 'EvidenceSpecimen') return material.record
+    ? <EvidenceSpecimen record={material.record} answerNodeId={material.nodeId} variant="full" savedEvidence actions={component.actions}
+      relationIndex={pairChoice.index} onRelationChange={pairChoice.choose} />
+    : <p role="status">{material.status ?? '尚无可核对的完整证据卡。'}</p>;
+  const context = { projectId: owner.view.projectId, selectedId: native?.execution.nodeId ?? null, nodes };
+  if (!native || !resolveResearchRecordRequest(native.execution, native, context).ok) {
+    return <p role="status">无法核对此预设对应的原请求与执行尝试。</p>;
+  }
+  const run = native.execution;
+  if (!run.task || !run.requestId) return <p role="status">此预设所需的研究任务尚未记录。</p>;
+  const selection = { owner: { projectId: owner.view.projectId, requestNodeId: run.nodeId },
+    task: { taskId: run.task.taskId, attemptId: run.attemptId, requestId: run.requestId },
+    datasetVersion: run.task.datasetVersion, sourceUrl: run.task.sourceUrl, readFailed: Boolean(native.readError) };
+  const investigation = native.investigation ? investigationForObservation(native.investigation, native) : undefined;
+  const preview = investigation ? previewInvestigation(investigation, selection)
+    : native.opportunity ? previewOpportunity(native.opportunity, selection) : null;
+  if (!preview) return <p role="status">此预设所需的研究记录尚未接收。</p>;
+  const sources = new Map<string, () => void>();
+  const recordOwner = { projectId: owner.view.projectId, requestNodeId: run.nodeId, attemptId: run.attemptId };
+  function link(sourceId: string, target: SavedResearchRecord) {
+    if (!allows(component, 'source') || !resolveResearchRecord(target, run, native, context).ok) return;
+    sources.set(sourceId, () => {
+      const state = useWorkbench.getState();
+      if (state.projectId !== owner.view.projectId || state.source !== 'project' || state.switchingProject) return;
+      const current = useCanvasExecutions.getState().views[executionKey(owner.view.projectId, run.nodeId)];
+      const resolved = resolveResearchRecord(target, run, current, { projectId: state.projectId, selectedId: run.nodeId, nodes: state.nodes });
+      if (resolved.ok) state.focusNode(resolved.nodeId, { savedEvidence: target.kind === 'scientific' });
+    });
+  }
+  for (const artifact of investigation?.artifacts ?? []) link(artifact.identity.publicationCallId, investigationRecordTarget(recordOwner, artifact));
+  for (const receipt of native.opportunity?.receipts ?? []) {
+    const target = opportunityRecordTarget(recordOwner, receipt);
+    link(receipt.binding.publicationCallId, target);
+    for (const snapshot of [...receipt.sourceSnapshots, ...receipt.profileSnapshots]) link(snapshot.callId, target);
+  }
+  return <ResearchPreview owner={ownerKey} data={preview.data} figures={preview.figures} sources={sources}
+    preset={preset === 'InvestigationPreview' ? undefined : preset} actions={component.actions} />;
+}
+
+function MaterialReading({ slot }: { slot: Slot }) {
+  const { component, material } = slot;
+  const owner = useContext(Owner)!;
+  if (material.issue) return <p role="status" data-view-material-issue="">{material.issue}</p>;
+  const key = JSON.stringify([owner.view.projectId, owner.view.viewId, owner.receipt.callId, component.id, material.nodeId]);
+  switch (component.kind) {
+    case 'criterion':
+    case 'quote':
+      return material.quote ? <QuoteReading key={key} slot={slot} ownerKey={key} />
+        : <p role="status">{material.status ?? '尚无可核对的原文。'}</p>;
+    case 'reading':
+      return material.record ? <PairReading record={material.record} nodeId={material.nodeId} component={component} selectPair={allows(component, 'select_pair')} />
+        : <p role="status">{material.status ?? '尚无可核对的配对读数。'}</p>;
+    case 'answer':
+      return material.quote ? <CanvasResearchSurface owner={key} value={{ kind: 'interpretation', text: material.quote.text }} />
+        : <p role="status">{material.status ?? '尚无已接收的判读原文。'}</p>;
+    case 'preset':
+      return <PresetReading slot={slot} ownerKey={key} />;
+    case 'figure': {
+      if (!material.record) return <p role="status">{material.status ?? '尚无可核对的图形记录。'}</p>;
+      const figure = canvasViewFigure(material.record);
+      return <>{'plot' in figure && figure.plot ? <ForestPlot rows={figure.plot.rows} title={figure.plot.title} />
+        : <><p role="status" data-view-figure-issue="">{figure.issue}</p>
+          <PairReading record={material.record} nodeId={material.nodeId} component={component} selectPair={allows(component, 'select_pair')} /></>}</>;
+    }
+    case 'source': return <p>{material.status ?? material.quote?.attribution ?? '保留原记录身份，使用下方入口查阅。'}</p>;
+    case 'status': return <p role="status">{material.status ?? '执行状态未记录'}</p>;
+  }
+}
+
+function SlotReading({ slot }: { slot: Slot }) {
+  const owner = useContext(Owner)!;
+  const nodes = useWorkbench(state => state.nodes);
+  const label = slot.component.kind === 'preset' && slot.component.preset ? presetLabels[slot.component.preset] : labels[slot.component.kind];
+  return <section className="wb-composed-slot" data-view-component={slot.component.id} data-view-kind={slot.component.kind}
+    data-view-preset={slot.component.kind === 'preset' ? slot.component.preset ?? 'EvidenceSpecimen' : undefined}
+    data-view-material-node={slot.material.nodeId} data-view-material-record={slot.material.record?.id}
+    aria-label={label}>
+    <h3>{label}</h3>
+    <MaterialReading slot={slot} />
+    {slot.material.quote && !['quote', 'criterion'].includes(slot.component.kind) && slot.component.actions?.includes('quote')
+      ? <details data-view-material-quote=""><summary>引用当前材料原文</summary>
+        <QuoteReading slot={slot} ownerKey={JSON.stringify([owner.view.projectId, owner.receipt.callId, slot.component.id, 'quote-action'])} />
+      </details> : null}
+    {slot.material.history?.length ? <details data-view-quote-history=""><summary>历史预测原文（{slot.material.history.length}）</summary>
+      {slot.material.history.map(item => <section key={item.predictionCallId} data-view-history-prediction={item.predictionCallId}>
+        <p>{item.attribution}</p><pre className="wb-criterion-original" tabIndex={0}>{item.text}</pre>
+      </section>)}
+    </details> : null}
+    {slot.material.attempts?.length ? <details data-view-attempts=""><summary>核验尝试（{slot.material.attempts.length}）</summary>
+      <ol>{slot.material.attempts.map(attempt => {
+        const node = nodes.find(item => item.id === attempt.nodeId && !item.data.archived);
+        const run = node?.data.canvasExecution;
+        const valid = run?.projectId === owner.view.projectId && run.attemptId === attempt.attemptId && run.requestId === attempt.requestId;
+        return <li key={JSON.stringify([attempt.nodeId, attempt.attemptId, attempt.requestId])} data-view-attempt={attempt.attemptId}>
+          <p>{attempt.label}</p><p>请求 {attempt.requestId} · 尝试 {attempt.attemptId}</p>
+          <p role="status">{valid ? executionLabel(run) : '无法核对此次尝试的当前状态。'}</p>
+          {allows(slot.component, 'source') && <button type="button" className="wb-source-link" disabled={!valid} data-view-attempt-node={attempt.nodeId} onClick={() => {
+            const state = useWorkbench.getState();
+            const current = state.nodes.find(item => item.id === attempt.nodeId && !item.data.archived)?.data.canvasExecution;
+            if (state.source === 'project' && state.projectId === owner.view.projectId && !state.switchingProject
+              && current?.attemptId === attempt.attemptId && current.requestId === attempt.requestId) state.focusNode(attempt.nodeId);
+          }}>查看此次核验请求</button>}
+        </li>;
+      })}</ol>
+    </details> : null}
+    {!slot.material.issue && <MaterialSource {...slot} />}
+  </section>;
+}
+
+function DeclarationHistory({ view, receipt }: { view: SavedCanvasView; receipt: CanvasViewReceipt }) {
+  const [open, setOpen] = useState(false);
+  return <details data-view-declaration-history={receipt.callId} open={open} onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>历史展示 · 第 {receipt.turn} 回合 · {receipt.callId}</summary>
+    <p>请求 {receipt.requestId} · 尝试 {receipt.attemptId} · 原生事件 {receipt.callSeq}–{receipt.resultSeq}</p>
+    {open && <ComposedSurface view={view} receipt={receipt} />}
+  </details>;
+}
+
+const catalog = new SurfaceCatalog<CopilotCatalogComponent>(catalogId, version, [
+  ...(['row', 'column'] as const).map(direction => createCopilotCatalogComponent({
+    name: direction === 'row' ? 'ViewRow' : 'ViewColumn', schema: z.object({ children: ChildListSchema }).strict(),
+  }, ({ context, buildChild }) => {
+    const children = context.componentModel.properties.children as string[];
+    return <div className="wb-composed-layout" data-composed-layout={direction}>
+      {children.map(id => <div key={id}>{buildChild(id)}</div>)}
+    </div>;
+  })),
+  ...Object.entries(names).map(([kind, name]) => createCopilotCatalogComponent({ name,
+    schema: z.object({ material: z.string().regex(/^\/materials\/slot\d+$/) }).strict(),
+  }, ({ context }) => {
+    const path = context.componentModel.properties.material as string;
+    const slot = useSurfaceValue<Slot>(context.dataModel, path);
+    return slot?.component.kind === kind ? <SlotReading slot={slot} /> : null;
+  })),
+]);
+
+function ComposedSurface({ view, receipt }: { view: SavedCanvasView; receipt: CanvasViewReceipt }) {
+  const nodes = useWorkbench(state => state.nodes);
+  const components = useMemo(() => canvasViewOrder(view, receipt), [view, receipt]);
+  const [surface, setSurface] = useState<SurfaceModel<CopilotCatalogComponent> | null>(null);
+  const [issue, setIssue] = useState('');
+  const [selectedPair, choosePair] = useState<CanvasViewPairSelection | null>(null);
+  const active = useRef<ReturnType<typeof createResearchPreviewProcessor<CopilotCatalogComponent>> | null>(null);
+  useLayoutEffect(() => {
+    const processor = createResearchPreviewProcessor(catalog);
+    try {
+      processor.processMessages({ version, createSurface: { surfaceId, catalogId, components: [
+        { id: 'root', component: receipt.declaration.layout === 'row' ? 'ViewRow' : 'ViewColumn',
+          children: components.map((_, index) => `slot${index}`) },
+        ...components.map((component, index) => ({ id: `slot${index}`, component: names[component.kind], material: `/materials/slot${index}` })),
+      ] } });
+      active.current = processor;
+      setSurface(processor.getSurface(surfaceId) ?? null);
+      setIssue('');
+    } catch {
+      setSurface(null);
+      setIssue('研究视图暂时无法呈现，可从原请求查阅材料。');
+    }
+    return () => { active.current = null; processor.dispose(); };
+  }, [components, receipt.declaration.layout]);
+  useLayoutEffect(() => {
+    const processor = active.current;
+    if (!processor) return;
+    try {
+      processor.processMessages({ version, updateDataModel: { surfaceId, path: '/materials', value:
+        Object.fromEntries(components.map((component, index) => [`slot${index}`, {
+          component, material: resolveCanvasViewMaterial(nodes, view, receipt, component),
+        }])) } });
+    } catch {
+      setSurface(null); setIssue('研究材料无法核对，请查阅原请求。');
+    }
+  }, [components, nodes, view, receipt]);
+  return <div data-composed-runtime={surface ? 'copilotkit' : issue ? 'unavailable' : 'pending'}>
+    <Owner.Provider value={{ view, receipt }}><PairChoice.Provider value={{ selected: selectedPair, choose: choosePair }}>
+      {surface ? <CopilotSurface surface={surface} /> : <p role="status">{issue || '正在组织研究视图…'}</p>}
+    </PairChoice.Provider></Owner.Provider>
+  </div>;
+}
+
+export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProps) {
+  const projectId = useWorkbench(state => state.projectId);
+  const nodes = useWorkbench(state => state.nodes);
+  const view = savedCanvasView(data.canvasResearchView);
+  const receipt = view?.declarations.at(-1);
+  const available = view && receipt && id === canvasViewNodeId(view.ownerNodeId, view.viewId)
+    && view.projectId === projectId && canvasViewRequest(nodes, view.projectId, receipt);
+  return <div className={`wb-node wb-node--thought wb-composed-view${selected ? ' is-selected' : ''}`}
+    data-workbench-node-id={id} data-canvas-composed-view={id} data-composed-view-id={view?.viewId} role="group" tabIndex={0}
+    aria-label="禾络研究视图" onClick={() => useWorkbench.getState().select(id)} onKeyDown={event => {
+      if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) {
+        event.preventDefault(); useWorkbench.getState().select(id);
+      }
+    }}>
+    <style>{css}</style>
+    <header className="wb-node-head drag-handle"><span className="wb-pill wb-pill--material">禾络研究视图</span>
+      {available && <CanvasComposedViewControls nodeId={id} view={view} />}
+    </header>
+    <div className="wb-composed-body nodrag nopan nowheel" onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
+      {available ? <>
+        <details className="wb-composed-origin"><summary>展示声明与原生回合</summary>
+          <p data-composed-view-identity="">{view.viewId}</p>
+          <p>请求 {receipt.requestId} · 尝试 {receipt.attemptId} · 第 {receipt.turn} 回合 · 调用 {receipt.callId}</p>
+          <button type="button" className="wb-source-link" onClick={() => useWorkbench.getState().focusNode(view.ownerNodeId)}>回到原请求</button>
+        </details>
+        <ComposedSurface view={view} receipt={receipt} />
+        <CanvasViewComparison nodeId={id} view={view} />
+        {view.declarations.slice(0, -1).map(previous => <DeclarationHistory key={previous.callId} view={view} receipt={previous} />)}
+      </> : <p role="status">无法核对视图声明对应的项目、请求或执行尝试。</p>}
+    </div>
+  </div>;
+}

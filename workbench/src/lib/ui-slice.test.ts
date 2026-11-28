@@ -1,0 +1,139 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  DEFAULT_VIEWPORT,
+  MAX_ZOOM,
+  MIN_ZOOM,
+  parseUiSlice,
+  parseViewport,
+  serializeUiSlice,
+} from './ui-slice.ts';
+
+test('a missing slice falls back to canvas, no selection, default camera', () => {
+  const parsed = parseUiSlice(null);
+  assert.equal(parsed.slice.route, 'canvas');
+  assert.equal(parsed.slice.selectedId, null);
+  assert.deepEqual(parsed.slice.selectedIds, []);
+  assert.deepEqual(parsed.slice.viewport, DEFAULT_VIEWPORT);
+  assert.equal(parsed.restoredRoute, false);
+  assert.equal(parsed.restoredSelection, false);
+  assert.equal(parsed.restoredViewport, false);
+});
+
+test('corrupt JSON and unknown routes are tolerated', () => {
+  assert.equal(parseUiSlice('{not json').slice.route, 'canvas');
+  assert.equal(parseUiSlice(JSON.stringify({ route: 'settings' })).slice.route, 'canvas');
+});
+
+test('a valid slice round-trips, including multi-selection and route', () => {
+  const raw = serializeUiSlice({
+    route: 'evidence',
+    selectedId: 'node-2',
+    selectedIds: ['node-1', 'node-2'],
+    viewport: { x: -120, y: 34, zoom: 0.75 },
+  });
+  const parsed = parseUiSlice(raw);
+  assert.deepEqual(parsed.slice, {
+    route: 'evidence',
+    selectedId: 'node-2',
+    selectedIds: ['node-2', 'node-1'],
+    viewport: { x: -120, y: 34, zoom: 0.75 },
+  });
+  assert.equal(parsed.restoredRoute, true);
+  assert.equal(parsed.restoredSelection, true);
+  assert.equal(parsed.restoredViewport, true);
+});
+
+test('the recall, sessions, runs and aux routes are valid internal routes', () => {
+  for (const route of ['recall', 'sessions', 'runs', 'aux', 'hypotheses', 'review', 'governance']) {
+    const parsed = parseUiSlice(JSON.stringify({ route }));
+    assert.equal(parsed.slice.route, route);
+    assert.equal(parsed.restoredRoute, true);
+  }
+});
+
+test('a legacy single selection is promoted into the id list', () => {
+  const parsed = parseUiSlice(JSON.stringify({ route: 'canvas', selectedId: 'node-1' }));
+  assert.equal(parsed.slice.selectedId, 'node-1');
+  assert.deepEqual(parsed.slice.selectedIds, ['node-1']);
+});
+
+test('an empty selection string normalizes to null', () => {
+  const parsed = parseUiSlice(JSON.stringify({ route: 'canvas', selectedId: '' }));
+  assert.equal(parsed.slice.selectedId, null);
+  assert.equal(parsed.restoredSelection, false);
+});
+
+test('viewport zoom is clamped and non-finite values are rejected', () => {
+  assert.deepEqual(parseViewport({ x: 1, y: 2, zoom: 9 }), { x: 1, y: 2, zoom: MAX_ZOOM });
+  assert.deepEqual(parseViewport({ x: 1, y: 2, zoom: 0.001 }), { x: 1, y: 2, zoom: MIN_ZOOM });
+  assert.equal(parseViewport({ x: Number.NaN, y: 2, zoom: 1 }), null);
+  assert.equal(parseViewport({ x: 1, y: 2, zoom: 0 }), null);
+  assert.equal(parseViewport('nope'), null);
+});
+
+test('a corrupt camera does not mark the viewport as restored', () => {
+  const parsed = parseUiSlice(JSON.stringify({
+    route: 'research',
+    viewport: { x: 0, y: 0, zoom: -1 },
+  }));
+  assert.equal(parsed.slice.route, 'research');
+  assert.deepEqual(parsed.slice.viewport, DEFAULT_VIEWPORT);
+  assert.equal(parsed.restoredViewport, false);
+});
+
+test('reading identity and filters survive reload without persisting payloads or secrets', () => {
+  const parsed = parseUiSlice(JSON.stringify({
+    route: 'hypotheses',
+    reading: {
+      hypotheses: { id: 'hyp-1', revision: 1, condition: 'ln', dataset: 'ds-old', statuses: ['supported'], scope: 'all', offset: 50, pair: 'gene:g|metabolite:m', sort: 'floor_desc', evidence: { secret: 'payload' }, token: 'bearer-secret' },
+      runs: { token: 'opaque-run-id', root: 'root-1' },
+      sessions: { id: 'chosen-session' },
+      credentials: 'secret',
+    },
+  }));
+  assert.equal(parsed.slice.reading?.hypotheses?.id, 'hyp-1');
+  assert.equal(parsed.slice.reading?.hypotheses?.revision, 1);
+  assert.equal(parsed.slice.reading?.hypotheses?.offset, 50);
+  assert.equal(parsed.slice.reading?.runs?.locator, 'opaque-run-id');
+  const saved = serializeUiSlice(parsed.slice);
+  assert.equal(saved.includes('bearer-secret'), false);
+  assert.equal(saved.includes('credentials'), false);
+  assert.equal(saved.includes('payload'), false);
+  assert.deepEqual(parseUiSlice(saved).slice.reading, parsed.slice.reading);
+});
+
+
+test('legacy run tokens migrate to public locators and URL/path/auth fields never enter the reading slice', () => {
+  const parsed = parseUiSlice(JSON.stringify({ version: 3, route: 'runs', reading: {
+    runs: { token: '0123456789abcdef01234567', root: 'root-two', run_id: 'display-name', authorization: 'bearer-secret' },
+  } }));
+  assert.deepEqual(parsed.slice.reading?.runs, { locator: '0123456789abcdef01234567', root: 'root-two' });
+  const saved = serializeUiSlice(parsed.slice);
+  assert.doesNotMatch(saved, /"token"|authorization|bearer-secret|display-name/);
+  assert.deepEqual(parseUiSlice(saved).slice.reading, parsed.slice.reading);
+  for (const locator of ['/private/runs/run-a', 'https://host/?token=secret', '?token=secret', 'token=secret', '..%2Fprivate']) {
+    const invalid = parseUiSlice(JSON.stringify({ route: 'runs', reading: { runs: { locator, root: '/private/runs' } } }));
+    assert.deepEqual(invalid.slice.reading?.runs, { locator: null, root: '' });
+  }
+});
+
+test('an added root retains the host public added:N identity across reload', () => {
+  const parsed = parseUiSlice(JSON.stringify({ route: 'runs', reading: { runs: {
+    locator: 'public-run-locator', root: 'added:2',
+  } } }));
+  assert.deepEqual(parsed.slice.reading?.runs, { locator: 'public-run-locator', root: 'added:2' });
+  assert.deepEqual(parseUiSlice(serializeUiSlice(parsed.slice)).slice.reading?.runs, {
+    locator: 'public-run-locator', root: 'added:2',
+  });
+});
+
+test('an explicitly unrecorded revision survives serialization separately from an unresolved current request', () => {
+  const parsed = parseUiSlice(JSON.stringify({ route: 'hypotheses', reading: { hypotheses: {
+    id: 'hyp-missing-revision', revision: null, revisionUnrecorded: true,
+  } } }));
+  assert.equal(parsed.slice.reading?.hypotheses?.revisionUnrecorded, true);
+  assert.equal(parseUiSlice(serializeUiSlice(parsed.slice)).slice.reading?.hypotheses?.revisionUnrecorded, true);
+  const legacy = parseUiSlice(JSON.stringify({ reading: { hypotheses: { id: 'hyp-current', revision: null } } }));
+  assert.equal(legacy.slice.reading?.hypotheses?.revisionUnrecorded, undefined);
+});

@@ -1,0 +1,127 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useWorkbench } from '../store.ts';
+import { KIND_LABEL } from './node-meta.ts';
+
+export interface CanvasQuickSearchProps {
+  open: boolean;
+  root: ShadowRoot | Document | null;
+  onClose: () => void;
+  onNewNode: () => void;
+  onImport: () => void;
+}
+
+export function CanvasQuickSearch({ open, root, onClose, onNewNode, onImport }: CanvasQuickSearchProps) {
+  const nodes = useWorkbench(state => state.nodes);
+  const focusNode = useWorkbench(state => state.focusNode);
+  const autoLayoutGraph = useWorkbench(state => state.autoLayoutGraph);
+  const requestFit = useWorkbench(state => state.requestFit);
+  const [query, setQuery] = useState('');
+  const [activeIndex, setActiveIndex] = useState(0);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!open || !dialog) return;
+    setQuery('');
+    setActiveIndex(0);
+    if (!dialog.open) {
+      try { dialog.showModal(); } catch { dialog.setAttribute('open', ''); }
+    }
+    requestAnimationFrame(() => inputRef.current?.focus());
+    return () => { if (dialog.open) dialog.close(); };
+  }, [open]);
+
+  const items = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const commands = [
+      { id: 'cmd:new', label: '新建对话节点', meta: '命令', run: () => { onClose(); onNewNode(); } },
+      { id: 'cmd:import', label: '导入文件或文件夹', meta: '命令', run: () => { onClose(); onImport(); } },
+      { id: 'cmd:layout', label: '自动横向布局', meta: '命令', run: () => { onClose(); autoLayoutGraph(); } },
+      { id: 'cmd:fit', label: '适应视图', meta: '快捷键 F', run: () => { onClose(); requestFit(); } },
+    ];
+    const nodeItems = nodes
+      .filter(node => !node.data.archived && node.data.sessionCopyRemoved !== true)
+      .map(node => {
+        const label = (node.data.question || node.data.summary || node.data.response || node.id).split('\n')[0].slice(0, 72);
+        const kind = KIND_LABEL[node.data.kind] ?? node.data.kind;
+        const haystack = `${label} ${node.data.response} ${node.data.summary} ${node.id}`.toLowerCase();
+        return {
+          id: `node:${node.id}`,
+          label,
+          meta: kind,
+          haystack,
+          run: () => {
+            onClose();
+            focusNode(node.id);
+          },
+        };
+      });
+    const matchedNodes = q
+      ? nodeItems.filter(item => item.haystack.includes(q))
+      : nodeItems.slice(0, 12);
+    const matchedCommands = q
+      ? commands.filter(item => `${item.label} ${item.meta}`.toLowerCase().includes(q))
+      : commands;
+    return [...matchedNodes, ...matchedCommands];
+  }, [query, nodes, onClose, onNewNode, onImport, autoLayoutGraph, requestFit, focusNode]);
+
+  if (!open || !root) return null;
+  const target = root instanceof Document ? root.body : root;
+
+  return createPortal(
+    <dialog
+      ref={dialogRef}
+      className="wb-root wb-quick-search-dialog nodrag nopan nowheel"
+      data-canvas-quick-search=""
+      aria-label="画布速查"
+      onCancel={event => { event.preventDefault(); onClose(); }}
+      onClick={event => { if (event.target === event.currentTarget) onClose(); }}
+      onKeyDown={event => {
+        event.stopPropagation();
+        if (event.key === 'ArrowDown') {
+          event.preventDefault();
+          setActiveIndex(idx => (items.length ? (idx + 1) % items.length : 0));
+        } else if (event.key === 'ArrowUp') {
+          event.preventDefault();
+          setActiveIndex(idx => (items.length ? (idx - 1 + items.length) % items.length : 0));
+        } else if (event.key === 'Enter' && items.length > 0) {
+          event.preventDefault();
+          items[Math.min(activeIndex, items.length - 1)]?.run();
+        }
+      }}
+    >
+      <div className="wb-quick-search-input-wrap">
+        <input
+          ref={inputRef}
+          type="search"
+          className="wb-quick-search-input"
+          data-canvas-quick-search-input=""
+          placeholder="搜索当前画布节点或命令…（↑↓ 选择，Enter 定位，Esc 关闭）"
+          value={query}
+          onChange={event => { setQuery(event.target.value); setActiveIndex(0); }}
+        />
+        <button type="button" className="wb-toolbar-btn" onClick={onClose}>关闭</button>
+      </div>
+      <div className="wb-quick-search-list" role="listbox" aria-label="匹配结果">
+        {items.length === 0 ? (
+          <div className="wb-quick-search-item"><span>没有匹配的节点或命令</span></div>
+        ) : items.map((item, idx) => (
+          <button
+            key={item.id}
+            type="button"
+            role="option"
+            aria-selected={idx === activeIndex}
+            className={`wb-quick-search-item${idx === activeIndex ? ' is-active' : ''}`}
+            onClick={item.run}
+          >
+            <span>{item.label}</span>
+            <span className="wb-quick-search-meta">{item.meta}</span>
+          </button>
+        ))}
+      </div>
+    </dialog>,
+    target,
+  );
+}

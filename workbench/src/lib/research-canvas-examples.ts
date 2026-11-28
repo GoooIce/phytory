@@ -1,0 +1,430 @@
+import { useWorkbench, placeCanvasNodes } from '../store.ts';
+import { decodeGraph, type WorkbenchNode } from './model.ts';
+import { prepareCanvasDraft } from './canvas-drafts.ts';
+import { saveCanvasQuestionDraft } from './canvas-draft-store.ts';
+import { DEFAULT_RESEARCH_LIMITS } from './research-task.ts';
+import {
+  getDomainCanvasExamples,
+  type DomainCanvasExampleDescriptor,
+  type DomainCanvasExampleQuestion,
+  type DomainCanvasExampleSourceReturn,
+} from './domain-extensions.ts';
+
+export type ResearchCanvasExampleId = string;
+
+export interface ResearchCanvasExample {
+  version: 1;
+  id: ResearchCanvasExampleId;
+  step: string;
+  fixture: true;
+  completed?: boolean;
+  native?: boolean;
+}
+
+export interface ResearchCanvasFollowUp {
+  version: 1;
+  sourceNodeId: string;
+  key: string;
+  draftText?: string;
+}
+
+export type ResearchCanvasQuestion = DomainCanvasExampleQuestion;
+export type ResearchCanvasSourceReturn = DomainCanvasExampleSourceReturn;
+
+function findDomainExample(id: string | undefined): DomainCanvasExampleDescriptor | undefined {
+  if (!id) return undefined;
+  return getDomainCanvasExamples().find((entry) => entry.id === id);
+}
+
+export function researchCanvasExample(node: Pick<WorkbenchNode, 'data'> | undefined): ResearchCanvasExample | null {
+  const raw = node?.data.researchCanvasExample;
+  if (!raw || typeof raw !== 'object') return null;
+  const value = raw as Partial<ResearchCanvasExample>;
+  if (value.version !== 1 || value.fixture !== true || typeof value.step !== 'string' || typeof value.id !== 'string') {
+    return null;
+  }
+  if (value.id === 'excerpt-derivation' || findDomainExample(value.id) !== undefined) {
+    return value as ResearchCanvasExample;
+  }
+  return null;
+}
+
+/** Direct saved sources, never inferred from a newer sibling or answer text. */
+export function researchCanvasSourceReturns(nodeId: string): ResearchCanvasSourceReturn[] {
+  const { nodes } = useWorkbench.getState();
+  const node = nodes.find((item) => item.id === nodeId);
+  if (!node) return [];
+  const example = researchCanvasExample(node);
+  const descriptor = findDomainExample(example?.id);
+  return descriptor?.sourceReturns ? descriptor.sourceReturns(node, nodes) : [];
+}
+
+export function openResearchCanvasSource(nodeId: string, sourceId: string): void {
+  if (!researchCanvasSourceReturns(nodeId).some((source) => source.nodeId === sourceId && source.available)) {
+    throw new Error('这条汇总来源已不可用');
+  }
+  useWorkbench.getState().focusNode(sourceId);
+}
+
+function writableCanvas() {
+  const state = useWorkbench.getState();
+  if (
+    !state.ready
+    || state.source !== 'project'
+    || !state.projectId
+    || state.readOnly
+    || state.presentation
+    || state.switchingProject
+    || state.projectRecovery
+  ) {
+    throw new Error('请先打开可编辑的画布');
+  }
+  return { ...state, projectId: state.projectId };
+}
+
+const EXCERPT_DEMO_CHART_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 112" width="320" height="112">`
+  + `<rect width="320" height="112" rx="8" fill="#faf9f7"/>`
+  + `<text x="14" y="24" font-family="system-ui,sans-serif" font-size="12" fill="#5f5a54">图 1  去重后的记录数</text>`
+  + `<text x="14" y="57" font-family="system-ui,sans-serif" font-size="12" fill="#5f5a54">甲组</text>`
+  + `<rect x="52" y="45" width="132" height="16" rx="4" fill="#6b5ce7"/>`
+  + `<text x="192" y="57" font-family="system-ui,sans-serif" font-size="12" fill="#1a1a1a">12 条</text>`
+  + `<text x="14" y="90" font-family="system-ui,sans-serif" font-size="12" fill="#5f5a54">乙组</text>`
+  + `<rect x="52" y="78" width="198" height="16" rx="4" fill="#6b5ce7"/>`
+  + `<text x="258" y="90" font-family="system-ui,sans-serif" font-size="12" fill="#1a1a1a">18 条</text>`
+  + `</svg>`,
+)}`;
+
+/** Explicit example insertion never fetches data, calls an agent or replaces a canvas. */
+export function installResearchCanvasExample(
+  id: ResearchCanvasExampleId,
+  options: { sourceNodeIds?: string[] } = {},
+): string {
+  const state = writableCanvas();
+  const sourceNodeIds = [...new Set(options.sourceNodeIds ?? [])];
+  if (sourceNodeIds.some((sourceId) => !state.nodes.some((node) => node.id === sourceId && !node.data.archived))) {
+    throw new Error('所选材料已不可用，请重新选择');
+  }
+  if (id === 'excerpt-derivation') {
+    const suffix = crypto.randomUUID().slice(0, 8);
+    const pdfId = `demo-pdf-${suffix}`;
+    const quoteId = `demo-quote-${suffix}`;
+    const cropId = `demo-crop-${suffix}`;
+    const turnId = `research-example-${suffix}`;
+    const baseY = state.nodes.length ? Math.max(...state.nodes.map((item) => item.position.y)) + 340 : 40;
+    const graph = decodeGraph({
+      nodes: [
+        {
+          id: pdfId,
+          position: { x: 40, y: baseY + 10 },
+          width: 310,
+          data: { kind: 'file', question: '样本计数记录.pdf', attachmentNames: ['样本计数记录.pdf'] },
+        },
+        {
+          id: quoteId,
+          position: { x: 240, y: baseY + 55 },
+          width: 330,
+          data: {
+            kind: 'note',
+            question: '每组内，同一编号的重复记录只计一次。',
+            researchExcerpt: { version: 1, kind: 'pdf-text', sourceNodeId: pdfId, filename: '样本计数记录.pdf', page: 1 },
+          },
+        },
+        {
+          id: cropId,
+          position: { x: 370, y: baseY + 280 },
+          width: 340,
+          data: {
+            kind: 'note',
+            question: '图 1 去重后的记录数（甲组 12 条，乙组 18 条）',
+            researchExcerpt: { version: 1, kind: 'pdf-image', sourceNodeId: pdfId, filename: '样本计数记录.pdf', page: 2, image: EXCERPT_DEMO_CHART_SVG },
+          },
+        },
+        {
+          id: turnId,
+          position: { x: 820, y: baseY + 110 },
+          data: {
+            question: '两组各有多少条记录？重复编号怎么计数？',
+            response: '图中甲组有 12 条记录，乙组有 18 条。按第 1 页的计数口径，每组内同一编号的重复记录只计一次。本轮引用了 1 段文字和 1 张截图。',
+            evidence: { kind: 'research-example', fixture: true },
+            isRoot: false,
+            researchCanvasExample: { version: 1, id: 'excerpt-derivation', step: 'summary', fixture: true, completed: true },
+          },
+        },
+      ],
+      edges: [
+        { id: `${pdfId}:derivation:${quoteId}`, source: pdfId, target: quoteId, data: { kind: 'derivation' } },
+        { id: `${pdfId}:derivation:${cropId}`, source: pdfId, target: cropId, data: { kind: 'derivation' } },
+        { id: `${quoteId}:ref:${turnId}`, source: quoteId, target: turnId, data: { kind: 'reference', contextOrder: 0 } },
+        { id: `${cropId}:ref:${turnId}`, source: cropId, target: turnId, data: { kind: 'reference', contextOrder: 1 } },
+      ],
+    })!;
+    state.record();
+    useWorkbench.setState({
+      nodes: [...state.nodes, ...graph.nodes],
+      edges: [...state.edges, ...graph.edges],
+      dirty: true,
+      revision: state.revision + 1,
+    });
+    useWorkbench.getState().requestFit();
+    return turnId;
+  }
+
+  const descriptor = findDomainExample(id);
+  if (!descriptor) {
+    throw new Error(`未加载研究示例：${id}`);
+  }
+  const initial = descriptor.initialNode({ sourceNodeIds });
+  const nodeId = `research-example-${crypto.randomUUID()}`;
+  const node = decodeGraph({
+    nodes: [{
+      id: nodeId,
+      position: { x: 40, y: state.nodes.length ? Math.max(...state.nodes.map((item) => item.position.y)) + 340 : 40 },
+      data: {
+        question: initial.question,
+        response: initial.response,
+        evidence: { kind: 'research-example', fixture: true },
+        isRoot: sourceNodeIds.length === 0,
+        researchCanvasExample: { version: 1, id, step: initial.step, fixture: true, completed: true },
+      },
+    }],
+  })!.nodes[0];
+  state.record();
+  const edges = [
+    ...state.edges,
+    ...sourceNodeIds.map((sourceId, index) => ({
+      id: `${nodeId}:material:${sourceId}`,
+      source: sourceId,
+      target: nodeId,
+      data: { contextOrder: index },
+    })),
+  ];
+  useWorkbench.setState({
+    nodes: placeCanvasNodes([...state.nodes, node], edges, [nodeId]),
+    edges,
+    dirty: true,
+    revision: state.revision + 1,
+  });
+  useWorkbench.getState().focusNode(nodeId);
+  return nodeId;
+}
+
+/** Explicit material-to-example handoff keeps the PDF/excerpt in its original canvas. */
+export function startResearchCanvasFigureFromExcerpt(exampleId?: string): string {
+  const state = writableCanvas();
+  const selected = state.nodes.find((node) => node.id === state.selectedId && !node.data.archived);
+  const excerpt = selected?.data.researchExcerpt as { version?: number; kind?: string } | undefined;
+  if (!selected || excerpt?.version !== 1 || !['pdf-text', 'pdf-image', 'answer-text'].includes(excerpt.kind ?? '')) {
+    throw new Error('请先选中要用于领域示例的摘录');
+  }
+  const target = exampleId
+    ? getDomainCanvasExamples().find((entry) => entry.id === exampleId && entry.supportsExcerptStart)
+    : getDomainCanvasExamples().find((entry) => entry.supportsExcerptStart);
+  if (!target) {
+    throw new Error('当前未加载支持摘录启动的领域示例');
+  }
+  return installResearchCanvasExample(target.id, { sourceNodeIds: [selected.id] });
+}
+
+export function researchCanvasQuestions(node: WorkbenchNode, nodes: WorkbenchNode[]): ResearchCanvasQuestion[] {
+  const example = researchCanvasExample(node);
+  if (!example || !example.completed) return [];
+  const descriptor = findDomainExample(example.id);
+  return descriptor ? descriptor.questions(node, nodes) : [];
+}
+
+function resolveQuestion(node: WorkbenchNode, nodes: WorkbenchNode[], key: string): ResearchCanvasQuestion | undefined {
+  const example = researchCanvasExample(node);
+  if (!example || !example.completed) return undefined;
+  const descriptor = findDomainExample(example.id);
+  return descriptor?.resolveQuestion(node, nodes, key);
+}
+
+/** Source identity plus question key owns the branch; the display label does not. */
+export function openResearchCanvasQuestion(sourceNodeId: string, key: string): string {
+  const state = writableCanvas();
+  const source = state.nodes.find((node) => node.id === sourceNodeId && !node.data.archived);
+  if (!source) throw new Error('来源问答已不可用');
+  const existing = state.nodes.find((node) => {
+    const follow = node.data.researchCanvasFollowUp as ResearchCanvasFollowUp | undefined;
+    return follow?.version === 1 && follow.sourceNodeId === sourceNodeId && follow.key === key && !node.data.archived;
+  });
+  if (existing) {
+    state.focusNode(existing.id, { draftInput: !researchCanvasExample(existing)?.completed });
+    return existing.id;
+  }
+  const item = resolveQuestion(source, state.nodes, key);
+  if (!item) throw new Error('这条待解决问题已不可用');
+  const id = `research-follow-up-${crypto.randomUUID()}`;
+  const now = new Date().toISOString();
+  const sourceIds = [sourceNodeId, ...(item.referenceNodeIds ?? [])];
+  const draft = prepareCanvasDraft({
+    projectId: state.projectId,
+    requestId: id,
+    nodes: state.nodes,
+    edges: state.edges,
+    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
+    intent: sourceIds.length > 1 ? 'fan-in' : 'branch',
+    sourceNodeIds: sourceIds,
+    now,
+    researchGoal: { text: item.question, protocol: 'investigation.v1', ...DEFAULT_RESEARCH_LIMITS },
+  });
+  saveCanvasQuestionDraft(draft, { focusDraftInput: true });
+  useWorkbench.setState((current) => ({
+    nodes: placeCanvasNodes(
+      current.nodes.map((node) => (node.id === id ? {
+        ...node,
+        data: {
+          ...node.data,
+          researchCanvasFollowUp: { version: 1, sourceNodeId, key },
+          researchCanvasExample: { ...researchCanvasExample(source)!, step: item.step, completed: false },
+        },
+      } : node)),
+      current.edges,
+      [id],
+    ),
+  }));
+  return id;
+}
+
+/** Editing changes only this saved question; execution still belongs to dsh. */
+export function saveResearchCanvasQuestionText(nodeId: string, text: string): void {
+  const state = writableCanvas();
+  const node = state.nodes.find((item) => item.id === nodeId);
+  const draft = node?.data.questionDraft;
+  if (!draft || node.data.canvasExecution || node.data.researchDelivery || researchCanvasExample(node)?.completed) {
+    throw new Error('这张草稿已提交，请创建新的追问');
+  }
+  if (text.length > 24000) throw new Error('追问不能超过 24000 字');
+  const updated = text.trim()
+    ? prepareCanvasDraft({
+      ...draft,
+      nodes: state.nodes,
+      edges: state.edges,
+      baseDraft: draft,
+      now: new Date().toISOString(),
+      researchGoal: { ...draft.researchGoal!, text },
+    })
+    : draft;
+  useWorkbench.setState({
+    nodes: state.nodes.map((item) => (item.id === nodeId
+      ? {
+        ...item,
+        data: {
+          ...item.data,
+          question: updated.question,
+          questionDraft: updated,
+          modifiedAt: updated.updatedAt,
+          researchCanvasFollowUp: { ...item.data.researchCanvasFollowUp as ResearchCanvasFollowUp, draftText: text },
+        },
+      }
+      : item)),
+    dirty: true,
+    revision: state.revision + 1,
+  });
+}
+
+/** Choosing the native editor explicitly leaves fixture playback for this request. */
+export function prepareResearchCanvasNativeQuestion(nodeId: string): void {
+  const state = writableCanvas();
+  const node = state.nodes.find((item) => item.id === nodeId);
+  const example = researchCanvasExample(node);
+  if (!node?.data.questionDraft || !example || example.completed || node.data.canvasExecution || node.data.researchDelivery) {
+    throw new Error('请从未发送的草稿准备实际研究');
+  }
+  if (example.native) return;
+  const previous = node.data.questionDraft;
+  const draft = prepareCanvasDraft({
+    ...previous,
+    baseDraft: previous,
+    nodes: state.nodes,
+    edges: state.edges,
+    composition: { ...previous.composition, datasetVersion: null },
+    now: new Date().toISOString(),
+  });
+  draft.exampleVersionRequired = true;
+  delete draft.exampleConfirmedDatasetVersion;
+  useWorkbench.setState({
+    nodes: state.nodes.map((item) => (item.id === nodeId
+      ? { ...item, data: { ...item.data, questionDraft: draft, researchCanvasExample: { ...example, native: true } } }
+      : item)),
+    dirty: true,
+    revision: state.revision + 1,
+  });
+}
+
+/** Read-only routing decision shared by the button and Enter submission. */
+export function canPlayResearchCanvasExample(nodeId: string): boolean {
+  const { nodes } = useWorkbench.getState();
+  const node = nodes.find((item) => item.id === nodeId);
+  const example = researchCanvasExample(node);
+  const draft = node?.data.questionDraft;
+  const follow = node?.data.researchCanvasFollowUp as ResearchCanvasFollowUp | undefined;
+  if (
+    !node
+    || node.data.archived
+    || !draft
+    || !example
+    || example.completed
+    || example.native
+    || node.data.canvasExecution
+    || node.data.researchDelivery
+    || !follow
+  ) {
+    return false;
+  }
+  const source = nodes.find((item) => item.id === follow.sourceNodeId && !item.data.archived);
+  const item = source && resolveQuestion(source, nodes, follow.key);
+  return !!item
+    && !!(draft.branchDraftText ?? follow.draftText ?? draft.question).trim()
+    && draft.sourceNodeIds[0] === source!.id
+    && draft.sourceNodeIds.every((id) => nodes.some((candidate) => candidate.id === id && !candidate.data.archived));
+}
+
+/** Fixture playback is explicitly requested and creates neither an evidence record nor a native receipt. */
+export function sendResearchCanvasExample(nodeId: string): void {
+  const state = writableCanvas();
+  const node = state.nodes.find((item) => item.id === nodeId);
+  const example = researchCanvasExample(node);
+  if (example?.completed) throw new Error('示例已经回答，请继续追问');
+  if (example?.native) throw new Error('这是实际研究草稿，请通过原生宿主执行');
+  const follow = node?.data.researchCanvasFollowUp as ResearchCanvasFollowUp | undefined;
+  const source = state.nodes.find((item) => item.id === follow?.sourceNodeId);
+  const item = source && follow && resolveQuestion(source, state.nodes, follow.key);
+  const draft = node?.data.questionDraft;
+  const descriptor = findDomainExample(example?.id);
+  if (
+    !node
+    || !example
+    || !item
+    || !draft
+    || !descriptor
+    || node.data.canvasExecution
+    || node.data.researchDelivery
+    || !canPlayResearchCanvasExample(nodeId)
+  ) {
+    throw new Error('示例场景或来源不可用，请核对草稿');
+  }
+  const response = descriptor.playReply({
+    step: example.step,
+    item,
+    expectedSources: draft.sourceNodeIds,
+  });
+  const scenarioLabel = item.label;
+  state.record();
+  useWorkbench.setState({
+    nodes: state.nodes.map((entry) => (entry.id === nodeId ? {
+      ...entry,
+      data: {
+        ...entry.data,
+        response: `【${scenarioLabel} · 场景预设回复】\n${response}`,
+        evidence: { kind: 'research-example', fixture: true },
+        record: null,
+        researchCanvasExample: { ...example, completed: true },
+      },
+    } : entry)),
+    dirty: true,
+    revision: state.revision + 1,
+  });
+  state.focusNode(nodeId);
+}

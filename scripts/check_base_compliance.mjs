@@ -1,0 +1,696 @@
+#!/usr/bin/env node
+/**
+ * Base OSS / IP / Domain-Isolation Compliance Gate (#328, D1).
+ *
+ * Gate membership:
+ *   - Unit tests run in `make check-tooling` (and `make check-code`).
+ *   - `make check-base-compliance` runs baseline reporting (`--report-only`) during
+ *     D1/D2; strict mode (default exit 1 on violation) activates in D3 (`#330`).
+ * Prerequisites:
+ *   - `workbench/node_modules` (optional fallback for lockfile entries missing `license`)
+ *   - `.venv/lib/python*\/site-packages` (optional METADATA license check)
+ *
+ * Scans the universal Phytory base target surface for:
+ *   1. license-forbidden           - Non-OSI / MIT-incompatible deps (GPL/LGPL/AGPL/CC-BY-NC/SSPL/BSL/etc.),
+ *                                    plus CC BY-NC / ARS / copyleft headers in source, skills & vendor LICENSE
+ *   2. network-private-host        - RFC1918 192.168.x.x, devnas.local, dev.local, personal home paths
+ *   3. cross-layer-relation-import - references or imports to relation-plugin/
+ *   4. maize-domain-hardcode       - maize identifiers, dataset/figure-4f strings, relation presets, :8014, /relation-evidence/api
+ *   5. secret-browser-storage      - localStorage reading/writing thoughtdag.providers or thoughtdag.judge
+ */
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { dirname, extname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const SCRIPT_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+export const BASE_TARGET_PATHS = Object.freeze({
+  protocolsDir: 'packages/workbench-protocols/src',
+  workbenchSrcDir: 'workbench/src',
+  workbenchDshDir: 'workbench/dsh',
+  pythonModules: Object.freeze([
+    'pipeline/stat_charts.py',
+    'pipeline/dsh_invocation.py',
+    'pipeline/dsh_headless.py',
+    'pipeline/lan_web.py',
+    'pipeline/workbench_service.py',
+    'pipeline/workbench_overlay.py',
+    'pipeline/workbench_launcher.py',
+  ]),
+  skillDirs: Object.freeze([
+    '.dsh/skills/ask-hl',
+    '.dsh/skills/flint-charts',
+    '.dsh/skills/lit-review',
+    '.dsh/skills/paper-draft',
+    '.dsh/skills/paper-plot',
+    '.dsh/skills/paper-review',
+  ]),
+  npmLockfile: 'workbench/package-lock.json',
+  vendorLicenseFiles: Object.freeze([
+    'vendor/deepseek-harness/LICENSE',
+    'vendor/thoughtdag/LICENSE',
+  ]),
+  pythonSitePackagesPattern: '.venv/lib/python*/site-packages',
+  basePythonDeps: Object.freeze([
+    'duckdb',
+    'numpy',
+    'pandas',
+    'scipy',
+    'scikit-learn',
+    'fastapi',
+    'uvicorn',
+    'jsonschema',
+    'python-docx',
+    'openpyxl',
+    'python-pptx',
+    'Pillow',
+    'lxml',
+  ]),
+});
+
+const SKIP_DIRS = new Set([
+  'node_modules',
+  '__pycache__',
+  '.git',
+  '.pytest_cache',
+  '.venv',
+  'dist',
+  'build',
+]);
+
+const BINARY_EXTENSIONS = new Set([
+  '.pyc', '.pyo', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.svgz',
+  '.woff', '.woff2', '.ttf', '.eot', '.pdf', '.zip', '.gz', '.tar', '.xz',
+  '.duckdb', '.sqlite', '.sqlite3', '.so', '.dylib', '.dll', '.pyd', '.exe', '.node',
+]);
+
+const FORBIDDEN_LICENSE_RE =
+  /\b(?:A?GPL|LGPL)(?:v?\d[0-9.+A-Za-z-]*|-[0-9.+A-Za-z-]+)?\b|\b(?:CC-?BY-?NC(?:-[0-9.]+)?|BY-?NC(?:-[0-9.]+)?|SSPL(?:-[0-9.]+)?|BSL(?:-[0-9.]+)?|PROPRIETARY|UNLICENSED)\b/i;
+
+const SOURCE_COPYLEFT_RE =
+  /\b(?:A?GPL|LGPL|SSPL|BSL)-[0-9.]+\b|GNU\s+(?:Lesser\s+|Affero\s+)?General\s+Public\s+License/i;
+
+const PERMISSIVE_OSI_LICENSES = new Set([
+  'MIT',
+  'MIT-CMU',
+  'ISC',
+  'BSD-2-Clause',
+  'BSD-3-Clause',
+  'BSD-1-Clause',
+  'BSD',
+  'Apache-2.0',
+  '0BSD',
+  'BlueOak-1.0.0',
+  'Unlicense',
+  'CC0-1.0',
+  'Zlib',
+  'PSF-2.0',
+  'Python-2.0',
+  'WTFPL',
+  'CC-BY-4.0',
+]);
+
+const PERMISSIVE_CANONICAL = new Map(
+  [...PERMISSIVE_OSI_LICENSES].map((id) => [id.toLowerCase(), id]),
+);
+
+const BASE_PYTHON_DEP_SET = new Set(
+  BASE_TARGET_PATHS.basePythonDeps.map((name) => normalizePyName(name)),
+);
+
+const LICENSE_FILE_CANDIDATES = [
+  'LICENSE',
+  'license',
+  'LICENSE.md',
+  'license.md',
+  'LICENSE.txt',
+  'license.txt',
+  'COPYING',
+  'copying',
+];
+
+const MAIZE_HARDCODE_PATTERNS = [
+  { label: 'Zm00001d', re: /Zm00001d/ },
+  { label: 'ZmHSP40', re: /ZmHSP40/ },
+  { label: 'M351T397', re: /M351T397/ },
+  { label: 'M166T764', re: /M166T764/ },
+  { label: 'M129T231', re: /M129T231/ },
+  { label: 'Norbergenin', re: /Norbergenin/ },
+  { label: 'PI586719', re: /PI586719/ },
+  { label: 'CHZM10041', re: /CHZM10041/ },
+  { label: 'ASV37', re: /ASV37/ },
+  { label: 'figure-4f', re: /figure-4f/ },
+  { label: 'relation-research', re: /relation-research/ },
+  { label: 'relation-agent', re: /relation-agent/ },
+  { label: 'relation-investigation', re: /relation-investigation/ },
+  { label: 'relation-comparison', re: /relation-comparison/ },
+  { label: '127.0.0.1:8014', re: /127\.0\.0\.1:8014/ },
+  { label: ':8014', re: /:8014\b|(?:port|PORT)\s*[:=]\s*8014\b/ },
+  { label: '/relation-evidence/api', re: /\/relation-evidence\/api/ },
+];
+
+const NETWORK_HOST_PATTERNS = [
+  { label: 'private IP 192.168.x.x', re: /192\.168\.\d+\.\d+/ },
+  { label: 'devnas.local', re: /\bdevnas\.local\b/i },
+  { label: 'dev.local', re: /\bdev\.local\b/i },
+  { label: '/Users/<user>/', re: /\/Users\/(?!example\b)[A-Za-z0-9._-]+\// },
+  { label: '/home/<user>/', re: /\/home\/(?!example\b)[A-Za-z0-9._-]+\// },
+  { label: 'Windows C:\\Users\\<user>\\', re: /C:\\{1,2}Users\\{1,2}(?!example(?:\\|$))[A-Za-z0-9._-]+\\{1,2}/i },
+];
+
+function toPosix(relPath) {
+  return relPath.split('\\').join('/');
+}
+
+function normalizePyName(name) {
+  return String(name || '').trim().toLowerCase().replace(/[-_.]+/g, '-');
+}
+
+function trimSnippet(line) {
+  const trimmed = line.trim();
+  return trimmed.length > 240 ? `${trimmed.slice(0, 237)}...` : trimmed;
+}
+
+function stripOuterParens(expr) {
+  let s = expr.trim();
+  while (s.startsWith('(') && s.endsWith(')')) {
+    let depth = 0;
+    let wrapsAll = true;
+    for (let i = 0; i < s.length; i += 1) {
+      if (s[i] === '(') depth += 1;
+      else if (s[i] === ')') depth -= 1;
+      if (depth === 0 && i < s.length - 1) {
+        wrapsAll = false;
+        break;
+      }
+    }
+    if (!wrapsAll || depth !== 0) break;
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+function splitTopLevelOperator(expr, operator) {
+  const parts = [];
+  let depth = 0;
+  let last = 0;
+  const token = ` ${operator} `;
+  const upper = expr.toUpperCase();
+  for (let i = 0; i < expr.length; i += 1) {
+    const ch = expr[i];
+    if (ch === '(') depth += 1;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+    else if (depth === 0 && upper.startsWith(token, i)) {
+      parts.push(expr.slice(last, i).trim());
+      last = i + token.length;
+      i = last - 1;
+    }
+  }
+  if (parts.length === 0) return null;
+  parts.push(expr.slice(last).trim());
+  return parts;
+}
+
+function isLeafLicenseAllowed(leaf) {
+  const clean = stripOuterParens(leaf).replace(/\s+WITH\s+.+$/i, '').trim();
+  if (!clean) return false;
+  if (FORBIDDEN_LICENSE_RE.test(clean)) return false;
+  return PERMISSIVE_CANONICAL.has(clean.toLowerCase());
+}
+
+export function evaluateSpdxLicense(rawExpr) {
+  if (!rawExpr || typeof rawExpr !== 'string') return { known: false, allowed: true };
+  const expr = stripOuterParens(rawExpr.replace(/\s+/g, ' ').trim());
+  if (!expr) return { known: false, allowed: true };
+
+  function evalNode(node) {
+    const clean = stripOuterParens(node);
+    const orParts = splitTopLevelOperator(clean, 'OR');
+    if (orParts) {
+      // Allow OR expression if at least one MIT-compatible OSI permissive branch exists.
+      return orParts.some((part) => evalNode(part));
+    }
+    const andParts = splitTopLevelOperator(clean, 'AND');
+    if (andParts) {
+      return andParts.every((part) => evalNode(part));
+    }
+    return isLeafLicenseAllowed(clean);
+  }
+
+  return { known: true, allowed: evalNode(expr) };
+}
+
+function extractLicenseFromText(text) {
+  if (!text) return null;
+  if (/GNU\s+GENERAL\s+PUBLIC\s+LICENSE/i.test(text)) return 'GPL';
+  if (/GNU\s+LESSER\s+GENERAL\s+PUBLIC\s+LICENSE/i.test(text)) return 'LGPL';
+  if (/GNU\s+AFFERO\s+GENERAL\s+PUBLIC\s+LICENSE/i.test(text)) return 'AGPL';
+  if (/Server\s+Side\s+Public\s+License/i.test(text)) return 'SSPL';
+  if (/Business\s+Source\s+License/i.test(text)) return 'BSL';
+  if (/CC[\s-]*BY[\s-]*NC/i.test(text)) return 'CC-BY-NC';
+  if (/Permission is hereby granted,\s*free of charge/i.test(text) || /\bMIT License\b/i.test(text)) {
+    return 'MIT';
+  }
+  if (/Apache License,\s*Version\s*2\.0/i.test(text)) return 'Apache-2.0';
+  if (/Redistribution and use in source and binary forms/i.test(text)) return 'BSD-3-Clause';
+  if (/Permission to use, copy, modify, and(?:\/or)? distribute this software for any purpose with or without fee/i.test(text)) {
+    return 'ISC';
+  }
+  return null;
+}
+
+function extractArrayLicense(licenses) {
+  if (!Array.isArray(licenses) || licenses.length === 0) return null;
+  const types = licenses.map((item) => item?.type || item).filter(Boolean);
+  return types.length > 0 ? types.join(' OR ') : null;
+}
+
+function resolveLockEntryLicense(pkgEntry, pkgDir) {
+  if (typeof pkgEntry.license === 'string' && pkgEntry.license.trim()) {
+    return pkgEntry.license.trim();
+  }
+  const fromArray = extractArrayLicense(pkgEntry.licenses);
+  if (fromArray) return fromArray;
+  if (!pkgDir || !existsSync(pkgDir)) return null;
+
+  const pkgJsonPath = join(pkgDir, 'package.json');
+  if (existsSync(pkgJsonPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(pkgJsonPath, 'utf8'));
+      if (typeof parsed.license === 'string' && parsed.license.trim()) {
+        return parsed.license.trim();
+      }
+      if (parsed.license && typeof parsed.license.type === 'string') {
+        return parsed.license.type.trim();
+      }
+      const parsedArray = extractArrayLicense(parsed.licenses);
+      if (parsedArray) return parsedArray;
+    } catch {
+      /* ignore malformed node_modules package.json */
+    }
+  }
+
+  for (const candidate of LICENSE_FILE_CANDIDATES) {
+    const licPath = join(pkgDir, candidate);
+    if (!existsSync(licPath)) continue;
+    try {
+      const inferred = extractLicenseFromText(readFileSync(licPath, 'utf8'));
+      if (inferred) return inferred;
+    } catch {
+      /* ignore unreadable license file */
+    }
+  }
+  return null;
+}
+
+function findLineForNeedle(lines, needle, fallback = 1) {
+  const idx = lines.findIndex((line) => line.includes(needle));
+  return idx >= 0 ? idx + 1 : fallback;
+}
+
+function scanNpmLockfile(root, violations) {
+  const lockRel = BASE_TARGET_PATHS.npmLockfile;
+  const lockPath = join(root, lockRel);
+  if (!existsSync(lockPath)) return 0;
+
+  const raw = readFileSync(lockPath, 'utf8');
+  const lines = raw.split(/\r?\n/);
+  const lock = JSON.parse(raw);
+  const packages = lock.packages && typeof lock.packages === 'object' ? lock.packages : {};
+  let checked = 0;
+
+  for (const [pkgKey, entry] of Object.entries(packages)) {
+    if (!pkgKey || !entry || typeof entry !== 'object') continue;
+    if (entry.dev === true) continue;
+    checked += 1;
+
+    const pkgDir = join(root, 'workbench', pkgKey);
+    const licenseExpr = resolveLockEntryLicense(entry, pkgDir);
+    if (!licenseExpr) continue;
+
+    const result = evaluateSpdxLicense(licenseExpr);
+    if (!result.allowed) {
+      const line = findLineForNeedle(lines, `"${pkgKey}"`);
+      violations.push({
+        rule: 'license-forbidden',
+        file: lockRel,
+        line,
+        snippet: `${pkgKey}: ${licenseExpr}`,
+        message: `Forbidden or incompatible license "${licenseExpr}" on production npm package "${pkgKey}"`,
+      });
+    }
+  }
+  return checked;
+}
+
+function parseMetadataHeaders(raw) {
+  const lines = raw.split(/\r?\n/);
+  const headers = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line.trim() === '') break;
+    if ((line.startsWith(' ') || line.startsWith('\t')) && headers.length > 0) {
+      headers[headers.length - 1].value += `\n${line.trimStart()}`;
+      continue;
+    }
+    const colon = line.indexOf(':');
+    if (colon <= 0) continue;
+    headers.push({
+      key: line.slice(0, colon).trim().toLowerCase(),
+      value: line.slice(colon + 1).trim(),
+      line: i + 1,
+    });
+  }
+  return headers;
+}
+
+function scanPythonDependencies(root, violations) {
+  const venvLib = join(root, '.venv', 'lib');
+  if (!existsSync(venvLib)) return 0;
+
+  let checked = 0;
+  for (const pyDir of readdirSync(venvLib)) {
+    if (!pyDir.startsWith('python')) continue;
+    const sitePackages = join(venvLib, pyDir, 'site-packages');
+    if (!existsSync(sitePackages)) continue;
+
+    for (const entry of readdirSync(sitePackages)) {
+      if (!entry.endsWith('.dist-info')) continue;
+      const metaPath = join(sitePackages, entry, 'METADATA');
+      if (!existsSync(metaPath)) continue;
+
+      const raw = readFileSync(metaPath, 'utf8');
+      const headers = parseMetadataHeaders(raw);
+      const nameHeader = headers.find((h) => h.key === 'name');
+      const pkgName = normalizePyName(nameHeader?.value || entry.replace(/-[^-]+\.dist-info$/, ''));
+      if (!BASE_PYTHON_DEP_SET.has(pkgName)) continue;
+      checked += 1;
+
+      const relFile = toPosix(relative(root, metaPath));
+      const exprHeader = headers.find((h) => h.key === 'license-expression');
+      const licHeader = headers.find((h) => h.key === 'license');
+      const classifiers = headers.filter(
+        (h) => h.key === 'classifier' && h.value.toLowerCase().startsWith('license ::'),
+      );
+
+      let violatedHeader = null;
+      if (exprHeader && !evaluateSpdxLicense(exprHeader.value).allowed) {
+        violatedHeader = exprHeader;
+      } else if (licHeader) {
+        const val = licHeader.value.trim();
+        const inferred = val.includes('\n') ? extractLicenseFromText(val) : null;
+        const targetExpr = inferred || (val.includes('\n') ? null : val);
+        if (targetExpr && !evaluateSpdxLicense(targetExpr).allowed) {
+          violatedHeader = licHeader;
+        } else if (FORBIDDEN_LICENSE_RE.test(val)) {
+          violatedHeader = licHeader;
+        }
+      }
+
+      if (!violatedHeader) {
+        for (const cls of classifiers) {
+          if (FORBIDDEN_LICENSE_RE.test(cls.value) || /GNU\s+(?:Lesser\s+|Affero\s+)?General\s+Public\s+License/i.test(cls.value)) {
+            violatedHeader = cls;
+            break;
+          }
+        }
+      }
+
+      if (violatedHeader) {
+        const firstLine = violatedHeader.value.split('\n')[0];
+        violations.push({
+          rule: 'license-forbidden',
+          file: relFile,
+          line: violatedHeader.line,
+          snippet: trimSnippet(`${violatedHeader.key}: ${firstLine}`),
+          message: `Forbidden license in base Python dependency "${pkgName}"`,
+        });
+      }
+    }
+  }
+  return checked;
+}
+
+function shouldExcludeFile(relFile) {
+  const posix = toPosix(relFile);
+  const ext = extname(posix).toLowerCase();
+  if (BINARY_EXTENSIONS.has(ext)) return true;
+
+  const inWorkbenchSrc = posix === BASE_TARGET_PATHS.workbenchSrcDir || posix.startsWith(`${BASE_TARGET_PATHS.workbenchSrcDir}/`);
+  if (inWorkbenchSrc && (posix.endsWith('.test.ts') || posix.endsWith('.test.tsx'))) {
+    return true;
+  }
+  const inWorkbenchDsh = posix === BASE_TARGET_PATHS.workbenchDshDir || posix.startsWith(`${BASE_TARGET_PATHS.workbenchDshDir}/`);
+  if (inWorkbenchDsh && posix.endsWith('.test.mjs')) {
+    return true;
+  }
+  return false;
+}
+
+function collectFilesFromTarget(root, targetRel, outFiles) {
+  const abs = resolve(root, targetRel);
+  if (!existsSync(abs)) return;
+  const st = statSync(abs);
+  if (st.isFile()) {
+    const rel = toPosix(relative(root, abs));
+    if (!shouldExcludeFile(rel)) outFiles.add(abs);
+    return;
+  }
+  if (!st.isDirectory()) return;
+
+  const stack = [abs];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (!SKIP_DIRS.has(entry.name)) stack.push(join(current, entry.name));
+      } else if (entry.isFile()) {
+        const full = join(current, entry.name);
+        const rel = toPosix(relative(root, full));
+        if (!shouldExcludeFile(rel)) outFiles.add(full);
+      }
+    }
+  }
+}
+
+function isRedactionExempt(relFile, line) {
+  if (line.includes('compliance-ignore: redaction-pattern')) return true;
+  if (/\/\\\/(?:Users|home)\\\//.test(line)) return true;
+  if (relFile === 'workbench/src/lib/evidence/audit.ts' && /Users\[\\\\\/\]/i.test(line)) return true;
+  if (relFile === 'pipeline/lan_web.py' && /"192\.168\.0\.0\/16"/.test(line)) return true;
+  return false;
+}
+
+function scanVendorLicenseFiles(root, violations) {
+  let checked = 0;
+  for (const relPath of BASE_TARGET_PATHS.vendorLicenseFiles) {
+    const absPath = join(root, relPath);
+    if (!existsSync(absPath)) continue;
+    checked += 1;
+    const text = readFileSync(absPath, 'utf8');
+    const inferred = extractLicenseFromText(text);
+    if (!inferred || !evaluateSpdxLicense(inferred).allowed) {
+      violations.push({
+        rule: 'license-forbidden',
+        file: relPath,
+        line: 1,
+        snippet: trimSnippet(text.split(/\r?\n/)[0] || inferred || 'unknown'),
+        message: `Vendored LICENSE "${relPath}" is not an allowed OSI permissive license (${inferred || 'unrecognized'})`,
+      });
+    }
+  }
+  return checked;
+}
+
+function scanSourceFile(root, absFile, violations) {
+  const relFile = toPosix(relative(root, absFile));
+  const raw = readFileSync(absFile, 'utf8');
+  const lines = raw.split(/\r?\n/);
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const lineNo = i + 1;
+    const snippet = trimSnippet(line);
+
+    // 1. license-forbidden (source / skills)
+    if (/CC[\s-]*BY[\s-]*NC/i.test(line) || /academic-research-suite/i.test(line) || SOURCE_COPYLEFT_RE.test(line)) {
+      violations.push({
+        rule: 'license-forbidden',
+        file: relFile,
+        line: lineNo,
+        snippet,
+        message: 'Forbidden non-OSI / copyleft / CC BY-NC / academic-research-suite reference in base source or skills',
+      });
+    }
+
+    // 2. network-private-host
+    if (!isRedactionExempt(relFile, line)) {
+      for (const pattern of NETWORK_HOST_PATTERNS) {
+        if (pattern.re.test(line)) {
+          violations.push({
+            rule: 'network-private-host',
+            file: relFile,
+            line: lineNo,
+            snippet,
+            message: `Private network host or personal path detected (${pattern.label})`,
+          });
+          break;
+        }
+      }
+    }
+
+    // 3. cross-layer-relation-import
+    if (line.includes('relation-plugin/')) {
+      violations.push({
+        rule: 'cross-layer-relation-import',
+        file: relFile,
+        line: lineNo,
+        snippet,
+        message: 'Cross-layer reference or import to relation-plugin/ in base source',
+      });
+    }
+
+    // 4. maize-domain-hardcode
+    for (const pattern of MAIZE_HARDCODE_PATTERNS) {
+      if (pattern.re.test(line)) {
+        violations.push({
+          rule: 'maize-domain-hardcode',
+          file: relFile,
+          line: lineNo,
+          snippet,
+          message: `Maize domain hardcode detected (${pattern.label})`,
+        });
+        break;
+      }
+    }
+
+    // 5. secret-browser-storage
+    const singleLineSecret = /\blocalStorage\b.*thoughtdag\.(?:providers|judge)\b/.test(line);
+    const twoLineSecret =
+      !singleLineSecret &&
+      /\blocalStorage\b/.test(line) &&
+      i + 1 < lines.length &&
+      /\blocalStorage\b[\s\S]{0,120}?thoughtdag\.(?:providers|judge)\b/.test(`${line}\n${lines[i + 1]}`);
+    if (singleLineSecret || twoLineSecret) {
+      violations.push({
+        rule: 'secret-browser-storage',
+        file: relFile,
+        line: lineNo,
+        snippet,
+        message: 'Browser localStorage reads or writes thoughtdag.providers or thoughtdag.judge',
+      });
+    }
+  }
+}
+
+export function scanBaseCompliance({ root = SCRIPT_REPO_ROOT, scope } = {}) {
+  const resolvedRoot = resolve(root);
+  const sourceTargets = Array.isArray(scope) && scope.length > 0
+    ? scope
+    : [
+        BASE_TARGET_PATHS.protocolsDir,
+        BASE_TARGET_PATHS.workbenchSrcDir,
+        BASE_TARGET_PATHS.workbenchDshDir,
+        ...BASE_TARGET_PATHS.pythonModules,
+        ...BASE_TARGET_PATHS.skillDirs,
+      ];
+
+  const files = new Set();
+  for (const target of sourceTargets) {
+    collectFilesFromTarget(resolvedRoot, target, files);
+  }
+
+  const violations = [];
+  for (const absFile of [...files].sort()) {
+    scanSourceFile(resolvedRoot, absFile, violations);
+  }
+
+  const npmCount = scanNpmLockfile(resolvedRoot, violations);
+  const pythonCount = scanPythonDependencies(resolvedRoot, violations);
+  const vendorCount = scanVendorLicenseFiles(resolvedRoot, violations);
+
+  return {
+    ok: violations.length === 0,
+    root: resolvedRoot,
+    scannedFiles: files.size,
+    scannedDependencies: {
+      npm: npmCount,
+      python: pythonCount,
+      vendor: vendorCount,
+    },
+    violations,
+  };
+}
+
+function parseCliArgs(argv) {
+  const options = {
+    root: SCRIPT_REPO_ROOT,
+    scope: undefined,
+    json: false,
+    reportOnly: false,
+    help: false,
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--json') {
+      options.json = true;
+    } else if (arg === '--report-only') {
+      options.reportOnly = true;
+    } else if (arg === '--help' || arg === '-h') {
+      options.help = true;
+    } else if (arg === '--root') {
+      options.root = resolve(argv[++i] || '.');
+    } else if (arg.startsWith('--root=')) {
+      options.root = resolve(arg.slice('--root='.length));
+    } else if (arg === '--scope') {
+      const val = argv[++i] || '';
+      options.scope = val.split(',').map((s) => s.trim()).filter(Boolean);
+    } else if (arg.startsWith('--scope=')) {
+      options.scope = arg.slice('--scope='.length).split(',').map((s) => s.trim()).filter(Boolean);
+    } else {
+      throw new Error(`Unknown CLI argument: ${arg}`);
+    }
+  }
+  return options;
+}
+
+function formatTextReport(result) {
+  const counts = {};
+  for (const v of result.violations) {
+    counts[v.rule] = (counts[v.rule] || 0) + 1;
+  }
+  const lines = [
+    `[base-compliance] root=${result.root} files=${result.scannedFiles} npm=${result.scannedDependencies.npm} python=${result.scannedDependencies.python} violations=${result.violations.length}`,
+  ];
+  for (const [rule, count] of Object.entries(counts)) {
+    lines.push(`  - ${rule}: ${count}`);
+  }
+  for (const v of result.violations) {
+    lines.push(`  ${v.file}:${v.line} [${v.rule}] ${v.message} | ${v.snippet}`);
+  }
+  return lines.join('\n');
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    const args = parseCliArgs(process.argv.slice(2));
+    if (args.help) {
+      console.log('Usage: node scripts/check_base_compliance.mjs [--root <dir>] [--scope <p1,p2>] [--json] [--report-only]');
+      process.exit(0);
+    }
+    const result = scanBaseCompliance({ root: args.root, scope: args.scope });
+    if (args.json) {
+      console.log(JSON.stringify(result, null, 2));
+    } else {
+      console.log(formatTextReport(result));
+    }
+    if (!result.ok && !args.reportOnly) {
+      process.exit(1);
+    }
+    process.exit(0);
+  } catch (error) {
+    console.error(`[base-compliance] error: ${error.message}`);
+    process.exit(2);
+  }
+}

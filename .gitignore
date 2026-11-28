@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+node_modules/
+workbench/node_modules/
+workbench/dist/
+processed/
+.artifacts/
+.DS_Store
+*.log

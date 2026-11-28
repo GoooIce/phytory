@@ -1,0 +1,149 @@
+import { NodePorts } from '../NodePorts.tsx';
+import { useEffect, useState } from 'react';
+import { useZoomTier } from '../../lib/use-zoom-tier.ts';
+import { useWorkbench } from '../../store.ts';
+import { Icon } from '../icons.tsx';
+import { KIND_LABEL } from '../node-meta.ts';
+import type { WorkbenchCardProps } from '../types.ts';
+
+export function ParadigmNodeCard({ id, data, selected }: WorkbenchCardProps) {
+  const tier = useZoomTier();
+  const kind = data.kind === 'human' ? 'human' : 'prompt';
+  const setNodeKind = useWorkbench((state) => state.setNodeKind);
+  const updateNodeData = useWorkbench((state) => state.updateNodeData);
+  const deleteNodes = useWorkbench((state) => state.deleteNodes);
+  const [title, setTitle] = useState(data.question);
+  const [instruction, setInstruction] = useState(data.instruction);
+
+  useEffect(() => {
+    setTitle(data.question);
+  }, [data.question]);
+  useEffect(() => {
+    setInstruction(data.instruction);
+  }, [data.instruction]);
+
+  const commitTitle = () => {
+    if (title !== data.question) updateNodeData(id, { question: title }, true);
+  };
+  const commitInstruction = () => {
+    if (instruction !== data.instruction) updateNodeData(id, { instruction }, true);
+  };
+
+  const rootClass = [
+    'wb-node',
+    'wb-node--paradigm',
+    `wb-node--${kind}`,
+    `wb-node--${tier}`,
+    selected ? 'is-selected' : '',
+  ].filter(Boolean).join(' ');
+
+  return (
+    <div
+      className={rootClass}
+      data-workbench-node-id={id}
+      data-node-kind={kind}
+      data-node-tier={tier}
+      role="group"
+      tabIndex={0}
+      aria-label={`${KIND_LABEL[kind]}：${title || '未命名步骤'}`}
+      aria-current={selected ? 'true' : undefined}
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return;
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          useWorkbench.getState().select(id);
+        } else if (event.key === 'Delete' || event.key === 'Backspace') {
+          event.preventDefault();
+          deleteNodes([id]);
+        }
+      }}
+    >
+      <NodePorts />
+      {tier === 'glyph' ? (
+        <div className="wb-glyph drag-handle" data-glyph-node="">
+          <span className={`wb-seal is-paradigm is-${kind}`} data-map-seal={kind} aria-hidden="true">
+            <Icon name={kind === 'human' ? 'book' : 'layout'} size={48} />
+          </span>
+        </div>
+      ) : tier === 'map' ? (
+        <div className="wb-plaque drag-handle">
+          <div className="wb-plaque-question">{title || KIND_LABEL[kind]}</div>
+          <div className="wb-plaque-takeaway">{instruction || '尚无指令'}</div>
+          <div className="wb-plaque-status">
+            <span className={`wb-pill wb-pill--kind-${kind}`}>{KIND_LABEL[kind]}</span>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="wb-node-head drag-handle">
+            <span className="wb-kind-switch nodrag" role="group" aria-label="步骤类型">
+              <button
+                type="button"
+                className={`wb-kind-btn${kind === 'prompt' ? ' is-active' : ''}`}
+                aria-pressed={kind === 'prompt'}
+                title="机器步骤"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setNodeKind(id, 'prompt');
+                }}
+              >
+                <Icon name="layout" size={13} />
+              </button>
+              <button
+                type="button"
+                className={`wb-kind-btn${kind === 'human' ? ' is-active' : ''}`}
+                aria-pressed={kind === 'human'}
+                title="研究者回合"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setNodeKind(id, 'human');
+                }}
+              >
+                <Icon name="book" size={13} />
+              </button>
+            </span>
+            <span className="wb-node-kind">{KIND_LABEL[kind]}</span>
+            <span className="wb-spacer" />
+            <button
+              type="button"
+              className="wb-icon-btn wb-icon-btn--danger nodrag"
+              aria-label="删除节点"
+              title="删除节点"
+              onClick={(event) => {
+                event.stopPropagation();
+                deleteNodes([id]);
+              }}
+            >
+              <Icon name="close" />
+            </button>
+          </div>
+          <div className="wb-node-body">
+            <input
+              className="wb-paradigm-title nodrag"
+              value={title}
+              placeholder="步骤标题"
+              aria-label="步骤标题"
+              onChange={(event) => setTitle(event.target.value)}
+              onBlur={commitTitle}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  commitTitle();
+                }
+              }}
+            />
+            <textarea
+              className="wb-paradigm-instruction nodrag"
+              value={instruction}
+              rows={kind === 'human' ? 3 : 4}
+              placeholder={kind === 'human' ? '研究者的操作说明' : '机器步骤的固定 prompt'}
+              aria-label={kind === 'human' ? '研究者说明' : '步骤 prompt'}
+              onChange={(event) => setInstruction(event.target.value)}
+              onBlur={commitInstruction}
+            />
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

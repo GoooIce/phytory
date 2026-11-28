@@ -1,0 +1,54 @@
+// Keep the established host routes and their import-relative runtime paths.
+// This package owns ./client; the frozen host implementation remains read-only.
+import { apply as applyHost, inject as hostInject } from '../../vendor/thoughtdag/dsh/lib/index.js';
+import { safeService } from './host-utils.mjs';
+import { registerBrandAssets } from './brand-assets.mjs';
+import { registerDomainExtensions } from './domain-extensions.mjs';
+import { registerResearchTasks } from './research-tasks.mjs';
+import { registerSharedCanvases } from './shared-canvases.mjs';
+import { registerWorkbenchState } from './workbench-state.mjs';
+import { registerMaterials } from './materials.mjs';
+import { registerDbProbe } from './db-probe.mjs';
+import { registerWorkbenchChunks } from './workbench-chunks.mjs';
+import { registerAcademicTools } from './academic-tools.mjs';
+import { buildAnalysisChartTool } from './analysis-chart-tool.mjs';
+import { buildStatChartTool } from './stat-chart-tool.mjs';
+import { registerSkillsRoutes } from './skills.mjs';
+export { name } from '../../vendor/thoughtdag/dsh/lib/index.js';
+export const inject = [...hostInject, 'sessionProjections', 'workspaceRegistry'];
+
+function registerChartTools(ctx, config = {}) {
+  const tools = safeService(ctx, 'tools');
+  if (!tools || typeof tools.register !== 'function') return () => {};
+  const definitions = [
+    buildAnalysisChartTool(),
+    buildStatChartTool({ pythonBin: config?.pythonBin, pythonArgs: config?.pythonArgs }),
+  ];
+  const mount = () => {
+    const disposers = definitions.map(def => tools.register(def));
+    return () => {
+      for (const dispose of disposers.reverse()) {
+        if (typeof dispose === 'function') dispose();
+      }
+    };
+  };
+  if (typeof ctx?.effect === 'function') {
+    return ctx.effect(mount, 'workbench chart tools');
+  }
+  return mount();
+}
+
+export async function apply(ctx, config) {
+  registerSharedCanvases(ctx, config);
+  registerBrandAssets(ctx, config);
+  registerWorkbenchChunks(ctx, config);
+  registerMaterials(ctx, config);
+  registerDbProbe(ctx, config);
+  registerAcademicTools(ctx, config);
+  registerChartTools(ctx, config);
+  registerSkillsRoutes(ctx, config);
+  registerDomainExtensions(ctx, config);
+  registerWorkbenchState(ctx, config);
+  if (config?.taskControl === true) registerResearchTasks(ctx, config);
+  await applyHost(ctx, config);
+}

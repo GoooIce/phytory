@@ -1,0 +1,555 @@
+/* ADR 0035 — 1440px 极简主壳、Portal 浮层、单一 Docked 抽屉与稳定卡片规范 */
+
+/* 1. 极简顶栏与二级科研台账条 */
+.wb-shell > .wb-header {
+  height: 44px;
+  min-height: 44px;
+  padding: 0 14px;
+  gap: 12px;
+  background: #ffffff;
+  border-bottom: 1px solid var(--wb-line, #e6e2dc);
+}
+
+.wb-canvas-title-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  background: #f5f3ef;
+  color: #292524;
+  font: 600 13px/1.2 Inter, system-ui, sans-serif;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wb-subnav {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 36px;
+  padding: 0 14px;
+  background: #faf9f6;
+  border-bottom: 1px solid var(--wb-line, #e6e2dc);
+}
+
+.wb-subnav-tab {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #57534e;
+  font: 500 12.5px/1 Inter, system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.wb-subnav-tab:hover {
+  background: #efede8;
+  color: #1c1917;
+}
+
+.wb-subnav-tab.is-active {
+  background: #ffffff;
+  border-color: #d6d3cb;
+  color: #1c1917;
+  font-weight: 600;
+}
+
+/* 顶栏全局 Agent 活动胶囊 */
+.wb-agent-activity-pill {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid #d6d3cb;
+  background: #faf9f6;
+  color: #292524;
+  font: 500 12px/1 Inter, system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.wb-agent-activity-pill.is-attention {
+  border-color: #f59e0b;
+  background: #fffbeb;
+  color: #92400e;
+  font-weight: 600;
+}
+
+.wb-agent-activity-pill.is-running {
+  border-color: #c7d2fe;
+  background: #eef2ff;
+  color: #3730a3;
+}
+
+.wb-agent-activity-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* 2. 工具栏与 Portal 下拉浮层（彻底修复 overflow:hidden 裁切） */
+.wb-canvas-toolbar {
+  height: 40px;
+  min-height: 40px;
+  padding: 0 12px;
+  gap: 4px;
+  overflow: visible !important;
+}
+
+.wb-portal-popover {
+  position: fixed;
+  z-index: 90;
+  min-width: 240px;
+  max-width: 380px;
+  padding: 8px;
+  background: #ffffff;
+  border: 1px solid #d6d3cb;
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(24, 20, 36, 0.14);
+  color: #1c1917;
+  font: 13px/1.5 Inter, system-ui, sans-serif;
+  display: grid;
+  gap: 4px;
+}
+
+.wb-portal-popover--convention {
+  width: 360px;
+  padding: 14px;
+  gap: 10px;
+}
+
+.wb-portal-popover--convention label {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #44403c;
+}
+
+.wb-portal-popover--convention select,
+.wb-portal-popover--convention textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid #d6d3cb;
+  border-radius: 7px;
+  padding: 6px 8px;
+  font: 13px/1.5 Inter, system-ui, sans-serif;
+  background: #ffffff;
+  color: #1c1917;
+}
+
+.wb-portal-popover--convention textarea {
+  min-height: 112px;
+  resize: vertical;
+}
+
+.wb-portal-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.wb-portal-popover-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* 3. 单一右侧 Docked 抽屉（1440px 下推挤画布，绝不遮挡） */
+.wb-canvas-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  position: relative;
+}
+
+.wb-canvas-body > .wb-flowwrap {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.wb-right-drawer {
+  position: relative;
+  flex: 0 0 380px;
+  width: 380px;
+  max-width: 72vw;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: #ffffff;
+  border-left: 1px solid var(--wb-line, #e6e2dc);
+  z-index: 20;
+  min-width: 0;
+  overflow: hidden;
+  transition: width 160ms ease, flex-basis 160ms ease;
+}
+
+.wb-right-drawer.is-resizing {
+  transition: none;
+  user-select: none;
+}
+
+.wb-right-drawer-resizer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  z-index: 25;
+  background: transparent;
+  transition: background-color 120ms ease;
+}
+
+.wb-right-drawer-resizer:hover,
+.wb-right-drawer-resizer:focus-visible,
+.wb-right-drawer.is-resizing .wb-right-drawer-resizer {
+  background: rgba(107, 92, 231, 0.24);
+  outline: none;
+}
+
+.wb-right-drawer-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--wb-line, #e6e2dc);
+  background: #faf9f6;
+}
+
+.wb-right-drawer-tabs {
+  flex: none;
+  display: flex;
+  gap: 4px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--wb-line, #e6e2dc);
+  background: #ffffff;
+}
+
+.wb-right-drawer-tab {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #57534e;
+  font: 500 12px/1 Inter, system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.wb-right-drawer-tab.is-active {
+  background: #eef2ff;
+  border-color: #c7d2fe;
+  color: #3730a3;
+  font-weight: 600;
+}
+
+.wb-right-drawer-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* 当原 ExecutionPanel / InspectorPanel 嵌入抽屉内部时，取消其旧的绝对定位 */
+.wb-right-drawer-body .wb-canvas-execution,
+.wb-right-drawer-body .wb-inspector {
+  position: static !important;
+  inset: auto !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  height: auto !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  overflow: visible !important;
+}
+
+/* 4. 固定宽度卡片与防溢出 Header（修复 320px 卡片 × 按钮溢出 + 320→550 原地突变 + map 阶梯 520px 碰撞） */
+.wb-node--thought.wb-node--work,
+.wb-node--thought.wb-node--map,
+.wb-node--thought.is-compact-topic,
+.wb-node--thought.is-expanded-topic,
+.wb-canvas-draft-node {
+  width: 408px !important;
+  max-width: 408px !important;
+}
+
+.wb-node-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  padding: 8px 10px;
+}
+
+.wb-node-head > .wb-node-kind {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-node-head > .wb-pill,
+.wb-node-head > .wb-type-chip,
+.wb-node-head > .wb-dsh-mode-tag,
+.wb-node-head > .wb-dsh-status-pill {
+  flex: none;
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-node-head > .wb-toolbar-btn,
+.wb-node-head > .wb-icon-btn {
+  flex: none;
+}
+
+/* 5. dsh 原生模式/模型节点能力行 */
+.wb-dsh-capability-bar {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed #e7e5e0;
+}
+
+.wb-dsh-select {
+  height: 26px;
+  max-width: 138px;
+  padding: 0 7px;
+  border: 1px solid #d6d3cb;
+  border-radius: 6px;
+  background: #faf9f6;
+  color: #292524;
+  font: 500 12px/1 Inter, system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.wb-dsh-select:hover {
+  border-color: #a8a29e;
+  background: #ffffff;
+}
+
+.wb-dsh-mode-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font: 600 11px/1.3 Inter, system-ui, sans-serif;
+  background: #eef2ff;
+  color: #3730a3;
+}
+
+.wb-dsh-mode-tag.is-research {
+  background: #ecfdf5;
+  color: #065f46;
+}
+
+.wb-dsh-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font: 600 11px/1.3 Inter, system-ui, sans-serif;
+  background: #f5f5f4;
+  color: #44403c;
+}
+
+.wb-dsh-status-pill.is-running {
+  background: #eef2ff;
+  color: #3730a3;
+}
+
+.wb-dsh-status-pill.is-waiting {
+  background: #fffbeb;
+  color: #92400e;
+  border: 1px solid #fde68a;
+}
+
+.wb-dsh-status-pill.is-error {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+/* 6. 画布内联 ⌘K 速查弹框 */
+.wb-quick-search-dialog {
+  box-sizing: border-box;
+  width: min(560px, calc(100vw - 32px));
+  padding: 0;
+  border: 1px solid #d6d3cb;
+  border-radius: 12px;
+  background: #ffffff;
+  color: #1c1917;
+  height: auto !important;
+  max-height: 480px;
+  margin: 12vh auto auto;
+  box-shadow: 0 18px 60px rgba(24, 20, 36, 0.2);
+  overflow: hidden;
+}
+
+.wb-quick-search-dialog::backdrop {
+  background: rgba(23, 19, 35, 0.35);
+}
+
+.wb-quick-search-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid #e7e5e0;
+}
+
+.wb-quick-search-input {
+  flex: 1;
+  border: 0;
+  outline: none;
+  font: 14px/1.4 Inter, system-ui, sans-serif;
+  background: transparent;
+  color: #1c1917;
+}
+
+.wb-quick-search-list {
+  max-height: 360px;
+  overflow: auto;
+  padding: 6px;
+  display: grid;
+  gap: 2px;
+}
+
+.wb-quick-search-item {
+  width: 100%;
+  text-align: left;
+  border: 0;
+  border-radius: 7px;
+  padding: 8px 10px;
+  background: transparent;
+  color: #1c1917;
+  font: 13px/1.4 Inter, system-ui, sans-serif;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.wb-quick-search-item:hover,
+.wb-quick-search-item.is-active {
+  background: #eef2ff;
+  color: #312e81;
+}
+
+.wb-quick-search-meta {
+  font-size: 11.5px;
+  color: #78716c;
+  white-space: nowrap;
+}
+
+/* 7. 空画布欢迎态与沙箱模板入口 */
+.wb-empty-hub {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  gap: 12px;
+  justify-items: center;
+  padding: 24px 28px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid #e7e5e0;
+  box-shadow: 0 8px 28px rgba(24, 20, 36, 0.06);
+  pointer-events: auto;
+}
+
+.wb-empty-hub-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+}
+
+.wb-empty-hub-hint {
+  margin: 0;
+  font-size: 12px;
+  color: #78716c;
+}
+
+/* 8. 拖放文件到画布时的全局提示遮罩 */
+.wb-stage.is-file-drag-over::after {
+  content: '松开鼠标将文件导入当前画布';
+  position: absolute;
+  inset: 12px;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  border: 2px dashed #4f46e5;
+  border-radius: 12px;
+  background: rgba(238, 242, 255, 0.72);
+  color: #312e81;
+  font: 600 15px/1.4 Inter, system-ui, sans-serif;
+  pointer-events: none;
+}
+
+/* 9. 节点内单卡问答区样式 */
+.wb-turn-qa-divider {
+  height: 1px;
+  background: #ece9e3;
+  margin: 8px 0;
+}
+
+.wb-turn-inline-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: #f5f3ef;
+  font-size: 12px;
+  color: #44403c;
+}
+
+.wb-turn-inline-status.is-waiting {
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #92400e;
+}
+
+/* 10. 上游入参高亮淡化效果 */
+.wb-flow-node.is-context-faded {
+  opacity: 0.34;
+  z-index: 0 !important;
+  transition: opacity 150ms ease;
+}
+
+.wb-flow-node.is-context-highlighted {
+  z-index: 12 !important;
+}
+
+.wb-flow-node.is-context-highlighted .wb-node {
+  box-shadow: 0 0 0 2px #4f46e5, 0 6px 18px rgba(79, 70, 229, 0.14);
+}

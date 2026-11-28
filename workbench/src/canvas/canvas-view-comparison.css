@@ -1,0 +1,37 @@
+.wb-canvas-comparison {
+  margin-top: 16px;
+  border-top: 1px solid var(--wb-border, #d5d8dc);
+  padding-top: 12px;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.wb-canvas-comparison h3, .wb-canvas-comparison h4 { margin: 0 0 8px; font-size: 14px; }
+.wb-canvas-comparison p { margin: 6px 0 12px; }
+.wb-canvas-comparison summary { cursor: pointer; font-weight: 600; }
+.wb-canvas-comparison-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-flow: row dense;
+  gap: 12px;
+  margin: 12px 0;
+}
+.wb-canvas-comparison-grid > article {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--wb-border, #d5d8dc);
+  border-radius: 8px;
+}
+.wb-canvas-comparison-grid > [data-comparison-origin="view"] { grid-column: 1; }
+.wb-canvas-comparison-grid > [data-comparison-origin="comparison"] { grid-column: 2; }
+.wb-canvas-comparison-grid:not(:has(> [data-comparison-origin="comparison"])) > article { grid-column: 1 / -1; }
+.wb-canvas-comparison-pin { font-size: 12px; opacity: .8; }
+.wb-canvas-comparison-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.wb-canvas-comparison blockquote { margin: 12px 0; padding-left: 10px; border-left: 3px solid var(--wb-border, #d5d8dc); white-space: pre-wrap; }
+.wb-canvas-comparison-selection { display: flex; align-items: baseline; gap: 6px; margin-top: 12px; }
+.wb-canvas-comparison-grid details { max-height: 520px; overflow: auto; margin-top: 12px; }
+.wb-canvas-comparison-picker { list-style: none; padding: 0; max-height: 300px; overflow: auto; }
+.wb-canvas-comparison-picker li { display: flex; align-items: center; gap: 10px; margin: 10px 0; }
+.wb-canvas-comparison-picker li > span { flex: 1; min-width: 0; }
+.wb-canvas-comparison-picker small { display: block; font-size: 11px; opacity: .8; }
+.wb-canvas-comparison [role="alert"] { border-left: 3px solid #b06a25; padding-left: 8px; }

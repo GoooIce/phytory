@@ -1,0 +1,132 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1200" height="360" viewBox="0 0 1200 360"
+     role="img" aria-labelledby="phytory-hero-title phytory-hero-desc">
+  <title id="phytory-hero-title">Phytory — Local-first scientific research workbench</title>
+  <desc id="phytory-hero-desc">Monochrome technical overview of Phytory: a native Shadow DOM research canvas, host-persisted state, DuckDB and Python statistical compute, and isolated pluggable domain packs.</desc>
+
+  <!-- Explicit full background for GitHub light and dark themes -->
+  <rect x="0.75" y="0.75" width="1198.5" height="358.5" rx="16" fill="#F8F7F4" stroke="#D5DAE1" stroke-width="1.5"/>
+
+  <!-- Measured coordinate ruler motif along top edge -->
+  <g stroke="#D5DAE1" stroke-width="1">
+    <line x1="48" y1="24" x2="1152" y2="24"/>
+    <line x1="48" y1="18" x2="48" y2="30"/>
+    <line x1="205.7" y1="20" x2="205.7" y2="28"/>
+    <line x1="363.4" y1="20" x2="363.4" y2="28"/>
+    <line x1="521.1" y1="20" x2="521.1" y2="28"/>
+    <line x1="678.8" y1="20" x2="678.8" y2="28"/>
+    <line x1="836.5" y1="20" x2="836.5" y2="28"/>
+    <line x1="994.2" y1="20" x2="994.2" y2="28"/>
+    <line x1="1152" y1="18" x2="1152" y2="30"/>
+  </g>
+
+  <!-- Left column: identity, plain-language value, and baseline metadata -->
+  <g id="hero-copy" transform="translate(48 0)">
+    <text x="0" y="76"
+          font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+          font-size="17" font-weight="600" letter-spacing="1.2" fill="#23476E">
+      LOCAL-FIRST SCIENTIFIC WORKBENCH
+    </text>
+
+    <text x="0" y="146"
+          font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif"
+          font-size="60" font-weight="700" letter-spacing="-1" fill="#111315">
+      Phytory
+    </text>
+    <text x="226" y="144"
+          font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif"
+          font-size="30" font-weight="500" fill="#4A525D">
+      禾络
+    </text>
+
+    <text x="0" y="196"
+          font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif"
+          font-size="22" font-weight="400" fill="#2C323B">
+      Auditable research canvas, deterministic charts,
+    </text>
+    <text x="0" y="228"
+          font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif"
+          font-size="22" font-weight="400" fill="#2C323B">
+      and pluggable domain packs on DeepSeek Harness.
+    </text>
+
+    <line x1="0" y1="264" x2="556" y2="264" stroke="#D5DAE1" stroke-width="1.5"/>
+
+    <text x="0" y="302"
+          font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+          font-size="16" font-weight="500" fill="#4A525D">
+      MIT License · Contract 1.0.0 · Node 22+ · Python 3.13
+    </text>
+  </g>
+
+  <!-- Right column: project-native runtime & boundary schematic -->
+  <g id="hero-schematic" transform="translate(652 46)">
+    <rect x="0" y="0" width="500" height="268" rx="12" fill="#FFFFFF" stroke="#D5DAE1" stroke-width="1.5"/>
+    <text x="22" y="34"
+          font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+          font-size="16" font-weight="600" letter-spacing="0.8" fill="#4A525D">
+      RUNTIME &amp; TRUST BOUNDARY
+    </text>
+
+    <!-- Connectors -->
+    <path d="M 232 97 L 266 97" stroke="#23476E" stroke-width="2" fill="none"/>
+    <polygon points="266,97 258,92 258,102" fill="#23476E"/>
+    <path d="M 127 138 L 127 166" stroke="#4A525D" stroke-width="1.8" fill="none"/>
+    <polygon points="127,166 122,158 132,158" fill="#4A525D"/>
+    <path d="M 373 138 L 373 166" stroke="#23476E" stroke-width="1.8" stroke-dasharray="4 3" fill="none"/>
+    <polygon points="373,166 368,158 378,158" fill="#23476E"/>
+
+    <!-- Card 1: Canvas UI (x=22..232, w=210) -->
+    <rect x="22" y="56" width="210" height="82" rx="8" fill="#FFFFFF" stroke="#23476E" stroke-width="2"/>
+    <circle cx="40" cy="81" r="4.5" fill="#23476E"/>
+    <text x="54" y="87"
+          font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif"
+          font-size="20" font-weight="700" fill="#111315">
+      Canvas UI
+    </text>
+    <text x="38" y="117"
+          font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+          font-size="16" fill="#4A525D">
+      Shadow DOM · DAG
+    </text>
+
+    <!-- Card 2: Host State (x=268..478, w=210) -->
+    <rect x="268" y="56" width="210" height="82" rx="8" fill="#FFFFFF" stroke="#D5DAE1" stroke-width="1.5"/>
+    <text x="284" y="87"
+          font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif"
+          font-size="20" font-weight="700" fill="#111315">
+      Host State
+    </text>
+    <text x="284" y="117"
+          font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+          font-size="16" fill="#4A525D">
+      workbench-state
+    </text>
+
+    <!-- Card 3: Local Compute (x=22..232, w=210) -->
+    <rect x="22" y="168" width="210" height="76" rx="8" fill="#FFFFFF" stroke="#D5DAE1" stroke-width="1.5"/>
+    <text x="38" y="199"
+          font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif"
+          font-size="20" font-weight="700" fill="#111315">
+      Local Compute
+    </text>
+    <text x="36" y="226"
+          font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+          font-size="15" fill="#4A525D">
+      DuckDB · stat_charts
+    </text>
+
+    <!-- Card 4: Domain Pack Boundary (x=268..478, w=210) -->
+    <rect x="268" y="168" width="210" height="76" rx="8" fill="#EEF2F6" stroke="#23476E" stroke-width="1.8" stroke-dasharray="5 4"/>
+    <text x="284" y="199"
+          font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, sans-serif"
+          font-size="20" font-weight="700" fill="#23476E">
+      Domain Pack
+    </text>
+    <text x="284" y="226"
+          font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+          font-size="16" fill="#23476E">
+      .phytorypack slot
+    </text>
+  </g>
+</svg>

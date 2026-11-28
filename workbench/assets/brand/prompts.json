@@ -1,0 +1,23 @@
+{
+  "date": "2026-11-03",
+  "tool": "built-in image_gen.imagegen",
+  "transparent_background": true,
+  "assets": [
+    {
+      "name": "logo",
+      "finalFile": "phytory-mark-v1.png",
+      "prompt": "Use case: logo-brand. Create the final standalone symbol for Phytory 禾络, a serious plant multi-omics evidence and hypothesis research workbench whose primary UI is a research canvas. Asset type: compact application and sidebar logo. Subject: a very simple distinctive branching plant vein joined to three seed-like rounded nodes, subtly suggesting a P through negative space. Strong compact silhouette, one coherent symbol, thick elegant geometric forms readable at 24px. Style: refined flat vector-like brand mark, precise edges, restrained botanical geometry, contemporary scientific software. Palette: solid rich iris violet #6D5DFC only. Composition: one centered mark occupying 78 percent of a square canvas with comfortable transparent margin. Genuine transparent background. No lettering, no words, no mockup, no stationery, no shadow, no gradient, no glow, no border, no rounded-square container, no fine detail. This is decorative brand identity, not a scientific diagram.",
+      "refinementPrompt": "Use case: precise-object-edit. Clean up this Phytory logo for production. Keep exactly the same P-shaped botanical silhouette, three leaf/seed shapes and proportions. Remove ALL stray flecks, colored haze, grain and pixels between and outside the solid forms. Make the interior of every stroke and leaf a perfectly uniform solid iris violet #6D5DFC, no gradient or texture. All negative space and the entire background must be truly transparent alpha, completely empty. Smooth crisp antialiased edges only. One centered mark, keep its existing scale and generous transparent margin. No new text, no mockup, no shadow, no background, no extra outline. Preserve the design; only clean the rendering."
+    },
+    {
+      "name": "research-branch",
+      "finalFile": "research-branch-v1.png",
+      "prompt": "Use case: stylized-concept. Asset type: transparent editorial decoration for the upper right of a restrained paper-white scientific research canvas welcome page for Phytory 禾络. Create an elegant airy botanical branch: two long slender maize-inspired leaves and a few branching curved veins, their ends becoming small violet graph nodes, expressing plant research and connections. No literal data, no labelled or factual graph. Style: sophisticated editorial cut-paper forms with delicate drawn curves, mostly flat, very subtle paper texture inside shapes only. Color palette: pale lavender #E6E0F6, soft sage #CAD7C7, one restrained iris violet #6D5DFC accent, dark muted violet linework. Landscape composition, complete object visible, generous spacing, open left side, visual weight on right, no background layer. Genuine transparent background. No text, no numbers, no equations, no chart axes, no humans, no logo, no border, no shadows cast outside the object, no glowing network, no 3D glass. Designed to sit beside a heading without competing with it."
+    },
+    {
+      "name": "seed-connections",
+      "finalFile": "seed-connections-v1.png",
+      "prompt": "Use case: stylized-concept. Asset type: small transparent decorative illustration for Phytory 禾络 research workbench empty state. Subject: three stylized seed shapes at different stages, one a seed, one an opening seed, one a tiny two-leaf shoot, gently linked by a single fine curved violet line with small round junctions. An understated visual metaphor for a question growing into an investigation. Style: refined cut-paper editorial illustration, crisp gentle geometric silhouettes, sparse composition and subtle texture within the shapes. Palette matching a paper-white UI: iris violet #6D5DFC, pale lavender #E6E0F6 and muted sage #CAD7C7. Horizontal compact balanced arrangement, fully visible objects with breathing room, real transparent background. No text, no labels, no numbers, no arrows or instructions, no pots, no landscape, no glow, no glossy 3D, no background panel or drop shadow. It is purely decorative, not scientific evidence."
+    }
+  ]
+}

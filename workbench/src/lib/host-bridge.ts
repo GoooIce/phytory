@@ -1,0 +1,460 @@
+// The dsh host bridge used by the native workbench. It is the same
+// same-origin HTTP bridge the old canvas used (/thoughtdag/api), so sessions,
+// agent followups and logs never go through a model provider directly.
+// `dsh` remains the agent loop; this module only lists/reads sessions and
+// asks the host to wake one.
+
+const API = '/thoughtdag/api';
+import type { ResearchQuestion, ResearchQuestionAnswer } from './canvas-question.ts';
+import { getDomainApiBase } from './domain-extensions.ts';
+
+export interface ResearchTaskOptions { taskId: string; maxCalls: number; deadlineMs: number;
+  protocol?: 'investigation.v1' | 'research-opportunity.v1' | 'research-consultation.v1'; datasetVersion?: string; compareExplanations?: boolean;
+  goal?: string; sourceUrl?: string }
+export interface ResearchTaskStatus {
+  taskId: string;
+  sessionId: string;
+  requestId?: string;
+  status: 'active' | 'finished' | 'partial' | 'no_result' | 'exhausted' | 'cancelled' | 'disposed' | 'unknown';
+  calls?: number;
+  maxCalls?: number;
+  deadlineMs?: number;
+  reason?: string | null;
+}
+
+export interface CanvasHostLiveAnswer {
+  sessionId: string;
+  turn: number;
+  step: number;
+  attemptId: string;
+  text: string;
+}
+export interface CanvasHostSnapshot {
+  openState: string;
+  running: boolean;
+  removed: boolean;
+  error: string | null;
+  liveAnswers?: CanvasHostLiveAnswer[];
+  interaction: { key: string; kind: string; sessionId: string; toolName: string | null; callId: string | null; reason: string | null; answerable: boolean;
+    questions?: ResearchQuestion[]; questionState?: string } | null;
+}
+export interface DshPresetOption {
+  id: string;
+  name: string;
+  description?: string;
+  isDefault?: boolean;
+}
+export interface DshSkillOption {
+  name: string;
+  description?: string;
+  source?: string;
+  path?: string;
+  modelInvocable?: boolean;
+}
+export interface WorkspaceTextReadResult {
+  ok: boolean;
+  status?: number;
+  path?: string;
+  name?: string;
+  size?: number;
+  truncated?: boolean;
+  content?: string;
+  error?: string;
+}
+export interface CanvasHostObserver {
+  release(): void;
+  cancel?(): Promise<{ ok: boolean; error?: string }>;
+  submit(text: string, beforePrompt: (requestId: string) => Promise<void>, task?: ResearchTaskOptions,
+    materials?: never[],
+    options?: { agentPreset?: string; model?: string; skipPresetCheck?: boolean }): Promise<{ accepted: boolean; rejected?: boolean; error?: string }>;
+  answerApproval(key: string, callId: string, decision: 'allowed-once' | 'rejected'): Promise<void>;
+  answerQuestion?(key: string, callId: string, answers: ResearchQuestionAnswer[]): Promise<void>;
+}
+export interface HostFileReferenceItem {
+  path: string;
+  kind: 'file' | 'directory';
+}
+export interface HostWorkspaceMatchResult {
+  status: 'matched' | 'ambiguous' | 'unmatched';
+  workspacePath?: string;
+  candidates: string[];
+  reason?: string;
+}
+export interface DbProbeColumn {
+  name: string;
+  type: string;
+}
+export interface DbProbeTable {
+  name: string;
+  kind?: 'table' | 'view' | 'file';
+  rowCount: number | null;
+  columns: DbProbeColumn[];
+}
+export interface DbProbeSuccess {
+  ok: true;
+  engine: 'sqlite' | 'duckdb' | 'parquet';
+  tables: DbProbeTable[];
+  truncated: boolean;
+  warnings: string[];
+}
+export interface DbProbeFailure {
+  ok: false;
+  status: number;
+  error: string;
+}
+export type DbProbeResponse = DbProbeSuccess | DbProbeFailure;
+interface ThoughtDagHost {
+  openWorkbench?: () => void;
+  researchMaterials?: {
+    listWorkspaces(): Array<{ workspaceId: string; title?: string; path?: string; sessionIds: string[] }>;
+    listFileReferences?(workspaceId: string, query?: string): Promise<{ available: boolean; reason?: string; items: HostFileReferenceItem[] }>;
+    findWorkspaceMatches?(workspaceId: string, name: string, isDirectory?: boolean): Promise<HostWorkspaceMatchResult>;
+    probeDatabase?(workspaceId: string, path: string): Promise<DbProbeResponse>;
+    readWorkspaceText?(input: { workspaceId?: string; path: string }): Promise<WorkspaceTextReadResult>;
+  };
+  canvasExecution?: {
+    listPresets?(): Promise<DshPresetOption[]>;
+    listModels?(): Promise<HostModel[]>;
+    listSkills?(input?: string | { sessionId?: string; workspaceId?: string }): Promise<DshSkillOption[]>;
+    fork?(options: { sessionId: string; atSeq?: number }): Promise<string>;
+    cancel?(sessionId: string): Promise<{ ok: boolean; error?: string }>;
+    create(options?: { agentPreset?: string; researchTask?: boolean; protocol?: 'investigation.v1' | 'research-opportunity.v1' | 'research-consultation.v1'; compareExplanations?: boolean; workspaceId?: string }): Promise<string>;
+    observe(sessionId: string, listener: (snapshot: CanvasHostSnapshot) => void): Promise<CanvasHostObserver>;
+  };
+  openSession?: (sessionId: string) => boolean;
+  currentSession?: () => { id: string; title: string | null; cwd: string | null } | null;
+  /** Optional draft hand-off; hosts without it degrade to a copied prompt. */
+  startDraft?: (options: { preset: string; prompt: string }) => boolean | Promise<boolean>;
+}
+
+declare global {
+  interface Window {
+    __dshThoughtDagHost?: ThoughtDagHost;
+  }
+}
+
+export interface HostSession {
+  id: string;
+  title: string | null;
+  cwd: string | null;
+  createdAt: number | null;
+  mtime: number | null;
+  seq: number | null;
+  parentSession?: string | null;
+  live: boolean;
+}
+
+interface LivePayload {
+  sessions?: Array<{
+    id?: unknown;
+    title?: unknown;
+    cwd?: unknown;
+    createdAt?: unknown;
+    seq?: unknown;
+    parentSession?: unknown;
+  }>;
+}
+
+interface DiskPayload {
+  sessions?: Array<{
+    id?: unknown;
+    title?: unknown;
+    cwd?: unknown;
+    mtime?: unknown;
+    size?: unknown;
+  }>;
+}
+
+function asRecord(value: unknown): Record<string, any> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, any>
+    : null;
+}
+
+function asText(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() !== '' ? value : null;
+}
+
+function asNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+export class HostHttpError extends Error {
+  readonly status: number;
+  constructor(path: string, status: number, detail: string) {
+    super(`${path}: HTTP ${status}${detail ? ` — ${detail}` : ''}`);
+    this.status = status;
+  }
+}
+
+/** A timeout or server error cannot establish whether a write was applied. */
+export function hostRejected(error: unknown): boolean {
+  return error instanceof HostHttpError && error.status >= 400 && error.status < 500 && error.status !== 408;
+}
+
+export async function hostJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(API + path, { credentials: 'same-origin', ...init });
+  if (!response.ok) {
+    let detail = '';
+    try { detail = (await response.text()).slice(0, 300); } catch { /* ignore */ }
+    throw new HostHttpError(path, response.status, detail);
+  }
+  return response.json() as Promise<T>;
+}
+
+const json = hostJson;
+
+export async function listLiveSessions(): Promise<HostSession[]> {
+  const payload = await json<LivePayload>('/sessions');
+  return (payload.sessions ?? [])
+    .map((session): HostSession | null => {
+      const id = asText(session.id);
+      if (id === null) return null;
+      return {
+        id,
+        title: asText(session.title),
+        cwd: asText(session.cwd),
+        createdAt: asNumber(session.createdAt),
+        mtime: null,
+        seq: asNumber(session.seq),
+        parentSession: asText(session.parentSession),
+        live: true,
+      };
+    })
+    .filter((session): session is HostSession => session !== null);
+}
+
+export async function listDiskSessions(): Promise<HostSession[]> {
+  const payload = await json<DiskPayload>('/disksessions');
+  return (payload.sessions ?? [])
+    .map((session): HostSession | null => {
+      const id = asText(session.id);
+      if (id === null) return null;
+      return {
+        id,
+        title: asText(session.title),
+        cwd: asText(session.cwd),
+        createdAt: null,
+        mtime: asNumber(session.mtime),
+        seq: null,
+        live: false,
+      };
+    })
+    .filter((session): session is HostSession => session !== null);
+}
+
+/** Live first (fresh log), then disk sessions not already live. */
+export async function listSessions(): Promise<{ sessions: HostSession[]; error: string | null }> {
+  let error: string | null = null;
+  const live = await listLiveSessions().catch((caught: unknown) => {
+    error = caught instanceof Error ? caught.message : String(caught);
+    return [] as HostSession[];
+  });
+  const disk = await listDiskSessions().catch((caught: unknown) => {
+    error = error ?? (caught instanceof Error ? caught.message : String(caught));
+    return [] as HostSession[];
+  });
+  const seen = new Set(live.map((session) => session.id));
+  const sessions = [...live, ...disk.filter((session) => !seen.has(session.id))]
+    .sort((a, b) => (b.createdAt ?? b.mtime ?? 0) - (a.createdAt ?? a.mtime ?? 0));
+  return { sessions, error };
+}
+
+export async function readSessionLog(session: HostSession): Promise<string> {
+  const prefix = session.live ? '/sessions/' : '/disksessions/';
+  const response = await fetch(`${API}${prefix}${encodeURIComponent(session.id)}/log`, { credentials: 'same-origin' });
+  if (!response.ok) throw new Error(`session log: HTTP ${response.status}`);
+  return response.text();
+}
+
+/** Wake the dsh agent in an existing session. This is the only write path;
+ *  the answer belongs to dsh and lands in the session log, not here. */
+export async function followupSession(sessionId: string, text: string): Promise<{ accepted: boolean; requestId?: string }> {
+  return json(`/sessions/${encodeURIComponent(sessionId)}/followup`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text, mode: 'queue' }),
+  });
+}
+
+/** Hand a session to the host chat through the same-page host function. This
+ *  is not a second chat and not a message bridge: the dsh client owns the
+ *  panel switch and the conversation. */
+export function openDshSession(sessionId: string): boolean {
+  const open = window.__dshThoughtDagHost?.openSession;
+  if (typeof open !== 'function') return false;
+  try {
+    return open(sessionId) !== false;
+  } catch {
+    return false;
+  }
+}
+
+/** Open the host's chat when no session id is known. This is a handoff to the
+ *  host UI, not a native second chat. */
+export function openHostChat(): boolean {
+  const buttons = [...document.querySelectorAll<HTMLButtonElement>('button')];
+  const target = buttons.find((button) => /new session|新会话|新建会话/i.test(button.textContent ?? ''));
+  if (target === undefined) return false;
+  target.click();
+  return true;
+}
+
+export async function datasetVersion(): Promise<string | null> {
+  const apiBase = getDomainApiBase();
+  if (!apiBase) return null;
+  try {
+    const response = await fetch(`${apiBase}/dataset/version`, { credentials: 'same-origin' });
+    if (!response.ok) return null;
+    const payload = await response.json() as { dataset_version?: unknown };
+    return asText(payload.dataset_version);
+  } catch {
+    return null;
+  }
+}
+
+
+/** Bounded read-only entity lookup through the registered domain data proxy. */
+export async function searchEntities(type: string, query: string, limit = 8, expectedVersion?: string): Promise<{ type: string; id: string; label: string | null }[]> {
+  const apiBase = getDomainApiBase();
+  if (!apiBase) return [];
+  const response = await fetch(`${apiBase}/entities/search?type=${encodeURIComponent(type)}&q=${encodeURIComponent(query)}&limit=${limit}`, { credentials: 'same-origin' });
+  if (!response.ok) {
+    let detail = '';
+    try { detail = (await response.text()).slice(0, 200); } catch { /* ignore */ }
+    throw new Error(`entities/search: HTTP ${response.status}${detail ? ` — ${detail}` : ''}`);
+  }
+  const payload = await response.json() as { items?: unknown; dataset_version?: unknown };
+  if (expectedVersion !== undefined && payload.dataset_version !== expectedVersion) {
+    throw new Error('实体查询的数据集版本与当前草稿不一致；请核对版本后重新搜索选择。');
+  }
+  if (!Array.isArray(payload.items)) return [];
+  return payload.items
+    .map((item): { type: string; id: string; label: string | null } | null => {
+      const record = asRecord(item);
+      const id = asText(record?.id);
+      if (id === null) return null;
+      return {
+        type: asText(record?.type) ?? type,
+        id,
+        label: asText(record?.label),
+      };
+    })
+    .filter((item): item is { type: string; id: string; label: string | null } => item !== null);
+}
+
+export interface HostModel {
+  id: string;
+  name: string;
+  provider: string;
+  vision?: boolean;
+  efforts?: string[];
+}
+
+export async function listModels(): Promise<{ models: HostModel[]; default: string | null; capabilities: Record<string, unknown> | null }> {
+  const payload = await json<{ models?: unknown; default?: unknown; capabilities?: unknown }>('/models');
+  const models = Array.isArray(payload.models)
+    ? payload.models.map((entry): HostModel | null => {
+      const record = asRecord(entry);
+      const id = asText(record?.id);
+      if (id === null) return null;
+      return {
+        id,
+        name: asText(record?.name) ?? id,
+        provider: asText(record?.provider) ?? 'model',
+        vision: record?.vision === true,
+        efforts: Array.isArray(record?.efforts) ? record.efforts.filter((value): value is string => typeof value === 'string') : undefined,
+      };
+    }).filter((entry): entry is HostModel => entry !== null)
+    : [];
+  return {
+    models,
+    default: asText(payload.default),
+    capabilities: asRecord(payload.capabilities),
+  };
+}
+
+export async function hostVersion(): Promise<{ version: string | null; latest: string | null; checkedAt: string | null }> {
+  const payload = await json<{ version?: unknown; latest?: unknown; checkedAt?: unknown }>('/version');
+  return { version: asText(payload.version), latest: asText(payload.latest), checkedAt: asText(payload.checkedAt) };
+}
+
+export async function whyStatus(): Promise<Record<string, unknown>> {
+  const payload = await json<Record<string, unknown>>('/why/status');
+  return payload ?? {};
+}
+
+export async function whyMemories(): Promise<unknown> {
+  return json<unknown>('/why/memories');
+}
+
+export interface WhyTopic {
+  id: string;
+  name: string;
+  description: string;
+  count?: number;
+}
+
+export interface WhyTopicsInfo {
+  topics: WhyTopic[];
+  labeled: number;
+  turns: number;
+  status?: Record<string, unknown>;
+}
+
+export async function whyTopics(): Promise<WhyTopicsInfo> {
+  const payload = await json<{ topics?: unknown; labeled?: unknown; turns?: unknown; status?: unknown }>('/why/topics');
+  const topics = Array.isArray(payload.topics)
+    ? payload.topics.flatMap((entry): WhyTopic[] => {
+      const record = asRecord(entry);
+      const name = asText(record?.name);
+      if (name === null) return [];
+      return [{
+        id: asText(record?.id) ?? name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 40),
+        name,
+        description: asText(record?.description) ?? '',
+        ...(typeof record?.count === 'number' ? { count: record.count } : {}),
+      }];
+    })
+    : [];
+  return {
+    topics,
+    labeled: typeof payload.labeled === 'number' ? payload.labeled : 0,
+    turns: typeof payload.turns === 'number' ? payload.turns : 0,
+    status: asRecord(payload.status) ?? undefined,
+  };
+}
+
+export async function saveWhyTopics(topics: Array<{ id?: string; name: string; description?: string }>): Promise<WhyTopic[]> {
+  const payload = await json<unknown>('/why/topics', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ topics }),
+  });
+  return Array.isArray(payload)
+    ? payload.flatMap((entry): WhyTopic[] => {
+      const record = asRecord(entry);
+      const name = asText(record?.name);
+      if (name === null) return [];
+      return [{
+        id: asText(record?.id) ?? '',
+        name,
+        description: asText(record?.description) ?? '',
+        ...(typeof record?.count === 'number' ? { count: record.count } : {}),
+      }];
+    })
+    : [];
+}
+
+
+/** Research Lab prefill. The host may expose a draft hand-off; when it does
+ *  not, the caller copies the prompt and says so instead of pretending. */
+export async function startResearchLabDraft(prompt: string): Promise<boolean> {
+  const start = window.__dshThoughtDagHost?.startDraft;
+  if (typeof start !== 'function') return false;
+  try {
+    return (await start({ preset: 'research', prompt })) !== false;
+  } catch {
+    return false;
+  }
+}

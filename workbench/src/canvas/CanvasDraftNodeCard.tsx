@@ -1,0 +1,170 @@
+import { CanvasResearchSurface } from './CanvasResearchSurface.tsx';
+import { CanvasContextSources } from './CanvasContextSources.tsx';
+import { savedResearchGoal, hypothesisScopeKey } from '../lib/hypothesis-goal-scope.ts';
+import { CONDITION_LABEL } from '../lib/research.ts';
+import { NodePorts } from './NodePorts.tsx';
+import { useWorkbench } from '../store.ts';
+import { useCanvasDraftComposer } from './canvas-draft-actions.tsx';
+import type { WorkbenchCardProps } from './types.ts';
+import { verificationSummary } from '../lib/research-revision.ts';
+import { VerificationDraftRecovery } from './VerificationDraftRecovery.tsx';
+import { Icon } from './icons.tsx';
+import { ResearchCanvasDraftInput } from './ResearchCanvasDraftInput.tsx';
+import { FrozenTableCitationsView, ResearchSubmissionSnapshotView } from './ResearchSubmissionSnapshot.tsx';
+import { isInlineConsultationDraft } from '../lib/canvas-branch-references.ts';
+import { isScientificPreset } from '../lib/dsh-canvas-session.ts';
+import { summarizeMaterialContext } from '../lib/materials/context-summary.ts';
+import { isContentKind } from '../lib/model.ts';
+import type { ResearchSubmissionSnapshot } from '../lib/research-submission.ts';
+
+/** ADR 0035: Clean single-card draft surface without disclaimer walls or button bloat. */
+export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) {
+  const openComposer = useCanvasDraftComposer();
+  const nodes = useWorkbench(state => state.nodes);
+  const edges = useWorkbench(state => state.edges);
+  const projectId = useWorkbench(state => state.projectId);
+  const readOnly = useWorkbench(state => state.readOnly);
+  const draft = data.questionDraft!;
+  const sent = Boolean(data.researchDelivery || data.canvasExecution);
+  const sending = 'branchSendIntent' in draft && !!draft.branchSendIntent;
+  const identityMismatch = draft.requestId !== id;
+  const inlineDraft = (isInlineConsultationDraft(draft) || draft.branchDraftText !== undefined) && !sent && !identityMismatch;
+  const verification = verificationSummary(draft.researchRevision, draft.composition, nodes);
+  const { ledger: ledgerGoal, goal, issue } = savedResearchGoal(draft);
+  const title = issue ?? goal ?? draft.question;
+  const activePreset = data.dshPreset ?? 'standard';
+  const presetBadge = isScientificPreset(activePreset) ? '科研证据' : activePreset === 'standard' ? 'dsh 通用' : activePreset;
+  const sendSnapshot = data.researchSendSnapshot as ResearchSubmissionSnapshot | undefined;
+  const usedSourceIds = sent
+    ? edges
+        .filter(edge => edge.target === id && !edge.data.isWatch && !edge.data.isEvidenceLineage
+          && (edge.data.isUsedReference === true || Boolean(edge.data.usedRefKind) || edge.data.isCrossLink === true))
+        .map(edge => edge.source)
+    : [];
+  const usedSummary = sent
+    ? summarizeMaterialContext({
+        scope: 'used',
+        sourceIds: usedSourceIds,
+        nodes,
+        snapshot: sendSnapshot?.version === 1 ? sendSnapshot.materials : undefined,
+      })
+    : null;
+  const parentId = draft.branchParentNodeId ?? draft.sourceNodeIds[0];
+  const parentNode = parentId ? nodes.find(item => item.id === parentId) : undefined;
+  const hasHistory = Boolean(parentNode && !isContentKind(parentNode.data.kind));
+  const nextSourceIds = hasHistory ? draft.sourceNodeIds.slice(1) : draft.sourceNodeIds;
+  const nextSummary = !sent && !inlineDraft
+    ? summarizeMaterialContext({ scope: 'next', sourceIds: nextSourceIds, nodes, hasHistory })
+    : null;
+
+  return (
+    <div
+      className={`wb-node wb-node--thought wb-canvas-draft-node${inlineDraft ? ' wb-canvas-draft-node--inline' : ''}${selected ? ' is-selected' : ''}${data.archived ? ' is-archived' : ''}`}
+      data-workbench-node-id={id}
+      data-canvas-draft-node={id}
+      data-citation-input={id}
+      data-node-kind="thought"
+      data-node-evidence="false"
+      data-node-archived={data.archived ? 'true' : 'false'}
+      role="group"
+      tabIndex={0}
+      aria-label={`对话节点：${verification?.label ?? title}`}
+      aria-current={selected ? 'true' : undefined}
+      onClick={() => useWorkbench.getState().select(id)}
+      onKeyDown={event => {
+        if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) {
+          event.preventDefault();
+          useWorkbench.getState().select(id);
+        }
+      }}
+    >
+      <NodePorts />
+      <div className="wb-node-head drag-handle">
+        <span className="wb-node-mark" data-tone={isScientificPreset(activePreset) ? 'research' : 'workflow'} aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M6 4.5h12a3.5 3.5 0 0 1 3.5 3.5v6.5A3.5 3.5 0 0 1 18 18h-5.8L7.5 21v-3H6a3.5 3.5 0 0 1-3.5-3.5V8A3.5 3.5 0 0 1 6 4.5Z" />
+          </svg>
+        </span>
+        <span className={`wb-dsh-mode-tag${isScientificPreset(activePreset) ? ' is-research' : ''}`}>{presetBadge}</span>
+        {sent ? <span className="wb-dsh-status-pill is-running">已发送</span> : null}
+        <span className="wb-spacer" />
+        {sent ? (
+          <button
+            type="button"
+            className="wb-toolbar-btn nodrag nopan"
+            data-card-open-drawer={id}
+            onClick={event => {
+              event.stopPropagation();
+              useWorkbench.getState().select(id);
+              window.dispatchEvent(new CustomEvent('wb-open-drawer', { detail: { nodeId: id, tab: 'execution' } }));
+            }}
+          >
+            详情
+          </button>
+        ) : null}
+        {!readOnly && !sent && !sending ? (
+          <button
+            type="button"
+            className="wb-icon-btn wb-icon-btn--danger nodrag nopan"
+            aria-label="移除未发送卡片"
+            title="移除未发送卡片"
+            onClick={event => {
+              event.stopPropagation();
+              useWorkbench.getState().deleteNodes([id]);
+            }}
+          >
+            <Icon name="close" />
+          </button>
+        ) : null}
+      </div>
+      <div className="wb-canvas-draft-body">
+        {verification ? <p data-verification-summary=""><strong>{verification.label}</strong></p> : null}
+        {!inlineDraft ? <p data-canvas-draft-goal="">{title}</p> : null}
+        <ResearchCanvasDraftInput nodeId={id} />
+        {usedSummary?.caption ? (
+          <p className="wb-context-caption contextCaption" data-context-anchor="used">{usedSummary.caption}</p>
+        ) : null}
+        {nextSummary ? (
+          <p className="wb-context-caption contextCaption refDrop" data-context-anchor="next">{nextSummary.caption}</p>
+        ) : null}
+        <FrozenTableCitationsView value={data.researchSendSnapshot} />
+        <ResearchSubmissionSnapshotView value={data.researchSendSnapshot} />
+        {ledgerGoal ? (
+          <div className="wb-canvas-draft-target" data-hypothesis-draft-target="">
+            <CanvasResearchSurface
+              owner={JSON.stringify(['canvas-hypothesis-target', draft.projectId, id, draft.requestId, hypothesisScopeKey(ledgerGoal.scope)])}
+              value={{
+                kind: 'target',
+                pair: `${ledgerGoal.scope.src.type}:${ledgerGoal.scope.src.id} → ${ledgerGoal.scope.dst.type}:${ledgerGoal.scope.dst.id}`,
+                condition: `${CONDITION_LABEL[ledgerGoal.scope.condition]}（${ledgerGoal.scope.condition}）`,
+                datasetVersion: ledgerGoal.scope.datasetVersion,
+              }}
+            />
+          </div>
+        ) : null}
+        {draft.sourceNodeIds.length > 0 && !inlineDraft ? (
+          <CanvasContextSources
+            owner={JSON.stringify(['draft-context-sources', draft.projectId, id, draft.requestId])}
+            sources={draft.sourceSnapshots}
+            directSourceNodeIds={draft.sourceNodeIds}
+            nodes={nodes}
+            projectId={projectId}
+            draftId={id}
+            stage="saved"
+          />
+        ) : null}
+        {!readOnly && !sent && !sending && !identityMismatch && !inlineDraft ? (
+          <button
+            className="wb-toolbar-btn nodrag nopan"
+            type="button"
+            data-canvas-draft-edit={id}
+            onClick={event => { event.stopPropagation(); openComposer({ draftId: id }); }}
+          >
+            编辑高级参数…
+          </button>
+        ) : null}
+        {verification && !readOnly && !sent && !identityMismatch ? <VerificationDraftRecovery draft={draft} nodes={nodes} /> : null}
+      </div>
+    </div>
+  );
+}

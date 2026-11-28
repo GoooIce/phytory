@@ -1,0 +1,20 @@
+.wb-human-records { border: 1px solid var(--wb-border, #697080); border-radius: 8px; padding: 16px; margin: 16px 0; overflow-wrap: anywhere; }
+.wb-human-records h3, .wb-human-records h4 { margin: 0 0 12px; }
+.wb-human-records h4 { margin-top: 20px; }
+.wb-human-records p { line-height: 1.55; }
+.wb-human-records fieldset { min-width: 0; border: 1px solid var(--wb-border, #697080); border-radius: 6px; padding: 12px; margin: 12px 0; }
+.wb-human-records-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr)); gap: 12px; }
+.wb-human-records-fields label { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.wb-human-records-wide { grid-column: 1 / -1; }
+.wb-human-records input, .wb-human-records textarea, .wb-human-records select { box-sizing: border-box; width: 100%; font: inherit; color: inherit; background: var(--wb-bg, transparent); border: 1px solid var(--wb-border, #697080); border-radius: 4px; padding: 8px; min-height: 40px; }
+.wb-human-records select option { color: CanvasText; background: Canvas; }
+.wb-human-records textarea { min-height: 72px; resize: vertical; }
+.wb-human-records button { font: inherit; color: inherit; background: transparent; border: 1px solid var(--wb-border, #697080); border-radius: 4px; padding: 8px 12px; cursor: pointer; min-height: 40px; text-align: start; }
+.wb-human-records button:disabled { opacity: .55; cursor: default; }
+.wb-human-records :is(button, input, textarea, select, summary):focus-visible { outline: 2px solid var(--wb-accent, #739bf4); outline-offset: 3px; }
+.wb-human-records-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.wb-human-records :is(ol, ul) { padding-inline-start: 22px; }
+.wb-human-records li { margin: 10px 0; }
+.wb-human-records code { white-space: normal; overflow-wrap: anywhere; }
+.wb-human-records pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; }
+.wb-human-records [role="alert"] { border-inline-start: 3px solid #d38643; padding-inline-start: 10px; }

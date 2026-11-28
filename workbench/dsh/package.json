@@ -1,0 +1,26 @@
+{
+  "name": "dsh-thoughtdag",
+  "version": "0.5.22",
+  "private": true,
+  "type": "module",
+  "description": "First-party Phytory native Workbench client adapter with the existing ThoughtDAG host bridge",
+  "license": "MIT",
+  "main": "index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-modules",
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-ui-workspace"
+      ],
+      "immediately": false
+    }
+  }
+}

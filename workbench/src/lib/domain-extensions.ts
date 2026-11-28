@@ -1,0 +1,436 @@
+import { useSyncExternalStore, type ComponentType } from 'react';
+import type { WorkbenchGraph, WorkbenchNode } from './model.ts';
+import type { WorkbenchRoute } from './ui-slice.ts';
+import type { ResearchEntity } from './research.ts';
+
+export interface DomainLedgerRouteDescriptor {
+  id: WorkbenchRoute | string;
+  labelZh: string;
+  labelEn: string;
+  readOnlyAllowed?: boolean;
+  component?: ComponentType<Record<string, unknown>>;
+  isolatedPanelUrl?: string;
+  navigationScopeZh?: string;
+  navigationScopeEn?: string;
+}
+
+export interface DomainCanvasExampleQuestion {
+  key: string;
+  label: string;
+  question: string;
+  step: string;
+  referenceNodeIds?: string[];
+  rowId?: string;
+  pointIndex?: number;
+}
+
+export interface DomainCanvasExampleSourceReturn {
+  nodeId: string;
+  step: string;
+  label: string;
+  available: boolean;
+  fixture: boolean;
+}
+
+export interface DomainCanvasExampleSignalPanelRow {
+  id: string;
+  name: string;
+  cells: readonly string[];
+}
+
+export interface DomainCanvasExampleSignalPanel {
+  signalSummary: string;
+  signalCaption: string;
+  signalAriaLabel: string;
+  points: ReadonlyArray<readonly [number, number]>;
+  tableSummary: string;
+  tableHeaders: readonly string[];
+  rows: readonly DomainCanvasExampleSignalPanelRow[];
+}
+
+export interface DomainCanvasExampleDescriptor {
+  id: string;
+  optionLabel: string;
+  canvasTitle: string;
+  selectedExcerptOptionLabel?: string;
+  supportsExcerptStart?: boolean;
+  initialNode: (options: { sourceNodeIds: string[] }) => {
+    question: string;
+    response: string;
+    step: string;
+  };
+  questions: (node: WorkbenchNode, nodes: WorkbenchNode[]) => DomainCanvasExampleQuestion[];
+  resolveQuestion: (node: WorkbenchNode, nodes: WorkbenchNode[], key: string) => DomainCanvasExampleQuestion | undefined;
+  playReply: (context: {
+    step: string;
+    item: DomainCanvasExampleQuestion;
+    expectedSources: string[];
+  }) => string;
+  sourceReturns?: (node: WorkbenchNode, nodes: WorkbenchNode[]) => DomainCanvasExampleSourceReturn[];
+  signalPanel?: (step?: string) => DomainCanvasExampleSignalPanel | null;
+}
+
+export interface DomainCorpusDescriptor {
+  id: string;
+  label: string;
+  build: () => WorkbenchGraph;
+}
+
+export interface DomainPresetDescriptor {
+  id: string;
+  name: string;
+  description?: string;
+  scientific?: boolean;
+  isDefault?: boolean;
+}
+
+export interface DomainSlashSkillDescriptor {
+  name: string;
+  insertAfter?: string;
+}
+
+export interface DomainPredictionPolicyDescriptor {
+  conditions: readonly string[];
+  readTools: readonly string[];
+  pairedTools: readonly string[];
+  conditionLabels?: Record<string, string>;
+}
+
+export interface DomainResearchExampleDescriptor {
+  label: string;
+  endpoints: ReadonlyArray<{ type: string; id: string }>;
+}
+
+export interface DomainLegacyEntityAlias {
+  type: string;
+  id: string;
+  forbiddenLabel: string;
+}
+
+export type DomainCisProvenanceValidator = (value: Record<string, unknown>) => boolean;
+
+export interface DomainExtensionDescriptor {
+  id: string;
+  name?: string;
+  apiBase?: string | null;
+  ledgerRoutes?: readonly DomainLedgerRouteDescriptor[];
+  canvasExamples?: readonly DomainCanvasExampleDescriptor[];
+  corpora?: readonly DomainCorpusDescriptor[];
+  presets?: readonly DomainPresetDescriptor[];
+  slashSkills?: readonly (string | DomainSlashSkillDescriptor)[];
+  predictionPolicy?: DomainPredictionPolicyDescriptor;
+  researchExample?: DomainResearchExampleDescriptor;
+  legacyEntityAliases?: readonly DomainLegacyEntityAlias[];
+  cisProvenanceValidator?: DomainCisProvenanceValidator;
+}
+
+export interface DomainExtensionRegistryApi {
+  registerDomainExtension: (descriptor: DomainExtensionDescriptor) => void;
+  clearDomainExtensions: () => void;
+  getDomainExtensions: () => readonly DomainExtensionDescriptor[];
+  useDomainExtensions: () => readonly DomainExtensionDescriptor[];
+  getDomainLedgerRoutes: () => readonly DomainLedgerRouteDescriptor[];
+  getDomainCanvasExamples: () => readonly DomainCanvasExampleDescriptor[];
+  getDomainCorpora: () => readonly DomainCorpusDescriptor[];
+  getDomainPresets: () => readonly DomainPresetDescriptor[];
+  getDomainSlashSkills: () => readonly DomainSlashSkillDescriptor[];
+  getDomainApiBase: () => string | null;
+  isScientificPreset: (preset: string | undefined) => boolean;
+  resolveDomainLegacyEntityAlias: (entity: ResearchEntity | undefined) => string | null;
+  getDomainPredictionPolicy: () => DomainPredictionPolicyDescriptor | null;
+  getDomainResearchExample: () => DomainResearchExampleDescriptor | null;
+  getDomainCisProvenanceValidator: () => DomainCisProvenanceValidator | null;
+  hydrateDomainExtensionsFromHost: () => Promise<readonly DomainExtensionDescriptor[]>;
+}
+
+const EXTENSIONS_ENDPOINT = '/thoughtdag/api/workbench/extensions';
+
+let registeredExtensions: readonly DomainExtensionDescriptor[] = [];
+const listeners = new Set<() => void>();
+const loadedModuleUrls = new Set<string>();
+let activeHydration: Promise<readonly DomainExtensionDescriptor[]> | null = null;
+
+function emitChange(): void {
+  for (const listener of listeners) {
+    try {
+      listener();
+    } catch {
+      /* subscribers own their errors */
+    }
+  }
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+function getSnapshot(): readonly DomainExtensionDescriptor[] {
+  return registeredExtensions;
+}
+
+export function registerDomainExtension(descriptor: DomainExtensionDescriptor): void {
+  if (!descriptor || typeof descriptor.id !== 'string' || descriptor.id.trim() === '') return;
+  const id = descriptor.id.trim();
+  const normalized: DomainExtensionDescriptor = { ...descriptor, id };
+  const idx = registeredExtensions.findIndex((entry) => entry.id === id);
+  if (idx >= 0) {
+    const next = [...registeredExtensions];
+    next[idx] = normalized;
+    registeredExtensions = Object.freeze(next);
+  } else {
+    registeredExtensions = Object.freeze([...registeredExtensions, normalized]);
+  }
+  emitChange();
+}
+
+export function clearDomainExtensions(): void {
+  registeredExtensions = [];
+  loadedModuleUrls.clear();
+  activeHydration = null;
+  emitChange();
+}
+
+export function getDomainExtensions(): readonly DomainExtensionDescriptor[] {
+  return registeredExtensions;
+}
+
+export function useDomainExtensions(): readonly DomainExtensionDescriptor[] {
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+export function getDomainLedgerRoutes(): readonly DomainLedgerRouteDescriptor[] {
+  const seen = new Set<string>();
+  const routes: DomainLedgerRouteDescriptor[] = [];
+  for (const ext of registeredExtensions) {
+    for (const route of ext.ledgerRoutes ?? []) {
+      const id = String(route.id);
+      if (!seen.has(id)) {
+        seen.add(id);
+        routes.push(route);
+      }
+    }
+  }
+  return routes;
+}
+
+export function getDomainCanvasExamples(): readonly DomainCanvasExampleDescriptor[] {
+  const seen = new Set<string>();
+  const examples: DomainCanvasExampleDescriptor[] = [];
+  for (const ext of registeredExtensions) {
+    for (const example of ext.canvasExamples ?? []) {
+      if (!seen.has(example.id)) {
+        seen.add(example.id);
+        examples.push(example);
+      }
+    }
+  }
+  return examples;
+}
+
+export function getDomainCorpora(): readonly DomainCorpusDescriptor[] {
+  const seen = new Set<string>();
+  const corpora: DomainCorpusDescriptor[] = [];
+  for (const ext of registeredExtensions) {
+    for (const corpus of ext.corpora ?? []) {
+      if (!seen.has(corpus.id)) {
+        seen.add(corpus.id);
+        corpora.push(corpus);
+      }
+    }
+  }
+  return corpora;
+}
+
+export function getDomainPresets(): readonly DomainPresetDescriptor[] {
+  const seen = new Set<string>();
+  const presets: DomainPresetDescriptor[] = [];
+  for (const ext of registeredExtensions) {
+    for (const preset of ext.presets ?? []) {
+      if (!seen.has(preset.id)) {
+        seen.add(preset.id);
+        presets.push(preset);
+      }
+    }
+  }
+  return presets;
+}
+
+export function getDomainSlashSkills(): readonly DomainSlashSkillDescriptor[] {
+  const seen = new Set<string>();
+  const skills: DomainSlashSkillDescriptor[] = [];
+  for (const ext of registeredExtensions) {
+    for (const item of ext.slashSkills ?? []) {
+      const normalized = typeof item === 'string' ? { name: item } : item;
+      const name = normalized.name.trim();
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      skills.push({ name, ...(normalized.insertAfter ? { insertAfter: normalized.insertAfter } : {}) });
+    }
+  }
+  return skills;
+}
+
+export function getDomainApiBase(): string | null {
+  for (const ext of registeredExtensions) {
+    if (typeof ext.apiBase === 'string' && ext.apiBase.trim() !== '') {
+      return ext.apiBase.trim().replace(/\/+$/, '');
+    }
+  }
+  return null;
+}
+
+export function isScientificPreset(preset: string | undefined): boolean {
+  if (!preset) return false;
+  return getDomainPresets().some((entry) => entry.id === preset && entry.scientific === true);
+}
+
+export function resolveDomainLegacyEntityAlias(entity: ResearchEntity | undefined): string | null {
+  if (!entity) return null;
+  const label = entity.label?.trim().toLowerCase();
+  if (!label) return null;
+  for (const ext of registeredExtensions) {
+    for (const alias of ext.legacyEntityAliases ?? []) {
+      if (
+        entity.type === alias.type
+        && entity.id === alias.id
+        && label === alias.forbiddenLabel.trim().toLowerCase()
+      ) {
+        return `实体身份不匹配：${entity.label}（${entity.type}:${entity.id}）；请重新选择实体并核对完整预览，旧文本不会自动改写。`;
+      }
+    }
+  }
+  return null;
+}
+
+export function getDomainPredictionPolicy(): DomainPredictionPolicyDescriptor | null {
+  for (const ext of registeredExtensions) {
+    if (ext.predictionPolicy) return ext.predictionPolicy;
+  }
+  return null;
+}
+
+export function getDomainResearchExample(): DomainResearchExampleDescriptor | null {
+  for (const ext of registeredExtensions) {
+    if (ext.researchExample) return ext.researchExample;
+  }
+  return null;
+}
+
+export function getDomainCisProvenanceValidator(): DomainCisProvenanceValidator | null {
+  for (const ext of registeredExtensions) {
+    if (typeof ext.cisProvenanceValidator === 'function') return ext.cisProvenanceValidator;
+  }
+  return null;
+}
+
+export const domainExtensionRegistryApi: DomainExtensionRegistryApi = Object.freeze({
+  registerDomainExtension,
+  clearDomainExtensions,
+  getDomainExtensions,
+  useDomainExtensions,
+  getDomainLedgerRoutes,
+  getDomainCanvasExamples,
+  getDomainCorpora,
+  getDomainPresets,
+  getDomainSlashSkills,
+  getDomainApiBase,
+  isScientificPreset,
+  resolveDomainLegacyEntityAlias,
+  getDomainPredictionPolicy,
+  getDomainResearchExample,
+  getDomainCisProvenanceValidator,
+  hydrateDomainExtensionsFromHost,
+});
+
+interface HostExtensionEntry {
+  id?: unknown;
+  extensionModuleUrl?: unknown;
+  descriptor?: unknown;
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isSafeSameOriginModuleUrl(rawUrl: string): boolean {
+  if (/^\/(?!\/)/.test(rawUrl)) return true;
+  if (typeof window === 'undefined') {
+    try {
+      return new URL(rawUrl).protocol === 'file:';
+    } catch {
+      return false;
+    }
+  }
+  try {
+    const parsed = new URL(rawUrl, window.location.origin);
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.origin === window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
+async function runHostExtensionHydration(): Promise<readonly DomainExtensionDescriptor[]> {
+  if (typeof fetch !== 'function') return registeredExtensions;
+  let response: Response;
+  try {
+    response = await fetch(EXTENSIONS_ENDPOINT, { credentials: 'same-origin' });
+  } catch {
+    return registeredExtensions;
+  }
+  if (!response.ok) {
+    return registeredExtensions;
+  }
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    return registeredExtensions;
+  }
+  const entries: unknown[] = Array.isArray(payload)
+    ? payload
+    : isObject(payload) && Array.isArray(payload.extensions)
+      ? payload.extensions
+      : [];
+
+  for (const rawEntry of entries) {
+    if (!isObject(rawEntry)) continue;
+    const entry = rawEntry as HostExtensionEntry;
+    if (isObject(entry.descriptor) && typeof entry.descriptor.id === 'string') {
+      registerDomainExtension(entry.descriptor as unknown as DomainExtensionDescriptor);
+    }
+    if (typeof entry.extensionModuleUrl === 'string' && entry.extensionModuleUrl.trim() !== '') {
+      const url = entry.extensionModuleUrl.trim();
+      if (!isSafeSameOriginModuleUrl(url)) continue;
+      if (loadedModuleUrls.has(url)) continue;
+      loadedModuleUrls.add(url);
+      try {
+        const mod = await import(/* @vite-ignore */ url) as {
+          register?: (api: DomainExtensionRegistryApi) => void | Promise<void>;
+          default?: { register?: (api: DomainExtensionRegistryApi) => void | Promise<void> };
+        };
+        const registerFn = typeof mod?.register === 'function'
+          ? mod.register
+          : typeof mod?.default?.register === 'function'
+            ? mod.default.register
+            : null;
+        if (registerFn) {
+          await registerFn(domainExtensionRegistryApi);
+        }
+      } catch {
+        loadedModuleUrls.delete(url);
+      }
+    }
+  }
+  return registeredExtensions;
+}
+
+export function hydrateDomainExtensionsFromHost(): Promise<readonly DomainExtensionDescriptor[]> {
+  if (activeHydration !== null) return activeHydration;
+  activeHydration = runHostExtensionHydration().finally(() => {
+    activeHydration = null;
+  });
+  return activeHydration;
+}

@@ -1,0 +1,142 @@
+import { useEffect, useState } from 'react';
+import { NodeResizer } from '@xyflow/react';
+import { useZoomTier } from '../../lib/use-zoom-tier.ts';
+import { useWorkbench } from '../../store.ts';
+import { Icon } from '../icons.tsx';
+import { FRAME_COLORS, frameColorClass } from '../node-meta.ts';
+import type { WorkbenchCardProps } from '../types.ts';
+
+export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
+  const tier = useZoomTier();
+  const record = useWorkbench((state) => state.record);
+  const deleteNodes = useWorkbench((state) => state.deleteNodes);
+  const updateNodeData = useWorkbench((state) => state.updateNodeData);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(data.question);
+
+  useEffect(() => {
+    if (!editing) setDraft(data.question);
+  }, [data.question, editing]);
+
+  const commit = () => {
+    setEditing(false);
+    if (draft !== data.question) updateNodeData(id, { question: draft }, true);
+  };
+
+  return (
+    <div
+      className={[
+        'wb-frame',
+        frameColorClass(data.frameColor),
+        tier === 'work' ? '' : 'is-folded',
+        selected ? 'is-selected' : '',
+      ].filter(Boolean).join(' ')}
+      data-workbench-node-id={id}
+      data-node-kind="frame"
+      data-node-tier={tier}
+      data-frame-node=""
+      data-frame-color={data.frameColor}
+      role="group"
+      tabIndex={0}
+      aria-label={`区域：${data.question || '未命名区域'}`}
+      aria-current={selected ? 'true' : undefined}
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return;
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          useWorkbench.getState().select(id);
+        } else if (event.key === 'Delete' || event.key === 'Backspace') {
+          event.preventDefault();
+          deleteNodes([id]);
+        }
+      }}
+    >
+      <NodeResizer
+        isVisible={selected && tier === 'work'}
+        minWidth={280}
+        minHeight={180}
+        onResizeStart={record}
+        lineClassName="wb-resize-line"
+        handleClassName="wb-resize-handle"
+      />
+      <div className="wb-frame-head drag-handle">
+        {editing ? (
+          <input
+            className="wb-frame-input nodrag"
+            value={draft}
+            autoFocus
+            onChange={(event) => setDraft(event.target.value)}
+            onBlur={commit}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') commit();
+              if (event.key === 'Escape') {
+                setDraft(data.question);
+                setEditing(false);
+              }
+            }}
+          />
+        ) : (
+          <span
+            className="wb-frame-title"
+            onDoubleClick={(event) => {
+              event.stopPropagation();
+              setEditing(true);
+            }}
+            title="双击编辑区域名"
+          >
+            {data.question || '未命名区域'}
+          </span>
+        )}
+        <button
+          type="button"
+          className="wb-icon-btn nodrag"
+          aria-pressed={data.frameCarry}
+          aria-label={data.frameCarry ? '拖动区域时携带内部节点' : '拖动区域时不携带内部节点'}
+          title={data.frameCarry ? '拖动时携带内部节点' : '拖动时只移动区域'}
+          onClick={(event) => {
+            event.stopPropagation();
+            updateNodeData(id, { frameCarry: !data.frameCarry }, true);
+          }}
+        >
+          <Icon name={data.frameCarry ? 'link' : 'link-off'} />
+        </button>
+        {selected && tier === 'work' ? (
+          <span className="wb-frame-palette nodrag">
+            {Object.entries(FRAME_COLORS).map(([color, meta]) => (
+              <button
+                key={color}
+                type="button"
+                className={`wb-swatch${data.frameColor === color ? ' is-active' : ''}`}
+                style={{ background: meta.dot }}
+                aria-label={`区域颜色：${meta.label}`}
+                title={`区域颜色：${meta.label}`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  updateNodeData(id, { frameColor: color }, true);
+                }}
+              />
+            ))}
+          </span>
+        ) : null}
+        {selected ? (
+          <button
+            type="button"
+            className="wb-icon-btn wb-icon-btn--danger nodrag"
+            aria-label="删除区域"
+            title="删除区域"
+            onClick={(event) => {
+              event.stopPropagation();
+              deleteNodes([id]);
+            }}
+          >
+            <Icon name="trash" />
+          </button>
+        ) : null}
+      </div>
+      <div className="wb-frame-body" />
+      <div className="wb-frame-grip wb-frame-grip--bottom drag-handle" />
+      <div className="wb-frame-grip wb-frame-grip--left drag-handle" />
+      <div className="wb-frame-grip wb-frame-grip--right drag-handle" />
+    </div>
+  );
+}

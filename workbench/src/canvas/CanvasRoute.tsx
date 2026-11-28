@@ -1,0 +1,1197 @@
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import {
+  Background,
+  BackgroundVariant,
+  ReactFlow,
+  ReactFlowProvider,
+  SelectionMode,
+  useStoreApi,
+  useUpdateNodeInternals,
+  type EdgeChange,
+  type NodeChange,
+  type NodeProps,
+  type OnMove,
+  type OnMoveEnd,
+  type ReactFlowInstance,
+} from '@xyflow/react';
+import { canConnect, canReconnectEdge, connectionProblem, nodeRect, nodeWidth } from '../lib/graph.ts';
+import { decodeGraph, edgeKind, isContentKind, type WorkbenchEdge, type WorkbenchNode } from '../lib/model.ts';
+import { collectLineagePath } from '../lib/lineage-path.ts';
+import { verificationPathEdges } from '../lib/verification-sources.ts';
+import { useZoomTier } from '../lib/use-zoom-tier.ts';
+import { openCorpusSandbox, rememberCanvasCardSize, useWorkbench } from '../store.ts';
+import { workbenchPerf } from '../lib/perf.ts';
+import { CanvasRelationReadingProvider, canvasRelationReadingOwner } from '../evidence/CurrentRelationReading.tsx';
+import { CanvasRightDrawer, type RightDrawerTab } from './CanvasRightDrawer.tsx';
+import { CanvasQuickSearch } from './CanvasQuickSearch.tsx';
+import { CanvasToolbar } from './CanvasToolbar.tsx';
+import { NodeContextMenu } from './NodeContextMenu.tsx';
+import { SelectionToolbar } from './SelectionToolbar.tsx';
+import { ThoughtEdgeView } from './ThoughtEdgeView.tsx';
+import { ConnectionFeedback, ConnectionPreview, ReconnectingEdge } from './ConnectionFeedback.tsx';
+import { ContentNodeCard } from './nodes/ContentNodeCard.tsx';
+import { FrameNodeCard } from './nodes/FrameNodeCard.tsx';
+import { ParadigmNodeCard } from './nodes/ParadigmNodeCard.tsx';
+import { ThoughtNodeCard } from './nodes/ThoughtNodeCard.tsx';
+import { Icon } from './icons.tsx';
+import { CanvasDraftActions, type CanvasComposerEntry } from './canvas-draft-actions.tsx';
+import { CanvasQuestionComposer } from './CanvasQuestionComposer.tsx';
+import { CanvasImportDialog, importBatchToCanvas } from './CanvasImportDialog.tsx';
+import { captureDataTransferDrop, extractDropMaterialBatches, type CapturedDropData } from '../lib/canvas-material-import.ts';
+import { queueCardDraftReturn, takeCardDraftReturn, takeSessionCopyReturn } from '../lib/session-copy-navigation.ts';
+import { CanvasComposedViewCard } from './CanvasComposedViewCard.tsx';
+import { savedCanvasView } from '../lib/canvas-composed-view.ts';
+import { CanvasDraftNodeCard } from './CanvasDraftNodeCard.tsx';
+import { ResearchOpportunityNodeCard } from './ResearchOpportunityNodeCard.tsx';
+import type { WorkbenchFlowEdge, WorkbenchFlowNode } from './types.ts';
+import { researchCanvasExample } from '../lib/research-canvas-examples.ts';
+import { supportsBranchFollowUp } from '../lib/canvas-branch-lifecycle.ts';
+import { addBranchReference, isBranchReferenceEdge, isInlineConsultationDraft, openBranchDraft, openConsultationDraft, removeBranchReference, wireReferenceToFollowUp } from '../lib/canvas-branch-references.ts';
+import { collectFoldableChains } from '../lib/canvas-fold-chains.ts';
+import { Handle, Position } from '@xyflow/react';
+
+interface FoldChainData {
+  count: number;
+  expand: () => void;
+}
+
+const NodeDispatch = memo(function NodeDispatch(props: NodeProps<WorkbenchFlowNode>) {
+  const fold = (props.data as unknown as { foldChain?: FoldChainData }).foldChain;
+  if (fold) {
+    return (
+      <article className="wb-node wb-node--folded" data-fold-chain={fold.count}>
+        <Handle type="target" position={Position.Left} id="in" isConnectable={false} className="wb-handle wb-handle--anchor" />
+        <button
+          type="button"
+          className="wb-toolbar-btn wb-fold-expand-btn nodrag nopan"
+          data-fold-expand=""
+          onClick={event => { event.stopPropagation(); fold.expand(); }}
+        >
+          展开 · 连续追问 {fold.count} 轮
+        </button>
+        <Handle type="source" position={Position.Right} id="out" isConnectable={false} className="wb-handle wb-handle--anchor" />
+      </article>
+    );
+  }
+  if (props.data.canvasResearchView !== undefined) return <CanvasComposedViewCard {...props} />;
+  if (researchCanvasExample({ data: props.data })?.completed) return <ThoughtNodeCard {...props} />;
+  if (props.data.questionDraft && (!props.data.dshTurnState || props.data.dshTurnState === 'draft')) {
+    return <CanvasDraftNodeCard {...props} />;
+  }
+  if (props.data.researchOpportunity) return <ResearchOpportunityNodeCard {...props} />;
+  const kind = props.data.kind;
+  if (kind === 'frame') return <FrameNodeCard {...props} />;
+  if (isContentKind(kind)) return <ContentNodeCard {...props} />;
+  if (kind === 'human' || kind === 'prompt') return <ParadigmNodeCard {...props} />;
+  return <ThoughtNodeCard {...props} />;
+});
+
+const nodeTypes = { workbench: NodeDispatch };
+const edgeTypes = { workbenchEdge: ThoughtEdgeView };
+
+function flowNode(
+  node: WorkbenchNode,
+  selected: boolean,
+  measured?: WorkbenchFlowNode['measured'],
+  faded = false,
+  wireEndpoint = false,
+): WorkbenchFlowNode {
+  const view = savedCanvasView(node.data.canvasResearchView);
+  const frame = node.data.kind === 'frame';
+  const content = isContentKind(node.data.kind);
+  const style = view ? { width: nodeWidth(node) } : frame
+    ? { width: node.width ?? 480, height: node.height ?? 320 }
+    : content
+      ? { width: node.width ?? 360, ...(node.height === undefined ? {} : { height: node.height }) }
+      : undefined;
+  return {
+    id: node.id,
+    type: 'workbench',
+    position: node.position,
+    data: node.data,
+    selected,
+    measured,
+    draggable: true,
+    hidden: view?.hidden === true || node.data.sessionCopyRemoved === true,
+    dragHandle: '.drag-handle',
+    ...(style === undefined ? {} : { style }),
+    ...(frame ? { zIndex: -1 } : {}),
+    className: `wb-flow-node wb-flow-node--${node.data.kind}${faded ? ' is-lineage-faded' : ''}${wireEndpoint ? ' wb-wire-endpoint' : ''}`,
+  };
+}
+
+function flowEdge(
+  edge: WorkbenchEdge,
+  selected: boolean,
+  editable: boolean,
+  onVerificationPath: boolean,
+  nodes: WorkbenchNode[],
+  lineageState: 'none' | 'active' | 'muted' = 'none',
+): WorkbenchFlowEdge {
+  const kind = edgeKind(edge);
+  const style = onVerificationPath
+    ? { stroke: 'var(--wb-accent)', strokeWidth: 3, opacity: 1 }
+    : lineageState === 'active'
+      ? { stroke: 'var(--wb-accent)', strokeWidth: 2.6, opacity: 1 }
+      : lineageState === 'muted'
+        ? { opacity: 0.24 }
+        : undefined;
+  const pendingRef = isBranchReferenceEdge(edge, nodes);
+  const targetHandle = pendingRef ? 'material-in' : kind === 'reference' ? 'used-in' : kind === 'structural' ? 'in' : 'left';
+  return {
+    id: edge.id,
+    source: edge.source,
+    target: edge.target,
+    type: 'workbenchEdge',
+    sourceHandle: kind === 'structural' ? 'out' : 'branch',
+    targetHandle,
+    selected,
+    reconnectable: selected && editable && !pendingRef && canReconnectEdge(edge),
+    data: edge.data,
+    markerEnd: `url(#wb-arrow-${onVerificationPath || lineageState === 'active' || pendingRef ? 'reference' : kind})`,
+    ...(style ? { style } : {}),
+    className: `wb-edge wb-edge--${kind}${edge.data.isEvidenceLineage === true ? ' wb-edge--lineage' : ''}${lineageState === 'muted' ? ' is-lineage-muted' : ''}`,
+  };
+}
+
+function CanvasSurface() {
+  const ready = useWorkbench((state) => state.ready);
+  const projectId = useWorkbench((state) => state.projectId);
+  const switchingProject = useWorkbench((state) => state.switchingProject);
+  const source = useWorkbench((state) => state.source);
+  const nodes = useWorkbench((state) => state.nodes);
+  const edges = useWorkbench((state) => state.edges);
+  const selectedIds = useWorkbench((state) => state.selectedIds);
+  const presentation = useWorkbench((state) => state.presentation);
+  const readOnly = useWorkbench((state) => state.readOnly);
+  const setPresentation = useWorkbench((state) => state.setPresentation);
+  const selectedId = useWorkbench((state) => state.selectedId);
+  const selectedEdgeId = useWorkbench((state) => state.selectedEdgeId);
+  const viewport = useWorkbench((state) => state.viewport);
+  const restoredViewport = useWorkbench((state) => state.restoredViewport);
+  const fitRequest = useWorkbench((state) => state.fitRequest);
+  const focusRequest = useWorkbench((state) => state.focusRequest);
+  const focusHandledNonce = useWorkbench((state) => state.focusHandledNonce);
+  const markFocusHandled = useWorkbench((state) => state.markFocusHandled);
+  const moveNode = useWorkbench((state) => state.moveNode);
+  const resizeNode = useWorkbench((state) => state.resizeNode);
+  const setViewport = useWorkbench((state) => state.setViewport);
+  const setSelection = useWorkbench((state) => state.setSelection);
+  const selectEdge = useWorkbench((state) => state.selectEdge);
+  const clearSelection = useWorkbench((state) => state.clearSelection);
+  const openMenu = useWorkbench((state) => state.openMenu);
+  const closeMenu = useWorkbench((state) => state.closeMenu);
+  const connect = useWorkbench((state) => state.connect);
+  const reconnect = useWorkbench(state => state.reconnect);
+  const reconnectingRef = useRef<string | null>(null);
+  const [reconnectingId, setReconnectingId] = useState<string | null>(null);
+  const flowStore = useStoreApi<WorkbenchFlowNode, WorkbenchFlowEdge>();
+  const wireGesture = useRef<{ projectId: string | null; source: typeof source; cancelled: boolean; committed?: boolean } | null>(null);
+  const beginWire = () => {
+    const state = useWorkbench.getState();
+    wireGesture.current = { projectId: state.projectId, source: state.source, cancelled: false };
+  };
+  const canCommitWire = () => {
+    const state = useWorkbench.getState();
+    const gesture = wireGesture.current;
+    return gesture !== null && !gesture.cancelled && !state.readOnly && !state.presentation && !state.switchingProject
+      && gesture.projectId === state.projectId && gesture.source === state.source;
+  };
+  const cancelWire = useCallback((pendingTouch = false) => {
+    if (!pendingTouch && !wireGesture.current && !flowStore.getState().connectionClickStartHandle) return;
+    if (wireGesture.current) wireGesture.current.cancelled = true;
+    const flow = flowStore.getState();
+    flow.cancelConnection();
+    flowStore.setState({ connectionClickStartHandle: null });
+    // React Flow registers mouse-up for both mouse and touch gestures. Ending
+    // it also removes touch listeners and stops auto-pan after cancellation.
+    flow.domNode?.getRootNode().dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    wireGesture.current = null;
+  }, [flowStore]);
+  useEffect(() => { cancelWire(); }, [projectId, source, readOnly, presentation, cancelWire]);
+  useEffect(() => {
+    const cancelOnBlur = () => cancelWire();
+    const cancelTouchWire = (event: TouchEvent) => {
+      // Before the drag threshold React Flow has listeners, but has not yet
+      // called onConnectStart. End a cancelled handle gesture in that state too.
+      const canvas = flowStore.getState().domNode;
+      const pendingTouch = event.composedPath().some(part => part instanceof Element
+        && part.matches('.react-flow__handle') && canvas?.contains(part));
+      cancelWire(pendingTouch);
+    };
+    window.addEventListener('blur', cancelOnBlur);
+    window.addEventListener('touchcancel', cancelTouchWire);
+    return () => {
+      cancelWire();
+      window.removeEventListener('blur', cancelOnBlur);
+      window.removeEventListener('touchcancel', cancelTouchWire);
+    };
+  }, [cancelWire, flowStore]);
+  const record = useWorkbench((state) => state.record);
+  const undo = useWorkbench((state) => state.undo);
+  const redo = useWorkbench((state) => state.redo);
+  const deleteSelection = useWorkbench((state) => state.deleteSelection);
+  const requestFit = useWorkbench((state) => state.requestFit);
+  const tier = useZoomTier();
+  const updateNodeInternals = useUpdateNodeInternals();
+  useEffect(() => {
+    // Glyph ports keep a screen-space gap from their fixed-size seal.
+    // Refresh the library's cached anchors in one batch as zoom/tier changes.
+    updateNodeInternals(useWorkbench.getState().nodes.map(node => node.id));
+  }, [tier, viewport.zoom, updateNodeInternals]);
+  const wrapperRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const instanceRef = useRef<ReactFlowInstance<WorkbenchFlowNode, WorkbenchFlowEdge> | null>(null);
+  const fitNonce = useRef(fitRequest);
+  const cameraOwner = useRef({ source, projectId });
+  const [flowReady, setFlowReady] = useState(false);
+  const [composerEntry, setComposerEntry] = useState<CanvasComposerEntry | null>(null);
+  const [importPrompt, setImportPrompt] = useState<{ position: { x: number; y: number } } | null>(null);
+  const [quickSearchOpen, setQuickSearchOpen] = useState(false);
+  const [fileDragOver, setFileDragOver] = useState(false);
+  const [lineageActive, setLineageActive] = useState(false);
+  const [expandedFoldIds, setExpandedFoldIds] = useState<Set<string>>(() => new Set());
+  const [wiring, setWiring] = useState(false);
+  const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
+  const [drawerState, setDrawerState] = useState<{ nodeId: string; tab: RightDrawerTab } | null>(null);
+  const [drawerWidth, setDrawerWidth] = useState<number>(380);
+  const clampDrawerWidth = useCallback((next: number) => {
+    const viewportCap = typeof window !== 'undefined' ? Math.max(460, Math.floor(window.innerWidth * 0.72)) : 960;
+    return Math.max(340, Math.min(Math.min(960, viewportCap), Math.round(next)));
+  }, []);
+  const paneMenuFlowPosRef = useRef<{ x: number; y: number }>({ x: 160, y: 120 });
+  const suppressPaneClickRef = useRef(false);
+  useEffect(() => {
+    if (!selectedId) setLineageActive(false);
+  }, [selectedId]);
+  useEffect(() => {
+    const onOpenSearch = () => setQuickSearchOpen(true);
+    const allowedDrawerTabs = new Set<RightDrawerTab>(['content', 'charts', 'literature', 'review', 'evidence', 'execution']);
+    const onOpenDrawer = (event: Event) => {
+      const detail = (event as CustomEvent<{ nodeId?: string; tab?: RightDrawerTab }>).detail;
+      const targetId = detail?.nodeId ?? useWorkbench.getState().selectedId;
+      const nextTab = detail?.tab && allowedDrawerTabs.has(detail.tab) ? detail.tab : 'content';
+      if (targetId) setDrawerState({ nodeId: targetId, tab: nextTab });
+    };
+    window.addEventListener('wb-open-quick-search', onOpenSearch);
+    window.addEventListener('wb-open-drawer', onOpenDrawer);
+    return () => {
+      window.removeEventListener('wb-open-quick-search', onOpenSearch);
+      window.removeEventListener('wb-open-drawer', onOpenDrawer);
+    };
+  }, []);
+  useEffect(() => {
+    const visit = takeSessionCopyReturn();
+    if (visit?.composer && visit.projectId === useWorkbench.getState().projectId) {
+      setComposerEntry({ ...visit.composer, sessionCopyCaret: visit.caret });
+    } else if (visit?.draftId && visit.caret && visit.projectId === useWorkbench.getState().projectId) {
+      queueCardDraftReturn({ projectId: visit.projectId, draftId: visit.draftId, caret: visit.caret });
+      useWorkbench.getState().focusNode(visit.draftId);
+    }
+  }, []);
+  const [cameraReady, setCameraReady] = useState(restoredViewport);
+  const requestReturnFocus = useRef<{ id: string; nonce: number } | null>(null);
+  const [surfaceWidth, setSurfaceWidth] = useState(0);
+  useEffect(() => {
+    const element = bodyRef.current;
+    if (element === null) return;
+    const measure = () => setSurfaceWidth(element.getBoundingClientRect().width);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  useEffect(() => {
+    if (!cameraReady) return;
+    const perf = workbenchPerf();
+    if (perf.cameraReady === undefined) perf.cameraReady = performance.now();
+  }, [cameraReady]);
+  const selectedNode = selectedIds.length === 1 && selectedId !== null
+    ? nodes.find((node) => node.id === selectedId)
+    : undefined;
+  const relationReadingOwner = useMemo(() => source === 'project' && !switchingProject
+    ? canvasRelationReadingOwner(projectId, selectedNode?.id, selectedNode?.data.record) : null,
+  [source, switchingProject, projectId, selectedNode?.id, selectedNode?.data.record]);
+  const drawerNode = drawerState !== null
+    ? nodes.find(node => node.id === drawerState.nodeId && !node.data.archived)
+    : undefined;
+  // ADR 0035: On-demand docked drawer (380px) never auto-opens to cover cards on click.
+  // Only open when user explicitly triggers detail/activity or navigates from saved evidence.
+  useEffect(() => {
+    if (focusRequest !== null && focusRequest.nonce > focusHandledNonce && focusRequest.savedEvidence) {
+      setDrawerState({ nodeId: focusRequest.id, tab: 'evidence' });
+    }
+  }, [focusRequest, focusHandledNonce]);
+  const drawerOpen = drawerNode !== undefined && !presentation;
+  const inspectorMode: 'docked' = 'docked';
+  const inspectorWidth = drawerOpen ? drawerWidth : 0;
+
+  const safeRect = useCallback(() => {
+    const rect = wrapperRef.current?.getBoundingClientRect();
+    if (rect === undefined) return null;
+    const pad = 24;
+    const toastOpen = useWorkbench.getState().toasts.length > 0;
+    return {
+      left: pad,
+      top: 24,
+      right: Math.max(pad + 120, rect.width - pad),
+      bottom: Math.max(24 + 120, rect.height - (toastOpen ? 96 : 24)),
+    };
+  }, []);
+
+  const lineage = useMemo(
+    () => (lineageActive && selectedId ? collectLineagePath(selectedId, edges) : null),
+    [lineageActive, selectedId, edges],
+  );
+  // Highlight upstream context nodes whenever an unsent draft node is selected.
+  const activeContextHighlight = useMemo(() => {
+    if (
+      !selectedNode
+      || !selectedNode.data.questionDraft
+      || selectedNode.data.canvasExecution
+      || (selectedNode.data.dshTurnState && selectedNode.data.dshTurnState !== 'draft')
+    ) return null;
+    const draft = selectedNode.data.questionDraft;
+    if (draft.sourceNodeIds.length === 0) return null;
+    const path = collectLineagePath(selectedNode.id, edges);
+    const ids = new Set<string>([selectedNode.id, ...draft.sourceNodeIds, ...path.nodeIds]);
+    return ids;
+  }, [selectedNode, edges]);
+  useEffect(() => {
+    setExpandedFoldIds(new Set());
+  }, [projectId, source]);
+  const activeWireEdge = useMemo(
+    () => edges.find(edge => edge.id === (hoveredEdgeId ?? selectedEdgeId)) ?? null,
+    [edges, hoveredEdgeId, selectedEdgeId],
+  );
+  const foldInfo = useMemo(() => {
+    if (tier === 'work') return { chains: [] as string[][], hiddenToFold: new Map<string, string>() };
+    const chains = collectFoldableChains(nodes, edges, expandedFoldIds, selectedId);
+    const hiddenToFold = new Map<string, string>();
+    for (const chain of chains) {
+      const foldId = `fold:${chain[0]}`;
+      for (const id of chain) hiddenToFold.set(id, foldId);
+    }
+    return { chains, hiddenToFold };
+  }, [tier, nodes, edges, expandedFoldIds, selectedId]);
+  const flowNodes = useMemo(() => {
+    const rendered = flowStore.getState().nodeLookup;
+    const base = nodes
+      .filter(node => !foldInfo.hiddenToFold.has(node.id))
+      .map(node => {
+        const previous = rendered.get(node.id);
+        const measured = previous?.data === node.data ? previous.measured : undefined;
+        const faded = (lineage !== null && !lineage.nodeIds.has(node.id))
+          || (activeContextHighlight !== null && !activeContextHighlight.has(node.id));
+        const highlighted = activeContextHighlight !== null && activeContextHighlight.has(node.id) && node.id !== selectedNode?.id;
+        const endpoint = activeWireEdge !== null && (activeWireEdge.source === node.id || activeWireEdge.target === node.id);
+        const built = flowNode(node, selectedIds.includes(node.id), measured, faded, endpoint);
+        if (highlighted) {
+          built.className = `${built.className ?? ''} is-context-highlighted`;
+          built.zIndex = 12;
+        } else if (faded) {
+          built.zIndex = 0;
+        }
+        return built;
+      });
+    for (const chain of foldInfo.chains) {
+      const mid = nodes.find(item => item.id === chain[Math.floor((chain.length - 1) / 2)]);
+      if (!mid) continue;
+      const foldId = `fold:${chain[0]}`;
+      base.push({
+        id: foldId,
+        type: 'workbench',
+        position: mid.position,
+        draggable: false,
+        selectable: false,
+        data: {
+          ...mid.data,
+          foldChain: {
+            count: chain.length,
+            expand: () => setExpandedFoldIds(prev => new Set([...prev, ...chain])),
+          },
+        } as WorkbenchNode['data'],
+        style: { width: 240, pointerEvents: 'all' },
+        className: 'wb-flow-node wb-flow-node--fold',
+      });
+    }
+    return base;
+  }, [flowStore, nodes, selectedIds, lineage, activeWireEdge, foldInfo, activeContextHighlight, selectedNode]);
+  useEffect(() => {
+    if (tier === 'work' && expandedFoldIds.size > 0) {
+      setExpandedFoldIds(new Set());
+    }
+  }, [tier, expandedFoldIds.size]);
+  const visit = focusRequest?.id === selectedNode?.id ? focusRequest?.verificationVisit : undefined;
+  const pathSelection = !presentation && (visit || selectedNode?.data.questionDraft?.researchRevision?.verification)
+    ? selectedNode?.id : undefined;
+  const verificationPath = useMemo(() => pathSelection
+    ? verificationPathEdges({ projectId, source, nodes, switchingProject }, edges, pathSelection, visit) : null,
+  [projectId, source, nodes, switchingProject, edges, pathSelection, visit]);
+  const flowEdges = useMemo<WorkbenchFlowEdge[]>(() => {
+    const removed = new Set(nodes.filter(node => node.data.sessionCopyRemoved === true).map(node => node.id));
+    const result: WorkbenchFlowEdge[] = [];
+    for (const edge of edges) {
+      const mappedSource = foldInfo.hiddenToFold.get(edge.source) ?? edge.source;
+      const mappedTarget = foldInfo.hiddenToFold.get(edge.target) ?? edge.target;
+      if (mappedSource === mappedTarget) continue;
+      const lineageState = lineage === null ? 'none' : lineage.edgeIds.has(edge.id) ? 'active' : 'muted';
+      const mappedEdge = mappedSource === edge.source && mappedTarget === edge.target
+        ? edge
+        : { ...edge, source: mappedSource, target: mappedTarget };
+      result.push({
+        ...flowEdge(mappedEdge, selectedEdgeId === edge.id,
+          !readOnly && !presentation, verificationPath?.includes(edge.id) ?? false, nodes, lineageState),
+        hidden: removed.has(edge.source) || removed.has(edge.target),
+      });
+    }
+    return result;
+  }, [edges, nodes, selectedEdgeId, readOnly, presentation, verificationPath, lineage, foldInfo]);
+
+  const fitAll = useCallback(async (instance: ReactFlowInstance<WorkbenchFlowNode, WorkbenchFlowEdge>) => {
+    const current = useWorkbench.getState().nodes;
+    if (current.length === 0) {
+      setCameraReady(true);
+      return;
+    }
+    const safe = safeRect();
+    if (safe === null) return;
+    const rects = current.map(nodeRect);
+    const minX = Math.min(...rects.map((rect) => rect.x));
+    const minY = Math.min(...rects.map((rect) => rect.y));
+    const maxX = Math.max(...rects.map((rect) => rect.x + rect.width));
+    const maxY = Math.max(...rects.map((rect) => rect.y + rect.height));
+    const width = Math.max(1, maxX - minX);
+    const height = Math.max(1, maxY - minY);
+    const availableWidth = Math.max(1, safe.right - safe.left);
+    const availableHeight = Math.max(1, safe.bottom - safe.top);
+    // 0.9 matches the old fitView padding without letting a node touch the
+    // safe-area edge.
+    const zoom = Math.min(1, Math.max(0.2, Math.min(availableWidth / width, availableHeight / height) * 0.9));
+    const centerX = minX + width / 2;
+    const centerY = minY + height / 2;
+    const next = {
+      x: safe.left + availableWidth / 2 - centerX * zoom,
+      y: safe.top + availableHeight / 2 - centerY * zoom,
+      zoom,
+    };
+    await instance.setViewport(next, { duration: 0 });
+    setViewport(next);
+    setCameraReady(true);
+  }, [safeRect, setViewport]);
+
+  const focusOnNode = useCallback(async (
+    instance: ReactFlowInstance<WorkbenchFlowNode, WorkbenchFlowEdge>,
+    node: WorkbenchNode,
+    reserveExecutionPanel: boolean,
+  ) => {
+    const safe = safeRect();
+    if (safe === null) return;
+    if (reserveExecutionPanel && node.data.questionDraft && wrapperRef.current) {
+      const panel = canvasRef.current?.querySelector<HTMLElement>('[data-canvas-execution-panel]');
+      if (panel?.dataset.canvasExecutionPanel === node.id) {
+        const freeRight = panel.getBoundingClientRect().left - wrapperRef.current.getBoundingClientRect().left - 16;
+        if (freeRight > safe.left + 120) safe.right = Math.min(safe.right, freeRight);
+      }
+    }
+    const rect = nodeRect(node);
+    const availableWidth = Math.max(1, safe.right - safe.left);
+    const availableHeight = Math.max(1, safe.bottom - safe.top);
+    const fitZoom = Math.min(availableWidth / rect.width, availableHeight / rect.height);
+    const composed = node.data.canvasResearchView !== undefined;
+    // P0-1 requires the camera to reach a work tier. Keep the current zoom
+    // when it is already >= 1, but shrink only if the card cannot fit.
+    let zoom = Math.max(1, Math.min(instance.getZoom(), 2, fitZoom));
+    if (composed) zoom = Math.max(0.2, Math.min(1, availableWidth / rect.width));
+    else if (node.data.researchOpportunity) zoom = Math.max(0.2, Math.min(Math.max(1, instance.getZoom()), 2, fitZoom));
+    const next = {
+      x: safe.left + availableWidth / 2 - (rect.x + rect.width / 2) * zoom,
+      // 展示视图内部可滚动，定位时让标题与滚动区域从画布顶部可达。
+      y: composed ? safe.top - rect.y * zoom : safe.top + availableHeight / 2 - (rect.y + rect.height / 2) * zoom,
+      zoom,
+    };
+    await instance.setViewport(next, { duration: 250 });
+    setViewport(next);
+    setCameraReady(true);
+  }, [safeRect, setViewport]);
+
+  const onNodesChange = useCallback((changes: NodeChange<WorkbenchFlowNode>[]) => {
+    const selectChanges = changes.filter((change) => change.type === 'select');
+    if (selectChanges.length > 0 && !suppressPaneClickRef.current) {
+      const current = new Set(useWorkbench.getState().selectedIds);
+      let primary: string | null = null;
+      for (const change of selectChanges) {
+        if (change.selected) {
+          current.add(change.id);
+          primary = change.id;
+        } else {
+          current.delete(change.id);
+        }
+      }
+      const ids = [...current];
+      setSelection(ids, primary ?? (ids.length === 0 ? null : ids[ids.length - 1]));
+    }
+    for (const change of changes) {
+      if (change.type === 'position' && change.position !== undefined) {
+        moveNode(change.id, change.position);
+      } else if (change.type === 'dimensions' && change.dimensions !== undefined) {
+        const rendered = flowStore.getState().nodeLookup.get(change.id);
+        if (tier === 'work' && rendered !== undefined) rememberCanvasCardSize(rendered.data, change.dimensions);
+        if (change.resizing === true) resizeNode(change.id, change.dimensions.width, change.dimensions.height);
+      }
+    }
+  }, [moveNode, resizeNode, setSelection, flowStore, tier]);
+
+  const onEdgesChange = useCallback((changes: EdgeChange<WorkbenchFlowEdge>[]) => {
+    const selectChanges = changes.filter((change) => change.type === 'select');
+    if (selectChanges.length === 0) return;
+    let selected: string | null = null;
+    for (const change of selectChanges) {
+      if (change.selected) selected = change.id;
+    }
+    selectEdge(selected);
+  }, [selectEdge]);
+
+  const onMoveEnd = useCallback<OnMoveEnd>((_event, next) => {
+    setViewport({ x: next.x, y: next.y, zoom: next.zoom });
+    setCameraReady(true);
+  }, [setViewport]);
+
+  const onMove = useCallback<OnMove>((_event, next) => {
+    wrapperRef.current?.style.setProperty('--wb-zoom', String(next.zoom));
+  }, []);
+
+  const onInit = useCallback((instance: ReactFlowInstance<WorkbenchFlowNode, WorkbenchFlowEdge>) => {
+    instanceRef.current = instance;
+    setFlowReady(true);
+    const { focusRequest: pending, focusHandledNonce: handled, nodes: currentNodes } = useWorkbench.getState();
+    const pendingNode = pending !== null && pending.nonce > handled
+      ? currentNodes.find((node) => node.id === pending.id)
+      : undefined;
+    if (restoredViewport || pendingNode !== undefined) {
+      setCameraReady(true);
+      return;
+    }
+    void fitAll(instance);
+  }, [fitAll, restoredViewport]);
+
+  useEffect(() => {
+    const instance = instanceRef.current;
+    if (instance === null || !flowReady) return;
+    if (cameraOwner.current.source !== source || cameraOwner.current.projectId !== projectId) {
+      cameraOwner.current = { source, projectId };
+      fitNonce.current = fitRequest;
+      const view = useWorkbench.getState();
+      // Restore only the camera. Remounting the route would discard an open
+      // question composer when it creates its first project.
+      void instance.setViewport(view.viewport, { duration: 0 }).then(() => {
+        const current = useWorkbench.getState();
+        if (current.projectId !== projectId || current.source !== source) return;
+        if (view.restoredViewport) setCameraReady(true);
+        else void fitAll(instance);
+      });
+      return;
+    }
+    if (fitRequest === fitNonce.current) return;
+    fitNonce.current = fitRequest;
+    void fitAll(instance);
+  }, [fitAll, fitRequest, flowReady, projectId, source]);
+
+  useEffect(() => {
+    if (focusRequest !== null && focusRequest.savedEvidence) {
+      setDrawerState({ nodeId: focusRequest.id, tab: 'evidence' });
+    }
+  }, [focusRequest]);
+
+  useEffect(() => {
+    if (!flowReady) return;
+    if (focusRequest === null || focusRequest.nonce <= focusHandledNonce) return;
+    const node = useWorkbench.getState().nodes.find((candidate) => candidate.id === focusRequest.id);
+    const instance = instanceRef.current;
+    if (node === undefined || instance === null) return;
+    const owner = useWorkbench.getState();
+    markFocusHandled(focusRequest.nonce);
+    void focusOnNode(instance, node, !!(focusRequest.verificationVisit || focusRequest.draftInput)).then(() => {
+      const state = useWorkbench.getState();
+      if (state.projectId !== owner.projectId || state.source !== owner.source || state.switchingProject
+        || state.selectedId !== node.id || state.focusRequest?.nonce !== focusRequest.nonce
+        || focusRequest.savedEvidence || focusRequest.researchLocator) return;
+      // Restore only after the camera has settled: React Flow may remount the
+      // card while measuring it, losing an earlier focus and selection.
+      requestAnimationFrame(() => {
+        const current = useWorkbench.getState();
+        if (!current.projectId || current.projectId !== owner.projectId || current.source !== owner.source
+          || current.switchingProject || current.selectedId !== node.id || current.focusRequest?.nonce !== focusRequest.nonce) return;
+        const field = canvasRef.current?.querySelector<HTMLTextAreaElement>(`[data-research-canvas-draft-input="${CSS.escape(node.id)}"]`);
+        if (!field || field.disabled) return;
+        const caret = takeCardDraftReturn(current.projectId, node.id);
+        if (!caret && !focusRequest.draftInput) return;
+        field.focus({ preventScroll: true });
+        if (caret) field.setSelectionRange(caret.start, caret.end);
+      });
+      if (requestReturnFocus.current?.id !== node.id || requestReturnFocus.current.nonce !== focusRequest.nonce) return;
+      requestReturnFocus.current = null;
+      // Native navigation to the answer's own request returns keyboard focus
+      // to that exact card. Saved readers and scientific locators own their
+      // own focus; camera completion must not take it back from them.
+      canvasRef.current?.querySelector<HTMLElement>(`[data-workbench-node-id="${CSS.escape(node.id)}"]`)?.focus({ preventScroll: true });
+    });
+  }, [flowReady, focusHandledNonce, focusOnNode, focusRequest, markFocusHandled]);
+
+  const openResearchComposer = useCallback((entry: CanvasComposerEntry = {}) => {
+    setComposerEntry(entry);
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && (wireGesture.current || flowStore.getState().connectionClickStartHandle)) {
+        event.preventDefault();
+        cancelWire();
+        return;
+      }
+      if (composerEntry !== null) return;
+      const origin = event.composedPath()[0] ?? event.target;
+      const target = origin instanceof Element ? origin : null;
+      if (target?.closest('input,textarea,select,[contenteditable="true"]')) return;
+      if (target?.closest('[data-inspector-panel], [data-timeline-bar]')) return;
+      const meta = event.metaKey || event.ctrlKey;
+      if (meta && event.key.toLowerCase() === 'z') {
+        event.preventDefault();
+        if (event.shiftKey) redo();
+        else undo();
+        return;
+      }
+      if (meta && event.key.toLowerCase() === 'y') {
+        event.preventDefault();
+        redo();
+        return;
+      }
+      if (event.key === 'Delete' || event.key === 'Backspace') {
+        if (useWorkbench.getState().readOnly) return;
+        const state = useWorkbench.getState();
+        if (state.selectedIds.length === 0 && state.selectedEdgeId === null) return;
+        event.preventDefault();
+        const edge = state.edges.find(item => item.id === state.selectedEdgeId);
+        if (edge && isBranchReferenceEdge(edge, state.nodes)) {
+          try { removeBranchReference(edge.target, edge.source); }
+          catch (error) { state.notify('error', error instanceof Error ? error.message : String(error)); }
+          return;
+        }
+        deleteSelection();
+        return;
+      }
+      if (event.key === 'Escape') {
+        closeMenu();
+        clearSelection();
+        return;
+      }
+      if (!meta && !event.altKey && event.key.toLowerCase() === 'f') {
+        event.preventDefault();
+        requestFit();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [cancelWire, flowStore, clearSelection, closeMenu, composerEntry, deleteSelection, redo, requestFit, undo]);
+
+  const point = (event: { clientX: number; clientY: number }) => {
+    const wrapper = wrapperRef.current;
+    const rect = wrapper?.getBoundingClientRect();
+    return {
+      x: (event.clientX - (rect?.left ?? 0)) * (rect?.width ? wrapper!.clientWidth / rect.width : 1),
+      y: (event.clientY - (rect?.top ?? 0)) * (rect?.height ? wrapper!.clientHeight / rect.height : 1),
+    };
+  };
+
+  const launchInlineNode = useCallback((position?: { x: number; y: number }) => {
+    if (readOnly || presentation) return;
+    const launch = () => {
+      try {
+        const draftId = openConsultationDraft(position ? { position } : {});
+        window.setTimeout(() => {
+          const field = canvasRef.current?.querySelector<HTMLTextAreaElement>(`[data-research-canvas-draft-input="${CSS.escape(draftId)}"]`);
+          if (field && !field.disabled) field.focus({ preventScroll: true });
+        }, 80);
+      } catch {
+        openResearchComposer(position ? { position } : {});
+      }
+    };
+    const state = useWorkbench.getState();
+    if (state.source !== 'project' || !state.projectId) {
+      void state.createCanvas().then(createdId => {
+        if (createdId) launch();
+      });
+      return;
+    }
+    launch();
+  }, [openResearchComposer, presentation, readOnly]);
+
+  const createNoteAt = useCallback((position?: { x: number; y: number }) => {
+    if (readOnly || presentation) return;
+    const addNote = () => {
+      const state = useWorkbench.getState();
+      if (state.source !== 'project') return;
+      const pos = position ?? { x: 160 + state.nodes.length * 36, y: 120 + state.nodes.length * 24 };
+      const noteId = `note-${crypto.randomUUID()}`;
+      const created = decodeGraph({
+        nodes: [{
+          id: noteId,
+          position: pos,
+          width: 340,
+          data: { kind: 'note', question: '# 新建便签\n记录观察、口径或待核对线索。' },
+        }],
+      })?.nodes[0];
+      if (!created) return;
+      state.record();
+      useWorkbench.setState({
+        nodes: [...state.nodes, created],
+        selectedId: noteId,
+        selectedIds: [noteId],
+        dirty: true,
+        revision: state.revision + 1,
+      });
+    };
+    const state = useWorkbench.getState();
+    if (state.source !== 'project' || !state.projectId) {
+      void state.createCanvas().then(createdId => {
+        if (createdId) addNote();
+      });
+      return;
+    }
+    addNote();
+  }, [presentation, readOnly]);
+
+  const handleStageFileDrop = useCallback(async (captured: CapturedDropData, clientX: number, clientY: number) => {
+    if ((captured.items.length === 0 && captured.files.length === 0) || readOnly || presentation) return;
+    let state = useWorkbench.getState();
+    let targetProjectId = state.source === 'project' ? state.projectId : null;
+    if (!targetProjectId) {
+      targetProjectId = await state.createCanvas();
+      if (!targetProjectId) return;
+    }
+    const flowPos = instanceRef.current?.screenToFlowPosition({ x: clientX, y: clientY }) ?? { x: 160, y: 120 };
+    try {
+      const batches = await extractDropMaterialBatches(captured);
+      if (batches.length === 0) {
+        useWorkbench.getState().notify('info', '没有读到文件。空文件夹可以直接拖到这里。');
+        return;
+      }
+      const result = await importBatchToCanvas(batches, targetProjectId, flowPos, { layout: 'spread' });
+      state = useWorkbench.getState();
+      if (result.firstId) state.focusNode(result.firstId);
+      state.notify('success', result.count === 1 ? `已导入画布 · ${result.label}` : `已导入画布 · ${result.count} 个项目`);
+    } catch (error) {
+      useWorkbench.getState().notify('error', error instanceof Error ? error.message : String(error));
+    }
+  }, [presentation, readOnly]);
+
+  const adjustZoom = useCallback((factor: number) => {
+    const instance = instanceRef.current;
+    if (!instance) return;
+    const current = instance.getViewport();
+    const nextZoom = Math.min(2, Math.max(0.2, Number((current.zoom * factor).toFixed(2))));
+    const rect = wrapperRef.current?.getBoundingClientRect();
+    const cx = rect ? rect.width / 2 : 0;
+    const cy = rect ? rect.height / 2 : 0;
+    const scale = nextZoom / current.zoom;
+    const next = {
+      x: cx - (cx - current.x) * scale,
+      y: cy - (cy - current.y) * scale,
+      zoom: nextZoom,
+    };
+    void instance.setViewport(next, { duration: 150 });
+    setViewport(next);
+  }, [setViewport]);
+
+  if (!ready) {
+    return <div className="wb-loading" data-workbench-loading="">读取本地画布…</div>;
+  }
+
+  return (
+    <CanvasDraftActions.Provider value={openResearchComposer}>
+    <div
+      ref={canvasRef}
+      className="wb-canvas"
+      data-workbench-canvas=""
+      data-workbench-camera={cameraReady ? 'ready' : 'pending'}
+      data-workbench-zoom-tier={tier}
+      data-workbench-surface-width={Math.round(surfaceWidth)}
+    >
+      <svg className="wb-edge-defs" aria-hidden="true" focusable="false">
+        <defs>
+          <marker id="wb-arrow-structural" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0L8 4L0 8z" fill="#a79fb3" />
+          </marker>
+          <marker id="wb-arrow-reference" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0L8 4L0 8z" fill="#6b5ce7" />
+          </marker>
+          <marker id="wb-arrow-watch" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0L8 4L0 8z" fill="#dc2626" />
+          </marker>
+        </defs>
+      </svg>
+      {!readOnly ? (
+        <CanvasToolbar
+          lineageActive={lineageActive}
+          onToggleLineage={() => setLineageActive(prev => !prev)}
+          onNewQuestion={!presentation ? () => launchInlineNode() : undefined}
+          onImportMaterials={!presentation ? () => setImportPrompt({ position: { x: 160, y: 120 } }) : undefined}
+          onQuickSearch={() => setQuickSearchOpen(true)}
+          onFanIn={!presentation ? () => openResearchComposer({ intent: 'fan-in', sourceNodeIds: selectedIds }) : undefined}
+        />
+      ) : null}
+      <CanvasRelationReadingProvider owner={relationReadingOwner}>
+      <div
+        ref={bodyRef}
+        className="wb-canvas-body"
+        data-workbench-inspector={drawerOpen ? 'open' : 'closed'}
+        data-workbench-inspector-mode={inspectorMode}
+        data-workbench-inspector-width={inspectorWidth}
+        data-workbench-readonly={readOnly ? 'on' : 'off'}
+        style={{ '--wb-inspector-width': `${inspectorWidth}px` } as CSSProperties}
+      >
+      <div
+        ref={wrapperRef}
+        className={`wb-flowwrap wb-stage${wiring ? ' is-wiring' : ''}${fileDragOver ? ' is-file-drag-over' : ''}`}
+        tabIndex={0}
+        style={{ '--wb-zoom': viewport.zoom } as CSSProperties}
+        onDragOver={event => {
+          if (readOnly || presentation) return;
+          if (event.dataTransfer.types.includes('Files')) {
+            event.preventDefault();
+            event.dataTransfer.dropEffect = 'copy';
+            setFileDragOver(true);
+          }
+        }}
+        onDragLeave={event => {
+          if (event.currentTarget === event.target) setFileDragOver(false);
+        }}
+        onDrop={event => {
+          setFileDragOver(false);
+          const captured = captureDataTransferDrop(event.dataTransfer);
+          if (captured.items.length === 0 && captured.files.length === 0) return;
+          event.preventDefault();
+          void handleStageFileDrop(captured, event.clientX, event.clientY);
+        }}
+        onKeyDown={event => {
+          if (readOnly || presentation || event.target !== wrapperRef.current) return;
+          if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+            event.preventDefault();
+            const rect = wrapperRef.current.getBoundingClientRect();
+            paneMenuFlowPosRef.current = instanceRef.current?.screenToFlowPosition({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }) ?? { x: 160, y: 120 };
+            openMenu('pane', rect.width / 2, rect.height / 2, null);
+          }
+        }}
+      >
+        <ReconnectingEdge.Provider value={reconnectingId}>
+        <ReactFlow
+          nodes={flowNodes}
+          edges={flowEdges}
+          nodeTypes={nodeTypes}
+          edgeTypes={edgeTypes}
+          defaultViewport={viewport}
+          onNodesChange={onNodesChange}
+          onEdgesChange={onEdgesChange}
+          onNodeDragStart={record}
+          onSelectionDragStart={record}
+          onMove={onMove}
+          onMoveEnd={onMoveEnd}
+          onInit={onInit}
+          onPaneClick={() => {
+            if (suppressPaneClickRef.current) {
+              suppressPaneClickRef.current = false;
+              return;
+            }
+            cancelWire();
+            clearSelection();
+            closeMenu();
+            setLineageActive(false);
+          }}
+          onNodeContextMenu={(event, node) => {
+            event.preventDefault();
+            if (readOnly) return;
+            if (!useWorkbench.getState().selectedIds.includes(node.id)) {
+              useWorkbench.getState().select(node.id);
+            }
+            const where = point(event);
+            openMenu('node', where.x, where.y, node.id);
+          }}
+          onPaneContextMenu={event => {
+            event.preventDefault();
+            if (readOnly || presentation) return;
+            const where = point(event);
+            paneMenuFlowPosRef.current = instanceRef.current?.screenToFlowPosition({ x: event.clientX, y: event.clientY }) ?? { x: 160, y: 120 };
+            openMenu('pane', where.x, where.y, null);
+          }}
+          onEdgeClick={(_event, edge) => selectEdge(edge.id)}
+          onEdgeMouseEnter={(_event, edge) => setHoveredEdgeId(edge.id)}
+          onEdgeMouseLeave={() => setHoveredEdgeId(null)}
+          onConnectStart={() => { setWiring(true); beginWire(); }}
+          onConnectEnd={(event, connection) => {
+            setWiring(false);
+            try {
+              if (!canCommitWire() || wireGesture.current?.committed || reconnectingRef.current !== null
+                || connection.isValid || connection.fromHandle?.type !== 'source') return;
+              const state = useWorkbench.getState();
+              const parent = state.nodes.find(node => node.id === connection.fromNode?.id);
+              if (state.source !== 'project' || !state.projectId || !parent || parent.data.kind === 'frame' || parent.data.archived) return;
+              const pointer = 'changedTouches' in event ? event.changedTouches[0] : event;
+              const instance = instanceRef.current;
+              const root = canvasRef.current?.getRootNode() as Document | ShadowRoot | undefined;
+              if (!pointer || !instance || !root) return;
+              // Use the actual landing element inside the native shadow root:
+              // cards, edges, toolbars and host panels are not empty canvas.
+              const landing = root.elementFromPoint(pointer.clientX, pointer.clientY);
+              const followUpEl = landing?.closest<HTMLElement>('[data-followup-drop]');
+              const followUpId = followUpEl?.getAttribute('data-followup-drop');
+              if (followUpId && followUpId !== parent.id) {
+                suppressPaneClickRef.current = true;
+                window.setTimeout(() => { suppressPaneClickRef.current = false; }, 220);
+                try {
+                  const res = wireReferenceToFollowUp(followUpId, parent.id);
+                  if (res.status === 'duplicate') {
+                    state.notify('info', '这份内容已随上下文带入');
+                  } else {
+                    state.notify('success', '这轮内容已加入下一问的引用');
+                  }
+                } catch (error) {
+                  state.notify('error', error instanceof Error ? error.message : String(error));
+                }
+                return;
+              }
+              const input = landing?.closest<HTMLElement>('[data-research-canvas-draft-input],[data-citation-input],[data-canvas-draft-node]');
+              const targetId = input?.getAttribute('data-research-canvas-draft-input')
+                ?? input?.getAttribute('data-citation-input')
+                ?? input?.getAttribute('data-canvas-draft-node');
+              if (targetId && targetId !== parent.id) {
+                const targetNode = state.nodes.find(node => node.id === targetId);
+                if (targetNode?.data.questionDraft && (supportsBranchFollowUp(targetNode.data.questionDraft) || isInlineConsultationDraft(targetNode.data.questionDraft))) {
+                  try {
+                    addBranchReference(targetId, parent.id);
+                    state.notify('success', '这轮内容已加入下一问的引用');
+                  } catch (error) {
+                    state.notify('error', error instanceof Error ? error.message : String(error));
+                  }
+                  return;
+                }
+              }
+              if (!landing?.matches('.react-flow__pane') || !canvasRef.current?.contains(landing)) return;
+              const position = instance.screenToFlowPosition({ x: pointer.clientX, y: pointer.clientY });
+              suppressPaneClickRef.current = true;
+              window.setTimeout(() => { suppressPaneClickRef.current = false; }, 220);
+              try {
+                const draftId = openBranchDraft(parent.id, { position });
+                window.setTimeout(() => {
+                  const field = canvasRef.current?.querySelector<HTMLTextAreaElement>(`[data-research-canvas-draft-input="${CSS.escape(draftId)}"]`);
+                  if (field && !field.disabled) field.focus({ preventScroll: true });
+                }, 80);
+              } catch {
+                openResearchComposer({ intent: 'continue', sourceNodeIds: [parent.id], position, entryPoint: 'wire' });
+              }
+            } finally { wireGesture.current = null; }
+          }}
+          onClickConnectStart={beginWire}
+          onClickConnectEnd={(event) => {
+            const from = flowStore.getState().connectionClickStartHandle;
+            const handle = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-handleid]');
+            if (from && handle && !wireGesture.current?.committed) {
+              const state = useWorkbench.getState();
+              const source = from.type === 'source' ? from.nodeId : handle.dataset.nodeid ?? null;
+              const target = from.type === 'target' ? from.nodeId : handle.dataset.nodeid ?? null;
+              const sameType = handle.classList.contains(from.type);
+              const reason = sameType ? '请连接来源下方和目标上方的连接点' : connectionProblem({ source, target }, state.nodes, state.edges);
+              if (reason) state.notify('error', reason);
+            }
+            wireGesture.current = null;
+          }}
+          onReconnectStart={(_event, edge) => {
+            reconnectingRef.current = edge.id;
+            setReconnectingId(edge.id);
+          }}
+          onReconnect={(edge, connection) => {
+            if (canCommitWire()) reconnect(edge.id, connection);
+          }}
+          onReconnectEnd={() => {
+            reconnectingRef.current = null;
+            setReconnectingId(null);
+          }}
+          reconnectRadius={18 / viewport.zoom}
+          onConnect={(connection) => {
+            if (!canCommitWire()) return;
+            const current = useWorkbench.getState();
+            const target = current.nodes.find(node => node.id === connection.target);
+            const draft = target?.data.questionDraft;
+            if (connection.source && connection.targetHandle === 'material-in' && target && !draft && target.data.kind === 'thought') {
+              try {
+                const res = wireReferenceToFollowUp(target.id, connection.source);
+                current.notify(res.status === 'duplicate' ? 'info' : 'success',
+                  res.status === 'duplicate' ? '这份内容已随上下文带入' : '这轮内容已加入下一问的引用');
+                if (wireGesture.current) wireGesture.current.committed = true;
+              } catch (error) {
+                current.notify('error', error instanceof Error ? error.message : String(error));
+              }
+              return;
+            }
+            if (connection.source && draft && (isInlineConsultationDraft(draft) || (supportsBranchFollowUp(draft) && (draft.intent === 'branch' || draft.intent === 'continue'
+              || draft.branchParentNodeId || target?.data.researchCanvasFollowUp)))) {
+              try {
+                addBranchReference(target!.id, connection.source);
+                current.notify('success', '这轮内容已加入下一问的引用');
+                if (wireGesture.current) wireGesture.current.committed = true;
+              }
+              catch (error) { current.notify('error', error instanceof Error ? error.message : String(error)); }
+              return;
+            }
+            const added = connect({ source: connection.source, target: connection.target });
+            if (!added) return;
+            if (wireGesture.current) wireGesture.current.committed = true;
+            const owner = useWorkbench.getState();
+            const edgeId = owner.selectedEdgeId;
+            // React Flow may select the target node on mouse-up. The user just
+            // drew a wire; keep the new edge as the selection so Delete removes
+            // the wire, not the card it landed on.
+            window.setTimeout(() => {
+              const state = useWorkbench.getState();
+              if (state.projectId === owner.projectId && state.source === owner.source
+                && edgeId !== null && state.edges.some(edge => edge.id === edgeId)) {
+                state.selectEdge(edgeId);
+              }
+            }, 0);
+          }}
+          isValidConnection={(connection) => canConnect(
+            { source: connection.source, target: connection.target },
+            useWorkbench.getState().nodes,
+            useWorkbench.getState().edges.filter(edge => edge.id !== reconnectingRef.current),
+          )}
+          selectionMode={SelectionMode.Partial}
+          panOnDrag={[0, 1]}
+          panOnScroll={false}
+          zoomOnScroll
+          zoomOnPinch
+          zoomOnDoubleClick={false}
+          multiSelectionKeyCode="Shift"
+          selectionKeyCode="Shift"
+          deleteKeyCode={null}
+          nodeDragThreshold={3}
+          connectionRadius={24 / viewport.zoom}
+          connectionLineComponent={ConnectionPreview}
+          minZoom={0.2}
+          maxZoom={2}
+          fitView={false}
+          nodesDraggable={!presentation && !readOnly}
+          nodesConnectable={!presentation && !readOnly}
+          elementsSelectable={!presentation}
+          selectionOnDrag={false}
+          proOptions={{ hideAttribution: true }}
+          aria-label="工作台画布"
+        >
+          <Background variant={BackgroundVariant.Dots} gap={20} size={1.2} color="#dcd7ce" />
+          <ConnectionFeedback />
+        </ReactFlow>
+        </ReconnectingEdge.Provider>
+        <div className="wb-zoom-pill nodrag nopan" data-workbench-zoom-pill="" role="group" aria-label="画布缩放">
+          <button type="button" className="wb-zoom-pill-btn" data-workbench-action="zoom-out" data-tooltip="缩小" aria-label="缩小" title="缩小" onClick={() => adjustZoom(1 / 1.2)}>−</button>
+          <span className="wb-zoom-pill-value" data-workbench-zoom-pct="">{Math.round(viewport.zoom * 100)}%</span>
+          <button type="button" className="wb-zoom-pill-btn" data-workbench-action="zoom-in" data-tooltip="放大" aria-label="放大" title="放大" onClick={() => adjustZoom(1.2)}>+</button>
+          <button type="button" className="wb-zoom-pill-btn" data-workbench-action="fit" data-tooltip="适应视图（F）" aria-label="适应视图" title="适应视图（F）" onClick={requestFit}>
+            <Icon name="fit" size={14} />
+          </button>
+        </div>
+        {nodes.length === 0 ? (
+          <div className="wb-canvas-empty wb-canvas-empty--proto" data-workbench-empty="">
+            {readOnly ? (
+              <div className="wb-canvas-empty-card"><p>这个画布没有节点。</p></div>
+            ) : (
+              <div className="wb-empty-hub nodrag nopan">
+                <div className="wb-empty-hub-actions">
+                  <button
+                    type="button"
+                    className="wb-toolbar-btn wb-toolbar-btn--primary"
+                    data-workbench-empty-research=""
+                    onClick={() => launchInlineNode()}
+                  >
+                    <Icon name="spark" /><span>新建对话节点</span>
+                  </button>
+                  <button type="button" className="wb-toolbar-btn" onClick={() => createNoteAt()}>
+                    <Icon name="sticky" /><span>新建便签</span>
+                  </button>
+                  <button type="button" className="wb-toolbar-btn" onClick={() => setImportPrompt({ position: { x: 160, y: 120 } })}>
+                    <Icon name="paperclip" /><span>导入文件 / 文件夹</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="wb-toolbar-btn"
+                    data-workbench-empty-sandbox=""
+                    onClick={() => openCorpusSandbox('parity')}
+                  >
+                    <Icon name="book" /><span>试用示例画布</span>
+                  </button>
+                </div>
+                <p className="wb-empty-hub-hint">右键空白处可随时新建节点，也可直接将本地文件拖放到画布中</p>
+              </div>
+            )}
+          </div>
+        ) : null}
+        {presentation ? (
+          <button type="button" className="wb-presentation-exit" onClick={() => setPresentation(false)} data-presentation-exit="">
+            退出演示
+          </button>
+        ) : null}
+        {!presentation && !readOnly ? <SelectionToolbar onFanIn={() => openResearchComposer({ intent: 'fan-in', sourceNodeIds: selectedIds })} /> : null}
+        {!presentation && !readOnly ? (
+          <NodeContextMenu
+            onCompose={openResearchComposer}
+            onNewNode={() => launchInlineNode(paneMenuFlowPosRef.current)}
+            onNewNote={() => createNoteAt(paneMenuFlowPosRef.current)}
+            onImportAt={() => setImportPrompt({ position: paneMenuFlowPosRef.current })}
+            onOpenDrawer={(nodeId, tab) => setDrawerState({ nodeId, tab: tab ?? 'content' })}
+          />
+        ) : null}
+      </div>
+      {drawerOpen && drawerNode !== undefined ? (
+        <CanvasRightDrawer
+          node={drawerNode}
+          initialTab={drawerState?.tab}
+          width={drawerWidth}
+          onWidthChange={next => setDrawerWidth(clampDrawerWidth(next))}
+          onToggleExpand={() => setDrawerWidth(current => (current >= 560 ? 380 : clampDrawerWidth(760)))}
+          onReturnRequest={id => {
+            useWorkbench.getState().focusNode(id);
+            const pending = useWorkbench.getState().focusRequest;
+            requestReturnFocus.current = pending?.id === id ? { id, nonce: pending.nonce } : null;
+          }}
+          onClose={() => {
+            setDrawerState(null);
+            canvasRef.current?.querySelector<HTMLElement>(`[data-workbench-node-id="${CSS.escape(drawerNode.id)}"]`)?.focus({ preventScroll: true });
+          }}
+        />
+      ) : null}
+      </div>
+      </CanvasRelationReadingProvider>
+      {composerEntry !== null ? <CanvasQuestionComposer entry={composerEntry} onClose={() => setComposerEntry(null)} /> : null}
+      <CanvasImportDialog
+        open={importPrompt !== null}
+        position={importPrompt?.position ?? { x: 160, y: 120 }}
+        root={(canvasRef.current?.getRootNode() as ShadowRoot | Document | null) ?? null}
+        onClose={() => setImportPrompt(null)}
+      />
+      <CanvasQuickSearch
+        open={quickSearchOpen}
+        root={(canvasRef.current?.getRootNode() as ShadowRoot | Document | null) ?? null}
+        onClose={() => setQuickSearchOpen(false)}
+        onNewNode={() => launchInlineNode()}
+        onImport={() => setImportPrompt({ position: { x: 160, y: 120 } })}
+      />
+    </div>
+    </CanvasDraftActions.Provider>
+  );
+}
+
+export function CanvasRoute() {
+  return (
+    <ReactFlowProvider>
+      <CanvasSurface />
+    </ReactFlowProvider>
+  );
+}

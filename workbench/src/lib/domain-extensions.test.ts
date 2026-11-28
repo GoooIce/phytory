@@ -1,0 +1,153 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import test, { afterEach, beforeEach } from 'node:test';
+import {
+  clearDomainExtensions,
+  getDomainApiBase,
+  getDomainCanvasExamples,
+  getDomainCorpora,
+  getDomainExtensions,
+  getDomainLedgerRoutes,
+  getDomainPredictionPolicy,
+  getDomainPresets,
+  getDomainResearchExample,
+  getDomainSlashSkills,
+  hydrateDomainExtensionsFromHost,
+  isScientificPreset,
+  registerDomainExtension,
+  resolveDomainLegacyEntityAlias,
+  useDomainExtensions,
+} from './domain-extensions.ts';
+
+const originalFetch = globalThis.fetch;
+
+beforeEach(() => {
+  clearDomainExtensions();
+});
+
+afterEach(() => {
+  clearDomainExtensions();
+  globalThis.fetch = originalFetch;
+});
+
+test('pure base mode exposes zero domain extensions, routes, presets, or apiBase', () => {
+  assert.equal(typeof useDomainExtensions, 'function');
+  assert.deepEqual(getDomainExtensions(), []);
+  assert.deepEqual(getDomainLedgerRoutes(), []);
+  assert.deepEqual(getDomainCanvasExamples(), []);
+  assert.deepEqual(getDomainCorpora(), []);
+  assert.deepEqual(getDomainPresets(), []);
+  assert.deepEqual(getDomainSlashSkills(), []);
+  assert.equal(getDomainApiBase(), null);
+  assert.equal(getDomainPredictionPolicy(), null);
+  assert.equal(getDomainResearchExample(), null);
+  assert.equal(isScientificPreset(undefined), false);
+  assert.equal(isScientificPreset('standard'), false);
+  assert.equal(isScientificPreset('relation-research'), false);
+  assert.equal(resolveDomainLegacyEntityAlias({ type: 'gene', id: 'G1', label: 'alias' }), null);
+});
+
+test('registerDomainExtension populates slots and clearDomainExtensions resets cleanly', () => {
+  registerDomainExtension({
+    id: 'test-pack',
+    apiBase: '/domain-test/api',
+    ledgerRoutes: [
+      { id: 'evidence', labelZh: '证据', labelEn: 'Evidence', readOnlyAllowed: true },
+      { id: 'custom-panel', labelZh: '自定义面板', labelEn: 'Custom', isolatedPanelUrl: '/domain-packs/test/index.html' },
+    ],
+    presets: [
+      { id: 'domain-sci', name: '领域模式', scientific: true },
+      { id: 'domain-helper', name: '辅助模式', scientific: false },
+    ],
+    slashSkills: [{ name: 'domain-scout', insertAfter: 'paper-plot' }],
+    predictionPolicy: {
+      conditions: ['cond_a', 'cond_b'],
+      readTools: ['tool_read'],
+      pairedTools: ['tool_paired'],
+    },
+    researchExample: {
+      label: 'EntityA × EntityB',
+      endpoints: [{ type: 'gene', id: 'G_DEMO' }, { type: 'metabolite', id: 'M_DEMO' }],
+    },
+    legacyEntityAliases: [
+      { type: 'gene', id: 'G_OLD', forbiddenLabel: 'legacy-name' },
+    ],
+  });
+
+  assert.equal(getDomainExtensions().length, 1);
+  assert.equal(getDomainApiBase(), '/domain-test/api');
+  assert.deepEqual(getDomainLedgerRoutes().map((r) => r.id), ['evidence', 'custom-panel']);
+  assert.equal(getDomainLedgerRoutes()[1].isolatedPanelUrl, '/domain-packs/test/index.html');
+  assert.equal(isScientificPreset('domain-sci'), true);
+  assert.equal(isScientificPreset('domain-helper'), false);
+  assert.deepEqual(getDomainSlashSkills(), [{ name: 'domain-scout', insertAfter: 'paper-plot' }]);
+  assert.deepEqual(getDomainPredictionPolicy()?.conditions, ['cond_a', 'cond_b']);
+  assert.equal(getDomainResearchExample()?.label, 'EntityA × EntityB');
+  assert.match(
+    resolveDomainLegacyEntityAlias({ type: 'gene', id: 'G_OLD', label: ' LEGACY-NAME ' }) ?? '',
+    /实体身份不匹配/,
+  );
+  assert.equal(resolveDomainLegacyEntityAlias({ type: 'gene', id: 'G_OLD', label: 'valid-name' }), null);
+
+  clearDomainExtensions();
+  assert.deepEqual(getDomainExtensions(), []);
+  assert.equal(getDomainApiBase(), null);
+  assert.equal(isScientificPreset('domain-sci'), false);
+});
+
+test('hydrateDomainExtensionsFromHost resolves cleanly to [] on 404 or empty array without calling domain APIs', async () => {
+  const seenUrls: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    seenUrls.push(url);
+    return new Response('not found', { status: 404 });
+  }) as typeof fetch;
+
+  const missingResult = await hydrateDomainExtensionsFromHost();
+  assert.deepEqual(missingResult, []);
+  assert.deepEqual(seenUrls, ['/thoughtdag/api/workbench/extensions']);
+
+  seenUrls.length = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    seenUrls.push(String(input));
+    return Response.json([]);
+  }) as typeof fetch;
+
+  const emptyResult = await hydrateDomainExtensionsFromHost();
+  assert.deepEqual(emptyResult, []);
+  assert.deepEqual(seenUrls, ['/thoughtdag/api/workbench/extensions']);
+  assert.equal(seenUrls.some((u) => u.includes('/relation-evidence/api')), false);
+});
+
+test('hydrateDomainExtensionsFromHost dynamically imports extensionModuleUrl and passes base registry API', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'phytory-ext-test-'));
+  const modulePath = join(dir, 'ext.mjs');
+  writeFileSync(modulePath, `
+    export function register(api) {
+      api.registerDomainExtension({
+        id: 'dynamic-pack',
+        apiBase: '/dynamic-pack/api',
+        presets: [{ id: 'dynamic-sci', name: 'Dynamic Sci', scientific: true }],
+      });
+    }
+  `, 'utf8');
+
+  try {
+    const moduleUrl = pathToFileURL(modulePath).href;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      assert.equal(String(input), '/thoughtdag/api/workbench/extensions');
+      return Response.json([{ id: 'dynamic-pack', extensionModuleUrl: moduleUrl }]);
+    }) as typeof fetch;
+
+    const loaded = await hydrateDomainExtensionsFromHost();
+    assert.equal(loaded.length, 1);
+    assert.equal(loaded[0].id, 'dynamic-pack');
+    assert.equal(getDomainApiBase(), '/dynamic-pack/api');
+    assert.equal(isScientificPreset('dynamic-sci'), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

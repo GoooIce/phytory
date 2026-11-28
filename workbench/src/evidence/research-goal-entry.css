@@ -1,0 +1,79 @@
+.wb-research-goal-entry {
+  max-width: 52rem;
+  min-width: 0;
+  margin-bottom: 24px;
+}
+
+.wb-research-goal-input {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  min-height: 9rem;
+  padding: 12px;
+  border: 1px solid var(--wb-line-strong);
+  border-radius: 10px;
+  background: var(--wb-card);
+  color: var(--wb-ink);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.6;
+  resize: vertical;
+}
+
+.wb-research-goal-input::placeholder {
+  color: var(--wb-ink-faint);
+}
+
+.wb-research-goal-input:focus-visible,
+.wb-research-advanced-entry > summary:focus-visible {
+  outline: 2px solid var(--wb-accent);
+  outline-offset: 3px;
+}
+
+.wb-research-goal-help {
+  margin: 8px 0 12px;
+  color: var(--wb-ink-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.wb-research-goal-actions,
+.wb-research-goal-saved {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.wb-research-goal-entry .wb-toolbar-btn {
+  height: auto;
+  min-height: 36px;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.wb-research-goal-saved {
+  color: var(--wb-ink-muted);
+  font-size: 12px;
+}
+
+.wb-research-advanced-entry {
+  min-width: 0;
+  border-top: 1px solid var(--wb-line);
+  overflow-wrap: anywhere;
+}
+
+.wb-research-advanced-entry > summary {
+  padding: 14px 0;
+  color: var(--wb-ink-muted);
+  font-size: 12px;
+  line-height: 1.6;
+  cursor: pointer;
+}
+
+@media (max-width: 700px) {
+  .wb-research-advanced-entry .wb-research-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

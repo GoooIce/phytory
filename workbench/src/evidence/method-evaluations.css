@@ -1,0 +1,17 @@
+.wb-method-evaluation{border-top:1px solid var(--wb-line);margin-top:12px;padding-top:10px;color:var(--wb-ink);font-size:13px;line-height:1.6;min-width:0;overflow-wrap:anywhere}
+.wb-method-evaluation summary{cursor:pointer}
+.wb-method-evaluation article{border:1px solid var(--wb-line);border-radius:8px;padding:10px;margin-top:12px;min-width:0;background:var(--wb-card)}
+.wb-method-evaluation h5{font:inherit;font-weight:600;margin:0 0 6px}
+.wb-method-evaluation .wb-method-evaluation-actions{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.wb-method-evaluation .wb-method-evaluation-scope,.wb-method-evaluation .wb-method-evaluation-id{color:var(--wb-ink-muted)}
+.wb-method-evaluation button{min-height:36px;height:auto;max-width:100%;white-space:normal;padding:6px 10px;border:1px solid var(--wb-line-strong);border-radius:7px;background:var(--wb-card);color:var(--wb-ink);font:inherit;cursor:pointer}
+.wb-method-evaluation button:disabled{opacity:.55;cursor:default}
+.wb-method-evaluation :focus-visible{outline:2px solid var(--wb-accent);outline-offset:3px}
+.wb-method-evaluation fieldset{box-sizing:border-box;min-width:0;max-width:100%;border:1px solid var(--wb-line);border-radius:7px;padding:10px}
+.wb-method-evaluation label{display:grid;gap:4px;margin:8px 0}
+.wb-method-evaluation input:not([type=checkbox]),.wb-method-evaluation textarea{box-sizing:border-box;width:100%;min-width:0;padding:8px;border:1px solid var(--wb-line-strong);border-radius:6px;background:var(--wb-card);color:var(--wb-ink);font:inherit}
+.wb-method-evaluation textarea{min-height:5rem;resize:vertical}
+.wb-method-evaluation .wb-method-evaluation-check{display:flex;align-items:flex-start;gap:8px}
+.wb-method-evaluation input[type=checkbox]{flex:none;margin-top:5px}
+.wb-method-evaluation pre{max-height:22rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;line-height:1.5}
+.wb-method-evaluation [role=alert]{color:var(--wb-watch)}

@@ -1,0 +1,18 @@
+.wb-composed-view { width: 100%; max-width: none; }
+.wb-composed-view > .wb-node-head { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; }
+.wb-composed-body { padding: 16px; max-height: 620px; overflow: auto; overflow-wrap: anywhere; }
+.wb-composed-origin { margin-bottom: 14px; color: var(--wb-muted, #74716b); font-size: 12px; }
+.wb-composed-origin p { margin: 8px 0; }
+.wb-composed-layout { display: grid; gap: 16px; align-items: start; grid-template-columns: minmax(0, 1fr); }
+.wb-composed-layout[data-composed-layout="row"] { grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
+.wb-composed-layout > * { min-width: 0; }
+.wb-composed-pair { display: block; width: 100%; margin-top: 6px; }
+.wb-composed-excerpt { margin: 12px 0; padding-left: 12px; border-left: 2px solid var(--wb-accent, #316b4a); white-space: pre-wrap; }
+.wb-composed-slot { min-width: 0; padding: 14px; border: 1px solid var(--wb-border, #d8d4cb); border-radius: 8px; background: var(--wb-surface, #fffdf8); }
+.wb-composed-slot > h3 { margin: 0 0 12px; font-size: 14px; }
+.wb-composed-slot .wb-criterion-original { max-height: 320px; overflow: auto; white-space: pre-wrap; }
+.wb-composed-slot .wb-specimen { min-width: 0; max-width: 100%; }
+.wb-composed-slot svg { max-width: 100%; }
+.wb-composed-sources { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--wb-border, #d8d4cb); }
+.wb-composed-sources small { flex-basis: 100%; color: var(--wb-muted, #74716b); }
+.wb-composed-view button:focus-visible, .wb-composed-view summary:focus-visible { outline: 2px solid var(--wb-accent, #316b4a); outline-offset: 3px; }

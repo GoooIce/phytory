@@ -1,0 +1,295 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import { BASE_TARGET_PATHS, scanBaseCompliance } from './check_base_compliance.mjs';
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const SCRIPT_PATH = join(REPO_ROOT, 'scripts', 'check_base_compliance.mjs');
+
+function makeTempFixture(files) {
+  const dir = mkdtempSync(join(tmpdir(), 'phytory-compliance-test-'));
+  for (const [relPath, content] of Object.entries(files)) {
+    const abs = join(dir, relPath);
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, content, 'utf8');
+  }
+  return dir;
+}
+
+function withFixture(files, fn) {
+  const dir = makeTempFixture(files);
+  try {
+    return fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('exports BASE_TARGET_PATHS covering D1/D2 base surfaces', () => {
+  assert.ok(BASE_TARGET_PATHS, 'BASE_TARGET_PATHS should be exported');
+  const serialized = JSON.stringify(BASE_TARGET_PATHS);
+  for (const expected of [
+    'packages/workbench-protocols/src',
+    'workbench/src',
+    'workbench/dsh',
+    'pipeline/stat_charts.py',
+    'pipeline/workbench_overlay.py',
+    'pipeline/workbench_launcher.py',
+    '.dsh/skills/ask-hl',
+    '.dsh/skills/flint-charts',
+    '.dsh/skills/lit-review',
+    '.dsh/skills/paper-draft',
+    '.dsh/skills/paper-plot',
+    '.dsh/skills/paper-review',
+    'workbench/package-lock.json',
+  ]) {
+    assert.equal(serialized.includes(expected), true, `BASE_TARGET_PATHS missing ${expected}`);
+  }
+});
+
+test('skips missing target directories/files cleanly and excludes test files', () => {
+  withFixture(
+    {
+      'workbench/src/clean.ts': 'export const ok = true;\n',
+      'workbench/src/ignored.test.ts': "const host = '192.168.1.145';\n",
+      'workbench/src/ignored.test.tsx': "const k = localStorage.getItem('thoughtdag.providers');\n",
+      'workbench/dsh/ignored.test.mjs': "import '../../../relation-plugin/src/plugin.mjs';\n",
+    },
+    (root) => {
+      const res = scanBaseCompliance({ root });
+      assert.equal(res.ok, true);
+      assert.deepEqual(res.violations, []);
+      assert.equal(res.scannedFiles >= 1, true);
+    },
+  );
+});
+
+test('license-forbidden: checks prod npm packages, SPDX OR expressions, and node_modules fallback', () => {
+  const lockfile = {
+    name: 'workbench',
+    lockfileVersion: 3,
+    packages: {
+      '': { name: 'workbench', license: 'MIT' },
+      'node_modules/good-mit': { version: '1.0.0', license: 'MIT' },
+      'node_modules/good-unlicense': { version: '1.0.0', license: 'Unlicense' },
+      'node_modules/good-or': { version: '1.0.0', license: '(MPL-2.0 OR Apache-2.0)' },
+      'node_modules/dev-gpl': { version: '1.0.0', license: 'GPL-3.0-only', dev: true },
+      'node_modules/khroma': { version: '2.1.0' },
+      'node_modules/bad-gpl': { version: '1.0.0', license: 'GPL-3.0-or-later' },
+      'node_modules/bad-gplv3': { version: '1.0.0', license: 'GPLv3' },
+      'node_modules/bad-mpl': { version: '1.0.0', license: 'MPL-2.0' },
+      'node_modules/bad-see': { version: '1.0.0', license: 'SEE LICENSE IN LICENSE.txt' },
+      'node_modules/bad-or': { version: '1.0.0', license: '(GPL-3.0 OR LGPL-3.0)' },
+      'node_modules/bad-unlicensed': { version: '1.0.0', license: 'UNLICENSED' },
+      'node_modules/bad-fallback': { version: '1.0.0' },
+    },
+  };
+
+  withFixture(
+    {
+      'workbench/package-lock.json': JSON.stringify(lockfile, null, 2),
+      'workbench/node_modules/khroma/package.json': JSON.stringify({ name: 'khroma', version: '2.1.0' }),
+      'workbench/node_modules/khroma/license': 'The MIT License (MIT)\nPermission is hereby granted, free of charge...',
+      'workbench/node_modules/bad-fallback/package.json': JSON.stringify({ name: 'bad-fallback', license: 'SSPL-1.0' }),
+    },
+    (root) => {
+      const res = scanBaseCompliance({ root });
+      assert.equal(res.ok, false);
+      const licViolations = res.violations.filter((v) => v.rule === 'license-forbidden');
+      const snippets = licViolations.map((v) => `${v.snippet} ${v.message}`).join('\n');
+
+      assert.equal(licViolations.length, 7, `expected 7 npm license violations, got: ${JSON.stringify(licViolations)}`);
+      assert.match(snippets, /bad-gpl/);
+      assert.match(snippets, /bad-gplv3/);
+      assert.match(snippets, /bad-mpl/);
+      assert.match(snippets, /bad-see/);
+      assert.match(snippets, /bad-or/);
+      assert.match(snippets, /bad-unlicensed/);
+      assert.match(snippets, /bad-fallback/);
+      assert.doesNotMatch(snippets, /good-mit|good-unlicense|good-or|dev-gpl|khroma/);
+    },
+  );
+});
+
+test('license-forbidden: checks base Python METADATA headers only and source CC-BY-NC / ARS', () => {
+  withFixture(
+    {
+      '.venv/lib/python3.13/site-packages/numpy-2.5.5.dist-info/METADATA': [
+        'Metadata-Version: 2.1',
+        'Name: numpy',
+        'License-Expression: BSD-3-Clause AND MIT',
+        '',
+        'This README body mentions GPL in a historical note and must not trigger.',
+      ].join('\n'),
+      '.venv/lib/python3.13/site-packages/lxml-5.3.0.dist-info/METADATA': [
+        'Metadata-Version: 2.1',
+        'Name: lxml',
+        'License: GPL-3.0',
+        '',
+        'lxml',
+      ].join('\n'),
+      '.venv/lib/python3.13/site-packages/unrelated_pkg-1.0.0.dist-info/METADATA': [
+        'Metadata-Version: 2.1',
+        'Name: unrelated-pkg',
+        'License: GPL-3.0',
+        '',
+        'not a base runtime dep',
+      ].join('\n'),
+      '.dsh/skills/paper-draft/SKILL.md': 'Do not use CC BY-NC 4.0 or academic-research-suite here.\n',
+    },
+    (root) => {
+      const res = scanBaseCompliance({ root });
+      assert.equal(res.ok, false);
+      const lic = res.violations.filter((v) => v.rule === 'license-forbidden');
+      assert.equal(lic.length, 2, `expected 2 violations (lxml + SKILL.md), got: ${JSON.stringify(lic)}`);
+      assert.equal(lic.some((v) => v.file.includes('lxml-5.3.0.dist-info/METADATA')), true);
+      assert.equal(lic.some((v) => v.file === '.dsh/skills/paper-draft/SKILL.md'), true);
+    },
+  );
+});
+
+test('network-private-host: blocks private IPs, local hostnames, and personal home paths while honoring exemptions', () => {
+  withFixture(
+    {
+      'workbench/src/bad-net.ts': [
+        "const gitea = 'http://192.168.1.145:7898/org/repo';",
+        "const nas = 'http://devnas.local:7898';",
+        "const lan = 'dev.local';",
+        "const mac = '/Users/alice/code/genieyumi';",
+        "const lin = '/home/bob/data';",
+        "const win = 'C:\\\\Users\\\\carol\\\\secret.txt';",
+        "const safeMac = '/Users/example/private';",
+        "const safeLin = '/home/example/private';",
+        "const safeWin = 'C:\\\\Users\\\\example\\\\private.txt';",
+        "const customExempt = '/Users/alice/test'; // compliance-ignore: redaction-pattern",
+      ].join('\n'),
+      'workbench/src/lib/evidence/audit.ts': [
+        'export const SENSITIVE_PATH_PATTERNS = [',
+        "  { label: '/Users/', pattern: /\\/Users\\//i },",
+        "  { label: '/home/', pattern: /\\/home\\//i },",
+        "  { label: 'win', pattern: /(?:^|[^A-Za-z])[A-Za-z]:[\\\\/]Users[\\\\/]/i },",
+        '];',
+      ].join('\n'),
+    },
+    (root) => {
+      const res = scanBaseCompliance({ root });
+      const net = res.violations.filter((v) => v.rule === 'network-private-host');
+      assert.equal(net.length, 6, `expected 6 violations, got: ${JSON.stringify(net)}`);
+      assert.deepEqual(
+        net.map((v) => v.line),
+        [1, 2, 3, 4, 5, 6],
+      );
+      for (const v of net) {
+        assert.equal(v.file, 'workbench/src/bad-net.ts');
+        assert.ok(v.snippet.length > 0);
+        assert.ok(v.message.length > 0);
+      }
+    },
+  );
+});
+
+test('cross-layer-relation-import, maize-domain-hardcode, and secret-browser-storage rules', () => {
+  withFixture(
+    {
+      'packages/workbench-protocols/src/ok.ts': "export const preset = 'standard'; export const count = 8014;\n",
+      'workbench/src/coupled.ts': [
+        "import { x } from '../../../relation-plugin/src/canvas-view.mjs';",
+        "const g = 'Zm00001d047204';",
+        "const h = 'ZmHSP40';",
+        "const m1 = 'M351T397';",
+        "const m2 = 'M166T764';",
+        "const m3 = 'M129T231';",
+        "const c = 'Norbergenin';",
+        "const a = 'PI586719';",
+        "const b = 'CHZM10041';",
+        "const asv = 'ASV37';",
+        "const fig = 'figure-4f';",
+        "const p1 = 'relation-research';",
+        "const p2 = 'relation-agent';",
+        "const p3 = 'relation-investigation';",
+        "const p4 = 'relation-comparison';",
+        "const u1 = 'http://127.0.0.1:8014/api';",
+        "const u2 = 'http://localhost:8014';",
+        'const port = 8014;',
+        "const api = '/relation-evidence/api/gwas';",
+        "const s1 = window.localStorage.getItem('thoughtdag.providers');",
+        "window.localStorage.setItem('thoughtdag.judge', '{}');",
+        "const sOk = window.localStorage.getItem('phytory.ui');",
+      ].join('\n'),
+    },
+    (root) => {
+      const res = scanBaseCompliance({ root });
+      const byRule = (rule) => res.violations.filter((v) => v.rule === rule);
+      assert.equal(byRule('cross-layer-relation-import').length, 1);
+      assert.equal(byRule('maize-domain-hardcode').length, 18);
+      assert.equal(byRule('secret-browser-storage').length, 2);
+      assert.equal(res.violations.every((v) => v.file === 'workbench/src/coupled.ts'), true);
+    },
+  );
+});
+
+test('CLI supports --root, --scope, --json, and --report-only vs strict exit code', () => {
+  withFixture(
+    {
+      'workbench/src/violating.ts': "export const id = 'ZmHSP40';\n",
+      'workbench/src/clean.ts': 'export const id = 1;\n',
+    },
+    (root) => {
+      // Strict mode exits 1
+      let strictExit = 0;
+      let strictStdout = '';
+      try {
+        execFileSync(process.execPath, [SCRIPT_PATH, '--root', root, '--json'], { encoding: 'utf8' });
+      } catch (err) {
+        strictExit = err.status;
+        strictStdout = err.stdout;
+      }
+      assert.equal(strictExit, 1);
+      const strictReport = JSON.parse(strictStdout);
+      assert.equal(strictReport.ok, false);
+      assert.equal(strictReport.violations.length, 1);
+      assert.equal(strictReport.violations[0].rule, 'maize-domain-hardcode');
+
+      // --report-only exits 0
+      const reportOut = execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, '--root', root, '--report-only', '--json'],
+        { encoding: 'utf8' },
+      );
+      const reportJson = JSON.parse(reportOut);
+      assert.equal(reportJson.ok, false);
+      assert.equal(reportJson.violations.length, 1);
+
+      // --scope targeting clean file exits 0 even in strict mode
+      const scopedOut = execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, '--root', root, '--scope', 'workbench/src/clean.ts', '--json'],
+        { encoding: 'utf8' },
+      );
+      const scopedJson = JSON.parse(scopedOut);
+      assert.equal(scopedJson.ok, true);
+      assert.equal(scopedJson.violations.length, 0);
+    },
+  );
+});
+
+test('real-repo smoke test (--report-only --json) exits 0 and confirms zero license-forbidden in workbench/package-lock.json', () => {
+  const stdout = execFileSync(
+    process.execPath,
+    [SCRIPT_PATH, '--root', REPO_ROOT, '--report-only', '--json'],
+    { encoding: 'utf8' },
+  );
+  const report = JSON.parse(stdout);
+  assert.equal(typeof report.ok, 'boolean');
+  assert.equal(Array.isArray(report.violations), true);
+  assert.equal(report.scannedFiles > 0, true);
+  const lockfileLicenseViolations = report.violations.filter(
+    (v) => v.rule === 'license-forbidden' && v.file === 'workbench/package-lock.json',
+  );
+  assert.deepEqual(lockfileLicenseViolations, []);
+});

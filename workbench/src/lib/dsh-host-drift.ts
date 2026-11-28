@@ -1,0 +1,138 @@
+export interface HostDriftState {
+  drifted: boolean;
+  dismissed: boolean;
+  missingRoutes: string[];
+  message: string;
+}
+
+const DISMISS_KEY = 'phytory.hostDriftDismissed.v1';
+const missingRoutes = new Set<string>();
+const listeners = new Set<() => void>();
+let dismissed = false;
+let dismissedHydrated = false;
+let probeStarted = false;
+
+function hydrateDismissed(): void {
+  if (dismissedHydrated) return;
+  dismissedHydrated = true;
+  if (typeof window === 'undefined' || !window.sessionStorage) return;
+  try {
+    dismissed = window.sessionStorage.getItem(DISMISS_KEY) === '1';
+  } catch {
+    dismissed = false;
+  }
+}
+
+const DRIFT_MESSAGE = '当前页面已热重载新版前端，但运行中的 dsh 后端插件仍是旧实例；重启一次 dsh 加载新版 HMR 配置后，后续修改后端 .mjs 插件会自动热重载。点击可重检或复制重启命令。';
+let cachedSnapshot: HostDriftState | null = null;
+
+function buildSnapshot(): HostDriftState {
+  hydrateDismissed();
+  const routes = [...missingRoutes];
+  return {
+    drifted: routes.length > 0,
+    dismissed,
+    missingRoutes: routes,
+    message: DRIFT_MESSAGE,
+  };
+}
+
+function notify(): void {
+  cachedSnapshot = buildSnapshot();
+  for (const listener of listeners) {
+    try { listener(); } catch { /* ignore */ }
+  }
+}
+
+export function getHostDriftState(): HostDriftState {
+  if (cachedSnapshot === null) {
+    cachedSnapshot = buildSnapshot();
+  }
+  return cachedSnapshot;
+}
+
+export function reportHostRouteDrift(route: string): void {
+  if (typeof window === 'undefined' || !window.__dshThoughtDagHost) return;
+  const clean = route.trim();
+  if (!clean || missingRoutes.has(clean)) return;
+  missingRoutes.add(clean);
+  notify();
+}
+
+export function clearHostRouteDrift(route: string): void {
+  if (!missingRoutes.has(route)) return;
+  missingRoutes.delete(route);
+  notify();
+}
+
+export function dismissHostDrift(): void {
+  hydrateDismissed();
+  dismissed = true;
+  if (typeof window !== 'undefined' && window.sessionStorage) {
+    try { window.sessionStorage.setItem(DISMISS_KEY, '1'); } catch { /* ignore */ }
+  }
+  notify();
+}
+
+export function subscribeHostDrift(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+async function runHostDriftProbe(): Promise<boolean> {
+  if (typeof window === 'undefined' || !window.__dshThoughtDagHost || typeof fetch !== 'function') {
+    return false;
+  }
+  try {
+    const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(4000) : undefined;
+    const res = await fetch('/thoughtdag/api/skills', {
+      method: 'GET',
+      credentials: 'same-origin',
+      ...(signal ? { signal } : {}),
+    });
+    if (res.status === 404) {
+      reportHostRouteDrift('/thoughtdag/api/skills');
+      return true;
+    }
+    if (res.ok) {
+      clearHostRouteDrift('/thoughtdag/api/skills');
+    }
+  } catch {
+    /* ignore network/offline errors */
+  }
+  return missingRoutes.size > 0;
+}
+
+/** Quietly probe a new host route once per session when running inside live dsh. */
+export async function probeHostDriftOnce(): Promise<boolean> {
+  if (probeStarted) return missingRoutes.size > 0;
+  probeStarted = true;
+  return runHostDriftProbe();
+}
+
+/** Re-probe live host routes on demand (e.g., after HMR reload or manual dsh restart). */
+export async function reprobeHostDrift(): Promise<boolean> {
+  probeStarted = true;
+  return runHostDriftProbe();
+}
+
+/** Build the safe host-side restart command matching the current port/origin. */
+export function buildDshRestartCommand(): string {
+  const loc = typeof window !== 'undefined' ? window.location : undefined;
+  const rawPort = loc?.port && /^\d+$/.test(loc.port) ? loc.port : '3082';
+  const host = loc?.hostname ?? '127.0.0.1';
+  const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1';
+  return isLoopback ? `make web PORT=${rawPort}` : `make workbench-restart PORT=${rawPort}`;
+}
+
+export function resetHostDriftForTests(): void {
+  missingRoutes.clear();
+  dismissed = false;
+  dismissedHydrated = true;
+  probeStarted = false;
+  if (typeof window !== 'undefined' && window.sessionStorage) {
+    try { window.sessionStorage.removeItem(DISMISS_KEY); } catch { /* ignore */ }
+  }
+  notify();
+}

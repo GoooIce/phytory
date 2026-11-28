@@ -1,0 +1,74 @@
+import { createRoot, type Root } from 'react-dom/client';
+import xyflowCss from '@xyflow/react/dist/style.css?inline';
+import workbenchCss from './styles.css?inline';
+import redesignCss from './canvas/canvas-redesign.css?inline';
+import analysisChartsCss from './canvas/analysis-charts.css?inline';
+import { WorkbenchApp } from './App.tsx';
+import { workbenchPerf } from './lib/perf.ts';
+import { startCanvasExecutions } from './lib/canvas-execution.ts';
+import { startBranchSendQueue } from './lib/canvas-branch-send.ts';
+import { startSessionCopies } from './lib/session-copy-runtime.ts';
+import { cleanInvitationUrl, installUuidFallback } from './lib/browser-compat.ts';
+
+installUuidFallback();
+if (typeof window !== 'undefined') {
+  const invitationUrl = cleanInvitationUrl(window.location.href);
+  if (invitationUrl !== window.location.href) window.history.replaceState(window.history.state, '', invitationUrl);
+}
+export { writeClipboardText } from './lib/browser-compat.ts';
+
+export interface WorkbenchHandle {
+  unmount: () => void;
+}
+
+let current: { host: HTMLElement; shadow: ShadowRoot; root: Root } | null = null;
+
+/**
+ * Mount the native workbench into its own shadow root. The shadow boundary is
+ * the G0 CSS isolation decision: host selectors cannot reach the workbench and
+ * workbench selectors cannot leak into dsh chrome. React Flow's stylesheet and
+ * ours are injected inside the same root.
+ */
+export function mountWorkbench(host: HTMLElement): WorkbenchHandle {
+  startCanvasExecutions();
+  startBranchSendQueue();
+  startSessionCopies();
+  if (current !== null && current.host === host) return { unmount: unmountWorkbench };
+  if (current !== null) unmountWorkbench();
+
+  const shadow = host.shadowRoot ?? host.attachShadow({ mode: 'open' });
+  shadow.replaceChildren();
+
+  const style = document.createElement('style');
+  style.setAttribute('data-workbench-style', '');
+  style.textContent = `${xyflowCss}\n${workbenchCss}\n${redesignCss}\n${analysisChartsCss}`;
+
+  const mount = document.createElement('div');
+  mount.className = 'wb-root';
+  mount.setAttribute('data-workbench-root', '');
+
+  shadow.append(style, mount);
+  const root = createRoot(mount);
+  const perf = workbenchPerf();
+  perf.mountStart = performance.now();
+  root.render(<WorkbenchApp />);
+  window.requestAnimationFrame(() => {
+    perf.mounted = performance.now();
+  });
+  current = { host, shadow, root };
+
+  return { unmount: unmountWorkbench };
+}
+
+export function unmountWorkbench(): void {
+  if (current === null) return;
+  const { root, shadow } = current;
+  current = null;
+  root.unmount();
+  shadow.replaceChildren();
+}
+
+/** Host-side sidebar bridge: projects only, no graph or evidence payloads. */
+export { sidebarBridge } from './lib/sidebar-bridge.ts';
+export { BRAND } from './lib/brand.ts';
+export type { SidebarProject, SidebarProjectsSnapshot } from './lib/sidebar-bridge.ts';

@@ -1,0 +1,188 @@
+import {
+  createWorkbenchProject,
+  deleteWorkbenchProject,
+  readProjectCatalog,
+  renameWorkbenchProject,
+  setActiveProject,
+  setWorkbenchProjectArchived,
+  subscribeProjectCatalog,
+} from './graph-storage.ts';
+import type { ProjectMeta } from './model.ts';
+import { useWorkbench } from '../store.ts';
+import { sessionLabel } from './session-label.ts';
+import { readSessionAssociationViews, referenceCanvasSession,
+  subscribeSessionAssociations as subscribeIdentityAssociations, type SessionAssociationView } from './session-associations.ts';
+import { subscribeCanvasExecutionReceipts } from './canvas-execution-store.ts';
+import { repairCanvasSessionAssociation } from './canvas-execution.ts';
+
+/** The host sidebar reads only this projection; it never touches the graph. */
+export interface SidebarProject {
+  id: string;
+  name: string;
+  archived: boolean;
+  updatedAt: number;
+}
+
+export interface SidebarProjectsSnapshot {
+  activeId: string | null;
+  activeName: string | null;
+  source: 'project' | 'corpus' | 'share';
+  readOnly: boolean;
+  switchingProject: boolean;
+  projects: SidebarProject[];
+}
+
+function projectRow(project: ProjectMeta): SidebarProject {
+  return {
+    id: project.id,
+    name: project.name ?? '未命名画布',
+    archived: project.archived,
+    updatedAt: project.updatedAt,
+  };
+}
+
+/** Prefer the live store once it is hydrated; otherwise read the catalog so the
+ *  sidebar works while the workbench main panel is unmounted. */
+export async function readSidebarProjects(): Promise<SidebarProjectsSnapshot> {
+  const state = useWorkbench.getState();
+  if (state.ready) {
+    return {
+      activeId: state.projectId,
+      activeName: state.projectName,
+      source: state.source ?? 'corpus',
+      readOnly: state.readOnly || state.projectRecovery !== null,
+      switchingProject: state.switchingProject,
+      projects: state.projects.map(projectRow),
+    };
+  }
+  const catalog = await readProjectCatalog();
+  return {
+    activeId: catalog.activeId,
+    activeName: catalog.activeName,
+    source: catalog.activeId === null ? 'corpus' : 'project',
+    readOnly: true,
+    switchingProject: false,
+    projects: catalog.projects.map(projectRow),
+  };
+}
+
+/** Switch in place when the store is live; otherwise persist the choice so the
+ *  next workbench mount opens it. */
+export async function switchSidebarProject(projectId: string): Promise<boolean> {
+  const state = useWorkbench.getState();
+  if (state.ready && state.projects.some((project) => project.id === projectId)) {
+    const opened = await state.switchProject(projectId);
+    if (opened) openSidebarCanvas();
+    return opened;
+  }
+  await setActiveProject(projectId);
+  openSidebarCanvas();
+  return true;
+}
+
+/** An explicit canvas entry changes only the view, never the graph or camera. */
+export function openSidebarCanvas(): void {
+  useWorkbench.getState().setRoute('canvas');
+}
+
+// Write verbs. The workbench panel may be unmounted while the sidebar is up,
+// so each one falls back to the storage layer and lets the next mount read it.
+export async function createSidebarCanvas(name?: string): Promise<string | null> {
+  const state = useWorkbench.getState();
+  if (state.ready) return state.createCanvas(name);
+  const id = await createWorkbenchProject(name);
+  await setActiveProject(id);
+  return id;
+}
+
+export async function renameSidebarCanvas(projectId: string, name: string): Promise<boolean> {
+  const state = useWorkbench.getState();
+  if (state.ready) return state.renameCanvas(projectId, name);
+  await renameWorkbenchProject(projectId, name);
+  return true;
+}
+
+export async function archiveSidebarCanvas(projectId: string, archived = true): Promise<boolean> {
+  const state = useWorkbench.getState();
+  if (state.ready) return state.archiveCanvas(projectId, archived);
+  await setWorkbenchProjectArchived(projectId, archived);
+  return true;
+}
+
+export async function deleteSidebarCanvas(projectId: string): Promise<boolean> {
+  const state = useWorkbench.getState();
+  if (state.ready) return state.deleteCanvas(projectId);
+  await deleteWorkbenchProject(projectId);
+  return true;
+}
+
+export function subscribeSidebarProjects(listener: () => void): () => void {
+  return useWorkbench.subscribe((state, previous) => {
+    if (
+      state.ready !== previous.ready
+      || state.source !== previous.source
+      || state.projects !== previous.projects
+      || state.projectId !== previous.projectId
+      || state.projectName !== previous.projectName
+      || state.readOnly !== previous.readOnly
+      || state.switchingProject !== previous.switchingProject
+    ) listener();
+  });
+}
+
+export type SidebarSessionAssociation = SessionAssociationView & {
+  lifecycle: 'active' | 'archived' | 'deleted' | 'unknown';
+};
+
+/** Pending new-execution intent is a known failed/incomplete link, never an
+ * empty group. Recorded and historical receipts cannot reconstruct lost links. */
+export async function readSidebarSessionAssociations(): Promise<SidebarSessionAssociation[]> {
+  const associations = readSessionAssociationViews();
+  const catalog = await readProjectCatalog({ strict: true });
+  return associations.map(association => {
+    const project = catalog.projects.find(project => project.id === association.projectId);
+    const metadata = catalog.lifecycleProjects.find(project => project.projectId === association.projectId);
+    return { ...association,
+      projectName: project?.name ?? metadata?.projectName ?? association.projectName,
+      lifecycle: project ? (project.archived ? 'archived' as const : 'active' as const)
+        : metadata?.lifecycle === 'deleted' ? 'deleted' as const : 'unknown' as const };
+  });
+}
+
+export function subscribeSidebarSessionAssociations(listener: () => void): () => void {
+  const subscriptions = [subscribeIdentityAssociations(listener), subscribeCanvasExecutionReceipts(listener), subscribeProjectCatalog(listener)];
+  return () => { for (const unsubscribe of subscriptions) unsubscribe(); };
+}
+
+/** Explicit navigation reference only: no import, host mutation or execution. */
+export async function referenceSidebarSession(sessionId: string, projectId: string): Promise<void> {
+  const assertWritable = () => {
+    const state = useWorkbench.getState();
+    if (!state.ready || state.source !== 'project' || state.readOnly || state.projectRecovery !== null
+      || state.switchingProject || state.projectId !== projectId) {
+      throw new Error('请先打开要关联的可编辑画布，再选择原会话');
+    }
+  };
+  assertWritable();
+  const catalog = await readProjectCatalog({ strict: true });
+  const project = catalog.projects.find(project => project.id === projectId);
+  if (!project || project.archived) throw new Error('目标画布不存在或已归档，未建立关联');
+  assertWritable();
+  referenceCanvasSession(projectId, project.name ?? '未命名画布', sessionId);
+}
+
+export const sidebarBridge = {
+  sessionLabel,
+  snapshot: readSidebarProjects,
+  switchProject: switchSidebarProject,
+  openCanvas: openSidebarCanvas,
+  subscribe: subscribeSidebarProjects,
+  createProject: createSidebarCanvas,
+  renameProject: renameSidebarCanvas,
+  archiveProject: archiveSidebarCanvas,
+  deleteProject: deleteSidebarCanvas,
+  sessionAssociations: readSidebarSessionAssociations,
+  subscribeSessionAssociations: subscribeSidebarSessionAssociations,
+  referenceSession: referenceSidebarSession,
+  retrySessionAssociation: repairCanvasSessionAssociation,
+};

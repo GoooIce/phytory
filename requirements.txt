@@ -1,0 +1,13 @@
+duckdb>=1.5
+numpy>=2.5
+pandas>=3.0
+scipy
+scikit-learn
+fastapi>=0.143
+uvicorn>=0.30
+jsonschema>=4.21
+python-docx
+openpyxl
+python-pptx
+Pillow
+lxml
