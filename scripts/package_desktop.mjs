@@ -62,7 +62,7 @@ function createElectronBuilderConfig({
     appId: 'org.phytory.desktop',
     productName: 'Phytory',
     electronVersion,
-    electronDist,
+    ...(existsSync(electronDist) ? { electronDist } : {}),
     npmRebuild: false,
     artifactName: `Phytory-\${version}-\${os}-\${arch}${suffix}.\${ext}`,
     directories: {
@@ -231,6 +231,7 @@ export async function packageDesktop({
     });
     await build({
       targets: Platform.WINDOWS.createTarget('dir'),
+      publish: 'never',
       config,
     });
     const unpackedDir = join(paths.outputDir, 'win-unpacked');
@@ -269,6 +270,7 @@ export async function packageDesktop({
     });
     await build({
       targets: Platform.WINDOWS.createTarget('nsis'),
+      publish: 'never',
       config,
       prepackaged: unpackedDir,
     });
@@ -301,6 +303,7 @@ export async function packageDesktop({
     });
     await build({
       targets: Platform.MAC.createTarget('dir', require('electron-builder').Arch.arm64),
+      publish: 'never',
       config,
     });
 
