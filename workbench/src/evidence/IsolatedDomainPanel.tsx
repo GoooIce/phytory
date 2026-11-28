@@ -34,7 +34,7 @@ export function IsolatedDomainPanel({ panelId, title, url, payload }: IsolatedDo
     }
     try {
       const parsed = new URL(trimmed, window.location.origin);
-      if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.origin === window.location.origin) {
+      if ((parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'phytory-app:') && parsed.origin === window.location.origin) {
         return { src: parsed.href, origin: parsed.origin };
       }
     } catch { /* reject malformed or dangerous schemes */ }

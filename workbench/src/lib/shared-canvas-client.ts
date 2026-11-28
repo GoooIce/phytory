@@ -157,6 +157,17 @@ export async function transactSharedCanvases<T>(transform: (values: Map<string, 
   if (!active) throw new Error('共享画布未启用');
   return active.mutate(transform);
 }
+export async function flushDirtyDrafts(): Promise<{ ok: boolean; error?: string }> {
+  if (!client) return { ok: true };
+  try {
+    await client.refresh(() => false).catch(() => false);
+    const pendingFlush = (client as unknown as { queue?: Promise<unknown> }).queue;
+    if (pendingFlush) await pendingFlush;
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
 export function setSharedActiveProject(id: string | null): void {
   localStorage.setItem(ACTIVE_KEY, id ?? '');
 }

@@ -1,6 +1,6 @@
 import { writeClipboardText } from '../lib/browser-compat.ts';
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { readCanvasStorage as get } from '../lib/shared-canvas-client.ts';
+import { flushDirtyDrafts, readCanvasStorage as get } from '../lib/shared-canvas-client.ts';
 import { getHostDriftState, probeHostDriftOnce, subscribeHostDrift } from '../lib/dsh-host-drift.ts';
 import { useWorkbench } from '../store.ts';
 import { PROJECT_KEY_PREFIX, nodeLabel } from '../lib/model.ts';
@@ -84,6 +84,110 @@ function SettingsHostDriftNotice() {
 
 function evidenceCount(nodes: ReturnType<typeof useWorkbench.getState>['nodes']): number {
   return nodes.filter((node) => node.data.record !== null && node.data.record !== undefined).length;
+}
+
+interface DesktopRscriptStatus {
+  probed: boolean;
+  available: boolean;
+  executable: string | null;
+  source: string | null;
+  version: string | null;
+  customPath: string | null;
+}
+
+interface DesktopBridgeWindow extends Window {
+  phytoryDesktop?: {
+    runtime?: {
+      rscriptStatus?: () => Promise<DesktopRscriptStatus | null>;
+      setRscriptPath?: (customPath: string | null) => Promise<DesktopRscriptStatus>;
+      reprobeRscript?: () => Promise<DesktopRscriptStatus>;
+    };
+    onFlushDirtyDraftsRequest?: (handler: () => Promise<{ ok: boolean; error?: string }>) => () => void;
+  };
+}
+
+function DesktopRscriptCard() {
+  const desktopRuntime = (typeof window !== 'undefined' ? (window as DesktopBridgeWindow).phytoryDesktop?.runtime : undefined);
+  const [status, setStatus] = useState<DesktopRscriptStatus | null>(null);
+  const [customInput, setCustomInput] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    const bridge = typeof window !== 'undefined' ? (window as DesktopBridgeWindow).phytoryDesktop : undefined;
+    const off = bridge?.onFlushDirtyDraftsRequest?.(() => flushDirtyDrafts());
+    if (desktopRuntime?.rscriptStatus) {
+      void desktopRuntime.rscriptStatus().then((res) => {
+        if (res) {
+          setStatus(res);
+          setCustomInput(res.customPath ?? '');
+        }
+      }).catch(() => {});
+    }
+    return () => { off?.(); };
+  }, [desktopRuntime]);
+
+  if (!desktopRuntime) return null;
+
+  const applyCustomPath = async () => {
+    if (!desktopRuntime.setRscriptPath) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      const next = await desktopRuntime.setRscriptPath(customInput.trim() || null);
+      setStatus(next);
+      setMessage(next.available ? `已探测到 ${next.version ?? 'Rscript'}` : '已保存路径，未探测到可执行 Rscript（auto 模式将静默降级至内置 Python）');
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '保存失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const reprobe = async () => {
+    if (!desktopRuntime.reprobeRscript) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      const next = await desktopRuntime.reprobeRscript();
+      setStatus(next);
+      setMessage(next.available ? `已探测到 ${next.version ?? 'Rscript'}` : '未探测到本机 Rscript（auto 模式将静默降级至内置 Python）');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="wb-settings-card" data-settings-section="desktop-runtime">
+      <h2>桌面运行环境与 Rscript</h2>
+      <p className="wb-settings-note">
+        内置只读 Python 3.13 默认可用；若本机安装了 Rscript，可在此覆写路径或重新探测。
+      </p>
+      <dl className="wb-settings-kv">
+        <dt>Rscript</dt>
+        <dd data-desktop-rscript-status="">
+          {status?.available
+            ? `${status.version ?? 'available'} (${status.source ?? 'detected'})`
+            : '未探测到（engine="auto" 将静默降级至 Python）'}
+        </dd>
+      </dl>
+      <div className="wb-topic-form">
+        <input
+          value={customInput}
+          onChange={(event) => setCustomInput(event.target.value)}
+          placeholder="可选自定义 Rscript 绝对路径"
+          data-desktop-rscript-input=""
+        />
+        <button type="button" className="wb-toolbar-btn" disabled={busy} onClick={() => { void applyCustomPath(); }} data-desktop-rscript-save="">
+          保存路径
+        </button>
+        <button type="button" className="wb-toolbar-btn" disabled={busy} onClick={() => { void reprobe(); }} data-desktop-rscript-reprobe="">
+          重新探测
+        </button>
+      </div>
+      {message ? <div className="wb-index-note" data-desktop-rscript-message="">{message}</div> : null}
+    </section>
+  );
 }
 
 /**
@@ -689,6 +793,7 @@ ${rows}
             </button>
           </div>
         </section>
+        <DesktopRscriptCard />
         <details className="wb-settings-about" data-settings-section="brand">
           <summary>关于 {BRAND.displayName}</summary>
           <p>连接科学证据、本地工作区与推理画布，展开可审计的研究探索。</p>

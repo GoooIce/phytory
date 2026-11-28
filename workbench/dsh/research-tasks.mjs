@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { beginTask, cancelTask, disposeTask, finishTask, taskStatus } from '../../packages/workbench-protocols/src/task-control.mjs'
+import { getSharedActiveTasksRegistry } from './active-tasks-registry.mjs'
 import { admitOpportunity, opportunityStatus } from '../../packages/workbench-protocols/src/research-opportunity.mjs'
 import { decodeOpportunityAdmission, OPPORTUNITY_PROTOCOL } from '../../packages/workbench-protocols/src/research-opportunity-schema.mjs'
 import { admitConsultation, consultationStatus } from '../../packages/workbench-protocols/src/research-consultation.mjs'
@@ -239,6 +240,17 @@ export function createResearchTasks(ctx, config = {}) {
   const byAgent = new WeakMap()
   const bySession = new WeakMap()
   const resolveAdapters = () => collectAdapters(ctx, config)
+  const taskRegistry = config.taskRegistry ?? getSharedActiveTasksRegistry()
+
+  const finishTrackedTask = (agent, taskId, outcome) => {
+    finishTask(agent, taskId, outcome)
+    const terminal = outcome === 'cancelled' || outcome === 'aborted'
+      ? 'aborted'
+      : outcome === 'failed'
+        ? 'failed'
+        : 'completed'
+    taskRegistry.finish(taskId, terminal)
+  }
 
   function existingAdmission(record, adapters) {
     const entry = entries.get(record.taskId)
@@ -263,7 +275,11 @@ export function createResearchTasks(ctx, config = {}) {
     adapter?.onToolResult?.(entry, exec, result)
   })
   ctx.on?.('agent/disposed', ({ agent }) => {
-    if (byAgent.has(agent)) disposeTask(agent)
+    const entry = byAgent.get(agent)
+    if (entry) {
+      disposeTask(agent)
+      taskRegistry.finish(entry.taskId, 'aborted')
+    }
   })
   ctx.on?.('session/event', (session, event) => {
     const entry = bySession.get(session)
@@ -276,20 +292,23 @@ export function createResearchTasks(ctx, config = {}) {
     if (status === 'running') {
       entry.started = true
       entry.idleUnknown = false
+      taskRegistry.setStatus(entry.taskId, 'running')
     }
     if (status !== 'idle' || !entry.started) return
     if (entry.userCancelled) {
-      finishTask(agent, entry.taskId, 'cancelled')
+      finishTrackedTask(agent, entry.taskId, 'cancelled')
       return
     }
     const adapters = resolveAdapters()
     const key = entry.protocol ?? DEFAULT_RESEARCH_TASK_PROTOCOL
     const adapter = adapters.get(key)
-    if (adapter?.onIdle?.(entry, agent, { finishTask })) return
+    if (adapter?.onIdle?.(entry, agent, { finishTask: finishTrackedTask })) return
     const questions = ctx.sessionProjections.stateOf(agent.session, 'userQuestions')?.questions
     if (Array.isArray(questions?.active) && questions.active.length === 0) {
       const outcome = adapter?.idleFallbackOutcome?.(agent) ?? 'no_result'
-      finishTask(agent, entry.taskId, outcome)
+      finishTrackedTask(agent, entry.taskId, outcome)
+    } else if (Array.isArray(questions?.active) && questions.active.length > 0) {
+      taskRegistry.setStatus(entry.taskId, 'awaiting_approval')
     } else if (!Array.isArray(questions?.active)) {
       entry.idleUnknown = true
     }
@@ -326,6 +345,9 @@ export function createResearchTasks(ctx, config = {}) {
         const record = { taskId, sessionId, requestId, maxCalls, deadlineMs, ...extra }
         const existing = existingAdmission(record, adapters)
         if (existing) return send(res, 200, publicStatus(existing, adapters))
+        if (taskRegistry.isLocked()) {
+          fail(423, 'new research tasks are locked during update safe window')
+        }
         let agent = ctx.agents.get(sessionId)
         if (!agent) {
           const resolved = await ctx.sessionController.resolveAgent(sessionId)
@@ -352,6 +374,11 @@ export function createResearchTasks(ctx, config = {}) {
         entries.set(taskId, entry)
         byAgent.set(agent, entry)
         bySession.set(agent.session, entry)
+        taskRegistry.begin({
+          id: taskId,
+          kind: 'research_turn',
+          label: typeof body.goal === 'string' && body.goal.trim() ? body.goal.trim() : taskId,
+        })
         return send(res, 200, publicStatus(entry, adapters))
       }
       const match = /^\/([A-Za-z0-9][A-Za-z0-9._:-]{0,127})(\/cancel)?$/.exec(tail)
@@ -374,6 +401,7 @@ export function createResearchTasks(ctx, config = {}) {
         if (entry.sessionId !== sessionId || entry.requestId !== requestId) fail(409, 'task identity mismatch')
         if (ctx.agents.get(sessionId) !== entry.agent) fail(404, 'task unavailable')
         cancelTask(entry.agent, taskId)
+        taskRegistry.finish(taskId, 'aborted')
         return send(res, 200, publicStatus(entry, adapters))
       }
       fail(404, 'not found')
