@@ -21,7 +21,6 @@ const DEFAULT_STARTUP_TIMEOUT_MS = 10_000;
 function bindLoopbackPort(port = 0) {
   return new Promise((resolvePort, rejectPort) => {
     const server = createServer();
-    server.unref();
     server.once('error', (err) => rejectPort(err));
     server.listen(port, '127.0.0.1', () => {
       const addr = server.address();
@@ -47,8 +46,7 @@ export async function allocateLoopbackPort(preferredPort = 0) {
 
 function delay(ms) {
   return new Promise((resolveTimer) => {
-    const t = setTimeout(resolveTimer, ms);
-    t.unref?.();
+    setTimeout(resolveTimer, ms);
   });
 }
 
@@ -76,11 +74,16 @@ export function createSidecarSupervisor({
 
   async function waitForHealth({ child, baseUrl, healthPath, timeoutMs, isCancelled }) {
     const deadline = Date.now() + timeoutMs;
-    let earlyExitInfo = null;
+    let earlyExitInfo =
+      child.exitCode !== null || child.signalCode !== null
+        ? { code: child.exitCode, signal: child.signalCode }
+        : null;
     const onExit = (code, signal) => {
       earlyExitInfo = { code, signal };
     };
-    child.once('exit', onExit);
+    if (!earlyExitInfo) {
+      child.once('exit', onExit);
+    }
 
     try {
       while (!isCancelled() && Date.now() < deadline) {
@@ -123,12 +126,26 @@ export function createSidecarSupervisor({
     try {
       child.kill('SIGTERM');
     } catch {}
-    const winner = await Promise.race([exited, delay(timeoutMs).then(() => false)]);
+    let termTimer;
+    const winner = await Promise.race([
+      exited,
+      new Promise((resolveTimer) => {
+        termTimer = setTimeout(() => resolveTimer(false), timeoutMs);
+      }),
+    ]);
+    clearTimeout(termTimer);
     if (!winner && child.exitCode === null) {
       try {
         child.kill('SIGKILL');
       } catch {}
-      await Promise.race([exited, delay(500)]);
+      let killTimer;
+      await Promise.race([
+        exited,
+        new Promise((resolveTimer) => {
+          killTimer = setTimeout(() => resolveTimer(true), 500);
+        }),
+      ]);
+      clearTimeout(killTimer);
     }
   }
 
