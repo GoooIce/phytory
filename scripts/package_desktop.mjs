@@ -14,6 +14,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { basename, join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { REPO_ROOT } from './build_python_runtime.mjs';
 import {
@@ -142,26 +143,71 @@ function createElectronBuilderConfig({
   };
 }
 
-function notarizeArtifact({ artifactPath, notaryKeyPath, keyId, issuerId }) {
-  run('xcrun', [
-    'notarytool',
-    'submit',
-    artifactPath,
-    '--key',
-    notaryKeyPath,
-    '--key-id',
-    keyId,
-    '--issuer',
-    issuerId,
-    '--wait',
-    '--timeout',
-    '30m',
-  ]);
+function notarizeArtifact({
+  artifactPath,
+  notaryKeyPath,
+  keyId,
+  issuerId,
+  timeout = process.env.APPLE_NOTARY_TIMEOUT || '120m',
+}) {
+  const stdout = execFileSync(
+    'xcrun',
+    [
+      'notarytool',
+      'submit',
+      artifactPath,
+      '--key',
+      notaryKeyPath,
+      '--key-id',
+      keyId,
+      '--issuer',
+      issuerId,
+      '--wait',
+      '--timeout',
+      timeout,
+      '--output-format',
+      'json',
+    ],
+    { encoding: 'utf8' },
+  );
+  const result = JSON.parse(stdout.trim());
+  console.log(`[package-desktop] notary result id=${result.id} status=${result.status}`);
+  if (result.status !== 'Accepted') {
+    try {
+      run('xcrun', [
+        'notarytool',
+        'log',
+        result.id,
+        '--key',
+        notaryKeyPath,
+        '--key-id',
+        keyId,
+        '--issuer',
+        issuerId,
+      ]);
+    } catch {
+      /* ignore log fetch failures */
+    }
+    throw new Error(`Apple notarization failed: status=${result.status} id=${result.id}`);
+  }
+  return result;
 }
 
-function stapleArtifact(artifactPath) {
-  run('xcrun', ['stapler', 'staple', artifactPath]);
-  run('xcrun', ['stapler', 'validate', artifactPath]);
+async function stapleArtifact(artifactPath, { retries = 1, retryDelayMs = 5000 } = {}) {
+  let lastError;
+  for (let attempt = 1; attempt <= retries; attempt += 1) {
+    try {
+      run('xcrun', ['stapler', 'staple', artifactPath]);
+      run('xcrun', ['stapler', 'validate', artifactPath]);
+      return;
+    } catch (err) {
+      lastError = err;
+      if (attempt < retries) {
+        await delay(retryDelayMs);
+      }
+    }
+  }
+  throw lastError;
 }
 
 function createUlmoDmg({ appPath, dmgPath, volumeName }) {
@@ -324,23 +370,8 @@ export async function packageDesktop({
       return { mode, unsigned: true, outputDir: paths.outputDir, appPath, dmgPath };
     }
 
-    // Notarize & staple .app cleanly via pre-staple zip, then emit final zip + ULMO dmg
-    const preZipPath = join(paths.buildRoot, `pre-notarize-${version}.zip`);
-    rmSync(preZipPath, { force: true });
-    run('ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', appPath, preZipPath]);
-    notarizeArtifact({
-      artifactPath: preZipPath,
-      notaryKeyPath,
-      keyId: notaryKeyId,
-      issuerId: notaryIssuerId,
-    });
-    rmSync(preZipPath, { force: true });
-
-    // Staple directly onto Phytory.app (zip cannot be stapled), then package final Squirrel.Mac update zip
-    stapleArtifact(appPath);
-    rmSync(zipPath, { force: true });
-    run('ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', appPath, zipPath]);
-
+    // Single-pass notarization on signed ULMO .dmg (recursively notarizes inner Phytory.app),
+    // then staple .dmg and inner .app and pack Squirrel.Mac update .zip from the stapled .app.
     createUlmoDmg({ appPath, dmgPath, volumeName: `Phytory ${version}` });
     run('codesign', ['--force', '--timestamp', '--sign', identity, dmgPath]);
     notarizeArtifact({
@@ -349,7 +380,11 @@ export async function packageDesktop({
       keyId: notaryKeyId,
       issuerId: notaryIssuerId,
     });
-    stapleArtifact(dmgPath);
+    await stapleArtifact(dmgPath);
+    await stapleArtifact(appPath, { retries: 3, retryDelayMs: 5000 });
+
+    rmSync(zipPath, { force: true });
+    run('ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', appPath, zipPath]);
 
     // Gatekeeper + strict signature verification
     run('codesign', ['--verify', '--deep', '--strict', '--verbose=2', appPath]);

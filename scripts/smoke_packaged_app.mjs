@@ -281,15 +281,16 @@ export async function runPackagedAppSmoke({
           ],
           policyUrl: null,
           allowLoopbackTest: true,
+          requestTimeoutMs: 120_000,
           enablePolling: false,
         });
-        await updater.runBootPrecheck({ dirs, appVersion: '0.0.1', safeMode: false });
+        await updater.evaluateBoot({ dirs, appVersion: '0.0.1', safeMode: false });
         const chk = await updater.check({ manual: true });
-        if (!chk?.ok || chk.phase !== 'available') {
+        if (chk?.phase !== 'available' || chk.lastErrorCode !== null) {
           throw new Error(`Loopback updater check failed: ${JSON.stringify(chk)}`);
         }
         const dl = await updater.download();
-        if (!dl?.ok || dl.phase !== 'downloaded') {
+        if (dl?.phase !== 'ready' || !dl.downloadedPath || dl.lastErrorCode !== null) {
           throw new Error(`Loopback updater download failed: ${JSON.stringify(dl)}`);
         }
         if (platform === 'win32' && !dl.candidate?.differentialUsed) {

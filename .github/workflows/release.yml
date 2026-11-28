@@ -72,6 +72,7 @@ jobs:
   build-mac:
     needs: prepare-meta
     runs-on: macos-15
+    timeout-minutes: 180
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
