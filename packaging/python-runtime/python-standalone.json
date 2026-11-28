@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "tag": "20261124",
+  "pythonMinor": "3.13",
+  "pythonVersion": "3.13.18",
+  "targets": {
+    "darwin-arm64": {
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.13.18%2B20261124-aarch64-apple-darwin-install_only_stripped.tar.gz",
+      "sha256": "296f0903cccda15a5c9d3d8393cd2204718aeffd9b095a00f812d75c7b1c0967",
+      "executable": "bin/python3.13",
+      "sitePackages": "lib/python3.13/site-packages",
+      "symlinks": [
+        "bin/python",
+        "bin/python3"
+      ],
+      "coreIntegrityFiles": [
+        "bin/python3.13",
+        "lib/libpython3.13.dylib"
+      ]
+    },
+    "win32-x64": {
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.13.18%2B20261124-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+      "sha256": "a455077dd29dd8637b3ab6d745fc0a210d3504a0dd6bd31195ce1e11a81ec9ae",
+      "executable": "python.exe",
+      "sitePackages": "Lib/site-packages",
+      "symlinks": [],
+      "coreIntegrityFiles": [
+        "python.exe",
+        "python313.dll",
+        "python3.dll"
+      ]
+    }
+  }
+}

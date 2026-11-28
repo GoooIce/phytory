@@ -10,3 +10,5 @@ processed/
 .artifacts/
 .DS_Store
 *.log
+.build/
+.cache/

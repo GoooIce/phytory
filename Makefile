@@ -2,7 +2,7 @@ PYTHON ?= .venv/bin/python
 SYSTEM_PYTHON ?= python3
 PORT ?= 3080
 
-.PHONY: setup workbench-install desktop-install workbench-build workbench-lint workbench-test check-compliance check-python check-protocols check-dsh check-desktop check web verify-standalone
+.PHONY: setup workbench-install desktop-install workbench-build workbench-lint workbench-test check-compliance check-python check-protocols check-dsh check-desktop python-runtime smoke-python-runtime check web verify-standalone
 
 setup:
 	python3 -m venv .venv
@@ -25,7 +25,13 @@ workbench-test:
 
 check-compliance:
 	node scripts/check_base_compliance.mjs
-	node --test scripts/check_base_compliance.test.mjs scripts/lib/workbench-browser.test.mjs
+	node --test scripts/check_base_compliance.test.mjs scripts/build_python_runtime.test.mjs scripts/lib/workbench-browser.test.mjs
+
+python-runtime:
+	node scripts/build_python_runtime.mjs --out-dir .build/runtime
+
+smoke-python-runtime:
+	node scripts/smoke_python_runtime.mjs --runtime-dir .build/runtime --restore-writable
 
 check-protocols:
 	node --test packages/workbench-protocols/tests/*.test.mjs

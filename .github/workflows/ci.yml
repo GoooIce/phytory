@@ -46,7 +46,7 @@ jobs:
       - name: Run OSS / IP / isolation compliance gate
         run: |
           node scripts/check_base_compliance.mjs
-          node --test scripts/check_base_compliance.test.mjs scripts/lib/workbench-browser.test.mjs
+          node --test scripts/check_base_compliance.test.mjs scripts/build_python_runtime.test.mjs scripts/lib/workbench-browser.test.mjs
 
       - name: Run static Python undefined-name checker
         run: |
@@ -69,3 +69,37 @@ jobs:
 
       - name: Run desktop shell, domain-pack, and updater loopback tests
         run: PHYTORY_PYTHON_BIN="$PWD/.venv/bin/python" node --test apps/desktop/tests/*.test.mjs
+
+  python-runtime:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: darwin-arm64
+          - os: windows-latest
+            target: win32-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Cache Astral python-build-standalone archive
+        uses: actions/cache@v4
+        with:
+          path: .cache/python-runtime
+          key: python-runtime-${{ runner.os }}-${{ hashFiles('packaging/python-runtime/python-standalone.json') }}
+
+      - name: Assemble read-only CPython 3.13 runtime
+        run: node scripts/build_python_runtime.mjs --target ${{ matrix.target }} --out-dir .build/runtime
+
+      - name: Verify read-only CPython 3.13 runtime smoke
+        run: node scripts/smoke_python_runtime.mjs --runtime-dir .build/runtime --restore-writable
