@@ -139,7 +139,6 @@ function createElectronBuilderConfig({
       }
       run('codesign', ['--verify', '--deep', '--strict', appPath]);
     },
-    ...(prepackagedDir ? { prepackaged: prepackagedDir } : {}),
   };
 }
 
@@ -198,6 +197,7 @@ export async function packageDesktop({
   notaryIssuerId = process.env.APPLE_API_ISSUER_ID || '',
 } = {}) {
   process.chdir(REPO_ROOT);
+  require('graceful-fs').gracefulify(require('node:fs'));
   const { build, Platform } = require('electron-builder');
   const paths = getBuildPaths({ unsigned });
   mkdirSync(paths.outputDir, { recursive: true });

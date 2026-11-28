@@ -159,6 +159,7 @@ jobs:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
         run: |
+          ulimit -n 65536 || ulimit -n 10240 || true
           node scripts/sign_macos_runtime.mjs
           node scripts/package_desktop.mjs --mode mac-all --version "${PHYTORY_BUILD_VERSION}"
 
