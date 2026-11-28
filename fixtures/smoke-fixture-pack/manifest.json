@@ -1,0 +1,65 @@
+{
+  "packId": "smoke-fixture-pack",
+  "name": "Smoke Fixture Pack",
+  "version": "1.0.0",
+  "description": "Neutral reference domain pack validating D6 contract, sidecar supervision, and isolated panel serving.",
+  "compatibleHostContract": "^1.0.0",
+  "pythonMinor": "3.13",
+  "dshPlugin": {
+    "entry": "dsh/plugin.mjs",
+    "tools": ["smoke_echo"]
+  },
+  "sidecar": {
+    "entry": "sidecar/app.py",
+    "healthPath": "/health",
+    "startupTimeoutMs": 10000
+  },
+  "workbenchExtensions": {
+    "presets": [
+      {
+        "id": "smoke-neutral",
+        "name": "中性冒烟模式",
+        "description": "用于验证可插拔领域包契约的最小中性模式",
+        "scientific": false
+      }
+    ],
+    "protocolPresets": {
+      "smoke.v1": "smoke-neutral"
+    },
+    "slashSkills": [
+      {
+        "name": "smoke-check"
+      }
+    ],
+    "ledgerRoutes": [
+      {
+        "id": "smoke-panel",
+        "labelZh": "冒烟台账面板",
+        "labelEn": "Smoke Panel",
+        "isolatedPanelUrl": "/domain-packs/smoke-fixture-pack/index.html"
+      }
+    ]
+  },
+  "isolatedPanels": [
+    {
+      "id": "smoke-panel",
+      "entry": "panel/index.html",
+      "routeId": "smoke-panel",
+      "labelZh": "冒烟台账面板",
+      "labelEn": "Smoke Panel"
+    }
+  ],
+  "examples": [
+    {
+      "id": "smoke-canvas",
+      "label": "Neutral Smoke Canvas",
+      "path": "examples/smoke-canvas.json"
+    }
+  ],
+  "skills": [
+    {
+      "name": "smoke-check",
+      "path": "skills/smoke-check/SKILL.md"
+    }
+  ]
+}
