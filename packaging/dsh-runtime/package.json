@@ -1,0 +1,9 @@
+{
+  "name": "phytory-dsh-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.2.1-rc.2"
+  }
+}

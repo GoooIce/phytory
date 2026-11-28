@@ -25,7 +25,7 @@ workbench-test:
 
 check-compliance:
 	node scripts/check_base_compliance.mjs
-	node --test scripts/check_base_compliance.test.mjs scripts/build_python_runtime.test.mjs scripts/lib/workbench-browser.test.mjs
+	node --test scripts/check_base_compliance.test.mjs scripts/build_python_runtime.test.mjs scripts/desktop_release_lib.test.mjs scripts/lib/workbench-browser.test.mjs
 
 python-runtime:
 	node scripts/build_python_runtime.mjs --out-dir .build/runtime

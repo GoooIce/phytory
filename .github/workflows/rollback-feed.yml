@@ -1,0 +1,100 @@
+name: Rollback Release Feed
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_version:
+        description: "Historical tag to roll back to (e.g. v0.1.0 or v0.1.0-beta.1)"
+        required: true
+        type: string
+      channel:
+        description: "Feed channel to update"
+        required: true
+        type: choice
+        options:
+          - beta
+          - stable
+      platform:
+        description: "Platform feed to roll back"
+        required: true
+        type: choice
+        options:
+          - all
+          - mac-arm64
+          - win-x64
+
+permissions:
+  contents: write
+
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify target release assets exist, validate reachability, and roll back release-feeds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_TAG: ${{ inputs.target_version }}
+          CHANNEL: ${{ inputs.channel }}
+          PLATFORM: ${{ inputs.platform }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          WORK=$(mktemp -d)
+          gh release download "${TARGET_TAG}" -R "${REPO}" --dir "${WORK}" --pattern "*.yml" --clobber
+
+          SRC_PREFIX=$([ "${CHANNEL}" = "beta" ] && echo "beta" || echo "latest")
+          if [ ! -f "${WORK}/${SRC_PREFIX}-mac.yml" ] && [ -f "${WORK}/latest-mac.yml" ]; then
+            cp "${WORK}/latest-mac.yml" "${WORK}/${SRC_PREFIX}-mac.yml"
+          fi
+          if [ ! -f "${WORK}/${SRC_PREFIX}.yml" ] && [ -f "${WORK}/latest.yml" ]; then
+            cp "${WORK}/latest.yml" "${WORK}/${SRC_PREFIX}.yml"
+          fi
+
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const dir = process.argv[1];
+            const prefix = process.argv[2];
+            const plat = process.argv[3];
+            const targets = [];
+            if (plat === "all" || plat === "mac-arm64") targets.push(`${prefix}-mac.yml`);
+            if (plat === "all" || plat === "win-x64") targets.push(`${prefix}.yml`);
+            (async () => {
+              for (const f of targets) {
+                const full = path.join(dir, f);
+                if (!fs.existsSync(full)) throw new Error(`Missing target feed YAML ${f} on release`);
+                const txt = fs.readFileSync(full, "utf8");
+                const urls = [...txt.matchAll(/url:\s*(https:\/\/[^\s]+)/g)].map((m) => m[1]);
+                for (const u of urls) {
+                  const res = await fetch(u, { method: "HEAD", redirect: "follow" });
+                  if (!res.ok) throw new Error(`Asset unreachable (${res.status}): ${u}`);
+                  if (u.endsWith(".exe")) {
+                    const bm = await fetch(`${u}.blockmap`, { method: "HEAD", redirect: "follow" });
+                    if (!bm.ok) throw new Error(`Blockmap unreachable (${bm.status}): ${u}.blockmap`);
+                  }
+                }
+              }
+            })().catch((e) => { console.error(e); process.exit(1); });
+          ' "${WORK}" "${SRC_PREFIX}" "${PLATFORM}"
+
+          FEED_WORK=$(mktemp -d)
+          git clone --branch release-feeds --single-branch "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" "${FEED_WORK}"
+          mkdir -p "${FEED_WORK}/feeds/mac-arm64" "${FEED_WORK}/feeds/win-x64"
+
+          if [ "${PLATFORM}" = "all" ] || [ "${PLATFORM}" = "mac-arm64" ]; then
+            cp "${WORK}/${SRC_PREFIX}-mac.yml" "${FEED_WORK}/feeds/mac-arm64/${SRC_PREFIX}-mac.yml"
+          fi
+          if [ "${PLATFORM}" = "all" ] || [ "${PLATFORM}" = "win-x64" ]; then
+            cp "${WORK}/${SRC_PREFIX}.yml" "${FEED_WORK}/feeds/win-x64/${SRC_PREFIX}.yml"
+          fi
+
+          cd "${FEED_WORK}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No feed changes needed"
+          else
+            git commit -m "chore(feeds): rollback ${CHANNEL} (${PLATFORM}) to ${TARGET_TAG}"
+            git push origin release-feeds
+          fi

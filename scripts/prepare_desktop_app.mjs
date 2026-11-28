@@ -1,0 +1,173 @@
+#!/usr/bin/env node
+/**
+ * Stages clean app bundle tree (.build/app-stage), @deepseek-ai/dsh production runtime
+ * (.build/dsh-runtime), and verifies read-only CPython 3.13.x runtime (.build/runtime).
+ */
+import { execFileSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { assemblePythonRuntime, REPO_ROOT, scanMachOBinaries } from './build_python_runtime.mjs';
+import { normalizeBuildVersion } from './desktop_release_lib.mjs';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const APP_STAGE_DIR = join(REPO_ROOT, '.build', 'app-stage');
+const DSH_STAGE_DIR = join(REPO_ROOT, '.build', 'dsh-runtime');
+const PY_RUNTIME_DIR = join(REPO_ROOT, '.build', 'runtime');
+
+function gitCommitSha() {
+  try {
+    return execFileSync('git', ['-C', REPO_ROOT, 'rev-parse', '--short=12', 'HEAD'], { encoding: 'utf8' }).trim();
+  } catch {
+    return 'unknown';
+  }
+}
+
+function thinMachOInTree(rootDir) {
+  const initial = scanMachOBinaries(rootDir);
+  for (const entry of initial.fatFiles) {
+    const tmp = `${entry.full}.thin-arm64`;
+    try {
+      execFileSync('lipo', ['-thin', 'arm64', entry.full, '-output', tmp], { stdio: 'pipe' });
+    } catch {
+      execFileSync('lipo', ['-extract', 'arm64', entry.full, '-output', tmp], { stdio: 'pipe' });
+    }
+    execFileSync('mv', [tmp, entry.full], { stdio: 'pipe' });
+  }
+  const post = scanMachOBinaries(rootDir);
+  if (post.fatCount !== 0) {
+    throw new Error(`Expected fatCount === 0 in ${rootDir}, got ${post.fatCount}`);
+  }
+  return post.machOCount;
+}
+
+export async function prepareDesktopStaging({
+  target = `${process.platform}-${process.arch}`,
+  version = normalizeBuildVersion(process.env.PHYTORY_BUILD_VERSION || process.env.GITHUB_REF_NAME),
+  unsigned = process.env.PHYTORY_UNSIGNED === '1',
+  signpathEnabled = process.env.SIGNPATH_ENABLED === 'true',
+  skipRuntimeAssembly = false,
+} = {}) {
+  const isWin = target.startsWith('win32');
+  const signingMode = isWin
+    ? signpathEnabled
+      ? 'win-signpath'
+      : 'win-unsigned'
+    : unsigned
+      ? 'mac-adhoc'
+      : 'mac-notarized';
+  const updateChannel = version.includes('-') ? 'beta' : 'stable';
+
+  const workbenchBundle = join(REPO_ROOT, 'workbench', 'dist', 'workbench.mjs');
+  if (!existsSync(workbenchBundle)) {
+    throw new Error(`workbench/dist/workbench.mjs missing; run workbench build first`);
+  }
+
+  rmSync(APP_STAGE_DIR, { recursive: true, force: true });
+  mkdirSync(APP_STAGE_DIR, { recursive: true });
+
+  const copyDir = (rel, filterFn = undefined) => {
+    const src = join(REPO_ROOT, rel);
+    const dst = join(APP_STAGE_DIR, rel);
+    if (!existsSync(src)) {
+      throw new Error(`Missing required runtime directory: ${rel}`);
+    }
+    mkdirSync(dirname(dst), { recursive: true });
+    cpSync(src, dst, { recursive: true, filter: filterFn });
+  };
+
+  copyDir('apps/desktop/src');
+  copyDir('apps/desktop/shell');
+  copyDir('apps/desktop/config');
+  // Stage apps/desktop production dependency (`ws`) at app-stage root node_modules
+  // so electron-builder collector and Node ESM ancestor lookup both resolve it cleanly.
+  const desktopWsSrc = join(REPO_ROOT, 'apps', 'desktop', 'node_modules', 'ws');
+  if (!existsSync(desktopWsSrc)) {
+    throw new Error('apps/desktop/node_modules/ws missing; run npm --prefix apps/desktop ci first');
+  }
+  cpSync(desktopWsSrc, join(APP_STAGE_DIR, 'node_modules', 'ws'), { recursive: true });
+
+  copyDir('packages/workbench-protocols/src');
+  copyDir('workbench/dist');
+  copyDir('workbench/assets');
+  copyDir('workbench/dsh', (src) => !src.endsWith('.test.mjs'));
+  copyDir('vendor/thoughtdag', (src) => !src.endsWith('.git'));
+  copyDir('pipeline', (src) => !src.includes('__pycache__') && !src.endsWith('_test.py'));
+  copyDir('.dsh/skills');
+  copyDir('packaging/icons');
+
+  cpSync(join(REPO_ROOT, 'apps', 'desktop', 'package.json'), join(APP_STAGE_DIR, 'apps', 'desktop', 'package.json'));
+  cpSync(join(REPO_ROOT, 'workbench', 'brand.json'), join(APP_STAGE_DIR, 'workbench', 'brand.json'));
+  cpSync(join(REPO_ROOT, 'workbench', 'package.json'), join(APP_STAGE_DIR, 'workbench', 'package.json'));
+
+  const stagedRootPkg = {
+    name: 'phytory-desktop',
+    productName: 'Phytory',
+    version,
+    description: 'Local-first scientific research canvas and agent workbench with pluggable domain packs.',
+    author: 'Phytory Contributors',
+    private: true,
+    license: 'MIT',
+    type: 'module',
+    main: 'apps/desktop/src/main.mjs',
+    dependencies: {
+      ws: '^8.21.3',
+    },
+    phytorySigningMode: signingMode,
+    phytoryUpdateChannel: updateChannel,
+    phytoryBuildCommit: gitCommitSha(),
+  };
+  writeFileSync(join(APP_STAGE_DIR, 'package.json'), `${JSON.stringify(stagedRootPkg, null, 2)}\n`, 'utf8');
+
+  // Stage locked @deepseek-ai/dsh runtime into .build/dsh-runtime
+  rmSync(DSH_STAGE_DIR, { recursive: true, force: true });
+  mkdirSync(DSH_STAGE_DIR, { recursive: true });
+  cpSync(join(REPO_ROOT, 'packaging', 'dsh-runtime', 'package.json'), join(DSH_STAGE_DIR, 'package.json'));
+  cpSync(join(REPO_ROOT, 'packaging', 'dsh-runtime', 'package-lock.json'), join(DSH_STAGE_DIR, 'package-lock.json'));
+  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  execFileSync(npmCmd, ['ci', '--omit=dev', '--no-audit', '--no-fund'], {
+    cwd: DSH_STAGE_DIR,
+    stdio: 'inherit',
+    shell: process.platform === 'win32',
+  });
+
+  if (target === 'darwin-arm64') {
+    thinMachOInTree(DSH_STAGE_DIR);
+  }
+
+  // Ensure read-only CPython 3.13 runtime exists
+  const runtimeJson = join(PY_RUNTIME_DIR, 'python', 'runtime.json');
+  if (!skipRuntimeAssembly || !existsSync(runtimeJson)) {
+    if (!existsSync(runtimeJson)) {
+      await assemblePythonRuntime({ target, outDir: PY_RUNTIME_DIR });
+    }
+  }
+
+  return {
+    target,
+    version,
+    signingMode,
+    updateChannel,
+    appStageDir: APP_STAGE_DIR,
+    dshStageDir: DSH_STAGE_DIR,
+    pyRuntimeDir: PY_RUNTIME_DIR,
+  };
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
+  const opts = {};
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === '--target') opts.target = args[++i];
+    else if (args[i] === '--version') opts.version = normalizeBuildVersion(args[++i]);
+    else if (args[i] === '--skip-runtime-assembly') opts.skipRuntimeAssembly = true;
+  }
+  prepareDesktopStaging(opts)
+    .then((res) => {
+      console.log(`[prepare-desktop] staged version=${res.version} target=${res.target} signingMode=${res.signingMode}`);
+    })
+    .catch((err) => {
+      console.error(`[prepare-desktop] failed: ${err instanceof Error ? err.stack || err.message : String(err)}`);
+      process.exit(1);
+    });
+}

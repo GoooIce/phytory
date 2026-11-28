@@ -5,7 +5,7 @@
  */
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { lstat, mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -47,6 +47,22 @@ const require = createRequire(import.meta.url);
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = resolve(__dirname, '..');
 const REPO_ROOT = resolve(APP_ROOT, '..', '..');
+
+function readBuildMetadata() {
+  for (const pkgPath of [join(REPO_ROOT, 'package.json'), join(APP_ROOT, 'package.json')]) {
+    if (!existsSync(pkgPath)) continue;
+    try {
+      const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
+      if (pkg?.phytorySigningMode || pkg?.phytoryUpdateChannel) {
+        return {
+          signingMode: typeof pkg.phytorySigningMode === 'string' ? pkg.phytorySigningMode : undefined,
+          updateChannel: typeof pkg.phytoryUpdateChannel === 'string' ? pkg.phytoryUpdateChannel : undefined,
+        };
+      }
+    } catch { /* ignore invalid package metadata */ }
+  }
+  return {};
+}
 
 function isAllowedOriginSender(event, mainWindow) {
   if (!mainWindow || mainWindow.isDestroyed()) return false;
@@ -117,8 +133,12 @@ export function startDesktopApp({
     hooks.registerDomainPackController(createDomainPackController({ dirs }));
   }
   if (!hooks.getUpdaterController()) {
+    const buildMeta = readBuildMetadata();
+    const inferredChannel = app.getVersion().includes('-') ? 'beta' : 'stable';
     hooks.registerUpdaterController(
       createUpdaterController({
+        ...(buildMeta.signingMode ? { signingMode: buildMeta.signingMode } : {}),
+        defaultChannel: buildMeta.updateChannel || inferredChannel,
         openExternal: (targetUrl) => shell.openExternal(targetUrl),
         onInstallHandoff: async ({ downloadedPath, signingMode } = {}) => {
           quitting = true;
@@ -245,12 +265,15 @@ export function startDesktopApp({
     }
 
     const packContribution = hooks.getDomainPackOverlayContribution();
+    const stagedPluginPath = join(REPO_ROOT, 'workbench', 'dsh', 'index.mjs');
+    const useRepoRoot = !app.isPackaged || existsSync(stagedPluginPath);
+    const effectiveRepoRoot = useRepoRoot ? REPO_ROOT : process.resourcesPath;
     const { profileDir, overlayFile } = await generateDesktopRuntimeConfig({
       dshHomeDir: dirs.dshHomeDir,
-      repoRoot: app.isPackaged ? process.resourcesPath : REPO_ROOT,
-      dshPluginPath: app.isPackaged
-        ? join(process.resourcesPath, 'workbench', 'dsh', 'index.mjs')
-        : join(REPO_ROOT, 'workbench', 'dsh', 'index.mjs'),
+      repoRoot: effectiveRepoRoot,
+      dshPluginPath: useRepoRoot
+        ? stagedPluginPath
+        : join(process.resourcesPath, 'workbench', 'dsh', 'index.mjs'),
       credentialsPluginPath: join(__dirname, 'dsh-credentials-plugin.mjs'),
       dshNodeModulesDir,
       dataDir: dirs.dataDir,
@@ -303,7 +326,7 @@ export function startDesktopApp({
     }
     await bootBackendEngine();
     if (mainWindow && !mainWindow.isDestroyed()) {
-      await mainWindow.loadURL(`${DESKTOP_APP_ORIGIN}/thoughtdag`);
+      await mainWindow.loadURL(`${DESKTOP_APP_ORIGIN}/`);
     }
   }
 
@@ -710,9 +733,10 @@ export function startDesktopApp({
     Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate));
 
     if (process.platform === 'win32' && typeof Tray === 'function') {
-      const iconPath = existsSync(join(REPO_ROOT, 'workbench/assets/brand/phytory-mark-v1.png'))
-        ? join(REPO_ROOT, 'workbench/assets/brand/phytory-mark-v1.png')
-        : undefined;
+      const iconPath = [
+        join(REPO_ROOT, 'packaging', 'icons', 'icon.ico'),
+        join(REPO_ROOT, 'workbench/assets/brand/phytory-mark-v1.png'),
+      ].find((candidate) => existsSync(candidate));
       tray = new Tray(iconPath ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty());
       tray.setToolTip(DESKTOP_APP_DISPLAY_NAME_ZH);
       tray.setContextMenu(
@@ -729,7 +753,7 @@ export function startDesktopApp({
     try {
       await bootBackendEngine();
       if (mainWindow && !mainWindow.isDestroyed()) {
-        await mainWindow.loadURL(`${DESKTOP_APP_ORIGIN}/thoughtdag`);
+        await mainWindow.loadURL(`${DESKTOP_APP_ORIGIN}/`);
       }
     } catch (error) {
       const failRes = await hooks.getUpdaterController()?.onHostBootFailure?.(

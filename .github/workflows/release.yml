@@ -1,0 +1,548 @@
+name: Release Desktop Installers
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release git tag (e.g. v0.1.0-beta.1)"
+        required: true
+        type: string
+      allow_single_platform:
+        description: "Allow drafting release if only one platform succeeded (emergency hotfix only)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  prepare-meta:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      channel: ${{ steps.meta.outputs.channel }}
+      feed_channel: ${{ steps.meta.outputs.feed_channel }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      signpath_enabled: ${{ steps.meta.outputs.signpath_enabled }}
+      allow_single_platform: ${{ steps.meta.outputs.allow_single_platform }}
+      commit: ${{ steps.meta.outputs.commit }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Resolve and validate release metadata
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag || github.ref_name }}
+          VAR_SIGNPATH_ENABLED: ${{ vars.SIGNPATH_ENABLED || 'false' }}
+          ALLOW_SINGLE: ${{ inputs.allow_single_platform || false }}
+        run: |
+          node -e '
+            import("./scripts/desktop_release_lib.mjs").then(({ parseReleaseTag }) => {
+              const info = parseReleaseTag(process.env.INPUT_TAG);
+              const out = process.env.GITHUB_OUTPUT;
+              const fs = require("node:fs");
+              const lines = [
+                `tag=${info.tag}`,
+                `version=${info.version}`,
+                `channel=${info.channel}`,
+                `feed_channel=${info.feedChannel}`,
+                `prerelease=${info.prerelease}`,
+                `signpath_enabled=${process.env.VAR_SIGNPATH_ENABLED === "true" ? "true" : "false"}`,
+                `allow_single_platform=${process.env.ALLOW_SINGLE === "true" ? "true" : "false"}`,
+                `commit=${process.env.GITHUB_SHA}`,
+              ];
+              fs.appendFileSync(out, lines.join("\n") + "\n");
+              console.log(lines.join("\n"));
+            });
+          '
+
+  build-mac:
+    needs: prepare-meta
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare-meta.outputs.tag }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            workbench/package-lock.json
+            apps/desktop/package-lock.json
+            packaging/dsh-runtime/package-lock.json
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Cache Astral standalone & macOS codesign cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            .cache/python-runtime
+            .cache/macos-codesign
+          key: macos-release-cache-${{ hashFiles('packaging/python-runtime/python-standalone.json', 'packaging/python-runtime/requirements-darwin-arm64.lock', 'packaging/macos/python-entitlements.plist') }}
+
+      - name: Install Node dependencies & build workbench
+        run: |
+          npm --prefix workbench ci
+          npm --prefix apps/desktop ci
+          npm --prefix workbench run build
+
+      - name: Assemble read-only CPython 3.13 & stage desktop app
+        env:
+          PHYTORY_BUILD_VERSION: ${{ needs.prepare-meta.outputs.version }}
+        run: |
+          node scripts/build_python_runtime.mjs --target darwin-arm64 --out-dir .build/runtime
+          node scripts/prepare_desktop_app.mjs --target darwin-arm64 --version "${PHYTORY_BUILD_VERSION}" --skip-runtime-assembly
+
+      - name: Import Apple Developer ID certificate & ASC API key
+        id: apple_signing
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          test -n "${MACOS_CERT_P12_BASE64}"
+          test -n "${MACOS_CERT_PASSWORD}"
+          test -n "${APPLE_API_KEY_P8_BASE64}"
+          KEYCHAIN_PATH="${RUNNER_TEMP}/phytory-signing.keychain-db"
+          KEYCHAIN_PASS=$(openssl rand -hex 24)
+          P12_PATH="${RUNNER_TEMP}/dev-id.p12"
+          P8_PATH="${RUNNER_TEMP}/AuthKey_${APPLE_API_KEY_ID}.p8"
+
+          printf '%s' "${MACOS_CERT_P12_BASE64}" | base64 --decode > "${P12_PATH}"
+          printf '%s' "${APPLE_API_KEY_P8_BASE64}" | base64 --decode > "${P8_PATH}"
+          chmod 600 "${P12_PATH}" "${P8_PATH}"
+
+          security create-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          security set-keychain-settings -lut 3600 "${KEYCHAIN_PATH}"
+          security unlock-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          curl -fsSL "https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer" -o "${RUNNER_TEMP}/DeveloperIDG2CA.cer"
+          security import "${RUNNER_TEMP}/DeveloperIDG2CA.cer" -k "${KEYCHAIN_PATH}" -T /usr/bin/codesign
+          security import "${P12_PATH}" -k "${KEYCHAIN_PATH}" -P "${MACOS_CERT_PASSWORD}" -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          security default-keychain -d user -s "${KEYCHAIN_PATH}"
+          security list-keychains -d user -s "${KEYCHAIN_PATH}" login.keychain-db
+
+          IDENTITY=$(security find-identity -v -p codesigning "${KEYCHAIN_PATH}" | grep "Developer ID Application" | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          test -n "${IDENTITY}"
+          echo "identity=${IDENTITY}" >> "${GITHUB_OUTPUT}"
+          echo "keychain_path=${KEYCHAIN_PATH}" >> "${GITHUB_OUTPUT}"
+          echo "p8_path=${P8_PATH}" >> "${GITHUB_OUTPUT}"
+          rm -f "${P12_PATH}" "${RUNNER_TEMP}/DeveloperIDG2CA.cer"
+
+      - name: Pre-sign Python & dsh Mach-O binaries, package, notarize & staple
+        env:
+          PHYTORY_BUILD_VERSION: ${{ needs.prepare-meta.outputs.version }}
+          MACOS_SIGN_IDENTITY: ${{ steps.apple_signing.outputs.identity }}
+          APPLE_API_KEY_PATH: ${{ steps.apple_signing.outputs.p8_path }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          node scripts/sign_macos_runtime.mjs
+          node scripts/package_desktop.mjs --mode mac-all --version "${PHYTORY_BUILD_VERSION}"
+
+      - name: Run 4-gate pre-release packaged smoke verification (macOS)
+        env:
+          PHYTORY_BUILD_VERSION: ${{ needs.prepare-meta.outputs.version }}
+        run: node scripts/smoke_packaged_app.mjs
+
+      - name: Cleanup temporary keychain and ASC API key
+        if: always()
+        run: |
+          if [ -n "${{ steps.apple_signing.outputs.keychain_path }}" ] && [ -f "${{ steps.apple_signing.outputs.keychain_path }}" ]; then
+            security delete-keychain "${{ steps.apple_signing.outputs.keychain_path }}" || true
+          fi
+          rm -f "${{ steps.apple_signing.outputs.p8_path }}" "${RUNNER_TEMP}/dev-id.p12" || true
+
+      - name: Upload signed macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-mac-arm64
+          path: |
+            .build/dist/Phytory-*.dmg
+            .build/dist/Phytory-*.zip
+            .build/dist/*-mac.yml
+
+  build-win:
+    needs: prepare-meta
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare-meta.outputs.tag }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            workbench/package-lock.json
+            apps/desktop/package-lock.json
+            packaging/dsh-runtime/package-lock.json
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Cache Astral standalone archive
+        uses: actions/cache@v4
+        with:
+          path: .cache/python-runtime
+          key: win-release-cache-${{ hashFiles('packaging/python-runtime/python-standalone.json') }}
+
+      - name: Install Node dependencies & build workbench
+        run: |
+          npm --prefix workbench ci
+          npm --prefix apps/desktop ci
+          npm --prefix workbench run build
+
+      - name: Assemble read-only CPython 3.13 & stage Windows dir build
+        env:
+          PHYTORY_BUILD_VERSION: ${{ needs.prepare-meta.outputs.version }}
+          SIGNPATH_ENABLED: ${{ needs.prepare-meta.outputs.signpath_enabled }}
+        run: |
+          node scripts/build_python_runtime.mjs --target win32-x64 --out-dir .build/runtime
+          node scripts/prepare_desktop_app.mjs --target win32-x64 --version "$env:PHYTORY_BUILD_VERSION" --skip-runtime-assembly
+          node scripts/package_desktop.mjs --mode win-dir --version "$env:PHYTORY_BUILD_VERSION"
+
+      - name: Collect core PE archive for SignPath Stage 2
+        shell: pwsh
+        run: |
+          $manifest = Get-Content .build/dist/win-core-pe-manifest.json | ConvertFrom-Json
+          $stage = ".build/win-core-pe"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          foreach ($rel in $manifest.coreRelPaths) {
+            $dst = Join-Path $stage $rel
+            New-Item -ItemType Directory -Force -Path (Split-Path $dst) | Out-Null
+            Copy-Item -LiteralPath (Join-Path ".build/dist/win-unpacked" $rel) -Destination $dst -Force
+          }
+          Compress-Archive -Path "$stage/*" -DestinationPath ".build/dist/win-core-pe.zip" -Force
+
+      - name: Upload win-unpacked and core PE bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: win-stage1-unpacked
+          path: |
+            .build/dist/win-unpacked
+            .build/dist/win-core-pe-manifest.json
+            .build/dist/win-core-pe.zip
+
+  sign-win-app:
+    needs: [prepare-meta, build-win]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Stage 1 win-unpacked artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: win-stage1-unpacked
+          path: .build/dist
+
+      - name: Sign core Windows PE bundle via SignPath (when SIGNPATH_ENABLED=true)
+        if: needs.prepare-meta.outputs.signpath_enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'phytory' }}
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: core-pe-bundle
+          input-artifact-path: .build/dist/win-core-pe.zip
+          output-artifact-path: .build/dist/win-core-pe-signed.zip
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1800
+
+      - name: Merge signed core PEs into win-unpacked and refresh runtime.json digests
+        if: needs.prepare-meta.outputs.signpath_enabled == 'true'
+        run: |
+          unzip -o .build/dist/win-core-pe-signed.zip -d .build/dist/win-unpacked
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const { createHash } = require("node:crypto");
+            const pyRoot = path.resolve(".build/dist/win-unpacked/resources/runtime/python");
+            const manifestPath = path.join(pyRoot, "runtime.json");
+            if (fs.existsSync(manifestPath)) {
+              const m = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+              for (const rel of Object.keys(m.files || {})) {
+                const f = path.join(pyRoot, rel);
+                if (fs.existsSync(f)) m.files[rel] = createHash("sha256").update(fs.readFileSync(f)).digest("hex");
+              }
+              m.codesignedAt = new Date().toISOString();
+              fs.writeFileSync(manifestPath, JSON.stringify(m, null, 2) + "\n", "utf8");
+            }
+          '
+
+      - name: Skip SignPath app PE signing in D8 initial unsigned release
+        if: needs.prepare-meta.outputs.signpath_enabled != 'true'
+        run: echo "SIGNPATH_ENABLED=false; skipping Stage 2 PE signing and keeping app-update.yml without publisherName."
+
+      - name: Upload Stage 2 win-unpacked artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: win-stage2-unpacked
+          path: .build/dist/win-unpacked
+
+  package-win-installer:
+    needs: [prepare-meta, sign-win-app]
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare-meta.outputs.tag }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Install apps/desktop packager dependencies
+        run: npm --prefix apps/desktop ci
+
+      - name: Download Stage 2 win-unpacked artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: win-stage2-unpacked
+          path: .build/dist/win-unpacked
+
+      - name: Package NSIS installer from prepackaged directory
+        env:
+          PHYTORY_BUILD_VERSION: ${{ needs.prepare-meta.outputs.version }}
+          SIGNPATH_ENABLED: ${{ needs.prepare-meta.outputs.signpath_enabled }}
+        run: node scripts/package_desktop.mjs --mode win-nsis-prepackaged --version "$env:PHYTORY_BUILD_VERSION"
+
+      - name: Upload NSIS installer for Stage 3 signing
+        uses: actions/upload-artifact@v4
+        with:
+          name: win-stage3-installer
+          path: .build/dist/Phytory-*-win-x64-setup*.exe
+
+  sign-win-installer:
+    needs: [prepare-meta, package-win-installer]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Stage 3 installer
+        uses: actions/download-artifact@v4
+        with:
+          name: win-stage3-installer
+          path: .build/dist
+
+      - name: Sign Windows NSIS installer via SignPath (when SIGNPATH_ENABLED=true)
+        if: needs.prepare-meta.outputs.signpath_enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'phytory' }}
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: windows-installer
+          input-artifact-path: .build/dist/Phytory-${{ needs.prepare-meta.outputs.version }}-win-x64-setup.exe
+          output-artifact-path: .build/dist/Phytory-${{ needs.prepare-meta.outputs.version }}-win-x64-setup-signed.exe
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1800
+
+      - name: Replace installer with signed binary
+        if: needs.prepare-meta.outputs.signpath_enabled == 'true'
+        run: mv -f ".build/dist/Phytory-${{ needs.prepare-meta.outputs.version }}-win-x64-setup-signed.exe" ".build/dist/Phytory-${{ needs.prepare-meta.outputs.version }}-win-x64-setup.exe"
+
+      - name: Skip SignPath installer signing in D8 initial unsigned release
+        if: needs.prepare-meta.outputs.signpath_enabled != 'true'
+        run: echo "SIGNPATH_ENABLED=false; skipping Stage 3 NSIS installer signing."
+
+      - name: Upload Stage 3 output installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: win-stage3-signed-installer
+          path: .build/dist/Phytory-*-win-x64-setup*.exe
+
+  rehash-and-verify-win:
+    needs: [prepare-meta, sign-win-app, sign-win-installer]
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare-meta.outputs.tag }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Install apps/desktop dependencies
+        run: npm --prefix apps/desktop ci
+
+      - name: Download signed/unpacked runtime and final NSIS installer
+        uses: actions/download-artifact@v4
+        with:
+          name: win-stage2-unpacked
+          path: .build/dist/win-unpacked
+
+      - name: Download final NSIS installer
+        uses: actions/download-artifact@v4
+        with:
+          name: win-stage3-signed-installer
+          path: .build/dist
+
+      - name: Recalculate .exe.blockmap, generate YAML feed, and verify Windows signature
+        env:
+          PHYTORY_BUILD_VERSION: ${{ needs.prepare-meta.outputs.version }}
+          SIGNPATH_ENABLED: ${{ needs.prepare-meta.outputs.signpath_enabled }}
+        run: node scripts/rehash_windows_installer.mjs
+
+      - name: Run 4-gate pre-release packaged smoke verification (Windows)
+        env:
+          PHYTORY_BUILD_VERSION: ${{ needs.prepare-meta.outputs.version }}
+          SIGNPATH_ENABLED: ${{ needs.prepare-meta.outputs.signpath_enabled }}
+        run: node scripts/smoke_packaged_app.mjs
+
+      - name: Upload final Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-win-x64
+          path: |
+            .build/dist/Phytory-*.exe
+            .build/dist/Phytory-*.exe.blockmap
+            .build/dist/*.yml
+
+  draft-release:
+    if: always()
+    needs: [prepare-meta, build-mac, rehash-and-verify-win]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enforce dual-platform readiness gate
+        env:
+          MAC_RESULT: ${{ needs.build-mac.result }}
+          WIN_RESULT: ${{ needs.rehash-and-verify-win.result }}
+          ALLOW_SINGLE: ${{ needs.prepare-meta.outputs.allow_single_platform }}
+        run: |
+          echo "build-mac=${MAC_RESULT}, rehash-and-verify-win=${WIN_RESULT}, allow_single_platform=${ALLOW_SINGLE}"
+          if [ "${ALLOW_SINGLE}" != "true" ]; then
+            test "${MAC_RESULT}" = "success"
+            test "${WIN_RESULT}" = "success"
+          else
+            if [ "${MAC_RESULT}" != "success" ] && [ "${WIN_RESULT}" != "success" ]; then
+              echo "Both platform builds failed"
+              exit 1
+            fi
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare-meta.outputs.tag }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Download macOS artifacts
+        if: needs.build-mac.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: release-mac-arm64
+          path: .build/release-assets
+
+      - name: Download Windows artifacts
+        if: needs.rehash-and-verify-win.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: release-win-x64
+          path: .build/release-assets
+
+      - name: Generate build-manifest.json, SHA256SUMS.txt, and audit public HTTPS mirrors
+        env:
+          REL_TAG: ${{ needs.prepare-meta.outputs.tag }}
+          REL_VER: ${{ needs.prepare-meta.outputs.version }}
+          REL_CHAN: ${{ needs.prepare-meta.outputs.channel }}
+          REL_COMMIT: ${{ needs.prepare-meta.outputs.commit }}
+          WIN_SIGN: ${{ needs.prepare-meta.outputs.signpath_enabled }}
+        run: |
+          node -e '
+            import("./scripts/desktop_release_lib.mjs").then(({ computeFileHashes, buildReleaseManifest, renderSha256Sums }) => {
+              const fs = require("node:fs");
+              const path = require("node:path");
+              const standalone = JSON.parse(fs.readFileSync("packaging/python-runtime/python-standalone.json", "utf8"));
+              const dir = ".build/release-assets";
+              const names = fs.readdirSync(dir).sort();
+              const entries = names.map((name) => {
+                const full = path.join(dir, name);
+                const h = computeFileHashes(full);
+                const platform = name.includes("-mac") ? "darwin-arm64" : "win32-x64";
+                return { fileName: name, path: full, platform, ...h };
+              });
+              fs.writeFileSync(path.join(dir, "SHA256SUMS.txt"), renderSha256Sums(entries), "utf8");
+              const manifest = buildReleaseManifest({
+                tag: process.env.REL_TAG,
+                version: process.env.REL_VER,
+                channel: process.env.REL_CHAN,
+                commit: process.env.REL_COMMIT,
+                signingModeMac: "mac-notarized",
+                signingModeWin: process.env.WIN_SIGN === "true" ? "win-signpath" : "win-unsigned",
+                artifacts: entries,
+                standaloneTag: standalone.tag,
+                pythonVersion: standalone.pythonVersion,
+              });
+              fs.writeFileSync(path.join(dir, "build-manifest.json"), JSON.stringify(manifest, null, 2) + "\n", "utf8");
+            });
+          '
+          ls -lh .build/release-assets
+
+      - name: Create Draft GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REL_TAG: ${{ needs.prepare-meta.outputs.tag }}
+          REL_CHAN: ${{ needs.prepare-meta.outputs.channel }}
+          REL_PRE: ${{ needs.prepare-meta.outputs.prerelease }}
+          ALLOW_SINGLE: ${{ needs.prepare-meta.outputs.allow_single_platform }}
+          WIN_SIGN: ${{ needs.prepare-meta.outputs.signpath_enabled }}
+        run: |
+          NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
+          cat > "${NOTES_FILE}" <<EOF
+          ## Phytory ${REL_TAG} (${REL_CHAN})
+
+          - macOS arm64: Developer ID signed & Apple notarized (\`.dmg\` + \`.zip\`)
+          - Windows x64: NSIS installer + \`.exe.blockmap\` (${WIN_SIGN} SignPath mode)
+          - Standalone Runtime: CPython 3.13.18 read-only bundle
+          - Platform gate: allow_single_platform=${ALLOW_SINGLE}
+
+          Verify downloads against \`SHA256SUMS.txt\` and \`build-manifest.json\`. Publishing this Draft triggers \`release-feeds\` GitHub Pages atomic update.
+          EOF
+
+          PRE_FLAG=""
+          if [ "${REL_PRE}" = "true" ]; then
+            PRE_FLAG="--prerelease"
+          fi
+          gh release view "${REL_TAG}" >/dev/null 2>&1 && gh release delete "${REL_TAG}" -y || true
+          gh release create "${REL_TAG}" .build/release-assets/* \
+            --draft \
+            ${PRE_FLAG} \
+            --title "Phytory ${REL_TAG}" \
+            --notes-file "${NOTES_FILE}"

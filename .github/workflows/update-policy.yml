@@ -1,0 +1,107 @@
+name: Update Release Policy
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "set policy fields or clear back to {}"
+        required: true
+        type: choice
+        options:
+          - clear
+          - set
+      min_supported_version:
+        description: "Minimum supported version (e.g. 0.2.0)"
+        required: false
+        default: ""
+        type: string
+      notice_title:
+        description: "Non-blocking banner title (Chinese)"
+        required: false
+        default: ""
+        type: string
+      notice_body:
+        description: "Non-blocking banner detail (Chinese)"
+        required: false
+        default: ""
+        type: string
+      download_url:
+        description: "HTTPS download page URL (must match allowedPageOrigins)"
+        required: false
+        default: "https://github.com/GoooIce/phytory/releases"
+        type: string
+      severity:
+        description: "Policy banner severity"
+        required: false
+        type: choice
+        default: info
+        options:
+          - info
+          - warning
+          - critical
+
+permissions:
+  contents: write
+
+jobs:
+  update-policy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main for allowedPageOrigins validation
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Validate and atomically update feeds/policy.json on release-feeds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          POLICY_ACTION: ${{ inputs.action }}
+          MIN_VER: ${{ inputs.min_supported_version }}
+          TITLE: ${{ inputs.notice_title }}
+          BODY: ${{ inputs.notice_body }}
+          DL_URL: ${{ inputs.download_url }}
+          SEVERITY: ${{ inputs.severity }}
+        run: |
+          set -euo pipefail
+          POLICY_FILE=$(mktemp)
+          POLICY_OUT="${POLICY_FILE}" node -e '
+            import("./scripts/desktop_release_lib.mjs").then(({ validatePolicyPayload }) => {
+              const fs = require("node:fs");
+              const mirrors = JSON.parse(fs.readFileSync("apps/desktop/config/mirrors.json", "utf8"));
+              let doc = {};
+              if (process.env.POLICY_ACTION === "set") {
+                doc = {
+                  schemaVersion: 1,
+                  minSupportedVersion: process.env.MIN_VER || null,
+                  messageZh: [process.env.TITLE, process.env.BODY].filter(Boolean).join("：") || "建议升级到最新版本。",
+                  downloadUrl: process.env.DL_URL || "https://github.com/GoooIce/phytory/releases",
+                  severity: process.env.SEVERITY || "info",
+                  updatedAt: new Date().toISOString(),
+                };
+                validatePolicyPayload(doc, mirrors.allowedPageOrigins);
+              }
+              fs.writeFileSync(process.env.POLICY_OUT, JSON.stringify(doc, null, 2) + "\n", "utf8");
+            });
+          '
+
+          FEED_WORK=$(mktemp -d)
+          git clone --branch release-feeds --single-branch "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" "${FEED_WORK}"
+          mkdir -p "${FEED_WORK}/feeds"
+          cp "${POLICY_FILE}" "${FEED_WORK}/feeds/policy.json"
+
+          cd "${FEED_WORK}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add feeds/policy.json
+          if git diff --cached --quiet; then
+            echo "feeds/policy.json unchanged"
+          else
+            git commit -m "chore(policy): ${POLICY_ACTION} feeds/policy.json"
+            git push origin release-feeds
+          fi
