@@ -54,6 +54,11 @@ import { DomainModelReceiptStrip } from '../DomainModelReceiptStrip.tsx';
 import { SmartZoneBadge } from '../SmartZoneBadge.tsx';
 import { PhaseBoundaryBar } from '../PhaseBoundaryBar.tsx';
 import { SessionToSpecInlineTrigger } from '../PhytorySpecHandoffPanel.tsx';
+import { PaperDraftIsolationGateBanner, PhytoryWritingPanel } from '../PhytoryWritingPanel.tsx';
+import { WaitWhatInlineBox } from '../WaitWhatInlineBox.tsx';
+import { HandoffPanel } from '../HandoffPanel.tsx';
+import { createHandoffPacketApi, requestWaitWhat } from '../../lib/phytory-handoff-client.ts';
+import { inheritedCanvasWorkspace } from '../../lib/canvas-workspace-selection.ts';
 import {
   collectAdoptedDomainProposals,
   markDomainReceiptUndone,
@@ -103,6 +108,8 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const sessionId = data.researchSessionId;
   const probe = useWorkbench((state) => (sessionId === undefined ? null : state.sessionProbe[sessionId] ?? null));
   const [importing, setImporting] = useState(false);
+  const [waitWhatBusy, setWaitWhatBusy] = useState(false);
+  const [handoffBusy, setHandoffBusy] = useState(false);
   const notify = useWorkbench((state) => state.notify);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const updateNodeData = useWorkbench((state) => state.updateNodeData);
@@ -275,6 +282,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
       data-expanded={tier === 'work' ? (expanded ? 'true' : 'false') : undefined}
       data-node-tier={tier}
       data-node-collapsed={collapsed ? 'true' : 'false'}
+      data-writing-beat-dimmed={data.writingTrilogy?.candidateBeat?.status === 'dimmed' ? 'true' : undefined}
       data-node-archived={archived ? 'true' : 'false'}
       data-node-validation={validation ?? 'none'}
       data-node-evidence={data.record ? 'true' : 'false'}
@@ -441,7 +449,100 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
               {response !== '' ? (
                 <div className="wb-response" data-node-response="">
                   <MentionText text={response} />
+                  {!archived && !readOnly ? (
+                    <div className="wb-reply-quick-actions nodrag nopan" onClick={(event) => event.stopPropagation()}>
+                      <button
+                        type="button"
+                        className="wb-toolbar-btn"
+                        data-wait-what-trigger={id}
+                        disabled={waitWhatBusy}
+                        title="在原会话原地用白话讲清生词，不新建节点也不写盘（/wait-what）"
+                        onClick={() => {
+                          if (waitWhatBusy) return;
+                          setWaitWhatBusy(true);
+                          const wb = useWorkbench.getState();
+                          const wsId = wb.phytoryWorkspaceId
+                            || (wb.projectId ? inheritedCanvasWorkspace(wb.projectId, [id], wb.nodes) : null);
+                          void requestWaitWhat({
+                            workspaceId: wsId,
+                            query: question || response.slice(0, 120),
+                            contextText: `${question}\n${response}`,
+                            learningTrackSlug: data.learningTrackSlug ?? null,
+                          })
+                            .then((res) => {
+                              wb.updateNodeData(id, { waitWhatResult: res }, false);
+                            })
+                            .catch((error) => {
+                              notify('error', error instanceof Error ? error.message : '白话解释失败');
+                            })
+                            .finally(() => setWaitWhatBusy(false));
+                        }}
+                      >
+                        {waitWhatBusy ? '解释中…' : '白话解释 /wait-what'}
+                      </button>
+                      <button
+                        type="button"
+                        className="wb-toolbar-btn"
+                        data-handoff-trigger={id}
+                        disabled={handoffBusy}
+                        title="生成脱敏便携交接包，支持拉起 Fresh 会话续跑或导出 Markdown（/handoff）"
+                        onClick={() => {
+                          if (handoffBusy) return;
+                          setHandoffBusy(true);
+                          const wb = useWorkbench.getState();
+                          const wsId = wb.phytoryWorkspaceId
+                            || (wb.projectId ? inheritedCanvasWorkspace(wb.projectId, [id], wb.nodes) : null);
+                          void createHandoffPacketApi({
+                            workspaceId: wsId,
+                            sourceNodeId: id,
+                            sourceSessionId: data.dshSessionId ?? data.researchSessionId ?? null,
+                            title: `交接：${(question || data.summary || '当前会话').slice(0, 48)}`,
+                            summary: response.slice(0, 600),
+                            currentState: [question ? `原问题：${question.slice(0, 120)}` : '当前节点已完成本轮讨论'],
+                            nextSteps: ['在干净的 Fresh 窗口对照上下文指针继续下一步'],
+                            pointers: [
+                              { label: '来源思维节点', ref: id, kind: 'node' },
+                              ...(wsId ? [{ label: '工作区百科索引', ref: '.phytory/wiki/index.md', kind: 'wiki' as const }] : []),
+                            ],
+                            suggestedSkills: [{ skill: 'ask-phytory', reason: '进入干净窗口后按阶段选择下一步入口' }],
+                          })
+                            .then((res) => {
+                              wb.updateNodeData(id, {
+                                handoffPacket: res.packet,
+                                handoffMarkdown: res.markdown,
+                              }, false);
+                              notify('success', `已生成脱敏交接包（${res.relativePath ?? res.exportPath}）。`);
+                            })
+                            .catch((error) => {
+                              notify('error', error instanceof Error ? error.message : '生成交接包失败');
+                            })
+                            .finally(() => setHandoffBusy(false));
+                        }}
+                      >
+                        {handoffBusy ? '生成中…' : '交接续跑 /handoff'}
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
+              ) : null}
+              {data.waitWhatResult ? (
+                <WaitWhatInlineBox
+                  nodeId={id}
+                  result={data.waitWhatResult}
+                  contextText={`${question}\n${response}`}
+                  workspaceId={useWorkbench.getState().phytoryWorkspaceId}
+                  learningTrackSlug={data.learningTrackSlug ?? null}
+                  onClose={() => useWorkbench.getState().updateNodeData(id, { waitWhatResult: undefined }, false)}
+                />
+              ) : null}
+              {data.handoffPacket ? (
+                <HandoffPanel
+                  nodeId={id}
+                  packet={data.handoffPacket}
+                  markdown={data.handoffMarkdown}
+                  workspaceId={useWorkbench.getState().phytoryWorkspaceId}
+                  onClose={() => useWorkbench.getState().updateNodeData(id, { handoffPacket: undefined, handoffMarkdown: undefined }, false)}
+                />
               ) : null}
               {Array.isArray(data.phytoryRouteCards) && data.phytoryRouteCards.length > 0 ? (
                 data.phytoryRouteCards.map((routeCard, idx) => (
@@ -534,6 +635,8 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 tokens={data.tokenCount}
                 visible={showPhaseBoundary}
               />
+              {data.writingTrilogy ? <PhytoryWritingPanel nodeId={id} data={data} /> : null}
+              <PaperDraftIsolationGateBanner nodeId={id} data={data} />
               <DraftPerspectiveForkBar nodeId={id} data={data} variant="compact" />
               {standaloneArtifacts.length > 0 ? (
                 <ArtifactPathChips sourceNodeId={id} artifacts={standaloneArtifacts} variant="compact" />

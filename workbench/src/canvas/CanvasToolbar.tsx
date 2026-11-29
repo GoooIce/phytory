@@ -11,6 +11,7 @@ import {
   subscribeHostDrift,
 } from '../lib/dsh-host-drift.ts';
 import { useWorkbench } from '../store.ts';
+import { openPhytoryWizardDrawer } from '../lib/phytory-collab-ui-store.ts';
 import { Icon } from './icons.tsx';
 import { ResearchWorkspaceConvention } from './ResearchWorkspaceConvention.tsx';
 
@@ -21,6 +22,7 @@ export interface CanvasToolbarProps {
   onImportMaterials?: () => void;
   onQuickSearch?: () => void;
   onFanIn?: () => void;
+  onOpenChiefOfStaff?: () => void;
   pdfInputRef?: RefObject<HTMLInputElement | null>;
   fileInputRef?: RefObject<HTMLInputElement | null>;
 }
@@ -32,6 +34,7 @@ export function CanvasToolbar({
   onImportMaterials,
   onQuickSearch,
   onFanIn,
+  onOpenChiefOfStaff,
 }: CanvasToolbarProps) {
   const history = useWorkbench((state) => state.history);
   const undo = useWorkbench((state) => state.undo);
@@ -47,6 +50,8 @@ export function CanvasToolbar({
   const hiddenWorkItemIds = useWorkbench(state => state.hiddenWorkItemIds);
   const restoreHiddenWorkItems = useWorkbench(state => state.restoreHiddenWorkItems);
   const openTriageCreatePrompt = useWorkbench(state => state.openTriageCreatePrompt);
+  const phytoryWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
+  const phytoryInitialized = useWorkbench(state => state.phytorySnapshot?.initialized === true);
   const [checkingDrift, setCheckingDrift] = useState(false);
   const hostDrift = useSyncExternalStore(
     subscribeHostDrift,
@@ -145,6 +150,17 @@ export function CanvasToolbar({
           合并提问
         </button>
       ) : null}
+      {!presentation && onOpenChiefOfStaff ? (
+        <button
+          type="button"
+          className="wb-toolbar-btn"
+          data-chief-of-staff-btn=""
+          title="打开或钉选工作区长程主控台（不进入阻塞 DAG）"
+          onClick={onOpenChiefOfStaff}
+        >
+          <span>主控台</span>
+        </button>
+      ) : null}
       <span className="wb-toolbar-sep" aria-hidden="true" />
       <ResearchWorkspaceConvention />
       <button
@@ -168,6 +184,17 @@ export function CanvasToolbar({
       >
         <span>{canvasLens === 'frontier' ? '前沿聚光' : '全量共存'}</span>
       </button>
+      {phytoryWorkspaceId && phytoryInitialized ? (
+        <button
+          type="button"
+          className="wb-toolbar-btn"
+          data-canvas-open-wizard=""
+          title="打开密钥零经手人工向导抽屉（/wizard）"
+          onClick={() => openPhytoryWizardDrawer({})}
+        >
+          <span>人工向导</span>
+        </button>
+      ) : null}
       {hiddenWorkItemIds.length > 0 ? (
         <button
           type="button"

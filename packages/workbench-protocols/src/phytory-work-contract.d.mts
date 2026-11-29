@@ -1,3 +1,4 @@
+import type { DiagnosticLoopState } from './phytory-diagnostics-contract.mjs';
 import type { TriageItemMeta } from './phytory-triage-contract.mjs';
 import type { HandedOffSpecPointer } from './phytory-spec-tickets-contract.mjs';
 
@@ -55,6 +56,7 @@ export interface WorkItemRecord {
   pauseReason?: string | null;
   brakeStage?: string | null;
   redReproRecorded?: boolean;
+  diagnostic?: DiagnosticLoopState;
   destination?: string | null;
   verificationSeam?: string | null;
   verificationSeamConfirmed?: boolean;

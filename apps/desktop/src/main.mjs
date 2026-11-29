@@ -42,6 +42,7 @@ import {
 } from './snapshots.mjs';
 import { createUpdaterController } from './updater/index.mjs';
 import { loadWindowState, MIN_WINDOW_BOUNDS, saveWindowState } from './window-state.mjs';
+import { registerWizardSecretIpcHandlers } from './wizard-secret-ipc.mjs';
 
 const require = createRequire(import.meta.url);
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -448,6 +449,13 @@ export function startDesktopApp({
       const openErr = await shell.openPath(targetPath);
       if (openErr) return { ok: false, error: openErr };
       return { ok: true, path: targetPath };
+    });
+
+    registerWizardSecretIpcHandlers({
+      ipcMain,
+      isAllowedSender: (event) => isAllowedOriginSender(event, mainWindow),
+      getCredentialVault: () => credentialVault,
+      openExternalUrl: (url) => shell.openExternal(url),
     });
 
     // Pluggable D6/D7 preload IPC delegation

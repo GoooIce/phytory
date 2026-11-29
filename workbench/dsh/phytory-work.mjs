@@ -35,6 +35,7 @@ import {
   updateWorkItem,
 } from './phytory-store.mjs'
 import { createPhytoryRecursiveWatcher } from './phytory-watcher.mjs'
+import { handlePhytoryDiagnosticRoute } from './phytory-diagnostics.mjs'
 
 function openWithSystemDefault(absolutePath) {
   if (process.env.PHYTORY_DISABLE_SYSTEM_OPEN === '1') {
@@ -314,6 +315,20 @@ export function createPhytoryWorkHandler(ctx, config = {}) {
           const snapshot = await refreshAndBroadcast(workspaceId, workspace.path, { reclaimLeases: false })
           return send(res, 200, { ...deleted, snapshot })
         }
+      }
+
+      // Six-phase Diagnostic Loop routes under /diagnostics*
+      if (subpath === '/diagnostics' || subpath.startsWith('/diagnostics/')) {
+        const handled = await handlePhytoryDiagnosticRoute({
+          req,
+          res,
+          subpath,
+          readJsonBody,
+          validateWorkspaceId,
+          resolveWorkspace: wsId => resolveWorkspace(ctx, wsId),
+          refreshAndBroadcast,
+        })
+        if (handled !== false) return handled
       }
 
       // POST /context-pointers (non-destructive context pointer promotion from Thought Node)

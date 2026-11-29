@@ -74,6 +74,9 @@ export const DESKTOP_PRELOAD_CHANNELS = Object.freeze({
   UPDATER_RESPOND_EXPLICIT_QUIT: 'phytory:updater:respond-explicit-quit',
   UPDATER_STATE_CHANGED: 'phytory:updater:state-changed',
   WORKSPACE_OPEN_PATH: 'phytory:workspace:open-path',
+  WIZARD_WRITE_SECRET: 'phytory:wizard:write-secret',
+  WIZARD_PROBE_KEYS: 'phytory:wizard:probe-keys',
+  WIZARD_OPEN_EXTERNAL_URL: 'phytory:wizard:open-external-url',
 });
 
 function isPlainObject(value) {
