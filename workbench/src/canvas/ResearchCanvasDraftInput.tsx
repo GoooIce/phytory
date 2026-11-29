@@ -41,6 +41,12 @@ import {
 } from '../lib/dsh-model-health.ts';
 import { clearHostRouteDrift, reportHostRouteDrift } from '../lib/dsh-host-drift.ts';
 import { detectWorkspaceInitGateTrigger } from '../lib/phytory-projection.ts';
+import {
+  createHandoffPacketApi,
+  detectDirectHandoffOrWaitWhatCommand,
+  requestWaitWhat,
+} from '../lib/phytory-handoff-client.ts';
+import { ensureChiefOfStaffApi, upsertChiefCanvasNode } from '../lib/phytory-chief-client.ts';
 import type { DshPresetOption, DshSkillOption, HostModel } from '../lib/host-bridge.ts';
 
 type SkillFetchStatus = 'idle' | 'loading' | 'ok' | 'unavailable';
@@ -371,6 +377,116 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
     if (!canSubmit || flight.current) return;
     const wbState = useWorkbench.getState();
     const effectiveWsId = skillWorkspaceId || wbState.phytoryWorkspaceId || undefined;
+    const directCmd = detectDirectHandoffOrWaitWhatCommand(text);
+
+    // Zero-side-effect `/wait-what`: explain in-place on parent/current node with zero disk writes & zero new nodes.
+    if (directCmd?.command === 'wait-what') {
+      flight.current = true; setBusy(true); setError(null);
+      try {
+        const parentId = draft.branchParentNodeId ?? draft.sourceNodeIds[0] ?? null;
+        const targetNode = (parentId ? wbState.nodes.find((n) => n.id === parentId) : null)
+          ?? wbState.nodes.find((n) => n.id === nodeId);
+        const contextText = targetNode
+          ? `${targetNode.data.question ?? ''}\n${targetNode.data.response ?? ''}`.trim()
+          : text;
+        const result = await requestWaitWhat({
+          workspaceId: effectiveWsId ?? null,
+          query: directCmd.arg || targetNode?.data.question || contextText.slice(0, 120),
+          contextText,
+          learningTrackSlug: targetNode?.data.learningTrackSlug ?? null,
+        });
+        if (parentId && targetNode && targetNode.id === parentId) {
+          wbState.updateNodeData(parentId, { waitWhatResult: result }, false);
+          wbState.deleteNodes([nodeId]);
+        } else {
+          wbState.updateNodeData(nodeId, { waitWhatResult: result }, false);
+        }
+        wbState.notify('success', '已在原会话生成白话解释（未新建节点，未写入 .phytory/）。');
+      } catch (caught) {
+        setError(caught instanceof Error ? caught.message : String(caught));
+      } finally {
+        flight.current = false; setBusy(false);
+      }
+      return;
+    }
+
+    // `/handoff` (and absorbed `/claude-handoff`): works with bound workspace (`.phytory/runtime/handoffs/`) or unbound (`$TMPDIR`).
+    if (directCmd?.command === 'handoff') {
+      flight.current = true; setBusy(true); setError(null);
+      try {
+        const parentId = draft.branchParentNodeId ?? draft.sourceNodeIds[0] ?? null;
+        const targetNode = (parentId ? wbState.nodes.find((n) => n.id === parentId) : null)
+          ?? wbState.nodes.find((n) => n.id === nodeId);
+        const created = await createHandoffPacketApi({
+          workspaceId: effectiveWsId ?? null,
+          sourceNodeId: targetNode?.id ?? nodeId,
+          sourceSessionId: targetNode?.data.dshSessionId ?? targetNode?.data.researchSessionId ?? null,
+          title: directCmd.arg ? `交接：${directCmd.arg.slice(0, 48)}` : `交接：${(targetNode?.data.question || '当前会话').slice(0, 48)}`,
+          summary: directCmd.arg || targetNode?.data.response?.slice(0, 600) || '跨会话便携交接包',
+          currentState: [targetNode?.data.summary || '已完成当前阶段讨论'],
+          nextSteps: ['在干净 Fresh 窗口依据上下文指针继续推进'],
+          pointers: [
+            ...(targetNode ? [{ label: '来源节点', ref: targetNode.id, kind: 'node' as const }] : []),
+            ...(effectiveWsId ? [{ label: '工作区百科索引', ref: '.phytory/wiki/index.md', kind: 'wiki' as const }] : []),
+          ],
+          suggestedSkills: [{ skill: 'ask-phytory', reason: '进入干净窗口后按上下文路由下一步' }],
+        });
+        if (parentId && targetNode && targetNode.id === parentId) {
+          wbState.updateNodeData(parentId, { handoffPacket: created.packet, handoffMarkdown: created.markdown }, false);
+          wbState.deleteNodes([nodeId]);
+        } else {
+          wbState.updateNodeData(nodeId, { handoffPacket: created.packet, handoffMarkdown: created.markdown }, false);
+        }
+        wbState.notify('success', `已生成脱敏便携交接包（${created.relativePath ?? created.exportPath}）。`);
+      } catch (caught) {
+        setError(caught instanceof Error ? caught.message : String(caught));
+      } finally {
+        flight.current = false; setBusy(false);
+      }
+      return;
+    }
+
+    // `/chief-of-staff`: requires initialized workspace, then pins workspace singleton node outside blocking DAG.
+    if (directCmd?.command === 'chief-of-staff') {
+      const initGate = detectWorkspaceInitGateTrigger(
+        text,
+        effectiveWsId,
+        wbState.phytorySnapshot?.initialized === true && wbState.phytorySnapshot.workspaceId === effectiveWsId,
+      );
+      if (initGate.required && initGate.command && initGate.reason) {
+        wbState.openWorkspaceInitPrompt({
+          command: initGate.command,
+          reason: initGate.reason,
+          pendingText: text,
+          sourceNodeId: nodeId,
+        });
+        return;
+      }
+      if (effectiveWsId) {
+        flight.current = true; setBusy(true); setError(null);
+        try {
+          const res = await ensureChiefOfStaffApi({
+            workspaceId: effectiveWsId,
+            scope: 'workspace',
+            ...(directCmd.arg ? { title: `工作区主控台 · ${directCmd.arg.slice(0, 32)}` } : {}),
+          });
+          useWorkbench.setState((state) => ({
+            nodes: upsertChiefCanvasNode(state.nodes, res.chief),
+            selectedId: res.chief.nodeId,
+            selectedIds: [res.chief.nodeId],
+            dirty: true,
+            revision: state.revision + 1,
+          }));
+          wbState.notify('success', `已钉选工作区长程主控台（共享 ${res.chief.wikiIndexPath}，不进阻塞 DAG）。`);
+        } catch (caught) {
+          setError(caught instanceof Error ? caught.message : String(caught));
+        } finally {
+          flight.current = false; setBusy(false);
+        }
+        return;
+      }
+    }
+
     const initGate = detectWorkspaceInitGateTrigger(
       text,
       effectiveWsId,

@@ -22,6 +22,7 @@ export interface CanvasToolbarProps {
   onImportMaterials?: () => void;
   onQuickSearch?: () => void;
   onFanIn?: () => void;
+  onOpenChiefOfStaff?: () => void;
   pdfInputRef?: RefObject<HTMLInputElement | null>;
   fileInputRef?: RefObject<HTMLInputElement | null>;
 }
@@ -33,6 +34,7 @@ export function CanvasToolbar({
   onImportMaterials,
   onQuickSearch,
   onFanIn,
+  onOpenChiefOfStaff,
 }: CanvasToolbarProps) {
   const history = useWorkbench((state) => state.history);
   const undo = useWorkbench((state) => state.undo);
@@ -146,6 +148,17 @@ export function CanvasToolbar({
       {selectedIds.length > 1 && onFanIn ? (
         <button type="button" className="wb-toolbar-btn" data-canvas-fan-in="" onClick={onFanIn}>
           合并提问
+        </button>
+      ) : null}
+      {!presentation && onOpenChiefOfStaff ? (
+        <button
+          type="button"
+          className="wb-toolbar-btn"
+          data-chief-of-staff-btn=""
+          title="打开或钉选工作区长程主控台（不进入阻塞 DAG）"
+          onClick={onOpenChiefOfStaff}
+        >
+          <span>主控台</span>
         </button>
       ) : null}
       <span className="wb-toolbar-sep" aria-hidden="true" />

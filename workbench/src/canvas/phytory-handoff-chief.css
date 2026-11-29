@@ -1,0 +1,313 @@
+/* Spec #33 / Ticket #48: /wait-what inline box, /handoff panel, and /chief-of-staff card */
+
+.wb-wait-what-box,
+.wb-handoff-panel {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(107, 92, 231, 0.24);
+  background: rgba(248, 249, 255, 0.96);
+  font-size: 12px;
+  line-height: 1.5;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wb-wait-what-head,
+.wb-handoff-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wb-wait-what-pill,
+.wb-handoff-pill,
+.wb-chief-pin-pill,
+.wb-chief-meta-pill,
+.wb-chief-route-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(107, 92, 231, 0.1);
+  color: #4c3fb5;
+}
+
+.wb-wait-what-pill.is-learning {
+  background: rgba(14, 165, 233, 0.14);
+  color: #0369a1;
+}
+
+.wb-handoff-pill.is-safe {
+  background: rgba(22, 163, 74, 0.14);
+  color: #15803d;
+}
+
+.wb-wait-what-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: #1f2937;
+}
+
+.wb-wait-what-line {
+  margin: 0;
+}
+
+.wb-wait-what-diffs {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  color: #92400e;
+}
+
+.wb-wait-what-diffs ul {
+  margin: 4px 0 0;
+  padding-left: 16px;
+}
+
+.wb-wait-what-followup {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.wb-wait-what-input,
+.wb-chief-prompt-input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.5);
+  background: #ffffff;
+  font-size: 12px;
+  color: #111827;
+}
+
+.wb-handoff-summary {
+  margin: 0;
+  color: #1f2937;
+}
+
+.wb-handoff-path {
+  font-size: 11px;
+  color: #475569;
+  word-break: break-all;
+}
+
+.wb-handoff-pointers,
+.wb-handoff-skills {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wb-handoff-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: #475569;
+}
+
+.wb-handoff-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.wb-handoff-chip {
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(148, 163, 184, 0.16);
+  color: #334155;
+  font-size: 11px;
+}
+
+.wb-handoff-chip.is-skill {
+  background: rgba(99, 102, 241, 0.14);
+  color: #4338ca;
+  font-weight: 600;
+}
+
+.wb-handoff-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wb-reply-quick-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+/* Pinned Chief of Staff node card (408px invariant, outside blocking DAG) */
+.wb-node--chief {
+  width: 408px;
+  border: 1.5px solid rgba(79, 70, 229, 0.42);
+  background: linear-gradient(180deg, #fafaff 0%, #ffffff 36%);
+  box-shadow: 0 6px 18px rgba(79, 70, 229, 0.1);
+}
+
+.wb-chief-pin-pill {
+  background: rgba(79, 70, 229, 0.16);
+  color: #3730a3;
+}
+
+.wb-chief-meta-pill {
+  background: rgba(15, 118, 110, 0.12);
+  color: #0f766e;
+}
+
+.wb-chief-body {
+  padding: 10px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.wb-chief-wiki-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(241, 245, 249, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  font-size: 11px;
+  color: #334155;
+}
+
+.wb-chief-wiki-time {
+  color: #64748b;
+  white-space: nowrap;
+}
+
+.wb-chief-rollover-banner {
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: rgba(254, 242, 242, 0.96);
+  border: 1px solid rgba(220, 38, 38, 0.35);
+  color: #991b1b;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wb-chief-rollover-banner p {
+  margin: 2px 0 0;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.wb-chief-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wb-chief-section-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: #475569;
+}
+
+.wb-chief-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wb-chief-proposal-card {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 251, 235, 0.95);
+  border: 1px solid rgba(217, 119, 6, 0.4);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wb-chief-proposal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  color: #92400e;
+}
+
+.wb-chief-route-pill {
+  background: rgba(217, 119, 6, 0.16);
+  color: #92400e;
+}
+
+.wb-chief-proposal-reason {
+  margin: 0;
+  font-size: 11px;
+  color: #78350f;
+}
+
+.wb-chief-proposal-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.wb-chief-brief-card {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wb-chief-brief-card.is-needs_decision {
+  border-color: rgba(217, 119, 6, 0.45);
+  background: rgba(255, 251, 235, 0.5);
+}
+
+.wb-chief-brief-title {
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.wb-chief-brief-headline {
+  margin: 0;
+  color: #334155;
+}
+
+.wb-chief-brief-findings {
+  margin: 0;
+  padding-left: 16px;
+  color: #475569;
+  font-size: 11px;
+}
+
+.wb-chief-empty {
+  margin: 0;
+  color: #64748b;
+  font-size: 11px;
+}
+
+.wb-chief-history {
+  border-top: 1px dashed rgba(148, 163, 184, 0.4);
+  padding-top: 6px;
+}
+
+.wb-chief-history-items {
+  margin: 6px 0 0;
+  padding-left: 16px;
+  font-size: 11px;
+  color: #475569;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
