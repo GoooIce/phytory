@@ -13,6 +13,7 @@ import {
 import { useWorkbench } from '../store.ts';
 import { openPhytoryWizardDrawer } from '../lib/phytory-collab-ui-store.ts';
 import { Icon } from './icons.tsx';
+import { PhytoryBgEmergencyStopButton } from './PhytoryBgGuardBar.tsx';
 import { ResearchWorkspaceConvention } from './ResearchWorkspaceConvention.tsx';
 
 export interface CanvasToolbarProps {
@@ -219,6 +220,7 @@ export function CanvasToolbar({
         </button>
       ) : null}
       <span className="wb-spacer" />
+      <PhytoryBgEmergencyStopButton />
       {hostDrift.drifted && !hostDrift.dismissed ? (
         <span
           className="wb-host-drift-pill"

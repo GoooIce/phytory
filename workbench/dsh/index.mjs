@@ -20,6 +20,8 @@ import { registerPhytoryWork } from './phytory-work.mjs';
 import { registerPhytoryWriting } from './phytory-writing.mjs';
 import { registerPhytoryHandoff } from './phytory-handoff.mjs';
 import { registerPhytoryChief } from './phytory-chief.mjs';
+import { registerPhytoryBgGuard } from './phytory-bg-guard.mjs';
+import { registerPhytoryLoops } from './phytory-loops.mjs';
 import { registerPhytoryDomainDocs } from './phytory-domain-docs.mjs';
 import { registerPhytoryWayfinder } from './phytory-wayfinder.mjs';
 import { registerPhytorySpecTickets } from './phytory-spec-tickets.mjs';
@@ -78,6 +80,8 @@ export async function apply(ctx, config) {
   registerPhytoryWriting(ctx, config);
   registerPhytoryHandoff(ctx, config);
   registerPhytoryChief(ctx, config);
+  registerPhytoryBgGuard(ctx, config);
+  registerPhytoryLoops(ctx, config);
   registerPhytoryTriage(ctx, config);
   registerSubagentRoutes(ctx, config);
   registerSessionStreamRoutes(ctx, config);
