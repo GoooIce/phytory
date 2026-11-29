@@ -38,6 +38,7 @@ import type { DomainDocConflictBlockState } from './domain-model-session.ts';
 import type { ArchAuditNodeState, PinnedOfflineSandboxData } from './phytory-arch-audit-flow.ts';
 import type { SessionQaRound } from './session-qa-rounds.ts';
 import type { WritingTrilogyNodeMeta } from './phytory-writing.ts';
+import type { RetroProposalCardData } from './phytory-retro-client.ts';
 
 export interface WorkItemProjectionPayload {
   item: WorkItemRecord;
@@ -242,6 +243,8 @@ export interface WorkbenchNodeData {
   chiefOfStaff?: ChiefOfStaffState;
   /** Spec #33 / Ticket #50 / ADR-0006: non-blocking `/loop-me` Periodic Loop card state (outside work-item DAG). */
   periodicLoop?: PeriodicLoopCardState;
+  /** Spec #33 / Ticket #44 / ADR-0004: non-blocking `/retro` diff proposal card state (outside work-item DAG). */
+  retroProposal?: RetroProposalCardData;
   /** Spec #33 / ADR-0003: persisted view-only foreign keys (never Markdown truth). */
   workItemId?: string;
   phytoryRegionId?: string;

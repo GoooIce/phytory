@@ -26,6 +26,7 @@ import {
   runTriageDeduplication,
   transitionTriageExit,
 } from './phytory-triage-store.mjs'
+import { getSharedWorkflowHooksRegistry } from './workflow-hooks.mjs'
 
 const MAX_JSON_BODY = 2 * 1024 * 1024
 
@@ -87,8 +88,15 @@ export function createPhytoryTriageHandler(ctx, config = {}) {
         const body = await readJsonBody(req)
         const workspaceId = validateWorkspaceId(body.workspaceId)
         const workspace = resolveWorkspace(ctx, workspaceId)
-        const result = await runTriageDeduplication(workspace.path, body)
-        return send(res, 200, result)
+        const mergedMatchers = getSharedWorkflowHooksRegistry().getTriageMatchers(body.extraMatchers)
+        const result = await runTriageDeduplication(workspace.path, {
+          ...body,
+          extraMatchers: mergedMatchers,
+        })
+        return send(res, 200, {
+          ...result,
+          domainTriageMatchers: mergedMatchers.filter(m => Boolean(m.packId)),
+        })
       }
 
       // POST /intake — Interactive /triage creation with strict 5-state validation
@@ -194,7 +202,8 @@ export function buildPhytoryTriageTools(ctx) {
       },
       async execute(args) {
         const wsPath = resolveWorkspacePath(args?.workspaceId, args?.workspacePath)
-        return runTriageDeduplication(wsPath, args ?? {})
+        const mergedMatchers = getSharedWorkflowHooksRegistry().getTriageMatchers(args?.extraMatchers)
+        return runTriageDeduplication(wsPath, { ...(args ?? {}), extraMatchers: mergedMatchers })
       },
     },
     {

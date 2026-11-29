@@ -12,6 +12,7 @@ import {
 } from '../lib/dsh-host-drift.ts';
 import { useWorkbench } from '../store.ts';
 import { openPhytoryWizardDrawer } from '../lib/phytory-collab-ui-store.ts';
+import { listPhytoryRetrosApi, runPhytoryRetroApi, upsertRetroCanvasNode } from '../lib/phytory-retro-client.ts';
 import { Icon } from './icons.tsx';
 import { PhytoryBgEmergencyStopButton } from './PhytoryBgGuardBar.tsx';
 import { ResearchWorkspaceConvention } from './ResearchWorkspaceConvention.tsx';
@@ -185,6 +186,34 @@ export function CanvasToolbar({
       >
         <span>{canvasLens === 'frontier' ? '前沿聚光' : '全量共存'}</span>
       </button>
+      {phytoryWorkspaceId && phytoryInitialized ? (
+        <button
+          type="button"
+          className="wb-toolbar-btn"
+          data-canvas-open-retro=""
+          title="在 Fresh 只读会话发起 /retro 复盘并投影可勾选 diff 提案卡"
+          onClick={() => {
+            void (async () => {
+              try {
+                const listed = await listPhytoryRetrosApi(phytoryWorkspaceId);
+                const report = listed.reports.length > 0
+                  ? listed.reports[0]
+                  : (await runPhytoryRetroApi({ workspaceId: phytoryWorkspaceId })).retro;
+                useWorkbench.setState((state) => ({
+                  nodes: upsertRetroCanvasNode(state.nodes, phytoryWorkspaceId, report),
+                  dirty: true,
+                  revision: state.revision + 1,
+                }));
+                notify('success', `已投影只读复盘提案卡：${report.artifactPath}`);
+              } catch (error) {
+                notify('error', error instanceof Error ? error.message : '发起 /retro 复盘失败');
+              }
+            })();
+          }}
+        >
+          <span>复盘提案</span>
+        </button>
+      ) : null}
       {phytoryWorkspaceId && phytoryInitialized ? (
         <button
           type="button"

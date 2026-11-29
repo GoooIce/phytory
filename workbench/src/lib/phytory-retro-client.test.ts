@@ -1,0 +1,102 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  buildRetroApplyPayload,
+  computeRetroSelectionSummary,
+  detectDirectRetroCommand,
+  upsertRetroCanvasNode,
+} from './phytory-retro-client.ts';
+import type { RetroReport } from '../../../packages/workbench-protocols/src/phytory-retro-contract.mjs';
+
+const SAMPLE_REPORT: RetroReport = {
+  schema_version: 'phytory-retro/1',
+  id: 'retro-2026-11-30-sprint',
+  slug: '2026-11-30-sprint',
+  title: '阶段复盘提案',
+  createdAt: '2026-11-30T00:00:00.000Z',
+  freshReadOnly: true,
+  isGitRepo: true,
+  artifactPath: '.phytory/artifacts/retros/2026-11-30-sprint.md',
+  logCount: 2,
+  redaction: { redactedCount: 3, matches: [{ category: 'secret', count: 2 }, { category: 'local-path', count: 1 }] },
+  appliedIds: [],
+  proposals: [
+    {
+      id: 'p-crit',
+      severity: 'critical',
+      kind: 'guardrail',
+      targetKind: 'check',
+      targetPath: '.phytory/checks/no-mock.json',
+      title: '刹车 1 门禁',
+      rationale: '拦住占位符',
+      beforeContent: '',
+      afterContent: '{}\n',
+      diff: { addedCount: 1, removedCount: 0, lines: [{ kind: 'added', text: '{}' }] },
+      checked: false,
+      applied: false,
+      requiresSecondaryConfirmation: false,
+      secondaryConfirmed: false,
+    },
+    {
+      id: 'p-hook',
+      severity: 'low',
+      kind: 'git-hook',
+      targetKind: 'git-hook',
+      targetPath: '.git/hooks/pre-commit',
+      title: '本地 pre-commit',
+      rationale: '需二次确认',
+      beforeContent: '',
+      afterContent: '#!/bin/sh\nexit 0\n',
+      diff: { addedCount: 2, removedCount: 0, lines: [{ kind: 'added', text: '#!/bin/sh' }] },
+      checked: false,
+      applied: false,
+      requiresSecondaryConfirmation: true,
+      secondaryConfirmed: false,
+    },
+  ],
+};
+
+test('detectDirectRetroCommand matches /retro with optional focus arg', () => {
+  assert.deepEqual(detectDirectRetroCommand('/retro'), { command: 'retro', arg: '' });
+  assert.deepEqual(detectDirectRetroCommand('/retro 清理无效规则'), { command: 'retro', arg: '清理无效规则' });
+  assert.equal(detectDirectRetroCommand('/triage foo'), null);
+});
+
+test('computeRetroSelectionSummary and buildRetroApplyPayload strictly filter unchecked and unconfirmed secondary items', () => {
+  const empty = computeRetroSelectionSummary(SAMPLE_REPORT.proposals, {}, {});
+  assert.equal(empty.checkedCount, 0);
+  assert.equal(empty.readyToApplyCount, 0);
+  assert.equal(empty.pendingSecondaryCount, 0);
+
+  // Checked both, but secondary NOT confirmed on p-hook
+  const partial = computeRetroSelectionSummary(
+    SAMPLE_REPORT.proposals,
+    { 'p-crit': true, 'p-hook': true },
+    { 'p-hook': false },
+  );
+  assert.equal(partial.checkedCount, 2);
+  assert.equal(partial.readyToApplyCount, 1);
+  assert.equal(partial.pendingSecondaryCount, 1);
+
+  const payload = buildRetroApplyPayload({
+    workspaceId: 'ws-1',
+    proposals: SAMPLE_REPORT.proposals,
+    checkedMap: { 'p-crit': true, 'p-hook': true },
+    secondaryConfirmedMap: { 'p-hook': true },
+    glossaryAuthMap: {},
+  });
+  assert.deepEqual(payload.approvedIds, ['p-crit', 'p-hook']);
+  assert.deepEqual(payload.secondaryConfirmedIds, ['p-hook']);
+});
+
+test('upsertRetroCanvasNode projects a non-blocking Retro Proposal card onto canvas without duplicating', () => {
+  const first = upsertRetroCanvasNode([], 'ws-1', SAMPLE_REPORT);
+  assert.equal(first.length, 1);
+  assert.equal(first[0].id, 'retro:2026-11-30-sprint');
+  assert.equal(first[0].data.retroProposal?.report.slug, '2026-11-30-sprint');
+  assert.equal(first[0].data.retroProposal?.workspaceId, 'ws-1');
+
+  const updated = upsertRetroCanvasNode(first, 'ws-1', { ...SAMPLE_REPORT, appliedIds: ['p-crit'] });
+  assert.equal(updated.length, 1);
+  assert.deepEqual(updated[0].data.retroProposal?.report.appliedIds, ['p-crit']);
+});
