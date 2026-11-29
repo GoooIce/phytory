@@ -47,6 +47,13 @@ import {
   requestWaitWhat,
 } from '../lib/phytory-handoff-client.ts';
 import { ensureChiefOfStaffApi, upsertChiefCanvasNode } from '../lib/phytory-chief-client.ts';
+import {
+  createLoopApi,
+  detectDirectLoopMeCommand,
+  linkLoopToChiefProvenanceEdge,
+  upsertPeriodicLoopCanvasNode,
+  type LoopRouteRejectionError,
+} from '../lib/phytory-loops-client.ts';
 import type { DshPresetOption, DshSkillOption, HostModel } from '../lib/host-bridge.ts';
 
 type SkillFetchStatus = 'idle' | 'loading' | 'ok' | 'unavailable';
@@ -480,6 +487,66 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
           wbState.notify('success', `已钉选工作区长程主控台（共享 ${res.chief.wikiIndexPath}，不进阻塞 DAG）。`);
         } catch (caught) {
           setError(caught instanceof Error ? caught.message : String(caught));
+        } finally {
+          flight.current = false; setBusy(false);
+        }
+        return;
+      }
+    }
+
+    // `/loop-me`: creates a draft read-only Periodic Loop in `.phytory/artifacts/loops/`
+    // (or intercepts write/batch intent and guides promotion to `/software-factory`).
+    const loopMeCmd = detectDirectLoopMeCommand(text);
+    if (loopMeCmd) {
+      const initGate = detectWorkspaceInitGateTrigger(
+        text,
+        effectiveWsId,
+        wbState.phytorySnapshot?.initialized === true && wbState.phytorySnapshot.workspaceId === effectiveWsId,
+      );
+      if (initGate.required && initGate.command && initGate.reason) {
+        wbState.openWorkspaceInitPrompt({
+          command: initGate.command,
+          reason: initGate.reason,
+          pendingText: text,
+          sourceNodeId: nodeId,
+        });
+        return;
+      }
+      if (effectiveWsId) {
+        flight.current = true; setBusy(true); setError(null);
+        try {
+          const title = loopMeCmd.arg || '工作区百科只读巡检';
+          const isScheduleHint = /(?:每小时|每天|每周|定时|schedule|hourly|daily|weekly)/i.test(title);
+          const res = await createLoopApi({
+            workspaceId: effectiveWsId,
+            title,
+            description: loopMeCmd.arg || '定期只读巡检并推送决策简报，不改写源码、数据或工作项。',
+            trigger_type: isScheduleHint ? 'schedule' : 'event',
+            ...(isScheduleHint ? { interval_minutes: 60 } : { event_source: 'workspace-updated' }),
+            checkpoint_policy: 'push-right-brief',
+          });
+          useWorkbench.setState((state) => {
+            const nextNodes = upsertPeriodicLoopCanvasNode(state.nodes, res.loop);
+            const nextEdges = linkLoopToChiefProvenanceEdge(state.edges, nextNodes, res.loop);
+            return {
+              nodes: nextNodes,
+              edges: nextEdges,
+              selectedId: res.loop.nodeId,
+              selectedIds: [res.loop.nodeId],
+              dirty: true,
+              revision: state.revision + 1,
+            };
+          });
+          wbState.notify('success', `已创建周期循环草稿「${res.loop.spec.title}」（${res.loop.relativePath}），默认 draft，请先经边界确认后再启用。`);
+        } catch (caught) {
+          const routeErr = caught as LoopRouteRejectionError;
+          if (routeErr?.routeSuggestion?.targetSkill === 'software-factory') {
+            const guidance = `${routeErr.message}（推荐升格入口：/software-factory）`;
+            setError(guidance);
+            wbState.notify('error', guidance);
+          } else {
+            setError(caught instanceof Error ? caught.message : String(caught));
+          }
         } finally {
           flight.current = false; setBusy(false);
         }

@@ -92,6 +92,14 @@ function buildOverlayExtensionEntry(packId, manifest, versionDir) {
       ? manifest.skills.map((s) => ({ name: s.name || s.id })).filter((s) => s.name)
       : [];
 
+  const loopTemplates = Array.isArray(manifest.loopTemplates)
+    ? manifest.loopTemplates.map((tpl) => ({
+        ...structuredClone(tpl),
+        status: 'draft',
+        read_only: true,
+      }))
+    : [];
+
   return {
     id: packId,
     name: manifest.name || packId,
@@ -103,6 +111,7 @@ function buildOverlayExtensionEntry(packId, manifest, versionDir) {
       : {}),
     ledgerRoutes,
     presets,
+    loopTemplates,
     protocolPresets: ext.protocolPresets && typeof ext.protocolPresets === 'object'
       ? { ...ext.protocolPresets }
       : {},
@@ -112,6 +121,7 @@ function buildOverlayExtensionEntry(packId, manifest, versionDir) {
       ledgerRoutes: ledgerRoutes.filter((r) => typeof r === 'object'),
       presets: presetDescriptors,
       slashSkills,
+      loopTemplates,
     },
   };
 }
@@ -375,7 +385,8 @@ export function createDomainPackController({
         manifest.isolatedPanels ||
         manifest.skills ||
         manifest.examples ||
-        manifest.recordValidators
+        manifest.recordValidators ||
+        manifest.loopTemplates
       ) {
         domainExtensions.push(buildOverlayExtensionEntry(packId, manifest, versionDir));
       }

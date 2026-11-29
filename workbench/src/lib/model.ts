@@ -26,6 +26,7 @@ import type {
   WaitWhatExplanationResult,
 } from '../../../packages/workbench-protocols/src/phytory-handoff-contract.mjs';
 import type { ChiefOfStaffState } from '../../../packages/workbench-protocols/src/phytory-chief-contract.mjs';
+import type { PeriodicLoopCardState } from '../../../packages/workbench-protocols/src/phytory-loops-contract.mjs';
 import type { DomainDocReceipt } from '../../../packages/workbench-protocols/src/phytory-domain-docs.mjs';
 import type { DecisionSoFarEntry } from '../../../packages/workbench-protocols/src/phytory-wayfinder-contract.mjs';
 import type { DomainDocConflictBlockState } from './domain-model-session.ts';
@@ -220,6 +221,8 @@ export interface WorkbenchNodeData {
   handoffPacket?: HandoffPacket;
   handoffMarkdown?: string;
   chiefOfStaff?: ChiefOfStaffState;
+  /** Spec #33 / Ticket #50 / ADR-0006: non-blocking `/loop-me` Periodic Loop card state (outside work-item DAG). */
+  periodicLoop?: PeriodicLoopCardState;
   /** Spec #33 / ADR-0003: persisted view-only foreign keys (never Markdown truth). */
   workItemId?: string;
   phytoryRegionId?: string;
@@ -612,6 +615,7 @@ function nodeData(data: RawRecord): WorkbenchNodeData {
     ...(asRecord(data.handoffPacket) !== null ? { handoffPacket: data.handoffPacket as unknown as HandoffPacket } : {}),
     ...(typeof data.handoffMarkdown === 'string' ? { handoffMarkdown: data.handoffMarkdown } : {}),
     ...(asRecord(data.chiefOfStaff) !== null ? { chiefOfStaff: data.chiefOfStaff as unknown as ChiefOfStaffState } : {}),
+    ...(asRecord(data.periodicLoop) !== null ? { periodicLoop: data.periodicLoop as unknown as PeriodicLoopCardState } : {}),
     ...(text(data.workItemId) === null ? {} : { workItemId: text(data.workItemId) as string }),
     ...(text(data.phytoryRegionId) === null ? {} : { phytoryRegionId: text(data.phytoryRegionId) as string }),
     ...(text(data.phytoryPinnedArtifactPath) === null ? {} : { phytoryPinnedArtifactPath: text(data.phytoryPinnedArtifactPath) as string }),
