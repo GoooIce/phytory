@@ -1,8 +1,10 @@
 import { useMemo } from 'react';
-import { BaseEdge, EdgeLabelRenderer, type EdgeProps } from '@xyflow/react';
-import { routeEdge, type EdgePosition } from '../lib/edge-path.ts';
+import { BaseEdge, EdgeLabelRenderer, useInternalNode, type EdgeProps } from '@xyflow/react';
+import { routeEdge, type EdgePosition, type MeasuredRect } from '../lib/edge-path.ts';
 import { edgeKind, type WorkbenchEdgeData } from '../lib/model.ts';
 import { canReconnectEdge, mergeOrder } from '../lib/graph.ts';
+import { useZoomTier } from '../lib/use-zoom-tier.ts';
+import { clampZoom } from '../lib/zoom.ts';
 import { useWorkbench } from '../store.ts';
 import { Icon } from './icons.tsx';
 import type { WorkbenchFlowEdge } from './types.ts';
@@ -15,6 +17,16 @@ const EDGE_COLOR: Record<'structural' | 'reference' | 'watch' | 'derivation', st
   watch: '#dc2626',
   derivation: '#94a3b8',
 };
+
+function readMeasuredRect(internal: ReturnType<typeof useInternalNode>): MeasuredRect | undefined {
+  if (!internal) return undefined;
+  const width = internal.measured?.width;
+  const height = internal.measured?.height;
+  if (!width || !height || width <= 0 || height <= 0) return undefined;
+  const left = internal.internals.positionAbsolute.x;
+  const top = internal.internals.positionAbsolute.y;
+  return { left, right: left + width, top, bottom: top + height, height };
+}
 
 export function ThoughtEdgeView({
   id,
@@ -37,6 +49,9 @@ export function ThoughtEdgeView({
   const deleteEdges = useWorkbench((state) => state.deleteEdges);
   const editable = useWorkbench(state => !state.readOnly && !state.presentation);
   const zoom = useWorkbench(state => state.viewport.zoom);
+  const tier = useZoomTier();
+  const sourceInternal = useInternalNode(source);
+  const targetInternal = useInternalNode(target);
   const edgeData = (data ?? {}) as WorkbenchEdgeData;
   const wire = describeCanvasWire({ id, source, target, data: edgeData }, nodes);
   const derivation = wire.isDerivation;
@@ -44,6 +59,18 @@ export function ThoughtEdgeView({
   const kind = derivation ? 'derivation' : pendingReference ? 'reference' : edgeKind({ id, source, target, data: edgeData });
   const sourceNode = nodes.find((node) => node.id === source);
   const targetNode = nodes.find((node) => node.id === target);
+  const sourceRect = readMeasuredRect(sourceInternal);
+  const targetRect = readMeasuredRect(targetInternal);
+  const sourceRectLeft = sourceRect?.left;
+  const sourceRectRight = sourceRect?.right;
+  const sourceRectTop = sourceRect?.top;
+  const sourceRectBottom = sourceRect?.bottom;
+  const sourceRectHeight = sourceRect?.height;
+  const targetRectLeft = targetRect?.left;
+  const targetRectRight = targetRect?.right;
+  const targetRectTop = targetRect?.top;
+  const targetRectBottom = targetRect?.bottom;
+  const targetRectHeight = targetRect?.height;
   const routed = useMemo(() => routeEdge({
     sourceX,
     sourceY,
@@ -53,31 +80,64 @@ export function ThoughtEdgeView({
     targetPosition: (targetPosition as EdgePosition | undefined) ?? 'left',
     source: sourceNode,
     target: targetNode,
-  }), [sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, sourceNode, targetNode]);
+    sourceRect: sourceRectLeft !== undefined && sourceRectRight !== undefined && sourceRectTop !== undefined && sourceRectBottom !== undefined && sourceRectHeight !== undefined
+      ? { left: sourceRectLeft, right: sourceRectRight, top: sourceRectTop, bottom: sourceRectBottom, height: sourceRectHeight }
+      : undefined,
+    targetRect: targetRectLeft !== undefined && targetRectRight !== undefined && targetRectTop !== undefined && targetRectBottom !== undefined && targetRectHeight !== undefined
+      ? { left: targetRectLeft, right: targetRectRight, top: targetRectTop, bottom: targetRectBottom, height: targetRectHeight }
+      : undefined,
+  }), [
+    sourceX,
+    sourceY,
+    sourcePosition,
+    targetX,
+    targetY,
+    targetPosition,
+    sourceNode,
+    targetNode,
+    sourceRectLeft,
+    sourceRectRight,
+    sourceRectTop,
+    sourceRectBottom,
+    sourceRectHeight,
+    targetRectLeft,
+    targetRectRight,
+    targetRectTop,
+    targetRectBottom,
+    targetRectHeight,
+  ]);
   const mergeIndex = mergeOrder(id, edges);
 
   const style = selected
-    ? { stroke: '#6b5ce7', strokeWidth: 2.8, opacity: 1, strokeDasharray: kind === 'derivation' ? '3 4' : kind === 'watch' ? '2 4' : undefined }
+    ? { stroke: '#6b5ce7', opacity: 1, strokeDasharray: kind === 'derivation' ? '3 4' : kind === 'watch' ? '2 4' : undefined }
     : kind === 'derivation'
-      ? { stroke: EDGE_COLOR.derivation, strokeWidth: 1.6, opacity: 0.9, strokeDasharray: '3 4' }
+      ? { stroke: EDGE_COLOR.derivation, opacity: 0.9, strokeDasharray: '3 4' }
       : kind === 'reference'
-        ? { stroke: EDGE_COLOR.reference, strokeWidth: 1.9, opacity: 0.92 }
+        ? { stroke: EDGE_COLOR.reference, opacity: 0.92 }
         : kind === 'watch'
-          ? { stroke: EDGE_COLOR.watch, strokeWidth: 1.8, opacity: 0.9, strokeDasharray: '2 4' }
-          : { stroke: EDGE_COLOR.structural, strokeWidth: 1.8, opacity: 0.88 };
+          ? { stroke: EDGE_COLOR.watch, opacity: 0.9, strokeDasharray: '2 4' }
+          : { stroke: EDGE_COLOR.structural, opacity: 0.88 };
+
+  const effectiveMarkerEnd = kind === 'derivation'
+    ? undefined
+    : selected
+      ? 'url(#wb-arrow-selected)'
+      : markerEnd;
 
   return (
     <g
       data-workbench-edge-id={id}
       data-edge-kind={kind}
+      data-edge-mirrored={routed.mirrored ? 'true' : 'false'}
+      data-edge-corridor-y={routed.corridorY !== undefined ? String(Math.round(routed.corridorY)) : undefined}
       data-edge-used={wire.isUsedReference ? 'true' : undefined}
       data-used-ref-kind={edgeData.usedRefKind ?? undefined}
     >
       <BaseEdge
         path={routed.path}
         style={pathEmphasis ? { ...style, ...pathEmphasis } : style}
-        markerEnd={kind === 'derivation' ? undefined : markerEnd}
-        interactionWidth={interactionWidth ?? 20 / zoom}
+        markerEnd={effectiveMarkerEnd}
+        interactionWidth={interactionWidth ?? 20 / clampZoom(zoom)}
       />
       <path
         className={`wb-wire-motion-path${selected ? ' is-selected' : ''}`}
@@ -85,7 +145,7 @@ export function ThoughtEdgeView({
         pathLength={100}
         aria-hidden="true"
       />
-      {kind === 'derivation' ? (
+      {tier === 'work' && kind === 'derivation' ? (
         <EdgeLabelRenderer>
           <span
             className="wb-edge-scissors nodrag nopan"
@@ -103,7 +163,7 @@ export function ThoughtEdgeView({
           </span>
         </EdgeLabelRenderer>
       ) : null}
-      {mergeIndex >= 0 ? (
+      {tier === 'work' && mergeIndex >= 0 ? (
         <EdgeLabelRenderer>
           <div
             className="wb-edge-merge nodrag nopan"
@@ -119,7 +179,10 @@ export function ThoughtEdgeView({
         <EdgeLabelRenderer>
           <div
             className="wb-edge-chip nodrag nopan"
-            style={{ transform: `translate(-50%, -50%) translate(${routed.labelX}px, ${routed.labelY}px)` }}
+            data-workbench-edge-chip={id}
+            style={{
+              transform: `translate(-50%, -50%) translate(${routed.labelX}px, ${routed.labelY}px) scale(clamp(0.75, calc(1 / var(--wb-zoom, 1)), 3.6))`,
+            }}
           >
             <span className="wb-edge-chip-label">{wire.kindLabel}</span>
             {editable && !pendingReference && !derivation && canReconnectEdge({ id, source, target, data: data ?? {} }) ?

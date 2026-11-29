@@ -5,6 +5,7 @@ import {
   ReactFlow,
   ReactFlowProvider,
   SelectionMode,
+  useStore as useReactFlowStore,
   useStoreApi,
   useUpdateNodeInternals,
   type EdgeChange,
@@ -14,6 +15,7 @@ import {
   type OnMoveEnd,
   type ReactFlowInstance,
 } from '@xyflow/react';
+import { computeArrowMarkerSize } from '../lib/edge-path.ts';
 import { FRAME_DEFAULT_HEIGHT, FRAME_DEFAULT_WIDTH, NODE_WIDTH, canConnect, canReconnectEdge, connectionProblem, nodeRect } from '../lib/graph.ts';
 import { cardRenderWidth } from '../lib/canvas-card-layout.ts';
 import { decodeGraph, edgeKind, isContentKind, type WorkbenchEdge, type WorkbenchNode } from '../lib/model.ts';
@@ -21,6 +23,7 @@ import { collectLineagePath } from '../lib/lineage-path.ts';
 import { verificationPathEdges } from '../lib/verification-sources.ts';
 import { useZoomTier } from '../lib/use-zoom-tier.ts';
 import {
+  EXIT_OVERVIEW_ZOOM,
   ZOOM_MAX,
   ZOOM_MIN,
   clampZoom,
@@ -65,6 +68,30 @@ interface FoldChainData {
   expand: () => void;
 }
 
+function EdgeArrowDefs() {
+  const liveZoom = useReactFlowStore((state) => clampZoom(state.transform[2]));
+  const arrowSize = computeArrowMarkerSize(liveZoom, false);
+  const selectedArrowSize = computeArrowMarkerSize(liveZoom, true);
+  return (
+    <svg className="wb-edge-defs" aria-hidden="true" focusable="false">
+      <defs>
+        <marker id="wb-arrow-structural" viewBox="0 0 12 12" refX="10" refY="6" markerWidth={arrowSize} markerHeight={arrowSize} markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+          <path d="M 1 2 L 10 6 L 1 10 z" fill="#7c6ee6" />
+        </marker>
+        <marker id="wb-arrow-reference" viewBox="0 0 12 12" refX="10" refY="6" markerWidth={arrowSize} markerHeight={arrowSize} markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+          <path d="M 1 2 L 10 6 L 1 10 z" fill="#6b5ce7" />
+        </marker>
+        <marker id="wb-arrow-watch" viewBox="0 0 12 12" refX="10" refY="6" markerWidth={arrowSize} markerHeight={arrowSize} markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+          <path d="M 1 2 L 10 6 L 1 10 z" fill="#dc2626" />
+        </marker>
+        <marker id="wb-arrow-selected" viewBox="0 0 12 12" refX="10" refY="6" markerWidth={selectedArrowSize} markerHeight={selectedArrowSize} markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+          <path d="M 1 2 L 10 6 L 1 10 z" fill="#6b5ce7" />
+        </marker>
+      </defs>
+    </svg>
+  );
+}
+
 function FoldChainNodeCard({ fold }: { fold: FoldChainData }) {
   const tier = useZoomTier();
   return (
@@ -75,7 +102,7 @@ function FoldChainNodeCard({ fold }: { fold: FoldChainData }) {
       role="group"
       aria-label={`连续追问 ${fold.count} 轮`}
     >
-      <Handle type="target" position={Position.Left} id="in" isConnectable={false} className="wb-handle wb-handle--anchor" />
+      <Handle type="target" position={Position.Left} id="in" isConnectable={false} className="wb-handle wb-handle--anchor wb-handle--anchor-left" />
       {tier === 'overview' ? (
         <OverviewCardShell
           icon="layers"
@@ -103,7 +130,7 @@ function FoldChainNodeCard({ fold }: { fold: FoldChainData }) {
           <span>展开 · 连续追问 {fold.count} 轮</span>
         </button>
       )}
-      <Handle type="source" position={Position.Right} id="out" isConnectable={false} className="wb-handle wb-handle--anchor" />
+      <Handle type="source" position={Position.Right} id="out" isConnectable={false} className="wb-handle wb-handle--anchor wb-handle--anchor-right" />
     </article>
   );
 }
@@ -169,13 +196,12 @@ function flowEdge(
   lineageState: 'none' | 'active' | 'muted' = 'none',
 ): WorkbenchFlowEdge {
   const kind = edgeKind(edge);
-  const style = onVerificationPath
-    ? { stroke: 'var(--wb-accent)', strokeWidth: 3, opacity: 1 }
-    : lineageState === 'active'
-      ? { stroke: 'var(--wb-accent)', strokeWidth: 2.6, opacity: 1 }
-      : lineageState === 'muted'
-        ? { opacity: 0.24 }
-        : undefined;
+  const emphasized = onVerificationPath || lineageState === 'active';
+  const style = emphasized
+    ? { stroke: 'var(--wb-accent)', opacity: 1 }
+    : lineageState === 'muted'
+      ? { opacity: 0.24 }
+      : undefined;
   const pendingRef = isBranchReferenceEdge(edge, nodes);
   const targetHandle = pendingRef ? 'material-in' : kind === 'reference' ? 'used-in' : kind === 'structural' ? 'in' : 'left';
   return {
@@ -190,7 +216,7 @@ function flowEdge(
     data: edge.data,
     markerEnd: `url(#wb-arrow-${onVerificationPath || lineageState === 'active' || pendingRef ? 'reference' : kind})`,
     ...(style ? { style } : {}),
-    className: `wb-edge wb-edge--${kind}${edge.data.isEvidenceLineage === true ? ' wb-edge--lineage' : ''}${lineageState === 'muted' ? ' is-lineage-muted' : ''}`,
+    className: `wb-edge wb-edge--${kind}${emphasized ? ' is-emphasized' : ''}${edge.data.isEvidenceLineage === true ? ' wb-edge--lineage' : ''}${lineageState === 'muted' ? ' is-lineage-muted' : ''}`,
   };
 }
 
@@ -247,6 +273,7 @@ function CanvasSurface() {
     // it also removes touch listeners and stops auto-pan after cancellation.
     flow.domNode?.getRootNode().dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
     wireGesture.current = null;
+    setWiring(false);
   }, [flowStore]);
   useEffect(() => { cancelWire(); }, [projectId, source, readOnly, presentation, cancelWire]);
   useEffect(() => {
@@ -568,13 +595,28 @@ function CanvasSurface() {
     const rect = nodeRect(node);
     const availableWidth = Math.max(1, safe.right - safe.left);
     const availableHeight = Math.max(1, safe.bottom - safe.top);
+    if (node.data.kind === 'frame') {
+      const internal = flowStore.getState().nodeLookup.get(node.id);
+      const width = Math.max(1, internal?.measured?.width ?? rect.width);
+      const height = Math.max(1, internal?.measured?.height ?? rect.height);
+      const zoom = clampZoom(Math.min(1.2, Math.min(availableWidth / width, availableHeight / height) * 0.92));
+      const next = {
+        x: safe.left + availableWidth / 2 - (rect.x + width / 2) * zoom,
+        y: safe.top + availableHeight / 2 - (rect.y + height / 2) * zoom,
+        zoom,
+      };
+      await instance.setViewport(next, { duration: 250 });
+      syncCssZoom(zoom);
+      setViewport(next);
+      setCameraReady(true);
+      return;
+    }
     const fitZoom = Math.min(availableWidth / rect.width, availableHeight / rect.height);
     const composed = node.data.canvasResearchView !== undefined;
-    // P0-1 requires the camera to reach a work tier. Keep the current zoom
-    // when it is already >= 1, but shrink only if the card cannot fit.
+    // Focus smoothly zooms back to work tier (>= 0.85, normally 1.0).
     let zoom = Math.max(1, Math.min(instance.getZoom(), ZOOM_MAX, fitZoom));
-    if (composed) zoom = Math.max(ZOOM_MIN, Math.min(1, availableWidth / rect.width));
-    else if (node.data.researchOpportunity) zoom = Math.max(ZOOM_MIN, Math.min(Math.max(1, instance.getZoom()), ZOOM_MAX, fitZoom));
+    if (composed) zoom = Math.max(EXIT_OVERVIEW_ZOOM, Math.min(1, availableWidth / rect.width));
+    else if (node.data.researchOpportunity) zoom = Math.max(EXIT_OVERVIEW_ZOOM, Math.min(Math.max(1, instance.getZoom()), ZOOM_MAX, fitZoom));
     const next = {
       x: safe.left + availableWidth / 2 - (rect.x + rect.width / 2) * zoom,
       // 展示视图内部可滚动，定位时让标题与滚动区域从画布顶部可达。
@@ -585,7 +627,7 @@ function CanvasSurface() {
     syncCssZoom(zoom);
     setViewport(next);
     setCameraReady(true);
-  }, [safeRect, setViewport, syncCssZoom]);
+  }, [flowStore, safeRect, setViewport, syncCssZoom]);
 
   const onNodesChange = useCallback((changes: NodeChange<WorkbenchFlowNode>[]) => {
     const selectChanges = changes.filter((change) => change.type === 'select');
@@ -919,19 +961,7 @@ function CanvasSurface() {
       data-workbench-zoom-tier={tier}
       data-workbench-surface-width={Math.round(surfaceWidth)}
     >
-      <svg className="wb-edge-defs" aria-hidden="true" focusable="false">
-        <defs>
-          <marker id="wb-arrow-structural" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-            <path d="M0 0L8 4L0 8z" fill="#a79fb3" />
-          </marker>
-          <marker id="wb-arrow-reference" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-            <path d="M0 0L8 4L0 8z" fill="#6b5ce7" />
-          </marker>
-          <marker id="wb-arrow-watch" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-            <path d="M0 0L8 4L0 8z" fill="#dc2626" />
-          </marker>
-        </defs>
-      </svg>
+      <EdgeArrowDefs />
       {!readOnly ? (
         <CanvasToolbar
           lineageActive={lineageActive}
@@ -1091,8 +1121,9 @@ function CanvasSurface() {
               }
             } finally { wireGesture.current = null; }
           }}
-          onClickConnectStart={beginWire}
+          onClickConnectStart={() => { setWiring(true); beginWire(); }}
           onClickConnectEnd={(event) => {
+            setWiring(false);
             const from = flowStore.getState().connectionClickStartHandle;
             const handle = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-handleid]');
             if (from && handle && !wireGesture.current?.committed) {

@@ -462,7 +462,12 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
 
   return <div className={`wb-node wb-node--thought wb-node--composed wb-node--${tier} wb-composed-view${selected ? ' is-selected' : ''}`}
     data-workbench-node-id={id} data-canvas-composed-view={id} data-composed-view-id={view?.viewId} data-node-tier={tier} role="group" tabIndex={0}
-    aria-label="禾络研究视图" onClick={() => useWorkbench.getState().select(id)} onKeyDown={event => {
+    aria-label="禾络研究视图" onClick={() => useWorkbench.getState().select(id)}
+    onDoubleClick={(event) => {
+      if ((event.target as HTMLElement).closest('button,input,textarea,a,summary,.nodrag')) return;
+      useWorkbench.getState().focusNode(id);
+    }}
+    onKeyDown={event => {
       if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) {
         event.preventDefault(); useWorkbench.getState().select(id);
       }
