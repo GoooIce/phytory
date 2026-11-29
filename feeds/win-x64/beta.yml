@@ -1,0 +1,9 @@
+version: 0.1.0-beta.5
+files:
+  - url: https://github.com/GoooIce/phytory/releases/download/v0.1.0-beta.5/Phytory-0.1.0-beta.5-win-x64-setup.exe
+    sha512: 5fkvWmVrS44EvFdHJSVVXt7XrztThRjBFFBwovaCf4vMqg+HK2zJucWRkhJku6wgeqB1/cD+LL8sDD1yj2mYxg==
+    size: 380116380
+    blockMapSize: 349866
+path: https://github.com/GoooIce/phytory/releases/download/v0.1.0-beta.5/Phytory-0.1.0-beta.5-win-x64-setup.exe
+sha512: 5fkvWmVrS44EvFdHJSVVXt7XrztThRjBFFBwovaCf4vMqg+HK2zJucWRkhJku6wgeqB1/cD+LL8sDD1yj2mYxg==
+releaseDate: '2026-11-28T22:39:32.015Z'

@@ -1,0 +1,11 @@
+version: 0.1.0-beta.5
+files:
+  - url: https://github.com/GoooIce/phytory/releases/download/v0.1.0-beta.5/Phytory-0.1.0-beta.5-mac-arm64.zip
+    sha512: Sk5xOQ4zJCBbYA//CnDGmYJe5a4fsOUelMrOFwYOpIbeC+KCZTS/HGH1ZormTr7l6JMnGIhDH59Gkue/zsBI8g==
+    size: 464605568
+  - url: https://github.com/GoooIce/phytory/releases/download/v0.1.0-beta.5/Phytory-0.1.0-beta.5-mac-arm64.dmg
+    sha512: 7on47vg1bNK0HraAGjLk5w71IqKJPA4JFtj+CH0tN47fbwmkoouUyR8jPYPh9J+AXrmhj7869HzjfcPj6IJOcg==
+    size: 813635968
+path: https://github.com/GoooIce/phytory/releases/download/v0.1.0-beta.5/Phytory-0.1.0-beta.5-mac-arm64.zip
+sha512: Sk5xOQ4zJCBbYA//CnDGmYJe5a4fsOUelMrOFwYOpIbeC+KCZTS/HGH1ZormTr7l6JMnGIhDH59Gkue/zsBI8g==
+releaseDate: '2026-11-28T23:48:32.345Z'
