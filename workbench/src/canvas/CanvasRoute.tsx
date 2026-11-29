@@ -738,9 +738,11 @@ function CanvasSurface() {
         return;
       }
       if (composerEntry !== null) return;
+      const modalState = useWorkbench.getState();
+      if (modalState.deleteBoundaryConfirm !== null || modalState.confirmRequest !== null) return;
       const origin = event.composedPath()[0] ?? event.target;
       const target = origin instanceof Element ? origin : null;
-      if (target?.closest('input,textarea,select,[contenteditable="true"]')) return;
+      if (target?.closest('input,textarea,select,[contenteditable="true"],dialog,[data-confirm-dialog]')) return;
       if (target?.closest('[data-inspector-panel], [data-timeline-bar]')) return;
       const meta = event.metaKey || event.ctrlKey;
       if (meta && event.key.toLowerCase() === 'z') {

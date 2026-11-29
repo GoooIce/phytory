@@ -674,7 +674,11 @@ export async function sendDshTurn(
       }
 
       accepted = true;
-      await patchNode({ questionDraft: undefined }, true);
+      await patchNode({
+        questionDraft: undefined,
+        researchPending: undefined,
+        researchDelivery: undefined,
+      }, true);
       activeTurnControls.set(nodeId, {
         cancel: async () => {
           if (observer?.cancel) return observer.cancel();
@@ -881,6 +885,36 @@ export async function syncDshTurnFromSession(nodeId: string): Promise<'completed
 export function canCancelDshTurn(nodeId: string): boolean {
   if (activeTurnControls.has(nodeId)) return true;
   return typeof window !== 'undefined' && typeof window.__dshThoughtDagHost?.canvasExecution?.cancel === 'function';
+}
+
+/** Stop an in-flight dsh turn during boundary-confirmed node deletion without writing an error state first. */
+export async function stopDshTurnForDeletion(
+  nodeId: string,
+  fallbackSessionId?: string,
+): Promise<{ ok: boolean; error?: string }> {
+  const state = useWorkbench.getState();
+  const node = state.nodes.find((item) => item.id === nodeId);
+  const sessionId = node?.data.dshSessionId ?? fallbackSessionId;
+  const active = activeTurnControls.get(nodeId);
+  if (active) {
+    const res = await active.cancel();
+    if (!res.ok) return res;
+    active.stopPolling();
+    activeTurnControls.delete(nodeId);
+    setNodeTurnTrail(nodeId, []);
+    return { ok: true };
+  }
+  if (!sessionId) {
+    setNodeTurnTrail(nodeId, []);
+    return { ok: true };
+  }
+  if (typeof window !== 'undefined' && typeof window.__dshThoughtDagHost?.canvasExecution?.cancel === 'function') {
+    const res = await window.__dshThoughtDagHost.canvasExecution.cancel(sessionId);
+    if (!res.ok) return res;
+    setNodeTurnTrail(nodeId, []);
+    return { ok: true };
+  }
+  return { ok: false, error: '当前 dsh 宿主版本暂不支持画布直停，请先在 dsh 会话停止后再删除' };
 }
 
 /** Stop an in-flight dsh turn from the canvas without discarding prior completed tool outputs. */

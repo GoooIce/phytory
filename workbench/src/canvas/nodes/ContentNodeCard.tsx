@@ -339,7 +339,10 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
       useWorkbench.getState().select(id);
     } else if (event.key === 'Delete' || event.key === 'Backspace') {
       event.preventDefault();
-      deleteNodes([id]);
+      event.stopPropagation();
+      const state = useWorkbench.getState();
+      if (state.selectedIds.includes(id)) state.deleteSelection();
+      else deleteNodes([id]);
     }
   };
 

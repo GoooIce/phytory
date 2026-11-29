@@ -166,6 +166,8 @@ test('consultation deletion before admission prevents submission', async t => {
   const dispatch = dispatchCanvasRequest(origin.nodeId, draft.contextText);
   await observing.promise;
   useWorkbench.getState().deleteNodes([origin.nodeId]);
+  assert.ok(useWorkbench.getState().deleteBoundaryConfirm);
+  void useWorkbench.getState().confirmDeleteBoundary();
   await waitForCondition(() => !useWorkbench.getState().nodes.some(node => node.id === origin.nodeId), 'delete before admission');
   release.resolve();
   await dispatch;
@@ -199,6 +201,8 @@ test('consultation deletion after admission waits for native cancellation', asyn
   } } } });
   await dispatchCanvasRequest(origin.nodeId, draft.contextText);
   useWorkbench.getState().deleteNodes([origin.nodeId]);
+  assert.ok(useWorkbench.getState().deleteBoundaryConfirm);
+  void useWorkbench.getState().confirmDeleteBoundary();
   await new Promise(resolve => setTimeout(resolve, 40));
   assert.ok(useWorkbench.getState().nodes.some(node => node.id === origin.nodeId), 'do not remove owner before cancellation');
   assert.equal(cancels, 1);
@@ -480,6 +484,8 @@ test('deleting an active source request waits for native cancellation and never 
   await dispatchCanvasRequest(origin.nodeId, draft.contextText);
   await observed.promise;
   useWorkbench.getState().deleteNodes([origin.nodeId]);
+  assert.ok(useWorkbench.getState().deleteBoundaryConfirm);
+  void useWorkbench.getState().confirmDeleteBoundary();
   assert.ok(useWorkbench.getState().nodes.some(node => node.id === origin.nodeId), 'request stays visible until native stop is acknowledged');
   await cancelling.promise;
   const other = await savedRequest('Other canvas', 'opportunity-delete');
@@ -1050,6 +1056,8 @@ test('deleting a source request while its native observer is opening prevents ad
   assert.equal(receipt.sessionId, 'native-observer-delay');
   assert.equal(receipt.requestId, undefined);
   useWorkbench.getState().deleteNodes([origin.nodeId]);
+  assert.ok(useWorkbench.getState().deleteBoundaryConfirm);
+  void useWorkbench.getState().confirmDeleteBoundary();
   await new Promise(resolve => setTimeout(resolve, 30));
   const deletedBeforeObserverReturned = !useWorkbench.getState().nodes.some(node => node.id === origin.nodeId);
   releaseObserve.resolve();
@@ -1097,6 +1105,8 @@ test('deleting during the request identity save stops admission before the host 
   }}}});
   const dispatch=dispatchCanvasRequest(origin.nodeId,draft.contextText);await saving.promise;
   useWorkbench.getState().deleteNodes([origin.nodeId]);
+  assert.ok(useWorkbench.getState().deleteBoundaryConfirm);
+  void useWorkbench.getState().confirmDeleteBoundary();
   await new Promise(resolve=>setTimeout(resolve,30));
   const deletedBeforeSave=!useWorkbench.getState().nodes.some(node=>node.id===origin.nodeId);
   releaseSave.resolve();await dispatch;
@@ -1119,7 +1129,10 @@ test('deletion waits for an in-flight admission to settle and then checks native
   t.after(()=>{globalThis.fetch=oldFetch});
   Object.defineProperty(globalThis,'window',{configurable:true,value:{__dshThoughtDagHost:{canvasExecution:{create:async()=> 'native-admitting',observe:async()=>({release(){},answerApproval:async()=>{},submit:async(_text:string,beforePrompt:(id:string)=>Promise<void>)=>{await beforePrompt('rpc-admitting');admitting.resolve();await releaseAdmission.promise;return {accepted:true}}})}}}});
   const dispatch=dispatchCanvasRequest(origin.nodeId,draft.contextText);await admitting.promise;
-  useWorkbench.getState().deleteNodes([origin.nodeId]);await new Promise(resolve=>setTimeout(resolve,30));
+  useWorkbench.getState().deleteNodes([origin.nodeId]);
+  assert.ok(useWorkbench.getState().deleteBoundaryConfirm);
+  void useWorkbench.getState().confirmDeleteBoundary();
+  await new Promise(resolve=>setTimeout(resolve,30));
   assert.equal(cancellationCalls,0,'do not forge or race a cancel before admission settles');
   assert.ok(useWorkbench.getState().nodes.some(node=>node.id===origin.nodeId),'request remains until cancellation acknowledgment');
   releaseAdmission.resolve();await dispatch;await cancelled.promise;
@@ -1142,6 +1155,8 @@ test('a cold-restored opportunity with missing request identity remains visible 
   globalThis.fetch=async()=>{requests++;throw Error('unexpected network request')};t.after(()=>{globalThis.fetch=oldFetch});
   await assert.rejects(stopOpportunityTasksForDeletion(origin.projectId,[origin.nodeId]),/身份|未确认|停止/);
   useWorkbench.getState().deleteNodes([origin.nodeId]);
+  assert.ok(useWorkbench.getState().deleteBoundaryConfirm);
+  void useWorkbench.getState().confirmDeleteBoundary();
   assert.match(await notification.promise,/身份|未确认|停止/);
   assert.ok(useWorkbench.getState().nodes.some(node=>node.id===origin.nodeId));
   assert.equal(await useWorkbench.getState().deleteCanvas(origin.projectId),false);
@@ -1216,6 +1231,8 @@ test('undo hiding an admitted opportunity receipt still requires native cancella
   useWorkbench.getState().updateNodeData(origin.nodeId,{canvasExecution:undefined},false);
   assert.equal(useWorkbench.getState().nodes.find(node=>node.id===origin.nodeId)?.data.canvasExecution,undefined);
   useWorkbench.getState().deleteNodes([origin.nodeId]);
+  assert.ok(useWorkbench.getState().deleteBoundaryConfirm);
+  void useWorkbench.getState().confirmDeleteBoundary();
   for(let i=0;i<30&&!cancelCalls;i++)await new Promise(resolve=>setImmediate(resolve));
   const keptUntilCancel=useWorkbench.getState().nodes.some(node=>node.id===origin.nodeId);
   allowCancel.resolve();
