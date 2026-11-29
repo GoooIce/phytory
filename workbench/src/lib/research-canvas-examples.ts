@@ -118,13 +118,13 @@ export function installResearchCanvasExample(
         {
           id: pdfId,
           position: { x: 40, y: baseY + 10 },
-          width: 310,
+          width: 408,
           data: { kind: 'file', question: '样本计数记录.pdf', attachmentNames: ['样本计数记录.pdf'] },
         },
         {
           id: quoteId,
           position: { x: 240, y: baseY + 55 },
-          width: 330,
+          width: 408,
           data: {
             kind: 'note',
             question: '每组内，同一编号的重复记录只计一次。',
@@ -134,7 +134,7 @@ export function installResearchCanvasExample(
         {
           id: cropId,
           position: { x: 370, y: baseY + 280 },
-          width: 340,
+          width: 408,
           data: {
             kind: 'note',
             question: '图 1 去重后的记录数（甲组 12 条，乙组 18 条）',

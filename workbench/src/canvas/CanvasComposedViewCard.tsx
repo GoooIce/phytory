@@ -36,6 +36,10 @@ import { ResearchVerificationBranch } from './ResearchVerificationBranch.tsx';
 import { ResearchPreview } from './ResearchPreview.tsx';
 import type { WorkbenchCardProps } from './types.ts';
 import css from './canvas-composed-view.css?inline';
+import { useZoomTier } from '../lib/use-zoom-tier.ts';
+import { Icon } from './icons.tsx';
+import { OverviewCardShell } from './nodes/OverviewCardShell.tsx';
+import { buildForestThumbModel, type ComposedViewOverviewThumbModel } from '../lib/composed-view-thumb.ts';
 
 const surfaceId = 'composed-view';
 const catalogId = 'urn:genieyumi:canvas-composed-view:1';
@@ -366,35 +370,136 @@ function ComposedSurface({ view, receipt }: { view: SavedCanvasView; receipt: Ca
   </div>;
 }
 
+function ComposedViewOverviewThumb({ model }: { model: ComposedViewOverviewThumbModel }) {
+  if (model.kind === 'forest') {
+    const padX = 18;
+    const width = 360;
+    const height = 64;
+    const plotW = width - padX * 2;
+    const toX = (ratio: number) => padX + ratio * plotW;
+    const zeroX = toX(model.zeroRatio);
+    const step = height / (model.rows.length + 1);
+    return (
+      <div className="wb-composed-overview-thumb" data-composed-overview-thumb="forest" aria-label={`组合视图图表缩略图：${model.title}`}>
+        <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={model.title} preserveAspectRatio="xMidYMid meet">
+          <line x1={zeroX} x2={zeroX} y1={6} y2={height - 6} stroke="#94a3b8" strokeWidth="1.5" strokeDasharray="3 3" />
+          {model.rows.map((row, idx) => {
+            const y = step * (idx + 1);
+            const tone = row.decision === 'keep' ? '#047857' : row.decision === 'drop' ? '#b91c1c' : '#0284c7';
+            return (
+              <g key={row.id}>
+                <line x1={padX} x2={width - padX} y1={y} y2={y} stroke="#e2e8f0" strokeWidth="1" />
+                {row.ciLowRatio !== null && row.ciHighRatio !== null ? (
+                  <line x1={toX(row.ciLowRatio)} x2={toX(row.ciHighRatio)} y1={y} y2={y} stroke={tone} strokeWidth="2.5" strokeLinecap="round" />
+                ) : null}
+                {row.effectRatio !== null ? (
+                  <circle cx={toX(row.effectRatio)} cy={y} r="4" fill={tone} />
+                ) : null}
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+    );
+  }
+
+  const slotCount = Math.max(1, Math.min(4, model.slotCount));
+  const isRow = model.layout === 'row';
+  return (
+    <div className="wb-composed-overview-thumb" data-composed-overview-thumb="slots" aria-label={`组合视图结构缩略图（${model.slotCount} 个分区）`}>
+      <svg viewBox="0 0 360 64" role="img" aria-label={`组合视图 · ${model.slotCount} 个分区`} preserveAspectRatio="xMidYMid meet">
+        {Array.from({ length: slotCount }, (_, idx) => {
+          if (isRow) {
+            const gap = 8;
+            const totalW = 340 - gap * (slotCount - 1);
+            const w = totalW / slotCount;
+            const x = 10 + idx * (w + gap);
+            return <rect key={idx} x={x} y={10} width={w} height={44} rx="5" fill="#e0f2fe" stroke="#7dd3fc" strokeWidth="1.5" />;
+          }
+          const gap = 6;
+          const totalH = 48 - gap * (slotCount - 1);
+          const h = Math.max(8, totalH / slotCount);
+          const y = 8 + idx * (h + gap);
+          return <rect key={idx} x={10} y={y} width={340} height={h} rx="4" fill="#e0f2fe" stroke="#7dd3fc" strokeWidth="1.5" />;
+        })}
+      </svg>
+    </div>
+  );
+}
+
 export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProps) {
+  const tier = useZoomTier();
   const projectId = useWorkbench(state => state.projectId);
   const nodes = useWorkbench(state => state.nodes);
   const view = savedCanvasView(data.canvasResearchView);
   const receipt = view?.declarations.at(-1);
-  const available = view && receipt && id === canvasViewNodeId(view.ownerNodeId, view.viewId)
-    && view.projectId === projectId && canvasViewRequest(nodes, view.projectId, receipt);
-  return <div className={`wb-node wb-node--thought wb-composed-view${selected ? ' is-selected' : ''}`}
-    data-workbench-node-id={id} data-canvas-composed-view={id} data-composed-view-id={view?.viewId} role="group" tabIndex={0}
+  const available = Boolean(view && receipt && id === canvasViewNodeId(view.ownerNodeId, view.viewId)
+    && view.projectId === projectId && canvasViewRequest(nodes, view.projectId, receipt));
+
+  const overviewThumb = useMemo<ComposedViewOverviewThumbModel>(() => {
+    if (available && view && receipt) {
+      const components = canvasViewOrder(view, receipt);
+      for (const component of components) {
+        if (!['figure', 'reading', 'preset'].includes(component.kind)) continue;
+        const material = resolveCanvasViewMaterial(nodes, view, receipt, component);
+        if (material.issue || !material.record) continue;
+        const figure = canvasViewFigure(material.record);
+        if ('plot' in figure && figure.plot && figure.plot.rows.length > 0) {
+          const model = buildForestThumbModel(figure.plot.title, figure.plot.rows);
+          if (model) return model;
+        }
+      }
+      return { kind: 'slots', slotCount: components.length, layout: receipt.declaration.layout };
+    }
+    return { kind: 'slots', slotCount: 1, layout: 'column' };
+  }, [available, nodes, receipt, view]);
+
+  const overviewTitle = (overviewThumb.kind === 'forest' && overviewThumb.title)
+    || data.question
+    || data.topic
+    || view?.viewId
+    || '禾络研究视图';
+
+  return <div className={`wb-node wb-node--thought wb-node--composed wb-node--${tier} wb-composed-view${selected ? ' is-selected' : ''}`}
+    data-workbench-node-id={id} data-canvas-composed-view={id} data-composed-view-id={view?.viewId} data-node-tier={tier} role="group" tabIndex={0}
     aria-label="禾络研究视图" onClick={() => useWorkbench.getState().select(id)} onKeyDown={event => {
       if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) {
         event.preventDefault(); useWorkbench.getState().select(id);
       }
     }}>
     <style>{css}</style>
-    <header className="wb-node-head drag-handle"><span className="wb-pill wb-pill--material">禾络研究视图</span>
-      {available && <CanvasComposedViewControls nodeId={id} view={view} />}
-    </header>
-    <div className="wb-composed-body nodrag nopan nowheel" onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
-      {available ? <>
-        <details className="wb-composed-origin"><summary>展示声明与原生回合</summary>
-          <p data-composed-view-identity="">{view.viewId}</p>
-          <p>请求 {receipt.requestId} · 尝试 {receipt.attemptId} · 第 {receipt.turn} 回合 · 调用 {receipt.callId}</p>
-          <button type="button" className="wb-source-link" onClick={() => useWorkbench.getState().focusNode(view.ownerNodeId)}>回到原请求</button>
-        </details>
-        <ComposedSurface view={view} receipt={receipt} />
-        <CanvasViewComparison nodeId={id} view={view} />
-        {view.declarations.slice(0, -1).map(previous => <DeclarationHistory key={previous.callId} view={view} receipt={previous} />)}
-      </> : <p role="status">无法核对视图声明对应的项目、请求或执行尝试。</p>}
-    </div>
+    {tier === 'overview' ? (
+      <OverviewCardShell
+        icon="chart"
+        tone="composed"
+        title={overviewTitle}
+        status={available ? 'done' : 'stale'}
+        statusLabel={available ? '研究视图已核对' : '视图待核对'}
+      >
+        <ComposedViewOverviewThumb model={overviewThumb} />
+      </OverviewCardShell>
+    ) : (
+      <>
+        <header className="wb-node-head drag-handle">
+          <span className="wb-node-mark" data-tone="composed" aria-hidden="true">
+            <Icon name="chart" size={16} />
+          </span>
+          <span className="wb-pill wb-pill--material">禾络研究视图</span>
+          {available && view && <CanvasComposedViewControls nodeId={id} view={view} />}
+        </header>
+        <div className="wb-composed-body nodrag nopan nowheel" onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
+          {available && view && receipt ? <>
+            <details className="wb-composed-origin"><summary>展示声明与原生回合</summary>
+              <p data-composed-view-identity="">{view.viewId}</p>
+              <p>请求 {receipt.requestId} · 尝试 {receipt.attemptId} · 第 {receipt.turn} 回合 · 调用 {receipt.callId}</p>
+              <button type="button" className="wb-source-link" onClick={() => useWorkbench.getState().focusNode(view.ownerNodeId)}>回到原请求</button>
+            </details>
+            <ComposedSurface view={view} receipt={receipt} />
+            <CanvasViewComparison nodeId={id} view={view} />
+            {view.declarations.slice(0, -1).map(previous => <DeclarationHistory key={previous.callId} view={view} receipt={previous} />)}
+          </> : <p role="status">无法核对视图声明对应的项目、请求或执行尝试。</p>}
+        </div>
+      </>
+    )}
   </div>;
 }

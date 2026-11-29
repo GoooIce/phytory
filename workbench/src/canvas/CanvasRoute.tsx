@@ -14,7 +14,8 @@ import {
   type OnMoveEnd,
   type ReactFlowInstance,
 } from '@xyflow/react';
-import { canConnect, canReconnectEdge, connectionProblem, nodeRect, nodeWidth } from '../lib/graph.ts';
+import { FRAME_DEFAULT_HEIGHT, FRAME_DEFAULT_WIDTH, NODE_WIDTH, canConnect, canReconnectEdge, connectionProblem, nodeRect } from '../lib/graph.ts';
+import { cardRenderWidth } from '../lib/canvas-card-layout.ts';
 import { decodeGraph, edgeKind, isContentKind, type WorkbenchEdge, type WorkbenchNode } from '../lib/model.ts';
 import { collectLineagePath } from '../lib/lineage-path.ts';
 import { verificationPathEdges } from '../lib/verification-sources.ts';
@@ -57,30 +58,59 @@ import { researchCanvasExample } from '../lib/research-canvas-examples.ts';
 import { addBranchReference, isBranchReferenceEdge, openBranchDraft, openConsultationDraft, removeBranchReference, wireReferenceToFollowUp } from '../lib/canvas-branch-references.ts';
 import { collectFoldableChains } from '../lib/canvas-fold-chains.ts';
 import { Handle, Position } from '@xyflow/react';
+import { OverviewCardShell } from './nodes/OverviewCardShell.tsx';
 
 interface FoldChainData {
   count: number;
   expand: () => void;
 }
 
-const NodeDispatch = memo(function NodeDispatch(props: NodeProps<WorkbenchFlowNode>) {
-  const fold = (props.data as unknown as { foldChain?: FoldChainData }).foldChain;
-  if (fold) {
-    return (
-      <article className="wb-node wb-node--folded" data-fold-chain={fold.count}>
-        <Handle type="target" position={Position.Left} id="in" isConnectable={false} className="wb-handle wb-handle--anchor" />
+function FoldChainNodeCard({ fold }: { fold: FoldChainData }) {
+  const tier = useZoomTier();
+  return (
+    <article
+      className={`wb-node wb-node--folded wb-node--${tier}`}
+      data-fold-chain={fold.count}
+      data-node-tier={tier}
+      role="group"
+      aria-label={`连续追问 ${fold.count} 轮`}
+    >
+      <Handle type="target" position={Position.Left} id="in" isConnectable={false} className="wb-handle wb-handle--anchor" />
+      {tier === 'overview' ? (
+        <OverviewCardShell
+          icon="layers"
+          tone="fold"
+          title={`连续追问 ${fold.count} 轮`}
+          trailing={(
+            <button
+              type="button"
+              className="wb-toolbar-btn wb-fold-expand-btn nodrag nopan"
+              data-fold-expand=""
+              onClick={event => { event.stopPropagation(); fold.expand(); }}
+            >
+              展开
+            </button>
+          )}
+        />
+      ) : (
         <button
           type="button"
           className="wb-toolbar-btn wb-fold-expand-btn nodrag nopan"
           data-fold-expand=""
           onClick={event => { event.stopPropagation(); fold.expand(); }}
         >
-          展开 · 连续追问 {fold.count} 轮
+          <Icon name="layers" size={14} />
+          <span>展开 · 连续追问 {fold.count} 轮</span>
         </button>
-        <Handle type="source" position={Position.Right} id="out" isConnectable={false} className="wb-handle wb-handle--anchor" />
-      </article>
-    );
-  }
+      )}
+      <Handle type="source" position={Position.Right} id="out" isConnectable={false} className="wb-handle wb-handle--anchor" />
+    </article>
+  );
+}
+
+const NodeDispatch = memo(function NodeDispatch(props: NodeProps<WorkbenchFlowNode>) {
+  const fold = (props.data as unknown as { foldChain?: FoldChainData }).foldChain;
+  if (fold) return <FoldChainNodeCard fold={fold} />;
   if (props.data.canvasResearchView !== undefined) return <CanvasComposedViewCard {...props} />;
   if (researchCanvasExample({ data: props.data })?.completed) return <ThoughtNodeCard {...props} />;
   if (props.data.questionDraft && (!props.data.dshTurnState || props.data.dshTurnState === 'draft')) {
@@ -100,6 +130,7 @@ const edgeTypes = { workbenchEdge: ThoughtEdgeView };
 function flowNode(
   node: WorkbenchNode,
   selected: boolean,
+  tier: ZoomTier,
   measured?: WorkbenchFlowNode['measured'],
   faded = false,
   wireEndpoint = false,
@@ -107,11 +138,12 @@ function flowNode(
   const view = savedCanvasView(node.data.canvasResearchView);
   const frame = node.data.kind === 'frame';
   const content = isContentKind(node.data.kind);
-  const style = view ? { width: nodeWidth(node) } : frame
-    ? { width: node.width ?? 480, height: node.height ?? 320 }
-    : content
-      ? { width: node.width ?? 360, ...(node.height === undefined ? {} : { height: node.height }) }
-      : undefined;
+  const renderWidth = cardRenderWidth(node, FRAME_DEFAULT_WIDTH);
+  const style = frame
+    ? { width: renderWidth, height: node.height ?? FRAME_DEFAULT_HEIGHT }
+    : content && tier === 'work' && node.height !== undefined
+      ? { width: renderWidth, height: node.height }
+      : { width: renderWidth };
   return {
     id: node.id,
     type: 'workbench',
@@ -423,7 +455,7 @@ function CanvasSurface() {
           || (activeContextHighlight !== null && !activeContextHighlight.has(node.id));
         const highlighted = activeContextHighlight !== null && activeContextHighlight.has(node.id) && node.id !== selectedNode?.id;
         const endpoint = activeWireEdge !== null && (activeWireEdge.source === node.id || activeWireEdge.target === node.id);
-        const built = flowNode(node, selectedIds.includes(node.id), measured, faded, endpoint);
+        const built = flowNode(node, selectedIds.includes(node.id), tier, measured, faded, endpoint);
         if (highlighted) {
           built.className = `${built.className ?? ''} is-context-highlighted`;
           built.zIndex = 12;
@@ -449,12 +481,12 @@ function CanvasSurface() {
             expand: () => setExpandedFoldIds(prev => new Set([...prev, ...chain])),
           },
         } as WorkbenchNode['data'],
-        style: { width: 240, pointerEvents: 'all' },
+        style: { width: NODE_WIDTH, pointerEvents: 'all' },
         className: 'wb-flow-node wb-flow-node--fold',
       });
     }
     return base;
-  }, [flowStore, nodes, selectedIds, lineage, activeWireEdge, foldInfo, activeContextHighlight, selectedNode]);
+  }, [flowStore, nodes, selectedIds, tier, lineage, activeWireEdge, foldInfo, activeContextHighlight, selectedNode]);
   useEffect(() => {
     if (tier === 'work' && expandedFoldIds.size > 0) {
       setExpandedFoldIds(new Set());
@@ -794,7 +826,7 @@ function CanvasSurface() {
         nodes: [{
           id: noteId,
           position: pos,
-          width: 340,
+          width: NODE_WIDTH,
           data: { kind: 'note', question: '# 新建便签\n记录观察、口径或待核对线索。' },
         }],
       })?.nodes[0];

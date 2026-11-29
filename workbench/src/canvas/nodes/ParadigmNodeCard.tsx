@@ -5,6 +5,8 @@ import { useWorkbench } from '../../store.ts';
 import { Icon } from '../icons.tsx';
 import { KIND_LABEL } from '../node-meta.ts';
 import type { WorkbenchCardProps } from '../types.ts';
+import { OverviewCardShell } from './OverviewCardShell.tsx';
+import { overviewCardSummary } from '../../lib/canvas-card-layout.ts';
 
 export function ParadigmNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const tier = useZoomTier();
@@ -63,16 +65,18 @@ export function ParadigmNodeCard({ id, data, selected }: WorkbenchCardProps) {
     >
       <NodePorts />
       {tier === 'overview' ? (
-        <div className="wb-plaque drag-handle">
-          <div className="wb-plaque-question">{title || KIND_LABEL[kind]}</div>
-          <div className="wb-plaque-takeaway">{instruction || '尚无指令'}</div>
-          <div className="wb-plaque-status">
-            <span className={`wb-pill wb-pill--kind-${kind}`}>{KIND_LABEL[kind]}</span>
-          </div>
-        </div>
+        <OverviewCardShell
+          icon={kind === 'human' ? 'book' : 'layout'}
+          tone={kind}
+          title={title || KIND_LABEL[kind]}
+          summary={overviewCardSummary(title || KIND_LABEL[kind], [instruction])}
+        />
       ) : (
         <>
           <div className="wb-node-head drag-handle">
+            <span className="wb-node-mark" data-tone={kind === 'human' ? 'note' : 'research'} aria-hidden="true">
+              <Icon name={kind === 'human' ? 'book' : 'layout'} size={16} />
+            </span>
             <span className="wb-kind-switch nodrag" role="group" aria-label="步骤类型">
               <button
                 type="button"
