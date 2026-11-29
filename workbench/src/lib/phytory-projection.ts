@@ -436,9 +436,11 @@ export function mergeWorkItemProjection(
       kind: 'triage',
       slug: 'inbox',
       title: '接诊单收件区',
-      resolvedCount: triageItems.filter(item => item.state === 'wontfix').length,
+      resolvedCount: triageItems.filter(item => item.state === 'wontfix' || item.triageMeta?.closed === true).length,
       totalCount: triageItems.length,
-      frontierCount: triageItems.filter(item => item.state === 'ready-for-agent' || item.state === 'ready-for-human').length,
+      frontierCount: triageItems.filter(item =>
+        item.triageMeta?.closed !== true && (item.state === 'ready-for-agent' || item.state === 'ready-for-human'),
+      ).length,
       fogItems: [],
       outOfScopeItems: [],
     };

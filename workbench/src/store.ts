@@ -343,6 +343,7 @@ export interface WorkbenchState {
   workItemDeleteConfirm: WorkItemDeleteBoundaryConfirm | null;
   workItemConflicts: Record<string, WorkItemConflictState>;
   promotionPrompt: { sourceNodeId: string } | null;
+  triageCreatePromptOpen: boolean;
   workspaceInitPrompt: {
     command: string;
     reason: string;
@@ -368,6 +369,9 @@ export interface WorkbenchState {
   confirmWorkItemDeleteBoundary: (tier: WorkItemDeleteTier, physicalConfirmed: boolean) => Promise<void>;
   openPromotionPrompt: (sourceNodeId: string) => void;
   closePromotionPrompt: () => void;
+  openTriageCreatePrompt: () => void;
+  closeTriageCreatePrompt: () => void;
+  addProvenanceEdge: (sourceNodeId: string, targetNodeId: string) => void;
   promoteThoughtNode: (input: {
     sourceNodeId: string;
     targetKind: PromotionTargetKind;
@@ -656,6 +660,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   workItemDeleteConfirm: null,
   workItemConflicts: {},
   promotionPrompt: null,
+  triageCreatePromptOpen: false,
   workspaceInitPrompt: null,
 
   setCanvasLens: (canvasLens) => set({ canvasLens }),
@@ -932,6 +937,29 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     set({ promotionPrompt: { sourceNodeId } });
   },
   closePromotionPrompt: () => set({ promotionPrompt: null }),
+  openTriageCreatePrompt: () => {
+    const state = get();
+    if (!state.phytoryWorkspaceId || state.phytorySnapshot?.initialized !== true) {
+      state.openWorkspaceInitPrompt({
+        command: 'triage',
+        reason: '新建接诊单需要写入本地 .phytory/work/triage/ 真源。请先绑定本地工作区目录并完成初始化。',
+      });
+      return;
+    }
+    set({ triageCreatePromptOpen: true });
+  },
+  closeTriageCreatePrompt: () => set({ triageCreatePromptOpen: false }),
+  addProvenanceEdge: (sourceNodeId, targetNodeId) => set((state) => {
+    const exists = state.edges.some(
+      (edge) => edge.source === sourceNodeId && edge.target === targetNodeId && edge.data.edgeRole === 'provenance',
+    );
+    if (exists) return state;
+    return {
+      edges: [...state.edges, createProvenanceEdge(sourceNodeId, targetNodeId)],
+      dirty: true,
+      revision: state.revision + 1,
+    };
+  }),
   promoteThoughtNode: async (input) => {
     const state = get();
     const wsId = state.phytoryWorkspaceId;
@@ -2456,6 +2484,7 @@ function installGraph(loaded: Awaited<ReturnType<typeof loadWorkbenchGraph>>, pa
     workItemDeleteConfirm: null,
     workItemConflicts: {},
     promotionPrompt: null,
+    triageCreatePromptOpen: false,
     projects,
     switchingProject: false,
     nodes: loaded.graph.nodes,
