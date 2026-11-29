@@ -16,6 +16,9 @@ export function branchParentWaiting(draft: CanvasQuestionDraft, nodes: Workbench
   const owner = source.data.canvasAnswer
     ? nodes.find(node => node.id === source.data.canvasAnswer?.requestNodeId)
     : source;
+  if (owner?.data.dshTurnState === 'running' || owner?.data.dshTurnState === 'waiting') {
+    return true;
+  }
   const execution = owner?.data.canvasExecution;
   return execution !== undefined && execution.observation !== 'completed';
 }

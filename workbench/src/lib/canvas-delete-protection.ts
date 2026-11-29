@@ -59,6 +59,101 @@ function isNodeDshRunning(node: WorkbenchNode): boolean {
   return node.data.dshTurnState === 'running' || node.data.dshTurnState === 'waiting';
 }
 
+const QUEUED_PARENT_DELETED_REASON = '父节点已被删除，排队发送已自动取消，草稿正文已保留为可编辑态。';
+const QUEUED_SOURCE_DELETED_REASON = '引用来源已被删除，排队发送已自动取消，草稿正文已保留为可编辑态。';
+const QUEUED_PARENT_CANCELLED_REASON = '父轮已被手动取消，排队发送已自动取消，草稿正文已保留为可编辑态。';
+
+function sourceDependsOnTargets(
+  sourceId: string,
+  byId: ReadonlyMap<string, WorkbenchNode>,
+  targetIds: ReadonlySet<string>,
+): boolean {
+  if (targetIds.has(sourceId)) return true;
+  const source = byId.get(sourceId);
+  const ownerId = source?.data.canvasAnswer?.requestNodeId;
+  return Boolean(ownerId && targetIds.has(ownerId));
+}
+
+/** Find surviving queued follow-up cards whose parent or referenced source is in `targetIds`. */
+export function findAffectedQueuedNodes(
+  nodes: readonly WorkbenchNode[],
+  targetIds: ReadonlySet<string>,
+): WorkbenchNode[] {
+  if (targetIds.size === 0) return [];
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const affected: WorkbenchNode[] = [];
+  for (const node of nodes) {
+    if (targetIds.has(node.id) || node.data.archived || node.data.canvasExecution || node.data.researchDelivery) {
+      continue;
+    }
+    const draft = node.data.questionDraft;
+    if (!draft || draft.branchSendIntent?.state !== 'waiting') continue;
+    const primaryParent = draft.branchParentNodeId ?? draft.sourceNodeIds[0];
+    const primaryHit = Boolean(primaryParent && sourceDependsOnTargets(primaryParent, byId, targetIds));
+    const anySourceHit = primaryHit || draft.sourceNodeIds.some((id) => sourceDependsOnTargets(id, byId, targetIds));
+    if (anySourceHit) affected.push(node);
+  }
+  return affected;
+}
+
+/**
+ * Revert every surviving queued follow-up card whose parent/source was deleted
+ * back to an editable draft preserving handwritten text and attaching an inline revert reason.
+ */
+export function revertQueuedNodesForDeletedParents(
+  remainingNodes: readonly WorkbenchNode[],
+  allNodesBeforeDelete: readonly WorkbenchNode[],
+  deletedIds: ReadonlySet<string>,
+  now: string = new Date().toISOString(),
+): WorkbenchNode[] {
+  if (deletedIds.size === 0) return [...remainingNodes];
+  const byId = new Map(allNodesBeforeDelete.map((node) => [node.id, node]));
+  return remainingNodes.map((node) => {
+    if (node.data.archived || node.data.canvasExecution || node.data.researchDelivery) return node;
+    const draft = node.data.questionDraft;
+    if (!draft || draft.branchSendIntent?.state !== 'waiting') return node;
+    const primaryParent = draft.branchParentNodeId ?? draft.sourceNodeIds[0];
+    const primaryHit = Boolean(primaryParent && sourceDependsOnTargets(primaryParent, byId, deletedIds));
+    const anySourceHit = primaryHit || draft.sourceNodeIds.some((id) => sourceDependsOnTargets(id, byId, deletedIds));
+    if (!anySourceHit) return node;
+
+    const preservedText = draft.branchDraftText ?? draft.question;
+    const remainingSources = draft.sourceNodeIds.filter((id) => !deletedIds.has(id));
+    const nextIntent = remainingSources.length === 0
+      ? 'root' as const
+      : remainingSources.length > 1
+        ? 'fan-in' as const
+        : draft.intent === 'continue' ? 'continue' as const : 'branch' as const;
+    const nextParent = draft.branchParentNodeId && remainingSources.includes(draft.branchParentNodeId)
+      ? draft.branchParentNodeId
+      : undefined;
+    const { branchSendIntent: _removedIntent, ...restDraft } = draft;
+    const nextDraft = {
+      ...restDraft,
+      intent: nextIntent,
+      sourceNodeIds: remainingSources,
+      sourceSnapshots: restDraft.sourceSnapshots.filter((snap) => !deletedIds.has(snap.nodeId)),
+      ...(draft.branchDraftText !== undefined ? { branchDraftText: preservedText } : {}),
+      queueRevertReason: primaryHit ? QUEUED_PARENT_DELETED_REASON : QUEUED_SOURCE_DELETED_REASON,
+      updatedAt: now,
+    };
+    if (nextParent) nextDraft.branchParentNodeId = nextParent;
+    else delete nextDraft.branchParentNodeId;
+
+    return {
+      ...node,
+      data: {
+        ...node.data,
+        question: nextDraft.question,
+        questionDraft: nextDraft,
+        isRoot: nextDraft.intent === 'root',
+        isBranch: nextDraft.intent === 'branch',
+        modifiedAt: now,
+      },
+    };
+  });
+}
+
 /**
  * Split canvas node deletion into two paths:
  * - ordinary: zero running tasks -> zero modal, immediate delete + undoable Toast
@@ -103,6 +198,9 @@ export function planCanvasNodeDeletion(input: PlanCanvasNodeDeletionInput): Canv
     return { kind: 'ordinary', nodeIds };
   }
 
+  const computedAffectedQueued = findAffectedQueuedNodes(input.nodes, seen).length;
+  const affectedQueuedCount = input.affectedQueuedCount ?? computedAffectedQueued;
+
   return {
     kind: 'boundary',
     confirm: {
@@ -114,7 +212,7 @@ export function planCanvasNodeDeletion(input: PlanCanvasNodeDeletionInput): Canv
       otherExecutionRunningIds,
       runningCount: runningIds.length,
       totalCount: nodeIds.length,
-      ...(input.affectedQueuedCount !== undefined ? { affectedQueuedCount: input.affectedQueuedCount } : {}),
+      affectedQueuedCount,
       stopping: false,
     },
   };
@@ -122,33 +220,56 @@ export function planCanvasNodeDeletion(input: PlanCanvasNodeDeletionInput): Canv
 
 /**
  * Produce a static undo snapshot where every stopped running node is forced to
- * `cancelled` so a subsequent Cmd/Ctrl+Z never restarts any background task.
+ * `cancelled` and any downstream queued follow-up is reverted to editable draft
+ * so a subsequent Cmd/Ctrl+Z never restarts or auto-dispatches any task.
  */
 export function buildSafeStoppedSnapshot(
   nodes: readonly WorkbenchNode[],
   edges: readonly WorkbenchEdge[],
   runningIds: ReadonlySet<string>,
 ): Snapshot {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
   const safeNodes = nodes.map((node) => {
-    if (!runningIds.has(node.id)) return node;
-    const nextData = { ...node.data };
-    if (nextData.dshTurnState === 'running' || nextData.dshTurnState === 'waiting') {
-      nextData.dshTurnState = 'cancelled';
-      nextData.dshTurnError = undefined;
+    if (runningIds.has(node.id)) {
+      const nextData = { ...node.data };
+      if (nextData.dshTurnState === 'running' || nextData.dshTurnState === 'waiting') {
+        nextData.dshTurnState = 'cancelled';
+        nextData.dshTurnError = undefined;
+      }
+      if (nextData.canvasExecution) {
+        const execution = nextData.canvasExecution;
+        nextData.canvasExecution = {
+          ...execution,
+          observation: 'ended',
+          endReason: 'cancelled',
+          ...(execution.taskStatus
+            ? { taskStatus: { ...execution.taskStatus, status: 'cancelled' } }
+            : {}),
+        };
+      }
+      nextData.canvasAnswerLive = false;
+      return { ...node, data: nextData };
     }
-    if (nextData.canvasExecution) {
-      const execution = nextData.canvasExecution;
-      nextData.canvasExecution = {
-        ...execution,
-        observation: 'ended',
-        endReason: 'cancelled',
-        ...(execution.taskStatus
-          ? { taskStatus: { ...execution.taskStatus, status: 'cancelled' } }
-          : {}),
-      };
+    const draft = node.data.questionDraft;
+    if (draft?.branchSendIntent?.state === 'waiting') {
+      const primaryParent = draft.branchParentNodeId ?? draft.sourceNodeIds[0];
+      const dependsOnStopped = Boolean(primaryParent && sourceDependsOnTargets(primaryParent, byId, runningIds))
+        || draft.sourceNodeIds.some((id) => sourceDependsOnTargets(id, byId, runningIds));
+      if (dependsOnStopped) {
+        const { branchSendIntent: _removed, ...restDraft } = draft;
+        return {
+          ...node,
+          data: {
+            ...node.data,
+            questionDraft: {
+              ...restDraft,
+              queueRevertReason: QUEUED_PARENT_CANCELLED_REASON,
+            },
+          },
+        };
+      }
     }
-    nextData.canvasAnswerLive = false;
-    return { ...node, data: nextData };
+    return node;
   });
   return { nodes: safeNodes, edges: [...edges] };
 }
@@ -159,8 +280,13 @@ export function formatOrdinaryDeleteToastText(counts: { nodeCount: number; edgeC
   return '已删除所选内容';
 }
 
-export function formatBoundaryDeleteStoppedToastText(confirm: Pick<DeleteBoundaryConfirm, 'runningCount' | 'totalCount'>): string {
-  return `已停止 ${confirm.runningCount} 个运行中任务并删除 ${confirm.totalCount} 个节点`;
+export function formatBoundaryDeleteStoppedToastText(
+  confirm: Pick<DeleteBoundaryConfirm, 'runningCount' | 'totalCount' | 'affectedQueuedCount'>,
+): string {
+  const base = `已停止 ${confirm.runningCount} 个运行中任务并删除 ${confirm.totalCount} 个节点`;
+  return (confirm.affectedQueuedCount ?? 0) > 0
+    ? `${base}，${confirm.affectedQueuedCount} 张排队追问已退回草稿`
+    : base;
 }
 
 export interface BoundaryDeleteDialogContent {

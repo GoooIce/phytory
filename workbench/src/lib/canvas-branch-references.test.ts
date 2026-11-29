@@ -92,13 +92,21 @@ test('宽回答卡新建追问不遮挡来源并保留已有卡片位置', () =>
   for (const old of before) assert.deepEqual(nodes.find(node => node.id === old.id)!.position, old.position);
 });
 
-test('等待发送和已经提交时不能通过引用动作或卡内编辑篡改原稿', () => {
+test('排队等待期允许原地改正文但禁止改引用，派发中与已提交时禁止篡改原稿', () => {
   const state = useWorkbench.getState();
   useWorkbench.setState({ nodes: state.nodes.map(node => node.id !== 'draft' ? node : { ...node, data: { ...node.data,
-    questionDraft: { ...node.data.questionDraft!, branchSendIntent: { version: 1, id: 'intent', state: 'waiting' } },
+    questionDraft: { ...node.data.questionDraft!, branchSendIntent: { version: 1, id: 'intent', state: 'waiting', basis: '{}' } },
   } }) });
   assert.throws(() => addBranchReference('draft', 'other'), /取消等待/);
-  assert.throws(() => saveBranchQuestionText('draft', '新文字'), /取消等待/);
+  saveBranchQuestionText('draft', '等待期间原地修改的追问');
+  const edited = useWorkbench.getState().nodes.find(node => node.id === 'draft')!.data.questionDraft!;
+  assert.equal(edited.branchDraftText, '等待期间原地修改的追问');
+  assert.equal(edited.branchSendIntent?.state, 'waiting');
+  const dispatching = useWorkbench.getState();
+  useWorkbench.setState({ nodes: dispatching.nodes.map(node => node.id !== 'draft' ? node : { ...node, data: { ...node.data,
+    questionDraft: { ...node.data.questionDraft!, branchSendIntent: { version: 1, id: 'intent', state: 'dispatching', basis: '{}' } },
+  } }) });
+  assert.throws(() => saveBranchQuestionText('draft', '派发中不能修改'), /取消等待/);
   const waiting = useWorkbench.getState();
   useWorkbench.setState({ nodes: waiting.nodes.map(node => node.id !== 'draft' ? node : { ...node, data: { ...node.data,
     canvasExecution: { version: 1, projectId: 'p', nodeId: 'draft', attemptId: 'a', startedAt: 'today', delivery: 'accepted', observation: 'completed' },

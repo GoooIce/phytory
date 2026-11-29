@@ -221,6 +221,7 @@ export function FeedbackLayer() {
         data-boundary-delete-dialog=""
         data-boundary-running-count={deleteBoundaryConfirm?.runningCount}
         data-boundary-total-count={deleteBoundaryConfirm?.totalCount}
+        data-boundary-affected-queued-count={deleteBoundaryConfirm?.affectedQueuedCount ?? 0}
         onKeyDown={(event) => event.stopPropagation()}
         onCancel={(event) => {
           event.preventDefault();

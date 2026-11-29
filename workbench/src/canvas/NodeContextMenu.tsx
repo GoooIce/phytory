@@ -162,7 +162,15 @@ export function NodeContextMenu({
         </>
       ) : (
         <>
-          {node.data.kind !== 'frame' && !node.data.archived && (node.data.response || node.data.canvasExecution || node.data.canvasAnswer || node.data.kind === 'note' || node.data.kind === 'file') ? (
+          {node.data.kind !== 'frame' && !node.data.archived && (
+            node.data.response
+            || node.data.canvasExecution
+            || node.data.canvasAnswer
+            || node.data.dshTurnState === 'running'
+            || node.data.dshTurnState === 'waiting'
+            || node.data.kind === 'note'
+            || node.data.kind === 'file'
+          ) ? (
             <button
               ref={firstRef}
               type="button"

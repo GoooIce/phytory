@@ -107,16 +107,23 @@ export function ThoughtEdgeView({
     targetRectHeight,
   ]);
   const mergeIndex = mergeOrder(id, edges);
+  const queuedEdge = Boolean(
+    targetNode?.data.questionDraft?.branchSendIntent?.state === 'waiting'
+    && !targetNode.data.canvasExecution
+    && targetNode.data.questionDraft.sourceNodeIds.includes(source),
+  );
 
   const style = selected
-    ? { stroke: '#6b5ce7', opacity: 1, strokeDasharray: kind === 'derivation' ? '3 4' : kind === 'watch' ? '2 4' : undefined }
-    : kind === 'derivation'
-      ? { stroke: EDGE_COLOR.derivation, opacity: 0.9, strokeDasharray: '3 4' }
-      : kind === 'reference'
-        ? { stroke: EDGE_COLOR.reference, opacity: 0.92 }
-        : kind === 'watch'
-          ? { stroke: EDGE_COLOR.watch, opacity: 0.9, strokeDasharray: '2 4' }
-          : { stroke: EDGE_COLOR.structural, opacity: 0.88 };
+    ? { stroke: '#6b5ce7', opacity: 1, strokeDasharray: kind === 'derivation' ? '3 4' : kind === 'watch' ? '2 4' : queuedEdge ? '6 4' : undefined }
+    : queuedEdge
+      ? { stroke: '#d97706', opacity: 0.95, strokeDasharray: '6 4' }
+      : kind === 'derivation'
+        ? { stroke: EDGE_COLOR.derivation, opacity: 0.9, strokeDasharray: '3 4' }
+        : kind === 'reference'
+          ? { stroke: EDGE_COLOR.reference, opacity: 0.92 }
+          : kind === 'watch'
+            ? { stroke: EDGE_COLOR.watch, opacity: 0.9, strokeDasharray: '2 4' }
+            : { stroke: EDGE_COLOR.structural, opacity: 0.88 };
 
   const effectiveMarkerEnd = kind === 'derivation'
     ? undefined
@@ -128,6 +135,7 @@ export function ThoughtEdgeView({
     <g
       data-workbench-edge-id={id}
       data-edge-kind={kind}
+      data-edge-queued={queuedEdge ? 'true' : undefined}
       data-edge-mirrored={routed.mirrored ? 'true' : 'false'}
       data-edge-corridor-y={routed.corridorY !== undefined ? String(Math.round(routed.corridorY)) : undefined}
       data-edge-used={wire.isUsedReference ? 'true' : undefined}

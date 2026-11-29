@@ -4,7 +4,7 @@ import { scrollWithinCanvasReader } from './reading-scroll.ts';
 import { canvasDraftVersionIssue, inspectCanvasDraft } from '../lib/canvas-drafts.ts';
 import { fetchAndApplyDraftDatasetVersion, syncCanvasDraftContext } from '../lib/canvas-draft-store.ts';
 import { branchParentWaiting, supportsBranchFollowUp } from '../lib/canvas-branch-lifecycle.ts';
-import { requestBranchSend } from '../lib/canvas-branch-send.ts';
+import { cancelBranchSend, requestBranchSend } from '../lib/canvas-branch-send.ts';
 import { CONDITION_LABEL, entityText } from '../lib/research.ts';
 import { readHypothesisScope } from '../lib/hypothesis-goal-scope.ts';
 import { researchNodeIdentity } from '../lib/evidence/verification-reference.ts';
@@ -131,6 +131,9 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
   const upstreamStale = inspection.upstreamUpdated && inspection.blockingIssues.length === 0;
   const parentWaiting = branchParentWaiting(draft, nodes);
   const branchSend = supportsBranchFollowUp(draft) && (draft.intent === 'branch' || draft.intent === 'continue' || Boolean(draft.branchParentNodeId));
+  const queuedWaiting = !execution && draft.branchSendIntent?.state === 'waiting';
+  const queuedDispatching = !execution && draft.branchSendIntent?.state === 'dispatching';
+  const queueRevertReason = !execution && !queuedWaiting && !queuedDispatching ? draft.queueRevertReason : undefined;
   const versionIssue = canvasDraftVersionIssue(draft);
   const opportunity = draft.researchGoal?.protocol === 'research-opportunity.v1' ? draft.researchGoal : undefined;
   const consultation = draft.researchGoal?.protocol === 'research-consultation.v1' ? draft.researchGoal : undefined;
@@ -295,13 +298,14 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
     }
   };
   const send = async () => {
-    if (!ownsAttempt() || busy.current?.attemptId === attemptId || readOnly || parentWaiting || versionIssue || revisionIssue || !sourceInputValid || !branchSend && inspection.blockingIssues.length) return;
+    const canQueueBranch = branchSend && parentWaiting && !queuedWaiting && !queuedDispatching;
+    if (!ownsAttempt() || busy.current?.attemptId === attemptId || readOnly || queuedWaiting || queuedDispatching || (parentWaiting && !canQueueBranch) || versionIssue || revisionIssue || !sourceInputValid || !branchSend && inspection.blockingIssues.length) return;
     const operation = { attemptId };
     busy.current = operation; setError(null);
     try {
       let effectiveDraft = draft;
       let effectiveText = inspection.compilation.text;
-      if (upstreamStale) {
+      if (upstreamStale && !parentWaiting) {
         const refreshed = syncCanvasDraftContext(node.id);
         if (!refreshed) throw new Error('上游上下文同步失败，请稍后重试。');
         effectiveDraft = refreshed;
@@ -483,8 +487,24 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
           <button type="button" className="wb-toolbar-btn" onClick={() => { void refreshCanvasExecution(revision.projectId, revision.nodeId).catch(caught => setError(String(caught))); }}>读取原任务停止状态</button>
         </section> : null}
         {!sourceInputValid ? <p role="alert">{consultation ? '原始输入已保留。请缩短过长的上下文并核对预算，再重新编辑保存。' : '原始输入已保留。开始前请编辑为公开 HTTPS URL（不带凭证、仅标准端口），并核对预算。'}</p> : null}
-        {parentWaiting ? <p role="status" data-branch-parent-waiting="">来源轮尚未完成，完成后才能发送追问。</p> : null}
-        <button type="button" className="wb-toolbar-btn wb-toolbar-btn--primary" disabled={readOnly || parentWaiting || !sourceInputValid || !branchSend && inspection.blockingIssues.length > 0 || Boolean(revisionIssue || versionIssue)} data-canvas-execute="" onClick={() => void send()}>{upstreamStale ? '同步最新上下文并发送' : consultation ? '发送咨询' : branchSend ? '发送追问' : '开始执行'}</button>
+        {queueRevertReason ? <p className="wb-queue-revert-banner" role="alert" data-queue-revert-reason={node.id}>{queueRevertReason}</p> : null}
+        {queuedWaiting ? <p className="wb-queue-waiting-banner" role="status" data-branch-send-waiting="" data-queue-waiting-banner={node.id}>排队等待中：待来源轮正常完成后自动纳入最新结果并发送。</p> : null}
+        {!queuedWaiting && parentWaiting ? <p role="status" data-branch-parent-waiting="">{branchSend ? '来源轮仍在运行中：可点击「排队发送」，待父轮正常完成后自动发出。' : '来源轮尚未完成，完成后才能发送追问。'}</p> : null}
+        {queuedWaiting ? (
+          <button type="button" className="wb-toolbar-btn" disabled={readOnly} data-queue-cancel={node.id}
+            onClick={() => { setError(null); void cancelBranchSend(node.id).catch(caught => setError(caught instanceof Error ? caught.message : String(caught))); }}>取消排队</button>
+        ) : (
+          <button
+            type="button"
+            className={`wb-toolbar-btn ${branchSend && parentWaiting ? 'wb-toolbar-btn--queued' : 'wb-toolbar-btn--primary'}`}
+            disabled={readOnly || queuedDispatching || (parentWaiting && !branchSend) || !sourceInputValid || !branchSend && inspection.blockingIssues.length > 0 || Boolean(revisionIssue || versionIssue)}
+            data-canvas-execute=""
+            data-queue-submit={branchSend && parentWaiting ? node.id : undefined}
+            onClick={() => void send()}
+          >
+            {queuedDispatching ? '发送中…' : branchSend && parentWaiting ? '排队发送' : upstreamStale ? '同步最新上下文并发送' : consultation ? '发送咨询' : branchSend ? '发送追问' : '开始执行'}
+          </button>
+        )}
       </> : <Fragment key={execution.attemptId}>
         <p className="wb-research-note">送达：{execution.delivery} · {consultation ? '咨询内容未经科学校验' : opportunity ? '研究意见待验证；执行结束不证明科学成立' : '科学结果需单独通过校验'}</p>
         {draft.researchGoal ? <details data-research-original-goal=""><summary>原始目标与输入</summary>
