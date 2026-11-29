@@ -177,6 +177,19 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
               <>
                 <span className="wb-work-chip wb-work-chip--neutral">共 {region.totalCount} 项</span>
                 <span className="wb-work-chip wb-work-chip--frontier">活跃 {region.frontierCount}</span>
+                {region.kind === 'triage' ? (
+                  <button
+                    type="button"
+                    className="wb-triage-btn wb-triage-btn--amber nodrag nopan"
+                    data-triage-region-create=""
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      useWorkbench.getState().openTriageCreatePrompt();
+                    }}
+                  >
+                    + 新建接诊单
+                  </button>
+                ) : null}
               </>
             )}
           </div>
