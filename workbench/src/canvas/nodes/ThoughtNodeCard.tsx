@@ -53,6 +53,7 @@ import { InlineSessionQaCard } from '../InlineSessionQaCard.tsx';
 import { DomainModelReceiptStrip } from '../DomainModelReceiptStrip.tsx';
 import { SmartZoneBadge } from '../SmartZoneBadge.tsx';
 import { PhaseBoundaryBar } from '../PhaseBoundaryBar.tsx';
+import { PaperDraftIsolationGateBanner, PhytoryWritingPanel } from '../PhytoryWritingPanel.tsx';
 import {
   collectAdoptedDomainProposals,
   markDomainReceiptUndone,
@@ -274,6 +275,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
       data-expanded={tier === 'work' ? (expanded ? 'true' : 'false') : undefined}
       data-node-tier={tier}
       data-node-collapsed={collapsed ? 'true' : 'false'}
+      data-writing-beat-dimmed={data.writingTrilogy?.candidateBeat?.status === 'dimmed' ? 'true' : undefined}
       data-node-archived={archived ? 'true' : 'false'}
       data-node-validation={validation ?? 'none'}
       data-node-evidence={data.record ? 'true' : 'false'}
@@ -533,6 +535,8 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 tokens={data.tokenCount}
                 visible={showPhaseBoundary}
               />
+              {data.writingTrilogy ? <PhytoryWritingPanel nodeId={id} data={data} /> : null}
+              <PaperDraftIsolationGateBanner nodeId={id} data={data} />
               <DraftPerspectiveForkBar nodeId={id} data={data} variant="compact" />
               {standaloneArtifacts.length > 0 ? (
                 <ArtifactPathChips sourceNodeId={id} artifacts={standaloneArtifacts} variant="compact" />
