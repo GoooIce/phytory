@@ -1,0 +1,113 @@
+/**
+ * Pure `/to-spec` & `/to-tickets` Quiz flow helpers and Fresh execution prompt builders
+ * (Spec #33, Ticket #40; zero DOM dependency).
+ */
+import {
+  validateSliceDraftPlan,
+  type SliceDraftInput,
+  type SlicePlanMode,
+  type ValidateSliceDraftPlanResult,
+} from '../../../packages/workbench-protocols/src/phytory-spec-tickets-contract.mjs';
+import type { WorkItemRecord } from '../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
+
+export function buildDefaultVerticalSliceDrafts(
+  specTitle: string,
+  verificationSeam?: string | null,
+): SliceDraftInput[] {
+  const titleBase = specTitle.trim() || '当前规格';
+  const seamHint = verificationSeam?.trim() ? `（验收：${verificationSeam.trim()}）` : '';
+  return [
+    {
+      draftKey: 's1',
+      title: `${titleBase}：协议与宿主真源端到端闭环`,
+      delivery: `完成核心契约、宿主原子落盘与公开接口验证${seamHint}`,
+      slicePattern: 'vertical',
+      blockedByDraftKeys: [],
+    },
+    {
+      draftKey: 's2',
+      title: `${titleBase}：画布投影与交互闭环`,
+      delivery: '将宿主真源投影至画布交互视图并通过端到端行为验收',
+      slicePattern: 'vertical',
+      blockedByDraftKeys: ['s1'],
+    },
+  ];
+}
+
+export function buildDefaultWideRefactorSliceDrafts(specTitle: string): SliceDraftInput[] {
+  const titleBase = specTitle.trim() || '共享契约重构';
+  return [
+    {
+      draftKey: 'expand',
+      title: `${titleBase}：扩展兼容契约（expand）`,
+      delivery: '引入双读双写兼容契约，保持现有调用方与全量测试零回归',
+      slicePattern: 'expand',
+      blockedByDraftKeys: [],
+    },
+    {
+      draftKey: 'migrate-1',
+      title: `${titleBase}：并行迁移批次 A（宿主层）`,
+      delivery: '将宿主存储与路由调用方切换至新契约并验证回归测试',
+      slicePattern: 'migrate',
+      blockedByDraftKeys: ['expand'],
+    },
+    {
+      draftKey: 'migrate-2',
+      title: `${titleBase}：并行迁移批次 B（工作台层）`,
+      delivery: '将画布投影与交互组件切换至新契约并验证单测与构建',
+      slicePattern: 'migrate',
+      blockedByDraftKeys: ['expand'],
+    },
+    {
+      draftKey: 'contract',
+      title: `${titleBase}：收缩移除旧兼容层（contract）`,
+      delivery: '在全部 migrate 结案后删除旧字段兼容路径并过全量门禁',
+      slicePattern: 'contract',
+      blockedByDraftKeys: ['migrate-1', 'migrate-2'],
+    },
+  ];
+}
+
+export function evaluateSliceQuizPreview(
+  drafts: readonly SliceDraftInput[],
+  planMode: SlicePlanMode,
+): ValidateSliceDraftPlanResult {
+  return validateSliceDraftPlan(drafts, { planMode });
+}
+
+export function buildSingleSliceImplementPrompt(
+  slice: Pick<WorkItemRecord, 'id' | 'title' | 'relativePath' | 'slicePattern' | 'parentSlug'>,
+  spec?: { title?: string | null; verificationSeam?: string | null } | null,
+): string {
+  const pattern = slice.slicePattern || 'vertical';
+  const lines = [
+    `/implement ${slice.id} — ${slice.title}`,
+    `切片真源：${slice.relativePath}（slice_pattern: ${pattern}）`,
+  ];
+  if (spec?.title) {
+    lines.push(`所属规格：${spec.title}${slice.parentSlug ? `（${slice.parentSlug}）` : ''}`);
+  }
+  if (spec?.verificationSeam) {
+    lines.push(`最高层验证接缝：${spec.verificationSeam}`);
+  }
+  lines.push('请在独立 Fresh 顶层会话中按 TDD 红绿循环推进，并完整通过三道刹车验收。');
+  return lines.join('\n');
+}
+
+export function buildSpecImplementAllPrompt(
+  specMeta: { slug: string; title: string; verificationSeam?: string | null },
+  frontierSlices: ReadonlyArray<Pick<WorkItemRecord, 'id' | 'title'>>,
+): string {
+  const frontierSummary = frontierSlices.length > 0
+    ? frontierSlices.map((s) => `${s.id}「${s.title}」`).join('、')
+    : '当前暂无未阻塞前沿切片';
+  const lines = [
+    `/implement-spec ${specMeta.slug} — ${specMeta.title}`,
+    `可执行前沿（${frontierSlices.length}）：${frontierSummary}`,
+  ];
+  if (specMeta.verificationSeam) {
+    lines.push(`最高层验证接缝：${specMeta.verificationSeam}`);
+  }
+  lines.push('请按双轨隔离策略并发推进前沿切片，每片合入前通过刹车 1，集成后统一完成刹车 2 与刹车 3 签收。');
+  return lines.join('\n');
+}

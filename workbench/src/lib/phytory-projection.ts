@@ -275,6 +275,14 @@ export function mergeWorkItemProjection(
   const buildWorkItemNode = (item: WorkItemRecord, defaultPos: { x: number; y: number }): WorkbenchNode => {
     const nodeId = workItemNodeId(item.id);
     const saved = savedNodeMap.get(nodeId);
+    const prevAutoPos = saved?.data.workItemAutoPos;
+    const isStillAtAutoPos = Boolean(
+      saved
+      && prevAutoPos
+      && saved.position.x === prevAutoPos.x
+      && saved.position.y === prevAutoPos.y,
+    );
+    const position = saved && !isStillAtAutoPos ? { ...saved.position } : defaultPos;
     const blockers = snapshot.blockedMap[item.id] ?? [];
     const payload: WorkItemProjectionPayload = {
       item,
@@ -290,7 +298,7 @@ export function mergeWorkItemProjection(
     projectedIds.add(nodeId);
     return {
       id: nodeId,
-      position: saved ? { ...saved.position } : defaultPos,
+      position,
       ...(saved?.width !== undefined ? { width: saved.width } : {}),
       ...(saved?.height !== undefined ? { height: saved.height } : {}),
       data: {
@@ -298,6 +306,7 @@ export function mergeWorkItemProjection(
         question: item.title,
         workItemId: item.id,
         workItemProjection: payload,
+        workItemAutoPos: { ...defaultPos },
       },
     };
   };
@@ -338,6 +347,7 @@ export function mergeWorkItemProjection(
       totalCount: regionItems.length,
       frontierCount,
       decisionsSoFar: effortItem?.decisionsSoFar ?? [],
+      handedOffSpecs: effortItem?.handedOffSpecs ?? [],
       fogItems: effortItem?.fogItems ?? [],
       outOfScopeItems: effortItem?.outOfScopeItems ?? [],
     };
@@ -385,6 +395,8 @@ export function mergeWorkItemProjection(
     const layout = layoutRegionChildren(regionItems, frameOrigin.x, frameOrigin.y);
     const doneCount = regionItems.filter(s => s.state === 'done').length;
     const frontierCount = regionItems.filter(s => frontierSet.has(s.id)).length;
+    const specExtraHeight = regionItems.length === 0 ? 180 : 0;
+    const specMinWidth = regionItems.length === 0 ? 540 : layout.width;
 
     const regionMeta: PhytoryRegionFrameMeta = {
       regionId,
@@ -394,6 +406,12 @@ export function mergeWorkItemProjection(
       workItemId: specItem?.id ?? null,
       specState: specItem?.state ?? 'draft',
       verificationSeam: specItem?.verificationSeam ?? null,
+      verificationSeamConfirmed: specItem?.verificationSeamConfirmed ?? (specItem?.state === 'locked'),
+      sourceMode: specItem?.sourceMode ?? null,
+      sourceEffortId: specItem?.sourceEffortId ?? null,
+      sourceEffortSlug: specItem?.sourceEffortSlug ?? null,
+      sourceNodeId: specItem?.sourceNodeId ?? null,
+      partialSpec: specItem?.partialSpec ?? false,
       resolvedCount: doneCount,
       totalCount: regionItems.length,
       frontierCount,
@@ -401,11 +419,13 @@ export function mergeWorkItemProjection(
       outOfScopeItems: [],
     };
     projectedIds.add(regionId);
+    const computedWidth = Math.max(layout.width, specMinWidth);
+    const computedHeight = layout.height + specExtraHeight;
     projectedFrames.push({
       id: regionId,
       position: { ...frameOrigin },
-      width: savedFrame?.width ?? layout.width,
-      height: savedFrame?.height ?? layout.height,
+      width: savedFrame?.width !== undefined ? Math.max(savedFrame.width, computedWidth) : computedWidth,
+      height: savedFrame?.height !== undefined ? Math.max(savedFrame.height, computedHeight) : computedHeight,
       data: {
         ...emptyBaseData('frame', savedFrame?.data.isCollapsed ?? false),
         question: regionMeta.title,
@@ -421,7 +441,7 @@ export function mergeWorkItemProjection(
       projectedItems.push(buildWorkItemNode(item, pos));
     }
     if (!savedFrame) {
-      cursorY += layout.height + WORK_ITEM_FRAME_GAP_Y;
+      cursorY += layout.height + specExtraHeight + WORK_ITEM_FRAME_GAP_Y;
     }
   }
 
@@ -574,6 +594,41 @@ export function mergeWorkItemProjection(
     && allNodeIds.has(edge.target),
   );
 
+  // Deterministically project non-blocking provenance edges from source Effort Frame / Thought Node -> Spec Frame
+  const existingProvPairs = new Set(
+    keptCanvasEdges
+      .filter(edge => edge.data.edgeRole === 'provenance')
+      .map(edge => `${edge.source}->${edge.target}`),
+  );
+  const specProvenanceEdges: WorkbenchEdge[] = [];
+  for (const specItem of specs) {
+    const targetFrameId = phytoryRegionFrameId('spec', specItem.slug);
+    if (!allNodeIds.has(targetFrameId)) continue;
+    const candidateSources: string[] = [];
+    if (specItem.sourceEffortSlug) {
+      candidateSources.push(phytoryRegionFrameId('effort', specItem.sourceEffortSlug));
+    }
+    if (specItem.sourceNodeId) {
+      candidateSources.push(specItem.sourceNodeId);
+    }
+    for (const sourceId of candidateSources) {
+      if (!allNodeIds.has(sourceId) || sourceId === targetFrameId) continue;
+      const pairKey = `${sourceId}->${targetFrameId}`;
+      if (existingProvPairs.has(pairKey)) continue;
+      existingProvPairs.add(pairKey);
+      specProvenanceEdges.push({
+        id: `work-prov:${sourceId}->${targetFrameId}`,
+        source: sourceId,
+        target: targetFrameId,
+        data: {
+          edgeRole: 'provenance',
+          isCrossLink: true,
+          isWatch: false,
+        },
+      });
+    }
+  }
+
   // Project Work-Item Dependency Edges exclusively from `.phytory/` truth
   const workItemsById = new Map(snapshot.workItems.map(item => [item.id, item]));
   const dependencyEdges: WorkbenchEdge[] = [];
@@ -600,7 +655,7 @@ export function mergeWorkItemProjection(
 
   return {
     nodes: allNodes,
-    edges: [...keptCanvasEdges, ...dependencyEdges],
+    edges: [...keptCanvasEdges, ...specProvenanceEdges, ...dependencyEdges],
   };
 }
 

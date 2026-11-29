@@ -11,7 +11,9 @@ import {
   moveFogItemToOutOfScopeApi,
 } from '../lib/phytory-planning-client.ts';
 import { openPhytoryWorkspaceFile } from '../lib/phytory-work-client.ts';
+import { phytoryRegionFrameId } from '../lib/phytory-projection.ts';
 import { useWorkbench } from '../store.ts';
+import { WayfinderToSpecInlinePanel } from './PhytorySpecHandoffPanel.tsx';
 
 const DECISION_TYPE_OPTIONS: ReadonlyArray<{ value: DecisionTicketType; label: string }> = [
   { value: 'grilling', label: '拷问' },
@@ -27,7 +29,12 @@ export function WayfinderOverviewHeader({
   region: PhytoryRegionFrameMeta;
   tier: 'work' | 'overview';
 }) {
+  const readOnly = useWorkbench((state) => state.readOnly);
+  const focusNode = useWorkbench((state) => state.focusNode);
+  const [toSpecOpen, setToSpecOpen] = useState(false);
+
   const decisionsCount = region.decisionsSoFar?.length ?? 0;
+  const handedOffSpecs = region.handedOffSpecs ?? [];
 
   if (tier === 'overview') {
     return (
@@ -50,35 +57,79 @@ export function WayfinderOverviewHeader({
         >
           活跃前沿 {region.frontierCount}
         </span>
+        {handedOffSpecs.map((ptr) => (
+          <span
+            key={ptr.specId}
+            className="wb-wf-handed-spec-chip"
+            data-wayfinder-handed-spec-chip={ptr.specId}
+            data-handed-spec-state={ptr.state}
+          >
+            已交接规格：{ptr.title}（{ptr.state}）
+          </span>
+        ))}
       </div>
     );
   }
 
   return (
-    <div
-      className="wb-frame-region-strip wb-wf-top-strip nodrag"
-      data-phytory-region-strip="effort"
-      data-wayfinder-header={region.slug}
-    >
-      <div className="wb-frame-region-summary">
-        {region.destination ? (
-          <span className="wb-wf-destination" data-wayfinder-destination="">
-            <strong>终点目标：</strong>
-            {region.destination}
+    <>
+      <div
+        className="wb-frame-region-strip wb-wf-top-strip nodrag"
+        data-phytory-region-strip="effort"
+        data-wayfinder-header={region.slug}
+      >
+        <div className="wb-frame-region-summary">
+          {region.destination ? (
+            <span className="wb-wf-destination" data-wayfinder-destination="">
+              <strong>终点目标：</strong>
+              {region.destination}
+            </span>
+          ) : null}
+          <span className="wb-work-chip wb-work-chip--neutral" data-wayfinder-decisions-count={String(decisionsCount)}>
+            已决指针 {decisionsCount} · 已决票 {region.resolvedCount}/{region.totalCount}
           </span>
-        ) : null}
-        <span className="wb-work-chip wb-work-chip--neutral" data-wayfinder-decisions-count={String(decisionsCount)}>
-          已决指针 {decisionsCount} · 已决票 {region.resolvedCount}/{region.totalCount}
-        </span>
-        <span
-          className={`wb-work-chip ${region.frontierCount > 0 ? 'wb-work-chip--frontier wb-wf-frontier-highlight' : 'wb-work-chip--neutral'}`}
-          data-wayfinder-frontier-badge="work"
-          data-wayfinder-frontier-count={String(region.frontierCount)}
-        >
-          活跃前沿 {region.frontierCount}
-        </span>
+          <span
+            className={`wb-work-chip ${region.frontierCount > 0 ? 'wb-work-chip--frontier wb-wf-frontier-highlight' : 'wb-work-chip--neutral'}`}
+            data-wayfinder-frontier-badge="work"
+            data-wayfinder-frontier-count={String(region.frontierCount)}
+          >
+            活跃前沿 {region.frontierCount}
+          </span>
+          {handedOffSpecs.map((ptr) => (
+            <button
+              key={ptr.specId}
+              type="button"
+              className="wb-wf-handed-spec-chip nopan"
+              data-wayfinder-handed-spec-chip={ptr.specId}
+              data-handed-spec-state={ptr.state}
+              title={`点击聚焦规格区域框：${ptr.relativePath}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                focusNode(phytoryRegionFrameId('spec', ptr.specSlug));
+              }}
+            >
+              已交接规格 · {ptr.title} ({ptr.state})
+            </button>
+          ))}
+          {!readOnly ? (
+            <button
+              type="button"
+              className="wb-work-mini-btn wb-spec-action-btn nopan"
+              data-wayfinder-to-spec-open={region.slug}
+              onClick={(event) => {
+                event.stopPropagation();
+                setToSpecOpen((prev) => !prev);
+              }}
+            >
+              {toSpecOpen ? '收起 /to-spec' : '/to-spec 冻结规格'}
+            </button>
+          ) : null}
+        </div>
       </div>
-    </div>
+      {toSpecOpen ? (
+        <WayfinderToSpecInlinePanel region={region} onClose={() => setToSpecOpen(false)} />
+      ) : null}
+    </>
   );
 }
 

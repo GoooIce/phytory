@@ -5,6 +5,7 @@ import {
   type WorkItemState,
 } from '../../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
 import { openPhytoryWorkspaceFile } from '../../lib/phytory-work-client.ts';
+import { createPhytoryDiagnosticLoop } from '../../lib/phytory-diagnostics-client.ts';
 import { QUESTIONNAIRE_STATUS_LABELS, listPhytoryQuestionnaires } from '../../lib/phytory-questionnaire-client.ts';
 import { usePhytoryCollabUi } from '../../lib/phytory-collab-ui-store.ts';
 import { intakeTriageApi } from '../../lib/phytory-triage-client.ts';
@@ -13,13 +14,15 @@ import {
   isPromotableQuestionnaireArtifact,
 } from '../../lib/phytory-triage-flow.ts';
 import { workItemNodeId } from '../../lib/phytory-projection.ts';
-import { computeLineDiff } from '../../lib/phytory-writeback.ts';
+import { computeLineDiff, createProvenanceEdge } from '../../lib/phytory-writeback.ts';
 import { useZoomTier } from '../../lib/use-zoom-tier.ts';
 import { useWorkbench } from '../../store.ts';
 import { Icon } from '../icons.tsx';
 import { NodePorts } from '../NodePorts.tsx';
 import { TriageWorkPanel } from '../TriageWorkPanel.tsx';
 import type { WorkbenchCardProps } from '../types.ts';
+import { PhytorySliceControls } from '../PhytorySliceControls.tsx';
+import { DiagnosticLoopCard } from './DiagnosticLoopCard.tsx';
 import { WayfinderDecisionControls } from '../WayfinderDecisionControls.tsx';
 import { OverviewCardShell, type OverviewStatusTone } from './OverviewCardShell.tsx';
 
@@ -337,6 +340,34 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
     }
   };
 
+  const handleConvertTriageToDiagnostic = async () => {
+    if (readOnly || !phytoryWorkspaceId) return;
+    setSaving(true);
+    try {
+      const res = await createPhytoryDiagnosticLoop(phytoryWorkspaceId, {
+        title: `诊断：${item.title}`,
+        symptom: item.body,
+        sourceTriageId: item.id,
+      });
+      const targetNodeId = workItemNodeId(res.item.id);
+      const provEdge = createProvenanceEdge(id, targetNodeId);
+      useWorkbench.setState((prev) => ({
+        edges: prev.edges.some((e) => e.source === id && e.target === targetNodeId && e.data.edgeRole === 'provenance')
+          ? prev.edges
+          : [...prev.edges, provEdge],
+        dirty: true,
+      }));
+      useWorkbench.getState().applyPhytorySnapshot(res.snapshot);
+      useWorkbench.getState().select(targetNodeId);
+      useWorkbench.getState().focusNode(targetNodeId);
+      notify('success', `已从接诊单 ${item.id} 转入故障诊断环 ${res.item.id}`);
+    } catch (error) {
+      notify('error', error instanceof Error ? error.message : String(error));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleConflictAction = async (resolution: 'adopt-disk' | 'overwrite-local') => {
     setSaving(true);
     const ok = await resolveWorkItemConflict(item.id, resolution);
@@ -610,6 +641,20 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   >
                     编辑
                   </button>
+                  {item.kind === 'triage' ? (
+                    <button
+                      type="button"
+                      className="wb-work-mini-btn"
+                      data-triage-to-diagnostic={item.id}
+                      disabled={saving}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        void handleConvertTriageToDiagnostic();
+                      }}
+                    >
+                      转故障诊断环
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     className="wb-work-mini-btn"
@@ -672,6 +717,10 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 </div>
               ) : null}
 
+              {item.kind === 'diagnostic' && !editing ? (
+                <DiagnosticLoopCard nodeId={id} item={item} readOnly={readOnly} />
+              ) : null}
+
               <div className="wb-work-meta-row">
                 <span className="wb-work-meta-pill" title="磁盘真源路径（拖拽坐标不会改动此文件）">
                   {item.relativePath.replace(/^\.phytory\/work\//, '')}
@@ -706,6 +755,16 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   readOnly={readOnly}
                   domainDocReceipts={data.domainDocReceipts}
                   domainDocConflict={data.domainDocConflict}
+                />
+              ) : null}
+
+              {item.kind === 'slice' ? (
+                <PhytorySliceControls
+                  nodeId={id}
+                  item={item}
+                  isBlocked={blockers.length > 0}
+                  isFrontier={isFrontier}
+                  readOnly={readOnly}
                 />
               ) : null}
 

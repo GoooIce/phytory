@@ -24,8 +24,10 @@ import { registerPhytoryBgGuard } from './phytory-bg-guard.mjs';
 import { registerPhytoryLoops } from './phytory-loops.mjs';
 import { registerPhytoryDomainDocs } from './phytory-domain-docs.mjs';
 import { registerPhytoryWayfinder } from './phytory-wayfinder.mjs';
+import { registerPhytorySpecTickets } from './phytory-spec-tickets.mjs';
 import { registerPhytoryTriage } from './phytory-triage.mjs';
 import { registerPhytoryRouterTool } from './phytory-router-tool.mjs';
+import { registerPhytoryDiagnosticsTool } from './phytory-diagnostics.mjs';
 import { registerSubagentRoutes } from './subagents.mjs';
 import { registerSessionStreamRoutes } from './session-stream.mjs';
 export { name } from '../../vendor/thoughtdag/dsh/lib/index.js';
@@ -64,6 +66,7 @@ export async function apply(ctx, config) {
   registerDbProbe(ctx, config);
   registerAcademicTools(ctx, config);
   registerPhytoryRouterTool(ctx, config);
+  registerPhytoryDiagnosticsTool(ctx, config);
   registerChartTools(ctx, config);
   registerSkillsRoutes(ctx, config);
   registerDomainExtensions(ctx, config);
@@ -72,6 +75,7 @@ export async function apply(ctx, config) {
   registerPhytoryWizard(ctx, config);
   registerPhytoryDomainDocs(ctx, config);
   registerPhytoryWayfinder(ctx, config);
+  registerPhytorySpecTickets(ctx, config);
   registerPhytoryWork(ctx, config);
   registerPhytoryWriting(ctx, config);
   registerPhytoryHandoff(ctx, config);

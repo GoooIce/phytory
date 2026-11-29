@@ -53,6 +53,7 @@ import { InlineSessionQaCard } from '../InlineSessionQaCard.tsx';
 import { DomainModelReceiptStrip } from '../DomainModelReceiptStrip.tsx';
 import { SmartZoneBadge } from '../SmartZoneBadge.tsx';
 import { PhaseBoundaryBar } from '../PhaseBoundaryBar.tsx';
+import { SessionToSpecInlineTrigger } from '../PhytorySpecHandoffPanel.tsx';
 import { PaperDraftIsolationGateBanner, PhytoryWritingPanel } from '../PhytoryWritingPanel.tsx';
 import { WaitWhatInlineBox } from '../WaitWhatInlineBox.tsx';
 import { HandoffPanel } from '../HandoffPanel.tsx';
@@ -942,6 +943,15 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                         : (answerImported ? '回答已导入画布。' : '证据要等 dsh 回答并校验后才出现。')}
                   </span>
                 </div>
+              ) : null}
+              {!readOnly && !archived && (data.dshTurnState === 'completed' || Boolean(data.response) || Boolean(data.domainDocReceipts?.length)) ? (
+                <SessionToSpecInlineTrigger
+                  nodeId={id}
+                  question={data.question}
+                  summary={data.summary}
+                  response={data.response}
+                  readOnly={readOnly}
+                />
               ) : null}
               <div className="wb-node-foot">
                 {!example && evidence !== null ? <EvidenceChip evidence={evidence} onOpen={openEvidence} /> : null}

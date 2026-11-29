@@ -3,6 +3,7 @@ import xyflowCss from '@xyflow/react/dist/style.css?inline';
 import workbenchCss from './styles.css?inline';
 import redesignCss from './canvas/canvas-redesign.css?inline';
 import analysisChartsCss from './canvas/analysis-charts.css?inline';
+import diagnosticsCss from './canvas/phytory-diagnostics.css?inline';
 import handoffChiefCss from './canvas/phytory-handoff-chief.css?inline';
 import phytoryCollaborationCss from './canvas/phytory-collaboration.css?inline';
 import phytoryWritingCss from './canvas/phytory-writing.css?inline';
@@ -58,7 +59,7 @@ export function mountWorkbench(host: HTMLElement): WorkbenchHandle {
 
   const style = document.createElement('style');
   style.setAttribute('data-workbench-style', '');
-  style.textContent = `${xyflowCss}\n${workbenchCss}\n${redesignCss}\n${analysisChartsCss}\n${handoffChiefCss}\n${phytoryCollaborationCss}\n${phytoryWritingCss}\n${phytoryLoopsCss}`;
+  style.textContent = `${xyflowCss}\n${workbenchCss}\n${redesignCss}\n${analysisChartsCss}\n${diagnosticsCss}\n${handoffChiefCss}\n${phytoryCollaborationCss}\n${phytoryWritingCss}\n${phytoryLoopsCss}`;
 
   const mount = document.createElement('div');
   mount.className = 'wb-root';

@@ -38,10 +38,23 @@ import {
   validateWorkItemFrontmatter,
 } from '../../packages/workbench-protocols/src/phytory-work-contract.mjs'
 import {
+  canAdvanceDiagnosticPhase,
+  canCompleteDiagnosticLoop,
+  createInitialDiagnosticState,
+  hasRecordedRedRepro,
+  normalizeDiagnosticState,
+  redactDiagnosticState,
+  renderDiagnosticMarkdownBody,
+} from '../../packages/workbench-protocols/src/phytory-diagnostics-contract.mjs'
+import { redactSensitiveText } from '../../packages/workbench-protocols/src/redaction.mjs'
+import {
   isValidDecisionExecutionMode,
   isValidDecisionType,
   normalizeDecisionsSoFar,
 } from '../../packages/workbench-protocols/src/phytory-wayfinder-contract.mjs'
+import {
+  normalizeHandedOffSpecs,
+} from '../../packages/workbench-protocols/src/phytory-spec-tickets-contract.mjs'
 import { HostRouteError } from './host-utils.mjs'
 
 const execFileAsync = promisify(execFile)
@@ -316,7 +329,7 @@ function applyTriageMetaToFrontmatter(targetFm, triageMeta) {
   if (triageMeta.verificationSummary !== undefined) targetFm.triage_verification_summary = triageMeta.verificationSummary
 }
 
-function buildWorkItemRecord(fm, body, relativePath, inferred, etag, mtimeMs) {
+function buildWorkItemRecord(fm, body, relativePath, inferred, etag, mtimeMs, workspacePath = '') {
   const kind = fm.kind
   const domain = getWorkItemDomain(kind)
   const blockedBy = Array.isArray(fm.blocked_by)
@@ -329,12 +342,27 @@ function buildWorkItemRecord(fm, body, relativePath, inferred, etag, mtimeMs) {
     ? (typeof fm.parent_slug === 'string' && fm.parent_slug.trim() ? fm.parent_slug.trim() : null)
     : inferred.parentSlug
 
+  let safeTitle = fm.title.trim()
+  let safeBody = body
+  let diagnosticRecord
+  let redReproRecorded = typeof fm.red_repro_recorded === 'boolean' ? fm.red_repro_recorded : undefined
+
+  if (kind === 'diagnostic') {
+    const redactionOpts = workspacePath ? { workspacePath } : {}
+    safeTitle = redactSensitiveText(safeTitle, redactionOpts).text
+    safeBody = redactSensitiveText(safeBody, redactionOpts).text
+    const normalizedDiag = normalizeDiagnosticState(fm.diagnostic)
+    const redactedDiag = redactDiagnosticState(normalizedDiag, redactionOpts).state
+    diagnosticRecord = redactedDiag
+    redReproRecorded = hasRecordedRedRepro(redactedDiag) || (fm.diagnostic === undefined && Boolean(fm.red_repro_recorded))
+  }
+
   return {
     id: fm.id.trim(),
     schemaVersion: typeof fm.schema_version === 'number' ? fm.schema_version : PHYTORY_WORK_SCHEMA_VERSION,
     kind,
     domain,
-    title: fm.title.trim(),
+    title: safeTitle,
     state: fm.state,
     relativePath,
     slug: inferred.slug,
@@ -347,9 +375,22 @@ function buildWorkItemRecord(fm, body, relativePath, inferred, etag, mtimeMs) {
     ...(typeof fm.require_human_gate === 'boolean' ? { requireHumanGate: fm.require_human_gate } : {}),
     ...(typeof fm.pause_reason === 'string' ? { pauseReason: fm.pause_reason } : {}),
     ...(typeof fm.brake_stage === 'string' ? { brakeStage: fm.brake_stage } : {}),
-    ...(typeof fm.red_repro_recorded === 'boolean' ? { redReproRecorded: fm.red_repro_recorded } : {}),
+    ...(typeof redReproRecorded === 'boolean' ? { redReproRecorded } : {}),
+    ...(diagnosticRecord ? { diagnostic: diagnosticRecord } : {}),
     ...(typeof fm.destination === 'string' ? { destination: fm.destination } : {}),
     ...(typeof fm.verification_seam === 'string' ? { verificationSeam: fm.verification_seam } : {}),
+    ...(typeof fm.verification_seam_confirmed === 'boolean' ? { verificationSeamConfirmed: fm.verification_seam_confirmed } : {}),
+    ...(typeof fm.verification_seam_confirmed_at === 'string' && fm.verification_seam_confirmed_at.trim() ? { verificationSeamConfirmedAt: fm.verification_seam_confirmed_at.trim() } : {}),
+    ...(typeof fm.verification_seam_rounds === 'number' ? { verificationSeamRounds: fm.verification_seam_rounds } : {}),
+    ...(fm.source_mode === 'session' || fm.source_mode === 'map' ? { sourceMode: fm.source_mode } : {}),
+    ...(typeof fm.source_effort_id === 'string' && fm.source_effort_id.trim() ? { sourceEffortId: fm.source_effort_id.trim() } : {}),
+    ...(typeof fm.source_effort_slug === 'string' && fm.source_effort_slug.trim() ? { sourceEffortSlug: fm.source_effort_slug.trim() } : {}),
+    ...(typeof fm.source_node_id === 'string' && fm.source_node_id.trim() ? { sourceNodeId: fm.source_node_id.trim() } : {}),
+    ...(typeof fm.partial_spec === 'boolean' ? { partialSpec: fm.partial_spec } : {}),
+    ...(Array.isArray(fm.source_decision_ids) ? { sourceDecisionIds: fm.source_decision_ids.filter(v => typeof v === 'string' && v.trim()) } : {}),
+    ...(Array.isArray(fm.source_research_paths) ? { sourceResearchPaths: fm.source_research_paths.filter(v => typeof v === 'string' && v.trim()) } : {}),
+    ...(Array.isArray(fm.source_prototype_refs) ? { sourcePrototypeRefs: fm.source_prototype_refs.filter(v => typeof v === 'string' && v.trim()) } : {}),
+    ...(Array.isArray(fm.handed_off_specs) ? { handedOffSpecs: normalizeHandedOffSpecs(fm.handed_off_specs) } : {}),
     ...(isValidDecisionType(fm.decision_type) ? { decisionType: fm.decision_type } : {}),
     ...(isValidDecisionExecutionMode(fm.execution_mode) ? { executionMode: fm.execution_mode } : {}),
     ...(typeof fm.research_path === 'string' && fm.research_path.trim() ? { researchPath: fm.research_path.trim() } : {}),
@@ -358,7 +399,7 @@ function buildWorkItemRecord(fm, body, relativePath, inferred, etag, mtimeMs) {
     ...(normalizeStructuredItems(fm.out_of_scope_items) ? { outOfScopeItems: normalizeStructuredItems(fm.out_of_scope_items) } : {}),
     ...(triageMeta ? { triageMeta } : {}),
     extensions,
-    body,
+    body: safeBody,
     etag,
     mtimeMs,
   }
@@ -616,7 +657,7 @@ export async function scanPhytoryTruth(workspaceRoot) {
       continue
     }
 
-    workItems.push(buildWorkItemRecord(fm, parsed.body, file.relativePath, inferred, etag, st.mtimeMs))
+    workItems.push(buildWorkItemRecord(fm, parsed.body, file.relativePath, inferred, etag, st.mtimeMs, workspaceReal))
   }
 
   workItems.sort((a, b) => a.relativePath.localeCompare(b.relativePath))
@@ -742,12 +783,41 @@ export async function createWorkItem(workspaceRoot, input) {
       ? [...new Set(input.blockedBy.filter(v => typeof v === 'string' && WORK_ITEM_ID_RE.test(v)))]
       : []
 
+    let safeTitle = title
+    let body = typeof input.body === 'string' ? input.body : ''
+    let diagnosticPayload
+    let effectiveRedRepro = typeof input.redReproRecorded === 'boolean' ? input.redReproRecorded : undefined
+
+    if (kind === 'diagnostic') {
+      const redactionOpts = { workspacePath: workspaceReal }
+      safeTitle = redactSensitiveText(title, redactionOpts).text
+      const normalizedDiag = input.diagnostic !== undefined
+        ? normalizeDiagnosticState(input.diagnostic)
+        : createInitialDiagnosticState()
+      const phaseCheck = canAdvanceDiagnosticPhase(normalizedDiag, normalizedDiag.phase)
+      if (!phaseCheck.ok) {
+        const err = new HostRouteError(409, phaseCheck.error)
+        err.code = phaseCheck.code
+        throw err
+      }
+      if ((state === 'in_progress' || state === 'verifying' || state === 'done') && !hasRecordedRedRepro(normalizedDiag)) {
+        const err = new HostRouteError(409, 'Phase 1 硬门禁阻断：未录得至少 1 条实跑变红复现输出，不能将故障诊断环推进至执行或完成状态。')
+        err.code = 'DIAGNOSTIC_PHASE1_RED_GATE'
+        throw err
+      }
+      diagnosticPayload = redactDiagnosticState(normalizedDiag, redactionOpts).state
+      effectiveRedRepro = hasRecordedRedRepro(diagnosticPayload)
+      body = body
+        ? redactSensitiveText(body, redactionOpts).text
+        : renderDiagnosticMarkdownBody(diagnosticPayload)
+    }
+
     const nowIso = new Date().toISOString()
     const frontmatter = {
       id,
       schema_version: PHYTORY_WORK_SCHEMA_VERSION,
       kind,
-      title,
+      title: safeTitle,
       state,
       ...(typeof input.parentId === 'string' && input.parentId.trim() ? { parent_id: input.parentId.trim() } : {}),
       ...(parentSlug ? { parent_slug: parentSlug } : {}),
@@ -758,9 +828,22 @@ export async function createWorkItem(workspaceRoot, input) {
       ...(typeof input.requireHumanGate === 'boolean' ? { require_human_gate: input.requireHumanGate } : {}),
       ...(typeof input.pauseReason === 'string' && input.pauseReason.trim() ? { pause_reason: input.pauseReason.trim() } : {}),
       ...(typeof input.brakeStage === 'string' && input.brakeStage.trim() ? { brake_stage: input.brakeStage.trim() } : {}),
-      ...(typeof input.redReproRecorded === 'boolean' ? { red_repro_recorded: input.redReproRecorded } : {}),
+      ...(typeof effectiveRedRepro === 'boolean' ? { red_repro_recorded: effectiveRedRepro } : {}),
+      ...(diagnosticPayload ? { diagnostic: diagnosticPayload } : {}),
       ...(typeof input.destination === 'string' && input.destination.trim() ? { destination: input.destination.trim() } : {}),
       ...(typeof input.verificationSeam === 'string' && input.verificationSeam.trim() ? { verification_seam: input.verificationSeam.trim() } : {}),
+      ...(typeof input.verificationSeamConfirmed === 'boolean' ? { verification_seam_confirmed: input.verificationSeamConfirmed } : {}),
+      ...(typeof input.verificationSeamConfirmedAt === 'string' && input.verificationSeamConfirmedAt.trim() ? { verification_seam_confirmed_at: input.verificationSeamConfirmedAt.trim() } : {}),
+      ...(typeof input.verificationSeamRounds === 'number' ? { verification_seam_rounds: input.verificationSeamRounds } : {}),
+      ...(input.sourceMode === 'session' || input.sourceMode === 'map' ? { source_mode: input.sourceMode } : {}),
+      ...(typeof input.sourceEffortId === 'string' && input.sourceEffortId.trim() ? { source_effort_id: input.sourceEffortId.trim() } : {}),
+      ...(typeof input.sourceEffortSlug === 'string' && input.sourceEffortSlug.trim() ? { source_effort_slug: input.sourceEffortSlug.trim() } : {}),
+      ...(typeof input.sourceNodeId === 'string' && input.sourceNodeId.trim() ? { source_node_id: input.sourceNodeId.trim() } : {}),
+      ...(typeof input.partialSpec === 'boolean' ? { partial_spec: input.partialSpec } : {}),
+      ...(Array.isArray(input.sourceDecisionIds) ? { source_decision_ids: input.sourceDecisionIds } : {}),
+      ...(Array.isArray(input.sourceResearchPaths) ? { source_research_paths: input.sourceResearchPaths } : {}),
+      ...(Array.isArray(input.sourcePrototypeRefs) ? { source_prototype_refs: input.sourcePrototypeRefs } : {}),
+      ...(Array.isArray(input.handedOffSpecs) ? { handed_off_specs: normalizeHandedOffSpecs(input.handedOffSpecs) } : {}),
       ...(isValidDecisionType(input.decisionType) ? { decision_type: input.decisionType } : {}),
       ...(isValidDecisionExecutionMode(input.executionMode) ? { execution_mode: input.executionMode } : {}),
       ...(typeof input.researchPath === 'string' && input.researchPath.trim() ? { research_path: input.researchPath.trim() } : {}),
@@ -780,14 +863,13 @@ export async function createWorkItem(workspaceRoot, input) {
       throw new HostRouteError(400, validation.error)
     }
 
-    const body = typeof input.body === 'string' ? input.body : ''
     const serialized = serializeMarkdownFrontmatter(frontmatter, body)
     const relParts = [...dirParts, fileName]
     const writtenPath = await atomicWriteText(workspaceReal, relParts, serialized)
     const st = await stat(writtenPath)
     const relativePath = relParts.join('/')
     const inferred = inferKindAndParentFromPath(relativePath)
-    return buildWorkItemRecord(frontmatter, body, relativePath, inferred, sha256Text(serialized), st.mtimeMs)
+    return buildWorkItemRecord(frontmatter, body, relativePath, inferred, sha256Text(serialized), st.mtimeMs, workspaceReal)
   })
 }
 
@@ -915,8 +997,21 @@ export async function updateWorkItem(workspaceRoot, workItemId, patch) {
     if (patch.pauseReason !== undefined) nextFm.pause_reason = patch.pauseReason
     if (patch.brakeStage !== undefined) nextFm.brake_stage = patch.brakeStage
     if (patch.redReproRecorded !== undefined) nextFm.red_repro_recorded = Boolean(patch.redReproRecorded)
+    if (patch.diagnostic !== undefined) nextFm.diagnostic = normalizeDiagnosticState(patch.diagnostic)
     if (patch.destination !== undefined) nextFm.destination = patch.destination
     if (patch.verificationSeam !== undefined) nextFm.verification_seam = patch.verificationSeam
+    if (patch.verificationSeamConfirmed !== undefined) nextFm.verification_seam_confirmed = Boolean(patch.verificationSeamConfirmed)
+    if (patch.verificationSeamConfirmedAt !== undefined) nextFm.verification_seam_confirmed_at = patch.verificationSeamConfirmedAt
+    if (patch.verificationSeamRounds !== undefined) nextFm.verification_seam_rounds = patch.verificationSeamRounds
+    if (patch.sourceMode !== undefined) nextFm.source_mode = patch.sourceMode
+    if (patch.sourceEffortId !== undefined) nextFm.source_effort_id = patch.sourceEffortId
+    if (patch.sourceEffortSlug !== undefined) nextFm.source_effort_slug = patch.sourceEffortSlug
+    if (patch.sourceNodeId !== undefined) nextFm.source_node_id = patch.sourceNodeId
+    if (patch.partialSpec !== undefined) nextFm.partial_spec = Boolean(patch.partialSpec)
+    if (patch.sourceDecisionIds !== undefined) nextFm.source_decision_ids = patch.sourceDecisionIds
+    if (patch.sourceResearchPaths !== undefined) nextFm.source_research_paths = patch.sourceResearchPaths
+    if (patch.sourcePrototypeRefs !== undefined) nextFm.source_prototype_refs = patch.sourcePrototypeRefs
+    if (patch.handedOffSpecs !== undefined) nextFm.handed_off_specs = normalizeHandedOffSpecs(patch.handedOffSpecs)
     if (patch.decisionType !== undefined) {
       if (patch.decisionType === null || patch.decisionType === '') {
         delete nextFm.decision_type
@@ -955,12 +1050,43 @@ export async function updateWorkItem(workspaceRoot, workItemId, patch) {
       }
     }
 
+    let nextBody = patch.body !== undefined ? String(patch.body) : parsed.body
+
+    if (kind === 'diagnostic') {
+      const redactionOpts = { workspacePath: truth.workspacePath }
+      const nextDiag = normalizeDiagnosticState(nextFm.diagnostic)
+      const phaseCheck = canAdvanceDiagnosticPhase(nextDiag, nextDiag.phase)
+      if (!phaseCheck.ok) {
+        const err = new HostRouteError(409, phaseCheck.error)
+        err.code = phaseCheck.code
+        throw err
+      }
+      if ((nextFm.state === 'in_progress' || nextFm.state === 'verifying' || nextFm.state === 'done') && !hasRecordedRedRepro(nextDiag)) {
+        const err = new HostRouteError(409, 'Phase 1 硬门禁阻断：必须先录得至少 1 条实跑变红复现输出，才能推进故障诊断环状态。')
+        err.code = 'DIAGNOSTIC_PHASE1_RED_GATE'
+        throw err
+      }
+      if (nextFm.state === 'done') {
+        const completeCheck = canCompleteDiagnosticLoop(nextDiag)
+        if (!completeCheck.ok) {
+          const err = new HostRouteError(409, completeCheck.error)
+          err.code = completeCheck.code
+          err.details = { missingItems: completeCheck.missingItems }
+          throw err
+        }
+      }
+      const redactedDiag = redactDiagnosticState(nextDiag, redactionOpts).state
+      nextFm.diagnostic = redactedDiag
+      nextFm.red_repro_recorded = hasRecordedRedRepro(redactedDiag)
+      nextFm.title = redactSensitiveText(String(nextFm.title ?? ''), redactionOpts).text
+      nextBody = redactSensitiveText(nextBody, redactionOpts).text
+    }
+
     const validation = validateWorkItemFrontmatter(nextFm)
     if (!validation.ok) {
       throw new HostRouteError(400, validation.error)
     }
 
-    const nextBody = patch.body !== undefined ? String(patch.body) : parsed.body
     const serialized = serializeMarkdownFrontmatter(nextFm, nextBody)
     let finalRelParts = relParts
     if (moveToParentSlug) {
@@ -983,7 +1109,7 @@ export async function updateWorkItem(workspaceRoot, workItemId, patch) {
     const { targetPath: writtenPath } = await assertSafeWorkspacePath(truth.workspacePath, finalRelParts)
     const st = await stat(writtenPath)
     const inferred = inferKindAndParentFromPath(finalRelPath)
-    return buildWorkItemRecord(nextFm, nextBody, finalRelPath, inferred, sha256Text(serialized), st.mtimeMs)
+    return buildWorkItemRecord(nextFm, nextBody, finalRelPath, inferred, sha256Text(serialized), st.mtimeMs, truth.workspacePath)
   })
 }
 
