@@ -674,7 +674,11 @@ export async function sendDshTurn(
       }
 
       accepted = true;
-      await patchNode({ questionDraft: undefined }, true);
+      await patchNode({
+        questionDraft: undefined,
+        researchPending: undefined,
+        researchDelivery: undefined,
+      }, true);
       activeTurnControls.set(nodeId, {
         cancel: async () => {
           if (observer?.cancel) return observer.cancel();

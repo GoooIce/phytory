@@ -10,7 +10,6 @@ import { researchNodeIdentity } from '../lib/evidence/verification-reference.ts'
 import { executionLabel } from '../lib/canvas-execution-state.ts';
 import { answerCanvasApproval, cancelCanvasTask, dispatchCanvasRequest, executionKey, refreshCanvasExecution, useCanvasExecutions } from '../lib/canvas-execution.ts';
 import { openDshSession } from '../lib/host-bridge.ts';
-import { useActionConfirmation } from '../evidence/RequestConfirmation.tsx';
 import { useCanvasDraftComposer } from './canvas-draft-actions.tsx';
 import { canvasApprovalCard } from '../lib/canvas-approval.ts';
 import { canvasQuestionCard } from '../lib/canvas-question.ts';
@@ -30,7 +29,7 @@ import { decodeConsultationAdmission } from '../../../packages/workbench-protoco
 import { ResearchConsultationPanel } from './ResearchConsultationPanel.tsx';
 import { ResearchPreview } from './ResearchPreview.tsx';
 import { CanvasResearchSurface } from './CanvasResearchSurface.tsx';
-import { CanvasContextSources, canvasContextSourcesReading } from './CanvasContextSources.tsx';
+import { CanvasContextSources } from './CanvasContextSources.tsx';
 import { ReturnToVerification, VerificationSourceLinks } from './VerificationSourceNavigation.tsx';
 import { OPPORTUNITY_PREVIEW_STATES, previewInvestigation, previewOpportunity } from '../lib/research-preview.ts';
 import { historicalOpportunityTarget, investigationRecordTarget, opportunityRecordTarget, matchesResearchLocatorOwner,
@@ -101,7 +100,6 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
     verificationReadFlight.current?.controller.abort();
     verificationReadFlight.current = null;
   }, [attemptId, selectedFocus?.nonce]);
-  const { confirmAction, actionDialog } = useActionConfirmation(JSON.stringify([panelOwner, attemptId]));
   const compose = useCanvasDraftComposer();
   useLayoutEffect(() => {
     const visit = selectedFocus?.verificationVisit;
@@ -199,7 +197,7 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
       attribution: verificationCriterionLabel(revision, nodes) },
   } : undefined;
   const ledgerScope = readHypothesisScope(draft.composition).scope;
-  const { src, dst, mode, condition, datasetVersion } = draft.composition;
+  const { src, dst, mode, condition } = draft.composition;
   const target = (ledgerScope || !draft.researchGoal) && src
     ? [entityText(src), ...(mode === 'pair' && dst ? [entityText(dst)] : [])].join(' → ') : '';
   const scopeLabel = verification?.label ?? (target ? `${CONDITION_LABEL[condition]}（${condition}） · ${target}` : '');
@@ -264,23 +262,6 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
         return;
       }
       const text = inspection.compilation.text;
-      if (!consultation) {
-        const receiver = opportunity ? '接收目标：新的研究机会会话。仅在明确开始后读取实际来源与当前数据概况；结果为待验证提案，不批准实验或方法采用。'
-          : '接收目标：新的 Relation Agent 会话。下方完整输入包含本次选用的上下文。';
-        const facts = [
-          { label: '本次范围', value: scopeLabel || (opportunity ? '指定的公开来源与数据概况' : '按下方研究目标与所选上下文执行') },
-          ...(!opportunity && datasetVersion ? [{ label: '数据版本', value: datasetVersion }] : []),
-          { label: '执行预算', value: draft.researchGoal ? `最多 ${draft.researchGoal.maxCalls} 次工具调用 / ${draft.researchGoal.deadlineMs / 1000} 秒` : '提交一次问题' },
-        ];
-        const accepted = await confirmAction({ title: '确认在画布执行', confirmLabel: '新建会话并执行一次',
-          message: receiver, preview: { facts, input: text, criterion,
-            ...(inspection.compilation.sources.length || draft.sourceNodeIds.length ? { contextSources: {
-              owner: JSON.stringify(['authorization-context-sources', projectId, node.id, draft.updatedAt]),
-              value: canvasContextSourcesReading({ sources: inspection.compilation.sources, directSourceNodeIds: draft.sourceNodeIds,
-                nodes, projectId, stage: 'authorization' }),
-            } } : {}), consequence: '确认后执行一次，可能消耗模型额度。取消会保留草稿。' } });
-        if (!accepted) return;
-      }
       if (!ownsAttempt()) return;
       const sending = dispatchCanvasRequest(node.id, text, draft);
       // Dispatch publishes its own attempt synchronously. Keep it locked across that transition.
@@ -418,6 +399,7 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
       {scopeLabel ? <p data-canvas-request-scope="">{scopeLabel}</p> : null}
       {verification ? <p className="wb-research-note">{verification.note}</p> : null}
       <p className="wb-research-note">{consultation ? '仅提供咨询建议，执行方案需另行授权。' : opportunity ? '新成果／方法 · 待验证的研究提案' : <>{draft.researchGoal ? '本地证据研究' : draft.composition.condition} · dataset {draft.composition.datasetVersion ?? 'not_recorded'}</>}</p>
+      {!execution && draft.researchGoal ? <p className="wb-research-note" data-canvas-execution-budget="">执行预算：最多 {draft.researchGoal.maxCalls} 次工具调用 / {draft.researchGoal.deadlineMs / 1000} 秒</p> : null}
       {opportunity ? <p data-research-original-source="">输入来源（仅文字）：{opportunity.sourceUrl || '尚未填写'}；只有明确开始才读取。</p> : null}
       {!execution && criterion && <CanvasResearchSurface {...criterion} />}
       {!execution && criterionIssue && revision?.verification ? <CanvasResearchSurface
@@ -442,7 +424,7 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
         </section> : null}
         {!sourceInputValid ? <p role="alert">{consultation ? '原始输入已保留。请缩短过长的上下文并核对预算，再重新编辑保存。' : '原始输入已保留。开始前请编辑为公开 HTTPS URL（不带凭证、仅标准端口），并核对预算。'}</p> : null}
         {parentWaiting ? <p role="status" data-branch-parent-waiting="">来源轮尚未完成，完成后才能发送追问。</p> : null}
-        <button type="button" className="wb-toolbar-btn wb-toolbar-btn--primary" disabled={readOnly || parentWaiting || !sourceInputValid || !branchSend && inspection.reconciliation.length > 0 || Boolean(revisionIssue || versionIssue)} data-canvas-execute="" onClick={() => void send()}>{consultation ? '发送咨询' : branchSend ? '发送追问' : '核对并执行'}</button>
+        <button type="button" className="wb-toolbar-btn wb-toolbar-btn--primary" disabled={readOnly || parentWaiting || !sourceInputValid || !branchSend && inspection.reconciliation.length > 0 || Boolean(revisionIssue || versionIssue)} data-canvas-execute="" onClick={() => void send()}>{consultation ? '发送咨询' : branchSend ? '发送追问' : '开始执行'}</button>
       </> : <Fragment key={execution.attemptId}>
         <p className="wb-research-note">送达：{execution.delivery} · {consultation ? '咨询内容未经科学校验' : opportunity ? '研究意见待验证；执行结束不证明科学成立' : '科学结果需单独通过校验'}</p>
         {draft.researchGoal ? <details data-research-original-goal=""><summary>原始目标与输入</summary>
@@ -556,6 +538,5 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
       </Fragment>}
       {error ? <p role="alert">{error}</p> : null}
     </aside>
-    {actionDialog}
   </>;
 }

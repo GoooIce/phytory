@@ -1,10 +1,9 @@
 import { writeClipboardText } from '../../lib/browser-compat.ts';
 import { NodePorts } from '../NodePorts.tsx';
-import { useRequestConfirmation } from '../../evidence/RequestConfirmation.tsx';
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { nodeFinding, stripMarkdown, type WorkbenchNodeData } from '../../lib/model.ts';
 import { openDshSession } from '../../lib/host-bridge.ts';
-import { deliveryMessage, handOffQuestion } from '../../lib/request-handoff.ts';
+import { retryThoughtNodeRequest } from '../../lib/canvas-inline-retry.ts';
 import { useZoomTier } from '../../lib/use-zoom-tier.ts';
 import { useWorkbench } from '../../store.ts';
 import { EvidenceChip } from '../EvidenceChip.tsx';
@@ -59,7 +58,6 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const deleteNodes = useWorkbench((state) => state.deleteNodes);
   const readOnly = useWorkbench((state) => state.readOnly);
   const focusNode = useWorkbench((state) => state.focusNode);
-  const markRequestDelivery = useWorkbench((state) => state.markRequestDelivery);
   const openHypothesis = useWorkbench((state) => state.openHypothesis);
   const probeSessionTurns = useWorkbench((state) => state.probeSessionTurns);
   const importSessionById = useWorkbench((state) => state.importSessionById);
@@ -87,7 +85,6 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const [fullscreenRoot, setFullscreenRoot] = useState<ShadowRoot | Document | null>(null);
   const fullscreenTriggerRef = useRef<HTMLButtonElement | null>(null);
   const retryLock = useRef(false);
-  const { confirmRequest, requestDialog } = useRequestConfirmation();
   const compose = useCanvasDraftComposer();
 
   // A delivered request reads its session once so "waiting for dsh" and "the
@@ -154,19 +151,15 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
         : '草稿未发送';
 
   const retrySend = async () => {
-    if (retryLock.current || data.researchDelivery === 'pending' || data.researchDelivery === 'unknown' || question.trim() === '') return;
+    if (retryLock.current || readOnly || data.researchDelivery === 'pending' || data.researchDelivery === 'unknown' || question.trim() === '') return;
     if (identityIssues.length) { notify('error', identityIssues.join('\n')); return; }
     retryLock.current = true;
+    setRetrying(true);
     try {
-      const target = await confirmRequest({ question,
-        datasetVersion: data.record?.datasetVersion ?? null,
-        consequence: '使用现有浏览器请求节点。收到明确回执前不声称已送达；不会自动重试。' });
-      if (target === null) return;
-      setRetrying(true);
-      markRequestDelivery(id, 'pending', target.kind === 'session' ? target.session.id : null);
-      const result = await handOffQuestion(question, target);
-      markRequestDelivery(id, result.delivery, result.sessionId);
-      notify(result.delivery === 'sent' ? 'success' : 'info', deliveryMessage(result));
+      const result = await retryThoughtNodeRequest(id);
+      notify(result.mode === 'inline-dsh' || result.delivery === 'sent' ? 'success' : 'info', result.message);
+    } catch (caught) {
+      notify('error', caught instanceof Error ? caught.message : String(caught));
     } finally {
       retryLock.current = false;
       setRetrying(false);
@@ -239,7 +232,6 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
       }}
       title={title || undefined}
     >
-      {requestDialog}
       {handles}
       {tier === 'glyph' ? (
         <div className="wb-glyph drag-handle" data-glyph-node="">
@@ -619,7 +611,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   继续追问…
                 </button>
               ) : null}
-              {data.researchPending === true && tier === 'work' ? (
+              {data.researchPending === true && data.dshTurnState !== 'running' && tier === 'work' ? (
                 <div className="wb-request-handoff nodrag" data-request-handoff="">
                   {repairable && identityIssues.length > 0 ? <>
                     <p role="alert" className="wb-index-warning" data-request-identity-error="">{identityIssues.join(' ')}</p>
@@ -680,7 +672,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                       type="button"
                       className="wb-toolbar-btn"
                       onClick={() => { void retrySend(); }}
-                      disabled={retrying || data.researchDelivery === 'pending' || data.researchDelivery === 'unknown' || identityIssues.length > 0}
+                      disabled={readOnly || retrying || data.researchDelivery === 'pending' || data.researchDelivery === 'unknown' || identityIssues.length > 0}
                       data-request-retry=""
                     >
                       <Icon name="refresh" />{retrying ? '发送中…' : '重试发送'}
