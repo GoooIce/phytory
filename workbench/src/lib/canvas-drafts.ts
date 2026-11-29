@@ -9,6 +9,8 @@ import { researchRevisionShape, verificationContext, type ResearchRevision } fro
 import { buildOpportunityPrompt } from '../../../packages/workbench-protocols/src/research-opportunity-schema.mjs';
 import { buildConsultationPrompt } from '../../../packages/workbench-protocols/src/research-consultation-schema.mjs';
 import { inheritedCanvasWorkspace } from './canvas-workspace-selection.ts';
+import { draftWireRejectionReason, registerDraftWireSync } from './draft-wire-sync.ts';
+export { draftWireRejectionReason } from './draft-wire-sync.ts';
 
 export interface ResearchComposition {
   mode: ResearchMode;
@@ -54,7 +56,7 @@ export function canvasDraftVersionIssue(draft: CanvasQuestionDraft): string | nu
   if (draft.exampleVersionRequired && (!version || draft.exampleConfirmedDatasetVersion !== version)) {
     return '请重新读取并确认实际数据版本后发送。';
   }
-  return version && version !== 'not_recorded' ? null : '执行前需要确定数据版本。请编辑草稿，重新读取并选用冻结版本。';
+  return version && version !== 'not_recorded' ? null : '执行前需要确定数据版本；可直接读取当前版本并继续发送。';
 }
 export interface PrepareCanvasDraftInput extends CanvasDraftGraph {
   requestId: string;
@@ -101,6 +103,60 @@ function compileDraftContext(input: Parameters<typeof compileExecutionContext>[0
     : { ...compilation, text: [header, compilation.text, quote.text].join('\n\n') };
 }
 
+/** Rebuild an unsent draft and its canonical incoming context edges for a new source list. */
+export function syncDraftSourcesInGraph(input: {
+  projectId: string;
+  node: WorkbenchNode;
+  sourceNodeIds: string[];
+  nodes: WorkbenchNode[];
+  edges: WorkbenchEdge[];
+  now: string;
+  branchParentNodeId?: string;
+}): { draft: CanvasQuestionDraft; edges: WorkbenchEdge[] } | null {
+  const { projectId, node, nodes, edges, now } = input;
+  const draft = node.data.questionDraft;
+  if (!draft || draft.projectId !== projectId || node.data.canvasExecution || node.data.researchDelivery) return null;
+  if (draftWireRejectionReason(draft)) return null;
+  const uniqueSources = [...new Set(input.sourceNodeIds)];
+  const nextIntent: ExecutionIntent = uniqueSources.length === 0
+    ? 'root'
+    : uniqueSources.length > 1
+      ? 'fan-in'
+      : draft.intent === 'continue' ? 'continue' : 'branch';
+  const nextBranchParent = uniqueSources.length === 0
+    ? undefined
+    : input.branchParentNodeId !== undefined
+      ? (uniqueSources.includes(input.branchParentNodeId) ? input.branchParentNodeId : undefined)
+      : (draft.branchParentNodeId && uniqueSources.includes(draft.branchParentNodeId) ? draft.branchParentNodeId : undefined);
+  const edgePrefix = `${draft.requestId}:context:`;
+  const nextEdges: WorkbenchEdge[] = edges.filter(edge => edge.target !== draft.requestId || !isExecutionContextEdge(edge));
+  for (const [index, source] of uniqueSources.entries()) {
+    nextEdges.push({
+      id: edgePrefix + source,
+      source,
+      target: draft.requestId,
+      data: { contextOrder: index, createdAt: now },
+    });
+  }
+  const baseDraft = { ...draft };
+  if (!nextBranchParent) delete baseDraft.branchParentNodeId;
+  const emptyInline = draft.branchDraftText !== undefined && !draft.branchDraftText.trim();
+  const updated = prepareCanvasDraft({
+    ...baseDraft,
+    baseDraft,
+    nodes,
+    edges: nextEdges,
+    intent: nextIntent,
+    sourceNodeIds: uniqueSources,
+    branchParentNodeId: nextBranchParent,
+    now,
+  });
+  if (emptyInline) updated.branchDraftText = draft.branchDraftText;
+  else if (draft.branchDraftText !== undefined) updated.branchDraftText = draft.branchDraftText;
+  return { draft: updated, edges: nextEdges };
+}
+registerDraftWireSync(syncDraftSourcesInGraph);
+
 /** Pure local draft preparation. No host calls, session allocation or evidence. */
 export function prepareCanvasDraft(input: PrepareCanvasDraftInput): CanvasQuestionDraft {
   if (input.researchGoal) validateResearchGoal(input.researchGoal);
@@ -137,28 +193,37 @@ export function prepareCanvasDraft(input: PrepareCanvasDraftInput): CanvasQuesti
  * unchanged only when reconciliation is empty and compilation.issues is empty. */
 export function inspectCanvasDraft(draft: CanvasQuestionDraft, graph: CanvasDraftGraph) {
   const compilation = compileDraftContext({ ...draft, datasetVersion: draft.composition.datasetVersion, projectId: graph.projectId, nodes: graph.nodes, edges: graph.edges });
-  const reconciliation = (draft.researchGoal ? [] : researchIdentityIssues(draft.composition)).filter(issue => !compilation.issues.includes(issue));
-  reconciliation.push(...hypothesisScopeReconciliation(draft));
+  const blockingIssues = (draft.researchGoal ? [] : researchIdentityIssues(draft.composition)).filter(issue => !compilation.issues.includes(issue));
+  blockingIssues.push(...hypothesisScopeReconciliation(draft));
   if (draft.researchGoal) {
-    try { validateResearchGoal(draft.researchGoal); } catch (error) { reconciliation.push(String(error)); }
+    try { validateResearchGoal(draft.researchGoal); } catch (error) { blockingIssues.push(String(error)); }
   }
-  if (graph.requestId !== undefined && graph.requestId !== draft.requestId) reconciliation.push('副本的请求身份不匹配；请新建问题或分支。');
-  if (draft.projectId !== graph.projectId) reconciliation.push('请求属于另一画布；不能在当前画布执行。');
+  if (graph.requestId !== undefined && graph.requestId !== draft.requestId) blockingIssues.push('副本的请求身份不匹配；请新建问题或分支。');
+  if (draft.projectId !== graph.projectId) blockingIssues.push('请求属于另一画布；不能在当前画布执行。');
   if (graph.nodes.some(node => node.id === draft.requestId)) {
     const incoming = graph.edges.filter(edge => edge.target === draft.requestId && isExecutionContextEdge(edge))
       .sort((a, b) => (a.data.contextOrder ?? Number.MAX_SAFE_INTEGER) - (b.data.contextOrder ?? Number.MAX_SAFE_INTEGER));
     if (incoming.some(edge => edge.data.isCrossLink)
       || JSON.stringify(incoming.map(edge => edge.source)) !== JSON.stringify(draft.sourceNodeIds)) {
-      reconciliation.push('请求的上下文连线已变化；请重新选择来源、核对预览并保存草稿。');
+      blockingIssues.push('请求的上下文连线已变化；请重新选择来源、核对预览并保存草稿。');
     }
   }
-  reconciliation.push(...compilation.issues);
-  if (JSON.stringify(compilation.sources) !== JSON.stringify(draft.sourceSnapshots)) {
+  blockingIssues.push(...compilation.issues);
+  if (draft.branchDraftText !== undefined && !draft.branchDraftText.trim()) blockingIssues.push('请先填写追问。');
+
+  const expectedQuestion = draft.researchGoal?.text ?? draft.branchQuestionText ?? compositionQuestion(draft.composition);
+  const questionChanged = draft.question !== expectedQuestion;
+  const sourcesChanged = JSON.stringify(compilation.sources) !== JSON.stringify(draft.sourceSnapshots);
+  const contextTextChanged = draft.contextText !== compilation.text;
+  if (questionChanged) blockingIssues.push('保存的问题或上下文预览已变化；请重新核对。');
+
+  const reconciliation = [...blockingIssues];
+  if (sourcesChanged) {
     reconciliation.push('所选上下文发生变化；请检查完整预览并明确确认更新。');
   }
-  if (draft.branchDraftText !== undefined && !draft.branchDraftText.trim()) reconciliation.push('请先填写追问。');
-  if (draft.question !== (draft.researchGoal?.text ?? draft.branchQuestionText ?? compositionQuestion(draft.composition)) || draft.contextText !== compilation.text) {
+  if (!questionChanged && contextTextChanged) {
     reconciliation.push('保存的问题或上下文预览已变化；请重新核对。');
   }
-  return { compilation, reconciliation };
+  const upstreamUpdated = blockingIssues.length === 0 && (sourcesChanged || contextTextChanged);
+  return { compilation, reconciliation, upstreamUpdated, blockingIssues };
 }

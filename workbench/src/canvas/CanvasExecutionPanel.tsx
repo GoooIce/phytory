@@ -2,6 +2,7 @@ import { Fragment, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useWorkbench } from '../store.ts';
 import { scrollWithinCanvasReader } from './reading-scroll.ts';
 import { canvasDraftVersionIssue, inspectCanvasDraft } from '../lib/canvas-drafts.ts';
+import { fetchAndApplyDraftDatasetVersion, syncCanvasDraftContext } from '../lib/canvas-draft-store.ts';
 import { branchParentWaiting, supportsBranchFollowUp } from '../lib/canvas-branch-lifecycle.ts';
 import { requestBranchSend } from '../lib/canvas-branch-send.ts';
 import { CONDITION_LABEL, entityText } from '../lib/research.ts';
@@ -66,6 +67,8 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
   const execution = view?.execution ?? node?.data.canvasExecution;
   const attemptId = execution?.attemptId ?? null;
   const [failure, setFailure] = useState<{ attemptId: string | null; message: string } | null>(null);
+  const [fetchingVersion, setFetchingVersion] = useState(false);
+  const [versionFetchError, setVersionFetchError] = useState<string | null>(null);
   const error = failure && failure.attemptId === attemptId ? failure.message : null;
   const busy = useRef<{ attemptId: string | null } | null>(null);
   const mounted = useRef(false);
@@ -125,6 +128,7 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
       {item.execution.sessionId ? <button type="button" className="wb-toolbar-btn" onClick={() => openDshSession(item.execution.sessionId!)}>在宿主查看原执行</button> : null}</div>)}
   </aside> : null;
   const inspection = inspectCanvasDraft(draft, { projectId, requestId: node.id, nodes, edges });
+  const upstreamStale = inspection.upstreamUpdated && inspection.blockingIssues.length === 0;
   const parentWaiting = branchParentWaiting(draft, nodes);
   const branchSend = supportsBranchFollowUp(draft) && (draft.intent === 'branch' || draft.intent === 'continue' || Boolean(draft.branchParentNodeId));
   const versionIssue = canvasDraftVersionIssue(draft);
@@ -252,18 +256,63 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
   const canCancel = execution?.taskStatus?.status === 'active' && execution.endSeq === undefined;
   const consultationNode = typeof node.data.consultationNodeId === 'string'
     ? nodes.find(item => item.id === node.data.consultationNodeId && item.data.researchConsultation) : undefined;
-  const send = async () => {
-    if (!ownsAttempt() || busy.current?.attemptId === attemptId || readOnly || parentWaiting || versionIssue || revisionIssue || !sourceInputValid || !branchSend && inspection.reconciliation.length) return;
+  const canFetchVersionInPlace = Boolean(versionIssue && !readOnly && !ledgerScope && !revision?.verification);
+  const fetchVersionAndContinue = async () => {
+    if (!ownsAttempt() || busy.current?.attemptId === attemptId || fetchingVersion || readOnly || !canFetchVersionInPlace) return;
     const operation = { attemptId };
-    busy.current = operation; setError(null);
+    busy.current = operation;
+    setFetchingVersion(true);
+    setVersionFetchError(null);
+    setError(null);
     try {
+      const result = await fetchAndApplyDraftDatasetVersion(node.id);
+      if (!ownsAttempt()) return;
+      if (!result.ok) {
+        setVersionFetchError(result.error);
+        return;
+      }
+      if (parentWaiting || revisionIssue || !sourceInputValid) return;
+      const latest = useWorkbench.getState();
+      const postCheck = inspectCanvasDraft(result.draft, {
+        projectId,
+        requestId: node.id,
+        nodes: latest.nodes,
+        edges: latest.edges,
+      });
+      if (!branchSend && postCheck.blockingIssues.length > 0) return;
       if (branchSend) {
         await requestBranchSend(node.id);
         return;
       }
-      const text = inspection.compilation.text;
+      const sending = dispatchCanvasRequest(node.id, result.draft.contextText, result.draft);
+      operation.attemptId = currentAttempt();
+      await sending;
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught), operation.attemptId);
+    } finally {
+      if (mounted.current) setFetchingVersion(false);
+      if (busy.current === operation) busy.current = null;
+    }
+  };
+  const send = async () => {
+    if (!ownsAttempt() || busy.current?.attemptId === attemptId || readOnly || parentWaiting || versionIssue || revisionIssue || !sourceInputValid || !branchSend && inspection.blockingIssues.length) return;
+    const operation = { attemptId };
+    busy.current = operation; setError(null);
+    try {
+      let effectiveDraft = draft;
+      let effectiveText = inspection.compilation.text;
+      if (upstreamStale) {
+        const refreshed = syncCanvasDraftContext(node.id);
+        if (!refreshed) throw new Error('上游上下文同步失败，请稍后重试。');
+        effectiveDraft = refreshed;
+        effectiveText = refreshed.contextText;
+      }
+      if (branchSend) {
+        await requestBranchSend(node.id);
+        return;
+      }
       if (!ownsAttempt()) return;
-      const sending = dispatchCanvasRequest(node.id, text, draft);
+      const sending = dispatchCanvasRequest(node.id, effectiveText, effectiveDraft);
       // Dispatch publishes its own attempt synchronously. Keep it locked across that transition.
       operation.attemptId = currentAttempt();
       await sending;
@@ -413,9 +462,20 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
       {!execution ? <>
         <details><summary>{criterionIssue || replayIssue ? '原草稿保存的输入' : consultation ? '完整咨询输入' : '完整发送预览'}</summary>
           <pre data-canvas-execution-preview="">{criterionIssue || replayIssue ? draft.contextText : inspection.compilation.text}</pre></details>
-        {inspection.reconciliation.map((item, i) => <p role="alert" key={i}>{item}</p>)}
-        {versionIssue ? <p role="status" data-canvas-version-issue="">{versionIssue}</p> : null}
-        {(versionIssue || inspection.reconciliation.length > 0) && !readOnly ? <button type="button" className="wb-toolbar-btn" data-canvas-identity-reselect="" onClick={() => compose({ draftId: node.id })}>{versionIssue ? '编辑草稿并选择版本' : '编辑草稿并重新核对'}</button> : null}
+        {upstreamStale ? <p className="wb-draft-upstream-hint" role="status" data-draft-upstream-stale={node.id}>上游已更新：点击下方按钮将自动刷新最新上下文快照并发送，手写问题完整保留。</p> : null}
+        {inspection.blockingIssues.map((item, i) => <p role="alert" key={i}>{item}</p>)}
+        {versionIssue ? <div className="wb-canvas-version-recovery" data-canvas-version-recovery="">
+          <p role="status" data-canvas-version-issue="">{versionIssue}</p>
+          {canFetchVersionInPlace ? <button
+            type="button"
+            className="wb-toolbar-btn wb-toolbar-btn--primary"
+            disabled={fetchingVersion || readOnly || !sourceInputValid || (!branchSend && inspection.blockingIssues.length > 0) || Boolean(revisionIssue)}
+            data-canvas-fetch-version-and-send=""
+            onClick={() => void fetchVersionAndContinue()}
+          >{fetchingVersion ? '正在读取数据版本…' : '读取当前版本并继续发送'}</button> : null}
+          {versionFetchError ? <p role="alert" data-canvas-version-error="">{versionFetchError}</p> : null}
+        </div> : null}
+        {inspection.blockingIssues.length > 0 && !readOnly ? <button type="button" className="wb-toolbar-btn" data-canvas-identity-reselect="" onClick={() => compose({ draftId: node.id })}>编辑草稿并修正来源</button> : null}
         {revision ? <section data-research-revision-of={revision.taskId}><p>新修订来源：{revision.taskId} · 原请求 {revision.requestId}</p>
           {revisionIssue ? <p role="status">{revisionIssue}</p> : <p>已读取原任务停止回合；新任务按本次预算单独开始。</p>}
           {(replayIssue || !revisionIssue && (criterionIssue || verification?.sameCondition && !verification.confirmed)) ? <button type="button" className="wb-toolbar-btn"
@@ -424,7 +484,7 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
         </section> : null}
         {!sourceInputValid ? <p role="alert">{consultation ? '原始输入已保留。请缩短过长的上下文并核对预算，再重新编辑保存。' : '原始输入已保留。开始前请编辑为公开 HTTPS URL（不带凭证、仅标准端口），并核对预算。'}</p> : null}
         {parentWaiting ? <p role="status" data-branch-parent-waiting="">来源轮尚未完成，完成后才能发送追问。</p> : null}
-        <button type="button" className="wb-toolbar-btn wb-toolbar-btn--primary" disabled={readOnly || parentWaiting || !sourceInputValid || !branchSend && inspection.reconciliation.length > 0 || Boolean(revisionIssue || versionIssue)} data-canvas-execute="" onClick={() => void send()}>{consultation ? '发送咨询' : branchSend ? '发送追问' : '开始执行'}</button>
+        <button type="button" className="wb-toolbar-btn wb-toolbar-btn--primary" disabled={readOnly || parentWaiting || !sourceInputValid || !branchSend && inspection.blockingIssues.length > 0 || Boolean(revisionIssue || versionIssue)} data-canvas-execute="" onClick={() => void send()}>{upstreamStale ? '同步最新上下文并发送' : consultation ? '发送咨询' : branchSend ? '发送追问' : '开始执行'}</button>
       </> : <Fragment key={execution.attemptId}>
         <p className="wb-research-note">送达：{execution.delivery} · {consultation ? '咨询内容未经科学校验' : opportunity ? '研究意见待验证；执行结束不证明科学成立' : '科学结果需单独通过校验'}</p>
         {draft.researchGoal ? <details data-research-original-goal=""><summary>原始目标与输入</summary>

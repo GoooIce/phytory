@@ -9033,6 +9033,54 @@ dialog.wb-confirm::backdrop {
 .wb-canvas-draft-node { width: 520px; }
 .wb-canvas-draft-body { padding: 0 18px 16px; overflow-wrap: anywhere; }
 .wb-canvas-draft-body > p { line-height: 1.65; margin: 8px 0; }
+.wb-draft-upstream-hint {
+  margin: 8px 0;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(180, 83, 9, 0.28);
+  background: rgba(245, 158, 11, 0.1);
+  color: #92400e;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.wb-verification-semantic-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+}
+.wb-example-version-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.wb-example-version-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 6px 0;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(185, 28, 28, 0.25);
+  background: rgba(239, 68, 68, 0.08);
+  color: #b91c1c;
+  font-size: 12px;
+}
+.wb-canvas-version-recovery {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 8px 0;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(107, 92, 231, 0.24);
+  background: rgba(107, 92, 231, 0.06);
+}
 .wb-canvas-composer :focus-visible { outline: 2px solid var(--wb-accent, #6b5ce7); outline-offset: 3px; }
 @media (max-width: 600px) {
   .wb-canvas-composer { padding: 14px; width: calc(100vw - 16px); max-height: calc(100dvh - 16px); }

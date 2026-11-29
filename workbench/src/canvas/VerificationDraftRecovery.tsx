@@ -2,8 +2,8 @@ import { useState } from 'react';
 import type { CanvasQuestionDraft } from '../lib/canvas-drafts.ts';
 import type { WorkbenchNode } from '../lib/model.ts';
 import { CONDITION_LABEL } from '../lib/research.ts';
-import { createVerificationScope, isVerificationCondition, researchRevisionShape, verificationContext,
-  verificationPair } from '../lib/research-revision.ts';
+import { isVerificationCondition, researchRevisionShape, verificationContext } from '../lib/research-revision.ts';
+import { resolveVerificationScopeDisplay } from '../lib/verification-branch-state.ts';
 import { DEFAULT_RESEARCH_LIMITS } from '../lib/research-task.ts';
 import { useCanvasDraftComposer } from './canvas-draft-actions.tsx';
 import { VerificationScopeControl } from './VerificationScopeControl.tsx';
@@ -15,14 +15,11 @@ export function VerificationDraftRecovery({ draft, nodes }: { draft: CanvasQuest
   const compose = useCanvasDraftComposer();
   const [open, setOpen] = useState(false);
   const [condition, setCondition] = useState(draft.composition.condition);
-  const [revision, setRevision] = useState(draft.researchRevision);
+  const revision = draft.researchRevision;
   if (!researchRevisionShape(revision) || !revision.verification) return null;
   const composition = { ...draft.composition, condition };
-  const pair = verificationPair(nodes.find(node => node.id === revision.verification!.sourceNodeId), revision);
-  const scope = pair ? createVerificationScope(pair.condition, condition,
-    revision.verification.scope?.sourceCondition === pair.condition
-      && revision.verification.scope?.targetCondition === condition
-      && revision.verification.scope?.sameConditionConfirmed === true) : null;
+  const display = resolveVerificationScopeDisplay(revision, composition, nodes);
+  const scope = display?.scope ?? null;
   const candidate = { ...revision, verification: { ...revision.verification, ...(scope ? { scope } : {}) } };
   const quote = verificationContext(candidate, composition, nodes, draft.sourceNodeIds, { requireCriterion: true });
   return <div className="nodrag nopan" onClick={event => event.stopPropagation()}>
@@ -32,10 +29,8 @@ export function VerificationDraftRecovery({ draft, nodes }: { draft: CanvasQuest
       <label className="wb-research-field">本次核验条件<select value={condition} onChange={event => {
         if (!isVerificationCondition(event.target.value)) return;
         setCondition(event.target.value);
-        const { scope: _previous, ...reference } = revision.verification!;
-        setRevision({ ...revision, verification: reference });
       }}>{Object.entries(CONDITION_LABEL).map(([value, label]) => <option key={value} value={value}>{label}（{value}）</option>)}</select></label>
-      <VerificationScopeControl revision={candidate} composition={composition} nodes={nodes} onChange={setRevision} />
+      <VerificationScopeControl revision={candidate} composition={composition} nodes={nodes} />
       {quote.issue ? <p role="status">{quote.issue}</p> : null}
       {!revision.verification.criterion ? <button type="button" className="wb-toolbar-btn"
         onClick={() => useWorkbench.getState().focusNode(revision.nodeId)}>保留原稿，返回原调查选定判据出处</button> : null}

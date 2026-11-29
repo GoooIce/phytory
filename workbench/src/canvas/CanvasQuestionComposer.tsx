@@ -74,7 +74,6 @@ export function CanvasQuestionComposer({ entry, onClose, onSaved, onGoalChange }
     if (workspaceTouched.current || original?.workspaceId) return;
     setWorkspaceId(inheritedCanvasWorkspace(ownerProjectId ?? '', sourceNodeIds, nodes) ?? '');
   }, [ownerProjectId, sourceNodeIds, nodes, original?.workspaceId]);
-  const [reconciledText, setReconciledText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -128,11 +127,13 @@ export function CanvasQuestionComposer({ entry, onClose, onSaved, onGoalChange }
   }
   const compiled = inspectCanvasDraft(candidate, graph).compilation;
   const compilation = taskMode && !goal.trim() ? { ...compiled, text: '', issues: ['请先描述研究目标。'] } : compiled;
-  const reconciliation = original ? inspectCanvasDraft(original, graph).reconciliation.filter(issue => issue !== '请先填写追问。') : [];
-  const reconciliationKey = JSON.stringify({ text: compilation.text, sources: compilation.sources });
-  const needsReconciliation = reconciliation.length > 0 && reconciledText !== reconciliationKey;
+  const originalInspection = original ? inspectCanvasDraft(original, graph) : null;
+  const upstreamUpdated = Boolean(originalInspection?.upstreamUpdated && originalInspection.blockingIssues.length === 0);
+  const originalBlockingIssues = originalInspection
+    ? originalInspection.blockingIssues.filter(issue => issue !== '请先填写追问。')
+    : [];
   const missingInvestigationVersion = taskMode && !opportunityMode && !consultationMode && investigation && !composer.version;
-  const saveDisabled = !!scopeRead.issue || !canSaveHere || compilation.issues.length > 0 || needsReconciliation || (taskMode && !goal.trim()) || missingInvestigationVersion
+  const saveDisabled = !!scopeRead.issue || !canSaveHere || compilation.issues.length > 0 || (taskMode && !goal.trim()) || missingInvestigationVersion
     || (exampleNative && (!candidate.composition.datasetVersion || candidate.exampleConfirmedDatasetVersion !== candidate.composition.datasetVersion));
 
   useEffect(() => {
@@ -371,10 +372,11 @@ export function CanvasQuestionComposer({ entry, onClose, onSaved, onGoalChange }
       <p>新会话接收以下完整输入，包括清单中的直接来源与沿线带入来源。</p>
       <pre data-canvas-context-preview="" tabIndex={0} aria-label={consultationMode ? '完整咨询输入' : '完整执行输入'}>{compilation.text || (taskMode ? '输入目标后显示准确发送文本。' : '选择实体或配对后生成问题。')}</pre>
     </details>
-    {reconciliation.length > 0 ? <div className="wb-index-warning" data-canvas-draft-reconciliation="" role="alert">
-      <p>{reconciliation.join(' ')}</p>
-      <label><input type="checkbox" data-canvas-draft-reconcile="" checked={reconciledText === reconciliationKey}
-        onChange={event => setReconciledText(event.target.checked ? reconciliationKey : null)} />我已核对当前实体、来源与完整预览，确认更新草稿。</label>
+    {upstreamUpdated ? <div className="wb-draft-upstream-hint" data-draft-upstream-stale={requestId} role="status">
+      <p>上游已更新：保存将自动同步最新上下文快照，完整保留你填写的问题正文。</p>
+    </div> : null}
+    {originalBlockingIssues.length > 0 ? <div className="wb-index-warning" data-canvas-draft-reconciliation="" role="alert">
+      <p>{originalBlockingIssues.join(' ')}</p>
     </div> : null}
     {compilation.issues.length > 0 ? <p className="wb-research-note" data-canvas-context-issues="">{compilation.issues.join(' ')}</p> : null}
     {scopeRead.issue || error || saveError || bufferError ? <p className="wb-index-warning" role="alert">{scopeRead.issue ?? error ?? saveError ?? bufferError}</p> : null}

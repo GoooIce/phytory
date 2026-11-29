@@ -1,5 +1,5 @@
 import { persistActiveCanvas, placeCanvasNodes, useWorkbench } from '../store.ts';
-import { prepareCanvasDraft, type CanvasQuestionDraft } from './canvas-drafts.ts';
+import { draftWireRejectionReason, prepareCanvasDraft, type CanvasQuestionDraft } from './canvas-drafts.ts';
 import { saveCanvasQuestionDraft } from './canvas-draft-store.ts';
 import { dispatchCanvasRequest } from './canvas-execution.ts';
 import { requestBranchSend } from './canvas-branch-send.ts';
@@ -167,13 +167,15 @@ function replaceReferences(nodeId: string, sourceIds: string[]): void {
     || state.source !== 'project' || state.projectId !== draft.projectId || state.readOnly || state.presentation || state.switchingProject) {
     throw new Error('只能修改当前画布中尚未发送的草稿');
   }
-  if ('branchSendIntent' in draft && draft.branchSendIntent) throw new Error('请先修改并取消等待发送');
+  const wireRejection = draftWireRejectionReason(draft);
+  if (wireRejection) throw new Error(wireRejection);
   const existingParent = draft.branchParentNodeId ?? draft.sourceNodeIds[0];
   const existingParentNode = existingParent ? state.nodes.find(item => item.id === existingParent) : undefined;
   const branchFromTurn = nodeId.startsWith('branch-') && Boolean(existingParentNode && !isContentKind(existingParentNode.data.kind));
   const allowEmptyConsultation = nodeId.startsWith('consult-')
     || (!branchFromTurn && isInlineConsultationDraft(draft) && !node.data.researchCanvasFollowUp);
-  if (allowEmptyConsultation && sourceIds.length === 0) {
+  const allowEmptySources = allowEmptyConsultation || (!branchFromTurn && !draft.branchParentNodeId && !node.data.researchCanvasFollowUp);
+  if (allowEmptySources && sourceIds.length === 0) {
     const emptyDraft = draft.branchDraftText !== undefined && !draft.branchDraftText.trim();
     const baseWithoutParent = { ...draft };
     delete baseWithoutParent.branchParentNodeId;
@@ -195,14 +197,17 @@ function replaceReferences(nodeId: string, sourceIds: string[]): void {
     }
     return;
   }
-  const rootConsultation = draft.intent === 'root' && isInlineConsultationDraft(draft) && draft.sourceNodeIds.length === 0;
-  const parent = allowEmptyConsultation
+  const rootDraft = draft.intent === 'root' && draft.sourceNodeIds.length === 0;
+  const parent = allowEmptySources
     ? sourceIds[0]
-    : (existingParent ?? (rootConsultation ? sourceIds[0] : undefined));
-  if (!allowEmptyConsultation && (!parent || sourceIds[0] !== parent)) throw new Error('不能移除追问的主来源');
+    : (existingParent ?? (rootDraft ? sourceIds[0] : undefined));
+  if (!allowEmptySources && (!parent || sourceIds[0] !== parent)) throw new Error('不能移除追问的主来源');
+  const nextIntent = sourceIds.length > 1
+    ? 'fan-in'
+    : (draft.intent === 'continue' ? 'continue' : 'branch');
   const emptyDraft = draft.branchDraftText !== undefined && !draft.branchDraftText.trim();
   const updated = prepareCanvasDraft({ ...draft, nodes: state.nodes, edges: state.edges, baseDraft: draft,
-    sourceNodeIds: sourceIds, branchParentNodeId: parent, intent: sourceIds.length > 1 ? 'fan-in' : 'branch', now: new Date().toISOString() });
+    sourceNodeIds: sourceIds, branchParentNodeId: parent, intent: nextIntent, now: new Date().toISOString() });
   if (emptyDraft) {
     saveCanvasQuestionDraft({ ...updated, branchDraftText: undefined }, { focusDraftInput: true });
     saveBranchQuestionText(nodeId, '');
@@ -213,8 +218,12 @@ function replaceReferences(nodeId: string, sourceIds: string[]): void {
 
 export function addBranchReference(nodeId: string, sourceId: string): void {
   const state = useWorkbench.getState();
-  const draft = state.nodes.find(node => node.id === nodeId)?.data.questionDraft;
-  if (!draft) throw new Error('草稿已不存在');
+  const node = state.nodes.find(item => item.id === nodeId);
+  const draft = node?.data.questionDraft;
+  if (!draft || !node) throw new Error('草稿已不存在');
+  if (node.data.canvasExecution || node.data.researchDelivery) throw new Error('只能修改当前画布中尚未发送的草稿');
+  const wireRejection = draftWireRejectionReason(draft);
+  if (wireRejection) throw new Error(wireRejection);
   let source = state.nodes.find(node => node.id === sourceId);
   if (source?.data.canvasExecution && !source.data.canvasAnswer && !isContentKind(source.data.kind)) {
     const answer = state.nodes.find(node => node.id === source!.data.answeredByNodeId && node.data.canvasAnswer?.requestNodeId === sourceId);
@@ -224,7 +233,7 @@ export function addBranchReference(nodeId: string, sourceId: string): void {
   }
   if (draft.sourceNodeIds.includes(sourceId)) return;
   const material = source && isContentKind(source.data.kind) && (source.data.question.trim() || source.data.researchFile || source.data.researchExcerpt);
-  if (!source || source.data.archived || (!source.data.response && !source.data.canvasAnswer && !material)) {
+  if (!source || source.data.archived || (!source.data.response && !source.data.canvasAnswer && !source.data.record && !material)) {
     throw new Error('请选择可读材料或已有回答的来源');
   }
   const issue = connectionProblem({ source: sourceId, target: nodeId }, state.nodes, state.edges);

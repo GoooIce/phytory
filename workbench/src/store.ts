@@ -42,6 +42,7 @@ import {
 import {
   encodeGraph,
   decodeGraph,
+  isContentKind,
   type DecodedGraph,
   type WorkbenchEdge,
   type WorkbenchGraph,
@@ -49,6 +50,7 @@ import {
   type ProjectMeta,
   type WorkbenchNodeData,
 } from './lib/model.ts';
+import { draftWireRejectionReason, isDraftContextEdge, runDraftWireSync } from './lib/draft-wire-sync.ts';
 import {
   clearActiveProject,
   createWorkbenchProject,
@@ -933,16 +935,64 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     if (get().readOnly) return;
     const state = get();
     const targets = new Set(ids);
-    const removedCount = state.edges.filter((edge) => targets.has(edge.id)).length;
-    if (targets.size === 0 || removedCount === 0) return;
+    const removedEdges = state.edges.filter((edge) => targets.has(edge.id));
+    if (targets.size === 0 || removedEdges.length === 0) return;
+    let nextEdges = state.edges.filter((edge) => !targets.has(edge.id));
+    let nextNodes = state.nodes;
+    if (state.source === 'project' && state.projectId) {
+      const affectedDraftIds = new Set(
+        removedEdges
+          .filter((edge) => isDraftContextEdge(edge))
+          .map((edge) => edge.target),
+      );
+      const now = new Date().toISOString();
+      for (const draftId of affectedDraftIds) {
+        const draftNode = nextNodes.find((node) => node.id === draftId);
+        const draft = draftNode?.data.questionDraft;
+        if (!draftNode || !draft || draftNode.data.canvasExecution || draftNode.data.researchDelivery) continue;
+        if (draftWireRejectionReason(draft)) continue;
+        const removedSources = new Set(
+          removedEdges
+            .filter((edge) => edge.target === draftId && isDraftContextEdge(edge))
+            .map((edge) => edge.source),
+        );
+        const remainingSources = draft.sourceNodeIds.filter((sourceId) => !removedSources.has(sourceId));
+        if (remainingSources.length === draft.sourceNodeIds.length) continue;
+        const synced = runDraftWireSync({
+          projectId: state.projectId,
+          node: draftNode,
+          sourceNodeIds: remainingSources,
+          nodes: nextNodes,
+          edges: nextEdges,
+          now,
+        });
+        if (synced) {
+          nextEdges = synced.edges;
+          nextNodes = nextNodes.map((node) => node.id === draftId
+            ? {
+              ...node,
+              data: {
+                ...node.data,
+                question: synced.draft.question,
+                questionDraft: synced.draft,
+                isRoot: synced.draft.intent === 'root',
+                isBranch: synced.draft.intent === 'branch',
+                modifiedAt: synced.draft.updatedAt,
+              },
+            }
+            : node);
+        }
+      }
+    }
     set({
       history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
-      edges: state.edges.filter((edge) => !targets.has(edge.id)),
+      nodes: nextNodes,
+      edges: nextEdges,
       selectedEdgeId: state.selectedEdgeId !== null && targets.has(state.selectedEdgeId) ? null : state.selectedEdgeId,
       revision: state.revision + 1,
       dirty: true,
     });
-    get().notify('info', formatOrdinaryDeleteToastText({ nodeCount: 0, edgeCount: removedCount }), {
+    get().notify('info', formatOrdinaryDeleteToastText({ nodeCount: 0, edgeCount: removedEdges.length }), {
       undoable: true,
     });
   },
@@ -957,9 +1007,70 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   connect: (connection) => {
     const state = get();
     if (state.readOnly || state.presentation || state.switchingProject) return false;
+    const rawSource = connection.source;
+    const target = connection.target;
+    if (!rawSource || !target) return false;
+    const targetNode = state.nodes.find((node) => node.id === target);
+    const targetDraft = targetNode?.data.questionDraft;
+    if (
+      targetNode
+      && targetDraft
+      && !targetNode.data.canvasExecution
+      && !targetNode.data.researchDelivery
+      && state.source === 'project'
+      && state.projectId === targetDraft.projectId
+    ) {
+      if (draftWireRejectionReason(targetDraft)) return false;
+      let resolvedSource = rawSource;
+      const sourceNode = state.nodes.find((node) => node.id === resolvedSource);
+      if (sourceNode?.data.canvasExecution && !sourceNode.data.canvasAnswer && !isContentKind(sourceNode.data.kind)) {
+        const answer = state.nodes.find((node) => node.id === sourceNode.data.answeredByNodeId
+          && node.data.canvasAnswer?.requestNodeId === resolvedSource);
+        if (!answer) return false;
+        resolvedSource = answer.id;
+      }
+      if (!targetDraft.sourceNodeIds.includes(resolvedSource)
+        && !canConnect({ source: resolvedSource, target }, state.nodes, state.edges)) {
+        return false;
+      }
+      const nextSources = targetDraft.sourceNodeIds.includes(resolvedSource)
+        ? targetDraft.sourceNodeIds
+        : [...targetDraft.sourceNodeIds, resolvedSource];
+      const now = new Date().toISOString();
+      const synced = runDraftWireSync({
+        projectId: state.projectId,
+        node: targetNode,
+        sourceNodeIds: nextSources,
+        nodes: state.nodes,
+        edges: state.edges,
+        now,
+      });
+      if (!synced) return false;
+      const addedEdgeId = `${targetDraft.requestId}:context:${resolvedSource}`;
+      set({
+        history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
+        nodes: state.nodes.map((node) => node.id === target
+          ? {
+            ...node,
+            data: {
+              ...node.data,
+              question: synced.draft.question,
+              questionDraft: synced.draft,
+              isRoot: synced.draft.intent === 'root',
+              isBranch: synced.draft.intent === 'branch',
+              modifiedAt: synced.draft.updatedAt,
+            },
+          }
+          : node),
+        edges: synced.edges,
+        selectedEdgeId: addedEdgeId,
+        revision: state.revision + 1,
+        dirty: true,
+      });
+      return true;
+    }
     if (!canConnect(connection, state.nodes, state.edges)) return false;
-    const source = connection.source as string;
-    const target = connection.target as string;
+    const source = rawSource;
     const edge: WorkbenchEdge = {
       id: outgoingId(),
       source,

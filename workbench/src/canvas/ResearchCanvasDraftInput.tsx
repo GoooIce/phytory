@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useWorkbench } from '../store.ts';
 import { supportsBranchFollowUp } from '../lib/canvas-branch-lifecycle.ts';
+import { inspectCanvasDraft } from '../lib/canvas-drafts.ts';
+import { syncCanvasDraftContext } from '../lib/canvas-draft-store.ts';
 import { executionKey } from '../lib/canvas-execution.ts';
 import { cancelBranchSend, useBranchSendState } from '../lib/canvas-branch-send.ts';
 import {
@@ -10,7 +12,7 @@ import {
   removeBranchReference,
   submitsBranchKey,
 } from '../lib/canvas-branch-references.ts';
-import { researchCanvasExample, sendResearchCanvasExample, prepareResearchCanvasNativeQuestion } from '../lib/research-canvas-examples.ts';
+import { convertExampleToLive, researchCanvasExample, sendResearchCanvasExample } from '../lib/research-canvas-examples.ts';
 import { editResearchCanvasDraft, researchCanvasSubmitMode } from '../lib/research-canvas-send.ts';
 import { summarizeMaterialContext } from '../lib/materials/context-summary.ts';
 import { inheritedCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
@@ -21,7 +23,6 @@ import {
   shouldSubmitExactSlashOnEnter,
 } from '../lib/canvas-slash-skills.ts';
 import { isContentKind } from '../lib/model.ts';
-import { useCanvasDraftComposer } from './canvas-draft-actions.tsx';
 import { ResearchCanvasSourceReturns } from './ResearchCanvasSourceReturns.tsx';
 import { useDomainExtensions } from '../lib/domain-extensions.ts';
 import {
@@ -154,11 +155,12 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
   const focusNonce = useWorkbench(state => state.focusRequest?.id === nodeId ? state.focusRequest.nonce : 0);
   const readOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
   const view = useBranchSendState(state => projectId ? state.views[executionKey(projectId, nodeId)] : undefined);
-  const compose = useCanvasDraftComposer();
   const input = useRef<HTMLTextAreaElement>(null);
   const composing = useRef(false);
   const flight = useRef(false);
   const [busy, setBusy] = useState(false);
+  const [convertingLive, setConvertingLive] = useState(false);
+  const [liveVersionError, setLiveVersionError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const domainExtensions = useDomainExtensions();
   const [presets, setPresets] = useState<DshPresetOption[]>(() => getFallbackDshPresets());
@@ -298,6 +300,10 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
   if (!node || !draft || !eligible || example?.completed || node.data.canvasExecution || node.data.researchDelivery) return null;
 
   const text = rawDraftText;
+  const draftInspection = projectId
+    ? inspectCanvasDraft(draft, { projectId, requestId: nodeId, nodes, edges })
+    : null;
+  const upstreamStale = Boolean(draftInspection?.upstreamUpdated && draftInspection.blockingIssues.length === 0);
   const canSubmit = !locked && !parentWaiting && text.trim().length > 0;
   const hasHistory = Boolean(parent && !isContentKind(parent.data.kind));
   const pendingRefIds = hasHistory
@@ -320,12 +326,45 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
         ? `新建会话 · 带入 ${sourceNodeIds.length} 项来源`
         : '新建独立会话';
 
+  const confirmedExampleLiveVersion = example?.native
+    && draft.composition.datasetVersion
+    && draft.exampleConfirmedDatasetVersion === draft.composition.datasetVersion
+    ? draft.composition.datasetVersion
+    : null;
+
+  const convertToLive = async () => {
+    if (locked || convertingLive) return false;
+    setConvertingLive(true);
+    setLiveVersionError(null);
+    try {
+      const result = await convertExampleToLive(nodeId);
+      if (!result.ok) {
+        setLiveVersionError(result.error);
+        return false;
+      }
+      return true;
+    } finally {
+      setConvertingLive(false);
+    }
+  };
+
   const submit = async () => {
     if (!canSubmit || flight.current) return;
     flight.current = true; setBusy(true); setError(null);
     try {
+      if (upstreamStale) {
+        syncCanvasDraftContext(nodeId);
+      }
       const mode = researchCanvasSubmitMode(nodeId);
       if (mode === 'example') { sendResearchCanvasExample(nodeId); return; }
+      if (mode === 'prepare-native') {
+        const fetched = await convertExampleToLive(nodeId);
+        if (!fetched.ok) {
+          setLiveVersionError(fetched.error);
+          return;
+        }
+        setLiveVersionError(null);
+      }
       await sendDshTurn(nodeId, text, { preset: activePreset, model: activeModel });
     }
     catch (caught) { setError(caught instanceof Error ? caught.message : String(caught)); }
@@ -368,9 +407,40 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
       onClick={event => event.stopPropagation()}
     >
       {example ? (
-        <p className="wb-research-note">
-          {example.native ? '实际研究 · 按当前数据版本运行。' : '示例演练 · 发送将播放本场景预设回复。'}
-        </p>
+        <div className="wb-example-version-row">
+          <p className="wb-research-note">
+            {example.native ? '实际研究 · 按当前数据版本运行。' : '示例演练 · 发送将播放本场景预设回复。'}
+          </p>
+          {confirmedExampleLiveVersion ? (
+            <span className="wb-pill wb-pill--validated" data-example-live-version-badge={confirmedExampleLiveVersion}>
+              实测版本 · {confirmedExampleLiveVersion}
+            </span>
+          ) : example.native ? (
+            <button
+              type="button"
+              className="wb-toolbar-btn"
+              disabled={locked || convertingLive}
+              data-example-version-retry={nodeId}
+              onClick={() => void convertToLive()}
+            >
+              {convertingLive ? '读取版本中…' : '读取实测版本'}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {example && liveVersionError ? (
+        <div className="wb-example-version-error" role="alert" data-example-version-error={nodeId}>
+          <span>{liveVersionError}</span>
+          <button
+            type="button"
+            className="wb-toolbar-btn"
+            disabled={locked || convertingLive}
+            data-example-version-retry={nodeId}
+            onClick={() => void convertToLive()}
+          >
+            {convertingLive ? '读取版本中…' : '重试读取版本'}
+          </button>
+        </div>
       ) : null}
       <ResearchCanvasSourceReturns nodeId={nodeId} />
       <label className="wb-draft-input-field">
@@ -586,6 +656,11 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
         );
       })}
 
+      {upstreamStale ? (
+        <p className="wb-draft-upstream-hint" role="status" data-draft-upstream-stale={nodeId}>
+          上游已更新：点击下方按钮将自动刷新最新上下文快照并发送，手写问题完整保留。
+        </p>
+      ) : null}
       {waiting ? <p role="status" data-branch-send-waiting="">等待引用回答完成后自动发送。</p> : null}
       {parentWaiting ? <p role="status" data-branch-parent-waiting="">上一轮尚未完成，完成后即可发送。</p> : null}
       {(error || view?.error) ? <p role="alert" style={{ color: '#b91c1c', margin: '4px 0' }}>{error || view?.error}</p> : null}
@@ -636,11 +711,11 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
           <button
             type="button"
             className="wb-toolbar-btn"
-            disabled={locked}
+            disabled={locked || convertingLive}
             data-research-canvas-convert-native={nodeId}
-            onClick={() => action(() => { prepareResearchCanvasNativeQuestion(nodeId); compose({ draftId: nodeId }); })}
+            onClick={() => void convertToLive()}
           >
-            转为实测
+            {convertingLive ? '读取版本中…' : '转为实测'}
           </button>
         ) : null}
 
@@ -656,7 +731,7 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
             data-research-canvas-draft-send={example ? nodeId : undefined}
             onClick={() => void submit()}
           >
-            {busy ? '发送中…' : '发送'}
+            {busy ? '发送中…' : upstreamStale ? '同步最新上下文并发送' : '发送'}
           </button>
         )}
       </div>

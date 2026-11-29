@@ -55,8 +55,7 @@ import { CanvasDraftNodeCard } from './CanvasDraftNodeCard.tsx';
 import { ResearchOpportunityNodeCard } from './ResearchOpportunityNodeCard.tsx';
 import type { WorkbenchFlowEdge, WorkbenchFlowNode } from './types.ts';
 import { researchCanvasExample } from '../lib/research-canvas-examples.ts';
-import { supportsBranchFollowUp } from '../lib/canvas-branch-lifecycle.ts';
-import { addBranchReference, isBranchReferenceEdge, isInlineConsultationDraft, openBranchDraft, openConsultationDraft, removeBranchReference, wireReferenceToFollowUp } from '../lib/canvas-branch-references.ts';
+import { addBranchReference, isBranchReferenceEdge, openBranchDraft, openConsultationDraft, removeBranchReference, wireReferenceToFollowUp } from '../lib/canvas-branch-references.ts';
 import { collectFoldableChains } from '../lib/canvas-fold-chains.ts';
 import { Handle, Position } from '@xyflow/react';
 import { OverviewCardShell } from './nodes/OverviewCardShell.tsx';
@@ -1054,7 +1053,7 @@ function CanvasSurface() {
                 ?? input?.getAttribute('data-canvas-draft-node');
               if (targetId && targetId !== parent.id) {
                 const targetNode = state.nodes.find(node => node.id === targetId);
-                if (targetNode?.data.questionDraft && (supportsBranchFollowUp(targetNode.data.questionDraft) || isInlineConsultationDraft(targetNode.data.questionDraft))) {
+                if (targetNode?.data.questionDraft && !targetNode.data.canvasExecution && !targetNode.data.researchDelivery) {
                   try {
                     addBranchReference(targetId, parent.id);
                     state.notify('success', '这轮内容已加入下一问的引用');
@@ -1121,8 +1120,7 @@ function CanvasSurface() {
               }
               return;
             }
-            if (connection.source && draft && (isInlineConsultationDraft(draft) || (supportsBranchFollowUp(draft) && (draft.intent === 'branch' || draft.intent === 'continue'
-              || draft.branchParentNodeId || target?.data.researchCanvasFollowUp)))) {
+            if (connection.source && draft && !target?.data.canvasExecution && !target?.data.researchDelivery) {
               try {
                 addBranchReference(target!.id, connection.source);
                 current.notify('success', '这轮内容已加入下一问的引用');

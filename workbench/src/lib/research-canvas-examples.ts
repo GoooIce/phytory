@@ -2,6 +2,7 @@ import { useWorkbench, placeCanvasNodes } from '../store.ts';
 import { decodeGraph, type WorkbenchNode } from './model.ts';
 import { prepareCanvasDraft } from './canvas-drafts.ts';
 import { saveCanvasQuestionDraft } from './canvas-draft-store.ts';
+import { datasetVersion } from './host-bridge.ts';
 import { DEFAULT_RESEARCH_LIMITS } from './research-task.ts';
 import {
   getDomainCanvasExamples,
@@ -322,6 +323,87 @@ export function saveResearchCanvasQuestionText(nodeId: string, text: string): vo
     dirty: true,
     revision: state.revision + 1,
   });
+}
+
+/** G4: Convert an example draft card to live by asynchronously fetching the current
+ * dataset version in place, preserving all existing draft configuration on failure. */
+export async function convertExampleToLive(
+  nodeId: string,
+  fetchVersion: () => Promise<string | null> = datasetVersion,
+): Promise<{ ok: true; datasetVersion: string } | { ok: false; error: string }> {
+  let initialProjectId: string;
+  try {
+    const initial = writableCanvas();
+    initialProjectId = initial.projectId;
+    const node = initial.nodes.find((item) => item.id === nodeId);
+    const example = researchCanvasExample(node);
+    if (!node?.data.questionDraft || !example || example.completed || node.data.canvasExecution || node.data.researchDelivery) {
+      return { ok: false, error: '请从未发送的示例草稿转为实测。' };
+    }
+  } catch (caught) {
+    return { ok: false, error: caught instanceof Error ? caught.message : String(caught) };
+  }
+
+  let fetched: string | null = null;
+  try {
+    fetched = await fetchVersion();
+  } catch (caught) {
+    const detail = caught instanceof Error ? caught.message : String(caught);
+    return { ok: false, error: `无法读取当前实测数据版本（${detail}），原有草稿配置已保留，请重试。` };
+  }
+
+  const liveVersion = typeof fetched === 'string' ? fetched.trim() : '';
+  if (!liveVersion || liveVersion === 'not_recorded') {
+    return { ok: false, error: '当前未能读取到实测数据版本，原有草稿配置已保留，请重试。' };
+  }
+
+  let latest: ReturnType<typeof writableCanvas>;
+  try {
+    latest = writableCanvas();
+  } catch (caught) {
+    return { ok: false, error: caught instanceof Error ? caught.message : String(caught) };
+  }
+  if (latest.projectId !== initialProjectId) {
+    return { ok: false, error: '画布已切换，未修改原示例草稿。' };
+  }
+  const node = latest.nodes.find((item) => item.id === nodeId);
+  const example = researchCanvasExample(node);
+  const previous = node?.data.questionDraft;
+  if (!node || !previous || !example || example.completed || node.data.canvasExecution || node.data.researchDelivery) {
+    return { ok: false, error: '草稿状态已变化，请重新检查后再转为实测。' };
+  }
+
+  const draft = prepareCanvasDraft({
+    ...previous,
+    baseDraft: previous,
+    nodes: latest.nodes,
+    edges: latest.edges,
+    composition: { ...previous.composition, datasetVersion: liveVersion },
+    now: new Date().toISOString(),
+  });
+  if (previous.branchDraftText !== undefined) {
+    draft.branchDraftText = previous.branchDraftText;
+  }
+  draft.exampleVersionRequired = true;
+  draft.exampleConfirmedDatasetVersion = liveVersion;
+
+  useWorkbench.setState({
+    nodes: latest.nodes.map((item) => (item.id === nodeId
+      ? {
+        ...item,
+        data: {
+          ...item.data,
+          question: draft.question,
+          questionDraft: draft,
+          modifiedAt: draft.updatedAt,
+          researchCanvasExample: { ...example, native: true },
+        },
+      }
+      : item)),
+    dirty: true,
+    revision: latest.revision + 1,
+  });
+  return { ok: true, datasetVersion: liveVersion };
 }
 
 /** Choosing the native editor explicitly leaves fixture playback for this request. */
