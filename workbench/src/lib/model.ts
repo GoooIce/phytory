@@ -21,6 +21,9 @@ import type {
   WorkItemRecord,
 } from '../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
 import type { PhytoryRouteCardPayload } from '../../../packages/workbench-protocols/src/phytory-route-contract.mjs';
+import type { DomainDocReceipt } from '../../../packages/workbench-protocols/src/phytory-domain-docs.mjs';
+import type { DecisionSoFarEntry } from '../../../packages/workbench-protocols/src/phytory-wayfinder-contract.mjs';
+import type { DomainDocConflictBlockState } from './domain-model-session.ts';
 import type { SessionQaRound } from './session-qa-rounds.ts';
 import type { WritingTrilogyNodeMeta } from './phytory-writing.ts';
 
@@ -47,6 +50,7 @@ export interface PhytoryRegionFrameMeta {
   resolvedCount: number;
   totalCount: number;
   frontierCount: number;
+  decisionsSoFar?: DecisionSoFarEntry[];
   fogItems: Array<{ id: string; text: string }>;
   outOfScopeItems: Array<{ id: string; text: string }>;
 }
@@ -201,6 +205,8 @@ export interface WorkbenchNodeData {
   /** Spec #33 / Ticket #37: structured `/ask-phytory` route action cards, multi-turn Q&A history, and Phase Boundary state. */
   phytoryRouteCards?: PhytoryRouteCardPayload[];
   sessionQaRounds?: SessionQaRound[];
+  domainDocReceipts?: DomainDocReceipt[];
+  domainDocConflict?: DomainDocConflictBlockState | null;
   phaseBoundaryReady?: boolean;
   phaseBoundaryDismissed?: boolean;
   /** Spec #33 / ADR-0003: persisted view-only foreign keys (never Markdown truth). */

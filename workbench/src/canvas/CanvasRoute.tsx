@@ -48,7 +48,10 @@ import { ParadigmNodeCard } from './nodes/ParadigmNodeCard.tsx';
 import { ThoughtNodeCard } from './nodes/ThoughtNodeCard.tsx';
 import { WorkItemNodeCard } from './nodes/WorkItemNodeCard.tsx';
 import { WorkItemPromotionDialog } from './WorkItemPromotionDialog.tsx';
+import { TriageCreateDialog } from './TriageCreateDialog.tsx';
 import { WorkspaceInitDialog } from './WorkspaceInitDialog.tsx';
+import { PhytoryQuestionnairePanel } from './PhytoryQuestionnairePanel.tsx';
+import { PhytoryWizardDrawer } from './PhytoryWizardDrawer.tsx';
 import { inheritedCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
 import { computeSpotlightDimmed, isWorkItemProjectionNode } from '../lib/phytory-projection.ts';
 import { fetchPhytorySnapshot, subscribePhytoryEvents } from '../lib/phytory-work-client.ts';
@@ -886,6 +889,7 @@ function CanvasSurface() {
         modalState.deleteBoundaryConfirm !== null
         || modalState.workItemDeleteConfirm !== null
         || modalState.promotionPrompt !== null
+        || modalState.triageCreatePromptOpen
         || modalState.confirmRequest !== null
       ) return;
       const origin = event.composedPath()[0] ?? event.target;
@@ -1451,6 +1455,9 @@ function CanvasSurface() {
       />
       <WorkspaceInitDialog />
       <WorkItemPromotionDialog />
+      <TriageCreateDialog />
+      <PhytoryQuestionnairePanel />
+      <PhytoryWizardDrawer />
     </div>
     </CanvasDraftActions.Provider>
   );

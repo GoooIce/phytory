@@ -1,0 +1,286 @@
+/**
+ * Wayfinder Decision Ticket routing controls & inline grilling anchor inside `WorkItemNodeCard`:
+ *   - `grilling` / `prototype` / HITL `task`: strict 1-ticket Fresh top-level session claim (`claimed_by`)
+ *   - `research` / AFK `task`: concurrent queued Fresh subagent dispatch -> research report + auto-resolve
+ * (Spec #33, Ticket #39).
+ */
+import { useState, useSyncExternalStore } from 'react';
+import {
+  canDispatchDecisionViaSubagent,
+  resolveDecisionExecutionMode,
+  type DecisionTicketType,
+} from '../../../packages/workbench-protocols/src/phytory-wayfinder-contract.mjs';
+import type { WorkItemRecord } from '../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
+import {
+  answerLiveSessionQuestion,
+  cancelLiveSessionQuestion,
+  getLiveSessionQaState,
+  subscribeLiveSessionQaState,
+} from '../lib/dsh-canvas-session.ts';
+import {
+  collectAdoptedDomainProposals,
+  markDomainReceiptUndone,
+  mergeDomainReceipts,
+  type DomainDocConflictBlockState,
+} from '../lib/domain-model-session.ts';
+import type { DomainDocReceipt } from '../../../packages/workbench-protocols/src/phytory-domain-docs.mjs';
+import {
+  DomainDocConflictError,
+  applyDomainDocProposalApi,
+  claimWayfinderTicketApi,
+  dispatchWayfinderResearchApi,
+  undoDomainDocReceiptApi,
+} from '../lib/phytory-planning-client.ts';
+import { fetchPhytorySnapshot, openPhytoryWorkspaceFile } from '../lib/phytory-work-client.ts';
+import type { ResearchQuestionAnswer } from '../lib/canvas-question.ts';
+import { useWorkbench } from '../store.ts';
+import { DomainModelReceiptStrip } from './DomainModelReceiptStrip.tsx';
+import { InlineSessionQaCard } from './InlineSessionQaCard.tsx';
+
+const DECISION_TYPE_LABELS: Record<DecisionTicketType, string> = {
+  grilling: '拷问 grilling',
+  research: '调研 research',
+  prototype: '原型 prototype',
+  task: '任务 task',
+};
+
+export function WayfinderDecisionControls({
+  nodeId,
+  item,
+  readOnly,
+  domainDocReceipts,
+  domainDocConflict,
+}: {
+  nodeId: string;
+  item: WorkItemRecord;
+  readOnly: boolean;
+  domainDocReceipts?: readonly DomainDocReceipt[];
+  domainDocConflict?: DomainDocConflictBlockState | null;
+}) {
+  const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
+  const applyPhytorySnapshot = useWorkbench((state) => state.applyPhytorySnapshot);
+  const updateNodeData = useWorkbench((state) => state.updateNodeData);
+  const notify = useWorkbench((state) => state.notify);
+
+  const [busy, setBusy] = useState(false);
+  const [dispatching, setDispatching] = useState(false);
+
+  const liveQa = useSyncExternalStore(
+    subscribeLiveSessionQaState,
+    () => getLiveSessionQaState(nodeId),
+    () => null,
+  );
+
+  if (item.kind !== 'decision') return null;
+
+  const decisionType: DecisionTicketType = item.decisionType ?? 'grilling';
+  const executionMode = resolveDecisionExecutionMode(decisionType, item.executionMode);
+  const isSubagentEligible = canDispatchDecisionViaSubagent(decisionType, executionMode);
+  const activeReceipts = domainDocReceipts ?? [];
+
+  const handleClaimFreshSession = async () => {
+    if (!phytoryWorkspaceId || readOnly || busy) return;
+    setBusy(true);
+    try {
+      const freshSessionId = `fresh-${item.id}-${Date.now().toString(36)}`;
+      const res = await claimWayfinderTicketApi(phytoryWorkspaceId, item.id, freshSessionId);
+      applyPhytorySnapshot(res.snapshot);
+      notify('success', `已在独立 Fresh 会话（${freshSessionId}）认领决策票 ${item.id}`);
+    } catch (error) {
+      notify('error', error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDispatchResearch = async () => {
+    if (!phytoryWorkspaceId || readOnly || dispatching) return;
+    setDispatching(true);
+    try {
+      const res = await dispatchWayfinderResearchApi(phytoryWorkspaceId, item.id);
+      applyPhytorySnapshot(res.snapshot);
+      notify('info', `已将「${item.title}」加入宿主 Fresh 子代理队列，完成后会自动落盘报告并回填地图`);
+
+      // Poll snapshot briefly so UI reflects auto-resolution promptly even without SSE
+      const wsId = phytoryWorkspaceId;
+      let attempts = 0;
+      const poll = async () => {
+        attempts += 1;
+        if (attempts > 25) return;
+        try {
+          const snap = await fetchPhytorySnapshot(wsId);
+          applyPhytorySnapshot(snap);
+          const updated = snap.workItems.find((w) => w.id === item.id);
+          if (updated && updated.state === 'resolved') return;
+        } catch {
+          return;
+        }
+        setTimeout(() => void poll(), 200);
+      };
+      setTimeout(() => void poll(), 180);
+    } catch (error) {
+      notify('error', error instanceof Error ? error.message : String(error));
+    } finally {
+      setDispatching(false);
+    }
+  };
+
+  const handleOpenResearch = async () => {
+    if (!phytoryWorkspaceId || !item.researchPath) return;
+    try {
+      const res = await openPhytoryWorkspaceFile(phytoryWorkspaceId, item.researchPath);
+      notify('info', res.opened ? `已请求打开调研报告：${res.relativePath}` : `调研报告路径：${res.absolutePath ?? res.relativePath}`);
+    } catch (error) {
+      notify('error', error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const applyProposalsForRound = async (
+    key: string,
+    callId: string,
+    answers: ResearchQuestionAnswer[],
+  ): Promise<boolean> => {
+    const round = liveQa?.rounds.find((r) => r.callId === callId);
+    if (!round || !phytoryWorkspaceId) return true;
+    const adopted = collectAdoptedDomainProposals(round.questions, answers);
+    if (adopted.length === 0) return true;
+
+    let nextReceipts = [...activeReceipts];
+    for (const proposal of adopted) {
+      try {
+        const res = await applyDomainDocProposalApi(phytoryWorkspaceId, proposal, {
+          nodeId,
+          sessionId: liveQa?.sessionId,
+        });
+        nextReceipts = mergeDomainReceipts(nextReceipts, [res.receipt]);
+        updateNodeData(nodeId, { domainDocReceipts: nextReceipts, domainDocConflict: null }, false);
+      } catch (error) {
+        if (error instanceof DomainDocConflictError) {
+          updateNodeData(
+            nodeId,
+            {
+              domainDocReceipts: nextReceipts,
+              domainDocConflict: {
+                proposal,
+                conflicts: error.conflicts,
+                requiresAuthorization: error.requiresAuthorization,
+                roundKey: key,
+                callId,
+                message: error.message,
+              },
+            },
+            false,
+          );
+          notify('error', error.message);
+          return false;
+        }
+        throw error;
+      }
+    }
+    return true;
+  };
+
+  const handleSubmitQa = async (key: string, callId: string, answers: ResearchQuestionAnswer[]) => {
+    const ok = await applyProposalsForRound(key, callId, answers);
+    if (!ok) return;
+    await answerLiveSessionQuestion(nodeId, key, callId, answers);
+  };
+
+  const handleAuthorizeConflict = async (mode: 'authorizeRevision' | 'authorizeSupersede') => {
+    if (!phytoryWorkspaceId || !domainDocConflict) return;
+    const res = await applyDomainDocProposalApi(phytoryWorkspaceId, domainDocConflict.proposal, {
+      ...(mode === 'authorizeRevision' ? { authorizeRevision: true } : { authorizeSupersede: true }),
+      nodeId,
+      sessionId: liveQa?.sessionId,
+    });
+    const nextReceipts = mergeDomainReceipts(activeReceipts, [res.receipt]);
+    updateNodeData(nodeId, { domainDocReceipts: nextReceipts, domainDocConflict: null }, false);
+    notify('success', `已按授权落盘：${res.receipt.summary}`);
+  };
+
+  const handleUndoReceipt = async (receiptId: string) => {
+    if (!phytoryWorkspaceId) return;
+    await undoDomainDocReceiptApi(phytoryWorkspaceId, receiptId);
+    updateNodeData(nodeId, { domainDocReceipts: markDomainReceiptUndone(activeReceipts, receiptId) }, false);
+    notify('info', '已一键撤回该次领域模型写入');
+  };
+
+  return (
+    <div className="wb-wf-decision-controls nodrag nopan" data-decision-controls={item.id}>
+      <div className="wb-wf-decision-badges">
+        <span
+          className={`wb-wf-type-badge wb-wf-type-badge--${decisionType}`}
+          data-decision-type={decisionType}
+          data-decision-exec-mode={executionMode}
+        >
+          {DECISION_TYPE_LABELS[decisionType]} · {executionMode === 'afk' ? 'AFK 子代理' : 'Fresh 顶层会话'}
+        </span>
+        {item.state === 'open' && !readOnly ? (
+          isSubagentEligible ? (
+            <button
+              type="button"
+              className="wb-work-mini-btn wb-wf-dispatch-btn"
+              data-decision-dispatch-research={item.id}
+              disabled={dispatching}
+              onClick={(event) => {
+                event.stopPropagation();
+                void handleDispatchResearch();
+              }}
+            >
+              {dispatching ? '派发中…' : '派发 Fresh 子代理'}
+            </button>
+          ) : !item.claimedBy ? (
+            <button
+              type="button"
+              className="wb-work-mini-btn wb-wf-claim-fresh-btn"
+              data-decision-claim-fresh={item.id}
+              disabled={busy}
+              onClick={(event) => {
+                event.stopPropagation();
+                void handleClaimFreshSession();
+              }}
+            >
+              {busy ? '认领中…' : '认领并开 Fresh 会话'}
+            </button>
+          ) : null
+        ) : null}
+      </div>
+
+      {item.researchPath ? (
+        <div className="wb-wf-research-chip" data-decision-research-path={item.researchPath}>
+          <span>调研报告：<code>{item.researchPath.replace(/^\.phytory\/work\//, '')}</code></span>
+          <button
+            type="button"
+            className="wb-work-pin-btn"
+            data-decision-open-research={item.id}
+            onClick={(event) => {
+              event.stopPropagation();
+              void handleOpenResearch();
+            }}
+          >
+            打开报告
+          </button>
+        </div>
+      ) : null}
+
+      {liveQa && liveQa.rounds.length > 0 ? (
+        <InlineSessionQaCard
+          nodeId={nodeId}
+          rounds={liveQa.rounds}
+          onSubmitAnswer={handleSubmitQa}
+          onCancelQuestion={(key, callId) => cancelLiveSessionQuestion(nodeId, key, callId)}
+        />
+      ) : null}
+
+      <DomainModelReceiptStrip
+        nodeId={nodeId}
+        workspaceId={phytoryWorkspaceId}
+        receipts={activeReceipts}
+        conflict={domainDocConflict}
+        onUndoReceipt={handleUndoReceipt}
+        onAuthorizeConflict={handleAuthorizeConflict}
+        onDismissConflict={() => updateNodeData(nodeId, { domainDocConflict: null }, false)}
+      />
+    </div>
+  );
+}

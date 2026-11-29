@@ -40,6 +40,9 @@ const CHANNELS = {
   UPDATER_RESPOND_EXPLICIT_QUIT: 'phytory:updater:respond-explicit-quit',
   UPDATER_STATE_CHANGED: 'phytory:updater:state-changed',
   WORKSPACE_OPEN_PATH: 'phytory:workspace:open-path',
+  WIZARD_WRITE_SECRET: 'phytory:wizard:write-secret',
+  WIZARD_PROBE_KEYS: 'phytory:wizard:probe-keys',
+  WIZARD_OPEN_EXTERNAL_URL: 'phytory:wizard:open-external-url',
 };
 
 function subscribe(channel, listener) {
@@ -116,5 +119,10 @@ contextBridge.exposeInMainWorld('phytoryDesktop', Object.freeze({
   }),
   workspace: Object.freeze({
     openPath: (targetPath) => ipcRenderer.invoke(CHANNELS.WORKSPACE_OPEN_PATH, targetPath),
+  }),
+  wizard: Object.freeze({
+    writeSecret: (payload) => ipcRenderer.invoke(CHANNELS.WIZARD_WRITE_SECRET, payload),
+    probeKeys: (keys) => ipcRenderer.invoke(CHANNELS.WIZARD_PROBE_KEYS, keys),
+    openExternalUrl: (url) => ipcRenderer.invoke(CHANNELS.WIZARD_OPEN_EXTERNAL_URL, url),
   }),
 }));
