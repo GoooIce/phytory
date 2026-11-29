@@ -3,6 +3,7 @@
  * capability summarization, and static multi-pack symbol collision checks (ADR 0041).
  */
 import { createHash } from 'node:crypto';
+import { BASE_PHYTORY_SLASH_COMMANDS } from '../../../../packages/workbench-protocols/src/phytory-skills-catalog.mjs';
 import { isValidSemverRange, parseSemver } from './semver-contract.mjs';
 import { validateArchiveEntryPath } from './zip-archive.mjs';
 
@@ -16,16 +17,10 @@ export const BASE_RESERVED_SYMBOLS = Object.freeze({
     'emit_literature_audit',
     'emit_publication_figure',
     'emit_paper_review',
+    'emit_phytory_route',
   ]),
   presets: Object.freeze(['standard']),
-  slashCommands: Object.freeze([
-    'ask-phytory',
-    'flint-charts',
-    'lit-review',
-    'paper-draft',
-    'paper-plot',
-    'paper-review',
-  ]),
+  slashCommands: BASE_PHYTORY_SLASH_COMMANDS,
   navSlots: Object.freeze(['canvas', 'recall', 'sessions', 'aux', 'settings']),
 });
 

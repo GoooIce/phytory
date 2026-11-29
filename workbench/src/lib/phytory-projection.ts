@@ -13,6 +13,7 @@ import type {
   PhytoryWorkspaceSnapshot,
   WorkItemRecord,
 } from '../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
+import { METHODOLOGY_TRUTH_SKILL_NAMES } from '../../../packages/workbench-protocols/src/phytory-skills-catalog.mjs';
 import {
   isFrameNode,
   nodeCenter,
@@ -48,25 +49,8 @@ export type CanvasLens = 'frontier' | 'all';
 export const METHODOLOGY_TRUTH_COMMANDS: ReadonlySet<string> = new Set([
   'init-workspace',
   'ask-phytory',
-  'triage',
-  'wayfinder',
-  'grill-with-docs',
-  'grilling',
-  'domain-modeling',
-  'to-spec',
-  'to-tickets',
-  'implement',
-  'implement-spec',
-  'diagnosing-bugs',
-  'retro',
-  'improve-codebase-architecture',
-  'teach',
-  'to-questionnaire',
-  'wizard',
   'handoff',
-  'chief-of-staff',
-  'loop-me',
-  'software-factory',
+  ...METHODOLOGY_TRUTH_SKILL_NAMES,
 ]);
 
 export function workItemNodeId(workItemId: string): string {

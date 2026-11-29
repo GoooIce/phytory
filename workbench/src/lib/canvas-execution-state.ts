@@ -32,7 +32,10 @@ export interface CanvasExecution {
   error?: string;
   task?: ResearchTaskOptions;
   taskStatus?: ResearchTaskStatus;
+  /** Latest reply (kept in sync with `questionReplies.at(-1)` for backward compatibility). */
   questionReply?: ResearchQuestionReply;
+  /** Unlimited multi-turn `ask_user_question` reply history on a single node/session. */
+  questionReplies?: ResearchQuestionReply[];
   associationIntent?: CanvasAssociationIntent;
 }
 

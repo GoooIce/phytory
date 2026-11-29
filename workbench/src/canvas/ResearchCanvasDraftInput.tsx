@@ -46,11 +46,12 @@ import type { DshPresetOption, DshSkillOption, HostModel } from '../lib/host-bri
 type SkillFetchStatus = 'idle' | 'loading' | 'ok' | 'unavailable';
 interface SkillFetchResult {
   skills: DshSkillOption[];
+  workspaceSignals: string[];
   status: 'ok' | 'unavailable';
 }
 
 const SKILL_CACHE_TTL_MS = 30_000;
-const skillCache = new Map<string, { skills: DshSkillOption[]; fetchedAt: number }>();
+const skillCache = new Map<string, { skills: DshSkillOption[]; workspaceSignals: string[]; fetchedAt: number }>();
 
 function resolveFallbackWorkspaceSessionId(workspaceId?: string): string | undefined {
   const listWorkspaces = window.__dshThoughtDagHost?.researchMaterials?.listWorkspaces;
@@ -77,10 +78,10 @@ async function fetchHostSkillsWithStatus(
   const cacheKey = `${sessionId ?? ''}|${workspaceId ?? ''}`;
   const cached = skillCache.get(cacheKey);
   if (!forceRefresh && cached && Date.now() - cached.fetchedAt < SKILL_CACHE_TTL_MS) {
-    return { skills: cached.skills, status: 'ok' };
+    return { skills: cached.skills, workspaceSignals: cached.workspaceSignals, status: 'ok' };
   }
 
-  // 1. Prefer the new host route directly (works on blank root nodes & preserves source/path).
+  // 1. Prefer the new host route directly (works on blank root nodes & preserves source/path/metadata/workspaceSignals).
   let routeMissing = false;
   if (typeof fetch === 'function') {
     try {
@@ -97,10 +98,14 @@ async function fetchHostSkillsWithStatus(
       });
       if (res.ok) {
         clearHostRouteDrift('/thoughtdag/api/skills');
-        const payload = await res.json().catch(() => null) as { skills?: DshSkillOption[] } | null;
+        const payload = await res.json().catch(() => null) as {
+          skills?: DshSkillOption[];
+          workspaceSignals?: string[];
+        } | null;
         if (Array.isArray(payload?.skills)) {
-          skillCache.set(cacheKey, { skills: payload.skills, fetchedAt: Date.now() });
-          return { skills: payload.skills, status: 'ok' };
+          const signals = Array.isArray(payload.workspaceSignals) ? payload.workspaceSignals : [];
+          skillCache.set(cacheKey, { skills: payload.skills, workspaceSignals: signals, fetchedAt: Date.now() });
+          return { skills: payload.skills, workspaceSignals: signals, status: 'ok' };
         }
       } else if (res.status === 404) {
         routeMissing = true;
@@ -126,9 +131,9 @@ async function fetchHostSkillsWithStatus(
       const normalized = Array.isArray(raw) ? raw : [];
       if (normalized.length > 0 || !routeMissing) {
         if (normalized.length > 0) {
-          skillCache.set(cacheKey, { skills: normalized, fetchedAt: Date.now() });
+          skillCache.set(cacheKey, { skills: normalized, workspaceSignals: [], fetchedAt: Date.now() });
         }
-        return { skills: normalized, status: 'ok' };
+        return { skills: normalized, workspaceSignals: [], status: 'ok' };
       }
     } catch {
       /* fall through to unavailable */
@@ -136,8 +141,8 @@ async function fetchHostSkillsWithStatus(
   }
 
   return cached
-    ? { skills: cached.skills, status: 'ok' }
-    : { skills: [], status: 'unavailable' };
+    ? { skills: cached.skills, workspaceSignals: cached.workspaceSignals, status: 'ok' }
+    : { skills: [], workspaceSignals: [], status: 'unavailable' };
 }
 
 /** ADR 0035: Native dsh single-card draft input.
@@ -167,6 +172,7 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
   const initialModelId = toCanvasModelId(agentModel);
   const [models, setModels] = useState<HostModel[]>([{ id: initialModelId, name: initialModelId === 'harness/agent' ? '宿主默认模型' : initialModelId, provider: 'dsh' }]);
   const [skills, setSkills] = useState<DshSkillOption[]>([]);
+  const [workspaceSignals, setWorkspaceSignals] = useState<string[]>([]);
   const [skillsStatus, setSkillsStatus] = useState<SkillFetchStatus>('idle');
   const [cursorPos, setCursorPos] = useState<number>(0);
   const [activeSkillIndex, setActiveSkillIndex] = useState<number>(0);
@@ -225,6 +231,7 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
     void loadSkills(false).then(result => {
       if (!active) return;
       setSkills(result.skills);
+      setWorkspaceSignals(result.workspaceSignals);
       setSkillsStatus(result.status);
     });
     return () => { active = false; };
@@ -269,13 +276,17 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
   );
   const slashMenuOpen = slashMatch !== null && dismissedSlashStart !== slashMatch.start;
   const groupedSkills = useMemo(
-    () => groupAndFilterSlashSkills(skills, slashMatch?.query ?? ''),
-    [skills, slashMatch?.query],
+    () => groupAndFilterSlashSkills(skills, slashMatch?.query ?? '', {
+      workspaceSignals,
+      includeCatalogDefaults: true,
+    }),
+    [skills, slashMatch?.query, workspaceSignals],
   );
   const globalExpanded = groupedSkills.globalGroup.defaultExpanded || globalExpandedOverride;
   const visibleSkillOptions = useMemo(
     () => [
-      ...groupedSkills.projectGroup.items,
+      ...groupedSkills.methodologyGroup.items,
+      ...groupedSkills.researchActionGroup.items,
       ...(globalExpanded ? groupedSkills.globalGroup.items : []),
     ],
     [groupedSkills, globalExpanded],
@@ -290,6 +301,7 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
     void loadSkills(skillsStatus === 'unavailable').then(result => {
       if (!active) return;
       setSkills(result.skills);
+      setWorkspaceSignals(result.workspaceSignals);
       setSkillsStatus(result.status);
     });
     return () => { active = false; };
@@ -554,10 +566,10 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
           aria-label="选择斜杠技能"
           data-slash-skill-menu={nodeId}
         >
-          {groupedSkills.projectGroup.items.length > 0 ? (
-            <div className="wb-skill-group" data-slash-group="project">
-              <div className="wb-skill-group-head">{groupedSkills.projectGroup.label}</div>
-              {groupedSkills.projectGroup.items.map((skill, idx) => (
+          {groupedSkills.methodologyGroup.items.length > 0 ? (
+            <div className="wb-skill-group" data-slash-group="methodology">
+              <div className="wb-skill-group-head">{groupedSkills.methodologyGroup.label}（{groupedSkills.methodologyGroup.items.length}）</div>
+              {groupedSkills.methodologyGroup.items.map((skill, idx) => (
                 <button
                   key={skill.name}
                   type="button"
@@ -565,14 +577,49 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
                   aria-selected={safeActiveSkillIndex === idx}
                   className={`wb-skill-option${safeActiveSkillIndex === idx ? ' is-active' : ''}`}
                   data-slash-option={skill.name}
+                  data-slash-role="methodology"
+                  data-slash-policy={skill.invocationPolicy ?? 'user-only'}
                   onMouseDown={event => event.preventDefault()}
                   onMouseEnter={() => setActiveSkillIndex(idx)}
                   onClick={() => selectSlashSkill(skill.name)}
                 >
                   <code>/{skill.name}</code>
-                  <span title={skill.description}>{skill.description || '项目科研技能'}</span>
+                  <span title={skill.description}>{skill.description || skill.titleZh || '方法论编排技能'}</span>
+                  <small className={`wb-skill-policy-tag is-${skill.invocationPolicy ?? 'user-only'}`}>
+                    {skill.invocationPolicy === 'composable' ? '可组合' : '仅人工'}
+                  </small>
                 </button>
               ))}
+            </div>
+          ) : null}
+
+          {groupedSkills.researchActionGroup.items.length > 0 ? (
+            <div className="wb-skill-group" data-slash-group="research-action">
+              <div className="wb-skill-group-head">{groupedSkills.researchActionGroup.label}（{groupedSkills.researchActionGroup.items.length}）</div>
+              {groupedSkills.researchActionGroup.items.map((skill, rIdx) => {
+                const optionIndex = groupedSkills.methodologyGroup.items.length + rIdx;
+                return (
+                  <button
+                    key={skill.name}
+                    type="button"
+                    role="option"
+                    aria-selected={safeActiveSkillIndex === optionIndex}
+                    className={`wb-skill-option${safeActiveSkillIndex === optionIndex ? ' is-active' : ''}`}
+                    data-slash-option={skill.name}
+                    data-slash-role="research-action"
+                    data-slash-policy={skill.invocationPolicy ?? 'user-only'}
+                    onMouseDown={event => event.preventDefault()}
+                    onMouseEnter={() => setActiveSkillIndex(optionIndex)}
+                    onClick={() => selectSlashSkill(skill.name)}
+                  >
+                    <code>/{skill.name}</code>
+                    <span title={skill.description}>{skill.description || skill.titleZh || '科研专项技能'}</span>
+                    <small className={`wb-skill-policy-tag is-${skill.invocationPolicy ?? 'user-only'}`}>
+                      {skill.invocationPolicy === 'composable' ? '可组合' : '仅人工'}
+                    </small>
+                  </button>
+                );
+              })}
             </div>
           ) : null}
 
@@ -590,7 +637,7 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
                 <span>{globalExpanded ? '收起' : '展开'}</span>
               </button>
               {globalExpanded ? groupedSkills.globalGroup.items.map((skill, gIdx) => {
-                const optionIndex = groupedSkills.projectGroup.items.length + gIdx;
+                const optionIndex = groupedSkills.methodologyGroup.items.length + groupedSkills.researchActionGroup.items.length + gIdx;
                 return (
                   <button
                     key={skill.name}

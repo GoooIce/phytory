@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
 import { lstat, mkdir, open, realpath, rename, stat, unlink } from 'node:fs/promises';
 import { basename, resolve, sep } from 'node:path';
+import { promisify } from 'node:util';
 import {
   HostRouteError,
   failHostRoute as fail,
@@ -11,17 +13,20 @@ import {
   sendJson as send,
 } from './host-utils.mjs';
 
+const execFileAsync = promisify(execFile);
+
 const MAX_BODY = 12 * 1024 * 1024;
 const MAX_WORKSPACE_READ_BYTES = 512 * 1024;
 const EXCERPT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const ALLOWED_FIELDS = ['workspaceId', 'id', 'kind', 'content', 'pngDataUrl', 'pngBase64', 'provenance'];
+const ALLOWED_OPEN_PATH_FIELDS = ['workspaceId', 'path'];
 const ALLOWED_READ_QUERY_KEYS = new Set(['workspaceId', 'path']);
 const ALLOWED_WORKSPACE_READ_EXTS = new Set([
   '.md', '.txt', '.bib', '.json', '.csv', '.tsv', '.py', '.r', '.svg', '.yaml', '.yml', '.tex', '.html', '.htm',
 ]);
 
-async function readJsonBody(req) {
+async function readJsonBody(req, allowedFields = ALLOWED_FIELDS) {
   let size = 0;
   const chunks = [];
   for await (const chunk of req) {
@@ -37,7 +42,7 @@ async function readJsonBody(req) {
     fail(400, 'invalid JSON');
   }
   if (!body || typeof body !== 'object' || Array.isArray(body)) fail(400, 'JSON object required');
-  if (Object.keys(body).some(key => !ALLOWED_FIELDS.includes(key))) fail(400, 'unknown field');
+  if (Object.keys(body).some(key => !allowedFields.includes(key))) fail(400, 'unknown field');
   return body;
 }
 
@@ -238,6 +243,50 @@ export function createMaterialsHandler(ctx, config = {}) {
           size,
           truncated,
           content,
+        });
+      }
+
+      if (req.method === 'POST' && subpath === '/open-path') {
+        const body = await readJsonBody(req, ALLOWED_OPEN_PATH_FIELDS);
+        const workspaceId = validateWorkspaceId(body.workspaceId);
+        const workspace = resolveWorkspace(ctx, workspaceId);
+        const workspaceStat = await stat(workspace.path).catch(() => null);
+        if (!workspaceStat?.isDirectory()) {
+          fail(404, 'workspace directory unavailable');
+        }
+        const workspaceReal = await realpath(workspace.path);
+        let targetReal = workspaceReal;
+        let normalizedPath = '.';
+        if (typeof body.path === 'string' && body.path.trim() && body.path.trim() !== '.') {
+          const parsed = normalizeRelativeWorkspacePath(body.path, { fieldName: 'path' });
+          normalizedPath = parsed.normalizedPath;
+          const candidate = resolve(workspaceReal, ...parsed.segments);
+          if (candidate !== workspaceReal && !candidate.startsWith(workspaceReal + sep)) {
+            fail(403, 'target escapes workspace');
+          }
+          const st = await lstat(candidate).catch(() => null);
+          if (!st) fail(404, 'target path not found');
+          if (st.isSymbolicLink()) fail(403, 'symbolic links cannot be opened directly');
+          targetReal = await realpath(candidate);
+          if (targetReal !== workspaceReal && !targetReal.startsWith(workspaceReal + sep)) {
+            fail(403, 'target escapes workspace');
+          }
+        }
+        if (typeof config.openPath === 'function') {
+          await config.openPath(targetReal);
+        } else {
+          const cmd = process.platform === 'darwin'
+            ? ['open', [targetReal]]
+            : process.platform === 'win32'
+              ? ['explorer.exe', [targetReal]]
+              : ['xdg-open', [targetReal]];
+          await execFileAsync(cmd[0], cmd[1]);
+        }
+        return send(res, 200, {
+          ok: true,
+          workspaceId,
+          path: normalizedPath,
+          resolvedPath: targetReal,
         });
       }
 

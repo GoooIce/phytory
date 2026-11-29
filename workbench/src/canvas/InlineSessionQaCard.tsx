@@ -1,0 +1,309 @@
+import { useMemo, useState } from 'react';
+import type { ResearchQuestionAnswer } from '../lib/canvas-question.ts';
+import {
+  buildRecommendedRoundAnswers,
+  hasAnyRoundRecommendation,
+  resolveQuestionRecommendation,
+  summarizeDecidedRound,
+  type SessionQaRound,
+} from '../lib/session-qa-rounds.ts';
+import { useWorkbench } from '../store.ts';
+
+function buildEmptyAnswers(round: SessionQaRound): ResearchQuestionAnswer[] {
+  return round.questions.map((q) => ({ id: q.id, selected: [], custom: '' }));
+}
+
+function ActiveRoundForm({
+  nodeId,
+  round,
+  onSubmit,
+  onCancel,
+}: {
+  nodeId: string;
+  round: SessionQaRound;
+  onSubmit: (key: string, callId: string, answers: ResearchQuestionAnswer[]) => Promise<void>;
+  onCancel?: (key: string, callId: string) => Promise<void>;
+}) {
+  const [answers, setAnswers] = useState<ResearchQuestionAnswer[]>(() => buildEmptyAnswers(round));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const canAcceptRecommended = useMemo(() => hasAnyRoundRecommendation(round.questions), [round.questions]);
+
+  const updateAnswer = (index: number, patch: Partial<ResearchQuestionAnswer>) => {
+    setAnswers((prev) => prev.map((item, idx) => (idx === index ? { ...item, ...patch } : item)));
+  };
+
+  const submitBatch = async (batch: ResearchQuestionAnswer[]) => {
+    if (busy || !round.answerable) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onSubmit(round.key, round.callId, batch);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAdoptRecommended = async () => {
+    const recommended = buildRecommendedRoundAnswers(round.questions);
+    setAnswers(recommended);
+    await submitBatch(recommended);
+  };
+
+  const handleCancel = async () => {
+    if (busy || !round.answerable || !onCancel) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onCancel(round.key, round.callId);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      className="wb-qa-active-round"
+      data-qa-active-round={round.roundIndex}
+      data-qa-call-id={round.callId}
+    >
+      <div className="wb-qa-round-head">
+        <strong>第 {round.roundIndex} 轮内联问答</strong>
+        {canAcceptRecommended && round.answerable ? (
+          <button
+            type="button"
+            className="wb-toolbar-btn wb-toolbar-btn--primary"
+            data-qa-accept-recommended={nodeId}
+            disabled={busy}
+            onClick={() => void handleAdoptRecommended()}
+          >
+            {busy ? '采纳中…' : '按推荐采纳本轮'}
+          </button>
+        ) : null}
+      </div>
+      <div className="wb-qa-questions">
+        {round.questions.map((question, qIndex) => {
+          const rec = resolveQuestionRecommendation(question);
+          const current = answers[qIndex] ?? { id: question.id, selected: [], custom: '' };
+          const qLabel = `Q${qIndex + 1}`;
+          return (
+            <fieldset
+              key={question.id}
+              className="wb-qa-fieldset"
+              disabled={!round.answerable || busy}
+              data-qa-question-id={question.id}
+            >
+              <legend className="wb-qa-legend">
+                <span className="wb-qa-qnum" data-qa-question-number={qLabel}>{qLabel}</span>
+                <span>{question.question}</span>
+              </legend>
+              {question.detail ? <p className="wb-qa-detail">{question.detail}</p> : null}
+              {rec ? (
+                <div className="wb-qa-recommendation" data-qa-recommendation={question.id}>
+                  <strong>推荐：{rec.labels.join('、')}</strong>
+                  {rec.rationale ? <span> — {rec.rationale}</span> : null}
+                </div>
+              ) : null}
+              {question.options && question.options.length > 0 ? (
+                <div className="wb-qa-options">
+                  {question.options.map((option) => {
+                    const isChecked = current.selected.includes(option.label);
+                    const isRecommended = rec?.labels.includes(option.label) ?? false;
+                    return (
+                      <label
+                        key={option.label}
+                        className={`wb-qa-option${isChecked ? ' is-selected' : ''}${isRecommended ? ' is-recommended' : ''}`}
+                      >
+                        <input
+                          type={question.multiSelect ? 'checkbox' : 'radio'}
+                          name={`${round.key}:${question.id}`}
+                          aria-label={option.label}
+                          checked={isChecked}
+                          onChange={(event) => {
+                            const nextSelected = question.multiSelect
+                              ? event.target.checked
+                                ? [...current.selected, option.label]
+                                : current.selected.filter((label) => label !== option.label)
+                              : [option.label];
+                            updateAnswer(qIndex, { selected: nextSelected });
+                          }}
+                        />
+                        <span className="wb-qa-option-body">
+                          <span className="wb-qa-option-label">
+                            {option.label}
+                            {isRecommended ? <em className="wb-qa-rec-tag">推荐</em> : null}
+                          </span>
+                          {option.description ? <small>{option.description}</small> : null}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              ) : null}
+              <label className="wb-qa-custom">
+                <span>自由补充（可选）</span>
+                <textarea
+                  rows={2}
+                  data-qa-custom-input={question.id}
+                  placeholder="可补充限制条件、具体数值或替代方案…"
+                  value={current.custom ?? ''}
+                  onChange={(event) => updateAnswer(qIndex, { custom: event.target.value })}
+                />
+              </label>
+            </fieldset>
+          );
+        })}
+      </div>
+      {round.answerable ? (
+        <div className="wb-qa-actions">
+          {onCancel ? (
+            <button
+              type="button"
+              className="wb-toolbar-btn"
+              data-qa-cancel-round={nodeId}
+              disabled={busy}
+              onClick={() => void handleCancel()}
+            >
+              取消本轮
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="wb-toolbar-btn wb-toolbar-btn--primary"
+            data-qa-submit-round={nodeId}
+            disabled={busy}
+            onClick={() => void submitBatch(answers)}
+          >
+            {busy ? '提交中…' : '提交本轮回复'}
+          </button>
+        </div>
+      ) : null}
+      {error ? <p role="alert" className="wb-qa-error">{error}</p> : null}
+    </div>
+  );
+}
+
+export function InlineSessionQaCard({
+  nodeId,
+  rounds,
+  onSubmitAnswer,
+  onCancelQuestion,
+}: {
+  nodeId: string;
+  rounds: readonly SessionQaRound[];
+  onSubmitAnswer: (key: string, callId: string, answers: ResearchQuestionAnswer[]) => Promise<void>;
+  onCancelQuestion?: (key: string, callId: string) => Promise<void>;
+}) {
+  if (rounds.length === 0) return null;
+
+  const activeRound = rounds.find((r) => r.status === 'open' && r.answerable) ?? null;
+  const pastRounds = rounds.filter((r) => r !== activeRound);
+
+  const openQaDrawer = () => {
+    useWorkbench.getState().select(nodeId);
+    window.dispatchEvent(new CustomEvent('wb-open-drawer', {
+      detail: { nodeId, tab: 'qa' },
+    }));
+  };
+
+  return (
+    <section
+      className="wb-inline-qa nodrag nopan"
+      aria-label="多轮结构化问答"
+      data-inline-session-qa={nodeId}
+      onClick={(event) => event.stopPropagation()}
+    >
+      {pastRounds.length > 0 ? (
+        <details className="wb-qa-decided-strip" data-qa-decided-strip={nodeId}>
+          <summary>
+            <span>已决要点（{pastRounds.length} 轮）</span>
+            <button
+              type="button"
+              className="wb-link-btn"
+              data-qa-open-drawer={nodeId}
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                openQaDrawer();
+              }}
+            >
+              右侧抽屉精读
+            </button>
+          </summary>
+          <ul className="wb-qa-decided-list">
+            {pastRounds.map((round) => (
+              <li key={round.callId} data-qa-decided-round={round.roundIndex}>
+                {summarizeDecidedRound(round)}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+      {activeRound ? (
+        <ActiveRoundForm
+          key={activeRound.callId}
+          nodeId={nodeId}
+          round={activeRound}
+          onSubmit={onSubmitAnswer}
+          onCancel={onCancelQuestion}
+        />
+      ) : null}
+    </section>
+  );
+}
+
+/** Full read-only multi-turn Q&A history for the Right Drawer. */
+export function SessionQaDrawerHistory({
+  rounds,
+}: {
+  rounds: readonly SessionQaRound[];
+}) {
+  if (rounds.length === 0) {
+    return <p style={{ color: '#78716c', fontSize: 13 }}>当前节点暂无多轮问答记录。</p>;
+  }
+  return (
+    <div className="wb-qa-drawer-history" data-drawer-qa-history="">
+      {rounds.map((round) => (
+        <section
+          key={round.callId}
+          className="wb-qa-drawer-round"
+          data-drawer-qa-round={round.roundIndex}
+        >
+          <header className="wb-qa-drawer-round-head">
+            <strong>第 {round.roundIndex} 轮</strong>
+            <span className={`wb-pill wb-pill--${round.status === 'recorded' ? 'validated' : round.status === 'cancelled' ? 'archived' : 'pending'}`}>
+              {round.status === 'recorded' ? '已记录' : round.status === 'cancelled' ? '已取消' : round.status === 'open' ? '待回答' : round.status}
+            </span>
+          </header>
+          {round.questions.map((q, idx) => {
+            const rec = resolveQuestionRecommendation(q);
+            const ans = round.answers?.find((a) => a.id === q.id);
+            return (
+              <div key={q.id} className="wb-qa-drawer-item">
+                <div className="wb-qa-drawer-q">
+                  <span className="wb-qa-qnum">Q{idx + 1}</span>
+                  <span>{q.question}</span>
+                </div>
+                {rec ? (
+                  <div className="wb-qa-drawer-rec">
+                    推荐项：{rec.labels.join('、')}{rec.rationale ? `（${rec.rationale}）` : ''}
+                  </div>
+                ) : null}
+                <div className="wb-qa-drawer-ans">
+                  <strong>已选结论：</strong>
+                  {ans
+                    ? ([...ans.selected, ...(ans.custom?.trim() ? [`补充：${ans.custom.trim()}`] : [])].join('；') || '跳过此题')
+                    : '尚未作答'}
+                </div>
+              </div>
+            );
+          })}
+        </section>
+      ))}
+    </div>
+  );
+}
