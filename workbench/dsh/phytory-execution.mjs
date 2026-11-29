@@ -751,12 +751,14 @@ async function executePreparedSlice({
           sliceState.mergedCommit = committed.commitSha;
         }
         sliceState.status = 'merged';
-        sliceState.pauseReason = null;
-        sliceState.brakeStage = 'brake1';
+        const needsEarlyGate = slice.requireHumanGate === true;
+        sliceState.pauseReason = needsEarlyGate ? 'awaiting_human_gate' : null;
+        sliceState.brakeStage = needsEarlyGate ? 'brake3' : 'brake2';
+        sliceState.awaitingHumanGate = needsEarlyGate;
         await syncSliceWorkItemTruth(workspaceReal, slice.id, {
-          state: 'done',
-          pauseReason: null,
-          brakeStage: 'brake1',
+          state: needsEarlyGate ? 'verifying' : 'done',
+          pauseReason: needsEarlyGate ? 'awaiting_human_gate' : null,
+          brakeStage: needsEarlyGate ? 'brake3' : 'brake2',
         });
         await persistRunState(workspaceReal, run);
         return sliceState;
@@ -786,15 +788,17 @@ async function executePreparedSlice({
         return sliceState;
       }
 
+      const needsEarlyGate = slice.requireHumanGate === true;
       sliceState.status = 'merged';
       sliceState.mergedCommit = mergeResult.mergedCommit;
       sliceState.conflictFiles = [];
-      sliceState.pauseReason = null;
-      sliceState.brakeStage = 'brake1';
+      sliceState.pauseReason = needsEarlyGate ? 'awaiting_human_gate' : null;
+      sliceState.brakeStage = needsEarlyGate ? 'brake3' : 'brake1';
+      sliceState.awaitingHumanGate = needsEarlyGate;
       await syncSliceWorkItemTruth(workspaceReal, slice.id, {
-        state: 'done',
-        pauseReason: null,
-        brakeStage: 'brake1',
+        state: needsEarlyGate ? 'verifying' : 'done',
+        pauseReason: needsEarlyGate ? 'awaiting_human_gate' : null,
+        brakeStage: needsEarlyGate ? 'brake3' : 'brake1',
       });
       await persistRunState(workspaceReal, run);
       return sliceState;
@@ -825,17 +829,19 @@ async function executePreparedSlice({
       return sliceState;
     }
 
+    const needsEarlyGateNonGit = slice.requireHumanGate === true;
     sliceState.status = 'merged';
     sliceState.backupDir = nonGitMerge.backupDir;
     sliceState.mergedOutputs = nonGitMerge.mergedOutputs;
     sliceState.conflictFiles = [];
     sliceState.conflictDetails = [];
-    sliceState.pauseReason = null;
-    sliceState.brakeStage = 'brake1';
+    sliceState.pauseReason = needsEarlyGateNonGit ? 'awaiting_human_gate' : null;
+    sliceState.brakeStage = needsEarlyGateNonGit ? 'brake3' : (run.entrypoint === 'implement' ? 'brake2' : 'brake1');
+    sliceState.awaitingHumanGate = needsEarlyGateNonGit;
     await syncSliceWorkItemTruth(workspaceReal, slice.id, {
-      state: 'done',
-      pauseReason: null,
-      brakeStage: 'brake1',
+      state: needsEarlyGateNonGit ? 'verifying' : 'done',
+      pauseReason: needsEarlyGateNonGit ? 'awaiting_human_gate' : null,
+      brakeStage: needsEarlyGateNonGit ? 'brake3' : (run.entrypoint === 'implement' ? 'brake2' : 'brake1'),
     });
     await persistRunState(workspaceReal, run);
     return sliceState;

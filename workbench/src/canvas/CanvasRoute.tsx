@@ -50,6 +50,7 @@ import { WorkItemNodeCard } from './nodes/WorkItemNodeCard.tsx';
 import { ChiefOfStaffCard } from './ChiefOfStaffCard.tsx';
 import { PeriodicLoopCard } from './PeriodicLoopCard.tsx';
 import { LearningTrackCard } from './LearningTrackCard.tsx';
+import { PinnedDeliveryBriefNodeCard } from './DeliveryBriefCopilotSurface.tsx';
 import { PhytoryBgAlertLayer } from './PhytoryBgGuardBar.tsx';
 import { ensureChiefOfStaffApi, upsertChiefCanvasNode } from '../lib/phytory-chief-client.ts';
 import { WorkItemPromotionDialog } from './WorkItemPromotionDialog.tsx';
@@ -168,6 +169,13 @@ const NodeDispatch = memo(function NodeDispatch(props: NodeProps<WorkbenchFlowNo
   }
   if (props.data.learningTrack !== undefined) {
     return <LearningTrackCard {...props} />;
+  }
+  if (
+    props.data.phytoryPinnedArtifact?.category === 'deliveries'
+    || (typeof props.data.phytoryPinnedArtifactPath === 'string'
+      && props.data.phytoryPinnedArtifactPath.startsWith('.phytory/artifacts/deliveries/'))
+  ) {
+    return <PinnedDeliveryBriefNodeCard {...props} />;
   }
   if (props.data.workItemProjection !== undefined || props.data.workItemParseError !== undefined) {
     return <WorkItemNodeCard {...props} />;
@@ -531,8 +539,22 @@ function CanvasSurface() {
       }
     };
     window.addEventListener('wb-workspace-bound', onWorkspaceBound);
+    const onOpenDeliveryDrawer = (event: Event) => {
+      const detail = (event as CustomEvent<{ slug?: string }>).detail;
+      const slug = detail?.slug;
+      const wb = useWorkbench.getState();
+      const target = (slug
+        ? wb.nodes.find((n) => n.data.phytoryPinnedArtifactPath?.endsWith(`/${slug}.md`))
+        : null)
+        ?? (wb.selectedId ? wb.nodes.find((n) => n.id === wb.selectedId) : null);
+      if (target) {
+        setDrawerState({ nodeId: target.id, tab: 'delivery' });
+      }
+    };
+    window.addEventListener('phytory:open-delivery-drawer', onOpenDeliveryDrawer);
     return () => {
       window.removeEventListener('wb-workspace-bound', onWorkspaceBound);
+      window.removeEventListener('phytory:open-delivery-drawer', onOpenDeliveryDrawer);
     };
   }, [projectId, source, setPhytoryWorkspaceId]);
 

@@ -26,6 +26,7 @@ import {
 } from '../lib/phytory-execution-flow.ts';
 import { usePhytoryExecutionStore } from '../lib/phytory-execution-store.ts';
 import { useWorkbench } from '../store.ts';
+import { SpecReviewDeliveryPanel } from './PhytoryReviewDeliveryPanel.tsx';
 
 const CHECK_STATUS_LABEL: Record<string, string> = {
   pass: '通过',
@@ -213,6 +214,8 @@ export function SpecExecutionBar({
           ) : null}
         </div>
       ) : null}
+
+      <SpecReviewDeliveryPanel region={region} activeRun={activeRun} />
     </div>
   );
 }

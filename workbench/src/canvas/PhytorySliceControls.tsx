@@ -9,6 +9,7 @@ import { openThoughtDraft } from '../lib/canvas-branch-references.ts';
 import { buildSingleSliceImplementPrompt } from '../lib/phytory-spec-tickets-flow.ts';
 import { useWorkbench } from '../store.ts';
 import { SliceExecutionStatus } from './PhytoryExecutionPanel.tsx';
+import { SliceReviewDeliveryPanel } from './PhytoryReviewDeliveryPanel.tsx';
 
 const PATTERN_LABELS: Record<string, string> = {
   vertical: 'vertical · 垂直切片',
@@ -115,6 +116,7 @@ export function PhytorySliceControls({
         </button>
       ) : null}
       <SliceExecutionStatus item={item} isBlocked={isBlocked} readOnly={readOnly} />
+      <SliceReviewDeliveryPanel item={item} readOnly={readOnly} />
     </div>
   );
 }
