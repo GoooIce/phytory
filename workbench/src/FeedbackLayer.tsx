@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
-import { useWorkbench } from './store.ts';
+import { useEffect, useId, useRef, useState } from 'react';
+import { formatBoundaryDeleteDialogContent } from './lib/canvas-delete-protection.ts';
+import { useWorkbench, type ToastItem } from './store.ts';
 
 interface TooltipState {
   text: string;
@@ -7,24 +8,151 @@ interface TooltipState {
   top: number;
 }
 
+function announceToast(toast: ToastItem, fallbackEl: HTMLDivElement | null): void {
+  const announcement = toast.undoable ? `${toast.text}，可撤销` : toast.text;
+  const doc = document as Document & { ariaNotify?: (message: string, options?: { priority?: string }) => void };
+  if (typeof doc.ariaNotify === 'function') {
+    try {
+      doc.ariaNotify(announcement);
+      return;
+    } catch {
+      // Fall back to live region when ariaNotify throws in restricted contexts.
+    }
+  }
+  if (fallbackEl !== null) {
+    fallbackEl.textContent = '';
+    requestAnimationFrame(() => {
+      fallbackEl.textContent = announcement;
+    });
+  }
+}
+
+function ToastNotice({ toast }: { toast: ToastItem }) {
+  const dismissToast = useWorkbench((state) => state.dismissToast);
+  const pauseToast = useWorkbench((state) => state.pauseToast);
+  const resumeToast = useWorkbench((state) => state.resumeToast);
+  const triggerToastUndo = useWorkbench((state) => state.triggerToastUndo);
+  const hoveredRef = useRef(false);
+  const focusedRef = useRef(false);
+
+  return (
+    <div
+      className={`wb-toast wb-toast--${toast.kind}${toast.undoable ? ' is-undoable' : ''}`}
+      role="status"
+      data-wb-toast={toast.kind}
+      data-toast-id={toast.id}
+      data-toast-undoable={toast.undoable ? 'true' : 'false'}
+      onPointerEnter={() => {
+        hoveredRef.current = true;
+        pauseToast(toast.id);
+      }}
+      onMouseEnter={() => {
+        hoveredRef.current = true;
+        pauseToast(toast.id);
+      }}
+      onPointerLeave={() => {
+        hoveredRef.current = false;
+        if (!focusedRef.current) resumeToast(toast.id);
+      }}
+      onMouseLeave={() => {
+        hoveredRef.current = false;
+        if (!focusedRef.current) resumeToast(toast.id);
+      }}
+      onFocus={() => {
+        focusedRef.current = true;
+        pauseToast(toast.id);
+      }}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          focusedRef.current = false;
+          if (!hoveredRef.current) resumeToast(toast.id);
+        }
+      }}
+    >
+      <span className="wb-toast-text">{toast.text}</span>
+      {toast.undoable ? (
+        <button
+          type="button"
+          className="wb-toast-undo-btn"
+          data-toast-undo=""
+          onClick={() => triggerToastUndo(toast.id)}
+        >
+          {toast.actionLabel ?? '撤销'}
+        </button>
+      ) : null}
+      <button
+        type="button"
+        className="wb-link-btn wb-toast-close-btn"
+        data-toast-dismiss=""
+        onClick={() => dismissToast(toast.id)}
+        aria-label="关闭提示"
+      >
+        关闭
+      </button>
+    </div>
+  );
+}
+
 /**
- * Native feedback layer: one toast slot, one modal confirm, and a tooltip
- * rendered inside the workbench shadow root. It replaces window.confirm and
- * browser-native title bubbles for the workbench's own controls.
+ * Native feedback layer: actionable toast region, native <dialog> boundary
+ * confirmation & generic confirm modal, and a tooltip rendered inside the
+ * workbench shadow root.
  */
 export function FeedbackLayer() {
   const toasts = useWorkbench((state) => state.toasts);
   const confirmRequest = useWorkbench((state) => state.confirmRequest);
   const resolveConfirm = useWorkbench((state) => state.resolveConfirm);
-  const dismissToast = useWorkbench((state) => state.dismissToast);
-  const hostRef = useRef<HTMLDivElement>(null);
-  const acceptRef = useRef<HTMLButtonElement>(null);
-  const [tip, setTip] = useState<TooltipState | null>(null);
+  const deleteBoundaryConfirm = useWorkbench((state) => state.deleteBoundaryConfirm);
+  const confirmDeleteBoundary = useWorkbench((state) => state.confirmDeleteBoundary);
+  const cancelDeleteBoundary = useWorkbench((state) => state.cancelDeleteBoundary);
 
+  const hostRef = useRef<HTMLDivElement>(null);
+  const liveRef = useRef<HTMLDivElement>(null);
+  const boundaryDialogRef = useRef<HTMLDialogElement>(null);
+  const boundaryCancelRef = useRef<HTMLButtonElement>(null);
+  const confirmDialogRef = useRef<HTMLDialogElement>(null);
+  const confirmCancelRef = useRef<HTMLButtonElement>(null);
+  const confirmAcceptRef = useRef<HTMLButtonElement>(null);
+  const boundaryTitleId = useId();
+  const confirmTitleId = useId();
+  const [tip, setTip] = useState<TooltipState | null>(null);
+  const lastAnnouncedToastIdRef = useRef<string | null>(null);
+
+  const latestToast = toasts[toasts.length - 1] ?? null;
   useEffect(() => {
-    if (confirmRequest === null) return;
-    acceptRef.current?.focus();
-  }, [confirmRequest]);
+    if (latestToast === null || latestToast.id === lastAnnouncedToastIdRef.current) return;
+    lastAnnouncedToastIdRef.current = latestToast.id;
+    announceToast(latestToast, liveRef.current);
+  }, [latestToast]);
+
+  const boundaryOpen = deleteBoundaryConfirm !== null;
+  useEffect(() => {
+    const dialog = boundaryDialogRef.current;
+    if (!dialog) return;
+    if (boundaryOpen) {
+      if (!dialog.open) dialog.showModal();
+      boundaryCancelRef.current?.focus({ preventScroll: true });
+    } else if (dialog.open) {
+      dialog.close();
+      dialog.returnValue = '';
+    }
+  }, [boundaryOpen]);
+
+  const confirmOpen = confirmRequest !== null && !boundaryOpen;
+  useEffect(() => {
+    const dialog = confirmDialogRef.current;
+    if (!dialog) return;
+    if (confirmOpen && confirmRequest !== null) {
+      if (!dialog.open) dialog.showModal();
+      const target = confirmRequest.defaultFocus === 'cancel'
+        ? confirmCancelRef.current
+        : confirmAcceptRef.current;
+      target?.focus({ preventScroll: true });
+    } else if (dialog.open) {
+      dialog.close();
+      dialog.returnValue = '';
+    }
+  }, [confirmOpen, confirmRequest]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -57,20 +185,15 @@ export function FeedbackLayer() {
     };
   }, []);
 
-  useEffect(() => {
-    if (confirmRequest === null) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      event.stopPropagation();
-      resolveConfirm(false);
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [confirmRequest, resolveConfirm]);
+  const boundaryContent = deleteBoundaryConfirm === null
+    ? null
+    : formatBoundaryDeleteDialogContent(deleteBoundaryConfirm);
 
   return (
     <div ref={hostRef} className="wb-feedback">
+      <p className="wb-sr-only">画布通知播报</p>
+      <div ref={liveRef} className="wb-sr-only" aria-live="polite" />
+
       {tip === null ? null : (
         <div
           className="wb-tooltip"
@@ -81,39 +204,133 @@ export function FeedbackLayer() {
           {tip.text}
         </div>
       )}
+
       {toasts.length === 0 ? null : (
-        <div className="wb-toasts" aria-live="polite">
+        <div className="wb-toasts" role="region" aria-label="画布操作通知">
           {toasts.map((toast) => (
-            <div key={toast.id} className={`wb-toast wb-toast--${toast.kind}`} role="status" data-wb-toast={toast.kind}>
-              <span>{toast.text}</span>
-              <button type="button" className="wb-link-btn" onClick={() => dismissToast(toast.id)} aria-label="关闭提示">关闭</button>
-            </div>
+            <ToastNotice key={toast.id} toast={toast} />
           ))}
         </div>
       )}
-      {confirmRequest === null ? null : (
-        <div className="wb-confirm-backdrop" onClick={() => resolveConfirm(false)} data-confirm-backdrop="">
-          <div
-            className="wb-confirm"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="wb-confirm-title"
-            data-confirm-dialog=""
-            onClick={(event) => event.stopPropagation()}
-          >
-            <h2 id="wb-confirm-title">{confirmRequest.title}</h2>
+
+      <dialog
+        ref={boundaryDialogRef}
+        className="wb-confirm wb-confirm--boundary"
+        aria-labelledby={boundaryTitleId}
+        data-confirm-dialog=""
+        data-boundary-delete-dialog=""
+        data-boundary-running-count={deleteBoundaryConfirm?.runningCount}
+        data-boundary-total-count={deleteBoundaryConfirm?.totalCount}
+        onKeyDown={(event) => event.stopPropagation()}
+        onCancel={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!deleteBoundaryConfirm?.stopping) cancelDeleteBoundary();
+        }}
+        onClose={(event) => {
+          const dialog = event.currentTarget;
+          const choice = dialog.returnValue;
+          dialog.returnValue = '';
+          if (choice === 'cancel' || choice === '') {
+            if (!useWorkbench.getState().deleteBoundaryConfirm?.stopping) {
+              cancelDeleteBoundary();
+            }
+          }
+        }}
+      >
+        {deleteBoundaryConfirm && boundaryContent ? (
+          <>
+            <h1 id={boundaryTitleId} className="wb-confirm-title">{boundaryContent.title}</h1>
+            <p className="wb-confirm-summary" data-boundary-summary="">{boundaryContent.summary}</p>
+            <ul className="wb-confirm-impact-list">
+              {boundaryContent.impacts.map((item) => (
+                <li key={item}>{item}</li>
+              ))}
+            </ul>
+            {deleteBoundaryConfirm.stopping ? (
+              <p className="wb-confirm-stopping" role="status" data-boundary-stopping="">
+                {boundaryContent.stoppingLabel}
+              </p>
+            ) : null}
+            <form method="dialog" className="wb-confirm-actions">
+              <button
+                ref={boundaryCancelRef}
+                type="submit"
+                value="cancel"
+                autoFocus
+                className="wb-toolbar-btn"
+                disabled={deleteBoundaryConfirm.stopping}
+                data-confirm-cancel=""
+              >
+                {boundaryContent.cancelLabel}
+              </button>
+              <button
+                type="button"
+                className="wb-toolbar-btn wb-toolbar-btn--danger"
+                disabled={deleteBoundaryConfirm.stopping}
+                data-confirm-accept=""
+                onClick={() => { void confirmDeleteBoundary(); }}
+              >
+                {deleteBoundaryConfirm.stopping ? boundaryContent.stoppingLabel : boundaryContent.confirmLabel}
+              </button>
+            </form>
+          </>
+        ) : null}
+      </dialog>
+
+      <dialog
+        ref={confirmDialogRef}
+        className={`wb-confirm${confirmRequest?.tone === 'danger' ? ' wb-confirm--boundary' : ''}`}
+        aria-labelledby={confirmTitleId}
+        data-confirm-dialog=""
+        onKeyDown={(event) => event.stopPropagation()}
+        onCancel={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          resolveConfirm(false);
+        }}
+        onClose={(event) => {
+          const dialog = event.currentTarget;
+          const choice = dialog.returnValue;
+          dialog.returnValue = '';
+          if (choice === 'confirm') resolveConfirm(true);
+          else resolveConfirm(false);
+        }}
+      >
+        {confirmRequest ? (
+          <>
+            <h1 id={confirmTitleId} className="wb-confirm-title">{confirmRequest.title}</h1>
             <p>{confirmRequest.message}</p>
-            <div className="wb-confirm-actions">
-              <button type="button" className="wb-toolbar-btn" onClick={() => resolveConfirm(false)} data-confirm-cancel="">
+            {confirmRequest.details && confirmRequest.details.length > 0 ? (
+              <ul className="wb-confirm-impact-list">
+                {confirmRequest.details.map((item) => <li key={item}>{item}</li>)}
+              </ul>
+            ) : null}
+            <form method="dialog" className="wb-confirm-actions">
+              <button
+                ref={confirmCancelRef}
+                type="submit"
+                value="cancel"
+                autoFocus={confirmRequest.defaultFocus === 'cancel'}
+                className="wb-toolbar-btn"
+                data-confirm-cancel=""
+              >
                 {confirmRequest.cancelLabel ?? '取消'}
               </button>
-              <button ref={acceptRef} type="button" className="wb-toolbar-btn wb-toolbar-btn--primary" onClick={() => resolveConfirm(true)} data-confirm-accept="">
+              <button
+                ref={confirmAcceptRef}
+                type="submit"
+                value="confirm"
+                autoFocus={confirmRequest.defaultFocus !== 'cancel'}
+                className={`wb-toolbar-btn ${confirmRequest.tone === 'danger' ? 'wb-toolbar-btn--danger' : 'wb-toolbar-btn--primary'}`}
+                data-confirm-accept=""
+              >
                 {confirmRequest.confirmLabel ?? '确认'}
               </button>
-            </div>
-          </div>
-        </div>
-      )}
+            </form>
+          </>
+        ) : null}
+      </dialog>
     </div>
   );
 }

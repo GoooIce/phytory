@@ -131,7 +131,7 @@ export interface WorkbenchNodeData {
   dshModel?: string;
   dshSessionId?: string;
   dshTurnSeq?: number;
-  dshTurnState?: 'draft' | 'running' | 'waiting' | 'completed' | 'error';
+  dshTurnState?: 'draft' | 'running' | 'waiting' | 'completed' | 'cancelled' | 'error';
   dshTurnError?: string;
   /** ADR 0036: additive `analysis-chart/1` payloads, strictly separate from `record`. */
   analysisCharts?: AnalysisChartCandidate[];
@@ -494,7 +494,7 @@ function nodeData(data: RawRecord): WorkbenchNodeData {
     ...(typeof data.dshModel === 'string' ? { dshModel: data.dshModel } : {}),
     ...(typeof data.dshSessionId === 'string' ? { dshSessionId: data.dshSessionId } : {}),
     ...(typeof data.dshTurnSeq === 'number' ? { dshTurnSeq: data.dshTurnSeq } : {}),
-    ...(['draft', 'running', 'waiting', 'completed', 'error'].includes(String(data.dshTurnState))
+    ...(['draft', 'running', 'waiting', 'completed', 'cancelled', 'error'].includes(String(data.dshTurnState))
       ? { dshTurnState: data.dshTurnState as WorkbenchNodeData['dshTurnState'] } : {}),
     ...(typeof data.dshTurnError === 'string' ? { dshTurnError: data.dshTurnError } : {}),
     ...(Array.isArray(data.analysisCharts) ? { analysisCharts: data.analysisCharts as AnalysisChartCandidate[] } : {}),
