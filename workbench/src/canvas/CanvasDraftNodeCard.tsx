@@ -143,6 +143,20 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
             详情
           </button>
         ) : null}
+        {!readOnly && !sent && !sending && !identityMismatch && inlineDraft ? (
+          <button
+            type="button"
+            className="wb-toolbar-btn nodrag nopan"
+            data-canvas-draft-edit={id}
+            title="展开结构化参数配置器"
+            onClick={event => {
+              event.stopPropagation();
+              openComposer({ draftId: id });
+            }}
+          >
+            高级参数
+          </button>
+        ) : null}
         {!readOnly && !sent && !sending ? (
           <button
             type="button"

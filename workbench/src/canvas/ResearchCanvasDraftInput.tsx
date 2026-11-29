@@ -184,7 +184,8 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
       || !!node?.data.researchCanvasFollowUp))
   );
 
-  const parentId = draft?.branchParentNodeId ?? draft?.sourceNodeIds[0];
+  const isPeerFanIn = draft?.intent === 'fan-in' && !draft.branchParentNodeId;
+  const parentId = isPeerFanIn ? undefined : (draft?.branchParentNodeId ?? draft?.sourceNodeIds[0]);
   const parent = parentId ? nodes.find(item => item.id === parentId) : undefined;
   const inheritedPreset = parent?.data.dshPreset ?? DEFAULT_DSH_PRESET;
   const activePreset = node?.data.dshPreset ?? inheritedPreset;
@@ -310,12 +311,14 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
   const upstreamStale = Boolean(draftInspection?.upstreamUpdated && draftInspection.blockingIssues.length === 0);
   const canSubmit = !locked && !waiting && text.trim().length > 0;
   const revertReason = !waiting && !dispatching ? draft.queueRevertReason : undefined;
-  const hasHistory = Boolean(parent && !isContentKind(parent.data.kind));
-  const pendingRefIds = hasHistory
-    ? draft.sourceNodeIds.slice(1)
-    : (consultation || nodeId.startsWith('consult-'))
-      ? draft.sourceNodeIds
-      : draft.sourceNodeIds.slice(1);
+  const hasHistory = Boolean(!isPeerFanIn && parent && !isContentKind(parent.data.kind));
+  const pendingRefIds = isPeerFanIn
+    ? draft.sourceNodeIds
+    : hasHistory
+      ? draft.sourceNodeIds.slice(1)
+      : (consultation || nodeId.startsWith('consult-') || nodeId.startsWith('fanin-'))
+        ? draft.sourceNodeIds
+        : draft.sourceNodeIds.slice(1);
   const nextSummary = summarizeMaterialContext({
     scope: 'next',
     sourceIds: pendingRefIds,

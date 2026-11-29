@@ -126,7 +126,7 @@ export function CanvasToolbar({
       ) : null}
       {selectedIds.length > 1 && onFanIn ? (
         <button type="button" className="wb-toolbar-btn" data-canvas-fan-in="" onClick={onFanIn}>
-          合并选中来源…
+          合并提问
         </button>
       ) : null}
       <span className="wb-toolbar-sep" aria-hidden="true" />

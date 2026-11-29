@@ -162,14 +162,18 @@ export function NodeContextMenu({
         </>
       ) : (
         <>
-          {node.data.kind !== 'frame' && !node.data.archived && (
+          {node.data.kind !== 'frame' && !node.data.archived && node.data.canvasResearchView === undefined && (
             node.data.response
             || node.data.canvasExecution
             || node.data.canvasAnswer
+            || node.data.researchConsultation
+            || node.data.researchOpportunity
+            || node.data.record
             || node.data.dshTurnState === 'running'
             || node.data.dshTurnState === 'waiting'
             || node.data.kind === 'note'
             || node.data.kind === 'file'
+            || node.data.kind === 'link'
           ) ? (
             <button
               ref={firstRef}
@@ -179,7 +183,7 @@ export function NodeContextMenu({
               data-workbench-menu-branch-draft=""
               onClick={run(() => {
                 try { openBranchDraft(node.id); }
-                catch { onCompose({ intent: 'branch', sourceNodeIds: [node.id] }); }
+                catch (caught) { useWorkbench.getState().notify('error', caught instanceof Error ? caught.message : String(caught)); }
               }, false)}
             >
               <Icon name="spark" /><span>继续追问</span>

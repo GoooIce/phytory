@@ -1,10 +1,9 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { persistActiveCanvas, useWorkbench } from '../store.ts';
+import { useWorkbench } from '../store.ts';
 import { VerificationScopeControl } from './VerificationScopeControl.tsx';
 import { ResearchComposer, useResearchComposer } from '../evidence/ResearchComposer.tsx';
 import { inspectCanvasDraft, prepareCanvasDraft, type CanvasQuestionDraft } from '../lib/canvas-drafts.ts';
-import { saveCanvasQuestionDraft } from '../lib/canvas-draft-store.ts';
-import { dispatchCanvasRequest } from '../lib/canvas-execution.ts';
+import { commitComposerDraft, type ComposerCommitMode } from '../lib/canvas-composer-actions.ts';
 import { submitsBranchKey } from '../lib/canvas-branch-references.ts';
 import { ResearchWorkspaceSelector } from './ResearchWorkspaceSelector.tsx';
 import { inheritedCanvasWorkspace, rememberCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
@@ -76,7 +75,8 @@ export function CanvasQuestionComposer({ entry, onClose, onSaved, onGoalChange }
   }, [ownerProjectId, sourceNodeIds, nodes, original?.workspaceId]);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [savingMode, setSavingMode] = useState<ComposerCommitMode | null>(null);
+  const saving = savingMode !== null;
   const saveLock = useRef(false);
   const [entryMode, setEntryMode] = useState(() => resolveResearchEntryMode({ explicit: verification || hypothesisScope ? 'evidence' : entry.researchMode,
     buffer: recovery.value, original, sourceEntry: entry.initialSourceUrl !== undefined }));
@@ -177,45 +177,32 @@ export function CanvasQuestionComposer({ entry, onClose, onSaved, onGoalChange }
     input.setSelectionRange(entry.sessionCopyCaret.start, entry.sessionCopyCaret.end);
   }, []);
 
-  const save = async (dispatchConsultation = false) => {
+  const save = async (mode: ComposerCommitMode) => {
     if (saveDisabled || saveLock.current) return;
-    saveLock.current = true; setSaving(true); setError(null);
+    saveLock.current = true; setSavingMode(mode); setError(null);
     try {
-      saveCanvasQuestionDraft(candidate, { position: entry.position });
-      await persistActiveCanvas();
-      const current = useWorkbench.getState();
-      if (current.projectId !== candidate.projectId) throw new Error('画布已切换；请返回原画布核对保存的草稿。');
-      if (hypothesisScope) {
-        const saved = current.nodes.find(node => node.id === requestId)?.data.questionDraft;
-        if (current.source !== 'project' || current.readOnly || current.switchingProject || current.projectRecovery || current.dirty || !saved) {
-          throw new Error('账本研究草稿尚未确认保存；未发送输入仍保留，请重试。');
-        }
-        const inspection = inspectCanvasDraft(saved, { ...current, projectId: candidate.projectId });
-        if (inspection.reconciliation.length || inspection.compilation.text !== compilation.text
-          || JSON.stringify(saved.composition) !== JSON.stringify(candidate.composition)
-          || JSON.stringify(saved.researchGoal) !== JSON.stringify(candidate.researchGoal)) {
-          throw new Error('已保存草稿与本次预览不一致；未发送输入仍保留，请重新核对。');
-        }
-      }
-      clearGoalBuffer(localStorage, bufferKey);
-      if (originBufferKey !== bufferKey) clearGoalBuffer(localStorage, originBufferKey);
-      setInputChanged(false);
-      onSaved?.(candidate);
-      if (dispatchConsultation && taskMode && consultationMode) {
-        const saved = useWorkbench.getState().nodes.find(node => node.id === requestId)?.data.questionDraft ?? candidate;
-        onClose();
-        await dispatchCanvasRequest(requestId, saved.contextText, saved);
-        return;
-      }
+      await commitComposerDraft({
+        candidate,
+        mode,
+        position: entry.position,
+        hypothesisScope: Boolean(hypothesisScope),
+        expectedText: compilation.text,
+        onSaved: savedDraft => {
+          clearGoalBuffer(localStorage, bufferKey);
+          if (originBufferKey !== bufferKey) clearGoalBuffer(localStorage, originBufferKey);
+          setInputChanged(false);
+          onSaved?.(savedDraft);
+        },
+      });
       onClose();
     }
     catch (caught) { setError(caught instanceof Error ? caught.message : String(caught)); }
-    finally { saveLock.current = false; setSaving(false); }
+    finally { saveLock.current = false; setSavingMode(null); }
   };
   return <dialog ref={ref} className="wb-canvas-composer nodrag nopan" aria-labelledby={titleId} data-canvas-question-composer=""
     aria-busy={saving} onCancel={event => { event.preventDefault(); event.stopPropagation(); if (!saveLock.current) onClose(); }} onKeyDown={event => event.stopPropagation()}>
-    <header className="wb-canvas-composer-head"><div><h2 id={titleId}>{original ? '编辑问题草稿' : '准备研究目标'}</h2>
-      <p>先保存画布草稿，明确开始后才创建 Agent 会话。</p></div>
+    <header className="wb-canvas-composer-head"><div><h2 id={titleId}>{original ? '编辑结构化参数' : '结构化参数配置'}</h2>
+      <p>按需调整结构化研究参数；可直接「保存并执行」，或「仅存草稿」留待稍后发送。</p></div>
       <button type="button" className="wb-toolbar-btn" aria-label="关闭问题草稿" disabled={saving} onClick={onClose}>关闭</button></header>
     <div style={{ display: 'contents' }} inert={saving}>
     {!canSaveHere ? <div className="wb-index-warning" role="status">
@@ -269,7 +256,7 @@ export function CanvasQuestionComposer({ entry, onClose, onSaved, onGoalChange }
               keyCode: event.nativeEvent.keyCode,
             })) {
               event.preventDefault();
-              void save(true);
+              void save('save-and-execute');
             }
           }}
           placeholder={consultationMode ? '例如：解释所选结果，或帮我拆解这个研究问题、确定需要哪些资料。（Enter 发送咨询，Shift+Enter 换行）' : '例如：梳理当前研究目标下的关键线索与实体关系；遇到影响查询范围的歧义请先问我。'} /></label>
@@ -383,12 +370,12 @@ export function CanvasQuestionComposer({ entry, onClose, onSaved, onGoalChange }
     </div>
     <footer className="wb-canvas-composer-actions">
       <button type="button" className="wb-toolbar-btn" data-canvas-draft-cancel="" disabled={saving} onClick={onClose}>取消</button>
-      <button type="button" className={`wb-toolbar-btn${taskMode && consultationMode ? '' : ' wb-toolbar-btn--primary'}`} data-canvas-draft-save="" disabled={saveDisabled || saving} onClick={() => { void save(false); }}>{saving ? '保存中…' : '保存未发送草稿'}</button>
-      {taskMode && consultationMode ? (
-        <button type="button" className="wb-toolbar-btn wb-toolbar-btn--primary" data-canvas-draft-send-now="" disabled={saveDisabled || saving} onClick={() => { void save(true); }}>
-          {saving ? '发送中…' : '发送咨询'}
-        </button>
-      ) : null}
+      <button type="button" className="wb-toolbar-btn" data-canvas-draft-save="" disabled={saveDisabled || saving} onClick={() => { void save('save-only'); }}>
+        {savingMode === 'save-only' ? '保存中…' : '仅存草稿'}
+      </button>
+      <button type="button" className="wb-toolbar-btn wb-toolbar-btn--primary" data-canvas-draft-save-and-execute="" data-canvas-draft-send-now="" disabled={saveDisabled || saving} onClick={() => { void save('save-and-execute'); }}>
+        {savingMode === 'save-and-execute' ? '保存并执行中…' : '保存并执行'}
+      </button>
     </footer>
   </dialog>;
 }
