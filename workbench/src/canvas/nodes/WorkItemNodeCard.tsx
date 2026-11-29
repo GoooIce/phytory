@@ -18,6 +18,7 @@ import { Icon } from '../icons.tsx';
 import { NodePorts } from '../NodePorts.tsx';
 import { TriageWorkPanel } from '../TriageWorkPanel.tsx';
 import type { WorkbenchCardProps } from '../types.ts';
+import { PhytorySliceControls } from '../PhytorySliceControls.tsx';
 import { WayfinderDecisionControls } from '../WayfinderDecisionControls.tsx';
 import { OverviewCardShell, type OverviewStatusTone } from './OverviewCardShell.tsx';
 
@@ -625,6 +626,16 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   readOnly={readOnly}
                   domainDocReceipts={data.domainDocReceipts}
                   domainDocConflict={data.domainDocConflict}
+                />
+              ) : null}
+
+              {item.kind === 'slice' ? (
+                <PhytorySliceControls
+                  nodeId={id}
+                  item={item}
+                  isBlocked={blockers.length > 0}
+                  isFrontier={isFrontier}
+                  readOnly={readOnly}
                 />
               ) : null}
 

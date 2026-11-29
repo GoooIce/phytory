@@ -1,6 +1,7 @@
 @import './evidence/current-relation-reading.css';
 @import './canvas/research-canvas-examples.css';
 @import './canvas/phytory-planning.css';
+@import './canvas/phytory-spec-tickets.css';
 @import './canvas/triage-panel.css';
 
 /* The workbench's complete stylesheet. Everything here lives in the

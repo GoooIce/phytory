@@ -42,6 +42,9 @@ import {
   isValidDecisionType,
   normalizeDecisionsSoFar,
 } from '../../packages/workbench-protocols/src/phytory-wayfinder-contract.mjs'
+import {
+  normalizeHandedOffSpecs,
+} from '../../packages/workbench-protocols/src/phytory-spec-tickets-contract.mjs'
 import { HostRouteError } from './host-utils.mjs'
 
 const execFileAsync = promisify(execFile)
@@ -350,6 +353,18 @@ function buildWorkItemRecord(fm, body, relativePath, inferred, etag, mtimeMs) {
     ...(typeof fm.red_repro_recorded === 'boolean' ? { redReproRecorded: fm.red_repro_recorded } : {}),
     ...(typeof fm.destination === 'string' ? { destination: fm.destination } : {}),
     ...(typeof fm.verification_seam === 'string' ? { verificationSeam: fm.verification_seam } : {}),
+    ...(typeof fm.verification_seam_confirmed === 'boolean' ? { verificationSeamConfirmed: fm.verification_seam_confirmed } : {}),
+    ...(typeof fm.verification_seam_confirmed_at === 'string' && fm.verification_seam_confirmed_at.trim() ? { verificationSeamConfirmedAt: fm.verification_seam_confirmed_at.trim() } : {}),
+    ...(typeof fm.verification_seam_rounds === 'number' ? { verificationSeamRounds: fm.verification_seam_rounds } : {}),
+    ...(fm.source_mode === 'session' || fm.source_mode === 'map' ? { sourceMode: fm.source_mode } : {}),
+    ...(typeof fm.source_effort_id === 'string' && fm.source_effort_id.trim() ? { sourceEffortId: fm.source_effort_id.trim() } : {}),
+    ...(typeof fm.source_effort_slug === 'string' && fm.source_effort_slug.trim() ? { sourceEffortSlug: fm.source_effort_slug.trim() } : {}),
+    ...(typeof fm.source_node_id === 'string' && fm.source_node_id.trim() ? { sourceNodeId: fm.source_node_id.trim() } : {}),
+    ...(typeof fm.partial_spec === 'boolean' ? { partialSpec: fm.partial_spec } : {}),
+    ...(Array.isArray(fm.source_decision_ids) ? { sourceDecisionIds: fm.source_decision_ids.filter(v => typeof v === 'string' && v.trim()) } : {}),
+    ...(Array.isArray(fm.source_research_paths) ? { sourceResearchPaths: fm.source_research_paths.filter(v => typeof v === 'string' && v.trim()) } : {}),
+    ...(Array.isArray(fm.source_prototype_refs) ? { sourcePrototypeRefs: fm.source_prototype_refs.filter(v => typeof v === 'string' && v.trim()) } : {}),
+    ...(Array.isArray(fm.handed_off_specs) ? { handedOffSpecs: normalizeHandedOffSpecs(fm.handed_off_specs) } : {}),
     ...(isValidDecisionType(fm.decision_type) ? { decisionType: fm.decision_type } : {}),
     ...(isValidDecisionExecutionMode(fm.execution_mode) ? { executionMode: fm.execution_mode } : {}),
     ...(typeof fm.research_path === 'string' && fm.research_path.trim() ? { researchPath: fm.research_path.trim() } : {}),
@@ -761,6 +776,18 @@ export async function createWorkItem(workspaceRoot, input) {
       ...(typeof input.redReproRecorded === 'boolean' ? { red_repro_recorded: input.redReproRecorded } : {}),
       ...(typeof input.destination === 'string' && input.destination.trim() ? { destination: input.destination.trim() } : {}),
       ...(typeof input.verificationSeam === 'string' && input.verificationSeam.trim() ? { verification_seam: input.verificationSeam.trim() } : {}),
+      ...(typeof input.verificationSeamConfirmed === 'boolean' ? { verification_seam_confirmed: input.verificationSeamConfirmed } : {}),
+      ...(typeof input.verificationSeamConfirmedAt === 'string' && input.verificationSeamConfirmedAt.trim() ? { verification_seam_confirmed_at: input.verificationSeamConfirmedAt.trim() } : {}),
+      ...(typeof input.verificationSeamRounds === 'number' ? { verification_seam_rounds: input.verificationSeamRounds } : {}),
+      ...(input.sourceMode === 'session' || input.sourceMode === 'map' ? { source_mode: input.sourceMode } : {}),
+      ...(typeof input.sourceEffortId === 'string' && input.sourceEffortId.trim() ? { source_effort_id: input.sourceEffortId.trim() } : {}),
+      ...(typeof input.sourceEffortSlug === 'string' && input.sourceEffortSlug.trim() ? { source_effort_slug: input.sourceEffortSlug.trim() } : {}),
+      ...(typeof input.sourceNodeId === 'string' && input.sourceNodeId.trim() ? { source_node_id: input.sourceNodeId.trim() } : {}),
+      ...(typeof input.partialSpec === 'boolean' ? { partial_spec: input.partialSpec } : {}),
+      ...(Array.isArray(input.sourceDecisionIds) ? { source_decision_ids: input.sourceDecisionIds } : {}),
+      ...(Array.isArray(input.sourceResearchPaths) ? { source_research_paths: input.sourceResearchPaths } : {}),
+      ...(Array.isArray(input.sourcePrototypeRefs) ? { source_prototype_refs: input.sourcePrototypeRefs } : {}),
+      ...(Array.isArray(input.handedOffSpecs) ? { handed_off_specs: normalizeHandedOffSpecs(input.handedOffSpecs) } : {}),
       ...(isValidDecisionType(input.decisionType) ? { decision_type: input.decisionType } : {}),
       ...(isValidDecisionExecutionMode(input.executionMode) ? { execution_mode: input.executionMode } : {}),
       ...(typeof input.researchPath === 'string' && input.researchPath.trim() ? { research_path: input.researchPath.trim() } : {}),
@@ -917,6 +944,18 @@ export async function updateWorkItem(workspaceRoot, workItemId, patch) {
     if (patch.redReproRecorded !== undefined) nextFm.red_repro_recorded = Boolean(patch.redReproRecorded)
     if (patch.destination !== undefined) nextFm.destination = patch.destination
     if (patch.verificationSeam !== undefined) nextFm.verification_seam = patch.verificationSeam
+    if (patch.verificationSeamConfirmed !== undefined) nextFm.verification_seam_confirmed = Boolean(patch.verificationSeamConfirmed)
+    if (patch.verificationSeamConfirmedAt !== undefined) nextFm.verification_seam_confirmed_at = patch.verificationSeamConfirmedAt
+    if (patch.verificationSeamRounds !== undefined) nextFm.verification_seam_rounds = patch.verificationSeamRounds
+    if (patch.sourceMode !== undefined) nextFm.source_mode = patch.sourceMode
+    if (patch.sourceEffortId !== undefined) nextFm.source_effort_id = patch.sourceEffortId
+    if (patch.sourceEffortSlug !== undefined) nextFm.source_effort_slug = patch.sourceEffortSlug
+    if (patch.sourceNodeId !== undefined) nextFm.source_node_id = patch.sourceNodeId
+    if (patch.partialSpec !== undefined) nextFm.partial_spec = Boolean(patch.partialSpec)
+    if (patch.sourceDecisionIds !== undefined) nextFm.source_decision_ids = patch.sourceDecisionIds
+    if (patch.sourceResearchPaths !== undefined) nextFm.source_research_paths = patch.sourceResearchPaths
+    if (patch.sourcePrototypeRefs !== undefined) nextFm.source_prototype_refs = patch.sourcePrototypeRefs
+    if (patch.handedOffSpecs !== undefined) nextFm.handed_off_specs = normalizeHandedOffSpecs(patch.handedOffSpecs)
     if (patch.decisionType !== undefined) {
       if (patch.decisionType === null || patch.decisionType === '') {
         delete nextFm.decision_type

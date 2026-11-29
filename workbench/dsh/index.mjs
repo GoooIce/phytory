@@ -17,6 +17,7 @@ import { registerSkillsRoutes } from './skills.mjs';
 import { registerPhytoryWork } from './phytory-work.mjs';
 import { registerPhytoryDomainDocs } from './phytory-domain-docs.mjs';
 import { registerPhytoryWayfinder } from './phytory-wayfinder.mjs';
+import { registerPhytorySpecTickets } from './phytory-spec-tickets.mjs';
 import { registerPhytoryTriage } from './phytory-triage.mjs';
 import { registerPhytoryRouterTool } from './phytory-router-tool.mjs';
 import { registerSubagentRoutes } from './subagents.mjs';
@@ -63,6 +64,7 @@ export async function apply(ctx, config) {
   registerWorkbenchState(ctx, config);
   registerPhytoryDomainDocs(ctx, config);
   registerPhytoryWayfinder(ctx, config);
+  registerPhytorySpecTickets(ctx, config);
   registerPhytoryWork(ctx, config);
   registerPhytoryTriage(ctx, config);
   registerSubagentRoutes(ctx, config);
