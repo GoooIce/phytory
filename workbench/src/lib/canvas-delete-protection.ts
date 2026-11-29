@@ -1,7 +1,18 @@
 import type { CanvasExecution } from './canvas-execution-state.ts';
 import type { Snapshot } from './history.ts';
 import type { WorkbenchEdge, WorkbenchNode } from './model.ts';
+import { reconcileDraftContextEdges } from './draft-wire-sync.ts';
 import { isManagedControlTask } from './opportunity-stop-intent.ts';
+
+export const QUEUE_REVERT_REASONS = {
+  parentFailed: '父轮执行失败，排队发送已自动取消，草稿正文已保留为可编辑态。',
+  parentCancelled: '父轮已被手动取消，排队发送已自动取消，草稿正文已保留为可编辑态。',
+  parentDeleted: '父节点已被删除，排队发送已自动取消，草稿正文已保留为可编辑态。',
+  sourceFailed: '引用来源执行失败，排队发送已自动取消，草稿正文已保留为可编辑态。',
+  sourceCancelled: '引用来源已被手动取消，排队发送已自动取消，草稿正文已保留为可编辑态。',
+  sourceDeleted: '引用来源已被删除，排队发送已自动取消，草稿正文已保留为可编辑态。',
+  emptyDraft: '排队期间问题正文为空，已自动取消排队并退回草稿态。',
+} as const;
 
 const TERMINAL_MANAGED_STATUSES = new Set([
   'finished',
@@ -21,7 +32,6 @@ export interface DeleteBoundaryConfirm {
   otherExecutionRunningIds: string[];
   runningCount: number;
   totalCount: number;
-  /** Extensible hook for #21 queued follow-up protection. */
   affectedQueuedCount?: number;
   stopping: boolean;
 }
@@ -36,8 +46,6 @@ export interface PlanCanvasNodeDeletionInput {
   targetIds: readonly string[];
   receipts: readonly CanvasExecution[];
   hasLiveOpportunityForNode: (nodeId: string) => boolean;
-  /** Optional count of queued follow-up cards impacted by deleting these nodes (#21). */
-  affectedQueuedCount?: number;
 }
 
 function isExecutionManagedActive(execution: CanvasExecution | undefined): boolean {
@@ -58,10 +66,6 @@ function isExecutionOtherActive(execution: CanvasExecution | undefined): boolean
 function isNodeDshRunning(node: WorkbenchNode): boolean {
   return node.data.dshTurnState === 'running' || node.data.dshTurnState === 'waiting';
 }
-
-const QUEUED_PARENT_DELETED_REASON = '父节点已被删除，排队发送已自动取消，草稿正文已保留为可编辑态。';
-const QUEUED_SOURCE_DELETED_REASON = '引用来源已被删除，排队发送已自动取消，草稿正文已保留为可编辑态。';
-const QUEUED_PARENT_CANCELLED_REASON = '父轮已被手动取消，排队发送已自动取消，草稿正文已保留为可编辑态。';
 
 function sourceDependsOnTargets(
   sourceId: string,
@@ -134,7 +138,7 @@ export function revertQueuedNodesForDeletedParents(
       sourceNodeIds: remainingSources,
       sourceSnapshots: restDraft.sourceSnapshots.filter((snap) => !deletedIds.has(snap.nodeId)),
       ...(draft.branchDraftText !== undefined ? { branchDraftText: preservedText } : {}),
-      queueRevertReason: primaryHit ? QUEUED_PARENT_DELETED_REASON : QUEUED_SOURCE_DELETED_REASON,
+      queueRevertReason: primaryHit ? QUEUE_REVERT_REASONS.parentDeleted : QUEUE_REVERT_REASONS.sourceDeleted,
       updatedAt: now,
     };
     if (nextParent) nextDraft.branchParentNodeId = nextParent;
@@ -152,6 +156,30 @@ export function revertQueuedNodesForDeletedParents(
       },
     };
   });
+}
+
+/**
+ * Revert surviving queued follow-up cards whose parent/source was deleted and
+ * losslessly reconcile their surviving incoming context edges in place.
+ */
+export function revertQueuedGraphForDeletedParents(
+  remainingNodes: readonly WorkbenchNode[],
+  allNodesBeforeDelete: readonly WorkbenchNode[],
+  remainingEdges: readonly WorkbenchEdge[],
+  deletedIds: ReadonlySet<string>,
+  now: string = new Date().toISOString(),
+): { nodes: WorkbenchNode[]; edges: WorkbenchEdge[] } {
+  const nodes = revertQueuedNodesForDeletedParents(remainingNodes, allNodesBeforeDelete, deletedIds, now);
+  let edges = [...remainingEdges];
+  for (let i = 0; i < nodes.length; i += 1) {
+    const before = remainingNodes[i];
+    const after = nodes[i];
+    if (before === after) continue;
+    const draft = after.data.questionDraft;
+    if (!draft) continue;
+    edges = reconcileDraftContextEdges(edges, draft.requestId, draft.sourceNodeIds, now);
+  }
+  return { nodes, edges };
 }
 
 /**
@@ -198,8 +226,7 @@ export function planCanvasNodeDeletion(input: PlanCanvasNodeDeletionInput): Canv
     return { kind: 'ordinary', nodeIds };
   }
 
-  const computedAffectedQueued = findAffectedQueuedNodes(input.nodes, seen).length;
-  const affectedQueuedCount = input.affectedQueuedCount ?? computedAffectedQueued;
+  const affectedQueuedCount = findAffectedQueuedNodes(input.nodes, seen).length;
 
   return {
     kind: 'boundary',
@@ -263,7 +290,7 @@ export function buildSafeStoppedSnapshot(
             ...node.data,
             questionDraft: {
               ...restDraft,
-              queueRevertReason: QUEUED_PARENT_CANCELLED_REASON,
+              queueRevertReason: QUEUE_REVERT_REASONS.parentCancelled,
             },
           },
         };

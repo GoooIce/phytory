@@ -11,7 +11,7 @@ import { EvidenceSpecimen } from '../../evidence/EvidenceSpecimen.tsx';
 import { MentionText } from '../MentionText.tsx';
 import { Icon } from '../icons.tsx';
 import { KIND_LABEL, TYPE_BADGE, VALIDATION_LABEL, statusTitle } from '../node-meta.ts';
-import { OverviewCardShell, type OverviewStatusTone } from './OverviewCardShell.tsx';
+import { OverviewCardShell } from './OverviewCardShell.tsx';
 import type { WorkbenchCardProps } from '../types.ts';
 import { researchQuestionIdentityIssues } from '../../lib/research-identity.ts';
 import { useCanvasDraftComposer } from '../canvas-draft-actions.tsx';
@@ -29,7 +29,7 @@ import { ResearchFigureExcerpt } from '../ResearchFigureExcerpt.tsx';
 import { openBranchDraft } from '../../lib/canvas-branch-references.ts';
 import { summarizeMaterialContext } from '../../lib/materials/context-summary.ts';
 import type { ResearchSubmissionSnapshot } from '../../lib/research-submission.ts';
-import { overviewCardSummary, sessionCardLayoutState } from '../../lib/canvas-card-layout.ts';
+import { overviewCardSummary, resolveThoughtOverviewStatus, sessionCardLayoutState } from '../../lib/canvas-card-layout.ts';
 import { CardFullscreenModal } from '../CardFullscreenModal.tsx';
 import { AnalysisChartList } from '../../figures/AnalysisChartSurface.tsx';
 import { AnalysisChartSummaryBar } from '../../figures/AnalysisChartSummaryBar.tsx';
@@ -198,28 +198,21 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
     finding,
     response,
   ]);
-  const overviewStatus: OverviewStatusTone = data.dshTurnState === 'running' || data.canvasAnswerLive
-    ? 'running'
-    : data.dshTurnState === 'waiting'
-      ? 'waiting'
-      : data.dshTurnState === 'error' || validation === 'failed'
-        ? 'failed'
-        : stale
-          ? 'stale'
-          : data.researchPending === true
-            ? 'pending'
-            : example || evidence?.fixture
-              ? 'fixture'
-              : validation === 'validated' || validation === 'repaired' || data.dshTurnState === 'completed' || Boolean(data.response)
-                ? 'done'
-                : 'none';
-  const overviewStatusLabel = data.dshTurnState === 'running'
-    ? '运行中'
-    : data.dshTurnState === 'waiting'
-      ? '待你确认'
-      : data.dshTurnState === 'error'
-        ? '出错'
-        : pendingLabel ?? (stale ? 'stale' : example ? '示例' : validation ? VALIDATION_LABEL[validation] : undefined);
+  const { status: overviewStatus, label: overviewStatusLabel } = resolveThoughtOverviewStatus({
+    dshTurnState: data.dshTurnState,
+    canvasAnswerLive: data.canvasAnswerLive,
+    canvasExecutionEndReason: data.canvasExecution?.endReason,
+    canvasExecutionTaskStatus: data.canvasExecution?.taskStatus?.status,
+    validation,
+    validationLabel: validation ? VALIDATION_LABEL[validation] : undefined,
+    stale,
+    researchPending: data.researchPending,
+    pendingLabel: pendingLabel ?? undefined,
+    fixture: evidence?.fixture,
+    example: Boolean(example),
+    response: data.response,
+    summary: data.summary,
+  });
 
   const rootClass = [
     'wb-node',

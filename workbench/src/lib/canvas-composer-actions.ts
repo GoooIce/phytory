@@ -65,7 +65,7 @@ export async function commitComposerDraft(options: CommitComposerDraftOptions): 
   }
 
   const branchSend = supportsBranchFollowUp(saved)
-    && (saved.intent === 'branch' || saved.intent === 'continue' || Boolean(saved.branchParentNodeId));
+    && (saved.sourceNodeIds.length > 0 || Boolean(saved.branchParentNodeId));
   if (branchSend) {
     const branchStatus = await requestBranchSend(candidate.requestId);
     return { draft: saved, dispatched: true, branchStatus };

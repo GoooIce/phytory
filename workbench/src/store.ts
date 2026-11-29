@@ -90,7 +90,7 @@ import {
   formatBoundaryDeleteStoppedToastText,
   formatOrdinaryDeleteToastText,
   planCanvasNodeDeletion,
-  revertQueuedNodesForDeletedParents,
+  revertQueuedGraphForDeletedParents,
   type DeleteBoundaryConfirm,
 } from './lib/canvas-delete-protection.ts';
 import { listCanvasExecutions } from './lib/canvas-execution-store.ts';
@@ -515,8 +515,8 @@ function preserveControlHistory(state: WorkbenchState, restore: Snapshot): Snaps
 
 function removeNodes(state: WorkbenchState, targets: Set<string>, snapshotOverride?: Snapshot): Partial<WorkbenchState> {
   const remaining = state.nodes.filter(node => !targets.has(node.id));
-  const nodes = revertQueuedNodesForDeletedParents(remaining, state.nodes, targets);
-  const edges = state.edges.filter(edge => !targets.has(edge.source) && !targets.has(edge.target));
+  const remainingEdges = state.edges.filter(edge => !targets.has(edge.source) && !targets.has(edge.target));
+  const { nodes, edges } = revertQueuedGraphForDeletedParents(remaining, state.nodes, remainingEdges, targets);
   const selectedIds = state.selectedIds.filter(id => !targets.has(id));
   const snapshot = snapshotOverride ?? { nodes: state.nodes, edges: state.edges };
   return {
@@ -920,14 +920,16 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
         await updateCanvasProject(ownerProjectId, graph => {
           if (!matches(graph.nodes)) throw new Error('原请求身份已变化；未删除。');
           if (!graph.nodes.some(node => targets.has(node.id))) return null;
+          const reverted = revertQueuedGraphForDeletedParents(
+            graph.nodes.filter(node => !targets.has(node.id)),
+            graph.nodes,
+            graph.edges.filter(edge => !targets.has(edge.source) && !targets.has(edge.target)),
+            targets,
+          );
           return {
             ...graph,
-            nodes: revertQueuedNodesForDeletedParents(
-              graph.nodes.filter(node => !targets.has(node.id)),
-              graph.nodes,
-              targets,
-            ),
-            edges: graph.edges.filter(edge => !targets.has(edge.source) && !targets.has(edge.target)),
+            nodes: reverted.nodes,
+            edges: reverted.edges,
           };
         });
       }
@@ -1052,7 +1054,9 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
         now,
       });
       if (!synced) return false;
-      const addedEdgeId = `${targetDraft.requestId}:context:${resolvedSource}`;
+      const addedEdgeId = synced.edges.find(
+        (edge) => edge.target === targetDraft.requestId && edge.source === resolvedSource && isDraftContextEdge(edge),
+      )?.id ?? `${targetDraft.requestId}:context:${resolvedSource}`;
       set({
         history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
         nodes: state.nodes.map((node) => node.id === target

@@ -2,9 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { useWorkbench } from '../store.ts';
 import { supportsBranchFollowUp } from '../lib/canvas-branch-lifecycle.ts';
 import { inspectCanvasDraft } from '../lib/canvas-drafts.ts';
-import { syncCanvasDraftContext } from '../lib/canvas-draft-store.ts';
 import { executionKey } from '../lib/canvas-execution.ts';
-import { cancelBranchSend, classifySourceStatus, requestBranchSend, useBranchSendState } from '../lib/canvas-branch-send.ts';
+import { cancelBranchSend, classifySourceStatus, useBranchSendState } from '../lib/canvas-branch-send.ts';
 import {
   chooseLaterBranchAnswer,
   clearQueueRevertReason,
@@ -13,8 +12,8 @@ import {
   removeBranchReference,
   submitsBranchKey,
 } from '../lib/canvas-branch-references.ts';
-import { convertExampleToLive, researchCanvasExample, sendResearchCanvasExample } from '../lib/research-canvas-examples.ts';
-import { editResearchCanvasDraft, researchCanvasSubmitMode } from '../lib/research-canvas-send.ts';
+import { convertExampleToLive, researchCanvasExample } from '../lib/research-canvas-examples.ts';
+import { editResearchCanvasDraft, submitInlineCanvasDraft } from '../lib/research-canvas-send.ts';
 import { summarizeMaterialContext } from '../lib/materials/context-summary.ts';
 import { inheritedCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
 import {
@@ -32,7 +31,6 @@ import {
   listAvailableDshModels,
   listAvailableDshPresets,
   resolveTurnSessionStrategy,
-  sendDshTurn,
 } from '../lib/dsh-canvas-session.ts';
 import { toCanvasModelId } from '../lib/dsh-model-id.ts';
 import {
@@ -360,31 +358,16 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
     if (!canSubmit || flight.current) return;
     flight.current = true; setBusy(true); setError(null);
     try {
-      if (draft.queueRevertReason) {
-        clearQueueRevertReason(nodeId);
-      }
-      if (upstreamStale && !anySourceWaiting) {
-        syncCanvasDraftContext(nodeId);
-      }
-      const mode = researchCanvasSubmitMode(nodeId);
-      if (mode === 'example') { sendResearchCanvasExample(nodeId); return; }
-      if (mode === 'prepare-native') {
-        const fetched = await convertExampleToLive(nodeId);
-        if (!fetched.ok) {
-          setLiveVersionError(fetched.error);
-          return;
-        }
+      const outcome = await submitInlineCanvasDraft(nodeId, {
+        text,
+        preset: activePreset,
+        model: activeModel,
+      });
+      if (outcome.status === 'version-error') {
+        setLiveVersionError(outcome.error);
+      } else {
         setLiveVersionError(null);
       }
-      if (anySourceWaiting) {
-        await requestBranchSend(nodeId, {
-          dispatchMode: 'dsh',
-          preset: activePreset,
-          model: activeModel,
-        });
-        return;
-      }
-      await sendDshTurn(nodeId, text, { preset: activePreset, model: activeModel });
     }
     catch (caught) { setError(caught instanceof Error ? caught.message : String(caught)); }
     finally { flight.current = false; setBusy(false); }

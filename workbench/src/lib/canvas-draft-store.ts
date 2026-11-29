@@ -1,7 +1,6 @@
 import { useWorkbench } from '../store.ts';
 import { decodeGraph } from './model.ts';
-import { inspectCanvasDraft, prepareCanvasDraft, type CanvasQuestionDraft } from './canvas-drafts.ts';
-import { isExecutionContextEdge } from './execution-context.ts';
+import { inspectCanvasDraft, prepareCanvasDraft, reconcileDraftContextEdges, type CanvasQuestionDraft } from './canvas-drafts.ts';
 import { datasetVersion } from './host-bridge.ts';
 
 /** Save through the existing store/persistence owner. This never allocates a
@@ -18,12 +17,9 @@ export function saveCanvasQuestionDraft(draft: CanvasQuestionDraft, options: { p
   if (existing?.data.questionDraft && 'branchSendIntent' in existing.data.questionDraft && existing.data.questionDraft.branchSendIntent) {
     throw new Error('请先取消等待发送，再修改草稿。');
   }
-  // Saving is the explicit reconciliation action: replace incoming context
-  // wires with the source selection the user just reviewed.
-  const edgePrefix = `${draft.requestId}:context:`;
-  const edges = state.edges.filter(edge => edge.target !== draft.requestId || !isExecutionContextEdge(edge));
-  for (const [index, source] of draft.sourceNodeIds.entries()) edges.push({ id: edgePrefix + source, source,
-    target: draft.requestId, data: { contextOrder: index, createdAt: draft.updatedAt } });
+  // Saving is the explicit reconciliation action: update surviving incoming
+  // context wires in place and add canonical edges for genuinely new sources.
+  const edges = reconcileDraftContextEdges(state.edges, draft.requestId, draft.sourceNodeIds, draft.updatedAt);
   const inspection = inspectCanvasDraft(draft, { projectId: state.projectId, nodes: state.nodes, edges });
   if (inspection.reconciliation.length > 0) throw new Error(inspection.reconciliation.join('\n'));
   if (options.position && (!Number.isFinite(options.position.x) || !Number.isFinite(options.position.y))) {

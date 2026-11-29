@@ -9,8 +9,8 @@ import { researchRevisionShape, verificationContext, type ResearchRevision } fro
 import { buildOpportunityPrompt } from '../../../packages/workbench-protocols/src/research-opportunity-schema.mjs';
 import { buildConsultationPrompt } from '../../../packages/workbench-protocols/src/research-consultation-schema.mjs';
 import { inheritedCanvasWorkspace } from './canvas-workspace-selection.ts';
-import { draftWireRejectionReason, registerDraftWireSync } from './draft-wire-sync.ts';
-export { draftWireRejectionReason } from './draft-wire-sync.ts';
+import { draftWireRejectionReason, reconcileDraftContextEdges, registerDraftWireSync } from './draft-wire-sync.ts';
+export { draftWireRejectionReason, reconcileDraftContextEdges } from './draft-wire-sync.ts';
 
 export interface ResearchComposition {
   mode: ResearchMode;
@@ -145,19 +145,9 @@ export function syncDraftSourcesInGraph(input: {
     : input.branchParentNodeId !== undefined
       ? (uniqueSources.includes(input.branchParentNodeId) ? input.branchParentNodeId : undefined)
       : (draft.branchParentNodeId && uniqueSources.includes(draft.branchParentNodeId) ? draft.branchParentNodeId : undefined);
-  const edgePrefix = `${draft.requestId}:context:`;
-  const nextEdges: WorkbenchEdge[] = edges.filter(edge => edge.target !== draft.requestId || !isExecutionContextEdge(edge));
-  for (const [index, source] of uniqueSources.entries()) {
-    nextEdges.push({
-      id: edgePrefix + source,
-      source,
-      target: draft.requestId,
-      data: { contextOrder: index, createdAt: now },
-    });
-  }
+  const nextEdges = reconcileDraftContextEdges(edges, draft.requestId, uniqueSources, now);
   const baseDraft = { ...draft };
   if (!nextBranchParent) delete baseDraft.branchParentNodeId;
-  const emptyInline = draft.branchDraftText !== undefined && !draft.branchDraftText.trim();
   const updated = prepareCanvasDraft({
     ...baseDraft,
     baseDraft,
@@ -168,8 +158,7 @@ export function syncDraftSourcesInGraph(input: {
     branchParentNodeId: nextBranchParent,
     now,
   });
-  if (emptyInline) updated.branchDraftText = draft.branchDraftText;
-  else if (draft.branchDraftText !== undefined) updated.branchDraftText = draft.branchDraftText;
+  if (draft.branchDraftText !== undefined) updated.branchDraftText = draft.branchDraftText;
   return { draft: updated, edges: nextEdges };
 }
 registerDraftWireSync(syncDraftSourcesInGraph);

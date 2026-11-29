@@ -8,6 +8,8 @@ import { prepareCanvasDraft } from './canvas-drafts.ts';
 import { saveCanvasQuestionDraft } from './canvas-draft-store.ts';
 import { openBranchDraft, saveBranchQuestionText } from './canvas-branch-references.ts';
 import { cancelBranchSend, requestBranchSend, startBranchSendQueue } from './canvas-branch-send.ts';
+import { branchParentWaiting } from './canvas-branch-lifecycle.ts';
+import { commitComposerDraft } from './canvas-composer-actions.ts';
 import { cancelDshTurn } from './dsh-canvas-session.ts';
 import { formatBoundaryDeleteDialogContent } from './canvas-delete-protection.ts';
 import type { CanvasExecution } from './canvas-execution-state.ts';
@@ -809,6 +811,167 @@ test('managed canvasExecution parent ended with error or cancelled reverts queue
   assert.equal(reverted.data.questionDraft?.branchDraftText, '保留的受管分支追问');
   assert.match(reverted.data.questionDraft?.queueRevertReason ?? '', /取消/);
   assert.equal(hostCalls, 0);
+});
+
+test('Finding 4: fan-in draft with a running secondary source queues from Composer/Panel, auto-dispatches on completion, and reverts preserving text on failure', async (t) => {
+  const projectId = await createWorkbenchProject('合并提问排队追问');
+  const decoded = decodeGraph({
+    nodes: [
+      {
+        id: 'src-ready',
+        position: { x: 80, y: 80 },
+        data: { kind: 'thought', question: '已完成来源 A', response: '来源 A 最终结论' },
+      },
+      {
+        id: 'src-running',
+        position: { x: 80, y: 320 },
+        data: {
+          kind: 'thought',
+          question: '运行中来源 B',
+          dshTurnState: 'running',
+          dshSessionId: 'sess-src-b',
+        },
+      },
+      {
+        id: 'src-will-fail',
+        position: { x: 80, y: 560 },
+        data: {
+          kind: 'thought',
+          question: '即将失败的来源 C',
+          dshTurnState: 'running',
+          dshSessionId: 'sess-src-c',
+        },
+      },
+    ],
+    edges: [],
+  })!;
+  const graph = {
+    source: 'project' as const,
+    projectId,
+    projectName: '合并提问排队追问',
+    nodes: decoded.nodes,
+    edges: decoded.edges,
+  };
+  await saveWorkbenchGraph(graph, decoded);
+  useWorkbench.setState({
+    ...graph,
+    ready: true,
+    readOnly: false,
+    presentation: false,
+    switchingProject: false,
+    projectRecovery: null,
+  });
+
+  const fanInCandidate = prepareCanvasDraft({
+    projectId,
+    requestId: 'fanin-complete',
+    intent: 'fan-in',
+    sourceNodeIds: ['src-ready', 'src-running'],
+    nodes: decoded.nodes,
+    edges: decoded.edges,
+    now: '2026-11-29T12:00:00Z',
+    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v-fanin-1' },
+    researchGoal: {
+      protocol: 'research-consultation.v1',
+      text: '综合来源 A 与运行中来源 B 的最终结果',
+      maxCalls: 6,
+      deadlineMs: 60_000,
+    },
+  });
+
+  // 1) branchParentWaiting must inspect ALL sourceNodeIds of a peer fan-in draft
+  assert.equal(
+    branchParentWaiting(fanInCandidate, useWorkbench.getState().nodes),
+    true,
+    'fan-in draft with sourceNodeIds[1] running must report branchParentWaiting === true',
+  );
+
+  const submittedPrompts: string[] = [];
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      __dshThoughtDagHost: {
+        canvasExecution: {
+          create: async () => 'sess-fanin-dispatch',
+          observe: async () => ({
+            release: () => {},
+            submit: async (promptText: string, beforePrompt: (id: string) => Promise<void>) => {
+              submittedPrompts.push(promptText);
+              await beforePrompt(`rpc-fanin-${submittedPrompts.length}`);
+              return { accepted: true };
+            },
+            answerApproval: async () => {},
+          }),
+        },
+      },
+    },
+  });
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response([
+    { type: 'session', id: 'sess-fanin-dispatch' },
+    { type: 'turn/start', seq: 1, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, data: { id: 'msg-f1', source: { kind: 'user', rpcId: 'rpc-fanin-1' }, content: [{ type: 'text', text: 'ok' }] } },
+    { type: 'turn/end', seq: 3, data: { turn: 1, reason: { kind: 'completed' } } },
+  ].map((row) => JSON.stringify(row)).join('\n'));
+  t.after(() => { globalThis.fetch = oldFetch; });
+
+  startBranchSendQueue();
+  // 2) Submitting from Composer queues cleanly instead of dispatching prematurely
+  const queued = await commitComposerDraft({ candidate: fanInCandidate, mode: 'save-and-execute' });
+  assert.equal(queued.dispatched, true);
+  assert.equal(queued.branchStatus, 'waiting', 'fan-in draft with running source must queue as waiting');
+  assert.equal(submittedPrompts.length, 0, 'queued fan-in draft must NOT dispatch while source B is still running');
+
+  // Complete source B -> fan-in draft must auto-dispatch with both A and latest B results
+  await updateCanvasProject(projectId, (current) => ({
+    ...current,
+    nodes: current.nodes.map((node) => node.id === 'src-running'
+      ? { ...node, data: { ...node.data, dshTurnState: 'completed', response: '来源 B 刚完成的新结论' } }
+      : node),
+  }));
+
+  await waitFor(() => submittedPrompts.length === 1);
+  assert.match(submittedPrompts[0], /来源 A 最终结论/);
+  assert.match(submittedPrompts[0], /来源 B 刚完成的新结论/);
+  assert.match(submittedPrompts[0], /综合来源 A 与运行中来源 B 的最终结果/);
+
+  // 3) Second fan-in draft whose running source fails -> reverts to editable draft preserving handwritten text
+  const fanInFailCandidate = prepareCanvasDraft({
+    projectId,
+    requestId: 'fanin-fail',
+    intent: 'fan-in',
+    sourceNodeIds: ['src-ready', 'src-will-fail'],
+    nodes: useWorkbench.getState().nodes,
+    edges: useWorkbench.getState().edges,
+    now: '2026-11-29T12:05:00Z',
+    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v-fanin-1' },
+    researchGoal: {
+      protocol: 'research-consultation.v1',
+      text: '保留手写合并问题：来源 C 失败后必须完整留存',
+      maxCalls: 6,
+      deadlineMs: 60_000,
+    },
+  });
+  fanInFailCandidate.branchDraftText = '保留手写合并问题：来源 C 失败后必须完整留存';
+  const failQueued = await commitComposerDraft({ candidate: fanInFailCandidate, mode: 'save-and-execute' });
+  assert.equal(failQueued.branchStatus, 'waiting');
+
+  await updateCanvasProject(projectId, (current) => ({
+    ...current,
+    nodes: current.nodes.map((node) => node.id === 'src-will-fail'
+      ? { ...node, data: { ...node.data, dshTurnState: 'error', dshTurnError: 'upstream timeout' } }
+      : node),
+  }));
+
+  await waitFor(() => {
+    const node = useWorkbench.getState().nodes.find((n) => n.id === 'fanin-fail');
+    return node?.data.questionDraft?.branchSendIntent === undefined
+      && Boolean(node?.data.questionDraft?.queueRevertReason);
+  });
+  const revertedFail = useWorkbench.getState().nodes.find((n) => n.id === 'fanin-fail')!;
+  assert.equal(revertedFail.data.questionDraft?.branchDraftText, '保留手写合并问题：来源 C 失败后必须完整留存');
+  assert.match(revertedFail.data.questionDraft?.queueRevertReason ?? '', /失败/);
+  assert.equal(submittedPrompts.length, 1, 'failed source must never trigger dispatch');
 });
 
 

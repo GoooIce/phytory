@@ -4,6 +4,7 @@ import {
   canvasDraftVersionIssue,
   inspectCanvasDraft,
   prepareCanvasDraft,
+  reconcileDraftContextEdges,
   type BranchDispatchMode,
   type BranchSendIntent,
   type CanvasQuestionDraft,
@@ -13,24 +14,15 @@ import { listCanvasExecutions } from './canvas-execution-store.ts';
 import { loadProjectById, readProjectCatalog } from './graph-storage.ts';
 import { supportsBranchFollowUp } from './canvas-branch-lifecycle.ts';
 import { assertExampleReadyForDispatch } from './canvas-example-guard.ts';
-import { isExecutionContextEdge } from './execution-context.ts';
+import { QUEUE_REVERT_REASONS } from './canvas-delete-protection.ts';
 import { sendDshTurn } from './dsh-canvas-session.ts';
 import { isContentKind, type WorkbenchNode } from './model.ts';
+export { QUEUE_REVERT_REASONS } from './canvas-delete-protection.ts';
 
 type BranchDraft = CanvasQuestionDraft & { branchParentNodeId?: string; branchSendIntent?: BranchSendIntent };
 export type SourceRunStatus = 'ready' | 'waiting' | 'failed' | 'cancelled' | 'deleted';
 export type BranchSendView = { state: 'waiting' | 'sending' | 'error'; error?: string };
 export const useBranchSendState = create<{ views: Record<string, BranchSendView> }>(() => ({ views: {} }));
-
-export const QUEUE_REVERT_REASONS = {
-  parentFailed: '父轮执行失败，排队发送已自动取消，草稿正文已保留为可编辑态。',
-  parentCancelled: '父轮已被手动取消，排队发送已自动取消，草稿正文已保留为可编辑态。',
-  parentDeleted: '父节点已被删除，排队发送已自动取消，草稿正文已保留为可编辑态。',
-  sourceFailed: '引用来源执行失败，排队发送已自动取消，草稿正文已保留为可编辑态。',
-  sourceCancelled: '引用来源已被手动取消，排队发送已自动取消，草稿正文已保留为可编辑态。',
-  sourceDeleted: '引用来源已被删除，排队发送已自动取消，草稿正文已保留为可编辑态。',
-  emptyDraft: '排队期间问题正文为空，已自动取消排队并退回草稿态。',
-} as const;
 
 export interface RequestBranchSendOptions {
   dispatchMode?: BranchDispatchMode;
@@ -103,14 +95,19 @@ export function evaluateQueueSources(
   nodes: readonly WorkbenchNode[],
   dispatchMode: BranchDispatchMode = 'branch',
 ): QueueSourceEvaluation {
+  const isPeerFanIn = draft.intent === 'fan-in' && !draft.branchParentNodeId;
   if (dispatchMode === 'branch') {
     if (!supportsBranchFollowUp(draft)) throw new Error('请在执行详情中核对并授权这项研究任务');
-    const parent = draft.branchParentNodeId ?? draft.sourceNodeIds[0];
-    if (!parent || draft.sourceNodeIds[0] !== parent) throw new Error('主来源身份已变化，请重新核对草稿');
+    if (isPeerFanIn) {
+      if (draft.sourceNodeIds.length === 0) throw new Error('主来源身份已变化，请重新核对草稿');
+    } else {
+      const parent = draft.branchParentNodeId ?? draft.sourceNodeIds[0];
+      if (!parent || draft.sourceNodeIds[0] !== parent) throw new Error('主来源身份已变化，请重新核对草稿');
+    }
   }
-  const parent = draft.branchParentNodeId ?? draft.sourceNodeIds[0];
+  const parent = isPeerFanIn ? undefined : (draft.branchParentNodeId ?? draft.sourceNodeIds[0]);
   const parentStatus: SourceRunStatus = parent ? classifySourceStatus(parent, nodes) : 'ready';
-  const extraIds = draft.sourceNodeIds.filter(id => id !== parent);
+  const extraIds = parent ? draft.sourceNodeIds.filter(id => id !== parent) : draft.sourceNodeIds;
   const extraEntries = extraIds.map(id => ({ id, status: classifySourceStatus(id, nodes) }));
 
   const deletedSourceIds: string[] = [];
@@ -262,17 +259,8 @@ async function revertQueuedDraft(
       const nextParent = clean.branchParentNodeId && remainingSources.includes(clean.branchParentNodeId)
         ? clean.branchParentNodeId
         : undefined;
-      const edgePrefix = `${clean.requestId}:context:`;
-      nextEdges = current.edges.filter(edge => edge.target !== clean.requestId || !isExecutionContextEdge(edge));
       const now = new Date().toISOString();
-      for (const [index, source] of remainingSources.entries()) {
-        nextEdges.push({
-          id: edgePrefix + source,
-          source,
-          target: clean.requestId,
-          data: { contextOrder: index, createdAt: now },
-        });
-      }
+      nextEdges = reconcileDraftContextEdges(current.edges, clean.requestId, remainingSources, now);
       const base = { ...clean };
       if (!nextParent) delete base.branchParentNodeId;
       const rebuilt = prepareCanvasDraft({

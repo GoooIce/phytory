@@ -3,6 +3,7 @@ import { draftWireRejectionReason, prepareCanvasDraft, type CanvasQuestionDraft 
 import { saveCanvasQuestionDraft } from './canvas-draft-store.ts';
 import { dispatchCanvasRequest } from './canvas-execution.ts';
 import { requestBranchSend } from './canvas-branch-send.ts';
+import { formatOrdinaryDeleteToastText } from './canvas-delete-protection.ts';
 import { connectionProblem } from './graph.ts';
 import { isContentKind, type WorkbenchNode, type WorkbenchEdge } from './model.ts';
 import type { ResearchRevision } from './research-revision.ts';
@@ -406,8 +407,25 @@ export function addBranchReference(nodeId: string, sourceId: string): void {
     sourceId = answer.id;
   }
   if (draft.sourceNodeIds.includes(sourceId)) return;
-  const material = source && isContentKind(source.data.kind) && (source.data.question.trim() || source.data.researchFile || source.data.researchExcerpt);
-  if (!source || source.data.archived || (!source.data.response && !source.data.canvasAnswer && !source.data.record && !material)) {
+  const material = !!source && isContentKind(source.data.kind)
+    && Boolean(
+      source.data.question.trim()
+      || source.data.linkUrl?.trim()
+      || source.data.researchFile
+      || source.data.researchExcerpt
+      || source.data.attachmentNames.length,
+    );
+  const isRunningDshSource = source?.data.dshTurnState === 'running' || source?.data.dshTurnState === 'waiting';
+  const usable = !!source && !source.data.archived && (
+    Boolean(source.data.response)
+    || Boolean(source.data.canvasAnswer)
+    || Boolean(source.data.researchConsultation)
+    || Boolean(source.data.researchOpportunity)
+    || Boolean(source.data.record)
+    || material
+    || isRunningDshSource
+  );
+  if (!usable) {
     throw new Error('请选择可读材料或已有回答的来源');
   }
   const issue = connectionProblem({ source: sourceId, target: nodeId }, state.nodes, state.edges);
@@ -419,6 +437,9 @@ export function removeBranchReference(nodeId: string, sourceId: string): void {
   const draft = useWorkbench.getState().nodes.find(node => node.id === nodeId)?.data.questionDraft;
   if (!draft || !draft.sourceNodeIds.includes(sourceId)) throw new Error('待发送的引用已不存在');
   replaceReferences(nodeId, draft.sourceNodeIds.filter(id => id !== sourceId));
+  useWorkbench.getState().notify('info', formatOrdinaryDeleteToastText({ nodeCount: 0, edgeCount: 1 }), {
+    undoable: true,
+  });
 }
 
 /** Follow only actual subsequent request → answer links; opening this list is read-only. */

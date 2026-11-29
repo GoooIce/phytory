@@ -67,6 +67,44 @@ function legacyDirectTarget(preferredSessionId: string | null): RequestTarget {
   return { kind: 'manual' };
 }
 
+async function dispatchInlineOrLegacy(options: {
+  targetNodeId: string;
+  sourceNode: WorkbenchNode;
+  question: string;
+  originalSessionId: string | null;
+  formatInlineMessage: (sessionId: string | null) => string;
+}): Promise<InlineRetryResult> {
+  const { targetNodeId, sourceNode, question, originalSessionId, formatInlineMessage } = options;
+  if (canUseInlineDshTurn()) {
+    const preset = resolveInlinePresetForNode(sourceNode);
+    await sendDshTurn(targetNodeId, question, {
+      preset,
+      model: sourceNode.data.dshModel,
+      ...(originalSessionId ? { resumeSessionId: originalSessionId } : {}),
+    });
+    const updated = useWorkbench.getState().nodes.find(item => item.id === targetNodeId);
+    const sessionId = updated?.data.dshSessionId ?? originalSessionId;
+    return {
+      mode: 'inline-dsh',
+      nodeId: targetNodeId,
+      sessionId,
+      message: formatInlineMessage(sessionId),
+    };
+  }
+
+  const target = legacyDirectTarget(originalSessionId);
+  useWorkbench.getState().markRequestDelivery(targetNodeId, 'pending', target.kind === 'session' ? target.session.id : null);
+  const result = await handOffQuestion(question, target);
+  useWorkbench.getState().markRequestDelivery(targetNodeId, result.delivery, result.sessionId);
+  return {
+    mode: 'legacy-direct',
+    nodeId: targetNodeId,
+    sessionId: result.sessionId,
+    delivery: result.delivery,
+    message: deliveryMessage(result),
+  };
+}
+
 /**
  * M2: Converge ThoughtNode legacy request retry to inline `sendDshTurn`.
  * When the host does not expose `canvasExecution` (legacy compatibility),
@@ -86,37 +124,15 @@ export async function retryThoughtNodeRequest(nodeId: string): Promise<InlineRet
   const identityIssues = researchQuestionIdentityIssues(question);
   if (identityIssues.length > 0) throw new Error(identityIssues.join('\n'));
 
-  const originalSessionId = resolveNodeOriginalSessionId(node);
-  if (canUseInlineDshTurn()) {
-    const preset = resolveInlinePresetForNode(node);
-    await sendDshTurn(nodeId, question, {
-      preset,
-      model: node.data.dshModel,
-      ...(originalSessionId ? { resumeSessionId: originalSessionId } : {}),
-    });
-    const updated = useWorkbench.getState().nodes.find(item => item.id === nodeId);
-    const sessionId = updated?.data.dshSessionId ?? originalSessionId;
-    return {
-      mode: 'inline-dsh',
-      nodeId,
-      sessionId,
-      message: sessionId
-        ? `已通过内联会话（${sessionId}）直接重试发送。`
-        : '已通过内联会话直接重试发送。',
-    };
-  }
-
-  const target = legacyDirectTarget(originalSessionId);
-  state.markRequestDelivery(nodeId, 'pending', target.kind === 'session' ? target.session.id : null);
-  const result = await handOffQuestion(question, target);
-  useWorkbench.getState().markRequestDelivery(nodeId, result.delivery, result.sessionId);
-  return {
-    mode: 'legacy-direct',
-    nodeId,
-    sessionId: result.sessionId,
-    delivery: result.delivery,
-    message: deliveryMessage(result),
-  };
+  return dispatchInlineOrLegacy({
+    targetNodeId: nodeId,
+    sourceNode: node,
+    question,
+    originalSessionId: resolveNodeOriginalSessionId(node),
+    formatInlineMessage: sessionId => (sessionId
+      ? `已通过内联会话（${sessionId}）直接重试发送。`
+      : '已通过内联会话直接重试发送。'),
+  });
 }
 
 /**
@@ -150,34 +166,13 @@ export async function replayEvidenceNode(sourceNodeId: string): Promise<InlineRe
   const newId = state.createRequestNode(question, { fromNodeId: node.id, replayOf: node.id });
   useWorkbench.getState().focusNode(node.id);
 
-  if (canUseInlineDshTurn()) {
-    const preset = resolveInlinePresetForNode(node);
-    await sendDshTurn(newId, question, {
-      preset,
-      model: node.data.dshModel,
-      ...(originalSessionId ? { resumeSessionId: originalSessionId } : {}),
-    });
-    const created = useWorkbench.getState().nodes.find(item => item.id === newId);
-    const sessionId = created?.data.dshSessionId ?? originalSessionId;
-    return {
-      mode: 'inline-dsh',
-      nodeId: newId,
-      sessionId,
-      message: sessionId
-        ? `已新建重跑节点并通过内联会话（${sessionId}）直达发送；旧证据保持不变。`
-        : '已新建重跑节点并通过内联会话直达发送；旧证据保持不变。',
-    };
-  }
-
-  const target = legacyDirectTarget(originalSessionId);
-  useWorkbench.getState().markRequestDelivery(newId, 'pending', target.kind === 'session' ? target.session.id : null);
-  const result = await handOffQuestion(question, target);
-  useWorkbench.getState().markRequestDelivery(newId, result.delivery, result.sessionId);
-  return {
-    mode: 'legacy-direct',
-    nodeId: newId,
-    sessionId: result.sessionId,
-    delivery: result.delivery,
-    message: deliveryMessage(result),
-  };
+  return dispatchInlineOrLegacy({
+    targetNodeId: newId,
+    sourceNode: node,
+    question,
+    originalSessionId,
+    formatInlineMessage: sessionId => (sessionId
+      ? `已新建重跑节点并通过内联会话（${sessionId}）直达发送；旧证据保持不变。`
+      : '已新建重跑节点并通过内联会话直达发送；旧证据保持不变。'),
+  });
 }
