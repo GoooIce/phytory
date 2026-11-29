@@ -27,6 +27,10 @@ import type {
 } from '../../../packages/workbench-protocols/src/phytory-handoff-contract.mjs';
 import type { ChiefOfStaffState } from '../../../packages/workbench-protocols/src/phytory-chief-contract.mjs';
 import type { PeriodicLoopCardState } from '../../../packages/workbench-protocols/src/phytory-loops-contract.mjs';
+import type {
+  LearningTrackSummary,
+  QuizTutorFollowupDraft,
+} from '../../../packages/workbench-protocols/src/phytory-teach-contract.mjs';
 import type { DomainDocReceipt } from '../../../packages/workbench-protocols/src/phytory-domain-docs.mjs';
 import type { DecisionSoFarEntry } from '../../../packages/workbench-protocols/src/phytory-wayfinder-contract.mjs';
 import type { HandedOffSpecPointer } from '../../../packages/workbench-protocols/src/phytory-spec-tickets-contract.mjs';
@@ -228,6 +232,10 @@ export interface WorkbenchNodeData {
   phaseBoundaryDismissed?: boolean;
   /** Spec #33 / Ticket #48: zero-disk `/wait-what`, redacted `/handoff`, and pinned `/chief-of-staff` state. */
   learningTrackSlug?: string;
+  /** Spec #33 / Ticket #46: non-blocking `/teach` Stateful Learning Workspace card state (outside work-item DAG). */
+  learningTrack?: LearningTrackSummary;
+  teachActiveTargetPath?: string;
+  teachPendingQuiz?: QuizTutorFollowupDraft | null;
   waitWhatResult?: WaitWhatExplanationResult;
   handoffPacket?: HandoffPacket;
   handoffMarkdown?: string;
@@ -623,6 +631,9 @@ function nodeData(data: RawRecord): WorkbenchNodeData {
     ...(typeof data.phaseBoundaryReady === 'boolean' ? { phaseBoundaryReady: data.phaseBoundaryReady } : {}),
     ...(typeof data.phaseBoundaryDismissed === 'boolean' ? { phaseBoundaryDismissed: data.phaseBoundaryDismissed } : {}),
     ...(text(data.learningTrackSlug) === null ? {} : { learningTrackSlug: text(data.learningTrackSlug) as string }),
+    ...(asRecord(data.learningTrack) !== null ? { learningTrack: data.learningTrack as unknown as LearningTrackSummary } : {}),
+    ...(text(data.teachActiveTargetPath) === null ? {} : { teachActiveTargetPath: text(data.teachActiveTargetPath) as string }),
+    ...(asRecord(data.teachPendingQuiz) !== null ? { teachPendingQuiz: data.teachPendingQuiz as unknown as QuizTutorFollowupDraft } : {}),
     ...(asRecord(data.waitWhatResult) !== null ? { waitWhatResult: data.waitWhatResult as unknown as WaitWhatExplanationResult } : {}),
     ...(asRecord(data.handoffPacket) !== null ? { handoffPacket: data.handoffPacket as unknown as HandoffPacket } : {}),
     ...(typeof data.handoffMarkdown === 'string' ? { handoffMarkdown: data.handoffMarkdown } : {}),

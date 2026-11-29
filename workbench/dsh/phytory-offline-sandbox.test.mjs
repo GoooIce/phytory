@@ -162,3 +162,58 @@ test('host sandbox HTTP routes assemble workspace HTML files and guard external 
     )
   })
 })
+
+test('host sandbox /assemble resolves learning track root assets for lessons/*.html (CSS, JS, SVG) and blocks escapes', async () => {
+  await withTempWs(async (wsDir) => {
+    const trackRoot = join(wsDir, '.phytory', 'artifacts', 'learning', 'stats-101')
+    await mkdir(join(trackRoot, 'lessons'), { recursive: true })
+    await mkdir(join(trackRoot, 'assets'), { recursive: true })
+    await writeFile(join(trackRoot, 'assets', 'teach-theme.css'), '.teach-box { color: #047857; }', 'utf8')
+    await writeFile(join(trackRoot, 'assets', 'teach-widgets.js'), 'window.__teachWidgetLoaded = true;', 'utf8')
+    await writeFile(
+      join(trackRoot, 'assets', 'zpd.svg'),
+      '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>',
+      'utf8',
+    )
+    const outsideCss = join(wsDir, 'outside-secret.css')
+    await writeFile(outsideCss, 'body { background: red; }', 'utf8')
+    await symlink(outsideCss, join(trackRoot, 'assets', 'escape.css'))
+
+    const lessonRel = '.phytory/artifacts/learning/stats-101/lessons/0001-intro.html'
+    await writeFile(
+      join(wsDir, lessonRel),
+      [
+        '<!doctype html><html><head>',
+        '<link rel="stylesheet" href="../assets/teach-theme.css" />',
+        '<link rel="stylesheet" href="../assets/escape.css" />',
+        '<link rel="stylesheet" href="../../outside-secret.css" />',
+        '</head><body>',
+        '<img src="../assets/zpd.svg" alt="ZPD" />',
+        '<script src="../assets/teach-widgets.js"></script>',
+        '</body></html>',
+      ].join('\n'),
+      'utf8',
+    )
+
+    await withServer(wsDir, {}, async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/thoughtdag/api/phytory/sandbox/assemble`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: baseUrl },
+        body: JSON.stringify({
+          workspaceId: 'ws-1',
+          relativePath: lessonRel,
+          mode: 'teach',
+          reportId: 'stats-101:0001-intro',
+        }),
+      })
+      assert.equal(res.status, 200)
+      const data = await res.json()
+      assert.equal(data.ok, true)
+      assert.equal(data.inlinedAssetCount, 3)
+      assert.equal(data.html.includes('.teach-box { color: #047857; }'), true)
+      assert.equal(data.html.includes('window.__teachWidgetLoaded = true;'), true)
+      assert.equal(data.html.includes('data:image/svg+xml;base64,'), true)
+      assert.equal(data.html.includes('background: red'), false)
+    })
+  })
+})
