@@ -10,6 +10,8 @@ import { verificationSummary } from '../lib/research-revision.ts';
 import { VerificationDraftRecovery } from './VerificationDraftRecovery.tsx';
 import { Icon } from './icons.tsx';
 import { ResearchCanvasDraftInput } from './ResearchCanvasDraftInput.tsx';
+import { WaitWhatInlineBox } from './WaitWhatInlineBox.tsx';
+import { HandoffPanel } from './HandoffPanel.tsx';
 import { FrozenTableCitationsView, ResearchSubmissionSnapshotView } from './ResearchSubmissionSnapshot.tsx';
 import { isInlineThoughtDraft } from '../lib/canvas-branch-references.ts';
 import { inspectCanvasDraft } from '../lib/canvas-drafts.ts';
@@ -186,6 +188,25 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
           </p>
         ) : null}
         <ResearchCanvasDraftInput nodeId={id} />
+        {data.waitWhatResult ? (
+          <WaitWhatInlineBox
+            nodeId={id}
+            result={data.waitWhatResult}
+            contextText={draft.branchDraftText ?? draft.question ?? ''}
+            workspaceId={useWorkbench.getState().phytoryWorkspaceId}
+            learningTrackSlug={data.learningTrackSlug ?? null}
+            onClose={() => useWorkbench.getState().updateNodeData(id, { waitWhatResult: undefined }, false)}
+          />
+        ) : null}
+        {data.handoffPacket ? (
+          <HandoffPanel
+            nodeId={id}
+            packet={data.handoffPacket}
+            markdown={data.handoffMarkdown}
+            workspaceId={useWorkbench.getState().phytoryWorkspaceId}
+            onClose={() => useWorkbench.getState().updateNodeData(id, { handoffPacket: undefined, handoffMarkdown: undefined }, false)}
+          />
+        ) : null}
         {usedSummary?.caption ? (
           <p className="wb-context-caption contextCaption" data-context-anchor="used">{usedSummary.caption}</p>
         ) : null}

@@ -21,7 +21,16 @@ import type {
   WorkItemRecord,
 } from '../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
 import type { PhytoryRouteCardPayload } from '../../../packages/workbench-protocols/src/phytory-route-contract.mjs';
+import type {
+  HandoffPacket,
+  WaitWhatExplanationResult,
+} from '../../../packages/workbench-protocols/src/phytory-handoff-contract.mjs';
+import type { ChiefOfStaffState } from '../../../packages/workbench-protocols/src/phytory-chief-contract.mjs';
+import type { DomainDocReceipt } from '../../../packages/workbench-protocols/src/phytory-domain-docs.mjs';
+import type { DecisionSoFarEntry } from '../../../packages/workbench-protocols/src/phytory-wayfinder-contract.mjs';
+import type { DomainDocConflictBlockState } from './domain-model-session.ts';
 import type { SessionQaRound } from './session-qa-rounds.ts';
+import type { WritingTrilogyNodeMeta } from './phytory-writing.ts';
 
 export interface WorkItemProjectionPayload {
   item: WorkItemRecord;
@@ -46,6 +55,7 @@ export interface PhytoryRegionFrameMeta {
   resolvedCount: number;
   totalCount: number;
   frontierCount: number;
+  decisionsSoFar?: DecisionSoFarEntry[];
   fogItems: Array<{ id: string; text: string }>;
   outOfScopeItems: Array<{ id: string; text: string }>;
 }
@@ -200,8 +210,16 @@ export interface WorkbenchNodeData {
   /** Spec #33 / Ticket #37: structured `/ask-phytory` route action cards, multi-turn Q&A history, and Phase Boundary state. */
   phytoryRouteCards?: PhytoryRouteCardPayload[];
   sessionQaRounds?: SessionQaRound[];
+  domainDocReceipts?: DomainDocReceipt[];
+  domainDocConflict?: DomainDocConflictBlockState | null;
   phaseBoundaryReady?: boolean;
   phaseBoundaryDismissed?: boolean;
+  /** Spec #33 / Ticket #48: zero-disk `/wait-what`, redacted `/handoff`, and pinned `/chief-of-staff` state. */
+  learningTrackSlug?: string;
+  waitWhatResult?: WaitWhatExplanationResult;
+  handoffPacket?: HandoffPacket;
+  handoffMarkdown?: string;
+  chiefOfStaff?: ChiefOfStaffState;
   /** Spec #33 / ADR-0003: persisted view-only foreign keys (never Markdown truth). */
   workItemId?: string;
   phytoryRegionId?: string;
@@ -211,6 +229,8 @@ export interface WorkbenchNodeData {
   phytoryRegion?: PhytoryRegionFrameMeta;
   workItemParseError?: WorkItemParseError;
   phytoryPinnedArtifact?: CollaborationArtifactRecord;
+  /** Spec #33 / Ticket #49 / ADR-0006: Writing Trilogy metadata (never enters work-item DAG). */
+  writingTrilogy?: WritingTrilogyNodeMeta;
 }
 
 export interface WorkbenchNode {
@@ -587,9 +607,15 @@ function nodeData(data: RawRecord): WorkbenchNodeData {
     ...(Array.isArray(data.sessionQaRounds) ? { sessionQaRounds: data.sessionQaRounds as SessionQaRound[] } : {}),
     ...(typeof data.phaseBoundaryReady === 'boolean' ? { phaseBoundaryReady: data.phaseBoundaryReady } : {}),
     ...(typeof data.phaseBoundaryDismissed === 'boolean' ? { phaseBoundaryDismissed: data.phaseBoundaryDismissed } : {}),
+    ...(text(data.learningTrackSlug) === null ? {} : { learningTrackSlug: text(data.learningTrackSlug) as string }),
+    ...(asRecord(data.waitWhatResult) !== null ? { waitWhatResult: data.waitWhatResult as unknown as WaitWhatExplanationResult } : {}),
+    ...(asRecord(data.handoffPacket) !== null ? { handoffPacket: data.handoffPacket as unknown as HandoffPacket } : {}),
+    ...(typeof data.handoffMarkdown === 'string' ? { handoffMarkdown: data.handoffMarkdown } : {}),
+    ...(asRecord(data.chiefOfStaff) !== null ? { chiefOfStaff: data.chiefOfStaff as unknown as ChiefOfStaffState } : {}),
     ...(text(data.workItemId) === null ? {} : { workItemId: text(data.workItemId) as string }),
     ...(text(data.phytoryRegionId) === null ? {} : { phytoryRegionId: text(data.phytoryRegionId) as string }),
     ...(text(data.phytoryPinnedArtifactPath) === null ? {} : { phytoryPinnedArtifactPath: text(data.phytoryPinnedArtifactPath) as string }),
+    ...(asRecord(data.writingTrilogy) ? { writingTrilogy: data.writingTrilogy as WritingTrilogyNodeMeta } : {}),
   };
 }
 

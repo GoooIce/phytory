@@ -9,6 +9,7 @@
  *   - Collapsing past completed rounds into a decided-points strip + full read in right drawer
  */
 import type { ResearchQuestion, ResearchQuestionAnswer, ResearchQuestionReply } from './canvas-question.ts';
+import { normalizeScopedDomainProposals, type ScopedDomainDocProposal } from './domain-model-session.ts';
 import type { CanvasHostSnapshot } from './host-bridge.ts';
 
 export interface SessionQaOption {
@@ -22,6 +23,7 @@ export interface SessionQaQuestion extends ResearchQuestion {
   recommendedOption?: string;
   recommendedOptions?: string[];
   recommendationRationale?: string;
+  domainProposals?: ScopedDomainDocProposal[];
 }
 
 export interface SessionQaRecommendation {
@@ -148,6 +150,10 @@ function normalizeQuestionList(rawQuestions: unknown): SessionQaQuestion[] {
         : typeof raw.rationale === 'string'
           ? { recommendationRationale: raw.rationale }
           : {}),
+      ...((() => {
+        const proposals = normalizeScopedDomainProposals(raw.domainProposals ?? raw.domain_proposals);
+        return proposals.length > 0 ? { domainProposals: proposals } : {};
+      })()),
     });
   }
   return out;

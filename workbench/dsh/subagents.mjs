@@ -322,10 +322,14 @@ async function readJsonBody(req) {
   return parsed
 }
 
-export function createSubagentsHandler(ctx, config = {}) {
-  const prefix = (config.mountPrefix ?? '/thoughtdag').replace(/\/+$/, '') + '/api/subagents'
-  const trusted = trustedHostSet(config.trustedHosts)
-  const coordinator = config.coordinator ?? createSubagentQueueCoordinator({
+const SHARED_COORDINATORS = new WeakMap()
+
+export function getOrCreateSharedSubagentCoordinator(ctx, config = {}) {
+  if (config.coordinator) return config.coordinator
+  if (ctx && typeof ctx === 'object' && SHARED_COORDINATORS.has(ctx)) {
+    return SHARED_COORDINATORS.get(ctx)
+  }
+  const coordinator = createSubagentQueueCoordinator({
     maxActive: config.maxActiveSubagents ?? DSH_MAX_ACTIVE_SUBAGENTS,
     foregroundLimit: config.foregroundSubagentLimit ?? DEFAULT_FOREGROUND_SUBAGENT_LIMIT,
     backgroundLimit: config.backgroundSubagentLimit ?? DEFAULT_BACKGROUND_SUBAGENT_LIMIT,
@@ -337,6 +341,16 @@ export function createSubagentsHandler(ctx, config = {}) {
       }
     },
   })
+  if (ctx && typeof ctx === 'object') {
+    SHARED_COORDINATORS.set(ctx, coordinator)
+  }
+  return coordinator
+}
+
+export function createSubagentsHandler(ctx, config = {}) {
+  const prefix = (config.mountPrefix ?? '/thoughtdag').replace(/\/+$/, '') + '/api/subagents'
+  const trusted = trustedHostSet(config.trustedHosts)
+  const coordinator = getOrCreateSharedSubagentCoordinator(ctx, config)
 
   const handler = async function handleSubagents(req, res) {
     try {

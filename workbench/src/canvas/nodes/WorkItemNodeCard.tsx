@@ -6,14 +6,23 @@ import {
 } from '../../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
 import { openPhytoryWorkspaceFile } from '../../lib/phytory-work-client.ts';
 import { createPhytoryDiagnosticLoop } from '../../lib/phytory-diagnostics-client.ts';
+import { QUESTIONNAIRE_STATUS_LABELS, listPhytoryQuestionnaires } from '../../lib/phytory-questionnaire-client.ts';
+import { usePhytoryCollabUi } from '../../lib/phytory-collab-ui-store.ts';
+import { intakeTriageApi } from '../../lib/phytory-triage-client.ts';
+import {
+  evaluateManualTriageStateOverride,
+  isPromotableQuestionnaireArtifact,
+} from '../../lib/phytory-triage-flow.ts';
 import { workItemNodeId } from '../../lib/phytory-projection.ts';
 import { computeLineDiff, createProvenanceEdge } from '../../lib/phytory-writeback.ts';
 import { useZoomTier } from '../../lib/use-zoom-tier.ts';
 import { useWorkbench } from '../../store.ts';
 import { Icon } from '../icons.tsx';
 import { NodePorts } from '../NodePorts.tsx';
+import { TriageWorkPanel } from '../TriageWorkPanel.tsx';
 import type { WorkbenchCardProps } from '../types.ts';
 import { DiagnosticLoopCard } from './DiagnosticLoopCard.tsx';
+import { WayfinderDecisionControls } from '../WayfinderDecisionControls.tsx';
 import { OverviewCardShell, type OverviewStatusTone } from './OverviewCardShell.tsx';
 
 const KIND_LABELS: Record<string, string> = {
@@ -116,6 +125,12 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
 
   const workItemId = data.workItemProjection?.item.id ?? null;
   const conflict = useWorkbench((state) => (workItemId ? state.workItemConflicts[workItemId] ?? null : null));
+  const openQuestionnaire = usePhytoryCollabUi((state) => state.openQuestionnaire);
+  const openWizardDrawer = usePhytoryCollabUi((state) => state.openWizardDrawer);
+  const setQuestionnairesForWorkItem = usePhytoryCollabUi((state) => state.setQuestionnairesForWorkItem);
+  const linkedQuestionnaires = usePhytoryCollabUi((state) => (
+    workItemId ? (state.questionnairesByWorkItem[workItemId] ?? null) : null
+  ));
 
   const [editing, setEditing] = useState(false);
   const [draftTitle, setDraftTitle] = useState('');
@@ -123,6 +138,7 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const [saving, setSaving] = useState(false);
   const [showDiff, setShowDiff] = useState(false);
   const [openingExternal, setOpeningExternal] = useState(false);
+  const [missingBriefHint, setMissingBriefHint] = useState<string | null>(null);
   const editBaseEtagRef = useRef<string | undefined>(undefined);
 
   const projection = data.workItemProjection;
@@ -136,6 +152,20 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
   useEffect(() => {
     if (!conflict) setShowDiff(false);
   }, [conflict]);
+
+  const linkedQuestionnaireCount = projection?.linkedArtifacts.filter((a) => a.category === 'questionnaires').length ?? 0;
+  useEffect(() => {
+    if (!phytoryWorkspaceId || !workItemId || linkedQuestionnaireCount === 0) return;
+    let cancelled = false;
+    void listPhytoryQuestionnaires(phytoryWorkspaceId, workItemId)
+      .then((list) => {
+        if (!cancelled) setQuestionnairesForWorkItem(workItemId, list);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [phytoryWorkspaceId, workItemId, linkedQuestionnaireCount, setQuestionnairesForWorkItem]);
 
   const diffLines = useMemo(
     () => (conflict && showDiff ? computeLineDiff(conflict.diskBody, conflict.localBody) : []),
@@ -275,6 +305,7 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
 
   const handleStateChange = async (nextState: WorkItemState) => {
     if (readOnly || nextState === item.state) return;
+    const overrideCheck = evaluateManualTriageStateOverride(item, nextState);
     setSaving(true);
     const result = await updateWorkItemTruth(
       item.id,
@@ -283,7 +314,13 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
     );
     setSaving(false);
     if (result.ok) {
-      notify('info', `已将 ${item.id} 状态切换为「${STATE_LABELS[nextState] ?? nextState}」`);
+      if (overrideCheck.showMissingBriefHint && overrideCheck.message) {
+        setMissingBriefHint(overrideCheck.message);
+        notify('info', overrideCheck.message);
+      } else {
+        setMissingBriefHint(null);
+        notify('info', `已将 ${item.id} 状态切换为「${STATE_LABELS[nextState] ?? nextState}」`);
+      }
     }
   };
 
@@ -617,6 +654,65 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
                       转故障诊断环
                     </button>
                   ) : null}
+                  <button
+                    type="button"
+                    className="wb-work-mini-btn"
+                    data-work-questionnaire-btn={item.id}
+                    title="发起或查看异步发现问卷（/to-questionnaire）"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      openQuestionnaire({
+                        workItemId: item.id,
+                        workItemKind: item.kind,
+                        workItemTitle: item.title,
+                        sourceNodeId: id,
+                      });
+                    }}
+                  >
+                    发现问卷
+                  </button>
+                  <button
+                    type="button"
+                    className="wb-work-mini-btn"
+                    data-work-wizard-btn={item.id}
+                    title="打开密钥零经手人工向导抽屉（/wizard）"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      openWizardDrawer({
+                        workItemId: item.id,
+                        workItemTitle: item.title,
+                      });
+                    }}
+                  >
+                    人工向导
+                  </button>
+                </div>
+              ) : null}
+
+              {linkedQuestionnaires && linkedQuestionnaires.length > 0 ? (
+                <div className="wb-work-collab-bar nodrag nopan" data-work-questionnaires={item.id}>
+                  {linkedQuestionnaires.map((q) => (
+                    <button
+                      key={q.slug}
+                      type="button"
+                      className="wb-work-q-chip"
+                      data-q-chip={q.slug}
+                      data-q-status={q.status}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        openQuestionnaire({
+                          workItemId: item.id,
+                          workItemKind: item.kind,
+                          workItemTitle: item.title,
+                          sourceNodeId: id,
+                          existingSlug: q.slug,
+                        });
+                      }}
+                    >
+                      <span>问卷：{q.title}</span>
+                      <span>· {q.status} ({QUESTIONNAIRE_STATUS_LABELS[q.status]})</span>
+                    </button>
+                  ))}
                 </div>
               ) : null}
 
@@ -651,6 +747,16 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 </div>
               ) : null}
 
+              {item.kind === 'decision' ? (
+                <WayfinderDecisionControls
+                  nodeId={id}
+                  item={item}
+                  readOnly={readOnly}
+                  domainDocReceipts={data.domainDocReceipts}
+                  domainDocConflict={data.domainDocConflict}
+                />
+              ) : null}
+
               {linkedArtifacts.length > 0 ? (
                 <div className="wb-work-artifacts nodrag" data-work-artifacts="">
                   {linkedArtifacts.map((art) => (
@@ -668,9 +774,46 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
                       >
                         钉到画布
                       </button>
+                      {!readOnly && isPromotableQuestionnaireArtifact(art) ? (
+                        <button
+                          type="button"
+                          className="wb-work-pin-btn"
+                          data-promote-questionnaire-triage={art.relativePath}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            if (!phytoryWorkspaceId) return;
+                            void intakeTriageApi(phytoryWorkspaceId, {
+                              title: `问卷回填：${art.title}`,
+                              body: `源自回收发现问卷 \`${art.relativePath}\`（关联工作项 \`${item.id}\`）。`,
+                              state: 'needs-triage',
+                            }).then((res) => {
+                              const wb = useWorkbench.getState();
+                              wb.applyPhytorySnapshot(res.snapshot);
+                              const targetId = workItemNodeId(res.item.id);
+                              wb.addProvenanceEdge(id, targetId);
+                              wb.select(targetId);
+                              notify('success', `已将发现问卷显式升格为接诊单 ${res.item.id}`);
+                            }).catch((caught) => {
+                              notify('error', caught instanceof Error ? caught.message : String(caught));
+                            });
+                          }}
+                        >
+                          升格接诊单
+                        </button>
+                      ) : null}
                     </span>
                   ))}
                 </div>
+              ) : null}
+
+              {item.kind === 'triage' ? (
+                <TriageWorkPanel
+                  nodeId={id}
+                  item={item}
+                  readOnly={readOnly}
+                  missingBriefHint={missingBriefHint}
+                  onDismissMissingBriefHint={() => setMissingBriefHint(null)}
+                />
               ) : null}
             </>
           ) : null}

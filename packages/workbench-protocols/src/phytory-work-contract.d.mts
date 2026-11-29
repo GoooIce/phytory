@@ -1,4 +1,5 @@
 import type { DiagnosticLoopState } from './phytory-diagnostics-contract.mjs';
+import type { TriageItemMeta } from './phytory-triage-contract.mjs';
 
 export const PHYTORY_WORK_SCHEMA_VERSION: 1;
 export const PHYTORY_WORK_API_BASE: '/thoughtdag/api/phytory';
@@ -57,8 +58,20 @@ export interface WorkItemRecord {
   diagnostic?: DiagnosticLoopState;
   destination?: string | null;
   verificationSeam?: string | null;
+  decisionType?: 'grilling' | 'research' | 'prototype' | 'task' | null;
+  executionMode?: 'hitl' | 'afk' | null;
+  researchPath?: string | null;
+  decisionsSoFar?: Array<{
+    workItemId: string;
+    title: string;
+    decisionType: 'grilling' | 'research' | 'prototype' | 'task';
+    summary: string;
+    researchPath?: string;
+    resolvedAt: string;
+  }>;
   fogItems?: Array<{ id: string; text: string }>;
   outOfScopeItems?: Array<{ id: string; text: string }>;
+  triageMeta?: TriageItemMeta | null;
   extensions: Record<string, unknown>;
   body: string;
   etag: string;
