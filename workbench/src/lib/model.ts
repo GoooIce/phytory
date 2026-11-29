@@ -22,6 +22,7 @@ import type {
 } from '../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
 import type { PhytoryRouteCardPayload } from '../../../packages/workbench-protocols/src/phytory-route-contract.mjs';
 import type { SessionQaRound } from './session-qa-rounds.ts';
+import type { WritingTrilogyNodeMeta } from './phytory-writing.ts';
 
 export interface WorkItemProjectionPayload {
   item: WorkItemRecord;
@@ -211,6 +212,8 @@ export interface WorkbenchNodeData {
   phytoryRegion?: PhytoryRegionFrameMeta;
   workItemParseError?: WorkItemParseError;
   phytoryPinnedArtifact?: CollaborationArtifactRecord;
+  /** Spec #33 / Ticket #49 / ADR-0006: Writing Trilogy metadata (never enters work-item DAG). */
+  writingTrilogy?: WritingTrilogyNodeMeta;
 }
 
 export interface WorkbenchNode {
@@ -590,6 +593,7 @@ function nodeData(data: RawRecord): WorkbenchNodeData {
     ...(text(data.workItemId) === null ? {} : { workItemId: text(data.workItemId) as string }),
     ...(text(data.phytoryRegionId) === null ? {} : { phytoryRegionId: text(data.phytoryRegionId) as string }),
     ...(text(data.phytoryPinnedArtifactPath) === null ? {} : { phytoryPinnedArtifactPath: text(data.phytoryPinnedArtifactPath) as string }),
+    ...(asRecord(data.writingTrilogy) ? { writingTrilogy: data.writingTrilogy as WritingTrilogyNodeMeta } : {}),
   };
 }
 

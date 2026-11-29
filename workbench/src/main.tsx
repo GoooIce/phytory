@@ -3,6 +3,7 @@ import xyflowCss from '@xyflow/react/dist/style.css?inline';
 import workbenchCss from './styles.css?inline';
 import redesignCss from './canvas/canvas-redesign.css?inline';
 import analysisChartsCss from './canvas/analysis-charts.css?inline';
+import phytoryWritingCss from './canvas/phytory-writing.css?inline';
 import { WorkbenchApp } from './App.tsx';
 import { workbenchPerf } from './lib/perf.ts';
 import { startCanvasExecutions } from './lib/canvas-execution.ts';
@@ -54,7 +55,7 @@ export function mountWorkbench(host: HTMLElement): WorkbenchHandle {
 
   const style = document.createElement('style');
   style.setAttribute('data-workbench-style', '');
-  style.textContent = `${xyflowCss}\n${workbenchCss}\n${redesignCss}\n${analysisChartsCss}`;
+  style.textContent = `${xyflowCss}\n${workbenchCss}\n${redesignCss}\n${analysisChartsCss}\n${phytoryWritingCss}`;
 
   const mount = document.createElement('div');
   mount.className = 'wb-root';
