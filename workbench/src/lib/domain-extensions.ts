@@ -87,6 +87,12 @@ export interface DomainPresetDescriptor {
 export interface DomainSlashSkillDescriptor {
   name: string;
   insertAfter?: string;
+  role?: 'methodology' | 'research-action';
+  invocationPolicy?: 'user-only' | 'composable';
+  description?: string;
+  titleZh?: string;
+  requiresWorkspaceSignals?: readonly string[];
+  domainPackId?: string;
 }
 
 export interface DomainPredictionPolicyDescriptor {
@@ -267,7 +273,16 @@ export function getDomainSlashSkills(): readonly DomainSlashSkillDescriptor[] {
       const name = normalized.name.trim();
       if (!name || seen.has(name)) continue;
       seen.add(name);
-      skills.push({ name, ...(normalized.insertAfter ? { insertAfter: normalized.insertAfter } : {}) });
+      skills.push({
+        name,
+        ...(normalized.insertAfter ? { insertAfter: normalized.insertAfter } : {}),
+        ...(normalized.role ? { role: normalized.role } : {}),
+        ...(normalized.invocationPolicy ? { invocationPolicy: normalized.invocationPolicy } : {}),
+        ...(normalized.description ? { description: normalized.description } : {}),
+        ...(normalized.titleZh ? { titleZh: normalized.titleZh } : {}),
+        ...(normalized.requiresWorkspaceSignals ? { requiresWorkspaceSignals: normalized.requiresWorkspaceSignals } : {}),
+        ...(normalized.domainPackId ? { domainPackId: normalized.domainPackId } : {}),
+      });
     }
   }
   return skills;

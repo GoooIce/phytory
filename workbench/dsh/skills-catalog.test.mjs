@@ -11,8 +11,8 @@ const SKILLS_ROOT = join(REPO_ROOT, '.dsh', 'skills')
 const MAX_SKILL_BYTES = 5120
 const MAX_DESCRIPTION_CHARS = 500
 
-// Base MIT academic skills (ADR 0038 / Spec #33).
-const ACADEMIC_SKILLS = ['lit-review', 'paper-plot', 'paper-draft', 'paper-review']
+// Base MIT academic & router skills (ADR 0038 / Spec #33 / Ticket #37).
+const ACADEMIC_SKILLS = ['ask-phytory', 'lit-review', 'paper-plot', 'paper-draft', 'paper-review']
 const PHASE2_PAPER_SKILLS = ['paper-draft', 'paper-review']
 const EXISTING_BILINGUAL_SKILLS = ['flint-charts']
 

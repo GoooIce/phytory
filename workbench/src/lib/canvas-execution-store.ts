@@ -12,7 +12,10 @@ export function subscribeCanvasExecutionReceipts(listener: () => void): () => vo
 /** Receipt identity only. Free-text errors/reasons can contain prompts or secrets. */
 function receipt(execution: CanvasExecution): CanvasExecution {
   const { version, projectId, nodeId, attemptId, startedAt, delivery, observation,
-    sessionId, requestId, userMessageId, turn, turnSeq, endSeq, task, questionReply, associationIntent } = execution;
+    sessionId, requestId, userMessageId, turn, turnSeq, endSeq, task, questionReply, questionReplies, associationIntent } = execution;
+  const sanitizedReplies = Array.isArray(questionReplies) && questionReplies.length > 0
+    ? questionReplies.map(item => ({ ...item, answers: [], error: undefined }))
+    : undefined;
   return { version, projectId, nodeId, attemptId, startedAt, delivery, observation,
     ...(sessionId === undefined ? {} : { sessionId }),
     ...(requestId === undefined ? {} : { requestId }),
@@ -25,7 +28,8 @@ function receipt(execution: CanvasExecution): CanvasExecution {
       ...(task.compareExplanations === undefined ? {} : { compareExplanations: task.compareExplanations }) } } : {}),
     ...(associationIntent ? { associationIntent: { version: associationIntent.version,
       projectName: associationIntent.projectName, state: associationIntent.state } } : {}),
-    ...(questionReply ? { questionReply: { ...questionReply, answers: [], error: undefined } } : {}) };
+    ...(questionReply ? { questionReply: { ...questionReply, answers: [], error: undefined } } : {}),
+    ...(sanitizedReplies ? { questionReplies: sanitizedReplies } : {}) };
 }
 
 /** In-flight delivery decodes as unknown; reading this index never resubmits. */
@@ -57,6 +61,9 @@ export function journalCanvasExecution(execution: CanvasExecution): void {
 export async function persistCanvasExecution(execution: CanvasExecution): Promise<boolean> {
   const owned = { ...receipt(execution),
     ...(execution.questionReply ? { questionReply: execution.questionReply } : {}),
+    ...(Array.isArray(execution.questionReplies) && execution.questionReplies.length > 0
+      ? { questionReplies: execution.questionReplies }
+      : {}),
     ...(execution.taskStatus ? { taskStatus: execution.taskStatus } : {}),
     ...(execution.error === undefined ? {} : { error: execution.error }),
     ...(execution.endReason === undefined ? {} : { endReason: execution.endReason }) };
@@ -77,12 +84,26 @@ export async function persistCanvasExecution(execution: CanvasExecution): Promis
     return { ...graph, nodes: graph.nodes.map(node => {
       if (node.id !== owned.nodeId) return node;
       const previous = node.data.canvasExecution?.questionReply;
+      const previousReplies = node.data.canvasExecution?.questionReplies ?? (previous ? [previous] : []);
       const reply = owned.questionReply;
+      const incomingReplies = owned.questionReplies ?? (reply ? [reply] : []);
+      const restoredReplies = incomingReplies.map(item => {
+        if (item.answers.length > 0) return item;
+        const match = previousReplies.find(prev => prev.key === item.key
+          && prev.sessionId === item.sessionId && prev.requestId === item.requestId && prev.callId === item.callId);
+        return match ? { ...item, answers: match.answers } : item;
+      });
       // The identity journal intentionally omits reply text. Recovering an
       // off-screen project must never erase its durable answer batch.
-      const complete = reply && reply.answers.length === 0 && previous?.key === reply.key
+      const completeReply = reply && reply.answers.length === 0 && previous?.key === reply.key
         && previous.sessionId === reply.sessionId && previous.requestId === reply.requestId
-        ? { ...owned, questionReply: { ...reply, answers: previous.answers } } : owned;
+        ? { ...reply, answers: previous.answers }
+        : reply;
+      const complete = {
+        ...owned,
+        ...(completeReply ? { questionReply: completeReply } : {}),
+        ...(restoredReplies.length > 0 ? { questionReplies: restoredReplies } : {}),
+      };
       return { ...node, data: { ...node.data, canvasExecution: complete } };
     }) };
   });

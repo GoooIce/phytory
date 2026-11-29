@@ -23,16 +23,22 @@ import { filterStandaloneAcademicArtifacts } from '../lib/academic/contracts.ts'
 import { openDshSession } from '../lib/host-bridge.ts';
 import {
   cancelDshTurn,
+  getLiveSessionQaState,
   getRunningTurnTrail,
+  subscribeLiveSessionQaState,
   subscribeRunningTurnTrail,
   syncDshTurnFromSession,
 } from '../lib/dsh-canvas-session.ts';
 import { useCanvasExecutions, executionKey } from '../lib/canvas-execution.ts';
 import type { WorkbenchNode } from '../lib/model.ts';
+import { PhytoryRouterCard } from './PhytoryRouterCard.tsx';
+import { SessionQaDrawerHistory } from './InlineSessionQaCard.tsx';
+import { SmartZoneBadge } from './SmartZoneBadge.tsx';
 
-export type RightDrawerTab = 'content' | 'charts' | 'literature' | 'review' | 'evidence' | 'execution';
+export type RightDrawerTab = 'content' | 'qa' | 'charts' | 'literature' | 'review' | 'evidence' | 'execution';
 
 interface DrawerTabAvailability {
+  hasQa: boolean;
   hasCharts: boolean;
   hasLiteratureAudits: boolean;
   hasPaperReviews: boolean;
@@ -44,6 +50,7 @@ function resolveDrawerTab(
   requestedTab: RightDrawerTab,
   available: DrawerTabAvailability,
 ): RightDrawerTab {
+  if (requestedTab === 'qa' && available.hasQa) return 'qa';
   if (requestedTab === 'charts' && available.hasCharts) return 'charts';
   if (requestedTab === 'literature' && available.hasLiteratureAudits) return 'literature';
   if (requestedTab === 'review' && available.hasPaperReviews) return 'review';
@@ -86,6 +93,15 @@ export function CanvasRightDrawer({
     () => getRunningTurnTrail(node.id),
     () => [],
   );
+  const liveQaState = useSyncExternalStore(
+    subscribeLiveSessionQaState,
+    () => getLiveSessionQaState(node.id),
+    () => null,
+  );
+  const qaRounds = liveQaState?.rounds && liveQaState.rounds.length > 0
+    ? liveQaState.rounds
+    : (node.data.sessionQaRounds ?? []);
+  const hasQa = qaRounds.length > 0;
   const hasCharts = Array.isArray(node.data.analysisCharts) && node.data.analysisCharts.length > 0;
   const hasLiteratureAudits = Array.isArray(node.data.literatureAudits) && node.data.literatureAudits.length > 0;
   const hasPaperReviews = Array.isArray(node.data.paperReviews) && node.data.paperReviews.length > 0;
@@ -100,6 +116,7 @@ export function CanvasRightDrawer({
     ?? node.data.dshSessionId;
 
   const [tab, setTab] = useState<RightDrawerTab>(() => resolveDrawerTab(initialTab, {
+    hasQa,
     hasCharts,
     hasLiteratureAudits,
     hasPaperReviews,
@@ -109,13 +126,14 @@ export function CanvasRightDrawer({
 
   useEffect(() => {
     setTab(resolveDrawerTab(initialTab, {
+      hasQa,
       hasCharts,
       hasLiteratureAudits,
       hasPaperReviews,
       hasEvidence,
       hasExecution,
     }));
-  }, [node.id, initialTab, hasCharts, hasLiteratureAudits, hasPaperReviews, hasEvidence, hasExecution]);
+  }, [node.id, initialTab, hasQa, hasCharts, hasLiteratureAudits, hasPaperReviews, hasEvidence, hasExecution]);
 
   return (
     <aside
@@ -173,7 +191,10 @@ export function CanvasRightDrawer({
         />
       ) : null}
       <header className="wb-right-drawer-head">
-        <strong>节点详情</strong>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <strong>节点详情</strong>
+          <SmartZoneBadge tokens={node.data.tokenCount} />
+        </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           {onToggleExpand ? (
             <button
@@ -219,6 +240,18 @@ export function CanvasRightDrawer({
         >
           完整内容
         </button>
+        {hasQa ? (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'qa'}
+            className={`wb-right-drawer-tab${tab === 'qa' ? ' is-active' : ''}`}
+            data-drawer-tab="qa"
+            onClick={() => setTab('qa')}
+          >
+            多轮问答 ({qaRounds.length})
+          </button>
+        ) : null}
         {hasCharts ? (
           <button
             type="button"
@@ -281,7 +314,9 @@ export function CanvasRightDrawer({
         ) : null}
       </nav>
       <div className="wb-right-drawer-body">
-        {tab === 'charts' && hasCharts ? (
+        {tab === 'qa' && hasQa ? (
+          <SessionQaDrawerHistory rounds={qaRounds} />
+        ) : tab === 'charts' && hasCharts ? (
           <>
             {!isChartExcerptNode && (!readOnly || linkedViewerNode) ? (
               <div className="wb-drawer-charts-bar">
@@ -451,6 +486,11 @@ export function CanvasRightDrawer({
                   <SafeMarkdownView text={node.data.response} />
                 </div>
               </section>
+            ) : null}
+            {Array.isArray(node.data.phytoryRouteCards) && node.data.phytoryRouteCards.length > 0 ? (
+              node.data.phytoryRouteCards.map((routeCard, idx) => (
+                <PhytoryRouterCard key={`${node.id}:drawer-route:${idx}`} nodeId={node.id} card={routeCard} variant="drawer" />
+              ))
             ) : null}
             <DraftPerspectiveForkBar nodeId={node.id} data={node.data} variant="drawer" />
             {standaloneArtifacts.length > 0 ? (

@@ -2,35 +2,82 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   PROJECT_SKILL_WORKFLOW_ORDER,
+  assertSkillInvocationAllowed,
   detectSlashQuery,
   groupAndFilterSlashSkills,
   shouldSubmitExactSlashOnEnter,
 } from './canvas-slash-skills.ts';
+import { clearDomainExtensions, registerDomainExtension } from './domain-extensions.ts';
 
-test('PROJECT_SKILL_WORKFLOW_ORDER excludes retired ask-hl and has no HL abbreviations', () => {
+test('PROJECT_SKILL_WORKFLOW_ORDER is derived from the full metadata catalog with zero HL or ask-hl entries', () => {
+  assert.ok(PROJECT_SKILL_WORKFLOW_ORDER.length >= 39, `expected >= 39 visible skills, got ${PROJECT_SKILL_WORKFLOW_ORDER.length}`);
+  assert.equal(PROJECT_SKILL_WORKFLOW_ORDER.includes('ask-phytory'), true);
   assert.equal(PROJECT_SKILL_WORKFLOW_ORDER.includes('ask-hl'), false);
   for (const name of PROJECT_SKILL_WORKFLOW_ORDER) {
     assert.doesNotMatch(name, /\bhl\b/i);
   }
 });
 
-test('groupAndFilterSlashSkills does not map /ask-hl as a compatibility alias and labels project group cleanly', () => {
+test('groupAndFilterSlashSkills separates methodology and research-action skills, honors workspace signals, and includes domain packs', () => {
+  clearDomainExtensions();
+  registerDomainExtension({
+    id: 'omics-pack',
+    name: 'Omics Extension',
+    slashSkills: [
+      {
+        name: 'omics-qc',
+        role: 'research-action',
+        invocationPolicy: 'user-only',
+        description: '组学质控检查 (Omics QC)',
+      },
+    ],
+  });
+
+  try {
+    const withoutTs = groupAndFilterSlashSkills([], '', {
+      workspaceSignals: ['git'],
+      includeCatalogDefaults: true,
+    });
+    assert.equal(withoutTs.methodologyGroup.label, '方法论编排技能');
+    assert.equal(withoutTs.researchActionGroup.label, '科研专项技能');
+    assert.equal(withoutTs.methodologyGroup.items.some((s) => s.name === 'ask-phytory'), true);
+    assert.equal(withoutTs.methodologyGroup.items.some((s) => s.name === 'setup-ts-deep-modules'), false);
+    assert.equal(withoutTs.researchActionGroup.items.some((s) => s.name === 'lit-review'), true);
+    assert.equal(withoutTs.researchActionGroup.items.some((s) => s.name === 'omics-qc'), true);
+
+    const withTs = groupAndFilterSlashSkills([], 'setup-ts', {
+      workspaceSignals: ['git', 'typescript'],
+      includeCatalogDefaults: true,
+    });
+    assert.equal(withTs.methodologyGroup.items.some((s) => s.name === 'setup-ts-deep-modules'), true);
+
+    const askHlMatch = groupAndFilterSlashSkills([], 'ask-hl', { includeCatalogDefaults: true });
+    assert.equal(askHlMatch.totalCount, 0);
+  } finally {
+    clearDomainExtensions();
+  }
+});
+
+test('groupAndFilterSlashSkills preserves compatibility with explicit skill list input and invocation policy metadata', () => {
   const catalog = [
+    { name: 'ask-phytory', description: '禾络技能纯路由', source: 'project-dsh' },
     { name: 'lit-review', description: '开放文献检索与审计', source: 'project-dsh' },
     { name: 'flint-charts', description: '探索与统计图表', source: 'project-dsh' },
     { name: 'paper-draft', description: '论文草稿起草', source: 'project-dsh' },
   ];
-  const askHlMatch = groupAndFilterSlashSkills(catalog, 'ask-hl');
-  assert.equal(askHlMatch.totalCount, 0);
-  assert.equal(askHlMatch.projectGroup.items.length, 0);
-  assert.equal(askHlMatch.globalGroup.items.length, 0);
-
   const all = groupAndFilterSlashSkills(catalog, '');
   assert.equal(all.projectGroup.label, '禾络技能');
-  assert.doesNotMatch(all.projectGroup.label, /\bHL\b/);
   assert.deepEqual(
     all.projectGroup.items.map((item) => item.name),
-    ['lit-review', 'flint-charts', 'paper-draft'],
+    ['ask-phytory', 'lit-review', 'flint-charts', 'paper-draft'],
+  );
+  assert.equal(all.methodologyGroup.items[0].invocationPolicy, 'user-only');
+  assert.equal(all.researchActionGroup.items.find((s) => s.name === 'flint-charts')?.invocationPolicy, 'composable');
+  assert.equal(all.researchActionGroup.items.find((s) => s.name === 'paper-draft')?.invocationPolicy, 'user-only');
+
+  assert.equal(
+    assertSkillInvocationAllowed({ targetSkill: 'paper-draft', callerSkill: 'implement-spec', invokedBy: 'skill' }).allowed,
+    false,
   );
 });
 
@@ -47,9 +94,9 @@ test('shouldSubmitExactSlashOnEnter requires exact match and never aliases /ask-
   );
   assert.equal(
     shouldSubmitExactSlashOnEnter({
-      draftText: '/lit-review',
-      slashMatch: detectSlashQuery('/lit-review', 11),
-      activeSkillName: 'lit-review',
+      draftText: '/ask-phytory',
+      slashMatch: detectSlashQuery('/ask-phytory', 12),
+      activeSkillName: 'ask-phytory',
     }),
     true,
   );

@@ -41,6 +41,8 @@ export interface CanvasHostSnapshot {
   removed: boolean;
   error: string | null;
   liveAnswers?: CanvasHostLiveAnswer[];
+  lastSeq?: number;
+  tokenCount?: number;
   interaction: { key: string; kind: string; sessionId: string; toolName: string | null; callId: string | null; reason: string | null; answerable: boolean;
     questions?: ResearchQuestion[]; questionState?: string } | null;
 }
@@ -56,6 +58,62 @@ export interface DshSkillOption {
   source?: string;
   path?: string;
   modelInvocable?: boolean;
+  role?: 'methodology' | 'research-action';
+  invocationPolicy?: 'user-only' | 'composable';
+  category?: string;
+  titleZh?: string;
+  workItemTargetKind?: string | null;
+  requiresWorkspaceSignals?: readonly string[];
+  domainPackId?: string;
+}
+export interface WorkspacePathOpenResult {
+  ok: boolean;
+  status?: number;
+  workspaceId?: string;
+  path?: string;
+  resolvedPath?: string;
+  error?: string;
+}
+export interface SubagentJobSummary {
+  id: string;
+  lane: 'foreground' | 'background';
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+  prompt: string;
+  skill?: string;
+  callerSkill?: string;
+  cwd?: string;
+  workspaceId?: string;
+  parentSessionId?: string;
+  agentPreset?: string;
+  sessionId?: string;
+  result?: unknown;
+  error?: string;
+  retries: number;
+  createdAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+}
+export interface SubagentQueueStats {
+  maxActive: number;
+  foregroundLimit: number;
+  backgroundLimit: number;
+  activeForeground: number;
+  activeBackground: number;
+  activeTotal: number;
+  queuedTotal: number;
+  backgroundPaused: boolean;
+}
+export interface IncrementalSessionEventsResult {
+  ok: boolean;
+  status?: number;
+  sessionId?: string;
+  header?: Record<string, unknown>;
+  events: Array<{ seq?: number; type?: string; data?: Record<string, unknown> }>;
+  nextSeq: number;
+  totalTokens: number;
+  smartZone: 'normal' | 'warn' | 'over';
+  live?: boolean;
+  error?: string;
 }
 export interface WorkspaceTextReadResult {
   ok: boolean;
@@ -75,6 +133,7 @@ export interface CanvasHostObserver {
     options?: { agentPreset?: string; model?: string; skipPresetCheck?: boolean }): Promise<{ accepted: boolean; rejected?: boolean; error?: string }>;
   answerApproval(key: string, callId: string, decision: 'allowed-once' | 'rejected'): Promise<void>;
   answerQuestion?(key: string, callId: string, answers: ResearchQuestionAnswer[]): Promise<void>;
+  cancelQuestion?(key: string, callId: string): Promise<void>;
 }
 export interface HostFileReferenceItem {
   path: string;
@@ -117,6 +176,7 @@ interface ThoughtDagHost {
     findWorkspaceMatches?(workspaceId: string, name: string, isDirectory?: boolean): Promise<HostWorkspaceMatchResult>;
     probeDatabase?(workspaceId: string, path: string): Promise<DbProbeResponse>;
     readWorkspaceText?(input: { workspaceId?: string; path: string }): Promise<WorkspaceTextReadResult>;
+    openWorkspacePath?(input: { workspaceId: string; path?: string }): Promise<WorkspacePathOpenResult>;
   };
   canvasExecution?: {
     listPresets?(): Promise<DshPresetOption[]>;
@@ -124,9 +184,27 @@ interface ThoughtDagHost {
     listSkills?(input?: string | { sessionId?: string; workspaceId?: string }): Promise<DshSkillOption[]>;
     fork?(options: { sessionId: string; atSeq?: number }): Promise<string>;
     cancel?(sessionId: string): Promise<{ ok: boolean; error?: string }>;
-    create(options?: { agentPreset?: string; researchTask?: boolean; protocol?: 'investigation.v1'; compareExplanations?: boolean; workspaceId?: string }): Promise<string>;
+    create(options?: { agentPreset?: string; researchTask?: boolean; protocol?: 'investigation.v1'; compareExplanations?: boolean; workspaceId?: string; cwd?: string }): Promise<string>;
     observe(sessionId: string, listener: (snapshot: CanvasHostSnapshot) => void): Promise<CanvasHostObserver>;
+    streamEvents?(sessionId: string, options?: { since?: number }): Promise<IncrementalSessionEventsResult>;
+    subagents?: {
+      list(): Promise<{ jobs: SubagentJobSummary[]; stats: SubagentQueueStats }>;
+      dispatch(input: {
+        lane?: 'foreground' | 'background';
+        prompt: string;
+        skill?: string;
+        callerSkill?: string;
+        cwd?: string;
+        workspaceId?: string;
+        parentSessionId?: string;
+        agentPreset?: string;
+        metadata?: Record<string, unknown>;
+      }): Promise<{ job: SubagentJobSummary; stats: SubagentQueueStats }>;
+      status(jobId: string): Promise<{ job: SubagentJobSummary; stats: SubagentQueueStats }>;
+      cancel(jobId: string): Promise<{ ok: boolean; job?: SubagentJobSummary; stats?: SubagentQueueStats; error?: string }>;
+    };
   };
+  subagents?: NonNullable<ThoughtDagHost['canvasExecution']>['subagents'];
   openSession?: (sessionId: string) => boolean;
   currentSession?: () => { id: string; title: string | null; cwd: string | null } | null;
   /** Optional draft hand-off; hosts without it degrade to a copied prompt. */
@@ -271,6 +349,110 @@ export async function readSessionLog(session: HostSession): Promise<string> {
   const response = await fetch(`${API}${prefix}${encodeURIComponent(session.id)}/log`, { credentials: 'same-origin' });
   if (!response.ok) throw new Error(`session log: HTTP ${response.status}`);
   return response.text();
+}
+
+/** Read only events after `sinceSeq` from the host incremental session stream. */
+export async function readSessionEventsSince(
+  sessionId: string,
+  sinceSeq = 0,
+): Promise<IncrementalSessionEventsResult> {
+  const hostStream = window.__dshThoughtDagHost?.canvasExecution?.streamEvents;
+  if (typeof hostStream === 'function') {
+    return hostStream(sessionId, { since: sinceSeq });
+  }
+  const response = await fetch(
+    `${API}/session-events/${encodeURIComponent(sessionId)}?since=${Math.max(0, Math.floor(sinceSeq))}`,
+    { credentials: 'same-origin' },
+  );
+  const payload = await response.json().catch(() => null) as Record<string, unknown> | null;
+  if (!response.ok || !payload) {
+    return {
+      ok: false,
+      status: response.status,
+      events: [],
+      nextSeq: sinceSeq,
+      totalTokens: 0,
+      smartZone: 'normal',
+      error: typeof payload?.error === 'string' ? payload.error : `session events: HTTP ${response.status}`,
+    };
+  }
+  return {
+    ok: true,
+    sessionId: typeof payload.sessionId === 'string' ? payload.sessionId : sessionId,
+    ...(payload.header && typeof payload.header === 'object' ? { header: payload.header as Record<string, unknown> } : {}),
+    events: Array.isArray(payload.events) ? payload.events as IncrementalSessionEventsResult['events'] : [],
+    nextSeq: typeof payload.nextSeq === 'number' ? payload.nextSeq : sinceSeq,
+    totalTokens: typeof payload.totalTokens === 'number' ? payload.totalTokens : 0,
+    smartZone: payload.smartZone === 'over' || payload.smartZone === 'warn' ? payload.smartZone : 'normal',
+    live: payload.live === true,
+  };
+}
+
+/** Open a verified local file or directory inside the workspace via Desktop IPC or host route. */
+export async function openWorkspacePath(input: {
+  workspaceId: string;
+  path?: string;
+}): Promise<WorkspacePathOpenResult> {
+  const hostOpen = window.__dshThoughtDagHost?.researchMaterials?.openWorkspacePath;
+  if (typeof hostOpen === 'function') {
+    return hostOpen(input);
+  }
+  const response = await fetch(`${API}/materials/open-path`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ workspaceId: input.workspaceId, path: input.path ?? '.' }),
+  });
+  const payload = await response.json().catch(() => null) as Record<string, unknown> | null;
+  if (!response.ok || !payload?.ok) {
+    return {
+      ok: false,
+      status: response.status,
+      error: typeof payload?.error === 'string' ? payload.error : `打开路径失败：HTTP ${response.status}`,
+    };
+  }
+  return {
+    ok: true,
+    workspaceId: typeof payload.workspaceId === 'string' ? payload.workspaceId : input.workspaceId,
+    path: typeof payload.path === 'string' ? payload.path : (input.path ?? '.'),
+    ...(typeof payload.resolvedPath === 'string' ? { resolvedPath: payload.resolvedPath } : {}),
+  };
+}
+
+export async function dispatchSubagent(input: {
+  lane?: 'foreground' | 'background';
+  prompt: string;
+  skill?: string;
+  callerSkill?: string;
+  cwd?: string;
+  workspaceId?: string;
+  parentSessionId?: string;
+  agentPreset?: string;
+  metadata?: Record<string, unknown>;
+}): Promise<{ job: SubagentJobSummary; stats: SubagentQueueStats }> {
+  const hostSub = window.__dshThoughtDagHost?.canvasExecution?.subagents ?? window.__dshThoughtDagHost?.subagents;
+  if (hostSub?.dispatch) return hostSub.dispatch(input);
+  return hostJson<{ job: SubagentJobSummary; stats: SubagentQueueStats }>('/subagents/dispatch', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+}
+
+export async function listSubagents(): Promise<{ jobs: SubagentJobSummary[]; stats: SubagentQueueStats }> {
+  const hostSub = window.__dshThoughtDagHost?.canvasExecution?.subagents ?? window.__dshThoughtDagHost?.subagents;
+  if (hostSub?.list) return hostSub.list();
+  return hostJson<{ jobs: SubagentJobSummary[]; stats: SubagentQueueStats }>('/subagents');
+}
+
+export async function cancelSubagent(jobId: string): Promise<{ ok: boolean; error?: string }> {
+  const hostSub = window.__dshThoughtDagHost?.canvasExecution?.subagents ?? window.__dshThoughtDagHost?.subagents;
+  if (hostSub?.cancel) return hostSub.cancel(jobId);
+  return hostJson<{ ok: boolean; error?: string }>(`/subagents/${encodeURIComponent(jobId)}/cancel`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({}),
+  });
 }
 
 /** Wake the dsh agent in an existing session. This is the only write path;

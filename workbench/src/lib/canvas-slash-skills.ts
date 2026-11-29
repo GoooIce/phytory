@@ -1,5 +1,21 @@
+import {
+  PHYTORY_SKILLS_CATALOG,
+  assertSkillInvocationAllowed,
+  buildEffectiveSkillsCatalog,
+  getPhytorySkillMetadata,
+  guardSkillInvocation,
+  type PhytorySkillMetadata,
+} from '../../../packages/workbench-protocols/src/phytory-skills-catalog.mjs';
 import type { DshSkillOption } from './host-bridge.ts';
 import { getDomainSlashSkills } from './domain-extensions.ts';
+
+export {
+  PHYTORY_SKILLS_CATALOG,
+  assertSkillInvocationAllowed,
+  buildEffectiveSkillsCatalog,
+  getPhytorySkillMetadata,
+  guardSkillInvocation,
+};
 
 export interface SlashQueryMatch {
   start: number;
@@ -8,48 +24,35 @@ export interface SlashQueryMatch {
 }
 
 export interface SlashSkillGroup {
-  id: 'project' | 'global';
+  id: 'methodology' | 'research-action' | 'project' | 'global';
   label: string;
   items: DshSkillOption[];
   defaultExpanded: boolean;
 }
 
 export interface GroupedSlashSkills {
+  methodologyGroup: SlashSkillGroup;
+  researchActionGroup: SlashSkillGroup;
+  /** Compatibility union of methodology + research-action Phytory skills. */
   projectGroup: SlashSkillGroup;
   globalGroup: SlashSkillGroup;
   totalCount: number;
 }
 
-export const PROJECT_SKILL_WORKFLOW_ORDER: readonly string[] = [
-  'lit-review',
-  'flint-charts',
-  'paper-plot',
-  'paper-draft',
-  'paper-review',
-];
-
-function getEffectiveWorkflowOrder(): string[] {
-  const order = [...PROJECT_SKILL_WORKFLOW_ORDER];
-  for (const skill of getDomainSlashSkills()) {
-    if (order.includes(skill.name)) continue;
-    if (skill.insertAfter) {
-      const idx = order.indexOf(skill.insertAfter);
-      if (idx >= 0) {
-        order.splice(idx + 1, 0, skill.name);
-        continue;
-      }
-    }
-    order.push(skill.name);
-  }
-  return order;
+export interface GroupSlashSkillsOptions {
+  workspaceSignals?: readonly string[];
+  /** Include full catalog entries even before individual `.dsh/skills/<name>/SKILL.md` files exist on disk. */
+  includeCatalogDefaults?: boolean;
 }
 
-function getKnownProjectSkillNames(): Set<string> {
-  return new Set<string>([
-    ...PROJECT_SKILL_WORKFLOW_ORDER,
-    ...getDomainSlashSkills().map((skill) => skill.name),
-  ]);
-}
+/** Ordered base workflow command list derived strictly from the metadata catalog (no hardcoded 6-skill list). */
+export const PROJECT_SKILL_WORKFLOW_ORDER: readonly string[] = Object.freeze(
+  PHYTORY_SKILLS_CATALOG
+    .filter((skill) => skill.hiddenFromMenu !== true)
+    .slice()
+    .sort((a, b) => a.order - b.order)
+    .map((skill) => skill.name),
+);
 
 const SLASH_TRIGGER_RE = /(?:^|\s)\/([a-z0-9-]*)$/i;
 const USER_HOME_DSH_PATH_RE = /^\/(?:Users|home)\/[^/]+\/\.dsh\/skills\//;
@@ -102,7 +105,9 @@ export function applySlashSkillSelection(
   return { nextText, nextCursor };
 }
 
-function isProjectDshSkill(skill: DshSkillOption): boolean {
+function isProjectDshSkill(skill: DshSkillOption, catalogByName: Map<string, PhytorySkillMetadata>): boolean {
+  if (catalogByName.has(skill.name)) return true;
+  if (skill.role === 'methodology' || skill.role === 'research-action') return true;
   if (skill.source === 'project-dsh') return true;
   if (typeof skill.source === 'string' && skill.source !== '' && skill.source !== 'unknown') {
     return false;
@@ -112,58 +117,165 @@ function isProjectDshSkill(skill: DshSkillOption): boolean {
     if (USER_HOME_DSH_PATH_RE.test(normalized)) return false;
     return normalized.includes('/.dsh/skills/');
   }
-  return getKnownProjectSkillNames().has(skill.name);
+  return false;
 }
 
-function compareProjectSkills(a: DshSkillOption, b: DshSkillOption, rankMap: Map<string, number>): number {
-  const rankA = rankMap.get(a.name);
-  const rankB = rankMap.get(b.name);
-  if (rankA !== undefined && rankB !== undefined) return rankA - rankB;
-  if (rankA !== undefined) return -1;
-  if (rankB !== undefined) return 1;
-  return a.name.localeCompare(b.name);
+function matchesSearchNeedle(skill: DshSkillOption, meta: PhytorySkillMetadata | undefined, needle: string): boolean {
+  if (!needle) return true;
+  if (skill.name.toLowerCase().includes(needle)) return true;
+  if ((skill.description ?? '').toLowerCase().includes(needle)) return true;
+  if ((skill.titleZh ?? meta?.titleZh ?? '').toLowerCase().includes(needle)) return true;
+  if (meta?.keywords?.some((kw) => kw.toLowerCase().includes(needle))) return true;
+  return false;
 }
 
-/** Group skills into top 「禾络技能」 and collapsible 「更多工作区/全局技能」, filtering across both. */
+function enrichSkillWithMetadata(skill: DshSkillOption, meta: PhytorySkillMetadata | undefined): DshSkillOption {
+  if (!meta) {
+    return {
+      ...skill,
+      invocationPolicy: skill.invocationPolicy ?? (skill.modelInvocable === false ? 'user-only' : 'composable'),
+    };
+  }
+  return {
+    ...skill,
+    description: skill.description?.trim() ? skill.description : meta.description,
+    role: skill.role ?? meta.role,
+    invocationPolicy: skill.invocationPolicy ?? meta.invocationPolicy,
+    modelInvocable: meta.invocationPolicy === 'composable',
+    category: skill.category ?? meta.category,
+    titleZh: skill.titleZh ?? meta.titleZh,
+    workItemTargetKind: skill.workItemTargetKind ?? meta.workItemTargetKind ?? null,
+    ...(meta.domainPackId && !skill.domainPackId ? { domainPackId: meta.domainPackId } : {}),
+    ...(meta.requiresWorkspaceSignals ? { requiresWorkspaceSignals: meta.requiresWorkspaceSignals } : {}),
+  };
+}
+
+/**
+ * Group skills dynamically from the metadata catalog into:
+ *   1. 方法论编排技能 (`methodologyGroup`)
+ *   2. 科研专项技能 (`researchActionGroup`, including domain pack extensions)
+ *   3. 更多工作区/全局技能 (`globalGroup`, collapsible)
+ *
+ * Filters out skills whose `requiresWorkspaceSignals` are not satisfied in the current workspace.
+ */
 export function groupAndFilterSlashSkills(
   skills: readonly DshSkillOption[],
   query: string,
+  options: GroupSlashSkillsOptions = {},
 ): GroupedSlashSkills {
   const needle = query.trim().toLowerCase();
+  const workspaceSignals = options.workspaceSignals ?? [];
+  const signalSet = new Set(workspaceSignals.map((s) => s.trim().toLowerCase()).filter(Boolean));
+
+  const domainSkills = getDomainSlashSkills().map((s) => ({
+    name: s.name,
+    role: s.role ?? ('research-action' as const),
+    invocationPolicy: s.invocationPolicy ?? ('user-only' as const),
+    description: s.description,
+    titleZh: s.titleZh,
+    requiresWorkspaceSignals: s.requiresWorkspaceSignals,
+    domainPackId: s.domainPackId,
+    insertAfter: s.insertAfter,
+  }));
+
+  const effectiveCatalog = buildEffectiveSkillsCatalog({
+    workspaceSignals,
+    domainSkills,
+    includeHidden: false,
+  });
+  const catalogByName = new Map(effectiveCatalog.map((entry) => [entry.name, entry]));
+  const orderMap = new Map(effectiveCatalog.map((entry, idx) => [entry.name, entry.order ?? idx]));
+
+  // Start with discovered host skills, deduplicated and enriched with metadata
   const seen = new Map<string, DshSkillOption>();
   for (const raw of skills) {
     if (!raw || typeof raw.name !== 'string') continue;
     const name = raw.name.trim();
-    if (!name) continue;
+    if (!name || (name.startsWith('ask-') && name !== 'ask-phytory')) continue;
+
+    // Respect workspace visibility & hiddenFromMenu on known base catalog items
+    const baseMeta = getPhytorySkillMetadata(name);
+    const visibleMeta = catalogByName.get(name);
+    if (baseMeta && !visibleMeta) continue;
+
+    // Respect workspace signals declared directly on custom/domain skills
+    const reqSignals = raw.requiresWorkspaceSignals ?? visibleMeta?.requiresWorkspaceSignals ?? [];
+    if (reqSignals.some((sig) => !signalSet.has(sig.trim().toLowerCase()))) continue;
+
+    const enriched = enrichSkillWithMetadata({ ...raw, name }, visibleMeta);
     const existing = seen.get(name);
-    if (!existing || (!isProjectDshSkill(existing) && isProjectDshSkill(raw))) {
-      seen.set(name, { ...raw, name });
+    if (!existing || (!isProjectDshSkill(existing, catalogByName) && isProjectDshSkill(enriched, catalogByName))) {
+      seen.set(name, enriched);
     }
   }
 
-  const projectItems: DshSkillOption[] = [];
+  // Optionally merge full metadata catalog entries (used by ResearchCanvasDraftInput so all
+  // 35 methodology + 5 research-action + domain skills are always discoverable by metadata)
+  if (options.includeCatalogDefaults === true) {
+    for (const entry of effectiveCatalog) {
+      if (seen.has(entry.name)) continue;
+      seen.set(entry.name, {
+        name: entry.name,
+        description: entry.description,
+        source: entry.domainPackId ? `domain-pack:${entry.domainPackId}` : 'project-dsh',
+        modelInvocable: entry.invocationPolicy === 'composable',
+        role: entry.role,
+        invocationPolicy: entry.invocationPolicy,
+        category: entry.category,
+        titleZh: entry.titleZh,
+        workItemTargetKind: entry.workItemTargetKind ?? null,
+        ...(entry.domainPackId ? { domainPackId: entry.domainPackId } : {}),
+        ...(entry.requiresWorkspaceSignals ? { requiresWorkspaceSignals: entry.requiresWorkspaceSignals } : {}),
+      });
+    }
+  }
+
+  const methodologyItems: DshSkillOption[] = [];
+  const researchActionItems: DshSkillOption[] = [];
   const globalItems: DshSkillOption[] = [];
 
   for (const skill of seen.values()) {
-    if (needle !== '') {
-      const hayName = skill.name.toLowerCase();
-      const hayDesc = (skill.description ?? '').toLowerCase();
-      if (!hayName.includes(needle) && !hayDesc.includes(needle)) continue;
-    }
-    if (isProjectDshSkill(skill)) {
-      projectItems.push(skill);
+    const meta = catalogByName.get(skill.name);
+    if (!matchesSearchNeedle(skill, meta, needle)) continue;
+    if (isProjectDshSkill(skill, catalogByName)) {
+      if (skill.role === 'methodology' || meta?.role === 'methodology') {
+        methodologyItems.push(skill);
+      } else {
+        researchActionItems.push(skill);
+      }
     } else {
       globalItems.push(skill);
     }
   }
 
-  const rankMap = new Map<string, number>(
-    getEffectiveWorkflowOrder().map((name, index) => [name, index]),
-  );
-  projectItems.sort((a, b) => compareProjectSkills(a, b, rankMap));
+  const compareByOrder = (a: DshSkillOption, b: DshSkillOption) => {
+    const orderA = orderMap.get(a.name);
+    const orderB = orderMap.get(b.name);
+    if (orderA !== undefined && orderB !== undefined && orderA !== orderB) return orderA - orderB;
+    if (orderA !== undefined) return -1;
+    if (orderB !== undefined) return 1;
+    return a.name.localeCompare(b.name);
+  };
+
+  methodologyItems.sort(compareByOrder);
+  researchActionItems.sort(compareByOrder);
   globalItems.sort((a, b) => a.name.localeCompare(b.name));
 
+  const projectItems = [...methodologyItems, ...researchActionItems];
+
   return {
+    methodologyGroup: {
+      id: 'methodology',
+      label: '方法论编排技能',
+      items: methodologyItems,
+      defaultExpanded: true,
+    },
+    researchActionGroup: {
+      id: 'research-action',
+      label: '科研专项技能',
+      items: researchActionItems,
+      defaultExpanded: true,
+    },
     projectGroup: {
       id: 'project',
       label: '禾络技能',

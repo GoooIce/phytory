@@ -1,6 +1,6 @@
 import { writeClipboardText } from '../../lib/browser-compat.ts';
 import { NodePorts } from '../NodePorts.tsx';
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { nodeFinding, stripMarkdown, type WorkbenchNodeData } from '../../lib/model.ts';
 import { openDshSession } from '../../lib/host-bridge.ts';
 import { retryThoughtNodeRequest } from '../../lib/canvas-inline-retry.ts';
@@ -37,8 +37,21 @@ import { ArtifactPathChips } from '../../academic/ArtifactPathChips.tsx';
 import { DraftPerspectiveForkBar } from '../../academic/DraftPerspectiveForkBar.tsx';
 import { RevisionInvarianceBanner } from '../../academic/RevisionInvarianceBanner.tsx';
 import { filterStandaloneAcademicArtifacts } from '../../lib/academic/contracts.ts';
-import { cancelDshTurn, reopenFailedDshDraft, sendDshTurn, syncDshTurnFromSession } from '../../lib/dsh-canvas-session.ts';
+import {
+  answerLiveSessionQuestion,
+  cancelDshTurn,
+  cancelLiveSessionQuestion,
+  getLiveSessionQaState,
+  reopenFailedDshDraft,
+  sendDshTurn,
+  subscribeLiveSessionQaState,
+  syncDshTurnFromSession,
+} from '../../lib/dsh-canvas-session.ts';
 import { SafeMarkdownView } from '../materials/SafeMarkdownView.tsx';
+import { PhytoryRouterCard } from '../PhytoryRouterCard.tsx';
+import { InlineSessionQaCard } from '../InlineSessionQaCard.tsx';
+import { SmartZoneBadge } from '../SmartZoneBadge.tsx';
+import { PhaseBoundaryBar } from '../PhaseBoundaryBar.tsx';
 
 function ValidationBadge({ state }: { state: WorkbenchNodeData['validation'] }) {
   if (state === undefined) return null;
@@ -84,6 +97,20 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const fullscreenTriggerRef = useRef<HTMLButtonElement | null>(null);
   const retryLock = useRef(false);
   const compose = useCanvasDraftComposer();
+  const liveQaState = useSyncExternalStore(
+    subscribeLiveSessionQaState,
+    () => getLiveSessionQaState(id),
+    () => null,
+  );
+  const effectiveQaRounds = liveQaState?.rounds && liveQaState.rounds.length > 0
+    ? liveQaState.rounds
+    : (data.sessionQaRounds ?? []);
+  const showPhaseBoundary = Boolean(
+    data.phaseBoundaryReady === true
+    && data.phaseBoundaryDismissed !== true
+    && data.dshTurnState !== 'running'
+    && data.dshTurnState !== 'waiting',
+  );
 
   // A delivered request reads its session once so "waiting for dsh" and "the
   // session has turns the canvas has not imported" stop looking the same.
@@ -281,6 +308,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
             {data.dshTurnState === 'waiting' ? <span className="wb-dsh-status-pill is-waiting">待你确认</span> : null}
             {data.dshTurnState === 'cancelled' ? <span className="wb-dsh-status-pill is-cancelled" data-dsh-cancelled-badge="">已取消</span> : null}
             {data.dshTurnState === 'error' ? <span className="wb-dsh-status-pill is-error">出错</span> : null}
+            <SmartZoneBadge tokens={data.tokenCount} />
             {data.importSessionId ? <>
               <button type="button" className="wb-toolbar-btn nodrag" data-session-copy-origin="" onClick={event => {
                 event.stopPropagation();
@@ -381,6 +409,24 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   <MentionText text={response} />
                 </div>
               ) : null}
+              {Array.isArray(data.phytoryRouteCards) && data.phytoryRouteCards.length > 0 ? (
+                data.phytoryRouteCards.map((routeCard, idx) => (
+                  <PhytoryRouterCard key={`${id}:route:${idx}`} nodeId={id} card={routeCard} variant="compact" />
+                ))
+              ) : null}
+              {effectiveQaRounds.length > 0 ? (
+                <InlineSessionQaCard
+                  nodeId={id}
+                  rounds={effectiveQaRounds}
+                  onSubmitAnswer={(key, callId, answers) => answerLiveSessionQuestion(id, key, callId, answers)}
+                  onCancelQuestion={(key, callId) => cancelLiveSessionQuestion(id, key, callId)}
+                />
+              ) : null}
+              <PhaseBoundaryBar
+                nodeId={id}
+                tokens={data.tokenCount}
+                visible={showPhaseBoundary}
+              />
               <DraftPerspectiveForkBar nodeId={id} data={data} variant="compact" />
               {standaloneArtifacts.length > 0 ? (
                 <ArtifactPathChips sourceNodeId={id} artifacts={standaloneArtifacts} variant="compact" />

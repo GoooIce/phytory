@@ -389,3 +389,139 @@ test('researchMaterials.readWorkspaceText calls GET /thoughtdag/api/materials/wo
   assert.equal(badInput.ok, false)
   assert.equal(badInput.status, 400)
 })
+
+test('canvasExecution.create passes through custom cwd and bridges subagents, streamEvents, and openWorkspacePath', async t => {
+  const fetchCalls = []
+  const sessionCreates = []
+  const cleanups = []
+  const ctx = {
+    sessions: {
+      list: { getSnapshot: () => ({ byId: {} }) },
+      create(opts) { sessionCreates.push(structuredClone(opts)); return 'sess-cwd-1' },
+      retain: () => ({ ready: Promise.resolve({}), release() {} }),
+    },
+    uiSession: { sessionStatus: { getSnapshot: () => new Map(), subscribe: () => () => {} } },
+    slots: { inject() {}, register: () => () => {} },
+    layout: {},
+    locale: { register: () => () => {}, bind: () => key => key },
+    effect(fn) { cleanups.push(fn()) },
+  }
+  let plugin
+  const window = { __ModuleLoader__: { load(spec) { plugin = spec.factory(() => ({ createElement() {} })) } }, setTimeout() {} }
+  new Script(source, { filename: 'workbench/dsh/client.js', importModuleDynamically: () => new Promise(() => {}) }).runInNewContext({
+    window,
+    AbortSignal,
+    console: { warn() {}, info() {}, error() {} },
+    performance: { now: () => 0 },
+    localStorage: { getItem: () => null },
+    location: { search: '?tdPanel=off' },
+    URLSearchParams,
+    URL,
+    document: { head: { querySelector: () => ({ textContent: '' }), querySelectorAll: () => [] } },
+    async fetch(url, options) {
+      fetchCalls.push({ url, method: options?.method, body: options?.body ? JSON.parse(options.body) : undefined })
+      if (url.startsWith('/thoughtdag/api/session-events/')) {
+        return { ok: true, status: 200, async json() { return { sessionId: 'sess-cwd-1', events: [{ seq: 3, type: 'step/start' }], nextSeq: 3, totalTokens: 42000, smartZone: 'normal' } } }
+      }
+      if (url === '/thoughtdag/api/subagents/dispatch') {
+        return { ok: true, status: 202, async json() { return { job: { id: 'sub-1', status: 'queued' }, stats: { maxActive: 8 } } } }
+      }
+      if (url === '/thoughtdag/api/materials/open-path') {
+        return { ok: true, status: 200, async json() { return { ok: true, workspaceId: 'ws-1', path: '.phytory/work/triage/01-item.md', resolvedPath: '/tmp/ws/.phytory/work/triage/01-item.md' } } }
+      }
+      return { ok: true, status: 200, async json() { return { extensions: [] } } }
+    },
+  })
+  plugin.apply(ctx)
+  t.after(() => { for (const cleanup of cleanups.reverse()) cleanup?.() })
+
+  const host = window.__dshThoughtDagHost
+  await host.canvasExecution.create({ workspaceId: 'ws-1', cwd: '/tmp/worktree-slice-1', agentPreset: 'standard' })
+  assert.equal(sessionCreates[0].cwd, '/tmp/worktree-slice-1')
+  assert.equal(sessionCreates[0].workspaceId, 'ws-1')
+
+  const streamed = await host.canvasExecution.streamEvents('sess-cwd-1', { since: 2 })
+  assert.equal(streamed.ok, true)
+  assert.equal(streamed.nextSeq, 3)
+
+  const dispatched = await host.canvasExecution.subagents.dispatch({ lane: 'foreground', prompt: 'run slice', cwd: '/tmp/worktree-slice-1' })
+  assert.equal(dispatched.job.id, 'sub-1')
+
+  const opened = await host.researchMaterials.openWorkspacePath({ workspaceId: 'ws-1', path: '.phytory/work/triage/01-item.md' })
+  assert.equal(opened.ok, true)
+  assert.equal(opened.path, '.phytory/work/triage/01-item.md')
+})
+
+test('observer supports unlimited multi-turn ask_user_question answers and cancelQuestion on one session', async t => {
+  const cleanups = []
+  const answered = []
+  let cancelledCount = 0
+  let currentInteraction = null
+  const statusListeners = new Set()
+  const sessionId = 'sess-multi-qa'
+  const makeQuestionInteraction = (callId, questionText) => ({
+    key: `question:${sessionId}:${callId}`,
+    kind: 'question',
+    sessionId,
+    callId,
+    questions: [{ id: `q-${callId}`, question: questionText, options: [{ label: 'A' }, { label: 'B' }] }],
+    subscribe: () => () => {},
+    getSnapshot: () => ({ closed: false, state: 'open', channel: 'waterfall' }),
+    async answer(payload) { answered.push({ callId, payload }) },
+    async cancel() { cancelledCount += 1 },
+  })
+  const ctx = {
+    sessions: {
+      list: { getSnapshot: () => ({ byId: { [sessionId]: { id: sessionId } } }) },
+      retain: () => ({
+        ready: Promise.resolve({
+          session: { getSnapshot: () => ({ openState: 'ready', running: true, removed: false }), subscribe: () => () => {} },
+          eventSource: { getSnapshot: () => ({ entries: [] }), subscribe: () => () => {} },
+        }),
+        release() {},
+      }),
+    },
+    uiSession: {
+      sessionStatus: {
+        getSnapshot: () => new Map([[sessionId, { pendingInteraction: currentInteraction }]]),
+        subscribe: fn => { statusListeners.add(fn); return () => statusListeners.delete(fn) },
+      },
+    },
+    slots: { inject() {}, register: () => () => {} },
+    layout: {},
+    locale: { register: () => () => {}, bind: () => key => key },
+    effect(fn) { cleanups.push(fn()) },
+  }
+  let plugin
+  const window = { __ModuleLoader__: { load(spec) { plugin = spec.factory(() => ({ createElement() {} })) } }, setTimeout() {} }
+  new Script(source, { filename: 'workbench/dsh/client.js', importModuleDynamically: () => new Promise(() => {}) }).runInNewContext({
+    window, AbortSignal, console: { warn() {}, info() {}, error() {} }, performance: { now: () => 0 },
+    localStorage: { getItem: () => null }, location: { search: '?tdPanel=off' }, URLSearchParams, URL,
+    document: { head: { querySelector: () => ({ textContent: '' }), querySelectorAll: () => [] } },
+    async fetch() { return { ok: true, status: 200, async json() { return { extensions: [] } } } },
+  })
+  plugin.apply(ctx)
+  t.after(() => { for (const cleanup of cleanups.reverse()) cleanup?.() })
+
+  const snapshots = []
+  currentInteraction = makeQuestionInteraction('call-1', '第 1 轮问题？')
+  const observer = await window.__dshThoughtDagHost.canvasExecution.observe(sessionId, s => snapshots.push(s))
+  assert.equal(snapshots.at(-1).interaction.answerable, true)
+  await observer.answerQuestion(`question:${sessionId}:call-1`, 'call-1', [{ id: 'q-call-1', selected: ['A'] }])
+
+  // Round 2 on the SAME continuous session must also be answerable
+  currentInteraction = makeQuestionInteraction('call-2', '第 2 轮问题？')
+  for (const fn of statusListeners) fn()
+  assert.equal(snapshots.at(-1).interaction.answerable, true)
+  await observer.answerQuestion(`question:${sessionId}:call-2`, 'call-2', [{ id: 'q-call-2', selected: ['B'] }])
+
+  // Round 3 can be cancelled cleanly
+  currentInteraction = makeQuestionInteraction('call-3', '第 3 轮问题？')
+  for (const fn of statusListeners) fn()
+  assert.equal(snapshots.at(-1).interaction.answerable, true)
+  await observer.cancelQuestion(`question:${sessionId}:call-3`, 'call-3')
+
+  assert.equal(answered.length, 2)
+  assert.equal(cancelledCount, 1)
+  observer.release()
+})
