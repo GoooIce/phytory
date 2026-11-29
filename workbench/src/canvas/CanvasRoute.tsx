@@ -402,7 +402,7 @@ function CanvasSurface() {
   }, [selectedId]);
   useEffect(() => {
     const onOpenSearch = () => setQuickSearchOpen(true);
-    const allowedDrawerTabs = new Set<RightDrawerTab>(['content', 'qa', 'charts', 'literature', 'review', 'evidence', 'execution']);
+    const allowedDrawerTabs = new Set<RightDrawerTab>(['content', 'qa', 'audit', 'charts', 'literature', 'review', 'evidence', 'execution']);
     const onOpenDrawer = (event: Event) => {
       const detail = (event as CustomEvent<{ nodeId?: string; tab?: RightDrawerTab }>).detail;
       const targetId = detail?.nodeId ?? useWorkbench.getState().selectedId;

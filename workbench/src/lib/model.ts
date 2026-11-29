@@ -24,6 +24,7 @@ import type { PhytoryRouteCardPayload } from '../../../packages/workbench-protoc
 import type { DomainDocReceipt } from '../../../packages/workbench-protocols/src/phytory-domain-docs.mjs';
 import type { DecisionSoFarEntry } from '../../../packages/workbench-protocols/src/phytory-wayfinder-contract.mjs';
 import type { DomainDocConflictBlockState } from './domain-model-session.ts';
+import type { ArchAuditNodeState, PinnedOfflineSandboxData } from './phytory-arch-audit-flow.ts';
 import type { SessionQaRound } from './session-qa-rounds.ts';
 
 export interface WorkItemProjectionPayload {
@@ -206,6 +207,8 @@ export interface WorkbenchNodeData {
   sessionQaRounds?: SessionQaRound[];
   domainDocReceipts?: DomainDocReceipt[];
   domainDocConflict?: DomainDocConflictBlockState | null;
+  archAudit?: ArchAuditNodeState | null;
+  sandboxPin?: PinnedOfflineSandboxData | null;
   phaseBoundaryReady?: boolean;
   phaseBoundaryDismissed?: boolean;
   /** Spec #33 / ADR-0003: persisted view-only foreign keys (never Markdown truth). */
