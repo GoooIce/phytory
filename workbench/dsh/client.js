@@ -457,6 +457,12 @@ window.__ModuleLoader__.load({
             source: typeof skill.source === 'string' && skill.source ? skill.source : inferSkillSource(skill.path),
             ...(typeof skill.path === 'string' && skill.path ? { path: skill.path } : {}),
             modelInvocable: typeof skill.modelInvocable === 'boolean' ? skill.modelInvocable : true,
+            ...(typeof skill.role === 'string' ? { role: skill.role } : {}),
+            ...(typeof skill.invocationPolicy === 'string' ? { invocationPolicy: skill.invocationPolicy } : {}),
+            ...(typeof skill.category === 'string' ? { category: skill.category } : {}),
+            ...(typeof skill.titleZh === 'string' ? { titleZh: skill.titleZh } : {}),
+            ...(typeof skill.workItemTargetKind === 'string' ? { workItemTargetKind: skill.workItemTargetKind } : {}),
+            ...(typeof skill.domainPackId === 'string' ? { domainPackId: skill.domainPackId } : {}),
           })
           const sessionId = typeof input === 'string'
             ? (input.trim() || undefined)
@@ -516,10 +522,81 @@ window.__ModuleLoader__.load({
         create: async (options) => {
           const extState = await loadDomainExtensions()
           const preset = resolvePresetForCreate(options, extState.protocolPresets)
+          const cwd = typeof options?.cwd === 'string' && options.cwd.trim() ? options.cwd.trim() : undefined
           return ctx.sessions.create({
             ...(options?.workspaceId ? { workspaceId: options.workspaceId } : {}),
+            ...(cwd ? { cwd } : {}),
             ...(preset ? { agentPreset: preset } : {}),
           })
+        },
+        streamEvents: async (sessionId, options = {}) => {
+          if (typeof sessionId !== 'string' || !sessionId.trim()) {
+            return { ok: false, events: [], nextSeq: 0, totalTokens: 0, smartZone: 'normal' }
+          }
+          const sid = sessionId.trim()
+          const since = typeof options?.since === 'number' && Number.isFinite(options.since) && options.since >= 0
+            ? Math.floor(options.since)
+            : 0
+          const response = await fetch(`/thoughtdag/api/session-events/${encodeURIComponent(sid)}?since=${since}`, {
+            method: 'GET',
+            credentials: 'same-origin',
+          })
+          const payload = await response.json().catch(() => null)
+          if (!response.ok || !payload) {
+            return {
+              ok: false,
+              status: response.status,
+              events: [],
+              nextSeq: since,
+              totalTokens: 0,
+              smartZone: 'normal',
+              error: payload?.error ?? `读取增量会话事件失败：HTTP ${response.status}`,
+            }
+          }
+          return { ok: true, ...payload }
+        },
+        subagents: {
+          list: async () => {
+            const response = await fetch('/thoughtdag/api/subagents', { method: 'GET', credentials: 'same-origin' })
+            const payload = await response.json().catch(() => null)
+            if (!response.ok || !payload) throw new Error(payload?.error ?? `读取子代理列表失败：HTTP ${response.status}`)
+            return payload
+          },
+          dispatch: async (input) => {
+            const response = await fetch('/thoughtdag/api/subagents/dispatch', {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(input ?? {}),
+            })
+            const payload = await response.json().catch(() => null)
+            if (!response.ok || !payload) {
+              const err = new Error(payload?.error ?? `派发子代理失败：HTTP ${response.status}`)
+              if (payload?.code) err.code = payload.code
+              throw err
+            }
+            return payload
+          },
+          status: async (jobId) => {
+            const response = await fetch(`/thoughtdag/api/subagents/${encodeURIComponent(String(jobId ?? ''))}`, {
+              method: 'GET',
+              credentials: 'same-origin',
+            })
+            const payload = await response.json().catch(() => null)
+            if (!response.ok || !payload) throw new Error(payload?.error ?? `读取子代理状态失败：HTTP ${response.status}`)
+            return payload
+          },
+          cancel: async (jobId) => {
+            const response = await fetch(`/thoughtdag/api/subagents/${encodeURIComponent(String(jobId ?? ''))}/cancel`, {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({}),
+            })
+            const payload = await response.json().catch(() => null)
+            if (!response.ok || !payload) return { ok: false, error: payload?.error ?? `取消子代理失败：HTTP ${response.status}` }
+            return payload
+          },
         },
         cancel: async (sessionId) => {
           if (typeof sessionId !== 'string' || !sessionId.trim()) {
@@ -571,10 +648,27 @@ window.__ModuleLoader__.load({
                 offInteraction = interaction?.kind === 'question' ? interaction.subscribe?.(publish) : undefined
               }
               const question = interaction?.kind === 'question' ? interaction.getSnapshot?.() : undefined
+              const eventEntries = binding.eventSource?.getSnapshot().entries ?? []
+              let lastSeq = 0
+              let tokenCount = 0
+              for (const entry of eventEntries) {
+                const ev = entry?.event
+                if (typeof ev?.seq === 'number' && ev.seq > lastSeq) lastSeq = ev.seq
+                const usage = ev?.data?.usage ?? ev?.data?.message?.usage
+                if (usage && typeof usage === 'object') {
+                  const total = typeof usage.total_tokens === 'number'
+                    ? usage.total_tokens
+                    : (typeof usage.input_tokens === 'number' ? usage.input_tokens : 0)
+                      + (typeof usage.output_tokens === 'number' ? usage.output_tokens : 0)
+                  if (total > 0) tokenCount = total
+                }
+              }
               listener({
                 openState: state.openState, running: state.running, removed: state.removed,
                 error: state.openError?.message ?? null,
-                liveAnswers: liveCanvasAnswers(sessionId, binding.eventSource?.getSnapshot().entries),
+                liveAnswers: liveCanvasAnswers(sessionId, eventEntries),
+                ...(lastSeq > 0 ? { lastSeq } : {}),
+                ...(tokenCount > 0 ? { tokenCount } : {}),
                 interaction: interaction ? {
                   key: interaction.key, kind: interaction.kind, sessionId: interaction.sessionId,
                   toolName: interaction.toolName ?? null, callId: interaction.callId ?? null,
@@ -700,7 +794,37 @@ window.__ModuleLoader__.load({
                 }
                 answeredQuestions.add(callId)
                 publish()
-                await interaction.answer({ answers })
+                try {
+                  await interaction.answer({ answers })
+                } catch (error) {
+                  answeredQuestions.delete(callId)
+                  publish()
+                  throw error
+                }
+              },
+              cancelQuestion: async (key, callId) => {
+                if (released) throw new Error('提问观察已释放')
+                const interaction = pending()
+                const state = interaction?.getSnapshot?.()
+                if (!interaction || interaction.kind !== 'question' || interaction.sessionId !== sessionId
+                  || interaction.key !== key || interaction.callId !== callId || answeredQuestions.has(callId)
+                  || state?.closed || state?.state !== 'open' || state?.channel !== 'waterfall') {
+                  throw new Error('该提问已过期或已取消；请重新读取宿主记录')
+                }
+                answeredQuestions.add(callId)
+                publish()
+                try {
+                  if (typeof interaction.cancel === 'function') {
+                    await interaction.cancel()
+                  } else {
+                    const emptyAnswers = (interaction.questions ?? []).map(q => ({ id: q.id, selected: [] }))
+                    await interaction.answer({ answers: emptyAnswers, cancelled: true })
+                  }
+                } catch (error) {
+                  answeredQuestions.delete(callId)
+                  publish()
+                  throw error
+                }
               },
             }
           } catch (error) { reference.release(); throw error }
@@ -856,8 +980,43 @@ window.__ModuleLoader__.load({
             }
           }
         },
+        openWorkspacePath: async (input) => {
+          const workspaceId = typeof input?.workspaceId === 'string' ? input.workspaceId.trim() : ''
+          const relPath = typeof input?.path === 'string' ? input.path.trim() : '.'
+          if (!workspaceId) {
+            return { ok: false, status: 400, error: '需要有效的工作区标识' }
+          }
+          try {
+            const response = await fetch('/thoughtdag/api/materials/open-path', {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ workspaceId, path: relPath }),
+            })
+            const payload = await response.json().catch(() => null)
+            if (!response.ok || !payload?.ok) {
+              return {
+                ok: false,
+                status: response.status,
+                error: payload?.error ?? `打开工作区路径失败：HTTP ${response.status}`,
+              }
+            }
+            return {
+              ok: true,
+              workspaceId: payload.workspaceId,
+              path: payload.path,
+              resolvedPath: payload.resolvedPath,
+            }
+          } catch (error) {
+            return {
+              ok: false,
+              status: 0,
+              error: error && typeof error.message === 'string' && error.message ? error.message : '打开工作区路径请求失败',
+            }
+          }
+        },
       }
-      const hostApi = { openSession, currentSession, canvasExecution, researchMaterials, openWorkbench: () => ctx.layout.selectPanel(WORKBENCH_PANEL_ID) }
+      const hostApi = { openSession, currentSession, canvasExecution, researchMaterials, subagents: canvasExecution.subagents, openWorkbench: () => ctx.layout.selectPanel(WORKBENCH_PANEL_ID) }
       try { window.__dshThoughtDagHost = hostApi } catch { /* frozen window */ }
 
       // The left Workspaces region is a single-slot hole. A plugin entry at a

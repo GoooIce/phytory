@@ -39,6 +39,7 @@ const CHANNELS = {
   UPDATER_SWITCH_CHANNEL: 'phytory:updater:switch-channel',
   UPDATER_RESPOND_EXPLICIT_QUIT: 'phytory:updater:respond-explicit-quit',
   UPDATER_STATE_CHANGED: 'phytory:updater:state-changed',
+  WORKSPACE_OPEN_PATH: 'phytory:workspace:open-path',
 };
 
 function subscribe(channel, listener) {
@@ -112,5 +113,8 @@ contextBridge.exposeInMainWorld('phytoryDesktop', Object.freeze({
     switchChannel: (channel) => ipcRenderer.invoke(CHANNELS.UPDATER_SWITCH_CHANNEL, channel),
     respondExplicitQuit: (choice) => ipcRenderer.invoke(CHANNELS.UPDATER_RESPOND_EXPLICIT_QUIT, choice),
     onStateChanged: (listener) => subscribe(CHANNELS.UPDATER_STATE_CHANGED, listener),
+  }),
+  workspace: Object.freeze({
+    openPath: (targetPath) => ipcRenderer.invoke(CHANNELS.WORKSPACE_OPEN_PATH, targetPath),
   }),
 }));

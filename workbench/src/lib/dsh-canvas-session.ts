@@ -24,8 +24,19 @@ import { extractAcademicCardsFromTurn, mergeAcademicArtifacts } from './academic
 import { compareRevisionInvariance } from './academic/revision-invariance.ts';
 import { toCanvasModelId } from './dsh-model-id.ts';
 import { classifyModelError, recordModelOutcome } from './dsh-model-health.ts';
-import { listModels, type DshPresetOption, type HostModel } from './host-bridge.ts';
+import {
+  listModels,
+  readSessionEventsSince,
+  type CanvasHostObserver,
+  type CanvasHostSnapshot,
+  type DshPresetOption,
+  type HostModel,
+} from './host-bridge.ts';
 import { getDomainApiBase, getDomainPresets, isScientificPreset } from './domain-extensions.ts';
+import { extractPhytoryRouteCardsFromToolCalls } from '../../../packages/workbench-protocols/src/phytory-route-contract.mjs';
+import { extractSessionQaRounds, type SessionQaRound } from './session-qa-rounds.ts';
+import type { ResearchQuestionAnswer, ResearchQuestionReply } from './canvas-question.ts';
+import { estimateSessionTokensFromLog } from './smart-zone.ts';
 
 export const DEFAULT_DSH_PRESET = 'standard';
 
@@ -160,6 +171,134 @@ async function fetchActiveDatasetVersion(): Promise<string | null> {
 const inFlightTurns = new Set<string>();
 const activeTurnControls = new Map<string, { cancel: () => Promise<{ ok: boolean; error?: string }>; stopPolling: () => void }>();
 const MAX_OBSERVE_WALL_MS = 20 * 60 * 1000; // 20 min ceiling for long scientific / ML runs
+
+export interface LiveSessionQaState {
+  sessionId: string;
+  interaction: CanvasHostSnapshot['interaction'];
+  rounds: SessionQaRound[];
+  replies: ResearchQuestionReply[];
+}
+
+const liveQaByNode = new Map<string, {
+  state: LiveSessionQaState;
+  observer?: CanvasHostObserver;
+  logText: string;
+}>();
+const liveQaListeners = new Set<() => void>();
+
+function emitLiveQaChange(): void {
+  for (const listener of liveQaListeners) {
+    try { listener(); } catch { /* ignore */ }
+  }
+}
+
+export function getLiveSessionQaState(nodeId: string): LiveSessionQaState | null {
+  return liveQaByNode.get(nodeId)?.state ?? null;
+}
+
+export function subscribeLiveSessionQaState(listener: () => void): () => void {
+  liveQaListeners.add(listener);
+  return () => { liveQaListeners.delete(listener); };
+}
+
+function updateLiveQaForNode(
+  nodeId: string,
+  patch: {
+    sessionId?: string;
+    observer?: CanvasHostObserver;
+    interaction?: CanvasHostSnapshot['interaction'];
+    logText?: string;
+    replies?: ResearchQuestionReply[];
+  },
+): SessionQaRound[] {
+  const prev = liveQaByNode.get(nodeId);
+  const sessionId = patch.sessionId ?? prev?.state.sessionId ?? '';
+  const interaction = patch.interaction !== undefined ? patch.interaction : (prev?.state.interaction ?? null);
+  const logText = patch.logText !== undefined ? patch.logText : (prev?.logText ?? '');
+  const replies = patch.replies ?? prev?.state.replies ?? [];
+  const rounds = extractSessionQaRounds({
+    log: logText,
+    activeInteraction: interaction,
+    replies,
+    sessionId,
+  });
+  liveQaByNode.set(nodeId, {
+    observer: patch.observer ?? prev?.observer,
+    logText,
+    state: { sessionId, interaction, rounds, replies },
+  });
+  emitLiveQaChange();
+  return rounds;
+}
+
+export async function answerLiveSessionQuestion(
+  nodeId: string,
+  key: string,
+  callId: string,
+  answers: ResearchQuestionAnswer[],
+): Promise<void> {
+  const entry = liveQaByNode.get(nodeId);
+  if (!entry?.observer?.answerQuestion) {
+    throw new Error('当前会话未连接实时提问通道，请先刷新或打开宿主会话。');
+  }
+  const reply: ResearchQuestionReply = {
+    key,
+    sessionId: entry.state.sessionId,
+    requestId: nodeId,
+    callId,
+    answers: structuredClone(answers),
+    state: 'submitting',
+  };
+  const nextReplies = [...entry.state.replies.filter(r => r.callId !== callId), reply];
+  updateLiveQaForNode(nodeId, { replies: nextReplies });
+  try {
+    await entry.observer.answerQuestion(key, callId, answers);
+    const submittedReplies = nextReplies.map(r => r.callId === callId ? { ...r, state: 'recorded' as const } : r);
+    const rounds = updateLiveQaForNode(nodeId, { replies: submittedReplies, interaction: null });
+    const wb = useWorkbench.getState();
+    wb.updateNodeData(nodeId, { sessionQaRounds: rounds, dshTurnState: 'running' }, false);
+  } catch (error) {
+    const failedReplies = nextReplies.filter(r => r.callId !== callId);
+    updateLiveQaForNode(nodeId, { replies: failedReplies });
+    throw error;
+  }
+}
+
+export async function cancelLiveSessionQuestion(
+  nodeId: string,
+  key: string,
+  callId: string,
+): Promise<void> {
+  const entry = liveQaByNode.get(nodeId);
+  if (!entry?.observer) {
+    throw new Error('当前会话未连接实时提问通道，无法取消提问。');
+  }
+  const reply: ResearchQuestionReply = {
+    key,
+    sessionId: entry.state.sessionId,
+    requestId: nodeId,
+    callId,
+    answers: [],
+    state: 'cancelled',
+  };
+  const nextReplies = [...entry.state.replies.filter(r => r.callId !== callId), reply];
+  updateLiveQaForNode(nodeId, { replies: nextReplies });
+  try {
+    if (typeof entry.observer.cancelQuestion === 'function') {
+      await entry.observer.cancelQuestion(key, callId);
+    } else if (typeof entry.observer.answerQuestion === 'function') {
+      const qs = entry.state.interaction?.questions ?? [];
+      await entry.observer.answerQuestion(key, callId, qs.map(q => ({ id: q.id, selected: [] })));
+    }
+    const rounds = updateLiveQaForNode(nodeId, { replies: nextReplies, interaction: null });
+    const wb = useWorkbench.getState();
+    wb.updateNodeData(nodeId, { sessionQaRounds: rounds, dshTurnState: 'running' }, false);
+  } catch (error) {
+    const revertedReplies = nextReplies.filter(r => r.callId !== callId);
+    updateLiveQaForNode(nodeId, { replies: revertedReplies });
+    throw error;
+  }
+}
 
 export interface RunningTurnTrailEntry {
   seq: number;
@@ -354,12 +493,28 @@ async function applyCompletedTurnToNode(input: {
   turn: SessionTurn | null;
   status: 'completed' | 'ended';
   latestLiveText?: string;
+  logText?: string;
+  tokenCount?: number;
   fallbackBaseline?: WorkbenchNode['data']['revisionBaseline'];
   patchNode: (patch: Partial<WorkbenchNode['data']>, markEdges?: boolean) => Promise<void>;
 }): Promise<void> {
-  const { projectId, nodeId, sessionId, workspaceId, turn, status, latestLiveText = '', fallbackBaseline, patchNode } = input;
+  const { projectId, nodeId, sessionId, workspaceId, turn, status, latestLiveText = '', logText, tokenCount, fallbackBaseline, patchNode } = input;
   const projected = turn ? evidenceForTurn(turn, sessionId) : null;
   const analysisCharts = turn ? extractAnalysisChartsFromTurn(turn) : [];
+  const phytoryRouteCards = turn ? extractPhytoryRouteCardsFromToolCalls(turn.tools) : [];
+  const qaEntry = liveQaByNode.get(nodeId);
+  const completedRounds = logText || qaEntry
+    ? extractSessionQaRounds({
+      log: logText ?? qaEntry?.logText ?? '',
+      activeInteraction: null,
+      replies: qaEntry?.state.replies ?? [],
+      sessionId,
+    })
+    : [];
+  const computedTokens = Math.max(
+    tokenCount ?? 0,
+    estimateSessionTokensFromLog(logText),
+  );
   const academic = turn
     ? extractAcademicCardsFromTurn(turn)
     : { literatureAudits: [], paperReviews: [], academicArtifacts: [] };
@@ -446,12 +601,17 @@ async function applyCompletedTurnToNode(input: {
       ? { revisionInvarianceCheck: revisionInvarianceCheck as unknown as Record<string, unknown> }
       : {}),
     ...(mergedArtifacts.length > 0 ? { academicArtifacts: mergedArtifacts } : {}),
+    ...(phytoryRouteCards.length > 0 ? { phytoryRouteCards } : {}),
+    ...(completedRounds.length > 0 ? { sessionQaRounds: completedRounds } : {}),
+    ...(computedTokens > 0 ? { tokenCount: computedTokens } : {}),
     importIdentity: admission ?? undefined,
     importTurn: turn?.turn ?? undefined,
     dshTurnSeq: turn?.endSeq,
     dshTurnState: status === 'completed' ? 'completed' : 'error',
     dshTurnError: status === 'ended' ? (turn?.endError ?? turn?.endReason ?? '执行异常结束') : undefined,
     canvasAnswerLive: false,
+    phaseBoundaryReady: status === 'completed',
+    phaseBoundaryDismissed: false,
   });
   if (shouldAutoProjectCharts && chartIntent) {
     await updateCanvasProject(projectId, graph => {
@@ -475,7 +635,7 @@ async function applyCompletedTurnToNode(input: {
 export async function sendDshTurn(
   nodeId: string,
   rawQuestion: string,
-  options?: { preset?: string; model?: string; resumeSessionId?: string; preserveQuestion?: boolean },
+  options?: { preset?: string; model?: string; resumeSessionId?: string; preserveQuestion?: boolean; cwd?: string },
 ): Promise<void> {
   const question = rawQuestion.trim();
   if (!question) throw new Error('请输入问题内容');
@@ -594,6 +754,7 @@ export async function sendDshTurn(
       dshTurnState: 'running',
       dshTurnError: undefined,
       canvasAnswerLive: true,
+      phaseBoundaryReady: false,
       ...(researchSendSnapshot ? { researchSendSnapshot } : {}),
     }, false);
 
@@ -618,6 +779,7 @@ export async function sendDshTurn(
     };
 
     try {
+      const customCwd = typeof options?.cwd === 'string' && options.cwd.trim() ? options.cwd.trim() : undefined;
       if (strategy.kind === 'continue') {
         sessionId = strategy.sessionId;
       } else if (strategy.kind === 'fork' && adapter.fork) {
@@ -625,38 +787,58 @@ export async function sendDshTurn(
           sessionId = await adapter.fork({ sessionId: strategy.parentSessionId, atSeq: strategy.atSeq });
         } catch {
           // Fallback cleanly to a fresh session with compiled context if host fork rejects.
-          sessionId = await adapter.create({ agentPreset: preset, workspaceId });
+          sessionId = await adapter.create({ agentPreset: preset, workspaceId, ...(customCwd ? { cwd: customCwd } : {}) });
         }
       } else {
-        sessionId = await adapter.create({ agentPreset: preset, workspaceId });
+        sessionId = await adapter.create({ agentPreset: preset, workspaceId, ...(customCwd ? { cwd: customCwd } : {}) });
       }
 
       await patchNode({ dshSessionId: sessionId });
 
       let activeRequestId = '';
       let latestLiveText = '';
+      let latestTokenCount = node.data.tokenCount ?? 0;
       let sawRunning = false;
       let triggerImmediatePoll: (() => void) | null = null;
 
       observer = await adapter.observe(sessionId, snapshot => {
         if (settled) return;
         if (snapshot.running) sawRunning = true;
+        if (typeof snapshot.tokenCount === 'number' && snapshot.tokenCount > latestTokenCount) {
+          latestTokenCount = snapshot.tokenCount;
+        }
         const waiting = Boolean(snapshot.interaction?.answerable);
         const liveText = snapshot.liveAnswers?.at(-1)?.text ?? '';
+        const qaRounds = snapshot.interaction?.kind === 'question'
+          ? updateLiveQaForNode(nodeId, {
+            sessionId,
+            observer,
+            interaction: snapshot.interaction,
+          })
+          : null;
         if (liveText && liveText !== latestLiveText) {
           latestLiveText = liveText;
           patchNodeLive({
             response: liveText,
             dshTurnState: waiting ? 'waiting' : 'running',
             canvasAnswerLive: true,
+            ...(latestTokenCount > 0 ? { tokenCount: latestTokenCount } : {}),
+            ...(qaRounds ? { sessionQaRounds: qaRounds } : {}),
           });
-        } else if (waiting) {
-          patchNodeLive({ dshTurnState: 'waiting' });
+        } else if (waiting || qaRounds) {
+          patchNodeLive({
+            dshTurnState: waiting ? 'waiting' : 'running',
+            ...(latestTokenCount > 0 ? { tokenCount: latestTokenCount } : {}),
+            ...(qaRounds ? { sessionQaRounds: qaRounds } : {}),
+          });
+        } else if (latestTokenCount > 0) {
+          patchNodeLive({ tokenCount: latestTokenCount });
         }
         if (sawRunning && !snapshot.running && activeRequestId) {
           triggerImmediatePoll?.();
         }
       });
+      updateLiveQaForNode(nodeId, { sessionId, observer });
 
       const result = await observer.submit(
         promptText,
@@ -686,19 +868,49 @@ export async function sendDshTurn(
         stopPolling: releaseObserver,
       });
 
-      // Observe turn completion & attach validated EvidenceRecord in-place on the SAME card.
-      // Adaptive liveness-aware polling: never prematurely kills active long-running scientific/ML turns.
+      // Observe turn completion using incremental session event cursor when available,
+      // falling back to full log read only if the host incremental route is unavailable.
       const startedAt = Date.now();
       let lastLogLen = 0;
       let lastActivityAt = startedAt;
+      let incrementalSeq = 0;
+      let incrementalLines: string[] = [];
+      let incrementalSupported = true;
       const pollCompletion = async () => {
         if (settled) return;
         try {
-          const log = await readCanvasExecutionLog(sessionId);
+          let log = '';
+          if (incrementalSupported) {
+            const delta = await readSessionEventsSince(sessionId, incrementalSeq).catch(() => null);
+            if (delta?.ok) {
+              if (incrementalLines.length === 0 && delta.header) {
+                incrementalLines.push(JSON.stringify(delta.header));
+              }
+              for (const ev of delta.events) {
+                incrementalLines.push(JSON.stringify(ev));
+              }
+              incrementalSeq = Math.max(incrementalSeq, delta.nextSeq);
+              if (delta.totalTokens > latestTokenCount) {
+                latestTokenCount = delta.totalTokens;
+              }
+              log = incrementalLines.join('\n');
+            } else {
+              incrementalSupported = false;
+              incrementalLines = [];
+              log = await readCanvasExecutionLog(sessionId);
+            }
+          } else {
+            log = await readCanvasExecutionLog(sessionId);
+          }
+
+          const logTokens = estimateSessionTokensFromLog(log);
+          if (logTokens > latestTokenCount) latestTokenCount = logTokens;
+
           if (log.length !== lastLogLen) {
             lastLogLen = log.length;
             lastActivityAt = Date.now();
           }
+          const qaRounds = updateLiveQaForNode(nodeId, { sessionId, logText: log });
           const obs = observeExecution(log, activeRequestId);
           const turn = obs.turn;
           if (obs.status === 'completed' || obs.status === 'ended') {
@@ -711,6 +923,8 @@ export async function sendDshTurn(
               turn,
               status: obs.status,
               latestLiveText,
+              logText: log,
+              tokenCount: latestTokenCount,
               fallbackBaseline: node.data.revisionBaseline,
               patchNode,
             });
@@ -719,11 +933,15 @@ export async function sendDshTurn(
           const liveActivity = summarizeRunningTurnActivity(log, turn);
           const trail = extractRunningTurnTrail(log, turn, 6);
           setNodeTurnTrail(nodeId, trail);
-          if (liveActivity) {
-            if (liveActivity.includes('HTTP 429')) {
+          if (liveActivity || latestTokenCount > 0 || qaRounds.length > 0) {
+            if (liveActivity?.includes('HTTP 429')) {
               recordModelOutcome(model, { status: 'rate_limited', reason: '近期触发限流（HTTP 429）' });
             }
-            patchNodeLive({ summary: liveActivity });
+            patchNodeLive({
+              ...(liveActivity ? { summary: liveActivity } : {}),
+              ...(latestTokenCount > 0 ? { tokenCount: latestTokenCount } : {}),
+              ...(qaRounds.length > 0 ? { sessionQaRounds: qaRounds } : {}),
+            });
           }
         } catch { /* retry transiently */ }
         const elapsedMs = Date.now() - startedAt;
@@ -852,6 +1070,7 @@ export async function syncDshTurnFromSession(nodeId: string): Promise<'completed
       sessionId,
       turn: targetTurn,
       status,
+      logText: log,
       fallbackBaseline: node.data.revisionBaseline,
       patchNode,
     });

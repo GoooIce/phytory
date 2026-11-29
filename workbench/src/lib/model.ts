@@ -20,6 +20,8 @@ import type {
   WorkItemParseError,
   WorkItemRecord,
 } from '../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
+import type { PhytoryRouteCardPayload } from '../../../packages/workbench-protocols/src/phytory-route-contract.mjs';
+import type { SessionQaRound } from './session-qa-rounds.ts';
 
 export interface WorkItemProjectionPayload {
   item: WorkItemRecord;
@@ -195,6 +197,11 @@ export interface WorkbenchNodeData {
   reader?: { entryId?: string | null; pages?: Record<string, number> };
   columnSelections?: Array<{ sheet: string; indices: number[] }>;
   dbSelections?: Array<{ table: string; columns?: string[] }>;
+  /** Spec #33 / Ticket #37: structured `/ask-phytory` route action cards, multi-turn Q&A history, and Phase Boundary state. */
+  phytoryRouteCards?: PhytoryRouteCardPayload[];
+  sessionQaRounds?: SessionQaRound[];
+  phaseBoundaryReady?: boolean;
+  phaseBoundaryDismissed?: boolean;
   /** Spec #33 / ADR-0003: persisted view-only foreign keys (never Markdown truth). */
   workItemId?: string;
   phytoryRegionId?: string;
@@ -576,6 +583,10 @@ function nodeData(data: RawRecord): WorkbenchNodeData {
     ...(typeof data.sessionCopyRemoved === 'boolean' ? { sessionCopyRemoved: data.sessionCopyRemoved } : {}),
     ...(text(data.hypothesisId) === null ? {} : { hypothesisId: text(data.hypothesisId) as string }),
     ...(text(data.answeredByNodeId) === null ? {} : { answeredByNodeId: text(data.answeredByNodeId) as string }),
+    ...(Array.isArray(data.phytoryRouteCards) ? { phytoryRouteCards: data.phytoryRouteCards as PhytoryRouteCardPayload[] } : {}),
+    ...(Array.isArray(data.sessionQaRounds) ? { sessionQaRounds: data.sessionQaRounds as SessionQaRound[] } : {}),
+    ...(typeof data.phaseBoundaryReady === 'boolean' ? { phaseBoundaryReady: data.phaseBoundaryReady } : {}),
+    ...(typeof data.phaseBoundaryDismissed === 'boolean' ? { phaseBoundaryDismissed: data.phaseBoundaryDismissed } : {}),
     ...(text(data.workItemId) === null ? {} : { workItemId: text(data.workItemId) as string }),
     ...(text(data.phytoryRegionId) === null ? {} : { phytoryRegionId: text(data.phytoryRegionId) as string }),
     ...(text(data.phytoryPinnedArtifactPath) === null ? {} : { phytoryPinnedArtifactPath: text(data.phytoryPinnedArtifactPath) as string }),

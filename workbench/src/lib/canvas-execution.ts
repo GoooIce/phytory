@@ -11,7 +11,7 @@ import { listCanvasExecutions, persistCanvasExecution } from './canvas-execution
 import { observeExecution, type ExecutionObservation } from './execution-observation.ts';
 import { hostJson, type ResearchTaskStatus, type CanvasHostObserver, type CanvasHostSnapshot } from './host-bridge.ts';
 import { prepareApprovalDecision, reconcileApprovalDecision, type CanvasApprovalDecision } from './canvas-approval.ts';
-import { prepareQuestionAnswer, reconcileQuestionReply, type ResearchQuestionAnswer } from './canvas-question.ts';
+import { canvasQuestionCard, prepareQuestionAnswer, reconcileQuestionReplies, upsertExecutionQuestionReply, type ResearchQuestionAnswer } from './canvas-question.ts';
 import { projectResearchInvestigation, type ResearchInvestigationProjection } from './research-investigation.ts';
 import { attachInvestigationArtifacts } from './canvas-investigation.ts';
 import { researchRevisionIssue } from './research-revision.ts';
@@ -126,8 +126,10 @@ async function read(job: Job) {
     job.failures = 0;
     const observed = job.observation;
     const turn = observed.turn;
+    const reconciledReplies = reconcileQuestionReplies(job);
+    const latestReconciledReply = reconciledReplies.at(-1);
     const next: CanvasExecution = { ...job.execution, observation: observed.status,
-      ...(job.execution.questionReply ? { questionReply: reconcileQuestionReply(job) } : {}),
+      ...(latestReconciledReply ? { questionReply: latestReconciledReply, questionReplies: reconciledReplies } : {}),
       ...(taskStatus ? { taskStatus } : {}),
       ...(turn ? { delivery: 'accepted' as const, userMessageId: observed.userMessageId,
         turn: turn.turn ?? undefined, turnSeq: observed.turnSeq, endSeq: turn.endSeq, endReason: turn.endReason } : {}) };
@@ -383,7 +385,7 @@ export async function answerCanvasQuestion(projectId: string, nodeId: string, ke
   const job = jobs.get(executionKey(projectId, nodeId));
   if (!job?.observer?.answerQuestion) throw new Error('当前宿主不支持在此回复');
   const submission = prepareQuestionAnswer(job, key, answers);
-  job.execution = { ...job.execution, questionReply: submission };
+  job.execution = { ...job.execution, ...upsertExecutionQuestionReply(job.execution, submission) };
   if (!(await save(job))) throw new Error('原请求已删除；回复未发送');
   try {
     if (job.execution.task) {
@@ -391,9 +393,39 @@ export async function answerCanvasQuestion(projectId: string, nodeId: string, ke
       if (reconcileResearchTaskStatus(job.execution.taskStatus, status).status !== 'active' || status.requestId !== submission.requestId) throw new Error('研究任务已结束或状态未知；未回复');
     }
     await job.observer.answerQuestion(key, submission.callId, submission.answers);
-    job.execution = { ...job.execution, questionReply: { ...submission, state: 'submitted' } };
+    job.execution = { ...job.execution, ...upsertExecutionQuestionReply(job.execution, { ...submission, state: 'submitted' }) };
   } catch (error) {
-    job.execution = { ...job.execution, questionReply: { ...submission, state: 'unknown', error: message(error) } };
+    job.execution = { ...job.execution, ...upsertExecutionQuestionReply(job.execution, { ...submission, state: 'unknown', error: message(error) }) };
+  }
+  await save(job);
+  void read(job);
+}
+
+export async function cancelCanvasQuestion(projectId: string, nodeId: string, key: string) {
+  const job = jobs.get(executionKey(projectId, nodeId));
+  if (!job?.observer) throw new Error('当前宿主不支持取消提问');
+  const card = canvasQuestionCard(job);
+  if (!card?.answerable || card.key !== key || !job.execution.requestId) {
+    throw new Error('此提问已失效或归属未确认；请重新读取');
+  }
+  const cancellation = {
+    key,
+    sessionId: card.sessionId,
+    requestId: job.execution.requestId,
+    callId: card.callId,
+    answers: card.questions.map(q => ({ id: q.id, selected: [] })),
+    state: 'cancelled' as const,
+  };
+  job.execution = { ...job.execution, ...upsertExecutionQuestionReply(job.execution, cancellation) };
+  if (!(await save(job))) throw new Error('原请求已删除；未取消');
+  try {
+    if (typeof job.observer.cancelQuestion === 'function') {
+      await job.observer.cancelQuestion(key, card.callId);
+    } else if (typeof job.observer.answerQuestion === 'function') {
+      await job.observer.answerQuestion(key, card.callId, cancellation.answers);
+    }
+  } catch (error) {
+    job.execution = { ...job.execution, ...upsertExecutionQuestionReply(job.execution, { ...cancellation, state: 'unknown', error: message(error) }) };
   }
   await save(job);
   void read(job);

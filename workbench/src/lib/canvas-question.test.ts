@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { canvasQuestionCard, prepareQuestionAnswer, reconcileQuestionReply } from './canvas-question.ts';
+import { canvasQuestionCard, prepareQuestionAnswer, reconcileQuestionReplies, reconcileQuestionReply, upsertExecutionQuestionReply } from './canvas-question.ts';
 import type { CanvasExecutionView } from './canvas-execution.ts';
 
 const questions = [{ id: 'condition', question: '选择哪种条件？', options: [{ label: 'ln' }, { label: 'nn' }] }];
@@ -109,4 +109,53 @@ test('skip is explicit, malformed or duplicate answers never reach the native an
   const submission = prepareQuestionAnswer(view, 'question:s:c', [{ id: 'condition', selected: ['nn'] }]);
   assert.equal(canvasQuestionCard({ ...view, execution: { ...view.execution, questionReply: submission } })?.answerable, false);
   assert.throws(() => prepareQuestionAnswer(view, 'stale-key', [{ id: 'condition', selected: ['ln'] }]));
+});
+
+test('multi-turn ask_user_question allows unlimited sequential callIds on one continuous session', () => {
+  const q1Reply = prepareQuestionAnswer(view, 'question:s:c', [{ id: 'condition', selected: ['ln'] }]);
+  const q2 = [{ id: 'depth', question: '第 2 轮：是否同时验证边界？', options: [{ label: '是' }, { label: '否' }] }];
+  const round2Log = [
+    view.log,
+    JSON.stringify({ type: 'tool/result', seq: 4, data: { message: { toolCallId: 'c', source: { kind: 'tool', callId: 'c' }, isError: false, content: [{ type: 'text', text: JSON.stringify({ answers: q1Reply.answers }) }] } } }),
+    JSON.stringify({ type: 'tool/call', seq: 5, data: { callId: 'c2', name: 'ask_user_question', arguments: JSON.stringify({ questions: q2 }) } }),
+  ].join('\n');
+
+  const round2View: CanvasExecutionView = {
+    ...view,
+    execution: {
+      ...view.execution,
+      ...upsertExecutionQuestionReply(view.execution, { ...q1Reply, state: 'recorded' }),
+    },
+    host: {
+      ...view.host!,
+      interaction: {
+        key: 'question:s:c2',
+        kind: 'question',
+        sessionId: 's',
+        callId: 'c2',
+        toolName: 'ask_user_question',
+        reason: null,
+        answerable: true,
+        questions: q2,
+        questionState: 'open',
+      },
+    },
+    log: round2Log,
+  };
+
+  // Round 2 with a new callId must be answerable even though Round 1 was already recorded!
+  assert.equal(canvasQuestionCard(round2View)?.answerable, true);
+  const q2Reply = prepareQuestionAnswer(round2View, 'question:s:c2', [{ id: 'depth', selected: ['是'] }]);
+  const withTwo = {
+    ...round2View,
+    execution: {
+      ...round2View.execution,
+      ...upsertExecutionQuestionReply(round2View.execution, q2Reply),
+    },
+    log: `${round2Log}\n${JSON.stringify({ type: 'tool/result', seq: 6, data: { message: { toolCallId: 'c2', source: { kind: 'tool', callId: 'c2' }, isError: false, content: [{ type: 'text', text: JSON.stringify({ answers: q2Reply.answers }) }] } } })}`,
+  };
+  const reconciled = reconcileQuestionReplies(withTwo);
+  assert.equal(reconciled.length, 2);
+  assert.equal(reconciled[0].state, 'recorded');
+  assert.equal(reconciled[1].state, 'recorded');
 });

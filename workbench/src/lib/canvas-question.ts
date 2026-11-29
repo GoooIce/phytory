@@ -5,8 +5,11 @@ export interface ResearchQuestion {
   question: string;
   header?: string;
   detail?: string;
-  options?: { label: string; description?: string }[];
+  options?: { label: string; description?: string; recommended?: boolean }[];
   multiSelect?: boolean;
+  recommendedOption?: string;
+  recommendedOptions?: string[];
+  recommendationRationale?: string;
 }
 export interface ResearchQuestionAnswer { id: string; selected: string[]; custom?: string }
 export interface ResearchQuestionReply {
@@ -15,14 +18,35 @@ export interface ResearchQuestionReply {
   requestId: string;
   callId: string;
   answers: ResearchQuestionAnswer[];
-  state: 'submitting' | 'submitted' | 'recorded' | 'unknown';
+  state: 'submitting' | 'submitted' | 'recorded' | 'cancelled' | 'unknown';
   error?: string;
 }
 
-export function reconcileQuestionReply(view: CanvasExecutionView): ResearchQuestionReply | undefined {
-  const reply = view.execution.questionReply;
+export function listExecutionQuestionReplies(execution: CanvasExecutionView['execution']): ResearchQuestionReply[] {
+  const list = Array.isArray(execution.questionReplies) ? [...execution.questionReplies] : [];
+  if (execution.questionReply && !list.some(item => item.callId === execution.questionReply!.callId)) {
+    list.push(execution.questionReply);
+  }
+  return list;
+}
+
+export function upsertExecutionQuestionReply(
+  execution: CanvasExecutionView['execution'],
+  reply: ResearchQuestionReply,
+): Pick<CanvasExecutionView['execution'], 'questionReply' | 'questionReplies'> {
+  const list = listExecutionQuestionReplies(execution);
+  const idx = list.findIndex(item => item.callId === reply.callId);
+  if (idx >= 0) list[idx] = reply;
+  else list.push(reply);
+  return {
+    questionReply: reply,
+    questionReplies: list,
+  };
+}
+
+function reconcileSingleReply(view: CanvasExecutionView, reply: ResearchQuestionReply): ResearchQuestionReply {
   const turn = view.observation?.turn;
-  if (!reply || view.observation?.sessionId !== reply.sessionId || turn?.requestId !== reply.requestId || turn.startSeq === undefined) return reply;
+  if (view.observation?.sessionId !== reply.sessionId || turn?.requestId !== reply.requestId || turn.startSeq === undefined) return reply;
   const calls: { seq: number; name: string }[] = [];
   const results: { seq: number; message: any }[] = [];
   for (const line of (view.log ?? '').split('\n')) {
@@ -48,6 +72,9 @@ export function reconcileQuestionReply(view: CanvasExecutionView): ResearchQuest
   try {
     const text = message.content?.filter((part: { type: string }) => part.type === 'text').map((part: { text: string }) => part.text).join('');
     const result = JSON.parse(text);
+    if (reply.state === 'cancelled' && result.cancelled === true) {
+      return { ...reply, state: 'cancelled', error: undefined };
+    }
     // Native service strips blank custom text; compare the canonical batch.
     const canonical = (answers: ResearchQuestionAnswer[]) => answers.map(item => ({ id: item.id, selected: item.selected,
       ...(item.custom?.trim() ? { custom: item.custom } : {}) }));
@@ -56,6 +83,16 @@ export function reconcileQuestionReply(view: CanvasExecutionView): ResearchQuest
     }
   } catch { /* only a complete matching native result acknowledges delivery */ }
   return unknown;
+}
+
+export function reconcileQuestionReply(view: CanvasExecutionView): ResearchQuestionReply | undefined {
+  const reply = view.execution.questionReply;
+  if (!reply) return undefined;
+  return reconcileSingleReply(view, reply);
+}
+
+export function reconcileQuestionReplies(view: CanvasExecutionView): ResearchQuestionReply[] {
+  return listExecutionQuestionReplies(view.execution).map(reply => reconcileSingleReply(view, reply));
 }
 
 /** Native questions are control records. Only a logged call in this exact
@@ -85,11 +122,12 @@ export function canvasQuestionCard(view: CanvasExecutionView | undefined) {
   const exact = execution.sessionId === pending.sessionId && execution.sessionId === observation?.sessionId
     && execution.requestId && execution.requestId === turn?.requestId && execution.userMessageId
     && execution.userMessageId === turn?.userMessageId && execution.userMessageId === observation?.userMessageId;
+  const alreadyReplied = listExecutionQuestionReplies(execution).some(item => item.callId === pending.callId);
   return { ...pending, questions: pending.questions, callId: pending.callId,
     answerable: Boolean(exact && logged && pending.answerable && pending.questionState === 'open'
       && turn?.endSeq === undefined && !view.readError && !view.orphaned && !view.host?.removed && !view.host?.error
       && (!execution.task || execution.taskStatus?.status === 'active')
-      && execution.questionReply?.callId !== pending.callId),
+      && !alreadyReplied),
   };
 }
 

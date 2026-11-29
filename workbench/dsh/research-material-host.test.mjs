@@ -466,3 +466,53 @@ test('GET /thoughtdag/api/materials/workspace-read 读取工作区白名单文�
   assert.equal((await callRead('workspaceId=ws-1&path=research%2Fliterature-reviews%2Fsummary.md', { host: 'evil.example' })).status, 403)
   assert.equal((await callRead('workspaceId=ws-1&path=research%2Fliterature-reviews%2Fsummary.md', { host: 'localhost:3080', origin: 'http://evil.example' })).status, 403)
 })
+
+test('POST /thoughtdag/api/materials/open-path opens verified workspace files/dirs and rejects escapes or symlinks', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'phytory-open-path-'))
+  const wsDir = join(root, 'ws')
+  const outside = join(root, 'outside.md')
+  await mkdir(join(wsDir, '.phytory', 'work', 'triage'), { recursive: true })
+  await writeFile(join(wsDir, '.phytory', 'work', 'triage', '01-item.md'), '# Item\n', 'utf8')
+  await writeFile(outside, 'secret\n', 'utf8')
+  await symlink(outside, join(wsDir, 'escape.md'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+
+  const openedTargets = []
+  const handler = createMaterialsHandler({
+    workspaceRegistry: { get: id => (id === 'ws-open' ? { id: 'ws-open', path: wsDir } : undefined) },
+  }, {
+    openPath: async target => { openedTargets.push(target) },
+  })
+
+  const callOpen = async (body, headers = { host: 'localhost:3080', origin: 'http://localhost:3080' }) => {
+    const raw = Buffer.from(JSON.stringify(body), 'utf8')
+    const req = {
+      method: 'POST',
+      url: '/thoughtdag/api/materials/open-path',
+      headers,
+      async *[Symbol.asyncIterator]() { yield raw },
+    }
+    const res = {
+      status: 0,
+      headers: {},
+      body: null,
+      writeHead(s, h) { this.status = s; this.headers = h },
+      end(b) { this.body = b ? JSON.parse(b) : null },
+    }
+    await handler(req, res)
+    return res
+  }
+
+  const okFile = await callOpen({ workspaceId: 'ws-open', path: '.phytory/work/triage/01-item.md' })
+  assert.equal(okFile.status, 200)
+  assert.equal(okFile.body.ok, true)
+  assert.equal(openedTargets.length, 1)
+
+  const okDir = await callOpen({ workspaceId: 'ws-open', path: '.' })
+  assert.equal(okDir.status, 200)
+  assert.equal(openedTargets.length, 2)
+
+  assert.equal((await callOpen({ workspaceId: 'ws-open', path: '../outside.md' })).status, 400)
+  assert.equal((await callOpen({ workspaceId: 'ws-open', path: 'escape.md' })).status, 403)
+  assert.equal((await callOpen({ workspaceId: 'ws-open', path: 'missing.md' })).status, 404)
+})
