@@ -49,6 +49,8 @@ import { ThoughtNodeCard } from './nodes/ThoughtNodeCard.tsx';
 import { WorkItemNodeCard } from './nodes/WorkItemNodeCard.tsx';
 import { WorkItemPromotionDialog } from './WorkItemPromotionDialog.tsx';
 import { WorkspaceInitDialog } from './WorkspaceInitDialog.tsx';
+import { PhytoryQuestionnairePanel } from './PhytoryQuestionnairePanel.tsx';
+import { PhytoryWizardDrawer } from './PhytoryWizardDrawer.tsx';
 import { inheritedCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
 import { computeSpotlightDimmed, isWorkItemProjectionNode } from '../lib/phytory-projection.ts';
 import { fetchPhytorySnapshot, subscribePhytoryEvents } from '../lib/phytory-work-client.ts';
@@ -1451,6 +1453,8 @@ function CanvasSurface() {
       />
       <WorkspaceInitDialog />
       <WorkItemPromotionDialog />
+      <PhytoryQuestionnairePanel />
+      <PhytoryWizardDrawer />
     </div>
     </CanvasDraftActions.Provider>
   );
