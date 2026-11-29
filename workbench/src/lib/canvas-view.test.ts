@@ -29,3 +29,54 @@ test('denied persistence still restores each project during this page and never 
   assert.deepEqual(history.restore('A', [{ id: 'a' }]), { selectedId: 'a', selectedIds: ['a'],
     viewport: { x: 12, y: 34, zoom: 1 }, restoredViewport: true });
 });
+
+test('legacy persisted project views normalize map/glyph zoom tiers to overview and clamp zoom to 0.25-2.0', () => {
+  const values = new Map<string, string>();
+  const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); } };
+  values.set('thoughtdag.workbench.view:legacy-map', JSON.stringify({
+    projectId: 'legacy-map',
+    selectedId: 'n1',
+    selectedIds: ['n1'],
+    viewport: { x: 40, y: 60, zoom: 0.8 },
+    restoredViewport: true,
+    zoomTier: 'map',
+  }));
+  values.set('thoughtdag.workbench.view:legacy-glyph', JSON.stringify({
+    projectId: 'legacy-glyph',
+    selectedId: null,
+    selectedIds: [],
+    viewport: { x: -10, y: 20, zoom: 0.2 },
+    restoredViewport: true,
+    zoomTier: 'glyph',
+  }));
+  values.set('thoughtdag.workbench.view:legacy-bad', JSON.stringify({
+    projectId: 'legacy-bad',
+    selectedId: null,
+    selectedIds: [],
+    viewport: { x: 0, y: 0, zoom: 1.0 },
+    restoredViewport: true,
+    zoomTier: 'unknown-tier',
+  }));
+  const history = new CanvasViewHistory(storage);
+  assert.deepEqual(history.restore('legacy-map', [{ id: 'n1' }]), {
+    selectedId: 'n1',
+    selectedIds: ['n1'],
+    viewport: { x: 40, y: 60, zoom: 0.8 },
+    restoredViewport: true,
+    zoomTier: 'overview',
+  });
+  assert.deepEqual(history.restore('legacy-glyph', []), {
+    selectedId: null,
+    selectedIds: [],
+    viewport: { x: -10, y: 20, zoom: 0.25 },
+    restoredViewport: true,
+    zoomTier: 'overview',
+  });
+  assert.deepEqual(history.restore('legacy-bad', []), {
+    selectedId: null,
+    selectedIds: [],
+    viewport: { x: 0, y: 0, zoom: 1.0 },
+    restoredViewport: true,
+    zoomTier: 'work',
+  });
+});

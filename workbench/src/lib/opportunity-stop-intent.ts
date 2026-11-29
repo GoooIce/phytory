@@ -46,8 +46,8 @@ export function registerOpportunityStop(projectId: string, nodeId: string, attem
   return () => { if (live.get(id) === entry) live.delete(id); };
 }
 
-/** Validate the entire selected set before signaling any live attempt. */
-export function requestOpportunityStop(projectId: string, targets?: readonly OpportunityStopTarget[]): void {
+/** Validate the entire selected set without signaling any live attempt yet. */
+export function validateOpportunityStop(projectId: string, targets?: readonly OpportunityStopTarget[]): Registration[] {
   const selected = [...live.values()].filter(entry => entry.projectId === projectId
     && (!targets || targets.some(target => target.nodeId === entry.nodeId)));
   if (targets && selected.some(entry => targets.some(target => target.nodeId === entry.nodeId
@@ -55,6 +55,12 @@ export function requestOpportunityStop(projectId: string, targets?: readonly Opp
       || target.execution && opportunityBindingsConflict(target.execution, entry.current()))))) {
     throw new Error('原生研究身份已变化；保留原请求。');
   }
+  return selected;
+}
+
+/** Validate the entire selected set before signaling any live attempt. */
+export function requestOpportunityStop(projectId: string, targets?: readonly OpportunityStopTarget[]): void {
+  const selected = validateOpportunityStop(projectId, targets);
   for (const entry of selected) entry.stop();
 }
 

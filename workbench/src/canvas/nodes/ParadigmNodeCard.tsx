@@ -54,18 +54,15 @@ export function ParadigmNodeCard({ id, data, selected }: WorkbenchCardProps) {
           useWorkbench.getState().select(id);
         } else if (event.key === 'Delete' || event.key === 'Backspace') {
           event.preventDefault();
-          deleteNodes([id]);
+          event.stopPropagation();
+          const state = useWorkbench.getState();
+          if (state.selectedIds.includes(id)) state.deleteSelection();
+          else deleteNodes([id]);
         }
       }}
     >
       <NodePorts />
-      {tier === 'glyph' ? (
-        <div className="wb-glyph drag-handle" data-glyph-node="">
-          <span className={`wb-seal is-paradigm is-${kind}`} data-map-seal={kind} aria-hidden="true">
-            <Icon name={kind === 'human' ? 'book' : 'layout'} size={48} />
-          </span>
-        </div>
-      ) : tier === 'map' ? (
+      {tier === 'overview' ? (
         <div className="wb-plaque drag-handle">
           <div className="wb-plaque-question">{title || KIND_LABEL[kind]}</div>
           <div className="wb-plaque-takeaway">{instruction || '尚无指令'}</div>
