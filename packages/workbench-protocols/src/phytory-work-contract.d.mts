@@ -1,3 +1,5 @@
+import type { DiagnosticLoopState } from './phytory-diagnostics-contract.mjs';
+
 export const PHYTORY_WORK_SCHEMA_VERSION: 1;
 export const PHYTORY_WORK_API_BASE: '/thoughtdag/api/phytory';
 export const PHYTORY_GITIGNORE_CONTENT: string;
@@ -52,6 +54,7 @@ export interface WorkItemRecord {
   pauseReason?: string | null;
   brakeStage?: string | null;
   redReproRecorded?: boolean;
+  diagnostic?: DiagnosticLoopState;
   destination?: string | null;
   verificationSeam?: string | null;
   fogItems?: Array<{ id: string; text: string }>;

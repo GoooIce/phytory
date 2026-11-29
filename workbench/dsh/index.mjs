@@ -16,6 +16,7 @@ import { buildStatChartTool } from './stat-chart-tool.mjs';
 import { registerSkillsRoutes } from './skills.mjs';
 import { registerPhytoryWork } from './phytory-work.mjs';
 import { registerPhytoryRouterTool } from './phytory-router-tool.mjs';
+import { registerPhytoryDiagnosticsTool } from './phytory-diagnostics.mjs';
 import { registerSubagentRoutes } from './subagents.mjs';
 import { registerSessionStreamRoutes } from './session-stream.mjs';
 export { name } from '../../vendor/thoughtdag/dsh/lib/index.js';
@@ -54,6 +55,7 @@ export async function apply(ctx, config) {
   registerDbProbe(ctx, config);
   registerAcademicTools(ctx, config);
   registerPhytoryRouterTool(ctx, config);
+  registerPhytoryDiagnosticsTool(ctx, config);
   registerChartTools(ctx, config);
   registerSkillsRoutes(ctx, config);
   registerDomainExtensions(ctx, config);
