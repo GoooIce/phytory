@@ -46,14 +46,18 @@ export function describeCanvasWire(edge: WorkbenchEdge, nodes: WorkbenchNode[]):
       ? '待发送引用'
       : usedReference
         ? '已引用'
-        : kind === 'watch'
-          ? '观察'
-          : kind === 'reference'
-            ? '引用'
-            : targetNode?.data.questionDraft
-              ? '追问'
-              : '分叉';
-  const disconnectable = !derivation && !usedReference && (!pendingReference || !targetLocked);
+        : kind === 'dependency'
+          ? (edge.data.dependencySatisfied ? '前置已结案' : '阻塞依赖')
+          : kind === 'provenance'
+            ? '溯源引用'
+            : kind === 'watch'
+              ? '观察'
+              : kind === 'reference'
+                ? '引用'
+                : targetNode?.data.questionDraft
+                  ? '追问'
+                  : '分叉';
+  const disconnectable = !derivation && !usedReference && kind !== 'dependency' && (!pendingReference || !targetLocked);
   const disconnectLabel = pendingReference ? '移除待发送的引用' : '断开连线';
   return {
     edgeId: edge.id,

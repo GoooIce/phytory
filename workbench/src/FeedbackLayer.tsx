@@ -108,6 +108,7 @@ export function FeedbackLayer() {
 
   const hostRef = useRef<HTMLDivElement>(null);
   const liveRef = useRef<HTMLDivElement>(null);
+  const toastRegionRef = useRef<HTMLDivElement>(null);
   const boundaryDialogRef = useRef<HTMLDialogElement>(null);
   const boundaryCancelRef = useRef<HTMLButtonElement>(null);
   const confirmDialogRef = useRef<HTMLDialogElement>(null);
@@ -124,6 +125,29 @@ export function FeedbackLayer() {
     lastAnnouncedToastIdRef.current = latestToast.id;
     announceToast(latestToast, liveRef.current);
   }, [latestToast]);
+
+  // Top Layer `popover="manual"` host for bottom-left notifications (Spec #33 / #35).
+  useEffect(() => {
+    const region = toastRegionRef.current as (HTMLDivElement & { showPopover?: () => void; hidePopover?: () => void }) | null;
+    if (!region) return;
+    if (toasts.length > 0) {
+      try {
+        if (typeof region.showPopover === 'function' && !region.matches(':popover-open')) {
+          region.showPopover();
+        }
+      } catch {
+        // Fallback cleanly to fixed positioning when Popover API is unavailable.
+      }
+    } else {
+      try {
+        if (typeof region.hidePopover === 'function' && region.matches(':popover-open')) {
+          region.hidePopover();
+        }
+      } catch {
+        // Ignore when popover is already closed.
+      }
+    }
+  }, [toasts.length]);
 
   const boundaryOpen = deleteBoundaryConfirm !== null;
   useEffect(() => {
@@ -205,13 +229,18 @@ export function FeedbackLayer() {
         </div>
       )}
 
-      {toasts.length === 0 ? null : (
-        <div className="wb-toasts" role="region" aria-label="画布操作通知">
-          {toasts.map((toast) => (
-            <ToastNotice key={toast.id} toast={toast} />
-          ))}
-        </div>
-      )}
+      <div
+        ref={toastRegionRef}
+        className={`wb-toasts${toasts.length === 0 ? ' is-empty' : ''}`}
+        popover="manual"
+        role="region"
+        aria-label="画布操作通知"
+        data-wb-toasts-anchor="bottom-left"
+      >
+        {toasts.map((toast) => (
+          <ToastNotice key={toast.id} toast={toast} />
+        ))}
+      </div>
 
       <dialog
         ref={boundaryDialogRef}

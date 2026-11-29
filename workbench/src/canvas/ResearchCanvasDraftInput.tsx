@@ -40,6 +40,7 @@ import {
   subscribeModelHealth,
 } from '../lib/dsh-model-health.ts';
 import { clearHostRouteDrift, reportHostRouteDrift } from '../lib/dsh-host-drift.ts';
+import { detectWorkspaceInitGateTrigger } from '../lib/phytory-projection.ts';
 import type { DshPresetOption, DshSkillOption, HostModel } from '../lib/host-bridge.ts';
 
 type SkillFetchStatus = 'idle' | 'loading' | 'ok' | 'unavailable';
@@ -356,6 +357,22 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
 
   const submit = async () => {
     if (!canSubmit || flight.current) return;
+    const wbState = useWorkbench.getState();
+    const effectiveWsId = skillWorkspaceId || wbState.phytoryWorkspaceId || undefined;
+    const initGate = detectWorkspaceInitGateTrigger(
+      text,
+      effectiveWsId,
+      wbState.phytorySnapshot?.initialized === true && wbState.phytorySnapshot.workspaceId === effectiveWsId,
+    );
+    if (initGate.required && initGate.command && initGate.reason) {
+      wbState.openWorkspaceInitPrompt({
+        command: initGate.command,
+        reason: initGate.reason,
+        pendingText: text,
+        sourceNodeId: nodeId,
+      });
+      return;
+    }
     flight.current = true; setBusy(true); setError(null);
     try {
       const outcome = await submitInlineCanvasDraft(nodeId, {
