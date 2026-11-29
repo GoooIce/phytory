@@ -86,8 +86,6 @@ test('fixture, control, unrecorded validation and failed attempts supply no acce
     { ...record, validation: { state: 'validated' as const, attempts: [] } },
     { ...record, validation: { ...record.validation!, state: 'failed' as const } },
   ]) assert.equal(evidenceAnatomy(candidate).acceptedReading, null);
-  const control = decodeGraph({ nodes: [{ id: 'n', data: { evidence: record, researchConsultation: {} } }] });
-  assert.equal(control?.nodes[0].data.record, null);
   assert.equal(evidenceFromTools([rejected]).record, undefined);
   const turn: SessionTurn = { index: 0, turn: 1, question: '', response: '', itemIds: [],
     tools: [{ ...submit(answer), resultMessage: { isError: true } }] };

@@ -127,11 +127,11 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
     if (kind !== 'file' || !focusRequest || focusRequest.id !== id || !focusRequest.pdfHighlight) return;
     if (focusRequest.nonce === handledHighlightNonceRef.current) return;
     handledHighlightNonceRef.current = focusRequest.nonce;
-    const hl = focusRequest.pdfHighlight;
+    const highlight = focusRequest.pdfHighlight;
     setExpanded(true);
     setFullscreen(false);
-    if (hl.entryId !== undefined) setLocalEntryId(hl.entryId);
-    setActivePdfHighlight(hl);
+    if (highlight.entryId !== undefined) setLocalEntryId(highlight.entryId);
+    setActivePdfHighlight(highlight);
   }, [kind, id, focusRequest]);
 
   useEffect(() => {

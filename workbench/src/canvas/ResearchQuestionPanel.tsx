@@ -7,11 +7,10 @@ export function ResearchQuestionPanel({ card, projectId, nodeId }: {
   card: NonNullable<ReturnType<typeof canvasQuestionCard>>; projectId: string; nodeId: string;
 }) {
   const storageKey = `phytory.question-draft:${card.key}`;
-  const legacyStorageKey = `genieyumi.question-draft:${card.key}`;
   const empty = () => card.questions.map(question => ({ id: question.id, selected: [] as string[], custom: '' }));
   const [answers, setAnswers] = useState<ResearchQuestionAnswer[]>(() => {
     try {
-      const raw = localStorage.getItem(storageKey) ?? localStorage.getItem(legacyStorageKey);
+      const raw = localStorage.getItem(storageKey);
       const saved = JSON.parse(raw ?? 'null');
       if (Array.isArray(saved) && saved.length === card.questions.length && saved.every((item, i) => item.id === card.questions[i].id
         && Array.isArray(item.selected) && item.selected.every((label: unknown) => typeof label === 'string') && typeof item.custom === 'string')) return saved;

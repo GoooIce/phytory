@@ -7,7 +7,7 @@ import { cancelBranchSend, classifySourceStatus, useBranchSendState } from '../l
 import {
   chooseLaterBranchAnswer,
   clearQueueRevertReason,
-  isInlineConsultationDraft,
+  isInlineThoughtDraft,
   laterBranchAnswers,
   removeBranchReference,
   submitsBranchKey,
@@ -174,9 +174,9 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
 
   const draft = node?.data.questionDraft;
   const example = researchCanvasExample(node);
-  const consultation = isInlineConsultationDraft(draft);
+  const inlineThought = isInlineThoughtDraft(draft);
   const eligible = !!draft && draft.requestId === nodeId && (
-    consultation
+    inlineThought
     || draft.branchDraftText !== undefined
     || (supportsBranchFollowUp(draft) && (draft.intent === 'branch' || draft.intent === 'continue' || !!draft.branchParentNodeId
       || !!node?.data.researchCanvasFollowUp))
@@ -314,7 +314,7 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
     ? draft.sourceNodeIds
     : hasHistory
       ? draft.sourceNodeIds.slice(1)
-      : (consultation || nodeId.startsWith('consult-') || nodeId.startsWith('fanin-'))
+      : (inlineThought || nodeId.startsWith('thought-') || nodeId.startsWith('fanin-'))
         ? draft.sourceNodeIds
         : draft.sourceNodeIds.slice(1);
   const nextSummary = summarizeMaterialContext({
@@ -602,7 +602,7 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
                 <span>未匹配到技能「{slashMatch.query}」</span>
               ) : skillsStatus === 'unavailable' ? (
                 <>
-                  <span>宿主技能目录暂不可用（请重启 dsh 服务或绑定已有会话的工作区；仍可直接输入 /ask-hl 等命令发送）</span>
+                  <span>宿主技能目录暂不可用（请重启 dsh 服务或绑定已有会话的工作区；仍可直接输入 /lit-review 等禾络技能命令发送）</span>
                   <button
                     type="button"
                     className="wb-skill-empty-retry"

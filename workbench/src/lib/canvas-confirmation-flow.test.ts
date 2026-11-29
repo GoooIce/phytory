@@ -539,9 +539,8 @@ test('M1 + Runtime Host Approval & Clarification: 执行面板直发常规与机
     now: '2026-11-29T00:00:01Z',
     composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v1' },
     researchGoal: {
-      protocol: 'research-opportunity.v1',
+      protocol: 'investigation.v1',
       text: '评估公开方法论文',
-      sourceUrl: 'https://example.org/paper',
       maxCalls: 8,
       deadlineMs: 120000,
     },

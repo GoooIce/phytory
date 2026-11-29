@@ -402,7 +402,7 @@ function placementRect(node: WorkbenchNode, measurements?: CardMeasurements): Re
   if (size === undefined && isContent(node.data.kind) && (node.height ?? 0) <= 0) {
     return { ...rect, height: UNMEASURED_MATERIAL_HEIGHT };
   }
-  if (node.data.kind !== 'thought' || node.data.researchOpportunity) return rect;
+  if (node.data.kind !== 'thought') return rect;
   // A folded card can still carry its last expanded measurement.
   if (node.data.isCollapsed) return { ...rect, height: size?.height ?? COLLAPSED_HEIGHT };
   const extraLines = Math.max(0, Math.ceil(node.data.summary.length / 24) - 2);

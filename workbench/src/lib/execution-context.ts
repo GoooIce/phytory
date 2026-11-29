@@ -1,7 +1,5 @@
 import { isContentKind, type WorkbenchNode, type WorkbenchEdge } from './model.ts';
 import { researchQuestionIdentityIssues } from './research-identity.ts';
-import { researchOpportunityContext } from './research-opportunity-record.ts';
-import { consultationContext } from './research-consultation-record.ts';
 import { defaultMaterialRegistry } from './materials/registry.ts';
 import { formatDshFileMention } from './materials/mention.ts';
 
@@ -33,13 +31,9 @@ export interface CanvasDraftSource {
   condition?: string;
   datasetVersion?: string;
   recordId?: string;
-  researchOpportunityId?: string;
-  researchConsultationId?: string;
 }
 /** Recorded identity only; never derive a revision from the current reader. */
 export function canvasDraftSource(node: WorkbenchNode): CanvasDraftSource {
-  if (node.data.researchConsultation) return { nodeId: node.id, researchConsultationId: node.data.researchConsultation.identity.sourceId };
-  if (node.data.researchOpportunity) return { nodeId: node.id, researchOpportunityId: node.data.researchOpportunity.identity.sourceId };
   const record = node.data.record;
   const hypothesisId = record?.hypothesis?.id ?? record?.provenance?.hypothesisId ?? node.data.questionDraft?.source?.hypothesisId ?? node.data.hypothesisId;
   const revision = record?.hypothesis?.revision ?? record?.provenance?.hypothesisRevision ?? node.data.questionDraft?.source?.revision;
@@ -156,16 +150,14 @@ export function compileExecutionContext(input: ExecutionContextInput): Execution
       sources.push({ nodeId: node.id, layer, text: summary, identity: canvasDraftSource(node) });
       return;
     }
-    const consultation = node.data.researchConsultation;
-    const control = node.data.researchOpportunity || consultation;
-    const response = consultation ? consultationContext(consultation.receipt) : node.data.researchOpportunity ? researchOpportunityContext(node.data.researchOpportunity.receipt) : node.data.highlightMode === 'filter' && node.data.highlights.length > 0
+    const response = node.data.highlightMode === 'filter' && node.data.highlights.length > 0
       ? [...new Set(node.data.highlights.map(highlight => highlight.text))].join('\n\n') : node.data.response;
-    let text = layer === 'trail' ? node.data.question : control ? response : [
+    let text = layer === 'trail' ? node.data.question : [
       node.data.question ? `Q: ${node.data.question}` : '',
       response ? `A: ${response}` : '',
     ].filter(Boolean).join('\n');
     // An intentional passage already present in Q/A must not be injected twice.
-    if (!control && layer !== 'trail' && node.data.branchContext && !text.includes(node.data.branchContext)
+    if (layer !== 'trail' && node.data.branchContext && !text.includes(node.data.branchContext)
       && !sources.some(source => source.text.includes(node.data.branchContext))) {
       text += `\n[选段] ${node.data.branchContext}`;
     }

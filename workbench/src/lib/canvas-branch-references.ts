@@ -9,9 +9,8 @@ import { isContentKind, type WorkbenchNode, type WorkbenchEdge } from './model.t
 import type { ResearchRevision } from './research-revision.ts';
 import { DEFAULT_RESEARCH_LIMITS } from './research-task.ts';
 
-export function isInlineConsultationDraft(draft: CanvasQuestionDraft | undefined): boolean {
-  return !!draft && draft.researchGoal?.protocol === 'research-consultation.v1'
-    && !draft.researchRevision && !Object.hasOwn(draft.composition, 'hypothesisScope');
+export function isInlineThoughtDraft(draft: CanvasQuestionDraft | undefined): boolean {
+  return !!draft && !draft.researchGoal && !draft.researchRevision && !Object.hasOwn(draft.composition, 'hypothesisScope');
 }
 
 export function isBranchReferenceEdge(edge: WorkbenchEdge, nodes: WorkbenchNode[]): boolean {
@@ -21,7 +20,7 @@ export function isBranchReferenceEdge(edge: WorkbenchEdge, nodes: WorkbenchNode[
   const parentId = draft.branchParentNodeId ?? draft.sourceNodeIds[0];
   const parentNode = parentId ? nodes.find(node => node.id === parentId) : undefined;
   const branchFromTurn = edge.target.startsWith('branch-') && Boolean(parentNode && !isContentKind(parentNode.data.kind));
-  if (edge.target.startsWith('consult-') || edge.target.startsWith('fanin-') || (!branchFromTurn && isInlineConsultationDraft(draft) && !target?.data.researchCanvasFollowUp)) {
+  if (edge.target.startsWith('thought-') || edge.target.startsWith('fanin-') || (!branchFromTurn && isInlineThoughtDraft(draft) && !target?.data.researchCanvasFollowUp)) {
     return draft.sourceNodeIds.includes(edge.source);
   }
   return (!!draft.branchParentNodeId || !!target?.data.researchCanvasFollowUp)
@@ -76,13 +75,13 @@ export function wireReferenceToFollowUp(
   return { status: 'attached', draftId };
 }
 
-/** Start an inline root consultation card directly on the canvas (prototype 新起点). */
-export function openConsultationDraft(options: { position?: { x: number; y: number } } = {}): string {
+/** Start an inline root thought card directly on the canvas. */
+export function openThoughtDraft(options: { position?: { x: number; y: number } } = {}): string {
   const state = useWorkbench.getState();
   if (!state.ready || state.source !== 'project' || !state.projectId || state.readOnly || state.presentation || state.switchingProject) {
     throw new Error('请先打开或新建一个可编辑的画布');
   }
-  const id = `consult-${crypto.randomUUID()}`;
+  const id = `thought-${crypto.randomUUID()}`;
   const draft = prepareCanvasDraft({
     projectId: state.projectId,
     requestId: id,
@@ -92,7 +91,7 @@ export function openConsultationDraft(options: { position?: { x: number; y: numb
     sourceNodeIds: [],
     now: new Date().toISOString(),
     composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
-    researchGoal: { protocol: 'research-consultation.v1', text: '请继续说明', ...DEFAULT_RESEARCH_LIMITS },
+    branchQuestionText: '请继续说明',
   });
   let position = options.position;
   if (!position) {
@@ -116,7 +115,7 @@ export function openBranchDraft(
   options: {
     position?: { x: number; y: number };
     initialGoal?: string;
-    researchMode?: 'consultation' | 'evidence';
+    researchMode?: 'thought' | 'evidence';
     limits?: { maxCalls: number; deadlineMs: number };
   } = {},
 ): string {
@@ -135,8 +134,6 @@ export function openBranchDraft(
     Boolean(source.data.response)
     || Boolean(source.data.canvasExecution)
     || Boolean(source.data.canvasAnswer)
-    || Boolean(source.data.researchConsultation)
-    || Boolean(source.data.researchOpportunity)
     || Boolean(source.data.record)
     || material
     || isRunningDshParent
@@ -150,23 +147,34 @@ export function openBranchDraft(
   const prior = owner?.data.questionDraft;
   const frozenVersion = typeof prior?.composition?.datasetVersion === 'string' && prior.composition.datasetVersion.trim() && prior.composition.datasetVersion !== 'not_recorded'
     ? prior.composition.datasetVersion.trim() : null;
-  const useConsultation = options.researchMode === 'consultation'
+  const useEvidenceGoal = options.researchMode === 'evidence'
     ? true
-    : options.researchMode === 'evidence'
+    : options.researchMode === 'thought'
       ? false
-      : (prior?.researchGoal?.protocol === 'research-consultation.v1' || !frozenVersion);
+      : Boolean(prior?.researchGoal && frozenVersion);
   const limits = options.limits ?? DEFAULT_RESEARCH_LIMITS;
   const initialGoal = options.initialGoal ?? '';
   const id = `branch-${crypto.randomUUID()}`;
-  const draft = prepareCanvasDraft({ projectId: state.projectId, requestId: id, nodes: state.nodes, edges: state.edges,
-    intent: 'branch', sourceNodeIds: [sourceId], branchParentNodeId: sourceId, now: new Date().toISOString(),
+  const draft = prepareCanvasDraft({
+    projectId: state.projectId,
+    requestId: id,
+    nodes: state.nodes,
+    edges: state.edges,
+    intent: 'branch',
+    sourceNodeIds: [sourceId],
+    branchParentNodeId: sourceId,
+    now: new Date().toISOString(),
     composition: prior?.composition ?? { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
-    researchGoal: {
-      ...(useConsultation ? { protocol: 'research-consultation.v1' as const } : {}),
-      text: initialGoal.trim() || '请继续说明',
-      maxCalls: limits.maxCalls,
-      deadlineMs: limits.deadlineMs,
-    } });
+    ...(useEvidenceGoal
+      ? {
+          researchGoal: {
+            text: initialGoal.trim() || '请继续说明',
+            maxCalls: limits.maxCalls,
+            deadlineMs: limits.deadlineMs,
+          },
+        }
+      : { branchQuestionText: initialGoal.trim() || '请继续说明' }),
+  });
   saveCanvasQuestionDraft(draft, { position: options.position, focusDraftInput: true });
   if (!options.position) {
     useWorkbench.setState(current => ({ nodes: placeCanvasNodes(current.nodes, current.edges, [id]) }));
@@ -182,7 +190,6 @@ export function openPanelRevisionDraft(
     researchRevision?: ResearchRevision;
     initialGoal?: string;
     limits?: { maxCalls: number; deadlineMs: number };
-    opportunitySourceUrl?: string;
   } = {},
 ): string {
   const state = useWorkbench.getState();
@@ -196,67 +203,33 @@ export function openPanelRevisionDraft(
   const limits = options.limits
     ?? (prior?.researchGoal ? { maxCalls: prior.researchGoal.maxCalls, deadlineMs: prior.researchGoal.deadlineMs } : DEFAULT_RESEARCH_LIMITS);
   const id = `branch-${crypto.randomUUID()}`;
-  const isOpportunity = options.opportunitySourceUrl !== undefined || prior?.researchGoal?.protocol === 'research-opportunity.v1';
-  const draft = isOpportunity
-    ? prepareCanvasDraft({
-        projectId: state.projectId,
-        requestId: id,
-        nodes: state.nodes,
-        edges: state.edges,
-        intent: 'root',
-        sourceNodeIds: [],
-        now: new Date().toISOString(),
-        composition: prior?.composition ?? { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
-        researchGoal: {
-          protocol: 'research-opportunity.v1',
-          sourceUrl: options.opportunitySourceUrl ?? prior?.researchGoal?.sourceUrl ?? '',
-          text: initialGoal.trim() || '请继续说明',
-          maxCalls: limits.maxCalls,
-          deadlineMs: limits.deadlineMs,
-        },
-      })
-    : prepareCanvasDraft({
-        projectId: state.projectId,
-        requestId: id,
-        nodes: state.nodes,
-        edges: state.edges,
-        intent: 'branch',
-        sourceNodeIds: [sourceId],
-        branchParentNodeId: sourceId,
-        now: new Date().toISOString(),
-        composition: prior?.composition ?? { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
-        researchGoal: {
-          ...(prior?.researchGoal?.protocol === 'investigation.v1'
-            ? {
-                protocol: 'investigation.v1' as const,
-                ...(prior.researchGoal.compareExplanations ? { compareExplanations: true } : {}),
-              }
-            : {}),
-          text: initialGoal.trim() || '请继续说明',
-          maxCalls: limits.maxCalls,
-          deadlineMs: limits.deadlineMs,
-        },
-        researchRevision: options.researchRevision,
-      });
+  const draft = prepareCanvasDraft({
+    projectId: state.projectId,
+    requestId: id,
+    nodes: state.nodes,
+    edges: state.edges,
+    intent: 'branch',
+    sourceNodeIds: [sourceId],
+    branchParentNodeId: sourceId,
+    now: new Date().toISOString(),
+    composition: prior?.composition ?? { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
+    researchGoal: {
+      ...(prior?.researchGoal?.protocol === 'investigation.v1'
+        ? {
+            protocol: 'investigation.v1' as const,
+            ...(prior.researchGoal.compareExplanations ? { compareExplanations: true } : {}),
+          }
+        : {}),
+      text: initialGoal.trim() || '请继续说明',
+      maxCalls: limits.maxCalls,
+      deadlineMs: limits.deadlineMs,
+    },
+    researchRevision: options.researchRevision,
+  });
   saveCanvasQuestionDraft(draft, { focusDraftInput: true });
   useWorkbench.setState(current => ({ nodes: placeCanvasNodes(current.nodes, current.edges, [id]) }));
   saveBranchQuestionText(id, initialGoal);
   return id;
-}
-
-/** Land an inline consultation follow-up card directly on canvas from CanvasExecutionPanel 「改为研究咨询」. */
-export function openPanelConsultationDraft(
-  sourceId: string,
-  options: {
-    initialGoal?: string;
-    limits?: { maxCalls: number; deadlineMs: number };
-  } = {},
-): string {
-  return openBranchDraft(sourceId, {
-    initialGoal: options.initialGoal,
-    researchMode: 'consultation',
-    limits: options.limits,
-  });
 }
 
 /** Start an inline fan-in draft card directly on canvas from >= 2 selected nodes with upstream edges pre-wired. */
@@ -295,11 +268,7 @@ export function openFanInDraft(
     sourceNodeIds: eligible,
     now: new Date().toISOString(),
     composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
-    researchGoal: {
-      protocol: 'research-consultation.v1',
-      text: initialGoal.trim() || '请综合以上来源进行分析',
-      ...DEFAULT_RESEARCH_LIMITS,
-    },
+    branchQuestionText: initialGoal.trim() || '请综合以上来源进行分析',
   });
   saveCanvasQuestionDraft(draft, { position: options.position, focusDraftInput: true });
   if (!options.position) {
@@ -309,10 +278,10 @@ export function openFanInDraft(
   return id;
 }
 
-/** Save inline question text and dispatch immediately (root consultation or wired branch). */
-export async function sendInlineConsultation(nodeId: string, text: string): Promise<'waiting' | 'sent'> {
+/** Save inline question text and dispatch immediately (root thought or wired branch). */
+export async function sendInlineThought(nodeId: string, text: string): Promise<'waiting' | 'sent'> {
   const trimmed = text.trim();
-  if (!trimmed) throw new Error('请先填写咨询内容');
+  if (!trimmed) throw new Error('请先填写问题内容');
   saveBranchQuestionText(nodeId, text);
   const state = useWorkbench.getState();
   const node = state.nodes.find(item => item.id === nodeId);
@@ -321,7 +290,7 @@ export async function sendInlineConsultation(nodeId: string, text: string): Prom
   if (draft.sourceNodeIds.length > 0 || draft.branchParentNodeId) {
     return requestBranchSend(nodeId);
   }
-  if (!isInlineConsultationDraft(draft)) throw new Error('请在执行详情中核对并授权这项研究任务');
+  if (!isInlineThoughtDraft(draft)) throw new Error('请在执行详情中核对并授权这项研究任务');
   await persistActiveCanvas();
   await dispatchCanvasRequest(nodeId, draft.contextText, draft);
   return 'sent';
@@ -341,10 +310,10 @@ function replaceReferences(nodeId: string, sourceIds: string[]): void {
   const existingParent = draft.branchParentNodeId ?? draft.sourceNodeIds[0];
   const existingParentNode = existingParent ? state.nodes.find(item => item.id === existingParent) : undefined;
   const branchFromTurn = nodeId.startsWith('branch-') && Boolean(existingParentNode && !isContentKind(existingParentNode.data.kind));
-  const allowEmptyConsultation = nodeId.startsWith('consult-')
+  const allowEmptyThought = nodeId.startsWith('thought-')
     || nodeId.startsWith('fanin-')
-    || (!branchFromTurn && isInlineConsultationDraft(draft) && !node.data.researchCanvasFollowUp);
-  const allowEmptySources = allowEmptyConsultation || (!branchFromTurn && !draft.branchParentNodeId && !node.data.researchCanvasFollowUp);
+    || (!branchFromTurn && isInlineThoughtDraft(draft) && !node.data.researchCanvasFollowUp);
+  const allowEmptySources = allowEmptyThought || (!branchFromTurn && !draft.branchParentNodeId && !node.data.researchCanvasFollowUp);
   if (allowEmptySources && sourceIds.length === 0) {
     const emptyDraft = draft.branchDraftText !== undefined && !draft.branchDraftText.trim();
     const baseWithoutParent = { ...draft };
@@ -419,8 +388,6 @@ export function addBranchReference(nodeId: string, sourceId: string): void {
   const usable = !!source && !source.data.archived && (
     Boolean(source.data.response)
     || Boolean(source.data.canvasAnswer)
-    || Boolean(source.data.researchConsultation)
-    || Boolean(source.data.researchOpportunity)
     || Boolean(source.data.record)
     || material
     || isRunningDshSource

@@ -3,13 +3,8 @@ import { createHash } from 'node:crypto'
 import { closeSync, fsyncSync, mkdirSync, openSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { isDeepStrictEqual } from 'node:util'
 import { beginTask, cancelTask, disposeTask, finishTask, taskStatus } from '../../packages/workbench-protocols/src/task-control.mjs'
 import { getSharedActiveTasksRegistry } from './active-tasks-registry.mjs'
-import { admitOpportunity, opportunityStatus } from '../../packages/workbench-protocols/src/research-opportunity.mjs'
-import { decodeOpportunityAdmission, OPPORTUNITY_PROTOCOL } from '../../packages/workbench-protocols/src/research-opportunity-schema.mjs'
-import { admitConsultation, consultationStatus } from '../../packages/workbench-protocols/src/research-consultation.mjs'
-import { decodeConsultationAdmission, decodeConsultationReceipt, CONSULTATION_PROTOCOL } from '../../packages/workbench-protocols/src/research-consultation-schema.mjs'
 
 export const DEFAULT_RESEARCH_TASK_PROTOCOL = '__default__'
 const PROTOCOL_REGISTRY_KEY = Symbol.for('phytory.researchTaskProtocols')
@@ -81,28 +76,6 @@ function marker(root, kind, value, data) {
   try { fsyncSync(dirFd) } finally { closeSync(dirFd) }
 }
 
-// The protocol owns validation and closure; the host accepts only its exact
-// successful native result, never model prose or an unrelated scientific submit.
-function consultationFinished(entry, exec, result) {
-  if (exec.name !== 'finish_consultation' || result?.isError !== false
-    || !decodeConsultationReceipt(result.value).ok) return false
-  const receipt = result.value, binding = receipt.binding, status = consultationStatus(exec.agent)
-  if (!status?.closed || status.publicationCallIds.length !== 1 || status.publicationCallIds[0] !== exec.callId
-    || binding.taskId !== entry.taskId || binding.sessionId !== entry.sessionId || exec.agent.id !== entry.sessionId
-    || binding.requestId !== entry.requestId || binding.publicationCallId !== exec.callId
-    || !isDeepStrictEqual(exec.arguments, { result: receipt.result })) return false
-  let events
-  try { events = exec.agent.session?.snapshotEvents?.() } catch { return false }
-  if (!Array.isArray(events)) return false
-  const users = events.filter(event => event?.type === 'user/message' && event.data?.source?.kind === 'user')
-  const user = users[0], start = events.find(event => event?.type === 'turn/start' && event.seq === binding.turnSeq)
-  const content = user?.data?.content
-  const text = typeof content === 'string' ? content : Array.isArray(content)
-    && content.every(part => part?.type === 'text' && typeof part.text === 'string') ? content.map(part => part.text).join('\n') : null
-  return users.length === 1 && user.data.id === binding.userMessageId && user.data.source.rpcId === entry.requestId
-    && text === entry.promptText && start?.data?.turn === binding.turn && start.seq < user.seq
-}
-
 function getGlobalProtocolRegistry() {
   if (!globalThis[PROTOCOL_REGISTRY_KEY]) {
     globalThis[PROTOCOL_REGISTRY_KEY] = new Map()
@@ -126,66 +99,6 @@ export function registerResearchTaskProtocol(protocolId, adapter) {
 
 function builtinAdapters() {
   return new Map([
-    [CONSULTATION_PROTOCOL, {
-      protocol: CONSULTATION_PROTOCOL,
-      admissionFields: ['goal'],
-      identityFields: ['goal'],
-      validateAdmission(body) {
-        if (!decodeConsultationAdmission(body).ok) fail(400, 'invalid consultation admission')
-        return { protocol: body.protocol, promptText: body.promptText, goal: body.goal }
-      },
-      expectedPreset() { return 'research-consultation' },
-      admit(agent, record) { admitConsultation(agent, record) },
-      status(agent) {
-        const consultation = consultationStatus(agent)
-        return consultation ? { consultation } : null
-      },
-      onToolResult(entry, exec, result) {
-        if (consultationFinished(entry, exec, result)) entry.consultationEnded = true
-      },
-      onIdle(entry, agent, { finishTask: finish }) {
-        const consultation = consultationStatus(agent)
-        if (consultation && entry.consultationEnded) {
-          finish(agent, entry.taskId)
-          return true
-        }
-        if (consultation?.closed) {
-          entry.idleUnknown = true
-          return true
-        }
-        return false
-      },
-    }],
-    [OPPORTUNITY_PROTOCOL, {
-      protocol: OPPORTUNITY_PROTOCOL,
-      admissionFields: ['goal', 'sourceUrl'],
-      identityFields: ['goal', 'sourceUrl'],
-      validateAdmission(body) {
-        if (!decodeOpportunityAdmission(body).ok) fail(400, 'invalid opportunity admission')
-        return { protocol: body.protocol, promptText: body.promptText, goal: body.goal, sourceUrl: body.sourceUrl }
-      },
-      expectedPreset() { return 'research-opportunity' },
-      admit(agent, record) { admitOpportunity(agent, record) },
-      status(agent) {
-        const opportunity = opportunityStatus(agent)
-        return opportunity ? { opportunity } : null
-      },
-      onToolResult(entry, exec, result) {
-        if (exec.name === 'end_research_opportunity' && !result?.isError && result?.value?.ok === true
-          && opportunityStatus(exec.agent)?.closed) {
-          entry.opportunityEnded = true
-        }
-      },
-      onIdle(entry, agent, { finishTask: finish }) {
-        const opportunity = opportunityStatus(agent)
-        if (opportunity && entry.opportunityEnded) {
-          finish(agent, entry.taskId, opportunity.publicationCallIds.length
-            ? opportunity.outcome === 'completed' ? 'finished' : 'partial' : 'no_result')
-          return true
-        }
-        return false
-      },
-    }],
     [DEFAULT_RESEARCH_TASK_PROTOCOL, {
       protocol: DEFAULT_RESEARCH_TASK_PROTOCOL,
       admissionFields: [],
@@ -233,7 +146,6 @@ export function createResearchTasks(ctx, config = {}) {
   const prefix = (config.mountPrefix ?? '/thoughtdag').replace(/\/+$/, '') + '/api/research-tasks'
   const root = config.admissionsRoot
     ?? process.env.PHYTORY_RESEARCH_TASKS_ROOT
-    ?? process.env.GENIEYUMI_RESEARCH_TASKS_ROOT
     ?? join(homedir(), '.phytory', 'research-task-admissions')
   const trusted = new Set(['localhost', '127.0.0.1', '[::1]', ...(config.trustedHosts ?? []).map((host) => String(host).toLowerCase())])
   const entries = new Map()

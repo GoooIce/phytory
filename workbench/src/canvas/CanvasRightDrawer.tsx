@@ -15,7 +15,6 @@ import {
   readAnswerChartExcerpt,
 } from '../lib/figures/chart-node-projection.ts';
 import { LiteratureAuditList, PeerReviewChecklistList } from '../academic/AcademicCardSurface.tsx';
-import { AskHlGuidanceBar } from '../academic/AskHlGuidanceBar.tsx';
 import { ArtifactPathChips } from '../academic/ArtifactPathChips.tsx';
 import { DraftPerspectiveForkBar } from '../academic/DraftPerspectiveForkBar.tsx';
 import { RevisionInvarianceBanner } from '../academic/RevisionInvarianceBanner.tsx';
@@ -451,9 +450,6 @@ export function CanvasRightDrawer({
                 <div className="wb-drawer-markdown" data-drawer-markdown-response="">
                   <SafeMarkdownView text={node.data.response} />
                 </div>
-                {node.data.dshTurnState !== 'running' ? (
-                  <AskHlGuidanceBar nodeId={node.id} markdown={node.data.response} variant="drawer" />
-                ) : null}
               </section>
             ) : null}
             <DraftPerspectiveForkBar nodeId={node.id} data={node.data} variant="drawer" />

@@ -57,17 +57,15 @@ const READ_TIMEOUT_MS = 1_500;
 export function projectRestorationTarget(meta: unknown): { id: string; name?: string } | null {
   if (meta === undefined) return null;
   const decoded: unknown = typeof meta === 'string' ? JSON.parse(meta) : meta;
-  if (decoded === null || typeof decoded !== 'object') throw new Error('画布目录无法解码');
-  if (decoded !== null && typeof decoded === 'object' && !Array.isArray(decoded)) {
-    const record = decoded as Record<string, unknown>;
-    if (!Array.isArray(record.projects)
-      || record.activeId != null && (typeof record.activeId !== 'string' || record.activeId === '')) {
-      throw new Error('画布目录无法解码');
-    }
-    if (typeof record.activeId === 'string' && record.activeId !== '') {
-      const project = projectListFromMeta(decoded).find((entry) => entry.id === record.activeId);
-      return { id: record.activeId, ...(project?.name === undefined ? {} : { name: project.name }) };
-    }
+  if (decoded === null || typeof decoded !== 'object' || Array.isArray(decoded)) throw new Error('画布目录无法解码');
+  const record = decoded as Record<string, unknown>;
+  if (!Array.isArray(record.projects)
+    || record.activeId != null && (typeof record.activeId !== 'string' || record.activeId === '')) {
+    throw new Error('画布目录无法解码');
+  }
+  if (typeof record.activeId === 'string' && record.activeId !== '') {
+    const project = projectListFromMeta(decoded).find((entry) => entry.id === record.activeId);
+    return { id: record.activeId, ...(project?.name === undefined ? {} : { name: project.name }) };
   }
   return lastProjectFromMeta(meta);
 }
@@ -362,7 +360,7 @@ async function mutateProjectCatalog(transform: (record: CatalogRecord, store: Pr
     await transactSharedCanvases(values => {
       const raw = values.get(PROJECTS_KEY);
       const decoded = typeof raw === 'string' ? JSON.parse(raw) : raw;
-      const record = decoded === undefined ? { projects: [] } : Array.isArray(decoded) ? { projects: decoded } : decoded;
+      const record = decoded === undefined ? { projects: [] } : decoded;
       if (!isCatalogEntry(record) || !Array.isArray(record.projects)) throw new Error('画布目录无法解码');
       catalogLifecycle(record);
       const next = transform(record as CatalogRecord, { put: (value, key) => values.set(key, value), delete: key => values.delete(key) });
@@ -382,7 +380,7 @@ async function mutateProjectCatalog(transform: (record: CatalogRecord, store: Pr
       try {
         const raw: unknown = typeof request.result === 'string' ? JSON.parse(request.result) : request.result;
         projectRestorationTarget(raw);
-        const record = raw === undefined ? { projects: [] } : Array.isArray(raw) ? { projects: raw } : raw;
+        const record = raw === undefined ? { projects: [] } : raw;
         if (!isCatalogEntry(record) || !Array.isArray(record.projects)) throw new Error('画布目录无法解码');
         catalogLifecycle(record);
         const next = transform(record as CatalogRecord, store);

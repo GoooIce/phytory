@@ -17,7 +17,7 @@ function uniqueNode(nodes: WorkbenchNode[], id: string) {
  * historical even when their wording resembles a structured verification. */
 export function acceptedAnswerReading(node: WorkbenchNode) {
   const record = node.data.record;
-  if (!record?.provenance || node.data.evidence?.fixture || node.data.questionDraft || node.data.researchConsultation || node.data.consultationRecordInvalid) return null;
+  if (!record?.provenance || node.data.evidence?.fixture || node.data.questionDraft) return null;
   const anatomy = evidenceAnatomy(record);
   const narration = anatomy.acceptedReading?.narration;
   if (!narration) return null;
@@ -39,7 +39,7 @@ export function answerRequestReference(nodes: WorkbenchNode[], projectId: string
  * addressable through the saved native receipt. */
 export function savedAnswerRequest(nodes: WorkbenchNode[], projectId: string | null, answer: WorkbenchNode) {
   const record = answer.data.record;
-  if (!projectId || answer.data.questionDraft || answer.data.researchConsultation || answer.data.consultationRecordInvalid
+  if (!projectId || answer.data.questionDraft
     || !record?.provenance || record.fixture || record.provenance.fixture
     || answer.data.evidence?.fixture || !['validated', 'repaired'].includes(record.validation?.state ?? '')) return null;
   const identity = answer.data.canvasAnswer ?? answer.data.importIdentity;

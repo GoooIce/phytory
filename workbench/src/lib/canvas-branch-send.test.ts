@@ -14,7 +14,6 @@ const database = new Map<IDBValidKey, unknown>();
 const local = new Map<string, string>();
 let deniedRead = false;
 let deniedWrite = false;
-let deniedConsultationProjection = false;
 let deniedCatalogWrite = false;
 let deniedAssociationWrite = false;
 let deniedAssociationRead = false;
@@ -61,8 +60,7 @@ Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: {
               return read;
             },
             put: (value: unknown, key: IDBValidKey) => {
-              if (deniedWrite || deniedCatalogWrite && key === PROJECTS_KEY
-                || deniedConsultationProjection && JSON.stringify(value).includes('"researchConsultation":')) { aborted = true; return; }
+              if (deniedWrite || deniedCatalogWrite && key === PROJECTS_KEY) { aborted = true; return; }
               writes.set(key, structuredClone(value));
             },
             delete: (key: IDBValidKey) => { if (deniedWrite || deniedDelete) aborted = true; else deleted.add(key); },
@@ -118,7 +116,6 @@ Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
 beforeEach(() => {
   database.clear(); local.clear();
   deniedRead = deniedWrite = deniedAssociationWrite = deniedAssociationRead = false;
-  deniedConsultationProjection = false;
   deniedCatalogWrite = false;
   deniedDelete = false;
   deniedAssociationRequest = false;

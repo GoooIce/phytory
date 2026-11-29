@@ -285,13 +285,13 @@ try {
   assert.equal(afterText, 'Standalone base persistence verification draft');
   record('3. host-canvas-persistence', `revision=${savedSnapshot.revision}, nodes=${afterReloadNodes}`);
 
-  // 4. Skills endpoint returns the 6 MIT skills, zero CC BY-NC skills
+  // 4. Skills endpoint returns the base MIT skills, zero CC BY-NC skills
   const skillsRes = await page.evaluate(async () => {
     const res = await fetch('/thoughtdag/api/skills', { credentials: 'same-origin' });
     return { status: res.status, json: await res.json() };
   });
   assert.equal(skillsRes.status, 200);
-  const baseSkills = ['ask-hl', 'flint-charts', 'lit-review', 'paper-draft', 'paper-plot', 'paper-review'];
+  const baseSkills = ['flint-charts', 'lit-review', 'paper-draft', 'paper-plot', 'paper-review'];
   const skillNames = new Set((skillsRes.json.skills ?? []).map((item) => item.name));
   for (const dirName of baseSkills) {
     assert.equal(skillNames.has(dirName), true, `Missing base MIT skill in /thoughtdag/api/skills: ${dirName}`);

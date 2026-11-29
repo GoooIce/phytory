@@ -12,10 +12,9 @@ import { commitComposerDraft } from './canvas-composer-actions.ts';
 import { shouldUseStructuredDraftDispatch, submitInlineCanvasDraft } from './research-canvas-send.ts';
 import {
   isBranchReferenceEdge,
-  isInlineConsultationDraft,
+  isInlineThoughtDraft,
   openBranchDraft,
   openFanInDraft,
-  openPanelConsultationDraft,
   openPanelRevisionDraft,
   removeBranchReference,
 } from './canvas-branch-references.ts';
@@ -65,7 +64,7 @@ test('Slice 1: openFanInDraft lands an inline draft card with all >= 2 upstream 
   assert.deepEqual(draft.sourceNodeIds, ['n-a', 'n-b', 'n-c']);
   assert.equal(draft.branchParentNodeId, undefined, 'peer fan-in sources have no forced single mainline parent');
   assert.equal(draft.branchDraftText, '');
-  assert.equal(isInlineConsultationDraft(draft), true);
+  assert.equal(isInlineThoughtDraft(draft), true);
   assert.equal(state.selectedId, draftId);
   assert.deepEqual(state.selectedIds, [draftId]);
   assert.equal(state.focusRequest?.id, draftId);
@@ -149,7 +148,7 @@ test('Slice 2a: openBranchDraft lands inline follow-up cards from link, evidence
   assert.ok(afterAns.edges.some(edge => edge.source === 'n-exec-answer' && edge.target === ansBranchId));
 });
 
-test('Slice 2b: panel revision and switch-to-consultation land inline follow-up cards directly with pre-wired upstream edges', () => {
+test('Slice 2b: panel revision lands an inline follow-up card directly with pre-wired upstream edge', () => {
   const state = useWorkbench.getState();
   const reqNode = decodeGraph({
     nodes: [{
@@ -213,24 +212,6 @@ test('Slice 2b: panel revision and switch-to-consultation land inline follow-up 
   assert.ok(afterRev.edges.some(edge => edge.source === 'req-done' && edge.target === revId));
   assert.equal(afterRev.selectedId, revId);
   assert.equal(afterRev.focusRequest?.draftInput, true);
-
-  // Panel 「改为研究咨询」 -> inline consultation follow-up card wired to req-done
-  const consultId = openPanelConsultationDraft('req-done', {
-    initialGoal: '核对低氮响应基因',
-    limits: { maxCalls: 10, deadlineMs: 90_000 },
-  });
-  const afterConsult = useWorkbench.getState();
-  const consultNode = afterConsult.nodes.find(item => item.id === consultId)!;
-  const consultDraft = consultNode.data.questionDraft!;
-  assert.equal(consultDraft.intent, 'branch');
-  assert.deepEqual(consultDraft.sourceNodeIds, ['req-done']);
-  assert.equal(consultDraft.branchParentNodeId, 'req-done');
-  assert.equal(consultDraft.branchDraftText, '核对低氮响应基因');
-  assert.equal(consultDraft.researchGoal?.protocol, 'research-consultation.v1');
-  assert.equal(isInlineConsultationDraft(consultDraft), true);
-  assert.ok(afterConsult.edges.some(edge => edge.source === 'req-done' && edge.target === consultId));
-  assert.equal(afterConsult.selectedId, consultId);
-  assert.equal(afterConsult.focusRequest?.draftInput, true);
 });
 
 function installOfflineHostAndStorage(t: { after: (fn: () => void) => void }) {
@@ -432,7 +413,7 @@ test('Slice 3: commitComposerDraft supports save-only (仅存草稿) and single-
   assert.equal(submittedPrompts.length, 2);
   assert.match(submittedPrompts[1], /v-live-auto/);
 
-  // 4) 「保存并执行」 on branch consultation draft dispatches via branch flow in one step
+  // 4) 「保存并执行」 on branch evidence draft dispatches via branch flow in one step
   const branchCandidate = prepareCanvasDraft({
     projectId,
     requestId: 'req-branch-exec',
@@ -442,37 +423,14 @@ test('Slice 3: commitComposerDraft supports save-only (仅存草稿) and single-
     nodes: useWorkbench.getState().nodes,
     edges: useWorkbench.getState().edges,
     now: '2026-11-29T10:13:00Z',
-    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
-    researchGoal: { text: '基于上游结论直接发出的咨询追问', protocol: 'research-consultation.v1', maxCalls: 4, deadlineMs: 30_000 },
+    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v-live-2' },
+    researchGoal: { text: '基于上游结论直接发出的证据追问', maxCalls: 4, deadlineMs: 30_000 },
   });
   const branchRes = await commitComposerDraft({ candidate: branchCandidate, mode: 'save-and-execute' });
   assert.equal(branchRes.dispatched, true);
   assert.equal(submittedPrompts.length, 3);
   assert.match(submittedPrompts[2], /已验证的上游结论/);
-  assert.match(submittedPrompts[2], /基于上游结论直接发出的咨询追问/);
-
-  // 5) 「保存并执行」 on opportunity draft with valid HTTPS URL dispatches in one step
-  const oppCandidate = prepareCanvasDraft({
-    projectId,
-    requestId: 'req-opp-exec',
-    intent: 'root',
-    sourceNodeIds: [],
-    nodes: useWorkbench.getState().nodes,
-    edges: useWorkbench.getState().edges,
-    now: '2026-11-29T10:14:00Z',
-    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
-    researchGoal: {
-      text: '调研公开算法的可迁移性',
-      protocol: 'research-opportunity.v1',
-      sourceUrl: 'https://example.org/method-paper',
-      maxCalls: 6,
-      deadlineMs: 60_000,
-    },
-  });
-  const oppRes = await commitComposerDraft({ candidate: oppCandidate, mode: 'save-and-execute' });
-  assert.equal(oppRes.dispatched, true);
-  assert.equal(submittedPrompts.length, 4);
-  assert.match(submittedPrompts[3], /调研公开算法的可迁移性/);
+  assert.match(submittedPrompts[2], /基于上游结论直接发出的证据追问/);
 });
 
 test('Slice 3 UI contract: Composer unifies primary 「保存并执行」 and secondary 「仅存草稿」, inline card exposes on-demand advanced params', () => {
@@ -488,8 +446,8 @@ test('Slice 3 UI contract: Composer unifies primary 「保存并执行」 and se
   assert.ok(draftCardSrc.includes('data-canvas-draft-edit='), 'Draft card exposes on-demand composer trigger');
 });
 
-test('Finding 3: Enter/Send on panel-initiated revision, opportunity, and investigation inline cards preserves structured protocol, revision, sourceUrl, and budget limits', async t => {
-  const { submittedPrompts, submittedTasks, createdSessions } = installOfflineHostAndStorage(t);
+test('Finding 3: Enter/Send on panel-initiated revision and investigation inline cards preserves structured protocol, revision, and budget limits', async t => {
+  const { submittedPrompts, createdSessions } = installOfflineHostAndStorage(t);
   const projectName = '面板修订结构化直发测试';
   const projectId = await createWorkbenchProject(projectName);
   const now = '2026-11-29T11:00:00Z';
@@ -548,33 +506,6 @@ test('Finding 3: Enter/Send on panel-initiated revision, opportunity, and invest
               requestId: 'rpc-orig-1',
               status: 'no_result',
               calls: 2,
-            },
-          },
-        },
-      },
-      {
-        id: 'orig-opp',
-        position: { x: 80, y: 360 },
-        data: {
-          question: '原公开方法机会研究',
-          questionDraft: {
-            version: 1,
-            requestId: 'orig-opp',
-            projectId,
-            composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
-            question: '原公开方法机会研究',
-            intent: 'root',
-            sourceNodeIds: [],
-            sourceSnapshots: [],
-            contextText: '原公开方法机会研究',
-            createdAt: now,
-            updatedAt: now,
-            researchGoal: {
-              protocol: 'research-opportunity.v1',
-              sourceUrl: 'https://example.org/method-paper',
-              text: '原公开方法机会研究',
-              maxCalls: 7,
-              deadlineMs: 55_000,
             },
           },
         },
@@ -649,27 +580,7 @@ test('Finding 3: Enter/Send on panel-initiated revision, opportunity, and invest
   assert.match(submittedPrompts[0], /新增异常批次标记/);
   assert.match(submittedPrompts[0], /修订后的调查目标：重点排查低氮样本/);
 
-  // 2) Panel-initiated opportunity revision inline card -> preserves research-opportunity.v1, sourceUrl, and budget limits
-  const oppId = openPanelRevisionDraft('orig-opp', {
-    initialGoal: '修订后的公开方法可迁移性评估',
-    opportunitySourceUrl: 'https://example.org/method-paper',
-    limits: { maxCalls: 7, deadlineMs: 55_000 },
-  });
-  const oppOutcome = await submitInlineCanvasDraft(oppId, {
-    text: '修订后的公开方法可迁移性评估',
-  });
-  assert.equal(oppOutcome.status, 'sent');
-  const oppNodeAfter = useWorkbench.getState().nodes.find(n => n.id === oppId)!;
-  assert.ok(oppNodeAfter.data.questionDraft);
-  assert.equal(oppNodeAfter.data.questionDraft.researchGoal?.protocol, 'research-opportunity.v1');
-  assert.equal(oppNodeAfter.data.questionDraft.researchGoal?.sourceUrl, 'https://example.org/method-paper');
-  assert.equal(oppNodeAfter.data.canvasExecution?.task?.protocol, 'research-opportunity.v1');
-  assert.equal(oppNodeAfter.data.canvasExecution?.task?.maxCalls, 7);
-  assert.equal(oppNodeAfter.data.canvasExecution?.task?.deadlineMs, 55_000);
-  assert.equal((submittedTasks[1] as { sourceUrl?: string; maxCalls?: number }).sourceUrl, 'https://example.org/method-paper');
-  assert.equal((submittedTasks[1] as { maxCalls?: number }).maxCalls, 7);
-
-  // 3) Evidence branch inline card with a running parent -> queues with dispatchMode: 'branch' (not plain dsh)
+  // 2) Evidence branch inline card with a running parent -> queues with dispatchMode: 'branch' (not plain dsh)
   const evBranchId = openBranchDraft('running-parent', {
     initialGoal: '等待父轮结束后再执行的证据核对',
     researchMode: 'evidence',
@@ -685,7 +596,7 @@ test('Finding 3: Enter/Send on panel-initiated revision, opportunity, and invest
   assert.equal(evNodeAfter.data.questionDraft?.branchSendIntent?.dispatchMode, 'branch');
   assert.equal(evNodeAfter.data.questionDraft?.researchGoal?.maxCalls, 6);
   assert.equal(evNodeAfter.data.questionDraft?.composition.datasetVersion, 'v-live-branch-1');
-  assert.equal(submittedPrompts.length, 2, 'queued structured branch must not dispatch while parent is running');
+  assert.equal(submittedPrompts.length, 1, 'queued structured branch must not dispatch while parent is running');
 
   // Contract: ResearchCanvasDraftInput delegates submission to submitInlineCanvasDraft
   const here = dirname(fileURLToPath(import.meta.url));

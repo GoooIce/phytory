@@ -19,7 +19,7 @@ export const BASE_RESERVED_SYMBOLS = Object.freeze({
   ]),
   presets: Object.freeze(['standard']),
   slashCommands: Object.freeze([
-    'ask-hl',
+    'ask-phytory',
     'flint-charts',
     'lit-review',
     'paper-draft',

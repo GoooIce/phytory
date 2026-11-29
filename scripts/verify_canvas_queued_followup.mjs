@@ -46,12 +46,6 @@ function buildFixtureRecords() {
         createdAt: '2026-11-29T00:00:00Z',
         updatedAt: '2026-11-29T00:00:00Z',
         composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
-        researchGoal: {
-          protocol: 'research-consultation.v1',
-          text,
-          maxCalls: 12,
-          deadlineMs: 180000,
-        },
       },
     },
   });

@@ -20,14 +20,21 @@ test('a missing active project retains its identity instead of substituting anot
   ] }), { id: 'missing-project' });
 });
 
-test('unreadable catalogs fail explicitly while legacy catalogs and empty storage remain readable', () => {
-  for (const meta of ['broken json', 17, { activeId: 7, projects: [] }, { unexpected: true }]) {
+test('unreadable and retired legacy array catalogs fail explicitly while empty storage remains readable', () => {
+  for (const meta of [
+    'broken json',
+    17,
+    { activeId: 7, projects: [] },
+    { unexpected: true },
+    [{ id: 'legacy', name: 'Old canvas', updatedAt: 3 }],
+    JSON.stringify([{ id: 'legacy', name: 'Old canvas', updatedAt: 3 }]),
+  ]) {
     assert.throws(() => projectRestorationTarget(meta));
   }
   assert.equal(projectRestorationTarget(undefined), null);
   assert.equal(projectRestorationTarget({ projects: [] }), null);
-  assert.deepEqual(projectRestorationTarget(JSON.stringify([{ id: 'legacy', name: 'Old canvas', updatedAt: 3 }])), {
-    id: 'legacy', name: 'Old canvas',
+  assert.deepEqual(projectRestorationTarget({ projects: [{ id: 'current', name: 'Active canvas', updatedAt: 3 }] }), {
+    id: 'current', name: 'Active canvas',
   });
 });
 

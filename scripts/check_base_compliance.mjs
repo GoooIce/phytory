@@ -15,8 +15,10 @@
  *                                    plus CC BY-NC / ARS / copyleft headers in source, skills & vendor LICENSE
  *   2. network-private-host        - RFC1918 192.168.x.x, devnas.local, dev.local, personal home paths
  *   3. cross-layer-relation-import - references or imports to relation-plugin/
- *   4. maize-domain-hardcode       - maize identifiers, dataset/figure-4f strings, relation presets, :8014, /relation-evidence/api
- *   5. secret-browser-storage      - localStorage reading/writing thoughtdag.providers or thoughtdag.judge
+ *   4. maize-domain-hardcode          - maize identifiers, dataset/figure-4f strings, relation presets, :8014, /relation-evidence/api
+ *   5. secret-browser-storage         - localStorage reading/writing thoughtdag.providers or thoughtdag.judge
+ *   6. legacy-hl-terminology          - retired HL / HL Skills / /ask-hl / [route-step:...] / propose_canvas_drafts / legacy consultation & opportunity protocols
+ *   7. phytory-skills-ledger-isolation - Phytory Skills (.dsh/skills/) and canvas planning code must never write to /api/human-records or /api/human-decisions (ADR-0002)
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, extname, join, relative, resolve } from 'node:path';
@@ -41,13 +43,9 @@ export const BASE_TARGET_PATHS = Object.freeze({
     'pipeline/workbench_overlay.py',
     'pipeline/workbench_launcher.py',
   ]),
+  skillsDir: '.dsh/skills',
   skillDirs: Object.freeze([
-    '.dsh/skills/ask-hl',
-    '.dsh/skills/flint-charts',
-    '.dsh/skills/lit-review',
-    '.dsh/skills/paper-draft',
-    '.dsh/skills/paper-plot',
-    '.dsh/skills/paper-review',
+    '.dsh/skills',
   ]),
   npmLockfile: 'workbench/package-lock.json',
   npmLockfiles: Object.freeze([
@@ -165,6 +163,55 @@ const NETWORK_HOST_PATTERNS = [
   { label: '/home/<user>/', re: /\/home\/(?!example\b)[A-Za-z0-9._-]+\// },
   { label: 'Windows C:\\Users\\<user>\\', re: /C:\\{1,2}Users\\{1,2}(?!example(?:\\|$))[A-Za-z0-9._-]+\\{1,2}/i },
 ];
+
+const LEGACY_HL_PATTERNS = [
+  { label: '/ask-hl', re: /\/ask-hl\b|\bask-hl\b/i },
+  { label: 'HL Skills', re: /\bHL\s+Skills?\b|HL\s*技能/i },
+  { label: 'HL abbreviation', re: /\bHL\b/ },
+  { label: '[route-step: ...]', re: /\[route-step:/i },
+  { label: 'propose_canvas_drafts', re: /\bpropose_canvas_drafts\b/ },
+  { label: 'research-consultation.v1', re: /research-consultation\.v1/ },
+  { label: 'research-opportunity.v1', re: /research-opportunity\.v1/ },
+];
+
+const LEDGER_API_RE = /\/api\/human-(?:records|decisions)\b/;
+const LEDGER_CLIENT_IMPORT_RE = /(?:^|[\s'"])(?:\.{1,2}\/)+(?:lib\/)?hypothesis\/human-(?:records|decisions)(?:\.[cm]?[jt]s)?\b/;
+const LEDGER_PROHIBITION_RE = /(?:严禁|禁止|绝不|不得|never|must\s+not|do\s+not|forbid|prohibit)/i;
+const LEDGER_WRITE_INVOCATION_RE = /\b(?:POST|PUT|PATCH|curl|fetch)\b|\bendpoint\b|=\s*['"`]\/api\/human-(?:records|decisions)/i;
+
+function isLedgerIsolatedSurface(relFile) {
+  if (
+    relFile === 'workbench/src/lib/hypothesis/human-records.ts'
+    || relFile === 'workbench/src/lib/hypothesis/human-decisions.ts'
+    || relFile === 'packages/workbench-protocols/src/human-ledger-core.mjs'
+  ) {
+    return false;
+  }
+  return (
+    relFile.startsWith('.dsh/skills/')
+    || relFile.startsWith('workbench/src/canvas/')
+    || relFile.startsWith('workbench/src/academic/')
+    || relFile.startsWith('workbench/src/lib/academic/')
+    || relFile.startsWith('workbench/src/lib/canvas-')
+    || relFile === 'workbench/src/store.ts'
+    || relFile.startsWith('workbench/dsh/')
+    || relFile.startsWith('apps/desktop/src/')
+  );
+}
+
+function isAllowedLedgerProhibitionLine(relFile, line, prevLine = '') {
+  const trimmed = line.trim();
+  if (LEDGER_WRITE_INVOCATION_RE.test(trimmed)) return false;
+  const isCommentLine = trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*');
+  const prevTrimmed = prevLine.trim();
+  const prevIsCommentLine = prevTrimmed.startsWith('//') || prevTrimmed.startsWith('*') || prevTrimmed.startsWith('/*');
+  const combined = isCommentLine && prevIsCommentLine ? `${prevTrimmed} ${trimmed}` : trimmed;
+  if (!LEDGER_PROHIBITION_RE.test(combined)) return false;
+  if (relFile.endsWith('.md')) return true;
+  if (isCommentLine) return true;
+  if (relFile.startsWith('workbench/src/lib/academic/') && /^['"`].*(?:严禁|禁止|绝不)/.test(trimmed)) return true;
+  return false;
+}
 
 function toPosix(relPath) {
   return relPath.split('\\').join('/');
@@ -594,6 +641,36 @@ function scanSourceFile(root, absFile, violations) {
         snippet,
         message: 'Browser localStorage reads or writes thoughtdag.providers or thoughtdag.judge',
       });
+    }
+
+    // 6. legacy-hl-terminology
+    for (const pattern of LEGACY_HL_PATTERNS) {
+      if (pattern.re.test(line)) {
+        violations.push({
+          rule: 'legacy-hl-terminology',
+          file: relFile,
+          line: lineNo,
+          snippet,
+          message: `Retired HL / /ask-hl or legacy planning reference detected (${pattern.label})`,
+        });
+        break;
+      }
+    }
+
+    // 7. phytory-skills-ledger-isolation (ADR-0002)
+    if (isLedgerIsolatedSurface(relFile)) {
+      const mentionsLedgerApi = LEDGER_API_RE.test(line);
+      const importsLedgerClient = LEDGER_CLIENT_IMPORT_RE.test(line);
+      const prevLine = i > 0 ? lines[i - 1] : '';
+      if (importsLedgerClient || (mentionsLedgerApi && !isAllowedLedgerProhibitionLine(relFile, line, prevLine))) {
+        violations.push({
+          rule: 'phytory-skills-ledger-isolation',
+          file: relFile,
+          line: lineNo,
+          snippet,
+          message: 'Phytory Skills and canvas planning code must not write to /api/human-records or /api/human-decisions (ADR-0002)',
+        });
+      }
     }
   }
 }

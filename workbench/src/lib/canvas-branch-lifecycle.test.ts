@@ -24,10 +24,11 @@ test('已有研究修订只从执行详情授权，普通追问入口不会创�
   const data = useWorkbench.getState().nodes.find(node => node.id === draft.requestId)!.data;
   assert.equal(data.canvasExecution, undefined);
   assert.equal('branchSendIntent' in data.questionDraft!, false);
-  const consultation = prepareCanvasDraft({ ...draft, requestId: 'consultation', researchRevision: undefined,
-    researchGoal: { protocol: 'research-consultation.v1', text: '核对筛选条件', maxCalls: 4, deadlineMs: 30_000 },
+  const freeform = prepareCanvasDraft({ ...draft, requestId: 'freeform', researchRevision: undefined,
+    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
+    branchQuestionText: '核对筛选条件',
     nodes: graph.nodes, edges: [], now: draft.createdAt });
-  assert.equal(supportsBranchFollowUp(consultation), true, '从已复制会话拉出的咨询仍可在卡内编辑和发送');
+  assert.equal(supportsBranchFollowUp(freeform), true, '自由思维追问草稿仍可在卡内编辑和发送');
 });
 
 test('生成中的来源轮允许保留草稿，但不能向宿主发送追问', async t => {

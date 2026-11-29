@@ -8,7 +8,7 @@ import { rememberCanvasCardSize, updateCanvasProject, useWorkbench } from '../st
 import { prepareCanvasDraft } from './canvas-drafts.ts';
 import { saveCanvasQuestionDraft } from './canvas-draft-store.ts';
 import { dispatchCanvasRequest, executionKey, refreshCanvasExecution, repairCanvasSessionAssociation,
-  startCanvasExecutions, stopOpportunityTasksForDeletion, useCanvasExecutions } from './canvas-execution.ts';
+  startCanvasExecutions, useCanvasExecutions } from './canvas-execution.ts';
 import { journalCanvasExecution, listCanvasExecutions, persistCanvasExecution } from './canvas-execution-store.ts';
 import { readSidebarSessionAssociations, subscribeSidebarSessionAssociations } from './sidebar-bridge.ts';
 import type { CanvasExecution } from './canvas-execution-state.ts';
@@ -21,7 +21,6 @@ const database = new Map<IDBValidKey, unknown>();
 const local = new Map<string, string>();
 let deniedRead = false;
 let deniedWrite = false;
-let deniedConsultationProjection = false;
 let deniedCatalogWrite = false;
 let deniedAssociationWrite = false;
 let deniedAssociationRead = false;
@@ -65,8 +64,7 @@ Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: {
               return read;
             },
             put: (value: unknown, key: IDBValidKey) => {
-              if (deniedWrite || deniedCatalogWrite && key === PROJECTS_KEY
-                || deniedConsultationProjection && JSON.stringify(value).includes('"researchConsultation":')) { aborted = true; return; }
+              if (deniedWrite || deniedCatalogWrite && key === PROJECTS_KEY) { aborted = true; return; }
               writes.set(key, structuredClone(value));
             },
             delete: (key: IDBValidKey) => { if (deniedWrite || deniedDelete) aborted = true; else deleted.add(key); },
@@ -119,7 +117,6 @@ Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
 beforeEach(() => {
   database.clear(); local.clear();
   deniedRead = deniedWrite = deniedAssociationWrite = deniedAssociationRead = false;
-  deniedConsultationProjection = false;
   deniedCatalogWrite = false;
   deniedDelete = false;
   deniedAssociationRequest = false;
@@ -148,187 +145,6 @@ async function waitForCondition(predicate: () => boolean, label: string) {
   }
   throw new Error(`timed out: ${label}`);
 }
-
-test('consultation deletion before admission prevents submission', async t => {
-  const origin = await savedRequest('Consultation deletion', 'consultation-delete-before');
-  const researchGoal = { text: '解释问题', protocol: 'research-consultation.v1' as const, maxCalls: 12, deadlineMs: 180000 };
-  const draft = prepareCanvasDraft({ ...origin.draft, nodes: [], edges: [], now: 'today', researchGoal });
-  saveCanvasQuestionDraft(draft);
-  const observing = deferred<void>(), release = deferred<void>();
-  t.after(() => release.resolve());
-  let submissions = 0, releases = 0;
-  Object.defineProperty(globalThis, 'window', { configurable: true, value: { __dshThoughtDagHost: { canvasExecution: {
-    create: async () => 'consultation-before', observe: async () => {
-      observing.resolve(); await release.promise;
-      return { release() { releases++; }, submit: async () => { submissions++; return { accepted: true }; } };
-    },
-  } } } });
-  const dispatch = dispatchCanvasRequest(origin.nodeId, draft.contextText);
-  await observing.promise;
-  useWorkbench.getState().deleteNodes([origin.nodeId]);
-  assert.ok(useWorkbench.getState().deleteBoundaryConfirm);
-  void useWorkbench.getState().confirmDeleteBoundary();
-  await waitForCondition(() => !useWorkbench.getState().nodes.some(node => node.id === origin.nodeId), 'delete before admission');
-  release.resolve();
-  await dispatch;
-  assert.equal(submissions, 0);
-  assert.equal(releases, 1);
-});
-
-test('consultation deletion after admission waits for native cancellation', async t => {
-  const origin = await savedRequest('Consultation cancellation', 'consultation-delete-active');
-  const researchGoal = { text: '解释问题', protocol: 'research-consultation.v1' as const, maxCalls: 12, deadlineMs: 180000 };
-  const draft = prepareCanvasDraft({ ...origin.draft, nodes: [], edges: [], now: 'today', researchGoal });
-  saveCanvasQuestionDraft(draft);
-  const cancelling = deferred<void>(), allow = deferred<void>();
-  t.after(() => allow.resolve());
-  let cancelled = false, cancels = 0;
-  const oldFetch = globalThis.fetch;
-  globalThis.fetch = async input => {
-    const path = String(input);
-    if (path.endsWith('/cancel')) { cancels++; cancelling.resolve(); await allow.promise; cancelled = true; }
-    if (path.includes('research-tasks')) {
-      const receipt = listCanvasExecutions().find(item => item.nodeId === origin.nodeId)!;
-      return Response.json({ taskId: receipt.task!.taskId, sessionId: 'consultation-active', requestId: 'rpc-active', status: cancelled ? 'cancelled' : 'active' });
-    }
-    return new Response([{ type: 'session', id: 'consultation-active' }, { type: 'turn/start', seq: 1, data: { turn: 1 } },
-      { type: 'user/message', seq: 2, data: { id: 'user', source: { kind: 'user', rpcId: 'rpc-active' }, content: [{ type: 'text', text: draft.contextText }] } }]
-      .map(event => JSON.stringify(event)).join('\n'));
-  };
-  t.after(() => { globalThis.fetch = oldFetch; });
-  Object.defineProperty(globalThis, 'window', { configurable: true, value: { __dshThoughtDagHost: { canvasExecution: {
-    create: async () => 'consultation-active', observe: async () => ({ release() {}, submit: async (_text: string, before: (id: string) => Promise<void>) => { await before('rpc-active'); return { accepted: true }; } }),
-  } } } });
-  await dispatchCanvasRequest(origin.nodeId, draft.contextText);
-  useWorkbench.getState().deleteNodes([origin.nodeId]);
-  assert.ok(useWorkbench.getState().deleteBoundaryConfirm);
-  void useWorkbench.getState().confirmDeleteBoundary();
-  await new Promise(resolve => setTimeout(resolve, 40));
-  assert.ok(useWorkbench.getState().nodes.some(node => node.id === origin.nodeId), 'do not remove owner before cancellation');
-  assert.equal(cancels, 1);
-  await cancelling.promise;
-  allow.resolve();
-  await waitForCondition(() => !useWorkbench.getState().nodes.some(node => node.id === origin.nodeId), 'delete after cancellation');
-});
-
-test('deleting a canvas fences new consultations until its admitted consultation stops', async t => {
-  const origin = await savedRequest('Consultation canvas deletion', 'consultation-canvas-delete');
-  const goal = { text: '解释问题', protocol: 'research-consultation.v1' as const, maxCalls: 12, deadlineMs: 180000 };
-  const first = prepareCanvasDraft({ ...origin.draft, nodes: [], edges: [], now: 'today', researchGoal: goal });
-  saveCanvasQuestionDraft(first);
-  const second = prepareCanvasDraft({ ...origin.draft, requestId: 'consultation-canvas-second', nodes: [], edges: [], now: 'today', researchGoal: goal });
-  saveCanvasQuestionDraft(second);
-  const cancelling = deferred<void>(), allow = deferred<void>();
-  t.after(() => allow.resolve());
-  let cancelled = false, creates = 0;
-  const oldFetch = globalThis.fetch;
-  globalThis.fetch = async input => {
-    const path = String(input);
-    if (path.endsWith('/cancel')) { cancelling.resolve(); await allow.promise; cancelled = true; }
-    if (path.includes('research-tasks')) {
-      const receipt = listCanvasExecutions().find(item => item.nodeId === origin.nodeId)!;
-      return Response.json({ taskId: receipt.task!.taskId, sessionId: 'consultation-canvas-session', requestId: 'consultation-canvas-rpc', status: cancelled ? 'cancelled' : 'active' });
-    }
-    return new Response([{ type: 'session', id: 'consultation-canvas-session' }, { type: 'turn/start', seq: 1, data: { turn: 1 } },
-      { type: 'user/message', seq: 2, data: { id: 'user', source: { kind: 'user', rpcId: 'consultation-canvas-rpc' }, content: [{ type: 'text', text: first.contextText }] } }]
-      .map(event => JSON.stringify(event)).join('\n'));
-  };
-  t.after(() => { globalThis.fetch = oldFetch; });
-  Object.defineProperty(globalThis, 'window', { configurable: true, value: { __dshThoughtDagHost: { canvasExecution: {
-    create: async () => { creates++; return 'consultation-canvas-session'; }, observe: async () => ({ release() {},
-      submit: async (_text: string, before: (id: string) => Promise<void>) => { await before('consultation-canvas-rpc'); return { accepted: true }; } }),
-  } } } });
-  await dispatchCanvasRequest(origin.nodeId, first.contextText);
-  const deletion = useWorkbench.getState().deleteCanvas(origin.projectId);
-  await cancelling.promise;
-  await assert.rejects(dispatchCanvasRequest(second.requestId, second.contextText), /删除/);
-  assert.equal(creates, 1);
-  assert.notEqual((await loadProjectById(origin.projectId)).recovery, 'missing');
-  allow.resolve();
-  assert.equal(await deletion, true);
-  assert.equal((await loadProjectById(origin.projectId)).recovery, 'missing');
-});
-
-test('consultation recovery reads an ended offscreen job when its canvas opens without reviving a deleted capture', async t => {
-  const origin = await savedRequest('Consultation recovery', 'consultation-recovery');
-  const researchGoal = { text: '解释问题', protocol: 'research-consultation.v1' as const, maxCalls: 12, deadlineMs: 180000 };
-  const draft = prepareCanvasDraft({ ...origin.draft, nodes: [], edges: [], now: 'today', researchGoal });
-  saveCanvasQuestionDraft(draft);
-  const execution: CanvasExecution = { version: 1, projectId: origin.projectId, nodeId: origin.nodeId, attemptId: 'recovery-attempt',
-    startedAt: '2026-11-09T00:00:00Z', delivery: 'accepted', observation: 'completed', sessionId: 'recovery-session', requestId: 'recovery-rpc',
-    userMessageId: 'recovery-user', turn: 1, turnSeq: 1, endSeq: 5,
-    task: { taskId: 'recovery-attempt', protocol: 'research-consultation.v1', maxCalls: 12, deadlineMs: 180000 } };
-  await persistCanvasExecution(execution);
-  const receipt = { ok: true, protocol: 'research-consultation.v1', kind: 'research-consultation-receipt.v1',
-    binding: { taskId: 'recovery-attempt', sessionId: 'recovery-session', requestId: 'recovery-rpc', userMessageId: 'recovery-user', turn: 1, turnSeq: 1, publicationCallId: 'finish' },
-    result: { summary: '明确研究目标', limitations: ['未经校验'], nextSteps: [] }, validation: { schema: 'consultation-control-validation.v1', ok: true } };
-  const log = [{ type: 'session', id: 'recovery-session' }, { type: 'turn/start', seq: 1, data: { turn: 1 } },
-    { type: 'user/message', seq: 2, data: { id: 'recovery-user', source: { kind: 'user', rpcId: 'recovery-rpc' }, content: [{ type: 'text', text: draft.contextText }] } },
-    { type: 'tool/call', seq: 3, data: { callId: 'finish', name: 'finish_consultation', arguments: JSON.stringify({ result: receipt.result }) } },
-    { type: 'tool/result', seq: 4, data: { message: { toolCallId: 'finish', source: { kind: 'tool', callId: 'finish' }, isError: false, content: [{ type: 'text', text: JSON.stringify(receipt) }] } } },
-    { type: 'turn/end', seq: 5, data: { turn: 1, reason: { kind: 'completed' } } }].map(event => JSON.stringify(event)).join('\n');
-  const oldFetch = globalThis.fetch;
-  let reads = 0, submissions = 0;
-  let currentLog = log;
-  globalThis.fetch = async input => {
-    if (String(input).includes('research-tasks')) return Response.json({ taskId: 'recovery-attempt', sessionId: 'recovery-session', status: 'unknown' });
-    reads++; return new Response(currentLog);
-  };
-  t.after(() => { globalThis.fetch = oldFetch; });
-  Object.defineProperty(globalThis, 'window', { configurable: true, value: { __dshThoughtDagHost: { canvasExecution: {
-    observe: async () => ({ release() {}, submit: async () => { submissions++; return { accepted: true }; } }),
-  } } } });
-  const other = await savedRequest('Other canvas', 'consultation-recovery-other');
-  startCanvasExecutions();
-  assert.equal(reads, 0, 'completed offscreen receipt starts without a read');
-  deniedConsultationProjection = true;
-  await refreshCanvasExecution(origin.projectId, origin.nodeId);
-  const key = executionKey(origin.projectId, origin.nodeId);
-  const failed = useCanvasExecutions.getState().views[key];
-  assert.equal(failed.consultation?.state, 'completed', 'the native receipt has already been projected in memory');
-  assert.ok(failed.readError, 'the canvas write failed after projection');
-  deniedConsultationProjection = false;
-  const target = (await loadProjectById(origin.projectId)).graph;
-  assert.equal(Object.hasOwn(target.nodes.find(node => node.id === origin.nodeId)!.data, 'consultationNodeId'), false);
-  let recoveryWriteStarted = false;
-  const finishRecoveryWrite = deferred<void>();
-  t.after(() => finishRecoveryWrite.resolve());
-  beforeDatabaseCommit = writes => {
-    if (![...writes.values()].some(value => JSON.stringify(value).includes('"researchConsultation":'))) return;
-    beforeDatabaseCommit = undefined;
-    recoveryWriteStarted = true;
-    return finishRecoveryWrite.promise;
-  };
-  useWorkbench.setState({ ...target, source: 'project', projectId: origin.projectId, ready: true, readOnly: false });
-  await waitForCondition(() => useWorkbench.getState().nodes.some(node => node.data.researchConsultation), 'recover consultation capture');
-  await waitForCondition(() => recoveryWriteStarted, 'reach the persisted capture write');
-  finishRecoveryWrite.resolve();
-  await waitForCondition(() => {
-    const recovered = useCanvasExecutions.getState().views[key];
-    return recovered.consultation?.state === 'completed' && recovered.readError === undefined;
-  }, 'finish the recovery read and persist its capture');
-  const capture = useWorkbench.getState().nodes.find(node => node.data.researchConsultation)!;
-  currentLog = log.split('\n').slice(0, -1).join('\n');
-  await refreshCanvasExecution(origin.projectId, origin.nodeId);
-  assert.equal(useCanvasExecutions.getState().views[key].consultation?.state, 'unknown');
-  currentLog = log;
-  const withCapture = { nodes: useWorkbench.getState().nodes, edges: useWorkbench.getState().edges };
-  useWorkbench.setState({ projectId: other.projectId, nodes: [], edges: [] });
-  useWorkbench.setState({ projectId: origin.projectId, ...withCapture });
-  await waitForCondition(() => useCanvasExecutions.getState().views[key].consultation?.state === 'completed', 'reread unknown projection on return');
-  useWorkbench.getState().deleteNodes([capture.id]);
-  const withoutCapture = { nodes: useWorkbench.getState().nodes, edges: useWorkbench.getState().edges };
-  const beforeReopening = useCanvasExecutions.getState().views[key];
-  useWorkbench.setState({ projectId: other.projectId, nodes: [], edges: [] });
-  useWorkbench.setState({ projectId: origin.projectId, ...withoutCapture });
-  await refreshCanvasExecution(origin.projectId, origin.nodeId);
-  await waitForCondition(() => {
-    const reread = useCanvasExecutions.getState().views[key];
-    return reread !== beforeReopening && reread.consultation?.state === 'completed' && reread.readError === undefined;
-  }, 'read the ended consultation again');
-  assert.equal(useWorkbench.getState().nodes.some(node => node.id === capture.id), false);
-  assert.equal(submissions, 0);
-});
 
 async function savedRequest(name: string, nodeId: string) {
   const projectId = await createWorkbenchProject(name);
@@ -434,79 +250,14 @@ test('确认后变更了预算，即使完整执行文本相同也须重新授�
   assert.deepEqual(listCanvasExecutions(), []);
 });
 
-test('source research sends the exact saved goal and URL only to its native admission and keeps them out of the receipt journal', async () => {
-  const origin = await savedRequest('Source research', 'opportunity-admission');
-  const researchGoal = { text: ' \n 原始研究目标\n ', sourceUrl: 'https://example.org/article',
-    protocol: 'research-opportunity.v1' as const, maxCalls: 12, deadlineMs: 180000 };
-  const draft = prepareCanvasDraft({ ...origin.draft, nodes: [], edges: [], now: 'today', researchGoal });
-  saveCanvasQuestionDraft(draft);
-  let submitted: { text: string; task: unknown } | undefined;
-  Object.defineProperty(globalThis, 'window', { configurable: true, value: { __dshThoughtDagHost: { canvasExecution: {
-    create: async (options: unknown) => { assert.deepEqual(options, { researchTask: true, protocol: 'research-opportunity.v1' }); return 'native-opportunity'; },
-    observe: async () => ({ release() {}, answerApproval: async () => {},
-      submit: async (text: string, _beforePrompt: unknown, task: unknown) => { submitted = { text, task }; return { accepted: false, rejected: true }; } }),
-  } } } });
-  await dispatchCanvasRequest(origin.nodeId, draft.contextText);
-  const receipt = listCanvasExecutions().find(item => item.nodeId === origin.nodeId)!;
-  assert.deepEqual(submitted, { text: draft.contextText, task: { taskId: receipt.attemptId,
-    protocol: 'research-opportunity.v1', maxCalls: 12, deadlineMs: 180000, goal: researchGoal.text, sourceUrl: researchGoal.sourceUrl } });
-  assert.doesNotMatch(local.get('genieyumi.canvas-executions.v1')!, /原始研究目标|example\.org|sourceUrl|"goal"/);
-});
-
-test('deleting an active source request waits for native cancellation and never removes another canvas request', async t => {
-  const origin = await savedRequest('Deletion origin', 'opportunity-delete');
-  const researchGoal = { text: '低氮的新方法', sourceUrl: 'https://example.org/method', protocol: 'research-opportunity.v1' as const,
-    maxCalls: 12, deadlineMs: 180000 };
-  const draft = prepareCanvasDraft({ ...origin.draft, nodes: [], edges: [], now: 'today', researchGoal });
-  saveCanvasQuestionDraft(draft);
-  const cancelling = deferred<void>(), allowCancel = deferred<void>(), observed = deferred<void>();
-  let cancelled = false;
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (input) => {
-    const path = String(input);
-    if (path.endsWith('/cancel')) { cancelling.resolve(); await allowCancel.promise; cancelled = true; }
-    if (path.includes('research-tasks')) {
-      const receipt = listCanvasExecutions().find(item => item.nodeId === origin.nodeId)!;
-      observed.resolve();
-      return Response.json({ taskId: receipt.task!.taskId, sessionId: 'native-delete', requestId: 'rpc-delete', status: cancelled ? 'cancelled' : 'active' });
-    }
-    return new Response([
-      { type: 'session', id: 'native-delete' }, { type: 'turn/start', seq: 1, data: { turn: 1 } },
-      { type: 'user/message', seq: 2, data: { id: 'user-delete', source: { kind: 'user', rpcId: 'rpc-delete' }, content: [{ type: 'text', text: draft.contextText }] } },
-      ...(cancelled ? [{ type: 'turn/end', seq: 3, data: { turn: 1, reason: { kind: 'aborted' } } }] : []),
-    ].map(event => JSON.stringify(event)).join('\n'));
-  };
-  t.after(() => { globalThis.fetch = originalFetch; });
-  Object.defineProperty(globalThis, 'window', { configurable: true, value: { __dshThoughtDagHost: { canvasExecution: {
-    create: async () => 'native-delete', observe: async () => ({ release() {}, answerApproval: async () => {},
-      submit: async (_text: string, beforePrompt: (requestId: string) => Promise<void>) => { await beforePrompt('rpc-delete'); return { accepted: true }; } }),
-  } } } });
-  await dispatchCanvasRequest(origin.nodeId, draft.contextText);
-  await observed.promise;
-  useWorkbench.getState().deleteNodes([origin.nodeId]);
-  assert.ok(useWorkbench.getState().deleteBoundaryConfirm);
-  void useWorkbench.getState().confirmDeleteBoundary();
-  assert.ok(useWorkbench.getState().nodes.some(node => node.id === origin.nodeId), 'request stays visible until native stop is acknowledged');
-  await cancelling.promise;
-  const other = await savedRequest('Other canvas', 'opportunity-delete');
-  allowCancel.resolve();
-  for (let i = 0; i < 100; i++) {
-    if (!(await loadProjectById(origin.projectId)).graph.nodes.some(node => node.id === origin.nodeId)) break;
-    await new Promise(resolve => setTimeout(resolve, 5));
-  }
-  assert.equal((await loadProjectById(origin.projectId)).graph.nodes.some(node => node.id === origin.nodeId), false);
-  assert.equal(useWorkbench.getState().projectId, other.projectId);
-  assert.ok(useWorkbench.getState().nodes.some(node => node.id === other.nodeId));
-});
-
-test('a late source receipt cannot overwrite a recycled request id through the persisted project writer', async () => {
+test('a late execution receipt cannot overwrite a recycled request id through the persisted project writer', async () => {
   const owner = await savedRequest('Recycled id', 'recycled');
   const recycled = decodeGraph({ nodes: [{ id: 'recycled', data: { question: 'Unrelated replacement', untouched: 'KEEP' } }], edges: [] })!;
   await updateCanvasProject(owner.projectId, graph => ({ ...graph, nodes: [], edges: [] }));
   await updateCanvasProject(owner.projectId, graph => ({ ...graph, nodes: recycled.nodes, edges: [] }));
   const execution: CanvasExecution = { version: 1, projectId: owner.projectId, nodeId: owner.nodeId, attemptId: 'old-attempt',
     startedAt: 'today', delivery: 'accepted', observation: 'running', sessionId: 'old-session', requestId: 'old-rpc',
-    task: { taskId: 'old-attempt', protocol: 'research-opportunity.v1', maxCalls: 12, deadlineMs: 180000 } };
+    task: { taskId: 'old-attempt', protocol: 'investigation.v1', maxCalls: 12, deadlineMs: 180000 } };
   assert.equal(await persistCanvasExecution(execution), false);
   const after = await loadProjectById(owner.projectId);
   assert.equal(after.graph.nodes[0].data.canvasExecution, undefined);
@@ -620,7 +371,6 @@ test('association write failure retains the exact newly created session and reco
   assert.equal((await readSidebarSessionAssociations())[0].associationState, 'recorded');
   assert.equal(listCanvasExecutions()[0].associationIntent?.state, 'recorded');
   local.delete('phytory.session-associations.v1');
-  local.delete('genieyumi.session-associations.v1');
   await refreshCanvasExecution(origin.projectId, origin.nodeId);
   assert.deepEqual(readSessionAssociations(), [], 'recorded markers do not authorize backfilling lost links');
 });
@@ -677,7 +427,6 @@ test('failed request enrichment remains pending across reload and exact repair n
   assert.equal(creates, 1);
   assert.equal(prompts, 0);
   local.delete('phytory.session-associations.v1');
-  local.delete('genieyumi.session-associations.v1');
   await assert.rejects(repairCanvasSessionAssociation(originalIdentity), /已经记录/);
   assert.deepEqual(await readSidebarSessionAssociations(), [], 'a recorded marker cannot restore a subsequently removed store');
 });
@@ -775,7 +524,6 @@ test('dispatch never recreates a removed recorded link when concurrent refresh c
   const refresh = refreshCanvasExecution(origin.projectId, origin.nodeId);
   assert.equal(listCanvasExecutions()[0].associationIntent?.state, 'recorded');
   local.delete('phytory.session-associations.v1');
-  local.delete('genieyumi.session-associations.v1');
   await assert.rejects(repairCanvasSessionAssociation(identity), /原链接缺失/);
   release.resolve();
   await Promise.all([dispatch, refresh]);
@@ -940,7 +688,7 @@ test('authoritative lifecycle retains unrelated catalog fields and unreadable me
   }
   database.set(PROJECTS_KEY, { ...afterDelete, canvasLifecycle: { version: 1, projects: [] } });
   // A pre-review browser cache cannot confer lifecycle authority.
-  local.set('genieyumi.session-associations.v1', JSON.stringify({ version: 1, projects: [], associations: [{
+  local.set('phytory.session-associations.v1', JSON.stringify({ version: 1, projects: [], associations: [{
     projectId, projectName: 'Cached label', sessionId: 'native-origin', lifecycle: 'deleted', source: 'reference',
   }] }));
   assert.equal((await readSidebarSessionAssociations())[0].lifecycle, 'unknown');
@@ -1026,396 +774,4 @@ test('starting recovery leaves historical receipts and source-only method sessio
   startCanvasExecutions();
   assert.equal(useCanvasExecutions.getState().views[executionKey('old-canvas', 'old-question')].execution.sessionId, 'old-session');
   assert.deepEqual(readSessionAssociations(), []);
-});
-
-test('deleting a source request while its native observer is opening prevents admission without a fake cancel receipt', async t => {
-  const origin = await savedRequest('Observer delay', 'opportunity-delete-observer-delay');
-  const researchGoal = { text: '研究目标', sourceUrl: 'https://example.org/method', protocol: 'research-opportunity.v1' as const, maxCalls: 12, deadlineMs: 180000 };
-  const draft = prepareCanvasDraft({ ...origin.draft, nodes: [], edges: [], now: 'today', researchGoal });
-  saveCanvasQuestionDraft(draft);
-  const observing = deferred<void>(), releaseObserve = deferred<void>();
-  t.after(() => releaseObserve.resolve());
-  let submissions = 0, cancels = 0, releases = 0;
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async input => { if (String(input).endsWith('/cancel')) cancels++; throw Error('unexpected network request'); };
-  t.after(() => { globalThis.fetch = originalFetch; });
-  Object.defineProperty(globalThis, 'window', { configurable: true, value: { __dshThoughtDagHost: { canvasExecution: {
-    create: async () => 'native-observer-delay',
-    observe: async () => { observing.resolve(); await releaseObserve.promise; return { release() { releases++; }, answerApproval: async () => {},
-      submit: async (_text: string, beforePrompt: (requestId: string) => Promise<void>) => { submissions++; await beforePrompt('rpc-observer-delay'); return { accepted: true }; } }; },
-  } } } });
-  // Cap the broken retry loop so this regression fails deterministically rather
-  // than starving the test runner's event loop.
-  const originalDelete = useWorkbench.getState().deleteNodes;
-  let deleteCalls = 0;
-  useWorkbench.setState({ deleteNodes: ids => { deleteCalls++; if (deleteCalls <= 2) originalDelete(ids); } });
-  t.after(() => useWorkbench.setState({ deleteNodes: originalDelete }));
-  const dispatch = dispatchCanvasRequest(origin.nodeId, draft.contextText);
-  await observing.promise;
-  const receipt = listCanvasExecutions().find(item => item.nodeId === origin.nodeId)!;
-  assert.equal(receipt.sessionId, 'native-observer-delay');
-  assert.equal(receipt.requestId, undefined);
-  useWorkbench.getState().deleteNodes([origin.nodeId]);
-  assert.ok(useWorkbench.getState().deleteBoundaryConfirm);
-  void useWorkbench.getState().confirmDeleteBoundary();
-  await new Promise(resolve => setTimeout(resolve, 30));
-  const deletedBeforeObserverReturned = !useWorkbench.getState().nodes.some(node => node.id === origin.nodeId);
-  releaseObserve.resolve();
-  await dispatch;
-  assert.equal(deletedBeforeObserverReturned, true, 'a pre-admission stop must settle deletion without retrying unchanged state');
-  assert.equal(submissions, 0, 'the late observer must not begin submission');
-  assert.equal(cancels, 0, 'no native cancellation is invented before admission');
-  assert.equal(releases, 1, 'the late native observer is released');
-  assert.ok(deleteCalls <= 1, 'deleteNodes must not recursively retry');
-});
-
-test('deleting the canvas while the opportunity observer is opening prevents later admission', async t => {
-  const origin = await savedRequest('Canvas observer delay', 'opportunity-canvas-observer-delay');
-  const researchGoal = { text:'研究目标', sourceUrl:'https://example.org/method', protocol:'research-opportunity.v1' as const, maxCalls:12, deadlineMs:180000 };
-  const draft=prepareCanvasDraft({...origin.draft,nodes:[],edges:[],now:'today',researchGoal}); saveCanvasQuestionDraft(draft);
-  const observing=deferred<void>(),releaseObserve=deferred<void>(); t.after(()=>releaseObserve.resolve());
-  let submissions=0,releases=0,cancels=0;
-  const oldFetch=globalThis.fetch;
-  globalThis.fetch=async input=>{if(String(input).endsWith('/cancel'))cancels++;throw Error('unexpected request')};
-  t.after(()=>{globalThis.fetch=oldFetch});
-  Object.defineProperty(globalThis,'window',{configurable:true,value:{__dshThoughtDagHost:{canvasExecution:{
-    create:async()=> 'native-canvas-delay', observe:async()=>{observing.resolve();await releaseObserve.promise;return {release(){releases++},answerApproval:async()=>{},submit:async()=>{submissions++;return {accepted:true}}}}
-  }}}});
-  const dispatch=dispatchCanvasRequest(origin.nodeId,draft.contextText); await observing.promise;
-  assert.equal(await useWorkbench.getState().deleteCanvas(origin.projectId),true);
-  assert.equal((await loadProjectById(origin.projectId)).recovery,'missing');
-  releaseObserve.resolve();await dispatch;
-  assert.equal(submissions,0);assert.equal(cancels,0);assert.equal(releases,1);
-  assert.equal((await loadProjectById(origin.projectId)).recovery,'missing');
-});
-
-test('deleting during the request identity save stops admission before the host callback returns', async t => {
-  const origin=await savedRequest('Admission save delay','opportunity-delete-request-save');
-  const researchGoal={text:'研究目标',sourceUrl:'https://example.org/method',protocol:'research-opportunity.v1' as const,maxCalls:12,deadlineMs:180000};
-  const draft=prepareCanvasDraft({...origin.draft,nodes:[],edges:[],now:'today',researchGoal});saveCanvasQuestionDraft(draft);
-  const saving=deferred<void>(),releaseSave=deferred<void>();t.after(()=>releaseSave.resolve());
-  let gated=false,admissions=0,cancels=0,releases=0;
-  beforeDatabaseCommit=writes=>{const raw=writes.get(PROJECT_KEY_PREFIX+origin.projectId) as {state?:{nodes?:Array<{data?:{canvasExecution?:CanvasExecution}}>}}|undefined;
-    const execution=raw?.state?.nodes?.find(node=>node.data?.canvasExecution?.nodeId===origin.nodeId)?.data?.canvasExecution;
-    if(!gated&&execution?.requestId==='rpc-save-delay'){gated=true;saving.resolve();return releaseSave.promise}return undefined};
-  const oldFetch=globalThis.fetch;globalThis.fetch=async input=>{if(String(input).endsWith('/cancel'))cancels++;throw Error('unexpected request')};t.after(()=>{globalThis.fetch=oldFetch});
-  Object.defineProperty(globalThis,'window',{configurable:true,value:{__dshThoughtDagHost:{canvasExecution:{
-    create:async()=> 'native-save-delay',observe:async()=>({release(){releases++},answerApproval:async()=>{},submit:async(_text:string,beforePrompt:(id:string)=>Promise<void>)=>{
-      await beforePrompt('rpc-save-delay');admissions++;return {accepted:true}}})
-  }}}});
-  const dispatch=dispatchCanvasRequest(origin.nodeId,draft.contextText);await saving.promise;
-  useWorkbench.getState().deleteNodes([origin.nodeId]);
-  assert.ok(useWorkbench.getState().deleteBoundaryConfirm);
-  void useWorkbench.getState().confirmDeleteBoundary();
-  await new Promise(resolve=>setTimeout(resolve,30));
-  const deletedBeforeSave=!useWorkbench.getState().nodes.some(node=>node.id===origin.nodeId);
-  releaseSave.resolve();await dispatch;
-  assert.equal(deletedBeforeSave,true);assert.equal(admissions,0);assert.equal(cancels,0);assert.equal(releases,1);
-});
-
-test('deletion waits for an in-flight admission to settle and then checks native cancellation', async t => {
-  const origin=await savedRequest('Admission in flight','opportunity-delete-admitting');
-  const researchGoal={text:'研究目标',sourceUrl:'https://example.org/method',protocol:'research-opportunity.v1' as const,maxCalls:12,deadlineMs:180000};
-  const draft=prepareCanvasDraft({...origin.draft,nodes:[],edges:[],now:'today',researchGoal});saveCanvasQuestionDraft(draft);
-  const admitting=deferred<void>(),releaseAdmission=deferred<void>(),cancelled=deferred<void>();t.after(()=>releaseAdmission.resolve());
-  let cancellationCalls=0;
-  const oldFetch=globalThis.fetch;
-  globalThis.fetch=async input=>{
-    const path=String(input),receipt=listCanvasExecutions().find(item=>item.nodeId===origin.nodeId)!;
-    if(path.endsWith('/cancel')){cancellationCalls++;cancelled.resolve();return Response.json({taskId:receipt.task!.taskId,sessionId:'native-admitting',requestId:'rpc-admitting',status:'cancelled'})}
-    if(path.includes('research-tasks')) return Response.json({taskId:receipt.task!.taskId,sessionId:'native-admitting',requestId:'rpc-admitting',status:'active'});
-    return new Response([{type:'session',id:'native-admitting'},{type:'turn/start',seq:1,data:{turn:1}},{type:'user/message',seq:2,data:{id:'user',source:{kind:'user',rpcId:'rpc-admitting'},content:[{type:'text',text:draft.contextText}]}},{type:'turn/end',seq:3,data:{turn:1,reason:{kind:'aborted'}}}].map(event => JSON.stringify(event)).join('\n'));
-  };
-  t.after(()=>{globalThis.fetch=oldFetch});
-  Object.defineProperty(globalThis,'window',{configurable:true,value:{__dshThoughtDagHost:{canvasExecution:{create:async()=> 'native-admitting',observe:async()=>({release(){},answerApproval:async()=>{},submit:async(_text:string,beforePrompt:(id:string)=>Promise<void>)=>{await beforePrompt('rpc-admitting');admitting.resolve();await releaseAdmission.promise;return {accepted:true}}})}}}});
-  const dispatch=dispatchCanvasRequest(origin.nodeId,draft.contextText);await admitting.promise;
-  useWorkbench.getState().deleteNodes([origin.nodeId]);
-  assert.ok(useWorkbench.getState().deleteBoundaryConfirm);
-  void useWorkbench.getState().confirmDeleteBoundary();
-  await new Promise(resolve=>setTimeout(resolve,30));
-  assert.equal(cancellationCalls,0,'do not forge or race a cancel before admission settles');
-  assert.ok(useWorkbench.getState().nodes.some(node=>node.id===origin.nodeId),'request remains until cancellation acknowledgment');
-  releaseAdmission.resolve();await dispatch;await cancelled.promise;
-  for(let i=0;i<100&&useWorkbench.getState().nodes.some(node=>node.id===origin.nodeId);i++)await new Promise(resolve=>setTimeout(resolve,5));
-  assert.equal(cancellationCalls,1);assert.equal(useWorkbench.getState().nodes.some(node=>node.id===origin.nodeId),false);
-});
-
-test('a cold-restored opportunity with missing request identity remains visible until its native stop is known', async t => {
-  const origin=await savedRequest('Cold restored opportunity','opportunity-cold-missing-request');
-  const researchGoal={text:'研究目标',sourceUrl:'https://example.org/method',protocol:'research-opportunity.v1' as const,maxCalls:12,deadlineMs:180000};
-  const draft=prepareCanvasDraft({...origin.draft,nodes:[],edges:[],now:'today',researchGoal});saveCanvasQuestionDraft(draft);
-  const base:CanvasExecution={version:1,projectId:origin.projectId,nodeId:origin.nodeId,attemptId:'cold-attempt',startedAt:'2026-11-08T00:00:00Z',delivery:'unknown',observation:'unobserved',task:{taskId:'cold-attempt',protocol:'research-opportunity.v1',maxCalls:12,deadlineMs:180000}};
-  assert.equal(await persistCanvasExecution(base),true);
-  assert.equal(await persistCanvasExecution({...base,sessionId:'cold-session'}),true);
-  // Restore from retained identity only; no live setup callback or stop flag exists.
-  useWorkbench.setState({ready:false});useWorkbench.setState({ready:true});startCanvasExecutions();
-  const notification=deferred<string>(),originalNotify=useWorkbench.getState().notify;
-  useWorkbench.setState({notify:(_kind,text)=>notification.resolve(text)});t.after(()=>useWorkbench.setState({notify:originalNotify}));
-  const oldFetch=globalThis.fetch;let requests=0;
-  globalThis.fetch=async()=>{requests++;throw Error('unexpected network request')};t.after(()=>{globalThis.fetch=oldFetch});
-  await assert.rejects(stopOpportunityTasksForDeletion(origin.projectId,[origin.nodeId]),/身份|未确认|停止/);
-  useWorkbench.getState().deleteNodes([origin.nodeId]);
-  assert.ok(useWorkbench.getState().deleteBoundaryConfirm);
-  void useWorkbench.getState().confirmDeleteBoundary();
-  assert.match(await notification.promise,/身份|未确认|停止/);
-  assert.ok(useWorkbench.getState().nodes.some(node=>node.id===origin.nodeId));
-  assert.equal(await useWorkbench.getState().deleteCanvas(origin.projectId),false);
-  assert.match(useWorkbench.getState().saveError!,/身份|未确认|停止/);
-  assert.notEqual((await loadProjectById(origin.projectId)).recovery,'missing');
-  assert.equal(requests,0,'missing native identity must not invent a cancel or resubmit');
-});
-
-test('an orphaned graph receipt with no journal or live job cannot silently authorize deletion', async () => {
-  const origin=await savedRequest('Orphaned opportunity','opportunity-orphaned-receipt');
-  const researchGoal={text:'研究目标',sourceUrl:'https://example.org/method',protocol:'research-opportunity.v1' as const,maxCalls:12,deadlineMs:180000};
-  const draft=prepareCanvasDraft({...origin.draft,nodes:[],edges:[],now:'today',researchGoal});saveCanvasQuestionDraft(draft);
-  const base:CanvasExecution={version:1,projectId:origin.projectId,nodeId:origin.nodeId,attemptId:'orphan-attempt',startedAt:'2026-11-08T00:00:00Z',delivery:'unknown',observation:'unobserved',task:{taskId:'orphan-attempt',protocol:'research-opportunity.v1',maxCalls:12,deadlineMs:180000}};
-  assert.equal(await persistCanvasExecution(base),true);
-  assert.equal(await persistCanvasExecution({...base,sessionId:'orphan-session'}),true);
-  local.delete('genieyumi.canvas-executions.v1');
-  await assert.rejects(stopOpportunityTasksForDeletion(origin.projectId,[origin.nodeId]),/身份|未确认|停止/);
-  assert.ok(useWorkbench.getState().nodes.some(node=>node.id===origin.nodeId));
-  assert.equal(await useWorkbench.getState().deleteCanvas(origin.projectId),false);
-  assert.notEqual((await loadProjectById(origin.projectId)).recovery,'missing');
-});
-
-test('a live stop flag for an older attempt cannot authorize deletion of a different restored attempt', async t => {
-  const origin=await savedRequest('Attempt collision','opportunity-stop-collision');
-  const researchGoal={text:'研究目标',sourceUrl:'https://example.org/method',protocol:'research-opportunity.v1' as const,maxCalls:12,deadlineMs:180000};
-  const draft=prepareCanvasDraft({...origin.draft,nodes:[],edges:[],now:'today',researchGoal});saveCanvasQuestionDraft(draft);
-  const observing=deferred<void>(),releaseObserve=deferred<void>();t.after(()=>releaseObserve.resolve());
-  Object.defineProperty(globalThis,'window',{configurable:true,value:{__dshThoughtDagHost:{canvasExecution:{create:async()=> 'native-old-attempt',observe:async()=>{observing.resolve();await releaseObserve.promise;return {release(){},answerApproval:async()=>{},submit:async()=>{throw Error('must not submit')}}}}}}});
-  const dispatch=dispatchCanvasRequest(origin.nodeId,draft.contextText);await observing.promise;
-  const old=useWorkbench.getState().nodes.find(node=>node.id===origin.nodeId)!.data.canvasExecution!;
-  useWorkbench.getState().updateNodeData(origin.nodeId,{canvasExecution:{...old,attemptId:'other-attempt',task:{...old.task!,taskId:'other-attempt'}}});
-  try { await assert.rejects(stopOpportunityTasksForDeletion(origin.projectId,[origin.nodeId]),/身份|变化|停止/); }
-  finally {releaseObserve.resolve();await dispatch}
-  assert.equal(useWorkbench.getState().nodes.find(node=>node.id===origin.nodeId)?.data.canvasExecution?.attemptId,'other-attempt');
-});
-
-test('canvas deletion can stop a live opportunity before native session creation resolves', async t => {
-  const origin=await savedRequest('Session creation delay','opportunity-canvas-create-delay');
-  const researchGoal={text:'研究目标',sourceUrl:'https://example.org/method',protocol:'research-opportunity.v1' as const,maxCalls:12,deadlineMs:180000};
-  const draft=prepareCanvasDraft({...origin.draft,nodes:[],edges:[],now:'today',researchGoal});saveCanvasQuestionDraft(draft);
-  const creating=deferred<void>(),session=deferred<string>();t.after(()=>session.resolve('native-late-create'));
-  let observes=0;
-  Object.defineProperty(globalThis,'window',{configurable:true,value:{__dshThoughtDagHost:{canvasExecution:{create:()=>{creating.resolve();return session.promise},observe:async()=>{observes++;throw Error('must not observe')}}}}});
-  const dispatch=dispatchCanvasRequest(origin.nodeId,draft.contextText);await creating.promise;
-  assert.equal(await useWorkbench.getState().deleteCanvas(origin.projectId),true);
-  session.resolve('native-late-create');await dispatch;
-  assert.equal(observes,0);assert.equal((await loadProjectById(origin.projectId)).recovery,'missing');
-});
-
-test('undo hiding an admitted opportunity receipt still requires native cancellation before request deletion', async t => {
-  t.mock.timers.enable({ apis:['setTimeout'] });
-  const origin=await savedRequest('Undo owner','opportunity-undo-owner');
-  const researchGoal={text:'研究目标',sourceUrl:'https://example.org/method',protocol:'research-opportunity.v1' as const,maxCalls:12,deadlineMs:180000};
-  const draft=prepareCanvasDraft({...origin.draft,nodes:[],edges:[],now:'today',researchGoal});saveCanvasQuestionDraft(draft);
-  useWorkbench.getState().record();
-  const cancelling=deferred<void>(),allowCancel=deferred<void>(),observed=deferred<void>();t.after(()=>allowCancel.resolve());
-  let cancelCalls=0,cancelled=false;
-  const oldFetch=globalThis.fetch;
-  globalThis.fetch=async input=>{
-    const path=String(input),receipt=listCanvasExecutions().find(item=>item.nodeId===origin.nodeId)!;
-    if(path.endsWith('/cancel')){cancelCalls++;cancelling.resolve();await allowCancel.promise;cancelled=true}
-    if(path.includes('research-tasks')){observed.resolve();return Response.json({taskId:receipt.task!.taskId,sessionId:'native-undo',requestId:'rpc-undo',status:cancelled?'cancelled':'active'})}
-    return new Response([{type:'session',id:'native-undo'},{type:'turn/start',seq:1,data:{turn:1}},{type:'user/message',seq:2,data:{id:'user',source:{kind:'user',rpcId:'rpc-undo'},content:[{type:'text',text:draft.contextText}]}}].map(event=>JSON.stringify(event)).join('\n'));
-  };t.after(()=>{globalThis.fetch=oldFetch});
-  Object.defineProperty(globalThis,'window',{configurable:true,value:{__dshThoughtDagHost:{canvasExecution:{create:async()=> 'native-undo',observe:async()=>({release(){},answerApproval:async()=>{},submit:async(_text:string,beforePrompt:(id:string)=>Promise<void>)=>{await beforePrompt('rpc-undo');return {accepted:true}}})}}}});
-  await dispatchCanvasRequest(origin.nodeId,draft.contextText);await observed.promise;
-  useWorkbench.getState().undo();
-  assert.ok(useWorkbench.getState().nodes.find(node=>node.id===origin.nodeId)?.data.canvasExecution,
-    'history now preserves the current task receipt');
-  // Imported or older snapshots can still be missing the graph receipt: the
-  // durable task owner must remain authoritative for deletion in that case.
-  useWorkbench.getState().updateNodeData(origin.nodeId,{canvasExecution:undefined},false);
-  assert.equal(useWorkbench.getState().nodes.find(node=>node.id===origin.nodeId)?.data.canvasExecution,undefined);
-  useWorkbench.getState().deleteNodes([origin.nodeId]);
-  assert.ok(useWorkbench.getState().deleteBoundaryConfirm);
-  void useWorkbench.getState().confirmDeleteBoundary();
-  for(let i=0;i<30&&!cancelCalls;i++)await new Promise(resolve=>setImmediate(resolve));
-  const keptUntilCancel=useWorkbench.getState().nodes.some(node=>node.id===origin.nodeId);
-  allowCancel.resolve();
-  assert.equal(cancelCalls,1,'the hidden admitted task must receive its exact native cancel');
-  assert.equal(keptUntilCancel,true,'the original request stays visible until stop is acknowledged');
-  await cancelling.promise;
-  for(let i=0;i<100&&useWorkbench.getState().nodes.some(node=>node.id===origin.nodeId);i++)await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(useWorkbench.getState().nodes.some(node=>node.id===origin.nodeId),false);
-  useWorkbench.getState().undo();
-  assert.equal(useWorkbench.getState().nodes.some(node=>node.id===origin.nodeId),false,
-    'history cannot restore a stopped and explicitly deleted source owner for a later read to repopulate');
-});
-
-test('deleting a conflicting replacement does not stop the original live attempt', async t => {
-  const origin=await savedRequest('Conflicting replacement','opportunity-conflicting-delete');
-  const researchGoal={text:'研究目标',sourceUrl:'https://example.org/method',protocol:'research-opportunity.v1' as const,maxCalls:12,deadlineMs:180000};
-  const draft=prepareCanvasDraft({...origin.draft,nodes:[],edges:[],now:'today',researchGoal});saveCanvasQuestionDraft(draft);
-  const observing=deferred<void>(),releaseObserve=deferred<void>(),notified=deferred<string>();t.after(()=>releaseObserve.resolve());
-  let submissions=0,cancels=0;
-  const oldFetch=globalThis.fetch;
-  globalThis.fetch=async input=>{
-    if(String(input).endsWith('/cancel')){cancels++;throw Error('unexpected cancellation')}
-    if(String(input).includes('research-tasks')){const receipt=listCanvasExecutions().find(item=>item.nodeId===origin.nodeId)!;return Response.json({taskId:receipt.task!.taskId,sessionId:'native-conflict',requestId:'rpc-conflict',status:'finished'})}
-    return new Response([{type:'session',id:'native-conflict'},{type:'turn/start',seq:1,data:{turn:1}},{type:'user/message',seq:2,data:{id:'user',source:{kind:'user',rpcId:'rpc-conflict'},content:[{type:'text',text:draft.contextText}]}},{type:'turn/end',seq:3,data:{turn:1,reason:{kind:'completed'}}}].map(event=>JSON.stringify(event)).join('\n'));
-  };t.after(()=>{globalThis.fetch=oldFetch});
-  const originalNotify=useWorkbench.getState().notify;useWorkbench.setState({notify:(_kind,text)=>notified.resolve(text)});t.after(()=>useWorkbench.setState({notify:originalNotify}));
-  Object.defineProperty(globalThis,'window',{configurable:true,value:{__dshThoughtDagHost:{canvasExecution:{create:async()=> 'native-conflict',observe:async()=>{observing.resolve();await releaseObserve.promise;return {release(){},answerApproval:async()=>{},submit:async(_text:string,beforePrompt:(id:string)=>Promise<void>)=>{await beforePrompt('rpc-conflict');submissions++;return {accepted:true}}}}}}}});
-  const dispatch=dispatchCanvasRequest(origin.nodeId,draft.contextText);await observing.promise;
-  const original=useWorkbench.getState().nodes.find(node=>node.id===origin.nodeId)!.data.canvasExecution!;
-  useWorkbench.getState().updateNodeData(origin.nodeId,{canvasExecution:{...original,attemptId:'replacement',task:{...original.task!,taskId:'replacement'}}});
-  useWorkbench.getState().deleteNodes([origin.nodeId]);
-  assert.match(await notified.promise,/身份|变化/);
-  useWorkbench.getState().updateNodeData(origin.nodeId,{canvasExecution:original});
-  releaseObserve.resolve();await dispatch;
-  assert.equal(submissions,1,'rejected replacement deletion must not revoke the original task');
-  assert.equal(cancels,0);
-});
-
-test('rejecting a conflicting canvas deletion leaves the original live attempt authorized', async t => {
-  const origin=await savedRequest('Conflicting canvas','opportunity-conflicting-canvas');
-  const researchGoal={text:'研究目标',sourceUrl:'https://example.org/method',protocol:'research-opportunity.v1' as const,maxCalls:12,deadlineMs:180000};
-  const draft=prepareCanvasDraft({...origin.draft,nodes:[],edges:[],now:'today',researchGoal});saveCanvasQuestionDraft(draft);
-  const observing=deferred<void>(),releaseObserve=deferred<void>();t.after(()=>releaseObserve.resolve());
-  let submissions=0,cancels=0;
-  const oldFetch=globalThis.fetch;
-  globalThis.fetch=async input=>{
-    if(String(input).endsWith('/cancel')){cancels++;throw Error('unexpected cancellation')}
-    if(String(input).includes('research-tasks')){const receipt=listCanvasExecutions().find(item=>item.nodeId===origin.nodeId)!;return Response.json({taskId:receipt.task!.taskId,sessionId:'native-canvas-conflict',requestId:'rpc-canvas-conflict',status:'finished'})}
-    return new Response([{type:'session',id:'native-canvas-conflict'},{type:'turn/start',seq:1,data:{turn:1}},{type:'user/message',seq:2,data:{id:'user',source:{kind:'user',rpcId:'rpc-canvas-conflict'},content:[{type:'text',text:draft.contextText}]}},{type:'turn/end',seq:3,data:{turn:1,reason:{kind:'completed'}}}].map(event=>JSON.stringify(event)).join('\n'));
-  };t.after(()=>{globalThis.fetch=oldFetch});
-  Object.defineProperty(globalThis,'window',{configurable:true,value:{__dshThoughtDagHost:{canvasExecution:{create:async()=> 'native-canvas-conflict',observe:async()=>{observing.resolve();await releaseObserve.promise;return {release(){},answerApproval:async()=>{},submit:async(_text:string,beforePrompt:(id:string)=>Promise<void>)=>{await beforePrompt('rpc-canvas-conflict');submissions++;return {accepted:true}}}}}}}});
-  const dispatch=dispatchCanvasRequest(origin.nodeId,draft.contextText);await observing.promise;
-  const original=useWorkbench.getState().nodes.find(node=>node.id===origin.nodeId)!.data.canvasExecution!;
-  useWorkbench.getState().updateNodeData(origin.nodeId,{canvasExecution:{...original,attemptId:'replacement',task:{...original.task!,taskId:'replacement'}}});
-  assert.equal(await useWorkbench.getState().deleteCanvas(origin.projectId),false);
-  assert.match(useWorkbench.getState().saveError ?? '',/身份|变化/);
-  assert.notEqual((await loadProjectById(origin.projectId)).recovery,'missing');
-  useWorkbench.getState().updateNodeData(origin.nodeId,{canvasExecution:original});
-  releaseObserve.resolve();await dispatch;
-  assert.equal(submissions,1,'a rejected canvas deletion cannot revoke the original task');
-  assert.equal(cancels,0,'no native cancellation was acknowledged for the pre-admission attempt');
-});
-
-test('canvas deletion fences new source dispatch until the admitted task has stopped', async t => {
-  t.mock.timers.enable({apis:['setTimeout']});
-  const origin=await savedRequest('Deleting canvas','opportunity-fence-a');
-  const goal={text:'研究目标',sourceUrl:'https://example.org/method',protocol:'research-opportunity.v1' as const,maxCalls:12,deadlineMs:180000};
-  const first=prepareCanvasDraft({...origin.draft,nodes:[],edges:[],now:'today',researchGoal:goal});saveCanvasQuestionDraft(first);
-  const second=prepareCanvasDraft({projectId:origin.projectId,requestId:'opportunity-fence-b',intent:'root',sourceNodeIds:[],nodes:[],edges:[],composition:{mode:'entity',condition:'ln',direction:'both',datasetVersion:null},now:'today',researchGoal:goal});saveCanvasQuestionDraft(second);
-  const cancelling=deferred<void>(),allowCancel=deferred<void>();t.after(()=>allowCancel.resolve());
-  let creates=0,cancels=0,cancelled=false;
-  const oldFetch=globalThis.fetch;
-  globalThis.fetch=async(input,init)=>{
-    const path=String(input);
-    if(path.endsWith('/cancel')){cancels++;cancelling.resolve();await allowCancel.promise;cancelled=true;const body=JSON.parse(String(init?.body));return Response.json({taskId:path.split('/').at(-2),sessionId:body.sessionId,requestId:body.requestId,status:'cancelled'})}
-    if(path.includes('research-tasks')){const taskId=path.split('?')[0].split('/').at(-1);const sessionId=new URL(path,'http://local').searchParams.get('sessionId');return Response.json({taskId,sessionId,requestId:`rpc-${sessionId}`,status:cancelled?'cancelled':'active'})}
-    const sessionId=path.split('/').at(-2);return new Response([{type:'session',id:sessionId},{type:'turn/start',seq:1,data:{turn:1}},{type:'user/message',seq:2,data:{id:'user',source:{kind:'user',rpcId:`rpc-${sessionId}`},content:[{type:'text',text:first.contextText}]}}].map(event=>JSON.stringify(event)).join('\n'));
-  };t.after(()=>{globalThis.fetch=oldFetch});
-  Object.defineProperty(globalThis,'window',{configurable:true,value:{__dshThoughtDagHost:{canvasExecution:{
-    create:async()=>`native-fence-${++creates}`,
-    observe:async(sessionId:string)=>({release(){},answerApproval:async()=>{},submit:async(_text:string,beforePrompt:(id:string)=>Promise<void>)=>{await beforePrompt(`rpc-${sessionId}`);return {accepted:true}}})
-  }}}});
-  await dispatchCanvasRequest(origin.nodeId,first.contextText);
-  const deleting=useWorkbench.getState().deleteCanvas(origin.projectId);await cancelling.promise;
-  try {
-    await assert.rejects(dispatchCanvasRequest('opportunity-fence-b',second.contextText),/删除|停止|delete/i);
-    assert.equal(creates,1,'no second session may be created while canvas deletion is pending');
-    const other=await savedRequest('Unrelated canvas','opportunity-fence-other');
-    const otherDraft=prepareCanvasDraft({...other.draft,nodes:[],edges:[],now:'today',researchGoal:goal});saveCanvasQuestionDraft(otherDraft);
-    await dispatchCanvasRequest(other.nodeId,otherDraft.contextText);
-    assert.equal(creates,2,'a different canvas remains able to start research');
-    assert.equal(useWorkbench.getState().projectId,other.projectId);
-  } finally {allowCancel.resolve();await deleting}
-  assert.equal(cancels,1);assert.equal((await loadProjectById(origin.projectId)).recovery,'missing');
-  assert.ok(useWorkbench.getState().nodes.some(node=>node.id==='opportunity-fence-other'));
-});
-
-test('a conflicting journal binding is rejected before signaling any live setup', async t => {
-  const origin=await savedRequest('Conflicting binding','opportunity-conflicting-binding');
-  const researchGoal={text:'研究目标',sourceUrl:'https://example.org/method',protocol:'research-opportunity.v1' as const,maxCalls:12,deadlineMs:180000};
-  const draft=prepareCanvasDraft({...origin.draft,nodes:[],edges:[],now:'today',researchGoal});saveCanvasQuestionDraft(draft);
-  const observing=deferred<void>(),releaseObserve=deferred<void>(),notified=deferred<string>();t.after(()=>releaseObserve.resolve());
-  let submissions=0;
-  const oldFetch=globalThis.fetch;
-  globalThis.fetch=async input=>{
-    if(String(input).includes('research-tasks')){const receipt=listCanvasExecutions().find(item=>item.nodeId===origin.nodeId)!;return Response.json({taskId:receipt.task!.taskId,sessionId:'native-binding',requestId:'rpc-binding',status:'finished'})}
-    return new Response([{type:'session',id:'native-binding'},{type:'turn/start',seq:1,data:{turn:1}},{type:'user/message',seq:2,data:{id:'user',source:{kind:'user',rpcId:'rpc-binding'},content:[{type:'text',text:draft.contextText}]}},{type:'turn/end',seq:3,data:{turn:1,reason:{kind:'completed'}}}].map(event=>JSON.stringify(event)).join('\n'));
-  };t.after(()=>{globalThis.fetch=oldFetch});
-  const originalNotify=useWorkbench.getState().notify;useWorkbench.setState({notify:(_kind,text)=>notified.resolve(text)});t.after(()=>useWorkbench.setState({notify:originalNotify}));
-  Object.defineProperty(globalThis,'window',{configurable:true,value:{__dshThoughtDagHost:{canvasExecution:{create:async()=> 'native-binding',observe:async()=>{observing.resolve();await releaseObserve.promise;return {release(){},answerApproval:async()=>{},submit:async(_text:string,beforePrompt:(id:string)=>Promise<void>)=>{await beforePrompt('rpc-binding');submissions++;return {accepted:true}}}}}}}});
-  const dispatch=dispatchCanvasRequest(origin.nodeId,draft.contextText);await observing.promise;
-  const original=useWorkbench.getState().nodes.find(node=>node.id===origin.nodeId)!.data.canvasExecution!;
-  useWorkbench.getState().updateNodeData(origin.nodeId,{canvasExecution:{...original,sessionId:'foreign-session'}});
-  useWorkbench.getState().deleteNodes([origin.nodeId]);assert.match(await notified.promise,/身份|变化/);
-  useWorkbench.getState().updateNodeData(origin.nodeId,{canvasExecution:original});releaseObserve.resolve();await dispatch;
-  assert.equal(submissions,1,'the journal mismatch must be detected before stopping the original task');
-});
-
-test('failed canvas deletion releases its dispatch fence while retaining the original task', async t => {
-  t.mock.timers.enable({apis:['setTimeout']});
-  const origin=await savedRequest('Failed deletion','opportunity-failed-fence-a');
-  const goal={text:'研究目标',sourceUrl:'https://example.org/method',protocol:'research-opportunity.v1' as const,maxCalls:12,deadlineMs:180000};
-  const first=prepareCanvasDraft({...origin.draft,nodes:[],edges:[],now:'today',researchGoal:goal});saveCanvasQuestionDraft(first);
-  const second=prepareCanvasDraft({projectId:origin.projectId,requestId:'opportunity-failed-fence-b',intent:'root',sourceNodeIds:[],nodes:[],edges:[],composition:{mode:'entity',condition:'ln',direction:'both',datasetVersion:null},now:'today',researchGoal:goal});saveCanvasQuestionDraft(second);
-  let creates=0,cancels=0;
-  const oldFetch=globalThis.fetch;
-  globalThis.fetch=async input=>{
-    const path=String(input);
-    if(path.endsWith('/cancel')){cancels++;return new Response('unavailable',{status:503})}
-    if(path.includes('research-tasks')){const taskId=path.split('?')[0].split('/').at(-1),sessionId=new URL(path,'http://local').searchParams.get('sessionId');return Response.json({taskId,sessionId,requestId:`rpc-${sessionId}`,status:'active'})}
-    const sessionId=path.split('/').at(-2);return new Response([{type:'session',id:sessionId},{type:'turn/start',seq:1,data:{turn:1}},{type:'user/message',seq:2,data:{id:'user',source:{kind:'user',rpcId:`rpc-${sessionId}`},content:[{type:'text',text:first.contextText}]}}].map(event=>JSON.stringify(event)).join('\n'));
-  };t.after(()=>{globalThis.fetch=oldFetch});
-  Object.defineProperty(globalThis,'window',{configurable:true,value:{__dshThoughtDagHost:{canvasExecution:{create:async()=>`native-failed-${++creates}`,
-    observe:async(sessionId:string)=>({release(){},answerApproval:async()=>{},submit:async(_text:string,beforePrompt:(id:string)=>Promise<void>)=>{await beforePrompt(`rpc-${sessionId}`);return {accepted:true}}})}}}});
-  await dispatchCanvasRequest(origin.nodeId,first.contextText);
-  assert.equal(await useWorkbench.getState().deleteCanvas(origin.projectId),false);
-  assert.equal(cancels,1);assert.ok(useWorkbench.getState().nodes.some(node=>node.id===origin.nodeId));
-  await dispatchCanvasRequest('opportunity-failed-fence-b',second.contextText);
-  assert.equal(creates,2,'a failed deletion must release its project fence');
-});
-
-test('overlapping canvas deletions keep the project fenced until both attempts settle', async t => {
-  t.mock.timers.enable({apis:['setTimeout']});
-  const origin=await savedRequest('Concurrent deletion','opportunity-concurrent-fence-a');
-  const goal={text:'研究目标',sourceUrl:'https://example.org/method',protocol:'research-opportunity.v1' as const,maxCalls:12,deadlineMs:180000};
-  const first=prepareCanvasDraft({...origin.draft,nodes:[],edges:[],now:'today',researchGoal:goal});saveCanvasQuestionDraft(first);
-  const second=prepareCanvasDraft({projectId:origin.projectId,requestId:'opportunity-concurrent-fence-b',intent:'root',sourceNodeIds:[],nodes:[],edges:[],composition:{mode:'entity',condition:'ln',direction:'both',datasetVersion:null},now:'today',researchGoal:goal});saveCanvasQuestionDraft(second);
-  let creates=0,cancels=0;const secondCancel=deferred<void>(),releaseSecond=deferred<void>();t.after(()=>releaseSecond.resolve());
-  const oldFetch=globalThis.fetch;
-  globalThis.fetch=async input=>{
-    const path=String(input);
-    if(path.endsWith('/cancel')){cancels++;if(cancels===2){secondCancel.resolve();await releaseSecond.promise}return new Response('unavailable',{status:503})}
-    if(path.includes('research-tasks')){const taskId=path.split('?')[0].split('/').at(-1),sessionId=new URL(path,'http://local').searchParams.get('sessionId');return Response.json({taskId,sessionId,requestId:`rpc-${sessionId}`,status:'active'})}
-    const sessionId=path.split('/').at(-2);return new Response([{type:'session',id:sessionId},{type:'turn/start',seq:1,data:{turn:1}},{type:'user/message',seq:2,data:{id:'user',source:{kind:'user',rpcId:`rpc-${sessionId}`},content:[{type:'text',text:first.contextText}]}}].map(event=>JSON.stringify(event)).join('\n'));
-  };t.after(()=>{globalThis.fetch=oldFetch});
-  Object.defineProperty(globalThis,'window',{configurable:true,value:{__dshThoughtDagHost:{canvasExecution:{create:async()=>`native-concurrent-fence-${++creates}`,
-    observe:async(sessionId:string)=>({release(){},answerApproval:async()=>{},submit:async(_text:string,beforePrompt:(id:string)=>Promise<void>)=>{await beforePrompt(`rpc-${sessionId}`);return {accepted:true}}})}}}});
-  await dispatchCanvasRequest(origin.nodeId,first.contextText);
-  const deletionOne=useWorkbench.getState().deleteCanvas(origin.projectId),deletionTwo=useWorkbench.getState().deleteCanvas(origin.projectId);
-  await secondCancel.promise;assert.equal(await deletionOne,false);
-  await assert.rejects(dispatchCanvasRequest('opportunity-concurrent-fence-b',second.contextText),/删除|停止|delete/i);
-  releaseSecond.resolve();assert.equal(await deletionTwo,false);
-  await dispatchCanvasRequest('opportunity-concurrent-fence-b',second.contextText);
-  assert.equal(creates,2);assert.equal(cancels,2);
-});
-
-test('undo of source draft creation retains an admitted task owner and its execution receipt', async t => {
-  t.mock.timers.enable({apis:['setTimeout']});
-  const origin=await savedRequest('Undo source creation','opportunity-undo-creation');
-  useWorkbench.getState().deleteNodes([origin.nodeId]);
-  const goal={text:'研究目标',sourceUrl:'https://example.org/method',protocol:'research-opportunity.v1' as const,maxCalls:12,deadlineMs:180000};
-  const draft=prepareCanvasDraft({...origin.draft,nodes:[],edges:[],now:'today',researchGoal:goal});saveCanvasQuestionDraft(draft);
-  const oldFetch=globalThis.fetch;
-  globalThis.fetch=async input=>{
-    if(String(input).includes('research-tasks')){const receipt=listCanvasExecutions().find(item=>item.nodeId===origin.nodeId)!;return Response.json({taskId:receipt.task!.taskId,sessionId:'native-undo-creation',requestId:'rpc-undo-creation',status:'active'})}
-    return new Response([{type:'session',id:'native-undo-creation'},{type:'turn/start',seq:1,data:{turn:1}},{type:'user/message',seq:2,data:{id:'user',source:{kind:'user',rpcId:'rpc-undo-creation'},content:[{type:'text',text:draft.contextText}]}}].map(event=>JSON.stringify(event)).join('\n'));
-  };t.after(()=>{globalThis.fetch=oldFetch});
-  Object.defineProperty(globalThis,'window',{configurable:true,value:{__dshThoughtDagHost:{canvasExecution:{create:async()=> 'native-undo-creation',observe:async()=>({release(){},answerApproval:async()=>{},submit:async(_text:string,beforePrompt:(id:string)=>Promise<void>)=>{await beforePrompt('rpc-undo-creation');return {accepted:true}}})}}}});
-  await dispatchCanvasRequest(origin.nodeId,draft.contextText);
-  const attempt=useWorkbench.getState().nodes.find(node=>node.id===origin.nodeId)!.data.canvasExecution!.attemptId;
-  useWorkbench.getState().undo();
-  const owner=useWorkbench.getState().nodes.find(node=>node.id===origin.nodeId);
-  assert.ok(owner,'history cannot remove an owner while its source task remains active');
-  assert.equal(owner.data.canvasExecution?.attemptId,attempt);
-  assert.equal(owner.data.questionDraft?.researchGoal?.protocol,'research-opportunity.v1');
 });

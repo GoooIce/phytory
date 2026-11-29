@@ -201,7 +201,6 @@ export function nodeWidth(node: WorkbenchNode): number {
 
 export function nodeHeight(node: WorkbenchNode): number {
   if (node.height !== undefined && node.height > 0) return node.height;
-  if (node.data.researchOpportunity) return 560;
   if (isFrameNode(node)) return FRAME_DEFAULT_HEIGHT;
   if (node.data.isCollapsed) return COLLAPSED_HEIGHT;
   return DEFAULT_NODE_HEIGHT;
@@ -249,8 +248,7 @@ export function canConnect(
 }
 
 export function canReconnectEdge(edge: WorkbenchEdge): boolean {
-  return edge.data.isCrossLink !== true && edge.data.isWatch !== true && edge.data.isEvidenceLineage !== true
-    && edge.data.isResearchOpportunityOrigin !== true && edge.data.isConsultationOrigin !== true;
+  return edge.data.isCrossLink !== true && edge.data.isWatch !== true && edge.data.isEvidenceLineage !== true;
 }
 
 /** Rewiring keeps the edge identity, ordering, metadata and unknown envelope fields. */

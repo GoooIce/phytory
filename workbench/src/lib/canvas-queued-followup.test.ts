@@ -872,7 +872,6 @@ test('Finding 4: fan-in draft with a running secondary source queues from Compos
     now: '2026-11-29T12:00:00Z',
     composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v-fanin-1' },
     researchGoal: {
-      protocol: 'research-consultation.v1',
       text: '综合来源 A 与运行中来源 B 的最终结果',
       maxCalls: 6,
       deadlineMs: 60_000,
@@ -946,7 +945,6 @@ test('Finding 4: fan-in draft with a running secondary source queues from Compos
     now: '2026-11-29T12:05:00Z',
     composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v-fanin-1' },
     researchGoal: {
-      protocol: 'research-consultation.v1',
       text: '保留手写合并问题：来源 C 失败后必须完整留存',
       maxCalls: 6,
       deadlineMs: 60_000,

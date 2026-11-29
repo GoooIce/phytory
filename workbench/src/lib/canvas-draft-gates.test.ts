@@ -251,29 +251,6 @@ test('G3-A: wiring into a structured root draft auto-syncs sourceNodeIds, intent
   );
 });
 
-test('G3-A: wiring into an opportunity draft is rejected without corrupting draft or leaving dangling edges', () => {
-  seedDraftCanvas();
-  const state0 = useWorkbench.getState();
-  const opp = prepareCanvasDraft({
-    projectId: 'p-g3',
-    requestId: 'req-opp-1',
-    intent: 'root',
-    sourceNodeIds: [],
-    nodes: state0.nodes,
-    edges: state0.edges,
-    now: NOW,
-    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
-    researchGoal: { text: '分析外部公开方法', protocol: 'research-opportunity.v1', sourceUrl: 'https://example.org/method', maxCalls: 6, deadlineMs: 60_000 },
-  });
-  saveCanvasQuestionDraft(opp);
-
-  assert.throws(() => addBranchReference('req-opp-1', 'src-a'), /独立请求|不支持/);
-  assert.equal(useWorkbench.getState().connect({ source: 'src-a', target: 'req-opp-1' }), false);
-  const state = useWorkbench.getState();
-  assert.equal(state.edges.filter(e => e.target === 'req-opp-1').length, 0);
-  assert.deepEqual(state.nodes.find(n => n.id === 'req-opp-1')!.data.questionDraft!.sourceNodeIds, []);
-});
-
 test('G3-B: upstream node edit flags upstreamUpdated without blockingIssues, and in-place sync refreshes snapshot while preserving handwritten question', () => {
   seedDraftCanvas();
   // 1) Inline draft card

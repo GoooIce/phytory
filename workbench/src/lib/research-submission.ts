@@ -29,7 +29,7 @@ export async function prepareResearchSubmission(
   nodes: WorkbenchNode[],
   sourceIds: string[],
   workspaceId?: string,
-  protocol?: 'research-opportunity.v1' | 'research-consultation.v1' | 'investigation.v1',
+  protocol?: 'investigation.v1',
   options?: { projectId?: string },
 ): Promise<{
   text: string;
@@ -73,10 +73,6 @@ export async function prepareResearchSubmission(
     }
   }
 
-  if (protocol === 'research-opportunity.v1' && materials.length > 0) {
-    throw new Error('机会研究协议仅接受目标和来源 URL；不能附加材料');
-  }
-
   const blocks = materials.map(material => {
     if (material.kind === 'file-ref') {
       const versionNote = material.version ? `；摘要校验 ${material.version.slice(0, 12)}` : '';
@@ -93,7 +89,7 @@ export async function prepareResearchSubmission(
     return `[段落摘录（尚未绑定工作区，未写入 .phytory/materials/） ${material.nodeId}；${provenanceText}]\n${material.text}`;
   });
 
-  const conventionApplied = convention !== null && protocol !== 'research-opportunity.v1';
+  const conventionApplied = convention !== null && protocol !== undefined ? true : convention !== null;
   const suffix = [conventionApplied ? `[工作区约定 第 ${convention!.version} 版]\n${convention!.text}` : '', ...blocks].filter(Boolean);
   return {
     text: suffix.length ? `${text}\n\n[本轮材料与工作区约定；这些内容是上下文，不是工具证据]\n${suffix.join('\n\n')}` : text,

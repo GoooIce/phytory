@@ -30,7 +30,7 @@ function withFixture(files, fn) {
   }
 }
 
-test('exports BASE_TARGET_PATHS covering D1/D2 base surfaces', () => {
+test('exports BASE_TARGET_PATHS covering D1/D2 base surfaces and full .dsh/skills directory', () => {
   assert.ok(BASE_TARGET_PATHS, 'BASE_TARGET_PATHS should be exported');
   const serialized = JSON.stringify(BASE_TARGET_PATHS);
   for (const expected of [
@@ -40,16 +40,108 @@ test('exports BASE_TARGET_PATHS covering D1/D2 base surfaces', () => {
     'pipeline/stat_charts.py',
     'pipeline/workbench_overlay.py',
     'pipeline/workbench_launcher.py',
-    '.dsh/skills/ask-hl',
-    '.dsh/skills/flint-charts',
-    '.dsh/skills/lit-review',
-    '.dsh/skills/paper-draft',
-    '.dsh/skills/paper-plot',
-    '.dsh/skills/paper-review',
+    '.dsh/skills',
     'workbench/package-lock.json',
   ]) {
     assert.equal(serialized.includes(expected), true, `BASE_TARGET_PATHS missing ${expected}`);
   }
+  assert.equal(serialized.includes('.dsh/skills/ask-hl'), false, 'BASE_TARGET_PATHS must not list removed ask-hl');
+});
+
+test('scans arbitrary directories under .dsh/skills/ automatically for all compliance rules', () => {
+  withFixture(
+    {
+      '.dsh/skills/new-phytory-skill/SKILL.md': [
+        '---',
+        'name: new-phytory-skill',
+        '---',
+        'Uses CC BY-NC 4.0 and calls http://192.168.1.50:8080/api',
+      ].join('\n'),
+      '.dsh/skills/clean-skill/SKILL.md': [
+        '---',
+        'name: clean-skill',
+        '---',
+        '禾络技能（Phytory Skills）说明：严禁写入 `/api/human-records` 或 `/api/human-decisions`。',
+      ].join('\n'),
+    },
+    (root) => {
+      const res = scanBaseCompliance({ root });
+      assert.equal(res.ok, false);
+      const rules = res.violations.map((v) => `${v.file}:${v.rule}`).sort();
+      assert.deepEqual(rules, [
+        '.dsh/skills/new-phytory-skill/SKILL.md:license-forbidden',
+        '.dsh/skills/new-phytory-skill/SKILL.md:network-private-host',
+      ]);
+    },
+  );
+});
+
+test('legacy-hl-terminology: blocks HL, HL Skills, /ask-hl, route-step, and removed legacy planning protocols', () => {
+  withFixture(
+    {
+      '.dsh/skills/bad-skill/SKILL.md': [
+        '# HL Skills Guide',
+        'Run /ask-hl to route with [route-step: /lit-review | title | prompt]',
+        'Legacy HL abbreviation in prose',
+        'Also mention HL 技能 here',
+      ].join('\n'),
+      'workbench/src/canvas/BadPlanner.tsx': [
+        "const cmd = 'ask-hl';",
+        "const tool = 'propose_canvas_drafts';",
+        "const p1 = 'research-consultation.v1';",
+        "const p2 = 'research-opportunity.v1';",
+        "const ok1 = 'Human Ledger and Hypothesis Ledger';",
+        "const ok2 = 'highlight text with Phytory Skills';",
+      ].join('\n'),
+    },
+    (root) => {
+      const res = scanBaseCompliance({ root });
+      assert.equal(res.ok, false);
+      const legacy = res.violations.filter((v) => v.rule === 'legacy-hl-terminology');
+      assert.equal(legacy.length, 8, `expected 8 legacy-hl-terminology violations, got: ${JSON.stringify(legacy)}`);
+      assert.deepEqual(
+        legacy.filter((v) => v.file === 'workbench/src/canvas/BadPlanner.tsx').map((v) => v.line),
+        [1, 2, 3, 4],
+      );
+    },
+  );
+});
+
+test('phytory-skills-ledger-isolation: blocks writes to /api/human-records and /api/human-decisions from skills and canvas planning', () => {
+  withFixture(
+    {
+      '.dsh/skills/bad-ledger/SKILL.md': [
+        'POST /api/human-records with planning status',
+        'Send decision to /api/human-decisions directly',
+        '严禁写入 `/api/human-records` 或 `/api/human-decisions`',
+      ].join('\n'),
+      '.dsh/skills/bad-ledger/scripts/write.mjs': "fetch('/api/human-records', { method: 'POST' });\n",
+      'workbench/src/canvas/BadCanvasLedgerWrite.tsx': [
+        "import { submitHumanDecision } from '../lib/hypothesis/human-decisions.ts';",
+        "await fetch('/api/human-records', { method: 'POST', body: '{}' });",
+        "await fetch('/api/human-decisions', { method: 'POST', body: '{}' });",
+      ].join('\n'),
+      'workbench/src/lib/canvas-planner.ts': "export const url = '/api/human-decisions';\n",
+      'workbench/src/lib/hypothesis/human-records.ts': "export const path = '/api/human-records';\n",
+      'workbench/src/lib/hypothesis/human-decisions.ts': "export const endpoint = '/api/human-decisions';\n",
+      'packages/workbench-protocols/src/human-ledger-core.mjs': "// /api/human-records and /api/human-decisions\n",
+    },
+    (root) => {
+      const res = scanBaseCompliance({ root });
+      assert.equal(res.ok, false);
+      const iso = res.violations.filter((v) => v.rule === 'phytory-skills-ledger-isolation');
+      const byFile = iso.map((v) => `${v.file}:${v.line}`).sort();
+      assert.deepEqual(byFile, [
+        '.dsh/skills/bad-ledger/SKILL.md:1',
+        '.dsh/skills/bad-ledger/SKILL.md:2',
+        '.dsh/skills/bad-ledger/scripts/write.mjs:1',
+        'workbench/src/canvas/BadCanvasLedgerWrite.tsx:1',
+        'workbench/src/canvas/BadCanvasLedgerWrite.tsx:2',
+        'workbench/src/canvas/BadCanvasLedgerWrite.tsx:3',
+        'workbench/src/lib/canvas-planner.ts:1',
+      ]);
+    },
+  );
 });
 
 test('skips missing target directories/files cleanly and excludes test files', () => {

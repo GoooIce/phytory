@@ -6,8 +6,6 @@ import { hypothesisScopeReconciliation } from './hypothesis-goal-scope.ts';
 import { researchIdentityIssues } from './research-identity.ts';
 import { validateResearchGoal, type ResearchGoal } from './research-task.ts';
 import { researchRevisionShape, verificationContext, type ResearchRevision } from './research-revision.ts';
-import { buildOpportunityPrompt } from '../../../packages/workbench-protocols/src/research-opportunity-schema.mjs';
-import { buildConsultationPrompt } from '../../../packages/workbench-protocols/src/research-consultation-schema.mjs';
 import { inheritedCanvasWorkspace } from './canvas-workspace-selection.ts';
 import { draftWireRejectionReason, reconcileDraftContextEdges, registerDraftWireSync } from './draft-wire-sync.ts';
 export { draftWireRejectionReason, reconcileDraftContextEdges } from './draft-wire-sync.ts';
@@ -66,8 +64,9 @@ export interface CanvasDraftGraph { projectId: string; requestId?: string; nodes
 
 /** 草稿可以离线保存。冻结版本是授权本地证据读取时的前置条件。 */
 export function canvasDraftVersionIssue(draft: CanvasQuestionDraft): string | null {
-  const protocol = draft.researchGoal?.protocol;
-  if (protocol === 'research-consultation.v1' || protocol === 'research-opportunity.v1') return null;
+  if (!draft.researchGoal && !draft.composition.src && (draft.branchDraftText !== undefined || draft.branchQuestionText !== undefined)) {
+    return null;
+  }
   const stored = draft.composition.datasetVersion;
   const version = typeof stored === 'string' ? stored.trim() : '';
   if (draft.exampleVersionRequired && (!version || draft.exampleConfirmedDatasetVersion !== version)) {
@@ -96,16 +95,6 @@ export function compositionQuestion(composition: ResearchComposition): string {
   return composition.src ? composeQuestion({ ...composition, src: composition.src }) : '';
 }
 function compileDraftContext(input: Parameters<typeof compileExecutionContext>[0] & { composition: ResearchComposition; researchRevision?: ResearchRevision; researchGoal?: ResearchGoal }) {
-  if (input.researchGoal?.protocol === 'research-consultation.v1') {
-    const compilation = compileExecutionContext({ ...input, contextOnly: true, includeQuestion: false });
-    return { ...compilation, text: buildConsultationPrompt({ goal: input.researchGoal.text, contextText: compilation.text }) };
-  }
-  if (input.researchGoal?.protocol === 'research-opportunity.v1') {
-    return { text: buildOpportunityPrompt({ goal: input.researchGoal.text, sourceUrl: input.researchGoal.sourceUrl ?? '' }),
-      sources: [] as ExecutionContextSource[],
-      issues: input.intent !== 'root' || input.sourceNodeIds.length || input.researchRevision
-        ? ['新成果／方法研究只使用明确输入的目标与 URL；请保存为独立请求。'] : [] };
-  }
   const compilation = compileExecutionContext(input);
   if (input.researchRevision === undefined) return compilation;
   if (!researchRevisionShape(input.researchRevision)) return { ...compilation, issues: [...compilation.issues, '修订来源记录无法识别；请保留原稿并核对。'] };
@@ -167,19 +156,16 @@ registerDraftWireSync(syncDraftSourcesInGraph);
 export function prepareCanvasDraft(input: PrepareCanvasDraftInput): CanvasQuestionDraft {
   if (input.researchGoal) validateResearchGoal(input.researchGoal);
   const question = input.researchGoal?.text ?? input.branchQuestionText ?? compositionQuestion(input.composition);
-  const opportunity = input.researchGoal?.protocol === 'research-opportunity.v1';
-  const consultation = input.researchGoal?.protocol === 'research-consultation.v1';
-  const researchRevision = opportunity || consultation ? undefined : input.researchRevision ?? input.baseDraft?.researchRevision;
+  const researchRevision = input.researchRevision ?? input.baseDraft?.researchRevision;
   const compilation = compileDraftContext({ ...input, researchRevision, question, datasetVersion: input.composition.datasetVersion });
   const parent = input.sourceNodeIds.length === 1 ? input.nodes.find(node => node.id === input.sourceNodeIds[0]) : undefined;
-  const source = opportunity ? undefined : input.source ?? (parent ? canvasDraftSource(parent) : undefined);
+  const source = input.source ?? (parent ? canvasDraftSource(parent) : undefined);
   const previous = structuredClone(input.baseDraft ?? {}) as Partial<CanvasQuestionDraft>;
   const workspaceId = input.workspaceId === null ? undefined
     : input.workspaceId ?? input.baseDraft?.workspaceId ?? inheritedCanvasWorkspace(input.projectId, input.sourceNodeIds, input.nodes);
   delete previous.researchGoal;
   delete previous.source;
   if (input.workspaceId === null) delete previous.workspaceId;
-  if (opportunity || consultation) delete previous.researchRevision;
   return {
     ...previous,
     version: 1, requestId: input.requestId, projectId: input.projectId,
@@ -199,7 +185,8 @@ export function prepareCanvasDraft(input: PrepareCanvasDraftInput): CanvasQuesti
  * unchanged only when reconciliation is empty and compilation.issues is empty. */
 export function inspectCanvasDraft(draft: CanvasQuestionDraft, graph: CanvasDraftGraph) {
   const compilation = compileDraftContext({ ...draft, datasetVersion: draft.composition.datasetVersion, projectId: graph.projectId, nodes: graph.nodes, edges: graph.edges });
-  const blockingIssues = (draft.researchGoal ? [] : researchIdentityIssues(draft.composition)).filter(issue => !compilation.issues.includes(issue));
+  const freeformInline = !draft.researchGoal && !draft.composition.src && (draft.branchDraftText !== undefined || draft.branchQuestionText !== undefined);
+  const blockingIssues = (draft.researchGoal || freeformInline ? [] : researchIdentityIssues(draft.composition)).filter(issue => !compilation.issues.includes(issue));
   blockingIssues.push(...hypothesisScopeReconciliation(draft));
   if (draft.researchGoal) {
     try { validateResearchGoal(draft.researchGoal); } catch (error) { blockingIssues.push(String(error)); }

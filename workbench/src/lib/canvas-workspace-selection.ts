@@ -6,11 +6,9 @@ import {
 } from '../../../packages/workbench-protocols/src/workbench-state-contract.mjs';
 
 const WORKSPACE_PREFIX = 'phytory.canvas-workspace.v1:';
-const LEGACY_WORKSPACE_PREFIX = 'genieyumi.canvas-workspace.v1:';
 const STATE_API_PATH = WORKBENCH_STATE_PATHS.workspaceBindings;
 
 const key = (projectId: string) => `${WORKSPACE_PREFIX}${encodeURIComponent(projectId)}`;
-const legacyKey = (projectId: string) => `${LEGACY_WORKSPACE_PREFIX}${encodeURIComponent(projectId)}`;
 
 function canSyncHostState(): boolean {
   return typeof window !== 'undefined' && typeof document !== 'undefined' && typeof fetch === 'function';
@@ -27,10 +25,6 @@ function collectLocalWorkspaceBindings(): Record<string, string> {
       const projectId = decodeURIComponent(k.slice(WORKSPACE_PREFIX.length));
       const val = storage.getItem(k);
       if (projectId && val) bindings[projectId] = val;
-    } else if (k.startsWith(LEGACY_WORKSPACE_PREFIX)) {
-      const projectId = decodeURIComponent(k.slice(LEGACY_WORKSPACE_PREFIX.length));
-      const val = storage.getItem(k);
-      if (projectId && val && !(projectId in bindings)) bindings[projectId] = val;
     }
   }
   return bindings;
@@ -100,9 +94,7 @@ export function inheritedCanvasWorkspace(projectId: string, sourceIds: string[],
     } catch { /* no authoritative source mapping; try the explicit canvas choice */ }
   }
   try {
-    return globalThis.localStorage?.getItem(key(projectId))
-      || globalThis.localStorage?.getItem(legacyKey(projectId))
-      || undefined;
+    return globalThis.localStorage?.getItem(key(projectId)) || undefined;
   } catch {
     return undefined;
   }

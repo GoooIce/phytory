@@ -2,7 +2,6 @@ import type { CanvasExecution } from './canvas-execution-state.ts';
 import type { Snapshot } from './history.ts';
 import type { WorkbenchEdge, WorkbenchNode } from './model.ts';
 import { reconcileDraftContextEdges } from './draft-wire-sync.ts';
-import { isManagedControlTask } from './opportunity-stop-intent.ts';
 
 export const QUEUE_REVERT_REASONS = {
   parentFailed: '父轮执行失败，排队发送已自动取消，草稿正文已保留为可编辑态。',
@@ -45,20 +44,14 @@ export interface PlanCanvasNodeDeletionInput {
   nodes: readonly WorkbenchNode[];
   targetIds: readonly string[];
   receipts: readonly CanvasExecution[];
-  hasLiveOpportunityForNode: (nodeId: string) => boolean;
 }
 
-function isExecutionManagedActive(execution: CanvasExecution | undefined): boolean {
-  if (!execution || !isManagedControlTask(execution.task?.protocol)) return false;
-  if (execution.endSeq !== undefined) return false;
-  return !TERMINAL_MANAGED_STATUSES.has(execution.taskStatus?.status ?? '');
-}
-
-function isExecutionOtherActive(execution: CanvasExecution | undefined): boolean {
-  if (!execution || isManagedControlTask(execution.task?.protocol)) return false;
+function isExecutionActive(execution: CanvasExecution | undefined): boolean {
+  if (!execution) return false;
   if (execution.endSeq !== undefined) return false;
   if (TERMINAL_MANAGED_STATUSES.has(execution.taskStatus?.status ?? '')) return false;
   return execution.observation === 'running'
+    || (execution.delivery === 'accepted' && execution.observation === 'unobserved')
     || execution.delivery === 'preparing'
     || execution.delivery === 'submitting';
 }
@@ -210,16 +203,12 @@ export function planCanvasNodeDeletion(input: PlanCanvasNodeDeletionInput): Canv
     const hasActiveReceipt = input.projectId !== null && input.receipts.some((receipt) =>
       receipt.projectId === input.projectId
       && receipt.nodeId === id
-      && isExecutionManagedActive(receipt));
-    const managedRunning = isExecutionManagedActive(execution)
-      || hasActiveReceipt
-      || (input.projectId !== null && input.hasLiveOpportunityForNode(id));
-    const otherRunning = !managedRunning && isExecutionOtherActive(execution);
+      && isExecutionActive(receipt));
+    const otherRunning = isExecutionActive(execution) || hasActiveReceipt;
 
     if (dshRunning) dshRunningIds.push(id);
-    if (managedRunning) managedRunningIds.push(id);
     if (otherRunning) otherExecutionRunningIds.push(id);
-    if (dshRunning || managedRunning || otherRunning) runningIds.push(id);
+    if (dshRunning || otherRunning) runningIds.push(id);
   }
 
   if (runningIds.length === 0) {

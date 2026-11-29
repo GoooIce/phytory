@@ -74,9 +74,6 @@ export function reconcileDraftContextEdges(
 /** Reasons a draft node refuses ad-hoc incoming context wires. */
 export function draftWireRejectionReason(draft: CanvasQuestionDraft): string | null {
   if ('branchSendIntent' in draft && draft.branchSendIntent) return '请先修改并取消等待发送';
-  if (draft.researchGoal?.protocol === 'research-opportunity.v1') {
-    return '新成果／方法研究只使用明确输入的目标与 URL，为独立请求，不支持连入画布来源。';
-  }
   if (draft.researchRevision?.verification) {
     return '核验分支固定引用原调查的配对证据卡，不支持新增连线来源。';
   }

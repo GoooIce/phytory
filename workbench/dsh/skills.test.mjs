@@ -35,10 +35,10 @@ test('GET /thoughtdag/api/skills resolves blank root node via workspaceId, prese
       calls.push(cwd)
       return [
         {
-          name: 'ask-hl',
-          description: '禾络科研领航',
+          name: 'ask-phytory',
+          description: '禾络技能入口路由',
           source: 'project-dsh',
-          path: '/ws/alpha/.dsh/skills/ask-hl/SKILL.md',
+          path: '/ws/alpha/.dsh/skills/ask-phytory/SKILL.md',
           invocation: { modelInvocable: false, userInvocable: true },
         },
         {
@@ -75,10 +75,10 @@ test('GET /thoughtdag/api/skills resolves blank root node via workspaceId, prese
   assert.deepEqual(res.body, {
     skills: [
       {
-        name: 'ask-hl',
-        description: '禾络科研领航',
+        name: 'ask-phytory',
+        description: '禾络技能入口路由',
         source: 'project-dsh',
-        path: '/ws/alpha/.dsh/skills/ask-hl/SKILL.md',
+        path: '/ws/alpha/.dsh/skills/ask-phytory/SKILL.md',
         modelInvocable: false,
       },
       {
@@ -202,10 +202,10 @@ test('GET /thoughtdag/api/skills acquires standing preset scope for blank root n
             if (scope !== standardScopeKey) return []
             return [
               {
-                name: 'ask-hl',
-                description: '禾络科研领航',
+                name: 'ask-phytory',
+                description: '禾络技能入口路由',
                 source: 'project-dsh',
-                path: `${cwd}/.dsh/skills/ask-hl/SKILL.md`,
+                path: `${cwd}/.dsh/skills/ask-phytory/SKILL.md`,
                 invocation: { modelInvocable: false, userInvocable: true },
               },
             ]
@@ -221,6 +221,6 @@ test('GET /thoughtdag/api/skills acquires standing preset scope for blank root n
   assert.deepEqual(scopeCalls, [undefined, 'standard'])
   assert.equal(disposedCount, 2)
   assert.equal(res.body.skills.length, 1)
-  assert.equal(res.body.skills[0].name, 'ask-hl')
+  assert.equal(res.body.skills[0].name, 'ask-phytory')
   assert.equal(res.body.skills[0].source, 'project-dsh')
 })

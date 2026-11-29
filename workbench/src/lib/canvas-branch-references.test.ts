@@ -5,7 +5,7 @@ import { prepareCanvasDraft, inspectCanvasDraft } from './canvas-drafts.ts';
 import { saveCanvasQuestionDraft } from './canvas-draft-store.ts';
 import { emptyHistory } from './history.ts';
 import { decodeGraph, encodeGraph } from './model.ts';
-import { addBranchReference, removeBranchReference, laterBranchAnswers, chooseLaterBranchAnswer, saveBranchQuestionText, submitsBranchKey, openBranchDraft, openConsultationDraft, isInlineConsultationDraft, hasAncestorContext, wireReferenceToFollowUp } from './canvas-branch-references.ts';
+import { addBranchReference, removeBranchReference, laterBranchAnswers, chooseLaterBranchAnswer, saveBranchQuestionText, submitsBranchKey, openBranchDraft, openThoughtDraft, isInlineThoughtDraft, hasAncestorContext, wireReferenceToFollowUp } from './canvas-branch-references.ts';
 import { snapshotResearchMaterials } from './research-material-snapshot.ts';
 
 beforeEach(() => {
@@ -197,11 +197,11 @@ test('拖线落到画布空白处时按落点定位追问草稿，且支持从�
   assert.deepEqual(updated.sourceNodeIds, ['parent', 'excerpt-src']);
   assert.equal(updated.branchDraftText, '');
   assert.equal(updated.intent, 'fan-in');
-  assert.equal(updated.researchGoal?.protocol, 'research-consultation.v1');
+  assert.equal(updated.researchGoal, undefined);
 });
 
-test('右键新起点创建内联咨询卡，支持落点定位与拖入首条引用升级为分支', () => {
-  const id = openConsultationDraft({ position: { x: 420, y: 260 } });
+test('右键新起点创建内联思考卡，支持落点定位与拖入首条引用升级为分支', () => {
+  const id = openThoughtDraft({ position: { x: 420, y: 260 } });
   let state = useWorkbench.getState();
   let node = state.nodes.find(item => item.id === id)!;
   let draft = node.data.questionDraft!;
@@ -209,8 +209,8 @@ test('右键新起点创建内联咨询卡，支持落点定位与拖入首条�
   assert.equal(draft.intent, 'root');
   assert.equal(draft.branchDraftText, '');
   assert.deepEqual(draft.sourceNodeIds, []);
-  assert.equal(isInlineConsultationDraft(draft), true);
-  assert.equal(draft.researchGoal?.protocol, 'research-consultation.v1');
+  assert.equal(isInlineThoughtDraft(draft), true);
+  assert.equal(draft.researchGoal, undefined);
   saveBranchQuestionText(id, '低氮条件下该优先核查哪几条证据？');
   addBranchReference(id, 'parent');
   state = useWorkbench.getState();
@@ -239,7 +239,7 @@ test('往已回答卡片的追问栏拖线自动建追问并挂引用，重复�
   assert.deepEqual(created.sourceNodeIds, ['parent', 'extra-note']);
 });
 
-test('Finding 6: addBranchReference accepts link (with linkUrl), running/waiting dsh node, and researchOpportunity card', () => {
+test('Finding 6: addBranchReference accepts link (with linkUrl) and running/waiting dsh nodes', () => {
   const extra = decodeGraph({
     nodes: [
       {
@@ -271,70 +271,9 @@ test('Finding 6: addBranchReference accepts link (with linkUrl), running/waiting
           dshSessionId: 'sess-wait-1',
         },
       },
-      {
-        id: 'src-opp',
-        data: {
-          kind: 'thought',
-          question: '新成果机会卡片',
-          response: '',
-        },
-      },
     ],
     edges: [],
   })!;
-  // Attach a researchOpportunity capture payload onto src-opp (simulating an opportunity card without plain response)
-  const oppNode = extra.nodes.find(n => n.id === 'src-opp')!;
-  oppNode.data.researchOpportunity = {
-    version: 1,
-    identity: {
-      sourceId: 'opp-src-1',
-      requestNodeId: 'opp-req-1',
-      taskId: 'opp-task-1',
-      attemptId: 'opp-att-1',
-      sessionId: 'opp-sess-1',
-      requestId: 'opp-rpc-1',
-      userMessageId: 'opp-msg-1',
-      publicationCallId: 'opp-pub-1',
-    },
-    receipt: {
-      ok: true,
-      protocol: 'research-opportunity.v1',
-      kind: 'opportunity-control-receipt.v1',
-      binding: {
-        taskId: 'opp-task-1',
-        sessionId: 'opp-sess-1',
-        requestId: 'opp-rpc-1',
-        userMessageId: 'opp-msg-1',
-        turn: 1,
-        turnSeq: 1,
-        publicationCallId: 'opp-pub-1',
-      },
-      product: {
-        kind: 'research-opportunity-product.v1',
-        sourceKind: 'computational_method',
-        disposition: 'conditional',
-        goalRelevance: { text: '图编码器迁移相关性高', citations: [] },
-        applicability: [],
-        gaps: ['待本地复核'],
-        sourceClaims: [],
-        proposal: {
-          question: '测试图编码器在低氮样本的泛化能力',
-          rationale: { text: '理由', citations: [] },
-          tradeoff: '成本权衡',
-          prerequisites: [],
-          baselineOrControl: '基线',
-          independentUnit: '批次',
-          failureOrStopCondition: '止损条件',
-          unknowns: [],
-        },
-        sourceCallIds: [],
-        profileCallIds: [],
-      },
-      sourceSnapshots: [],
-      profileSnapshots: [],
-      validation: { schema: 'opportunity-control-validation.v1', ok: true },
-    },
-  } as never;
 
   const state = useWorkbench.getState();
   useWorkbench.setState({ nodes: [...state.nodes, ...extra.nodes] });
@@ -342,15 +281,14 @@ test('Finding 6: addBranchReference accepts link (with linkUrl), running/waiting
   addBranchReference('draft', 'src-link');
   addBranchReference('draft', 'src-dsh-running');
   addBranchReference('draft', 'src-dsh-waiting');
-  addBranchReference('draft', 'src-opp');
 
   const updatedState = useWorkbench.getState();
   const updatedDraft = updatedState.nodes.find(n => n.id === 'draft')!.data.questionDraft!;
   assert.deepEqual(
     updatedDraft.sourceNodeIds,
-    ['parent', 'src-link', 'src-dsh-running', 'src-dsh-waiting', 'src-opp'],
+    ['parent', 'src-link', 'src-dsh-running', 'src-dsh-waiting'],
   );
-  for (const srcId of ['src-link', 'src-dsh-running', 'src-dsh-waiting', 'src-opp']) {
+  for (const srcId of ['src-link', 'src-dsh-running', 'src-dsh-waiting']) {
     assert.equal(
       updatedState.edges.some(edge => edge.source === srcId && edge.target === 'draft'),
       true,

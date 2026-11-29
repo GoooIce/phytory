@@ -22,8 +22,12 @@ test('receipt journal recovers exact identities with uncertain in-flight deliver
       prompt: 'full private question', credentials: 'secret' } as CanvasExecution);
     assert.deepEqual(listCanvasExecutions(), [{ ...receipt, delivery: 'unknown' }]);
     assert.equal(values.size, 1);
-    assert.ok(values.has('genieyumi.canvas-executions.v1'));
+    assert.ok(values.has('phytory.canvas-executions.v1'));
     assert.doesNotMatch(values.values().next().value!, /private|secret|arbitrary|prompt|credentials/);
+    // Legacy genieyumi.canvas-executions.v1 key is retired and must not be read.
+    values.clear();
+    values.set('genieyumi.canvas-executions.v1', JSON.stringify([{ ...receipt }]));
+    assert.deepEqual(listCanvasExecutions(), []);
   } finally {
     if (old) Object.defineProperty(globalThis, 'localStorage', old);
     else Reflect.deleteProperty(globalThis, 'localStorage');
@@ -59,17 +63,17 @@ test('journal updates one attempt without merging owners, and storage failure th
   }
 });
 
-test('native source admission text never leaks through nested task options into the identity journal', t => {
+test('private task options never leak through nested task fields into the identity journal', t => {
   let raw: string | null = null;
   const old = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
     getItem: () => raw, setItem: (_key: string, value: string) => { raw = value; },
   } });
   t.after(() => { if (old) Object.defineProperty(globalThis, 'localStorage', old); else Reflect.deleteProperty(globalThis, 'localStorage'); });
-  journalCanvasExecution({ ...receipt, task: { taskId: 'task', protocol: 'research-opportunity.v1', maxCalls: 12, deadlineMs: 180000,
-    goal: 'private research goal', sourceUrl: 'https://example.org/private-source' } });
-  assert.deepEqual(listCanvasExecutions()[0].task, { taskId: 'task', protocol: 'research-opportunity.v1', maxCalls: 12, deadlineMs: 180000 });
-  assert.doesNotMatch(raw!, /private|sourceUrl|"goal"/);
+  journalCanvasExecution({ ...receipt, task: { taskId: 'task', protocol: 'investigation.v1', maxCalls: 12, deadlineMs: 180000,
+    goal: 'private research goal' } as CanvasExecution['task'] });
+  assert.deepEqual(listCanvasExecutions()[0].task, { taskId: 'task', protocol: 'investigation.v1', maxCalls: 12, deadlineMs: 180000 });
+  assert.doesNotMatch(raw!, /private|"goal"/);
 });
 
 test('only valid versioned association intents survive receipt reload and diagnostic text stays outside the journal', t => {

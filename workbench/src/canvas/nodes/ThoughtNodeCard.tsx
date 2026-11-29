@@ -15,7 +15,6 @@ import { OverviewCardShell } from './OverviewCardShell.tsx';
 import type { WorkbenchCardProps } from '../types.ts';
 import { researchQuestionIdentityIssues } from '../../lib/research-identity.ts';
 import { useCanvasDraftComposer } from '../canvas-draft-actions.tsx';
-import { ConsultationDetails } from '../ResearchConsultationPanel.tsx';
 import { ResearchCanvasQuestions } from '../ResearchCanvasQuestions.tsx';
 import { ResearchCanvasSourceReturns } from '../ResearchCanvasSourceReturns.tsx';
 import { researchCanvasExample } from '../../lib/research-canvas-examples.ts';
@@ -34,7 +33,6 @@ import { CardFullscreenModal } from '../CardFullscreenModal.tsx';
 import { AnalysisChartList } from '../../figures/AnalysisChartSurface.tsx';
 import { AnalysisChartSummaryBar } from '../../figures/AnalysisChartSummaryBar.tsx';
 import { LiteratureAuditList, PeerReviewChecklistList } from '../../academic/AcademicCardSurface.tsx';
-import { AskHlGuidanceBar } from '../../academic/AskHlGuidanceBar.tsx';
 import { ArtifactPathChips } from '../../academic/ArtifactPathChips.tsx';
 import { DraftPerspectiveForkBar } from '../../academic/DraftPerspectiveForkBar.tsx';
 import { RevisionInvarianceBanner } from '../../academic/RevisionInvarianceBanner.tsx';
@@ -129,10 +127,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const badge = data.summaryType === undefined ? undefined : TYPE_BADGE[data.summaryType];
   const archived = data.archived;
   const collapsed = data.isCollapsed;
-  const consultation = data.researchConsultation?.receipt.result;
-  const consultationLabel = consultation ? '咨询答复 · 未执行方案'
-    : data.consultationRecordInvalid ? '咨询记录无法核对 · 不是科学证据' : null;
-  const title = example ? '示例演练 · 预设回复，不是科学证据' : consultationLabel ?? statusTitle(validation, evidence?.fixture ?? false, evidence?.staleness);
+  const title = example ? '示例演练 · 预设回复，不是科学证据' : statusTitle(validation, evidence?.fixture ?? false, evidence?.staleness);
   // A pending request may only claim it is waiting when a session accepted it;
   // a draft that never left the browser says so instead.
   const turnsAhead = probe !== null && probe.turns > probe.imported;
@@ -190,10 +185,9 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const layout = sessionCardLayoutState({ tier, selected, collapsed });
   const expanded = layout.expanded;
   const overviewIcon = badge?.icon ?? (example ? 'layout' : 'thought');
-  const overviewTone = consultation ? 'workflow' : 'thought';
-  const overviewTitle = consultation ? (question || consultationLabel || KIND_LABEL.thought) : (question || finding || KIND_LABEL.thought);
+  const overviewTone = 'thought';
+  const overviewTitle = question || finding || KIND_LABEL.thought;
   const overviewSummary = overviewCardSummary(overviewTitle, [
-    consultation?.summary,
     data.summary,
     finding,
     response,
@@ -233,7 +227,6 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
       data-node-kind="thought"
       data-dsh-turn-state={data.dshTurnState}
       data-expanded={tier === 'work' ? (expanded ? 'true' : 'false') : undefined}
-      data-research-consultation-node={data.researchConsultation ? id : undefined}
       data-node-tier={tier}
       data-node-collapsed={collapsed ? 'true' : 'false'}
       data-node-archived={archived ? 'true' : 'false'}
@@ -251,7 +244,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
       data-node-hypothesis={data.hypothesisId}
       role="group"
       tabIndex={0}
-      aria-label={`${consultationLabel ?? KIND_LABEL.thought}：${finding}`}
+      aria-label={`${KIND_LABEL.thought}：${finding}`}
       aria-current={selected ? 'true' : undefined}
       onKeyDown={onKeyDown}
       onDoubleClick={(event) => {
@@ -273,11 +266,11 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
       ) : (
         <>
           <div className="wb-node-head drag-handle">
-            <span className="wb-node-mark" data-tone={consultation ? 'workflow' : 'research'} aria-hidden="true">
+            <span className="wb-node-mark" data-tone="research" aria-hidden="true">
               <Icon name={example ? 'layout' : 'thought'} size={16} />
             </span>
             <span className="wb-node-kind">
-              {consultationLabel ?? (data.importTurn ? `第 ${data.importTurn} 轮` : data.isRoot ? '第 1 轮' : example ? '第 1 轮' : KIND_LABEL.thought)}
+              {data.importTurn ? `第 ${data.importTurn} 轮` : data.isRoot ? '第 1 轮' : example ? '第 1 轮' : KIND_LABEL.thought}
             </span>
             {data.dshPreset ? (
               <span className={`wb-dsh-mode-tag${isScientificPreset(data.dshPreset) ? ' is-research' : ''}`}>
@@ -371,13 +364,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   <span><MentionText text={data.branchContext} /></span>
                 </div>
               ) : null}
-              {example ? <div className="wb-question wb-question--lead">{question}</div> : consultation ? <>
-                <p className="wb-consultation-summary" data-node-response="" data-consultation-summary="">{consultation.summary}</p>
-                {consultation.limitations.length || consultation.nextSteps.length ? <details className="wb-consultation-details nodrag nopan">
-                  <summary>查看局限与后续建议</summary>
-                  <ConsultationDetails result={consultation} />
-                </details> : null}
-              </> : data.record ? (
+              {example ? <div className="wb-question wb-question--lead">{question}</div> : data.record ? (
                 <EvidenceSpecimen record={data.record} variant="compact" answerNodeId={id} />
               ) : evidence !== null ? (
                 <div className="wb-finding" data-evidence-finding-title="">
@@ -389,13 +376,10 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
               {!example && evidence !== null && question !== '' ? (
                 <div className="wb-question" data-node-question="">{question}</div>
               ) : null}
-              {!consultation && response !== '' ? (
+              {response !== '' ? (
                 <div className="wb-response" data-node-response="">
                   <MentionText text={response} />
                 </div>
-              ) : null}
-              {!consultation && data.response !== '' && data.dshTurnState !== 'running' ? (
-                <AskHlGuidanceBar nodeId={id} markdown={data.response} variant="compact" />
               ) : null}
               <DraftPerspectiveForkBar nodeId={id} data={data} variant="compact" />
               {standaloneArtifacts.length > 0 ? (
@@ -463,10 +447,10 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 return signalPanel ? <ResearchCanvasExamplePanel nodeId={id} panel={signalPanel} /> : null;
               })() : null}
               {expanded ? <ResearchCanvasSourceReturns nodeId={id} /> : null}
-              {expanded && !consultation && data.response !== '' ? <ResearchAnswerExcerpt sourceNodeId={id} response={data.response} /> : null}
+              {expanded && data.response !== '' ? <ResearchAnswerExcerpt sourceNodeId={id} response={data.response} /> : null}
               {expanded && data.record ? <ResearchFigureExcerpt sourceNodeId={id} /> : null}
               {expanded ? <ResearchSubmissionSnapshotView value={submissionSnapshot} /> : null}
-              {!consultation && !data.record && data.summary !== '' && data.dshTurnState !== 'running' ? (
+              {!data.record && data.summary !== '' && data.dshTurnState !== 'running' ? (
                 <div className="wb-takeaway" data-node-takeaway="">
                   {badge !== undefined ? <span className="wb-takeaway-glyph" aria-hidden="true"><Icon name={badge.icon} size={13} /></span> : null}
                   <span>{data.summary}</span>
@@ -597,7 +581,6 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 || data.dshTurnState === 'waiting'
                 || data.response
                 || data.canvasAnswer
-                || data.researchConsultation
                 || data.dshTurnState === 'completed'
               ) ? (
                 <button
@@ -742,26 +725,16 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
             <RevisionInvarianceBanner nodeId={id} check={data.revisionInvarianceCheck} variant="fullscreen" />
           ) : null}
           {question ? <div className="wb-question wb-question--lead">{question}</div> : null}
-          {consultation ? (
-            <>
-              <p className="wb-consultation-summary">{consultation.summary}</p>
-              {consultation.limitations.length || consultation.nextSteps.length ? <ConsultationDetails result={consultation} /> : null}
-            </>
-          ) : data.response ? (
-            <>
-              <div className="wb-drawer-markdown" data-fullscreen-markdown-response="">
-                <SafeMarkdownView text={data.response} />
-              </div>
-              {data.dshTurnState !== 'running' ? (
-                <AskHlGuidanceBar nodeId={id} markdown={data.response} variant="drawer" />
-              ) : null}
-            </>
+          {data.response ? (
+            <div className="wb-drawer-markdown" data-fullscreen-markdown-response="">
+              <SafeMarkdownView text={data.response} />
+            </div>
           ) : null}
           <DraftPerspectiveForkBar nodeId={id} data={data} variant="drawer" />
           {standaloneArtifacts.length > 0 ? (
             <ArtifactPathChips sourceNodeId={id} artifacts={standaloneArtifacts} variant="drawer" />
           ) : null}
-          {!consultation && data.response !== '' ? <ResearchAnswerExcerpt sourceNodeId={id} response={data.response} /> : null}
+          {data.response !== '' ? <ResearchAnswerExcerpt sourceNodeId={id} response={data.response} /> : null}
           {Array.isArray(data.literatureAudits) && data.literatureAudits.length > 0 ? (
             <LiteratureAuditList nodeId={id} audits={data.literatureAudits} variant="fullscreen" />
           ) : null}

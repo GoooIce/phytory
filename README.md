@@ -22,11 +22,11 @@ This repository is the **MIT-licensed universal base** of Phytory (`GoooIce/phyt
 
 Key base capabilities implemented in this repository:
 
-- **Native DAG research canvas (`workbench/src/`)** — React Flow canvas rendered inside a Shadow DOM root with `work` / `map` / `glyph` semantic zoom tiers, lossless persisted graph updates, inline consultation drafts, collapsible linear follow-up chains, quick search (`Cmd/Ctrl+K`), frames, and a right detail drawer.
+- **Native DAG research canvas (`workbench/src/`)** — React Flow canvas rendered inside a Shadow DOM root with `work` / `overview` semantic zoom tiers, lossless persisted graph updates, inline thought drafts, collapsible linear follow-up chains, quick search (`Cmd/Ctrl+K`), frames, and a right detail drawer.
 - **Host-managed persistence (`workbench/dsh/workbench-state.mjs`)** — Stores canvas session associations, workspace bindings, role libraries, and unattached staging excerpts locally on the host with explicit schema versioning and fail-closed version checks.
 - **Read-only local inspection (`workbench/dsh/db-probe.py`)** — Inspects SQLite databases and Parquet files natively through DuckDB (`parquet_metadata()` / `parquet_schema()`, without `pyarrow`) and reads local workspace materials without copying source data into external services.
 - **Deterministic statistical charts (`pipeline/stat_charts.py`)** — Executes 10 clinical/statistical figure families (`meta_forest`, `km_survival`, `roc_curve`, `pr_curve`, `calibration_curve`, `dca_curve`, `cic_curve`, `rcs_curve`, `bland_altman`, `nomogram`) with Python baselines, optional local `Rscript` auto-detection, SHA-256 input provenance, and reproducible scripts.
-- **Six MIT academic skills (`.dsh/skills/`)** — Self-contained slash skills (`ask-hl`, `lit-review`, `flint-charts`, `paper-draft`, `paper-plot`, `paper-review`) registered directly into `dsh`.
+- **MIT Phytory Skills (`.dsh/skills/`)** — Self-contained slash skills (`lit-review`, `flint-charts`, `paper-draft`, `paper-plot`, `paper-review`) registered directly into `dsh`.
 - **OSS & boundary compliance gate (`scripts/check_base_compliance.mjs`)** — Automated static scanner verifying permissive OSI licenses across npm production dependencies and Python base packages, zero private hostnames, zero browser-persisted secrets, and zero domain hardcoding.
 
 ## Architecture & Isolation Boundaries
@@ -80,9 +80,9 @@ Desktop UI verification targets `1440` CSS px viewport width.
 | Path | Role |
 |---|---|
 | [`workbench/`](workbench/README.md) | First-party React / React Flow Shadow DOM UI (`src/`), `dsh` host plugin (`dsh/`), and static brand marks (`assets/`) |
-| [`packages/workbench-protocols/`](packages/workbench-protocols/package.json) | Shared host/workbench wire contracts: canvas views, task control, consultation/opportunity schemas, review snapshots, and append-only SQLite ledger core |
+| [`packages/workbench-protocols/`](packages/workbench-protocols/package.json) | Shared host/workbench wire contracts: canvas views, scientific predictions, task control, review snapshots, workbench state, desktop IPC, and append-only SQLite ledger core |
 | [`pipeline/`](pipeline/) | Base Python runtime modules: launcher (`workbench_launcher.py`), neutral `dsh` overlay (`workbench_overlay.py`), statistical engine (`stat_charts.py`), `dsh` invocation, and LAN proxy utilities |
-| [`.dsh/skills/`](.dsh/skills/) | Six MIT-licensed academic and plotting skills (`ask-hl`, `flint-charts`, `lit-review`, `paper-draft`, `paper-plot`, `paper-review`) |
+| [`.dsh/skills/`](.dsh/skills/) | MIT-licensed Phytory Skills (`flint-charts`, `lit-review`, `paper-draft`, `paper-plot`, `paper-review`) |
 | [`vendor/deepseek-harness/`](vendor/deepseek-harness/LICENSE) | Pinned upstream [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) submodule (MIT, read-only) |
 | [`vendor/thoughtdag/`](vendor/thoughtdag/UPSTREAM.md) | Minimal MIT-attributed [ThoughtDAG](https://github.com/chenxiachan/thoughtdag) host library retained for delegated `/thoughtdag/api` routes |
 | [`scripts/`](scripts/) | Compliance gate (`check_base_compliance.mjs`), Python static undefined-name checker (`check_python_names.py`), Chrome harness (`lib/workbench-browser.mjs`), and standalone verification |

@@ -23,8 +23,6 @@ function locatorLabel({ target }: ResearchEvidenceLocator): string {
     case 'publication': return '独立发表';
     case 'evidence-row': return '证据行 · ' + (target.row.kind === 'confounder' ? '混杂检查'
       : target.row.kind === 'relation' ? target.row.edgeId : target.row.id);
-    case 'source-text': return `捕获片段 · ${target.citation.start}–${target.citation.end}`;
-    case 'dataset-profile': return `概况字段 · ${target.citation.pointer}`;
   }
 }
 
@@ -34,40 +32,15 @@ function locatorDetails(locator: ResearchEvidenceLocator, result: Extract<Resear
     ['task', '任务', binding.taskId], ['request', '请求', binding.requestId], ['attempt', '尝试', attemptId],
     ['session', '原生会话', binding.sessionId], ['publication', '发表调用', binding.publicationCallId],
   ];
-  if (result.kind === 'scientific') {
-    const { evidence, artifact } = result;
-    fields.push(['record', '科学记录', evidence.id], ['step', '步骤', artifact.identity.stepId],
-      ['version', '数据版本', evidence.datasetVersion ?? '未记录'], ['condition', '条件', evidence.condition ?? '未记录'],
-      ['calls', '输入调用', artifact.identity.inputCallIds.join('、')]);
-    if (target.kind === 'evidence-row') fields.push(['row', '证据行', target.row.kind === 'confounder'
-      ? '混杂检查' : target.row.kind === 'relation' ? `${target.row.edgeId}（关系行 ${target.row.index + 1}）` : target.row.id]);
-    const { header } = evidenceAnatomy(evidence);
-    return { fields, status: header.fixture ? '受控示例 · 不可作为科学引用' : `科学证据 · ${header.validationText}`,
-      kind: header.fixture ? 'fixture' : 'scientific', excerpt: null, limits: [] };
-  }
-  if (target.kind === 'source-text' && result.cited.kind === 'source-text') {
-    const { snapshot } = result.cited;
-    const { capture } = snapshot;
-    fields.push(['call', '来源调用', target.citation.callId], ['url', '实际来源', snapshot.resolvedUrl],
-      ['input-url', '请求来源', snapshot.requestedUrl], ['fetched', '捕获时间', snapshot.fetchedAt],
-      ['version', '来源版本', snapshot.sourceVersion ? `${snapshot.sourceVersion.kind} ${snapshot.sourceVersion.value}` : '未记录'],
-      ['range', 'UTF-16 区间（左闭右开）', `[${target.citation.start}, ${target.citation.end})`],
-      ['capture', '留存范围', `${capture.bytesRetained} 字节 · UTF-16 [0, ${snapshot.text.length})`],
-      ['body', '正文捕获', capture.bodyComplete ? '完整正文捕获' : '部分正文捕获'],
-      ['extraction', '抽取', `${capture.extractor} · ${capture.extractionComplete ? '完整' : '不完整'}`],
-      ['hash', '留存文字 SHA-256', capture.textSha256],
-      ['body-hash', '完整正文 SHA-256', capture.rawBodySha256 ?? '未记录']);
-    return { fields, status: '外部来源 · 摘录已核对 · 来源陈述待验证', kind: 'external',
-      excerpt: snapshot.text.slice(target.citation.start, target.citation.end), limits: capture.limitations };
-  }
-  if (target.kind === 'dataset-profile' && result.cited.kind === 'dataset-profile') {
-    const { profile, value } = result.cited;
-    fields.push(['call', '数据概况调用', target.citation.callId], ['version', '数据概况版本', profile.datasetVersion],
-      ['pointer', '字段指针', target.citation.pointer], ['observed', '读取时间', profile.observedAt]);
-    return { fields, status: '数据概况 · 字段已核对 · 适用性推断待验证', kind: 'profile',
-      excerpt: researchLocatorValue(value), limits: profile.limitations };
-  }
-  return null;
+  const { evidence, artifact } = result;
+  fields.push(['record', '科学记录', evidence.id], ['step', '步骤', artifact.identity.stepId],
+    ['version', '数据版本', evidence.datasetVersion ?? '未记录'], ['condition', '条件', evidence.condition ?? '未记录'],
+    ['calls', '输入调用', artifact.identity.inputCallIds.join('、')]);
+  if (target.kind === 'evidence-row') fields.push(['row', '证据行', target.row.kind === 'confounder'
+    ? '混杂检查' : target.row.kind === 'relation' ? `${target.row.edgeId}（关系行 ${target.row.index + 1}）` : target.row.id]);
+  const { header } = evidenceAnatomy(evidence);
+  return { fields, status: header.fixture ? '受控示例 · 不可作为科学引用' : `科学证据 · ${header.validationText}`,
+    kind: header.fixture ? 'fixture' : 'scientific', excerpt: null, limits: [] };
 }
 
 function EvidenceLocator({ locator, placement, controls }: { locator: ResearchEvidenceLocator; placement: string; controls: ResearchLocatorControls }) {

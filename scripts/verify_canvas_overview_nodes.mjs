@@ -6,101 +6,17 @@
  * ComposedView lightweight thumbnail, Frame spatial landmark, and FoldChain.
  */
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openCanvasBrowserDriver } from './lib/canvas-cdp-driver.mjs';
-import { OPPORTUNITY_DIMENSIONS } from '../packages/workbench-protocols/src/research-opportunity-schema.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const BUNDLE_PATH = join(ROOT, 'workbench/dist/workbench.mjs');
 const PROJECT_ID = 'proj-overview-verify';
 
 function buildFixtureRecords() {
-  const sourceText = 'A transferable graph encoder improves paired representation calibration across cohorts.';
-  const sourceHash = createHash('sha256').update(sourceText).digest('hex');
-  const sourceSnapshot = {
-    ok: true,
-    protocol: 'research-opportunity.v1',
-    callId: 'src-call-1',
-    snapshot: {
-      kind: 'source-snapshot.v1',
-      requestedUrl: 'https://example.org/method-paper',
-      resolvedUrl: 'https://example.org/method-paper',
-      fetchedAt: '2026-11-20T00:00:00Z',
-      httpStatus: 200,
-      contentType: 'text/plain',
-      charset: 'utf-8',
-      title: 'Transferable Graph Encoder',
-      sourceVersion: null,
-      redirects: [],
-      text: sourceText,
-      capture: {
-        bodyComplete: true,
-        bytesRetained: sourceText.length,
-        rawBodySha256: sourceHash,
-        extractionComplete: true,
-        textSha256: sourceHash,
-        extractor: 'text-v1',
-        limitations: [],
-      },
-    },
-    citationSpans: [
-      { kind: 'source-text', callId: 'src-call-1', textSha256: sourceHash, start: 0, end: sourceText.length, quote: sourceText },
-    ],
-  };
-  const stmt = {
-    text: '该表征迁移方法可作为配对响应建模的候选基线，尚需本地样本复核。',
-    citations: [
-      { kind: 'source-text', callId: 'src-call-1', textSha256: sourceHash, start: 0, end: sourceText.length, quote: sourceText },
-    ],
-  };
-  const opportunityReceipt = {
-    ok: true,
-    protocol: 'research-opportunity.v1',
-    kind: 'opportunity-control-receipt.v1',
-    binding: {
-      taskId: 'opp-attempt-1',
-      sessionId: 'sess-opp-1',
-      requestId: 'rpc-opp-1',
-      userMessageId: 'msg-opp-1',
-      turn: 1,
-      turnSeq: 1,
-      publicationCallId: 'pub-opp-1',
-    },
-    product: {
-      kind: 'research-opportunity-product.v1',
-      sourceKind: 'computational_method',
-      disposition: 'conditional',
-      goalRelevance: stmt,
-      applicability: OPPORTUNITY_DIMENSIONS.map((dimension) => ({
-        dimension,
-        status: 'unknown',
-        reasoning: stmt,
-        missing: ['需要核对系统适配性'],
-      })),
-      gaps: ['数据概况不可得；尚未完成本地数据适配验证'],
-      sourceClaims: [],
-      proposal: {
-        question: '迁移图编码器能否提升跨批次配对稳定性？',
-        rationale: stmt,
-        tradeoff: '验证成本与模型泛化增益权衡',
-        prerequisites: ['核对实体编号'],
-        baselineOrControl: '现有基线模型',
-        independentUnit: '独立批次样本',
-        failureOrStopCondition: '实体映射冲突时终止',
-        unknowns: ['跨条件方差尚未知'],
-      },
-      sourceCallIds: ['src-call-1'],
-      profileCallIds: [],
-    },
-    sourceSnapshots: [sourceSnapshot],
-    profileSnapshots: [],
-    validation: { schema: 'opportunity-control-validation.v1', ok: true },
-  };
-
   const composedExecution = {
     version: 1,
     projectId: PROJECT_ID,
@@ -244,25 +160,6 @@ function buildFixtureRecords() {
         kind: 'prompt',
         question: '核对跨批次效应量一致性',
         instruction: '读取全部独立批次汇总结果，逐一检查效应方向、置信区间宽度与样本量，并输出缺失项清单。',
-      },
-    },
-    {
-      id: 'n-opportunity',
-      position: { x: 90, y: 820 },
-      width: 420,
-      data: {
-        kind: 'thought',
-        question: '迁移图编码器研究机会',
-        researchOpportunity: {
-          version: 1,
-          identity: {
-            projectId: PROJECT_ID,
-            requestNodeId: 'n-view-owner',
-            attemptId: 'opp-attempt-1',
-            sourceId: 'research-opportunity:sess-opp-1:pub-opp-1',
-          },
-          receipt: opportunityReceipt,
-        },
       },
     },
     {
@@ -521,7 +418,6 @@ try {
     'n-file',
     'n-link',
     'n-paradigm',
-    'n-opportunity',
     'n-view-owner',
     composedNodeId,
   ];
@@ -542,10 +438,9 @@ try {
     assert.equal(m.borderLeftWidth, '4px', `${id} must have 4px left accent bar`);
   }
   assert.equal(/[◉✦✕⚖↩]/.test(workSnap.byId['n-thought'].text), false, 'Thought card must not contain legacy Unicode symbols in work tier');
-  assert.equal(workSnap.byId['n-opportunity'].isOpportunityCard, true, 'n-opportunity must mount ResearchOpportunityNodeCard');
   assert.equal(workSnap.byId[composedNodeId].isComposedCard, true, 'composed view node must mount CanvasComposedViewCard');
   assert.equal(workSnap.byId['n-draft'].isDraftCard, true, 'n-draft must mount CanvasDraftNodeCard');
-  console.log('[verify-overview] work tier (zoom=1.0) verified: all 9 card types exact 408px width, zero width transition, zero Unicode symbols');
+  console.log('[verify-overview] work tier (zoom=1.0) verified: all 8 card types exact 408px width, zero width transition, zero Unicode symbols');
 
   // 2. Zoom down to 0.25 using real zoom-out button clicks
   for (let step = 0; step < 12; step += 1) {

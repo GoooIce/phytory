@@ -166,8 +166,6 @@ export function NodeContextMenu({
             node.data.response
             || node.data.canvasExecution
             || node.data.canvasAnswer
-            || node.data.researchConsultation
-            || node.data.researchOpportunity
             || node.data.record
             || node.data.dshTurnState === 'running'
             || node.data.dshTurnState === 'waiting'

@@ -354,9 +354,9 @@ test('mixed ordinary + active managed opportunity task merges into single bounda
     sourceNodeIds: [],
     nodes: [],
     edges: [],
-    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
+    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v1' },
     now: '2026-11-29T00:00:00Z',
-    researchGoal: { text: '研究目标', sourceUrl: 'https://example.org/method', protocol: 'research-opportunity.v1', maxCalls: 12, deadlineMs: 180000 },
+    researchGoal: { text: '研究目标', protocol: 'investigation.v1', maxCalls: 12, deadlineMs: 180000 },
   });
   saveCanvasQuestionDraft(draft);
   const decoded = decodeGraph({

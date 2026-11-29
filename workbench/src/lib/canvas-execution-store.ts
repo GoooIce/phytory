@@ -1,6 +1,6 @@
 import { decodeCanvasExecution, type CanvasExecution } from './canvas-execution-state.ts';
 
-const JOURNAL_KEY = 'genieyumi.canvas-executions.v1';
+const JOURNAL_KEY = 'phytory.canvas-executions.v1';
 const listeners = new Set<() => void>();
 export function subscribeCanvasExecutionReceipts(listener: () => void): () => void {
   listeners.add(listener);
@@ -65,10 +65,14 @@ export async function persistCanvasExecution(execution: CanvasExecution): Promis
   return updateCanvasProject(owned.projectId, graph => {
     const anchor = graph.nodes.find(node => node.id === owned.nodeId);
     if (!anchor) return null;
-    if (owned.task?.protocol === 'research-opportunity.v1') {
-      const draft = anchor.data.questionDraft, prior = anchor.data.canvasExecution;
-      if (!draft || draft.projectId !== owned.projectId || draft.requestId !== anchor.id || draft.researchGoal?.protocol !== 'research-opportunity.v1'
-        || (prior && prior.attemptId !== owned.attemptId) || ((owned.sessionId || owned.requestId) && !prior)) return null;
+    if (owned.task) {
+      const draft = anchor.data.questionDraft;
+      const prior = anchor.data.canvasExecution;
+      if (!draft || draft.projectId !== owned.projectId || draft.requestId !== anchor.id
+        || (prior && prior.attemptId !== owned.attemptId)
+        || ((owned.sessionId || owned.requestId) && !prior)) {
+        return null;
+      }
     }
     return { ...graph, nodes: graph.nodes.map(node => {
       if (node.id !== owned.nodeId) return node;

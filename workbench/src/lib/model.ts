@@ -14,8 +14,6 @@ import { decodeCanvasExecution, type CanvasExecution } from './canvas-execution-
 import { evidenceAnatomy } from './evidence/anatomy.ts';
 import { summaryFor } from './evidence/record.ts';
 import { identityForTurn, type SessionTurnIdentity } from './session-turns.ts';
-import { decodeResearchOpportunity, researchOpportunityContext, type ResearchOpportunityCapture } from './research-opportunity-record.ts';
-import { decodeConsultationCapture, consultationContext, type ConsultationCapture } from './research-consultation-record.ts';
 
 export const PROJECTS_KEY = 'thoughtdag:projects';
 export const PROJECT_KEY_PREFIX = 'thoughtdag:project:';
@@ -97,13 +95,6 @@ export interface WorkbenchNodeData {
   canvasAnswer?: CanvasAnswerIdentity;
   /** The attributed answer is still being assembled from its native turn. */
   canvasAnswerLive?: boolean;
-  /** Immutable native control product; never an EvidenceRecord. */
-  researchOpportunity?: ResearchOpportunityCapture;
-  /** Raw deletion ledger: retain malformed values so attachment fails closed. */
-  researchOpportunityIds?: unknown;
-  researchConsultation?: ConsultationCapture;
-  consultationRecordInvalid?: boolean;
-  consultationNodeId?: unknown;
   /** Whether the request actually reached a dsh session. Only `sent` may claim
    *  the question is waiting on an answer; `failed` means it never left. */
   researchDelivery?: 'sent' | 'failed' | 'pending' | 'unknown' | 'manual';
@@ -191,9 +182,6 @@ export interface WorkbenchEdgeData {
   createdAt?: string;
   /** Evidence lineage: a new replay request pointing at the old node. */
   isEvidenceLineage?: boolean;
-  /** Original request ownership of a research-opportunity control capture. */
-  isResearchOpportunityOrigin?: boolean;
-  isConsultationOrigin?: boolean;
   isRelationOverlay?: boolean;
   supersedesNodeId?: string;
   usedRefKind?: 'usedNote' | 'usedClip' | 'usedTable' | 'usedFile' | 'usedTurn';
@@ -392,8 +380,7 @@ function questionDraftOf(value: unknown): CanvasQuestionDraft | undefined {
   }
   if (draft.researchGoal !== undefined) {
     const goal = asRecord(draft.researchGoal);
-    if (!goal || (goal.protocol !== undefined && !['investigation.v1', 'research-opportunity.v1', 'research-consultation.v1'].includes(String(goal.protocol)))
-      || (goal.protocol === 'research-opportunity.v1' && typeof goal.sourceUrl !== 'string')
+    if (!goal || (goal.protocol !== undefined && goal.protocol !== 'investigation.v1')
       || typeof goal.text !== 'string' || !goal.text.trim() || goal.text.length > 24000
       || [goal.maxCalls, goal.deadlineMs].some(value => !Number.isSafeInteger(value) || Number(value) < 1 || Number(value) > 2_147_483_647)) return undefined;
   }
@@ -428,14 +415,10 @@ function revisionBaselineOf(value: unknown): WorkbenchNodeData['revisionBaseline
 function nodeData(data: RawRecord): WorkbenchNodeData {
   const kind = stepKindOf(data);
   const index = activeIndex(data);
-  const opportunity = decodeResearchOpportunity(data.researchOpportunity);
-  const consultation = decodeConsultationCapture(data.researchConsultation);
-  const consultationMarked = Object.hasOwn(data, 'researchConsultation');
-  const control = opportunity || consultationMarked || Object.hasOwn(data, 'canvasResearchView');
+  const control = Object.hasOwn(data, 'canvasResearchView');
   const record = control ? null : evidenceRecordOf(data);
   const evidence = control ? null : evidenceOf(data, record);
-  const response = consultation ? consultationContext(consultation.receipt)
-    : opportunity ? researchOpportunityContext(opportunity.receipt) : text(at(data.responses, index)) ?? text(data.response) ?? '';
+  const response = text(at(data.responses, index)) ?? text(data.response) ?? '';
   const summary = text(at(data.summaries, index)) ?? text(data.summary) ?? '';
   const topic = text(at(data.summaryTopics, index)) ?? '';
   const question = text(data.question) ?? text(data.label) ?? text(data.title) ?? '';
@@ -523,10 +506,6 @@ function nodeData(data: RawRecord): WorkbenchNodeData {
         }
       : {}),
     ...(Object.hasOwn(data, 'researchSendSnapshot') ? { researchSendSnapshot: data.researchSendSnapshot } : {}),
-    ...(opportunity ? { researchOpportunity: opportunity } : {}),
-    ...(consultation ? { researchConsultation: consultation } : consultationMarked ? { consultationRecordInvalid: true } : {}),
-    ...(Object.hasOwn(data, 'consultationNodeId') ? { consultationNodeId: data.consultationNodeId } : {}),
-    ...(Object.hasOwn(data, 'researchOpportunityIds') ? { researchOpportunityIds: data.researchOpportunityIds } : {}),
     ...(canvasAnswerOf(data.canvasAnswer) === undefined ? {} : { canvasAnswer: canvasAnswerOf(data.canvasAnswer) }),
     ...(data.canvasAnswerLive === true ? { canvasAnswerLive: true } : {}),
     // Opaque capture/deletion metadata is validated by its projection owner.
@@ -593,8 +572,6 @@ function parseEdge(value: unknown): WorkbenchEdge | null {
       ...(data.contextDepth === 'full' ? { contextDepth: 'full' as const } : {}),
       ...(text(data.createdAt) === null ? {} : { createdAt: text(data.createdAt) as string }),
       ...(data.isEvidenceLineage === true ? { isEvidenceLineage: true } : {}),
-      ...(data.isResearchOpportunityOrigin === true ? { isResearchOpportunityOrigin: true } : {}),
-      ...(data.isConsultationOrigin === true ? { isConsultationOrigin: true } : {}),
       ...(data.isRelationOverlay === true ? { isRelationOverlay: true } : {}),
       ...(text(data.supersedesNodeId) === null ? {} : { supersedesNodeId: text(data.supersedesNodeId) as string }),
       ...(['usedNote', 'usedClip', 'usedTable', 'usedFile', 'usedTurn'].includes(String(data.usedRefKind))
@@ -633,18 +610,7 @@ export function decodeGraph(value: unknown): DecodedGraph | null {
     ? dedupe(graphRecord.edges.map(parseEdge).filter((edge): edge is WorkbenchEdge => edge !== null))
     : [];
   const nodeIds = new Set(nodes.map((node) => node.id));
-  const captures = new Map(nodes.filter(node => node.data.researchOpportunity).map(node => [node.id, node.data.researchOpportunity!]));
-  const consultations = new Map(nodes.filter(node => node.data.researchConsultation).map(node => [node.id, node.data.researchConsultation!]));
-  const connected = edges.filter((edge) => nodeIds.has(edge.source) && nodeIds.has(edge.target)).map(edge => {
-    const consultation = consultations.get(edge.target);
-    if (consultation && consultation.identity.sourceId === edge.target && consultation.identity.requestNodeId === edge.source
-      && edge.id === `${edge.target}:request`) return { ...edge, data: { ...edge.data, isConsultationOrigin: true } };
-    const capture = captures.get(edge.target);
-    // Earlier source captures stored this deterministic ownership edge with
-    // empty data. Derive the same protection without treating it as evidence.
-    return capture && capture.identity.sourceId === edge.target && edge.id === `${edge.target}:request`
-      ? { ...edge, data: { ...edge.data, isResearchOpportunityOrigin: true } } : edge;
-  });
+  const connected = edges.filter((edge) => nodeIds.has(edge.source) && nodeIds.has(edge.target));
   const rawNodes = new Map<string, RawRecord>();
   for (const entry of graphRecord.nodes) {
     const record = asRecord(entry);
@@ -751,7 +717,7 @@ export interface ProjectMeta {
 export function projectListFromMeta(value: unknown): ProjectMeta[] {
   const decoded = decode(value);
   const record = asRecord(decoded);
-  const list = Array.isArray(decoded) ? decoded : arrayOf(record?.projects);
+  const list = arrayOf(record?.projects);
   return list
     .map(asRecord)
     .filter((entry): entry is RawRecord => entry !== null)
@@ -946,10 +912,6 @@ function encodeNode(node: WorkbenchNode, raw: RawRecord | undefined): RawRecord 
   if (node.data.canvasResearchView !== undefined) data.canvasResearchView = node.data.canvasResearchView;
   if (node.data.canvasResearchViewIds !== undefined) data.canvasResearchViewIds = node.data.canvasResearchViewIds;
   if (node.data.canvasPublicPredictions !== undefined) data.canvasPublicPredictions = node.data.canvasPublicPredictions;
-  if (node.data.researchOpportunityIds !== undefined) data.researchOpportunityIds = node.data.researchOpportunityIds;
-  if (node.data.consultationNodeId !== undefined) data.consultationNodeId = node.data.consultationNodeId;
-  if (node.data.researchConsultation !== undefined && rawData.researchConsultation === undefined) data.researchConsultation = node.data.researchConsultation;
-  if (node.data.researchOpportunity !== undefined && rawData.researchOpportunity === undefined) data.researchOpportunity = node.data.researchOpportunity;
   if (node.data.researchArtifact !== undefined && rawData.researchArtifact === undefined) data.researchArtifact = node.data.researchArtifact;
   if (node.data.importIdentity !== undefined && importIdentityOf(rawData.importIdentity) === undefined) {
     data.importIdentity = node.data.importIdentity;
@@ -1003,8 +965,6 @@ function encodeEdge(edge: WorkbenchEdge, raw: RawRecord | undefined): RawRecord 
     ...(edge.data.contextDepth === undefined ? {} : { contextDepth: edge.data.contextDepth }),
     ...(edge.data.createdAt === undefined ? {} : { createdAt: edge.data.createdAt }),
     ...(edge.data.isEvidenceLineage === true ? { isEvidenceLineage: true } : {}),
-    ...(edge.data.isResearchOpportunityOrigin === true ? { isResearchOpportunityOrigin: true } : {}),
-    ...(edge.data.isConsultationOrigin === true ? { isConsultationOrigin: true } : {}),
     ...(edge.data.supersedesNodeId === undefined ? {} : { supersedesNodeId: edge.data.supersedesNodeId }),
     ...(edge.data.usedRefKind === undefined ? {} : { usedRefKind: edge.data.usedRefKind }),
     ...(edge.data.isUsedReference === true ? { isUsedReference: true } : {}),
