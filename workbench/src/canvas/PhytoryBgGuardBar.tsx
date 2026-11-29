@@ -9,6 +9,7 @@ import {
   triggerBgEmergencyStopApi,
 } from '../lib/phytory-bg-guard-client.ts';
 import { fetchLoopsStateApi, upsertPeriodicLoopCanvasNode } from '../lib/phytory-loops-client.ts';
+import { fetchFactoriesStateApi, upsertFactoryPipelineCanvasNode } from '../lib/phytory-factory-client.ts';
 import { useWorkbench } from '../store.ts';
 
 /**
@@ -31,12 +32,24 @@ export function PhytoryBgEmergencyStopButton() {
     const wsId = useWorkbench.getState().phytoryWorkspaceId;
     if (!wsId) return;
     try {
-      const state = await fetchLoopsStateApi(wsId);
+      const [loopsState, factoriesState] = await Promise.all([
+        fetchLoopsStateApi(wsId).catch(() => null),
+        fetchFactoriesStateApi(wsId).catch(() => null),
+      ]);
       useWorkbench.setState((prev) => {
         let nextNodes = prev.nodes;
-        for (const loop of state.loops) {
-          if (nextNodes.some((n) => n.id === loop.nodeId)) {
-            nextNodes = upsertPeriodicLoopCanvasNode(nextNodes, loop);
+        if (loopsState) {
+          for (const loop of loopsState.loops) {
+            if (nextNodes.some((n) => n.id === loop.nodeId)) {
+              nextNodes = upsertPeriodicLoopCanvasNode(nextNodes, loop);
+            }
+          }
+        }
+        if (factoriesState) {
+          for (const factory of factoriesState.factories) {
+            if (nextNodes.some((n) => n.id === factory.nodeId)) {
+              nextNodes = upsertFactoryPipelineCanvasNode(nextNodes, factory);
+            }
           }
         }
         return { nodes: nextNodes };
@@ -178,7 +191,7 @@ export function PhytoryBgAlertLayer() {
     if (!sourceId) return;
     const nodes = useWorkbench.getState().nodes;
     const match = nodes.find(
-      (n) => n.data.periodicLoop?.id === sourceId || n.id === sourceId,
+      (n) => n.data.periodicLoop?.id === sourceId || n.data.factoryPipeline?.id === sourceId || n.id === sourceId,
     );
     if (match) {
       select(match.id);
@@ -236,7 +249,7 @@ export function PhytoryBgAlertLayer() {
                 data-bg-alert-focus={alert.sourceId}
                 onClick={() => handleFocusSource(alert.sourceId)}
               >
-                定位循环卡片
+                {alert.source === 'factory-blueprint' ? '定位工厂区域框' : '定位循环卡片'}
               </button>
             ) : null}
             <button

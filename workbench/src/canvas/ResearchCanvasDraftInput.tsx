@@ -55,6 +55,12 @@ import {
   type LoopRouteRejectionError,
 } from '../lib/phytory-loops-client.ts';
 import {
+  createFactoryBlueprintApi,
+  detectDirectSoftwareFactoryCommand,
+  linkFactoryToSourceProvenanceEdge,
+  upsertFactoryPipelineCanvasNode,
+} from '../lib/phytory-factory-client.ts';
+import {
   createLearningTrackApi,
   detectDirectTeachCommand,
   linkLearningTrackProvenanceEdge,
@@ -553,6 +559,58 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
           } else {
             setError(caught instanceof Error ? caught.message : String(caught));
           }
+        } finally {
+          flight.current = false; setBusy(false);
+        }
+        return;
+      }
+    }
+
+    // `/software-factory`: persists a draft Factory Blueprint to `.phytory/artifacts/factories/<slug>.md`
+    // and projects an independent Factory Pipeline Region Frame outside the blocking work-item DAG.
+    const factoryCmd = detectDirectSoftwareFactoryCommand(text);
+    if (factoryCmd) {
+      const initGate = detectWorkspaceInitGateTrigger(
+        text,
+        effectiveWsId,
+        wbState.phytorySnapshot?.initialized === true && wbState.phytorySnapshot.workspaceId === effectiveWsId,
+      );
+      if (initGate.required && initGate.command && initGate.reason) {
+        wbState.openWorkspaceInitPrompt({
+          command: initGate.command,
+          reason: initGate.reason,
+          pendingText: text,
+          sourceNodeId: nodeId,
+        });
+        return;
+      }
+      if (effectiveWsId) {
+        flight.current = true; setBusy(true); setError(null);
+        try {
+          const title = factoryCmd.arg || '自动化工厂流水线蓝图';
+          const res = await createFactoryBlueprintApi({
+            workspaceId: effectiveWsId,
+            title,
+            description: factoryCmd.arg || '默认预填本地单机槽位，需完成五问与三道刹车校验并按 Start slow 分级激活。',
+          });
+          useWorkbench.setState((state) => {
+            const nextNodes = upsertFactoryPipelineCanvasNode(state.nodes, res.factory);
+            const nextEdges = linkFactoryToSourceProvenanceEdge(state.edges, nextNodes, res.factory);
+            return {
+              nodes: nextNodes,
+              edges: nextEdges,
+              selectedId: res.factory.nodeId,
+              selectedIds: [res.factory.nodeId],
+              dirty: true,
+              revision: state.revision + 1,
+            };
+          });
+          wbState.notify(
+            'success',
+            `已创建自动化工厂蓝图草稿「${res.factory.spec.title}」（${res.factory.relativePath}），请先补全五问与三道刹车校验。`,
+          );
+        } catch (caught) {
+          setError(caught instanceof Error ? caught.message : String(caught));
         } finally {
           flight.current = false; setBusy(false);
         }
