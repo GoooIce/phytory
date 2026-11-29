@@ -68,7 +68,12 @@ export function ResearchOpportunityNodeCard({ id, data, selected }: WorkbenchCar
   return <div className={`wb-node wb-node--thought wb-node--opportunity wb-node--${tier} wb-opportunity-node${selected ? ' is-selected' : ''}${data.archived ? ' is-archived' : ''}`}
     data-workbench-node-id={id} data-research-opportunity-node={id} data-node-kind="thought" data-node-tier={tier} data-node-evidence="false"
     data-node-archived={data.archived ? 'true' : 'false'} role="group" tabIndex={0} aria-label={`研究机会：${product.goalRelevance.text}`}
-    onClick={() => useWorkbench.getState().select(id)} onKeyDown={event => {
+    onClick={() => useWorkbench.getState().select(id)}
+    onDoubleClick={(event) => {
+      if ((event.target as HTMLElement).closest('button,input,textarea,a,summary,.nodrag')) return;
+      useWorkbench.getState().focusNode(id);
+    }}
+    onKeyDown={event => {
       if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) { event.preventDefault(); useWorkbench.getState().select(id); }
     }}>
     <style>{opportunityCss}</style>

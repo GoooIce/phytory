@@ -102,45 +102,7 @@
   color: #fff;
 }
 
-/* Horizontal ports & '+' wireOut handle (no !important; legacy top/bottom rules removed) */
-.wb-flowwrap.wb-stage .react-flow__handle.wb-handle--in {
-  top: 50%;
-  left: 0;
-  bottom: auto;
-  right: auto;
-  transform: translate(-50%, -50%);
-}
-.wb-stage .react-flow__handle.wb-handle--in::after {
-  width: calc(7px / var(--wb-zoom, 1));
-  height: calc(7px / var(--wb-zoom, 1));
-  border-width: calc(1.5px / var(--wb-zoom, 1));
-  background: var(--wb-ink);
-}
-.wb-flowwrap.wb-stage .react-flow__handle.wb-handle--out.wb-port--wire-out {
-  top: auto;
-  left: auto;
-  right: 0;
-  bottom: 12px;
-  transform: translate(50%, 50%);
-}
-.wb-stage .wb-port.wb-port--wire-out::after {
-  content: '+';
-  display: grid;
-  place-items: center;
-  width: calc(15px / var(--wb-zoom, 1));
-  height: calc(15px / var(--wb-zoom, 1));
-  font: 700 calc(11px / var(--wb-zoom, 1))/1 system-ui, sans-serif;
-  color: #fff;
-  background: var(--wb-accent);
-  border: calc(1.5px / var(--wb-zoom, 1)) solid #fff;
-  box-shadow: 0 2px 6px rgba(90, 75, 214, 0.28);
-  transition: width 120ms ease, height 120ms ease, box-shadow 120ms ease;
-}
-.wb-stage .wb-node:is(:hover, :focus-within, .is-selected) .wb-port.wb-port--wire-out::after {
-  width: calc(18px / var(--wb-zoom, 1));
-  height: calc(18px / var(--wb-zoom, 1));
-  font-size: calc(12px / var(--wb-zoom, 1));
-}
+/* Horizontal ports & '+' wireOut live in styles.css (decoupled from --wb-zoom, coaxially aligned at top: 50%) */
 .wb-stage .wb-node--thought.is-compact-topic .wb-question--lead,
 .wb-stage .wb-node--thought.is-compact-topic .wb-finding {
   display: -webkit-box;
@@ -434,11 +396,6 @@
 .wb-stage .react-flow__pane.dragging {
   cursor: grabbing;
 }
-.wb-stage.is-wiring .wb-port.wb-port--wire-out::after {
-  width: calc(18px / var(--wb-zoom, 1));
-  height: calc(18px / var(--wb-zoom, 1));
-  font-size: calc(12px / var(--wb-zoom, 1));
-}
 .wb-stage.is-wiring [data-canvas-draft-node] {
   outline: 2px dashed var(--wb-accent);
   outline-offset: 3px;
@@ -446,15 +403,15 @@
 
 /* Prototype wire endpoint emphasis & directional light pulse */
 .wb-stage .wb-wire-endpoint .wb-node {
-  outline: calc(2px / var(--wb-zoom, 1)) solid var(--wb-accent);
-  outline-offset: calc(2px / var(--wb-zoom, 1));
+  outline: clamp(1.5px, calc(2px / var(--wb-zoom, 1)), 6px) solid var(--wb-accent);
+  outline-offset: clamp(1.5px, calc(2px / var(--wb-zoom, 1)), 6px);
 }
 .wb-wire-motion-path {
   fill: none;
   pointer-events: none;
   stroke: var(--wb-accent);
   stroke-linecap: round;
-  stroke-width: 3.5;
+  stroke-width: clamp(1.5px, calc(2.8px / var(--wb-zoom, 1)), 11.2px);
   stroke-dasharray: 12 100;
   opacity: 0;
 }
@@ -942,14 +899,6 @@
   border-radius: 6px;
   background: #f8fafc;
   font-size: clamp(12px, calc(10px / var(--wb-zoom, 1)), 15px);
-}
-.wb-flowwrap.wb-stage .react-flow__handle.wb-port--used {
-  top: 34%;
-  left: 0;
-}
-.wb-flowwrap.wb-stage .react-flow__handle.wb-port--next {
-  top: 78%;
-  left: 0;
 }
 /* T7 Quiet topbar project switcher & balanced footer */
 .wb-project-switcher--quiet .wb-project-label {

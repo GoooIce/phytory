@@ -1,16 +1,19 @@
 import { getBezierPath, useConnection, useStore, type ConnectionLineComponentProps } from '@xyflow/react';
+import { computeEdgeStrokeWidth } from '../lib/edge-path.ts';
 import { connectionProblem } from '../lib/graph.ts';
+import { clampZoom } from '../lib/zoom.ts';
 import { useWorkbench } from '../store.ts';
 import { createContext, useContext } from 'react';
 
 export const ReconnectingEdge = createContext<string | null>(null);
 
 export function ConnectionPreview({ fromX, fromY, fromPosition, toX, toY, toPosition, connectionStatus }: ConnectionLineComponentProps) {
-  const zoom = useWorkbench(state => state.viewport.zoom);
+  const zoom = useStore(state => clampZoom(state.transform[2]));
   const [path] = getBezierPath({ sourceX: fromX, sourceY: fromY, sourcePosition: fromPosition,
     targetX: toX, targetY: toY, targetPosition: toPosition });
+  const strokeWidth = computeEdgeStrokeWidth(zoom);
   return <path d={path} fill="none" stroke={connectionStatus === 'invalid' ? '#b91c1c' : '#6b5ce7'}
-    strokeWidth={2 / zoom} strokeDasharray={`${6 / zoom} ${4 / zoom}`} data-connection-preview={connectionStatus ?? 'pending'} />;
+    strokeWidth={strokeWidth} strokeDasharray={`${6 / zoom} ${4 / zoom}`} data-connection-preview={connectionStatus ?? 'pending'} />;
 }
 
 export function ConnectionFeedback() {

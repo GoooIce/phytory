@@ -32,19 +32,27 @@ export function NodePorts({ input = true }: { input?: boolean }) {
       <Handle type="target" position={Position.Left} id="in" className="wb-handle wb-port wb-handle--in"
         {...interaction}
         data-port-state={stateFor('target')}
-        title="接入上下文：拖到这里，或按 Enter 选择；Esc 取消" aria-label="接入上下文" />
+        title="接入上下文：拖到这里，或按 Enter 选择；Esc 取消" aria-label="接入上下文">
+        <span className="wb-port-hit wb-port-hit--in" aria-hidden="true" />
+        <span className="wb-port-dot wb-port-dot--in" data-port-dot="in" aria-hidden="true" />
+      </Handle>
       <Handle type="target" position={Position.Left} id="used-in" isConnectable={false}
         data-context-port="used" className="wb-handle wb-handle--anchor wb-port--used"
         title="本轮已用的引用" aria-hidden="true" />
       <Handle type="target" position={Position.Left} id="material-in" isConnectable={editable}
         data-context-port="next" className="wb-handle wb-handle--anchor wb-port--next"
         title="接入下一问的上下文" aria-hidden="true" />
-      <Handle type="target" position={Position.Left} id="left" isConnectable={false} className="wb-handle wb-handle--anchor" />
+      <Handle type="target" position={Position.Left} id="left" isConnectable={false}
+        className="wb-handle wb-handle--anchor wb-handle--anchor-left" />
     </> : null}
     <Handle type="source" position={Position.Right} id="out" className="wb-handle wb-port wb-handle--out wb-port--wire-out"
       {...interaction}
       data-port-state={stateFor('source')}
-      title="拖到空白处分叉追问，或连向另一张草稿卡引用；Enter 选择来源，Esc 取消" aria-label="传递上下文" />
-    <Handle type="source" position={Position.Right} id="branch" isConnectable={false} className="wb-handle wb-handle--anchor" />
+      title="拖到空白处分叉追问，或连向另一张草稿卡引用；Enter 选择来源，Esc 取消" aria-label="传递上下文">
+      <span className="wb-port-hit wb-port-hit--out" aria-hidden="true" />
+      <span className="wb-port-dot wb-port-dot--out" data-port-dot="out" aria-hidden="true">+</span>
+    </Handle>
+    <Handle type="source" position={Position.Right} id="branch" isConnectable={false}
+      className="wb-handle wb-handle--anchor wb-handle--anchor-right" />
   </span>;
 }
