@@ -34,6 +34,7 @@ import {
 } from './host-bridge.ts';
 import { getDomainApiBase, getDomainPresets, isScientificPreset } from './domain-extensions.ts';
 import { extractPhytoryRouteCardsFromToolCalls } from '../../../packages/workbench-protocols/src/phytory-route-contract.mjs';
+import { extractDomainReceiptsFromLog, mergeDomainReceipts } from './domain-model-session.ts';
 import { extractSessionQaRounds, type SessionQaRound } from './session-qa-rounds.ts';
 import type { ResearchQuestionAnswer, ResearchQuestionReply } from './canvas-question.ts';
 import { estimateSessionTokensFromLog } from './smart-zone.ts';
@@ -521,6 +522,10 @@ async function applyCompletedTurnToNode(input: {
   const currentNodeData = useWorkbench.getState().nodes.find(item => item.id === nodeId)?.data;
   const existingArtifacts = currentNodeData?.academicArtifacts;
   const mergedArtifacts = mergeAcademicArtifacts(existingArtifacts, academic.academicArtifacts);
+  const logDomainReceipts = extractDomainReceiptsFromLog(logText ?? qaEntry?.logText ?? '');
+  const mergedDomainReceipts = logDomainReceipts.length > 0
+    ? mergeDomainReceipts(currentNodeData?.domainDocReceipts, logDomainReceipts)
+    : currentNodeData?.domainDocReceipts;
   const finalAnswerText = turn?.response || latestLiveText;
   const baseline = currentNodeData?.revisionBaseline ?? fallbackBaseline;
   let afterTextForInvariance = finalAnswerText;
@@ -603,6 +608,7 @@ async function applyCompletedTurnToNode(input: {
     ...(mergedArtifacts.length > 0 ? { academicArtifacts: mergedArtifacts } : {}),
     ...(phytoryRouteCards.length > 0 ? { phytoryRouteCards } : {}),
     ...(completedRounds.length > 0 ? { sessionQaRounds: completedRounds } : {}),
+    ...(mergedDomainReceipts && mergedDomainReceipts.length > 0 ? { domainDocReceipts: mergedDomainReceipts } : {}),
     ...(computedTokens > 0 ? { tokenCount: computedTokens } : {}),
     importIdentity: admission ?? undefined,
     importTurn: turn?.turn ?? undefined,

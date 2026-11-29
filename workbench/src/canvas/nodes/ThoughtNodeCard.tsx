@@ -50,12 +50,24 @@ import {
 import { SafeMarkdownView } from '../materials/SafeMarkdownView.tsx';
 import { PhytoryRouterCard } from '../PhytoryRouterCard.tsx';
 import { InlineSessionQaCard } from '../InlineSessionQaCard.tsx';
+import { DomainModelReceiptStrip } from '../DomainModelReceiptStrip.tsx';
 import { SmartZoneBadge } from '../SmartZoneBadge.tsx';
 import { PhaseBoundaryBar } from '../PhaseBoundaryBar.tsx';
 import { WaitWhatInlineBox } from '../WaitWhatInlineBox.tsx';
 import { HandoffPanel } from '../HandoffPanel.tsx';
 import { createHandoffPacketApi, requestWaitWhat } from '../../lib/phytory-handoff-client.ts';
 import { inheritedCanvasWorkspace } from '../../lib/canvas-workspace-selection.ts';
+import {
+  collectAdoptedDomainProposals,
+  markDomainReceiptUndone,
+  mergeDomainReceipts,
+} from '../../lib/domain-model-session.ts';
+import {
+  DomainDocConflictError,
+  applyDomainDocProposalApi,
+  undoDomainDocReceiptApi,
+} from '../../lib/phytory-planning-client.ts';
+import type { ResearchQuestionAnswer } from '../../lib/canvas-question.ts';
 
 function ValidationBadge({ state }: { state: WorkbenchNodeData['validation'] }) {
   if (state === undefined) return null;
@@ -97,6 +109,12 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const [waitWhatBusy, setWaitWhatBusy] = useState(false);
   const [handoffBusy, setHandoffBusy] = useState(false);
   const notify = useWorkbench((state) => state.notify);
+  const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
+  const updateNodeData = useWorkbench((state) => state.updateNodeData);
+  const effectiveWorkspaceId = phytoryWorkspaceId ?? data.questionDraft?.workspaceId ?? null;
+  const domainReceipts = data.domainDocReceipts ?? [];
+  const domainConflict = data.domainDocConflict ?? null;
+  const pendingQaAnswersRef = useRef<{ key: string; callId: string; answers: ResearchQuestionAnswer[] } | null>(null);
   const [retrying, setRetrying] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [fullscreenRoot, setFullscreenRoot] = useState<ShadowRoot | Document | null>(null);
@@ -532,10 +550,83 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 <InlineSessionQaCard
                   nodeId={id}
                   rounds={effectiveQaRounds}
-                  onSubmitAnswer={(key, callId, answers) => answerLiveSessionQuestion(id, key, callId, answers)}
+                  onSubmitAnswer={async (key, callId, answers) => {
+                    const activeRound = effectiveQaRounds.find((r) => r.callId === callId);
+                    const adopted = activeRound
+                      ? collectAdoptedDomainProposals(activeRound.questions, answers)
+                      : [];
+                    if (adopted.length > 0 && effectiveWorkspaceId) {
+                      let nextReceipts = [...domainReceipts];
+                      for (const proposal of adopted) {
+                        try {
+                          const res = await applyDomainDocProposalApi(effectiveWorkspaceId, proposal, {
+                            nodeId: id,
+                            sessionId: data.dshSessionId ?? liveQaState?.sessionId,
+                          });
+                          nextReceipts = mergeDomainReceipts(nextReceipts, [res.receipt]);
+                          updateNodeData(id, { domainDocReceipts: nextReceipts, domainDocConflict: null }, false);
+                        } catch (error) {
+                          if (error instanceof DomainDocConflictError) {
+                            pendingQaAnswersRef.current = { key, callId, answers };
+                            updateNodeData(
+                              id,
+                              {
+                                domainDocReceipts: nextReceipts,
+                                domainDocConflict: {
+                                  proposal,
+                                  conflicts: error.conflicts,
+                                  requiresAuthorization: error.requiresAuthorization,
+                                  roundKey: key,
+                                  callId,
+                                  message: error.message,
+                                },
+                              },
+                              false,
+                            );
+                            notify('error', error.message);
+                            return;
+                          }
+                          throw error;
+                        }
+                      }
+                    }
+                    await answerLiveSessionQuestion(id, key, callId, answers);
+                  }}
                   onCancelQuestion={(key, callId) => cancelLiveSessionQuestion(id, key, callId)}
                 />
               ) : null}
+              <DomainModelReceiptStrip
+                nodeId={id}
+                workspaceId={effectiveWorkspaceId}
+                receipts={domainReceipts}
+                conflict={domainConflict}
+                onUndoReceipt={async (receiptId) => {
+                  if (!effectiveWorkspaceId) return;
+                  await undoDomainDocReceiptApi(effectiveWorkspaceId, receiptId);
+                  updateNodeData(id, { domainDocReceipts: markDomainReceiptUndone(domainReceipts, receiptId) }, false);
+                  notify('info', '已一键撤回该次领域模型写入');
+                }}
+                onAuthorizeConflict={async (mode) => {
+                  if (!effectiveWorkspaceId || !domainConflict) return;
+                  const res = await applyDomainDocProposalApi(effectiveWorkspaceId, domainConflict.proposal, {
+                    ...(mode === 'authorizeRevision' ? { authorizeRevision: true } : { authorizeSupersede: true }),
+                    nodeId: id,
+                    sessionId: data.dshSessionId ?? liveQaState?.sessionId,
+                  });
+                  const nextReceipts = mergeDomainReceipts(domainReceipts, [res.receipt]);
+                  updateNodeData(id, { domainDocReceipts: nextReceipts, domainDocConflict: null }, false);
+                  notify('success', `已按授权落盘：${res.receipt.summary}`);
+                  const pending = pendingQaAnswersRef.current;
+                  pendingQaAnswersRef.current = null;
+                  if (pending && liveQaState?.rounds.some((r) => r.callId === pending.callId && r.answerable)) {
+                    await answerLiveSessionQuestion(id, pending.key, pending.callId, pending.answers);
+                  }
+                }}
+                onDismissConflict={() => {
+                  pendingQaAnswersRef.current = null;
+                  updateNodeData(id, { domainDocConflict: null }, false);
+                }}
+              />
               <PhaseBoundaryBar
                 nodeId={id}
                 tokens={data.tokenCount}

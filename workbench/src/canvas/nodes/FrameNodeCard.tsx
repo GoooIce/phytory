@@ -5,6 +5,7 @@ import { useWorkbench } from '../../store.ts';
 import { Icon } from '../icons.tsx';
 import { FRAME_COLORS, frameColorClass } from '../node-meta.ts';
 import type { WorkbenchCardProps } from '../types.ts';
+import { WayfinderBottomPanels, WayfinderOverviewHeader } from '../WayfinderMapPanels.tsx';
 
 export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const tier = useZoomTier();
@@ -160,16 +161,12 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
           </button>
         ) : null}
       </div>
-      {region && tier === 'work' ? (
+      {region && region.kind === 'effort' ? (
+        <WayfinderOverviewHeader region={region} tier={tier} />
+      ) : region && tier === 'work' ? (
         <div className="wb-frame-region-strip nodrag" data-phytory-region-strip={region.kind}>
           <div className="wb-frame-region-summary">
-            {region.kind === 'effort' ? (
-              <>
-                {region.destination ? <span><strong>目标：</strong>{region.destination}</span> : null}
-                <span className="wb-work-chip wb-work-chip--neutral">已决 {region.resolvedCount}/{region.totalCount}</span>
-                <span className="wb-work-chip wb-work-chip--frontier">前沿 {region.frontierCount}</span>
-              </>
-            ) : region.kind === 'spec' ? (
+            {region.kind === 'spec' ? (
               <>
                 <span className="wb-work-chip wb-work-chip--done">{region.specState ?? 'draft'}</span>
                 {region.verificationSeam ? <span><strong>验证接缝：</strong>{region.verificationSeam}</span> : null}
@@ -180,30 +177,28 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
               <>
                 <span className="wb-work-chip wb-work-chip--neutral">共 {region.totalCount} 项</span>
                 <span className="wb-work-chip wb-work-chip--frontier">活跃 {region.frontierCount}</span>
+                {region.kind === 'triage' ? (
+                  <button
+                    type="button"
+                    className="wb-triage-btn wb-triage-btn--amber nodrag nopan"
+                    data-triage-region-create=""
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      useWorkbench.getState().openTriageCreatePrompt();
+                    }}
+                  >
+                    + 新建接诊单
+                  </button>
+                ) : null}
               </>
             )}
           </div>
-          {region.kind === 'effort' && (region.fogItems.length > 0 || region.outOfScopeItems.length > 0) ? (
-            <div className="wb-frame-region-panels">
-              <details className="wb-frame-fog-panel" open={region.fogItems.length > 0}>
-                <summary>迷雾区（{region.fogItems.length}）</summary>
-                <ul>
-                  {region.fogItems.map(item => <li key={item.id}>{item.text}</li>)}
-                </ul>
-              </details>
-              {region.outOfScopeItems.length > 0 ? (
-                <details className="wb-frame-fog-panel wb-frame-fog-panel--oos">
-                  <summary>超出范围（{region.outOfScopeItems.length}）</summary>
-                  <ul>
-                    {region.outOfScopeItems.map(item => <li key={item.id}>{item.text}</li>)}
-                  </ul>
-                </details>
-              ) : null}
-            </div>
-          ) : null}
         </div>
       ) : null}
       <div className="wb-frame-body" />
+      {region && region.kind === 'effort' && tier === 'work' ? (
+        <WayfinderBottomPanels region={region} />
+      ) : null}
       <div className="wb-frame-grip wb-frame-grip--bottom drag-handle" />
       <div className="wb-frame-grip wb-frame-grip--left drag-handle" />
       <div className="wb-frame-grip wb-frame-grip--right drag-handle" />

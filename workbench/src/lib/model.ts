@@ -26,6 +26,9 @@ import type {
   WaitWhatExplanationResult,
 } from '../../../packages/workbench-protocols/src/phytory-handoff-contract.mjs';
 import type { ChiefOfStaffState } from '../../../packages/workbench-protocols/src/phytory-chief-contract.mjs';
+import type { DomainDocReceipt } from '../../../packages/workbench-protocols/src/phytory-domain-docs.mjs';
+import type { DecisionSoFarEntry } from '../../../packages/workbench-protocols/src/phytory-wayfinder-contract.mjs';
+import type { DomainDocConflictBlockState } from './domain-model-session.ts';
 import type { SessionQaRound } from './session-qa-rounds.ts';
 
 export interface WorkItemProjectionPayload {
@@ -51,6 +54,7 @@ export interface PhytoryRegionFrameMeta {
   resolvedCount: number;
   totalCount: number;
   frontierCount: number;
+  decisionsSoFar?: DecisionSoFarEntry[];
   fogItems: Array<{ id: string; text: string }>;
   outOfScopeItems: Array<{ id: string; text: string }>;
 }
@@ -205,6 +209,8 @@ export interface WorkbenchNodeData {
   /** Spec #33 / Ticket #37: structured `/ask-phytory` route action cards, multi-turn Q&A history, and Phase Boundary state. */
   phytoryRouteCards?: PhytoryRouteCardPayload[];
   sessionQaRounds?: SessionQaRound[];
+  domainDocReceipts?: DomainDocReceipt[];
+  domainDocConflict?: DomainDocConflictBlockState | null;
   phaseBoundaryReady?: boolean;
   phaseBoundaryDismissed?: boolean;
   /** Spec #33 / Ticket #48: zero-disk `/wait-what`, redacted `/handoff`, and pinned `/chief-of-staff` state. */
