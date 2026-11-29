@@ -35,14 +35,16 @@ import { PhytoryRouterCard } from './PhytoryRouterCard.tsx';
 import { SessionQaDrawerHistory } from './InlineSessionQaCard.tsx';
 import { SmartZoneBadge } from './SmartZoneBadge.tsx';
 import { ArchAuditPanel } from './ArchAuditPanel.tsx';
+import { LearningTrackDrawerPanel } from './LearningTrackDrawerPanel.tsx';
 import { OfflineSandboxViewer } from './OfflineSandboxViewer.tsx';
 import { applySelectedAuditCandidate, shouldShowArchAuditPanel } from '../lib/phytory-arch-audit-flow.ts';
 
-export type RightDrawerTab = 'content' | 'qa' | 'audit' | 'charts' | 'literature' | 'review' | 'evidence' | 'execution';
+export type RightDrawerTab = 'content' | 'qa' | 'audit' | 'teach' | 'charts' | 'literature' | 'review' | 'evidence' | 'execution';
 
 interface DrawerTabAvailability {
   hasQa: boolean;
   hasAudit: boolean;
+  hasTeach: boolean;
   hasCharts: boolean;
   hasLiteratureAudits: boolean;
   hasPaperReviews: boolean;
@@ -56,11 +58,13 @@ function resolveDrawerTab(
 ): RightDrawerTab {
   if (requestedTab === 'qa' && available.hasQa) return 'qa';
   if (requestedTab === 'audit' && available.hasAudit) return 'audit';
+  if (requestedTab === 'teach' && available.hasTeach) return 'teach';
   if (requestedTab === 'charts' && available.hasCharts) return 'charts';
   if (requestedTab === 'literature' && available.hasLiteratureAudits) return 'literature';
   if (requestedTab === 'review' && available.hasPaperReviews) return 'review';
   if (requestedTab === 'evidence' && available.hasEvidence) return 'evidence';
   if (requestedTab === 'execution' && available.hasExecution) return 'execution';
+  if (available.hasTeach && requestedTab === 'content') return 'teach';
   return 'content';
 }
 
@@ -108,6 +112,7 @@ export function CanvasRightDrawer({
     : (node.data.sessionQaRounds ?? []);
   const hasQa = qaRounds.length > 0;
   const hasAudit = Boolean(node.data.archAudit || node.data.sandboxPin || shouldShowArchAuditPanel(node.data));
+  const hasTeach = Boolean(node.data.learningTrack);
   const phytoryWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
   const effectiveWorkspaceId = phytoryWorkspaceId ?? node.data.questionDraft?.workspaceId ?? null;
   const hasCharts = Array.isArray(node.data.analysisCharts) && node.data.analysisCharts.length > 0;
@@ -126,6 +131,7 @@ export function CanvasRightDrawer({
   const [tab, setTab] = useState<RightDrawerTab>(() => resolveDrawerTab(initialTab, {
     hasQa,
     hasAudit,
+    hasTeach,
     hasCharts,
     hasLiteratureAudits,
     hasPaperReviews,
@@ -137,13 +143,14 @@ export function CanvasRightDrawer({
     setTab(resolveDrawerTab(initialTab, {
       hasQa,
       hasAudit,
+      hasTeach,
       hasCharts,
       hasLiteratureAudits,
       hasPaperReviews,
       hasEvidence,
       hasExecution,
     }));
-  }, [node.id, initialTab, hasQa, hasAudit, hasCharts, hasLiteratureAudits, hasPaperReviews, hasEvidence, hasExecution]);
+  }, [node.id, initialTab, hasQa, hasAudit, hasTeach, hasCharts, hasLiteratureAudits, hasPaperReviews, hasEvidence, hasExecution]);
 
   return (
     <aside
@@ -274,6 +281,18 @@ export function CanvasRightDrawer({
             离线审计
           </button>
         ) : null}
+        {hasTeach ? (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'teach'}
+            className={`wb-right-drawer-tab${tab === 'teach' ? ' is-active' : ''}`}
+            data-drawer-tab="teach"
+            onClick={() => setTab('teach')}
+          >
+            学习工作区
+          </button>
+        ) : null}
         {hasCharts ? (
           <button
             type="button"
@@ -373,6 +392,11 @@ export function CanvasRightDrawer({
               variant="drawer"
             />
           )
+        ) : tab === 'teach' && hasTeach ? (
+          <LearningTrackDrawerPanel
+            node={node}
+            workspaceId={effectiveWorkspaceId}
+          />
         ) : tab === 'charts' && hasCharts ? (
           <>
             {!isChartExcerptNode && (!readOnly || linkedViewerNode) ? (

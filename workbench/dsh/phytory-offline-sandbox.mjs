@@ -237,6 +237,32 @@ function buildSandboxBridgeInlineScript({ bridgeNonce, reportId, mode }) {
 })();`
 }
 
+async function resolveSafeAssetUnderRoot(rawRef, assetsRootReal) {
+  const match = /^(?:\.\.?\/)assets\/(.+)$/.exec(String(rawRef ?? '').trim())
+  if (!match) return null
+  const subpath = match[1]
+  if (!subpath || subpath.includes('..') || subpath.includes('\\') || subpath.includes('\0')) return null
+  const assetsDirReal = await realpath(resolve(assetsRootReal, 'assets')).catch(() => null)
+  if (!assetsDirReal) return null
+  const relAssetsDir = relative(assetsRootReal, assetsDirReal)
+  if (relAssetsDir.startsWith('..') || isAbsolute(relAssetsDir)) return null
+
+  const candidatePath = resolve(assetsDirReal, subpath)
+  const relFromAssets = relative(assetsDirReal, candidatePath)
+  if (!relFromAssets || relFromAssets.startsWith('..') || isAbsolute(relFromAssets)) return null
+
+  try {
+    const lst = await lstat(candidatePath)
+    if (lst.isSymbolicLink() || !lst.isFile() || lst.size > MAX_LOCAL_ASSET_BYTES) return null
+    const realAsset = await realpath(candidatePath)
+    const relReal = relative(assetsDirReal, realAsset)
+    if (!relReal || relReal.startsWith('..') || isAbsolute(relReal)) return null
+    return { realAsset, relAsset: `assets/${relReal.replace(/\\/g, '/')}` }
+  } catch {
+    return null
+  }
+}
+
 async function inlineSafeRelativeAssets(html, assetsRoot, workspaceRoot) {
   if (!assetsRoot || !workspaceRoot) {
     return { html, inlinedAssetCount: 0 }
@@ -252,34 +278,56 @@ async function inlineSafeRelativeAssets(html, assetsRoot, workspaceRoot) {
   }
 
   let inlinedAssetCount = 0
-  const matches = [...html.matchAll(/(<img\b[^>]*\bsrc\s*=\s*)(["'])(\.\/assets\/[^"']+)\2/gi)]
   let nextHtml = html
-  for (const match of matches) {
-    const full = match[0]
-    const prefix = match[1]
-    const quote = match[2]
-    const relAsset = match[3]
-    const cleaned = relAsset.replace(/^\.\//, '')
-    if (cleaned.includes('..') || cleaned.includes('\\') || cleaned.includes('\0')) continue
-    const candidatePath = resolve(assetsRootReal, cleaned)
-    const relFromAssets = relative(assetsRootReal, candidatePath)
-    if (relFromAssets.startsWith('..') || isAbsolute(relFromAssets)) continue
+
+  // 1. Inline local `./assets/*` and `../assets/*` images as data URIs
+  const imgMatches = [...nextHtml.matchAll(/(<img\b[^>]*\bsrc\s*=\s*)(["'])((?:\.\.?\/)assets\/[^"']+)\2/gi)]
+  for (const match of imgMatches) {
+    const [full, prefix, quote, relRef] = match
+    const safe = await resolveSafeAssetUnderRoot(relRef, assetsRootReal)
+    if (!safe) continue
+    const mime = INLINE_ASSET_MIME[extname(safe.realAsset).toLowerCase()]
+    if (!mime) continue
     try {
-      const lst = await lstat(candidatePath)
-      if (lst.isSymbolicLink() || !lst.isFile() || lst.size > MAX_LOCAL_ASSET_BYTES) continue
-      const realAsset = await realpath(candidatePath)
-      const relReal = relative(assetsRootReal, realAsset)
-      if (relReal.startsWith('..') || isAbsolute(relReal)) continue
-      const mime = INLINE_ASSET_MIME[extname(realAsset).toLowerCase()]
-      if (!mime) continue
-      const buf = await readFile(realAsset)
+      const buf = await readFile(safe.realAsset)
       const dataUri = `data:${mime};base64,${buf.toString('base64')}`
       nextHtml = nextHtml.replace(full, `${prefix}${quote}${dataUri}${quote}`)
       inlinedAssetCount += 1
     } catch {
-      // Missing or unreadable asset stays un-inlined and blocked by CSP (fail-closed)
+      // Fail closed: leave un-inlined and blocked by CSP
     }
   }
+
+  // 2. Inline local `./assets/*.css` and `../assets/*.css` stylesheets into `<style>`
+  const cssMatches = [...nextHtml.matchAll(/<link\b[^>]*\brel\s*=\s*["']?stylesheet["']?[^>]*\bhref\s*=\s*(["'])((?:\.\.?\/)assets\/[^"']+\.css)\1[^>]*\/?>/gi)]
+  for (const match of cssMatches) {
+    const [full, , relRef] = match
+    const safe = await resolveSafeAssetUnderRoot(relRef, assetsRootReal)
+    if (!safe || extname(safe.realAsset).toLowerCase() !== '.css') continue
+    try {
+      const css = (await readFile(safe.realAsset, 'utf8')).replace(/<\/style/gi, '<\\/style')
+      nextHtml = nextHtml.replace(full, `<style data-phytory-inlined-asset="${safe.relAsset}">\n${css}\n</style>`)
+      inlinedAssetCount += 1
+    } catch {
+      // Fail closed
+    }
+  }
+
+  // 3. Inline local `./assets/*.js` and `../assets/*.js` scripts into `<script>`
+  const jsMatches = [...nextHtml.matchAll(/<script\b[^>]*\bsrc\s*=\s*(["'])((?:\.\.?\/)assets\/[^"']+\.js)\1[^>]*>\s*<\/script>/gi)]
+  for (const match of jsMatches) {
+    const [full, , relRef] = match
+    const safe = await resolveSafeAssetUnderRoot(relRef, assetsRootReal)
+    if (!safe || extname(safe.realAsset).toLowerCase() !== '.js') continue
+    try {
+      const js = (await readFile(safe.realAsset, 'utf8')).replace(/<\/script/gi, '<\\/script')
+      nextHtml = nextHtml.replace(full, `<script data-phytory-inlined-asset="${safe.relAsset}">\n${js}\n</script>`)
+      inlinedAssetCount += 1
+    } catch {
+      // Fail closed
+    }
+  }
+
   return { html: nextHtml, inlinedAssetCount }
 }
 
@@ -444,12 +492,16 @@ export function createPhytoryOfflineSandboxHandler(ctx, config = {}) {
           fail(403, '只允许装配 .phytory/runtime/audits/、.phytory/artifacts/audits/ 或 .phytory/artifacts/learning/ 下的 HTML 文件')
         }
         const rawHtml = await readFile(resolved.targetPath, 'utf8')
+        const learningTrackMatch = /^\.phytory\/artifacts\/learning\/([^/]+)\//.exec(resolved.relativePath)
+        const effectiveAssetsRoot = learningTrackMatch
+          ? resolve(resolved.workspaceReal, '.phytory', 'artifacts', 'learning', learningTrackMatch[1])
+          : dirname(resolved.targetPath)
         const assembled = await assembleOfflineSandboxHtml({
           rawHtml,
           mode: body.mode === 'teach' ? 'teach' : 'audit',
           reportId: typeof body.reportId === 'string' ? body.reportId : resolved.relativePath,
           workspaceRoot: resolved.workspaceReal,
-          assetsRoot: dirname(resolved.targetPath),
+          assetsRoot: effectiveAssetsRoot,
           title: typeof body.title === 'string' ? body.title : undefined,
         })
         return send(res, 200, {
