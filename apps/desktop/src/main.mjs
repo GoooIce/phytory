@@ -43,6 +43,7 @@ import {
 import { createUpdaterController } from './updater/index.mjs';
 import { loadWindowState, MIN_WINDOW_BOUNDS, saveWindowState } from './window-state.mjs';
 import { registerWizardSecretIpcHandlers } from './wizard-secret-ipc.mjs';
+import { registerWorkspaceOpenIpcHandler } from './workspace-open-ipc.mjs';
 
 const require = createRequire(import.meta.url);
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -437,18 +438,27 @@ export function startDesktopApp({
       return false;
     });
 
-    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.WORKSPACE_OPEN_PATH, async (event, rawPath) => {
-      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
-      if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) {
-        return { ok: false, error: '无效的本地路径' };
-      }
-      const targetPath = rawPath.trim();
-      const st = await lstat(targetPath).catch(() => null);
-      if (!st) return { ok: false, error: '目标文件或目录不存在' };
-      if (st.isSymbolicLink()) return { ok: false, error: '不支持直接打开符号链接目标' };
-      const openErr = await shell.openPath(targetPath);
-      if (openErr) return { ok: false, error: openErr };
-      return { ok: true, path: targetPath };
+    registerWorkspaceOpenIpcHandler({
+      ipcMain,
+      isAllowedSender: (event) => isAllowedOriginSender(event, mainWindow),
+      openPath: (targetPath) => shell.openPath(targetPath),
+      resolveWorkspaceRootById: async (workspaceId) => {
+        if (!hostSession?.baseUrl || !workspaceId) return null;
+        try {
+          const url = new URL('/thoughtdag/api/phytory/status', hostSession.baseUrl);
+          url.searchParams.set('workspaceId', workspaceId);
+          const response = await fetch(url, {
+            headers: hostSession.cookie ? { cookie: hostSession.cookie } : {},
+          });
+          if (!response.ok) return null;
+          const payload = await response.json().catch(() => null);
+          return typeof payload?.workspacePath === 'string' && payload.workspacePath.trim()
+            ? payload.workspacePath.trim()
+            : null;
+        } catch {
+          return null;
+        }
+      },
     });
 
     registerWizardSecretIpcHandlers({

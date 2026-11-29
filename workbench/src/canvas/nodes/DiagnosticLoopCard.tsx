@@ -46,6 +46,7 @@ function spawnDiagnosticRightThoughtNode(options: {
   summary: string;
   topic: string;
   draftSkill?: string;
+  openAsAuditNode?: boolean;
   edgeRole: 'thought' | 'provenance';
   edgePrefix: string;
 }): string | null {
@@ -103,23 +104,27 @@ function spawnDiagnosticRightThoughtNode(options: {
       ...(options.draftSkill ? { draftSkill: options.draftSkill } : {}),
       dshPreset: source.data.dshPreset ?? 'standard',
       dshModel: source.data.dshModel,
-      dshTurnState: 'draft' as const,
-      questionDraft: {
-        version: 1 as const,
-        requestId: newId,
-        projectId,
-        composition: { mode: 'entity' as const, condition: 'ln' as const, direction: 'both' as const, datasetVersion: null },
-        question: options.prompt,
-        branchDraftText: options.prompt,
-        intent: 'branch' as const,
-        branchParentNodeId: options.sourceNodeId,
-        sourceNodeIds: [options.sourceNodeId],
-        sourceSnapshots: [],
-        contextText: options.prompt,
-        ...(workspaceId ? { workspaceId } : {}),
-        createdAt: now,
-        updatedAt: now,
-      },
+      ...(options.openAsAuditNode
+        ? {}
+        : {
+            dshTurnState: 'draft' as const,
+            questionDraft: {
+              version: 1 as const,
+              requestId: newId,
+              projectId,
+              composition: { mode: 'entity' as const, condition: 'ln' as const, direction: 'both' as const, datasetVersion: null },
+              question: options.prompt,
+              branchDraftText: options.prompt,
+              intent: 'branch' as const,
+              branchParentNodeId: options.sourceNodeId,
+              sourceNodeIds: [options.sourceNodeId],
+              sourceSnapshots: [],
+              contextText: options.prompt,
+              ...(workspaceId ? { workspaceId } : {}),
+              createdAt: now,
+              updatedAt: now,
+            },
+          }),
     },
   };
 
@@ -142,7 +147,7 @@ function spawnDiagnosticRightThoughtNode(options: {
     dirty: true,
     revision: current.revision + 1,
   }));
-  useWorkbench.getState().focusNode(newId, { draftInput: true });
+  useWorkbench.getState().focusNode(newId, options.openAsAuditNode ? undefined : { draftInput: true });
   return newId;
 }
 
@@ -403,11 +408,13 @@ export function DiagnosticLoopCard({
       summary: `架构审计（源自 ${item.id} 接缝缺失发现）`,
       topic: '/improve-codebase-architecture',
       draftSkill: 'improve-codebase-architecture',
+      openAsAuditNode: true,
       edgeRole: 'provenance',
       edgePrefix: 'diag-audit',
     });
     if (spawned) {
-      notify('success', '已在右侧派生 /improve-codebase-architecture 架构审计节点并连出溯源引用边');
+      window.dispatchEvent(new CustomEvent('wb-open-drawer', { detail: { nodeId: spawned, tab: 'audit' } }));
+      notify('success', '已在右侧打开 /improve-codebase-architecture 架构审计面板并连出溯源引用边');
     }
   };
 

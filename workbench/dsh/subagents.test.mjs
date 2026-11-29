@@ -38,6 +38,31 @@ function makeReq(method, url, body) {
   };
 }
 
+function createDeferred() {
+  let resolve;
+  const promise = new Promise((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+function waitForCoordinatorState(coordinator, predicate, timeoutMs = 4000) {
+  if (predicate()) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      unsubscribe();
+      reject(new Error('waitForCoordinatorState timeout'));
+    }, timeoutMs);
+    const unsubscribe = coordinator.subscribe(() => {
+      if (predicate()) {
+        clearTimeout(timer);
+        unsubscribe();
+        resolve();
+      }
+    });
+  });
+}
+
 test('subagent queue coordinator queues dispatches beyond maxActiveSubagents=8 and foreground/background caps instead of failing with ACTIVATION_LIMIT_REACHED', async () => {
   assert.equal(DSH_MAX_ACTIVE_SUBAGENTS, 8);
   assert.equal(DEFAULT_FOREGROUND_SUBAGENT_LIMIT, 3);
@@ -46,6 +71,7 @@ test('subagent queue coordinator queues dispatches beyond maxActiveSubagents=8 a
   let active = 0;
   let peakActive = 0;
   const resolvers = new Map();
+  let onRunnerEntered = () => {};
 
   const coordinator = createSubagentQueueCoordinator({
     maxActive: 8,
@@ -59,11 +85,25 @@ test('subagent queue coordinator queues dispatches beyond maxActiveSubagents=8 a
           finish: (val) => { active -= 1; resolve(val); },
           fail: (err) => { active -= 1; reject(err); },
         });
+        onRunnerEntered();
       });
     },
   });
 
+  const waitForResolversCount = (expected) => {
+    if (resolvers.size >= expected) return Promise.resolve();
+    const d = createDeferred();
+    onRunnerEntered = () => {
+      if (resolvers.size >= expected) {
+        onRunnerEntered = () => {};
+        d.resolve();
+      }
+    };
+    return d.promise;
+  };
+
   // Enqueue 10 foreground jobs (> foregroundLimit 3 and > dsh max 8)
+  const fgReady = waitForResolversCount(3);
   const jobs = [];
   for (let i = 0; i < 10; i += 1) {
     jobs.push(coordinator.enqueue({
@@ -73,8 +113,7 @@ test('subagent queue coordinator queues dispatches beyond maxActiveSubagents=8 a
     }));
   }
 
-  // Wait a microtask for runner invocations
-  await new Promise((r) => setTimeout(r, 15));
+  await fgReady;
   const stats1 = coordinator.stats();
   assert.equal(stats1.activeTotal, 3);
   assert.equal(stats1.activeForeground, 3);
@@ -82,11 +121,12 @@ test('subagent queue coordinator queues dispatches beyond maxActiveSubagents=8 a
   assert.equal(peakActive, 3);
 
   // Also enqueue 3 background jobs: only 2 start concurrently
+  const bgReady = waitForResolversCount(5);
   const bgJobs = [];
   for (let i = 0; i < 3; i += 1) {
     bgJobs.push(coordinator.enqueue({ lane: 'background', prompt: `Loop ${i}` }));
   }
-  await new Promise((r) => setTimeout(r, 15));
+  await bgReady;
   const stats2 = coordinator.stats();
   assert.equal(stats2.activeBackground, 2);
   assert.equal(stats2.activeTotal, 5);
@@ -97,15 +137,23 @@ test('subagent queue coordinator queues dispatches beyond maxActiveSubagents=8 a
   assert.equal(cancelRes.ok, true);
   assert.equal(coordinator.get(jobs[9].id)?.status, 'cancelled');
 
-  // Drain all running jobs cleanly
-  while (resolvers.size > 0) {
+  // Drain all running jobs cleanly without wall-clock sleeps
+  const allDrained = waitForCoordinatorState(
+    coordinator,
+    () => coordinator.stats().activeTotal === 0 && coordinator.stats().queuedTotal === 0,
+  );
+  const drainNext = () => {
     const entries = [...resolvers.entries()];
     resolvers.clear();
     for (const [id, ctrl] of entries) {
       ctrl.finish({ ok: true, id });
     }
-    await new Promise((r) => setTimeout(r, 10));
-  }
+  };
+  onRunnerEntered = () => {
+    queueMicrotask(drainNext);
+  };
+  drainNext();
+  await allDrained;
 
   assert.equal(coordinator.stats().activeTotal, 0);
   assert.equal(coordinator.stats().queuedTotal, 0);
@@ -118,7 +166,7 @@ test('subagent coordinator requeues cleanly when upstream dsh reports ACTIVATION
   const coordinator = createSubagentQueueCoordinator({
     maxActive: 8,
     foregroundLimit: 3,
-    retryDelayMs: 15,
+    retryDelayMs: 5,
     runner: async () => {
       attempts += 1;
       if (attempts === 1) {
@@ -131,7 +179,7 @@ test('subagent coordinator requeues cleanly when upstream dsh reports ACTIVATION
   });
 
   const job = coordinator.enqueue({ lane: 'foreground', prompt: 'run slice', cwd: '/tmp/ws' });
-  await new Promise((r) => setTimeout(r, 80));
+  await waitForCoordinatorState(coordinator, () => coordinator.get(job.id)?.status === 'completed');
   const settled = coordinator.get(job.id);
   assert.equal(settled?.status, 'completed');
   assert.equal(attempts, 2);
@@ -172,7 +220,7 @@ test('HTTP /thoughtdag/api/subagents enforces user-only skill guard and exposes 
   assert.ok(okRes.body.job.id);
   assert.equal(okRes.body.job.cwd, '/tmp/run-1');
 
-  await new Promise((r) => setTimeout(r, 20));
+  await waitForCoordinatorState(coordinator, () => coordinator.get(okRes.body.job.id)?.status === 'completed');
   const listRes = makeRes();
   await handler(makeReq('GET', '/thoughtdag/api/subagents'), listRes);
   assert.equal(listRes.status, 200);

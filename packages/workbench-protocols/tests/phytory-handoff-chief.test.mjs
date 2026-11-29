@@ -38,27 +38,44 @@ test('phytory-handoff-contract: API base path normalization', () => {
   assert.equal(phytoryChiefBasePath('/custom/'), '/custom/api/phytory-chief')
 })
 
-test('redactSensitiveText deterministically masks secrets, auth headers, private hosts, and local user paths', () => {
+test('redactSensitiveText delegates to shared redaction.mjs and masks secrets, PEM keys, URL creds, headers, tokens, internal hosts, IPv6 ULA, and workspacePath while preserving $ENV_VAR', () => {
   const raw = [
     'OPENAI_API_KEY=sk-proj-abc1234567890XYZ987654321',
-    'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig',
-    'GitHub token ghp_1234567890abcdefghijklmnopQRSTUV',
-    'Host: http://10.0.4.22:8080 and https://internal-box.local/api',
-    'Local file: /Users/alice/projects/phytory/.env and C:\\Users\\bob\\secrets.txt',
+    'ANTHROPIC_KEY=sk-ant-api03-1234567890abcdefghij',
+    'SAFE_KEY=$OPENAI_API_KEY',
+    'SAFE_TOKEN=${LAB_API_TOKEN}',
+    'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc1234567890xyz',
+    'X-Api-Key: secret-header-value-99',
+    'Cookie: session_id=supersecretcookie123',
+    'Database: postgresql://admin:hunter2@db.cluster.internal:5432/prod',
+    'GitHub token ghp_1234567890abcdefghijklmnopQRSTUV and AWS ASIA1234567890ABCDEF',
+    '-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAtestkeymaterial\n-----END RSA PRIVATE KEY-----',
+    'Host: http://10.0.4.22:8080, https://internal-box.local/api, https://nas.lan/data, fd12:3456:789a::1',
+    'Local file: /Users/alice/projects/phytory/.env, C:\\Users\\bob\\secrets.txt, and /srv/custom-lab/repo/config.json',
   ].join('\n')
 
-  const result = redactSensitiveText(raw)
-  assert.ok(result.totalRedacted >= 5, `expected >= 5 redactions, got ${result.totalRedacted}`)
+  const result = redactSensitiveText(raw, { workspacePath: '/srv/custom-lab/repo' })
+  assert.ok(result.totalRedacted >= 10, `expected >= 10 redactions, got ${result.totalRedacted}`)
   assert.doesNotMatch(result.text, /sk-proj-abc123/)
+  assert.doesNotMatch(result.text, /sk-ant-api03/)
   assert.doesNotMatch(result.text, /eyJhbGciOiJIUzI1NiJ9/)
+  assert.doesNotMatch(result.text, /secret-header-value-99/)
+  assert.doesNotMatch(result.text, /supersecretcookie123/)
+  assert.doesNotMatch(result.text, /admin:hunter2/)
+  assert.doesNotMatch(result.text, /db\.cluster\.internal/)
   assert.doesNotMatch(result.text, /ghp_1234567890/)
+  assert.doesNotMatch(result.text, /ASIA1234567890ABCDEF/)
+  assert.doesNotMatch(result.text, /BEGIN RSA PRIVATE KEY/)
   assert.doesNotMatch(result.text, /10\.0\.4\.22/)
   assert.doesNotMatch(result.text, /internal-box\.local/)
+  assert.doesNotMatch(result.text, /nas\.lan/)
+  assert.doesNotMatch(result.text, /fd12:3456:789a::1/)
   assert.doesNotMatch(result.text, /\/Users\/alice\//)
   assert.doesNotMatch(result.text, /C:\\Users\\bob\\/)
-  assert.match(result.text, /<REDACTED_SECRET>/)
-  assert.match(result.text, /<REDACTED_HOST>/)
-  assert.match(result.text, /<LOCAL_PATH>/)
+  assert.doesNotMatch(result.text, /\/srv\/custom-lab\/repo/)
+  assert.match(result.text, /SAFE_KEY=\$OPENAI_API_KEY/)
+  assert.match(result.text, /SAFE_TOKEN=\$\{LAB_API_TOKEN\}/)
+  assert.match(result.text, /<REDACTED>/)
 })
 
 test('buildHandoffPacket builds pointer-only redacted envelope with Suggested skills and Markdown round-trip', () => {

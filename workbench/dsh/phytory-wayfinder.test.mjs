@@ -202,11 +202,22 @@ test('concurrently dispatches research and AFK task tickets via host subagent qu
 
   let active = 0
   let maxConcurrent = 0
+  let releaseFirstWave
+  const firstWaveGate = new Promise((resolve) => {
+    releaseFirstWave = resolve
+  })
+  let enteredCount = 0
   const host = await startWayfinderHost(dir, {
     runner: async (job) => {
       active += 1
+      enteredCount += 1
       maxConcurrent = Math.max(maxConcurrent, active)
-      await new Promise(r => setTimeout(r, 40))
+      if (enteredCount <= 3) {
+        if (active === 3) {
+          releaseFirstWave()
+        }
+        await firstWaveGate
+      }
       active -= 1
       return {
         sessionId: `sub-sess-${job.id}`,

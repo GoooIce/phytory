@@ -174,6 +174,7 @@ export async function createRuntimeHandoffPacket({ workspacePath = null, workspa
       const packet = buildHandoffPacket({
         ...input,
         workspaceId: workspaceId ?? input.workspaceId ?? null,
+        workspacePath: workspaceReal,
         storageTier: 'runtime',
         relativePath,
         exportPath: null,

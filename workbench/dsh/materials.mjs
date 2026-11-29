@@ -5,6 +5,7 @@ import { basename, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import {
   HostRouteError,
+  buildSystemOpenCommand,
   failHostRoute as fail,
   fence,
   normalizeRelativeWorkspacePath,
@@ -275,12 +276,8 @@ export function createMaterialsHandler(ctx, config = {}) {
         if (typeof config.openPath === 'function') {
           await config.openPath(targetReal);
         } else {
-          const cmd = process.platform === 'darwin'
-            ? ['open', [targetReal]]
-            : process.platform === 'win32'
-              ? ['explorer.exe', [targetReal]]
-              : ['xdg-open', [targetReal]];
-          await execFileAsync(cmd[0], cmd[1]);
+          const spec = buildSystemOpenCommand(targetReal, { kind: 'path' });
+          await execFileAsync(spec.command, spec.args, { shell: false });
         }
         return send(res, 200, {
           ok: true,

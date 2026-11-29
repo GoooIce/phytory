@@ -7,6 +7,7 @@
  */
 import { parseMarkdownFrontmatter, serializeMarkdownFrontmatter } from './frontmatter.mjs'
 import { getPhytorySkillMetadata } from './phytory-skills-catalog.mjs'
+import { redactSensitiveText as sharedRedactSensitiveText } from './redaction.mjs'
 
 function nextShortId() {
   if (typeof globalThis.crypto?.randomUUID === 'function') {
@@ -35,77 +36,20 @@ export function phytoryHandoffBasePath(mountPrefix = '/thoughtdag') {
   return `${base}/api/phytory-handoff`
 }
 
-const REDACTION_RULES = Object.freeze([
-  // Authorization headers & Bearer / Basic tokens
-  Object.freeze({
-    category: 'auth-header',
-    re: /(Authorization\s*:\s*(?:Bearer|Basic|Token)\s+)[^\s'",;]+/gi,
-    replace: '$1<REDACTED_SECRET>',
-  }),
-  Object.freeze({
-    category: 'bearer-token',
-    re: /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi,
-    replace: '$1<REDACTED_SECRET>',
-  }),
-  // Well-known API key & personal access token prefixes
-  Object.freeze({
-    category: 'api-key',
-    re: /\b(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[A-Za-z0-9-]{12,})\b/g,
-    replace: '<REDACTED_SECRET>',
-  }),
-  // Key-value secret assignments (KEY=value or "secret": "value")
-  Object.freeze({
-    category: 'secret-assignment',
-    re: /(\b[A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY)[A-Z0-9_]*\s*[:=]\s*["']?)[^\s"',;]{6,}(["']?)/gi,
-    replace: '$1<REDACTED_SECRET>$2',
-  }),
-  // Private RFC1918 IPv4 addresses & mDNS .local hostnames
-  Object.freeze({
-    category: 'private-host',
-    re: /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})\b/g,
-    replace: '<REDACTED_HOST>',
-  }),
-  Object.freeze({
-    category: 'local-hostname',
-    re: /\b[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.local\b/gi,
-    replace: '<REDACTED_HOST>',
-  }),
-  // Local machine absolute user home paths (macOS, Linux, Windows)
-  Object.freeze({
-    category: 'local-path',
-    re: /(?:\/Users\/[^/\s"'`<>|]+\/[^\s"'`<>|]*|\/home\/[^/\s"'`<>|]+\/[^\s"'`<>|]*|[A-Za-z]:\\Users\\[^\\\s"'`<>|]+\\[^\s"'`<>|]*)/g,
-    replace: '<LOCAL_PATH>',
-  }),
-])
-
 /**
- * Deterministic host-side redaction of credentials, auth headers, private hosts, and local user paths.
+ * Deterministic host-side redaction delegating to shared `redaction.mjs`
+ * (preserves `$ENV_VAR` references while masking PEM keys, URL credentials,
+ * auth/cookie headers, API tokens, private hosts/IPv6 ULA, and workspace/home paths).
  */
-export function redactSensitiveText(input) {
-  if (typeof input !== 'string' || input.length === 0) {
-    return { text: '', redactions: [], totalRedacted: 0 }
+export function redactSensitiveText(input, options = {}) {
+  const result = sharedRedactSensitiveText(input, options)
+  return {
+    text: result.text,
+    redactions: result.matches,
+    totalRedacted: result.redactedCount,
+    matches: result.matches,
+    redactedCount: result.redactedCount,
   }
-  let text = input
-  const counts = new Map()
-  for (const rule of REDACTION_RULES) {
-    const matcher = new RegExp(rule.re.source, rule.re.flags)
-    let matched = 0
-    text = text.replace(matcher, (...args) => {
-      matched += 1
-      if (typeof rule.replace === 'string' && rule.replace.includes('$1')) {
-        const g1 = args[1] ?? ''
-        const g2 = args[2] ?? ''
-        return rule.replace.replace('$1', g1).replace('$2', g2)
-      }
-      return rule.replace
-    })
-    if (matched > 0) {
-      counts.set(rule.category, (counts.get(rule.category) ?? 0) + matched)
-    }
-  }
-  const redactions = [...counts.entries()].map(([category, count]) => ({ category, count }))
-  const totalRedacted = redactions.reduce((sum, item) => sum + item.count, 0)
-  return { text, redactions, totalRedacted }
 }
 
 function normalizeSkillName(raw) {
@@ -127,8 +71,11 @@ function mergeRedactionCounts(target, result) {
  */
 export function buildHandoffPacket(input = {}) {
   const counts = new Map()
+  const redactionOptions = typeof input.workspacePath === 'string' && input.workspacePath.trim()
+    ? { workspacePath: input.workspacePath.trim() }
+    : {}
   const redact = (value) => {
-    const res = redactSensitiveText(typeof value === 'string' ? value.trim() : '')
+    const res = redactSensitiveText(typeof value === 'string' ? value.trim() : '', redactionOptions)
     mergeRedactionCounts(counts, res)
     return res.text
   }

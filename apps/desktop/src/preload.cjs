@@ -118,7 +118,15 @@ contextBridge.exposeInMainWorld('phytoryDesktop', Object.freeze({
     onStateChanged: (listener) => subscribe(CHANNELS.UPDATER_STATE_CHANGED, listener),
   }),
   workspace: Object.freeze({
-    openPath: (targetPath) => ipcRenderer.invoke(CHANNELS.WORKSPACE_OPEN_PATH, targetPath),
+    openPath: (targetOrPayload, options) => {
+      if (targetOrPayload && typeof targetOrPayload === 'object' && !Array.isArray(targetOrPayload)) {
+        return ipcRenderer.invoke(CHANNELS.WORKSPACE_OPEN_PATH, targetOrPayload);
+      }
+      return ipcRenderer.invoke(CHANNELS.WORKSPACE_OPEN_PATH, {
+        targetPath: targetOrPayload,
+        ...(options && typeof options === 'object' && !Array.isArray(options) ? options : {}),
+      });
+    },
   }),
   wizard: Object.freeze({
     writeSecret: (payload) => ipcRenderer.invoke(CHANNELS.WIZARD_WRITE_SECRET, payload),

@@ -2,6 +2,7 @@
  * Shared host-side security, service lookup, and workspace file utilities
  * for `workbench/dsh/` route and tool modules.
  */
+import { spawn } from 'node:child_process'
 import { lstat, realpath, stat } from 'node:fs/promises'
 import { extname, resolve, sep } from 'node:path'
 
@@ -207,4 +208,76 @@ export function trustedHostSet(trustedHosts = []) {
     '[::1]',
     ...(Array.isArray(trustedHosts) ? trustedHosts : []).map(host => String(host).toLowerCase()),
   ])
+}
+
+// eslint-disable-next-line no-control-regex
+const SYSTEM_OPEN_CONTROL_RE = /[\u0000-\u001f\u007f]/
+
+/**
+ * Build a safe, non-shell OS opener invocation for a local path or URL.
+ * On Windows, NEVER invokes `cmd /c start` (which expands `&`, `|`, `^`, `%VAR%`).
+ * Uses `rundll32.exe url.dll,FileProtocolHandler` for URLs and `explorer.exe` for local paths
+ * with `shell: false`.
+ */
+export function buildSystemOpenCommand(target, { platform = process.platform, kind = 'auto' } = {}) {
+  if (typeof target !== 'string' || !target.trim() || SYSTEM_OPEN_CONTROL_RE.test(target)) {
+    throw new TypeError('invalid target for system opener')
+  }
+  const cleanTarget = target.trim()
+  const resolvedKind = kind === 'auto'
+    ? (/^https?:\/\//i.test(cleanTarget) ? 'url' : 'path')
+    : kind
+
+  if (platform === 'darwin') {
+    return { command: 'open', args: [cleanTarget], options: { shell: false } }
+  }
+  if (platform === 'win32') {
+    if (resolvedKind === 'url') {
+      return {
+        command: 'rundll32.exe',
+        args: ['url.dll,FileProtocolHandler', cleanTarget],
+        options: { shell: false },
+      }
+    }
+    return {
+      command: 'explorer.exe',
+      args: [cleanTarget],
+      options: { shell: false },
+    }
+  }
+  return { command: 'xdg-open', args: [cleanTarget], options: { shell: false } }
+}
+
+/**
+ * Open a local path or external URL using the OS default handler without invoking a shell.
+ */
+export function openWithSystemDefault(target, {
+  kind = 'auto',
+  platform = process.platform,
+  spawnFn = spawn,
+  detached = true,
+} = {}) {
+  if (process.env.PHYTORY_DISABLE_SYSTEM_OPEN === '1') {
+    return Promise.resolve({ opened: false })
+  }
+  let spec
+  try {
+    spec = buildSystemOpenCommand(target, { platform, kind })
+  } catch {
+    return Promise.resolve({ opened: false })
+  }
+  return new Promise((resolveOpen) => {
+    try {
+      const child = spawnFn(spec.command, spec.args, {
+        detached,
+        stdio: 'ignore',
+        shell: false,
+      })
+      child.once('error', () => resolveOpen({ opened: false }))
+      if (typeof child.unref === 'function') child.unref()
+      resolveOpen({ opened: true })
+    } catch {
+      resolveOpen({ opened: false })
+    }
+  })
 }

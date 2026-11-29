@@ -115,8 +115,35 @@ function extractResponseSection(body) {
   return (nextHeading === -1 ? after : after.slice(0, nextHeading)).trim();
 }
 
+function extractFallbackQuestionsFromBody(body) {
+  if (typeof body !== 'string' || !body.trim()) return [];
+  const out = [];
+  const lines = body.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    const numbered = /^(\d+)\.\s+(.+)$/.exec(line);
+    if (numbered && numbered[2].trim()) {
+      out.push({
+        id: `q${out.length + 1}`,
+        prompt: numbered[2].trim(),
+        required: true,
+      });
+      continue;
+    }
+    const heading = /^###\s+Q(\d+)\.\s+(.+)$/i.exec(line);
+    if (heading && heading[2].trim()) {
+      out.push({
+        id: `q${heading[1]}`,
+        prompt: heading[2].trim().replace(/（选填）$/, '').trim(),
+        required: !heading[2].includes('（选填）'),
+      });
+    }
+  }
+  return out;
+}
+
 function recordFromParsedFile(fm, body, relativePath, etag) {
-  const questions = Array.isArray(fm.questions)
+  const structuredQuestions = Array.isArray(fm.questions)
     ? fm.questions
       .filter((q) => q && typeof q === 'object' && typeof q.prompt === 'string')
       .map((q, idx) => ({
@@ -126,14 +153,29 @@ function recordFromParsedFile(fm, body, relativePath, etag) {
         ...(typeof q.context === 'string' && q.context.trim() ? { context: q.context.trim() } : {}),
       }))
     : [];
+  const questions = structuredQuestions.length > 0
+    ? structuredQuestions
+    : extractFallbackQuestionsFromBody(body);
 
   const status = isValidQuestionnaireStatus(fm.status) ? fm.status : 'drafted';
-  const workItemId = typeof fm.work_item_id === 'string' && fm.work_item_id.trim()
-    ? fm.work_item_id.trim()
-    : null;
+  const workItemIds = [];
+  if (typeof fm.work_item_id === 'string' && fm.work_item_id.trim()) {
+    workItemIds.push(fm.work_item_id.trim());
+  }
+  if (Array.isArray(fm.work_item_ids)) {
+    for (const rawId of fm.work_item_ids) {
+      if (typeof rawId === 'string' && rawId.trim() && !workItemIds.includes(rawId.trim())) {
+        workItemIds.push(rawId.trim());
+      }
+    }
+  }
+  if (typeof fm.source_triage_id === 'string' && fm.source_triage_id.trim() && !workItemIds.includes(fm.source_triage_id.trim())) {
+    workItemIds.push(fm.source_triage_id.trim());
+  }
+  const workItemId = workItemIds[0] ?? null;
   const workItemKind = typeof fm.work_item_kind === 'string' && fm.work_item_kind.trim()
     ? fm.work_item_kind.trim()
-    : null;
+    : (fm.source_triage_id || workItemId?.startsWith('tri-') ? 'triage' : null);
   const responseText = extractResponseSection(body);
   const facts = Array.isArray(fm.parsed_facts) ? fm.parsed_facts : [];
   const gaps = Array.isArray(fm.parsed_gaps) ? fm.parsed_gaps : [];
@@ -147,6 +189,7 @@ function recordFromParsedFile(fm, body, relativePath, etag) {
     goal: typeof fm.goal === 'string' ? fm.goal : '',
     status,
     workItemId,
+    workItemIds,
     workItemKind,
     sourceNodeId: typeof fm.source_node_id === 'string' ? fm.source_node_id : null,
     contextSummary: typeof fm.context_summary === 'string' ? fm.context_summary : '',
@@ -194,7 +237,7 @@ export async function listQuestionnaires(workspaceRoot, { workItemId } = {}) {
     const parsed = parseMarkdownFrontmatter(raw);
     if (!parsed.ok) continue;
     const rec = recordFromParsedFile(parsed.frontmatter, parsed.body, relParts.join('/'), sha256Text(raw));
-    if (workItemId && rec.workItemId !== workItemId) continue;
+    if (workItemId && rec.workItemId !== workItemId && !rec.workItemIds.includes(workItemId)) continue;
     out.push(rec);
   }
   out.sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '') || a.slug.localeCompare(b.slug));

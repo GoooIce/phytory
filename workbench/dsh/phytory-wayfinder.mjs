@@ -499,9 +499,12 @@ export function createPhytoryWayfinderHandler(ctx, config = {}) {
     }
   })
 
-  const dispatchResearchTicket = async (workspaceId, workspaceReal, workItemId, extraPrompt = '') => {
-    const truth = await scanPhytoryTruth(workspaceReal)
-    const ticket = truth.workItems.find(item => item.id === workItemId)
+  const prepareResearchTicketDispatch = async (workspaceId, workspaceReal, workItemId, extraPrompt = '', preloadedTicket = null) => {
+    let ticket = preloadedTicket
+    if (!ticket) {
+      const truth = await scanPhytoryTruth(workspaceReal)
+      ticket = truth.workItems.find(item => item.id === workItemId)
+    }
     if (!ticket || ticket.kind !== 'decision') {
       throw new HostRouteError(404, `未找到决策票：${workItemId}`)
     }
@@ -544,22 +547,30 @@ export function createPhytoryWayfinderHandler(ctx, config = {}) {
       claimedBy: `subagent:${jobId}`,
     })
 
-    const job = coordinator.enqueue({
-      id: jobId,
-      lane: 'foreground',
-      skill: decisionType === 'research' ? 'research' : undefined,
-      callerSkill: 'wayfinder',
-      workspaceId,
-      cwd: workspaceReal,
-      prompt: jobPrompt,
-      metadata: {
-        workItemId: ticket.id,
-        effortSlug: ticket.parentSlug,
-        ticketTitle: ticket.title,
-        decisionType,
+    return {
+      ticketId: ticket.id,
+      enqueueInput: {
+        id: jobId,
+        lane: 'foreground',
+        skill: decisionType === 'research' ? 'research' : undefined,
+        callerSkill: 'wayfinder',
+        workspaceId,
+        cwd: workspaceReal,
+        prompt: jobPrompt,
+        metadata: {
+          workItemId: ticket.id,
+          effortSlug: ticket.parentSlug,
+          ticketTitle: ticket.title,
+          decisionType,
+        },
       },
-    })
-    return { job, ticketId: ticket.id }
+    }
+  }
+
+  const dispatchResearchTicket = async (workspaceId, workspaceReal, workItemId, extraPrompt = '') => {
+    const prepared = await prepareResearchTicketDispatch(workspaceId, workspaceReal, workItemId, extraPrompt)
+    const job = coordinator.enqueue(prepared.enqueueInput)
+    return { job, ticketId: prepared.ticketId }
   }
 
   const handler = async function handlePhytoryWayfinder(req, res) {
@@ -578,11 +589,14 @@ export function createPhytoryWayfinderHandler(ctx, config = {}) {
 
         const dispatchedJobs = []
         if (body.autoDispatch !== false) {
-          for (const ticket of tickets) {
-            if (ticket.blockedBy.length === 0 && canDispatchDecisionViaSubagent(ticket.decisionType, ticket.executionMode)) {
-              const dispatched = await dispatchResearchTicket(workspaceId, workspaceReal, ticket.id)
-              dispatchedJobs.push(dispatched.job)
-            }
+          const eligibleTickets = tickets.filter(
+            ticket => ticket.blockedBy.length === 0 && canDispatchDecisionViaSubagent(ticket.decisionType, ticket.executionMode),
+          )
+          const preparedBatch = await Promise.all(
+            eligibleTickets.map(ticket => prepareResearchTicketDispatch(workspaceId, workspaceReal, ticket.id, '', ticket)),
+          )
+          for (const prepared of preparedBatch) {
+            dispatchedJobs.push(coordinator.enqueue(prepared.enqueueInput))
           }
         }
         const snapshot = await rebuildPhytoryIndex(workspaceReal, workspaceId)

@@ -10,7 +10,6 @@
  *   - POST /thoughtdag/api/phytory/sandbox/open-external
  *       Opens a user-confirmed public `http:`/`https:` URL in the OS browser.
  */
-import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { lstat, readFile, realpath } from 'node:fs/promises'
 import { dirname, extname, isAbsolute, relative, resolve } from 'node:path'
@@ -29,6 +28,7 @@ import {
   HostRouteError,
   failHostRoute as fail,
   fence,
+  openWithSystemDefault,
   safeService,
   sendJson as send,
   trustedHostSet,
@@ -393,27 +393,7 @@ export async function assembleOfflineSandboxHtml({
 }
 
 function openExternalUrlWithSystem(targetUrl) {
-  if (process.env.PHYTORY_DISABLE_SYSTEM_OPEN === '1') {
-    return Promise.resolve({ opened: false })
-  }
-  return new Promise((resolveOpen) => {
-    const cmd = process.platform === 'darwin'
-      ? 'open'
-      : process.platform === 'win32'
-        ? 'cmd'
-        : 'xdg-open'
-    const args = process.platform === 'win32'
-      ? ['/c', 'start', '', targetUrl]
-      : [targetUrl]
-    try {
-      const child = spawn(cmd, args, { detached: true, stdio: 'ignore' })
-      child.once('error', () => resolveOpen({ opened: false }))
-      child.unref()
-      resolveOpen({ opened: true })
-    } catch {
-      resolveOpen({ opened: false })
-    }
-  })
+  return openWithSystemDefault(targetUrl, { kind: 'url' })
 }
 
 async function readJsonBody(req) {

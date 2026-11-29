@@ -600,13 +600,17 @@ export async function deriveQuestionnaireFromTriage(workspaceRoot, workItemId, i
   return withSerialLock(lockKey, async () => {
     const { targetPath: dirPath } = await assertSafeWorkspacePath(workspaceReal, dirParts)
     const seq = await allocateNextSeq(dirPath)
-    const slug = slugifyWorkItemTitle(input.title || triageItem.title, 'questionnaire')
-    const fileName = `${seq}-${slug}.md`
+    const baseSlug = slugifyWorkItemTitle(input.title || triageItem.title, 'questionnaire')
+    const fileStem = `${seq}-${baseSlug}`
+    const fileName = `${fileStem}.md`
     const relParts = [...dirParts, fileName]
 
     const md = buildDiscoveryQuestionnaireMarkdown({
       triageItem,
+      slug: fileStem,
       title: input.title,
+      recipient: input.recipient,
+      goal: input.goal,
       confirmedFacts: input.confirmedFacts,
       openQuestions: input.openQuestions,
     })

@@ -487,7 +487,10 @@ export function buildTriageClosureNoteMarkdown({
 
 export function buildDiscoveryQuestionnaireMarkdown({
   triageItem,
+  slug,
   title,
+  recipient,
+  goal,
   confirmedFacts = [],
   openQuestions = [],
   createdAt = new Date().toISOString(),
@@ -495,16 +498,46 @@ export function buildDiscoveryQuestionnaireMarkdown({
   const cleanTitle = typeof title === 'string' && title.trim()
     ? title.trim()
     : `发现问卷：${triageItem?.title || '接诊信息征询'}`
+  const cleanSlug = typeof slug === 'string' && slug.trim() ? slug.trim().toLowerCase() : ''
+  const cleanRecipient = typeof recipient === 'string' && recipient.trim()
+    ? recipient.trim()
+    : '外部合作者 / 领域专家'
+  const cleanGoal = typeof goal === 'string' && goal.trim()
+    ? goal.trim()
+    : (triageItem?.title ? `核实接诊单「${triageItem.title}」的待确认信息` : '核实接诊待确认信息')
   const facts = normalizeBulletList(confirmedFacts)
   const questions = normalizeBulletList(openQuestions)
+  const effectiveQuestions = questions.length > 0
+    ? questions
+    : ['请补充触发条件、样本范围或期望验收口径。']
+  const structuredQuestions = effectiveQuestions.map((prompt, idx) => ({
+    id: `q${idx + 1}`,
+    prompt,
+    required: true,
+  }))
   const triageId = typeof triageItem?.id === 'string' ? triageItem.id.trim() : ''
   const frontmatter = {
+    schema_version: 'phytory-questionnaire/1',
+    ...(cleanSlug ? { slug: cleanSlug } : {}),
     title: cleanTitle,
     artifact_kind: 'discovery-questionnaire',
-    status: 'draft',
-    ...(triageId ? { source_triage_id: triageId, work_item_ids: [triageId] } : {}),
+    status: 'drafted',
+    recipient: cleanRecipient,
+    goal: cleanGoal,
+    interview_rounds: 1,
+    ...(triageId
+      ? {
+          work_item_id: triageId,
+          work_item_kind: 'triage',
+          source_triage_id: triageId,
+          work_item_ids: [triageId],
+        }
+      : {}),
     ...(triageItem?.relativePath ? { source_triage_path: triageItem.relativePath } : {}),
+    ...(facts.length > 0 ? { context_summary: facts.join('；') } : {}),
+    questions: structuredQuestions,
     created_at: createdAt,
+    updated_at: createdAt,
   }
   const body = [
     `# ${cleanTitle}`,
@@ -517,9 +550,7 @@ export function buildDiscoveryQuestionnaireMarkdown({
     '',
     '## 待回答问题',
     '',
-    ...(questions.length > 0
-      ? questions.map((q, idx) => `${idx + 1}. ${q}\n   - 答复：`)
-      : ['1. 请补充触发条件、样本范围或期望验收口径。\n   - 答复：']),
+    ...effectiveQuestions.map((q, idx) => `${idx + 1}. ${q}\n   - 答复：`),
     '',
   ].join('\n')
 

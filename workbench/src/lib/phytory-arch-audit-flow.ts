@@ -44,14 +44,51 @@ export function detectArchAuditSlashIntent(text: string | null | undefined): 'au
 export function shouldShowArchAuditPanel(nodeData: {
   question?: string;
   topic?: string;
+  draftSkill?: string;
   archAudit?: ArchAuditNodeState | null;
-  questionDraft?: { question?: string } | null;
+  questionDraft?: { question?: string; branchDraftText?: string } | null;
 }): boolean {
   if (nodeData.archAudit) return true;
+  if (
+    nodeData.draftSkill === 'improve-codebase-architecture'
+    || nodeData.draftSkill === 'setup-ts-deep-modules'
+  ) {
+    return true;
+  }
   if (detectArchAuditSlashIntent(nodeData.question) !== null) return true;
   if (detectArchAuditSlashIntent(nodeData.topic) !== null) return true;
   if (detectArchAuditSlashIntent(nodeData.questionDraft?.question) !== null) return true;
+  if (detectArchAuditSlashIntent(nodeData.questionDraft?.branchDraftText) !== null) return true;
   return false;
+}
+
+/**
+ * Build a clean non-draft node data patch that routes `/improve-codebase-architecture`
+ * or `/setup-ts-deep-modules` directly into `<ArchAuditPanel>`.
+ */
+export function buildArchAuditNodeDataPatch(input: {
+  text: string;
+  intent: 'audit' | 'setup-ts';
+  summary?: string;
+}) {
+  const isSetupTs = input.intent === 'setup-ts';
+  const topic = isSetupTs ? '/setup-ts-deep-modules' : '/improve-codebase-architecture';
+  const draftSkill = isSetupTs ? 'setup-ts-deep-modules' : 'improve-codebase-architecture';
+  const trimmed = input.text.trim();
+  const detail = trimmed.replace(/^\/(?:improve-codebase-architecture|setup-ts-deep-modules)\b\s*/i, '').trim();
+  const summary = input.summary?.trim()
+    || (detail
+      ? `${isSetupTs ? 'TS 深模块约束' : '架构深化审计'}：${detail.slice(0, 48)}`
+      : (isSetupTs ? 'TS 深模块边界约束（/setup-ts-deep-modules）' : '架构深化只读审计（/improve-codebase-architecture）'));
+
+  return {
+    question: trimmed || topic,
+    topic,
+    draftSkill,
+    summary,
+    questionDraft: undefined,
+    dshTurnState: undefined,
+  };
 }
 
 export function createInitialArchAuditNodeState(

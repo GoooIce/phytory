@@ -66,6 +66,10 @@ import {
   linkLearningTrackProvenanceEdge,
   upsertLearningTrackCanvasNode,
 } from '../lib/phytory-teach-client.ts';
+import {
+  buildArchAuditNodeDataPatch,
+  detectArchAuditSlashIntent,
+} from '../lib/phytory-arch-audit-flow.ts';
 import type { DshPresetOption, DshSkillOption, HostModel } from '../lib/host-bridge.ts';
 
 type SkillFetchStatus = 'idle' | 'loading' | 'ok' | 'unavailable';
@@ -684,6 +688,37 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
         }
         return;
       }
+    }
+
+    // `/improve-codebase-architecture` & `/setup-ts-deep-modules`: route directly into `<ArchAuditPanel>`
+    const archAuditIntent = detectArchAuditSlashIntent(text);
+    if (archAuditIntent) {
+      const initGate = detectWorkspaceInitGateTrigger(
+        text,
+        effectiveWsId,
+        wbState.phytorySnapshot?.initialized === true && wbState.phytorySnapshot.workspaceId === effectiveWsId,
+      );
+      if (initGate.required && initGate.command && initGate.reason) {
+        wbState.openWorkspaceInitPrompt({
+          command: initGate.command,
+          reason: initGate.reason,
+          pendingText: text,
+          sourceNodeId: nodeId,
+        });
+        return;
+      }
+      const patch = buildArchAuditNodeDataPatch({ text, intent: archAuditIntent });
+      wbState.updateNodeData(nodeId, patch, false);
+      wbState.select(nodeId);
+      wbState.focusNode(nodeId);
+      window.dispatchEvent(new CustomEvent('wb-open-drawer', { detail: { nodeId, tab: 'audit' } }));
+      wbState.notify(
+        'success',
+        archAuditIntent === 'setup-ts'
+          ? '已打开 TS 深模块边界约束面板（/setup-ts-deep-modules）。'
+          : '已打开离线架构深化审计面板（/improve-codebase-architecture）。',
+      );
+      return;
     }
 
     const initGate = detectWorkspaceInitGateTrigger(

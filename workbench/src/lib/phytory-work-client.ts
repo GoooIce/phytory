@@ -141,43 +141,70 @@ export interface OpenWorkspaceFileResult {
   via: 'desktop' | 'host';
 }
 
+export interface OpenWorkspaceFileOptions {
+  workspaceRoot?: string;
+}
+
 /**
  * Open a workspace-relative file in the user's external editor.
- * Prefers the desktop `openWorkspacePath` bridge when present, falling back to
- * the safe host route `POST /thoughtdag/api/phytory/open-file`.
+ * Priority chain:
+ * 1. Electron desktop IPC (`window.phytoryDesktop.workspace.openPath`)
+ * 2. DSH host bridge (`window.__dshThoughtDagHost.researchMaterials.openWorkspacePath`)
+ * 3. Safe host HTTP route (`POST /thoughtdag/api/phytory/open-file`)
  */
 export async function openPhytoryWorkspaceFile(
   workspaceId: string,
   relativePath: string,
+  options?: OpenWorkspaceFileOptions,
 ): Promise<OpenWorkspaceFileResult> {
   const win = typeof window !== 'undefined'
     ? (window as unknown as {
         phytoryDesktop?: {
-          openWorkspacePath?: (workspaceId: string, relPath: string) => Promise<{ ok?: boolean; opened?: boolean; absolutePath?: string }>;
+          workspace?: {
+            openPath?: (payload: {
+              workspaceId: string;
+              relativePath: string;
+              workspaceRoot?: string;
+            }) => Promise<{ ok?: boolean; opened?: boolean; path?: string; absolutePath?: string }>;
+          };
         };
         __dshThoughtDagHost?: {
-          openWorkspacePath?: (input: { workspaceId: string; path: string }) => Promise<{ ok?: boolean; opened?: boolean; absolutePath?: string }>;
+          researchMaterials?: {
+            openWorkspacePath?: (input: { workspaceId: string; path: string }) => Promise<{
+              ok?: boolean;
+              opened?: boolean;
+              resolvedPath?: string;
+              absolutePath?: string;
+            }>;
+          };
         };
       })
     : undefined;
 
-  if (typeof win?.phytoryDesktop?.openWorkspacePath === 'function') {
-    const res = await win.phytoryDesktop.openWorkspacePath(workspaceId, relativePath);
+  if (typeof win?.phytoryDesktop?.workspace?.openPath === 'function') {
+    const res = await win.phytoryDesktop.workspace.openPath({
+      workspaceId,
+      relativePath,
+      ...(options?.workspaceRoot ? { workspaceRoot: options.workspaceRoot } : {}),
+    });
     return {
       ok: res?.ok !== false,
       relativePath,
-      absolutePath: res?.absolutePath,
-      opened: res?.opened !== false,
+      absolutePath: res?.path ?? res?.absolutePath,
+      opened: res?.ok !== false && res?.opened !== false,
       via: 'desktop',
     };
   }
-  if (typeof win?.__dshThoughtDagHost?.openWorkspacePath === 'function') {
-    const res = await win.__dshThoughtDagHost.openWorkspacePath({ workspaceId, path: relativePath });
+  if (typeof win?.__dshThoughtDagHost?.researchMaterials?.openWorkspacePath === 'function') {
+    const res = await win.__dshThoughtDagHost.researchMaterials.openWorkspacePath({
+      workspaceId,
+      path: relativePath,
+    });
     return {
       ok: res?.ok !== false,
       relativePath,
-      absolutePath: res?.absolutePath,
-      opened: res?.opened !== false,
+      absolutePath: res?.resolvedPath ?? res?.absolutePath,
+      opened: res?.ok !== false && res?.opened !== false,
       via: 'desktop',
     };
   }
