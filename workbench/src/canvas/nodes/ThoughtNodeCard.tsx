@@ -51,6 +51,9 @@ import { SafeMarkdownView } from '../materials/SafeMarkdownView.tsx';
 import { PhytoryRouterCard } from '../PhytoryRouterCard.tsx';
 import { InlineSessionQaCard } from '../InlineSessionQaCard.tsx';
 import { DomainModelReceiptStrip } from '../DomainModelReceiptStrip.tsx';
+import { ArchAuditPanel } from '../ArchAuditPanel.tsx';
+import { OfflineSandboxViewer } from '../OfflineSandboxViewer.tsx';
+import { applySelectedAuditCandidate, shouldShowArchAuditPanel } from '../../lib/phytory-arch-audit-flow.ts';
 import { SmartZoneBadge } from '../SmartZoneBadge.tsx';
 import { PhaseBoundaryBar } from '../PhaseBoundaryBar.tsx';
 import { SessionToSpecInlineTrigger } from '../PhytorySpecHandoffPanel.tsx';
@@ -630,6 +633,50 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   updateNodeData(id, { domainDocConflict: null }, false);
                 }}
               />
+              {data.sandboxPin ? (
+                <OfflineSandboxViewer
+                  mode={data.sandboxPin.mode}
+                  title={data.sandboxPin.title}
+                  reportId={data.sandboxPin.reportId}
+                  workspaceId={effectiveWorkspaceId}
+                  relativePath={data.sandboxPin.relativePath}
+                  assembledHtml={data.sandboxPin.assembledHtml}
+                  bridgeNonce={data.sandboxPin.bridgeNonce}
+                  variant="pinned"
+                  onOpenInDrawer={() => {
+                    const targetId = data.sandboxPin?.sourceNodeId ?? id;
+                    useWorkbench.getState().select(targetId);
+                    window.dispatchEvent(new CustomEvent('wb-open-drawer', { detail: { nodeId: targetId, tab: 'audit' } }));
+                  }}
+                  onSelectCandidate={(message) => {
+                    const targetId = data.sandboxPin?.sourceNodeId ?? id;
+                    const wb = useWorkbench.getState();
+                    const sourceNode = wb.nodes.find((n) => n.id === targetId);
+                    if (sourceNode?.data.archAudit) {
+                      wb.updateNodeData(
+                        targetId,
+                        { archAudit: applySelectedAuditCandidate(sourceNode.data.archAudit, message) },
+                        false,
+                      );
+                      wb.select(targetId);
+                      wb.focusNode(targetId);
+                      notify('info', `已从钉选报告选定候选项「${message.title}」，在触发节点展开深化讨论`);
+                    }
+                  }}
+                />
+              ) : null}
+              {!data.sandboxPin && shouldShowArchAuditPanel(data) ? (
+                <ArchAuditPanel
+                  nodeId={id}
+                  workspaceId={effectiveWorkspaceId}
+                  archAudit={data.archAudit}
+                  variant="compact"
+                  onOpenDrawer={() => {
+                    useWorkbench.getState().select(id);
+                    window.dispatchEvent(new CustomEvent('wb-open-drawer', { detail: { nodeId: id, tab: 'audit' } }));
+                  }}
+                />
+              ) : null}
               <PhaseBoundaryBar
                 nodeId={id}
                 tokens={data.tokenCount}

@@ -3,6 +3,7 @@
  * capability summarization, and static multi-pack symbol collision checks (ADR 0041).
  */
 import { createHash } from 'node:crypto';
+import { validateDomainPackLoopTemplate } from '../../../../packages/workbench-protocols/src/phytory-loops-contract.mjs';
 import { BASE_PHYTORY_SLASH_COMMANDS } from '../../../../packages/workbench-protocols/src/phytory-skills-catalog.mjs';
 import { isValidSemverRange, parseSemver } from './semver-contract.mjs';
 import { validateArchiveEntryPath } from './zip-archive.mjs';
@@ -271,6 +272,23 @@ export function validateManifestObject(manifest, entryMap = null) {
     }
   }
 
+  if (manifest.loopTemplates !== undefined && manifest.loopTemplates !== null) {
+    if (!Array.isArray(manifest.loopTemplates)) {
+      throw new ManifestValidationError('ERR_MANIFEST_INVALID', 'loopTemplates must be an array');
+    }
+    const seenLoopIds = new Set();
+    for (const tpl of manifest.loopTemplates) {
+      const check = validateDomainPackLoopTemplate(tpl, manifest.packId);
+      if (!check.ok) {
+        throw new ManifestValidationError('ERR_MANIFEST_INVALID', check.error, { code: check.code });
+      }
+      if (seenLoopIds.has(tpl.id)) {
+        throw new ManifestValidationError('ERR_MANIFEST_INVALID', `Duplicate loopTemplate id: ${tpl.id}`);
+      }
+      seenLoopIds.add(tpl.id);
+    }
+  }
+
   return manifest;
 }
 
@@ -482,6 +500,9 @@ export function summarizePackCapabilities(manifest, sha256Map = {}) {
     navSlots: symbols.navSlots,
     dataRequirements: Array.isArray(manifest.dataRequirements)
       ? manifest.dataRequirements.map((r) => ({ id: r.id, required: r.required !== false }))
+      : [],
+    loopTemplates: Array.isArray(manifest.loopTemplates)
+      ? manifest.loopTemplates.map((t) => t.id).filter(Boolean)
       : [],
     updateFeedUrl: manifest.updateFeedUrl || null,
     fileCount: Object.keys(sha256Map).length,

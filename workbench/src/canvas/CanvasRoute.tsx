@@ -48,6 +48,9 @@ import { ParadigmNodeCard } from './nodes/ParadigmNodeCard.tsx';
 import { ThoughtNodeCard } from './nodes/ThoughtNodeCard.tsx';
 import { WorkItemNodeCard } from './nodes/WorkItemNodeCard.tsx';
 import { ChiefOfStaffCard } from './ChiefOfStaffCard.tsx';
+import { PeriodicLoopCard } from './PeriodicLoopCard.tsx';
+import { LearningTrackCard } from './LearningTrackCard.tsx';
+import { PhytoryBgAlertLayer } from './PhytoryBgGuardBar.tsx';
 import { ensureChiefOfStaffApi, upsertChiefCanvasNode } from '../lib/phytory-chief-client.ts';
 import { WorkItemPromotionDialog } from './WorkItemPromotionDialog.tsx';
 import { TriageCreateDialog } from './TriageCreateDialog.tsx';
@@ -159,6 +162,12 @@ const NodeDispatch = memo(function NodeDispatch(props: NodeProps<WorkbenchFlowNo
   if (fold) return <FoldChainNodeCard fold={fold} />;
   if (props.data.chiefOfStaff !== undefined) {
     return <ChiefOfStaffCard {...props} />;
+  }
+  if (props.data.periodicLoop !== undefined) {
+    return <PeriodicLoopCard {...props} />;
+  }
+  if (props.data.learningTrack !== undefined) {
+    return <LearningTrackCard {...props} />;
   }
   if (props.data.workItemProjection !== undefined || props.data.workItemParseError !== undefined) {
     return <WorkItemNodeCard {...props} />;
@@ -409,7 +418,7 @@ function CanvasSurface() {
   }, [selectedId]);
   useEffect(() => {
     const onOpenSearch = () => setQuickSearchOpen(true);
-    const allowedDrawerTabs = new Set<RightDrawerTab>(['content', 'qa', 'charts', 'literature', 'review', 'evidence', 'execution']);
+    const allowedDrawerTabs = new Set<RightDrawerTab>(['content', 'qa', 'audit', 'teach', 'charts', 'literature', 'review', 'evidence', 'execution']);
     const onOpenDrawer = (event: Event) => {
       const detail = (event as CustomEvent<{ nodeId?: string; tab?: RightDrawerTab }>).detail;
       const targetId = detail?.nodeId ?? useWorkbench.getState().selectedId;
@@ -1491,6 +1500,7 @@ function CanvasSurface() {
       <TriageCreateDialog />
       <PhytoryQuestionnairePanel />
       <PhytoryWizardDrawer />
+      <PhytoryBgAlertLayer />
     </div>
     </CanvasDraftActions.Provider>
   );
