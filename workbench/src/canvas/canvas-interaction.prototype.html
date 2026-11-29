@@ -1,0 +1,3032 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Phytory 原型（Throwaway）— 画布语义缩放与直达交互验证</title>
+  <style>
+    /* =========================================================================
+       PROTOTYPE ONLY — Throwaway verification artifact for GitHub Issue #11
+       Tokens mirror workbench/src/styles.css & canvas-redesign.css
+       ========================================================================= */
+    :root {
+      --wb-surface: #faf9f7;
+      --wb-card: #ffffff;
+      --wb-wash: #f5f3f0;
+      --wb-line: #e8e5e0;
+      --wb-line-strong: #d4cfc7;
+      --wb-ink: #1a1a1a;
+      --wb-ink-muted: #5f5a54;
+      --wb-ink-faint: #6f6a63;
+      --wb-accent: #6b5ce7;
+      --wb-accent-strong: #5a4bd6;
+      --wb-warm: #b45309;
+      --wb-watch: #b91c1c;
+      --wb-green: #047857;
+      --wb-amber: #92400e;
+      --wb-zoom: 1;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--wb-surface);
+      color: var(--wb-ink);
+      font: 13px/1.5 Inter, "SF Pro Text", system-ui, -apple-system, "PingFang SC", "Segoe UI", sans-serif;
+      -webkit-font-smoothing: antialiased;
+      overflow: hidden;
+    }
+
+    .app-shell {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      width: 100vw;
+      min-height: 0;
+    }
+
+    /* ---------- Top Prototype Question Banner (collapsible) ---------- */
+    .proto-banner {
+      flex: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 6px 14px;
+      background: #fefce8;
+      border-bottom: 1px solid #fde68a;
+      color: #713f12;
+      font-size: 12px;
+    }
+    .proto-banner.is-collapsed .proto-banner-desc { display: none; }
+    .proto-tag {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: #fef08a;
+      border: 1px solid #eab308;
+      font-weight: 700;
+      font-size: 11px;
+      white-space: nowrap;
+    }
+    .proto-banner-main {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex: 1;
+    }
+    .proto-banner-desc {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .proto-banner-meta {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex: none;
+    }
+
+    /* ---------- Main Workbench Header (44px) ---------- */
+    .wb-header {
+      flex: none;
+      height: 44px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 0 14px;
+      background: #ffffff;
+      border-bottom: 1px solid var(--wb-line);
+    }
+    .wb-title-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 7px;
+      background: #f5f3ef;
+      color: #292524;
+      font-weight: 600;
+      font-size: 13px;
+      white-space: nowrap;
+    }
+    .tier-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      border: 1px solid #c7d2fe;
+      background: #eef2ff;
+      color: #3730a3;
+      white-space: nowrap;
+    }
+    .tier-badge.is-overview {
+      border-color: #a7f3d0;
+      background: #ecfdf5;
+      color: #065f46;
+    }
+    .tier-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    .zoom-controls {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 6px;
+      border: 1px solid var(--wb-line-strong);
+      border-radius: 8px;
+      background: #faf9f6;
+    }
+    .zoom-slider {
+      width: 112px;
+      accent-color: var(--wb-accent);
+      cursor: pointer;
+    }
+    .zoom-value {
+      min-width: 46px;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      font-weight: 600;
+      font-size: 12px;
+      color: #292524;
+    }
+    .zoom-presets {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      margin-left: 2px;
+    }
+
+    .wb-btn {
+      height: 28px;
+      padding: 0 9px;
+      border: 1px solid var(--wb-line-strong);
+      border-radius: 6px;
+      background: #ffffff;
+      color: #292524;
+      font: 500 12px/1 inherit;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+    }
+    .wb-btn:hover:not(:disabled) {
+      background: #f5f3ef;
+      border-color: #b8b2a8;
+    }
+    .wb-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .wb-btn.is-sm {
+      height: 24px;
+      padding: 0 7px;
+      font-size: 11.5px;
+    }
+    .wb-btn.is-primary {
+      background: var(--wb-accent);
+      border-color: var(--wb-accent-strong);
+      color: #ffffff;
+    }
+    .wb-btn.is-primary:hover:not(:disabled) {
+      background: var(--wb-accent-strong);
+    }
+    .wb-btn.is-danger {
+      background: #fef2f2;
+      border-color: #fecaca;
+      color: #b91c1c;
+    }
+    .wb-btn.is-danger:hover:not(:disabled) {
+      background: #fee2e2;
+      border-color: #f87171;
+    }
+    .wb-btn.is-active {
+      background: #eef2ff;
+      border-color: #a5b4fc;
+      color: #3730a3;
+      font-weight: 600;
+    }
+
+    .header-actions {
+      margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    /* ---------- Body Split: Canvas + Right Docked Drawer (380px) ---------- */
+    .wb-body {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      position: relative;
+    }
+
+    .canvas-viewport {
+      flex: 1 1 auto;
+      min-width: 0;
+      position: relative;
+      overflow: hidden;
+      background-color: var(--wb-surface);
+      background-image: radial-gradient(#dbd6ce 1px, transparent 1px);
+      background-size: 20px 20px;
+      cursor: grab;
+      user-select: none;
+    }
+    .canvas-viewport.is-panning { cursor: grabbing; }
+    .canvas-viewport.is-connecting { cursor: crosshair; }
+
+    /* Single real-time zoom channel: --wb-zoom set here on every move/zoom */
+    .canvas-stage {
+      position: absolute;
+      top: 0;
+      left: 0;
+      transform-origin: 0 0;
+      will-change: transform;
+    }
+
+    /* ---------- SVG Edges Layer ---------- */
+    .edges-layer {
+      position: absolute;
+      top: 0;
+      left: 0;
+      overflow: visible;
+      pointer-events: none;
+      z-index: 4;
+    }
+    .edge-hit {
+      fill: none;
+      stroke: transparent;
+      stroke-width: 18;
+      pointer-events: stroke;
+      cursor: pointer;
+    }
+    .edge-path {
+      fill: none;
+      stroke: #8c857b;
+      /* Continuous screen-pixel thickness compensation (~1.7px across 0.25..2.0) */
+      stroke-width: clamp(0.9px, calc(1.7px / var(--wb-zoom, 1)), 6.8px);
+      transition: stroke 120ms ease;
+      pointer-events: none;
+    }
+    .edge-path.is-selected {
+      stroke: var(--wb-accent);
+      stroke-width: clamp(1.3px, calc(2.4px / var(--wb-zoom, 1)), 9.6px);
+    }
+    .edge-path.is-queued {
+      stroke: #d97706;
+      stroke-dasharray: calc(6px / var(--wb-zoom, 1)) calc(4px / var(--wb-zoom, 1));
+    }
+    .edge-path.is-draft-connect {
+      stroke: var(--wb-accent);
+      stroke-dasharray: calc(5px / var(--wb-zoom, 1)) calc(4px / var(--wb-zoom, 1));
+    }
+
+    /* Edge labels layer */
+    .edge-labels-layer {
+      position: absolute;
+      top: 0;
+      left: 0;
+      pointer-events: none;
+      z-index: 8;
+    }
+    .edge-badge {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: #ffffff;
+      border: 1px solid var(--wb-line-strong);
+      color: var(--wb-ink-muted);
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.06);
+    }
+    /* Overview hides passive decorative labels (scissors / merge index) */
+    .canvas-stage[data-tier="overview"] .edge-badge.is-decorative {
+      display: none;
+    }
+    /* Selected edge action capsule stays visible in overview with screen-px clamp */
+    .edge-action-pill {
+      position: absolute;
+      transform: translate(-50%, -50%) scale(clamp(0.85, calc(1 / var(--wb-zoom, 1)), 2.2));
+      pointer-events: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: #1c1917;
+      color: #ffffff;
+      font-size: 11px;
+      font-weight: 600;
+      box-shadow: 0 6px 16px rgba(0, 0, 0, 0.22);
+    }
+    .edge-action-pill button {
+      border: 0;
+      background: rgba(255, 255, 255, 0.16);
+      color: #ffffff;
+      border-radius: 999px;
+      padding: 2px 7px;
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .edge-action-pill button:hover {
+      background: #ef4444;
+    }
+
+    /* ---------- Frame Node (Spatial Landmark) ---------- */
+    .wb-frame {
+      position: absolute;
+      border-radius: 16px;
+      border: 1.5px dashed #cfc9be;
+      background: rgba(245, 242, 236, 0.52);
+      z-index: 1;
+    }
+    .canvas-stage[data-tier="overview"] .wb-frame {
+      border-width: clamp(1.5px, calc(1.5px / var(--wb-zoom, 1)), 5px);
+      background: rgba(238, 242, 255, 0.36);
+      border-color: #a5b4fc;
+    }
+    .wb-frame-header {
+      position: absolute;
+      top: 12px;
+      left: 16px;
+      right: 16px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+    }
+    .wb-frame-title {
+      font-weight: 700;
+      color: #44403c;
+      font-size: 14px;
+      line-height: 1.25;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.78);
+      border: 1px solid rgba(212, 207, 199, 0.7);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      max-width: 100%;
+    }
+    /* Overview: Frame lifts & scales title with higher clamp cap (up to 56px -> ~14px at 0.25) */
+    .canvas-stage[data-tier="overview"] .wb-frame-header {
+      top: -12px;
+      transform: translateY(-100%);
+    }
+    .canvas-stage[data-tier="overview"] .wb-frame-title {
+      font-size: clamp(18px, calc(16px / var(--wb-zoom, 1)), 56px);
+      padding: clamp(4px, calc(4px / var(--wb-zoom, 1)), 12px) clamp(10px, calc(10px / var(--wb-zoom, 1)), 22px);
+      color: #1e1b4b;
+      background: rgba(255, 255, 255, 0.94);
+      border-color: #a5b4fc;
+      box-shadow: 0 4px 16px rgba(55, 48, 163, 0.12);
+    }
+    .canvas-stage[data-tier="overview"] .wb-frame-title .node-icon-svg {
+      width: clamp(18px, calc(16px / var(--wb-zoom, 1)), 52px);
+      height: clamp(18px, calc(16px / var(--wb-zoom, 1)), 52px);
+    }
+
+    /* ---------- Canvas Nodes (Fixed 408px width across work & overview!) ---------- */
+    .wb-node {
+      position: absolute;
+      width: 408px; /* Fixed width invariant: NO 408 -> 112px jump! */
+      background: var(--wb-card);
+      border: 1.5px solid var(--wb-line-strong);
+      border-radius: 12px;
+      box-shadow: 0 3px 12px rgba(24, 20, 36, 0.06);
+      z-index: 6;
+      display: flex;
+      flex-direction: column;
+      cursor: default;
+      /* Left type color bar */
+      border-left-width: 4px;
+    }
+    .wb-node.type-thought { border-left-color: #6b5ce7; }
+    .wb-node.type-draft { border-left-color: #d97706; }
+    .wb-node.type-file { border-left-color: #047857; }
+    .wb-node.type-composed { border-left-color: #0284c7; }
+
+    .wb-node.is-selected {
+      border-color: var(--wb-accent);
+      box-shadow: 0 0 0 3px rgba(107, 92, 231, 0.2), 0 8px 22px rgba(24, 20, 36, 0.1);
+      z-index: 12;
+    }
+    .wb-node.is-stopping {
+      opacity: 0.55;
+      border-color: #ef4444;
+    }
+    .wb-node.is-cancelled {
+      border-left-color: #9ca3af;
+      background: #fafafa;
+    }
+
+    .wb-node-head {
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      padding: 10px 12px 8px;
+      cursor: grab;
+    }
+    .wb-node-head:active { cursor: grabbing; }
+
+    .node-icon-badge {
+      flex: none;
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: #eef2ff;
+      color: #4f46e5;
+    }
+    .wb-node.type-draft .node-icon-badge { background: #fffbeb; color: #b45309; }
+    .wb-node.type-file .node-icon-badge { background: #ecfdf5; color: #047857; }
+    .wb-node.type-composed .node-icon-badge { background: #f0f9ff; color: #0369a1; }
+    .node-icon-badge {
+      position: relative;
+    }
+    .icon-status-corner {
+      display: none;
+      position: absolute;
+      right: -3px;
+      bottom: -3px;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      border: 2px solid #ffffff;
+      background: #047857;
+    }
+    .icon-status-corner.is-running { background: #4f46e5; }
+    .icon-status-corner.is-queued { background: #d97706; }
+    .icon-status-corner.is-failed { background: #dc2626; }
+    .icon-status-corner.is-cancelled { background: #6b7280; }
+    .icon-status-corner.is-draft { background: #9ca3af; }
+
+    .node-icon-svg {
+      width: 15px;
+      height: 15px;
+      flex: none;
+    }
+
+    .node-head-text {
+      flex: 1;
+      min-width: 0;
+    }
+    .node-title {
+      margin: 0;
+      font-size: 13.5px;
+      font-weight: 650;
+      line-height: 1.35;
+      color: var(--wb-ink);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .node-subtitle-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 3px;
+      flex-wrap: wrap;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: #f5f5f4;
+      color: #44403c;
+      white-space: nowrap;
+    }
+    .status-pill.is-running { background: #eef2ff; color: #3730a3; }
+    .status-pill.is-queued { background: #fffbeb; color: #b45309; border: 1px solid #fde68a; }
+    .status-pill.is-done { background: #ecfdf5; color: #047857; }
+    .status-pill.is-failed { background: #fef2f2; color: #b91c1c; }
+    .status-pill.is-cancelled { background: #f3f4f6; color: #4b5563; border: 1px solid #d1d5db; }
+    .status-pill.is-stale { background: #fff7ed; color: #c2410c; border: 1px solid #fdba74; }
+
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+      flex: none;
+    }
+    .status-pill.is-running .status-dot {
+      animation: pulse-dot 1.2s ease-in-out infinite;
+    }
+    @keyframes pulse-dot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.35; transform: scale(0.75); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .status-pill.is-running .status-dot { animation: none; }
+    }
+
+    .node-conclusion {
+      padding: 0 12px 10px 47px;
+      font-size: 12.5px;
+      line-height: 1.45;
+      color: #44403c;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .node-work-body {
+      padding: 0 12px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .node-prose {
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: #292524;
+      background: #faf9f7;
+      border: 1px solid #eeebe5;
+      border-radius: 8px;
+      padding: 8px 10px;
+    }
+
+    .node-semantic-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: #f5f3ff;
+      border: 1px solid #ddd6fe;
+      color: #5b21b6;
+      font-size: 11px;
+      font-weight: 500;
+    }
+
+    .node-inline-alert {
+      padding: 7px 9px;
+      border-radius: 7px;
+      font-size: 11.5px;
+      line-height: 1.4;
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
+    }
+    .node-inline-alert.is-warn {
+      background: #fffbeb;
+      border: 1px solid #fcd34d;
+      color: #92400e;
+    }
+    .node-inline-alert.is-info {
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+      color: #1e40af;
+    }
+
+    .draft-textarea {
+      width: 100%;
+      min-height: 62px;
+      resize: vertical;
+      border: 1px solid var(--wb-line-strong);
+      border-radius: 8px;
+      padding: 7px 9px;
+      font: 12.5px/1.45 inherit;
+      color: var(--wb-ink);
+      background: #ffffff;
+    }
+    .draft-textarea:focus {
+      outline: 2px solid rgba(107, 92, 231, 0.35);
+      border-color: var(--wb-accent);
+    }
+
+    .node-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding-top: 4px;
+      border-top: 1px solid #f0ede8;
+    }
+    .node-actions-group {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+
+    .node-footer-meta {
+      padding: 5px 12px 7px;
+      border-top: 1px solid #f3f0eb;
+      font-size: 11px;
+      color: var(--wb-ink-faint);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    /* Composed View Chart Thumbnail (kept in BOTH work & overview!) */
+    .composed-thumb {
+      margin: 0 12px 10px;
+      padding: 8px;
+      border-radius: 8px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+    }
+    .composed-thumb svg {
+      display: block;
+      width: 100%;
+      height: 76px;
+    }
+
+    /* ---------- OVERVIEW TIER VISUAL DEGRADATION (Issue #5 + #11 Prototype Adjustments) ---------- */
+    .canvas-stage[data-tier="overview"] .wb-node {
+      /* Fixed 408px width preserved; strictly bounded height <= work card height even at 0.25 */
+      box-shadow: 0 2px 8px rgba(24, 20, 36, 0.08);
+    }
+    .canvas-stage[data-tier="overview"] .node-work-body,
+    .canvas-stage[data-tier="overview"] .node-footer-meta,
+    .canvas-stage[data-tier="overview"] .node-subtitle-row {
+      display: none !important;
+    }
+    /* Collapse status into icon corner dot in overview to eliminate extra status row height */
+    .canvas-stage[data-tier="overview"] .icon-status-corner {
+      display: block;
+      width: clamp(9px, calc(8px / var(--wb-zoom, 1)), 14px);
+      height: clamp(9px, calc(8px / var(--wb-zoom, 1)), 14px);
+    }
+    .canvas-stage[data-tier="overview"] .wb-node-head {
+      padding: 10px 14px 6px;
+      align-items: center;
+    }
+    /* Synchronized clamp scaling with bounded caps so 0.25 cards never grow taller than work cards */
+    .canvas-stage[data-tier="overview"] .node-title {
+      font-size: clamp(15px, calc(12.5px / var(--wb-zoom, 1)), 24px);
+      line-height: 1.24;
+    }
+    .canvas-stage[data-tier="overview"] .node-icon-badge {
+      width: clamp(26px, calc(22px / var(--wb-zoom, 1)), 40px);
+      height: clamp(26px, calc(22px / var(--wb-zoom, 1)), 40px);
+      border-radius: clamp(7px, calc(6px / var(--wb-zoom, 1)), 11px);
+    }
+    .canvas-stage[data-tier="overview"] .node-icon-svg {
+      width: clamp(15px, calc(13px / var(--wb-zoom, 1)), 24px);
+      height: clamp(15px, calc(13px / var(--wb-zoom, 1)), 24px);
+    }
+    .canvas-stage[data-tier="overview"] .node-conclusion {
+      padding: 0 14px;
+      margin-bottom: 10px;
+      font-size: clamp(12px, calc(10px / var(--wb-zoom, 1)), 15px);
+      line-height: 1.32;
+      -webkit-line-clamp: 1;
+    }
+
+    /* ---------- Ports / Handles (Midpoint Coaxial Invariant, decoupled from --wb-zoom) ---------- */
+    .wb-handle {
+      position: absolute;
+      top: 50%; /* Strictly vertical midpoint in BOTH work & overview */
+      width: 14px;
+      height: 14px;
+      transform: translateY(-50%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: crosshair;
+      z-index: 15;
+    }
+    .wb-handle--in { left: -7px; }
+    .wb-handle--out { right: -7px; }
+
+    /* Visual dot & expanded click hit-area inside handle — anchor stays exact at node edge */
+    .wb-handle::before {
+      content: "";
+      position: absolute;
+      inset: -6px;
+      border-radius: 50%;
+    }
+    .wb-handle-dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: #ffffff;
+      border: 2px solid #8c857b;
+      transition: transform 100ms ease, border-color 100ms ease, background-color 100ms ease, opacity 120ms ease;
+    }
+    .wb-handle:hover .wb-handle-dot {
+      transform: scale(1.25);
+      border-color: var(--wb-accent);
+      background: var(--wb-accent);
+    }
+    .wb-handle-plus {
+      position: absolute;
+      left: 14px;
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      border: 1px solid var(--wb-line-strong);
+      background: #ffffff;
+      color: #44403c;
+      font-size: 13px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 120ms ease;
+    }
+    .wb-node:hover .wb-handle-plus,
+    .wb-node.is-selected .wb-handle-plus {
+      opacity: 1;
+      pointer-events: auto;
+    }
+    .wb-handle-plus:hover {
+      background: var(--wb-accent);
+      border-color: var(--wb-accent);
+      color: #ffffff;
+    }
+
+    /* Overview hides port dots by default; reveals on hover, selection, or connecting */
+    .canvas-stage[data-tier="overview"] .wb-handle-dot {
+      opacity: 0;
+    }
+    .canvas-stage[data-tier="overview"] .wb-node:hover .wb-handle-dot,
+    .canvas-stage[data-tier="overview"] .wb-node.is-selected .wb-handle-dot,
+    .canvas-viewport.is-connecting .canvas-stage[data-tier="overview"] .wb-handle-dot {
+      opacity: 1;
+    }
+
+    /* Canvas floating hint pill */
+    .canvas-hud {
+      position: absolute;
+      left: 14px;
+      bottom: 14px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 6px 11px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.92);
+      border: 1px solid var(--wb-line-strong);
+      font-size: 11.5px;
+      color: var(--wb-ink-muted);
+      pointer-events: none;
+      z-index: 20;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06);
+    }
+    .canvas-hud strong { color: var(--wb-ink); font-variant-numeric: tabular-nums; }
+
+    /* ---------- Right Docked Drawer (380px) ---------- */
+    .wb-right-drawer {
+      flex: 0 0 380px;
+      width: 380px;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      background: #ffffff;
+      border-left: 1px solid var(--wb-line);
+      z-index: 25;
+      min-width: 0;
+    }
+    .wb-right-drawer.is-hidden { display: none; }
+
+    .drawer-tabs {
+      flex: none;
+      display: flex;
+      gap: 4px;
+      padding: 8px 12px;
+      background: #faf9f6;
+      border-bottom: 1px solid var(--wb-line);
+    }
+    .drawer-tab {
+      flex: 1;
+      height: 28px;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--wb-ink-muted);
+      font: 600 12px/1 inherit;
+      cursor: pointer;
+    }
+    .drawer-tab.is-active {
+      background: #ffffff;
+      border-color: var(--wb-line-strong);
+      color: var(--wb-ink);
+    }
+
+    .drawer-body {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .panel-card {
+      border: 1px solid var(--wb-line);
+      border-radius: 10px;
+      background: #faf9f7;
+      padding: 10px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .panel-card h3 {
+      margin: 0;
+      font-size: 12.5px;
+      font-weight: 700;
+      color: #292524;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .state-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+    }
+    .state-cell {
+      background: #ffffff;
+      border: 1px solid var(--wb-line);
+      border-radius: 7px;
+      padding: 6px 8px;
+    }
+    .state-cell-label {
+      font-size: 10.5px;
+      color: var(--wb-ink-faint);
+      display: block;
+    }
+    .state-cell-val {
+      font-size: 12.5px;
+      font-weight: 650;
+      color: var(--wb-ink);
+      font-variant-numeric: tabular-nums;
+    }
+    .last-change-box {
+      background: #eef2ff;
+      border: 1px solid #c7d2fe;
+      border-radius: 7px;
+      padding: 7px 9px;
+      font-size: 12px;
+      color: #312e81;
+      line-height: 1.4;
+    }
+
+    /* Guided Scenario Tabs */
+    .scenario-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .scenario-pill {
+      padding: 4px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--wb-line-strong);
+      background: #ffffff;
+      color: #44403c;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .scenario-pill.is-active {
+      background: var(--wb-accent);
+      border-color: var(--wb-accent-strong);
+      color: #ffffff;
+    }
+    .scenario-desc {
+      margin: 0;
+      font-size: 12px;
+      color: #44403c;
+      line-height: 1.48;
+    }
+    .scenario-steps {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .step-btn {
+      text-align: left;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--wb-line-strong);
+      background: #ffffff;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      font: inherit;
+    }
+    .step-btn:hover {
+      border-color: var(--wb-accent);
+      background: #f5f3ff;
+    }
+    .step-btn.is-current {
+      border-color: var(--wb-accent);
+      box-shadow: 0 0 0 2px rgba(107, 92, 231, 0.18);
+    }
+    .step-btn.is-done {
+      background: #f0fdf4;
+      border-color: #bbf7d0;
+    }
+    .step-title {
+      font-size: 12px;
+      font-weight: 650;
+      color: var(--wb-ink);
+    }
+    .step-expect {
+      font-size: 11px;
+      color: var(--wb-ink-muted);
+    }
+
+    .freeplay-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .event-log {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      max-height: 150px;
+      overflow-y: auto;
+      font-size: 11.5px;
+    }
+    .event-log li {
+      padding: 4px 7px;
+      background: #ffffff;
+      border: 1px solid var(--wb-line);
+      border-radius: 6px;
+      color: #44403c;
+    }
+
+    /* ---------- Native Modal <dialog> for Boundary Confirmation (modern-web-guidance: dialog) ---------- */
+    dialog.boundary-dialog {
+      border: 1px solid var(--wb-line-strong);
+      border-radius: 14px;
+      padding: 0;
+      width: min(440px, calc(100vw - 32px));
+      background: #ffffff;
+      color: var(--wb-ink);
+      box-shadow: 0 22px 60px rgba(24, 20, 36, 0.25);
+    }
+    dialog.boundary-dialog[open] {
+      display: flex;
+      flex-direction: column;
+    }
+    dialog.boundary-dialog:modal {
+      overscroll-behavior: contain;
+    }
+    dialog.boundary-dialog::backdrop {
+      background: rgba(23, 19, 35, 0.42);
+      overflow: hidden;
+      overscroll-behavior: contain;
+    }
+    .dialog-head {
+      padding: 16px 18px 8px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .dialog-head h1 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+      color: #991b1b;
+    }
+    .dialog-body {
+      padding: 0 18px 14px;
+      font-size: 13px;
+      color: #44403c;
+      line-height: 1.55;
+    }
+    .dialog-impact-list {
+      margin: 8px 0 0;
+      padding: 8px 10px 8px 24px;
+      background: #fef2f2;
+      border: 1px solid #fecaca;
+      border-radius: 8px;
+      color: #7f1d1d;
+      font-size: 12px;
+    }
+    .dialog-foot {
+      padding: 12px 18px 16px;
+      border-top: 1px solid var(--wb-line);
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      background: #faf9f7;
+    }
+
+    /* ---------- Persistent / Actionable Toast Popovers (modern-web-guidance: persistent-toast-notifications) ---------- */
+    .toast-region {
+      position: fixed;
+      left: 50%;
+      bottom: 20px;
+      transform: translateX(-50%);
+      display: flex;
+      flex-direction: column-reverse;
+      align-items: center;
+      gap: 8px;
+      z-index: 60;
+      pointer-events: none;
+    }
+    .toast-item[popover] {
+      position: static;
+      margin: 0;
+      inset: auto;
+      pointer-events: auto;
+      border: 1px solid #3f3f46;
+      border-radius: 10px;
+      background: #18181b;
+      color: #fafafa;
+      padding: 9px 12px;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.28);
+      font-size: 12.5px;
+      max-width: min(520px, calc(100vw - 32px));
+      opacity: 0;
+      transform: translateY(8px);
+      transition: opacity 150ms ease, transform 150ms ease, display 150ms ease, overlay 150ms ease;
+      transition-behavior: allow-discrete;
+    }
+    .toast-item[popover]:is(:popover-open, .\:popover-open) {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      opacity: 1;
+      transform: translateY(0);
+    }
+    @starting-style {
+      .toast-item[popover]:is(:popover-open, .\:popover-open) {
+        opacity: 0;
+        transform: translateY(8px);
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .toast-item[popover] { transition: none; transform: none; }
+    }
+    .toast-undo-btn {
+      border: 1px solid #818cf8;
+      background: #4f46e5;
+      color: #ffffff;
+      border-radius: 6px;
+      padding: 4px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .toast-undo-btn:hover { background: #6366f1; }
+    .toast-close-btn {
+      border: 0;
+      background: transparent;
+      color: #a1a1aa;
+      font-size: 14px;
+      line-height: 1;
+      padding: 2px 5px;
+      cursor: pointer;
+      border-radius: 4px;
+    }
+    .toast-close-btn:hover { color: #ffffff; background: rgba(255, 255, 255, 0.12); }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Question Statement Banner -->
+    <div class="proto-banner" id="protoBanner">
+      <div class="proto-banner-main">
+        <span class="proto-tag">低保真原型 · Issue #11</span>
+        <span class="proto-banner-desc">
+          <strong>验证问题：</strong>(1) 0.25–2.0 缩放内 <code>work</code>/<code>overview</code> 滞回切换（0.75/0.85）、全节点图文同步 clamp、Frame 地标抬升、端口中点共轴与连续线宽/固定箭头；(2) 普通删除直达+撤销、含运行中任务单次边界确认、及父轮运行中排队追问与异常退回。
+        </span>
+      </div>
+      <div class="proto-banner-meta">
+        <span id="viewportReadout">视口: -- px（基准 1440px）</span>
+        <button type="button" class="wb-btn is-sm" id="toggleBannerBtn">收起说明</button>
+      </div>
+    </div>
+
+    <!-- Top Workbench Toolbar -->
+    <header class="wb-header">
+      <div class="wb-title-pill">
+        <svg class="node-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        <span>禾络画布原型</span>
+      </div>
+
+      <span class="tier-badge" id="tierBadge">
+        <span class="tier-dot"></span>
+        <span id="tierBadgeLabel">工作档 work</span>
+      </span>
+
+      <div class="zoom-controls" aria-label="缩放控制">
+        <button type="button" class="wb-btn is-sm" id="zoomOutBtn" title="缩小">−</button>
+        <input type="range" class="zoom-slider" id="zoomSlider" min="0.25" max="2.0" step="0.01" value="1.0" aria-label="画布缩放倍率" />
+        <button type="button" class="wb-btn is-sm" id="zoomInBtn" title="放大">+</button>
+        <span class="zoom-value" id="zoomValue">100%</span>
+        <div class="zoom-presets">
+          <button type="button" class="wb-btn is-sm" data-zoom-preset="0.25">0.25</button>
+          <button type="button" class="wb-btn is-sm" data-zoom-preset="0.75">0.75</button>
+          <button type="button" class="wb-btn is-sm" data-zoom-preset="0.80">0.80</button>
+          <button type="button" class="wb-btn is-sm" data-zoom-preset="0.85">0.85</button>
+          <button type="button" class="wb-btn is-sm" data-zoom-preset="1.0">1.0</button>
+          <button type="button" class="wb-btn is-sm" data-zoom-preset="2.0">2.0</button>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <button type="button" class="wb-btn" id="mergeAskBtn" disabled title="多选 ≥2 个节点后可一键合并提问">合并提问</button>
+        <button type="button" class="wb-btn is-danger" id="deleteSelBtn" disabled title="删除选中节点 (Delete / Backspace)">删除所选</button>
+        <button type="button" class="wb-btn" id="undoBtn" disabled title="撤销上一步 (⌘Z / Ctrl+Z)">⌘Z 撤销 (<span id="undoCount">0</span>)</button>
+        <button type="button" class="wb-btn" id="resetBtn">重置画布</button>
+        <button type="button" class="wb-btn is-active" id="toggleDrawerBtn">演练与状态</button>
+      </div>
+    </header>
+
+    <!-- Main Workspace Body -->
+    <div class="wb-body">
+      <main class="canvas-viewport" id="canvasViewport" aria-label="画布视口">
+        <div class="canvas-stage" id="canvasStage" data-tier="work">
+          <!-- Frame rendered here -->
+          <div id="framesLayer"></div>
+          <!-- SVG Edges rendered here -->
+          <svg class="edges-layer" id="edgesSvg" width="4000" height="3000">
+            <defs>
+              <!-- userSpaceOnUse: arrow keeps constant physical flow size, never bloats 3.3–5.3x with stroke-width! -->
+              <marker id="arrow-default" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto">
+                <path d="M 1 2 L 10 6 L 1 10 z" fill="#8c857b"></path>
+              </marker>
+              <marker id="arrow-selected" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="13" markerHeight="13" markerUnits="userSpaceOnUse" orient="auto">
+                <path d="M 1 2 L 10 6 L 1 10 z" fill="#6b5ce7"></path>
+              </marker>
+              <marker id="arrow-queued" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto">
+                <path d="M 1 2 L 10 6 L 1 10 z" fill="#d97706"></path>
+              </marker>
+            </defs>
+            <g id="edgesGroup"></g>
+            <path id="tempEdgePath" class="edge-path is-draft-connect" d="" style="display:none"></path>
+          </svg>
+          <!-- Edge Labels rendered here -->
+          <div class="edge-labels-layer" id="edgeLabelsLayer"></div>
+          <!-- Nodes rendered here -->
+          <div id="nodesLayer"></div>
+        </div>
+
+        <div class="canvas-hud" id="canvasHud">
+          <span>滚轮缩放 · 拖拽空白平移 · Shift+点击多选 · 概览档双击节点聚焦回工作档 · 从右侧端口拖线建追问</span>
+        </div>
+      </main>
+
+      <!-- Right Docked Drawer (380px) -->
+      <aside class="wb-right-drawer" id="rightDrawer" aria-label="原型演练与状态抽屉">
+        <div class="drawer-tabs" role="tablist">
+          <button type="button" class="drawer-tab is-active" data-drawer-tab="walkthroughs" role="tab" aria-selected="true">引导演练（5 场景）</button>
+          <button type="button" class="drawer-tab" data-drawer-tab="state" role="tab" aria-selected="false">自由操盘 &amp; 状态</button>
+        </div>
+
+        <div class="drawer-body" id="drawerWalkthroughs">
+          <div class="panel-card">
+            <h3>选择验证场景</h3>
+            <div class="scenario-pills" id="scenarioPills"></div>
+            <p class="scenario-desc" id="scenarioDesc"></p>
+            <div class="scenario-steps" id="scenarioSteps"></div>
+          </div>
+
+          <div class="panel-card">
+            <h3>即时状态摘要</h3>
+            <div class="last-change-box" id="lastChangeCompact">初始态就绪：点击上方步骤或直接在左侧画布操作。</div>
+            <div class="state-grid" id="compactMetrics"></div>
+          </div>
+        </div>
+
+        <div class="drawer-body" id="drawerState" style="display:none">
+          <div class="panel-card">
+            <h3>最新状态变更</h3>
+            <div class="last-change-box" id="lastChangeFull">初始态就绪。</div>
+          </div>
+
+          <div class="panel-card">
+            <h3>缩放与几何实时读数</h3>
+            <div class="state-grid" id="zoomMetricsGrid"></div>
+          </div>
+
+          <div class="panel-card">
+            <h3>画布交互状态</h3>
+            <div class="state-grid" id="interactionMetricsGrid"></div>
+          </div>
+
+          <div class="panel-card">
+            <h3>自由操盘动作（Free-play）</h3>
+            <div class="freeplay-grid">
+              <button type="button" class="wb-btn is-sm" data-freeplay="parent-complete">模拟父轮正常完成</button>
+              <button type="button" class="wb-btn is-sm" data-freeplay="parent-fail">模拟父轮执行失败</button>
+              <button type="button" class="wb-btn is-sm" data-freeplay="parent-cancel">模拟父轮手动取消</button>
+              <button type="button" class="wb-btn is-sm" data-freeplay="upstream-edit">模拟上游正文更新(G3)</button>
+              <button type="button" class="wb-btn is-sm" data-freeplay="legacy-tier">测试旧画布 map/glyph 兜底</button>
+              <button type="button" class="wb-btn is-sm" data-freeplay="spawn-running">重启/新建运行中任务</button>
+              <button type="button" class="wb-btn is-sm" data-freeplay="select-mixed">一键选中混合节点(含运行中)</button>
+              <button type="button" class="wb-btn is-sm" data-freeplay="select-normal">一键选中普通节点(2张)</button>
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <h3>状态转移日志</h3>
+            <ul class="event-log" id="eventLog"></ul>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Native <dialog> for Boundary Confirmation (NO role="dialog", NO aria-modal; autofocus on safe Cancel!) -->
+  <dialog id="boundaryDialog" class="boundary-dialog" aria-labelledby="boundaryDialogTitle">
+    <div class="dialog-head">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#b91c1c" stroke-width="2" aria-hidden="true">
+        <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+        <line x1="12" y1="9" x2="12" y2="13"/>
+        <line x1="12" y1="17" x2="12.01" y2="17"/>
+      </svg>
+      <h1 id="boundaryDialogTitle">边界确认：停止运行中任务并删除</h1>
+    </div>
+    <div class="dialog-body" id="boundaryDialogBody"></div>
+    <form method="dialog" class="dialog-foot">
+      <!-- Safe action receives autofocus to prevent accidental Enter/Backspace kills -->
+      <button type="submit" value="cancel" class="wb-btn" autofocus>取消（保留运行）</button>
+      <button type="submit" value="confirm" class="wb-btn is-danger">停止任务并删除</button>
+    </form>
+  </dialog>
+
+  <!-- Toast Region (popover="manual" items stacked here) -->
+  <div id="toastRegion" class="toast-region" role="region" aria-label="画布操作通知"></div>
+  <!-- Pre-populated ARIA live fallback for browsers without ariaNotify() -->
+  <p class="sr-only">屏幕阅读器通知</p>
+  <div id="ariaLiveFallback" class="sr-only" aria-live="polite"></div>
+
+  <!-- =========================================================================
+       PORTABLE PURE LOGIC MODULE (Zero DOM references — liftable into workbench/src/lib/)
+       ========================================================================= -->
+  <script id="phytory-canvas-logic">
+    const CanvasPrototypeLogic = (() => {
+      const ZOOM_MIN = 0.25;
+      const ZOOM_MAX = 2.0;
+      const ENTER_OVERVIEW_ZOOM = 0.75; // work -> overview when zoom <= 0.75
+      const EXIT_OVERVIEW_ZOOM = 0.85;  // overview -> work when zoom >= 0.85
+
+      function clamp(val, min, max) {
+        return Math.min(max, Math.max(min, val));
+      }
+
+      /** Normalize legacy persisted zoom tiers ('map' / 'glyph') safely into 'overview'. */
+      function normalizeLegacyZoomTier(rawTier) {
+        if (rawTier === 'work') return 'work';
+        if (rawTier === 'overview' || rawTier === 'map' || rawTier === 'glyph') return 'overview';
+        return 'work';
+      }
+
+      /** Hysteresis semantic zoom tier transition (work <-> overview). */
+      function computeNextZoomTier(currentTier, zoom) {
+        const tier = normalizeLegacyZoomTier(currentTier);
+        const z = clamp(zoom, ZOOM_MIN, ZOOM_MAX);
+        if (tier === 'work' && z <= ENTER_OVERVIEW_ZOOM) return 'overview';
+        if (tier === 'overview' && z >= EXIT_OVERVIEW_ZOOM) return 'work';
+        return tier;
+      }
+
+      /** Compute effective screen-space metrics for telemetry verification. */
+      function computeZoomTelemetry(zoom, tier) {
+        const z = clamp(zoom, ZOOM_MIN, ZOOM_MAX);
+        const flowTitlePx = tier === 'overview' ? clamp(12.5 / z, 15, 24) : 13.5;
+        const flowFramePx = tier === 'overview' ? clamp(16 / z, 18, 56) : 14;
+        const flowStrokePx = clamp(1.7 / z, 0.9, 6.8);
+        // Gentle clamped inverse-zoom compensation for userSpaceOnUse arrows:
+        // stays legible (~5.5px on screen at 0.25) without 3.3–5.3x strokeWidth bloat
+        const arrowFlowPx = Number(clamp(10 / z, 10, 22).toFixed(1));
+        return {
+          zoom: z,
+          tier,
+          inHysteresisBand: z > ENTER_OVERVIEW_ZOOM && z < EXIT_OVERVIEW_ZOOM,
+          titleScreenPx: Number((flowTitlePx * z).toFixed(1)),
+          frameScreenPx: Number((flowFramePx * z).toFixed(1)),
+          strokeScreenPx: Number((flowStrokePx * z).toFixed(2)),
+          arrowFlowPx,
+          arrowScreenPx: Number((arrowFlowPx * z).toFixed(1)),
+        };
+      }
+
+      /**
+       * Compute cubic bezier path using ACTUAL measured rendered bounding rects.
+       * - Forward edge: constant control offset clamp(dx * 0.5, 32, 220).
+       * - Mirror wraparound (target left < source right - 24):
+       *   1) Prefer the horizontal row-gap corridor between source and target when they don't overlap vertically.
+       *   2) Otherwise route outside measured top/bottom bounds.
+       */
+      function computeEdgePath(sourceRect, targetRect) {
+        const sx = sourceRect.right;
+        const sy = sourceRect.top + sourceRect.height / 2;
+        const tx = targetRect.left;
+        const ty = targetRect.top + targetRect.height / 2;
+
+        const isMirror = tx < sx - 24;
+        if (!isMirror) {
+          const offset = clamp(Math.abs(tx - sx) * 0.5, 32, 220);
+          const d = `M ${sx} ${sy} C ${sx + offset} ${sy}, ${tx - offset} ${ty}, ${tx} ${ty}`;
+          return {
+            d,
+            isMirror: false,
+            labelX: (sx + tx) / 2,
+            labelY: (sy + ty) / 2,
+          };
+        }
+
+        const padX = 42;
+        const padY = 30;
+        let corridorY;
+        if (targetRect.top > sourceRect.bottom + 24) {
+          // Clean horizontal gap between upper source row and lower target row
+          corridorY = (sourceRect.bottom + targetRect.top) / 2;
+        } else if (sourceRect.top > targetRect.bottom + 24) {
+          // Clean horizontal gap between lower source row and upper target row
+          corridorY = (targetRect.bottom + sourceRect.top) / 2;
+        } else {
+          // Same row / vertically overlapping: route outside outer measured bounds
+          const goAbove = ty <= sy;
+          corridorY = goAbove
+            ? Math.min(sourceRect.top, targetRect.top) - padY
+            : Math.max(sourceRect.bottom, targetRect.bottom) + padY;
+        }
+
+        const c1x = sx + padX;
+        const c2x = tx - padX;
+        const midX = (c1x + c2x) / 2;
+        const d = [
+          `M ${sx} ${sy}`,
+          `C ${sx + padX * 1.25} ${sy}, ${c1x} ${corridorY}, ${midX} ${corridorY}`,
+          `C ${c2x} ${corridorY}, ${tx - padX * 1.25} ${ty}, ${tx} ${ty}`,
+        ].join(' ');
+        return {
+          d,
+          isMirror: true,
+          labelX: midX,
+          labelY: corridorY,
+        };
+      }
+
+      function cloneSnapshot(state) {
+        return {
+          nodes: state.nodes.map((n) => ({ ...n })),
+          edges: state.edges.map((e) => ({ ...e })),
+        };
+      }
+
+      function createInitialState() {
+        return {
+          zoom: 1.0,
+          tier: 'work',
+          panX: 60,
+          panY: 56,
+          selectedNodeIds: [],
+          selectedEdgeId: null,
+          frames: [
+            {
+              id: 'frame-1',
+              title: '对照组转录组验证区',
+              x: 40,
+              y: 36,
+              width: 1460,
+              height: 760,
+            },
+          ],
+          nodes: [
+            {
+              id: 'n-file',
+              type: 'file',
+              x: 78,
+              y: 92,
+              title: 'RNA-seq 原始差异表达表（Batch_A_v3.csv）',
+              status: 'done',
+              conclusion: '包含 18,420 个基因计数；padj < 0.01 且 |log2FC| >= 1.5 共 214 个显著上调基因。',
+              body: '来源：本机数据仓库 /data/transcriptome/Batch_A_v3.csv（已通过同条件校验，不含撤稿文献引用）。',
+              meta: '文献 / 数据源 · liveVersion v3.2',
+            },
+            {
+              id: 'n-done',
+              type: 'thought',
+              x: 560,
+              y: 92,
+              title: '分析 Batch_A 中热胁迫响应通路的富集显著性',
+              status: 'done',
+              conclusion: 'HSP70 与氧化磷酸化通路显著富集（FDR = 1.8e-5），建议与低温对照组做交互项检验。',
+              body: '基于上游 Batch_A_v3.csv 214 个差异基因执行 GO/KEGG 富集分析，核心信号集中在分子伴侣折叠与 ROS 清除模块。',
+              meta: '对话研究卡 · 已收敛 · 3.4s',
+            },
+            {
+              id: 'n-running',
+              type: 'thought',
+              x: 560,
+              y: 446,
+              title: '正在执行：Bootstrap 1000 次重采样敏感性分析',
+              status: 'running',
+              conclusion: '运行中（已完成 620 / 1000 次迭代）… 可直接为本卡添加排队追问。',
+              body: 'dsh 宿主后台执行中：检验剔除 2 个离群样本后 HSP70 通路富集排序的稳定性。当前实时进度 62%。',
+              meta: '运行中后台任务 · dsh turn #48',
+            },
+            {
+              id: 'n-followup',
+              type: 'draft',
+              x: 1052,
+              y: 446,
+              parentId: 'n-running',
+              title: '子追问草稿（衔接运行中父轮）',
+              status: 'draft',
+              draftText: '待重采样完成后，请把稳定性排名前 10 的基因导出为对比摘要表，并标出置信区间跨零的条目。',
+              conclusion: '草稿待发：父轮运行中，可点击「排队发送」自动衔接。',
+              upstreamStale: false,
+              queueFallbackReason: '',
+              meta: '内联追问卡 · 父卡 #n-running',
+            },
+            {
+              id: 'n-composed',
+              type: 'composed',
+              x: 1052,
+              y: 92,
+              title: '富集通路火山图与效应量组合视图',
+              status: 'done',
+              conclusion: '保留图表缩略图与主效应标签；缩至概览档时图形仍可识别。',
+              body: 'Flint 组合视图：横轴 log2FoldChange，纵轴 -log10(padj)，高亮 Top 5 分子伴侣基因。',
+              meta: 'ComposedView · 双图联动',
+            },
+            {
+              id: 'n-mirror',
+              type: 'draft',
+              x: 78,
+              y: 446,
+              parentId: 'n-done',
+              title: '跨区回绕复查草稿（验证镜像连线 & G3 上游同步）',
+              status: 'draft',
+              draftText: '对比上游热胁迫富集结论，检查同条件复查边界是否覆盖批次效应。',
+              conclusion: '位于上游左侧，专门检验实测边界镜像回绕连线与 G3 原地同步。',
+              upstreamStale: false,
+              queueFallbackReason: '',
+              semanticBadge: '同条件复查 · 不填补跨条件缺口',
+              meta: '结构化草稿 · 上游 #n-done',
+            },
+          ],
+          edges: [
+            { id: 'e-1', source: 'n-file', target: 'n-done', label: '摘录 ✂', decorative: true },
+            { id: 'e-2', source: 'n-file', target: 'n-running', label: '①', decorative: true },
+            { id: 'e-3', source: 'n-done', target: 'n-composed', label: '图表源', decorative: true },
+            { id: 'e-4', source: 'n-running', target: 'n-followup', label: '追问', decorative: false },
+            { id: 'e-5', source: 'n-done', target: 'n-mirror', label: '回绕复查', decorative: true },
+          ],
+          history: [],
+          pendingBoundaryConfirm: null,
+          lastChange: '初始化完成：桌面端 1440px 基准画布，当前处于工作档（work, 100%）。',
+          log: ['初始化画布（6 节点 / 5 连线 / 1 区域框）'],
+          toastQueue: [],
+        };
+      }
+
+      function pushLog(state, message) {
+        return [message, ...state.log].slice(0, 30);
+      }
+
+      /** Main pure state reducer */
+      function reduce(state, action) {
+        switch (action.type) {
+          case 'RESET':
+            return createInitialState();
+
+          case 'SET_ZOOM': {
+            const nextZoom = clamp(action.zoom, ZOOM_MIN, ZOOM_MAX);
+            const nextTier = computeNextZoomTier(state.tier, nextZoom);
+            const tierChanged = nextTier !== state.tier;
+            const msg = tierChanged
+              ? `缩放至 ${Math.round(nextZoom * 100)}% → 跨过阈值，切换为「${nextTier === 'overview' ? '概览档 overview' : '工作档 work'}」`
+              : `缩放至 ${Math.round(nextZoom * 100)}% → 保持「${nextTier === 'overview' ? '概览档 overview' : '工作档 work'}」${nextZoom > ENTER_OVERVIEW_ZOOM && nextZoom < EXIT_OVERVIEW_ZOOM ? '（滞回带防抖生效）' : ''}`;
+            return {
+              ...state,
+              zoom: nextZoom,
+              tier: nextTier,
+              panX: action.panX ?? state.panX,
+              panY: action.panY ?? state.panY,
+              lastChange: msg,
+              log: tierChanged ? pushLog(state, msg) : state.log,
+            };
+          }
+
+          case 'SET_PAN':
+            return { ...state, panX: action.panX, panY: action.panY };
+
+          case 'LOAD_LEGACY_TIER': {
+            const normalized = normalizeLegacyZoomTier(action.rawTier);
+            const nextZoom = normalized === 'overview' ? 0.65 : 1.0;
+            const msg = `旧画布持久档位 "${action.rawTier}" 已平滑兜底映射为「${normalized}」（缩放 ${Math.round(nextZoom * 100)}%），既有节点数据零破坏。`;
+            return {
+              ...state,
+              tier: normalized,
+              zoom: nextZoom,
+              lastChange: msg,
+              log: pushLog(state, msg),
+            };
+          }
+
+          case 'SELECT_NODES': {
+            const ids = Array.from(new Set(action.ids));
+            const msg = ids.length ? `已选中 ${ids.length} 个节点（${ids.join(', ')}）` : '已清空节点选择';
+            return {
+              ...state,
+              selectedNodeIds: ids,
+              selectedEdgeId: null,
+              lastChange: msg,
+            };
+          }
+
+          case 'SELECT_EDGE':
+            return {
+              ...state,
+              selectedEdgeId: action.edgeId,
+              selectedNodeIds: [],
+              lastChange: action.edgeId ? `已选中连线 ${action.edgeId}（即使在概览档仍保留操作胶囊）` : '已取消连线选择',
+            };
+
+          case 'MOVE_NODE':
+            return {
+              ...state,
+              nodes: state.nodes.map((n) => (n.id === action.id ? { ...n, x: action.x, y: action.y } : n)),
+            };
+
+          case 'UPDATE_DRAFT_TEXT':
+            return {
+              ...state,
+              nodes: state.nodes.map((n) => (n.id === action.id ? { ...n, draftText: action.text } : n)),
+            };
+
+          case 'REQUEST_DELETE_SELECTED': {
+            if (state.selectedEdgeId) {
+              const snapshot = cloneSnapshot(state);
+              const edgeId = state.selectedEdgeId;
+              const msg = `已直达删除连线 ${edgeId}（零弹窗）`;
+              return {
+                ...state,
+                edges: state.edges.filter((e) => e.id !== edgeId),
+                selectedEdgeId: null,
+                history: [...state.history, snapshot],
+                lastChange: msg,
+                log: pushLog(state, msg),
+                toastQueue: [{ id: Date.now(), text: '已删除 1 条连线', undoable: true }],
+              };
+            }
+            if (!state.selectedNodeIds.length) return state;
+            const selectedSet = new Set(state.selectedNodeIds);
+            const selectedNodes = state.nodes.filter((n) => selectedSet.has(n.id));
+            const runningNodes = selectedNodes.filter((n) => n.status === 'running');
+
+            // Case 1: Pure normal nodes -> Direct delete + Undo Toast (NO modal!)
+            if (runningNodes.length === 0) {
+              const snapshot = cloneSnapshot(state);
+              const remainingNodes = state.nodes.filter((n) => !selectedSet.has(n.id));
+              const remainingEdges = state.edges.filter((e) => !selectedSet.has(e.source) && !selectedSet.has(e.target));
+              const msg = `普通删除直达：已删除 ${selectedNodes.length} 个节点（零弹窗），已入撤销栈。`;
+              return {
+                ...state,
+                nodes: remainingNodes,
+                edges: remainingEdges,
+                selectedNodeIds: [],
+                history: [...state.history, snapshot],
+                lastChange: msg,
+                log: pushLog(state, msg),
+                toastQueue: [{ id: Date.now(), text: `已删除 ${selectedNodes.length} 个节点`, undoable: true }],
+              };
+            }
+
+            // Case 2: Contains running task(s) -> Single merged Boundary Confirmation
+            const affectedQueued = state.nodes.filter(
+              (n) => n.status === 'queued' && selectedSet.has(n.parentId) && !selectedSet.has(n.id)
+            );
+            const msg = `触发单次边界确认：所选含 ${runningNodes.length} 个运行中任务，共 ${selectedNodes.length} 个节点（默认聚焦「取消」防误杀）。`;
+            return {
+              ...state,
+              pendingBoundaryConfirm: {
+                nodeIds: selectedNodes.map((n) => n.id),
+                runningIds: runningNodes.map((n) => n.id),
+                runningCount: runningNodes.length,
+                totalCount: selectedNodes.length,
+                affectedQueuedCount: affectedQueued.length,
+              },
+              lastChange: msg,
+              log: pushLog(state, msg),
+            };
+          }
+
+          case 'CANCEL_BOUNDARY_CONFIRM':
+            return {
+              ...state,
+              pendingBoundaryConfirm: null,
+              lastChange: '已取消边界确认，运行中任务保持不受干扰。',
+              log: pushLog(state, '取消边界确认，保留运行中任务'),
+            };
+
+          case 'COMMIT_STOP_AND_DELETE': {
+            const pending = state.pendingBoundaryConfirm;
+            if (!pending) return state;
+            const deleteSet = new Set(pending.nodeIds);
+            const runningSet = new Set(pending.runningIds);
+
+            // CRITICAL INVARIANT (#6): History snapshot forces stopped running tasks to 'cancelled' static state!
+            const safeSnapshot = {
+              nodes: state.nodes.map((n) => {
+                if (runningSet.has(n.id)) {
+                  return {
+                    ...n,
+                    status: 'cancelled',
+                    conclusion: '已取消（历史回退静态快照 — 不会自动重启后台任务）。',
+                    meta: '已取消静态快照 · 原运行中任务',
+                  };
+                }
+                return { ...n };
+              }),
+              edges: state.edges.map((e) => ({ ...e })),
+            };
+
+            // Any child queued follow-up whose parent was deleted reverts to editable draft!
+            const nextNodes = state.nodes
+              .filter((n) => !deleteSet.has(n.id))
+              .map((n) => {
+                if (n.status === 'queued' && deleteSet.has(n.parentId)) {
+                  return {
+                    ...n,
+                    status: 'draft',
+                    parentId: null,
+                    queueFallbackReason: '父节点已被删除，排队发送已自动取消，草稿正文已保留为可编辑态。',
+                    conclusion: '排队已退回可编辑草稿（父节点已删除）。',
+                  };
+                }
+                return n;
+              });
+            const nextEdges = state.edges.filter((e) => !deleteSet.has(e.source) && !deleteSet.has(e.target));
+            const fallbackNote = pending.affectedQueuedCount > 0 ? `；${pending.affectedQueuedCount} 张排队追问卡已安全退回草稿` : '';
+            const msg = `边界确认已执行：停止 ${pending.runningCount} 个运行中任务并删除共 ${pending.totalCount} 个节点${fallbackNote}（弹出纯状态 Toast，不提供易误导的撤销按钮）。`;
+            return {
+              ...state,
+              nodes: nextNodes,
+              edges: nextEdges,
+              selectedNodeIds: [],
+              pendingBoundaryConfirm: null,
+              history: [...state.history, safeSnapshot],
+              lastChange: msg,
+              log: pushLog(state, msg),
+              // Status-only Toast: NO undo button because stopping a live task is irreversible!
+              toastQueue: [
+                {
+                  id: Date.now(),
+                  text: `已停止 ${pending.runningCount} 个运行中任务并删除 ${pending.totalCount} 个节点`,
+                  undoable: false,
+                },
+              ],
+            };
+          }
+
+          case 'UNDO': {
+            if (!state.history.length) return state;
+            const prev = state.history[state.history.length - 1];
+            const restoredCancelled = prev.nodes.filter((n) => n.status === 'cancelled').length;
+            const extra = restoredCancelled > 0 ? `（其中 ${restoredCancelled} 个原运行中任务按规范强制还原为 cancelled 静态快照，未重启后台任务）` : '';
+            const msg = `已执行 ⌘Z 撤销还原${extra}。`;
+            return {
+              ...state,
+              nodes: prev.nodes,
+              edges: prev.edges,
+              selectedNodeIds: [],
+              selectedEdgeId: null,
+              history: state.history.slice(0, -1),
+              lastChange: msg,
+              log: pushLog(state, msg),
+              toastQueue: [{ id: Date.now(), text: restoredCancelled > 0 ? '已还原画布（原运行任务保持已取消静态态）' : '已撤销删除并还原节点与连线', undoable: false }],
+            };
+          }
+
+          case 'SUBMIT_DRAFT': {
+            const node = state.nodes.find((n) => n.id === action.id);
+            if (!node) return state;
+            const parent = state.nodes.find((n) => n.id === node.parentId);
+            const text = (node.draftText || '').trim();
+            if (!text) return state;
+
+            // If parent is running -> Queue Follow-up!
+            if (parent && parent.status === 'running') {
+              const msg = `排队追问已登记：父卡运行中，子卡「${node.title}」进入排队态（期间可随时编辑或取消）。`;
+              return {
+                ...state,
+                nodes: state.nodes.map((n) =>
+                  n.id === node.id
+                    ? {
+                        ...n,
+                        status: 'queued',
+                        queueFallbackReason: '',
+                        upstreamStale: false,
+                        conclusion: '排队等待父轮正常完成后自动发出（可随时编辑或取消）。',
+                      }
+                    : n
+                ),
+                lastChange: msg,
+                log: pushLog(state, msg),
+              };
+            }
+
+            // Otherwise direct send (and sync upstream snapshot if G3 stale!)
+            const syncedNote = node.upstreamStale ? '（已原地自动同步最新上游上下文并保留手写问题）' : '';
+            const msg = `内联直达发送${syncedNote}：「${text.slice(0, 26)}…」已直接进入执行/收敛态，零弹窗。`;
+            return {
+              ...state,
+              nodes: state.nodes.map((n) =>
+                n.id === node.id
+                  ? {
+                      ...n,
+                      type: 'thought',
+                      status: 'done',
+                      title: text.length > 36 ? text.slice(0, 36) + '…' : text,
+                      conclusion: `已直接执行并产出结论${syncedNote}：依据最新上游上下文完成核对。`,
+                      body: `原始问题：${text}\n\n回答摘要：已在画布内联链路直接完成，无需经过 Composer 抽屉或确认弹窗。`,
+                      upstreamStale: false,
+                      queueFallbackReason: '',
+                      meta: '对话研究卡 · 内联直达完成',
+                    }
+                  : n
+              ),
+              lastChange: msg,
+              log: pushLog(state, msg),
+            };
+          }
+
+          case 'CANCEL_QUEUE': {
+            const msg = `已取消「排队追问」，子卡退回可编辑草稿态。`;
+            return {
+              ...state,
+              nodes: state.nodes.map((n) =>
+                n.id === action.id
+                  ? {
+                      ...n,
+                      status: 'draft',
+                      conclusion: '已手动取消排队，草稿保留可编辑。',
+                    }
+                  : n
+              ),
+              lastChange: msg,
+              log: pushLog(state, msg),
+            };
+          }
+
+          case 'PARENT_TRANSITION': {
+            const parent = state.nodes.find((n) => n.id === action.parentId);
+            if (!parent) return state;
+            const outcome = action.outcome; // 'complete' | 'fail' | 'cancel'
+            let triggeredQueued = 0;
+            let revertedQueued = 0;
+
+            const nextNodes = state.nodes.map((n) => {
+              if (n.id === parent.id) {
+                if (outcome === 'complete') {
+                  return {
+                    ...n,
+                    status: 'done',
+                    title: 'Bootstrap 1000 次重采样敏感性分析（已完成）',
+                    conclusion: '98.4% 重采样中 HSP70 通路稳居前 3，剔除离群样本后结论稳健。',
+                    body: '1000/1000 次迭代全部完成，已生成稳定性排序供下游追问引用。',
+                    meta: '对话研究卡 · 已完成 · 12.1s',
+                  };
+                }
+                if (outcome === 'fail') {
+                  return {
+                    ...n,
+                    status: 'failed',
+                    conclusion: '执行失败：dsh 工具超时（Exit 124），请重试。',
+                    meta: '运行失败 · 可原地重试',
+                  };
+                }
+                return {
+                  ...n,
+                  status: 'cancelled',
+                  conclusion: '任务已被用户手动取消，保留已完成的前 620 次中间日志。',
+                  meta: '已取消 · 静态态',
+                };
+              }
+
+              // Child queued follow-up handling
+              if (n.parentId === parent.id && n.status === 'queued') {
+                if (outcome === 'complete') {
+                  triggeredQueued += 1;
+                  return {
+                    ...n,
+                    type: 'thought',
+                    status: 'done',
+                    title: (n.draftText || n.title).slice(0, 34) + '…',
+                    conclusion: '父轮完成后已自动发出并收敛：Top 10 稳定基因摘要表已生成（0 项置信区间跨零）。',
+                    body: `由排队追问自动触发：${n.draftText}`,
+                    queueFallbackReason: '',
+                    meta: '对话研究卡 · 排队自动发出完成',
+                  };
+                }
+                revertedQueued += 1;
+                const reasonText =
+                  outcome === 'fail'
+                    ? '父轮执行失败，排队发送已自动取消，草稿已退回可编辑态（避免向异常上游盲发）。'
+                    : '父轮已被手动取消，排队发送已自动取消，草稿已退回可编辑态。';
+                return {
+                  ...n,
+                  status: 'draft',
+                  queueFallbackReason: reasonText,
+                  conclusion: '排队已退回可编辑草稿。',
+                };
+              }
+              return n;
+            });
+
+            const msg =
+              outcome === 'complete'
+                ? `父轮正常完成 → ${triggeredQueued > 0 ? `自动触发 ${triggeredQueued} 张排队追问发出并收敛！` : '当前无排队追问。'}`
+                : `父轮${outcome === 'fail' ? '执行失败' : '手动取消'} → ${revertedQueued > 0 ? `自动取消 ${revertedQueued} 张排队追问，保留草稿退回可编辑态并内联提示原因。` : '无排队追问受影响。'}`;
+
+            return {
+              ...state,
+              nodes: nextNodes,
+              lastChange: msg,
+              log: pushLog(state, msg),
+            };
+          }
+
+          case 'MUTATE_UPSTREAM': {
+            const sourceId = action.sourceId || 'n-done';
+            const downstreamIds = new Set(state.edges.filter((e) => e.source === sourceId).map((e) => e.target));
+            let marked = 0;
+            const nextNodes = state.nodes.map((n) => {
+              if (n.id === sourceId) {
+                return {
+                  ...n,
+                  conclusion: '【已修订 v2】HSP70 与热休克蛋白网络在 Batch_A/B 合并检验中依然显著（FDR = 9.2e-6）。',
+                  meta: '对话研究卡 · 刚更新正文',
+                };
+              }
+              if (downstreamIds.has(n.id) && n.type === 'draft') {
+                marked += 1;
+                return { ...n, upstreamStale: true };
+              }
+              return n;
+            });
+            const msg = `上游节点正文已更新 → 下游 ${marked} 张草稿卡内联标出「上游已更新」，主按钮自动切换为「同步最新上下文并发送」（无弹窗、无强制复选框、保留手写问题）。`;
+            return {
+              ...state,
+              nodes: nextNodes,
+              lastChange: msg,
+              log: pushLog(state, msg),
+            };
+          }
+
+          case 'MERGE_ASK_SELECTED': {
+            if (state.selectedNodeIds.length < 2) return state;
+            const sources = state.nodes.filter((n) => state.selectedNodeIds.includes(n.id));
+            const maxX = Math.max(...sources.map((n) => n.x));
+            const avgY = sources.reduce((acc, n) => acc + n.y, 0) / sources.length;
+            const newId = `n-merge-${Date.now().toString().slice(-4)}`;
+            const newNode = {
+              id: newId,
+              type: 'draft',
+              x: maxX + 470,
+              y: Math.round(avgY),
+              title: `合并提问草稿（已挂接 ${sources.length} 个上游）`,
+              status: 'draft',
+              draftText: `综合这 ${sources.length} 张上游卡片，请归纳共同显著信号并指出方法学差异：`,
+              conclusion: '多选合并提问直落画布内联草稿卡（1 步直达，无需跳入 Composer 弹窗）。',
+              upstreamStale: false,
+              queueFallbackReason: '',
+              meta: `内联合并草稿 · ${sources.length} 条上游连线`,
+            };
+            const newEdges = sources.map((src, idx) => ({
+              id: `e-merge-${newId}-${idx}`,
+              source: src.id,
+              target: newId,
+              label: `合并 #${idx + 1}`,
+              decorative: true,
+            }));
+            const msg = `多选合并提问直达：新建内联草稿卡 ${newId} 并自动预挂接 ${sources.length} 条上游连线（零弹窗）。`;
+            return {
+              ...state,
+              nodes: [...state.nodes, newNode],
+              edges: [...state.edges, ...newEdges],
+              selectedNodeIds: [newId],
+              lastChange: msg,
+              log: pushLog(state, msg),
+            };
+          }
+
+          case 'CONNECT_OR_SPAWN': {
+            const { sourceId, targetId, dropX, dropY } = action;
+            if (targetId && targetId !== sourceId) {
+              const exists = state.edges.some((e) => e.source === sourceId && e.target === targetId);
+              if (exists) return state;
+              const edgeId = `e-${Date.now().toString().slice(-4)}`;
+              const msg = `拖线连接直达：${sourceId} → ${targetId}（自动同步引用源，零阻塞、无 G3 报警）。`;
+              return {
+                ...state,
+                edges: [...state.edges, { id: edgeId, source: sourceId, target: targetId, label: '引用', decorative: true }],
+                lastChange: msg,
+                log: pushLog(state, msg),
+              };
+            }
+            // Drop on blank canvas -> Spawn inline follow-up draft card
+            const srcNode = state.nodes.find((n) => n.id === sourceId);
+            const newId = `n-follow-${Date.now().toString().slice(-4)}`;
+            const isParentRunning = srcNode && srcNode.status === 'running';
+            const newNode = {
+              id: newId,
+              type: 'draft',
+              x: Math.round(dropX),
+              y: Math.round(dropY - 70),
+              parentId: sourceId,
+              title: isParentRunning ? '新建排队追问卡' : '新建内联追问卡',
+              status: 'draft',
+              draftText: '',
+              conclusion: isParentRunning ? '父卡运行中，输入后可点「排队发送」。' : '拖线新建内联追问卡，输入后 Enter 直发。',
+              upstreamStale: false,
+              queueFallbackReason: '',
+              meta: `内联追问 · 上游 #${sourceId}`,
+            };
+            const newEdge = { id: `e-${newId}`, source: sourceId, target: newId, label: '追问', decorative: false };
+            const msg = `拖线至空白处直达新建内联追问卡 ${newId}（零弹窗）。`;
+            return {
+              ...state,
+              nodes: [...state.nodes, newNode],
+              edges: [...state.edges, newEdge],
+              selectedNodeIds: [newId],
+              lastChange: msg,
+              log: pushLog(state, msg),
+            };
+          }
+
+          case 'SPAWN_RUNNING': {
+            const existing = state.nodes.find((n) => n.id === 'n-running');
+            if (existing) {
+              const msg = '已重置运行中任务卡 #n-running 为运行态，便于继续验证排队追问与边界确认。';
+              return {
+                ...state,
+                nodes: state.nodes.map((n) =>
+                  n.id === 'n-running'
+                    ? {
+                        ...n,
+                        status: 'running',
+                        title: '正在执行：Bootstrap 1000 次重采样敏感性分析',
+                        conclusion: '运行中（已完成 620 / 1000 次迭代）… 可直接为本卡添加排队追问。',
+                        meta: '运行中后台任务 · dsh turn #49',
+                      }
+                    : n
+                ),
+                lastChange: msg,
+                log: pushLog(state, msg),
+              };
+            }
+            const id = `n-run-${Date.now().toString().slice(-3)}`;
+            const msg = `新建运行中后台任务卡 ${id}。`;
+            return {
+              ...state,
+              nodes: [
+                ...state.nodes,
+                {
+                  id,
+                  type: 'thought',
+                  x: 560,
+                  y: 356,
+                  title: '正在执行：新的后台敏感性分析任务',
+                  status: 'running',
+                  conclusion: '运行中（35%）…',
+                  body: 'dsh 宿主后台执行中。',
+                  meta: '运行中后台任务',
+                },
+              ],
+              lastChange: msg,
+              log: pushLog(state, msg),
+            };
+          }
+
+          default:
+            return state;
+        }
+      }
+
+      return {
+        ZOOM_MIN,
+        ZOOM_MAX,
+        ENTER_OVERVIEW_ZOOM,
+        EXIT_OVERVIEW_ZOOM,
+        clamp,
+        normalizeLegacyZoomTier,
+        computeNextZoomTier,
+        computeZoomTelemetry,
+        computeEdgePath,
+        createInitialState,
+        reduce,
+      };
+    })();
+  </script>
+
+  <!-- =========================================================================
+       THIN INTERACTIVE SHELL (DOM rendering, drag/zoom, guided walkthroughs)
+       ========================================================================= -->
+  <script>
+    (() => {
+      const L = CanvasPrototypeLogic;
+      let state = L.createInitialState();
+      let activeScenarioId = 'zoom';
+      let completedSteps = new Set();
+
+      // DOM Refs
+      const viewportEl = document.getElementById('canvasViewport');
+      const stageEl = document.getElementById('canvasStage');
+      const framesLayer = document.getElementById('framesLayer');
+      const nodesLayer = document.getElementById('nodesLayer');
+      const edgesGroup = document.getElementById('edgesGroup');
+      const edgeLabelsLayer = document.getElementById('edgeLabelsLayer');
+      const tempEdgePath = document.getElementById('tempEdgePath');
+
+      const zoomSlider = document.getElementById('zoomSlider');
+      const zoomValue = document.getElementById('zoomValue');
+      const tierBadge = document.getElementById('tierBadge');
+      const tierBadgeLabel = document.getElementById('tierBadgeLabel');
+      const mergeAskBtn = document.getElementById('mergeAskBtn');
+      const deleteSelBtn = document.getElementById('deleteSelBtn');
+      const undoBtn = document.getElementById('undoBtn');
+      const undoCount = document.getElementById('undoCount');
+      const viewportReadout = document.getElementById('viewportReadout');
+
+      const boundaryDialog = document.getElementById('boundaryDialog');
+      const boundaryDialogBody = document.getElementById('boundaryDialogBody');
+      const toastRegion = document.getElementById('toastRegion');
+      const ariaLiveFallback = document.getElementById('ariaLiveFallback');
+
+      const supportsPopover = Object.hasOwn(HTMLElement.prototype, 'popover');
+
+      // Linear SVG icon helper (replaces all legacy Unicode ◉/✦/·)
+      function getNodeIconSvg(type) {
+        if (type === 'file') {
+          return '<svg class="node-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>';
+        }
+        if (type === 'draft') {
+          return '<svg class="node-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>';
+        }
+        if (type === 'composed') {
+          return '<svg class="node-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 16l3-4 3 2 4-6"/></svg>';
+        }
+        return '<svg class="node-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
+      }
+
+      function statusBadgeHtml(node) {
+        if (node.status === 'running') return '<span class="status-pill is-running"><span class="status-dot"></span>运行中</span>';
+        if (node.status === 'queued') return '<span class="status-pill is-queued"><span class="status-dot"></span>排队等待父轮</span>';
+        if (node.status === 'failed') return '<span class="status-pill is-failed"><span class="status-dot"></span>执行失败</span>';
+        if (node.status === 'cancelled') return '<span class="status-pill is-cancelled"><span class="status-dot"></span>已取消</span>';
+        if (node.status === 'draft') return '<span class="status-pill"><span class="status-dot"></span>草稿</span>';
+        return '<span class="status-pill is-done"><span class="status-dot"></span>已收敛</span>';
+      }
+
+      function announceA11y(text, hasActions) {
+        const msg = hasActions ? `${text}。包含可用操作。` : text;
+        if (typeof document.ariaNotify === 'function') {
+          document.ariaNotify(msg);
+        } else {
+          ariaLiveFallback.textContent = '';
+          requestAnimationFrame(() => { ariaLiveFallback.textContent = msg; });
+        }
+      }
+
+      function showToast(toast) {
+        const el = document.createElement('div');
+        el.className = 'toast-item';
+        el.id = `toast-${toast.id}`;
+        if (supportsPopover) {
+          el.setAttribute('popover', 'manual');
+        }
+        el.innerHTML = `
+          <span>${escapeHtml(toast.text)}</span>
+          ${toast.undoable ? '<button type="button" class="toast-undo-btn">撤销 (⌘Z)</button>' : ''}
+          <button type="button" class="toast-close-btn" ${supportsPopover ? `popovertarget="toast-${toast.id}" popovertargetaction="hide"` : ''} aria-label="关闭通知">×</button>
+        `;
+        toastRegion.appendChild(el);
+        if (supportsPopover) {
+          el.showPopover();
+        } else {
+          el.classList.add(':popover-open');
+          el.style.display = 'flex';
+        }
+        announceA11y(toast.text, toast.undoable);
+
+        let timer = null;
+        const dismiss = () => {
+          clearTimeout(timer);
+          if (supportsPopover && el.matches(':popover-open')) {
+            el.hidePopover();
+          }
+          setTimeout(() => el.remove(), 180);
+        };
+        const scheduleDismiss = () => {
+          clearTimeout(timer);
+          timer = setTimeout(() => {
+            // Pause dismissal while focus is inside toast (modern-web-guidance: persistent-toast-notifications)
+            if (el.contains(document.activeElement)) return;
+            dismiss();
+          }, 7000);
+        };
+        scheduleDismiss();
+        el.addEventListener('focusin', () => clearTimeout(timer));
+        el.addEventListener('focusout', () => scheduleDismiss());
+        el.addEventListener('pointerenter', () => clearTimeout(timer));
+        el.addEventListener('pointerleave', () => scheduleDismiss());
+
+        const undoActionBtn = el.querySelector('.toast-undo-btn');
+        if (undoActionBtn) {
+          undoActionBtn.addEventListener('click', () => {
+            dismiss();
+            dispatch({ type: 'UNDO' });
+          });
+        }
+        const closeBtn = el.querySelector('.toast-close-btn');
+        if (closeBtn) {
+          closeBtn.addEventListener('click', dismiss);
+        }
+      }
+
+      function escapeHtml(str) {
+        return String(str)
+          .replaceAll('&', '&amp;')
+          .replaceAll('<', '&lt;')
+          .replaceAll('>', '&gt;')
+          .replaceAll('"', '&quot;');
+      }
+
+      // Dispatch wrapper
+      function dispatch(action) {
+        const prevTier = state.tier;
+        state = L.reduce(state, action);
+
+        // Invariant (#5): blur focused draft editor automatically when crossing into overview!
+        if (prevTier === 'work' && state.tier === 'overview') {
+          if (document.activeElement && document.activeElement.classList.contains('draft-textarea')) {
+            document.activeElement.blur();
+          }
+        }
+
+        // Flush any queued toasts (suppress while modal dialog is open)
+        if (state.toastQueue.length && !boundaryDialog.open) {
+          const toasts = state.toastQueue;
+          state = { ...state, toastQueue: [] };
+          toasts.forEach(showToast);
+        }
+
+        render();
+      }
+
+      // Measure actual rendered node rects in flow coordinates for exact midpoint handles & mirror wraparound
+      function measureNodeRects() {
+        const rects = {};
+        for (const node of state.nodes) {
+          const el = nodesLayer.querySelector(`[data-node-id="${node.id}"]`);
+          const w = el ? el.offsetWidth : 408;
+          const h = el ? el.offsetHeight : 140;
+          rects[node.id] = {
+            left: node.x,
+            top: node.y,
+            right: node.x + w,
+            bottom: node.y + h,
+            width: w,
+            height: h,
+          };
+        }
+        return rects;
+      }
+
+      function renderEdges() {
+        const rects = measureNodeRects();
+        const edgePaths = [];
+        const labelNodes = [];
+
+        for (const edge of state.edges) {
+          const srcRect = rects[edge.source];
+          const tgtRect = rects[edge.target];
+          if (!srcRect || !tgtRect) continue;
+
+          const targetNode = state.nodes.find((n) => n.id === edge.target);
+          const isSelected = state.selectedEdgeId === edge.id;
+          const isQueued = targetNode && targetNode.status === 'queued';
+          const geom = L.computeEdgePath(srcRect, tgtRect);
+
+          const marker = isSelected
+            ? 'url(#arrow-selected)'
+            : isQueued
+              ? 'url(#arrow-queued)'
+              : 'url(#arrow-default)';
+
+          edgePaths.push(`
+            <path class="edge-hit" data-edge-id="${edge.id}" d="${geom.d}"></path>
+            <path class="edge-path ${isSelected ? 'is-selected' : ''} ${isQueued ? 'is-queued' : ''}" d="${geom.d}" marker-end="${marker}"></path>
+          `);
+
+          if (isSelected) {
+            labelNodes.push(`
+              <div class="edge-action-pill" style="left:${geom.labelX}px; top:${geom.labelY}px;">
+                <span>${geom.isMirror ? '镜像回绕边' : '已选连线'}</span>
+                <button type="button" data-delete-edge="${edge.id}">断开</button>
+              </div>
+            `);
+          } else if (edge.label) {
+            labelNodes.push(`
+              <div class="edge-badge ${edge.decorative ? 'is-decorative' : ''}" style="left:${geom.labelX}px; top:${geom.labelY}px;">
+                ${escapeHtml(isQueued ? '排队等待中' : edge.label)}
+              </div>
+            `);
+          }
+        }
+
+        edgesGroup.innerHTML = edgePaths.join('');
+        edgeLabelsLayer.innerHTML = labelNodes.join('');
+      }
+
+      function renderNodes() {
+        const selectedSet = new Set(state.selectedNodeIds);
+        const existingFocusId =
+          document.activeElement && document.activeElement.dataset && document.activeElement.dataset.draftInput;
+        const selStart = existingFocusId ? document.activeElement.selectionStart : null;
+        const selEnd = existingFocusId ? document.activeElement.selectionEnd : null;
+
+        framesLayer.innerHTML = state.frames
+          .map(
+            (f) => `
+            <div class="wb-frame" data-frame-id="${f.id}" style="left:${f.x}px; top:${f.y}px; width:${f.width}px; height:${f.height}px;">
+              <div class="wb-frame-header" data-frame-fit="${f.id}" title="双击适配此区域视野">
+                <span class="wb-frame-title">
+                  <svg class="node-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="3" y1="9" x2="21" y2="9"/></svg>
+                  <span>${escapeHtml(f.title)}</span>
+                </span>
+              </div>
+            </div>
+          `
+          )
+          .join('');
+
+        nodesLayer.innerHTML = state.nodes
+          .map((node) => {
+            const isSelected = selectedSet.has(node.id);
+            const parent = node.parentId ? state.nodes.find((p) => p.id === node.parentId) : null;
+            const isParentRunning = parent && parent.status === 'running';
+
+            let bodyHtml = '';
+            if (node.type === 'draft') {
+              const primaryLabel = node.upstreamStale
+                ? '同步最新上下文并发送'
+                : isParentRunning
+                  ? node.status === 'queued'
+                    ? '更新排队内容'
+                    : '排队发送'
+                  : '保存并直接发送';
+              bodyHtml = `
+                <div class="node-work-body">
+                  ${node.semanticBadge ? `<div class="node-semantic-badge"><span>◆</span><span>${escapeHtml(node.semanticBadge)}</span></div>` : ''}
+                  ${node.upstreamStale ? `<div class="node-inline-alert is-warn"><span>上游已更新：点击下方按钮将自动刷新最新上下文快照并发送，手写问题完整保留。</span></div>` : ''}
+                  ${node.queueFallbackReason ? `<div class="node-inline-alert is-warn"><span>${escapeHtml(node.queueFallbackReason)}</span></div>` : ''}
+                  ${node.status === 'queued' ? `<div class="node-inline-alert is-info"><span>已排队：父轮正常完成后将自动发出；排队期间可随时修改正文或取消排队。</span></div>` : ''}
+                  <textarea class="draft-textarea" data-draft-input="${node.id}" placeholder="输入追问或研究指令，Enter 直发…">${escapeHtml(node.draftText || '')}</textarea>
+                  <div class="node-actions">
+                    <div class="node-actions-group">
+                      ${node.status === 'queued' ? `<button type="button" class="wb-btn is-sm" data-cancel-queue="${node.id}">取消排队</button>` : ''}
+                    </div>
+                    <button type="button" class="wb-btn is-sm is-primary" data-submit-draft="${node.id}">${primaryLabel}</button>
+                  </div>
+                </div>
+              `;
+            } else {
+              bodyHtml = `
+                <div class="node-work-body">
+                  <div class="node-prose">${escapeHtml(node.body || '')}</div>
+                  <div class="node-actions">
+                    <div class="node-actions-group">
+                      ${node.status === 'running' ? `<button type="button" class="wb-btn is-sm is-danger" data-stop-node="${node.id}">手动取消任务</button>` : ''}
+                      ${node.id === 'n-done' ? `<button type="button" class="wb-btn is-sm" data-mutate-upstream="${node.id}">修改正文(测G3)</button>` : ''}
+                    </div>
+                    <button type="button" class="wb-btn is-sm" data-quick-followup="${node.id}">+ 追问</button>
+                  </div>
+                </div>
+              `;
+            }
+
+            const composedChart =
+              node.type === 'composed'
+                ? `
+                  <div class="composed-thumb" aria-label="图表缩略图">
+                    <svg viewBox="0 0 360 72" fill="none">
+                      <line x1="16" y1="60" x2="346" y2="60" stroke="#cbd5e1" stroke-width="1"/>
+                      <line x1="180" y1="6" x2="180" y2="60" stroke="#cbd5e1" stroke-dasharray="3 3"/>
+                      <circle cx="96" cy="48" r="3" fill="#94a3b8"/>
+                      <circle cx="132" cy="44" r="3" fill="#94a3b8"/>
+                      <circle cx="218" cy="36" r="3.5" fill="#38bdf8"/>
+                      <circle cx="256" cy="24" r="4.5" fill="#0284c7"/>
+                      <circle cx="292" cy="14" r="5.5" fill="#6b5ce7"/>
+                      <circle cx="316" cy="18" r="4.5" fill="#6b5ce7"/>
+                      <text x="274" y="12" font-size="9" fill="#4f46e5" font-weight="700">HSP70</text>
+                      <text x="20" y="16" font-size="9" fill="#64748b">Volcano Preview · Top 5 Highlighted</text>
+                    </svg>
+                  </div>
+                `
+                : '';
+
+            return `
+              <article
+                class="wb-node type-${node.type} ${isSelected ? 'is-selected' : ''} ${node.status === 'cancelled' ? 'is-cancelled' : ''}"
+                data-node-id="${node.id}"
+                style="left:${node.x}px; top:${node.y}px;"
+              >
+                <div class="wb-handle wb-handle--in" data-handle-in="${node.id}" title="输入端口（垂直中点对齐）">
+                  <span class="wb-handle-dot"></span>
+                </div>
+                <div class="wb-handle wb-handle--out" data-handle-out="${node.id}" title="拖线连入目标卡或空白处新建追问">
+                  <span class="wb-handle-dot"></span>
+                  <button type="button" class="wb-handle-plus" data-quick-followup="${node.id}" title="新建内联追问卡">+</button>
+                </div>
+
+                <div class="wb-node-head" data-drag-handle="${node.id}">
+                  <span class="node-icon-badge">${getNodeIconSvg(node.type)}<span class="icon-status-corner is-${node.status}" aria-hidden="true"></span></span>
+                  <div class="node-head-text">
+                    <h4 class="node-title">${escapeHtml(node.title)}</h4>
+                    <div class="node-subtitle-row">
+                      ${statusBadgeHtml(node)}
+                      ${node.upstreamStale ? '<span class="status-pill is-stale">上游已更新</span>' : ''}
+                    </div>
+                  </div>
+                </div>
+
+                ${node.conclusion ? `<div class="node-conclusion">${escapeHtml(node.conclusion)}</div>` : ''}
+                ${composedChart}
+                ${bodyHtml}
+
+                <div class="node-footer-meta">
+                  <span>${escapeHtml(node.meta || '')}</span>
+                  <span>宽 408px · 端口 50%</span>
+                </div>
+              </article>
+            `;
+          })
+          .join('');
+
+        // Restore focus if user was typing in work mode
+        if (existingFocusId && state.tier === 'work') {
+          const nextTa = nodesLayer.querySelector(`[data-draft-input="${existingFocusId}"]`);
+          if (nextTa) {
+            nextTa.focus();
+            if (selStart !== null && selEnd !== null) nextTa.setSelectionRange(selStart, selEnd);
+          }
+        }
+      }
+
+      function renderChromeAndTelemetry() {
+        // Single real-time zoom channel
+        stageEl.style.setProperty('--wb-zoom', String(state.zoom));
+        stageEl.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
+        stageEl.dataset.tier = state.tier;
+
+        zoomSlider.value = String(state.zoom);
+        zoomValue.textContent = `${Math.round(state.zoom * 100)}%`;
+
+        tierBadge.classList.toggle('is-overview', state.tier === 'overview');
+        tierBadgeLabel.textContent = state.tier === 'overview' ? '概览档 overview' : '工作档 work';
+
+        mergeAskBtn.disabled = state.selectedNodeIds.length < 2;
+        deleteSelBtn.disabled = state.selectedNodeIds.length === 0 && !state.selectedEdgeId;
+        undoBtn.disabled = state.history.length === 0;
+        undoCount.textContent = String(state.history.length);
+
+        const tel = L.computeZoomTelemetry(state.zoom, state.tier);
+        // Update userSpaceOnUse arrow marker size with gentle clamped inverse-zoom compensation
+        ['arrow-default', 'arrow-selected', 'arrow-queued'].forEach((markerId) => {
+          const m = document.getElementById(markerId);
+          if (!m) return;
+          const sz = markerId === 'arrow-selected' ? tel.arrowFlowPx + 2 : tel.arrowFlowPx;
+          m.setAttribute('markerWidth', String(sz));
+          m.setAttribute('markerHeight', String(sz));
+        });
+        const runningCount = state.nodes.filter((n) => n.status === 'running').length;
+        const queuedCount = state.nodes.filter((n) => n.status === 'queued').length;
+
+        document.getElementById('lastChangeCompact').textContent = state.lastChange;
+        document.getElementById('lastChangeFull').textContent = state.lastChange;
+
+        const compactHtml = `
+          <div class="state-cell"><span class="state-cell-label">缩放 / 档位</span><span class="state-cell-val">${Math.round(tel.zoom * 100)}% · ${tel.tier}</span></div>
+          <div class="state-cell"><span class="state-cell-label">滞回带 (0.75–0.85)</span><span class="state-cell-val">${tel.inHysteresisBand ? '带内防抖中' : '带外'}</span></div>
+          <div class="state-cell"><span class="state-cell-label">卡片标题 / Frame 屏幕字号</span><span class="state-cell-val">${tel.titleScreenPx}px / ${tel.frameScreenPx}px</span></div>
+          <div class="state-cell"><span class="state-cell-label">连线 / 箭头屏幕尺寸</span><span class="state-cell-val">${tel.strokeScreenPx}px / ${tel.arrowScreenPx}px</span></div>
+        `;
+        document.getElementById('compactMetrics').innerHTML = compactHtml;
+        document.getElementById('zoomMetricsGrid').innerHTML = compactHtml;
+
+        document.getElementById('interactionMetricsGrid').innerHTML = `
+          <div class="state-cell"><span class="state-cell-label">已选节点 / 连线</span><span class="state-cell-val">${state.selectedNodeIds.length} 节点 / ${state.selectedEdgeId ? 1 : 0} 边</span></div>
+          <div class="state-cell"><span class="state-cell-label">运行中任务</span><span class="state-cell-val">${runningCount} 个</span></div>
+          <div class="state-cell"><span class="state-cell-label">排队追问</span><span class="state-cell-val">${queuedCount} 张</span></div>
+          <div class="state-cell"><span class="state-cell-label">撤销栈深度</span><span class="state-cell-val">${state.history.length} 步</span></div>
+        `;
+
+        document.getElementById('eventLog').innerHTML = state.log
+          .map((item) => `<li>${escapeHtml(item)}</li>`)
+          .join('');
+
+        // Boundary Confirmation Modal sync
+        if (state.pendingBoundaryConfirm && !boundaryDialog.open) {
+          const p = state.pendingBoundaryConfirm;
+          boundaryDialogBody.innerHTML = `
+            <p style="margin:0;">将停止 <strong>${p.runningCount} 个运行中任务</strong>并删除共 <strong>${p.totalCount} 个节点</strong>，运行进度不可恢复。</p>
+            <ul class="dialog-impact-list">
+              <li>合并为单次边界确认，不再拆成两次弹窗。</li>
+              <li>默认焦点落在「取消」，防止连按回车或退格误杀任务。</li>
+              <li>若事后按 <code>⌘Z</code> 撤销，原运行中任务仅还原为 <code>cancelled</code> 静态快照，不会自动重启。</li>
+              ${p.affectedQueuedCount > 0 ? `<li><strong>联动保护：</strong>${p.affectedQueuedCount} 张下游排队追问卡将自动取消排队并退回可编辑草稿。</li>` : ''}
+            </ul>
+          `;
+          boundaryDialog.showModal();
+        } else if (!state.pendingBoundaryConfirm && boundaryDialog.open) {
+          boundaryDialog.close();
+        }
+      }
+
+      // Guided Scenarios (per LOGIC.md)
+      const SCENARIOS = [
+        {
+          id: 'zoom',
+          label: 'A. 滞回缩放',
+          desc: '验证 0.25–2.0 缩放区间内 work/overview 滞回带（0.75/0.85）、编辑态跨档失焦、图文同步 clamp、Frame 地标抬升、端口中点共轴及连续线宽/固定箭头。',
+          steps: [
+            {
+              title: '1. 重置并聚焦草稿输入框（work, 100%）',
+              expect: '确认编辑态获得焦点，端口位于左右 50% 中点',
+              run: () => {
+                dispatch({ type: 'RESET' });
+                const ta = nodesLayer.querySelector('[data-draft-input="n-followup"]');
+                if (ta) ta.focus();
+              },
+            },
+            {
+              title: '2. 缩小至 0.80（进入滞回带）',
+              expect: '仍在工作档 work，不发生抖动切换',
+              run: () => dispatch({ type: 'SET_ZOOM', zoom: 0.8 }),
+            },
+            {
+              title: '3. 继续缩小至 0.75（跨入概览档）',
+              expect: '切入 overview：草稿自动失焦降级、Frame 标题抬升、装饰边标签隐藏、端口默认隐藏、卡宽仍为 408px',
+              run: () => dispatch({ type: 'SET_ZOOM', zoom: 0.75 }),
+            },
+            {
+              title: '4. 略微放大回 0.80（仍在滞回带）',
+              expect: '保持 overview，验证 0.10 滞回防抖带',
+              run: () => dispatch({ type: 'SET_ZOOM', zoom: 0.8 }),
+            },
+            {
+              title: '5. 极限缩小至 0.25（检验下界可读性与箭头）',
+              expect: 'Frame 地标约 14px 屏幕可读；连线保持 ~1.7px 屏幕粗细；userSpaceOnUse 箭头无 3–5× 膨胀；回绕连线不穿卡',
+              run: () => dispatch({ type: 'SET_ZOOM', zoom: 0.25, panX: 160, panY: 160 }),
+            },
+            {
+              title: '6. 放大至 0.85 或双击卡片回工作档',
+              expect: '切回 work，恢复正文与内联编辑',
+              run: () => dispatch({ type: 'SET_ZOOM', zoom: 1.0, panX: 80, panY: 84 }),
+            },
+          ],
+        },
+        {
+          id: 'delete-normal',
+          label: 'B. 普通直删+撤销',
+          desc: '验证普通节点/已完成卡的零弹窗直达删除 + 撤销 Toast（焦点停留时暂停自动关闭），以及一键还原节点与全部连线。',
+          steps: [
+            {
+              title: '1. 选中 2 张普通卡（文件卡 + 已完成分析卡）',
+              expect: '均无运行中任务，准备直达删除',
+              run: () => {
+                dispatch({ type: 'RESET' });
+                dispatch({ type: 'SELECT_NODES', ids: ['n-file', 'n-done'] });
+              },
+            },
+            {
+              title: '2. 点击删除（无弹窗直达）',
+              expect: '零弹窗立即删除 + 弹出带「撤销」按钮的 Toast',
+              run: () => dispatch({ type: 'REQUEST_DELETE_SELECTED' }),
+            },
+            {
+              title: '3. 执行撤销（⌘Z 或点 Toast 撤销）',
+              expect: '完整还原 2 张节点及所有关联连线',
+              run: () => dispatch({ type: 'UNDO' }),
+            },
+          ],
+        },
+        {
+          id: 'delete-running',
+          label: 'C. 含运行中边界确认',
+          desc: '验证混合选择（普通卡 + 运行中卡）合并为单次边界确认、默认聚焦「取消」、下游排队追问自动退回草稿，及 ⌘Z 还原后强制 cancelled 静态态。',
+          steps: [
+            {
+              title: '1. 先把子卡设为「排队追问」再混合选中父卡与文件卡',
+              expect: '选中 1 张普通卡 + 1 张运行中任务卡（其下游有排队追问）',
+              run: () => {
+                dispatch({ type: 'RESET' });
+                dispatch({ type: 'SUBMIT_DRAFT', id: 'n-followup' });
+                dispatch({ type: 'SELECT_NODES', ids: ['n-file', 'n-running'] });
+              },
+            },
+            {
+              title: '2. 触发删除（弹出单次边界确认）',
+              expect: '单次原生 <dialog>，焦点默认落在「取消（保留运行）」；按 Enter 不会误杀！',
+              run: () => dispatch({ type: 'REQUEST_DELETE_SELECTED' }),
+            },
+            {
+              title: '3. 在弹窗中确认「停止任务并删除」',
+              expect: '移除节点、弹出纯状态 Toast（无撤销按钮）、子排队卡退回可编辑草稿并提示原因',
+              run: () => {
+                if (boundaryDialog.open) boundaryDialog.close('confirm');
+                else dispatch({ type: 'COMMIT_STOP_AND_DELETE' });
+              },
+            },
+            {
+              title: '4. 按 ⌘Z 检验历史回退安全',
+              expect: '节点还原，但原运行中任务强制落为「已取消 cancelled」静态快照，绝不重启后台任务',
+              run: () => dispatch({ type: 'UNDO' }),
+            },
+          ],
+        },
+        {
+          id: 'queued',
+          label: 'D. 排队追问流转',
+          desc: '验证父轮运行中子追问卡「排队发送」、排队期随时编辑/取消、父轮失败时自动退回可编辑草稿、以及父轮正常完成时自动发出。',
+          steps: [
+            {
+              title: '1. 对运行中父卡的子草稿点「排队发送」',
+              expect: '子卡进入排队态（虚线橙色边 + 排队徽章），正文仍可编辑',
+              run: () => {
+                dispatch({ type: 'RESET' });
+                dispatch({ type: 'SUBMIT_DRAFT', id: 'n-followup' });
+              },
+            },
+            {
+              title: '2. 模拟父轮执行失败（异常退回路径）',
+              expect: '子卡自动取消排队，退回可编辑草稿，正文完整保留并内联提示原因',
+              run: () => dispatch({ type: 'PARENT_TRANSITION', parentId: 'n-running', outcome: 'fail' }),
+            },
+            {
+              title: '3. 重启父轮并重新点击「排队发送」',
+              expect: '重新进入排队等待态',
+              run: () => {
+                dispatch({ type: 'SPAWN_RUNNING' });
+                dispatch({ type: 'SUBMIT_DRAFT', id: 'n-followup' });
+              },
+            },
+            {
+              title: '4. 模拟父轮正常完成（自动发出路径）',
+              expect: '子排队卡自动发出并直接收敛为回答卡！',
+              run: () => dispatch({ type: 'PARENT_TRANSITION', parentId: 'n-running', outcome: 'complete' }),
+            },
+          ],
+        },
+        {
+          id: 'g3-merge',
+          label: 'E. 上游同步与合并提问',
+          desc: '验证 G3 上游正文变更时的内联同步（无强制核对框、保留手写问题）以及多选 ≥2 节点「合并提问」直落画布内联草稿卡。',
+          steps: [
+            {
+              title: '1. 修改上游分析卡正文（触发 G3）',
+              expect: '左下回绕草稿卡内联出现「上游已更新」，按钮切为「同步最新上下文并发送」，无弹窗阻断',
+              run: () => {
+                dispatch({ type: 'RESET' });
+                dispatch({ type: 'MUTATE_UPSTREAM', sourceId: 'n-done' });
+              },
+            },
+            {
+              title: '2. 点击「同步最新上下文并发送」',
+              expect: '原地刷新上游快照并直发完成，保留用户手写问题正文',
+              run: () => dispatch({ type: 'SUBMIT_DRAFT', id: 'n-mirror' }),
+            },
+            {
+              title: '3. 多选文件卡与组合视图卡 → 点「合并提问」',
+              expect: '1 步直达落画布内联合并草稿卡并预挂接 2 条上游连线，不跳 Composer 弹窗',
+              run: () => {
+                dispatch({ type: 'SELECT_NODES', ids: ['n-file', 'n-composed'] });
+                dispatch({ type: 'MERGE_ASK_SELECTED' });
+              },
+            },
+          ],
+        },
+      ];
+
+      function renderScenarios() {
+        const pillsEl = document.getElementById('scenarioPills');
+        const descEl = document.getElementById('scenarioDesc');
+        const stepsEl = document.getElementById('scenarioSteps');
+        const current = SCENARIOS.find((s) => s.id === activeScenarioId) || SCENARIOS[0];
+
+        pillsEl.innerHTML = SCENARIOS.map(
+          (s) => `<button type="button" class="scenario-pill ${s.id === current.id ? 'is-active' : ''}" data-scenario-id="${s.id}">${escapeHtml(s.label)}</button>`
+        ).join('');
+        descEl.textContent = current.desc;
+        stepsEl.innerHTML = current.steps
+          .map((st, idx) => {
+            const key = `${current.id}:${idx}`;
+            const done = completedSteps.has(key);
+            return `
+              <button type="button" class="step-btn ${done ? 'is-done' : ''}" data-step-idx="${idx}">
+                <span class="step-title">${done ? '✓ ' : ''}${escapeHtml(st.title)}</span>
+                <span class="step-expect">预期：${escapeHtml(st.expect)}</span>
+              </button>
+            `;
+          })
+          .join('');
+      }
+
+      function render() {
+        renderNodes();
+        renderChromeAndTelemetry();
+        // Wait for layout paint so offsetHeight reflects work vs overview real height!
+        requestAnimationFrame(() => renderEdges());
+      }
+
+      // ---------- Event Wiring ----------
+      function updateViewportReadout() {
+        const w = window.innerWidth;
+        viewportReadout.textContent = `视口: ${w} CSS px（基准 1440px）`;
+      }
+      updateViewportReadout();
+      window.addEventListener('resize', updateViewportReadout);
+
+      document.getElementById('toggleBannerBtn').addEventListener('click', (e) => {
+        const b = document.getElementById('protoBanner');
+        const collapsed = b.classList.toggle('is-collapsed');
+        e.currentTarget.textContent = collapsed ? '展开说明' : '收起说明';
+      });
+
+      document.getElementById('toggleDrawerBtn').addEventListener('click', (e) => {
+        const drawer = document.getElementById('rightDrawer');
+        const hidden = drawer.classList.toggle('is-hidden');
+        e.currentTarget.classList.toggle('is-active', !hidden);
+      });
+
+      document.querySelectorAll('[data-drawer-tab]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const tab = btn.dataset.drawerTab;
+          document.querySelectorAll('[data-drawer-tab]').forEach((b) => {
+            const active = b.dataset.drawerTab === tab;
+            b.classList.toggle('is-active', active);
+            b.setAttribute('aria-selected', String(active));
+          });
+          document.getElementById('drawerWalkthroughs').style.display = tab === 'walkthroughs' ? 'flex' : 'none';
+          document.getElementById('drawerState').style.display = tab === 'state' ? 'flex' : 'none';
+        });
+      });
+
+      // Scenario interactions
+      document.getElementById('scenarioPills').addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-scenario-id]');
+        if (!btn) return;
+        activeScenarioId = btn.dataset.scenarioId;
+        completedSteps.clear();
+        renderScenarios();
+      });
+      document.getElementById('scenarioSteps').addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-step-idx]');
+        if (!btn) return;
+        const idx = Number(btn.dataset.stepIdx);
+        const current = SCENARIOS.find((s) => s.id === activeScenarioId);
+        if (!current || !current.steps[idx]) return;
+        current.steps[idx].run();
+        completedSteps.add(`${current.id}:${idx}`);
+        renderScenarios();
+      });
+
+      // Free-play buttons
+      document.getElementById('drawerState').addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-freeplay]');
+        if (!btn) return;
+        const cmd = btn.dataset.freeplay;
+        if (cmd === 'parent-complete') dispatch({ type: 'PARENT_TRANSITION', parentId: 'n-running', outcome: 'complete' });
+        if (cmd === 'parent-fail') dispatch({ type: 'PARENT_TRANSITION', parentId: 'n-running', outcome: 'fail' });
+        if (cmd === 'parent-cancel') dispatch({ type: 'PARENT_TRANSITION', parentId: 'n-running', outcome: 'cancel' });
+        if (cmd === 'upstream-edit') dispatch({ type: 'MUTATE_UPSTREAM', sourceId: 'n-done' });
+        if (cmd === 'legacy-tier') dispatch({ type: 'LOAD_LEGACY_TIER', rawTier: Math.random() > 0.5 ? 'glyph' : 'map' });
+        if (cmd === 'spawn-running') dispatch({ type: 'SPAWN_RUNNING' });
+        if (cmd === 'select-mixed') dispatch({ type: 'SELECT_NODES', ids: ['n-file', 'n-running'] });
+        if (cmd === 'select-normal') dispatch({ type: 'SELECT_NODES', ids: ['n-file', 'n-done'] });
+      });
+
+      // Toolbar Zoom & Actions
+      zoomSlider.addEventListener('input', (e) => dispatch({ type: 'SET_ZOOM', zoom: Number(e.target.value) }));
+      document.getElementById('zoomOutBtn').addEventListener('click', () => dispatch({ type: 'SET_ZOOM', zoom: Number((state.zoom - 0.1).toFixed(2)) }));
+      document.getElementById('zoomInBtn').addEventListener('click', () => dispatch({ type: 'SET_ZOOM', zoom: Number((state.zoom + 0.1).toFixed(2)) }));
+      document.querySelectorAll('[data-zoom-preset]').forEach((btn) => {
+        btn.addEventListener('click', () => dispatch({ type: 'SET_ZOOM', zoom: Number(btn.dataset.zoomPreset) }));
+      });
+      mergeAskBtn.addEventListener('click', () => dispatch({ type: 'MERGE_ASK_SELECTED' }));
+      deleteSelBtn.addEventListener('click', () => dispatch({ type: 'REQUEST_DELETE_SELECTED' }));
+      undoBtn.addEventListener('click', () => dispatch({ type: 'UNDO' }));
+      document.getElementById('resetBtn').addEventListener('click', () => {
+        completedSteps.clear();
+        dispatch({ type: 'RESET' });
+        renderScenarios();
+      });
+
+      // Native <dialog> close handling (always reset returnValue per modern-web-guidance: dialog)
+      boundaryDialog.addEventListener('close', () => {
+        const result = boundaryDialog.returnValue;
+        boundaryDialog.returnValue = '';
+        if (result === 'confirm') {
+          dispatch({ type: 'COMMIT_STOP_AND_DELETE' });
+        } else {
+          dispatch({ type: 'CANCEL_BOUNDARY_CONFIRM' });
+        }
+      });
+
+      // Keyboard shortcuts (Delete/Backspace, Cmd/Ctrl+Z)
+      window.addEventListener('keydown', (e) => {
+        if (boundaryDialog.open) return;
+        const tag = document.activeElement && document.activeElement.tagName;
+        const isTyping = tag === 'TEXTAREA' || tag === 'INPUT';
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+          if (isTyping) return;
+          e.preventDefault();
+          dispatch({ type: 'UNDO' });
+          return;
+        }
+        if ((e.key === 'Delete' || e.key === 'Backspace') && !isTyping) {
+          if (state.selectedNodeIds.length > 0 || state.selectedEdgeId) {
+            e.preventDefault();
+            dispatch({ type: 'REQUEST_DELETE_SELECTED' });
+          }
+        }
+      });
+
+      // Wheel zoom around cursor
+      viewportEl.addEventListener(
+        'wheel',
+        (e) => {
+          e.preventDefault();
+          const rect = viewportEl.getBoundingClientRect();
+          const cx = e.clientX - rect.left;
+          const cy = e.clientY - rect.top;
+          const factor = e.deltaY < 0 ? 1.09 : 0.91;
+          const nextZoom = L.clamp(Number((state.zoom * factor).toFixed(3)), L.ZOOM_MIN, L.ZOOM_MAX);
+          const ratio = nextZoom / state.zoom;
+          const nextPanX = cx - (cx - state.panX) * ratio;
+          const nextPanY = cy - (cy - state.panY) * ratio;
+          dispatch({ type: 'SET_ZOOM', zoom: nextZoom, panX: nextPanX, panY: nextPanY });
+        },
+        { passive: false }
+      );
+
+      // Canvas Interactions: Pan, Node Drag, Edge Drag-to-Connect, Double-Click Focus
+      let dragMode = null; // 'pan' | 'node' | 'connect'
+      let dragContext = null;
+
+      viewportEl.addEventListener('pointerdown', (e) => {
+        // 1. Output Handle Drag-to-Connect
+        const outHandle = e.target.closest('[data-handle-out]');
+        if (outHandle && !e.target.closest('[data-quick-followup]')) {
+          e.stopPropagation();
+          const sourceId = outHandle.dataset.handleOut;
+          const rects = measureNodeRects();
+          const r = rects[sourceId];
+          if (!r) return;
+          dragMode = 'connect';
+          dragContext = { sourceId, sx: r.right, sy: r.top + r.height / 2 };
+          viewportEl.classList.add('is-connecting');
+          tempEdgePath.style.display = 'block';
+          return;
+        }
+
+        // 2. Ignore button / textarea clicks for drag
+        if (e.target.closest('button, textarea, input')) return;
+
+        // 3. Edge click selection
+        const edgeHit = e.target.closest('[data-edge-id]');
+        if (edgeHit) {
+          e.stopPropagation();
+          dispatch({ type: 'SELECT_EDGE', edgeId: edgeHit.dataset.edgeId });
+          return;
+        }
+
+        // 4. Node selection & drag
+        const nodeEl = e.target.closest('[data-node-id]');
+        if (nodeEl) {
+          e.stopPropagation();
+          const id = nodeEl.dataset.nodeId;
+          if (e.shiftKey) {
+            const exists = state.selectedNodeIds.includes(id);
+            const next = exists ? state.selectedNodeIds.filter((x) => x !== id) : [...state.selectedNodeIds, id];
+            dispatch({ type: 'SELECT_NODES', ids: next });
+          } else if (!state.selectedNodeIds.includes(id)) {
+            dispatch({ type: 'SELECT_NODES', ids: [id] });
+          }
+          const node = state.nodes.find((n) => n.id === id);
+          if (node) {
+            dragMode = 'node';
+            dragContext = { id, startX: e.clientX, startY: e.clientY, origX: node.x, origY: node.y };
+          }
+          return;
+        }
+
+        // 5. Blank canvas -> Clear selection & start pan
+        dispatch({ type: 'SELECT_NODES', ids: [] });
+        dragMode = 'pan';
+        dragContext = { startX: e.clientX, startY: e.clientY, origPanX: state.panX, origPanY: state.panY };
+        viewportEl.classList.add('is-panning');
+      });
+
+      window.addEventListener('pointermove', (e) => {
+        if (!dragMode || !dragContext) return;
+        if (dragMode === 'pan') {
+          const dx = e.clientX - dragContext.startX;
+          const dy = e.clientY - dragContext.startY;
+          state = L.reduce(state, { type: 'SET_PAN', panX: dragContext.origPanX + dx, panY: dragContext.origPanY + dy });
+          stageEl.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
+          return;
+        }
+        if (dragMode === 'node') {
+          const dx = (e.clientX - dragContext.startX) / state.zoom;
+          const dy = (e.clientY - dragContext.startY) / state.zoom;
+          state = L.reduce(state, {
+            type: 'MOVE_NODE',
+            id: dragContext.id,
+            x: Math.round(dragContext.origX + dx),
+            y: Math.round(dragContext.origY + dy),
+          });
+          const el = nodesLayer.querySelector(`[data-node-id="${dragContext.id}"]`);
+          if (el) {
+            el.style.left = `${Math.round(dragContext.origX + dx)}px`;
+            el.style.top = `${Math.round(dragContext.origY + dy)}px`;
+          }
+          renderEdges();
+          return;
+        }
+        if (dragMode === 'connect') {
+          const rect = viewportEl.getBoundingClientRect();
+          const fx = (e.clientX - rect.left - state.panX) / state.zoom;
+          const fy = (e.clientY - rect.top - state.panY) / state.zoom;
+          const offset = L.clamp(Math.abs(fx - dragContext.sx) * 0.5, 32, 180);
+          tempEdgePath.setAttribute(
+            'd',
+            `M ${dragContext.sx} ${dragContext.sy} C ${dragContext.sx + offset} ${dragContext.sy}, ${fx - offset} ${fy}, ${fx} ${fy}`
+          );
+        }
+      });
+
+      window.addEventListener('pointerup', (e) => {
+        if (!dragMode) return;
+        if (dragMode === 'connect' && dragContext) {
+          tempEdgePath.style.display = 'none';
+          viewportEl.classList.remove('is-connecting');
+          const targetNodeEl = e.target.closest('[data-node-id]');
+          const rect = viewportEl.getBoundingClientRect();
+          const dropX = (e.clientX - rect.left - state.panX) / state.zoom;
+          const dropY = (e.clientY - rect.top - state.panY) / state.zoom;
+          if (targetNodeEl) {
+            dispatch({ type: 'CONNECT_OR_SPAWN', sourceId: dragContext.sourceId, targetId: targetNodeEl.dataset.nodeId });
+          } else {
+            dispatch({ type: 'CONNECT_OR_SPAWN', sourceId: dragContext.sourceId, dropX, dropY });
+          }
+        }
+        viewportEl.classList.remove('is-panning');
+        dragMode = null;
+        dragContext = null;
+      });
+
+      // Double-click in overview: Node focuses back to work (1.0); Frame fits Frame to viewport
+      viewportEl.addEventListener('dblclick', (e) => {
+        const frameFit = e.target.closest('[data-frame-fit]');
+        if (frameFit) {
+          const frame = state.frames.find((f) => f.id === frameFit.dataset.frameFit);
+          if (!frame) return;
+          const rect = viewportEl.getBoundingClientRect();
+          const fitZoom = L.clamp(
+            Math.min((rect.width - 80) / frame.width, (rect.height - 100) / frame.height),
+            L.ZOOM_MIN,
+            1.2
+          );
+          const panX = (rect.width - frame.width * fitZoom) / 2 - frame.x * fitZoom;
+          const panY = (rect.height - frame.height * fitZoom) / 2 - frame.y * fitZoom;
+          dispatch({ type: 'SET_ZOOM', zoom: Number(fitZoom.toFixed(2)), panX, panY });
+          return;
+        }
+
+        const nodeEl = e.target.closest('[data-node-id]');
+        if (nodeEl && state.tier === 'overview') {
+          const node = state.nodes.find((n) => n.id === nodeEl.dataset.nodeId);
+          if (!node) return;
+          const rect = viewportEl.getBoundingClientRect();
+          const targetZoom = 1.0;
+          const panX = rect.width / 2 - (node.x + 204) * targetZoom;
+          const panY = rect.height / 2 - (node.y + 90) * targetZoom;
+          dispatch({ type: 'SET_ZOOM', zoom: targetZoom, panX, panY });
+          dispatch({ type: 'SELECT_NODES', ids: [node.id] });
+        }
+      });
+
+      // Node & Edge inline button delegation
+      nodesLayer.addEventListener('click', (e) => {
+        const submitBtn = e.target.closest('[data-submit-draft]');
+        if (submitBtn) {
+          dispatch({ type: 'SUBMIT_DRAFT', id: submitBtn.dataset.submitDraft });
+          return;
+        }
+        const cancelQueueBtn = e.target.closest('[data-cancel-queue]');
+        if (cancelQueueBtn) {
+          dispatch({ type: 'CANCEL_QUEUE', id: cancelQueueBtn.dataset.cancelQueue });
+          return;
+        }
+        const stopBtn = e.target.closest('[data-stop-node]');
+        if (stopBtn) {
+          dispatch({ type: 'PARENT_TRANSITION', parentId: stopBtn.dataset.stopNode, outcome: 'cancel' });
+          return;
+        }
+        const mutateBtn = e.target.closest('[data-mutate-upstream]');
+        if (mutateBtn) {
+          dispatch({ type: 'MUTATE_UPSTREAM', sourceId: mutateBtn.dataset.mutateUpstream });
+          return;
+        }
+        const quickFollowBtn = e.target.closest('[data-quick-followup]');
+        if (quickFollowBtn) {
+          const src = state.nodes.find((n) => n.id === quickFollowBtn.dataset.quickFollowup);
+          if (src) {
+            dispatch({ type: 'CONNECT_OR_SPAWN', sourceId: src.id, dropX: src.x + 480, dropY: src.y + 80 });
+          }
+        }
+      });
+
+      nodesLayer.addEventListener('input', (e) => {
+        const ta = e.target.closest('[data-draft-input]');
+        if (!ta) return;
+        state = L.reduce(state, { type: 'UPDATE_DRAFT_TEXT', id: ta.dataset.draftInput, text: ta.value });
+      });
+
+      nodesLayer.addEventListener('keydown', (e) => {
+        const ta = e.target.closest('[data-draft-input]');
+        if (!ta) return;
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+          e.preventDefault();
+          dispatch({ type: 'SUBMIT_DRAFT', id: ta.dataset.draftInput });
+        }
+      });
+
+      edgeLabelsLayer.addEventListener('click', (e) => {
+        const delEdgeBtn = e.target.closest('[data-delete-edge]');
+        if (!delEdgeBtn) return;
+        dispatch({ type: 'SELECT_EDGE', edgeId: delEdgeBtn.dataset.deleteEdge });
+        dispatch({ type: 'REQUEST_DELETE_SELECTED' });
+      });
+
+      // Initial render
+      renderScenarios();
+      render();
+    })();
+  </script>
+</body>
+</html>
