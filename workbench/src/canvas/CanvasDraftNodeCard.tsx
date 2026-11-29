@@ -16,9 +16,11 @@ import { isScientificPreset } from '../lib/dsh-canvas-session.ts';
 import { summarizeMaterialContext } from '../lib/materials/context-summary.ts';
 import { isContentKind } from '../lib/model.ts';
 import type { ResearchSubmissionSnapshot } from '../lib/research-submission.ts';
+import { useZoomTier } from '../lib/use-zoom-tier.ts';
 
 /** ADR 0035: Clean single-card draft surface without disclaimer walls or button bloat. */
 export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) {
+  const tier = useZoomTier();
   const openComposer = useCanvasDraftComposer();
   const nodes = useWorkbench(state => state.nodes);
   const edges = useWorkbench(state => state.edges);
@@ -57,13 +59,16 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
     ? summarizeMaterialContext({ scope: 'next', sourceIds: nextSourceIds, nodes, hasHistory })
     : null;
 
+  const draftPreview = (draft.branchDraftText ?? '').trim() || title || '待发送草稿';
+
   return (
     <div
-      className={`wb-node wb-node--thought wb-canvas-draft-node${inlineDraft ? ' wb-canvas-draft-node--inline' : ''}${selected ? ' is-selected' : ''}${data.archived ? ' is-archived' : ''}`}
+      className={`wb-node wb-node--thought wb-node--${tier} wb-canvas-draft-node${inlineDraft ? ' wb-canvas-draft-node--inline' : ''}${selected ? ' is-selected' : ''}${data.archived ? ' is-archived' : ''}`}
       data-workbench-node-id={id}
       data-canvas-draft-node={id}
       data-citation-input={id}
       data-node-kind="thought"
+      data-node-tier={tier}
       data-node-evidence="false"
       data-node-archived={data.archived ? 'true' : 'false'}
       role="group"
@@ -71,6 +76,10 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
       aria-label={`对话节点：${verification?.label ?? title}`}
       aria-current={selected ? 'true' : undefined}
       onClick={() => useWorkbench.getState().select(id)}
+      onDoubleClick={(event) => {
+        if ((event.target as HTMLElement).closest('button,input,textarea,a,.nodrag')) return;
+        useWorkbench.getState().focusNode(id);
+      }}
       onKeyDown={event => {
         if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) {
           event.preventDefault();
@@ -79,7 +88,17 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
       }}
     >
       <NodePorts />
-      <div className="wb-node-head drag-handle">
+      {tier === 'overview' ? (
+        <div className="wb-plaque drag-handle">
+          <div className="wb-plaque-question">{verification?.label ?? presetBadge}</div>
+          <div className="wb-plaque-takeaway">{draftPreview}</div>
+          <div className="wb-plaque-status">
+            <span className="wb-pill wb-pill--pending">{sent ? '已发送' : sending ? '发送中' : '草稿'}</span>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="wb-node-head drag-handle">
         <span className="wb-node-mark" data-tone={isScientificPreset(activePreset) ? 'research' : 'workflow'} aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
             <path d="M6 4.5h12a3.5 3.5 0 0 1 3.5 3.5v6.5A3.5 3.5 0 0 1 18 18h-5.8L7.5 21v-3H6a3.5 3.5 0 0 1-3.5-3.5V8A3.5 3.5 0 0 1 6 4.5Z" />
@@ -165,6 +184,8 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
         ) : null}
         {verification && !readOnly && !sent && !identityMismatch ? <VerificationDraftRecovery draft={draft} nodes={nodes} /> : null}
       </div>
+        </>
+      )}
     </div>
   );
 }

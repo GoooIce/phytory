@@ -3,6 +3,8 @@
 // it is tiny, synchronous and read before the first paint. Graph data keeps
 // its existing IndexedDB keys and is never rewritten by this module.
 
+import { ZOOM_MAX, ZOOM_MIN, normalizeLegacyZoomTier, type ZoomTier } from './zoom.ts';
+
 export const UI_SLICE_KEY = 'thoughtdag.workbench.ui';
 
 export const ROUTES = ['canvas', 'evidence', 'research', 'hypotheses', 'runs', 'gwas', 'review', 'governance', 'recall', 'sessions', 'aux'] as const;
@@ -19,6 +21,7 @@ export interface WorkbenchUiSlice {
   selectedId: string | null;
   selectedIds: string[];
   viewport: WorkbenchViewport;
+  zoomTier?: ZoomTier;
   reading?: WorkbenchReading;
 }
 
@@ -111,8 +114,8 @@ export interface ParsedUiSlice {
 }
 
 export const DEFAULT_VIEWPORT: WorkbenchViewport = { x: 0, y: 0, zoom: 1 };
-export const MIN_ZOOM = 0.2;
-export const MAX_ZOOM = 2;
+export const MIN_ZOOM = ZOOM_MIN;
+export const MAX_ZOOM = ZOOM_MAX;
 
 export function isWorkbenchRoute(value: unknown): value is WorkbenchRoute {
   return typeof value === 'string' && (ROUTES as readonly string[]).includes(value);
@@ -161,12 +164,17 @@ export function parseUiSlice(raw: unknown): ParsedUiSlice {
     ? source.selectedId
     : null;
   const selectedIds = [...new Set(primary === null ? rawIds : [primary, ...rawIds])];
+  const hasTier = Object.hasOwn(source, 'zoomTier') || Object.hasOwn(source, 'tier');
+  const zoomTier = hasTier
+    ? normalizeLegacyZoomTier(Object.hasOwn(source, 'zoomTier') ? source.zoomTier : source.tier)
+    : undefined;
   return {
     slice: {
       route,
       selectedId: primary ?? selectedIds[0] ?? null,
       selectedIds,
       viewport: viewport ?? { ...DEFAULT_VIEWPORT },
+      ...(zoomTier === undefined ? {} : { zoomTier }),
       ...(source.reading === undefined ? {} : { reading: parseReading(source.reading) }),
     },
     restoredRoute: isWorkbenchRoute(source.route),
@@ -182,6 +190,7 @@ export function serializeUiSlice(slice: WorkbenchUiSlice): string {
     selectedId: slice.selectedId,
     selectedIds: slice.selectedIds,
     viewport: slice.viewport,
+    ...(slice.zoomTier === undefined ? {} : { zoomTier: normalizeLegacyZoomTier(slice.zoomTier) }),
     ...(slice.reading === undefined ? {} : { reading: parseReading(slice.reading) }),
   });
 }

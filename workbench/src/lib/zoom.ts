@@ -1,34 +1,75 @@
-// Semantic zoom tiers with hysteresis. Boundaries move in one direction only
-// when crossing them, so a camera resting near 0.9 or 0.32 cannot flap.
+// Two-tier semantic zoom with hysteresis (work <-> overview).
+// Boundaries move in one direction only when crossing them, so a camera
+// resting inside the 0.75-0.85 hysteresis band cannot flap.
 //
-//   work  zoom >= 0.9   full cards
-//   map   0.32–0.9      takeaway plaques
-//   glyph < 0.32        one seal per node
+//   work      zoom >= 0.85 (or entered from work above 0.75)  full interactive cards
+//   overview  zoom <= 0.75 (or entered from overview below 0.85)  compact overview plaques
 
-export type ZoomTier = 'work' | 'map' | 'glyph';
+export const ZOOM_MIN = 0.25;
+export const ZOOM_MAX = 2.0;
+export const ENTER_OVERVIEW_ZOOM = 0.75; // work -> overview when zoom <= 0.75
+export const EXIT_OVERVIEW_ZOOM = 0.85;  // overview -> work when zoom >= 0.85
 
-export const WORK_MIN_ZOOM = 0.9;
-export const GLYPH_MAX_ZOOM = 0.32;
+export type ZoomTier = 'work' | 'overview';
+export type ZoomTextLevel = 'takeaway' | 'excerpt';
 
-export function pickZoomTier(zoom: number, current: ZoomTier = 'work'): ZoomTier {
-  if (!Number.isFinite(zoom)) return current;
-  const value = zoom;
-  if (current === 'work') {
-    if (value <= 0.8) return value <= GLYPH_MAX_ZOOM ? 'glyph' : 'map';
-    return 'work';
-  }
-  if (current === 'map') {
-    if (value >= WORK_MIN_ZOOM) return 'work';
-    if (value <= GLYPH_MAX_ZOOM) return 'glyph';
-    return 'map';
-  }
-  if (value >= WORK_MIN_ZOOM) return 'work';
-  if (value >= 0.4) return 'map';
-  return 'glyph';
+export function clampZoom(zoom: number): number {
+  return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom));
+}
+
+export function normalizeLegacyZoomTier(rawTier: unknown): ZoomTier {
+  if (rawTier === 'work') return 'work';
+  if (rawTier === 'overview' || rawTier === 'map' || rawTier === 'glyph') return 'overview';
+  return 'work';
+}
+
+export function computeNextZoomTier(currentTier: unknown, zoom: number): ZoomTier {
+  const tier = normalizeLegacyZoomTier(currentTier);
+  if (!Number.isFinite(zoom)) return tier;
+  const z = clampZoom(zoom);
+  if (tier === 'work' && z <= ENTER_OVERVIEW_ZOOM) return 'overview';
+  if (tier === 'overview' && z >= EXIT_OVERVIEW_ZOOM) return 'work';
+  return tier;
+}
+
+export function pickZoomTier(zoom: number, current: unknown = 'work'): ZoomTier {
+  return computeNextZoomTier(current, zoom);
 }
 
 export function tierLabel(tier: ZoomTier): string {
-  if (tier === 'work') return '工作';
-  if (tier === 'map') return '地图';
-  return '符号';
+  return normalizeLegacyZoomTier(tier) === 'work' ? '工作' : '概览';
+}
+
+export function projectZoomText(
+  tier: ZoomTier,
+  source: { topic: string; summary: string; fallback: string },
+): { level: ZoomTextLevel; text: string } {
+  const level: ZoomTextLevel = normalizeLegacyZoomTier(tier) === 'overview' ? 'takeaway' : 'excerpt';
+  const text = level === 'takeaway'
+    ? (source.summary || source.topic || source.fallback)
+    : (source.fallback || source.summary || source.topic);
+  return { level, text };
+}
+
+export function collectResizedNodeIds(
+  previousSizes: Map<string, { width: number; height: number }>,
+  measurements: ReadonlyArray<{ id: string; width: number; height: number }>,
+  epsilon = 0.5,
+): string[] {
+  const changed: string[] = [];
+  for (const item of measurements) {
+    if (!Number.isFinite(item.width) || !Number.isFinite(item.height) || item.width <= 0 || item.height <= 0) {
+      continue;
+    }
+    const prior = previousSizes.get(item.id);
+    previousSizes.set(item.id, { width: item.width, height: item.height });
+    if (prior !== undefined && (Math.abs(prior.width - item.width) >= epsilon || Math.abs(prior.height - item.height) >= epsilon)) {
+      changed.push(item.id);
+    }
+  }
+  return changed;
+}
+
+export function shouldBlurCanvasEditorOnTierTransition(prevTier: ZoomTier, nextTier: ZoomTier): boolean {
+  return prevTier === 'work' && nextTier === 'overview';
 }

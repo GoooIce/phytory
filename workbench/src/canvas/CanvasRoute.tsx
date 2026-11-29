@@ -19,6 +19,15 @@ import { decodeGraph, edgeKind, isContentKind, type WorkbenchEdge, type Workbenc
 import { collectLineagePath } from '../lib/lineage-path.ts';
 import { verificationPathEdges } from '../lib/verification-sources.ts';
 import { useZoomTier } from '../lib/use-zoom-tier.ts';
+import {
+  ZOOM_MAX,
+  ZOOM_MIN,
+  clampZoom,
+  collectResizedNodeIds,
+  computeNextZoomTier,
+  shouldBlurCanvasEditorOnTierTransition,
+  type ZoomTier,
+} from '../lib/zoom.ts';
 import { openCorpusSandbox, rememberCanvasCardSize, useWorkbench } from '../store.ts';
 import { workbenchPerf } from '../lib/perf.ts';
 import { CanvasRelationReadingProvider, canvasRelationReadingOwner } from '../evidence/CurrentRelationReading.tsx';
@@ -234,14 +243,43 @@ function CanvasSurface() {
   const requestFit = useWorkbench((state) => state.requestFit);
   const tier = useZoomTier();
   const updateNodeInternals = useUpdateNodeInternals();
-  useEffect(() => {
-    // Glyph ports keep a screen-space gap from their fixed-size seal.
-    // Refresh the library's cached anchors in one batch as zoom/tier changes.
-    updateNodeInternals(useWorkbench.getState().nodes.map(node => node.id));
-  }, [tier, viewport.zoom, updateNodeInternals]);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const measuredSizesRef = useRef<Map<string, { width: number; height: number }>>(new Map());
+  const liveTierRef = useRef<ZoomTier>(tier);
+  const prevTierRef = useRef<ZoomTier>(tier);
+  const syncCssZoom = useCallback((zoom: number) => {
+    wrapperRef.current?.style.setProperty('--wb-zoom', String(clampZoom(zoom)));
+  }, []);
+  const blurInlineCanvasEditor = useCallback(() => {
+    const wrapper = wrapperRef.current;
+    if (!wrapper) return;
+    const root = canvasRef.current?.getRootNode();
+    const active = (root && 'activeElement' in root ? (root as Document | ShadowRoot).activeElement : null)
+      ?? (typeof document !== 'undefined' ? document.activeElement : null);
+    if (!(active instanceof HTMLElement) || !wrapper.contains(active)) return;
+    if (
+      active.matches('[data-research-canvas-draft-input], textarea, input, [contenteditable="true"]')
+      && active.closest('[data-canvas-draft-node], [data-workbench-node-id]')
+    ) {
+      active.blur();
+    }
+  }, []);
+  useEffect(() => {
+    measuredSizesRef.current.clear();
+  }, [projectId, source]);
+  useEffect(() => {
+    const prevTier = prevTierRef.current;
+    if (prevTier === tier) return;
+    prevTierRef.current = tier;
+    liveTierRef.current = tier;
+    if (shouldBlurCanvasEditorOnTierTransition(prevTier, tier)) {
+      blurInlineCanvasEditor();
+    }
+    const ids = useWorkbench.getState().nodes.map(node => node.id);
+    if (ids.length > 0) updateNodeInternals(ids);
+  }, [tier, updateNodeInternals, blurInlineCanvasEditor]);
   const instanceRef = useRef<ReactFlowInstance<WorkbenchFlowNode, WorkbenchFlowEdge> | null>(null);
   const fitNonce = useRef(fitRequest);
   const cameraOwner = useRef({ source, projectId });
@@ -468,7 +506,7 @@ function CanvasSurface() {
     const availableHeight = Math.max(1, safe.bottom - safe.top);
     // 0.9 matches the old fitView padding without letting a node touch the
     // safe-area edge.
-    const zoom = Math.min(1, Math.max(0.2, Math.min(availableWidth / width, availableHeight / height) * 0.9));
+    const zoom = Math.min(1, Math.max(ZOOM_MIN, Math.min(availableWidth / width, availableHeight / height) * 0.9));
     const centerX = minX + width / 2;
     const centerY = minY + height / 2;
     const next = {
@@ -477,9 +515,10 @@ function CanvasSurface() {
       zoom,
     };
     await instance.setViewport(next, { duration: 0 });
+    syncCssZoom(zoom);
     setViewport(next);
     setCameraReady(true);
-  }, [safeRect, setViewport]);
+  }, [safeRect, setViewport, syncCssZoom]);
 
   const focusOnNode = useCallback(async (
     instance: ReactFlowInstance<WorkbenchFlowNode, WorkbenchFlowEdge>,
@@ -502,9 +541,9 @@ function CanvasSurface() {
     const composed = node.data.canvasResearchView !== undefined;
     // P0-1 requires the camera to reach a work tier. Keep the current zoom
     // when it is already >= 1, but shrink only if the card cannot fit.
-    let zoom = Math.max(1, Math.min(instance.getZoom(), 2, fitZoom));
-    if (composed) zoom = Math.max(0.2, Math.min(1, availableWidth / rect.width));
-    else if (node.data.researchOpportunity) zoom = Math.max(0.2, Math.min(Math.max(1, instance.getZoom()), 2, fitZoom));
+    let zoom = Math.max(1, Math.min(instance.getZoom(), ZOOM_MAX, fitZoom));
+    if (composed) zoom = Math.max(ZOOM_MIN, Math.min(1, availableWidth / rect.width));
+    else if (node.data.researchOpportunity) zoom = Math.max(ZOOM_MIN, Math.min(Math.max(1, instance.getZoom()), ZOOM_MAX, fitZoom));
     const next = {
       x: safe.left + availableWidth / 2 - (rect.x + rect.width / 2) * zoom,
       // 展示视图内部可滚动，定位时让标题与滚动区域从画布顶部可达。
@@ -512,9 +551,10 @@ function CanvasSurface() {
       zoom,
     };
     await instance.setViewport(next, { duration: 250 });
+    syncCssZoom(zoom);
     setViewport(next);
     setCameraReady(true);
-  }, [safeRect, setViewport]);
+  }, [safeRect, setViewport, syncCssZoom]);
 
   const onNodesChange = useCallback((changes: NodeChange<WorkbenchFlowNode>[]) => {
     const selectChanges = changes.filter((change) => change.type === 'select');
@@ -532,16 +572,24 @@ function CanvasSurface() {
       const ids = [...current];
       setSelection(ids, primary ?? (ids.length === 0 ? null : ids[ids.length - 1]));
     }
+    const dimensionMeasurements: Array<{ id: string; width: number; height: number }> = [];
     for (const change of changes) {
       if (change.type === 'position' && change.position !== undefined) {
         moveNode(change.id, change.position);
       } else if (change.type === 'dimensions' && change.dimensions !== undefined) {
+        dimensionMeasurements.push({
+          id: change.id,
+          width: change.dimensions.width,
+          height: change.dimensions.height,
+        });
         const rendered = flowStore.getState().nodeLookup.get(change.id);
         if (tier === 'work' && rendered !== undefined) rememberCanvasCardSize(rendered.data, change.dimensions);
         if (change.resizing === true) resizeNode(change.id, change.dimensions.width, change.dimensions.height);
       }
     }
-  }, [moveNode, resizeNode, setSelection, flowStore, tier]);
+    const resizedIds = collectResizedNodeIds(measuredSizesRef.current, dimensionMeasurements);
+    if (resizedIds.length > 0) updateNodeInternals(resizedIds);
+  }, [moveNode, resizeNode, setSelection, flowStore, tier, updateNodeInternals]);
 
   const onEdgesChange = useCallback((changes: EdgeChange<WorkbenchFlowEdge>[]) => {
     const selectChanges = changes.filter((change) => change.type === 'select');
@@ -554,17 +602,23 @@ function CanvasSurface() {
   }, [selectEdge]);
 
   const onMoveEnd = useCallback<OnMoveEnd>((_event, next) => {
-    setViewport({ x: next.x, y: next.y, zoom: next.zoom });
+    setViewport({ x: next.x, y: next.y, zoom: clampZoom(next.zoom) });
     setCameraReady(true);
   }, [setViewport]);
 
   const onMove = useCallback<OnMove>((_event, next) => {
-    wrapperRef.current?.style.setProperty('--wb-zoom', String(next.zoom));
-  }, []);
+    syncCssZoom(next.zoom);
+    const nextTier = computeNextZoomTier(liveTierRef.current, next.zoom);
+    if (shouldBlurCanvasEditorOnTierTransition(liveTierRef.current, nextTier)) {
+      blurInlineCanvasEditor();
+    }
+    liveTierRef.current = nextTier;
+  }, [blurInlineCanvasEditor, syncCssZoom]);
 
   const onInit = useCallback((instance: ReactFlowInstance<WorkbenchFlowNode, WorkbenchFlowEdge>) => {
     instanceRef.current = instance;
     setFlowReady(true);
+    syncCssZoom(instance.getViewport().zoom);
     const { focusRequest: pending, focusHandledNonce: handled, nodes: currentNodes } = useWorkbench.getState();
     const pendingNode = pending !== null && pending.nonce > handled
       ? currentNodes.find((node) => node.id === pending.id)
@@ -574,7 +628,7 @@ function CanvasSurface() {
       return;
     }
     void fitAll(instance);
-  }, [fitAll, restoredViewport]);
+  }, [fitAll, restoredViewport, syncCssZoom]);
 
   useEffect(() => {
     const instance = instanceRef.current;
@@ -588,6 +642,7 @@ function CanvasSurface() {
       void instance.setViewport(view.viewport, { duration: 0 }).then(() => {
         const current = useWorkbench.getState();
         if (current.projectId !== projectId || current.source !== source) return;
+        syncCssZoom(view.viewport.zoom);
         if (view.restoredViewport) setCameraReady(true);
         else void fitAll(instance);
       });
@@ -596,7 +651,7 @@ function CanvasSurface() {
     if (fitRequest === fitNonce.current) return;
     fitNonce.current = fitRequest;
     void fitAll(instance);
-  }, [fitAll, fitRequest, flowReady, projectId, source]);
+  }, [fitAll, fitRequest, flowReady, projectId, source, syncCssZoom]);
 
   useEffect(() => {
     if (focusRequest !== null && focusRequest.savedEvidence) {
@@ -790,7 +845,7 @@ function CanvasSurface() {
     const instance = instanceRef.current;
     if (!instance) return;
     const current = instance.getViewport();
-    const nextZoom = Math.min(2, Math.max(0.2, Number((current.zoom * factor).toFixed(2))));
+    const nextZoom = clampZoom(Number((current.zoom * factor).toFixed(2)));
     const rect = wrapperRef.current?.getBoundingClientRect();
     const cx = rect ? rect.width / 2 : 0;
     const cy = rect ? rect.height / 2 : 0;
@@ -855,7 +910,6 @@ function CanvasSurface() {
         ref={wrapperRef}
         className={`wb-flowwrap wb-stage${wiring ? ' is-wiring' : ''}${fileDragOver ? ' is-file-drag-over' : ''}`}
         tabIndex={0}
-        style={{ '--wb-zoom': viewport.zoom } as CSSProperties}
         onDragOver={event => {
           if (readOnly || presentation) return;
           if (event.dataTransfer.types.includes('Files')) {
@@ -1076,8 +1130,8 @@ function CanvasSurface() {
           nodeDragThreshold={3}
           connectionRadius={24 / viewport.zoom}
           connectionLineComponent={ConnectionPreview}
-          minZoom={0.2}
-          maxZoom={2}
+          minZoom={ZOOM_MIN}
+          maxZoom={ZOOM_MAX}
           fitView={false}
           nodesDraggable={!presentation && !readOnly}
           nodesConnectable={!presentation && !readOnly}

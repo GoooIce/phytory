@@ -1,11 +1,11 @@
 import { useZoomTier } from '../lib/use-zoom-tier.ts';
+import { projectZoomText } from '../lib/zoom.ts';
 
 /**
- * The plaque's text at the current semantic zoom. W1 has no stored ladder;
- * the three projected levels are the topic (glyph distance), the takeaway
- * (map) and the fallback excerpt (work). The data attributes make the level
- * observable in live tests and let a future ladder port replace the source
- * without changing consumers.
+ * The plaque's text at the current semantic zoom. Two tiers are projected:
+ * the takeaway (overview) and the fallback excerpt (work). The data attributes
+ * make the level observable in tests and let a future ladder port replace the
+ * source without changing consumers.
  */
 export function ZoomText({
   topic,
@@ -19,12 +19,7 @@ export function ZoomText({
   className?: string;
 }) {
   const tier = useZoomTier();
-  const level = tier === 'glyph' ? 'topic' : tier === 'map' ? 'takeaway' : 'excerpt';
-  const text = level === 'topic'
-    ? (topic || summary || fallback)
-    : level === 'takeaway'
-      ? (summary || topic || fallback)
-      : (fallback || summary || topic);
+  const { level, text } = projectZoomText(tier, { topic, summary, fallback });
   return (
     <span className={className} data-zoom-text="" data-zoom-level={level}>
       {text}
