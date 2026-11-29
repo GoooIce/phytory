@@ -1,0 +1,3206 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Phytory 原型（Throwaway）— 禾络技能全链路思维导图画布验证</title>
+  <style>
+    /* =========================================================================
+       PROTOTYPE ONLY — Throwaway verification artifact for GitHub Issue #31
+       Tokens mirror workbench/src/styles.css & #11/#13 validated zoom invariants
+       ========================================================================= */
+    :root {
+      --wb-surface: #faf9f7;
+      --wb-card: #ffffff;
+      --wb-wash: #f5f3f0;
+      --wb-line: #e8e5e0;
+      --wb-line-strong: #d4cfc7;
+      --wb-ink: #1a1a1a;
+      --wb-ink-muted: #5f5a54;
+      --wb-ink-faint: #78716c;
+      --wb-accent: #6b5ce7;
+      --wb-accent-soft: #f5f3ff;
+      --wb-accent-line: #ddd6fe;
+      --wb-accent-strong: #5a4bd6;
+      --wb-green: #047857;
+      --wb-green-soft: #ecfdf5;
+      --wb-green-line: #a7f3d0;
+      --wb-amber: #b45309;
+      --wb-amber-soft: #fffbeb;
+      --wb-amber-line: #fde68a;
+      --wb-red: #b91c1c;
+      --wb-red-soft: #fef2f2;
+      --wb-red-line: #fecaca;
+      --wb-blue: #1d4ed8;
+      --wb-blue-soft: #eff6ff;
+      --wb-blue-line: #bfdbfe;
+      --wb-teal: #0f766e;
+      --wb-teal-soft: #f0fdfa;
+      --wb-teal-line: #99f6e4;
+      --wb-zoom: 1;
+      --wb-card-width: 408px;
+      --wb-drawer-width: 400px;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--wb-surface);
+      color: var(--wb-ink);
+      font: 13px/1.5 Inter, "SF Pro Text", system-ui, -apple-system, "PingFang SC", "Segoe UI", sans-serif;
+      -webkit-font-smoothing: antialiased;
+      overflow: hidden;
+    }
+
+    .app-shell {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      width: 100vw;
+      min-height: 0;
+    }
+
+    /* ---------- Compact Prototype Question Bar (content-first noise reduction) ---------- */
+    .proto-banner {
+      flex: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 5px 14px;
+      background: #fefce8;
+      border-bottom: 1px solid #fde68a;
+      color: #713f12;
+      font-size: 12px;
+      min-height: 30px;
+    }
+    .proto-banner.is-collapsed .proto-banner-desc { display: none; }
+    .proto-tag {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: #fef08a;
+      border: 1px solid #eab308;
+      font-weight: 700;
+      font-size: 11px;
+      white-space: nowrap;
+    }
+    .proto-banner-main {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex: 1;
+    }
+    .proto-banner-main strong {
+      white-space: nowrap;
+      flex: none;
+    }
+    .proto-banner-desc {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .proto-banner-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: none;
+    }
+
+    /* ---------- Single-Row Workbench Header (44px, <12% viewport) ---------- */
+    .wb-header {
+      flex: none;
+      height: 44px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 0 12px;
+      background: #ffffff;
+      border-bottom: 1px solid var(--wb-line);
+      z-index: 20;
+    }
+    .wb-title-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 7px;
+      background: var(--wb-wash);
+      color: #292524;
+      font-weight: 650;
+      font-size: 12.5px;
+      white-space: nowrap;
+    }
+    .tier-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 650;
+      white-space: nowrap;
+    }
+    .tier-badge--work {
+      background: var(--wb-accent-soft);
+      color: var(--wb-accent-strong);
+      border: 1px solid var(--wb-accent-line);
+    }
+    .tier-badge--overview {
+      background: var(--wb-amber-soft);
+      color: var(--wb-amber);
+      border: 1px solid var(--wb-amber-line);
+    }
+
+    .seg-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 2px;
+      border: 1px solid var(--wb-line);
+      border-radius: 999px;
+      background: #f9fafb;
+    }
+    .seg-btn {
+      height: 24px;
+      padding: 0 9px;
+      border: 0;
+      border-radius: 999px;
+      background: transparent;
+      color: var(--wb-ink-muted);
+      font: 600 11.5px/1 inherit;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .seg-btn:hover { background: #efede9; color: var(--wb-ink); }
+    .seg-btn.is-active { background: #1a1a1a; color: #ffffff; }
+
+    .header-spacer { flex: 1; min-width: 8px; }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      height: 26px;
+      padding: 0 9px;
+      border-radius: 7px;
+      border: 1px solid var(--wb-line-strong);
+      background: #ffffff;
+      color: var(--wb-ink);
+      font: 550 11.5px/1 inherit;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn:hover:not(:disabled) { background: var(--wb-wash); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn--primary {
+      background: var(--wb-accent);
+      border-color: var(--wb-accent-strong);
+      color: #ffffff;
+    }
+    .btn--primary:hover:not(:disabled) { background: var(--wb-accent-strong); }
+    .btn--green {
+      background: var(--wb-green);
+      border-color: #065f46;
+      color: #ffffff;
+    }
+    .btn--green:hover:not(:disabled) { background: #065f46; }
+    .btn--danger {
+      background: var(--wb-red-soft);
+      border-color: var(--wb-red-line);
+      color: var(--wb-red);
+    }
+    .btn--danger:hover:not(:disabled) { background: #fee2e2; }
+    .btn--subtle {
+      background: var(--wb-wash);
+      border-color: var(--wb-line);
+      color: var(--wb-ink-muted);
+    }
+    .btn--xs {
+      height: 22px;
+      padding: 0 7px;
+      font-size: 11px;
+      border-radius: 6px;
+    }
+
+    .activity-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 26px;
+      padding: 0 10px;
+      border-radius: 999px;
+      border: 1px solid var(--wb-amber-line);
+      background: var(--wb-amber-soft);
+      color: var(--wb-amber);
+      font: 600 11.5px/1 inherit;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .activity-pill.is-calm {
+      border-color: var(--wb-green-line);
+      background: var(--wb-green-soft);
+      color: var(--wb-green);
+    }
+    .activity-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    /* ---------- Main Body: Canvas + Right Docked Drawer ---------- */
+    .wb-body {
+      flex: 1;
+      display: flex;
+      min-height: 0;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .canvas-stage {
+      flex: 1;
+      position: relative;
+      overflow: hidden;
+      background-color: var(--wb-surface);
+      background-image: radial-gradient(rgba(120, 113, 108, 0.22) 1px, transparent 1px);
+      background-size: 22px 22px;
+      cursor: grab;
+      user-select: none;
+    }
+    .canvas-stage.is-panning { cursor: grabbing; }
+
+    .canvas-world {
+      position: absolute;
+      top: 0;
+      left: 0;
+      transform-origin: 0 0;
+      width: 1px;
+      height: 1px;
+    }
+
+    /* Canvas HUD overlays (bottom-left legend & zoom readout) */
+    .canvas-hud-bl {
+      position: absolute;
+      left: 12px;
+      bottom: 12px;
+      z-index: 15;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.94);
+      border: 1px solid var(--wb-line);
+      box-shadow: 0 2px 10px rgba(26, 26, 26, 0.06);
+      font-size: 11px;
+      color: var(--wb-ink-muted);
+      backdrop-filter: blur(6px);
+    }
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+    }
+    .legend-line {
+      width: 18px;
+      height: 0;
+      border-top: 2px solid var(--wb-accent);
+    }
+    .legend-line--dep { border-top: 2.2px solid #4f46e5; }
+    .legend-line--thought { border-top: 2px dashed #a8a29e; }
+    .legend-line--prov { border-top: 1.8px dotted #0f766e; }
+    .legend-swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 3px;
+      border: 1.5px solid var(--wb-green);
+      background: var(--wb-green-soft);
+    }
+
+    /* ---------- Spatial Frames (Triage, Wayfinder Map, Spec, Extensions) ---------- */
+    .wb-frame {
+      position: absolute;
+      border-radius: 16px;
+      border: 1.5px solid var(--wb-line-strong);
+      background: rgba(255, 255, 255, 0.56);
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.03);
+      pointer-events: auto;
+      transition: opacity 0.18s ease, border-color 0.18s ease;
+    }
+    .wb-frame--triage { border-color: #cbd5e1; background: rgba(248, 250, 252, 0.68); }
+    .wb-frame--map { border-color: #c4b5fd; background: rgba(245, 243, 255, 0.44); }
+    .wb-frame--spec { border-color: #86efac; background: rgba(236, 253, 245, 0.40); }
+    .wb-frame--ext { border-color: #fed7aa; background: rgba(255, 251, 235, 0.45); }
+    .wb-frame.is-dimmed { opacity: 0.40; }
+    .wb-frame.is-dimmed:hover { opacity: 0.92; }
+
+    .wb-frame-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px 8px;
+      border-bottom: 1px solid rgba(26, 26, 26, 0.07);
+      cursor: pointer;
+    }
+    .wb-frame-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .wb-frame-kind {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 7px;
+      border-radius: 6px;
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      background: #1a1a1a;
+      color: #ffffff;
+      flex: none;
+    }
+    .wb-frame-kind--map { background: var(--wb-accent); }
+    .wb-frame-kind--spec { background: var(--wb-green); }
+    .wb-frame-kind--ext { background: var(--wb-amber); }
+    .wb-frame-kind--triage { background: #475569; }
+
+    .wb-frame-title {
+      font-weight: 700;
+      font-size: 14px;
+      color: var(--wb-ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    /* Overview tier elevates frame titles as spatial landmarks (validated in #11/#13) */
+    [data-zoom-tier="overview"] .wb-frame-title {
+      font-size: clamp(16px, calc(13px / var(--wb-zoom, 1)), 30px);
+    }
+    .wb-frame-meta {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: none;
+      white-space: nowrap;
+      font-size: 11px;
+      color: var(--wb-ink-muted);
+    }
+    .wb-frame-strip {
+      padding: 7px 14px;
+      border-bottom: 1px solid rgba(26, 26, 26, 0.06);
+      background: rgba(255, 255, 255, 0.72);
+      font-size: 11.5px;
+      color: var(--wb-ink-muted);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    [data-zoom-tier="overview"] .wb-frame-strip,
+    [data-zoom-tier="overview"] .wb-frame-panels {
+      display: none;
+    }
+
+    .wb-frame-panels {
+      position: absolute;
+      left: 14px;
+      right: 14px;
+      bottom: 12px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    /* Native <details> accordions (per modern-web-guidance/accordion) */
+    details.fog-accordion {
+      border: 1px solid var(--wb-line-strong);
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.94);
+      font-size: 11.5px;
+      overflow: hidden;
+    }
+    details.fog-accordion--fog { border-color: var(--wb-amber-line); background: #fffdf5; }
+    details.fog-accordion--oos { border-color: #d6d3d1; background: #fafaf9; }
+    details.fog-accordion > summary {
+      list-style: none;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 10px;
+      cursor: pointer;
+      font-weight: 650;
+      color: var(--wb-ink);
+      user-select: none;
+    }
+    details.fog-accordion > summary::-webkit-details-marker { display: none; }
+    details.fog-accordion > summary::before {
+      content: "";
+      width: 0;
+      height: 0;
+      border-left: 5px solid transparent;
+      border-right: 5px solid transparent;
+      border-top: 6px solid currentColor;
+      transform: rotate(-90deg);
+      flex: none;
+    }
+    details.fog-accordion[open] > summary::before {
+      transform: rotate(0deg);
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      details.fog-accordion > summary::before { transition: transform 0.18s ease; }
+      details.fog-accordion::details-content {
+        interpolate-size: allow-keywords;
+        overflow: clip;
+        contain: layout;
+        transition: block-size 0.22s ease, content-visibility 0.22s ease;
+        transition-behavior: allow-discrete;
+      }
+      details.fog-accordion:not([open])::details-content { block-size: 0; }
+    }
+    .fog-body {
+      padding: 6px 10px 8px;
+      border-top: 1px solid rgba(26, 26, 26, 0.06);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 150px;
+      overflow-y: auto;
+    }
+    .fog-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 5px 7px;
+      border-radius: 7px;
+      background: #ffffff;
+      border: 1px solid var(--wb-line);
+    }
+    .fog-item-text {
+      min-width: 0;
+      flex: 1;
+      line-height: 1.35;
+    }
+
+    /* ---------- SVG Edges Layer ---------- */
+    .wb-edges-svg {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 5200px;
+      height: 3000px;
+      overflow: visible;
+      pointer-events: none;
+      z-index: 4;
+    }
+    .wb-edge-path {
+      fill: none;
+      transition: opacity 0.18s ease;
+    }
+    .wb-edge-path--dep {
+      stroke: #4f46e5;
+      stroke-width: 2.1;
+    }
+    .wb-edge-path--dep-satisfied {
+      stroke: #059669;
+      stroke-width: 1.8;
+      opacity: 0.65;
+    }
+    .wb-edge-path--thought {
+      stroke: #9ca3af;
+      stroke-width: 1.6;
+      stroke-dasharray: 6 5;
+    }
+    .wb-edge-path--provenance {
+      stroke: #0f766e;
+      stroke-width: 1.5;
+      stroke-dasharray: 2 4;
+    }
+    .wb-edge-path.is-dimmed { opacity: 0.16; }
+
+    /* ---------- Canvas Nodes (Fixed 408px width across tiers, validated #11/#13) ---------- */
+    .wb-node {
+      position: absolute;
+      width: var(--wb-card-width);
+      background: var(--wb-card);
+      border: 1.5px solid var(--wb-line-strong);
+      border-radius: 12px;
+      box-shadow: 0 2px 8px rgba(26, 26, 26, 0.05);
+      z-index: 6;
+      cursor: pointer;
+      transition: opacity 0.18s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+      user-select: text;
+    }
+    .wb-node:hover {
+      box-shadow: 0 6px 18px rgba(26, 26, 26, 0.09);
+      z-index: 8;
+    }
+    .wb-node.is-selected {
+      border-color: var(--wb-accent);
+      box-shadow: 0 0 0 3px rgba(107, 92, 231, 0.18);
+      z-index: 9;
+    }
+    .wb-node.is-frontier {
+      border-color: var(--wb-green);
+      box-shadow: 0 0 0 3px rgba(4, 120, 87, 0.16), 0 4px 14px rgba(4, 120, 87, 0.10);
+    }
+    .wb-node.is-blocked {
+      border-color: #d6d3d1;
+      background: #fafaf9;
+    }
+    .wb-node.is-attention {
+      border-color: var(--wb-amber);
+      box-shadow: 0 0 0 3px rgba(180, 83, 9, 0.16);
+    }
+    .wb-node.is-fault {
+      border-color: var(--wb-red);
+      box-shadow: 0 0 0 3px rgba(185, 28, 28, 0.14);
+    }
+    .wb-node.is-thought {
+      border-style: dashed;
+      border-color: #a8a29e;
+      background: #fffefc;
+    }
+    .wb-node.is-dimmed { opacity: 0.34; }
+    .wb-node.is-dimmed:hover,
+    .wb-node.is-selected { opacity: 1; }
+
+    /* Compact satellite mode in Lens 3 */
+    .wb-node.is-satellite {
+      width: 248px;
+      border-radius: 999px;
+      padding: 6px 12px;
+      background: #ffffff;
+      border-style: solid;
+      border-color: var(--wb-line-strong);
+      box-shadow: 0 1px 4px rgba(0,0,0,0.06);
+    }
+    .wb-node.is-satellite .node-work-body,
+    .wb-node.is-satellite .node-overview-body { display: none; }
+    .satellite-pill {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--wb-ink);
+    }
+    [data-zoom-tier="overview"] .wb-node.is-satellite {
+      width: 310px;
+      padding: 8px 14px;
+    }
+    [data-zoom-tier="overview"] .satellite-pill {
+      font-size: clamp(13px, calc(11px / var(--wb-zoom, 1)), 18px);
+    }
+
+    /* Coaxial 50% ports */
+    .wb-port {
+      position: absolute;
+      top: 50%;
+      width: 9px;
+      height: 9px;
+      margin-top: -4.5px;
+      border-radius: 50%;
+      background: #ffffff;
+      border: 2px solid var(--wb-accent);
+      pointer-events: none;
+    }
+    .wb-port--in { left: -5px; }
+    .wb-port--out { right: -5px; }
+    [data-zoom-tier="overview"] .wb-port { opacity: 0; }
+    [data-zoom-tier="overview"] .wb-node:hover .wb-port,
+    [data-zoom-tier="overview"] .wb-node.is-selected .wb-port { opacity: 1; }
+
+    /* Work-tier node anatomy */
+    .node-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 12px 6px;
+    }
+    .node-head-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+      flex: 1;
+    }
+    .node-icon {
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      font-weight: 700;
+      flex: none;
+      position: relative;
+    }
+    .node-icon--thought { background: #f3f4f6; color: #4b5563; }
+    .node-icon--triage { background: #e2e8f0; color: #334155; }
+    .node-icon--decision { background: var(--wb-accent-soft); color: var(--wb-accent-strong); }
+    .node-icon--slice { background: var(--wb-green-soft); color: var(--wb-green); }
+    .node-icon--delivery { background: var(--wb-blue-soft); color: var(--wb-blue); }
+    .node-icon--diagnostic { background: var(--wb-red-soft); color: var(--wb-red); }
+    .node-icon--teach { background: var(--wb-teal-soft); color: var(--wb-teal); }
+    .node-icon--questionnaire { background: var(--wb-amber-soft); color: var(--wb-amber); }
+    .node-icon--wizard { background: #fef3c7; color: #92400e; }
+    .node-icon--retro { background: #f3e8ff; color: #7e22ce; }
+    .node-icon--cos { background: #1e293b; color: #f8fafc; }
+
+    .node-title-wrap { min-width: 0; flex: 1; }
+    .node-kicker {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      color: var(--wb-ink-faint);
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .node-title {
+      font-size: 13px;
+      font-weight: 650;
+      color: var(--wb-ink);
+      line-height: 1.3;
+    }
+
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 650;
+      white-space: nowrap;
+      border: 1px solid transparent;
+    }
+    .chip--frontier { background: var(--wb-green-soft); color: var(--wb-green); border-color: var(--wb-green-line); }
+    .chip--blocked { background: #f3f4f6; color: #6b7280; border-color: #d1d5db; }
+    .chip--running { background: var(--wb-blue-soft); color: var(--wb-blue); border-color: var(--wb-blue-line); }
+    .chip--done { background: #ecfdf5; color: #065f46; border-color: #a7f3d0; }
+    .chip--warn { background: var(--wb-amber-soft); color: var(--wb-amber); border-color: var(--wb-amber-line); }
+    .chip--danger { background: var(--wb-red-soft); color: var(--wb-red); border-color: var(--wb-red-line); }
+    .chip--neutral { background: var(--wb-wash); color: var(--wb-ink-muted); border-color: var(--wb-line); }
+    .chip--accent { background: var(--wb-accent-soft); color: var(--wb-accent-strong); border-color: var(--wb-accent-line); }
+
+    .node-body {
+      padding: 0 12px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      font-size: 12px;
+      color: var(--wb-ink-muted);
+    }
+    .node-summary { margin: 0; line-height: 1.42; color: #3f3a36; }
+
+    .inline-panel {
+      border: 1px solid var(--wb-line);
+      border-radius: 8px;
+      padding: 7px 9px;
+      background: var(--wb-surface);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .inline-panel--accent { border-color: var(--wb-accent-line); background: #faf8ff; }
+    .inline-panel--warn { border-color: var(--wb-amber-line); background: #fffdf4; }
+    .inline-panel--danger { border-color: var(--wb-red-line); background: #fff5f5; }
+    .inline-panel--green { border-color: var(--wb-green-line); background: #f3fdf8; }
+
+    .node-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      padding-top: 2px;
+    }
+
+    /* Inline Brakes bar */
+    .brakes-row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 4px;
+    }
+    .brake-pill {
+      padding: 4px 6px;
+      border-radius: 6px;
+      border: 1px solid var(--wb-line);
+      background: #ffffff;
+      font-size: 10.5px;
+      font-weight: 600;
+      text-align: center;
+      color: var(--wb-ink-muted);
+    }
+    .brake-pill.is-pass { background: var(--wb-green-soft); border-color: var(--wb-green-line); color: var(--wb-green); }
+    .brake-pill.is-fail { background: var(--wb-red-soft); border-color: var(--wb-red-line); color: var(--wb-red); }
+    .brake-pill.is-active { background: var(--wb-amber-soft); border-color: var(--wb-amber-line); color: var(--wb-amber); }
+
+    /* Diagnostic 6-phase stepper */
+    .phase-stepper {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 3px;
+    }
+    .phase-step {
+      padding: 3px 2px;
+      border-radius: 5px;
+      border: 1px solid var(--wb-line);
+      background: #ffffff;
+      font-size: 10px;
+      font-weight: 650;
+      text-align: center;
+      color: var(--wb-ink-faint);
+    }
+    .phase-step.is-done { background: var(--wb-green-soft); border-color: var(--wb-green-line); color: var(--wb-green); }
+    .phase-step.is-current { background: var(--wb-red-soft); border-color: var(--wb-red-line); color: var(--wb-red); }
+
+    /* Smart Zone badge */
+    .smart-zone {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 6px;
+      border-radius: 5px;
+      font-size: 10px;
+      font-weight: 700;
+    }
+    .smart-zone--warn { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
+    .smart-zone--over { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; }
+
+    /* Overview Tier (#11 validated height convergence — NEVER overlaps at 0.25 zoom) */
+    .node-overview-body { display: none; }
+    [data-zoom-tier="overview"] .wb-node:not(.is-satellite) .node-work-body { display: none; }
+    [data-zoom-tier="overview"] .wb-node:not(.is-satellite) .node-overview-body {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 12px;
+    }
+    [data-zoom-tier="overview"] .ov-icon {
+      width: clamp(26px, calc(22px / var(--wb-zoom, 1)), 40px);
+      height: clamp(26px, calc(22px / var(--wb-zoom, 1)), 40px);
+      border-radius: 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: clamp(12px, calc(10px / var(--wb-zoom, 1)), 18px);
+      flex: none;
+      position: relative;
+    }
+    .ov-status-dot {
+      position: absolute;
+      right: -3px;
+      bottom: -3px;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      border: 2px solid #ffffff;
+      background: #9ca3af;
+    }
+    .ov-status-dot--frontier { background: var(--wb-green); }
+    .ov-status-dot--running { background: var(--wb-blue); }
+    .ov-status-dot--attention { background: var(--wb-amber); }
+    .ov-status-dot--fault { background: var(--wb-red); }
+    .ov-status-dot--done { background: #059669; }
+    .ov-text {
+      min-width: 0;
+      flex: 1;
+    }
+    .ov-title {
+      font-size: clamp(15px, calc(12.5px / var(--wb-zoom, 1)), 24px);
+      font-weight: 700;
+      color: var(--wb-ink);
+      line-height: 1.22;
+      display: -webkit-box;
+      -webkit-line-clamp: 1;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      margin-bottom: 2px;
+    }
+    .ov-sub {
+      font-size: clamp(12px, calc(10px / var(--wb-zoom, 1)), 15px);
+      color: var(--wb-ink-muted);
+      line-height: 1.25;
+      display: -webkit-box;
+      -webkit-line-clamp: 1;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    /* ---------- Right Docked Drawer (400px) ---------- */
+    .wb-drawer {
+      width: var(--wb-drawer-width);
+      flex: none;
+      display: flex;
+      flex-direction: column;
+      background: #ffffff;
+      border-left: 1px solid var(--wb-line);
+      z-index: 18;
+      min-height: 0;
+    }
+    .wb-drawer.is-collapsed { display: none; }
+    .drawer-tabs {
+      flex: none;
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      border-bottom: 1px solid var(--wb-line);
+      background: #faf9f7;
+    }
+    .drawer-tab {
+      height: 36px;
+      border: 0;
+      border-bottom: 2px solid transparent;
+      background: transparent;
+      color: var(--wb-ink-muted);
+      font: 600 11.5px/1 inherit;
+      cursor: pointer;
+    }
+    .drawer-tab.is-active {
+      color: var(--wb-accent-strong);
+      border-bottom-color: var(--wb-accent);
+      background: #ffffff;
+    }
+    .drawer-content {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .card-box {
+      border: 1px solid var(--wb-line);
+      border-radius: 10px;
+      padding: 10px 11px;
+      background: #ffffff;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .card-box--soft { background: var(--wb-surface); }
+    .card-box h3 {
+      margin: 0;
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--wb-ink);
+    }
+    .kv-grid {
+      display: grid;
+      grid-template-columns: 112px 1fr;
+      gap: 5px 8px;
+      font-size: 11.5px;
+    }
+    .kv-label { color: var(--wb-ink-faint); font-weight: 600; }
+    .kv-val { color: var(--wb-ink); word-break: break-word; }
+
+    .scenario-tabs {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 5px;
+    }
+    .scenario-tab {
+      padding: 7px 8px;
+      border-radius: 8px;
+      border: 1px solid var(--wb-line);
+      background: var(--wb-surface);
+      text-align: left;
+      cursor: pointer;
+      font: 600 11.5px/1.3 inherit;
+      color: var(--wb-ink);
+    }
+    .scenario-tab.is-active {
+      border-color: var(--wb-accent);
+      background: var(--wb-accent-soft);
+      color: var(--wb-accent-strong);
+    }
+    .step-btn {
+      width: 100%;
+      text-align: left;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--wb-line);
+      background: #ffffff;
+      cursor: pointer;
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      font: inherit;
+      color: var(--wb-ink);
+    }
+    .step-btn:hover:not(:disabled) { border-color: var(--wb-accent); background: #faf8ff; }
+    .step-btn.is-done { background: var(--wb-green-soft); border-color: var(--wb-green-line); }
+    .step-btn.is-next { border-color: var(--wb-accent); box-shadow: 0 0 0 2px rgba(107,92,231,0.14); }
+    .step-num {
+      width: 18px;
+      height: 18px;
+      border-radius: 999px;
+      background: var(--wb-wash);
+      color: var(--wb-ink-muted);
+      font-size: 10.5px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: none;
+      margin-top: 1px;
+    }
+    .step-btn.is-done .step-num { background: var(--wb-green); color: #ffffff; }
+    .step-btn.is-next .step-num { background: var(--wb-accent); color: #ffffff; }
+
+    .log-list {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 11.5px;
+    }
+    .log-entry {
+      padding: 6px 8px;
+      border-radius: 7px;
+      background: var(--wb-surface);
+      border-left: 3px solid var(--wb-line-strong);
+      color: var(--wb-ink-muted);
+      line-height: 1.38;
+    }
+    .log-entry:first-child {
+      background: #f5f3ff;
+      border-left-color: var(--wb-accent);
+      color: var(--wb-ink);
+      font-weight: 550;
+    }
+
+    .diff-pre {
+      margin: 0;
+      padding: 7px 9px;
+      border-radius: 7px;
+      background: #18181b;
+      color: #e4e4e7;
+      font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+      overflow-x: auto;
+      white-space: pre-wrap;
+    }
+    .diff-add { color: #86efac; }
+    .diff-del { color: #fca5a5; }
+
+    /* ---------- Native Modal <dialog> for Boundary Confirmation (per modern-web-guidance/dialog) ---------- */
+    dialog.boundary-dialog {
+      border: 1px solid var(--wb-line-strong);
+      border-radius: 14px;
+      padding: 18px 20px;
+      max-width: 440px;
+      width: calc(100vw - 32px);
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.22);
+      background: #ffffff;
+      color: var(--wb-ink);
+    }
+    dialog.boundary-dialog:modal {
+      overscroll-behavior: contain;
+    }
+    dialog.boundary-dialog::backdrop {
+      background: rgba(24, 24, 27, 0.45);
+      overflow: hidden;
+      overscroll-behavior: contain;
+    }
+    dialog.boundary-dialog h1 {
+      margin: 0 0 8px;
+      font-size: 16px;
+      font-weight: 700;
+    }
+    dialog.boundary-dialog p {
+      margin: 0 0 12px;
+      font-size: 13px;
+      color: var(--wb-ink-muted);
+      line-height: 1.5;
+    }
+    .dialog-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      margin-top: 14px;
+    }
+
+    /* ---------- Persistent Popover Toast Region (per modern-web-guidance/persistent-toast-notifications) ---------- */
+    .toast-region {
+      position: fixed;
+      left: 16px;
+      bottom: 56px;
+      z-index: 40;
+      pointer-events: none;
+    }
+    .wb-toast[popover] {
+      position: fixed;
+      inset: auto auto calc(56px + var(--toast-idx, 0) * 60px) 16px;
+      margin: 0;
+      pointer-events: auto;
+      min-width: 280px;
+      max-width: 440px;
+      padding: 9px 12px;
+      border-radius: 10px;
+      border: 1px solid #3f3f46;
+      background: #18181b;
+      color: #fafafa;
+      font-size: 12px;
+      line-height: 1.4;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .wb-toast[popover]:not(:popover-open) { display: none; }
+    @media (prefers-reduced-motion: no-preference) {
+      .wb-toast[popover] {
+        transition: opacity 0.2s ease, transform 0.2s ease, display 0.2s ease, overlay 0.2s ease;
+        transition-behavior: allow-discrete;
+      }
+    }
+    .toast-close {
+      flex: none;
+      white-space: nowrap;
+      border: 0;
+      background: rgba(255, 255, 255, 0.16);
+      color: #ffffff;
+      border-radius: 5px;
+      padding: 3px 8px;
+      font-size: 11px;
+      cursor: pointer;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell" id="appShell" data-zoom-tier="work">
+    <!-- Top Collapsible Prototype Question Statement -->
+    <div class="proto-banner" id="protoBanner">
+      <div class="proto-banner-main">
+        <span class="proto-tag">PROTOTYPE · #31</span>
+        <strong>禾络技能全链路思维导图画布验证：</strong>
+        <span class="proto-banner-desc">实测① 规划到前沿（接诊/探索地图破雾/多轮 grilling/规格与阻塞边任务图）、② 并发执行与交付证据（三道刹车/user-only 门禁/Show-Me）、③ 诊断环与扩展分支共存降噪及 work/overview 两档可读性。</span>
+      </div>
+      <div class="proto-banner-actions">
+        <button type="button" class="btn btn--xs" id="toggleBannerBtn">精简横幅</button>
+        <button type="button" class="btn btn--xs" id="resetProtoBtn">重置初始态</button>
+      </div>
+    </div>
+
+    <!-- Single-Row Workbench Header (44px) -->
+    <header class="wb-header">
+      <span class="wb-title-pill">多组学差异表达重构 · 禾络画布</span>
+      <span class="tier-badge tier-badge--work" id="tierBadge">工作档 work · 100%</span>
+
+      <div class="seg-group" role="group" aria-label="语义缩放快捷档位">
+        <button type="button" class="seg-btn" data-zoom-preset="0.25">0.25 概览</button>
+        <button type="button" class="seg-btn" data-zoom-preset="0.60">0.60 概览</button>
+        <button type="button" class="seg-btn is-active" data-zoom-preset="1.00">1.00 工作</button>
+        <button type="button" class="seg-btn" id="fitAllBtn">全景 Fit</button>
+      </div>
+
+      <div class="seg-group" role="group" aria-label="共存降噪视图对比">
+        <button type="button" class="seg-btn" data-lens="all" title="所有分支同权展示，用于压力测试认知负载">全量共存</button>
+        <button type="button" class="seg-btn is-active" data-lens="frontier" title="仅高亮当前前沿、活跃阻塞与选中链路，旁支降饱和">前沿聚光</button>
+        <button type="button" class="seg-btn" data-lens="satellites" title="将非阻塞扩展分支收束为紧凑胶囊，点击原地展开">旁支收束</button>
+      </div>
+
+      <div class="header-spacer"></div>
+
+      <button type="button" class="activity-pill" id="activityPill" title="点击跳转到首个待人工处理或前沿节点">
+        <span class="activity-dot" aria-hidden="true"></span>
+        <span id="activityPillText">读取状态…</span>
+      </button>
+
+      <button type="button" class="btn" id="toggleDrawerBtn">收起抽屉</button>
+    </header>
+
+    <!-- Main Split: Interactive Spatial Canvas + Right Drawer -->
+    <div class="wb-body">
+      <main class="canvas-stage" id="canvasStage" aria-label="禾络技能思维导图画布">
+        <div class="canvas-world" id="canvasWorld">
+          <div id="framesLayer"></div>
+          <svg class="wb-edges-svg" id="edgesSvg" aria-hidden="true">
+            <defs>
+              <marker id="arrow-dep" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+                <path d="M 1 2 L 10 6 L 1 10 z" fill="#4f46e5" />
+              </marker>
+              <marker id="arrow-dep-ok" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+                <path d="M 1 2 L 10 6 L 1 10 z" fill="#059669" />
+              </marker>
+              <marker id="arrow-thought" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+                <path d="M 1 2 L 10 6 L 1 10 z" fill="#9ca3af" />
+              </marker>
+              <marker id="arrow-prov" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+                <path d="M 1 2 L 10 6 L 1 10 z" fill="#0f766e" />
+              </marker>
+            </defs>
+            <g id="edgesGroup"></g>
+          </svg>
+          <div id="nodesLayer"></div>
+        </div>
+
+        <!-- Bottom-left lightweight legend -->
+        <div class="canvas-hud-bl" id="canvasHud">
+          <span class="legend-item"><span class="legend-swatch"></span>前沿 Frontier</span>
+          <span class="legend-item"><span class="legend-line legend-line--dep"></span>工作项依赖边</span>
+          <span class="legend-item"><span class="legend-line legend-line--thought"></span>思维分支边</span>
+          <span class="legend-item"><span class="legend-line legend-line--prov"></span>溯源引用边</span>
+          <span class="legend-item" id="hudTelemetry">视口 1440px · 滚轮缩放 / 拖拽画布 / 双击概览卡回工作档</span>
+        </div>
+      </main>
+
+      <!-- Right Docked Drawer (400px) -->
+      <aside class="wb-drawer" id="rightDrawer" aria-label="原型演练、检查与实时状态">
+        <div class="drawer-tabs" role="tablist">
+          <button type="button" class="drawer-tab is-active" role="tab" aria-selected="true" data-drawer-tab="walkthrough">演练剧本</button>
+          <button type="button" class="drawer-tab" role="tab" aria-selected="false" data-drawer-tab="inspector">选中检查</button>
+          <button type="button" class="drawer-tab" role="tab" aria-selected="false" data-drawer-tab="state">真源状态</button>
+          <button type="button" class="drawer-tab" role="tab" aria-selected="false" data-drawer-tab="freeplay">自由触发</button>
+        </div>
+        <div class="drawer-content" id="drawerContent"></div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Native Modal <dialog> for Boundary Confirmation (NO role="dialog", NO aria-modal; autofocus on Cancel) -->
+  <dialog id="boundaryDialog" class="boundary-dialog" aria-labelledby="boundaryDialogTitle">
+    <h1 id="boundaryDialogTitle">边界确认</h1>
+    <p id="boundaryDialogBody"></p>
+    <div id="boundaryDialogExtra"></div>
+    <form method="dialog" class="dialog-actions">
+      <button type="submit" value="cancel" class="btn" autofocus>取消（安全）</button>
+      <button type="submit" value="confirm" class="btn btn--danger" id="boundaryConfirmBtn">确认执行</button>
+    </form>
+  </dialog>
+
+  <!-- Toast Region (popover="manual" items stacked here) -->
+  <div class="toast-region" id="toastRegion" role="region" aria-label="状态通知"></div>
+  <p class="sr-only">屏幕阅读器状态播报</p>
+  <div id="ariaLiveFallback" class="sr-only" aria-live="polite"></div>
+
+  <!-- =========================================================================
+       PORTABLE PURE STATE & LOGIC MODULE (Zero DOM dependency — liftable to src/lib)
+       ========================================================================= -->
+  <script>
+    const PhytorySkillsCanvasLogic = (() => {
+      const ZOOM_MIN = 0.25;
+      const ZOOM_MAX = 2.0;
+      const ENTER_OVERVIEW = 0.75;
+      const EXIT_OVERVIEW = 0.85;
+      const MAX_CONCURRENT_RUNS = 3;
+      const MAX_RETRY_ROUNDS = 2;
+
+      function clamp(val, min, max) {
+        return Math.min(max, Math.max(min, val));
+      }
+
+      function computeNextZoomTier(currentTier, zoom) {
+        if (currentTier === 'work' && zoom <= ENTER_OVERVIEW) return 'overview';
+        if (currentTier === 'overview' && zoom >= EXIT_OVERVIEW) return 'work';
+        return currentTier;
+      }
+
+      function computeArrowSize(zoom) {
+        // Validated in #11: userSpaceOnUse with bounded inverse compensation
+        return clamp(10 / Math.max(zoom, 0.25), 10, 22);
+      }
+
+      function computeSmartZoneStatus(tokens) {
+        if (tokens >= 150000) return { level: 'over', label: `${Math.round(tokens / 1000)}k · 超区`, hint: '建议在阶段边界新开 Fresh 会话或 Wiki+/handoff 滚动接续' };
+        if (tokens >= 120000) return { level: 'warn', label: `${Math.round(tokens / 1000)}k · 预警`, hint: '接近 Smart Zone 上限，阶段中途不强压' };
+        return { level: 'normal', label: '', hint: '上下文健康（正常隐身）' };
+      }
+
+      function createInitialState() {
+        return {
+          zoom: 1.0,
+          tier: 'work',
+          pan: { x: 24, y: 18 },
+          lens: 'frontier', // 'all' | 'frontier' | 'satellites'
+          selectedId: 'D-02',
+          expandedSatellites: {},
+          drawerTab: 'walkthrough',
+          activeScenarioId: 'planning',
+          scenarioStepDone: {},
+
+          // Domain Truth Store (.phytory/)
+          isolationTrack: 'git-worktree', // 'git-worktree' | 'non-git-sandbox'
+          glossaryTerms: [
+            { term: '批次校正基线（Batch Baseline）', avoid: '旧基线', source: 'GLOSSARY.md' },
+            { term: '验证接缝（Verification Seam）', avoid: '单测文件', source: 'GLOSSARY.md' },
+          ],
+          outOfScopeMemory: [
+            { concept: '云端实时协同编辑', reason: '本期真源锚定本地优先单机工作区', ref: 'TR-00' },
+          ],
+          wikiEntries: [
+            { date: '2026-11-28', anchor: 'git:fe6e07f', summary: '确立双轨隔离与 1440px 两档缩放基准' },
+          ],
+
+          // Map-level metadata
+          mapMeta: {
+            id: 'MAP-01',
+            title: '探索地图：多组学差异表达管线重构',
+            destination: '产出可验证的新版 DE 管线规格并交接 /to-spec → /to-tickets',
+            handedOffSpecId: null,
+            phaseBoundaryVisible: false,
+            fogItems: [
+              { id: 'FOG-1', text: '小样本（n<3）条件下的方差收缩兜底策略与报错口径' },
+              { id: 'FOG-2', text: '旧版 CSV 导出列顺序是否需要向后兼容' },
+            ],
+            outOfScopeItems: [
+              { id: 'OOS-1', text: '单细胞空间转录组模块接入（归属下阶段独立课题）' },
+            ],
+          },
+
+          // Spec-level metadata
+          specMeta: {
+            id: 'SPEC-01',
+            title: '规格：稳健差异表达管线 v2',
+            status: 'draft', // 'draft' | 'seam_confirm' | 'locked' | 'done'
+            verificationSeam: '端到端合成队列基准（固定种子 + data_sha256 + 火山图/FDR 回归基线）',
+            ticketsQuizPending: false,
+            ticketsMaterialized: false,
+            integrationBranch: 'phytory/spec-robust-de-v2',
+            mergedToBase: false,
+          },
+
+          // Nodes (Thought Nodes + Work-Item Projection Nodes + Coexisting Artifacts)
+          nodes: {
+            // --- Frame 1: Triage & Routing ---
+            'T-01': {
+              id: 'T-01',
+              frameId: 'frame-triage',
+              category: 'thought',
+              kind: 'thought',
+              kicker: '思维节点 · /ask-phytory',
+              title: '灵感：多队列合并时批次效应导致火山图假阳性飙升',
+              summary: '自由探索节点，不进入阻塞计算。已运行 /ask-phytory 纯路由器，产出结构化直达入口。',
+              status: 'open',
+              x: 40,
+              y: 118,
+              routeCard: [
+                { label: '立案 /triage 接诊单', action: 'PROMOTE_THOUGHT_TO_TRIAGE' },
+                { label: '旁路科研技能 /lit-review', action: 'SPAWN_RESEARCH_THOUGHT' },
+              ],
+            },
+            'TR-01': {
+              id: 'TR-01',
+              frameId: 'frame-triage',
+              category: 'work-item',
+              kind: 'triage',
+              kicker: '接诊单 · research-lead',
+              title: '评估多队列批次校正与稳健 FDR 管线重构',
+              summary: '已完成查重与排除记忆核验（未命中拒绝概念）。范围跨多模块且存在迷雾，建议显式升格。',
+              status: 'needs-triage', // 'needs-triage' | 'needs-info' | 'ready-for-agent' | 'promoted'
+              triageRole: 'research-lead',
+              dedupChecked: false,
+              x: 40,
+              y: 368,
+            },
+
+            // --- Frame 2: Wayfinder Map ---
+            'D-01': {
+              id: 'D-01',
+              frameId: 'frame-map',
+              category: 'work-item',
+              kind: 'decision',
+              decisionType: 'research',
+              kicker: '决策票 · research (AFK)',
+              title: '调研：DESeq2 / limma-voom 批次协变量数值基准',
+              summary: 'Fresh 子代理已并行完成并归档至 research/batch-covariates.md，自动结案并写入地图索引。',
+              status: 'closed',
+              claimedBy: 'subagent-research',
+              x: 560,
+              y: 158,
+            },
+            'D-02': {
+              id: 'D-02',
+              frameId: 'frame-map',
+              category: 'work-item',
+              kind: 'decision',
+              decisionType: 'grilling',
+              kicker: '决策票 · grilling (HITL)',
+              title: '决策：样本质量门控阈值与批次基线术语定义',
+              summary: '单节点单连续会话内联多轮问答；拍板后原子写入 GLOSSARY.md 并挂出回执条。',
+              status: 'open',
+              claimedBy: null,
+              tokens: 96000,
+              grillingRound: 2,
+              pastRounds: ['第 1 轮已决：拒绝静默丢弃低质量样本，必须输出审计清单'],
+              pendingQuestion: {
+                q: 'Q1：新术语「批次校正基线」是否改写既有「批次基线」定义？Q2：低覆盖度阈值默认 5x 还是 10x？',
+                recommendation: '推荐：新增独立术语「稳健批次基线（Robust Batch Baseline）」避免冲突；阈值默认 10x 并允许参数覆盖。',
+                conflictDetected: false,
+              },
+              glossaryReceipt: null,
+              x: 1030,
+              y: 164,
+            },
+            'D-03': {
+              id: 'D-03',
+              frameId: 'frame-map',
+              category: 'work-item',
+              kind: 'decision',
+              decisionType: 'grilling',
+              kicker: '决策票 · grilling (HITL)',
+              title: '决策：跨实验室样本元数据最小字段契约',
+              summary: '等待外部合作者确认临床表型字段（已挂接发现问卷 QST-01），回收显式升格后解阻。',
+              status: 'open',
+              claimedBy: null,
+              waitingQuestionnaireId: 'QST-01',
+              x: 1030,
+              y: 536,
+            },
+            'T-02': {
+              id: 'T-02',
+              frameId: 'frame-map',
+              category: 'thought',
+              kind: 'thought',
+              kicker: '旁路思维节点 · 非阻塞',
+              title: '追问：对比 ComBat-seq 与设计矩阵协变量的耗时',
+              summary: '从 D-02 向右拉出的自由发散卡，不阻塞地图收口，可按需显式升格为雾区或决策票。',
+              status: 'open',
+              x: 560,
+              y: 536,
+            },
+
+            // --- Frame 3: Spec & Execution Slices ---
+            'S-01': {
+              id: 'S-01',
+              frameId: 'frame-spec',
+              category: 'work-item',
+              kind: 'slice',
+              slicePattern: 'expand',
+              kicker: '执行切片 01 · expand',
+              title: '扩展批次元数据 schema 与确定性 sha256 校验器',
+              summary: '代码/管线切片：刹车 1 跑验证接缝测试 + lint；支持模拟 2 轮熔断。',
+              status: 'open', // 'open' | 'running' | 'paused_retry' | 'paused_conflict' | 'awaiting_user_skill' | 'brake2' | 'brake3' | 'done'
+              claimedBy: null,
+              retryCount: 0,
+              brakes: { b1: 'idle', b2: 'idle', b3: 'idle' },
+              x: 1590,
+              y: 164,
+            },
+            'S-02': {
+              id: 'S-02',
+              frameId: 'frame-spec',
+              category: 'work-item',
+              kind: 'slice',
+              slicePattern: 'migrate',
+              kicker: '执行切片 02 · migrate · user-only',
+              title: '生成出版级批次校正前后对比火山图（/paper-plot）',
+              summary: '绑定 user-only 科研专项技能 /paper-plot：并发调度到此必须停在人工触发门禁。',
+              status: 'open',
+              claimedBy: null,
+              requiresUserSkill: '/paper-plot',
+              userSkillTriggered: false,
+              brakes: { b1: 'idle', b2: 'idle', b3: 'idle' },
+              x: 1590,
+              y: 416,
+            },
+            'S-03': {
+              id: 'S-03',
+              frameId: 'frame-spec',
+              category: 'work-item',
+              kind: 'slice',
+              slicePattern: 'contract',
+              kicker: '执行切片 03 · contract',
+              title: '切换主分析入口至稳健批次管线并清理旧兼容层',
+              summary: '被 S-01、S-02 阻塞；前序合入后实时亮起为新前沿，支持模拟局部合并冲突隔离。',
+              status: 'open',
+              claimedBy: null,
+              conflictFiles: [],
+              brakes: { b1: 'idle', b2: 'idle', b3: 'idle' },
+              x: 2070,
+              y: 164,
+            },
+            'PR-01': {
+              id: 'PR-01',
+              frameId: 'frame-spec',
+              category: 'artifact',
+              kind: 'delivery',
+              kicker: '交付证据摘要 · /pr (Show-Me)',
+              title: '阶段交付证据摘要：稳健差异表达管线 v2',
+              summary: 'Markdown 真源 (.phytory/artifacts/deliveries/robust-de-v2.md) + 无头受控 Show-Me 视图。',
+              status: 'pending', // 'pending' | 'ready' | 'merged'
+              gateType: 'two-way',
+              blastRadius: '2 个下游分析脚本 + Figure 2B 火山图主张',
+              brake2DualAxis: {
+                standards: '通过（无 Fowler 坏味道，遵循 CODING_STANDARDS.md）',
+                spec: '通过（完全命中冻结验证接缝与 data_sha256 校验）',
+              },
+              x: 2070,
+              y: 468,
+            },
+
+            // --- Frame 4: Coexisting Diagnostic & Collaboration Branches (Q3 Stress Test) ---
+            'DIAG-01': {
+              id: 'DIAG-01',
+              frameId: 'frame-ext',
+              category: 'work-item',
+              kind: 'diagnostic',
+              kicker: '故障诊断环 · /diagnosing-bugs',
+              title: '诊断：低深度样本在 log2FC 归一化时出现 NaN 漂移',
+              summary: '单节点内联六阶段步进；Phase 1 未录得实跑变红命令前硬阻断进入 Phase 2/3。',
+              status: 'open',
+              phase: 1, // 1..6
+              redReproRecorded: false,
+              hypotheses: [
+                'H1：零计数伪计数偏移在批次均值归零后触发 log(0)',
+                'H2：样本权重向量存在未过滤 NA 值',
+                'H3：BLAS 多线程浮点归约非确定性舍入',
+              ],
+              seamMissingNoted: false,
+              redactedCount: 2,
+              x: 560,
+              y: 944,
+            },
+            'QST-01': {
+              id: 'QST-01',
+              frameId: 'frame-ext',
+              category: 'artifact',
+              kind: 'questionnaire',
+              kicker: '发现问卷 · /to-questionnaire',
+              title: '外部合作者问卷：队列 B 临床批次表型字段确认',
+              summary: '落盘 .phytory/artifacts/questionnaires/cohort-b.md；回收后须显式升格，不静默改写 D-03。',
+              status: 'sent', // 'drafted' | 'sent' | 'returned' | 'processed'
+              returnedFacts: '',
+              x: 1030,
+              y: 944,
+            },
+            'TEACH-01': {
+              id: 'TEACH-01',
+              frameId: 'frame-ext',
+              category: 'artifact',
+              kind: 'teach',
+              kicker: '状态化学习工作区 · /teach',
+              title: '学习分支：经验贝叶斯方差收缩与负二项 GLM',
+              summary: '非阻塞旁支（永不进依赖图）。离线 HTML 沙箱课节 + 局部词表，仅支持人工显式升格入根术语表。',
+              status: 'active',
+              zpdNext: '第 02 课：DESeq2 离散度先验收缩图解（离线沙箱）',
+              localTerms: ['经验贝叶斯收缩（Empirical Bayes Shrinkage）'],
+              promotedTerm: false,
+              x: 1500,
+              y: 944,
+            },
+            'WIZ-01': {
+              id: 'WIZ-01',
+              frameId: 'frame-ext',
+              category: 'artifact',
+              kind: 'wizard',
+              kicker: '人工向导 · /wizard (ADR-0005)',
+              title: '向导：配置 NCBI GEO API 密钥与本地 .env 隔离',
+              summary: '桌面分步抽屉 + 同源 template.sh。密钥零经手（宿主直写，LLM 零明文）+ .gitignore 防误入库门禁。',
+              status: 'open', // 'open' | 'done'
+              step: 1,
+              gitignoreProtected: false,
+              secretSavedByHost: false,
+              x: 1970,
+              y: 944,
+            },
+            'RETRO-01': {
+              id: 'RETRO-01',
+              frameId: 'frame-ext',
+              category: 'artifact',
+              kind: 'retro',
+              kicker: '复盘改进项 · /retro',
+              title: '阶段复盘：将 NaN 漂移检测沉淀为刹车 1 确定性门禁',
+              summary: '逐条勾选 diff 提案后原子回写；确定性脚本挂接刹车 1 沙箱，不静默改写 .git/hooks。',
+              status: 'open', // 'open' | 'applied'
+              proposals: [
+                { id: 'P1', severity: '高', kind: '确定性门禁', text: '新增 .phytory/checks/check-no-nan.py 挂接刹车 1 沙箱', checked: true },
+                { id: 'P2', severity: '中', kind: '工作区百科', text: '记录 ComBat-seq 与协变量设计矩阵适用边界', checked: true },
+              ],
+              x: 1500,
+              y: 1200,
+            },
+            'COS-01': {
+              id: 'COS-01',
+              frameId: 'frame-ext',
+              category: 'artifact',
+              kind: 'cos',
+              kicker: '长程主控台 · /chief-of-staff',
+              title: '工作区主控台（单例钉选 · 非阻塞）',
+              summary: '自动委派只读巡检/Wiki Lint；写态推进与 user-only 技能必须呈建议卡由人类点击批准。',
+              status: 'active',
+              tokens: 132000,
+              pendingSuggestion: '建议卡：全部切片就绪后，是否由你手动触发 /to-tickets 或 /implement-spec？',
+              rolledOver: false,
+              x: 40,
+              y: 944,
+            },
+          },
+
+          // Edges: 'dependency' | 'thought' | 'provenance'
+          edges: [
+            { id: 'e-t1-tr1', from: 'T-01', to: 'TR-01', kind: 'provenance', label: '显式升格' },
+            { id: 'e-d1-d2', from: 'D-01', to: 'D-02', kind: 'dependency', label: '前置调研' },
+            { id: 'e-d2-t2', from: 'D-02', to: 'T-02', kind: 'thought', label: '旁路追问' },
+            { id: 'e-s1-s3', from: 'S-01', to: 'S-03', kind: 'dependency', label: 'blocked_by' },
+            { id: 'e-s2-s3', from: 'S-02', to: 'S-03', kind: 'dependency', label: 'blocked_by' },
+            { id: 'e-s3-pr1', from: 'S-03', to: 'PR-01', kind: 'provenance', label: '交付证据' },
+            { id: 'e-d3-qst', from: 'D-03', to: 'QST-01', kind: 'provenance', label: '外部征询' },
+            { id: 'e-d2-teach', from: 'D-02', to: 'TEACH-01', kind: 'provenance', label: '非阻塞补课' },
+            { id: 'e-pr1-retro', from: 'PR-01', to: 'RETRO-01', kind: 'provenance', label: '复盘沉淀' },
+          ],
+
+          // Spatial Frames
+          frames: [
+            { id: 'frame-triage', kind: 'triage', title: '1. 入口路由与接诊池（/ask-phytory & /triage）', x: 16, y: 20, w: 460, h: 820 },
+            { id: 'frame-map', kind: 'map', title: '2. 探索地图：多组学差异表达管线重构（/wayfinder）', x: 524, y: 20, w: 970, h: 820 },
+            { id: 'frame-spec', kind: 'spec', title: '3. 规格与并发执行切片图（/to-spec → /to-tickets → /implement-spec → /pr）', x: 1542, y: 20, w: 990, h: 820 },
+            { id: 'frame-ext', kind: 'ext', title: '4. 故障诊断环、人机协作与长程主控共存区（降噪压力验证）', x: 16, y: 876, w: 2516, h: 590 },
+          ],
+
+          logs: [
+            '初始化完成：桌面 1440px 画布已载入 4 个区域框与 16 张典型节点（工作档 work · 100%）。',
+          ],
+          lastToast: null,
+          pendingBoundary: null,
+        };
+      }
+
+      function computeBlockedMap(state) {
+        const blockedBy = {};
+        for (const edge of state.edges) {
+          if (edge.kind !== 'dependency') continue;
+          const src = state.nodes[edge.from];
+          const dst = state.nodes[edge.to];
+          if (!src || !dst) continue;
+          const srcDone = src.status === 'closed' || src.status === 'done';
+          if (!srcDone) {
+            if (!blockedBy[dst.id]) blockedBy[dst.id] = [];
+            blockedBy[dst.id].push(src.id);
+          }
+        }
+        // D-03 also waits on external questionnaire if not yet processed
+        const d3 = state.nodes['D-03'];
+        const qst = state.nodes['QST-01'];
+        if (d3 && d3.status === 'open' && qst && qst.status !== 'processed') {
+          if (!blockedBy['D-03']) blockedBy['D-03'] = [];
+          blockedBy['D-03'].push('QST-01(待回收升格)');
+        }
+        return blockedBy;
+      }
+
+      function computeFrontierIds(state) {
+        const blockedMap = computeBlockedMap(state);
+        const ids = [];
+        for (const node of Object.values(state.nodes)) {
+          if (node.category !== 'work-item') continue;
+          if (node.kind === 'decision' && node.status === 'open' && !node.claimedBy && !(blockedMap[node.id]?.length)) {
+            ids.push(node.id);
+          }
+          if (node.kind === 'slice' && node.status === 'open' && !node.claimedBy && !(blockedMap[node.id]?.length)) {
+            ids.push(node.id);
+          }
+        }
+        return ids;
+      }
+
+      function countRunningSlices(state) {
+        return Object.values(state.nodes).filter(n => n.kind === 'slice' && n.status === 'running').length;
+      }
+
+      function computeAttentionNodes(state) {
+        return Object.values(state.nodes).filter(n =>
+          n.status === 'paused_retry'
+          || n.status === 'paused_conflict'
+          || n.status === 'awaiting_user_skill'
+          || n.status === 'brake3'
+          || (n.kind === 'diagnostic' && n.status === 'open' && !n.redReproRecorded)
+          || (n.kind === 'delivery' && n.status === 'ready')
+        );
+      }
+
+      function computeEdgePath(srcRect, dstRect) {
+        // Validated in #11: coaxial 50% ports, prefers horizontal gap channel on backward diagonals
+        const sx = srcRect.x + srcRect.w;
+        const sy = srcRect.y + srcRect.h / 2;
+        const tx = dstRect.x;
+        const ty = dstRect.y + dstRect.h / 2;
+
+        if (tx >= sx + 28) {
+          const dx = Math.max(48, (tx - sx) * 0.45);
+          return `M ${sx} ${sy} C ${sx + dx} ${sy}, ${tx - dx} ${ty}, ${tx} ${ty}`;
+        }
+
+        // Backward or vertical connection: route cleanly through gap channel if non-overlapping vertically
+        const srcBottom = srcRect.y + srcRect.h;
+        const dstBottom = dstRect.y + dstRect.h;
+        if (dstRect.y > srcBottom + 24) {
+          const midY = (srcBottom + dstRect.y) / 2;
+          return `M ${sx} ${sy} C ${sx + 40} ${sy}, ${sx + 40} ${midY}, ${(sx + tx) / 2} ${midY} S ${tx - 40} ${ty}, ${tx} ${ty}`;
+        }
+        if (srcRect.y > dstBottom + 24) {
+          const midY = (dstBottom + srcRect.y) / 2;
+          return `M ${sx} ${sy} C ${sx + 40} ${sy}, ${sx + 40} ${midY}, ${(sx + tx) / 2} ${midY} S ${tx - 40} ${ty}, ${tx} ${ty}`;
+        }
+        const loopY = Math.min(srcRect.y, dstRect.y) - 36;
+        return `M ${sx} ${sy} C ${sx + 56} ${sy}, ${sx + 56} ${loopY}, ${(sx + tx) / 2} ${loopY} S ${tx - 56} ${ty}, ${tx} ${ty}`;
+      }
+
+      function clone(obj) {
+        return JSON.parse(JSON.stringify(obj));
+      }
+
+      function pushLog(s, msg) {
+        s.logs.unshift(msg);
+        if (s.logs.length > 26) s.logs.pop();
+      }
+
+      function reduce(prevState, action) {
+        const s = clone(prevState);
+        s.lastToast = null;
+
+        switch (action.type) {
+          case 'RESET':
+            return createInitialState();
+
+          case 'SET_ZOOM': {
+            const z = clamp(action.zoom, ZOOM_MIN, ZOOM_MAX);
+            const nextTier = computeNextZoomTier(s.tier, z);
+            const changedTier = nextTier !== s.tier;
+            s.zoom = z;
+            s.tier = nextTier;
+            if (action.pan) s.pan = action.pan;
+            if (changedTier) {
+              pushLog(s, `语义缩放切换：${nextTier === 'overview' ? '进入概览档 overview（卡片收束为单行紧凑形态、区域框标题抬升）' : '回到工作档 work（展开完整内联交互区）'}（缩放 ${Math.round(z * 100)}%）。`);
+            }
+            return s;
+          }
+
+          case 'SET_PAN':
+            s.pan = { x: action.x, y: action.y };
+            return s;
+
+          case 'SET_LENS':
+            s.lens = action.lens;
+            pushLog(s, `切换降噪视图：${action.lens === 'all' ? '全量共存' : action.lens === 'frontier' ? '前沿聚光（旁支降饱和）' : '旁支收束（非阻塞扩展分支折为胶囊）'}。`);
+            return s;
+
+          case 'TOGGLE_SATELLITE':
+            s.expandedSatellites[action.nodeId] = !s.expandedSatellites[action.nodeId];
+            return s;
+
+          case 'SELECT_NODE':
+            s.selectedId = action.nodeId;
+            if (action.openInspector) s.drawerTab = 'inspector';
+            return s;
+
+          case 'SET_DRAWER_TAB':
+            s.drawerTab = action.tab;
+            return s;
+
+          case 'SET_SCENARIO':
+            s.activeScenarioId = action.scenarioId;
+            return s;
+
+          case 'MARK_STEP_DONE':
+            s.scenarioStepDone[action.stepKey] = true;
+            return s;
+
+          // --- Question 1: Routing -> Triage -> Wayfinder -> Grilling -> Spec -> Tickets ---
+          case 'TRIAGE_DEDUP_AND_PROMOTE': {
+            const tr = s.nodes['TR-01'];
+            tr.dedupChecked = true;
+            tr.status = 'promoted';
+            tr.summary = '已核验无重复实现与排除记忆冲突 → 显式升格为探索地图 MAP-01，原接诊单关闭并保留非阻塞溯源引用边。';
+            if (!s.edges.some(e => e.id === 'e-tr1-d1')) {
+              s.edges.push({ id: 'e-tr1-d1', from: 'TR-01', to: 'D-01', kind: 'provenance', label: '升格入图' });
+            }
+            s.selectedId = 'TR-01';
+            s.lastToast = '接诊单 TR-01 已查重并显式升格为探索地图（保留非阻塞溯源引用边）。';
+            pushLog(s, '【/triage】接诊单 TR-01 完成查重与排除记忆比对，非破坏性显式升格至探索地图 MAP-01。');
+            return s;
+          }
+
+          case 'SPAWN_RESEARCH_THOUGHT': {
+            if (!s.nodes['T-03']) {
+              s.nodes['T-03'] = {
+                id: 'T-03',
+                frameId: 'frame-triage',
+                category: 'thought',
+                kind: 'thought',
+                kicker: '科研专项技能 · /lit-review',
+                title: '文献审计：近期 RNA-seq 批次效应基准综述',
+                summary: '由 /ask-phytory 动作卡在右侧派生的自由思维节点，不污染工作项依赖图。',
+                status: 'open',
+                x: 40,
+                y: 560,
+              };
+              s.edges.push({ id: 'e-t1-t3', from: 'T-01', to: 'T-03', kind: 'thought', label: '文献旁路' });
+              s.selectedId = 'T-03';
+              s.lastToast = '已通过 /ask-phytory 派生自由思维节点（/lit-review），不进入依赖计算。';
+              pushLog(s, '【/ask-phytory】点击科研专项入口，派生思维节点 T-03（思维分支边，非阻塞）。');
+            }
+            return s;
+          }
+
+          case 'GRADUATE_FOG': {
+            const idx = s.mapMeta.fogItems.findIndex(f => f.id === action.fogId);
+            if (idx < 0) return s;
+            const [fog] = s.mapMeta.fogItems.splice(idx, 1);
+            const existingDecisions = Object.keys(s.nodes).filter(k => k.startsWith('D-')).length;
+            const newId = `D-0${existingDecisions + 1}`;
+            const extraOffset = Math.max(0, existingDecisions - 3) * 114;
+            s.nodes[newId] = {
+              id: newId,
+              frameId: 'frame-map',
+              category: 'work-item',
+              kind: 'decision',
+              decisionType: 'grilling',
+              kicker: '决策票 · 雾区毕业',
+              title: `决策：${fog.text}`,
+              summary: '由探索地图迷雾区原子毕业为正式决策票，并自动从 map.md 雾区清除。',
+              status: 'open',
+              claimedBy: null,
+              x: 560,
+              y: 296 + extraOffset,
+            };
+            s.edges.push({ id: `e-d1-${newId}`, from: 'D-01', to: newId, kind: 'dependency', label: '前置调研' });
+            s.selectedId = newId;
+            s.lastToast = `迷雾条目已原子毕业为决策票 ${newId}，并从迷雾区清除。`;
+            pushLog(s, `【/wayfinder】迷雾区「${fog.text}」原子毕业为决策票 ${newId}。`);
+            return s;
+          }
+
+          case 'MOVE_FOG_TO_OOS': {
+            const idx = s.mapMeta.fogItems.findIndex(f => f.id === action.fogId);
+            if (idx < 0) return s;
+            const [fog] = s.mapMeta.fogItems.splice(idx, 1);
+            s.mapMeta.outOfScopeItems.push({ id: `OOS-${s.mapMeta.outOfScopeItems.length + 1}`, text: fog.text });
+            s.outOfScopeMemory.push({ concept: fog.text.slice(0, 18), reason: '从探索地图迷雾区划入超出范围', ref: 'MAP-01' });
+            s.lastToast = '已划入「超出范围」并同步记录至排除记忆，不进入 Decisions so far。';
+            pushLog(s, `【/wayfinder】「${fog.text}」划入超出范围，不计入已决路线。`);
+            return s;
+          }
+
+          case 'SIMULATE_GLOSSARY_CONFLICT': {
+            const d2 = s.nodes['D-02'];
+            if (d2.status === 'closed') return s;
+            d2.pendingQuestion.conflictDetected = true;
+            s.selectedId = 'D-02';
+            s.lastToast = '检测到既有术语定义冲突：已触发红框硬拦截，须用户当轮明确授权。';
+            pushLog(s, '【domain-modeling】检测到修订既有术语「批次校正基线」冲突，触发当轮硬拦截。');
+            return s;
+          }
+
+          case 'ACCEPT_GRILLING_ROUND': {
+            const d2 = s.nodes['D-02'];
+            if (d2.status === 'closed') return s;
+            d2.claimedBy = 'GoooIce';
+            d2.status = 'closed';
+            d2.tokens = 124000;
+            d2.pastRounds.push('第 2 轮已决：定名「稳健批次基线」+ 10x 默认覆写阈值，原子落盘 GLOSSARY.md');
+            d2.pendingQuestion = null;
+            d2.glossaryReceipt = {
+              file: 'GLOSSARY.md',
+              added: '稳健批次基线（Robust Batch Baseline）',
+              avoid: '临时基线、硬阈值基线',
+              reverted: false,
+            };
+            s.glossaryTerms.push({
+              term: '稳健批次基线（Robust Batch Baseline）',
+              avoid: '临时基线、硬阈值基线',
+              source: 'D-02 内联回执',
+            });
+            s.mapMeta.phaseBoundaryVisible = true;
+            s.selectedId = 'D-02';
+            s.lastToast = 'D-02 本轮拍板并结案；GLOSSARY.md 已原子落盘并挂出内联回执条。';
+            pushLog(s, '【grilling + domain-modeling】D-02 单节点多轮问答收口结案，内联落盘 GLOSSARY.md（无二次弹窗）。');
+            return s;
+          }
+
+          case 'REVERT_GLOSSARY_RECEIPT': {
+            const d2 = s.nodes['D-02'];
+            if (d2.glossaryReceipt && !d2.glossaryReceipt.reverted) {
+              d2.glossaryReceipt.reverted = true;
+              s.glossaryTerms = s.glossaryTerms.filter(t => !t.term.startsWith('稳健批次基线'));
+              s.lastToast = '已一键撤回本次 GLOSSARY.md 自动落盘改动。';
+              pushLog(s, '【domain-modeling】用户通过内联回执条一键撤回 GLOSSARY.md 新增词条。');
+            }
+            return s;
+          }
+
+          case 'TRY_TO_SPEC': {
+            const openDecisions = Object.values(s.nodes).filter(n => n.kind === 'decision' && n.status !== 'closed');
+            if (openDecisions.length > 0 && !action.allowPartial) {
+              s.lastToast = `阻断：探索地图尚有 ${openDecisions.length} 张未关决策票（${openDecisions.map(d => d.id).join('、')}），须先收口或显式确认局部子集。`;
+              pushLog(s, `【/to-spec】检测到未关决策票 ${openDecisions.map(d => d.id).join('、')}，默认阻断锁稿（禁止仅凭单行摘要成稿）。`);
+              return s;
+            }
+            s.specMeta.status = 'seam_confirm';
+            s.mapMeta.handedOffSpecId = 'SPEC-01';
+            s.mapMeta.phaseBoundaryVisible = true;
+            s.selectedId = 'S-01';
+            s.lastToast = '已无损通读全部已结案决策票，请完成唯一交互确认点：验证接缝确认。';
+            pushLog(s, '【/to-spec】Fresh 会话通读已结案决策票全文，进入验证接缝确认态。');
+            return s;
+          }
+
+          case 'LOCK_SPEC_SEAM': {
+            s.specMeta.status = 'locked';
+            s.specMeta.ticketsQuizPending = true;
+            s.lastToast = '验证接缝已确认！SPEC-01 转为 locked 态，可启动 /to-tickets Quiz。';
+            pushLog(s, '【/to-spec】验证接缝确认通过，.phytory/work/specs/robust-de-v2/spec.md 锁稿。');
+            return s;
+          }
+
+          case 'MATERIALIZE_TICKETS': {
+            s.specMeta.status = 'locked';
+            s.specMeta.ticketsQuizPending = false;
+            s.specMeta.ticketsMaterialized = true;
+            s.lastToast = '/to-tickets Quiz 拍板完成：两阶段 DAG 落盘（expand → migrate → contract），前沿 S-01 / S-02 已高亮。';
+            pushLog(s, '【/to-tickets】Quiz 拍板后两阶段写入 3 张执行切片与 blocked_by 边（环检测通过，零接诊标签）。');
+            return s;
+          }
+
+          // --- Question 2: Parallel Execution, Three Brakes, user-only Gate, Delivery Brief ---
+          case 'TOGGLE_ISOLATION_TRACK': {
+            s.isolationTrack = s.isolationTrack === 'git-worktree' ? 'non-git-sandbox' : 'git-worktree';
+            s.lastToast = `执行隔离轨道切换为：${s.isolationTrack === 'git-worktree' ? 'Git Worktree 集成分支' : '非 Git 沙箱 cwd (.phytory/runtime/runs/)'}`;
+            pushLog(s, `【ADR-0004】切换隔离轨道：${s.isolationTrack}。`);
+            return s;
+          }
+
+          case 'START_IMPLEMENT_SPEC': {
+            s.specMeta.status = 'locked';
+            s.specMeta.ticketsMaterialized = true;
+            const s1 = s.nodes['S-01'];
+            const s2 = s.nodes['S-02'];
+            if (s1.status === 'open') {
+              s1.status = 'running';
+              s1.claimedBy = 'subagent-s01';
+              s1.brakes.b1 = 'active';
+            }
+            if (s2.status === 'open') {
+              // S-02 binds user-only /paper-plot -> MUST stop at human click gate!
+              s2.status = 'awaiting_user_skill';
+              s2.claimedBy = 'pending-human-click';
+            }
+            s.selectedId = 'S-02';
+            s.lastToast = '前沿并发启动：S-01 在隔离轨道运行刹车 1；S-02 命中 user-only /paper-plot 停在人工点击门禁。';
+            pushLog(s, '【/implement-spec】并发调度前沿（上限 3）：S-01 进入沙箱运行；S-02 严守 user-only 红线停在人工触发态。');
+            return s;
+          }
+
+          case 'TRIGGER_USER_ONLY_SKILL': {
+            const s2 = s.nodes['S-02'];
+            s2.userSkillTriggered = true;
+            s2.status = 'done';
+            s2.claimedBy = 'GoooIce';
+            s2.brakes = { b1: 'pass', b2: 'pass', b3: 'pass' };
+            s.selectedId = 'S-02';
+            s.lastToast = '用户显式触发 /paper-plot 完成：S-02 通过科研确定性校验（data_sha256 + 零占位符）并合入集成分支。';
+            pushLog(s, '【user-only 门禁】用户手动点击启动 /paper-plot，S-02 通过刹车 1/科研复核并结案。');
+            return s;
+          }
+
+          case 'SIMULATE_BRAKE1_FUSE': {
+            const s1 = s.nodes['S-01'];
+            s1.retryCount = Math.min(MAX_RETRY_ROUNDS, s1.retryCount + 1);
+            if (s1.retryCount >= MAX_RETRY_ROUNDS) {
+              s1.status = 'paused_retry';
+              s1.brakes.b1 = 'fail';
+              s.lastToast = 'S-01 刹车 1 返修达 2 轮硬上限，已触发熔断停在「待人工介入」（绝不静默跳过门禁）。';
+              pushLog(s, '【三道刹车】S-01 刹车 1 连续 2 轮失败触发熔断，释放子代理交由顶层会话人工接管。');
+            } else {
+              s1.status = 'running';
+              s1.brakes.b1 = 'fail';
+              s.lastToast = `S-01 刹车 1 第 ${s1.retryCount}/2 轮未过（类型/契约校验），已自动派发 Fresh 返修。`;
+              pushLog(s, `【三道刹车】S-01 刹车 1 第 ${s1.retryCount}/2 轮失败，自动返修中。`);
+            }
+            s.selectedId = 'S-01';
+            return s;
+          }
+
+          case 'PASS_S1_AND_UNBLOCK_S3': {
+            const s1 = s.nodes['S-01'];
+            s1.status = 'done';
+            s1.claimedBy = 'subagent-s01';
+            s1.brakes = { b1: 'pass', b2: 'pass', b3: 'pass' };
+            s.selectedId = 'S-03';
+            const s2Done = s.nodes['S-02'].status === 'done';
+            s.lastToast = s2Done
+              ? 'S-01 已合入！所有前置完成，S-03 实时解除 blocked 并点亮成为新前沿。'
+              : 'S-01 已合入集成分支（S-03 仍待 S-02 完成即可解阻）。';
+            pushLog(s, '【/implement-spec】S-01 通过刹车 1 并由独立 merger 合入集成分支，重算前沿。');
+            return s;
+          }
+
+          case 'SIMULATE_S3_CONFLICT': {
+            const s3 = s.nodes['S-03'];
+            s3.status = 'paused_conflict';
+            s3.conflictFiles = ['pipeline/de_runner.py', 'workbench/contracts/de-schema.json'];
+            s.selectedId = 'S-03';
+            s.lastToast = 'S-03 触发合并/目标路径冲突：仅局部暂停 S-03，其余无依赖切片不受中断。';
+            pushLog(s, '【冲突隔离】S-03 命中局部合并冲突（2 个文件），其余并发槽位保持隔离运行。');
+            return s;
+          }
+
+          case 'COMPLETE_S3_AND_EMIT_PR': {
+            const s3 = s.nodes['S-03'];
+            s3.status = 'done';
+            s3.conflictFiles = [];
+            s3.brakes = { b1: 'pass', b2: 'pass', b3: 'active' };
+            s.nodes['S-01'].status = 'done';
+            s.nodes['S-01'].brakes = { b1: 'pass', b2: 'pass', b3: 'pass' };
+            s.nodes['S-02'].status = 'done';
+            s.nodes['S-02'].brakes = { b1: 'pass', b2: 'pass', b3: 'pass' };
+            s.nodes['PR-01'].status = 'ready';
+            s.selectedId = 'PR-01';
+            s.lastToast = '整份规格通过刹车 1 + 刹车 2 冷眼双轴复核，已自动成稿 /pr 交付证据摘要进入刹车 3 签收。';
+            pushLog(s, '【刹车 2 → 刹车 3】冷眼双轴（Standards/Spec 严格分栏）通过，emit_delivery_brief 生成 Show-Me 交付证据摘要。');
+            return s;
+          }
+
+          case 'MERGE_DELIVERY_TO_BASE': {
+            s.nodes['PR-01'].status = 'merged';
+            s.nodes['S-03'].brakes.b3 = 'pass';
+            s.specMeta.status = 'done';
+            s.specMeta.mergedToBase = true;
+            s.selectedId = 'PR-01';
+            s.lastToast = '已通过边界确认合入基础分支并清理临时 worktree / 运行目录！';
+            pushLog(s, '【刹车 3 签收】用户通过边界确认合入主分支，SPEC-01 结案，运行时目录已清理。');
+            return s;
+          }
+
+          // --- Question 3: Diagnostic Loop, Questionnaire, Teach, Wizard, Retro, Chief of Staff ---
+          case 'DIAG_TRY_ADVANCE': {
+            const diag = s.nodes['DIAG-01'];
+            if (diag.phase === 1 && !diag.redReproRecorded) {
+              s.lastToast = 'Phase 1 硬门禁阻断：未录得至少 1 条实跑变红复现输出，禁止跳入 Phase 2/3！';
+              pushLog(s, '【/diagnosing-bugs】Phase 1 硬门禁拦截：必须先录得实跑变红命令输出。');
+              s.selectedId = 'DIAG-01';
+              return s;
+            }
+            if (diag.phase < 6) {
+              diag.phase += 1;
+              if (diag.phase === 6) diag.status = 'done';
+              s.lastToast = `故障诊断环推进至 Phase ${diag.phase}${diag.phase === 6 ? '（清理 [DEBUG] 探针并闭环）' : ''}。`;
+              pushLog(s, `【/diagnosing-bugs】DIAG-01 推进至 Phase ${diag.phase}（已应用双重脱敏 <REDACTED>）。`);
+            }
+            s.selectedId = 'DIAG-01';
+            return s;
+          }
+
+          case 'DIAG_RECORD_RED': {
+            const diag = s.nodes['DIAG-01'];
+            diag.redReproRecorded = true;
+            diag.phase = 2;
+            s.selectedId = 'DIAG-01';
+            s.lastToast = '已录得实跑变红复现（pytest -k test_low_depth_nan -> FAILED），解锁 Phase 2–6。';
+            pushLog(s, '【/diagnosing-bugs】Phase 1 变红证据已落盘（敏感路径已脱敏为 <REDACTED>），解锁 Phase 2。');
+            return s;
+          }
+
+          case 'DIAG_NOTE_MISSING_SEAM': {
+            const diag = s.nodes['DIAG-01'];
+            diag.seamMissingNoted = true;
+            s.selectedId = 'DIAG-01';
+            s.lastToast = '已留档「接缝缺失架构发现」（拒绝写浅层假测试），支持一键跳转 /improve-codebase-architecture。';
+            pushLog(s, '【/diagnosing-bugs】Phase 5 记录接缝缺失架构发现，显式指向 /improve-codebase-architecture。');
+            return s;
+          }
+
+          case 'QST_ADVANCE': {
+            const qst = s.nodes['QST-01'];
+            if (qst.status === 'sent') {
+              qst.status = 'returned';
+              qst.returnedFacts = '合作者回填：队列 B 必含 batch_id / center_code / rin_score 3 字段，缺失样本自动标 NA。';
+              s.lastToast = '发现问卷 QST-01 已回收！请人工审阅解析事实后点击「显式升格解阻 D-03」。';
+              pushLog(s, '【/to-questionnaire】回收合作者填答并解析事实（严禁静默修改 D-03）。');
+            } else if (qst.status === 'returned') {
+              qst.status = 'processed';
+              const d3 = s.nodes['D-03'];
+              d3.summary = '已接收 QST-01 显式升格事实（batch_id / center_code / rin_score），解除阻塞进入前沿！';
+              s.wikiEntries.unshift({ date: '2026-11-29', anchor: 'qst:cohort-b', summary: '确认队列 B 临床批次 3 项必填字段' });
+              s.lastToast = '显式升格完成：D-03 已解除阻塞亮起成为新前沿，同步写入工作区百科！';
+              pushLog(s, '【/to-questionnaire】用户显式升格 QST-01 回收结果 → D-03 解阻进入前沿。');
+            }
+            s.selectedId = 'QST-01';
+            return s;
+          }
+
+          case 'TEACH_PROMOTE_TERM': {
+            const teach = s.nodes['TEACH-01'];
+            if (!teach.promotedTerm) {
+              teach.promotedTerm = true;
+              s.glossaryTerms.push({
+                term: '经验贝叶斯收缩（Empirical Bayes Shrinkage）',
+                avoid: '经验平滑',
+                source: 'TEACH-01 显式升格',
+              });
+              s.lastToast = '已将学习工作区已掌握词条经冲突校验后显式升格入根 GLOSSARY.md。';
+              pushLog(s, '【/teach】局部词表词条经人工显式升格并入根 GLOSSARY.md（默认严格隔离）。');
+            }
+            s.selectedId = 'TEACH-01';
+            return s;
+          }
+
+          case 'WIZARD_FIX_GITIGNORE': {
+            const wiz = s.nodes['WIZ-01'];
+            wiz.gitignoreProtected = true;
+            s.selectedId = 'WIZ-01';
+            s.drawerTab = 'inspector';
+            s.lastToast = '已一键追加 .env 至 .gitignore，解除密钥写入门禁阻断。';
+            pushLog(s, '【/wizard ADR-0005】宿主校验并补全 .gitignore 对 .env 的忽略规则。');
+            return s;
+          }
+
+          case 'WIZARD_SAVE_SECRET': {
+            const wiz = s.nodes['WIZ-01'];
+            if (!wiz.gitignoreProtected) {
+              s.lastToast = '门禁阻断：检测到 Git 工作区 .env 未被 .gitignore 忽略！请先一键补全。';
+              pushLog(s, '【/wizard ADR-0005】阻断写入 .env：工作区未配置 .gitignore 防误入库保护。');
+              s.selectedId = 'WIZ-01';
+              s.drawerTab = 'inspector';
+              return s;
+            }
+            wiz.secretSavedByHost = true;
+            wiz.step = 2;
+            wiz.status = 'done';
+            s.selectedId = 'WIZ-01';
+            s.drawerTab = 'inspector';
+            s.lastToast = '宿主直写完成（NCBI_API_KEY 已落盘 .env / credential-vault）；仅向 Agent 返回脱敏回执，LLM 零明文！';
+            pushLog(s, '【/wizard ADR-0005】密钥零经手直写成功，运行态仅留存键名清单支持无密文断点续跑。');
+            return s;
+          }
+
+          case 'RETRO_TOGGLE_PROPOSAL': {
+            const retro = s.nodes['RETRO-01'];
+            const p = retro.proposals.find(item => item.id === action.proposalId);
+            if (p) p.checked = !p.checked;
+            return s;
+          }
+
+          case 'RETRO_APPLY_CHECKED': {
+            const retro = s.nodes['RETRO-01'];
+            const count = retro.proposals.filter(p => p.checked).length;
+            retro.status = 'applied';
+            s.wikiEntries.unshift({ date: '2026-11-29', anchor: 'retro:nan-guard', summary: '将 check-no-nan.py 确定性门禁挂接刹车 1 只读沙箱' });
+            s.selectedId = 'RETRO-01';
+            s.lastToast = `已原子回写 ${count} 条已勾选复盘改进项（确定性门禁已挂接刹车 1 沙箱，未静默修改 .git/hooks）。`;
+            pushLog(s, `【/retro】逐条批准 ${count} 项改进并原子落盘，确定性门禁优先接入刹车 1。`);
+            return s;
+          }
+
+          case 'COS_ROLLOVER': {
+            const cos = s.nodes['COS-01'];
+            cos.tokens = 18000;
+            cos.rolledOver = true;
+            cos.pendingSuggestion = '已原地换入 Fresh 主控会话（旧会话归档为只读指针），等待下一步人类指令。';
+            s.wikiEntries.unshift({ date: '2026-11-29', anchor: 'handoff:cos-01', summary: '主控台 Smart Zone 滚动接续：沉淀阶段共识至工作区百科' });
+            s.selectedId = 'COS-01';
+            s.lastToast = '长程主控台已完成「Wiki 沉淀 + /handoff 滚动接续」，原地换入 Fresh 会话（未做有损 /compact）。';
+            pushLog(s, '【/chief-of-staff】执行 Wiki 沉淀 + /handoff 滚动接续，token 回落至 18k 健康区。');
+            return s;
+          }
+
+          default:
+            return s;
+        }
+      }
+
+      return {
+        ZOOM_MIN,
+        ZOOM_MAX,
+        ENTER_OVERVIEW,
+        EXIT_OVERVIEW,
+        MAX_CONCURRENT_RUNS,
+        clamp,
+        computeNextZoomTier,
+        computeArrowSize,
+        computeSmartZoneStatus,
+        createInitialState,
+        computeBlockedMap,
+        computeFrontierIds,
+        countRunningSlices,
+        computeAttentionNodes,
+        computeEdgePath,
+        reduce,
+      };
+    })();
+  </script>
+
+  <!-- =========================================================================
+       THIN THROWAWAY UI SHELL (Renders state & dispatches user actions)
+       ========================================================================= -->
+  <script>
+    (() => {
+      const L = PhytorySkillsCanvasLogic;
+      let state = L.createInitialState();
+
+      const appShell = document.getElementById('appShell');
+      const protoBanner = document.getElementById('protoBanner');
+      const tierBadge = document.getElementById('tierBadge');
+      const activityPill = document.getElementById('activityPill');
+      const activityPillText = document.getElementById('activityPillText');
+      const canvasStage = document.getElementById('canvasStage');
+      const canvasWorld = document.getElementById('canvasWorld');
+      const framesLayer = document.getElementById('framesLayer');
+      const edgesGroup = document.getElementById('edgesGroup');
+      const nodesLayer = document.getElementById('nodesLayer');
+      const rightDrawer = document.getElementById('rightDrawer');
+      const drawerContent = document.getElementById('drawerContent');
+      const hudTelemetry = document.getElementById('hudTelemetry');
+      const boundaryDialog = document.getElementById('boundaryDialog');
+      const boundaryDialogTitle = document.getElementById('boundaryDialogTitle');
+      const boundaryDialogBody = document.getElementById('boundaryDialogBody');
+      const boundaryDialogExtra = document.getElementById('boundaryDialogExtra');
+      const boundaryConfirmBtn = document.getElementById('boundaryConfirmBtn');
+      const toastRegion = document.getElementById('toastRegion');
+      const ariaLiveFallback = document.getElementById('ariaLiveFallback');
+
+      let pendingDialogAction = null;
+
+      function esc(str) {
+        return String(str ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      function announce(text) {
+        if (typeof document.ariaNotify === 'function') {
+          try { document.ariaNotify(text); return; } catch {}
+        }
+        ariaLiveFallback.textContent = '';
+        window.setTimeout(() => { ariaLiveFallback.textContent = text; }, 16);
+      }
+
+      function restackToasts() {
+        const items = [...toastRegion.querySelectorAll('.wb-toast')];
+        items.forEach((item, idx) => item.style.setProperty('--toast-idx', String(items.length - 1 - idx)));
+      }
+
+      function showToast(message) {
+        if (!message) return;
+        // Per modern-web-guidance/persistent-toast-notifications: suppress while modal dialog open
+        if (boundaryDialog.open) return;
+
+        const el = document.createElement('div');
+        el.className = 'wb-toast';
+        el.setAttribute('popover', 'manual');
+        el.innerHTML = `<span>${esc(message)}</span><button type="button" class="toast-close" aria-label="关闭通知">关闭</button>`;
+        toastRegion.appendChild(el);
+        restackToasts();
+        try { el.showPopover(); } catch { el.style.display = 'flex'; }
+        announce(message);
+
+        let timer = null;
+        const removeToast = () => {
+          if (timer) clearTimeout(timer);
+          try { el.hidePopover(); } catch {}
+          el.remove();
+          restackToasts();
+        };
+        el.querySelector('.toast-close').addEventListener('click', removeToast);
+        const startTimer = () => { timer = setTimeout(removeToast, 4600); };
+        el.addEventListener('focusin', () => { if (timer) clearTimeout(timer); });
+        el.addEventListener('focusout', startTimer);
+        el.addEventListener('mouseenter', () => { if (timer) clearTimeout(timer); });
+        el.addEventListener('mouseleave', startTimer);
+        startTimer();
+      }
+
+      function openBoundaryConfirm({ title, body, extraHtml = '', confirmLabel = '确认执行', onConfirm }) {
+        boundaryDialogTitle.textContent = title;
+        boundaryDialogBody.textContent = body;
+        boundaryDialogExtra.innerHTML = extraHtml;
+        boundaryConfirmBtn.textContent = confirmLabel;
+        pendingDialogAction = onConfirm;
+        boundaryDialog.showModal();
+      }
+
+      boundaryDialog.addEventListener('close', () => {
+        const val = boundaryDialog.returnValue;
+        // Per modern-web-guidance/dialog: always reset returnValue to avoid stale leakage on Esc
+        boundaryDialog.returnValue = '';
+        const cb = pendingDialogAction;
+        pendingDialogAction = null;
+        if (val === 'confirm' && typeof cb === 'function') cb();
+      });
+
+      function focusWorldPoint(worldX, worldY, targetZoom = state.zoom) {
+        const rect = canvasStage.getBoundingClientRect();
+        const z = L.clamp(targetZoom, L.ZOOM_MIN, L.ZOOM_MAX);
+        const panX = Math.round(rect.width * 0.44 - worldX * z);
+        const panY = Math.round(rect.height * 0.42 - worldY * z);
+        dispatch({ type: 'SET_ZOOM', zoom: z, pan: { x: panX, y: panY } });
+      }
+
+      function focusFrame(frameId, zoom = 0.88) {
+        const f = state.frames.find(item => item.id === frameId);
+        if (!f) return;
+        const rect = canvasStage.getBoundingClientRect();
+        const fitZoom = Math.min(zoom, (rect.width - 60) / f.w, (rect.height - 60) / f.h);
+        const z = L.clamp(Number(fitZoom.toFixed(2)), L.ZOOM_MIN, 1.0);
+        const panX = Math.round((rect.width - f.w * z) / 2 - f.x * z);
+        const panY = Math.round((rect.height - f.h * z) / 2 - f.y * z);
+        dispatch({ type: 'SET_ZOOM', zoom: z, pan: { x: panX, y: panY } });
+      }
+
+      function fitAllFrames() {
+        const rect = canvasStage.getBoundingClientRect();
+        const maxX = Math.max(...state.frames.map(f => f.x + f.w));
+        const maxY = Math.max(...state.frames.map(f => f.y + f.h));
+        const fitZ = L.clamp(Number(Math.min((rect.width - 48) / maxX, (rect.height - 56) / maxY).toFixed(2)), L.ZOOM_MIN, 1.0);
+        const panX = Math.round((rect.width - maxX * fitZ) / 2);
+        const panY = Math.round((rect.height - maxY * fitZ) / 2);
+        dispatch({ type: 'SET_ZOOM', zoom: fitZ, pan: { x: panX, y: panY } });
+      }
+
+      function dispatch(action) {
+        state = L.reduce(state, action);
+        render();
+        if (state.lastToast) showToast(state.lastToast);
+      }
+
+      const ICON_TEXT = {
+        thought: '思',
+        triage: '诊',
+        decision: '决',
+        slice: '切',
+        delivery: '证',
+        diagnostic: '排',
+        teach: '学',
+        questionnaire: '问',
+        wizard: '导',
+        retro: '复',
+        cos: '控',
+      };
+
+      function getNodeStatusMeta(node, frontierIds, blockedMap) {
+        const isFrontier = frontierIds.includes(node.id);
+        const blockers = blockedMap[node.id] || [];
+        if (node.status === 'paused_retry') return { label: '2轮熔断·待介入', chip: 'chip--danger', dot: 'ov-status-dot--fault', cls: 'is-fault' };
+        if (node.status === 'paused_conflict') return { label: '局部冲突暂停', chip: 'chip--danger', dot: 'ov-status-dot--fault', cls: 'is-fault' };
+        if (node.status === 'awaiting_user_skill') return { label: '待人工点击触发', chip: 'chip--warn', dot: 'ov-status-dot--attention', cls: 'is-attention' };
+        if (node.status === 'running') return { label: '运行中', chip: 'chip--running', dot: 'ov-status-dot--running', cls: '' };
+        if (node.status === 'done' || node.status === 'closed' || node.status === 'merged' || node.status === 'applied' || node.status === 'processed' || node.status === 'promoted') {
+          const mapLabel = { done: '已完成', closed: '已结案', merged: '已合入', applied: '已回写', processed: '已升格', promoted: '已升格关闭' };
+          return { label: mapLabel[node.status] || '已结案', chip: 'chip--done', dot: 'ov-status-dot--done', cls: '' };
+        }
+        if (node.status === 'ready') return { label: '刹车3 待签收', chip: 'chip--warn', dot: 'ov-status-dot--attention', cls: 'is-attention' };
+        if (node.status === 'returned') return { label: '已回收·待升格', chip: 'chip--warn', dot: 'ov-status-dot--attention', cls: 'is-attention' };
+        if (isFrontier) return { label: '前沿 Frontier', chip: 'chip--frontier', dot: 'ov-status-dot--frontier', cls: 'is-frontier' };
+        if (blockers.length > 0) return { label: `blocked (${blockers.length})`, chip: 'chip--blocked', dot: '', cls: 'is-blocked' };
+        if (node.kind === 'diagnostic' && !node.redReproRecorded) return { label: 'P1 待变红门禁', chip: 'chip--danger', dot: 'ov-status-dot--fault', cls: 'is-fault' };
+        return { label: node.status === 'sent' ? '已发送外部' : '活跃', chip: 'chip--neutral', dot: '', cls: '' };
+      }
+
+      function isPeripheralNode(node) {
+        return node.kind === 'teach' || node.kind === 'retro' || node.kind === 'cos' || (node.kind === 'thought' && node.id !== 'T-01');
+      }
+
+      function renderFrames(frontierIds) {
+        const mapDecisions = Object.values(state.nodes).filter(n => n.kind === 'decision');
+        const mapClosed = mapDecisions.filter(n => n.status === 'closed').length;
+        const mapFrontier = mapDecisions.filter(n => frontierIds.includes(n.id)).length;
+        const runningCount = L.countRunningSlices(state);
+
+        framesLayer.innerHTML = state.frames.map(f => {
+          const dimmed = state.lens === 'frontier' && f.id === 'frame-ext' && !['DIAG-01', 'QST-01', 'WIZ-01'].includes(state.selectedId);
+          let stripHtml = '';
+          let panelsHtml = '';
+
+          if (f.id === 'frame-map') {
+            stripHtml = `
+              <div class="wb-frame-strip">
+                <span><strong>Destination：</strong>${esc(state.mapMeta.destination)}</span>
+                <span style="display:flex;gap:6px;align-items:center;">
+                  <span class="chip chip--accent">已决 ${mapClosed}/${mapDecisions.length}</span>
+                  <span class="chip chip--frontier">前沿 ${mapFrontier}</span>
+                  ${state.mapMeta.handedOffSpecId ? `<span class="chip chip--done">已交接规格 ${state.mapMeta.handedOffSpecId}</span>` : ''}
+                  <button type="button" class="btn btn--xs btn--primary" data-act="TRY_TO_SPEC">交接 /to-spec（Fresh）</button>
+                </span>
+              </div>
+              ${state.mapMeta.phaseBoundaryVisible ? `
+                <div class="wb-frame-strip" style="background:#f5f3ff;border-bottom-color:#ddd6fe;">
+                  <span><strong>阶段边界引导（五选一）：</strong>推荐 <u>Fresh 会话</u> 交接 /to-spec，阶段中途严禁强压 /compact</span>
+                  <span style="display:flex;gap:4px;">
+                    <button type="button" class="btn btn--xs" data-act="TRY_TO_SPEC" data-partial="1">仅就已定子集 /to-spec</button>
+                    <button type="button" class="btn btn--xs btn--subtle" data-act="COS_ROLLOVER">/handoff 便携交接</button>
+                  </span>
+                </div>` : ''}
+            `;
+            panelsHtml = `
+              <div class="wb-frame-panels">
+                <details class="fog-accordion fog-accordion--fog" ${state.mapMeta.fogItems.length > 0 ? 'open' : ''}>
+                  <summary>迷雾区 Not yet specified（${state.mapMeta.fogItems.length}）</summary>
+                  <div class="fog-body">
+                    ${state.mapMeta.fogItems.length === 0
+                      ? '<span style="color:#78716c;">迷雾已清空，可收口交接 /to-spec。</span>'
+                      : state.mapMeta.fogItems.map(item => `
+                        <div class="fog-item">
+                          <span class="fog-item-text">${esc(item.text)}</span>
+                          <button type="button" class="btn btn--xs btn--primary" data-grad-fog="${item.id}">毕业为决策票</button>
+                          <button type="button" class="btn btn--xs btn--subtle" data-oos-fog="${item.id}">划出范围</button>
+                        </div>`).join('')}
+                  </div>
+                </details>
+                <details class="fog-accordion fog-accordion--oos">
+                  <summary>超出范围 Out of scope（${state.mapMeta.outOfScopeItems.length}）</summary>
+                  <div class="fog-body">
+                    ${state.mapMeta.outOfScopeItems.map(item => `
+                      <div class="fog-item"><span class="fog-item-text">${esc(item.text)}</span><span class="chip chip--neutral">永不毕业</span></div>
+                    `).join('')}
+                  </div>
+                </details>
+              </div>
+            `;
+          }
+
+          if (f.id === 'frame-spec') {
+            const specBadge = state.specMeta.status === 'locked'
+              ? '<span class="chip chip--done">locked 冻结</span>'
+              : state.specMeta.status === 'done'
+                ? '<span class="chip chip--done">已签收结案</span>'
+                : state.specMeta.status === 'seam_confirm'
+                  ? '<span class="chip chip--warn">待确认验证接缝</span>'
+                  : '<span class="chip chip--neutral">draft 草稿</span>';
+
+            stripHtml = `
+              <div class="wb-frame-strip">
+                <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  ${specBadge}
+                  <span><strong>验证接缝：</strong>${esc(state.specMeta.verificationSeam)}</span>
+                </span>
+                <span style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;">
+                  <button type="button" class="btn btn--xs" data-act="TOGGLE_ISOLATION_TRACK">
+                    轨道：${state.isolationTrack === 'git-worktree' ? 'Git Worktree' : '非Git沙箱cwd'}
+                  </button>
+                  <span class="chip chip--neutral">并发 ${runningCount}/${L.MAX_CONCURRENT_RUNS}</span>
+                  ${state.specMeta.status === 'seam_confirm' ? '<button type="button" class="btn btn--xs btn--green" data-act="LOCK_SPEC_SEAM">确认验证接缝并锁稿</button>' : ''}
+                  ${state.specMeta.ticketsQuizPending ? '<button type="button" class="btn btn--xs btn--primary" data-act="MATERIALIZE_TICKETS">/to-tickets Quiz 拍板落盘</button>' : ''}
+                  <button type="button" class="btn btn--xs btn--green" data-act="START_IMPLEMENT_SPEC">启动 /implement-spec 前沿并发</button>
+                </span>
+              </div>
+            `;
+          }
+
+          return `
+            <section class="wb-frame wb-frame--${f.kind}${dimmed ? ' is-dimmed' : ''}" data-frame-id="${f.id}"
+              style="left:${f.x}px;top:${f.y}px;width:${f.w}px;height:${f.h}px;">
+              <div class="wb-frame-head" data-fit-frame="${f.id}" title="双击适配此区域框视野">
+                <div class="wb-frame-title-wrap">
+                  <span class="wb-frame-kind wb-frame-kind--${f.kind}">${f.kind.toUpperCase()}</span>
+                  <span class="wb-frame-title">${esc(f.title)}</span>
+                </div>
+                <div class="wb-frame-meta"><span>双击聚焦框</span></div>
+              </div>
+              ${stripHtml}
+              ${panelsHtml}
+            </section>
+          `;
+        }).join('');
+      }
+
+      function renderNodeWorkDetail(node, blockedMap) {
+        const blockers = blockedMap[node.id] || [];
+        let extra = '';
+
+        if (node.id === 'T-01' && node.routeCard) {
+          extra += `
+            <div class="inline-panel inline-panel--accent">
+              <div style="font-weight:650;color:#4c1d95;">/ask-phytory 纯路由动作卡（零正则抽取）</div>
+              <div class="node-actions">
+                <button type="button" class="btn btn--xs btn--primary" data-act="TRIAGE_DEDUP_AND_PROMOTE">立案 /triage 接诊并升格</button>
+                <button type="button" class="btn btn--xs" data-act="SPAWN_RESEARCH_THOUGHT">派生科研思维卡 /lit-review</button>
+              </div>
+            </div>`;
+        }
+
+        if (node.id === 'TR-01') {
+          extra += `
+            <div class="node-actions">
+              <button type="button" class="btn btn--xs btn--primary" data-act="TRIAGE_DEDUP_AND_PROMOTE" ${node.status === 'promoted' ? 'disabled' : ''}>
+                ${node.status === 'promoted' ? '已查重并升格入地图' : '执行五步查重并显式升格为探索地图'}
+              </button>
+            </div>`;
+        }
+
+        if (node.id === 'D-02') {
+          if (node.pastRounds?.length) {
+            extra += `
+              <details class="fog-accordion">
+                <summary>过往轮次已决要点（${node.pastRounds.length}）</summary>
+                <div class="fog-body">${node.pastRounds.map(r => `<div>• ${esc(r)}</div>`).join('')}</div>
+              </details>`;
+          }
+          if (node.pendingQuestion) {
+            extra += `
+              <div class="inline-panel ${node.pendingQuestion.conflictDetected ? 'inline-panel--danger' : 'inline-panel--accent'}">
+                <div style="font-weight:650;color:#1a1a1a;">第 ${node.grillingRound} 轮内联前沿问答（单节点单会话）</div>
+                <div>${esc(node.pendingQuestion.q)}</div>
+                <div style="color:#4c1d95;">${esc(node.pendingQuestion.recommendation)}</div>
+                ${node.pendingQuestion.conflictDetected ? '<div style="color:#b91c1c;font-weight:650;">冲突硬拦截：拟修订 GLOSSARY.md 既有「批次校正基线」，须用户当轮显式授权！</div>' : ''}
+                <div class="node-actions">
+                  <button type="button" class="btn btn--xs btn--primary" data-act="ACCEPT_GRILLING_ROUND">按推荐采纳本轮并落盘术语</button>
+                  <button type="button" class="btn btn--xs btn--danger" data-act="SIMULATE_GLOSSARY_CONFLICT">模拟术语冲突拦截</button>
+                </div>
+              </div>`;
+          }
+          if (node.glossaryReceipt) {
+            extra += `
+              <div class="inline-panel inline-panel--green">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                  <span><strong>领域模型更新回执：</strong>${node.glossaryReceipt.reverted ? '已撤回' : `+ ${esc(node.glossaryReceipt.added)}`}</span>
+                  <button type="button" class="btn btn--xs" data-act="REVERT_GLOSSARY_RECEIPT" ${node.glossaryReceipt.reverted ? 'disabled' : ''}>一键撤回</button>
+                </div>
+              </div>`;
+          }
+        }
+
+        if (node.kind === 'slice') {
+          const b = node.brakes;
+          extra += `
+            <div class="brakes-row">
+              <div class="brake-pill ${b.b1 === 'pass' ? 'is-pass' : b.b1 === 'fail' ? 'is-fail' : b.b1 === 'active' ? 'is-active' : ''}">刹车1 门禁</div>
+              <div class="brake-pill ${b.b2 === 'pass' ? 'is-pass' : b.b2 === 'active' ? 'is-active' : ''}">刹车2 双轴</div>
+              <div class="brake-pill ${b.b3 === 'pass' ? 'is-pass' : b.b3 === 'active' ? 'is-active' : ''}">刹车3 签收</div>
+            </div>`;
+          if (blockers.length) {
+            extra += `<div style="font-size:11px;color:#78716c;">阻塞前置：${esc(blockers.join('、'))}</div>`;
+          }
+          if (node.id === 'S-01') {
+            extra += `
+              <div class="node-actions">
+                <button type="button" class="btn btn--xs btn--danger" data-act="SIMULATE_BRAKE1_FUSE">模拟刹车1失败 (${node.retryCount}/2)</button>
+                <button type="button" class="btn btn--xs btn--green" data-act="PASS_S1_AND_UNBLOCK_S3" ${node.status === 'done' ? 'disabled' : ''}>通过并合入集成分支</button>
+              </div>`;
+          }
+          if (node.id === 'S-02') {
+            extra += `
+              <div class="inline-panel inline-panel--warn">
+                <div><strong>user-only 红线：</strong>${node.userSkillTriggered ? '已由人工点击触发完成' : '严禁子代理静默执行 /paper-plot，需人工点击启动'}</div>
+                <div class="node-actions">
+                  <button type="button" class="btn btn--xs btn--primary" data-act="TRIGGER_USER_ONLY_SKILL" ${node.status === 'done' ? 'disabled' : ''}>人工触发 /paper-plot</button>
+                </div>
+              </div>`;
+          }
+          if (node.id === 'S-03') {
+            if (node.conflictFiles?.length) {
+              extra += `<div class="inline-panel inline-panel--danger"><strong>局部冲突文件：</strong>${esc(node.conflictFiles.join(', '))}（其余并行切片继续运行）</div>`;
+            }
+            extra += `
+              <div class="node-actions">
+                <button type="button" class="btn btn--xs btn--danger" data-act="SIMULATE_S3_CONFLICT">模拟局部合并冲突</button>
+                <button type="button" class="btn btn--xs btn--green" data-act="COMPLETE_S3_AND_EMIT_PR" ${blockers.length > 0 ? 'disabled' : ''}>完成集成并出 /pr 证据摘要</button>
+              </div>`;
+          }
+        }
+
+        if (node.id === 'PR-01') {
+          extra += `
+            <div class="inline-panel ${node.status === 'merged' ? 'inline-panel--green' : 'inline-panel--accent'}">
+              <div><strong>Merge Danger：</strong>${node.gateType === 'two-way' ? '双向门 two-way' : '单向门'} · 影响半径：${esc(node.blastRadius)}</div>
+              <div><strong>刹车 2 分栏：</strong>Standards ✓ ｜ Spec ✓</div>
+              <div class="node-actions">
+                <button type="button" class="btn btn--xs btn--primary" data-open-pr-inspector="1">展开 Show-Me 证据卡</button>
+                <button type="button" class="btn btn--xs btn--danger" data-boundary-merge="1" ${node.status !== 'ready' ? 'disabled' : ''}>合入基础分支（边界确认）</button>
+              </div>
+            </div>`;
+        }
+
+        if (node.id === 'DIAG-01') {
+          const phases = ['P1复现', 'P2最小', 'P3假说', 'P4探针', 'P5修复', 'P6清理'];
+          extra += `
+            <div class="phase-stepper">
+              ${phases.map((label, i) => {
+                const p = i + 1;
+                const cls = p < node.phase || node.status === 'done' ? 'is-done' : p === node.phase ? 'is-current' : '';
+                return `<div class="phase-step ${cls}">${label}</div>`;
+              }).join('')}
+            </div>
+            <div class="inline-panel ${node.redReproRecorded ? 'inline-panel--green' : 'inline-panel--danger'}">
+              <div>${node.redReproRecorded ? '已录得变红复现 · 双重脱敏 2 处 &lt;REDACTED&gt;' : 'Phase 1 硬门禁：尚未录得实跑变红输出'}</div>
+              <div class="node-actions">
+                <button type="button" class="btn btn--xs btn--danger" data-act="DIAG_RECORD_RED" ${node.redReproRecorded ? 'disabled' : ''}>录得实跑变红输出</button>
+                <button type="button" class="btn btn--xs" data-act="DIAG_TRY_ADVANCE">推进下一阶段</button>
+                <button type="button" class="btn btn--xs btn--subtle" data-act="DIAG_NOTE_MISSING_SEAM">记接缝缺失</button>
+              </div>
+            </div>`;
+        }
+
+        if (node.id === 'QST-01') {
+          extra += `
+            <div class="inline-panel inline-panel--warn">
+              <div>状态流：drafted → sent → <strong>${esc(node.status)}</strong></div>
+              ${node.returnedFacts ? `<div>${esc(node.returnedFacts)}</div>` : ''}
+              <div class="node-actions">
+                <button type="button" class="btn btn--xs btn--primary" data-act="QST_ADVANCE" ${node.status === 'processed' ? 'disabled' : ''}>
+                  ${node.status === 'sent' ? '模拟回收合作者填答' : node.status === 'returned' ? '显式升格解阻 D-03' : '已完成显式升格'}
+                </button>
+              </div>
+            </div>`;
+        }
+
+        if (node.id === 'TEACH-01') {
+          extra += `
+            <div class="inline-panel">
+              <div><strong>下一课（离线沙箱）：</strong>${esc(node.zpdNext)}</div>
+              <div class="node-actions">
+                <button type="button" class="btn btn--xs btn--primary" data-act="TEACH_PROMOTE_TERM" ${node.promotedTerm ? 'disabled' : ''}>
+                  ${node.promotedTerm ? '词条已显式升格入 GLOSSARY.md' : '显式升格局部词条入 GLOSSARY.md'}
+                </button>
+              </div>
+            </div>`;
+        }
+
+        if (node.id === 'WIZ-01') {
+          extra += `
+            <div class="inline-panel inline-panel--warn">
+              <div>.gitignore 保护：${node.gitignoreProtected ? '✓ 已拦截防入库' : '✕ 未忽略 .env（写前阻断）'} · 密钥零经手：${node.secretSavedByHost ? '✓ 宿主直写完成' : '待执行'}</div>
+              <div class="node-actions">
+                <button type="button" class="btn btn--xs btn--primary" data-open-wizard="1">在右侧抽屉打开分步向导</button>
+              </div>
+            </div>`;
+        }
+
+        if (node.id === 'RETRO-01') {
+          extra += `
+            <div class="inline-panel">
+              ${node.proposals.map(p => `
+                <label style="display:flex;align-items:flex-start;gap:6px;cursor:pointer;">
+                  <input type="checkbox" data-retro-check="${p.id}" ${p.checked ? 'checked' : ''} ${node.status === 'applied' ? 'disabled' : ''} />
+                  <span><strong>[${p.severity}·${p.kind}]</strong> ${esc(p.text)}</span>
+                </label>`).join('')}
+              <div class="node-actions">
+                <button type="button" class="btn btn--xs btn--green" data-act="RETRO_APPLY_CHECKED" ${node.status === 'applied' ? 'disabled' : ''}>
+                  ${node.status === 'applied' ? '已逐条原子回写' : '批准已勾选提案并原子回写'}
+                </button>
+              </div>
+            </div>`;
+        }
+
+        if (node.id === 'COS-01') {
+          const sz = L.computeSmartZoneStatus(node.tokens);
+          extra += `
+            <div class="inline-panel">
+              <div>${esc(node.pendingSuggestion)}</div>
+              <div class="node-actions">
+                <button type="button" class="btn btn--xs btn--primary" data-act="COS_ROLLOVER" ${node.rolledOver ? 'disabled' : ''}>
+                  ${node.rolledOver ? '已滚动换入 Fresh 主控会话' : 'Wiki 沉淀 + /handoff 滚动接续'}
+                </button>
+              </div>
+              ${sz.level !== 'normal' ? `<div style="font-size:11px;color:#92400e;">${esc(sz.hint)}</div>` : ''}
+            </div>`;
+        }
+
+        return extra;
+      }
+
+      function renderNodes(frontierIds, blockedMap) {
+        const activeIds = new Set([...frontierIds, state.selectedId, ...L.computeAttentionNodes(state).map(n => n.id)]);
+        // Include direct blockers of selected node
+        for (const e of state.edges) {
+          if (e.to === state.selectedId) activeIds.add(e.from);
+          if (e.from === state.selectedId) activeIds.add(e.to);
+        }
+
+        nodesLayer.innerHTML = Object.values(state.nodes).map(node => {
+          const st = getNodeStatusMeta(node, frontierIds, blockedMap);
+          const isSelected = state.selectedId === node.id;
+          const peripheral = isPeripheralNode(node);
+          const isSatellite = state.lens === 'satellites' && peripheral && !state.expandedSatellites[node.id];
+          const isDimmed = state.lens === 'frontier' && !activeIds.has(node.id);
+          const sz = node.tokens ? L.computeSmartZoneStatus(node.tokens) : { level: 'normal', label: '' };
+
+          const classes = [
+            'wb-node',
+            st.cls,
+            node.category === 'thought' ? 'is-thought' : '',
+            isSelected ? 'is-selected' : '',
+            isDimmed ? 'is-dimmed' : '',
+            isSatellite ? 'is-satellite' : '',
+          ].filter(Boolean).join(' ');
+
+          return `
+            <article class="${classes}" data-node-id="${node.id}" style="left:${node.x}px;top:${node.y}px;">
+              <div class="wb-port wb-port--in"></div>
+              <div class="wb-port wb-port--out"></div>
+
+              ${isSatellite ? `
+                <div class="satellite-pill" data-toggle-sat="${node.id}">
+                  <span style="display:flex;align-items:center;gap:6px;min-width:0;">
+                    <span class="node-icon node-icon--${node.kind}" style="width:20px;height:20px;font-size:10px;">${ICON_TEXT[node.kind] || '卡'}</span>
+                    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(node.title)}</span>
+                  </span>
+                  <span class="chip chip--neutral">展开</span>
+                </div>
+              ` : ''}
+
+              <div class="node-work-body">
+                <div class="node-head">
+                  <div class="node-head-left">
+                    <span class="node-icon node-icon--${node.kind}">${ICON_TEXT[node.kind] || '卡'}</span>
+                    <div class="node-title-wrap">
+                      <div class="node-kicker">
+                        <span>${esc(node.kicker)}</span>
+                        ${sz.level !== 'normal' ? `<span class="smart-zone smart-zone--${sz.level}">${esc(sz.label)}</span>` : ''}
+                      </div>
+                      <div class="node-title">${esc(node.title)}</div>
+                    </div>
+                  </div>
+                  <span class="chip ${st.chip}">${esc(st.label)}</span>
+                </div>
+                <div class="node-body">
+                  <p class="node-summary">${esc(node.summary)}</p>
+                  ${renderNodeWorkDetail(node, blockedMap)}
+                  ${state.lens === 'satellites' && peripheral ? `<button type="button" class="btn btn--xs btn--subtle" data-toggle-sat="${node.id}">收束为胶囊</button>` : ''}
+                </div>
+              </div>
+
+              <div class="node-overview-body">
+                <span class="ov-icon node-icon--${node.kind}">
+                  ${ICON_TEXT[node.kind] || '卡'}
+                  <span class="ov-status-dot ${st.dot}"></span>
+                </span>
+                <div class="ov-text">
+                  <div class="ov-title">${esc(node.title)}</div>
+                  <div class="ov-sub">${esc(node.kicker)} · ${esc(st.label)}</div>
+                </div>
+              </div>
+            </article>
+          `;
+        }).join('');
+      }
+
+      function renderEdges(frontierIds) {
+        const arrowSize = L.computeArrowSize(state.zoom);
+        for (const id of ['arrow-dep', 'arrow-dep-ok', 'arrow-thought', 'arrow-prov']) {
+          const m = document.getElementById(id);
+          if (m) {
+            m.setAttribute('markerWidth', String(arrowSize));
+            m.setAttribute('markerHeight', String(arrowSize));
+          }
+        }
+
+        const rects = {};
+        for (const el of nodesLayer.querySelectorAll('.wb-node')) {
+          const id = el.dataset.nodeId;
+          const node = state.nodes[id];
+          if (!node) continue;
+          rects[id] = { x: node.x, y: node.y, w: el.offsetWidth || 408, h: el.offsetHeight || 140 };
+        }
+
+        const activeIds = new Set([...frontierIds, state.selectedId]);
+        edgesGroup.innerHTML = state.edges.map(edge => {
+          const sr = rects[edge.from];
+          const tr = rects[edge.to];
+          if (!sr || !tr) return '';
+          const d = L.computeEdgePath(sr, tr);
+          const srcNode = state.nodes[edge.from];
+          const satisfied = edge.kind === 'dependency' && (srcNode.status === 'closed' || srcNode.status === 'done');
+          const cls = edge.kind === 'dependency'
+            ? (satisfied ? 'wb-edge-path--dep-satisfied' : 'wb-edge-path--dep')
+            : edge.kind === 'thought'
+              ? 'wb-edge-path--thought'
+              : 'wb-edge-path--provenance';
+          const marker = edge.kind === 'dependency'
+            ? (satisfied ? 'url(#arrow-dep-ok)' : 'url(#arrow-dep)')
+            : edge.kind === 'thought'
+              ? 'url(#arrow-thought)'
+              : 'url(#arrow-prov)';
+          const dimmed = state.lens === 'frontier' && !activeIds.has(edge.from) && !activeIds.has(edge.to);
+          return `<path class="wb-edge-path ${cls}${dimmed ? ' is-dimmed' : ''}" d="${d}" marker-end="${marker}" />`;
+        }).join('');
+      }
+
+      const SCENARIOS = [
+        {
+          id: 'planning',
+          title: '1. 规划到前沿',
+          desc: '验证 /ask-phytory → /triage 显式升格 → /wayfinder 迷雾毕业与多轮 grilling（实时 GLOSSARY.md 回执）→ /to-spec 未关票阻断与验证接缝锁稿 → /to-tickets DAG 前沿。',
+          steps: [
+            { key: 'p1', label: '从 T-01 接诊查重并显式升格为探索地图', run: () => { focusFrame('frame-triage', 0.9); dispatch({ type: 'TRIAGE_DEDUP_AND_PROMOTE' }); } },
+            { key: 'p2', label: '在探索地图迷雾区将「小样本方差收缩」毕业为决策票', run: () => { focusFrame('frame-map', 0.88); dispatch({ type: 'GRADUATE_FOG', fogId: 'FOG-1' }); } },
+            { key: 'p3', label: '在 D-02 模拟既有术语冲突硬拦截，再按推荐拍板结案', run: () => { focusWorldPoint(1220, 260, 0.96); dispatch({ type: 'SIMULATE_GLOSSARY_CONFLICT' }); } },
+            { key: 'p4', label: '采纳 D-02 本轮问答，查看 GLOSSARY.md 原子回执条', run: () => { focusWorldPoint(1220, 260, 0.96); dispatch({ type: 'ACCEPT_GRILLING_ROUND' }); } },
+            { key: 'p5', label: '直接点 /to-spec：验证未关决策票默认阻断保护', run: () => { focusFrame('frame-map', 0.85); dispatch({ type: 'TRY_TO_SPEC' }); } },
+            { key: 'p6', label: '按已定子集交接 /to-spec → 确认验证接缝 → Quiz 落盘 DAG', run: () => { focusFrame('frame-spec', 0.86); dispatch({ type: 'TRY_TO_SPEC', allowPartial: true }); dispatch({ type: 'LOCK_SPEC_SEAM' }); dispatch({ type: 'MATERIALIZE_TICKETS' }); } },
+          ],
+        },
+        {
+          id: 'execution',
+          title: '2. 并发与交付证据',
+          desc: '验证 /implement-spec 前沿并发、user-only /paper-plot 人工点击门禁、刹车 1 两轮熔断、S-03 局部冲突隔离与 /pr Show-Me 边界确认合入。',
+          steps: [
+            { key: 'e1', label: '启动 /implement-spec：S-01 进轨道、S-02 停在 user-only 门禁', run: () => { focusFrame('frame-spec', 0.88); dispatch({ type: 'START_IMPLEMENT_SPEC' }); } },
+            { key: 'e2', label: '对 S-01 连续两次触发刹车 1 失败，验证 2 轮硬熔断', run: () => { focusWorldPoint(1790, 260, 0.95); dispatch({ type: 'SIMULATE_BRAKE1_FUSE' }); dispatch({ type: 'SIMULATE_BRAKE1_FUSE' }); } },
+            { key: 'e3', label: '人工点击启动 S-02（/paper-plot）并通过 S-01，实时点亮前沿 S-03', run: () => { focusFrame('frame-spec', 0.86); dispatch({ type: 'TRIGGER_USER_ONLY_SKILL' }); dispatch({ type: 'PASS_S1_AND_UNBLOCK_S3' }); } },
+            { key: 'e4', label: '模拟 S-03 局部合并冲突（仅暂停单票），再完成集成出 /pr', run: () => { focusWorldPoint(2240, 420, 0.94); dispatch({ type: 'SIMULATE_S3_CONFLICT' }); } },
+            { key: 'e5', label: '通过刹车 2 冷眼双轴复核，产出 Show-Me 交付证据摘要', run: () => { focusWorldPoint(2240, 560, 0.94); dispatch({ type: 'COMPLETE_S3_AND_EMIT_PR' }); dispatch({ type: 'SET_DRAWER_TAB', tab: 'inspector' }); } },
+          ],
+        },
+        {
+          id: 'branches',
+          title: '3. 诊断与协作分支',
+          desc: '验证故障诊断环 Phase 1 变红硬门禁、发现问卷回收显式升格解阻 D-03、/teach 局部词表隔离升格、/wizard 密钥零经手与 /retro 原子回写。',
+          steps: [
+            { key: 'b1', label: 'DIAG-01 跳过变红直接推进：验证 Phase 1 硬门禁阻断', run: () => { focusWorldPoint(760, 980, 0.95); dispatch({ type: 'DIAG_TRY_ADVANCE' }); } },
+            { key: 'b2', label: '录得实跑变红输出，解锁 DIAG-01 六阶段步进', run: () => { focusWorldPoint(760, 980, 0.95); dispatch({ type: 'DIAG_RECORD_RED' }); } },
+            { key: 'b3', label: 'QST-01 回收合作者填答 → 人工显式升格解阻 D-03', run: () => { focusWorldPoint(1220, 960, 0.92); dispatch({ type: 'QST_ADVANCE' }); dispatch({ type: 'QST_ADVANCE' }); } },
+            { key: 'b4', label: 'TEACH-01 显式升格局部词条入根 GLOSSARY.md', run: () => { focusWorldPoint(1700, 960, 0.95); dispatch({ type: 'TEACH_PROMOTE_TERM' }); } },
+            { key: 'b5', label: 'WIZ-01 打开密钥零经手抽屉（测试 .gitignore 阻断与宿主直写）', run: () => { focusWorldPoint(2160, 960, 0.95); dispatch({ type: 'SELECT_NODE', nodeId: 'WIZ-01', openInspector: true }); } },
+            { key: 'b6', label: 'RETRO-01 批准已勾选确定性门禁并原子回写', run: () => { focusWorldPoint(1700, 1200, 0.95); dispatch({ type: 'RETRO_APPLY_CHECKED' }); } },
+          ],
+        },
+        {
+          id: 'noise',
+          title: '4. 缩放与降噪实测',
+          desc: '在 14 张节点 + 4 个区域框共存时，直接对比「全量共存 / 前沿聚光 / 旁支收束」与 0.60 / 0.25 概览档可读性。',
+          steps: [
+            { key: 'n1', label: '全景 Fit（自动进入概览档 overview，检验卡片高度与边线）', run: () => { fitAllFrames(); } },
+            { key: 'n2', label: '切到「前沿聚光」镜头：观察非前沿分支降饱和效果', run: () => { dispatch({ type: 'SET_LENS', lens: 'frontier' }); } },
+            { key: 'n3', label: '切到「旁支收束」镜头：teach / retro / 主控台折为紧凑胶囊', run: () => { dispatch({ type: 'SET_LENS', lens: 'satellites' }); } },
+            { key: 'n4', label: '测试极限 0.25 缩放（核验零纵向重叠与箭头清晰度）', run: () => { dispatch({ type: 'SET_ZOOM', zoom: 0.25, pan: { x: 40, y: 40 } }); } },
+            { key: 'n5', label: '回到工作档 1.00 并恢复全量共存', run: () => { dispatch({ type: 'SET_LENS', lens: 'all' }); focusFrame('frame-map', 0.92); } },
+          ],
+        },
+      ];
+
+      function renderDrawer(frontierIds, blockedMap) {
+        for (const btn of rightDrawer.querySelectorAll('.drawer-tab')) {
+          const active = btn.dataset.drawerTab === state.drawerTab;
+          btn.classList.toggle('is-active', active);
+          btn.setAttribute('aria-selected', String(active));
+        }
+
+        if (state.drawerTab === 'walkthrough') {
+          const activeScen = SCENARIOS.find(s => s.id === state.activeScenarioId) || SCENARIOS[0];
+          const firstUndone = activeScen.steps.find(st => !state.scenarioStepDone[st.key]);
+          drawerContent.innerHTML = `
+            <div class="scenario-tabs">
+              ${SCENARIOS.map(sc => `
+                <button type="button" class="scenario-tab${sc.id === activeScen.id ? ' is-active' : ''}" data-pick-scenario="${sc.id}">
+                  ${esc(sc.title)}
+                </button>`).join('')}
+            </div>
+            <div class="card-box card-box--soft">
+              <h3>${esc(activeScen.title)}</h3>
+              <div style="font-size:12px;color:#5f5a54;line-height:1.45;">${esc(activeScen.desc)}</div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:6px;">
+              ${activeScen.steps.map((st, idx) => {
+                const done = !!state.scenarioStepDone[st.key];
+                const isNext = firstUndone?.key === st.key;
+                return `
+                  <button type="button" class="step-btn${done ? ' is-done' : ''}${isNext ? ' is-next' : ''}" data-run-step="${activeScen.id}:${st.key}">
+                    <span class="step-num">${done ? '✓' : idx + 1}</span>
+                    <span>${esc(st.label)}</span>
+                  </button>`;
+              }).join('')}
+            </div>
+            <div class="card-box">
+              <h3>最近状态变更（验证真源回写）</h3>
+              <div class="log-list">
+                ${state.logs.slice(0, 6).map(l => `<div class="log-entry">${esc(l)}</div>`).join('')}
+              </div>
+            </div>
+          `;
+          return;
+        }
+
+        if (state.drawerTab === 'inspector') {
+          const node = state.nodes[state.selectedId] || state.nodes['D-02'];
+          const blockers = blockedMap[node.id] || [];
+          let specialized = '';
+
+          if (node.id === 'WIZ-01') {
+            specialized = `
+              <div class="card-box" style="border-color:#fde68a;background:#fffdf4;">
+                <h3>人工向导分步抽屉（ADR-0005 密钥零经手）</h3>
+                <div style="font-size:12px;color:#5f5a54;">
+                  Agent 仅提供步骤 schema 与键名 <code>NCBI_API_KEY</code>；敏感值全程由 Phytory 宿主直写，严禁进入 LLM 上下文或 dsh 日志。
+                </div>
+                <div style="display:flex;flex-direction:column;gap:6px;">
+                  <label style="font-size:11.5px;font-weight:600;">步骤 1：检查 Git 仓 .gitignore 保护
+                    <div style="margin-top:4px;display:flex;align-items:center;gap:6px;">
+                      <span class="chip ${node.gitignoreProtected ? 'chip--done' : 'chip--danger'}">${node.gitignoreProtected ? '.env 已被 .gitignore 忽略' : '危险：.env 未在 .gitignore 中'}</span>
+                      ${!node.gitignoreProtected ? '<button type="button" class="btn btn--xs btn--primary" data-act="WIZARD_FIX_GITIGNORE">一键追加 .gitignore</button>' : ''}
+                    </div>
+                  </label>
+                  <label style="font-size:11.5px;font-weight:600;">步骤 2：宿主掩码输入 NCBI_API_KEY（不经 LLM）
+                    <input type="password" value="geo_live_demo_9f8a7c" readonly style="margin-top:4px;width:100%;height:30px;padding:0 8px;border:1px solid #d4cfc7;border-radius:6px;background:#fff;" />
+                  </label>
+                  <div class="node-actions">
+                    <button type="button" class="btn btn--green" data-act="WIZARD_SAVE_SECRET">由宿主直写 .env / credential-vault</button>
+                  </div>
+                  ${node.secretSavedByHost ? `<pre class="diff-pre"><span class="diff-add">{"event":"wizard:secret-written","key":"NCBI_API_KEY","target":".env","redacted":true}</span>\n// 运行态仅存键名清单，重启断点续跑自动跳步</pre>` : ''}
+                </div>
+              </div>`;
+          }
+
+          if (node.id === 'PR-01') {
+            specialized = `
+              <div class="card-box" style="border-color:#bfdbfe;background:#f8fbff;">
+                <h3>交付证据摘要 Show-Me（delivery-brief/1）</h3>
+                <div class="kv-grid">
+                  <span class="kv-label">真源文件路径</span><span class="kv-val"><code>.phytory/artifacts/deliveries/robust-de-v2.md</code></span>
+                  <span class="kv-label">Summary</span><span class="kv-val">3 张切片（expand → migrate → contract）完成，改动 6 文件</span>
+                  <span class="kv-label">Evidence</span><span class="kv-val">S 级：前后火山图对照 + A 级：合成队列回归 14/14 PASS + 冻结 EvidenceRecord 指针</span>
+                  <span class="kv-label">Merge Danger</span><span class="kv-val">双向门（two-way）· ${esc(node.blastRadius)}</span>
+                  <span class="kv-label">刹车 2 Standards</span><span class="kv-val">${esc(node.brake2DualAxis.standards)}</span>
+                  <span class="kv-label">刹车 2 Spec</span><span class="kv-val">${esc(node.brake2DualAxis.spec)}</span>
+                </div>
+                <div class="node-actions">
+                  <button type="button" class="btn btn--danger" data-boundary-merge="1" ${node.status !== 'ready' ? 'disabled' : ''}>合并至基础分支（边界确认）</button>
+                  <button type="button" class="btn" data-copy-pr="1">保留集成分支并复制 PR 正文</button>
+                </div>
+              </div>`;
+          }
+
+          drawerContent.innerHTML = `
+            <div class="card-box">
+              <h3>${esc(node.title)}</h3>
+              <div class="kv-grid">
+                <span class="kv-label">节点 ID / 类别</span><span class="kv-val">${esc(node.id)} · ${esc(node.kicker)}</span>
+                <span class="kv-label">工作项边界</span><span class="kv-val">${node.category === 'work-item' ? '工作项投影节点（参与前沿/阻塞）' : node.category === 'thought' ? '思维节点（永不阻塞）' : '工作区协作成品（非阻塞）'}</span>
+                <span class="kv-label">当前状态</span><span class="kv-val">${esc(node.status)}${blockers.length ? ` · 受阻于 ${esc(blockers.join('、'))}` : ''}</span>
+                <span class="kv-label">认领者</span><span class="kv-val">${esc(node.claimedBy || '未认领')}</span>
+              </div>
+              <div style="font-size:12px;color:#5f5a54;line-height:1.45;">${esc(node.summary)}</div>
+              <div class="node-actions">
+                <button type="button" class="btn btn--xs" data-jump-node="${node.id}">在画布居中定位</button>
+              </div>
+            </div>
+            ${specialized}
+            <div class="card-box card-box--soft">
+              <h3>GLOSSARY.md 实时词表（${state.glossaryTerms.length} 项）</h3>
+              ${state.glossaryTerms.map(t => `<div style="font-size:11.5px;"><strong>${esc(t.term)}</strong> <span style="color:#78716c;">(_Avoid_: ${esc(t.avoid)} · ${esc(t.source)})</span></div>`).join('')}
+            </div>
+          `;
+          return;
+        }
+
+        if (state.drawerTab === 'state') {
+          const allWork = Object.values(state.nodes).filter(n => n.category === 'work-item');
+          drawerContent.innerHTML = `
+            <div class="card-box card-box--soft">
+              <h3>工作区结构化真源快照（.phytory/）</h3>
+              <div class="kv-grid">
+                <span class="kv-label">当前前沿集合</span><span class="kv-val"><strong>${frontierIds.length ? frontierIds.join('、') : '无（已全量推进或受阻）'}</strong></span>
+                <span class="kv-label">阻塞派生表</span><span class="kv-val">${Object.keys(blockedMap).length ? Object.entries(blockedMap).map(([k, v]) => `${k} ← ${v.join('+')}`).join('；') : '零阻塞'}</span>
+                <span class="kv-label">执行隔离轨道</span><span class="kv-val">${state.isolationTrack === 'git-worktree' ? 'Git Worktree 集成分支' : '非 Git 沙箱 cwd'}</span>
+                <span class="kv-label">规格状态</span><span class="kv-val">${esc(state.specMeta.status)}${state.specMeta.mergedToBase ? '（已合入主分支）' : ''}</span>
+                <span class="kv-label">GLOSSARY 词条</span><span class="kv-val">${state.glossaryTerms.length} 条</span>
+                <span class="kv-label">排除记忆概念</span><span class="kv-val">${state.outOfScopeMemory.length} 组</span>
+                <span class="kv-label">工作区百科条目</span><span class="kv-val">${state.wikiEntries.length} 条</span>
+              </div>
+            </div>
+            <div class="card-box">
+              <h3>工作项投影清单（${allWork.length}）</h3>
+              ${allWork.map(n => `
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:11.5px;padding:3px 0;border-bottom:1px solid #f5f3f0;">
+                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><strong>${n.id}</strong> ${esc(n.title)}</span>
+                  <span class="chip ${frontierIds.includes(n.id) ? 'chip--frontier' : blockedMap[n.id]?.length ? 'chip--blocked' : 'chip--neutral'}">${frontierIds.includes(n.id) ? '前沿' : blockedMap[n.id]?.length ? 'blocked' : esc(n.status)}</span>
+                </div>`).join('')}
+            </div>
+            <div class="card-box">
+              <h3>工作区百科最近记录（.phytory/wiki/）</h3>
+              ${state.wikiEntries.map(w => `<div style="font-size:11.5px;"><code>${w.date} · ${w.anchor}</code> ${esc(w.summary)}</div>`).join('')}
+            </div>
+          `;
+          return;
+        }
+
+        // Free-play tab
+        drawerContent.innerHTML = `
+          <div class="card-box">
+            <h3>自由触发（任意顺序戳状态机边界）</h3>
+            <div style="font-size:11.5px;color:#5f5a54;">所有按钮直接派发给零 DOM 依赖的纯状态引擎 <code>PhytorySkillsCanvasLogic.reduce</code>。</div>
+            <div class="node-actions">
+              <button type="button" class="btn btn--xs" data-act="TRIAGE_DEDUP_AND_PROMOTE">TR-01 显式升格</button>
+              <button type="button" class="btn btn--xs" data-act="SPAWN_RESEARCH_THOUGHT">派生 /lit-review 思维卡</button>
+              <button type="button" class="btn btn--xs" data-act="SIMULATE_GLOSSARY_CONFLICT">触发术语冲突拦截</button>
+              <button type="button" class="btn btn--xs btn--primary" data-act="ACCEPT_GRILLING_ROUND">拍板 D-02 + 术语回执</button>
+              <button type="button" class="btn btn--xs" data-act="TRY_TO_SPEC">尝试 /to-spec（测未关阻断）</button>
+              <button type="button" class="btn btn--xs btn--green" data-act="START_IMPLEMENT_SPEC">并发前沿（测 user-only 门禁）</button>
+              <button type="button" class="btn btn--xs btn--danger" data-act="SIMULATE_BRAKE1_FUSE">S-01 刹车 1 失败 (+1)</button>
+              <button type="button" class="btn btn--xs btn--green" data-act="TRIGGER_USER_ONLY_SKILL">人工触发 S-02 /paper-plot</button>
+              <button type="button" class="btn btn--xs btn--green" data-act="PASS_S1_AND_UNBLOCK_S3">合入 S-01 解阻 S-03</button>
+              <button type="button" class="btn btn--xs btn--danger" data-act="SIMULATE_S3_CONFLICT">S-03 局部合并冲突</button>
+              <button type="button" class="btn btn--xs btn--primary" data-act="COMPLETE_S3_AND_EMIT_PR">出 /pr Show-Me 摘要</button>
+              <button type="button" class="btn btn--xs btn--danger" data-act="DIAG_TRY_ADVANCE">DIAG-01 测 P1 硬门禁</button>
+              <button type="button" class="btn btn--xs" data-act="DIAG_RECORD_RED">DIAG-01 录变红解锁</button>
+              <button type="button" class="btn btn--xs" data-act="QST_ADVANCE">推进发现问卷 QST-01</button>
+              <button type="button" class="btn btn--xs" data-act="TEACH_PROMOTE_TERM">TEACH 显式升格词条</button>
+              <button type="button" class="btn btn--xs" data-act="RETRO_APPLY_CHECKED">RETRO 原子回写门禁</button>
+              <button type="button" class="btn btn--xs" data-act="COS_ROLLOVER">主控台滚动接续</button>
+            </div>
+          </div>
+          <div class="card-box">
+            <h3>完整变更日志</h3>
+            <div class="log-list">
+              ${state.logs.map(l => `<div class="log-entry">${esc(l)}</div>`).join('')}
+            </div>
+          </div>
+        `;
+      }
+
+      function render() {
+        appShell.dataset.zoomTier = state.tier;
+        document.documentElement.style.setProperty('--wb-zoom', String(state.zoom));
+        canvasWorld.style.transform = `translate(${state.pan.x}px, ${state.pan.y}px) scale(${state.zoom})`;
+
+        tierBadge.textContent = `${state.tier === 'work' ? '工作档 work' : '概览档 overview'} · ${Math.round(state.zoom * 100)}%`;
+        tierBadge.className = `tier-badge ${state.tier === 'work' ? 'tier-badge--work' : 'tier-badge--overview'}`;
+
+        for (const btn of document.querySelectorAll('[data-zoom-preset]')) {
+          const v = Number(btn.dataset.zoomPreset);
+          btn.classList.toggle('is-active', Math.abs(state.zoom - v) < 0.04);
+        }
+        for (const btn of document.querySelectorAll('[data-lens]')) {
+          btn.classList.toggle('is-active', btn.dataset.lens === state.lens);
+        }
+
+        const blockedMap = L.computeBlockedMap(state);
+        const frontierIds = L.computeFrontierIds(state);
+        const attention = L.computeAttentionNodes(state);
+        const running = L.countRunningSlices(state);
+
+        if (attention.length > 0) {
+          activityPill.className = 'activity-pill';
+          activityPillText.textContent = `${attention.length} 项待确认 · 前沿 ${frontierIds.length}${running ? ` · 运行 ${running}` : ''}`;
+        } else {
+          activityPill.className = 'activity-pill is-calm';
+          activityPillText.textContent = `前沿 ${frontierIds.length} 项可推进${running ? ` · 运行 ${running}` : ''}`;
+        }
+
+        renderFrames(frontierIds);
+        renderNodes(frontierIds, blockedMap);
+        renderEdges(frontierIds);
+        renderDrawer(frontierIds, blockedMap);
+
+        hudTelemetry.textContent = `视口 ${window.innerWidth}×${window.innerHeight}px · 缩放 ${Math.round(state.zoom * 100)}% (${state.tier}) · 降噪：${state.lens === 'all' ? '全量共存' : state.lens === 'frontier' ? '前沿聚光' : '旁支收束'}`;
+      }
+
+      // ---------- Global Delegated Events ----------
+      document.addEventListener('click', (e) => {
+        const actBtn = e.target.closest('[data-act]');
+        if (actBtn) {
+          e.stopPropagation();
+          dispatch({ type: actBtn.dataset.act, allowPartial: actBtn.dataset.partial === '1' });
+          return;
+        }
+
+        const gradBtn = e.target.closest('[data-grad-fog]');
+        if (gradBtn) {
+          e.stopPropagation();
+          dispatch({ type: 'GRADUATE_FOG', fogId: gradBtn.dataset.gradFog });
+          return;
+        }
+
+        const oosBtn = e.target.closest('[data-oos-fog]');
+        if (oosBtn) {
+          e.stopPropagation();
+          dispatch({ type: 'MOVE_FOG_TO_OOS', fogId: oosBtn.dataset.oosFog });
+          return;
+        }
+
+        const satBtn = e.target.closest('[data-toggle-sat]');
+        if (satBtn) {
+          e.stopPropagation();
+          dispatch({ type: 'TOGGLE_SATELLITE', nodeId: satBtn.dataset.toggleSat });
+          return;
+        }
+
+        const wizBtn = e.target.closest('[data-open-wizard]');
+        if (wizBtn) {
+          e.stopPropagation();
+          dispatch({ type: 'SELECT_NODE', nodeId: 'WIZ-01', openInspector: true });
+          return;
+        }
+
+        const prBtn = e.target.closest('[data-open-pr-inspector]');
+        if (prBtn) {
+          e.stopPropagation();
+          dispatch({ type: 'SELECT_NODE', nodeId: 'PR-01', openInspector: true });
+          return;
+        }
+
+        const copyPr = e.target.closest('[data-copy-pr]');
+        if (copyPr) {
+          e.stopPropagation();
+          showToast('已复制 .phytory/artifacts/deliveries/robust-de-v2.md 为外部 PR 正文，保留集成分支。');
+          return;
+        }
+
+        const mergeBtn = e.target.closest('[data-boundary-merge]');
+        if (mergeBtn) {
+          e.stopPropagation();
+          openBoundaryConfirm({
+            title: '边界确认：将集成分支合入基础分支？',
+            body: `此操作会将集成分支 ${state.specMeta.integrationBranch} 合入基础分支并清理临时 worktree/运行目录。默认保留集成分支，仅在你明确确认后改写基础分支。`,
+            extraHtml: `<div class="inline-panel inline-panel--warn"><strong>影响半径：</strong>${esc(state.nodes['PR-01'].blastRadius)}</div>`,
+            confirmLabel: '确认合并至基础分支',
+            onConfirm: () => dispatch({ type: 'MERGE_DELIVERY_TO_BASE' }),
+          });
+          return;
+        }
+
+        const zoomBtn = e.target.closest('[data-zoom-preset]');
+        if (zoomBtn) {
+          dispatch({ type: 'SET_ZOOM', zoom: Number(zoomBtn.dataset.zoomPreset) });
+          return;
+        }
+
+        const lensBtn = e.target.closest('[data-lens]');
+        if (lensBtn) {
+          dispatch({ type: 'SET_LENS', lens: lensBtn.dataset.lens });
+          return;
+        }
+
+        const tabBtn = e.target.closest('[data-drawer-tab]');
+        if (tabBtn) {
+          dispatch({ type: 'SET_DRAWER_TAB', tab: tabBtn.dataset.drawerTab });
+          return;
+        }
+
+        const scenBtn = e.target.closest('[data-pick-scenario]');
+        if (scenBtn) {
+          dispatch({ type: 'SET_SCENARIO', scenarioId: scenBtn.dataset.pickScenario });
+          return;
+        }
+
+        const stepBtn = e.target.closest('[data-run-step]');
+        if (stepBtn) {
+          const [scId, stKey] = stepBtn.dataset.runStep.split(':');
+          const sc = SCENARIOS.find(item => item.id === scId);
+          const st = sc?.steps.find(item => item.key === stKey);
+          if (st) {
+            st.run();
+            dispatch({ type: 'MARK_STEP_DONE', stepKey: stKey });
+          }
+          return;
+        }
+
+        const jumpBtn = e.target.closest('[data-jump-node]');
+        if (jumpBtn) {
+          const n = state.nodes[jumpBtn.dataset.jumpNode];
+          if (n) focusWorldPoint(n.x + 204, n.y + 80, 0.96);
+          return;
+        }
+
+        const nodeEl = e.target.closest('.wb-node');
+        if (nodeEl && !e.target.closest('button, input, summary, label')) {
+          dispatch({ type: 'SELECT_NODE', nodeId: nodeEl.dataset.nodeId });
+        }
+      });
+
+      document.addEventListener('change', (e) => {
+        const chk = e.target.closest('[data-retro-check]');
+        if (chk) {
+          dispatch({ type: 'RETRO_TOGGLE_PROPOSAL', proposalId: chk.dataset.retroCheck });
+        }
+      });
+
+      // Double-click overview card -> return to work tier; double-click frame header -> fit frame
+      canvasStage.addEventListener('dblclick', (e) => {
+        const nodeEl = e.target.closest('.wb-node');
+        if (nodeEl && state.tier === 'overview') {
+          const n = state.nodes[nodeEl.dataset.nodeId];
+          if (n) focusWorldPoint(n.x + 204, n.y + 90, 1.0);
+          return;
+        }
+        const frameHead = e.target.closest('[data-fit-frame]');
+        if (frameHead) {
+          focusFrame(frameHead.dataset.fitFrame, 0.92);
+        }
+      });
+
+      // Pan & Wheel Zoom
+      let panning = false;
+      let panStart = { x: 0, y: 0, ox: 0, oy: 0 };
+      canvasStage.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || e.target.closest('.wb-node, button, summary, details, input')) return;
+        panning = true;
+        canvasStage.classList.add('is-panning');
+        panStart = { x: e.clientX, y: e.clientY, ox: state.pan.x, oy: state.pan.y };
+        canvasStage.setPointerCapture(e.pointerId);
+      });
+      canvasStage.addEventListener('pointermove', (e) => {
+        if (!panning) return;
+        dispatch({ type: 'SET_PAN', x: panStart.ox + (e.clientX - panStart.x), y: panStart.oy + (e.clientY - panStart.y) });
+      });
+      canvasStage.addEventListener('pointerup', () => {
+        panning = false;
+        canvasStage.classList.remove('is-panning');
+      });
+
+      canvasStage.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        const rect = canvasStage.getBoundingClientRect();
+        const mx = e.clientX - rect.left;
+        const my = e.clientY - rect.top;
+        const factor = e.deltaY < 0 ? 1.1 : 0.91;
+        const nextZoom = L.clamp(Number((state.zoom * factor).toFixed(3)), L.ZOOM_MIN, L.ZOOM_MAX);
+        const worldX = (mx - state.pan.x) / state.zoom;
+        const worldY = (my - state.pan.y) / state.zoom;
+        const nextPanX = Math.round(mx - worldX * nextZoom);
+        const nextPanY = Math.round(my - worldY * nextZoom);
+        dispatch({ type: 'SET_ZOOM', zoom: nextZoom, pan: { x: nextPanX, y: nextPanY } });
+      }, { passive: false });
+
+      document.getElementById('fitAllBtn').addEventListener('click', fitAllFrames);
+      document.getElementById('resetProtoBtn').addEventListener('click', () => {
+        dispatch({ type: 'RESET' });
+        showToast('已重置为初始演示状态。');
+      });
+      document.getElementById('toggleBannerBtn').addEventListener('click', (e) => {
+        const collapsed = protoBanner.classList.toggle('is-collapsed');
+        e.target.textContent = collapsed ? '展开问题' : '精简横幅';
+      });
+      document.getElementById('toggleDrawerBtn').addEventListener('click', (e) => {
+        const collapsed = rightDrawer.classList.toggle('is-collapsed');
+        e.target.textContent = collapsed ? '展开抽屉' : '收起抽屉';
+        render();
+      });
+      activityPill.addEventListener('click', () => {
+        const target = L.computeAttentionNodes(state)[0] || state.nodes[L.computeFrontierIds(state)[0]];
+        if (target) {
+          dispatch({ type: 'SELECT_NODE', nodeId: target.id });
+          focusWorldPoint(target.x + 204, target.y + 90, 0.96);
+        }
+      });
+
+      window.addEventListener('resize', () => render());
+
+      // Initial render centered on Frame 2 (Wayfinder Map) at comfortable work zoom
+      render();
+      window.requestAnimationFrame(() => focusFrame('frame-map', 0.88));
+    })();
+  </script>
+</body>
+</html>
