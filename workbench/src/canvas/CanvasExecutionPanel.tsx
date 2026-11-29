@@ -3,7 +3,7 @@ import { useWorkbench } from '../store.ts';
 import { scrollWithinCanvasReader } from './reading-scroll.ts';
 import { canvasDraftVersionIssue, inspectCanvasDraft } from '../lib/canvas-drafts.ts';
 import { fetchAndApplyDraftDatasetVersion, syncCanvasDraftContext } from '../lib/canvas-draft-store.ts';
-import { openBranchDraft, openPanelConsultationDraft, openPanelRevisionDraft } from '../lib/canvas-branch-references.ts';
+import { openBranchDraft, openPanelRevisionDraft } from '../lib/canvas-branch-references.ts';
 import { branchParentWaiting, supportsBranchFollowUp } from '../lib/canvas-branch-lifecycle.ts';
 import { cancelBranchSend, requestBranchSend } from '../lib/canvas-branch-send.ts';
 import { CONDITION_LABEL, entityText } from '../lib/research.ts';
@@ -26,15 +26,12 @@ import { publicCriterionReplayIssue, verificationCriterionIssue, verificationCri
 import { MethodCandidatePanel } from '../evidence/MethodCandidatePanel.tsx';
 import { ResearchExplanationsPanel } from './ResearchExplanationsPanel.tsx';
 import { investigationForObservation } from '../lib/research-explanations.ts';
-import { decodeOpportunityAdmission } from '../../../packages/workbench-protocols/src/research-opportunity-schema.mjs';
-import { decodeConsultationAdmission } from '../../../packages/workbench-protocols/src/research-consultation-schema.mjs';
-import { ResearchConsultationPanel } from './ResearchConsultationPanel.tsx';
 import { ResearchPreview } from './ResearchPreview.tsx';
 import { CanvasResearchSurface } from './CanvasResearchSurface.tsx';
 import { CanvasContextSources } from './CanvasContextSources.tsx';
 import { ReturnToVerification, VerificationSourceLinks } from './VerificationSourceNavigation.tsx';
-import { OPPORTUNITY_PREVIEW_STATES, previewInvestigation, previewOpportunity } from '../lib/research-preview.ts';
-import { historicalOpportunityTarget, investigationRecordTarget, opportunityRecordTarget, matchesResearchLocatorOwner,
+import { previewInvestigation } from '../lib/research-preview.ts';
+import { investigationRecordTarget, matchesResearchLocatorOwner,
   resolveCurrentResearchLocator, resolveResearchRecord, resolveResearchRecordRequest, type ResearchEvidenceLocator,
   type SavedResearchRecord } from '../lib/research-evidence-locator.ts';
 import type { ResearchLocatorControls } from './ResearchEvidenceLocator.tsx';
@@ -136,14 +133,7 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
   const queuedDispatching = !execution && draft.branchSendIntent?.state === 'dispatching';
   const queueRevertReason = !execution && !queuedWaiting && !queuedDispatching ? draft.queueRevertReason : undefined;
   const versionIssue = canvasDraftVersionIssue(draft);
-  const opportunity = draft.researchGoal?.protocol === 'research-opportunity.v1' ? draft.researchGoal : undefined;
-  const consultation = draft.researchGoal?.protocol === 'research-consultation.v1' ? draft.researchGoal : undefined;
-  if (!execution && consultation && draft.branchDraftText !== undefined && (draft.intent === 'root' || node.id.startsWith('consult-'))) return null;
-  const sourceInputValid = consultation ? decodeConsultationAdmission({ protocol: consultation.protocol!, taskId: 'draft', sessionId: 'draft', requestId: 'draft',
-    maxCalls: consultation.maxCalls, deadlineMs: consultation.deadlineMs, promptText: inspection.compilation.text, goal: consultation.text }).ok
-    : !opportunity || decodeOpportunityAdmission({ protocol: 'research-opportunity.v1', taskId: 'draft', sessionId: 'draft', requestId: 'draft',
-      maxCalls: opportunity.maxCalls, deadlineMs: opportunity.deadlineMs, promptText: inspection.compilation.text, goal: opportunity.text, sourceUrl: opportunity.sourceUrl }).ok;
-  const opportunityIds = Array.isArray(node.data.researchOpportunityIds) ? node.data.researchOpportunityIds.filter((id): id is string => typeof id === 'string') : [];
+  if (!execution && !draft.researchGoal && draft.branchDraftText !== undefined && (draft.intent === 'root' || node.id.startsWith('thought-'))) return null;
   const pending = canvasApprovalCard(view);
   const question = canvasQuestionCard(view);
   const lookups = draft.researchGoal ? researchLookups(view) : [];
@@ -153,7 +143,6 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
   const previewOwner = requestAvailable && owner?.task && owner.sessionId && owner.requestId
     ? JSON.stringify([projectId, node.id, owner.attemptId, owner.task.taskId, owner.sessionId, owner.requestId]) : null;
   const recordOwner = { projectId, requestNodeId: node.id, attemptId: execution?.attemptId ?? '' };
-  const opportunityTargets = new Map(opportunityIds.map(id => [id, execution ? historicalOpportunityTarget(execution, id, nodes) : undefined]));
   const openRecord = (target: SavedResearchRecord | undefined) => {
     const current = useWorkbench.getState();
     const now = useCanvasExecutions.getState().views[executionKey(projectId, node.id)];
@@ -212,23 +201,16 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
   const selection = previewOwner && owner?.task && owner.requestId ? {
     owner: { projectId, requestNodeId: node.id },
     task: { taskId: owner.task.taskId, attemptId: owner.attemptId, requestId: owner.requestId },
-    datasetVersion: owner.task.datasetVersion, sourceUrl: owner.task.sourceUrl,
+    datasetVersion: owner.task.datasetVersion,
     revision: revisionIssue === null ? revision?.taskId : undefined, readFailed: Boolean(view?.readError),
   } : undefined;
-  const sourcePreview = opportunity ? view?.opportunity : undefined;
-  const preview = selection ? investigation ? previewInvestigation(investigation, selection)
-    : sourcePreview ? previewOpportunity(sourcePreview, selection) : undefined : undefined;
+  const preview = selection && investigation ? previewInvestigation(investigation, selection) : undefined;
   const previewLinks = new Map<string, () => void>();
   const linkPreviewSource = (id: string, target: SavedResearchRecord) => {
     if (resolveResearchRecord(target, owner, view, { projectId, selectedId, nodes }).ok) previewLinks.set(id, () => openRecord(target));
   };
   if (preview) {
     for (const artifact of investigation?.artifacts ?? []) linkPreviewSource(artifact.identity.publicationCallId, investigationRecordTarget(recordOwner, artifact));
-    for (const receipt of sourcePreview?.receipts ?? []) {
-      const target = opportunityRecordTarget(recordOwner, receipt);
-      linkPreviewSource(receipt.binding.publicationCallId, target);
-      for (const snapshot of [...receipt.sourceSnapshots, ...receipt.profileSnapshots]) linkPreviewSource(snapshot.callId, target);
-    }
   }
   const readLocator = (locator: ResearchEvidenceLocator) => {
     const current = useWorkbench.getState();
@@ -240,8 +222,8 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
     const now = useCanvasExecutions.getState().views[executionKey(projectId, node.id)];
     if (resolveResearchRecordRequest(owner, now, current).ok && now?.execution.sessionId) openDshSession(now.execution.sessionId);
   };
-  const locatorIssues = [...(sourcePreview?.citationIssues ?? [])];
-  const uncertain = investigation?.state === 'unknown' ? investigation : sourcePreview?.state === 'unknown' ? sourcePreview : null;
+  const locatorIssues: string[] = [];
+  const uncertain = investigation?.state === 'unknown' ? investigation : null;
   if (uncertain) locatorIssues.push(...(uncertain.issues.length ? uncertain.issues : ['当前原生记录无法核对。']));
   else if (view?.readError) locatorIssues.push('当前原生记录无法核对。');
   if (preview?.data.scope.absences.some(item => item.cause === 'version_mismatch')) locatorIssues.push('引用与当前数据版本不匹配。');
@@ -258,8 +240,6 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
       && matchesResearchLocatorOwner(locatorRestore.locator, owner) ? locatorRestore : undefined,
   } : undefined;
   const canCancel = execution?.taskStatus?.status === 'active' && execution.endSeq === undefined;
-  const consultationNode = typeof node.data.consultationNodeId === 'string'
-    ? nodes.find(item => item.id === node.data.consultationNodeId && item.data.researchConsultation) : undefined;
   const canFetchVersionInPlace = Boolean(versionIssue && !readOnly && !ledgerScope && !revision?.verification);
   const fetchVersionAndContinue = async () => {
     if (!ownsAttempt() || busy.current?.attemptId === attemptId || fetchingVersion || readOnly || !canFetchVersionInPlace) return;
@@ -275,7 +255,7 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
         setVersionFetchError(result.error);
         return;
       }
-      if ((parentWaiting && !branchSend) || revisionIssue || !sourceInputValid) return;
+      if ((parentWaiting && !branchSend) || revisionIssue) return;
       const latest = useWorkbench.getState();
       const postCheck = inspectCanvasDraft(result.draft, {
         projectId,
@@ -300,7 +280,7 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
   };
   const send = async () => {
     const canQueueBranch = branchSend && parentWaiting && !queuedWaiting && !queuedDispatching;
-    if (!ownsAttempt() || busy.current?.attemptId === attemptId || readOnly || queuedWaiting || queuedDispatching || (parentWaiting && !canQueueBranch) || versionIssue || revisionIssue || !sourceInputValid || !branchSend && inspection.blockingIssues.length) return;
+    if (!ownsAttempt() || busy.current?.attemptId === attemptId || readOnly || queuedWaiting || queuedDispatching || (parentWaiting && !canQueueBranch) || versionIssue || revisionIssue || !branchSend && inspection.blockingIssues.length) return;
     const operation = { attemptId };
     busy.current = operation; setError(null);
     try {
@@ -356,14 +336,6 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
       // Native cancellation may finish after a timeline/project switch. Its
       // receipt stays with that run; it must not open a composer in a new one.
       if (!ownsAttempt()) return;
-      if (opportunity) {
-        openPanelRevisionDraft(node.id, {
-          initialGoal: opportunity.text,
-          opportunitySourceUrl: opportunity.sourceUrl,
-          limits: { maxCalls: opportunity.maxCalls, deadlineMs: opportunity.deadlineMs },
-        });
-        return;
-      }
       openPanelRevisionDraft(node.id, {
         initialGoal: draft.researchGoal.text,
         limits: { maxCalls: draft.researchGoal.maxCalls, deadlineMs: draft.researchGoal.deadlineMs },
@@ -372,33 +344,6 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
       });
     } catch (caught) { setError(caught instanceof Error ? caught.message : String(caught)); }
     finally { if (busy.current === operation) busy.current = null; }
-  };
-  const prepareFollowup = (kind: 'consultation' | 'local_evidence' | 'public_source', goal = draft.researchGoal?.text ?? draft.question) => {
-    if (readOnly) return;
-    if (consultation && !consultationNode) { setError('咨询结果节点已删除或尚未保存；请明确选择新的上下文后准备问题。'); return; }
-    const resultId = consultationNode?.id ?? node.id;
-    const limits = draft.researchGoal ? { maxCalls: draft.researchGoal.maxCalls, deadlineMs: draft.researchGoal.deadlineMs } : undefined;
-    if (kind === 'consultation') {
-      try {
-        openPanelConsultationDraft(resultId, { initialGoal: goal, limits });
-      } catch (caught) {
-        setError(caught instanceof Error ? caught.message : String(caught));
-      }
-      return;
-    }
-    if (kind === 'local_evidence') {
-      try {
-        openBranchDraft(resultId, { initialGoal: goal, researchMode: 'evidence', limits });
-      } catch (caught) {
-        setError(caught instanceof Error ? caught.message : String(caught));
-      }
-      return;
-    }
-    compose({ intent: 'root',
-      researchMode: 'opportunity',
-      sourceNodeIds: [], initialGoal: goal,
-      initialSourceUrl: '',
-      ...(limits ? { initialLimits: limits } : {}) });
   };
   const prepareVerificationRetry = async () => {
     const canvas = useWorkbench.getState();
@@ -465,17 +410,16 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
     }
   };
   return <>
-    <aside className="wb-canvas-execution nodrag nopan" aria-label={consultation ? '咨询请求与答复' : '画布请求与执行'} data-canvas-execution-panel={node.id}>
+    <aside className="wb-canvas-execution nodrag nopan" aria-label="画布请求与执行" data-canvas-execution-panel={node.id}>
       <header>{researchIdentity.goal ? <CanvasResearchSurface owner={JSON.stringify(['canvas-request-goal', projectId, node.id])}
-        value={{ kind: 'goal', text: researchIdentity.goal }} /> : <h2>{researchIdentity.draftIssue ?? (consultation ? '研究咨询' : execution ? '执行与回答' : '问题已准备')}</h2>}
+        value={{ kind: 'goal', text: researchIdentity.goal }} /> : <h2>{researchIdentity.draftIssue ?? (execution ? '执行与回答' : '问题已准备')}</h2>}
         <button type="button" className="wb-toolbar-btn" aria-label="关闭执行详情" onClick={() => useWorkbench.getState().select(null)}>关闭</button></header>
-      <p>{execution ? executionLabel(execution, consultation ? '咨询' : '执行') : '草稿 · 尚未发送'}</p>
+      <p>{execution ? executionLabel(execution, '执行') : '草稿 · 尚未发送'}</p>
       {selectedFocus?.verificationVisit?.targetId === node.id && <ReturnToVerification />}
       {scopeLabel ? <p data-canvas-request-scope="">{scopeLabel}</p> : null}
       {verification ? <p className="wb-research-note">{verification.note}</p> : null}
-      <p className="wb-research-note">{consultation ? '仅提供咨询建议，执行方案需另行授权。' : opportunity ? '新成果／方法 · 待验证的研究提案' : <>{draft.researchGoal ? '本地证据研究' : draft.composition.condition} · dataset {draft.composition.datasetVersion ?? 'not_recorded'}</>}</p>
+      <p className="wb-research-note">{draft.researchGoal ? '本地证据研究' : draft.composition.condition} · dataset {draft.composition.datasetVersion ?? 'not_recorded'}</p>
       {!execution && draft.researchGoal ? <p className="wb-research-note" data-canvas-execution-budget="">执行预算：最多 {draft.researchGoal.maxCalls} 次工具调用 / {draft.researchGoal.deadlineMs / 1000} 秒</p> : null}
-      {opportunity ? <p data-research-original-source="">输入来源（仅文字）：{opportunity.sourceUrl || '尚未填写'}；只有明确开始才读取。</p> : null}
       {!execution && criterion && <CanvasResearchSurface {...criterion} />}
       {!execution && criterionIssue && revision?.verification ? <CanvasResearchSurface
         owner={JSON.stringify(['legacy-criterion', projectId, node.id, revision.requestId])}
@@ -486,7 +430,7 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
         directSourceNodeIds={draft.sourceNodeIds} nodes={nodes} projectId={projectId}
         stage={execution || criterionIssue || replayIssue ? 'saved' : 'preview'} />
       {!execution ? <>
-        <details><summary>{criterionIssue || replayIssue ? '原草稿保存的输入' : consultation ? '完整咨询输入' : '完整发送预览'}</summary>
+        <details><summary>{criterionIssue || replayIssue ? '原草稿保存的输入' : '完整发送预览'}</summary>
           <pre data-canvas-execution-preview="">{criterionIssue || replayIssue ? draft.contextText : inspection.compilation.text}</pre></details>
         {upstreamStale ? <p className="wb-draft-upstream-hint" role="status" data-draft-upstream-stale={node.id}>上游已更新：点击下方按钮将自动刷新最新上下文快照并发送，手写问题完整保留。</p> : null}
         {inspection.blockingIssues.map((item, i) => <p role="alert" key={i}>{item}</p>)}
@@ -495,7 +439,7 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
           {canFetchVersionInPlace ? <button
             type="button"
             className="wb-toolbar-btn wb-toolbar-btn--primary"
-            disabled={fetchingVersion || readOnly || !sourceInputValid || (!branchSend && inspection.blockingIssues.length > 0) || Boolean(revisionIssue)}
+            disabled={fetchingVersion || readOnly || (!branchSend && inspection.blockingIssues.length > 0) || Boolean(revisionIssue)}
             data-canvas-fetch-version-and-send=""
             onClick={() => void fetchVersionAndContinue()}
           >{fetchingVersion ? '正在读取数据版本…' : '读取当前版本并继续发送'}</button> : null}
@@ -508,7 +452,6 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
             onClick={() => useWorkbench.getState().focusNode(revision.nodeId)}>返回原调查重新准备核验</button> : null}
           <button type="button" className="wb-toolbar-btn" onClick={() => { void refreshCanvasExecution(revision.projectId, revision.nodeId).catch(caught => setError(String(caught))); }}>读取原任务停止状态</button>
         </section> : null}
-        {!sourceInputValid ? <p role="alert">{consultation ? '原始输入已保留。请缩短过长的上下文并核对预算，再重新编辑保存。' : '原始输入已保留。开始前请编辑为公开 HTTPS URL（不带凭证、仅标准端口），并核对预算。'}</p> : null}
         {queueRevertReason ? <p className="wb-queue-revert-banner" role="alert" data-queue-revert-reason={node.id}>{queueRevertReason}</p> : null}
         {queuedWaiting ? <p className="wb-queue-waiting-banner" role="status" data-branch-send-waiting="" data-queue-waiting-banner={node.id}>排队等待中：待来源轮正常完成后自动纳入最新结果并发送。</p> : null}
         {!queuedWaiting && parentWaiting ? <p role="status" data-branch-parent-waiting="">{branchSend ? '来源轮仍在运行中：可点击「排队发送」，待父轮正常完成后自动发出。' : '来源轮尚未完成，完成后才能发送追问。'}</p> : null}
@@ -519,39 +462,34 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
           <button
             type="button"
             className={`wb-toolbar-btn ${branchSend && parentWaiting ? 'wb-toolbar-btn--queued' : 'wb-toolbar-btn--primary'}`}
-            disabled={readOnly || queuedDispatching || (parentWaiting && !branchSend) || !sourceInputValid || !branchSend && inspection.blockingIssues.length > 0 || Boolean(revisionIssue || versionIssue)}
+            disabled={readOnly || queuedDispatching || (parentWaiting && !branchSend) || !branchSend && inspection.blockingIssues.length > 0 || Boolean(revisionIssue || versionIssue)}
             data-canvas-execute=""
             data-queue-submit={branchSend && parentWaiting ? node.id : undefined}
             onClick={() => void send()}
           >
-            {queuedDispatching ? '发送中…' : branchSend && parentWaiting ? '排队发送' : upstreamStale ? '同步最新上下文并发送' : consultation ? '发送咨询' : branchSend ? '发送追问' : '开始执行'}
+            {queuedDispatching ? '发送中…' : branchSend && parentWaiting ? '排队发送' : upstreamStale ? '同步最新上下文并发送' : branchSend ? '发送追问' : '开始执行'}
           </button>
         )}
       </> : <Fragment key={execution.attemptId}>
-        <p className="wb-research-note">送达：{execution.delivery} · {consultation ? '咨询内容未经科学校验' : opportunity ? '研究意见待验证；执行结束不证明科学成立' : '科学结果需单独通过校验'}</p>
+        <p className="wb-research-note">送达：{execution.delivery} · 科学结果需单独通过校验</p>
         {draft.researchGoal ? <details data-research-original-goal=""><summary>原始目标与输入</summary>
           <p>{draft.researchGoal.text}</p><pre>{view?.observation?.turn?.question ?? draft.contextText}</pre>
         </details> : null}
         {execution.error ? <p role="alert">{execution.error}</p> : null}
         {view?.readError ? <p role="alert">观察中断：{view.readError}。这不表示执行已取消，也不表示审批仍然有效。</p> : null}
         {execution.task ? <section aria-label="研究任务预算" data-research-task-status={execution.taskStatus?.status ?? 'unknown'}>
-          <p>{view?.readError ? '执行状态未确认' : investigationStoppedBeforeRead ? '执行在读取数据前停止' : question?.answerable ? '等待你补充' : consultation && execution.taskStatus?.status === 'finished' ? '咨询已结束' : TASK_LABELS[execution.taskStatus?.status ?? 'unknown']}
+          <p>{view?.readError ? '执行状态未确认' : investigationStoppedBeforeRead ? '执行在读取数据前停止' : question?.answerable ? '等待你补充' : TASK_LABELS[execution.taskStatus?.status ?? 'unknown']}
             · 工具 {execution.taskStatus?.calls ?? '未读到'}/{execution.task.maxCalls} 次 · 上限 {execution.task.deadlineMs / 1000} 秒</p>
           {execution.taskStatus?.reason ? <p>{execution.taskStatus.reason}</p> : null}
           {canCancel ? <button type="button" className="wb-toolbar-btn" data-research-task-cancel="" disabled={readOnly}
             onClick={() => { setError(null); void cancelCanvasTask(projectId, node.id).catch(caught => setError(String(caught))); }}>取消研究任务</button> : null}
         </section> : null}
-        {!consultation && !verificationInterrupted && execution.task && draft.researchGoal && execution.sessionId && execution.requestId ? <button type="button" className="wb-toolbar-btn"
+        {!verificationInterrupted && execution.task && draft.researchGoal && execution.sessionId && execution.requestId ? <button type="button" className="wb-toolbar-btn"
           data-research-prepare-revision="" disabled={readOnly} onClick={() => { void revise(); }}>
           {execution.taskStatus?.status === 'active' ? '停止并准备新修订' : '准备新修订'}</button> : null}
         {question ? question.questionState === 'recorded' ? <details data-research-question-history=""><summary>历史澄清与范围提问</summary>
           <ResearchQuestionPanel key={question.key} card={question} projectId={projectId} nodeId={node.id} />
         </details> : <ResearchQuestionPanel key={question.key} card={question} projectId={projectId} nodeId={node.id} /> : null}
-        {consultation && view?.consultation ? <>
-          <ResearchConsultationPanel projection={view.consultation} readOnly={readOnly || !consultationNode}
-            onNextStep={step => prepareFollowup(step.kind, step.goal)} />
-          {view.consultation.receipt && !consultationNode ? <p role="status" data-consultation-context-missing="">咨询结果节点已删除或尚未保存，后续步骤暂不可用。请明确选择新的上下文后准备问题。</p> : null}
-        </> : null}
         {verificationInterrupted ? <section aria-label="中断的核验" data-verification-interrupted="">
           <CanvasResearchSurface owner={JSON.stringify([projectId, node.id, execution.attemptId])} value={{ kind: 'verificationStop' }} />
           <button ref={verificationRetryButton} type="button" className="wb-toolbar-btn" data-verification-recovery=""
@@ -562,11 +500,6 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
         </section> : investigationStoppedBeforeRead ? <section aria-label="读取数据前停止的调查" data-investigation-stopped-before-read="">
           <CanvasResearchSurface owner={JSON.stringify([projectId, node.id, execution.attemptId, 'stopped-before-read'])}
             value={{ kind: 'investigationStop' }} />
-        </section> : !consultation && execution.endSeq !== undefined && (investigation?.state === 'unsupported' || execution.taskStatus?.status === 'no_result') ? <section aria-label="继续处理这个问题">
-          <h3>可以怎样继续</h3>
-          <p>当前本地证据工具没有回答这个问题。可以先整理问题和所需资料，或提供公开来源开展下一项研究。</p>
-          <button type="button" className="wb-toolbar-btn" data-research-switch-consultation="" disabled={readOnly} onClick={() => prepareFollowup('consultation')}>改为研究咨询</button>
-          <button type="button" className="wb-toolbar-btn" data-research-switch-source="" disabled={readOnly} onClick={() => prepareFollowup('public_source')}>补充公开来源</button>
         </section> : null}
         {previewOwner && preview ? <ResearchPreview owner={previewOwner} data={preview.data}
           figures={preview.figures} sources={previewLinks} locators={locatorControls}
@@ -576,18 +509,6 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
             view={view} context={{ projectId, selectedId, nodes }} onPrepareRevision={target => { void revise(target); }} />}
           onOpenArtifact={artifact => openRecord(investigationRecordTarget(recordOwner, artifact))} /> : null}
         {investigation?.explanations ? <ResearchExplanationsPanel projection={investigation.explanations} /> : null}
-        {opportunity && view?.opportunity ? <section aria-label="来源研究进度" data-research-opportunity-state={view.opportunity.state}>
-          <h3>来源研究进度</h3>
-          <p>{OPPORTUNITY_PREVIEW_STATES[view.opportunity.state]}</p>
-          {view.opportunity.issues.map((issue, index) => <p key={index}>{issue}</p>)}
-          {view.opportunity.sourceFailures.map(failure => <p key={failure.callId} data-research-source-failure={failure.failure.code}>来源读取失败：{failure.failure.message}</p>)}
-          {view.opportunity.profileFailures.map(failure => <p key={failure.callId}>概况读取失败：{failure.failure.message}；本地兼容性未知。</p>)}
-          {view.opportunity.end?.gaps.map((gap, index) => <p key={index}>{gap}</p>)}
-          {opportunityIds.map(id => <button key={id} type="button" className="wb-toolbar-btn" data-research-opportunity-open={id}
-            disabled={!resolveResearchRecord(opportunityTargets.get(id), execution, view, { projectId, selectedId, nodes }).ok}
-            onClick={() => openRecord(opportunityTargets.get(id))}>查看研究机会卡</button>)}
-          <p>提案仍待验证；没有运行新实验，也未批准采用。</p>
-        </section> : null}
         {lookups.length ? <details data-research-lookups="" open={lookups.some(lookup => lookup.state !== 'one_candidate')}><summary>Agent 的实体检索 · {lookups.length} 次</summary>
           {lookups.map((lookup, i) => <section key={i} data-research-lookup-state={lookup.state}>
             <h3>{lookup.query}</h3><p>{LOOKUP_LABELS[lookup.state]}</p>
@@ -631,7 +552,7 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
           {execution.sessionId ? <button type="button" className="wb-toolbar-btn" data-canvas-host-escape="" onClick={() => openDshSession(execution.sessionId!)}>在宿主打开会话</button> : null}
         </div>
         <details data-canvas-trace=""><summary>只读执行轨迹</summary><pre>{view?.observation?.turn ? JSON.stringify(view.observation.turn, null, 2) : '尚无可归属的回合记录'}</pre></details>
-        {!opportunity && !consultation && execution.task && execution.sessionId && execution.requestId && execution.turn && execution.endSeq !== undefined
+        {execution.task && execution.sessionId && execution.requestId && execution.turn && execution.endSeq !== undefined
           && draft.composition.datasetVersion ? <MethodCandidatePanel readOnly={readOnly} binding={{
             taskId: execution.task.taskId, sessionId: execution.sessionId, requestId: execution.requestId,
             turn: execution.turn, datasetVersion: draft.composition.datasetVersion,

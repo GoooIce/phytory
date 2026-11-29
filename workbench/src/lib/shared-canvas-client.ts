@@ -4,7 +4,6 @@ import { mergeCanvasValues, SharedCanvasConflictError } from './shared-canvas-me
 export const SHARED_CANVASES_PATH = '/api/workbench/canvases';
 export const SHARED_CANVASES_WRITE_PATH = '/api/workbench/canvases/commit';
 const ACTIVE_KEY = 'phytory.shared-canvas.active';
-const LEGACY_ACTIVE_KEY = 'genieyumi.shared-canvas.active';
 const CATALOG = 'thoughtdag:projects';
 export interface SharedCanvasSnapshot {
   enabled: true;
@@ -183,7 +182,7 @@ export async function readCanvasStorage(key: string): Promise<unknown> {
   const value = active.current?.values[key];
   if (key !== CATALOG || !object(value)) return value;
   let id: string | null = null;
-  try { id = localStorage.getItem(ACTIVE_KEY) ?? localStorage.getItem(LEGACY_ACTIVE_KEY); } catch { /* host's initial hint remains available */ }
+  try { id = localStorage.getItem(ACTIVE_KEY); } catch { /* host's initial hint remains available */ }
   if (id === null) return value;
   const result = { ...value };
   if (id && Array.isArray(value.projects) && value.projects.some(row => object(row) && row.id === id)) result.activeId = id;

@@ -12,7 +12,7 @@ export function collectFoldableChains(
   const thoughtIds = new Set(
     nodes
       .filter(node => node.data.kind === 'thought' && !node.data.archived && !node.data.questionDraft
-        && Boolean(node.data.response.trim() || node.data.researchConsultation))
+        && Boolean(node.data.response.trim()))
       .map(node => node.id),
   );
   const incoming = new Map<string, string[]>();

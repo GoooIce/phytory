@@ -85,11 +85,9 @@ export function resolveTurnSessionStrategy(input: {
     ?? parent.data.researchSessionId;
   const defaultScientificPreset = getDomainPresets().find((entry) => entry.scientific)?.id ?? DEFAULT_DSH_PRESET;
   const parentPreset = parent.data.dshPreset
-    ?? (parent.data.questionDraft?.researchGoal?.protocol === 'research-consultation.v1'
-      ? 'research-consultation'
-      : parent.data.questionDraft?.researchGoal
-        ? defaultScientificPreset
-        : undefined);
+    ?? (parent.data.questionDraft?.researchGoal
+      ? defaultScientificPreset
+      : undefined);
   if (!parentSessionId || !parentPreset || parentPreset !== preset) {
     return { kind: 'create', preset, compileContext: true };
   }
@@ -797,14 +795,7 @@ export function reopenFailedDshDraft(nodeId: string): void {
       intent: incomingSources.length > 0 ? 'branch' as const : 'root' as const,
       ...(incomingSources.length > 0
         ? { branchParentNodeId: incomingSources[0] }
-        : {
-          researchGoal: {
-            protocol: 'research-consultation.v1' as const,
-            text: question,
-            maxCalls: 12,
-            deadlineMs: 180000,
-          },
-        }),
+        : { branchQuestionText: question }),
       sourceNodeIds: incomingSources,
       sourceSnapshots: [],
       contextText: '',

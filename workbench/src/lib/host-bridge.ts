@@ -8,9 +8,15 @@ const API = '/thoughtdag/api';
 import type { ResearchQuestion, ResearchQuestionAnswer } from './canvas-question.ts';
 import { getDomainApiBase } from './domain-extensions.ts';
 
-export interface ResearchTaskOptions { taskId: string; maxCalls: number; deadlineMs: number;
-  protocol?: 'investigation.v1' | 'research-opportunity.v1' | 'research-consultation.v1'; datasetVersion?: string; compareExplanations?: boolean;
-  goal?: string; sourceUrl?: string }
+export interface ResearchTaskOptions {
+  taskId: string;
+  maxCalls: number;
+  deadlineMs: number;
+  protocol?: 'investigation.v1';
+  datasetVersion?: string;
+  compareExplanations?: boolean;
+  goal?: string;
+}
 export interface ResearchTaskStatus {
   taskId: string;
   sessionId: string;
@@ -118,7 +124,7 @@ interface ThoughtDagHost {
     listSkills?(input?: string | { sessionId?: string; workspaceId?: string }): Promise<DshSkillOption[]>;
     fork?(options: { sessionId: string; atSeq?: number }): Promise<string>;
     cancel?(sessionId: string): Promise<{ ok: boolean; error?: string }>;
-    create(options?: { agentPreset?: string; researchTask?: boolean; protocol?: 'investigation.v1' | 'research-opportunity.v1' | 'research-consultation.v1'; compareExplanations?: boolean; workspaceId?: string }): Promise<string>;
+    create(options?: { agentPreset?: string; researchTask?: boolean; protocol?: 'investigation.v1'; compareExplanations?: boolean; workspaceId?: string }): Promise<string>;
     observe(sessionId: string, listener: (snapshot: CanvasHostSnapshot) => void): Promise<CanvasHostObserver>;
   };
   openSession?: (sessionId: string) => boolean;

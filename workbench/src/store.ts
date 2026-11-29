@@ -84,7 +84,6 @@ import { parseSessionJsonl } from './lib/session-turns.ts';
 import { readOnlyGraphFromHash } from './lib/readonly-link.ts';
 import type { RunLedgerHandoff } from './lib/runs/handoff.ts';
 import { CanvasViewHistory } from './lib/canvas-view.ts';
-import { acquireOpportunityDeletion, hasLiveOpportunity, isManagedControlTask, planOpportunityNodeStops, requestOpportunityStop, validateOpportunityStop } from './lib/opportunity-stop-intent.ts';
 import {
   buildSafeStoppedSnapshot,
   formatBoundaryDeleteStoppedToastText,
@@ -470,49 +469,6 @@ function outgoingId(): string {
   return `e-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-/** History may change layout, but cannot erase source-task ownership or captures. */
-function preserveControlHistory(state: WorkbenchState, restore: Snapshot): Snapshot {
-  if (state.source !== 'project' || !state.projectId) return restore;
-  const receipts = globalThis.localStorage ? listCanvasExecutions().filter(execution =>
-    execution.projectId === state.projectId && ['research-opportunity.v1', 'research-consultation.v1'].includes(execution.task?.protocol ?? '')) : [];
-  const owners = new Map(state.nodes.filter(node => {
-    const execution = node.data.canvasExecution;
-    const recorded = receipts.some(receipt => receipt.nodeId === node.id && (!execution || receipt.attemptId === execution.attemptId));
-    return ['research-opportunity.v1', 'research-consultation.v1'].includes(execution?.task?.protocol ?? '')
-      || Boolean(node.data.researchOpportunity || node.data.researchConsultation)
-      || recorded || hasLiveOpportunity(state.projectId!, [node.id]);
-  }).map(node => [node.id, node]));
-  const currentIds = new Set(state.nodes.map(node => node.id));
-  // A history snapshot is not authority to resurrect an explicitly removed
-  // source owner or capture after its native task has been stopped.
-  const restoredNodes = restore.nodes.filter(node => currentIds.has(node.id) || (
-    !node.data.researchOpportunity && !node.data.researchConsultation
-    && !['research-opportunity.v1', 'research-consultation.v1'].includes(node.data.canvasExecution?.task?.protocol ?? '')
-    && !receipts.some(receipt => receipt.nodeId === node.id)));
-  const removed = new Set(restore.nodes.filter(node => !restoredNodes.includes(node)).map(node => node.id));
-  const restoredIds = new Set(restoredNodes.map(node => node.id));
-  const nodes = restoredNodes.map(node => {
-    const owner = owners.get(node.id);
-    if (!owner) return node;
-    const current = owner.data;
-    return { ...node, data: { ...node.data, questionDraft: current.questionDraft, canvasExecution: current.canvasExecution,
-      researchOpportunity: current.researchOpportunity, researchOpportunityIds: current.researchOpportunityIds,
-      researchConsultation: current.researchConsultation, consultationNodeId: current.consultationNodeId,
-      researchPending: current.researchPending, researchDelivery: current.researchDelivery, researchSessionId: current.researchSessionId } };
-  });
-  const added = new Set<string>();
-  for (const owner of owners.values()) if (!restoredIds.has(owner.id)) { nodes.push(owner); added.add(owner.id); }
-  const ids = new Set(nodes.map(node => node.id));
-  const edges = restore.edges.filter(edge => !removed.has(edge.source) && !removed.has(edge.target));
-  const edgeIds = new Set(edges.map(edge => edge.id));
-  for (const edge of state.edges) {
-    if ((added.has(edge.source) || added.has(edge.target)) && ids.has(edge.source) && ids.has(edge.target) && !edgeIds.has(edge.id)) {
-      edges.push(edge); edgeIds.add(edge.id);
-    }
-  }
-  return { nodes, edges };
-}
-
 function removeNodes(state: WorkbenchState, targets: Set<string>, snapshotOverride?: Snapshot): Partial<WorkbenchState> {
   const remaining = state.nodes.filter(node => !targets.has(node.id));
   const remainingEdges = state.edges.filter(edge => !targets.has(edge.source) && !targets.has(edge.target));
@@ -802,26 +758,11 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     const targets = new Set(uniqueIds(state.nodes, ids));
     if (targets.size === 0) return;
     const receipts = globalThis.localStorage ? listCanvasExecutions() : [];
-    try {
-      if (state.projectId) {
-        const plan = planOpportunityNodeStops(
-          state.projectId,
-          state.nodes.filter(node => targets.has(node.id))
-            .map(node => ({ nodeId: node.id, execution: node.data.canvasExecution })),
-          receipts,
-        );
-        validateOpportunityStop(state.projectId, plan.targets);
-      }
-    } catch (error) {
-      get().notify('error', `删除前未能核对研究任务：${error instanceof Error ? error.message : String(error)}`);
-      return;
-    }
     const deletionPlan = planCanvasNodeDeletion({
       projectId: state.projectId,
       nodes: state.nodes,
       targetIds: [...targets],
       receipts,
-      hasLiveOpportunityForNode: (nodeId) => Boolean(state.projectId && hasLiveOpportunity(state.projectId, [nodeId])),
     });
     if (deletionPlan === null) return;
     if (deletionPlan.kind === 'boundary') {
@@ -863,26 +804,13 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
         .filter(node => pending.dshRunningIds.includes(node.id))
         .map(node => [node.id, node.data.dshSessionId]),
     );
-    const otherExecSessions = new Map(
+    const otherExecByNode = new Map(
       startState.nodes
         .filter(node => pending.otherExecutionRunningIds.includes(node.id))
-        .map(node => [node.id, node.data.canvasExecution?.sessionId]),
+        .map(node => [node.id, node.data.canvasExecution]),
     );
 
     try {
-      if (pending.managedRunningIds.length > 0 && ownerProjectId) {
-        const receipts = globalThis.localStorage ? listCanvasExecutions() : [];
-        const plan = planOpportunityNodeStops(
-          ownerProjectId,
-          startState.nodes.filter(node => targets.has(node.id))
-            .map(node => ({ nodeId: node.id, execution: node.data.canvasExecution })),
-          receipts,
-        );
-        requestOpportunityStop(ownerProjectId, plan.targets);
-        const { stopOpportunityTasksForDeletion } = await import('./lib/canvas-execution.ts');
-        await stopOpportunityTasksForDeletion(ownerProjectId, [...targets]);
-      }
-
       if (pending.dshRunningIds.length > 0) {
         const { stopDshTurnForDeletion } = await import('./lib/dsh-canvas-session.ts');
         for (const nodeId of pending.dshRunningIds) {
@@ -893,10 +821,13 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
 
       if (pending.otherExecutionRunningIds.length > 0) {
         const cancelHost = typeof window !== 'undefined' ? window.__dshThoughtDagHost?.canvasExecution?.cancel : undefined;
+        const { cancelCanvasTask } = await import('./lib/canvas-execution.ts');
         for (const nodeId of pending.otherExecutionRunningIds) {
-          const sessionId = otherExecSessions.get(nodeId);
-          if (sessionId && typeof cancelHost === 'function') {
-            const res = await cancelHost(sessionId);
+          const exec = otherExecByNode.get(nodeId);
+          if (ownerProjectId && exec?.task && exec.sessionId && exec.requestId) {
+            await cancelCanvasTask(ownerProjectId, nodeId);
+          } else if (exec?.sessionId && typeof cancelHost === 'function') {
+            const res = await cancelHost(exec.sessionId);
             if (!res.ok) throw new Error(res.error ?? '停止运行中任务失败');
           }
         }
@@ -1191,9 +1122,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     const state = get();
     const result = undoHistory(state.history, { nodes: state.nodes, edges: state.edges });
     if (result.restore === null) return;
-    let restore: Snapshot;
-    try { restore = preserveControlHistory(state, result.restore); }
-    catch (error) { get().notify('error', `无法核对研究任务历史：${error instanceof Error ? error.message : String(error)}`); return; }
+    const restore = result.restore;
     const selectedIds = state.selectedIds.filter((id) => restore.nodes.some((node) => node.id === id));
     const undoableToastIds = state.toasts.filter((toast) => toast.undoable).map((toast) => toast.id);
     for (const id of undoableToastIds) clearToastEntry(id);
@@ -1217,9 +1146,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     const state = get();
     const result = redoHistory(state.history, { nodes: state.nodes, edges: state.edges });
     if (result.restore === null) return;
-    let restore: Snapshot;
-    try { restore = preserveControlHistory(state, result.restore); }
-    catch (error) { get().notify('error', `无法核对研究任务历史：${error instanceof Error ? error.message : String(error)}`); return; }
+    const restore = result.restore;
     const selectedIds = state.selectedIds.filter((id) => restore.nodes.some((node) => node.id === id));
     const undoableToastIds = state.toasts.filter((toast) => toast.undoable).map((toast) => toast.id);
     for (const id of undoableToastIds) clearToastEntry(id);
@@ -1809,17 +1736,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     }
   },
   deleteCanvas: async (projectId) => {
-    const releaseDeletion = acquireOpportunityDeletion(projectId);
-    const state = get();
     try {
-      const ownedNodes = state.source === 'project' && state.projectId === projectId ? state.nodes : (await loadProjectById(projectId)).graph.nodes;
-      const trackedOpportunity = hasLiveOpportunity(projectId) || Boolean(globalThis.localStorage && listCanvasExecutions().some(execution =>
-        execution.projectId === projectId && isManagedControlTask(execution.task?.protocol) && execution.endSeq === undefined));
-      if (trackedOpportunity || ownedNodes.some(node => isManagedControlTask(node.data.questionDraft?.researchGoal?.protocol)
-        || isManagedControlTask(node.data.canvasExecution?.task?.protocol))) {
-        const { stopOpportunityTasksForDeletion } = await import('./lib/canvas-execution.ts');
-        await stopOpportunityTasksForDeletion(projectId);
-      }
       const current = get();
       if (current.source === 'project' && current.projectId === projectId) {
         const next = current.projects.find((project) => project.id !== projectId && !project.archived);
@@ -1836,7 +1753,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     } catch (error) {
       set({ saveError: `删除画布失败：${error instanceof Error ? error.message : String(error)}` });
       return false;
-    } finally { releaseDeletion(); }
+    }
   },
 }));
 

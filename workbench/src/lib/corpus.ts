@@ -993,8 +993,8 @@ function recallContext(): WorkbenchGraph {
     createdAt: iso(2),
     modifiedAt: iso(3),
     highlights: [
-      { id: 'hl-root-1', text: 'TargetB–FeatureA 均呈负关联', at: iso(3) },
-      { id: 'hl-root-2', text: 'holdout 的效应量更接近零，但方向一致', at: iso(4) },
+      { id: 'highlight-root-1', text: 'TargetB–FeatureA 均呈负关联', at: iso(3) },
+      { id: 'highlight-root-2', text: 'holdout 的效应量更接近零，但方向一致', at: iso(4) },
     ],
     highlightCount: 2,
   });
@@ -1009,7 +1009,7 @@ function recallContext(): WorkbenchGraph {
     createdAt: iso(5),
     modifiedAt: iso(6),
     highlights: [
-      { id: 'hl-child-1', text: '当前证据不足以区分抽样波动与真实衰减', at: iso(6) },
+      { id: 'highlight-child-1', text: '当前证据不足以区分抽样波动与真实衰减', at: iso(6) },
     ],
     highlightCount: 1,
   });

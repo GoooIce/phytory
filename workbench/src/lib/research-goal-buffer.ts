@@ -7,9 +7,7 @@ export interface GoalBuffer {
   goal: ResearchGoal;
   intent: ExecutionIntent;
   sourceNodeIds: string[];
-  /** Unsent input can be incomplete; URL policy is checked only before execution. */
   entryMode?: ResearchEntryMode;
-  sourceUrl?: string;
 }
 interface Owner { projectId: string | null; draftId?: string; intent: ExecutionIntent; sourceNodeIds: string[]; entryPoint?: 'canvas' | 'research' | 'wire' | 'hypothesis'; verificationScope?: readonly string[]; hypothesisScope?: readonly string[] }
 type Reader = Pick<Storage, 'getItem'>;
@@ -17,24 +15,21 @@ type Reader = Pick<Storage, 'getItem'>;
 /** Draft recovery is scoped to the entry that received the input. It never
  * searches another project or consults a native session. */
 export function goalBufferKey(owner: Owner): string {
-  return `genieyumi.goal-buffer.v1:${JSON.stringify([owner.projectId, owner.draftId ?? null, owner.intent, owner.sourceNodeIds, owner.entryPoint ?? 'canvas', ...(owner.verificationScope ? [owner.verificationScope] : []), ...(owner.hypothesisScope ? [{ hypothesisScope: owner.hypothesisScope }] : [])])}`;
+  return `phytory.goal-buffer.v1:${JSON.stringify([owner.projectId, owner.draftId ?? null, owner.intent, owner.sourceNodeIds, owner.entryPoint ?? 'canvas', ...(owner.verificationScope ? [owner.verificationScope] : []), ...(owner.hypothesisScope ? [{ hypothesisScope: owner.hypothesisScope }] : [])])}`;
 }
 
 /** Changing an auxiliary goal does not authorize its previous canvas context. */
 export function recoverGoalBufferForEntry(buffer: GoalBuffer | null,
   entry: Pick<Owner, 'entryPoint'> & { initialGoal?: string }): GoalBuffer | null {
   if (!buffer || entry.entryPoint !== 'research' || entry.initialGoal === undefined || buffer.goal.text === entry.initialGoal) return buffer;
-  if (buffer.entryMode !== 'opportunity') return null;
-  return { ...buffer, goal: { ...buffer.goal, text: entry.initialGoal }, intent: 'root', sourceNodeIds: [] };
+  return null;
 }
 function validBuffer(value: unknown): asserts value is GoalBuffer {
   const buffer = value as GoalBuffer | null;
   if (!buffer || buffer.version !== 1 || !buffer.goal || typeof buffer.goal.text !== 'string' || buffer.goal.text.length > 24000
     || !['root', 'continue', 'branch', 'fan-in'].includes(buffer.intent) || !Array.isArray(buffer.sourceNodeIds)
     || buffer.sourceNodeIds.some(id => typeof id !== 'string') || new Set(buffer.sourceNodeIds).size !== buffer.sourceNodeIds.length
-    || (buffer.entryMode !== undefined && !['consultation', 'evidence', 'opportunity', 'precise'].includes(buffer.entryMode))
-    || (buffer.sourceUrl !== undefined && typeof buffer.sourceUrl !== 'string')
-    || (buffer.entryMode === 'opportunity' && typeof buffer.sourceUrl !== 'string')) {
+    || (buffer.entryMode !== undefined && !['evidence', 'precise'].includes(buffer.entryMode))) {
     throw new Error('本地目标输入无法恢复；原内容仍保留在浏览器中');
   }
   validateResearchLimits(buffer.goal);

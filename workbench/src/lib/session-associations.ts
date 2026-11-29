@@ -7,7 +7,6 @@ import {
 } from '../../../packages/workbench-protocols/src/workbench-state-contract.mjs';
 
 const STORAGE_KEY = 'phytory.session-associations.v1';
-const LEGACY_STORAGE_KEY = 'genieyumi.session-associations.v1';
 const STATE_API_PATH = WORKBENCH_STATE_PATHS.sessionAssociations;
 
 export type SessionAssociation = {
@@ -94,7 +93,7 @@ const listeners = new Set<() => void>();
 export function subscribeSessionAssociations(listener: () => void): () => void {
   listeners.add(listener);
   const onStorage = (event: StorageEvent) => {
-    if (event.key === STORAGE_KEY || event.key === LEGACY_STORAGE_KEY || event.key === null) listener();
+    if (event.key === STORAGE_KEY || event.key === null) listener();
   };
   globalThis.addEventListener?.('storage', onStorage);
   return () => {
@@ -136,9 +135,7 @@ function parseStoreRaw(raw: string | null): AssociationStore {
 }
 
 function readStore(): AssociationStore {
-  const primary = globalThis.localStorage.getItem(STORAGE_KEY);
-  if (primary !== null) return parseStoreRaw(primary);
-  return parseStoreRaw(globalThis.localStorage.getItem(LEGACY_STORAGE_KEY));
+  return parseStoreRaw(globalThis.localStorage.getItem(STORAGE_KEY));
 }
 
 /** Read durable data every time, including after reload. Storage errors propagate. */

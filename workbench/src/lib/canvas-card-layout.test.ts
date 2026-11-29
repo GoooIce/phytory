@@ -120,7 +120,6 @@ test('fixed 408px card width holds across all non-frame node kinds while frames 
       { id: 'l1', position: { x: 0, y: 0 }, width: 360, data: { kind: 'link', linkUrl: 'https://example.org' } },
       { id: 'p1', position: { x: 0, y: 0 }, width: 440, data: { kind: 'prompt', question: 'Step' } },
       { id: 'h1', position: { x: 0, y: 0 }, data: { kind: 'human', question: 'Human' } },
-      { id: 'o1', position: { x: 0, y: 0 }, width: 420, data: { kind: 'thought', researchOpportunity: { identity: { projectId: 'p', requestNodeId: 'r' } } } },
       { id: 'v1', position: { x: 0, y: 0 }, width: 420, data: { kind: 'note', canvasResearchView: { version: 1 } } },
       { id: 'fr1', position: { x: 0, y: 0 }, width: 640, height: 420, data: { kind: 'frame', question: 'Region' } },
     ],

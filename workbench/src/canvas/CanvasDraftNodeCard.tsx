@@ -11,7 +11,7 @@ import { VerificationDraftRecovery } from './VerificationDraftRecovery.tsx';
 import { Icon } from './icons.tsx';
 import { ResearchCanvasDraftInput } from './ResearchCanvasDraftInput.tsx';
 import { FrozenTableCitationsView, ResearchSubmissionSnapshotView } from './ResearchSubmissionSnapshot.tsx';
-import { isInlineConsultationDraft } from '../lib/canvas-branch-references.ts';
+import { isInlineThoughtDraft } from '../lib/canvas-branch-references.ts';
 import { inspectCanvasDraft } from '../lib/canvas-drafts.ts';
 import { isScientificPreset } from '../lib/dsh-canvas-session.ts';
 import { summarizeMaterialContext } from '../lib/materials/context-summary.ts';
@@ -37,7 +37,7 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
   const sending = isQueued || isDispatching;
   const revertReason = !sent && !sending ? draft.queueRevertReason : undefined;
   const identityMismatch = draft.requestId !== id;
-  const inlineDraft = (isInlineConsultationDraft(draft) || draft.branchDraftText !== undefined) && !sent && !identityMismatch;
+  const inlineDraft = (isInlineThoughtDraft(draft) || draft.branchDraftText !== undefined) && !sent && !identityMismatch;
   const verification = verificationSummary(draft.researchRevision, draft.composition, nodes);
   const { ledger: ledgerGoal, goal, issue } = savedResearchGoal(draft);
   const title = issue ?? goal ?? draft.question;

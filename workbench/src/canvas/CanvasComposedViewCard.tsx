@@ -21,8 +21,8 @@ import { executionKey, useCanvasExecutions } from '../lib/canvas-execution.ts';
 import { investigationVerification } from '../lib/research-verification.ts';
 import { executionLabel } from '../lib/canvas-execution-state.ts';
 import { investigationForObservation } from '../lib/research-explanations.ts';
-import { previewInvestigation, previewOpportunity } from '../lib/research-preview.ts';
-import { investigationRecordTarget, opportunityRecordTarget, resolveResearchRecord, resolveResearchRecordRequest,
+import { previewInvestigation } from '../lib/research-preview.ts';
+import { investigationRecordTarget, resolveResearchRecord, resolveResearchRecordRequest,
   type SavedResearchRecord } from '../lib/research-evidence-locator.ts';
 import { evidenceAnatomy } from '../lib/evidence/anatomy.ts';
 import type { EvidenceRecord } from '../lib/evidence/types.ts';
@@ -203,10 +203,9 @@ function PresetReading({ slot, ownerKey }: { slot: Slot; ownerKey: string }) {
   if (!run.task || !run.requestId) return <p role="status">此预设所需的研究任务尚未记录。</p>;
   const selection = { owner: { projectId: owner.view.projectId, requestNodeId: run.nodeId },
     task: { taskId: run.task.taskId, attemptId: run.attemptId, requestId: run.requestId },
-    datasetVersion: run.task.datasetVersion, sourceUrl: run.task.sourceUrl, readFailed: Boolean(native.readError) };
+    datasetVersion: run.task.datasetVersion, readFailed: Boolean(native.readError) };
   const investigation = native.investigation ? investigationForObservation(native.investigation, native) : undefined;
-  const preview = investigation ? previewInvestigation(investigation, selection)
-    : native.opportunity ? previewOpportunity(native.opportunity, selection) : null;
+  const preview = investigation ? previewInvestigation(investigation, selection) : null;
   if (!preview) return <p role="status">此预设所需的研究记录尚未接收。</p>;
   const sources = new Map<string, () => void>();
   const recordOwner = { projectId: owner.view.projectId, requestNodeId: run.nodeId, attemptId: run.attemptId };
@@ -221,11 +220,6 @@ function PresetReading({ slot, ownerKey }: { slot: Slot; ownerKey: string }) {
     });
   }
   for (const artifact of investigation?.artifacts ?? []) link(artifact.identity.publicationCallId, investigationRecordTarget(recordOwner, artifact));
-  for (const receipt of native.opportunity?.receipts ?? []) {
-    const target = opportunityRecordTarget(recordOwner, receipt);
-    link(receipt.binding.publicationCallId, target);
-    for (const snapshot of [...receipt.sourceSnapshots, ...receipt.profileSnapshots]) link(snapshot.callId, target);
-  }
   return <ResearchPreview owner={ownerKey} data={preview.data} figures={preview.figures} sources={sources}
     preset={preset === 'InvestigationPreview' ? undefined : preset} actions={component.actions} />;
 }

@@ -2,13 +2,12 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { Script } from 'node:vm'
-import { buildConsultationPrompt } from '../../packages/workbench-protocols/src/research-consultation-schema.mjs'
 
 const source = await readFile(new URL('./client.js', import.meta.url), 'utf8')
 
 /** Load the actual adapter with native session services; no DOM render, bundle,
  * provider, server or network is started by this test. */
-function adapter(t, initialPreset = 'research-consultation') {
+function adapter(t, initialPreset = 'standard') {
   const calls = [], cleanups = []
   let entries = [], eventListener
   const eventSource = { getSnapshot: () => ({ entries }), subscribe(listener) { eventListener = listener; return () => { eventListener = undefined } } }
@@ -87,11 +86,11 @@ test('native observer exposes only real text deltas from its session and stops a
   assert.equal(snapshots.length, count)
 })
 
-test('native session creation chooses consultation/opportunity and defaults to standard without domain extensions', async t => {
+test('native session creation defaults to standard without domain extensions and ignores retired protocols', async t => {
   const f = adapter(t)
   for (const [options, expected] of [
-    [{ protocol: 'research-consultation.v1', researchTask: true }, 'research-consultation'],
-    [{ protocol: 'research-opportunity.v1' }, 'research-opportunity'],
+    [{ protocol: 'research-consultation.v1', researchTask: true }, 'standard'],
+    [{ protocol: 'research-opportunity.v1' }, 'standard'],
     [{ protocol: 'investigation.v1' }, 'standard'],
     [{ protocol: 'investigation.v1', compareExplanations: true }, 'standard'],
     [{ researchTask: true }, 'standard'],
@@ -170,54 +169,33 @@ test('listPresets falls back to standard only and getRegisteredPresets resolves 
   assert.equal(calls.at(-1).agentPreset, 'domain-default')
 })
 
-test('native submit sends original goal and full compiled prompt in the exact consultation admission', async t => {
-  const f = adapter(t)
+test('wrong native preset prevents admission and submission', async t => {
+  const f = adapter(t, 'other-preset')
   const observer = await f.api.observe(f.sessionId, () => {})
-  const goal = '解释选中的已有证据'
-  const text = buildConsultationPrompt({ goal, contextText: '原请求：衡水品种；旧咨询：先核对用途；已有证据：n=120。' })
-  const task = { protocol: 'research-consultation.v1', taskId: 'task-1', maxCalls: 2, deadlineMs: 10000, goal,
-    // Obsolete properties must not leak from a reused frontend draft.
-    datasetVersion: 'ds1', sourceUrl: 'https://example.org', promptText: 'stale', sessionId: 'foreign', requestId: 'foreign' }
-  const result = await observer.submit(text, async id => { f.calls.push({ kind: 'before', id }) }, task)
-  assert.equal(result.accepted, true)
-  assert.deepEqual(f.calls.map(call => call.kind), ['begin', 'before', 'admit', 'prompt'])
-  assert.deepEqual(f.calls[2].body, { protocol: 'research-consultation.v1', taskId: 'task-1', maxCalls: 2,
-    deadlineMs: 10000, goal, promptText: text, sessionId: f.sessionId, requestId: f.requestId })
-  assert.equal(f.calls[3].parts[0].text, text)
-  assert.equal(f.calls[3].id, f.requestId)
-  assert.equal(task.promptText, 'stale')
-  observer.release()
-})
-
-test('wrong native preset prevents consultation admission and submission', async t => {
-  const f = adapter(t, 'relation-research')
-  const observer = await f.api.observe(f.sessionId, () => {})
-  await assert.rejects(observer.submit('prompt', async () => {}, { protocol: 'research-consultation.v1' }), /preset/)
+  await assert.rejects(observer.submit('prompt', async () => {}, { protocol: 'investigation.v1', taskId: 'task-1', maxCalls: 3, deadlineMs: 10000, datasetVersion: 'ds1' }), /preset/)
   assert.deepEqual(f.calls, [])
   observer.release()
 })
 
 test('failed admission abandons the native submission and never sends the prompt', async t => {
-  const f = adapter(t)
+  const f = adapter(t, 'standard')
   f.rejectAdmission()
   const observer = await f.api.observe(f.sessionId, () => {})
-  await assert.rejects(observer.submit('prompt', async () => {}, { protocol: 'research-consultation.v1', goal: 'goal' }), /409/)
+  await assert.rejects(observer.submit('prompt', async () => {}, { protocol: 'investigation.v1', taskId: 'task-1', maxCalls: 3, deadlineMs: 10000, datasetVersion: 'ds1' }), /409/)
   assert.deepEqual(f.calls.map(call => call.kind), ['begin', 'admit', 'abandon'])
   observer.release()
 })
 
-test('existing opportunity and investigation admissions retain their protocol-specific fields', async t => {
-  for (const [protocol, preset, extra] of [
-    ['research-opportunity.v1', 'research-opportunity', { goal: 'goal', sourceUrl: 'https://example.org' }],
-    ['investigation.v1', 'standard', { datasetVersion: 'ds1' }],
-  ]) {
-    const f = adapter(t, preset), observer = await f.api.observe(f.sessionId, () => {})
-    const task = { protocol, taskId: 'task-1', maxCalls: 3, deadlineMs: 10000, ...extra }
-    await observer.submit('original prompt', async () => {}, task)
-    assert.deepEqual(f.calls.find(call => call.kind === 'admit').body,
-      { ...task, promptText: 'original prompt', sessionId: f.sessionId, requestId: f.requestId })
-    observer.release()
-  }
+test('investigation admissions retain their protocol-specific fields', async t => {
+  const f = adapter(t, 'standard')
+  const observer = await f.api.observe(f.sessionId, () => {})
+  const task = { protocol: 'investigation.v1', taskId: 'task-1', maxCalls: 3, deadlineMs: 10000, datasetVersion: 'ds1' }
+  const result = await observer.submit('original prompt', async id => { f.calls.push({ kind: 'before', id }) }, task)
+  assert.equal(result.accepted, true)
+  assert.deepEqual(f.calls.map(call => call.kind), ['begin', 'before', 'admit', 'prompt'])
+  assert.deepEqual(f.calls.find(call => call.kind === 'admit').body,
+    { ...task, promptText: 'original prompt', sessionId: f.sessionId, requestId: f.requestId })
+  observer.release()
 })
 
 test('canvasExecution.listSkills prefers /thoughtdag/api/skills with workspaceId/sessionId and falls back to remote.skills preserving source/path/modelInvocable', async t => {
@@ -282,10 +260,10 @@ test('canvasExecution.listSkills prefers /thoughtdag/api/skills with workspaceId
             return {
               skills: [
                 {
-                  name: 'ask-hl',
-                  description: '禾络科研领航',
+                  name: 'ask-phytory',
+                  description: '禾络技能入口路由',
                   source: 'project-dsh',
-                  path: '/ws/one/.dsh/skills/ask-hl/SKILL.md',
+                  path: '/ws/one/.dsh/skills/ask-phytory/SKILL.md',
                   modelInvocable: false,
                 },
               ],
@@ -306,10 +284,10 @@ test('canvasExecution.listSkills prefers /thoughtdag/api/skills with workspaceId
   assert.equal(fetchCalls[0].url, '/thoughtdag/api/skills?workspaceId=ws-1')
   assert.deepEqual(fromRoute, [
     {
-      name: 'ask-hl',
-      description: '禾络科研领航',
+      name: 'ask-phytory',
+      description: '禾络技能入口路由',
       source: 'project-dsh',
-      path: '/ws/one/.dsh/skills/ask-hl/SKILL.md',
+      path: '/ws/one/.dsh/skills/ask-phytory/SKILL.md',
       modelInvocable: false,
     },
   ])

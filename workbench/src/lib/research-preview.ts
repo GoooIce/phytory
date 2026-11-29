@@ -1,6 +1,4 @@
 import type { ResearchInvestigationProjection } from './research-investigation.ts';
-import type { ResearchOpportunityProjection } from './research-opportunity.ts';
-import { opportunityCitations, type Citation } from '../../../packages/workbench-protocols/src/research-opportunity-schema.mjs';
 import { evidenceForInvestigation } from './canvas-investigation.ts';
 import { evidenceAnatomy } from './evidence/anatomy.ts';
 import { declaredForest } from './figures/forest.ts';
@@ -30,7 +28,7 @@ export interface ResearchPreviewFigureRef {
 }
 
 export interface ResearchPreviewData {
-  kind: 'investigation' | 'opportunity' | 'gwas';
+  kind: 'investigation' | 'gwas';
   scope: ResearchScope;
   status: string;
   steps: ResearchPreviewEntry[];
@@ -73,21 +71,6 @@ export const INVESTIGATION_PREVIEW_STATES = {
 
 export const INVESTIGATION_STEP_STATES = {
   running: '进行中', published: '已有独立产物', failed: '步骤失败', unpublished: '步骤未产出',
-};
-
-export const OPPORTUNITY_PREVIEW_STATES = {
-  unobserved: '尚未读到原生记录', running: '原生研究进行中', completed: '本次研究已结束',
-  partial: '已有部分研究产物', no_result: '未产生研究提案', unsupported: '来源或范围暂不支持',
-  stopped: '研究已停止', cancelled: '任务已取消', exhausted: '预算已耗尽', unknown: '原生研究状态未知；只读回，不重发',
-} satisfies Record<ResearchOpportunityProjection['state'], string>;
-
-export const APPLICABILITY_DIMENSIONS = {
-  goal: '研究目标', species: '物种', modality: '模态', identifiers: 'ID 与身份',
-  sample_unit: '样本单位', evaluation_evidence: '评估依据', resources: '资源',
-};
-
-export const APPLICABILITY_STATES = {
-  supported: '有依据', conditional: '有条件', incompatible: '不兼容', unknown: '未知', conflict: '有冲突',
 };
 
 function recordedText(value: unknown): string | null {
@@ -222,94 +205,6 @@ export function previewInvestigation(projection: ResearchInvestigationProjection
     steps: [...progress, ...projection.issues.map((note, index) => ({ id: `issue-${index}`, label: '原生记录说明', notes: [note] }))],
     sources, questions: visibleQuestions(state, questions), figures: figureRefs,
   }, figures, locators };
-}
-
-export function previewOpportunity(projection: ResearchOpportunityProjection, selection?: ResearchTaskSelection): ResearchPreviewProjection {
-  const { state, receipts } = projection;
-  const sources: ResearchPreviewEntry[] = [];
-  const steps: ResearchPreviewEntry[] = [];
-  const questions: ResearchPreviewQuestion[] = [];
-  const versions = new Set<string>();
-  const sourceUrls = new Set<string>();
-  const locators = new Map<string, ResearchEvidenceLocator>();
-  let partialCapture = false;
-  for (const { binding, product, sourceSnapshots, profileSnapshots } of receipts) {
-    const publicationId = binding.publicationCallId;
-    const locate = (citations: Citation[]) => {
-      if (state === 'unknown' || !selection?.owner || selection.task.taskId !== binding.taskId || selection.task.requestId !== binding.requestId || !citations.length) return {};
-      const owner = { ...selection.owner, attemptId: selection.task.attemptId };
-      const locatorIds = citations.map(citation => {
-        const locator = researchEvidenceLocator(owner, binding, citation.kind === 'source-text'
-          ? { kind: 'source-text', citation } : { kind: 'dataset-profile', citation });
-        locators.set(locator.id, locator);
-        return locator.id;
-      });
-      return { locatorIds: [...new Set(locatorIds)] };
-    };
-    const citations = opportunityCitations(product);
-    sources.push({ id: publicationId, label: '原生研究提案 · 待验证', notes: [
-      `原生发表 ${publicationId}`, product.goalRelevance.text, ...product.gaps,
-      `可检验的下一步：${product.proposal.question}`,
-    ], ...locate(product.goalRelevance.citations) });
-    for (const { callId, snapshot } of sourceSnapshots) {
-      const { capture } = snapshot;
-      sourceUrls.add(snapshot.requestedUrl);
-      partialCapture ||= !capture.bodyComplete || !capture.extractionComplete;
-      sources.push({ id: callId, label: snapshot.title || '来源捕获', notes: [
-        snapshot.resolvedUrl, `来源调用 ${callId}`, `版本 ${snapshot.sourceVersion?.value ?? '未记录'}`,
-        `捕获 ${capture.bytesRetained} 字节 · ${snapshot.fetchedAt}`,
-        capture.bodyComplete ? '完整正文捕获' : '部分正文捕获', capture.extractionComplete ? '文字抽取完整' : '文字抽取不完整',
-        ...capture.limitations,
-      ], ...locate(citations.filter(ref => ref.kind === 'source-text' && ref.callId === callId)) });
-    }
-    for (const { callId, profile } of profileSnapshots) {
-      versions.add(profile.datasetVersion);
-      sources.push({ id: callId, label: '实际数据概况', notes: [
-        `概况调用 ${callId}`, `数据版本 ${profile.datasetVersion}`, ...profile.limitations,
-      ], ...locate(citations.filter(ref => ref.kind === 'dataset-profile' && ref.callId === callId)) });
-    }
-    for (const check of product.applicability) {
-      steps.push({ id: `${publicationId}:${check.dimension}`, label: APPLICABILITY_DIMENSIONS[check.dimension],
-        notes: [`适用性推断 · 待验证 · ${APPLICABILITY_STATES[check.status]}`, check.reasoning.text, ...check.missing],
-        ...locate(check.reasoning.citations) });
-    }
-    const gaps = product.applicability.filter(check => check.missing.length && check.status !== 'supported');
-    const sampleUnit = gaps.find(check => check.dimension === 'sample_unit');
-    if (sampleUnit) questions.push({ prompt: '来源使用的样本单位能否与当前研究材料对齐？',
-      reason: sampleUnit.missing.join('、'), sourceId: publicationId, ...locate(sampleUnit.reasoning.citations) });
-    for (const check of gaps) {
-      if (check === sampleUnit) continue;
-      questions.push({ prompt: `核对${APPLICABILITY_DIMENSIONS[check.dimension]}时，哪项已有资料可以补上「${check.missing[0]}」？`,
-        reason: check.reasoning.text, sourceId: publicationId, ...locate(check.reasoning.citations) });
-    }
-    questions.push({ prompt: product.proposal.question, reason: '原生研究提案已记录这一可检验的下一步。',
-      sourceId: publicationId, ...locate(product.proposal.rationale.citations) });
-  }
-  const version = versions.size === 1 ? versions.values().next().value ?? null : null;
-  if (versions.size > 1 || version && selection?.datasetVersion && version !== selection.datasetVersion) {
-    return { data: versionMismatch('opportunity', selection), figures: [] };
-  }
-  const source = selection?.sourceUrl ?? (sourceUrls.size === 1 ? sourceUrls.values().next().value : undefined);
-  const selected = researchScope({ target: { type: '来源研究', id: source ?? null, label: null },
-    task: selection?.task ?? null, datasetVersion: version, revision: selection?.revision ?? null,
-    counts: { unit: '发表提案', total: projection.end?.publicationCallIds.length ?? null,
-      loaded: projection.end || receipts.length ? receipts.length : null, effectiveN: null },
-  });
-  if (selection?.readFailed) selected.absences.push({ cause: 'api_error', subject: '原生来源研究记录' });
-  if (projection.sourceFailures.length) selected.absences.push({ cause: 'api_error', subject: '来源材料' });
-  if (projection.profileFailures.length) selected.absences.push({ cause: 'api_error', subject: '数据概况' });
-  else if (version === null) selected.absences.push({ cause: 'no_record', subject: '数据概况' });
-  if (partialCapture) selected.absences.push({ cause: 'truncated', subject: '来源捕获' });
-  if (state === 'no_result') selected.absences.push({ cause: 'recorded_empty', subject: '本次研究的发表提案' });
-  for (const failure of [...projection.sourceFailures, ...projection.profileFailures]) {
-    sources.push({ id: failure.callId, label: '读取失败', notes: [`原生调用 ${failure.callId}`, failure.failure.message] });
-  }
-  if (projection.end) steps.push({ id: 'end', label: '原生结束记录', notes: [projection.end.outcome, ...projection.end.gaps] });
-  return { data: {
-    kind: 'opportunity', scope: selected, status: OPPORTUNITY_PREVIEW_STATES[state],
-    steps: [...steps, ...projection.issues.map((note, index) => ({ id: `issue-${index}`, label: '原生记录说明', notes: [note] }))],
-    sources: [...new Map(sources.map(source => [source.id, source])).values()], questions: visibleQuestions(state, questions),
-  }, figures: [], locators: [...locators.values()] };
 }
 
 export function previewGwas(reading: AssociationReading): ResearchPreviewProjection {

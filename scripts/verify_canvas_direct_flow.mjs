@@ -455,7 +455,7 @@ async function run() {
     assert.ok(dragCard && dragCard.hasTextarea, 'Output-port drag to blank canvas must land inline follow-up card');
     assert.ok(afterDrag.edgeIds.includes(`${dragCard.id}:context:n-thought-a`), 'Drag-created card must pre-wire upstream edge');
 
-    // 5) New conversation 「新建对话」 -> lands inline root consultation card (zero modal)
+    // 5) New conversation 「新建对话」 -> lands inline root thought card (zero modal)
     const beforeNewIds = new Set((await readUiState(driver)).draftNodes.map(item => item.id));
     await driver.evaluate(() => {
       document.getElementById('host')?.shadowRoot?.querySelector('[data-canvas-new-question]')?.click();
@@ -463,10 +463,10 @@ async function run() {
     await new Promise((r) => setTimeout(r, 200));
     const afterNew = await readUiState(driver);
     assert.equal(afterNew.composerOpen, false, '新建对话 must NOT open modal');
-    const newCard = afterNew.draftNodes.find(item => !beforeNewIds.has(item.id) && item.id?.startsWith('consult-'));
-    assert.ok(newCard && newCard.hasTextarea, '新建对话 must land inline consultation card');
+    const newCard = afterNew.draftNodes.find(item => !beforeNewIds.has(item.id) && item.id?.startsWith('thought-'));
+    assert.ok(newCard && newCard.hasTextarea, '新建对话 must land inline thought card');
 
-    // 6) CanvasExecutionPanel 「新分支 / 新修订 / 改咨询」 -> all land inline cards directly (zero modal)
+    // 6) CanvasExecutionPanel 「新分支 / 新修订」 -> land inline cards directly (zero modal)
     const openPanelOnExecNode = async () => {
       await driver.evaluate(() => {
         const shadow = document.getElementById('host')?.shadowRoot;
@@ -502,20 +502,6 @@ async function run() {
     assert.ok(panelRevCard && panelRevCard.hasTextarea, 'Panel 新修订 must land inline revision card');
     assert.equal(panelRevCard.textareaValue, '核对跨批次样本中的候选代谢关联', 'Panel 新修订 must pre-fill original goal inline');
     assert.ok(afterPanelRev.edgeIds.includes(`${panelRevCard.id}:context:n-exec-panel`), 'Panel 新修订 must pre-wire upstream edge');
-
-    // 6c) Panel 「改为研究咨询」
-    await openPanelOnExecNode();
-    const beforePanelConsult = new Set((await readUiState(driver)).draftNodes.map(item => item.id));
-    await driver.evaluate(() => {
-      document.getElementById('host')?.shadowRoot?.querySelector('[data-research-switch-consultation]')?.click();
-    });
-    await new Promise((r) => setTimeout(r, 200));
-    const afterPanelConsult = await readUiState(driver);
-    assert.equal(afterPanelConsult.composerOpen, false, 'Panel 改咨询 must NOT open modal');
-    const panelConsultCard = afterPanelConsult.draftNodes.find(item => !beforePanelConsult.has(item.id));
-    assert.ok(panelConsultCard && panelConsultCard.hasTextarea, 'Panel 改咨询 must land inline consultation card');
-    assert.equal(panelConsultCard.textareaValue, '核对跨批次样本中的候选代谢关联', 'Panel 改咨询 must pre-fill goal inline');
-    assert.ok(afterPanelConsult.edgeIds.includes(`${panelConsultCard.id}:context:n-exec-panel`), 'Panel 改咨询 must pre-wire upstream edge');
 
     // 7) On-demand CanvasQuestionComposer -> 「仅存草稿」 vs 「保存并执行」 single-step dispatch
     const composerTargetId = newCard.id;

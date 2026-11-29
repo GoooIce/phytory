@@ -21,7 +21,7 @@ afterEach(() => {
   globalThis.fetch = origFetch;
 });
 
-test('rememberCanvasWorkspace writes phytory.canvas-workspace.v1 and remains read-compatible with legacy genieyumi key', () => {
+test('rememberCanvasWorkspace writes phytory.canvas-workspace.v1 and ignores retired genieyumi keys', () => {
   const store = new Map<string, string>();
   Object.defineProperty(globalThis, 'localStorage', {
     configurable: true,
@@ -33,7 +33,7 @@ test('rememberCanvasWorkspace writes phytory.canvas-workspace.v1 and remains rea
   });
 
   store.set('genieyumi.canvas-workspace.v1:proj-legacy', 'ws-legacy');
-  assert.equal(inheritedCanvasWorkspace('proj-legacy', [], []), 'ws-legacy');
+  assert.equal(inheritedCanvasWorkspace('proj-legacy', [], []), undefined);
 
   rememberCanvasWorkspace('proj-new', 'ws-new');
   assert.equal(store.get('phytory.canvas-workspace.v1:proj-new'), 'ws-new');

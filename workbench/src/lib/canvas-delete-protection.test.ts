@@ -25,7 +25,6 @@ test('planCanvasNodeDeletion classifies ordinary nodes (including completed & er
     nodes: graph.nodes,
     targetIds: ['n-done', 'n-err', 'n-draft', 'n-file'],
     receipts: [],
-    hasLiveOpportunityForNode: () => false,
   });
 
   assert.deepEqual(plan, {
@@ -34,37 +33,37 @@ test('planCanvasNodeDeletion classifies ordinary nodes (including completed & er
   });
 });
 
-test('planCanvasNodeDeletion merges mixed ordinary + native dsh running + managed opportunity nodes into a single boundary confirmation', () => {
-  const activeOpportunity: CanvasExecution = {
+test('planCanvasNodeDeletion merges mixed ordinary + native dsh running + active execution nodes into a single boundary confirmation', () => {
+  const activeExecution: CanvasExecution = {
     version: 1,
     projectId: 'proj-1',
-    nodeId: 'n-opp',
+    nodeId: 'n-exec',
     attemptId: 'att-1',
     startedAt: '2026-11-29T00:00:00Z',
     delivery: 'accepted',
     observation: 'running',
-    sessionId: 'sess-opp',
-    requestId: 'rpc-opp',
-    task: { taskId: 'att-1', protocol: 'research-opportunity.v1', maxCalls: 12, deadlineMs: 180000 },
-    taskStatus: { taskId: 'att-1', sessionId: 'sess-opp', requestId: 'rpc-opp', status: 'active' },
+    sessionId: 'sess-exec',
+    requestId: 'rpc-exec',
+    task: { taskId: 'att-1', protocol: 'investigation.v1', maxCalls: 12, deadlineMs: 180000 },
+    taskStatus: { taskId: 'att-1', sessionId: 'sess-exec', requestId: 'rpc-exec', status: 'active' },
   };
-  const finishedOpportunity: CanvasExecution = {
-    ...activeOpportunity,
-    nodeId: 'n-opp-done',
+  const finishedExecution: CanvasExecution = {
+    ...activeExecution,
+    nodeId: 'n-exec-done',
     attemptId: 'att-2',
     endSeq: 9,
     observation: 'completed',
-    task: { taskId: 'att-2', protocol: 'research-opportunity.v1', maxCalls: 12, deadlineMs: 180000 },
-    taskStatus: { taskId: 'att-2', sessionId: 'sess-opp', requestId: 'rpc-opp', status: 'finished' },
+    task: { taskId: 'att-2', protocol: 'investigation.v1', maxCalls: 12, deadlineMs: 180000 },
+    taskStatus: { taskId: 'att-2', sessionId: 'sess-exec', requestId: 'rpc-exec', status: 'finished' },
   };
   const graph = decodeGraph({
     nodes: [
       { id: 'n-normal', data: { question: 'Normal', response: 'Done', dshTurnState: 'completed' } },
       { id: 'n-dsh-run', data: { question: 'Dsh running', dshTurnState: 'running', dshSessionId: 'sess-dsh-1' } },
       { id: 'n-dsh-wait', data: { question: 'Dsh waiting', dshTurnState: 'waiting', dshSessionId: 'sess-dsh-2' } },
-      { id: 'n-opp', data: { question: 'Opp active', canvasExecution: activeOpportunity } },
-      { id: 'n-opp-done', data: { question: 'Opp done', canvasExecution: finishedOpportunity } },
-      { id: 'n-hidden-opp', data: { question: 'Hidden receipt owner' } },
+      { id: 'n-exec', data: { question: 'Exec active', canvasExecution: activeExecution } },
+      { id: 'n-exec-done', data: { question: 'Exec done', canvasExecution: finishedExecution } },
+      { id: 'n-hidden-exec', data: { question: 'Hidden receipt owner' } },
     ],
     edges: [],
   })!;
@@ -72,31 +71,31 @@ test('planCanvasNodeDeletion merges mixed ordinary + native dsh running + manage
   const hiddenReceipt: CanvasExecution = {
     version: 1,
     projectId: 'proj-1',
-    nodeId: 'n-hidden-opp',
+    nodeId: 'n-hidden-exec',
     attemptId: 'att-hidden',
     startedAt: '2026-11-29T00:00:00Z',
     delivery: 'accepted',
     observation: 'running',
     sessionId: 'sess-hidden',
     requestId: 'rpc-hidden',
-    task: { taskId: 'att-hidden', protocol: 'research-consultation.v1', maxCalls: 12, deadlineMs: 180000 },
+    task: { taskId: 'att-hidden', protocol: 'investigation.v1', maxCalls: 12, deadlineMs: 180000 },
   };
 
   const plan = planCanvasNodeDeletion({
     projectId: 'proj-1',
     nodes: graph.nodes,
-    targetIds: ['n-normal', 'n-dsh-run', 'n-dsh-wait', 'n-opp', 'n-opp-done', 'n-hidden-opp'],
+    targetIds: ['n-normal', 'n-dsh-run', 'n-dsh-wait', 'n-exec', 'n-exec-done', 'n-hidden-exec'],
     receipts: [hiddenReceipt],
-    hasLiveOpportunityForNode: () => false,
   });
 
   assert.equal(plan?.kind, 'boundary');
   if (plan?.kind !== 'boundary') return;
   assert.equal(plan.confirm.totalCount, 6);
   assert.equal(plan.confirm.runningCount, 4);
-  assert.deepEqual(plan.confirm.runningIds, ['n-dsh-run', 'n-dsh-wait', 'n-opp', 'n-hidden-opp']);
+  assert.deepEqual(plan.confirm.runningIds, ['n-dsh-run', 'n-dsh-wait', 'n-exec', 'n-hidden-exec']);
   assert.deepEqual(plan.confirm.dshRunningIds, ['n-dsh-run', 'n-dsh-wait']);
-  assert.deepEqual(plan.confirm.managedRunningIds, ['n-opp', 'n-hidden-opp']);
+  assert.deepEqual(plan.confirm.managedRunningIds, []);
+  assert.deepEqual(plan.confirm.otherExecutionRunningIds, ['n-exec', 'n-hidden-exec']);
   assert.equal(plan.confirm.stopping, false);
 });
 

@@ -34,9 +34,6 @@ export function resolveNodeOriginalSessionId(node: WorkbenchNode | undefined): s
 export function resolveInlinePresetForNode(node: WorkbenchNode | undefined): string {
   const explicit = nonEmpty(node?.data.dshPreset);
   if (explicit) return explicit;
-  if (node?.data.questionDraft?.researchGoal?.protocol === 'research-consultation.v1') {
-    return 'research-consultation';
-  }
   if (node?.data.record || node?.data.questionDraft?.researchGoal) {
     const scientific = getDomainPresets().find(entry => entry.scientific)?.id;
     if (scientific) return scientific;

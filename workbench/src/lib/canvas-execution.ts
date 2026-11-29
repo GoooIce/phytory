@@ -18,13 +18,6 @@ import { researchRevisionIssue } from './research-revision.ts';
 import { publicCriterionReplayIssue } from './verification-criterion.ts';
 import { reconcileResearchTaskStatus } from './research-task-status.ts';
 import { recordCanvasSession, sameRepairIdentity } from './session-associations.ts';
-import { decodeOpportunityAdmission } from '../../../packages/workbench-protocols/src/research-opportunity-schema.mjs';
-import { projectResearchOpportunity, type ResearchOpportunityProjection } from './research-opportunity.ts';
-import { attachResearchOpportunity } from './canvas-research-opportunity.ts';
-import { isManagedControlTask, opportunityBindingsConflict, opportunityDeletionPending, registerOpportunityStop, requestOpportunityStop } from './opportunity-stop-intent.ts';
-import { decodeConsultationAdmission } from '../../../packages/workbench-protocols/src/research-consultation-schema.mjs';
-import { projectResearchConsultation, type ResearchConsultationProjection } from './research-consultation.ts';
-import { attachCanvasConsultation } from './canvas-consultation.ts';
 import { branchParentWaiting } from './canvas-branch-lifecycle.ts';
 import { assertExampleReadyForDispatch } from './canvas-example-guard.ts';
 import { markUsedReferenceEdges } from './materials/context-summary.ts';
@@ -39,8 +32,6 @@ export interface CanvasExecutionView {
   orphaned?: boolean;
   approval?: CanvasApprovalDecision;
   investigation?: ResearchInvestigationProjection;
-  opportunity?: ResearchOpportunityProjection;
-  consultation?: ResearchConsultationProjection;
 }
 interface Job extends CanvasExecutionView {
   completionHandled?: boolean;
@@ -49,9 +40,6 @@ interface Job extends CanvasExecutionView {
   timer?: ReturnType<typeof setTimeout>;
   reading?: boolean;
   failures: number;
-  stopRequested?: boolean;
-  admissionStarted?: boolean;
-  submissionSettled?: Promise<void>;
 }
 export const executionKey = (projectId: string, nodeId: string) => JSON.stringify([projectId, nodeId]);
 const jobs = new Map<string, Job>();
@@ -63,9 +51,9 @@ export const useCanvasExecutions = create<{ views: Record<string, CanvasExecutio
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error)).slice(0, 400);
 
 function publish(job: Job) {
-  const { execution, host, observation, log, readError, orphaned, approval, investigation, opportunity, consultation } = job;
+  const { execution, host, observation, log, readError, orphaned, approval, investigation } = job;
   useCanvasExecutions.setState(state => ({ views: { ...state.views,
-    [executionKey(execution.projectId, execution.nodeId)]: { execution: { ...execution }, host, observation, log, readError, orphaned, approval, investigation, opportunity, consultation } } }));
+    [executionKey(execution.projectId, execution.nodeId)]: { execution: { ...execution }, host, observation, log, readError, orphaned, approval, investigation } } }));
 }
 
 async function save(job: Job) {
@@ -117,7 +105,7 @@ export async function readCanvasExecutionLog(sessionId: string): Promise<string>
 }
 
 async function read(job: Job) {
-  if (job.reading || job.stopRequested && !job.admissionStarted || !job.execution.sessionId || !job.execution.requestId) return;
+  if (job.reading || !job.execution.sessionId || !job.execution.requestId) return;
   if (job.timer) clearTimeout(job.timer);
   job.reading = true;
   try {
@@ -149,21 +137,15 @@ async function read(job: Job) {
     }
     job.approval = reconcileApprovalDecision(job.approval, observed, job.host);
     if (job.execution.task?.protocol === 'investigation.v1') job.investigation = await projectResearchInvestigation(job);
-    if (job.execution.task?.protocol === 'research-opportunity.v1') job.opportunity = await projectResearchOpportunity(job);
-    if (job.execution.task?.protocol === 'research-consultation.v1') job.consultation = projectResearchConsultation(job);
     if (turn && !job.orphaned) {
       let projectionConflict = false;
       let notice: BranchAnswerNotice | null = null;
       const declarations = readCanvasViewReceipts(job.log, job.execution, observed);
       const predictions = readCanvasPredictions(job.log, job.execution, observed);
       await updateCanvasProject(job.execution.projectId, graph => {
-        let next = job.execution.task?.protocol === 'research-consultation.v1'
-          ? job.consultation ? attachCanvasConsultation(graph, job.execution, job.consultation) : null
-          : job.execution.task?.protocol === 'research-opportunity.v1'
-          ? job.opportunity ? attachResearchOpportunity(graph, job.execution, job.opportunity) : null
-          : job.execution.task?.protocol === 'investigation.v1' && job.investigation
+        let next = job.execution.task?.protocol === 'investigation.v1' && job.investigation
           ? attachInvestigationArtifacts(graph, job.execution, job.investigation) : attachCanvasAnswer(graph, job.execution, observed, job.host?.liveAnswers, placeCanvasNodes);
-        if (next === null && (job.investigation?.artifacts.length || job.opportunity?.receipts.length || job.consultation?.receipt)) projectionConflict = true;
+        if (next === null && job.investigation?.artifacts.length) projectionConflict = true;
         if (job.execution.task?.protocol === 'investigation.v1' && next !== null) {
           next = attachCanvasAnswer(next, job.execution, observed, job.host?.liveAnswers, placeCanvasNodes) ?? next;
         }
@@ -210,7 +192,6 @@ async function connect(job: Job) {
         job.liveTimer = setTimeout(() => { job.liveTimer = undefined; void read(job); }, 150);
       }
     });
-    if (job.stopRequested && !job.admissionStarted) { observer.release(); return; }
     job.observer = observer;
   } catch (error) { job.readError = message(error); publish(job); }
 }
@@ -254,16 +235,6 @@ export async function dispatchCanvasRequest(nodeId: string, confirmedText: strin
     || confirmedDraft.researchGoal?.compareExplanations !== draft.researchGoal?.compareExplanations)) {
     throw new Error('本次研究范围或预算已变化，请重新核对并执行。');
   }
-  const opportunity = draft.researchGoal?.protocol === 'research-opportunity.v1' ? draft.researchGoal : undefined;
-  const consultation = draft.researchGoal?.protocol === 'research-consultation.v1' ? draft.researchGoal : undefined;
-  if (consultation && !decodeConsultationAdmission({ protocol: consultation.protocol, taskId: 'draft', sessionId: 'draft', requestId: 'draft',
-    maxCalls: consultation.maxCalls, deadlineMs: consultation.deadlineMs, goal: consultation.text, promptText: confirmedText }).ok) {
-    throw new Error('咨询输入超出范围或预算无效；请编辑并核对完整预览。');
-  }
-  if ((opportunity || consultation) && opportunityDeletionPending(state.projectId)) throw new Error('画布删除正在进行；不能开始新的研究。');
-  if (opportunity && !decodeOpportunityAdmission({ protocol: 'research-opportunity.v1', taskId: 'draft', sessionId: 'draft', requestId: 'draft',
-    maxCalls: opportunity.maxCalls, deadlineMs: opportunity.deadlineMs, goal: opportunity.text, sourceUrl: opportunity.sourceUrl,
-    promptText: confirmedText }).ok) throw new Error('请核对公开 HTTPS 来源 URL 与执行预算；原始输入仍保留，可编辑后开始。');
   if (draft.researchRevision) {
     const r = draft.researchRevision;
     const priorView = useCanvasExecutions.getState().views[executionKey(r.projectId, r.nodeId)];
@@ -278,29 +249,23 @@ export async function dispatchCanvasRequest(nodeId: string, confirmedText: strin
     attemptId: crypto.randomUUID(), startedAt: new Date().toISOString(), delivery: 'preparing', observation: 'unobserved',
     associationIntent: { version: 1, projectName: executionProjectName, state: 'pending' } }, failures: 0 };
   jobs.set(key, job);
-  const unregisterStop = opportunity || consultation ? registerOpportunityStop(state.projectId, nodeId, job.execution.attemptId, () => { job.stopRequested = true; }, () => job.execution) : undefined;
   publish(job);
   let hostStarted = false;
   try {
     if (!(await save(job))) throw new Error('原画布或请求已删除；未发送');
-    if (job.stopRequested) return;
     if (draft.researchGoal) job.execution = { ...job.execution, task: { taskId: job.execution.attemptId,
       maxCalls: draft.researchGoal.maxCalls, deadlineMs: draft.researchGoal.deadlineMs,
       ...(draft.researchGoal.protocol ? { protocol: draft.researchGoal.protocol,
-        ...(consultation ? { goal: consultation.text } : opportunity ? {} : { datasetVersion: draft.composition.datasetVersion! }),
+        datasetVersion: draft.composition.datasetVersion!,
         ...(draft.researchGoal.compareExplanations ? { compareExplanations: true } : {}) } : {}) } };
     hostStarted = true;
     job.execution = { ...job.execution, sessionId: await adapter.create({ researchTask: Boolean(draft.researchGoal), protocol: draft.researchGoal?.protocol,
       ...(draft.workspaceId ? { workspaceId: draft.workspaceId } : {}),
       ...(draft.researchGoal?.compareExplanations ? { compareExplanations: true } : {}) }) };
-    if (job.stopRequested) return;
     const owned = await save(job);
-    if (job.stopRequested) return;
     job.execution = recordCanvasSession(job.execution);
     if (!owned || !(await save(job))) throw new Error('原请求已删除；新会话未收到问题');
-    if (job.stopRequested) return;
     await connect(job);
-    if (job.stopRequested) { job.observer?.release(); job.observer = undefined; return; }
     if (!job.observer) throw new Error(job.readError ?? '无法建立执行观察；问题未发送');
     const materialIds = checked.compilation.sources.filter(source => source.layer === 'material').map(source => source.nodeId);
     const materialNodes = state.nodes.filter(item => materialIds.includes(item.id));
@@ -315,13 +280,6 @@ export async function dispatchCanvasRequest(nodeId: string, confirmedText: strin
       delete copy.workspaceId;
       return copy;
     };
-    if (consultation && !decodeConsultationAdmission({ protocol: consultation.protocol, taskId: job.execution.attemptId,
-      sessionId: job.execution.sessionId, requestId: 'preflight', maxCalls: consultation.maxCalls, deadlineMs: consultation.deadlineMs,
-      goal: consultation.text, promptText: prepared.text }).ok) throw new Error('材料与约定超出咨询协议范围；问题未发送');
-    if (opportunity && !decodeOpportunityAdmission({ protocol: opportunity.protocol, taskId: job.execution.attemptId,
-      sessionId: job.execution.sessionId, requestId: 'preflight', maxCalls: opportunity.maxCalls, deadlineMs: opportunity.deadlineMs,
-      goal: opportunity.text, sourceUrl: opportunity.sourceUrl, promptText: prepared.text }).ok) throw new Error('机会研究输入不符合既定协议；问题未发送');
-    if (job.stopRequested) return;
     if (prepared.snapshot.materials.length || prepared.snapshot.convention) {
       const updatedById = new Map(prepared.updatedNodes.map(item => [item.id, item]));
       const consumedSourceIds = checked.compilation.sources.map(src => src.nodeId);
@@ -357,21 +315,13 @@ export async function dispatchCanvasRequest(nodeId: string, confirmedText: strin
         edges: markUsedReferenceEdges(graph.edges, graph.nodes, nodeId, [...new Set([...draft.sourceNodeIds, ...consumedSourceIds])], draft.branchParentNodeId ?? draft.sourceNodeIds[0]),
       }));
     }
-    if (job.stopRequested) return;
-    let settleSubmission!: () => void;
-    job.submissionSettled = new Promise<void>(resolve => { settleSubmission = resolve; });
-    let result;
-    try { result = await job.observer.submit(prepared.text, async requestId => {
+    const result = await job.observer.submit(prepared.text, async requestId => {
       job.execution = { ...job.execution, requestId, delivery: 'submitting',
         associationIntent: { version: 1, projectName: executionProjectName, state: 'pending' } };
       const owned = await save(job);
-      if (job.stopRequested) throw new Error('原请求已停止；问题未发送');
       job.execution = recordCanvasSession(job.execution);
       if (!owned || !(await save(job))) throw new Error('原请求已删除；问题未发送');
-      if (job.stopRequested) throw new Error('原请求已停止；问题未发送');
-      job.admissionStarted = true;
-    }, opportunity ? { ...job.execution.task!, goal: opportunity.text, sourceUrl: opportunity.sourceUrl } : job.execution.task, prepared.attachments);
-    } finally { settleSubmission(); }
+    }, job.execution.task, prepared.attachments);
     // An observed user/message outranks an ambiguous admission reply.
     job.execution = { ...job.execution, delivery: result.accepted ? 'accepted' : result.rejected ? 'rejected' : 'unknown', error: result.error };
     await save(job);
@@ -392,11 +342,10 @@ export async function dispatchCanvasRequest(nodeId: string, confirmedText: strin
       });
       throw error;
     }
-    if (job.stopRequested && !job.admissionStarted) { job.observer?.release(); job.observer = undefined; }
     job.execution = { ...job.execution, delivery: 'unknown', error: message(error) };
     try { await save(job); } catch { publish(job); }
-    if (job.execution.requestId && !job.stopRequested) void read(job);
-  } finally { unregisterStop?.(); }
+    if (job.execution.requestId) void read(job);
+  }
 }
 
 export async function answerCanvasApproval(projectId: string, nodeId: string, key: string, auditId: string, decision: 'allowed-once' | 'rejected') {
@@ -464,60 +413,6 @@ export async function cancelCanvasTask(projectId: string, nodeId: string) {
   void read(job);
 }
 
-/** A visible deletion is acknowledged only after any admitted source task has stopped. */
-export async function stopOpportunityTasksForDeletion(projectId: string, nodeIds?: string[]): Promise<void> {
-  const candidates = new Map<string, CanvasExecution>();
-  const state = useWorkbench.getState();
-  const nodes = state.source === 'project' && state.projectId === projectId
-    ? state.nodes : (await loadProjectById(projectId)).graph.nodes;
-  for (const node of nodes) {
-    const execution = node.data.canvasExecution;
-    if (!execution || nodeIds && !nodeIds.includes(node.id)) continue;
-    if (isManagedControlTask(execution.task?.protocol) && (execution.projectId !== projectId || execution.nodeId !== node.id)) {
-      throw new Error('原生研究身份未确认；保留原请求。');
-    }
-    if (execution.projectId === projectId) candidates.set(node.id, execution);
-  }
-  const merge = (execution: CanvasExecution) => {
-    if (execution.projectId !== projectId) return;
-    const anchor = candidates.get(execution.nodeId);
-    if (anchor && opportunityBindingsConflict(anchor, execution)) {
-      throw new Error('原生研究身份已变化；保留原请求。');
-    }
-    if (!anchor || anchor.attemptId === execution.attemptId) candidates.set(execution.nodeId, anchor ? { ...anchor, ...execution } : execution);
-  };
-  for (const receipt of listCanvasExecutions()) merge(receipt);
-  for (const job of jobs.values()) merge(job.execution);
-  const relevant = [...candidates.values()].filter(execution => (!nodeIds || nodeIds.includes(execution.nodeId))
-    && isManagedControlTask(execution.task?.protocol));
-  // Check every selected attempt before signaling or cancelling any of them.
-  for (const execution of relevant) {
-    const job = jobs.get(executionKey(projectId, execution.nodeId));
-    if (job && job.execution.attemptId !== execution.attemptId) throw new Error('原生研究身份已变化；保留原请求。');
-  }
-  const selectedIds = nodeIds ?? [...candidates.keys()];
-  requestOpportunityStop(projectId, selectedIds.map(nodeId => ({ nodeId, attemptId: candidates.get(nodeId)?.attemptId, execution: candidates.get(nodeId) })));
-  for (const execution of relevant) {
-    if ((nodeIds && !nodeIds.includes(execution.nodeId)) || !isManagedControlTask(execution.task?.protocol)
-      || execution.endSeq !== undefined
-      || ['finished', 'partial', 'no_result', 'cancelled', 'exhausted', 'disposed'].includes(execution.taskStatus?.status ?? '')) continue;
-    const job = jobs.get(executionKey(projectId, execution.nodeId));
-    if (job && job.execution.attemptId !== execution.attemptId) throw new Error('原生研究身份已变化；保留原请求。');
-    // Before the callback releases the admission boundary, stopping is local:
-    // no native task exists and no cancellation acknowledgement is invented.
-    if (job && !job.admissionStarted && job.stopRequested) continue;
-    if (job?.admissionStarted && job.submissionSettled) await job.submissionSettled;
-    if (!execution.requestId || !execution.sessionId) {
-      throw new Error('原生研究身份未确认，无法核对是否已停止；保留原请求。');
-    }
-    await cancelCanvasTask(projectId, execution.nodeId);
-    const stopped = jobs.get(executionKey(projectId, execution.nodeId))?.execution.taskStatus;
-    if (!stopped || !['finished', 'partial', 'no_result', 'cancelled', 'exhausted', 'disposed'].includes(stopped.status)) {
-      throw new Error('尚不能核对原生研究已停止；保留原请求，请重新读取后删除。');
-    }
-  }
-}
-
 let started = false;
 /** One coordinator per browser page, surviving route changes and panel unmount. */
 export function startCanvasExecutions() {
@@ -536,19 +431,7 @@ export function startCanvasExecutions() {
       }
       for (const execution of receipts.values()) {
         const key = executionKey(execution.projectId, execution.nodeId);
-        const existing = jobs.get(key);
-        if (existing) {
-          const owner = state.projectId === execution.projectId ? state.nodes.find(node => node.id === execution.nodeId) : undefined;
-          const saved = owner?.data.canvasExecution;
-          if (execution.task?.protocol === 'research-consultation.v1' && owner
-            && (execution.endSeq !== undefined || existing.consultation?.state === 'unknown')
-            && (!Object.hasOwn(owner.data, 'consultationNodeId') || !existing.consultation || existing.consultation.state === 'unknown')
-            && saved?.attemptId === existing.execution.attemptId
-            && saved.sessionId === existing.execution.sessionId && saved.requestId === existing.execution.requestId) {
-            void connect(existing).then(() => read(existing));
-          }
-          continue;
-        }
+        if (jobs.has(key)) continue;
         const job: Job = { execution, failures: 0, completionHandled: execution.observation === 'completed' };
         jobs.set(key, job); publish(job);
         // Completed receipts already have a persisted answer. Only the active

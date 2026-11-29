@@ -223,18 +223,26 @@ test('session associations migrate to phytory.session-associations.v1, read lega
     globalThis.fetch = oldFetch;
   });
 
+  // Legacy genieyumi.session-associations.v1 key is retired and must not be read.
   values.set('genieyumi.session-associations.v1', JSON.stringify({
     version: 1,
-    associations: [{ projectId: 'leg-p', projectName: 'Legacy Canvas', sessionId: 'leg-s', source: 'reference' }],
+    associations: [{ projectId: 'retired-p', projectName: 'Retired Canvas', sessionId: 'retired-s', source: 'reference' }],
   }));
-  assert.equal(readSessionAssociations()[0].projectId, 'leg-p');
+  assert.deepEqual(readSessionAssociations(), []);
+
+  values.set('phytory.session-associations.v1', JSON.stringify({
+    version: 1,
+    associations: [{ projectId: 'local-p', projectName: 'Local Canvas', sessionId: 'local-s', source: 'reference' }],
+  }));
+  assert.equal(readSessionAssociations()[0].projectId, 'local-p');
 
   await hydrateSessionAssociationsFromHost();
   assert.equal(readSessionAssociations().some(row => row.projectId === 'host-p'), true);
   assert.ok(values.has('phytory.session-associations.v1'));
   const backfillReq = requests.find(r => r.method === 'PUT' && r.url === '/thoughtdag/api/workbench/state/session-associations');
   assert.ok(backfillReq);
-  assert.equal((backfillReq.body as { associations: SessionAssociation[] }).associations.some(r => r.projectId === 'leg-p'), true);
+  assert.equal((backfillReq.body as { associations: SessionAssociation[] }).associations.some(r => r.projectId === 'local-p'), true);
+  assert.equal((backfillReq.body as { associations: SessionAssociation[] }).associations.some(r => r.projectId === 'retired-p'), false);
 
   referenceCanvasSession('new-p', 'New Canvas', 'new-s');
   await new Promise(resolve => setTimeout(resolve, 0));

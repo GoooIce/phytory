@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 import { useWorkbench } from '../../store.ts';
-import { removeBranchReference, isBranchReferenceEdge, openBranchDraft, openConsultationDraft, addBranchReference } from '../canvas-branch-references.ts';
+import { removeBranchReference, isBranchReferenceEdge, openBranchDraft, openThoughtDraft, addBranchReference } from '../canvas-branch-references.ts';
 import { parseDelimitedProfile } from '../canvas-material-import.ts';
 import { describeCanvasWire } from '../canvas-wire-reading.ts';
 import { compileExecutionContext } from '../execution-context.ts';
@@ -229,18 +229,18 @@ test('summarizeMaterialContext emits categorized Chinese counts, used/next capti
   assert.equal(restored.edges[2].data.usedRefKind, 'usedTable');
 });
 
-test('consultation draft supports attaching and removing pending material references', () => {
+test('thought draft supports attaching and removing pending material references', () => {
   const note = decodeGraph({ nodes: [{ id: 'note-1', data: { kind: 'note', question: '便签内容' } }], edges: [] })!.nodes[0];
   useWorkbench.setState(s => ({ nodes: [...s.nodes, note] }));
-  const consultId = openConsultationDraft({ position: { x: 100, y: 100 } });
-  addBranchReference(consultId, 'note-1');
+  const thoughtId = openThoughtDraft({ position: { x: 100, y: 100 } });
+  addBranchReference(thoughtId, 'note-1');
   let state = useWorkbench.getState();
-  const edge = state.edges.find(e => e.source === 'note-1' && e.target === consultId)!;
+  const edge = state.edges.find(e => e.source === 'note-1' && e.target === thoughtId)!;
   assert.equal(isBranchReferenceEdge(edge, state.nodes), true);
-  removeBranchReference(consultId, 'note-1');
+  removeBranchReference(thoughtId, 'note-1');
   state = useWorkbench.getState();
-  assert.deepEqual(state.nodes.find(n => n.id === consultId)!.data.questionDraft!.sourceNodeIds, []);
-  assert.equal(state.edges.some(e => e.source === 'note-1' && e.target === consultId), false);
+  assert.deepEqual(state.nodes.find(n => n.id === thoughtId)!.data.questionDraft!.sourceNodeIds, []);
+  assert.equal(state.edges.some(e => e.source === 'note-1' && e.target === thoughtId), false);
 });
 
 test('compileExecutionContext omitMaterials removes duplicate material block while keeping sources', () => {
@@ -650,7 +650,7 @@ test('folder table fallback filters non-integer/negative column indices and fold
   assert.doesNotMatch(ref.summary, /第 0 列|第 2\.5 列/);
 });
 
-test('root consultation draft allows non-LIFO reference removal while follow-up branch protects primary source', () => {
+test('root thought draft allows non-LIFO reference removal while follow-up branch protects primary source', () => {
   const graph = decodeGraph({
     nodes: [
       { id: 'f1', data: { kind: 'file', question: 'a.csv', researchFile: { version: 1, kind: 'local-file', handleId: 'h1', name: 'a.csv', mode: 'copy', selectedColumns: [] } } },
@@ -661,7 +661,7 @@ test('root consultation draft allows non-LIFO reference removal while follow-up 
   })!;
   useWorkbench.setState(s => ({ nodes: [...s.nodes, ...graph.nodes] }));
 
-  const cid = openConsultationDraft({ position: { x: 100, y: 100 } });
+  const cid = openThoughtDraft({ position: { x: 100, y: 100 } });
   addBranchReference(cid, 'f1');
   addBranchReference(cid, 't1');
   assert.deepEqual(useWorkbench.getState().nodes.find(n => n.id === cid)!.data.questionDraft!.sourceNodeIds, ['f1', 't1']);

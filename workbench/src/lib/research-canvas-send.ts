@@ -16,7 +16,7 @@ export function confirmedExampleVersion(draft: CanvasQuestionDraft, liveVersion:
 
 /**
  * True when an inline draft card carries structured research protocol metadata
- * (`researchRevision`, `research-opportunity.v1` / `investigation.v1` / evidence `researchGoal`,
+ * (`researchRevision`, `investigation.v1` / evidence `researchGoal`,
  * or ledger `hypothesisScope`) that must dispatch through the structured canvas execution path
  * rather than plain `sendDshTurn`.
  */
@@ -24,7 +24,7 @@ export function shouldUseStructuredDraftDispatch(draft: CanvasQuestionDraft | un
   if (!draft) return false;
   if (draft.researchRevision) return true;
   if (Object.hasOwn(draft.composition, 'hypothesisScope')) return true;
-  if (draft.researchGoal && draft.researchGoal.protocol !== 'research-consultation.v1') return true;
+  if (draft.researchGoal) return true;
   return false;
 }
 

@@ -1,5 +1,3 @@
-import { opportunityCitations, resolveOpportunityCitation, type Citation, type NativeBinding,
-  type OpportunityCitationResolution, type OpportunityReceipt } from '../../../packages/workbench-protocols/src/research-opportunity-schema.mjs';
 import type { CanvasExecution } from './canvas-execution-state.ts';
 import type { CanvasExecutionView } from './canvas-execution.ts';
 import { evidenceForInvestigation, investigationArtifactId } from './canvas-investigation.ts';
@@ -10,17 +8,23 @@ import { forestRowsFromRecord } from './figures/forest.ts';
 import type { EvidenceRecord } from './evidence/types.ts';
 import type { WorkbenchNode } from './model.ts';
 import type { InvestigationArtifactCandidate } from './research-investigation.ts';
-import { decodeResearchOpportunity, opportunityCaptureId, type ResearchOpportunityCapture } from './research-opportunity-record.ts';
-import { OPPORTUNITY_CITATION_ISSUES, sameOpportunityValue } from './research-opportunity.ts';
+
+export interface NativeBinding {
+  taskId: string;
+  sessionId: string;
+  requestId: string;
+  userMessageId: string;
+  turn: number;
+  turnSeq: number;
+  publicationCallId: string;
+}
 
 export type ResearchEvidenceRow = { kind: 'confounder' } | { kind: 'relation'; index: number; edgeId: string }
   | { kind: 'effect'; id: string };
 
 type ResearchLocatorTarget =
   | { kind: 'publication'; datasetVersion: string | null }
-  | { kind: 'evidence-row'; datasetVersion: string | null; row: ResearchEvidenceRow }
-  | { kind: 'source-text'; citation: Extract<Citation, { kind: 'source-text' }> }
-  | { kind: 'dataset-profile'; citation: Extract<Citation, { kind: 'dataset-profile' }> };
+  | { kind: 'evidence-row'; datasetVersion: string | null; row: ResearchEvidenceRow };
 
 export interface ResearchLocatorOwner {
   projectId: string;
@@ -41,9 +45,7 @@ export interface ResearchLocatorNavigation {
 
 export function researchEvidenceLocator(owner: ResearchLocatorOwner, binding: NativeBinding, target: ResearchLocatorTarget): ResearchEvidenceLocator {
   const { taskId, sessionId, requestId, userMessageId, turn, turnSeq, publicationCallId } = binding;
-  const address = target.kind === 'source-text' ? [target.citation.callId, target.citation.start, target.citation.end]
-    : target.kind === 'dataset-profile' ? [target.citation.callId, target.citation.pointer]
-      : target.kind === 'evidence-row' ? [target.row] : [];
+  const address = target.kind === 'evidence-row' ? [target.row] : [];
   return {
     id: JSON.stringify([owner.projectId, owner.requestNodeId, owner.attemptId, taskId, sessionId, requestId, publicationCallId, target.kind, ...address]),
     ...owner, binding: { taskId, sessionId, requestId, userMessageId, turn, turnSeq, publicationCallId }, target,
@@ -58,18 +60,6 @@ export function matchesResearchLocatorOwner(locator: ResearchLocatorOwner & { bi
     && execution.userMessageId === binding.userMessageId && execution.turn === binding.turn && execution.turnSeq === binding.turnSeq;
 }
 
-/** 历史捕获可独立查看。只有同一次执行和发表凭据均匹配时，才显示已核对。 */
-export function opportunityReadback(capture: ResearchOpportunityCapture, owner: { nodeId: string; projectId: string | null },
-  view?: CanvasExecutionView): 'historical_copy' | 'unavailable' | 'pending' | 'verified' | 'mismatch' {
-  const { identity, receipt } = capture;
-  if (owner.nodeId !== identity.sourceId || owner.projectId !== identity.projectId) return 'historical_copy';
-  if (view?.readError || view?.orphaned) return 'unavailable';
-  if (!view?.log || !view.opportunity) return 'pending';
-  if (view.execution.task?.protocol !== receipt.protocol
-    || !matchesResearchLocatorOwner({ ...identity, binding: receipt.binding }, view.execution)) return 'mismatch';
-  return view.opportunity.state !== 'unknown' && view.opportunity.receipts.some(saved => sameOpportunityValue(saved, receipt)) ? 'verified' : 'mismatch';
-}
-
 function matchesPublication(expected: NativeBinding, actual: NativeBinding): boolean {
   return expected.publicationCallId === actual.publicationCallId && expected.taskId === actual.taskId
     && expected.sessionId === actual.sessionId && expected.requestId === actual.requestId
@@ -77,7 +67,8 @@ function matchesPublication(expected: NativeBinding, actual: NativeBinding): boo
 }
 
 const ISSUES = {
-  ...OPPORTUNITY_CITATION_ISSUES,
+  missing_target: '原记录或目标条目已不存在。',
+  version_mismatch: '引用与当前数据版本不匹配。',
   scope_mismatch: '引用与当前画布、任务、请求或尝试不匹配。',
   unavailable: '当前原生记录无法核对。',
   record_mismatch: '保存的原记录与已核对的发表不一致。',
@@ -116,9 +107,11 @@ export function resolveResearchRecordRequest(owner: CanvasExecution | undefined,
   return resolveRecordOwner(owner, view, context);
 }
 
-export type SavedResearchRecord =
-  | { kind: 'scientific'; nodeId: string; identity: InvestigationArtifactCandidate['identity'] & ResearchLocatorOwner & { sourceId: string } }
-  | { kind: 'opportunity' | 'opportunity-history'; nodeId: string; capture: ResearchOpportunityCapture };
+export type SavedResearchRecord = {
+  kind: 'scientific';
+  nodeId: string;
+  identity: InvestigationArtifactCandidate['identity'] & ResearchLocatorOwner & { sourceId: string };
+};
 
 export function investigationRecordTarget(owner: ResearchLocatorOwner, artifact: InvestigationArtifactCandidate): SavedResearchRecord {
   const nodeId = investigationArtifactId(artifact);
@@ -126,28 +119,12 @@ export function investigationRecordTarget(owner: ResearchLocatorOwner, artifact:
   return { kind: 'scientific', nodeId, identity: { ...artifact.identity, projectId, requestNodeId, attemptId, sourceId: nodeId } };
 }
 
-export function opportunityRecordTarget(owner: ResearchLocatorOwner, receipt: OpportunityReceipt): SavedResearchRecord {
-  const nodeId = opportunityCaptureId(receipt);
-  const { projectId, requestNodeId, attemptId } = owner;
-  return { kind: 'opportunity', nodeId, capture: { version: 1, identity: { projectId, requestNodeId, attemptId, sourceId: nodeId }, receipt } };
-}
-
-/** 请求可以列出此前尝试留下的原卡，卡片须与请求和原节点身份一致。 */
-export function historicalOpportunityTarget(owner: CanvasExecution, nodeId: string, nodes: readonly WorkbenchNode[]): SavedResearchRecord | undefined {
-  const capture = decodeResearchOpportunity(nodes.find(node => node.id === nodeId)?.data.researchOpportunity);
-  if (!capture || capture.identity.sourceId !== nodeId || capture.identity.projectId !== owner.projectId
-    || capture.identity.requestNodeId !== owner.nodeId) return;
-  return { kind: 'opportunity-history', nodeId, capture };
-}
-
 function resolveSavedRecord(target: SavedResearchRecord, nodes: readonly WorkbenchNode[]) {
   const matches = nodes.filter(node => node.id === target.nodeId);
   if (!matches.length) return invalid('missing_target');
   if (matches.length !== 1) return invalid('record_mismatch');
   const node = matches[0];
-  if (target.kind === 'scientific'
-    ? !node.data.record || canonicalJson(node.data.researchArtifact) !== canonicalJson(target.identity)
-    : !decodeResearchOpportunity(node.data.researchOpportunity) || !sameOpportunityValue(node.data.researchOpportunity, target.capture)) return invalid('record_mismatch');
+  if (!node.data.record || canonicalJson(node.data.researchArtifact) !== canonicalJson(target.identity)) return invalid('record_mismatch');
   return { ok: true as const, nodeId: node.id, node };
 }
 
@@ -158,15 +135,11 @@ export function resolveResearchRecord(target: SavedResearchRecord | undefined, o
   const current = resolveResearchRecordRequest(owner, view, context);
   if (!current.ok) return current;
   if (!target) return invalid('missing_target');
-  const identity = target.kind === 'scientific' ? target.identity : target.capture.identity;
+  const identity = target.identity;
   if (identity.projectId !== owner.projectId || identity.requestNodeId !== owner.nodeId) return invalid('scope_mismatch');
-  if (target.kind !== 'opportunity-history') {
-    const binding = target.kind === 'scientific' ? target.identity : target.capture.receipt.binding;
-    const protocol = target.kind === 'scientific' ? target.identity.protocol : target.capture.receipt.protocol;
-    if (owner.task?.protocol !== protocol || !matchesResearchLocatorOwner({ ...identity, binding }, owner)) return invalid('scope_mismatch');
-  }
+  if (owner.task?.protocol !== identity.protocol || !matchesResearchLocatorOwner({ ...identity, binding: identity }, owner)) return invalid('scope_mismatch');
   const saved = resolveSavedRecord(target, context.nodes);
-  if (!saved.ok && saved.reason === 'missing_target' && target.kind === 'scientific') {
+  if (!saved.ok && saved.reason === 'missing_target') {
     return { ...saved, message: '产物节点已删除或尚未写回。可查看原生执行轨迹。' };
   }
   return saved;
@@ -201,10 +174,13 @@ export function locateLoadedEvidence<Row>(reference: LoadedEvidenceReference, ow
   return row === undefined ? invalid('missing_target') : { ok: true as const, row };
 }
 
-export type ResearchLocatorResult = Failure | ({ ok: true; nodeId: string } & (
-  { kind: 'scientific'; evidence: EvidenceRecord; artifact: InvestigationArtifactCandidate }
-  | { kind: 'opportunity'; receipt: OpportunityReceipt; cited: Extract<OpportunityCitationResolution, { ok: true }> }
-));
+export type ResearchLocatorResult = Failure | {
+  ok: true;
+  nodeId: string;
+  kind: 'scientific';
+  evidence: EvidenceRecord;
+  artifact: InvestigationArtifactCandidate;
+};
 
 /** Resolve against the current observed publication and require its exact saved child. */
 export function resolveResearchLocator(locator: ResearchEvidenceLocator, view: CanvasExecutionView | undefined,
@@ -212,47 +188,33 @@ export function resolveResearchLocator(locator: ResearchEvidenceLocator, view: C
   if (!view || !matchesResearchLocatorOwner(locator, view.execution)) return invalid('scope_mismatch');
   if (view.readError || view.orphaned) return invalid('unavailable');
   const { target, binding } = locator;
-  if (target.kind === 'publication' || target.kind === 'evidence-row') {
-    if (view.execution.task?.protocol !== 'investigation.v1' || view.investigation?.state === 'unknown') return invalid('unavailable');
-    const artifact = view.investigation?.artifacts.find(item => matchesPublication(binding, item.identity));
-    if (!artifact) return invalid('missing_target');
-    const evidence = evidenceForInvestigation(artifact);
-    if (!evidence) return invalid('record_mismatch');
-    if ((evidence.datasetVersion ?? null) !== target.datasetVersion
-      || (view.execution.task.datasetVersion && evidence.datasetVersion !== view.execution.task.datasetVersion)) return invalid('version_mismatch');
-    if (target.kind === 'evidence-row') {
-      const { row } = target;
-      if (row.kind === 'confounder') {
-        if (evidence.kind !== 'evidence_bundle' || !evidence.payload.confounder) return invalid('missing_target');
-      } else if (row.kind === 'relation') {
-        const readback = locateLoadedEvidence({ owner: binding.publicationCallId, rowId: row.edgeId }, artifact.identity.publicationCallId,
-          id => evidenceAnatomy(evidence).relations.find(item => item.index === row.index && item.edgeId === id));
-        if (!readback.ok) return readback;
-      } else {
-        const readback = locateLoadedEvidence({ owner: binding.publicationCallId, rowId: row.id }, artifact.identity.publicationCallId,
-          id => forestRowsFromRecord(evidence).rows.find(item => item.recordedId === id));
-        if (!readback.ok) return readback;
-      }
+  if (view.execution.task?.protocol !== 'investigation.v1' || view.investigation?.state === 'unknown') return invalid('unavailable');
+  const artifact = view.investigation?.artifacts.find(item => matchesPublication(binding, item.identity));
+  if (!artifact) return invalid('missing_target');
+  const evidence = evidenceForInvestigation(artifact);
+  if (!evidence) return invalid('record_mismatch');
+  if ((evidence.datasetVersion ?? null) !== target.datasetVersion
+    || (view.execution.task.datasetVersion && evidence.datasetVersion !== view.execution.task.datasetVersion)) return invalid('version_mismatch');
+  if (target.kind === 'evidence-row') {
+    const { row } = target;
+    if (row.kind === 'confounder') {
+      if (evidence.kind !== 'evidence_bundle' || !evidence.payload.confounder) return invalid('missing_target');
+    } else if (row.kind === 'relation') {
+      const readback = locateLoadedEvidence({ owner: binding.publicationCallId, rowId: row.edgeId }, artifact.identity.publicationCallId,
+        id => evidenceAnatomy(evidence).relations.find(item => item.index === row.index && item.edgeId === id));
+      if (!readback.ok) return readback;
+    } else {
+      const readback = locateLoadedEvidence({ owner: binding.publicationCallId, rowId: row.id }, artifact.identity.publicationCallId,
+        id => forestRowsFromRecord(evidence).rows.find(item => item.recordedId === id));
+      if (!readback.ok) return readback;
     }
-    const child = resolveSavedRecord(investigationRecordTarget(locator, artifact), nodes);
-    if (!child.ok) return child;
-    const { nodeId, node } = child;
-    const saved = node.data.record;
-    if (!saved
-      || canonicalJson(normalizeEvidenceRecord(saved)) !== canonicalJson(normalizeEvidenceRecord(evidence))
-      || canonicalJson(node.data.validationRecord ?? saved.validation) !== canonicalJson(evidence.validation)) return invalid('record_mismatch');
-    return { ok: true, kind: 'scientific', nodeId, evidence, artifact };
   }
-
-  if (view.execution.task?.protocol !== 'research-opportunity.v1' || view.opportunity?.state === 'unknown') return invalid('unavailable');
-  const receipt = view.opportunity?.receipts.find(value => matchesPublication(binding, value.binding));
-  if (!receipt) return invalid('missing_target');
-  if (target.kind === 'dataset-profile' && view.execution.task.datasetVersion
-    && target.citation.datasetVersion !== view.execution.task.datasetVersion) return invalid('version_mismatch');
-  const cited = resolveOpportunityCitation(target.citation, receipt);
-  if (!cited.ok) return invalid(cited.reason);
-  if (!opportunityCitations(receipt.product).some(ref => sameOpportunityValue(ref, target.citation))) return invalid('missing_target');
-  const child = resolveSavedRecord(opportunityRecordTarget(locator, receipt), nodes);
+  const child = resolveSavedRecord(investigationRecordTarget(locator, artifact), nodes);
   if (!child.ok) return child;
-  return { ok: true, kind: 'opportunity', nodeId: child.nodeId, receipt, cited };
+  const { nodeId, node } = child;
+  const saved = node.data.record;
+  if (!saved
+    || canonicalJson(normalizeEvidenceRecord(saved)) !== canonicalJson(normalizeEvidenceRecord(evidence))
+    || canonicalJson(node.data.validationRecord ?? saved.validation) !== canonicalJson(evidence.validation)) return invalid('record_mismatch');
+  return { ok: true, kind: 'scientific', nodeId, evidence, artifact };
 }

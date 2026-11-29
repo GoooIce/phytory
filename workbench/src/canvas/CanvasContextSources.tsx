@@ -17,8 +17,7 @@ interface ContextSourcesInput {
 
 function sourceStatus(node: WorkbenchNode | undefined, projectId: string | null, hasRecord: boolean, hasReceipt: boolean) {
   if (!node) return '上下文快照 · 当前节点身份待核对';
-  const { record, researchConsultation, researchOpportunity, canvasExecution, questionDraft } = node.data;
-  if (researchConsultation || researchOpportunity) return '研究控制记录';
+  const { record, canvasExecution, questionDraft } = node.data;
   if (record?.fixture || record?.provenance?.fixture || node.data.evidence?.fixture) return '离线样例';
   if ((record?.validation?.state ?? node.data.validationRecord?.state) === 'failed') return '校验未通过的历史记录';
   if (hasRecord) return hasReceipt ? '历史证据引用 · 已核对原生出处' : '历史证据引用 · 原生出处待核对';
@@ -47,8 +46,6 @@ export function canvasContextSourcesReading({ sources, directSourceNodeIds, node
     if (source.identity.recordId) identity.push({ label: '保存的证据记录', value: source.identity.recordId });
     if (source.identity.datasetVersion) identity.push({ label: '保存的数据版本', value: source.identity.datasetVersion });
     if (source.identity.condition) identity.push({ label: '保存的条件', value: source.identity.condition });
-    if (source.identity.researchConsultationId) identity.push({ label: '保存的咨询记录', value: source.identity.researchConsultationId });
-    if (source.identity.researchOpportunityId) identity.push({ label: '保存的来源研究记录', value: source.identity.researchOpportunityId });
     if (receipt) identity.push({ label: '原请求节点', value: receipt.requestNodeId });
     return { nodeId: source.nodeId, direct: direct.has(source.nodeId), layer: layer[source.layer], status, identity,
       label: semantic?.sourceLabel ?? (source.identity.recordId ? '证据引用快照' : '历史上下文快照') };

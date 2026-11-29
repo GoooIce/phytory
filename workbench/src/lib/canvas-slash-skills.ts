@@ -21,7 +21,6 @@ export interface GroupedSlashSkills {
 }
 
 export const PROJECT_SKILL_WORKFLOW_ORDER: readonly string[] = [
-  'ask-hl',
   'lit-review',
   'flint-charts',
   'paper-plot',
@@ -69,7 +68,7 @@ export function detectSlashQuery(text: string, cursorPos: number): SlashQueryMat
 
 /**
  * Returns true when the entire trimmed draft text is already an exact bare
- * slash command matching the active skill (e.g. `/ask-hl` with no trailing
+ * slash command matching the active skill (e.g. `/lit-review` with no trailing
  * space), so pressing Enter outside IME closes the menu and submits directly
  * without requiring a second Enter.
  */
@@ -125,7 +124,7 @@ function compareProjectSkills(a: DshSkillOption, b: DshSkillOption, rankMap: Map
   return a.name.localeCompare(b.name);
 }
 
-/** Group skills into top 「禾络科研技能」 and collapsible 「更多工作区/全局技能」, filtering across both. */
+/** Group skills into top 「禾络技能」 and collapsible 「更多工作区/全局技能」, filtering across both. */
 export function groupAndFilterSlashSkills(
   skills: readonly DshSkillOption[],
   query: string,
@@ -167,7 +166,7 @@ export function groupAndFilterSlashSkills(
   return {
     projectGroup: {
       id: 'project',
-      label: '禾络科研技能',
+      label: '禾络技能',
       items: projectItems,
       defaultExpanded: true,
     },

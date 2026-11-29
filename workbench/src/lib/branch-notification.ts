@@ -15,7 +15,7 @@ export function completedBranchAnswer(graph: WorkbenchGraph, run: CanvasExecutio
   if (!node || !draft || draft.intent === 'root' || graph.projectId !== run.projectId
     || draft.projectId !== run.projectId || node.data.canvasExecution?.attemptId !== run.attemptId
     || run.observation !== 'completed') return null;
-  const projected = node.data.answeredByNodeId ?? node.data.consultationNodeId;
+  const projected = node.data.answeredByNodeId;
   const answerId = typeof projected === 'string' ? projected : node.id;
   const answer = graph.nodes.find(item => item.id === answerId);
   if (!answer) return null;
@@ -23,9 +23,6 @@ export function completedBranchAnswer(graph: WorkbenchGraph, run: CanvasExecutio
     const source = answer.data.canvasAnswer;
     if (!source || source.requestNodeId !== node.id || source.requestId !== run.requestId
       || source.sessionId !== run.sessionId || source.userMessageId !== run.userMessageId) return null;
-  } else if (typeof node.data.consultationNodeId === 'string') {
-    const owner = answer.data.researchConsultation?.identity;
-    if (!owner || owner.projectId !== run.projectId || owner.requestNodeId !== node.id || owner.attemptId !== run.attemptId) return null;
   }
   return { projectId: run.projectId, requestNodeId: node.id, answerId, question: draft.question };
 }

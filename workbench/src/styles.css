@@ -780,10 +780,6 @@
   --wb-node-accent: #d97706;
 }
 
-.wb-node--opportunity {
-  --wb-node-accent: #0f766e;
-}
-
 .wb-node--composed {
   --wb-node-accent: #0284c7;
 }
@@ -810,8 +806,6 @@
   text-transform: uppercase;
   white-space: nowrap;
 }
-
-[data-research-consultation-node] .wb-node-kind { color: var(--wb-ink); font-size: 13px; letter-spacing: normal; }
 
 .wb-node-token {
   color: var(--wb-ink-faint);
@@ -1245,10 +1239,6 @@
   overflow-wrap: anywhere;
 }
 
-.wb-consultation-summary { margin: 0; line-height: 1.58; white-space: pre-wrap; overflow-wrap: anywhere; }
-.wb-consultation-details { margin-top: 10px; overflow-wrap: anywhere; }
-.wb-consultation-details > summary { cursor: pointer; color: var(--wb-ink-muted); }
-
 .wb-takeaway {
   display: flex;
   align-items: flex-start;
@@ -1438,7 +1428,6 @@
 .wb-overview-badge[data-overview-badge='excerpt'] { --badge-bg: #e8eef3; --badge-ink: #355571; }
 .wb-overview-badge[data-overview-badge='human'] { --badge-bg: #fef3c7; --badge-ink: #b45309; }
 .wb-overview-badge[data-overview-badge='prompt'] { --badge-bg: #f5f3ff; --badge-ink: #5b21b6; }
-.wb-overview-badge[data-overview-badge='opportunity'] { --badge-bg: #f0fdfa; --badge-ink: #0f766e; }
 .wb-overview-badge[data-overview-badge='composed'] { --badge-bg: #f0f9ff; --badge-ink: #0369a1; }
 .wb-overview-badge[data-overview-badge='fold'] { --badge-bg: #f1f5f9; --badge-ink: #475569; }
 

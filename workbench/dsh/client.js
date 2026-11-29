@@ -355,8 +355,6 @@ window.__ModuleLoader__.load({
         if (options && typeof options.agentPreset === 'string') {
           return options.agentPreset.trim() === '' || options.agentPreset === 'default' ? undefined : options.agentPreset.trim()
         }
-        if (options?.protocol === 'research-consultation.v1') return 'research-consultation'
-        if (options?.protocol === 'research-opportunity.v1') return 'research-opportunity'
         const map = protocolPresets && typeof protocolPresets === 'object' ? protocolPresets : {}
         if (typeof options?.protocol === 'string' && options.protocol) {
           if (options.compareExplanations && typeof map[`${options.protocol}:compare`] === 'string') {
@@ -624,7 +622,7 @@ window.__ModuleLoader__.load({
                 // Verify exact preset only for legacy strict task admissions.
                 if (!options?.skipPresetCheck) {
                   const extState = cachedDomainExtensions ?? (
-                    task?.protocol && !['research-consultation.v1', 'research-opportunity.v1'].includes(task.protocol)
+                    task?.protocol
                       ? await loadDomainExtensions()
                       : null
                   )
@@ -669,10 +667,7 @@ window.__ModuleLoader__.load({
                 try { await beforePrompt(submission.requestId) } catch (error) { submission.abandon(); throw error }
                 if (task) {
                   try {
-                    const admission = task.protocol === 'research-consultation.v1'
-                      ? { protocol: task.protocol, taskId: task.taskId, maxCalls: task.maxCalls,
-                        deadlineMs: task.deadlineMs, goal: task.goal, promptText: text }
-                      : { ...task, ...(['investigation.v1', 'research-opportunity.v1'].includes(task.protocol) ? { promptText: text } : {}) }
+                    const admission = { ...task, ...(task.protocol === 'investigation.v1' ? { promptText: text } : {}) }
                     const response = await fetch('/thoughtdag/api/research-tasks/admit', { method: 'POST',
                       headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...admission, sessionId, requestId: submission.requestId }) })
                     if (!response.ok) throw new Error(`研究任务未获执行接收：HTTP ${response.status}`)

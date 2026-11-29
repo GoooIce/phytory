@@ -11,8 +11,8 @@ const SKILLS_ROOT = join(REPO_ROOT, '.dsh', 'skills')
 const MAX_SKILL_BYTES = 5120
 const MAX_DESCRIPTION_CHARS = 500
 
-// All 5 Phase 1 + Phase 2 MIT academic skills (ADR 0038).
-const ACADEMIC_SKILLS = ['ask-hl', 'lit-review', 'paper-plot', 'paper-draft', 'paper-review']
+// Base MIT academic skills (ADR 0038 / Spec #33).
+const ACADEMIC_SKILLS = ['lit-review', 'paper-plot', 'paper-draft', 'paper-review']
 const PHASE2_PAPER_SKILLS = ['paper-draft', 'paper-review']
 const EXISTING_BILINGUAL_SKILLS = ['flint-charts']
 
@@ -52,7 +52,7 @@ function extractRelativePointers(markdown) {
 const harness = installedHarness()
 
 test(
-  'real dsh-skill-filesystem catalogs all 5 MIT academic skills and bilingual existing skills',
+  'real dsh-skill-filesystem catalogs base MIT academic skills and bilingual existing skills',
   { skip: !harness && 'pinned dsh package not installed' },
   async () => {
     const require = createRequire(harness)

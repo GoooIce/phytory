@@ -1,13 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import test from 'node:test'
 import { createResearchTasks, DEFAULT_RESEARCH_TASK_PROTOCOL, registerResearchTaskProtocol } from './research-tasks.mjs'
-import { buildConsultationPrompt, CONSULTATION_PROTOCOL } from '../../packages/workbench-protocols/src/research-consultation-schema.mjs'
-import { createConsultationProtocol } from '../../packages/workbench-protocols/src/research-consultation.mjs'
-import { disposeTask, guardTaskCall } from '../../packages/workbench-protocols/src/task-control.mjs'
 
 function registerSyntheticInvestigationProtocol() {
   const disposeDefault = registerResearchTaskProtocol(DEFAULT_RESEARCH_TASK_PROTOCOL, {
@@ -295,145 +292,22 @@ test('explanation comparison is a distinct explicit admission on its exact nativ
   }
 })
 
-test('opportunity admission pins exact prompt and preset before creating a task', async () => {
-  const { buildOpportunityPrompt } = await import('../../packages/workbench-protocols/src/research-opportunity-schema.mjs')
-  const root = await mkdtemp(join(tmpdir(),'opportunity-admission-'))
-  const {ctx} = host(), previous=ctx.sessionProjections.stateOf
-  let preset='relation-research'
-  ctx.sessionProjections.stateOf=(session,key)=>key==='agentPreset'?preset:previous(session,key)
-  const handler=createResearchTasks(ctx,{admissionsRoot:root})
-  const goal='研究目标',sourceUrl='https://example.org/paper'
-  const payload={protocol:'research-opportunity.v1',taskId:'opp-1',sessionId:'session-1',requestId:'request-1',maxCalls:12,deadlineMs:10000,goal,sourceUrl,promptText:buildOpportunityPrompt({goal,sourceUrl})}
+test('retired consultation and opportunity protocols are rejected with 400', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'retired-protocols-'))
   try {
-    assert.equal((await call(handler,request('POST','/admit',{...payload,promptText:'other'}))).status,400)
-    assert.equal((await call(handler,request('POST','/admit',payload))).status,409)
-    preset='research-opportunity'
-    assert.equal((await call(handler,request('POST','/admit',payload))).status,200)
-    assert.equal((await call(handler,request('POST','/admit',{...payload,goal:'other'}))).status,400)
-    assert.equal((await call(handler,request('POST','/admit',payload))).status,200)
-  } finally { await call(handler,request('POST','/opp-1/cancel',{sessionId:'session-1',requestId:'request-1'})); await rm(root,{recursive:true,force:true}) }
-})
-
-async function consultationHost(t) {
-  const root = await mkdtemp(join(tmpdir(), 'consultation-admission-'))
-  const { ctx, agent, agents } = host(), listeners = new Map(), events = []
-  agent.session.snapshotEvents = () => structuredClone(events)
-  ctx.on = (name, fn) => { listeners.set(name, fn); return () => listeners.delete(name) }
-  const previous = ctx.sessionProjections.stateOf
-  let preset = 'research-consultation'
-  ctx.sessionProjections.stateOf = (session, key) => key === 'agentPreset' ? preset
-    : key === 'userQuestions' ? { questions: { active: [] } } : previous(session, key)
-  ctx.sessions = { async flush() { return true } }
-  ctx.sessionPersistence = { async open() { return { header: { id: agent.id },
-    async read() { return { events: structuredClone(events) } }, async close() {} } } }
-  const handler = createResearchTasks(ctx, { admissionsRoot: root })
-  const goal = '解释选中内容'
-  const payload = { protocol: CONSULTATION_PROTOCOL, taskId: 'consultation-1', sessionId: agent.id,
-    requestId: 'request-1', maxCalls: 3, deadlineMs: 10000, goal,
-    promptText: buildConsultationPrompt({ goal, contextText: '原请求：衡水青贮；旧咨询：需核对用途；已有证据：n=120。' }) }
-  t.after(async () => { disposeTask(agent); await rm(root, { recursive: true, force: true }) })
-  const get = () => call(handler, request('GET', `/consultation-1?sessionId=${agent.id}`))
-  async function finish() {
-    agent.status = 'running'
-    listeners.get('agent/status')({ agent, status: 'running' })
-    events.push({ type: 'turn/start', seq: 1, data: { turn: 1 } },
-      { type: 'user/message', seq: 2, data: { id: 'user-1', source: { kind: 'user', rpcId: payload.requestId },
-        content: [{ type: 'text', text: payload.promptText }] } })
-    const args = { result: { summary: '先核对用途与原始证据的适用条件。', limitations: ['本轮未检索或科学校验。'], nextSteps: [] } }
-    const exec = { agent, name: 'finish_consultation', callId: 'finish-1', rootCallId: 'finish-1', arguments: args,
-      signal: new AbortController().signal, concludeTurn() {} }
-    events.push({ type: 'tool/call', seq: 3, data: { turn: 1, callId: exec.callId, name: exec.name, arguments: JSON.stringify(args) } })
-    assert.equal(guardTaskCall(exec), undefined)
-    const value = await createConsultationProtocol().buildTools(ctx)[0].execute(args, exec)
-    return { exec, result: { value, isError: false } }
+    const { ctx } = host('standard')
+    const handler = createResearchTasks(ctx, { admissionsRoot: root, useGlobalProtocolRegistry: false })
+    for (const protocol of ['research-consultation.v1', 'research-opportunity.v1']) {
+      const res = await call(handler, request('POST', '/admit', {
+        taskId: `retired-${protocol}`,
+        sessionId: 'session-1',
+        requestId: 'req-1',
+        protocol,
+        promptText: 'legacy prompt',
+      }))
+      assert.equal(res.status, 400)
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
   }
-  function idle() { agent.status = 'idle'; listeners.get('agent/status')({ agent, status: 'idle' }) }
-  return { root, ctx, agent, agents, listeners, handler, payload, events, get, finish, idle,
-    setPreset(value) { preset = value },
-    admit: value => call(handler, request('POST', '/admit', value ?? payload)) }
-}
-
-test('consultation admission preserves the complete explicit context and exact durable record', async t => {
-  const f = await consultationHost(t)
-  for (const patch of [{ datasetVersion: 'ds1' }, { sourceUrl: 'https://example.org' }, { compareExplanations: false },
-    { extra: true }, { protocol: 'consultation.v2' }, { goal: 'changed' }, { promptText: 'changed' }, { maxCalls: undefined }]) {
-    assert.equal((await f.admit({ ...f.payload, ...patch })).status, 400)
-  }
-  f.setPreset('relation-research')
-  assert.equal((await f.admit()).status, 409)
-  f.setPreset('research-consultation')
-  const admitted = await f.admit()
-  assert.equal(admitted.status, 200)
-  assert.equal(admitted.body.consultation.protocol, CONSULTATION_PROTOCOL)
-  assert.equal(admitted.body.consultation.closed, false)
-  assert.equal((await f.admit()).status, 200)
-  const changed = { ...f.payload, promptText: f.payload.promptText + '\n不同的上下文' }
-  assert.equal((await f.admit(changed)).status, 409)
-  const [filename] = await readdir(join(f.root, 'tasks'))
-  assert.deepEqual(JSON.parse(await readFile(join(f.root, 'tasks', filename), 'utf8')), f.payload)
-})
-
-test('successful native consultation finish becomes finished on idle without scientific products', async t => {
-  const f = await consultationHost(t)
-  assert.equal((await f.admit()).status, 200)
-  const { exec, result } = await f.finish()
-  f.listeners.get('tools/result')(exec, result)
-  assert.equal((await f.get()).body.status, 'active')
-  f.idle()
-  const status = (await f.get()).body
-  assert.equal(status.status, 'finished')
-  assert.equal(status.calls, 1)
-  assert.equal(status.consultation.closed, true)
-  assert.deepEqual(status.consultation.publicationCallIds, ['finish-1'])
-  assert.equal(status.investigation, undefined)
-  assert.equal(status.opportunity, undefined)
-  f.idle()
-  assert.equal((await f.get()).body.elapsedMs, status.elapsedMs)
-})
-
-test('unvalidated finish and scientific submit cannot masquerade as consultation completion', async t => {
-  const f = await consultationHost(t)
-  await f.admit()
-  f.listeners.get('agent/status')({ agent: f.agent, status: 'running' })
-  for (const name of ['submit_answer', 'end_research', 'end_research_opportunity', 'finish_consultation']) {
-    f.listeners.get('tools/result')({ agent: f.agent, name, callId: 'fake' }, { isError: false, value: { ok: true } })
-  }
-  f.idle()
-  assert.equal((await f.get()).body.status, 'no_result')
-})
-
-for (const field of ['taskId', 'sessionId', 'requestId', 'userMessageId', 'turn', 'turnSeq', 'publicationCallId', 'result', 'isError', 'arguments']) {
-  test(`consultation completion rejects mismatched ${field}`, async t => {
-    const f = await consultationHost(t)
-    await f.admit()
-    const { exec, result } = await f.finish()
-    if (field === 'result') result.value.result.summary = 'forged'
-    else if (field === 'isError') result.isError = true
-    else if (field === 'arguments') exec.arguments = {}
-    else result.value.binding[field] = typeof result.value.binding[field] === 'number' ? 99 : 'foreign'
-    f.listeners.get('tools/result')(exec, result)
-    f.idle()
-    assert.equal((await f.get()).body.status, 'unknown')
-  })
-}
-
-test('explicit cancellation wins over a late successful consultation finish', async t => {
-  const f = await consultationHost(t)
-  await f.admit()
-  const { exec, result } = await f.finish()
-  const cancelled = await call(f.handler, request('POST', '/consultation-1/cancel', { sessionId: f.agent.id, requestId: 'request-1' }))
-  assert.equal(cancelled.body.status, 'cancelled')
-  f.listeners.get('tools/result')(exec, result)
-  f.idle()
-  assert.equal((await f.get()).body.status, 'cancelled')
-})
-
-test('unreadable native identity keeps a closed consultation unknown without disrupting result delivery', async t => {
-  const f = await consultationHost(t)
-  await f.admit()
-  const { exec, result } = await f.finish()
-  f.agent.session.snapshotEvents = () => { throw new Error('native read unavailable') }
-  assert.doesNotThrow(() => f.listeners.get('tools/result')(exec, result))
-  f.idle()
-  assert.equal((await f.get()).body.status, 'unknown')
 })

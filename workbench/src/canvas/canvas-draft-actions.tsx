@@ -14,7 +14,7 @@ export interface CanvasComposerEntry {
   initialGoal?: string;
   initialComposition?: ResearchComposition;
   initialSourceUrl?: string;
-  researchMode?: 'consultation' | 'evidence' | 'opportunity';
+  researchMode?: 'evidence';
   initialLimits?: { maxCalls: number; deadlineMs: number };
   entryPoint?: 'canvas' | 'research' | 'wire' | 'hypothesis';
   researchRevision?: ResearchRevision;

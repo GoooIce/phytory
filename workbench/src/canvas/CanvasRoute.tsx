@@ -55,10 +55,9 @@ import { queueCardDraftReturn, takeCardDraftReturn, takeSessionCopyReturn } from
 import { CanvasComposedViewCard } from './CanvasComposedViewCard.tsx';
 import { savedCanvasView } from '../lib/canvas-composed-view.ts';
 import { CanvasDraftNodeCard } from './CanvasDraftNodeCard.tsx';
-import { ResearchOpportunityNodeCard } from './ResearchOpportunityNodeCard.tsx';
 import type { WorkbenchFlowEdge, WorkbenchFlowNode } from './types.ts';
 import { researchCanvasExample } from '../lib/research-canvas-examples.ts';
-import { addBranchReference, isBranchReferenceEdge, openBranchDraft, openConsultationDraft, openFanInDraft, removeBranchReference, wireReferenceToFollowUp } from '../lib/canvas-branch-references.ts';
+import { addBranchReference, isBranchReferenceEdge, openBranchDraft, openThoughtDraft, openFanInDraft, removeBranchReference, wireReferenceToFollowUp } from '../lib/canvas-branch-references.ts';
 import { collectFoldableChains } from '../lib/canvas-fold-chains.ts';
 import { Handle, Position } from '@xyflow/react';
 import { OverviewCardShell } from './nodes/OverviewCardShell.tsx';
@@ -143,7 +142,6 @@ const NodeDispatch = memo(function NodeDispatch(props: NodeProps<WorkbenchFlowNo
   if (props.data.questionDraft && (!props.data.dshTurnState || props.data.dshTurnState === 'draft')) {
     return <CanvasDraftNodeCard {...props} />;
   }
-  if (props.data.researchOpportunity) return <ResearchOpportunityNodeCard {...props} />;
   const kind = props.data.kind;
   if (kind === 'frame') return <FrameNodeCard {...props} />;
   if (isContentKind(kind)) return <ContentNodeCard {...props} />;
@@ -616,7 +614,6 @@ function CanvasSurface() {
     // Focus smoothly zooms back to work tier (>= 0.85, normally 1.0).
     let zoom = Math.max(1, Math.min(instance.getZoom(), ZOOM_MAX, fitZoom));
     if (composed) zoom = Math.max(EXIT_OVERVIEW_ZOOM, Math.min(1, availableWidth / rect.width));
-    else if (node.data.researchOpportunity) zoom = Math.max(EXIT_OVERVIEW_ZOOM, Math.min(Math.max(1, instance.getZoom()), ZOOM_MAX, fitZoom));
     const next = {
       x: safe.left + availableWidth / 2 - (rect.x + rect.width / 2) * zoom,
       // 展示视图内部可滚动，定位时让标题与滚动区域从画布顶部可达。
@@ -838,7 +835,7 @@ function CanvasSurface() {
     if (readOnly || presentation) return;
     const launch = () => {
       try {
-        const draftId = openConsultationDraft(position ? { position } : {});
+        const draftId = openThoughtDraft(position ? { position } : {});
         window.setTimeout(() => {
           const field = canvasRef.current?.querySelector<HTMLTextAreaElement>(`[data-research-canvas-draft-input="${CSS.escape(draftId)}"]`);
           if (field && !field.disabled) field.focus({ preventScroll: true });
