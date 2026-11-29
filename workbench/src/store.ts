@@ -81,7 +81,14 @@ import { parseSessionJsonl } from './lib/session-turns.ts';
 import { readOnlyGraphFromHash } from './lib/readonly-link.ts';
 import type { RunLedgerHandoff } from './lib/runs/handoff.ts';
 import { CanvasViewHistory } from './lib/canvas-view.ts';
-import { acquireOpportunityDeletion, hasLiveOpportunity, isManagedControlTask, planOpportunityNodeStops, requestOpportunityStop } from './lib/opportunity-stop-intent.ts';
+import { acquireOpportunityDeletion, hasLiveOpportunity, isManagedControlTask, planOpportunityNodeStops, requestOpportunityStop, validateOpportunityStop } from './lib/opportunity-stop-intent.ts';
+import {
+  buildSafeStoppedSnapshot,
+  formatBoundaryDeleteStoppedToastText,
+  formatOrdinaryDeleteToastText,
+  planCanvasNodeDeletion,
+  type DeleteBoundaryConfirm,
+} from './lib/canvas-delete-protection.ts';
 import { listCanvasExecutions } from './lib/canvas-execution-store.ts';
 import { sharedCanvasActive, sharedCanvasEnabled, refreshSharedCanvases, registerDirtyDraftFlusher, subscribeSharedCanvases } from './lib/shared-canvas-client.ts';
 import { hydrateDomainExtensionsFromHost } from './lib/domain-extensions.ts';
@@ -170,10 +177,23 @@ export interface HypothesisPairFocus {
   nonce: number;
 }
 
+export const DEFAULT_TOAST_DURATION_MS = 3_200;
+export const DEFAULT_UNDO_TOAST_DURATION_MS = 7_000;
+
+export interface ToastOptions {
+  undoable?: boolean;
+  durationMs?: number;
+  actionLabel?: string;
+  onUndo?: () => void;
+}
+
 export interface ToastItem {
   id: string;
   kind: 'info' | 'success' | 'error';
   text: string;
+  undoable: boolean;
+  durationMs: number;
+  actionLabel?: string;
 }
 
 export interface ConfirmOptions {
@@ -181,11 +201,16 @@ export interface ConfirmOptions {
   message: string;
   confirmLabel?: string;
   cancelLabel?: string;
+  defaultFocus?: 'cancel' | 'confirm';
+  tone?: 'default' | 'danger';
+  details?: string[];
 }
 
 export interface ConfirmRequest extends ConfirmOptions {
   resolve: (ok: boolean) => void;
 }
+
+export type { DeleteBoundaryConfirm };
 
 export interface WorkbenchState {
   ready: boolean;
@@ -216,6 +241,7 @@ export interface WorkbenchState {
   assignUnassignedChatDraft: (projectId: string | null, sessionId: string) => void;
   toasts: ToastItem[];
   confirmRequest: ConfirmRequest | null;
+  deleteBoundaryConfirm: DeleteBoundaryConfirm | null;
   route: WorkbenchRoute;
   reading: WorkbenchReading;
   readingRestore: number;
@@ -279,6 +305,8 @@ export interface WorkbenchState {
   deleteNodes: (ids: string[]) => void;
   deleteEdges: (ids: string[]) => void;
   deleteSelection: () => void;
+  confirmDeleteBoundary: () => Promise<void>;
+  cancelDeleteBoundary: () => void;
   connect: (connection: { source: string | null; target: string | null }) => boolean;
   reconnect: (edgeId: string, connection: { source: string | null; target: string | null }) => boolean;
   duplicateNodes: (ids: string[]) => void;
@@ -309,8 +337,11 @@ export interface WorkbenchState {
   setPaper: (paper: 'plain' | 'grid') => void;
   setLocale: (locale: WorkbenchLocale) => void;
   queueChatPrompt: (text: string | null, draftKey?: string) => void;
-  notify: (kind: ToastItem['kind'], text: string) => void;
+  notify: (kind: ToastItem['kind'], text: string, options?: ToastOptions) => void;
   dismissToast: (id: string) => void;
+  pauseToast: (id: string) => void;
+  resumeToast: (id: string) => void;
+  triggerToastUndo: (id: string) => void;
   requestConfirm: (options: ConfirmOptions) => Promise<boolean>;
   resolveConfirm: (ok: boolean) => void;
   createRequestNode: (question: string, options?: { fromNodeId?: string | null; replayOf?: string | null; hypothesisId?: string | null }) => string;
@@ -363,7 +394,24 @@ async function readSessionLogText(sessionId: string): Promise<string | null> {
     }
   }
 }
-const toastTimer = new Map<string, number>();
+interface ToastTimerEntry {
+  timer: ReturnType<typeof globalThis.setTimeout> | null;
+  remainingMs: number;
+  startedAt: number;
+  paused: boolean;
+  onUndo?: () => void;
+}
+const toastTimers = new Map<string, ToastTimerEntry>();
+
+function clearToastEntry(id: string): void {
+  const entry = toastTimers.get(id);
+  if (entry?.timer !== null && entry?.timer !== undefined) globalThis.clearTimeout(entry.timer);
+  toastTimers.delete(id);
+}
+
+function clearAllToastEntries(): void {
+  for (const id of [...toastTimers.keys()]) clearToastEntry(id);
+}
 
 function uniqueIds(nodes: WorkbenchNode[], ids: string[]): string[] {
   const known = new Set(nodes.map((node) => node.id));
@@ -460,12 +508,13 @@ function preserveControlHistory(state: WorkbenchState, restore: Snapshot): Snaps
   return { nodes, edges };
 }
 
-function removeNodes(state: WorkbenchState, targets: Set<string>): Partial<WorkbenchState> {
+function removeNodes(state: WorkbenchState, targets: Set<string>, snapshotOverride?: Snapshot): Partial<WorkbenchState> {
   const nodes = state.nodes.filter(node => !targets.has(node.id));
   const edges = state.edges.filter(edge => !targets.has(edge.source) && !targets.has(edge.target));
   const selectedIds = state.selectedIds.filter(id => !targets.has(id));
+  const snapshot = snapshotOverride ?? { nodes: state.nodes, edges: state.edges };
   return {
-    history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
+    history: recordHistory(state.history, snapshot),
     nodes, edges, selectedIds, selectedId: primaryOf(selectedIds, state.selectedId),
     selectedEdgeId: state.selectedEdgeId !== null && edges.some(edge => edge.id === state.selectedEdgeId) ? state.selectedEdgeId : null,
     revision: state.revision + 1, dirty: true,
@@ -500,6 +549,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
       chatDrafts: {},
       toasts: [],
       confirmRequest: null,
+      deleteBoundaryConfirm: null,
     };
   })(),
   route: 'canvas',
@@ -737,58 +787,153 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     const state = get();
     const targets = new Set(uniqueIds(state.nodes, ids));
     if (targets.size === 0) return;
-    let trackedOpportunity = false;
+    const receipts = globalThis.localStorage ? listCanvasExecutions() : [];
     try {
       if (state.projectId) {
-        const receipts = globalThis.localStorage ? listCanvasExecutions() : [];
-        const plan = planOpportunityNodeStops(state.projectId, state.nodes.filter(node => targets.has(node.id))
-          .map(node => ({ nodeId: node.id, execution: node.data.canvasExecution })), receipts);
-        trackedOpportunity = plan.tracked;
-        requestOpportunityStop(state.projectId, plan.targets);
+        const plan = planOpportunityNodeStops(
+          state.projectId,
+          state.nodes.filter(node => targets.has(node.id))
+            .map(node => ({ nodeId: node.id, execution: node.data.canvasExecution })),
+          receipts,
+        );
+        validateOpportunityStop(state.projectId, plan.targets);
       }
     } catch (error) {
       get().notify('error', `删除前未能核对研究任务：${error instanceof Error ? error.message : String(error)}`);
       return;
     }
-    const activeOpportunity = trackedOpportunity || Boolean(state.projectId && hasLiveOpportunity(state.projectId, [...targets]))
-      || state.nodes.some(node => {
-        const execution = node.data.canvasExecution;
-        return targets.has(node.id) && execution !== undefined && isManagedControlTask(execution.task?.protocol)
-          && execution.endSeq === undefined
-          && !['finished', 'partial', 'no_result', 'cancelled', 'exhausted', 'disposed'].includes(execution.taskStatus?.status ?? '');
-      });
-    if (activeOpportunity && state.projectId) {
-      const ownerProjectId = state.projectId;
-      const attempts = new Map(state.nodes.filter(node => targets.has(node.id)).map(node => [node.id, node.data.canvasExecution?.attemptId]));
-      const matches = (nodes: WorkbenchNode[]) => nodes.every(node => !targets.has(node.id) || node.data.canvasExecution?.attemptId === attempts.get(node.id));
-      void import('./lib/canvas-execution.ts').then(async ({ stopOpportunityTasksForDeletion }) => {
-        await stopOpportunityTasksForDeletion(ownerProjectId, [...targets]);
-        const current = get();
-        if (current.source === 'project' && current.projectId === ownerProjectId) {
-          if (current.readOnly || !matches(current.nodes)) throw new Error('原请求身份已变化；未删除。');
-          if (current.nodes.some(node => targets.has(node.id))) set(removeNodes(current, targets));
-        } else await updateCanvasProject(ownerProjectId, graph => {
-          if (!matches(graph.nodes)) throw new Error('原请求身份已变化；未删除。');
-          if (!graph.nodes.some(node => targets.has(node.id))) return null;
-          return { ...graph, nodes: graph.nodes.filter(node => !targets.has(node.id)),
-            edges: graph.edges.filter(edge => !targets.has(edge.source) && !targets.has(edge.target)) };
-        });
-      }).catch(error => get().notify('error', `删除前未能停止研究：${error instanceof Error ? error.message : String(error)}`));
+    const deletionPlan = planCanvasNodeDeletion({
+      projectId: state.projectId,
+      nodes: state.nodes,
+      targetIds: [...targets],
+      receipts,
+      hasLiveOpportunityForNode: (nodeId) => Boolean(state.projectId && hasLiveOpportunity(state.projectId, [nodeId])),
+    });
+    if (deletionPlan === null) return;
+    if (deletionPlan.kind === 'boundary') {
+      if (state.deleteBoundaryConfirm?.stopping) return;
+      set({ deleteBoundaryConfirm: deletionPlan.confirm });
       return;
     }
-    set(removeNodes(state, targets));
+    set(removeNodes(state, new Set(deletionPlan.nodeIds)));
+    get().notify('info', formatOrdinaryDeleteToastText({ nodeCount: deletionPlan.nodeIds.length, edgeCount: 0 }), {
+      undoable: true,
+    });
+  },
+  cancelDeleteBoundary: () => {
+    const pending = get().deleteBoundaryConfirm;
+    if (pending === null || pending.stopping) return;
+    set({ deleteBoundaryConfirm: null });
+  },
+  confirmDeleteBoundary: async () => {
+    const pending = get().deleteBoundaryConfirm;
+    if (pending === null || pending.stopping) return;
+    if (get().readOnly) {
+      set({ deleteBoundaryConfirm: null });
+      return;
+    }
+    set({ deleteBoundaryConfirm: { ...pending, stopping: true } });
+    const startState = get();
+    const ownerProjectId = pending.projectId;
+    const targets = new Set(pending.nodeIds);
+    const runningSet = new Set(pending.runningIds);
+    const attempts = new Map(
+      startState.nodes
+        .filter(node => targets.has(node.id))
+        .map(node => [node.id, node.data.canvasExecution?.attemptId]),
+    );
+    const matches = (nodes: WorkbenchNode[]) =>
+      nodes.every(node => !targets.has(node.id) || node.data.canvasExecution?.attemptId === attempts.get(node.id));
+    const dshSessions = new Map(
+      startState.nodes
+        .filter(node => pending.dshRunningIds.includes(node.id))
+        .map(node => [node.id, node.data.dshSessionId]),
+    );
+    const otherExecSessions = new Map(
+      startState.nodes
+        .filter(node => pending.otherExecutionRunningIds.includes(node.id))
+        .map(node => [node.id, node.data.canvasExecution?.sessionId]),
+    );
+
+    try {
+      if (pending.managedRunningIds.length > 0 && ownerProjectId) {
+        const receipts = globalThis.localStorage ? listCanvasExecutions() : [];
+        const plan = planOpportunityNodeStops(
+          ownerProjectId,
+          startState.nodes.filter(node => targets.has(node.id))
+            .map(node => ({ nodeId: node.id, execution: node.data.canvasExecution })),
+          receipts,
+        );
+        requestOpportunityStop(ownerProjectId, plan.targets);
+        const { stopOpportunityTasksForDeletion } = await import('./lib/canvas-execution.ts');
+        await stopOpportunityTasksForDeletion(ownerProjectId, [...targets]);
+      }
+
+      if (pending.dshRunningIds.length > 0) {
+        const { stopDshTurnForDeletion } = await import('./lib/dsh-canvas-session.ts');
+        for (const nodeId of pending.dshRunningIds) {
+          const res = await stopDshTurnForDeletion(nodeId, dshSessions.get(nodeId));
+          if (!res.ok) throw new Error(res.error ?? '停止运行中任务失败');
+        }
+      }
+
+      if (pending.otherExecutionRunningIds.length > 0) {
+        const cancelHost = typeof window !== 'undefined' ? window.__dshThoughtDagHost?.canvasExecution?.cancel : undefined;
+        for (const nodeId of pending.otherExecutionRunningIds) {
+          const sessionId = otherExecSessions.get(nodeId);
+          if (sessionId && typeof cancelHost === 'function') {
+            const res = await cancelHost(sessionId);
+            if (!res.ok) throw new Error(res.error ?? '停止运行中任务失败');
+          }
+        }
+      }
+
+      const current = get();
+      if (ownerProjectId === null || (current.source === 'project' && current.projectId === ownerProjectId)) {
+        if (current.readOnly || !matches(current.nodes)) throw new Error('原请求身份已变化；未删除。');
+        const presentCount = current.nodes.filter(node => targets.has(node.id)).length;
+        if (presentCount > 0) {
+          const safeSnapshot = buildSafeStoppedSnapshot(current.nodes, current.edges, runningSet);
+          set({
+            ...removeNodes(current, targets, safeSnapshot),
+            deleteBoundaryConfirm: null,
+          });
+        } else {
+          set({ deleteBoundaryConfirm: null });
+        }
+      } else {
+        set({ deleteBoundaryConfirm: null });
+        await updateCanvasProject(ownerProjectId, graph => {
+          if (!matches(graph.nodes)) throw new Error('原请求身份已变化；未删除。');
+          if (!graph.nodes.some(node => targets.has(node.id))) return null;
+          return {
+            ...graph,
+            nodes: graph.nodes.filter(node => !targets.has(node.id)),
+            edges: graph.edges.filter(edge => !targets.has(edge.source) && !targets.has(edge.target)),
+          };
+        });
+      }
+      get().notify('info', formatBoundaryDeleteStoppedToastText(pending), { undoable: false });
+    } catch (error) {
+      set({ deleteBoundaryConfirm: null });
+      get().notify('error', `删除前未能停止运行中任务：${error instanceof Error ? error.message : String(error)}`);
+    }
   },
   deleteEdges: (ids) => {
     if (get().readOnly) return;
     const state = get();
     const targets = new Set(ids);
-    if (targets.size === 0 || !state.edges.some((edge) => targets.has(edge.id))) return;
+    const removedCount = state.edges.filter((edge) => targets.has(edge.id)).length;
+    if (targets.size === 0 || removedCount === 0) return;
     set({
       history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
       edges: state.edges.filter((edge) => !targets.has(edge.id)),
       selectedEdgeId: state.selectedEdgeId !== null && targets.has(state.selectedEdgeId) ? null : state.selectedEdgeId,
       revision: state.revision + 1,
       dirty: true,
+    });
+    get().notify('info', formatOrdinaryDeleteToastText({ nodeCount: 0, edgeCount: removedCount }), {
+      undoable: true,
     });
   },
   deleteSelection: () => {
@@ -919,6 +1064,8 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     try { restore = preserveControlHistory(state, result.restore); }
     catch (error) { get().notify('error', `无法核对研究任务历史：${error instanceof Error ? error.message : String(error)}`); return; }
     const selectedIds = state.selectedIds.filter((id) => restore.nodes.some((node) => node.id === id));
+    const undoableToastIds = state.toasts.filter((toast) => toast.undoable).map((toast) => toast.id);
+    for (const id of undoableToastIds) clearToastEntry(id);
     set({
       nodes: restore.nodes,
       edges: restore.edges,
@@ -929,6 +1076,9 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
       revision: state.revision + 1,
       dirty: true,
       menu: null,
+      ...(undoableToastIds.length > 0
+        ? { toasts: state.toasts.filter((toast) => !toast.undoable) }
+        : {}),
     });
   },
   redo: () => {
@@ -940,6 +1090,8 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     try { restore = preserveControlHistory(state, result.restore); }
     catch (error) { get().notify('error', `无法核对研究任务历史：${error instanceof Error ? error.message : String(error)}`); return; }
     const selectedIds = state.selectedIds.filter((id) => restore.nodes.some((node) => node.id === id));
+    const undoableToastIds = state.toasts.filter((toast) => toast.undoable).map((toast) => toast.id);
+    for (const id of undoableToastIds) clearToastEntry(id);
     set({
       nodes: restore.nodes,
       edges: restore.edges,
@@ -950,6 +1102,9 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
       revision: state.revision + 1,
       dirty: true,
       menu: null,
+      ...(undoableToastIds.length > 0
+        ? { toasts: state.toasts.filter((toast) => !toast.undoable) }
+        : {}),
     });
   },
   setSaveError: (saveError) => set({ saveError }),
@@ -997,23 +1152,67 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     if (text === '') delete chatDrafts[key]; else chatDrafts[key] = text;
     return { chatDrafts };
   }),
-  notify: (kind, text) => {
-    const previous = get().toasts;
-    for (const toast of previous) window.clearTimeout(toastTimer.get(toast.id));
-    toastTimer.clear();
+  notify: (kind, text, options = {}) => {
+    clearAllToastEntries();
+    const undoable = Boolean(options.undoable);
+    const durationMs = options.durationMs ?? (undoable ? DEFAULT_UNDO_TOAST_DURATION_MS : DEFAULT_TOAST_DURATION_MS);
     const id = `toast-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
-    const timer = window.setTimeout(() => {
-      toastTimer.delete(id);
+    const entry: ToastTimerEntry = {
+      timer: null,
+      remainingMs: durationMs,
+      startedAt: Date.now(),
+      paused: false,
+      onUndo: options.onUndo,
+    };
+    entry.timer = globalThis.setTimeout(() => {
+      if (toastTimers.get(id)?.paused) return;
+      clearToastEntry(id);
       set((state) => ({ toasts: state.toasts.filter((toast) => toast.id !== id) }));
-    }, 3_200);
-    toastTimer.set(id, timer);
-    set({ toasts: [{ id, kind, text }] });
+    }, durationMs);
+    toastTimers.set(id, entry);
+    set({
+      toasts: [{
+        id,
+        kind,
+        text,
+        undoable,
+        durationMs,
+        ...(options.actionLabel ? { actionLabel: options.actionLabel } : {}),
+      }],
+    });
   },
   dismissToast: (id) => {
-    const timer = toastTimer.get(id);
-    if (timer !== undefined) window.clearTimeout(timer);
-    toastTimer.delete(id);
+    clearToastEntry(id);
     set((state) => ({ toasts: state.toasts.filter((toast) => toast.id !== id) }));
+  },
+  pauseToast: (id) => {
+    const entry = toastTimers.get(id);
+    if (!entry || entry.paused) return;
+    if (entry.timer !== null) {
+      globalThis.clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+    const elapsed = Math.max(0, Date.now() - entry.startedAt);
+    entry.remainingMs = Math.max(1_000, entry.remainingMs - elapsed);
+    entry.paused = true;
+  },
+  resumeToast: (id) => {
+    const entry = toastTimers.get(id);
+    if (!entry || !entry.paused) return;
+    entry.paused = false;
+    entry.startedAt = Date.now();
+    entry.timer = globalThis.setTimeout(() => {
+      if (toastTimers.get(id)?.paused) return;
+      clearToastEntry(id);
+      set((state) => ({ toasts: state.toasts.filter((toast) => toast.id !== id) }));
+    }, entry.remainingMs);
+  },
+  triggerToastUndo: (id) => {
+    const entry = toastTimers.get(id);
+    const onUndo = entry?.onUndo;
+    get().dismissToast(id);
+    if (onUndo) onUndo();
+    else get().undo();
   },
   requestConfirm: (options) => new Promise<boolean>((resolve) => {
     get().confirmRequest?.resolve(false);

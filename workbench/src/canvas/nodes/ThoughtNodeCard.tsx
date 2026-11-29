@@ -186,7 +186,10 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
       selectSelf();
     } else if (event.key === 'Delete' || event.key === 'Backspace') {
       event.preventDefault();
-      deleteNodes([id]);
+      event.stopPropagation();
+      const state = useWorkbench.getState();
+      if (state.selectedIds.includes(id)) state.deleteSelection();
+      else deleteNodes([id]);
     }
   };
 
@@ -211,6 +214,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
       className={rootClass}
       data-workbench-node-id={id}
       data-node-kind="thought"
+      data-dsh-turn-state={data.dshTurnState}
       data-expanded={tier === 'work' ? (expanded ? 'true' : 'false') : undefined}
       data-research-consultation-node={data.researchConsultation ? id : undefined}
       data-node-tier={tier}
@@ -298,6 +302,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
             ) : null}
             {data.dshTurnState === 'running' ? <span className="wb-dsh-status-pill is-running">运行中</span> : null}
             {data.dshTurnState === 'waiting' ? <span className="wb-dsh-status-pill is-waiting">待你确认</span> : null}
+            {data.dshTurnState === 'cancelled' ? <span className="wb-dsh-status-pill is-cancelled" data-dsh-cancelled-badge="">已取消</span> : null}
             {data.dshTurnState === 'error' ? <span className="wb-dsh-status-pill is-error">出错</span> : null}
             {data.importSessionId ? <>
               <button type="button" className="wb-toolbar-btn nodrag" data-session-copy-origin="" onClick={event => {
