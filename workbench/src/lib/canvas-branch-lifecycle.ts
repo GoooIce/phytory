@@ -7,18 +7,30 @@ export function supportsBranchFollowUp(draft: CanvasQuestionDraft): boolean {
     && draft.researchGoal?.protocol !== 'research-opportunity.v1';
 }
 
-/** A partial answer is already visible, but is not yet a complete parent turn. */
+/** True when any upstream source (mainline parent or fan-in source) is still running. */
 export function branchParentWaiting(draft: CanvasQuestionDraft, nodes: WorkbenchNode[]): boolean {
   if (!supportsBranchFollowUp(draft)) return false;
-  if (draft.intent !== 'branch' && draft.intent !== 'continue' && !draft.branchParentNodeId) return false;
-  const source = nodes.find(node => node.id === (draft.branchParentNodeId ?? draft.sourceNodeIds[0]));
-  if (!source) return false; // Existing reconciliation reports missing sources.
-  const owner = source.data.canvasAnswer
-    ? nodes.find(node => node.id === source.data.canvasAnswer?.requestNodeId)
-    : source;
-  if (owner?.data.dshTurnState === 'running' || owner?.data.dshTurnState === 'waiting') {
-    return true;
+  const sourceIds = [
+    ...(draft.branchParentNodeId ? [draft.branchParentNodeId] : []),
+    ...draft.sourceNodeIds,
+  ];
+  if (sourceIds.length === 0) return false;
+  const checked = new Set<string>();
+  for (const id of sourceIds) {
+    if (checked.has(id)) continue;
+    checked.add(id);
+    const source = nodes.find(node => node.id === id);
+    if (!source) continue; // Existing reconciliation reports missing sources.
+    const owner = source.data.canvasAnswer
+      ? nodes.find(node => node.id === source.data.canvasAnswer?.requestNodeId)
+      : source;
+    if (owner?.data.dshTurnState === 'running' || owner?.data.dshTurnState === 'waiting') {
+      return true;
+    }
+    const execution = owner?.data.canvasExecution;
+    if (execution !== undefined && execution.observation !== 'completed') {
+      return true;
+    }
   }
-  const execution = owner?.data.canvasExecution;
-  return execution !== undefined && execution.observation !== 'completed';
+  return false;
 }

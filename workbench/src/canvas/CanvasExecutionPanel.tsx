@@ -131,7 +131,7 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
   const inspection = inspectCanvasDraft(draft, { projectId, requestId: node.id, nodes, edges });
   const upstreamStale = inspection.upstreamUpdated && inspection.blockingIssues.length === 0;
   const parentWaiting = branchParentWaiting(draft, nodes);
-  const branchSend = supportsBranchFollowUp(draft) && (draft.intent === 'branch' || draft.intent === 'continue' || Boolean(draft.branchParentNodeId));
+  const branchSend = supportsBranchFollowUp(draft) && (draft.sourceNodeIds.length > 0 || Boolean(draft.branchParentNodeId));
   const queuedWaiting = !execution && draft.branchSendIntent?.state === 'waiting';
   const queuedDispatching = !execution && draft.branchSendIntent?.state === 'dispatching';
   const queueRevertReason = !execution && !queuedWaiting && !queuedDispatching ? draft.queueRevertReason : undefined;
@@ -275,7 +275,7 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
         setVersionFetchError(result.error);
         return;
       }
-      if (parentWaiting || revisionIssue || !sourceInputValid) return;
+      if ((parentWaiting && !branchSend) || revisionIssue || !sourceInputValid) return;
       const latest = useWorkbench.getState();
       const postCheck = inspectCanvasDraft(result.draft, {
         projectId,

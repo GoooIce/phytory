@@ -26,6 +26,51 @@ export function isDraftContextEdge(edge: WorkbenchEdge): boolean {
   return edge.data.isWatch !== true && edge.data.isEvidenceLineage !== true && edge.data.isRelationOverlay !== true;
 }
 
+/**
+ * Losslessly reconcile incoming context edges for an unsent draft node.
+ * Preserves each surviving non-cross-link incoming edge in place (retaining original `id`,
+ * `data.createdAt`, `data.contextDepth`, and any unknown top-level/data fields mapped by
+ * `encodeGraph` via `decoded.rawEdges.get(edge.id)`), updating only `contextOrder`.
+ * Creates canonical `${requestId}:context:${source}` edges solely for genuinely new sources.
+ */
+export function reconcileDraftContextEdges(
+  edges: readonly WorkbenchEdge[],
+  requestId: string,
+  sourceNodeIds: readonly string[],
+  now: string,
+): WorkbenchEdge[] {
+  const uniqueSources = [...new Set(sourceNodeIds)];
+  const sourceOrder = new Map(uniqueSources.map((sourceId, index) => [sourceId, index]));
+  const matchedSources = new Set<string>();
+  const nextEdges: WorkbenchEdge[] = [];
+  for (const edge of edges) {
+    if (edge.target !== requestId || !isDraftContextEdge(edge)) {
+      nextEdges.push(edge);
+      continue;
+    }
+    const order = sourceOrder.get(edge.source);
+    if (order === undefined || edge.data.isCrossLink === true || matchedSources.has(edge.source)) {
+      continue;
+    }
+    matchedSources.add(edge.source);
+    nextEdges.push({
+      ...edge,
+      data: { ...edge.data, contextOrder: order },
+    });
+  }
+  const edgePrefix = `${requestId}:context:`;
+  for (const [index, source] of uniqueSources.entries()) {
+    if (matchedSources.has(source)) continue;
+    nextEdges.push({
+      id: edgePrefix + source,
+      source,
+      target: requestId,
+      data: { contextOrder: index, createdAt: now },
+    });
+  }
+  return nextEdges;
+}
+
 /** Reasons a draft node refuses ad-hoc incoming context wires. */
 export function draftWireRejectionReason(draft: CanvasQuestionDraft): string | null {
   if ('branchSendIntent' in draft && draft.branchSendIntent) return '请先修改并取消等待发送';
@@ -56,16 +101,7 @@ export function runDraftWireSync(
     : uniqueSources.length > 1
       ? 'fan-in'
       : draft.intent === 'continue' ? 'continue' : 'branch';
-  const edgePrefix = `${draft.requestId}:context:`;
-  const nextEdges = input.edges.filter(edge => edge.target !== draft.requestId || !isDraftContextEdge(edge));
-  for (const [index, source] of uniqueSources.entries()) {
-    nextEdges.push({
-      id: edgePrefix + source,
-      source,
-      target: draft.requestId,
-      data: { contextOrder: index, createdAt: input.now },
-    });
-  }
+  const nextEdges = reconcileDraftContextEdges(input.edges, draft.requestId, uniqueSources, input.now);
   return {
     draft: {
       ...draft,

@@ -23,7 +23,7 @@ import { assertExampleReadyForDispatch } from './canvas-example-guard.ts';
 import { useWorkbench } from '../store.ts';
 import { createWorkbenchProject, saveWorkbenchGraph } from './graph-storage.ts';
 import { emptyHistory } from './history.ts';
-import { decodeGraph } from './model.ts';
+import { decodeGraph, encodeGraph } from './model.ts';
 import { compileExecutionContext } from './execution-context.ts';
 import { evidenceFromTools } from './evidence/record.ts';
 import type { ResearchCondition } from './research.ts';
@@ -699,6 +699,128 @@ test('G3-B: inline sendDshTurn context compilation keeps plain sticky note updat
   });
   assert.match(compiled.text, /样本量已更正为 n=32/);
   assert.doesNotMatch(compiled.text, /PDF 摘录段落/);
+});
+
+test('Canvas context-edge sync preserves non-canonical edge id, data.createdAt, contextDepth, and unknown fields across decodeGraph -> wire sync -> encodeGraph', () => {
+  const projectId = 'p-lossless-edges';
+  const originalCreatedAt = '2025-05-01T08:00:00Z';
+  const rawEnvelope = {
+    version: 1,
+    state: {
+      nodes: [
+        { id: 'src-a', position: { x: 40, y: 40 }, data: { kind: 'note', question: '来源 A 文本' } },
+        { id: 'src-b', position: { x: 40, y: 220 }, data: { kind: 'note', question: '来源 B 文本' } },
+        { id: 'src-c', position: { x: 40, y: 400 }, data: { kind: 'note', question: '来源 C 文本' } },
+        {
+          id: 'draft-lossless',
+          position: { x: 520, y: 120 },
+          data: {
+            kind: 'thought',
+            question: '合并分析问题',
+            questionDraft: {
+              version: 1,
+              requestId: 'draft-lossless',
+              projectId,
+              composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v1' },
+              question: '合并分析问题',
+              intent: 'fan-in',
+              sourceNodeIds: ['src-a', 'src-b'],
+              sourceSnapshots: [],
+              contextText: '合并分析问题',
+              createdAt: originalCreatedAt,
+              updatedAt: originalCreatedAt,
+            },
+          },
+        },
+      ],
+      edges: [
+        {
+          id: 'legacy-edge-a',
+          source: 'src-a',
+          target: 'draft-lossless',
+          type: 'custom-bezier',
+          customTopLevel: 'preserve-me-a',
+          data: {
+            contextOrder: 0,
+            contextDepth: 'full',
+            createdAt: originalCreatedAt,
+            customMeta: { tag: 'alpha', score: 9 },
+          },
+        },
+        {
+          id: 'legacy-edge-b',
+          source: 'src-b',
+          target: 'draft-lossless',
+          customTopLevel: 'preserve-me-b',
+          data: {
+            contextOrder: 1,
+            createdAt: '2025-05-02T09:00:00Z',
+            customMeta: { tag: 'beta' },
+          },
+        },
+      ],
+    },
+  };
+
+  const decoded = decodeGraph(rawEnvelope)!;
+  useWorkbench.setState({
+    ready: true,
+    source: 'project',
+    projectId,
+    projectName: 'Lossless Edge Sync',
+    readOnly: false,
+    presentation: false,
+    switchingProject: false,
+    projectRecovery: null,
+    nodes: decoded.nodes,
+    edges: decoded.edges,
+    history: emptyHistory(),
+    revision: 0,
+  });
+
+  // 1) Drag-wire a genuinely new source src-c into draft-lossless.
+  assert.equal(useWorkbench.getState().connect({ source: 'src-c', target: 'draft-lossless' }), true);
+  const afterConnect = useWorkbench.getState();
+  const encodedAfterConnect = encodeGraph({ nodes: afterConnect.nodes, edges: afterConnect.edges }, decoded);
+  const edgesAfterConnect = (encodedAfterConnect.state as { edges: Array<Record<string, unknown>> }).edges;
+  const edgeA1 = edgesAfterConnect.find((edge) => edge.source === 'src-a' && edge.target === 'draft-lossless');
+  const edgeB1 = edgesAfterConnect.find((edge) => edge.source === 'src-b' && edge.target === 'draft-lossless');
+  const edgeC1 = edgesAfterConnect.find((edge) => edge.source === 'src-c' && edge.target === 'draft-lossless');
+
+  assert.ok(edgeA1, 'surviving edge A must remain present');
+  assert.equal(edgeA1.id, 'legacy-edge-a', 'surviving edge A must keep its non-canonical id');
+  assert.equal(edgeA1.type, 'custom-bezier', 'surviving edge A must keep unknown/custom top-level type');
+  assert.equal(edgeA1.customTopLevel, 'preserve-me-a', 'surviving edge A must keep unknown top-level fields');
+  assert.equal((edgeA1.data as Record<string, unknown>).createdAt, originalCreatedAt, 'surviving edge A must keep createdAt');
+  assert.equal((edgeA1.data as Record<string, unknown>).contextDepth, 'full', 'surviving edge A must keep contextDepth');
+  assert.deepEqual((edgeA1.data as Record<string, unknown>).customMeta, { tag: 'alpha', score: 9 }, 'surviving edge A must keep unknown data fields');
+  assert.equal((edgeA1.data as Record<string, unknown>).contextOrder, 0);
+
+  assert.ok(edgeB1);
+  assert.equal(edgeB1.id, 'legacy-edge-b');
+  assert.equal(edgeB1.customTopLevel, 'preserve-me-b');
+  assert.equal((edgeB1.data as Record<string, unknown>).contextOrder, 1);
+
+  assert.ok(edgeC1);
+  assert.equal(edgeC1.id, 'draft-lossless:context:src-c', 'newly added source receives canonical context edge id');
+  assert.equal((edgeC1.data as Record<string, unknown>).contextOrder, 2);
+
+  // 2) Delete edge A via deleteEdges -> surviving edge B shifts to contextOrder 0 while retaining its id & unknown fields.
+  useWorkbench.getState().deleteEdges(['legacy-edge-a']);
+  const afterDelete = useWorkbench.getState();
+  const encodedAfterDelete = encodeGraph({ nodes: afterDelete.nodes, edges: afterDelete.edges }, decoded);
+  const edgesAfterDelete = (encodedAfterDelete.state as { edges: Array<Record<string, unknown>> }).edges;
+  const edgeB2 = edgesAfterDelete.find((edge) => edge.source === 'src-b' && edge.target === 'draft-lossless');
+  const edgeC2 = edgesAfterDelete.find((edge) => edge.source === 'src-c' && edge.target === 'draft-lossless');
+
+  assert.ok(edgeB2, 'surviving edge B must remain after deleting edge A');
+  assert.equal(edgeB2.id, 'legacy-edge-b', 'surviving edge B must keep its non-canonical id after sibling removal');
+  assert.equal(edgeB2.customTopLevel, 'preserve-me-b');
+  assert.equal((edgeB2.data as Record<string, unknown>).createdAt, '2025-05-02T09:00:00Z');
+  assert.deepEqual((edgeB2.data as Record<string, unknown>).customMeta, { tag: 'beta' });
+  assert.equal((edgeB2.data as Record<string, unknown>).contextOrder, 0, 'surviving edge B contextOrder re-indexed in place');
+  assert.ok(edgeC2);
+  assert.equal((edgeC2.data as Record<string, unknown>).contextOrder, 1);
 });
 
 

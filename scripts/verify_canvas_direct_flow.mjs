@@ -11,13 +11,11 @@
  *   and secondary 「仅存草稿」 (saves without dispatching).
  */
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { launchBrowser, resolvePlaywrightCore, resolveSystemChrome, seedIndexedDbRecords } from './lib/workbench-browser.mjs';
+import { openCanvasBrowserDriver } from './lib/canvas-cdp-driver.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const BUNDLE_PATH = join(ROOT, 'workbench/dist/workbench.mjs');
@@ -233,174 +231,7 @@ async function startStaticHost() {
   return { server, url: `http://127.0.0.1:${port}/` };
 }
 
-async function createDirectChromeDriver(chromeBin) {
-  const userDataDir = await mkdtemp(join(tmpdir(), 'phytory-direct-flow-cdp-'));
-  const child = spawn(chromeBin, [
-    '--headless=new',
-    '--disable-gpu',
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--window-size=1440,900',
-    '--remote-debugging-port=0',
-    `--user-data-dir=${userDataDir}`,
-    'about:blank',
-  ], { stdio: ['ignore', 'pipe', 'pipe'] });
-
-  let stderr = '';
-  const wsUrl = await new Promise((resolveWs, rejectWs) => {
-    const timeout = setTimeout(() => rejectWs(new Error(`Timed out waiting for Chrome DevTools WS:\n${stderr}`)), 15_000);
-    child.stderr.on('data', (chunk) => {
-      stderr += chunk.toString('utf8');
-      const match = /DevTools listening on (ws:\/\/[^\s]+)/.exec(stderr);
-      if (match) {
-        clearTimeout(timeout);
-        resolveWs(match[1]);
-      }
-    });
-    child.once('exit', (code) => {
-      clearTimeout(timeout);
-      rejectWs(new Error(`Chrome exited early (${code}):\n${stderr}`));
-    });
-  });
-
-  const debugOrigin = wsUrl.replace(/^ws:/, 'http:').replace(/\/devtools\/browser\/.*$/, '');
-  const targets = await (await fetch(`${debugOrigin}/json/list`)).json();
-  const pageTarget = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
-  if (!pageTarget) throw new Error('No debuggable page target from System Chrome');
-
-  const ws = new WebSocket(pageTarget.webSocketDebuggerUrl);
-  await new Promise((resolveOpen, rejectOpen) => {
-    ws.addEventListener('open', resolveOpen, { once: true });
-    ws.addEventListener('error', rejectOpen, { once: true });
-  });
-
-  let nextId = 1;
-  const pending = new Map();
-  const pageErrors = [];
-  ws.addEventListener('message', (event) => {
-    const msg = JSON.parse(String(event.data));
-    if (msg.id && pending.has(msg.id)) {
-      const { resolve: res, reject: rej } = pending.get(msg.id);
-      pending.delete(msg.id);
-      if (msg.error) rej(new Error(msg.error.message));
-      else res(msg.result);
-    } else if (msg.method === 'Runtime.exceptionThrown') {
-      const desc = msg.params?.exceptionDetails?.exception?.description
-        ?? msg.params?.exceptionDetails?.text
-        ?? 'Uncaught page exception';
-      pageErrors.push(desc);
-    }
-  });
-
-  const send = (method, params = {}) => new Promise((resolveCmd, rejectCmd) => {
-    const id = nextId++;
-    pending.set(id, { resolve: resolveCmd, reject: rejectCmd });
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-
-  await send('Page.enable');
-  await send('Runtime.enable');
-  await send('Emulation.setDeviceMetricsOverride', {
-    width: 1440,
-    height: 900,
-    deviceScaleFactor: 1,
-    mobile: false,
-  });
-
-  const evaluate = async (fn, ...args) => {
-    const expression = `(${fn.toString()})(${args.map((a) => JSON.stringify(a)).join(',')})`;
-    const res = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
-    if (res.exceptionDetails) {
-      throw new Error(res.exceptionDetails.exception?.description ?? res.exceptionDetails.text ?? 'evaluate failed');
-    }
-    return res.result?.value;
-  };
-
-  return {
-    mode: 'system-chrome-cdp',
-    chromeBin,
-    pageErrors,
-    evaluate,
-    goto: async (u) => { await send('Page.navigate', { url: u }); await new Promise((r) => setTimeout(r, 450)); },
-    reload: async () => { await send('Page.reload', { ignoreCache: true }); await new Promise((r) => setTimeout(r, 450)); },
-    mouseClick: async (x, y, { shift = false, button = 'left' } = {}) => {
-      const modifiers = shift ? 8 : 0;
-      if (shift) {
-        await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Shift', code: 'ShiftLeft', windowsVirtualKeyCode: 16, nativeVirtualKeyCode: 16, modifiers: 8 });
-      }
-      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, modifiers });
-      await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, clickCount: 1, modifiers });
-      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, clickCount: 1, modifiers });
-      if (shift) {
-        await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Shift', code: 'ShiftLeft', windowsVirtualKeyCode: 16, nativeVirtualKeyCode: 16, modifiers: 0 });
-      }
-    },
-    mouseDrag: async (from, to) => {
-      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: from.x, y: from.y });
-      await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: from.x, y: from.y, button: 'left', clickCount: 1 });
-      for (let i = 1; i <= 8; i += 1) {
-        const mx = from.x + ((to.x - from.x) * i) / 8;
-        const my = from.y + ((to.y - from.y) * i) / 8;
-        await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: mx, y: my, buttons: 1 });
-        await new Promise((r) => setTimeout(r, 20));
-      }
-      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: to.x, y: to.y, button: 'left', clickCount: 1 });
-    },
-    pressEnter: async () => {
-      await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
-      await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
-    },
-    close: async () => {
-      try { ws.close(); } catch { /* ignore */ }
-      try { child.kill('SIGTERM'); } catch { /* ignore */ }
-      await new Promise((r) => setTimeout(r, 150));
-      await rm(userDataDir, { recursive: true, force: true }).catch(() => {});
-    },
-  };
-}
-
-async function openBrowserDriver() {
-  const pw = resolvePlaywrightCore(ROOT);
-  const chromeBin = resolveSystemChrome();
-  if (pw) {
-    const browser = await launchBrowser(pw.chromium, { headed: false });
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
-    const page = await context.newPage();
-    const pageErrors = [];
-    page.on('pageerror', (err) => pageErrors.push(err.message));
-    return {
-      mode: `playwright-core (${pw.source})`,
-      chromeBin: chromeBin ?? 'chrome',
-      pageErrors,
-      evaluate: (fn, ...args) => (args.length <= 1
-        ? page.evaluate(fn, args[0])
-        : page.evaluate(([fStr, a]) => eval(`(${fStr})`)(...a), [fn.toString(), args])),
-      goto: (u) => page.goto(u, { waitUntil: 'domcontentloaded' }),
-      reload: () => page.reload({ waitUntil: 'domcontentloaded' }),
-      seedIdb: (records) => seedIndexedDbRecords(page, records),
-      mouseClick: async (x, y, { shift = false, button = 'left' } = {}) => {
-        if (shift) await page.keyboard.down('Shift');
-        await page.mouse.click(x, y, { button });
-        if (shift) await page.keyboard.up('Shift');
-      },
-      mouseDrag: async (from, to) => {
-        await page.mouse.move(from.x, from.y);
-        await page.mouse.down();
-        await page.mouse.move(to.x, to.y, { steps: 8 });
-        await page.mouse.up();
-      },
-      pressEnter: () => page.keyboard.press('Enter'),
-      close: async () => {
-        await context.close().catch(() => {});
-        await browser.close().catch(() => {});
-      },
-    };
-  }
-  if (!chromeBin) {
-    throw new Error('Neither playwright-core nor System Chrome was found on this machine.');
-  }
-  return createDirectChromeDriver(chromeBin);
-}
+const openBrowserDriver = () => openCanvasBrowserDriver({ root: ROOT, profilePrefix: 'phytory-direct-flow-cdp-' });
 
 async function waitFor(driver, predicate, timeoutMs = 15_000, label = 'condition') {
   const deadline = Date.now() + timeoutMs;

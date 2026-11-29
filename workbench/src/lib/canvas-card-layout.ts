@@ -72,6 +72,79 @@ export function overviewCardSummary(
   return null;
 }
 
+export type ThoughtOverviewStatusTone =
+  | 'done'
+  | 'running'
+  | 'waiting'
+  | 'pending'
+  | 'failed'
+  | 'stale'
+  | 'fixture'
+  | 'cancelled'
+  | 'none';
+
+export interface ResolveThoughtOverviewStatusInput {
+  dshTurnState?: 'draft' | 'running' | 'waiting' | 'completed' | 'cancelled' | 'error';
+  canvasAnswerLive?: boolean;
+  canvasExecutionEndReason?: string;
+  canvasExecutionTaskStatus?: string;
+  validation?: 'validated' | 'repaired' | 'failed';
+  validationLabel?: string;
+  stale?: boolean;
+  researchPending?: boolean;
+  pendingLabel?: string;
+  fixture?: boolean;
+  example?: boolean;
+  response?: string;
+  summary?: string;
+}
+
+/**
+ * Resolve the overview-tier status dot tone and accessible tooltip label for a ThoughtNode.
+ * Cancelled snapshots (`dshTurnState === 'cancelled'` or cancelled execution receipts)
+ * take precedence over partial response/summary `'done'` so undo-restored static snapshots
+ * never misrender as completed.
+ */
+export function resolveThoughtOverviewStatus(
+  input: ResolveThoughtOverviewStatusInput,
+): { status: ThoughtOverviewStatusTone; label?: string } {
+  if (input.dshTurnState === 'running' || input.canvasAnswerLive) {
+    return { status: 'running', label: '运行中' };
+  }
+  if (input.dshTurnState === 'waiting') {
+    return { status: 'waiting', label: '待你确认' };
+  }
+  if (input.dshTurnState === 'error' || input.validation === 'failed') {
+    return { status: 'failed', label: input.dshTurnState === 'error' ? '出错' : input.validationLabel };
+  }
+  if (
+    input.dshTurnState === 'cancelled'
+    || input.canvasExecutionEndReason === 'cancelled'
+    || input.canvasExecutionTaskStatus === 'cancelled'
+  ) {
+    return { status: 'cancelled', label: '已取消' };
+  }
+  if (input.stale) {
+    return { status: 'stale', label: input.pendingLabel ?? 'stale' };
+  }
+  if (input.researchPending === true) {
+    return { status: 'pending', label: input.pendingLabel };
+  }
+  if (input.example || input.fixture) {
+    return { status: 'fixture', label: input.pendingLabel ?? (input.example ? '示例' : input.validationLabel) };
+  }
+  if (
+    input.validation === 'validated'
+    || input.validation === 'repaired'
+    || input.dshTurnState === 'completed'
+    || Boolean(input.response)
+    || Boolean(input.summary)
+  ) {
+    return { status: 'done', label: input.pendingLabel ?? input.validationLabel };
+  }
+  return { status: 'none', label: input.pendingLabel };
+}
+
 export function sessionCardLayoutState(input: {
   tier: ZoomTier;
   selected: boolean;

@@ -4,6 +4,7 @@ import { dirname, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { TYPE_BADGE } from '../canvas/node-meta.ts';
+import { resolveThoughtOverviewStatus } from './canvas-card-layout.ts';
 import { buildForestThumbModel } from './composed-view-thumb.ts';
 
 const SRC_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -168,5 +169,41 @@ test('all overview node cards support double-click focus-to-work and FrameNodeCa
   assert.ok(
     frameSrc.includes('focusNode(id)'),
     'FrameNodeCard overview title double-click must trigger frame viewport fit',
+  );
+});
+
+test('Finding 7: cancelled ThoughtNode snapshot renders cancelled (已取消) overview status even with partial response/summary', () => {
+  const cancelledDsh = resolveThoughtOverviewStatus({
+    dshTurnState: 'cancelled',
+    response: '中途截断的部分回答',
+    summary: '部分摘要',
+  });
+  assert.equal(cancelledDsh.status, 'cancelled');
+  assert.equal(cancelledDsh.label, '已取消');
+
+  const cancelledExec = resolveThoughtOverviewStatus({
+    canvasExecutionEndReason: 'cancelled',
+    response: '受管任务被停止前的部分文本',
+  });
+  assert.equal(cancelledExec.status, 'cancelled');
+  assert.equal(cancelledExec.label, '已取消');
+
+  const completed = resolveThoughtOverviewStatus({
+    dshTurnState: 'completed',
+    response: '完整回答',
+  });
+  assert.equal(completed.status, 'done');
+
+  const running = resolveThoughtOverviewStatus({
+    dshTurnState: 'running',
+    response: '流式生成中',
+  });
+  assert.equal(running.status, 'running');
+  assert.equal(running.label, '运行中');
+
+  const thoughtSrc = readSrc('canvas/nodes/ThoughtNodeCard.tsx');
+  assert.ok(
+    thoughtSrc.includes('resolveThoughtOverviewStatus('),
+    'ThoughtNodeCard must resolve overview status through resolveThoughtOverviewStatus',
   );
 });

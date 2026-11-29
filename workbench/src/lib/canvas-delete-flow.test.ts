@@ -8,6 +8,7 @@ import { prepareCanvasDraft } from './canvas-drafts.ts';
 import { saveCanvasQuestionDraft } from './canvas-draft-store.ts';
 import { listCanvasExecutions } from './canvas-execution-store.ts';
 import { dispatchCanvasRequest } from './canvas-execution.ts';
+import { isBranchReferenceEdge, openFanInDraft, removeBranchReference } from './canvas-branch-references.ts';
 
 const database = new Map<IDBValidKey, unknown>();
 const local = new Map<string, string>();
@@ -448,4 +449,56 @@ test('mixed ordinary + active managed opportunity task merges into single bounda
   useWorkbench.getState().undo();
   assert.equal(createCalls, 1);
   assert.ok(useWorkbench.getState().nodes.some((n) => n.id === 'n-ordinary'));
+});
+
+test('Finding 5: deleting a pending branch-reference edge records history atomically, emits undoable Toast, and undo restores both edge and draft sourceNodeIds', async () => {
+  const projectId = await createWorkbenchProject('分支引用连线撤销删除');
+  const decoded = decodeGraph({
+    nodes: [
+      { id: 'src-1', position: { x: 80, y: 80 }, data: { kind: 'thought', question: '来源 1', response: '回答 1' } },
+      { id: 'src-2', position: { x: 80, y: 320 }, data: { kind: 'note', question: '来源 2 便签' } },
+    ],
+    edges: [],
+  })!;
+  const saved = {
+    source: 'project' as const,
+    projectId,
+    projectName: '分支引用连线撤销删除',
+    nodes: decoded.nodes,
+    edges: decoded.edges,
+  };
+  await saveWorkbenchGraph(saved, decoded);
+  useWorkbench.setState({
+    ...saved,
+    ready: true,
+    readOnly: false,
+    presentation: false,
+    switchingProject: false,
+    projectRecovery: null,
+    history: emptyHistory(),
+    toasts: [],
+  });
+
+  const draftId = openFanInDraft(['src-1', 'src-2']);
+  useWorkbench.setState({ history: emptyHistory(), toasts: [] });
+
+  const edge = useWorkbench.getState().edges.find((e) => e.target === draftId && e.source === 'src-2')!;
+  assert.ok(edge);
+  assert.equal(isBranchReferenceEdge(edge, useWorkbench.getState().nodes), true);
+
+  removeBranchReference(edge.target, edge.source);
+
+  const afterRemove = useWorkbench.getState();
+  assert.equal(afterRemove.edges.some((e) => e.target === draftId && e.source === 'src-2'), false);
+  assert.deepEqual(afterRemove.nodes.find((n) => n.id === draftId)?.data.questionDraft?.sourceNodeIds, ['src-1']);
+  assert.equal(afterRemove.history.undoStack.length, 1, 'history must record atomically in one step');
+  assert.equal(afterRemove.toasts.length, 1, 'deleting branch-reference edge must emit Toast');
+  assert.equal(afterRemove.toasts[0].text, '已删除 1 条连线');
+  assert.equal(afterRemove.toasts[0].undoable, true);
+
+  // Undo restores both the removed edge and the draft's sourceNodeIds
+  useWorkbench.getState().undo();
+  const afterUndo = useWorkbench.getState();
+  assert.equal(afterUndo.edges.some((e) => e.target === draftId && e.source === 'src-2'), true, 'undo must restore deleted branch-reference edge');
+  assert.deepEqual(afterUndo.nodes.find((n) => n.id === draftId)?.data.questionDraft?.sourceNodeIds, ['src-1', 'src-2']);
 });
