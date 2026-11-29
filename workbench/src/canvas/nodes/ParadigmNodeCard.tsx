@@ -49,6 +49,10 @@ export function ParadigmNodeCard({ id, data, selected }: WorkbenchCardProps) {
       tabIndex={0}
       aria-label={`${KIND_LABEL[kind]}：${title || '未命名步骤'}`}
       aria-current={selected ? 'true' : undefined}
+      onDoubleClick={(event) => {
+        if ((event.target as HTMLElement).closest('button,input,textarea,a,.nodrag')) return;
+        useWorkbench.getState().focusNode(id);
+      }}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return;
         if (event.key === 'Enter' || event.key === ' ') {

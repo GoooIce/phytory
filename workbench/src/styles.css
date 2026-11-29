@@ -1516,67 +1516,180 @@
   height: 64px;
 }
 
-/* Handles */
+/* Handles — pinned to real outer card boundaries in constant flow coordinates (decoupled from --wb-zoom) */
 .wb-node-ports { display: contents; }
 
 .wb-port:focus-visible { outline: 2px solid var(--wb-accent); outline-offset: 2px; }
 
-.wb-port[aria-disabled='true'] { visibility: hidden; }
-
-.wb-handle {
-  width: 8px;
-  height: 8px;
-  border: 2px solid #fff;
-  background: var(--wb-accent);
+.wb-port[aria-disabled='true'],
+.wb-port[aria-disabled='true'] .wb-port-hit {
+  visibility: hidden;
+  pointer-events: none;
 }
 
-.wb-handle--anchor {
+.wb-flowwrap .react-flow__handle.wb-handle,
+.wb-flowwrap .react-flow__handle.wb-port,
+.wb-flowwrap .react-flow__handle.wb-handle--anchor {
+  min-width: 0;
+  min-height: 0;
   width: 1px;
   height: 1px;
+  padding: 0;
   border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+}
+
+.wb-flowwrap .react-flow__handle.wb-port {
+  z-index: 5;
+}
+
+.wb-flowwrap .react-flow__handle.wb-handle--anchor {
   opacity: 0;
   pointer-events: none;
 }
 
-/* Keep both the hit area and the visible port usable at every canvas zoom. */
-.wb-flowwrap .react-flow__handle.wb-port {
-  z-index: 5;
-  width: calc(28px / var(--wb-zoom, 1));
-  height: calc(28px / var(--wb-zoom, 1));
-  border: 0;
-  background: transparent;
-}
-
-.wb-port::after {
-  content: '';
-  position: absolute;
-  left: 50%;
+/* Coaxial left/right midpoint alignment on real outer node borders (compensating 4px left / 1.5px right borders) */
+.wb-flowwrap.wb-stage .react-flow__handle.wb-handle--in,
+.wb-flowwrap.wb-stage .react-flow__handle.wb-handle--anchor-left {
   top: 50%;
-  transform: translate(-50%, -50%);
-  width: calc(10px / var(--wb-zoom, 1));
-  height: calc(10px / var(--wb-zoom, 1));
-  border: calc(2px / var(--wb-zoom, 1)) solid #fff;
+  left: -4px;
+  bottom: auto;
+  right: auto;
+  transform: translate(0, -50%);
+}
+
+.wb-flowwrap.wb-stage .react-flow__handle.wb-handle--out,
+.wb-flowwrap.wb-stage .react-flow__handle.wb-handle--anchor-right {
+  top: 50%;
+  right: -1.5px;
+  bottom: auto;
+  left: auto;
+  transform: translate(0, -50%);
+}
+
+.wb-flowwrap.wb-stage .react-flow__handle.wb-port--used {
+  top: 34%;
+  left: -4px;
+  bottom: auto;
+  right: auto;
+  transform: translate(0, -50%);
+}
+
+.wb-flowwrap.wb-stage .react-flow__handle.wb-port--next {
+  top: 78%;
+  left: -4px;
+  bottom: auto;
+  right: auto;
+  transform: translate(0, -50%);
+}
+
+[data-workbench-zoom-tier='overview'] .wb-flowwrap.wb-stage .react-flow__handle.wb-port--used,
+[data-workbench-zoom-tier='overview'] .wb-flowwrap.wb-stage .react-flow__handle.wb-port--next {
+  top: 50%;
+}
+
+/* Generous click/drag hit area and visible port dot live inside Handle so React Flow anchor stays exact */
+.wb-port-hit {
+  position: absolute;
+  top: 50%;
+  width: clamp(24px, calc(28px / var(--wb-zoom, 1)), 64px);
+  height: clamp(24px, calc(28px / var(--wb-zoom, 1)), 64px);
   border-radius: 50%;
-  background: var(--wb-accent);
+  background: transparent;
+  pointer-events: all;
+  cursor: crosshair;
+}
+
+.wb-port-hit--in {
+  left: 0;
+  transform: translate(-50%, -50%);
+}
+
+.wb-port-hit--out {
+  right: 0;
+  transform: translate(50%, -50%);
+}
+
+.wb-port-dot {
+  position: absolute;
+  top: 50%;
+  border-radius: 50%;
   pointer-events: none;
+  transition: opacity 120ms ease, transform 120ms ease, box-shadow 120ms ease;
 }
 
-.wb-port:hover::after,
-.wb-port:focus-visible::after {
-  box-shadow: 0 0 0 calc(3px / var(--wb-zoom, 1)) #6b5ce733;
+.wb-port-dot--in {
+  left: 0;
+  transform: translate(-50%, -50%);
+  width: clamp(7px, calc(8px / var(--wb-zoom, 1)), 20px);
+  height: clamp(7px, calc(8px / var(--wb-zoom, 1)), 20px);
+  border: clamp(1.5px, calc(1.5px / var(--wb-zoom, 1)), 3px) solid #fff;
+  background: var(--wb-ink);
 }
 
-.wb-port[data-port-state='eligible']::after {
+.wb-port-dot--out {
+  right: 0;
+  transform: translate(50%, -50%);
+  display: grid;
+  place-items: center;
+  width: clamp(14px, calc(16px / var(--wb-zoom, 1)), 32px);
+  height: clamp(14px, calc(16px / var(--wb-zoom, 1)), 32px);
+  font: 700 clamp(10px, calc(11px / var(--wb-zoom, 1)), 22px)/1 system-ui, sans-serif;
+  color: #fff;
+  background: var(--wb-accent);
+  border: clamp(1.5px, calc(1.5px / var(--wb-zoom, 1)), 3px) solid #fff;
+  box-shadow: 0 2px 6px rgba(90, 75, 214, 0.28);
+}
+
+.wb-port:hover .wb-port-dot--in,
+.wb-port:focus-visible .wb-port-dot--in {
+  transform: translate(-50%, -50%) scale(1.2);
+  box-shadow: 0 0 0 clamp(2px, calc(3px / var(--wb-zoom, 1)), 6px) #6b5ce733;
+}
+
+.wb-node:is(:hover, :focus-within, .is-selected) .wb-port-dot--out,
+.wb-stage.is-wiring .wb-port-dot--out {
+  transform: translate(50%, -50%) scale(1.12);
+}
+
+.wb-port[data-port-state='eligible'] .wb-port-dot {
   background: #15803d;
-  box-shadow: 0 0 0 calc(4px / var(--wb-zoom, 1)) #15803d22;
+  box-shadow: 0 0 0 clamp(3px, calc(4px / var(--wb-zoom, 1)), 8px) #15803d22;
 }
 
-.wb-port[data-port-state='blocked']::after {
+.wb-port[data-port-state='blocked'] .wb-port-dot {
   background: #9ca3af;
 }
 
-.wb-port.connectingto:not(.valid)::after {
+.wb-port.connectingto:not(.valid) .wb-port-dot {
   background: #b91c1c;
+}
+
+/* Overview tier hides port dots & '+' by default; reveals on hover, focus, selection, or active wiring */
+[data-workbench-zoom-tier='overview'] .wb-port-dot {
+  opacity: 0;
+}
+
+[data-workbench-zoom-tier='overview'] .wb-node:is(:hover, :focus-within, .is-selected) .wb-port-dot,
+[data-workbench-zoom-tier='overview'] .wb-stage.is-wiring .wb-port-dot {
+  opacity: 1;
+}
+
+/* Continuous screen-pixel edge stroke (~1.7–1.8px visual across 0.25–2.0, zero tier jump) */
+.wb-edge .react-flow__edge-path {
+  stroke-width: clamp(0.9px, calc(1.7px / var(--wb-zoom, 1)), 6.8px);
+}
+
+.wb-edge.selected .react-flow__edge-path,
+.wb-edge.is-emphasized .react-flow__edge-path {
+  stroke-width: clamp(1.25px, calc(2.4px / var(--wb-zoom, 1)), 9.6px);
+}
+
+[data-workbench-zoom-tier='overview'] .wb-edge-scissors,
+[data-workbench-zoom-tier='overview'] .wb-edge-merge {
+  display: none;
 }
 
 .wb-connection-feedback {
@@ -1600,10 +1713,10 @@
 
 /* Edge chips */
 .wb-flowwrap .react-flow__edgeupdater {
-  r: calc(11px / var(--wb-zoom, 1));
+  r: clamp(6px, calc(9px / var(--wb-zoom, 1)), 24px);
   fill: #fff;
   stroke: var(--wb-accent);
-  stroke-width: calc(2px / var(--wb-zoom, 1));
+  stroke-width: clamp(1px, calc(1.8px / var(--wb-zoom, 1)), 6px);
   cursor: grab;
 }
 
@@ -1963,6 +2076,7 @@
   background: rgba(255, 255, 255, 0.94);
   border-color: #a5b4fc;
   box-shadow: 0 4px 16px rgba(55, 48, 163, 0.12);
+  cursor: pointer;
 }
 
 .wb-frame--overview .wb-frame-icon {

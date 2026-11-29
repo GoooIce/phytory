@@ -85,11 +85,14 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
             className="wb-frame-title"
             data-frame-title=""
             onDoubleClick={(event) => {
-              if (tier !== 'work') return;
               event.stopPropagation();
-              setEditing(true);
+              if (tier === 'work') {
+                setEditing(true);
+              } else {
+                useWorkbench.getState().focusNode(id);
+              }
             }}
-            title={tier === 'work' ? '双击编辑区域名' : (data.question || '未命名区域')}
+            title={tier === 'work' ? '双击编辑区域名' : '双击适配该区域视野'}
           >
             <Icon name="frame" size={14} className="wb-frame-icon" />
             <span className="wb-frame-title-text">{data.question || '未命名区域'}</span>
