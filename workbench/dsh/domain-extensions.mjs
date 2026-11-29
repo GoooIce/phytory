@@ -1,5 +1,6 @@
 /** Read-only domain pack metadata and extension bundle host routes (ADR 0041). */
 import { lstat, readFile, stat } from 'node:fs/promises'
+import { validateWorkflowHooks } from '../../packages/workbench-protocols/src/workflow-hooks-contract.mjs'
 import {
   HostRouteError,
   failHostRoute as fail,
@@ -9,6 +10,7 @@ import {
   sendJson as send,
   trustedHostSet,
 } from './host-utils.mjs'
+import { registerDomainPackWorkflowHooks } from './workflow-hooks.mjs'
 
 const PACK_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/
 const SAFE_RELATIVE_URL_RE = /^\/(?!\/)/
@@ -22,6 +24,11 @@ function normalizeExtensions(rawList, prefix) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue
     if (typeof item.id !== 'string' || !PACK_ID_RE.test(item.id)) continue
     if (byId.has(item.id)) continue
+
+    const rawHooks = item.workflowHooks ?? item.descriptor?.workflowHooks
+    const validatedHooks = rawHooks
+      ? validateWorkflowHooks(rawHooks, { packId: item.id, hasSidecar: true, requireDeclaredSidecar: false })
+      : null
 
     const publicMeta = {
       id: item.id,
@@ -47,6 +54,7 @@ function normalizeExtensions(rawList, prefix) {
             ),
           }
         : {}),
+      ...(validatedHooks?.ok ? { workflowHooks: validatedHooks.hooks } : {}),
       protocolPresets: item.protocolPresets && typeof item.protocolPresets === 'object' && !Array.isArray(item.protocolPresets)
         ? Object.fromEntries(
             Object.entries(item.protocolPresets).filter(
@@ -136,6 +144,9 @@ export function createDomainExtensionsHandlers(config = {}) {
 }
 
 export function registerDomainExtensions(ctx, config = {}) {
+  if (Array.isArray(config.domainExtensions) && config.domainExtensions.length > 0) {
+    registerDomainPackWorkflowHooks(config.domainExtensions)
+  }
   const webServer = safeService(ctx, 'webServer')
   if (!webServer || typeof webServer.register !== 'function') {
     return () => {}

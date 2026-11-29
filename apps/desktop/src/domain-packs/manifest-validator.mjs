@@ -5,6 +5,7 @@
 import { createHash } from 'node:crypto';
 import { validateDomainPackLoopTemplate } from '../../../../packages/workbench-protocols/src/phytory-loops-contract.mjs';
 import { BASE_PHYTORY_SLASH_COMMANDS } from '../../../../packages/workbench-protocols/src/phytory-skills-catalog.mjs';
+import { validateWorkflowHooks } from '../../../../packages/workbench-protocols/src/workflow-hooks-contract.mjs';
 import { isValidSemverRange, parseSemver } from './semver-contract.mjs';
 import { validateArchiveEntryPath } from './zip-archive.mjs';
 
@@ -289,6 +290,17 @@ export function validateManifestObject(manifest, entryMap = null) {
     }
   }
 
+  if (manifest.workflowHooks !== undefined && manifest.workflowHooks !== null) {
+    const hooksCheck = validateWorkflowHooks(manifest.workflowHooks, {
+      packId: manifest.packId,
+      hasSidecar: Boolean(manifest.sidecar),
+      requireDeclaredSidecar: true,
+    });
+    if (!hooksCheck.ok) {
+      throw new ManifestValidationError('ERR_MANIFEST_INVALID', hooksCheck.error);
+    }
+  }
+
   return manifest;
 }
 
@@ -504,6 +516,17 @@ export function summarizePackCapabilities(manifest, sha256Map = {}) {
     loopTemplates: Array.isArray(manifest.loopTemplates)
       ? manifest.loopTemplates.map((t) => t.id).filter(Boolean)
       : [],
+    workflowHooks: {
+      triageMatchers: Array.isArray(manifest.workflowHooks?.triageMatchers)
+        ? manifest.workflowHooks.triageMatchers.map((m) => m.id).filter(Boolean)
+        : [],
+      brake1Validators: Array.isArray(manifest.workflowHooks?.brake1Validators)
+        ? manifest.workflowHooks.brake1Validators.map((v) => v.id).filter(Boolean)
+        : [],
+      diagnosticProbes: Array.isArray(manifest.workflowHooks?.diagnosticProbes)
+        ? manifest.workflowHooks.diagnosticProbes.map((p) => p.id).filter(Boolean)
+        : [],
+    },
     updateFeedUrl: manifest.updateFeedUrl || null,
     fileCount: Object.keys(sha256Map).length,
     manifestSha256: sha256Map['manifest.json'] || null,

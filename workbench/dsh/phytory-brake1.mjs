@@ -30,6 +30,7 @@ import {
   validateBrake1ValidatorResult,
 } from '../../packages/workbench-protocols/src/phytory-execution-contract.mjs';
 import { redactSensitiveText } from '../../packages/workbench-protocols/src/redaction.mjs';
+import { getSharedWorkflowHooksRegistry } from './workflow-hooks.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -695,9 +696,20 @@ export async function runBrake1Guardrails({
     }
   }
 
-  // 4. Pluggable read-only validators (registered + domain-pack `brake1Validators` #51 seam)
+  // 4. Pluggable read-only validators (registered + domain-pack `brake1Validators` #44/#51 seam)
+  const explicitIds = new Set(
+    [
+      ...(Array.isArray(domainValidators) ? domainValidators : []),
+      ...(Array.isArray(extraValidators) ? extraValidators : []),
+    ].map((v) => v?.id).filter(Boolean),
+  );
+  const sharedDomainValidators = getSharedWorkflowHooksRegistry()
+    .buildBrake1Validators()
+    .filter((v) => !explicitIds.has(v.id));
+
   const allValidators = [
     ...listRegisteredBrake1Validators(),
+    ...sharedDomainValidators,
     ...(Array.isArray(domainValidators) ? domainValidators : []),
     ...(Array.isArray(extraValidators) ? extraValidators : []),
   ];

@@ -51,6 +51,7 @@ import { ChiefOfStaffCard } from './ChiefOfStaffCard.tsx';
 import { PeriodicLoopCard } from './PeriodicLoopCard.tsx';
 import { LearningTrackCard } from './LearningTrackCard.tsx';
 import { PinnedDeliveryBriefNodeCard } from './DeliveryBriefCopilotSurface.tsx';
+import { RetroProposalCard } from './RetroProposalCard.tsx';
 import { PhytoryBgAlertLayer } from './PhytoryBgGuardBar.tsx';
 import { ensureChiefOfStaffApi, upsertChiefCanvasNode } from '../lib/phytory-chief-client.ts';
 import { WorkItemPromotionDialog } from './WorkItemPromotionDialog.tsx';
@@ -169,6 +170,9 @@ const NodeDispatch = memo(function NodeDispatch(props: NodeProps<WorkbenchFlowNo
   }
   if (props.data.learningTrack !== undefined) {
     return <LearningTrackCard {...props} />;
+  }
+  if (props.data.retroProposal !== undefined) {
+    return <RetroProposalCard {...props} />;
   }
   if (
     props.data.phytoryPinnedArtifact?.category === 'deliveries'
