@@ -372,6 +372,8 @@ function buildWorkItemRecord(fm, body, relativePath, inferred, etag, mtimeMs, wo
     claimedBy: typeof fm.claimed_by === 'string' && fm.claimed_by.trim() ? fm.claimed_by.trim() : null,
     claimedAt: typeof fm.claimed_at === 'string' && fm.claimed_at.trim() ? fm.claimed_at.trim() : null,
     ...(typeof fm.slice_pattern === 'string' ? { slicePattern: fm.slice_pattern } : {}),
+    ...(typeof fm.bound_skill === 'string' && fm.bound_skill.trim() ? { boundSkill: fm.bound_skill.trim() } : {}),
+    ...(fm.slice_profile === 'code' || fm.slice_profile === 'research' || fm.slice_profile === 'hybrid' ? { sliceProfile: fm.slice_profile } : {}),
     ...(typeof fm.require_human_gate === 'boolean' ? { requireHumanGate: fm.require_human_gate } : {}),
     ...(typeof fm.pause_reason === 'string' ? { pauseReason: fm.pause_reason } : {}),
     ...(typeof fm.brake_stage === 'string' ? { brakeStage: fm.brake_stage } : {}),
@@ -825,6 +827,8 @@ export async function createWorkItem(workspaceRoot, input) {
       claimed_by: typeof input.claimedBy === 'string' && input.claimedBy.trim() ? input.claimedBy.trim() : null,
       claimed_at: typeof input.claimedBy === 'string' && input.claimedBy.trim() ? (input.claimedAt ?? nowIso) : null,
       ...(typeof input.slicePattern === 'string' && input.slicePattern.trim() ? { slice_pattern: input.slicePattern.trim() } : {}),
+      ...(typeof input.boundSkill === 'string' && input.boundSkill.trim() ? { bound_skill: input.boundSkill.trim() } : {}),
+      ...(input.sliceProfile === 'code' || input.sliceProfile === 'research' || input.sliceProfile === 'hybrid' ? { slice_profile: input.sliceProfile } : {}),
       ...(typeof input.requireHumanGate === 'boolean' ? { require_human_gate: input.requireHumanGate } : {}),
       ...(typeof input.pauseReason === 'string' && input.pauseReason.trim() ? { pause_reason: input.pauseReason.trim() } : {}),
       ...(typeof input.brakeStage === 'string' && input.brakeStage.trim() ? { brake_stage: input.brakeStage.trim() } : {}),
@@ -993,6 +997,14 @@ export async function updateWorkItem(workspaceRoot, workItemId, patch) {
       }
     }
     if (patch.slicePattern !== undefined) nextFm.slice_pattern = patch.slicePattern
+    if (patch.boundSkill !== undefined) {
+      if (patch.boundSkill === null || patch.boundSkill === '') delete nextFm.bound_skill
+      else nextFm.bound_skill = String(patch.boundSkill).trim()
+    }
+    if (patch.sliceProfile !== undefined) {
+      if (patch.sliceProfile === null || patch.sliceProfile === '') delete nextFm.slice_profile
+      else nextFm.slice_profile = String(patch.sliceProfile).trim()
+    }
     if (patch.requireHumanGate !== undefined) nextFm.require_human_gate = Boolean(patch.requireHumanGate)
     if (patch.pauseReason !== undefined) nextFm.pause_reason = patch.pauseReason
     if (patch.brakeStage !== undefined) nextFm.brake_stage = patch.brakeStage
