@@ -1,5 +1,4 @@
 import { writeClipboardText } from '../lib/browser-compat.ts';
-import { useRequestConfirmation } from './RequestConfirmation.tsx';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { inspectorSelection, type InspectorAttemptView } from '../lib/evidence/inspector.ts';
 import {
@@ -9,7 +8,7 @@ import {
   downloadAuditBundle,
   summarizeFindings,
 } from '../lib/evidence/audit.ts';
-import { deliveryMessage, handOffQuestion } from '../lib/request-handoff.ts';
+import { replayEvidenceNode } from '../lib/canvas-inline-retry.ts';
 import { useWorkbench } from '../store.ts';
 import { Icon } from '../canvas/icons.tsx';
 import { EvidenceSpecimen } from './EvidenceSpecimen.tsx';
@@ -86,7 +85,6 @@ export function InspectorPanel({ onClose, onReturnRequest }: { onClose: () => vo
   const readOnly = useWorkbench((state) => state.readOnly);
   const requestConfirm = useWorkbench((state) => state.requestConfirm);
   const notify = useWorkbench((state) => state.notify);
-  const createRequestNode = useWorkbench((state) => state.createRequestNode);
   const focusEvidence = useWorkbench((state) => state.focusEvidence);
   const startPresentation = useWorkbench((state) => state.startPresentation);
   const projectId = useWorkbench((state) => (state.source === 'project' ? state.projectId : null));
@@ -114,7 +112,6 @@ export function InspectorPanel({ onClose, onReturnRequest }: { onClose: () => vo
   const [copied, setCopied] = useState(false);
   const [replayStatus, setReplayStatus] = useState<string | null>(null);
   const replayLock = useRef(false);
-  const { confirmRequest, requestDialog } = useRequestConfirmation();
 
   useLayoutEffect(() => {
     const panel = inspector.current;
@@ -195,20 +192,16 @@ export function InspectorPanel({ onClose, onReturnRequest }: { onClose: () => vo
   };
 
   const replay = async () => {
-    if (record === null || selection.actions.canReplay !== true || replayLock.current) return;
+    if (record === null || selection.actions.canReplay !== true || readOnly || replayLock.current) return;
     replayLock.current = true;
-    const question = node.data.question.trim() !== '' ? node.data.question : selection.finding;
+    setReplayStatus(null);
     try {
-      const target = await confirmRequest({ title: '确认重跑目标（dsh）', question,
-        datasetVersion: record.datasetVersion ?? record.provenance?.datasetVersion ?? null,
-        consequence: '重跑会创建浏览器请求节点。旧证据保持不变；新结果须经 dsh 校验，数据版本以新结果为准。' });
-      if (target === null) return;
-      const newId = createRequestNode(question, { fromNodeId: node.id, replayOf: node.id });
-      useWorkbench.getState().focusNode(node.id);
-      useWorkbench.getState().markRequestDelivery(newId, 'pending', target.kind === 'session' ? target.session.id : null);
-      const result = await handOffQuestion(question, target);
-      useWorkbench.getState().markRequestDelivery(newId, result.delivery, result.sessionId);
-      setReplayStatus(deliveryMessage(result));
+      const result = await replayEvidenceNode(node.id);
+      setReplayStatus(result.message);
+    } catch (caught) {
+      const message = caught instanceof Error ? caught.message : String(caught);
+      setReplayStatus(message);
+      notify('error', message);
     } finally {
       replayLock.current = false;
     }
@@ -293,7 +286,6 @@ export function InspectorPanel({ onClose, onReturnRequest }: { onClose: () => vo
           onClose();
         }
       }}>
-      {requestDialog}
       <header className="wb-inspector-head">
         <div>
           <div className="wb-inspector-kicker">证据验证</div>
@@ -411,7 +403,7 @@ export function InspectorPanel({ onClose, onReturnRequest }: { onClose: () => vo
               data-inspector-replay=""
               data-inspector-replay-ready={selection.actions.canReplay ? 'true' : 'false'}
             >
-              <Icon name="refresh" />准备重跑（dsh）
+              <Icon name="refresh" />重跑（dsh）
             </button>
           </div>
           {check.status === 'done' ? <div className="wb-inspector-note" data-inspector-check-result="ok">{check.text}</div> : null}

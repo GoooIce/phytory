@@ -854,6 +854,8 @@ function encodeNode(node: WorkbenchNode, raw: RawRecord | undefined): RawRecord 
     data.modifiedAt = node.data.modifiedAt;
   } else if (node.data.dshTurnState && node.data.dshTurnState !== 'draft') {
     delete data.questionDraft;
+    if (node.data.researchPending !== true && rawData.researchPending === true) data.researchPending = false;
+    if (node.data.researchDelivery === undefined && rawData.researchDelivery !== undefined) data.researchDelivery = null;
     data.question = node.data.question;
     data.modifiedAt = node.data.modifiedAt;
     if (evidenceRecordOf(rawData) === null) {

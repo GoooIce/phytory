@@ -10,6 +10,7 @@ export interface RequestConfirmationOptions {
   question: string;
   datasetVersion: string | null;
   consequence?: string;
+  preferredSessionId?: string | null;
 }
 interface ActionOptions {
   title: string;
@@ -30,7 +31,10 @@ function Confirmation({ pending, finish, canRestoreFocus }: { pending: Pending; 
   const [sessions, setSessions] = useState<HostSession[]>([]);
   const [loading, setLoading] = useState(Boolean(pending.request));
   const [error, setError] = useState<string | null>(null);
-  const [choice, setChoice] = useState('');
+  const [choice, setChoice] = useState(() => {
+    const preferred = pending.request?.preferredSessionId?.trim();
+    return preferred ? `session:${preferred}` : '';
+  });
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
@@ -46,12 +50,33 @@ function Confirmation({ pending, finish, canRestoreFocus }: { pending: Pending; 
   useEffect(() => {
     if (!pending.request) return;
     let active = true;
-    void listLiveSessions().then((items) => { if (active) setSessions(items); })
-      .catch(() => { if (active) setError('会话列表读取失败；可取消后重新选择，或使用 dsh 手动入口。'); })
+    const preferred = pending.request.preferredSessionId?.trim() || null;
+    void listLiveSessions().then((items) => {
+      if (!active) return;
+      setSessions(items);
+      setChoice((current) => {
+        if (current) return current;
+        if (preferred && items.some((session) => session.id === preferred)) return `session:${preferred}`;
+        const hostCurrent = window.__dshThoughtDagHost?.currentSession?.()?.id?.trim() || null;
+        if (hostCurrent && items.some((session) => session.id === hostCurrent)) return `session:${hostCurrent}`;
+        if (items.length > 0) return `session:${items[0].id}`;
+        return 'manual';
+      });
+    })
+      .catch(() => {
+        if (!active) return;
+        setError('会话列表读取失败；可取消后重新选择，或使用 dsh 手动入口。');
+        setChoice((current) => current || 'manual');
+      })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [pending.request]);
-  const selected = sessions.find((session) => choice === `session:${session.id}`);
+  const preferredId = pending.request?.preferredSessionId?.trim() || null;
+  const preferredFallback: HostSession | undefined = preferredId && !sessions.some((session) => session.id === preferredId)
+    ? { id: preferredId, title: '原目标会话', cwd: null, createdAt: null, mtime: null, seq: null, live: false }
+    : undefined;
+  const allSessions = preferredFallback ? [preferredFallback, ...sessions] : sessions;
+  const selected = allSessions.find((session) => choice === `session:${session.id}`);
   const manual = choice === 'manual';
   const identityIssues = pending.request ? researchQuestionIdentityIssues(pending.request.question) : [];
   const valid = identityIssues.length === 0 && (!pending.request || manual || selected !== undefined);
@@ -66,8 +91,8 @@ function Confirmation({ pending, finish, canRestoreFocus }: { pending: Pending; 
         <p>dataset <strong data-request-dataset="">{pending.request.datasetVersion ?? 'not_recorded（版本未读到）'}</strong></p>
         <label>接收目标
           <select autoFocus value={choice} onChange={(event) => setChoice(event.target.value)} data-request-target="" style={{ width: '100%' }}>
-            <option value="">请明确选择会话或手动入口</option>
-            {sessions.map((session) => <option key={session.id} value={`session:${session.id}`}>{sessionLabel(session)} · {session.id}</option>)}
+            {loading && !choice ? <option value="">读取 live 会话…</option> : null}
+            {allSessions.map((session) => <option key={session.id} value={`session:${session.id}`}>{sessionLabel(session)} · {session.id}</option>)}
             <option value="manual">dsh 手动入口（复制后自行粘贴发送）</option>
           </select>
         </label>
