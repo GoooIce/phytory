@@ -10,6 +10,7 @@ import {
   DESKTOP_HOST_CONTRACT_VERSION,
   DESKTOP_PYTHON_MINOR,
 } from '../../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
+import { validateWorkflowHooks } from '../../../../packages/workbench-protocols/src/workflow-hooks-contract.mjs';
 import {
   BASE_RESERVED_SYMBOLS,
   detectSymbolCollisions,
@@ -100,6 +101,15 @@ function buildOverlayExtensionEntry(packId, manifest, versionDir) {
       }))
     : [];
 
+  const workflowHooksRes = manifest.workflowHooks
+    ? validateWorkflowHooks(manifest.workflowHooks, {
+        packId,
+        hasSidecar: Boolean(manifest.sidecar),
+        requireDeclaredSidecar: false,
+      })
+    : null;
+  const workflowHooks = workflowHooksRes?.ok ? workflowHooksRes.hooks : undefined;
+
   return {
     id: packId,
     name: manifest.name || packId,
@@ -112,6 +122,7 @@ function buildOverlayExtensionEntry(packId, manifest, versionDir) {
     ledgerRoutes,
     presets,
     loopTemplates,
+    ...(workflowHooks ? { workflowHooks } : {}),
     protocolPresets: ext.protocolPresets && typeof ext.protocolPresets === 'object'
       ? { ...ext.protocolPresets }
       : {},
@@ -122,6 +133,7 @@ function buildOverlayExtensionEntry(packId, manifest, versionDir) {
       presets: presetDescriptors,
       slashSkills,
       loopTemplates,
+      ...(workflowHooks ? { workflowHooks } : {}),
     },
   };
 }
@@ -386,7 +398,8 @@ export function createDomainPackController({
         manifest.skills ||
         manifest.examples ||
         manifest.recordValidators ||
-        manifest.loopTemplates
+        manifest.loopTemplates ||
+        manifest.workflowHooks
       ) {
         domainExtensions.push(buildOverlayExtensionEntry(packId, manifest, versionDir));
       }

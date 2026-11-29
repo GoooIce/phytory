@@ -30,6 +30,7 @@ import { registerPhytoryTriage } from './phytory-triage.mjs';
 import { registerPhytoryOfflineSandbox } from './phytory-offline-sandbox.mjs';
 import { registerPhytoryArchAudit } from './phytory-arch-audit.mjs';
 import { registerPhytoryTeach } from './phytory-teach.mjs';
+import { registerPhytoryRetro } from './phytory-retro.mjs';
 import { registerPhytoryRouterTool } from './phytory-router-tool.mjs';
 import { registerPhytoryDiagnosticsTool } from './phytory-diagnostics.mjs';
 import { registerSubagentRoutes } from './subagents.mjs';
@@ -91,6 +92,7 @@ export async function apply(ctx, config) {
   registerPhytoryOfflineSandbox(ctx, config);
   registerPhytoryArchAudit(ctx, config);
   registerPhytoryTeach(ctx, config);
+  registerPhytoryRetro(ctx, config);
   registerSubagentRoutes(ctx, config);
   registerSessionStreamRoutes(ctx, config);
   if (config?.taskControl === true) registerResearchTasks(ctx, config);
