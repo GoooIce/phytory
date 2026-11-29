@@ -24,6 +24,16 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
   };
 
   const isEditingTitle = editing && tier === 'work';
+  const region = data.phytoryRegion;
+  const regionLabel = region
+    ? (region.kind === 'effort'
+      ? '探索地图'
+      : region.kind === 'spec'
+        ? '规格'
+        : region.kind === 'triage'
+          ? '接诊单'
+          : '故障诊断环')
+    : null;
 
   return (
     <div
@@ -31,6 +41,7 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
         'wb-frame',
         frameColorClass(data.frameColor),
         `wb-frame--${tier}`,
+        region ? `wb-frame--region wb-frame--region-${region.kind}` : '',
         selected ? 'is-selected' : '',
       ].filter(Boolean).join(' ')}
       data-workbench-node-id={id}
@@ -38,6 +49,8 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
       data-node-tier={tier}
       data-frame-node=""
       data-frame-color={data.frameColor}
+      data-phytory-region-kind={region?.kind ?? undefined}
+      data-phytory-region-slug={region?.slug ?? undefined}
       role="group"
       tabIndex={0}
       aria-label={`区域：${data.question || '未命名区域'}`}
@@ -95,6 +108,7 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
             title={tier === 'work' ? '双击编辑区域名' : '双击适配该区域视野'}
           >
             <Icon name="frame" size={14} className="wb-frame-icon" />
+            {regionLabel ? <span className={`wb-frame-region-badge wb-frame-region-badge--${region?.kind}`}>{regionLabel}</span> : null}
             <span className="wb-frame-title-text">{data.question || '未命名区域'}</span>
           </span>
         )}
@@ -146,6 +160,49 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
           </button>
         ) : null}
       </div>
+      {region && tier === 'work' ? (
+        <div className="wb-frame-region-strip nodrag" data-phytory-region-strip={region.kind}>
+          <div className="wb-frame-region-summary">
+            {region.kind === 'effort' ? (
+              <>
+                {region.destination ? <span><strong>目标：</strong>{region.destination}</span> : null}
+                <span className="wb-work-chip wb-work-chip--neutral">已决 {region.resolvedCount}/{region.totalCount}</span>
+                <span className="wb-work-chip wb-work-chip--frontier">前沿 {region.frontierCount}</span>
+              </>
+            ) : region.kind === 'spec' ? (
+              <>
+                <span className="wb-work-chip wb-work-chip--done">{region.specState ?? 'draft'}</span>
+                {region.verificationSeam ? <span><strong>验证接缝：</strong>{region.verificationSeam}</span> : null}
+                <span className="wb-work-chip wb-work-chip--neutral">完成 {region.resolvedCount}/{region.totalCount}</span>
+                <span className="wb-work-chip wb-work-chip--frontier">前沿 {region.frontierCount}</span>
+              </>
+            ) : (
+              <>
+                <span className="wb-work-chip wb-work-chip--neutral">共 {region.totalCount} 项</span>
+                <span className="wb-work-chip wb-work-chip--frontier">活跃 {region.frontierCount}</span>
+              </>
+            )}
+          </div>
+          {region.kind === 'effort' && (region.fogItems.length > 0 || region.outOfScopeItems.length > 0) ? (
+            <div className="wb-frame-region-panels">
+              <details className="wb-frame-fog-panel" open={region.fogItems.length > 0}>
+                <summary>迷雾区（{region.fogItems.length}）</summary>
+                <ul>
+                  {region.fogItems.map(item => <li key={item.id}>{item.text}</li>)}
+                </ul>
+              </details>
+              {region.outOfScopeItems.length > 0 ? (
+                <details className="wb-frame-fog-panel wb-frame-fog-panel--oos">
+                  <summary>超出范围（{region.outOfScopeItems.length}）</summary>
+                  <ul>
+                    {region.outOfScopeItems.map(item => <li key={item.id}>{item.text}</li>)}
+                  </ul>
+                </details>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       <div className="wb-frame-body" />
       <div className="wb-frame-grip wb-frame-grip--bottom drag-handle" />
       <div className="wb-frame-grip wb-frame-grip--left drag-handle" />

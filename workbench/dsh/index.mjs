@@ -14,6 +14,7 @@ import { registerAcademicTools } from './academic-tools.mjs';
 import { buildAnalysisChartTool } from './analysis-chart-tool.mjs';
 import { buildStatChartTool } from './stat-chart-tool.mjs';
 import { registerSkillsRoutes } from './skills.mjs';
+import { registerPhytoryWork } from './phytory-work.mjs';
 export { name } from '../../vendor/thoughtdag/dsh/lib/index.js';
 export const inject = [...hostInject, 'sessionProjections', 'workspaceRegistry'];
 
@@ -53,6 +54,7 @@ export async function apply(ctx, config) {
   registerSkillsRoutes(ctx, config);
   registerDomainExtensions(ctx, config);
   registerWorkbenchState(ctx, config);
+  registerPhytoryWork(ctx, config);
   if (config?.taskControl === true) registerResearchTasks(ctx, config);
   await applyHost(ctx, config);
 }

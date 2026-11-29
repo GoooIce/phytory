@@ -42,6 +42,8 @@ export function CanvasToolbar({
   const hasSelection = useWorkbench(state => state.selectedId !== null);
   const presentation = useWorkbench(state => state.presentation);
   const notify = useWorkbench(state => state.notify);
+  const canvasLens = useWorkbench(state => state.canvasLens);
+  const toggleCanvasLens = useWorkbench(state => state.toggleCanvasLens);
   const [checkingDrift, setCheckingDrift] = useState(false);
   const hostDrift = useSyncExternalStore(
     subscribeHostDrift,
@@ -140,6 +142,17 @@ export function CanvasToolbar({
         onClick={autoLayoutGraph}
       >
         <Icon name="layout" /><span>整理布局</span>
+      </button>
+      <button
+        type="button"
+        className={`wb-toolbar-btn${canvasLens === 'all' ? ' is-pressed' : ''}`}
+        aria-pressed={canvasLens === 'all'}
+        data-canvas-lens-toggle=""
+        data-canvas-lens={canvasLens}
+        title={canvasLens === 'frontier' ? '当前为前沿聚光模式，点击切换为全量共存' : '当前为全量共存模式，点击切回前沿聚光'}
+        onClick={toggleCanvasLens}
+      >
+        <span>{canvasLens === 'frontier' ? '前沿聚光' : '全量共存'}</span>
       </button>
       {onToggleLineage ? (
         <button

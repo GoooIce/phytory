@@ -21,7 +21,12 @@ export function isFrameNode(node: WorkbenchNode): boolean {
 }
 
 export function structuralEdges(edges: WorkbenchEdge[]): WorkbenchEdge[] {
-  return edges.filter((edge) => edge.data.isCrossLink !== true && edge.data.isWatch !== true);
+  return edges.filter((edge) => (
+    edge.data.isCrossLink !== true
+    && edge.data.isWatch !== true
+    && edge.data.edgeRole !== 'dependency'
+    && edge.data.edgeRole !== 'provenance'
+  ));
 }
 
 /**
@@ -248,7 +253,11 @@ export function canConnect(
 }
 
 export function canReconnectEdge(edge: WorkbenchEdge): boolean {
-  return edge.data.isCrossLink !== true && edge.data.isWatch !== true && edge.data.isEvidenceLineage !== true;
+  return edge.data.isCrossLink !== true
+    && edge.data.isWatch !== true
+    && edge.data.isEvidenceLineage !== true
+    && edge.data.edgeRole !== 'dependency'
+    && edge.data.edgeRole !== 'provenance';
 }
 
 /** Rewiring keeps the edge identity, ordering, metadata and unknown envelope fields. */
@@ -277,6 +286,11 @@ export function connectionProblem(
   const targetNode = byId.get(target);
   if (sourceNode === undefined || targetNode === undefined) return '连接节点已不存在';
   if (isFrameNode(sourceNode) || isFrameNode(targetNode)) return '分组框不能连接上下文';
+  const sourceIsWorkItem = Boolean(sourceNode.data.workItemId || sourceNode.data.workItemProjection || sourceNode.data.workItemParseError);
+  const targetIsWorkItem = Boolean(targetNode.data.workItemId || targetNode.data.workItemProjection || targetNode.data.workItemParseError);
+  if (sourceIsWorkItem !== targetIsWorkItem) {
+    return '思维分支边不能跨层接入工作项依赖图，请使用显式升格或溯源引用';
+  }
   // Material feeds context; nothing flows into it.
   if (isContentKind(targetNode.data.kind)) return '材料只能提供上下文，不能作为接入目标';
   if (edges.some((edge) => edge.source === source && edge.target === target && edge.data.isCrossLink !== true)) return '这两个节点已经连接';

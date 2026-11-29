@@ -97,6 +97,15 @@ import { sharedCanvasActive, sharedCanvasEnabled, refreshSharedCanvases, registe
 import { hydrateDomainExtensionsFromHost } from './lib/domain-extensions.ts';
 import { hydrateSessionAssociationsFromHost } from './lib/session-associations.ts';
 import { hydrateCanvasWorkspaceBindingsFromHost } from './lib/canvas-workspace-selection.ts';
+import type {
+  CollaborationArtifactRecord,
+  PhytoryWorkspaceSnapshot,
+} from '../../packages/workbench-protocols/src/phytory-work-contract.mjs';
+import {
+  mergeWorkItemProjection,
+  pinnedArtifactNodeId,
+  type CanvasLens,
+} from './lib/phytory-projection.ts';
 
 // Module-level on purpose: dsh unmounts the workbench panel when the user
 // switches to the chat. The store outlives the mount, so selection, route,
@@ -276,6 +285,29 @@ export interface WorkbenchState {
   runHandoff: RunLedgerHandoffRequest | null;
   runFocus: RunFocusRequest | null;
   menu: MenuState | null;
+  /** Spec #33: Frontier Spotlight default ('frontier') with one-click 'all' ("全量共存") toggle. */
+  canvasLens: CanvasLens;
+  phytoryWorkspaceId: string | null;
+  phytorySnapshot: PhytoryWorkspaceSnapshot | null;
+  workspaceInitPrompt: {
+    command: string;
+    reason: string;
+    pendingText?: string;
+    sourceNodeId?: string;
+  } | null;
+
+  setCanvasLens: (lens: CanvasLens) => void;
+  toggleCanvasLens: () => void;
+  setPhytoryWorkspaceId: (workspaceId: string | null) => void;
+  applyPhytorySnapshot: (snapshot: PhytoryWorkspaceSnapshot | null) => void;
+  pinArtifactToCanvas: (artifact: CollaborationArtifactRecord, ownerNodeId?: string) => void;
+  openWorkspaceInitPrompt: (req: {
+    command: string;
+    reason: string;
+    pendingText?: string;
+    sourceNodeId?: string;
+  }) => void;
+  closeWorkspaceInitPrompt: () => void;
 
   setRoute: (route: WorkbenchRoute) => void;
   focusEvidence: (recordId: string, projectId?: string | null) => void;
@@ -542,6 +574,99 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   runHandoff: null,
   runFocus: null,
   menu: null,
+  canvasLens: 'frontier',
+  phytoryWorkspaceId: null,
+  phytorySnapshot: null,
+  workspaceInitPrompt: null,
+
+  setCanvasLens: (canvasLens) => set({ canvasLens }),
+  toggleCanvasLens: () => set((state) => ({
+    canvasLens: state.canvasLens === 'frontier' ? 'all' : 'frontier',
+  })),
+  setPhytoryWorkspaceId: (phytoryWorkspaceId) => set((state) => (
+    state.phytoryWorkspaceId === phytoryWorkspaceId ? state : { phytoryWorkspaceId }
+  )),
+  applyPhytorySnapshot: (snapshot) => set((state) => {
+    const merged = mergeWorkItemProjection(state.nodes, state.edges, snapshot);
+    const validIds = new Set(merged.nodes.map((node) => node.id));
+    const nextSelectedIds = state.selectedIds.filter((id) => validIds.has(id));
+    const nextSelectedId = state.selectedId !== null && validIds.has(state.selectedId)
+      ? state.selectedId
+      : (nextSelectedIds[0] ?? null);
+    return {
+      phytorySnapshot: snapshot,
+      nodes: merged.nodes,
+      edges: merged.edges,
+      selectedIds: nextSelectedIds,
+      selectedId: nextSelectedId,
+    };
+  }),
+  pinArtifactToCanvas: (artifact, ownerNodeId) => set((state) => {
+    const nodeId = pinnedArtifactNodeId(artifact.relativePath);
+    if (state.nodes.some((node) => node.id === nodeId)) {
+      return {
+        selectedIds: [nodeId],
+        selectedId: nodeId,
+        focusRequest: { id: nodeId, nonce: nextFocusNonce(state) },
+      };
+    }
+    const owner = ownerNodeId ? state.nodes.find((node) => node.id === ownerNodeId) : undefined;
+    const position = owner
+      ? { x: owner.position.x + 460, y: owner.position.y }
+      : { x: 120, y: 120 };
+    const pinnedNode: WorkbenchNode = {
+      id: nodeId,
+      position,
+      data: {
+        kind: 'file',
+        question: artifact.title,
+        response: '',
+        summary: artifact.relativePath,
+        topic: artifact.category,
+        isCollapsed: false,
+        archived: false,
+        tokenCount: 0,
+        branchContext: '',
+        evidence: null,
+        evidenceSummary: '',
+        instruction: '',
+        linkUrl: '',
+        linkTitle: '',
+        attachmentNames: [artifact.relativePath],
+        frameColor: 'gray',
+        frameCarry: true,
+        highlights: [],
+        highlightCount: 0,
+        isRoot: false,
+        isBranch: false,
+        isEvaluator: false,
+        importSource: false,
+        workspacePath: artifact.relativePath,
+        phytoryPinnedArtifactPath: artifact.relativePath,
+        phytoryPinnedArtifact: artifact,
+      },
+    };
+    const nextEdges = owner
+      ? [
+          ...state.edges,
+          {
+            id: `prov-art:${owner.id}->${nodeId}`,
+            source: owner.id,
+            target: nodeId,
+            data: { isCrossLink: true, edgeRole: 'provenance' as const },
+          },
+        ]
+      : state.edges;
+    return {
+      nodes: [...state.nodes, pinnedNode],
+      edges: nextEdges,
+      selectedIds: [nodeId],
+      selectedId: nodeId,
+      dirty: true,
+    };
+  }),
+  openWorkspaceInitPrompt: (workspaceInitPrompt) => set({ workspaceInitPrompt }),
+  closeWorkspaceInitPrompt: () => set({ workspaceInitPrompt: null }),
 
   setRoute: (route) => set({ route }),
   focusEvidence: (recordId, projectId = null) => set((state) => ({

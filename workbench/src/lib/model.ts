@@ -14,6 +14,39 @@ import { decodeCanvasExecution, type CanvasExecution } from './canvas-execution-
 import { evidenceAnatomy } from './evidence/anatomy.ts';
 import { summaryFor } from './evidence/record.ts';
 import { identityForTurn, type SessionTurnIdentity } from './session-turns.ts';
+import type {
+  CollaborationArtifactRecord,
+  ExecutionLeaseRecord,
+  WorkItemParseError,
+  WorkItemRecord,
+} from '../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
+
+export interface WorkItemProjectionPayload {
+  item: WorkItemRecord;
+  blockers: string[];
+  isBlocked: boolean;
+  isFrontier: boolean;
+  isAttention: boolean;
+  activeLease: ExecutionLeaseRecord | null;
+  isRecoverable: boolean;
+  linkedArtifacts: CollaborationArtifactRecord[];
+}
+
+export interface PhytoryRegionFrameMeta {
+  regionId: string;
+  kind: 'effort' | 'spec' | 'triage' | 'diagnostic';
+  slug: string;
+  title: string;
+  workItemId?: string | null;
+  destination?: string | null;
+  specState?: string | null;
+  verificationSeam?: string | null;
+  resolvedCount: number;
+  totalCount: number;
+  frontierCount: number;
+  fogItems: Array<{ id: string; text: string }>;
+  outOfScopeItems: Array<{ id: string; text: string }>;
+}
 
 export const PROJECTS_KEY = 'thoughtdag:projects';
 export const PROJECT_KEY_PREFIX = 'thoughtdag:project:';
@@ -162,6 +195,15 @@ export interface WorkbenchNodeData {
   reader?: { entryId?: string | null; pages?: Record<string, number> };
   columnSelections?: Array<{ sheet: string; indices: number[] }>;
   dbSelections?: Array<{ table: string; columns?: string[] }>;
+  /** Spec #33 / ADR-0003: persisted view-only foreign keys (never Markdown truth). */
+  workItemId?: string;
+  phytoryRegionId?: string;
+  phytoryPinnedArtifactPath?: string;
+  /** Spec #33 / ADR-0003: in-memory hydrated projections stripped on snapshot persistence. */
+  workItemProjection?: WorkItemProjectionPayload;
+  phytoryRegion?: PhytoryRegionFrameMeta;
+  workItemParseError?: WorkItemParseError;
+  phytoryPinnedArtifact?: CollaborationArtifactRecord;
 }
 
 export interface WorkbenchNode {
@@ -186,6 +228,9 @@ export interface WorkbenchEdgeData {
   supersedesNodeId?: string;
   usedRefKind?: 'usedNote' | 'usedClip' | 'usedTable' | 'usedFile' | 'usedTurn';
   isUsedReference?: boolean;
+  /** Spec #33 / ADR-0001: strict edge separation across thought, dependency, and non-blocking provenance edges. */
+  edgeRole?: 'thought' | 'dependency' | 'provenance';
+  dependencySatisfied?: boolean;
 }
 
 export interface WorkbenchEdge {
@@ -531,6 +576,9 @@ function nodeData(data: RawRecord): WorkbenchNodeData {
     ...(typeof data.sessionCopyRemoved === 'boolean' ? { sessionCopyRemoved: data.sessionCopyRemoved } : {}),
     ...(text(data.hypothesisId) === null ? {} : { hypothesisId: text(data.hypothesisId) as string }),
     ...(text(data.answeredByNodeId) === null ? {} : { answeredByNodeId: text(data.answeredByNodeId) as string }),
+    ...(text(data.workItemId) === null ? {} : { workItemId: text(data.workItemId) as string }),
+    ...(text(data.phytoryRegionId) === null ? {} : { phytoryRegionId: text(data.phytoryRegionId) as string }),
+    ...(text(data.phytoryPinnedArtifactPath) === null ? {} : { phytoryPinnedArtifactPath: text(data.phytoryPinnedArtifactPath) as string }),
   };
 }
 
@@ -577,6 +625,9 @@ function parseEdge(value: unknown): WorkbenchEdge | null {
       ...(['usedNote', 'usedClip', 'usedTable', 'usedFile', 'usedTurn'].includes(String(data.usedRefKind))
         ? { usedRefKind: data.usedRefKind as WorkbenchEdgeData['usedRefKind'] } : {}),
       ...(data.isUsedReference === true ? { isUsedReference: true } : {}),
+      ...(['thought', 'dependency', 'provenance'].includes(String(data.edgeRole))
+        ? { edgeRole: data.edgeRole as WorkbenchEdgeData['edgeRole'] } : {}),
+      ...(typeof data.dependencySatisfied === 'boolean' ? { dependencySatisfied: data.dependencySatisfied } : {}),
     },
   };
 }
@@ -699,10 +750,15 @@ export function isContentKind(kind: StepKind): boolean {
 }
 
 export function isStructuralEdge(edge: WorkbenchEdge): boolean {
-  return edge.data.isCrossLink !== true && edge.data.isWatch !== true;
+  return edge.data.isCrossLink !== true
+    && edge.data.isWatch !== true
+    && edge.data.edgeRole !== 'dependency'
+    && edge.data.edgeRole !== 'provenance';
 }
 
-export function edgeKind(edge: WorkbenchEdge): 'structural' | 'reference' | 'watch' {
+export function edgeKind(edge: WorkbenchEdge): 'structural' | 'reference' | 'watch' | 'dependency' | 'provenance' {
+  if (edge.data.edgeRole === 'dependency') return 'dependency';
+  if (edge.data.edgeRole === 'provenance') return 'provenance';
   if (edge.data.isWatch === true) return 'watch';
   return edge.data.isCrossLink === true ? 'reference' : 'structural';
 }
@@ -773,6 +829,63 @@ function defaultNodeData(kind: StepKind): RawRecord {
 }
 
 function encodeNode(node: WorkbenchNode, raw: RawRecord | undefined): RawRecord {
+  // ADR-0003 view separation: projected work-item nodes and spatial region frames
+  // persist ONLY coordinates, dimensions, collapse state, and immutable foreign keys.
+  // Markdown truth (title, body, state, blocked_by, claimed_by, extensions) never enters IndexedDB.
+  if (node.data.workItemId || node.data.workItemProjection) {
+    const workItemId = node.data.workItemId ?? node.data.workItemProjection?.item.id;
+    return {
+      id: node.id,
+      position: { x: node.position.x, y: node.position.y },
+      ...(node.width === undefined ? {} : { width: node.width }),
+      ...(node.height === undefined ? {} : { height: node.height }),
+      selected: false,
+      data: {
+        stepKind: 'thought',
+        question: '',
+        response: '',
+        isCollapsed: node.data.isCollapsed,
+        archived: node.data.archived,
+        ...(workItemId ? { workItemId } : {}),
+      },
+    };
+  }
+  if (node.data.phytoryRegionId || node.data.phytoryRegion) {
+    const phytoryRegionId = node.data.phytoryRegionId ?? node.data.phytoryRegion?.regionId;
+    return {
+      id: node.id,
+      position: { x: node.position.x, y: node.position.y },
+      ...(node.width === undefined ? {} : { width: node.width }),
+      ...(node.height === undefined ? {} : { height: node.height }),
+      selected: false,
+      data: {
+        stepKind: 'frame',
+        question: '',
+        frameColor: node.data.frameColor,
+        frameCarry: node.data.frameCarry,
+        isCollapsed: node.data.isCollapsed,
+        archived: node.data.archived,
+        ...(phytoryRegionId ? { phytoryRegionId } : {}),
+      },
+    };
+  }
+  if (node.data.phytoryPinnedArtifactPath || node.data.phytoryPinnedArtifact) {
+    const artifactPath = node.data.phytoryPinnedArtifactPath ?? node.data.phytoryPinnedArtifact?.relativePath;
+    return {
+      id: node.id,
+      position: { x: node.position.x, y: node.position.y },
+      ...(node.width === undefined ? {} : { width: node.width }),
+      ...(node.height === undefined ? {} : { height: node.height }),
+      selected: false,
+      data: {
+        stepKind: 'file',
+        question: '',
+        isCollapsed: node.data.isCollapsed,
+        archived: node.data.archived,
+        ...(artifactPath ? { phytoryPinnedArtifactPath: artifactPath } : {}),
+      },
+    };
+  }
   const rawData = asRecord(raw?.data) ?? defaultNodeData(node.data.kind);
   const data: RawRecord = { ...rawData };
   data.isCollapsed = node.data.isCollapsed;
@@ -968,6 +1081,7 @@ function encodeEdge(edge: WorkbenchEdge, raw: RawRecord | undefined): RawRecord 
     ...(edge.data.supersedesNodeId === undefined ? {} : { supersedesNodeId: edge.data.supersedesNodeId }),
     ...(edge.data.usedRefKind === undefined ? {} : { usedRefKind: edge.data.usedRefKind }),
     ...(edge.data.isUsedReference === true ? { isUsedReference: true } : {}),
+    ...(edge.data.edgeRole === undefined ? {} : { edgeRole: edge.data.edgeRole }),
   };
   return {
     ...(raw ?? {}),
@@ -986,8 +1100,12 @@ function encodeEdge(edge: WorkbenchEdge, raw: RawRecord | undefined): RawRecord 
 export function encodeGraph(graph: Pick<WorkbenchGraph, 'nodes' | 'edges'>, decoded: DecodedGraph): RawRecord {
   const envelope: RawRecord = { ...decoded.envelope };
   const graphRecord: RawRecord = { ...decoded.graphRecord };
-  graphRecord.nodes = graph.nodes.map((node) => encodeNode(node, decoded.rawNodes.get(node.id)));
-  graphRecord.edges = graph.edges.map((edge) => encodeEdge(edge, decoded.rawEdges.get(edge.id)));
+  // Parse-error cards and derived dependency edges come exclusively from disk truth
+  // and are never persisted into the canvas project snapshot.
+  const persistableNodes = graph.nodes.filter((node) => node.data.workItemParseError === undefined);
+  const persistableEdges = graph.edges.filter((edge) => edge.data.edgeRole !== 'dependency');
+  graphRecord.nodes = persistableNodes.map((node) => encodeNode(node, decoded.rawNodes.get(node.id)));
+  graphRecord.edges = persistableEdges.map((edge) => encodeEdge(edge, decoded.rawEdges.get(edge.id)));
   if (asRecord(envelope.state) !== null) envelope.state = graphRecord;
   else Object.assign(envelope, graphRecord);
   return envelope;

@@ -46,6 +46,11 @@ import { ContentNodeCard } from './nodes/ContentNodeCard.tsx';
 import { FrameNodeCard } from './nodes/FrameNodeCard.tsx';
 import { ParadigmNodeCard } from './nodes/ParadigmNodeCard.tsx';
 import { ThoughtNodeCard } from './nodes/ThoughtNodeCard.tsx';
+import { WorkItemNodeCard } from './nodes/WorkItemNodeCard.tsx';
+import { WorkspaceInitDialog } from './WorkspaceInitDialog.tsx';
+import { inheritedCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
+import { computeSpotlightDimmed } from '../lib/phytory-projection.ts';
+import { fetchPhytorySnapshot, subscribePhytoryEvents } from '../lib/phytory-work-client.ts';
 import { Icon } from './icons.tsx';
 import { CanvasDraftActions, type CanvasComposerEntry } from './canvas-draft-actions.tsx';
 import { CanvasQuestionComposer } from './CanvasQuestionComposer.tsx';
@@ -82,6 +87,15 @@ function EdgeArrowDefs() {
         </marker>
         <marker id="wb-arrow-watch" viewBox="0 0 12 12" refX="10" refY="6" markerWidth={arrowSize} markerHeight={arrowSize} markerUnits="userSpaceOnUse" orient="auto-start-reverse">
           <path d="M 1 2 L 10 6 L 1 10 z" fill="#dc2626" />
+        </marker>
+        <marker id="wb-arrow-dependency" viewBox="0 0 12 12" refX="10" refY="6" markerWidth={arrowSize} markerHeight={arrowSize} markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+          <path d="M 1 2 L 10 6 L 1 10 z" fill="#d97706" />
+        </marker>
+        <marker id="wb-arrow-dependency-done" viewBox="0 0 12 12" refX="10" refY="6" markerWidth={arrowSize} markerHeight={arrowSize} markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+          <path d="M 1 2 L 10 6 L 1 10 z" fill="#16a34a" />
+        </marker>
+        <marker id="wb-arrow-provenance" viewBox="0 0 12 12" refX="10" refY="6" markerWidth={arrowSize} markerHeight={arrowSize} markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+          <path d="M 1 2 L 10 6 L 1 10 z" fill="#64748b" />
         </marker>
         <marker id="wb-arrow-selected" viewBox="0 0 12 12" refX="10" refY="6" markerWidth={selectedArrowSize} markerHeight={selectedArrowSize} markerUnits="userSpaceOnUse" orient="auto-start-reverse">
           <path d="M 1 2 L 10 6 L 1 10 z" fill="#6b5ce7" />
@@ -137,6 +151,9 @@ function FoldChainNodeCard({ fold }: { fold: FoldChainData }) {
 const NodeDispatch = memo(function NodeDispatch(props: NodeProps<WorkbenchFlowNode>) {
   const fold = (props.data as unknown as { foldChain?: FoldChainData }).foldChain;
   if (fold) return <FoldChainNodeCard fold={fold} />;
+  if (props.data.workItemProjection !== undefined || props.data.workItemParseError !== undefined) {
+    return <WorkItemNodeCard {...props} />;
+  }
   if (props.data.canvasResearchView !== undefined) return <CanvasComposedViewCard {...props} />;
   if (researchCanvasExample({ data: props.data })?.completed) return <ThoughtNodeCard {...props} />;
   if (props.data.questionDraft && (!props.data.dshTurnState || props.data.dshTurnState === 'draft')) {
@@ -159,6 +176,7 @@ function flowNode(
   measured?: WorkbenchFlowNode['measured'],
   faded = false,
   wireEndpoint = false,
+  spotlightDimmed = false,
 ): WorkbenchFlowNode {
   const view = savedCanvasView(node.data.canvasResearchView);
   const frame = node.data.kind === 'frame';
@@ -181,7 +199,7 @@ function flowNode(
     dragHandle: '.drag-handle',
     ...(style === undefined ? {} : { style }),
     ...(frame ? { zIndex: -1 } : {}),
-    className: `wb-flow-node wb-flow-node--${node.data.kind}${faded ? ' is-lineage-faded' : ''}${wireEndpoint ? ' wb-wire-endpoint' : ''}`,
+    className: `wb-flow-node wb-flow-node--${node.data.kind}${faded ? ' is-lineage-faded' : ''}${spotlightDimmed ? ' is-spotlight-dimmed' : ''}${wireEndpoint ? ' wb-wire-endpoint' : ''}`,
   };
 }
 
@@ -192,6 +210,7 @@ function flowEdge(
   onVerificationPath: boolean,
   nodes: WorkbenchNode[],
   lineageState: 'none' | 'active' | 'muted' = 'none',
+  spotlightDimmed = false,
 ): WorkbenchFlowEdge {
   const kind = edgeKind(edge);
   const emphasized = onVerificationPath || lineageState === 'active';
@@ -199,22 +218,35 @@ function flowEdge(
     ? { stroke: 'var(--wb-accent)', opacity: 1 }
     : lineageState === 'muted'
       ? { opacity: 0.24 }
-      : undefined;
+      : spotlightDimmed
+        ? { opacity: 0.28 }
+        : undefined;
   const pendingRef = isBranchReferenceEdge(edge, nodes);
-  const targetHandle = pendingRef ? 'material-in' : kind === 'reference' ? 'used-in' : kind === 'structural' ? 'in' : 'left';
+  const targetHandle = pendingRef
+    ? 'material-in'
+    : kind === 'reference'
+      ? 'used-in'
+      : kind === 'structural' || kind === 'dependency' || kind === 'provenance'
+        ? 'in'
+        : 'left';
+  const markerKind = onVerificationPath || lineageState === 'active' || pendingRef
+    ? 'reference'
+    : kind === 'dependency' && edge.data.dependencySatisfied
+      ? 'dependency-done'
+      : kind;
   return {
     id: edge.id,
     source: edge.source,
     target: edge.target,
     type: 'workbenchEdge',
-    sourceHandle: kind === 'structural' ? 'out' : 'branch',
+    sourceHandle: kind === 'structural' || kind === 'dependency' || kind === 'provenance' ? 'out' : 'branch',
     targetHandle,
     selected,
     reconnectable: selected && editable && !pendingRef && canReconnectEdge(edge),
     data: edge.data,
-    markerEnd: `url(#wb-arrow-${onVerificationPath || lineageState === 'active' || pendingRef ? 'reference' : kind})`,
+    markerEnd: `url(#wb-arrow-${markerKind})`,
     ...(style ? { style } : {}),
-    className: `wb-edge wb-edge--${kind}${emphasized ? ' is-emphasized' : ''}${edge.data.isEvidenceLineage === true ? ' wb-edge--lineage' : ''}${lineageState === 'muted' ? ' is-lineage-muted' : ''}`,
+    className: `wb-edge wb-edge--${kind}${emphasized ? ' is-emphasized' : ''}${edge.data.isEvidenceLineage === true ? ' wb-edge--lineage' : ''}${lineageState === 'muted' ? ' is-lineage-muted' : ''}${spotlightDimmed ? ' is-spotlight-dimmed' : ''}`,
   };
 }
 
@@ -225,6 +257,11 @@ function CanvasSurface() {
   const source = useWorkbench((state) => state.source);
   const nodes = useWorkbench((state) => state.nodes);
   const edges = useWorkbench((state) => state.edges);
+  const canvasLens = useWorkbench((state) => state.canvasLens);
+  const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
+  const phytorySnapshot = useWorkbench((state) => state.phytorySnapshot);
+  const setPhytoryWorkspaceId = useWorkbench((state) => state.setPhytoryWorkspaceId);
+  const applyPhytorySnapshot = useWorkbench((state) => state.applyPhytorySnapshot);
   const selectedIds = useWorkbench((state) => state.selectedIds);
   const presentation = useWorkbench((state) => state.presentation);
   const readOnly = useWorkbench((state) => state.readOnly);
@@ -455,6 +492,63 @@ function CanvasSurface() {
   useEffect(() => {
     setExpandedFoldIds(new Set());
   }, [projectId, source]);
+
+  // Sync bound local workspace ID for the active canvas project.
+  useEffect(() => {
+    if (source !== 'project' || !projectId) {
+      setPhytoryWorkspaceId(null);
+      return;
+    }
+    const resolveBound = () => {
+      const bound = inheritedCanvasWorkspace(projectId, [], useWorkbench.getState().nodes) ?? null;
+      setPhytoryWorkspaceId(bound);
+    };
+    resolveBound();
+    const onWorkspaceBound = (event: Event) => {
+      const detail = (event as CustomEvent<{ projectId?: string; workspaceId?: string }>).detail;
+      if (!detail || detail.projectId === projectId) {
+        setPhytoryWorkspaceId(detail?.workspaceId || null);
+      }
+    };
+    window.addEventListener('wb-workspace-bound', onWorkspaceBound);
+    return () => {
+      window.removeEventListener('wb-workspace-bound', onWorkspaceBound);
+    };
+  }, [projectId, source, setPhytoryWorkspaceId]);
+
+  // Live host recursive-watcher SSE projection when a local workspace is bound.
+  useEffect(() => {
+    if (source !== 'project' || !phytoryWorkspaceId) {
+      if (useWorkbench.getState().phytorySnapshot !== null) {
+        applyPhytorySnapshot(null);
+      }
+      return;
+    }
+    let cancelled = false;
+    void fetchPhytorySnapshot(phytoryWorkspaceId)
+      .then((snapshot) => {
+        if (!cancelled) applyPhytorySnapshot(snapshot);
+      })
+      .catch(() => {
+        // Unbound or offline host leaves pure thought nodes untouched.
+      });
+    const unsubscribe = subscribePhytoryEvents(phytoryWorkspaceId, (snapshot) => {
+      if (!cancelled) applyPhytorySnapshot(snapshot);
+    });
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [source, phytoryWorkspaceId, applyPhytorySnapshot]);
+
+  const spotlight = useMemo(() => computeSpotlightDimmed({
+    nodes,
+    edges,
+    selectedId,
+    frontierIds: phytorySnapshot?.frontierIds ?? [],
+    attentionIds: phytorySnapshot?.attentionIds ?? [],
+    lens: canvasLens,
+  }), [nodes, edges, selectedId, phytorySnapshot?.frontierIds, phytorySnapshot?.attentionIds, canvasLens]);
   const activeWireEdge = useMemo(
     () => edges.find(edge => edge.id === (hoveredEdgeId ?? selectedEdgeId)) ?? null,
     [edges, hoveredEdgeId, selectedEdgeId],
@@ -480,7 +574,8 @@ function CanvasSurface() {
           || (activeContextHighlight !== null && !activeContextHighlight.has(node.id));
         const highlighted = activeContextHighlight !== null && activeContextHighlight.has(node.id) && node.id !== selectedNode?.id;
         const endpoint = activeWireEdge !== null && (activeWireEdge.source === node.id || activeWireEdge.target === node.id);
-        const built = flowNode(node, selectedIds.includes(node.id), tier, measured, faded, endpoint);
+        const spotlightDimmed = spotlight.active && spotlight.dimmedNodeIds.has(node.id);
+        const built = flowNode(node, selectedIds.includes(node.id), tier, measured, faded, endpoint, spotlightDimmed);
         if (highlighted) {
           built.className = `${built.className ?? ''} is-context-highlighted`;
           built.zIndex = 12;
@@ -511,7 +606,7 @@ function CanvasSurface() {
       });
     }
     return base;
-  }, [flowStore, nodes, selectedIds, tier, lineage, activeWireEdge, foldInfo, activeContextHighlight, selectedNode]);
+  }, [flowStore, nodes, selectedIds, tier, lineage, activeWireEdge, foldInfo, activeContextHighlight, selectedNode, spotlight]);
   useEffect(() => {
     if (tier === 'work' && expandedFoldIds.size > 0) {
       setExpandedFoldIds(new Set());
@@ -535,13 +630,20 @@ function CanvasSurface() {
         ? edge
         : { ...edge, source: mappedSource, target: mappedTarget };
       result.push({
-        ...flowEdge(mappedEdge, selectedEdgeId === edge.id,
-          !readOnly && !presentation, verificationPath?.includes(edge.id) ?? false, nodes, lineageState),
+        ...flowEdge(
+          mappedEdge,
+          selectedEdgeId === edge.id,
+          !readOnly && !presentation,
+          verificationPath?.includes(edge.id) ?? false,
+          nodes,
+          lineageState,
+          spotlight.active && spotlight.dimmedEdgeIds.has(edge.id),
+        ),
         hidden: removed.has(edge.source) || removed.has(edge.target),
       });
     }
     return result;
-  }, [edges, nodes, selectedEdgeId, readOnly, presentation, verificationPath, lineage, foldInfo]);
+  }, [edges, nodes, selectedEdgeId, readOnly, presentation, verificationPath, lineage, foldInfo, spotlight]);
 
   const fitAll = useCallback(async (instance: ReactFlowInstance<WorkbenchFlowNode, WorkbenchFlowEdge>) => {
     const current = useWorkbench.getState().nodes;
@@ -1217,6 +1319,17 @@ function CanvasSurface() {
           <ConnectionFeedback />
         </ReactFlow>
         </ReconnectingEdge.Provider>
+        <div className="wb-canvas-legend nodrag nopan" data-canvas-legend="" aria-label="双层画布图例">
+          <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--thought" />思维节点</span>
+          <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--frontier" />前沿 Frontier</span>
+          <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--dep" />阻塞依赖</span>
+          <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--prov" />溯源引用</span>
+          {phytorySnapshot?.wikiPages?.some(page => page.derivedStale) ? (
+            <span className="wb-legend-stale" data-wiki-stale-badge="">
+              百科待复核（{phytorySnapshot.wikiPages.filter(page => page.derivedStale).length}）
+            </span>
+          ) : null}
+        </div>
         <div className="wb-zoom-pill nodrag nopan" data-workbench-zoom-pill="" role="group" aria-label="画布缩放">
           <button type="button" className="wb-zoom-pill-btn" data-workbench-action="zoom-out" data-tooltip="缩小" aria-label="缩小" title="缩小" onClick={() => adjustZoom(1 / 1.2)}>−</button>
           <span className="wb-zoom-pill-value" data-workbench-zoom-pct="">{Math.round(viewport.zoom * 100)}%</span>
@@ -1310,6 +1423,7 @@ function CanvasSurface() {
         onNewNode={() => launchInlineNode()}
         onImport={() => setImportPrompt({ position: { x: 160, y: 120 } })}
       />
+      <WorkspaceInitDialog />
     </div>
     </CanvasDraftActions.Provider>
   );
