@@ -20,6 +20,7 @@ import { Icon } from '../icons.tsx';
 import { NodePorts } from '../NodePorts.tsx';
 import { TriageWorkPanel } from '../TriageWorkPanel.tsx';
 import type { WorkbenchCardProps } from '../types.ts';
+import { WayfinderDecisionControls } from '../WayfinderDecisionControls.tsx';
 import { OverviewCardShell, type OverviewStatusTone } from './OverviewCardShell.tsx';
 
 const KIND_LABELS: Record<string, string> = {
@@ -696,6 +697,16 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 <div className="wb-work-blockers" data-work-blockers={blockers.join(',')}>
                   前置未结案：{blockers.join('、')}
                 </div>
+              ) : null}
+
+              {item.kind === 'decision' ? (
+                <WayfinderDecisionControls
+                  nodeId={id}
+                  item={item}
+                  readOnly={readOnly}
+                  domainDocReceipts={data.domainDocReceipts}
+                  domainDocConflict={data.domainDocConflict}
+                />
               ) : null}
 
               {linkedArtifacts.length > 0 ? (
