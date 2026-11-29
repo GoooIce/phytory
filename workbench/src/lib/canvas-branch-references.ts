@@ -114,8 +114,10 @@ export function openBranchDraft(sourceId: string, options: { position?: { x: num
   const source = state.nodes.find(node => node.id === sourceId && !node.data.archived);
   const material = !!source && isContentKind(source.data.kind)
     && Boolean(source.data.question.trim() || source.data.researchFile || source.data.researchExcerpt || source.data.attachmentNames.length);
+  const isRunningDshParent = source?.data.dshTurnState === 'running' || source?.data.dshTurnState === 'waiting';
   if (!state.ready || state.source !== 'project' || !state.projectId || state.readOnly || state.presentation
-    || state.switchingProject || !source || (!source.data.response && !source.data.canvasExecution && !source.data.canvasAnswer && !material)) {
+    || state.switchingProject || !source
+    || (!source.data.response && !source.data.canvasExecution && !source.data.canvasAnswer && !material && !isRunningDshParent)) {
     throw new Error('请先选择可用的回答或材料');
   }
   const owner = source.data.canvasAnswer ? state.nodes.find(node => node.id === source.data.canvasAnswer?.requestNodeId) : source;
@@ -282,15 +284,54 @@ export function saveBranchQuestionText(nodeId: string, text: string): void {
   const draft = node?.data.questionDraft;
   if (!draft || !node || node.data.canvasExecution || node.data.researchDelivery || state.readOnly || state.presentation
     || state.switchingProject || state.source !== 'project' || state.projectId !== draft.projectId) throw new Error('这张草稿不可编辑');
-  if ('branchSendIntent' in draft && draft.branchSendIntent) throw new Error('请先修改并取消等待发送');
+  const existingIntent = draft.branchSendIntent;
+  if (existingIntent && existingIntent.state !== 'waiting') throw new Error('请先修改并取消等待发送');
   if (text.length > 24000) throw new Error('追问不能超过 24000 字');
-  const updated = text.trim() ? prepareCanvasDraft({ ...draft, nodes: state.nodes, edges: state.edges, baseDraft: draft,
-    now: new Date().toISOString(), ...(draft.researchGoal ? { researchGoal: { ...draft.researchGoal, text } } : { branchQuestionText: text }) }) : draft;
+  const { branchSendIntent: _savedIntent, ...draftWithoutIntent } = draft;
+  const updated = text.trim()
+    ? prepareCanvasDraft({
+      ...draftWithoutIntent,
+      nodes: state.nodes,
+      edges: state.edges,
+      baseDraft: draftWithoutIntent,
+      now: new Date().toISOString(),
+      ...(draftWithoutIntent.researchGoal
+        ? { researchGoal: { ...draftWithoutIntent.researchGoal, text } }
+        : { branchQuestionText: text }),
+    })
+    : draftWithoutIntent;
+  const nextDraftWithoutIntent: CanvasQuestionDraft = { ...updated, branchDraftText: text };
+  delete nextDraftWithoutIntent.branchSendIntent;
+  const nextDraft: CanvasQuestionDraft = existingIntent?.state === 'waiting'
+    ? {
+      ...nextDraftWithoutIntent,
+      branchSendIntent: {
+        ...existingIntent,
+        basis: JSON.stringify(nextDraftWithoutIntent),
+      },
+    }
+    : nextDraftWithoutIntent;
   const follow = node.data.researchCanvasFollowUp;
   useWorkbench.setState({ nodes: state.nodes.map(item => item.id !== nodeId ? item : { ...item, data: { ...item.data,
-    question: updated.question, questionDraft: { ...updated, branchDraftText: text }, modifiedAt: updated.updatedAt,
+    question: nextDraft.question, questionDraft: nextDraft, modifiedAt: nextDraft.updatedAt,
     ...(follow && typeof follow === 'object' ? { researchCanvasFollowUp: { ...follow, draftText: text } } : {}),
   } }), dirty: true, revision: state.revision + 1 });
+}
+
+export function clearQueueRevertReason(nodeId: string): void {
+  const state = useWorkbench.getState();
+  const node = state.nodes.find(item => item.id === nodeId);
+  const draft = node?.data.questionDraft;
+  if (!draft || !draft.queueRevertReason || state.readOnly || state.presentation || state.switchingProject) return;
+  const { queueRevertReason: _removed, ...rest } = draft;
+  useWorkbench.setState({
+    nodes: state.nodes.map(item => item.id !== nodeId ? item : {
+      ...item,
+      data: { ...item.data, questionDraft: rest },
+    }),
+    dirty: true,
+    revision: state.revision + 1,
+  });
 }
 
 export function saveDraftSkill(nodeId: string, skillId: string | undefined): void {

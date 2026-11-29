@@ -599,11 +599,19 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   ) : null}
                 </div>
               ) : null}
-              {!readOnly && !archived && data.dshTurnState !== 'running' && data.dshTurnState !== 'waiting' && (data.response || data.canvasAnswer || data.researchConsultation || data.dshTurnState === 'completed') ? (
+              {!readOnly && !archived && (
+                data.dshTurnState === 'running'
+                || data.dshTurnState === 'waiting'
+                || data.response
+                || data.canvasAnswer
+                || data.researchConsultation
+                || data.dshTurnState === 'completed'
+              ) ? (
                 <button
                   type="button"
                   className="wb-compact-composer nodrag nopan"
                   data-prototype-follow-up-bar={id}
+                  data-queued-follow-up-trigger={data.dshTurnState === 'running' || data.dshTurnState === 'waiting' ? id : undefined}
                   data-followup-drop={id}
                   data-citation-input={id}
                   onClick={event => {
@@ -612,7 +620,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                     catch (error) { notify('error', error instanceof Error ? error.message : String(error)); }
                   }}
                 >
-                  继续追问…
+                  {data.dshTurnState === 'running' || data.dshTurnState === 'waiting' ? '排队追问…' : '继续追问…'}
                 </button>
               ) : null}
               {data.researchPending === true && data.dshTurnState !== 'running' && tier === 'work' ? (

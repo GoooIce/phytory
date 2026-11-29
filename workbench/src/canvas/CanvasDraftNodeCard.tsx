@@ -31,7 +31,11 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
   const readOnly = useWorkbench(state => state.readOnly);
   const draft = data.questionDraft!;
   const sent = Boolean(data.researchDelivery || data.canvasExecution);
-  const sending = 'branchSendIntent' in draft && !!draft.branchSendIntent;
+  const intentState = draft.branchSendIntent?.state;
+  const isQueued = !sent && intentState === 'waiting';
+  const isDispatching = !sent && intentState === 'dispatching';
+  const sending = isQueued || isDispatching;
+  const revertReason = !sent && !sending ? draft.queueRevertReason : undefined;
   const identityMismatch = draft.requestId !== id;
   const inlineDraft = (isInlineConsultationDraft(draft) || draft.branchDraftText !== undefined) && !sent && !identityMismatch;
   const verification = verificationSummary(draft.researchRevision, draft.composition, nodes);
@@ -77,9 +81,11 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
 
   return (
     <div
-      className={`wb-node wb-node--thought wb-node--draft wb-node--${tier} wb-canvas-draft-node${inlineDraft ? ' wb-canvas-draft-node--inline' : ''}${selected ? ' is-selected' : ''}${data.archived ? ' is-archived' : ''}`}
+      className={`wb-node wb-node--thought wb-node--draft wb-node--${tier} wb-canvas-draft-node${inlineDraft ? ' wb-canvas-draft-node--inline' : ''}${isQueued ? ' is-queued' : ''}${selected ? ' is-selected' : ''}${data.archived ? ' is-archived' : ''}`}
       data-workbench-node-id={id}
       data-canvas-draft-node={id}
+      data-draft-queued={isQueued ? 'true' : 'false'}
+      data-queue-state={isQueued ? 'queued' : isDispatching ? 'dispatching' : revertReason ? 'reverted' : 'idle'}
       data-citation-input={id}
       data-node-kind="thought"
       data-node-tier={tier}
@@ -108,8 +114,8 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
           tone="draft"
           title={overviewTitle}
           summary={overviewSummary}
-          status={sent ? 'running' : sending ? 'pending' : 'draft'}
-          statusLabel={sent ? '已发送' : sending ? '发送中' : upstreamStale ? '上游已更新' : '草稿'}
+          status={sent ? 'running' : isQueued ? 'waiting' : isDispatching ? 'pending' : 'draft'}
+          statusLabel={sent ? '已发送' : isQueued ? '排队等待中' : isDispatching ? '发送中' : upstreamStale ? '上游已更新' : '草稿'}
         />
       ) : (
         <>
@@ -119,7 +125,9 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
         </span>
         <span className={`wb-dsh-mode-tag${isScientificPreset(activePreset) ? ' is-research' : ''}`}>{presetBadge}</span>
         {sent ? <span className="wb-dsh-status-pill is-running">已发送</span> : null}
-        {!sent && upstreamStale ? <span className="wb-pill wb-pill--stale" data-draft-upstream-stale-badge="">上游已更新</span> : null}
+        {isQueued ? <span className="wb-dsh-status-pill is-queued" data-queued-status-pill="">排队等待中</span> : null}
+        {isDispatching ? <span className="wb-dsh-status-pill is-running">发送中</span> : null}
+        {!sent && !sending && upstreamStale ? <span className="wb-pill wb-pill--stale" data-draft-upstream-stale-badge="">上游已更新</span> : null}
         <span className="wb-spacer" />
         {sent ? (
           <button
@@ -153,9 +161,14 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
       <div className="wb-canvas-draft-body">
         {verification ? <p data-verification-summary=""><strong>{verification.label}</strong></p> : null}
         {!inlineDraft ? <p data-canvas-draft-goal="">{title}</p> : null}
-        {!inlineDraft && upstreamStale ? (
+        {!inlineDraft && upstreamStale && !isQueued ? (
           <p className="wb-draft-upstream-hint" role="status" data-draft-upstream-stale={id}>
             上游已更新：打开执行详情点击「同步最新上下文并发送」将自动刷新上下文并保留问题正文。
+          </p>
+        ) : null}
+        {!inlineDraft && revertReason ? (
+          <p className="wb-queue-revert-banner" role="alert" data-queue-revert-reason={id}>
+            {revertReason}
           </p>
         ) : null}
         <ResearchCanvasDraftInput nodeId={id} />

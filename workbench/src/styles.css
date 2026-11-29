@@ -9043,6 +9043,49 @@ dialog.wb-confirm::backdrop {
   font-size: 12px;
   line-height: 1.45;
 }
+.wb-queue-hint {
+  margin: 6px 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(180, 83, 9, 0.22);
+  background: #fffbeb;
+  color: #92400e;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.wb-queue-waiting-banner {
+  margin: 6px 0;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid #f59e0b;
+  background: #fffbeb;
+  color: #92400e;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.45;
+}
+.wb-queue-revert-banner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 6px 0;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(185, 28, 28, 0.28);
+  background: #fef2f2;
+  color: #991b1b;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.wb-toolbar-btn--queued {
+  background: #d97706;
+  border-color: #b45309;
+  color: #ffffff;
+}
+.wb-toolbar-btn--queued:hover:not(:disabled) {
+  background: #b45309;
+}
 .wb-verification-semantic-row {
   display: flex;
   align-items: center;

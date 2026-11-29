@@ -90,6 +90,7 @@ import {
   formatBoundaryDeleteStoppedToastText,
   formatOrdinaryDeleteToastText,
   planCanvasNodeDeletion,
+  revertQueuedNodesForDeletedParents,
   type DeleteBoundaryConfirm,
 } from './lib/canvas-delete-protection.ts';
 import { listCanvasExecutions } from './lib/canvas-execution-store.ts';
@@ -513,7 +514,8 @@ function preserveControlHistory(state: WorkbenchState, restore: Snapshot): Snaps
 }
 
 function removeNodes(state: WorkbenchState, targets: Set<string>, snapshotOverride?: Snapshot): Partial<WorkbenchState> {
-  const nodes = state.nodes.filter(node => !targets.has(node.id));
+  const remaining = state.nodes.filter(node => !targets.has(node.id));
+  const nodes = revertQueuedNodesForDeletedParents(remaining, state.nodes, targets);
   const edges = state.edges.filter(edge => !targets.has(edge.source) && !targets.has(edge.target));
   const selectedIds = state.selectedIds.filter(id => !targets.has(id));
   const snapshot = snapshotOverride ?? { nodes: state.nodes, edges: state.edges };
@@ -920,7 +922,11 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
           if (!graph.nodes.some(node => targets.has(node.id))) return null;
           return {
             ...graph,
-            nodes: graph.nodes.filter(node => !targets.has(node.id)),
+            nodes: revertQueuedNodesForDeletedParents(
+              graph.nodes.filter(node => !targets.has(node.id)),
+              graph.nodes,
+              targets,
+            ),
             edges: graph.edges.filter(edge => !targets.has(edge.source) && !targets.has(edge.target)),
           };
         });

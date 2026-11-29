@@ -4,9 +4,10 @@ import { supportsBranchFollowUp } from '../lib/canvas-branch-lifecycle.ts';
 import { inspectCanvasDraft } from '../lib/canvas-drafts.ts';
 import { syncCanvasDraftContext } from '../lib/canvas-draft-store.ts';
 import { executionKey } from '../lib/canvas-execution.ts';
-import { cancelBranchSend, useBranchSendState } from '../lib/canvas-branch-send.ts';
+import { cancelBranchSend, classifySourceStatus, requestBranchSend, useBranchSendState } from '../lib/canvas-branch-send.ts';
 import {
   chooseLaterBranchAnswer,
+  clearQueueRevertReason,
   isInlineConsultationDraft,
   laterBranchAnswers,
   removeBranchReference,
@@ -229,14 +230,17 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
     return () => { active = false; };
   }, [eligible, loadSkills]);
 
-  const intent = (draft as { branchSendIntent?: { state?: string } } | undefined)?.branchSendIntent;
+  const intent = draft?.branchSendIntent;
   const cancelable = intent?.state === 'waiting' && view?.state !== 'sending';
-  const waiting = (view?.state === 'waiting' || cancelable) && view?.state !== 'error' && view?.state !== 'sending';
   const dispatching = view?.state === 'sending' || intent?.state === 'dispatching';
-  const parentOwner = parent?.data.canvasAnswer ? nodes.find(item => item.id === parent.data.canvasAnswer?.requestNodeId) : parent;
-  const parentWaiting = (!!parentOwner?.data.canvasExecution && parentOwner.data.canvasExecution.observation !== 'completed')
-    || parentOwner?.data.dshTurnState === 'running' || parentOwner?.data.dshTurnState === 'waiting';
-  const locked = readOnly || busy || !!intent || waiting || dispatching;
+  const waiting = (view?.state === 'waiting' || cancelable) && view?.state !== 'error' && !dispatching;
+  const parentStatus = parentId ? classifySourceStatus(parentId, nodes) : 'ready';
+  const extraWaiting = sourceNodeIds.some(id => id !== parentId && classifySourceStatus(id, nodes) === 'waiting');
+  const parentWaiting = parentStatus === 'waiting';
+  const anySourceWaiting = parentWaiting || extraWaiting;
+  // While queued ('waiting'), keep text input editable in-place (#21); lock only while dispatching/busy/readOnly.
+  const locked = readOnly || busy || dispatching;
+  const wireLocked = locked || waiting || !!intent;
 
   useEffect(() => {
     if (!eligible || !selected || locked || !input.current) return;
@@ -304,7 +308,8 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
     ? inspectCanvasDraft(draft, { projectId, requestId: nodeId, nodes, edges })
     : null;
   const upstreamStale = Boolean(draftInspection?.upstreamUpdated && draftInspection.blockingIssues.length === 0);
-  const canSubmit = !locked && !parentWaiting && text.trim().length > 0;
+  const canSubmit = !locked && !waiting && text.trim().length > 0;
+  const revertReason = !waiting && !dispatching ? draft.queueRevertReason : undefined;
   const hasHistory = Boolean(parent && !isContentKind(parent.data.kind));
   const pendingRefIds = hasHistory
     ? draft.sourceNodeIds.slice(1)
@@ -352,7 +357,10 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
     if (!canSubmit || flight.current) return;
     flight.current = true; setBusy(true); setError(null);
     try {
-      if (upstreamStale) {
+      if (draft.queueRevertReason) {
+        clearQueueRevertReason(nodeId);
+      }
+      if (upstreamStale && !anySourceWaiting) {
         syncCanvasDraftContext(nodeId);
       }
       const mode = researchCanvasSubmitMode(nodeId);
@@ -364,6 +372,14 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
           return;
         }
         setLiveVersionError(null);
+      }
+      if (anySourceWaiting) {
+        await requestBranchSend(nodeId, {
+          dispatchMode: 'dsh',
+          preset: activePreset,
+          model: activeModel,
+        });
+        return;
       }
       await sendDshTurn(nodeId, text, { preset: activePreset, model: activeModel });
     }
@@ -636,7 +652,7 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
             <p>引用：{source?.data.question || '来源不可用'}{pending ? ' · 等待回答' : ''}</p>
             <button type="button" className="wb-toolbar-btn" data-branch-reference-open={sourceId}
               onClick={() => useWorkbench.getState().focusNode(sourceId)}>查看</button>
-            <button type="button" className="wb-toolbar-btn" data-branch-reference-remove={sourceId} title="断开待发送引用" disabled={locked}
+            <button type="button" className="wb-toolbar-btn" data-branch-reference-remove={sourceId} title="断开待发送引用" disabled={wireLocked}
               onClick={() => action(() => removeBranchReference(nodeId, sourceId))}>移除</button>
             {later.length ? (
               <details data-branch-reference-later={sourceId}>
@@ -644,9 +660,9 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
                 {later.map(laterId => (
                   <div key={laterId} data-branch-reference-later-answer={laterId}>
                     <p>{nodes.find(item => item.id === laterId)?.data.response}</p>
-                    <button type="button" className="wb-toolbar-btn" disabled={locked}
+                    <button type="button" className="wb-toolbar-btn" disabled={wireLocked}
                       onClick={() => action(() => chooseLaterBranchAnswer(nodeId, sourceId, laterId, 'replace'))}>换用后续轮</button>
-                    <button type="button" className="wb-toolbar-btn" disabled={locked}
+                    <button type="button" className="wb-toolbar-btn" disabled={wireLocked}
                       onClick={() => action(() => chooseLaterBranchAnswer(nodeId, sourceId, laterId, 'both'))}>并列引用</button>
                   </div>
                 ))}
@@ -656,13 +672,36 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
         );
       })}
 
-      {upstreamStale ? (
+      {upstreamStale && !waiting ? (
         <p className="wb-draft-upstream-hint" role="status" data-draft-upstream-stale={nodeId}>
           上游已更新：点击下方按钮将自动刷新最新上下文快照并发送，手写问题完整保留。
         </p>
       ) : null}
-      {waiting ? <p role="status" data-branch-send-waiting="">等待引用回答完成后自动发送。</p> : null}
-      {parentWaiting ? <p role="status" data-branch-parent-waiting="">上一轮尚未完成，完成后即可发送。</p> : null}
+      {waiting ? (
+        <p className="wb-queue-waiting-banner" role="status" data-branch-send-waiting="" data-queue-waiting-banner={nodeId}>
+          排队等待中：待父轮正常完成后自动纳入最新结果并发出（期间可随时原地修改正文或取消排队）。
+        </p>
+      ) : null}
+      {!waiting && anySourceWaiting ? (
+        <p className="wb-queue-hint" role="status" data-branch-parent-waiting="">
+          父轮仍在后台运行：写好问题后可点击「排队发送」，待父轮正常完成后自动发出。
+        </p>
+      ) : null}
+      {revertReason ? (
+        <div className="wb-queue-revert-banner" role="alert" data-queue-revert-reason={nodeId}>
+          <span>{revertReason}</span>
+          {!readOnly ? (
+            <button
+              type="button"
+              className="wb-link-btn"
+              data-queue-revert-dismiss={nodeId}
+              onClick={() => clearQueueRevertReason(nodeId)}
+            >
+              知道了
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       {(error || view?.error) ? <p role="alert" style={{ color: '#b91c1c', margin: '4px 0' }}>{error || view?.error}</p> : null}
 
       <div className="wb-dsh-capability-bar" data-dsh-capability-bar="">
@@ -711,7 +750,7 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
           <button
             type="button"
             className="wb-toolbar-btn"
-            disabled={locked || convertingLive}
+            disabled={wireLocked || convertingLive}
             data-research-canvas-convert-native={nodeId}
             onClick={() => void convertToLive()}
           >
@@ -721,17 +760,18 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
 
         {cancelable && !dispatching ? (
           <button type="button" className="wb-toolbar-btn" disabled={readOnly || busy}
-            data-branch-send-modify={nodeId} onClick={() => void modify()}>修改</button>
+            data-branch-send-modify={nodeId} data-queue-cancel={nodeId} onClick={() => void modify()}>取消排队</button>
         ) : (
           <button
             type="button"
-            className="wb-toolbar-btn wb-toolbar-btn--primary"
+            className={`wb-toolbar-btn ${anySourceWaiting ? 'wb-toolbar-btn--queued' : 'wb-toolbar-btn--primary'}`}
             disabled={!canSubmit}
             data-branch-send={nodeId}
+            data-queue-submit={anySourceWaiting ? nodeId : undefined}
             data-research-canvas-draft-send={example ? nodeId : undefined}
             onClick={() => void submit()}
           >
-            {busy ? '发送中…' : upstreamStale ? '同步最新上下文并发送' : '发送'}
+            {busy ? '发送中…' : anySourceWaiting ? '排队发送' : upstreamStale ? '同步最新上下文并发送' : '发送'}
           </button>
         )}
       </div>

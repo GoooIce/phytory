@@ -20,6 +20,19 @@ export interface ResearchComposition {
   direction: ResearchDirection;
   datasetVersion: string | null;
 }
+export type BranchDispatchMode = 'branch' | 'dsh';
+
+export interface BranchSendIntent {
+  version: 1;
+  id: string;
+  state: 'waiting' | 'dispatching';
+  basis: string;
+  /** Execution path to invoke once upstream sources finish. Defaults to 'branch'. */
+  dispatchMode?: BranchDispatchMode;
+  /** Native dsh turn options captured when queuing an inline follow-up. */
+  dshOptions?: { preset?: string; model?: string };
+}
+
 export interface CanvasQuestionDraft {
   version: 1;
   requestId: string;
@@ -33,6 +46,10 @@ export interface CanvasQuestionDraft {
   /** Card editor's raw text, including an intentionally empty unsent draft. */
   branchDraftText?: string;
   branchQuestionText?: string;
+  /** Queued follow-up / branch send intent (#21). */
+  branchSendIntent?: BranchSendIntent;
+  /** Inline reason shown when a queued follow-up automatically reverted to editable draft (#21). */
+  queueRevertReason?: string;
   /** Example-to-native transition requires a dataset version confirmed in the editor. */
   exampleVersionRequired?: boolean;
   exampleConfirmedDatasetVersion?: string;

@@ -461,7 +461,7 @@ test('修改取消等待后，引用完成不会自动发送，修改后手动�
   assert.match(texts[0], /完整回答/);
 });
 
-test('父轮生成中不能排队，完成后两条分支独立发送完整上文', async t => {
+test('父轮生成中允许排队等待且不请求宿主，完成后两条分支自动独立发送完整上文', async t => {
   const projectId = await createWorkbenchProject('并发分支');
   const execution = { version: 1, projectId, nodeId: 'parent-request', attemptId: 'parent-attempt', startedAt: '2026-11-25T00:00:00Z',
     delivery: 'accepted', observation: 'running', sessionId: 'parent-session', requestId: 'parent-rpc', userMessageId: 'parent-message' };
@@ -494,13 +494,12 @@ test('父轮生成中不能排队，完成后两条分支独立发送完整上�
       { type: 'turn/end', seq: 3, data: { turn: 1, reason: { kind: 'completed' } } }].map(item => JSON.stringify(item)).join('\n'));
   };
   t.after(() => { globalThis.fetch = oldFetch; });
-  await assert.rejects(requestBranchSend('branch-a'), /来源轮.*完成/);
+  assert.deepEqual(await Promise.all([requestBranchSend('branch-a'), requestBranchSend('branch-b')]), ['waiting', 'waiting']);
   assert.equal(created, 0);
   await updateCanvasProject(projectId, current => ({ ...current, nodes: current.nodes.map(node => node.id === 'parent-request'
     ? { ...node, data: { ...node.data, canvasExecution: { ...execution, observation: 'completed' } as CanvasExecution } }
     : node.id === 'parent-answer' ? { ...node, data: { ...node.data, response: '第一段；第二段完整回答' } } : node) }));
-  assert.equal(created, 0);
-  assert.deepEqual(await Promise.all([requestBranchSend('branch-a'), requestBranchSend('branch-b')]), ['sent', 'sent']);
+  for (let i = 0; i < 100 && sent.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(created, 2);
   assert.equal(sent.length, 2);
   assert.ok(sent.every(text => text.includes('第二段完整回答')));
