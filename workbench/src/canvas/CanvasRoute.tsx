@@ -49,6 +49,7 @@ import { ThoughtNodeCard } from './nodes/ThoughtNodeCard.tsx';
 import { WorkItemNodeCard } from './nodes/WorkItemNodeCard.tsx';
 import { ChiefOfStaffCard } from './ChiefOfStaffCard.tsx';
 import { PeriodicLoopCard } from './PeriodicLoopCard.tsx';
+import { FactoryPipelineRegionCard } from './FactoryPipelineRegionCard.tsx';
 import { LearningTrackCard } from './LearningTrackCard.tsx';
 import { PinnedDeliveryBriefNodeCard } from './DeliveryBriefCopilotSurface.tsx';
 import { RetroProposalCard } from './RetroProposalCard.tsx';
@@ -167,6 +168,9 @@ const NodeDispatch = memo(function NodeDispatch(props: NodeProps<WorkbenchFlowNo
   }
   if (props.data.periodicLoop !== undefined) {
     return <PeriodicLoopCard {...props} />;
+  }
+  if (props.data.factoryPipeline !== undefined) {
+    return <FactoryPipelineRegionCard {...props} />;
   }
   if (props.data.learningTrack !== undefined) {
     return <LearningTrackCard {...props} />;

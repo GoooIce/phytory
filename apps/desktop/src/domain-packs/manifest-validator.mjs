@@ -3,6 +3,7 @@
  * capability summarization, and static multi-pack symbol collision checks (ADR 0041).
  */
 import { createHash } from 'node:crypto';
+import { validateDomainPackFactoryTemplate } from '../../../../packages/workbench-protocols/src/phytory-factory-contract.mjs';
 import { validateDomainPackLoopTemplate } from '../../../../packages/workbench-protocols/src/phytory-loops-contract.mjs';
 import { BASE_PHYTORY_SLASH_COMMANDS } from '../../../../packages/workbench-protocols/src/phytory-skills-catalog.mjs';
 import { validateWorkflowHooks } from '../../../../packages/workbench-protocols/src/workflow-hooks-contract.mjs';
@@ -290,6 +291,23 @@ export function validateManifestObject(manifest, entryMap = null) {
     }
   }
 
+  if (manifest.factoryTemplates !== undefined && manifest.factoryTemplates !== null) {
+    if (!Array.isArray(manifest.factoryTemplates)) {
+      throw new ManifestValidationError('ERR_MANIFEST_INVALID', 'factoryTemplates must be an array');
+    }
+    const seenFactoryIds = new Set();
+    for (const tpl of manifest.factoryTemplates) {
+      const check = validateDomainPackFactoryTemplate(tpl, manifest.packId);
+      if (!check.ok) {
+        throw new ManifestValidationError('ERR_MANIFEST_INVALID', check.error, { code: check.code });
+      }
+      if (seenFactoryIds.has(tpl.id)) {
+        throw new ManifestValidationError('ERR_MANIFEST_INVALID', `Duplicate factoryTemplate id: ${tpl.id}`);
+      }
+      seenFactoryIds.add(tpl.id);
+    }
+  }
+
   if (manifest.workflowHooks !== undefined && manifest.workflowHooks !== null) {
     const hooksCheck = validateWorkflowHooks(manifest.workflowHooks, {
       packId: manifest.packId,
@@ -515,6 +533,9 @@ export function summarizePackCapabilities(manifest, sha256Map = {}) {
       : [],
     loopTemplates: Array.isArray(manifest.loopTemplates)
       ? manifest.loopTemplates.map((t) => t.id).filter(Boolean)
+      : [],
+    factoryTemplates: Array.isArray(manifest.factoryTemplates)
+      ? manifest.factoryTemplates.map((t) => t.id).filter(Boolean)
       : [],
     workflowHooks: {
       triageMatchers: Array.isArray(manifest.workflowHooks?.triageMatchers)

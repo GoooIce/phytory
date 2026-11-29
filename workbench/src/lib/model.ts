@@ -27,6 +27,7 @@ import type {
 } from '../../../packages/workbench-protocols/src/phytory-handoff-contract.mjs';
 import type { ChiefOfStaffState } from '../../../packages/workbench-protocols/src/phytory-chief-contract.mjs';
 import type { PeriodicLoopCardState } from '../../../packages/workbench-protocols/src/phytory-loops-contract.mjs';
+import type { FactoryBlueprintCardState } from '../../../packages/workbench-protocols/src/phytory-factory-contract.mjs';
 import type {
   LearningTrackSummary,
   QuizTutorFollowupDraft,
@@ -243,6 +244,8 @@ export interface WorkbenchNodeData {
   chiefOfStaff?: ChiefOfStaffState;
   /** Spec #33 / Ticket #50 / ADR-0006: non-blocking `/loop-me` Periodic Loop card state (outside work-item DAG). */
   periodicLoop?: PeriodicLoopCardState;
+  /** Spec #33 / Ticket #51 / ADR-0006: independent `/software-factory` pipeline region frame state (outside work-item DAG). */
+  factoryPipeline?: FactoryBlueprintCardState;
   /** Spec #33 / Ticket #44 / ADR-0004: non-blocking `/retro` diff proposal card state (outside work-item DAG). */
   retroProposal?: RetroProposalCardData;
   /** Spec #33 / ADR-0003: persisted view-only foreign keys (never Markdown truth). */
@@ -642,6 +645,7 @@ function nodeData(data: RawRecord): WorkbenchNodeData {
     ...(typeof data.handoffMarkdown === 'string' ? { handoffMarkdown: data.handoffMarkdown } : {}),
     ...(asRecord(data.chiefOfStaff) !== null ? { chiefOfStaff: data.chiefOfStaff as unknown as ChiefOfStaffState } : {}),
     ...(asRecord(data.periodicLoop) !== null ? { periodicLoop: data.periodicLoop as unknown as PeriodicLoopCardState } : {}),
+    ...(asRecord(data.factoryPipeline) !== null ? { factoryPipeline: data.factoryPipeline as unknown as FactoryBlueprintCardState } : {}),
     ...(text(data.workItemId) === null ? {} : { workItemId: text(data.workItemId) as string }),
     ...(text(data.phytoryRegionId) === null ? {} : { phytoryRegionId: text(data.phytoryRegionId) as string }),
     ...(text(data.phytoryPinnedArtifactPath) === null ? {} : { phytoryPinnedArtifactPath: text(data.phytoryPinnedArtifactPath) as string }),

@@ -17,6 +17,11 @@ import {
   upsertPeriodicLoopCanvasNode,
   type LoopRouteRejectionError,
 } from '../lib/phytory-loops-client.ts';
+import {
+  createFactoryBlueprintApi,
+  linkFactoryToSourceProvenanceEdge,
+  upsertFactoryPipelineCanvasNode,
+} from '../lib/phytory-factory-client.ts';
 import { useZoomTier } from '../lib/use-zoom-tier.ts';
 import { useWorkbench } from '../store.ts';
 import { OverviewCardShell } from './nodes/OverviewCardShell.tsx';
@@ -330,7 +335,48 @@ export function PeriodicLoopCard({ id, data, selected }: WorkbenchCardProps) {
               <div className="wb-loop-promotion-banner" data-loop-factory-promotion="">
                 <strong>已阻断轻量直跑：建议升格为自动化工厂蓝图</strong>
                 <p>{promotionBanner.reason}</p>
-                <code>/{promotionBanner.targetSkill}</code>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <code>/{promotionBanner.targetSkill}</code>
+                  <button
+                    type="button"
+                    className="wb-toolbar-btn wb-toolbar-btn--primary"
+                    data-loop-promote-factory=""
+                    disabled={busyAction !== null || readOnly}
+                    onClick={() => {
+                      void (async () => {
+                        setBusyAction('promote-factory');
+                        try {
+                          const res = await createFactoryBlueprintApi({
+                            workspaceId: loop.workspaceId,
+                            title: `${loop.spec.title}（工厂蓝图）`,
+                            fromLoopId: loop.id,
+                            description: `由周期循环「${loop.spec.title}」升格而来，默认草稿态，需补全五问校验并按 Start slow 分级激活。`,
+                          });
+                          useWorkbench.setState((state) => {
+                            const nextNodes = upsertFactoryPipelineCanvasNode(state.nodes, res.factory);
+                            const nextEdges = linkFactoryToSourceProvenanceEdge(state.edges, nextNodes, res.factory, id);
+                            return {
+                              nodes: nextNodes,
+                              edges: nextEdges,
+                              selectedId: res.factory.nodeId,
+                              selectedIds: [res.factory.nodeId],
+                              dirty: true,
+                              revision: state.revision + 1,
+                            };
+                          });
+                          setPromotionBanner(null);
+                          notify('success', `已升格为自动化工厂蓝图草稿「${res.factory.spec.title}」。`);
+                        } catch (error) {
+                          notify('error', error instanceof Error ? error.message : '升格为工厂蓝图失败');
+                        } finally {
+                          setBusyAction(null);
+                        }
+                      })();
+                    }}
+                  >
+                    {busyAction === 'promote-factory' ? '升格中…' : '一键升格为工厂蓝图'}
+                  </button>
+                </div>
               </div>
             ) : null}
 

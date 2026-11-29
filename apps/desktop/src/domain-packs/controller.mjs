@@ -101,6 +101,14 @@ function buildOverlayExtensionEntry(packId, manifest, versionDir) {
       }))
     : [];
 
+  const factoryTemplates = Array.isArray(manifest.factoryTemplates)
+    ? manifest.factoryTemplates.map((tpl) => ({
+        ...structuredClone(tpl),
+        status: 'draft',
+        activation_stage: 'draft',
+      }))
+    : [];
+
   const workflowHooksRes = manifest.workflowHooks
     ? validateWorkflowHooks(manifest.workflowHooks, {
         packId,
@@ -122,6 +130,7 @@ function buildOverlayExtensionEntry(packId, manifest, versionDir) {
     ledgerRoutes,
     presets,
     loopTemplates,
+    factoryTemplates,
     ...(workflowHooks ? { workflowHooks } : {}),
     protocolPresets: ext.protocolPresets && typeof ext.protocolPresets === 'object'
       ? { ...ext.protocolPresets }
@@ -133,6 +142,7 @@ function buildOverlayExtensionEntry(packId, manifest, versionDir) {
       presets: presetDescriptors,
       slashSkills,
       loopTemplates,
+      factoryTemplates,
       ...(workflowHooks ? { workflowHooks } : {}),
     },
   };
@@ -399,6 +409,7 @@ export function createDomainPackController({
         manifest.examples ||
         manifest.recordValidators ||
         manifest.loopTemplates ||
+        manifest.factoryTemplates ||
         manifest.workflowHooks
       ) {
         domainExtensions.push(buildOverlayExtensionEntry(packId, manifest, versionDir));
