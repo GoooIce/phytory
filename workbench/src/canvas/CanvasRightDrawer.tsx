@@ -36,15 +36,17 @@ import { SessionQaDrawerHistory } from './InlineSessionQaCard.tsx';
 import { SmartZoneBadge } from './SmartZoneBadge.tsx';
 import { ArchAuditPanel } from './ArchAuditPanel.tsx';
 import { LearningTrackDrawerPanel } from './LearningTrackDrawerPanel.tsx';
+import { DeliveryBriefDrawerPanel } from './PhytoryReviewDeliveryPanel.tsx';
 import { OfflineSandboxViewer } from './OfflineSandboxViewer.tsx';
 import { applySelectedAuditCandidate, shouldShowArchAuditPanel } from '../lib/phytory-arch-audit-flow.ts';
 
-export type RightDrawerTab = 'content' | 'qa' | 'audit' | 'teach' | 'charts' | 'literature' | 'review' | 'evidence' | 'execution';
+export type RightDrawerTab = 'content' | 'qa' | 'audit' | 'teach' | 'delivery' | 'charts' | 'literature' | 'review' | 'evidence' | 'execution';
 
 interface DrawerTabAvailability {
   hasQa: boolean;
   hasAudit: boolean;
   hasTeach: boolean;
+  hasDelivery: boolean;
   hasCharts: boolean;
   hasLiteratureAudits: boolean;
   hasPaperReviews: boolean;
@@ -59,11 +61,13 @@ function resolveDrawerTab(
   if (requestedTab === 'qa' && available.hasQa) return 'qa';
   if (requestedTab === 'audit' && available.hasAudit) return 'audit';
   if (requestedTab === 'teach' && available.hasTeach) return 'teach';
+  if (requestedTab === 'delivery' && available.hasDelivery) return 'delivery';
   if (requestedTab === 'charts' && available.hasCharts) return 'charts';
   if (requestedTab === 'literature' && available.hasLiteratureAudits) return 'literature';
   if (requestedTab === 'review' && available.hasPaperReviews) return 'review';
   if (requestedTab === 'evidence' && available.hasEvidence) return 'evidence';
   if (requestedTab === 'execution' && available.hasExecution) return 'execution';
+  if (available.hasDelivery && requestedTab === 'content') return 'delivery';
   if (available.hasTeach && requestedTab === 'content') return 'teach';
   return 'content';
 }
@@ -113,6 +117,11 @@ export function CanvasRightDrawer({
   const hasQa = qaRounds.length > 0;
   const hasAudit = Boolean(node.data.archAudit || node.data.sandboxPin || shouldShowArchAuditPanel(node.data));
   const hasTeach = Boolean(node.data.learningTrack);
+  const hasDelivery = Boolean(
+    node.data.phytoryPinnedArtifact?.category === 'deliveries'
+    || (typeof node.data.phytoryPinnedArtifactPath === 'string' && node.data.phytoryPinnedArtifactPath.includes('/deliveries/'))
+    || node.data.workItemProjection?.linkedArtifacts.some((a) => a.category === 'deliveries'),
+  );
   const phytoryWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
   const effectiveWorkspaceId = phytoryWorkspaceId ?? node.data.questionDraft?.workspaceId ?? null;
   const hasCharts = Array.isArray(node.data.analysisCharts) && node.data.analysisCharts.length > 0;
@@ -132,6 +141,7 @@ export function CanvasRightDrawer({
     hasQa,
     hasAudit,
     hasTeach,
+    hasDelivery,
     hasCharts,
     hasLiteratureAudits,
     hasPaperReviews,
@@ -144,13 +154,14 @@ export function CanvasRightDrawer({
       hasQa,
       hasAudit,
       hasTeach,
+      hasDelivery,
       hasCharts,
       hasLiteratureAudits,
       hasPaperReviews,
       hasEvidence,
       hasExecution,
     }));
-  }, [node.id, initialTab, hasQa, hasAudit, hasTeach, hasCharts, hasLiteratureAudits, hasPaperReviews, hasEvidence, hasExecution]);
+  }, [node.id, initialTab, hasQa, hasAudit, hasTeach, hasDelivery, hasCharts, hasLiteratureAudits, hasPaperReviews, hasEvidence, hasExecution]);
 
   return (
     <aside
@@ -293,6 +304,18 @@ export function CanvasRightDrawer({
             学习工作区
           </button>
         ) : null}
+        {hasDelivery ? (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'delivery'}
+            className={`wb-right-drawer-tab${tab === 'delivery' ? ' is-active' : ''}`}
+            data-drawer-tab="delivery"
+            onClick={() => setTab('delivery')}
+          >
+            交付摘要
+          </button>
+        ) : null}
         {hasCharts ? (
           <button
             type="button"
@@ -394,6 +417,11 @@ export function CanvasRightDrawer({
           )
         ) : tab === 'teach' && hasTeach ? (
           <LearningTrackDrawerPanel
+            node={node}
+            workspaceId={effectiveWorkspaceId}
+          />
+        ) : tab === 'delivery' && hasDelivery ? (
+          <DeliveryBriefDrawerPanel
             node={node}
             workspaceId={effectiveWorkspaceId}
           />
