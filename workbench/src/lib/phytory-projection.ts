@@ -325,7 +325,7 @@ export function mergeWorkItemProjection(
     const layout = layoutRegionChildren(regionItems, frameOrigin.x, frameOrigin.y);
     const resolvedCount = regionItems.filter(d => d.state === 'resolved').length;
     const frontierCount = regionItems.filter(d => frontierSet.has(d.id)).length;
-    const extraPanelsHeight = (effortItem?.fogItems?.length || effortItem?.outOfScopeItems?.length) ? 120 : 0;
+    const extraPanelsHeight = (effortItem?.fogItems?.length || effortItem?.outOfScopeItems?.length || effortItem?.decisionsSoFar?.length) ? 168 : 0;
 
     const regionMeta: PhytoryRegionFrameMeta = {
       regionId,
@@ -337,6 +337,7 @@ export function mergeWorkItemProjection(
       resolvedCount,
       totalCount: regionItems.length,
       frontierCount,
+      decisionsSoFar: effortItem?.decisionsSoFar ?? [],
       fogItems: effortItem?.fogItems ?? [],
       outOfScopeItems: effortItem?.outOfScopeItems ?? [],
     };
