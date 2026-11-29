@@ -13,9 +13,10 @@ import { createPortal } from 'react-dom';
 import { noteText, type StepKind, type WorkbenchNode } from '../../lib/model.ts';
 import { useZoomTier } from '../../lib/use-zoom-tier.ts';
 import { useWorkbench } from '../../store.ts';
-import { ZoomText } from '../ZoomText.tsx';
 import { Icon, type IconName } from '../icons.tsx';
 import { KIND_LABEL } from '../node-meta.ts';
+import { OverviewCardShell, type OverviewAccentTone } from './OverviewCardShell.tsx';
+import { FIXED_CARD_WIDTH, overviewCardSummary } from '../../lib/canvas-card-layout.ts';
 import type { WorkbenchCardProps } from '../types.ts';
 import { readLocalPdfReference } from '../../lib/research-pdf.ts';
 import { readResearchFileReference } from '../../lib/research-file.ts';
@@ -256,12 +257,39 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
             ? resolvedPlugin.label
             : KIND_LABEL[kind];
   const badgeTone = isExcerptCard || isPdfCard ? 'source' : kind === 'file' ? 'table' : 'note';
-  const icon = CONTENT_ICON[kind];
+  const icon: IconName = isChartExcerpt
+    ? 'chart'
+    : isTextExcerpt
+      ? 'quote'
+      : isImageExcerpt
+        ? 'crop'
+        : isPdfCard
+          ? 'book'
+          : resolvedPlugin?.kind === 'model3d'
+            ? 'cube'
+            : resolvedPlugin?.kind === 'database'
+              ? 'database'
+              : CONTENT_ICON[kind];
+  const overviewTone: OverviewAccentTone = isExcerptCard ? 'excerpt' : kind;
   const displayTitle = isChartExcerpt
     ? analysisChartTitle(excerptCharts[safeChartIndex], safeChartIndex)
     : isFolder && activeEntry
       ? activeEntry.path
       : title;
+  const noteSecondaryText = kind === 'note'
+    ? noteText(data.question).split('\n').slice(1).join(' ').trim()
+    : '';
+  const overviewSummary = overviewCardSummary(displayTitle, [
+    kind === 'note' ? (isChartExcerpt ? `${excerptCharts.length} 张图表` : noteSecondaryText) : undefined,
+    kind === 'file'
+      ? (isFolder
+          ? `${folderEntries.length} 个文件`
+          : data.workspacePath
+            ? `@${data.workspacePath}`
+            : resolvedPlugin?.label)
+      : undefined,
+    kind === 'link' ? (domainOf(data.linkUrl) || data.question) : undefined,
+  ]);
 
   const startEditingNote = () => {
     if (readOnly || !isStickyNote) return;
@@ -487,7 +515,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
       data-kind={resolvedPlugin?.kind ?? kind}
       data-node-kind={kind}
       data-node-tier={tier}
-      data-expanded={kind === 'file' ? String(expanded) : undefined}
+      data-expanded={tier === 'work' && kind === 'file' ? String(expanded) : undefined}
       role="group"
       tabIndex={kind === 'file' && expanded ? -1 : 0}
       aria-label={`${KIND_LABEL[kind]}：${title}`}
@@ -503,7 +531,8 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
       {tier === 'work' ? (
         <NodeResizer
           isVisible={selected}
-          minWidth={isChartExcerpt ? 380 : 320}
+          minWidth={FIXED_CARD_WIDTH}
+          maxWidth={FIXED_CARD_WIDTH}
           minHeight={160}
           onResizeStart={record}
           lineClassName="wb-resize-line"
@@ -511,46 +540,19 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
         />
       ) : null}
       {tier === 'overview' ? (
-        <div className="wb-plaque drag-handle">
-          <div className="wb-plaque-question wb-plaque-question--content">
-            <Icon name={icon} size={13} />
-            <span>{title}</span>
-          </div>
-          <div className="wb-plaque-takeaway">
-            <ZoomText topic={title} summary={noteBody} fallback={noteBody} />
-          </div>
-          <div className="wb-plaque-status">
-            <span className="wb-pill wb-pill--material">{badgeLabel}</span>
-          </div>
-        </div>
+        <OverviewCardShell
+          icon={icon}
+          tone={overviewTone}
+          title={displayTitle}
+          summary={overviewSummary}
+          status={kind === 'file' && data.workspacePathStatus === 'matched' ? 'done' : 'none'}
+          statusLabel={kind === 'file' && data.workspacePath ? `已匹配 @${data.workspacePath}` : undefined}
+        />
       ) : (
         <>
           <div className="wb-node-head drag-handle">
             <span className="wb-node-mark" data-tone={badgeTone} aria-hidden="true">
-              {isChartExcerpt ? (
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M3 3v18h18" />
-                  <rect x="7" y="10" width="3" height="7" rx="0.5" />
-                  <rect x="12" y="6" width="3" height="11" rx="0.5" />
-                  <rect x="17" y="13" width="3" height="4" rx="0.5" />
-                </svg>
-              ) : isTextExcerpt ? (
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M9.5 8H6a2 2 0 0 0-2 2v3a2 2 0 0 0 2 2h3v-3H7v-2h2.5V8Zm9.5 0h-3.5a2 2 0 0 0-2 2v3a2 2 0 0 0 2 2h3v-3h-2v-2H19V8Z" />
-                </svg>
-              ) : isImageExcerpt ? (
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M7 4H4v3M17 4h3v3M7 20H4v-3M17 20h3v-3" />
-                </svg>
-              ) : isPdfCard ? (
-                <Icon name="book" size={16} />
-              ) : resolvedPlugin?.kind === 'model3d' ? (
-                <Icon name="cube" size={16} />
-              ) : resolvedPlugin?.kind === 'database' ? (
-                <Icon name="database" size={16} />
-              ) : (
-                <Icon name={icon} size={16} />
-              )}
+              <Icon name={icon} size={16} />
             </span>
             <span className="wb-node-kind">{badgeLabel}</span>
             {isChartExcerpt && excerptCharts.length > 1 ? (

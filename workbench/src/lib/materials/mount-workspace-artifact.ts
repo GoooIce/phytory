@@ -160,7 +160,7 @@ export function buildWorkspaceArtifactFileNode(
   return {
     id,
     position,
-    width: 360,
+    width: 408,
     data: {
       kind: 'file',
       question: basename,
