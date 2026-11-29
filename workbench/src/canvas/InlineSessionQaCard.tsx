@@ -108,6 +108,27 @@ function ActiveRoundForm({
                   {rec.rationale ? <span> — {rec.rationale}</span> : null}
                 </div>
               ) : null}
+              {question.domainProposals && question.domainProposals.length > 0 ? (
+                <div className="wb-qa-domain-preview" data-qa-domain-preview={question.id}>
+                  {question.domainProposals.map((prop, pIdx) => (
+                    <div key={prop.id ?? `${question.id}-dp-${pIdx}`}>
+                      <div className="wb-qa-domain-preview-head">
+                        {prop.target === 'glossary'
+                          ? `拟沉淀术语：${prop.term ?? ''}`
+                          : `拟记录 ADR：${prop.adrTitle ?? ''}`}
+                      </div>
+                      <div>
+                        {prop.target === 'glossary' ? prop.definition : prop.adrDecision}
+                      </div>
+                      {prop.target === 'glossary' && prop.avoid && (Array.isArray(prop.avoid) ? prop.avoid.length > 0 : Boolean(prop.avoid)) ? (
+                        <div className="wb-qa-domain-preview-avoid">
+                          _Avoid_: {Array.isArray(prop.avoid) ? prop.avoid.join('、') : prop.avoid}
+                        </div>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              ) : null}
               {question.options && question.options.length > 0 ? (
                 <div className="wb-qa-options">
                   {question.options.map((option) => {

@@ -56,6 +56,17 @@ export interface WorkItemRecord {
   redReproRecorded?: boolean;
   destination?: string | null;
   verificationSeam?: string | null;
+  decisionType?: 'grilling' | 'research' | 'prototype' | 'task' | null;
+  executionMode?: 'hitl' | 'afk' | null;
+  researchPath?: string | null;
+  decisionsSoFar?: Array<{
+    workItemId: string;
+    title: string;
+    decisionType: 'grilling' | 'research' | 'prototype' | 'task';
+    summary: string;
+    researchPath?: string;
+    resolvedAt: string;
+  }>;
   fogItems?: Array<{ id: string; text: string }>;
   outOfScopeItems?: Array<{ id: string; text: string }>;
   triageMeta?: TriageItemMeta | null;

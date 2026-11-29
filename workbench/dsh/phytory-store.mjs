@@ -37,6 +37,11 @@ import {
   slugifyWorkItemTitle,
   validateWorkItemFrontmatter,
 } from '../../packages/workbench-protocols/src/phytory-work-contract.mjs'
+import {
+  isValidDecisionExecutionMode,
+  isValidDecisionType,
+  normalizeDecisionsSoFar,
+} from '../../packages/workbench-protocols/src/phytory-wayfinder-contract.mjs'
 import { HostRouteError } from './host-utils.mjs'
 
 const execFileAsync = promisify(execFile)
@@ -345,6 +350,10 @@ function buildWorkItemRecord(fm, body, relativePath, inferred, etag, mtimeMs) {
     ...(typeof fm.red_repro_recorded === 'boolean' ? { redReproRecorded: fm.red_repro_recorded } : {}),
     ...(typeof fm.destination === 'string' ? { destination: fm.destination } : {}),
     ...(typeof fm.verification_seam === 'string' ? { verificationSeam: fm.verification_seam } : {}),
+    ...(isValidDecisionType(fm.decision_type) ? { decisionType: fm.decision_type } : {}),
+    ...(isValidDecisionExecutionMode(fm.execution_mode) ? { executionMode: fm.execution_mode } : {}),
+    ...(typeof fm.research_path === 'string' && fm.research_path.trim() ? { researchPath: fm.research_path.trim() } : {}),
+    ...(Array.isArray(fm.decisions_so_far) ? { decisionsSoFar: normalizeDecisionsSoFar(fm.decisions_so_far) } : {}),
     ...(normalizeStructuredItems(fm.fog_items) ? { fogItems: normalizeStructuredItems(fm.fog_items) } : {}),
     ...(normalizeStructuredItems(fm.out_of_scope_items) ? { outOfScopeItems: normalizeStructuredItems(fm.out_of_scope_items) } : {}),
     ...(triageMeta ? { triageMeta } : {}),
@@ -752,6 +761,10 @@ export async function createWorkItem(workspaceRoot, input) {
       ...(typeof input.redReproRecorded === 'boolean' ? { red_repro_recorded: input.redReproRecorded } : {}),
       ...(typeof input.destination === 'string' && input.destination.trim() ? { destination: input.destination.trim() } : {}),
       ...(typeof input.verificationSeam === 'string' && input.verificationSeam.trim() ? { verification_seam: input.verificationSeam.trim() } : {}),
+      ...(isValidDecisionType(input.decisionType) ? { decision_type: input.decisionType } : {}),
+      ...(isValidDecisionExecutionMode(input.executionMode) ? { execution_mode: input.executionMode } : {}),
+      ...(typeof input.researchPath === 'string' && input.researchPath.trim() ? { research_path: input.researchPath.trim() } : {}),
+      ...(Array.isArray(input.decisionsSoFar) ? { decisions_so_far: normalizeDecisionsSoFar(input.decisionsSoFar) } : {}),
       ...(Array.isArray(input.fogItems) ? { fog_items: input.fogItems } : {}),
       ...(Array.isArray(input.outOfScopeItems) ? { out_of_scope_items: input.outOfScopeItems } : {}),
       ...(isPlainObject(input.extensions) && Object.keys(input.extensions).length > 0
@@ -904,6 +917,31 @@ export async function updateWorkItem(workspaceRoot, workItemId, patch) {
     if (patch.redReproRecorded !== undefined) nextFm.red_repro_recorded = Boolean(patch.redReproRecorded)
     if (patch.destination !== undefined) nextFm.destination = patch.destination
     if (patch.verificationSeam !== undefined) nextFm.verification_seam = patch.verificationSeam
+    if (patch.decisionType !== undefined) {
+      if (patch.decisionType === null || patch.decisionType === '') {
+        delete nextFm.decision_type
+      } else if (isValidDecisionType(patch.decisionType)) {
+        nextFm.decision_type = patch.decisionType
+      } else {
+        throw new HostRouteError(400, `无效的决策票类型：${String(patch.decisionType)}`)
+      }
+    }
+    if (patch.executionMode !== undefined) {
+      if (patch.executionMode === null || patch.executionMode === '') {
+        delete nextFm.execution_mode
+      } else if (isValidDecisionExecutionMode(patch.executionMode)) {
+        nextFm.execution_mode = patch.executionMode
+      } else {
+        throw new HostRouteError(400, `无效的执行模式：${String(patch.executionMode)}`)
+      }
+    }
+    if (patch.researchPath !== undefined) {
+      if (patch.researchPath === null || patch.researchPath === '') delete nextFm.research_path
+      else nextFm.research_path = String(patch.researchPath).trim()
+    }
+    if (patch.decisionsSoFar !== undefined) {
+      nextFm.decisions_so_far = normalizeDecisionsSoFar(patch.decisionsSoFar)
+    }
     if (patch.fogItems !== undefined) nextFm.fog_items = patch.fogItems
     if (patch.outOfScopeItems !== undefined) nextFm.out_of_scope_items = patch.outOfScopeItems
     if (kind === 'triage' && patch.triageMeta !== undefined) {
