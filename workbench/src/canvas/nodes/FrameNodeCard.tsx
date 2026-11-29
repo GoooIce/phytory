@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
-import { NodeResizer } from '@xyflow/react';
+import { Handle, NodeResizer, Position } from '@xyflow/react';
 import { useZoomTier } from '../../lib/use-zoom-tier.ts';
 import { useWorkbench } from '../../store.ts';
 import { Icon } from '../icons.tsx';
 import { FRAME_COLORS, frameColorClass } from '../node-meta.ts';
 import type { WorkbenchCardProps } from '../types.ts';
+import { SpecRegionHeader, SpecRegionWorkflowPanel } from '../PhytorySpecTicketsPanel.tsx';
 import { WayfinderBottomPanels, WayfinderOverviewHeader } from '../WayfinderMapPanels.tsx';
 
 export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
@@ -14,6 +15,7 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const updateNodeData = useWorkbench((state) => state.updateNodeData);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(data.question);
+  const [specQuizOpen, setSpecQuizOpen] = useState(false);
 
   useEffect(() => {
     if (!editing) setDraft(data.question);
@@ -70,6 +72,12 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
         }
       }}
     >
+      {region ? (
+        <>
+          <Handle type="target" position={Position.Left} id="in" isConnectable={false} className="wb-handle wb-handle--anchor wb-handle--anchor-left" />
+          <Handle type="source" position={Position.Right} id="out" isConnectable={false} className="wb-handle wb-handle--anchor wb-handle--anchor-right" />
+        </>
+      ) : null}
       <NodeResizer
         isVisible={selected && tier === 'work'}
         minWidth={280}
@@ -163,37 +171,40 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
       </div>
       {region && region.kind === 'effort' ? (
         <WayfinderOverviewHeader region={region} tier={tier} />
+      ) : region && region.kind === 'spec' ? (
+        <SpecRegionHeader
+          region={region}
+          tier={tier}
+          quizOpen={specQuizOpen}
+          onToggleQuiz={() => setSpecQuizOpen((prev) => !prev)}
+        />
       ) : region && tier === 'work' ? (
         <div className="wb-frame-region-strip nodrag" data-phytory-region-strip={region.kind}>
           <div className="wb-frame-region-summary">
-            {region.kind === 'spec' ? (
-              <>
-                <span className="wb-work-chip wb-work-chip--done">{region.specState ?? 'draft'}</span>
-                {region.verificationSeam ? <span><strong>验证接缝：</strong>{region.verificationSeam}</span> : null}
-                <span className="wb-work-chip wb-work-chip--neutral">完成 {region.resolvedCount}/{region.totalCount}</span>
-                <span className="wb-work-chip wb-work-chip--frontier">前沿 {region.frontierCount}</span>
-              </>
-            ) : (
-              <>
-                <span className="wb-work-chip wb-work-chip--neutral">共 {region.totalCount} 项</span>
-                <span className="wb-work-chip wb-work-chip--frontier">活跃 {region.frontierCount}</span>
-                {region.kind === 'triage' ? (
-                  <button
-                    type="button"
-                    className="wb-triage-btn wb-triage-btn--amber nodrag nopan"
-                    data-triage-region-create=""
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      useWorkbench.getState().openTriageCreatePrompt();
-                    }}
-                  >
-                    + 新建接诊单
-                  </button>
-                ) : null}
-              </>
-            )}
+            <span className="wb-work-chip wb-work-chip--neutral">共 {region.totalCount} 项</span>
+            <span className="wb-work-chip wb-work-chip--frontier">活跃 {region.frontierCount}</span>
+            {region.kind === 'triage' ? (
+              <button
+                type="button"
+                className="wb-triage-btn wb-triage-btn--amber nodrag nopan"
+                data-triage-region-create=""
+                onClick={(event) => {
+                  event.stopPropagation();
+                  useWorkbench.getState().openTriageCreatePrompt();
+                }}
+              >
+                + 新建接诊单
+              </button>
+            ) : null}
           </div>
         </div>
+      ) : null}
+      {region && region.kind === 'spec' && tier === 'work' ? (
+        <SpecRegionWorkflowPanel
+          region={region}
+          quizOpen={specQuizOpen}
+          onCloseQuiz={() => setSpecQuizOpen(false)}
+        />
       ) : null}
       <div className="wb-frame-body" />
       {region && region.kind === 'effort' && tier === 'work' ? (

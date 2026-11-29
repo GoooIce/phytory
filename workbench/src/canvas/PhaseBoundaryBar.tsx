@@ -7,6 +7,8 @@ import {
 } from '../lib/smart-zone.ts';
 import { openBranchDraft, openThoughtDraft } from '../lib/canvas-branch-references.ts';
 import { dispatchSubagent } from '../lib/host-bridge.ts';
+import { createHandoffPacketApi } from '../lib/phytory-handoff-client.ts';
+import { inheritedCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
 import { useWorkbench } from '../store.ts';
 
 /**
@@ -64,23 +66,49 @@ export function PhaseBoundaryBar({
       return;
     }
     if (optionId === 'handoff') {
-      const nextId = openBranchDraft(nodeId);
-      if (nextId) {
-        const nextNode = useWorkbench.getState().nodes.find((n) => n.id === nextId);
-        if (nextNode?.data.questionDraft) {
-          wb.updateNodeData(nextId, {
-            question: '/handoff 生成便携交接包并准备 Fresh 顶层会话续跑',
-            questionDraft: {
-              ...nextNode.data.questionDraft,
+      const wsId = wb.phytoryWorkspaceId
+        || (wb.projectId ? inheritedCanvasWorkspace(wb.projectId, [nodeId], wb.nodes) : null);
+      try {
+        const res = await createHandoffPacketApi({
+          workspaceId: wsId,
+          sourceNodeId: nodeId,
+          sourceSessionId: node.data.dshSessionId ?? node.data.researchSessionId ?? null,
+          title: `阶段边界交接：${(node.data.question || node.data.summary || '当前会话').slice(0, 48)}`,
+          summary: (node.data.response || node.data.summary || node.data.question || '阶段已收口，准备换窗续跑').slice(0, 600),
+          currentState: ['阶段边界已收口'],
+          nextSteps: ['在干净的 Fresh 窗口继续下一阶段'],
+          pointers: [
+            { label: '来源节点', ref: nodeId, kind: 'node' },
+            ...(wsId ? [{ label: '工作区百科索引', ref: '.phytory/wiki/index.md', kind: 'wiki' as const }] : []),
+          ],
+          suggestedSkills: [{ skill: 'ask-phytory', reason: '按下一阶段目标路由直达入口' }],
+        });
+        wb.updateNodeData(nodeId, {
+          handoffPacket: res.packet,
+          handoffMarkdown: res.markdown,
+          phaseBoundaryDismissed: true,
+        }, false);
+        notify('success', `已生成脱敏交接包（${res.relativePath ?? res.exportPath}），可一键拉起 Fresh 顶层会话或导出。`);
+        return;
+      } catch {
+        const nextId = openBranchDraft(nodeId);
+        if (nextId) {
+          const nextNode = useWorkbench.getState().nodes.find((n) => n.id === nextId);
+          if (nextNode?.data.questionDraft) {
+            wb.updateNodeData(nextId, {
               question: '/handoff 生成便携交接包并准备 Fresh 顶层会话续跑',
-              branchDraftText: '/handoff 生成便携交接包并准备 Fresh 顶层会话续跑',
-            },
-          }, false);
+              questionDraft: {
+                ...nextNode.data.questionDraft,
+                question: '/handoff 生成便携交接包并准备 Fresh 顶层会话续跑',
+                branchDraftText: '/handoff 生成便携交接包并准备 Fresh 顶层会话续跑',
+              },
+            }, false);
+          }
         }
+        notify('info', '已预填 /handoff 交接草稿。');
+        wb.updateNodeData(nodeId, { phaseBoundaryDismissed: true }, false);
+        return;
       }
-      notify('info', '已预填 /handoff 交接草稿。');
-      wb.updateNodeData(nodeId, { phaseBoundaryDismissed: true }, false);
-      return;
     }
     if (optionId === 'subagent') {
       try {

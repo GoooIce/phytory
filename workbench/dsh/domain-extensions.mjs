@@ -40,6 +40,13 @@ function normalizeExtensions(rawList, prefix) {
       presets: Array.isArray(item.presets)
         ? item.presets.filter(preset => typeof preset === 'string' && preset.trim())
         : [],
+      ...(Array.isArray(item.loopTemplates) && item.loopTemplates.length > 0
+        ? {
+            loopTemplates: item.loopTemplates.filter(
+              tpl => tpl && typeof tpl === 'object' && typeof tpl.id === 'string',
+            ),
+          }
+        : {}),
       protocolPresets: item.protocolPresets && typeof item.protocolPresets === 'object' && !Array.isArray(item.protocolPresets)
         ? Object.fromEntries(
             Object.entries(item.protocolPresets).filter(

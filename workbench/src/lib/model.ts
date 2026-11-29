@@ -21,11 +21,19 @@ import type {
   WorkItemRecord,
 } from '../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
 import type { PhytoryRouteCardPayload } from '../../../packages/workbench-protocols/src/phytory-route-contract.mjs';
+import type {
+  HandoffPacket,
+  WaitWhatExplanationResult,
+} from '../../../packages/workbench-protocols/src/phytory-handoff-contract.mjs';
+import type { ChiefOfStaffState } from '../../../packages/workbench-protocols/src/phytory-chief-contract.mjs';
+import type { PeriodicLoopCardState } from '../../../packages/workbench-protocols/src/phytory-loops-contract.mjs';
 import type { DomainDocReceipt } from '../../../packages/workbench-protocols/src/phytory-domain-docs.mjs';
 import type { DecisionSoFarEntry } from '../../../packages/workbench-protocols/src/phytory-wayfinder-contract.mjs';
+import type { HandedOffSpecPointer } from '../../../packages/workbench-protocols/src/phytory-spec-tickets-contract.mjs';
 import type { DomainDocConflictBlockState } from './domain-model-session.ts';
 import type { ArchAuditNodeState, PinnedOfflineSandboxData } from './phytory-arch-audit-flow.ts';
 import type { SessionQaRound } from './session-qa-rounds.ts';
+import type { WritingTrilogyNodeMeta } from './phytory-writing.ts';
 
 export interface WorkItemProjectionPayload {
   item: WorkItemRecord;
@@ -47,6 +55,13 @@ export interface PhytoryRegionFrameMeta {
   destination?: string | null;
   specState?: string | null;
   verificationSeam?: string | null;
+  verificationSeamConfirmed?: boolean;
+  sourceMode?: 'session' | 'map' | null;
+  sourceEffortId?: string | null;
+  sourceEffortSlug?: string | null;
+  sourceNodeId?: string | null;
+  partialSpec?: boolean;
+  handedOffSpecs?: HandedOffSpecPointer[];
   resolvedCount: number;
   totalCount: number;
   frontierCount: number;
@@ -211,15 +226,26 @@ export interface WorkbenchNodeData {
   sandboxPin?: PinnedOfflineSandboxData | null;
   phaseBoundaryReady?: boolean;
   phaseBoundaryDismissed?: boolean;
+  /** Spec #33 / Ticket #48: zero-disk `/wait-what`, redacted `/handoff`, and pinned `/chief-of-staff` state. */
+  learningTrackSlug?: string;
+  waitWhatResult?: WaitWhatExplanationResult;
+  handoffPacket?: HandoffPacket;
+  handoffMarkdown?: string;
+  chiefOfStaff?: ChiefOfStaffState;
+  /** Spec #33 / Ticket #50 / ADR-0006: non-blocking `/loop-me` Periodic Loop card state (outside work-item DAG). */
+  periodicLoop?: PeriodicLoopCardState;
   /** Spec #33 / ADR-0003: persisted view-only foreign keys (never Markdown truth). */
   workItemId?: string;
   phytoryRegionId?: string;
   phytoryPinnedArtifactPath?: string;
   /** Spec #33 / ADR-0003: in-memory hydrated projections stripped on snapshot persistence. */
   workItemProjection?: WorkItemProjectionPayload;
+  workItemAutoPos?: { x: number; y: number };
   phytoryRegion?: PhytoryRegionFrameMeta;
   workItemParseError?: WorkItemParseError;
   phytoryPinnedArtifact?: CollaborationArtifactRecord;
+  /** Spec #33 / Ticket #49 / ADR-0006: Writing Trilogy metadata (never enters work-item DAG). */
+  writingTrilogy?: WritingTrilogyNodeMeta;
 }
 
 export interface WorkbenchNode {
@@ -596,9 +622,16 @@ function nodeData(data: RawRecord): WorkbenchNodeData {
     ...(Array.isArray(data.sessionQaRounds) ? { sessionQaRounds: data.sessionQaRounds as SessionQaRound[] } : {}),
     ...(typeof data.phaseBoundaryReady === 'boolean' ? { phaseBoundaryReady: data.phaseBoundaryReady } : {}),
     ...(typeof data.phaseBoundaryDismissed === 'boolean' ? { phaseBoundaryDismissed: data.phaseBoundaryDismissed } : {}),
+    ...(text(data.learningTrackSlug) === null ? {} : { learningTrackSlug: text(data.learningTrackSlug) as string }),
+    ...(asRecord(data.waitWhatResult) !== null ? { waitWhatResult: data.waitWhatResult as unknown as WaitWhatExplanationResult } : {}),
+    ...(asRecord(data.handoffPacket) !== null ? { handoffPacket: data.handoffPacket as unknown as HandoffPacket } : {}),
+    ...(typeof data.handoffMarkdown === 'string' ? { handoffMarkdown: data.handoffMarkdown } : {}),
+    ...(asRecord(data.chiefOfStaff) !== null ? { chiefOfStaff: data.chiefOfStaff as unknown as ChiefOfStaffState } : {}),
+    ...(asRecord(data.periodicLoop) !== null ? { periodicLoop: data.periodicLoop as unknown as PeriodicLoopCardState } : {}),
     ...(text(data.workItemId) === null ? {} : { workItemId: text(data.workItemId) as string }),
     ...(text(data.phytoryRegionId) === null ? {} : { phytoryRegionId: text(data.phytoryRegionId) as string }),
     ...(text(data.phytoryPinnedArtifactPath) === null ? {} : { phytoryPinnedArtifactPath: text(data.phytoryPinnedArtifactPath) as string }),
+    ...(asRecord(data.writingTrilogy) ? { writingTrilogy: data.writingTrilogy as WritingTrilogyNodeMeta } : {}),
   };
 }
 

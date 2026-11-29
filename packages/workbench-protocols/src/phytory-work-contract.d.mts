@@ -1,4 +1,6 @@
+import type { DiagnosticLoopState } from './phytory-diagnostics-contract.mjs';
 import type { TriageItemMeta } from './phytory-triage-contract.mjs';
+import type { HandedOffSpecPointer } from './phytory-spec-tickets-contract.mjs';
 
 export const PHYTORY_WORK_SCHEMA_VERSION: 1;
 export const PHYTORY_WORK_API_BASE: '/thoughtdag/api/phytory';
@@ -54,8 +56,21 @@ export interface WorkItemRecord {
   pauseReason?: string | null;
   brakeStage?: string | null;
   redReproRecorded?: boolean;
+  diagnostic?: DiagnosticLoopState;
   destination?: string | null;
   verificationSeam?: string | null;
+  verificationSeamConfirmed?: boolean;
+  verificationSeamConfirmedAt?: string | null;
+  verificationSeamRounds?: number;
+  sourceMode?: 'session' | 'map' | null;
+  sourceEffortId?: string | null;
+  sourceEffortSlug?: string | null;
+  sourceNodeId?: string | null;
+  partialSpec?: boolean;
+  sourceDecisionIds?: string[];
+  sourceResearchPaths?: string[];
+  sourcePrototypeRefs?: string[];
+  handedOffSpecs?: HandedOffSpecPointer[];
   decisionType?: 'grilling' | 'research' | 'prototype' | 'task' | null;
   executionMode?: 'hitl' | 'afk' | null;
   researchPath?: string | null;
