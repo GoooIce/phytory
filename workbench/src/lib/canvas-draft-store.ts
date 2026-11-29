@@ -1,7 +1,8 @@
 import { useWorkbench } from '../store.ts';
 import { decodeGraph } from './model.ts';
-import { inspectCanvasDraft, type CanvasQuestionDraft } from './canvas-drafts.ts';
+import { inspectCanvasDraft, prepareCanvasDraft, type CanvasQuestionDraft } from './canvas-drafts.ts';
 import { isExecutionContextEdge } from './execution-context.ts';
+import { datasetVersion } from './host-bridge.ts';
 
 /** Save through the existing store/persistence owner. This never allocates a
  * host session. The caller has already shown contextText and reconciled changes. */
@@ -42,4 +43,132 @@ export function saveCanvasQuestionDraft(draft: CanvasQuestionDraft, options: { p
     selectedId: updated.id, selectedIds: [updated.id], selectedEdgeId: null,
   });
   useWorkbench.getState().focusNode(updated.id, { draftInput: options.focusDraftInput });
+}
+
+/** G3: Refresh upstream context snapshots & compiled prompt text in place on an
+ * unsent draft while preserving the user's handwritten question verbatim. */
+export function syncCanvasDraftContext(nodeId: string): CanvasQuestionDraft | null {
+  const state = useWorkbench.getState();
+  if (state.readOnly || state.switchingProject || state.source !== 'project' || !state.projectId) {
+    return null;
+  }
+  const node = state.nodes.find(item => item.id === nodeId);
+  const draft = node?.data.questionDraft;
+  if (!node || !draft || draft.projectId !== state.projectId || node.data.canvasExecution || node.data.researchDelivery) {
+    return null;
+  }
+  if ('branchSendIntent' in draft && draft.branchSendIntent) return null;
+  const now = new Date().toISOString();
+  const refreshed = prepareCanvasDraft({
+    ...draft,
+    baseDraft: draft,
+    nodes: state.nodes,
+    edges: state.edges,
+    now,
+  });
+  if (draft.branchDraftText !== undefined) {
+    refreshed.branchDraftText = draft.branchDraftText;
+  }
+  useWorkbench.setState({
+    nodes: state.nodes.map(item => item.id !== nodeId ? item : {
+      ...item,
+      data: {
+        ...item.data,
+        question: refreshed.question,
+        questionDraft: refreshed,
+        modifiedAt: refreshed.updatedAt,
+      },
+    }),
+    dirty: true,
+    revision: state.revision + 1,
+  });
+  return refreshed;
+}
+
+/** G5: Fetch the current dataset version and apply it in place on an unsent
+ * research draft (also refreshing upstream context), never wiping draft config on failure. */
+export async function fetchAndApplyDraftDatasetVersion(
+  nodeId: string,
+  fetchVersion: () => Promise<string | null> = datasetVersion,
+): Promise<{ ok: true; datasetVersion: string; draft: CanvasQuestionDraft } | { ok: false; error: string }> {
+  const initial = useWorkbench.getState();
+  if (initial.readOnly || initial.switchingProject || initial.source !== 'project' || !initial.projectId) {
+    return { ok: false, error: '当前画布不可编辑，无法更新数据版本。' };
+  }
+  const initialProjectId = initial.projectId;
+  const initialNode = initial.nodes.find(item => item.id === nodeId);
+  const initialDraft = initialNode?.data.questionDraft;
+  if (!initialNode || !initialDraft || initialDraft.projectId !== initialProjectId
+    || initialNode.data.canvasExecution || initialNode.data.researchDelivery) {
+    return { ok: false, error: '当前草稿已进入执行或不存在，无法读取数据版本。' };
+  }
+  if ('branchSendIntent' in initialDraft && initialDraft.branchSendIntent) {
+    return { ok: false, error: '请先取消等待发送，再读取数据版本。' };
+  }
+  if (Object.hasOwn(initialDraft.composition, 'hypothesisScope')) {
+    return { ok: false, error: '账本研究草稿固定沿用原冻结数据版本，不会自动替换。' };
+  }
+  if (initialDraft.researchRevision?.verification) {
+    return { ok: false, error: '核验分支固定绑定原配对证据的数据版本，不会自动替换。' };
+  }
+
+  let fetched: string | null = null;
+  try {
+    fetched = await fetchVersion();
+  } catch (caught) {
+    const detail = caught instanceof Error ? caught.message : String(caught);
+    return { ok: false, error: `读取当前数据版本失败（${detail}），原草稿配置已保留，请重试。` };
+  }
+
+  const liveVersion = typeof fetched === 'string' ? fetched.trim() : '';
+  if (!liveVersion || liveVersion === 'not_recorded') {
+    return { ok: false, error: '未能读取到当前数据版本，原草稿配置已保留，请重试。' };
+  }
+
+  const latest = useWorkbench.getState();
+  if (latest.readOnly || latest.switchingProject || latest.source !== 'project' || latest.projectId !== initialProjectId) {
+    return { ok: false, error: '画布已切换，未修改原草稿。' };
+  }
+  const node = latest.nodes.find(item => item.id === nodeId);
+  const draft = node?.data.questionDraft;
+  if (!node || !draft || draft.projectId !== initialProjectId || node.data.canvasExecution || node.data.researchDelivery) {
+    return { ok: false, error: '草稿状态已变化，请重新检查。' };
+  }
+  if ('branchSendIntent' in draft && draft.branchSendIntent) {
+    return { ok: false, error: '请先取消等待发送，再读取数据版本。' };
+  }
+
+  const updated = prepareCanvasDraft({
+    ...draft,
+    baseDraft: draft,
+    nodes: latest.nodes,
+    edges: latest.edges,
+    composition: { ...draft.composition, datasetVersion: liveVersion },
+    now: new Date().toISOString(),
+  });
+  if (draft.branchDraftText !== undefined) {
+    updated.branchDraftText = draft.branchDraftText;
+  }
+  const exampleRaw = node.data.researchCanvasExample as { fixture?: unknown; native?: unknown } | undefined;
+  const isExample = exampleRaw?.fixture === true;
+  if (isExample || draft.exampleVersionRequired) {
+    updated.exampleVersionRequired = true;
+    updated.exampleConfirmedDatasetVersion = liveVersion;
+  }
+
+  useWorkbench.setState({
+    nodes: latest.nodes.map(item => item.id !== nodeId ? item : {
+      ...item,
+      data: {
+        ...item.data,
+        question: updated.question,
+        questionDraft: updated,
+        modifiedAt: updated.updatedAt,
+        ...(isExample ? { researchCanvasExample: { ...exampleRaw, native: true } } : {}),
+      },
+    }),
+    dirty: true,
+    revision: latest.revision + 1,
+  });
+  return { ok: true, datasetVersion: liveVersion, draft: updated };
 }
