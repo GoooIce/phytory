@@ -12,6 +12,7 @@ import { Icon } from './icons.tsx';
 import { ResearchCanvasDraftInput } from './ResearchCanvasDraftInput.tsx';
 import { FrozenTableCitationsView, ResearchSubmissionSnapshotView } from './ResearchSubmissionSnapshot.tsx';
 import { isInlineConsultationDraft } from '../lib/canvas-branch-references.ts';
+import { inspectCanvasDraft } from '../lib/canvas-drafts.ts';
 import { isScientificPreset } from '../lib/dsh-canvas-session.ts';
 import { summarizeMaterialContext } from '../lib/materials/context-summary.ts';
 import { isContentKind } from '../lib/model.ts';
@@ -60,6 +61,10 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
     : null;
 
   const draftPreview = (draft.branchDraftText ?? '').trim() || title || '待发送草稿';
+  const draftInspection = !sent && !identityMismatch && projectId
+    ? inspectCanvasDraft(draft, { projectId, requestId: id, nodes, edges })
+    : null;
+  const upstreamStale = Boolean(draftInspection?.upstreamUpdated && draftInspection.blockingIssues.length === 0);
 
   return (
     <div
@@ -94,6 +99,7 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
           <div className="wb-plaque-takeaway">{draftPreview}</div>
           <div className="wb-plaque-status">
             <span className="wb-pill wb-pill--pending">{sent ? '已发送' : sending ? '发送中' : '草稿'}</span>
+            {upstreamStale ? <span className="wb-pill wb-pill--stale" data-draft-upstream-stale-badge="">上游已更新</span> : null}
           </div>
         </div>
       ) : (
@@ -106,6 +112,7 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
         </span>
         <span className={`wb-dsh-mode-tag${isScientificPreset(activePreset) ? ' is-research' : ''}`}>{presetBadge}</span>
         {sent ? <span className="wb-dsh-status-pill is-running">已发送</span> : null}
+        {!sent && upstreamStale ? <span className="wb-pill wb-pill--stale" data-draft-upstream-stale-badge="">上游已更新</span> : null}
         <span className="wb-spacer" />
         {sent ? (
           <button
@@ -139,6 +146,11 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
       <div className="wb-canvas-draft-body">
         {verification ? <p data-verification-summary=""><strong>{verification.label}</strong></p> : null}
         {!inlineDraft ? <p data-canvas-draft-goal="">{title}</p> : null}
+        {!inlineDraft && upstreamStale ? (
+          <p className="wb-draft-upstream-hint" role="status" data-draft-upstream-stale={id}>
+            上游已更新：打开执行详情点击「同步最新上下文并发送」将自动刷新上下文并保留问题正文。
+          </p>
+        ) : null}
         <ResearchCanvasDraftInput nodeId={id} />
         {usedSummary?.caption ? (
           <p className="wb-context-caption contextCaption" data-context-anchor="used">{usedSummary.caption}</p>
