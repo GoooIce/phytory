@@ -1,0 +1,288 @@
+/* Dedicated styles for /triage intake dialog, 5-step workflow panel, and exit transition bar (Ticket #38). */
+
+.wb-triage-panel {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.35);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wb-triage-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.wb-triage-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.wb-triage-badge--bug {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.wb-triage-badge--enhancement {
+  background: #dbeafe;
+  color: #1e40af;
+}
+
+.wb-triage-badge--research-lead {
+  background: #ede9fe;
+  color: #5b21b6;
+}
+
+.wb-triage-badge--brief-ok {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.wb-triage-badge--brief-missing {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.wb-triage-badge--closed {
+  background: #e2e8f0;
+  color: #334155;
+}
+
+.wb-triage-badge--oos {
+  background: #ffedd5;
+  color: #9a3412;
+}
+
+.wb-triage-hint-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  color: #78350f;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.wb-triage-hint-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.wb-triage-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wb-triage-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  background: #ffffff;
+  color: #1e293b;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.wb-triage-btn:hover:not(:disabled) {
+  background: #f8fafc;
+  border-color: #94a3b8;
+}
+
+.wb-triage-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.wb-triage-btn--primary {
+  background: #4f46e5;
+  border-color: #4f46e5;
+  color: #ffffff;
+}
+
+.wb-triage-btn--primary:hover:not(:disabled) {
+  background: #4338ca;
+  border-color: #4338ca;
+}
+
+.wb-triage-btn--amber {
+  background: #fef3c7;
+  border-color: #f59e0b;
+  color: #92400e;
+}
+
+.wb-triage-btn--amber:hover:not(:disabled) {
+  background: #fde68a;
+}
+
+.wb-triage-notes-box {
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  font-size: 11.5px;
+  color: #334155;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wb-triage-notes-box strong {
+  color: #0f172a;
+}
+
+.wb-triage-notes-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wb-triage-workflow {
+  padding: 10px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.wb-triage-step {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(203, 213, 225, 0.6);
+}
+
+.wb-triage-step:last-child {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.wb-triage-step-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.wb-triage-dedup-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wb-triage-dedup-group {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #ffffff;
+  border: 1px solid rgba(203, 213, 225, 0.7);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.wb-triage-dedup-group.is-alert {
+  border-color: #f59e0b;
+  background: #fffbeb;
+}
+
+.wb-triage-dedup-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: #475569;
+}
+
+.wb-triage-dedup-item {
+  font-size: 11px;
+  color: #1e293b;
+  line-height: 1.4;
+}
+
+.wb-triage-dedup-empty {
+  font-size: 11px;
+  color: #64748b;
+}
+
+.wb-triage-recommendation {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #eef2ff;
+  border: 1px solid #c7d2fe;
+  color: #312e81;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.wb-triage-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  color: #334155;
+}
+
+.wb-triage-field input,
+.wb-triage-field select,
+.wb-triage-field textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  font-family: inherit;
+  font-size: 12px;
+  padding: 5px 7px;
+}
+
+.wb-triage-field-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.wb-triage-policy-note {
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.wb-triage-policy-note--write-oos {
+  background: #ffedd5;
+  color: #9a3412;
+  border: 1px solid #fdba74;
+}
+
+.wb-triage-policy-note--no-oos {
+  background: #dcfce7;
+  color: #166534;
+  border: 1px solid #86efac;
+}
+
+.wb-triage-create-dialog {
+  width: min(520px, 92vw);
+}

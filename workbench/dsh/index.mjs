@@ -15,6 +15,7 @@ import { buildAnalysisChartTool } from './analysis-chart-tool.mjs';
 import { buildStatChartTool } from './stat-chart-tool.mjs';
 import { registerSkillsRoutes } from './skills.mjs';
 import { registerPhytoryWork } from './phytory-work.mjs';
+import { registerPhytoryTriage } from './phytory-triage.mjs';
 import { registerPhytoryRouterTool } from './phytory-router-tool.mjs';
 import { registerSubagentRoutes } from './subagents.mjs';
 import { registerSessionStreamRoutes } from './session-stream.mjs';
@@ -59,6 +60,7 @@ export async function apply(ctx, config) {
   registerDomainExtensions(ctx, config);
   registerWorkbenchState(ctx, config);
   registerPhytoryWork(ctx, config);
+  registerPhytoryTriage(ctx, config);
   registerSubagentRoutes(ctx, config);
   registerSessionStreamRoutes(ctx, config);
   if (config?.taskControl === true) registerResearchTasks(ctx, config);

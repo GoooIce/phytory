@@ -1,3 +1,5 @@
+import type { TriageItemMeta } from './phytory-triage-contract.mjs';
+
 export const PHYTORY_WORK_SCHEMA_VERSION: 1;
 export const PHYTORY_WORK_API_BASE: '/thoughtdag/api/phytory';
 export const PHYTORY_GITIGNORE_CONTENT: string;
@@ -56,6 +58,7 @@ export interface WorkItemRecord {
   verificationSeam?: string | null;
   fogItems?: Array<{ id: string; text: string }>;
   outOfScopeItems?: Array<{ id: string; text: string }>;
+  triageMeta?: TriageItemMeta | null;
   extensions: Record<string, unknown>;
   body: string;
   etag: string;

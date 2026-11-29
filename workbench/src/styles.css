@@ -1,5 +1,6 @@
 @import './evidence/current-relation-reading.css';
 @import './canvas/research-canvas-examples.css';
+@import './canvas/triage-panel.css';
 
 /* The workbench's complete stylesheet. Everything here lives in the
    workbench's shadow root: no selector reaches dsh, and dsh's selectors cannot
