@@ -89,3 +89,84 @@ test('buildForestThumbModel normalizes real figure rows without fabricating miss
   assert.equal(thumb.rows[1].ciLowRatio, null);
   assert.equal(thumb.rows[1].ciHighRatio, null);
 });
+
+test('port handles are decoupled from --wb-zoom, coaxially aligned at top: 50%, and reveal on demand in overview', () => {
+  const stylesCss = readSrc('styles.css');
+  const examplesCss = readSrc('canvas/research-canvas-examples.css');
+  const nodePortsSrc = readSrc('canvas/NodePorts.tsx');
+  const allCss = `${stylesCss}\n${examplesCss}`;
+
+  // Handle itself must stay fixed in flow coordinates (no zoom-scaled width/height on .react-flow__handle.wb-port)
+  assert.equal(
+    /\.react-flow__handle\.wb-port\s*\{[^}]*--wb-zoom/s.test(allCss),
+    false,
+    '.react-flow__handle.wb-port must not scale its own box with --wb-zoom',
+  );
+  // No legacy bottom-offset right port
+  assert.equal(
+    /\.wb-handle--out[^{]*\{[^}]*bottom:\s*12px/s.test(allCss),
+    false,
+    'legacy bottom: 12px on wb-handle--out must be removed in favor of top: 50% coaxial alignment',
+  );
+  // Inner hit target & visible port dot rendered inside Handle
+  assert.ok(nodePortsSrc.includes('wb-port-hit'), 'NodePorts must render inner .wb-port-hit target');
+  assert.ok(nodePortsSrc.includes('wb-port-dot'), 'NodePorts must render inner .wb-port-dot visual indicator');
+  // Overview hides port dots by default and reveals on hover/selected/wiring
+  assert.match(
+    allCss,
+    /data-workbench-zoom-tier=['"]overview['"][^{]*\.wb-port-dot[^{]*\{[^}]*opacity:\s*0/s,
+    'overview tier must hide port dots by default',
+  );
+  assert.match(
+    allCss,
+    /\.wb-stage\.is-wiring[^{]*\.wb-port-dot/s,
+    'active wire drag must reveal port dots in overview',
+  );
+});
+
+test('edges use continuous screen-pixel stroke, userSpaceOnUse markers, measured rects, and hide passive labels in overview', () => {
+  const canvasRouteSrc = readSrc('canvas/CanvasRoute.tsx');
+  const edgeViewSrc = readSrc('canvas/ThoughtEdgeView.tsx');
+  const stylesCss = readSrc('styles.css');
+
+  assert.ok(
+    canvasRouteSrc.includes('markerUnits="userSpaceOnUse"'),
+    'SVG arrow markers must use markerUnits="userSpaceOnUse"',
+  );
+  assert.ok(
+    canvasRouteSrc.includes('computeArrowMarkerSize'),
+    'SVG arrow markers must apply bounded inverse-zoom sizing via computeArrowMarkerSize',
+  );
+  assert.ok(
+    stylesCss.includes('clamp(0.9px, calc(1.7px / var(--wb-zoom, 1)), 6.8px)'),
+    'edge paths must use continuous screen-pixel stroke width clamp(0.9px, 1.7px / zoom, 6.8px)',
+  );
+  assert.ok(
+    edgeViewSrc.includes('useInternalNode'),
+    'ThoughtEdgeView must read real measured node rectangles via useInternalNode',
+  );
+  assert.ok(
+    edgeViewSrc.includes('useZoomTier'),
+    'ThoughtEdgeView must subscribe to useZoomTier to hide passive labels in overview',
+  );
+});
+
+test('all overview node cards support double-click focus-to-work and FrameNodeCard title fits frame viewport', () => {
+  const cardFiles = [
+    'canvas/nodes/ThoughtNodeCard.tsx',
+    'canvas/nodes/ContentNodeCard.tsx',
+    'canvas/nodes/ParadigmNodeCard.tsx',
+    'canvas/CanvasDraftNodeCard.tsx',
+    'canvas/ResearchOpportunityNodeCard.tsx',
+    'canvas/CanvasComposedViewCard.tsx',
+  ];
+  for (const rel of cardFiles) {
+    const src = readSrc(rel);
+    assert.ok(src.includes('onDoubleClick'), `${rel} must support double-click to focus back to work tier`);
+  }
+  const frameSrc = readSrc('canvas/nodes/FrameNodeCard.tsx');
+  assert.ok(
+    frameSrc.includes('focusNode(id)'),
+    'FrameNodeCard overview title double-click must trigger frame viewport fit',
+  );
+});
