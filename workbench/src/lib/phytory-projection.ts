@@ -204,6 +204,10 @@ export interface MergeWorkItemProjectionResult {
   edges: WorkbenchEdge[];
 }
 
+export interface MergeWorkItemProjectionOptions {
+  hiddenWorkItemIds?: ReadonlySet<string>;
+}
+
 /**
  * Deterministically merge a local `.phytory/` workspace snapshot with the canvas's
  * Thought Nodes, Thought Edges, Provenance Edges, and saved per-canvas layout overrides.
@@ -212,7 +216,9 @@ export function mergeWorkItemProjection(
   canvasNodes: WorkbenchNode[],
   canvasEdges: WorkbenchEdge[],
   snapshot: PhytoryWorkspaceSnapshot | null,
+  options?: MergeWorkItemProjectionOptions,
 ): MergeWorkItemProjectionResult {
+  const hiddenSet = options?.hiddenWorkItemIds ?? new Set<string>();
   // Preserve thought nodes and pinned artifact anchors
   const thoughtNodes = canvasNodes.filter(node =>
     !isWorkItemProjectionNode(node)
@@ -296,11 +302,13 @@ export function mergeWorkItemProjection(
     };
   };
 
+  const visibleWorkItems = snapshot.workItems.filter(item => !hiddenSet.has(item.id));
+
   let cursorY = 40;
 
   // 1. Effort spatial region frames (探索地图) + decision items
-  const efforts = snapshot.workItems.filter(item => item.kind === 'effort');
-  const decisions = snapshot.workItems.filter(item => item.kind === 'decision');
+  const efforts = visibleWorkItems.filter(item => item.kind === 'effort');
+  const decisions = visibleWorkItems.filter(item => item.kind === 'decision');
   const effortSlugs = new Set(efforts.map(e => e.slug));
   for (const decision of decisions) {
     if (decision.parentSlug && !effortSlugs.has(decision.parentSlug)) {
@@ -358,8 +366,8 @@ export function mergeWorkItemProjection(
   }
 
   // 2. Spec spatial region frames (规格) + execution slice items
-  const specs = snapshot.workItems.filter(item => item.kind === 'spec');
-  const slices = snapshot.workItems.filter(item => item.kind === 'slice');
+  const specs = visibleWorkItems.filter(item => item.kind === 'spec');
+  const slices = visibleWorkItems.filter(item => item.kind === 'slice');
   const specSlugs = new Set(specs.map(s => s.slug));
   for (const slice of slices) {
     if (slice.parentSlug && !specSlugs.has(slice.parentSlug)) {
@@ -417,7 +425,7 @@ export function mergeWorkItemProjection(
   }
 
   // 3. Lightweight spatial frames for Triage items (接诊单) and Diagnostic Loops (故障诊断环)
-  const triageItems = snapshot.workItems.filter(item => item.kind === 'triage');
+  const triageItems = visibleWorkItems.filter(item => item.kind === 'triage');
   if (triageItems.length > 0) {
     const regionId = phytoryRegionFrameId('triage', 'inbox');
     const savedFrame = savedNodeMap.get(regionId);
@@ -458,7 +466,7 @@ export function mergeWorkItemProjection(
     }
   }
 
-  const diagnosticItems = snapshot.workItems.filter(item => item.kind === 'diagnostic');
+  const diagnosticItems = visibleWorkItems.filter(item => item.kind === 'diagnostic');
   if (diagnosticItems.length > 0) {
     const regionId = phytoryRegionFrameId('diagnostic', 'loops');
     const savedFrame = savedNodeMap.get(regionId);
@@ -497,6 +505,18 @@ export function mergeWorkItemProjection(
     if (!savedFrame) {
       cursorY += layout.height + WORK_ITEM_FRAME_GAP_Y;
     }
+  }
+
+  // 3.5 Detached/ungrouped decisions or slices (e.g., legally dragged out of a parent region frame)
+  const detachedItems = visibleWorkItems.filter(item =>
+    (item.kind === 'decision' || item.kind === 'slice') && !placedWorkItemIds.has(item.id),
+  );
+  detachedItems.forEach((item, idx) => {
+    const pos = { x: baseOriginX + idx * WORK_ITEM_COLUMN_STEP, y: cursorY };
+    projectedItems.push(buildWorkItemNode(item, pos));
+  });
+  if (detachedItems.length > 0) {
+    cursorY += WORK_ITEM_VERTICAL_STEP;
   }
 
   // 4. Malformed YAML parse-error cards (read-only degraded cards, never overwrite source)

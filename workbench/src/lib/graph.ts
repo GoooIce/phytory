@@ -2,6 +2,7 @@
 // renderer, the layout and the tests share: what feeds context, which edges
 // are structure, which nodes a frame owns. No React, no store.
 
+import { detectDependencyCycle } from '../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
 import {
   isContentKind,
   type WorkbenchEdge,
@@ -286,10 +287,26 @@ export function connectionProblem(
   const targetNode = byId.get(target);
   if (sourceNode === undefined || targetNode === undefined) return '连接节点已不存在';
   if (isFrameNode(sourceNode) || isFrameNode(targetNode)) return '分组框不能连接上下文';
-  const sourceIsWorkItem = Boolean(sourceNode.data.workItemId || sourceNode.data.workItemProjection || sourceNode.data.workItemParseError);
-  const targetIsWorkItem = Boolean(targetNode.data.workItemId || targetNode.data.workItemProjection || targetNode.data.workItemParseError);
+  if (sourceNode.data.workItemParseError || targetNode.data.workItemParseError) {
+    return '解析异常卡片处于只读状态，请先在外部编辑器修复 YAML Frontmatter';
+  }
+  const sourceIsWorkItem = Boolean(sourceNode.data.workItemId || sourceNode.data.workItemProjection);
+  const targetIsWorkItem = Boolean(targetNode.data.workItemId || targetNode.data.workItemProjection);
   if (sourceIsWorkItem !== targetIsWorkItem) {
-    return '思维分支边不能跨层接入工作项依赖图，请使用显式升格或溯源引用';
+    return '思维分支边不能跨层接入工作项依赖图，请改用显式升格或溯源引用';
+  }
+  if (sourceIsWorkItem && targetIsWorkItem) {
+    const srcItem = sourceNode.data.workItemProjection?.item;
+    const dstItem = targetNode.data.workItemProjection?.item;
+    if (srcItem && dstItem) {
+      if (dstItem.blockedBy.includes(srcItem.id)) return '这两个工作项之间已存在依赖边';
+      const allItems = nodes
+        .map((node) => node.data.workItemProjection?.item)
+        .filter((item): item is NonNullable<typeof item> => Boolean(item));
+      if (detectDependencyCycle(allItems, srcItem.id, dstItem.id)) {
+        return `依赖边 ${srcItem.id} → ${dstItem.id} 会形成循环依赖，已拒绝连线`;
+      }
+    }
   }
   // Material feeds context; nothing flows into it.
   if (isContentKind(targetNode.data.kind)) return '材料只能提供上下文，不能作为接入目标';

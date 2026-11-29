@@ -6,6 +6,7 @@
  */
 import {
   PHYTORY_WORK_API_BASE,
+  type CollaborationArtifactRecord,
   type PhytoryWorkspaceSnapshot,
   type WorkItemKind,
   type WorkItemRecord,
@@ -105,10 +106,98 @@ export interface UpdateWorkItemInput {
   title?: string;
   state?: WorkItemState;
   parentId?: string | null;
+  parentSlug?: string | null;
   blockedBy?: string[];
   claimedBy?: string | null;
   body?: string;
+  fogItems?: Array<{ id: string; text: string }>;
+  outOfScopeItems?: Array<{ id: string; text: string }>;
   extensions?: Record<string, unknown>;
+}
+
+export interface CreateContextPointerInput {
+  title: string;
+  sourceNodeId?: string;
+  summary?: string;
+  body?: string;
+  workItemIds?: string[];
+}
+
+export async function createPhytoryContextPointer(
+  workspaceId: string,
+  input: CreateContextPointerInput,
+): Promise<{ artifact: CollaborationArtifactRecord; snapshot: PhytoryWorkspaceSnapshot }> {
+  return requestJson<{ artifact: CollaborationArtifactRecord; snapshot: PhytoryWorkspaceSnapshot }>('/context-pointers', {
+    method: 'POST',
+    body: JSON.stringify({ workspaceId, ...input }),
+  });
+}
+
+export interface OpenWorkspaceFileResult {
+  ok: boolean;
+  relativePath: string;
+  absolutePath?: string;
+  opened: boolean;
+  via: 'desktop' | 'host';
+}
+
+/**
+ * Open a workspace-relative file in the user's external editor.
+ * Prefers the desktop `openWorkspacePath` bridge when present, falling back to
+ * the safe host route `POST /thoughtdag/api/phytory/open-file`.
+ */
+export async function openPhytoryWorkspaceFile(
+  workspaceId: string,
+  relativePath: string,
+): Promise<OpenWorkspaceFileResult> {
+  const win = typeof window !== 'undefined'
+    ? (window as unknown as {
+        phytoryDesktop?: {
+          openWorkspacePath?: (workspaceId: string, relPath: string) => Promise<{ ok?: boolean; opened?: boolean; absolutePath?: string }>;
+        };
+        __dshThoughtDagHost?: {
+          openWorkspacePath?: (input: { workspaceId: string; path: string }) => Promise<{ ok?: boolean; opened?: boolean; absolutePath?: string }>;
+        };
+      })
+    : undefined;
+
+  if (typeof win?.phytoryDesktop?.openWorkspacePath === 'function') {
+    const res = await win.phytoryDesktop.openWorkspacePath(workspaceId, relativePath);
+    return {
+      ok: res?.ok !== false,
+      relativePath,
+      absolutePath: res?.absolutePath,
+      opened: res?.opened !== false,
+      via: 'desktop',
+    };
+  }
+  if (typeof win?.__dshThoughtDagHost?.openWorkspacePath === 'function') {
+    const res = await win.__dshThoughtDagHost.openWorkspacePath({ workspaceId, path: relativePath });
+    return {
+      ok: res?.ok !== false,
+      relativePath,
+      absolutePath: res?.absolutePath,
+      opened: res?.opened !== false,
+      via: 'desktop',
+    };
+  }
+
+  const res = await requestJson<{
+    ok: boolean;
+    relativePath: string;
+    absolutePath: string;
+    opened: boolean;
+  }>('/open-file', {
+    method: 'POST',
+    body: JSON.stringify({ workspaceId, relativePath }),
+  });
+  return {
+    ok: res.ok,
+    relativePath: res.relativePath,
+    absolutePath: res.absolutePath,
+    opened: res.opened,
+    via: 'host',
+  };
 }
 
 export async function updatePhytoryWorkItem(

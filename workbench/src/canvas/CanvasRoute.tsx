@@ -47,9 +47,10 @@ import { FrameNodeCard } from './nodes/FrameNodeCard.tsx';
 import { ParadigmNodeCard } from './nodes/ParadigmNodeCard.tsx';
 import { ThoughtNodeCard } from './nodes/ThoughtNodeCard.tsx';
 import { WorkItemNodeCard } from './nodes/WorkItemNodeCard.tsx';
+import { WorkItemPromotionDialog } from './WorkItemPromotionDialog.tsx';
 import { WorkspaceInitDialog } from './WorkspaceInitDialog.tsx';
 import { inheritedCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
-import { computeSpotlightDimmed } from '../lib/phytory-projection.ts';
+import { computeSpotlightDimmed, isWorkItemProjectionNode } from '../lib/phytory-projection.ts';
 import { fetchPhytorySnapshot, subscribePhytoryEvents } from '../lib/phytory-work-client.ts';
 import { Icon } from './icons.tsx';
 import { CanvasDraftActions, type CanvasComposerEntry } from './canvas-draft-actions.tsx';
@@ -262,6 +263,8 @@ function CanvasSurface() {
   const phytorySnapshot = useWorkbench((state) => state.phytorySnapshot);
   const setPhytoryWorkspaceId = useWorkbench((state) => state.setPhytoryWorkspaceId);
   const applyPhytorySnapshot = useWorkbench((state) => state.applyPhytorySnapshot);
+  const handleNodeDragDrop = useWorkbench((state) => state.handleNodeDragDrop);
+  const preDragPositionsRef = useRef<Map<string, { x: number; y: number }>>(new Map());
   const selectedIds = useWorkbench((state) => state.selectedIds);
   const presentation = useWorkbench((state) => state.presentation);
   const readOnly = useWorkbench((state) => state.readOnly);
@@ -879,7 +882,12 @@ function CanvasSurface() {
       }
       if (composerEntry !== null) return;
       const modalState = useWorkbench.getState();
-      if (modalState.deleteBoundaryConfirm !== null || modalState.confirmRequest !== null) return;
+      if (
+        modalState.deleteBoundaryConfirm !== null
+        || modalState.workItemDeleteConfirm !== null
+        || modalState.promotionPrompt !== null
+        || modalState.confirmRequest !== null
+      ) return;
       const origin = event.composedPath()[0] ?? event.target;
       const target = origin instanceof Element ? origin : null;
       if (target?.closest('input,textarea,select,[contenteditable="true"],dialog,[data-confirm-dialog]')) return;
@@ -1122,7 +1130,15 @@ function CanvasSurface() {
           defaultViewport={viewport}
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
-          onNodeDragStart={record}
+          onNodeDragStart={(_event, node) => {
+            record();
+            preDragPositionsRef.current.set(node.id, { ...node.position });
+          }}
+          onNodeDragStop={(_event, node) => {
+            const pre = preDragPositionsRef.current.get(node.id);
+            preDragPositionsRef.current.delete(node.id);
+            if (pre) void handleNodeDragDrop(node.id, pre);
+          }}
           onSelectionDragStart={record}
           onMove={onMove}
           onMoveEnd={onMoveEnd}
@@ -1172,6 +1188,16 @@ function CanvasSurface() {
               // Use the actual landing element inside the native shadow root:
               // cards, edges, toolbars and host panels are not empty canvas.
               const landing = root.elementFromPoint(pointer.clientX, pointer.clientY);
+              const landingCard = landing?.closest<HTMLElement>('[data-workbench-node-id]');
+              const landingNodeId = landingCard?.getAttribute('data-workbench-node-id');
+              if (landingNodeId && landingNodeId !== parent.id) {
+                const invalidReason = connectionProblem({ source: parent.id, target: landingNodeId }, state.nodes, state.edges);
+                if (invalidReason && (isWorkItemProjectionNode(parent) || state.nodes.some(n => n.id === landingNodeId && isWorkItemProjectionNode(n)))) {
+                  state.notify('error', invalidReason);
+                  return;
+                }
+              }
+              if (isWorkItemProjectionNode(parent)) return;
               const followUpEl = landing?.closest<HTMLElement>('[data-followup-drop]');
               const followUpId = followUpEl?.getAttribute('data-followup-drop');
               if (followUpId && followUpId !== parent.id) {
@@ -1424,6 +1450,7 @@ function CanvasSurface() {
         onImport={() => setImportPrompt({ position: { x: 160, y: 120 } })}
       />
       <WorkspaceInitDialog />
+      <WorkItemPromotionDialog />
     </div>
     </CanvasDraftActions.Provider>
   );

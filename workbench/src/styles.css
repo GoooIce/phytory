@@ -9501,8 +9501,188 @@ dialog.wb-confirm::backdrop {
 }
 .wb-work-init-note { font-size: 12.5px; color: #57534e; line-height: 1.55; margin: 8px 0 12px; }
 .wb-work-init-field { display: grid; gap: 6px; font-size: 12.5px; font-weight: 600; margin-bottom: 12px; }
-.wb-work-init-field select { padding: 7px 10px; border: 1px solid #d6d3d1; border-radius: 8px; font-size: 13px; background: #fff; }
+.wb-work-init-field select,
+.wb-work-init-field input,
+.wb-work-init-field textarea {
+  padding: 7px 10px;
+  border: 1px solid #d6d3d1;
+  border-radius: 8px;
+  font-size: 13px;
+  background: #fff;
+  font-family: inherit;
+}
 .wb-work-init-error { color: #b91c1c; font-size: 12px; margin: 0 0 10px; }
+
+/* Ticket #36: Work-Item inline controls, etag conflict pending UI, 3-tier delete & explicit promotion */
+.wb-node--work-item.is-conflict {
+  box-shadow: 0 0 0 2px #dc2626, 0 8px 20px rgba(220, 38, 38, 0.14);
+}
+.wb-work-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.wb-work-state-select {
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid #d6d3d1;
+  background: #fafaf9;
+  color: #1c1917;
+  cursor: pointer;
+}
+.wb-work-mini-btn {
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid #d6d3d1;
+  background: #ffffff;
+  color: #292524;
+  cursor: pointer;
+}
+.wb-work-mini-btn:hover { background: #f5f5f4; }
+.wb-work-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.wb-work-editor-title,
+.wb-work-editor-body {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid #c7d2fe;
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-family: inherit;
+  font-size: 12.5px;
+  background: #ffffff;
+  color: #1c1917;
+}
+.wb-work-editor-title { font-weight: 600; font-size: 13.5px; }
+.wb-work-editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.wb-work-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 6px;
+}
+.wb-work-conflict-panel {
+  border: 1px solid #fca5a5;
+  background: #fef2f2;
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.wb-work-conflict-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #991b1b;
+}
+.wb-work-conflict-desc {
+  margin: 0;
+  font-size: 11.5px;
+  color: #7f1d1d;
+  line-height: 1.45;
+}
+.wb-work-conflict-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.wb-work-conflict-diff {
+  border: 1px solid #e7e5e4;
+  border-radius: 6px;
+  background: #ffffff;
+  padding: 6px 8px;
+  max-height: 160px;
+  overflow: auto;
+  font: 11px/1.45 ui-monospace, monospace;
+}
+.wb-diff-line { white-space: pre-wrap; overflow-wrap: anywhere; padding: 1px 4px; border-radius: 3px; }
+.wb-diff-line--removed { background: #fee2e2; color: #991b1b; }
+.wb-diff-line--added { background: #dcfce7; color: #166534; }
+.wb-diff-line--same { color: #57534e; }
+
+.wb-confirm--work-delete,
+.wb-promote-dialog {
+  max-width: 540px;
+  width: min(540px, 92vw);
+}
+.wb-delete-tiers,
+.wb-promote-kinds {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0 12px;
+}
+.wb-delete-tier,
+.wb-promote-kind-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid #e7e5e4;
+  border-radius: 8px;
+  background: #fafaf9;
+  cursor: pointer;
+}
+.wb-delete-tier.is-selected,
+.wb-promote-kind-option.is-selected {
+  border-color: #6366f1;
+  background: #eef2ff;
+}
+.wb-delete-tier--danger.is-selected {
+  border-color: #dc2626;
+  background: #fef2f2;
+}
+.wb-delete-tier strong,
+.wb-promote-kind-option strong {
+  display: block;
+  font-size: 12.5px;
+  color: #1c1917;
+}
+.wb-delete-tier small,
+.wb-promote-kind-option small {
+  display: block;
+  font-size: 11.5px;
+  color: #57534e;
+  line-height: 1.45;
+  margin-top: 2px;
+}
+.wb-delete-danger-box {
+  border: 1px solid #fca5a5;
+  background: #fff5f5;
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  font-size: 12px;
+}
+.wb-delete-danger-heading {
+  font-weight: 700;
+  color: #991b1b;
+  margin-bottom: 4px;
+}
+.wb-delete-no-deps {
+  margin: 2px 0 8px;
+  color: #57534e;
+  font-size: 12px;
+}
+.wb-delete-physical-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  color: #991b1b;
+  margin-top: 8px;
+  cursor: pointer;
+}
 
 /* ── Ticket #37: Metadata Slash Menu, /ask-phytory Router Card, Multi-Turn Q&A, Smart Zone & Phase Boundary ── */
 .wb-skill-policy-tag {
@@ -9775,4 +9955,3 @@ dialog.wb-confirm::backdrop {
   padding: 0 8px;
   font-size: 11px;
 }
-

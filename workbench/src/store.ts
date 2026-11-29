@@ -100,12 +100,62 @@ import { hydrateCanvasWorkspaceBindingsFromHost } from './lib/canvas-workspace-s
 import type {
   CollaborationArtifactRecord,
   PhytoryWorkspaceSnapshot,
+  WorkItemState,
 } from '../../packages/workbench-protocols/src/phytory-work-contract.mjs';
 import {
+  isWorkDependencyEdge,
+  isWorkItemProjectionNode,
   mergeWorkItemProjection,
+  phytoryRegionFrameId,
   pinnedArtifactNodeId,
+  workItemNodeId,
   type CanvasLens,
 } from './lib/phytory-projection.ts';
+import {
+  createPhytoryContextPointer,
+  createPhytoryWorkItem,
+  deletePhytoryWorkItem,
+  fetchPhytorySnapshot,
+  PhytoryApiError,
+  updatePhytoryWorkItem,
+  type UpdateWorkItemInput,
+} from './lib/phytory-work-client.ts';
+import {
+  createProvenanceEdge,
+  evaluateWorkItemFrameDrop,
+  planDependencyEdgeAdd,
+  planDependencyEdgeRemove,
+  planWorkItemDeleteBoundary,
+  type PromotionTargetKind,
+  type WorkItemConflictState,
+  type WorkItemDeleteBoundaryConfirm,
+  type WorkItemDeleteTier,
+} from './lib/phytory-writeback.ts';
+
+const HIDDEN_WORK_ITEMS_PREFIX = 'phytory.canvas-hidden-work-items.v1:';
+
+function readHiddenWorkItemIds(projectId: string | null): string[] {
+  if (!projectId || typeof globalThis.localStorage === 'undefined') return [];
+  try {
+    const raw = globalThis.localStorage.getItem(`${HIDDEN_WORK_ITEMS_PREFIX}${encodeURIComponent(projectId)}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string' && id.trim().length > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeHiddenWorkItemIds(projectId: string | null, ids: string[]): void {
+  if (!projectId || typeof globalThis.localStorage === 'undefined') return;
+  try {
+    const key = `${HIDDEN_WORK_ITEMS_PREFIX}${encodeURIComponent(projectId)}`;
+    if (ids.length === 0) globalThis.localStorage.removeItem(key);
+    else globalThis.localStorage.setItem(key, JSON.stringify([...new Set(ids)]));
+  } catch {
+    // Ignore storage quota / private mode failures.
+  }
+}
 
 // Module-level on purpose: dsh unmounts the workbench panel when the user
 // switches to the chat. The store outlives the mount, so selection, route,
@@ -289,6 +339,10 @@ export interface WorkbenchState {
   canvasLens: CanvasLens;
   phytoryWorkspaceId: string | null;
   phytorySnapshot: PhytoryWorkspaceSnapshot | null;
+  hiddenWorkItemIds: string[];
+  workItemDeleteConfirm: WorkItemDeleteBoundaryConfirm | null;
+  workItemConflicts: Record<string, WorkItemConflictState>;
+  promotionPrompt: { sourceNodeId: string } | null;
   workspaceInitPrompt: {
     command: string;
     reason: string;
@@ -301,6 +355,27 @@ export interface WorkbenchState {
   setPhytoryWorkspaceId: (workspaceId: string | null) => void;
   applyPhytorySnapshot: (snapshot: PhytoryWorkspaceSnapshot | null) => void;
   pinArtifactToCanvas: (artifact: CollaborationArtifactRecord, ownerNodeId?: string) => void;
+  hideWorkItemsInView: (workItemIds: string[]) => void;
+  restoreHiddenWorkItems: () => void;
+  updateWorkItemTruth: (
+    workItemId: string,
+    patch: UpdateWorkItemInput,
+    options?: { localDraft?: { title?: string; body?: string; state?: WorkItemState; claimedBy?: string | null } },
+  ) => Promise<{ ok: boolean; conflict?: boolean; error?: string }>;
+  resolveWorkItemConflict: (workItemId: string, resolution: 'adopt-disk' | 'overwrite-local') => Promise<boolean>;
+  handleNodeDragDrop: (nodeId: string, preDragPosition: { x: number; y: number }) => Promise<void>;
+  cancelWorkItemDeleteBoundary: () => void;
+  confirmWorkItemDeleteBoundary: (tier: WorkItemDeleteTier, physicalConfirmed: boolean) => Promise<void>;
+  openPromotionPrompt: (sourceNodeId: string) => void;
+  closePromotionPrompt: () => void;
+  promoteThoughtNode: (input: {
+    sourceNodeId: string;
+    targetKind: PromotionTargetKind;
+    title: string;
+    body: string;
+    targetEffortSlug?: string;
+    targetEffortId?: string;
+  }) => Promise<{ ok: boolean; targetNodeId?: string; error?: string }>;
   openWorkspaceInitPrompt: (req: {
     command: string;
     reason: string;
@@ -577,6 +652,10 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   canvasLens: 'frontier',
   phytoryWorkspaceId: null,
   phytorySnapshot: null,
+  hiddenWorkItemIds: [],
+  workItemDeleteConfirm: null,
+  workItemConflicts: {},
+  promotionPrompt: null,
   workspaceInitPrompt: null,
 
   setCanvasLens: (canvasLens) => set({ canvasLens }),
@@ -587,7 +666,9 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     state.phytoryWorkspaceId === phytoryWorkspaceId ? state : { phytoryWorkspaceId }
   )),
   applyPhytorySnapshot: (snapshot) => set((state) => {
-    const merged = mergeWorkItemProjection(state.nodes, state.edges, snapshot);
+    const merged = mergeWorkItemProjection(state.nodes, state.edges, snapshot, {
+      hiddenWorkItemIds: new Set(state.hiddenWorkItemIds),
+    });
     const validIds = new Set(merged.nodes.map((node) => node.id));
     const nextSelectedIds = state.selectedIds.filter((id) => validIds.has(id));
     const nextSelectedId = state.selectedId !== null && validIds.has(state.selectedId)
@@ -601,6 +682,356 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
       selectedId: nextSelectedId,
     };
   }),
+  hideWorkItemsInView: (workItemIds) => {
+    const state = get();
+    const nextHidden = [...new Set([...state.hiddenWorkItemIds, ...workItemIds])];
+    writeHiddenWorkItemIds(state.projectId, nextHidden);
+    const merged = mergeWorkItemProjection(state.nodes, state.edges, state.phytorySnapshot, {
+      hiddenWorkItemIds: new Set(nextHidden),
+    });
+    const validIds = new Set(merged.nodes.map((node) => node.id));
+    const nextSelectedIds = state.selectedIds.filter((id) => validIds.has(id));
+    set({
+      hiddenWorkItemIds: nextHidden,
+      nodes: merged.nodes,
+      edges: merged.edges,
+      selectedIds: nextSelectedIds,
+      selectedId: state.selectedId && validIds.has(state.selectedId) ? state.selectedId : (nextSelectedIds[0] ?? null),
+    });
+  },
+  restoreHiddenWorkItems: () => {
+    const state = get();
+    if (state.hiddenWorkItemIds.length === 0) return;
+    writeHiddenWorkItemIds(state.projectId, []);
+    const merged = mergeWorkItemProjection(state.nodes, state.edges, state.phytorySnapshot, {
+      hiddenWorkItemIds: new Set(),
+    });
+    set({
+      hiddenWorkItemIds: [],
+      nodes: merged.nodes,
+      edges: merged.edges,
+    });
+    get().notify('info', '已恢复当前画布隐藏的工作项视图');
+  },
+  updateWorkItemTruth: async (workItemId, patch, options) => {
+    const state = get();
+    const wsId = state.phytoryWorkspaceId;
+    if (!wsId) {
+      state.notify('error', '当前画布尚未绑定本地工作区，无法回写磁盘真源');
+      return { ok: false, error: '未绑定本地工作区' };
+    }
+    const existingItem = state.phytorySnapshot?.workItems.find((item) => item.id === workItemId);
+    try {
+      const res = await updatePhytoryWorkItem(wsId, workItemId, patch);
+      set((prev) => {
+        if (!prev.workItemConflicts[workItemId]) return prev;
+        const nextConflicts = { ...prev.workItemConflicts };
+        delete nextConflicts[workItemId];
+        return { workItemConflicts: nextConflicts };
+      });
+      get().applyPhytorySnapshot(res.snapshot);
+      return { ok: true };
+    } catch (error) {
+      if (error instanceof PhytoryApiError && error.status === 409 && error.code === 'ETAG_CONFLICT') {
+        const details = error.details ?? {};
+        const localTitle = options?.localDraft?.title ?? patch.title ?? existingItem?.title ?? '';
+        const localBody = options?.localDraft?.body ?? patch.body ?? existingItem?.body ?? '';
+        const conflict: WorkItemConflictState = {
+          workItemId,
+          relativePath: typeof details.relativePath === 'string' ? details.relativePath : (existingItem?.relativePath ?? ''),
+          localTitle,
+          localBody,
+          ...(options?.localDraft?.state !== undefined ? { localState: options.localDraft.state } : patch.state !== undefined ? { localState: patch.state } : {}),
+          ...(options?.localDraft?.claimedBy !== undefined ? { localClaimedBy: options.localDraft.claimedBy } : patch.claimedBy !== undefined ? { localClaimedBy: patch.claimedBy } : {}),
+          diskEtag: typeof details.diskEtag === 'string' ? details.diskEtag : '',
+          diskTitle: typeof details.diskTitle === 'string' ? details.diskTitle : (existingItem?.title ?? ''),
+          diskBody: typeof details.diskBody === 'string' ? details.diskBody : (existingItem?.body ?? ''),
+          diskState: (typeof details.diskState === 'string' ? details.diskState : existingItem?.state ?? 'open') as WorkItemState,
+          diskClaimedBy: typeof details.diskClaimedBy === 'string' ? details.diskClaimedBy : null,
+          diskContent: typeof details.diskContent === 'string' ? details.diskContent : '',
+          detectedAt: new Date().toISOString(),
+        };
+        set((prev) => ({
+          workItemConflicts: {
+            ...prev.workItemConflicts,
+            [workItemId]: conflict,
+          },
+        }));
+        get().notify('error', '磁盘文件已被外部修改，该卡片已转为冲突待决态，请在卡片上选择处理方式');
+        return { ok: false, conflict: true, error: error.message };
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      get().notify('error', message);
+      return { ok: false, error: message };
+    }
+  },
+  resolveWorkItemConflict: async (workItemId, resolution) => {
+    const state = get();
+    const wsId = state.phytoryWorkspaceId;
+    const conflict = state.workItemConflicts[workItemId];
+    if (!wsId || !conflict) return false;
+
+    if (resolution === 'adopt-disk') {
+      try {
+        const snapshot = await fetchPhytorySnapshot(wsId);
+        set((prev) => {
+          const nextConflicts = { ...prev.workItemConflicts };
+          delete nextConflicts[workItemId];
+          return { workItemConflicts: nextConflicts };
+        });
+        get().applyPhytorySnapshot(snapshot);
+        get().notify('info', '已采用磁盘最新版本并清除冲突态');
+        return true;
+      } catch (error) {
+        get().notify('error', error instanceof Error ? error.message : String(error));
+        return false;
+      }
+    }
+
+    const res = await get().updateWorkItemTruth(
+      workItemId,
+      {
+        expectedEtag: conflict.diskEtag || undefined,
+        title: conflict.localTitle,
+        body: conflict.localBody,
+        ...(conflict.localState !== undefined ? { state: conflict.localState } : {}),
+        ...(conflict.localClaimedBy !== undefined ? { claimedBy: conflict.localClaimedBy } : {}),
+      },
+      {
+        localDraft: {
+          title: conflict.localTitle,
+          body: conflict.localBody,
+          ...(conflict.localState !== undefined ? { state: conflict.localState } : {}),
+          ...(conflict.localClaimedBy !== undefined ? { claimedBy: conflict.localClaimedBy } : {}),
+        },
+      },
+    );
+    if (res.ok) {
+      get().notify('success', '已用当前画布编辑覆盖磁盘文件');
+    }
+    return res.ok;
+  },
+  handleNodeDragDrop: async (nodeId, preDragPosition) => {
+    const state = get();
+    const node = state.nodes.find((candidate) => candidate.id === nodeId);
+    if (!node) return;
+    const drop = evaluateWorkItemFrameDrop(node, state.nodes);
+    if (drop.action === 'noop') return;
+    if (drop.action === 'reject') {
+      set((prev) => ({
+        nodes: prev.nodes.map((candidate) => (
+          candidate.id === nodeId ? { ...candidate, position: { ...preDragPosition } } : candidate
+        )),
+      }));
+      get().notify('error', drop.reason);
+      return;
+    }
+
+    const result = await get().updateWorkItemTruth(drop.workItemId, {
+      expectedEtag: drop.expectedEtag,
+      parentSlug: drop.parentSlug,
+      parentId: drop.parentId,
+    });
+    if (!result.ok) {
+      set((prev) => ({
+        nodes: prev.nodes.map((candidate) => (
+          candidate.id === nodeId ? { ...candidate, position: { ...preDragPosition } } : candidate
+        )),
+      }));
+      return;
+    }
+    if (drop.action === 'reparent') {
+      get().notify('success', `已将工作项移入「${drop.targetRegionTitle}」并同步磁盘真源`);
+    } else {
+      get().notify('info', '已将工作项移出父区域框并同步磁盘真源');
+    }
+  },
+  cancelWorkItemDeleteBoundary: () => {
+    const pending = get().workItemDeleteConfirm;
+    if (pending === null || pending.busy) return;
+    set({ workItemDeleteConfirm: null });
+  },
+  confirmWorkItemDeleteBoundary: async (tier, physicalConfirmed) => {
+    const pending = get().workItemDeleteConfirm;
+    if (pending === null || pending.busy) return;
+    if (tier === 'physical' && !physicalConfirmed) {
+      get().notify('error', '请先勾选危险确认项并核对受影响的依赖边清单，再执行物理删除');
+      return;
+    }
+    const wsId = get().phytoryWorkspaceId;
+    if ((tier === 'close' || tier === 'physical') && !wsId) {
+      get().notify('error', '当前画布尚未绑定本地工作区');
+      set({ workItemDeleteConfirm: null });
+      return;
+    }
+
+    set({ workItemDeleteConfirm: { ...pending, busy: true } });
+    try {
+      if (tier === 'hide') {
+        const hideIds = pending.items.map((item) => item.workItemId);
+        set({ workItemDeleteConfirm: null });
+        if (pending.otherNodeIds.length > 0) {
+          set((prev) => removeNodes(prev, new Set(pending.otherNodeIds)));
+        }
+        get().hideWorkItemsInView(hideIds);
+        get().notify('info', '已仅从当前画布隐藏该视图，磁盘真源未作任何改动');
+        return;
+      }
+
+      if (tier === 'close') {
+        let latestSnapshot: PhytoryWorkspaceSnapshot | null = null;
+        for (const item of pending.items) {
+          const res = await updatePhytoryWorkItem(wsId!, item.workItemId, {
+            expectedEtag: item.etag,
+            state: item.closeState,
+          });
+          latestSnapshot = res.snapshot;
+        }
+        const hideIds = pending.items.map((item) => item.workItemId);
+        const state = get();
+        const nextHidden = [...new Set([...state.hiddenWorkItemIds, ...hideIds])];
+        writeHiddenWorkItemIds(state.projectId, nextHidden);
+        set({ hiddenWorkItemIds: nextHidden, workItemDeleteConfirm: null });
+        if (pending.otherNodeIds.length > 0) {
+          set((prev) => removeNodes(prev, new Set(pending.otherNodeIds)));
+        }
+        if (latestSnapshot) get().applyPhytorySnapshot(latestSnapshot);
+        get().notify('info', '已关闭工作项并移出活跃画布，磁盘 .md 历史文件已保留');
+        return;
+      }
+
+      // tier === 'physical' && physicalConfirmed === true
+      let latestSnapshot: PhytoryWorkspaceSnapshot | null = null;
+      for (const item of pending.items) {
+        const res = await deletePhytoryWorkItem(wsId!, item.workItemId, item.etag);
+        latestSnapshot = res.snapshot;
+      }
+      set({ workItemDeleteConfirm: null });
+      if (pending.otherNodeIds.length > 0) {
+        set((prev) => removeNodes(prev, new Set(pending.otherNodeIds)));
+      }
+      if (latestSnapshot) get().applyPhytorySnapshot(latestSnapshot);
+      get().notify('info', '已永久删除所选工作项的磁盘 .md 真源文件');
+    } catch (error) {
+      set({ workItemDeleteConfirm: { ...pending, busy: false } });
+      get().notify('error', error instanceof Error ? error.message : String(error));
+    }
+  },
+  openPromotionPrompt: (sourceNodeId) => {
+    const state = get();
+    const sourceNode = state.nodes.find((node) => node.id === sourceNodeId);
+    if (!sourceNode || isWorkItemProjectionNode(sourceNode)) return;
+    if (!state.phytoryWorkspaceId || state.phytorySnapshot?.initialized !== true) {
+      state.openWorkspaceInitPrompt({
+        command: 'init-workspace',
+        reason: '显式升格需要把新工作项写入本地 .phytory/ 真源。请先绑定本地工作区目录并完成初始化。',
+        sourceNodeId,
+      });
+      return;
+    }
+    set({ promotionPrompt: { sourceNodeId } });
+  },
+  closePromotionPrompt: () => set({ promotionPrompt: null }),
+  promoteThoughtNode: async (input) => {
+    const state = get();
+    const wsId = state.phytoryWorkspaceId;
+    const sourceNode = state.nodes.find((node) => node.id === input.sourceNodeId);
+    if (!wsId || !sourceNode) {
+      return { ok: false, error: '未绑定工作区或原思维节点不存在' };
+    }
+    const cleanTitle = input.title.trim();
+    if (!cleanTitle) {
+      return { ok: false, error: '标题不能为空' };
+    }
+
+    try {
+      if (input.targetKind === 'triage') {
+        const res = await createPhytoryWorkItem(wsId, {
+          kind: 'triage',
+          title: cleanTitle,
+          body: input.body,
+        });
+        const targetId = workItemNodeId(res.item.id);
+        const provEdge = createProvenanceEdge(input.sourceNodeId, targetId);
+        set((prev) => ({
+          edges: [...prev.edges, provEdge],
+          promotionPrompt: null,
+          dirty: true,
+        }));
+        get().applyPhytorySnapshot(res.snapshot);
+        get().notify('success', `已显式升格为接诊单 ${res.item.id}，原思维节点完整保留`);
+        return { ok: true, targetNodeId: targetId };
+      }
+
+      if (input.targetKind === 'decision') {
+        const targetSlug = input.targetEffortSlug?.trim();
+        if (!targetSlug) {
+          return { ok: false, error: '请先选择目标探索地图' };
+        }
+        const res = await createPhytoryWorkItem(wsId, {
+          kind: 'decision',
+          title: cleanTitle,
+          body: input.body,
+          parentSlug: targetSlug,
+          parentId: input.targetEffortId ?? null,
+        });
+        const targetId = workItemNodeId(res.item.id);
+        const provEdge = createProvenanceEdge(input.sourceNodeId, targetId);
+        set((prev) => ({
+          edges: [...prev.edges, provEdge],
+          promotionPrompt: null,
+          dirty: true,
+        }));
+        get().applyPhytorySnapshot(res.snapshot);
+        get().notify('success', `已显式升格为决策票 ${res.item.id}，原思维节点完整保留`);
+        return { ok: true, targetNodeId: targetId };
+      }
+
+      if (input.targetKind === 'fog') {
+        const effortItem = state.phytorySnapshot?.workItems.find(
+          (item) => item.kind === 'effort' && (item.id === input.targetEffortId || item.slug === input.targetEffortSlug),
+        );
+        if (!effortItem) {
+          return { ok: false, error: '请先选择目标探索地图以追加迷雾条目' };
+        }
+        const nextFogItems = [
+          ...(effortItem.fogItems ?? []),
+          { id: `fog-${Date.now().toString(36)}`, text: cleanTitle },
+        ];
+        const res = await updatePhytoryWorkItem(wsId, effortItem.id, {
+          expectedEtag: effortItem.etag,
+          fogItems: nextFogItems,
+        });
+        const targetFrameId = phytoryRegionFrameId('effort', effortItem.slug);
+        const provEdge = createProvenanceEdge(input.sourceNodeId, targetFrameId);
+        set((prev) => ({
+          edges: [...prev.edges, provEdge],
+          promotionPrompt: null,
+          dirty: true,
+        }));
+        get().applyPhytorySnapshot(res.snapshot);
+        get().notify('success', `已升格为「${effortItem.title}」的迷雾条目，原思维节点完整保留`);
+        return { ok: true, targetNodeId: targetFrameId };
+      }
+
+      // targetKind === 'context-pointer'
+      const res = await createPhytoryContextPointer(wsId, {
+        title: cleanTitle,
+        sourceNodeId: input.sourceNodeId,
+        summary: sourceNode.data.summary || undefined,
+        body: input.body,
+      });
+      set({ promotionPrompt: null });
+      get().applyPhytorySnapshot(res.snapshot);
+      get().pinArtifactToCanvas(res.artifact, input.sourceNodeId);
+      get().notify('success', `已升格为上下文指针「${res.artifact.title}」，原思维节点完整保留`);
+      return { ok: true, targetNodeId: pinnedArtifactNodeId(res.artifact.relativePath) };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      get().notify('error', message);
+      return { ok: false, error: message };
+    }
+  },
   pinArtifactToCanvas: (artifact, ownerNodeId) => set((state) => {
     const nodeId = pinnedArtifactNodeId(artifact.relativePath);
     if (state.nodes.some((node) => node.id === nodeId)) {
@@ -882,6 +1313,21 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     const state = get();
     const targets = new Set(uniqueIds(state.nodes, ids));
     if (targets.size === 0) return;
+
+    // Spec #33 / Ticket #36: deleting any Work-Item Projection Node ALWAYS triggers
+    // the 3-tier boundary confirmation dialog (default close/cancel keeping .md,
+    // hide view only, or explicit double-confirmed physical delete).
+    const workItemPlan = planWorkItemDeleteBoundary({
+      nodes: state.nodes,
+      targetIds: [...targets],
+      snapshot: state.phytorySnapshot,
+    });
+    if (workItemPlan !== null) {
+      if (state.workItemDeleteConfirm?.busy) return;
+      set({ workItemDeleteConfirm: workItemPlan });
+      return;
+    }
+
     const receipts = globalThis.localStorage ? listCanvasExecutions() : [];
     const deletionPlan = planCanvasNodeDeletion({
       projectId: state.projectId,
@@ -1001,11 +1447,41 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     const targets = new Set(ids);
     const removedEdges = state.edges.filter((edge) => targets.has(edge.id));
     if (targets.size === 0 || removedEdges.length === 0) return;
-    let nextEdges = state.edges.filter((edge) => !targets.has(edge.id));
+
+    // Ticket #36: Work-Item Dependency Edges must write back `blocked_by` atomically to `.phytory/` truth.
+    const depEdgesToRemove = removedEdges.filter(isWorkDependencyEdge);
+    const ordinaryEdgeIds = new Set(removedEdges.filter((edge) => !isWorkDependencyEdge(edge)).map((edge) => edge.id));
+    if (depEdgesToRemove.length > 0) {
+      for (const depEdge of depEdgesToRemove) {
+        const plan = planDependencyEdgeRemove(state.nodes, depEdge);
+        if (!plan.ok) {
+          get().notify('error', plan.reason);
+          continue;
+        }
+        void get().updateWorkItemTruth(plan.targetWorkItemId, {
+          expectedEtag: plan.expectedEtag,
+          blockedBy: plan.nextBlockedBy,
+        }).then((res) => {
+          if (res.ok) {
+            get().notify('info', `已移除依赖边 ${plan.sourceWorkItemId} → ${plan.targetWorkItemId} 并同步真源`);
+          }
+        });
+      }
+      if (ordinaryEdgeIds.size === 0) {
+        set({
+          selectedEdgeId: state.selectedEdgeId !== null && targets.has(state.selectedEdgeId) ? null : state.selectedEdgeId,
+        });
+        return;
+      }
+    }
+
+    const ordinaryTargets = ordinaryEdgeIds.size > 0 ? ordinaryEdgeIds : targets;
+    const removedOrdinary = removedEdges.filter((edge) => ordinaryTargets.has(edge.id));
+    let nextEdges = state.edges.filter((edge) => !ordinaryTargets.has(edge.id));
     let nextNodes = state.nodes;
     if (state.source === 'project' && state.projectId) {
       const affectedDraftIds = new Set(
-        removedEdges
+        removedOrdinary
           .filter((edge) => isDraftContextEdge(edge))
           .map((edge) => edge.target),
       );
@@ -1016,7 +1492,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
         if (!draftNode || !draft || draftNode.data.canvasExecution || draftNode.data.researchDelivery) continue;
         if (draftWireRejectionReason(draft)) continue;
         const removedSources = new Set(
-          removedEdges
+          removedOrdinary
             .filter((edge) => edge.target === draftId && isDraftContextEdge(edge))
             .map((edge) => edge.source),
         );
@@ -1056,7 +1532,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
       revision: state.revision + 1,
       dirty: true,
     });
-    get().notify('info', formatOrdinaryDeleteToastText({ nodeCount: 0, edgeCount: removedEdges.length }), {
+    get().notify('info', formatOrdinaryDeleteToastText({ nodeCount: 0, edgeCount: removedOrdinary.length }), {
       undoable: true,
     });
   },
@@ -1074,7 +1550,29 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     const rawSource = connection.source;
     const target = connection.target;
     if (!rawSource || !target) return false;
+    const sourceNodeForRole = state.nodes.find((node) => node.id === rawSource);
     const targetNode = state.nodes.find((node) => node.id === target);
+
+    // Ticket #36: Work-Item Dependency Edge writeback with cycle detection & strict layer isolation.
+    const sourceIsWork = Boolean(sourceNodeForRole && isWorkItemProjectionNode(sourceNodeForRole));
+    const targetIsWork = Boolean(targetNode && isWorkItemProjectionNode(targetNode));
+    if (sourceIsWork || targetIsWork) {
+      const plan = planDependencyEdgeAdd(state.nodes, state.edges, rawSource, target);
+      if (!plan.ok) {
+        get().notify('error', plan.reason);
+        return false;
+      }
+      void get().updateWorkItemTruth(plan.targetWorkItemId, {
+        expectedEtag: plan.expectedEtag,
+        blockedBy: plan.nextBlockedBy,
+      }).then((res) => {
+        if (res.ok) {
+          get().notify('success', `已写入依赖边 ${plan.sourceWorkItemId} → ${plan.targetWorkItemId}`);
+        }
+      });
+      return true;
+    }
+
     const targetDraft = targetNode?.data.questionDraft;
     if (
       targetNode
@@ -1954,6 +2452,10 @@ function installGraph(loaded: Awaited<ReturnType<typeof loadWorkbenchGraph>>, pa
     projectId: loaded.graph.projectId ?? null,
     projectName: loaded.graph.projectName ?? null,
     corpusId: loaded.graph.corpusId ?? null,
+    hiddenWorkItemIds: readHiddenWorkItemIds(loaded.graph.projectId ?? null),
+    workItemDeleteConfirm: null,
+    workItemConflicts: {},
+    promotionPrompt: null,
     projects,
     switchingProject: false,
     nodes: loaded.graph.nodes,

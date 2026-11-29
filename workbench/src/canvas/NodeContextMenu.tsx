@@ -5,6 +5,7 @@ import type { CanvasComposerEntry } from './canvas-draft-actions.tsx';
 import { Icon } from './icons.tsx';
 import { openBranchDraft } from '../lib/canvas-branch-references.ts';
 import { openDshSession } from '../lib/host-bridge.ts';
+import { isWorkItemProjectionNode } from '../lib/phytory-projection.ts';
 
 const MENU_WIDTH = 220;
 const MENU_HEIGHT = 340;
@@ -30,6 +31,7 @@ export function NodeContextMenu({
   const duplicateNodes = useWorkbench((state) => state.duplicateNodes);
   const setArchived = useWorkbench((state) => state.setArchived);
   const deleteNodes = useWorkbench((state) => state.deleteNodes);
+  const openPromotionPrompt = useWorkbench((state) => state.openPromotionPrompt);
   const autoLayoutGraph = useWorkbench((state) => state.autoLayoutGraph);
   const requestFit = useWorkbench((state) => state.requestFit);
   const clearSelection = useWorkbench((state) => state.clearSelection);
@@ -185,6 +187,17 @@ export function NodeContextMenu({
               }, false)}
             >
               <Icon name="spark" /><span>继续追问</span>
+            </button>
+          ) : null}
+          {node.data.kind !== 'frame' && !node.data.archived && !isWorkItemProjectionNode(node) ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="wb-menu-item"
+              data-workbench-menu-promote=""
+              onClick={run(() => openPromotionPrompt(node.id), false)}
+            >
+              <Icon name="layers" /><span>显式升格为工作项…</span>
             </button>
           ) : null}
           {onOpenDrawer ? (

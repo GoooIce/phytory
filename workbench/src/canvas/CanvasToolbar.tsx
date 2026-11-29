@@ -44,6 +44,8 @@ export function CanvasToolbar({
   const notify = useWorkbench(state => state.notify);
   const canvasLens = useWorkbench(state => state.canvasLens);
   const toggleCanvasLens = useWorkbench(state => state.toggleCanvasLens);
+  const hiddenWorkItemIds = useWorkbench(state => state.hiddenWorkItemIds);
+  const restoreHiddenWorkItems = useWorkbench(state => state.restoreHiddenWorkItems);
   const [checkingDrift, setCheckingDrift] = useState(false);
   const hostDrift = useSyncExternalStore(
     subscribeHostDrift,
@@ -154,6 +156,17 @@ export function CanvasToolbar({
       >
         <span>{canvasLens === 'frontier' ? '前沿聚光' : '全量共存'}</span>
       </button>
+      {hiddenWorkItemIds.length > 0 ? (
+        <button
+          type="button"
+          className="wb-toolbar-btn"
+          data-restore-hidden-work-items=""
+          title="恢复当前画布中已隐藏的工作项视图"
+          onClick={restoreHiddenWorkItems}
+        >
+          <span>恢复隐藏（{hiddenWorkItemIds.length}）</span>
+        </button>
+      ) : null}
       {onToggleLineage ? (
         <button
           type="button"

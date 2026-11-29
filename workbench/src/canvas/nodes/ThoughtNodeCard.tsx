@@ -338,6 +338,21 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
             )}
             {badge !== undefined ? <span className={`wb-type-chip ${badge.className}`}><Icon name={badge.icon} size={12} /> {badge.label}</span> : null}
             <span className="wb-spacer" />
+            {!archived && !readOnly ? (
+              <button
+                type="button"
+                className="wb-toolbar-btn nodrag nopan"
+                data-thought-promote-btn={id}
+                aria-label="显式升格为工作项"
+                title="显式升格为工作项（保留原思维节点）"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  useWorkbench.getState().openPromotionPrompt(id);
+                }}
+              >
+                升格
+              </button>
+            ) : null}
             <button
               type="button"
               className="wb-toolbar-btn nodrag nopan"
