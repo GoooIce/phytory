@@ -4,6 +4,7 @@
  *
  * Isolated from the append-only human & hypothesis ledgers (ADR-0002).
  */
+import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
   phytoryWorkBasePath,
@@ -24,14 +25,40 @@ import {
   releaseExecutionLease,
 } from './phytory-locks.mjs'
 import {
+  createContextPointer,
   createWorkItem,
   deleteWorkItemFile,
   getWorkspaceGitInfo,
   initPhytoryWorkspace,
   isPhytoryInitialized,
+  resolveSafeWorkspaceFile,
   updateWorkItem,
 } from './phytory-store.mjs'
 import { createPhytoryRecursiveWatcher } from './phytory-watcher.mjs'
+
+function openWithSystemDefault(absolutePath) {
+  if (process.env.PHYTORY_DISABLE_SYSTEM_OPEN === '1') {
+    return Promise.resolve({ opened: false })
+  }
+  return new Promise(resolveOpen => {
+    const cmd = process.platform === 'darwin'
+      ? 'open'
+      : process.platform === 'win32'
+        ? 'cmd'
+        : 'xdg-open'
+    const args = process.platform === 'win32'
+      ? ['/c', 'start', '', absolutePath]
+      : [absolutePath]
+    try {
+      const child = spawn(cmd, args, { detached: true, stdio: 'ignore' })
+      child.once('error', () => resolveOpen({ opened: false }))
+      child.unref()
+      resolveOpen({ opened: true })
+    } catch {
+      resolveOpen({ opened: false })
+    }
+  })
+}
 
 const MAX_JSON_BODY = 2 * 1024 * 1024
 
@@ -287,6 +314,39 @@ export function createPhytoryWorkHandler(ctx, config = {}) {
           const snapshot = await refreshAndBroadcast(workspaceId, workspace.path, { reclaimLeases: false })
           return send(res, 200, { ...deleted, snapshot })
         }
+      }
+
+      // POST /context-pointers (non-destructive context pointer promotion from Thought Node)
+      if (req.method === 'POST' && subpath === '/context-pointers') {
+        const body = await readJsonBody(req)
+        const workspaceId = validateWorkspaceId(body.workspaceId)
+        const workspace = resolveWorkspace(ctx, workspaceId)
+        const artifact = await createContextPointer(workspace.path, body)
+        const snapshot = await refreshAndBroadcast(workspaceId, workspace.path, { reclaimLeases: false })
+        return send(res, 201, { artifact, snapshot })
+      }
+
+      // POST /open-file (safe workspace-scoped external editor open for YAML parse-error fallback)
+      if (req.method === 'POST' && subpath === '/open-file') {
+        const body = await readJsonBody(req)
+        const workspaceId = validateWorkspaceId(body.workspaceId)
+        const workspace = resolveWorkspace(ctx, workspaceId)
+        const resolved = await resolveSafeWorkspaceFile(workspace.path, body.relativePath)
+        const openResult = typeof config.openFile === 'function'
+          ? await config.openFile({
+              workspaceId,
+              workspacePath: resolved.workspaceReal,
+              relativePath: resolved.relativePath,
+              absolutePath: resolved.targetPath,
+            })
+          : await openWithSystemDefault(resolved.targetPath)
+        return send(res, 200, {
+          ok: true,
+          workspaceId,
+          relativePath: resolved.relativePath,
+          absolutePath: resolved.targetPath,
+          opened: openResult?.opened !== false,
+        })
       }
 
       // Execution lease routes under /locks/*

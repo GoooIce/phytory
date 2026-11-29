@@ -276,6 +276,10 @@ function buildWorkItemRecord(fm, body, relativePath, inferred, etag, mtimeMs) {
     : []
   const extensions = isPlainObject(fm.extensions) ? structuredClone(fm.extensions) : {}
 
+  const parentSlug = Object.hasOwn(fm, 'parent_slug')
+    ? (typeof fm.parent_slug === 'string' && fm.parent_slug.trim() ? fm.parent_slug.trim() : null)
+    : inferred.parentSlug
+
   return {
     id: fm.id.trim(),
     schemaVersion: typeof fm.schema_version === 'number' ? fm.schema_version : PHYTORY_WORK_SCHEMA_VERSION,
@@ -285,7 +289,7 @@ function buildWorkItemRecord(fm, body, relativePath, inferred, etag, mtimeMs) {
     state: fm.state,
     relativePath,
     slug: inferred.slug,
-    parentSlug: typeof fm.parent_slug === 'string' && fm.parent_slug.trim() ? fm.parent_slug.trim() : inferred.parentSlug,
+    parentSlug,
     parentId: typeof fm.parent_id === 'string' && fm.parent_id.trim() ? fm.parent_id.trim() : null,
     blockedBy,
     claimedBy: typeof fm.claimed_by === 'string' && fm.claimed_by.trim() ? fm.claimed_by.trim() : null,
@@ -754,6 +758,8 @@ export async function updateWorkItem(workspaceRoot, workItemId, patch) {
     const currentEtag = sha256Text(currentRaw)
 
     if (typeof patch.expectedEtag === 'string' && patch.expectedEtag && patch.expectedEtag !== currentEtag) {
+      const diskParsed = parseMarkdownFrontmatter(currentRaw)
+      const diskFm = diskParsed.ok ? diskParsed.frontmatter : null
       const error = new HostRouteError(409, '磁盘文件已被外部修改，请先处理冲突')
       error.code = 'ETAG_CONFLICT'
       error.details = {
@@ -763,6 +769,10 @@ export async function updateWorkItem(workspaceRoot, workItemId, patch) {
         expectedEtag: patch.expectedEtag,
         diskEtag: currentEtag,
         diskContent: currentRaw,
+        ...(diskFm && typeof diskFm.title === 'string' ? { diskTitle: diskFm.title.trim() } : {}),
+        ...(diskParsed.ok ? { diskBody: diskParsed.body } : {}),
+        ...(diskFm && typeof diskFm.state === 'string' ? { diskState: diskFm.state } : {}),
+        ...(diskFm ? { diskClaimedBy: typeof diskFm.claimed_by === 'string' ? diskFm.claimed_by : null } : {}),
       }
       throw error
     }
@@ -788,6 +798,24 @@ export async function updateWorkItem(workspaceRoot, workItemId, patch) {
         throw new HostRouteError(400, `状态 "${String(patch.state)}" 不属于 ${kind} 所在状态域`)
       }
       nextFm.state = patch.state
+    }
+    let moveToParentSlug = null
+    if (patch.parentSlug !== undefined) {
+      if (kind !== 'decision' && kind !== 'slice') {
+        throw new HostRouteError(400, '当前工作项类型不支持跨类移入父区域框，请改用显式升格或立案操作')
+      }
+      if (patch.parentSlug === null || patch.parentSlug === '') {
+        nextFm.parent_slug = null
+        nextFm.parent_id = null
+      } else if (typeof patch.parentSlug === 'string' && SLUG_RE.test(patch.parentSlug.trim())) {
+        const targetParentSlug = patch.parentSlug.trim()
+        nextFm.parent_slug = targetParentSlug
+        if (targetParentSlug !== existing.parentSlug) {
+          moveToParentSlug = targetParentSlug
+        }
+      } else {
+        throw new HostRouteError(400, '目标父区域标识不合法')
+      }
     }
     if (patch.parentId !== undefined) {
       nextFm.parent_id = typeof patch.parentId === 'string' && patch.parentId.trim() ? patch.parentId.trim() : null
@@ -845,11 +873,110 @@ export async function updateWorkItem(workspaceRoot, workItemId, patch) {
 
     const nextBody = patch.body !== undefined ? String(patch.body) : parsed.body
     const serialized = serializeMarkdownFrontmatter(nextFm, nextBody)
-    const writtenPath = await atomicWriteText(truth.workspacePath, relParts, serialized)
+    let finalRelParts = relParts
+    if (moveToParentSlug) {
+      const { dirParts } = resolveTargetDirParts(kind, existing.slug, moveToParentSlug)
+      const dirLockKey = `dir:${truth.workspacePath}:${dirParts.join('/')}`
+      finalRelParts = await withSerialLock(dirLockKey, async () => {
+        const { targetPath: targetDirPath } = await assertSafeWorkspacePath(truth.workspacePath, dirParts)
+        const seq = await allocateNextSequenceNumber(targetDirPath)
+        const baseSlug = existing.slug.replace(/^\d{2,}-/, '') || slugifyWorkItemTitle(nextFm.title, kind)
+        const nextFileName = `${seq}-${baseSlug}.md`
+        const nextParts = [...dirParts, nextFileName]
+        await atomicWriteText(truth.workspacePath, nextParts, serialized)
+        await unlink(targetPath)
+        return nextParts
+      })
+    } else {
+      await atomicWriteText(truth.workspacePath, relParts, serialized)
+    }
+    const finalRelPath = finalRelParts.join('/')
+    const { targetPath: writtenPath } = await assertSafeWorkspacePath(truth.workspacePath, finalRelParts)
     const st = await stat(writtenPath)
-    const inferred = inferKindAndParentFromPath(existing.relativePath)
-    return buildWorkItemRecord(nextFm, nextBody, existing.relativePath, inferred, sha256Text(serialized), st.mtimeMs)
+    const inferred = inferKindAndParentFromPath(finalRelPath)
+    return buildWorkItemRecord(nextFm, nextBody, finalRelPath, inferred, sha256Text(serialized), st.mtimeMs)
   })
+}
+
+/**
+ * Create a non-blocking context pointer Markdown artifact promoted from a Thought Node.
+ * Stored under `.phytory/artifacts/handoffs/` so it stays outside the work-item dependency DAG.
+ */
+export async function createContextPointer(workspaceRoot, input) {
+  if (!isPlainObject(input)) throw new HostRouteError(400, '请求体必须是 JSON 对象')
+  const title = typeof input.title === 'string' ? input.title.trim() : ''
+  if (!title) throw new HostRouteError(400, '上下文指针标题不能为空')
+
+  if (!isPhytoryInitialized(workspaceRoot)) {
+    await initPhytoryWorkspace(workspaceRoot)
+  }
+
+  const { workspaceReal } = await assertSafeWorkspacePath(workspaceRoot)
+  const dirParts = ['.phytory', 'artifacts', 'handoffs']
+  const lockKey = `dir:${workspaceReal}:${dirParts.join('/')}`
+
+  return withSerialLock(lockKey, async () => {
+    const { targetPath: dirPath } = await assertSafeWorkspacePath(workspaceReal, dirParts)
+    const seq = await allocateNextSequenceNumber(dirPath)
+    const slug = slugifyWorkItemTitle(title, 'context-pointer')
+    const fileName = `${seq}-ptr-${slug}.md`
+    const relParts = [...dirParts, fileName]
+
+    const workItemIds = Array.isArray(input.workItemIds)
+      ? [...new Set(input.workItemIds.filter(id => typeof id === 'string' && WORK_ITEM_ID_RE.test(id)))]
+      : []
+
+    const frontmatter = {
+      title,
+      pointer_kind: 'context-pointer',
+      ...(typeof input.sourceNodeId === 'string' && input.sourceNodeId.trim()
+        ? { source_node_id: input.sourceNodeId.trim() }
+        : {}),
+      ...(typeof input.summary === 'string' && input.summary.trim()
+        ? { summary: input.summary.trim() }
+        : {}),
+      ...(workItemIds.length > 0 ? { work_item_ids: workItemIds } : {}),
+      created_at: new Date().toISOString(),
+    }
+    const body = typeof input.body === 'string' ? input.body : ''
+    const serialized = serializeMarkdownFrontmatter(frontmatter, body)
+    const writtenPath = await atomicWriteText(workspaceReal, relParts, serialized)
+    const st = await stat(writtenPath)
+    const relativePath = relParts.join('/')
+    return {
+      id: `art:${sha256Text(relativePath).slice(0, 10)}`,
+      category: 'handoffs',
+      packId: null,
+      title,
+      relativePath,
+      workItemIds,
+      mtimeMs: st.mtimeMs,
+    }
+  })
+}
+
+/**
+ * Resolve and verify a regular file inside `workspaceRoot` for safe external opening.
+ */
+export async function resolveSafeWorkspaceFile(workspaceRoot, relativePath) {
+  if (typeof relativePath !== 'string' || !relativePath.trim() || relativePath.startsWith('/') || relativePath.startsWith('\\')) {
+    throw new HostRouteError(400, '文件路径必须是工作区内的相对路径')
+  }
+  const normalized = relativePath.replaceAll('\\', '/')
+  const parts = normalized.split('/').filter(Boolean)
+  if (parts.length === 0 || parts.some(seg => seg === '.' || seg === '..')) {
+    throw new HostRouteError(403, '拒绝访问工作区外的路径')
+  }
+  const { workspaceReal, targetPath } = await assertSafeWorkspacePath(workspaceRoot, parts)
+  const st = await lstat(targetPath).catch(() => null)
+  if (!st || !st.isFile()) {
+    throw new HostRouteError(404, `未找到目标文件：${normalized}`)
+  }
+  return {
+    workspaceReal,
+    targetPath,
+    relativePath: parts.join('/'),
+  }
 }
 
 /**

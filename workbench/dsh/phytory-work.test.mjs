@@ -446,3 +446,172 @@ test('malformed YAML is preserved untouched and recursive watcher pushes deep su
   }
   assert.equal(observedDeep, true, 'recursive host watcher must push deep subdir file creation via SSE')
 })
+
+test('PATCH work-item rejects dependency cycles, supports legal re-parenting/detaching, rejects cross-type parent, and returns rich 409 diff details', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'phytory-writeback-ws-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+
+  const workspaces = new Map([['ws-wb', { id: 'ws-wb', path: dir, title: 'Writeback WS' }]])
+  const host = await startHostServer(workspaces)
+  t.after(() => host.close())
+
+  await apiJson(host.baseUrl, '/thoughtdag/api/phytory/init', { method: 'POST', body: { workspaceId: 'ws-wb' } })
+
+  const effA = await apiJson(host.baseUrl, '/thoughtdag/api/phytory/work-items', {
+    method: 'POST',
+    body: { workspaceId: 'ws-wb', kind: 'effort', title: 'Map Alpha', slug: 'map-alpha' },
+  })
+  const effB = await apiJson(host.baseUrl, '/thoughtdag/api/phytory/work-items', {
+    method: 'POST',
+    body: { workspaceId: 'ws-wb', kind: 'effort', title: 'Map Beta', slug: 'map-beta' },
+  })
+  const d1 = await apiJson(host.baseUrl, '/thoughtdag/api/phytory/work-items', {
+    method: 'POST',
+    body: { workspaceId: 'ws-wb', kind: 'decision', title: 'Decision One', parentSlug: 'map-alpha', parentId: effA.data.item.id },
+  })
+  const d2 = await apiJson(host.baseUrl, '/thoughtdag/api/phytory/work-items', {
+    method: 'POST',
+    body: { workspaceId: 'ws-wb', kind: 'decision', title: 'Decision Two', parentSlug: 'map-alpha', parentId: effA.data.item.id, blockedBy: [d1.data.item.id] },
+  })
+  const tri = await apiJson(host.baseUrl, '/thoughtdag/api/phytory/work-items', {
+    method: 'POST',
+    body: { workspaceId: 'ws-wb', kind: 'triage', title: 'Triage Lead' },
+  })
+
+  // Cycle: d1 -> d2 exists; adding d2 -> d1 must fail with 400
+  const cycleRes = await apiJson(host.baseUrl, `/thoughtdag/api/phytory/work-items/${encodeURIComponent(d1.data.item.id)}`, {
+    method: 'PATCH',
+    body: { workspaceId: 'ws-wb', expectedEtag: d1.data.item.etag, blockedBy: [d2.data.item.id] },
+  })
+  assert.equal(cycleRes.status, 400)
+  assert.match(cycleRes.data.error, /循环/)
+
+  // Legal re-parent: move d2 from map-alpha to map-beta
+  const oldPath = join(dir, d2.data.item.relativePath)
+  const reparentRes = await apiJson(host.baseUrl, `/thoughtdag/api/phytory/work-items/${encodeURIComponent(d2.data.item.id)}`, {
+    method: 'PATCH',
+    body: {
+      workspaceId: 'ws-wb',
+      expectedEtag: d2.data.item.etag,
+      parentSlug: 'map-beta',
+      parentId: effB.data.item.id,
+    },
+  })
+  assert.equal(reparentRes.status, 200)
+  assert.equal(reparentRes.data.item.parentSlug, 'map-beta')
+  assert.equal(reparentRes.data.item.parentId, effB.data.item.id)
+  assert.match(reparentRes.data.item.relativePath, /^\.phytory\/work\/efforts\/map-beta\/issues\/\d{2}-/)
+  assert.equal(existsSync(oldPath), false, 'old decision file must be moved atomically')
+  assert.equal(existsSync(join(dir, reparentRes.data.item.relativePath)), true)
+
+  // Legal detach: drag d2 out of parent effort frame (parentSlug: null, parentId: null)
+  const detachRes = await apiJson(host.baseUrl, `/thoughtdag/api/phytory/work-items/${encodeURIComponent(d2.data.item.id)}`, {
+    method: 'PATCH',
+    body: {
+      workspaceId: 'ws-wb',
+      expectedEtag: reparentRes.data.item.etag,
+      parentSlug: null,
+      parentId: null,
+    },
+  })
+  assert.equal(detachRes.status, 200)
+  assert.equal(detachRes.data.item.parentSlug, null)
+  assert.equal(detachRes.data.item.parentId, null)
+
+  // Illegal cross-type re-parent: triage item cannot set parentSlug
+  const crossTypeRes = await apiJson(host.baseUrl, `/thoughtdag/api/phytory/work-items/${encodeURIComponent(tri.data.item.id)}`, {
+    method: 'PATCH',
+    body: {
+      workspaceId: 'ws-wb',
+      parentSlug: 'map-alpha',
+      parentId: effA.data.item.id,
+    },
+  })
+  assert.equal(crossTypeRes.status, 400)
+
+  // Rich 409 ETAG_CONFLICT details after external disk edit
+  const staleEtag = d1.data.item.etag
+  const d1DiskPath = join(dir, d1.data.item.relativePath)
+  const diskText = await readFile(d1DiskPath, 'utf8')
+  await writeFile(d1DiskPath, diskText.replace('Decision One', 'Externally Edited Title') + '\n外部补充段落\n', 'utf8')
+
+  const conflictRes = await apiJson(host.baseUrl, `/thoughtdag/api/phytory/work-items/${encodeURIComponent(d1.data.item.id)}`, {
+    method: 'PATCH',
+    body: {
+      workspaceId: 'ws-wb',
+      expectedEtag: staleEtag,
+      title: 'Canvas Local Title',
+      body: '画布本地正文',
+    },
+  })
+  assert.equal(conflictRes.status, 409)
+  assert.equal(conflictRes.data.code, 'ETAG_CONFLICT')
+  assert.equal(conflictRes.data.diskTitle, 'Externally Edited Title')
+  assert.match(conflictRes.data.diskBody, /外部补充段落/)
+  assert.ok(conflictRes.data.diskEtag && conflictRes.data.diskEtag !== staleEtag)
+})
+
+test('open-file route validates workspace boundary and context-pointers route creates repeatable non-blocking pointer artifacts', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'phytory-open-ptr-ws-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+
+  const openedCalls = []
+  const workspaces = new Map([['ws-op', { id: 'ws-op', path: dir, title: 'Open WS' }]])
+  const host = await startHostServer(workspaces, {
+    openFile: async (info) => {
+      openedCalls.push(info)
+      return { opened: true }
+    },
+  })
+  t.after(() => host.close())
+
+  await apiJson(host.baseUrl, '/thoughtdag/api/phytory/init', { method: 'POST', body: { workspaceId: 'ws-op' } })
+
+  // Write a broken YAML file and invoke open-file
+  const relBroken = '.phytory/work/triage/99-broken.md'
+  await writeFile(join(dir, relBroken), '---\nid: bad\ntitle: "oops\n---\n', 'utf8')
+
+  const openOk = await apiJson(host.baseUrl, '/thoughtdag/api/phytory/open-file', {
+    method: 'POST',
+    body: { workspaceId: 'ws-op', relativePath: relBroken },
+  })
+  assert.equal(openOk.status, 200)
+  assert.equal(openOk.data.ok, true)
+  assert.equal(openOk.data.opened, true)
+  assert.equal(openedCalls.length, 1)
+  assert.equal(openedCalls[0].relativePath, relBroken)
+
+  // Path traversal rejected with 400/403
+  const openEscape = await apiJson(host.baseUrl, '/thoughtdag/api/phytory/open-file', {
+    method: 'POST',
+    body: { workspaceId: 'ws-op', relativePath: '../etc/passwd' },
+  })
+  assert.ok(openEscape.status === 400 || openEscape.status === 403)
+
+  // Context pointer promotion creates distinct numbered artifacts in .phytory/artifacts/handoffs/
+  const ptr1 = await apiJson(host.baseUrl, '/thoughtdag/api/phytory/context-pointers', {
+    method: 'POST',
+    body: {
+      workspaceId: 'ws-op',
+      title: '自由思考上下文指针 1',
+      sourceNodeId: 'n-thought-1',
+      summary: '核心探索摘录',
+      body: '原始问题与结论摘录。',
+    },
+  })
+  assert.equal(ptr1.status, 201)
+  assert.match(ptr1.data.artifact.relativePath, /^\.phytory\/artifacts\/handoffs\/\d{2}-/)
+  assert.ok(ptr1.data.snapshot.artifacts.some(a => a.relativePath === ptr1.data.artifact.relativePath))
+
+  const ptr2 = await apiJson(host.baseUrl, '/thoughtdag/api/phytory/context-pointers', {
+    method: 'POST',
+    body: {
+      workspaceId: 'ws-op',
+      title: '自由思考上下文指针 2',
+      sourceNodeId: 'n-thought-1',
+      body: '第二次从同一思维节点升格的上下文指针。',
+    },
+  })
+  assert.equal(ptr2.status, 201)
+  assert.notEqual(ptr2.data.artifact.relativePath, ptr1.data.artifact.relativePath)
+})

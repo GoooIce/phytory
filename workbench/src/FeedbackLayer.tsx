@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { formatBoundaryDeleteDialogContent } from './lib/canvas-delete-protection.ts';
+import type { WorkItemDeleteTier } from './lib/phytory-writeback.ts';
 import { useWorkbench, type ToastItem } from './store.ts';
 
 interface TooltipState {
@@ -105,18 +106,25 @@ export function FeedbackLayer() {
   const deleteBoundaryConfirm = useWorkbench((state) => state.deleteBoundaryConfirm);
   const confirmDeleteBoundary = useWorkbench((state) => state.confirmDeleteBoundary);
   const cancelDeleteBoundary = useWorkbench((state) => state.cancelDeleteBoundary);
+  const workItemDeleteConfirm = useWorkbench((state) => state.workItemDeleteConfirm);
+  const confirmWorkItemDeleteBoundary = useWorkbench((state) => state.confirmWorkItemDeleteBoundary);
+  const cancelWorkItemDeleteBoundary = useWorkbench((state) => state.cancelWorkItemDeleteBoundary);
 
   const hostRef = useRef<HTMLDivElement>(null);
   const liveRef = useRef<HTMLDivElement>(null);
   const toastRegionRef = useRef<HTMLDivElement>(null);
   const boundaryDialogRef = useRef<HTMLDialogElement>(null);
   const boundaryCancelRef = useRef<HTMLButtonElement>(null);
+  const workItemDeleteDialogRef = useRef<HTMLDialogElement>(null);
   const confirmDialogRef = useRef<HTMLDialogElement>(null);
   const confirmCancelRef = useRef<HTMLButtonElement>(null);
   const confirmAcceptRef = useRef<HTMLButtonElement>(null);
   const boundaryTitleId = useId();
+  const workItemDeleteTitleId = useId();
   const confirmTitleId = useId();
   const [tip, setTip] = useState<TooltipState | null>(null);
+  const [workDeleteTier, setWorkDeleteTier] = useState<WorkItemDeleteTier>('close');
+  const [physicalDeleteConfirmed, setPhysicalDeleteConfirmed] = useState(false);
   const lastAnnouncedToastIdRef = useRef<string | null>(null);
 
   const latestToast = toasts[toasts.length - 1] ?? null;
@@ -162,7 +170,21 @@ export function FeedbackLayer() {
     }
   }, [boundaryOpen]);
 
-  const confirmOpen = confirmRequest !== null && !boundaryOpen;
+  const workDeleteOpen = workItemDeleteConfirm !== null;
+  useEffect(() => {
+    const dialog = workItemDeleteDialogRef.current;
+    if (!dialog) return;
+    if (workDeleteOpen) {
+      setWorkDeleteTier('close');
+      setPhysicalDeleteConfirmed(false);
+      if (!dialog.open) dialog.showModal();
+    } else if (dialog.open) {
+      dialog.close();
+      dialog.returnValue = '';
+    }
+  }, [workDeleteOpen]);
+
+  const confirmOpen = confirmRequest !== null && !boundaryOpen && !workDeleteOpen;
   useEffect(() => {
     const dialog = confirmDialogRef.current;
     if (!dialog) return;
@@ -304,6 +326,158 @@ export function FeedbackLayer() {
                 {deleteBoundaryConfirm.stopping ? boundaryContent.stoppingLabel : boundaryContent.confirmLabel}
               </button>
             </form>
+          </>
+        ) : null}
+      </dialog>
+
+      <dialog
+        ref={workItemDeleteDialogRef}
+        className="wb-confirm wb-confirm--work-delete"
+        aria-labelledby={workItemDeleteTitleId}
+        data-confirm-dialog=""
+        data-work-item-delete-dialog=""
+        onKeyDown={(event) => event.stopPropagation()}
+        onCancel={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!workItemDeleteConfirm?.busy) cancelWorkItemDeleteBoundary();
+        }}
+      >
+        {workItemDeleteConfirm ? (
+          <>
+            <h1 id={workItemDeleteTitleId} className="wb-confirm-title">
+              删除工作项投影节点（{workItemDeleteConfirm.items.length} 项）
+            </h1>
+            <p className="wb-confirm-summary">
+              所选节点对应本地 <code>.phytory/</code> 真源 Markdown 文件。请选择处理边界：
+            </p>
+
+            <div className="wb-delete-tiers" role="radiogroup" aria-label="选择工作项删除边界">
+              <label className={`wb-delete-tier${workDeleteTier === 'close' ? ' is-selected' : ''}`}>
+                <input
+                  type="radio"
+                  name="work-delete-tier"
+                  value="close"
+                  checked={workDeleteTier === 'close'}
+                  data-work-delete-tier="close"
+                  disabled={workItemDeleteConfirm.busy}
+                  onChange={() => {
+                    setWorkDeleteTier('close');
+                    setPhysicalDeleteConfirmed(false);
+                  }}
+                />
+                <span>
+                  <strong>关闭或取消该工作项（默认 · 保留磁盘真源历史）</strong>
+                  <small>
+                    将状态写回为关闭/取消（
+                    {workItemDeleteConfirm.items.map((item) => `${item.workItemId} → ${item.closeState}`).join('，')}
+                    ），保留磁盘 <code>.md</code> 历史文件并移出活跃画布。
+                  </small>
+                </span>
+              </label>
+
+              <label className={`wb-delete-tier${workDeleteTier === 'hide' ? ' is-selected' : ''}`}>
+                <input
+                  type="radio"
+                  name="work-delete-tier"
+                  value="hide"
+                  checked={workDeleteTier === 'hide'}
+                  data-work-delete-tier="hide"
+                  disabled={workItemDeleteConfirm.busy}
+                  onChange={() => {
+                    setWorkDeleteTier('hide');
+                    setPhysicalDeleteConfirmed(false);
+                  }}
+                />
+                <span>
+                  <strong>仅从当前画布隐藏此视图</strong>
+                  <small>不改动任何磁盘文件与状态，仅在当前画布工程中隐藏，可随时从顶栏恢复显示。</small>
+                </span>
+              </label>
+
+              <label className={`wb-delete-tier wb-delete-tier--danger${workDeleteTier === 'physical' ? ' is-selected' : ''}`}>
+                <input
+                  type="radio"
+                  name="work-delete-tier"
+                  value="physical"
+                  checked={workDeleteTier === 'physical'}
+                  data-work-delete-tier="physical"
+                  disabled={workItemDeleteConfirm.busy}
+                  onChange={() => setWorkDeleteTier('physical')}
+                />
+                <span>
+                  <strong>物理删除磁盘 .md 文件（不可恢复）</strong>
+                  <small>永久删除本地工作区中的 Markdown 真源文件，请先核对下方受影响文件与依赖边清单。</small>
+                </span>
+              </label>
+            </div>
+
+            {workDeleteTier === 'physical' ? (
+              <div className="wb-delete-danger-box" data-work-delete-danger-box="">
+                <div className="wb-delete-danger-heading">将被永久删除的磁盘文件：</div>
+                <ul className="wb-confirm-impact-list" data-delete-files-list="">
+                  {workItemDeleteConfirm.items.map((item) => (
+                    <li key={item.workItemId}>
+                      <code>{item.relativePath}</code>（{item.workItemId} · {item.title}）
+                    </li>
+                  ))}
+                </ul>
+
+                <div className="wb-delete-danger-heading">受影响的依赖边清单：</div>
+                {workItemDeleteConfirm.affectedDependencies.length > 0 ? (
+                  <ul className="wb-confirm-impact-list" data-delete-affected-deps="">
+                    {workItemDeleteConfirm.affectedDependencies.map((dep) => (
+                      <li key={dep.edgeId}>
+                        {dep.direction === 'downstream' ? '阻塞下游：' : '依赖上游：'}
+                        {dep.fromId}（{dep.fromTitle}） → {dep.toId}（{dep.toTitle}）
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="wb-delete-no-deps" data-delete-affected-deps="">当前没有受影响的依赖边。</p>
+                )}
+
+                <label className="wb-delete-physical-check">
+                  <input
+                    type="checkbox"
+                    checked={physicalDeleteConfirmed}
+                    data-delete-physical-checkbox=""
+                    disabled={workItemDeleteConfirm.busy}
+                    onChange={(event) => setPhysicalDeleteConfirmed(event.target.checked)}
+                  />
+                  <span>我已核对受影响的依赖边清单，确认永久物理删除磁盘 .md 文件</span>
+                </label>
+              </div>
+            ) : null}
+
+            <div className="wb-confirm-actions">
+              <button
+                type="button"
+                className="wb-toolbar-btn"
+                disabled={workItemDeleteConfirm.busy}
+                data-work-delete-cancel=""
+                onClick={cancelWorkItemDeleteBoundary}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className={`wb-toolbar-btn ${workDeleteTier === 'physical' ? 'wb-toolbar-btn--danger' : 'wb-toolbar-btn--primary'}`}
+                disabled={workItemDeleteConfirm.busy || (workDeleteTier === 'physical' && !physicalDeleteConfirmed)}
+                data-work-delete-confirm=""
+                onClick={() => {
+                  void confirmWorkItemDeleteBoundary(workDeleteTier, physicalDeleteConfirmed);
+                }}
+              >
+                {workItemDeleteConfirm.busy
+                  ? '处理中…'
+                  : workDeleteTier === 'close'
+                    ? '关闭工作项并保留 .md'
+                    : workDeleteTier === 'hide'
+                      ? '仅隐藏视图'
+                      : '永久删除磁盘 .md'}
+              </button>
+            </div>
           </>
         ) : null}
       </dialog>
