@@ -55,7 +55,7 @@ import { CanvasDraftNodeCard } from './CanvasDraftNodeCard.tsx';
 import { ResearchOpportunityNodeCard } from './ResearchOpportunityNodeCard.tsx';
 import type { WorkbenchFlowEdge, WorkbenchFlowNode } from './types.ts';
 import { researchCanvasExample } from '../lib/research-canvas-examples.ts';
-import { addBranchReference, isBranchReferenceEdge, openBranchDraft, openConsultationDraft, removeBranchReference, wireReferenceToFollowUp } from '../lib/canvas-branch-references.ts';
+import { addBranchReference, isBranchReferenceEdge, openBranchDraft, openConsultationDraft, openFanInDraft, removeBranchReference, wireReferenceToFollowUp } from '../lib/canvas-branch-references.ts';
 import { collectFoldableChains } from '../lib/canvas-fold-chains.ts';
 import { Handle, Position } from '@xyflow/react';
 import { OverviewCardShell } from './nodes/OverviewCardShell.tsx';
@@ -815,6 +815,19 @@ function CanvasSurface() {
     launch();
   }, [openResearchComposer, presentation, readOnly]);
 
+  const launchFanInInlineNode = useCallback((sourceIds: string[]) => {
+    if (readOnly || presentation) return;
+    try {
+      const draftId = openFanInDraft(sourceIds);
+      window.setTimeout(() => {
+        const field = canvasRef.current?.querySelector<HTMLTextAreaElement>(`[data-research-canvas-draft-input="${CSS.escape(draftId)}"]`);
+        if (field && !field.disabled) field.focus({ preventScroll: true });
+      }, 80);
+    } catch (error) {
+      useWorkbench.getState().notify('error', error instanceof Error ? error.message : String(error));
+    }
+  }, [presentation, readOnly]);
+
   const createNoteAt = useCallback((position?: { x: number; y: number }) => {
     if (readOnly || presentation) return;
     const addNote = () => {
@@ -926,7 +939,7 @@ function CanvasSurface() {
           onNewQuestion={!presentation ? () => launchInlineNode() : undefined}
           onImportMaterials={!presentation ? () => setImportPrompt({ position: { x: 160, y: 120 } }) : undefined}
           onQuickSearch={() => setQuickSearchOpen(true)}
-          onFanIn={!presentation ? () => openResearchComposer({ intent: 'fan-in', sourceNodeIds: selectedIds }) : undefined}
+          onFanIn={!presentation ? () => launchFanInInlineNode(selectedIds) : undefined}
         />
       ) : null}
       <CanvasRelationReadingProvider owner={relationReadingOwner}>
@@ -1073,8 +1086,8 @@ function CanvasSurface() {
                   const field = canvasRef.current?.querySelector<HTMLTextAreaElement>(`[data-research-canvas-draft-input="${CSS.escape(draftId)}"]`);
                   if (field && !field.disabled) field.focus({ preventScroll: true });
                 }, 80);
-              } catch {
-                openResearchComposer({ intent: 'continue', sourceNodeIds: [parent.id], position, entryPoint: 'wire' });
+              } catch (caught) {
+                state.notify('error', caught instanceof Error ? caught.message : String(caught));
               }
             } finally { wireGesture.current = null; }
           }}
@@ -1224,7 +1237,7 @@ function CanvasSurface() {
             退出演示
           </button>
         ) : null}
-        {!presentation && !readOnly ? <SelectionToolbar onFanIn={() => openResearchComposer({ intent: 'fan-in', sourceNodeIds: selectedIds })} /> : null}
+        {!presentation && !readOnly ? <SelectionToolbar onFanIn={() => launchFanInInlineNode(selectedIds)} /> : null}
         {!presentation && !readOnly ? (
           <NodeContextMenu
             onCompose={openResearchComposer}

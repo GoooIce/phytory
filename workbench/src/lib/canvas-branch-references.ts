@@ -5,6 +5,7 @@ import { dispatchCanvasRequest } from './canvas-execution.ts';
 import { requestBranchSend } from './canvas-branch-send.ts';
 import { connectionProblem } from './graph.ts';
 import { isContentKind, type WorkbenchNode, type WorkbenchEdge } from './model.ts';
+import type { ResearchRevision } from './research-revision.ts';
 import { DEFAULT_RESEARCH_LIMITS } from './research-task.ts';
 
 export function isInlineConsultationDraft(draft: CanvasQuestionDraft | undefined): boolean {
@@ -19,7 +20,7 @@ export function isBranchReferenceEdge(edge: WorkbenchEdge, nodes: WorkbenchNode[
   const parentId = draft.branchParentNodeId ?? draft.sourceNodeIds[0];
   const parentNode = parentId ? nodes.find(node => node.id === parentId) : undefined;
   const branchFromTurn = edge.target.startsWith('branch-') && Boolean(parentNode && !isContentKind(parentNode.data.kind));
-  if (edge.target.startsWith('consult-') || (!branchFromTurn && isInlineConsultationDraft(draft) && !target?.data.researchCanvasFollowUp)) {
+  if (edge.target.startsWith('consult-') || edge.target.startsWith('fanin-') || (!branchFromTurn && isInlineConsultationDraft(draft) && !target?.data.researchCanvasFollowUp)) {
     return draft.sourceNodeIds.includes(edge.source);
   }
   return (!!draft.branchParentNodeId || !!target?.data.researchCanvasFollowUp)
@@ -109,34 +110,199 @@ export function openConsultationDraft(options: { position?: { x: number; y: numb
 }
 
 /** Start an independent, unsent real follow-up at the selected answer or material card. */
-export function openBranchDraft(sourceId: string, options: { position?: { x: number; y: number } } = {}): string {
+export function openBranchDraft(
+  sourceId: string,
+  options: {
+    position?: { x: number; y: number };
+    initialGoal?: string;
+    researchMode?: 'consultation' | 'evidence';
+    limits?: { maxCalls: number; deadlineMs: number };
+  } = {},
+): string {
   const state = useWorkbench.getState();
   const source = state.nodes.find(node => node.id === sourceId && !node.data.archived);
   const material = !!source && isContentKind(source.data.kind)
-    && Boolean(source.data.question.trim() || source.data.researchFile || source.data.researchExcerpt || source.data.attachmentNames.length);
+    && Boolean(
+      source.data.question.trim()
+      || source.data.linkUrl?.trim()
+      || source.data.researchFile
+      || source.data.researchExcerpt
+      || source.data.attachmentNames.length,
+    );
+  const hasUsableContent = !!source && (
+    Boolean(source.data.response)
+    || Boolean(source.data.canvasExecution)
+    || Boolean(source.data.canvasAnswer)
+    || Boolean(source.data.researchConsultation)
+    || Boolean(source.data.researchOpportunity)
+    || Boolean(source.data.record)
+    || material
+    || (source.data.kind === 'thought' && !source.data.questionDraft && Boolean(source.data.question.trim()))
+  );
   if (!state.ready || state.source !== 'project' || !state.projectId || state.readOnly || state.presentation
-    || state.switchingProject || !source || (!source.data.response && !source.data.canvasExecution && !source.data.canvasAnswer && !material)) {
+    || state.switchingProject || !source || source.data.kind === 'frame' || source.data.canvasResearchView !== undefined || !hasUsableContent) {
     throw new Error('请先选择可用的回答或材料');
   }
   const owner = source.data.canvasAnswer ? state.nodes.find(node => node.id === source.data.canvasAnswer?.requestNodeId) : source;
   const prior = owner?.data.questionDraft;
   const frozenVersion = typeof prior?.composition?.datasetVersion === 'string' && prior.composition.datasetVersion.trim() && prior.composition.datasetVersion !== 'not_recorded'
     ? prior.composition.datasetVersion.trim() : null;
-  const useConsultation = prior?.researchGoal?.protocol === 'research-consultation.v1' || !frozenVersion;
+  const useConsultation = options.researchMode === 'consultation'
+    ? true
+    : options.researchMode === 'evidence'
+      ? false
+      : (prior?.researchGoal?.protocol === 'research-consultation.v1' || !frozenVersion);
+  const limits = options.limits ?? DEFAULT_RESEARCH_LIMITS;
+  const initialGoal = options.initialGoal ?? '';
   const id = `branch-${crypto.randomUUID()}`;
   const draft = prepareCanvasDraft({ projectId: state.projectId, requestId: id, nodes: state.nodes, edges: state.edges,
     intent: 'branch', sourceNodeIds: [sourceId], branchParentNodeId: sourceId, now: new Date().toISOString(),
     composition: prior?.composition ?? { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
     researchGoal: {
       ...(useConsultation ? { protocol: 'research-consultation.v1' as const } : {}),
-      text: '请继续说明',
-      ...DEFAULT_RESEARCH_LIMITS,
+      text: initialGoal.trim() || '请继续说明',
+      maxCalls: limits.maxCalls,
+      deadlineMs: limits.deadlineMs,
     } });
   saveCanvasQuestionDraft(draft, { position: options.position, focusDraftInput: true });
   if (!options.position) {
     useWorkbench.setState(current => ({ nodes: placeCanvasNodes(current.nodes, current.edges, [id]) }));
   }
-  saveBranchQuestionText(id, '');
+  saveBranchQuestionText(id, initialGoal);
+  return id;
+}
+
+/** Land an inline revision follow-up card directly on canvas from CanvasExecutionPanel 「准备新修订」. */
+export function openPanelRevisionDraft(
+  sourceId: string,
+  options: {
+    researchRevision?: ResearchRevision;
+    initialGoal?: string;
+    limits?: { maxCalls: number; deadlineMs: number };
+    opportunitySourceUrl?: string;
+  } = {},
+): string {
+  const state = useWorkbench.getState();
+  if (!state.ready || state.source !== 'project' || !state.projectId || state.readOnly || state.presentation || state.switchingProject) {
+    throw new Error('请先打开或新建一个可编辑的画布');
+  }
+  const source = state.nodes.find(node => node.id === sourceId && !node.data.archived);
+  if (!source) throw new Error('来源节点已不存在');
+  const prior = source.data.questionDraft;
+  const initialGoal = options.initialGoal ?? prior?.researchGoal?.text ?? source.data.question ?? '';
+  const limits = options.limits
+    ?? (prior?.researchGoal ? { maxCalls: prior.researchGoal.maxCalls, deadlineMs: prior.researchGoal.deadlineMs } : DEFAULT_RESEARCH_LIMITS);
+  const id = `branch-${crypto.randomUUID()}`;
+  const isOpportunity = options.opportunitySourceUrl !== undefined || prior?.researchGoal?.protocol === 'research-opportunity.v1';
+  const draft = isOpportunity
+    ? prepareCanvasDraft({
+        projectId: state.projectId,
+        requestId: id,
+        nodes: state.nodes,
+        edges: state.edges,
+        intent: 'root',
+        sourceNodeIds: [],
+        now: new Date().toISOString(),
+        composition: prior?.composition ?? { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
+        researchGoal: {
+          protocol: 'research-opportunity.v1',
+          sourceUrl: options.opportunitySourceUrl ?? prior?.researchGoal?.sourceUrl ?? '',
+          text: initialGoal.trim() || '请继续说明',
+          maxCalls: limits.maxCalls,
+          deadlineMs: limits.deadlineMs,
+        },
+      })
+    : prepareCanvasDraft({
+        projectId: state.projectId,
+        requestId: id,
+        nodes: state.nodes,
+        edges: state.edges,
+        intent: 'branch',
+        sourceNodeIds: [sourceId],
+        branchParentNodeId: sourceId,
+        now: new Date().toISOString(),
+        composition: prior?.composition ?? { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
+        researchGoal: {
+          ...(prior?.researchGoal?.protocol === 'investigation.v1'
+            ? {
+                protocol: 'investigation.v1' as const,
+                ...(prior.researchGoal.compareExplanations ? { compareExplanations: true } : {}),
+              }
+            : {}),
+          text: initialGoal.trim() || '请继续说明',
+          maxCalls: limits.maxCalls,
+          deadlineMs: limits.deadlineMs,
+        },
+        researchRevision: options.researchRevision,
+      });
+  saveCanvasQuestionDraft(draft, { focusDraftInput: true });
+  useWorkbench.setState(current => ({ nodes: placeCanvasNodes(current.nodes, current.edges, [id]) }));
+  saveBranchQuestionText(id, initialGoal);
+  return id;
+}
+
+/** Land an inline consultation follow-up card directly on canvas from CanvasExecutionPanel 「改为研究咨询」. */
+export function openPanelConsultationDraft(
+  sourceId: string,
+  options: {
+    initialGoal?: string;
+    limits?: { maxCalls: number; deadlineMs: number };
+  } = {},
+): string {
+  return openBranchDraft(sourceId, {
+    initialGoal: options.initialGoal,
+    researchMode: 'consultation',
+    limits: options.limits,
+  });
+}
+
+/** Start an inline fan-in draft card directly on canvas from >= 2 selected nodes with upstream edges pre-wired. */
+export function openFanInDraft(
+  sourceIds: string[],
+  options: { position?: { x: number; y: number }; initialGoal?: string } = {},
+): string {
+  const state = useWorkbench.getState();
+  if (!state.ready || state.source !== 'project' || !state.projectId || state.readOnly || state.presentation || state.switchingProject) {
+    throw new Error('请先打开或新建一个可编辑的画布');
+  }
+  const byId = new Map(state.nodes.map(node => [node.id, node]));
+  const eligible: string[] = [];
+  const seen = new Set<string>();
+  for (const rawId of sourceIds) {
+    if (seen.has(rawId)) continue;
+    const node = byId.get(rawId);
+    if (!node || node.data.archived || node.data.kind === 'frame'
+      || node.data.sessionCopyRemoved === true || node.data.canvasResearchView !== undefined) {
+      continue;
+    }
+    seen.add(rawId);
+    eligible.push(rawId);
+  }
+  if (eligible.length < 2) {
+    throw new Error('请先选择至少两个可合并的节点');
+  }
+  const id = `fanin-${crypto.randomUUID()}`;
+  const initialGoal = options.initialGoal ?? '';
+  const draft = prepareCanvasDraft({
+    projectId: state.projectId,
+    requestId: id,
+    nodes: state.nodes,
+    edges: state.edges,
+    intent: 'fan-in',
+    sourceNodeIds: eligible,
+    now: new Date().toISOString(),
+    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
+    researchGoal: {
+      protocol: 'research-consultation.v1',
+      text: initialGoal.trim() || '请综合以上来源进行分析',
+      ...DEFAULT_RESEARCH_LIMITS,
+    },
+  });
+  saveCanvasQuestionDraft(draft, { position: options.position, focusDraftInput: true });
+  if (!options.position) {
+    useWorkbench.setState(current => ({ nodes: placeCanvasNodes(current.nodes, current.edges, [id]) }));
+  }
+  saveBranchQuestionText(id, initialGoal);
   return id;
 }
 
@@ -173,6 +339,7 @@ function replaceReferences(nodeId: string, sourceIds: string[]): void {
   const existingParentNode = existingParent ? state.nodes.find(item => item.id === existingParent) : undefined;
   const branchFromTurn = nodeId.startsWith('branch-') && Boolean(existingParentNode && !isContentKind(existingParentNode.data.kind));
   const allowEmptyConsultation = nodeId.startsWith('consult-')
+    || nodeId.startsWith('fanin-')
     || (!branchFromTurn && isInlineConsultationDraft(draft) && !node.data.researchCanvasFollowUp);
   const allowEmptySources = allowEmptyConsultation || (!branchFromTurn && !draft.branchParentNodeId && !node.data.researchCanvasFollowUp);
   if (allowEmptySources && sourceIds.length === 0) {
@@ -198,15 +365,20 @@ function replaceReferences(nodeId: string, sourceIds: string[]): void {
     return;
   }
   const rootDraft = draft.intent === 'root' && draft.sourceNodeIds.length === 0;
-  const parent = allowEmptySources
-    ? sourceIds[0]
-    : (existingParent ?? (rootDraft ? sourceIds[0] : undefined));
+  const isPeerFanIn = nodeId.startsWith('fanin-') && !draft.branchParentNodeId;
+  const parent = isPeerFanIn
+    ? undefined
+    : allowEmptySources
+      ? sourceIds[0]
+      : (existingParent ?? (rootDraft ? sourceIds[0] : undefined));
   if (!allowEmptySources && (!parent || sourceIds[0] !== parent)) throw new Error('不能移除追问的主来源');
   const nextIntent = sourceIds.length > 1
     ? 'fan-in'
     : (draft.intent === 'continue' ? 'continue' : 'branch');
   const emptyDraft = draft.branchDraftText !== undefined && !draft.branchDraftText.trim();
-  const updated = prepareCanvasDraft({ ...draft, nodes: state.nodes, edges: state.edges, baseDraft: draft,
+  const baseDraft = { ...draft };
+  if (!parent) delete baseDraft.branchParentNodeId;
+  const updated = prepareCanvasDraft({ ...baseDraft, nodes: state.nodes, edges: state.edges, baseDraft,
     sourceNodeIds: sourceIds, branchParentNodeId: parent, intent: nextIntent, now: new Date().toISOString() });
   if (emptyDraft) {
     saveCanvasQuestionDraft({ ...updated, branchDraftText: undefined }, { focusDraftInput: true });

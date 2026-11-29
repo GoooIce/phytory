@@ -14,12 +14,13 @@ export function SelectionToolbar({ onFanIn }: { onFanIn?: () => void }) {
   const selected = nodes.filter((node) => selectedIds.includes(node.id));
   const tokens = selected.reduce((sum, node) => sum + node.data.tokenCount, 0);
 
-  const button = (label: string, icon: Parameters<typeof Icon>[0]['name'], run: () => void, danger = false) => (
+  const button = (label: string, icon: Parameters<typeof Icon>[0]['name'], run: () => void, danger = false, dataAttr?: Record<string, string>) => (
     <button
       type="button"
       className={`wb-toolbar-btn${danger ? ' wb-toolbar-btn--danger' : ''}`}
       title={label}
       aria-label={label}
+      {...dataAttr}
       onClick={(event) => {
         event.stopPropagation();
         run();
@@ -44,7 +45,7 @@ export function SelectionToolbar({ onFanIn }: { onFanIn?: () => void }) {
         <span className="wb-selection-tokens">{tokens} tok</span>
       </span>
       <span className="wb-toolbar-sep" aria-hidden="true" />
-      {onFanIn ? button('合并提问', 'spark', onFanIn) : null}
+      {onFanIn ? button('合并提问', 'spark', onFanIn, false, { 'data-selection-fan-in': '' }) : null}
       {button('对齐', 'layout', () => alignNodes(selectedIds))}
       {button('复制', 'copy', () => duplicateNodes(selectedIds))}
       {button('归档', 'archive', () => setArchived(selectedIds, true))}

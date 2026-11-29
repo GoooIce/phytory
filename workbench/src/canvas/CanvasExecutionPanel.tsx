@@ -3,6 +3,7 @@ import { useWorkbench } from '../store.ts';
 import { scrollWithinCanvasReader } from './reading-scroll.ts';
 import { canvasDraftVersionIssue, inspectCanvasDraft } from '../lib/canvas-drafts.ts';
 import { fetchAndApplyDraftDatasetVersion, syncCanvasDraftContext } from '../lib/canvas-draft-store.ts';
+import { openBranchDraft, openPanelConsultationDraft, openPanelRevisionDraft } from '../lib/canvas-branch-references.ts';
 import { branchParentWaiting, supportsBranchFollowUp } from '../lib/canvas-branch-lifecycle.ts';
 import { requestBranchSend } from '../lib/canvas-branch-send.ts';
 import { CONDITION_LABEL, entityText } from '../lib/research.ts';
@@ -352,15 +353,19 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
       // receipt stays with that run; it must not open a composer in a new one.
       if (!ownsAttempt()) return;
       if (opportunity) {
-        compose({ intent: 'root', researchMode: 'opportunity', initialGoal: opportunity.text, initialSourceUrl: opportunity.sourceUrl,
-          initialLimits: { maxCalls: opportunity.maxCalls, deadlineMs: opportunity.deadlineMs } });
+        openPanelRevisionDraft(node.id, {
+          initialGoal: opportunity.text,
+          opportunitySourceUrl: opportunity.sourceUrl,
+          limits: { maxCalls: opportunity.maxCalls, deadlineMs: opportunity.deadlineMs },
+        });
         return;
       }
-      compose({ intent: 'branch', researchMode: 'evidence', sourceNodeIds: [node.id],
+      openPanelRevisionDraft(node.id, {
         initialGoal: draft.researchGoal.text,
-        initialLimits: { maxCalls: draft.researchGoal.maxCalls, deadlineMs: draft.researchGoal.deadlineMs },
+        limits: { maxCalls: draft.researchGoal.maxCalls, deadlineMs: draft.researchGoal.deadlineMs },
         researchRevision: { version: 1, projectId, nodeId: node.id, taskId: execution.task.taskId,
-          attemptId: execution.attemptId, sessionId: execution.sessionId, requestId: execution.requestId, at: new Date().toISOString() } });
+          attemptId: execution.attemptId, sessionId: execution.sessionId, requestId: execution.requestId, at: new Date().toISOString() },
+      });
     } catch (caught) { setError(caught instanceof Error ? caught.message : String(caught)); }
     finally { if (busy.current === operation) busy.current = null; }
   };
@@ -368,11 +373,28 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
     if (readOnly) return;
     if (consultation && !consultationNode) { setError('咨询结果节点已删除或尚未保存；请明确选择新的上下文后准备问题。'); return; }
     const resultId = consultationNode?.id ?? node.id;
-    compose({ intent: kind === 'public_source' ? 'root' : 'branch',
-      researchMode: kind === 'public_source' ? 'opportunity' : kind === 'local_evidence' ? 'evidence' : 'consultation',
-      sourceNodeIds: kind === 'public_source' ? [] : [resultId], initialGoal: goal,
-      ...(kind === 'public_source' ? { initialSourceUrl: '' } : {}),
-      ...(draft.researchGoal ? { initialLimits: { maxCalls: draft.researchGoal.maxCalls, deadlineMs: draft.researchGoal.deadlineMs } } : {}) });
+    const limits = draft.researchGoal ? { maxCalls: draft.researchGoal.maxCalls, deadlineMs: draft.researchGoal.deadlineMs } : undefined;
+    if (kind === 'consultation') {
+      try {
+        openPanelConsultationDraft(resultId, { initialGoal: goal, limits });
+      } catch (caught) {
+        setError(caught instanceof Error ? caught.message : String(caught));
+      }
+      return;
+    }
+    if (kind === 'local_evidence') {
+      try {
+        openBranchDraft(resultId, { initialGoal: goal, researchMode: 'evidence', limits });
+      } catch (caught) {
+        setError(caught instanceof Error ? caught.message : String(caught));
+      }
+      return;
+    }
+    compose({ intent: 'root',
+      researchMode: 'opportunity',
+      sourceNodeIds: [], initialGoal: goal,
+      initialSourceUrl: '',
+      ...(limits ? { initialLimits: limits } : {}) });
   };
   const prepareVerificationRetry = async () => {
     const canvas = useWorkbench.getState();
@@ -594,7 +616,16 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
             taskId: execution.task.taskId, sessionId: execution.sessionId, requestId: execution.requestId,
             turn: execution.turn, datasetVersion: draft.composition.datasetVersion,
           }} /> : null}
-        {!readOnly ? <button type="button" className="wb-toolbar-btn" onClick={() => compose({ intent: 'branch', sourceNodeIds: node.data.answeredByNodeId ? [node.data.answeredByNodeId] : [node.id] })}>从此请求准备新分支</button> : null}
+        {!readOnly ? <button type="button" className="wb-toolbar-btn" data-canvas-panel-new-branch="" onClick={() => {
+          const targetId = node.data.answeredByNodeId && nodes.some(item => item.id === node.data.answeredByNodeId && !item.data.archived)
+            ? node.data.answeredByNodeId
+            : node.id;
+          try {
+            openBranchDraft(targetId);
+          } catch (caught) {
+            setError(caught instanceof Error ? caught.message : String(caught));
+          }
+        }}>从此请求准备新分支</button> : null}
       </Fragment>}
       {error ? <p role="alert">{error}</p> : null}
     </aside>
