@@ -28,6 +28,7 @@ import type {
 import type { ChiefOfStaffState } from '../../../packages/workbench-protocols/src/phytory-chief-contract.mjs';
 import type { DomainDocReceipt } from '../../../packages/workbench-protocols/src/phytory-domain-docs.mjs';
 import type { DecisionSoFarEntry } from '../../../packages/workbench-protocols/src/phytory-wayfinder-contract.mjs';
+import type { HandedOffSpecPointer } from '../../../packages/workbench-protocols/src/phytory-spec-tickets-contract.mjs';
 import type { DomainDocConflictBlockState } from './domain-model-session.ts';
 import type { SessionQaRound } from './session-qa-rounds.ts';
 import type { WritingTrilogyNodeMeta } from './phytory-writing.ts';
@@ -52,6 +53,13 @@ export interface PhytoryRegionFrameMeta {
   destination?: string | null;
   specState?: string | null;
   verificationSeam?: string | null;
+  verificationSeamConfirmed?: boolean;
+  sourceMode?: 'session' | 'map' | null;
+  sourceEffortId?: string | null;
+  sourceEffortSlug?: string | null;
+  sourceNodeId?: string | null;
+  partialSpec?: boolean;
+  handedOffSpecs?: HandedOffSpecPointer[];
   resolvedCount: number;
   totalCount: number;
   frontierCount: number;
@@ -226,6 +234,7 @@ export interface WorkbenchNodeData {
   phytoryPinnedArtifactPath?: string;
   /** Spec #33 / ADR-0003: in-memory hydrated projections stripped on snapshot persistence. */
   workItemProjection?: WorkItemProjectionPayload;
+  workItemAutoPos?: { x: number; y: number };
   phytoryRegion?: PhytoryRegionFrameMeta;
   workItemParseError?: WorkItemParseError;
   phytoryPinnedArtifact?: CollaborationArtifactRecord;

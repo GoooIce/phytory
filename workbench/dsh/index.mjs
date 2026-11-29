@@ -22,6 +22,7 @@ import { registerPhytoryHandoff } from './phytory-handoff.mjs';
 import { registerPhytoryChief } from './phytory-chief.mjs';
 import { registerPhytoryDomainDocs } from './phytory-domain-docs.mjs';
 import { registerPhytoryWayfinder } from './phytory-wayfinder.mjs';
+import { registerPhytorySpecTickets } from './phytory-spec-tickets.mjs';
 import { registerPhytoryTriage } from './phytory-triage.mjs';
 import { registerPhytoryRouterTool } from './phytory-router-tool.mjs';
 import { registerPhytoryDiagnosticsTool } from './phytory-diagnostics.mjs';
@@ -72,6 +73,7 @@ export async function apply(ctx, config) {
   registerPhytoryWizard(ctx, config);
   registerPhytoryDomainDocs(ctx, config);
   registerPhytoryWayfinder(ctx, config);
+  registerPhytorySpecTickets(ctx, config);
   registerPhytoryWork(ctx, config);
   registerPhytoryWriting(ctx, config);
   registerPhytoryHandoff(ctx, config);

@@ -1,0 +1,362 @@
+/* Spec #33 / Ticket #40: /to-spec Verification Seam Lock, /to-tickets Inline Quiz & Execution Slice Controls */
+
+.wb-spec-top-strip {
+  border-bottom: 1px solid rgba(59, 130, 246, 0.22);
+  background: rgba(239, 246, 255, 0.9);
+}
+
+.wb-spec-seam-summary {
+  font-size: 12px;
+  color: #1e3a5f;
+  max-width: 420px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-spec-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.wb-spec-action-btn {
+  border-color: rgba(37, 99, 235, 0.35);
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
+.wb-spec-action-btn:hover:not(:disabled) {
+  background: #dbeafe;
+}
+
+.wb-spec-implement-all-btn {
+  border-color: rgba(5, 150, 105, 0.4);
+  background: #ecfdf5;
+  color: #047857;
+  font-weight: 600;
+}
+
+.wb-spec-implement-all-btn:hover:not(:disabled) {
+  background: #d1fae5;
+}
+
+.wb-wf-handed-spec-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(37, 99, 235, 0.32);
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wb-wf-handed-spec-chip:hover {
+  background: #dbeafe;
+}
+
+.wb-spec-handoff-panel,
+.wb-spec-workflow-panel {
+  margin: 8px 12px 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(37, 99, 235, 0.28);
+  background: #ffffff;
+  color: #1f2937;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+}
+
+.wb-spec-handoff-panel--compact {
+  margin: 8px 0 0;
+}
+
+.wb-spec-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: #111827;
+}
+
+.wb-spec-panel-hint {
+  margin: 0;
+  color: #4b5563;
+  line-height: 1.45;
+}
+
+.wb-spec-block-card {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(220, 38, 38, 0.35);
+  background: #fef2f2;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wb-spec-block-title {
+  font-weight: 700;
+  color: #991b1b;
+}
+
+.wb-spec-block-desc,
+.wb-spec-block-sub {
+  margin: 0;
+  color: #7f1d1d;
+  line-height: 1.4;
+}
+
+.wb-spec-open-list {
+  margin: 0;
+  padding-left: 18px;
+  color: #7f1d1d;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wb-spec-partial-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: #1f2937;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.wb-spec-ready-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wb-spec-ingest-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #f0fdf4;
+  border: 1px solid rgba(22, 163, 74, 0.25);
+  color: #166534;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.wb-spec-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: #374151;
+}
+
+.wb-spec-input,
+.wb-spec-textarea {
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid #d1d5db;
+  background: #ffffff;
+  color: #111827;
+  font: inherit;
+  font-size: 12px;
+}
+
+.wb-spec-input:focus,
+.wb-spec-textarea:focus {
+  outline: 2px solid rgba(37, 99, 235, 0.3);
+  border-color: #2563eb;
+}
+
+.wb-spec-panel-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wb-spec-error {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #fef2f2;
+  border: 1px solid rgba(220, 38, 38, 0.3);
+  color: #991b1b;
+  font-size: 11px;
+}
+
+/* Inline `/to-tickets` Quiz */
+.wb-quiz-mode-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wb-quiz-mode-row .is-active-mode {
+  background: #1d4ed8;
+  border-color: #1d4ed8;
+  color: #ffffff;
+}
+
+.wb-quiz-slice-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.wb-quiz-slice-row {
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid #e5e7eb;
+  background: #f9fafb;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wb-quiz-slice-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wb-quiz-num {
+  font-weight: 700;
+  color: #1d4ed8;
+}
+
+.wb-quiz-key {
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #e5e7eb;
+  color: #111827;
+}
+
+.wb-quiz-blockers-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+  color: #4b5563;
+}
+
+.wb-quiz-blocker-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #ffffff;
+  border: 1px solid #d1d5db;
+  cursor: pointer;
+}
+
+.wb-quiz-ready-note {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #ecfdf5;
+  border: 1px solid rgba(5, 150, 105, 0.25);
+  color: #065f46;
+  font-size: 11px;
+}
+
+/* Execution Slice Card Controls */
+.wb-slice-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.35);
+}
+
+.wb-slice-pattern-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.wb-slice-pattern-badge--vertical {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid rgba(37, 99, 235, 0.28);
+}
+
+.wb-slice-pattern-badge--expand {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid rgba(217, 119, 6, 0.32);
+}
+
+.wb-slice-pattern-badge--migrate {
+  background: #f3e8ff;
+  color: #6b21a8;
+  border: 1px solid rgba(124, 58, 237, 0.32);
+}
+
+.wb-slice-pattern-badge--contract {
+  background: #dcfce7;
+  color: #166534;
+  border: 1px solid rgba(22, 163, 74, 0.32);
+}
+
+.wb-slice-frontier-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: #ecfdf5;
+  color: #047857;
+  border: 1px solid rgba(5, 150, 105, 0.35);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.wb-slice-implement-btn {
+  margin-left: auto;
+}
+
+.wb-slice-implement-btn.is-ready {
+  border-color: rgba(5, 150, 105, 0.45);
+  background: #ecfdf5;
+  color: #047857;
+  font-weight: 600;
+}
+
+.wb-slice-implement-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.wb-session-to-spec-trigger {
+  margin-top: 6px;
+  display: flex;
+  justify-content: flex-end;
+}
