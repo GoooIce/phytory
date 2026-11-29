@@ -14,6 +14,8 @@ import { registerAcademicTools } from './academic-tools.mjs';
 import { buildAnalysisChartTool } from './analysis-chart-tool.mjs';
 import { buildStatChartTool } from './stat-chart-tool.mjs';
 import { registerSkillsRoutes } from './skills.mjs';
+import { registerPhytoryQuestionnaire } from './phytory-questionnaire.mjs';
+import { registerPhytoryWizard } from './phytory-wizard.mjs';
 import { registerPhytoryWork } from './phytory-work.mjs';
 import { registerPhytoryDomainDocs } from './phytory-domain-docs.mjs';
 import { registerPhytoryWayfinder } from './phytory-wayfinder.mjs';
@@ -61,6 +63,8 @@ export async function apply(ctx, config) {
   registerSkillsRoutes(ctx, config);
   registerDomainExtensions(ctx, config);
   registerWorkbenchState(ctx, config);
+  registerPhytoryQuestionnaire(ctx, config);
+  registerPhytoryWizard(ctx, config);
   registerPhytoryDomainDocs(ctx, config);
   registerPhytoryWayfinder(ctx, config);
   registerPhytoryWork(ctx, config);

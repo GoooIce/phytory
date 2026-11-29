@@ -11,6 +11,7 @@ import {
   subscribeHostDrift,
 } from '../lib/dsh-host-drift.ts';
 import { useWorkbench } from '../store.ts';
+import { openPhytoryWizardDrawer } from '../lib/phytory-collab-ui-store.ts';
 import { Icon } from './icons.tsx';
 import { ResearchWorkspaceConvention } from './ResearchWorkspaceConvention.tsx';
 
@@ -47,6 +48,8 @@ export function CanvasToolbar({
   const hiddenWorkItemIds = useWorkbench(state => state.hiddenWorkItemIds);
   const restoreHiddenWorkItems = useWorkbench(state => state.restoreHiddenWorkItems);
   const openTriageCreatePrompt = useWorkbench(state => state.openTriageCreatePrompt);
+  const phytoryWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
+  const phytoryInitialized = useWorkbench(state => state.phytorySnapshot?.initialized === true);
   const [checkingDrift, setCheckingDrift] = useState(false);
   const hostDrift = useSyncExternalStore(
     subscribeHostDrift,
@@ -168,6 +171,17 @@ export function CanvasToolbar({
       >
         <span>{canvasLens === 'frontier' ? '前沿聚光' : '全量共存'}</span>
       </button>
+      {phytoryWorkspaceId && phytoryInitialized ? (
+        <button
+          type="button"
+          className="wb-toolbar-btn"
+          data-canvas-open-wizard=""
+          title="打开密钥零经手人工向导抽屉（/wizard）"
+          onClick={() => openPhytoryWizardDrawer({})}
+        >
+          <span>人工向导</span>
+        </button>
+      ) : null}
       {hiddenWorkItemIds.length > 0 ? (
         <button
           type="button"
