@@ -48,6 +48,11 @@ import {
 } from '../../packages/workbench-protocols/src/phytory-factory-contract.mjs';
 import { redactSensitiveText } from '../../packages/workbench-protocols/src/phytory-handoff-contract.mjs';
 import {
+  DUAL_AXIS_COLUMN_ORDER,
+  validateDualAxisCodeReviewColumns,
+} from '../../packages/workbench-protocols/src/phytory-review-delivery-contract.mjs';
+import { hasSensitiveContent } from '../../packages/workbench-protocols/src/redaction.mjs';
+import {
   HostRouteError,
   failHostRoute as fail,
   fence,
@@ -56,7 +61,9 @@ import {
   trustedHostSet,
 } from './host-utils.mjs';
 import { getOrCreateSharedBackgroundGuard } from './phytory-bg-guard.mjs';
+import { runBrake1Guardrails } from './phytory-brake1.mjs';
 import { appendChiefDecisionBrief } from './phytory-chief.mjs';
+import { runBrake2DualAxisReview } from './phytory-review-delivery.mjs';
 import {
   assertSafeWorkspacePath,
   atomicWriteText,
@@ -374,7 +381,9 @@ function collectConfiguredPackFactoryTemplates(config = {}) {
 async function defaultLocalFactorySandboxRunner({
   blueprint,
   workspaceReal,
+  workspaceId,
   sandboxRelDir,
+  sandboxAbs,
   triggerInput,
   signal,
 }) {
@@ -392,20 +401,152 @@ async function defaultLocalFactorySandboxRunner({
     writeTarget: triggerInput.writeTarget || 'readonly',
     idempotencyKey: blueprint.five_questions.idempotency_key,
     sandboxDir: sandboxRelDir,
-    brake1Checks: blueprint.three_brakes.brake1.checks,
+    brake1Profile: blueprint.three_brakes?.brake1?.profile || 'research',
+    brake1CheckCount: Array.isArray(blueprint.three_brakes?.brake1?.checks)
+      ? blueprint.three_brakes.brake1.checks.length
+      : 0,
+    ...(typeof triggerInput.artifactNote === 'string' && triggerInput.artifactNote.trim()
+      ? { artifactNote: triggerInput.artifactNote }
+      : {}),
     executedAt: new Date().toISOString(),
   };
+  const reportText = JSON.stringify(reportPayload, null, 2);
   await atomicWriteText(
     workspaceReal,
     [...sandboxRelDir.split('/'), 'sandbox-result.json'],
-    JSON.stringify(reportPayload, null, 2),
+    reportText,
   );
 
+  // Real Brake 1 deterministic guardrails inside the isolated sandbox directory
+  const rawProfile = blueprint.three_brakes?.brake1?.profile;
+  const brake1Profile = rawProfile === 'code' || rawProfile === 'hybrid' ? rawProfile : 'research';
+  const brake1Result = await runBrake1Guardrails({
+    workspaceRoot: workspaceReal,
+    sliceCwd: sandboxAbs,
+    profile: brake1Profile,
+    codeChecks: Array.isArray(triggerInput.codeChecks) ? triggerInput.codeChecks : [],
+    researchChecks: {
+      outputPaths: Array.isArray(triggerInput.outputPaths) && triggerInput.outputPaths.length > 0
+        ? triggerInput.outputPaths
+        : ['sandbox-result.json'],
+      dataChecksums: Array.isArray(triggerInput.dataChecksums) ? triggerInput.dataChecksums : [],
+      scientificPrediction: triggerInput.scientificPrediction ?? { required: false },
+    },
+    workspaceChecksEnabled: triggerInput.workspaceChecksEnabled !== false,
+    domainValidators: Array.isArray(triggerInput.domainValidators) ? triggerInput.domainValidators : [],
+  });
+
+  if (!brake1Result.passed || brake1Result.status !== 'pass') {
+    const detail = brake1Result.failureLogs?.length
+      ? brake1Result.failureLogs.join('；')
+      : (brake1Result.summary || '确定性门禁未通过');
+    throw new Error(`[BRAKE1_FAILED] 刹车 1 确定性门禁失败：${detail}`);
+  }
+
+  const brake1Summary = brake1Result.summary
+    || `刹车 1 确定性门禁通过（${brake1Result.checks.length} 项校验全绿）`;
+
+  // Real Brake 2 dual-axis independent review
+  let brake2Summary = '刹车 2 冷眼双轴独立复核通过';
+  let standardsSummary = '通过（无敏感信息泄露或本地隔离违规）';
+  let specSummary = '通过（符合五问门禁与蓝图读写边界）';
+  let brake2ReviewId = null;
+
+  if (blueprint.three_brakes?.brake2?.enabled !== false) {
+    if (typeof triggerInput.targetWorkItemId === 'string' && triggerInput.targetWorkItemId.trim()) {
+      const reviewRes = await runBrake2DualAxisReview(workspaceReal, {
+        targetId: triggerInput.targetWorkItemId.trim(),
+        workspaceId,
+        ...(typeof triggerInput.standardsReviewer === 'function' ? { standardsReviewer: triggerInput.standardsReviewer } : {}),
+        ...(typeof triggerInput.specReviewer === 'function' ? { specReviewer: triggerInput.specReviewer } : {}),
+      });
+      brake2ReviewId = reviewRes?.review?.reviewId ?? null;
+      if (reviewRes?.review?.status !== 'pass') {
+        throw new Error(
+          `[BRAKE2_FAILED] 刹车 2 冷眼双轴复核未通过（status=${reviewRes?.review?.status ?? 'unknown'}）`,
+        );
+      }
+      standardsSummary = reviewRes.review.latestColumns?.standardsAxis?.summary || standardsSummary;
+      specSummary = reviewRes.review.latestColumns?.specAxis?.summary || specSummary;
+      brake2Summary = `冷眼双轴独立复核通过（reviewId=${brake2ReviewId}）`;
+    } else {
+      const runTag = randomUUID().slice(0, 8);
+      const standardsFn = typeof triggerInput.standardsReviewer === 'function'
+        ? triggerInput.standardsReviewer
+        : async () => {
+            const findings = [];
+            if (hasSensitiveContent(reportText, { workspacePath: workspaceReal })) {
+              findings.push({ severity: 'blocking', message: '沙箱产物包含未脱敏敏感信息或本机绝对路径' });
+            }
+            return {
+              axis: 'standards',
+              freshContext: true,
+              inheritedImplementationContext: false,
+              sessionId: `fresh-factory-standards-${runTag}`,
+              status: findings.length === 0 ? 'pass' : 'fail',
+              summary: findings.length === 0
+                ? '通过（脱敏检查与本地隔离红线均通过）'
+                : findings.map((f) => f.message).join('；'),
+              findings,
+            };
+          };
+      const specFn = typeof triggerInput.specReviewer === 'function'
+        ? triggerInput.specReviewer
+        : async () => {
+            const gate = evaluateFactoryFiveQuestionsGate(blueprint);
+            const findings = [];
+            if (!gate.passed) {
+              findings.push({ severity: 'blocking', message: '工厂蓝图五问门禁未完整满足' });
+            }
+            if (!reportPayload.idempotencyKey) {
+              findings.push({ severity: 'blocking', message: '沙箱产物缺少幂等键记录' });
+            }
+            return {
+              axis: 'spec',
+              freshContext: true,
+              inheritedImplementationContext: false,
+              sessionId: `fresh-factory-spec-${runTag}`,
+              status: findings.length === 0 ? 'pass' : 'fail',
+              summary: findings.length === 0
+                ? '通过（符合蓝图五问门禁、幂等键与读写边界约定）'
+                : findings.map((f) => f.message).join('；'),
+              findings,
+            };
+          };
+
+      const [standardsAxis, specAxis] = await Promise.all([
+        Promise.resolve().then(() => standardsFn({ blueprint, workspaceReal, sandboxAbs, reportPayload })),
+        Promise.resolve().then(() => specFn({ blueprint, workspaceReal, sandboxAbs, reportPayload })),
+      ]);
+
+      const validated = validateDualAxisCodeReviewColumns({
+        columnOrder: DUAL_AXIS_COLUMN_ORDER,
+        merged: false,
+        standardsAxis,
+        specAxis,
+      });
+      if (!validated.ok) {
+        throw new Error(`[BRAKE2_FAILED] 刹车 2 双轴结构校验失败：${validated.error}`);
+      }
+      if (standardsAxis.status !== 'pass' || specAxis.status !== 'pass') {
+        const failedAxes = [];
+        if (standardsAxis.status !== 'pass') failedAxes.push(`Standards 轴：${standardsAxis.summary}`);
+        if (specAxis.status !== 'pass') failedAxes.push(`Spec 轴：${specAxis.summary}`);
+        throw new Error(`[BRAKE2_FAILED] 刹车 2 冷眼双轴复核未通过：${failedAxes.join('；')}`);
+      }
+      standardsSummary = standardsAxis.summary || standardsSummary;
+      specSummary = specAxis.summary || specSummary;
+      brake2Summary = '冷眼双轴独立复核通过（Standards 轴与 Spec 轴均无阻断项）';
+    }
+  }
+
   return {
-    brake1Summary: `确定性门禁通过（${blueprint.three_brakes.brake1.checks.join('；')}）`,
-    brake2Summary: '冷眼双轴独立复核通过（Standards 轴与 Spec 轴均无阻断项）',
-    standards: '通过（无违反本地隔离与安全红线）',
-    spec: '通过（符合蓝图读写边界与下游产出约定）',
+    brake1Summary,
+    brake1Checks: brake1Result.checks,
+    brake2ReviewId,
+    brake2Summary,
+    standards: standardsSummary,
+    spec: specSummary,
     artifactPath: `${sandboxRelDir}/sandbox-result.json`,
   };
 }
@@ -668,6 +809,7 @@ export function createPhytoryFactoryHandler(ctx, config = {}) {
         finishedAt: needsBrake3 ? null : nowIso,
       };
     } else {
+      const isBrake2Failure = typeof outcome.error === 'string' && outcome.error.includes('[BRAKE2_FAILED]');
       runRecord = {
         runId,
         factoryId: target.id,
@@ -678,8 +820,12 @@ export function createPhytoryFactoryHandler(ctx, config = {}) {
         sandboxDir: sandboxRelDir,
         status: 'failed',
         brakes: {
-          brake1: { status: 'failed', summary: outcome.error || '沙箱运行失败' },
-          brake2: { status: 'skipped', summary: '刹车 1 未通过，跳过刹车 2' },
+          brake1: isBrake2Failure
+            ? { status: 'passed', summary: '刹车 1 确定性门禁通过' }
+            : { status: 'failed', summary: outcome.error || '沙箱运行失败' },
+          brake2: isBrake2Failure
+            ? { status: 'failed', summary: outcome.error || '刹车 2 冷眼双轴复核未通过' }
+            : { status: 'skipped', summary: '刹车 1 未通过，跳过刹车 2' },
           brake3: { status: 'paused', summary: outcome.circuitBreakerTripped ? '已连续失败触发自动熔断暂停' : '等待排查' },
         },
         brief: outcome.alertBrief ?? null,

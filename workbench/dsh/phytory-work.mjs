@@ -4,7 +4,6 @@
  *
  * Isolated from the append-only human & hypothesis ledgers (ADR-0002).
  */
-import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
   phytoryWorkBasePath,
@@ -13,6 +12,7 @@ import {
   HostRouteError,
   failHostRoute as fail,
   fence,
+  openWithSystemDefault,
   safeService,
   sendJson as send,
   trustedHostSet,
@@ -36,30 +36,6 @@ import {
 } from './phytory-store.mjs'
 import { createPhytoryRecursiveWatcher } from './phytory-watcher.mjs'
 import { handlePhytoryDiagnosticRoute } from './phytory-diagnostics.mjs'
-
-function openWithSystemDefault(absolutePath) {
-  if (process.env.PHYTORY_DISABLE_SYSTEM_OPEN === '1') {
-    return Promise.resolve({ opened: false })
-  }
-  return new Promise(resolveOpen => {
-    const cmd = process.platform === 'darwin'
-      ? 'open'
-      : process.platform === 'win32'
-        ? 'cmd'
-        : 'xdg-open'
-    const args = process.platform === 'win32'
-      ? ['/c', 'start', '', absolutePath]
-      : [absolutePath]
-    try {
-      const child = spawn(cmd, args, { detached: true, stdio: 'ignore' })
-      child.once('error', () => resolveOpen({ opened: false }))
-      child.unref()
-      resolveOpen({ opened: true })
-    } catch {
-      resolveOpen({ opened: false })
-    }
-  })
-}
 
 const MAX_JSON_BODY = 2 * 1024 * 1024
 

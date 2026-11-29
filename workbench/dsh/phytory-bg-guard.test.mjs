@@ -60,6 +60,9 @@ describe('phytory-bg-guard host controller & routes (shared #50 & #51)', () => {
     });
     assert.equal(dupRun.deduplicated, true);
 
+    const twoStarted = defer();
+    const thirdStarted = defer();
+
     const run2 = guard.scheduleRun({
       kind: 'factory-run',
       sourceId: 'factory-b',
@@ -67,6 +70,7 @@ describe('phytory-bg-guard host controller & routes (shared #50 & #51)', () => {
       execute: async () => {
         startedOrder.push('factory-b');
         maxObservedActive = Math.max(maxObservedActive, guard.getState().activeCount);
+        twoStarted.resolve();
         await d2.promise;
         return { ok: true };
       },
@@ -79,12 +83,13 @@ describe('phytory-bg-guard host controller & routes (shared #50 & #51)', () => {
       execute: async () => {
         startedOrder.push('loop-c');
         maxObservedActive = Math.max(maxObservedActive, guard.getState().activeCount);
+        thirdStarted.resolve();
         await d3.promise;
         return { ok: true };
       },
     });
 
-    await new Promise((r) => setTimeout(r, 15));
+    await twoStarted.promise;
     const midState = guard.getState();
     assert.equal(midState.activeCount, 2);
     assert.equal(midState.queuedCount, 1);
@@ -92,7 +97,7 @@ describe('phytory-bg-guard host controller & routes (shared #50 & #51)', () => {
 
     d1.resolve();
     await run1.completion;
-    await new Promise((r) => setTimeout(r, 15));
+    await thirdStarted.promise;
     assert.deepEqual(startedOrder, ['loop-a', 'factory-b', 'loop-c']);
     assert.equal(maxObservedActive, 2);
 

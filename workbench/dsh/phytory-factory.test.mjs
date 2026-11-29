@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -498,6 +498,102 @@ test('shared background concurrency cap <= 2 with /loop-me, 2-failure auto-pause
     assert.equal(inst.payload.factory.spec.status, 'draft');
     assert.equal(inst.payload.factory.spec.activation_stage, 'draft');
     assert.deepEqual(inst.payload.factory.spec.extensions['omics-pack'], { caller: 'bcftools', minQual: 30 });
+  } finally {
+    await srv.close();
+    await rm(wsDir, { recursive: true, force: true });
+  }
+});
+
+test('default local factory sandbox runner executes real Brake 1 guardrails and Brake 2 dual-axis checks, failing closed and tripping the 2-failure circuit breaker', async () => {
+  const wsDir = await mkdtemp(join(tmpdir(), 'phytory-factory-real-brakes-'));
+  // Use defaultLocalFactorySandboxRunner (no custom factoryRunner override!)
+  const srv = await startFactoryTestServer(wsDir);
+  try {
+    await initPhytoryWorkspace(wsDir);
+
+    // Install a real workspace Brake 1 declarative check under .phytory/checks/
+    const checksDir = join(wsDir, '.phytory', 'checks');
+    await mkdir(checksDir, { recursive: true });
+    await writeFile(
+      join(checksDir, 'forbid-mock-token.json'),
+      JSON.stringify({
+        id: 'forbid-mock-token',
+        name: '禁止沙箱产物残留占位标记',
+        kind: 'file-no-pattern',
+        pattern: 'FORBIDDEN_SYNTHETIC_MARKER',
+        targets: ['sandbox-result.json'],
+      }, null, 2),
+      'utf8',
+    );
+
+    const created = await srv.reqJson('/thoughtdag/api/phytory-factory/create', 'POST', {
+      workspaceId: 'ws-factory',
+      title: '真实双刹车沙箱流水线',
+      slug: 'real-brakes-factory',
+    });
+    const factoryId = created.payload.factory.id;
+    await srv.reqJson(`/thoughtdag/api/phytory-factory/${encodeURIComponent(factoryId)}/update`, 'POST', fullFactoryUpdateBody());
+    await srv.reqJson(`/thoughtdag/api/phytory-factory/${encodeURIComponent(factoryId)}/validate`, 'POST', {
+      workspaceId: 'ws-factory',
+    });
+    await srv.reqJson(`/thoughtdag/api/phytory-factory/${encodeURIComponent(factoryId)}/activate`, 'POST', {
+      workspaceId: 'ws-factory',
+      targetStage: 'readonly_or_draft_branch',
+      boundaryConfirmed: true,
+      humanConfirmed: true,
+    });
+
+    // 1. Trigger a run whose sandbox payload contains a real Brake 1 violation (FORBIDDEN_SYNTHETIC_MARKER + MOCK_PLACEHOLDER)
+    const fail1 = await srv.reqJson(`/thoughtdag/api/phytory-factory/${encodeURIComponent(factoryId)}/run`, 'POST', {
+      workspaceId: 'ws-factory',
+      writeTarget: 'readonly',
+      entrySourceId: 'manifest-drop',
+      dedupKey: 'bad-batch-1',
+      artifactNote: 'contains FORBIDDEN_SYNTHETIC_MARKER and MOCK_PLACEHOLDER',
+    });
+    assert.equal(fail1.status, 200);
+    assert.equal(fail1.payload.run.status, 'failed');
+    assert.equal(fail1.payload.run.brakes.brake1.status, 'failed');
+    assert.equal(fail1.payload.run.brakes.brake2.status, 'skipped');
+    assert.equal(fail1.payload.circuitBreakerTripped, false);
+
+    // 2. Second consecutive real Brake 1 violation trips the 2-failure circuit breaker and pauses factory on disk
+    const fail2 = await srv.reqJson(`/thoughtdag/api/phytory-factory/${encodeURIComponent(factoryId)}/run`, 'POST', {
+      workspaceId: 'ws-factory',
+      writeTarget: 'readonly',
+      entrySourceId: 'manifest-drop',
+      dedupKey: 'bad-batch-2',
+      artifactNote: 'second FORBIDDEN_SYNTHETIC_MARKER violation',
+    });
+    assert.equal(fail2.status, 200);
+    assert.equal(fail2.payload.run.status, 'failed');
+    assert.equal(fail2.payload.run.brakes.brake1.status, 'failed');
+    assert.equal(fail2.payload.circuitBreakerTripped, true);
+    assert.equal(fail2.payload.factory.spec.status, 'paused');
+    assert.equal(fail2.payload.factory.circuitBreakerOpen, true);
+
+    // 3. Reset circuit breaker, re-activate, and prove Brake 2 fails closed when Standards axis detects an unredacted secret
+    await srv.reqJson('/thoughtdag/api/phytory-bg-guard/reset-breaker', 'POST', {
+      sourceId: factoryId,
+      humanConfirmed: true,
+    });
+    await srv.reqJson(`/thoughtdag/api/phytory-factory/${encodeURIComponent(factoryId)}/activate`, 'POST', {
+      workspaceId: 'ws-factory',
+      targetStage: 'readonly_or_draft_branch',
+      boundaryConfirmed: true,
+      humanConfirmed: true,
+    });
+    const brake2Fail = await srv.reqJson(`/thoughtdag/api/phytory-factory/${encodeURIComponent(factoryId)}/run`, 'POST', {
+      workspaceId: 'ws-factory',
+      writeTarget: 'readonly',
+      entrySourceId: 'manifest-drop',
+      dedupKey: 'leak-batch-3',
+      artifactNote: 'leaked key sk-proj-abcdefghijklmnopqrstuvwxyz1234',
+    });
+    assert.equal(brake2Fail.status, 200);
+    assert.equal(brake2Fail.payload.run.status, 'failed');
+    assert.equal(brake2Fail.payload.run.brakes.brake1.status, 'passed');
+    assert.equal(brake2Fail.payload.run.brakes.brake2.status, 'failed');
   } finally {
     await srv.close();
     await rm(wsDir, { recursive: true, force: true });

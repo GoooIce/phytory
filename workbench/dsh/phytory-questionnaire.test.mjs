@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createPhytoryQuestionnaireHandler } from './phytory-questionnaire.mjs';
 import { createWorkItem, initPhytoryWorkspace, scanPhytoryTruth } from './phytory-store.mjs';
+import { deriveQuestionnaireFromTriage } from './phytory-triage-store.mjs';
 
 async function startQuestionnaireServer(wsDir, workspaceId = 'ws-q-test') {
   const ctx = {
@@ -206,6 +207,101 @@ test('questionnaire lifecycle persists to .phytory/artifacts/questionnaires, par
     const truth = await scanPhytoryTruth(wsDir);
     assert.ok(truth.artifacts.some((a) => a.category === 'questionnaires' && a.relativePath.endsWith('ms-batch-inquiry.md')));
     assert.ok(truth.wikiPages.some((p) => p.slug === 'ms-calibration-facts' && !p.derivedStale));
+  } finally {
+    await srv.close();
+    await rm(wsDir, { recursive: true, force: true });
+  }
+});
+
+test('cross-seam #38 <-> #47: questionnaire derived from /triage is listed, parsed, and explicitly promoted via /questionnaires/* routes', async () => {
+  const wsDir = await mkdtemp(join(tmpdir(), 'phytory-q-triage-seam-'));
+  await initPhytoryWorkspace(wsDir);
+  const triage = await createWorkItem(wsDir, {
+    kind: 'triage',
+    title: '合作者批次 4 样本口径待确认',
+    state: 'needs-info',
+    body: '收到 4 个测序批次，其中批次 4 缺少质控说明。',
+  });
+
+  const derived = await deriveQuestionnaireFromTriage(wsDir, triage.id, {
+    confirmedFacts: ['当前已收到 4 个测序批次原始表'],
+    openQuestions: ['批次 4 是否纳入主分析？', '缺测率高于 20% 的样本如何处理？'],
+  });
+  assert.ok(derived.artifact.relativePath.startsWith('.phytory/artifacts/questionnaires/'));
+
+  const srv = await startQuestionnaireServer(wsDir);
+  try {
+    // 1. Listing filtered by triage workItemId finds the triage-derived questionnaire
+    const listed = await srv.request(`?workspaceId=ws-q-test&workItemId=${encodeURIComponent(triage.id)}`);
+    assert.equal(listed.status, 200);
+    assert.equal(listed.json.questionnaires.length, 1);
+    const q = listed.json.questionnaires[0];
+    assert.equal(q.status, 'drafted');
+    assert.equal(q.workItemId, triage.id);
+    assert.equal(q.workItemKind, 'triage');
+    assert.equal(q.questions.length, 2);
+    assert.equal(q.questions[0].prompt, '批次 4 是否纳入主分析？');
+
+    // 2. Transition drafted -> sent -> returned
+    const sent = await srv.request(`/${encodeURIComponent(q.slug)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ workspaceId: 'ws-q-test', status: 'sent' }),
+    });
+    assert.equal(sent.status, 200);
+    assert.equal(sent.json.questionnaire.status, 'sent');
+
+    const returned = await srv.request(`/${encodeURIComponent(q.slug)}/response`, {
+      method: 'POST',
+      body: JSON.stringify({
+        workspaceId: 'ws-q-test',
+        responseText: 'Q1: 批次 4 仅作敏感性分析，不纳入主队列。\nQ2: 缺测率超过 20% 直接剔除。',
+      }),
+    });
+    assert.equal(returned.status, 200);
+    assert.equal(returned.json.questionnaire.status, 'returned');
+    assert.equal(returned.json.parsed.facts.length, 2);
+
+    // 3. Explicit promotion advances the triage item cleanly
+    const promoted = await srv.request(`/${encodeURIComponent(q.slug)}/promote`, {
+      method: 'POST',
+      body: JSON.stringify({
+        workspaceId: 'ws-q-test',
+        action: 'triage_advance',
+        targetWorkItemId: triage.id,
+        nextState: 'ready-for-agent',
+      }),
+    });
+    assert.equal(promoted.status, 200);
+    assert.equal(promoted.json.questionnaire.status, 'processed');
+    assert.equal(promoted.json.updatedWorkItem.state, 'ready-for-agent');
+
+    // 4. Backward compatibility: legacy file with only work_item_ids (no work_item_id) is also matched
+    await writeFile(
+      join(wsDir, '.phytory', 'artifacts', 'questionnaires', 'legacy-array-only.md'),
+      [
+        '---',
+        'title: 历史数组字段问卷',
+        'status: drafted',
+        'work_item_ids:',
+        `  - ${triage.id}`,
+        '---',
+        '',
+        '# 历史数组字段问卷',
+        '',
+        '## 待回答问题',
+        '',
+        '1. 历史问卷问题一',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const listedWithLegacy = await srv.request(`?workspaceId=ws-q-test&workItemId=${encodeURIComponent(triage.id)}`);
+    assert.equal(listedWithLegacy.status, 200);
+    assert.equal(listedWithLegacy.json.questionnaires.length, 2);
+    const legacy = listedWithLegacy.json.questionnaires.find((item) => item.slug === 'legacy-array-only');
+    assert.ok(legacy);
+    assert.equal(legacy.workItemId, triage.id);
+    assert.equal(legacy.questions.length, 1);
   } finally {
     await srv.close();
     await rm(wsDir, { recursive: true, force: true });

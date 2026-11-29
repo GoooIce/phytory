@@ -984,6 +984,9 @@ export async function startSpecExecution(workspaceRoot, specIdOrSlug, options = 
     windowsSandboxBoundary: trackResolved.windowsSandboxBoundary,
     sharedExplorationPath,
     sharedExplorationCleaned: false,
+    brake2ReviewId: null,
+    brake2Status: null,
+    brakeStage: null,
     status: 'running',
     slices: {},
     _claimedTargets: [],
@@ -1070,7 +1073,42 @@ export async function startSpecExecution(workspaceRoot, specIdOrSlug, options = 
   await Promise.all(tasks);
 
   run.status = computeRunOverallStatus(run);
-  return persistRunState(workspaceReal, run);
+  await persistRunState(workspaceReal, run);
+
+  const sliceStates = Object.values(run.slices ?? {});
+  const allSpecSlicesMerged =
+    run.status === 'completed'
+    && sliceStates.length > 0
+    && sliceStates.length === readiness.slices.length
+    && sliceStates.every((s) => s.status === 'merged');
+
+  if (allSpecSlicesMerged && options.autoTriggerBrake2 !== false) {
+    const brake2Invoker = typeof options.brake2Runner === 'function'
+      ? options.brake2Runner
+      : (async (ws, opts) => {
+          const mod = await import('./phytory-review-delivery.mjs');
+          return mod.runBrake2DualAxisReview(ws, opts);
+        });
+    const brake2Result = await brake2Invoker(workspaceReal, {
+      targetId: readiness.spec.id,
+      targetKind: 'spec',
+      runId: run.runId,
+      workspaceId: run.workspaceId,
+      ...(typeof options.standardsReviewer === 'function' ? { standardsReviewer: options.standardsReviewer } : {}),
+      ...(typeof options.specReviewer === 'function' ? { specReviewer: options.specReviewer } : {}),
+      ...(typeof options.repairRunner === 'function' ? { repairRunner: options.repairRunner } : {}),
+      paperReviewMode: options.paperReviewMode ?? 'off',
+      userConfirmedPaperReview: options.userConfirmedPaperReview === true,
+    });
+    const review = brake2Result?.review ?? brake2Result ?? {};
+    run.brake2ReviewId = review.reviewId ?? null;
+    run.brake2Status = review.status ?? null;
+    run.brakeStage = review.brakeStage ?? (review.status === 'pass' ? 'brake3' : 'brake2');
+    run.updatedAt = new Date().toISOString();
+    return persistRunState(workspaceReal, run);
+  }
+
+  return run;
 }
 
 /**

@@ -46,7 +46,7 @@ const URL_CREDENTIALS_RE = /\b(https?|wss?|ftp|postgres(?:ql)?|mysql|redis|mongo
 
 const KNOWN_TOKEN_RE = /\b(?:sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b/g
 
-const SECRET_ASSIGNMENT_RE = /\b([A-Za-z_][A-Za-z0-9_-]*(?:api[_-]?key|secret|token|password|passwd|pwd|private[_-]?key|access[_-]?key|auth[_-]?key))(\s*[:=]\s*)(["']?)([^"'\s,;}\]]+)\3/gi
+const SECRET_ASSIGNMENT_RE = /\b([A-Za-z_][A-Za-z0-9_-]*(?:api[_-]?key|secret|token|password|passwd|pwd|private[_-]?key|access[_-]?key|auth[_-]?key))(\s*[:=]\s*)(["']?)(\$\{[A-Za-z_][A-Za-z0-9_]*\}|[^"'\s,;}\]]+)\3/gi
 
 // compliance-ignore: redaction-pattern
 const PRIVATE_IPV4_RE = /\b(?:10\.(?:\d{1,3}\.){2}\d{1,3}|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[0-1]\d|12[0-7])\.\d{1,3}\.\d{1,3})\b/g

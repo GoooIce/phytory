@@ -497,3 +497,39 @@ test('HTTP handler exposes /thoughtdag/api/phytory/execution/* with workspace tr
     }
   });
 });
+
+test('startSpecExecution automatically triggers Brake 2 dual-axis review once all spec slices merge cleanly', async () => {
+  await withTempWorkspace({ initGit: true }, async (wsDir) => {
+    const { spec } = await createLockedSpecWithSlices(wsDir, {
+      slug: 'auto-brake2-spec',
+      sliceDefs: [
+        { number: 1, title: '自动刹车2切片 A', deliverable: 'alpha.txt', blockedByNumbers: [], slicePattern: 'vertical' },
+        { number: 2, title: '自动刹车2切片 B', deliverable: 'beta.txt', blockedByNumbers: [], slicePattern: 'vertical' },
+      ],
+    });
+
+    const run = await startSpecExecution(wsDir, spec.id, {
+      workspaceId: 'ws-auto-b2',
+      sliceExecutor: async (ctx) => {
+        const out = `${ctx.slice.id}.txt`;
+        await writeFile(join(ctx.cwd, out), `verified ${ctx.slice.id}\n`, 'utf8');
+        return {
+          ok: true,
+          codeChecks: [
+            { id: 'seam-pass', name: '验证接缝测试', command: process.execPath, args: ['-e', 'process.exit(0)'] },
+          ],
+        };
+      },
+    });
+
+    assert.equal(run.status, 'completed');
+    assert.ok(run.brake2ReviewId, 'expected startSpecExecution to record brake2ReviewId after spec integration completes');
+    assert.equal(run.brake2Status, 'pass');
+    assert.equal(run.brakeStage, 'brake3');
+
+    const persisted = await getExecutionRunState(wsDir, run.runId);
+    assert.equal(persisted.brake2ReviewId, run.brake2ReviewId);
+    assert.equal(persisted.brake2Status, 'pass');
+    assert.equal(persisted.brakeStage, 'brake3');
+  });
+});

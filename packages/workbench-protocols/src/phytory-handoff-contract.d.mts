@@ -16,6 +16,8 @@ export interface RedactionResult {
   text: string
   redactions: RedactionCategoryCount[]
   totalRedacted: number
+  matches?: RedactionCategoryCount[]
+  redactedCount?: number
 }
 
 export interface HandoffContextPointer {
@@ -80,8 +82,8 @@ export interface WaitWhatExplanationResult {
 }
 
 export function phytoryHandoffBasePath(mountPrefix?: string): string
-export function redactSensitiveText(input: string): RedactionResult
-export function buildHandoffPacket(input?: Partial<HandoffPacket> & { suggestedSkills?: Array<string | HandoffSuggestedSkill> }): HandoffPacket
+export function redactSensitiveText(input: string, options?: { workspacePath?: string }): RedactionResult
+export function buildHandoffPacket(input?: Partial<HandoffPacket> & { workspacePath?: string; suggestedSkills?: Array<string | HandoffSuggestedSkill> }): HandoffPacket
 export function validateHandoffPacket(packet: unknown): { ok: true } | { ok: false; error: string }
 export function renderHandoffMarkdown(packet: HandoffPacket): string
 export function parseHandoffMarkdown(markdown: string): { ok: true; packet: HandoffPacket } | { ok: false; error: string }

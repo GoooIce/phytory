@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { parseMarkdownFrontmatter } from '../src/frontmatter.mjs';
 import {
   EXCLUDED_UPSTREAM_MISC_SKILLS,
   PHYTORY_METHODOLOGY_SKILLS,
@@ -12,6 +16,8 @@ import {
   getPhytorySkillMetadata,
   guardSkillInvocation,
 } from '../src/phytory-skills-catalog.mjs';
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
 test('catalog includes all 35 upstream methodology skills plus 5 base research-action skills with zero HL/ask-hl/misc leakage', () => {
   assert.equal(PHYTORY_METHODOLOGY_SKILLS.length, 35);
@@ -142,4 +148,40 @@ test('buildEffectiveSkillsCatalog merges domain pack extensions with explicit ro
     catalog: merged,
   });
   assert.equal(blockedDomain.allowed, false);
+});
+
+test('every non-absorbed base catalog skill has a compliant .dsh/skills/<id>/SKILL.md matching invocationPolicy and < 5120B', () => {
+  const skillsDir = join(REPO_ROOT, '.dsh', 'skills');
+  const missing = [];
+  for (const skill of PHYTORY_SKILLS_CATALOG) {
+    if (skill.absorbedInto) continue;
+    const skillPath = join(skillsDir, skill.name, 'SKILL.md');
+    if (!existsSync(skillPath)) {
+      missing.push(skill.name);
+      continue;
+    }
+    const size = statSync(skillPath).size;
+    assert.ok(size < 5120, `.dsh/skills/${skill.name}/SKILL.md exceeds 5120B (${size}B)`);
+
+    const raw = readFileSync(skillPath, 'utf8');
+    const parsed = parseMarkdownFrontmatter(raw);
+    assert.equal(parsed.ok, true, `.dsh/skills/${skill.name}/SKILL.md frontmatter must parse cleanly`);
+    assert.equal(parsed.frontmatter.name, skill.name, `frontmatter.name mismatch for ${skill.name}`);
+
+    const disableModel = parsed.frontmatter['disable-model-invocation'] === true;
+    if (skill.invocationPolicy === 'user-only') {
+      assert.equal(
+        disableModel,
+        true,
+        `user-only skill ${skill.name} must declare disable-model-invocation: true`,
+      );
+    } else {
+      assert.equal(
+        disableModel,
+        false,
+        `composable skill ${skill.name} must not declare disable-model-invocation: true`,
+      );
+    }
+  }
+  assert.deepEqual(missing, [], `missing .dsh/skills/<id>/SKILL.md for: ${missing.join(', ')}`);
 });

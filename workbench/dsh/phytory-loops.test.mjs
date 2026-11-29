@@ -132,6 +132,7 @@ describe('phytory-loops host store & lightweight read-only scheduler (#50)', () 
     const workItemBefore = await readFile(workItemPath, 'utf8');
 
     const hold = defer();
+    const enteredRun = defer();
     let lockExistedDuringRun = false;
     const guard = createBackgroundGuardController({ concurrencyLimit: 2 });
     const ctx = {
@@ -147,6 +148,7 @@ describe('phytory-loops host store & lightweight read-only scheduler (#50)', () 
       readOnlyRunner: async ({ loop, lockAbsolutePath, sandbox }) => {
         lockExistedDuringRun = existsSync(lockAbsolutePath);
         if (loop.slug === 'slow-lock-loop') {
+          enteredRun.resolve();
           await hold.promise;
         }
         return sandbox.emitDecisionBrief({
@@ -199,7 +201,7 @@ describe('phytory-loops host store & lightweight read-only scheduler (#50)', () 
         headers,
         body: JSON.stringify({ workspaceId: 'ws-lock', triggerKind: 'manual' }),
       });
-      await new Promise((r) => setTimeout(r, 40));
+      await enteredRun.promise;
 
       const secondRunRes = await fetch(`${srv.baseUrl}/thoughtdag/api/phytory-loops/${encodeURIComponent(loop.id)}/trigger`, {
         method: 'POST',
@@ -249,6 +251,7 @@ describe('phytory-loops host store & lightweight read-only scheduler (#50)', () 
   it('handles missed-schedule single digest without avalanche, debounces events, auto-pauses on 2 consecutive failures, responds to global emergency stop, and instantiates domain-pack templates as draft', async () => {
     const wsDir = await createTempWorkspace();
     let runCount = 0;
+    const eventWatchSettled = defer();
     const guard = createBackgroundGuardController({ concurrencyLimit: 2, failureThreshold: 2 });
     const ctx = {
       get(name) {
@@ -262,6 +265,9 @@ describe('phytory-loops host store & lightweight read-only scheduler (#50)', () 
       guard,
       readOnlyRunner: async ({ loop, sandbox, triggerInput }) => {
         runCount += 1;
+        if (loop.slug === 'event-watch' && !triggerInput?.simulateFailure) {
+          eventWatchSettled.resolve();
+        }
         if (triggerInput?.simulateFailure) {
           throw new Error(`模拟故障：${triggerInput.simulateFailure}`);
         }
@@ -363,7 +369,8 @@ describe('phytory-loops host store & lightweight read-only scheduler (#50)', () 
           body: JSON.stringify({ workspaceId: 'ws-full', eventSource: 'materials-imported' }),
         }),
       ]);
-      await new Promise((r) => setTimeout(r, 120));
+      await eventWatchSettled.promise;
+      await Promise.resolve();
       assert.equal(runCount, runsBeforeBurst + 1);
 
       // 3. Two consecutive failures auto-pause evtLoop on disk & emit alert brief
