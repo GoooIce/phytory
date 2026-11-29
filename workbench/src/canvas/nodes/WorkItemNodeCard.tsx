@@ -7,11 +7,18 @@ import {
 import { openPhytoryWorkspaceFile } from '../../lib/phytory-work-client.ts';
 import { QUESTIONNAIRE_STATUS_LABELS, listPhytoryQuestionnaires } from '../../lib/phytory-questionnaire-client.ts';
 import { usePhytoryCollabUi } from '../../lib/phytory-collab-ui-store.ts';
+import { intakeTriageApi } from '../../lib/phytory-triage-client.ts';
+import {
+  evaluateManualTriageStateOverride,
+  isPromotableQuestionnaireArtifact,
+} from '../../lib/phytory-triage-flow.ts';
+import { workItemNodeId } from '../../lib/phytory-projection.ts';
 import { computeLineDiff } from '../../lib/phytory-writeback.ts';
 import { useZoomTier } from '../../lib/use-zoom-tier.ts';
 import { useWorkbench } from '../../store.ts';
 import { Icon } from '../icons.tsx';
 import { NodePorts } from '../NodePorts.tsx';
+import { TriageWorkPanel } from '../TriageWorkPanel.tsx';
 import type { WorkbenchCardProps } from '../types.ts';
 import { OverviewCardShell, type OverviewStatusTone } from './OverviewCardShell.tsx';
 
@@ -128,6 +135,7 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const [saving, setSaving] = useState(false);
   const [showDiff, setShowDiff] = useState(false);
   const [openingExternal, setOpeningExternal] = useState(false);
+  const [missingBriefHint, setMissingBriefHint] = useState<string | null>(null);
   const editBaseEtagRef = useRef<string | undefined>(undefined);
 
   const projection = data.workItemProjection;
@@ -294,6 +302,7 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
 
   const handleStateChange = async (nextState: WorkItemState) => {
     if (readOnly || nextState === item.state) return;
+    const overrideCheck = evaluateManualTriageStateOverride(item, nextState);
     setSaving(true);
     const result = await updateWorkItemTruth(
       item.id,
@@ -302,7 +311,13 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
     );
     setSaving(false);
     if (result.ok) {
-      notify('info', `已将 ${item.id} 状态切换为「${STATE_LABELS[nextState] ?? nextState}」`);
+      if (overrideCheck.showMissingBriefHint && overrideCheck.message) {
+        setMissingBriefHint(overrideCheck.message);
+        notify('info', overrideCheck.message);
+      } else {
+        setMissingBriefHint(null);
+        notify('info', `已将 ${item.id} 状态切换为「${STATE_LABELS[nextState] ?? nextState}」`);
+      }
     }
   };
 
@@ -700,9 +715,46 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
                       >
                         钉到画布
                       </button>
+                      {!readOnly && isPromotableQuestionnaireArtifact(art) ? (
+                        <button
+                          type="button"
+                          className="wb-work-pin-btn"
+                          data-promote-questionnaire-triage={art.relativePath}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            if (!phytoryWorkspaceId) return;
+                            void intakeTriageApi(phytoryWorkspaceId, {
+                              title: `问卷回填：${art.title}`,
+                              body: `源自回收发现问卷 \`${art.relativePath}\`（关联工作项 \`${item.id}\`）。`,
+                              state: 'needs-triage',
+                            }).then((res) => {
+                              const wb = useWorkbench.getState();
+                              wb.applyPhytorySnapshot(res.snapshot);
+                              const targetId = workItemNodeId(res.item.id);
+                              wb.addProvenanceEdge(id, targetId);
+                              wb.select(targetId);
+                              notify('success', `已将发现问卷显式升格为接诊单 ${res.item.id}`);
+                            }).catch((caught) => {
+                              notify('error', caught instanceof Error ? caught.message : String(caught));
+                            });
+                          }}
+                        >
+                          升格接诊单
+                        </button>
+                      ) : null}
                     </span>
                   ))}
                 </div>
+              ) : null}
+
+              {item.kind === 'triage' ? (
+                <TriageWorkPanel
+                  nodeId={id}
+                  item={item}
+                  readOnly={readOnly}
+                  missingBriefHint={missingBriefHint}
+                  onDismissMissingBriefHint={() => setMissingBriefHint(null)}
+                />
               ) : null}
             </>
           ) : null}

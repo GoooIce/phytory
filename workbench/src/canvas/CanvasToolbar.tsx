@@ -47,6 +47,7 @@ export function CanvasToolbar({
   const toggleCanvasLens = useWorkbench(state => state.toggleCanvasLens);
   const hiddenWorkItemIds = useWorkbench(state => state.hiddenWorkItemIds);
   const restoreHiddenWorkItems = useWorkbench(state => state.restoreHiddenWorkItems);
+  const openTriageCreatePrompt = useWorkbench(state => state.openTriageCreatePrompt);
   const phytoryWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
   const phytoryInitialized = useWorkbench(state => state.phytorySnapshot?.initialized === true);
   const [checkingDrift, setCheckingDrift] = useState(false);
@@ -129,6 +130,17 @@ export function CanvasToolbar({
           onClick={onImportMaterials}
         >
           <Icon name="paperclip" /><span>导入材料</span>
+        </button>
+      ) : null}
+      {!presentation ? (
+        <button
+          type="button"
+          className="wb-toolbar-btn"
+          data-canvas-new-triage=""
+          title="手动新建接诊单或启动 /triage 交互分诊"
+          onClick={openTriageCreatePrompt}
+        >
+          <span>新建接诊单</span>
         </button>
       ) : null}
       {selectedIds.length > 1 && onFanIn ? (
