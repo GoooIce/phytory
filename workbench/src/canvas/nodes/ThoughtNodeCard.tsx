@@ -245,17 +245,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
     >
       {requestDialog}
       {handles}
-      {tier === 'glyph' ? (
-        <div className="wb-glyph drag-handle" data-glyph-node="">
-          <span
-            className={`wb-seal ${badge?.className ?? 'is-insight'}${stale ? ' is-stale' : ''}${data.researchPending ? ' is-pending' : ''}`}
-            data-map-seal={data.summaryType ?? 'insight'}
-            aria-hidden="true"
-          >
-            {data.isEvaluator ? '◉' : badge?.glyph ?? (data.summary || response ? '✦' : '·')}
-          </span>
-        </div>
-      ) : tier === 'map' ? (
+      {tier === 'overview' ? (
         <div className="wb-plaque drag-handle">
           {badge !== undefined ? (
             <span className={`wb-type-badge ${badge.className}`} data-map-badge={badge.label} title={badge.label} aria-hidden="true">

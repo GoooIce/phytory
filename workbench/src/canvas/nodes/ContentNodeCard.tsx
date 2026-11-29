@@ -46,7 +46,7 @@ const CONTENT_ICON: Record<'note' | 'file' | 'link', IconName> = {
   link: 'link',
 };
 
-// The same text wraps at the same width in the work and map tiers.
+// The same text wraps at the same width in the work and overview tiers.
 const MATERIAL_FONT_SIZES = {
   '--wb-node-copy-size': '15px',
   '--wb-node-title-size': '17px',
@@ -63,7 +63,6 @@ function domainOf(url: string): string {
 export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const kind = contentKind(data.kind);
   const tier = useZoomTier();
-  const cardTier = tier === 'map' && kind !== 'note' ? 'work' : tier;
   const record = useWorkbench((state) => state.record);
   const deleteNodes = useWorkbench((state) => state.deleteNodes);
   const focusNode = useWorkbench((state) => state.focusNode);
@@ -155,7 +154,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
       offInline();
       offFull();
     };
-  }, [kind, cardTier, expanded, fullscreen]);
+  }, [kind, tier, expanded, fullscreen]);
 
   if (kind === null) return null;
   if (kind === 'file') ensureBuiltinMaterialViewsRegistered();
@@ -292,7 +291,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
     'wb-node--content',
     `wb-node--${kind}`,
     kind === 'file' ? 'fileCard' : '',
-    `wb-node--${cardTier}`,
+    `wb-node--${tier}`,
     isExcerptCard ? 'wb-node--excerpt' : '',
     isChartExcerpt ? 'wb-node--chart-excerpt' : '',
     isStickyNote && noteVersion > 1 ? 'wb-node--note-stacked' : '',
@@ -320,7 +319,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
   };
 
   const onCardClick = (event: ReactMouseEvent<HTMLDivElement>) => {
-    if (kind !== 'file' || cardTier !== 'work' || expanded) return;
+    if (kind !== 'file' || tier !== 'work' || expanded) return;
     const target = event.target as HTMLElement | null;
     if (target?.closest('.react-flow__handle,.tableMaterial,button,input,textarea,select,label,a,.nodrag')) return;
     event.stopPropagation();
@@ -514,13 +513,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
           handleClassName="wb-resize-handle"
         />
       ) : null}
-      {tier === 'glyph' ? (
-        <div className="wb-glyph drag-handle" data-glyph-node="">
-          <span className={`wb-seal is-content is-${kind}`} data-map-seal={kind} aria-hidden="true">
-            <Icon name={icon} size={48} />
-          </span>
-        </div>
-      ) : cardTier === 'map' ? (
+      {tier === 'overview' ? (
         <div className="wb-plaque drag-handle">
           <div className="wb-plaque-question wb-plaque-question--content">
             <Icon name={icon} size={13} />

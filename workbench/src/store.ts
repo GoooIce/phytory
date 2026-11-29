@@ -12,6 +12,7 @@ import {
   type WorkbenchViewport,
   type WorkbenchReading,
 } from './lib/ui-slice.ts';
+import { clampZoom, computeNextZoomTier, type ZoomTier } from './lib/zoom.ts';
 import {
   readingHistorySnapshot,
   initialReadingHistory,
@@ -252,6 +253,7 @@ export interface WorkbenchState {
   selectedId: string | null;
   selectedEdgeId: string | null;
   viewport: WorkbenchViewport;
+  zoomTier: ZoomTier;
   /** false when the camera was never persisted → the canvas fits the graph. */
   restoredViewport: boolean;
   history: HistoryState;
@@ -565,6 +567,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   selectedId: null,
   selectedEdgeId: null,
   viewport: { ...DEFAULT_VIEWPORT },
+  zoomTier: 'work',
   restoredViewport: false,
   history: emptyHistory(),
   dirty: false,
@@ -660,13 +663,20 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   })),
   clearSelection: () => get().select(null),
   setViewport: (viewport) => {
+    const clamped: WorkbenchViewport = {
+      x: viewport.x,
+      y: viewport.y,
+      zoom: clampZoom(viewport.zoom),
+    };
     const current = get().viewport;
+    const nextTier = computeNextZoomTier(get().zoomTier, clamped.zoom);
     if (
-      Math.abs(current.x - viewport.x) < 0.01 &&
-      Math.abs(current.y - viewport.y) < 0.01 &&
-      Math.abs(current.zoom - viewport.zoom) < 0.001
+      Math.abs(current.x - clamped.x) < 0.01 &&
+      Math.abs(current.y - clamped.y) < 0.01 &&
+      Math.abs(current.zoom - clamped.zoom) < 0.001 &&
+      get().zoomTier === nextTier
     ) return;
-    set({ viewport, restoredViewport: true });
+    set({ viewport: clamped, zoomTier: nextTier, restoredViewport: true });
   },
   requestFit: () => set((state) => ({ fitRequest: state.fitRequest + 1 })),
   focusNode: (id, options) => set((state) => {
@@ -1568,6 +1578,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
           selectedIds: view?.selectedIds ?? [],
           selectedId: view?.selectedId ?? null,
           viewport: view?.viewport ?? { ...DEFAULT_VIEWPORT },
+          zoomTier: computeNextZoomTier(view?.zoomTier, (view?.viewport ?? DEFAULT_VIEWPORT).zoom),
           selectedEdgeId: null,
           history: emptyHistory(),
           dirty: false,
@@ -1755,6 +1766,7 @@ function writeUiSlice(state: WorkbenchState): void {
       selectedId: state.selectedId,
       selectedIds: state.selectedIds,
       viewport: state.viewport,
+      zoomTier: state.zoomTier,
       reading: state.reading,
     }));
   } catch {
@@ -1823,6 +1835,7 @@ export function hydrateWorkbench(): Promise<void> {
         selectedId: null,
         selectedEdgeId: null,
         viewport: { ...DEFAULT_VIEWPORT },
+        zoomTier: 'work',
         restoredViewport: false,
         history: emptyHistory(),
         dirty: false,
@@ -1840,6 +1853,7 @@ export function hydrateWorkbench(): Promise<void> {
       selectedIds: [],
       selectedId: null,
       viewport: parsed.slice.viewport,
+      zoomTier: computeNextZoomTier(parsed.slice.zoomTier, parsed.slice.viewport.zoom),
       restoredViewport: parsed.restoredViewport,
     });
     await Promise.allSettled([
@@ -1853,7 +1867,13 @@ export function hydrateWorkbench(): Promise<void> {
         listPersistedProjects().catch(() => []),
       ]);
       const view = loaded.graph.projectId ? canvasViews.restore(loaded.graph.projectId, loaded.graph.nodes) : null;
-      if (view) useWorkbench.setState({ viewport: view.viewport, restoredViewport: view.restoredViewport });
+      if (view) {
+        useWorkbench.setState({
+          viewport: view.viewport,
+          zoomTier: computeNextZoomTier(view.zoomTier ?? parsed.slice.zoomTier, view.viewport.zoom),
+          restoredViewport: view.restoredViewport,
+        });
+      }
       installGraph(loaded, view ?? parsed.slice, projects);
     } catch (error) {
       installGraph({
@@ -1880,7 +1900,12 @@ export async function retryWorkbenchProject(): Promise<boolean> {
         : await loadProjectById(state.projectId, state.projectName ?? undefined);
       const projects = await listPersistedProjects();
       const view = loaded.graph.projectId ? canvasViews.restore(loaded.graph.projectId, loaded.graph.nodes) : null;
-      useWorkbench.setState({ viewport: view?.viewport ?? parsed.slice.viewport, restoredViewport: view?.restoredViewport ?? parsed.restoredViewport });
+      const nextViewport = view?.viewport ?? parsed.slice.viewport;
+      useWorkbench.setState({
+        viewport: nextViewport,
+        zoomTier: computeNextZoomTier(view?.zoomTier ?? parsed.slice.zoomTier, nextViewport.zoom),
+        restoredViewport: view?.restoredViewport ?? parsed.restoredViewport,
+      });
       installGraph(loaded, view ?? parsed.slice, projects);
       return loaded.recovery === undefined;
     } catch (error) {
@@ -2139,6 +2164,7 @@ export function startWorkbenchPersistence(): void {
       state.selectedId !== previous.selectedId ||
       state.selectedIds !== previous.selectedIds ||
       state.viewport !== previous.viewport ||
+      state.zoomTier !== previous.zoomTier ||
       state.reading !== previous.reading
     ) {
       writeUiSlice(state);

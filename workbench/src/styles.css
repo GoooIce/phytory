@@ -1373,13 +1373,13 @@
   font-size: 9px;
 }
 
-/* Map tier: the card becomes a plaque */
-.wb-node--map {
+/* Overview tier: the card becomes a plaque */
+.wb-node--overview {
   border-width: 3px;
   border-radius: 24px;
 }
 
-.wb-node--map::before {
+.wb-node--overview::before {
   display: none;
 }
 

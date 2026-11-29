@@ -64,12 +64,53 @@ test('an empty selection string normalizes to null', () => {
   assert.equal(parsed.restoredSelection, false);
 });
 
-test('viewport zoom is clamped and non-finite values are rejected', () => {
+test('viewport zoom is clamped to 0.25-2.0 and non-finite values are rejected', () => {
+  assert.equal(MIN_ZOOM, 0.25);
+  assert.equal(MAX_ZOOM, 2.0);
   assert.deepEqual(parseViewport({ x: 1, y: 2, zoom: 9 }), { x: 1, y: 2, zoom: MAX_ZOOM });
+  assert.deepEqual(parseViewport({ x: 1, y: 2, zoom: 0.2 }), { x: 1, y: 2, zoom: MIN_ZOOM });
   assert.deepEqual(parseViewport({ x: 1, y: 2, zoom: 0.001 }), { x: 1, y: 2, zoom: MIN_ZOOM });
   assert.equal(parseViewport({ x: Number.NaN, y: 2, zoom: 1 }), null);
   assert.equal(parseViewport({ x: 1, y: 2, zoom: 0 }), null);
   assert.equal(parseViewport('nope'), null);
+});
+
+test('legacy persisted map and glyph zoom tiers normalize to overview and invalid tiers fall back to work', () => {
+  const legacyMap = parseUiSlice(JSON.stringify({
+    route: 'canvas',
+    viewport: { x: 10, y: 20, zoom: 0.8 },
+    zoomTier: 'map',
+  }));
+  assert.equal(legacyMap.slice.zoomTier, 'overview');
+
+  const legacyGlyph = parseUiSlice(JSON.stringify({
+    route: 'canvas',
+    viewport: { x: 10, y: 20, zoom: 0.2 },
+    zoomTier: 'glyph',
+  }));
+  assert.equal(legacyGlyph.slice.zoomTier, 'overview');
+  assert.equal(legacyGlyph.slice.viewport.zoom, 0.25);
+
+  const legacyAlias = parseUiSlice(JSON.stringify({
+    route: 'canvas',
+    tier: 'glyph',
+  }));
+  assert.equal(legacyAlias.slice.zoomTier, 'overview');
+
+  const invalidTier = parseUiSlice(JSON.stringify({
+    route: 'canvas',
+    zoomTier: 'detail',
+  }));
+  assert.equal(invalidTier.slice.zoomTier, 'work');
+
+  const roundTripped = parseUiSlice(serializeUiSlice({
+    route: 'canvas',
+    selectedId: null,
+    selectedIds: [],
+    viewport: { x: 0, y: 0, zoom: 0.6 },
+    zoomTier: 'overview',
+  }));
+  assert.equal(roundTripped.slice.zoomTier, 'overview');
 });
 
 test('a corrupt camera does not mark the viewport as restored', () => {
