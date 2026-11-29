@@ -1,4 +1,4 @@
-.wb-composed-view { width: 100%; max-width: none; }
+.wb-composed-view { width: 408px; max-width: 408px; }
 .wb-composed-view > .wb-node-head { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; }
 .wb-composed-body { padding: 16px; max-height: 620px; overflow: auto; overflow-wrap: anywhere; }
 .wb-composed-origin { margin-bottom: 14px; color: var(--wb-muted, #74716b); font-size: 12px; }

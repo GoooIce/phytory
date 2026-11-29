@@ -9,6 +9,10 @@ import { APPLICABILITY_DIMENSIONS, APPLICABILITY_STATES } from '../lib/research-
 import type { WorkbenchCardProps } from './types.ts';
 import { researchLocatorValue, ReturnToEvidenceLocator, useLocatedResearchRecord, useResearchLocationFocus } from './ResearchEvidenceLocator.tsx';
 import opportunityCss from './research-opportunity.css?inline';
+import { useZoomTier } from '../lib/use-zoom-tier.ts';
+import { Icon } from './icons.tsx';
+import { OverviewCardShell, type OverviewStatusTone } from './nodes/OverviewCardShell.tsx';
+import { overviewCardSummary } from '../lib/canvas-card-layout.ts';
 
 const DISPOSITIONS = { investigate: '值得调查', conditional: '有条件', not_applicable: '当前不适用', unknown: '适用性未知' };
 const KINDS = { agronomic_finding: '农学发现', computational_method: '计算方法', mixed: '混合来源', unknown: '来源类型未知' };
@@ -34,6 +38,7 @@ function Basis({ statement }: { statement: Statement }) {
 
 /** Sources are inert text, including imported URLs; rendering never fetches or regenerates. */
 export function ResearchOpportunityNodeCard({ id, data, selected }: WorkbenchCardProps) {
+  const tier = useZoomTier();
   const capture = data.researchOpportunity!;
   const projectId = useWorkbench(state => state.projectId);
   const view = useCanvasExecutions(state => state.views[executionKey(capture.identity.projectId, capture.identity.requestNodeId)]);
@@ -48,16 +53,45 @@ export function ResearchOpportunityNodeCard({ id, data, selected }: WorkbenchCar
   const cited = located?.resolved.kind === 'opportunity' ? located.resolved.cited : null;
   const product = receipt.product;
   const proposal = product.proposal;
-  return <div className={`wb-node wb-node--thought wb-opportunity-node${selected ? ' is-selected' : ''}${data.archived ? ' is-archived' : ''}`}
-    data-workbench-node-id={id} data-research-opportunity-node={id} data-node-kind="thought" data-node-evidence="false"
+  const overviewTitle = proposal.question || product.goalRelevance.text || '研究机会';
+  const overviewSummary = overviewCardSummary(overviewTitle, [
+    `${DISPOSITIONS[product.disposition]} · ${KINDS[product.sourceKind]}`,
+    product.goalRelevance.text,
+  ]);
+  const overviewStatus: OverviewStatusTone = authority === 'verified'
+    ? 'done'
+    : authority === 'mismatch'
+      ? 'failed'
+      : authority === 'pending'
+        ? 'pending'
+        : 'stale';
+  return <div className={`wb-node wb-node--thought wb-node--opportunity wb-node--${tier} wb-opportunity-node${selected ? ' is-selected' : ''}${data.archived ? ' is-archived' : ''}`}
+    data-workbench-node-id={id} data-research-opportunity-node={id} data-node-kind="thought" data-node-tier={tier} data-node-evidence="false"
     data-node-archived={data.archived ? 'true' : 'false'} role="group" tabIndex={0} aria-label={`研究机会：${product.goalRelevance.text}`}
     onClick={() => useWorkbench.getState().select(id)} onKeyDown={event => {
       if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) { event.preventDefault(); useWorkbench.getState().select(id); }
     }}>
     <style>{opportunityCss}</style>
     <NodePorts />
-    <header className="wb-node-head drag-handle"><span className="wb-pill wb-pill--material">研究机会 · 待验证</span><span>{KINDS[product.sourceKind]}</span></header>
-    <div ref={body} className="wb-opportunity-body nodrag nopan nowheel">
+    {tier === 'overview' ? (
+      <OverviewCardShell
+        icon="compass"
+        tone="opportunity"
+        title={overviewTitle}
+        summary={overviewSummary}
+        status={overviewStatus}
+        statusLabel={DISPOSITIONS[product.disposition]}
+      />
+    ) : (
+      <>
+        <header className="wb-node-head drag-handle">
+          <span className="wb-node-mark" data-tone="source" aria-hidden="true">
+            <Icon name="compass" size={16} />
+          </span>
+          <span className="wb-pill wb-pill--material">研究机会 · 待验证</span>
+          <span>{KINDS[product.sourceKind]}</span>
+        </header>
+        <div ref={body} className="wb-opportunity-body nodrag nopan nowheel">
       <p className="wb-opportunity-boundary">未批准执行 · 未采用 · 未证明有效</p>
       <p role="status" data-research-opportunity-authority={authority}>{AUTHORITY[authority]}</p>
       {located ? <ReturnToEvidenceLocator navigation={located.navigation} /> : null}
@@ -110,5 +144,7 @@ export function ResearchOpportunityNodeCard({ id, data, selected }: WorkbenchCar
       </section>
       <button type="button" className="wb-toolbar-btn" onClick={event => { event.stopPropagation(); openDshSession(receipt.binding.sessionId); }}>查看原生会话</button>
     </div>
+      </>
+    )}
   </div>;
 }

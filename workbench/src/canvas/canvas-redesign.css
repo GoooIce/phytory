@@ -284,16 +284,7 @@
   overflow: visible !important;
 }
 
-/* 4. 固定宽度卡片与防溢出 Header（修复 320px 卡片 × 按钮溢出 + 320→550 原地突变 + overview 阶梯 520px 碰撞） */
-.wb-node--thought.wb-node--work,
-.wb-node--thought.wb-node--overview,
-.wb-node--thought.is-compact-topic,
-.wb-node--thought.is-expanded-topic,
-.wb-canvas-draft-node {
-  width: 408px !important;
-  max-width: 408px !important;
-}
-
+/* 4. 防溢出 Header（所有非区域框卡片已在 .wb-node 统一为固定 408px 宽） */
 .wb-node-head {
   display: flex;
   align-items: center;

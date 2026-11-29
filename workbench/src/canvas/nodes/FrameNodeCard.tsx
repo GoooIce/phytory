@@ -23,12 +23,14 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
     if (draft !== data.question) updateNodeData(id, { question: draft }, true);
   };
 
+  const isEditingTitle = editing && tier === 'work';
+
   return (
     <div
       className={[
         'wb-frame',
         frameColorClass(data.frameColor),
-        tier === 'work' ? '' : 'is-folded',
+        `wb-frame--${tier}`,
         selected ? 'is-selected' : '',
       ].filter(Boolean).join(' ')}
       data-workbench-node-id={id}
@@ -63,7 +65,7 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
         handleClassName="wb-resize-handle"
       />
       <div className="wb-frame-head drag-handle">
-        {editing ? (
+        {isEditingTitle ? (
           <input
             className="wb-frame-input nodrag"
             value={draft}
@@ -81,28 +83,33 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
         ) : (
           <span
             className="wb-frame-title"
+            data-frame-title=""
             onDoubleClick={(event) => {
+              if (tier !== 'work') return;
               event.stopPropagation();
               setEditing(true);
             }}
-            title="双击编辑区域名"
+            title={tier === 'work' ? '双击编辑区域名' : (data.question || '未命名区域')}
           >
-            {data.question || '未命名区域'}
+            <Icon name="frame" size={14} className="wb-frame-icon" />
+            <span className="wb-frame-title-text">{data.question || '未命名区域'}</span>
           </span>
         )}
-        <button
-          type="button"
-          className="wb-icon-btn nodrag"
-          aria-pressed={data.frameCarry}
-          aria-label={data.frameCarry ? '拖动区域时携带内部节点' : '拖动区域时不携带内部节点'}
-          title={data.frameCarry ? '拖动时携带内部节点' : '拖动时只移动区域'}
-          onClick={(event) => {
-            event.stopPropagation();
-            updateNodeData(id, { frameCarry: !data.frameCarry }, true);
-          }}
-        >
-          <Icon name={data.frameCarry ? 'link' : 'link-off'} />
-        </button>
+        {tier === 'work' ? (
+          <button
+            type="button"
+            className="wb-icon-btn nodrag"
+            aria-pressed={data.frameCarry}
+            aria-label={data.frameCarry ? '拖动区域时携带内部节点' : '拖动区域时不携带内部节点'}
+            title={data.frameCarry ? '拖动时携带内部节点' : '拖动时只移动区域'}
+            onClick={(event) => {
+              event.stopPropagation();
+              updateNodeData(id, { frameCarry: !data.frameCarry }, true);
+            }}
+          >
+            <Icon name={data.frameCarry ? 'link' : 'link-off'} />
+          </button>
+        ) : null}
         {selected && tier === 'work' ? (
           <span className="wb-frame-palette nodrag">
             {Object.entries(FRAME_COLORS).map(([color, meta]) => (
@@ -121,7 +128,7 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
             ))}
           </span>
         ) : null}
-        {selected ? (
+        {selected && tier === 'work' ? (
           <button
             type="button"
             className="wb-icon-btn wb-icon-btn--danger nodrag"

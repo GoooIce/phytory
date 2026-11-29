@@ -29,7 +29,16 @@ export type IconName =
   | 'spark'
   | 'frame'
   | 'filter'
-  | 'copy-clipboard';
+  | 'copy-clipboard'
+  | 'thought'
+  | 'draft'
+  | 'chart'
+  | 'compass'
+  | 'layers'
+  | 'quote'
+  | 'crop'
+  | 'scale'
+  | 'help';
 
 const PATHS: Record<IconName, string[]> = {
   'chevron-down': ['M3.5 6l4.5 4.5L12.5 6'],
@@ -60,6 +69,15 @@ const PATHS: Record<IconName, string[]> = {
   frame: ['M2.5 2.5h11v11h-11z', 'M2.5 6h11', 'M2.5 10h11'],
   filter: ['M2.5 3.5h11', 'M4.5 8h7', 'M6.5 12.5h3'],
   'copy-clipboard': ['M5.5 4.5h6v9h-6z', 'M7.5 4.5v-2h4v2', 'M7 8h3', 'M7 10.5h3'],
+  thought: ['M3 3.5h10a1.5 1.5 0 011.5 1.5v5a1.5 1.5 0 01-1.5 1.5H7.5L4.5 13.8v-2.3H3A1.5 1.5 0 011.5 10V5A1.5 1.5 0 013 3.5z'],
+  draft: ['M2.5 13.5h11', 'M9.8 3.2l3 3L6.4 12.6H3.4v-3z'],
+  chart: ['M2.5 2.5v11h11', 'M5.5 11V8', 'M8.5 11V5', 'M11.5 11V6.5'],
+  compass: ['M8 2a6 6 0 100 12 6 6 0 000-12z', 'M10.4 5.6L9 9l-3.4 1.4L7 7z'],
+  layers: ['M8 2.5L13.5 5.5 8 8.5 2.5 5.5z', 'M2.5 8.5L8 11.5l5.5-3', 'M2.5 11.3L8 14.3l5.5-3'],
+  quote: ['M3.5 6.5h3v3h-3z', 'M3.5 9.5c0 1.5-.6 2.4-1.5 3', 'M9.5 6.5h3v3h-3z', 'M9.5 9.5c0 1.5-.6 2.4-1.5 3'],
+  crop: ['M4.5 2.5v9h9', 'M2.5 4.5h9v9'],
+  scale: ['M8 2.5v11', 'M4.5 13.5h7', 'M3 5.5h10', 'M3.5 5.5L2 9.5h3z', 'M12.5 5.5L11 9.5h3z'],
+  help: ['M6.1 5.8a2 2 0 113.3 1.4c-.7.6-1.4 1.1-1.4 2.1', 'M8 12.2v.2'],
 };
 
 export function Icon({

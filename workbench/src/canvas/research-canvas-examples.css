@@ -91,6 +91,7 @@
 .wb-node-mark[data-tone='source'] { --mark-ink: #355571; --mark-paper: #e8eef3; }
 .wb-node-mark[data-tone='table'] { --mark-ink: #236449; --mark-paper: #e3f1e9; }
 .wb-node-mark[data-tone='note'] { --mark-ink: #854c12; --mark-paper: #f9e9cb; }
+.wb-node-mark[data-tone='composed'] { --mark-ink: #0369a1; --mark-paper: #e0f2fe; }
 .wb-node-mark svg {
   width: 16px;
   height: 16px;
@@ -101,13 +102,13 @@
   color: #fff;
 }
 
-/* Prototype horizontal ports & bottom-right '+' wireOut handle */
-.wb-stage .react-flow__handle.wb-handle--in {
-  top: 50% !important;
-  left: 0 !important;
-  bottom: auto !important;
-  right: auto !important;
-  transform: translate(-50%, -50%) !important;
+/* Horizontal ports & '+' wireOut handle (no !important; legacy top/bottom rules removed) */
+.wb-flowwrap.wb-stage .react-flow__handle.wb-handle--in {
+  top: 50%;
+  left: 0;
+  bottom: auto;
+  right: auto;
+  transform: translate(-50%, -50%);
 }
 .wb-stage .react-flow__handle.wb-handle--in::after {
   width: calc(7px / var(--wb-zoom, 1));
@@ -115,12 +116,12 @@
   border-width: calc(1.5px / var(--wb-zoom, 1));
   background: var(--wb-ink);
 }
-.wb-stage .react-flow__handle.wb-handle--out.wb-port--wire-out {
-  top: auto !important;
-  left: auto !important;
-  right: 0 !important;
-  bottom: 12px !important;
-  transform: translate(50%, 50%) !important;
+.wb-flowwrap.wb-stage .react-flow__handle.wb-handle--out.wb-port--wire-out {
+  top: auto;
+  left: auto;
+  right: 0;
+  bottom: 12px;
+  transform: translate(50%, 50%);
 }
 .wb-stage .wb-port.wb-port--wire-out::after {
   content: '+';
@@ -140,14 +141,6 @@
   height: calc(18px / var(--wb-zoom, 1));
   font-size: calc(12px / var(--wb-zoom, 1));
 }
-.wb-stage .wb-node--thought {
-  border-left: 3px solid var(--wb-accent);
-  transition: width 160ms ease, box-shadow 140ms ease;
-}
-.wb-stage .wb-node--thought.is-compact-topic {
-  width: 320px !important;
-  min-width: 320px;
-}
 .wb-stage .wb-node--thought.is-compact-topic .wb-question--lead,
 .wb-stage .wb-node--thought.is-compact-topic .wb-finding {
   display: -webkit-box;
@@ -161,10 +154,6 @@
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
-}
-.wb-stage .wb-node--thought.is-expanded-topic {
-  width: 408px !important;
-  min-width: 408px;
 }
 /* Unified prototype fullscreen <dialog> */
 .wb-card-fullscreen-dialog {
@@ -203,24 +192,6 @@
   overflow: auto;
   line-height: 1.65;
 }
-/* Excerpt & PDF cards use clean white card surface matching prototype, not sticky-note yellow */
-.wb-stage .wb-node--excerpt,
-.wb-stage .wb-node--pdf {
-  background: #fff !important;
-  border-color: var(--wb-line-strong) !important;
-  box-shadow: 0 2px 10px rgba(25, 24, 30, 0.06);
-}
-.wb-stage .wb-node--excerpt .wb-node-head,
-.wb-stage .wb-node--pdf .wb-node-head {
-  background: transparent !important;
-  border-bottom-color: var(--wb-line) !important;
-}
-.wb-stage .wb-node--excerpt.is-selected,
-.wb-stage .wb-node--pdf.is-selected {
-  border-color: var(--wb-accent) !important;
-  box-shadow: 0 0 0 2px rgba(107, 92, 231, 0.16), 0 4px 14px rgba(25, 24, 30, 0.08);
-}
-
 /* Prototype compact inline follow-up bar inside Q&A card */
 .wb-compact-composer {
   display: block;
@@ -595,10 +566,6 @@
   gap: 8px;
   margin-top: 8px;
 }
-.wb-node.wb-canvas-draft-node.wb-canvas-draft-node--inline {
-  width: 408px !important;
-  min-width: 408px;
-}
 .wb-draft-packet {
   margin: 4px 0;
   border: 1px solid var(--wb-line);
@@ -939,33 +906,50 @@
   background: #f5f3ff;
   color: var(--wb-accent-strong);
 }
-/* T6 Folded linear chain pill & dual semantic left ports */
+/* Folded linear chain card (fixed 408px width across tiers) & dual semantic left ports */
 .wb-node--folded {
-  width: 240px !important;
-  min-width: 220px;
+  --wb-node-accent: #64748b;
+  width: 408px;
+  max-width: 408px;
   padding: 10px 12px;
   display: flex;
   justify-content: center;
   align-items: center;
   background: var(--wb-card, #fff);
-  border: 1px dashed var(--wb-line-strong);
-  border-radius: 999px;
+  border: 1.5px dashed var(--wb-line-strong);
+  border-left: 4px solid var(--wb-node-accent);
+  border-radius: 12px;
   box-shadow: 0 2px 8px rgba(25, 24, 30, 0.06);
 }
+.wb-node--folded.wb-node--overview {
+  display: block;
+  padding: 0;
+}
 .wb-fold-expand-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   border: 0;
   background: transparent;
   color: var(--wb-accent-strong);
   font-weight: 600;
   font-size: 12px;
 }
-.wb-port--used {
-  top: 34% !important;
-  left: 0 !important;
+.wb-node--folded.wb-node--overview .wb-fold-expand-btn {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: #f8fafc;
+  font-size: clamp(12px, calc(10px / var(--wb-zoom, 1)), 15px);
 }
-.wb-port--next {
-  top: 78% !important;
-  left: 0 !important;
+.wb-flowwrap.wb-stage .react-flow__handle.wb-port--used {
+  top: 34%;
+  left: 0;
+}
+.wb-flowwrap.wb-stage .react-flow__handle.wb-port--next {
+  top: 78%;
+  left: 0;
 }
 /* T7 Quiet topbar project switcher & balanced footer */
 .wb-project-switcher--quiet .wb-project-label {
@@ -1273,11 +1257,6 @@
 }
 
 /* M1 Prototype-aligned File Card Expansion, Fullscreen Portal, Folder Drill-down & Media */
-.wb-flow-node--file:has([data-expanded="true"]) {
-  width: 560px !important;
-  min-width: 560px;
-}
-
 .wb-node--file[data-expanded="true"] {
   display: flex;
   flex-direction: column;

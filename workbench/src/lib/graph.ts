@@ -9,8 +9,7 @@ import {
 } from './model.ts';
 
 export const NODE_WIDTH = 408;
-const CANVAS_VIEW_WIDTH = 420;
-export const CONTENT_WIDTH = 360;
+export const CONTENT_WIDTH = 408;
 export const PARADIGM_WIDTH = 408;
 export const FRAME_DEFAULT_WIDTH = 480;
 export const FRAME_DEFAULT_HEIGHT = 320;
@@ -196,11 +195,7 @@ export interface Rect {
 
 export function nodeWidth(node: WorkbenchNode): number {
   if (node.width !== undefined && node.width > 0) return node.width;
-  if (node.data.canvasResearchView !== undefined) return CANVAS_VIEW_WIDTH;
-  if (node.data.researchOpportunity) return 420;
   if (isFrameNode(node)) return FRAME_DEFAULT_WIDTH;
-  if (isContentKind(node.data.kind)) return CONTENT_WIDTH;
-  if (node.data.kind === 'human' || node.data.kind === 'prompt') return PARADIGM_WIDTH;
   return NODE_WIDTH;
 }
 

@@ -3,6 +3,7 @@
 // into a second status vocabulary; Chinese labels are only for kinds.
 
 import type { StepKind, ValidationState } from '../lib/model.ts';
+import type { IconName } from './icons.tsx';
 
 export const KIND_LABEL: Record<StepKind, string> = {
   thought: '思考',
@@ -33,12 +34,12 @@ export const VALIDATION_LABEL: Record<ValidationState, string> = {
   failed: 'failed',
 };
 
-export const TYPE_BADGE: Record<string, { glyph: string; label: string; className: string }> = {
-  ruleout: { glyph: '✕', label: '排除', className: 'is-ruleout' },
-  decision: { glyph: '⚖', label: '决定', className: 'is-decision' },
-  pivot: { glyph: '↩', label: '转向', className: 'is-pivot' },
-  open: { glyph: '?', label: '待定', className: 'is-open' },
-  insight: { glyph: '✦', label: '洞察', className: 'is-insight' },
+export const TYPE_BADGE: Record<string, { icon: IconName; label: string; className: string }> = {
+  ruleout: { icon: 'close', label: '排除', className: 'is-ruleout' },
+  decision: { icon: 'scale', label: '决定', className: 'is-decision' },
+  pivot: { icon: 'undo', label: '转向', className: 'is-pivot' },
+  open: { icon: 'help', label: '待定', className: 'is-open' },
+  insight: { icon: 'spark', label: '洞察', className: 'is-insight' },
 };
 
 export const FRAME_COLORS: Record<string, { label: string; dot: string }> = {

@@ -153,7 +153,7 @@ export async function importBatchToCanvas(
           nodes: [{
             id,
             position: pos,
-            width: 360,
+            width: 408,
             data: {
               kind: 'file',
               question: batch.title,
@@ -194,7 +194,7 @@ export async function importBatchToCanvas(
           nodes: [{
             id,
             position: pos,
-            width: 360,
+            width: 408,
             data: {
               kind: 'file',
               question: file.name,

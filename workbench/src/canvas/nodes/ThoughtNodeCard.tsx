@@ -9,9 +9,9 @@ import { useWorkbench } from '../../store.ts';
 import { EvidenceChip } from '../EvidenceChip.tsx';
 import { EvidenceSpecimen } from '../../evidence/EvidenceSpecimen.tsx';
 import { MentionText } from '../MentionText.tsx';
-import { ZoomText } from '../ZoomText.tsx';
 import { Icon } from '../icons.tsx';
 import { KIND_LABEL, TYPE_BADGE, VALIDATION_LABEL, statusTitle } from '../node-meta.ts';
+import { OverviewCardShell, type OverviewStatusTone } from './OverviewCardShell.tsx';
 import type { WorkbenchCardProps } from '../types.ts';
 import { researchQuestionIdentityIssues } from '../../lib/research-identity.ts';
 import { useCanvasDraftComposer } from '../canvas-draft-actions.tsx';
@@ -29,7 +29,7 @@ import { ResearchFigureExcerpt } from '../ResearchFigureExcerpt.tsx';
 import { openBranchDraft } from '../../lib/canvas-branch-references.ts';
 import { summarizeMaterialContext } from '../../lib/materials/context-summary.ts';
 import type { ResearchSubmissionSnapshot } from '../../lib/research-submission.ts';
-import { sessionCardLayoutState } from '../../lib/canvas-card-layout.ts';
+import { overviewCardSummary, sessionCardLayoutState } from '../../lib/canvas-card-layout.ts';
 import { CardFullscreenModal } from '../CardFullscreenModal.tsx';
 import { AnalysisChartList } from '../../figures/AnalysisChartSurface.tsx';
 import { AnalysisChartSummaryBar } from '../../figures/AnalysisChartSummaryBar.tsx';
@@ -189,6 +189,37 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const handles = <NodePorts />;
   const layout = sessionCardLayoutState({ tier, selected, collapsed });
   const expanded = layout.expanded;
+  const overviewIcon = badge?.icon ?? (example ? 'layout' : 'thought');
+  const overviewTone = consultation ? 'workflow' : 'thought';
+  const overviewTitle = consultation ? (question || consultationLabel || KIND_LABEL.thought) : (question || finding || KIND_LABEL.thought);
+  const overviewSummary = overviewCardSummary(overviewTitle, [
+    consultation?.summary,
+    data.summary,
+    finding,
+    response,
+  ]);
+  const overviewStatus: OverviewStatusTone = data.dshTurnState === 'running' || data.canvasAnswerLive
+    ? 'running'
+    : data.dshTurnState === 'waiting'
+      ? 'waiting'
+      : data.dshTurnState === 'error' || validation === 'failed'
+        ? 'failed'
+        : stale
+          ? 'stale'
+          : data.researchPending === true
+            ? 'pending'
+            : example || evidence?.fixture
+              ? 'fixture'
+              : validation === 'validated' || validation === 'repaired' || data.dshTurnState === 'completed' || Boolean(data.response)
+                ? 'done'
+                : 'none';
+  const overviewStatusLabel = data.dshTurnState === 'running'
+    ? '运行中'
+    : data.dshTurnState === 'waiting'
+      ? '待你确认'
+      : data.dshTurnState === 'error'
+        ? '出错'
+        : pendingLabel ?? (stale ? 'stale' : example ? '示例' : validation ? VALIDATION_LABEL[validation] : undefined);
 
   const rootClass = [
     'wb-node',
@@ -238,41 +269,19 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
     >
       {handles}
       {tier === 'overview' ? (
-        <div className="wb-plaque drag-handle">
-          {badge !== undefined ? (
-            <span className={`wb-type-badge ${badge.className}`} data-map-badge={badge.label} title={badge.label} aria-hidden="true">
-              {badge.glyph}
-            </span>
-          ) : null}
-          <div className="wb-plaque-question">{consultation ? consultationLabel : question || finding}</div>
-          <div className="wb-plaque-takeaway">
-            <ZoomText topic={data.topic} summary={finding} fallback={response} />
-          </div>
-          <div className="wb-plaque-status">
-            {consultationLabel ? <span className="wb-pill wb-pill--material">{consultation ? '未经科学校验' : consultationLabel}</span> : null}
-            <ValidationBadge state={validation} />
-            {data.canvasAnswerLive && data.dshTurnState !== 'running' ? <span className="wb-pill wb-pill--pending">回答生成中</span> : null}
-            {pendingLabel === null ? null : <span className="wb-pill wb-pill--pending">{pendingLabel}</span>}
-            {stale ? <span className="wb-pill wb-pill--stale">stale</span> : null}
-            {example ? <span className="wb-pill wb-pill--fixture">示例</span> : evidence !== null ? <EvidenceChip evidence={evidence} compact onOpen={openEvidence} /> : null}
-          </div>
-        </div>
+        <OverviewCardShell
+          icon={overviewIcon}
+          tone={overviewTone}
+          title={overviewTitle}
+          summary={overviewSummary}
+          status={overviewStatus}
+          statusLabel={overviewStatusLabel}
+        />
       ) : (
         <>
           <div className="wb-node-head drag-handle">
             <span className="wb-node-mark" data-tone={consultation ? 'workflow' : 'research'} aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                {example ? (
-                  <>
-                    <rect x="9" y="3.5" width="6" height="5" rx="1.2" />
-                    <rect x="3.5" y="15.5" width="6" height="5" rx="1.2" />
-                    <rect x="14.5" y="15.5" width="6" height="5" rx="1.2" />
-                    <path d="M12 8.5v3.5M6.5 15.5v-1.5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v1.5" />
-                  </>
-                ) : (
-                  <path d="M6 4.5h12a3.5 3.5 0 0 1 3.5 3.5v6.5A3.5 3.5 0 0 1 18 18h-5.8L7.5 21v-3H6a3.5 3.5 0 0 1-3.5-3.5V8A3.5 3.5 0 0 1 6 4.5Z" />
-                )}
-              </svg>
+              <Icon name={example ? 'layout' : 'thought'} size={16} />
             </span>
             <span className="wb-node-kind">
               {consultationLabel ?? (data.importTurn ? `第 ${data.importTurn} 轮` : data.isRoot ? '第 1 轮' : example ? '第 1 轮' : KIND_LABEL.thought)}
@@ -313,7 +322,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 {pendingLabel}
               </span>
             )}
-            {badge !== undefined ? <span className={`wb-type-chip ${badge.className}`}>{badge.glyph} {badge.label}</span> : null}
+            {badge !== undefined ? <span className={`wb-type-chip ${badge.className}`}><Icon name={badge.icon} size={12} /> {badge.label}</span> : null}
             <span className="wb-spacer" />
             <button
               type="button"
@@ -466,7 +475,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
               {expanded ? <ResearchSubmissionSnapshotView value={submissionSnapshot} /> : null}
               {!consultation && !data.record && data.summary !== '' && data.dshTurnState !== 'running' ? (
                 <div className="wb-takeaway" data-node-takeaway="">
-                  {badge !== undefined ? <span className="wb-takeaway-glyph" aria-hidden="true">{badge.glyph}</span> : null}
+                  {badge !== undefined ? <span className="wb-takeaway-glyph" aria-hidden="true"><Icon name={badge.icon} size={13} /></span> : null}
                   <span>{data.summary}</span>
                 </div>
               ) : null}
