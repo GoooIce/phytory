@@ -1,3 +1,4 @@
+import type { DiagnosticLoopState } from './phytory-diagnostics-contract.mjs';
 import type { TriageItemMeta } from './phytory-triage-contract.mjs';
 
 export const PHYTORY_WORK_SCHEMA_VERSION: 1;
@@ -54,6 +55,7 @@ export interface WorkItemRecord {
   pauseReason?: string | null;
   brakeStage?: string | null;
   redReproRecorded?: boolean;
+  diagnostic?: DiagnosticLoopState;
   destination?: string | null;
   verificationSeam?: string | null;
   decisionType?: 'grilling' | 'research' | 'prototype' | 'task' | null;
