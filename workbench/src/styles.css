@@ -3,6 +3,7 @@
 @import './canvas/phytory-planning.css';
 @import './canvas/phytory-spec-tickets.css';
 @import './canvas/triage-panel.css';
+@import './canvas/phytory-arch-audit.css';
 
 /* The workbench's complete stylesheet. Everything here lives in the
    workbench's shadow root: no selector reaches dsh, and dsh's selectors cannot

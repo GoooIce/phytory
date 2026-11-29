@@ -26,6 +26,8 @@ import { registerPhytoryDomainDocs } from './phytory-domain-docs.mjs';
 import { registerPhytoryWayfinder } from './phytory-wayfinder.mjs';
 import { registerPhytorySpecTickets } from './phytory-spec-tickets.mjs';
 import { registerPhytoryTriage } from './phytory-triage.mjs';
+import { registerPhytoryOfflineSandbox } from './phytory-offline-sandbox.mjs';
+import { registerPhytoryArchAudit } from './phytory-arch-audit.mjs';
 import { registerPhytoryRouterTool } from './phytory-router-tool.mjs';
 import { registerPhytoryDiagnosticsTool } from './phytory-diagnostics.mjs';
 import { registerSubagentRoutes } from './subagents.mjs';
@@ -83,6 +85,8 @@ export async function apply(ctx, config) {
   registerPhytoryBgGuard(ctx, config);
   registerPhytoryLoops(ctx, config);
   registerPhytoryTriage(ctx, config);
+  registerPhytoryOfflineSandbox(ctx, config);
+  registerPhytoryArchAudit(ctx, config);
   registerSubagentRoutes(ctx, config);
   registerSessionStreamRoutes(ctx, config);
   if (config?.taskControl === true) registerResearchTasks(ctx, config);

@@ -1,0 +1,310 @@
+/* Dedicated styles for Offline Sandboxed HTML Viewer & Architecture Deepening Audit (Ticket #45). */
+
+.wb-offline-sandbox {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid var(--wb-line, #e7e5e4);
+  border-radius: 10px;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.wb-offline-sandbox-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  background: #fafaf9;
+  border-bottom: 1px solid var(--wb-line, #e7e5e4);
+}
+
+.wb-offline-sandbox-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.wb-offline-sandbox-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #ecfdf5;
+  color: #047857;
+  border: 1px solid #a7f3d0;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.wb-offline-sandbox-title {
+  color: var(--wb-ink, #1c1917);
+  font-size: 12.5px;
+}
+
+.wb-offline-sandbox-path {
+  font: 11px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #57534e;
+  background: #f5f5f4;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.wb-offline-sandbox-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wb-offline-sandbox-iframe {
+  width: 100%;
+  border: 0;
+  background: #fafaf9;
+  min-height: 360px;
+}
+
+.wb-offline-sandbox--drawer .wb-offline-sandbox-iframe {
+  min-height: 440px;
+}
+
+.wb-offline-sandbox--pinned .wb-offline-sandbox-iframe {
+  min-height: 340px;
+}
+
+.wb-arch-audit-panel {
+  margin-top: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid #ddd6fe;
+  background: #faf9ff;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--wb-ink, #1c1917);
+}
+
+.wb-arch-audit-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wb-arch-audit-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wb-arch-badge {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #ede9fe;
+  color: #5b21b6;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.wb-arch-checkbox {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 11.5px;
+  color: #44403c;
+  cursor: pointer;
+}
+
+.wb-arch-audit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wb-arch-report-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wb-arch-report-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.wb-arch-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid #e7e5e4;
+  font-size: 11px;
+  color: #44403c;
+}
+
+.wb-arch-pill.is-archived {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #065f46;
+}
+
+.wb-arch-pill.is-runtime {
+  background: #fffbeb;
+  border-color: #fde68a;
+  color: #92400e;
+}
+
+.wb-arch-topology-box {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px dashed #a78bfa;
+  background: #ffffff;
+  font-size: 11.5px;
+}
+
+.wb-arch-topology-box ul {
+  margin: 6px 0 0;
+  padding-left: 16px;
+}
+
+.wb-arch-discussion {
+  padding: 10px;
+  border-radius: 9px;
+  border: 1.5px solid #8b5cf6;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wb-arch-discussion-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wb-arch-vocab-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.wb-arch-vocab-tag {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: #f5f3ff;
+  border: 1px solid #ddd6fe;
+  color: #5b21b6;
+  font: 600 10.5px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.wb-arch-discussion-summary {
+  margin: 0;
+  color: #44403c;
+}
+
+.wb-arch-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 11px;
+  color: #57534e;
+}
+
+.wb-arch-files code {
+  background: #f5f5f4;
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+
+.wb-arch-dual-options {
+  display: grid;
+  gap: 6px;
+}
+
+.wb-arch-option-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid #e7e5e4;
+  background: #fafaf9;
+  cursor: pointer;
+}
+
+.wb-arch-option-card.is-selected {
+  border-color: #6d28d9;
+  background: #f5f3ff;
+}
+
+.wb-arch-option-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wb-arch-option-line {
+  font-size: 11.5px;
+  color: #44403c;
+}
+
+.wb-arch-notes,
+.wb-arch-input {
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid #d6d3d1;
+  background: #ffffff;
+  color: #1c1917;
+  font: 12px/1.45 system-ui, sans-serif;
+}
+
+.wb-arch-reject-adr {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #fecaca;
+  background: #fef2f2;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wb-arch-ts-card {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #93c5fd;
+  background: #eff6ff;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wb-arch-ts-pre {
+  margin: 4px 0 0;
+  padding: 6px;
+  max-height: 140px;
+  overflow: auto;
+  border-radius: 6px;
+  background: #ffffff;
+  border: 1px solid #dbeafe;
+  font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.wb-arch-ts-done {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #065f46;
+  font-size: 11.5px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.wb-arch-cand-hint {
+  font-size: 11.5px;
+  color: #57534e;
+}
