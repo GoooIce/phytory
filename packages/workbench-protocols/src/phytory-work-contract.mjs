@@ -275,6 +275,7 @@ export function computeAttentionIds(workItems) {
       item.pauseReason === 'retry_fuse'
       || item.pauseReason === 'merge_conflict'
       || item.pauseReason === 'awaiting_user_skill'
+      || item.pauseReason === 'unexpected_block'
       || item.brakeStage === 'brake3'
       || (item.kind === 'diagnostic' && item.state === 'open' && !item.redReproRecorded),
     )

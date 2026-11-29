@@ -24,6 +24,7 @@ import {
   evaluateSliceQuizPreview,
 } from '../lib/phytory-spec-tickets-flow.ts';
 import { useWorkbench } from '../store.ts';
+import { SpecExecutionBar } from './PhytoryExecutionPanel.tsx';
 
 const SPEC_STATE_LABELS: Record<string, string> = {
   draft: '草稿 draft',
@@ -575,6 +576,10 @@ export function SpecRegionWorkflowPanel({
         </div>
       </section>
     );
+  }
+
+  if (specState === 'locked' && region.totalCount > 0) {
+    return <SpecExecutionBar region={region} />;
   }
 
   return null;

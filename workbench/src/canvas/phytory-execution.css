@@ -1,0 +1,270 @@
+/* Dual-track execution & Brake 1 inline controls (Spec #33, Ticket #41) */
+
+.wb-exec-spec-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-top: 6px;
+  border: 1px solid #e2ddd3;
+  border-radius: 10px;
+  background: #fbfaf7;
+  font-size: 12px;
+}
+
+.wb-exec-spec-row,
+.wb-exec-spec-controls,
+.wb-exec-summary-chips,
+.wb-slice-exec-meta,
+.wb-slice-direct-run,
+.wb-exec-check-list,
+.wb-exec-conflict-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.wb-exec-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid #d9d3c7;
+  background: #ffffff;
+  color: #3a3632;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.wb-exec-pill--git-worktree {
+  border-color: #c7d2fe;
+  background: #eef2ff;
+  color: #3730a3;
+}
+
+.wb-exec-pill--non-git-sandbox {
+  border-color: #a7f3d0;
+  background: #ecfdf5;
+  color: #065f46;
+}
+
+.wb-exec-pill--branch {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10.5px;
+}
+
+.wb-exec-pill--user-only {
+  border-color: #fcd34d;
+  background: #fffbeb;
+  color: #92400e;
+}
+
+.wb-exec-pill--composable {
+  border-color: #bfdbfe;
+  background: #eff6ff;
+  color: #1e40af;
+}
+
+.wb-exec-windows-warning {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #f59e0b;
+  background: #fffbeb;
+  color: #92400e;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.wb-exec-select-label,
+.wb-exec-check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #4b4640;
+  font-size: 11.5px;
+}
+
+.wb-exec-select {
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid #d4cfc7;
+  border-radius: 6px;
+  background: #fff;
+  color: #1f1e1c;
+  font-size: 11.5px;
+}
+
+.wb-exec-run-btn {
+  border-color: #5b4bd6;
+  background: #6b5ce7;
+  color: #fff;
+}
+
+.wb-exec-run-btn:hover:not(:disabled) {
+  background: #5a4bd6;
+}
+
+.wb-exec-stat {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.wb-exec-stat--ok {
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.wb-exec-stat--amber {
+  background: #fffbeb;
+  color: #92400e;
+}
+
+.wb-exec-stat--danger {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.wb-slice-exec-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  width: 100%;
+}
+
+.wb-exec-brake1-box {
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid #e2ddd3;
+  background: #faf9f6;
+  font-size: 11.5px;
+}
+
+.wb-exec-brake1-box--pass {
+  border-color: #a7f3d0;
+  background: #f0fdf4;
+}
+
+.wb-exec-brake1-box--fused_human_intervention {
+  border-color: #fecaca;
+  background: #fef2f2;
+}
+
+.wb-exec-brake1-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.wb-exec-round-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #ede9fe;
+  color: #5b21b6;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.wb-exec-brake1-summary {
+  color: #3f3b36;
+  margin-bottom: 4px;
+}
+
+.wb-exec-check-chip {
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.wb-exec-check-chip--pass {
+  background: #d1fae5;
+  color: #065f46;
+}
+
+.wb-exec-check-chip--fail {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.wb-exec-check-chip--not_run {
+  background: #f3f4f6;
+  color: #4b5563;
+}
+
+.wb-exec-gate-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 9px;
+  border-radius: 8px;
+  border: 1px solid #e2ddd3;
+  font-size: 11.5px;
+}
+
+.wb-exec-gate-box--user-skill {
+  border-color: #f59e0b;
+  background: #fffbeb;
+  color: #78350f;
+}
+
+.wb-exec-gate-box--danger {
+  border-color: #f87171;
+  background: #fef2f2;
+  color: #7f1d1d;
+}
+
+.wb-exec-gate-box--takeover {
+  border-color: #818cf8;
+  background: #eef2ff;
+  color: #312e81;
+}
+
+.wb-exec-gate-title {
+  font-weight: 700;
+}
+
+.wb-exec-gate-desc {
+  line-height: 1.4;
+}
+
+.wb-exec-user-trigger-btn {
+  align-self: flex-start;
+  border-color: #d97706;
+  background: #f59e0b;
+  color: #fff;
+  font-weight: 600;
+}
+
+.wb-exec-user-trigger-btn:hover:not(:disabled) {
+  background: #d97706;
+}
+
+.wb-exec-log-pre {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #1f2937;
+  color: #f9fafb;
+  font: 10.5px/1.4 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  max-height: 110px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.wb-exec-conflict-list {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.wb-slice-rollback-row {
+  display: flex;
+  justify-content: flex-end;
+}

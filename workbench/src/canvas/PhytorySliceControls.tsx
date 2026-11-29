@@ -8,6 +8,7 @@ import type { WorkItemRecord } from '../../../packages/workbench-protocols/src/p
 import { openThoughtDraft } from '../lib/canvas-branch-references.ts';
 import { buildSingleSliceImplementPrompt } from '../lib/phytory-spec-tickets-flow.ts';
 import { useWorkbench } from '../store.ts';
+import { SliceExecutionStatus } from './PhytoryExecutionPanel.tsx';
 
 const PATTERN_LABELS: Record<string, string> = {
   vertical: 'vertical · 垂直切片',
@@ -113,6 +114,7 @@ export function PhytorySliceControls({
           /implement Fresh
         </button>
       ) : null}
+      <SliceExecutionStatus item={item} isBlocked={isBlocked} readOnly={readOnly} />
     </div>
   );
 }

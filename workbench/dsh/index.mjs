@@ -25,6 +25,7 @@ import { registerPhytoryLoops } from './phytory-loops.mjs';
 import { registerPhytoryDomainDocs } from './phytory-domain-docs.mjs';
 import { registerPhytoryWayfinder } from './phytory-wayfinder.mjs';
 import { registerPhytorySpecTickets } from './phytory-spec-tickets.mjs';
+import { registerPhytoryExecution } from './phytory-execution.mjs';
 import { registerPhytoryTriage } from './phytory-triage.mjs';
 import { registerPhytoryOfflineSandbox } from './phytory-offline-sandbox.mjs';
 import { registerPhytoryArchAudit } from './phytory-arch-audit.mjs';
@@ -79,6 +80,7 @@ export async function apply(ctx, config) {
   registerPhytoryDomainDocs(ctx, config);
   registerPhytoryWayfinder(ctx, config);
   registerPhytorySpecTickets(ctx, config);
+  registerPhytoryExecution(ctx, config);
   registerPhytoryWork(ctx, config);
   registerPhytoryWriting(ctx, config);
   registerPhytoryHandoff(ctx, config);

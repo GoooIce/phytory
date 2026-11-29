@@ -52,6 +52,8 @@ export interface WorkItemRecord {
   claimedBy: string | null;
   claimedAt: string | null;
   slicePattern?: 'vertical' | 'expand' | 'migrate' | 'contract' | string | null;
+  boundSkill?: string | null;
+  sliceProfile?: 'code' | 'research' | 'hybrid' | null;
   requireHumanGate?: boolean;
   pauseReason?: string | null;
   brakeStage?: string | null;
