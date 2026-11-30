@@ -70,7 +70,7 @@ export function compileExecutionContext(input: ExecutionContextInput): Execution
   for (const id of selected) {
     if (id === input.requestId) issues.push('当前问题不能作为自身上下文。');
     if (byId.get(id)?.data.archived) issues.push(`来源已归档：${id}；请移除或先取消归档。`);
-    if (byId.get(id)?.data.canvasResearchView !== undefined) issues.push(`请从研究视图选择原材料：${id}`);
+    if (byId.get(id)?.data.canvasResearchView !== undefined) issues.push(`请从组合视图回溯底层源节点：${id}`);
     if (byId.get(id)?.data.kind === 'frame') issues.push(`框架不是上下文来源：${id}`);
   }
   const edges = input.edges.filter(isExecutionContextEdge);

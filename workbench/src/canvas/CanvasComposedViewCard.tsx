@@ -43,9 +43,11 @@ import { buildForestThumbModel, type ComposedViewOverviewThumbModel } from '../l
 const surfaceId = 'composed-view';
 const catalogId = 'urn:genieyumi:canvas-composed-view:1';
 const names = { criterion: 'ViewCriterion', quote: 'ViewQuote', reading: 'ViewReading', answer: 'ViewAnswer',
-  source: 'ViewSource', figure: 'ViewFigure', status: 'ViewStatus', preset: 'ViewPreset' } as const;
+  source: 'ViewSource', figure: 'ViewFigure', status: 'ViewStatus', preset: 'ViewPreset',
+  summary: 'ViewSummary', table: 'ViewTable', chart: 'ViewChart', checklist: 'ViewChecklist', delivery_brief: 'ViewDeliveryBrief', extension: 'ViewExtension' } as Record<string, string>;
 const labels = { criterion: '判据原文', quote: '引用原文', reading: '配对读数', answer: '已接收回答',
-  source: '材料出处', figure: '科学图形', status: '执行状态', preset: '完整研究组件' } as const;
+  source: '材料出处', figure: '科学图形', status: '执行状态', preset: '完整研究组件',
+  summary: '摘要', table: '表格', chart: '图表', checklist: '清单', delivery_brief: '交付证据摘要', extension: '扩展块' } as Record<string, string>;
 const presetLabels = { ResearchScope: '研究范围', ResearchProgress: '研究进度', EvidenceLocator: '出处和产物',
   ResearchFigure: '科学图形', ResearchQuestions: '建议下一问', EvidenceSpecimen: '完整证据卡', InvestigationPreview: '完整调查详情' } as const;
 type Slot = { component: CanvasViewComponent; material: CanvasViewMaterial };
