@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { CredentialVault, CredentialVaultUnavailableError } from '../src/credential-vault.mjs';
 import { apply as applyCredentialsPlugin, createProcessCredentialRpc } from '../src/dsh-credentials-plugin.mjs';
-import { createDesktopProtocolHandler } from '../src/protocol-proxy.mjs';
+import { createServer } from 'node:http';
+import { createDesktopProtocolHandler, forwardToLoopbackHost } from '../src/protocol-proxy.mjs';
 import {
   buildManagedPythonEnv,
   resolveManagedPythonRuntime,
@@ -269,5 +270,34 @@ test('protocol-proxy routes shell, domain-packs, and clamps window bounds cleanl
     assert.equal(bounds.y, 0);
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('forwardToLoopbackHost injects __DSH_TRANSPORT__.streamBaseUrl into HTML responses without leaking cookies', async () => {
+  const server = createServer((req, res) => {
+    if (req.url === '/') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end('<!doctype html><html><head><title>dsh</title></head><body>ok</body></html>');
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ cookieSeen: req.headers.cookie }));
+  });
+  await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    const htmlRes = await forwardToLoopbackHost(new Request('phytory-app://app/'), baseUrl, 'dsh_session=secret-cookie');
+    assert.equal(htmlRes.status, 200);
+    const html = await htmlRes.text();
+    assert.match(html, /globalThis\.__DSH_TRANSPORT__\s*=\s*Object\.freeze\(\{"streamBaseUrl":"http:\/\/127\.0\.0\.1:\d+"\}\)/);
+    assert.ok(!html.includes('secret-cookie'), 'Host cookie must never leak into injected HTML');
+
+    const jsonRes = await forwardToLoopbackHost(new Request('phytory-app://app/api/ping'), baseUrl, 'dsh_session=secret-cookie');
+    assert.equal(jsonRes.status, 200);
+    const body = await jsonRes.json();
+    assert.equal(body.cookieSeen, 'dsh_session=secret-cookie');
+  } finally {
+    await new Promise((resolveClose) => server.close(resolveClose));
   }
 });

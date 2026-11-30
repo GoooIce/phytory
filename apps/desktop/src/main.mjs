@@ -66,7 +66,7 @@ function readBuildMetadata() {
   return {};
 }
 
-function isAllowedOriginSender(event, mainWindow) {
+export function isAllowedOriginSender(event, mainWindow) {
   if (!mainWindow || mainWindow.isDestroyed()) return false;
   if (event?.sender !== mainWindow.webContents || event?.senderFrame !== mainWindow.webContents.mainFrame) {
     return false;
@@ -75,7 +75,9 @@ function isAllowedOriginSender(event, mainWindow) {
   if (!frameUrl) return false;
   try {
     const u = new URL(frameUrl);
-    return u.origin === DESKTOP_APP_ORIGIN || u.origin === DESKTOP_SHELL_ORIGIN;
+    if (u.username || u.password || !u.host) return false;
+    const origin = `${u.protocol}//${u.host}`.toLowerCase();
+    return origin === DESKTOP_APP_ORIGIN || origin === DESKTOP_SHELL_ORIGIN;
   } catch {
     return false;
   }
@@ -812,6 +814,27 @@ export function startDesktopApp({
   });
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+export function shouldAutoStartDesktopApp({
+  argv = process.argv,
+  env = process.env,
+  versions = process.versions,
+  defaultApp = Boolean(process.defaultApp),
+  cwd = process.cwd(),
+  entryPath = fileURLToPath(import.meta.url),
+  appRoot = APP_ROOT,
+  repoRoot = REPO_ROOT,
+} = {}) {
+  if (env?.PHYTORY_DISABLE_AUTOSTART === '1') return false;
+  if (!versions?.electron || env?.ELECTRON_RUN_AS_NODE === '1') return false;
+  if (!defaultApp) return true;
+
+  const targetArg = argv.slice(1).find((arg) => typeof arg === 'string' && arg.length > 0 && !arg.startsWith('-'));
+  if (!targetArg) return true;
+
+  const resolvedTarget = resolve(cwd, targetArg);
+  return resolvedTarget === resolve(entryPath) || resolvedTarget === resolve(appRoot) || resolvedTarget === resolve(repoRoot);
+}
+
+if (shouldAutoStartDesktopApp()) {
   startDesktopApp();
 }

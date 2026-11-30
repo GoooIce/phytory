@@ -39,6 +39,21 @@ const WITHHELD_RESPONSE_HEADERS = [
 
 const SHELL_BOOT_STUB = '<script>globalThis.__DSH_BOOT_READY__ = Promise.withResolvers()</script>';
 
+export function buildTransportStubScript(hostBaseUrl) {
+  const streamBaseUrl = new URL(hostBaseUrl).origin;
+  return `<script>globalThis.__DSH_TRANSPORT__ = Object.freeze(${JSON.stringify({ streamBaseUrl })});</script>`;
+}
+
+function injectHeadSnippet(html, snippet) {
+  if (!snippet) return html;
+  const headMatch = /<head(?:\s[^>]*)?>/i.exec(html);
+  if (headMatch) {
+    const insertAt = headMatch.index + headMatch[0].length;
+    return `${html.slice(0, insertAt)}${snippet}${html.slice(insertAt)}`;
+  }
+  return `${snippet}${html}`;
+}
+
 export function privilegedSchemeSpec() {
   return [
     {
@@ -66,7 +81,7 @@ export async function authenticateHostSession(authenticatedUrl) {
   return semi < 0 ? cookieHeader : cookieHeader.slice(0, semi);
 }
 
-async function serveDirectoryAsset(request, rootDir, { injectBootStub = false } = {}) {
+async function serveDirectoryAsset(request, rootDir, { injectBootStub = false, hostBaseUrl = null } = {}) {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return new Response(null, { status: 405 });
   }
@@ -82,10 +97,13 @@ async function serveDirectoryAsset(request, rootDir, { injectBootStub = false } 
   if (asset.status !== 200) {
     return new Response(null, { status: asset.status });
   }
-  const content =
+  const headSnippet =
     injectBootStub && cleanPath === '/index.html'
-      ? asset.body.toString('utf8').replace('<head>', `<head>${SHELL_BOOT_STUB}`)
-      : new Uint8Array(asset.body);
+      ? `${hostBaseUrl ? buildTransportStubScript(hostBaseUrl) : ''}${SHELL_BOOT_STUB}`
+      : '';
+  const content = headSnippet
+    ? injectHeadSnippet(asset.body.toString('utf8'), headSnippet)
+    : new Uint8Array(asset.body);
 
   return new Response(request.method === 'HEAD' ? null : content, {
     status: 200,
@@ -133,6 +151,17 @@ export async function forwardToLoopbackHost(request, hostBaseUrl, hostCookie) {
   if (source.pathname.startsWith('/plugins/') || source.pathname.startsWith('/thoughtdag/')) {
     outgoing.set('cache-control', 'no-store');
   }
+  const contentType = outgoing.get('content-type') ?? '';
+  if (
+    request.method === 'GET' &&
+    response.status >= 200 &&
+    response.status < 300 &&
+    contentType.toLowerCase().includes('text/html')
+  ) {
+    const html = await response.text();
+    const patchedHtml = injectHeadSnippet(html, buildTransportStubScript(hostBaseUrl));
+    return new Response(patchedHtml, { status: response.status, headers: outgoing });
+  }
   return new Response(response.body, { status: response.status, headers: outgoing });
 }
 
@@ -175,7 +204,10 @@ export function createDesktopProtocolHandler({
         webRootDir &&
         (parsed.pathname === '/' || parsed.pathname === '/index.html' || parsed.pathname.startsWith('/assets/'))
       ) {
-        const assetRes = await serveDirectoryAsset(request, webRootDir, { injectBootStub: true });
+        const assetRes = await serveDirectoryAsset(request, webRootDir, {
+          injectBootStub: true,
+          hostBaseUrl: session.baseUrl,
+        });
         if (assetRes.status !== 404) return assetRes;
       }
       return forwardToLoopbackHost(request, session.baseUrl, session.cookie);
