@@ -811,7 +811,9 @@
   [data-workbench-zoom-tier='overview'] .wb-node:is(:hover, :focus-within, .is-selected) .wb-port-dot,
   [data-workbench-zoom-tier='overview'] .wb-stage.is-wiring .wb-port-dot { opacity: 1; }
 
+  .react-flow__edge-path,
   .wb-edge .react-flow__edge-path {
+    fill: none;
     stroke: var(--color-line-strong);
     stroke-width: clamp(0.9px, calc(1.7px / var(--wb-zoom, 1)), 6.8px);
   }
@@ -1387,6 +1389,10 @@
 
   .wb-settings-field > span {
     @apply text-[11.5px] text-ink-muted;
+  }
+
+  .wb-settings-field input {
+    @apply h-[34px] rounded-[var(--radius-control)] border border-line bg-surface px-2.5 font-mono text-[12.5px] font-medium text-ink focus:border-botanical focus:outline-none;
   }
 
   .wb-settings-note {

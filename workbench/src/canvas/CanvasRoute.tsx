@@ -562,12 +562,14 @@ function CanvasSurface() {
     const rect = wrapperRef.current?.getBoundingClientRect();
     if (rect === undefined) return null;
     const pad = 24;
-    const toastOpen = useWorkbench.getState().toasts.length > 0;
+    const state = useWorkbench.getState();
+    const toastOpen = state.toasts.length > 0;
+    const topPad = state.tutorialActive ? 156 : 24;
     return {
       left: pad,
-      top: 24,
+      top: topPad,
       right: Math.max(pad + 120, rect.width - pad),
-      bottom: Math.max(24 + 120, rect.height - (toastOpen ? 96 : 24)),
+      bottom: Math.max(topPad + 120, rect.height - (toastOpen ? 96 : 24)),
     };
   }, []);
 

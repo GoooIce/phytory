@@ -147,14 +147,14 @@ function makeTutorialComposedView(): SavedCanvasView {
 
 export function buildGuidedTutorialGraph(): WorkbenchGraph {
   const nodes: WorkbenchNode[] = [
-    // Step 1: 思维提问与分支
+    // Step 1: 思维提问与分支（左 -> 右自然 DAG 流向）
     makeTutorialNode('tut-frame-1', 'frame', { x: 40, y: 40 }, {
-      width: 520,
-      height: 520,
+      width: 900,
+      height: 360,
       frameColor: 'neutral',
       question: '1. 思维提问与分支',
     }),
-    makeTutorialNode('tut-node-1-root', 'thought', { x: 80, y: 110 }, {
+    makeTutorialNode('tut-node-1-root', 'thought', { x: 80, y: 112 }, {
       isRoot: true,
       question: '如何整理当前缓存层的失效边界与重试策略？',
       response: '建议按三层边界拆分：内存热缓存采用短 TTL，本地 WAL 负责写入缓冲，对象存储作为冷备兜底。',
@@ -162,7 +162,7 @@ export function buildGuidedTutorialGraph(): WorkbenchGraph {
       topic: '缓存策略',
       dshTurnState: 'completed',
     }),
-    makeTutorialNode('tut-node-1-branch', 'thought', { x: 80, y: 340 }, {
+    makeTutorialNode('tut-node-1-branch', 'thought', { x: 520, y: 112 }, {
       isBranch: true,
       question: '换用深度推理模型评估高并发锁冲突风险',
       response: '右键单卡可临时覆盖本节点模型，与主线并行对比不同模型的推理深度，并在卡头以轻量徽章标明覆盖。',
@@ -173,21 +173,21 @@ export function buildGuidedTutorialGraph(): WorkbenchGraph {
     }),
 
     // Step 2: 材料导入与连线引用
-    makeTutorialNode('tut-frame-2', 'frame', { x: 620, y: 40 }, {
-      width: 520,
-      height: 520,
+    makeTutorialNode('tut-frame-2', 'frame', { x: 1000, y: 40 }, {
+      width: 900,
+      height: 360,
       frameColor: 'blue',
       question: '2. 材料导入与连线引用',
     }),
-    makeTutorialNode('tut-node-2-note', 'note', { x: 660, y: 110 }, {
+    makeTutorialNode('tut-node-2-note', 'note', { x: 1040, y: 112 }, {
       question: '# 接口契约速查\n- 鉴权统一使用本地令牌\n- 超时默认 30s，失败自动指数退避',
       topic: '参考便签',
-      width: 440,
-      height: 170,
+      width: 380,
+      height: 190,
     }),
-    makeTutorialNode('tut-node-2-question', 'thought', { x: 660, y: 330 }, {
+    makeTutorialNode('tut-node-2-question', 'thought', { x: 1480, y: 112 }, {
       isBranch: true,
-      question: '结合上方接口契约，梳理最容易漏测的边界场景',
+      question: '结合左侧接口契约，梳理最容易漏测的边界场景',
       response: '拖入便签、文档或 CSV 表格后，连线即可自动成为提问上下文；也可点击材料卡底部「基于此材料提问」一键拉起追问。',
       summary: '连线引用本地材料发起定向追问。',
       topic: '材料追问',
@@ -195,20 +195,20 @@ export function buildGuidedTutorialGraph(): WorkbenchGraph {
     }),
 
     // Step 3: 区域框与语义缩放
-    makeTutorialNode('tut-frame-3', 'frame', { x: 40, y: 620 }, {
-      width: 520,
-      height: 460,
+    makeTutorialNode('tut-frame-3', 'frame', { x: 40, y: 460 }, {
+      width: 900,
+      height: 360,
       frameColor: 'amber',
       question: '3. 区域框与语义缩放',
     }),
-    makeTutorialNode('tut-node-3-cluster-a', 'thought', { x: 80, y: 690 }, {
+    makeTutorialNode('tut-node-3-cluster-a', 'thought', { x: 80, y: 532 }, {
       question: '阶段一：架构边界定稿',
       response: '将相关节点归入同一区域框，开启携带开关后可整组移动；缩小画布时区域框标题自动抬升为空间地标。',
       summary: '区域框归纳与概览档地标。',
       topic: '架构定稿',
       dshTurnState: 'completed',
     }),
-    makeTutorialNode('tut-node-3-cluster-b', 'thought', { x: 80, y: 890 }, {
+    makeTutorialNode('tut-node-3-cluster-b', 'thought', { x: 520, y: 532 }, {
       isBranch: true,
       question: '阶段二：确定性门禁与验收',
       response: '在概览档快速浏览拓扑全局，放大回到工作档即可精读正文或点击「详情 / 全屏」深入审阅。',
@@ -218,20 +218,20 @@ export function buildGuidedTutorialGraph(): WorkbenchGraph {
     }),
 
     // Step 4: /技能、升格与组合视图
-    makeTutorialNode('tut-frame-4', 'frame', { x: 620, y: 620 }, {
-      width: 520,
-      height: 520,
+    makeTutorialNode('tut-frame-4', 'frame', { x: 1000, y: 460 }, {
+      width: 960,
+      height: 400,
       frameColor: 'neutral',
       question: '4. /技能、升格与组合视图',
     }),
-    makeTutorialNode('tut-node-4-thought', 'thought', { x: 660, y: 690 }, {
+    makeTutorialNode('tut-node-4-thought', 'thought', { x: 1040, y: 532 }, {
       question: '/to-spec 将当前讨论沉淀为可验收规格并生成组合视图',
       response: '输入 / 可调用方法论与专项技能；右键任意思维节点可显式升格为工作项，保留原探索分支与溯源边。',
       summary: '斜杠技能与显式升格入口。',
       topic: '技能编排',
       dshTurnState: 'completed',
     }),
-    makeTutorialNode('tut-node-4-composed', 'thought', { x: 660, y: 890 }, {
+    makeTutorialNode('tut-node-4-composed', 'thought', { x: 1480, y: 532 }, {
       question: '架构评审组合视图',
       topic: '组合视图',
       canvasResearchView: makeTutorialComposedView(),
