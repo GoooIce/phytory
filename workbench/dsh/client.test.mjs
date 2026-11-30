@@ -1219,11 +1219,13 @@ async function mountSidebar(t, options = {}) {
     return React.createElement(winner.component, { ...extra, ...injected, ...slotProps })
   }
 
-  mounted = mount(() => React.createElement(sidebarEntry.component, {
-    collapsed,
-    usePanelInfo: (selector) => selector({ activePanelId: activePanel }),
-    renderSlot,
-  }))
+  mounted = options.mount === 'workspaces'
+    ? mount(() => renderSlot('sidebar.workspaces', { wide: true, ...(options.workspacesProps ?? {}) }))
+    : mount(() => React.createElement(sidebarEntry.component, {
+      collapsed,
+      usePanelInfo: (selector) => selector({ activePanelId: activePanel }),
+      renderSlot,
+    }))
 
   t.after(() => {
     mounted.unmount()
@@ -1771,4 +1773,208 @@ test('top workspace management preserves row actions, more menu, rename, delete 
     [{ kind: 'deleteWorkspace', id: 'ws-2' }],
   )
   assert.equal(findOne(s.tree(), n => 'data-td-workspace-delete-dialog' in n.props), null)
+})
+
+test('collapsed sidebar rail replaces home button with workspace management folder icon that expands sidebar and opens disclosure in sync', async t => {
+  const s = await mountSidebar(t, {
+    activePanel: 'host-chat',
+    collapsed: true,
+    locale: 'zh',
+    workspaces: [
+      { workspaceId: 'ws-1', title: '水稻耐盐主工作区', sessionIds: ['s-1'] },
+    ],
+    defaultWorkspaceId: 'ws-1',
+  })
+
+  const aside = s.tree()
+  assert.equal(hasClass(aside, 'is-collapsed'), true)
+
+  // Verify collapsed top rail structure and strict sibling ordering:
+  // Brand bar (brand mark button, expand toggle button) -> workspace management folder icon -> browser (hidden) -> footer (tools icon + account)
+  const brandIndex = aside.children.findIndex(n => hasClass(n, 'dsh-td-sidebar-brand'))
+  const wsToggleIndex = aside.children.findIndex(n => 'data-td-sidebar-workspaces-toggle' in (n?.props ?? {}))
+  const browserIndex = aside.children.findIndex(n => hasClass(n, 'dsh-td-sidebar-browser'))
+  const footIndex = aside.children.findIndex(n => hasClass(n, 'dsh-td-sidebar-foot'))
+  assert.equal(brandIndex, 0, 'brand bar must be first in collapsed rail')
+  assert.equal(wsToggleIndex, brandIndex + 1, 'workspace management folder icon must sit directly below .dsh-td-sidebar-brand')
+  assert.ok(browserIndex > wsToggleIndex && footIndex > browserIndex, 'browser and footer must follow top rail controls')
+
+  // No old home button, no expanded return bar, no extra stacked rail icons
+  assert.equal(findOne(aside, n => hasClass(n, 'dsh-td-sidebar-home')), null)
+  assert.equal(findOne(aside, n => 'data-td-sidebar-return' in n.props), null)
+  assert.equal(findOne(aside, n => 'data-td-workspaces-rail' in n.props), null)
+
+  // Inspect exact visible buttons across the collapsed rail in document order
+  const visibleButtons = findAll(aside, n => n.tag === 'button' && !isHiddenInTree(n))
+  assert.equal(visibleButtons.length, 4, 'collapsed rail must render exactly brand mark, expand toggle, workspace folder icon, and bottom tools icon')
+  assert.ok('data-td-sidebar-brand-home' in visibleButtons[0].props, '1st visible rail button must be brand mark')
+  assert.ok('data-td-sidebar-toggle' in visibleButtons[1].props, '2nd visible rail button must be expand toggle')
+  assert.ok('data-td-sidebar-workspaces-toggle' in visibleButtons[2].props, '3rd visible rail button must be workspace management folder icon')
+  assert.equal(visibleButtons[3].props['aria-label'], '工具与管理', '4th visible rail button must be bottom tools icon')
+
+  const wsToggleBtn = visibleButtons[2]
+  assert.equal(wsToggleBtn.props.type, 'button')
+  assert.equal(hasClass(wsToggleBtn, 'dsh-td-sidebar-icon'), true)
+  assert.equal(wsToggleBtn.props.hidden, false)
+  assert.equal(wsToggleBtn.props['aria-label'], '工作区管理')
+  assert.equal(wsToggleBtn.props.title, '工作区管理')
+  assert.ok(findOne(wsToggleBtn, n => n.tag === 'path' && n.props.d === 'M3 6h7l2 3h9v11H3z'),
+    'workspace management rail button must render folder icon')
+
+  // English localization for collapsed folder icon
+  s.setLocale('en')
+  const wsToggleEn = findOne(s.tree(), n => 'data-td-sidebar-workspaces-toggle' in n.props)
+  assert.equal(wsToggleEn.props['aria-label'], 'Workspace management')
+  assert.equal(wsToggleEn.props.title, 'Workspace management')
+  s.setLocale('zh')
+
+  // Workspace management disclosure starts closed while collapsed
+  const initialDisclosure = findOne(s.tree(), n => n.tag === 'details' && 'data-td-workspace-management' in n.props)
+  assert.equal(initialDisclosure.props.open, false)
+
+  // Clicking collapsed brand mark button returns directly to canvas WITHOUT expanding sidebar or opening workspace management
+  const collapsedBrandBtn = findOne(s.tree(), n => 'data-td-sidebar-brand-home' in n.props)
+  collapsedBrandBtn.props.onClick()
+  await s.flush()
+  assert.equal(s.activePanel, 'native-workbench')
+  assert.equal(s.collapsed, true, 'collapsed brand button must not expand sidebar')
+  assert.deepEqual(
+    s.calls.filter(c => c.kind === 'openCanvas' || c.kind === 'selectPanel' || c.kind === 'toggleSidebar'),
+    [{ kind: 'openCanvas' }, { kind: 'selectPanel', panelId: 'native-workbench' }],
+  )
+  assert.equal(findOne(s.tree(), n => n.tag === 'details' && 'data-td-workspace-management' in n.props).props.open, false,
+    'collapsed brand button must not open workspace management')
+
+  // Clicking collapsed folder icon expands sidebar AND opens workspace management disclosure
+  s.calls.length = 0
+  const folderBtn = findOne(s.tree(), n => 'data-td-sidebar-workspaces-toggle' in n.props)
+  folderBtn.props.onClick()
+  await s.flush()
+  assert.equal(s.collapsed, false, 'clicking collapsed workspace folder icon must expand sidebar')
+  assert.deepEqual(s.calls.filter(c => c.kind === 'toggleSidebar'), [{ kind: 'toggleSidebar' }])
+  assert.equal(findOne(s.tree(), n => 'data-td-sidebar-workspaces-toggle' in n.props).props.hidden, true,
+    'workspace folder rail button must be hidden once sidebar is expanded')
+
+  const expandedDisclosure = findOne(s.tree(), n => n.tag === 'details' && 'data-td-workspace-management' in n.props)
+  assert.equal(expandedDisclosure.props.open, true,
+    'clicking collapsed workspace folder icon must open top workspace management disclosure')
+
+  // User can manually close and re-open the disclosure cleanly while expanded (controlled state stays synced)
+  expandedDisclosure.props.onToggle({ currentTarget: { open: false } })
+  await s.flush()
+  const closedDisclosure = findOne(s.tree(), n => n.tag === 'details' && 'data-td-workspace-management' in n.props)
+  assert.equal(closedDisclosure.props.open, false, 'manual close must synchronize back to sidebar state')
+
+  closedDisclosure.props.onToggle({ currentTarget: { open: true } })
+  await s.flush()
+  assert.equal(findOne(s.tree(), n => n.tag === 'details' && 'data-td-workspace-management' in n.props).props.open, true,
+    'manual re-open must synchronize back to sidebar state')
+
+  // Close, collapse sidebar again, and click folder icon once more -> expands and opens again
+  findOne(s.tree(), n => n.tag === 'details' && 'data-td-workspace-management' in n.props).props.onToggle({ currentTarget: { open: false } })
+  await s.flush()
+  s.setCollapsed(true)
+  findOne(s.tree(), n => 'data-td-sidebar-workspaces-toggle' in n.props).props.onClick()
+  await s.flush()
+  assert.equal(s.collapsed, false)
+  assert.equal(findOne(s.tree(), n => n.tag === 'details' && 'data-td-workspace-management' in n.props).props.open, true)
+})
+
+test('standalone WorkbenchWorkspaces without controlled props starts closed and toggles independently', async t => {
+  const s = await mountSidebar(t, {
+    mount: 'workspaces',
+    locale: 'zh',
+    workspaces: [
+      { workspaceId: 'ws-solo', title: '独立挂载工作区', sessionIds: [] },
+    ],
+    defaultWorkspaceId: 'ws-solo',
+  })
+
+  const disclosure = findOne(s.tree(), n => n.tag === 'details' && 'data-td-workspace-management' in n.props)
+  assert.ok(disclosure, 'standalone WorkbenchWorkspaces must render workspace management disclosure')
+  assert.equal(disclosure.props.open, false, 'standalone WorkbenchWorkspaces must start closed')
+
+  disclosure.props.onToggle({ currentTarget: { open: true } })
+  await s.flush()
+  assert.equal(findOne(s.tree(), n => n.tag === 'details' && 'data-td-workspace-management' in n.props).props.open, true,
+    'standalone WorkbenchWorkspaces must open independently on toggle')
+
+  findOne(s.tree(), n => n.tag === 'details' && 'data-td-workspace-management' in n.props).props.onToggle({ currentTarget: { open: false } })
+  await s.flush()
+  assert.equal(findOne(s.tree(), n => n.tag === 'details' && 'data-td-workspace-management' in n.props).props.open, false,
+    'standalone WorkbenchWorkspaces must close independently on toggle')
+})
+
+test('sidebar stylesheet aligns light and dark tokens with Phytory Botanical Workbench with zero residual purple or hardcoded light-only component hexes', async t => {
+  const s = await mountSidebar(t, { activePanel: 'native-workbench', collapsed: false })
+  const css = s.styles.get('dsh-thoughtdag/workspaces.css')?.textContent ?? ''
+
+  // 1. No residual upstream purple-tinted or legacy non-Botanical hex values anywhere in sidebar CSS
+  assert.equal(
+    /#6b5ce7|#eeebf2|#efedf5|#66616d|#6f6878|#8b8494|#f1eee8|#e5e1da|#b42318/i.test(css),
+    false,
+    'sidebar CSS must contain zero residual purple-tinted or legacy upstream hex values',
+  )
+
+  // 2. Single consolidated .dsh-td-sidebar light token block (no duplicate conflicting declarations)
+  const lightSidebarBlocks = [...css.matchAll(/(?:^|\n)\.dsh-td-sidebar\{([^}]*)\}/g)]
+  assert.equal(lightSidebarBlocks.length, 1, 'sidebar CSS must consolidate .dsh-td-sidebar into a single root declaration block')
+  const lightBlock = lightSidebarBlocks[0][1]
+
+  const darkSidebarBlocks = [...css.matchAll(/\[data-ds-dark-theme\]\s*\.dsh-td-sidebar\{([^}]*)\}/g)]
+  assert.equal(darkSidebarBlocks.length, 1, 'sidebar CSS must define a single [data-ds-dark-theme] .dsh-td-sidebar token block')
+  const darkBlock = darkSidebarBlocks[0][1]
+
+  // 3. Light tokens match .stitch/DESIGN.md Phytory Botanical Workbench palette
+  const expectedLightTokens = {
+    '--td-surface': '#faf9f6',
+    '--td-card': '#ffffff',
+    '--td-hover': '#f2f1ec',
+    '--td-line': '#e4e2da',
+    '--td-border-strong': '#cbc8bc',
+    '--td-ink': '#18181b',
+    '--td-muted': '#52525b',
+    '--td-faint': '#71717a',
+    '--td-accent': '#1f5e4b',
+    '--td-accent-hover': '#17493a',
+    '--td-on-accent': '#ffffff',
+    '--td-selection': '#eef5f2',
+    '--td-badge-bg': '#eef5f2',
+    '--td-badge-ink': '#17493a',
+    '--td-badge-border': '#c6ddd4',
+    '--td-return-border': '#c6ddd4',
+    '--td-return-ink': '#17493a',
+    '--td-danger': '#a62626',
+  }
+  const parseVars = (block) => {
+    const map = new Map()
+    for (const m of block.matchAll(/(--td-[a-z0-9-]+)\s*:\s*([^;]+)/gi)) {
+      map.set(m[1], m[2].trim().toLowerCase())
+    }
+    return map
+  }
+  const lightVars = parseVars(lightBlock)
+  const darkVars = parseVars(darkBlock)
+
+  for (const [token, expectedHex] of Object.entries(expectedLightTokens)) {
+    assert.equal(lightVars.get(token), expectedHex, `light theme ${token} must match .stitch/DESIGN.md (${expectedHex})`)
+  }
+
+  // 4. Full dark-theme parity for every --td-* custom property declared on .dsh-td-sidebar
+  const missingDarkTokens = [...lightVars.keys()].filter(name => !darkVars.has(name))
+  assert.deepEqual(missingDarkTokens, [], 'every light --td-* token must have a dark-theme counterpart under [data-ds-dark-theme] .dsh-td-sidebar')
+
+  // 5. All component rules outside the two theme token blocks route colors through --td-* variables (no hardcoded hex literals)
+  const componentCss = css
+    .replace(/(?:^|\n)\.dsh-td-sidebar\{[^}]*\}/g, '')
+    .replace(/\[data-ds-dark-theme\]\s*\.dsh-td-sidebar\{[^}]*\}/g, '')
+  const strayHexes = componentCss.match(/#[0-9a-f]{3,8}\b/gi) ?? []
+  assert.deepEqual(strayHexes, [], 'sidebar component rules must route all colors through --td-* custom properties rather than hardcoded hex values')
+
+  // 6. Key interactive controls reference the aligned theme variables
+  assert.ok(/\.dsh-td-sidebar-icon:hover\{[^}]*background:var\(--td-hover\)/.test(componentCss))
+  assert.ok(/\.dsh-td-sidebar-panel:hover,\.dsh-td-sidebar-panel\[aria-current=page\]\{[^}]*background:var\(--td-hover\)/.test(componentCss))
+  assert.ok(/\.dsh-td-ws-search\{[^}]*background:var\(--td-card\)/.test(componentCss))
+  assert.ok(/\.dsh-td-ws-row:hover\{[^}]*background:var\(--td-hover\)/.test(componentCss))
+  assert.ok(/\.dsh-td-ws-dot\{[^}]*background:var\(--td-border-strong\)/.test(componentCss))
 })
