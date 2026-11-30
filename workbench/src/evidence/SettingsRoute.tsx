@@ -617,10 +617,10 @@ ${rows}
         <section className="wb-settings-card" data-settings-section="tutorial">
           <h2>教程</h2>
           <ol className="wb-settings-steps">
-            <li>从「研究」选择实体或配对，发送前检查 preview。</li>
-            <li>在「画布」查看证据 chip；选中节点打开 inspector 的统计与 attempts。</li>
-            <li>在「证据」索引筛选/导出；fixture 默认排除。</li>
-            <li>在「会话」用 native chat 继续，approval 会显示在 composer 上方。</li>
+            <li>在「画布」点击「新建对话」或右键空白处创建思维节点，直接输入问题并选择执行模式与模型。</li>
+            <li>从节点右侧端口拖拽拉出分支追问，或导入本地文档/便签作为上下文连线引用。</li>
+            <li>选中任意节点打开右侧详情抽屉，查看完整回答、多轮问答、图表与会话溯源。</li>
+            <li>从侧栏或卡片进入「会话」页查看只读轨迹、处理实时许可卡片，或将历史回合导入画布。</li>
           </ol>
           <div className="wb-settings-actions">
             <button type="button" className="wb-toolbar-btn" onClick={() => setTutorialDone(!tutorialDone)} data-tutorial-toggle="">

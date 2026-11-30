@@ -12,11 +12,11 @@ import { removeBranchReference } from '../lib/canvas-branch-references.ts';
 import { describeCanvasWire } from '../lib/canvas-wire-reading.ts';
 
 const EDGE_COLOR: Record<'structural' | 'reference' | 'watch' | 'derivation' | 'dependency' | 'provenance', string> = {
-  structural: '#7c6ee6',
-  reference: '#6b5ce7',
-  watch: '#dc2626',
+  structural: '#71717a',
+  reference: '#1f5e4b',
+  watch: '#a62626',
   derivation: '#94a3b8',
-  dependency: '#d97706',
+  dependency: '#9a5b13',
   provenance: '#64748b',
 };
 
@@ -118,15 +118,15 @@ export function ThoughtEdgeView({
   const dependencySatisfied = kind === 'dependency' && edgeData.dependencySatisfied === true;
   const style = selected
     ? {
-        stroke: kind === 'dependency' ? (dependencySatisfied ? '#16a34a' : '#d97706') : '#6b5ce7',
+        stroke: kind === 'dependency' ? (dependencySatisfied ? '#1f6e50' : '#9a5b13') : '#1f5e4b',
         opacity: 1,
         strokeDasharray: kind === 'derivation' || kind === 'provenance' ? '3 4' : kind === 'watch' ? '2 4' : (queuedEdge || dependencySatisfied) ? '6 4' : undefined,
       }
     : queuedEdge
-      ? { stroke: '#d97706', opacity: 0.95, strokeDasharray: '6 4' }
+      ? { stroke: '#9a5b13', opacity: 0.95, strokeDasharray: '6 4' }
       : kind === 'dependency'
         ? {
-            stroke: dependencySatisfied ? '#16a34a' : EDGE_COLOR.dependency,
+            stroke: dependencySatisfied ? '#1f6e50' : EDGE_COLOR.dependency,
             strokeWidth: dependencySatisfied ? 1.8 : 2.2,
             opacity: dependencySatisfied ? 0.78 : 0.96,
             strokeDasharray: dependencySatisfied ? '6 4' : undefined,

@@ -35,7 +35,6 @@ import { CanvasViewComparison } from './CanvasViewComparison.tsx';
 import { ResearchVerificationBranch } from './ResearchVerificationBranch.tsx';
 import { ResearchPreview } from './ResearchPreview.tsx';
 import type { WorkbenchCardProps } from './types.ts';
-import css from './canvas-composed-view.css?inline';
 import { useZoomTier } from '../lib/use-zoom-tier.ts';
 import { Icon } from './icons.tsx';
 import { OverviewCardShell } from './nodes/OverviewCardShell.tsx';
@@ -466,7 +465,6 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
         event.preventDefault(); useWorkbench.getState().select(id);
       }
     }}>
-    <style>{css}</style>
     {tier === 'overview' ? (
       <OverviewCardShell
         icon="chart"

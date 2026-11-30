@@ -26,11 +26,7 @@ test('TYPE_BADGE uses linear IconName identifiers and zero Unicode glyphs', () =
 });
 
 test('CSS removes legacy glyph/seal rules, width transitions, and forced !important card overrides', () => {
-  const stylesCss = readSrc('styles.css');
-  const redesignCss = readSrc('canvas/canvas-redesign.css');
-  const examplesCss = readSrc('canvas/research-canvas-examples.css');
-  const composedCss = readSrc('canvas/canvas-composed-view.css');
-  const allCss = [stylesCss, redesignCss, examplesCss, composedCss].join('\n');
+  const allCss = readSrc('styles/workbench.css');
 
   assert.equal(/\.wb-node--glyph\b/.test(allCss), false, 'legacy .wb-node--glyph rules must be removed');
   assert.equal(/\.wb-glyph\b/.test(allCss), false, 'legacy .wb-glyph rules must be removed');
@@ -38,13 +34,13 @@ test('CSS removes legacy glyph/seal rules, width transitions, and forced !import
   assert.equal(/data-workbench-zoom-tier=['"]glyph['"]/.test(allCss), false, 'legacy glyph tier edge rule must be removed');
   assert.equal(/\.wb-node[^{]*\{[^}]*transition:[^;]*\bwidth\b/s.test(allCss), false, 'cross-tier node width transition must be removed');
   assert.equal(/width:\s*(320|408|240|560)px\s*!important/.test(allCss), false, 'forced !important node widths must be removed');
-  assert.equal(/background:\s*#fff\s*!important/.test(examplesCss), false, 'forced !important white excerpt/pdf backgrounds must be removed');
-  assert.equal(/top:\s*50%\s*!important/.test(examplesCss), false, 'forced !important horizontal port top override must be removed');
-  assert.equal(/bottom:\s*12px\s*!important/.test(examplesCss), false, 'forced !important wire-out bottom override must be removed');
+  assert.equal(/background:\s*#fff\s*!important/.test(allCss), false, 'forced !important white excerpt/pdf backgrounds must be removed');
+  assert.equal(/top:\s*50%\s*!important/.test(allCss), false, 'forced !important horizontal port top override must be removed');
+  assert.equal(/bottom:\s*12px\s*!important/.test(allCss), false, 'forced !important wire-out bottom override must be removed');
 });
 
 test('CSS encodes bounded overview clamp scaling and margin-bottom summary truncation', () => {
-  const stylesCss = readSrc('styles.css');
+  const stylesCss = readSrc('styles/workbench.css');
   assert.ok(stylesCss.includes('clamp(15px, calc(12.5px / var(--wb-zoom, 1)), 24px)'), 'missing overview title clamp');
   assert.ok(stylesCss.includes('clamp(12px, calc(10px / var(--wb-zoom, 1)), 15px)'), 'missing overview summary clamp');
   assert.ok(stylesCss.includes('clamp(26px, calc(22px / var(--wb-zoom, 1)), 40px)'), 'missing overview badge clamp');
@@ -90,10 +86,8 @@ test('buildForestThumbModel normalizes real figure rows without fabricating miss
 });
 
 test('port handles are decoupled from --wb-zoom, coaxially aligned at top: 50%, and reveal on demand in overview', () => {
-  const stylesCss = readSrc('styles.css');
-  const examplesCss = readSrc('canvas/research-canvas-examples.css');
+  const allCss = readSrc('styles/workbench.css');
   const nodePortsSrc = readSrc('canvas/NodePorts.tsx');
-  const allCss = `${stylesCss}\n${examplesCss}`;
 
   // Handle itself must stay fixed in flow coordinates (no zoom-scaled width/height on .react-flow__handle.wb-port)
   assert.equal(
@@ -126,7 +120,7 @@ test('port handles are decoupled from --wb-zoom, coaxially aligned at top: 50%, 
 test('edges use continuous screen-pixel stroke, userSpaceOnUse markers, measured rects, and hide passive labels in overview', () => {
   const canvasRouteSrc = readSrc('canvas/CanvasRoute.tsx');
   const edgeViewSrc = readSrc('canvas/ThoughtEdgeView.tsx');
-  const stylesCss = readSrc('styles.css');
+  const stylesCss = readSrc('styles/workbench.css');
 
   assert.ok(
     canvasRouteSrc.includes('markerUnits="userSpaceOnUse"'),
@@ -207,8 +201,8 @@ test('Finding 7: cancelled ThoughtNode snapshot renders cancelled (已取消) ov
 
 test('canvas bottom HUD co-locates zoom pill and legend in a single flex bar without overlapping absolute anchors', () => {
   const canvasRouteSrc = readSrc('canvas/CanvasRoute.tsx');
-  const stylesCss = readSrc('styles.css');
-  const examplesCss = readSrc('canvas/research-canvas-examples.css');
+  const stylesCss = readSrc('styles/workbench.css');
+  const examplesCss = stylesCss;
 
   // Both pills must live inside a single shared bottom HUD container in DOM order (zoom first, legend second).
   const hudMatch = canvasRouteSrc.match(

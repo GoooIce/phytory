@@ -8,7 +8,6 @@ import { canonicalJson } from '../lib/evidence/audit.ts';
 import { researchNodeIdentity } from '../lib/evidence/verification-reference.ts';
 import { EvidenceSpecimen } from '../evidence/EvidenceSpecimen.tsx';
 import { useCanvasDraftComposer } from './canvas-draft-actions.tsx';
-import comparisonCss from './canvas-view-comparison.css?inline';
 
 type State = ReturnType<typeof useWorkbench.getState>;
 const sameReference = (a: CanvasComparisonReference, b: CanvasComparisonReference) => canonicalJson(a) === canonicalJson(b);
@@ -81,7 +80,6 @@ function ComparisonPanel({ nodeId, view }: { nodeId: string; view: SavedCanvasVi
 
   return <section className="wb-canvas-comparison nodrag nopan nowheel" data-canvas-view-comparison={nodeId}
     aria-label="跨分支材料对照" onClick={event => event.stopPropagation()} onPointerDown={event => event.stopPropagation()}>
-    <style>{comparisonCss}</style>
     <header>
       <h3>跨分支对照</h3>
       <p>加入对照只保存查阅引用。起草时，请明确勾选本次要带入的原材料。</p>

@@ -1,12 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createMethodEvaluationsClient, methodDecisionBinding, buildMethodDecisionRequest, type MethodEvaluation, type MethodEvaluationRead, type MethodExecutionRequest, type MethodDecisionRequest, type MethodEvaluationStorage } from '../lib/method-evaluations.ts';
-import methodEvaluationCss from './method-evaluations.css?inline';
 
 /** Closed readers do nothing. Evaluation and each human decision are explicit. */
 export function MethodEvaluationPanel({ candidateId, readOnly = false }: { candidateId: string; readOnly?: boolean }) {
   const [open, setOpen] = useState(false);
   return <details className="wb-method-evaluation" data-method-evaluations={candidateId} onToggle={event => setOpen(event.currentTarget.open)}>
-    <style>{methodEvaluationCss}</style><summary>隔离评估与版本使用</summary>
+    <summary>隔离评估与版本使用</summary>
     {open ? <MethodEvaluationBody key={candidateId} candidateId={candidateId} readOnly={readOnly} /> : null}
   </details>;
 }

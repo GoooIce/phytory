@@ -32,9 +32,9 @@
 - [x] `apps/desktop/shell/recovery.html` — Safe-mode & snapshot recovery screen
 
 ### Phase 2 — Full Base Workbench Overhaul (`stitch-redesign` branch, pure Tailwind v4)
-- [ ] `canvas` — Mind-map & agent branching canvas (`CanvasRoute`, node cards, toolbar, draft composer, right inspector drawer)
-- [ ] `sessions` — Local agent sessions directory & read-only turn trace + approval cards (`SessionsRoute`)
-- [ ] `settings` (`aux`) — Models, role templates, local `.phytorypack` domain packs, appearance/language, backups & diagnostics (`SettingsRoute`)
+- [x] `canvas` — Mind-map & agent branching canvas (`CanvasRoute`, node cards, toolbar, draft composer, right inspector drawer)
+- [x] `sessions` — Local agent sessions directory & read-only turn trace + approval cards (`SessionsRoute`)
+- [x] `settings` (`aux`) — Models, role templates, local `.phytorypack` domain packs, appearance/language, backups & diagnostics (`SettingsRoute`)
 
 ## 5. The Roadmap (Backlog)
 ### High Priority (Phase 2 — `stitch-redesign` Branch)

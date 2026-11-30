@@ -12,7 +12,7 @@ export function ConnectionPreview({ fromX, fromY, fromPosition, toX, toY, toPosi
   const [path] = getBezierPath({ sourceX: fromX, sourceY: fromY, sourcePosition: fromPosition,
     targetX: toX, targetY: toY, targetPosition: toPosition });
   const strokeWidth = computeEdgeStrokeWidth(zoom);
-  return <path d={path} fill="none" stroke={connectionStatus === 'invalid' ? '#b91c1c' : '#6b5ce7'}
+  return <path d={path} fill="none" stroke={connectionStatus === 'invalid' ? '#a62626' : '#1f5e4b'}
     strokeWidth={strokeWidth} strokeDasharray={`${6 / zoom} ${4 / zoom}`} data-connection-preview={connectionStatus ?? 'pending'} />;
 }
 

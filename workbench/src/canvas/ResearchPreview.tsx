@@ -22,7 +22,6 @@ import {
 import type { ResearchScope } from '../lib/research-scope.ts';
 import type { CanvasViewAction } from '../../../packages/workbench-protocols/src/canvas-view-control.mjs';
 import { EvidenceLocatorLinks, type ResearchLocatorControls } from './ResearchEvidenceLocator.tsx';
-import css from './research-preview.css?inline';
 
 interface PreviewLinks {
   sources?: ReadonlyMap<string, () => void>;
@@ -255,13 +254,13 @@ function ResearchSurface({ owner, data, links, preset }: { owner: string; data: 
 export function ResearchPreview({ owner, data, sources, figures, locators, locatorFallback, preset, actions }: ResearchPreviewProps) {
   const [open, setOpen] = useState(Boolean(locators?.restore));
   if (preset) return <div className="wb-research-preview" data-a2ui-research-preset={preset}>
-    <style>{css}</style><ResearchSurface key={JSON.stringify([researchPreviewKey(owner, data), preset])}
+    <ResearchSurface key={JSON.stringify([researchPreviewKey(owner, data), preset])}
       owner={owner} data={data} links={{ sources, figures, locators, actions }} preset={preset} />
   </div>;
   return <details className="wb-research-preview" data-a2ui-research-preview={data.kind}
     open={open} onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>展开研究详情</summary>
-    {open ? <><style>{css}</style><div data-a2ui-research-owner={owner}>
+    {open ? <><div data-a2ui-research-owner={owner}>
       {locatorFallback ? <section data-research-locator-unavailable="" aria-label="无法定位的引用">
         <ul role="status">{locatorFallback.issues.map(issue => <li key={issue}>{issue}</li>)}</ul>
         <button className="wb-toolbar-btn" type="button" onClick={locatorFallback.openNativeSession}>查看原生执行轨迹</button>

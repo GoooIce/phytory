@@ -6,11 +6,11 @@ import type { WorkbenchNode } from './model.ts';
 import { researchNodeIdentity } from './evidence/verification-reference.ts';
 
 export const DOT_COLOR: Record<string, string> = {
-  ruleout: '#ef4444',
-  decision: '#6b5ce7',
-  pivot: '#e8890c',
-  open: '#d97706',
-  insight: '#0284c7',
+  ruleout: '#a62626',
+  decision: '#1f5e4b',
+  pivot: '#9a5b13',
+  open: '#b45309',
+  insight: '#1d5d6e',
 };
 
 export interface TimelineEntry {

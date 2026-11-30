@@ -1,13 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createMethodCandidatesClient, methodExtractionAvailable, type MethodCandidate, type MethodCandidateRead, type MethodSourceBinding, type MethodStorage } from '../lib/method-candidates.ts';
-import methodCandidateCss from './method-candidates.css?inline';
 import { MethodEvaluationPanel } from './MethodEvaluationPanel.tsx';
 
 /** Optional reader: opening it reads history; only explicit extraction invokes dsh. */
 export function MethodCandidatePanel({ binding, readOnly = false }: { binding: MethodSourceBinding | null; readOnly?: boolean }) {
   const [open, setOpen] = useState(false);
   return <details className="wb-method-candidates" data-method-candidates="" onToggle={event => setOpen(event.currentTarget.open)}>
-    <style>{methodCandidateCss}</style>
     <summary>研究方法候选</summary>
     {open ? binding ? <MethodCandidatesBody key={JSON.stringify(binding)} binding={binding} readOnly={readOnly} />
       : <p>此任务尚无完整的任务、请求和回合身份，无法提取方法候选。</p> : null}
