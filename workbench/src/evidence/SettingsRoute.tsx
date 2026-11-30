@@ -1,3 +1,4 @@
+import type { DesktopReleaseInfo, DesktopReleaseInfoBridge } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import { writeClipboardText } from '../lib/browser-compat.ts';
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { readCanvasStorage as get } from '../lib/shared-canvas-client.ts';
@@ -89,16 +90,6 @@ interface DesktopPackSummary {
   pendingRestart?: boolean;
 }
 
-interface DesktopUpdaterState {
-  phase: string;
-  channel: 'stable' | 'beta';
-  currentVersion: string;
-  candidate?: { version: string; previouslyFailedOnDevice?: boolean } | null;
-  progressPct?: number;
-  lastErrorCode?: string | null;
-  bannerNotice?: { title: string; detail: string } | null;
-}
-
 interface DesktopBridgeWindow extends Window {
   phytoryDesktop?: {
     domainPacks?: {
@@ -110,23 +101,16 @@ interface DesktopBridgeWindow extends Window {
       restartEngine?: () => Promise<{ ok?: boolean }>;
       onStatusChanged?: (cb: () => void) => () => void;
     };
-    updater?: {
-      getState?: () => Promise<DesktopUpdaterState | null>;
-      check?: (opts?: { manual?: boolean }) => Promise<DesktopUpdaterState>;
-      download?: () => Promise<DesktopUpdaterState>;
-      requestInstall?: () => Promise<DesktopUpdaterState>;
-      cancelSafeWindow?: () => Promise<DesktopUpdaterState>;
-      switchChannel?: (channel: 'stable' | 'beta') => Promise<DesktopUpdaterState>;
-      onStateChanged?: (cb: (state: DesktopUpdaterState) => void) => () => void;
-    };
+    releaseInfo?: DesktopReleaseInfoBridge;
   };
 }
 
 
-function DesktopPacksAndUpdaterCard() {
+function DesktopPacksAndReleaseCard() {
   const bridge = typeof window !== 'undefined' ? (window as DesktopBridgeWindow).phytoryDesktop : undefined;
   const [packs, setPacks] = useState<DesktopPackSummary[]>([]);
-  const [updaterState, setUpdaterState] = useState<DesktopUpdaterState | null>(null);
+  const [releaseInfo, setReleaseInfo] = useState<DesktopReleaseInfo | null>(null);
+  const [releaseError, setReleaseError] = useState<string | null>(null);
   const [packMessage, setPackMessage] = useState<string | null>(null);
 
   useEffect(() => {
@@ -137,15 +121,14 @@ function DesktopPacksAndUpdaterCard() {
       }).catch(() => {});
     };
     refreshPacks();
-    void bridge.updater?.getState?.().then((st) => {
-      if (st) setUpdaterState(st);
-    }).catch(() => {});
+    void bridge.releaseInfo?.get().then(setReleaseInfo).catch(() => {
+      setReleaseError('无法读取当前版本，请重新打开设置。');
+    });
     const offPack = bridge.domainPacks?.onStatusChanged?.(refreshPacks);
-    const offUpd = bridge.updater?.onStateChanged?.((st) => setUpdaterState(st));
-    return () => { offPack?.(); offUpd?.(); };
+    return () => { offPack?.(); };
   }, [bridge]);
 
-  if (!bridge?.domainPacks && !bridge?.updater) return null;
+  if (!bridge?.domainPacks && !bridge?.releaseInfo) return null;
 
   const importPack = async () => {
     const preview = await bridge.domainPacks?.importArchive?.(undefined, false);
@@ -197,40 +180,24 @@ function DesktopPacksAndUpdaterCard() {
           {packMessage ? <div className="wb-index-note">{packMessage}</div> : null}
         </section>
       ) : null}
-      {bridge.updater ? (
-        <section className="wb-settings-card" data-settings-section="desktop-updater">
-          <h2>桌面端自动更新</h2>
+      {bridge.releaseInfo ? (
+        <section className="wb-settings-card" data-settings-section="desktop-release">
+          <h2>桌面端版本与下载</h2>
           <dl className="wb-settings-kv">
-            <dt>当前版本</dt><dd>v{updaterState?.currentVersion ?? '0.1.0'}</dd>
-            <dt>更新频道</dt><dd>{updaterState?.channel === 'beta' ? '内测版（beta）' : '稳定版（stable）'}</dd>
-            <dt>状态</dt><dd>{updaterState?.phase ?? 'idle'}{updaterState?.candidate ? `（v${updaterState.candidate.version}）` : ''}</dd>
+            <dt>当前版本</dt><dd>{releaseInfo ? `v${releaseInfo.currentVersion}` : '暂不可用'}</dd>
           </dl>
+          <p className="wb-settings-note">请前往 GitHub Releases 手动下载新版本，安装前核对同一版本的 SHA256SUMS.txt。桌面端不会在后台检查或下载更新。</p>
           <div className="wb-settings-actions">
-            <button type="button" className="wb-toolbar-btn" onClick={() => { void bridge.updater?.switchChannel?.(updaterState?.channel === 'beta' ? 'stable' : 'beta'); }}>
-              切换为{updaterState?.channel === 'beta' ? '稳定版' : '内测版'}
+            <button type="button" className="wb-toolbar-btn" onClick={() => {
+              setReleaseError(null);
+              void bridge.releaseInfo?.openReleasesPage().then((opened) => {
+                if (!opened) setReleaseError('无法打开 GitHub Releases，请稍后重试。');
+              }).catch(() => { setReleaseError('无法打开 GitHub Releases，请稍后重试。'); });
+            }}>
+              前往 GitHub Releases
             </button>
-            <button type="button" className="wb-toolbar-btn" onClick={() => { void bridge.updater?.check?.({ manual: true }); }}>
-              立即检查更新
-            </button>
-            {updaterState?.phase === 'available' ? (
-              <button type="button" className="wb-toolbar-btn" onClick={() => { void bridge.updater?.download?.(); }}>
-                确认下载 v{updaterState.candidate?.version}
-              </button>
-            ) : null}
-            {updaterState?.phase === 'ready' ? (
-              <button type="button" className="wb-toolbar-btn" onClick={() => { void bridge.updater?.requestInstall?.(); }}>
-                重启并安装
-              </button>
-            ) : null}
-            {updaterState?.phase === 'queued_safe_window' ? (
-              <button type="button" className="wb-toolbar-btn" onClick={() => { void bridge.updater?.cancelSafeWindow?.(); }}>
-                取消安全窗口排队
-              </button>
-            ) : null}
           </div>
-          {updaterState?.bannerNotice ? (
-            <div className="wb-index-warning" role="status">{updaterState.bannerNotice.title}：{updaterState.bannerNotice.detail}</div>
-          ) : null}
+          {releaseError ? <div className="wb-index-warning" role="status">{releaseError}</div> : null}
         </section>
       ) : null}
     </>
@@ -706,7 +673,7 @@ ${rows}
             </button>
           </div>
         </section>
-        <DesktopPacksAndUpdaterCard />
+        <DesktopPacksAndReleaseCard />
         <details className="wb-settings-about" data-settings-section="brand">
           <summary>关于 {BRAND.displayName}</summary>
           <p>连接科学证据、本地工作区与推理画布，展开可审计的研究探索。</p>

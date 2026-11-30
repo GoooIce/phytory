@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * Desktop packager for Phytory (#335 D8 / ADR 0043).
+ * Desktop packager for Phytory (#335 D8 / ADR-0007).
  *
  * Modes:
- *   - mac-all: builds macOS arm64 .app (`electron-builder --dir`), runs afterPack app-update.yml
- *              and codesign verification, notarizes & staples .app + ULMO .dmg, emits .zip/.dmg/<channel>-mac.yml.
+ *   - mac-all: builds macOS arm64 .app (`electron-builder --dir`), runs codesign verification,
+ *              notarizes & staples .app + ULMO .dmg, emits .zip/.dmg.
  *              With PHYTORY_UNSIGNED=1, skips notarization/.zip and emits `-unsigned.dmg` only.
  *   - win-dir: builds `win-unpacked/` (`electron-builder --dir`, signAndEditExecutable=false),
  *              emits `win-core-pe-manifest.json` (<10 core PEs for SignPath).
@@ -18,12 +18,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { REPO_ROOT } from './build_python_runtime.mjs';
 import {
-  computeFileHashes,
-  feedFileName,
   getArtifactNames,
   normalizeBuildVersion,
-  renderAppUpdateYml,
-  renderGenericUpdateFeed,
 } from './desktop_release_lib.mjs';
 
 const require = createRequire(join(REPO_ROOT, 'apps', 'desktop', 'package.json'));
@@ -45,15 +41,11 @@ function getBuildPaths({ unsigned = false } = {}) {
 
 function createElectronBuilderConfig({
   mode,
-  version,
-  channel,
-  signingMode,
   unsigned,
   identity,
   paths,
   prepackagedDir,
 }) {
-  const isMac = mode === 'mac-all';
   const isPrepackagedNsis = mode === 'win-nsis-prepackaged';
   const suffix = unsigned ? '-unsigned' : '';
   const electronPkgPath = join(REPO_ROOT, 'apps', 'desktop', 'node_modules', 'electron', 'package.json');
@@ -68,6 +60,7 @@ function createElectronBuilderConfig({
     electronVersion,
     ...(existsSync(electronDist) ? { electronDist } : {}),
     npmRebuild: false,
+    publish: null,
     artifactName: `Phytory-\${version}-\${os}-\${arch}${suffix}.\${ext}`,
     directories: {
       app: isPrepackagedNsis ? join(prepackagedDir, 'resources', 'app') : paths.appStageDir,
@@ -111,9 +104,9 @@ function createElectronBuilderConfig({
       icon: join(REPO_ROOT, 'packaging', 'icons', 'icon.ico'),
       target: mode === 'win-nsis-prepackaged' ? ['nsis'] : ['dir'],
       signAndEditExecutable: false,
-      verifyUpdateCodeSignature: signingMode === 'win-signpath',
     },
     nsis: {
+      differentialPackage: false,
       artifactName: `Phytory-\${version}-win-x64-setup${suffix}.\${ext}`,
       oneClick: false,
       allowToChangeInstallationDirectory: true,
@@ -122,22 +115,9 @@ function createElectronBuilderConfig({
       createDesktopShortcut: true,
       createStartMenuShortcut: true,
     },
-    afterPack: async (context) => {
-      const resourcesDir = context.packager.getResourcesDir(context.appOutDir);
-      const yml = renderAppUpdateYml({
-        platform: isMac ? 'darwin' : 'win32',
-        channel,
-        signingMode,
-      });
-      writeFileSync(join(resourcesDir, 'app-update.yml'), yml, 'utf8');
-    },
     afterSign: async (context) => {
       if (context.electronPlatformName !== 'darwin') return;
       const appPath = join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
-      const appUpdatePath = join(appPath, 'Contents', 'Resources', 'app-update.yml');
-      if (!existsSync(appUpdatePath)) {
-        throw new Error(`Missing sealed app-update.yml at ${appUpdatePath}`);
-      }
       run('codesign', ['--verify', '--deep', '--strict', appPath]);
     },
   };
@@ -248,8 +228,6 @@ export async function packageDesktop({
   const paths = getBuildPaths({ unsigned });
   mkdirSync(paths.outputDir, { recursive: true });
 
-  const channel = version.includes('-') ? 'beta' : 'stable';
-  const tag = `v${version}`;
   const isMac = mode === 'mac-all';
   const signingMode = isMac
     ? unsigned
@@ -271,9 +249,6 @@ export async function packageDesktop({
   if (mode === 'win-dir') {
     const config = createElectronBuilderConfig({
       mode,
-      version,
-      channel,
-      signingMode,
       unsigned,
       identity,
       paths,
@@ -309,9 +284,6 @@ export async function packageDesktop({
     }
     const config = createElectronBuilderConfig({
       mode,
-      version,
-      channel,
-      signingMode,
       unsigned,
       identity,
       paths,
@@ -343,9 +315,6 @@ export async function packageDesktop({
 
     const config = createElectronBuilderConfig({
       mode,
-      version,
-      channel,
-      signingMode,
       unsigned,
       identity,
       paths,
@@ -371,7 +340,7 @@ export async function packageDesktop({
     }
 
     // Single-pass notarization on signed ULMO .dmg (recursively notarizes inner Phytory.app),
-    // then staple .dmg and inner .app and pack Squirrel.Mac update .zip from the stapled .app.
+    // then staple .dmg and inner .app and pack the downloadable .zip from the stapled .app.
     createUlmoDmg({ appPath, dmgPath, volumeName: `Phytory ${version}` });
     run('codesign', ['--force', '--timestamp', '--sign', identity, dmgPath]);
     notarizeArtifact({
@@ -391,21 +360,7 @@ export async function packageDesktop({
     run('spctl', ['-a', '-vv', '--type', 'execute', appPath]);
     run('spctl', ['-a', '-vv', '--type', 'open', '--context', 'context:primary-signature', dmgPath]);
 
-    const zipHashes = computeFileHashes(zipPath);
-    const dmgHashes = computeFileHashes(dmgPath);
-    const macFeedName = feedFileName(channel === 'stable' ? 'latest' : 'beta', 'darwin');
-    const feedYaml = renderGenericUpdateFeed({
-      tag,
-      version,
-      files: [
-        { path: zipPath, sha512: zipHashes.sha512, size: zipHashes.size },
-        { path: dmgPath, sha512: dmgHashes.sha512, size: dmgHashes.size },
-      ],
-    });
-    const feedPath = join(paths.outputDir, macFeedName);
-    writeFileSync(feedPath, feedYaml, 'utf8');
-
-    return { mode, unsigned: false, outputDir: paths.outputDir, appPath, zipPath, dmgPath, feedPath };
+    return { mode, unsigned: false, outputDir: paths.outputDir, appPath, zipPath, dmgPath };
   }
 
   throw new Error(`Unknown packaging mode: ${mode}`);

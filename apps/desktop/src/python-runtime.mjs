@@ -164,11 +164,6 @@ export function spawnManagedPython({
   taskLabel = 'python',
   taskKind = 'python_tool',
 }) {
-  if (taskTracker?.isLocked?.()) {
-    const err = new Error('Desktop tasks are locked for update safe window');
-    err.code = 'ERR_UPDATE_TASKS_LOCKED';
-    throw err;
-  }
   const child = spawn(pythonBin, [...flags, ...args], {
     cwd,
     env: buildManagedPythonEnv({ baseEnv: env, extraEnv }),

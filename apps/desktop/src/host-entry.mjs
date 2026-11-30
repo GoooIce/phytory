@@ -73,10 +73,6 @@ async function main() {
 
   const taskRegistry = getSharedActiveTasksRegistry();
   const sidecarEndpoints = getSharedSidecarEndpoints();
-  taskRegistry.subscribe((eventPayload) => {
-    void send(eventPayload).catch(() => {});
-  });
-
   const dshPkgJson = join(dshNodeModulesDir, '@deepseek-ai', 'dsh', 'package.json');
   const profileBootUrl = pathToFileURL(
     join(dshNodeModulesDir, '@deepseek-ai', 'dsh', 'lib', 'profile-boot.js'),
@@ -129,27 +125,6 @@ async function main() {
         requestId: msg.requestId,
         activeTasks: allTasks.length > 0,
         scheduledTasks: false,
-        tasks: allTasks,
-      });
-      return;
-    }
-    if (msg.type === 'update-tasks') {
-      let snap;
-      if (msg.action === 'lock') {
-        snap = taskRegistry.lock();
-      } else if (msg.action === 'unlock') {
-        snap = taskRegistry.unlock();
-      } else {
-        snap = taskRegistry.snapshot();
-      }
-      const cordisTasks = collectCordisActiveTasks(bootedCtx);
-      const allTasks = [...snap.tasks, ...cordisTasks];
-      void send({
-        type: 'update-tasks',
-        requestId: msg.requestId,
-        action: msg.action,
-        locked: snap.locked,
-        active: allTasks.length > 0,
         tasks: allTasks,
       });
       return;

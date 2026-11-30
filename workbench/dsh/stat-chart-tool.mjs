@@ -92,9 +92,6 @@ export function buildStatChartTool(options = {}) {
         cliArgs.push('--output-dir', args.output_dir.trim())
       }
       const registry = getSharedActiveTasksRegistry()
-      if (registry.isLocked()) {
-        throw new Error('Desktop update safe window is active; statistical tasks are locked')
-      }
       const taskId = `stat-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
       registry.begin({ id: taskId, kind: 'python_tool', label: `stat_charts:${args.chart_family}` })
       try {

@@ -9,14 +9,6 @@ export declare const DESKTOP_SHELL_ORIGIN: 'phytory-app://shell';
 export declare const DESKTOP_DATA_SCHEMA_VERSION: 1;
 
 export type DesktopTaskKind = 'research_turn' | 'queued_draft' | 'python_tool';
-export type DesktopTaskEventName =
-  | 'started'
-  | 'awaiting_approval'
-  | 'resumed'
-  | 'completed'
-  | 'failed'
-  | 'aborted';
-export type DesktopUpdateTaskAction = 'inspect' | 'lock' | 'unlock';
 export type DesktopSidecarStatus = 'ready' | 'degraded' | 'stopped';
 export type DesktopCredentialRpcOp =
   | 'resolve'
@@ -36,6 +28,16 @@ export interface ActiveTaskSummary {
   readonly status: 'running' | 'awaiting_approval';
 }
 
+export interface DesktopReleaseInfo {
+  readonly currentVersion: string;
+  readonly releasesUrl: 'https://github.com/GoooIce/phytory/releases';
+}
+
+export interface DesktopReleaseInfoBridge {
+  readonly get: () => Promise<DesktopReleaseInfo>;
+  readonly openReleasesPage: () => Promise<boolean>;
+}
+
 export interface SafeCredentialInfo {
   readonly configured: boolean;
   readonly source?: string;
@@ -43,8 +45,6 @@ export interface SafeCredentialInfo {
 }
 
 export declare const DESKTOP_TASK_KINDS: readonly DesktopTaskKind[];
-export declare const DESKTOP_TASK_EVENTS: readonly DesktopTaskEventName[];
-export declare const DESKTOP_UPDATE_TASK_ACTIONS: readonly DesktopUpdateTaskAction[];
 export declare const DESKTOP_SIDECAR_STATUSES: readonly DesktopSidecarStatus[];
 export declare const DESKTOP_CREDENTIAL_RPC_OPS: readonly DesktopCredentialRpcOp[];
 

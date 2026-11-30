@@ -14,7 +14,6 @@ import { workbenchPerf } from './lib/perf.ts';
 import { startCanvasExecutions } from './lib/canvas-execution.ts';
 import { startBranchSendQueue } from './lib/canvas-branch-send.ts';
 import { startSessionCopies } from './lib/session-copy-runtime.ts';
-import { flushDirtyDrafts } from './lib/shared-canvas-client.ts';
 import { cleanInvitationUrl, installUuidFallback } from './lib/browser-compat.ts';
 
 installUuidFallback();
@@ -29,7 +28,6 @@ export interface WorkbenchHandle {
 }
 
 let current: { host: HTMLElement; shadow: ShadowRoot; root: Root } | null = null;
-let flushBridgeInstalled = false;
 
 /**
  * Mount the native workbench into its own shadow root. The shadow boundary is
@@ -41,17 +39,6 @@ export function mountWorkbench(host: HTMLElement): WorkbenchHandle {
   startCanvasExecutions();
   startBranchSendQueue();
   startSessionCopies();
-  if (!flushBridgeInstalled && typeof window !== 'undefined') {
-    const bridge = (window as unknown as {
-      phytoryDesktop?: {
-        onFlushDirtyDraftsRequest?: (handler: () => Promise<{ ok: boolean; error?: string }>) => () => void;
-      };
-    }).phytoryDesktop;
-    if (bridge?.onFlushDirtyDraftsRequest) {
-      bridge.onFlushDirtyDraftsRequest(() => flushDirtyDrafts());
-      flushBridgeInstalled = true;
-    }
-  }
   if (current !== null && current.host === host) return { unmount: unmountWorkbench };
   if (current !== null) unmountWorkbench();
 

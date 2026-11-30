@@ -107,10 +107,6 @@ test(
       // Verify frozen control IPC round-trips
       const quitRes = await supervisor.quitInspection();
       assert.equal(quitRes.activeTasks, false);
-      const lockRes = await supervisor.updateTasks('lock');
-      assert.equal(lockRes.locked, true);
-      const unlockRes = await supervisor.updateTasks('unlock');
-      assert.equal(unlockRes.locked, false);
       const sidecarAck = await supervisor.updateSidecarEndpoint({
         packId: 'smoke-fixture-pack',
         baseUrl: 'http://127.0.0.1:49999',

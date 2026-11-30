@@ -257,9 +257,6 @@ export function createResearchTasks(ctx, config = {}) {
         const record = { taskId, sessionId, requestId, maxCalls, deadlineMs, ...extra }
         const existing = existingAdmission(record, adapters)
         if (existing) return send(res, 200, publicStatus(existing, adapters))
-        if (taskRegistry.isLocked()) {
-          fail(423, 'new research tasks are locked during update safe window')
-        }
         let agent = ctx.agents.get(sessionId)
         if (!agent) {
           const resolved = await ctx.sessionController.resolveAgent(sessionId)

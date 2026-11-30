@@ -1,6 +1,6 @@
 /**
  * Frozen desktop IPC, preload bridge, and host identity constants shared across
- * D5 (host/vault), D6 (domain packs/sidecar), and D7 (updater/safe-window).
+ * host/vault, domain packs/sidecar, and manual release information (ADR-0007).
  * Changes here require cross-slice coordination (ADR 0039–0042).
  */
 
@@ -18,15 +18,6 @@ export const DESKTOP_SHELL_ORIGIN = 'phytory-app://shell';
 export const DESKTOP_DATA_SCHEMA_VERSION = 1;
 
 export const DESKTOP_TASK_KINDS = Object.freeze(['research_turn', 'queued_draft', 'python_tool']);
-export const DESKTOP_TASK_EVENTS = Object.freeze([
-  'started',
-  'awaiting_approval',
-  'resumed',
-  'completed',
-  'failed',
-  'aborted',
-]);
-export const DESKTOP_UPDATE_TASK_ACTIONS = Object.freeze(['inspect', 'lock', 'unlock']);
 export const DESKTOP_SIDECAR_STATUSES = Object.freeze(['ready', 'degraded', 'stopped']);
 export const DESKTOP_CREDENTIAL_RPC_OPS = Object.freeze([
   'resolve',
@@ -42,6 +33,8 @@ export const DESKTOP_CREDENTIAL_RPC_OPS = Object.freeze([
 
 export const DESKTOP_PRELOAD_CHANNELS = Object.freeze({
   APP_INFO: 'phytory:app:info',
+  RELEASE_INFO: 'phytory:release:info',
+  RELEASE_OPEN_PAGE: 'phytory:release:open-page',
   RUNTIME_PYTHON_INFO: 'phytory:runtime:python-info',
   CREDENTIALS_DESCRIBE: 'phytory:credentials:describe',
   CREDENTIALS_SET: 'phytory:credentials:set',
@@ -50,9 +43,6 @@ export const DESKTOP_PRELOAD_CHANNELS = Object.freeze({
   RECOVERY_QUARANTINE_AND_RESTORE: 'phytory:recovery:quarantine-and-restore',
   RECOVERY_OPEN_BACKUP_DIR: 'phytory:recovery:open-backup-dir',
   RECOVERY_RESTART_SAFE_MODE: 'phytory:recovery:restart-safe-mode',
-  RECOVERY_OPEN_DOWNLOAD_PAGE: 'phytory:recovery:open-download-page',
-  DRAFTS_FLUSH_REQUEST: 'phytory:drafts:flush-request',
-  DRAFTS_FLUSH_RESULT: 'phytory:drafts:flush-result',
   DOMAIN_PACKS_LIST: 'phytory:domain-packs:list',
   DOMAIN_PACKS_IMPORT: 'phytory:domain-packs:import',
   DOMAIN_PACKS_CHECK_UPDATE: 'phytory:domain-packs:check-update',
@@ -62,14 +52,6 @@ export const DESKTOP_PRELOAD_CHANNELS = Object.freeze({
   DOMAIN_PACKS_BIND_DATASET: 'phytory:domain-packs:bind-dataset',
   DOMAIN_PACKS_RESTART_ENGINE: 'phytory:domain-packs:restart-engine',
   DOMAIN_PACKS_STATUS_CHANGED: 'phytory:domain-packs:status-changed',
-  UPDATER_GET_STATE: 'phytory:updater:get-state',
-  UPDATER_CHECK: 'phytory:updater:check',
-  UPDATER_DOWNLOAD: 'phytory:updater:download',
-  UPDATER_REQUEST_INSTALL: 'phytory:updater:request-install',
-  UPDATER_CANCEL_SAFE_WINDOW: 'phytory:updater:cancel-safe-window',
-  UPDATER_SWITCH_CHANNEL: 'phytory:updater:switch-channel',
-  UPDATER_RESPOND_EXPLICIT_QUIT: 'phytory:updater:respond-explicit-quit',
-  UPDATER_STATE_CHANGED: 'phytory:updater:state-changed',
   WORKSPACE_OPEN_PATH: 'phytory:workspace:open-path',
   WIZARD_WRITE_SECRET: 'phytory:wizard:write-secret',
   WIZARD_PROBE_KEYS: 'phytory:wizard:probe-keys',
@@ -99,8 +81,6 @@ export function isValidMainToHostMessage(msg) {
       return true;
     case 'quit-inspection':
       return Number.isSafeInteger(msg.requestId);
-    case 'update-tasks':
-      return Number.isSafeInteger(msg.requestId) && DESKTOP_UPDATE_TASK_ACTIONS.includes(msg.action);
     case 'sidecar-endpoint-update':
       return (
         Number.isSafeInteger(msg.requestId) &&
@@ -140,24 +120,6 @@ export function isValidHostToMainMessage(msg) {
         typeof msg.scheduledTasks === 'boolean' &&
         (msg.tasks === undefined || (Array.isArray(msg.tasks) && msg.tasks.every(isValidActiveTaskSummary))) &&
         (msg.error === undefined || typeof msg.error === 'string')
-      );
-    case 'update-tasks':
-      return (
-        Number.isSafeInteger(msg.requestId) &&
-        DESKTOP_UPDATE_TASK_ACTIONS.includes(msg.action) &&
-        typeof msg.locked === 'boolean' &&
-        typeof msg.active === 'boolean' &&
-        Array.isArray(msg.tasks) &&
-        msg.tasks.every(isValidActiveTaskSummary) &&
-        (msg.error === undefined || typeof msg.error === 'string')
-      );
-    case 'update-task-event':
-      return (
-        typeof msg.taskId === 'string' &&
-        msg.taskId.length > 0 &&
-        DESKTOP_TASK_KINDS.includes(msg.kind) &&
-        typeof msg.label === 'string' &&
-        DESKTOP_TASK_EVENTS.includes(msg.event)
       );
     case 'sidecar-endpoint-ack':
       return (

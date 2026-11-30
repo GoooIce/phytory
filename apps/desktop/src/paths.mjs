@@ -146,9 +146,6 @@ export function resolveDesktopPaths({
     tempDir: join(resolve(tempBaseDir), 'phytory-runtime'),
     secretsFile: join(userCoreDir, 'secrets.enc'),
     windowStateFile: join(dataDir, 'window-state.json'),
-    updateIntentFile: join(dataDir, 'update-intent.json'),
-    updatePrefsFile: join(dataDir, 'update-prefs.json'),
-    updateTraceFile: join(logsDir, 'update-trace.jsonl'),
     versionMarkerFile: join(dataDir, 'app-version.json'),
     redirectsSource: envDataDir ? 'env' : bootstrap?.dataDir ? 'bootstrap' : 'default',
   };

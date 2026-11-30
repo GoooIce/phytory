@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Concurrent content-addressed macOS codesigning for bundled Python 3.13 and dsh Mach-O binaries (ADR 0043).
+ * Concurrent content-addressed macOS codesigning for bundled Python 3.13 and dsh Mach-O binaries (ADR-0007).
  */
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';

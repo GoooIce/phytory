@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Cross-platform builder for Phytory's single read-only CPython 3.13.x runtime (#331 D4 / ADR 0043).
+ * Cross-platform builder for Phytory's single read-only CPython 3.13.x runtime (#331 D4 / ADR-0007).
  *
  * Downloads & verifies Astral python-build-standalone, installs hash-locked wheels via `uv`,
  * performs L1 safe pruning + `.dist-info/RECORD` hygiene, thins universal2/fat Mach-O binaries

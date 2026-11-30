@@ -8,6 +8,8 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 const CHANNELS = {
   APP_INFO: 'phytory:app:info',
+  RELEASE_INFO: 'phytory:release:info',
+  RELEASE_OPEN_PAGE: 'phytory:release:open-page',
   RUNTIME_PYTHON_INFO: 'phytory:runtime:python-info',
   CREDENTIALS_DESCRIBE: 'phytory:credentials:describe',
   CREDENTIALS_SET: 'phytory:credentials:set',
@@ -16,9 +18,6 @@ const CHANNELS = {
   RECOVERY_QUARANTINE_AND_RESTORE: 'phytory:recovery:quarantine-and-restore',
   RECOVERY_OPEN_BACKUP_DIR: 'phytory:recovery:open-backup-dir',
   RECOVERY_RESTART_SAFE_MODE: 'phytory:recovery:restart-safe-mode',
-  RECOVERY_OPEN_DOWNLOAD_PAGE: 'phytory:recovery:open-download-page',
-  DRAFTS_FLUSH_REQUEST: 'phytory:drafts:flush-request',
-  DRAFTS_FLUSH_RESULT: 'phytory:drafts:flush-result',
   DOMAIN_PACKS_LIST: 'phytory:domain-packs:list',
   DOMAIN_PACKS_IMPORT: 'phytory:domain-packs:import',
   DOMAIN_PACKS_CHECK_UPDATE: 'phytory:domain-packs:check-update',
@@ -28,14 +27,6 @@ const CHANNELS = {
   DOMAIN_PACKS_BIND_DATASET: 'phytory:domain-packs:bind-dataset',
   DOMAIN_PACKS_RESTART_ENGINE: 'phytory:domain-packs:restart-engine',
   DOMAIN_PACKS_STATUS_CHANGED: 'phytory:domain-packs:status-changed',
-  UPDATER_GET_STATE: 'phytory:updater:get-state',
-  UPDATER_CHECK: 'phytory:updater:check',
-  UPDATER_DOWNLOAD: 'phytory:updater:download',
-  UPDATER_REQUEST_INSTALL: 'phytory:updater:request-install',
-  UPDATER_CANCEL_SAFE_WINDOW: 'phytory:updater:cancel-safe-window',
-  UPDATER_SWITCH_CHANNEL: 'phytory:updater:switch-channel',
-  UPDATER_RESPOND_EXPLICIT_QUIT: 'phytory:updater:respond-explicit-quit',
-  UPDATER_STATE_CHANGED: 'phytory:updater:state-changed',
   WORKSPACE_OPEN_PATH: 'phytory:workspace:open-path',
   WIZARD_WRITE_SECRET: 'phytory:wizard:write-secret',
   WIZARD_PROBE_KEYS: 'phytory:wizard:probe-keys',
@@ -51,6 +42,10 @@ function subscribe(channel, listener) {
 
 contextBridge.exposeInMainWorld('phytoryDesktop', Object.freeze({
   appInfo: () => ipcRenderer.invoke(CHANNELS.APP_INFO),
+  releaseInfo: Object.freeze({
+    get: async () => Object.freeze(await ipcRenderer.invoke(CHANNELS.RELEASE_INFO)),
+    openReleasesPage: () => ipcRenderer.invoke(CHANNELS.RELEASE_OPEN_PAGE, 'https://github.com/GoooIce/phytory/releases'),
+  }),
   runtime: Object.freeze({
     pythonInfo: () => ipcRenderer.invoke(CHANNELS.RUNTIME_PYTHON_INFO),
   }),
@@ -64,30 +59,7 @@ contextBridge.exposeInMainWorld('phytoryDesktop', Object.freeze({
     quarantineAndRestore: (snapshotId) => ipcRenderer.invoke(CHANNELS.RECOVERY_QUARANTINE_AND_RESTORE, snapshotId),
     openBackupDir: () => ipcRenderer.invoke(CHANNELS.RECOVERY_OPEN_BACKUP_DIR),
     restartSafeMode: () => ipcRenderer.invoke(CHANNELS.RECOVERY_RESTART_SAFE_MODE),
-    openDownloadPage: (url) => ipcRenderer.invoke(CHANNELS.RECOVERY_OPEN_DOWNLOAD_PAGE, url),
   }),
-  onFlushDirtyDraftsRequest: (handler) => {
-    if (typeof handler !== 'function') return () => {};
-    const wrapped = async (_event, payload) => {
-      const requestId = payload?.requestId;
-      try {
-        const res = await handler(payload);
-        ipcRenderer.send(CHANNELS.DRAFTS_FLUSH_RESULT, {
-          requestId,
-          ok: res?.ok !== false,
-          error: res?.error,
-        });
-      } catch (error) {
-        ipcRenderer.send(CHANNELS.DRAFTS_FLUSH_RESULT, {
-          requestId,
-          ok: false,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    };
-    ipcRenderer.on(CHANNELS.DRAFTS_FLUSH_REQUEST, wrapped);
-    return () => ipcRenderer.removeListener(CHANNELS.DRAFTS_FLUSH_REQUEST, wrapped);
-  },
   domainPacks: Object.freeze({
     list: () => ipcRenderer.invoke(CHANNELS.DOMAIN_PACKS_LIST),
     importArchive: (archivePath, confirmed) =>
@@ -100,16 +72,6 @@ contextBridge.exposeInMainWorld('phytoryDesktop', Object.freeze({
       ipcRenderer.invoke(CHANNELS.DOMAIN_PACKS_BIND_DATASET, { packId, requirementId, directoryPath }),
     restartEngine: () => ipcRenderer.invoke(CHANNELS.DOMAIN_PACKS_RESTART_ENGINE),
     onStatusChanged: (listener) => subscribe(CHANNELS.DOMAIN_PACKS_STATUS_CHANGED, listener),
-  }),
-  updater: Object.freeze({
-    getState: () => ipcRenderer.invoke(CHANNELS.UPDATER_GET_STATE),
-    check: (options) => ipcRenderer.invoke(CHANNELS.UPDATER_CHECK, options),
-    download: () => ipcRenderer.invoke(CHANNELS.UPDATER_DOWNLOAD),
-    requestInstall: (options) => ipcRenderer.invoke(CHANNELS.UPDATER_REQUEST_INSTALL, options),
-    cancelSafeWindow: () => ipcRenderer.invoke(CHANNELS.UPDATER_CANCEL_SAFE_WINDOW),
-    switchChannel: (channel) => ipcRenderer.invoke(CHANNELS.UPDATER_SWITCH_CHANNEL, channel),
-    respondExplicitQuit: (choice) => ipcRenderer.invoke(CHANNELS.UPDATER_RESPOND_EXPLICIT_QUIT, choice),
-    onStateChanged: (listener) => subscribe(CHANNELS.UPDATER_STATE_CHANGED, listener),
   }),
   workspace: Object.freeze({
     openPath: (targetOrPayload, options) => {

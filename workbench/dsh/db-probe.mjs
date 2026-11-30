@@ -418,9 +418,6 @@ async function probePythonEngine(engine, targetReal, config = {}) {
     fail(503, 'python probe runtime unavailable');
   }
   const registry = getSharedActiveTasksRegistry();
-  if (registry.isLocked()) {
-    fail(423, 'database probe deferred during update safe window');
-  }
   const taskId = `dbprobe-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
   registry.begin({ id: taskId, kind: 'python_tool', label: `db-probe:${engine}` });
   try {

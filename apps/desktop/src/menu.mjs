@@ -6,7 +6,6 @@ import { DESKTOP_APP_DISPLAY_NAME_ZH, DESKTOP_APP_NAME } from '../../../packages
 export function buildDesktopMenuTemplate({
   platform = process.platform,
   onAbout,
-  onCheckForUpdates,
   onOpenDataDir,
   onOpenLogsDir,
   onRestartEngine,
@@ -15,7 +14,6 @@ export function buildDesktopMenuTemplate({
   const fileMenu = {
     label: '文件',
     submenu: [
-      { label: '检查更新…', click: () => onCheckForUpdates?.() },
       { type: 'separator' },
       { label: '打开数据目录', click: () => onOpenDataDir?.() },
       { label: '打开日志目录', click: () => onOpenLogsDir?.() },
@@ -72,7 +70,6 @@ export function buildDesktopMenuTemplate({
         label: DESKTOP_APP_NAME,
         submenu: [
           { label: `关于 ${DESKTOP_APP_DISPLAY_NAME_ZH}`, click: () => onAbout?.() },
-          { label: '检查更新…', click: () => onCheckForUpdates?.() },
           { type: 'separator' },
           { label: '打开数据目录', click: () => onOpenDataDir?.() },
           { label: '打开日志目录', click: () => onOpenLogsDir?.() },

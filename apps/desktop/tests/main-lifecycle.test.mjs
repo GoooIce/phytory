@@ -14,18 +14,21 @@ import {
 } from '../src/domain-packs/index.mjs';
 import { startDesktopApp } from '../src/main.mjs';
 import { resolveDesktopPaths } from '../src/paths.mjs';
-import { createUpdaterController } from '../src/updater/index.mjs';
 
 // Only Electron and the OS job handle are substituted. Pack discovery, boot
 // policy, persistence, and sidecar cleanup use the real controllers.
-async function desktopFixture(t, { safeMode = false, closeJob = async () => {} } = {}) {
+async function desktopFixture(t, { safeMode = false, safeModeArg = false, closeJob = async () => {} } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'phytory-main-lifecycle-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const oldDataDir = process.env.PHYTORY_DATA_DIR;
   const oldSafeMode = process.env.PHYTORY_SAFE_MODE;
+  const oldArgv = process.argv;
+  process.argv = oldArgv.filter((arg) => arg !== '--safe-mode');
+  if (safeModeArg) process.argv.push('--safe-mode');
   process.env.PHYTORY_DATA_DIR = root;
   process.env.PHYTORY_SAFE_MODE = safeMode ? '1' : '0';
   t.after(() => {
+    process.argv = oldArgv;
     if (oldDataDir === undefined) delete process.env.PHYTORY_DATA_DIR;
     else process.env.PHYTORY_DATA_DIR = oldDataDir;
     if (oldSafeMode === undefined) delete process.env.PHYTORY_SAFE_MODE;
@@ -37,8 +40,6 @@ async function desktopFixture(t, { safeMode = false, closeJob = async () => {} }
     dirs,
     sidecarSupervisor: createSidecarSupervisor({ jobObject: { close: closeJob } }),
   });
-  const updaterController = createUpdaterController({ enablePolling: false, bootHealthTimeoutMs: 0 });
-  t.after(() => updaterController.dispose());
   const files = [
     { path: 'manifest.json', content: Buffer.from(JSON.stringify({
       packId: 'lifecycle-pack', name: 'Lifecycle fixture', version: '1.0.0',
@@ -57,6 +58,7 @@ async function desktopFixture(t, { safeMode = false, closeJob = async () => {} }
   assert.equal(installed.ok, true);
 
   const handlers = new Map();
+  const externalUrls = [];
   const app = new EventEmitter();
   let boot;
   let window;
@@ -90,17 +92,20 @@ async function desktopFixture(t, { safeMode = false, closeJob = async () => {} }
       isEncryptionAvailable() { vaultChecks += 1; return false; },
       encryptString() {}, decryptString() {},
     },
-    shell: { openExternal() {}, openPath() {} },
+    shell: { openExternal(url) { externalUrls.push(url); }, openPath() {} },
     dialog: { showMessageBox: async () => ({ response: 1 }) },
   };
   return {
-    dirs, domainPackController, updaterController,
+    dirs, domainPackController, externalUrls,
     async start() {
-      startDesktopApp({ electron, domainPackController, updaterController });
+      startDesktopApp({ electron, domainPackController });
       await boot;
     },
     async invoke(channel, arg) {
       return handlers.get(channel)({ sender: window.webContents, senderFrame: window.webContents.mainFrame }, arg);
+    },
+    async invokeUntrusted(channel, arg) {
+      return handlers.get(channel)({ sender: {}, senderFrame: { url: 'https://evil.example' } }, arg);
     },
     quit: () => app.listeners('before-quit')[0]({ preventDefault() {} }),
     get quitCount() { return quitCount; },
@@ -128,14 +133,57 @@ test('desktop quit waits for domain sidecar cleanup before exiting', async (t) =
   assert.equal(fixture.quitCount, 1);
 });
 
-for (const safeMode of [false, true]) {
-  test(`desktop startup prepares domain packs before the credential boundary (safeMode=${safeMode})`, async (t) => {
-    const fixture = await desktopFixture(t, { safeMode });
+test('desktop release info exposes only the current version and official downloads page', async (t) => {
+  const fixture = await desktopFixture(t);
+  await fixture.start();
+  const info = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.RELEASE_INFO);
+  assert.deepEqual(info, {
+    currentVersion: '0.2.0',
+    releasesUrl: 'https://github.com/GoooIce/phytory/releases',
+  });
+  assert.throws(() => { info.currentVersion = '9.9.9'; }, TypeError);
+  assert.equal((await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.RELEASE_INFO)).currentVersion, '0.2.0');
+});
+
+test('desktop opens only the allowlisted releases page on an explicit trusted request', async (t) => {
+  const network = t.mock.method(globalThis, 'fetch', () => {
+    throw new Error('Desktop release information must stay local');
+  });
+  const fixture = await desktopFixture(t);
+  await fixture.start();
+  assert.deepEqual(fixture.externalUrls, []);
+  assert.equal(network.mock.callCount(), 0);
+  const channel = DESKTOP_PRELOAD_CHANNELS.RELEASE_OPEN_PAGE;
+  for (const url of [
+    'https://evil.example/releases',
+    'https://github.com.evil.example/GoooIce/phytory/releases',
+    'https://user@github.com/GoooIce/phytory/releases',
+    'https://github.com/another/repo/releases',
+    'https://github.com/GoooIce/phytory/releases?redirect=https://evil.example',
+    'http://github.com/GoooIce/phytory/releases',
+    'file:///tmp/installer.exe',
+    'javascript:alert(1)',
+    null,
+  ]) {
+    assert.equal(await fixture.invoke(channel, url), false);
+  }
+  assert.deepEqual(fixture.externalUrls, []);
+  const url = 'https://github.com/GoooIce/phytory/releases';
+  await assert.rejects(fixture.invokeUntrusted(channel, url), /Unauthorized IPC sender/);
+  await assert.rejects(fixture.invokeUntrusted(DESKTOP_PRELOAD_CHANNELS.RELEASE_INFO), /Unauthorized IPC sender/);
+  assert.equal(await fixture.invoke(channel, url), true);
+  assert.deepEqual(fixture.externalUrls, [url]);
+});
+
+for (const mode of ['normal', 'environment', 'argument']) {
+  test(`desktop startup prepares domain packs before the credential boundary (${mode})`, async (t) => {
+    const safeMode = mode !== 'normal';
+    const fixture = await desktopFixture(t, { safeMode: mode === 'environment', safeModeArg: mode === 'argument' });
     assert.deepEqual(fixture.domainPackController.getOverlayContribution().domainExtensions, []);
     await fixture.start();
     const packs = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_LIST);
     assert.equal(packs.packs[0].pendingRestart, false);
-    assert.equal(fixture.updaterController.getState().safeMode, safeMode);
+    assert.equal((await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.APP_INFO)).safeMode, safeMode);
     assert.deepEqual(
       fixture.domainPackController.getOverlayContribution().domainExtensions.map((pack) => pack.id),
       safeMode ? [] : ['lifecycle-pack'],

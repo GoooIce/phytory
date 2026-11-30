@@ -26,7 +26,6 @@ jobs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
       channel: ${{ steps.meta.outputs.channel }}
-      feed_channel: ${{ steps.meta.outputs.feed_channel }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
       signpath_enabled: ${{ steps.meta.outputs.signpath_enabled }}
       allow_single_platform: ${{ steps.meta.outputs.allow_single_platform }}
@@ -58,7 +57,6 @@ jobs:
                 `tag=${info.tag}`,
                 `version=${info.version}`,
                 `channel=${info.channel}`,
-                `feed_channel=${info.feedChannel}`,
                 `prerelease=${info.prerelease}`,
                 `signpath_enabled=${process.env.VAR_SIGNPATH_ENABLED === "true" ? "true" : "false"}`,
                 `allow_single_platform=${process.env.ALLOW_SINGLE === "true" ? "true" : "false"}`,
@@ -164,7 +162,7 @@ jobs:
           node scripts/sign_macos_runtime.mjs
           node scripts/package_desktop.mjs --mode mac-all --version "${PHYTORY_BUILD_VERSION}"
 
-      - name: Run 4-gate pre-release packaged smoke verification (macOS)
+      - name: Run pre-release packaged smoke and signature verification (macOS)
         env:
           PHYTORY_BUILD_VERSION: ${{ needs.prepare-meta.outputs.version }}
         run: node scripts/smoke_packaged_app.mjs
@@ -184,7 +182,6 @@ jobs:
           path: |
             .build/dist/Phytory-*.dmg
             .build/dist/Phytory-*.zip
-            .build/dist/*-mac.yml
 
   build-win:
     needs: prepare-meta
@@ -291,7 +288,7 @@ jobs:
 
       - name: Skip SignPath app PE signing in D8 initial unsigned release
         if: needs.prepare-meta.outputs.signpath_enabled != 'true'
-        run: echo "SIGNPATH_ENABLED=false; skipping Stage 2 PE signing and keeping app-update.yml without publisherName."
+        run: echo "SIGNPATH_ENABLED=false; Windows artifacts will be explicitly marked win-unsigned in the release manifest and notes."
 
   package-win-installer:
     needs: [prepare-meta, sign-win-app]
@@ -401,7 +398,7 @@ jobs:
           name: win-stage3-signed-installer
           path: .build/dist/Phytory-*-win-x64-setup*.exe
 
-  rehash-and-verify-win:
+  verify-win:
     needs: [prepare-meta, sign-win-app, sign-win-installer]
     runs-on: windows-latest
     steps:
@@ -465,13 +462,7 @@ jobs:
             '
           }
 
-      - name: Recalculate .exe.blockmap, generate YAML feed, and verify Windows signature
-        env:
-          PHYTORY_BUILD_VERSION: ${{ needs.prepare-meta.outputs.version }}
-          SIGNPATH_ENABLED: ${{ needs.prepare-meta.outputs.signpath_enabled }}
-        run: node scripts/rehash_windows_installer.mjs
-
-      - name: Run 4-gate pre-release packaged smoke verification (Windows)
+      - name: Run pre-release packaged smoke and signature verification (Windows)
         env:
           PHYTORY_BUILD_VERSION: ${{ needs.prepare-meta.outputs.version }}
           SIGNPATH_ENABLED: ${{ needs.prepare-meta.outputs.signpath_enabled }}
@@ -483,21 +474,23 @@ jobs:
           name: release-win-x64
           path: |
             .build/dist/Phytory-*.exe
-            .build/dist/Phytory-*.exe.blockmap
-            .build/dist/*.yml
 
   draft-release:
     if: always()
-    needs: [prepare-meta, build-mac, rehash-and-verify-win]
+    needs: [prepare-meta, build-mac, verify-win]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - name: Enforce dual-platform readiness gate
         env:
           MAC_RESULT: ${{ needs.build-mac.result }}
-          WIN_RESULT: ${{ needs.rehash-and-verify-win.result }}
+          WIN_RESULT: ${{ needs.verify-win.result }}
           ALLOW_SINGLE: ${{ needs.prepare-meta.outputs.allow_single_platform }}
         run: |
-          echo "build-mac=${MAC_RESULT}, rehash-and-verify-win=${WIN_RESULT}, allow_single_platform=${ALLOW_SINGLE}"
+          echo "build-mac=${MAC_RESULT}, verify-win=${WIN_RESULT}, allow_single_platform=${ALLOW_SINGLE}"
           if [ "${ALLOW_SINGLE}" != "true" ]; then
             test "${MAC_RESULT}" = "success"
             test "${WIN_RESULT}" = "success"
@@ -526,13 +519,13 @@ jobs:
           path: .build/release-assets
 
       - name: Download Windows artifacts
-        if: needs.rehash-and-verify-win.result == 'success'
+        if: needs.verify-win.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: release-win-x64
           path: .build/release-assets
 
-      - name: Generate build-manifest.json, SHA256SUMS.txt, and audit public HTTPS mirrors
+      - name: Generate build-manifest.json and SHA256SUMS.txt from final release artifacts
         env:
           REL_TAG: ${{ needs.prepare-meta.outputs.tag }}
           REL_VER: ${{ needs.prepare-meta.outputs.version }}
@@ -570,6 +563,17 @@ jobs:
           '
           ls -lh .build/release-assets
 
+      - name: Attest final installers, hashes, and build manifest
+        id: provenance
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: .build/release-assets/*
+
+      - name: Include build provenance bundle in release assets
+        env:
+          PROVENANCE_BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        run: cp "${PROVENANCE_BUNDLE}" .build/release-assets/build-provenance.json
+
       - name: Create Draft GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -579,23 +583,34 @@ jobs:
           ALLOW_SINGLE: ${{ needs.prepare-meta.outputs.allow_single_platform }}
           WIN_SIGN: ${{ needs.prepare-meta.outputs.signpath_enabled }}
         run: |
+          if [ "${WIN_SIGN}" = "true" ]; then
+            WINDOWS_SIGNING="SignPath Foundation signed"
+          else
+            WINDOWS_SIGNING="UNSIGNED (SignPath disabled; win-unsigned)"
+          fi
           NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
           cat > "${NOTES_FILE}" <<EOF
           ## Phytory ${REL_TAG} (${REL_CHAN})
 
           - macOS arm64: Developer ID signed & Apple notarized (\`.dmg\` + \`.zip\`)
-          - Windows x64: NSIS installer + \`.exe.blockmap\` (${WIN_SIGN} SignPath mode)
+          - Windows x64: NSIS installer — ${WINDOWS_SIGNING}
           - Standalone Runtime: CPython 3.13.18 read-only bundle
           - Platform gate: allow_single_platform=${ALLOW_SINGLE}
 
-          Verify downloads against \`SHA256SUMS.txt\` and \`build-manifest.json\`. Publishing this Draft triggers \`release-feeds\` GitHub Pages atomic update.
+          Download manually from https://github.com/GoooIce/phytory/releases and verify \`SHA256SUMS.txt\` before installing. Signing modes and final hashes are recorded in \`build-manifest.json\`; \`build-provenance.json\` contains the provenance attestation. The desktop app performs no background update checks.
           EOF
 
           PRE_FLAG=""
           if [ "${REL_PRE}" = "true" ]; then
             PRE_FLAG="--prerelease"
           fi
-          gh release view "${REL_TAG}" >/dev/null 2>&1 && gh release delete "${REL_TAG}" -y || true
+          if EXISTING_DRAFT=$(gh release view "${REL_TAG}" --json isDraft --jq .isDraft); then
+            if [ "${EXISTING_DRAFT}" != "true" ]; then
+              echo "Refusing to replace published release ${REL_TAG}; publish a new version."
+              exit 1
+            fi
+            gh release delete "${REL_TAG}" -y
+          fi
           gh release create "${REL_TAG}" .build/release-assets/* \
             --draft \
             ${PRE_FLAG} \

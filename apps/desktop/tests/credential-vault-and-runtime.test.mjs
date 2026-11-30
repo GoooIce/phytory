@@ -190,18 +190,6 @@ test('python-runtime strips secrets, caps BLAS, and tracks tasks', async () => {
     assert.equal(env.PYTHONDONTWRITEBYTECODE, '1');
     assert.equal(env.OMP_NUM_THREADS, '2');
 
-    // Verify locked task rejection
-    assert.throws(
-      () =>
-        spawnManagedPython({
-          pythonBin: process.execPath,
-          flags: [],
-          args: ['-e', 'process.exit(0)'],
-          taskTracker: { isLocked: () => true },
-        }),
-      (err) => err.code === 'ERR_UPDATE_TASKS_LOCKED',
-    );
-
     // Read-only python check with .venv if present
     const runtime = resolveManagedPythonRuntime({ repoRoot: REPO_ROOT });
     assert.equal(runtime.pythonMinor, '3.13');

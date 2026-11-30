@@ -188,10 +188,6 @@ export class DesktopHostSupervisor extends EventEmitter {
           this.emit('shutdown-complete');
           return;
         }
-        if (msg.type === 'update-task-event') {
-          this.emit('task-event', msg);
-          return;
-        }
         if (msg.type === 'credentials-rpc') {
           void this.#handleCredentialsRpc(child, msg);
           return;
@@ -320,10 +316,6 @@ export class DesktopHostSupervisor extends EventEmitter {
 
   async quitInspection(timeoutMs = 2_000) {
     return this.#sendRequest({ type: 'quit-inspection' }, timeoutMs);
-  }
-
-  async updateTasks(action, timeoutMs = DEFAULT_CONTROL_TIMEOUT_MS) {
-    return this.#sendRequest({ type: 'update-tasks', action }, timeoutMs);
   }
 
   async updateSidecarEndpoint({ packId, baseUrl, status = 'ready' }, timeoutMs = DEFAULT_CONTROL_TIMEOUT_MS) {

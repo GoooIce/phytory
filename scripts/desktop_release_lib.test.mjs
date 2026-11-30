@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parseGenericFeedYaml } from '../apps/desktop/src/updater/state-machine.mjs';
 import {
+  buildReleaseManifest,
+  computeFileHashes,
+  normalizeBuildVersion,
+  renderSha256Sums,
   getArtifactNames,
   parseReleaseTag,
-  renderAppUpdateYml,
-  renderGenericUpdateFeed,
   REPO_ROOT,
-  validatePolicyPayload,
 } from './desktop_release_lib.mjs';
 
 test('parseReleaseTag resolves stable vs beta tags and rejects invalid formats', () => {
@@ -17,26 +18,23 @@ test('parseReleaseTag resolves stable vs beta tags and rejects invalid formats',
     tag: 'v0.1.0',
     version: '0.1.0',
     channel: 'stable',
-    feedChannel: 'latest',
     prerelease: false,
   });
   assert.deepEqual(parseReleaseTag('v0.1.0-beta.1'), {
     tag: 'v0.1.0-beta.1',
     version: '0.1.0-beta.1',
     channel: 'beta',
-    feedChannel: 'beta',
     prerelease: true,
   });
   assert.throws(() => parseReleaseTag('0.1.0'), /Invalid release tag/);
   assert.throws(() => parseReleaseTag('v0.1.0-alpha.1'), /Invalid release tag/);
 });
 
-test('getArtifactNames matches ADR 0043 naming and -unsigned suffix rules', () => {
+test('getArtifactNames matches ADR-0007 naming and -unsigned suffix rules', () => {
   assert.deepEqual(getArtifactNames('0.1.0-beta.1', { unsigned: false }), {
     macZip: 'Phytory-0.1.0-beta.1-mac-arm64.zip',
     macDmg: 'Phytory-0.1.0-beta.1-mac-arm64.dmg',
     winExe: 'Phytory-0.1.0-beta.1-win-x64-setup.exe',
-    winBlockmap: 'Phytory-0.1.0-beta.1-win-x64-setup.exe.blockmap',
   });
   assert.equal(
     getArtifactNames('0.1.0-beta.1', { unsigned: true }).macDmg,
@@ -44,53 +42,46 @@ test('getArtifactNames matches ADR 0043 naming and -unsigned suffix rules', () =
   );
 });
 
-test('renderAppUpdateYml omits publisherName when win-unsigned and includes SignPath Foundation only when win-signpath', () => {
-  const unsignedWin = renderAppUpdateYml({ platform: 'win32', channel: 'beta', signingMode: 'win-unsigned' });
-  assert.ok(unsignedWin.includes('channel: beta'));
-  assert.ok(!unsignedWin.includes('publisherName'));
-
-  const signedWin = renderAppUpdateYml({ platform: 'win32', channel: 'stable', signingMode: 'win-signpath' });
-  assert.ok(signedWin.includes('channel: latest'));
-  assert.ok(signedWin.includes('SignPath Foundation'));
-
-  const macYml = renderAppUpdateYml({ platform: 'darwin', channel: 'beta', signingMode: 'mac-notarized' });
-  assert.ok(macYml.includes('/feeds/mac-arm64/'));
-  assert.ok(!macYml.includes('publisherName'));
+test('normalizeBuildVersion accepts tags, versions, and local package metadata', () => {
+  assert.equal(normalizeBuildVersion(' v0.2.0-rc.1 '), '0.2.0-rc.1');
+  assert.equal(normalizeBuildVersion('0.2.0'), '0.2.0');
+  assert.equal(normalizeBuildVersion(), JSON.parse(readFileSync(join(REPO_ROOT, 'apps/desktop/package.json'), 'utf8')).version);
+  assert.equal(parseReleaseTag('v0.2.0-rc.1').prerelease, true);
+  assert.equal(parseReleaseTag('v0.2.0-rc.1').version, '0.2.0-rc.1');
 });
 
-test('renderGenericUpdateFeed emits YAML cleanly parseable by desktop updater parseGenericFeedYaml', () => {
-  const fakeSha512 = 'A'.repeat(88);
-  const yml = renderGenericUpdateFeed({
-    tag: 'v0.1.0-beta.1',
-    version: '0.1.0-beta.1',
-    files: [
-      { path: 'Phytory-0.1.0-beta.1-win-x64-setup.exe', sha512: fakeSha512, size: 123456, blockMapSize: 4096 },
-    ],
-    releaseDate: '2026-11-29T00:00:00.000Z',
-  });
-  const parsed = parseGenericFeedYaml(yml);
-  assert.equal(parsed.ok, true);
-  assert.equal(parsed.manifest.version, '0.1.0-beta.1');
-  assert.equal(parsed.manifest.sha512, fakeSha512);
-  assert.equal(
-    parsed.manifest.files[0].url,
-    'https://github.com/GoooIce/phytory/releases/download/v0.1.0-beta.1/Phytory-0.1.0-beta.1-win-x64-setup.exe',
-  );
-  assert.equal(parsed.manifest.files[0].size, 123456);
-});
-
-test('validatePolicyPayload enforces allowedPageOrigins from mirrors.json', () => {
-  const mirrors = JSON.parse(readFileSync(join(REPO_ROOT, 'apps', 'desktop', 'config', 'mirrors.json'), 'utf8'));
-  const ok = validatePolicyPayload(
-    {
-      minSupportedVersion: '0.2.0',
-      downloadUrl: 'https://github.com/GoooIce/phytory/releases/tag/v0.2.0',
-    },
-    mirrors.allowedPageOrigins,
-  );
-  assert.equal(ok.minSupportedVersion, '0.2.0');
-  assert.throws(
-    () => validatePolicyPayload({ downloadUrl: 'https://evil.example.com/dl' }, mirrors.allowedPageOrigins),
-    /not in allowedPageOrigins/,
-  );
+test('final artifact bytes drive SHA256SUMS and the signed or unsigned build manifest', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'desktop-release-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'Phytory-0.2.0-win-x64-setup.exe');
+  writeFileSync(path, 'pre-signing fixture');
+  const before = computeFileHashes(path);
+  // Replace the pre-signing bytes as the signing stage does. "abc" has known SHA vectors.
+  writeFileSync(path, 'abc');
+  const hashes = computeFileHashes(path);
+  const sha256 = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
+  const sha512 = Buffer.from('ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f', 'hex').toString('base64');
+  assert.deepEqual(hashes, { size: 3, sha256, sha512 });
+  assert.notEqual(hashes.sha256, before.sha256);
+  const artifacts = [{ path, platform: 'win32-x64', ...hashes }];
+  assert.equal(renderSha256Sums(artifacts), `${sha256}  Phytory-0.2.0-win-x64-setup.exe\n`);
+  assert.equal(renderSha256Sums([{ fileName: 'mac/Phytory.dmg', sha256 }]), `${sha256}  Phytory.dmg\n`);
+  for (const signingModeWin of ['win-signpath', 'win-unsigned']) {
+    const manifest = buildReleaseManifest({
+      tag: 'v0.2.0', version: '0.2.0', channel: 'stable', commit: 'release-commit',
+      signingModeWin, signingModeMac: 'mac-notarized', artifacts,
+      standaloneTag: '20261101', pythonVersion: '3.13.18',
+    });
+    assert.deepEqual(manifest.artifacts, [{ name: 'Phytory-0.2.0-win-x64-setup.exe', platform: 'win32-x64', size: 3, sha256, sha512 }]);
+    assert.deepEqual(manifest.signing, { mac: 'mac-notarized', win: signingModeWin });
+    assert.equal(manifest.schemaVersion, 1);
+    assert.equal(manifest.repository, 'GoooIce/phytory');
+    assert.equal(manifest.tag, 'v0.2.0');
+    assert.equal(manifest.version, '0.2.0');
+    assert.equal(manifest.channel, 'stable');
+    assert.equal(manifest.commit, 'release-commit');
+    assert.deepEqual(manifest.toolchain, { standaloneTag: '20261101', pythonVersion: '3.13.18' });
+    assert.ok(Number.isFinite(Date.parse(manifest.builtAt)));
+    assert.equal(JSON.stringify(manifest).includes(dir), false);
+  }
 });

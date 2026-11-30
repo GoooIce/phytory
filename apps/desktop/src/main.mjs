@@ -1,11 +1,10 @@
 /**
  * First-party Phytory Electron 44 desktop shell (ADR 0039 / ADR 0040).
  * Single main window with native OS titlebar, isolated data dirs, OS credential vault,
- * privileged phytory-app:// protocol proxy, domain packs, and updater lifecycle.
+ * privileged phytory-app:// protocol proxy, domain packs, and manual release information (ADR-0007).
  */
 import { createRequire } from 'node:module';
-import { spawn } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { lstat, mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -39,7 +38,6 @@ import {
   quarantineAndRestore,
   SchemaDowngradeBlockedError,
 } from './snapshots.mjs';
-import { createUpdaterController } from './updater/index.mjs';
 import { loadWindowState, MIN_WINDOW_BOUNDS, saveWindowState } from './window-state.mjs';
 import { registerWizardSecretIpcHandlers } from './wizard-secret-ipc.mjs';
 import { registerWorkspaceOpenIpcHandler } from './workspace-open-ipc.mjs';
@@ -48,22 +46,7 @@ const require = createRequire(import.meta.url);
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = resolve(__dirname, '..');
 const REPO_ROOT = resolve(APP_ROOT, '..', '..');
-
-function readBuildMetadata() {
-  for (const pkgPath of [join(REPO_ROOT, 'package.json'), join(APP_ROOT, 'package.json')]) {
-    if (!existsSync(pkgPath)) continue;
-    try {
-      const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
-      if (pkg?.phytorySigningMode || pkg?.phytoryUpdateChannel) {
-        return {
-          signingMode: typeof pkg.phytorySigningMode === 'string' ? pkg.phytorySigningMode : undefined,
-          updateChannel: typeof pkg.phytoryUpdateChannel === 'string' ? pkg.phytoryUpdateChannel : undefined,
-        };
-      }
-    } catch { /* ignore invalid package metadata */ }
-  }
-  return {};
-}
+const RELEASES_URL = 'https://github.com/GoooIce/phytory/releases';
 
 export function isAllowedOriginSender(event, mainWindow) {
   if (!mainWindow || mainWindow.isDestroyed()) return false;
@@ -84,7 +67,6 @@ export function isAllowedOriginSender(event, mainWindow) {
 
 export function startDesktopApp({
   domainPackController = null,
-  updaterController = null,
   electron = require('electron'),
 } = {}) {
   const {
@@ -133,50 +115,6 @@ export function startDesktopApp({
   let recoveryContext = null;
 
   domainPackController ??= createDomainPackController({ dirs });
-  if (!updaterController) {
-    const buildMeta = readBuildMetadata();
-    const inferredChannel = app.getVersion().includes('-') ? 'beta' : 'stable';
-    updaterController = createUpdaterController({
-      ...(buildMeta.signingMode ? { signingMode: buildMeta.signingMode } : {}),
-      defaultChannel: buildMeta.updateChannel || inferredChannel,
-      openExternal: (targetUrl) => shell.openExternal(targetUrl),
-      onInstallHandoff: async ({ downloadedPath, signingMode } = {}) => {
-        quitting = true;
-        skipQuitConfirmation = true;
-        await domainPackController.stopAllSidecars?.();
-        await hostSupervisor?.stop();
-        updaterController?.dispose?.();
-        if (downloadedPath && existsSync(downloadedPath)) {
-          if (process.platform === 'win32') {
-            const child = spawn(downloadedPath, ['/S'], {
-              detached: true,
-              stdio: 'ignore',
-              windowsHide: false,
-            });
-            child.unref();
-          } else if (process.platform === 'darwin' && signingMode !== 'mac-adhoc') {
-            void shell.openPath(downloadedPath);
-          }
-        }
-        app.quit();
-      },
-      onStateChanged: (nextState) => {
-        if (!mainWindow || mainWindow.isDestroyed()) return;
-        mainWindow.webContents.send(DESKTOP_PRELOAD_CHANNELS.UPDATER_STATE_CHANGED, nextState);
-        if (nextState?.phase === 'recovery_window' && nextState.recoveryWindow) {
-          const rw = nextState.recoveryWindow;
-          recoveryContext = {
-            title: rw.title || '升级启动恢复窗口已触发',
-            detail: `检测到 v${rw.failedVersion} 连续 ${rw.bootAttempts} 次未就绪，已保护原有数据目录。`,
-            summary: `可进入安全模式、恢复迁移前快照或下载上一稳定版 v${rw.previousVersion}。`,
-            downloadUrl: rw.downloadUrl || null,
-          };
-          void mainWindow.loadURL(`${DESKTOP_SHELL_ORIGIN}/recovery.html`);
-        }
-      },
-    });
-  }
-
   app.on('second-instance', () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (!mainWindow.isVisible()) mainWindow.show();
@@ -184,50 +122,11 @@ export function startDesktopApp({
     mainWindow.focus();
   });
 
-  function createWindowFlushBridge() {
-    let nextFlushId = 1;
-    const pendingFlushes = new Map();
-    ipcMain.on(DESKTOP_PRELOAD_CHANNELS.DRAFTS_FLUSH_RESULT, (event, payload) => {
-      if (!isAllowedOriginSender(event, mainWindow)) return;
-      const entry = pendingFlushes.get(payload?.requestId);
-      if (!entry) return;
-      pendingFlushes.delete(payload.requestId);
-      clearTimeout(entry.timer);
-      entry.resolve({ ok: payload?.ok !== false, error: payload?.error });
-    });
-    return async function flushDirtyDrafts(timeoutMs = 5_000) {
-      if (!mainWindow || mainWindow.isDestroyed()) return { ok: true };
-      const requestId = nextFlushId++;
-      return new Promise((resolveFlush) => {
-        const timer = setTimeout(() => {
-          pendingFlushes.delete(requestId);
-          resolveFlush({ ok: false, error: 'flushDirtyDrafts timed out' });
-        }, timeoutMs);
-        timer.unref();
-        pendingFlushes.set(requestId, { resolve: resolveFlush, timer });
-        mainWindow.webContents.send(DESKTOP_PRELOAD_CHANNELS.DRAFTS_FLUSH_REQUEST, { requestId });
-      });
-    };
-  }
-
   async function bootBackendEngine({ safeMode = safeModeFlag } = {}) {
     await mkdir(dirs.userCoreDir, { recursive: true, mode: 0o700 });
     await mkdir(dirs.dataDir, { recursive: true, mode: 0o700 });
     await mkdir(dirs.dshHomeDir, { recursive: true, mode: 0o700 });
     await mkdir(dirs.logsDir, { recursive: true, mode: 0o700 });
-
-    const updaterPrecheck = await updaterController.evaluateBoot?.({
-      dirs,
-      appVersion: app.getVersion(),
-      safeMode,
-    });
-    if (updaterPrecheck?.recoveryWindow) {
-      const rw = updaterPrecheck.recoveryWindow;
-      const err = new Error(rw.title || '升级启动恢复窗口已触发');
-      err.recoveryWindow = rw;
-      throw err;
-    }
-    const effectiveSafeMode = Boolean(safeMode || updaterPrecheck?.safeMode);
 
     await inspectDataCompatibility({ dirs });
     await maybeCreatePreMigrationSnapshot({ dirs, appVersion: app.getVersion() });
@@ -235,7 +134,7 @@ export function startDesktopApp({
     await domainPackController.prepareForBoot?.({
       dirs,
       appVersion: app.getVersion(),
-      safeMode: effectiveSafeMode,
+      safeMode,
     });
 
     credentialVault = new CredentialVault({
@@ -274,7 +173,7 @@ export function startDesktopApp({
       dshNodeModulesDir,
       dataDir: dirs.dataDir,
       pythonRuntime,
-      safeMode: effectiveSafeMode,
+      safeMode,
       devHmr: !app.isPackaged && process.env.PHYTORY_DEV_HMR === '1',
       domainExtensions: packContribution.domainExtensions,
       extraPatches: packContribution.extraPatches,
@@ -291,10 +190,6 @@ export function startDesktopApp({
       credentialVault,
     });
 
-    if (updaterController?.attachHostSupervisor) {
-      updaterController.attachHostSupervisor(hostSupervisor);
-    }
-
     const ready = await hostSupervisor.start();
     const cookie = await authenticateHostSession(ready.url);
     hostSession = { baseUrl: ready.baseUrl, cookie };
@@ -302,9 +197,6 @@ export function startDesktopApp({
     // Start enabled domain pack Python sidecars non-blockingly (failures circuit-break without blocking canvas)
     await domainPackController?.startSidecars?.({ pythonRuntime, hostSupervisor });
 
-    if (updaterController?.onHostReady) {
-      await updaterController.onHostReady();
-    }
     return ready;
   }
 
@@ -324,7 +216,23 @@ export function startDesktopApp({
     }
   }
 
-  function registerIpcHandlers(flushDirtyDrafts) {
+  function registerIpcHandlers() {
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RELEASE_INFO, (event) => {
+      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
+      return Object.freeze({
+        currentVersion: app.getVersion(),
+        releasesUrl: RELEASES_URL,
+      });
+    });
+
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RELEASE_OPEN_PAGE, async (event, url) => {
+      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
+      // Exact allowlist: renderer input cannot expand the scheme, origin or path.
+      if (url !== RELEASES_URL) return false;
+      await shell.openExternal(RELEASES_URL);
+      return true;
+    });
+
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.APP_INFO, (event) => {
       if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
       return {
@@ -404,14 +312,6 @@ export function startDesktopApp({
       return true;
     });
 
-    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RECOVERY_OPEN_DOWNLOAD_PAGE, async (event, rawUrl) => {
-      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
-      if (updaterController?.openWhitelistedUrl) {
-        return updaterController.openWhitelistedUrl(rawUrl);
-      }
-      return false;
-    });
-
     registerWorkspaceOpenIpcHandler({
       ipcMain,
       isAllowedSender: (event) => isAllowedOriginSender(event, mainWindow),
@@ -442,7 +342,7 @@ export function startDesktopApp({
       openExternalUrl: (url) => shell.openExternal(url),
     });
 
-    // Pluggable D6/D7 preload IPC delegation
+    // Domain pack preload IPC delegation
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_RESTART_ENGINE, async (event) => {
       if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
       await restartBackendEngine();
@@ -508,25 +408,6 @@ export function startDesktopApp({
       return ctrl.bindDataset({ ...arg, directoryPath });
     });
 
-    const updaterChannels = [
-      [DESKTOP_PRELOAD_CHANNELS.UPDATER_GET_STATE, 'getState'],
-      [DESKTOP_PRELOAD_CHANNELS.UPDATER_CHECK, 'check'],
-      [DESKTOP_PRELOAD_CHANNELS.UPDATER_DOWNLOAD, 'download'],
-      [DESKTOP_PRELOAD_CHANNELS.UPDATER_REQUEST_INSTALL, 'requestInstall'],
-      [DESKTOP_PRELOAD_CHANNELS.UPDATER_CANCEL_SAFE_WINDOW, 'cancelSafeWindow'],
-      [DESKTOP_PRELOAD_CHANNELS.UPDATER_SWITCH_CHANNEL, 'switchChannel'],
-      [DESKTOP_PRELOAD_CHANNELS.UPDATER_RESPOND_EXPLICIT_QUIT, 'respondExplicitQuit'],
-    ];
-    for (const [channel, method] of updaterChannels) {
-      ipcMain.handle(channel, async (event, arg) => {
-        if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
-        const ctrl = updaterController;
-        if (!ctrl || typeof ctrl[method] !== 'function') {
-          return { ok: false, error: 'Updater controller not attached' };
-        }
-        return ctrl[method](arg, { flushDirtyDrafts });
-      });
-    }
   }
 
   async function createMainWindow() {
@@ -599,26 +480,6 @@ export function startDesktopApp({
     if (quitting) return;
     event.preventDefault();
 
-    if (updaterController?.isInSafeWindow?.()) {
-      const { response } = await dialog.showMessageBox(mainWindow ?? undefined, {
-        type: 'question',
-        title: DESKTOP_APP_DISPLAY_NAME_ZH,
-        message: '更新安全窗口正在等待活跃任务完成',
-        buttons: ['中止任务并立即安装更新', '中止任务仅退出不安装', '继续等待'],
-        defaultId: 2,
-        cancelId: 2,
-      });
-      if (response === 2) return;
-      const choice = response === 0 ? 'abort_and_install' : 'abort_and_quit_only';
-      await updaterController.respondExplicitQuit?.(choice);
-      quitting = true;
-      skipQuitConfirmation = true;
-      await domainPackController.stopAllSidecars?.();
-      await hostSupervisor?.stop();
-      app.quit();
-      return;
-    }
-
     if (hostSupervisor?.isRunning) {
       try {
         const inspectRes = await hostSupervisor.quitInspection();
@@ -641,7 +502,6 @@ export function startDesktopApp({
     quitting = true;
     await domainPackController.stopAllSidecars?.();
     await hostSupervisor?.stop();
-    updaterController?.dispose?.();
     skipQuitConfirmation = true;
     app.quit();
   });
@@ -698,8 +558,7 @@ export function startDesktopApp({
       },
     );
 
-    const flushDirtyDrafts = createWindowFlushBridge();
-    registerIpcHandlers(flushDirtyDrafts);
+    registerIpcHandlers();
 
     protocol.handle(
       'phytory-app',
@@ -718,9 +577,6 @@ export function startDesktopApp({
           message: `${DESKTOP_APP_DISPLAY_NAME_ZH} v${app.getVersion()}`,
           detail: `契约版本：hostContractVersion ${DESKTOP_HOST_CONTRACT_VERSION} / Python ${DESKTOP_PYTHON_MINOR}`,
         });
-      },
-      onCheckForUpdates: () => {
-        void updaterController?.check?.({ manual: true });
       },
       onOpenDataDir: () => {
         void shell.openPath(dirs.dataDir);
@@ -761,22 +617,15 @@ export function startDesktopApp({
         await mainWindow.loadURL(`${DESKTOP_APP_ORIGIN}/`);
       }
     } catch (error) {
-      const failRes = await updaterController?.onHostBootFailure?.(
-        error instanceof Error ? error.message : String(error),
-      ).catch(() => null);
-      const rw = error?.recoveryWindow || failRes?.recoveryWindow || null;
       const isDowngrade = error instanceof SchemaDowngradeBlockedError;
       recoveryContext = {
-        title: rw?.title || (isDowngrade ? '检测到更高版本的数据结构' : '禾络（Phytory）启动失败'),
+        title: isDowngrade ? '检测到更高版本的数据结构' : '禾络（Phytory）启动失败',
         detail: isDowngrade
           ? `发现高于当前支持版本的 schemaVersion（v${error.foundVersion} > v${error.expectedVersion}），为防止数据损坏已以只读安全页拦截。`
           : error instanceof Error
             ? error.message
             : String(error),
-        summary: rw
-          ? `检测到 v${rw.failedVersion} 连续 ${rw.bootAttempts} 次启动异常，可进入安全模式、恢复快照或下载 v${rw.previousVersion}。`
-          : '可使用“安全模式重启”排查扩展，或“隔离异常目录并恢复迁移前快照”。',
-        downloadUrl: rw?.downloadUrl || null,
+        summary: '可使用“安全模式重启”排查扩展，或“隔离异常目录并恢复迁移前快照”。',
       };
       if (mainWindow && !mainWindow.isDestroyed()) {
         await mainWindow.loadURL(`${DESKTOP_SHELL_ORIGIN}/recovery.html`);

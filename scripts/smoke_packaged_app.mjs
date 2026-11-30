@@ -1,20 +1,18 @@
 #!/usr/bin/env node
 /**
- * ADR 0043 4-gate pre-release smoke verification for packaged Phytory desktop builds:
+ * ADR-0007 pre-release smoke verification for packaged Phytory desktop builds:
  *   1. Fresh PHYTORY_DATA_DIR isolated boot of packaged Electron host (ELECTRON_RUN_AS_NODE=1)
  *      + HTTP 200 checks on workbench bundle, skills catalog, and canvases API.
  *   2. Packaged read-only CPython 3.13 runtime smoke (stat_charts + DuckDB db-probe + 0 .pyc writes).
  *   3. Domain pack smoke using packaged Python runtime (fixtures/smoke-fixture-pack.phytorypack:
  *      import -> dataset bind -> live FastAPI /health 200 -> isolated panel -> disable/stop).
- *   4. Local static update feed loopback smoke (Range 206 + .blockmap / .zip SHA-512 verification)
- *      plus macOS codesign / spctl / stapler checks when signed.
+ *   Signed builds also require macOS codesign / spctl / stapler or Windows Authenticode verification.
  */
-import { execFileSync, spawn } from 'node:child_process';
-import { createReadStream, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDomainPackController } from '../apps/desktop/src/domain-packs/index.mjs';
 import { CredentialVault } from '../apps/desktop/src/credential-vault.mjs';
@@ -23,9 +21,8 @@ import { resolveDesktopPaths } from '../apps/desktop/src/paths.mjs';
 import { authenticateHostSession } from '../apps/desktop/src/protocol-proxy.mjs';
 import { resolveManagedPythonRuntime } from '../apps/desktop/src/python-runtime.mjs';
 import { generateDesktopRuntimeConfig } from '../apps/desktop/src/runtime-overlay.mjs';
-import { createUpdaterController } from '../apps/desktop/src/updater/index.mjs';
 import { REPO_ROOT } from './build_python_runtime.mjs';
-import { feedFileName, getArtifactNames, normalizeBuildVersion } from './desktop_release_lib.mjs';
+import { getArtifactNames, normalizeBuildVersion } from './desktop_release_lib.mjs';
 import { runPythonRuntimeSmoke } from './smoke_python_runtime.mjs';
 
 function resolvePackagedLayout({ distDir, platform = process.platform } = {}) {
@@ -44,51 +41,6 @@ function resolvePackagedLayout({ distDir, platform = process.platform } = {}) {
   return { appPath: unpackedDir, resourcesPath, appDir, electronBin };
 }
 
-function startStaticRangeServer(filesByRelPath) {
-  return new Promise((resolveServer, rejectServer) => {
-    const server = createServer((req, res) => {
-      const cleanRel = decodeURIComponent((req.url || '/').split('?')[0]).replace(/^\/+/, '');
-      const targetPath = filesByRelPath.get(cleanRel);
-      if (!targetPath || !existsSync(targetPath)) {
-        res.writeHead(404);
-        res.end('Not Found');
-        return;
-      }
-      const totalSize = statSync(targetPath).size;
-      const rangeHeader = req.headers.range;
-      if (rangeHeader) {
-        const match = /^bytes=(\d+)-(\d*)$/.exec(String(rangeHeader));
-        if (match) {
-          const start = Number(match[1]);
-          const end = match[2] ? Math.min(Number(match[2]), totalSize - 1) : totalSize - 1;
-          if (start <= end && start < totalSize) {
-            res.writeHead(206, {
-              'Content-Length': String(end - start + 1),
-              'Content-Range': `bytes ${start}-${end}/${totalSize}`,
-              'Accept-Ranges': 'bytes',
-            });
-            createReadStream(targetPath, { start, end }).pipe(res);
-            return;
-          }
-        }
-      }
-      res.writeHead(200, {
-        'Content-Length': String(totalSize),
-        'Accept-Ranges': 'bytes',
-      });
-      createReadStream(targetPath).pipe(res);
-    });
-    server.once('error', rejectServer);
-    server.listen(0, '127.0.0.1', () => {
-      const addr = server.address();
-      resolveServer({
-        baseUrl: `http://127.0.0.1:${addr.port}`,
-        close: () => new Promise((r) => server.close(r)),
-      });
-    });
-  });
-}
-
 export async function runPackagedAppSmoke({
   distDir = join(REPO_ROOT, '.build', process.env.PHYTORY_UNSIGNED === '1' ? 'dist-unsigned' : 'dist'),
   version = normalizeBuildVersion(process.env.PHYTORY_BUILD_VERSION || process.env.GITHUB_REF_NAME),
@@ -100,10 +52,6 @@ export async function runPackagedAppSmoke({
   if (!existsSync(layout.electronBin)) {
     throw new Error(`Packaged executable missing: ${layout.electronBin}`);
   }
-  if (!existsSync(join(layout.resourcesPath, 'app-update.yml'))) {
-    throw new Error(`Missing packaged app-update.yml in ${layout.resourcesPath}`);
-  }
-
   // Gate 0 (signed macOS): Verify codesign, Gatekeeper spctl, and stapler on .app & .dmg
   const names = getArtifactNames(version, { unsigned });
   if (platform === 'darwin' && !unsigned) {
@@ -115,6 +63,17 @@ export async function runPackagedAppSmoke({
       stdio: 'inherit',
     });
     execFileSync('xcrun', ['stapler', 'validate', dmgPath], { stdio: 'inherit' });
+  }
+
+  if (platform === 'win32' && signpathEnabled) {
+    const installerPath = join(resolve(distDir), names.winExe);
+    const escapedPath = installerPath.replace(/'/g, "''");
+    execFileSync('powershell.exe', ['-NoProfile', '-Command', `
+      $sig = Get-AuthenticodeSignature -LiteralPath '${escapedPath}';
+      if ($sig.Status -ne 'Valid') { throw "Invalid signature status: $($sig.Status)" }
+      if ($sig.SignerCertificate.Subject -notmatch 'SignPath Foundation') { throw "Unexpected signer: $($sig.SignerCertificate.Subject)" }
+      Write-Output "Authenticode OK: $($sig.SignerCertificate.Subject)"
+    `], { stdio: 'inherit' });
   }
 
   // Gate 2 (Python 3.13 read-only): Validate packaged runtime in-place (leave writable restored? no—keep read-only clean!)
@@ -230,90 +189,12 @@ export async function runPackagedAppSmoke({
       await packCtrl.stopAllSidecars();
     }
 
-    // Gate 4: Static update feed & payload/blockmap loopback smoke
-    const channel = version.includes('-') ? 'beta' : 'stable';
-    const feedChan = channel === 'stable' ? 'latest' : 'beta';
-    const feedFile = feedFileName(feedChan, platform);
-    const localFeedPath = join(resolve(distDir), feedFile);
-    let updaterCheckResult = { skipped: true, reason: 'no feed generated for unsigned mac' };
-
-    if (existsSync(localFeedPath)) {
-      const filesMap = new Map();
-      const targetSubdir = platform === 'darwin' ? 'mac-arm64' : 'win-x64';
-      const primaryArtifactName = platform === 'darwin' ? names.macZip : names.winExe;
-      const primaryArtifactPath = join(resolve(distDir), primaryArtifactName);
-      filesMap.set(`feeds/${targetSubdir}/${feedFile}`, localFeedPath);
-      filesMap.set(`v${version}/${primaryArtifactName}`, primaryArtifactPath);
-      if (platform === 'win32') {
-        filesMap.set(`v${version}/${names.winBlockmap}`, join(resolve(distDir), names.winBlockmap));
-      }
-
-      // Rewrite manifest YAML URLs for localhost loopback server in temp file
-      const srv = await startStaticRangeServer(filesMap);
-      try {
-        const rawYaml = readFileSync(localFeedPath, 'utf8').replaceAll(
-          `https://github.com/GoooIce/phytory/releases/download/v${version}/`,
-          `${srv.baseUrl}/v${version}/`,
-        );
-        const tempYaml = join(tempDataDir, feedFile);
-        await writeFile(tempYaml, rawYaml, 'utf8');
-        filesMap.set(`feeds/${targetSubdir}/${feedFile}`, tempYaml);
-
-        const signingMode =
-          platform === 'darwin'
-            ? unsigned
-              ? 'mac-adhoc'
-              : 'mac-notarized'
-            : signpathEnabled
-              ? 'win-signpath'
-              : 'win-unsigned';
-
-        const updater = createUpdaterController({
-          platform,
-          signingMode,
-          defaultChannel: channel,
-          sources: [
-            {
-              id: 'local-loopback-official',
-              tier: 'official',
-              feedBaseUrl: `${srv.baseUrl}/feeds/${targetSubdir}/`,
-            },
-          ],
-          policyUrl: null,
-          allowLoopbackTest: true,
-          requestTimeoutMs: 120_000,
-          enablePolling: false,
-        });
-        await updater.evaluateBoot({ dirs, appVersion: '0.0.1', safeMode: false });
-        const chk = await updater.check({ manual: true });
-        if (chk?.phase !== 'available' || chk.lastErrorCode !== null) {
-          throw new Error(`Loopback updater check failed: ${JSON.stringify(chk)}`);
-        }
-        const dl = await updater.download();
-        if (dl?.phase !== 'ready' || !dl.downloadedPath || dl.lastErrorCode !== null) {
-          throw new Error(`Loopback updater download failed: ${JSON.stringify(dl)}`);
-        }
-        if (platform === 'win32' && !dl.candidate?.differentialUsed) {
-          throw new Error('Expected Windows loopback smoke to probe .blockmap + Range 206');
-        }
-        updaterCheckResult = {
-          ok: true,
-          targetVersion: chk.candidate?.version,
-          differentialUsed: Boolean(dl.candidate?.differentialUsed),
-        };
-        updater.dispose();
-      } finally {
-        await srv.close();
-      }
-    }
-
     return {
       ok: true,
       platform,
       version,
       unsigned,
       pythonVersion: pythonSmoke.pythonVersion,
-      updaterCheckResult,
     };
   } finally {
     await rm(tempDataDir, { recursive: true, force: true });

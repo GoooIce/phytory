@@ -89,7 +89,6 @@
         <button id="btn-safe-mode" class="primary" type="button">安全模式重启（禁用全部领域包）</button>
         <button id="btn-restore" type="button">隔离异常目录并恢复迁移前快照</button>
         <button id="btn-backup-dir" type="button">打开备份目录</button>
-        <button id="btn-download" type="button" hidden>打开上一已知稳定版下载页</button>
       </div>
     </main>
     <script>
@@ -97,7 +96,6 @@
         const api = window.phytoryDesktop?.recovery;
         const statusBox = document.getElementById('status-box');
         const detail = document.getElementById('detail');
-        const downloadBtn = document.getElementById('btn-download');
         if (!api) {
           statusBox.textContent = '无法连接桌面恢复通道，请检查应用日志目录。';
           return;
@@ -106,10 +104,6 @@
         if (status?.title) document.getElementById('title').textContent = status.title;
         if (status?.detail) detail.textContent = status.detail;
         statusBox.textContent = status?.summary || '请选择以下恢复操作之一。';
-        if (status?.downloadUrl) {
-          downloadBtn.hidden = false;
-          downloadBtn.addEventListener('click', () => api.openDownloadPage(status.downloadUrl));
-        }
         document.getElementById('btn-safe-mode').addEventListener('click', () => api.restartSafeMode());
         document.getElementById('btn-restore').addEventListener('click', async () => {
           const res = await api.quarantineAndRestore();

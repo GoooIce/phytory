@@ -63,8 +63,8 @@ jobs:
       - name: Run Python unit tests
         run: .venv/bin/python -m pytest tests/ -q
 
-      - name: Run desktop shell, domain-pack, and updater loopback tests
-        run: PHYTORY_PYTHON_BIN="$PWD/.venv/bin/python" node --test apps/desktop/tests/*.test.mjs
+      - name: Run desktop shell and domain-pack tests
+        run: PHYTORY_PYTHON_BIN="$PWD/.venv/bin/python" npm --prefix apps/desktop test
 
   python-runtime:
     strategy:

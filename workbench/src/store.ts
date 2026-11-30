@@ -93,7 +93,7 @@ import {
   type DeleteBoundaryConfirm,
 } from './lib/canvas-delete-protection.ts';
 import { listCanvasExecutions } from './lib/canvas-execution-store.ts';
-import { sharedCanvasActive, sharedCanvasEnabled, refreshSharedCanvases, registerDirtyDraftFlusher, subscribeSharedCanvases } from './lib/shared-canvas-client.ts';
+import { sharedCanvasActive, sharedCanvasEnabled, refreshSharedCanvases, subscribeSharedCanvases } from './lib/shared-canvas-client.ts';
 import { hydrateDomainExtensionsFromHost } from './lib/domain-extensions.ts';
 import { hydrateSessionAssociationsFromHost } from './lib/session-associations.ts';
 import { hydrateCanvasWorkspaceBindingsFromHost } from './lib/canvas-workspace-selection.ts';
@@ -2817,12 +2817,6 @@ export function persistActiveCanvas(): Promise<void> {
   if (saveTimer !== null) { clearTimeout(saveTimer); saveTimer = null; }
   return coordinateGraphWrite(saveActiveGraph);
 }
-registerDirtyDraftFlusher(async () => {
-  await persistActiveCanvas();
-  const currentError = useWorkbench.getState().saveError;
-  if (currentError) throw new Error(currentError);
-});
-
 function scheduleGraphSave(state: WorkbenchState): void {
   if (!state.ready || !state.dirty) return;
   if (saveTimer !== null) clearTimeout(saveTimer);

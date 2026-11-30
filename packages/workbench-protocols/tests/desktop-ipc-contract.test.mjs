@@ -16,7 +16,7 @@ import {
   toSafeCredentialInfo,
 } from '../src/desktop-ipc-contract.mjs';
 
-test('locks ADR 0039-0043 desktop identity and contract constants', () => {
+test('locks desktop identity and manual release IPC contract constants', () => {
   assert.equal(DESKTOP_HOST_CONTRACT_VERSION, '1.0.0');
   assert.equal(DESKTOP_PYTHON_MINOR, '3.13');
   assert.equal(DESKTOP_APP_NAME, 'Phytory');
@@ -25,14 +25,14 @@ test('locks ADR 0039-0043 desktop identity and contract constants', () => {
   assert.equal(DESKTOP_APP_ORIGIN, 'phytory-app://app');
   assert.equal(DESKTOP_SHELL_ORIGIN, 'phytory-app://shell');
   assert.equal(DESKTOP_DATA_SCHEMA_VERSION, 1);
-  assert.ok(DESKTOP_PRELOAD_CHANNELS.UPDATER_REQUEST_INSTALL);
+  assert.equal(DESKTOP_PRELOAD_CHANNELS.RELEASE_INFO, 'phytory:release:info');
+  assert.equal(DESKTOP_PRELOAD_CHANNELS.RELEASE_OPEN_PAGE, 'phytory:release:open-page');
   assert.ok(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_IMPORT);
-  assert.ok(DESKTOP_PRELOAD_CHANNELS.DRAFTS_FLUSH_REQUEST);
 });
 
 test('validates shared Main <-> Host IPC messages cleanly', () => {
-  assert.equal(isValidMainToHostMessage({ type: 'update-tasks', requestId: 1, action: 'lock' }), true);
-  assert.equal(isValidMainToHostMessage({ type: 'update-tasks', requestId: 1, action: 'bogus' }), false);
+  assert.equal(isValidMainToHostMessage({ type: 'quit-inspection', requestId: 1 }), true);
+  assert.equal(isValidMainToHostMessage({ type: 'quit-inspection', requestId: 'bad' }), false);
   assert.equal(
     isValidMainToHostMessage({
       type: 'sidecar-endpoint-update',
@@ -45,22 +45,11 @@ test('validates shared Main <-> Host IPC messages cleanly', () => {
   );
   assert.equal(
     isValidHostToMainMessage({
-      type: 'update-tasks',
+      type: 'quit-inspection',
       requestId: 1,
-      action: 'lock',
-      locked: true,
-      active: true,
+      activeTasks: true,
+      scheduledTasks: false,
       tasks: [{ id: 't1', kind: 'research_turn', label: 'turn 1', status: 'awaiting_approval' }],
-    }),
-    true,
-  );
-  assert.equal(
-    isValidHostToMainMessage({
-      type: 'update-task-event',
-      taskId: 't1',
-      kind: 'python_tool',
-      label: 'stat_charts',
-      event: 'completed',
     }),
     true,
   );

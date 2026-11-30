@@ -45,6 +45,42 @@ function thinMachOInTree(rootDir) {
   return post.machOCount;
 }
 
+/** Copy runtime sources without depending on removed distribution configuration. */
+export function stageDesktopSources({ repoRoot = REPO_ROOT, appStageDir = APP_STAGE_DIR } = {}) {
+  const copyDir = (rel, filterFn = undefined) => {
+    const src = join(repoRoot, rel);
+    const dst = join(appStageDir, rel);
+    if (!existsSync(src)) {
+      throw new Error(`Missing required runtime directory: ${rel}`);
+    }
+    mkdirSync(dirname(dst), { recursive: true });
+    cpSync(src, dst, { recursive: true, filter: filterFn });
+  };
+
+  copyDir('apps/desktop/src');
+  copyDir('apps/desktop/shell');
+  // Stage apps/desktop production dependency (`ws`) at app-stage root node_modules
+  // so electron-builder collector and Node ESM ancestor lookup both resolve it cleanly.
+  const desktopWsSrc = join(repoRoot, 'apps', 'desktop', 'node_modules', 'ws');
+  if (!existsSync(desktopWsSrc)) {
+    throw new Error('apps/desktop/node_modules/ws missing; run npm --prefix apps/desktop ci first');
+  }
+  cpSync(desktopWsSrc, join(appStageDir, 'node_modules', 'ws'), { recursive: true });
+
+  copyDir('packages/workbench-protocols/src');
+  copyDir('workbench/dist');
+  copyDir('workbench/assets');
+  copyDir('workbench/dsh', (src) => shouldCopyDesktopAsset(src) && !src.endsWith('.test.mjs'));
+  copyDir('vendor/thoughtdag', (src) => !src.endsWith('.git'));
+  copyDir('pipeline', (src) => shouldCopyDesktopAsset(src) && !src.endsWith('_test.py'));
+  copyDir('.dsh/skills', shouldCopyDesktopAsset);
+  copyDir('packaging/icons');
+
+  cpSync(join(repoRoot, 'apps', 'desktop', 'package.json'), join(appStageDir, 'apps', 'desktop', 'package.json'));
+  cpSync(join(repoRoot, 'workbench', 'brand.json'), join(appStageDir, 'workbench', 'brand.json'));
+  cpSync(join(repoRoot, 'workbench', 'package.json'), join(appStageDir, 'workbench', 'package.json'));
+}
+
 export async function prepareDesktopStaging({
   target = `${process.platform}-${process.arch}`,
   version = normalizeBuildVersion(process.env.PHYTORY_BUILD_VERSION || process.env.GITHUB_REF_NAME),
@@ -60,7 +96,6 @@ export async function prepareDesktopStaging({
     : unsigned
       ? 'mac-adhoc'
       : 'mac-notarized';
-  const updateChannel = version.includes('-') ? 'beta' : 'stable';
 
   const workbenchBundle = join(REPO_ROOT, 'workbench', 'dist', 'workbench.mjs');
   if (!existsSync(workbenchBundle)) {
@@ -70,39 +105,7 @@ export async function prepareDesktopStaging({
   rmSync(APP_STAGE_DIR, { recursive: true, force: true });
   mkdirSync(APP_STAGE_DIR, { recursive: true });
 
-  const copyDir = (rel, filterFn = undefined) => {
-    const src = join(REPO_ROOT, rel);
-    const dst = join(APP_STAGE_DIR, rel);
-    if (!existsSync(src)) {
-      throw new Error(`Missing required runtime directory: ${rel}`);
-    }
-    mkdirSync(dirname(dst), { recursive: true });
-    cpSync(src, dst, { recursive: true, filter: filterFn });
-  };
-
-  copyDir('apps/desktop/src');
-  copyDir('apps/desktop/shell');
-  copyDir('apps/desktop/config');
-  // Stage apps/desktop production dependency (`ws`) at app-stage root node_modules
-  // so electron-builder collector and Node ESM ancestor lookup both resolve it cleanly.
-  const desktopWsSrc = join(REPO_ROOT, 'apps', 'desktop', 'node_modules', 'ws');
-  if (!existsSync(desktopWsSrc)) {
-    throw new Error('apps/desktop/node_modules/ws missing; run npm --prefix apps/desktop ci first');
-  }
-  cpSync(desktopWsSrc, join(APP_STAGE_DIR, 'node_modules', 'ws'), { recursive: true });
-
-  copyDir('packages/workbench-protocols/src');
-  copyDir('workbench/dist');
-  copyDir('workbench/assets');
-  copyDir('workbench/dsh', (src) => shouldCopyDesktopAsset(src) && !src.endsWith('.test.mjs'));
-  copyDir('vendor/thoughtdag', (src) => !src.endsWith('.git'));
-  copyDir('pipeline', (src) => shouldCopyDesktopAsset(src) && !src.endsWith('_test.py'));
-  copyDir('.dsh/skills', shouldCopyDesktopAsset);
-  copyDir('packaging/icons');
-
-  cpSync(join(REPO_ROOT, 'apps', 'desktop', 'package.json'), join(APP_STAGE_DIR, 'apps', 'desktop', 'package.json'));
-  cpSync(join(REPO_ROOT, 'workbench', 'brand.json'), join(APP_STAGE_DIR, 'workbench', 'brand.json'));
-  cpSync(join(REPO_ROOT, 'workbench', 'package.json'), join(APP_STAGE_DIR, 'workbench', 'package.json'));
+  stageDesktopSources({ repoRoot: REPO_ROOT, appStageDir: APP_STAGE_DIR });
 
   const stagedRootPkg = {
     name: 'phytory-desktop',
@@ -118,7 +121,6 @@ export async function prepareDesktopStaging({
       ws: '^8.21.3',
     },
     phytorySigningMode: signingMode,
-    phytoryUpdateChannel: updateChannel,
     phytoryBuildCommit: gitCommitSha(),
   };
   writeFileSync(join(APP_STAGE_DIR, 'package.json'), `${JSON.stringify(stagedRootPkg, null, 2)}\n`, 'utf8');
@@ -151,7 +153,6 @@ export async function prepareDesktopStaging({
     target,
     version,
     signingMode,
-    updateChannel,
     appStageDir: APP_STAGE_DIR,
     dshStageDir: DSH_STAGE_DIR,
     pyRuntimeDir: PY_RUNTIME_DIR,

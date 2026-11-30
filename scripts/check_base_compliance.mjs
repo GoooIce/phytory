@@ -32,7 +32,6 @@ export const BASE_TARGET_PATHS = Object.freeze({
   workbenchSrcDir: 'workbench/src',
   workbenchDshDir: 'workbench/dsh',
   desktopSrcDir: 'apps/desktop/src',
-  desktopConfigDir: 'apps/desktop/config',
   smokePackDir: 'fixtures/smoke-fixture-pack',
   packagingRuntimeDir: 'packaging/python-runtime',
   pythonModules: Object.freeze([
@@ -723,7 +722,6 @@ export function scanBaseCompliance({ root = SCRIPT_REPO_ROOT, scope } = {}) {
         BASE_TARGET_PATHS.workbenchSrcDir,
         BASE_TARGET_PATHS.workbenchDshDir,
         BASE_TARGET_PATHS.desktopSrcDir,
-        BASE_TARGET_PATHS.desktopConfigDir,
         BASE_TARGET_PATHS.smokePackDir,
         BASE_TARGET_PATHS.packagingRuntimeDir,
         ...BASE_TARGET_PATHS.pythonModules,

@@ -100,10 +100,12 @@ Phytory is split out cleanly as the standalone MIT base repository. Standalone d
 | Host-managed workbench state & DuckDB native Parquet probe | Implemented |
 | Deterministic Python/R statistical chart engine (`stat_charts.py`) | Implemented |
 | OSS / license / domain-isolation compliance gate & CI | Implemented |
-| First-party Electron desktop shell, safeStorage vault & auto-updater | Implemented (`apps/desktop`); released in `v0.1.0-beta.5` |
+| First-party Electron desktop shell & safeStorage vault | Implemented (`apps/desktop`); released in `v0.1.0-beta.5`; updates use manual downloads |
 | Cross-platform locked Python 3.13 assembly & signed macOS/Windows installers | Implemented; released in `v0.1.0-beta.5` |
 
 ## Security, Code Signing & License
+
+Download desktop installers manually from [GitHub Releases](https://github.com/GoooIce/phytory/releases). Before installing, compare the file's SHA-256 with `SHA256SUMS.txt` from the same release. `build-manifest.json` records final artifact hashes and signing modes; `build-provenance.json` carries the build attestation. macOS signing/notarization and Windows SignPath signing remain in the release pipeline; Windows builds without SignPath are explicitly marked `win-unsigned`. Settings shows the installed version and opens the official Releases page only when clicked. The desktop app performs no background update checks or downloads (see [ADR-0007](docs/adr/0007-manual-release-distribution-and-signing-boundary.md)).
 
 - **Security disclosures and local-first boundaries**: [`SECURITY.md`](SECURITY.md)
 - **SignPath Foundation code signing & privacy policy**: [`CODE_SIGNING_POLICY.md`](CODE_SIGNING_POLICY.md)
