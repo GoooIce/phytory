@@ -37,9 +37,6 @@ export const BASE_TARGET_PATHS = Object.freeze({
   pythonModules: Object.freeze([
     'pipeline/stat_charts.py',
     'pipeline/dsh_invocation.py',
-    'pipeline/dsh_headless.py',
-    'pipeline/lan_web.py',
-    'pipeline/workbench_service.py',
     'pipeline/workbench_overlay.py',
     'pipeline/workbench_launcher.py',
   ]),
@@ -539,7 +536,6 @@ function isRedactionExempt(relFile, line) {
   if (line.includes('compliance-ignore: redaction-pattern')) return true;
   if (/\/\\\/(?:Users|home)\\\//.test(line)) return true;
   if (relFile === 'workbench/src/lib/evidence/audit.ts' && /Users\[\\\\\/\]/i.test(line)) return true;
-  if (relFile === 'pipeline/lan_web.py' && /"192\.168\.0\.0\/16"/.test(line)) return true;
   return false;
 }
 

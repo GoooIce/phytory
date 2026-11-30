@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -38,6 +38,7 @@ test('exports BASE_TARGET_PATHS covering D1/D2 base surfaces and full .dsh/skill
     'workbench/src',
     'workbench/dsh',
     'pipeline/stat_charts.py',
+    'pipeline/dsh_invocation.py',
     'pipeline/workbench_overlay.py',
     'pipeline/workbench_launcher.py',
     '.dsh/skills',
@@ -46,6 +47,9 @@ test('exports BASE_TARGET_PATHS covering D1/D2 base surfaces and full .dsh/skill
     assert.equal(serialized.includes(expected), true, `BASE_TARGET_PATHS missing ${expected}`);
   }
   assert.equal(serialized.includes('.dsh/skills/ask-hl'), false, 'BASE_TARGET_PATHS must not list removed ask-hl');
+  for (const target of BASE_TARGET_PATHS.pythonModules) {
+    assert.ok(existsSync(join(REPO_ROOT, target)), `Python compliance target must exist: ${target}`);
+  }
 });
 
 test('scans arbitrary directories under .dsh/skills/ automatically for all compliance rules', () => {

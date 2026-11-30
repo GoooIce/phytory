@@ -1,5 +1,4 @@
 PYTHON ?= .venv/bin/python
-SYSTEM_PYTHON ?= python3
 PORT ?= 3080
 
 .PHONY: setup workbench-install desktop-install workbench-build workbench-lint workbench-test check-compliance check-python check-protocols check-dsh check-desktop python-runtime smoke-python-runtime check web verify-standalone
@@ -40,8 +39,7 @@ check-dsh:
 	node --test workbench/dsh/*.test.mjs
 
 check-python:
-	$(SYSTEM_PYTHON) -m unittest discover -s scripts -p 'check_python_names_test.py'
-	$(SYSTEM_PYTHON) scripts/check_python_names.py
+	$(PYTHON) -m ruff check --select F821 --extend-exclude vendor .
 	$(PYTHON) -m pytest tests/ -q
 
 check-desktop:

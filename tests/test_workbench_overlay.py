@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -74,7 +75,7 @@ def test_base_overlay_supports_desktop_persistence_extensions_and_extra_patches(
     }
 
 
-def test_workbench_launcher_cli_and_lan_name_requirement(tmp_path, capsys):
+def test_workbench_launcher_cli_writes_overlay(tmp_path, capsys):
     from pipeline import workbench_launcher
 
     code = workbench_launcher.main([
@@ -93,11 +94,59 @@ def test_workbench_launcher_cli_and_lan_name_requirement(tmp_path, capsys):
     assert host["config"]["desktopPersistence"] is True
     assert host["config"]["stateDir"] == str(tmp_path / "state")
 
-    with pytest.raises(ValueError, match="--lan-name"):
-        workbench_launcher.start_web(lan_host="10.0.0.2", dsh_home=tmp_path, dsh_bin="/bin/dsh")
 
-    err_code = workbench_launcher.main(["--lan-host", "10.0.0.2", "--dsh-home", str(tmp_path)])
-    assert err_code == 1
+def test_workbench_launcher_help_only_advertises_local_options(capsys):
+    from pipeline import workbench_launcher
+
+    with pytest.raises(SystemExit) as exc:
+        workbench_launcher.main(["--help"])
+    assert exc.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "--port" in help_text
+    assert "--dsh-bin" in help_text
+    assert "--lan-" not in help_text
+    assert "--native-port" not in help_text
+
+
+@pytest.mark.parametrize("option", ["--lan-host", "--lan-name", "--native-port"])
+def test_workbench_launcher_rejects_removed_options(option, tmp_path, capsys):
+    from pipeline import workbench_launcher
+
+    with pytest.raises(SystemExit) as exc:
+        workbench_launcher.main([
+            "--overlay-only", "--dsh-home", str(tmp_path), option, "3081",
+        ])
+    assert exc.value.code == 2
+    assert "unrecognized arguments" in capsys.readouterr().err
+    assert not (tmp_path / "patches").exists()
+
+
+@pytest.mark.parametrize("options,shared", [([], False), (["--shared-canvases"], True), (["--no-shared-canvases"], False)])
+def test_workbench_launcher_starts_local_web_and_returns_exit_code(tmp_path, monkeypatch, options, shared):
+    from pipeline import workbench_launcher
+
+    captured = []
+
+    def run(command, *, check):
+        captured.append(command)
+        assert check is False
+        return SimpleNamespace(returncode=7)
+
+    monkeypatch.setattr(workbench_launcher.subprocess, "run", run)
+    code = workbench_launcher.main([
+        "--port", "4310", "--dsh-bin", "local-dsh",
+        "--dsh-home", str(tmp_path), *options,
+    ])
+    assert code == 7
+    overlay_path = tmp_path / "patches" / "phytory-web.overlay.yml"
+    assert captured == [[
+        "local-dsh", "--profile", "web", "--patch", str(overlay_path.resolve()),
+        "--host", "127.0.0.1", "--port", "4310", "--no-open",
+    ]]
+    document = json.loads(overlay_path.read_text(encoding="utf-8"))
+    host = next(entry["insert"][0] for entry in document if "insert" in entry and entry["insert"][0]["id"] == "thoughtdag")
+    assert host["config"].get("sharedCanvases", False) is shared
+    assert host["config"]["trustedHosts"] == []
 
 
 def test_base_python_modules_have_no_forbidden_domain_or_dev_local_strings():
@@ -105,8 +154,6 @@ def test_base_python_modules_have_no_forbidden_domain_or_dev_local_strings():
         "pipeline/workbench_overlay.py",
         "pipeline/workbench_launcher.py",
         "pipeline/dsh_invocation.py",
-        "pipeline/lan_web.py",
-        "pipeline/workbench_service.py",
         "pipeline/stat_charts.py",
     ):
         text = (PROJECT_ROOT / rel).read_text(encoding="utf-8")

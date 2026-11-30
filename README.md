@@ -65,6 +65,8 @@ make setup
 make check
 ```
 
+`make check-python` runs `python -m ruff check --select F821 --extend-exclude vendor .` across first-party Python sources, then pytest. Vendored code remains excluded. F821 detects undefined names, including postponed annotations. The full F rule set is not enabled because the statistical engine and its tests have existing unused-code diagnostics.
+
 ### Launch the Local Workbench Web Host
 
 With `@deepseek-ai/dsh` available (or configured via `PHYTORY_DSH_BIN` / `npx`):
@@ -81,12 +83,12 @@ Desktop UI verification targets `1440` CSS px viewport width.
 |---|---|
 | [`workbench/`](workbench/README.md) | First-party React / React Flow Shadow DOM UI (`src/`), `dsh` host plugin (`dsh/`), and static brand marks (`assets/`) |
 | [`packages/workbench-protocols/`](packages/workbench-protocols/package.json) | Shared host/workbench wire contracts: canvas views, scientific predictions, task control, workbench state, desktop IPC, and append-only SQLite ledger core |
-| [`pipeline/`](pipeline/) | Base Python runtime modules: launcher (`workbench_launcher.py`), neutral `dsh` overlay (`workbench_overlay.py`), statistical engine (`stat_charts.py`), `dsh` invocation, and LAN proxy utilities |
+| [`pipeline/`](pipeline/) | Base Python runtime modules: local launcher (`workbench_launcher.py`), neutral `dsh` overlay (`workbench_overlay.py`), statistical engine (`stat_charts.py`), and `dsh` launcher command construction |
 | [`.dsh/skills/`](.dsh/skills/) | MIT-licensed Phytory Skills (`flint-charts`, `lit-review`, `paper-draft`, `paper-plot`, `paper-review`) |
 | [`vendor/deepseek-harness/`](vendor/deepseek-harness/LICENSE) | Pinned upstream [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) submodule (MIT, read-only) |
 | [`vendor/thoughtdag/`](vendor/thoughtdag/UPSTREAM.md) | Minimal MIT-attributed [ThoughtDAG](https://github.com/chenxiachan/thoughtdag) host library retained for delegated `/thoughtdag/api` routes |
-| [`scripts/`](scripts/) | Compliance gate (`check_base_compliance.mjs`), Python static undefined-name checker (`check_python_names.py`), Chrome harness (`lib/workbench-browser.mjs`), and standalone verification |
-| [`tests/`](tests/) | Python unit tests for `db-probe.py`, `stat_charts.py`, `dsh` invocation, overlay generation, and service lifecycle |
+| [`scripts/`](scripts/) | Compliance gate (`check_base_compliance.mjs`), Chrome harness (`lib/workbench-browser.mjs`), and standalone verification |
+| [`tests/`](tests/) | Python tests for `db-probe.py`, `stat_charts.py`, local `dsh` launching, overlay generation, and Ruff check coverage |
 
 ## Current Status
 

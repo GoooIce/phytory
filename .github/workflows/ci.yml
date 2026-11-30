@@ -48,10 +48,8 @@ jobs:
           node scripts/check_base_compliance.mjs
           node --test scripts/check_base_compliance.test.mjs scripts/build_python_runtime.test.mjs scripts/desktop_release_lib.test.mjs scripts/lib/workbench-browser.test.mjs
 
-      - name: Run static Python undefined-name checker
-        run: |
-          python -m unittest discover -s scripts -p 'check_python_names_test.py'
-          python scripts/check_python_names.py
+      - name: Run Ruff Python undefined-name check
+        run: .venv/bin/python -m ruff check --select F821 --extend-exclude vendor .
 
       - name: Run protocol and host adapter tests
         run: |
