@@ -48,7 +48,29 @@ export declare const DESKTOP_TASK_KINDS: readonly DesktopTaskKind[];
 export declare const DESKTOP_SIDECAR_STATUSES: readonly DesktopSidecarStatus[];
 export declare const DESKTOP_CREDENTIAL_RPC_OPS: readonly DesktopCredentialRpcOp[];
 
-export declare const DESKTOP_PRELOAD_CHANNELS: Readonly<Record<string, string>>;
+export declare const DESKTOP_PRELOAD_CHANNELS: Readonly<{
+  APP_INFO: 'phytory:app:info';
+  RELEASE_INFO: 'phytory:release:info';
+  RELEASE_OPEN_PAGE: 'phytory:release:open-page';
+  RUNTIME_PYTHON_INFO: 'phytory:runtime:python-info';
+  CREDENTIALS_DESCRIBE: 'phytory:credentials:describe';
+  CREDENTIALS_SET: 'phytory:credentials:set';
+  CREDENTIALS_UNSET: 'phytory:credentials:unset';
+  RECOVERY_STATUS: 'phytory:recovery:status';
+  RECOVERY_QUARANTINE_AND_RESTORE: 'phytory:recovery:quarantine-and-restore';
+  RECOVERY_OPEN_BACKUP_DIR: 'phytory:recovery:open-backup-dir';
+  RECOVERY_RESTART_SAFE_MODE: 'phytory:recovery:restart-safe-mode';
+  DOMAIN_PACKS_LIST: 'phytory:domain-packs:list';
+  DOMAIN_PACKS_IMPORT: 'phytory:domain-packs:import';
+  DOMAIN_PACKS_SET_ENABLED: 'phytory:domain-packs:set-enabled';
+  DOMAIN_PACKS_BIND_DATASET: 'phytory:domain-packs:bind-dataset';
+  DOMAIN_PACKS_RESTART_ENGINE: 'phytory:domain-packs:restart-engine';
+  DOMAIN_PACKS_STATUS_CHANGED: 'phytory:domain-packs:status-changed';
+  WORKSPACE_OPEN_PATH: 'phytory:workspace:open-path';
+  WIZARD_WRITE_SECRET: 'phytory:wizard:write-secret';
+  WIZARD_PROBE_KEYS: 'phytory:wizard:probe-keys';
+  WIZARD_OPEN_EXTERNAL_URL: 'phytory:wizard:open-external-url';
+}>;
 
 export declare function isValidActiveTaskSummary(task: unknown): task is ActiveTaskSummary;
 export declare function isValidMainToHostMessage(msg: unknown): boolean;

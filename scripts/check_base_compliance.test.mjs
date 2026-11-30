@@ -388,6 +388,47 @@ test('cross-layer-relation-import, maize-domain-hardcode, and secret-browser-sto
   );
 });
 
+test('domain-neutral-base: rejects retired domain defaults, routes, projections and styles in both base sources', () => {
+  const hardcodes = [
+    "const reference = 'B73 / AGPv4';",
+    'export function GwasRoute() {}',
+    'export function RsiRoute() {}',
+    'export function ManhattanPlot() {}',
+    'rowsFromGwas(payload);',
+    'gwasRowsFromVariants(variants);',
+    'previewGwas(result);',
+  ];
+  const files = {
+    'workbench/src/domain-regression.tsx': hardcodes.join('\n'),
+    'apps/desktop/src/domain-regression.mjs': hardcodes.join('\n'),
+    'workbench/src/domain-regression.css': '.wb-gwas-card {}\n.wb-rsi-empty {}\n.wb-manhattan-stage {}',
+  };
+  withFixture(files, root => {
+    const report = scanBaseCompliance({ root });
+    assert.equal(report.ok, false);
+    const violations = report.violations.filter(v => v.rule === 'domain-neutral-base');
+    assert.deepEqual(
+      violations.map(v => `${v.file}:${v.line}`).sort(),
+      Object.entries(files).flatMap(([file, source]) => source.split('\n').map((_, i) => `${file}:${i + 1}`)).sort(),
+    );
+    assert.ok(violations.every(v => v.snippet && v.message.includes('ADR-0008')));
+  });
+});
+
+test('domain-neutral-base: permits generic evidence metadata, figures and domain-pack content', () => {
+  withFixture({
+    'workbench/src/evidence.ts': "const genomeVersion = provenance.genomeVersion || 'not_recorded';\nconst statistic = 'lmm_beta';",
+    'workbench/src/figures.tsx': 'export function ForestPlot() {}\nexport function MetaForestChart() {}',
+    'apps/desktop/src/domain-packs/controller.mjs': 'export function importArchive() {}',
+    'fixtures/smoke-fixture-pack/panel/index.html': '<div>GwasRoute B73 / AGPv4</div>',
+    'workbench/src/archive.test.ts': "const oldPayload = 'ManhattanPlot';",
+    'apps/desktop/tests/archive.test.mjs': "const oldPayload = 'RsiRoute';",
+    'docs/adr/0008.md': 'GwasRoute B73 / AGPv4',
+  }, root => {
+    assert.deepEqual(scanBaseCompliance({ root }).violations, []);
+  });
+});
+
 test('CLI supports --root, --scope, --json, and --report-only vs strict exit code', () => {
   withFixture(
     {

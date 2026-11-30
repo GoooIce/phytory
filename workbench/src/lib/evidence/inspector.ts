@@ -132,7 +132,7 @@ export function inspectorSelection(
       pairText: question || '未记录问题',
       conditionText: '条件 not_recorded',
       datasetVersion: 'not_recorded',
-      genomeVersion: 'B73 / AGPv4',
+      genomeVersion: 'not_recorded',
       fixture: false,
       citable: false,
       staleness: 'unknown',

@@ -218,7 +218,7 @@ const recorded = z.string().refine(value => value.trim().length > 0);
 const locatorIds = z.array(recorded).optional();
 const entry = z.object({ id: recorded, label: recorded, notes: z.array(z.string()), locatorIds }).strict();
 const previewSchema = z.object({
-  kind: z.enum(['investigation', 'gwas']),
+  kind: z.enum(['investigation']),
   scope: researchScopeSchema,
   status: recorded,
   steps: z.array(entry), sources: z.array(entry),

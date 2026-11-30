@@ -20,6 +20,7 @@
  *   6. legacy-hl-terminology          - retired HL / HL Skills / /ask-hl / [route-step:...] / propose_canvas_drafts / legacy consultation & opportunity protocols
  *   7. phytory-skills-ledger-isolation - Phytory Skills (.dsh/skills/) and canvas planning code must never write to /api/human-records or /api/human-decisions (ADR-0002)
  *   8. license-attribution         - Upstream dsh identity, copyright and MIT terms remain in third-party notices
+ *   9. domain-neutral-base         - Retired domain defaults, routes, projections and styles stay out of base UI/desktop source (ADR-0008)
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, extname, join, relative, resolve } from 'node:path';
@@ -130,6 +131,8 @@ const LICENSE_FILE_CANDIDATES = [
   'COPYING',
   'copying',
 ];
+
+const DOMAIN_NEUTRAL_BASE_RE = /\b(?:B73\s*\/\s*AGPv4|GwasRoute|RsiRoute|ManhattanPlot|rowsFromGwas|gwasRowsFromVariants|previewGwas)\b|\bwb-(?:gwas|rsi|manhattan)(?:-[a-z0-9-]+)?\b/i;
 
 const MAIZE_HARDCODE_PATTERNS = [
   { label: 'Zm00001d', re: /Zm00001d/ },
@@ -606,11 +609,23 @@ function scanSourceFile(root, absFile, violations) {
   const relFile = toPosix(relative(root, absFile));
   const raw = readFileSync(absFile, 'utf8');
   const lines = raw.split(/\r?\n/);
+  const domainNeutralBase = relFile.startsWith(`${BASE_TARGET_PATHS.workbenchSrcDir}/`)
+    || relFile.startsWith(`${BASE_TARGET_PATHS.desktopSrcDir}/`);
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     const lineNo = i + 1;
     const snippet = trimSnippet(line);
+
+    if (domainNeutralBase && DOMAIN_NEUTRAL_BASE_RE.test(line)) {
+      violations.push({
+        rule: 'domain-neutral-base',
+        file: relFile,
+        line: lineNo,
+        snippet,
+        message: 'ADR-0008: domain-specific defaults, routes, projections and styles belong in local domain packs',
+      });
+    }
 
     // 1. license-forbidden (source / skills)
     if (/CC[\s-]*BY[\s-]*NC/i.test(line) || /academic-research-suite/i.test(line) || SOURCE_COPYLEFT_RE.test(line)) {

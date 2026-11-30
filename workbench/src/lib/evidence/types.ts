@@ -97,6 +97,8 @@ export interface EvidencePair {
 /** Where a validated evidence record came from. Kept with the snapshot so a
  *  later deterministic check can compare it with the current dataset. */
 export interface EvidenceProvenance {
+  /** Explicit archived provenance only; the base never infers a reference genome. */
+  genomeVersion?: string | null;
   /** Native investigation publication; separate from the scientific envelope. */
   research?: {
     protocol: 'investigation.v1'; taskId: string; requestId: string; userMessageId: string;

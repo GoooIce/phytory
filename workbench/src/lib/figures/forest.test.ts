@@ -119,40 +119,6 @@ test('projects bundle direct and confounder rows', () => {
   assert.equal(confounder.decision, 'keep')
 })
 
-test('projects GWAS variants and keeps missing CI explicit', () => {
-  const record = recordFromAnswer({
-    answer_type: 'tool_result',
-    tool: 'query_gwas',
-    data: {
-      dataset_version: VERSION,
-      phenotype: { type: 'root_trait', id: 'TRL' },
-      condition: 'ln',
-      n_eff: 412,
-      variants: [{
-        entity: { type: 'variant', id: 'chr1_1000' },
-        evidence: {
-          condition: 'ln', stat_name: 'lmm_beta', stat_value: 0.42,
-          p_raw: 3e-9, p_adj: 0.02, n_eff: 233, direction: '+',
-        },
-        confidence: { level: 'normal', reasons: [] },
-      }],
-      power_notice: 'power',
-      qc_params: { maf_min: 0.05 },
-    },
-    narration: '显著位点。',
-    caveats: [],
-    dataset_version: VERSION,
-    tool_trace: [{ tool: 'query_gwas', params: {} }],
-    figure_spec: figureSpec({ stat: { n: 412, threshold: 7.3, threshold_method: 'bonferroni_meff' } }),
-  }, '{}')
-  const projection = forestRowsFromRecord(record)
-  assert.equal(projection.source, 'query_gwas')
-  assert.equal(projection.rows.length, 1)
-  assert.equal(projection.rows[0].candidate, 'chr1_1000')
-  assert.equal(projection.rows[0].ciLow, null)
-  assert.equal(projection.rows[0].decision, 'keep')
-})
-
 test('direct edges with small or large p_adj retain their unrecorded decision', () => {
   const record = recordFromAnswer({
     answer_type: 'entity_relations',
@@ -188,7 +154,7 @@ test('recordFromAnswer drops an invalid figure declaration', () => {
     caveats: [],
     dataset_version: VERSION,
     tool_trace: [{ tool: 'query_edges', params: {} }],
-    figure_spec: { schema_version: 'figure-spec/1', chart_type: 'manhattan' },
+    figure_spec: { schema_version: 'figure-spec/1', chart_type: 'unsupported_chart' },
   }, '{}')
   assert.equal(record.figureSpec, null)
 })

@@ -68,6 +68,20 @@ test('validates shared Main <-> Host IPC messages cleanly', () => {
   );
 });
 
+test('domain pack IPC exposes only the local kernel operations and status events', () => {
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(DESKTOP_PRELOAD_CHANNELS).filter(([key]) => key.startsWith('DOMAIN_PACKS_'))),
+    {
+      DOMAIN_PACKS_LIST: 'phytory:domain-packs:list',
+      DOMAIN_PACKS_IMPORT: 'phytory:domain-packs:import',
+      DOMAIN_PACKS_SET_ENABLED: 'phytory:domain-packs:set-enabled',
+      DOMAIN_PACKS_BIND_DATASET: 'phytory:domain-packs:bind-dataset',
+      DOMAIN_PACKS_RESTART_ENGINE: 'phytory:domain-packs:restart-engine',
+      DOMAIN_PACKS_STATUS_CHANGED: 'phytory:domain-packs:status-changed',
+    },
+  );
+});
+
 test('toSafeCredentialInfo strips plaintext values and returns minimal metadata', () => {
   assert.deepEqual(
     toSafeCredentialInfo({ configured: true, source: 'vault', writable: true, value: 'sk-secret' }),

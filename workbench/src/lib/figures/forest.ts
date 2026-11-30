@@ -126,46 +126,6 @@ function rowsFromBundle(payload: Record<string, any>, condition: string | null):
   return rows;
 }
 
-function rowsFromGwas(payload: Record<string, any>): FigureRow[] {
-  const data = isRecord(payload.data) ? payload.data : {};
-  const variants = Array.isArray(data.variants) ? data.variants : [];
-  return gwasRowsFromVariants(variants, textOrNull(data.condition));
-}
-
-/** Project `query_gwas` significant variants into rows. Exported for the
- *  Workbench GWAS route, which fetches the same response directly. */
-export function gwasRowsFromVariants(
-  variants: unknown[],
-  condition: string | null = null,
-): FigureRow[] {
-  const rows: FigureRow[] = [];
-  for (const [index, variant] of variants.entries()) {
-    if (!isRecord(variant)) continue;
-    const entity = isRecord(variant.entity) ? variant.entity : {};
-    const evidence = isRecord(variant.evidence) ? variant.evidence : {};
-    const candidate = textOrNull(entity.id);
-    if (candidate === null) continue;
-    const pAdj = numberOrNull(evidence.p_adj);
-    rows.push({
-      id: textOrNull(evidence.edge_id) ?? `variant-${index + 1}`,
-      recordedId: textOrNull(evidence.edge_id),
-      candidate,
-      effect: numberOrNull(evidence.stat_value),
-      ciLow: null,
-      ciHigh: null,
-      unit: textOrNull(evidence.stat_name) ?? 'β',
-      n: numberOrNull(evidence.n_eff),
-      maf: numberOrNull(evidence.maf),
-      environment: textOrNull(evidence.condition) ?? condition,
-      decision: decisionFor(pAdj, null, null, null),
-      status: null,
-      note: 'significant variant',
-      thresholdMethod: null,
-    });
-  }
-  return rows;
-}
-
 function rowsFromModule(payload: Record<string, any>): FigureRow[] {
   const data = isRecord(payload.data) ? payload.data : {};
   const module = isRecord(data.module_stability) ? data.module_stability : {};
@@ -226,9 +186,7 @@ export function forestRowsFromRecord(record: EvidenceRecord): ForestProjection {
   } else if (record.kind === 'evidence_bundle') {
     rows = rowsFromBundle(payload, condition);
     source = 'evidence_bundle';
-  } else if (record.kind === 'tool_result' && payload.tool === 'query_gwas') {
-    rows = rowsFromGwas(payload);
-    source = 'query_gwas';
+
   } else if (record.kind === 'tool_result' && payload.tool === 'query_module_stability') {
     rows = rowsFromModule(payload);
     source = 'figure_spec';

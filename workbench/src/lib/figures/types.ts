@@ -4,9 +4,6 @@
 
 export type FigureChartType =
   | 'forest'
-  | 'variant_track'
-  | 'manhattan'
-  | 'locuszoom'
   | 'qq'
   | 'evidence_matrix'
   | 'distribution'
@@ -114,7 +111,7 @@ export interface FigureRow {
 
 export interface ForestProjection {
   rows: FigureRow[];
-  source: 'entity_relations' | 'evidence_bundle' | 'query_gwas' | 'figure_spec' | 'none';
+  source: 'entity_relations' | 'evidence_bundle' | 'figure_spec' | 'none';
   coverage: FigureCoverage;
   title: string;
   searched: string | null;

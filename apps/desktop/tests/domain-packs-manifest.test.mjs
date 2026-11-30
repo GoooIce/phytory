@@ -100,7 +100,7 @@ test('validateAndVerifyPackEntries rejects missing integrity.sha256, tampered ha
   );
 });
 
-test('validateAndVerifyPackEntries rejects invalid packId, missing declared entrypoints, and bad updateFeedUrl', () => {
+test('validateAndVerifyPackEntries rejects invalid packId and missing declared entrypoints', () => {
   assert.throws(
     () => validateAndVerifyPackEntries(makePackEntries({ ...VALID_MANIFEST, packId: 'Bad_Pack' })),
     (err) => err && err.code === 'ERR_MANIFEST_INVALID',
@@ -109,13 +109,6 @@ test('validateAndVerifyPackEntries rejects invalid packId, missing declared entr
     () =>
       validateAndVerifyPackEntries(
         makePackEntries({ ...VALID_MANIFEST, dshPlugin: { entry: 'dsh/missing.mjs' } }),
-      ),
-    (err) => err && err.code === 'ERR_MANIFEST_INVALID',
-  );
-  assert.throws(
-    () =>
-      validateAndVerifyPackEntries(
-        makePackEntries({ ...VALID_MANIFEST, updateFeedUrl: 'ftp://example.com/feed.json' }),
       ),
     (err) => err && err.code === 'ERR_MANIFEST_INVALID',
   );

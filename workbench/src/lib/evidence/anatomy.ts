@@ -10,7 +10,6 @@ import type {
 } from './types.ts';
 import { CONDITION_LABEL } from './research.ts';
 import { canonicalJson } from './audit.ts';
-import { linearFromRecord } from '../figures/linear.ts';
 import {
   BOUNDARY_STATEMENT,
   comparePAdjValues,
@@ -26,10 +25,6 @@ import {
   statsFromEdge,
   statusWord,
 } from './record.ts';
-
-/** The dataset's genome build. Frozen with the ingestion contract (AGPv4 /
- *  B73); evidence records carry the dataset version, not a second genome id. */
-export const GENOME_VERSION = 'B73 / AGPv4';
 
 export function conditionText(value?: string | null): string {
   if (!value) return '条件 not_recorded';
@@ -751,7 +746,6 @@ export function evidenceAnatomy(
   selectedRelationIndex?: number,
 ): EvidenceAnatomy {
   const stats = record.stats ?? null;
-  const linear = linearFromRecord(record);
   const provenance = record.provenance ?? {};
   const fixture = record.fixture === true || provenance.fixture === true;
   const condition = record.condition ?? provenance.condition ?? null;
@@ -806,7 +800,8 @@ export function evidenceAnatomy(
       condition: condition ?? 'not_recorded',
       conditionText: conditionText(condition),
       datasetVersion,
-      genomeVersion: linear ? 'not_recorded' : GENOME_VERSION,
+      genomeVersion: typeof provenance.genomeVersion === 'string'
+        ? provenance.genomeVersion.trim() || 'not_recorded' : 'not_recorded',
       capturedAt: record.capturedAt ?? null,
       fixture,
       staleness: provenance.staleness ?? 'unknown',
@@ -814,7 +809,7 @@ export function evidenceAnatomy(
       validationText: validationWord(record.validation),
     },
     finding: {
-      sentence: linear ? `LINEAR 来源报告 ${linear.total} 行；当前页 ${linear.rows.length} 行，模型背景未记录` : finding.sentence,
+      sentence: finding.sentence,
       directionWord: finding.directionWord,
       boundary: relationScope ? `${relationScope.boundary}${BOUNDARY_STATEMENT}` : BOUNDARY_STATEMENT,
     },
@@ -822,7 +817,7 @@ export function evidenceAnatomy(
     primary,
     rows,
     provenance: {
-      analysisId: linear?.analysis_id ?? provenance.analysisId ?? 'analysis not_recorded',
+      analysisId: provenance.analysisId ?? 'analysis not_recorded',
       method: effectiveStats?.method ?? 'method not_recorded',
       condition: condition ?? 'not_recorded',
       datasetVersion,

@@ -39,32 +39,6 @@ test('accepts a valid evidence matrix', () => {
   assert.deepEqual(validateFigureSpec(spec(), 'ds20261017.0'), { ok: true, errors: [] })
 })
 
-test('accepts p on a Manhattan position axis', () => {
-  const value = spec({
-    chart_type: 'manhattan',
-    data_ref: {
-      ...spec().data_ref,
-      evidence_ids: [],
-      analysis_id: 'query_gwas:root_trait:TRL:ln:100kb',
-      coverage: 'scan_summary',
-      p_distribution: true,
-    },
-    encoding: { x: 'position', y: 'neg_log10_p', aggregation: 'min_p' },
-    stat: { n: 412, threshold: 7.3, threshold_method: 'bonferroni_meff' },
-  })
-  assert.deepEqual(validateFigureSpec(value), { ok: true, errors: [] })
-})
-
-test('rejects a Manhattan on significant-only data', () => {
-  const value = spec({
-    chart_type: 'manhattan',
-    encoding: { x: 'position', y: 'neg_log10_p', aggregation: 'min_p' },
-  })
-  assert.deepEqual(validateFigureSpec(value), {
-    ok: false, errors: ['FIGURE_DATA_INCOMPLETE'],
-  })
-})
-
 test('rejects p in a color channel', () => {
   const value = spec({
     encoding: { x: 'environment', y: 'candidate', color: 'p_adj' },
@@ -103,24 +77,12 @@ test('rejects a QQ without a p distribution', () => {
     data_ref: {
       ...spec().data_ref,
       evidence_ids: [],
-      analysis_id: 'query_gwas:root_trait:TRL:ln:100kb',
+      analysis_id: 'cohort_summary:sample:primary',
       coverage: 'scan_summary',
       p_distribution: false,
     },
     encoding: { x: 'expected_neg_log10_p', y: 'observed_neg_log10_p' },
     stat: { n: 412, threshold: 7.3, threshold_method: 'bonferroni_meff' },
-  })
-  assert.deepEqual(validateFigureSpec(value), {
-    ok: false, errors: ['FIGURE_DATA_INCOMPLETE'],
-  })
-})
-
-test('rejects locuszoom without an LD panel', () => {
-  const value = spec({
-    chart_type: 'locuszoom',
-    data_ref: { ...spec().data_ref, ld_panel: false, gene_track: 'not_recorded' },
-    encoding: { x: 'position', y: 'neg_log10_p' },
-    stat: { n: 205, threshold: 7.3, threshold_method: 'bonferroni_meff' },
   })
   assert.deepEqual(validateFigureSpec(value), {
     ok: false, errors: ['FIGURE_DATA_INCOMPLETE'],

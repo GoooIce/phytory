@@ -105,25 +105,6 @@ function assertDeclaredFileExists(entryMap, relPath, label) {
   return clean;
 }
 
-function assertHttpOrHttpsUrl(rawUrl, label) {
-  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
-    throw new ManifestValidationError('ERR_MANIFEST_INVALID', `${label} must be a non-empty URL`);
-  }
-  let parsed;
-  try {
-    parsed = new URL(rawUrl.trim());
-  } catch {
-    throw new ManifestValidationError('ERR_MANIFEST_INVALID', `${label} is not a valid URL`);
-  }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new ManifestValidationError(
-      'ERR_MANIFEST_INVALID',
-      `${label} must use http: or https: (got ${parsed.protocol})`,
-    );
-  }
-  return parsed.href;
-}
-
 export function validateManifestObject(manifest, entryMap = null) {
   if (!isPlainObject(manifest)) {
     throw new ManifestValidationError('ERR_MANIFEST_INVALID', 'manifest.json must be a JSON object');
@@ -171,10 +152,6 @@ export function validateManifestObject(manifest, entryMap = null) {
         `Invalid minAppVersion "${String(manifest.minAppVersion)}"`,
       );
     }
-  }
-
-  if (manifest.updateFeedUrl !== undefined && manifest.updateFeedUrl !== null) {
-    assertHttpOrHttpsUrl(manifest.updateFeedUrl, 'updateFeedUrl');
   }
 
   if (manifest.dshPlugin !== undefined && manifest.dshPlugin !== null) {
@@ -511,7 +488,6 @@ export function summarizePackCapabilities(manifest, sha256Map = {}) {
         ? manifest.workflowHooks.diagnosticProbes.map((p) => p.id).filter(Boolean)
         : [],
     },
-    updateFeedUrl: manifest.updateFeedUrl || null,
     fileCount: Object.keys(sha256Map).length,
     manifestSha256: sha256Map['manifest.json'] || null,
   };

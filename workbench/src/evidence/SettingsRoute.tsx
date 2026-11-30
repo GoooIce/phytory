@@ -84,7 +84,6 @@ interface DesktopPackSummary {
   packId: string;
   name?: string;
   activeVersion?: string | null;
-  previousVersion?: string | null;
   enabled?: boolean;
   status?: string;
   pendingRestart?: boolean;
@@ -96,7 +95,6 @@ interface DesktopBridgeWindow extends Window {
       list?: () => Promise<{ ok?: boolean; packs?: DesktopPackSummary[] }>;
       importArchive?: (archivePath?: string, confirmed?: boolean) => Promise<Record<string, unknown>>;
       setEnabled?: (packId: string, enabled: boolean) => Promise<Record<string, unknown>>;
-      rollback?: (packId: string) => Promise<Record<string, unknown>>;
       bindDataset?: (packId: string, requirementId: string, directoryPath?: string) => Promise<Record<string, unknown>>;
       restartEngine?: () => Promise<{ ok?: boolean }>;
       onStatusChanged?: (cb: () => void) => () => void;
@@ -148,7 +146,7 @@ function DesktopPacksAndReleaseCard() {
       {bridge.domainPacks ? (
         <section className="wb-settings-card" data-settings-section="desktop-domain-packs">
           <h2>领域包（.phytorypack）</h2>
-          <p className="wb-settings-note">独立于通用工作台底座，启停、升级、数据集绑定与 N-1 回滚需重启后台引擎生效。</p>
+          <p className="wb-settings-note">通过重新导入本地 .phytorypack 升级或降级领域包；导入、启停与数据集绑定需重启后台引擎生效。</p>
           <div className="wb-settings-actions">
             <button type="button" className="wb-toolbar-btn" onClick={() => { void importPack(); }} data-desktop-pack-import="">
               导入 .phytorypack
@@ -168,11 +166,6 @@ function DesktopPacksAndReleaseCard() {
                   <button type="button" className="wb-link-btn" onClick={() => { void bridge.domainPacks?.setEnabled?.(pack.packId, pack.enabled === false); }}>
                     {pack.enabled === false ? '启用' : '禁用'}
                   </button>
-                  {pack.previousVersion ? (
-                    <button type="button" className="wb-link-btn" onClick={() => { void bridge.domainPacks?.rollback?.(pack.packId); }}>
-                      回滚 v{pack.previousVersion}
-                    </button>
-                  ) : null}
                 </li>
               ))}
             </ul>

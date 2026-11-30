@@ -20,11 +20,11 @@ test('history restores route, selected object and filters while preserving the h
 });
 
 test('reloading a retired route opens canvas while preserving saved pointers and discarding result data', () => {
-  const selected = { type: 'root_trait', id: 'ACH', condition: 'nn', bin: '50kb' };
-  const snapshot = readingHistorySnapshot({ route: 'gwas', reading: { gwas: { ...selected, bins: [{ min_p: 0.01 }] } } });
+  const selected = { id: 'cohort-summary-session' };
+  const snapshot = readingHistorySnapshot({ route: 'cohort_summary', reading: { sessions: { ...selected, results: [{ estimate: 0.01 }] } } });
   const history = withReadingHistory({ dshPanel: 'main' }, snapshot);
-  assert.deepEqual(initialReadingHistory(history, {}, 'reload'), { route: 'canvas', reading: { gwas: selected } });
-  assert.doesNotMatch(JSON.stringify(history), /min_p/);
+  assert.deepEqual(initialReadingHistory(history, {}, 'reload'), { route: 'canvas', reading: { sessions: selected } });
+  assert.doesNotMatch(JSON.stringify(history), /estimate|results/);
 });
 
 // The browser History API is the external boundary. This memory port records

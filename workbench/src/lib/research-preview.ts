@@ -27,7 +27,7 @@ export interface ResearchPreviewFigureRef {
 }
 
 export interface ResearchPreviewData {
-  kind: 'investigation' | 'gwas';
+  kind: 'investigation';
   scope: ResearchScope;
   status: string;
   steps: ResearchPreviewEntry[];

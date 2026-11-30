@@ -20,10 +20,7 @@ const CHANNELS = {
   RECOVERY_RESTART_SAFE_MODE: 'phytory:recovery:restart-safe-mode',
   DOMAIN_PACKS_LIST: 'phytory:domain-packs:list',
   DOMAIN_PACKS_IMPORT: 'phytory:domain-packs:import',
-  DOMAIN_PACKS_CHECK_UPDATE: 'phytory:domain-packs:check-update',
-  DOMAIN_PACKS_APPLY_UPDATE: 'phytory:domain-packs:apply-update',
   DOMAIN_PACKS_SET_ENABLED: 'phytory:domain-packs:set-enabled',
-  DOMAIN_PACKS_ROLLBACK: 'phytory:domain-packs:rollback',
   DOMAIN_PACKS_BIND_DATASET: 'phytory:domain-packs:bind-dataset',
   DOMAIN_PACKS_RESTART_ENGINE: 'phytory:domain-packs:restart-engine',
   DOMAIN_PACKS_STATUS_CHANGED: 'phytory:domain-packs:status-changed',
@@ -64,10 +61,7 @@ contextBridge.exposeInMainWorld('phytoryDesktop', Object.freeze({
     list: () => ipcRenderer.invoke(CHANNELS.DOMAIN_PACKS_LIST),
     importArchive: (archivePath, confirmed) =>
       ipcRenderer.invoke(CHANNELS.DOMAIN_PACKS_IMPORT, { archivePath, confirmed }),
-    checkUpdate: (packId) => ipcRenderer.invoke(CHANNELS.DOMAIN_PACKS_CHECK_UPDATE, { packId }),
-    applyUpdate: (packId) => ipcRenderer.invoke(CHANNELS.DOMAIN_PACKS_APPLY_UPDATE, { packId }),
     setEnabled: (packId, enabled) => ipcRenderer.invoke(CHANNELS.DOMAIN_PACKS_SET_ENABLED, { packId, enabled }),
-    rollback: (packId) => ipcRenderer.invoke(CHANNELS.DOMAIN_PACKS_ROLLBACK, { packId }),
     bindDataset: (packId, requirementId, directoryPath) =>
       ipcRenderer.invoke(CHANNELS.DOMAIN_PACKS_BIND_DATASET, { packId, requirementId, directoryPath }),
     restartEngine: () => ipcRenderer.invoke(CHANNELS.DOMAIN_PACKS_RESTART_ENGINE),

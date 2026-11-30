@@ -11,9 +11,6 @@ import type {
 export const FIGURE_SPEC_VERSION = 'figure-spec/1';
 export const FIGURE_CHART_TYPES: FigureChartType[] = [
   'forest',
-  'variant_track',
-  'manhattan',
-  'locuszoom',
   'qq',
   'evidence_matrix',
   'distribution',
@@ -27,9 +24,6 @@ export const FIGURE_ENCODING_KEYS = [
 ] as const;
 const CHART_ENCODING: Record<FigureChartType, string[]> = {
   forest: ['x', 'x2', 'y'],
-  variant_track: ['x', 'y'],
-  manhattan: ['x', 'y'],
-  locuszoom: ['x', 'y'],
   qq: ['x', 'y'],
   evidence_matrix: ['x', 'y', 'color'],
   distribution: ['x', 'y'],
@@ -38,7 +32,7 @@ const CHART_ENCODING: Record<FigureChartType, string[]> = {
   evidence_graph: ['x', 'y'],
 };
 export const FIGURE_P_AXIS_CHARTS: FigureChartType[] = [
-  'manhattan', 'qq', 'variant_track', 'locuszoom',
+  'qq',
 ];
 export const FIGURE_P_FORBIDDEN_CHANNELS = ['color', 'size', 'alpha', 'line_width'];
 export const FIGURE_THRESHOLD_METHODS = [
@@ -49,6 +43,7 @@ export const FIGURE_COVERAGES: FigureCoverage[] = [
 ];
 const UNCERTAINTY_STATUSES = ['supported', 'refuted', 'inconclusive', 'not_recorded'];
 const UNCERTAINTY_LEVELS = ['high', 'medium', 'low', 'not_recorded'];
+// Optional metadata in frozen declarations remains readable without a domain renderer.
 const GENE_TRACK_STATES = ['present', 'not_recorded'];
 const SPEC_KEYS = [
   'schema_version', 'fig_id', 'chart_type', 'data_ref', 'encoding', 'stat',
@@ -87,14 +82,6 @@ function isStrList(value: unknown): value is string[] {
 function pLike(value: unknown): boolean {
   return typeof value === 'string'
     && /(^|[_\W])(p|p_raw|p_adj|pvalue|p_value|fdr|q|q_value)($|[_\W])/i.test(value);
-}
-
-/** Coverage rule shared by declarations and the existing GWAS result reader. */
-export function permitsGwasFigure(
-  chart: 'manhattan' | 'variant_track', coverage: string | null, aggregation: unknown,
-): boolean {
-  if (chart === 'manhattan') return coverage === 'full_scan' || (coverage === 'scan_summary' && aggregation === 'min_p');
-  return coverage === 'significant_only' || coverage === 'reported_only' || coverage === 'full_scan' || coverage === 'scan_summary';
 }
 
 /**
@@ -243,18 +230,11 @@ export function validateFigureSpec(
   if (!isStrList(spec.caveats)) errors.push('FIGURE_SHAPE_INVALID');
 
   if (chart === 'forest' && !isRecord(stat.effect)) errors.push('FIGURE_DATA_INCOMPLETE');
-  if ((chart === 'manhattan' || chart === 'variant_track') && !permitsGwasFigure(chart, coverage, encoding.aggregation)) {
-    errors.push('FIGURE_DATA_INCOMPLETE');
-  }
   if (chart === 'qq') {
     if (dataRef.p_distribution !== true) errors.push('FIGURE_DATA_INCOMPLETE');
     if (coverage !== 'full_scan' && coverage !== 'scan_summary') {
       errors.push('FIGURE_DATA_INCOMPLETE');
     }
-  }
-  if (chart === 'locuszoom') {
-    if (dataRef.ld_panel !== true) errors.push('FIGURE_DATA_INCOMPLETE');
-    if (!GENE_TRACK_STATES.includes(dataRef.gene_track)) errors.push('FIGURE_DATA_INCOMPLETE');
   }
   if (chart === 'evidence_graph'
     && (!isInt(dataRef.node_count) || dataRef.node_count < 0 || dataRef.node_count > 20)) {

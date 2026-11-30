@@ -25,7 +25,7 @@ function sampleReviewPayload(overrides: Partial<PaperReviewPayload> = {}): Paper
         dimension: 'evidence_boundary',
         severity: 'major',
         location: 'Results §2.1, L42-48',
-        issue: '将 GWAS 相关性表述为直接因果调控。',
+        issue: '将 cohort_summary 相关性表述为直接因果调控。',
         claim_boundary_flag: true,
         suggestion: '降级为与低氮响应显著相关，并引用审计边界。',
       },

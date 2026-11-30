@@ -144,8 +144,10 @@ export function statLabel(statName: string | null | undefined): StatLabel {
   switch (statName) {
     case 'spearman_rho':
       return { label: 'Spearman ρ', symbol: 'ρ' };
+    // Retain the statistic label used by frozen evidence archives without
+    // assuming a genetic model, dosage unit, or placeholder allele metadata.
     case 'lmm_beta':
-      return { label: 'LMM β', symbol: 'β', note: '每剂量（allele letters 为占位符）' };
+      return { label: 'LMM β', symbol: 'β' };
     case 'kme':
       return { label: 'kME', symbol: 'kME', note: '模块成员度，不是两两相关' };
     case 'bootstrap_indirect':
@@ -160,7 +162,7 @@ export function effectDirectionWord(stats?: EvidenceStats | null): string {
   const positive = stats.direction === '+';
   switch (stats.statName) {
     case 'lmm_beta':
-      return positive ? '正向等位基因效应' : '负向等位基因效应';
+      return positive ? '正向效应' : '负向效应';
     case 'kme':
       return positive ? '正模块成员度' : '负模块成员度';
     case 'bootstrap_indirect':
@@ -744,7 +746,7 @@ function provenanceOf(answer: Record<string, any>, kind: EvidenceKind): Evidence
               ? answer.data.condition
               : null),
     analysisId:
-      (answer.tool === 'query_gwas' && answer.data?.source_id === 'linear' ? answer.data.analysis_id : null) ??
+      (kind === 'tool_result' && isRecord(answer.data) ? strOrNull(answer.data.analysis_id) : null) ??
       directEdge?.evidence?.analysis_id ??
       confounder.analysis_id ??
       firstRelationStats?.analysisId ??
@@ -781,7 +783,6 @@ function payloadOf(answer: Record<string, any>, kind: EvidenceKind): Record<stri
 }
 
 function subjectOf(answer: Record<string, any>, kind: EvidenceKind) {
-  if (kind === 'tool_result' && answer.tool === 'query_gwas' && answer.data?.source_id === 'linear') return answer.data.phenotype;
   if (kind === 'entity_relations') return answer.entity;
   if (kind === 'entity_neighborhood') return answer.data?.root;
   if (kind === 'evidence_bundle') return answer.pair?.src;

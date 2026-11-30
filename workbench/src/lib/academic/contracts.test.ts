@@ -97,7 +97,7 @@ function samplePaperReview(overrides: Partial<PaperReviewPayload> = {}): PaperRe
         dimension: 'evidence_boundary',
         severity: 'major',
         location: 'Results §2.1, L42-48',
-        issue: 'Causal claim exceeds correlational GWAS evidence level.',
+        issue: 'Causal claim exceeds correlational cohort_summary evidence level.',
         claim_boundary_flag: true,
         suggestion: 'Downgrade to association language and cite audit verdict.',
       },

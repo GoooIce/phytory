@@ -32,7 +32,7 @@ test('every cause names who produces the missing thing', () => {
   for (const cause of CAUSES) {
     assert.notEqual(absenceFor(cause).owner.trim(), '', `${cause} names an owner`);
   }
-  assert.match(absenceFor('not_generated', { owner: '离线流水线（make gwas-summary）' }).owner, /make gwas-summary/);
+  assert.match(absenceFor('not_generated', { owner: '离线流水线（make cohort_summary）' }).owner, /make cohort_summary/);
 });
 
 test('the fixture state keeps the machine word and one plain name', () => {

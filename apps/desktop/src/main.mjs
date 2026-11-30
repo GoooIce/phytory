@@ -351,10 +351,7 @@ export function startDesktopApp({
 
     const domainPackChannels = [
       [DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_LIST, 'list'],
-      [DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_CHECK_UPDATE, 'checkUpdate'],
-      [DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_APPLY_UPDATE, 'applyUpdate'],
       [DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_SET_ENABLED, 'setEnabled'],
-      [DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_ROLLBACK, 'rollback'],
     ];
     for (const [channel, method] of domainPackChannels) {
       ipcMain.handle(channel, async (event, arg) => {

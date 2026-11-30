@@ -1,6 +1,6 @@
 /**
  * D6 Domain Pack Controller: boot compatibility prechecks, overlay contributions,
- * isolated panel asset serving, archive import/update/rollback/dataset-binding,
+ * isolated panel asset serving, local archive import and dataset binding,
  * and sidecar supervision orchestration.
  */
 import { readFile } from 'node:fs/promises';
@@ -32,11 +32,9 @@ import {
   savePacksState,
   validateDatasetRequirement,
 } from './pack-manager.mjs';
-import { checkPackCompatibility, compareSemver, parseSemver } from './semver-contract.mjs';
+import { checkPackCompatibility } from './semver-contract.mjs';
 import { createSidecarSupervisor } from './sidecar-supervisor.mjs';
 import { parseZipArchive } from './zip-archive.mjs';
-
-const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
 
 function normalizeErrorResponse(err, fallbackCode = 'ERR_DOMAIN_PACK') {
   return {
@@ -134,7 +132,6 @@ export function createDomainPackController({
   hostContractVersion = DESKTOP_HOST_CONTRACT_VERSION,
   pythonMinor = DESKTOP_PYTHON_MINOR,
   baseSymbols = BASE_RESERVED_SYMBOLS,
-  fetchFn = globalThis.fetch,
   sidecarSupervisor = createSidecarSupervisor(),
 } = {}) {
   let activeDirs = initialDirs;
@@ -142,7 +139,6 @@ export function createDomainPackController({
   let runtimePacks = new Map();
   let bootBanners = [];
   let overlayContribution = { domainExtensions: [], extraPatches: [] };
-  const pendingUpdates = new Map();
 
   function requireDirs() {
     if (!activeDirs?.packagesDir) {
@@ -170,7 +166,6 @@ export function createDomainPackController({
         name: runtime?.manifest?.name || record.name || packId,
         enabled: record.enabled !== false,
         activeVersion: record.activeVersion || null,
-        previousVersion: record.previousVersion || null,
         pendingRestart: Boolean(record.pendingRestart),
         status: runtime?.status || (record.enabled === false ? 'disabled' : 'pending_restart'),
         statusReason: runtime?.reason || null,
@@ -463,16 +458,8 @@ export function createDomainPackController({
     };
   }
 
-  async function installValidatedArchiveBuffer(archiveBytes, { confirmed = false, expectedArchiveSha256 = null } = {}) {
+  async function installValidatedArchiveBuffer(archiveBytes, { confirmed = false } = {}) {
     const archiveSha256 = sha256Hex(archiveBytes);
-    if (expectedArchiveSha256 && archiveSha256 !== expectedArchiveSha256.toLowerCase()) {
-      return {
-        ok: false,
-        code: 'ERR_ARCHIVE_SHA256_MISMATCH',
-        error: `Downloaded archive SHA-256 mismatch (expected ${expectedArchiveSha256}, got ${archiveSha256})`,
-      };
-    }
-
     const entries = parseZipArchive(archiveBytes);
     const validated = validateAndVerifyPackEntries(entries);
     const { manifest, sha256Map } = validated;
@@ -507,6 +494,8 @@ export function createDomainPackController({
       };
     }
 
+    // Keep the previous files while the running overlay still uses them.
+    // Version changes are exposed only through verified local archive import.
     const existing = state.packs[manifest.packId];
     const oldActive = existing?.activeVersion || null;
     const nextPrevious = oldActive && oldActive !== manifest.version
@@ -536,7 +525,6 @@ export function createDomainPackController({
       confirmed: true,
       packId: manifest.packId,
       activeVersion: manifest.version,
-      previousVersion: nextPrevious,
       pendingRestart: true,
       archiveSha256,
       summary,
@@ -553,85 +541,6 @@ export function createDomainPackController({
       return await installValidatedArchiveBuffer(bytes, { confirmed });
     } catch (err) {
       return normalizeErrorResponse(err, 'ERR_IMPORT_FAILED');
-    }
-  }
-
-  async function checkUpdate({ packId } = {}) {
-    try {
-      const { dirs, state } = await readStateAndBindings();
-      const record = state.packs[packId];
-      if (!record || !record.activeVersion) {
-        return { ok: false, code: 'ERR_PACK_NOT_FOUND', error: `Pack not installed: ${String(packId)}` };
-      }
-      const manifest = await readInstalledManifest(dirs.packagesDir, packId, record.activeVersion);
-      if (!manifest.updateFeedUrl) {
-        return { ok: false, code: 'ERR_NO_UPDATE_FEED', error: `Pack ${packId} has no updateFeedUrl` };
-      }
-      const res = await fetchFn(manifest.updateFeedUrl);
-      if (!res.ok) {
-        return { ok: false, code: 'ERR_UPDATE_FEED_HTTP', error: `Update feed returned HTTP ${res.status}` };
-      }
-      const feed = await res.json();
-      if (!feed || feed.packId !== packId || !parseSemver(feed.version) || !SHA256_HEX_RE.test(String(feed.sha256 || ''))) {
-        return { ok: false, code: 'ERR_UPDATE_FEED_INVALID', error: 'Malformed domain pack update feed payload' };
-      }
-      const rawArchiveUrl = feed.archiveUrl || feed.url;
-      if (typeof rawArchiveUrl !== 'string' || !rawArchiveUrl.trim()) {
-        return { ok: false, code: 'ERR_UPDATE_FEED_INVALID', error: 'Update feed missing archiveUrl' };
-      }
-      const resolvedArchiveUrl = new URL(rawArchiveUrl, manifest.updateFeedUrl).href;
-      const updateAvailable = compareSemver(feed.version, record.activeVersion) > 0;
-      const compat = checkPackCompatibility({
-        manifest: {
-          compatibleHostContract: feed.compatibleHostContract || manifest.compatibleHostContract,
-          pythonMinor: feed.pythonMinor || manifest.pythonMinor,
-        },
-        hostContractVersion,
-        pythonMinor,
-      });
-      const candidate = {
-        packId,
-        currentVersion: record.activeVersion,
-        latestVersion: feed.version,
-        updateAvailable,
-        compatible: compat.compatible,
-        archiveUrl: resolvedArchiveUrl,
-        sha256: String(feed.sha256).toLowerCase(),
-        releaseNotes: feed.releaseNotes || null,
-      };
-      pendingUpdates.set(packId, candidate);
-      return { ok: true, ...candidate };
-    } catch (err) {
-      return normalizeErrorResponse(err, 'ERR_CHECK_UPDATE_FAILED');
-    }
-  }
-
-  async function applyUpdate({ packId } = {}) {
-    try {
-      let candidate = pendingUpdates.get(packId);
-      if (!candidate) {
-        const checked = await checkUpdate({ packId });
-        if (!checked.ok) return checked;
-        candidate = checked;
-      }
-      if (!candidate.updateAvailable) {
-        return { ok: false, code: 'ERR_NO_UPDATE_AVAILABLE', error: `${packId} is already up to date` };
-      }
-      const res = await fetchFn(candidate.archiveUrl);
-      if (!res.ok) {
-        return { ok: false, code: 'ERR_UPDATE_DOWNLOAD_HTTP', error: `Archive download returned HTTP ${res.status}` };
-      }
-      const bytes = Buffer.from(await res.arrayBuffer());
-      const installed = await installValidatedArchiveBuffer(bytes, {
-        confirmed: true,
-        expectedArchiveSha256: candidate.sha256,
-      });
-      if (installed.ok) {
-        pendingUpdates.delete(packId);
-      }
-      return installed;
-    } catch (err) {
-      return normalizeErrorResponse(err, 'ERR_APPLY_UPDATE_FAILED');
     }
   }
 
@@ -666,40 +575,6 @@ export function createDomainPackController({
       return { ok: true, packId, enabled: nextEnabled, pendingRestart: true };
     } catch (err) {
       return normalizeErrorResponse(err, 'ERR_SET_ENABLED_FAILED');
-    }
-  }
-
-  async function rollback({ packId } = {}) {
-    try {
-      const { dirs, state } = await readStateAndBindings();
-      const record = state.packs[packId];
-      if (!record) {
-        return { ok: false, code: 'ERR_PACK_NOT_FOUND', error: `Pack not installed: ${String(packId)}` };
-      }
-      const prev = record.previousVersion;
-      if (!prev) {
-        return {
-          ok: false,
-          code: 'ERR_ROLLBACK_UNAVAILABLE',
-          error: `No N-1 previousVersion available for ${packId}`,
-        };
-      }
-      // Verify N-1 manifest exists & is readable
-      await readInstalledManifest(dirs.packagesDir, packId, prev);
-      record.activeVersion = prev;
-      record.previousVersion = null;
-      record.enabled = true;
-      record.pendingRestart = true;
-      await savePacksState(dirs.packagesDir, state);
-      return {
-        ok: true,
-        packId,
-        activeVersion: prev,
-        previousVersion: null,
-        pendingRestart: true,
-      };
-    } catch (err) {
-      return normalizeErrorResponse(err, 'ERR_ROLLBACK_FAILED');
     }
   }
 
@@ -792,10 +667,7 @@ export function createDomainPackController({
     getActiveWorkSummary,
     list,
     importArchive,
-    checkUpdate,
-    applyUpdate,
     setEnabled,
-    rollback,
     bindDataset,
   };
 }
