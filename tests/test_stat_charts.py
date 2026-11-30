@@ -819,7 +819,7 @@ def test_repro_script_pins_metadata_and_fails_closed_on_hash_mismatch(tmp_path: 
     assert svg_path.read_text(encoding="utf-8") == "SENTINEL_UNTOUCHED"
 
     # Relative data_path is resolved into REQUEST so repro script works from another cwd
-    rel_csv = _write_csv(tmp_path, "rel_meta.csv", df)
+    _write_csv(tmp_path, "rel_meta.csv", df)
     rel_out = tmp_path / "out_repro_rel"
     other_cwd = tmp_path / "other_cwd"
     other_cwd.mkdir()

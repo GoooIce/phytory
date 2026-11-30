@@ -17,13 +17,13 @@ All UI work in `phytory` uses **Google Stitch** as the primary upstream design w
 
 ## Engineering Rules
 
-1. **Design first in Stitch**: Check `.stitch/DESIGN.md` and `.stitch/metadata.json`, generate/edit/explore variants in Stitch with strictly domain-neutral content, and inspect downloaded screenshots before coding.
+1. **Design first in Stitch**: Check `.stitch/DESIGN.md` and `.stitch/metadata.json`, generate/edit/explore variants in Stitch with strictly domain-neutral content, and inspect downloaded screenshots before coding. To decode large `stitch/download_file` JSON step outputs to `.stitch/designs/`, run `python3 scripts/stitch_unpack.py --in <step-output.txt> --out <dest> [--copy <artifact-dest>]`.
 2. **Pure Tailwind v4 (no `shadcn/ui`)**:
    - Design tokens live in `workbench/src/styles/tailwind-tokens.css` (`@theme`) and mirror `.stitch/DESIGN.md`.
    - `workbench` renders inside an open Shadow Root (`workbench/src/main.tsx`). Tailwind v4 stylesheets injected into the Shadow Root must hoist `@property` rules to `document.head` via `workbench/src/lib/shadow-tailwind.ts`.
    - Electron shell pages (`apps/desktop/shell/*.html`) are strictly offline; compile their Tailwind CSS locally via `npm --prefix workbench run build:shell-css` into `apps/desktop/shell/shell.css` (never load Tailwind CDN).
    - Outer `dsh` sidebar styles in `workbench/dsh/client.js` stay aligned with `.stitch/DESIGN.md` tokens.
-3. **Zero dual-CSS coexistence**:
-   - All `workbench` styling compiles through `workbench/src/styles/workbench.css` + Tailwind v4 utility classes; legacy hand-written CSS files are deleted cleanly on `stitch-redesign`.
-4. **Visual verification**:
-   - Verify rendered pages with the local `ego-browser` skill (`make web` / `make desktop-dev`) and run `make check` before finishing.
+3. **Single CSS pipeline**:
+   - Keep all `workbench` styling in `workbench/src/styles/workbench.css` + Tailwind v4 utility classes; run `node scripts/check_design_tokens.mjs` (part of `make check-compliance`) to verify mechanical token, typography floor, and motion rules.
+4. **Live visual verification gate**:
+   - Before finishing any UI change touching `workbench/src/`, `workbench/dsh/client.js`, or `apps/desktop/shell/` (including `/implement-spec` coordinators), run `make check` and capture & inspect at least one live `ego-browser` screenshot covering the modified state(s). See `docs/agents/ui-verification.md` for isolated server launch, Shadow Root queries, and screenshot capture.

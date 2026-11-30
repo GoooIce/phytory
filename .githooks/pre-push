@@ -1,0 +1,7 @@
+#!/usr/bin/env sh
+set -eu
+
+# Local pre-push guardrail for Phytory.
+# Install once per clone via: make install-hooks
+echo "[pre-push] Running compliance, design-token, and workbench lint gates..."
+make check-compliance workbench-lint

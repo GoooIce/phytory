@@ -162,7 +162,7 @@ def _render_vector_svg(
     pw, ph = max(80, right - left), max(80, bottom - top)
     all_pts = [pt for _, pts in series for pt in pts if math.isfinite(pt[0]) and math.isfinite(pt[1])]
     svg_parts: list[str] = [
-        f'<?xml version="1.0" encoding="UTF-8"?>',
+        '<?xml version="1.0" encoding="UTF-8"?>',
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">',
         f'  <rect x="0" y="0" width="{width}" height="{height}" fill="#ffffff"/>',
         f'  <text x="36" y="34" font-family="Inter, Arial, sans-serif" font-size="16" font-weight="700" fill="#1c1917">{_xml_escape(title)}</text>',
