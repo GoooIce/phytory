@@ -24,7 +24,6 @@
 | `/wizard` | `user-only` | `methodology-thought` | 密钥零经手的桌面分步交互向导与脚本模板导出 |
 | `/wait-what` | `user-only` | `methodology-thought` | 原地白话讲清生词或机制，零落盘、不建节点 |
 | `/handoff` | `user-only` | `methodology-thought` | 生成脱敏交接信封（含跨工具便携交接），拉起 Fresh 会话或导出 |
-| `/writing-fragments` / `/writing-beats` / `/writing-shape` | `user-only` | `methodology-thought` | 在用户内容目录产出纯净 Markdown 长文，与 `/paper-draft` 硬隔离 |
 
 可组合内核（供上游编排技能按需调用，用户也可直接触发）：`/grilling`、`/domain-modeling`、`/research`、`/prototype`、`/tdd`、`/code-review`、`/pr`、`/codebase-design`、`/writing-for-agents`。
 
@@ -48,4 +47,3 @@
 - `/grill-with-docs` vs `/wayfinder`：单会话即可拍板定稿的课题用 `/grill-with-docs`；跨多会话、需拆调研与原型子问题的大课题用 `/wayfinder`。
 - `/implement` vs `/implement-spec`：单张切片或需频繁交互时用 `/implement`；按可执行前沿并发推进整框规格时用 `/implement-spec`。
 - `/code-review` vs `/paper-review`：复核代码实现与工程规格用 `/code-review`；审阅论文手稿与学术主张边界用 `/paper-review`。
-- `/writing-fragments` 等写作三部曲 vs `/paper-draft`：博客、叙事与科普长文用写作三部曲；受冻结证据门禁约束的学术论文用 `/paper-draft`。

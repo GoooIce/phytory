@@ -15,13 +15,16 @@ test('retired slash drafts with arguments show the retirement message before dis
   for (const name of ['chief-of-staff', 'loop-me', 'software-factory']) {
     assert.match(slashSkillInvocationError(`  /${name.toUpperCase()} 继续处理\n后续内容`)!, /已移除，百科读写由 \/retro 保留/);
   }
-  for (const draft of ['/handoff', '/retro 总结经验', '/triage', '正文提及 /loop-me', '/loop-me-custom']) {
+  for (const name of ['writing-fragments', 'writing-beats', 'writing-shape']) {
+    assert.match(slashSkillInvocationError(`  /${name.toUpperCase()} 继续处理\n后续内容`)!, /已移除，可直接用通用对话编辑你的 Markdown/);
+  }
+  for (const draft of ['/writing-for-agents', '正文提及 /writing-shape', '/writing-shape-custom', '/handoff', '/retro 总结经验', '/triage', '正文提及 /loop-me', '/loop-me-custom']) {
     assert.equal(slashSkillInvocationError(draft), null);
   }
 });
 
 test('PROJECT_SKILL_WORKFLOW_ORDER is derived from the full metadata catalog with zero HL or ask-hl entries', () => {
-  assert.equal(PROJECT_SKILL_WORKFLOW_ORDER.length, 36);
+  assert.equal(PROJECT_SKILL_WORKFLOW_ORDER.length, 33);
   assert.equal(PROJECT_SKILL_WORKFLOW_ORDER.includes('ask-phytory'), true);
   assert.equal(PROJECT_SKILL_WORKFLOW_ORDER.includes('ask-hl'), false);
   for (const name of PROJECT_SKILL_WORKFLOW_ORDER) {

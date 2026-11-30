@@ -8,7 +8,6 @@ export type SkillCategory =
   | 'diagnosis'
   | 'architecture'
   | 'collaboration'
-  | 'writing'
   | 'automation'
   | 'research-action';
 

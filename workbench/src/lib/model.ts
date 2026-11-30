@@ -35,7 +35,6 @@ import type { HandedOffSpecPointer } from '../../../packages/workbench-protocols
 import type { DomainDocConflictBlockState } from './domain-model-session.ts';
 import type { ArchAuditNodeState, PinnedOfflineSandboxData } from './phytory-arch-audit-flow.ts';
 import type { SessionQaRound } from './session-qa-rounds.ts';
-import type { WritingTrilogyNodeMeta } from './phytory-writing.ts';
 import type { RetroProposalCardData } from './phytory-retro-client.ts';
 
 export interface WorkItemProjectionPayload {
@@ -250,8 +249,6 @@ export interface WorkbenchNodeData {
   phytoryRegion?: PhytoryRegionFrameMeta;
   workItemParseError?: WorkItemParseError;
   phytoryPinnedArtifact?: CollaborationArtifactRecord;
-  /** Spec #33 / Ticket #49 / ADR-0006: Writing Trilogy metadata (never enters work-item DAG). */
-  writingTrilogy?: WritingTrilogyNodeMeta;
 }
 
 export interface WorkbenchNode {
@@ -638,16 +635,15 @@ function nodeData(data: RawRecord): WorkbenchNodeData {
     ...(text(data.workItemId) === null ? {} : { workItemId: text(data.workItemId) as string }),
     ...(text(data.phytoryRegionId) === null ? {} : { phytoryRegionId: text(data.phytoryRegionId) as string }),
     ...(text(data.phytoryPinnedArtifactPath) === null ? {} : { phytoryPinnedArtifactPath: text(data.phytoryPinnedArtifactPath) as string }),
-    ...(asRecord(data.writingTrilogy) ? { writingTrilogy: data.writingTrilogy as WritingTrilogyNodeMeta } : {}),
   };
 }
 
-// Retired automation payloads are the only discarded legacy fields. Keep the
+// Retired feature payloads are the only discarded legacy fields. Keep the
 // remaining raw record intact so moving and saving a thought node is lossless.
-function withoutRetiredAutomation(value: unknown): unknown {
+function withoutRetiredNodeMetadata(value: unknown): unknown {
   const record = asRecord(value);
   const data = asRecord(record?.data);
-  const retired = ['chiefOfStaff', 'periodicLoop', 'factoryPipeline'];
+  const retired = ['chiefOfStaff', 'periodicLoop', 'factoryPipeline', 'writingTrilogy'];
   if (!data || !retired.some(key => Object.hasOwn(data, key))) return value;
   const next: RawRecord = { ...data, stepKind: 'thought' };
   for (const key of retired) delete next[key];
@@ -729,7 +725,7 @@ export function decodeGraph(value: unknown): DecodedGraph | null {
   const state = asRecord(envelope.state);
   const graphRecord = state ?? envelope;
   if (!Array.isArray(graphRecord.nodes)) return null;
-  const nodeRecords = graphRecord.nodes.map(withoutRetiredAutomation);
+  const nodeRecords = graphRecord.nodes.map(withoutRetiredNodeMetadata);
   const nodes = dedupe(nodeRecords.map(parseNode).filter((node): node is WorkbenchNode => node !== null));
   const edges = Array.isArray(graphRecord.edges)
     ? dedupe(graphRecord.edges.map(parseEdge).filter((edge): edge is WorkbenchEdge => edge !== null))

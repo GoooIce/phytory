@@ -79,7 +79,7 @@ test('GET /thoughtdag/api/skills resolves blank root node via workspaceId, prese
   assert.equal(res.body.skills[0].modelInvocable, false)
   assert.equal(res.body.skills[1].name, 'global-tool')
   assert.equal(res.body.skills[1].source, 'user-agents')
-  assert.equal(res.body.catalog.length, 35) // TypeScript-only skill is hidden without its workspace signal.
+  assert.equal(res.body.catalog.length, 32) // TypeScript-only skill is hidden without its workspace signal.
   assert.ok(Array.isArray(res.body.workspaceSignals))
 })
 

@@ -17,7 +17,7 @@ import { registerSkillsRoutes } from './skills.mjs';
 import { registerPhytoryQuestionnaire } from './phytory-questionnaire.mjs';
 import { registerPhytoryWizard } from './phytory-wizard.mjs';
 import { registerPhytoryWork } from './phytory-work.mjs';
-import { registerPhytoryWriting } from './phytory-writing.mjs';
+import { registerPaperDraftGate } from './phytory-paper-draft-gate.mjs';
 import { registerPhytoryHandoff } from './phytory-handoff.mjs';
 import { registerPhytoryDomainDocs } from './phytory-domain-docs.mjs';
 import { registerPhytoryWayfinder } from './phytory-wayfinder.mjs';
@@ -81,7 +81,7 @@ export async function apply(ctx, config) {
   registerPhytoryExecution(ctx, config);
   registerPhytoryReviewDelivery(ctx, config);
   registerPhytoryWork(ctx, config);
-  registerPhytoryWriting(ctx, config);
+  registerPaperDraftGate(ctx, config);
   registerPhytoryHandoff(ctx, config);
   registerPhytoryTriage(ctx, config);
   registerPhytoryOfflineSandbox(ctx, config);

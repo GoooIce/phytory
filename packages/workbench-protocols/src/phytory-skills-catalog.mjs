@@ -24,10 +24,13 @@ export const SKILL_ROLES = Object.freeze(['methodology', 'research-action']);
 export const SKILL_INVOCATION_POLICIES = Object.freeze(['user-only', 'composable']);
 export const WORKSPACE_SIGNALS = Object.freeze(['typescript', 'git']);
 
-const RETIRED_AUTOMATION_SKILLS = new Set(['chief-of-staff', 'loop-me', 'software-factory']);
+const RETIRED_SKILL_MESSAGES = new Map([
+  ...['chief-of-staff', 'loop-me', 'software-factory'].map(name => [name, '已移除，百科读写由 /retro 保留。']),
+  ...['writing-fragments', 'writing-beats', 'writing-shape'].map(name => [name, '已移除，可直接用通用对话编辑你的 Markdown。']),
+]);
 
 /**
- * The 31 canonical methodology skills; cross-tool handoff uses `handoff`.
+ * The 28 canonical methodology skills; cross-tool handoff uses `handoff`.
  */
 export const PHYTORY_METHODOLOGY_SKILLS = Object.freeze([
   // ── 1. Router & Workspace Init ────────────────────────────────────────
@@ -409,50 +412,6 @@ export const PHYTORY_METHODOLOGY_SKILLS = Object.freeze([
     workItemTargetKind: null,
     keywords: ['writing-for-agents', 'agents.md', 'skill', '规则文档'],
   }),
-
-  // ── 7. Long-Form Writing Trilogy (Strictly Isolated from /paper-draft) ─
-  Object.freeze({
-    name: 'writing-fragments',
-    role: 'methodology',
-    invocationPolicy: 'user-only',
-    category: 'writing',
-    titleZh: '长文素材碎片整理',
-    description: '在用户内容目录收集并整理零 Frontmatter 的纯净 Markdown 写作素材 (Pure Markdown writing fragments)',
-    order: 250,
-    requiresInitializedWorkspace: false,
-    workItemTargetKind: null,
-    keywords: ['writing-fragments', 'fragments', 'notes', '素材', '碎片', '写作'],
-    confusables: Object.freeze([
-      Object.freeze({
-        withSkill: 'paper-draft',
-        distinction: '写博客、科普或叙事长文用 writing-* 系列；写受冻结证据门禁约束的学术论文用 /paper-draft。',
-      }),
-    ]),
-  }),
-  Object.freeze({
-    name: 'writing-beats',
-    role: 'methodology',
-    invocationPolicy: 'user-only',
-    category: 'writing',
-    titleZh: '概念接地与节拍编排',
-    description: '围绕概念接地约束规划 2–3 条候选叙事节拍，先确立前提再推进论述 (Concept-grounded writing beats)',
-    order: 255,
-    requiresInitializedWorkspace: false,
-    workItemTargetKind: null,
-    keywords: ['writing-beats', 'beats', 'outline', '节拍', '大纲', '概念接地'],
-  }),
-  Object.freeze({
-    name: 'writing-shape',
-    role: 'methodology',
-    invocationPolicy: 'user-only',
-    category: 'writing',
-    titleZh: '长文成稿与润色',
-    description: '写前重读磁盘保留手改，按概念接地顺序把节拍塑形为完整 Markdown 文稿 (Shape draft preserving edits)',
-    order: 260,
-    requiresInitializedWorkspace: false,
-    workItemTargetKind: null,
-    keywords: ['writing-shape', 'essay', 'blog', '成稿', '长文'],
-  }),
 ]);
 
 /**
@@ -570,7 +529,7 @@ export function filterVisibleCatalogSkills(
 }
 
 /**
- * Build the effective skills catalog combining base 31 methodology + 5 research-action
+ * Build the effective skills catalog combining base 28 methodology + 5 research-action
  * skills with domain pack registered extensions, enforcing base symbol protection and
  * workspace visibility signals.
  */
@@ -586,7 +545,7 @@ export function buildEffectiveSkillsCatalog({
   for (const raw of Array.isArray(domainSkills) ? domainSkills : []) {
     if (!raw || typeof raw !== 'object' || typeof raw.name !== 'string') continue;
     const name = raw.name.trim().replace(/^\/+/, '');
-    if (!name || seen.has(name) || EXCLUDED_UPSTREAM_MISC_SKILLS.includes(name) || RETIRED_AUTOMATION_SKILLS.has(name.toLowerCase())) continue;
+    if (!name || seen.has(name) || EXCLUDED_UPSTREAM_MISC_SKILLS.includes(name) || RETIRED_SKILL_MESSAGES.has(name.toLowerCase())) continue;
     if (name.startsWith('ask-') && name !== 'ask-phytory') continue;
     seen.add(name);
     const role = raw.role === 'methodology' ? 'methodology' : 'research-action';
@@ -652,11 +611,11 @@ export function assertSkillInvocationAllowed({
       message: '目标技能名称为空，无法校验调用权。',
     };
   }
-  if (RETIRED_AUTOMATION_SKILLS.has(normalizedTarget)) {
+  if (RETIRED_SKILL_MESSAGES.has(normalizedTarget)) {
     return {
       allowed: false,
       code: 'RETIRED_SKILL',
-      message: `/${normalizedTarget} 已移除，百科读写由 /retro 保留。`,
+      message: `/${normalizedTarget} ${RETIRED_SKILL_MESSAGES.get(normalizedTarget)}`,
     };
   }
   if (normalizedTarget.startsWith('ask-') && normalizedTarget !== 'ask-phytory') {

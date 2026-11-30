@@ -1,0 +1,31 @@
+.wb-paper-gate-banner {
+  margin-top: 8px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.wb-paper-gate-banner.is-blocked {
+  border: 1px solid rgba(220, 38, 38, 0.5);
+  background: rgba(254, 242, 242, 0.96);
+  color: #7f1d1d;
+}
+
+.wb-paper-gate-title {
+  font-weight: 700;
+}
+
+.wb-paper-gate-reason {
+  margin: 0;
+  line-height: 1.45;
+}
+
+.wb-paper-gate-checklist {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 11px;
+  line-height: 1.45;
+}

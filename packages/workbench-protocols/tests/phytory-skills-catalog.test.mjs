@@ -33,14 +33,14 @@ for (const name of ['chief-of-staff', 'loop-me', 'software-factory']) {
   });
 }
 
-test('catalog includes 31 methodology skills plus 5 base research-action skills with zero HL/ask-hl/misc leakage', () => {
-  assert.equal(PHYTORY_METHODOLOGY_SKILLS.length, 31);
+test('catalog includes 28 methodology skills plus 5 base research-action skills with zero HL/ask-hl/misc leakage', () => {
+  assert.equal(PHYTORY_METHODOLOGY_SKILLS.length, 28);
   assert.equal(PHYTORY_RESEARCH_ACTION_SKILLS.length, 5);
-  assert.equal(PHYTORY_SKILLS_CATALOG.length, 36);
+  assert.equal(PHYTORY_SKILLS_CATALOG.length, 33);
 
   const directories = readdirSync(join(REPO_ROOT, '.dsh', 'skills'), { withFileTypes: true })
     .filter(entry => entry.isDirectory()).map(entry => entry.name).sort();
-  assert.equal(directories.length, 36);
+  assert.equal(directories.length, 33);
   assert.deepEqual(directories, PHYTORY_SKILLS_CATALOG.map(skill => skill.name).sort());
 
   const names = new Set();
@@ -202,4 +202,27 @@ test('every non-absorbed base catalog skill has a compliant .dsh/skills/<id>/SKI
     }
   }
   assert.deepEqual(missing, [], `missing .dsh/skills/<id>/SKILL.md for: ${missing.join(', ')}`);
+});
+
+for (const name of ['writing-fragments', 'writing-beats', 'writing-shape']) {
+  test(`retired /${name} directs users and agents to ordinary Markdown editing`, () => {
+    for (const invokedBy of ['user', 'skill', 'subagent', 'model']) {
+      const result = assertSkillInvocationAllowed({ targetSkill: `/${name.toUpperCase()}`, invokedBy });
+      assert.equal(result.allowed, false);
+      assert.equal(result.code, 'RETIRED_SKILL');
+      assert.match(result.message, /已移除，可直接用通用对话编辑你的 Markdown/);
+      assert.throws(() => guardSkillInvocation({ targetSkill: name, invokedBy }), { code: 'RETIRED_SKILL' });
+    }
+    assert.equal(getPhytorySkillMetadata(name), undefined);
+    for (const variant of [name, name.toUpperCase()]) {
+      assert.equal(buildEffectiveSkillsCatalog({ domainSkills: [{ name: variant }] }).some(skill => skill.name.toLowerCase() === name), false);
+    }
+  });
+}
+
+test('writing-for-agents remains a composable methodology skill', () => {
+  const skill = getPhytorySkillMetadata('writing-for-agents');
+  assert.equal(skill?.role, 'methodology');
+  assert.equal(skill?.invocationPolicy, 'composable');
+  assert.equal(assertSkillInvocationAllowed({ targetSkill: skill.name, invokedBy: 'skill' }).allowed, true);
 });
