@@ -1,4 +1,8 @@
-## Agent skills
+## Agent skills & repo layout
+
+- **Source roots** (search these directly; `workbench/` and `apps/desktop/` contain `node_modules/`): `workbench/src`, `workbench/dsh`, `apps/desktop/src`, `packages/workbench-protocols/src`, `pipeline`, `scripts`, `tests`.
+- **Runtime vs. agent skills**: `.dsh/skills/` holds Phytory end-user runtime skills, not coding-agent workflow skills.
+- **Secondary worktrees**: run `make worktree-deps` once inside a fresh `git worktree` / `Workspace: "share"` checkout to symlink `workbench/node_modules`, `apps/desktop/node_modules`, and `.venv` from the main checkout when lockfiles match.
 
 ### Issue tracker
 

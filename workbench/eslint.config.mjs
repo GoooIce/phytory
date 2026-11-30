@@ -1,6 +1,18 @@
 import tsParser from '@typescript-eslint/parser';
 import reactHooks from 'eslint-plugin-react-hooks';
 
+const coreSafetyRules = {
+  'no-constant-binary-expression': 'error',
+  'no-debugger': 'error',
+  'no-dupe-keys': 'error',
+  'no-duplicate-case': 'error',
+  'no-self-assign': 'error',
+  'no-self-compare': 'error',
+  'no-unreachable': 'error',
+  'use-isnan': 'error',
+  'valid-typeof': 'error',
+};
+
 export default [
   {
     files: ['src/**/*.{ts,tsx}'],
@@ -19,7 +31,22 @@ export default [
       'react-hooks': reactHooks,
     },
     rules: {
+      ...coreSafetyRules,
       'react-hooks/rules-of-hooks': 'error',
+      'react-hooks/exhaustive-deps': 'warn',
+    },
+  },
+  {
+    files: ['dsh/**/*.{js,mjs}'],
+    linterOptions: {
+      reportUnusedDisableDirectives: 'off',
+    },
+    languageOptions: {
+      ecmaVersion: 'latest',
+      sourceType: 'module',
+    },
+    rules: {
+      ...coreSafetyRules,
     },
   },
 ];

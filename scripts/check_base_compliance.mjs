@@ -3,9 +3,8 @@
  * Base OSS / IP / Domain-Isolation Compliance Gate (#328, D1).
  *
  * Gate membership:
- *   - Unit tests run in `make check-tooling` (and `make check-code`).
- *   - `make check-base-compliance` runs baseline reporting (`--report-only`) during
- *     D1/D2; strict mode (default exit 1 on violation) activates in D3 (`#330`).
+ *   - Runs in `make check-compliance` (and `make check`) as well as `.github/workflows/ci.yml`.
+ *   - Enforced strictly (exit 1 on any violation); pass `--report-only` for non-failing diagnostics.
  * Prerequisites:
  *   - `workbench/node_modules` (optional fallback for lockfile entries missing `license`)
  *   - `.venv/lib/python*\/site-packages` (optional METADATA license check)

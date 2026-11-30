@@ -10,10 +10,10 @@
   },
   "scripts": {
     "dev": "vite",
-    "lint": "eslint src",
+    "lint": "eslint src dsh",
     "build": "tsc --noEmit && vite build",
     "build:shell-css": "tailwindcss -i src/styles/shell-tailwind.css -o ../apps/desktop/shell/shell.css --minify",
-    "test": "node --test --test-concurrency=4 --test-timeout=30000 src/lib/*.test.ts src/lib/materials/*.test.ts src/lib/evidence/*.test.ts src/lib/figures/*.test.ts src/lib/academic/*.test.ts"
+    "test": "node --test --test-concurrency=4 --test-timeout=30000 \"src/**/*.test.ts\""
   },
   "dependencies": {
     "@copilotkit/react-core": "^1.90.2",

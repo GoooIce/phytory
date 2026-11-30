@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import { build } from 'esbuild';
-import { createRequire } from 'node:module';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { loadTsxHarness } from './test-tsx-ssr.ts';
 
 // Public React props are rendered without a DOM, server, host or agent call.
-const directory = await mkdtemp(join(tmpdir(), 'canvas-view-ui-'));
-after(() => rm(directory, { recursive: true, force: true }));
-const compiled = await build({
-  stdin: { contents: `
+const harness = await loadTsxHarness<{
+  forest: (figure: unknown) => string;
+  specimen: (answer: unknown, actions: unknown, relationIndex?: number) => string;
+}>({
+  resolveDir: import.meta.dirname,
+  sourcefile: 'canvas-view-ui-harness.tsx',
+  prefix: 'canvas-view-ui-',
+  contents: `
     import React from 'react';
     import {renderToStaticMarkup} from 'react-dom/server';
     import {EvidenceSpecimen} from '../evidence/EvidenceSpecimen.tsx';
@@ -25,22 +25,10 @@ const compiled = await build({
       return renderToStaticMarkup(<EvidenceSpecimen record={record}
         variant="full" actions={actions} relationIndex={relationIndex} onCopyCitation={()=>{}} onExport={()=>{}}/>);
     }
-`, resolveDir: import.meta.dirname, loader: 'tsx', sourcefile: 'canvas-view-ui-harness.tsx' },
-  bundle: true, write: false, format: 'cjs', platform: 'node', logLevel: 'silent',
-  define: { 'import.meta.env': '{}' }, loader: { '.css': 'text' },
-  plugins: [{ name: 'inline-styles', setup(api) {
-    api.onResolve({ filter: /\.css\?inline$/ }, args => ({ path: resolve(args.resolveDir, args.path.replace(/\?inline$/, '')), namespace: 'style-text' }));
-    api.onLoad({ filter: /.*/, namespace: 'style-text' }, async args => ({ contents: await readFile(args.path, 'utf8'), loader: 'text' }));
-  } }],
+`,
 });
-const entry = join(directory, 'render.cjs');
-await writeFile(entry, compiled.outputFiles[0].text);
-// A2UI declares custom-element subclasses on import. SSR never instantiates
-// them; provide only the platform constructor that Node does not expose.
-const htmlElement = Object.getOwnPropertyDescriptor(globalThis, 'HTMLElement');
-if (!htmlElement) Object.defineProperty(globalThis, 'HTMLElement', { configurable: true, value: class {} });
-after(() => { if (!htmlElement) Reflect.deleteProperty(globalThis, 'HTMLElement'); });
-const { specimen, forest } = createRequire(import.meta.url)(entry);
+after(() => harness.dispose());
+const { specimen, forest } = harness.exports;
 
 const answer = { answer_type: 'entity_relations', dataset_version: 'ds1', entity: { type: 'gene', id: 'G1' }, condition: 'ln',
   relations: ['M1', 'M2'].map((id, index) => ({ edge: { edge_id: `e${index + 1}`, src: { type: 'gene', id: 'G1' },
