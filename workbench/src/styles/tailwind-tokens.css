@@ -21,6 +21,7 @@
   /* Functional States */
   --color-status-ok: #1f6e50;
   --color-status-warn: #9a5b13;
+  --color-status-warn-hover: #78440c;
   --color-status-warn-tint: #fdf6ec;
   --color-status-danger: #a62626;
   --color-status-danger-tint: #fdf2f2;

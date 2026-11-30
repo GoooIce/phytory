@@ -179,10 +179,10 @@ export function placeCanvasNodes(nodes: WorkbenchNode[], edges: WorkbenchEdge[],
 }
 
 export interface MenuState {
-  kind: 'node' | 'pane';
+  kind: 'node';
   x: number;
   y: number;
-  nodeId: string | null;
+  nodeId: string;
 }
 
 export interface PdfHighlightTarget {
@@ -359,7 +359,7 @@ export interface WorkbenchState {
   requestFit: () => void;
   focusNode: (id: string, options?: { savedEvidence?: boolean; draftInput?: boolean; researchLocator?: ResearchLocatorNavigation; verificationVisit?: VerificationVisit; pdfHighlight?: PdfHighlightTarget }) => void;
   markFocusHandled: (nonce: number) => void;
-  openMenu: (kind: 'node' | 'pane', x: number, y: number, nodeId?: string | null) => void;
+  openMenu: (kind: 'node', x: number, y: number, nodeId: string) => void;
   closeMenu: () => void;
 
   record: () => void;
@@ -543,7 +543,7 @@ function removeNodes(state: WorkbenchState, targets: Set<string>, snapshotOverri
     nodes, edges, selectedIds, selectedId: primaryOf(selectedIds, state.selectedId),
     selectedEdgeId: state.selectedEdgeId !== null && edges.some(edge => edge.id === state.selectedEdgeId) ? state.selectedEdgeId : null,
     revision: state.revision + 1, dirty: true,
-    menu: state.menu?.nodeId !== null && state.menu?.nodeId !== undefined && targets.has(state.menu.nodeId) ? null : state.menu,
+    menu: state.menu !== null && targets.has(state.menu.nodeId) ? null : state.menu,
   };
 }
 
@@ -1147,7 +1147,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   markFocusHandled: (nonce) => set((state) => (
     nonce > state.focusHandledNonce ? { focusHandledNonce: nonce } : {}
   )),
-  openMenu: (kind, x, y, nodeId = null) => set({ menu: { kind, x, y, nodeId } }),
+  openMenu: (kind, x, y, nodeId) => set({ menu: { kind, x, y, nodeId } }),
   closeMenu: () => set({ menu: null }),
 
   record: () => set((state) => ({

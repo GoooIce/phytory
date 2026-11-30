@@ -44,6 +44,13 @@
       "title": "Phytory 禾络 - 工作台设置与本地诊断 (Workbench Settings & Diagnostics)",
       "width": "2560",
       "height": "3078"
+    },
+    "radial-wheel-v2": {
+      "id": "e10a38133e8c40bca5191c9b2abf7a47",
+      "name": "projects/6986398576035845283/screens/e10a38133e8c40bca5191c9b2abf7a47",
+      "title": "Phytory 禾络 - 画布空白处右键径向轮盘 (V2 三瓣浮动弧形)",
+      "width": "2560",
+      "height": "2048"
     }
   }
 }
