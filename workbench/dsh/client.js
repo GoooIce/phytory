@@ -258,7 +258,7 @@ window.__ModuleLoader__.load({
           workspaces: '工作区',
           search: '搜索画布或会话',
           navigation: '研究导航', expand: '展开侧边栏', collapse: '收起侧边栏',
-          home: '返回画布工作台', tools: '工具与管理', manage: '工作区管理',
+          home: '返回画布工作台', tools: '工具与管理', manage: '工作区管理', defaultBadge: '默认',
           objects: '研究对象', canvasTab: '画布', sessionTab: '会话记录',
           canvasSearch: '查找画布', sessionSearch: '搜索会话标题或内容',
           newCanvas: '新建画布', noCanvasMatch: '没有匹配的画布', saved: '已保存',
@@ -277,7 +277,7 @@ window.__ModuleLoader__.load({
           workspaces: 'Workspaces',
           search: 'Search canvases or sessions',
           navigation: 'Research navigation', expand: 'Expand sidebar', collapse: 'Collapse sidebar',
-          home: 'Back to canvas workbench', tools: 'Tools and management', manage: 'Workspace management',
+          home: 'Back to canvas workbench', tools: 'Tools and management', manage: 'Workspace management', defaultBadge: 'Default',
           objects: 'Research objects', canvasTab: 'Canvas', sessionTab: 'Session records',
           canvasSearch: 'Find a canvas', sessionSearch: 'Search session titles or content',
           newCanvas: 'New canvas', noCanvasMatch: 'No matching canvas', saved: 'Saved',
@@ -1149,6 +1149,16 @@ window.__ModuleLoader__.load({
 .dsh-td-sidebar.is-collapsed .dsh-td-sidebar-foot{margin-top:auto;width:100%;border:0}
 .dsh-td-sidebar.is-collapsed .dsh-td-sidebar-icon{margin:4px auto}
 .dsh-td-ws{position:relative;display:flex;flex-direction:column;gap:10px;height:100%;min-height:0;color:var(--dsw-alias-label-primary,inherit);font-size:13px;line-height:1.5}
+.dsh-td-ws-manage{flex:none;max-height:36vh;overflow-y:auto;scrollbar-width:thin;border:1px solid var(--td-line,#e4e2da);border-radius:8px;background:var(--td-card,#ffffff)}
+.dsh-td-ws-manage>summary{position:sticky;top:0;z-index:1;gap:8px;min-height:36px;padding:6px 8px;border-radius:7px;background:var(--td-card,#ffffff);color:var(--td-ink,#18181b);transition:background-color 140ms cubic-bezier(0.2,0,0,1)}
+.dsh-td-ws-manage>summary:hover{background:var(--td-hover,#f2f1ec)}
+.dsh-td-ws-manage>summary>svg{color:var(--td-muted,#52525b)}
+.dsh-td-ws-manage[data-has-default="true"]>summary>svg{color:var(--td-accent,#1f5e4b)}
+.dsh-td-ws-manage[open]>summary{border-bottom-left-radius:0;border-bottom-right-radius:0;border-bottom:1px solid var(--td-line,#e4e2da)}
+.dsh-td-ws-manage-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;font-weight:500}
+.dsh-td-ws-manage[data-has-default="false"] .dsh-td-ws-manage-label{color:var(--td-muted,#52525b)}
+.dsh-td-ws-manage>summary .dsh-td-chevron{margin-left:0;color:var(--td-muted,#52525b)}
+.dsh-td-ws-manage-body{display:flex;flex-direction:column;gap:2px;padding:6px}
 .dsh-td-ws-head{display:flex;align-items:center;justify-content:space-between;padding:0 4px}
 .dsh-td-ws-title{font-size:12px;font-weight:600}
 .dsh-td-ws-tabs{display:flex;gap:18px;padding:0 6px;border-bottom:1px solid var(--td-line,#e4e2da)}
@@ -1176,7 +1186,7 @@ window.__ModuleLoader__.load({
    survives a dark palette and a colour-blind reader. */
 .dsh-td-ws-row.is-active{font-weight:600;color:var(--td-accent,#1f5e4b)}
 .dsh-td-ws-row.is-active>svg{color:inherit}
-.dsh-td-ws-default-tag{flex:none;padding:1px 6px;border-radius:999px;background:#eef5f2;color:#17493a;border:1px solid #c6ddd4;font-size:10.5px;font-weight:600;line-height:1.4}
+.dsh-td-ws-default-tag{flex:none;padding:1px 6px;border-radius:999px;background:var(--td-badge-bg,#eef5f2);color:var(--td-badge-ink,#17493a);border:1px solid var(--td-badge-border,#c6ddd4);font-size:10.5px;font-weight:600;line-height:1.4}
 .dsh-td-ws-dot{flex:none;width:6px;height:6px;border-radius:50%;background:#cbc8bc}
 .dsh-td-ws-row.is-active .dsh-td-ws-dot{background:var(--td-accent,#1f5e4b)}
 .dsh-td-ws-label{min-width:0;overflow:hidden;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.55}
@@ -1218,9 +1228,9 @@ window.__ModuleLoader__.load({
 .dsh-td-ws-dialog-actions button{padding:4px 8px;border:1px solid var(--dsw-alias-border-l4,#e5e1da);border-radius:var(--dsw-radius-sm,6px);background:transparent;color:inherit;font:inherit;cursor:pointer}
 .dsh-td-ws-dialog-actions button.is-primary{border-color:var(--td-accent,#1f5e4b);background:var(--td-accent,#1f5e4b);color:#ffffff}
 .dsh-td-ws-dialog-actions button.is-danger{border-color:#a62626;color:#a62626}
-@media(prefers-reduced-motion:reduce){.dsh-td-chevron,.dsh-td-sidebar-brand-btn,.dsh-td-sidebar-return{transition:none!important}}
-.dsh-td-sidebar{--td-accent:#1f5e4b;--td-selection:#eef5f2;--td-surface:#faf9f6;--td-return-border:#c6ddd4;--td-return-ink:#17493a;--td-return-hover:#e2efe9;background:var(--td-surface)}
-[data-ds-dark-theme] .dsh-td-sidebar{--td-ink:#f4f4f5;--td-muted:#a1a1aa;--td-line:#2e2e32;--td-hover:#27272a;--td-accent:#7ec4ac;--td-selection:#1f2e29;--td-return-border:#2d4a40;--td-return-ink:#7ec4ac;--td-return-hover:#263b34;--td-surface:var(--dsw-specific-sidebar-fill,#18181b)}
+@media(prefers-reduced-motion:reduce){.dsh-td-chevron,.dsh-td-sidebar-brand-btn,.dsh-td-sidebar-return,.dsh-td-ws-manage>summary{transition:none!important}}
+.dsh-td-sidebar{--td-accent:#1f5e4b;--td-selection:#eef5f2;--td-surface:#faf9f6;--td-card:#ffffff;--td-badge-bg:#eef5f2;--td-badge-ink:#17493a;--td-badge-border:#c6ddd4;--td-return-border:#c6ddd4;--td-return-ink:#17493a;--td-return-hover:#e2efe9;background:var(--td-surface)}
+[data-ds-dark-theme] .dsh-td-sidebar{--td-ink:#f4f4f5;--td-muted:#a1a1aa;--td-line:#2e2e32;--td-hover:#27272a;--td-accent:#7ec4ac;--td-selection:#1f2e29;--td-card:#202024;--td-badge-bg:#1f2e29;--td-badge-ink:#7ec4ac;--td-badge-border:#2d4a40;--td-return-border:#2d4a40;--td-return-ink:#7ec4ac;--td-return-hover:#263b34;--td-surface:var(--dsw-specific-sidebar-fill,#18181b)}
 `
 
       // Keep the host layout/account services, while owning the visible shell.
@@ -1356,6 +1366,7 @@ window.__ModuleLoader__.load({
         const [wsRenaming, setWsRenaming] = React.useState(null)
         const [wsAskDelete, setWsAskDelete] = React.useState(null)
         const [wsNote, setWsNote] = React.useState(null)
+        const [wsManageOpen, setWsManageOpen] = React.useState(false)
         const [defaultWorkspaceId, setDefaultWorkspaceId] = React.useState(null)
 
         React.useEffect(() => {
@@ -1998,7 +2009,7 @@ window.__ModuleLoader__.load({
               },
                 h(SidebarIcon, { name: 'folder', size: 16 }),
                 h('span', { className: 'dsh-td-ws-label' }, workspace.title),
-                isDefault ? h('span', { className: 'dsh-td-ws-default-tag', 'data-td-workspace-default': '' }, '默认') : null,
+                isDefault ? h('span', { className: 'dsh-td-ws-default-tag', 'data-td-workspace-default': '' }, tWorkbench('defaultBadge')) : null,
                 h('span', { className: 'dsh-td-ws-badge', 'data-td-workspace-count': '' }, String((workspace.sessionIds ?? []).length))),
             h('button', {
               type: 'button',
@@ -2144,7 +2155,45 @@ window.__ModuleLoader__.load({
             }
           }
         }
+        const defaultWorkspace = defaultWorkspaceId
+          ? workspaceItems.find((workspace) => workspace.workspaceId === defaultWorkspaceId) ?? null
+          : null
+        const workspaceSummaryLabel = defaultWorkspace
+          ? (defaultWorkspace.title?.trim() || defaultWorkspace.workspaceId)
+          : tWorkbench('manage')
         return h('section', { className: 'dsh-td-ws', 'data-td-workspaces': '', 'data-td-browser-view': browserView },
+          h('details', {
+            className: 'dsh-td-sidebar-disclosure dsh-td-ws-manage',
+            'data-td-workspace-management': '',
+            'data-has-default': defaultWorkspace !== null ? 'true' : 'false',
+            open: wsManageOpen,
+            onToggle: (event) => setWsManageOpen(event.currentTarget.open),
+          },
+            h('summary', { title: workspaceSummaryLabel },
+              h(SidebarIcon, { name: 'folder', size: 16 }),
+              h('span', {
+                className: 'dsh-td-ws-manage-label',
+                'data-td-workspace-summary-label': '',
+                title: workspaceSummaryLabel,
+              }, workspaceSummaryLabel),
+              defaultWorkspace
+                ? h('span', { className: 'dsh-td-ws-default-tag', 'data-td-workspace-summary-default': '' }, tWorkbench('defaultBadge'))
+                : null,
+              h('span', { className: 'dsh-td-chevron' }, h(SidebarIcon, { name: 'chevron', size: 14 }))),
+            h('div', { className: 'dsh-td-ws-manage-body' },
+              h('button', {
+                type: 'button',
+                className: 'dsh-td-ws-add',
+                'data-td-workspace-add': '',
+                onClick: () => { void addWorkspace() },
+              }, '＋ 添加工作区…'),
+              workspaceItems.map((workspace) => renderWorkspace(workspace)),
+              wsNote === null ? null : h('div', {
+                className: 'dsh-td-ws-note' + (wsNote.kind === 'error' ? ' is-error' : ''),
+                role: wsNote.kind === 'error' ? 'alert' : 'status',
+                'data-td-workspace-note': '',
+              }, wsNote.text)),
+          ),
           h('div', { className: 'dsh-td-ws-tabs', role: 'tablist', 'aria-label': tWorkbench('objects'),
             onKeyDown: (event) => {
               if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
@@ -2284,22 +2333,6 @@ window.__ModuleLoader__.load({
               }, showArchived ? '▾' : '▸', `已归档 (${archivedRows.length})`)),
             showArchived ? visibleArchived.map((session) => renderSession(session, true)) : null,
             ),
-          ),
-          h('details', { className: 'dsh-td-sidebar-disclosure', 'data-td-workspace-management': '' },
-            h('summary', {}, h(SidebarIcon, { name: 'folder', size: 16 }), tWorkbench('manage'),
-              h('span', { className: 'dsh-td-chevron' }, h(SidebarIcon, { name: 'chevron', size: 14 }))),
-            h('button', {
-              type: 'button',
-              className: 'dsh-td-ws-add',
-              'data-td-workspace-add': '',
-              onClick: () => { void addWorkspace() },
-            }, '＋ 添加工作区…'),
-            workspaceItems.map((workspace) => renderWorkspace(workspace)),
-            wsNote === null ? null : h('div', {
-              className: 'dsh-td-ws-note' + (wsNote.kind === 'error' ? ' is-error' : ''),
-              role: wsNote.kind === 'error' ? 'alert' : 'status',
-              'data-td-workspace-note': '',
-            }, wsNote.text),
           ),
           archiveAsk === null ? null : h('div', {
             className: 'dsh-td-ws-dialog',
