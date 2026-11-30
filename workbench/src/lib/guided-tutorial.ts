@@ -1,4 +1,5 @@
-import type { WorkbenchGraph } from './types.js';
+import type { WorkbenchEdge, WorkbenchGraph, WorkbenchNode, WorkbenchNodeData } from './model.ts';
+import type { SavedCanvasView } from './canvas-composed-view.ts';
 
 export interface GuidedTutorialStep {
   readonly id: string;
@@ -13,19 +14,19 @@ export const GUIDED_TUTORIAL_STEPS: readonly GuidedTutorialStep[] = [
     id: 'step-1',
     title: '思维提问与分支',
     landmarkNodeId: 'tut-frame-1',
-    description: '在空白处双击或右键新建对话，沿节点继续追问或分叉对比不同模型。',
+    description: '在空白处右键或点击「新建对话」开始提问；顶栏切换全局默认模型，右键单卡可按需覆盖模型以做分支对比。',
   },
   {
     id: 'step-2',
     title: '材料导入与连线引用',
     landmarkNodeId: 'tut-frame-2',
-    description: '将本地便签、文档或表格拖入画布，连线即可作为对话上下文，点击底部「基于此材料提问」快速发起追问。',
+    description: '将本地便签、文档或表格拖入画布，连线即可作为对话上下文；点击材料卡底部「基于此材料提问」可快速发起关联追问。',
   },
   {
     id: 'step-3',
     title: '区域框与语义缩放',
     landmarkNodeId: 'tut-frame-3',
-    description: '用区域框归纳主题；缩小时自动切换为概览档聚焦全局结构，放大回到工作档精读正文。',
+    description: '用区域框归纳主题并成组拖拽；缩放画布时自动在「工作档」与「概览档」之间平滑切换，全局结构一目了然。',
     recommendedZoom: 0.55,
   },
   {
@@ -36,210 +37,218 @@ export const GUIDED_TUTORIAL_STEPS: readonly GuidedTutorialStep[] = [
   },
 ];
 
-export function buildGuidedTutorialGraph(): WorkbenchGraph {
+const ISO = '2026-01-01T00:00:00.000Z';
+
+function makeTutorialNode(
+  id: string,
+  kind: WorkbenchNodeData['kind'],
+  position: { x: number; y: number },
+  overrides: Partial<WorkbenchNodeData> & { width?: number; height?: number },
+): WorkbenchNode {
+  const { width, height, ...dataOverrides } = overrides;
   return {
-    nodes: [
-      // Frame 1
-      {
-        id: 'tut-frame-1',
-        type: 'frame',
-        title: '1. 思维提问与分支',
-        x: 80,
-        y: 80,
-        width: 440,
-        height: 320,
-        data: {
-          color: 'emerald',
-          collapsed: false,
-        },
-      },
-      {
-        id: 'tut-node-1-root',
-        type: 'thought',
-        title: '如何开始第一段对话？',
-        x: 110,
-        y: 140,
-        width: 380,
-        height: 120,
-        data: {
-          prompt: '请介绍本工作台的核心设计理念。',
-          response: '本工作台通过无限画布、结构化连线与多模型调度，帮助您将灵感编排为结构化成果。',
-          dshModel: 'harness/agent/standard',
-          dshTurnState: 'success',
-        },
-      },
-      {
-        id: 'tut-node-1-branch',
-        type: 'thought',
-        title: '多模型对比追问',
-        x: 110,
-        y: 280,
-        width: 380,
-        height: 100,
-        data: {
-          prompt: '请用深度推理模型对比不同方案的性能边界。',
-          response: '深度推理模型已介入，当前分支可独立对比不同参数与架构的收益。',
-          dshModel: 'harness/agent/deepseek-r1',
-          dshTurnState: 'success',
-        },
-      },
+    id,
+    position,
+    ...(width !== undefined ? { width } : {}),
+    ...(height !== undefined ? { height } : {}),
+    data: {
+      kind,
+      question: '',
+      response: '',
+      summary: '',
+      topic: '',
+      branchContext: '',
+      instruction: '',
+      linkTitle: '',
+      linkUrl: '',
+      attachmentNames: [],
+      tokenCount: 120,
+      highlightCount: 0,
+      highlights: [],
+      isRoot: false,
+      isBranch: false,
+      isEvaluator: false,
+      isCollapsed: false,
+      archived: false,
+      importSource: false,
+      frameColor: 'neutral',
+      frameCarry: true,
+      evidence: null,
+      evidenceSummary: '',
+      createdAt: ISO,
+      modifiedAt: ISO,
+      ...dataOverrides,
+    },
+  };
+}
 
-      // Frame 2
-      {
-        id: 'tut-frame-2',
-        type: 'frame',
-        title: '2. 材料导入与连线引用',
-        x: 560,
-        y: 80,
-        width: 440,
-        height: 320,
-        data: {
-          color: 'blue',
-          collapsed: false,
-        },
-      },
-      {
-        id: 'tut-node-2-material',
-        type: 'content',
-        title: '参考材料：API规范速查.md',
-        x: 590,
-        y: 140,
-        width: 380,
-        height: 110,
-        data: {
-          contentType: 'markdown',
-          workspacePath: 'docs/api-spec.md',
-          contentSummary: '包含接口契约、鉴权标头与流式响应规范。',
-        },
-      },
-      {
-        id: 'tut-node-2-question',
-        type: 'thought',
-        title: '基于材料的定向提问',
-        x: 590,
-        y: 270,
-        width: 380,
-        height: 110,
-        data: {
-          prompt: '请总结上方材料中的鉴权要点。',
-          response: '鉴权统一采用 Bearer Token 并在请求头携带。',
-          dshTurnState: 'success',
-        },
-      },
+function makeTutorialEdge(
+  id: string,
+  source: string,
+  target: string,
+  overrides: Partial<WorkbenchEdge['data']> = {},
+): WorkbenchEdge {
+  return {
+    id,
+    source,
+    target,
+    data: {
+      isCrossLink: false,
+      isWatch: false,
+      isBranchFromSelection: false,
+      ...overrides,
+    },
+  };
+}
 
-      // Frame 3
+function makeTutorialComposedView(): SavedCanvasView {
+  return {
+    version: 1,
+    mode: 'static',
+    projectId: 'guided-tutorial',
+    ownerNodeId: 'tut-node-4-thought',
+    viewId: 'tut-composed-overview',
+    declarations: [
       {
-        id: 'tut-frame-3',
-        type: 'frame',
-        title: '3. 区域框与语义缩放',
-        x: 80,
-        y: 440,
-        width: 440,
-        height: 320,
-        data: {
-          color: 'amber',
-          collapsed: false,
-        },
-      },
-      {
-        id: 'tut-node-3-cluster-a',
-        type: 'thought',
-        title: '主题模块 A：架构定义',
-        x: 110,
-        y: 500,
-        width: 380,
-        height: 110,
-        data: {
-          prompt: '定义领域模型边界。',
-          response: '模块职责清晰，支持按语义缩放查看全景。',
-          dshTurnState: 'success',
-        },
-      },
-      {
-        id: 'tut-node-3-cluster-b',
-        type: 'thought',
-        title: '主题模块 B：验证契约',
-        x: 110,
-        y: 630,
-        width: 380,
-        height: 110,
-        data: {
-          prompt: '设定测试门禁。',
-          response: '自动化门禁全绿，支持快速演练。',
-          dshTurnState: 'success',
-        },
-      },
-
-      // Frame 4
-      {
-        id: 'tut-frame-4',
-        type: 'frame',
-        title: '4. /技能、升格与组合视图',
-        x: 560,
-        y: 440,
-        width: 440,
-        height: 320,
-        data: {
-          color: 'purple',
-          collapsed: false,
-        },
-      },
-      {
-        id: 'tut-node-4-composed',
-        type: 'content',
-        title: '组合视图：多维结构报告',
-        x: 590,
-        y: 500,
-        width: 380,
-        height: 230,
-        data: {
-          contentType: 'researchView',
-          canvasResearchView: {
-            version: 1,
-            mode: 'static',
-            title: '多维结构报告',
-            blocks: [
-              {
-                kind: 'summary',
-                title: '核心结论摘要',
-                markdown: '本组合视图聚合了多路模型推理与校验结果，支持一键审阅。',
-              },
-              {
-                kind: 'checklist',
-                title: '验收检查单',
-                payload: {
-                  items: [
-                    { text: '领域中立无污染', checked: true },
-                    { text: '只读导览不落盘', checked: true },
-                    { text: '组合视图块渲染通过', checked: true },
-                  ],
-                },
-              },
-            ],
-          },
+        nodeId: 'tut-node-4-thought',
+        attemptId: 'tut-attempt-1',
+        sessionId: 'tut-session-1',
+        requestId: 'tut-node-4-thought',
+        userMessageId: 'tut-msg-1',
+        turn: 1,
+        turnSeq: 1,
+        callId: 'tut-call-1',
+        callSeq: 1,
+        resultSeq: 2,
+        declaration: {
+          view_id: 'tut-composed-overview',
+          layout: 'column',
+          components: [
+            {
+              id: 'tut-block-summary',
+              kind: 'summary',
+              source: { type: 'inline' },
+              title: '核心结论摘要',
+              markdown: '组合视图节点将多块结构化结果集中呈现于画布，区块顺序与撤下操作统一收纳在右侧详情抽屉。',
+            },
+            {
+              id: 'tut-block-checklist',
+              kind: 'checklist',
+              source: { type: 'inline' },
+              title: '工作台实践清单',
+              markdown: '- 已完成主线提问与多模型分支对比\n- 已通过材料连线注入本地参考文档\n- 已明确组合视图为只读投影，追问自动溯源底层源节点',
+            },
+          ],
         },
       },
     ],
-    edges: [
-      {
-        id: 'tut-edge-1',
-        sourceId: 'tut-node-1-root',
-        targetId: 'tut-node-1-branch',
-        label: '分支追问',
-      },
-      {
-        id: 'tut-edge-2',
-        sourceId: 'tut-node-2-material',
-        targetId: 'tut-node-2-question',
-        label: '引用材料',
-      },
-      {
-        id: 'tut-edge-3',
-        sourceId: 'tut-node-3-cluster-a',
-        targetId: 'tut-node-3-cluster-b',
-        label: '协同推进',
-      },
-    ],
-    viewport: { x: 0, y: 0, zoom: 0.8 },
+  };
+}
+
+export function buildGuidedTutorialGraph(): WorkbenchGraph {
+  const nodes: WorkbenchNode[] = [
+    // Step 1: 思维提问与分支
+    makeTutorialNode('tut-frame-1', 'frame', { x: 40, y: 40 }, {
+      width: 520,
+      height: 520,
+      frameColor: 'neutral',
+      question: '1. 思维提问与分支',
+    }),
+    makeTutorialNode('tut-node-1-root', 'thought', { x: 80, y: 110 }, {
+      isRoot: true,
+      question: '如何整理当前缓存层的失效边界与重试策略？',
+      response: '建议按三层边界拆分：内存热缓存采用短 TTL，本地 WAL 负责写入缓冲，对象存储作为冷备兜底。',
+      summary: '三层缓存边界与重试分层建议。',
+      topic: '缓存策略',
+      dshTurnState: 'completed',
+    }),
+    makeTutorialNode('tut-node-1-branch', 'thought', { x: 80, y: 340 }, {
+      isBranch: true,
+      question: '换用深度推理模型评估高并发锁冲突风险',
+      response: '右键单卡可临时覆盖本节点模型，与主线并行对比不同模型的推理深度，并在卡头以轻量徽章标明覆盖。',
+      summary: '单卡覆盖模型进行分支对比。',
+      topic: '并发评估',
+      dshModel: 'harness/agent/deepseek-r1',
+      dshTurnState: 'completed',
+    }),
+
+    // Step 2: 材料导入与连线引用
+    makeTutorialNode('tut-frame-2', 'frame', { x: 620, y: 40 }, {
+      width: 520,
+      height: 520,
+      frameColor: 'blue',
+      question: '2. 材料导入与连线引用',
+    }),
+    makeTutorialNode('tut-node-2-note', 'note', { x: 660, y: 110 }, {
+      question: '# 接口契约速查\n- 鉴权统一使用本地令牌\n- 超时默认 30s，失败自动指数退避',
+      topic: '参考便签',
+      width: 440,
+      height: 170,
+    }),
+    makeTutorialNode('tut-node-2-question', 'thought', { x: 660, y: 330 }, {
+      isBranch: true,
+      question: '结合上方接口契约，梳理最容易漏测的边界场景',
+      response: '拖入便签、文档或 CSV 表格后，连线即可自动成为提问上下文；也可点击材料卡底部「基于此材料提问」一键拉起追问。',
+      summary: '连线引用本地材料发起定向追问。',
+      topic: '材料追问',
+      dshTurnState: 'completed',
+    }),
+
+    // Step 3: 区域框与语义缩放
+    makeTutorialNode('tut-frame-3', 'frame', { x: 40, y: 620 }, {
+      width: 520,
+      height: 460,
+      frameColor: 'amber',
+      question: '3. 区域框与语义缩放',
+    }),
+    makeTutorialNode('tut-node-3-cluster-a', 'thought', { x: 80, y: 690 }, {
+      question: '阶段一：架构边界定稿',
+      response: '将相关节点归入同一区域框，开启携带开关后可整组移动；缩小画布时区域框标题自动抬升为空间地标。',
+      summary: '区域框归纳与概览档地标。',
+      topic: '架构定稿',
+      dshTurnState: 'completed',
+    }),
+    makeTutorialNode('tut-node-3-cluster-b', 'thought', { x: 80, y: 890 }, {
+      isBranch: true,
+      question: '阶段二：确定性门禁与验收',
+      response: '在概览档快速浏览拓扑全局，放大回到工作档即可精读正文或点击「详情 / 全屏」深入审阅。',
+      summary: '双档语义缩放与精读入口。',
+      topic: '验收门禁',
+      dshTurnState: 'completed',
+    }),
+
+    // Step 4: /技能、升格与组合视图
+    makeTutorialNode('tut-frame-4', 'frame', { x: 620, y: 620 }, {
+      width: 520,
+      height: 520,
+      frameColor: 'neutral',
+      question: '4. /技能、升格与组合视图',
+    }),
+    makeTutorialNode('tut-node-4-thought', 'thought', { x: 660, y: 690 }, {
+      question: '/to-spec 将当前讨论沉淀为可验收规格并生成组合视图',
+      response: '输入 / 可调用方法论与专项技能；右键任意思维节点可显式升格为工作项，保留原探索分支与溯源边。',
+      summary: '斜杠技能与显式升格入口。',
+      topic: '技能编排',
+      dshTurnState: 'completed',
+    }),
+    makeTutorialNode('tut-node-4-composed', 'thought', { x: 660, y: 890 }, {
+      question: '架构评审组合视图',
+      topic: '组合视图',
+      canvasResearchView: makeTutorialComposedView(),
+    }),
+  ];
+
+  const edges: WorkbenchEdge[] = [
+    makeTutorialEdge('tut-edge-1', 'tut-node-1-root', 'tut-node-1-branch'),
+    makeTutorialEdge('tut-edge-2', 'tut-node-2-note', 'tut-node-2-question', { isCrossLink: true }),
+    makeTutorialEdge('tut-edge-3', 'tut-node-3-cluster-a', 'tut-node-3-cluster-b'),
+    makeTutorialEdge('tut-edge-4', 'tut-node-4-thought', 'tut-node-4-composed', { isCrossLink: true }),
+  ];
+
+  return {
+    nodes,
+    edges,
+    source: 'corpus',
+    corpusId: 'guided-tutorial',
   };
 }

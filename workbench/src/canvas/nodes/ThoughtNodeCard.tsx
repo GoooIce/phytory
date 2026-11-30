@@ -53,12 +53,9 @@ import { InlineSessionQaCard } from '../InlineSessionQaCard.tsx';
 import { DomainModelReceiptStrip } from '../DomainModelReceiptStrip.tsx';
 import { SmartZoneBadge } from '../SmartZoneBadge.tsx';
 import { PhaseBoundaryBar } from '../PhaseBoundaryBar.tsx';
-import { SessionToSpecInlineTrigger } from '../PhytorySpecHandoffPanel.tsx';
 import { PaperDraftGateBanner } from '../PaperDraftGateBanner.tsx';
 import { WaitWhatInlineBox } from '../WaitWhatInlineBox.tsx';
 import { HandoffPanel } from '../HandoffPanel.tsx';
-import { createHandoffPacketApi, requestWaitWhat } from '../../lib/phytory-handoff-client.ts';
-import { inheritedCanvasWorkspace } from '../../lib/canvas-workspace-selection.ts';
 import {
   collectAdoptedDomainProposals,
   markDomainReceiptUndone,
@@ -107,8 +104,6 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const sessionId = data.researchSessionId;
   const probe = useWorkbench((state) => (sessionId === undefined ? null : state.sessionProbe[sessionId] ?? null));
   const [importing, setImporting] = useState(false);
-  const [waitWhatBusy, setWaitWhatBusy] = useState(false);
-  const [handoffBusy, setHandoffBusy] = useState(false);
   const notify = useWorkbench((state) => state.notify);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const updateNodeData = useWorkbench((state) => state.updateNodeData);

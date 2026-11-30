@@ -1,5 +1,5 @@
 import React from 'react';
-import { GUIDED_TUTORIAL_STEPS } from '../lib/guided-tutorial.js';
+import { GUIDED_TUTORIAL_STEPS } from '../lib/guided-tutorial.ts';
 
 export interface GuidedTutorialStepperProps {
   readonly tutorialActive: boolean;

@@ -35,6 +35,9 @@ import { PhytoryRouterCard } from './PhytoryRouterCard.tsx';
 import { SessionQaDrawerHistory } from './InlineSessionQaCard.tsx';
 import { SmartZoneBadge } from './SmartZoneBadge.tsx';
 import { DeliveryBriefDrawerPanel } from './PhytoryReviewDeliveryPanel.tsx';
+import { CanvasComposedViewControls } from './CanvasComposedViewControls.tsx';
+import { savedCanvasView } from '../lib/canvas-composed-view.ts';
+import { inheritedCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
 import { SessionToSpecInlineTrigger } from './PhytorySpecHandoffPanel.tsx';
 import { DiagnosticLoopCard } from './nodes/DiagnosticLoopCard.tsx';
 import { createHandoffPacketApi, requestWaitWhat } from '../lib/phytory-handoff-client.ts';
@@ -416,6 +419,10 @@ export function CanvasRightDrawer({
           <CanvasExecutionPanel />
         ) : (
           <div style={{ display: 'grid', gap: 12, minWidth: 0 }}>
+            {(() => {
+              const savedComposed = savedCanvasView(node.data.canvasResearchView);
+              return savedComposed ? <CanvasComposedViewControls nodeId={node.id} view={savedComposed} /> : null;
+            })()}
             {node.data.revisionInvarianceCheck ? (
               <RevisionInvarianceBanner nodeId={node.id} check={node.data.revisionInvarianceCheck} variant="drawer" />
             ) : null}
@@ -561,7 +568,7 @@ export function CanvasRightDrawer({
                 <ArtifactPathChips sourceNodeId={node.id} artifacts={standaloneArtifacts} variant="drawer" />
               </section>
             ) : null}
-            {node.type === 'thought' || node.data.kind === undefined ? (
+            {node.data.kind === 'thought' && !node.data.workItemProjection && !node.data.canvasResearchView ? (
               <ThoughtDrawerActions node={node} readOnly={readOnly} notify={notify} />
             ) : null}
             {node.data.workItemProjection ? (

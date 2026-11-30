@@ -1,4 +1,4 @@
-import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useContext, useMemo, useRef, useState } from 'react';
 import { z } from 'zod';
 import {
   CopilotSurface,
@@ -14,7 +14,6 @@ import {
   SurfaceCatalog,
   createResearchPreviewProcessor,
   researchPreviewVersion as version,
-  type SurfaceModel,
 } from '../lib/research-preview-surface.ts';
 import { useWorkbench } from '../store.ts';
 import { executionKey, useCanvasExecutions } from '../lib/canvas-execution.ts';
@@ -30,10 +29,12 @@ import { useCurrentRelationReading } from '../evidence/CurrentRelationReading.ts
 import { EvidenceSpecimen } from '../evidence/EvidenceSpecimen.tsx';
 import { ForestPlot } from '../figures/ForestPlot.tsx';
 import { CanvasResearchSurface, CriterionExcerptAction } from './CanvasResearchSurface.tsx';
-import { CanvasComposedViewControls } from './CanvasComposedViewControls.tsx';
 import { CanvasViewComparison } from './CanvasViewComparison.tsx';
 import { ResearchVerificationBranch } from './ResearchVerificationBranch.tsx';
 import { ResearchPreview } from './ResearchPreview.tsx';
+import { CardFullscreenModal } from './CardFullscreenModal.tsx';
+import { SafeMarkdownView } from './materials/SafeMarkdownView.tsx';
+import { useDomainComposedViewBlocks } from '../lib/domain-extensions.ts';
 import type { WorkbenchCardProps } from './types.ts';
 import { useZoomTier } from '../lib/use-zoom-tier.ts';
 import { Icon } from './icons.tsx';
@@ -225,12 +226,117 @@ function PresetReading({ slot, ownerKey }: { slot: Slot; ownerKey: string }) {
     preset={preset === 'InvestigationPreview' ? undefined : preset} actions={component.actions} />;
 }
 
+function GenericTableBlock({ markdown, payload }: { markdown?: string; payload?: unknown }) {
+  const tableData = payload && typeof payload === 'object' && !Array.isArray(payload)
+    ? payload as { columns?: unknown; rows?: unknown }
+    : null;
+  const columns = Array.isArray(tableData?.columns) ? tableData.columns.map(String) : [];
+  const rows = Array.isArray(tableData?.rows)
+    ? tableData.rows.filter(Array.isArray).map((row) => row.map(String))
+    : [];
+  if (columns.length > 0) {
+    return (
+      <div className="wb-table-preview-wrap" data-composed-table="">
+        <table>
+          <thead>
+            <tr>{columns.map((col, idx) => <th key={idx}>{col}</th>)}</tr>
+          </thead>
+          <tbody>
+            {rows.map((row, rIdx) => (
+              <tr key={rIdx}>{columns.map((_, cIdx) => <td key={cIdx}>{row[cIdx] ?? ''}</td>)}</tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
+  }
+  if (markdown) return <SafeMarkdownView text={markdown} />;
+  return <p role="status">暂无可展示的表格内容。</p>;
+}
+
+function GenericChecklistBlock({ markdown, payload }: { markdown?: string; payload?: unknown }) {
+  const listData = payload && typeof payload === 'object' && !Array.isArray(payload)
+    ? payload as { items?: unknown }
+    : null;
+  const items = Array.isArray(listData?.items)
+    ? listData.items.filter((item): item is { label: string; checked?: boolean } =>
+      Boolean(item && typeof item === 'object' && typeof (item as { label?: unknown }).label === 'string'))
+    : [];
+  if (items.length > 0) {
+    return (
+      <ul className="wb-composed-checklist" data-composed-checklist="">
+        {items.map((item, idx) => (
+          <li key={idx} data-checked={item.checked ? 'true' : 'false'}>
+            <span aria-hidden="true">{item.checked ? '✓' : '○'}</span> {item.label}
+          </li>
+        ))}
+      </ul>
+    );
+  }
+  if (markdown) return <SafeMarkdownView text={markdown} />;
+  return <p role="status">暂无清单项。</p>;
+}
+
+function ExtensionBlock({ component, material }: { component: Extract<CanvasViewComponent, { kind: 'extension' }>; material: CanvasViewMaterial }) {
+  const blocks = useDomainComposedViewBlocks();
+  const readOnly = useWorkbench(state => state.readOnly);
+  const descriptor = blocks.find((entry) => entry.extensionType === component.extension_type);
+  if (descriptor) {
+    const Renderer = descriptor.component;
+    return (
+      <Renderer
+        id={component.id}
+        kind={component.kind}
+        title={component.title ?? material.title}
+        markdown={component.markdown ?? material.markdown}
+        source={component.source}
+        payload={component.payload ?? material.payload}
+        readOnly={readOnly}
+      />
+    );
+  }
+  const fallbackText = component.markdown || material.markdown || `扩展区块「${component.extension_type}」尚未注册，已安全回退为文本摘要。`;
+  return (
+    <div data-composed-fallback="markdown" data-composed-extension-type={component.extension_type}>
+      <SafeMarkdownView text={fallbackText} />
+    </div>
+  );
+}
+
 function MaterialReading({ slot }: { slot: Slot }) {
   const { component, material } = slot;
   const owner = useContext(Owner)!;
   if (material.issue) return <p role="status" data-view-material-issue="">{material.issue}</p>;
   const key = JSON.stringify([owner.view.projectId, owner.view.viewId, owner.receipt.callId, component.id, material.nodeId]);
   switch (component.kind) {
+    case 'summary':
+      return <div data-composed-summary="">
+        {component.markdown || material.markdown
+          ? <SafeMarkdownView text={component.markdown || material.markdown || ''} />
+          : <p>{material.status ?? '暂无摘要正文。'}</p>}
+      </div>;
+    case 'table':
+      return <GenericTableBlock markdown={component.markdown ?? material.markdown} payload={component.payload ?? material.payload} />;
+    case 'chart': {
+      if (material.record) {
+        const figure = canvasViewFigure(material.record);
+        if ('plot' in figure && figure.plot) return <ForestPlot rows={figure.plot.rows} title={figure.plot.title} />;
+      }
+      if (component.markdown || material.markdown) {
+        return <SafeMarkdownView text={component.markdown || material.markdown || ''} />;
+      }
+      return <p role="status">{material.status ?? '图表摘要已就绪，打开详情抽屉查看完整数据。'}</p>;
+    }
+    case 'checklist':
+      return <GenericChecklistBlock markdown={component.markdown ?? material.markdown} payload={component.payload ?? material.payload} />;
+    case 'delivery_brief':
+      return <div data-composed-delivery-brief="">
+        {component.markdown || material.markdown
+          ? <SafeMarkdownView text={component.markdown || material.markdown || ''} />
+          : <p>{material.status ?? '交付证据摘要已关联，打开详情抽屉审阅完整内容。'}</p>}
+      </div>;
+    case 'extension':
+      return <ExtensionBlock component={component} material={material} />;
     case 'criterion':
     case 'quote':
       return material.quote ? <QuoteReading key={key} slot={slot} ownerKey={key} />
@@ -250,16 +356,30 @@ function MaterialReading({ slot }: { slot: Slot }) {
         : <><p role="status" data-view-figure-issue="">{figure.issue}</p>
           <PairReading record={material.record} nodeId={material.nodeId} component={component} selectPair={allows(component, 'select_pair')} /></>}</>;
     }
-    case 'source': return <p>{material.status ?? material.quote?.attribution ?? '保留原记录身份，使用下方入口查阅。'}</p>;
+    case 'source':
+      return component.markdown || material.markdown
+        ? <SafeMarkdownView text={component.markdown || material.markdown || ''} />
+        : <p>{material.status ?? material.quote?.attribution ?? '保留原记录身份，使用下方入口查阅。'}</p>;
     case 'status': return <p role="status">{material.status ?? '执行状态未记录'}</p>;
+    default: {
+      const unknown = component as { markdown?: string };
+      return (
+        <div data-composed-fallback="markdown">
+          <SafeMarkdownView text={unknown.markdown || '该组合视图区块类型未识别，已安全回退为文本摘要。'} />
+        </div>
+      );
+    }
   }
 }
 
 function SlotReading({ slot }: { slot: Slot }) {
   const owner = useContext(Owner)!;
   const nodes = useWorkbench(state => state.nodes);
-  const label = slot.component.kind === 'preset' && slot.component.preset ? presetLabels[slot.component.preset] : labels[slot.component.kind];
+  const label = slot.component.title
+    || (slot.component.kind === 'preset' && slot.component.preset ? presetLabels[slot.component.preset] : labels[slot.component.kind])
+    || slot.component.kind;
   return <section className="wb-composed-slot" data-view-component={slot.component.id} data-view-kind={slot.component.kind}
+    data-composed-block-kind={slot.component.kind}
     data-view-preset={slot.component.kind === 'preset' ? slot.component.preset ?? 'EvidenceSpecimen' : undefined}
     data-view-material-node={slot.material.nodeId} data-view-material-record={slot.material.record?.id}
     aria-label={label}>
@@ -325,11 +445,8 @@ const catalog = new SurfaceCatalog<CopilotCatalogComponent>(catalogId, version, 
 function ComposedSurface({ view, receipt }: { view: SavedCanvasView; receipt: CanvasViewReceipt }) {
   const nodes = useWorkbench(state => state.nodes);
   const components = useMemo(() => canvasViewOrder(view, receipt), [view, receipt]);
-  const [surface, setSurface] = useState<SurfaceModel<CopilotCatalogComponent> | null>(null);
-  const [issue, setIssue] = useState('');
   const [selectedPair, choosePair] = useState<CanvasViewPairSelection | null>(null);
-  const active = useRef<ReturnType<typeof createResearchPreviewProcessor<CopilotCatalogComponent>> | null>(null);
-  useLayoutEffect(() => {
+  const { surface, issue } = useMemo(() => {
     const processor = createResearchPreviewProcessor(catalog);
     try {
       processor.processMessages({ version, createSurface: { surfaceId, catalogId, components: [
@@ -337,30 +454,18 @@ function ComposedSurface({ view, receipt }: { view: SavedCanvasView; receipt: Ca
           children: components.map((_, index) => `slot${index}`) },
         ...components.map((component, index) => ({ id: `slot${index}`, component: names[component.kind], material: `/materials/slot${index}` })),
       ] } });
-      active.current = processor;
-      setSurface(processor.getSurface(surfaceId) ?? null);
-      setIssue('');
-    } catch {
-      setSurface(null);
-      setIssue('研究视图暂时无法呈现，可从原请求查阅材料。');
-    }
-    return () => { active.current = null; processor.dispose(); };
-  }, [components, receipt.declaration.layout]);
-  useLayoutEffect(() => {
-    const processor = active.current;
-    if (!processor) return;
-    try {
       processor.processMessages({ version, updateDataModel: { surfaceId, path: '/materials', value:
         Object.fromEntries(components.map((component, index) => [`slot${index}`, {
           component, material: resolveCanvasViewMaterial(nodes, view, receipt, component),
         }])) } });
+      return { surface: processor.getSurface(surfaceId) ?? null, issue: '' };
     } catch {
-      setSurface(null); setIssue('研究材料无法核对，请查阅原请求。');
+      return { surface: null, issue: '组合视图已回退为可读摘要，可从原请求查阅材料。' };
     }
   }, [components, nodes, view, receipt]);
-  return <div data-composed-runtime={surface ? 'copilotkit' : issue ? 'unavailable' : 'pending'}>
+  return <div data-composed-runtime={surface ? 'surface' : issue ? 'unavailable' : 'pending'}>
     <Owner.Provider value={{ view, receipt }}><PairChoice.Provider value={{ selected: selectedPair, choose: choosePair }}>
-      {surface ? <CopilotSurface surface={surface} /> : <p role="status">{issue || '正在组织研究视图…'}</p>}
+      {surface ? <CopilotSurface surface={surface} /> : <p role="status">{issue || '正在组织组合视图…'}</p>}
     </PairChoice.Provider></Owner.Provider>
   </div>;
 }
@@ -426,10 +531,20 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
   const tier = useZoomTier();
   const projectId = useWorkbench(state => state.projectId);
   const nodes = useWorkbench(state => state.nodes);
+  const toggleCollapse = useWorkbench(state => state.toggleCollapse);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [fullscreenRoot, setFullscreenRoot] = useState<ShadowRoot | Document | null>(null);
+  const fullscreenTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const collapsed = data.isCollapsed;
   const view = savedCanvasView(data.canvasResearchView);
   const receipt = view?.declarations.at(-1);
-  const available = Boolean(view && receipt && id === canvasViewNodeId(view.ownerNodeId, view.viewId)
-    && view.projectId === projectId && canvasViewRequest(nodes, view.projectId, receipt));
+  const isStaticView = Boolean(view && receipt && view.mode === 'static');
+  const available = Boolean(view && receipt && (
+    isStaticView
+    || (id === canvasViewNodeId(view.ownerNodeId, view.viewId)
+      && view.projectId === projectId
+      && canvasViewRequest(nodes, view.projectId, receipt))
+  ));
 
   const overviewThumb = useMemo<ComposedViewOverviewThumbModel>(() => {
     if (available && view && receipt) {
@@ -453,11 +568,11 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
     || data.question
     || data.topic
     || view?.viewId
-    || '禾络研究视图';
+    || '组合视图';
 
-  return <div className={`wb-node wb-node--thought wb-node--composed wb-node--${tier} wb-composed-view${selected ? ' is-selected' : ''}`}
+  return <div className={`wb-node wb-node--thought wb-node--composed wb-node--${tier}${collapsed && tier === 'work' ? ' is-collapsed' : ''} wb-composed-view${selected ? ' is-selected' : ''}`}
     data-workbench-node-id={id} data-canvas-composed-view={id} data-composed-view-id={view?.viewId} data-node-tier={tier} role="group" tabIndex={0}
-    aria-label="禾络研究视图" onClick={() => useWorkbench.getState().select(id)}
+    aria-label="组合视图" onClick={() => useWorkbench.getState().select(id)}
     onDoubleClick={(event) => {
       if ((event.target as HTMLElement).closest('button,input,textarea,a,summary,.nodrag')) return;
       useWorkbench.getState().focusNode(id);
@@ -473,7 +588,7 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
         tone="composed"
         title={overviewTitle}
         status={available ? 'done' : 'stale'}
-        statusLabel={available ? '研究视图已核对' : '视图待核对'}
+        statusLabel={available ? '组合视图已核对' : '视图待核对'}
       >
         <ComposedViewOverviewThumb model={overviewThumb} />
       </OverviewCardShell>
@@ -483,21 +598,76 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
           <span className="wb-node-mark" data-tone="composed" aria-hidden="true">
             <Icon name="chart" size={16} />
           </span>
-          <span className="wb-pill wb-pill--material">禾络研究视图</span>
-          {available && view && <CanvasComposedViewControls nodeId={id} view={view} />}
+          <span className="wb-pill wb-pill--material">{data.question || '组合视图'}</span>
+          <span className="wb-spacer" />
+          <button
+            type="button"
+            className="wb-toolbar-btn nodrag nopan"
+            data-card-open-drawer={id}
+            aria-label="在右侧查看详情"
+            onClick={(event) => {
+              event.stopPropagation();
+              useWorkbench.getState().select(id);
+              window.dispatchEvent(new CustomEvent('wb-open-drawer', { detail: { nodeId: id, tab: 'content' } }));
+            }}
+          >
+            详情
+          </button>
+          <button
+            ref={fullscreenTriggerRef}
+            type="button"
+            className="wb-toolbar-btn wb-card-fullscreen-btn nodrag nopan"
+            data-card-fullscreen=""
+            aria-label="全屏查看"
+            onClick={(event) => {
+              event.stopPropagation();
+              setFullscreenRoot(event.currentTarget.getRootNode() as ShadowRoot | Document);
+              setFullscreen(true);
+            }}
+          >
+            全屏
+          </button>
+          <button
+            type="button"
+            className="wb-icon-btn nodrag"
+            aria-expanded={!collapsed}
+            aria-label={collapsed ? '展开节点' : '折叠节点'}
+            title={collapsed ? '展开节点' : '折叠节点'}
+            onClick={(event) => {
+              event.stopPropagation();
+              toggleCollapse(id);
+            }}
+          >
+            <Icon name={collapsed ? 'chevron-right' : 'chevron-down'} />
+          </button>
         </header>
-        <div className="wb-composed-body nodrag nopan nowheel" onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
-          {available && view && receipt ? <>
-            <details className="wb-composed-origin"><summary>展示声明与原生回合</summary>
-              <p data-composed-view-identity="">{view.viewId}</p>
-              <p>请求 {receipt.requestId} · 尝试 {receipt.attemptId} · 第 {receipt.turn} 回合 · 调用 {receipt.callId}</p>
-              <button type="button" className="wb-source-link" onClick={() => useWorkbench.getState().focusNode(view.ownerNodeId)}>回到原请求</button>
-            </details>
-            <ComposedSurface view={view} receipt={receipt} />
-            <CanvasViewComparison nodeId={id} view={view} />
-            {view.declarations.slice(0, -1).map(previous => <DeclarationHistory key={previous.callId} view={view} receipt={previous} />)}
-          </> : <p role="status">无法核对视图声明对应的项目、请求或执行尝试。</p>}
-        </div>
+        {collapsed ? null : (
+          <div className="wb-composed-body nodrag nopan nowheel" onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
+            {available && view && receipt ? <>
+              {!isStaticView ? (
+                <details className="wb-composed-origin"><summary>展示声明与原生回合</summary>
+                  <p data-composed-view-identity="">{view.viewId}</p>
+                  <p>请求 {receipt.requestId} · 尝试 {receipt.attemptId} · 第 {receipt.turn} 回合 · 调用 {receipt.callId}</p>
+                  <button type="button" className="wb-source-link" onClick={() => useWorkbench.getState().focusNode(view.ownerNodeId)}>回到原请求</button>
+                </details>
+              ) : null}
+              <ComposedSurface view={view} receipt={receipt} />
+              {!isStaticView ? <CanvasViewComparison nodeId={id} view={view} /> : null}
+              {!isStaticView ? view.declarations.slice(0, -1).map(previous => <DeclarationHistory key={previous.callId} view={view} receipt={previous} />) : null}
+            </> : <p role="status">组合视图已回退为可读摘要：无法核对视图声明对应的项目、请求或执行尝试。</p>}
+          </div>
+        )}
+        <CardFullscreenModal
+          open={fullscreen}
+          title={overviewTitle}
+          root={fullscreenRoot}
+          returnFocusTo={fullscreenTriggerRef.current}
+          onClose={() => setFullscreen(false)}
+        >
+          <div className="wb-composed-body">
+            {available && view && receipt ? <ComposedSurface view={view} receipt={receipt} /> : <p role="status">组合视图已回退为可读摘要。</p>}
+          </div>
+        </CardFullscreenModal>
       </>
     )}
   </div>;

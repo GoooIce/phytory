@@ -1,19 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert';
 import { loadTsxHarness } from './test-tsx-ssr.ts';
-import { resolve } from 'node:path';
+import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const LIB_DIR = dirname(fileURLToPath(import.meta.url));
 
 test('ThoughtNodeCard, ContentNodeCard, WorkItemNodeCard and CanvasRightDrawer ergonomics tests', async () => {
   const harness = await loadTsxHarness({
-    resolveDir: resolve(process.cwd(), 'workbench'),
+    resolveDir: LIB_DIR,
     contents: `
       import React from 'react';
       import { renderToString } from 'react-dom/server';
       import { ReactFlowProvider } from '@xyflow/react';
-      import { ThoughtNodeCard } from './src/canvas/nodes/ThoughtNodeCard.tsx';
-      import { ContentNodeCard } from './src/canvas/nodes/ContentNodeCard.tsx';
-      import { WorkItemNodeCard } from './src/canvas/nodes/WorkItemNodeCard.tsx';
-      import { CanvasRightDrawer } from './src/canvas/CanvasRightDrawer.tsx';
+      import { ThoughtNodeCard } from '../canvas/nodes/ThoughtNodeCard.tsx';
+      import { ContentNodeCard } from '../canvas/nodes/ContentNodeCard.tsx';
+      import { WorkItemNodeCard } from '../canvas/nodes/WorkItemNodeCard.tsx';
+      import { CanvasRightDrawer } from '../canvas/CanvasRightDrawer.tsx';
 
       export function runTests() {
         const wrap = (el: React.ReactElement) => renderToString(React.createElement(ReactFlowProvider, null, el));

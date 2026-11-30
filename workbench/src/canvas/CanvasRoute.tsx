@@ -32,7 +32,7 @@ import {
   shouldBlurCanvasEditorOnTierTransition,
   type ZoomTier,
 } from '../lib/zoom.ts';
-import { openCorpusSandbox, rememberCanvasCardSize, useWorkbench } from '../store.ts';
+import { rememberCanvasCardSize, useWorkbench } from '../store.ts';
 import { workbenchPerf } from '../lib/perf.ts';
 import { CanvasRelationReadingProvider, canvasRelationReadingOwner } from '../evidence/CurrentRelationReading.tsx';
 import { CanvasRightDrawer, type RightDrawerTab } from './CanvasRightDrawer.tsx';
@@ -64,6 +64,7 @@ import { ParadigmNodeCard } from './nodes/ParadigmNodeCard.tsx';
 import { ThoughtNodeCard } from './nodes/ThoughtNodeCard.tsx';
 import { WorkItemNodeCard } from './nodes/WorkItemNodeCard.tsx';
 import { PinnedDeliveryBriefNodeCard } from './DeliveryBriefCopilotSurface.tsx';
+import { GuidedTutorialStepper } from './GuidedTutorialStepper.tsx';
 import { RetroProposalCard } from './RetroProposalCard.tsx';
 import { WorkItemPromotionDialog } from './WorkItemPromotionDialog.tsx';
 import { TriageCreateDialog } from './TriageCreateDialog.tsx';
@@ -304,6 +305,11 @@ function CanvasSurface() {
   const onboardingCheckedRef = useRef(false);
   const activatedDefaultWsRef = useRef<string | null>(null);
   const selectedIds = useWorkbench((state) => state.selectedIds);
+  const tutorialActive = useWorkbench((state) => state.tutorialActive);
+  const tutorialStep = useWorkbench((state) => state.tutorialStep);
+  const openGuidedTutorial = useWorkbench((state) => state.openGuidedTutorial);
+  const setTutorialStep = useWorkbench((state) => state.setTutorialStep);
+  const exitGuidedTutorial = useWorkbench((state) => state.exitGuidedTutorial);
   const presentation = useWorkbench((state) => state.presentation);
   const readOnly = useWorkbench((state) => state.readOnly);
   const setPresentation = useWorkbench((state) => state.setPresentation);
@@ -1687,16 +1693,24 @@ function CanvasSurface() {
                   <button
                     type="button"
                     className="wb-toolbar-btn"
-                    data-workbench-empty-sandbox=""
-                    onClick={() => openCorpusSandbox('parity')}
+                    data-workbench-empty-tutorial=""
+                    onClick={() => openGuidedTutorial()}
                   >
-                    <Icon name="book" /><span>试用示例画布</span>
+                    <Icon name="book" /><span>使用教程</span>
                   </button>
                 </div>
                 <p className="wb-empty-hub-hint">右键空白处可随时新建节点，也可直接将本地文件拖放到画布中</p>
               </div>
             )}
           </div>
+        ) : null}
+        {tutorialActive ? (
+          <GuidedTutorialStepper
+            tutorialActive={tutorialActive}
+            tutorialStep={tutorialStep}
+            onSetStep={setTutorialStep}
+            onExit={exitGuidedTutorial}
+          />
         ) : null}
         {presentation ? (
           <button type="button" className="wb-presentation-exit" onClick={() => setPresentation(false)} data-presentation-exit="">

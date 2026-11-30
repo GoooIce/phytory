@@ -1,7 +1,8 @@
 import { writeClipboardText } from '../lib/browser-compat.ts';
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { useWorkbench } from '../store.ts';
+import { useWorkbench, updateCanvasProject } from '../store.ts';
 import { Icon } from './icons.tsx';
+import { editCanvasView, savedCanvasView } from '../lib/canvas-composed-view.ts';
 import { openBranchDraft } from '../lib/canvas-branch-references.ts';
 import { openDshSession, type DshPresetOption, type HostModel } from '../lib/host-bridge.ts';
 import { isWorkItemProjectionNode } from '../lib/phytory-projection.ts';
@@ -187,7 +188,33 @@ export function NodeContextMenu({
           <Icon name="layers" /><span>显式升格为工作项…</span>
         </button>
       ) : null}
-      {onOpenDrawer ? (
+      {onOpenDrawer && node.data.canvasResearchView !== undefined ? (
+        <>
+          <button
+            type="button"
+            role="menuitem"
+            className="wb-menu-item"
+            data-workbench-menu-organize-composed-view=""
+            onClick={run(() => onOpenDrawer(node.id, 'content'), false)}
+          >
+            <Icon name="layout" /><span>在右侧整理视图</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="wb-menu-item"
+            data-workbench-menu-hide-composed-view=""
+            onClick={run(() => {
+              const view = savedCanvasView(node.data.canvasResearchView);
+              if (!view) return;
+              void updateCanvasProject(view.projectId, (graph) => editCanvasView(graph, node.id, { hidden: true }, view));
+            }, false)}
+          >
+            <Icon name="close" /><span>撤下视图</span>
+          </button>
+        </>
+      ) : null}
+      {onOpenDrawer && node.data.canvasResearchView === undefined ? (
         <button
           ref={node.data.kind === 'frame' || node.data.archived ? firstRef : undefined}
           type="button"

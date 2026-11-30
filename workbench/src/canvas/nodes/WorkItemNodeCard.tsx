@@ -5,13 +5,10 @@ import {
   type WorkItemState,
 } from '../../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
 import { openPhytoryWorkspaceFile } from '../../lib/phytory-work-client.ts';
-import { createPhytoryDiagnosticLoop } from '../../lib/phytory-diagnostics-client.ts';
-import { usePhytoryCollabUi } from '../../lib/phytory-collab-ui-store.ts';
 import {
   evaluateManualTriageStateOverride,
 } from '../../lib/phytory-triage-flow.ts';
-import { workItemNodeId } from '../../lib/phytory-projection.ts';
-import { computeLineDiff, createProvenanceEdge } from '../../lib/phytory-writeback.ts';
+import { computeLineDiff } from '../../lib/phytory-writeback.ts';
 import { useZoomTier } from '../../lib/use-zoom-tier.ts';
 import { useWorkbench } from '../../store.ts';
 import { Icon } from '../icons.tsx';
@@ -19,7 +16,6 @@ import { NodePorts } from '../NodePorts.tsx';
 import { TriageWorkPanel } from '../TriageWorkPanel.tsx';
 import type { WorkbenchCardProps } from '../types.ts';
 import { PhytorySliceControls } from '../PhytorySliceControls.tsx';
-import { DiagnosticLoopCard } from './DiagnosticLoopCard.tsx';
 import { WayfinderDecisionControls } from '../WayfinderDecisionControls.tsx';
 import { OverviewCardShell, type OverviewStatusTone } from './OverviewCardShell.tsx';
 
@@ -118,7 +114,6 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
 
   const workItemId = data.workItemProjection?.item.id ?? null;
   const conflict = useWorkbench((state) => (workItemId ? state.workItemConflicts[workItemId] ?? null : null));
-  const openWizardDrawer = usePhytoryCollabUi((state) => state.openWizardDrawer);
 
   const [editing, setEditing] = useState(false);
   const [draftTitle, setDraftTitle] = useState('');
@@ -310,34 +305,6 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
     setSaving(false);
     if (result.ok) {
       notify('info', nextClaim ? `已认领 ${item.id}` : `已释放 ${item.id} 的认领归属`);
-    }
-  };
-
-  const handleConvertTriageToDiagnostic = async () => {
-    if (readOnly || !phytoryWorkspaceId) return;
-    setSaving(true);
-    try {
-      const res = await createPhytoryDiagnosticLoop(phytoryWorkspaceId, {
-        title: `诊断：${item.title}`,
-        symptom: item.body,
-        sourceTriageId: item.id,
-      });
-      const targetNodeId = workItemNodeId(res.item.id);
-      const provEdge = createProvenanceEdge(id, targetNodeId);
-      useWorkbench.setState((prev) => ({
-        edges: prev.edges.some((e) => e.source === id && e.target === targetNodeId && e.data.edgeRole === 'provenance')
-          ? prev.edges
-          : [...prev.edges, provEdge],
-        dirty: true,
-      }));
-      useWorkbench.getState().applyPhytorySnapshot(res.snapshot);
-      useWorkbench.getState().select(targetNodeId);
-      useWorkbench.getState().focusNode(targetNodeId);
-      notify('success', `已从接诊单 ${item.id} 转入故障诊断环 ${res.item.id}`);
-    } catch (error) {
-      notify('error', error instanceof Error ? error.message : String(error));
-    } finally {
-      setSaving(false);
     }
   };
 
@@ -622,7 +589,7 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
               {item.kind === 'diagnostic' ? (
                 <div className="wb-work-meta-row" style={{ marginTop: 6 }}>
                   <span className="wb-work-meta-pill" data-diagnostic-stage-summary="">
-                    诊断阶段：{item.redReproRecorded ? (item.rootCauseIdentified ? '已确认根因' : '已复现') : '待录变红复现'}
+                    诊断阶段：{item.redReproRecorded ? '已录变红复现（详情抽屉推进）' : '待录变红复现'}
                   </span>
                 </div>
               ) : null}

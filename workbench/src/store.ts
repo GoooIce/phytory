@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { GUIDED_TUTORIAL_STEPS, buildGuidedTutorialGraph } from './lib/guided-tutorial.ts';
 import type { ResearchLocatorNavigation } from './lib/research-evidence-locator.ts';
 import type { VerificationVisit } from './lib/verification-sources.ts';
 import { assignUnassignedChatDraft, chatDraftKey, queueChatHandoff } from './lib/chat-drafts.ts';
@@ -263,6 +264,12 @@ export interface WorkbenchState {
   /** The single evidence node shown by the optional presentation card. */
   presentationRecordId: string | null;
   tutorialDone: boolean;
+  tutorialActive: boolean;
+  tutorialStep: number;
+  tutorialReturnSnapshot: { projectId: string | null; source: 'project' | 'corpus' | 'share' | null; route: WorkbenchRoute } | null;
+  openGuidedTutorial: () => void;
+  setTutorialStep: (index: number) => void;
+  exitGuidedTutorial: () => void;
   paper: 'plain' | 'grid';
   locale: WorkbenchLocale;
   /** Auxiliary handoffs retain their originating canvas/session destination. */
@@ -577,6 +584,9 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
       presentation: settings.presentation,
       presentationRecordId: null,
       tutorialDone: settings.tutorialDone,
+      tutorialActive: false,
+      tutorialStep: 0,
+      tutorialReturnSnapshot: null,
       paper: settings.paper,
       locale: settings.locale,
       chatPrompts: {},
@@ -2311,6 +2321,76 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
       return false;
     }
   },
+  openGuidedTutorial: () => {
+    const current = get();
+    rememberCanvasView(current);
+    const snapshot = current.tutorialActive
+      ? current.tutorialReturnSnapshot
+      : { projectId: current.projectId, source: current.source, route: current.route };
+    const graph = buildGuidedTutorialGraph();
+    const firstLandmark = GUIDED_TUTORIAL_STEPS[0]?.landmarkNodeId ?? null;
+    set({
+      ready: true,
+      route: 'canvas',
+      readOnly: true,
+      source: 'corpus',
+      corpusId: 'guided-tutorial',
+      projectId: null,
+      projectName: '使用教程',
+      projectRecovery: null,
+      error: null,
+      saveError: null,
+      nodes: graph.nodes,
+      edges: graph.edges,
+      selectedId: null,
+      selectedIds: [],
+      selectedEdgeId: null,
+      dirty: false,
+      tutorialActive: true,
+      tutorialStep: 0,
+      tutorialReturnSnapshot: snapshot,
+      focusRequest: firstLandmark ? { id: firstLandmark, nonce: (current.focusRequest?.nonce ?? 0) + 1 } : null,
+    });
+  },
+  setTutorialStep: (index) => {
+    const current = get();
+    if (!current.tutorialActive) return;
+    const clamped = Math.max(0, Math.min(GUIDED_TUTORIAL_STEPS.length - 1, Math.trunc(index)));
+    const landmark = GUIDED_TUTORIAL_STEPS[clamped]?.landmarkNodeId ?? null;
+    set({
+      tutorialStep: clamped,
+      focusRequest: landmark ? { id: landmark, nonce: (current.focusRequest?.nonce ?? 0) + 1 } : current.focusRequest,
+    });
+  },
+  exitGuidedTutorial: () => {
+    const current = get();
+    const snapshot = current.tutorialReturnSnapshot;
+    set({
+      tutorialActive: false,
+      tutorialStep: 0,
+      tutorialReturnSnapshot: null,
+      readOnly: false,
+    });
+    if (snapshot?.projectId) {
+      void get().switchProject(snapshot.projectId);
+      return;
+    }
+    const empty = corpusGraph('empty');
+    set({
+      source: 'project',
+      projectId: null,
+      projectName: null,
+      corpusId: null,
+      readOnly: false,
+      nodes: empty.nodes,
+      edges: empty.edges,
+      selectedId: null,
+      selectedIds: [],
+      selectedEdgeId: null,
+      dirty: false,
+      route: snapshot?.route ?? 'canvas',
+    });
+  },
   deleteCanvas: async (projectId) => {
     try {
       const current = get();
@@ -2372,7 +2452,7 @@ function rememberCanvasView(state: WorkbenchState): void {
 
 function writeUiSlice(state: WorkbenchState): void {
   // Keep the saved selection/view available for retry after an unavailable read.
-  if (!state.ready || state.readOnly || state.projectRecovery !== null) return;
+  if (!state.ready || state.readOnly || state.tutorialActive || state.projectRecovery !== null) return;
   rememberCanvasView(state);
   try {
     window.localStorage.setItem(UI_SLICE_KEY, serializeUiSlice({
