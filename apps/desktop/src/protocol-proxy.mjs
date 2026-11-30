@@ -60,13 +60,14 @@ export function buildTransportStubScript(hostBaseUrl, { workbenchDevOrigin = nul
 }
 
 function injectHeadSnippet(html, snippet) {
-  if (!snippet) return html;
-  const headMatch = /<head(?:\s[^>]*)?>/i.exec(html);
+  let next = html.replace(/<title>\s*DeepSeek Harness\s*<\/title>/i, '<title>Phytory 禾络</title>');
+  if (!snippet) return next;
+  const headMatch = /<head(?:\s[^>]*)?>/i.exec(next);
   if (headMatch) {
     const insertAt = headMatch.index + headMatch[0].length;
-    return `${html.slice(0, insertAt)}${snippet}${html.slice(insertAt)}`;
+    return `${next.slice(0, insertAt)}${snippet}${next.slice(insertAt)}`;
   }
-  return `${snippet}${html}`;
+  return `${snippet}${next}`;
 }
 
 export function privilegedSchemeSpec() {

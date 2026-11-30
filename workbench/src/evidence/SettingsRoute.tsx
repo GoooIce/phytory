@@ -465,7 +465,7 @@ ${rows}
             </select>
           </label>
           <p className="wb-settings-note">
-            {modelsLoading ? '读取模型目录…' : `默认 ${defaultModel ?? 'not_recorded'} · ${apiModels.length} 个 API 模型未用于原生 chat（chat 只走 dsh agent loop）`}
+            {modelsLoading ? '读取模型目录…' : `默认 ${defaultModel ?? 'not_recorded'} · ${apiModels.length} 个 API 模型未用于原生对话（对话统一由禾络本地引擎驱动）`}
           </p>
           <div className="wb-settings-tags">
             <span>{models.length} 模型</span>
@@ -546,7 +546,7 @@ ${rows}
             <dt>已注册模型</dt><dd>{models.length > 0 ? `${models.length} 个模型可用` : 'not_recorded'}</dd>
           </dl>
           <p className="wb-settings-note" data-search-exemption="">
-            SearchToggles 豁免：native chat 运行 dsh agent loop，web/scholar 搜索由 host agent 工具决定；
+            SearchToggles 豁免：原生对话运行本地 Agent 工具循环，web/scholar 搜索由引擎工具决定；
             不提供渲染进程直连 API Key 表单（ADR 0039）。
           </p>
         </section>
@@ -653,7 +653,7 @@ ${rows}
 
         <section className="wb-settings-card" data-settings-section="operations">
           <h2>压缩 / 分叉 / 导入</h2>
-          <p className="wb-settings-note">这些操作交给 dsh agent，由 native chat 执行；工作台不直接调模型。</p>
+          <p className="wb-settings-note">这些操作交由禾络本地会话引擎执行；画布工作台不直接调用模型。</p>
           <div className="wb-settings-actions">
             <button type="button" className="wb-toolbar-btn" onClick={() => queue('请把当前画布选中节点及其上游上下文压缩成一条可审计的摘要；保留 citation 与 stale/fixture 边界。')} data-operation-condense="">
               <Icon name="copy" />压缩到 chat

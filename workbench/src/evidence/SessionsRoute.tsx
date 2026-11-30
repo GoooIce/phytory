@@ -65,20 +65,20 @@ function ApprovalCard({ approval, onAnswer, connected, sessionId }: {
     catch (caught) {
       const rejected = hostRejected(caught);
       setUncertain(!rejected);
-      setError(`${rejected ? 'host 拒绝了本次提交；请求和输入已保留，可核对后重新提交。' : '提交结果未知；可能已处理，请在 dsh 核对，不会自动重试。'} ${caught instanceof Error ? caught.message : String(caught)}`);
+      setError(`${rejected ? '本地引擎拒绝了本次提交；请求和输入已保留，可核对后重新提交。' : '提交结果未知；可能已处理，请在对话会话核对，不会自动重试。'} ${caught instanceof Error ? caught.message : String(caught)}`);
     } finally { locked.current = false; setPending(false); }
   };
   const disabled = pending || uncertain || !connected;
   const notice = <>
-    <p>提交到 dsh 会话 {sessionId ?? 'not_recorded'} 的请求 {approval.id}；许可可能立即继续执行，不能撤回。</p>
+    <p>提交到会话 {sessionId ?? 'not_recorded'} 的请求 {approval.id}；许可可能立即继续执行，不能撤回。</p>
     {pending ? <p role="status" data-approval-pending="">正在等待 host 回执；禁止重复提交。</p> : null}
     {error ? <p role="alert" data-approval-error="">{error}</p> : null}
-    {!connected ? <p data-approval-disconnected="">观察流已结束或断开；这只是曾观察到的请求，无法确认 host 是否仍在等待。请在 dsh 核对。</p> : null}
+    {!connected ? <p data-approval-disconnected="">观察流已结束或断开；这只是曾观察到的请求，无法确认本地引擎是否仍在等待。请在对话会话核对。</p> : null}
   </>;
   const questions = approval.questions ?? [];
   const supported = approval.kind === undefined || approval.kind === 'confirm' || (approval.kind === 'form' && questions.length > 0);
   if (!supported || approval.auto === true) return <div className="wb-approval" data-approval-card="" data-approval-id={approval.id} data-approval-kind={approval.kind ?? 'unknown'} data-approval-readonly="">
-    <strong>{approval.name}</strong><p>{approval.auto ? '自动策略事件，不是人工许可。' : `不支持的请求类型 ${approval.kind ?? 'unknown'}；只读，请在 dsh 处理。`}</p>
+    <strong>{approval.name}</strong><p>{approval.auto ? '自动策略事件，不是人工许可。' : `不支持的请求类型 ${approval.kind ?? 'unknown'}；只读，请在对话会话处理。`}</p>
     <pre>{approval.query}</pre>{notice}
   </div>;
   if (questions.length > 0) {
@@ -341,7 +341,7 @@ export function SessionsRoute() {
   const openInDsh = () => {
     if (selected === null) return;
     openDshSession(selected.id);
-    setStatus('已请求 dsh 打开该会话。');
+    setStatus('已请求打开该对话会话。');
   };
 
   const applyLog = (text: string) => {
@@ -423,7 +423,7 @@ export function SessionsRoute() {
     actionLock.current = true;
     try {
       const lastTurn = parsed.turns.at(-1)?.turn ?? null;
-      if (!await confirmAction({ title: '确认在 dsh 创建分叉会话',
+      if (!await confirmAction({ title: '确认创建分叉会话',
         message: `来源 ${selected.title ?? '未命名会话'} · ${selected.id}，回合 ${lastTurn ?? '尾部'}。将在 host 保存继承此前上下文的子会话；原会话保留，不触发 agent。创建后不能在此撤销。`, confirmLabel: '创建分叉' })) return;
       setActionBusy(true);
       const child = await forkSession(selected.id, lastTurn);
@@ -442,7 +442,7 @@ export function SessionsRoute() {
     actionLock.current = true;
     const text = injectText.trim();
     try {
-      if (!await confirmAction({ title: '确认向 dsh 会话注入上下文',
+      if (!await confirmAction({ title: '确认向对话会话注入上下文',
         message: `目标 ${selected.title ?? '未命名会话'} · ${selected.id}。以下全文将写入该会话上下文，后续模型步骤可见；不唤醒 agent，不能从这里撤回。\n\n${text}`, confirmLabel: '注入上下文' })) return;
       setActionBusy(true);
       await injectSession(selected.id, text);
@@ -506,7 +506,7 @@ export function SessionsRoute() {
         <div>
           <div className="wb-index-kicker">会话地图</div>
           <h1>只读会话与轨迹</h1>
-          <p>{loading ? '读取 dsh 会话…' : `${sessions.length} 个会话 · chat 仍由 dsh 承载`}</p>
+          <p>{loading ? '读取对话会话…' : `${sessions.length} 个会话 · 对话由禾络本地引擎承载`}</p>
         </div>
         <div className="wb-index-actions">
           <button type="button" className="wb-toolbar-btn" onClick={load} disabled={loading} data-sessions-refresh="">
@@ -515,10 +515,10 @@ export function SessionsRoute() {
           <button
             type="button"
             className="wb-toolbar-btn"
-            onClick={() => { if (!openHostChat()) setError('没有找到 dsh 的新会话按钮'); }}
+            onClick={() => { if (!openHostChat()) setError('没有找到新会话入口按钮'); }}
             data-sessions-open-chat=""
           >
-            <Icon name="book" />打开 dsh 对话
+            <Icon name="book" />打开对话会话
           </button>
         </div>
       </header>
@@ -530,14 +530,14 @@ export function SessionsRoute() {
         <div className="wb-sessions-list" data-session-list="">
           {!loading && sessions.length === 0 ? (
             <div className="wb-index-state wb-index-state--stack" data-sessions-empty="">
-              <p>还没有可读的 dsh 会话。会话由 dsh 承载；新建后这里会显示它的只读轨迹。</p>
+              <p>还没有可读的对话会话。新建会话后，这里会显示它的只读轨迹。</p>
               <button
                 type="button"
                 className="wb-toolbar-btn"
-                onClick={() => { if (!openHostChat()) setError('没有找到 dsh 的新会话按钮'); }}
+                onClick={() => { if (!openHostChat()) setError('没有找到新会话入口按钮'); }}
                 data-sessions-empty-open-chat=""
               >
-                <Icon name="book" />打开 dsh 对话
+                <Icon name="book" />打开对话会话
               </button>
             </div>
           ) : null}
@@ -579,7 +579,7 @@ export function SessionsRoute() {
                 </div>
                 <div className="wb-inspector-actions">
                   <button type="button" className="wb-toolbar-btn" onClick={openInDsh} data-session-open="">
-                    <Icon name="book" />在 dsh 打开
+                    <Icon name="book" />在对话中打开
                   </button>
                   <button type="button" className="wb-toolbar-btn" onClick={() => { void copyId(); }} data-session-copy="">
                     <Icon name="copy-clipboard" />复制 ID
@@ -731,7 +731,7 @@ export function SessionsRoute() {
                 <Icon name="refresh" />{copying ? '停止自动复制后续问答' : '自动复制后续问答'}
               </button>
             </div>
-            <p data-chat-destination="">{selected?.live ? `目标 ${selected.title ?? '未命名会话'} · ${selected.id}；发送将在 dsh 执行，无法在此撤回，可能消耗模型额度。` : '先明确选择 live 会话，或使用上方 dsh 手动入口。'} dataset 随会话结果记录；本页未读取版本。</p>
+            <p data-chat-destination="">{selected?.live ? `目标 ${selected.title ?? '未命名会话'} · ${selected.id}；发送将在本地引擎执行，无法在此撤回，可能消耗模型额度。` : '先明确选择活跃会话，或使用上方手动入口。'} dataset 随会话结果记录；本页未读取版本。</p>
             {approvals.map((approval) => (
               <ApprovalCard key={approval.id} approval={approval} connected={streamOpen} sessionId={approvalSessionId} onAnswer={answer(approval)} />
             ))}
@@ -754,7 +754,7 @@ export function SessionsRoute() {
               <textarea
                 value={draft}
                 rows={3}
-                placeholder={selected?.live !== true ? '先选择 live 会话；新会话请使用 dsh 手动入口' : '继续所选会话；实际观察到的 approval 会显示在上方'}
+                placeholder={selected?.live !== true ? '先选择活跃会话；新会话请使用上方入口' : '继续所选会话；实际观察到的审批会显示在上方'}
                 onChange={(event) => setDraft(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {

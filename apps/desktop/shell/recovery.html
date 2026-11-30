@@ -4,6 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>禾络（Phytory）启动与升级恢复</title>
+    <link rel="icon" type="image/png" href="icon.png" />
     <style>
       :root {
         color-scheme: light dark;
@@ -41,6 +42,19 @@
         border: 1px solid var(--border);
         border-radius: 10px;
         padding: 28px 32px;
+      }
+      .brand-row {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin-bottom: 12px;
+      }
+      .brand-mark {
+        width: 36px;
+        height: 36px;
+        border-radius: 9px;
+        display: block;
+        flex: 0 0 auto;
       }
       h1 {
         margin: 0 0 8px;
@@ -82,7 +96,10 @@
   </head>
   <body>
     <main class="shell-card">
-      <h1 id="title">禾络（Phytory）启动异常或版本不兼容</h1>
+      <div class="brand-row">
+        <img class="brand-mark" src="icon.png" alt="Phytory 禾络" width="36" height="36" />
+        <h1 id="title" style="margin:0">禾络（Phytory）启动异常或版本不兼容</h1>
+      </div>
       <p id="detail">为保护已有画布与研究数据，当前已以只读安全页启动。</p>
       <div class="status-box" id="status-box">正在读取恢复上下文…</div>
       <div class="actions">

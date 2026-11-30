@@ -451,19 +451,21 @@
 
 /* Prototype bottom-left horizontal zoom pill */
 .wb-zoom-pill {
-  position: absolute;
-  left: 14px;
-  bottom: 14px;
-  z-index: 10;
+  position: relative;
+  pointer-events: auto;
+  flex: 0 0 auto;
+  min-block-size: 34px;
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   gap: 2px;
   padding: 3px 6px;
   border: 1px solid var(--wb-line-strong);
   border-radius: 10px;
-  background: #fff;
+  background: rgba(255, 255, 255, 0.94);
   box-shadow: 0 2px 10px rgba(25, 24, 30, 0.08);
   color: var(--wb-ink);
+  backdrop-filter: blur(6px);
 }
 .wb-zoom-pill-btn {
   width: 26px;

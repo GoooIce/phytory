@@ -12,7 +12,7 @@ import {
   createSidecarSupervisor,
   createZipArchive,
 } from '../src/domain-packs/index.mjs';
-import { startDesktopApp } from '../src/main.mjs';
+import { resolveDesktopIconPath, startDesktopApp } from '../src/main.mjs';
 import { resolveDesktopPaths } from '../src/paths.mjs';
 
 // Only Electron and the OS job handle are substituted. Pack discovery, boot
@@ -59,6 +59,8 @@ async function desktopFixture(t, { safeMode = false, safeModeArg = false, closeJ
 
   const handlers = new Map();
   const externalUrls = [];
+  const dockIcons = [];
+  const windowOptions = [];
   const app = new EventEmitter();
   let boot;
   let window;
@@ -68,13 +70,15 @@ async function desktopFixture(t, { safeMode = false, safeModeArg = false, closeJ
     isPackaged: false, setName() {}, setAppUserModelId() {},
     getAppPath: () => root, getVersion: () => '0.2.0',
     requestSingleInstanceLock: () => true,
+    dock: { setIcon(img) { dockIcons.push(img); } },
     whenReady: () => ({ then(callback) { boot = Promise.resolve().then(callback); return boot; } }),
     quit() { quitCount += 1; },
   });
   class BrowserWindow extends EventEmitter {
-    constructor() {
+    constructor(opts) {
       super();
       window = this;
+      windowOptions.push(opts);
       this.webContents = { mainFrame: { url: '' }, setWindowOpenHandler() {}, send() {} };
     }
     isDestroyed() { return false; }
@@ -82,6 +86,10 @@ async function desktopFixture(t, { safeMode = false, safeModeArg = false, closeJ
   }
   const electron = {
     app, BrowserWindow,
+    nativeImage: {
+      createFromPath: (p) => ({ path: p, isEmpty: () => false }),
+      createEmpty: () => ({ path: '', isEmpty: () => true }),
+    },
     ipcMain: { on() {}, handle(channel, callback) { handlers.set(channel, callback); } },
     protocol: { registerSchemesAsPrivileged() {}, handle() {} },
     Menu: { buildFromTemplate: (template) => template, setApplicationMenu() {} },
@@ -96,7 +104,7 @@ async function desktopFixture(t, { safeMode = false, safeModeArg = false, closeJ
     dialog: { showMessageBox: async () => ({ response: 1 }) },
   };
   return {
-    dirs, domainPackController, externalUrls,
+    dirs, domainPackController, externalUrls, dockIcons, windowOptions,
     async start() {
       startDesktopApp({ electron, domainPackController });
       await boot;
@@ -231,4 +239,16 @@ test('desktop engine restart awaits sidecar cleanup before repeating boot preche
   }
   assert.equal(fixture.vaultChecks, 2);
   assert.equal(fixture.quitCount, 0);
+});
+
+test('desktop shell wires packaging/icons/icon.png to BrowserWindow and macOS Dock', async (t) => {
+  const resolved = resolveDesktopIconPath({ preferIco: false });
+  assert.ok(resolved?.endsWith('packaging/icons/icon.png'), `expected packaging/icons/icon.png, got ${resolved}`);
+  const fixture = await desktopFixture(t);
+  await fixture.start();
+  assert.ok(fixture.windowOptions[0]?.icon?.endsWith('icon.png') || fixture.windowOptions[0]?.icon?.endsWith('icon.ico'));
+  if (process.platform === 'darwin') {
+    assert.equal(fixture.dockIcons.length, 1);
+    assert.ok(fixture.dockIcons[0].path.endsWith('packaging/icons/icon.png'));
+  }
 });

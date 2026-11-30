@@ -882,7 +882,7 @@ export function HypothesisLedgerRoute() {
     }));
     setPicked([]);
     setRoute('canvas');
-    notify('success', `已在画布上创建 ${usable.length} 个待答节点${skipped > 0 ? `（跳过 ${skipped} 条缺字段的假设）` : ''}；发送前不会问 dsh。`);
+    notify('success', `已在画布上创建 ${usable.length} 个待答节点${skipped > 0 ? `（跳过 ${skipped} 条缺字段的假设）` : ''}；发送前不会调用模型。`);
   };
   const boundary = '只读账本 · 数据来自 registry；写操作在 Research Lab/CLI 的人工门后。supported 是预先声明的统计判定，不是因果证明；假设账本不替代因果识别。';
 
@@ -1303,7 +1303,7 @@ export function HypothesisLedgerRoute() {
             type="button"
             className="wb-toolbar-btn"
             disabled={disabled || question === null}
-            title={question === null ? '缺少 pair 或 condition，无法组成验证问题' : '在画布上建一个待答节点；发送前不会问 dsh'}
+            title={question === null ? '缺少 pair 或 condition，无法组成验证问题' : '在画布上建一个待答节点；发送前不会调用模型'}
             data-hypothesis-add-canvas=""
             onClick={() => {
               if (detail === null) return;

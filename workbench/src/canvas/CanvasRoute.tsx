@@ -53,7 +53,13 @@ import { WorkItemPromotionDialog } from './WorkItemPromotionDialog.tsx';
 import { TriageCreateDialog } from './TriageCreateDialog.tsx';
 import { WorkspaceInitDialog } from './WorkspaceInitDialog.tsx';
 import { PhytoryWizardDrawer } from './PhytoryWizardDrawer.tsx';
-import { inheritedCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
+import {
+  getDefaultWorkspaceId,
+  inheritedCanvasWorkspace,
+  isWorkspaceOnboardingDismissed,
+  resolveAvailableDefaultWorkspaceId,
+  setDefaultWorkspaceId,
+} from '../lib/canvas-workspace-selection.ts';
 import { computeSpotlightDimmed, isWorkItemProjectionNode } from '../lib/phytory-projection.ts';
 import { fetchPhytorySnapshot, subscribePhytoryEvents } from '../lib/phytory-work-client.ts';
 import { Icon } from './icons.tsx';
@@ -279,6 +285,8 @@ function CanvasSurface() {
   const applyPhytorySnapshot = useWorkbench((state) => state.applyPhytorySnapshot);
   const handleNodeDragDrop = useWorkbench((state) => state.handleNodeDragDrop);
   const preDragPositionsRef = useRef<Map<string, { x: number; y: number }>>(new Map());
+  const onboardingCheckedRef = useRef(false);
+  const activatedDefaultWsRef = useRef<string | null>(null);
   const selectedIds = useWorkbench((state) => state.selectedIds);
   const presentation = useWorkbench((state) => state.presentation);
   const readOnly = useWorkbench((state) => state.readOnly);
@@ -510,6 +518,73 @@ function CanvasSurface() {
     setExpandedFoldIds(new Set());
   }, [projectId, source]);
 
+  // First-load workspace onboarding & default workspace auto-load / fallback.
+  useEffect(() => {
+    if (!ready || readOnly) return;
+    const hostMaterials = window.__dshThoughtDagHost?.researchMaterials;
+    if (!hostMaterials) return;
+
+    const syncWorkspaces = () => {
+      const wsState = typeof hostMaterials.getWorkspacesState === 'function'
+        ? hostMaterials.getWorkspacesState()
+        : (() => {
+            try {
+              return { phase: 'ready' as const, items: hostMaterials.listWorkspaces() };
+            } catch {
+              return { phase: 'loading' as const, items: [] };
+            }
+          })();
+      if (wsState.phase !== 'ready') return;
+
+      const items = wsState.items;
+      const resolution = resolveAvailableDefaultWorkspaceId(items);
+      const wb = useWorkbench.getState();
+
+      if (resolution.clearedStale) {
+        void setDefaultWorkspaceId(null);
+        wb.notify('info', '原默认工作区已移除，请重新建立或选择本地工作区。');
+      } else if (resolution.fellBack && resolution.workspaceId) {
+        const nextWs = items.find(item => item.workspaceId === resolution.workspaceId);
+        void setDefaultWorkspaceId(resolution.workspaceId);
+        wb.notify('info', `原默认工作区已移除，已自动回退到「${nextWs?.title || resolution.workspaceId}」。`);
+      }
+
+      if (items.length === 0) {
+        if (!onboardingCheckedRef.current && !presentation && !isWorkspaceOnboardingDismissed() && wb.workspaceInitPrompt === null) {
+          onboardingCheckedRef.current = true;
+          wb.openWorkspaceInitPrompt({
+            mode: 'onboarding',
+            command: 'workspace-onboarding',
+            reason: '初次使用建议建立一个本地工作区作为默认研究目录，画布、工作项与对话将自动关联到此处。',
+          });
+        }
+        return;
+      }
+
+      onboardingCheckedRef.current = true;
+      const activeDefaultId = resolution.workspaceId ?? getDefaultWorkspaceId();
+      if (activeDefaultId && activatedDefaultWsRef.current !== activeDefaultId) {
+        activatedDefaultWsRef.current = activeDefaultId;
+        void hostMaterials.openWorkspace?.(activeDefaultId).catch(() => {});
+      }
+      if (wb.source === 'project' && wb.projectId) {
+        const bound = inheritedCanvasWorkspace(wb.projectId, [], wb.nodes) ?? null;
+        if (bound !== wb.phytoryWorkspaceId) {
+          setPhytoryWorkspaceId(bound);
+        }
+      }
+    };
+
+    syncWorkspaces();
+    const unsubWorkspaces = hostMaterials.subscribeWorkspaces?.(syncWorkspaces);
+    const onDefaultChanged = () => syncWorkspaces();
+    window.addEventListener('wb-default-workspace-changed', onDefaultChanged);
+    return () => {
+      unsubWorkspaces?.();
+      window.removeEventListener('wb-default-workspace-changed', onDefaultChanged);
+    };
+  }, [ready, readOnly, presentation, setPhytoryWorkspaceId]);
+
   // Sync bound local workspace ID for the active canvas project.
   useEffect(() => {
     if (source !== 'project' || !projectId) {
@@ -527,7 +602,9 @@ function CanvasSurface() {
         setPhytoryWorkspaceId(detail?.workspaceId || null);
       }
     };
+    const onDefaultChanged = () => resolveBound();
     window.addEventListener('wb-workspace-bound', onWorkspaceBound);
+    window.addEventListener('wb-default-workspace-changed', onDefaultChanged);
     const onOpenDeliveryDrawer = (event: Event) => {
       const detail = (event as CustomEvent<{ slug?: string }>).detail;
       const slug = detail?.slug;
@@ -543,6 +620,7 @@ function CanvasSurface() {
     window.addEventListener('phytory:open-delivery-drawer', onOpenDeliveryDrawer);
     return () => {
       window.removeEventListener('wb-workspace-bound', onWorkspaceBound);
+      window.removeEventListener('wb-default-workspace-changed', onDefaultChanged);
       window.removeEventListener('phytory:open-delivery-drawer', onOpenDeliveryDrawer);
     };
   }, [projectId, source, setPhytoryWorkspaceId]);
@@ -1374,24 +1452,26 @@ function CanvasSurface() {
           <ConnectionFeedback />
         </ReactFlow>
         </ReconnectingEdge.Provider>
-        <div className="wb-canvas-legend nodrag nopan" data-canvas-legend="" aria-label="双层画布图例">
-          <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--thought" />思维节点</span>
-          <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--frontier" />前沿 Frontier</span>
-          <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--dep" />阻塞依赖</span>
-          <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--prov" />溯源引用</span>
-          {phytorySnapshot?.wikiPages?.some(page => page.derivedStale) ? (
-            <span className="wb-legend-stale" data-wiki-stale-badge="">
-              百科待复核（{phytorySnapshot.wikiPages.filter(page => page.derivedStale).length}）
-            </span>
-          ) : null}
-        </div>
-        <div className="wb-zoom-pill nodrag nopan" data-workbench-zoom-pill="" role="group" aria-label="画布缩放">
-          <button type="button" className="wb-zoom-pill-btn" data-workbench-action="zoom-out" data-tooltip="缩小" aria-label="缩小" title="缩小" onClick={() => adjustZoom(1 / 1.2)}>−</button>
-          <span className="wb-zoom-pill-value" data-workbench-zoom-pct="">{Math.round(viewport.zoom * 100)}%</span>
-          <button type="button" className="wb-zoom-pill-btn" data-workbench-action="zoom-in" data-tooltip="放大" aria-label="放大" title="放大" onClick={() => adjustZoom(1.2)}>+</button>
-          <button type="button" className="wb-zoom-pill-btn" data-workbench-action="fit" data-tooltip="适应视图（F）" aria-label="适应视图" title="适应视图（F）" onClick={requestFit}>
-            <Icon name="fit" size={14} />
-          </button>
+        <div className="wb-canvas-bottom-hud nodrag nopan" data-canvas-bottom-hud="">
+          <div className="wb-zoom-pill nodrag nopan" data-workbench-zoom-pill="" role="group" aria-label="画布缩放">
+            <button type="button" className="wb-zoom-pill-btn" data-workbench-action="zoom-out" data-tooltip="缩小" aria-label="缩小" title="缩小" onClick={() => adjustZoom(1 / 1.2)}>−</button>
+            <span className="wb-zoom-pill-value" data-workbench-zoom-pct="">{Math.round(viewport.zoom * 100)}%</span>
+            <button type="button" className="wb-zoom-pill-btn" data-workbench-action="zoom-in" data-tooltip="放大" aria-label="放大" title="放大" onClick={() => adjustZoom(1.2)}>+</button>
+            <button type="button" className="wb-zoom-pill-btn" data-workbench-action="fit" data-tooltip="适应视图（F）" aria-label="适应视图" title="适应视图（F）" onClick={requestFit}>
+              <Icon name="fit" size={14} />
+            </button>
+          </div>
+          <div className="wb-canvas-legend nodrag nopan" data-canvas-legend="" aria-label="双层画布图例">
+            <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--thought" />思维节点</span>
+            <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--frontier" />前沿 Frontier</span>
+            <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--dep" />阻塞依赖</span>
+            <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--prov" />溯源引用</span>
+            {phytorySnapshot?.wikiPages?.some(page => page.derivedStale) ? (
+              <span className="wb-legend-stale" data-wiki-stale-badge="">
+                百科待复核（{phytorySnapshot.wikiPages.filter(page => page.derivedStale).length}）
+              </span>
+            ) : null}
+          </div>
         </div>
         {nodes.length === 0 ? (
           <div className="wb-canvas-empty wb-canvas-empty--proto" data-workbench-empty="">

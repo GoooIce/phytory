@@ -96,7 +96,10 @@ import { listCanvasExecutions } from './lib/canvas-execution-store.ts';
 import { sharedCanvasActive, sharedCanvasEnabled, refreshSharedCanvases, subscribeSharedCanvases } from './lib/shared-canvas-client.ts';
 import { hydrateDomainExtensionsFromHost } from './lib/domain-extensions.ts';
 import { hydrateSessionAssociationsFromHost } from './lib/session-associations.ts';
-import { hydrateCanvasWorkspaceBindingsFromHost } from './lib/canvas-workspace-selection.ts';
+import {
+  hydrateCanvasWorkspaceBindingsFromHost,
+  hydrateWorkspaceOnboardingFromHost,
+} from './lib/canvas-workspace-selection.ts';
 import type {
   CollaborationArtifactRecord,
   PhytoryWorkspaceSnapshot,
@@ -338,6 +341,7 @@ export interface WorkbenchState {
   promotionPrompt: { sourceNodeId: string } | null;
   triageCreatePromptOpen: boolean;
   workspaceInitPrompt: {
+    mode?: 'onboarding' | 'bind';
     command: string;
     reason: string;
     pendingText?: string;
@@ -374,6 +378,7 @@ export interface WorkbenchState {
     targetEffortId?: string;
   }) => Promise<{ ok: boolean; targetNodeId?: string; error?: string }>;
   openWorkspaceInitPrompt: (req: {
+    mode?: 'onboarding' | 'bind';
     command: string;
     reason: string;
     pendingText?: string;
@@ -2537,6 +2542,7 @@ export function hydrateWorkbench(): Promise<void> {
       hydrateDomainExtensionsFromHost(),
       hydrateSessionAssociationsFromHost(),
       hydrateCanvasWorkspaceBindingsFromHost(),
+      hydrateWorkspaceOnboardingFromHost(),
     ]);
     try {
       const [loaded, projects] = await Promise.all([

@@ -344,9 +344,9 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
   });
 
   const strategyLabel = strategy.kind === 'continue'
-    ? '续接主线 dsh 会话'
+    ? '续接主线会话'
     : strategy.kind === 'fork'
-      ? '分叉 dsh 会话'
+      ? '分叉新会话'
       : sourceNodeIds.length > 0
         ? `新建会话 · 带入 ${sourceNodeIds.length} 项来源`
         : '新建独立会话';
@@ -562,7 +562,7 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
           value={text}
           disabled={locked}
           maxLength={24000}
-          placeholder="输入问题，或输入 / 使用 dsh 原生技能…（Enter 发送，Shift+Enter 换行）"
+          placeholder="输入问题，或输入 / 调用禾络与本地技能…（Enter 发送，Shift+Enter 换行）"
           onChange={event => {
             const nextVal = event.target.value;
             const nextPos = event.target.selectionStart ?? nextVal.length;
@@ -745,7 +745,7 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
                 <span>未匹配到技能「{slashMatch.query}」</span>
               ) : skillsStatus === 'unavailable' ? (
                 <>
-                  <span>宿主技能目录暂不可用（请重启 dsh 服务或绑定已有会话的工作区；仍可直接输入 /lit-review 等禾络技能命令发送）</span>
+                  <span>本地技能目录暂不可用（请重启应用或绑定工作区；仍可直接输入 /lit-review 等禾络技能命令发送）</span>
                   <button
                     type="button"
                     className="wb-skill-empty-retry"
@@ -836,7 +836,7 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
       <div className="wb-dsh-capability-bar" data-dsh-capability-bar="">
         <select
           className="wb-dsh-select"
-          aria-label="选择 dsh 模式"
+          aria-label="选择执行模式"
           data-dsh-preset-select=""
           disabled={locked}
           value={activePreset}

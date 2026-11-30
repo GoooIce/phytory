@@ -1611,7 +1611,7 @@
 .wb-connection-feedback {
   position: absolute;
   z-index: 8;
-  bottom: 20px;
+  inset-block-end: 60px;
   left: 50%;
   transform: translateX(-50%);
   max-width: calc(100% - 120px);
@@ -7940,24 +7940,41 @@ dialog.wb-confirm::backdrop {
 }
 .wb-frame-fog-panel summary { cursor: pointer; font-weight: 600; color: #44403c; }
 .wb-frame-fog-panel ul { margin: 4px 0 2px; padding-left: 16px; }
-.wb-canvas-legend {
+.wb-canvas-bottom-hud {
   position: absolute;
-  left: 16px;
-  bottom: 16px;
-  z-index: 25;
+  inset-inline: 14px;
+  inset-block-end: 14px;
+  z-index: 20;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px 12px;
+  pointer-events: none;
+}
+.wb-canvas-legend {
+  position: relative;
+  pointer-events: auto;
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  min-block-size: 34px;
+  box-sizing: border-box;
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  padding: 6px 12px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.92);
-  border: 1px solid #e7e5e4;
-  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
-  font-size: 11.5px;
-  color: #44403c;
+  gap: 4px 10px;
+  padding: 5px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid var(--wb-line-strong, #dcd7ce);
+  box-shadow: 0 2px 10px rgba(25, 24, 30, 0.08);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--wb-ink-muted, #44403c);
   backdrop-filter: blur(6px);
 }
-.wb-legend-item { display: inline-flex; align-items: center; gap: 5px; }
+.wb-legend-item { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .wb-legend-dot { display: inline-block; width: 8px; height: 8px; border-radius: 999px; }
 .wb-legend-dot--thought { background: #7c6ee6; }
 .wb-legend-dot--frontier { background: #16a34a; }
@@ -7983,6 +8000,89 @@ dialog.wb-confirm::backdrop {
   font-family: inherit;
 }
 .wb-work-init-error { color: #b91c1c; font-size: 12px; margin: 0 0 10px; }
+.wb-workspace-init-dialog { max-width: 520px; width: min(520px, calc(100vw - 32px)); }
+.wb-work-init-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding: 4px;
+  margin: 10px 0 14px;
+  border-radius: 10px;
+  background: #f5f4f0;
+  border: 1px solid #e7e5e4;
+}
+.wb-work-init-tab {
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: #57534e;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.wb-work-init-tab.is-active {
+  background: #ffffff;
+  color: #1c1917;
+  border-color: #d6d3d1;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+  font-weight: 600;
+}
+.wb-work-init-path-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.wb-work-init-path-row input {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+.wb-work-init-preview {
+  margin: -4px 0 12px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: #f8f7f4;
+  border: 1px solid #e7e5e4;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 12px;
+  color: #44403c;
+  word-break: break-all;
+}
+.wb-work-init-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 4px 0 14px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #44403c;
+  cursor: pointer;
+}
+.wb-work-init-check input[type="checkbox"] {
+  margin-top: 3px;
+  accent-color: var(--wb-accent-strong, #5b4ce2);
+}
+.wb-work-init-check small {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: #78716c;
+}
+.wb-work-init-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: -4px 0 12px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--wb-accent-strong, #5b4ce2);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.wb-work-init-link-btn:hover { text-decoration: underline; }
 
 /* Ticket #36: Work-Item inline controls, etag conflict pending UI, 3-tier delete & explicit promotion */
 .wb-node--work-item.is-conflict {

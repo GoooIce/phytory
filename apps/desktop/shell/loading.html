@@ -4,6 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>禾络（Phytory）正在启动</title>
+    <link rel="icon" type="image/png" href="icon.png" />
     <style>
       :root {
         color-scheme: light dark;
@@ -51,9 +52,21 @@
         line-height: 1.6;
         color: var(--muted);
       }
+      .brand-row {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin-bottom: 14px;
+      }
+      .brand-mark {
+        width: 40px;
+        height: 40px;
+        border-radius: 10px;
+        display: block;
+        flex: 0 0 auto;
+      }
       .badge {
         display: inline-block;
-        margin-bottom: 12px;
         font-size: 11px;
         letter-spacing: 0.08em;
         text-transform: uppercase;
@@ -64,7 +77,10 @@
   </head>
   <body>
     <main class="shell-card" aria-live="polite">
-      <div class="badge">PHYTORY DESKTOP</div>
+      <div class="brand-row">
+        <img class="brand-mark" src="icon.png" alt="Phytory 禾络" width="40" height="40" />
+        <div class="badge">PHYTORY DESKTOP</div>
+      </div>
       <h1>禾络（Phytory）正在启动</h1>
       <p>正在初始化本地隔离工作台、只读科学计算环境与本机凭证保险库，请稍候…</p>
     </main>

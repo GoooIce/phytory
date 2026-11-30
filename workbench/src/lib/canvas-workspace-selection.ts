@@ -6,7 +6,202 @@ import {
 } from '../../../packages/workbench-protocols/src/workbench-state-contract.mjs';
 
 const WORKSPACE_PREFIX = 'phytory.canvas-workspace.v1:';
+const DEFAULT_WORKSPACE_KEY = 'phytory.default-workspace.v1';
+const ONBOARDING_DISMISSED_KEY = 'phytory.workspace-onboarding-dismissed.v1';
 const STATE_API_PATH = WORKBENCH_STATE_PATHS.workspaceBindings;
+const ONBOARDING_API_PATH = WORKBENCH_STATE_PATHS.workspaceOnboarding;
+const DIRECTORY_API_PATH = WORKBENCH_STATE_PATHS.workspaceDirectory;
+
+export interface WorkspaceOnboardingState {
+  defaultWorkspaceId: string | null;
+  onboardingDismissed: boolean;
+}
+
+export interface WorkspaceDirectorySuggestion {
+  defaultParentDir: string;
+  defaultName: string;
+  suggestedPath: string;
+  separator: string;
+}
+
+export interface EnsureWorkspaceDirectoryResult {
+  ok: true;
+  path: string;
+  existed: boolean;
+  name: string;
+}
+
+let cachedOnboardingState: WorkspaceOnboardingState | null = null;
+
+function readCachedOnboarding(): WorkspaceOnboardingState {
+  if (cachedOnboardingState !== null) return cachedOnboardingState;
+  let defaultWorkspaceId: string | null = null;
+  let onboardingDismissed = false;
+  try {
+    const rawDefault = globalThis.localStorage?.getItem(DEFAULT_WORKSPACE_KEY);
+    if (typeof rawDefault === 'string' && rawDefault.trim()) defaultWorkspaceId = rawDefault.trim();
+    onboardingDismissed = globalThis.localStorage?.getItem(ONBOARDING_DISMISSED_KEY) === '1';
+  } catch { /* ignore storage errors */ }
+  return { defaultWorkspaceId, onboardingDismissed };
+}
+
+function writeLocalOnboarding(next: WorkspaceOnboardingState): void {
+  cachedOnboardingState = next;
+  try {
+    if (next.defaultWorkspaceId) globalThis.localStorage?.setItem(DEFAULT_WORKSPACE_KEY, next.defaultWorkspaceId);
+    else globalThis.localStorage?.removeItem(DEFAULT_WORKSPACE_KEY);
+    if (next.onboardingDismissed) globalThis.localStorage?.setItem(ONBOARDING_DISMISSED_KEY, '1');
+    else globalThis.localStorage?.removeItem(ONBOARDING_DISMISSED_KEY);
+  } catch { /* ignore */ }
+}
+
+async function syncOnboardingToHost(next: WorkspaceOnboardingState): Promise<void> {
+  if (!canSyncHostState()) return;
+  try {
+    await fetch(ONBOARDING_API_PATH, {
+      method: 'PUT',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        schemaVersion: WORKBENCH_STATE_SCHEMA_VERSION,
+        defaultWorkspaceId: next.defaultWorkspaceId,
+        onboardingDismissed: next.onboardingDismissed,
+      }),
+    });
+  } catch { /* best-effort host sync */ }
+}
+
+export async function hydrateWorkspaceOnboardingFromHost(): Promise<WorkspaceOnboardingState> {
+  const local = readCachedOnboarding();
+  if (typeof fetch !== 'function') {
+    cachedOnboardingState = local;
+    return local;
+  }
+  try {
+    const response = await fetch(ONBOARDING_API_PATH, { credentials: 'same-origin', cache: 'no-store' });
+    if (!response.ok) {
+      cachedOnboardingState = local;
+      return local;
+    }
+    const payload = await response.json() as unknown;
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      cachedOnboardingState = local;
+      return local;
+    }
+    const record = payload as Record<string, unknown>;
+    const hostDefault = typeof record.defaultWorkspaceId === 'string' && record.defaultWorkspaceId.trim()
+      ? record.defaultWorkspaceId.trim()
+      : null;
+    const hostDismissed = record.onboardingDismissed === true;
+    const merged: WorkspaceOnboardingState = {
+      defaultWorkspaceId: hostDefault ?? local.defaultWorkspaceId,
+      onboardingDismissed: hostDismissed || local.onboardingDismissed,
+    };
+    writeLocalOnboarding(merged);
+    return merged;
+  } catch {
+    cachedOnboardingState = local;
+    return local;
+  }
+}
+
+export function getDefaultWorkspaceId(): string | null {
+  return readCachedOnboarding().defaultWorkspaceId;
+}
+
+export function isWorkspaceOnboardingDismissed(): boolean {
+  return readCachedOnboarding().onboardingDismissed;
+}
+
+export async function setDefaultWorkspaceId(workspaceId: string | null): Promise<void> {
+  const normalized = typeof workspaceId === 'string' && workspaceId.trim() ? workspaceId.trim() : null;
+  const prev = readCachedOnboarding();
+  const next: WorkspaceOnboardingState = {
+    defaultWorkspaceId: normalized,
+    onboardingDismissed: normalized ? true : prev.onboardingDismissed,
+  };
+  writeLocalOnboarding(next);
+  await syncOnboardingToHost(next);
+  if (typeof globalThis.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+    globalThis.dispatchEvent(new CustomEvent('wb-default-workspace-changed', {
+      detail: { defaultWorkspaceId: normalized },
+    }));
+  }
+}
+
+export async function setWorkspaceOnboardingDismissed(dismissed: boolean): Promise<void> {
+  const prev = readCachedOnboarding();
+  const next: WorkspaceOnboardingState = {
+    defaultWorkspaceId: prev.defaultWorkspaceId,
+    onboardingDismissed: dismissed,
+  };
+  writeLocalOnboarding(next);
+  await syncOnboardingToHost(next);
+}
+
+/** Reset module cache (used in tests). */
+export function resetWorkspaceOnboardingCache(): void {
+  cachedOnboardingState = null;
+}
+
+export function resolveAvailableDefaultWorkspaceId(
+  workspaces: ReadonlyArray<{ workspaceId: string }>,
+): { workspaceId: string | null; fellBack: boolean; clearedStale: boolean } {
+  const saved = getDefaultWorkspaceId();
+  if (!saved) return { workspaceId: null, fellBack: false, clearedStale: false };
+  if (workspaces.some(item => item.workspaceId === saved)) {
+    return { workspaceId: saved, fellBack: false, clearedStale: false };
+  }
+  if (workspaces.length > 0) {
+    return { workspaceId: workspaces[0].workspaceId, fellBack: true, clearedStale: false };
+  }
+  return { workspaceId: null, fellBack: false, clearedStale: true };
+}
+
+export async function fetchDefaultWorkspaceDirectory(): Promise<WorkspaceDirectorySuggestion | null> {
+  if (typeof fetch !== 'function') return null;
+  try {
+    const response = await fetch(DIRECTORY_API_PATH, { credentials: 'same-origin', cache: 'no-store' });
+    if (!response.ok) return null;
+    const payload = await response.json() as Record<string, unknown>;
+    if (typeof payload?.defaultParentDir !== 'string' || typeof payload?.suggestedPath !== 'string') return null;
+    return {
+      defaultParentDir: payload.defaultParentDir,
+      defaultName: typeof payload.defaultName === 'string' && payload.defaultName ? payload.defaultName : 'default',
+      suggestedPath: payload.suggestedPath,
+      separator: typeof payload.separator === 'string' && payload.separator ? payload.separator : '/',
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function ensureWorkspaceDirectory(input: {
+  parentDir?: string;
+  name?: string;
+  path?: string;
+}): Promise<EnsureWorkspaceDirectoryResult> {
+  const response = await fetch(DIRECTORY_API_PATH, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const payload = await response.json().catch(() => null) as Record<string, unknown> | null;
+  if (!response.ok || payload?.ok !== true || typeof payload?.path !== 'string') {
+    throw new Error(
+      (payload && typeof payload.error === 'string' && payload.error)
+        ? payload.error
+        : `准备本地工作区目录失败（HTTP ${response.status}）`,
+    );
+  }
+  return {
+    ok: true,
+    path: payload.path,
+    existed: payload.existed === true,
+    name: typeof payload.name === 'string' && payload.name ? payload.name : 'default',
+  };
+}
 
 const key = (projectId: string) => `${WORKSPACE_PREFIX}${encodeURIComponent(projectId)}`;
 
@@ -94,8 +289,22 @@ export function inheritedCanvasWorkspace(projectId: string, sourceIds: string[],
     } catch { /* no authoritative source mapping; try the explicit canvas choice */ }
   }
   try {
-    return globalThis.localStorage?.getItem(key(projectId)) || undefined;
-  } catch {
-    return undefined;
+    const remembered = globalThis.localStorage?.getItem(key(projectId)) || undefined;
+    if (remembered) return remembered;
+  } catch { /* ignore */ }
+  const fallbackDefault = getDefaultWorkspaceId();
+  if (!fallbackDefault) return undefined;
+  if (typeof window !== 'undefined') {
+    try {
+      const state = window.__dshThoughtDagHost?.researchMaterials?.getWorkspacesState?.();
+      if (state?.phase === 'ready') {
+        return state.items.some(item => item.workspaceId === fallbackDefault) ? fallbackDefault : undefined;
+      }
+      const listed = window.__dshThoughtDagHost?.researchMaterials?.listWorkspaces?.();
+      if (Array.isArray(listed)) {
+        return listed.some(item => item.workspaceId === fallbackDefault) ? fallbackDefault : undefined;
+      }
+    } catch { /* host list not ready yet; still allow default id */ }
   }
+  return fallbackDefault;
 }

@@ -49,6 +49,29 @@ const APP_ROOT = resolve(__dirname, '..');
 const REPO_ROOT = resolve(APP_ROOT, '..', '..');
 const RELEASES_URL = 'https://github.com/GoooIce/phytory/releases';
 
+export function resolveDesktopIconPath({
+  preferIco = false,
+  repoRoot = REPO_ROOT,
+  appRoot = APP_ROOT,
+  resourcesPath = process.resourcesPath,
+} = {}) {
+  const filenames = preferIco ? ['icon.ico', 'icon.png'] : ['icon.png', 'icon.ico'];
+  const bases = [
+    join(repoRoot, 'packaging', 'icons'),
+    join(appRoot, 'packaging', 'icons'),
+    ...(resourcesPath ? [join(resourcesPath, 'packaging', 'icons')] : []),
+    join(appRoot, 'shell'),
+  ];
+  for (const filename of filenames) {
+    for (const base of bases) {
+      const candidate = join(base, filename);
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  const brandFallback = join(repoRoot, 'workbench', 'assets', 'brand', 'phytory-mark-v2.png');
+  return existsSync(brandFallback) ? brandFallback : null;
+}
+
 export function isAllowedOriginSender(event, mainWindow) {
   if (!mainWindow || mainWindow.isDestroyed()) return false;
   if (event?.sender !== mainWindow.webContents || event?.senderFrame !== mainWindow.webContents.mainFrame) {
@@ -418,6 +441,7 @@ export function startDesktopApp({
   async function createMainWindow() {
     const primaryDisplay = screen.getPrimaryDisplay();
     const initialBounds = await loadWindowState(dirs.windowStateFile, primaryDisplay.workArea);
+    const windowIconPath = resolveDesktopIconPath({ preferIco: process.platform === 'win32' });
 
     const win = new BrowserWindow({
       x: initialBounds.x,
@@ -427,6 +451,7 @@ export function startDesktopApp({
       minWidth: MIN_WINDOW_BOUNDS.width,
       minHeight: MIN_WINDOW_BOUNDS.height,
       title: DESKTOP_APP_DISPLAY_NAME_ZH,
+      ...(windowIconPath ? { icon: windowIconPath } : {}),
       show: true,
       webPreferences: {
         preload: join(__dirname, 'preload.cjs'),
@@ -599,11 +624,18 @@ export function startDesktopApp({
     });
     Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate));
 
+    if (process.platform === 'darwin' && typeof app.dock?.setIcon === 'function' && typeof nativeImage?.createFromPath === 'function') {
+      const dockIconPath = resolveDesktopIconPath({ preferIco: false });
+      if (dockIconPath) {
+        const dockImg = nativeImage.createFromPath(dockIconPath);
+        if (dockImg && typeof dockImg.isEmpty === 'function' ? !dockImg.isEmpty() : Boolean(dockImg)) {
+          app.dock.setIcon(dockImg);
+        }
+      }
+    }
+
     if (process.platform === 'win32' && typeof Tray === 'function') {
-      const iconPath = [
-        join(REPO_ROOT, 'packaging', 'icons', 'icon.ico'),
-        join(REPO_ROOT, 'workbench/assets/brand/phytory-mark-v1.png'),
-      ].find((candidate) => existsSync(candidate));
+      const iconPath = resolveDesktopIconPath({ preferIco: true });
       tray = new Tray(iconPath ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty());
       tray.setToolTip(DESKTOP_APP_DISPLAY_NAME_ZH);
       tray.setContextMenu(

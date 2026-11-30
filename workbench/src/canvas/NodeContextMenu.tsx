@@ -220,7 +220,7 @@ export function NodeContextMenu({
               data-workbench-menu-open-dsh=""
               onClick={run(() => openDshSession(sessionId), false)}
             >
-              <Icon name="link" /><span>在 dsh 会话中打开</span>
+              <Icon name="link" /><span>在对话会话中打开</span>
             </button>
           ) : null}
           <button type="button" role="menuitem" className="wb-menu-item" onClick={run(() => focusNode(node.id))}>

@@ -209,3 +209,73 @@ test('registerWorkbenchState registers prefix route on webServer', () => {
   assert.equal(routes[0].kind, 'prefix')
   assert.equal(routes[0].path, '/thoughtdag/api/workbench/state')
 })
+
+test('workspace-onboarding persists defaultWorkspaceId and onboardingDismissed atomically', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'wb-state-onboard-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const handler = createWorkbenchStateHandler({ stateDir: dir })
+
+  const initial = await call(handler, makeReq('GET', '/workspace-onboarding'))
+  assert.equal(initial.status, 200)
+  assert.deepEqual(initial.body, {
+    schemaVersion: 1,
+    defaultWorkspaceId: null,
+    onboardingDismissed: false,
+  })
+
+  const updated = await call(handler, makeReq('PUT', '/workspace-onboarding', {
+    defaultWorkspaceId: 'ws-default',
+    onboardingDismissed: true,
+  }))
+  assert.equal(updated.status, 200)
+  assert.deepEqual(updated.body, {
+    schemaVersion: 1,
+    defaultWorkspaceId: 'ws-default',
+    onboardingDismissed: true,
+  })
+
+  const readBack = await call(handler, makeReq('GET', '/workspace-onboarding'))
+  assert.equal(readBack.status, 200)
+  assert.deepEqual(readBack.body, updated.body)
+
+  assert.equal((await call(handler, makeReq('PUT', '/workspace-onboarding', { defaultWorkspaceId: 123 }))).status, 400)
+  assert.equal((await call(handler, makeReq('PUT', '/workspace-onboarding', { onboardingDismissed: 'yes' }))).status, 400)
+})
+
+test('workspace-directory suggests default path, creates or reuses directories safely, and rejects unsafe targets', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'wb-state-wsdir-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const homeDir = join(root, 'home')
+  const stateDir = join(root, 'state')
+  const handler = createWorkbenchStateHandler({ stateDir, homeDir })
+
+  const suggestion = await call(handler, makeReq('GET', '/workspace-directory'))
+  assert.equal(suggestion.status, 200)
+  assert.equal(suggestion.body.defaultParentDir, join(homeDir, 'Phytory'))
+  assert.equal(suggestion.body.defaultName, 'default')
+  assert.equal(suggestion.body.suggestedPath, join(homeDir, 'Phytory', 'default'))
+
+  const created = await call(handler, makeReq('POST', '/workspace-directory', {
+    parentDir: suggestion.body.defaultParentDir,
+    name: 'lab-alpha',
+  }))
+  assert.equal(created.status, 201)
+  assert.equal(created.body.ok, true)
+  assert.equal(created.body.existed, false)
+  assert.equal(created.body.path, join(homeDir, 'Phytory', 'lab-alpha'))
+
+  const reused = await call(handler, makeReq('POST', '/workspace-directory', {
+    path: '~/Phytory/lab-alpha',
+  }))
+  assert.equal(reused.status, 200)
+  assert.equal(reused.body.ok, true)
+  assert.equal(reused.body.existed, true)
+  assert.equal(reused.body.path, join(homeDir, 'Phytory', 'lab-alpha'))
+
+  // Reject path traversal, filesystem root, and existing file target
+  assert.equal((await call(handler, makeReq('POST', '/workspace-directory', { parentDir: homeDir, name: '../escape' }))).status, 400)
+  assert.equal((await call(handler, makeReq('POST', '/workspace-directory', { path: '/' }))).status, 400)
+  const filePath = join(homeDir, 'Phytory', 'not-a-dir.txt')
+  await writeFile(filePath, 'hello', 'utf8')
+  assert.equal((await call(handler, makeReq('POST', '/workspace-directory', { path: filePath }))).status, 400)
+})

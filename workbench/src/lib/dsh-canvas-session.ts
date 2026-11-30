@@ -869,7 +869,7 @@ export async function sendDshTurn(
         cancel: async () => {
           if (observer?.cancel) return observer.cancel();
           if (adapter.cancel) return adapter.cancel(sessionId);
-          return { ok: false, error: '当前 dsh 宿主版本暂不支持画布直停，请在 dsh 会话页点击停止（重启 dsh 后生效）' };
+          return { ok: false, error: '当前禾络引擎版本暂不支持画布直停，请在对话会话页点击停止（重启应用后生效）' };
         },
         stopPolling: releaseObserver,
       });
@@ -1130,7 +1130,7 @@ export async function stopDshTurnForDeletion(
     setNodeTurnTrail(nodeId, []);
     return { ok: true };
   }
-  return { ok: false, error: '当前 dsh 宿主版本暂不支持画布直停，请先在 dsh 会话停止后再删除' };
+  return { ok: false, error: '当前禾络引擎版本暂不支持画布直停，请先在对话会话停止后再删除' };
 }
 
 /** Stop an in-flight dsh turn from the canvas without discarding prior completed tool outputs. */
@@ -1152,7 +1152,7 @@ export async function cancelDshTurn(nodeId: string): Promise<{ ok: boolean; erro
   } else if (typeof window !== 'undefined' && typeof window.__dshThoughtDagHost?.canvasExecution?.cancel === 'function') {
     res = await window.__dshThoughtDagHost.canvasExecution.cancel(sessionId);
   } else {
-    return { ok: false, error: '当前 dsh 宿主版本暂不支持画布直停，请点击「在 dsh 打开」停止（重启 dsh 后生效）' };
+    return { ok: false, error: '当前禾络引擎版本暂不支持画布直停，请点击「在对话中打开」停止（重启应用后生效）' };
   }
   if (!res.ok) return res;
   active?.stopPolling();

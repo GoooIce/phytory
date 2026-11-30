@@ -194,8 +194,18 @@ window.__ModuleLoader__.load({
       ctx.effect(() => {
         let active = true
         const restore = []
+        if (typeof document !== 'undefined') {
+          const prevTitle = document.title
+          if (!prevTitle || /^\s*DeepSeek Harness\s*$/i.test(prevTitle)) {
+            document.title = 'Phytory 禾络'
+            restore.push(() => { if (document.title === 'Phytory 禾络') document.title = prevTitle })
+          }
+        }
         loadWorkbench().then(({ BRAND }) => {
           if (!active) return
+          if (typeof document !== 'undefined' && (!document.title || /^\s*DeepSeek Harness\s*$/i.test(document.title))) {
+            document.title = BRAND.displayName
+          }
           for (const icon of document.head.querySelectorAll('link[rel="icon"]')) {
             const href = icon.getAttribute('href')
             const type = icon.getAttribute('type')
@@ -256,6 +266,10 @@ window.__ModuleLoader__.load({
           sessions: '会话',
           noCanvases: '还没有画布',
           noSessions: '没有可读会话',
+          welcomeTitle: '禾络（Phytory）预览版说明',
+          welcomeBody: '禾络（Phytory）目前仍处于预览阶段，空间思维画布、本地工作区真源与科研技能编排仍在持续打磨中，欢迎反馈问题与改进建议。\n\n本应用采用本地优先架构：工作区文档、思维画布与模型密钥均保存在本机隔离目录或系统凭证保险库中。随着版本迭代，部分界面与能力仍会持续演进并逐步趋于稳定。',
+          welcomeContinue: '继续',
+          welcomeError: '暂时无法保存确认状态，请重试。',
         },
         en: {
           panel: 'Workbench',
@@ -271,6 +285,10 @@ window.__ModuleLoader__.load({
           sessions: 'Sessions',
           noCanvases: 'No canvases yet',
           noSessions: 'No sessions',
+          welcomeTitle: 'Phytory Preview Notice',
+          welcomeBody: 'Phytory (禾络) is currently in preview. The spatial canvas, local workspace truth store, and research skill workflows are under active refinement, and feedback is welcome.\n\nPhytory is local-first: your workspaces, canvases, and model credentials remain on this machine in isolated directories or the OS credential vault. Features and interfaces will continue to evolve as releases stabilize.',
+          welcomeContinue: 'Continue',
+          welcomeError: 'Unable to save acknowledgement right now. Please try again.',
         },
       }), 'dsh-thoughtdag: workbench dictionaries')
       const tWorkbench = ctx.locale.bind(WB_NS)
@@ -865,6 +883,64 @@ window.__ModuleLoader__.load({
             sessionIds: [...item.sessionIds],
           }))
         },
+        getWorkspacesState: () => {
+          const snapshot = ctx.workspaces?.list?.getSnapshot?.()
+          if (!snapshot) return { phase: 'unavailable', items: [] }
+          if (snapshot.state === 'error') return { phase: 'error', items: [] }
+          if (snapshot.phase !== 'ready') return { phase: 'loading', items: [] }
+          return {
+            phase: 'ready',
+            items: (snapshot.items ?? []).map(item => ({
+              workspaceId: item.workspaceId,
+              title: item.title,
+              ...(typeof item.path === 'string' ? { path: item.path } : {}),
+              sessionIds: [...(item.sessionIds ?? [])],
+            })),
+          }
+        },
+        subscribeWorkspaces: (listener) => {
+          if (typeof listener !== 'function') return () => {}
+          const sub = ctx.workspaces?.list?.subscribe
+          return typeof sub === 'function' ? sub.call(ctx.workspaces.list, listener) : () => {}
+        },
+        pickDirectory: async () => {
+          const picker = ctx.uiWorkspace?.pickDirectory
+          if (typeof picker !== 'function') return null
+          const picked = await Promise.resolve(picker.call(ctx.uiWorkspace))
+          return typeof picked === 'string' && picked.trim() ? picked.trim() : null
+        },
+        createWorkspace: async (input) => {
+          const rawPath = typeof input === 'string' ? input.trim() : (typeof input?.path === 'string' ? input.path.trim() : '')
+          const rawTitle = typeof input === 'object' && input && typeof input.title === 'string' ? input.title.trim() : ''
+          if (!rawPath) throw new Error('需要有效的工作区路径')
+          const snap = ctx.workspaces?.list?.getSnapshot?.()
+          const existing = (snap?.items ?? []).find(item => typeof item?.path === 'string' && item.path === rawPath)
+          if (existing?.workspaceId) {
+            if (typeof ctx.uiWorkspace?.openWorkspace === 'function') {
+              await Promise.resolve(ctx.uiWorkspace.openWorkspace(existing.workspaceId)).catch(() => {})
+            }
+            return { workspaceId: existing.workspaceId, path: existing.path, title: existing.title, existed: true }
+          }
+          if (typeof ctx.workspaces?.create !== 'function') throw new Error('当前宿主不支持创建工作区')
+          const created = await Promise.resolve(ctx.workspaces.create({ path: rawPath }))
+          const workspaceId = created?.workspaceId
+          if (typeof workspaceId !== 'string' || !workspaceId) {
+            throw new Error('工作区已创建，但宿主没有返回标识')
+          }
+          if (rawTitle && typeof ctx.workspaces?.rename === 'function' && created?.title !== rawTitle) {
+            await Promise.resolve(ctx.workspaces.rename(workspaceId, rawTitle)).catch(() => {})
+          }
+          if (typeof ctx.uiWorkspace?.openWorkspace === 'function') {
+            await Promise.resolve(ctx.uiWorkspace.openWorkspace(workspaceId)).catch(() => {})
+          }
+          return { workspaceId, path: rawPath, title: rawTitle || created?.title, existed: false }
+        },
+        openWorkspace: async (workspaceId) => {
+          if (typeof workspaceId !== 'string' || !workspaceId.trim()) return
+          if (typeof ctx.uiWorkspace?.openWorkspace === 'function') {
+            await Promise.resolve(ctx.uiWorkspace.openWorkspace(workspaceId.trim()))
+          }
+        },
         listFileReferences: async (workspaceId, query = '') => {
           if (!remoteFileRefsSvc || typeof remoteFileRefsSvc.list !== 'function') {
             return { available: false, reason: 'unavailable', items: [] }
@@ -1097,6 +1173,7 @@ window.__ModuleLoader__.load({
    survives a dark palette and a colour-blind reader. */
 .dsh-td-ws-row.is-active{font-weight:600;color:var(--td-accent,#6d5dfc)}
 .dsh-td-ws-row.is-active>svg{color:inherit}
+.dsh-td-ws-default-tag{flex:none;padding:1px 6px;border-radius:999px;background:rgba(109,93,252,.12);color:#5b4ce2;font-size:10.5px;font-weight:600;line-height:1.4}
 .dsh-td-ws-dot{flex:none;width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-label-caption,#c8c2ba)}
 .dsh-td-ws-row.is-active .dsh-td-ws-dot{background:var(--td-accent,#6b5ce7)}
 .dsh-td-ws-label{min-width:0;overflow:hidden;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.55}
@@ -1270,6 +1347,35 @@ window.__ModuleLoader__.load({
         const [wsRenaming, setWsRenaming] = React.useState(null)
         const [wsAskDelete, setWsAskDelete] = React.useState(null)
         const [wsNote, setWsNote] = React.useState(null)
+        const [defaultWorkspaceId, setDefaultWorkspaceId] = React.useState(null)
+
+        React.useEffect(() => {
+          let alive = true
+          const loadDefault = () => {
+            if (typeof fetch !== 'function') return
+            void fetch('/thoughtdag/api/workbench/state/workspace-onboarding', { credentials: 'same-origin', cache: 'no-store' })
+              .then(res => (res.ok ? res.json() : null))
+              .then(data => {
+                if (!alive || !data || typeof data !== 'object') return
+                setDefaultWorkspaceId(typeof data.defaultWorkspaceId === 'string' && data.defaultWorkspaceId ? data.defaultWorkspaceId : null)
+              })
+              .catch(() => {})
+          }
+          loadDefault()
+          const onChanged = (event) => {
+            const nextId = event?.detail?.defaultWorkspaceId
+            setDefaultWorkspaceId(typeof nextId === 'string' && nextId ? nextId : null)
+          }
+          if (typeof window?.addEventListener === 'function') {
+            window.addEventListener('wb-default-workspace-changed', onChanged)
+          }
+          return () => {
+            alive = false
+            if (typeof window?.removeEventListener === 'function') {
+              window.removeEventListener('wb-default-workspace-changed', onChanged)
+            }
+          }
+        }, [])
 
         React.useEffect(() => {
           if (canvasNote?.kind !== 'ok') return undefined
@@ -1821,9 +1927,38 @@ window.__ModuleLoader__.load({
           )
         }
 
+        const setAsDefaultWorkspace = async (workspace) => {
+          if (!workspace?.workspaceId) return
+          try {
+            const response = await fetch('/thoughtdag/api/workbench/state/workspace-onboarding', {
+              method: 'PUT',
+              credentials: 'same-origin',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                schemaVersion: 1,
+                defaultWorkspaceId: workspace.workspaceId,
+                onboardingDismissed: true,
+              }),
+            })
+            if (!response.ok) throw new Error(`HTTP ${response.status}`)
+            setDefaultWorkspaceId(workspace.workspaceId)
+            try { localStorage.setItem('phytory.default-workspace.v1', workspace.workspaceId) } catch { /* ignore */ }
+            if (typeof window?.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+              window.dispatchEvent(new CustomEvent('wb-default-workspace-changed', {
+                detail: { defaultWorkspaceId: workspace.workspaceId },
+              }))
+            }
+            await callWorkspace('openWorkspace', workspace.workspaceId).catch(() => {})
+            setWsNote({ kind: 'ok', text: `已将「${workspace.title || workspace.workspaceId}」设为默认工作区。` })
+          } catch (error) {
+            setWsNote({ kind: 'error', text: `设置默认工作区失败：${describeError(error)}` })
+          }
+        }
+
         const renderWorkspace = (workspace) => {
           const menuKey = `ws:${workspace.workspaceId}`
           const isRenaming = wsRenaming !== null && wsRenaming.workspaceId === workspace.workspaceId
+          const isDefault = defaultWorkspaceId === workspace.workspaceId
           return h('div', { key: menuKey, className: 'dsh-td-ws-item', 'data-td-workspace-item': workspace.workspaceId },
             isRenaming
               ? h('input', {
@@ -1854,6 +1989,7 @@ window.__ModuleLoader__.load({
               },
                 h(SidebarIcon, { name: 'folder', size: 16 }),
                 h('span', { className: 'dsh-td-ws-label' }, workspace.title),
+                isDefault ? h('span', { className: 'dsh-td-ws-default-tag', 'data-td-workspace-default': '' }, '默认') : null,
                 h('span', { className: 'dsh-td-ws-badge', 'data-td-workspace-count': '' }, String((workspace.sessionIds ?? []).length))),
             h('button', {
               type: 'button',
@@ -1870,6 +2006,10 @@ window.__ModuleLoader__.load({
               'data-td-menu-root': '',
               'data-td-workspace-menu': workspace.workspaceId,
             },
+              menuItem('ws-set-default', isDefault ? '已是默认工作区' : '设为默认工作区', () => {
+                setMenuId(null)
+                void setAsDefaultWorkspace(workspace)
+              }, isDefault),
               menuItem('ws-rename', '重命名', () => {
                 setMenuId(null)
                 setWsRenaming({ workspaceId: workspace.workspaceId, title: workspace.title, draft: workspace.title })
@@ -2225,6 +2365,263 @@ window.__ModuleLoader__.load({
       ctx.slots.inject('sidebar.brand.name', () => ctx.slots.register({
         name: 'sidebar.brand.name', priority: -100,
       }, BrandName))
+      ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({
+        name: 'conversation.hero.brand.mark', priority: -100,
+      }, ({ size = 44 } = {}) => h(BrandMark, { size })))
+
+      // Rebrand any residual "DeepSeek Harness" product strings in upstream dsh
+      // locale dictionaries (e.g. plugin manager safety note, office preview hint)
+      // to Phytory without mutating upstream package files.
+      ctx.effect(() => {
+        const dicts = ctx.locale?.dicts
+        if (!dicts || typeof dicts.values !== 'function') return undefined
+        const patchDictionaries = () => {
+          let changed = false
+          for (const locales of dicts.values()) {
+            if (!locales || typeof locales.entries !== 'function' || typeof locales.set !== 'function') continue
+            for (const [localeId, entries] of locales.entries()) {
+              if (!entries || typeof entries !== 'object') continue
+              const replacement = String(localeId).toLowerCase().startsWith('zh') ? '禾络（Phytory）' : 'Phytory'
+              let cloned = null
+              for (const [key, val] of Object.entries(entries)) {
+                if (typeof val === 'string' && /DeepSeek Harness/i.test(val)) {
+                  if (!cloned) cloned = { ...entries }
+                  cloned[key] = val.replace(/DeepSeek Harness/gi, replacement)
+                }
+              }
+              if (cloned) {
+                locales.set(localeId, cloned)
+                changed = true
+              }
+            }
+          }
+          if (changed && typeof ctx.locale?.publish === 'function' && ctx.locale?.snapshot?.active) {
+            ctx.locale.publish(ctx.locale.snapshot.active, false)
+          }
+        }
+        try { patchDictionaries() } catch { /* best-effort */ }
+        const timer = window.setTimeout(() => { try { patchDictionaries() } catch { /* ignore */ } }, 600)
+        return () => { if (typeof clearTimeout === 'function') clearTimeout(timer) }
+      }, 'dsh-thoughtdag: rebrand upstream locale copy')
+
+      // Shadow dsh-client-ui-settings-models' DeepSeek Harness preview notice
+      // with Phytory's own localized preview notice while reusing the same
+      // durable ui-settings-general.welcomeNoticeVersion acknowledgement field.
+      const WELCOME_NOTICE_SETTINGS_NS = 'ui-settings-general'
+      const WELCOME_NOTICE_ACK_FIELD = 'welcomeNoticeVersion'
+      const WELCOME_NOTICE_VERSION = '2026-09-28.1'
+      const WELCOME_CSS_ID = 'dsh-thoughtdag/welcome-notice.css'
+      if (typeof document !== 'undefined' && document.head && !document.head.querySelector(`style[data-plugin-css="${WELCOME_CSS_ID}"]`)) {
+        const welcomeStyle = document.createElement('style')
+        welcomeStyle.setAttribute('data-plugin', 'dsh-thoughtdag')
+        welcomeStyle.setAttribute('data-plugin-css', WELCOME_CSS_ID)
+        welcomeStyle.textContent = `
+          dialog.dsh-td-welcome-dialog {
+            width: min(580px, calc(100vw - 40px));
+            max-height: calc(100vh - 40px);
+            overflow-y: auto;
+            box-sizing: border-box;
+            margin: auto;
+            padding: 28px;
+            border-radius: 16px;
+            border: 1px solid var(--dsw-alias-border-l2, #e5e2dc);
+            background: var(--dsw-alias-bg-elevated, #ffffff);
+            color: var(--dsw-alias-label-primary, #1f1f24);
+            box-shadow: 0 24px 64px rgba(15, 23, 42, 0.22);
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+          }
+          dialog.dsh-td-welcome-dialog::backdrop {
+            background: rgba(15, 23, 42, 0.42);
+            backdrop-filter: blur(3px);
+          }
+          .dsh-td-welcome-head {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+          }
+          .dsh-td-welcome-head img {
+            border-radius: 9px;
+            flex: 0 0 auto;
+          }
+          .dsh-td-welcome-title {
+            margin: 0;
+            font-size: 20px;
+            font-weight: 600;
+            line-height: 28px;
+            color: var(--dsw-alias-label-primary, #1f1f24);
+            outline: none;
+          }
+          .dsh-td-welcome-copy {
+            margin-top: 18px;
+            font-size: 14px;
+            line-height: 24px;
+            color: var(--dsw-alias-label-secondary, #52525b);
+          }
+          .dsh-td-welcome-copy p { margin: 0; }
+          .dsh-td-welcome-copy p + p { margin-top: 12px; }
+          .dsh-td-welcome-error {
+            margin: 14px 0 0;
+            font-size: 13px;
+            line-height: 20px;
+            color: var(--dsw-alias-state-error-primary, #dc2626);
+          }
+          .dsh-td-welcome-actions {
+            display: flex;
+            justify-content: flex-end;
+            margin-top: 24px;
+          }
+          .dsh-td-welcome-primary {
+            min-width: 120px;
+            height: 38px;
+            padding: 0 20px;
+            border: 0;
+            border-radius: 10px;
+            background: #5b4ce2;
+            color: #ffffff;
+            font-size: 14px;
+            font-weight: 500;
+            cursor: pointer;
+            transition: background-color 140ms ease, opacity 140ms ease;
+          }
+          .dsh-td-welcome-primary:hover:not(:disabled) { background: #4d3ed1; }
+          .dsh-td-welcome-primary:disabled { opacity: 0.6; cursor: default; }
+          @media (max-width: 560px) {
+            dialog.dsh-td-welcome-dialog { padding: 22px; }
+            .dsh-td-welcome-primary { width: 100%; }
+          }
+        `
+        document.head.append(welcomeStyle)
+      }
+
+      const PhytoryWelcomeNotice = ({ complete, t }) => {
+        const dialogRef = React.useRef(null)
+        const titleRef = React.useRef(null)
+        const finishedRef = React.useRef(false)
+        const [state, setState] = React.useState({ status: 'loading', acknowledged: false, error: null })
+        const [saving, setSaving] = React.useState(false)
+
+        const finish = React.useCallback(() => {
+          if (finishedRef.current) return
+          finishedRef.current = true
+          if (typeof complete === 'function') complete()
+        }, [complete])
+
+        const getScope = React.useCallback(() => {
+          const forms = (typeof ctx.get === 'function' ? ctx.get('configForms') : null) ?? ctx.configForms
+          return typeof forms?.get === 'function' ? forms.get(WELCOME_NOTICE_SETTINGS_NS) : null
+        }, [])
+
+        React.useEffect(() => {
+          const scope = getScope()
+          if (!scope || typeof scope.getSnapshot !== 'function') {
+            finish()
+            return undefined
+          }
+          const derive = () => {
+            const snap = scope.getSnapshot()
+            if (snap?.status === 'loading') {
+              setState({ status: 'loading', acknowledged: false, error: null })
+            } else if (snap?.status === 'ready') {
+              const ack = snap.value?.[WELCOME_NOTICE_ACK_FIELD] === WELCOME_NOTICE_VERSION
+              setState({ status: 'ready', acknowledged: ack, error: null })
+            } else {
+              setState({ status: 'error', acknowledged: false, error: 'unavailable' })
+            }
+          }
+          const unsub = typeof scope.subscribe === 'function' ? scope.subscribe(derive) : undefined
+          derive()
+          return () => { if (typeof unsub === 'function') unsub() }
+        }, [getScope, finish])
+
+        React.useEffect(() => {
+          if (state.acknowledged) finish()
+        }, [state.acknowledged, finish])
+
+        const visible = state.status !== 'loading' && !state.acknowledged
+        React.useEffect(() => {
+          const dialog = dialogRef.current
+          if (!dialog) return undefined
+          if (visible) {
+            if (!dialog.open && typeof dialog.showModal === 'function') dialog.showModal()
+            titleRef.current?.focus?.()
+          } else if (dialog.open && typeof dialog.close === 'function') {
+            dialog.close()
+          }
+          return () => {
+            if (dialog.open && typeof dialog.close === 'function') dialog.close()
+          }
+        }, [visible])
+
+        if (!visible) return null
+
+        const acknowledge = async () => {
+          if (saving) return
+          const scope = getScope()
+          if (!scope || typeof scope.set !== 'function') {
+            finish()
+            return
+          }
+          setSaving(true)
+          setState(prev => ({ ...prev, error: null }))
+          try {
+            await scope.set(WELCOME_NOTICE_ACK_FIELD, WELCOME_NOTICE_VERSION)
+            const snap = scope.getSnapshot?.()
+            if (snap?.status === 'ready' && snap.value?.[WELCOME_NOTICE_ACK_FIELD] === WELCOME_NOTICE_VERSION) {
+              setState({ status: 'ready', acknowledged: true, error: null })
+              finish()
+            } else {
+              setState(prev => ({ ...prev, status: 'error', error: 'persist-failed' }))
+            }
+          } catch {
+            setState(prev => ({ ...prev, status: 'error', error: 'persist-failed' }))
+          } finally {
+            setSaving(false)
+          }
+        }
+
+        const translate = typeof t === 'function' ? t : tWorkbench
+        const paragraphs = String(translate('welcomeBody')).split('\n\n')
+        return h('dialog', {
+          ref: dialogRef,
+          className: 'dsh-td-welcome-dialog',
+          'data-phytory-welcome-notice': '',
+          'aria-labelledby': 'phytory-welcome-notice-title',
+          onCancel: (event) => { event.preventDefault() },
+        },
+          h('div', { className: 'dsh-td-welcome-head' },
+            h(BrandMark, { size: 34 }),
+            h('h2', {
+              id: 'phytory-welcome-notice-title',
+              ref: titleRef,
+              className: 'dsh-td-welcome-title',
+              tabIndex: -1,
+            }, translate('welcomeTitle')),
+          ),
+          h('div', { className: 'dsh-td-welcome-copy' },
+            paragraphs.map((paragraph, idx) => h('p', { key: idx }, paragraph)),
+          ),
+          state.error ? h('p', { className: 'dsh-td-welcome-error', role: 'alert' }, translate('welcomeError')) : null,
+          h('div', { className: 'dsh-td-welcome-actions' },
+            h('button', {
+              type: 'button',
+              className: 'dsh-td-welcome-primary',
+              disabled: saving,
+              'data-phytory-welcome-continue': '',
+              onClick: () => { void acknowledge() },
+            }, translate('welcomeContinue')),
+          ),
+        )
+      }
+
+      if (!('dshDesktop' in globalThis)) {
+        ctx.slots.inject('settings.onboarding', () => ctx.slots.register({
+          name: 'settings.onboarding',
+          id: 'welcome-notice',
+          order: -100,
+          priority: -100,
+          locale: WB_NS,
+        }, PhytoryWelcomeNotice))
+      }
 
       // Workbench-first, same per-load default as the old canvas. dsh keeps
       // panel selection transient and restores the chat on reload.

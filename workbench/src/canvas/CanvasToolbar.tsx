@@ -67,7 +67,7 @@ export function CanvasToolbar({
     try {
       const stillDrifted = await reprobeHostDrift();
       if (!stillDrifted) {
-        notify('success', 'dsh 后端插件已就绪');
+        notify('success', '本地后端服务已就绪');
         return;
       }
       const cmd = buildDshRestartCommand();
@@ -249,7 +249,7 @@ export function CanvasToolbar({
             disabled={checkingDrift}
             onClick={() => void handleDriftAction()}
           >
-            {checkingDrift ? '检测中…' : '后端插件需重启 dsh'}
+            {checkingDrift ? '检测中…' : '本地服务需重启同步'}
           </button>
           <button
             type="button"

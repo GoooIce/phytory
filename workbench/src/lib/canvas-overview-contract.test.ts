@@ -204,3 +204,37 @@ test('Finding 7: cancelled ThoughtNode snapshot renders cancelled (已取消) ov
     'ThoughtNodeCard must resolve overview status through resolveThoughtOverviewStatus',
   );
 });
+
+test('canvas bottom HUD co-locates zoom pill and legend in a single flex bar without overlapping absolute anchors', () => {
+  const canvasRouteSrc = readSrc('canvas/CanvasRoute.tsx');
+  const stylesCss = readSrc('styles.css');
+  const examplesCss = readSrc('canvas/research-canvas-examples.css');
+
+  // Both pills must live inside a single shared bottom HUD container in DOM order (zoom first, legend second).
+  const hudMatch = canvasRouteSrc.match(
+    /<div className="wb-canvas-bottom-hud[^"]*"[^>]*data-canvas-bottom-hud=""[^>]*>([\s\S]*?)<\/div>\s*\{nodes\.length === 0/,
+  );
+  assert.ok(hudMatch, 'CanvasRoute must wrap zoom pill and legend inside .wb-canvas-bottom-hud[data-canvas-bottom-hud]');
+  const hudMarkup = hudMatch[1];
+  const zoomIdx = hudMarkup.indexOf('data-workbench-zoom-pill=');
+  const legendIdx = hudMarkup.indexOf('data-canvas-legend=');
+  assert.ok(zoomIdx >= 0 && legendIdx > zoomIdx, 'zoom pill must precede canvas legend inside .wb-canvas-bottom-hud');
+
+  // The shared HUD container uses wrapping flexbox with pass-through pointer events.
+  assert.match(
+    stylesCss,
+    /\.wb-canvas-bottom-hud\s*\{[^}]*display:\s*flex;[^}]*flex-wrap:\s*wrap;[^}]*pointer-events:\s*none;/s,
+    '.wb-canvas-bottom-hud must be a wrapping flex container with pointer-events: none',
+  );
+
+  // Neither pill may independently claim position: absolute (which caused .wb-canvas-legend to cover .wb-zoom-pill).
+  const legendRule = stylesCss.match(/\.wb-canvas-legend\s*\{([^}]*)\}/s)?.[1] ?? '';
+  assert.ok(legendRule.length > 0, 'missing .wb-canvas-legend CSS rule');
+  assert.equal(/position:\s*absolute/.test(legendRule), false, '.wb-canvas-legend must not use independent position: absolute');
+  assert.match(legendRule, /pointer-events:\s*auto;/, '.wb-canvas-legend must re-enable pointer-events: auto');
+
+  const zoomRule = examplesCss.match(/\.wb-zoom-pill\s*\{([^}]*)\}/s)?.[1] ?? '';
+  assert.ok(zoomRule.length > 0, 'missing .wb-zoom-pill CSS rule');
+  assert.equal(/position:\s*absolute/.test(zoomRule), false, '.wb-zoom-pill must not use independent position: absolute');
+  assert.match(zoomRule, /pointer-events:\s*auto;/, '.wb-zoom-pill must re-enable pointer-events: auto');
+});

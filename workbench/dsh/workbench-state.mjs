@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, open, readFile, rename, stat, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { dirname, join, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import {
   HostRouteError,
   failHostRoute as fail,
@@ -22,8 +22,80 @@ const MAX_JSON_BODY = 4 * 1024 * 1024
 const MAX_STAGING_BODY = 12 * 1024 * 1024
 const MATERIAL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/
 const SAFE_BASENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/
+const DEFAULT_WORKSPACE_NAME = 'default'
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 const locks = new Map()
+
+function expandHomeDir(rawPath, homePath) {
+  const trimmed = rawPath.trim()
+  if (trimmed === '~') return homePath
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    return join(homePath, trimmed.slice(2))
+  }
+  return trimmed
+}
+
+function validateWorkspaceFolderName(rawName) {
+  if (typeof rawName !== 'string') fail(400, '工作区名称必须是字符串')
+  const trimmed = rawName.trim()
+  if (!trimmed || trimmed.length > 120) fail(400, '工作区名称不能为空且不能超过 120 个字符')
+  if (CONTROL_CHAR_RE.test(trimmed) || trimmed === '.' || trimmed === '..' || /[/\\:]/.test(trimmed)) {
+    fail(400, '工作区名称不能包含路径分隔符或非法字符')
+  }
+  return trimmed
+}
+
+function resolveWorkspaceTargetDir(body, defaultParentDir, homePath) {
+  const rawFullPath = typeof body.path === 'string' && body.path.trim() ? body.path.trim() : ''
+  let candidate
+  if (rawFullPath) {
+    if (CONTROL_CHAR_RE.test(rawFullPath)) fail(400, '工作区路径包含非法控制字符')
+    const expanded = expandHomeDir(rawFullPath, homePath)
+    if (!isAbsolute(expanded)) fail(400, '工作区路径必须是绝对路径')
+    candidate = resolve(expanded)
+  } else {
+    const rawParent = typeof body.parentDir === 'string' && body.parentDir.trim()
+      ? body.parentDir.trim()
+      : defaultParentDir
+    if (CONTROL_CHAR_RE.test(rawParent)) fail(400, '父目录路径包含非法控制字符')
+    const expandedParent = expandHomeDir(rawParent, homePath)
+    if (!isAbsolute(expandedParent)) fail(400, '父目录必须是绝对路径')
+    const parentResolved = resolve(expandedParent)
+    const folderName = validateWorkspaceFolderName(body.name ?? DEFAULT_WORKSPACE_NAME)
+    candidate = resolve(parentResolved, folderName)
+    if (dirname(candidate) !== parentResolved) {
+      fail(400, '工作区目录超出了指定的父目录范围')
+    }
+  }
+  if (dirname(candidate) === candidate) {
+    fail(400, '不能直接使用文件系统根目录作为工作区')
+  }
+  return candidate
+}
+
+async function ensureLocalWorkspaceDirectory(targetDir) {
+  const existing = await lstat(targetDir).catch(error => (error?.code === 'ENOENT' ? null : Promise.reject(error)))
+  if (existing) {
+    if (existing.isSymbolicLink()) fail(400, '目标路径是符号链接，请直接选择真实目录')
+    if (!existing.isDirectory()) fail(400, '目标路径已存在且不是目录')
+    return { ok: true, path: targetDir, existed: true, name: basename(targetDir) }
+  }
+  // Walk up to nearest existing ancestor and reject non-directory or symlink targets along the way.
+  let probe = dirname(targetDir)
+  while (probe && dirname(probe) !== probe) {
+    const st = await lstat(probe).catch(error => (error?.code === 'ENOENT' ? null : Promise.reject(error)))
+    if (st) {
+      if (st.isSymbolicLink()) fail(400, '上级路径包含符号链接，请选择真实本地目录')
+      if (!st.isDirectory()) fail(400, '上级路径不是目录，无法创建工作区')
+      break
+    }
+    probe = dirname(probe)
+  }
+  await mkdir(targetDir, { recursive: true })
+  return { ok: true, path: targetDir, existed: false, name: basename(targetDir) }
+}
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -185,6 +257,11 @@ export function createWorkbenchStateHandler(config = {}) {
     ?? process.env.PHYTORY_DATA_DIR
     ?? join(homedir(), '.phytory', 'data'),
   )
+  const homePath = resolve(config.homeDir ?? homedir())
+  const defaultWorkspaceParentDir = resolve(
+    config.defaultWorkspaceParentDir
+    ?? join(homePath, 'Phytory'),
+  )
   const trusted = trustedHostSet(config.trustedHosts)
 
   const jsonResources = {
@@ -206,6 +283,25 @@ export function createWorkbenchStateHandler(config = {}) {
       validate(body) {
         if (body.bindings !== undefined && !isPlainObject(body.bindings)) fail(400, 'bindings must be an object')
         return { ...body, schemaVersion: SCHEMA_VERSION, bindings: body.bindings ?? {} }
+      },
+    },
+    [WORKBENCH_STATE_RESOURCES.workspaceOnboarding]: {
+      file: 'workspace-onboarding.json',
+      defaultPayload: { defaultWorkspaceId: null, onboardingDismissed: false },
+      validate(body) {
+        const defaultWorkspaceId = body.defaultWorkspaceId === undefined || body.defaultWorkspaceId === null
+          ? null
+          : (typeof body.defaultWorkspaceId === 'string'
+            ? (body.defaultWorkspaceId.trim() || null)
+            : fail(400, 'defaultWorkspaceId must be a string or null'))
+        if (body.onboardingDismissed !== undefined && typeof body.onboardingDismissed !== 'boolean') {
+          fail(400, 'onboardingDismissed must be a boolean')
+        }
+        return {
+          schemaVersion: SCHEMA_VERSION,
+          defaultWorkspaceId,
+          onboardingDismissed: body.onboardingDismissed === true,
+        }
       },
     },
     [WORKBENCH_STATE_RESOURCES.roleLibrary]: {
@@ -247,6 +343,25 @@ export function createWorkbenchStateHandler(config = {}) {
           return send(res, 200, next)
         }
         fail(405, 'method not allowed', { allow: 'GET, PUT' })
+      }
+
+      if (tail === WORKBENCH_STATE_RESOURCES.workspaceDirectory) {
+        if (req.method === 'GET') {
+          return send(res, 200, {
+            schemaVersion: SCHEMA_VERSION,
+            defaultParentDir: defaultWorkspaceParentDir,
+            defaultName: DEFAULT_WORKSPACE_NAME,
+            suggestedPath: join(defaultWorkspaceParentDir, DEFAULT_WORKSPACE_NAME),
+            separator: sep,
+          })
+        }
+        if (req.method === 'POST') {
+          const body = await readJsonBody(req, MAX_JSON_BODY)
+          const targetDir = resolveWorkspaceTargetDir(body, defaultWorkspaceParentDir, homePath)
+          const result = await withLock(`ws-dir:${targetDir}`, () => ensureLocalWorkspaceDirectory(targetDir))
+          return send(res, result.existed ? 200 : 201, { schemaVersion: SCHEMA_VERSION, ...result })
+        }
+        fail(405, 'method not allowed', { allow: 'GET, POST' })
       }
 
       if (tail === WORKBENCH_STATE_RESOURCES.stagingMaterials) {

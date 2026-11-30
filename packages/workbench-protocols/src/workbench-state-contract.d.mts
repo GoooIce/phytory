@@ -5,6 +5,8 @@ export declare const WORKBENCH_STATE_BASE_SUFFIX: '/api/workbench/state';
 export declare const WORKBENCH_STATE_RESOURCES: Readonly<{
   sessionAssociations: '/session-associations';
   workspaceBindings: '/workspace-bindings';
+  workspaceOnboarding: '/workspace-onboarding';
+  workspaceDirectory: '/workspace-directory';
   roleLibrary: '/role-library';
   stagingMaterials: '/staging-materials';
 }>;
@@ -21,6 +23,8 @@ export declare function workbenchStatePath(resource: string, mountPrefix?: strin
 export declare const WORKBENCH_STATE_PATHS: Readonly<{
   sessionAssociations: string;
   workspaceBindings: string;
+  workspaceOnboarding: string;
+  workspaceDirectory: string;
   roleLibrary: string;
   stagingMaterials: string;
 }>;

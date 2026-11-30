@@ -169,6 +169,21 @@ export function ResearchWorkspaceConvention() {
               ))}
             </select>
           </label>
+          <button
+            type="button"
+            className="wb-toolbar-btn"
+            data-workspace-convention-create=""
+            onClick={() => {
+              setOpen(false);
+              useWorkbench.getState().openWorkspaceInitPrompt({
+                mode: 'onboarding',
+                command: 'workspace-onboarding',
+                reason: '新建一个本地工作区目录或选择已有本地目录，并可将其设为默认工作区。',
+              });
+            }}
+          >
+            + 建立或选择本地工作区
+          </button>
           <label>
             研究口径与约定（所有节点共享）
             <textarea

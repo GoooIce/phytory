@@ -228,7 +228,7 @@ export function CanvasRightDrawer({
               data-drawer-open-dsh=""
               onClick={() => openDshSession(sessionId)}
             >
-              在 dsh 打开
+              在对话中打开
             </button>
           ) : null}
           <button

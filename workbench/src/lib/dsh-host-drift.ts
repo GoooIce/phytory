@@ -23,7 +23,7 @@ function hydrateDismissed(): void {
   }
 }
 
-const DRIFT_MESSAGE = '当前页面已热重载新版前端，但运行中的 dsh 后端插件仍是旧实例；重启一次 dsh 加载新版 HMR 配置后，后续修改后端 .mjs 插件会自动热重载。点击可重检或复制重启命令。';
+const DRIFT_MESSAGE = '当前页面已热重载新版前端，但运行中的本地后端服务仍是旧实例；重启一次桌面端加载新版配置后即可同步。点击可重检或复制重启命令。';
 let cachedSnapshot: HostDriftState | null = null;
 
 function buildSnapshot(): HostDriftState {

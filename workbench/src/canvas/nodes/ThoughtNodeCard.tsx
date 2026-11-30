@@ -190,12 +190,12 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
     : data.researchDelivery === 'sent'
       ? (turnsAhead
         ? '会话有新回合，未导入'
-        : (answerImported ? '已导入回答' : (data.replayOf ? '重跑待回答' : '待 dsh 回答')))
+        : (answerImported ? '已导入回答' : (data.replayOf ? '重跑待回答' : '待回答')))
       : data.researchDelivery === 'pending' ? '正在等待送达回执'
       : data.researchDelivery === 'unknown' ? '送达未知；先核对会话'
-      : data.researchDelivery === 'manual' ? '待在 dsh 手动发送'
+      : data.researchDelivery === 'manual' ? '待在会话中手动发送'
       : data.researchDelivery === 'failed'
-        ? 'dsh 拒绝了请求'
+        ? '引擎拒绝了请求'
         : '草稿未发送';
 
   const retrySend = async () => {
@@ -790,9 +790,9 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                               event.stopPropagation();
                               void syncDshTurnFromSession(id)
                                 .then(status => {
-                                  if (status === 'completed') notify('success', '已从 dsh 会话同步最新完成结果');
-                                  else if (status === 'running') notify('info', 'dsh 会话仍在运行中，已刷新最新进度');
-                                  else if (status === 'missing') notify('error', '未在 dsh 会话日志中找到对应回合');
+                                  if (status === 'completed') notify('success', '已从会话同步最新完成结果');
+                                  else if (status === 'running') notify('info', '会话仍在运行中，已刷新最新进度');
+                                  else if (status === 'missing') notify('error', '未在会话日志中找到对应回合');
                                 })
                                 .catch(caught => notify('error', caught instanceof Error ? caught.message : String(caught)));
                             }}
@@ -864,12 +864,12 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                         className="wb-toolbar-btn"
                         onClick={() => {
                           if (!openDshSession(data.researchSessionId as string)) {
-                            notify('error', '没有找到那个 dsh 会话；它可能已关闭。');
+                            notify('error', '没有找到该会话；它可能已关闭。');
                           }
                         }}
                         data-request-open-session=""
                       >
-                        <Icon name="book" />打开 dsh 会话
+                        <Icon name="book" />打开对话会话
                       </button>
                       {turnsAhead ? (
                         <button
@@ -881,7 +881,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                             void importSessionById(data.researchSessionId as string)
                               .then((result) => {
                                 if (result === null) {
-                                  notify('error', '读取会话日志失败；回答仍在 dsh 会话里。');
+                                  notify('error', '读取会话日志失败；回答仍在原会话中。');
                                   return;
                                 }
                                 if (result.latestNodeId !== null) linkRequestAnswer(id, result.latestNodeId);
@@ -933,10 +933,10 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   </button>
                   <span className="wb-request-note">
                     {data.researchDelivery !== 'sent'
-                      ? data.researchDelivery === 'unknown' ? '可能已执行；请先打开原目标会话核对，禁止自动重试。' : data.researchDelivery === 'pending' ? '正在等待回执；请勿重复发送。' : '尚未收到 dsh 接收回执。'
+                      ? data.researchDelivery === 'unknown' ? '可能已执行；请先打开原目标会话核对，禁止自动重试。' : data.researchDelivery === 'pending' ? '正在等待回执；请勿重复发送。' : '尚未收到引擎接收回执。'
                       : turnsAhead
-                        ? 'dsh 会话里已有未导入的回合；导入后才会出现证据节点。'
-                        : (answerImported ? '回答已导入画布。' : '证据要等 dsh 回答并校验后才出现。')}
+                        ? '会话中已有未导入的回合；导入后才会出现证据节点。'
+                        : (answerImported ? '回答已导入画布。' : '证据要等模型回答并校验后才出现。')}
                   </span>
                 </div>
               ) : null}

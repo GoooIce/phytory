@@ -164,7 +164,7 @@ export function useRequestConfirmation(): {
   const { ask, dialog } = useConfirmation();
   return {
     confirmRequest: async (request) => {
-      const result = await ask({ title: request.title ?? '确认 dsh 接收目标', message: '', request });
+      const result = await ask({ title: request.title ?? '确认会话接收目标', message: '', request });
       return typeof result === 'object' ? result : null;
     },
     requestDialog: dialog,

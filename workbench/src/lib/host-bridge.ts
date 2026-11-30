@@ -172,6 +172,11 @@ interface ThoughtDagHost {
   openWorkbench?: () => void;
   researchMaterials?: {
     listWorkspaces(): Array<{ workspaceId: string; title?: string; path?: string; sessionIds: string[] }>;
+    getWorkspacesState?(): { phase: 'loading' | 'ready' | 'error' | 'unavailable'; items: Array<{ workspaceId: string; title?: string; path?: string; sessionIds: string[] }> };
+    subscribeWorkspaces?(listener: () => void): () => void;
+    pickDirectory?(): Promise<string | null>;
+    createWorkspace?(input: string | { path: string; title?: string }): Promise<{ workspaceId: string; path?: string; title?: string; existed?: boolean }>;
+    openWorkspace?(workspaceId: string): Promise<void>;
     listFileReferences?(workspaceId: string, query?: string): Promise<{ available: boolean; reason?: string; items: HostFileReferenceItem[] }>;
     findWorkspaceMatches?(workspaceId: string, name: string, isDirectory?: boolean): Promise<HostWorkspaceMatchResult>;
     probeDatabase?(workspaceId: string, path: string): Promise<DbProbeResponse>;

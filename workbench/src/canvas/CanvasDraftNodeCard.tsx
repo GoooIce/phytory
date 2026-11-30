@@ -44,7 +44,7 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
   const { ledger: ledgerGoal, goal, issue } = savedResearchGoal(draft);
   const title = issue ?? goal ?? draft.question;
   const activePreset = data.dshPreset ?? 'standard';
-  const presetBadge = isScientificPreset(activePreset) ? '科研证据' : activePreset === 'standard' ? 'dsh 通用' : activePreset;
+  const presetBadge = isScientificPreset(activePreset) ? '科研证据' : activePreset === 'standard' ? '通用对话' : activePreset;
   const sendSnapshot = data.researchSendSnapshot as ResearchSubmissionSnapshot | undefined;
   const usedSourceIds = sent
     ? edges

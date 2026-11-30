@@ -525,3 +525,133 @@ test('observer supports unlimited multi-turn ask_user_question answers and cance
   assert.equal(cancelledCount, 1)
   observer.release()
 })
+
+test('settings.onboarding shadows upstream welcome-notice and rebrands hero mark, title, and upstream locale strings', t => {
+  const cleanups = []
+  const registeredSlots = []
+  const registeredLocales = {}
+  const upstreamDicts = new Map([
+    ['pluginManager', new Map([
+      ['zh', { installGuideSafety: '来源不明的插件可能损坏 DeepSeek Harness。' }],
+      ['en', { installGuideSafety: 'Untrusted plugins can damage DeepSeek Harness.' }],
+    ])],
+  ])
+  let publishCount = 0
+  const ctx = {
+    sessions: { list: { getSnapshot: () => ({ byId: {} }) } },
+    uiSession: { sessionStatus: { getSnapshot: () => new Map(), subscribe: () => () => {} } },
+    slots: {
+      inject(name, factory) {
+        if (name === 'settings.onboarding' || name === 'conversation.hero.brand.mark') cleanups.push(factory())
+      },
+      register(options, component) {
+        registeredSlots.push({ options, component })
+        return () => {}
+      },
+    },
+    layout: {},
+    locale: {
+      dicts: upstreamDicts,
+      snapshot: { active: 'zh' },
+      publish() { publishCount += 1 },
+      register(ns, dicts) {
+        registeredLocales[ns] = dicts
+        return () => {}
+      },
+      bind: () => key => key,
+    },
+    effect(fn) { cleanups.push(fn()) },
+  }
+  let plugin
+  const doc = {
+    title: 'DeepSeek Harness',
+    head: { querySelector: () => ({ textContent: '' }), querySelectorAll: () => [] },
+  }
+  const window = { __ModuleLoader__: { load(spec) { plugin = spec.factory(() => ({ createElement() {} })) } }, setTimeout() {} }
+  new Script(source, { filename: 'workbench/dsh/client.js', importModuleDynamically: () => new Promise(() => {}) }).runInNewContext({
+    window, console: { warn() {}, info() {}, error() {} }, performance: { now: () => 0 },
+    localStorage: { getItem: () => null }, location: { search: '?tdPanel=off' }, URLSearchParams, URL,
+    document: doc,
+    async fetch() { return { ok: true, status: 200, async json() { return { extensions: [] } } } },
+  })
+  plugin.apply(ctx)
+  t.after(() => { for (const cleanup of cleanups.reverse()) cleanup?.() })
+
+  assert.equal(doc.title, 'Phytory 禾络')
+
+  const heroSlot = registeredSlots.find(entry => entry.options?.name === 'conversation.hero.brand.mark')
+  assert.ok(heroSlot, 'must shadow conversation.hero.brand.mark with Phytory BrandMark')
+  assert.equal(heroSlot.options.priority, -100)
+
+  const welcomeSlot = registeredSlots.find(entry => entry.options?.name === 'settings.onboarding' && entry.options?.id === 'welcome-notice')
+  assert.ok(welcomeSlot, 'must register settings.onboarding welcome-notice shadow entry')
+  assert.equal(welcomeSlot.options.order, -100)
+  assert.equal(welcomeSlot.options.priority, -100)
+  assert.equal(typeof welcomeSlot.component, 'function')
+
+  const dicts = registeredLocales['dsh-thoughtdag-workbench']
+  assert.ok(dicts?.zh?.welcomeTitle?.includes('禾络'))
+  assert.ok(dicts?.zh?.welcomeBody?.includes('禾络（Phytory）'))
+  assert.equal(/DeepSeek Harness/i.test(dicts?.zh?.welcomeBody ?? ''), false)
+  assert.ok(dicts?.en?.welcomeTitle?.includes('Phytory'))
+  assert.equal(/DeepSeek Harness/i.test(dicts?.en?.welcomeBody ?? ''), false)
+
+  assert.equal(upstreamDicts.get('pluginManager').get('zh').installGuideSafety, '来源不明的插件可能损坏 禾络（Phytory）。')
+  assert.equal(upstreamDicts.get('pluginManager').get('en').installGuideSafety, 'Untrusted plugins can damage Phytory.')
+  assert.ok(publishCount >= 1)
+})
+
+test('researchMaterials exposes workspace state, pickDirectory, createWorkspace, and openWorkspace for onboarding', async t => {
+  const cleanups = []
+  const opened = []
+  const createdCalls = []
+  const listeners = new Set()
+  let items = []
+  const ctx = {
+    sessions: { list: { getSnapshot: () => ({ byId: {} }) } },
+    uiSession: { sessionStatus: { getSnapshot: () => new Map(), subscribe: () => () => {} } },
+    workspaces: {
+      list: {
+        getSnapshot: () => ({ phase: 'ready', state: 'ready', items }),
+        subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) },
+      },
+      async create(payload) {
+        createdCalls.push(payload)
+        const ws = { workspaceId: 'ws-created', path: payload.path, title: 'default', sessionIds: [] }
+        items = [ws]
+        for (const fn of listeners) fn()
+        return ws
+      },
+    },
+    uiWorkspace: {
+      pickDirectory: async () => '/tmp/phytory-picked',
+      openWorkspace: async (id) => { opened.push(id) },
+    },
+    slots: { inject() {}, register: () => () => {} },
+    layout: {},
+    locale: { register: () => () => {}, bind: () => key => key },
+    effect(fn) { cleanups.push(fn()) },
+  }
+  let plugin
+  const window = { __ModuleLoader__: { load(spec) { plugin = spec.factory(() => ({ createElement() {} })) } }, setTimeout() {} }
+  new Script(source, { filename: 'workbench/dsh/client.js', importModuleDynamically: () => new Promise(() => {}) }).runInNewContext({
+    window, console: { warn() {}, info() {}, error() {} }, performance: { now: () => 0 },
+    localStorage: { getItem: () => null }, location: { search: '?tdPanel=off' }, URLSearchParams, URL,
+    document: { title: 'Phytory 禾络', head: { querySelector: () => ({ textContent: '' }), querySelectorAll: () => [] } },
+    async fetch() { return { ok: true, status: 200, async json() { return { extensions: [] } } } },
+  })
+  plugin.apply(ctx)
+  t.after(() => { for (const cleanup of cleanups.reverse()) cleanup?.() })
+
+  const rm = window.__dshThoughtDagHost.researchMaterials
+  assert.deepEqual(JSON.parse(JSON.stringify(rm.getWorkspacesState())), { phase: 'ready', items: [] })
+  assert.equal(await rm.pickDirectory(), '/tmp/phytory-picked')
+  let notified = 0
+  const unsub = rm.subscribeWorkspaces(() => { notified += 1 })
+  const created = await rm.createWorkspace({ path: '/tmp/phytory-default', title: 'default' })
+  unsub()
+  assert.equal(created.workspaceId, 'ws-created')
+  assert.deepEqual(JSON.parse(JSON.stringify(createdCalls)), [{ path: '/tmp/phytory-default' }])
+  assert.deepEqual(opened, ['ws-created'])
+  assert.equal(notified, 1)
+})
