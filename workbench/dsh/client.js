@@ -70,6 +70,7 @@ window.__ModuleLoader__.load({
           folder: 'M3 6h7l2 3h9v11H3z',
           tools: 'M4 7h16M4 17h16M8 4v6M16 14v6',
           chevron: 'M9 5l7 7-7 7',
+          arrowLeft: 'M19 12H5m6-6l-6 6 6 6',
         }
         return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
           h('path', { d: paths[name] ?? paths.canvas }))
@@ -182,10 +183,19 @@ window.__ModuleLoader__.load({
         }, [])
         return brand
       }
-      const BrandMark = ({ size = 28 }) => {
+      const BrandMark = ({ size = 28, omitTitle = false }) => {
         const brand = useBrand()
-        return brand ? h('img', { src: brand.assets.mark, alt: brand.displayName, title: brand.displayName,
-          width: size, height: size, draggable: false, 'data-phytory-mark': '' }) : h(SidebarIcon, { size })
+        if (!brand) return h(SidebarIcon, { size })
+        const imgProps = {
+          src: brand.assets.mark,
+          alt: brand.displayName,
+          width: size,
+          height: size,
+          draggable: false,
+          'data-phytory-mark': '',
+        }
+        if (!omitTitle) imgProps.title = brand.displayName
+        return h('img', imgProps)
       }
       const BrandName = () => {
         const brand = useBrand()
@@ -257,7 +267,7 @@ window.__ModuleLoader__.load({
           workspaces: '工作区',
           search: '搜索画布或会话',
           navigation: '研究导航', expand: '展开侧边栏', collapse: '收起侧边栏',
-          home: '返回画布工作台', tools: '工具与管理', manage: '工作区管理',
+          home: '返回画布工作台', tools: '工具与管理', manage: '工作区管理', defaultBadge: '默认',
           objects: '研究对象', canvasTab: '画布', sessionTab: '会话记录',
           canvasSearch: '查找画布', sessionSearch: '搜索会话标题或内容',
           newCanvas: '新建画布', noCanvasMatch: '没有匹配的画布', saved: '已保存',
@@ -276,7 +286,7 @@ window.__ModuleLoader__.load({
           workspaces: 'Workspaces',
           search: 'Search canvases or sessions',
           navigation: 'Research navigation', expand: 'Expand sidebar', collapse: 'Collapse sidebar',
-          home: 'Back to canvas workbench', tools: 'Tools and management', manage: 'Workspace management',
+          home: 'Back to canvas workbench', tools: 'Tools and management', manage: 'Workspace management', defaultBadge: 'Default',
           objects: 'Research objects', canvasTab: 'Canvas', sessionTab: 'Session records',
           canvasSearch: 'Find a canvas', sessionSearch: 'Search session titles or content',
           newCanvas: 'New canvas', noCanvasMatch: 'No matching canvas', saved: 'Saved',
@@ -1113,7 +1123,9 @@ window.__ModuleLoader__.load({
         document.head.append(workspacesStyle)
       }
       workspacesStyle.textContent = `
-.dsh-td-sidebar{--td-ink:#18181b;--td-muted:#52525b;--td-line:#e4e2da;--td-accent:#1f5e4b;--td-accent-hover:#17493a;--td-selection:#eef5f2;--td-surface:#faf9f6;box-sizing:border-box;display:flex;flex-direction:column;height:100%;min-height:0;min-width:0;color:var(--td-ink);background:var(--td-surface);font:13px/1.5 "Geist","SF Pro Text",-apple-system,BlinkMacSystemFont,"PingFang SC",system-ui,sans-serif;padding:0 12px;border-right:1px solid var(--td-line)}
+.dsh-td-sidebar,.dsh-td-ws{--td-surface:#faf9f6;--td-card:#ffffff;--td-hover:#f2f1ec;--td-line:#e4e2da;--td-border-strong:#cbc8bc;--td-ink:#18181b;--td-muted:#52525b;--td-faint:#71717a;--td-accent:#1f5e4b;--td-accent-hover:#17493a;--td-on-accent:#ffffff;--td-selection:#eef5f2;--td-badge-bg:#eef5f2;--td-badge-ink:#17493a;--td-badge-border:#c6ddd4;--td-return-border:#c6ddd4;--td-return-ink:#17493a;--td-return-hover:#e2efe9;--td-danger:#a62626;--td-shadow:0 12px 30px rgb(24 24 27/18%)}
+[data-ds-dark-theme] .dsh-td-sidebar,[data-ds-dark-theme] .dsh-td-ws{--td-surface:var(--dsw-specific-sidebar-fill,#18181b);--td-card:#202024;--td-hover:#27272a;--td-line:#2e2e32;--td-border-strong:#46464c;--td-ink:#f4f4f5;--td-muted:#a1a1aa;--td-faint:#8e8e96;--td-accent:#7ec4ac;--td-accent-hover:#9ad3bf;--td-on-accent:#0f1f1a;--td-selection:#1f2e29;--td-badge-bg:#1f2e29;--td-badge-ink:#7ec4ac;--td-badge-border:#2d4a40;--td-return-border:#2d4a40;--td-return-ink:#7ec4ac;--td-return-hover:#263b34;--td-danger:#f87171;--td-shadow:0 12px 30px rgb(0 0 0/45%)}
+.dsh-td-sidebar{box-sizing:border-box;display:flex;flex-direction:column;height:100%;min-height:0;min-width:0;color:var(--td-ink);background:var(--td-surface);font:13px/1.5 "Geist","SF Pro Text",-apple-system,BlinkMacSystemFont,"PingFang SC",system-ui,sans-serif;padding:0 12px;border-right:1px solid var(--td-line)}
 .dsh-td-sidebar *, .dsh-td-ws *{box-sizing:border-box}
 .dsh-td-sidebar [hidden],.dsh-td-ws [hidden]{display:none!important}
 .dsh-td-sidebar button,.dsh-td-sidebar input{font:inherit}
@@ -1121,104 +1133,148 @@ window.__ModuleLoader__.load({
 .dsh-td-sidebar button:disabled{opacity:.5;cursor:default}
 .dsh-td-sidebar :is(button,input,summary):focus-visible{outline:2px solid var(--td-accent);outline-offset:2px}
 .dsh-td-sidebar svg{flex:none}
-.dsh-td-sidebar-brand{display:flex;align-items:center;gap:10px;min-height:56px}
+.dsh-td-sidebar-brand{display:flex;align-items:center;gap:6px;min-height:56px}
+.dsh-td-sidebar-brand-btn{display:flex;align-items:center;gap:10px;flex:1;min-width:0;padding:4px 6px;margin-left:-6px;border:0;border-radius:7px;background:transparent;color:inherit;text-align:left;transition:background-color 140ms cubic-bezier(0.2,0,0,1)}
+.dsh-td-sidebar-brand-btn:hover{background:var(--td-hover)}
 .dsh-td-sidebar-wordmark{display:flex;align-items:baseline;gap:7px;font-size:18px;font-weight:650;letter-spacing:-.6px;flex:1;white-space:nowrap}
 .dsh-td-sidebar-wordmark small{font-size:12px;font-weight:500;letter-spacing:.08em;color:var(--td-muted)}
 .dsh-td-sidebar-mark{display:grid;place-items:center;width:28px;height:28px;color:var(--td-accent)}
 .dsh-td-sidebar-mark img{display:block;object-fit:contain}
-.dsh-td-sidebar-icon{display:grid;place-items:center;width:32px;height:32px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--td-muted)}
-.dsh-td-sidebar-icon:hover{background:var(--dsw-alias-interactive-bg-hover,#eeebf2)}
-.dsh-td-sidebar-home{display:flex;align-items:center;gap:10px;min-height:38px;width:100%;padding:8px 10px;border:0;border-radius:7px;background:transparent;text-align:left;font-weight:550!important}
-.dsh-td-sidebar-home:hover{background:var(--dsw-alias-interactive-bg-hover,#efedf5)}
+.dsh-td-sidebar-icon{display:grid;place-items:center;width:32px;height:32px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--td-muted);transition:background-color 140ms cubic-bezier(0.2,0,0,1)}
+.dsh-td-sidebar-icon:hover{background:var(--td-hover);color:var(--td-ink)}
+.dsh-td-sidebar-return{display:flex;align-items:center;gap:8px;width:100%;min-height:32px;margin:2px 0 6px;padding:5px 10px;border:1px solid var(--td-return-border);border-radius:6px;background:var(--td-selection);color:var(--td-return-ink);font-size:12.5px;font-weight:500;text-align:left;transition:background-color 140ms cubic-bezier(0.2,0,0,1),border-color 140ms cubic-bezier(0.2,0,0,1)}
+.dsh-td-sidebar-return:hover{background:var(--td-return-hover);border-color:var(--td-accent)}
 .dsh-td-sidebar-browser{flex:1;min-height:0;margin-top:12px}
 .dsh-td-sidebar-foot{flex:none;padding:10px 0 8px;border-top:1px solid var(--td-line)}
 .dsh-td-sidebar-disclosure{max-height:35vh;overflow:auto}
 .dsh-td-sidebar-disclosure>summary{display:flex;align-items:center;gap:10px;list-style:none;min-height:36px;padding:6px 8px;border-radius:6px;color:var(--td-muted);cursor:pointer}
+.dsh-td-sidebar-disclosure>summary:hover{background:var(--td-hover);color:var(--td-ink)}
 .dsh-td-sidebar-disclosure>summary::-webkit-details-marker{display:none}
 .dsh-td-sidebar-disclosure>summary .dsh-td-chevron{margin-left:auto;display:flex;transition:transform 140ms ease}
 .dsh-td-sidebar-disclosure[open]>summary .dsh-td-chevron{transform:rotate(90deg)}
 .dsh-td-sidebar-panel{display:flex;align-items:center;gap:10px;width:100%;min-height:36px;padding:6px 10px;border:0;border-radius:6px;background:transparent;text-align:left}
-.dsh-td-sidebar-panel:hover,.dsh-td-sidebar-panel[aria-current=page]{background:var(--dsw-alias-interactive-bg-hover,#eeebf2)}
+.dsh-td-sidebar-panel:hover,.dsh-td-sidebar-panel[aria-current=page]{background:var(--td-hover)}
 .dsh-td-sidebar-account{margin-top:6px}
 .dsh-td-sidebar.is-collapsed{padding:0 8px;align-items:center}
 .dsh-td-sidebar.is-collapsed .dsh-td-sidebar-brand{flex-direction:column;gap:6px;padding:14px 0;min-height:0}
-.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-home{width:36px;height:36px;padding:9px}
+.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-brand-btn{flex:none;justify-content:center;width:36px;height:36px;padding:4px;margin-left:0}
 .dsh-td-sidebar.is-collapsed .dsh-td-sidebar-foot{margin-top:auto;width:100%;border:0}
 .dsh-td-sidebar.is-collapsed .dsh-td-sidebar-icon{margin:4px auto}
-.dsh-td-ws{position:relative;display:flex;flex-direction:column;gap:10px;height:100%;min-height:0;color:var(--dsw-alias-label-primary,inherit);font-size:13px;line-height:1.5}
+.dsh-td-ws{position:relative;display:flex;flex-direction:column;gap:10px;height:100%;min-height:0;color:var(--td-ink,inherit);font-size:13px;line-height:1.5}
+.dsh-td-ws-manage{flex:none;max-height:36vh;overflow-y:auto;scrollbar-width:thin;border:1px solid var(--td-line);border-radius:8px;background:var(--td-card)}
+.dsh-td-ws-manage>summary{position:sticky;top:0;z-index:1;gap:8px;min-height:36px;padding:6px 8px;border-radius:7px;background:var(--td-card);color:var(--td-ink);transition:background-color 140ms cubic-bezier(0.2,0,0,1)}
+.dsh-td-ws-manage>summary:hover{background:var(--td-hover)}
+.dsh-td-ws-manage>summary>svg{color:var(--td-muted)}
+.dsh-td-ws-manage[data-has-default="true"]>summary>svg{color:var(--td-accent)}
+.dsh-td-ws-manage[open]>summary{border-bottom-left-radius:0;border-bottom-right-radius:0;border-bottom:1px solid var(--td-line)}
+.dsh-td-ws-manage-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;font-weight:500}
+.dsh-td-ws-manage[data-has-default="false"] .dsh-td-ws-manage-label{color:var(--td-muted)}
+.dsh-td-ws-manage>summary .dsh-td-chevron{margin-left:0;color:var(--td-muted)}
+.dsh-td-ws-manage-body{display:flex;flex-direction:column;gap:2px;padding:6px}
 .dsh-td-ws-head{display:flex;align-items:center;justify-content:space-between;padding:0 4px}
 .dsh-td-ws-title{font-size:12px;font-weight:600}
-.dsh-td-ws-tabs{display:flex;gap:18px;padding:0 6px;border-bottom:1px solid var(--td-line,#e4e2da)}
-.dsh-td-ws-tab{display:flex;align-items:center;gap:6px;min-height:36px;padding:0 0 8px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--td-muted,#52525b);font:inherit;cursor:pointer}
-.dsh-td-ws-tab[aria-selected=true]{color:var(--td-ink,#18181b);border-bottom-color:var(--td-accent,#1f5e4b);font-weight:600}
-.dsh-td-ws-search-wrap{position:relative;display:flex;align-items:center;color:var(--td-muted,#52525b)}
+.dsh-td-ws-tabs{display:flex;gap:18px;padding:0 6px;border-bottom:1px solid var(--td-line)}
+.dsh-td-ws-tab{display:flex;align-items:center;gap:6px;min-height:36px;padding:0 0 8px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--td-muted);font:inherit;cursor:pointer}
+.dsh-td-ws-tab[aria-selected=true]{color:var(--td-ink);border-bottom-color:var(--td-accent);font-weight:600}
+.dsh-td-ws-search-wrap{position:relative;display:flex;align-items:center;color:var(--td-muted)}
 .dsh-td-ws-search-wrap>svg{position:absolute;left:10px;pointer-events:none}
-.dsh-td-ws-search{width:100%;height:34px;padding:0 10px 0 34px;border:1px solid var(--td-line,#e4e2da);border-radius:6px;background:#ffffff;color:inherit;font:inherit}
-.dsh-td-ws-search:focus-visible{outline:2px solid var(--td-accent,#1f5e4b);outline-offset:1px}
+.dsh-td-ws-search{width:100%;height:34px;padding:0 10px 0 34px;border:1px solid var(--td-line);border-radius:6px;background:var(--td-card);color:var(--td-ink);font:inherit}
+.dsh-td-ws-search:focus-visible{outline:2px solid var(--td-accent);outline-offset:1px;border-color:var(--td-border-strong)}
 .dsh-td-session-filter{display:flex;flex-direction:column;gap:4px;padding:6px 8px;color:var(--td-muted);font-size:11px}
-.dsh-td-session-filter select{width:100%;min-height:34px;padding:5px;border:1px solid var(--td-line);border-radius:6px;background:var(--td-surface);color:var(--td-ink,inherit);font:inherit;font-size:12px}
+.dsh-td-session-filter select{width:100%;min-height:34px;padding:5px;border:1px solid var(--td-line);border-radius:6px;background:var(--td-card);color:var(--td-ink,inherit);font:inherit;font-size:12px}
 .dsh-td-association-source{grid-column:1/-1;padding:0 8px 5px;color:var(--td-muted);font-size:11px;overflow-wrap:anywhere}
 .dsh-td-ws-scroll{flex:1;min-height:0;overflow:auto;padding:2px 2px 14px;scrollbar-width:thin}
-.dsh-td-ws-section{display:flex;align-items:center;gap:6px;min-height:32px;padding:0 6px;color:var(--td-muted,#66616d);font-size:11px}
+.dsh-td-ws-section{display:flex;align-items:center;gap:6px;min-height:32px;padding:0 6px;color:var(--td-muted);font-size:11px}
 .dsh-td-ws-section-toggle{display:inline-flex;align-items:center;gap:4px;padding:0;border:0;background:transparent;color:inherit;font:inherit;letter-spacing:inherit;cursor:pointer}
-.dsh-td-ws-section .dsh-td-ws-section-toggle[data-td-canvas-add],.dsh-td-ws-section [data-td-session-add]{margin-left:auto;padding:4px 6px;min-height:30px;color:var(--dsw-alias-label-secondary,#6f6878)}
-.dsh-td-ws-section .dsh-td-ws-section-toggle[data-td-canvas-add]:hover{color:var(--dsw-alias-label-primary,inherit)}
+.dsh-td-ws-section .dsh-td-ws-section-toggle[data-td-canvas-add],.dsh-td-ws-section [data-td-session-add]{margin-left:auto;padding:4px 6px;min-height:30px;color:var(--td-muted)}
+.dsh-td-ws-section .dsh-td-ws-section-toggle[data-td-canvas-add]:hover,.dsh-td-ws-section [data-td-session-add]:hover{color:var(--td-ink)}
 .dsh-td-ws-section [data-td-canvas-add]{display:flex;align-items:center;gap:4px;border:1px solid var(--td-line);border-radius:6px;font-size:12px}
 .dsh-td-ws-item{position:relative;display:grid;grid-template-columns:minmax(0,1fr) 28px;align-items:center;gap:2px;margin-bottom:4px;border-radius:7px}
-.dsh-td-ws-item:has(.is-active){background:var(--td-selection,#eef5f2)}
+.dsh-td-ws-item:has(.is-active){background:var(--td-selection)}
 .dsh-td-ws-row{display:flex;align-items:flex-start;gap:10px;min-height:40px;min-width:0;padding:9px 8px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
-.dsh-td-ws-row>svg{margin-top:2px;flex:none;color:var(--td-muted,#52525b)}
-.dsh-td-ws-row:hover{background:#f2f1ec}
+.dsh-td-ws-row>svg{margin-top:2px;flex:none;color:var(--td-muted)}
+.dsh-td-ws-row:hover{background:var(--td-hover)}
 /* The active row carries weight and aria-current as well as a fill, so the state
    survives a dark palette and a colour-blind reader. */
-.dsh-td-ws-row.is-active{font-weight:600;color:var(--td-accent,#1f5e4b)}
+.dsh-td-ws-row.is-active{font-weight:600;color:var(--td-accent)}
 .dsh-td-ws-row.is-active>svg{color:inherit}
-.dsh-td-ws-default-tag{flex:none;padding:1px 6px;border-radius:999px;background:#eef5f2;color:#17493a;border:1px solid #c6ddd4;font-size:10.5px;font-weight:600;line-height:1.4}
-.dsh-td-ws-dot{flex:none;width:6px;height:6px;border-radius:50%;background:#cbc8bc}
-.dsh-td-ws-row.is-active .dsh-td-ws-dot{background:var(--td-accent,#1f5e4b)}
+.dsh-td-ws-default-tag{flex:none;padding:1px 6px;border-radius:999px;background:var(--td-badge-bg);color:var(--td-badge-ink);border:1px solid var(--td-badge-border);font-size:10.5px;font-weight:600;line-height:1.4}
+.dsh-td-ws-dot{flex:none;width:6px;height:6px;border-radius:50%;background:var(--td-border-strong)}
+.dsh-td-ws-row.is-active .dsh-td-ws-dot{background:var(--td-accent)}
 .dsh-td-ws-label{min-width:0;overflow:hidden;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.55}
 .dsh-td-ws-row[data-td-session-untitled="true"] .dsh-td-ws-label{white-space:normal;overflow-wrap:anywhere;overflow:visible}
 .dsh-td-ws-row[data-td-session-untitled="true"] .dsh-td-ws-label{-webkit-line-clamp:unset;display:block;font-size:12px}
 .dsh-td-ws-session-meta{display:block;margin-top:3px;color:var(--td-muted);font-size:11px;font-weight:400;line-height:1.55}
-.dsh-td-ws-badge{flex:none;padding:0 4px;border:1px solid var(--dsw-alias-border-l4,#e5e1da);border-radius:999px;color:var(--dsw-alias-label-tertiary,#8b8494);font-size:9px;line-height:14px}
-.dsh-td-ws-more{width:28px;height:32px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--dsw-alias-label-secondary,#6f6878);font:inherit;line-height:1;cursor:pointer}
-.dsh-td-ws-more:hover,.dsh-td-ws-more[aria-expanded="true"]{background:var(--dsw-alias-interactive-bg-hover,#f1eee8);color:var(--dsw-alias-label-primary,inherit)}
-.dsh-td-ws-menu{grid-column:1/-1;min-width:0;margin:0 2px 6px;padding:4px;border:1px solid var(--dsw-alias-border-l4,#e5e1da);border-radius:7px;background:var(--dsw-specific-sidebar-fill,#fff)}
+.dsh-td-ws-badge{flex:none;padding:0 4px;border:1px solid var(--td-line);border-radius:999px;color:var(--td-faint);font-size:9px;line-height:14px}
+.dsh-td-ws-more{width:28px;height:32px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--td-muted);font:inherit;line-height:1;cursor:pointer}
+.dsh-td-ws-more:hover,.dsh-td-ws-more[aria-expanded="true"]{background:var(--td-hover);color:var(--td-ink)}
+.dsh-td-ws-menu{grid-column:1/-1;min-width:0;margin:0 2px 6px;padding:4px;border:1px solid var(--td-line);border-radius:7px;background:var(--td-card)}
 .dsh-td-ws-menu button{display:flex;width:100%;padding:6px 8px;border:0;border-radius:var(--dsw-radius-xs,5px);background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
-.dsh-td-ws-menu button:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,#f1eee8)}
+.dsh-td-ws-menu button:hover:not(:disabled){background:var(--td-hover)}
 .dsh-td-ws-menu button:disabled{opacity:.5;cursor:default}
-.dsh-td-ws-sep{height:1px;margin:4px 2px;background:var(--dsw-alias-border-l4,#e5e1da)}
-.dsh-td-ws-note{grid-column:1/-1;padding:6px 8px;color:var(--dsw-alias-label-secondary,#6f6878);font-size:12px;line-height:1.5;word-break:break-word}
-.dsh-td-ws-note.is-error{color:var(--dsw-alias-state-error-primary,#b42318)}
-.dsh-td-ws-empty{padding:14px 8px;color:var(--dsw-alias-label-secondary,#6f6878);font-size:12px}
-.dsh-td-ws-rename{min-width:0;width:100%;height:36px;padding:0 6px;border:1px solid var(--td-accent,#1f5e4b);border-radius:6px;background:transparent;color:inherit;font:inherit}
+.dsh-td-ws-sep{height:1px;margin:4px 2px;background:var(--td-line)}
+.dsh-td-ws-note{grid-column:1/-1;padding:6px 8px;color:var(--td-muted);font-size:12px;line-height:1.5;word-break:break-word}
+.dsh-td-ws-note.is-error{color:var(--td-danger)}
+.dsh-td-ws-empty{padding:14px 8px;color:var(--td-muted);font-size:12px}
+.dsh-td-ws-rename{min-width:0;width:100%;height:36px;padding:0 6px;border:1px solid var(--td-accent);border-radius:6px;background:var(--td-card);color:inherit;font:inherit}
 .dsh-td-canvas-rename-form{grid-column:1/-1;display:flex;flex-direction:column;gap:6px;min-width:0;padding:4px}
 .dsh-td-canvas-rename-actions{display:flex;flex-wrap:wrap;gap:8px}
 .dsh-td-canvas-rename-actions button{min-height:32px;padding:4px 10px;border:1px solid var(--td-line);border-radius:5px;background:transparent;color:inherit;font:inherit;cursor:pointer}
 .dsh-td-canvas-rename-actions button:first-child{border-color:var(--td-accent);color:var(--td-accent)}
 .dsh-td-canvas-rename-form small{font-size:11px;line-height:1.5;color:var(--td-muted)}
-.dsh-td-canvas-rename-form [role="alert"]{color:var(--dsw-alias-state-error-primary,#b42318)}
-.dsh-td-ws-watermark{padding:12px 8px 4px;color:var(--dsw-alias-label-secondary,#6f6878);font-size:11px}
-.dsh-td-ws-add{display:flex;align-items:center;gap:4px;width:100%;padding:4px 8px;border:1px dashed var(--dsw-alias-border-l4,#e5e1da);border-radius:var(--dsw-radius-sm,7px);background:transparent;color:var(--dsw-alias-label-secondary,#6f6878);font:inherit;font-size:11px;cursor:pointer}
-.dsh-td-ws-add:hover{background:var(--dsw-alias-interactive-bg-hover,#f1eee8)}
+.dsh-td-canvas-rename-form [role="alert"]{color:var(--td-danger)}
+.dsh-td-ws-watermark{padding:12px 8px 4px;color:var(--td-faint);font-size:11px}
+.dsh-td-ws-add{display:flex;align-items:center;gap:4px;width:100%;padding:4px 8px;border:1px dashed var(--td-border-strong);border-radius:var(--dsw-radius-sm,7px);background:transparent;color:var(--td-muted);font:inherit;font-size:11px;cursor:pointer}
+.dsh-td-ws-add:hover{background:var(--td-hover);color:var(--td-ink)}
 .dsh-td-ws-hit{display:flex;flex-direction:column;gap:2px;width:100%;padding:5px 8px;border:0;border-radius:var(--dsw-radius-sm,7px);background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
-.dsh-td-ws-hit:hover{background:var(--dsw-alias-interactive-bg-hover,#f1eee8)}
+.dsh-td-ws-hit:hover{background:var(--td-hover)}
 .dsh-td-ws-hit-title{font-size:11px}
-.dsh-td-ws-hit-snippet{color:var(--dsw-alias-label-tertiary,#8b8494);font-size:10px;line-height:1.5;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.dsh-td-ws-hit-snippet{color:var(--td-faint);font-size:10px;line-height:1.5;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .dsh-td-ws-rail{display:flex;align-items:center;justify-content:center;width:36px;height:36px;margin:6px auto;border:0;border-radius:8px;background:transparent;color:inherit;cursor:pointer}
-.dsh-td-ws-rail:hover{background:var(--dsw-alias-interactive-bg-hover,#f1eee8)}
-.dsh-td-ws-dialog{position:absolute;left:8px;right:8px;top:8px;z-index:30;display:flex;flex-direction:column;gap:8px;max-height:calc(100% - 16px);overflow:auto;padding:12px;border:1px solid var(--dsw-alias-border-l4,#e5e1da);border-radius:var(--dsw-radius-lg,10px);background:var(--dsw-specific-sidebar-fill,#fff);box-shadow:0 12px 30px rgb(0 0 0/25%)}
+.dsh-td-ws-rail:hover{background:var(--td-hover)}
+.dsh-td-ws-dialog{position:absolute;left:8px;right:8px;top:8px;z-index:30;display:flex;flex-direction:column;gap:8px;max-height:calc(100% - 16px);overflow:auto;padding:12px;border:1px solid var(--td-line);border-radius:var(--dsw-radius-lg,10px);background:var(--td-card);box-shadow:var(--td-shadow)}
 .dsh-td-ws-dialog h2{margin:0;font-size:12px}
-.dsh-td-ws-dialog p{margin:0;color:var(--dsw-alias-label-secondary,#6f6878);font-size:11px;line-height:1.6}
-.dsh-td-ws-dialog ul{margin:0;padding-left:16px;color:var(--dsw-alias-label-secondary,#6f6878);font-size:11px;line-height:1.6}
+.dsh-td-ws-dialog p{margin:0;color:var(--td-muted);font-size:11px;line-height:1.6}
+.dsh-td-ws-dialog ul{margin:0;padding-left:16px;color:var(--td-muted);font-size:11px;line-height:1.6}
 .dsh-td-ws-dialog-actions{display:flex;flex-wrap:wrap;gap:6px}
-.dsh-td-ws-dialog-actions button{padding:4px 8px;border:1px solid var(--dsw-alias-border-l4,#e5e1da);border-radius:var(--dsw-radius-sm,6px);background:transparent;color:inherit;font:inherit;cursor:pointer}
-.dsh-td-ws-dialog-actions button.is-primary{border-color:var(--td-accent,#1f5e4b);background:var(--td-accent,#1f5e4b);color:#ffffff}
-.dsh-td-ws-dialog-actions button.is-danger{border-color:#a62626;color:#a62626}
-@media(prefers-reduced-motion:reduce){.dsh-td-chevron{transition:none!important}}
-.dsh-td-sidebar{--td-accent:#1f5e4b;--td-selection:#eef5f2;--td-surface:#faf9f6;background:var(--td-surface)}
-[data-ds-dark-theme] .dsh-td-sidebar{--td-accent:#7ec4ac;--td-selection:#1f2e29;--td-surface:var(--dsw-specific-sidebar-fill,#18181b)}
+.dsh-td-ws-dialog-actions button{padding:4px 8px;border:1px solid var(--td-line);border-radius:var(--dsw-radius-sm,6px);background:transparent;color:inherit;font:inherit;cursor:pointer}
+.dsh-td-ws-dialog-actions button.is-primary{border-color:var(--td-accent);background:var(--td-accent);color:var(--td-on-accent)}
+.dsh-td-ws-dialog-actions button.is-primary:hover{border-color:var(--td-accent-hover);background:var(--td-accent-hover)}
+.dsh-td-ws-dialog-actions button.is-danger{border-color:var(--td-danger);color:var(--td-danger)}
+@media(prefers-reduced-motion:reduce){.dsh-td-chevron,.dsh-td-sidebar-brand-btn,.dsh-td-sidebar-icon,.dsh-td-sidebar-return,.dsh-td-ws-manage>summary{transition:none!important}}
 `
+
+      const describeError = (error) => {
+        if (error instanceof Error) return error.message
+        if (error !== null && typeof error === 'object' && typeof error.message === 'string') return error.message
+        return String(error)
+      }
+      const selectWorkbenchPanel = () => {
+        try { ctx.layout.selectPanel(WORKBENCH_PANEL_ID) } catch { /* host has no panel mode */ }
+      }
+      const openCanvasWorkbench = ({ bridge = null, selectBeforeLoad = false, onSuccess, onError } = {}) => {
+        if (selectBeforeLoad) selectWorkbenchPanel()
+        if (typeof bridge?.openCanvas === 'function') {
+          try {
+            bridge.openCanvas()
+            if (!selectBeforeLoad) selectWorkbenchPanel()
+            onSuccess?.()
+          } catch (error) {
+            onError?.(describeError(error))
+          }
+          return
+        }
+        void loadWorkbench().then(({ sidebarBridge }) => {
+          if (typeof sidebarBridge?.openCanvas !== 'function') {
+            throw new Error('Workbench canvas bridge unavailable')
+          }
+          sidebarBridge.openCanvas()
+          if (!selectBeforeLoad) selectWorkbenchPanel()
+          onSuccess?.()
+        }).catch((error) => {
+          onError?.(describeError(error))
+        })
+      }
 
       // Keep the host layout/account services, while owning the visible shell.
       // Registered panel metadata remains reactive: optional plugins retain a
@@ -1227,6 +1283,7 @@ window.__ModuleLoader__.load({
         const activePanel = usePanelInfo((info) => info.activePanelId)
         const toggleRef = React.useRef(null)
         const [toolsOpen, setToolsOpen] = React.useState(false)
+        const [workspaceManagementOpen, setWorkspaceManagementOpen] = React.useState(false)
         const [homeError, setHomeError] = React.useState(null)
         const readPanels = () => ctx.slots.entriesOfSlot('sidebar.panellist')
           .map(({ options }) => ({ id: options.id, order: options.order ?? 0,
@@ -1248,32 +1305,45 @@ window.__ModuleLoader__.load({
           toggleRef.current?.focus()
           ctx.layout.toggleSidebar()
         }
+        const returnToCanvas = () => {
+          setHomeError(null)
+          openCanvasWorkbench({ onError: setHomeError })
+        }
         return h('aside', { className: 'dsh-td-sidebar' + (collapsed ? ' is-collapsed' : ''),
           'aria-label': tWorkbench('navigation'), 'data-td-sidebar': '', 'data-td-sidebar-collapsed': String(collapsed) },
           h('div', { className: 'dsh-td-sidebar-brand' },
-            h('span', { className: 'dsh-td-sidebar-mark' },
-              renderSlot('sidebar.brand.mark', { size: 28 }, { fallback: h(BrandMark, { size: 28 }) })),
-            h('span', { className: 'dsh-td-sidebar-wordmark', hidden: collapsed },
-              renderSlot('sidebar.brand.name', {}, { fallback: h(BrandName) })),
+            h('button', { type: 'button', className: 'dsh-td-sidebar-brand-btn', 'data-td-sidebar-brand-home': '',
+              'aria-label': tWorkbench('home'), title: tWorkbench('home'),
+              'aria-current': activePanel === WORKBENCH_PANEL_ID ? 'page' : undefined,
+              onClick: returnToCanvas },
+              h('span', { className: 'dsh-td-sidebar-mark' },
+                renderSlot('sidebar.brand.mark', { size: 28, omitTitle: true }, { fallback: h(BrandMark, { size: 28, omitTitle: true }) })),
+              h('span', { className: 'dsh-td-sidebar-wordmark', hidden: collapsed },
+                renderSlot('sidebar.brand.name', {}, { fallback: h(BrandName) }))),
             h('button', { ref: toggleRef, type: 'button', className: 'dsh-td-sidebar-icon',
               'aria-label': tWorkbench(collapsed ? 'expand' : 'collapse'), title: tWorkbench(collapsed ? 'expand' : 'collapse'),
               'aria-expanded': !collapsed, 'data-td-sidebar-toggle': '', onClick: toggle },
               h(SidebarIcon, { name: 'collapse' }), renderSlot('sidebar.toggle.badge', {}))),
-          h('button', { type: 'button', className: 'dsh-td-sidebar-home', 'aria-label': tWorkbench('panel'), title: tWorkbench('home'),
-            'aria-current': activePanel === WORKBENCH_PANEL_ID ? 'page' : undefined,
-            onClick: () => {
-              setHomeError(null)
-              void loadWorkbench().then(({ sidebarBridge }) => {
-                sidebarBridge.openCanvas()
-                ctx.layout.selectPanel(WORKBENCH_PANEL_ID)
-              }).catch(error => setHomeError(describeError(error)))
-            } },
-            h(WorkbenchIcon, { size: 18 }), h('span', { hidden: collapsed }, tWorkbench('home'))),
+          activePanel !== WORKBENCH_PANEL_ID && !collapsed
+            ? h('button', { type: 'button', className: 'dsh-td-sidebar-return', 'data-td-sidebar-return': '',
+              title: tWorkbench('home'), onClick: returnToCanvas },
+              h(SidebarIcon, { name: 'arrowLeft', size: 15 }), h('span', {}, tWorkbench('home')))
+            : null,
+          h('button', { type: 'button', className: 'dsh-td-sidebar-icon', hidden: !collapsed,
+            'aria-label': tWorkbench('manage'), title: tWorkbench('manage'),
+            'data-td-sidebar-workspaces-toggle': '',
+            onClick: () => { setWorkspaceManagementOpen(true); toggle() } },
+            h(SidebarIcon, { name: 'folder' })),
           homeError ? h('p', { role: 'alert', className: 'dsh-td-ws-note is-error' }, homeError) : null,
           // Keep the browser mounted while hidden: search and unsubmitted row
           // edits survive collapse. Hidden removes every child from tab order.
           h('div', { className: 'dsh-td-sidebar-browser', hidden: collapsed },
-            renderSlot('sidebar.workspaces', { wide: true, expandSidebar: toggle })),
+            renderSlot('sidebar.workspaces', {
+              wide: true,
+              expandSidebar: toggle,
+              workspaceManagementOpen,
+              onWorkspaceManagementOpenChange: setWorkspaceManagementOpen,
+            })),
           h('div', { className: 'dsh-td-sidebar-foot' },
             h('button', { type: 'button', className: 'dsh-td-sidebar-icon', hidden: !collapsed,
               'aria-label': tWorkbench('tools'), title: tWorkbench('tools'),
@@ -1291,11 +1361,6 @@ window.__ModuleLoader__.load({
               renderSlot('sidebar.footer.action', { wide: !collapsed }))))
       }
 
-      const describeError = (error) => {
-        if (error instanceof Error) return error.message
-        if (error !== null && typeof error === 'object' && typeof error.message === 'string') return error.message
-        return String(error)
-      }
       // The Host refuses to archive a Session with running work and hands back
       // what is running; only that refusal is worth a confirmation.
       const archiveActivity = (error) => {
@@ -1318,6 +1383,7 @@ window.__ModuleLoader__.load({
         const {
           wide, expandSidebar, useSessions, useWorkspaces,
           projects: projectBridge, openSession: openHostSession, currentSession: readCurrentSession,
+          workspaceManagementOpen, onWorkspaceManagementOpenChange,
         } = props
         const sessionState = useSessions((state) => state)
         const workspaceState = useWorkspaces((state) => state)
@@ -1347,6 +1413,7 @@ window.__ModuleLoader__.load({
         const [wsRenaming, setWsRenaming] = React.useState(null)
         const [wsAskDelete, setWsAskDelete] = React.useState(null)
         const [wsNote, setWsNote] = React.useState(null)
+        const [wsManageOpen, setWsManageOpen] = React.useState(false)
         const [defaultWorkspaceId, setDefaultWorkspaceId] = React.useState(null)
 
         React.useEffect(() => {
@@ -1989,7 +2056,7 @@ window.__ModuleLoader__.load({
               },
                 h(SidebarIcon, { name: 'folder', size: 16 }),
                 h('span', { className: 'dsh-td-ws-label' }, workspace.title),
-                isDefault ? h('span', { className: 'dsh-td-ws-default-tag', 'data-td-workspace-default': '' }, '默认') : null,
+                isDefault ? h('span', { className: 'dsh-td-ws-default-tag', 'data-td-workspace-default': '' }, tWorkbench('defaultBadge')) : null,
                 h('span', { className: 'dsh-td-ws-badge', 'data-td-workspace-count': '' }, String((workspace.sessionIds ?? []).length))),
             h('button', {
               type: 'button',
@@ -2121,8 +2188,62 @@ window.__ModuleLoader__.load({
           )
         }
 
-        const changeView = (view) => { setBrowserView(view); setMenuId(null) }
+        const changeView = (view) => {
+          setBrowserView(view)
+          setMenuId(null)
+          if (view === 'canvas') {
+            openCanvasWorkbench({
+              bridge: bridgeApi,
+              selectBeforeLoad: true,
+              onSuccess: () => setBridgeError(null),
+              onError: setBridgeError,
+            })
+          }
+        }
+        const defaultWorkspace = defaultWorkspaceId
+          ? workspaceItems.find((workspace) => workspace.workspaceId === defaultWorkspaceId) ?? null
+          : null
+        const workspaceSummaryLabel = defaultWorkspace
+          ? (defaultWorkspace.title?.trim() || defaultWorkspace.workspaceId)
+          : tWorkbench('manage')
+        const effectiveWsManageOpen = typeof workspaceManagementOpen === 'boolean' ? workspaceManagementOpen : wsManageOpen
         return h('section', { className: 'dsh-td-ws', 'data-td-workspaces': '', 'data-td-browser-view': browserView },
+          h('details', {
+            className: 'dsh-td-sidebar-disclosure dsh-td-ws-manage',
+            'data-td-workspace-management': '',
+            'data-has-default': defaultWorkspace !== null ? 'true' : 'false',
+            open: effectiveWsManageOpen,
+            onToggle: (event) => {
+              const nextOpen = Boolean(event.currentTarget.open)
+              if (typeof workspaceManagementOpen !== 'boolean') setWsManageOpen(nextOpen)
+              onWorkspaceManagementOpenChange?.(nextOpen)
+            },
+          },
+            h('summary', { title: workspaceSummaryLabel },
+              h(SidebarIcon, { name: 'folder', size: 16 }),
+              h('span', {
+                className: 'dsh-td-ws-manage-label',
+                'data-td-workspace-summary-label': '',
+                title: workspaceSummaryLabel,
+              }, workspaceSummaryLabel),
+              defaultWorkspace
+                ? h('span', { className: 'dsh-td-ws-default-tag', 'data-td-workspace-summary-default': '' }, tWorkbench('defaultBadge'))
+                : null,
+              h('span', { className: 'dsh-td-chevron' }, h(SidebarIcon, { name: 'chevron', size: 14 }))),
+            h('div', { className: 'dsh-td-ws-manage-body' },
+              h('button', {
+                type: 'button',
+                className: 'dsh-td-ws-add',
+                'data-td-workspace-add': '',
+                onClick: () => { void addWorkspace() },
+              }, '＋ 添加工作区…'),
+              workspaceItems.map((workspace) => renderWorkspace(workspace)),
+              wsNote === null ? null : h('div', {
+                className: 'dsh-td-ws-note' + (wsNote.kind === 'error' ? ' is-error' : ''),
+                role: wsNote.kind === 'error' ? 'alert' : 'status',
+                'data-td-workspace-note': '',
+              }, wsNote.text)),
+          ),
           h('div', { className: 'dsh-td-ws-tabs', role: 'tablist', 'aria-label': tWorkbench('objects'),
             onKeyDown: (event) => {
               if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
@@ -2263,22 +2384,6 @@ window.__ModuleLoader__.load({
             showArchived ? visibleArchived.map((session) => renderSession(session, true)) : null,
             ),
           ),
-          h('details', { className: 'dsh-td-sidebar-disclosure', 'data-td-workspace-management': '' },
-            h('summary', {}, h(SidebarIcon, { name: 'folder', size: 16 }), tWorkbench('manage'),
-              h('span', { className: 'dsh-td-chevron' }, h(SidebarIcon, { name: 'chevron', size: 14 }))),
-            h('button', {
-              type: 'button',
-              className: 'dsh-td-ws-add',
-              'data-td-workspace-add': '',
-              onClick: () => { void addWorkspace() },
-            }, '＋ 添加工作区…'),
-            workspaceItems.map((workspace) => renderWorkspace(workspace)),
-            wsNote === null ? null : h('div', {
-              className: 'dsh-td-ws-note' + (wsNote.kind === 'error' ? ' is-error' : ''),
-              role: wsNote.kind === 'error' ? 'alert' : 'status',
-              'data-td-workspace-note': '',
-            }, wsNote.text),
-          ),
           archiveAsk === null ? null : h('div', {
             className: 'dsh-td-ws-dialog',
             role: 'dialog',
@@ -2361,7 +2466,7 @@ window.__ModuleLoader__.load({
       }, CanvasSidebar))
       ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register({
         name: 'sidebar.brand.mark', priority: -100,
-      }, ({ size }) => h(BrandMark, { size })))
+      }, ({ size, omitTitle }) => h(BrandMark, { size, omitTitle })))
       ctx.slots.inject('sidebar.brand.name', () => ctx.slots.register({
         name: 'sidebar.brand.name', priority: -100,
       }, BrandName))
