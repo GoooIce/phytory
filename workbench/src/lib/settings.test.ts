@@ -2,15 +2,21 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   AGENT_MODEL_KEY,
+  AGENT_PRESET_KEY,
+  EXECUTION_BUDGET_KEY,
   AGENT_ROLE_KEY,
   LOCALE_KEY,
   PAPER_KEY,
   PRESENTATION_KEY,
   TUTORIAL_KEY,
   DEFAULT_AGENT_MODEL,
+  DEFAULT_AGENT_PRESET,
+  DEFAULT_EXECUTION_BUDGET,
   loadSettings,
   normalizeAgentModel,
   saveAgentModel,
+  saveAgentPreset,
+  saveExecutionBudget,
   saveAgentRole,
   saveLocale,
   savePaper,
@@ -33,10 +39,12 @@ function reset(): void {
   values.clear();
 }
 
-test('settings default to the harness agent, no role, plain paper', () => {
+test('settings default to the harness agent, standard preset, default budget, no role, plain paper', () => {
   reset();
   assert.deepEqual(loadSettings(), {
     agentModel: DEFAULT_AGENT_MODEL,
+    agentPreset: DEFAULT_AGENT_PRESET,
+    executionBudget: DEFAULT_EXECUTION_BUDGET,
     agentRole: null,
     presentation: false,
     tutorialDone: false,
@@ -45,9 +53,11 @@ test('settings default to the harness agent, no role, plain paper', () => {
   });
 });
 
-test('model, role, paper, presentation and tutorial round-trip', () => {
+test('model, preset, budget, role, paper, presentation and tutorial round-trip', () => {
   reset();
   saveAgentModel('harness/agent/test');
+  saveAgentPreset('research');
+  saveExecutionBudget({ maxCalls: 10, deadlineMs: 60_000 });
   const role = { id: 'reviewer', name: '审稿人', prompt: '严格审稿' };
   saveAgentRole(role);
   savePaper('grid');
@@ -56,6 +66,8 @@ test('model, role, paper, presentation and tutorial round-trip', () => {
   saveLocale('en');
   assert.deepEqual(loadSettings(), {
     agentModel: 'harness/agent/test',
+    agentPreset: 'research',
+    executionBudget: { maxCalls: 10, deadlineMs: 60_000 },
     agentRole: role,
     presentation: true,
     tutorialDone: true,
@@ -97,7 +109,7 @@ test('native chat rejects non-harness model ids', () => {
 });
 
 test('the settings keys stay namespaced and never hold credentials', () => {
-  for (const key of [AGENT_MODEL_KEY, AGENT_ROLE_KEY, PAPER_KEY, PRESENTATION_KEY, TUTORIAL_KEY, LOCALE_KEY]) {
+  for (const key of [AGENT_MODEL_KEY, AGENT_PRESET_KEY, EXECUTION_BUDGET_KEY, AGENT_ROLE_KEY, PAPER_KEY, PRESENTATION_KEY, TUTORIAL_KEY, LOCALE_KEY]) {
     assert.match(key, /^thoughtdag\.workbench\./);
   }
 });

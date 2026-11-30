@@ -2,6 +2,8 @@
 // credentials; keys/Judge providers stay with the dsh host.
 
 export const AGENT_MODEL_KEY = 'thoughtdag.workbench.agentModel';
+export const AGENT_PRESET_KEY = 'thoughtdag.workbench.agentPreset';
+export const EXECUTION_BUDGET_KEY = 'thoughtdag.workbench.executionBudget';
 export const AGENT_ROLE_KEY = 'thoughtdag.workbench.agentRole';
 export const PRESENTATION_KEY = 'thoughtdag.workbench.presentation';
 export const TUTORIAL_KEY = 'thoughtdag.workbench.tutorialDone';
@@ -16,8 +18,15 @@ export interface AgentRoleChoice {
   prompt: string;
 }
 
+export interface ExecutionBudget {
+  maxCalls: number;
+  deadlineMs: number;
+}
+
 export interface WorkbenchSettings {
   agentModel: string;
+  agentPreset: string;
+  executionBudget: ExecutionBudget;
   agentRole: AgentRoleChoice | null;
   presentation: boolean;
   tutorialDone: boolean;
@@ -26,6 +35,8 @@ export interface WorkbenchSettings {
 }
 
 export const DEFAULT_AGENT_MODEL = 'harness/agent';
+export const DEFAULT_AGENT_PRESET = 'standard';
+export const DEFAULT_EXECUTION_BUDGET: ExecutionBudget = { maxCalls: 8, deadlineMs: 120_000 };
 
 /** Native chat only runs dsh harness models; anything else falls back. */
 export function normalizeAgentModel(model: string): string {
@@ -52,9 +63,24 @@ export function loadAgentRole(): AgentRoleChoice | null {
   }
 }
 
+export function loadExecutionBudget(): ExecutionBudget {
+  const raw = read(EXECUTION_BUDGET_KEY);
+  if (raw === null) return { ...DEFAULT_EXECUTION_BUDGET };
+  try {
+    const parsed = JSON.parse(raw) as Partial<ExecutionBudget>;
+    const maxCalls = typeof parsed?.maxCalls === 'number' && Number.isFinite(parsed.maxCalls) && parsed.maxCalls > 0 ? parsed.maxCalls : DEFAULT_EXECUTION_BUDGET.maxCalls;
+    const deadlineMs = typeof parsed?.deadlineMs === 'number' && Number.isFinite(parsed.deadlineMs) && parsed.deadlineMs > 0 ? parsed.deadlineMs : DEFAULT_EXECUTION_BUDGET.deadlineMs;
+    return { maxCalls, deadlineMs };
+  } catch {
+    return { ...DEFAULT_EXECUTION_BUDGET };
+  }
+}
+
 export function loadSettings(): WorkbenchSettings {
   return {
     agentModel: read(AGENT_MODEL_KEY) ?? DEFAULT_AGENT_MODEL,
+    agentPreset: read(AGENT_PRESET_KEY) ?? DEFAULT_AGENT_PRESET,
+    executionBudget: loadExecutionBudget(),
     agentRole: loadAgentRole(),
     presentation: read(PRESENTATION_KEY) === 'on',
     tutorialDone: read(TUTORIAL_KEY) === '1',
@@ -65,6 +91,14 @@ export function loadSettings(): WorkbenchSettings {
 
 export function saveAgentModel(model: string): void {
   write(AGENT_MODEL_KEY, model);
+}
+
+export function saveAgentPreset(preset: string): void {
+  write(AGENT_PRESET_KEY, preset);
+}
+
+export function saveExecutionBudget(budget: ExecutionBudget): void {
+  write(EXECUTION_BUDGET_KEY, JSON.stringify(budget));
 }
 
 export function saveAgentRole(role: AgentRoleChoice | null): void {
