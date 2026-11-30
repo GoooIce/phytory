@@ -37,8 +37,14 @@ window.__ModuleLoader__.load({
       const workbenchDevOrigin = (() => {
         try {
           const raw = localStorage.getItem('thoughtdag.workbenchDev')
-          if (raw === null || raw === '' || raw === 'off') return null
-          const value = raw === 'on' ? 'http://127.0.0.1:5173' : raw
+          if (raw === 'off') return null
+          const injected = typeof globalThis.__DSH_TRANSPORT__?.workbenchDevOrigin === 'string'
+            ? globalThis.__DSH_TRANSPORT__.workbenchDevOrigin
+            : null
+          const value = (raw !== null && raw !== '')
+            ? (raw === 'on' ? 'http://127.0.0.1:5173' : raw)
+            : injected
+          if (!value) return null
           const url = new URL(value)
           if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
           if (url.hostname !== '127.0.0.1' && url.hostname !== 'localhost') return null

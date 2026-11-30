@@ -8,6 +8,7 @@
   "main": "src/main.mjs",
   "scripts": {
     "test": "node --test --test-concurrency=4 --test-timeout=30000 tests/*.test.mjs",
+    "dev": "node ../../scripts/dev_desktop.mjs",
     "start": "electron ."
   },
   "dependencies": {

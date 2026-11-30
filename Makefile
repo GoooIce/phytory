@@ -1,7 +1,7 @@
 PYTHON ?= .venv/bin/python
 PORT ?= 3080
 
-.PHONY: setup workbench-install desktop-install workbench-build workbench-lint workbench-test check-compliance check-python check-protocols check-dsh check-desktop python-runtime smoke-python-runtime check web
+.PHONY: setup workbench-install desktop-install desktop-dev workbench-build workbench-lint workbench-test check-compliance check-python check-protocols check-dsh check-desktop python-runtime smoke-python-runtime check web
 
 setup:
 	python3 -m venv .venv
@@ -12,6 +12,9 @@ workbench-install:
 
 desktop-install:
 	npm --prefix apps/desktop ci
+
+desktop-dev:
+	node scripts/dev_desktop.mjs
 
 workbench-build:
 	npm --prefix workbench run build

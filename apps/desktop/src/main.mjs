@@ -28,6 +28,7 @@ import { resolveDesktopPaths } from './paths.mjs';
 import {
   authenticateHostSession,
   createDesktopProtocolHandler,
+  normalizeLoopbackDevOrigin,
   privilegedSchemeSpec,
 } from './protocol-proxy.mjs';
 import { resolveManagedPythonRuntime } from './python-runtime.mjs';
@@ -92,6 +93,13 @@ export function startDesktopApp({
 
   const safeModeFlag = process.argv.includes('--safe-mode') || process.env.PHYTORY_SAFE_MODE === '1';
   const startupEnvSnapshot = { ...process.env };
+  const workbenchDevOrigin = !app.isPackaged
+    ? normalizeLoopbackDevOrigin(
+      process.env.PHYTORY_WORKBENCH_DEV_ORIGIN
+      || (process.env.PHYTORY_DEV_HMR === '1' ? 'http://127.0.0.1:5173' : null),
+    )
+    : null;
+  const devHmrEnabled = !app.isPackaged && (process.env.PHYTORY_DEV_HMR === '1' || Boolean(workbenchDevOrigin));
   const dirs = resolveDesktopPaths({
     resourcesPath: app.isPackaged ? process.resourcesPath : undefined,
     appPath: app.getAppPath(),
@@ -174,7 +182,7 @@ export function startDesktopApp({
       dataDir: dirs.dataDir,
       pythonRuntime,
       safeMode,
-      devHmr: !app.isPackaged && process.env.PHYTORY_DEV_HMR === '1',
+      devHmr: devHmrEnabled,
       domainExtensions: packContribution.domainExtensions,
       extraPatches: packContribution.extraPatches,
     });
@@ -563,6 +571,7 @@ export function startDesktopApp({
         shellDir: join(APP_ROOT, 'shell'),
         getHostSession: () => hostSession,
         resolveDomainPackAsset: (packId, relPath) => domainPackController.resolvePanelAsset?.(packId, relPath) ?? null,
+        workbenchDevOrigin,
       }),
     );
 

@@ -39,9 +39,24 @@ const WITHHELD_RESPONSE_HEADERS = [
 
 const SHELL_BOOT_STUB = '<script>globalThis.__DSH_BOOT_READY__ = Promise.withResolvers()</script>';
 
-export function buildTransportStubScript(hostBaseUrl) {
+export function normalizeLoopbackDevOrigin(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.username || parsed.password) return null;
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+export function buildTransportStubScript(hostBaseUrl, { workbenchDevOrigin = null } = {}) {
   const streamBaseUrl = new URL(hostBaseUrl).origin;
-  return `<script>globalThis.__DSH_TRANSPORT__ = Object.freeze(${JSON.stringify({ streamBaseUrl })});</script>`;
+  const devOrigin = normalizeLoopbackDevOrigin(workbenchDevOrigin);
+  const payload = devOrigin ? { streamBaseUrl, workbenchDevOrigin: devOrigin } : { streamBaseUrl };
+  return `<script>globalThis.__DSH_TRANSPORT__ = Object.freeze(${JSON.stringify(payload)});</script>`;
 }
 
 function injectHeadSnippet(html, snippet) {
@@ -81,7 +96,11 @@ export async function authenticateHostSession(authenticatedUrl) {
   return semi < 0 ? cookieHeader : cookieHeader.slice(0, semi);
 }
 
-async function serveDirectoryAsset(request, rootDir, { injectBootStub = false, hostBaseUrl = null } = {}) {
+async function serveDirectoryAsset(
+  request,
+  rootDir,
+  { injectBootStub = false, hostBaseUrl = null, workbenchDevOrigin = null } = {},
+) {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return new Response(null, { status: 405 });
   }
@@ -99,7 +118,7 @@ async function serveDirectoryAsset(request, rootDir, { injectBootStub = false, h
   }
   const headSnippet =
     injectBootStub && cleanPath === '/index.html'
-      ? `${hostBaseUrl ? buildTransportStubScript(hostBaseUrl) : ''}${SHELL_BOOT_STUB}`
+      ? `${hostBaseUrl ? buildTransportStubScript(hostBaseUrl, { workbenchDevOrigin }) : ''}${SHELL_BOOT_STUB}`
       : '';
   const content = headSnippet
     ? injectHeadSnippet(asset.body.toString('utf8'), headSnippet)
@@ -118,7 +137,12 @@ async function serveDirectoryAsset(request, rootDir, { injectBootStub = false, h
  * Forward authenticated requests from `phytory-app://app/*` to loopback `hostBaseUrl`,
  * holding the Host session cookie exclusively inside Electron main.
  */
-export async function forwardToLoopbackHost(request, hostBaseUrl, hostCookie) {
+export async function forwardToLoopbackHost(
+  request,
+  hostBaseUrl,
+  hostCookie,
+  { workbenchDevOrigin = null } = {},
+) {
   const source = new URL(request.url);
   const origin = request.headers.get('origin');
   if (origin !== null && origin !== DESKTOP_APP_ORIGIN) {
@@ -159,7 +183,7 @@ export async function forwardToLoopbackHost(request, hostBaseUrl, hostCookie) {
     contentType.toLowerCase().includes('text/html')
   ) {
     const html = await response.text();
-    const patchedHtml = injectHeadSnippet(html, buildTransportStubScript(hostBaseUrl));
+    const patchedHtml = injectHeadSnippet(html, buildTransportStubScript(hostBaseUrl, { workbenchDevOrigin }));
     return new Response(patchedHtml, { status: response.status, headers: outgoing });
   }
   return new Response(response.body, { status: response.status, headers: outgoing });
@@ -170,7 +194,9 @@ export function createDesktopProtocolHandler({
   webRootDir = null,
   getHostSession, // () => { baseUrl, cookie } | null
   resolveDomainPackAsset = null, // async (packId, relPath) => { body, mimeType } | null
+  workbenchDevOrigin = null,
 }) {
+  const validatedDevOrigin = normalizeLoopbackDevOrigin(workbenchDevOrigin);
   return async function handleProtocolRequest(request) {
     const parsed = new URL(request.url);
     const requestOrigin = `${parsed.protocol}//${parsed.host}`.toLowerCase();
@@ -207,10 +233,13 @@ export function createDesktopProtocolHandler({
         const assetRes = await serveDirectoryAsset(request, webRootDir, {
           injectBootStub: true,
           hostBaseUrl: session.baseUrl,
+          workbenchDevOrigin: validatedDevOrigin,
         });
         if (assetRes.status !== 404) return assetRes;
       }
-      return forwardToLoopbackHost(request, session.baseUrl, session.cookie);
+      return forwardToLoopbackHost(request, session.baseUrl, session.cookie, {
+        workbenchDevOrigin: validatedDevOrigin,
+      });
     }
 
     return new Response('Host session is not ready', { status: 503 });

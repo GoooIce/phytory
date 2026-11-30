@@ -12,7 +12,11 @@ import { DESKTOP_PRELOAD_CHANNELS } from '../../../packages/workbench-protocols/
 import { CredentialVault, CredentialVaultUnavailableError } from '../src/credential-vault.mjs';
 import { apply as applyCredentialsPlugin, createProcessCredentialRpc } from '../src/dsh-credentials-plugin.mjs';
 import { createServer } from 'node:http';
-import { createDesktopProtocolHandler, forwardToLoopbackHost } from '../src/protocol-proxy.mjs';
+import {
+  createDesktopProtocolHandler,
+  forwardToLoopbackHost,
+  normalizeLoopbackDevOrigin,
+} from '../src/protocol-proxy.mjs';
 import {
   buildManagedPythonEnv,
   resolveManagedPythonRuntime,
@@ -298,6 +302,30 @@ test('forwardToLoopbackHost injects __DSH_TRANSPORT__.streamBaseUrl into HTML re
     assert.equal(jsonRes.status, 200);
     const body = await jsonRes.json();
     assert.equal(body.cookieSeen, 'dsh_session=secret-cookie');
+
+    const devHtmlRes = await forwardToLoopbackHost(
+      new Request('phytory-app://app/'),
+      baseUrl,
+      'dsh_session=secret-cookie',
+      { workbenchDevOrigin: 'http://127.0.0.1:5173/src/main.tsx' },
+    );
+    const devHtml = await devHtmlRes.text();
+    assert.match(
+      devHtml,
+      /globalThis\.__DSH_TRANSPORT__\s*=\s*Object\.freeze\(\{"streamBaseUrl":"http:\/\/127\.0\.0\.1:\d+","workbenchDevOrigin":"http:\/\/127\.0\.0\.1:5173"\}\)/,
+    );
+
+    const rejectedDevRes = await forwardToLoopbackHost(
+      new Request('phytory-app://app/'),
+      baseUrl,
+      'dsh_session=secret-cookie',
+      { workbenchDevOrigin: 'https://evil.example.com:5173' },
+    );
+    const rejectedHtml = await rejectedDevRes.text();
+    assert.ok(!rejectedHtml.includes('workbenchDevOrigin'));
+    assert.equal(normalizeLoopbackDevOrigin('http://localhost:5173/foo'), 'http://localhost:5173');
+    assert.equal(normalizeLoopbackDevOrigin('http://user:pass@127.0.0.1:5173'), null);
+    assert.equal(normalizeLoopbackDevOrigin('javascript:alert(1)'), null);
   } finally {
     await new Promise((resolveClose) => server.close(resolveClose));
   }
