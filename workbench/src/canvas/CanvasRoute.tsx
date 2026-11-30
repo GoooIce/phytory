@@ -39,6 +39,16 @@ import { CanvasRightDrawer, type RightDrawerTab } from './CanvasRightDrawer.tsx'
 import { CanvasQuickSearch } from './CanvasQuickSearch.tsx';
 import { CanvasToolbar } from './CanvasToolbar.tsx';
 import { NodeContextMenu } from './NodeContextMenu.tsx';
+import { RadialWheel } from './RadialWheel.tsx';
+import {
+  commitRadialWheelAction,
+  isRadialWheelTriggerEvent,
+  openRadialWheelFromPointer,
+  releaseRadialWheelPointer,
+  updateRadialWheelPointer,
+  type RadialWheelAction,
+  type RadialWheelSession,
+} from '../lib/radial-wheel.ts';
 import { SelectionToolbar } from './SelectionToolbar.tsx';
 import { ThoughtEdgeView } from './ThoughtEdgeView.tsx';
 import { ConnectionFeedback, ConnectionPreview, ReconnectingEdge } from './ConnectionFeedback.tsx';
@@ -305,6 +315,7 @@ function CanvasSurface() {
   const setSelection = useWorkbench((state) => state.setSelection);
   const selectEdge = useWorkbench((state) => state.selectEdge);
   const clearSelection = useWorkbench((state) => state.clearSelection);
+  const menu = useWorkbench((state) => state.menu);
   const openMenu = useWorkbench((state) => state.openMenu);
   const closeMenu = useWorkbench((state) => state.closeMenu);
   const connect = useWorkbench((state) => state.connect);
@@ -418,6 +429,36 @@ function CanvasSurface() {
   }, []);
   const paneMenuFlowPosRef = useRef<{ x: number; y: number }>({ x: 160, y: 120 });
   const suppressPaneClickRef = useRef(false);
+  const suppressPaneClickTimerRef = useRef<number | null>(null);
+  const suppressNextPaneClick = useCallback(() => {
+    suppressPaneClickRef.current = true;
+    if (suppressPaneClickTimerRef.current !== null) window.clearTimeout(suppressPaneClickTimerRef.current);
+    suppressPaneClickTimerRef.current = window.setTimeout(() => {
+      suppressPaneClickRef.current = false;
+      suppressPaneClickTimerRef.current = null;
+    }, 220);
+  }, []);
+  useEffect(() => () => {
+    if (suppressPaneClickTimerRef.current !== null) window.clearTimeout(suppressPaneClickTimerRef.current);
+  }, []);
+  const [radialWheel, setRadialWheel] = useState<RadialWheelSession | null>(null);
+  const radialWheelRef = useRef<RadialWheelSession | null>(null);
+  const radialWheelElRef = useRef<HTMLDivElement | null>(null);
+  const setRadialWheelState = useCallback((next: RadialWheelSession | null) => {
+    radialWheelRef.current = next;
+    setRadialWheel(next);
+  }, []);
+  const closeRadialWheel = useCallback(() => {
+    if (radialWheelRef.current === null) return;
+    radialWheelRef.current = null;
+    setRadialWheel(null);
+  }, []);
+  useEffect(() => {
+    closeRadialWheel();
+  }, [projectId, source, readOnly, presentation, closeRadialWheel]);
+  useEffect(() => {
+    if (menu !== null) closeRadialWheel();
+  }, [menu, closeRadialWheel]);
   useEffect(() => {
     if (!selectedId) setLineageActive(false);
   }, [selectedId]);
@@ -1119,6 +1160,74 @@ function CanvasSurface() {
     addNote();
   }, [presentation, readOnly]);
 
+  const executeRadialAction = useCallback((action: RadialWheelAction['id'], position: { x: number; y: number }) => {
+    closeRadialWheel();
+    if (readOnly || presentation) return;
+    if (action === 'root') {
+      launchInlineNode(position);
+    } else if (action === 'note') {
+      createNoteAt(position);
+    } else {
+      setImportPrompt({ position });
+    }
+  }, [closeRadialWheel, createNoteAt, launchInlineNode, presentation, readOnly]);
+
+  const radialWheelOpen = radialWheel !== null;
+  useEffect(() => {
+    if (!radialWheelOpen) return;
+    const onPointerMove = (event: PointerEvent) => {
+      const current = radialWheelRef.current;
+      if (!current) return;
+      if (current.phase === 'dragging' && current.pointerId !== null && event.pointerId !== current.pointerId) return;
+      const next = updateRadialWheelPointer(current, event.clientX, event.clientY);
+      if (next !== current) setRadialWheelState(next);
+    };
+    const onPointerUp = (event: PointerEvent) => {
+      const current = radialWheelRef.current;
+      if (!current || current.phase !== 'dragging') return;
+      if (current.pointerId !== null && event.pointerId !== current.pointerId) return;
+      suppressNextPaneClick();
+      const resolved = releaseRadialWheelPointer(current, event.clientX, event.clientY);
+      if (resolved.action && resolved.position) {
+        executeRadialAction(resolved.action, resolved.position);
+        return;
+      }
+      setRadialWheelState(resolved.next);
+    };
+    const onPointerCancel = () => {
+      if (radialWheelRef.current?.phase === 'dragging') closeRadialWheel();
+    };
+    const onOutsidePointerDown = (event: PointerEvent) => {
+      const current = radialWheelRef.current;
+      if (!current || current.phase !== 'pinned') return;
+      const wheelEl = radialWheelElRef.current;
+      if (wheelEl && event.composedPath().includes(wheelEl)) return;
+      closeRadialWheel();
+    };
+    const onEscapeKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeRadialWheel();
+    };
+    const onBlur = () => closeRadialWheel();
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
+    document.addEventListener('pointerdown', onOutsidePointerDown, true);
+    window.addEventListener('keydown', onEscapeKeyDown, true);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+      document.removeEventListener('pointerdown', onOutsidePointerDown, true);
+      window.removeEventListener('keydown', onEscapeKeyDown, true);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [radialWheelOpen, closeRadialWheel, executeRadialAction, setRadialWheelState, suppressNextPaneClick]);
+
   const handleStageFileDrop = useCallback(async (captured: CapturedDropData, clientX: number, clientY: number) => {
     if ((captured.items.length === 0 && captured.files.length === 0) || readOnly || presentation) return;
     let state = useWorkbench.getState();
@@ -1200,6 +1309,42 @@ function CanvasSurface() {
         ref={wrapperRef}
         className={`wb-flowwrap wb-stage${wiring ? ' is-wiring' : ''}${fileDragOver ? ' is-file-drag-over' : ''}`}
         tabIndex={0}
+        onPointerDownCapture={event => {
+          if (readOnly || presentation) return;
+          if (!isRadialWheelTriggerEvent(event.nativeEvent)) return;
+          if (!(event.target instanceof Element) || !event.target.matches('.react-flow__pane')) return;
+          const wrapper = wrapperRef.current;
+          if (!wrapper) return;
+          event.preventDefault();
+          if (event.button === 0 && event.ctrlKey) {
+            event.stopPropagation();
+            suppressNextPaneClick();
+          }
+          closeMenu();
+          cancelWire();
+          const rect = wrapper.getBoundingClientRect();
+          const flowPos = instanceRef.current?.screenToFlowPosition({ x: event.clientX, y: event.clientY }) ?? { x: 160, y: 120 };
+          setRadialWheelState(openRadialWheelFromPointer({
+            clientX: event.clientX,
+            clientY: event.clientY,
+            flowX: flowPos.x,
+            flowY: flowPos.y,
+            bounds: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+            pointerId: event.pointerId,
+          }));
+        }}
+        onMouseDownCapture={event => {
+          if (readOnly || presentation) return;
+          if (event.button !== 0 || !event.ctrlKey || event.metaKey || event.altKey) return;
+          if (!(event.target instanceof Element) || !event.target.matches('.react-flow__pane')) return;
+          event.preventDefault();
+          event.stopPropagation();
+        }}
+        onContextMenu={event => {
+          if (radialWheelRef.current !== null || (event.target instanceof Element && event.target.matches('.react-flow__pane'))) {
+            event.preventDefault();
+          }
+        }}
         onDragOver={event => {
           if (readOnly || presentation) return;
           if (event.dataTransfer.types.includes('Files')) {
@@ -1258,10 +1403,12 @@ function CanvasSurface() {
             cancelWire();
             clearSelection();
             closeMenu();
+            closeRadialWheel();
             setLineageActive(false);
           }}
           onNodeContextMenu={(event, node) => {
             event.preventDefault();
+            closeRadialWheel();
             if (readOnly) return;
             if (!useWorkbench.getState().selectedIds.includes(node.id)) {
               useWorkbench.getState().select(node.id);
@@ -1271,10 +1418,6 @@ function CanvasSurface() {
           }}
           onPaneContextMenu={event => {
             event.preventDefault();
-            if (readOnly || presentation) return;
-            const where = point(event);
-            paneMenuFlowPosRef.current = instanceRef.current?.screenToFlowPosition({ x: event.clientX, y: event.clientY }) ?? { x: 160, y: 120 };
-            openMenu('pane', where.x, where.y, null);
           }}
           onEdgeClick={(_event, edge) => selectEdge(edge.id)}
           onEdgeMouseEnter={(_event, edge) => setHoveredEdgeId(edge.id)}
@@ -1514,6 +1657,17 @@ function CanvasSurface() {
           </button>
         ) : null}
         {!presentation && !readOnly ? <SelectionToolbar onFanIn={() => launchFanInInlineNode(selectedIds)} /> : null}
+        {!presentation && !readOnly && radialWheel !== null ? (
+          <RadialWheel
+            session={radialWheel}
+            wheelRef={radialWheelElRef}
+            onSelect={(actionId) => {
+              const committed = commitRadialWheelAction(radialWheel, actionId);
+              executeRadialAction(committed.action, committed.position);
+            }}
+            onCancel={closeRadialWheel}
+          />
+        ) : null}
         {!presentation && !readOnly ? (
           <NodeContextMenu
             onCompose={openResearchComposer}

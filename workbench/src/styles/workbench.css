@@ -67,6 +67,17 @@
   pointer-events: none;
 }
 
+@keyframes wb-radial-wheel-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
 @layer components {
   /* ── Shell & Header ─────────────────────────────────────────────────────── */
   .wb-shell {
@@ -872,6 +883,74 @@
   .wb-menu button.is-danger,
   .wb-context-menu button.is-danger {
     @apply text-status-danger hover:bg-status-danger-tint;
+  }
+
+  /* ── Canvas Blank-Pane V2 Radial Wheel ──────────────────────────────────── */
+  .wb-radial-wheel {
+    @apply pointer-events-none absolute z-40 select-none;
+    transform: translate(-50%, -50%);
+    @media (prefers-reduced-motion: no-preference) {
+      animation: wb-radial-wheel-in 140ms cubic-bezier(0.2, 0, 0, 1);
+    }
+  }
+
+  .wb-radial-svg {
+    @apply pointer-events-none block overflow-visible;
+  }
+
+  .wb-radial-petal {
+    @media (prefers-reduced-motion: no-preference) {
+      transition: transform 150ms cubic-bezier(0.2, 0, 0, 1);
+    }
+  }
+
+  .wb-radial-petal.is-pinned .wb-radial-petal-path {
+    @apply pointer-events-auto cursor-pointer;
+  }
+
+  .wb-radial-petal-path {
+    transition: fill 130ms cubic-bezier(0.2, 0, 0, 1), stroke 130ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .wb-radial-item {
+    @apply pointer-events-none absolute flex flex-col items-center justify-center gap-0.5 whitespace-nowrap border-0 bg-transparent p-0 text-center text-ink outline-none focus-visible:rounded-[var(--radius-control)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-botanical;
+    @media (prefers-reduced-motion: no-preference) {
+      transition: transform 150ms cubic-bezier(0.2, 0, 0, 1), color 130ms cubic-bezier(0.2, 0, 0, 1);
+    }
+  }
+
+  .wb-radial-item.is-pinned {
+    @apply pointer-events-auto cursor-pointer;
+  }
+
+  .wb-radial-item-icon {
+    @apply shrink-0 text-ink-muted;
+  }
+
+  .wb-radial-item-label {
+    @apply text-[12.5px] font-semibold leading-tight tracking-[-0.01em] text-ink;
+  }
+
+  .wb-radial-item.is-active,
+  .wb-radial-item.is-active .wb-radial-item-icon,
+  .wb-radial-item.is-active .wb-radial-item-label {
+    @apply text-white;
+  }
+
+  .wb-radial-item-cue {
+    @apply mt-0.5 rounded-[4px] bg-white/18 px-1.5 py-0.5 font-mono text-[9.5px] font-medium leading-none tracking-[0.02em] text-white;
+  }
+
+  .wb-radial-cancel {
+    @apply pointer-events-none absolute flex h-12 w-12 -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center gap-0.5 rounded-full border-0 bg-transparent p-0 text-ink-muted transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
+  .wb-radial-cancel.is-pinned {
+    @apply pointer-events-auto cursor-pointer hover:text-ink;
+  }
+
+  .wb-radial-cancel-key {
+    @apply font-mono text-[9px] font-semibold leading-none tracking-[0.04em];
   }
 
   .wb-toast-stack {
