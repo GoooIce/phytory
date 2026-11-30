@@ -172,7 +172,7 @@ export function attachCanvasViews(graph: WorkbenchGraph, execution: CanvasExecut
     } else {
       const place = { x: anchor.position.x + (anchor.width ?? 520) + 72, y: anchor.position.y + 480 * ids.size };
       const created = decodeGraph({ nodes: [{ id, position: place,
-        data: { kind: 'note', summary: '研究视图', isBranch: true, createdAt: execution.startedAt } }] })!.nodes[0];
+        data: { kind: 'note', summary: '组合视图', isBranch: true, createdAt: execution.startedAt } }] })!.nodes[0];
       created.data.canvasResearchView = view;
       nodes.push(created);
       ids.add(id);

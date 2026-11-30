@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Handle, Position } from '@xyflow/react';
 import {
   getValidWorkItemStates,
@@ -115,22 +115,12 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const workItemId = data.workItemProjection?.item.id ?? null;
   const conflict = useWorkbench((state) => (workItemId ? state.workItemConflicts[workItemId] ?? null : null));
 
-  const [editing, setEditing] = useState(false);
-  const [draftTitle, setDraftTitle] = useState('');
-  const [draftBody, setDraftBody] = useState('');
   const [saving, setSaving] = useState(false);
   const [showDiff, setShowDiff] = useState(false);
   const [openingExternal, setOpeningExternal] = useState(false);
   const [missingBriefHint, setMissingBriefHint] = useState<string | null>(null);
-  const editBaseEtagRef = useRef<string | undefined>(undefined);
 
   const projection = data.workItemProjection;
-
-  useEffect(() => {
-    if (!projection || editing || conflict) return;
-    setDraftTitle(projection.item.title);
-    setDraftBody(projection.item.body);
-  }, [projection, editing, conflict]);
 
   useEffect(() => {
     if (!conflict) setShowDiff(false);
@@ -229,49 +219,6 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const bodySummary = summarizeBody(item.body);
   const validStates = getValidWorkItemStates(item.kind);
 
-  const beginEdit = () => {
-    if (readOnly || tier !== 'work') return;
-    editBaseEtagRef.current = item.etag;
-    setDraftTitle(conflict ? conflict.localTitle : item.title);
-    setDraftBody(conflict ? conflict.localBody : item.body);
-    setEditing(true);
-  };
-
-  const cancelEdit = () => {
-    setEditing(false);
-    setDraftTitle(item.title);
-    setDraftBody(item.body);
-    editBaseEtagRef.current = undefined;
-  };
-
-  const commitEdit = async () => {
-    const nextTitle = draftTitle.trim();
-    if (!nextTitle) {
-      notify('error', '工作项标题不能为空');
-      return;
-    }
-    setSaving(true);
-    const result = await updateWorkItemTruth(
-      item.id,
-      {
-        expectedEtag: editBaseEtagRef.current ?? item.etag,
-        title: nextTitle,
-        body: draftBody,
-      },
-      {
-        localDraft: { title: nextTitle, body: draftBody },
-      },
-    );
-    setSaving(false);
-    if (result.ok) {
-      setEditing(false);
-      editBaseEtagRef.current = undefined;
-      notify('success', `已将「${nextTitle}」原子写回磁盘真源`);
-    } else if (result.conflict) {
-      setEditing(false);
-    }
-  };
-
   const handleStateChange = async (nextState: WorkItemState) => {
     if (readOnly || nextState === item.state) return;
     const overrideCheck = evaluateManualTriageStateOverride(item, nextState);
@@ -313,9 +260,7 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
     const ok = await resolveWorkItemConflict(item.id, resolution);
     setSaving(false);
     if (ok) {
-      setEditing(false);
       setShowDiff(false);
-      editBaseEtagRef.current = undefined;
     }
   };
 
@@ -461,74 +406,18 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
             </section>
           ) : null}
 
-          {editing ? (
-            <div className="wb-work-editor nodrag nopan" data-work-editor={item.id}>
-              <input
-                type="text"
-                className="wb-work-editor-title"
-                value={draftTitle}
-                data-work-edit-title=""
-                disabled={saving}
-                aria-label="编辑工作项标题"
-                onChange={(event) => setDraftTitle(event.target.value)}
-                onKeyDown={(event) => {
-                  event.stopPropagation();
-                  if (event.key === 'Escape') cancelEdit();
-                }}
-              />
-              <textarea
-                rows={4}
-                className="wb-work-editor-body"
-                value={draftBody}
-                data-work-edit-body=""
-                disabled={saving}
-                aria-label="编辑工作项正文"
-                onChange={(event) => setDraftBody(event.target.value)}
-                onKeyDown={(event) => {
-                  event.stopPropagation();
-                  if (event.key === 'Escape') cancelEdit();
-                }}
-              />
-              <div className="wb-work-editor-actions">
-                <button
-                  type="button"
-                  className="wb-toolbar-btn"
-                  data-work-edit-cancel=""
-                  disabled={saving}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    cancelEdit();
-                  }}
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  className="wb-toolbar-btn wb-toolbar-btn--primary"
-                  data-work-edit-save=""
-                  disabled={saving}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    void commitEdit();
-                  }}
-                >
-                  {saving ? '保存中…' : '保存写盘'}
-                </button>
-              </div>
-            </div>
-          ) : (
-            <h3
-              className="wb-work-title"
-              data-work-item-title=""
-              onDoubleClick={(event) => {
-                event.stopPropagation();
-                beginEdit();
-              }}
-              title={readOnly ? undefined : '双击内联编辑标题和正文'}
-            >
-              {item.title}
-            </h3>
-          )}
+          <h3
+            className="wb-work-title"
+            data-work-item-title=""
+            onDoubleClick={(event) => {
+              event.stopPropagation();
+              useWorkbench.getState().select(id);
+              window.dispatchEvent(new CustomEvent('wb-open-drawer', { detail: { nodeId: id, tab: 'content' } }));
+            }}
+            title="双击在右侧抽屉查看与编辑"
+          >
+            {item.title}
+          </h3>
 
           {!data.isCollapsed ? (
             <>

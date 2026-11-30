@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { z } from 'zod';
 import {
   CopilotSurface,
@@ -446,23 +446,26 @@ function ComposedSurface({ view, receipt }: { view: SavedCanvasView; receipt: Ca
   const nodes = useWorkbench(state => state.nodes);
   const components = useMemo(() => canvasViewOrder(view, receipt), [view, receipt]);
   const [selectedPair, choosePair] = useState<CanvasViewPairSelection | null>(null);
-  const { surface, issue } = useMemo(() => {
-    const processor = createResearchPreviewProcessor(catalog);
+  const { processor, surface, issue } = useMemo(() => {
+    const nextProcessor = createResearchPreviewProcessor(catalog);
     try {
-      processor.processMessages({ version, createSurface: { surfaceId, catalogId, components: [
+      nextProcessor.processMessages({ version, createSurface: { surfaceId, catalogId, components: [
         { id: 'root', component: receipt.declaration.layout === 'row' ? 'ViewRow' : 'ViewColumn',
           children: components.map((_, index) => `slot${index}`) },
         ...components.map((component, index) => ({ id: `slot${index}`, component: names[component.kind], material: `/materials/slot${index}` })),
       ] } });
-      processor.processMessages({ version, updateDataModel: { surfaceId, path: '/materials', value:
+      nextProcessor.processMessages({ version, updateDataModel: { surfaceId, path: '/materials', value:
         Object.fromEntries(components.map((component, index) => [`slot${index}`, {
           component, material: resolveCanvasViewMaterial(nodes, view, receipt, component),
         }])) } });
-      return { surface: processor.getSurface(surfaceId) ?? null, issue: '' };
+      return { processor: nextProcessor, surface: nextProcessor.getSurface(surfaceId) ?? null, issue: '' };
     } catch {
-      return { surface: null, issue: '组合视图已回退为可读摘要，可从原请求查阅材料。' };
+      return { processor: nextProcessor, surface: null, issue: '组合视图已回退为可读摘要，可从原请求查阅材料。' };
     }
   }, [components, nodes, view, receipt]);
+  useEffect(() => () => {
+    processor.dispose();
+  }, [processor]);
   return <div data-composed-runtime={surface ? 'surface' : issue ? 'unavailable' : 'pending'}>
     <Owner.Provider value={{ view, receipt }}><PairChoice.Provider value={{ selected: selectedPair, choose: choosePair }}>
       {surface ? <CopilotSurface surface={surface} /> : <p role="status">{issue || '正在组织组合视图…'}</p>}

@@ -42,6 +42,7 @@ import {
   cancelDshTurn,
   cancelLiveSessionQuestion,
   getLiveSessionQaState,
+  getNodeChannelOverride,
   reopenFailedDshDraft,
   sendDshTurn,
   subscribeLiveSessionQaState,
@@ -165,12 +166,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const standaloneArtifacts = filterStandaloneAcademicArtifacts(data);
   const agentPreset = useWorkbench((state) => state.agentPreset);
   const agentModel = useWorkbench((state) => state.agentModel);
-  const hasPresetOverride = Boolean(data.dshPreset && data.dshPreset !== agentPreset);
-  const hasModelOverride = Boolean(data.dshModel && data.dshModel !== agentModel);
-  const isOverridden = hasPresetOverride || hasModelOverride;
-  const overrideLabel = isOverridden
-    ? [hasPresetOverride ? data.dshPreset : null, hasModelOverride ? data.dshModel : null].filter(Boolean).join(' · ')
-    : null;
+  const { isOverridden, label: overrideLabel } = getNodeChannelOverride(data, agentPreset, agentModel);
   const question = data.question;
   const identityIssues = researchQuestionIdentityIssues(question);
   const repairable = !data.researchDelivery || data.researchDelivery === 'failed' || data.researchDelivery === 'manual';
@@ -711,7 +707,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                         data-dsh-edit-retry-btn=""
                         onClick={event => {
                           event.stopPropagation();
-                          reopenFailedDshDraft(id);
+                          reopenFailedDshDraft(id, { openChannelOverride: true });
                         }}
                       >
                         修改重试

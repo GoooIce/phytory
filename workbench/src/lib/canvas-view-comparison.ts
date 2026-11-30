@@ -98,7 +98,7 @@ function currentComparisonView(graph: WorkbenchGraph, nodeId: string, expected: 
     || !before || !receipt || receipt.nodeId !== view.ownerNodeId
     || ['nodeId', 'attemptId', 'sessionId', 'requestId', 'userMessageId', 'turn', 'turnSeq']
       .some(key => before[key as keyof typeof before] !== receipt[key as keyof typeof receipt])
-    || !canvasViewRequest(graph.nodes, view.projectId, receipt)) throw new Error('研究视图的项目、原请求或执行尝试已变化，请重新核对。');
+    || !canvasViewRequest(graph.nodes, view.projectId, receipt)) throw new Error('组合视图的项目、原请求或执行尝试已变化，请重新核对。');
   return { node, view };
 }
 

@@ -59,7 +59,7 @@ export const GuidedTutorialStepper: React.FC<GuidedTutorialStepperProps> = ({
             <button
               type="button"
               data-tutorial-prev=""
-              className="wb-btn wb-btn-sm wb-tutorial-btn"
+              className="wb-tutorial-btn"
               disabled={tutorialStep <= 0}
               onClick={() => onSetStep(tutorialStep - 1)}
             >
@@ -68,7 +68,7 @@ export const GuidedTutorialStepper: React.FC<GuidedTutorialStepperProps> = ({
             <button
               type="button"
               data-tutorial-next=""
-              className="wb-btn wb-btn-sm wb-btn-primary wb-tutorial-btn"
+              className="wb-tutorial-btn wb-tutorial-btn--primary"
               disabled={tutorialStep >= stepCount - 1}
               onClick={() => onSetStep(tutorialStep + 1)}
             >
@@ -77,7 +77,7 @@ export const GuidedTutorialStepper: React.FC<GuidedTutorialStepperProps> = ({
             <button
               type="button"
               data-tutorial-exit=""
-              className="wb-btn wb-btn-sm wb-tutorial-exit-btn"
+              className="wb-tutorial-btn wb-tutorial-exit-btn"
               onClick={onExit}
             >
               退出并开始使用

@@ -201,6 +201,7 @@ export interface PdfHighlightTarget {
 export interface FocusRequest {
   id: string;
   nonce: number;
+  zoom?: number;
   savedEvidence?: true;
   draftInput?: true;
   researchLocator?: ResearchLocatorNavigation;
@@ -266,7 +267,13 @@ export interface WorkbenchState {
   tutorialDone: boolean;
   tutorialActive: boolean;
   tutorialStep: number;
-  tutorialReturnSnapshot: { projectId: string | null; source: 'project' | 'corpus' | 'share' | null; route: WorkbenchRoute } | null;
+  tutorialReturnSnapshot: {
+    projectId: string | null;
+    source: 'project' | 'corpus' | 'share' | null;
+    corpusId: string | null;
+    route: WorkbenchRoute;
+    readOnly: boolean;
+  } | null;
   openGuidedTutorial: () => void;
   setTutorialStep: (index: number) => void;
   exitGuidedTutorial: () => void;
@@ -2326,9 +2333,16 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     rememberCanvasView(current);
     const snapshot = current.tutorialActive
       ? current.tutorialReturnSnapshot
-      : { projectId: current.projectId, source: current.source, route: current.route };
+      : {
+          projectId: current.projectId,
+          source: current.source,
+          corpusId: current.corpusId,
+          route: current.route,
+          readOnly: current.readOnly,
+        };
     const graph = buildGuidedTutorialGraph();
-    const firstLandmark = GUIDED_TUTORIAL_STEPS[0]?.landmarkNodeId ?? null;
+    const firstStep = GUIDED_TUTORIAL_STEPS[0];
+    const firstLandmark = firstStep?.landmarkNodeId ?? null;
     set({
       ready: true,
       route: 'canvas',
@@ -2349,30 +2363,57 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
       tutorialActive: true,
       tutorialStep: 0,
       tutorialReturnSnapshot: snapshot,
-      focusRequest: firstLandmark ? { id: firstLandmark, nonce: (current.focusRequest?.nonce ?? 0) + 1 } : null,
+      focusRequest: firstLandmark
+        ? { id: firstLandmark, nonce: nextFocusNonce(current), ...(firstStep?.recommendedZoom ? { zoom: firstStep.recommendedZoom } : {}) }
+        : null,
     });
   },
   setTutorialStep: (index) => {
     const current = get();
     if (!current.tutorialActive) return;
     const clamped = Math.max(0, Math.min(GUIDED_TUTORIAL_STEPS.length - 1, Math.trunc(index)));
-    const landmark = GUIDED_TUTORIAL_STEPS[clamped]?.landmarkNodeId ?? null;
+    const step = GUIDED_TUTORIAL_STEPS[clamped];
+    const landmark = step?.landmarkNodeId ?? null;
     set({
       tutorialStep: clamped,
-      focusRequest: landmark ? { id: landmark, nonce: (current.focusRequest?.nonce ?? 0) + 1 } : current.focusRequest,
+      focusRequest: landmark
+        ? { id: landmark, nonce: nextFocusNonce(current), ...(step?.recommendedZoom ? { zoom: step.recommendedZoom } : {}) }
+        : current.focusRequest,
     });
   },
   exitGuidedTutorial: () => {
     const current = get();
     const snapshot = current.tutorialReturnSnapshot;
+    const returnRoute = snapshot?.route ?? 'canvas';
     set({
       tutorialActive: false,
       tutorialStep: 0,
       tutorialReturnSnapshot: null,
       readOnly: false,
+      route: returnRoute,
     });
     if (snapshot?.projectId) {
-      void get().switchProject(snapshot.projectId);
+      void get().switchProject(snapshot.projectId).then(() => {
+        if (returnRoute !== 'canvas') set({ route: returnRoute });
+      });
+      return;
+    }
+    if (snapshot?.source === 'corpus' && snapshot.corpusId && snapshot.corpusId !== 'guided-tutorial') {
+      const restored = corpusGraph(snapshot.corpusId);
+      set({
+        source: 'corpus',
+        projectId: null,
+        projectName: null,
+        corpusId: snapshot.corpusId,
+        readOnly: snapshot.readOnly ?? true,
+        nodes: restored.nodes,
+        edges: restored.edges,
+        selectedId: null,
+        selectedIds: [],
+        selectedEdgeId: null,
+        dirty: false,
+        route: returnRoute,
+      });
       return;
     }
     const empty = corpusGraph('empty');
@@ -2388,7 +2429,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
       selectedIds: [],
       selectedEdgeId: null,
       dirty: false,
-      route: snapshot?.route ?? 'canvas',
+      route: returnRoute,
     });
   },
   deleteCanvas: async (projectId) => {

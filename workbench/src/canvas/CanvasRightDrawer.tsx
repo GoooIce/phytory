@@ -73,9 +73,6 @@ function resolveDrawerTab(
   return 'content';
 }
 
-// ThoughtDrawerActions and WorkItemDrawerPanel are defined at top-level above CanvasRightDrawer to satisfy React Hook rules.
-
-
 export function CanvasRightDrawer({
   node,
   initialTab = 'content',
@@ -520,11 +517,11 @@ export function CanvasRightDrawer({
               </section>
             ) : null}
             {node.data.dshTurnState === 'error' && node.data.dshTurnError ? (
-              <section role="alert" style={{ padding: '8px 10px', borderRadius: 8, background: '#fef2f2', border: '1px solid #fecaca', color: '#991b1b', fontSize: 12.5, lineHeight: 1.5, display: 'grid', gap: 6 }}>
+              <section role="alert" className="wb-drawer-error-box">
                 <div>
                   <strong>执行出错</strong>
-                  {node.data.dshModel ? <span style={{ marginLeft: 8, color: '#78716c' }}>模型：{node.data.dshModel}</span> : null}
-                  <div style={{ marginTop: 4, wordBreak: 'break-word' }}>{node.data.dshTurnError}</div>
+                  {node.data.dshModel ? <span className="wb-drawer-meta-muted wb-drawer-error-model">模型：{node.data.dshModel}</span> : null}
+                  <div className="wb-drawer-error-text">{node.data.dshTurnError}</div>
                 </div>
                 {node.data.dshSessionId ? (
                   <div>
@@ -549,8 +546,8 @@ export function CanvasRightDrawer({
               </section>
             ) : null}
             {node.data.response ? (
-              <section style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 12, fontWeight: 600, color: '#78716c', marginBottom: 4 }}>回答</div>
+              <section className="wb-drawer-body-section">
+                <div className="wb-drawer-section-title">回答</div>
                 <div className="wb-drawer-markdown" data-drawer-markdown-response="">
                   <SafeMarkdownView text={node.data.response} />
                 </div>
@@ -564,7 +561,7 @@ export function CanvasRightDrawer({
             <DraftPerspectiveForkBar nodeId={node.id} data={node.data} variant="drawer" />
             {standaloneArtifacts.length > 0 ? (
               <section>
-                <div style={{ fontSize: 12, fontWeight: 600, color: '#78716c', marginBottom: 4 }}>工作区产物</div>
+                <div className="wb-drawer-section-title">工作区产物</div>
                 <ArtifactPathChips sourceNodeId={node.id} artifacts={standaloneArtifacts} variant="drawer" />
               </section>
             ) : null}
@@ -586,20 +583,21 @@ function ThoughtDrawerActions({ node, readOnly, notify }: { node: WorkbenchNode;
   const [handoffBusy, setHandoffBusy] = useState(false);
   const question = node.data.question ?? '';
   const response = node.data.response ?? '';
+  const canMutate = !readOnly && !node.data.archived;
+
+  if (!canMutate) return null;
 
   return (
-    <section style={{ borderTop: '1px solid #e7e5e4', paddingTop: 12, marginTop: 12, display: 'grid', gap: 8 }}>
-      <div style={{ fontSize: 12, fontWeight: 600, color: '#78716c' }}>节点扩展操作</div>
-      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-        {!readOnly ? (
-          <button
-            type="button"
-            className="wb-toolbar-btn"
-            onClick={() => useWorkbench.getState().openPromotionPrompt(node.id)}
-          >
-            显式升格
-          </button>
-        ) : null}
+    <section className="wb-drawer-section">
+      <div className="wb-drawer-section-title">节点扩展操作</div>
+      <div className="wb-drawer-btn-row">
+        <button
+          type="button"
+          className="wb-toolbar-btn"
+          onClick={() => useWorkbench.getState().openPromotionPrompt(node.id)}
+        >
+          显式升格
+        </button>
         <button
           type="button"
           className="wb-toolbar-btn"
@@ -667,8 +665,8 @@ function ThoughtDrawerActions({ node, readOnly, notify }: { node: WorkbenchNode;
           {handoffBusy ? '生成中…' : '交接续跑 /handoff'}
         </button>
       </div>
-      {!readOnly && (node.data.dshTurnState === 'completed' || Boolean(response) || Boolean(node.data.domainDocReceipts?.length)) ? (
-        <div style={{ marginTop: 4 }}>
+      {node.data.dshTurnState === 'completed' || Boolean(response) || Boolean(node.data.domainDocReceipts?.length) ? (
+        <div className="wb-drawer-spec-trigger">
           <SessionToSpecInlineTrigger
             nodeId={node.id}
             question={question}
@@ -751,13 +749,13 @@ function WorkItemDrawerPanel({ node, readOnly, notify, phytoryWorkspaceId }: { n
   };
 
   return (
-    <section style={{ borderTop: '1px solid #e7e5e4', paddingTop: 12, marginTop: 12, display: 'grid', gap: 10 }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <strong style={{ fontSize: 12.5, color: '#1c1917' }}>工作项编辑与操作</strong>
-        <span style={{ fontSize: 11, color: '#78716c' }}>{item.id} · {item.kind}</span>
+    <section className="wb-drawer-section wb-drawer-section--work">
+      <div className="wb-drawer-section-head">
+        <strong className="wb-drawer-work-heading">工作项编辑与操作</strong>
+        <span className="wb-drawer-meta-muted">{item.id} · {item.kind}</span>
       </div>
       {editing ? (
-        <div style={{ display: 'grid', gap: 8 }}>
+        <div className="wb-drawer-editor-stack">
           <input
             type="text"
             className="wb-work-editor-title"
@@ -774,7 +772,7 @@ function WorkItemDrawerPanel({ node, readOnly, notify, phytoryWorkspaceId }: { n
             disabled={saving}
             onChange={e => setDraftBody(e.target.value)}
           />
-          <div style={{ display: 'flex', gap: 6 }}>
+          <div className="wb-drawer-btn-row">
             <button
               type="button"
               className="wb-toolbar-btn"
@@ -799,7 +797,7 @@ function WorkItemDrawerPanel({ node, readOnly, notify, phytoryWorkspaceId }: { n
           </div>
         </div>
       ) : (
-        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+        <div className="wb-drawer-btn-row">
           {!readOnly ? (
             <button
               type="button"
@@ -835,7 +833,7 @@ function WorkItemDrawerPanel({ node, readOnly, notify, phytoryWorkspaceId }: { n
         </div>
       )}
       {item.kind === 'diagnostic' ? (
-        <div style={{ marginTop: 4 }}>
+        <div className="wb-drawer-spec-trigger">
           <DiagnosticLoopCard nodeId={node.id} item={item} readOnly={readOnly} />
         </div>
       ) : null}

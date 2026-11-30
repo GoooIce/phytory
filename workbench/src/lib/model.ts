@@ -176,6 +176,8 @@ export interface WorkbenchNodeData {
   dshTurnSeq?: number;
   dshTurnState?: 'draft' | 'running' | 'waiting' | 'completed' | 'cancelled' | 'error';
   dshTurnError?: string;
+  /** Transient flag set when reopening a failed turn via「修改重试」so inline channel override opens directly. */
+  dshOverridePrompt?: boolean;
   /** ADR 0036: additive `analysis-chart/1` payloads, strictly separate from `record`. */
   analysisCharts?: AnalysisChartCandidate[];
   /** Last completed turn seq for which chart-intent auto-projection ran (prevents resurrection on re-sync). */

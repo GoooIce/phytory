@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { CanvasResearchSurface } from './CanvasResearchSurface.tsx';
 import { CanvasContextSources } from './CanvasContextSources.tsx';
 import { savedResearchGoal, hypothesisScopeKey } from '../lib/hypothesis-goal-scope.ts';
@@ -14,13 +15,95 @@ import { HandoffPanel } from './HandoffPanel.tsx';
 import { FrozenTableCitationsView, ResearchSubmissionSnapshotView } from './ResearchSubmissionSnapshot.tsx';
 import { isInlineThoughtDraft } from '../lib/canvas-branch-references.ts';
 import { inspectCanvasDraft } from '../lib/canvas-drafts.ts';
-import { isScientificPreset } from '../lib/dsh-canvas-session.ts';
+import {
+  getNodeChannelOverride,
+  isScientificPreset,
+  listAvailableDshModels,
+  listAvailableDshPresets,
+} from '../lib/dsh-canvas-session.ts';
+import { toCanvasModelId } from '../lib/dsh-model-id.ts';
+import { useDomainDraftForms } from '../lib/domain-extensions.ts';
 import { summarizeMaterialContext } from '../lib/materials/context-summary.ts';
 import { isContentKind } from '../lib/model.ts';
 import type { ResearchSubmissionSnapshot } from '../lib/research-submission.ts';
 import { useZoomTier } from '../lib/use-zoom-tier.ts';
 import { OverviewCardShell } from './nodes/OverviewCardShell.tsx';
 import { overviewCardSummary } from '../lib/canvas-card-layout.ts';
+
+function DraftRetryChannelStrip({
+  nodeId,
+  dshPreset,
+  dshModel,
+}: {
+  nodeId: string;
+  dshPreset?: string;
+  dshModel?: string;
+}) {
+  const agentPreset = useWorkbench(state => state.agentPreset);
+  const agentModel = useWorkbench(state => state.agentModel);
+  const updateNodeData = useWorkbench(state => state.updateNodeData);
+  const [presets, setPresets] = useState<Array<{ id: string; name: string }>>([]);
+  const [models, setModels] = useState<Array<{ id: string; name?: string }>>([]);
+
+  useEffect(() => {
+    let active = true;
+    void Promise.all([
+      listAvailableDshPresets().catch(() => []),
+      listAvailableDshModels().catch(() => []),
+    ]).then(([p, m]) => {
+      if (!active) return;
+      setPresets(p);
+      setModels(m);
+    });
+    return () => { active = false; };
+  }, []);
+
+  const currentPreset = dshPreset ?? agentPreset;
+  const currentModel = dshModel ? toCanvasModelId(dshModel) : toCanvasModelId(agentModel);
+
+  return (
+    <div className="wb-draft-retry-channel nodrag nopan" data-draft-retry-channel-strip={nodeId}>
+      <span className="wb-draft-retry-channel-label">重试通道</span>
+      {presets.length >= 2 ? (
+        <select
+          className="wb-draft-retry-select"
+          aria-label="重试模式"
+          data-draft-retry-preset-select=""
+          value={currentPreset}
+          onChange={event => {
+            const next = event.target.value;
+            updateNodeData(nodeId, { dshPreset: next === agentPreset ? undefined : next }, true);
+          }}
+        >
+          {presets.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          {!presets.some(item => item.id === currentPreset) ? <option value={currentPreset}>{currentPreset}</option> : null}
+        </select>
+      ) : null}
+      <select
+        className="wb-draft-retry-select"
+        aria-label="重试模型"
+        data-draft-retry-model-select=""
+        value={currentModel}
+        onChange={event => {
+          const next = event.target.value;
+          updateNodeData(nodeId, { dshModel: next === toCanvasModelId(agentModel) ? undefined : next }, true);
+        }}
+      >
+        {models.map(item => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}
+        {!models.some(item => item.id === currentModel) ? (
+          <option value={currentModel}>{currentModel === 'harness/agent' ? '宿主默认模型' : currentModel}</option>
+        ) : null}
+      </select>
+      <button
+        type="button"
+        className="wb-link-btn"
+        onClick={() => updateNodeData(nodeId, { dshPreset: undefined, dshModel: undefined, dshOverridePrompt: undefined }, false)}
+      >
+        恢复默认
+      </button>
+    </div>
+  );
+}
 
 /** ADR 0035: Clean single-card draft surface without disclaimer walls or button bloat. */
 export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) {
@@ -44,13 +127,9 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
   const title = issue ?? goal ?? draft.question;
   const agentModel = useWorkbench(state => state.agentModel);
   const agentPreset = useWorkbench(state => state.agentPreset);
+  const draftForms = useDomainDraftForms();
   const activePreset = data.dshPreset ?? agentPreset;
-  const hasPresetOverride = Boolean(data.dshPreset && data.dshPreset !== agentPreset);
-  const hasModelOverride = Boolean(data.dshModel && data.dshModel !== agentModel);
-  const isOverridden = hasPresetOverride || hasModelOverride;
-  const overrideLabel = isOverridden
-    ? [hasPresetOverride ? data.dshPreset : null, hasModelOverride ? data.dshModel : null].filter(Boolean).join(' · ')
-    : null;
+  const { isOverridden, label: overrideLabel } = getNodeChannelOverride(data, agentPreset, agentModel);
   const sendSnapshot = data.researchSendSnapshot as ResearchSubmissionSnapshot | undefined;
   const usedSourceIds = sent
     ? edges
@@ -179,7 +258,18 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
             {revertReason}
           </p>
         ) : null}
+        {data.dshOverridePrompt && !sent && !sending && !readOnly ? (
+          <DraftRetryChannelStrip nodeId={id} dshPreset={data.dshPreset} dshModel={data.dshModel} />
+        ) : null}
         <ResearchCanvasDraftInput nodeId={id} />
+        {!sent && draftForms.length > 0 ? (
+          <div className="wb-draft-extension-forms nodrag nopan" data-draft-extension-forms={id}>
+            {draftForms.map(form => {
+              const FormComponent = form.component;
+              return <FormComponent key={form.id} nodeId={id} readOnly={readOnly} />;
+            })}
+          </div>
+        ) : null}
         {data.waitWhatResult ? (
           <WaitWhatInlineBox
             nodeId={id}

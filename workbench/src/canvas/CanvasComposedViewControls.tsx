@@ -43,7 +43,7 @@ export function CanvasComposedViewControls({ nodeId, view }: { nodeId: string; v
       if (!written) setError('视图已变化，请重新选择。');
       else if (change.hide && useWorkbench.getState().projectId === view.projectId) useWorkbench.getState().focusNode(view.ownerNodeId);
     } catch {
-      setError('无法保存研究视图的布局。');
+      setError('无法保存组合视图的布局。');
     } finally {
       busy.current = false;
       setSaving(false);

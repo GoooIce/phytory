@@ -2,6 +2,7 @@
 // every glyph here is the same 16px stroke language as the canvas chrome.
 
 export type IconName =
+  | 'chevron-up'
   | 'chevron-down'
   | 'chevron-right'
   | 'chevron-left'
@@ -41,6 +42,7 @@ export type IconName =
   | 'help';
 
 const PATHS: Record<IconName, string[]> = {
+  'chevron-up': ['M3.5 10l4.5-4.5L12.5 10'],
   'chevron-down': ['M3.5 6l4.5 4.5L12.5 6'],
   'chevron-right': ['M6 3.5L10.5 8 6 12.5'],
   'chevron-left': ['M10 3.5L5.5 8 10 12.5'],

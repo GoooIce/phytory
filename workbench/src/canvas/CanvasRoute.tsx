@@ -866,6 +866,7 @@ function CanvasSurface() {
     instance: ReactFlowInstance<WorkbenchFlowNode, WorkbenchFlowEdge>,
     node: WorkbenchNode,
     reserveExecutionPanel: boolean,
+    targetZoom?: number,
   ) => {
     const safe = safeRect();
     if (safe === null) return;
@@ -883,7 +884,8 @@ function CanvasSurface() {
       const internal = flowStore.getState().nodeLookup.get(node.id);
       const width = Math.max(1, internal?.measured?.width ?? rect.width);
       const height = Math.max(1, internal?.measured?.height ?? rect.height);
-      const zoom = clampZoom(Math.min(1.2, Math.min(availableWidth / width, availableHeight / height) * 0.92));
+      const computedZoom = clampZoom(Math.min(1.2, Math.min(availableWidth / width, availableHeight / height) * 0.92));
+      const zoom = typeof targetZoom === 'number' && Number.isFinite(targetZoom) ? clampZoom(targetZoom) : computedZoom;
       const next = {
         x: safe.left + availableWidth / 2 - (rect.x + width / 2) * zoom,
         y: safe.top + availableHeight / 2 - (rect.y + height / 2) * zoom,
@@ -897,9 +899,11 @@ function CanvasSurface() {
     }
     const fitZoom = Math.min(availableWidth / rect.width, availableHeight / rect.height);
     const composed = node.data.canvasResearchView !== undefined;
-    // Focus smoothly zooms back to work tier (>= 0.85, normally 1.0).
-    let zoom = Math.max(1, Math.min(instance.getZoom(), ZOOM_MAX, fitZoom));
-    if (composed) zoom = Math.max(EXIT_OVERVIEW_ZOOM, Math.min(1, availableWidth / rect.width));
+    // Focus smoothly zooms back to work tier (>= 0.85, normally 1.0) unless caller requests an explicit zoom (e.g., tutorial overview step).
+    let zoom = typeof targetZoom === 'number' && Number.isFinite(targetZoom)
+      ? clampZoom(targetZoom)
+      : Math.max(1, Math.min(instance.getZoom(), ZOOM_MAX, fitZoom));
+    if (composed && typeof targetZoom !== 'number') zoom = Math.max(EXIT_OVERVIEW_ZOOM, Math.min(1, availableWidth / rect.width));
     const next = {
       x: safe.left + availableWidth / 2 - (rect.x + rect.width / 2) * zoom,
       // 展示视图内部可滚动，定位时让标题与滚动区域从画布顶部可达。
@@ -1023,7 +1027,7 @@ function CanvasSurface() {
     if (node === undefined || instance === null) return;
     const owner = useWorkbench.getState();
     markFocusHandled(focusRequest.nonce);
-    void focusOnNode(instance, node, !!(focusRequest.verificationVisit || focusRequest.draftInput)).then(() => {
+    void focusOnNode(instance, node, !!(focusRequest.verificationVisit || focusRequest.draftInput), focusRequest.zoom).then(() => {
       const state = useWorkbench.getState();
       if (state.projectId !== owner.projectId || state.source !== owner.source || state.switchingProject
         || state.selectedId !== node.id || state.focusRequest?.nonce !== focusRequest.nonce

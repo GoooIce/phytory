@@ -557,8 +557,8 @@ ${rows}
         <section className="wb-settings-card" data-settings-section="execution-budget">
           <h2>执行预算默认设置</h2>
           <p className="wb-settings-note">配置新任务执行时的默认调用上限与超时约束，支持本地持久化。</p>
-          <div className="wb-settings-field-row" style={{ display: 'flex', gap: '16px', marginTop: '12px' }}>
-            <label className="wb-settings-field" style={{ flex: 1 }}>
+          <div className="wb-settings-field-row">
+            <label className="wb-settings-field">
               <span>最大调用次数 (maxCalls)</span>
               <input
                 type="number"
@@ -574,7 +574,7 @@ ${rows}
                 data-budget-max-calls=""
               />
             </label>
-            <label className="wb-settings-field" style={{ flex: 1 }}>
+            <label className="wb-settings-field">
               <span>超时限制（秒）</span>
               <input
                 type="number"

@@ -155,3 +155,26 @@ test('canvas-view plugin and buildCanvasPredictionTool wire policy and neutral p
   assert.deepEqual(plainPredTool.parameters.properties.target_condition, { enum: ['baseline', 'treatment'] })
   await assert.rejects(() => plainPredTool.execute({ ...args, target_condition: 'invalid_cond' }, exec), /invalid declaration/)
 })
+
+test('readCanvasViewDeclaration accepts domain-neutral blocks with optional source and structured payload, rejecting malformed payload', () => {
+  const valid = {
+    view_id: 'view-neutral-1',
+    layout: 'column',
+    components: [
+      { id: 'c1', kind: 'summary', title: '概览', markdown: '核心结论' },
+      { id: 'c2', kind: 'table', title: '指标表', payload: { columns: ['项', '值'], rows: [['A', '1']] } },
+      { id: 'c3', kind: 'checklist', payload: { items: [{ label: '核验', checked: true }] } },
+      { id: 'c4', kind: 'extension', extension_type: 'custom.block', payload: { metric: 42 }, markdown: '兜底正文' },
+    ],
+  }
+  assert.deepEqual(readCanvasViewDeclaration(valid), valid)
+
+  const invalidPayload = {
+    view_id: 'view-neutral-bad',
+    layout: 'column',
+    components: [
+      { id: 'c1', kind: 'table', payload: 'not-an-object-or-array' },
+    ],
+  }
+  assert.equal(readCanvasViewDeclaration(invalidPayload), null)
+})

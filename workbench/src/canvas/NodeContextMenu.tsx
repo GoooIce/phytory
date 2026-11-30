@@ -2,7 +2,11 @@ import { writeClipboardText } from '../lib/browser-compat.ts';
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useWorkbench, updateCanvasProject } from '../store.ts';
 import { Icon } from './icons.tsx';
-import { editCanvasView, savedCanvasView } from '../lib/canvas-composed-view.ts';
+import {
+  canvasViewOrder,
+  editCanvasView,
+  savedCanvasView,
+} from '../lib/canvas-composed-view.ts';
 import { openBranchDraft } from '../lib/canvas-branch-references.ts';
 import { openDshSession, type DshPresetOption, type HostModel } from '../lib/host-bridge.ts';
 import { isWorkItemProjectionNode } from '../lib/phytory-projection.ts';
@@ -188,32 +192,66 @@ export function NodeContextMenu({
           <Icon name="layers" /><span>显式升格为工作项…</span>
         </button>
       ) : null}
-      {onOpenDrawer && node.data.canvasResearchView !== undefined ? (
-        <>
-          <button
-            type="button"
-            role="menuitem"
-            className="wb-menu-item"
-            data-workbench-menu-organize-composed-view=""
-            onClick={run(() => onOpenDrawer(node.id, 'content'), false)}
-          >
-            <Icon name="layout" /><span>在右侧整理视图</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="wb-menu-item"
-            data-workbench-menu-hide-composed-view=""
-            onClick={run(() => {
-              const view = savedCanvasView(node.data.canvasResearchView);
-              if (!view) return;
-              void updateCanvasProject(view.projectId, (graph) => editCanvasView(graph, node.id, { hidden: true }, view));
-            }, false)}
-          >
-            <Icon name="close" /><span>撤下视图</span>
-          </button>
-        </>
-      ) : null}
+      {onOpenDrawer && node.data.canvasResearchView !== undefined ? (() => {
+        const view = savedCanvasView(node.data.canvasResearchView);
+        const receipt = view?.declarations.at(-1) ?? null;
+        const ordered = view && receipt ? canvasViewOrder(view, receipt) : [];
+        return (
+          <>
+            <button
+              type="button"
+              role="menuitem"
+              className="wb-menu-item"
+              data-workbench-menu-organize-composed-view=""
+              onClick={run(() => onOpenDrawer(node.id, 'content'), false)}
+            >
+              <Icon name="layout" /><span>在右侧整理视图</span>
+            </button>
+            {view && ordered.length > 1 ? (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="wb-menu-item"
+                  data-workbench-menu-move-composed-block-up=""
+                  onClick={run(() => {
+                    const ids = ordered.map(c => c.id);
+                    const nextOrder = [...ids.slice(0, -2), ids[ids.length - 1], ids[ids.length - 2]];
+                    void updateCanvasProject(view.projectId, (graph) => editCanvasView(graph, node.id, { order: nextOrder }, view));
+                  }, false)}
+                >
+                  <Icon name="chevron-up" /><span>块前移（末项上移）</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="wb-menu-item"
+                  data-workbench-menu-move-composed-block-down=""
+                  onClick={run(() => {
+                    const ids = ordered.map(c => c.id);
+                    const nextOrder = [ids[1], ids[0], ...ids.slice(2)];
+                    void updateCanvasProject(view.projectId, (graph) => editCanvasView(graph, node.id, { order: nextOrder }, view));
+                  }, false)}
+                >
+                  <Icon name="chevron-down" /><span>块后移（首项下移）</span>
+                </button>
+              </>
+            ) : null}
+            <button
+              type="button"
+              role="menuitem"
+              className="wb-menu-item"
+              data-workbench-menu-hide-composed-view=""
+              onClick={run(() => {
+                if (!view) return;
+                void updateCanvasProject(view.projectId, (graph) => editCanvasView(graph, node.id, { hidden: true }, view));
+              }, false)}
+            >
+              <Icon name="close" /><span>撤下视图</span>
+            </button>
+          </>
+        );
+      })() : null}
       {onOpenDrawer && node.data.canvasResearchView === undefined ? (
         <button
           ref={node.data.kind === 'frame' || node.data.archived ? firstRef : undefined}
@@ -256,22 +294,21 @@ export function NodeContextMenu({
       )}
       {overridePickerOpen && (
         <div
-          className="wb-menu-sub"
+          className="wb-menu-sub wb-menu-override-panel"
           data-node-override-panel=""
-          style={{ padding: '8px 12px', background: 'var(--color-wash)', borderTop: '1px solid var(--color-line)', borderBottom: '1px solid var(--color-line)' }}
           onClick={(e) => e.stopPropagation()}
         >
-          <div style={{ fontSize: '11px', marginBottom: 4, fontWeight: 600 }}>覆盖本节点执行通道</div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div className="wb-menu-override-title">覆盖本节点执行通道</div>
+          <div className="wb-menu-override-fields">
             {presets.length >= 2 ? (
-              <label style={{ fontSize: '11.5px', display: 'flex', flexDirection: 'column', gap: 2 }}>
+              <label className="wb-menu-override-field">
                 <span>模式</span>
                 <select
                   aria-label="覆盖本节点模式"
+                  className="wb-menu-override-select"
                   data-node-override-preset-select=""
                   value={overridePresetDraft}
                   onChange={(event) => setOverridePresetDraft(event.target.value)}
-                  style={{ padding: '3px 6px', fontSize: '11.5px', borderRadius: 4, border: '1px solid var(--color-line-strong)', background: 'var(--color-surface)' }}
                 >
                   {presets.map((item) => (
                     <option key={item.id} value={item.id}>{item.name}</option>
@@ -282,14 +319,14 @@ export function NodeContextMenu({
                 </select>
               </label>
             ) : null}
-            <label style={{ fontSize: '11.5px', display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <label className="wb-menu-override-field">
               <span>模型</span>
               <select
                 aria-label="覆盖本节点模型"
+                className="wb-menu-override-select"
                 data-node-override-model-select=""
                 value={overrideModelDraft}
                 onChange={(event) => setOverrideModelDraft(event.target.value)}
-                style={{ padding: '3px 6px', fontSize: '11.5px', borderRadius: 4, border: '1px solid var(--color-line-strong)', background: 'var(--color-surface)' }}
               >
                 {models.map((item) => (
                   <option key={item.id} value={item.id}>{item.name || item.id}</option>
@@ -301,12 +338,11 @@ export function NodeContextMenu({
                 ) : null}
               </select>
             </label>
-            <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
+            <div className="wb-menu-override-actions">
               <button
                 type="button"
-                className="wb-toolbar-btn"
+                className="wb-toolbar-btn wb-menu-override-btn"
                 data-node-override-apply=""
-                style={{ flex: 1, fontSize: '11px', padding: '3px 6px' }}
                 onClick={run(() => {
                   const nextPreset = presets.length >= 2 && overridePresetDraft !== agentPreset ? overridePresetDraft : undefined;
                   const nextModel = overrideModelDraft !== toCanvasModelId(agentModel) ? overrideModelDraft : undefined;
@@ -320,9 +356,8 @@ export function NodeContextMenu({
               </button>
               <button
                 type="button"
-                className="wb-toolbar-btn"
+                className="wb-toolbar-btn wb-menu-override-btn"
                 data-node-override-reset=""
-                style={{ fontSize: '11px', padding: '3px 6px' }}
                 onClick={run(() => {
                   updateNodeData(node.id, {
                     dshPreset: undefined,

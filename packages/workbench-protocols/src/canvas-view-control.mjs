@@ -23,8 +23,8 @@ export const CANVAS_VIEW_SCHEMA = object({
     object({ id: identifier, kind: { enum: ['criterion', 'quote', 'reading', 'answer', 'source', 'figure'] }, source: sourceSchema, actions: actionSchema }, ['id', 'kind', 'source']),
     object({ id: identifier, kind: { const: 'status' }, source: sourceSchema, actions: actionSchema }, ['id', 'kind']),
     object({ id: identifier, kind: { const: 'preset' }, source: sourceSchema, preset: { enum: CANVAS_VIEW_PRESETS }, actions: actionSchema }, ['id', 'kind', 'source']),
-    object({ id: identifier, kind: { enum: ['summary', 'table', 'chart', 'checklist', 'source', 'delivery_brief'] }, source: sourceSchema, title: { type: 'string', minLength: 1, maxLength: 256 }, markdown: { type: 'string', maxLength: 16000 }, actions: actionSchema }, ['id', 'kind', 'source']),
-    object({ id: identifier, kind: { const: 'extension' }, source: sourceSchema, extension_type: identifier, title: { type: 'string', minLength: 1, maxLength: 256 }, markdown: { type: 'string', maxLength: 16000 }, actions: actionSchema }, ['id', 'kind', 'source', 'extension_type']),
+    object({ id: identifier, kind: { enum: ['summary', 'table', 'chart', 'checklist', 'source', 'delivery_brief'] }, source: sourceSchema, title: { type: 'string', minLength: 1, maxLength: 256 }, markdown: { type: 'string', maxLength: 16000 }, payload: { type: ['object', 'array'] }, actions: actionSchema }, ['id', 'kind']),
+    object({ id: identifier, kind: { const: 'extension' }, source: sourceSchema, extension_type: identifier, title: { type: 'string', minLength: 1, maxLength: 256 }, markdown: { type: 'string', maxLength: 16000 }, payload: { type: ['object', 'array'] }, actions: actionSchema }, ['id', 'kind', 'extension_type']),
   ] } },
 })
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -48,13 +48,15 @@ export function readCanvasViewDeclaration(value) {
     const ids = new Set()
     for (const item of value.components) {
       const allowedKinds = ['criterion', 'quote', 'reading', 'answer', 'source', 'figure', 'status', 'preset', ...COMPOSED_VIEW_BLOCK_KINDS]
-      if (!keys(item, ['id', 'kind', 'source', 'preset', 'extension_type', 'title', 'markdown', 'actions'], ['id', 'kind']) || !id(item.id) || ids.has(item.id)
+      const isComposedKind = COMPOSED_VIEW_BLOCK_KINDS.includes(item.kind)
+      if (!keys(item, ['id', 'kind', 'source', 'preset', 'extension_type', 'title', 'markdown', 'payload', 'actions'], ['id', 'kind']) || !id(item.id) || ids.has(item.id)
         || !allowedKinds.includes(item.kind)
-        || (Object.hasOwn(item, 'source') ? !source(item.source) : item.kind !== 'status')
+        || (Object.hasOwn(item, 'source') ? !source(item.source) : (item.kind !== 'status' && !isComposedKind))
         || (Object.hasOwn(item, 'preset') && (item.kind !== 'preset' || !CANVAS_VIEW_PRESETS.includes(item.preset)))
         || (Object.hasOwn(item, 'extension_type') && (item.kind !== 'extension' || !id(item.extension_type)))
         || (Object.hasOwn(item, 'title') && (typeof item.title !== 'string' || item.title.length === 0 || item.title.length > 256))
-        || (Object.hasOwn(item, 'markdown') && (typeof item.markdown !== 'string' || item.markdown.length > 16000))) return null
+        || (Object.hasOwn(item, 'markdown') && (typeof item.markdown !== 'string' || item.markdown.length > 16000))
+        || (Object.hasOwn(item, 'payload') && (!isComposedKind || (!record(item.payload) && !Array.isArray(item.payload))))) return null
       if (item.kind === 'extension' && !Object.hasOwn(item, 'extension_type')) return null
       if (Object.hasOwn(item, 'actions') && (!Array.isArray(item.actions) || new Set(item.actions).size !== item.actions.length
         || !item.actions.every(action => actions.includes(action))

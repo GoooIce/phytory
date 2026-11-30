@@ -1579,12 +1579,116 @@
     @apply inline-flex h-[28px] cursor-pointer items-center rounded-[var(--radius-control)] border border-line bg-surface px-2.5 text-[12px] font-medium text-ink hover:bg-wash disabled:cursor-not-allowed disabled:opacity-45;
   }
 
-  .wb-tutorial-btn.wb-btn-primary {
+  .wb-tutorial-btn--primary {
     @apply border-botanical bg-botanical text-white hover:bg-botanical-hover;
   }
 
   .wb-tutorial-exit-btn {
     @apply inline-flex h-[28px] cursor-pointer items-center rounded-[var(--radius-control)] border border-line-strong bg-wash px-2.5 text-[12px] font-medium text-ink hover:bg-surface;
+  }
+
+  .wb-settings-field-row {
+    @apply mt-3 flex flex-wrap gap-4;
+  }
+
+  .wb-settings-field-row > .wb-settings-field {
+    @apply min-w-[180px] flex-1;
+  }
+
+  .wb-draft-retry-channel {
+    @apply mb-2 flex flex-wrap items-center gap-1.5 rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint px-2 py-1.5 text-[11.5px] text-ink;
+  }
+
+  .wb-draft-retry-channel-label {
+    @apply font-medium text-botanical;
+  }
+
+  .wb-draft-retry-select {
+    @apply h-[24px] max-w-[160px] rounded-[var(--radius-control)] border border-line-strong bg-surface px-1.5 text-[11.5px] text-ink;
+  }
+
+  .wb-draft-extension-forms {
+    @apply mt-2 flex flex-col gap-2 border-t border-line pt-2;
+  }
+
+  .wb-menu-override-panel {
+    @apply border-y border-line bg-wash px-3 py-2;
+  }
+
+  .wb-menu-override-title {
+    @apply mb-1 text-[11px] font-semibold text-ink;
+  }
+
+  .wb-menu-override-fields {
+    @apply flex flex-col gap-1.5;
+  }
+
+  .wb-menu-override-field {
+    @apply flex flex-col gap-0.5 text-[11.5px] text-ink-muted;
+  }
+
+  .wb-menu-override-select {
+    @apply rounded-[4px] border border-line-strong bg-surface px-1.5 py-0.5 text-[11.5px] text-ink;
+  }
+
+  .wb-menu-override-actions {
+    @apply mt-1 flex gap-1.5;
+  }
+
+  .wb-menu-override-btn {
+    @apply flex-1 px-1.5 py-0.5 text-[11px];
+  }
+
+  .wb-drawer-error-box {
+    @apply grid gap-1.5 rounded-[var(--radius-control)] border border-status-danger/25 bg-status-danger-tint px-2.5 py-2 text-[12.5px] leading-relaxed text-status-danger;
+  }
+
+  .wb-drawer-error-model {
+    @apply ml-2;
+  }
+
+  .wb-drawer-error-text {
+    @apply mt-1 break-words;
+  }
+
+  .wb-drawer-body-section {
+    @apply min-w-0;
+  }
+
+  .wb-drawer-section {
+    @apply mt-3 grid gap-2 border-t border-line pt-3;
+  }
+
+  .wb-drawer-section--work {
+    @apply gap-2.5;
+  }
+
+  .wb-drawer-section-head {
+    @apply flex items-center justify-between gap-2;
+  }
+
+  .wb-drawer-section-title {
+    @apply mb-1 text-[12px] font-semibold text-ink-muted;
+  }
+
+  .wb-drawer-work-heading {
+    @apply text-[12.5px] font-semibold text-ink;
+  }
+
+  .wb-drawer-meta-muted {
+    @apply text-[11px] text-ink-muted;
+  }
+
+  .wb-drawer-btn-row {
+    @apply flex flex-wrap gap-1.5;
+  }
+
+  .wb-drawer-editor-stack {
+    @apply grid gap-2;
+  }
+
+  .wb-drawer-spec-trigger {
+    @apply mt-1;
   }
 }
 

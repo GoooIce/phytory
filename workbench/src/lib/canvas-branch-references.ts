@@ -152,7 +152,7 @@ export function openBranchDraft(
     : options.researchMode === 'thought'
       ? false
       : Boolean(prior?.researchGoal && frozenVersion);
-  const limits = options.limits ?? DEFAULT_RESEARCH_LIMITS;
+  const limits = options.limits ?? state.executionBudget ?? DEFAULT_RESEARCH_LIMITS;
   const initialGoal = options.initialGoal ?? '';
   const id = `branch-${crypto.randomUUID()}`;
   const draft = prepareCanvasDraft({
@@ -201,7 +201,7 @@ export function openPanelRevisionDraft(
   const prior = source.data.questionDraft;
   const initialGoal = options.initialGoal ?? prior?.researchGoal?.text ?? source.data.question ?? '';
   const limits = options.limits
-    ?? (prior?.researchGoal ? { maxCalls: prior.researchGoal.maxCalls, deadlineMs: prior.researchGoal.deadlineMs } : DEFAULT_RESEARCH_LIMITS);
+    ?? (prior?.researchGoal ? { maxCalls: prior.researchGoal.maxCalls, deadlineMs: prior.researchGoal.deadlineMs } : (state.executionBudget ?? DEFAULT_RESEARCH_LIMITS));
   const id = `branch-${crypto.randomUUID()}`;
   const draft = prepareCanvasDraft({
     projectId: state.projectId,
