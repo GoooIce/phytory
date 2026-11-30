@@ -7,7 +7,7 @@ import { ZOOM_MAX, ZOOM_MIN, normalizeLegacyZoomTier, type ZoomTier } from './zo
 
 export const UI_SLICE_KEY = 'thoughtdag.workbench.ui';
 
-export const ROUTES = ['canvas', 'evidence', 'hypotheses', 'sessions', 'aux'] as const;
+export const ROUTES = ['canvas', 'sessions', 'aux'] as const;
 export type WorkbenchRoute = (typeof ROUTES)[number];
 
 export interface WorkbenchViewport {
@@ -25,60 +25,17 @@ export interface WorkbenchUiSlice {
   reading?: WorkbenchReading;
 }
 
-export interface HypothesisReading {
-  id: string | null;
-  revision: number | null;
-  /** A source selection explicitly omitted its revision; never resolve to current. */
-  revisionUnrecorded?: true;
-  condition: string;
-  dataset: string;
-  statuses: string[];
-  scope: 'current' | 'all';
-  pair: string | null;
-  offset: number;
-  sort: 'updated_desc' | 'floor_desc';
-}
-
 export interface WorkbenchReading {
-  hypotheses?: HypothesisReading;
-  /** Public run lookup id, not an authentication/bearer token. */
-  runs?: { locator: string | null; root: string };
   sessions?: { id: string | null };
 }
 
 const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const identity = (value: unknown): string | null => typeof value === 'string' && value.length > 0 && value.length <= 512 && !/[\\/\r\n]/.test(value) ? value : null;
-const runLocator = (value: unknown): string | null => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value) ? value : null;
-const runRootId = (value: unknown): string | null => typeof value === 'string' && value.length <= 128 && /^[A-Za-z0-9_-]+(?::[0-9]+)?$/.test(value) ? value : null;
 
 /** Whitelist reading pointers; never persist full scientific payloads or host data. */
 export function parseReading(value: unknown): WorkbenchReading {
   const source = record(value);
   const result: WorkbenchReading = {};
-  if (source.hypotheses && typeof source.hypotheses === 'object') {
-    const entry = record(source.hypotheses);
-    result.hypotheses = {
-      id: identity(entry.id),
-      revision: typeof entry.revision === 'number' && Number.isInteger(entry.revision) && entry.revision > 0 ? entry.revision : null,
-      ...(entry.revision === null && entry.revisionUnrecorded === true ? { revisionUnrecorded: true as const } : {}),
-      condition: identity(entry.condition) ?? '',
-      dataset: identity(entry.dataset) ?? '',
-      statuses: Array.isArray(entry.statuses) ? entry.statuses.filter((status): status is string => typeof status === 'string' && ['supported', 'refuted', 'inconclusive', 'not_run', 'unknown'].includes(status)) : [],
-      scope: entry.scope === 'all' ? 'all' : 'current',
-      pair: identity(entry.pair),
-      offset: typeof entry.offset === 'number' && Number.isInteger(entry.offset) && entry.offset >= 0 ? entry.offset : 0,
-      sort: entry.sort === 'floor_desc' ? 'floor_desc' : 'updated_desc',
-    };
-  }
-  if (source.runs && typeof source.runs === 'object') {
-    const entry = record(source.runs);
-    // v3 called this public lookup id `token`; accept old saved state, but
-    // never write that ambiguous name or a URL/path into new navigation state.
-    result.runs = {
-      locator: runLocator(Object.hasOwn(entry, 'locator') ? entry.locator : entry.token),
-      root: runRootId(entry.root) ?? '',
-    };
-  }
   if (source.sessions && typeof source.sessions === 'object') result.sessions = { id: identity(record(source.sessions).id) };
   return result;
 }

@@ -1,6 +1,20 @@
 import type { CanvasQuestionDraft, ResearchComposition } from './canvas-drafts.ts';
-import type { HypothesisListResponse } from './hypothesis/ledger.ts';
 import { CONDITION_LABEL, type ResearchCondition, type ResearchEntity } from './research.ts';
+
+export interface HypothesisScopeQueryResponse {
+  scope: 'current' | 'all' | string;
+  dataset_version: string;
+  filter: {
+    pair: string | null;
+    condition: string;
+    dataset_version: string | null;
+  };
+  total?: number;
+  items?: unknown[];
+  dataset_versions?: string[];
+  limit?: number;
+  offset?: number;
+}
 
 export interface HypothesisGoalFilters {
   pair: string | null;
@@ -30,7 +44,7 @@ export function hypothesisFilterKey(filters: HypothesisGoalFilters): string {
 /** Bind to the response for this exact applied query, including empty registries.
  * Input boxes and the selected detail never establish an applied scope. */
 export function resolveHypothesisGoalScope(filters: HypothesisGoalFilters, read: {
-  queryKey: string | null; result: HypothesisListResponse | null; pending: boolean; error: string | null; unappliedPair?: boolean;
+  queryKey: string | null; result: HypothesisScopeQueryResponse | null; pending: boolean; error: string | null; unappliedPair?: boolean;
 }): { scope: HypothesisGoalScope | null; reason: string } {
   if (read.unappliedPair) return { scope: null, reason: '配对输入尚未应用，请先点击“应用配对”或还原输入。' };
   const match = /^([^:|\s]+):([^|\s]+)\|([^:|\s]+):([^|\s]+)$/.exec(filters.pair ?? '');

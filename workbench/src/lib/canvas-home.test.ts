@@ -5,12 +5,13 @@ import { parseUiSlice } from './ui-slice.ts';
 import { projectRestorationTarget } from './graph-storage.ts';
 
 test('fresh product entry opens canvas while retaining saved auxiliary reading pointers', () => {
-  const saved = parseUiSlice(JSON.stringify({ version: 3, route: 'runs', reading: {
+  const saved = parseUiSlice(JSON.stringify({ version: 3, route: 'sessions', reading: {
+    sessions: { id: 'session-saved' },
     runs: { token: 'run-old', root: 'added:2' },
   } })).slice;
   const oldEntry = withReadingHistory({ host: 'preserved' }, { route: 'sessions', reading: { sessions: { id: 'session-old' } } });
   assert.deepEqual(initialReadingHistory(oldEntry, saved, 'navigate'), {
-    route: 'canvas', reading: { runs: { locator: 'run-old', root: 'added:2' } },
+    route: 'canvas', reading: { sessions: { id: 'session-saved' } },
   });
 });
 

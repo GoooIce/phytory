@@ -5,7 +5,6 @@ import { methodsCitation, normalizeEvidenceRecord } from '../lib/evidence/record
 import { forestRowsFromRecord, figureMeta } from '../lib/figures/forest.ts';
 import { ForestPlot } from '../figures/ForestPlot.tsx';
 import { Icon } from '../canvas/icons.tsx';
-import { HypothesisPill } from './HypothesisPill.tsx';
 import { useWorkbench } from '../store.ts';
 import { verificationReference, verificationNodeSummary } from '../lib/evidence/verification-reference.ts';
 import { CanvasResearchSurface } from '../canvas/CanvasResearchSurface.tsx';
@@ -142,7 +141,6 @@ export function EvidenceSpecimen({
   record,
   variant,
   answerNodeId,
-  savedEvidence,
   showOriginalQuestion = true,
   locatedRow,
   onCopyCitation,
@@ -472,7 +470,6 @@ export function EvidenceSpecimen({
           <dt>hypothesis</dt><dd>{anatomy.provenance.hypothesisId} · {anatomy.provenance.hypothesisRevision}</dd>
           <dt>captured</dt><dd>{anatomy.header.capturedAt ?? 'not_recorded'}</dd>
         </dl>
-        {actions === undefined || actions.includes('source') ? <HypothesisPill record={normalized} savedEvidence={savedEvidence} /> : null}
       </section>
 
       <section className="wb-specimen-citation">

@@ -82,7 +82,6 @@ import { DEFAULT_CORPUS, corpusGraph } from './lib/corpus.ts';
 import { readSessionLog, type HostSession } from './lib/host-bridge.ts';
 import { parseSessionJsonl } from './lib/session-turns.ts';
 import { readOnlyGraphFromHash } from './lib/readonly-link.ts';
-import type { RunLedgerHandoff } from './lib/runs/handoff.ts';
 import { CanvasViewHistory } from './lib/canvas-view.ts';
 import {
   buildSafeStoppedSnapshot,
@@ -205,37 +204,6 @@ export interface FocusRequest {
   pdfHighlight?: PdfHighlightTarget;
 }
 
-/** A transient "show this record in the evidence index" request. It is never
- *  persisted and clears itself once the index has scrolled to the row. */
-export interface EvidenceFocusRequest {
-  projectId: string | null;
-  recordId: string;
-  nonce: number;
-}
-
-/** A transient request to open one hypothesis in the read-only ledger. */
-export interface HypothesisFocusRequest {
-  id: string;
-  nonce: number;
-}
-
-/** The selection → ledger handoff plus the nonce that makes a repeat request
- *  observable. It carries ids only: no filesystem path and no re-derived
- *  judgement. The ledger must name `revision` even when it no longer has it. */
-export interface RunLedgerHandoffRequest extends RunLedgerHandoff {
-  nonce: number;
-}
-
-/** Open the ledger list filtered to one pair when a resolver is ambiguous. */
-export interface HypothesisPairFocus {
-  srcType: string;
-  srcId: string;
-  dstType: string;
-  dstId: string;
-  condition: string | null;
-  nonce: number;
-}
-
 export const DEFAULT_TOAST_DURATION_MS = 3_200;
 export const DEFAULT_UNDO_TOAST_DURATION_MS = 7_000;
 
@@ -326,10 +294,6 @@ export interface WorkbenchState {
    *  many are already on the canvas. A delivered draft reads this to tell
    *  "waiting for dsh" apart from "answered, not imported". */
   sessionProbe: Record<string, { turns: number; imported: number; at: number }>;
-  evidenceFocus: EvidenceFocusRequest | null;
-  hypothesisFocus: HypothesisFocusRequest | null;
-  hypothesisPairFocus: HypothesisPairFocus | null;
-  runHandoff: RunLedgerHandoffRequest | null;
   menu: MenuState | null;
   /** Spec #33: Frontier Spotlight default ('frontier') with one-click 'all' ("全量共存") toggle. */
   canvasLens: CanvasLens;
@@ -387,14 +351,6 @@ export interface WorkbenchState {
   closeWorkspaceInitPrompt: () => void;
 
   setRoute: (route: WorkbenchRoute) => void;
-  focusEvidence: (recordId: string, projectId?: string | null) => void;
-  clearEvidenceFocus: () => void;
-  openHypothesis: (id: string) => void;
-  clearHypothesisFocus: () => void;
-  focusHypothesisPair: (pair: Omit<HypothesisPairFocus, 'nonce'>) => void;
-  clearHypothesisPairFocus: () => void;
-  openRunLedger: (handoff: RunLedgerHandoff) => void;
-  clearRunHandoff: () => void;
   select: (id: string | null, additive?: boolean) => void;
   setSelection: (ids: string[], primary?: string | null) => void;
   selectEdge: (id: string | null) => void;
@@ -643,10 +599,6 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   focusRequest: null,
   focusHandledNonce: 0,
   sessionProbe: {},
-  evidenceFocus: null,
-  hypothesisFocus: null,
-  hypothesisPairFocus: null,
-  runHandoff: null,
   menu: null,
   canvasLens: 'frontier',
   phytoryWorkspaceId: null,
@@ -1123,38 +1075,6 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   closeWorkspaceInitPrompt: () => set({ workspaceInitPrompt: null }),
 
   setRoute: (route) => set({ route }),
-  focusEvidence: (recordId, projectId = null) => set((state) => ({
-    route: 'evidence',
-    menu: null,
-    evidenceFocus: { recordId, projectId, nonce: (state.evidenceFocus?.nonce ?? 0) + 1 },
-  })),
-  clearEvidenceFocus: () => set({ evidenceFocus: null }),
-  openHypothesis: (id) => set((state) => ({
-    route: 'hypotheses',
-    reading: parseReading({ ...state.reading, hypotheses: { ...state.reading.hypotheses, id, revision: null, revisionUnrecorded: false } }),
-    menu: null,
-    hypothesisFocus: { id, nonce: (state.hypothesisFocus?.nonce ?? 0) + 1 },
-  })),
-  clearHypothesisFocus: () => set({ hypothesisFocus: null }),
-  focusHypothesisPair: (pair) => set((state) => ({
-    route: 'hypotheses',
-    menu: null,
-    hypothesisPairFocus: { ...pair, nonce: (state.hypothesisPairFocus?.nonce ?? 0) + 1 },
-  })),
-  clearHypothesisPairFocus: () => set({ hypothesisPairFocus: null }),
-  openRunLedger: (handoff) => set((state) => ({
-    route: 'hypotheses',
-    reading: parseReading({
-      ...state.reading,
-      hypotheses: { ...state.reading.hypotheses, id: handoff.hypothesisId, revision: handoff.revision, revisionUnrecorded: handoff.revision === null },
-    }),
-    menu: null,
-    runHandoff: {
-      ...handoff,
-      nonce: (state.runHandoff?.nonce ?? 0) + 1,
-    },
-  })),
-  clearRunHandoff: () => set({ runHandoff: null }),
   select: (id, additive = false) => {
     const state = get();
     const current = state.focusRequest;

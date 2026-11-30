@@ -2,14 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { hypothesisFilterKey, hypothesisQueryKey, resolveHypothesisGoalScope, hypothesisScopeKey,
   hypothesisScopeComposition, hypothesisScopeHeader, hypothesisScopedGoal, hypothesisGoalBody, readHypothesisScope,
-  type HypothesisGoalFilters } from './hypothesis-goal-scope.ts';
-import type { HypothesisListResponse } from './hypothesis/ledger.ts';
+  type HypothesisGoalFilters, type HypothesisScopeQueryResponse } from './hypothesis-goal-scope.ts';
 import { goalBufferKey, readGoalBuffer, writeGoalBuffer, clearGoalBuffer } from './research-goal-buffer.ts';
 import { inspectCanvasDraft, prepareCanvasDraft } from './canvas-drafts.ts';
 import { decodeGraph, encodeGraph } from './model.ts';
 
 const filters: HypothesisGoalFilters = { pair: 'gene:GENE-A|metabolite:MET-B', condition: 'ln', dataset: '', scope: 'current', statuses: [] };
-function response(applied = filters, dataset = 'frozen-v1'): HypothesisListResponse {
+function response(applied = filters, dataset = 'frozen-v1'): HypothesisScopeQueryResponse {
   return { dataset_version: 'frozen-v1', scope: applied.scope,
     filter: { pair: applied.pair, condition: applied.condition, dataset_version: dataset },
     dataset_versions: [dataset], total: 0, items: [], limit: 50, offset: 0 };

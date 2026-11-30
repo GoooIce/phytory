@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { initialReadingHistory, readingHistorySnapshot, readReadingHistory, withReadingHistory, syncReadingHistory, restoreReadingHistory, type ReadingHistorySnapshot } from './reading-history.ts';
 
-test('history restores route, selected object and filters while preserving the host state outside its namespace', () => {
+test('history restores route and session pointer while preserving the host state outside its namespace', () => {
   const host = { hostSession: 'chat-17', navigation: { tab: 'chat', scroll: 240 } };
   const snapshot = readingHistorySnapshot({ route: 'sessions', reading: {
     runs: { root: 'root-two', locator: 'run-second', record: { payload: 'must not persist' }, auth: 'secret' },
@@ -10,12 +10,12 @@ test('history restores route, selected object and filters while preserving the h
   }, nodes: [{ payload: 'also not persisted' }], runHandoff: { secret: 'transient' } });
   const written = withReadingHistory(host, snapshot);
   assert.deepEqual(readReadingHistory(written), {
-    route: 'sessions', reading: { runs: { root: 'root-two', locator: 'run-second' }, sessions: { id: 'session-7' } },
+    route: 'sessions', reading: { sessions: { id: 'session-7' } },
   });
   assert.equal(written?.hostSession, 'chat-17');
   assert.deepEqual(written?.navigation, { tab: 'chat', scroll: 240 });
   assert.deepEqual(host, { hostSession: 'chat-17', navigation: { tab: 'chat', scroll: 240 } });
-  assert.doesNotMatch(JSON.stringify(written), /secret|payload|transient/);
+  assert.doesNotMatch(JSON.stringify(written), /secret|payload|transient|run-second/);
   assert.equal(readReadingHistory(host), null, 'host-only history entries do not invent a workbench route');
 });
 
@@ -70,36 +70,13 @@ test('route and session selection get restorable steps without registering an em
   assert.deepEqual(history.urlArguments, [], 'history leaves the current URL, auth query and hash untouched');
 });
 
-test('resolving the opened hypothesis revision updates its step; explicit revision and filter changes still navigate', () => {
-  const history = new BrowserHistory();
-  const list = readingHistorySnapshot({ route: 'hypotheses', reading: { hypotheses: {
-    id: null, revision: null, scope: 'all', dataset: 'ds-old', condition: 'ln', statuses: ['refuted'], offset: 50, sort: 'floor_desc',
-  } } });
-  syncReadingHistory(history, null, list);
-  const opened = readingHistorySnapshot({ ...list, reading: { hypotheses: { ...list.reading.hypotheses, id: 'hyp-a' } } });
-  syncReadingHistory(history, list, opened);
-  const resolved = readingHistorySnapshot({ ...opened, reading: { hypotheses: { ...opened.reading.hypotheses, revision: 1 } } });
-  syncReadingHistory(history, opened, resolved);
-  assert.equal(history.entries.length, 2, 'fetch completion must not add a back step');
-  assert.equal(readReadingHistory(history.state)?.reading.hypotheses?.revision, 1);
-  const changed = readingHistorySnapshot({ ...resolved, reading: { hypotheses: { ...resolved.reading.hypotheses, revision: 2 } } });
-  syncReadingHistory(history, resolved, changed);
-  const filtered = readingHistorySnapshot({ ...changed, reading: { hypotheses: { ...changed.reading.hypotheses, offset: 100, statuses: ['supported'] } } });
-  syncReadingHistory(history, changed, filtered);
-  assert.equal(history.entries.length, 4);
-  assert.equal(readReadingHistory(history.entries[1])?.reading.hypotheses?.revision, 1);
-  assert.deepEqual(readReadingHistory(history.entries[1])?.reading.hypotheses?.statuses, ['refuted']);
-  assert.equal(readReadingHistory(history.entries[1])?.reading.hypotheses?.offset, 50);
-});
-
-test('back restores the snapshot and a fresh restore marker while discarding every transient handoff/focus', () => {
+test('back restores the snapshot and a fresh restore marker while discarding transient focus', () => {
   const entry = withReadingHistory({ hostSession: 'chat-17' }, readingHistorySnapshot({
     route: 'sessions', reading: { sessions: { id: 'session-missing-from-catalog' } },
   }));
   assert.deepEqual(restoreReadingHistory(entry, 7), {
     route: 'sessions', reading: { sessions: { id: 'session-missing-from-catalog' } },
-    readingRestore: 8, runHandoff: null, hypothesisFocus: null,
-    hypothesisPairFocus: null, evidenceFocus: null, focusRequest: null, menu: null,
+    readingRestore: 8, focusRequest: null, menu: null,
   });
   assert.equal(restoreReadingHistory({ hostSession: 'chat-18' }, 7), null);
   assert.equal(restoreReadingHistory(null, 7), null);

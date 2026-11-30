@@ -81,11 +81,9 @@ export function InspectorPanel({ onClose, onReturnRequest }: { onClose: () => vo
   const savedEvidence = useWorkbench((state) => state.focusRequest?.id === state.selectedId && state.focusRequest?.savedEvidence === true);
   const focusRequest = useWorkbench((state) => state.focusRequest);
   const nodes = useWorkbench((state) => state.nodes);
-  const setRoute = useWorkbench((state) => state.setRoute);
   const readOnly = useWorkbench((state) => state.readOnly);
   const requestConfirm = useWorkbench((state) => state.requestConfirm);
   const notify = useWorkbench((state) => state.notify);
-  const focusEvidence = useWorkbench((state) => state.focusEvidence);
   const startPresentation = useWorkbench((state) => state.startPresentation);
   const projectId = useWorkbench((state) => (state.source === 'project' ? state.projectId : null));
   const source = useWorkbench((state) => state.source);
@@ -292,14 +290,6 @@ export function InspectorPanel({ onClose, onReturnRequest }: { onClose: () => vo
           <div className="wb-inspector-title">{reading || researchIdentity?.collection ? researchIdentity?.displayName : selection.finding}</div>
         </div>
         <div className="wb-inspector-head-actions">
-          <button
-            type="button"
-            className="wb-toolbar-btn"
-            title="在证据索引中查看"
-            onClick={() => setRoute('evidence')}
-          >
-            <Icon name="book" /><span>索引</span>
-          </button>
           <button type="button" className="wb-icon-btn" aria-label="关闭验证面板" title="关闭" onClick={onClose}>
             <Icon name="close" />
           </button>
@@ -370,18 +360,6 @@ export function InspectorPanel({ onClose, onReturnRequest }: { onClose: () => vo
               data-inspector-export=""
             >
               <Icon name="file" />导出审计包
-            </button>
-            <button
-              type="button"
-              className="wb-toolbar-btn"
-              onClick={() => {
-                if (record !== null) focusEvidence(record.id, projectId);
-              }}
-              disabled={record === null}
-              data-inspector-index=""
-              title="在证据索引中定位这条记录（只读投影）"
-            >
-              <Icon name="layout" />在表中查看
             </button>
             <button
               type="button"

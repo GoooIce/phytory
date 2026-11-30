@@ -53,9 +53,7 @@ export interface ReadingHistoryPort {
 }
 
 function activeReading(snapshot: ReadingHistorySnapshot) {
-  const route = snapshot.route;
-  return route === 'hypotheses' || route === 'sessions'
-    ? snapshot.reading[route] : undefined;
+  return snapshot.route === 'sessions' ? snapshot.reading.sessions : undefined;
 }
 
 /** Route/object/filter changes are steps; view initialization replaces the
@@ -68,15 +66,9 @@ export function syncReadingHistory(
   if (previous !== null && JSON.stringify(previous) === JSON.stringify(next)) return;
   const state = withReadingHistory(history.state, next);
   if (state === null) return;
-  const beforeHypothesis = previous?.reading.hypotheses;
-  const afterHypothesis = next.reading.hypotheses;
-  const revisionResolved = previous?.route === 'hypotheses' && next.route === 'hypotheses'
-    && beforeHypothesis?.id != null && beforeHypothesis.revision === null
-    && afterHypothesis?.revision != null
-    && JSON.stringify({ ...afterHypothesis, revision: null }) === JSON.stringify(beforeHypothesis);
   const push = previous !== null && (previous.route !== next.route
     || activeReading(previous) !== undefined
-      && !revisionResolved && JSON.stringify(activeReading(previous)) !== JSON.stringify(activeReading(next)));
+      && JSON.stringify(activeReading(previous)) !== JSON.stringify(activeReading(next)));
   if (push) history.pushState(state, '');
   else history.replaceState(state, '');
 }
@@ -89,10 +81,6 @@ export function restoreReadingHistory(hostState: unknown, restoreCounter: number
   return {
     ...snapshot,
     readingRestore: restoreCounter + 1,
-    runHandoff: null,
-    hypothesisFocus: null,
-    hypothesisPairFocus: null,
-    evidenceFocus: null,
     focusRequest: null,
     menu: null,
   };

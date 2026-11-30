@@ -460,7 +460,6 @@ export function DeliveryBriefCopilotSurface({
   onPinToCanvas?: () => void;
 }) {
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
-  const focusEvidence = useWorkbench((state) => state.focusEvidence);
   const focusNode = useWorkbench((state) => state.focusNode);
   const select = useWorkbench((state) => state.select);
   const nodes = useWorkbench((state) => state.nodes);
@@ -535,8 +534,14 @@ export function DeliveryBriefCopilotSurface({
 
   const handleJumpPointer = (pointer: DeliveryEvidencePointer) => {
     if (pointer.kind === 'evidence_record') {
-      focusEvidence(pointer.id);
-      notify('info', `已只读跳转至冻结 EvidenceRecord：${pointer.id}`);
+      const recordNode = nodes.find((n) => n.data.record?.id === pointer.id);
+      if (recordNode) {
+        select(recordNode.id);
+        focusNode(recordNode.id, { savedEvidence: true });
+        notify('info', `已定位冻结 EvidenceRecord 节点：${pointer.id}`);
+      } else {
+        notify('info', `冻结 EvidenceRecord 指针：${pointer.id}`);
+      }
       return;
     }
     if (pointer.kind === 'analysis_chart') {

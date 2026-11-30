@@ -78,10 +78,10 @@ test('the actual draft save persists frozen scope and exact recompilation; share
   assert.equal(await readFile(file, 'utf8'), bytesBeforeReadOnly);
   // Example canvases create a blank writable project; the previously captured
   // applied scope is retained, never replaced by an example entity/default.
-  useWorkbench.setState({ readOnly: false, source: 'corpus', projectId: null, dirty: false, route: 'hypotheses' });
+  useWorkbench.setState({ readOnly: false, source: 'corpus', projectId: null, dirty: false, route: 'sessions' });
   const newId = await useWorkbench.getState().createCanvas();
   assert.ok(newId);
-  assert.equal(useWorkbench.getState().route, 'hypotheses');
+  assert.equal(useWorkbench.getState().route, 'sessions');
   assert.equal(useWorkbench.getState().nodes.length, 0);
   const newDraft = prepareCanvasDraft({ ...draft, projectId: newId, requestId: 'new-f5-request', nodes: [], edges: [], now: 'later' });
   saveCanvasQuestionDraft(newDraft);

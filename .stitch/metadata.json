@@ -8,7 +8,7 @@
     "displayName": "Phytory Botanical Workbench",
     "sourceDesignMdScreen": "projects/6986398576035845283/screens/7123441482727132589"
   },
-  "lastSyncTime": "2026-11-30T12:20:50.360592+00:00",
+  "lastSyncTime": "2026-11-30T12:59:38.731182+00:00",
   "screens": {
     "shell-loading": {
       "id": "b3cb062fe2e04e5ea5ee605cd68131ac",
@@ -23,6 +23,27 @@
       "title": "Phytory 禾络 - 启动恢复与安全模式诊断",
       "width": "2560",
       "height": "2048"
+    },
+    "canvas": {
+      "id": "90841c2243ac432aad8605562860208a",
+      "name": "projects/6986398576035845283/screens/90841c2243ac432aad8605562860208a",
+      "title": "Phytory 禾络 - 思维导图与 Agent 协作画布工作台",
+      "width": "2560",
+      "height": "2048"
+    },
+    "sessions": {
+      "id": "db1b558e88ff4a1aabae502b639a07b8",
+      "name": "projects/6986398576035845283/screens/db1b558e88ff4a1aabae502b639a07b8",
+      "title": "Phytory 禾络 - 本地 Agent 会话与只读追踪 (Sessions & Trace)",
+      "width": "2560",
+      "height": "2048"
+    },
+    "settings": {
+      "id": "f2befe2f2ec843e29908c7bd3b4d5209",
+      "name": "projects/6986398576035845283/screens/f2befe2f2ec843e29908c7bd3b4d5209",
+      "title": "Phytory 禾络 - 工作台设置与本地诊断 (Workbench Settings & Diagnostics)",
+      "width": "2560",
+      "height": "3078"
     }
   }
 }

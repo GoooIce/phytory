@@ -1,9 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { CanvasRoute } from './canvas/CanvasRoute.tsx';
-import { EvidenceIndexRoute } from './evidence/EvidenceIndexRoute.tsx';
 import { SessionsRoute } from './evidence/SessionsRoute.tsx';
 import { SettingsRoute } from './evidence/SettingsRoute.tsx';
-import { HypothesisLedgerRoute } from './evidence/HypothesisLedgerRoute.tsx';
 import { PresentationCard } from './evidence/PresentationCard.tsx';
 import { FeedbackLayer } from './FeedbackLayer.tsx';
 import { RouteBoundary } from './RouteBoundary.tsx';
@@ -24,21 +22,10 @@ import { WorkbenchCopilotProvider } from './lib/copilotkit-bridge.tsx';
 
 type PrimaryTab = 'canvas' | 'ledger' | 'aux';
 
-function primaryOfRoute(route: WorkbenchRoute): PrimaryTab {
-  if (route === 'canvas') return 'canvas';
+function primaryOfRoute(route: WorkbenchRoute | string): PrimaryTab {
+  if (route === 'canvas' || route === 'sessions') return 'canvas';
   if (route === 'aux') return 'aux';
   return 'ledger';
-}
-
-function renderBuiltInLedgerRoute(route: WorkbenchRoute) {
-  switch (route) {
-    case 'evidence':
-      return <EvidenceIndexRoute />;
-    case 'hypotheses':
-      return <HypothesisLedgerRoute />;
-    default:
-      return null;
-  }
 }
 
 function renderLedgerDescriptor(descriptor: DomainLedgerRouteDescriptor, locale: 'zh' | 'en') {
@@ -55,18 +42,16 @@ function renderLedgerDescriptor(descriptor: DomainLedgerRouteDescriptor, locale:
     const CustomComponent = descriptor.component;
     return <CustomComponent />;
   }
-  return renderBuiltInLedgerRoute(descriptor.id as WorkbenchRoute);
+  return null;
 }
 
 const LABELS = {
   zh: {
     viewLabel: '工作台主视图',
-    ledgerLabel: '科研台账分区',
+    ledgerLabel: '领域扩展面板',
     skipNavigation: '跳至当前视图',
-    loadedEvidence: '搜索、筛选和排序仅作用于本次已加载的证据记录；读取范围以本页说明为准。',
-    loadedHypotheses: '状态筛选和排序仅作用于当前已加载页；打开详情与勾选条目分别操作。',
-    primary: { canvas: '画布', ledger: '科研台账', aux: '设置' } as Record<PrimaryTab, string>,
-    routes: { canvas: '画布', evidence: '证据', hypotheses: '假设', sessions: '会话', aux: '设置' } as Record<WorkbenchRoute, string>,
+    primary: { canvas: '画布', ledger: '扩展面板', aux: '设置' } as Record<PrimaryTab, string>,
+    routes: { canvas: '画布', sessions: '会话', aux: '设置' } as Record<WorkbenchRoute, string>,
     project: '画布',
     untitled: '未命名画布',
     share: '只读快照',
@@ -77,12 +62,10 @@ const LABELS = {
   },
   en: {
     viewLabel: 'Workbench views',
-    ledgerLabel: 'Research ledger views',
+    ledgerLabel: 'Domain extension panels',
     skipNavigation: 'Skip to current view',
-    loadedEvidence: 'Search, filters and sorting apply to loaded evidence records; the current view states the read scope.',
-    loadedHypotheses: 'Status filters and sorting apply to the loaded page; opening details and checking rows are separate actions.',
-    primary: { canvas: 'Canvas', ledger: 'Ledger', aux: 'Settings' } as Record<PrimaryTab, string>,
-    routes: { canvas: 'Canvas', evidence: 'Evidence', hypotheses: 'Hypotheses', sessions: 'Sessions', aux: 'Settings' } as Record<WorkbenchRoute, string>,
+    primary: { canvas: 'Canvas', ledger: 'Extensions', aux: 'Settings' } as Record<PrimaryTab, string>,
+    routes: { canvas: 'Canvas', sessions: 'Sessions', aux: 'Settings' } as Record<WorkbenchRoute, string>,
     project: 'Canvas',
     untitled: 'Untitled canvas',
     share: 'Read-only snapshot',
@@ -166,15 +149,15 @@ export function WorkbenchApp() {
   const domainExtensions = useDomainExtensions();
   const domainLedgerRoutes = useMemo(() => getDomainLedgerRoutes(), [domainExtensions]);
   const visibleLedgerRoutes = useMemo(
-    () => domainLedgerRoutes.filter((item) => !readOnly || item.readOnlyAllowed === true || item.id === 'evidence'),
+    () => domainLedgerRoutes.filter((item) => !readOnly || item.readOnlyAllowed === true),
     [domainLedgerRoutes, readOnly],
   );
   const activePrimary = primaryOfRoute(route);
-  const lastLedgerRouteRef = useRef<WorkbenchRoute>('evidence');
+  const lastLedgerRouteRef = useRef<string>('');
   if (visibleLedgerRoutes.some((item) => item.id === route)) {
     lastLedgerRouteRef.current = route;
   } else if (visibleLedgerRoutes.length > 0 && !visibleLedgerRoutes.some((item) => item.id === lastLedgerRouteRef.current)) {
-    lastLedgerRouteRef.current = visibleLedgerRoutes[0].id as WorkbenchRoute;
+    lastLedgerRouteRef.current = String(visibleLedgerRoutes[0].id);
   }
   const visiblePrimaryTabs: PrimaryTab[] = useMemo(() => {
     const tabs: PrimaryTab[] = ['canvas'];
@@ -240,10 +223,9 @@ export function WorkbenchApp() {
         window.dispatchEvent(new CustomEvent('wb-open-quick-search'));
         return;
       }
-      setRoute('evidence');
+      setRoute('canvas');
       window.setTimeout(() => {
-        const root = document.querySelector('[data-native-workbench]')?.shadowRoot;
-        root?.querySelector<HTMLInputElement>('[data-index-search]')?.focus();
+        window.dispatchEvent(new CustomEvent('wb-open-quick-search'));
       }, 0);
     };
     window.addEventListener('keydown', onKey);
@@ -292,7 +274,11 @@ export function WorkbenchApp() {
         <nav className="wb-tabs" role="tablist" aria-label={labels.viewLabel} onKeyDown={navigatePrimaryTabs}>
           {visiblePrimaryTabs.map((item) => {
             const active = activePrimary === item;
-            const targetRoute: WorkbenchRoute = item === 'canvas' ? 'canvas' : item === 'aux' ? 'aux' : lastLedgerRouteRef.current;
+            const targetRoute: WorkbenchRoute = item === 'canvas'
+              ? 'canvas'
+              : item === 'aux'
+                ? 'aux'
+                : (lastLedgerRouteRef.current as WorkbenchRoute);
             return (
               <button
                 key={item}
@@ -382,10 +368,6 @@ export function WorkbenchApp() {
       {activeLedgerDescriptor && (activeLedgerDescriptor.navigationScopeZh || activeLedgerDescriptor.navigationScopeEn) ? (
         <p className="wb-navigation-scope" data-navigation-scope="">
           {locale === 'zh' ? activeLedgerDescriptor.navigationScopeZh : activeLedgerDescriptor.navigationScopeEn}
-        </p>
-      ) : activeLedgerDescriptor && (route === 'evidence' || route === 'hypotheses') ? (
-        <p className="wb-navigation-scope" data-navigation-scope="">
-          {route === 'evidence' ? labels.loadedEvidence : labels.loadedHypotheses}
         </p>
       ) : null}
       <main ref={mainRef} id="wb-route-panel" className="wb-main" role="tabpanel" aria-labelledby={`wb-route-${route}`} tabIndex={0}>

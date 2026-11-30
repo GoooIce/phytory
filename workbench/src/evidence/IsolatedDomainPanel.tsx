@@ -81,9 +81,6 @@ export function IsolatedDomainPanel({ panelId, title, url, payload }: IsolatedDo
         useWorkbench.getState().focusNode(msg.nodeId.trim());
         return;
       }
-      if (msg.type === 'phytory:open-hypothesis' && typeof msg.hypothesisId === 'string' && msg.hypothesisId.trim()) {
-        useWorkbench.getState().openHypothesis(msg.hypothesisId.trim());
-      }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);

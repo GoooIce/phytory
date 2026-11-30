@@ -87,7 +87,6 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const deleteNodes = useWorkbench((state) => state.deleteNodes);
   const readOnly = useWorkbench((state) => state.readOnly);
   const focusNode = useWorkbench((state) => state.focusNode);
-  const openHypothesis = useWorkbench((state) => state.openHypothesis);
   const probeSessionTurns = useWorkbench((state) => state.probeSessionTurns);
   const importSessionById = useWorkbench((state) => state.importSessionById);
   const linkRequestAnswer = useWorkbench((state) => state.linkRequestAnswer);
@@ -955,18 +954,12 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 {data.highlightCount > 0 ? <span className="wb-highlights">{data.highlightCount} 高亮</span> : null}
                 {data.importSource ? <span className="wb-imported">导入</span> : null}
                 {data.hypothesisId === undefined ? null : (
-                  <button
-                    type="button"
-                    className="wb-link-btn nodrag"
-                    title="在假设账本中打开这条假设"
+                  <span
+                    className="wb-topic"
                     data-node-hypothesis-link={data.hypothesisId}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      openHypothesis(data.hypothesisId as string);
-                    }}
                   >
                     来自 {data.hypothesisId}
-                  </button>
+                  </span>
                 )}
               </div>
             </div>

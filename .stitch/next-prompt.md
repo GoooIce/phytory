@@ -1,12 +1,12 @@
 ---
 page: canvas
 ---
-Design the primary Research Canvas desktop workspace view for Phytory (禾络), a local-first scientific research canvas and evidence ledger.
+Design the primary Mind-Map & Agent Research Canvas desktop workspace for Phytory (禾络), a domain-neutral, local-first desktop thinking canvas with embedded AI agent branching.
 
-**PLATFORM:** Desktop Application (Electron, 1440x900 primary viewport)
+**PLATFORM:** Desktop Application (1440x900), Desktop-first
 
 **PAGE STRUCTURE:**
-1. **Top Workbench Header Bar:** Compact 46px header featuring the Phytory botanical mark and wordmark, segmented primary navigation tabs (画布 Canvas active, 科研台账 Ledger, 设置 Settings), current workspace canvas title, node/edge tabular count metadata, and concise runtime status indicator.
-2. **Left Collapsible Workspace Rail:** Clean list of local research canvases, quick create canvas button, search trigger, and session shortcuts.
-3. **Central Interactive Research Canvas:** Calm subtle dotted-grid workspace holding structured thought/evidence/hypothesis nodes with clean orthogonal connection lines, a floating compact bottom-center canvas toolbar (zoom, fit view, add note/question, quick search), and a clean non-intrusive draft question composer.
-4. **Collapsible Right Inspector Drawer:** Tabbed inspector for selected node provenance, linked evidence chips, execution status, and citation receipts.
+1. **Left Collapsible Workspace Rail (240px):** Phytory 禾络 botanical mark and wordmark, "新建画布" button, search input, local canvases list, and recent local sessions list.
+2. **Top Workbench Header Bar (46px):** Current canvas title pill, centered 2-item segmented primary tabs ("画布" active, "设置" — strictly two tabs, no third tab), subtle agent activity indicator, and right-aligned node/edge counts.
+3. **Central Interactive Mind-Map & Agent Canvas:** Subtle dotted-grid infinite canvas holding branching Q&A thought cards, markdown notes, and linked file/PDF cards connected by clean orthogonal lines, plus a compact floating bottom-center canvas toolbar and floating question/branch draft composer.
+4. **Collapsible Right Inspector Drawer (340px):** Clean node detail drawer with tabs for node content, Q&A thread, and agent execution status. Strictly domain-neutral general knowledge work copy, no vertical-domain jargon, no fake metrics, no emojis.

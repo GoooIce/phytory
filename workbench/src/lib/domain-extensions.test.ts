@@ -55,7 +55,6 @@ test('registerDomainExtension populates slots and clearDomainExtensions resets c
     id: 'test-pack',
     apiBase: '/domain-test/api',
     ledgerRoutes: [
-      { id: 'evidence', labelZh: '证据', labelEn: 'Evidence', readOnlyAllowed: true },
       { id: 'custom-panel', labelZh: '自定义面板', labelEn: 'Custom', isolatedPanelUrl: '/domain-packs/test/index.html' },
     ],
     presets: [
@@ -79,8 +78,8 @@ test('registerDomainExtension populates slots and clearDomainExtensions resets c
 
   assert.equal(getDomainExtensions().length, 1);
   assert.equal(getDomainApiBase(), '/domain-test/api');
-  assert.deepEqual(getDomainLedgerRoutes().map((r) => r.id), ['evidence', 'custom-panel']);
-  assert.equal(getDomainLedgerRoutes()[1].isolatedPanelUrl, '/domain-packs/test/index.html');
+  assert.deepEqual(getDomainLedgerRoutes().map((r) => r.id), ['custom-panel']);
+  assert.equal(getDomainLedgerRoutes()[0].isolatedPanelUrl, '/domain-packs/test/index.html');
   assert.equal(isScientificPreset('domain-sci'), true);
   assert.equal(isScientificPreset('domain-helper'), false);
   assert.deepEqual(getDomainSlashSkills(), [{ name: 'domain-scout', insertAfter: 'paper-plot' }]);
@@ -126,11 +125,9 @@ test('ledger routes omit removed built-ins without a renderer and retain domain-
   const descriptor = (id: string) => ({ id, labelZh: id, labelEn: id });
   registerDomainExtension({
     id: 'legacy-pack',
-    ledgerRoutes: ['runs', 'gwas', 'review', 'governance', 'custom-empty'].map(descriptor),
+    ledgerRoutes: ['evidence', 'hypotheses', 'runs', 'gwas', 'review', 'governance', 'custom-empty'].map(descriptor),
   });
   const panels = [
-    descriptor('evidence'),
-    descriptor('hypotheses'),
     { ...descriptor('runs'), isolatedPanelUrl: '/domain-packs/test/runs.html' },
     { ...descriptor('review'), component: () => null },
     { ...descriptor('custom-panel'), isolatedPanelUrl: '/domain-packs/test/custom.html' },

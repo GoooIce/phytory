@@ -2,7 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { corpusGraph } from '../corpus.ts';
 import { evidenceAnatomy } from './anatomy.ts';
-import { evidenceFindingGroups } from './index.ts';
 import { findingKeyFor, recordFromAnswer } from './record.ts';
 import type { EvidenceRecord, EvidenceValidation } from './types.ts';
 
@@ -58,10 +57,6 @@ function turnRecord(turn: number, answer: Record<string, any> = pairAnswer, bran
   });
 }
 
-function entry(record: EvidenceRecord, nodeId: string, at: string | null = null) {
-  return { record, meta: { nodeId, projectId: 'p1', projectName: 'Canvas', at } };
-}
-
 test('four turns of one answer share a findingKey but keep distinct record ids', () => {
   const records = [1, 2, 3, 4].map((turn) => turnRecord(turn));
   const keys = new Set(records.map((record) => record.findingKey ?? findingKeyFor(record)));
@@ -82,28 +77,10 @@ test('a branch outranks the parent turn for identity', () => {
   assert.equal(left.provenance.branch, 'branch-left');
 });
 
-test('four turns of two findings become two groups with per-turn attempts kept', () => {
-  const second = structuredClone(pairAnswer);
-  second.pair.dst = { type: 'metabolite', id: 'm9', label: 'M9' };
-  second.direct.edges[0].dst = { type: 'metabolite', id: 'm9' };
-  const groups = evidenceFindingGroups([
-    entry(turnRecord(1), 'n1', '2026-10-20T09:00:00.000Z'),
-    entry(turnRecord(1, second), 'n2', '2026-10-20T09:10:00.000Z'),
-    entry(turnRecord(2), 'n3', '2026-10-20T09:20:00.000Z'),
-    entry(turnRecord(2, second), 'n4', '2026-10-20T09:30:00.000Z'),
-  ]);
-  assert.equal(groups.length, 2, 'two findings, not four nodes');
-  assert.equal(groups.reduce((sum, group) => sum + group.turns, 0), 4);
-  assert.equal(groups.every((group) => group.turns === 2 && group.attempts === 2 && group.failures === 0), true);
-  assert.deepEqual(groups.map((group) => group.rows.map((row) => row.turn)), [[1, 2], [1, 2]]);
-  assert.equal(groups.every((group) => group.records.length === 2), true);
-});
-
-test('one collection finding is not merged with a different edge on the same subject', () => {
+test('one collection finding keeps a distinct findingKey from a different edge on the same subject', () => {
   const left = recordOf('ek-relations');
   const right = recordOf('ek-bootstrap');
-  const groups = evidenceFindingGroups([entry(left, 'n1'), entry(right, 'n2')]);
-  assert.equal(groups.length, 2, 'edge identity keeps two entity_relations findings apart');
+  assert.notEqual(findingKeyFor(left), findingKeyFor(right));
 });
 
 test('module pair prints split sample sizes; module scope prints tested', () => {
