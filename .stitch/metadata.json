@@ -1,0 +1,28 @@
+{
+  "projectId": "6986398576035845283",
+  "projectName": "projects/6986398576035845283",
+  "title": "Phytory 禾络 — Research Workbench",
+  "deviceType": "DESKTOP",
+  "designSystem": {
+    "name": "assets/72bd936164854c96b9da6b4e3449cbd4",
+    "displayName": "Phytory Botanical Workbench",
+    "sourceDesignMdScreen": "projects/6986398576035845283/screens/7123441482727132589"
+  },
+  "lastSyncTime": "2026-11-30T12:20:50.360592+00:00",
+  "screens": {
+    "shell-loading": {
+      "id": "b3cb062fe2e04e5ea5ee605cd68131ac",
+      "name": "projects/6986398576035845283/screens/b3cb062fe2e04e5ea5ee605cd68131ac",
+      "title": "Phytory 禾络 - 启动加载中",
+      "width": "2560",
+      "height": "2096"
+    },
+    "shell-recovery": {
+      "id": "6d001250bd24403eb181c6603a32534a",
+      "name": "projects/6986398576035845283/screens/6d001250bd24403eb181c6603a32534a",
+      "title": "Phytory 禾络 - 启动恢复与安全模式诊断",
+      "width": "2560",
+      "height": "2048"
+    }
+  }
+}

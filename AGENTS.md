@@ -11,3 +11,7 @@ Default five canonical triage labels (`needs-triage`, `needs-info`, `ready-for-a
 ### Domain docs
 
 Single-context layout (`GLOSSARY.md` and `docs/adr/` at the repo root). See `docs/agents/domain.md`.
+
+### UI Design (Stitch primary workflow)
+
+UI design and redesign follow **Google Stitch** as the primary upstream workflow. Design source of truth lives in `.stitch/DESIGN.md`, `.stitch/SITE.md`, and `.stitch/metadata.json`. See `.agents/rules/stitch-workflow.md`.

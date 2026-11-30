@@ -1,5 +1,6 @@
 import { build, defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
 
 const PRODUCTION_DEFINE = {
   'process.env.NODE_ENV': JSON.stringify('production'),
@@ -45,7 +46,7 @@ function workbench3dChunkPlugin(): Plugin {
 // import. CSS is imported with ?inline and injected into the workbench's
 // shadow root, so no stylesheet can reach the host document.
 export default defineConfig(({ command }) => ({
-  plugins: [react(), workbench3dChunkPlugin()],
+  plugins: [react(), tailwindcss(), workbench3dChunkPlugin()],
   server: {
     host: '127.0.0.1',
     port: 5173,

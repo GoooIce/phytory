@@ -5,84 +5,106 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>禾络（Phytory）正在启动</title>
     <link rel="icon" type="image/png" href="icon.png" />
-    <style>
-      :root {
-        color-scheme: light dark;
-        --bg: #f8f7f4;
-        --card: #ffffff;
-        --ink: #111315;
-        --muted: #4a525d;
-        --border: #d5dae1;
-        --accent: #23476e;
-      }
-      @media (prefers-color-scheme: dark) {
-        :root {
-          --bg: #121519;
-          --card: #1a1e24;
-          --ink: #eef2f6;
-          --muted: #9aa6b4;
-          --border: #2c3440;
-          --accent: #6c9bd2;
-        }
-      }
-      body {
-        margin: 0;
-        min-height: 100vh;
-        display: grid;
-        place-items: center;
-        background: var(--bg);
-        color: var(--ink);
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-      }
-      .shell-card {
-        width: min(460px, 88vw);
-        background: var(--card);
-        border: 1px solid var(--border);
-        border-radius: 10px;
-        padding: 28px 32px;
-      }
-      h1 {
-        margin: 0 0 8px;
-        font-size: 18px;
-        font-weight: 600;
-      }
-      p {
-        margin: 0;
-        font-size: 13px;
-        line-height: 1.6;
-        color: var(--muted);
-      }
-      .brand-row {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        margin-bottom: 14px;
-      }
-      .brand-mark {
-        width: 40px;
-        height: 40px;
-        border-radius: 10px;
-        display: block;
-        flex: 0 0 auto;
-      }
-      .badge {
-        display: inline-block;
-        font-size: 11px;
-        letter-spacing: 0.08em;
-        text-transform: uppercase;
-        color: var(--accent);
-        font-weight: 600;
-      }
-    </style>
+    <link rel="stylesheet" href="shell.css" />
   </head>
-  <body>
-    <main class="shell-card" aria-live="polite">
-      <div class="brand-row">
-        <img class="brand-mark" src="icon.png" alt="Phytory 禾络" width="40" height="40" />
-        <div class="badge">PHYTORY DESKTOP</div>
-      </div>
-      <h1>禾络（Phytory）正在启动</h1>
-      <p>正在初始化本地隔离工作台、只读科学计算环境与本机凭证保险库，请稍候…</p>
-    </main>
+  <body class="relative min-h-dvh bg-paper text-ink antialiased flex items-center justify-center p-6 selection:bg-botanical-tint selection:text-botanical-hover">
+    <!-- Subtle herbarium coordinate grid -->
+    <div class="pointer-events-none fixed inset-0 opacity-45 overflow-hidden" aria-hidden="true">
+      <svg class="h-full w-full text-line-strong/60" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <pattern id="herbarium-grid" width="48" height="48" patternUnits="userSpaceOnUse">
+            <path d="M 48 0 L 0 0 0 48" fill="none" stroke="currentColor" stroke-dasharray="2 4" stroke-width="0.6" />
+            <circle cx="48" cy="48" r="0.85" fill="currentColor" />
+          </pattern>
+        </defs>
+        <rect width="100%" height="100%" fill="url(#herbarium-grid)" />
+      </svg>
+    </div>
+
+    <div class="relative z-10 w-full max-w-[480px] flex flex-col items-center">
+      <main
+        class="w-full overflow-hidden rounded-[var(--radius-shell)] border border-line bg-surface shadow-[0_1px_2px_rgba(24,24,27,0.04),0_10px_28px_rgba(24,24,27,0.05)]"
+        aria-live="polite"
+      >
+        <div class="p-7 flex flex-col gap-5">
+          <!-- Brand & Runtime Status Header -->
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <img
+                class="h-10 w-10 shrink-0 object-contain"
+                src="icon.png"
+                alt="Phytory 禾络"
+                width="40"
+                height="40"
+              />
+              <div class="flex flex-col">
+                <span class="font-mono text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-muted">
+                  PHYTORY DESKTOP
+                </span>
+                <span class="font-mono text-[11px] text-ink-faint">
+                  LOCAL WORKBENCH
+                </span>
+              </div>
+            </div>
+            <div class="inline-flex items-center gap-1.5 rounded-full border border-botanical-line bg-botanical-tint px-2.5 py-0.5 text-botanical">
+              <span class="h-1.5 w-1.5 rounded-full bg-botanical animate-pulse" aria-hidden="true"></span>
+              <span class="font-mono text-[10px] font-semibold uppercase tracking-[0.06em]">BOOTING</span>
+            </div>
+          </div>
+
+          <!-- Primary Headline & Copy -->
+          <div class="flex flex-col gap-1.5">
+            <h1 class="text-[19px] font-semibold leading-snug tracking-[-0.015em] text-ink">
+              禾络（Phytory）正在启动
+            </h1>
+            <p class="text-[13px] leading-relaxed text-ink-muted">
+              正在初始化本地隔离工作台、只读科学计算环境与本机凭证保险库，请稍候…
+            </p>
+          </div>
+
+          <!-- Indeterminate Botanical Progress Rail -->
+          <div class="h-[3px] w-full overflow-hidden rounded-full bg-wash" role="progressbar" aria-label="正在初始化本地运行环境">
+            <div class="phytory-progress-bar h-full w-2/5 rounded-full bg-botanical"></div>
+          </div>
+
+          <!-- Structured Initialization Subsystems -->
+          <div class="flex flex-col gap-1.5 rounded-[var(--radius-card)] border border-line/80 bg-wash/75 p-2">
+            <div class="flex items-center justify-between rounded-[var(--radius-control)] bg-surface/90 px-3 py-2">
+              <div class="flex items-center gap-2.5">
+                <span class="h-1.5 w-1.5 rounded-full bg-botanical" aria-hidden="true"></span>
+                <span class="text-[12.5px] font-medium text-ink">本地隔离工作台宿主</span>
+              </div>
+              <span class="font-mono text-[10.5px] uppercase tracking-[0.05em] text-ink-faint">Isolated Host</span>
+            </div>
+            <div class="flex items-center justify-between rounded-[var(--radius-control)] bg-surface/90 px-3 py-2">
+              <div class="flex items-center gap-2.5">
+                <span class="h-1.5 w-1.5 rounded-full bg-botanical/70" aria-hidden="true"></span>
+                <span class="text-[12.5px] font-medium text-ink">只读科学计算环境</span>
+              </div>
+              <span class="font-mono text-[10.5px] uppercase tracking-[0.05em] text-ink-faint">Python Runtime</span>
+            </div>
+            <div class="flex items-center justify-between rounded-[var(--radius-control)] bg-surface/90 px-3 py-2">
+              <div class="flex items-center gap-2.5">
+                <span class="h-1.5 w-1.5 rounded-full bg-botanical/45" aria-hidden="true"></span>
+                <span class="text-[12.5px] font-medium text-ink">本机凭证保险库</span>
+              </div>
+              <span class="font-mono text-[10.5px] uppercase tracking-[0.05em] text-ink-faint">Credential Vault</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Calm Local-First Footer -->
+        <div class="flex items-center justify-between border-t border-line bg-wash/50 px-7 py-3">
+          <div class="flex items-center gap-2 text-ink-muted">
+            <svg class="h-3.5 w-3.5 shrink-0 text-botanical" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <rect x="3.25" y="7" width="9.5" height="6.5" rx="1.5" />
+              <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
+            </svg>
+            <span class="text-[11.5px] text-ink-muted">本地优先 · 数据与研究档案保留于当前设备</span>
+          </div>
+          <span class="font-mono text-[10px] uppercase tracking-[0.06em] text-ink-faint">OFFLINE SHELL</span>
+        </div>
+      </main>
+    </div>
   </body>
 </html>

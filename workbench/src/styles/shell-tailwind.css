@@ -1,0 +1,42 @@
+@import "tailwindcss";
+@import "./tailwind-tokens.css";
+@source "../../../apps/desktop/shell/*.html";
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--color-paper);
+    color: var(--color-ink);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  code,
+  pre,
+  kbd,
+  .font-tabular {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@keyframes phytory-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+.phytory-progress-bar {
+  animation: phytory-indeterminate 1.8s cubic-bezier(0.2, 0, 0, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .phytory-progress-bar {
+    animation: none;
+    transform: translateX(0);
+    width: 100%;
+  }
+}

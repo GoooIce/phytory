@@ -12,3 +12,6 @@ processed/
 *.log
 .build/
 .cache/
+.stitch/designs/
+.stitch/extracted/
+.stitch/live-url-screenshot.png

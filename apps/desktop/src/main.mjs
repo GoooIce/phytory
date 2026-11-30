@@ -68,7 +68,7 @@ export function resolveDesktopIconPath({
       if (existsSync(candidate)) return candidate;
     }
   }
-  const brandFallback = join(repoRoot, 'workbench', 'assets', 'brand', 'phytory-mark-v2.png');
+  const brandFallback = join(repoRoot, 'workbench', 'assets', 'brand', 'phytory-mark-v3.png');
   return existsSync(brandFallback) ? brandFallback : null;
 }
 

@@ -1,0 +1,36 @@
+/* Shared Phytory 禾络 design tokens — single CSS mirror of .stitch/DESIGN.md */
+@theme {
+  /* Surfaces */
+  --color-paper: #faf9f6;
+  --color-surface: #ffffff;
+  --color-wash: #f2f1ec;
+  --color-line: #e4e2da;
+  --color-line-strong: #cbc8bc;
+
+  /* Ink */
+  --color-ink: #18181b;
+  --color-ink-muted: #52525b;
+  --color-ink-faint: #71717a;
+
+  /* Single Botanical Accent */
+  --color-botanical: #1f5e4b;
+  --color-botanical-hover: #17493a;
+  --color-botanical-tint: #eef5f2;
+  --color-botanical-line: #c6ddd4;
+
+  /* Functional States */
+  --color-status-ok: #1f6e50;
+  --color-status-warn: #9a5b13;
+  --color-status-warn-tint: #fdf6ec;
+  --color-status-danger: #a62626;
+  --color-status-danger-tint: #fdf2f2;
+
+  /* Typography */
+  --font-sans: "Geist", "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "Geist Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+
+  /* Radii (compact research workbench: 6px–10px) */
+  --radius-control: 6px;
+  --radius-card: 10px;
+  --radius-shell: 12px;
+}
