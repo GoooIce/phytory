@@ -921,7 +921,7 @@
   .wb-radial-item {
     @apply pointer-events-none absolute flex flex-col items-center justify-center gap-0.5 whitespace-nowrap border-0 bg-transparent px-2 py-1 text-center text-ink outline-none focus-visible:rounded-[var(--radius-control)] focus-visible:ring-2 focus-visible:ring-white/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-botanical;
     @media (prefers-reduced-motion: no-preference) {
-      transition: transform 150ms cubic-bezier(0.2, 0, 0, 1), color 130ms cubic-bezier(0.2, 0, 0, 1);
+      transition: transform 150ms cubic-bezier(0.2, 0, 0, 1);
     }
   }
 
@@ -949,9 +949,6 @@
 
   .wb-radial-cancel {
     @apply pointer-events-none absolute flex h-[54px] w-[54px] -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center gap-0.5 rounded-full border-0 bg-transparent p-0 text-ink-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
-    @media (prefers-reduced-motion: no-preference) {
-      transition: color 150ms cubic-bezier(0.2, 0, 0, 1);
-    }
   }
 
   .wb-radial-cancel.is-pinned {
