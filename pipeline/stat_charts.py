@@ -575,19 +575,25 @@ def _compute_km_survival(df: pd.DataFrame, req: Mapping[str, Any]) -> tuple[dict
 # 3. ROC / PR / Calibration / DCA / CIC / RCS / Bland-Altman
 # ---------------------------------------------------------------------------
 
-def _fit_logistic_mle(X: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _fit_logistic_mle(
+    X: np.ndarray,
+    y: np.ndarray,
+    *,
+    sample_weight: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
     n, p = X.shape
     X_design = np.column_stack([np.ones(n), X])
     reg = 1e-4
+    sw = np.ones(n, dtype=float) if sample_weight is None else np.asarray(sample_weight, dtype=float)
 
     def neg_ll(beta: np.ndarray) -> float:
         eta = np.clip(X_design @ beta, -30.0, 30.0)
-        return float(np.sum(np.logaddexp(0.0, eta) - y * eta) + 0.5 * reg * np.sum(beta[1:] ** 2))
+        return float(np.sum(sw * (np.logaddexp(0.0, eta) - y * eta)) + 0.5 * reg * np.sum(beta[1:] ** 2))
 
     def grad(beta: np.ndarray) -> np.ndarray:
         eta = np.clip(X_design @ beta, -30.0, 30.0)
         prob = 1.0 / (1.0 + np.exp(-eta))
-        g = X_design.T @ (prob - y)
+        g = X_design.T @ (sw * (prob - y))
         g[1:] += reg * beta[1:]
         return g
 
@@ -595,7 +601,7 @@ def _fit_logistic_mle(X: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndar
     beta = res.x
     eta = np.clip(X_design @ beta, -30.0, 30.0)
     prob = 1.0 / (1.0 + np.exp(-eta))
-    w = np.maximum(prob * (1.0 - prob), 1e-8)
+    w = sw * np.maximum(prob * (1.0 - prob), 1e-8)
     hess = X_design.T @ (X_design * w[:, None]) + np.diag([0.0] + [reg] * p)
     cov = np.linalg.pinv(hess)
     return beta, cov
@@ -605,19 +611,19 @@ def _fit_cox_ph_mle(X: np.ndarray, times: np.ndarray, events: np.ndarray) -> tup
     p = X.shape[1]
     reg = 1e-4
     unique_times = np.unique(times)[::-1]
-    strata: list[tuple[np.ndarray, np.ndarray]] = []
+    time_groups: list[tuple[np.ndarray, np.ndarray]] = []
     for t_u in unique_times:
         at_t = times == t_u
         all_idx = np.flatnonzero(at_t)
         ev_idx = np.flatnonzero(at_t & (events == 1))
-        strata.append((all_idx, ev_idx))
+        time_groups.append((all_idx, ev_idx))
 
     def neg_partial_ll(beta: np.ndarray) -> float:
         eta = np.clip(X @ beta, -20.0, 20.0)
         exp_eta = np.exp(eta)
         risk_sum = 0.0
         ll = 0.0
-        for all_idx, ev_idx in strata:
+        for all_idx, ev_idx in time_groups:
             risk_sum += float(np.sum(exp_eta[all_idx]))
             d = len(ev_idx)
             if d == 0:
@@ -674,14 +680,17 @@ def _oof_logistic_probabilities(
     y: np.ndarray,
     *,
     requested_folds: int = 5,
+    sample_weight: np.ndarray | None = None,
 ) -> tuple[np.ndarray, int]:
     """Compute deterministic stratified K-fold out-of-fold logistic probabilities."""
+    if requested_folds < 2:
+        raise StatChartInputError("cv_folds 必须不少于 2")
     n_pos = int(np.sum(y == 1))
     n_neg = int(np.sum(y == 0))
     max_folds = min(n_pos, n_neg)
     if max_folds < 2:
         raise StatChartInputError("Combined Model 交叉验证（OOF）要求正负类样本数均不少于 2")
-    n_splits = min(max(2, requested_folds), max_folds)
+    n_splits = min(requested_folds, max_folds)
     splitter = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=42)
     oof_prob = np.zeros(len(y), dtype=float)
     for train_idx, val_idx in splitter.split(X, y):
@@ -692,7 +701,8 @@ def _oof_logistic_probabilities(
         sd = np.where(sd > 1e-12, sd, 1.0)
         X_train_std = (X_train - mu) / sd
         X_val_std = (X_val - mu) / sd
-        beta, _ = _fit_logistic_mle(X_train_std, y[train_idx].astype(float))
+        sw_train = sample_weight[train_idx] if sample_weight is not None else None
+        beta, _ = _fit_logistic_mle(X_train_std, y[train_idx].astype(float), sample_weight=sw_train)
         oof_prob[val_idx] = 1.0 / (1.0 + np.exp(-np.clip(beta[0] + X_val_std @ beta[1:], -30.0, 30.0)))
     return oof_prob, n_splits
 
@@ -747,8 +757,14 @@ def _compute_roc_curve(df: pd.DataFrame, req: Mapping[str, Any]) -> tuple[dict[s
     combined_folds: int | None = None
     if len(score_cols) > 1 and bool(req.get("include_combined", False)):
         X_comb = df_eval[score_cols].astype(float).to_numpy()
-        requested_folds = int(req.get("cv_folds") or 5)
-        comb_prob, combined_folds = _oof_logistic_probabilities(X_comb, y, requested_folds=requested_folds)
+        raw_folds = req.get("cv_folds")
+        requested_folds = 5 if raw_folds is None else int(raw_folds)
+        comb_prob, combined_folds = _oof_logistic_probabilities(
+            X_comb,
+            y,
+            requested_folds=requested_folds,
+            sample_weight=weights,
+        )
         eval_cols.append((f"Combined Model ({combined_folds}-fold OOF)", comb_prob))
 
     for col, scores in eval_cols:
@@ -836,7 +852,8 @@ def _ipcw_graf_brier_score(
     g_steps: list[tuple[float, float]] = []
     g_val = 1.0
     for t_c in unique_c_times:
-        n_risk = int(np.sum(times >= t_c))
+        # Standard survival tie convention: events at t_c occur before censorings at t_c.
+        n_risk = int(np.sum((times > t_c) | ((times == t_c) & (cens_events == 1))))
         d_c = int(np.sum((times == t_c) & (cens_events == 1)))
         if n_risk <= 0:
             break
@@ -853,6 +870,8 @@ def _ipcw_graf_brier_score(
         return g
 
     g_horizon = _g_eval(horizon, left_limit=False)
+    if g_horizon <= 0.0:
+        return None
     total = 0.0
     for idx in range(n):
         if case_mask[idx]:
@@ -861,8 +880,6 @@ def _ipcw_graf_brier_score(
                 return None
             total += ((1.0 - float(event_probs[idx])) ** 2) / g_i
         elif ctrl_mask[idx]:
-            if g_horizon <= 0.0:
-                return None
             total += (float(event_probs[idx]) ** 2) / g_horizon
     return total / n
 
@@ -1151,7 +1168,7 @@ def _build_nomogram_design(df: pd.DataFrame, pred_cols: Sequence[str], cat_cols:
         series = df[name]
         is_cat = name in cat_cols or not pd.api.types.is_numeric_dtype(series)
         if is_cat:
-            levels = [str(v) for v in pd.unique(series.dropna())]
+            levels = sorted({str(v) for v in series.dropna()})
             if len(levels) < 2:
                 raise StatChartInputError(f"分类变量 {name} 至少需要 2 个水平")
             indices: list[tuple[str, int]] = []
@@ -1501,10 +1518,11 @@ def run_statistical_chart(
     computed, summary, svg_text = fn(df, request)
     engine_version = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
     packages = _python_packages()
+    resolved_request = {**dict(request), "data_path": str(data_path)}
     script_path, script_text = _write_reproducible_python_script(
         out_dir,
         family,
-        request,
+        resolved_request,
         data_sha256=data_sha256,
         engine_version=engine_version,
         packages=packages,

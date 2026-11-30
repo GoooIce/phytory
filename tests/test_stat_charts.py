@@ -548,6 +548,32 @@ def test_cox_tie_handling_is_row_order_invariant_and_matches_efron(tmp_path: Pat
     )
     assert math.isclose(rcs_orig["summary"]["p_nonlinearity"], rcs_rev["summary"]["p_nonlinearity"], abs_tol=1e-4)
 
+    # Cox nomogram with categorical predictor is also row-order invariant (sorted reference level).
+    df_cat = df.copy()
+    df_cat["stage"] = ["High", "Low", "Low", "High", "Low", "High", "Low", "High"]
+    cat_orig = SC.run_statistical_chart(
+        {
+            "chart_family": "nomogram",
+            "model_type": "cox",
+            "horizons": [2.0],
+            "data_path": str(_write_csv(tmp_path, "cox_cat_orig.csv", df_cat)),
+            "columns": {"time": "time", "event": "event", "predictors": ["x", "stage"]},
+        },
+        output_dir=tmp_path / "out_cat_orig",
+    )
+    cat_rev = SC.run_statistical_chart(
+        {
+            "chart_family": "nomogram",
+            "model_type": "cox",
+            "horizons": [2.0],
+            "data_path": str(_write_csv(tmp_path, "cox_cat_rev.csv", df_cat.iloc[::-1].reset_index(drop=True))),
+            "columns": {"time": "time", "event": "event", "predictors": ["x", "stage"]},
+        },
+        output_dir=tmp_path / "out_cat_rev",
+    )
+    assert cat_orig["analysis_chart"]["model_payload"]["predictors"] == cat_rev["analysis_chart"]["model_payload"]["predictors"]
+    assert cat_orig["analysis_chart"]["model_payload"]["baselineSurvivals"] == cat_rev["analysis_chart"]["model_payload"]["baselineSurvivals"]
+
 
 def test_cox_calibration_brier_uses_graf_ipcw_and_marks_undefined_not_run(tmp_path: Path) -> None:
     # 1. Constant p=0.5 with no censoring and 50% events by horizon=5.0 -> exact Brier = 0.25 (not binned MSE 0.0)
@@ -616,6 +642,51 @@ def test_cox_calibration_brier_uses_graf_ipcw_and_marks_undefined_not_run(tmp_pa
     assert res_undef["summary"]["brier_score"] is None
     assert "not_run" in res_undef["analysis_chart"]["flint_spec"]["chart_spec"]["subtitle"]
 
+    # 4. G(horizon) == 0 alongside earlier events (or tied event+censoring at t_max <= horizon) -> not_run
+    for tag, rows_undef in [
+        ("g0_with_early_event", [
+            {"time": 1.0, "event": 1, "prob": 0.5},
+            {"time": 2.0, "event": 0, "prob": 0.5},
+            {"time": 4.0, "event": 0, "prob": 0.5},
+        ]),
+        ("tied_event_cens_at_tmax", [
+            {"time": 1.0, "event": 1, "prob": 0.5},
+            {"time": 4.0, "event": 1, "prob": 0.5},
+            {"time": 4.0, "event": 0, "prob": 0.5},
+        ]),
+    ]:
+        res_g0 = SC.run_statistical_chart(
+            {
+                "chart_family": "calibration_curve",
+                "model_type": "cox",
+                "horizon": 5.0,
+                "data_path": str(_write_csv(tmp_path, f"cal_{tag}.csv", pd.DataFrame(rows_undef))),
+                "columns": {"time": "time", "event": "event", "prob": "prob"},
+            },
+            output_dir=tmp_path / f"out_{tag}",
+        )
+        assert res_g0["summary"]["brier_status"] == "not_run"
+        assert res_g0["summary"]["brier_score"] is None
+
+    # 5. Tied event + censoring before a later survivor obeys event-before-censoring convention (weights sum to N)
+    df_tied_ec = pd.DataFrame([
+        {"time": 2.0, "event": 1, "prob": 0.5},
+        {"time": 2.0, "event": 0, "prob": 0.5},
+        {"time": 8.0, "event": 1, "prob": 0.5},
+    ])
+    res_tied_ec = SC.run_statistical_chart(
+        {
+            "chart_family": "calibration_curve",
+            "model_type": "cox",
+            "horizon": 5.0,
+            "data_path": str(_write_csv(tmp_path, "cal_tied_ec.csv", df_tied_ec)),
+            "columns": {"time": "time", "event": "event", "prob": "prob"},
+        },
+        output_dir=tmp_path / "out_tied_ec",
+    )
+    assert res_tied_ec["summary"]["brier_status"] == "computed"
+    assert math.isclose(res_tied_ec["summary"]["brier_score"], 0.25, abs_tol=1e-5)
+
 
 def test_roc_combined_model_defaults_off_and_uses_oof_without_noise_overfit(tmp_path: Path) -> None:
     rng = np.random.default_rng(2026)
@@ -676,6 +747,19 @@ def test_roc_combined_model_defaults_off_and_uses_oof_without_noise_overfit(tmp_
             output_dir=tmp_path / "out_roc_tiny",
         )
 
+    # 4. Invalid cv_folds < 2 fails closed rather than silently coercing
+    with pytest.raises(SC.StatChartInputError, match="cv_folds"):
+        SC.run_statistical_chart(
+            {
+                "chart_family": "roc_curve",
+                "include_combined": True,
+                "cv_folds": 0,
+                "data_path": str(csv_path),
+                "columns": {"label": "y", "scores": noise_cols[:2]},
+            },
+            output_dir=tmp_path / "out_roc_bad_folds",
+        )
+
 
 def test_repro_script_pins_metadata_and_fails_closed_on_hash_mismatch(tmp_path: Path) -> None:
     df = pd.DataFrame([
@@ -733,4 +817,34 @@ def test_repro_script_pins_metadata_and_fails_closed_on_hash_mismatch(tmp_path: 
     assert bad_proc.returncode != 0
     assert "data_sha256" in (bad_proc.stderr + bad_proc.stdout)
     assert svg_path.read_text(encoding="utf-8") == "SENTINEL_UNTOUCHED"
+
+    # Relative data_path is resolved into REQUEST so repro script works from another cwd
+    rel_csv = _write_csv(tmp_path, "rel_meta.csv", df)
+    rel_out = tmp_path / "out_repro_rel"
+    other_cwd = tmp_path / "other_cwd"
+    other_cwd.mkdir()
+    prev_cwd = os.getcwd()
+    try:
+        os.chdir(tmp_path)
+        res_rel = SC.run_statistical_chart(
+            {
+                "chart_family": "meta_forest",
+                "mode": "single_rate",
+                "data_path": "rel_meta.csv",
+                "columns": {"label": "study", "events": "events", "n": "n"},
+            },
+            output_dir=rel_out,
+        )
+    finally:
+        os.chdir(prev_cwd)
+    rel_proc = subprocess.run(
+        [sys.executable, res_rel["script_path"]],
+        cwd=str(other_cwd),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert rel_proc.returncode == 0, rel_proc.stderr
+    assert json.loads(rel_proc.stdout)["provenance"]["data_sha256"] == res_rel["analysis_chart"]["provenance"]["data_sha256"]
 
