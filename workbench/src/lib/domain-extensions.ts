@@ -115,6 +115,20 @@ export interface DomainLegacyEntityAlias {
 
 export type DomainCisProvenanceValidator = (value: Record<string, unknown>) => boolean;
 
+export interface DomainComposedViewBlockDescriptor {
+  extensionType: string;
+  label: string;
+  component: ComponentType<{
+    id: string;
+    kind: string;
+    title?: string;
+    markdown?: string;
+    source?: unknown;
+    payload?: unknown;
+    readOnly?: boolean;
+  }>;
+}
+
 export interface DomainExtensionDescriptor {
   id: string;
   name?: string;
@@ -128,6 +142,7 @@ export interface DomainExtensionDescriptor {
   researchExample?: DomainResearchExampleDescriptor;
   legacyEntityAliases?: readonly DomainLegacyEntityAlias[];
   cisProvenanceValidator?: DomainCisProvenanceValidator;
+  composedViewBlocks?: readonly DomainComposedViewBlockDescriptor[];
 }
 
 export interface DomainExtensionRegistryApi {
@@ -146,6 +161,7 @@ export interface DomainExtensionRegistryApi {
   getDomainPredictionPolicy: () => DomainPredictionPolicyDescriptor | null;
   getDomainResearchExample: () => DomainResearchExampleDescriptor | null;
   getDomainCisProvenanceValidator: () => DomainCisProvenanceValidator | null;
+  getDomainComposedViewBlocks: () => readonly DomainComposedViewBlockDescriptor[];
   hydrateDomainExtensionsFromHost: () => Promise<readonly DomainExtensionDescriptor[]>;
 }
 
@@ -337,9 +353,25 @@ export function getDomainResearchExample(): DomainResearchExampleDescriptor | nu
 
 export function getDomainCisProvenanceValidator(): DomainCisProvenanceValidator | null {
   for (const ext of registeredExtensions) {
-    if (typeof ext.cisProvenanceValidator === 'function') return ext.cisProvenanceValidator;
+    if (typeof ext.cisProvenanceValidator === 'function') {
+      return ext.cisProvenanceValidator;
+    }
   }
   return null;
+}
+
+export function getDomainComposedViewBlocks(): readonly DomainComposedViewBlockDescriptor[] {
+  const list: DomainComposedViewBlockDescriptor[] = [];
+  for (const ext of registeredExtensions) {
+    if (Array.isArray(ext.composedViewBlocks)) {
+      list.push(...ext.composedViewBlocks);
+    }
+  }
+  return list;
+}
+
+export function useDomainComposedViewBlocks(): readonly DomainComposedViewBlockDescriptor[] {
+  return useSyncExternalStore(subscribe, getDomainComposedViewBlocks, getDomainComposedViewBlocks);
 }
 
 export const domainExtensionRegistryApi: DomainExtensionRegistryApi = Object.freeze({
@@ -358,6 +390,7 @@ export const domainExtensionRegistryApi: DomainExtensionRegistryApi = Object.fre
   getDomainPredictionPolicy,
   getDomainResearchExample,
   getDomainCisProvenanceValidator,
+  getDomainComposedViewBlocks,
   hydrateDomainExtensionsFromHost,
 });
 

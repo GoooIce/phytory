@@ -3,6 +3,7 @@ import test from 'node:test'
 import {
   CANVAS_PREDICTION_SCHEMA,
   CANVAS_VIEW_PRESETS,
+  COMPOSED_VIEW_BLOCK_KINDS,
   canvasPredictionReadsCondition,
   createPredictionPolicy,
   readCanvasPrediction,
@@ -13,6 +14,7 @@ import { apply as applyCanvasView, name as canvasViewPluginName } from '../src/c
 
 test('readCanvasViewDeclaration preserves valid declarations and rejects malformed or scientific fields', () => {
   assert.ok(CANVAS_VIEW_PRESETS.includes('ResearchScope'))
+  assert.equal(COMPOSED_VIEW_BLOCK_KINDS.length, 7)
   const valid = {
     view_id: 'view-1',
     layout: 'row',
@@ -22,6 +24,13 @@ test('readCanvasViewDeclaration preserves valid declarations and rejects malform
       { id: 'reading', kind: 'reading', source: { type: 'verification' }, actions: ['select_pair'] },
       { id: 'status', kind: 'status' },
       { id: 'preset', kind: 'preset', source: { type: 'node', node_id: 'n-1' }, preset: 'ResearchScope' },
+      { id: 'b-summary', kind: 'summary', source: { type: 'inline' }, title: 'Summary Block', markdown: 'Hello summary' },
+      { id: 'b-table', kind: 'table', source: { type: 'node', node_id: 'n-2' }, title: 'Table Block' },
+      { id: 'b-chart', kind: 'chart', source: { type: 'inline' } },
+      { id: 'b-checklist', kind: 'checklist', source: { type: 'inline' } },
+      { id: 'b-source', kind: 'source', source: { type: 'inline' } },
+      { id: 'b-brief', kind: 'delivery_brief', source: { type: 'inline' } },
+      { id: 'b-ext', kind: 'extension', source: { type: 'inline' }, extension_type: 'custom_widget', title: 'Custom Widget' },
     ],
   }
   assert.equal(readCanvasViewDeclaration(valid), valid)
@@ -34,6 +43,8 @@ test('readCanvasViewDeclaration preserves valid declarations and rejects malform
     { ...valid, text: 'scientific claim' },
     { ...valid, components: [{ id: 'a', kind: 'quote', source: { type: 'request' }, actions: ['draft_verification'] }] },
     { ...valid, components: [{ id: 'a', kind: 'preset', source: { type: 'request' }, preset: 'UnknownPreset' }] },
+    { ...valid, components: [{ id: 'a', kind: 'extension', source: { type: 'inline' } }] }, // missing extension_type
+    { ...valid, components: [{ id: 'a', kind: 'summary', source: { type: 'inline' }, title: '' }] }, // empty title
   ]) {
     assert.equal(readCanvasViewDeclaration(bad), null)
   }

@@ -1,13 +1,18 @@
 export type CanvasViewSource = { type: 'node'; node_id: string }
+  | { type: 'inline' }
   | { type: 'publication' | 'prediction'; call_id: string }
   | { type: 'verification' | 'request' };
 export type CanvasViewPreset = 'ResearchScope' | 'ResearchProgress' | 'EvidenceLocator' | 'ResearchFigure' | 'ResearchQuestions'
   | 'EvidenceSpecimen' | 'InvestigationPreview';
 export type CanvasViewAction = 'source' | 'select_pair' | 'quote' | 'draft_verification';
-export type CanvasViewComponent = { id: string; actions?: CanvasViewAction[] } & (
+export type ComposedViewBlockKind = 'summary' | 'table' | 'chart' | 'checklist' | 'source' | 'delivery_brief' | 'extension';
+export const COMPOSED_VIEW_BLOCK_KINDS: readonly ComposedViewBlockKind[];
+export type CanvasViewComponent = { id: string; actions?: CanvasViewAction[]; title?: string; markdown?: string; payload?: unknown } & (
   | { kind: 'criterion' | 'quote' | 'reading' | 'answer' | 'source' | 'figure'; source: CanvasViewSource }
   | { kind: 'status'; source?: CanvasViewSource }
   | { kind: 'preset'; source: CanvasViewSource; preset?: CanvasViewPreset }
+  | { kind: 'summary' | 'table' | 'chart' | 'checklist' | 'source' | 'delivery_brief'; source?: CanvasViewSource }
+  | { kind: 'extension'; source?: CanvasViewSource; extension_type: string }
 );
 export interface CanvasViewDeclaration {
   view_id: string;

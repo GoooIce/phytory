@@ -2,8 +2,9 @@ import { useRef, useState } from 'react';
 import { updateCanvasProject, useWorkbench } from '../store.ts';
 import { canvasViewEditMatches, canvasViewOrder, editCanvasView, savedCanvasView, uniqueCanvasViewNode, type SavedCanvasView } from '../lib/canvas-composed-view.ts';
 
-const componentLabels = {
-  criterion: '判据', quote: '原文', reading: '读数', answer: '回答', source: '出处',
+const componentLabels: Record<string, string> = {
+  summary: '摘要', table: '表格', chart: '图表', checklist: '清单', source: '引用出处', delivery_brief: '交付证据摘要', extension: '扩展块',
+  criterion: '判据', quote: '原文', reading: '读数', answer: '回答',
   figure: '图形', status: '状态', preset: '研究组件',
 };
 
