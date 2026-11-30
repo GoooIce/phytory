@@ -42,7 +42,7 @@ function makeSourceNode(id: string): WorkbenchNode {
   };
 }
 
-test('detectDirectHandoffOrWaitWhatCommand recognizes /wait-what, /handoff, /claude-handoff, and /chief-of-staff', () => {
+test('detectDirectHandoffOrWaitWhatCommand recognizes canonical commands and rejects the retired handoff alias', () => {
   assert.deepEqual(detectDirectHandoffOrWaitWhatCommand('/wait-what 什么是验证接缝'), {
     command: 'wait-what',
     arg: '什么是验证接缝',
@@ -55,10 +55,7 @@ test('detectDirectHandoffOrWaitWhatCommand recognizes /wait-what, /handoff, /cla
     command: 'handoff',
     arg: '准备进入规格冻结',
   });
-  assert.deepEqual(detectDirectHandoffOrWaitWhatCommand('/claude-handoff 导出给外部窗口'), {
-    command: 'handoff',
-    arg: '导出给外部窗口',
-  });
+  assert.equal(detectDirectHandoffOrWaitWhatCommand('/claude-handoff 导出给外部窗口'), null);
   assert.deepEqual(detectDirectHandoffOrWaitWhatCommand('/chief-of-staff 统筹当前课题'), {
     command: 'chief-of-staff',
     arg: '统筹当前课题',

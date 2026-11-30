@@ -210,7 +210,7 @@ export function groupAndFilterSlashSkills(
   }
 
   // Optionally merge full metadata catalog entries (used by ResearchCanvasDraftInput so all
-  // 35 methodology + 5 research-action + domain skills are always discoverable by metadata)
+  // 34 methodology + 5 research-action + domain skills are always discoverable by metadata)
   if (options.includeCatalogDefaults === true) {
     for (const entry of effectiveCatalog) {
       if (seen.has(entry.name)) continue;

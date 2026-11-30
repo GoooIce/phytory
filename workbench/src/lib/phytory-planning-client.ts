@@ -8,10 +8,8 @@
 import {
   DOMAIN_DOC_API_BASE,
   type DomainDocConflict,
-  type DomainDocDiff,
   type DomainDocProposal,
   type DomainDocReceipt,
-  type GlossaryTermEntry,
 } from '../../../packages/workbench-protocols/src/phytory-domain-docs.mjs';
 import {
   WAYFINDER_API_BASE,
@@ -82,50 +80,6 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 // ── Domain Docs API (`/thoughtdag/api/phytory/domain-docs/*`) ─────────
-
-export interface DomainDocsInspection {
-  workspaceId: string;
-  workspacePath: string;
-  hasGlossary: boolean;
-  glossaryTerms: GlossaryTermEntry[];
-  adrs: Array<{
-    fileName: string;
-    relativePath: string;
-    number: number | null;
-    slug: string;
-    title: string;
-    status: string;
-    supersedes: string | null;
-    supersededBy: string | null;
-  }>;
-  receipts: DomainDocReceipt[];
-}
-
-export async function inspectDomainDocsApi(
-  workspaceId: string,
-  filters?: { nodeId?: string; sessionId?: string },
-): Promise<DomainDocsInspection> {
-  const params = new URLSearchParams({ workspaceId });
-  if (filters?.nodeId) params.set('nodeId', filters.nodeId);
-  if (filters?.sessionId) params.set('sessionId', filters.sessionId);
-  return requestJson<DomainDocsInspection>(`${DOMAIN_DOC_API_BASE}?${params.toString()}`);
-}
-
-export async function checkDomainDocProposalApi(
-  workspaceId: string,
-  proposal: DomainDocProposal,
-): Promise<{
-  ok: boolean;
-  hasConflict: boolean;
-  conflicts: DomainDocConflict[];
-  targetPath: string;
-  previewDiff: DomainDocDiff;
-}> {
-  return requestJson(`${DOMAIN_DOC_API_BASE}/check`, {
-    method: 'POST',
-    body: JSON.stringify({ workspaceId, proposal }),
-  });
-}
 
 export async function applyDomainDocProposalApi(
   workspaceId: string,
@@ -227,21 +181,4 @@ export async function dispatchWayfinderResearchApi(
     method: 'POST',
     body: JSON.stringify({ workspaceId, ...(prompt ? { prompt } : {}) }),
   });
-}
-
-export interface WayfinderTrackedJob {
-  jobId: string;
-  workItemId: string;
-  effortId: string | null;
-  effortSlug: string;
-  status: string;
-  researchPath: string | null;
-  error: string | null;
-}
-
-export async function fetchWayfinderJobsApi(
-  effortSlug?: string,
-): Promise<{ jobs: WayfinderTrackedJob[] }> {
-  const qs = effortSlug ? `?${new URLSearchParams({ effortSlug }).toString()}` : '';
-  return requestJson(`${WAYFINDER_API_BASE}/jobs${qs}`);
 }

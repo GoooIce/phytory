@@ -131,20 +131,15 @@ export async function continueHandoffInAppApi(input: {
   });
 }
 
-export async function listHandoffPacketsApi(workspaceId: string): Promise<{ items: HandoffPacket[] }> {
-  const qs = new URLSearchParams({ workspaceId }).toString();
-  return requestHandoffJson<{ items: HandoffPacket[] }>(`/list?${qs}`);
-}
-
 export type DirectSlashCommandMatch =
   | { command: 'wait-what'; arg: string }
   | { command: 'handoff'; arg: string }
   | { command: 'chief-of-staff'; arg: string };
 
-/** Recognize direct Ticket #48 slash invocations (including absorbed `/claude-handoff`). */
+/** Recognize canonical direct Ticket #48 slash invocations. */
 export function detectDirectHandoffOrWaitWhatCommand(text: string): DirectSlashCommandMatch | null {
   const trimmed = typeof text === 'string' ? text.trim() : '';
-  const match = /^\/(wait-what|handoff|claude-handoff|chief-of-staff)(?:\s+([\s\S]*))?$/i.exec(trimmed);
+  const match = /^\/(wait-what|handoff|chief-of-staff)(?:\s+([\s\S]*))?$/i.exec(trimmed);
   if (!match) return null;
   const rawCmd = match[1]!.toLowerCase();
   const arg = (match[2] ?? '').trim();

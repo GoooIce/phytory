@@ -433,7 +433,7 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
       return;
     }
 
-    // `/handoff` (and absorbed `/claude-handoff`): works with bound workspace (`.phytory/runtime/handoffs/`) or unbound (`$TMPDIR`).
+    // `/handoff`: works with bound workspace (`.phytory/runtime/handoffs/`) or unbound (`$TMPDIR`).
     if (directCmd?.command === 'handoff') {
       flight.current = true; setBusy(true); setError(null);
       try {

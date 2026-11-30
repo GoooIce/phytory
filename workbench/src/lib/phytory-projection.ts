@@ -89,10 +89,6 @@ export function isProvenanceEdge(edge: WorkbenchEdge): boolean {
   return edge.data.edgeRole === 'provenance';
 }
 
-export function isThoughtEdge(edge: WorkbenchEdge): boolean {
-  return !isWorkDependencyEdge(edge) && !isProvenanceEdge(edge);
-}
-
 function emptyBaseData(kind: WorkbenchNodeData['kind'], isCollapsed = false): WorkbenchNodeData {
   return {
     kind,

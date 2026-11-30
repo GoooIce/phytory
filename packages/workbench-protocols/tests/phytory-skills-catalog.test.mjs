@@ -19,10 +19,10 @@ import {
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
-test('catalog includes all 35 upstream methodology skills plus 5 base research-action skills with zero HL/ask-hl/misc leakage', () => {
-  assert.equal(PHYTORY_METHODOLOGY_SKILLS.length, 35);
+test('catalog includes 34 methodology skills plus 5 base research-action skills with zero HL/ask-hl/misc leakage', () => {
+  assert.equal(PHYTORY_METHODOLOGY_SKILLS.length, 34);
   assert.equal(PHYTORY_RESEARCH_ACTION_SKILLS.length, 5);
-  assert.equal(PHYTORY_SKILLS_CATALOG.length, 40);
+  assert.equal(PHYTORY_SKILLS_CATALOG.length, 39);
 
   const names = new Set();
   for (const skill of PHYTORY_SKILLS_CATALOG) {
@@ -38,10 +38,9 @@ test('catalog includes all 35 upstream methodology skills plus 5 base research-a
     assert.equal(names.has(excluded), false, `excluded misc skill must not enter catalog: ${excluded}`);
   }
 
-  // claude-handoff is accounted for in the 35 upstream skills as absorbed into handoff
-  const claudeHandoff = getPhytorySkillMetadata('claude-handoff');
-  assert.equal(claudeHandoff?.absorbedInto, 'handoff');
-  assert.equal(claudeHandoff?.hiddenFromMenu, true);
+  assert.equal(getPhytorySkillMetadata('claude-handoff'), undefined);
+  assert.equal(buildEffectiveSkillsCatalog({ includeHidden: true })
+    .some((skill) => skill.name === 'claude-handoff'), false);
 
   // Core research-action invocation policies match Spec #33
   assert.equal(getPhytorySkillMetadata('flint-charts')?.invocationPolicy, 'composable');

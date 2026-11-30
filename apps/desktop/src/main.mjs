@@ -1,7 +1,7 @@
 /**
  * First-party Phytory Electron 44 desktop shell (ADR 0039 / ADR 0040).
  * Single main window with native OS titlebar, isolated data dirs, OS credential vault,
- * privileged phytory-app:// protocol proxy, and pluggable D6/D7 extension hooks.
+ * privileged phytory-app:// protocol proxy, domain packs, and updater lifecycle.
  */
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
@@ -23,7 +23,6 @@ import {
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import { CredentialVault, CredentialVaultUnavailableError } from './credential-vault.mjs';
 import { createDomainPackController } from './domain-packs/index.mjs';
-import { createExtensionHooks } from './extension-hooks.mjs';
 import { DesktopHostSupervisor, locateDshNodeModules } from './host-supervisor.mjs';
 import { buildDesktopMenuTemplate } from './menu.mjs';
 import { resolveDesktopPaths } from './paths.mjs';
@@ -84,9 +83,10 @@ export function isAllowedOriginSender(event, mainWindow) {
 }
 
 export function startDesktopApp({
-  hooks = createExtensionHooks(),
+  domainPackController = null,
+  updaterController = null,
+  electron = require('electron'),
 } = {}) {
-  const electron = require('electron');
   const {
     app,
     BrowserWindow,
@@ -132,53 +132,49 @@ export function startDesktopApp({
   let pythonRuntime = null;
   let recoveryContext = null;
 
-  if (!hooks.getDomainPackController()) {
-    hooks.registerDomainPackController(createDomainPackController({ dirs }));
-  }
-  if (!hooks.getUpdaterController()) {
+  domainPackController ??= createDomainPackController({ dirs });
+  if (!updaterController) {
     const buildMeta = readBuildMetadata();
     const inferredChannel = app.getVersion().includes('-') ? 'beta' : 'stable';
-    hooks.registerUpdaterController(
-      createUpdaterController({
-        ...(buildMeta.signingMode ? { signingMode: buildMeta.signingMode } : {}),
-        defaultChannel: buildMeta.updateChannel || inferredChannel,
-        openExternal: (targetUrl) => shell.openExternal(targetUrl),
-        onInstallHandoff: async ({ downloadedPath, signingMode } = {}) => {
-          quitting = true;
-          skipQuitConfirmation = true;
-          await hooks.stopDomainSidecars();
-          await hostSupervisor?.stop();
-          hooks.getUpdaterController()?.dispose?.();
-          if (downloadedPath && existsSync(downloadedPath)) {
-            if (process.platform === 'win32') {
-              const child = spawn(downloadedPath, ['/S'], {
-                detached: true,
-                stdio: 'ignore',
-                windowsHide: false,
-              });
-              child.unref();
-            } else if (process.platform === 'darwin' && signingMode !== 'mac-adhoc') {
-              void shell.openPath(downloadedPath);
-            }
+    updaterController = createUpdaterController({
+      ...(buildMeta.signingMode ? { signingMode: buildMeta.signingMode } : {}),
+      defaultChannel: buildMeta.updateChannel || inferredChannel,
+      openExternal: (targetUrl) => shell.openExternal(targetUrl),
+      onInstallHandoff: async ({ downloadedPath, signingMode } = {}) => {
+        quitting = true;
+        skipQuitConfirmation = true;
+        await domainPackController.stopAllSidecars?.();
+        await hostSupervisor?.stop();
+        updaterController?.dispose?.();
+        if (downloadedPath && existsSync(downloadedPath)) {
+          if (process.platform === 'win32') {
+            const child = spawn(downloadedPath, ['/S'], {
+              detached: true,
+              stdio: 'ignore',
+              windowsHide: false,
+            });
+            child.unref();
+          } else if (process.platform === 'darwin' && signingMode !== 'mac-adhoc') {
+            void shell.openPath(downloadedPath);
           }
-          app.quit();
-        },
-        onStateChanged: (nextState) => {
-          if (!mainWindow || mainWindow.isDestroyed()) return;
-          mainWindow.webContents.send(DESKTOP_PRELOAD_CHANNELS.UPDATER_STATE_CHANGED, nextState);
-          if (nextState?.phase === 'recovery_window' && nextState.recoveryWindow) {
-            const rw = nextState.recoveryWindow;
-            recoveryContext = {
-              title: rw.title || '升级启动恢复窗口已触发',
-              detail: `检测到 v${rw.failedVersion} 连续 ${rw.bootAttempts} 次未就绪，已保护原有数据目录。`,
-              summary: `可进入安全模式、恢复迁移前快照或下载上一稳定版 v${rw.previousVersion}。`,
-              downloadUrl: rw.downloadUrl || null,
-            };
-            void mainWindow.loadURL(`${DESKTOP_SHELL_ORIGIN}/recovery.html`);
-          }
-        },
-      }),
-    );
+        }
+        app.quit();
+      },
+      onStateChanged: (nextState) => {
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+        mainWindow.webContents.send(DESKTOP_PRELOAD_CHANNELS.UPDATER_STATE_CHANGED, nextState);
+        if (nextState?.phase === 'recovery_window' && nextState.recoveryWindow) {
+          const rw = nextState.recoveryWindow;
+          recoveryContext = {
+            title: rw.title || '升级启动恢复窗口已触发',
+            detail: `检测到 v${rw.failedVersion} 连续 ${rw.bootAttempts} 次未就绪，已保护原有数据目录。`,
+            summary: `可进入安全模式、恢复迁移前快照或下载上一稳定版 v${rw.previousVersion}。`,
+            downloadUrl: rw.downloadUrl || null,
+          };
+          void mainWindow.loadURL(`${DESKTOP_SHELL_ORIGIN}/recovery.html`);
+        }
+      },
+    });
   }
 
   app.on('second-instance', () => {
@@ -220,7 +216,7 @@ export function startDesktopApp({
     await mkdir(dirs.dshHomeDir, { recursive: true, mode: 0o700 });
     await mkdir(dirs.logsDir, { recursive: true, mode: 0o700 });
 
-    const updaterPrecheck = await hooks.runUpdaterBootPrecheck({
+    const updaterPrecheck = await updaterController.evaluateBoot?.({
       dirs,
       appVersion: app.getVersion(),
       safeMode,
@@ -236,7 +232,7 @@ export function startDesktopApp({
     await inspectDataCompatibility({ dirs });
     await maybeCreatePreMigrationSnapshot({ dirs, appVersion: app.getVersion() });
 
-    await hooks.runDomainPackBootPrecheck({
+    await domainPackController.prepareForBoot?.({
       dirs,
       appVersion: app.getVersion(),
       safeMode: effectiveSafeMode,
@@ -264,7 +260,7 @@ export function startDesktopApp({
       throw new Error('Could not locate bundled or cached @deepseek-ai/dsh runtime');
     }
 
-    const packContribution = hooks.getDomainPackOverlayContribution();
+    const packContribution = domainPackController.getOverlayContribution?.() ?? { domainExtensions: [], extraPatches: [] };
     const stagedPluginPath = join(REPO_ROOT, 'workbench', 'dsh', 'index.mjs');
     const useRepoRoot = !app.isPackaged || existsSync(stagedPluginPath);
     const effectiveRepoRoot = useRepoRoot ? REPO_ROOT : process.resourcesPath;
@@ -295,7 +291,6 @@ export function startDesktopApp({
       credentialVault,
     });
 
-    const updaterController = hooks.getUpdaterController();
     if (updaterController?.attachHostSupervisor) {
       updaterController.attachHostSupervisor(hostSupervisor);
     }
@@ -305,7 +300,7 @@ export function startDesktopApp({
     hostSession = { baseUrl: ready.baseUrl, cookie };
 
     // Start enabled domain pack Python sidecars non-blockingly (failures circuit-break without blocking canvas)
-    await hooks.getDomainPackController()?.startSidecars?.({ pythonRuntime, hostSupervisor });
+    await domainPackController?.startSidecars?.({ pythonRuntime, hostSupervisor });
 
     if (updaterController?.onHostReady) {
       await updaterController.onHostReady();
@@ -318,7 +313,7 @@ export function startDesktopApp({
     if (mainWindow && !mainWindow.isDestroyed()) {
       await mainWindow.loadURL(`${DESKTOP_SHELL_ORIGIN}/loading.html`);
     }
-    await hooks.stopDomainSidecars();
+    await domainPackController.stopAllSidecars?.();
     if (hostSupervisor) {
       await hostSupervisor.stop();
       hostSupervisor = null;
@@ -411,7 +406,6 @@ export function startDesktopApp({
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RECOVERY_OPEN_DOWNLOAD_PAGE, async (event, rawUrl) => {
       if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
-      const updaterController = hooks.getUpdaterController();
       if (updaterController?.openWhitelistedUrl) {
         return updaterController.openWhitelistedUrl(rawUrl);
       }
@@ -465,7 +459,7 @@ export function startDesktopApp({
     for (const [channel, method] of domainPackChannels) {
       ipcMain.handle(channel, async (event, arg) => {
         if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
-        const ctrl = hooks.getDomainPackController();
+        const ctrl = domainPackController;
         if (!ctrl || typeof ctrl[method] !== 'function') {
           return { ok: false, error: 'Domain pack controller not attached' };
         }
@@ -475,7 +469,7 @@ export function startDesktopApp({
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_IMPORT, async (event, arg) => {
       if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
-      const ctrl = hooks.getDomainPackController();
+      const ctrl = domainPackController;
       if (!ctrl) return { ok: false, error: 'Domain pack controller not attached' };
       let archivePath = arg?.archivePath;
       if (!archivePath) {
@@ -496,7 +490,7 @@ export function startDesktopApp({
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_BIND_DATASET, async (event, arg) => {
       if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
-      const ctrl = hooks.getDomainPackController();
+      const ctrl = domainPackController;
       if (!ctrl) return { ok: false, error: 'Domain pack controller not attached' };
       let directoryPath = arg?.directoryPath;
       if (!directoryPath) {
@@ -526,7 +520,7 @@ export function startDesktopApp({
     for (const [channel, method] of updaterChannels) {
       ipcMain.handle(channel, async (event, arg) => {
         if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
-        const ctrl = hooks.getUpdaterController();
+        const ctrl = updaterController;
         if (!ctrl || typeof ctrl[method] !== 'function') {
           return { ok: false, error: 'Updater controller not attached' };
         }
@@ -605,7 +599,6 @@ export function startDesktopApp({
     if (quitting) return;
     event.preventDefault();
 
-    const updaterController = hooks.getUpdaterController();
     if (updaterController?.isInSafeWindow?.()) {
       const { response } = await dialog.showMessageBox(mainWindow ?? undefined, {
         type: 'question',
@@ -620,7 +613,7 @@ export function startDesktopApp({
       await updaterController.respondExplicitQuit?.(choice);
       quitting = true;
       skipQuitConfirmation = true;
-      await hooks.stopDomainSidecars();
+      await domainPackController.stopAllSidecars?.();
       await hostSupervisor?.stop();
       app.quit();
       return;
@@ -646,9 +639,9 @@ export function startDesktopApp({
     }
 
     quitting = true;
-    await hooks.stopDomainSidecars();
+    await domainPackController.stopAllSidecars?.();
     await hostSupervisor?.stop();
-    hooks.getUpdaterController()?.dispose?.();
+    updaterController?.dispose?.();
     skipQuitConfirmation = true;
     app.quit();
   });
@@ -713,7 +706,7 @@ export function startDesktopApp({
       createDesktopProtocolHandler({
         shellDir: join(APP_ROOT, 'shell'),
         getHostSession: () => hostSession,
-        resolveDomainPackAsset: (packId, relPath) => hooks.resolveDomainPackAsset(packId, relPath),
+        resolveDomainPackAsset: (packId, relPath) => domainPackController.resolvePanelAsset?.(packId, relPath) ?? null,
       }),
     );
 
@@ -727,7 +720,7 @@ export function startDesktopApp({
         });
       },
       onCheckForUpdates: () => {
-        void hooks.getUpdaterController()?.check?.({ manual: true });
+        void updaterController?.check?.({ manual: true });
       },
       onOpenDataDir: () => {
         void shell.openPath(dirs.dataDir);
@@ -768,7 +761,7 @@ export function startDesktopApp({
         await mainWindow.loadURL(`${DESKTOP_APP_ORIGIN}/`);
       }
     } catch (error) {
-      const failRes = await hooks.getUpdaterController()?.onHostBootFailure?.(
+      const failRes = await updaterController?.onHostBootFailure?.(
         error instanceof Error ? error.message : String(error),
       ).catch(() => null);
       const rw = error?.recoveryWindow || failRes?.recoveryWindow || null;

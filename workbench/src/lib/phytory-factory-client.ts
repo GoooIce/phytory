@@ -254,23 +254,6 @@ export async function exportFactoryExternalExecutorApi(input: {
   });
 }
 
-export async function instantiatePackFactoryTemplateApi(input: {
-  workspaceId: string;
-  packId: string;
-  template: DomainPackFactoryTemplate;
-  overrides?: Record<string, unknown>;
-}): Promise<{
-  factory: FactoryBlueprintCardState;
-  autoActivated: false;
-  boundarySummary: FactoryActivationBoundarySummary;
-  bgGuardState: BackgroundGuardState;
-}> {
-  return requestFactoryJson('/templates/instantiate', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  });
-}
-
 export function isFactoryPipelineCanvasNode(node: WorkbenchNode): boolean {
   return Boolean(node.data.factoryPipeline || isFactoryBlueprintNodeId(node.id));
 }

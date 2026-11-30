@@ -17,7 +17,6 @@ import {
   isPeriodicLoopNodeId,
   type DomainPackLoopTemplate,
   type LoopActivationBoundarySummary,
-  type LoopMissedScheduleDigest,
   type PeriodicLoopCardState,
   type PeriodicLoopCheckpointPolicy,
   type PeriodicLoopTriggerType,
@@ -190,21 +189,6 @@ export async function triggerLoopApi(input: {
   });
 }
 
-export async function reconcileMissedLoopsApi(input: {
-  workspaceId: string;
-  appClosedAtMs?: number;
-  nowMs?: number;
-}): Promise<{
-  digests: LoopMissedScheduleDigest[];
-  autoCatchUpTriggered: 0;
-  loops: PeriodicLoopCardState[];
-}> {
-  return requestLoopsJson('/reconcile-missed', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  });
-}
-
 export async function resolveMissedLoopDigestApi(input: {
   workspaceId: string;
   loopId: string;
@@ -220,22 +204,6 @@ export async function resolveMissedLoopDigestApi(input: {
       workspaceId: input.workspaceId,
       action: input.action,
     }),
-  });
-}
-
-export async function instantiatePackLoopTemplateApi(input: {
-  workspaceId: string;
-  packId: string;
-  template: DomainPackLoopTemplate;
-  overrides?: Record<string, unknown>;
-}): Promise<{
-  loop: PeriodicLoopCardState;
-  autoActivated: false;
-  boundarySummary: LoopActivationBoundarySummary;
-}> {
-  return requestLoopsJson('/templates/instantiate', {
-    method: 'POST',
-    body: JSON.stringify(input),
   });
 }
 

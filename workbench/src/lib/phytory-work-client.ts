@@ -13,16 +13,6 @@ import {
   type WorkItemState,
 } from '../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
 
-export interface PhytoryWorkspaceStatus {
-  workspaceId: string;
-  workspacePath: string;
-  initialized: boolean;
-  isGitRepo: boolean;
-  gitHead: string | null;
-  hasGlossary: boolean;
-  hasAdrDir: boolean;
-}
-
 export class PhytoryApiError extends Error {
   readonly status: number;
   readonly code?: string;
@@ -53,11 +43,6 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     throw new PhytoryApiError(response.status, message, code, payload ?? undefined);
   }
   return payload as T;
-}
-
-export async function fetchPhytoryStatus(workspaceId: string): Promise<PhytoryWorkspaceStatus> {
-  const qs = new URLSearchParams({ workspaceId }).toString();
-  return requestJson<PhytoryWorkspaceStatus>(`/status?${qs}`);
 }
 
 export async function initPhytoryWorkspaceApi(workspaceId: string): Promise<PhytoryWorkspaceSnapshot> {

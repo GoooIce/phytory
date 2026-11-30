@@ -9,8 +9,6 @@ import {
   type CandidateBeat,
   type CandidateBeatRound,
   type ConceptGroundingLedger,
-  type PaperDraftGateVerdict,
-  type PaperDraftUpstreamSource,
   type WritingParagraph,
   type WritingRuntimeState,
 } from '../../../packages/workbench-protocols/src/phytory-writing-contract.mjs';
@@ -90,29 +88,6 @@ export async function fetchWritingState(
   return requestWritingJson(`/state?${qs}`);
 }
 
-export async function initWritingProjectApi(input: {
-  workspaceId: string;
-  slug: string;
-  title?: string;
-  fragmentsPath?: string;
-  draftPath?: string;
-  prerequisites?: string[];
-  introduced?: string[];
-  leadingWord?: string;
-  initialFragment?: string;
-  initialDraft?: string;
-}): Promise<{
-  workspaceId: string;
-  runtimeState: WritingRuntimeState;
-  fragments: WritingDocumentSnapshot;
-  draft: WritingDocumentSnapshot;
-}> {
-  return requestWritingJson('/init', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  });
-}
-
 export async function writeWritingDocumentApi(input: {
   workspaceId: string;
   slug: string;
@@ -145,22 +120,6 @@ export async function gatherWritingFragmentsApi(input: {
   runtimeState: WritingRuntimeState;
 }> {
   return requestWritingJson('/gather', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  });
-}
-
-export async function proposeWritingBeatsApi(input: {
-  workspaceId: string;
-  slug: string;
-  conceptGrounding?: ConceptGroundingLedger;
-  candidates: Array<Partial<CandidateBeat>>;
-}): Promise<{
-  workspaceId: string;
-  round: CandidateBeatRound;
-  runtimeState: WritingRuntimeState;
-}> {
-  return requestWritingJson('/beats/propose', {
     method: 'POST',
     body: JSON.stringify(input),
   });
@@ -201,23 +160,6 @@ export async function updateWritingGroundingApi(input: {
 }> {
   return requestWritingJson('/grounding', {
     method: 'PATCH',
-    body: JSON.stringify(input),
-  });
-}
-
-export async function checkPaperDraftGateApi(input: {
-  workspaceId: string;
-  claimSensitive?: boolean;
-  upstreamSources: PaperDraftUpstreamSource[];
-  draftMarkdown?: string;
-  humanizedMarkdown?: string;
-}): Promise<{
-  workspaceId: string;
-  gate: PaperDraftGateVerdict;
-  deliverables: { ok: boolean; missingGates: string[]; enforcedGates: string[] } | null;
-}> {
-  return requestWritingJson('/paper-draft-gate', {
-    method: 'POST',
     body: JSON.stringify(input),
   });
 }

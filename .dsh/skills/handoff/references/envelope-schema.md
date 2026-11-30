@@ -5,7 +5,7 @@
 - `id`：交接包短标识（如 `ho-a1b2c3d4`）。
 - `schema_version`：固定为 `phytory-handoff/1`。
 - `storage_tier`：`runtime`（默认 `.phytory/runtime/handoffs/`）、`artifact`（显式归档到 `.phytory/artifacts/handoffs/`）或 `tmpdir`（未绑定工作区或导出副本）。
-- `Suggested skills`：至少 1 项规范禾络技能名称及原因；历史上提及 `claude-handoff` 时统一归一化为 `handoff`。
+- `Suggested skills`：至少 1 项规范禾络技能名称及原因；跨会话与跨工具交接统一使用 `handoff`。
 - `Context Pointers`：稀疏指针列表（`work-item`、`wiki`、`file`、`node`、`session`、`artifact`），严禁倾倒原始对话长流水。
 
 ## 宿主确定性脱敏范围

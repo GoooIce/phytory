@@ -26,7 +26,7 @@ Key base capabilities implemented in this repository:
 - **Host-managed persistence (`workbench/dsh/workbench-state.mjs`)** — Stores canvas session associations, workspace bindings, role libraries, and unattached staging excerpts locally on the host with explicit schema versioning and fail-closed version checks.
 - **Read-only local inspection (`workbench/dsh/db-probe.py`)** — Inspects SQLite databases and Parquet files natively through DuckDB (`parquet_metadata()` / `parquet_schema()`, without `pyarrow`) and reads local workspace materials without copying source data into external services.
 - **Deterministic statistical charts (`pipeline/stat_charts.py`)** — Executes 10 clinical/statistical figure families (`meta_forest`, `km_survival`, `roc_curve`, `pr_curve`, `calibration_curve`, `dca_curve`, `cic_curve`, `rcs_curve`, `bland_altman`, `nomogram`) with Python baselines, SHA-256 input provenance, and reproducible scripts. `engine="auto"` always uses Python. Explicit `engine="r"` is supported only for `meta_forest` and requires local `Rscript` on PATH and its R packages; other families fail closed.
-- **MIT Phytory Skills (`.dsh/skills/`)** — Self-contained slash skills (`lit-review`, `flint-charts`, `paper-draft`, `paper-plot`, `paper-review`) registered directly into `dsh`.
+- **MIT Phytory Skills (`.dsh/skills/`)** — 39 self-contained slash skills (34 methodology + 5 research-action) registered directly into `dsh`; `/handoff` handles cross-session and cross-tool handoff.
 - **OSS & boundary compliance gate (`scripts/check_base_compliance.mjs`)** — Automated static scanner verifying permissive OSI licenses across npm production dependencies and Python base packages, zero private hostnames, zero browser-persisted secrets, and zero domain hardcoding.
 
 ## Architecture & Isolation Boundaries
@@ -84,7 +84,7 @@ Desktop UI verification targets `1440` CSS px viewport width.
 | [`workbench/`](workbench/README.md) | First-party React / React Flow Shadow DOM UI (`src/`), `dsh` host plugin (`dsh/`), and static brand marks (`assets/`) |
 | [`packages/workbench-protocols/`](packages/workbench-protocols/package.json) | Shared host/workbench wire contracts: canvas views, scientific predictions, task control, workbench state, desktop IPC, and append-only SQLite ledger core |
 | [`pipeline/`](pipeline/) | Base Python runtime modules: local launcher (`workbench_launcher.py`), neutral `dsh` overlay (`workbench_overlay.py`), statistical engine (`stat_charts.py`), and `dsh` launcher command construction |
-| [`.dsh/skills/`](.dsh/skills/) | MIT-licensed Phytory Skills (`flint-charts`, `lit-review`, `paper-draft`, `paper-plot`, `paper-review`) |
+| [`.dsh/skills/`](.dsh/skills/) | 39 MIT-licensed Phytory Skills (34 methodology + 5 research-action) |
 | [`vendor/deepseek-harness/`](vendor/deepseek-harness/LICENSE) | Pinned upstream [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) submodule (MIT, read-only) |
 | [`vendor/thoughtdag/`](vendor/thoughtdag/UPSTREAM.md) | Minimal MIT-attributed [ThoughtDAG](https://github.com/chenxiachan/thoughtdag) host library retained for delegated `/thoughtdag/api` routes |
 | [`scripts/`](scripts/) | Compliance gate (`check_base_compliance.mjs`), Chrome harness (`lib/workbench-browser.mjs`), and standalone verification |

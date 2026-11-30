@@ -108,11 +108,6 @@ export interface TeachPromotionCheckResponse {
   localTerm: LocalGlossaryTermEntry;
 }
 
-export async function listLearningTracksApi(workspaceId: string): Promise<{ workspaceId: string; tracks: LearningTrackSummary[] }> {
-  const qs = new URLSearchParams({ workspaceId }).toString();
-  return requestTeachJson(`/tracks?${qs}`);
-}
-
 export async function createLearningTrackApi(input: {
   workspaceId: string;
   title: string;

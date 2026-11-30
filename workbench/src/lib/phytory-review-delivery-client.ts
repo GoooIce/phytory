@@ -9,7 +9,6 @@ import {
   REVIEW_DELIVERY_API_BASE,
   type Brake2ReviewRecord,
   type Brake3SignoffAction,
-  type DeliveryBriefPayload,
   type PaperReviewMode,
   type PersistedDeliveryBriefRecord,
 } from '../../../packages/workbench-protocols/src/phytory-review-delivery-contract.mjs';
@@ -127,16 +126,6 @@ export function resumeBrake2ReviewApi(
       workspaceId,
       ...options,
     }),
-  });
-}
-
-export function emitDeliveryBriefApi(
-  workspaceId: string,
-  payload: DeliveryBriefPayload,
-): Promise<{ brief: PersistedDeliveryBriefRecord; snapshot: PhytoryWorkspaceSnapshot }> {
-  return requestJson(`${REVIEW_DELIVERY_API_BASE}/brief/emit`, {
-    method: 'POST',
-    body: JSON.stringify({ workspaceId, payload }),
   });
 }
 

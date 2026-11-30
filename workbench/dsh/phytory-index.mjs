@@ -6,7 +6,6 @@
  * or the entire `.phytory/runtime/` directory triggers a 100% deterministic rebuild from the
  * Markdown truth files under `.phytory/`.
  */
-import { existsSync } from 'node:fs'
 import { mkdir, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -268,8 +267,4 @@ export async function rebuildPhytoryIndex(
     }
     return snapshot
   })
-}
-
-export function hasDerivedIndexFile(workspaceRoot) {
-  return existsSync(join(workspaceRoot, '.phytory', 'runtime', 'index.sqlite'))
 }

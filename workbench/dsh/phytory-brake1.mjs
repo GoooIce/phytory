@@ -46,29 +46,6 @@ const TEXT_SCAN_EXTENSIONS = new Set([
 
 const REGISTERED_BRAKE1_VALIDATORS = new Map();
 
-/**
- * Register a read-only Brake 1 validator plugin (for domain packs or host extensions).
- * Returns an unregister disposer.
- */
-export function registerBrake1Validator(validator) {
-  if (!validator || typeof validator !== 'object' || typeof validator.id !== 'string' || !validator.id.trim()) {
-    throw new Error('注册刹车 1 校验器需要提供有效的 id');
-  }
-  if (typeof validator.run !== 'function') {
-    throw new Error(`刹车 1 校验器 ${validator.id} 缺少 run(ctx) 函数`);
-  }
-  const id = validator.id.trim();
-  REGISTERED_BRAKE1_VALIDATORS.set(id, {
-    id,
-    name: typeof validator.name === 'string' && validator.name.trim() ? validator.name.trim() : id,
-    source: typeof validator.source === 'string' && validator.source.trim() ? validator.source.trim() : 'registered',
-    run: validator.run,
-  });
-  return () => {
-    REGISTERED_BRAKE1_VALIDATORS.delete(id);
-  };
-}
-
 export function listRegisteredBrake1Validators() {
   return [...REGISTERED_BRAKE1_VALIDATORS.values()];
 }

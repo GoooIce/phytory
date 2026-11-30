@@ -96,7 +96,7 @@ test('buildHandoffPacket builds pointer-only redacted envelope with Suggested sk
     ],
     suggestedSkills: [
       { skill: 'to-spec', reason: '全部前置决策票已结案，可冻结规格' },
-      { skill: 'claude-handoff', reason: '重复交接应归一化到 handoff' },
+      { skill: '/handoff', reason: '跨工具交接使用规范 handoff 入口' },
     ],
   })
 
@@ -108,7 +108,7 @@ test('buildHandoffPacket builds pointer-only redacted envelope with Suggested sk
   assert.deepEqual(
     packet.suggestedSkills.map(s => s.skill),
     ['to-spec', 'handoff'],
-    'claude-handoff must normalize to canonical handoff',
+    'slash-prefixed skills normalize to canonical names',
   )
 
   const md = renderHandoffMarkdown(packet)

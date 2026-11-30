@@ -106,19 +106,6 @@ export async function runArchAuditApi(
   });
 }
 
-export async function fetchArchAuditReportApi(
-  workspaceId: string,
-  reportId: string,
-): Promise<{
-  audit: ArchAuditReport;
-  assembledHtml: string;
-  bridgeNonce: string;
-  csp: string;
-}> {
-  const qs = new URLSearchParams({ workspaceId, reportId }).toString();
-  return requestJson(`/report?${qs}`);
-}
-
 export async function archiveArchAuditApi(
   workspaceId: string,
   reportId: string,

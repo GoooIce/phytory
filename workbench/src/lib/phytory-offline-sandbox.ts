@@ -110,42 +110,6 @@ export function dispatchSandboxWindowMessage(
   return { outcome: 'accepted', message: msg };
 }
 
-export interface AssembledSandboxResponse {
-  ok: boolean;
-  workspaceId: string;
-  relativePath: string;
-  html: string;
-  csp: string;
-  bridgeNonce: string;
-  strippedCdnCount: number;
-  inlinedAssetCount: number;
-}
-
-export async function assembleWorkspaceSandboxHtmlApi(
-  workspaceId: string,
-  relativePath: string,
-  options?: { mode?: 'audit' | 'teach'; reportId?: string; title?: string },
-): Promise<AssembledSandboxResponse> {
-  const response = await fetch(`${OFFLINE_SANDBOX_API_BASE}/assemble`, {
-    method: 'POST',
-    credentials: 'same-origin',
-    cache: 'no-store',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      workspaceId,
-      relativePath,
-      mode: options?.mode ?? 'audit',
-      ...(options?.reportId ? { reportId: options.reportId } : {}),
-      ...(options?.title ? { title: options.title } : {}),
-    }),
-  });
-  const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null;
-  if (!response.ok || !payload) {
-    throw new Error(typeof payload?.error === 'string' ? payload.error : `装配离线沙箱页面失败（HTTP ${response.status}）`);
-  }
-  return payload as unknown as AssembledSandboxResponse;
-}
-
 export async function openConfirmedExternalUrlApi(url: string): Promise<{ ok: boolean; url: string; opened: boolean }> {
   const checked = validateExternalLinkUrl(url);
   if (!checked.ok) {

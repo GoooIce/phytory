@@ -17,14 +17,6 @@ import type { HandoffPacket } from '../../../packages/workbench-protocols/src/ph
 import type { WikiPageRecord } from '../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
 import type { WorkbenchNode } from './model.ts';
 
-export interface ChiefWorkspaceStateResponse {
-  workspaceId: string;
-  wikiIndexPath: string;
-  wikiPages: WikiPageRecord[];
-  workspaceChief: ChiefOfStaffState | null;
-  mapChiefs: ChiefOfStaffState[];
-}
-
 export interface ChiefDelegateResponse {
   status: 'delegated' | 'proposal_required';
   code?: string;
@@ -72,11 +64,6 @@ async function requestChiefJson<T>(path: string, init?: RequestInit): Promise<T>
   return payload as T;
 }
 
-export async function fetchChiefStateApi(workspaceId: string): Promise<ChiefWorkspaceStateResponse> {
-  const qs = new URLSearchParams({ workspaceId }).toString();
-  return requestChiefJson<ChiefWorkspaceStateResponse>(`/state?${qs}`);
-}
-
 export async function ensureChiefOfStaffApi(input: {
   workspaceId: string;
   scope?: 'workspace' | 'map';
@@ -103,21 +90,6 @@ export async function readChiefWikiIndexApi(input: {
   chief: ChiefOfStaffState;
 }> {
   return requestChiefJson('/wiki/read-index', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  });
-}
-
-export async function writeChiefWikiDigestApi(input: {
-  workspaceId: string;
-  topicSlug?: string;
-  topicTitle?: string;
-  summary: string;
-  bullets?: string[];
-  workItemIds?: string[];
-  anchorFiles?: string[];
-}): Promise<{ digest: { topicSlug: string; relativePath: string; indexPath: string; updatedAt: string }; wikiPages: WikiPageRecord[] }> {
-  return requestChiefJson('/wiki/digest', {
     method: 'POST',
     body: JSON.stringify(input),
   });

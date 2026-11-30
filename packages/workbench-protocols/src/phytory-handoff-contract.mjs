@@ -1,6 +1,6 @@
 /**
  * Protocol contract for `/wait-what` (zero-side-effect glossary-aligned explanation)
- * and `/handoff` (redacted pointer-only portable handoff envelope, absorbing `claude-handoff`).
+ * and `/handoff` (redacted pointer-only portable handoff envelope).
  *
  * Spec #33 / Ticket #48 / ADR-0003 / ADR-0005.
  * Strictly isolated from the append-only human & hypothesis ledgers (ADR-0002).

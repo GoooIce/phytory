@@ -4,7 +4,7 @@
  * Serves:
  *   - `GET  /thoughtdag/api/skills?workspaceId=<id>&sessionId=<id>`
  *       Returns metadata-enriched discovered skills, the visible full Phytory Skills catalog
- *       (35 methodology + 5 research-action + domain extensions), and detected workspace signals.
+ *       (34 methodology + 5 research-action + domain extensions), and detected workspace signals.
  *   - `POST /thoughtdag/api/skills/check-invocation`
  *       Enforces the `user-only` redline so other skills or subagents cannot silently invoke
  *       user-only skills.

@@ -25,8 +25,7 @@ export const SKILL_INVOCATION_POLICIES = Object.freeze(['user-only', 'composable
 export const WORKSPACE_SIGNALS = Object.freeze(['typescript', 'git']);
 
 /**
- * All 35 included upstream methodology skills (27 stable + 8 experimental, with
- * `claude-handoff` recorded as absorbed into `handoff` and hidden from menu duplication).
+ * The 34 canonical methodology skills; cross-tool handoff uses `handoff`.
  */
 export const PHYTORY_METHODOLOGY_SKILLS = Object.freeze([
   // ── 1. Router & Workspace Init ────────────────────────────────────────
@@ -396,20 +395,6 @@ export const PHYTORY_METHODOLOGY_SKILLS = Object.freeze([
     keywords: ['handoff', 'context', 'fresh', '交接', '换窗', '续跑'],
   }),
   Object.freeze({
-    name: 'claude-handoff',
-    role: 'methodology',
-    invocationPolicy: 'user-only',
-    category: 'collaboration',
-    titleZh: '跨工具便携交接（已并入 /handoff）',
-    description: '上游跨会话交接能力，已统一吸收进 /handoff 出口 (Absorbed into /handoff)',
-    order: 231,
-    requiresInitializedWorkspace: false,
-    workItemTargetKind: null,
-    absorbedInto: 'handoff',
-    hiddenFromMenu: true,
-    keywords: ['claude-handoff', 'handoff'],
-  }),
-  Object.freeze({
     name: 'chief-of-staff',
     role: 'methodology',
     invocationPolicy: 'user-only',
@@ -626,7 +611,7 @@ export function filterVisibleCatalogSkills(
 }
 
 /**
- * Build the effective skills catalog combining base 35 methodology + 5 research-action
+ * Build the effective skills catalog combining base 34 methodology + 5 research-action
  * skills with domain pack registered extensions, enforcing base symbol protection and
  * workspace visibility signals.
  */
