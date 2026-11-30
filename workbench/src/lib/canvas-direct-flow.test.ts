@@ -443,7 +443,7 @@ test('Slice 3 UI contract: Composer unifies primary 「保存并执行」 and se
   assert.ok(composerSrc.includes('仅存草稿'), 'Composer secondary button must be 「仅存草稿」');
   assert.equal(composerSrc.includes('保存未发送草稿'), false, 'Legacy 「保存未发送草稿」 label should be retired');
   assert.ok(composerSrc.includes('data-canvas-draft-save-and-execute='), 'Primary button exposes stable data hook');
-  assert.ok(draftCardSrc.includes('data-canvas-draft-edit='), 'Draft card exposes on-demand composer trigger');
+  assert.equal(draftCardSrc.includes('data-canvas-draft-edit='), false, 'Draft card must not expose advanced parameter button');
 });
 
 test('Finding 3: Enter/Send on panel-initiated revision and investigation inline cards preserves structured protocol, revision, and budget limits', async t => {
@@ -602,4 +602,10 @@ test('Finding 3: Enter/Send on panel-initiated revision and investigation inline
   const here = dirname(fileURLToPath(import.meta.url));
   const draftInputSrc = readFileSync(join(here, '..', 'canvas', 'ResearchCanvasDraftInput.tsx'), 'utf8');
   assert.ok(draftInputSrc.includes('submitInlineCanvasDraft('), 'ResearchCanvasDraftInput must dispatch through submitInlineCanvasDraft');
+  assert.equal(draftInputSrc.includes('data-dsh-preset-select'), false, 'ResearchCanvasDraftInput must have zero inline preset select');
+  assert.equal(draftInputSrc.includes('data-dsh-model-select'), false, 'ResearchCanvasDraftInput must have zero inline model select');
+
+  const draftCardSrc = readFileSync(join(here, '..', 'canvas', 'CanvasDraftNodeCard.tsx'), 'utf8');
+  assert.equal(draftCardSrc.includes('data-canvas-draft-edit'), false, 'CanvasDraftNodeCard must not expose advanced parameter button');
+  assert.equal(draftCardSrc.includes('编辑高级参数…'), false, 'CanvasDraftNodeCard must not expose advanced parameter text');
 });

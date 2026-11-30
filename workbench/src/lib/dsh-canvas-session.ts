@@ -664,7 +664,7 @@ export async function sendDshTurn(
 
   inFlightTurns.add(nodeId);
   try {
-    const preset = (options?.preset ?? node.data.dshPreset ?? DEFAULT_DSH_PRESET).trim() || DEFAULT_DSH_PRESET;
+    const preset = (options?.preset ?? node.data.dshPreset ?? state.agentPreset ?? DEFAULT_DSH_PRESET).trim() || DEFAULT_DSH_PRESET;
     const model = toCanvasModelId(options?.model ?? node.data.dshModel ?? state.agentModel ?? 'harness/agent');
     const role = state.agentRole;
     const sourceNodeIds = node.data.questionDraft?.sourceNodeIds ?? state.edges

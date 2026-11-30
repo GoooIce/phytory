@@ -1511,8 +1511,11 @@
     @apply overflow-x-auto rounded-[var(--radius-control)] border border-line bg-wash/80 p-3 font-mono text-[11.5px] leading-relaxed text-ink;
   }
 
-  .wb-evidence-chip {
-    @apply inline-flex cursor-pointer items-center gap-1.5 rounded-[5px] border border-botanical-line bg-botanical-tint px-2 py-0.5 font-mono text-[11px] font-medium text-botanical hover:bg-botanical hover:text-white;
+  .wb-toolbar-channel-group {
+    @apply inline-flex items-center gap-1.5 whitespace-nowrap;
+  }
+  .wb-node-override-badge {
+    @apply inline-flex items-center rounded bg-botanical-tint px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-botanical;
   }
 }
 

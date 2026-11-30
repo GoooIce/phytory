@@ -26,7 +26,7 @@ import { overviewCardSummary } from '../lib/canvas-card-layout.ts';
 /** ADR 0035: Clean single-card draft surface without disclaimer walls or button bloat. */
 export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const tier = useZoomTier();
-  const openComposer = useCanvasDraftComposer();
+
   const nodes = useWorkbench(state => state.nodes);
   const edges = useWorkbench(state => state.edges);
   const projectId = useWorkbench(state => state.projectId);
@@ -43,8 +43,12 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
   const verification = verificationSummary(draft.researchRevision, draft.composition, nodes);
   const { ledger: ledgerGoal, goal, issue } = savedResearchGoal(draft);
   const title = issue ?? goal ?? draft.question;
-  const activePreset = data.dshPreset ?? 'standard';
-  const presetBadge = isScientificPreset(activePreset) ? '科研证据' : activePreset === 'standard' ? '通用对话' : activePreset;
+  const agentModel = useWorkbench(state => state.agentModel);
+  const agentPreset = useWorkbench(state => state.agentPreset);
+  const activePreset = data.dshPreset ?? agentPreset;
+  const activeModel = data.dshModel ?? agentModel;
+  const isOverridden = Boolean(data.dshPreset && data.dshPreset !== agentPreset) || Boolean(data.dshModel && data.dshModel !== agentModel);
+  const overrideLabel = isOverridden ? `${activePreset}/${activeModel}` : null;
   const sendSnapshot = data.researchSendSnapshot as ResearchSubmissionSnapshot | undefined;
   const usedSourceIds = sent
     ? edges
@@ -125,7 +129,7 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
         <span className="wb-node-mark" data-tone={isScientificPreset(activePreset) ? 'research' : 'note'} aria-hidden="true">
           <Icon name="draft" size={16} />
         </span>
-        <span className={`wb-dsh-mode-tag${isScientificPreset(activePreset) ? ' is-research' : ''}`}>{presetBadge}</span>
+        {isOverridden && overrideLabel ? <span className="wb-node-override-badge" data-node-override-badge="">{overrideLabel}</span> : null}
         {sent ? <span className="wb-dsh-status-pill is-running">已发送</span> : null}
         {isQueued ? <span className="wb-dsh-status-pill is-queued" data-queued-status-pill="">排队等待中</span> : null}
         {isDispatching ? <span className="wb-dsh-status-pill is-running">发送中</span> : null}
@@ -143,20 +147,6 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
             }}
           >
             详情
-          </button>
-        ) : null}
-        {!readOnly && !sent && !sending && !identityMismatch && inlineDraft ? (
-          <button
-            type="button"
-            className="wb-toolbar-btn nodrag nopan"
-            data-canvas-draft-edit={id}
-            title="展开结构化参数配置器"
-            onClick={event => {
-              event.stopPropagation();
-              openComposer({ draftId: id });
-            }}
-          >
-            高级参数
           </button>
         ) : null}
         {!readOnly && !sent && !sending ? (
@@ -237,16 +227,6 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
             draftId={id}
             stage="saved"
           />
-        ) : null}
-        {!readOnly && !sent && !sending && !identityMismatch && !inlineDraft ? (
-          <button
-            className="wb-toolbar-btn nodrag nopan"
-            type="button"
-            data-canvas-draft-edit={id}
-            onClick={event => { event.stopPropagation(); openComposer({ draftId: id }); }}
-          >
-            编辑高级参数…
-          </button>
         ) : null}
         {verification && !readOnly && !sent && !identityMismatch ? <VerificationDraftRecovery draft={draft} nodes={nodes} /> : null}
       </div>

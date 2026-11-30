@@ -70,6 +70,8 @@ import {
   loadSettings,
   normalizeAgentModel,
   saveAgentModel,
+  saveAgentPreset,
+  saveExecutionBudget,
   saveAgentRole,
   saveLocale,
   savePaper,
@@ -77,6 +79,7 @@ import {
   saveTutorialDone,
   type AgentRoleChoice,
   type WorkbenchLocale,
+  type ExecutionBudget,
 } from './lib/settings.ts';
 import { DEFAULT_CORPUS, corpusGraph } from './lib/corpus.ts';
 import { readSessionLog, type HostSession } from './lib/host-bridge.ts';
@@ -253,6 +256,8 @@ export interface WorkbenchState {
   projects: ProjectMeta[];
   switchingProject: boolean;
   agentModel: string;
+  agentPreset: string;
+  executionBudget: ExecutionBudget;
   agentRole: AgentRoleChoice | null;
   presentation: boolean;
   /** The single evidence node shown by the optional presentation card. */
@@ -396,6 +401,8 @@ export interface WorkbenchState {
   archiveCanvas: (projectId: string, archived?: boolean) => Promise<boolean>;
   deleteCanvas: (projectId: string) => Promise<boolean>;
   setAgentModel: (model: string) => void;
+  setAgentPreset: (preset: string) => void;
+  setExecutionBudget: (budget: ExecutionBudget) => void;
   setAgentRole: (role: AgentRoleChoice | null) => void;
   setPresentation: (on: boolean) => void;
   startPresentation: (nodeId: string) => void;
@@ -564,6 +571,8 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     const settings = loadSettings();
     return {
       agentModel: settings.agentModel,
+      agentPreset: settings.agentPreset,
+      executionBudget: settings.executionBudget,
       agentRole: settings.agentRole,
       presentation: settings.presentation,
       presentationRecordId: null,
@@ -1729,6 +1738,14 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     const normalized = normalizeAgentModel(model);
     saveAgentModel(normalized);
     set({ agentModel: normalized });
+  },
+  setAgentPreset: (preset) => {
+    saveAgentPreset(preset);
+    set({ agentPreset: preset });
+  },
+  setExecutionBudget: (budget) => {
+    saveExecutionBudget(budget);
+    set({ executionBudget: budget });
   },
   setAgentRole: (agentRole) => {
     saveAgentRole(agentRole);

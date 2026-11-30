@@ -214,7 +214,8 @@ export function SettingsRoute() {
   const agentModel = useWorkbench((state) => state.agentModel);
   const agentRole = useWorkbench((state) => state.agentRole);
   const presentation = useWorkbench((state) => state.presentation);
-  const tutorialDone = useWorkbench((state) => state.tutorialDone);
+  const executionBudget = useWorkbench((state) => state.executionBudget);
+  const setExecutionBudget = useWorkbench((state) => state.setExecutionBudget);
   const paper = useWorkbench((state) => state.paper);
   const locale = useWorkbench((state) => state.locale);
   const setAgentModel = useWorkbench((state) => state.setAgentModel);
@@ -549,6 +550,45 @@ ${rows}
             SearchToggles 豁免：原生对话运行本地 Agent 工具循环，web/scholar 搜索由引擎工具决定；
             不提供渲染进程直连 API Key 表单（ADR 0039）。
           </p>
+        </section>
+
+        <section className="wb-settings-card" data-settings-section="execution-budget">
+          <h2>执行预算默认设置</h2>
+          <p className="wb-settings-note">配置新任务执行时的默认调用上限与超时约束，支持本地持久化。</p>
+          <div className="wb-settings-field-row" style={{ display: 'flex', gap: '16px', marginTop: '12px' }}>
+            <label className="wb-settings-field" style={{ flex: 1 }}>
+              <span>最大调用次数 (maxCalls)</span>
+              <input
+                type="number"
+                min={1}
+                max={100}
+                value={executionBudget.maxCalls}
+                onChange={(event) => {
+                  const val = parseInt(event.target.value, 10);
+                  if (Number.isFinite(val) && val > 0) {
+                    setExecutionBudget({ ...executionBudget, maxCalls: val });
+                  }
+                }}
+                data-budget-max-calls=""
+              />
+            </label>
+            <label className="wb-settings-field" style={{ flex: 1 }}>
+              <span>超时限制（秒）</span>
+              <input
+                type="number"
+                min={10}
+                max={3600}
+                value={Math.round(executionBudget.deadlineMs / 1000)}
+                onChange={(event) => {
+                  const secs = parseInt(event.target.value, 10);
+                  if (Number.isFinite(secs) && secs > 0) {
+                    setExecutionBudget({ ...executionBudget, deadlineMs: secs * 1000 });
+                  }
+                }}
+                data-budget-deadline-secs=""
+              />
+            </label>
+          </div>
         </section>
 
         <section className="wb-settings-card" data-settings-section="notifications">

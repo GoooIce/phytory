@@ -167,7 +167,6 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   }, [readOnly, data.dshTurnState, data.dshSessionId, id]);
 
   const finding = nodeFinding(data);
-  const standaloneArtifacts = filterStandaloneAcademicArtifacts(data);
   const question = data.question;
   const identityIssues = researchQuestionIdentityIssues(question);
   const repairable = !data.researchDelivery || data.researchDelivery === 'failed' || data.researchDelivery === 'manual';
@@ -324,11 +323,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
             <span className="wb-node-kind">
               {data.importTurn ? `第 ${data.importTurn} 轮` : data.isRoot ? '第 1 轮' : example ? '第 1 轮' : KIND_LABEL.thought}
             </span>
-            {data.dshPreset ? (
-              <span className={`wb-dsh-mode-tag${isScientificPreset(data.dshPreset) ? ' is-research' : ''}`}>
-                {isScientificPreset(data.dshPreset) ? '科研证据' : data.dshPreset === 'standard' ? 'dsh 通用' : data.dshPreset}
-              </span>
-            ) : null}
+            {isOverridden && overrideLabel ? <span className="wb-node-override-badge" data-node-override-badge="">{overrideLabel}</span> : null}
             {data.dshTurnState === 'running' ? <span className="wb-dsh-status-pill is-running">运行中</span> : null}
             {data.dshTurnState === 'waiting' ? <span className="wb-dsh-status-pill is-waiting">待你确认</span> : null}
             {data.dshTurnState === 'cancelled' ? <span className="wb-dsh-status-pill is-cancelled" data-dsh-cancelled-badge="">已取消</span> : null}

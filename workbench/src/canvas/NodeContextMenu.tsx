@@ -26,6 +26,10 @@ export function NodeContextMenu({
   const ref = useRef<HTMLDivElement>(null);
   const firstRef = useRef<HTMLButtonElement>(null);
   const [position, setPosition] = useState({ left: 0, top: 0 });
+  const [overridePickerOpen, setOverridePickerOpen] = useState(false);
+  const agentPreset = useWorkbench(state => state.agentPreset);
+  const agentModel = useWorkbench(state => state.agentModel);
+  const updateNodeData = useWorkbench(state => state.updateNodeData);
 
   const node = menu === null
     ? undefined
@@ -177,6 +181,75 @@ export function NodeContextMenu({
       <button type="button" role="menuitem" className="wb-menu-item" onClick={run(() => focusNode(node.id))}>
         <Icon name="fit" /><span>居中聚焦</span>
       </button>
+      {(node.data.kind === 'thought' || node.data.kind === 'note' || node.data.questionDraft) && (
+        <button
+          type="button"
+          role="menuitem"
+          className="wb-menu-item"
+          data-workbench-menu-override-channel=""
+          onClick={(event) => {
+            event.stopPropagation();
+            setOverridePickerOpen((prev) => !prev);
+          }}
+        >
+          <Icon name="help" /><span>切换本节点模型/模式…</span>
+        </button>
+      )}
+      {overridePickerOpen && (
+        <div className="wb-menu-sub" style={{ padding: '8px 12px', background: 'var(--color-wash)', borderTop: '1px solid var(--color-line)', borderBottom: '1px solid var(--color-line)' }} onClick={(e) => e.stopPropagation()}>
+          <div style={{ fontSize: '11px', marginBottom: 4, fontWeight: 600 }}>覆盖本节点执行通道</div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <label style={{ fontSize: '11.5px', display: 'flex', flexDirection: 'column', gap: 2 }}>
+              <span>模式 (Preset)</span>
+              <input
+                type="text"
+                defaultValue={node.data.dshPreset ?? agentPreset}
+                id={`override-preset-${node.id}`}
+                style={{ padding: '3px 6px', fontSize: '11.5px', borderRadius: 4, border: '1px solid var(--color-line-strong)' }}
+              />
+            </label>
+            <label style={{ fontSize: '11.5px', display: 'flex', flexDirection: 'column', gap: 2 }}>
+              <span>模型 (Model)</span>
+              <input
+                type="text"
+                defaultValue={node.data.dshModel ?? agentModel}
+                id={`override-model-${node.id}`}
+                style={{ padding: '3px 6px', fontSize: '11.5px', borderRadius: 4, border: '1px solid var(--color-line-strong)' }}
+              />
+            </label>
+            <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
+              <button
+                type="button"
+                className="wb-toolbar-btn"
+                style={{ flex: 1, fontSize: '11px', padding: '3px 6px' }}
+                onClick={run(() => {
+                  const presetEl = document.getElementById(`override-preset-${node.id}`) as HTMLInputElement | null;
+                  const modelEl = document.getElementById(`override-model-${node.id}`) as HTMLInputElement | null;
+                  updateNodeData(node.id, {
+                    dshPreset: presetEl?.value.trim() || undefined,
+                    dshModel: modelEl?.value.trim() || undefined,
+                  }, true);
+                })}
+              >
+                应用覆盖
+              </button>
+              <button
+                type="button"
+                className="wb-toolbar-btn"
+                style={{ fontSize: '11px', padding: '3px 6px' }}
+                onClick={run(() => {
+                  updateNodeData(node.id, {
+                    dshPreset: undefined,
+                    dshModel: undefined,
+                  }, true);
+                })}
+              >
+                恢复画布默认
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {node.data.kind !== 'frame' ? (
         <button type="button" role="menuitem" className="wb-menu-item" onClick={run(() => toggleCollapse(node.id))}>
           <Icon name={node.data.isCollapsed ? 'chevron-right' : 'chevron-down'} />
