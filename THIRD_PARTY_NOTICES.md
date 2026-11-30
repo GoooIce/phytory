@@ -46,5 +46,8 @@ SOFTWARE.
 
 ## Runtime Ecosystems
 
-- **JavaScript / TypeScript (`workbench/package-lock.json`)**: Permissive OSI-licensed packages (MIT, ISC, BSD-2-Clause, BSD-3-Clause, Apache-2.0, 0BSD, BlueOak-1.0.0, Unlicense). Verified automatically by `scripts/check_base_compliance.mjs` in CI.
+- **JavaScript / TypeScript (`workbench/package-lock.json`, `apps/desktop/package-lock.json`)**: Permissive OSI-licensed packages (MIT, ISC, BSD-2-Clause, BSD-3-Clause, Apache-2.0, 0BSD, BlueOak-1.0.0, Unlicense). Verified automatically by `scripts/check_base_compliance.mjs` in CI.
+- **Packaged `dsh` Runtime Transitive Dependencies (`packaging/dsh-runtime/package-lock.json`)**: All non-dev transitive dependencies are permissive OSI-licensed except the following explicitly exempted, unmodified weak-copyleft runtime packages bundled by `@deepseek-ai/dsh` (enforced via exact allowlist in `scripts/check_base_compliance.mjs`):
+  - `@deepseek-ai/libreoffice-kit` and platform packages (`darwin-arm64`, `darwin-x64`, `wasm`, `win32-arm64`, `win32-x64`): `MPL-2.0`
+  - `@img/sharp-libvips-*` (`darwin-arm64`, `darwin-x64`, `linux-arm`, `linux-arm64`, `linux-ppc64`, `linux-riscv64`, `linux-s390x`, `linux-x64`, `linuxmusl-arm64`, `linuxmusl-x64`), `@img/sharp-wasm32`, and `@img/sharp-win32-*` (`arm64`, `ia32`, `x64`): `LGPL-3.0-or-later` (and `Apache-2.0 AND LGPL-3.0-or-later` / `Apache-2.0 AND LGPL-3.0-or-later AND MIT`)
 - **Python (`requirements.txt`)**: Permissive OSI-licensed packages (`duckdb`, `numpy`, `pandas`, `scipy`, `scikit-learn`, `fastapi`, `uvicorn`, `jsonschema`, `python-docx`, `openpyxl`, `python-pptx`, `Pillow`, `lxml`). Verified automatically by `scripts/check_base_compliance.mjs` in CI.

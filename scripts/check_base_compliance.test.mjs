@@ -246,6 +246,60 @@ test('dsh attribution: requires upstream identity, copyright and MIT terms in th
   withFixture({ ...runtime, 'THIRD_PARTY_NOTICES.md': notices }, root => {
     assert.equal(scanBaseCompliance({ root }).ok, true);
   });
+});
+
+test('license-forbidden: scans dsh-runtime transitive deps with explicit allowlist and rejects unexempted copyleft', () => {
+  const notices = readFileSync(join(REPO_ROOT, 'THIRD_PARTY_NOTICES.md'), 'utf8');
+  withFixture(
+    {
+      'THIRD_PARTY_NOTICES.md': notices,
+      'packaging/dsh-runtime/package-lock.json': JSON.stringify({
+        lockfileVersion: 3,
+        packages: {
+          'node_modules/@deepseek-ai/dsh': { license: 'MIT' },
+          'node_modules/@deepseek-ai/libreoffice-kit': { license: 'MPL-2.0' },
+          'node_modules/@img/sharp-libvips-darwin-arm64': { license: 'LGPL-3.0-or-later' },
+          'node_modules/dev-gpl': { license: 'GPL-3.0-only', dev: true },
+        },
+      }),
+    },
+    (root) => {
+      const report = scanBaseCompliance({ root });
+      assert.equal(report.ok, true, JSON.stringify(report.violations));
+    },
+  );
+
+  // Unexempted package or relicensed exempted package fails closed
+  withFixture(
+    {
+      'THIRD_PARTY_NOTICES.md': notices,
+      'packaging/dsh-runtime/package-lock.json': JSON.stringify({
+        lockfileVersion: 3,
+        packages: {
+          'node_modules/@deepseek-ai/dsh': { license: 'MIT' },
+          'node_modules/@deepseek-ai/libreoffice-kit': { license: 'GPL-3.0-only' },
+          'node_modules/unexpected-lgpl': { license: 'LGPL-3.0-or-later' },
+        },
+      }),
+    },
+    (root) => {
+      const report = scanBaseCompliance({ root });
+      const violations = report.violations.filter(v => v.rule === 'license-forbidden');
+      assert.equal(violations.length, 2, JSON.stringify(violations));
+      assert.match(violations.map(v => v.snippet).join('\n'), /libreoffice-kit.*GPL-3\.0-only/);
+      assert.match(violations.map(v => v.snippet).join('\n'), /unexpected-lgpl.*LGPL-3\.0-or-later/);
+    },
+  );
+});
+
+test('dsh attribution: requires upstream identity, copyright and MIT terms in the notices without installed packages (negative cases)', () => {
+  const notices = readFileSync(join(REPO_ROOT, 'THIRD_PARTY_NOTICES.md'), 'utf8');
+  const runtime = {
+    'packaging/dsh-runtime/package-lock.json': JSON.stringify({
+      lockfileVersion: 3,
+      packages: { 'node_modules/@deepseek-ai/dsh': { license: 'MIT' } },
+    }),
+  };
   const brokenNotices = [
     undefined,
     '',

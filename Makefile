@@ -36,14 +36,15 @@ check-protocols:
 	node --test packages/workbench-protocols/tests/*.test.mjs
 
 check-dsh:
-	node --test workbench/dsh/*.test.mjs
+	node --test --test-concurrency=4 --test-timeout=30000 workbench/dsh/*.test.mjs
 
 check-python:
+	@$(PYTHON) -m ruff --version >/dev/null 2>&1 || { echo "ruff is missing in $(PYTHON); run: uv pip install --python $(PYTHON) -r requirements-dev.txt" >&2; exit 1; }
 	$(PYTHON) -m ruff check --select F821 --extend-exclude vendor .
 	$(PYTHON) -m pytest tests/ -q
 
 check-desktop:
-	PHYTORY_PYTHON_BIN=$(CURDIR)/$(PYTHON) node --test apps/desktop/tests/*.test.mjs
+	PHYTORY_PYTHON_BIN=$(CURDIR)/$(PYTHON) node --test --test-concurrency=4 --test-timeout=30000 apps/desktop/tests/*.test.mjs
 
 check: check-compliance check-protocols check-dsh workbench-lint workbench-test workbench-build check-python check-desktop
 

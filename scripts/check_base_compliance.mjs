@@ -117,6 +117,33 @@ const PERMISSIVE_CANONICAL = new Map(
   [...PERMISSIVE_OSI_LICENSES].map((id) => [id.toLowerCase(), id]),
 );
 
+// Explicit narrow allowlist for unmodified weak-copyleft transitive runtime
+// dependencies pulled in by `@deepseek-ai/dsh` (`packaging/dsh-runtime/package-lock.json`).
+// Keyed by exact lockfile package path -> exact approved SPDX expression so any
+// new package or license change fails closed. Disclosed in THIRD_PARTY_NOTICES.md.
+const DSH_RUNTIME_LICENSE_EXEMPTIONS = Object.freeze(new Map([
+  ['node_modules/@deepseek-ai/libreoffice-kit', 'MPL-2.0'],
+  ['node_modules/@deepseek-ai/libreoffice-kit-darwin-arm64', 'MPL-2.0'],
+  ['node_modules/@deepseek-ai/libreoffice-kit-darwin-x64', 'MPL-2.0'],
+  ['node_modules/@deepseek-ai/libreoffice-kit-wasm', 'MPL-2.0'],
+  ['node_modules/@deepseek-ai/libreoffice-kit-win32-arm64', 'MPL-2.0'],
+  ['node_modules/@deepseek-ai/libreoffice-kit-win32-x64', 'MPL-2.0'],
+  ['node_modules/@img/sharp-libvips-darwin-arm64', 'LGPL-3.0-or-later'],
+  ['node_modules/@img/sharp-libvips-darwin-x64', 'LGPL-3.0-or-later'],
+  ['node_modules/@img/sharp-libvips-linux-arm', 'LGPL-3.0-or-later'],
+  ['node_modules/@img/sharp-libvips-linux-arm64', 'LGPL-3.0-or-later'],
+  ['node_modules/@img/sharp-libvips-linux-ppc64', 'LGPL-3.0-or-later'],
+  ['node_modules/@img/sharp-libvips-linux-riscv64', 'LGPL-3.0-or-later'],
+  ['node_modules/@img/sharp-libvips-linux-s390x', 'LGPL-3.0-or-later'],
+  ['node_modules/@img/sharp-libvips-linux-x64', 'LGPL-3.0-or-later'],
+  ['node_modules/@img/sharp-libvips-linuxmusl-arm64', 'LGPL-3.0-or-later'],
+  ['node_modules/@img/sharp-libvips-linuxmusl-x64', 'LGPL-3.0-or-later'],
+  ['node_modules/@img/sharp-wasm32', 'Apache-2.0 AND LGPL-3.0-or-later AND MIT'],
+  ['node_modules/@img/sharp-win32-arm64', 'Apache-2.0 AND LGPL-3.0-or-later'],
+  ['node_modules/@img/sharp-win32-ia32', 'Apache-2.0 AND LGPL-3.0-or-later'],
+  ['node_modules/@img/sharp-win32-x64', 'Apache-2.0 AND LGPL-3.0-or-later'],
+]));
+
 const BASE_PYTHON_DEP_SET = new Set(
   BASE_TARGET_PATHS.basePythonDeps.map((name) => normalizePyName(name)),
 );
@@ -567,15 +594,44 @@ function scanDshLicense(root, violations) {
   const lockPath = join(root, lockRel);
   if (!existsSync(lockPath) && !existsSync(join(root, 'packaging/dsh-runtime/package.json'))) return 0;
   const lockText = existsSync(lockPath) ? readFileSync(lockPath, 'utf8') : '{}';
+  const lines = lockText.split(/\r?\n/);
+  const lock = JSON.parse(lockText);
+  const packages = lock.packages && typeof lock.packages === 'object' ? lock.packages : {};
   const packageKey = 'node_modules/@deepseek-ai/dsh';
-  const license = JSON.parse(lockText).packages?.[packageKey]?.license;
+  const license = packages[packageKey]?.license;
   if (license !== 'MIT') {
     violations.push({
       rule: 'license-forbidden',
       file: lockRel,
-      line: findLineForNeedle(lockText.split(/\r?\n/), `"${packageKey}"`),
+      line: findLineForNeedle(lines, `"${packageKey}"`),
       snippet: `${packageKey}: ${license || 'missing'}`,
       message: 'The packaged @deepseek-ai/dsh must retain its upstream MIT license declaration',
+    });
+  }
+
+  let checked = 1;
+  let usedExemptions = 0;
+  for (const [pkgKey, entry] of Object.entries(packages)) {
+    if (!pkgKey || pkgKey === packageKey || !entry || typeof entry !== 'object') continue;
+    if (entry.dev === true) continue;
+    checked += 1;
+
+    const pkgDir = join(root, 'packaging/dsh-runtime', pkgKey);
+    const licenseExpr = resolveLockEntryLicense(entry, pkgDir);
+    if (!licenseExpr) continue;
+
+    if (evaluateSpdxLicense(licenseExpr).allowed) continue;
+    if (DSH_RUNTIME_LICENSE_EXEMPTIONS.get(pkgKey) === licenseExpr) {
+      usedExemptions += 1;
+      continue;
+    }
+
+    violations.push({
+      rule: 'license-forbidden',
+      file: lockRel,
+      line: findLineForNeedle(lines, `"${pkgKey}"`),
+      snippet: `${pkgKey}: ${licenseExpr}`,
+      message: `Unexempted non-permissive license "${licenseExpr}" on packaged dsh-runtime dependency "${pkgKey}"`,
     });
   }
 
@@ -602,7 +658,16 @@ function scanDshLicense(root, violations) {
       message: 'Retain the upstream repository, MIT license, DeepSeek copyright and license terms in the dsh notice',
     });
   }
-  return 1;
+  if (usedExemptions > 0 && (!/MPL-2\.0/.test(notices) || !/LGPL-3\.0-or-later/.test(notices))) {
+    violations.push({
+      rule: 'license-attribution',
+      file: noticesRel,
+      line: findLineForNeedle(notices.split(/\r?\n/), '### DeepSeek Harness'),
+      snippet: 'packaging/dsh-runtime/package-lock.json',
+      message: 'Disclose explicitly exempted dsh-runtime MPL-2.0 and LGPL-3.0-or-later transitive dependencies in THIRD_PARTY_NOTICES.md',
+    });
+  }
+  return checked;
 }
 
 function scanSourceFile(root, absFile, violations) {

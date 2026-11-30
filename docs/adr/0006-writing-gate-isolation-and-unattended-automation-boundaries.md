@@ -36,7 +36,7 @@ Phytory 同时引入通用长文写作三部曲（`writing-fragments` / `writing
 
 - `writing-fragments` / `writing-beats` / `writing-shape` 不再作为禾络技能提供，画布不再提供写作面板与候选节拍；用户目录中已有的纯净 Markdown 与 `.phytory/runtime/writing/` 保留为普通文件。
 - `/paper-draft` 的学术门禁独立成立，不再以「与写作三部曲隔离」为前提：起草主张敏感章节前，必须至少连线 1 份已校验冻结 `EvidenceRecord` 或 `research/paper-audits/<slug>.md` 论文审计文档；产出必须带内部草稿红线头、非主张边界表与六层去 AI 腔 `.humanized.md`。判定逻辑位于 `phytory-paper-draft-gate-contract.mjs`，宿主复核路由位于 `phytory-paper-draft-gate.mjs`。
-- 当前实现状态（如实记录）：门禁在画布节点上以提示条展示，宿主路由可复核；尚未在发送路径硬拦截。硬拦截另立票，完成后在此处更新。
+- 当前实现状态（如实记录）：门禁在画布节点上以提示条展示，宿主路由可复核；已确认当前形态足够，暂不在发送路径实施硬拦截。
 - Considered Options 第 1 项（把 `/paper-draft` 并入写作技能）作废；其结论「不得稀释学术论文对冻结证据的零容忍拦截」继续有效。
 
 理由：写作三部曲在产品代码中没有节点创建入口，隔离它所付出的维护成本（面板、协议、宿主存储、写前重读与 etag）高于收益；学术门禁是科研主线，保留并单独维护。
