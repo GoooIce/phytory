@@ -2,9 +2,24 @@ name: CI
 
 on:
   pull_request:
+    paths-ignore:
+      - "*.md"
+      - "docs/**"
+      - ".stitch/**"
+      - ".agents/**"
   push:
     branches:
       - main
+    paths-ignore:
+      - "*.md"
+      - "docs/**"
+      - ".stitch/**"
+      - ".agents/**"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -12,6 +27,7 @@ permissions:
 jobs:
   ci:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -25,12 +41,11 @@ jobs:
             workbench/package-lock.json
             apps/desktop/package-lock.json
 
-      - name: Set up Python 3.13
-        uses: actions/setup-python@v5
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
         with:
-          python-version: "3.13"
-          cache: pip
-          cache-dependency-path: |
+          enable-cache: true
+          cache-dependency-glob: |
             requirements.txt
             requirements-dev.txt
 
@@ -38,8 +53,8 @@ jobs:
         run: |
           npm --prefix workbench ci
           npm --prefix apps/desktop ci
-          python -m venv .venv
-          .venv/bin/pip install -r requirements.txt -r requirements-dev.txt
+          uv venv .venv --python 3.13
+          uv pip install --python .venv/bin/python -r requirements.txt -r requirements-dev.txt
 
       - name: Run OSS / IP / isolation & design-token compliance gate
         run: |
@@ -53,7 +68,7 @@ jobs:
       - name: Run protocol and host adapter tests
         run: |
           node --test packages/workbench-protocols/tests/*.test.mjs
-          node --test workbench/dsh/*.test.mjs
+          node --test --test-concurrency=4 --test-timeout=30000 workbench/dsh/*.test.mjs
 
       - name: Lint, test, and build workbench
         run: |
@@ -66,37 +81,3 @@ jobs:
 
       - name: Run desktop shell and domain-pack tests
         run: PHYTORY_PYTHON_BIN="$PWD/.venv/bin/python" npm --prefix apps/desktop test
-
-  python-runtime:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-15
-            target: darwin-arm64
-          - os: windows-latest
-            target: win32-x64
-    runs-on: ${{ matrix.os }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v5
-
-      - name: Cache Astral python-build-standalone archive
-        uses: actions/cache@v4
-        with:
-          path: .cache/python-runtime
-          key: python-runtime-${{ runner.os }}-${{ hashFiles('packaging/python-runtime/python-standalone.json') }}
-
-      - name: Assemble read-only CPython 3.13 runtime
-        run: node scripts/build_python_runtime.mjs --target ${{ matrix.target }} --out-dir .build/runtime
-
-      - name: Verify read-only CPython 3.13 runtime smoke
-        run: node scripts/smoke_python_runtime.mjs --runtime-dir .build/runtime --restore-writable

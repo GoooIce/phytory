@@ -1,0 +1,74 @@
+name: Python Runtime Smoke
+
+on:
+  pull_request:
+    paths:
+      - "packaging/python-runtime/**"
+      - "scripts/build_python_runtime.mjs"
+      - "scripts/smoke_python_runtime.mjs"
+      - "apps/desktop/src/python-runtime.mjs"
+      - "workbench/dsh/db-probe.py"
+      - "pipeline/stat_charts.py"
+      - "requirements.txt"
+      - "requirements-dev.txt"
+      - ".github/workflows/python-runtime.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "packaging/python-runtime/**"
+      - "scripts/build_python_runtime.mjs"
+      - "scripts/smoke_python_runtime.mjs"
+      - "apps/desktop/src/python-runtime.mjs"
+      - "workbench/dsh/db-probe.py"
+      - "pipeline/stat_charts.py"
+      - "requirements.txt"
+      - "requirements-dev.txt"
+      - ".github/workflows/python-runtime.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: python-runtime-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  python-runtime:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: darwin-arm64
+          - os: windows-latest
+            target: win32-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: packaging/python-runtime/requirements-${{ matrix.target }}.lock
+
+      - name: Cache Astral python-build-standalone archive
+        uses: actions/cache@v4
+        with:
+          path: .cache/python-runtime
+          key: python-runtime-${{ runner.os }}-${{ hashFiles('packaging/python-runtime/python-standalone.json') }}
+
+      - name: Assemble read-only CPython 3.13 runtime
+        run: node scripts/build_python_runtime.mjs --target ${{ matrix.target }} --out-dir .build/runtime
+
+      - name: Verify read-only CPython 3.13 runtime smoke
+        run: node scripts/smoke_python_runtime.mjs --runtime-dir .build/runtime --restore-writable
