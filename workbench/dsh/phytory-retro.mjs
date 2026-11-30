@@ -39,7 +39,7 @@ import {
   trustedHostSet,
 } from './host-utils.mjs'
 import { discoverWorkspaceChecks, runBrake1Guardrails } from './phytory-brake1.mjs'
-import { writeWorkspaceWikiDigest } from './phytory-chief.mjs'
+import { writeWorkspaceWikiDigest } from './phytory-wiki.mjs'
 import { applyDomainDocProposal } from './phytory-domain-docs.mjs'
 import {
   assertSafeWorkspacePath,

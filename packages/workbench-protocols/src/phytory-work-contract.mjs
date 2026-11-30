@@ -43,8 +43,6 @@ export const ARTIFACT_CATEGORIES = Object.freeze([
   'questionnaires',
   'wizards',
   'handoffs',
-  'loops',
-  'factories',
 ])
 
 export const PHYTORY_TRUTH_DIRS = Object.freeze([
@@ -61,8 +59,6 @@ export const PHYTORY_TRUTH_DIRS = Object.freeze([
   'artifacts/questionnaires',
   'artifacts/wizards',
   'artifacts/handoffs',
-  'artifacts/loops',
-  'artifacts/factories',
   'artifacts/packs',
   'checks',
 ])

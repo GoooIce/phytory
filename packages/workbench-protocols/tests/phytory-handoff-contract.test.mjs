@@ -12,30 +12,10 @@ import {
   renderHandoffMarkdown,
   validateHandoffPacket,
 } from '../src/phytory-handoff-contract.mjs'
-import {
-  CHIEF_AUTONOMOUS_TASK_KINDS,
-  DECISION_BRIEF_SCHEMA_VERSION,
-  MAP_CHIEF_NODE_PREFIX,
-  PHYTORY_CHIEF_API_BASE,
-  RETRO_SAMPLE_INTERVAL,
-  WORKSPACE_CHIEF_NODE_PREFIX,
-  buildWikiDigestEntry,
-  createDecisionBrief,
-  evaluateChiefActionPolicy,
-  formatDecisionBriefMarkdown,
-  isChiefOfStaffNodeId,
-  mapChiefNodeId,
-  phytoryChiefBasePath,
-  shouldAutoTriggerReadonlyRetro,
-  validateDecisionBrief,
-  workspaceChiefNodeId,
-} from '../src/phytory-chief-contract.mjs'
 
 test('phytory-handoff-contract: API base path normalization', () => {
   assert.equal(PHYTORY_HANDOFF_API_BASE, '/thoughtdag/api/phytory-handoff')
   assert.equal(phytoryHandoffBasePath('/custom/'), '/custom/api/phytory-handoff')
-  assert.equal(PHYTORY_CHIEF_API_BASE, '/thoughtdag/api/phytory-chief')
-  assert.equal(phytoryChiefBasePath('/custom/'), '/custom/api/phytory-chief')
 })
 
 test('redactSensitiveText delegates to shared redaction.mjs and masks secrets, PEM keys, URL creds, headers, tokens, internal hosts, IPv6 ULA, and workspacePath while preserving $ENV_VAR', () => {
@@ -180,88 +160,3 @@ test('parseGlossaryMarkdown and buildWaitWhatExplanation align with GLOSSARY.md 
   assert.match(learningExplain.explanation, /与项目术语表.*差异/)
 })
 
-test('phytory-chief-contract: Decision Brief schema, non-DAG node IDs, and Wiki digest entry formatting', () => {
-  const wsNode = workspaceChiefNodeId('ws-alpha')
-  const mapNode = mapChiefNodeId('ws-alpha', 'batch-drift')
-  assert.ok(wsNode.startsWith(WORKSPACE_CHIEF_NODE_PREFIX))
-  assert.ok(mapNode.startsWith(MAP_CHIEF_NODE_PREFIX))
-  assert.equal(isChiefOfStaffNodeId(wsNode), true)
-  assert.equal(isChiefOfStaffNodeId(mapNode), true)
-  assert.equal(isChiefOfStaffNodeId('work-item:dec-1234'), false)
-
-  const brief = createDecisionBrief({
-    source: 'chief-of-staff',
-    sourceId: wsNode,
-    title: 'Wiki Lint 巡检简报',
-    status: 'needs_decision',
-    headline: '发现 1 个过期锚点页，已汇总建议供拍板。',
-    findings: ['architecture.md 的 git_commit 锚点落后 3 次提交'],
-    decisionsNeeded: [
-      { id: 'd1', prompt: '是否更新 architecture.md 锚点？', recommended: '批准更新', targetSkill: null },
-    ],
-    pointers: [{ label: '百科索引', ref: '.phytory/wiki/index.md', kind: 'wiki' }],
-    wikiIndexReadAt: '2026-04-01T10:00:00.000Z',
-  })
-
-  assert.equal(brief.schemaVersion, DECISION_BRIEF_SCHEMA_VERSION)
-  assert.equal(validateDecisionBrief(brief).ok, true)
-  const md = formatDecisionBriefMarkdown(brief)
-  assert.match(md, /Wiki Lint 巡检简报/)
-  assert.match(md, /待你拍板/)
-
-  const entry = buildWikiDigestEntry({
-    date: '2026-04-01',
-    summary: '确认跨会话滚动接续采用 Wiki 沉淀 + /handoff',
-    bullets: ['超 150k tokens 时触发滚动接续', '不依赖有损 /compact'],
-    workItemIds: ['dec-01ab'],
-    gitCommit: '8ea15900fe47645af3f31accd2912dbf91d64e9c',
-  })
-  assert.match(entry, /^## 2026-04-01 — 确认跨会话滚动接续采用 Wiki 沉淀 \+ \/handoff/)
-  assert.match(entry, /8ea1590/)
-})
-
-test('evaluateChiefActionPolicy enforces read-only AFK auto-delegation, user-only/write gating, and loop/factory routing', () => {
-  assert.deepEqual([...CHIEF_AUTONOMOUS_TASK_KINDS], ['fact-research', 'wiki-lint', 'retro-readonly'])
-  assert.equal(RETRO_SAMPLE_INTERVAL, 5)
-  assert.equal(shouldAutoTriggerReadonlyRetro({ sessionFailed: true, completedSubagentCount: 1 }), true)
-  assert.equal(shouldAutoTriggerReadonlyRetro({ sessionFailed: false, completedSubagentCount: 4 }), false)
-  assert.equal(shouldAutoTriggerReadonlyRetro({ sessionFailed: false, completedSubagentCount: 5 }), true)
-
-  // Read-only AFK tasks allowed autonomously
-  const lintDecision = evaluateChiefActionPolicy({ kind: 'wiki-lint', readOnly: true })
-  assert.equal(lintDecision.allowedAutonomous, true)
-  assert.equal(lintDecision.requiresHumanApproval, false)
-
-  const researchDecision = evaluateChiefActionPolicy({ kind: 'fact-research', readOnly: true, targetSkill: 'research' })
-  assert.equal(researchDecision.allowedAutonomous, true)
-
-  const retroReadonly = evaluateChiefActionPolicy({ kind: 'retro-readonly', readOnly: true })
-  assert.equal(retroReadonly.allowedAutonomous, true)
-
-  // Write actions & After friction & retro writeback MUST require human approval
-  const afterFriction = evaluateChiefActionPolicy({ kind: 'after-friction', readOnly: false })
-  assert.equal(afterFriction.allowedAutonomous, false)
-  assert.equal(afterFriction.requiresHumanApproval, true)
-
-  const retroWrite = evaluateChiefActionPolicy({ kind: 'retro-writeback', readOnly: false })
-  assert.equal(retroWrite.allowedAutonomous, false)
-  assert.equal(retroWrite.requiresHumanApproval, true)
-
-  // user-only workflow skills MUST NOT be silently executed
-  for (const skill of ['to-spec', 'to-tickets', 'implement-spec', 'implement', 'lit-review', 'paper-draft']) {
-    const res = evaluateChiefActionPolicy({ kind: 'workflow-advance', targetSkill: skill, readOnly: false })
-    assert.equal(res.allowedAutonomous, false, `${skill} must never auto-execute`)
-    assert.equal(res.requiresHumanApproval, true, `${skill} must require human click`)
-  }
-
-  // Recurring schedule proposals route to /loop-me (read-only) or /software-factory (write/batch)
-  const loopProposal = evaluateChiefActionPolicy({ kind: 'schedule-loop', readOnly: true, recurring: true })
-  assert.equal(loopProposal.allowedAutonomous, false)
-  assert.equal(loopProposal.requiresHumanApproval, true)
-  assert.equal(loopProposal.routeSuggestion?.targetSkill, 'loop-me')
-
-  const factoryProposal = evaluateChiefActionPolicy({ kind: 'schedule-factory', readOnly: false, recurring: true })
-  assert.equal(factoryProposal.allowedAutonomous, false)
-  assert.equal(factoryProposal.requiresHumanApproval, true)
-  assert.equal(factoryProposal.routeSuggestion?.targetSkill, 'software-factory')
-})

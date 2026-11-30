@@ -14,7 +14,6 @@ import { useWorkbench } from '../store.ts';
 import { openPhytoryWizardDrawer } from '../lib/phytory-collab-ui-store.ts';
 import { listPhytoryRetrosApi, runPhytoryRetroApi, upsertRetroCanvasNode } from '../lib/phytory-retro-client.ts';
 import { Icon } from './icons.tsx';
-import { PhytoryBgEmergencyStopButton } from './PhytoryBgGuardBar.tsx';
 import { ResearchWorkspaceConvention } from './ResearchWorkspaceConvention.tsx';
 
 export interface CanvasToolbarProps {
@@ -24,7 +23,6 @@ export interface CanvasToolbarProps {
   onImportMaterials?: () => void;
   onQuickSearch?: () => void;
   onFanIn?: () => void;
-  onOpenChiefOfStaff?: () => void;
   pdfInputRef?: RefObject<HTMLInputElement | null>;
   fileInputRef?: RefObject<HTMLInputElement | null>;
 }
@@ -36,7 +34,6 @@ export function CanvasToolbar({
   onImportMaterials,
   onQuickSearch,
   onFanIn,
-  onOpenChiefOfStaff,
 }: CanvasToolbarProps) {
   const history = useWorkbench((state) => state.history);
   const undo = useWorkbench((state) => state.undo);
@@ -152,17 +149,6 @@ export function CanvasToolbar({
           合并提问
         </button>
       ) : null}
-      {!presentation && onOpenChiefOfStaff ? (
-        <button
-          type="button"
-          className="wb-toolbar-btn"
-          data-chief-of-staff-btn=""
-          title="打开或钉选工作区长程主控台（不进入阻塞 DAG）"
-          onClick={onOpenChiefOfStaff}
-        >
-          <span>主控台</span>
-        </button>
-      ) : null}
       <span className="wb-toolbar-sep" aria-hidden="true" />
       <ResearchWorkspaceConvention />
       <button
@@ -249,7 +235,6 @@ export function CanvasToolbar({
         </button>
       ) : null}
       <span className="wb-spacer" />
-      <PhytoryBgEmergencyStopButton />
       {hostDrift.drifted && !hostDrift.dismissed ? (
         <span
           className="wb-host-drift-pill"

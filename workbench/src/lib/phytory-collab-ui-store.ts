@@ -69,7 +69,7 @@ export const usePhytoryCollabUi = create<PhytoryCollabUiState>((set) => ({
     }),
 }));
 
-/** Convenience helper exported for Ticket #51 (`/software-factory`) and toolbar/card actions. */
+/** Convenience helper for toolbar and card actions opening the human wizard. */
 export function openPhytoryWizardDrawer(target: WizardDrawerTarget): void {
   usePhytoryCollabUi.getState().openWizardDrawer(target);
 }

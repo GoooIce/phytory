@@ -25,9 +25,6 @@ import type {
   HandoffPacket,
   WaitWhatExplanationResult,
 } from '../../../packages/workbench-protocols/src/phytory-handoff-contract.mjs';
-import type { ChiefOfStaffState } from '../../../packages/workbench-protocols/src/phytory-chief-contract.mjs';
-import type { PeriodicLoopCardState } from '../../../packages/workbench-protocols/src/phytory-loops-contract.mjs';
-import type { FactoryBlueprintCardState } from '../../../packages/workbench-protocols/src/phytory-factory-contract.mjs';
 import type {
   LearningTrackSummary,
   QuizTutorFollowupDraft,
@@ -232,7 +229,7 @@ export interface WorkbenchNodeData {
   sandboxPin?: PinnedOfflineSandboxData | null;
   phaseBoundaryReady?: boolean;
   phaseBoundaryDismissed?: boolean;
-  /** Spec #33 / Ticket #48: zero-disk `/wait-what`, redacted `/handoff`, and pinned `/chief-of-staff` state. */
+  /** Spec #33 / Ticket #48: zero-disk `/wait-what` and redacted `/handoff` state. */
   learningTrackSlug?: string;
   /** Spec #33 / Ticket #46: non-blocking `/teach` Stateful Learning Workspace card state (outside work-item DAG). */
   learningTrack?: LearningTrackSummary;
@@ -241,11 +238,6 @@ export interface WorkbenchNodeData {
   waitWhatResult?: WaitWhatExplanationResult;
   handoffPacket?: HandoffPacket;
   handoffMarkdown?: string;
-  chiefOfStaff?: ChiefOfStaffState;
-  /** Spec #33 / Ticket #50 / ADR-0006: non-blocking `/loop-me` Periodic Loop card state (outside work-item DAG). */
-  periodicLoop?: PeriodicLoopCardState;
-  /** Spec #33 / Ticket #51 / ADR-0006: independent `/software-factory` pipeline region frame state (outside work-item DAG). */
-  factoryPipeline?: FactoryBlueprintCardState;
   /** Spec #33 / Ticket #44 / ADR-0004: non-blocking `/retro` diff proposal card state (outside work-item DAG). */
   retroProposal?: RetroProposalCardData;
   /** Spec #33 / ADR-0003: persisted view-only foreign keys (never Markdown truth). */
@@ -643,14 +635,24 @@ function nodeData(data: RawRecord): WorkbenchNodeData {
     ...(asRecord(data.waitWhatResult) !== null ? { waitWhatResult: data.waitWhatResult as unknown as WaitWhatExplanationResult } : {}),
     ...(asRecord(data.handoffPacket) !== null ? { handoffPacket: data.handoffPacket as unknown as HandoffPacket } : {}),
     ...(typeof data.handoffMarkdown === 'string' ? { handoffMarkdown: data.handoffMarkdown } : {}),
-    ...(asRecord(data.chiefOfStaff) !== null ? { chiefOfStaff: data.chiefOfStaff as unknown as ChiefOfStaffState } : {}),
-    ...(asRecord(data.periodicLoop) !== null ? { periodicLoop: data.periodicLoop as unknown as PeriodicLoopCardState } : {}),
-    ...(asRecord(data.factoryPipeline) !== null ? { factoryPipeline: data.factoryPipeline as unknown as FactoryBlueprintCardState } : {}),
     ...(text(data.workItemId) === null ? {} : { workItemId: text(data.workItemId) as string }),
     ...(text(data.phytoryRegionId) === null ? {} : { phytoryRegionId: text(data.phytoryRegionId) as string }),
     ...(text(data.phytoryPinnedArtifactPath) === null ? {} : { phytoryPinnedArtifactPath: text(data.phytoryPinnedArtifactPath) as string }),
     ...(asRecord(data.writingTrilogy) ? { writingTrilogy: data.writingTrilogy as WritingTrilogyNodeMeta } : {}),
   };
+}
+
+// Retired automation payloads are the only discarded legacy fields. Keep the
+// remaining raw record intact so moving and saving a thought node is lossless.
+function withoutRetiredAutomation(value: unknown): unknown {
+  const record = asRecord(value);
+  const data = asRecord(record?.data);
+  const retired = ['chiefOfStaff', 'periodicLoop', 'factoryPipeline'];
+  if (!data || !retired.some(key => Object.hasOwn(data, key))) return value;
+  const next: RawRecord = { ...data, stepKind: 'thought' };
+  for (const key of retired) delete next[key];
+  if (Object.hasOwn(next, 'kind')) next.kind = 'thought';
+  return { ...record, data: next };
 }
 
 function parseNode(value: unknown): WorkbenchNode | null {
@@ -727,14 +729,15 @@ export function decodeGraph(value: unknown): DecodedGraph | null {
   const state = asRecord(envelope.state);
   const graphRecord = state ?? envelope;
   if (!Array.isArray(graphRecord.nodes)) return null;
-  const nodes = dedupe(graphRecord.nodes.map(parseNode).filter((node): node is WorkbenchNode => node !== null));
+  const nodeRecords = graphRecord.nodes.map(withoutRetiredAutomation);
+  const nodes = dedupe(nodeRecords.map(parseNode).filter((node): node is WorkbenchNode => node !== null));
   const edges = Array.isArray(graphRecord.edges)
     ? dedupe(graphRecord.edges.map(parseEdge).filter((edge): edge is WorkbenchEdge => edge !== null))
     : [];
   const nodeIds = new Set(nodes.map((node) => node.id));
   const connected = edges.filter((edge) => nodeIds.has(edge.source) && nodeIds.has(edge.target));
   const rawNodes = new Map<string, RawRecord>();
-  for (const entry of graphRecord.nodes) {
+  for (const entry of nodeRecords) {
     const record = asRecord(entry);
     if (record !== null && typeof record.id === 'string') rawNodes.set(record.id, record);
   }

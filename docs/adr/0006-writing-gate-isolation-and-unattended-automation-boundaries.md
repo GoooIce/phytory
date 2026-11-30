@@ -17,3 +17,15 @@ Phytory 同时引入通用长文写作三部曲（`writing-fragments` / `writing
 - 领域包可通过声明式 `manifest.json` 注册只读**周期循环**与**自动化工厂蓝图**模板，实例化落盘 `.phytory/artifacts/{loops,factories}/` 并经 `extensions.<packId>` 无损透传私有字段，但一律默认 `draft`，安装或启用领域包严禁静默激活任何后台触发器。
 - 所有后台自动触发运行（轻量循环 + 本地工厂一次性沙箱 Run）共享独立并发上限（默认 ≤ `2`），工作台顶栏提供常驻一键「暂停全部后台循环/工厂」全局急停开关；单循环或单任务连续失败 `2` 次即自动熔断切回 `paused` 并弹出异常**决策简报**。
 - `/loop-me` 原本散落在工作区根目录的 `NOTES.md` 吸收并入**工作区百科**专属主题页，保持 `.phytory/` 之外的根目录清洁（仅保留 `GLOSSARY.md` 与 `docs/adr/` 等规范文件）。
+
+## 修订（Tier2-A：撤下后台自动化）
+
+第(2)条（宿主内嵌轻量调度器与**周期循环**）与第(3)条（**自动化工厂蓝图**与 `Start slow` 激活门禁）自本修订起撤回。
+
+- 桌面宿主不再内置周期调度、后台并发队列、连续失败熔断与全局急停。重复性巡检与无人值守批量运行由用户在 `dsh` 原生定时能力或外部调度器（cron / Snakemake / Nextflow / Slurm / GitHub Actions）中自行配置并人工运行，Phytory 不充当调度器，也不提供这些工作流的画布投影。
+- 红线不变：任何自动化均不得静默改写源码、科学数据或工作项状态；写主干、改数据或外部提交仍须经**三道刹车**停在人类重入点，`user-only` 科研专项技能仍只能由人工触发。
+- **工作区百科**继续由 `/retro` 复盘回写与 `/ask-phytory` 读取，其读写迁入 `workbench/dsh/phytory-wiki.mjs`，不再依赖主控台。
+- Considered Options 第 2、3 项与 Consequences 三条（领域包注册周期循环/工厂模板、共享并发上限与全局急停、`/loop-me` 并入百科主题页）作废。
+- 已有的 `.phytory/artifacts/{loops,factories}/*.md` 与 `.phytory/runtime/{chief,loops,factories}/` 保留为普通文件，不再被读取。
+
+理由：该链路没有真实接通的无人值守执行器，`dsh` 的调度只投递会话提醒，不覆盖只读巡检与熔断语义；维护提醒、巡检、工厂三套生命周期的收益低于成本。

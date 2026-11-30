@@ -43,8 +43,6 @@ const ARTIFACT_CATEGORY_LABELS: Record<string, string> = {
   questionnaires: '发现问卷',
   wizards: '人工向导',
   handoffs: '上下文指针',
-  loops: '周期循环',
-  factories: '工厂蓝图',
   packs: '领域成品',
 };
 

@@ -108,7 +108,7 @@ test('enforces user-only invocation, excludes .phytory/runtime & large raw data,
       const blocked = await fetch(`${baseUrl}/thoughtdag/api/phytory/arch-audit/run`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', origin: baseUrl },
-        body: JSON.stringify({ workspaceId: 'ws-1', invokedBy: 'subagent', callerSkill: 'chief-of-staff' }),
+        body: JSON.stringify({ workspaceId: 'ws-1', invokedBy: 'subagent', callerSkill: 'diagnosing-bugs' }),
       })
       assert.equal(blocked.status, 403)
 

@@ -12,7 +12,7 @@ disable-model-invocation: true
 
 1. **保留根目录既有约定**：根目录继续保留 `GLOSSARY.md` 与 `docs/adr/`，不移动也不覆盖已有内容。
 2. **创建 `.phytory/` 两层目录**：
-   - 真源层：`.phytory/work/{efforts,specs,triage,diagnostics}/`、`.phytory/out-of-scope/`、`.phytory/wiki/`、`.phytory/artifacts/{deliveries,audits,retros,learning,questionnaires,wizards,handoffs,loops,factories,packs}/`、`.phytory/checks/`。
+   - 真源层：`.phytory/work/{efforts,specs,triage,diagnostics}/`、`.phytory/out-of-scope/`、`.phytory/wiki/`、`.phytory/artifacts/{deliveries,audits,retros,learning,questionnaires,wizards,handoffs,packs}/`、`.phytory/checks/`。
    - 本机运行时层：`.phytory/runtime/{runs,locks,handoffs,wizards,audits,writing}/` 与可随时删掉重建的 `.phytory/runtime/index.sqlite`。
 3. **自动隔离运行时目录**：写入 `.phytory/.gitignore` 忽略 `runtime/`，防止派生索引、沙箱运行目录和防重入执行租约进入 Git 提交。
 4. **账本硬隔离**：严禁向 `/api/human-records` 或 `/api/human-decisions` 写入任何工作区初始化或工作项规划状态。

@@ -98,7 +98,7 @@ test('rejects 0 entries, >3 entries, retired ask-hl, missing workItemKind on wor
     entries: [makeEntry('lit-review')],
     disambiguation: [
       { comparedSkills: ['triage', 'wayfinder'], note: 'one' },
-      { comparedSkills: ['loop-me', 'software-factory'], note: 'two' },
+      { comparedSkills: ['triage', 'diagnosing-bugs'], note: 'two' },
     ],
   }), /disambiguation/);
 });

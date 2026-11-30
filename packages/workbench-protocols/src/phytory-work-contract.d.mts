@@ -22,9 +22,7 @@ export type ArtifactCategory =
   | 'learning'
   | 'questionnaires'
   | 'wizards'
-  | 'handoffs'
-  | 'loops'
-  | 'factories';
+  | 'handoffs';
 
 export const WORK_ITEM_KINDS: readonly WorkItemKind[];
 export const PLANNING_STATES: readonly PlanningState[];

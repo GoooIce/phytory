@@ -47,14 +47,9 @@ import { FrameNodeCard } from './nodes/FrameNodeCard.tsx';
 import { ParadigmNodeCard } from './nodes/ParadigmNodeCard.tsx';
 import { ThoughtNodeCard } from './nodes/ThoughtNodeCard.tsx';
 import { WorkItemNodeCard } from './nodes/WorkItemNodeCard.tsx';
-import { ChiefOfStaffCard } from './ChiefOfStaffCard.tsx';
-import { PeriodicLoopCard } from './PeriodicLoopCard.tsx';
-import { FactoryPipelineRegionCard } from './FactoryPipelineRegionCard.tsx';
 import { LearningTrackCard } from './LearningTrackCard.tsx';
 import { PinnedDeliveryBriefNodeCard } from './DeliveryBriefCopilotSurface.tsx';
 import { RetroProposalCard } from './RetroProposalCard.tsx';
-import { PhytoryBgAlertLayer } from './PhytoryBgGuardBar.tsx';
-import { ensureChiefOfStaffApi, upsertChiefCanvasNode } from '../lib/phytory-chief-client.ts';
 import { WorkItemPromotionDialog } from './WorkItemPromotionDialog.tsx';
 import { TriageCreateDialog } from './TriageCreateDialog.tsx';
 import { WorkspaceInitDialog } from './WorkspaceInitDialog.tsx';
@@ -163,15 +158,6 @@ function FoldChainNodeCard({ fold }: { fold: FoldChainData }) {
 const NodeDispatch = memo(function NodeDispatch(props: NodeProps<WorkbenchFlowNode>) {
   const fold = (props.data as unknown as { foldChain?: FoldChainData }).foldChain;
   if (fold) return <FoldChainNodeCard fold={fold} />;
-  if (props.data.chiefOfStaff !== undefined) {
-    return <ChiefOfStaffCard {...props} />;
-  }
-  if (props.data.periodicLoop !== undefined) {
-    return <PeriodicLoopCard {...props} />;
-  }
-  if (props.data.factoryPipeline !== undefined) {
-    return <FactoryPipelineRegionCard {...props} />;
-  }
   if (props.data.learningTrack !== undefined) {
     return <LearningTrackCard {...props} />;
   }
@@ -1125,34 +1111,6 @@ function CanvasSurface() {
           onImportMaterials={!presentation ? () => setImportPrompt({ position: { x: 160, y: 120 } }) : undefined}
           onQuickSearch={() => setQuickSearchOpen(true)}
           onFanIn={!presentation ? () => launchFanInInlineNode(selectedIds) : undefined}
-          onOpenChiefOfStaff={!presentation ? () => {
-            const wb = useWorkbench.getState();
-            const wsId = wb.phytoryWorkspaceId
-              || (wb.projectId ? inheritedCanvasWorkspace(wb.projectId, wb.selectedId ? [wb.selectedId] : [], wb.nodes) : null);
-            if (!wsId) {
-              wb.openWorkspaceInitPrompt({
-                command: 'chief-of-staff',
-                reason: '启用工作区长程主控台前，需要先绑定本地工作区并初始化 .phytory/ 目录。',
-                pendingText: '/chief-of-staff',
-                sourceNodeId: wb.selectedId ?? '',
-              });
-              return;
-            }
-            void ensureChiefOfStaffApi({ workspaceId: wsId, scope: 'workspace' })
-              .then((res) => {
-                useWorkbench.setState((state) => ({
-                  nodes: upsertChiefCanvasNode(state.nodes, res.chief),
-                  selectedId: res.chief.nodeId,
-                  selectedIds: [res.chief.nodeId],
-                  dirty: true,
-                  revision: state.revision + 1,
-                }));
-                wb.notify('success', `已钉选工作区长程主控台（共享 ${res.chief.wikiIndexPath}，不进阻塞 DAG）。`);
-              })
-              .catch((error) => {
-                wb.notify('error', error instanceof Error ? error.message : '打开长程主控台失败');
-              });
-          } : undefined}
         />
       ) : null}
       <CanvasRelationReadingProvider owner={relationReadingOwner}>
@@ -1530,7 +1488,6 @@ function CanvasSurface() {
       <TriageCreateDialog />
       <PhytoryQuestionnairePanel />
       <PhytoryWizardDrawer />
-      <PhytoryBgAlertLayer />
     </div>
     </CanvasDraftActions.Provider>
   );

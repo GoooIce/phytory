@@ -10,7 +10,7 @@
  * 3. Zero-secret resume state: resume state records completed step IDs, non-sensitive params,
  *    and key name lists only — zero plaintext secrets.
  *
- * Also exports `buildExternalExecutorWizardPreset` for Ticket #51 (`/software-factory`).
+ * Also exports `buildExternalExecutorWizardPreset` for external executor onboarding.
  */
 import {
   SLUG_RE,
@@ -449,7 +449,7 @@ export function sanitizeWizardResumeState(raw) {
 }
 
 /**
- * Reusable preset generator for Ticket #51 (`/software-factory`) external executor onboarding.
+ * Reusable preset generator for external executor onboarding.
  */
 export function buildExternalExecutorWizardPreset(executorKind, options = {}) {
   const factorySlug = typeof options.factorySlug === 'string' && options.factorySlug.trim()

@@ -3,8 +3,6 @@
  * capability summarization, and static multi-pack symbol collision checks (ADR 0041).
  */
 import { createHash } from 'node:crypto';
-import { validateDomainPackFactoryTemplate } from '../../../../packages/workbench-protocols/src/phytory-factory-contract.mjs';
-import { validateDomainPackLoopTemplate } from '../../../../packages/workbench-protocols/src/phytory-loops-contract.mjs';
 import { BASE_PHYTORY_SLASH_COMMANDS } from '../../../../packages/workbench-protocols/src/phytory-skills-catalog.mjs';
 import { validateWorkflowHooks } from '../../../../packages/workbench-protocols/src/workflow-hooks-contract.mjs';
 import { isValidSemverRange, parseSemver } from './semver-contract.mjs';
@@ -274,40 +272,6 @@ export function validateManifestObject(manifest, entryMap = null) {
     }
   }
 
-  if (manifest.loopTemplates !== undefined && manifest.loopTemplates !== null) {
-    if (!Array.isArray(manifest.loopTemplates)) {
-      throw new ManifestValidationError('ERR_MANIFEST_INVALID', 'loopTemplates must be an array');
-    }
-    const seenLoopIds = new Set();
-    for (const tpl of manifest.loopTemplates) {
-      const check = validateDomainPackLoopTemplate(tpl, manifest.packId);
-      if (!check.ok) {
-        throw new ManifestValidationError('ERR_MANIFEST_INVALID', check.error, { code: check.code });
-      }
-      if (seenLoopIds.has(tpl.id)) {
-        throw new ManifestValidationError('ERR_MANIFEST_INVALID', `Duplicate loopTemplate id: ${tpl.id}`);
-      }
-      seenLoopIds.add(tpl.id);
-    }
-  }
-
-  if (manifest.factoryTemplates !== undefined && manifest.factoryTemplates !== null) {
-    if (!Array.isArray(manifest.factoryTemplates)) {
-      throw new ManifestValidationError('ERR_MANIFEST_INVALID', 'factoryTemplates must be an array');
-    }
-    const seenFactoryIds = new Set();
-    for (const tpl of manifest.factoryTemplates) {
-      const check = validateDomainPackFactoryTemplate(tpl, manifest.packId);
-      if (!check.ok) {
-        throw new ManifestValidationError('ERR_MANIFEST_INVALID', check.error, { code: check.code });
-      }
-      if (seenFactoryIds.has(tpl.id)) {
-        throw new ManifestValidationError('ERR_MANIFEST_INVALID', `Duplicate factoryTemplate id: ${tpl.id}`);
-      }
-      seenFactoryIds.add(tpl.id);
-    }
-  }
-
   if (manifest.workflowHooks !== undefined && manifest.workflowHooks !== null) {
     const hooksCheck = validateWorkflowHooks(manifest.workflowHooks, {
       packId: manifest.packId,
@@ -319,7 +283,12 @@ export function validateManifestObject(manifest, entryMap = null) {
     }
   }
 
-  return manifest;
+  const retiredFields = ['loopTemplates', 'factoryTemplates'].filter(key => Object.hasOwn(manifest, key));
+  if (retiredFields.length === 0) return manifest;
+  console.warn(`Domain pack "${manifest.packId}": ignored retired template fields: ${retiredFields.join(', ')}`);
+  const normalized = { ...manifest };
+  for (const key of retiredFields) delete normalized[key];
+  return normalized;
 }
 
 export function validateAndVerifyPackEntries(entries) {
@@ -377,7 +346,7 @@ export function validateAndVerifyPackEntries(entries) {
     throw new ManifestValidationError('ERR_MANIFEST_INVALID', `Invalid JSON in manifest.json: ${err.message}`);
   }
 
-  validateManifestObject(manifest, entryMap);
+  manifest = validateManifestObject(manifest, entryMap);
 
   return {
     manifest,
@@ -530,12 +499,6 @@ export function summarizePackCapabilities(manifest, sha256Map = {}) {
     navSlots: symbols.navSlots,
     dataRequirements: Array.isArray(manifest.dataRequirements)
       ? manifest.dataRequirements.map((r) => ({ id: r.id, required: r.required !== false }))
-      : [],
-    loopTemplates: Array.isArray(manifest.loopTemplates)
-      ? manifest.loopTemplates.map((t) => t.id).filter(Boolean)
-      : [],
-    factoryTemplates: Array.isArray(manifest.factoryTemplates)
-      ? manifest.factoryTemplates.map((t) => t.id).filter(Boolean)
       : [],
     workflowHooks: {
       triageMatchers: Array.isArray(manifest.workflowHooks?.triageMatchers)

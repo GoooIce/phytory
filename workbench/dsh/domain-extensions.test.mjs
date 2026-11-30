@@ -13,6 +13,33 @@ function mockReq(method, url, headers = {}) {
   }
 }
 
+test('extension metadata ignores retired templates in both entry and descriptor with one warning', async t => {
+  const warn = t.mock.method(console, 'warn', () => {})
+  const entry = {
+    id: 'legacy-pack',
+    loopTemplates: [{ id: 'old-loop' }],
+    factoryTemplates: [{ id: 'old-factory' }],
+    descriptor: {
+      loopTemplates: [{ id: 'nested-loop' }],
+      factoryTemplates: [{ id: 'nested-factory' }],
+      extensions: { 'legacy-pack': { keep: true } },
+    },
+  }
+  const original = structuredClone(entry)
+  const { metadataHandler } = createDomainExtensionsHandlers({ domainExtensions: [entry] })
+  const response = await callHandler(metadataHandler, mockReq('GET', '/thoughtdag/api/workbench/extensions'))
+  assert.equal(response.status, 200)
+  const [normalized] = JSON.parse(response.body.toString('utf8')).extensions
+  for (const key of ['loopTemplates', 'factoryTemplates']) {
+    assert.equal(Object.hasOwn(normalized, key), false)
+    assert.equal(Object.hasOwn(normalized.descriptor, key), false)
+  }
+  assert.deepEqual(normalized.descriptor.extensions, entry.descriptor.extensions)
+  assert.equal(warn.mock.callCount(), 1)
+  assert.match(warn.mock.calls[0].arguments.join(' '), /loopTemplates.*factoryTemplates/)
+  assert.deepEqual(entry, original)
+})
+
 async function callHandler(handler, req) {
   const res = {
     status: 0,

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -19,10 +19,29 @@ import {
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
-test('catalog includes 34 methodology skills plus 5 base research-action skills with zero HL/ask-hl/misc leakage', () => {
-  assert.equal(PHYTORY_METHODOLOGY_SKILLS.length, 34);
+for (const name of ['chief-of-staff', 'loop-me', 'software-factory']) {
+  test(`retired /${name} explains Wiki continuity for explicit users and agents`, () => {
+    for (const invokedBy of ['user', 'skill', 'subagent', 'model']) {
+      const result = assertSkillInvocationAllowed({ targetSkill: `/${name.toUpperCase()}`, invokedBy });
+      assert.equal(result.allowed, false);
+      assert.equal(result.code, 'RETIRED_SKILL');
+      assert.match(result.message, /已移除，百科读写由 \/retro 保留/);
+      assert.throws(() => guardSkillInvocation({ targetSkill: name, invokedBy }), { code: 'RETIRED_SKILL' });
+    }
+    assert.equal(getPhytorySkillMetadata(name), undefined);
+    assert.equal(buildEffectiveSkillsCatalog({ domainSkills: [{ name }] }).some(skill => skill.name === name), false);
+  });
+}
+
+test('catalog includes 31 methodology skills plus 5 base research-action skills with zero HL/ask-hl/misc leakage', () => {
+  assert.equal(PHYTORY_METHODOLOGY_SKILLS.length, 31);
   assert.equal(PHYTORY_RESEARCH_ACTION_SKILLS.length, 5);
-  assert.equal(PHYTORY_SKILLS_CATALOG.length, 39);
+  assert.equal(PHYTORY_SKILLS_CATALOG.length, 36);
+
+  const directories = readdirSync(join(REPO_ROOT, '.dsh', 'skills'), { withFileTypes: true })
+    .filter(entry => entry.isDirectory()).map(entry => entry.name).sort();
+  assert.equal(directories.length, 36);
+  assert.deepEqual(directories, PHYTORY_SKILLS_CATALOG.map(skill => skill.name).sort());
 
   const names = new Set();
   for (const skill of PHYTORY_SKILLS_CATALOG) {
@@ -79,7 +98,7 @@ test('user-only guard blocks silent invocation by another skill or subagent whil
 
   const blockedMethodology = assertSkillInvocationAllowed({
     targetSkill: 'improve-codebase-architecture',
-    callerSkill: 'chief-of-staff',
+    callerSkill: 'diagnosing-bugs',
     invokedBy: 'subagent',
   });
   assert.equal(blockedMethodology.allowed, false);

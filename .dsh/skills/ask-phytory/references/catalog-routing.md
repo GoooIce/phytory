@@ -24,10 +24,7 @@
 | `/wizard` | `user-only` | `methodology-thought` | 密钥零经手的桌面分步交互向导与脚本模板导出 |
 | `/wait-what` | `user-only` | `methodology-thought` | 原地白话讲清生词或机制，零落盘、不建节点 |
 | `/handoff` | `user-only` | `methodology-thought` | 生成脱敏交接信封（含跨工具便携交接），拉起 Fresh 会话或导出 |
-| `/chief-of-staff` | `user-only` | `methodology-thought` | 基于工作区百科统筹长周期课题与只读巡检简报 |
 | `/writing-fragments` / `/writing-beats` / `/writing-shape` | `user-only` | `methodology-thought` | 在用户内容目录产出纯净 Markdown 长文，与 `/paper-draft` 硬隔离 |
-| `/loop-me` | `user-only` | `methodology-thought` | 只读周期循环巡检，仅推送决策简报 |
-| `/software-factory` | `user-only` | `methodology-thought` | 建模含三道刹车与分级激活门禁的自动化工厂蓝图 |
 
 可组合内核（供上游编排技能按需调用，用户也可直接触发）：`/grilling`、`/domain-modeling`、`/research`、`/prototype`、`/tdd`、`/code-review`、`/pr`、`/codebase-design`、`/writing-for-agents`。
 
@@ -52,4 +49,3 @@
 - `/implement` vs `/implement-spec`：单张切片或需频繁交互时用 `/implement`；按可执行前沿并发推进整框规格时用 `/implement-spec`。
 - `/code-review` vs `/paper-review`：复核代码实现与工程规格用 `/code-review`；审阅论文手稿与学术主张边界用 `/paper-review`。
 - `/writing-fragments` 等写作三部曲 vs `/paper-draft`：博客、叙事与科普长文用写作三部曲；受冻结证据门禁约束的学术论文用 `/paper-draft`。
-- `/loop-me` vs `/software-factory`：只读巡检汇报用 `/loop-me`；涉及写态改动或批量分析流水线用 `/software-factory`。

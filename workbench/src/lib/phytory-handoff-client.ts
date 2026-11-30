@@ -133,18 +133,16 @@ export async function continueHandoffInAppApi(input: {
 
 export type DirectSlashCommandMatch =
   | { command: 'wait-what'; arg: string }
-  | { command: 'handoff'; arg: string }
-  | { command: 'chief-of-staff'; arg: string };
+  | { command: 'handoff'; arg: string };
 
 /** Recognize canonical direct Ticket #48 slash invocations. */
 export function detectDirectHandoffOrWaitWhatCommand(text: string): DirectSlashCommandMatch | null {
   const trimmed = typeof text === 'string' ? text.trim() : '';
-  const match = /^\/(wait-what|handoff|chief-of-staff)(?:\s+([\s\S]*))?$/i.exec(trimmed);
+  const match = /^\/(wait-what|handoff)(?:\s+([\s\S]*))?$/i.exec(trimmed);
   if (!match) return null;
   const rawCmd = match[1]!.toLowerCase();
   const arg = (match[2] ?? '').trim();
   if (rawCmd === 'wait-what') return { command: 'wait-what', arg };
-  if (rawCmd === 'chief-of-staff') return { command: 'chief-of-staff', arg };
   return { command: 'handoff', arg };
 }
 

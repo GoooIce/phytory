@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { createServer } from 'node:http'
+import { Readable } from 'node:stream'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -11,6 +11,7 @@ import test from 'node:test'
 import { discoverWorkspaceChecks, runBrake1Guardrails } from './phytory-brake1.mjs'
 import { createPhytoryRetroHandler } from './phytory-retro.mjs'
 import { initPhytoryWorkspace } from './phytory-store.mjs'
+import { readWorkspaceWikiIndex } from './phytory-wiki.mjs'
 
 const execFileAsync = promisify(execFile)
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
@@ -29,26 +30,22 @@ async function startRetroServer(wsDir, workspaceId = 'ws-retro') {
     },
   }
   const { handler } = createPhytoryRetroHandler(ctx, { mountPrefix: '/thoughtdag' })
-  const server = createServer((req, res) => handler(req, res))
-  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen))
-  const { port } = server.address()
-  const baseUrl = `http://127.0.0.1:${port}/thoughtdag/api/phytory-retro`
   return {
     async reqJson(method, path, body) {
-      const res = await fetch(`${baseUrl}${path}`, {
+      const req = Object.assign(Readable.from(body === undefined ? [] : [JSON.stringify(body)]), {
         method,
-        headers: {
-          origin: `http://127.0.0.1:${port}`,
-          ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
-        },
-        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        url: `/thoughtdag/api/phytory-retro${path}`,
+        headers: { host: 'localhost', origin: 'http://localhost' },
       })
-      const data = await res.json().catch(() => null)
-      return { status: res.status, data }
+      let status
+      let data
+      await handler(req, {
+        writeHead(code) { status = code },
+        end(text) { data = JSON.parse(text) },
+      })
+      return { status, data }
     },
-    async close() {
-      await new Promise(resolveClose => server.close(resolveClose))
-    },
+    async close() {},
   }
 }
 
@@ -140,7 +137,7 @@ test('Fresh read-only /retro redacts logs, persists artifact, writes ONLY checke
             targetKind: 'wiki',
             targetPath: '.phytory/wiki/retro-lessons.md',
             title: '沉淀阶段经验到工作区百科',
-            rationale: '将本次复盘结论记入工作区百科供长程主控台复用。',
+            rationale: '将本次复盘结论记入工作区百科供后续会话复用。',
             wikiDigest: {
               topicSlug: 'retro-lessons',
               topicTitle: '复盘经验沉淀',
@@ -216,6 +213,9 @@ test('Fresh read-only /retro redacts logs, persists artifact, writes ONLY checke
       assert.match(glossaryAfter, /确定性回写契约/)
       assert.doesNotMatch(glossaryAfter, /试图覆盖的新定义/)
       assert.equal(existsSync(join(wsDir, '.phytory', 'wiki', 'retro-lessons.md')), true)
+      const wiki = await readWorkspaceWikiIndex(wsDir)
+      assert.match(wiki.content, /retro-lessons\.md/)
+      assert.ok(wiki.pages.some(page => page.relativePath === '.phytory/wiki/retro-lessons.md'))
 
       // 3. Verify the persisted `.phytory/checks/` guardrail runs automatically in Brake 1 read-only sandbox
       const discovered = await discoverWorkspaceChecks(wsDir)

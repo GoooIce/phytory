@@ -649,7 +649,7 @@ export function PhytoryWizardDrawer() {
 
             <section className="wb-collab-section">
               <div className="wb-collab-section-head">
-                <span>外部执行器快捷模板（供 /software-factory 复用）</span>
+                <span>外部执行器快捷模板</span>
               </div>
               <div className="wb-collab-row">
                 {WIZARD_EXTERNAL_EXECUTORS.map((execKind) => (

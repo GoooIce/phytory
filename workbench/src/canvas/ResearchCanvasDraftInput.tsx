@@ -21,6 +21,7 @@ import {
   detectSlashQuery,
   groupAndFilterSlashSkills,
   shouldSubmitExactSlashOnEnter,
+  slashSkillInvocationError,
 } from '../lib/canvas-slash-skills.ts';
 import { isContentKind } from '../lib/model.ts';
 import { ResearchCanvasSourceReturns } from './ResearchCanvasSourceReturns.tsx';
@@ -46,20 +47,6 @@ import {
   detectDirectHandoffOrWaitWhatCommand,
   requestWaitWhat,
 } from '../lib/phytory-handoff-client.ts';
-import { ensureChiefOfStaffApi, upsertChiefCanvasNode } from '../lib/phytory-chief-client.ts';
-import {
-  createLoopApi,
-  detectDirectLoopMeCommand,
-  linkLoopToChiefProvenanceEdge,
-  upsertPeriodicLoopCanvasNode,
-  type LoopRouteRejectionError,
-} from '../lib/phytory-loops-client.ts';
-import {
-  createFactoryBlueprintApi,
-  detectDirectSoftwareFactoryCommand,
-  linkFactoryToSourceProvenanceEdge,
-  upsertFactoryPipelineCanvasNode,
-} from '../lib/phytory-factory-client.ts';
 import {
   createLearningTrackApi,
   detectDirectTeachCommand,
@@ -398,6 +385,11 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
 
   const submit = async () => {
     if (!canSubmit || flight.current) return;
+    const invocationError = slashSkillInvocationError(text);
+    if (invocationError) {
+      setError(invocationError);
+      return;
+    }
     const wbState = useWorkbench.getState();
     const effectiveWsId = skillWorkspaceId || wbState.phytoryWorkspaceId || undefined;
     const directCmd = detectDirectHandoffOrWaitWhatCommand(text);
@@ -467,159 +459,6 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
         flight.current = false; setBusy(false);
       }
       return;
-    }
-
-    // `/chief-of-staff`: requires initialized workspace, then pins workspace singleton node outside blocking DAG.
-    if (directCmd?.command === 'chief-of-staff') {
-      const initGate = detectWorkspaceInitGateTrigger(
-        text,
-        effectiveWsId,
-        wbState.phytorySnapshot?.initialized === true && wbState.phytorySnapshot.workspaceId === effectiveWsId,
-      );
-      if (initGate.required && initGate.command && initGate.reason) {
-        wbState.openWorkspaceInitPrompt({
-          command: initGate.command,
-          reason: initGate.reason,
-          pendingText: text,
-          sourceNodeId: nodeId,
-        });
-        return;
-      }
-      if (effectiveWsId) {
-        flight.current = true; setBusy(true); setError(null);
-        try {
-          const res = await ensureChiefOfStaffApi({
-            workspaceId: effectiveWsId,
-            scope: 'workspace',
-            ...(directCmd.arg ? { title: `工作区主控台 · ${directCmd.arg.slice(0, 32)}` } : {}),
-          });
-          useWorkbench.setState((state) => ({
-            nodes: upsertChiefCanvasNode(state.nodes, res.chief),
-            selectedId: res.chief.nodeId,
-            selectedIds: [res.chief.nodeId],
-            dirty: true,
-            revision: state.revision + 1,
-          }));
-          wbState.notify('success', `已钉选工作区长程主控台（共享 ${res.chief.wikiIndexPath}，不进阻塞 DAG）。`);
-        } catch (caught) {
-          setError(caught instanceof Error ? caught.message : String(caught));
-        } finally {
-          flight.current = false; setBusy(false);
-        }
-        return;
-      }
-    }
-
-    // `/loop-me`: creates a draft read-only Periodic Loop in `.phytory/artifacts/loops/`
-    // (or intercepts write/batch intent and guides promotion to `/software-factory`).
-    const loopMeCmd = detectDirectLoopMeCommand(text);
-    if (loopMeCmd) {
-      const initGate = detectWorkspaceInitGateTrigger(
-        text,
-        effectiveWsId,
-        wbState.phytorySnapshot?.initialized === true && wbState.phytorySnapshot.workspaceId === effectiveWsId,
-      );
-      if (initGate.required && initGate.command && initGate.reason) {
-        wbState.openWorkspaceInitPrompt({
-          command: initGate.command,
-          reason: initGate.reason,
-          pendingText: text,
-          sourceNodeId: nodeId,
-        });
-        return;
-      }
-      if (effectiveWsId) {
-        flight.current = true; setBusy(true); setError(null);
-        try {
-          const title = loopMeCmd.arg || '工作区百科只读巡检';
-          const isScheduleHint = /(?:每小时|每天|每周|定时|schedule|hourly|daily|weekly)/i.test(title);
-          const res = await createLoopApi({
-            workspaceId: effectiveWsId,
-            title,
-            description: loopMeCmd.arg || '定期只读巡检并推送决策简报，不改写源码、数据或工作项。',
-            trigger_type: isScheduleHint ? 'schedule' : 'event',
-            ...(isScheduleHint ? { interval_minutes: 60 } : { event_source: 'workspace-updated' }),
-            checkpoint_policy: 'push-right-brief',
-          });
-          useWorkbench.setState((state) => {
-            const nextNodes = upsertPeriodicLoopCanvasNode(state.nodes, res.loop);
-            const nextEdges = linkLoopToChiefProvenanceEdge(state.edges, nextNodes, res.loop);
-            return {
-              nodes: nextNodes,
-              edges: nextEdges,
-              selectedId: res.loop.nodeId,
-              selectedIds: [res.loop.nodeId],
-              dirty: true,
-              revision: state.revision + 1,
-            };
-          });
-          wbState.notify('success', `已创建周期循环草稿「${res.loop.spec.title}」（${res.loop.relativePath}），默认 draft，请先经边界确认后再启用。`);
-        } catch (caught) {
-          const routeErr = caught as LoopRouteRejectionError;
-          if (routeErr?.routeSuggestion?.targetSkill === 'software-factory') {
-            const guidance = `${routeErr.message}（推荐升格入口：/software-factory）`;
-            setError(guidance);
-            wbState.notify('error', guidance);
-          } else {
-            setError(caught instanceof Error ? caught.message : String(caught));
-          }
-        } finally {
-          flight.current = false; setBusy(false);
-        }
-        return;
-      }
-    }
-
-    // `/software-factory`: persists a draft Factory Blueprint to `.phytory/artifacts/factories/<slug>.md`
-    // and projects an independent Factory Pipeline Region Frame outside the blocking work-item DAG.
-    const factoryCmd = detectDirectSoftwareFactoryCommand(text);
-    if (factoryCmd) {
-      const initGate = detectWorkspaceInitGateTrigger(
-        text,
-        effectiveWsId,
-        wbState.phytorySnapshot?.initialized === true && wbState.phytorySnapshot.workspaceId === effectiveWsId,
-      );
-      if (initGate.required && initGate.command && initGate.reason) {
-        wbState.openWorkspaceInitPrompt({
-          command: initGate.command,
-          reason: initGate.reason,
-          pendingText: text,
-          sourceNodeId: nodeId,
-        });
-        return;
-      }
-      if (effectiveWsId) {
-        flight.current = true; setBusy(true); setError(null);
-        try {
-          const title = factoryCmd.arg || '自动化工厂流水线蓝图';
-          const res = await createFactoryBlueprintApi({
-            workspaceId: effectiveWsId,
-            title,
-            description: factoryCmd.arg || '默认预填本地单机槽位，需完成五问与三道刹车校验并按 Start slow 分级激活。',
-          });
-          useWorkbench.setState((state) => {
-            const nextNodes = upsertFactoryPipelineCanvasNode(state.nodes, res.factory);
-            const nextEdges = linkFactoryToSourceProvenanceEdge(state.edges, nextNodes, res.factory);
-            return {
-              nodes: nextNodes,
-              edges: nextEdges,
-              selectedId: res.factory.nodeId,
-              selectedIds: [res.factory.nodeId],
-              dirty: true,
-              revision: state.revision + 1,
-            };
-          });
-          wbState.notify(
-            'success',
-            `已创建自动化工厂蓝图草稿「${res.factory.spec.title}」（${res.factory.relativePath}），请先补全五问与三道刹车校验。`,
-          );
-        } catch (caught) {
-          setError(caught instanceof Error ? caught.message : String(caught));
-        } finally {
-          flight.current = false; setBusy(false);
-        }
-        return;
-      }
     }
 
     // `/teach`: spawns an independent non-blocking Stateful Learning Workspace under `.phytory/artifacts/learning/<slug>/`

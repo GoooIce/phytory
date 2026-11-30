@@ -24,8 +24,10 @@ export const SKILL_ROLES = Object.freeze(['methodology', 'research-action']);
 export const SKILL_INVOCATION_POLICIES = Object.freeze(['user-only', 'composable']);
 export const WORKSPACE_SIGNALS = Object.freeze(['typescript', 'git']);
 
+const RETIRED_AUTOMATION_SKILLS = new Set(['chief-of-staff', 'loop-me', 'software-factory']);
+
 /**
- * The 34 canonical methodology skills; cross-tool handoff uses `handoff`.
+ * The 31 canonical methodology skills; cross-tool handoff uses `handoff`.
  */
 export const PHYTORY_METHODOLOGY_SKILLS = Object.freeze([
   // ── 1. Router & Workspace Init ────────────────────────────────────────
@@ -394,18 +396,7 @@ export const PHYTORY_METHODOLOGY_SKILLS = Object.freeze([
     workItemTargetKind: null,
     keywords: ['handoff', 'context', 'fresh', '交接', '换窗', '续跑'],
   }),
-  Object.freeze({
-    name: 'chief-of-staff',
-    role: 'methodology',
-    invocationPolicy: 'user-only',
-    category: 'collaboration',
-    titleZh: '长程课题主控台',
-    description: '依托工作区百科统筹跨会话长周期课题，自动委派只读巡检并汇报决策简报 (Long-horizon coordinator)',
-    order: 240,
-    requiresInitializedWorkspace: true,
-    workItemTargetKind: null,
-    keywords: ['chief-of-staff', 'wiki', 'coordinator', '主控台', '长期统筹', '百科'],
-  }),
+
   Object.freeze({
     name: 'writing-for-agents',
     role: 'methodology',
@@ -461,38 +452,6 @@ export const PHYTORY_METHODOLOGY_SKILLS = Object.freeze([
     requiresInitializedWorkspace: false,
     workItemTargetKind: null,
     keywords: ['writing-shape', 'essay', 'blog', '成稿', '长文'],
-  }),
-
-  // ── 8. Periodic Loops & Software Factory ──────────────────────────────
-  Object.freeze({
-    name: 'loop-me',
-    role: 'methodology',
-    invocationPolicy: 'user-only',
-    category: 'automation',
-    titleZh: '只读周期循环巡检',
-    description: '把文献追踪、百科巡检等重复工作沉淀为只读周期循环，只推送决策简报 (Read-only periodic loop)',
-    order: 270,
-    requiresInitializedWorkspace: true,
-    workItemTargetKind: null,
-    keywords: ['loop', 'loop-me', 'periodic', 'schedule', '周期循环', '定时巡检'],
-    confusables: Object.freeze([
-      Object.freeze({
-        withSkill: 'software-factory',
-        distinction: '只读巡检和定期汇报用 /loop-me；涉及写态改动或批量分析流水线时用 /software-factory。',
-      }),
-    ]),
-  }),
-  Object.freeze({
-    name: 'software-factory',
-    role: 'methodology',
-    invocationPolicy: 'user-only',
-    category: 'automation',
-    titleZh: '自动化工厂蓝图',
-    description: '建模含三道刹车与分级激活门禁的无人值守批量分析或工程流水线 (Automated factory blueprint)',
-    order: 280,
-    requiresInitializedWorkspace: true,
-    workItemTargetKind: null,
-    keywords: ['factory', 'software-factory', 'pipeline', 'batch', '自动化工厂', '批量流水线'],
   }),
 ]);
 
@@ -611,7 +570,7 @@ export function filterVisibleCatalogSkills(
 }
 
 /**
- * Build the effective skills catalog combining base 34 methodology + 5 research-action
+ * Build the effective skills catalog combining base 31 methodology + 5 research-action
  * skills with domain pack registered extensions, enforcing base symbol protection and
  * workspace visibility signals.
  */
@@ -627,7 +586,7 @@ export function buildEffectiveSkillsCatalog({
   for (const raw of Array.isArray(domainSkills) ? domainSkills : []) {
     if (!raw || typeof raw !== 'object' || typeof raw.name !== 'string') continue;
     const name = raw.name.trim().replace(/^\/+/, '');
-    if (!name || seen.has(name) || EXCLUDED_UPSTREAM_MISC_SKILLS.includes(name)) continue;
+    if (!name || seen.has(name) || EXCLUDED_UPSTREAM_MISC_SKILLS.includes(name) || RETIRED_AUTOMATION_SKILLS.has(name.toLowerCase())) continue;
     if (name.startsWith('ask-') && name !== 'ask-phytory') continue;
     seen.add(name);
     const role = raw.role === 'methodology' ? 'methodology' : 'research-action';
@@ -691,6 +650,13 @@ export function assertSkillInvocationAllowed({
       allowed: false,
       code: 'INVALID_SKILL_NAME',
       message: '目标技能名称为空，无法校验调用权。',
+    };
+  }
+  if (RETIRED_AUTOMATION_SKILLS.has(normalizedTarget)) {
+    return {
+      allowed: false,
+      code: 'RETIRED_SKILL',
+      message: `/${normalizedTarget} 已移除，百科读写由 /retro 保留。`,
     };
   }
   if (normalizedTarget.startsWith('ask-') && normalizedTarget !== 'ask-phytory') {

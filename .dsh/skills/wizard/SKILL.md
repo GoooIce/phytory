@@ -25,4 +25,4 @@ disable-model-invocation: true
 1. 明确需要人类完成的外部动作、涉及的密钥键名与写入目标（`.env`、`credential-vault` 或 `gh-secret`），以及哪些步骤不可逆。
 2. 调用 `POST /thoughtdag/api/phytory/wizards` 落盘结构化步骤定义并生成经 `bash -n` 校验的 `template.sh`。
 3. 引导用户在桌面端**人工向导**抽屉中逐步完成操作；密钥步骤由宿主掩码框直写，不可逆步骤经**边界确认**后推进。
-4. 如需长期给团队或自动化工厂复用，引导用户勾选或点击「归档至 `scripts/`」。
+4. 如需长期给团队或外部工作流复用，引导用户勾选或点击「归档至 `scripts/`」。

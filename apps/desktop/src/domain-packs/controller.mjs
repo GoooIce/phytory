@@ -18,6 +18,7 @@ import {
   sha256Hex,
   summarizePackCapabilities,
   validateAndVerifyPackEntries,
+  validateManifestObject,
 } from './manifest-validator.mjs';
 import {
   assertSafeDatasetDirectory,
@@ -93,22 +94,6 @@ function buildOverlayExtensionEntry(packId, manifest, versionDir) {
       ? manifest.skills.map((s) => ({ name: s.name || s.id })).filter((s) => s.name)
       : [];
 
-  const loopTemplates = Array.isArray(manifest.loopTemplates)
-    ? manifest.loopTemplates.map((tpl) => ({
-        ...structuredClone(tpl),
-        status: 'draft',
-        read_only: true,
-      }))
-    : [];
-
-  const factoryTemplates = Array.isArray(manifest.factoryTemplates)
-    ? manifest.factoryTemplates.map((tpl) => ({
-        ...structuredClone(tpl),
-        status: 'draft',
-        activation_stage: 'draft',
-      }))
-    : [];
-
   const workflowHooksRes = manifest.workflowHooks
     ? validateWorkflowHooks(manifest.workflowHooks, {
         packId,
@@ -129,8 +114,6 @@ function buildOverlayExtensionEntry(packId, manifest, versionDir) {
       : {}),
     ledgerRoutes,
     presets,
-    loopTemplates,
-    factoryTemplates,
     ...(workflowHooks ? { workflowHooks } : {}),
     protocolPresets: ext.protocolPresets && typeof ext.protocolPresets === 'object'
       ? { ...ext.protocolPresets }
@@ -141,8 +124,6 @@ function buildOverlayExtensionEntry(packId, manifest, versionDir) {
       ledgerRoutes: ledgerRoutes.filter((r) => typeof r === 'object'),
       presets: presetDescriptors,
       slashSkills,
-      loopTemplates,
-      factoryTemplates,
       ...(workflowHooks ? { workflowHooks } : {}),
     },
   };
@@ -298,7 +279,7 @@ export function createDomainPackController({
       const versionDir = getPackVersionDir(currentDirs.packagesDir, packId, record.activeVersion);
       let manifest;
       try {
-        manifest = await readInstalledManifest(currentDirs.packagesDir, packId, record.activeVersion);
+        manifest = validateManifestObject(await readInstalledManifest(currentDirs.packagesDir, packId, record.activeVersion));
       } catch (err) {
         const reason = `Failed to load manifest: ${err.message}`;
         runtimePacks.set(packId, {
@@ -408,8 +389,6 @@ export function createDomainPackController({
         manifest.skills ||
         manifest.examples ||
         manifest.recordValidators ||
-        manifest.loopTemplates ||
-        manifest.factoryTemplates ||
         manifest.workflowHooks
       ) {
         domainExtensions.push(buildOverlayExtensionEntry(packId, manifest, versionDir));

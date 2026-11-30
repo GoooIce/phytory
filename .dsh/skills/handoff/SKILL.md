@@ -12,7 +12,7 @@ user-invocable: true
 ## 执行步骤
 
 1. 提炼当前会话的**摘要（Summary）**、**当前状态（Current State）**、**下一步建议（Next Steps）**以及**上下文指针（Context Pointers）**——只留工作项 ID、百科路径、文件路径和关键节点指针，不要粘贴大段原始会话日志。
-2. 给出 1–3 条 **`Suggested skills`**（例如 `/to-spec`、`/implement`、`/chief-of-staff`），并说明每条建议的衔接理由。
+2. 给出 1–3 条 **`Suggested skills`**（例如 `/to-spec`、`/implement`、`/retro`），并说明每条建议的衔接理由。
 3. 调用宿主接口 `POST /thoughtdag/api/phytory-handoff/create`，由宿主完成确定性敏感信息脱敏（遮蔽密钥、令牌、认证头、私网地址与本机绝对路径），并按 `references/envelope-schema.md` 落盘：
    - 已绑定本地工作区时，默认落在 `.phytory/runtime/handoffs/`（被 `.phytory/.gitignore` 忽略，不污染 Git）。
    - 未绑定本地工作区时，落在 `$TMPDIR`。

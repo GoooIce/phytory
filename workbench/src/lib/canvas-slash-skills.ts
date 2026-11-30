@@ -57,6 +57,14 @@ export const PROJECT_SKILL_WORKFLOW_ORDER: readonly string[] = Object.freeze(
 const SLASH_TRIGGER_RE = /(?:^|\s)\/([a-z0-9-]*)$/i;
 const USER_HOME_DSH_PATH_RE = /^\/(?:Users|home)\/[^/]+\/\.dsh\/skills\//;
 
+/** Reject retired commands before a draft creates a session or reaches the host. */
+export function slashSkillInvocationError(draftText: string): string | null {
+  const command = /^\/([a-z0-9-]+)(?:\s|$)/i.exec(draftText.trim())?.[1];
+  if (!command) return null;
+  const result = assertSkillInvocationAllowed({ targetSkill: command, invokedBy: 'user' });
+  return result.allowed ? null : result.message ?? '此技能已停用。';
+}
+
 /** Detect a `/` slash skill trigger at input start, line start, or after whitespace. */
 export function detectSlashQuery(text: string, cursorPos: number): SlashQueryMatch | null {
   const clampedEnd = Math.max(0, Math.min(cursorPos, text.length));
@@ -210,7 +218,7 @@ export function groupAndFilterSlashSkills(
   }
 
   // Optionally merge full metadata catalog entries (used by ResearchCanvasDraftInput so all
-  // 34 methodology + 5 research-action + domain skills are always discoverable by metadata)
+  // 31 methodology + 5 research-action + domain skills are always discoverable by metadata)
   if (options.includeCatalogDefaults === true) {
     for (const entry of effectiveCatalog) {
       if (seen.has(entry.name)) continue;

@@ -25,7 +25,18 @@ function normalizeExtensions(rawList, prefix) {
     if (typeof item.id !== 'string' || !PACK_ID_RE.test(item.id)) continue
     if (byId.has(item.id)) continue
 
-    const rawHooks = item.workflowHooks ?? item.descriptor?.workflowHooks
+    const descriptor = item.descriptor && typeof item.descriptor === 'object' && !Array.isArray(item.descriptor)
+      ? { id: item.id, ...item.descriptor }
+      : null
+    const retiredFields = ['loopTemplates', 'factoryTemplates'].filter(key =>
+      Object.hasOwn(item, key) || (descriptor && Object.hasOwn(descriptor, key)),
+    )
+    if (retiredFields.length > 0) {
+      console.warn(`Domain extension "${item.id}": ignored retired template fields: ${retiredFields.join(', ')}`)
+      for (const key of retiredFields) if (descriptor) delete descriptor[key]
+    }
+
+    const rawHooks = item.workflowHooks ?? descriptor?.workflowHooks
     const validatedHooks = rawHooks
       ? validateWorkflowHooks(rawHooks, { packId: item.id, hasSidecar: true, requireDeclaredSidecar: false })
       : null
@@ -36,9 +47,7 @@ function normalizeExtensions(rawList, prefix) {
       extensionModuleUrl: typeof item.extensionModuleUrl === 'string' && SAFE_RELATIVE_URL_RE.test(item.extensionModuleUrl)
         ? item.extensionModuleUrl
         : undefined,
-      ...(item.descriptor && typeof item.descriptor === 'object' && !Array.isArray(item.descriptor)
-        ? { descriptor: { id: item.id, ...item.descriptor } }
-        : {}),
+      ...(descriptor ? { descriptor } : {}),
       ledgerRoutes: Array.isArray(item.ledgerRoutes)
         ? item.ledgerRoutes.filter(
             route => (typeof route === 'string' && route.trim()) || (route && typeof route === 'object' && typeof route.id === 'string'),
@@ -47,13 +56,6 @@ function normalizeExtensions(rawList, prefix) {
       presets: Array.isArray(item.presets)
         ? item.presets.filter(preset => typeof preset === 'string' && preset.trim())
         : [],
-      ...(Array.isArray(item.loopTemplates) && item.loopTemplates.length > 0
-        ? {
-            loopTemplates: item.loopTemplates.filter(
-              tpl => tpl && typeof tpl === 'object' && typeof tpl.id === 'string',
-            ),
-          }
-        : {}),
       ...(validatedHooks?.ok ? { workflowHooks: validatedHooks.hooks } : {}),
       protocolPresets: item.protocolPresets && typeof item.protocolPresets === 'object' && !Array.isArray(item.protocolPresets)
         ? Object.fromEntries(

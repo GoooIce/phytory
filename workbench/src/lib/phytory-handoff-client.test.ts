@@ -56,10 +56,6 @@ test('detectDirectHandoffOrWaitWhatCommand recognizes canonical commands and rej
     arg: '准备进入规格冻结',
   });
   assert.equal(detectDirectHandoffOrWaitWhatCommand('/claude-handoff 导出给外部窗口'), null);
-  assert.deepEqual(detectDirectHandoffOrWaitWhatCommand('/chief-of-staff 统筹当前课题'), {
-    command: 'chief-of-staff',
-    arg: '统筹当前课题',
-  });
   assert.equal(detectDirectHandoffOrWaitWhatCommand('/to-spec 冻结规格'), null);
 });
 

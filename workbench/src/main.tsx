@@ -7,8 +7,6 @@ import diagnosticsCss from './canvas/phytory-diagnostics.css?inline';
 import handoffChiefCss from './canvas/phytory-handoff-chief.css?inline';
 import phytoryCollaborationCss from './canvas/phytory-collaboration.css?inline';
 import phytoryWritingCss from './canvas/phytory-writing.css?inline';
-import phytoryLoopsCss from './canvas/phytory-loops.css?inline';
-import phytoryFactoryCss from './canvas/phytory-factory.css?inline';
 import phytoryTeachCss from './canvas/phytory-teach.css?inline';
 import phytoryReviewDeliveryCss from './canvas/phytory-review-delivery.css?inline';
 import phytoryRetroCss from './canvas/phytory-retro.css?inline';
@@ -63,7 +61,7 @@ export function mountWorkbench(host: HTMLElement): WorkbenchHandle {
 
   const style = document.createElement('style');
   style.setAttribute('data-workbench-style', '');
-  style.textContent = `${xyflowCss}\n${workbenchCss}\n${redesignCss}\n${analysisChartsCss}\n${diagnosticsCss}\n${handoffChiefCss}\n${phytoryCollaborationCss}\n${phytoryWritingCss}\n${phytoryLoopsCss}\n${phytoryFactoryCss}\n${phytoryTeachCss}\n${phytoryReviewDeliveryCss}\n${phytoryRetroCss}`;
+  style.textContent = `${xyflowCss}\n${workbenchCss}\n${redesignCss}\n${analysisChartsCss}\n${diagnosticsCss}\n${handoffChiefCss}\n${phytoryCollaborationCss}\n${phytoryWritingCss}\n${phytoryTeachCss}\n${phytoryReviewDeliveryCss}\n${phytoryRetroCss}`;
 
   const mount = document.createElement('div');
   mount.className = 'wb-root';
