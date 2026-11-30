@@ -4,12 +4,16 @@ import {
   buildRadialWheelPetals,
   clampRadialWheelCenter,
   commitRadialWheelAction,
+  isRadialWheelKeyboardTrigger,
   isRadialWheelTriggerEvent,
+  openRadialWheelFromKeyboard,
   openRadialWheelFromPointer,
   pickRadialAction,
   pickRadialActionInRing,
   RADIAL_WHEEL_ACTIONS,
   releaseRadialWheelPointer,
+  resolveRadialWheelKeyDown,
+  stepRadialWheelAction,
   updateRadialWheelPointer,
   WHEEL_DEADZONE,
   WHEEL_MOVE_THRESHOLD,
@@ -168,4 +172,133 @@ test('buildRadialWheelPetals produces 3 detached curved-arc petals with breathin
     assert.equal(petal.outerRadius, WHEEL_RADIUS);
     assert.match(petal.path, /^M .* A .* L .* A .* Z$/);
   }
+});
+
+test('isRadialWheelKeyboardTrigger accepts ContextMenu and Shift+F10 without extra modifiers', () => {
+  assert.equal(isRadialWheelKeyboardTrigger({ key: 'ContextMenu', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false }), true);
+  assert.equal(isRadialWheelKeyboardTrigger({ key: 'F10', shiftKey: true, ctrlKey: false, metaKey: false, altKey: false }), true);
+  assert.equal(isRadialWheelKeyboardTrigger({ key: 'F10', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false }), false);
+  assert.equal(isRadialWheelKeyboardTrigger({ key: 'F10', shiftKey: true, ctrlKey: true, metaKey: false, altKey: false }), false);
+  assert.equal(isRadialWheelKeyboardTrigger({ key: 'F10', shiftKey: true, ctrlKey: false, metaKey: true, altKey: false }), false);
+  assert.equal(isRadialWheelKeyboardTrigger({ key: 'F10', shiftKey: true, ctrlKey: false, metaKey: false, altKey: true }), false);
+  assert.equal(isRadialWheelKeyboardTrigger({ key: 'Enter', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false }), false);
+});
+
+test('openRadialWheelFromKeyboard opens pinned wheel at canvas center with root active and commits at center flow coordinates', () => {
+  const session = openRadialWheelFromKeyboard({
+    flowX: 410,
+    flowY: 265,
+    bounds,
+  });
+  assert.equal(session.phase, 'pinned');
+  assert.equal(session.openedBy, 'keyboard');
+  assert.equal(session.active, 'root');
+  assert.equal(session.pointerId, null);
+  assert.equal(session.x, bounds.width / 2);
+  assert.equal(session.y, bounds.height / 2);
+  assert.equal(session.centerX, bounds.left + bounds.width / 2);
+  assert.equal(session.centerY, bounds.top + bounds.height / 2);
+  assert.equal(session.startX, session.centerX);
+  assert.equal(session.startY, session.centerY);
+  assert.equal(session.flowX, 410);
+  assert.equal(session.flowY, 265);
+
+  // Tiny viewport still centers safely
+  const tiny = openRadialWheelFromKeyboard({
+    flowX: 10,
+    flowY: 20,
+    bounds: { left: 50, top: 40, width: 200, height: 180 },
+  });
+  assert.equal(tiny.x, 100);
+  assert.equal(tiny.y, 90);
+  assert.equal(tiny.active, 'root');
+
+  // Confirming keyboard-selected sector commits at center flow position
+  assert.deepEqual(commitRadialWheelAction(session, 'import'), {
+    action: 'import',
+    position: { x: 410, y: 265 },
+  });
+});
+
+test('stepRadialWheelAction cycles sectors across arrows, Tab/Shift+Tab, Home, and End', () => {
+  // Forward navigation (ArrowRight, ArrowDown, Tab) wraps root -> note -> import -> root
+  assert.equal(stepRadialWheelAction(null, 'ArrowRight'), 'root');
+  assert.equal(stepRadialWheelAction(null, 'ArrowDown'), 'root');
+  assert.equal(stepRadialWheelAction(null, 'Tab', false), 'root');
+  assert.equal(stepRadialWheelAction('root', 'ArrowRight'), 'note');
+  assert.equal(stepRadialWheelAction('note', 'ArrowDown'), 'import');
+  assert.equal(stepRadialWheelAction('import', 'Tab', false), 'root');
+
+  // Backward navigation (ArrowLeft, ArrowUp, Shift+Tab) wraps root -> import -> note -> root
+  assert.equal(stepRadialWheelAction(null, 'ArrowLeft'), 'import');
+  assert.equal(stepRadialWheelAction(null, 'ArrowUp'), 'import');
+  assert.equal(stepRadialWheelAction(null, 'Tab', true), 'import');
+  assert.equal(stepRadialWheelAction('root', 'ArrowLeft'), 'import');
+  assert.equal(stepRadialWheelAction('import', 'ArrowUp'), 'note');
+  assert.equal(stepRadialWheelAction('note', 'Tab', true), 'root');
+
+  // Home / End jump directly to first / last sectors
+  assert.equal(stepRadialWheelAction('import', 'Home'), 'root');
+  assert.equal(stepRadialWheelAction(null, 'Home'), 'root');
+  assert.equal(stepRadialWheelAction('root', 'End'), 'import');
+  assert.equal(stepRadialWheelAction(null, 'End'), 'import');
+
+  // Unrelated keys leave active sector unchanged
+  assert.equal(stepRadialWheelAction('note', 'a'), 'note');
+  assert.equal(stepRadialWheelAction(null, 'Escape'), null);
+});
+
+test('resolveRadialWheelKeyDown handles navigation, Enter/Space confirmation, cancel button, and Escape', () => {
+  const session = openRadialWheelFromKeyboard({ flowX: 330, flowY: 190, bounds });
+
+  // Navigation updates active sector
+  assert.deepEqual(resolveRadialWheelKeyDown(session, { key: 'ArrowRight', shiftKey: false }), {
+    type: 'focus',
+    action: 'note',
+  });
+  assert.deepEqual(resolveRadialWheelKeyDown(session, { key: 'Tab', shiftKey: true }), {
+    type: 'focus',
+    action: 'import',
+  });
+  assert.deepEqual(resolveRadialWheelKeyDown({ ...session, active: 'import' }, { key: 'Home', shiftKey: false }), {
+    type: 'focus',
+    action: 'root',
+  });
+  assert.deepEqual(resolveRadialWheelKeyDown(session, { key: 'End', shiftKey: false }), {
+    type: 'focus',
+    action: 'import',
+  });
+
+  // Enter and Space confirm active sector at anchor flow coordinates
+  assert.deepEqual(resolveRadialWheelKeyDown({ ...session, active: 'note' }, { key: 'Enter', shiftKey: false }), {
+    type: 'select',
+    action: 'note',
+    position: { x: 330, y: 190 },
+  });
+  assert.deepEqual(resolveRadialWheelKeyDown({ ...session, active: 'import' }, { key: ' ', shiftKey: false }), {
+    type: 'select',
+    action: 'import',
+    position: { x: 330, y: 190 },
+  });
+
+  // Enter/Space on center cancel button cancels instead of selecting active sector
+  assert.deepEqual(
+    resolveRadialWheelKeyDown({ ...session, active: 'root' }, { key: 'Enter', shiftKey: false }, { isCancelTarget: true }),
+    { type: 'cancel' },
+  );
+  assert.deepEqual(
+    resolveRadialWheelKeyDown({ ...session, active: 'root' }, { key: ' ', shiftKey: false }, { isCancelTarget: true }),
+    { type: 'cancel' },
+  );
+
+  // Enter/Space with no active sector (e.g. pointer pinned before hover/nav) is ignored
+  assert.deepEqual(resolveRadialWheelKeyDown({ ...session, active: null }, { key: 'Enter', shiftKey: false }), {
+    type: 'ignore',
+  });
+
+  // Escape cancels in both pinned and dragging phases
+  assert.deepEqual(resolveRadialWheelKeyDown(session, { key: 'Escape', shiftKey: false }), { type: 'cancel' });
+  const dragging = openRadialWheelFromPointer({ clientX: 500, clientY: 400, flowX: 100, flowY: 100, bounds });
+  assert.deepEqual(resolveRadialWheelKeyDown(dragging, { key: 'Escape', shiftKey: false }), { type: 'cancel' });
+  assert.deepEqual(resolveRadialWheelKeyDown(dragging, { key: 'ArrowRight', shiftKey: false }), { type: 'ignore' });
 });

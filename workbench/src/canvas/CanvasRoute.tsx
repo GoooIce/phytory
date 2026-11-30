@@ -42,7 +42,9 @@ import { NodeContextMenu } from './NodeContextMenu.tsx';
 import { RadialWheel } from './RadialWheel.tsx';
 import {
   commitRadialWheelAction,
+  isRadialWheelKeyboardTrigger,
   isRadialWheelTriggerEvent,
+  openRadialWheelFromKeyboard,
   openRadialWheelFromPointer,
   releaseRadialWheelPointer,
   updateRadialWheelPointer,
@@ -427,7 +429,6 @@ function CanvasSurface() {
     const viewportCap = typeof window !== 'undefined' ? Math.max(460, Math.floor(window.innerWidth * 0.72)) : 960;
     return Math.max(340, Math.min(Math.min(960, viewportCap), Math.round(next)));
   }, []);
-  const paneMenuFlowPosRef = useRef<{ x: number; y: number }>({ x: 160, y: 120 });
   const suppressPaneClickRef = useRef(false);
   const suppressPaneClickTimerRef = useRef<number | null>(null);
   const suppressNextPaneClick = useCallback(() => {
@@ -448,10 +449,13 @@ function CanvasSurface() {
     radialWheelRef.current = next;
     setRadialWheel(next);
   }, []);
-  const closeRadialWheel = useCallback(() => {
+  const closeRadialWheel = useCallback((options?: { restoreFocus?: boolean }) => {
     if (radialWheelRef.current === null) return;
     radialWheelRef.current = null;
     setRadialWheel(null);
+    if (options?.restoreFocus) {
+      wrapperRef.current?.focus({ preventScroll: true });
+    }
   }, []);
   useEffect(() => {
     closeRadialWheel();
@@ -1208,7 +1212,7 @@ function CanvasSurface() {
       if (event.key !== 'Escape') return;
       event.preventDefault();
       event.stopPropagation();
-      closeRadialWheel();
+      closeRadialWheel({ restoreFocus: true });
     };
     const onBlur = () => closeRadialWheel();
 
@@ -1365,11 +1369,17 @@ function CanvasSurface() {
         }}
         onKeyDown={event => {
           if (readOnly || presentation || event.target !== wrapperRef.current) return;
-          if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+          if (isRadialWheelKeyboardTrigger(event)) {
             event.preventDefault();
+            closeMenu();
+            cancelWire();
             const rect = wrapperRef.current.getBoundingClientRect();
-            paneMenuFlowPosRef.current = instanceRef.current?.screenToFlowPosition({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }) ?? { x: 160, y: 120 };
-            openMenu('pane', rect.width / 2, rect.height / 2, null);
+            const flowPos = instanceRef.current?.screenToFlowPosition({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }) ?? { x: 160, y: 120 };
+            setRadialWheelState(openRadialWheelFromKeyboard({
+              flowX: flowPos.x,
+              flowY: flowPos.y,
+              bounds: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+            }));
           }
         }}
       >
@@ -1661,19 +1671,20 @@ function CanvasSurface() {
           <RadialWheel
             session={radialWheel}
             wheelRef={radialWheelElRef}
+            onActiveChange={(actionId) => {
+              const current = radialWheelRef.current;
+              if (!current || current.active === actionId) return;
+              setRadialWheelState({ ...current, active: actionId });
+            }}
             onSelect={(actionId) => {
               const committed = commitRadialWheelAction(radialWheel, actionId);
               executeRadialAction(committed.action, committed.position);
             }}
-            onCancel={closeRadialWheel}
+            onCancel={() => closeRadialWheel({ restoreFocus: true })}
           />
         ) : null}
         {!presentation && !readOnly ? (
           <NodeContextMenu
-            onCompose={openResearchComposer}
-            onNewNode={() => launchInlineNode(paneMenuFlowPosRef.current)}
-            onNewNote={() => createNoteAt(paneMenuFlowPosRef.current)}
-            onImportAt={() => setImportPrompt({ position: paneMenuFlowPosRef.current })}
             onOpenDrawer={(nodeId, tab) => setDrawerState({ nodeId, tab: tab ?? 'content' })}
           />
         ) : null}

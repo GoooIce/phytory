@@ -70,6 +70,12 @@ export interface RadialWheelReleaseResult {
   position?: { x: number; y: number };
 }
 
+export type RadialWheelKeyResult =
+  | { type: 'ignore' }
+  | { type: 'cancel' }
+  | { type: 'focus'; action: RadialWheelAction['id'] }
+  | { type: 'select'; action: RadialWheelAction['id']; position: { x: number; y: number } };
+
 const FULL_TURN = Math.PI * 2;
 const LABEL_RADIUS = 84;
 
@@ -110,6 +116,14 @@ export function isRadialWheelTriggerEvent(
 ): boolean {
   if (event.button === 2) return true;
   return event.button === 0 && event.ctrlKey && !event.metaKey && !event.altKey;
+}
+
+/** Whether a canvas-stage keydown event should open the radial wheel via keyboard (ContextMenu or Shift+F10). */
+export function isRadialWheelKeyboardTrigger(
+  event: Pick<KeyboardEvent, 'key' | 'shiftKey' | 'ctrlKey' | 'metaKey' | 'altKey'>,
+): boolean {
+  if (event.ctrlKey || event.metaKey || event.altKey) return false;
+  return event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10');
 }
 
 /** Clamp the rendered wheel center within container bounds while preserving client-space center coordinates. */
@@ -156,6 +170,87 @@ export function openRadialWheelFromPointer(params: {
     phase: 'dragging',
     openedBy: 'pointer',
   };
+}
+
+/** Start a pinned radial wheel session at the canvas center from keyboard (ContextMenu / Shift+F10). */
+export function openRadialWheelFromKeyboard(params: {
+  flowX: number;
+  flowY: number;
+  bounds: RadialWheelContainerBounds;
+}): RadialWheelSession {
+  const centerClientX = params.bounds.left + params.bounds.width / 2;
+  const centerClientY = params.bounds.top + params.bounds.height / 2;
+  const clamped = clampRadialWheelCenter(centerClientX, centerClientY, params.bounds);
+  return {
+    ...clamped,
+    startX: clamped.centerX,
+    startY: clamped.centerY,
+    flowX: params.flowX,
+    flowY: params.flowY,
+    pointerId: null,
+    active: RADIAL_WHEEL_ACTIONS[0].id,
+    phase: 'pinned',
+    openedBy: 'keyboard',
+  };
+}
+
+/** Step the active sector from keyboard navigation keys (arrows, Tab/Shift+Tab, Home, End). */
+export function stepRadialWheelAction(
+  active: RadialWheelAction['id'] | null,
+  key: string,
+  shiftKey = false,
+): RadialWheelAction['id'] | null {
+  const count = RADIAL_WHEEL_ACTIONS.length;
+  if (key === 'Home') return RADIAL_WHEEL_ACTIONS[0].id;
+  if (key === 'End') return RADIAL_WHEEL_ACTIONS[count - 1].id;
+
+  const isForward = key === 'ArrowRight' || key === 'ArrowDown' || (key === 'Tab' && !shiftKey);
+  const isBackward = key === 'ArrowLeft' || key === 'ArrowUp' || (key === 'Tab' && shiftKey);
+  if (!isForward && !isBackward) return active;
+
+  const currentIndex = active === null
+    ? -1
+    : RADIAL_WHEEL_ACTIONS.findIndex((item) => item.id === active);
+  if (isForward) {
+    return RADIAL_WHEEL_ACTIONS[(currentIndex + 1 + count) % count].id;
+  }
+  const prevIndex = currentIndex <= 0 ? count - 1 : currentIndex - 1;
+  return RADIAL_WHEEL_ACTIONS[prevIndex].id;
+}
+
+const RADIAL_WHEEL_NAV_KEYS = new Set([
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  'Tab',
+  'Home',
+  'End',
+]);
+
+/** Resolve a keydown event while a radial wheel session is open. */
+export function resolveRadialWheelKeyDown(
+  session: RadialWheelSession,
+  event: Pick<KeyboardEvent, 'key' | 'shiftKey'>,
+  options?: { isCancelTarget?: boolean },
+): RadialWheelKeyResult {
+  if (event.key === 'Escape') {
+    return { type: 'cancel' };
+  }
+  if (session.phase !== 'pinned') {
+    return { type: 'ignore' };
+  }
+  if (RADIAL_WHEEL_NAV_KEYS.has(event.key)) {
+    const next = stepRadialWheelAction(session.active, event.key, event.shiftKey);
+    return next === null ? { type: 'ignore' } : { type: 'focus', action: next };
+  }
+  if (event.key === 'Enter' || event.key === ' ') {
+    if (options?.isCancelTarget) return { type: 'cancel' };
+    if (session.active === null) return { type: 'ignore' };
+    const committed = commitRadialWheelAction(session, session.active);
+    return { type: 'select', action: committed.action, position: committed.position };
+  }
+  return { type: 'ignore' };
 }
 
 /** Update the active sector from pointer movement in either dragging or pinned phase. */

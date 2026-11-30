@@ -1,7 +1,16 @@
-import { useId, type Ref } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MutableRefObject,
+  type Ref,
+} from 'react';
 import {
   buildRadialWheelPetals,
   RADIAL_WHEEL_ACTIONS,
+  resolveRadialWheelKeyDown,
   WHEEL_DEADZONE,
   WHEEL_SVG_SIZE,
   type RadialWheelAction,
@@ -13,6 +22,7 @@ export interface RadialWheelProps {
   session: RadialWheelSession;
   onSelect: (action: RadialWheelAction['id']) => void;
   onCancel: () => void;
+  onActiveChange?: (action: RadialWheelAction['id'] | null) => void;
   wheelRef?: Ref<HTMLDivElement>;
 }
 
@@ -25,27 +35,78 @@ const PETAL_COLORS = {
   note: { fill: '#9A5B13', stroke: '#78440C' },
 } as const;
 
-export function RadialWheel({ session, onSelect, onCancel, wheelRef }: RadialWheelProps) {
+export function RadialWheel({ session, onSelect, onCancel, onActiveChange, wheelRef }: RadialWheelProps) {
   const rawId = useId();
   const safeId = rawId.replace(/[^a-zA-Z0-9_-]/g, '') || 'rw';
   const idleFilterId = `wb-rw-${safeId}-idle`;
   const researchFilterId = `wb-rw-${safeId}-research`;
   const noteFilterId = `wb-rw-${safeId}-note`;
 
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const itemRefs = useRef<Record<RadialWheelAction['id'], HTMLButtonElement | null>>({
+    root: null,
+    note: null,
+    import: null,
+  });
+  const cancelRef = useRef<HTMLButtonElement | null>(null);
+
+  const assignWheelRef = useCallback((node: HTMLDivElement | null) => {
+    containerRef.current = node;
+    if (typeof wheelRef === 'function') {
+      wheelRef(node);
+    } else if (wheelRef && 'current' in wheelRef) {
+      (wheelRef as MutableRefObject<HTMLDivElement | null>).current = node;
+    }
+  }, [wheelRef]);
+
   const isPinned = session.phase === 'pinned';
   const activeCue = isPinned ? '点击确认' : '松手创建';
+  const wasPinnedRef = useRef(false);
+
+  useEffect(() => {
+    const justPinned = isPinned && !wasPinnedRef.current;
+    wasPinnedRef.current = isPinned;
+    if (!justPinned) return;
+    if (session.active !== null) {
+      itemRefs.current[session.active]?.focus({ preventScroll: true });
+    } else {
+      containerRef.current?.focus({ preventScroll: true });
+    }
+  }, [isPinned, session.active]);
+
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const result = resolveRadialWheelKeyDown(session, event, {
+      isCancelTarget: event.target === cancelRef.current,
+    });
+    if (result.type === 'ignore') return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (result.type === 'cancel') {
+      onCancel();
+      return;
+    }
+    if (result.type === 'select') {
+      onSelect(result.action);
+      return;
+    }
+    onActiveChange?.(result.action);
+    itemRefs.current[result.action]?.focus({ preventScroll: true });
+  };
 
   return (
     <div
-      ref={wheelRef}
+      ref={assignWheelRef}
       className={`wb-radial-wheel${isPinned ? ' is-pinned' : ''}`}
       role="menu"
       aria-label="画布新建轮盘"
+      tabIndex={isPinned ? -1 : undefined}
       data-radial-wheel=""
       data-radial-wheel-phase={session.phase}
+      data-radial-wheel-opened-by={session.openedBy}
       data-radial-wheel-active={session.active ?? ''}
       style={{ left: session.x, top: session.y, width: WHEEL_SVG_SIZE, height: WHEEL_SVG_SIZE }}
       onContextMenu={(event) => event.preventDefault()}
+      onKeyDown={handleKeyDown}
     >
       <svg
         width={WHEEL_SVG_SIZE}
@@ -123,15 +184,22 @@ export function RadialWheel({ session, onSelect, onCancel, wheelRef }: RadialWhe
         return (
           <button
             key={action.id}
+            ref={(node) => {
+              itemRefs.current[action.id] = node;
+            }}
             type="button"
             role="menuitem"
+            aria-label={action.label}
             data-radial-action={action.id}
             data-radial-tone={action.tone}
             data-radial-active={isActive ? 'true' : 'false'}
             aria-current={isActive ? 'true' : undefined}
-            tabIndex={isPinned ? (isActive ? 0 : -1) : -1}
+            tabIndex={isPinned ? (isActive || (session.active === null && index === 0) ? 0 : -1) : -1}
             className={`wb-radial-item${isActive ? ' is-active' : ''}${isPinned ? ' is-pinned' : ''}`}
             style={{ left: petal.labelX, top: petal.labelY, transform }}
+            onFocus={isPinned ? () => {
+              if (session.active !== action.id) onActiveChange?.(action.id);
+            } : undefined}
             onClick={isPinned ? (event) => {
               event.stopPropagation();
               onSelect(action.id);
@@ -149,6 +217,7 @@ export function RadialWheel({ session, onSelect, onCancel, wheelRef }: RadialWhe
       })}
 
       <button
+        ref={cancelRef}
         type="button"
         className={`wb-radial-cancel${isPinned ? ' is-pinned' : ''}`}
         data-radial-wheel-cancel=""

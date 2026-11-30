@@ -887,7 +887,7 @@
 
   /* ── Canvas Blank-Pane V2 Radial Wheel ──────────────────────────────────── */
   .wb-radial-wheel {
-    @apply pointer-events-none absolute z-40 select-none;
+    @apply pointer-events-none absolute z-40 select-none outline-none;
     transform: translate(-50%, -50%);
     @media (prefers-reduced-motion: no-preference) {
       animation: wb-radial-wheel-in 140ms cubic-bezier(0.2, 0, 0, 1);
@@ -913,7 +913,7 @@
   }
 
   .wb-radial-item {
-    @apply pointer-events-none absolute flex flex-col items-center justify-center gap-0.5 whitespace-nowrap border-0 bg-transparent p-0 text-center text-ink outline-none focus-visible:rounded-[var(--radius-control)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-botanical;
+    @apply pointer-events-none absolute flex flex-col items-center justify-center gap-0.5 whitespace-nowrap border-0 bg-transparent px-2 py-1 text-center text-ink outline-none focus-visible:rounded-[var(--radius-control)] focus-visible:ring-2 focus-visible:ring-white/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-botanical;
     @media (prefers-reduced-motion: no-preference) {
       transition: transform 150ms cubic-bezier(0.2, 0, 0, 1), color 130ms cubic-bezier(0.2, 0, 0, 1);
     }

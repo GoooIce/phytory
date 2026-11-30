@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { RadialWheelSession } from './radial-wheel.ts';
+import { openRadialWheelFromKeyboard, type RadialWheelSession } from './radial-wheel.ts';
 
 const directory = await mkdtemp(join(tmpdir(), 'radial-wheel-ui-'));
 after(() => rm(directory, { recursive: true, force: true }));
@@ -16,6 +16,8 @@ const compiled = await build({
       import React from 'react';
       import { renderToStaticMarkup } from 'react-dom/server';
       import { RadialWheel } from '../canvas/RadialWheel.tsx';
+      import { NodeContextMenu } from '../canvas/NodeContextMenu.tsx';
+      import { useWorkbench } from '../store.ts';
 
       export function renderWheel(session) {
         return renderToStaticMarkup(
@@ -30,6 +32,56 @@ const compiled = await build({
             <RadialWheel session={b} onSelect={() => {}} onCancel={() => {}} />
           </div>,
         );
+      }
+
+      export function renderNodeMenu(options) {
+        const init = useWorkbench.getInitialState();
+        const prevNodes = init.nodes;
+        const prevMenu = init.menu;
+        try {
+          const node = {
+            id: 'node-test-1',
+            type: 'thought',
+            position: { x: 100, y: 100 },
+            data: {
+              kind: 'thought',
+              question: '测试问题',
+              response: '测试回答',
+              summary: '',
+              topic: '',
+              isCollapsed: false,
+              archived: false,
+              tokenCount: 0,
+              branchContext: '',
+              evidence: null,
+              evidenceSummary: '',
+              instruction: '',
+              linkUrl: '',
+              linkTitle: '',
+              attachmentNames: [],
+              frameColor: '',
+              frameCarry: false,
+              highlights: [],
+              highlightCount: 0,
+              isRoot: true,
+              isBranch: false,
+              isEvaluator: false,
+              importSource: false,
+            },
+          };
+          init.nodes = options.withNode ? [node] : [];
+          init.menu = options.menu === 'valid'
+            ? { kind: 'node', x: 180, y: 120, nodeId: node.id }
+            : options.menu === 'missing'
+              ? { kind: 'node', x: 180, y: 120, nodeId: 'missing-node-id' }
+              : null;
+          return renderToStaticMarkup(
+            <NodeContextMenu onOpenDrawer={() => {}} />,
+          );
+        } finally {
+          init.nodes = prevNodes;
+          init.menu = prevMenu;
+        }
       }
     `,
     resolveDir: import.meta.dirname,
@@ -46,9 +98,10 @@ const compiled = await build({
 
 const entry = join(directory, 'render.cjs');
 await writeFile(entry, compiled.outputFiles[0].text);
-const { renderWheel, renderTwoWheels } = createRequire(import.meta.url)(entry) as {
+const { renderWheel, renderTwoWheels, renderNodeMenu } = createRequire(import.meta.url)(entry) as {
   renderWheel: (session: RadialWheelSession) => string;
   renderTwoWheels: (a: RadialWheelSession, b: RadialWheelSession) => string;
+  renderNodeMenu: (options: { withNode: boolean; menu: 'valid' | 'missing' | null }) => string;
 };
 
 function makeSession(overrides: Partial<RadialWheelSession> = {}): RadialWheelSession {
@@ -134,4 +187,58 @@ test('RadialWheel generates distinct SVG filter IDs via React useId across insta
   assert.ok(filterIds.length >= 6);
   assert.equal(new Set(filterIds).size, filterIds.length, 'SVG filter IDs must not collide across instances');
   assert.doesNotMatch(html, /id="v2Idle"|id="v2Active"/);
+});
+
+test('RadialWheel keyboard-opened pinned markup exposes accessible labels, openedBy marker, and roving tabIndex', () => {
+  const session = openRadialWheelFromKeyboard({
+    flowX: 250,
+    flowY: 180,
+    bounds: { left: 100, top: 80, width: 1000, height: 800 },
+  });
+  const html = renderWheel(session);
+
+  assert.match(html, /role="menu"[^>]*tabindex="-1"|tabindex="-1"[^>]*role="menu"/);
+  assert.match(html, /data-radial-wheel-phase="pinned"/);
+  assert.match(html, /data-radial-wheel-opened-by="keyboard"/);
+  assert.match(html, /data-radial-wheel-active="root"/);
+  assert.match(html, /left:500px;top:400px/);
+
+  // Active root petal is tabbable (tabIndex=0) with aria-label and active research tone fill
+  assert.match(html, /<button[^>]*role="menuitem"[^>]*aria-label="对话节点"[^>]*data-radial-action="root"[^>]*tabindex="0"/);
+  assert.match(html, /<button[^>]*role="menuitem"[^>]*aria-label="便签"[^>]*data-radial-action="note"[^>]*tabindex="-1"/);
+  assert.match(html, /<button[^>]*role="menuitem"[^>]*aria-label="文件或文件夹"[^>]*data-radial-action="import"[^>]*tabindex="-1"/);
+  assert.match(html, /fill="#1F5E4B"/);
+  assert.match(html, /点击确认/);
+
+  // Pointer-opened pinned wheel with active=null keeps menu focusable and first menuitem as roving tabIndex=0 fallback
+  const pointerPinned = renderWheel(makeSession({ phase: 'pinned', openedBy: 'pointer', active: null }));
+  assert.match(pointerPinned, /data-radial-wheel-opened-by="pointer"/);
+  assert.match(pointerPinned, /<button[^>]*data-radial-action="root"[^>]*tabindex="0"/);
+  assert.match(pointerPinned, /<button[^>]*data-radial-action="note"[^>]*tabindex="-1"/);
+  assert.match(pointerPinned, /<button[^>]*data-radial-action="import"[^>]*tabindex="-1"/);
+});
+
+test('NodeContextMenu renders node actions for a valid node and renders empty without blank-pane fallback when node is missing', () => {
+  const nodeHtml = renderNodeMenu({ withNode: true, menu: 'valid' });
+  assert.match(nodeHtml, /role="menu"/);
+  assert.match(nodeHtml, /aria-label="节点菜单"/);
+  assert.match(nodeHtml, /data-node-context-menu=""/);
+  assert.match(nodeHtml, /继续追问/);
+  assert.match(nodeHtml, /显式升格为工作项…/);
+  assert.match(nodeHtml, /在右侧查看详情/);
+  assert.match(nodeHtml, /居中聚焦/);
+  assert.match(nodeHtml, /折叠节点/);
+  assert.match(nodeHtml, /复制节点/);
+  assert.match(nodeHtml, /复制内容/);
+  assert.match(nodeHtml, /归档节点/);
+  assert.match(nodeHtml, /删除节点/);
+  assert.doesNotMatch(nodeHtml, /画布菜单|data-workbench-menu-research|整理横向布局|适应视图|清除选择/);
+
+  // Missing node target renders empty instead of falling back to dead blank-pane menu
+  const missingHtml = renderNodeMenu({ withNode: true, menu: 'missing' });
+  assert.equal(missingHtml, '');
+  assert.doesNotMatch(missingHtml, /画布菜单|data-workbench-menu-research|新建对话节点|新建便签|导入文件或文件夹|整理横向布局/);
+
+  // Closed menu renders empty
+  assert.equal(renderNodeMenu({ withNode: true, menu: null }), '');
 });
