@@ -8,15 +8,9 @@ import {
   hostVersion,
   listModels,
   listSessions,
-  whyMemories,
-  whyStatus,
-  whyTopics,
-  saveWhyTopics,
   type HostModel,
-  type WhyTopicsInfo,
 } from '../lib/host-bridge.ts';
 import { EMPTY_ROLE_LIB, ROLE_TEMPLATES, effectiveRoles, parseRoleLib, removeCustomRole, setRoleHidden, upsertCustomRole, type RoleLib } from '../lib/roles.ts';
-import { memoryTopics } from '../lib/context.ts';
 import { buildReadOnlyLink } from '../lib/readonly-link.ts';
 import { Icon } from '../canvas/icons.tsx';
 import { BRAND } from '../lib/brand.ts';
@@ -374,19 +368,13 @@ export function SettingsRoute() {
   const [modelError, setModelError] = useState<string | null>(null);
   const [modelsLoading, setModelsLoading] = useState(true);
   const [version, setVersion] = useState<{ version: string | null; latest: string | null } | null>(null);
-  const [why, setWhy] = useState<Record<string, unknown> | null>(null);
-  const [memories, setMemories] = useState<unknown>(null);
   const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null);
   const [sessionCount, setSessionCount] = useState<number | null>(null);
   const [shareStatus, setShareStatus] = useState<string | null>(null);
   const [roleStatus, setRoleStatus] = useState<string | null>(null);
-  const [topicsInfo, setTopicsInfo] = useState<WhyTopicsInfo | null>(null);
-  const [newTopic, setNewTopic] = useState({ name: '', description: '' });
-  const [topicStatus, setTopicStatus] = useState<string | null>(null);
   const [roleLib, setRoleLibState] = useState<RoleLib>(readRoleLib);
   const [newRole, setNewRole] = useState({ id: '', name: '', prompt: '' });
   const roles = useMemo(() => effectiveRoles('zh', roleLib), [roleLib]);
-  const topics = useMemo(() => memoryTopics(memories), [memories]);
   const evidence = evidenceCount(nodes);
 
   const saveRoleLib = (next: RoleLib) => {
@@ -425,46 +413,6 @@ export function SettingsRoute() {
     if (agentRole?.id === id) setAgentRole(null);
   };
 
-  const refreshTopics = async () => {
-    try {
-      setTopicsInfo(await whyTopics());
-    } catch (error) {
-      setTopicStatus(error instanceof Error ? error.message : String(error));
-    }
-  };
-
-  const addManagedTopic = async () => {
-    if (newTopic.name.trim() === '') {
-      setTopicStatus('topic 名称不能为空。');
-      return;
-    }
-    setTopicStatus('保存中…');
-    try {
-      await saveWhyTopics([
-        ...(topicsInfo?.topics ?? []).map((topic) => ({ id: topic.id, name: topic.name, description: topic.description })),
-        { name: newTopic.name.trim(), description: newTopic.description.trim() },
-      ]);
-      setNewTopic({ name: '', description: '' });
-      await refreshTopics();
-      setTopicStatus('topic 已保存到 why 索引。');
-    } catch (error) {
-      setTopicStatus(error instanceof Error ? error.message : String(error));
-    }
-  };
-
-  const removeManagedTopic = async (id: string) => {
-    setTopicStatus('保存中…');
-    try {
-      await saveWhyTopics((topicsInfo?.topics ?? [])
-        .filter((topic) => topic.id !== id)
-        .map((topic) => ({ id: topic.id, name: topic.name, description: topic.description })));
-      await refreshTopics();
-      setTopicStatus('topic 已删除。');
-    } catch (error) {
-      setTopicStatus(error instanceof Error ? error.message : String(error));
-    }
-  };
-
   const loadModels = () => {
     setModelsLoading(true);
     setModelError(null);
@@ -482,28 +430,16 @@ export function SettingsRoute() {
 
   const loadDiagnostics = () => {
     setDiagnosticsError(null);
-    void Promise.allSettled([hostVersion(), whyStatus(), listSessions()])
-      .then(async ([verRes, whyRes, sessRes]) => {
+    void Promise.allSettled([hostVersion(), listSessions()])
+      .then(([verRes, sessRes]) => {
         const errors: string[] = [];
         if (verRes.status === 'fulfilled') setVersion({ version: verRes.value.version, latest: verRes.value.latest });
         else errors.push(verRes.reason instanceof Error ? verRes.reason.message : String(verRes.reason));
-        const whyLoaded = whyRes.status === 'fulfilled' && whyRes.value.loaded === true;
-        if (whyRes.status === 'fulfilled') setWhy(whyRes.value);
-        else errors.push(whyRes.reason instanceof Error ? whyRes.reason.message : String(whyRes.reason));
         if (sessRes.status === 'fulfilled') {
           setSessionCount(sessRes.value.sessions.length);
           if (sessRes.value.error) errors.push(sessRes.value.error);
         } else {
           errors.push(sessRes.reason instanceof Error ? sessRes.reason.message : String(sessRes.reason));
-        }
-        if (whyLoaded) {
-          const [memRes, topicRes] = await Promise.allSettled([whyMemories(), whyTopics()]);
-          if (memRes.status === 'fulfilled') setMemories(memRes.value);
-          else errors.push(memRes.reason instanceof Error ? memRes.reason.message : String(memRes.reason));
-          if (topicRes.status === 'fulfilled') setTopicsInfo(topicRes.value);
-        } else {
-          setMemories(null);
-          setTopicsInfo(null);
         }
         if (errors.length > 0) setDiagnosticsError(errors.join('；'));
       });
@@ -844,43 +780,9 @@ ${rows}
           <SettingsHostDriftNotice />
           <dl className="wb-settings-kv">
             <dt>plugin</dt><dd data-diagnostic-version="">{version?.version ?? 'not_recorded'}{version?.latest && version.latest !== version.version ? ` → ${version.latest}` : ''}</dd>
-            <dt>why</dt><dd>{why === null ? 'not_recorded' : why.loaded === true ? 'loaded' : `unavailable${typeof why.error === 'string' ? `: ${why.error}` : ''}`}</dd>
             <dt>sessions</dt><dd data-diagnostic-sessions="">{sessionCount ?? 'not_recorded'}</dd>
-            <dt>memory</dt><dd>{Array.isArray(memories) ? `${memories.length} 条` : memories === null ? 'not_recorded' : typeof memories === 'object' ? 'object returned' : String(memories)}</dd>
             <dt>bundle</dt><dd>workbench native (shadow root)</dd>
           </dl>
-          <details>
-            <summary>why 原始状态</summary>
-            <pre className="wb-settings-json" tabIndex={0}>{JSON.stringify(why, null, 2)}</pre>
-          </details>
-        </section>
-
-        <section className="wb-settings-card" data-settings-section="memory">
-          <h2>记忆</h2>
-          <p className="wb-settings-note">只读 why-layer 记忆索引；不自动进入任何证据或上下文。</p>
-          {topics.length > 0 ? (
-            <div className="wb-settings-tags" data-memory-topics="">
-              {topics.map((topic) => <span key={topic}>{topic}</span>)}
-            </div>
-          ) : null}
-          <div className="wb-topic-manager" data-topic-manager="">
-            <div className="wb-settings-note">Topics（写入 why 索引）</div>
-            <div className="wb-settings-tags">
-              {(topicsInfo?.topics ?? []).map((topic) => (
-                <span key={topic.id} data-topic-chip={topic.id}>
-                  {topic.name}{topic.count === undefined ? '' : ` · ${topic.count}`}
-                  <button type="button" className="wb-link-btn" onClick={() => { void removeManagedTopic(topic.id); }} data-topic-delete={topic.id}>删除</button>
-                </span>
-              ))}
-            </div>
-            <div className="wb-topic-form">
-              <input value={newTopic.name} onChange={(event) => setNewTopic({ ...newTopic, name: event.target.value })} placeholder="topic 名称" data-topic-new-name="" />
-              <input value={newTopic.description} onChange={(event) => setNewTopic({ ...newTopic, description: event.target.value })} placeholder="描述（可选）" data-topic-new-description="" />
-              <button type="button" className="wb-toolbar-btn" onClick={() => { void addManagedTopic(); }} data-topic-add="">添加 topic</button>
-            </div>
-            {topicStatus ? <div className="wb-index-note" data-topic-status="">{topicStatus}</div> : null}
-          </div>
-          <pre className="wb-settings-json" tabIndex={0} data-memory-json="">{JSON.stringify(memories, null, 2) ?? 'null'}</pre>
         </section>
 
         <section className="wb-settings-card" data-settings-section="operations">

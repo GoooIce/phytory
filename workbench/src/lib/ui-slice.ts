@@ -7,7 +7,7 @@ import { ZOOM_MAX, ZOOM_MIN, normalizeLegacyZoomTier, type ZoomTier } from './zo
 
 export const UI_SLICE_KEY = 'thoughtdag.workbench.ui';
 
-export const ROUTES = ['canvas', 'evidence', 'hypotheses', 'recall', 'sessions', 'aux'] as const;
+export const ROUTES = ['canvas', 'evidence', 'hypotheses', 'sessions', 'aux'] as const;
 export type WorkbenchRoute = (typeof ROUTES)[number];
 
 export interface WorkbenchViewport {

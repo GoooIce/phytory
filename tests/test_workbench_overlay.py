@@ -31,8 +31,6 @@ def test_base_overlay_mounts_workbench_without_domain_coupling(tmp_path):
     assert host["config"] == {
         "mountPrefix": "/thoughtdag",
         "trustedHosts": [],
-        "whyTools": False,
-        "whyPrompt": False,
         "taskControl": True,
     }
     assert rows[1]["config"] == {"default": "standard"}

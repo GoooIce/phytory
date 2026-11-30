@@ -1,5 +1,5 @@
-// Pure recall/highlight/context projections. The recall route renders these;
-// the canvas and the prompt builder are not recomputed or mutated here.
+// Pure canvas recall/highlight/context projections.
+// The canvas and the prompt builder are not recomputed or mutated here.
 
 import { partitionContext } from './graph.ts';
 import {
@@ -23,11 +23,6 @@ export interface RecallHit {
   nodeId: string;
   label: string;
   snippet: string;
-}
-
-export interface MemoryHit {
-  id: string;
-  text: string;
 }
 
 export interface ContextLayerNode {
@@ -103,59 +98,6 @@ export function searchCanvas(nodes: WorkbenchNode[], query: string, limit = 12):
     if (hits.length >= limit) break;
   }
   return hits;
-}
-
-function memoryText(value: unknown): string {
-  if (typeof value === 'string') return value;
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return '';
-  const record = value as Record<string, unknown>;
-  for (const key of ['text', 'summary', 'content', 'title']) {
-    if (typeof record[key] === 'string' && record[key] !== '') return record[key];
-  }
-  return '';
-}
-
-function memoryEntries(value: unknown): unknown[] {
-  const record = value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : null;
-  return Array.isArray(value)
-    ? value
-    : Array.isArray(record?.memories) ? record.memories : [];
-}
-
-export function searchMemories(value: unknown, query: string, limit = 12): MemoryHit[] {
-  const needle = query.trim();
-  if (needle === '') return [];
-  const hits: MemoryHit[] = [];
-  memoryEntries(value).forEach((entry, index) => {
-    const textValue = memoryText(entry);
-    if (textValue === '' || !textValue.toLowerCase().includes(needle.toLowerCase())) return;
-    const source = entry !== null && typeof entry === 'object' && !Array.isArray(entry)
-      ? entry as Record<string, unknown>
-      : null;
-    const id = typeof source?.id === 'string' ? source.id : `memory-${index}`;
-    hits.push({ id, text: textValue });
-  });
-  return hits.slice(0, limit);
-}
-
-/** Read-only topic tags carried by memory entries; no inference from text. */
-export function memoryTopics(value: unknown): string[] {
-  const topics = new Set<string>();
-  for (const entry of memoryEntries(value)) {
-    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) continue;
-    const record = entry as Record<string, unknown>;
-    for (const key of ['topic', 'category']) {
-      if (typeof record[key] === 'string' && record[key].trim() !== '') topics.add(record[key].trim());
-    }
-    if (Array.isArray(record.tags)) {
-      for (const tag of record.tags) {
-        if (typeof tag === 'string' && tag.trim() !== '') topics.add(tag.trim());
-      }
-    }
-  }
-  return [...topics];
 }
 
 function layerNode(node: WorkbenchNode, text: string): ContextLayerNode {

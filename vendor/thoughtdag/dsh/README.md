@@ -6,8 +6,8 @@ workbench. It is derived from [ThoughtDAG](https://github.com/chenxiachan/though
 vendored SPA.
 
 The plugin serves one first-party ESM bundle and one session/model bridge on the
-existing DSH web server (no second process, no second port). The client half
-registers a single **工作台 / Workbench** entry in the harness sidebar and the
+existing DSH web server (no second process, no second port). The active client
+in `workbench/dsh/client.js` registers a single **工作台 / Workbench** entry in the harness sidebar and the
 host's `main` panel. There is no embedded document, no iframe, no static SPA
 directory and no canvas `postMessage` bridge.
 
@@ -39,7 +39,7 @@ directory and no canvas `postMessage` bridge.
 | `GET /thoughtdag/api/models` | the harness's model catalog |
 | `POST /thoughtdag/api/stream` · `.../claude` | the workbench's SSE/JSON model protocol, answered on the harness's providers and credentials |
 | `POST /thoughtdag/api/fetch-url` | a bounded, credential-free link snapshot |
-| `GET /thoughtdag/api/version` · `.../why/status` · `.../why/memories` | diagnostics for the native settings route |
+| `GET /thoughtdag/api/version` | diagnostics for the native settings route |
 
 Disk logs are zstd concatenated-frame files; the bridge locates frame boundaries
 structurally and decodes each with `node:zlib`, so no external binary or native

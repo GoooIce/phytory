@@ -48,13 +48,6 @@
 //   POST /claude     the same call, whole answer as JSON
 //   POST /fetch-url  the SPA's link snapshot, through the harness's bounded fetcher
 //
-// The why layer inside the harness: the CLI's library (bundled as ./why.mjs at
-// build time) answers the same four questions here, over the same
-// ~/.thoughtdag index the CLI and the MCP server use — as native harness tools
-// the agent calls like any other (why_check, why_file, why_find, why_recall),
-// as a /why command a person types in the chat, and as a short system-prompt
-// section that says when to ask. Relative paths resolve against the session's
-// working directory.
 // These are canvas-native calls (summaries, condensing, a canvas that is
 // not a mirrored session) — they run on the harness's models but do not
 // enter any session log; a mirrored session's turns go through /followup.
@@ -75,16 +68,13 @@ import { fileURLToPath } from 'node:url'
 import { zstdDecompressSync } from 'node:zlib'
 
 export const name = 'thoughtdag'
-export const inject = ['webServer', 'sessions', 'sessionController', 'agents', 'llm', 'attachments', 'web', 'tools', 'commands', 'systemPrompt', 'approval']
+export const inject = ['webServer', 'sessions', 'sessionController', 'agents', 'llm', 'attachments', 'web', 'tools', 'approval']
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
 const require = createRequire(import.meta.url)
 // G5 native workbench: the first-party bundle is the only browser artifact.
 // It is dynamically imported by the client half into a dsh main panel.
 const WORKBENCH_BUNDLE = resolve(__dirname, '../../../../workbench/dist/workbench.mjs')
-// the path rules for the canvas's local backup (#66); the route below shells
-// this, and it is required HERE because the handler needs it in scope — inside
-// agentsHttp() it would be a function-local binding the handler cannot see
 const { writeBackup, BackupRequestError } = require(resolve(__dirname, 'runtime', 'backup-write.cjs'))
 
 // The plugin's own version travels into the canvas's URL (?dv=), so the
@@ -102,16 +92,6 @@ async function latestPluginVersion() {
   } catch { /* offline, or the registry is slow: keep what we had */ }
   return latestLookup.value
 }
-// the shared runtime, copied under lib/runtime by the build (Node code, no harness dependency)
-let agentsHttpInstance = null
-function agentsHttp() {
-  if (!agentsHttpInstance) {
-    const { createAgentsHttp } = require(resolve(__dirname, 'runtime', 'agents', 'http.cjs'))
-    agentsHttpInstance = createAgentsHttp({ log: (line) => console.error(line) })
-  }
-  return agentsHttpInstance
-}
-
 const MAX_BODY_BYTES = 32 * 1024
 // a compiled canvas context can be long; the write endpoints take up to this
 const MAX_WRITE_BODY_BYTES = 4 * 1024 * 1024
@@ -1214,93 +1194,6 @@ async function agentOf(ctx, id) {
   throw new HttpError(404, 'no such session: ' + (r.error?.code ?? r.error?.message ?? 'unknown'))
 }
 
-// ── the why layer ──────────────────────────────────────────────────────
-
-/** The working directory a session runs in, as its header records it. */
-const cwdOfSession = (session) => session?.header?.cwd ?? session?.header?.meta?.cwd ?? null
-
-/** A path the person or model typed, made absolute against the session's
- *  working directory when it is relative; URLs and arxiv ids pass through. */
-function resolveAgainst(cwd, q) {
-  const s = String(q ?? '').trim().replace(/^@/, '')
-  if (!s || /^(https?:\/\/|arxiv:)/i.test(s) || s.startsWith('/') || !cwd) return s
-  return resolve(cwd, s)
-}
-
-/** What the why layer managed to register — served at /why/status so a
- *  deployment can see it without reading logs. */
-const whyStatus = { loaded: false, tools: [], command: false, prompt: false, error: null }
-
-// the harness's tool names: one family, no collision with its own read/find tools
-const TOOL_NAMES = { why_check: 'why_check', why_file: 'why_file', find: 'why_find', recall_turn: 'why_recall' }
-const PATH_ARGS = new Set(['path'])
-
-const WHY_PROMPT = `ThoughtDAG why layer. The tools why_check, why_file, why_find and why_recall read the local index of past agent conversations (Claude Code, Codex, this harness) — evidence from session logs, not opinion.
-- Before editing a file that may have history, call why_check(path); if it has history, why_file(path) lists the turns that changed it: when, what was asked, what changed, and what the answer said about it.
-- why_find(phrase) finds where exact words were asked or answered; why_recall(session, turn) reads one turn in full.
-Cite what you learn briefly; do not restate whole turns.`
-
-/** the loaded why library, for the HTTP routes the canvas asks (null until installWhyLayer ran) */
-let whyLib = null
-
-async function installWhyLayer(ctx, config) {
-  const wantTools = config?.whyTools !== false
-  const wantPrompt = config?.whyPrompt !== false
-  if (!wantTools && !wantPrompt) return
-  let why
-  try {
-    why = await import('./why.mjs')
-    why.setQuiet?.(true)
-  } catch (error) {
-    whyStatus.error = error instanceof Error ? error.message : String(error)
-    ctx.logger.warn('[dsh-thoughtdag] why layer not loaded: ' + whyStatus.error)
-    console.error('[dsh-thoughtdag] why layer not loaded: ' + whyStatus.error)
-    return
-  }
-  whyStatus.loaded = true
-  whyLib = why
-  const ask = async (mcpName, args, cwd) => {
-    const a = { ...args }
-    for (const k of PATH_ARGS) if (typeof a[k] === 'string') a[k] = resolveAgainst(cwd, a[k])
-    return why.mcpCall(mcpName, a)
-  }
-  if (wantTools) {
-    // raw definitions: the MCP tool schemas are already JSON Schema, and a
-    // bare import of @deepseek-ai/dsh-tools does not resolve from a linked
-    // plugin directory — the registry accepts either form
-    for (const t of why.MCP_TOOLS) {
-      const name = TOOL_NAMES[t.name] ?? t.name
-      try {
-        ctx.effect(() => ctx.tools.register({
-          name,
-          description: t.description,
-          parameters: t.inputSchema,
-          output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] },
-          async execute(args, exec) { return ask(t.name, args ?? {}, cwdOfSession(exec?.agent?.session)) },
-        }), 'thoughtdag: tool ' + name)
-        whyStatus.tools.push(name)
-      } catch (error) {
-        whyStatus.error = `${name}: ${error instanceof Error ? error.message : String(error)}`
-        console.error('[dsh-thoughtdag] tool not registered ' + whyStatus.error)
-      }
-    }
-    ctx.effect(() => ctx.commands.register({
-      name: 'why',
-      description: 'ThoughtDAG: which past conversations touched this file, URL or paper',
-      input: { hint: '<path | url | arxiv:id>' },
-      async handler(inv) {
-        const q = String(inv.rawInput ?? '').trim()
-        if (!q) return { kind: 'error', text: 'usage: /why <path | url | arxiv:id>' }
-        try { return { kind: 'success', text: await ask('why_file', { path: q }, cwdOfSession(inv.agent?.session)) } }
-        catch (error) { return { kind: 'error', text: error instanceof Error ? error.message : String(error) } }
-      },
-    }), 'thoughtdag: /why')
-    whyStatus.command = true
-  }
-  if (wantPrompt && wantTools) { ctx.effect(() => ctx.systemPrompt.section({ name: 'thoughtdag-why', order: 900, text: WHY_PROMPT }), 'thoughtdag: why prompt'); whyStatus.prompt = true }
-  ctx.logger.info('[dsh-thoughtdag] why layer: ' + (wantTools ? 'why_check why_file why_find why_recall, /why' : 'no tools') + (wantPrompt && wantTools ? ', prompt section' : ''))
-}
-
 export async function apply(ctx, config) {
   const prefix = typeof config?.mountPrefix === 'string' && config.mountPrefix.startsWith('/') && config.mountPrefix.length > 1
     ? config.mountPrefix.replace(/\/+$/, '')
@@ -1365,31 +1258,6 @@ export async function apply(ctx, config) {
         }
         return sendJson(res, 200, { session: sessionSummary(session) })
       }
-      if (path === '/why/status' && req.method === 'GET') return sendJson(res, 200, whyStatus)
-      // ── the why layer for the canvas: find across sessions and memories, recall one turn or entry, list the memory files ──
-      if (path.startsWith('/why/') && req.method === 'GET') {
-        if (!whyLib) return sendJson(res, 503, { error: 'why layer not loaded', ...whyStatus })
-        if (path === '/why/find') {
-          const phrase = url.searchParams.get('phrase') ?? ''
-          const scope = url.searchParams.get('scope') ?? 'all'
-          const limit = Number(url.searchParams.get('limit') ?? 20) || 20
-          const cwd = url.searchParams.get('cwd') ?? undefined
-          return sendJson(res, 200, await whyLib.findJson(phrase, { scope, limit, ...(cwd ? { cwd } : {}) }))
-        }
-        if (path === '/why/turns') return sendJson(res, 200, await whyLib.turnsJson({ offset: Number(url.searchParams.get('offset') ?? 0) || 0, ...(url.searchParams.get('limit') === null ? {} : { limit: Number(url.searchParams.get('limit')) || 0 }), head: Number(url.searchParams.get('head') ?? 300) || 300 }))
-        if (path === '/why/recall') {
-          try { return sendJson(res, 200, await whyLib.recallJson(url.searchParams.get('session') ?? '', Number(url.searchParams.get('turn') ?? 0))) }
-          catch (e) { return sendJson(res, 404, { error: e instanceof Error ? e.message : String(e) }) }
-        }
-        if (path === '/why/memories') return sendJson(res, 200, await whyLib.memoriesJson())
-        if (path === '/why/suggest') return sendJson(res, 200, await whyLib.suggestJson(url.searchParams.get('term') ?? '', Number(url.searchParams.get('limit') ?? 8) || 8))
-        if (path === '/why/topics') return sendJson(res, 200, await whyLib.topicsJson())
-        if (path === '/why/by-topic') return sendJson(res, 200, await whyLib.byTopicJson((url.searchParams.get('ids') ?? '').split(',').filter(Boolean), { minP: Number(url.searchParams.get('minP') ?? 0.6) || 0.6, limit: Number(url.searchParams.get('limit') ?? 60) || 60 }))
-        if (path === '/why/sample') return sendJson(res, 200, await whyLib.sampleQuestions(Number(url.searchParams.get('n') ?? 120) || 120))
-        if (path === '/why/dossiers') return sendJson(res, 200, await whyLib.dossiersJson())
-        if (path === '/why/dossier') return sendJson(res, 200, await whyLib.dossierJson(url.searchParams.get('id') ?? ''))
-        if (path === '/why/dossier/new') return sendJson(res, 200, await whyLib.dossierNewTurns(url.searchParams.get('id') ?? '', { limit: Number(url.searchParams.get('limit') ?? 120) || 120 }))
-      }
       if (path === '/version' && req.method === 'GET') return sendJson(res, 200, { version: PLUGIN_VERSION, latest: await latestPluginVersion(), checkedAt: latestLookup.at || null })
       // ── the other agents' session files ──
       if (path === '/roots' && req.method === 'GET') {
@@ -1414,17 +1282,6 @@ export async function apply(ctx, config) {
         return sendJson(res, 200, await rangeOfFile(abs, url.searchParams.get('start'), url.searchParams.get('length')))
       }
       // ── link snapshots: the SPA's /api/fetch-url on the harness's bounded fetcher ──
-      // ── topics: the table and the labelling job (POST) ──
-      if (path.startsWith('/why/') && req.method === 'POST') {
-        if (!whyLib) return sendJson(res, 503, { error: 'why layer not loaded', ...whyStatus })
-        const body = await readJson(req)
-        if (path === '/why/topics') return sendJson(res, 200, await whyLib.setTopics(Array.isArray(body?.topics) ? body.topics : []))
-        if (path === '/why/label/start') { try { return sendJson(res, 200, await whyLib.labelStart(body?.call, body?.opts ?? {})) } catch (e) { return sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) }) } }
-        if (path === '/why/label/stop') return sendJson(res, 200, whyLib.labelStop())
-        if (path === '/why/dossier') return sendJson(res, 200, await whyLib.setDossier(String(body?.id ?? ''), body?.dossier ?? {}))
-        if (path === '/why/dossier/delete') { await whyLib.deleteDossier(String(body?.id ?? '')); return sendJson(res, 200, { ok: true }) }
-        if (path === '/why/dossier/pending') return sendJson(res, 200, await whyLib.dossierAddPending(String(body?.id ?? ''), body?.item ?? { text: '' }))
-      }
       // ── the judge (a System One decision endpoint) forwarded for the canvas; the key rides in the request ──
       if (path === '/judge' && req.method === 'POST') {
         const body = await readJson(req)
@@ -1449,11 +1306,6 @@ export async function apply(ctx, config) {
           ? html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+\n/g, '\n').replace(/[ \t]+/g, ' ').trim()
           : String(r.body?.content ?? '')
         return sendJson(res, 200, { title, text, fetchedAt: new Date().toISOString(), ...(html ? { html } : {}), url: r.url ?? target, truncated: !!r.truncated })
-      }
-      // ── agent runtimes on this machine (Pi today), the same surface the desktop shell has ──
-      if (path.startsWith('/agents/')) {
-        const body = req.method === 'POST' ? await readJson(req, MAX_WRITE_BODY_BYTES).catch(() => null) : null
-        if (await agentsHttp().handle(req, res, path, body)) return
       }
       // ── the canvas's local backup, written by THIS host (#66) ──
       // The File System Access API needs a directory handle, and Chromium's own
@@ -1651,5 +1503,4 @@ export async function apply(ctx, config) {
     permissionPresets = svc
     pctx.effect(() => () => { if (permissionPresets === svc) permissionPresets = null }, 'thoughtdag: permission presets')
   })
-  await installWhyLayer(ctx, config)
 }

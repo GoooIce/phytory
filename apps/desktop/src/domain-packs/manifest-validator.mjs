@@ -24,7 +24,7 @@ export const BASE_RESERVED_SYMBOLS = Object.freeze({
   ]),
   presets: Object.freeze(['standard']),
   slashCommands: BASE_PHYTORY_SLASH_COMMANDS,
-  navSlots: Object.freeze(['canvas', 'recall', 'sessions', 'aux', 'settings']),
+  navSlots: Object.freeze(['canvas', 'sessions', 'aux', 'settings']),
 });
 
 export class ManifestValidationError extends Error {

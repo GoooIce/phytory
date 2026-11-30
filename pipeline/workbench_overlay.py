@@ -16,8 +16,6 @@ def build_base_overlay(
     host_entry: str | Path = DEFAULT_HOST_ENTRY,
     mount_prefix: str = "/thoughtdag",
     trusted_hosts: Sequence[str] = (),
-    why_tools: bool = False,
-    why_prompt: bool = False,
     task_control: bool = True,
     shared_canvases: bool = False,
     desktop_persistence: bool = False,
@@ -38,8 +36,6 @@ def build_base_overlay(
     host_config: dict[str, Any] = {
         "mountPrefix": mount_prefix,
         "trustedHosts": [str(item) for item in trusted_hosts],
-        "whyTools": bool(why_tools),
-        "whyPrompt": bool(why_prompt),
     }
     if task_control:
         host_config["taskControl"] = True

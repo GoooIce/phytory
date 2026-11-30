@@ -9,3 +9,17 @@
 ## Boundary in Phytory
 
 Phytory ports the first-party native workbench UI into `workbench/src/` and the client adapter into `workbench/dsh/client.js`. This vendored tree retains the minimal MIT-attributed DeepSeek Harness host library (`dsh/lib/`) delegated by `workbench/dsh/index.mjs`, with the legacy embedded SPA runtime (`dsh/dist-app/`) removed.
+
+## Local pruning (Issue #54, Spec #52)
+
+Removed the legacy history-query library, its HTTP routes, tools, command and
+prompt registration; the duplicate browser client; and the parallel agent
+runtimes. Their host consumers, package client entry and overlay options were
+removed first. The corresponding frontend history route and settings section
+were also removed; independent canvas search, highlights and context composition
+remain.
+
+`dsh/lib/index.js` and the shared runtime helpers it still uses remain the host
+implementation delegated by `workbench/dsh/index.mjs`. Desktop staging continues
+to copy this vendored host tree. The active browser client is
+`workbench/dsh/client.js`; agent execution continues through DeepSeek Harness.

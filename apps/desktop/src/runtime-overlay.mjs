@@ -73,8 +73,6 @@ export async function generateDesktopRuntimeConfig({
         config: {
           mountPrefix: '/thoughtdag',
           trustedHosts: ['127.0.0.1', 'localhost'],
-          whyTools: false,
-          whyPrompt: false,
           taskControl: true,
           sharedCanvases: true,
           desktopPersistence: true,

@@ -45,7 +45,7 @@ test('a valid slice round-trips, including multi-selection and route', () => {
 });
 
 test('retained internal routes restore their saved navigation', () => {
-  for (const route of ['canvas', 'evidence', 'recall', 'sessions', 'aux', 'hypotheses']) {
+  for (const route of ['canvas', 'evidence', 'sessions', 'aux', 'hypotheses']) {
     const parsed = parseUiSlice(JSON.stringify({ route }));
     assert.equal(parsed.slice.route, route);
     assert.equal(parsed.restoredRoute, true);
@@ -53,7 +53,7 @@ test('retained internal routes restore their saved navigation', () => {
 });
 
 test('retired routes fall back to canvas without losing selection or viewport', () => {
-  for (const route of ['research', 'runs', 'gwas', 'review', 'governance']) {
+  for (const route of ['research', 'runs', 'gwas', 'review', 'governance', 'recall']) {
     const parsed = parseUiSlice(JSON.stringify({ route, selectedId: 'saved-node',
       viewport: { x: 12, y: -34, zoom: 0.75 } }));
     assert.equal(parsed.slice.route, 'canvas');

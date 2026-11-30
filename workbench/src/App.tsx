@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { CanvasRoute } from './canvas/CanvasRoute.tsx';
 import { EvidenceIndexRoute } from './evidence/EvidenceIndexRoute.tsx';
-import { RecallRoute } from './evidence/RecallRoute.tsx';
 import { SessionsRoute } from './evidence/SessionsRoute.tsx';
 import { SettingsRoute } from './evidence/SettingsRoute.tsx';
 import { HypothesisLedgerRoute } from './evidence/HypothesisLedgerRoute.tsx';
@@ -67,7 +66,7 @@ const LABELS = {
     loadedEvidence: '搜索、筛选和排序仅作用于本次已加载的证据记录；读取范围以本页说明为准。',
     loadedHypotheses: '状态筛选和排序仅作用于当前已加载页；打开详情与勾选条目分别操作。',
     primary: { canvas: '画布', ledger: '科研台账', aux: '设置' } as Record<PrimaryTab, string>,
-    routes: { canvas: '画布', evidence: '证据', hypotheses: '假设', recall: '回顾', sessions: '会话', aux: '设置' } as Record<WorkbenchRoute, string>,
+    routes: { canvas: '画布', evidence: '证据', hypotheses: '假设', sessions: '会话', aux: '设置' } as Record<WorkbenchRoute, string>,
     project: '画布',
     untitled: '未命名画布',
     share: '只读快照',
@@ -83,7 +82,7 @@ const LABELS = {
     loadedEvidence: 'Search, filters and sorting apply to loaded evidence records; the current view states the read scope.',
     loadedHypotheses: 'Status filters and sorting apply to the loaded page; opening details and checking rows are separate actions.',
     primary: { canvas: 'Canvas', ledger: 'Ledger', aux: 'Settings' } as Record<PrimaryTab, string>,
-    routes: { canvas: 'Canvas', evidence: 'Evidence', hypotheses: 'Hypotheses', recall: 'Recall', sessions: 'Sessions', aux: 'Settings' } as Record<WorkbenchRoute, string>,
+    routes: { canvas: 'Canvas', evidence: 'Evidence', hypotheses: 'Hypotheses', sessions: 'Sessions', aux: 'Settings' } as Record<WorkbenchRoute, string>,
     project: 'Canvas',
     untitled: 'Untitled canvas',
     share: 'Read-only snapshot',
@@ -436,8 +435,6 @@ export function WorkbenchApp() {
           </section>
         ) : route === 'canvas' ? (
           <CanvasRoute />
-        ) : route === 'recall' ? (
-          <RecallRoute />
         ) : route === 'sessions' ? (
           <SessionsRoute />
         ) : route === 'aux' ? (
