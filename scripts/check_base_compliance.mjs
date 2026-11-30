@@ -132,7 +132,7 @@ const LICENSE_FILE_CANDIDATES = [
   'copying',
 ];
 
-const DOMAIN_NEUTRAL_BASE_RE = /\b(?:B73\s*\/\s*AGPv4|GwasRoute|RsiRoute|ManhattanPlot|rowsFromGwas|gwasRowsFromVariants|previewGwas)\b|\bwb-(?:gwas|rsi|manhattan)(?:-[a-z0-9-]+)?\b/i;
+const DOMAIN_NEUTRAL_BASE_RE = /\b(?:B73\s*\/\s*AGPv4|GwasRoute|RsiRoute|ManhattanPlot|rowsFromGwas|gwasRowsFromVariants|previewGwas|DEFAULT_GWAS_READING|GWAS_TYPES)\b|\bwb-(?:gwas|rsi|manhattan)(?:-[a-z0-9-]+)?\b/i;
 
 const MAIZE_HARDCODE_PATTERNS = [
   { label: 'Zm00001d', re: /Zm00001d/ },

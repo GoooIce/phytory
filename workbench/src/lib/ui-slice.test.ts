@@ -155,6 +155,19 @@ test('reading identity and filters survive reload without persisting payloads or
   assert.deepEqual(parseUiSlice(saved).slice.reading, parsed.slice.reading);
 });
 
+test('legacy reading.gwas localStorage entries are ignored safely without persisting retired defaults', () => {
+  const parsed = parseUiSlice(JSON.stringify({
+    route: 'canvas',
+    reading: {
+      sessions: { id: 'sess-1' },
+      gwas: { type: 'root_trait', id: 'TRL', condition: 'ln', bin: '100kb' },
+    },
+  }));
+  assert.equal(parsed.slice.reading?.sessions?.id, 'sess-1');
+  assert.equal('gwas' in (parsed.slice.reading ?? {}), false);
+  assert.equal(serializeUiSlice(parsed.slice).includes('root_trait'), false);
+});
+
 
 test('legacy run tokens migrate to public locators and URL/path/auth fields never enter the reading slice', () => {
   const parsed = parseUiSlice(JSON.stringify({ version: 3, route: 'runs', reading: {

@@ -91,7 +91,7 @@ Desktop UI verification targets `1440` CSS px viewport width.
 
 ## Current Status
 
-Phytory is split out cleanly as the standalone MIT base repository. Standalone desktop packaging (Electron shell, locked cross-platform CPython runtime, `.phytorypack` installer, and code-signed releases) is tracked incrementally after this repository initialization:
+Phytory is maintained as the standalone MIT base repository, including the first-party Electron desktop shell, locked cross-platform CPython runtime, local `.phytorypack` kernel, and release build/signing pipeline:
 
 | Capability | State in this repository |
 |---|---|
@@ -120,5 +120,5 @@ Download desktop installers manually from [GitHub Releases](https://github.com/G
 **Phytory（禾络）** 是一个基于 [DeepSeek Harness (`dsh`)](https://github.com/deepseek-ai/deepseek-harness) 托管的本地优先（local-first）科研工作台开源底座，以第一方 Shadow DOM 原生画布、可审计状态持久化、只读本地数据/Parquet 探测与确定性统计图表为核心能力。
 
 - **开源与解耦边界**：本仓库为纯净 MIT 底座，不含特定课题组数据集、未发表论文草稿或私有内网配置；特定研究领域的能力通过外部 `.phytorypack` 扩展协议按 `hostContractVersion: "1.0.0"` 声明式挂载。
-- **核心模块**：`workbench/` 提供三层语义缩放画布、本地材料摘录与原生插件入口；`packages/workbench-protocols/` 提供画布视图、任务控制与 append-only 账本内核；`pipeline/` 提供无领域耦合的 `dsh` 覆盖启动器与 `stat_charts.py` 确定性统计绘图引擎；`scripts/check_base_compliance.mjs` 在 CI 中门禁检查依赖许可证（npm 与 Python）、私网主机名、浏览器密钥隔离与零领域硬编码。
+- **核心模块**：`workbench/` 提供两档语义缩放画布（`work` / `overview`）、本地材料摘录与原生插件入口；`packages/workbench-protocols/` 提供画布视图、任务控制与 append-only 账本内核；`pipeline/` 提供无领域耦合的 `dsh` 覆盖启动器与 `stat_charts.py` 确定性统计绘图引擎；`scripts/check_base_compliance.mjs` 在 CI 中门禁检查依赖许可证（npm 与 Python）、私网主机名、浏览器密钥隔离与零领域硬编码。
 - **快速验证**：运行 `make workbench-install && make workbench-build && make setup && make check` 即可完成本地全量构建与测试验证。

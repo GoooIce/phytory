@@ -463,7 +463,24 @@ export async function rollbackNonGitSliceMerge(workspaceRoot, runId, sliceId) {
   });
 }
 
-function defaultProductionSliceExecutor(ctx) {
+const DEFAULT_SLICE_SESSION_TIMEOUT_MS = 20 * 60 * 1000;
+
+function matchesDisposedSession(payload, targetSessionId) {
+  if (!payload || !targetSessionId) return false;
+  if (typeof payload === 'string') return payload === targetSessionId;
+  return (
+    payload.sessionId === targetSessionId
+    || payload.id === targetSessionId
+    || payload.session?.id === targetSessionId
+    || payload.agent?.session?.id === targetSessionId
+    || payload.agent?.sessionId === targetSessionId
+  );
+}
+
+function defaultProductionSliceExecutor(ctx, { timeoutMs } = {}) {
+  const resolvedTimeoutMs = typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? timeoutMs
+    : DEFAULT_SLICE_SESSION_TIMEOUT_MS;
   return async ({ slice, cwd, parentWorkspaceRoot, dispatchMode, attempt, boundSkill, previousBrake1 }) => {
     const controller = safeService(ctx, 'sessionController');
     if (typeof controller?.create !== 'function' || typeof controller?.prompt !== 'function' || typeof ctx?.on !== 'function') {
@@ -494,10 +511,21 @@ function defaultProductionSliceExecutor(ctx) {
     let ourTurn = null;
     let pendingMessage = false;
     let reportText = '';
+    let settled = false;
     let finish;
-    const finished = new Promise((resolveFinish) => { finish = resolveFinish; });
-    const off = ctx.on('session/event', (session, event) => {
+    const finished = new Promise((resolveFinish) => {
+      finish = (reason) => {
+        if (settled) return;
+        settled = true;
+        resolveFinish(reason);
+      };
+    });
+    const offSessionEvent = ctx.on('session/event', (session, event) => {
       if (session?.id !== sessionId || !event) return;
+      if (event.type === 'agent/disposed' || event.type === 'session/disposed') {
+        finish({ kind: 'disposed', error: { message: `切片会话异常销毁（${event.type}）` } });
+        return;
+      }
       if (event.type === 'turn/start') {
         currentTurn = event.data?.turn ?? null;
         if (pendingMessage) { ourTurn = currentTurn; pendingMessage = false; }
@@ -513,7 +541,17 @@ function defaultProductionSliceExecutor(ctx) {
       }
       if (event.type === 'turn/end') currentTurn = null;
     });
-    const timer = setTimeout(() => finish({ kind: 'timeout' }), 20 * 60 * 1000);
+    const offAgentDisposed = ctx.on('agent/disposed', (payload) => {
+      if (matchesDisposedSession(payload, sessionId)) {
+        finish({ kind: 'disposed', error: { message: '切片会话代理已销毁（agent/disposed）' } });
+      }
+    });
+    const offSessionDisposed = ctx.on('session/disposed', (payload) => {
+      if (matchesDisposedSession(payload, sessionId)) {
+        finish({ kind: 'disposed', error: { message: '切片会话已销毁（session/disposed）' } });
+      }
+    });
+    const timer = setTimeout(() => finish({ kind: 'timeout' }), resolvedTimeoutMs);
     try {
       const admitted = await controller.prompt({
         requestId, sessionId, mode: 'queue', content: [{ type: 'text', text: promptLines.join('\n') }],
@@ -542,7 +580,9 @@ function defaultProductionSliceExecutor(ctx) {
       return { ok: true, sessionId, profile, codeChecks: report.codeChecks, researchChecks: report.researchChecks, declaredOutputs: report.declaredOutputs };
     } finally {
       clearTimeout(timer);
-      if (typeof off === 'function') off();
+      if (typeof offSessionEvent === 'function') offSessionEvent();
+      if (typeof offAgentDisposed === 'function') offAgentDisposed();
+      if (typeof offSessionDisposed === 'function') offSessionDisposed();
     }
   };
 }
@@ -883,6 +923,100 @@ function computeRunOverallStatus(run) {
   return 'completed';
 }
 
+async function advanceSpecExecutionFrontier({
+  workspaceReal,
+  run,
+  specId,
+  selectedIds = null,
+  sliceExecutor,
+  options = {},
+}) {
+  const effectiveSelectedIds = selectedIds
+    ?? (Array.isArray(run.selectedSliceIds) && run.selectedSliceIds.length > 0 ? new Set(run.selectedSliceIds) : null);
+
+  while (true) {
+    // Markdown truth is re-read after each merge so newly unblocked dependencies
+    // enter the frontier. Never prepare worktrees for slices that have not started.
+    const current = await inspectSpecExecutionReadiness(workspaceReal, specId);
+    const nextId = current.frontierIds.find((id) => run.slices[id]?.status === 'queued'
+      && (!effectiveSelectedIds || effectiveSelectedIds.has(id)));
+    if (!nextId) break;
+    const slice = current.slices.find((item) => item.id === nextId);
+    const sliceState = run.slices[nextId];
+    const classification = classifySliceDispatchMode(slice, { entrypoint: 'implement-spec' });
+    sliceState.boundSkill = classification.boundSkill;
+    if (classification.hardPause) {
+      sliceState.status = 'paused';
+      sliceState.pauseReason = 'awaiting_user_skill';
+      sliceState.awaitingUserSkill = classification.awaitingUserSkill;
+      sliceState.manualStartReady = true;
+      await syncSliceWorkItemTruth(workspaceReal, slice.id, { pauseReason: 'awaiting_user_skill' });
+      break;
+    }
+
+    let cwd;
+    let sliceBranch = null;
+    if (run.track === 'git-worktree') {
+      const branchName = 'phytory/run-' + run.runId.slice(-6) + '-' + slice.id;
+      const wt = await createIsolatedGitWorktree(workspaceReal, run.runId, slice.id, run.integrationBranch || run.baseBranch || 'HEAD', branchName);
+      cwd = wt.worktreePath;
+      sliceBranch = wt.branchName;
+      sliceState.worktreePath = toPosix(relative(workspaceReal, cwd));
+      sliceState.branchName = sliceBranch;
+    } else {
+      cwd = join(workspaceReal, '.phytory', 'runtime', 'runs', run.runId, 'slices', slice.id);
+      await mkdir(cwd, { recursive: true, mode: 0o755 });
+      sliceState.sandboxCwd = toPosix(relative(workspaceReal, cwd));
+    }
+    await executePreparedSlice({
+      workspaceReal, run, slice, sliceState, cwd, sliceBranch,
+      dispatchMode: 'top-level-fresh', sliceExecutor,
+      domainValidators: options.domainValidators,
+      workspaceChecksEnabled: options.workspaceChecksEnabled,
+    });
+    if (sliceState.status !== 'merged' || sliceState.pauseReason) break;
+  }
+
+  run.status = computeRunOverallStatus(run);
+  await persistRunState(workspaceReal, run);
+
+  const finalReadiness = await inspectSpecExecutionReadiness(workspaceReal, specId);
+  const sliceStates = Object.values(run.slices ?? {});
+  const allSpecSlicesMerged =
+    run.status === 'completed'
+    && sliceStates.length > 0
+    && sliceStates.length === finalReadiness.slices.length
+    && sliceStates.every((s) => s.status === 'merged');
+
+  if (allSpecSlicesMerged && !run.brake2ReviewId && options.autoTriggerBrake2 !== false) {
+    const brake2Invoker = typeof options.brake2Runner === 'function'
+      ? options.brake2Runner
+      : (async (ws, opts) => {
+          const mod = await import('./phytory-review-delivery.mjs');
+          return mod.runBrake2DualAxisReview(ws, opts);
+        });
+    const brake2Result = await brake2Invoker(workspaceReal, {
+      targetId: specId,
+      targetKind: 'spec',
+      runId: run.runId,
+      workspaceId: run.workspaceId,
+      ...(typeof options.standardsReviewer === 'function' ? { standardsReviewer: options.standardsReviewer } : {}),
+      ...(typeof options.specReviewer === 'function' ? { specReviewer: options.specReviewer } : {}),
+      ...(typeof options.repairRunner === 'function' ? { repairRunner: options.repairRunner } : {}),
+      paperReviewMode: options.paperReviewMode ?? 'off',
+      userConfirmedPaperReview: options.userConfirmedPaperReview === true,
+    });
+    const review = brake2Result?.review ?? brake2Result ?? {};
+    run.brake2ReviewId = review.reviewId ?? null;
+    run.brake2Status = review.status ?? null;
+    run.brakeStage = review.brakeStage ?? (review.status === 'pass' ? 'brake3' : 'brake2');
+    run.updatedAt = new Date().toISOString();
+    return persistRunState(workspaceReal, run);
+  }
+
+  return run;
+}
+
 /**
  * Start whole-spec frontier-driven dual-track execution (`/implement-spec`).
  */
@@ -930,7 +1064,10 @@ export async function startSpecExecution(workspaceRoot, specIdOrSlug, options = 
 
   const sliceExecutor = typeof options.sliceExecutor === 'function'
     ? options.sliceExecutor
-    : defaultProductionSliceExecutor(options.ctx);
+    : defaultProductionSliceExecutor(options.ctx, { timeoutMs: options.sessionTimeoutMs });
+
+  const selectedIds = Array.isArray(options.sliceIds) && options.sliceIds.length > 0
+    ? new Set(options.sliceIds) : null;
 
   const nowIso = new Date().toISOString();
   const run = {
@@ -945,6 +1082,7 @@ export async function startSpecExecution(workspaceRoot, specIdOrSlug, options = 
     baseBranch,
     integrationBranch,
     concurrencyLimit: 1,
+    ...(selectedIds ? { selectedSliceIds: [...selectedIds] } : {}),
     windowsSandboxBoundary: trackResolved.windowsSandboxBoundary,
     brake2ReviewId: null,
     brake2Status: null,
@@ -955,8 +1093,6 @@ export async function startSpecExecution(workspaceRoot, specIdOrSlug, options = 
     updatedAt: nowIso,
   };
 
-  const selectedIds = Array.isArray(options.sliceIds) && options.sliceIds.length > 0
-    ? new Set(options.sliceIds) : null;
   for (const slice of readiness.slices) {
     run.slices[slice.id] = createInitialSliceState(slice, {
       dispatchMode: 'top-level-fresh', track: run.track, boundSkill: slice.boundSkill,
@@ -965,86 +1101,14 @@ export async function startSpecExecution(workspaceRoot, specIdOrSlug, options = 
   }
   await persistRunState(workspaceReal, run);
 
-  while (true) {
-    // Markdown truth is re-read after each merge so newly unblocked dependencies
-    // enter the frontier. Never prepare worktrees for slices that have not started.
-    const current = await inspectSpecExecutionReadiness(workspaceReal, readiness.spec.id);
-    const nextId = current.frontierIds.find((id) => run.slices[id]?.status === 'queued'
-      && (!selectedIds || selectedIds.has(id)));
-    if (!nextId) break;
-    const slice = current.slices.find((item) => item.id === nextId);
-    const sliceState = run.slices[nextId];
-    const classification = classifySliceDispatchMode(slice, { entrypoint: 'implement-spec' });
-    sliceState.boundSkill = classification.boundSkill;
-    if (classification.hardPause) {
-      sliceState.status = 'paused';
-      sliceState.pauseReason = 'awaiting_user_skill';
-      sliceState.awaitingUserSkill = classification.awaitingUserSkill;
-      sliceState.manualStartReady = true;
-      await syncSliceWorkItemTruth(workspaceReal, slice.id, { pauseReason: 'awaiting_user_skill' });
-      break;
-    }
-
-    let cwd;
-    let sliceBranch = null;
-    if (run.track === 'git-worktree') {
-      const branchName = 'phytory/run-' + runId.slice(-6) + '-' + slice.id;
-      const wt = await createIsolatedGitWorktree(workspaceReal, runId, slice.id, integrationBranch, branchName);
-      cwd = wt.worktreePath;
-      sliceBranch = wt.branchName;
-      sliceState.worktreePath = toPosix(relative(workspaceReal, cwd));
-      sliceState.branchName = sliceBranch;
-    } else {
-      cwd = join(workspaceReal, '.phytory', 'runtime', 'runs', runId, 'slices', slice.id);
-      await mkdir(cwd, { recursive: true, mode: 0o755 });
-      sliceState.sandboxCwd = toPosix(relative(workspaceReal, cwd));
-    }
-    await executePreparedSlice({
-      workspaceReal, run, slice, sliceState, cwd, sliceBranch,
-      dispatchMode: 'top-level-fresh', sliceExecutor,
-      domainValidators: options.domainValidators,
-      workspaceChecksEnabled: options.workspaceChecksEnabled,
-    });
-    if (sliceState.status !== 'merged' || sliceState.pauseReason) break;
-  }
-
-  run.status = computeRunOverallStatus(run);
-  await persistRunState(workspaceReal, run);
-
-  const sliceStates = Object.values(run.slices ?? {});
-  const allSpecSlicesMerged =
-    run.status === 'completed'
-    && sliceStates.length > 0
-    && sliceStates.length === readiness.slices.length
-    && sliceStates.every((s) => s.status === 'merged');
-
-  if (allSpecSlicesMerged && options.autoTriggerBrake2 !== false) {
-    const brake2Invoker = typeof options.brake2Runner === 'function'
-      ? options.brake2Runner
-      : (async (ws, opts) => {
-          const mod = await import('./phytory-review-delivery.mjs');
-          return mod.runBrake2DualAxisReview(ws, opts);
-        });
-    const brake2Result = await brake2Invoker(workspaceReal, {
-      targetId: readiness.spec.id,
-      targetKind: 'spec',
-      runId: run.runId,
-      workspaceId: run.workspaceId,
-      ...(typeof options.standardsReviewer === 'function' ? { standardsReviewer: options.standardsReviewer } : {}),
-      ...(typeof options.specReviewer === 'function' ? { specReviewer: options.specReviewer } : {}),
-      ...(typeof options.repairRunner === 'function' ? { repairRunner: options.repairRunner } : {}),
-      paperReviewMode: options.paperReviewMode ?? 'off',
-      userConfirmedPaperReview: options.userConfirmedPaperReview === true,
-    });
-    const review = brake2Result?.review ?? brake2Result ?? {};
-    run.brake2ReviewId = review.reviewId ?? null;
-    run.brake2Status = review.status ?? null;
-    run.brakeStage = review.brakeStage ?? (review.status === 'pass' ? 'brake3' : 'brake2');
-    run.updatedAt = new Date().toISOString();
-    return persistRunState(workspaceReal, run);
-  }
-
-  return run;
+  return advanceSpecExecutionFrontier({
+    workspaceReal,
+    run,
+    specId: readiness.spec.id,
+    selectedIds,
+    sliceExecutor,
+    options,
+  });
 }
 
 /**
@@ -1147,7 +1211,7 @@ export async function startSingleSliceExecution(workspaceRoot, sliceId, options 
 
   const sliceExecutor = typeof options.sliceExecutor === 'function'
     ? options.sliceExecutor
-    : defaultProductionSliceExecutor(options.ctx);
+    : defaultProductionSliceExecutor(options.ctx, { timeoutMs: options.sessionTimeoutMs });
 
   await persistRunState(workspaceReal, run);
   await executePreparedSlice({
@@ -1220,7 +1284,7 @@ export async function triggerUserOnlySliceSkill(workspaceRoot, runId, sliceId, o
 
   const sliceExecutor = typeof options.sliceExecutor === 'function'
     ? options.sliceExecutor
-    : defaultProductionSliceExecutor(options.ctx);
+    : defaultProductionSliceExecutor(options.ctx, { timeoutMs: options.sessionTimeoutMs });
 
   await executePreparedSlice({
     workspaceReal,
@@ -1235,6 +1299,16 @@ export async function triggerUserOnlySliceSkill(workspaceRoot, runId, sliceId, o
     workspaceChecksEnabled: options.workspaceChecksEnabled,
     branchMode: run.branchMode,
   });
+
+  if (run.entrypoint === 'implement-spec' && run.specId && sliceState.status === 'merged' && !sliceState.pauseReason) {
+    return advanceSpecExecutionFrontier({
+      workspaceReal,
+      run,
+      specId: run.specId,
+      sliceExecutor,
+      options,
+    });
+  }
 
   run.status = computeRunOverallStatus(run);
   return persistRunState(workspaceReal, run);
@@ -1278,21 +1352,37 @@ export async function resolveSliceConflict(workspaceRoot, runId, sliceId, option
       ? (sliceState.worktreePath ? join(workspaceReal, sliceState.worktreePath) : workspaceReal)
       : (sliceState.sandboxCwd ? join(workspaceReal, sliceState.sandboxCwd) : workspaceReal);
 
-    const sliceExecutor = typeof options.sliceExecutor === 'function'
-      ? options.sliceExecutor
-      : async () => ({
-          ok: true,
-          profile: slice.sliceProfile ?? 'code',
-          codeChecks: options.codeChecks ?? [
-            {
-              id: 'reverify-check',
-              name: '冲突解决后重验',
-              run: async () => ({ status: 'pass', summary: '外部消解后验证通过' }),
-            },
-          ],
-          researchChecks: options.researchChecks ?? null,
-          declaredOutputs: options.declaredOutputs,
-        });
+    const profile = slice.sliceProfile ?? 'code';
+    const hasExecutableCodeChecks = Array.isArray(options.codeChecks)
+      && options.codeChecks.length > 0
+      && options.codeChecks.every((check) => (typeof check?.command === 'string' && check.command.trim().length > 0) || typeof check?.run === 'function');
+    const hasResearchChecks = Boolean(
+      options.researchChecks
+      && Array.isArray(options.researchChecks.outputPaths)
+      && options.researchChecks.outputPaths.length > 0,
+    );
+    const hasExplicitRealChecks = profile === 'research'
+      ? hasResearchChecks
+      : profile === 'hybrid'
+        ? (hasExecutableCodeChecks && hasResearchChecks)
+        : hasExecutableCodeChecks;
+
+    let sliceExecutor;
+    if (typeof options.sliceExecutor === 'function') {
+      sliceExecutor = options.sliceExecutor;
+    } else if (hasExplicitRealChecks) {
+      sliceExecutor = async () => ({
+        ok: true,
+        profile,
+        codeChecks: options.codeChecks ?? null,
+        researchChecks: options.researchChecks ?? null,
+        declaredOutputs: options.declaredOutputs,
+      });
+    } else if (typeof safeService(options.ctx, 'sessionController')?.create === 'function') {
+      sliceExecutor = defaultProductionSliceExecutor(options.ctx, { timeoutMs: options.sessionTimeoutMs });
+    } else {
+      throw new HostRouteError(400, 'external-editor-reverify 缺少真实可执行检查命令或验证执行器，禁止跳过刹车 1 直接放行。');
+    }
 
     await executePreparedSlice({
       workspaceReal,
@@ -1307,6 +1397,18 @@ export async function resolveSliceConflict(workspaceRoot, runId, sliceId, option
       workspaceChecksEnabled: options.workspaceChecksEnabled,
       branchMode: run.branchMode,
     });
+    if (run.entrypoint === 'implement-spec' && run.specId && sliceState.status === 'merged' && !sliceState.pauseReason) {
+      const nextExecutor = typeof options.sliceExecutor === 'function'
+        ? options.sliceExecutor
+        : defaultProductionSliceExecutor(options.ctx, { timeoutMs: options.sessionTimeoutMs });
+      return advanceSpecExecutionFrontier({
+        workspaceReal,
+        run,
+        specId: run.specId,
+        sliceExecutor: nextExecutor,
+        options,
+      });
+    }
     run.status = computeRunOverallStatus(run);
     return persistRunState(workspaceReal, run);
   }
@@ -1338,7 +1440,7 @@ export async function resolveSliceConflict(workspaceRoot, runId, sliceId, option
 
   const sliceExecutor = typeof options.sliceExecutor === 'function'
     ? options.sliceExecutor
-    : defaultProductionSliceExecutor(options.ctx);
+    : defaultProductionSliceExecutor(options.ctx, { timeoutMs: options.sessionTimeoutMs });
 
   await executePreparedSlice({
     workspaceReal,
@@ -1353,6 +1455,16 @@ export async function resolveSliceConflict(workspaceRoot, runId, sliceId, option
     workspaceChecksEnabled: options.workspaceChecksEnabled,
     branchMode: run.branchMode,
   });
+
+  if (run.entrypoint === 'implement-spec' && run.specId && sliceState.status === 'merged' && !sliceState.pauseReason) {
+    return advanceSpecExecutionFrontier({
+      workspaceReal,
+      run,
+      specId: run.specId,
+      sliceExecutor,
+      options,
+    });
+  }
 
   run.status = computeRunOverallStatus(run);
   return persistRunState(workspaceReal, run);
@@ -1388,7 +1500,7 @@ export async function resumePausedSlice(workspaceRoot, runId, sliceId, options =
 
   const sliceExecutor = typeof options.sliceExecutor === 'function'
     ? options.sliceExecutor
-    : defaultProductionSliceExecutor(options.ctx);
+    : defaultProductionSliceExecutor(options.ctx, { timeoutMs: options.sessionTimeoutMs });
 
   await executePreparedSlice({
     workspaceReal,
@@ -1403,6 +1515,16 @@ export async function resumePausedSlice(workspaceRoot, runId, sliceId, options =
     workspaceChecksEnabled: options.workspaceChecksEnabled,
     branchMode: run.branchMode,
   });
+
+  if (run.entrypoint === 'implement-spec' && run.specId && sliceState.status === 'merged' && !sliceState.pauseReason) {
+    return advanceSpecExecutionFrontier({
+      workspaceReal,
+      run,
+      specId: run.specId,
+      sliceExecutor,
+      options,
+    });
+  }
 
   run.status = computeRunOverallStatus(run);
   return persistRunState(workspaceReal, run);
@@ -1596,6 +1718,9 @@ export function createPhytoryExecutionHandler(ctx, config = {}) {
         const run = await resolveSliceConflict(workspace.path, runId, sliceId, {
           ctx,
           action: body.action,
+          codeChecks: body.codeChecks,
+          researchChecks: body.researchChecks,
+          declaredOutputs: body.declaredOutputs,
           sliceExecutor: defaultExecutor,
           domainValidators,
         });

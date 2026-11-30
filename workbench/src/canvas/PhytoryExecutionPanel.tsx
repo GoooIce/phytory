@@ -455,7 +455,7 @@ export function SliceExecutionStatus({
         <div className="wb-exec-gate-box wb-exec-gate-box--danger" data-slice-conflict-panel={item.id} role="alert">
           <div className="wb-exec-gate-title">{vm.conflictTitle}</div>
           <div className="wb-exec-gate-desc">
-            仅暂停本切片，其余无阻塞依赖的前沿切片继续推进。冲突清单：
+            当前切片暂停，其余前沿切片等待。冲突清单：
           </div>
           <ul className="wb-exec-conflict-list" data-slice-conflict-files={vm.conflictFiles.join(',')}>
             {vm.conflictFiles.map((file) => (

@@ -39,25 +39,11 @@ export interface HypothesisReading {
   sort: 'updated_desc' | 'floor_desc';
 }
 
-export const GWAS_TYPES = ['root_trait', 'metabolite', 'microbe', 'gene', 'variant'] as const;
-export const GWAS_CONDITIONS = ['ln', 'nn', 'paired_response'] as const;
-export const GWAS_BINS = ['50kb', '100kb', '1mb'] as const;
-
-export interface GwasReading {
-  type: string;
-  id: string;
-  condition: string;
-  bin: (typeof GWAS_BINS)[number];
-}
-
-export const DEFAULT_GWAS_READING: GwasReading = { type: 'root_trait', id: 'TRL', condition: 'ln', bin: '100kb' };
-
 export interface WorkbenchReading {
   hypotheses?: HypothesisReading;
   /** Public run lookup id, not an authentication/bearer token. */
   runs?: { locator: string | null; root: string };
   sessions?: { id: string | null };
-  gwas?: GwasReading;
 }
 
 const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -94,15 +80,6 @@ export function parseReading(value: unknown): WorkbenchReading {
     };
   }
   if (source.sessions && typeof source.sessions === 'object') result.sessions = { id: identity(record(source.sessions).id) };
-  if (source.gwas && typeof source.gwas === 'object') {
-    const entry = record(source.gwas);
-    result.gwas = {
-      type: GWAS_TYPES.find(item => item === entry.type) ?? DEFAULT_GWAS_READING.type,
-      id: entry.id === '' ? '' : identity(entry.id) ?? DEFAULT_GWAS_READING.id,
-      condition: GWAS_CONDITIONS.find(item => item === entry.condition) ?? DEFAULT_GWAS_READING.condition,
-      bin: GWAS_BINS.find(item => item === entry.bin) ?? DEFAULT_GWAS_READING.bin,
-    };
-  }
   return result;
 }
 

@@ -221,3 +221,17 @@ test('writing-for-agents remains a composable methodology skill', () => {
   assert.equal(skill?.invocationPolicy, 'composable');
   assert.equal(assertSkillInvocationAllowed({ targetSkill: skill.name, invokedBy: 'skill' }).allowed, true);
 });
+
+for (const name of ['teach', 'improve-codebase-architecture', 'setup-ts-deep-modules', 'codebase-design']) {
+  test(`retired /${name} returns explicit RETIRED_SKILL guidance for users and agents`, () => {
+    for (const invokedBy of ['user', 'skill', 'subagent', 'model']) {
+      const result = assertSkillInvocationAllowed({ targetSkill: `/${name.toUpperCase()}`, invokedBy });
+      assert.equal(result.allowed, false);
+      assert.equal(result.code, 'RETIRED_SKILL');
+      assert.match(result.message, /已移除/);
+      assert.throws(() => guardSkillInvocation({ targetSkill: name, invokedBy }), { code: 'RETIRED_SKILL' });
+    }
+    assert.equal(getPhytorySkillMetadata(name), undefined);
+    assert.equal(buildEffectiveSkillsCatalog({ domainSkills: [{ name }] }).some(skill => skill.name === name), false);
+  });
+}

@@ -3,6 +3,18 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { DESKTOP_PRELOAD_CHANNELS } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
+import { buildDesktopMenuTemplate } from '../src/menu.mjs';
+
+test('desktop file menu on Windows and Linux has no leading separator', () => {
+  for (const platform of ['win32', 'linux']) {
+    const template = buildDesktopMenuTemplate({ platform });
+    const fileMenu = template.find((item) => item.label === '文件');
+    assert.ok(fileMenu, `expected 文件 menu on ${platform}`);
+    assert.notEqual(fileMenu.submenu[0]?.type, 'separator');
+    assert.equal(fileMenu.submenu[0]?.label, '打开数据目录');
+    assert.ok(fileMenu.submenu.some((item) => item.label === '退出'));
+  }
+});
 
 test('preload release bridge stays idle until requested and exposes immutable local metadata', async () => {
   const source = await readFile(new URL('../src/preload.cjs', import.meta.url), 'utf8');

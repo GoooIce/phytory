@@ -26,15 +26,27 @@ const execFileAsync = promisify(execFile);
 
 // Models dsh's admission acknowledgement separately from the completed turn.
 function sessionHost({ report, reason = { kind: 'completed' }, failAt, defer = false } = {}) {
-  const listeners = new Set();
+  const listeners = new Map();
+  const addListener = (name, listener) => {
+    assert.ok(['session/event', 'agent/disposed', 'session/disposed'].includes(name), `unexpected event name: ${name}`);
+    let set = listeners.get(name);
+    if (!set) {
+      set = new Set();
+      listeners.set(name, set);
+    }
+    set.add(listener);
+    return () => {
+      set.delete(listener);
+      if (set.size === 0) listeners.delete(name);
+    };
+  };
+  const listenerCount = () => [...listeners.values()].reduce((sum, set) => sum + set.size, 0);
   const admitted = Promise.withResolvers();
   let finish;
   const calls = [];
   const ctx = {
     on(name, listener) {
-      assert.equal(name, 'session/event');
-      listeners.add(listener);
-      return () => listeners.delete(listener);
+      return addListener(name, listener);
     },
     sessionController: {
       async create(request) {
@@ -52,7 +64,9 @@ function sessionHost({ report, reason = { kind: 'completed' }, failAt, defer = f
         signal.throwIfAborted();
         if (failAt === 'prompt') throw new Error('prompt failed');
         const emit = (type, data) => {
-          for (const listener of listeners) listener({ id: 'real-session' }, { type, data });
+          for (const listener of listeners.get('session/event') ?? []) {
+            listener({ id: 'real-session' }, { type, data });
+          }
         };
         emit('turn/start', { turn: 1 });
         emit('user/message', { source: { kind: 'user', rpcId: request.requestId } });
@@ -66,7 +80,12 @@ function sessionHost({ report, reason = { kind: 'completed' }, failAt, defer = f
       },
     },
   };
-  return { ctx, admitted: admitted.promise, finish: () => finish(), calls, listeners };
+  const emitDisposed = (eventName, payload) => {
+    for (const listener of listeners.get(eventName) ?? []) {
+      listener(payload);
+    }
+  };
+  return { ctx, admitted: admitted.promise, finish: () => finish(), emitDisposed, calls, listeners: { get size() { return listenerCount(); } } };
 }
 
 const commandReport = (exitCode = 0) => ({
@@ -676,5 +695,166 @@ test('startSpecExecution automatically triggers Brake 2 dual-axis review once al
     assert.equal(persisted.brake2ReviewId, run.brake2ReviewId);
     assert.equal(persisted.brake2Status, 'pass');
     assert.equal(persisted.brakeStage, 'brake3');
+  });
+});
+
+test('F-C5: defaultProductionSliceExecutor exits immediately on agent/disposed, session/disposed, or configurable timeout', async (t) => {
+  const modes = [
+    { name: 'agent/disposed', trigger: (host) => host.emitDisposed('agent/disposed', { agent: { session: { id: 'real-session' } } }), pattern: /agent\/disposed|销毁/ },
+    { name: 'session/disposed', trigger: (host) => host.emitDisposed('session/disposed', { id: 'real-session' }), pattern: /session\/disposed|销毁/ },
+    { name: 'configurable timeout', trigger: null, timeoutMs: 40, pattern: /timeout/i },
+  ];
+  for (const mode of modes) await t.test(mode.name, async () => {
+    await withTempWorkspace({}, async (wsDir) => {
+      const { slices } = await createLockedSpecWithSlices(wsDir, {
+        sliceDefs: [{ number: 1, title: '早退超时测试', blockedByNumbers: [] }],
+      });
+      const host = sessionHost({ report: commandReport(), defer: true });
+      const pending = startSingleSliceExecution(wsDir, slices[0].id, {
+        ctx: host.ctx,
+        workspaceChecksEnabled: false,
+        sessionTimeoutMs: mode.timeoutMs ?? 5_000,
+      });
+      await host.admitted;
+      if (mode.trigger) mode.trigger(host);
+      const startedAt = Date.now();
+      const run = await pending;
+      const elapsed = Date.now() - startedAt;
+      assert.ok(elapsed < 2_000, `expected early failure, took ${elapsed}ms`);
+      const state = run.slices[slices[0].id];
+      assert.equal(state.status, 'failed');
+      assert.match(state.latestBrake1.summary, mode.pattern);
+      assert.equal(host.listeners.size, 0);
+    });
+  });
+});
+
+test('Sequential: triggering first user-only slice continues remaining frontier and triggers Brake 2 once all merge', async () => {
+  await withTempWorkspace({}, async (wsDir) => {
+    const defs = threeSlices();
+    defs[0].boundSkill = 'paper-plot';
+    const { spec, slices } = await createLockedSpecWithSlices(wsDir, { slug: 'resume-user-only', sliceDefs: defs });
+    const initial = await startSpecExecution(wsDir, spec.id, {
+      sliceExecutor: async () => passSeam(),
+    });
+    assert.equal(initial.status, 'paused');
+    assert.equal(initial.slices[slices[0].id].pauseReason, 'awaiting_user_skill');
+    assert.equal(initial.slices[slices[1].id].status, 'queued');
+    assert.equal(initial.slices[slices[2].id].status, 'queued');
+
+    const executed = [];
+    const brake2Calls = [];
+    const completed = await triggerUserOnlySliceSkill(wsDir, initial.runId, slices[0].id, {
+      userConfirmed: true,
+      sliceExecutor: async ({ slice }) => {
+        executed.push(slice.id);
+        return passSeam();
+      },
+      brake2Runner: async (_ws, opts) => {
+        brake2Calls.push(opts);
+        return { reviewId: 'review-after-user-only', status: 'pass', brakeStage: 'brake3' };
+      },
+    });
+    assert.deepEqual(executed, slices.map((s) => s.id));
+    assert.equal(completed.status, 'completed');
+    assert.ok(slices.every((s) => completed.slices[s.id].status === 'merged'));
+    assert.equal(brake2Calls.length, 1);
+    assert.equal(brake2Calls[0].targetKind, 'spec');
+    assert.equal(brake2Calls[0].targetId, spec.id);
+    assert.equal(completed.brake2ReviewId, 'review-after-user-only');
+    assert.equal(completed.brakeStage, 'brake3');
+  });
+});
+
+test('Sequential: resuming fused or resolving conflict on final slice merges remaining frontier and triggers Brake 2', async (t) => {
+  await t.test('resumePausedSlice after Brake 1 fuse on last slice triggers Brake 2', async () => {
+    await withTempWorkspace({}, async (wsDir) => {
+      const { spec, slices } = await createLockedSpecWithSlices(wsDir, { slug: 'resume-last-fuse', sliceDefs: threeSlices().slice(0, 2) });
+      const initial = await startSpecExecution(wsDir, spec.id, {
+        sliceExecutor: async ({ slice }) => (
+          slice.id === slices[0].id
+            ? passSeam()
+            : { ok: true, codeChecks: [{ id: 'seam', run: async () => ({ status: 'fail', summary: 'last slice red' }) }] }
+        ),
+      });
+      assert.equal(initial.status, 'paused');
+      assert.equal(initial.slices[slices[0].id].status, 'merged');
+      assert.equal(initial.slices[slices[1].id].pauseReason, 'retry_fuse');
+      assert.equal(initial.brake2ReviewId, null);
+
+      const brake2Calls = [];
+      const resumed = await resumePausedSlice(wsDir, initial.runId, slices[1].id, {
+        sliceExecutor: async () => passSeam(),
+        brake2Runner: async (_ws, opts) => {
+          brake2Calls.push(opts);
+          return { reviewId: 'review-after-fuse-resume', status: 'pass', brakeStage: 'brake3' };
+        },
+      });
+      assert.equal(resumed.status, 'completed');
+      assert.equal(resumed.slices[slices[1].id].status, 'merged');
+      assert.equal(brake2Calls.length, 1);
+      assert.equal(resumed.brake2ReviewId, 'review-after-fuse-resume');
+      assert.equal(resumed.brakeStage, 'brake3');
+    });
+  });
+
+  await t.test('resolveSliceConflict external-editor-reverify fails closed without real checks and triggers Brake 2 when real checks pass', async () => {
+    await withTempWorkspace({ initGit: false }, async (wsDir) => {
+      const { spec, slices } = await createLockedSpecWithSlices(wsDir, { slug: 'conflict-reverify', sliceDefs: threeSlices().slice(0, 2) });
+      const initial = await startSpecExecution(wsDir, spec.id, {
+        sliceExecutor: async ({ slice, cwd }) => {
+          if (slice.id === slices[0].id) return passSeam();
+          await writeFile(join(wsDir, 'shared.txt'), 'external edit', 'utf8');
+          await writeFile(join(cwd, 'shared.txt'), 'slice edit', 'utf8');
+          return {
+            ...passSeam(),
+            declaredOutputs: [{
+              sandboxPath: 'shared.txt',
+              targetPath: 'shared.txt',
+              expectedBaseSha256: createHash('sha256').update('stale-base').digest('hex'),
+            }],
+          };
+        },
+      });
+      assert.equal(initial.status, 'paused');
+      assert.equal(initial.slices[slices[1].id].pauseReason, 'merge_conflict');
+
+      // Negative case: missing real executable checks must fail closed (never synthesize pass).
+      await assert.rejects(
+        () => resolveSliceConflict(wsDir, initial.runId, slices[1].id, { action: 'external-editor-reverify' }),
+        /可执行|检查|验证执行器/,
+      );
+      await assert.rejects(
+        () => resolveSliceConflict(wsDir, initial.runId, slices[1].id, {
+          action: 'external-editor-reverify',
+          codeChecks: [{ id: 'fake', status: 'pass' }],
+        }),
+        /可执行|检查|验证执行器/,
+      );
+      const stillPaused = await getExecutionRunState(wsDir, initial.runId);
+      assert.equal(stillPaused.slices[slices[1].id].status, 'paused');
+
+      // Positive case: real executable command + refreshed expectedBaseSha256 passes Brake 1, merges, and triggers Brake 2.
+      const currentDisk = await readFile(join(wsDir, 'shared.txt'), 'utf8');
+      const brake2Calls = [];
+      const reverified = await resolveSliceConflict(wsDir, initial.runId, slices[1].id, {
+        action: 'external-editor-reverify',
+        codeChecks: [{ id: 'real-check', command: process.execPath, args: ['-e', 'process.exit(0)'] }],
+        declaredOutputs: [{
+          sandboxPath: 'shared.txt',
+          targetPath: 'shared.txt',
+          expectedBaseSha256: createHash('sha256').update(currentDisk).digest('hex'),
+        }],
+        brake2Runner: async (_ws, opts) => {
+          brake2Calls.push(opts);
+          return { reviewId: 'review-after-conflict', status: 'pass', brakeStage: 'brake3' };
+        },
+      });
+      assert.equal(reverified.status, 'completed');
+      assert.equal(reverified.slices[slices[1].id].status, 'merged');
+      assert.equal(brake2Calls.length, 1);
+      assert.equal(reverified.brake2ReviewId, 'review-after-conflict');
+      assert.equal(reverified.brakeStage, 'brake3');
+    });
   });
 });

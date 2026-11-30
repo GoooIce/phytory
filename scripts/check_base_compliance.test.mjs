@@ -397,6 +397,8 @@ test('domain-neutral-base: rejects retired domain defaults, routes, projections 
     'rowsFromGwas(payload);',
     'gwasRowsFromVariants(variants);',
     'previewGwas(result);',
+    "export const GWAS_TYPES = ['root_trait'] as const;",
+    "export const DEFAULT_GWAS_READING = { id: 'TRL' };",
   ];
   const files = {
     'workbench/src/domain-regression.tsx': hardcodes.join('\n'),

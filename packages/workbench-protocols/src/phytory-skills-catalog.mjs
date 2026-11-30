@@ -27,10 +27,12 @@ export const WORKSPACE_SIGNALS = Object.freeze(['typescript', 'git']);
 const RETIRED_SKILL_MESSAGES = new Map([
   ...['chief-of-staff', 'loop-me', 'software-factory'].map(name => [name, '已移除，百科读写由 /retro 保留。']),
   ...['writing-fragments', 'writing-beats', 'writing-shape'].map(name => [name, '已移除，可直接用通用对话编辑你的 Markdown。']),
+  ['teach', '已移除，状态化学习工作区不再内置于科研画布底座。'],
+  ...['improve-codebase-architecture', 'setup-ts-deep-modules', 'codebase-design'].map(name => [name, '已移除，通用架构深化审计不再内置于科研画布底座。']),
 ]);
 
 /**
- * The 28 canonical methodology skills; cross-tool handoff uses `handoff`.
+ * The 24 canonical methodology skills; cross-tool handoff uses `handoff`.
  */
 export const PHYTORY_METHODOLOGY_SKILLS = Object.freeze([
   // ── 1. Router & Workspace Init ────────────────────────────────────────

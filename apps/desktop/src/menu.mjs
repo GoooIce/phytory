@@ -14,7 +14,6 @@ export function buildDesktopMenuTemplate({
   const fileMenu = {
     label: '文件',
     submenu: [
-      { type: 'separator' },
       { label: '打开数据目录', click: () => onOpenDataDir?.() },
       { label: '打开日志目录', click: () => onOpenLogsDir?.() },
       { type: 'separator' },
