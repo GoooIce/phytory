@@ -122,6 +122,24 @@ test('hydrateDomainExtensionsFromHost resolves cleanly to [] on 404 or empty arr
   assert.equal(seenUrls.some((u) => u.includes('/relation-evidence/api')), false);
 });
 
+test('ledger routes omit removed built-ins without a renderer and retain domain-provided panels', () => {
+  const descriptor = (id: string) => ({ id, labelZh: id, labelEn: id });
+  registerDomainExtension({
+    id: 'legacy-pack',
+    ledgerRoutes: ['runs', 'gwas', 'review', 'governance', 'custom-empty'].map(descriptor),
+  });
+  const panels = [
+    descriptor('evidence'),
+    descriptor('hypotheses'),
+    { ...descriptor('runs'), isolatedPanelUrl: '/domain-packs/test/runs.html' },
+    { ...descriptor('review'), component: () => null },
+    { ...descriptor('custom-panel'), isolatedPanelUrl: '/domain-packs/test/custom.html' },
+  ];
+  registerDomainExtension({ id: 'panel-pack', ledgerRoutes: panels });
+
+  assert.deepEqual(getDomainLedgerRoutes(), panels);
+});
+
 test('hydrateDomainExtensionsFromHost dynamically imports extensionModuleUrl and passes base registry API', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'phytory-ext-test-'));
   const modulePath = join(dir, 'ext.mjs');

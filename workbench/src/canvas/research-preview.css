@@ -9,6 +9,22 @@
   padding-block: .4rem;
 }
 
+.wb-research-readings {
+  overflow-x: auto;
+}
+
+.wb-research-readings table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: start;
+}
+
+.wb-research-readings th,
+.wb-research-readings td {
+  padding: .35rem .5rem;
+  white-space: nowrap;
+}
+
 .wb-research-preview section,
 .wb-research-preview dl {
   margin-block: .55rem;

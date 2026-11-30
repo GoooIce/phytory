@@ -15,6 +15,10 @@ const compiled = await build({
     import {renderToStaticMarkup} from 'react-dom/server';
     import {EvidenceSpecimen} from '../evidence/EvidenceSpecimen.tsx';
     import {recordFromAnswer} from './evidence/record.ts';
+    import {ForestReadback} from '../canvas/ResearchPreview.tsx';
+    export function forest(figure) {
+      return renderToStaticMarkup(<ForestReadback figure={figure}/>);
+    }
     export function specimen(answer, actions, relationIndex) {
       const record=recordFromAnswer(answer, '{}');
       record.hypothesis={id:'h1',revision:1,outcome:'supported'};
@@ -36,12 +40,35 @@ await writeFile(entry, compiled.outputFiles[0].text);
 const htmlElement = Object.getOwnPropertyDescriptor(globalThis, 'HTMLElement');
 if (!htmlElement) Object.defineProperty(globalThis, 'HTMLElement', { configurable: true, value: class {} });
 after(() => { if (!htmlElement) Reflect.deleteProperty(globalThis, 'HTMLElement'); });
-const { specimen } = createRequire(import.meta.url)(entry);
+const { specimen, forest } = createRequire(import.meta.url)(entry);
 
 const answer = { answer_type: 'entity_relations', dataset_version: 'ds1', entity: { type: 'gene', id: 'G1' }, condition: 'ln',
   relations: ['M1', 'M2'].map((id, index) => ({ edge: { edge_id: `e${index + 1}`, src: { type: 'gene', id: 'G1' },
     dst: { type: 'metabolite', id }, evidence: { condition: 'ln', stat_name: 'spearman_rho', stat_value: index ? -0.3 : 0.8, n_eff: 205 } }, narration: id })),
   narration: '已登记配对', caveats: [], tool_trace: [] };
+
+test('森林图预览以可见明细保留逐行有效 n 和未舍入的效应量及 CI', () => {
+  const html: string = forest({
+    sourceId: 'fixture-forest', chartType: 'forest', details: '测试读数，不可引用', rowLocators: new Map(),
+    plot: { title: '测试森林图', rows: [
+      { id: 'row-1', candidate: '对象一', effect: 0.123456789, ciLow: -0.234567891, ciHigh: 0.456789123,
+        unit: 'standardized effect', n: 73, decision: 'unknown' },
+      { id: 'row-2', candidate: '对象二', effect: -0.987654321, ciLow: -1.23456789, ciHigh: -0.345678912,
+        unit: 'standardized effect', n: 41, decision: 'unknown' },
+      { id: 'row-3', candidate: '对象三', effect: null, ciLow: null, ciHigh: null,
+        unit: 'standardized effect', n: null, decision: 'unknown' },
+    ] },
+  });
+  const table = html.match(/<table\b[^>]*>[\s\S]*?<\/table>/g)?.find(markup => markup.includes('<caption>已加载读数</caption>'));
+  assert.ok(table, '森林图必须提供已加载读数的可见表格');
+  assert.doesNotMatch(table, /\bhidden\b|aria-hidden="true"|sr-only|display:\s*none/);
+  assert.deepEqual([...table.matchAll(/<th scope="col">([^<]+)<\/th>/g)].map(match => match[1]),
+    ['原始行', '对象', '效应', '95% CI', '统计单位', '有效 n']);
+  const rows = [...table.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/g)].map(match => match[1]);
+  assert.match(rows[1], /对象一<\/td><td>0\.123456789<\/td><td>-0\.234567891–0\.456789123<\/td><td>standardized effect<\/td><td>73<\/td>/);
+  assert.match(rows[2], /对象二<\/td><td>-0\.987654321<\/td><td>-1\.23456789–-0\.345678912<\/td><td>standardized effect<\/td><td>41<\/td>/);
+  assert.match(rows[3], /对象三<\/td><td>未记录<\/td><td>未记录<\/td><td>standardized effect<\/td><td>未记录<\/td>/);
+});
 
 test('完整证据卡只开放声明动作，未传动作时保留原调用方行为', () => {
   assert.match(specimen(answer, undefined), /data-specimen-select-relation=/);

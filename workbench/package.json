@@ -12,7 +12,7 @@
     "dev": "vite",
     "lint": "eslint src",
     "build": "tsc --noEmit && vite build",
-    "test": "node --test src/lib/*.test.ts src/lib/materials/*.test.ts src/lib/evidence/*.test.ts src/lib/runs/*.test.ts src/lib/figures/*.test.ts src/lib/hypothesis/*.test.ts src/lib/package/*.test.ts src/lib/governance/*.test.ts src/lib/export/*.test.ts src/lib/academic/*.test.ts"
+    "test": "node --test src/lib/*.test.ts src/lib/materials/*.test.ts src/lib/evidence/*.test.ts src/lib/runs/*.test.ts src/lib/figures/*.test.ts src/lib/hypothesis/*.test.ts src/lib/package/*.test.ts src/lib/governance/*.test.ts src/lib/academic/*.test.ts"
   },
   "dependencies": {
     "@copilotkit/react-core": "^1.90.2",

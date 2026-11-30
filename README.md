@@ -95,13 +95,13 @@ Phytory is split out cleanly as the standalone MIT base repository. Standalone d
 
 | Capability | State in this repository |
 |---|---|
-| Native Shadow DOM DAG workbench (`work` / `map` / `glyph` zoom) | Implemented |
+| Native Shadow DOM DAG workbench (`work` / `overview` zoom) | Implemented |
 | Shared protocol package (`workbench-protocols`) & append-only ledger core | Implemented |
 | Host-managed workbench state & DuckDB native Parquet probe | Implemented |
 | Deterministic Python/R statistical chart engine (`stat_charts.py`) | Implemented |
 | OSS / license / domain-isolation compliance gate & CI | Implemented |
-| First-party Electron desktop shell, safeStorage vault & auto-updater | Planned (Phase B/C) |
-| Cross-platform locked Python 3.13 assembly & signed macOS/Windows installers | Planned (Phase B/D) |
+| First-party Electron desktop shell, safeStorage vault & auto-updater | Implemented (`apps/desktop`); released in `v0.1.0-beta.5` |
+| Cross-platform locked Python 3.13 assembly & signed macOS/Windows installers | Implemented; released in `v0.1.0-beta.5` |
 
 ## Security, Code Signing & License
 

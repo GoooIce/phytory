@@ -15,6 +15,10 @@ const APP_STAGE_DIR = join(REPO_ROOT, '.build', 'app-stage');
 const DSH_STAGE_DIR = join(REPO_ROOT, '.build', 'dsh-runtime');
 const PY_RUNTIME_DIR = join(REPO_ROOT, '.build', 'runtime');
 
+export function shouldCopyDesktopAsset(src) {
+  return !src.includes('__pycache__') && !src.endsWith('.pyc');
+}
+
 function gitCommitSha() {
   try {
     return execFileSync('git', ['-C', REPO_ROOT, 'rev-parse', '--short=12', 'HEAD'], { encoding: 'utf8' }).trim();
@@ -90,10 +94,10 @@ export async function prepareDesktopStaging({
   copyDir('packages/workbench-protocols/src');
   copyDir('workbench/dist');
   copyDir('workbench/assets');
-  copyDir('workbench/dsh', (src) => !src.endsWith('.test.mjs'));
+  copyDir('workbench/dsh', (src) => shouldCopyDesktopAsset(src) && !src.endsWith('.test.mjs'));
   copyDir('vendor/thoughtdag', (src) => !src.endsWith('.git'));
-  copyDir('pipeline', (src) => !src.includes('__pycache__') && !src.endsWith('_test.py'));
-  copyDir('.dsh/skills');
+  copyDir('pipeline', (src) => shouldCopyDesktopAsset(src) && !src.endsWith('_test.py'));
+  copyDir('.dsh/skills', shouldCopyDesktopAsset);
   copyDir('packaging/icons');
 
   cpSync(join(REPO_ROOT, 'apps', 'desktop', 'package.json'), join(APP_STAGE_DIR, 'apps', 'desktop', 'package.json'));

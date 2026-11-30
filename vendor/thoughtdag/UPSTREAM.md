@@ -16,10 +16,10 @@ Removed the legacy history-query library, its HTTP routes, tools, command and
 prompt registration; the duplicate browser client; and the parallel agent
 runtimes. Their host consumers, package client entry and overlay options were
 removed first. The corresponding frontend history route and settings section
-were also removed; independent canvas search, highlights and context composition
-remain.
+were also pruned, along with the unused frontend context-composition module.
+Independent canvas search and highlights remain.
 
-`dsh/lib/index.js` and the shared runtime helpers it still uses remain the host
+`dsh/lib/index.js` and the shared runtime helpers it still uses form the pruned host
 implementation delegated by `workbench/dsh/index.mjs`. Desktop staging continues
 to copy this vendored host tree. The active browser client is
 `workbench/dsh/client.js`; agent execution continues through DeepSeek Harness.

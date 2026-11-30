@@ -213,6 +213,8 @@ export function getDomainLedgerRoutes(): readonly DomainLedgerRouteDescriptor[] 
   for (const ext of registeredExtensions) {
     for (const route of ext.ledgerRoutes ?? []) {
       const id = String(route.id);
+      // Only these routes still have a built-in renderer in App.
+      if (!route.component && !route.isolatedPanelUrl && id !== 'evidence' && id !== 'hypotheses') continue;
       if (!seen.has(id)) {
         seen.add(id);
         routes.push(route);

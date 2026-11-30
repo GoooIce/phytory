@@ -44,7 +44,7 @@ jobs:
       - name: Run OSS / IP / isolation compliance gate
         run: |
           node scripts/check_base_compliance.mjs
-          node --test scripts/check_base_compliance.test.mjs scripts/build_python_runtime.test.mjs scripts/desktop_release_lib.test.mjs
+          node --test scripts/check_base_compliance.test.mjs scripts/build_python_runtime.test.mjs scripts/desktop_release_lib.test.mjs scripts/prepare_desktop_app.test.mjs
 
       - name: Run Ruff Python undefined-name check
         run: .venv/bin/python -m ruff check --select F821 --extend-exclude vendor .

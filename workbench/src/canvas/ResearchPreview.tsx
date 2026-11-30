@@ -101,7 +101,7 @@ function LocatorLinks({ ids, group }: { ids: string[] | undefined; group: string
     controls={links.actions === undefined || links.actions.includes('source') ? links.locators : undefined} />;
 }
 
-function ForestReadback({ figure, restoringId }: {
+export function ForestReadback({ figure, restoringId }: {
   figure: Extract<ResearchPreviewFigure, { chartType: 'forest' }>; restoringId?: string;
 }) {
   const actions = useContext(Links).actions;
@@ -114,6 +114,20 @@ function ForestReadback({ figure, restoringId }: {
   return <>
     <p>{figure.details}</p>
     <ForestPlot rows={rows} title={title} selectedId={selected} onSelect={selectable ? row => select(row.id) : undefined} />
+    <div className="wb-research-readings">
+      <table>
+        <caption>已加载读数</caption>
+        <thead><tr>{['原始行', '对象', '效应', '95% CI', '统计单位', '有效 n'].map(column =>
+          <th key={column} scope="col">{column}</th>)}</tr></thead>
+        <tbody>{rows.map(row => <tr key={row.id}>
+          <td>{selectable ? <button className="wb-toolbar-btn" type="button" aria-pressed={selected === row.id}
+            onClick={() => select(row.id)}>{row.id}</button> : row.id}</td>
+          <td>{row.candidate}</td><td>{row.effect ?? '未记录'}</td>
+          <td>{row.ciLow === null && row.ciHigh === null ? '未记录' : `${row.ciLow ?? '未记录'}–${row.ciHigh ?? '未记录'}`}</td>
+          <td>{row.unit}</td><td>{row.n ?? '未记录'}</td>
+        </tr>)}</tbody>
+      </table>
+    </div>
     {selected ? <button className="wb-toolbar-btn" type="button" onClick={() => select(null)}>清除选择</button> : null}
     {locator ? <LocatorLinks ids={[locator]} group={['figure', figure.sourceId]} /> : null}
   </>;

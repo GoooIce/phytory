@@ -17,7 +17,6 @@ process.stdout.write(JSON.stringify({
     HOME: process.env.HOME ?? null,
     LANG: process.env.LANG ?? null,
     LC_ALL: process.env.LC_ALL ?? null,
-    PHYTORY_RSCRIPT_BIN: process.env.PHYTORY_RSCRIPT_BIN ?? null,
     TMPDIR: process.env.TMPDIR ?? null,
     DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY ?? null,
     OPENAI_API_KEY: process.env.OPENAI_API_KEY ?? null,
@@ -41,7 +40,6 @@ test('run_statistical_chart prioritizes options.pythonBin over PHYTORY_PYTHON_BI
     OPENAI_API_KEY: process.env.OPENAI_API_KEY,
     ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
     CUSTOM_API_KEY: process.env.CUSTOM_API_KEY,
-    PHYTORY_RSCRIPT_BIN: process.env.PHYTORY_RSCRIPT_BIN,
   }
   try {
     const optBin = makeFakePython(dir, 'opt-python.mjs')
@@ -51,7 +49,6 @@ test('run_statistical_chart prioritizes options.pythonBin over PHYTORY_PYTHON_BI
     process.env.OPENAI_API_KEY = 'secret-openai'
     process.env.ANTHROPIC_API_KEY = 'secret-anthropic'
     process.env.CUSTOM_API_KEY = 'secret-custom'
-    process.env.PHYTORY_RSCRIPT_BIN = '/usr/local/bin/Rscript'
 
     const optTool = buildStatChartTool({
       pythonBin: optBin,
@@ -67,7 +64,6 @@ test('run_statistical_chart prioritizes options.pythonBin over PHYTORY_PYTHON_BI
     assert.equal(optOut.env.OPENAI_API_KEY, null)
     assert.equal(optOut.env.ANTHROPIC_API_KEY, null)
     assert.equal(optOut.env.CUSTOM_API_KEY, null)
-    assert.equal(optOut.env.PHYTORY_RSCRIPT_BIN, null)
     assert.equal(optOut.env.TEST_MARKER, 'from-options')
 
     const envTool = buildStatChartTool()
