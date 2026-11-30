@@ -46,12 +46,12 @@ Key base capabilities implemented in this repository:
 
 - **Node.js** `^22.19.0` or `>= 24.0.0`
 - **Python** `3.13`
-- **Git** with submodule checkout for `vendor/deepseek-harness`
+- **Git**
 
 ### Setup, Build, and Test
 
 ```bash
-git clone --recurse-submodules https://github.com/GoooIce/phytory.git
+git clone https://github.com/GoooIce/phytory.git
 cd phytory
 
 # Install Node dependencies and build the Shadow DOM bundle
@@ -85,7 +85,6 @@ Desktop UI verification targets `1440` CSS px viewport width.
 | [`packages/workbench-protocols/`](packages/workbench-protocols/package.json) | Shared host/workbench wire contracts: canvas views, scientific predictions, task control, workbench state, desktop IPC, and append-only SQLite ledger core |
 | [`pipeline/`](pipeline/) | Base Python runtime modules: local launcher (`workbench_launcher.py`), neutral `dsh` overlay (`workbench_overlay.py`), statistical engine (`stat_charts.py`), and `dsh` launcher command construction |
 | [`.dsh/skills/`](.dsh/skills/) | 39 MIT-licensed Phytory Skills (34 methodology + 5 research-action) |
-| [`vendor/deepseek-harness/`](vendor/deepseek-harness/LICENSE) | Pinned upstream [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) submodule (MIT, read-only) |
 | [`vendor/thoughtdag/`](vendor/thoughtdag/UPSTREAM.md) | Minimal MIT-attributed [ThoughtDAG](https://github.com/chenxiachan/thoughtdag) host library retained for delegated `/thoughtdag/api` routes |
 | [`scripts/`](scripts/) | Compliance gate (`check_base_compliance.mjs`), Chrome harness (`lib/workbench-browser.mjs`), and standalone verification |
 | [`tests/`](tests/) | Python tests for `db-probe.py`, `stat_charts.py`, local `dsh` launching, overlay generation, and Ruff check coverage |

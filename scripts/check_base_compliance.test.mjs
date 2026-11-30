@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -210,6 +210,65 @@ test('license-forbidden: checks prod npm packages, SPDX OR expressions, and node
       assert.doesNotMatch(snippets, /good-mit|good-unlicense|good-or|dev-gpl|khroma/);
     },
   );
+});
+
+test('license-forbidden: rejects a non-MIT or missing dsh license declaration without installed packages', () => {
+  for (const entry of [{ license: 'GPL-3.0-only' }, {}, undefined]) {
+    withFixture(
+      {
+        'THIRD_PARTY_NOTICES.md': readFileSync(join(REPO_ROOT, 'THIRD_PARTY_NOTICES.md'), 'utf8'),
+        'packaging/dsh-runtime/package-lock.json': JSON.stringify({
+          lockfileVersion: 3,
+          packages: {
+            'node_modules/@deepseek-ai/dsh': entry,
+          },
+        }),
+      },
+      (root) => {
+        const report = scanBaseCompliance({ root });
+        const violations = report.violations.filter(v => v.rule === 'license-forbidden');
+        assert.equal(violations.length, 1);
+        assert.ok(violations.every(v => v.file === 'packaging/dsh-runtime/package-lock.json'));
+        assert.match(violations[0].snippet, /@deepseek-ai\/dsh/);
+      },
+    );
+  }
+});
+
+test('dsh attribution: requires upstream identity, copyright and MIT terms in the notices without installed packages', () => {
+  const notices = readFileSync(join(REPO_ROOT, 'THIRD_PARTY_NOTICES.md'), 'utf8');
+  const runtime = {
+    'packaging/dsh-runtime/package-lock.json': JSON.stringify({
+      lockfileVersion: 3,
+      packages: { 'node_modules/@deepseek-ai/dsh': { license: 'MIT' } },
+    }),
+  };
+  withFixture({ ...runtime, 'THIRD_PARTY_NOTICES.md': notices }, root => {
+    assert.equal(scanBaseCompliance({ root }).ok, true);
+  });
+  const brokenNotices = [
+    undefined,
+    '',
+    ...[
+      /@deepseek-ai\/dsh/g,
+      /https:\/\/github.com\/deepseek-ai\/deepseek-harness/g,
+      /Copyright \(c\) 2026 DeepSeek/g,
+      /License: MIT/g,
+      /Permission is hereby granted, free of charge/g,
+      /The above copyright notice and this permission notice/g,
+      /THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY/g,
+      /AUTHORS OR COPYRIGHT HOLDERS BE LIABLE/g,
+    ].map(pattern => notices.replace(pattern, 'REMOVED')),
+  ];
+  for (const broken of brokenNotices) {
+    withFixture({ ...runtime, ...(broken === undefined ? {} : { 'THIRD_PARTY_NOTICES.md': broken }) }, root => {
+      const report = scanBaseCompliance({ root });
+      assert.equal(report.ok, false);
+      assert.deepEqual(report.violations.map(v => [v.rule, v.file]), [
+        ['license-attribution', 'THIRD_PARTY_NOTICES.md'],
+      ]);
+    });
+  }
 });
 
 test('license-forbidden: checks base Python METADATA headers only and source CC-BY-NC / ARS', () => {

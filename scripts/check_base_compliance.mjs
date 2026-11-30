@@ -19,6 +19,7 @@
  *   5. secret-browser-storage         - localStorage reading/writing thoughtdag.providers or thoughtdag.judge
  *   6. legacy-hl-terminology          - retired HL / HL Skills / /ask-hl / [route-step:...] / propose_canvas_drafts / legacy consultation & opportunity protocols
  *   7. phytory-skills-ledger-isolation - Phytory Skills (.dsh/skills/) and canvas planning code must never write to /api/human-records or /api/human-decisions (ADR-0002)
+ *   8. license-attribution         - Upstream dsh identity, copyright and MIT terms remain in third-party notices
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, extname, join, relative, resolve } from 'node:path';
@@ -50,7 +51,6 @@ export const BASE_TARGET_PATHS = Object.freeze({
     { lockRel: 'apps/desktop/package-lock.json', packageRootRel: 'apps/desktop' },
   ]),
   vendorLicenseFiles: Object.freeze([
-    'vendor/deepseek-harness/LICENSE',
     'vendor/thoughtdag/LICENSE',
   ]),
   pythonSitePackagesPattern: '.venv/lib/python*/site-packages',
@@ -560,6 +560,49 @@ function scanVendorLicenseFiles(root, violations) {
   return checked;
 }
 
+function scanDshLicense(root, violations) {
+  const lockRel = 'packaging/dsh-runtime/package-lock.json';
+  const lockPath = join(root, lockRel);
+  if (!existsSync(lockPath) && !existsSync(join(root, 'packaging/dsh-runtime/package.json'))) return 0;
+  const lockText = existsSync(lockPath) ? readFileSync(lockPath, 'utf8') : '{}';
+  const packageKey = 'node_modules/@deepseek-ai/dsh';
+  const license = JSON.parse(lockText).packages?.[packageKey]?.license;
+  if (license !== 'MIT') {
+    violations.push({
+      rule: 'license-forbidden',
+      file: lockRel,
+      line: findLineForNeedle(lockText.split(/\r?\n/), `"${packageKey}"`),
+      snippet: `${packageKey}: ${license || 'missing'}`,
+      message: 'The packaged @deepseek-ai/dsh must retain its upstream MIT license declaration',
+    });
+  }
+
+  const noticesRel = 'THIRD_PARTY_NOTICES.md';
+  const noticesPath = join(root, noticesRel);
+  const notices = existsSync(noticesPath) ? readFileSync(noticesPath, 'utf8') : '';
+  const section = (notices.split(/^### /m).find(text => text.startsWith('DeepSeek Harness')) || '').replace(/\s+/g, ' ');
+  const required = [
+    /@deepseek-ai\/dsh\b/,
+    /https:\/\/github\.com\/deepseek-ai\/deepseek-harness\b/,
+    /License: MIT\b/,
+    /Copyright \(c\) \d{4} DeepSeek\b/,
+    /Permission is hereby granted, free of charge/,
+    /The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software\./,
+    /THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND/,
+    /IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE/,
+  ];
+  if (extractLicenseFromText(section) !== 'MIT' || required.some(pattern => !pattern.test(section))) {
+    violations.push({
+      rule: 'license-attribution',
+      file: noticesRel,
+      line: findLineForNeedle(notices.split(/\r?\n/), '### DeepSeek Harness'),
+      snippet: 'DeepSeek Harness (@deepseek-ai/dsh)',
+      message: 'Retain the upstream repository, MIT license, DeepSeek copyright and license terms in the dsh notice',
+    });
+  }
+  return 1;
+}
+
 function scanSourceFile(root, absFile, violations) {
   const relFile = toPosix(relative(root, absFile));
   const raw = readFileSync(absFile, 'utf8');
@@ -697,7 +740,7 @@ export function scanBaseCompliance({ root = SCRIPT_REPO_ROOT, scope } = {}) {
     scanSourceFile(resolvedRoot, absFile, violations);
   }
 
-  const npmCount = scanNpmLockfile(resolvedRoot, violations);
+  const npmCount = scanNpmLockfile(resolvedRoot, violations) + scanDshLicense(resolvedRoot, violations);
   const pythonCount = scanPythonDependencies(resolvedRoot, violations);
   const vendorCount = scanVendorLicenseFiles(resolvedRoot, violations);
 

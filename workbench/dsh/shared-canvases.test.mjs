@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import http from 'node:http'
-import { bridge } from '../../vendor/deepseek-harness/packages/client/connection/src/http-bridge.ts'
+import { Readable } from 'node:stream'
 import { mkdtemp, readFile, writeFile, stat, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -25,6 +25,32 @@ async function setup(t) {
 async function payload(handler, method = 'GET', body) {
   const response = await handler(request(method, body))
   return { status: response.status, body: await response.json() }
+}
+
+// Test-only node:http adapter for the dsh carrier contract. Keep the registered
+// handlers real: they own request limits, persistence, revisions and conflicts.
+async function bridge(req, res, carrier, peer) {
+  const url = new URL(req.url, 'http://localhost')
+  const method = req.method
+  const streaming = carrier.requestBodyMode({ method, url }) === 'streaming'
+  const init = { method, headers: req.headers }
+  if (streaming) {
+    init.body = Readable.toWeb(req)
+    init.duplex = 'half'
+  } else {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    if (chunks.length) init.body = Buffer.concat(chunks)
+  }
+  const response = await carrier.fetch(new Request(url, init), peer)
+  const unread = streaming && !req.readableEnded
+  res.writeHead(response.status, {
+    ...Object.fromEntries(response.headers),
+    ...(unread ? { connection: 'close' } : {}),
+  })
+  res.end(Buffer.from(await response.arrayBuffer()), () => {
+    if (unread) req.destroy()
+  })
 }
 
 test('conditional reads omit unchanged graphs and resume after a commit', async t => {
@@ -235,7 +261,7 @@ test('disabled mode and protected connection route registration', async t => {
   assert.deepEqual((await payload(registrations[2].fetch)).body.values, values())
 })
 
-test('pinned HTTP bridge handles buffered GET and streaming POST with an early size limit', { timeout: 15000 }, async t => {
+test('HTTP transport handles buffered GET and streaming POST with an early size limit', { timeout: 15000 }, async t => {
   const { file } = await setup(t)
   const routes = new Map()
   const ctx = { inject(_dependencies, callback) {
@@ -284,13 +310,14 @@ test('pinned HTTP bridge handles buffered GET and streaming POST with an early s
       method: 'POST', headers: { 'content-length': String(16 * 1024 * 1024 + 1) },
     }, response => {
       response.resume()
-      response.on('end', () => resolve(response.statusCode))
+      response.on('end', () => resolve({ status: response.statusCode, connection: response.headers.connection }))
       response.on('error', reject)
     })
     req.on('error', reject)
+    t.after(() => req.destroy())
     req.write('{')
   })
-  assert.equal(oversized, 413)
+  assert.deepEqual(oversized, { status: 413, connection: 'close' })
   const after = await fetch(origin + SHARED_CANVASES_PATH)
   assert.equal(after.status, 200)
   assert.deepEqual(await after.json(), expected)
