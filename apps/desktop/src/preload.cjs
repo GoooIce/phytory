@@ -8,9 +8,6 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 const CHANNELS = {
   APP_INFO: 'phytory:app:info',
-  RUNTIME_RSCRIPT_STATUS: 'phytory:runtime:rscript-status',
-  RUNTIME_SET_RSCRIPT_PATH: 'phytory:runtime:set-rscript-path',
-  RUNTIME_REPROBE_RSCRIPT: 'phytory:runtime:reprobe-rscript',
   RUNTIME_PYTHON_INFO: 'phytory:runtime:python-info',
   CREDENTIALS_DESCRIBE: 'phytory:credentials:describe',
   CREDENTIALS_SET: 'phytory:credentials:set',
@@ -56,9 +53,6 @@ contextBridge.exposeInMainWorld('phytoryDesktop', Object.freeze({
   appInfo: () => ipcRenderer.invoke(CHANNELS.APP_INFO),
   runtime: Object.freeze({
     pythonInfo: () => ipcRenderer.invoke(CHANNELS.RUNTIME_PYTHON_INFO),
-    rscriptStatus: () => ipcRenderer.invoke(CHANNELS.RUNTIME_RSCRIPT_STATUS),
-    setRscriptPath: (customPath) => ipcRenderer.invoke(CHANNELS.RUNTIME_SET_RSCRIPT_PATH, customPath),
-    reprobeRscript: () => ipcRenderer.invoke(CHANNELS.RUNTIME_REPROBE_RSCRIPT),
   }),
   credentials: Object.freeze({
     describe: (ref) => ipcRenderer.invoke(CHANNELS.CREDENTIALS_DESCRIBE, ref),

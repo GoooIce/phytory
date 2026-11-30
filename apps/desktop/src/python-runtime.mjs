@@ -1,17 +1,12 @@
 /**
  * ADR 0040 single read-only CPython 3.13.x validation, managed subprocess spawning,
- * secret stripping, BLAS thread capping, and async Rscript discovery.
+ * secret stripping, and BLAS thread capping.
  */
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
-import { isAbsolute, join, resolve, sep } from 'node:path';
-import { promisify } from 'node:util';
+import { existsSync, readFileSync } from 'node:fs';
+import { join, resolve, sep } from 'node:path';
 import { DESKTOP_PYTHON_MINOR } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
-import { atomicWriteJson } from './fs-utils.mjs';
-
-const execFileAsync = promisify(execFile);
 
 const SECRET_ENV_EXACT = new Set([
   'DEEPSEEK_API_KEY',
@@ -30,7 +25,6 @@ export function isSecretEnvVariable(name) {
 export function buildManagedPythonEnv({
   baseEnv = process.env,
   extraEnv = {},
-  rscriptPath = null,
 } = {}) {
   const clean = {};
   for (const [key, val] of Object.entries(baseEnv)) {
@@ -48,9 +42,6 @@ export function buildManagedPythonEnv({
   clean.MKL_NUM_THREADS = '2';
   clean.VECLIB_MAXIMUM_THREADS = '2';
   clean.NUMEXPR_NUM_THREADS = '2';
-  if (typeof rscriptPath === 'string' && rscriptPath.trim()) {
-    clean.PHYTORY_RSCRIPT_BIN = rscriptPath.trim();
-  }
   return clean;
 }
 
@@ -168,7 +159,6 @@ export function spawnManagedPython({
   cwd,
   env = process.env,
   extraEnv = {},
-  rscriptPath = null,
   stdio = ['pipe', 'pipe', 'pipe'],
   taskTracker = null,
   taskLabel = 'python',
@@ -181,7 +171,7 @@ export function spawnManagedPython({
   }
   const child = spawn(pythonBin, [...flags, ...args], {
     cwd,
-    env: buildManagedPythonEnv({ baseEnv: env, extraEnv, rscriptPath }),
+    env: buildManagedPythonEnv({ baseEnv: env, extraEnv }),
     stdio,
     shell: false,
     windowsHide: true,
@@ -199,152 +189,4 @@ export function spawnManagedPython({
   }
 
   return child;
-}
-
-function isRunnableFile(candidate) {
-  if (!candidate || typeof candidate !== 'string') return false;
-  try {
-    const st = lstatSync(candidate);
-    return st.isFile() || st.isSymbolicLink();
-  } catch {
-    return false;
-  }
-}
-
-export class RscriptDetector {
-  #settingsFile;
-  #platform;
-  #env;
-  #execFile;
-  #customPath = null;
-  #status = {
-    probed: false,
-    available: false,
-    executable: null,
-    source: null,
-    version: null,
-    customPath: null,
-  };
-
-  constructor({
-    settingsFile,
-    platform = process.platform,
-    env = process.env,
-    execFileFn = execFileAsync,
-  } = {}) {
-    this.#settingsFile = settingsFile;
-    this.#platform = platform;
-    this.#env = env;
-    this.#execFile = execFileFn;
-  }
-
-  async #loadSettings() {
-    if (!this.#settingsFile || !existsSync(this.#settingsFile)) return;
-    try {
-      const parsed = JSON.parse(await readFile(this.#settingsFile, 'utf8'));
-      if (typeof parsed?.rscriptPath === 'string' && parsed.rscriptPath.trim()) {
-        this.#customPath = parsed.rscriptPath.trim();
-      } else {
-        this.#customPath = null;
-      }
-    } catch {
-      this.#customPath = null;
-    }
-  }
-
-  async setCustomPath(rawPath) {
-    const next = typeof rawPath === 'string' && rawPath.trim() ? rawPath.trim() : null;
-    if (next && !isAbsolute(next)) {
-      throw new Error('Rscript path must be absolute');
-    }
-    this.#customPath = next;
-    if (this.#settingsFile) {
-      let existing = {};
-      if (existsSync(this.#settingsFile)) {
-        try {
-          existing = JSON.parse(await readFile(this.#settingsFile, 'utf8')) || {};
-        } catch {
-          existing = {};
-        }
-      }
-      const updated = { ...existing, schemaVersion: 1, rscriptPath: next };
-      await atomicWriteJson(this.#settingsFile, updated);
-    }
-    return this.reprobe();
-  }
-
-  getStatus() {
-    return { ...this.#status };
-  }
-
-  async probeOnce() {
-    if (this.#status.probed) return this.getStatus();
-    return this.reprobe();
-  }
-
-  async reprobe() {
-    await this.#loadSettings();
-    const candidates = [];
-    if (this.#customPath) {
-      candidates.push({ path: this.#customPath, source: 'custom' });
-    }
-    if (typeof this.#env.PHYTORY_RSCRIPT_BIN === 'string' && this.#env.PHYTORY_RSCRIPT_BIN.trim()) {
-      candidates.push({ path: this.#env.PHYTORY_RSCRIPT_BIN.trim(), source: 'env' });
-    }
-
-    // Standard platform paths + login-shell lookup
-    if (this.#platform === 'darwin') {
-      candidates.push(
-        { path: '/Library/Frameworks/R.framework/Resources/bin/Rscript', source: 'standard' },
-        { path: '/opt/homebrew/bin/Rscript', source: 'standard' },
-        { path: '/usr/local/bin/Rscript', source: 'standard' },
-      );
-    } else if (this.#platform === 'win32') {
-      const pf = this.#env['ProgramFiles'] || 'C:\\Program Files';
-      candidates.push({ path: join(pf, 'R', 'Rscript.exe'), source: 'standard' });
-    } else {
-      candidates.push({ path: '/usr/bin/Rscript', source: 'standard' });
-    }
-
-    // Attempt login-shell / PATH lookup
-    try {
-      const cmd = this.#platform === 'win32' ? 'where.exe' : 'which';
-      const { stdout } = await this.#execFile(cmd, ['Rscript'], { timeout: 2500 });
-      const found = String(stdout).split(/\r?\n/)[0]?.trim();
-      if (found) candidates.push({ path: found, source: 'path' });
-    } catch {
-      /* ignore missing Rscript on PATH */
-    }
-
-    for (const candidate of candidates) {
-      if (!isRunnableFile(candidate.path)) continue;
-      try {
-        const { stdout, stderr } = await this.#execFile(candidate.path, ['--version'], {
-          timeout: 3000,
-        });
-        const versionText = String(stdout || stderr || '').trim().split(/\r?\n/)[0] || 'Rscript';
-        this.#status = {
-          probed: true,
-          available: true,
-          executable: candidate.path,
-          source: candidate.source,
-          version: versionText,
-          customPath: this.#customPath,
-        };
-        return this.getStatus();
-      } catch {
-        /* try next candidate */
-      }
-    }
-
-    this.#status = {
-      probed: true,
-      available: false,
-      executable: null,
-      source: null,
-      version: null,
-      customPath: this.#customPath,
-    };
-    return this.getStatus();
-  }
 }

@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
-import { chmod, mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { DESKTOP_PRELOAD_CHANNELS } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import { CredentialVault, CredentialVaultUnavailableError } from '../src/credential-vault.mjs';
 import { apply as applyCredentialsPlugin, createProcessCredentialRpc } from '../src/dsh-credentials-plugin.mjs';
 import { createServer } from 'node:http';
@@ -14,7 +16,6 @@ import { createDesktopProtocolHandler, forwardToLoopbackHost } from '../src/prot
 import {
   buildManagedPythonEnv,
   resolveManagedPythonRuntime,
-  RscriptDetector,
   spawnManagedPython,
 } from '../src/python-runtime.mjs';
 import { generateDesktopRuntimeConfig } from '../src/runtime-overlay.mjs';
@@ -22,6 +23,32 @@ import { clampWindowBounds } from '../src/window-state.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '../../..');
+
+test('desktop runtime bridge only exposes Python runtime information', async () => {
+  let bridge;
+  const calls = [];
+  const info = { mode: 'bundled', pythonMinor: '3.13', pythonVersion: '3.13.1' };
+  const source = await readFile(join(__dirname, '../src/preload.cjs'), 'utf8');
+  runInNewContext(source, {
+    require: (name) => {
+      assert.equal(name, 'electron');
+      return {
+        contextBridge: { exposeInMainWorld: (key, value) => {
+          assert.equal(key, 'phytoryDesktop');
+          bridge = value;
+        } },
+        ipcRenderer: { invoke: async (...args) => { calls.push(args); return info; } },
+      };
+    },
+  });
+  assert.deepEqual(Object.keys(bridge.runtime), ['pythonInfo']);
+  assert.deepEqual(await bridge.runtime.pythonInfo(), info);
+  assert.deepEqual(calls, [[DESKTOP_PRELOAD_CHANNELS.RUNTIME_PYTHON_INFO]]);
+  assert.deepEqual(
+    Object.values(DESKTOP_PRELOAD_CHANNELS).filter((channel) => channel.startsWith('phytory:runtime:')),
+    ['phytory:runtime:python-info'],
+  );
+});
 
 function makeAesCryptoAdapter({ available = true } = {}) {
   const key = scryptSync('test-passphrase', 'phytory-salt', 32);
@@ -146,7 +173,7 @@ test('dsh-credentials-plugin proxies ctx.credentials over IPC without reading di
   }
 });
 
-test('python-runtime strips secrets, caps BLAS, tracks tasks, and respects Rscript precedence', async () => {
+test('python-runtime strips secrets, caps BLAS, and tracks tasks', async () => {
   const root = await mkdtemp(join(tmpdir(), 'phytory-pyrt-'));
   try {
     const env = buildManagedPythonEnv({
@@ -174,20 +201,6 @@ test('python-runtime strips secrets, caps BLAS, tracks tasks, and respects Rscri
         }),
       (err) => err.code === 'ERR_UPDATE_TASKS_LOCKED',
     );
-
-    // RscriptDetector custom override persistence & silent fallback
-    const fakeR = join(root, 'fake-Rscript');
-    await writeFile(fakeR, '#!/bin/sh\necho "Rscript (R) version 4.4.1"\n');
-    await chmod(fakeR, 0o755);
-    const detector = new RscriptDetector({
-      settingsFile: join(root, 'desktop-settings.json'),
-      platform: 'linux',
-      env: {},
-    });
-    const updated = await detector.setCustomPath(fakeR);
-    assert.equal(updated.available, true);
-    assert.equal(updated.source, 'custom');
-    assert.ok(updated.version.includes('4.4.1'));
 
     // Read-only python check with .venv if present
     const runtime = resolveManagedPythonRuntime({ repoRoot: REPO_ROOT });

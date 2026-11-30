@@ -32,7 +32,7 @@ import {
   createDesktopProtocolHandler,
   privilegedSchemeSpec,
 } from './protocol-proxy.mjs';
-import { resolveManagedPythonRuntime, RscriptDetector } from './python-runtime.mjs';
+import { resolveManagedPythonRuntime } from './python-runtime.mjs';
 import { generateDesktopRuntimeConfig } from './runtime-overlay.mjs';
 import {
   inspectDataCompatibility,
@@ -129,7 +129,6 @@ export function startDesktopApp({
   let hostSupervisor = null;
   let hostSession = null;
   let credentialVault = null;
-  let rscriptDetector = null;
   let pythonRuntime = null;
   let recoveryContext = null;
 
@@ -256,9 +255,6 @@ export function startDesktopApp({
       allowDevFallback: !app.isPackaged,
     });
 
-    rscriptDetector = new RscriptDetector({ settingsFile: dirs.desktopSettingsFile });
-    void rscriptDetector.probeOnce();
-
     const dshNodeModulesDir = locateDshNodeModules({
       resourcesPath: app.isPackaged ? process.resourcesPath : undefined,
       homeDir: homedir(),
@@ -282,7 +278,6 @@ export function startDesktopApp({
       dshNodeModulesDir,
       dataDir: dirs.dataDir,
       pythonRuntime,
-      rscriptPath: rscriptDetector.getStatus().executable,
       safeMode: effectiveSafeMode,
       devHmr: !app.isPackaged && process.env.PHYTORY_DEV_HMR === '1',
       domainExtensions: packContribution.domainExtensions,
@@ -359,23 +354,6 @@ export function startDesktopApp({
       return pythonRuntime
         ? { mode: pythonRuntime.mode, pythonMinor: pythonRuntime.pythonMinor, pythonVersion: pythonRuntime.pythonVersion }
         : null;
-    });
-
-    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RUNTIME_RSCRIPT_STATUS, (event) => {
-      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
-      return rscriptDetector?.getStatus() ?? null;
-    });
-
-    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RUNTIME_SET_RSCRIPT_PATH, async (event, customPath) => {
-      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
-      if (!rscriptDetector) throw new Error('RscriptDetector unavailable');
-      return rscriptDetector.setCustomPath(customPath);
-    });
-
-    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RUNTIME_REPROBE_RSCRIPT, async (event) => {
-      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
-      if (!rscriptDetector) throw new Error('RscriptDetector unavailable');
-      return rscriptDetector.reprobe();
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_DESCRIBE, async (event, ref) => {

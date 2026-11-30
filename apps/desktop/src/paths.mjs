@@ -145,7 +145,6 @@ export function resolveDesktopPaths({
     quarantineDir: join(userCoreDir, 'quarantine'),
     tempDir: join(resolve(tempBaseDir), 'phytory-runtime'),
     secretsFile: join(userCoreDir, 'secrets.enc'),
-    desktopSettingsFile: join(dataDir, 'desktop-settings.json'),
     windowStateFile: join(dataDir, 'window-state.json'),
     updateIntentFile: join(dataDir, 'update-intent.json'),
     updatePrefsFile: join(dataDir, 'update-prefs.json'),

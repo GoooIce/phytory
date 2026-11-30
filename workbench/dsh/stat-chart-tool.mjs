@@ -51,7 +51,8 @@ export function buildStatChartTool(options = {}) {
       'reproducible script. Supports: meta_forest (stratified_regression, single_rate,',
       'two_arm_rate, single_arm_mean, two_arm_mean), km_survival, roc_curve, pr_curve,',
       'calibration_curve, dca_curve, cic_curve, rcs_curve, bland_altman, and nomogram',
-      '(logistic & cox). Fails closed if required columns or an explicit R runtime are absent.',
+      '(logistic & cox). engine=auto always uses Python; engine=r supports only meta_forest.',
+      'Fails closed for unsupported R families, missing required columns, or an unavailable explicit R runtime.',
     ].join(' '),
     parameters: {
       type: 'object',
@@ -102,7 +103,7 @@ export function buildStatChartTool(options = {}) {
           shell: false,
           timeout: 60_000,
           maxBuffer: 10 * 1024 * 1024,
-          env: buildSanitizedPythonEnv(options.env, options.rscriptPath),
+          env: buildSanitizedPythonEnv(options.env),
         })
         registry.finish(taskId, 'completed')
         return JSON.parse(stdout)

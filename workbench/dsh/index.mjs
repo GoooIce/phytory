@@ -48,7 +48,6 @@ function registerChartTools(ctx, config = {}) {
     buildStatChartTool({
       pythonBin: config?.pythonBin ?? config?.python,
       pythonArgs: config?.pythonArgs,
-      rscriptPath: config?.rscriptPath,
     }),
   ];
   const mount = () => {

@@ -10,7 +10,7 @@ Use this skill whenever the user asks for descriptive plots, correlation heatmap
 ## Core Rules (ADR 0036)
 
 1. **Compact Flint specs over raw ECharts/Vega-Lite JSON**: emit compact `ChartAssemblyInput` objects via `emit_analysis_chart`. Never hand-author verbose raw Vega-Lite/ECharts JSON.
-2. **Never do statistical fitting in frontend JS**: for survival, ROC/PR, calibration, DCA/CIC, RCS, Bland-Altman, Meta-analysis, and Nomograms, call `run_statistical_chart` (backed by `.venv/bin/python -m pipeline.stat_charts`, with automatic optional `Rscript` detection).
+2. **Never do statistical fitting in frontend JS**: for survival, ROC/PR, calibration, DCA/CIC, RCS, Bland-Altman, Meta-analysis, and Nomograms, call `run_statistical_chart` (backed by `.venv/bin/python -m pipeline.stat_charts`). `engine="auto"` always uses Python. Explicit `engine="r"` supports only `meta_forest` with local `Rscript` on PATH and its R packages; all other families reject it.
 3. **Preserve provenance & evidence boundary**: every `analysis-chart/1` payload carries `provenance` (`stat_engine`, `script_ref`, `data_sha256`, `dataset_source`, `packages`). Never pass `analysis-chart/1` outputs into `submit_answer` or present them as frozen-dataset `EvidenceRecord` findings.
 4. **Offline / LAN safety**: always pass inline `data.values`; never use external `http(s)://` URLs for data or map boundaries. For China provincial maps, set `chart_spec.chartProperties.region = 'china'` so the workbench injects the bundled compliant China boundary GeoJSON with approval attribution.
 

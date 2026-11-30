@@ -67,7 +67,7 @@ test('run_statistical_chart prioritizes options.pythonBin over PHYTORY_PYTHON_BI
     assert.equal(optOut.env.OPENAI_API_KEY, null)
     assert.equal(optOut.env.ANTHROPIC_API_KEY, null)
     assert.equal(optOut.env.CUSTOM_API_KEY, null)
-    assert.equal(optOut.env.PHYTORY_RSCRIPT_BIN, '/usr/local/bin/Rscript')
+    assert.equal(optOut.env.PHYTORY_RSCRIPT_BIN, null)
     assert.equal(optOut.env.TEST_MARKER, 'from-options')
 
     const envTool = buildStatChartTool()

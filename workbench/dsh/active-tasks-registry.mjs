@@ -124,7 +124,7 @@ export function isSecretEnvKey(key) {
   return SECRET_ENV_EXACT.has(key) || SECRET_ENV_RE.test(key);
 }
 
-export function buildSanitizedPythonEnv(envOverride = null, rscriptPath = null) {
+export function buildSanitizedPythonEnv(envOverride = null) {
   const env = {
     PATH: process.env.PATH ?? '',
     HOME: process.env.HOME ?? '',
@@ -137,15 +137,6 @@ export function buildSanitizedPythonEnv(envOverride = null, rscriptPath = null) 
     VECLIB_MAXIMUM_THREADS: '2',
     NUMEXPR_NUM_THREADS: '2',
   };
-  const effectiveRscript =
-    typeof process.env.PHYTORY_RSCRIPT_BIN === 'string' && process.env.PHYTORY_RSCRIPT_BIN
-      ? process.env.PHYTORY_RSCRIPT_BIN
-      : typeof rscriptPath === 'string' && rscriptPath
-        ? rscriptPath
-        : null;
-  if (effectiveRscript) {
-    env.PHYTORY_RSCRIPT_BIN = effectiveRscript;
-  }
   if (typeof process.env.TMPDIR === 'string' && process.env.TMPDIR) {
     env.TMPDIR = process.env.TMPDIR;
   }

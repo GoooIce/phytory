@@ -42,9 +42,6 @@ export const DESKTOP_CREDENTIAL_RPC_OPS = Object.freeze([
 
 export const DESKTOP_PRELOAD_CHANNELS = Object.freeze({
   APP_INFO: 'phytory:app:info',
-  RUNTIME_RSCRIPT_STATUS: 'phytory:runtime:rscript-status',
-  RUNTIME_SET_RSCRIPT_PATH: 'phytory:runtime:set-rscript-path',
-  RUNTIME_REPROBE_RSCRIPT: 'phytory:runtime:reprobe-rscript',
   RUNTIME_PYTHON_INFO: 'phytory:runtime:python-info',
   CREDENTIALS_DESCRIBE: 'phytory:credentials:describe',
   CREDENTIALS_SET: 'phytory:credentials:set',

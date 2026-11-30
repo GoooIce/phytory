@@ -24,18 +24,10 @@ from scipy import optimize, stats
 from sklearn import metrics as sk_metrics
 
 SCHEMA_VERSION = "analysis-chart/1"
-R_PACKAGES_BY_FAMILY: dict[str, list[str]] = {
-    "meta_forest": ["meta"],
-    "km_survival": ["survival"],
-    "roc_curve": ["timeROC"],
-    "pr_curve": ["PRROC"],
-    "calibration_curve": ["rms"],
-    "dca_curve": ["rmda"],
-    "cic_curve": ["rmda"],
-    "rcs_curve": ["rms", "survival"],
-    "bland_altman": ["ggplot2"],
-    "nomogram": ["rms", "survival"],
-}
+CHART_FAMILIES = (
+    "meta_forest", "km_survival", "roc_curve", "pr_curve", "calibration_curve",
+    "dca_curve", "cic_curve", "rcs_curve", "bland_altman", "nomogram",
+)
 
 
 class MissingStatRuntimeError(RuntimeError):
@@ -67,7 +59,7 @@ def _python_packages() -> list[str]:
 
 
 def detect_r_runtime(required_packages: Sequence[str] = ()) -> dict[str, Any]:
-    """Probe local `Rscript` availability and installed R package versions."""
+    """Probe local `Rscript` and packages for an explicit meta_forest R request."""
     rscript = shutil.which("Rscript")
     req = list(dict.fromkeys(required_packages))
     if not rscript:
@@ -1236,13 +1228,7 @@ def _build_r_script_source(family: str, data_path: Path, req: Mapping[str, Any],
             ")\n"
             "write_json(out, args[2], auto_unbox = TRUE, pretty = TRUE)\n"
         )
-    return (
-        f"# Reproducible R clinical modeling script for {family}\n"
-        "suppressPackageStartupMessages({ library(survival); library(jsonlite) })\n"
-        "args <- commandArgs(trailingOnly = TRUE)\n"
-        "df <- read.csv(args[1], stringsAsFactors = FALSE)\n"
-        f'write_json(list(family = "{family}", n = nrow(df)), args[2], auto_unbox = TRUE, pretty = TRUE)\n'
-    )
+    raise StatChartInputError(f"{family} 尚未实现 engine='r'；R 引擎仅支持 meta_forest")
 
 
 def _run_r_script(rscript_bin: str, family: str, data_path: Path, req: Mapping[str, Any], out_dir: Path) -> tuple[dict[str, Any], Path, str, Path]:
@@ -1320,7 +1306,7 @@ def run_statistical_chart(
 ) -> dict[str, Any]:
     """Execute one deterministic statistical chart request and return `StatisticalChartResult`."""
     family = str(request.get("chart_family") or "").strip()
-    if family not in R_PACKAGES_BY_FAMILY:
+    if family not in CHART_FAMILIES:
         raise StatChartInputError(f"不支持的统计图表类型：{family}")
 
     data_path_raw = request.get("data_path")
@@ -1336,28 +1322,24 @@ def run_statistical_chart(
     engine_pref = str(request.get("engine") or "auto").lower()
     if engine_pref not in ("auto", "python", "r"):
         raise StatChartInputError(f"不支持的统计引擎选项：{engine_pref}")
+    if engine_pref == "r" and family != "meta_forest":
+        raise StatChartInputError(f"{family} 尚未实现 engine='r'；R 引擎仅支持 meta_forest")
 
     dataset_source = str(request.get("dataset_source") or "user_file")
     if dataset_source not in ("user_file", "workspace", "frozen_dataset"):
         dataset_source = "user_file"
 
-    required_r_pkgs = R_PACKAGES_BY_FAMILY[family]
-    r_probe = detect_r_runtime(required_r_pkgs) if engine_pref in ("auto", "r") else None
-
-    use_r = engine_pref == "r" or (engine_pref == "auto" and bool(r_probe and r_probe["available"]))
-    if use_r:
-        if not r_probe or not r_probe["available"]:
-            reason = r_probe.get("reason") if r_probe else "Rscript unavailable"
+    if engine_pref == "r":
+        r_probe = detect_r_runtime(["meta"])
+        if not r_probe["available"]:
+            reason = r_probe.get("reason")
             raise MissingStatRuntimeError(f"已显式要求使用 R 引擎，但环境不可用：{reason}")
         r_payload, script_path, script_text, r_svg_path = _run_r_script(r_probe["rscript"], family, data_path, request, out_dir)
-        renderer = "meta_forest" if family == "meta_forest" else "nomogram" if family == "nomogram" else "flint"
-        if r_svg_path.is_file():
-            svg_text = r_svg_path.read_text(encoding="utf-8")
-            svg_path = r_svg_path
-        else:
-            svg_text = _render_simple_svg(str(request.get("title") or family), f"R {r_probe['r_version']} output", [f"Family: {family}"])
-            svg_path = out_dir / f"{family}.svg"
-            svg_path.write_text(svg_text, encoding="utf-8")
+        renderer = "meta_forest"
+        if not r_svg_path.is_file():
+            raise MissingStatRuntimeError(f"R 引擎未生成 {family} SVG，无法返回统计图表")
+        svg_text = r_svg_path.read_text(encoding="utf-8")
+        svg_path = r_svg_path
         provenance = {
             "stat_engine": "r",
             "engine_version": r_probe["r_version"] or "R",
@@ -1377,10 +1359,6 @@ def run_statistical_chart(
             svg_text=svg_text,
         )
         return {"analysis_chart": analysis_chart, "summary": {"engine": "r"}, "script_path": str(script_path), "svg_path": str(svg_path)}
-
-    runtime_note: str | None = None
-    if engine_pref == "auto" and r_probe and not r_probe["available"]:
-        runtime_note = f"R 不可用（{r_probe['reason']}），已显式使用 Python 统计基线"
 
     dispatch = {
         "meta_forest": ("meta_forest", _compute_meta_forest),
@@ -1409,9 +1387,6 @@ def run_statistical_chart(
         "dataset_source": dataset_source,
         "packages": _python_packages(),
     }
-    if runtime_note:
-        provenance["runtime_note"] = runtime_note
-
     analysis_chart = _assemble_analysis_chart_envelope(
         request=request,
         family=family,
