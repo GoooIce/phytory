@@ -891,7 +891,8 @@
   }
 
   .wb-dialog-backdrop,
-  .wb-modal-backdrop {
+  .wb-modal-backdrop,
+  .wb-confirm-backdrop {
     @apply fixed inset-0 z-50 flex items-center justify-center bg-ink/25 p-6 backdrop-blur-[2px];
   }
 
@@ -901,6 +902,146 @@
   .wb-quick-search-dialog,
   .wb-canvas-composer {
     @apply flex max-h-[85vh] w-full max-w-[560px] flex-col gap-3.5 overflow-y-auto rounded-[var(--radius-shell)] border border-line bg-surface p-5 shadow-[0_16px_44px_rgba(24,24,27,0.16)];
+  }
+
+  .wb-confirm {
+    @apply m-auto w-[min(480px,calc(100vw-32px))] max-h-[85vh] overflow-y-auto rounded-[var(--radius-shell)] border border-line-strong bg-surface p-5 text-ink shadow-[0_16px_44px_rgba(24,24,27,0.18)];
+  }
+
+  dialog.wb-confirm[open] {
+    @apply flex flex-col gap-2.5;
+  }
+
+  dialog.wb-confirm:modal {
+    overscroll-behavior: contain;
+  }
+
+  dialog.wb-confirm::backdrop {
+    background: rgba(24, 24, 27, 0.34);
+    backdrop-filter: blur(2px);
+    overscroll-behavior: contain;
+  }
+
+  .wb-confirm h1,
+  .wb-confirm h2,
+  .wb-confirm-title {
+    @apply m-0 text-[15px] font-semibold leading-snug tracking-[-0.01em] text-ink;
+  }
+
+  .wb-confirm--boundary h1,
+  .wb-confirm--boundary h2 {
+    @apply text-status-danger;
+  }
+
+  .wb-confirm p,
+  .wb-confirm-summary,
+  .wb-work-init-note {
+    @apply m-0 text-[12.5px] leading-relaxed text-ink-muted;
+  }
+
+  .wb-confirm-impact-list {
+    @apply m-0 mt-1 rounded-[var(--radius-control)] border border-status-danger/25 bg-status-danger-tint/60 py-2 pl-6 pr-3 text-[12px] text-status-danger;
+  }
+
+  .wb-confirm-stopping {
+    @apply mt-1 rounded-[var(--radius-control)] border border-status-warn/25 bg-status-warn-tint px-3 py-1.5 text-[12px] text-status-warn;
+  }
+
+  .wb-workspace-init-dialog,
+  .wb-triage-create-dialog,
+  .wb-promote-dialog {
+    @apply w-[min(520px,calc(100vw-32px))];
+  }
+
+  .wb-work-init-tabs {
+    @apply my-1 grid grid-cols-2 gap-1.5 rounded-[var(--radius-card)] border border-line bg-wash p-1;
+  }
+
+  .wb-work-init-tab {
+    @apply min-h-[34px] cursor-pointer rounded-[var(--radius-control)] border border-transparent bg-transparent px-2.5 py-1.5 text-[12.5px] font-medium text-ink-muted transition-colors hover:text-ink;
+  }
+
+  .wb-work-init-tab.is-active {
+    @apply border-line bg-surface font-semibold text-ink shadow-[0_1px_2px_rgba(24,24,27,0.06)];
+  }
+
+  .wb-work-init-field {
+    @apply mb-2 flex flex-col gap-1.5 text-[12px] font-semibold text-ink;
+  }
+
+  .wb-work-init-field input,
+  .wb-work-init-field select,
+  .wb-work-init-field textarea {
+    @apply font-normal;
+  }
+
+  .wb-work-init-path-row {
+    @apply flex items-center gap-2;
+  }
+
+  .wb-work-init-path-row input {
+    @apply min-w-0 flex-1;
+  }
+
+  .wb-work-init-preview {
+    @apply -mt-1 mb-2 break-all rounded-[var(--radius-control)] border border-line bg-paper px-2.5 py-1.5 font-mono text-[11.5px] text-ink-muted;
+  }
+
+  .wb-work-init-check {
+    @apply flex cursor-pointer items-start gap-2 text-[12.5px] leading-relaxed text-ink;
+  }
+
+  .wb-work-init-check input[type='checkbox'] {
+    @apply mt-1;
+    accent-color: var(--color-botanical);
+  }
+
+  .wb-work-init-check small {
+    @apply mt-0.5 block text-[11.5px] text-ink-muted;
+  }
+
+  .wb-work-init-link-btn {
+    @apply inline-flex w-fit cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-[12px] font-medium text-botanical underline-offset-2 hover:text-botanical-hover hover:underline;
+  }
+
+  .wb-work-init-error {
+    @apply m-0 rounded-[var(--radius-control)] border border-status-danger/25 bg-status-danger-tint px-3 py-1.5 text-[12px] text-status-danger;
+  }
+
+  .wb-promote-kinds {
+    @apply grid grid-cols-1 gap-1.5;
+  }
+
+  .wb-promote-kind-option {
+    @apply flex cursor-pointer flex-col gap-0.5 rounded-[var(--radius-control)] border border-line bg-paper px-3 py-2 text-left text-[12.5px] text-ink transition-colors hover:border-line-strong hover:bg-wash;
+  }
+
+  .wb-promote-kind-option.is-selected {
+    @apply border-botanical bg-botanical-tint text-botanical;
+  }
+
+  .wb-workspace-convention {
+    @apply relative;
+  }
+
+  .wb-portal-popover {
+    @apply fixed z-50 flex w-[340px] max-w-[calc(100vw-24px)] flex-col gap-2.5 rounded-[var(--radius-card)] border border-line-strong bg-surface p-3.5 text-[12.5px] text-ink shadow-[0_12px_32px_rgba(24,24,27,0.14)];
+  }
+
+  .wb-portal-popover-head {
+    @apply flex items-center justify-between gap-2 border-b border-line pb-2 text-[13px] font-semibold text-ink;
+  }
+
+  .wb-portal-popover label {
+    @apply flex flex-col gap-1.5 text-[12px] font-medium text-ink-muted;
+  }
+
+  .wb-portal-popover textarea {
+    @apply min-h-[96px] w-full resize-y;
+  }
+
+  .wb-portal-popover-foot {
+    @apply flex items-center justify-between gap-2 border-t border-line pt-2;
   }
 
   .wb-import-dialog-head,
