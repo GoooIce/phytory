@@ -7,14 +7,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
-import { createSubagentQueueCoordinator } from './subagents.mjs';
 import { createDraftSpec, confirmSpecVerificationSeamAndLock, commitTicketsTwoPhase } from './phytory-spec-tickets.mjs';
 import { initPhytoryWorkspace, scanPhytoryTruth, updateWorkItem } from './phytory-store.mjs';
 import {
   cleanupSpecExecutionRun,
   createPhytoryExecutionHandler,
   getExecutionRunState,
+  listExecutionRuns,
   resolveSliceConflict,
+  resumePausedSlice,
   rollbackNonGitSliceMerge,
   startSingleSliceExecution,
   startSpecExecution,
@@ -22,6 +23,119 @@ import {
 } from './phytory-execution.mjs';
 
 const execFileAsync = promisify(execFile);
+
+// Models dsh's admission acknowledgement separately from the completed turn.
+function sessionHost({ report, reason = { kind: 'completed' }, failAt, defer = false } = {}) {
+  const listeners = new Set();
+  const admitted = Promise.withResolvers();
+  let finish;
+  const calls = [];
+  const ctx = {
+    on(name, listener) {
+      assert.equal(name, 'session/event');
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    sessionController: {
+      async create(request) {
+        calls.push(request);
+        assert.ok(request.cwd);
+        assert.equal(Object.hasOwn(request, 'workspaceId'), false, 'dsh rejects cwd plus workspaceId');
+        if (failAt === 'create') throw new Error('create failed');
+        return { sessionId: 'real-session' };
+      },
+      async prompt(request, signal) {
+        assert.equal(request.sessionId, 'real-session');
+        assert.equal(request.mode, 'queue');
+        assert.ok(request.requestId);
+        assert.ok(Array.isArray(request.content));
+        signal.throwIfAborted();
+        if (failAt === 'prompt') throw new Error('prompt failed');
+        const emit = (type, data) => {
+          for (const listener of listeners) listener({ id: 'real-session' }, { type, data });
+        };
+        emit('turn/start', { turn: 1 });
+        emit('user/message', { source: { kind: 'user', rpcId: request.requestId } });
+        finish = () => {
+          emit('assistant/message', { turn: 1, message: { content: [{ type: 'text', text: JSON.stringify(report) }] } });
+          emit('turn/end', { turn: 1, reason });
+        };
+        admitted.resolve();
+        if (!defer) finish();
+        return { accepted: true };
+      },
+    },
+  };
+  return { ctx, admitted: admitted.promise, finish: () => finish(), calls, listeners };
+}
+
+const commandReport = (exitCode = 0) => ({
+  ok: true,
+  codeChecks: [{ id: 'seam', command: process.execPath, args: ['-e', `process.exit(${exitCode})`] }],
+});
+
+test('F-C5: default executor creates an isolated cwd-only session and awaits its real turn and checks', async () => {
+  await withTempWorkspace({}, async (wsDir) => {
+    const { slices } = await createLockedSpecWithSlices(wsDir, {
+      sliceDefs: [{ number: 1, title: '真实会话验证', blockedByNumbers: [] }],
+    });
+    const host = sessionHost({ report: commandReport(), defer: true });
+    let settled = false;
+    const pending = startSingleSliceExecution(wsDir, slices[0].id, {
+      ctx: host.ctx, workspaceId: 'registered-parent', workspaceChecksEnabled: false,
+    }).then((run) => { settled = true; return run; });
+    // Old code rejects create's mutually exclusive arguments before admission.
+    await Promise.race([host.admitted, pending]);
+    await new Promise((resolveWait) => setTimeout(resolveWait, 25));
+    assert.equal(settled, false, 'must wait for the accepted turn to finish');
+    host.finish();
+    const run = await pending;
+    assert.equal(run.slices[slices[0].id].status, 'merged');
+    assert.equal(run.slices[slices[0].id].sessionId, 'real-session');
+    assert.equal(run.slices[slices[0].id].latestBrake1.checks[0].status, 'pass');
+    assert.equal(host.calls.length, 1);
+    assert.equal(host.listeners.size, 0);
+  });
+});
+
+test('F-C5: missing session service fails closed instead of synthesizing success', async () => {
+  await withTempWorkspace({}, async (wsDir) => {
+    const { slices } = await createLockedSpecWithSlices(wsDir, {
+      sliceDefs: [{ number: 1, title: '缺失会话', blockedByNumbers: [] }],
+    });
+    const run = await startSingleSliceExecution(wsDir, slices[0].id, { workspaceChecksEnabled: false });
+    assert.equal(run.slices[slices[0].id].status, 'failed');
+    assert.match(run.slices[slices[0].id].latestBrake1.summary, /sessionController|会话/);
+  });
+});
+
+test('F-C5: failed sessions, invalid reports and failing executable checks never merge', async (t) => {
+  const cases = [
+    { failAt: 'create' },
+    { failAt: 'prompt' },
+    { reason: { kind: 'error', error: { message: 'model failed' } } },
+    { reason: { kind: 'aborted', reason: { kind: 'user' } } },
+    { report: { ok: false, error: 'implementation failed' } },
+    { report: { ok: true } },
+    { report: commandReport(1), expectedStatus: 'paused' },
+    { report: { ok: true, codeChecks: [{ id: 'seam', status: 'pass' }] } },
+  ];
+  for (const [index, entry] of cases.entries()) await t.test(`failure ${index + 1}`, async () => {
+    await withTempWorkspace({}, async (wsDir) => {
+      const { slices } = await createLockedSpecWithSlices(wsDir, {
+        sliceDefs: [{ number: 1, title: '失败不能变绿', blockedByNumbers: [] }],
+      });
+      const host = sessionHost({ report: commandReport(), ...entry });
+      const run = await startSingleSliceExecution(wsDir, slices[0].id, {
+        ctx: host.ctx, workspaceChecksEnabled: false,
+      });
+      const state = run.slices[slices[0].id];
+      assert.equal(state.status, entry.expectedStatus ?? 'failed');
+      assert.equal(state.latestBrake1.passed, false);
+      assert.equal(host.listeners.size, 0);
+    });
+  });
+});
 
 async function git(cwd, args) {
   return execFileAsync('git', args, { cwd, timeout: 10_000 });
@@ -67,6 +181,8 @@ async function createLockedSpecWithSlices(wsDir, { slug = 'demo-spec', sliceDefs
     planMode: 'vertical',
     slices: sliceDefs.map((def) => ({
       ...def,
+      draftKey: String(def.number),
+      blockedByDraftKeys: (def.blockedByNumbers ?? []).map(String),
       delivery: def.delivery ?? def.deliverable ?? `端到端验证 ${def.title}`,
     })),
   });
@@ -86,84 +202,188 @@ async function createLockedSpecWithSlices(wsDir, { slug = 'demo-spec', sliceDefs
   return { spec, slices };
 }
 
-test('Git repo track: /implement-spec creates phytory/spec-<slug>, isolated worktrees without copying ignored data, Fresh merger, and shared exploration note cleanup', async () => {
-  await withTempWorkspace({ initGit: true }, async (wsDir) => {
-    const { spec, slices } = await createLockedSpecWithSlices(wsDir, {
-      slug: 'git-track',
-      sliceDefs: [
-        { number: 1, title: '切片 A：产出模块 A', deliverable: 'a.txt', blockedByNumbers: [], slicePattern: 'vertical', boundSkill: 'flint-charts' },
-        { number: 2, title: '切片 B：产出模块 B', deliverable: 'b.txt', blockedByNumbers: [], slicePattern: 'vertical' },
-      ],
-    });
+const passSeam = () => ({ ok: true, codeChecks: [{ id: 'seam', run: async () => ({ status: 'pass', summary: 'seam verified' }) }] });
+const threeSlices = (chain = true) => [1, 2, 3].map((number) => ({
+  number, title: `顺序切片 ${number}`, blockedByNumbers: chain && number > 1 ? [number - 1] : [],
+}));
 
-    const observedWorktrees = [];
-    let observedExplorationContent = '';
-    const coordinator = createSubagentQueueCoordinator({ foregroundLimit: 3 });
-
-    try {
+test('Sequential: chain and independent frontiers execute exactly once with at most one active slice', async (t) => {
+  for (const chain of [true, false]) await t.test(chain ? 'dependency chain' : 'independent frontier', async () => {
+    await withTempWorkspace({}, async (wsDir) => {
+      const { spec, slices } = await createLockedSpecWithSlices(wsDir, { sliceDefs: threeSlices(chain) });
+      const calls = [];
+      const claimedBy = [];
+      let active = 0;
+      let maximum = 0;
       const run = await startSpecExecution(wsDir, spec.id, {
-        workspaceId: 'ws-git',
-        coordinator,
-        enableSharedExploration: true,
-        explorationRunner: async () => '# 共享探索笔记\n\n核心入口位于 shared.txt。\n',
-        sliceExecutor: async (ctx) => {
-          observedWorktrees.push({
-            sliceId: ctx.slice.id,
-            cwd: ctx.cwd,
-            hasRawDataCopied: existsSync(join(ctx.cwd, 'raw-data', 'huge-seq.bin')),
-            parentHasRawData: existsSync(join(ctx.parentWorkspaceRoot, 'raw-data', 'huge-seq.bin')),
-            sharedExplorationPath: ctx.sharedExplorationPath,
-          });
-          if (ctx.sharedExplorationPath) {
-            observedExplorationContent = await readFile(join(ctx.parentWorkspaceRoot, ctx.sharedExplorationPath), 'utf8');
-          }
-          const outFile = ctx.slice.id === slices[0].id ? 'module-a.txt' : 'module-b.txt';
-          await writeFile(join(ctx.cwd, outFile), `from ${ctx.slice.id}\n`, 'utf8');
-          return {
-            ok: true,
-            codeChecks: [
-              { id: 'tdd-seam', name: 'TDD 验证接缝', command: process.execPath, args: ['-e', 'process.exit(0)'] },
-            ],
-          };
+        autoTriggerBrake2: false,
+        sliceExecutor: async ({ slice, dispatchMode }) => {
+          active += 1;
+          maximum = Math.max(maximum, active);
+          calls.push({ id: slice.id, dispatchMode });
+          const truth = await scanPhytoryTruth(wsDir);
+          claimedBy.push(truth.workItems.find((item) => item.id === slice.id).claimedBy);
+          await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+          active -= 1;
+          return passSeam();
         },
       });
+      assert.equal(run.status, 'completed');
+      assert.deepEqual(calls.map((call) => call.id), chain ? slices.map((slice) => slice.id) : slices.map((slice) => slice.id).sort());
+      assert.equal(run.concurrencyLimit, 1);
+      assert.equal(maximum, 1);
+      assert.ok(calls.every((call) => call.dispatchMode === 'top-level-fresh'));
+      assert.ok(claimedBy.every((claim) => claim.startsWith('top-level:')));
+      assert.ok(Object.values(run.slices).every((state) => state.status === 'merged'));
+    });
+  });
+});
 
-      assert.equal(run.track, 'git-worktree');
-      assert.equal(run.integrationBranch, 'phytory/spec-git-track');
-      assert.equal(run.baseBranch, 'main');
-      assert.equal(run.sharedExplorationPath, '.phytory/runtime/runs/spec-git-track/exploration.md');
-      assert.match(observedExplorationContent, /共享探索笔记/);
+test('Sequential: non-Git successors can overwrite merged outputs and preserve rollback snapshots', async () => {
+  await withTempWorkspace({}, async (wsDir) => {
+    const { spec, slices } = await createLockedSpecWithSlices(wsDir, { sliceDefs: threeSlices() });
+    let count = 0;
+    const run = await startSpecExecution(wsDir, spec.id, {
+      autoTriggerBrake2: false,
+      sliceExecutor: async ({ cwd }) => {
+        const previous = count ? await readFile(join(wsDir, 'result.txt'), 'utf8') : null;
+        count += 1;
+        await writeFile(join(cwd, 'result.txt'), `version ${count}`);
+        return { ...passSeam(), declaredOutputs: [{ sandboxPath: 'result.txt', targetPath: 'result.txt',
+          ...(previous ? { expectedBaseSha256: createHash('sha256').update(previous).digest('hex') } : {}),
+        }] };
+      },
+    });
+    assert.equal(run.status, 'completed');
+    assert.equal(count, 3);
+    assert.equal(await readFile(join(wsDir, 'result.txt'), 'utf8'), 'version 3');
+    await rollbackNonGitSliceMerge(wsDir, run.runId, slices[2].id);
+    assert.equal(await readFile(join(wsDir, 'result.txt'), 'utf8'), 'version 2');
+  });
+});
 
-      // Both worktrees must be isolated and MUST NOT copy `.gitignore`-ignored `raw-data/`
-      assert.equal(observedWorktrees.length, 2);
-      for (const wt of observedWorktrees) {
-        assert.notEqual(wt.cwd, wsDir);
-        assert.equal(wt.hasRawDataCopied, false, 'ignored raw-data must NOT be copied into git worktree');
-        assert.equal(wt.parentHasRawData, true, 'parent workspace raw-data remains readable zero-copy');
-      }
+test('Sequential: external disk drift pauses the second slice and leaves the third queued', async () => {
+  await withTempWorkspace({}, async (wsDir) => {
+    const { spec, slices } = await createLockedSpecWithSlices(wsDir, { sliceDefs: threeSlices() });
+    const calls = [];
+    const run = await startSpecExecution(wsDir, spec.id, {
+      sliceExecutor: async ({ slice, cwd }) => {
+        calls.push(slice.id);
+        if (slice.id === slices[0].id) return passSeam();
+        await writeFile(join(wsDir, 'result.txt'), 'external edit');
+        await writeFile(join(cwd, 'result.txt'), 'slice edit');
+        return { ...passSeam(), declaredOutputs: [{ sandboxPath: 'result.txt', targetPath: 'result.txt',
+          expectedBaseSha256: createHash('sha256').update('original').digest('hex'),
+        }] };
+      },
+    });
+    assert.deepEqual(calls, slices.slice(0, 2).map((slice) => slice.id));
+    assert.equal(run.status, 'paused');
+    assert.equal(run.slices[slices[0].id].status, 'merged');
+    assert.equal(run.slices[slices[1].id].pauseReason, 'merge_conflict');
+    assert.equal(run.slices[slices[1].id].conflictDetails[0].kind, 'disk_drift_conflict');
+    assert.equal(run.slices[slices[2].id].status, 'queued');
+    assert.equal(run.slices[slices[2].id].sandboxCwd, null);
+    assert.equal(await readFile(join(wsDir, 'result.txt'), 'utf8'), 'external edit');
+    const resolved = await resolveSliceConflict(wsDir, run.runId, slices[1].id, { action: 'top-level-session' });
+    assert.equal(resolved.slices[slices[1].id].takeoverActive, true);
+  });
+});
 
-      // Both slices merged cleanly into phytory/spec-git-track, leaving main untouched!
-      assert.equal(run.slices[slices[0].id].status, 'merged');
-      assert.equal(run.slices[slices[1].id].status, 'merged');
-      assert.ok(run.slices[slices[0].id].mergedCommit);
+test('Sequential: user-only gate preserves completed slices and requires an explicit click', async () => {
+  await withTempWorkspace({}, async (wsDir) => {
+    const defs = threeSlices();
+    defs[1].boundSkill = 'paper-plot';
+    const { spec, slices } = await createLockedSpecWithSlices(wsDir, { sliceDefs: defs });
+    const calls = [];
+    const run = await startSpecExecution(wsDir, spec.id, {
+      sliceExecutor: async ({ slice }) => { calls.push(slice.id); return passSeam(); },
+    });
+    assert.deepEqual(calls, [slices[0].id]);
+    assert.equal(run.status, 'paused');
+    assert.equal(run.slices[slices[0].id].status, 'merged');
+    assert.equal(run.slices[slices[1].id].pauseReason, 'awaiting_user_skill');
+    assert.equal(run.slices[slices[1].id].manualStartReady, true);
+    assert.equal(run.slices[slices[2].id].status, 'queued');
+    await assert.rejects(() => triggerUserOnlySliceSkill(wsDir, run.runId, slices[1].id, { userConfirmed: false }), /人工点击/);
+    const clicked = await triggerUserOnlySliceSkill(wsDir, run.runId, slices[1].id, {
+      userConfirmed: true, sliceExecutor: async () => passSeam(),
+    });
+    assert.equal(clicked.slices[slices[0].id].status, 'merged');
+    assert.equal(clicked.slices[slices[1].id].status, 'merged');
+  });
+});
 
-      const { stdout: branchFiles } = await git(wsDir, ['ls-tree', '-r', '--name-only', 'phytory/spec-git-track']);
-      assert.match(branchFiles, /module-a\.txt/);
-      assert.match(branchFiles, /module-b\.txt/);
+test('Sequential: all three merged dependencies trigger Brake 2 exactly once for the spec', async () => {
+  await withTempWorkspace({}, async (wsDir) => {
+    const { spec } = await createLockedSpecWithSlices(wsDir, { sliceDefs: threeSlices() });
+    const reviews = [];
+    const run = await startSpecExecution(wsDir, spec.id, {
+      sliceExecutor: async () => passSeam(),
+      brake2Runner: async (_root, options) => {
+        const persisted = await getExecutionRunState(wsDir, options.runId);
+        assert.equal(Object.values(persisted.slices).filter((state) => state.status === 'merged').length, 3);
+        reviews.push(options);
+        return { reviewId: 'review-sequential', status: 'pass', brakeStage: 'brake3' };
+      },
+    });
+    assert.equal(reviews.length, 1);
+    assert.equal(reviews[0].targetKind, 'spec');
+    assert.equal(reviews[0].targetId, spec.id);
+    assert.equal(run.entrypoint, 'implement-spec');
+    assert.equal(run.brake2ReviewId, 'review-sequential');
+  });
+});
 
-      // Main branch must NOT have been mutated silently!
-      const { stdout: mainFiles } = await git(wsDir, ['ls-tree', '-r', '--name-only', 'main']);
-      assert.doesNotMatch(mainFiles, /module-a\.txt/);
+test('Legacy run JSON remains readable without rewriting persisted fields', async () => {
+  await withTempWorkspace({}, async (wsDir) => {
+    const raw = await readFile(new URL('../../fixtures/phytory-execution-legacy-run.json', import.meta.url), 'utf8');
+    const legacy = JSON.parse(raw);
+    const dir = join(wsDir, '.phytory/runtime/runs', legacy.runId);
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'state.json'), raw);
+    assert.deepEqual(await getExecutionRunState(wsDir, legacy.runId), legacy);
+    assert.deepEqual(await listExecutionRuns(wsDir), [legacy]);
+    assert.equal(await readFile(join(dir, 'state.json'), 'utf8'), raw);
+  });
+});
 
-      // Closeout cleanup removes temporary worktrees and exploration.md while keeping integration branch
-      const cleaned = await cleanupSpecExecutionRun(wsDir, run.runId);
-      assert.equal(cleaned.sharedExplorationCleaned, true);
-      assert.equal(existsSync(join(wsDir, '.phytory/runtime/runs/spec-git-track/exploration.md')), false);
-      const { stdout: stillThere } = await git(wsDir, ['rev-parse', '--verify', 'phytory/spec-git-track']);
-      assert.ok(stillThere.trim().length > 0);
-    } finally {
-      coordinator.dispose();
+test('Git spec keeps the base branch intact and starts each isolated worktree from the latest integration branch', async () => {
+  await withTempWorkspace({ initGit: true }, async (wsDir) => {
+    const { spec, slices } = await createLockedSpecWithSlices(wsDir, { slug: 'git-track', sliceDefs: threeSlices() });
+    const observed = [];
+    let count = 0;
+    const run = await startSpecExecution(wsDir, spec.id, {
+      workspaceId: 'ws-git', autoTriggerBrake2: false,
+      sliceExecutor: async ({ cwd, parentWorkspaceRoot, dispatchMode }) => {
+        observed.push({ cwd, dispatchMode, copied: existsSync(join(cwd, 'raw-data/huge-seq.bin')),
+          parentReadable: existsSync(join(parentWorkspaceRoot, 'raw-data/huge-seq.bin')) });
+        if (count) assert.equal(await readFile(join(cwd, 'module.txt'), 'utf8'), 'version ' + count);
+        count += 1;
+        await writeFile(join(cwd, 'module.txt'), 'version ' + count);
+        return passSeam();
+      },
+    });
+    assert.equal(run.status, 'completed');
+    assert.equal(run.integrationBranch, 'phytory/spec-git-track');
+    assert.equal(run.baseBranch, 'main');
+    assert.equal(count, 3);
+    for (const item of observed) {
+      assert.notEqual(item.cwd, wsDir);
+      assert.equal(item.copied, false);
+      assert.equal(item.parentReadable, true);
+      assert.equal(item.dispatchMode, 'top-level-fresh');
     }
+    assert.ok(slices.every((slice) => run.slices[slice.id].mergedCommit));
+    const { stdout } = await git(wsDir, ['show', 'phytory/spec-git-track:module.txt']);
+    assert.equal(stdout, 'version 3');
+    const { stdout: mainFiles } = await git(wsDir, ['ls-tree', '-r', '--name-only', 'main']);
+    assert.doesNotMatch(mainFiles, /module.txt/);
+    const cleaned = await cleanupSpecExecutionRun(wsDir, run.runId);
+    assert.equal(cleaned.status, 'cleaned_up');
+    assert.ok(observed.every((item) => !existsSync(item.cwd)));
+    const { stdout: branch } = await git(wsDir, ['rev-parse', '--verify', run.integrationBranch]);
+    assert.ok(branch.trim());
   });
 });
 
@@ -224,225 +444,150 @@ test('Non-Git workspace track: sandbox cwd isolation, research Brake 1, collisio
       slug: 'nongit-bio',
       sliceDefs: [
         { number: 1, title: '无 Git 科研分析 A', deliverable: 'results/a.csv', blockedByNumbers: [], slicePattern: 'vertical', sliceProfile: 'research', boundSkill: 'flint-charts' },
-        { number: 2, title: '无 Git 冲突切片 B1', deliverable: 'results/shared.csv', blockedByNumbers: [], slicePattern: 'vertical', sliceProfile: 'research' },
-        { number: 3, title: '无 Git 冲突切片 B2', deliverable: 'results/shared.csv', blockedByNumbers: [], slicePattern: 'vertical', sliceProfile: 'research' },
+        { number: 2, title: '无 Git 后续切片 B1', deliverable: 'results/shared.csv', blockedByNumbers: [], slicePattern: 'vertical', sliceProfile: 'research' },
+        { number: 3, title: '无 Git 后续切片 B2', deliverable: 'results/shared.csv', blockedByNumbers: [], slicePattern: 'vertical', sliceProfile: 'research' },
       ],
     });
 
-    const coordinator = createSubagentQueueCoordinator({ foregroundLimit: 3 });
-    try {
-      const run = await startSpecExecution(wsDir, spec.id, {
-        workspaceId: 'ws-nongit',
-        platform: 'win32',
-        coordinator,
-        sliceExecutor: async (ctx) => {
-          assert.match(ctx.cwd, /\.phytory\/runtime\/runs\//);
-          // Read parent raw-data zero-copy
-          const parentRead = await readFile(join(ctx.parentWorkspaceRoot, 'raw-data', 'counts.csv'), 'utf8');
-          assert.equal(parentRead, rawCounts);
+    const run = await startSpecExecution(wsDir, spec.id, {
+      workspaceId: 'ws-nongit',
+      platform: 'win32',
+      sliceExecutor: async (ctx) => {
+        assert.match(ctx.cwd, /\.phytory\/runtime\/runs\//);
+        // Read parent raw-data zero-copy
+        const parentRead = await readFile(join(ctx.parentWorkspaceRoot, 'raw-data', 'counts.csv'), 'utf8');
+        assert.equal(parentRead, rawCounts);
 
-          if (ctx.slice.id === slices[0].id) {
-            await mkdir(join(ctx.cwd, 'results'), { recursive: true });
-            await writeFile(join(ctx.cwd, 'results', 'a.csv'), 'gene,norm\nG1,1.0\n', 'utf8');
-            await writeFile(join(ctx.cwd, 'results-existing.csv'), 'new,2\n', 'utf8');
-            return {
-              ok: true,
-              profile: 'research',
-              declaredOutputs: [
-                { sandboxPath: 'results/a.csv', targetPath: 'results/a.csv' },
-                { sandboxPath: 'results-existing.csv', targetPath: 'results-existing.csv' },
-              ],
-              researchChecks: {
-                dataChecksums: [{ path: 'raw-data/counts.csv', expectedSha256: rawSha, base: 'workspace' }],
-                outputPaths: ['results/a.csv', 'results-existing.csv'],
-              },
-            };
-          }
-
-          // Slices 2 & 3 both target `results/shared.csv` -> second to merge hits target path collision!
+        if (ctx.slice.id === slices[0].id) {
           await mkdir(join(ctx.cwd, 'results'), { recursive: true });
-          await writeFile(join(ctx.cwd, 'results', 'shared.csv'), `slice,${ctx.slice.id}\n`, 'utf8');
+          await writeFile(join(ctx.cwd, 'results', 'a.csv'), 'gene,norm\nG1,1.0\n', 'utf8');
+          await writeFile(join(ctx.cwd, 'results-existing.csv'), 'new,2\n', 'utf8');
           return {
             ok: true,
             profile: 'research',
             declaredOutputs: [
-              { sandboxPath: 'results/shared.csv', targetPath: 'results/shared.csv' },
+              { sandboxPath: 'results/a.csv', targetPath: 'results/a.csv' },
+              { sandboxPath: 'results-existing.csv', targetPath: 'results-existing.csv' },
             ],
             researchChecks: {
               dataChecksums: [{ path: 'raw-data/counts.csv', expectedSha256: rawSha, base: 'workspace' }],
-              outputPaths: ['results/shared.csv'],
+              outputPaths: ['results/a.csv', 'results-existing.csv'],
             },
           };
-        },
-      });
+        }
 
-      assert.equal(run.track, 'non-git-sandbox');
-      assert.equal(run.windowsSandboxBoundary.showWarning, true);
-      assert.equal(run.windowsSandboxBoundary.aclIsolationLevel, 'partial');
-      assert.match(run.windowsSandboxBoundary.notice, /dsh-sandbox-local/);
+        // Sequential slices may both write results/shared.csv.
+        await mkdir(join(ctx.cwd, 'results'), { recursive: true });
+        await writeFile(join(ctx.cwd, 'results', 'shared.csv'), `slice,${ctx.slice.id}\n`, 'utf8');
+        return {
+          ok: true,
+          profile: 'research',
+          declaredOutputs: [
+            { sandboxPath: 'results/shared.csv', targetPath: 'results/shared.csv' },
+          ],
+          researchChecks: {
+            dataChecksums: [{ path: 'raw-data/counts.csv', expectedSha256: rawSha, base: 'workspace' }],
+            outputPaths: ['results/shared.csv'],
+          },
+        };
+      },
+    });
 
-      // Slice 0 merged atomically with backup snapshot
-      assert.equal(run.slices[slices[0].id].status, 'merged');
-      assert.ok(run.slices[slices[0].id].backupDir);
-      assert.equal(await readFile(join(wsDir, 'results', 'a.csv'), 'utf8'), 'gene,norm\nG1,1.0\n');
-      assert.equal(await readFile(join(wsDir, 'results-existing.csv'), 'utf8'), 'new,2\n');
+    assert.equal(run.track, 'non-git-sandbox');
+    assert.equal(run.windowsSandboxBoundary.showWarning, true);
+    assert.equal(run.windowsSandboxBoundary.aclIsolationLevel, 'partial');
+    assert.match(run.windowsSandboxBoundary.notice, /dsh-sandbox-local/);
 
-      // Rollback restores pre-merge state cleanly!
-      const rolled = await rollbackNonGitSliceMerge(wsDir, run.runId, slices[0].id);
-      assert.equal(rolled.restoredCount >= 1, true);
-      assert.equal(await readFile(join(wsDir, 'results-existing.csv'), 'utf8'), 'old,1\n');
-      assert.equal(existsSync(join(wsDir, 'results', 'a.csv')), false);
+    // Slice 0 merged atomically with backup snapshot
+    assert.equal(run.slices[slices[0].id].status, 'merged');
+    assert.ok(run.slices[slices[0].id].backupDir);
+    assert.equal(await readFile(join(wsDir, 'results', 'a.csv'), 'utf8'), 'gene,norm\nG1,1.0\n');
+    assert.equal(await readFile(join(wsDir, 'results-existing.csv'), 'utf8'), 'new,2\n');
 
-      // Between slices 1 & 2, one succeeded and the colliding one is locally paused with conflictFiles
-      const states12 = [run.slices[slices[1].id], run.slices[slices[2].id]];
-      assert.equal(states12.filter((s) => s.status === 'merged').length, 1);
-      const paused = states12.find((s) => s.pauseReason === 'merge_conflict');
-      assert.ok(paused, 'colliding slice must pause locally');
-      assert.deepEqual(paused.conflictFiles, ['results/shared.csv']);
-    } finally {
-      coordinator.dispose();
-    }
+    // Rollback restores pre-merge state cleanly!
+    const rolled = await rollbackNonGitSliceMerge(wsDir, run.runId, slices[0].id);
+    assert.equal(rolled.restoredCount >= 1, true);
+    assert.equal(await readFile(join(wsDir, 'results-existing.csv'), 'utf8'), 'old,1\n');
+    assert.equal(existsSync(join(wsDir, 'results', 'a.csv')), false);
+
+    assert.ok(Object.values(run.slices).every((state) => state.status === 'merged'));
   });
 });
 
-test('Isolated Git merge conflict, 2-round Brake 1 retry fuse, user-only manual gate, AFK concurrency <= 3, and unexpected block top-level takeover', async () => {
+test('Git merge conflict on the second slice stops the spec and retains resolution actions', async () => {
   await withTempWorkspace({ initGit: true }, async (wsDir) => {
-    const { spec, slices } = await createLockedSpecWithSlices(wsDir, {
-      slug: 'guardrails-spec',
-      sliceDefs: [
-        { number: 1, title: '冲突切片 1', deliverable: 'shared.txt', blockedByNumbers: [], slicePattern: 'vertical' },
-        { number: 2, title: '冲突切片 2', deliverable: 'shared.txt', blockedByNumbers: [], slicePattern: 'vertical' },
-        { number: 3, title: '刹车 1 两轮熔断切片', deliverable: 'broken.txt', blockedByNumbers: [], slicePattern: 'vertical' },
-        { number: 4, title: 'user-only 科研绘图切片', deliverable: 'fig1.svg', blockedByNumbers: [], slicePattern: 'vertical', boundSkill: 'paper-plot' },
-        { number: 5, title: 'AFK 遇阻切回顶层接管切片', deliverable: 'ask.txt', blockedByNumbers: [], slicePattern: 'vertical' },
-        { number: 6, title: '无关前沿正常通过切片', deliverable: 'ok.txt', blockedByNumbers: [], slicePattern: 'vertical', boundSkill: 'flint-charts' },
-      ],
-    });
-
-    let maxObservedConcurrency = 0;
-    let currentConcurrency = 0;
-    let userOnlyExecutorCalled = false;
-    const brake1RoundsForSlice3 = [];
-    const coordinator = createSubagentQueueCoordinator({ foregroundLimit: 3 });
-
-    try {
-      const run = await startSpecExecution(wsDir, spec.id, {
-        workspaceId: 'ws-guardrails',
-        coordinator,
-        sliceExecutor: async (ctx) => {
-          currentConcurrency += 1;
-          maxObservedConcurrency = Math.max(maxObservedConcurrency, currentConcurrency);
+    const { spec, slices } = await createLockedSpecWithSlices(wsDir, { slug: 'git-conflict', sliceDefs: threeSlices() });
+    const calls = [];
+    const run = await startSpecExecution(wsDir, spec.id, {
+      sliceExecutor: async ({ slice, cwd }) => {
+        calls.push(slice.id);
+        if (slice.id === slices[1].id) {
+          // Simulate an external writer advancing integration after this slice branched.
+          const other = join(wsDir, '.phytory/runtime/external-writer');
+          await git(wsDir, ['worktree', 'add', other, 'phytory/spec-git-conflict']);
           try {
-            await new Promise((r) => setTimeout(r, 25));
-
-            if (ctx.slice.id === slices[3].id) {
-              userOnlyExecutorCalled = true;
-              return { ok: true };
-            }
-            if (ctx.slice.id === slices[4].id) {
-              return { unexpectedBlock: true, blockReason: '缺少外部实验参数确认，需要用户交互选择' };
-            }
-            if (ctx.slice.id === slices[2].id) {
-              brake1RoundsForSlice3.push(ctx.attempt);
-              await writeFile(join(ctx.cwd, 'broken.txt'), `attempt-${ctx.attempt}\n`, 'utf8');
-              return {
-                ok: true,
-                codeChecks: [
-                  { id: 'tdd-seam', name: 'TDD 验证接缝', command: process.execPath, args: ['-e', `console.error("fail round ${ctx.attempt}"); process.exit(1)`] },
-                ],
-              };
-            }
-            if (ctx.slice.id === slices[0].id) {
-              await writeFile(join(ctx.cwd, 'shared.txt'), 'slice-1-change\nline2\n', 'utf8');
-              return {
-                ok: true,
-                codeChecks: [{ id: 'tdd-seam', name: 'TDD', command: process.execPath, args: ['-e', 'process.exit(0)'] }],
-              };
-            }
-            if (ctx.slice.id === slices[1].id) {
-              await writeFile(join(ctx.cwd, 'shared.txt'), 'slice-2-conflicting-change\nline2\n', 'utf8');
-              return {
-                ok: true,
-                codeChecks: [{ id: 'tdd-seam', name: 'TDD', command: process.execPath, args: ['-e', 'process.exit(0)'] }],
-              };
-            }
-            // Slice 6 (unrelated frontier with composable `flint-charts`) succeeds!
-            await writeFile(join(ctx.cwd, 'ok.txt'), 'unrelated frontier ok\n', 'utf8');
-            return {
-              ok: true,
-              codeChecks: [{ id: 'tdd-seam', name: 'TDD', command: process.execPath, args: ['-e', 'process.exit(0)'] }],
-            };
+            await writeFile(join(other, 'shared.txt'), 'external change\n');
+            await git(other, ['add', 'shared.txt']);
+            await git(other, ['commit', '-m', 'external integration change']);
           } finally {
-            currentConcurrency -= 1;
+            await git(wsDir, ['worktree', 'remove', '--force', other]);
           }
+          await writeFile(join(cwd, 'shared.txt'), 'slice change\n');
+        }
+        return passSeam();
+      },
+    });
+    assert.deepEqual(calls, slices.slice(0, 2).map((slice) => slice.id));
+    assert.equal(run.status, 'paused');
+    const conflicted = run.slices[slices[1].id];
+    assert.equal(conflicted.pauseReason, 'merge_conflict');
+    assert.deepEqual(conflicted.conflictFiles, ['shared.txt']);
+    assert.deepEqual(conflicted.conflictResolutionOptions, ['top-level-session', 'external-editor-reverify', 'rerun']);
+    assert.equal(run.slices[slices[2].id].status, 'queued');
+    assert.equal(run.slices[slices[2].id].worktreePath, null);
+    const resolved = await resolveSliceConflict(wsDir, run.runId, slices[1].id, { action: 'top-level-session' });
+    assert.equal(resolved.slices[slices[1].id].takeoverActive, true);
+  });
+});
+
+test('Sequential: a two-round Brake 1 fuse or unexpected block stops later slices', async (t) => {
+  for (const kind of ['fuse', 'unexpected', 'failure']) await t.test(kind, async () => {
+    await withTempWorkspace({}, async (wsDir) => {
+      const { spec, slices } = await createLockedSpecWithSlices(wsDir, { sliceDefs: threeSlices() });
+      const attempts = [];
+      const run = await startSpecExecution(wsDir, spec.id, {
+        sliceExecutor: async ({ slice, attempt }) => {
+          attempts.push([slice.id, attempt]);
+          if (kind === 'unexpected') return { unexpectedBlock: true, blockReason: '需要人工提供实验参数' };
+          if (kind === 'failure') return { ok: false, error: 'execution failed' };
+          return { ok: true, codeChecks: [{ id: 'seam', run: async () => ({ status: 'fail', summary: 'seam failed' }) }] };
         },
       });
-
-      // 1. AFK concurrency cap <= 3 strictly respected!
-      assert.ok(maxObservedConcurrency <= 3, `expected max concurrency <= 3, got ${maxObservedConcurrency}`);
-
-      // 2. Unrelated frontier slice 6 (with composable `flint-charts`) merged without being blocked!
-      assert.equal(run.slices[slices[5].id].status, 'merged');
-
-      // 3. Git merge conflict isolated strictly to one of slice 1/2 while the other merged
-      const conflictPair = [run.slices[slices[0].id], run.slices[slices[1].id]];
-      assert.equal(conflictPair.filter((s) => s.status === 'merged').length, 1);
-      const conflicted = conflictPair.find((s) => s.pauseReason === 'merge_conflict');
-      assert.ok(conflicted, 'conflicting Git slice must be locally paused');
-      assert.deepEqual(conflicted.conflictFiles, ['shared.txt']);
-      assert.deepEqual(conflicted.conflictResolutionOptions, ['top-level-session', 'external-editor-reverify', 'rerun']);
-
-      // Conflict resolution via `top-level-session` transitions cleanly
-      const resolvedView = await resolveSliceConflict(wsDir, run.runId, conflicted.sliceId, {
-        action: 'top-level-session',
-      });
-      assert.equal(resolvedView.slices[conflicted.sliceId].dispatchMode, 'top-level-fresh');
-      assert.equal(resolvedView.slices[conflicted.sliceId].takeoverActive, true);
-
-      // 4. Brake 1 failed twice (rounds 1 and 2) and fused into human intervention!
-      assert.deepEqual(brake1RoundsForSlice3, [1, 2]);
-      assert.equal(run.slices[slices[2].id].pauseReason, 'retry_fuse');
-      assert.equal(run.slices[slices[2].id].brake1Round, 2);
-      assert.equal(run.slices[slices[2].id].latestBrake1?.fused, true);
-      assert.match(run.slices[slices[2].id].latestBrake1?.failureLogs.join('\n') ?? '', /fail round 2/);
-
-      // 5. `user-only` skill (`paper-plot`) hard paused in manual-start state and NEVER auto-executed!
-      assert.equal(userOnlyExecutorCalled, false);
-      assert.equal(run.slices[slices[3].id].pauseReason, 'awaiting_user_skill');
-      assert.equal(run.slices[slices[3].id].awaitingUserSkill, 'paper-plot');
-      assert.equal(run.slices[slices[3].id].manualStartReady, true);
-
-      // Triggering without userConfirmed fails 403; explicit click launches top-level Fresh session
-      await assert.rejects(
-        () => triggerUserOnlySliceSkill(wsDir, run.runId, slices[3].id, { userConfirmed: false }),
-        /人工点击/,
-      );
-      const afterClick = await triggerUserOnlySliceSkill(wsDir, run.runId, slices[3].id, {
-        userConfirmed: true,
-        sliceExecutor: async (ctx) => {
-          assert.equal(ctx.dispatchMode, 'top-level-fresh');
-          await writeFile(join(ctx.cwd, 'fig1.svg'), '<svg>real</svg>', 'utf8');
-          return {
-            ok: true,
-            codeChecks: [{ id: 'tdd-seam', name: 'SVG Check', command: process.execPath, args: ['-e', 'process.exit(0)'] }],
-          };
-        },
-      });
-      assert.equal(afterClick.slices[slices[3].id].status, 'merged');
-
-      // 6. AFK unexpected block released subagent and switched in-place to top-level takeover!
-      assert.equal(run.slices[slices[4].id].pauseReason, 'unexpected_block');
-      assert.equal(run.slices[slices[4].id].dispatchMode, 'top-level-fresh');
-      assert.equal(run.slices[slices[4].id].takeoverActive, true);
-      assert.match(run.slices[slices[4].id].takeoverReason ?? '', /外部实验参数/);
-      assert.equal(coordinator.stats().activeForeground, 0);
-
-      // Verify persisted run state is reloadable
-      const persisted = await getExecutionRunState(wsDir, run.runId);
-      assert.equal(persisted.runId, run.runId);
-    } finally {
-      coordinator.dispose();
-    }
+      const first = run.slices[slices[0].id];
+      assert.equal(run.status, 'paused');
+      assert.equal(first.status, kind === 'failure' ? 'failed' : 'paused');
+      assert.equal(run.slices[slices[1].id].status, 'queued');
+      assert.equal(run.slices[slices[2].id].status, 'queued');
+      assert.equal(attempts.length, kind === 'fuse' ? 2 : 1);
+      if (kind === 'fuse') {
+        assert.deepEqual(attempts.map((entry) => entry[1]), [1, 2]);
+        assert.equal(first.latestBrake1.fused, true);
+        assert.match(first.latestBrake1.failureLogs.join('\n'), /seam failed/);
+      } else if (kind === 'unexpected') {
+        assert.equal(first.pauseReason, 'unexpected_block');
+        assert.equal(first.takeoverActive, true);
+        assert.equal(first.dispatchMode, 'top-level-fresh');
+        // A pre-Tier2-C paused run still resumes in a new top-level session.
+        const legacy = await getExecutionRunState(wsDir, run.runId);
+        legacy.slices[first.sliceId].dispatchMode = 'afk-subagent';
+        await writeFile(join(wsDir, '.phytory/runtime/runs', run.runId, 'state.json'), JSON.stringify(legacy));
+        const resumed = await resumePausedSlice(wsDir, run.runId, first.sliceId, {
+          sliceExecutor: async () => passSeam(),
+        });
+        assert.equal(resumed.slices[first.sliceId].status, 'merged');
+        assert.equal(resumed.slices[first.sliceId].dispatchMode, 'top-level-fresh');
+      }
+    });
   });
 });
 

@@ -1,7 +1,7 @@
 export const EXECUTION_API_BASE: '/thoughtdag/api/phytory/execution';
 export const EXECUTION_TRACK_MODES: readonly ['auto', 'git-worktree', 'non-git-sandbox'];
 export const RESOLVED_EXECUTION_TRACKS: readonly ['git-worktree', 'non-git-sandbox'];
-export const EXECUTION_DISPATCH_MODES: readonly ['top-level-fresh', 'afk-subagent'];
+export const EXECUTION_DISPATCH_MODES: readonly ['top-level-fresh'];
 export const SINGLE_SLICE_BRANCH_MODES: readonly ['current', 'slice-branch'];
 export const BRAKE1_PROFILES: readonly ['code', 'research', 'hybrid'];
 export const BRAKE1_CHECK_STATUSES: readonly ['pass', 'fail', 'not_run'];
@@ -11,8 +11,6 @@ export const CONFLICT_RESOLUTION_ACTIONS: readonly [
   'rerun',
 ];
 export const BRAKE1_MAX_REPAIR_ROUNDS: 2;
-export const DEFAULT_EXECUTION_CONCURRENCY: 3;
-export const HARD_DSH_SUBAGENT_CAP: 8;
 export const PAUSE_REASONS: readonly [
   'retry_fuse',
   'merge_conflict',
@@ -24,7 +22,7 @@ export const WINDOWS_SANDBOX_BOUNDARY_NOTICE: string;
 
 export type ExecutionTrackMode = 'auto' | 'git-worktree' | 'non-git-sandbox';
 export type ResolvedExecutionTrack = 'git-worktree' | 'non-git-sandbox';
-export type ExecutionDispatchMode = 'top-level-fresh' | 'afk-subagent';
+export type ExecutionDispatchMode = 'top-level-fresh';
 export type SingleSliceBranchMode = 'current' | 'slice-branch';
 export type Brake1Profile = 'code' | 'research' | 'hybrid';
 export type Brake1CheckStatus = 'pass' | 'fail' | 'not_run';
@@ -122,7 +120,8 @@ export interface SliceExecutionState {
   sliceId: string;
   title: string;
   status: 'queued' | 'running' | 'verifying' | 'merged' | 'paused' | 'failed';
-  dispatchMode: ExecutionDispatchMode;
+  // Read compatibility for pre-Tier2-C run JSON; new dispatches are top-level only.
+  dispatchMode: ExecutionDispatchMode | 'afk-subagent';
   track: ResolvedExecutionTrack;
   branchName?: string | null;
   worktreePath?: string | null;
@@ -148,7 +147,6 @@ export interface SliceExecutionState {
   backupDir?: string | null;
   mergedCommit?: string | null;
   mergedOutputs?: string[];
-  sharedExplorationPath?: string | null;
   updatedAt: string;
 }
 
@@ -166,8 +164,6 @@ export interface ExecutionRunRecord {
   branchMode?: SingleSliceBranchMode;
   concurrencyLimit: number;
   windowsSandboxBoundary: WindowsSandboxBoundaryInfo;
-  sharedExplorationPath: string | null;
-  sharedExplorationCleaned: boolean;
   status: 'running' | 'paused' | 'completed' | 'cleaned_up';
   slices: Record<string, SliceExecutionState>;
   createdAt: string;
@@ -182,7 +178,6 @@ export function resolveExecutionTrack(input?: {
 
 export function buildIntegrationBranchName(specSlug: string): string;
 export function buildSingleSliceBranchName(sliceId: string, fallbackSlug?: string): string;
-export function buildSharedExplorationNotePath(specSlug: string): string;
 
 export function classifySliceDispatchMode(
   slice: {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   BRAKE1_MAX_REPAIR_ROUNDS,
-  DEFAULT_EXECUTION_CONCURRENCY,
+  EXECUTION_DISPATCH_MODES,
   EXECUTION_API_BASE,
   buildIntegrationBranchName,
   buildSingleSliceBranchName,
@@ -16,7 +16,7 @@ import {
 
 test('resolveExecutionTrack selects git-worktree for Git repos and non-git-sandbox for non-Git or manual override', () => {
   assert.equal(EXECUTION_API_BASE, '/thoughtdag/api/phytory/execution');
-  assert.equal(DEFAULT_EXECUTION_CONCURRENCY, 3);
+  assert.deepEqual(EXECUTION_DISPATCH_MODES, ['top-level-fresh']);
   assert.equal(BRAKE1_MAX_REPAIR_ROUNDS, 2);
 
   const gitAuto = resolveExecutionTrack({ isGitRepo: true, requestedTrack: 'auto', platform: 'darwin' });
@@ -46,7 +46,7 @@ test('branch name builders produce canonical phytory/spec-<slug> and phytory/sli
   assert.equal(buildSingleSliceBranchName('slc-abc123', 'plot-step'), 'phytory/slice-slc-abc123');
 });
 
-test('classifySliceDispatchMode separates interactive top-level vs AFK subagent and enforces user-only hard pause', () => {
+test('classifySliceDispatchMode uses top-level Fresh sessions for every slice and enforces user-only hard pause', () => {
   // Single-ticket /implement always runs in top-level Fresh session
   const single = classifySliceDispatchMode(
     { id: 'slc-01', verificationSeam: 'API seam', boundSkill: 'flint-charts' },
@@ -56,14 +56,14 @@ test('classifySliceDispatchMode separates interactive top-level vs AFK subagent 
   assert.equal(single.hardPause, false);
   assert.equal(single.boundSkillAllowedInAuto, true);
 
-  // AFK slice with composable skill (flint-charts) dispatches as afk-subagent
-  const afkComposable = classifySliceDispatchMode(
+  // A composable skill still runs in a top-level Fresh session
+  const composable = classifySliceDispatchMode(
     { id: 'slc-02', verificationSeam: 'Chart seam', boundSkill: 'flint-charts' },
     { entrypoint: 'implement-spec', specHasConfirmedSeam: true },
   );
-  assert.equal(afkComposable.dispatchMode, 'afk-subagent');
-  assert.equal(afkComposable.hardPause, false);
-  assert.equal(afkComposable.boundSkillAllowedInAuto, true);
+  assert.equal(composable.dispatchMode, 'top-level-fresh');
+  assert.equal(composable.hardPause, false);
+  assert.equal(composable.boundSkillAllowedInAuto, true);
 
   // Slice bound to user-only research skills MUST hard-pause in manual click-to-start state
   for (const userOnlySkill of ['lit-review', 'paper-plot', 'paper-draft', 'paper-review']) {

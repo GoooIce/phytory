@@ -17,16 +17,6 @@ import type { PhytoryWorkspaceSnapshot } from '../../../packages/workbench-proto
 export interface ExecutionRunListResponse {
   runs: ExecutionRunRecord[];
   trackInfo: ResolvedExecutionTrackResult;
-  coordinatorStats: {
-    maxActive: number;
-    foregroundLimit: number;
-    backgroundLimit: number;
-    activeForeground: number;
-    activeBackground: number;
-    activeTotal: number;
-    queuedTotal: number;
-    backgroundPaused: boolean;
-  };
 }
 
 export interface ExecutionMutationResponse {
@@ -81,8 +71,6 @@ export function startSpecExecutionApi(
   specId: string,
   options?: {
     trackMode?: ExecutionTrackMode;
-    concurrencyLimit?: number;
-    enableSharedExploration?: boolean;
     sliceIds?: string[];
   },
 ): Promise<ExecutionMutationResponse> {

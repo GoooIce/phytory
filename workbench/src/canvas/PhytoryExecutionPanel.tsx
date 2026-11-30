@@ -61,7 +61,6 @@ export function SpecExecutionBar({
   const activeRun = latestRunId ? (runsById[latestRunId] ?? null) : null;
 
   const [trackMode, setTrackMode] = useState<ExecutionTrackMode>('auto');
-  const [enableSharedExploration, setEnableSharedExploration] = useState(false);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -82,13 +81,12 @@ export function SpecExecutionBar({
     try {
       const res = await startSpecExecutionApi(phytoryWorkspaceId, specRef, {
         trackMode,
-        enableSharedExploration,
       });
       upsertRun(res.run);
       applyPhytorySnapshot(res.snapshot);
       notify(
         'success',
-        `已启动 /implement-spec 双轨并发执行（${res.run.track === 'git-worktree' ? `集成分支 ${res.run.integrationBranch}` : '非 Git 沙箱 cwd'}）`,
+        `已启动 /implement-spec 按前沿顺序执行（${res.run.track === 'git-worktree' ? `集成分支 ${res.run.integrationBranch}` : '非 Git 沙箱 cwd'}）`,
       );
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
@@ -104,7 +102,7 @@ export function SpecExecutionBar({
       const res = await cleanupExecutionRunApi(phytoryWorkspaceId, banner.runId);
       upsertRun(res.run);
       applyPhytorySnapshot(res.snapshot);
-      notify('info', '已清理临时 worktree/沙箱目录与共享探索笔记');
+      notify('info', '已清理临时 worktree/沙箱目录');
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
     } finally {
@@ -127,14 +125,7 @@ export function SpecExecutionBar({
             分支：{banner.integrationBranch}
           </span>
         ) : null}
-        <span className="wb-exec-pill wb-exec-pill--cap" data-exec-concurrency-cap={String(banner.concurrencyLimit)}>
-          AFK 并发 ≤ {banner.concurrencyLimit}
-        </span>
-        {banner.sharedExplorationPath ? (
-          <span className="wb-exec-pill wb-exec-pill--note" data-exec-exploration-note={banner.sharedExplorationPath}>
-            共享笔记：{banner.sharedExplorationCleaned ? '已清理' : '只读复用中'}
-          </span>
-        ) : null}
+
       </div>
 
       {banner.showWindowsAclWarning && banner.windowsAclNotice ? (
@@ -159,15 +150,6 @@ export function SpecExecutionBar({
               <option value="non-git-sandbox">非 Git 沙箱 cwd</option>
             </select>
           </label>
-          <label className="wb-exec-check-label">
-            <input
-              type="checkbox"
-              data-exec-exploration-toggle={region.slug}
-              checked={enableSharedExploration}
-              onChange={(event) => setEnableSharedExploration(event.target.checked)}
-            />
-            <span>共享探索笔记</span>
-          </label>
           <button
             type="button"
             className="wb-work-mini-btn wb-exec-run-btn"
@@ -178,7 +160,7 @@ export function SpecExecutionBar({
               void handleStartSpecExecution();
             }}
           >
-            {busy ? '并发执行中…' : '运行 /implement-spec 前沿'}
+            {busy ? '顺序执行中…' : '运行 /implement-spec 前沿'}
           </button>
           {banner.runId && banner.runStatus !== 'cleaned_up' ? (
             <button
@@ -392,7 +374,7 @@ export function SliceExecutionStatus({
             人工门禁：等待手动触发 /{vm.awaitingUserSkill}
           </div>
           <div className="wb-exec-gate-desc">
-            该技能属于 <code>user-only</code> 科研专项技能，并发执行到达此处时自动停住，不会静默运行。
+            该技能属于 <code>user-only</code> 科研专项技能，顺序执行到达此处时自动停住，不会静默运行。
           </div>
           {!readOnly ? (
             <button

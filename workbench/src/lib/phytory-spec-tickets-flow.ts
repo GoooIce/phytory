@@ -108,6 +108,6 @@ export function buildSpecImplementAllPrompt(
   if (specMeta.verificationSeam) {
     lines.push(`最高层验证接缝：${specMeta.verificationSeam}`);
   }
-  lines.push('请按双轨隔离策略并发推进前沿切片，每片合入前通过刹车 1，集成后统一完成刹车 2 与刹车 3 签收。');
+  lines.push('请按双轨隔离策略顺序推进前沿切片，每片合入前通过刹车 1，集成后统一完成刹车 2 与刹车 3 签收。');
   return lines.join('\n');
 }

@@ -214,7 +214,7 @@ export const PHYTORY_METHODOLOGY_SKILLS = Object.freeze([
     confusables: Object.freeze([
       Object.freeze({
         withSkill: 'implement-spec',
-        distinction: '只推进单张切片或需频繁交互时用 /implement；按前沿并发推进整份规格时用 /implement-spec。',
+        distinction: '只推进单张切片或需频繁交互时用 /implement；按前沿顺序推进整份规格时用 /implement-spec。',
       }),
     ]),
   }),
@@ -223,12 +223,12 @@ export const PHYTORY_METHODOLOGY_SKILLS = Object.freeze([
     role: 'methodology',
     invocationPolicy: 'user-only',
     category: 'execution',
-    titleZh: '整框规格并发推进',
-    description: '按可执行前沿在双轨隔离环境并发推进多张切片并统一复核签收 (Parallel spec execution)',
+    titleZh: '整框规格顺序推进',
+    description: '沿可执行前沿逐张推进执行切片，遇阻暂停，全部合入后统一复核签收 (Sequential spec execution)',
     order: 110,
     requiresInitializedWorkspace: true,
     workItemTargetKind: 'spec',
-    keywords: ['implement-spec', 'parallel', 'worktree', '整框', '并发', '前沿'],
+    keywords: ['implement-spec', 'sequential', 'worktree', '整框', '顺序', '前沿'],
   }),
   Object.freeze({
     name: 'tdd',

@@ -14,7 +14,7 @@
 | `/to-spec` | `user-only` | `work-item` (`spec`) | 决策票结案后确认最高层验证接缝并冻结规格 |
 | `/to-tickets` | `user-only` | `work-item` (`slice`) | 对冻结规格做切片草案拍板并原子落盘执行切片与依赖边 |
 | `/implement` | `user-only` | `work-item` (`slice`) | 在顶层 Fresh 会话单票实现并通过三道刹车 |
-| `/implement-spec` | `user-only` | `work-item` (`spec`) | 按可执行前沿在双轨隔离环境中并发推进整框规格 |
+| `/implement-spec` | `user-only` | `work-item` (`spec`) | 沿可执行前沿逐张推进切片，遇阻暂停，全部合入后统一复核签收 |
 | `/diagnosing-bugs` | `user-only` | `work-item` (`diagnostic`) | 稳定复现变红、最小化、假说证伪与单变量探针排障 |
 | `/retro` | `user-only` | `methodology-thought` | 阶段结束后只读回溯脱敏日志，产出可勾选规范与确定性门禁提案 |
 | `/to-questionnaire` | `user-only` | `methodology-thought` | 纯 Markdown 提示词，在用户指定位置起草异步发现问卷，回收后人工显式升格为接诊单或决策票 |
@@ -42,5 +42,5 @@
 
 - `/triage` vs `/diagnosing-bugs`：只收线索、查重并分诊时用 `/triage`；已确认是具体故障且准备实跑复现变红时用 `/diagnosing-bugs`。
 - `/grill-with-docs` vs `/wayfinder`：单会话即可拍板定稿的课题用 `/grill-with-docs`；跨多会话、需拆调研与原型子问题的大课题用 `/wayfinder`。
-- `/implement` vs `/implement-spec`：单张切片或需频繁交互时用 `/implement`；按可执行前沿并发推进整框规格时用 `/implement-spec`。
+- `/implement` vs `/implement-spec`：单张切片或需频繁交互时用 `/implement`；按可执行前沿顺序推进整框规格时用 `/implement-spec`。
 - `/code-review` vs `/paper-review`：复核代码实现与工程规格用 `/code-review`；审阅论文手稿与学术主张边界用 `/paper-review`。

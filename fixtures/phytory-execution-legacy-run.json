@@ -1,0 +1,36 @@
+{
+  "runId": "run-legacy-66",
+  "entrypoint": "implement-spec",
+  "workspaceId": "ws-legacy",
+  "specId": "spc-legacy",
+  "specSlug": "legacy",
+  "specTitle": "旧规格运行记录",
+  "track": "git-worktree",
+  "isGitRepo": true,
+  "baseBranch": "main",
+  "integrationBranch": "phytory/spec-legacy",
+  "concurrencyLimit": 3,
+  "sharedExplorationPath": ".phytory/runtime/runs/spec-legacy/exploration.md",
+  "sharedExplorationCleaned": false,
+  "windowsSandboxBoundary": { "active": false, "showWarning": false, "aclIsolationLevel": "full", "notice": null },
+  "status": "paused",
+  "slices": {
+    "slc-legacy": {
+      "sliceId": "slc-legacy",
+      "title": "旧切片",
+      "status": "paused",
+      "dispatchMode": "afk-subagent",
+      "track": "git-worktree",
+      "pauseReason": "merge_conflict",
+      "brakeStage": "brake1",
+      "brake1Round": 1,
+      "brake1MaxRounds": 2,
+      "brake1History": [],
+      "latestBrake1": null,
+      "conflictFiles": ["shared.txt"],
+      "updatedAt": "2026-01-01T00:00:00Z"
+    }
+  },
+  "createdAt": "2026-01-01T00:00:00Z",
+  "updatedAt": "2026-01-01T00:00:00Z"
+}

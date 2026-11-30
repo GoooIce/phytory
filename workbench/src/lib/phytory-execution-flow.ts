@@ -5,7 +5,6 @@
  */
 import {
   BRAKE1_MAX_REPAIR_ROUNDS,
-  DEFAULT_EXECUTION_CONCURRENCY,
   summarizeSpecExecutionRun,
   type Brake1CheckResult,
   type ConflictResolutionAction,
@@ -20,11 +19,8 @@ export interface SpecExecutionBannerModel {
   track: 'git-worktree' | 'non-git-sandbox';
   trackLabel: string;
   integrationBranch: string | null;
-  concurrencyLimit: number;
   showWindowsAclWarning: boolean;
   windowsAclNotice: string | null;
-  sharedExplorationPath: string | null;
-  sharedExplorationCleaned: boolean;
   runId: string | null;
   runStatus: ExecutionRunRecord['status'] | null;
   counts: {
@@ -85,11 +81,8 @@ export function deriveSpecExecutionBannerModel(
     track,
     trackLabel: track === 'git-worktree' ? 'Git Worktree 隔离轨' : '非 Git 沙箱 cwd 隔离轨',
     integrationBranch: activeRun?.integrationBranch ?? null,
-    concurrencyLimit: activeRun?.concurrencyLimit ?? DEFAULT_EXECUTION_CONCURRENCY,
     showWindowsAclWarning: Boolean(windowsBoundary.showWarning),
     windowsAclNotice: windowsBoundary.notice ?? null,
-    sharedExplorationPath: activeRun?.sharedExplorationPath ?? null,
-    sharedExplorationCleaned: Boolean(activeRun?.sharedExplorationCleaned),
     runId: activeRun?.runId ?? null,
     runStatus: activeRun?.status ?? null,
     counts,
@@ -126,15 +119,14 @@ export function deriveSliceExecutionViewModel(
   const conflictTrack = sliceState?.conflictTrack ?? run?.track ?? 'git-worktree';
   const conflictTitle = showConflictAlert
     ? (conflictTrack === 'non-git-sandbox'
-      ? '无 Git 目标路径碰撞（仅局部暂停当前切片）'
-      : 'Git 合并冲突（仅局部暂停当前切片）')
+      ? '无 Git 目标路径碰撞（当前切片暂停，后续切片等待）'
+      : 'Git 合并冲突（当前切片暂停，后续切片等待）')
     : null;
 
   const showTakeoverBanner = Boolean(sliceState?.takeoverActive || pauseReason === 'unexpected_block');
   const dispatchMode = sliceState?.dispatchMode ?? null;
-  const dispatchLabel = dispatchMode === 'afk-subagent'
-    ? 'AFK 子代理'
-    : (dispatchMode === 'top-level-fresh' ? '顶层 Fresh 会话' : null);
+  // Historical dispatch values remain readable without advertising a retired mode.
+  const dispatchLabel = dispatchMode === 'top-level-fresh' ? '顶层 Fresh 会话' : null;
 
   return {
     runId: run?.runId ?? null,
@@ -159,7 +151,7 @@ export function deriveSliceExecutionViewModel(
       ? sliceState.conflictResolutionOptions
       : ['top-level-session', 'external-editor-reverify', 'rerun'],
     showTakeoverBanner,
-    takeoverReason: sliceState?.takeoverReason ?? (pauseReason === 'unexpected_block' ? 'AFK 子代理遇阻，已释放并切回顶层交互会话。' : null),
+    takeoverReason: sliceState?.takeoverReason ?? (pauseReason === 'unexpected_block' ? '当前切片遇阻，等待顶层交互会话接管。' : null),
     showRollbackButton: Boolean(
       run?.track === 'non-git-sandbox'
       && sliceState?.status === 'merged'

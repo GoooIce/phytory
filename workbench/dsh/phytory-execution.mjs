@@ -1,6 +1,6 @@
 /**
  * Dual-track execution isolation & frontier orchestrator (`/implement` & `/implement-spec`)
- * with Brake 1 deterministic guardrails, AFK concurrency queue (`<= 3`), `user-only` skill
+ * with Brake 1 deterministic guardrails, sequential frontier execution, `user-only` skill
  * hard pause gate, unexpected-block top-level takeover, and isolated single-slice conflict pause
  * (Spec #33, Ticket #41, ADR-0004).
  *
@@ -27,10 +27,8 @@ import { promisify } from 'node:util';
 import {
   BRAKE1_MAX_REPAIR_ROUNDS,
   CONFLICT_RESOLUTION_ACTIONS,
-  DEFAULT_EXECUTION_CONCURRENCY,
   EXECUTION_API_BASE,
   buildIntegrationBranchName,
-  buildSharedExplorationNotePath,
   buildSingleSliceBranchName,
   classifySliceDispatchMode,
   detectTargetPathCollisions,
@@ -64,7 +62,6 @@ import {
   updateWorkItem,
   withSerialLock,
 } from './phytory-store.mjs';
-import { getOrCreateSharedSubagentCoordinator } from './subagents.mjs';
 
 const execFileAsync = promisify(execFile);
 const MAX_JSON_BODY = 1024 * 1024;
@@ -119,29 +116,6 @@ async function atomicWriteBuffer(workspaceReal, relativeParts, buffer) {
 async function computeBufferSha256(filePath) {
   const buf = await readFile(filePath);
   return createHash('sha256').update(buf).digest('hex');
-}
-
-function createConcurrencySemaphore(limit) {
-  const cap = Math.max(1, Math.min(DEFAULT_EXECUTION_CONCURRENCY, Math.floor(Number(limit) || DEFAULT_EXECUTION_CONCURRENCY)));
-  let active = 0;
-  const waiting = [];
-
-  return {
-    cap,
-    async run(task) {
-      if (active >= cap) {
-        await new Promise((resolveWait) => waiting.push(resolveWait));
-      }
-      active += 1;
-      try {
-        return await task();
-      } finally {
-        active = Math.max(0, active - 1);
-        const next = waiting.shift();
-        if (next) next();
-      }
-    },
-  };
 }
 
 function sanitizeRunForPublic(run) {
@@ -374,11 +348,11 @@ async function mergeNonGitSliceIntoWorkspace({
       }
     }
 
-    const claimed = Array.isArray(run._claimedTargets) ? run._claimedTargets : [];
     const collision = detectTargetPathCollisions({
       sliceId: slice.id,
       declaredTargets: normalizedOutputs.map((o) => o.targetRel),
-      otherSliceTargets: claimed,
+      // Sequential successors may intentionally rewrite earlier merged outputs.
+      otherSliceTargets: [],
       diskMismatches,
     });
 
@@ -436,9 +410,7 @@ async function mergeNonGitSliceIntoWorkspace({
       const content = await readFile(out.sandboxAbs);
       await atomicWriteBuffer(workspaceReal, out.targetRel.split('/'), content);
       mergedOutputs.push(out.targetRel);
-      claimed.push({ sliceId: slice.id, targetPath: out.targetRel });
     }
-    run._claimedTargets = claimed;
 
     return {
       merged: true,
@@ -492,48 +464,90 @@ export async function rollbackNonGitSliceMerge(workspaceRoot, runId, sliceId) {
 }
 
 function defaultProductionSliceExecutor(ctx) {
-  return async ({ slice, cwd, workspaceId, dispatchMode, attempt, sharedExplorationPath, boundSkill }) => {
+  return async ({ slice, cwd, parentWorkspaceRoot, dispatchMode, attempt, boundSkill, previousBrake1 }) => {
     const controller = safeService(ctx, 'sessionController');
+    if (typeof controller?.create !== 'function' || typeof controller?.prompt !== 'function' || typeof ctx?.on !== 'function') {
+      throw new Error('缺少 sessionController 会话创建、执行或完成事件服务，无法执行切片。');
+    }
+    // dsh rejects cwd + workspaceId. Each isolated directory owns its Fresh session.
+    const created = await controller.create({ cwd });
+    const sessionId = created?.sessionId;
+    if (typeof sessionId !== 'string' || !sessionId) throw new Error('会话创建未返回有效 sessionId');
+    const requestId = 'phytory-slice-' + randomUUID();
     const promptLines = [
-      `执行切片 [${slice.id}] ${slice.title}`,
-      `工作目录（cwd）：${cwd}`,
-      `执行模式：${dispatchMode}（第 ${attempt} 轮）`,
-      ...(boundSkill ? [`可组合调用技能：/${boundSkill}`] : []),
-      ...(sharedExplorationPath ? [`共享探索只读笔记：${sharedExplorationPath}`] : []),
-      `验证接缝：${slice.verificationSeam || '沿规格验证接缝验收'}`,
+      '执行切片 [' + slice.id + '] ' + slice.title,
+      '工作目录（cwd）：' + cwd,
+      '父工作区（只读参考）：' + parentWorkspaceRoot,
+      '执行模式：' + dispatchMode + '（第 ' + attempt + ' 轮）',
+      ...(boundSkill ? ['可调用技能：/' + boundSkill] : []),
+      '验证接缝：' + (slice.verificationSeam || '沿规格验证接缝验收'),
+      slice.body || '',
+      ...(previousBrake1 ? ['上轮刹车 1 结果：' + JSON.stringify(previousBrake1)] : []),
+      '完成后最后一条回复仅输出 JSON：{ "ok": true, "codeChecks": [{ "id": "seam", "command": "可执行命令", "args": [] }], "declaredOutputs": [{ "sandboxPath": "产物相对路径", "targetPath": "目标相对路径", "expectedBaseSha256": "覆盖前目标文件哈希" }] }。',
+      '科研切片需返回 researchChecks：{ "dataChecksums": [{ "path": "原始数据相对路径", "expectedSha256": "哈希", "base": "workspace" }], "outputPaths": ["产物相对路径"] }。',
+      '检查命令必须只读，宿主会在刹车 1 实际执行；不得以文字声明 pass 代替检查。无法完成时返回 { "ok": false, "error": "原因" }。',
     ];
 
-    let sessionId = `fresh-${slice.id}-${randomUUID().slice(0, 6)}`;
-    if (controller && typeof controller.create === 'function') {
-      const created = await controller.create({
-        cwd,
-        ...(workspaceId ? { workspaceId } : {}),
-      });
-      sessionId = typeof created === 'string' ? created : (created?.sessionId ?? created?.id ?? sessionId);
-      if (typeof controller.prompt === 'function') {
-        await controller.prompt(sessionId, [{ type: 'text', text: promptLines.join('\n') }], 'queue');
+    // prompt() only acknowledges admission. Match this request's turn, not an
+    // unrelated user turn or an idle agent, before reading the final report.
+    let currentTurn = null;
+    let ourTurn = null;
+    let pendingMessage = false;
+    let reportText = '';
+    let finish;
+    const finished = new Promise((resolveFinish) => { finish = resolveFinish; });
+    const off = ctx.on('session/event', (session, event) => {
+      if (session?.id !== sessionId || !event) return;
+      if (event.type === 'turn/start') {
+        currentTurn = event.data?.turn ?? null;
+        if (pendingMessage) { ourTurn = currentTurn; pendingMessage = false; }
+      } else if (event.type === 'user/message' && event.data?.source?.rpcId === requestId) {
+        if (currentTurn === null) pendingMessage = true;
+        else ourTurn = currentTurn;
+      } else if (ourTurn !== null && (event.data?.turn ?? currentTurn) === ourTurn) {
+        if (event.type === 'assistant/message') {
+          reportText = (event.data?.message?.content ?? []).filter((part) => part.type === 'text').map((part) => part.text).join('');
+        } else if (event.type === 'turn/end') {
+          finish(event.data?.reason);
+        }
       }
+      if (event.type === 'turn/end') currentTurn = null;
+    });
+    const timer = setTimeout(() => finish({ kind: 'timeout' }), 20 * 60 * 1000);
+    try {
+      const admitted = await controller.prompt({
+        requestId, sessionId, mode: 'queue', content: [{ type: 'text', text: promptLines.join('\n') }],
+      }, AbortSignal.timeout(30_000));
+      if (admitted?.accepted !== true) throw new Error('会话未接受切片执行请求');
+      const reason = await finished;
+      if (reason?.kind !== 'completed') {
+        throw new Error('切片会话未成功完成：' + (reason?.error?.message ?? reason?.kind ?? 'missing completion reason'));
+      }
+      let report;
+      try {
+        report = JSON.parse(reportText.trim().replace(/^```(?:json)?\s*|\s*```$/g, ''));
+      } catch {
+        throw new Error('切片会话未返回有效的 JSON 验证报告');
+      }
+      if (report?.ok !== true) throw new Error(report?.error || '切片执行报告未确认成功');
+      const profile = slice.sliceProfile ?? 'code';
+      if (profile !== 'research' && (!Array.isArray(report.codeChecks) || !report.codeChecks.length
+        || report.codeChecks.some((check) => typeof check?.command !== 'string' || !check.command.trim()))) {
+        throw new Error('切片验证报告缺少可执行的 codeChecks，禁止将未运行检查视为通过');
+      }
+      if (profile !== 'code' && (!report.researchChecks || !Array.isArray(report.researchChecks.outputPaths)
+        || !report.researchChecks.outputPaths.length)) {
+        throw new Error('科研切片验证报告缺少 researchChecks 产物检查');
+      }
+      return { ok: true, sessionId, profile, codeChecks: report.codeChecks, researchChecks: report.researchChecks, declaredOutputs: report.declaredOutputs };
+    } finally {
+      clearTimeout(timer);
+      if (typeof off === 'function') off();
     }
-
-    return {
-      ok: true,
-      sessionId,
-      profile: slice.sliceProfile ?? 'code',
-      codeChecks: [
-        {
-          id: 'tdd-seam',
-          name: 'TDD 验证接缝校验',
-          run: async () => ({
-            status: 'pass',
-            summary: `已在隔离目录完成切片 ${slice.id} 的验证接缝校验`,
-          }),
-        },
-      ],
-    };
   };
 }
 
-function createInitialSliceState(slice, { dispatchMode, track, sharedExplorationPath, boundSkill }) {
+function createInitialSliceState(slice, { dispatchMode, track, boundSkill }) {
   return {
     sliceId: slice.id,
     title: slice.title,
@@ -564,7 +578,6 @@ function createInitialSliceState(slice, { dispatchMode, track, sharedExploration
     backupDir: null,
     mergedCommit: null,
     mergedOutputs: [],
-    sharedExplorationPath: sharedExplorationPath ?? null,
     updatedAt: new Date().toISOString(),
   };
 }
@@ -586,7 +599,6 @@ async function executePreparedSlice({
   sliceBranch,
   dispatchMode,
   sliceExecutor,
-  coordinator,
   domainValidators,
   workspaceChecksEnabled,
   branchMode,
@@ -594,7 +606,6 @@ async function executePreparedSlice({
   const leaseRunId = `${run.runId}-${slice.id}`;
   const sessionId = `sess-${slice.id}-${randomUUID().slice(0, 6)}`;
   let leaseAcquired = false;
-  let subagentJob = null;
 
   try {
     await acquireExecutionLease(workspaceReal, {
@@ -603,6 +614,9 @@ async function executePreparedSlice({
       runId: leaseRunId,
     });
     leaseAcquired = true;
+    // A resumed legacy run executes with the same sequential policy as new runs.
+    run.concurrencyLimit = 1;
+    sliceState.dispatchMode = dispatchMode;
     sliceState.leaseRunId = leaseRunId;
     sliceState.sessionId = sessionId;
     sliceState.status = 'running';
@@ -613,22 +627,11 @@ async function executePreparedSlice({
 
     await syncSliceWorkItemTruth(workspaceReal, slice.id, {
       state: 'in_progress',
-      claimedBy: dispatchMode === 'afk-subagent' ? `subagent:${run.runId}` : `top-level:${run.runId}`,
+      claimedBy: `top-level:${run.runId}`,
       pauseReason: null,
       brakeStage: 'brake1',
     });
     await persistRunState(workspaceReal, run);
-
-    if (dispatchMode === 'afk-subagent' && coordinator && typeof coordinator.enqueue === 'function') {
-      subagentJob = coordinator.enqueue({
-        lane: 'foreground',
-        prompt: `执行切片 ${slice.id}：${slice.title}`,
-        cwd,
-        workspaceId: run.workspaceId,
-        ...(sliceState.boundSkill ? { skill: sliceState.boundSkill, callerSkill: run.entrypoint } : {}),
-      });
-      sliceState.subagentJobId = subagentJob.id;
-    }
 
     let finalExecResult = null;
     let brake1Passed = false;
@@ -649,7 +652,6 @@ async function executePreparedSlice({
           attempt: round,
           maxRounds: BRAKE1_MAX_REPAIR_ROUNDS,
           boundSkill: sliceState.boundSkill,
-          sharedExplorationPath: run.sharedExplorationPath,
           previousBrake1: sliceState.latestBrake1,
         });
       } catch (error) {
@@ -667,18 +669,15 @@ async function executePreparedSlice({
         sliceState.sessionId = execOut.sessionId;
       }
 
-      // Unexpected block during AFK subagent -> release subagent immediately & switch in-place to top-level takeover!
+      // Unexpected blocks pause the current top-level session for human takeover.
       if (execOut?.unexpectedBlock) {
-        if (subagentJob && coordinator && typeof coordinator.cancel === 'function') {
-          await coordinator.cancel(subagentJob.id).catch(() => {});
-        }
         sliceState.dispatchMode = 'top-level-fresh';
         sliceState.status = 'paused';
         sliceState.pauseReason = 'unexpected_block';
         sliceState.takeoverActive = true;
         sliceState.takeoverReason = typeof execOut.blockReason === 'string' && execOut.blockReason.trim()
           ? execOut.blockReason.trim()
-          : 'AFK 子代理遇到未预期阻断，已自动释放并切换为当前节点顶层交互会话等待人类接管。';
+          : '当前切片遇到未预期阻断，已暂停并等待人类在顶层交互会话接管。';
         sliceState.updatedAt = new Date().toISOString();
 
         await syncSliceWorkItemTruth(workspaceReal, slice.id, {
@@ -690,7 +689,10 @@ async function executePreparedSlice({
         return sliceState;
       }
 
-      finalExecResult = execOut ?? { ok: true };
+      if (!execOut || execOut.ok === false) {
+        throw new Error(execOut?.error || '切片执行器未返回成功结果');
+      }
+      finalExecResult = execOut;
       sliceState.status = 'verifying';
       sliceState.brakeStage = 'brake1';
       sliceState.brake1Round = round;
@@ -876,8 +878,8 @@ async function executePreparedSlice({
 function computeRunOverallStatus(run) {
   const list = Object.values(run.slices ?? {});
   if (list.length === 0) return 'completed';
-  if (list.some((s) => s.status === 'running' || s.status === 'queued' || s.status === 'verifying')) return 'running';
-  if (list.some((s) => s.status === 'paused' || s.status === 'failed')) return 'paused';
+  if (list.some((s) => s.status === 'running' || s.status === 'verifying')) return 'running';
+  if (list.some((s) => s.status === 'paused' || s.status === 'failed' || s.status === 'queued' || s.pauseReason)) return 'paused';
   return 'completed';
 }
 
@@ -898,7 +900,7 @@ export async function startSpecExecution(workspaceRoot, specIdOrSlug, options = 
     throw new HostRouteError(409, `规格「${readiness.spec.title}」尚未切分出执行切片，请先运行 /to-tickets。`);
   }
   if (readiness.layers.hasCycle) {
-    throw new HostRouteError(409, '切片依赖图存在循环依赖，已拒绝启动并发执行。');
+    throw new HostRouteError(409, '切片依赖图存在循环依赖，已拒绝启动顺序执行。');
   }
 
   const gitInfo = await getWorkspaceGitInfo(workspaceReal);
@@ -920,50 +922,12 @@ export async function startSpecExecution(workspaceRoot, specIdOrSlug, options = 
 
   let baseBranch = null;
   let integrationBranch = null;
-  let frontierBaseSha = null;
   if (trackResolved.track === 'git-worktree') {
     baseBranch = await getCurrentGitBranch(workspaceReal);
     integrationBranch = buildIntegrationBranchName(readiness.spec.slug);
     await ensureGitBranch(workspaceReal, integrationBranch, 'HEAD');
-    const { stdout: baseRefSha } = await gitExec(workspaceReal, ['rev-parse', `refs/heads/${integrationBranch}`]);
-    frontierBaseSha = baseRefSha.trim();
   }
 
-  // Optional shared exploration note at `.phytory/runtime/runs/spec-<slug>/exploration.md`
-  let sharedExplorationPath = null;
-  if (options.enableSharedExploration) {
-    sharedExplorationPath = buildSharedExplorationNotePath(readiness.spec.slug);
-    let noteContent = '';
-    if (typeof options.explorationRunner === 'function') {
-      noteContent = String(await options.explorationRunner({
-        workspaceRoot: workspaceReal,
-        spec: readiness.spec,
-        slices: readiness.slices,
-        sharedExplorationPath,
-      }));
-    } else if (typeof options.sharedExplorationContent === 'string' && options.sharedExplorationContent.trim()) {
-      noteContent = options.sharedExplorationContent;
-    } else {
-      noteContent = [
-        `# 共享探索笔记 — ${readiness.spec.title}`,
-        '',
-        `- 规格标识：\`${readiness.spec.id}\`（\`${readiness.spec.slug}\`）`,
-        `- 验证接缝：${readiness.spec.verificationSeam || '见规格正文'}`,
-        `- 活跃前沿切片数：${readiness.frontierIds.length}`,
-        '',
-        '本文件由探索子代理写入，仅供同批次并发前沿切片只读复用，结案清理时自动移除。',
-        '',
-      ].join('\n');
-    }
-    await atomicWriteText(workspaceReal, sharedExplorationPath.split('/'), noteContent);
-  }
-
-  const concurrencyLimit = Math.max(
-    1,
-    Math.min(DEFAULT_EXECUTION_CONCURRENCY, Number(options.concurrencyLimit ?? DEFAULT_EXECUTION_CONCURRENCY)),
-  );
-  const semaphore = createConcurrencySemaphore(concurrencyLimit);
-  const coordinator = options.coordinator ?? null;
   const sliceExecutor = typeof options.sliceExecutor === 'function'
     ? options.sliceExecutor
     : defaultProductionSliceExecutor(options.ctx);
@@ -980,97 +944,69 @@ export async function startSpecExecution(workspaceRoot, specIdOrSlug, options = 
     isGitRepo: gitInfo.isGitRepo,
     baseBranch,
     integrationBranch,
-    concurrencyLimit,
+    concurrencyLimit: 1,
     windowsSandboxBoundary: trackResolved.windowsSandboxBoundary,
-    sharedExplorationPath,
-    sharedExplorationCleaned: false,
     brake2ReviewId: null,
     brake2Status: null,
     brakeStage: null,
     status: 'running',
     slices: {},
-    _claimedTargets: [],
     createdAt: nowIso,
     updatedAt: nowIso,
   };
 
-  const targetSliceIds = Array.isArray(options.sliceIds) && options.sliceIds.length > 0
-    ? readiness.frontierIds.filter((id) => options.sliceIds.includes(id))
-    : readiness.frontierIds;
-
-  const slicesById = new Map(readiness.slices.map((s) => [s.id, s]));
-  const frontierSlices = targetSliceIds.map((id) => slicesById.get(id)).filter(Boolean);
-  const specHasConfirmedSeam = Boolean(readiness.spec.verificationSeamConfirmed || readiness.spec.verificationSeam);
-
-  const tasks = [];
-
-  for (const slice of frontierSlices) {
-    const classification = classifySliceDispatchMode(slice, {
-      entrypoint: 'implement-spec',
-      specHasConfirmedSeam,
+  const selectedIds = Array.isArray(options.sliceIds) && options.sliceIds.length > 0
+    ? new Set(options.sliceIds) : null;
+  for (const slice of readiness.slices) {
+    run.slices[slice.id] = createInitialSliceState(slice, {
+      dispatchMode: 'top-level-fresh', track: run.track, boundSkill: slice.boundSkill,
     });
+    if (slice.state === 'done') run.slices[slice.id].status = 'merged';
+  }
+  await persistRunState(workspaceReal, run);
 
-    const sliceState = createInitialSliceState(slice, {
-      dispatchMode: classification.dispatchMode,
-      track: trackResolved.track,
-      sharedExplorationPath,
-      boundSkill: classification.boundSkill,
-    });
-    run.slices[slice.id] = sliceState;
-
-    // Hard pause gate for `user-only` research/methodology skills — NEVER silently execute!
+  while (true) {
+    // Markdown truth is re-read after each merge so newly unblocked dependencies
+    // enter the frontier. Never prepare worktrees for slices that have not started.
+    const current = await inspectSpecExecutionReadiness(workspaceReal, readiness.spec.id);
+    const nextId = current.frontierIds.find((id) => run.slices[id]?.status === 'queued'
+      && (!selectedIds || selectedIds.has(id)));
+    if (!nextId) break;
+    const slice = current.slices.find((item) => item.id === nextId);
+    const sliceState = run.slices[nextId];
+    const classification = classifySliceDispatchMode(slice, { entrypoint: 'implement-spec' });
+    sliceState.boundSkill = classification.boundSkill;
     if (classification.hardPause) {
       sliceState.status = 'paused';
       sliceState.pauseReason = 'awaiting_user_skill';
       sliceState.awaitingUserSkill = classification.awaitingUserSkill;
       sliceState.manualStartReady = true;
-      await syncSliceWorkItemTruth(workspaceReal, slice.id, {
-        pauseReason: 'awaiting_user_skill',
-      });
-      continue;
+      await syncSliceWorkItemTruth(workspaceReal, slice.id, { pauseReason: 'awaiting_user_skill' });
+      break;
     }
 
-    const prepareAndRun = async () => {
-      let cwd;
-      let sliceBranch = null;
-      if (trackResolved.track === 'git-worktree') {
-        const branchName = `phytory/run-${runId.slice(-6)}-${slice.id}`;
-        const wt = await createIsolatedGitWorktree(workspaceReal, runId, slice.id, frontierBaseSha || integrationBranch, branchName);
-        cwd = wt.worktreePath;
-        sliceBranch = wt.branchName;
-        sliceState.worktreePath = toPosix(relative(workspaceReal, wt.worktreePath));
-        sliceState.branchName = wt.branchName;
-      } else {
-        const sandboxAbs = join(workspaceReal, '.phytory', 'runtime', 'runs', runId, 'slices', slice.id);
-        await mkdir(sandboxAbs, { recursive: true, mode: 0o755 });
-        cwd = sandboxAbs;
-        sliceState.sandboxCwd = toPosix(relative(workspaceReal, sandboxAbs));
-      }
-
-      return executePreparedSlice({
-        workspaceReal,
-        run,
-        slice,
-        sliceState,
-        cwd,
-        sliceBranch,
-        dispatchMode: classification.dispatchMode,
-        sliceExecutor,
-        coordinator,
-        domainValidators: options.domainValidators,
-        workspaceChecksEnabled: options.workspaceChecksEnabled,
-      });
-    };
-
-    if (classification.dispatchMode === 'afk-subagent') {
-      tasks.push(semaphore.run(prepareAndRun));
+    let cwd;
+    let sliceBranch = null;
+    if (run.track === 'git-worktree') {
+      const branchName = 'phytory/run-' + runId.slice(-6) + '-' + slice.id;
+      const wt = await createIsolatedGitWorktree(workspaceReal, runId, slice.id, integrationBranch, branchName);
+      cwd = wt.worktreePath;
+      sliceBranch = wt.branchName;
+      sliceState.worktreePath = toPosix(relative(workspaceReal, cwd));
+      sliceState.branchName = sliceBranch;
     } else {
-      tasks.push(prepareAndRun());
+      cwd = join(workspaceReal, '.phytory', 'runtime', 'runs', runId, 'slices', slice.id);
+      await mkdir(cwd, { recursive: true, mode: 0o755 });
+      sliceState.sandboxCwd = toPosix(relative(workspaceReal, cwd));
     }
+    await executePreparedSlice({
+      workspaceReal, run, slice, sliceState, cwd, sliceBranch,
+      dispatchMode: 'top-level-fresh', sliceExecutor,
+      domainValidators: options.domainValidators,
+      workspaceChecksEnabled: options.workspaceChecksEnabled,
+    });
+    if (sliceState.status !== 'merged' || sliceState.pauseReason) break;
   }
-
-  await persistRunState(workspaceReal, run);
-  await Promise.all(tasks);
 
   run.status = computeRunOverallStatus(run);
   await persistRunState(workspaceReal, run);
@@ -1155,7 +1091,6 @@ export async function startSingleSliceExecution(workspaceRoot, sliceId, options 
   const sliceState = createInitialSliceState(slice, {
     dispatchMode: 'top-level-fresh',
     track: trackResolved.track,
-    sharedExplorationPath: null,
     boundSkill: classification.boundSkill,
   });
 
@@ -1173,11 +1108,8 @@ export async function startSingleSliceExecution(workspaceRoot, sliceId, options 
     branchMode,
     concurrencyLimit: 1,
     windowsSandboxBoundary: trackResolved.windowsSandboxBoundary,
-    sharedExplorationPath: null,
-    sharedExplorationCleaned: false,
     status: 'running',
     slices: { [slice.id]: sliceState },
-    _claimedTargets: [],
     createdAt: nowIso,
     updatedAt: nowIso,
   };
@@ -1227,7 +1159,6 @@ export async function startSingleSliceExecution(workspaceRoot, sliceId, options 
     sliceBranch,
     dispatchMode: 'top-level-fresh',
     sliceExecutor,
-    coordinator: null,
     domainValidators: options.domainValidators,
     workspaceChecksEnabled: options.workspaceChecksEnabled,
     branchMode,
@@ -1300,7 +1231,6 @@ export async function triggerUserOnlySliceSkill(workspaceRoot, runId, sliceId, o
     sliceBranch,
     dispatchMode: 'top-level-fresh',
     sliceExecutor,
-    coordinator: null,
     domainValidators: options.domainValidators,
     workspaceChecksEnabled: options.workspaceChecksEnabled,
     branchMode: run.branchMode,
@@ -1343,11 +1273,7 @@ export async function resolveSliceConflict(workspaceRoot, runId, sliceId, option
   }
 
   if (action === 'external-editor-reverify') {
-    // Re-verify Brake 1 and retry merge (if non-Git, clear prior collision record for this target if user resolved)
-    if (run.track === 'non-git-sandbox' && Array.isArray(run._claimedTargets)) {
-      const targetSet = new Set(sliceState.conflictFiles ?? []);
-      run._claimedTargets = run._claimedTargets.filter((c) => !targetSet.has(c.targetPath));
-    }
+    // Re-verify Brake 1 and retry the merge against the current workspace.
     const cwd = run.track === 'git-worktree'
       ? (sliceState.worktreePath ? join(workspaceReal, sliceState.worktreePath) : workspaceReal)
       : (sliceState.sandboxCwd ? join(workspaceReal, sliceState.sandboxCwd) : workspaceReal);
@@ -1377,7 +1303,6 @@ export async function resolveSliceConflict(workspaceRoot, runId, sliceId, option
       sliceBranch: sliceState.branchName,
       dispatchMode: 'top-level-fresh',
       sliceExecutor,
-      coordinator: null,
       domainValidators: options.domainValidators,
       workspaceChecksEnabled: options.workspaceChecksEnabled,
       branchMode: run.branchMode,
@@ -1424,7 +1349,6 @@ export async function resolveSliceConflict(workspaceRoot, runId, sliceId, option
     sliceBranch,
     dispatchMode: 'top-level-fresh',
     sliceExecutor,
-    coordinator: null,
     domainValidators: options.domainValidators,
     workspaceChecksEnabled: options.workspaceChecksEnabled,
     branchMode: run.branchMode,
@@ -1475,7 +1399,6 @@ export async function resumePausedSlice(workspaceRoot, runId, sliceId, options =
     sliceBranch: sliceState.branchName,
     dispatchMode: 'top-level-fresh',
     sliceExecutor,
-    coordinator: null,
     domainValidators: options.domainValidators,
     workspaceChecksEnabled: options.workspaceChecksEnabled,
     branchMode: run.branchMode,
@@ -1486,8 +1409,7 @@ export async function resumePausedSlice(workspaceRoot, runId, sliceId, options =
 }
 
 /**
- * Clean up temporary worktrees, temporary slice branches, sandbox `cwd` dirs, and the
- * optional shared exploration note (`.phytory/runtime/runs/spec-<slug>/exploration.md`).
+ * Clean up temporary worktrees, temporary slice branches, and sandbox `cwd` dirs.
  * Preserves the Git integration branch `phytory/spec-<slug>` and `.phytory/work/` truth
  * for downstream Brake 2 / Brake 3 sign-off (Ticket #42).
  */
@@ -1510,12 +1432,6 @@ export async function cleanupSpecExecutionRun(workspaceRoot, runId) {
   } else {
     const slicesDir = join(workspaceReal, '.phytory', 'runtime', 'runs', runId, 'slices');
     await rm(slicesDir, { recursive: true, force: true }).catch(() => {});
-  }
-
-  if (run.sharedExplorationPath) {
-    const expAbs = join(workspaceReal, ...run.sharedExplorationPath.split('/'));
-    await unlink(expAbs).catch(() => {});
-    run.sharedExplorationCleaned = true;
   }
 
   run.status = 'cleaned_up';
@@ -1571,7 +1487,6 @@ export function createPhytoryExecutionHandler(ctx, config = {}) {
   const prefix = `${mountPrefix}/api/phytory/execution`;
   const trusted = trustedHostSet(config.trustedHosts);
   const platform = config.platform ?? process.platform;
-  const coordinator = getOrCreateSharedSubagentCoordinator(ctx, config);
   const defaultExecutor = typeof config.sliceExecutor === 'function' ? config.sliceExecutor : undefined;
   const domainValidators = Array.isArray(config.domainValidators) ? config.domainValidators : [];
 
@@ -1597,7 +1512,6 @@ export function createPhytoryExecutionHandler(ctx, config = {}) {
         return send(res, 200, {
           runs,
           trackInfo,
-          coordinatorStats: coordinator.stats(),
         });
       }
 
@@ -1621,12 +1535,8 @@ export function createPhytoryExecutionHandler(ctx, config = {}) {
         const run = await startSpecExecution(workspace.path, specId, {
           ctx,
           workspaceId,
-          coordinator,
           platform: body.platform ?? platform,
           trackMode: body.trackMode ?? 'auto',
-          concurrencyLimit: body.concurrencyLimit,
-          enableSharedExploration: Boolean(body.enableSharedExploration),
-          sharedExplorationContent: body.sharedExplorationContent,
           sliceIds: body.sliceIds,
           sliceExecutor: defaultExecutor,
           domainValidators,

@@ -1,39 +1,37 @@
 ---
 name: implement-spec
-description: 针对已冻结规格按可执行前沿并发推进多张执行切片，支持 Git worktree 集成分支与无 Git 沙箱双轨隔离、AFK 子代理排队、user-only 人工门禁、刹车 1 两轮熔断与单切片冲突局部隔离 (Frontier-driven dual-track spec execution).
+description: 沿已冻结规格的可执行前沿逐张推进执行切片，遇阻暂停，全部合入后统一复核签收 (Sequential spec execution).
 disable-model-invocation: true
 user-invocable: true
 ---
 
-# `/implement-spec` — 整框规格双轨并发推进
+# `/implement-spec` — 整框规格顺序推进
 
-针对已经 `locked` 且完成 `/to-tickets` 拆解的**规格（Spec）**，沿实时派生的**前沿（Frontier）**安全并发推进多张**执行切片（Execution Slice）**。
+针对已经 `locked` 且完成 `/to-tickets` 拆解的**规格（Spec）**，沿实时派生的**前沿（Frontier）**一次推进一张**执行切片（Execution Slice）**。所有切片使用顶层 Fresh 会话。
+
+## 推进流程
+
+1. 读取规格与切片的 Markdown 真源，确认规格已锁定、切片非空且依赖无环。
+2. 重新计算前沿，取第一张可运行切片，按下述双轨策略准备独立执行目录。绑定 `user-only` 技能的切片先停在 `awaiting_user_skill`，等待用户亲自点击启动；可组合调用 `/tdd`、`/flint-charts` 等技能。
+3. 在顶层 Fresh 会话中完成切片，等待真实会话结束，将可执行的验证接缝检查交给**刹车 1**运行。会话服务缺失、调用失败或验证未完成都应报失败，不能声称通过。
+4. 刹车 1 通过后合入，再重新读取 Markdown 真源计算下一轮前沿。发生冲突、失败、人工技能门禁或人工检查点时立即停止，后续切片保持未启动。已完成切片的状态保留。
+5. 全部切片合入后，以整份规格为目标触发**刹车 2**双轴复核，再进入**刹车 3**人类签收。
 
 ## 双轨自适应隔离
 
-1. **Git 仓库模式（`git-worktree`）**：
-   - 自动创建或复用单条集成分支 `phytory/spec-<slug>`，默认不改写用户当前基础分支。
-   - 前沿中每张并发切片各自在 `.phytory/runtime/runs/<runId>/worktrees/<sliceId>` 的独立 `git worktree` 中以 Fresh 环境运行；被 `.gitignore` 忽略或大体积原始科研数据目录只读直接引用，绝不拷贝。
-   - 切片通过**刹车 1** 后，由独立的 Fresh `merger` 在临时合并工作树里合入 `phytory/spec-<slug>`。
-2. **无 Git 科研工作区模式（`non-git-sandbox`）**：
-   - 面向含数十 GB 原始数据、不宜执行 `git init` 的目录自动启用，也支持手动切换。
-   - 每张并发切片分配 `.phytory/runtime/runs/<runId>/slices/<sliceId>/` 作为独立沙箱 `cwd`：父工作区零拷贝只读放行，写入严格限制在 `cwd` 内。
-   - 合入主工作区前强制执行目标路径碰撞检查，通过后留存合入前回滚备份快照，再以 `fsync + rename` 原子写入。
-   - 在 Windows 平台上，`dsh-sandbox-local` ACL 隔离属于 `partial` 级别，执行面板会显式提示该平台边界。
+- **Git 仓库（`git-worktree`）**：创建或复用集成分支 `phytory/spec-<slug>`，每张切片从最新集成分支创建 `.phytory/runtime/runs/<runId>/worktrees/<sliceId>` 独立 `git worktree`。通过刹车 1 后，由 Fresh `merger` 在临时工作树合入集成分支。用户基础分支保持不变；忽略的原始数据只读引用，零拷贝。
+- **无 Git 科研工作区（`non-git-sandbox`）**：适用于不宜 `git init` 的数据目录，也支持手动切换。每张切片使用 `.phytory/runtime/runs/<runId>/slices/<sliceId>/` 独立沙箱 `cwd`，父工作区仅作只读参考，写入限于沙箱。后续切片可依赖并改写前序已合入的文件；合入前检查目标文件是否被外部修改，保存回滚快照，再以 `fsync + rename` 原子写入。
+- **Windows 边界**：`dsh-sandbox-local` ACL 隔离为 `partial`，执行面板必须显式提示。
 
-## 顶层会话与 AFK 子代理分流
+## 遇阻与恢复
 
-- **顶层 Fresh 会话**：未预锁**验证接缝**、需要**运行时宿主审批**或含人工步骤的切片走顶层 Fresh 会话。
-- **AFK 并发子代理排队**：条件齐全的 AFK 切片经宿主排队器派发 Fresh 子代理，默认前台并发上限为 `3`（低于 `dsh` 硬上限 `8`），超额切片按队列顺序等待。
-- **遇阻原地接管**：AFK 子代理遇到未预期阻断时，系统立即释放该子代理与并发槽位，在原切片节点原地切回可交互的顶层 Fresh 会话交给人类接管。
-- **可选共享探索笔记**：需要共享代码库或数据结构背景时，可先派一个探索子代理把笔记写到 `.phytory/runtime/runs/spec-<slug>/exploration.md`，供全部并发切片只读复用，并在结案清理阶段移除。
-
-## 技能调用权红线、刹车 1 与单切片冲突隔离
-
-1. **`user-only` 科研技能硬暂停**：切片可由执行代理直接调用 `composable` 技能（如 `/flint-charts`、`/tdd`）；若切片绑定了 `user-only` 科研专项技能（`/lit-review`、`/paper-plot`、`/paper-draft`、`/paper-review`），执行到该切片时必然停在可点击启动态，绝不静默自动运行。
-2. **刹车 1 与 2 轮熔断**：每张切片合入前必须通过工程或科研**刹车 1（确定性门禁）**及 `.phytory/checks/`、领域包只读 `brake1Validators`；失败或超时最多自动返修 `2` 轮，超限立即熔断并停在「待人工介入」态。
-3. **冲突局部暂停**：Git `merger` 合并冲突或无 Git 目标路径碰撞只暂停涉冲突的这一张切片，并列出冲突文件清单（支持顶层会话消解、外部编辑器手动解决后重验或清理重跑），其余无阻塞依赖的并发前沿继续推进。
+- 刹车 1 包括验证接缝、`.phytory/checks/` 与领域包的只读 `brake1Validators`。失败或超时受默认 `2` 轮自动返修熔断约束，超限停在「待人工介入」态；刹车 2 自动修复也保留两轮上限。
+- Git 合并冲突或非 Git 目标文件外部改动，均暂停当前切片并停止推进后续切片。`/resolve-conflict` 提供顶层会话消解、外部编辑后重验、清理重跑；`/resume` 恢复暂停切片；`/cleanup` 清理执行目录。非 Git 合入保留回滚入口。
+- 未预期阻断交给当前节点的顶层交互会话处理；`user-only` 技能只在用户明确点击后运行。
+- 需要分别推进互不依赖的切片时，使用多次 `/implement`。
 
 ## 边界约束
 
-- 严禁静默修改 `.git/hooks/` 或用户全局配置；严禁向**人工署名账本**和**假设裁定账本**写入规划或执行状态。
+Markdown 是工作项真源。规划与执行状态严格隔离于**人工署名账本**和**假设裁定账本**；技能不经手凭据。确定性门禁只在刹车 1 只读沙箱或受管 sidecar 中运行，严禁改写 `.git/hooks/` 和用户全局配置。
+
+刹车 3 签收不自动改写用户基础 Git 分支；保留集成分支及交付证据摘要，由用户显式选择后续合入。

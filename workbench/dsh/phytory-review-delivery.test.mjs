@@ -449,7 +449,6 @@ test('Brake 3 human sign-off cleans temporary worktrees/runs, never silently mut
 
     const run = await startSpecExecution(wsDir, spec.id, {
       workspaceId: 'ws-signoff',
-      enableSharedExploration: true,
       explorationRunner: async () => '# 探索笔记\n',
       sliceExecutor: async (ctx) => {
         await writeFile(join(ctx.cwd, 'delivered.txt'), 'ready-for-signoff\n', 'utf8');

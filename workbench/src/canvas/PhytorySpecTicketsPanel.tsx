@@ -101,7 +101,7 @@ export function SpecRegionHeader({
         );
       }
       addProvenanceEdge(region.regionId, nextId);
-      notify('success', `已为规格「${region.title}」创建 /implement-spec 并发推进入口（当前前沿 ${frontierSlices.length} 项）`);
+      notify('success', `已为规格「${region.title}」创建 /implement-spec 顺序推进入口（当前前沿 ${frontierSlices.length} 项）`);
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
     }

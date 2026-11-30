@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import {
   deriveSliceExecutionViewModel,
   deriveSpecExecutionBannerModel,
@@ -27,8 +28,6 @@ test('deriveSpecExecutionBannerModel formats Git worktree and Non-Git Windows AC
       integrationBranch: 'phytory/spec-batch-cal',
       concurrencyLimit: 3,
       windowsSandboxBoundary: { active: false, showWarning: false, aclIsolationLevel: 'full', notice: null },
-      sharedExplorationPath: '.phytory/runtime/runs/spec-batch-cal/exploration.md',
-      sharedExplorationCleaned: false,
       status: 'paused',
       slices: {},
       createdAt: '2026-01-01T00:00:00Z',
@@ -39,7 +38,6 @@ test('deriveSpecExecutionBannerModel formats Git worktree and Non-Git Windows AC
   assert.match(gitModel.trackLabel, /Git Worktree/);
   assert.equal(gitModel.integrationBranch, 'phytory/spec-batch-cal');
   assert.equal(gitModel.showWindowsAclWarning, false);
-  assert.equal(gitModel.sharedExplorationPath, '.phytory/runtime/runs/spec-batch-cal/exploration.md');
 
   const winNonGitModel = deriveSpecExecutionBannerModel(
     {
@@ -96,7 +94,7 @@ test('deriveSliceExecutionViewModel surfaces user-only gate, Brake 1 2-round fus
       sliceId: 'slc-01',
       title: '绘图切片',
       status: 'paused',
-      dispatchMode: 'afk-subagent',
+      dispatchMode: 'top-level-fresh',
       track: 'git-worktree',
       pauseReason: 'retry_fuse',
       brakeStage: 'brake1',
@@ -133,7 +131,7 @@ test('deriveSliceExecutionViewModel surfaces user-only gate, Brake 1 2-round fus
       sliceId: 'slc-01',
       title: '冲突切片',
       status: 'paused',
-      dispatchMode: 'afk-subagent',
+      dispatchMode: 'top-level-fresh',
       track: 'git-worktree',
       pauseReason: 'merge_conflict',
       brakeStage: 'brake1',
@@ -150,5 +148,20 @@ test('deriveSliceExecutionViewModel surfaces user-only gate, Brake 1 2-round fus
   );
   assert.equal(conflicted.showConflictAlert, true);
   assert.deepEqual(conflicted.conflictFiles, ['shared.txt']);
-  assert.equal(conflicted.conflictTitle, 'Git 合并冲突（仅局部暂停当前切片）');
+  assert.equal(conflicted.conflictTitle, 'Git 合并冲突（当前切片暂停，后续切片等待）');
+});
+
+
+test('legacy run JSON can be summarized without exposing retired controls', () => {
+  const legacy = JSON.parse(readFileSync(new URL('../../../fixtures/phytory-execution-legacy-run.json', import.meta.url), 'utf8'));
+  const banner = deriveSpecExecutionBannerModel(null, legacy);
+  assert.equal(banner.integrationBranch, 'phytory/spec-legacy');
+  assert.equal(banner.counts.pausedConflict, 1);
+  assert.deepEqual(Object.keys(banner).sort(), [
+    'track', 'trackLabel', 'integrationBranch', 'showWindowsAclWarning', 'windowsAclNotice',
+    'runId', 'runStatus', 'counts',
+  ].sort());
+  const view = deriveSliceExecutionViewModel(legacy.slices['slc-legacy'], legacy.slices['slc-legacy'], legacy);
+  assert.equal(view.showConflictAlert, true);
+  assert.equal(view.dispatchLabel, null);
 });

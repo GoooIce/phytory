@@ -1,6 +1,6 @@
 /**
  * Pure protocol contract for dual-track execution isolation (`/implement` & `/implement-spec`),
- * interactive vs AFK subagent dispatch classification, `user-only` skill hard pause gating,
+ * sequential top-level Fresh dispatch classification, `user-only` skill hard pause gating,
  * Brake 1 deterministic guardrail evaluation (2-round auto-repair fuse), and pluggable validator
  * result validation (Spec #33, Ticket #41, ADR-0004).
  *
@@ -19,7 +19,7 @@ export const EXECUTION_API_BASE = '/thoughtdag/api/phytory/execution';
 
 export const EXECUTION_TRACK_MODES = Object.freeze(['auto', 'git-worktree', 'non-git-sandbox']);
 export const RESOLVED_EXECUTION_TRACKS = Object.freeze(['git-worktree', 'non-git-sandbox']);
-export const EXECUTION_DISPATCH_MODES = Object.freeze(['top-level-fresh', 'afk-subagent']);
+export const EXECUTION_DISPATCH_MODES = Object.freeze(['top-level-fresh']);
 export const SINGLE_SLICE_BRANCH_MODES = Object.freeze(['current', 'slice-branch']);
 export const BRAKE1_PROFILES = Object.freeze(['code', 'research', 'hybrid']);
 export const BRAKE1_CHECK_STATUSES = Object.freeze(['pass', 'fail', 'not_run']);
@@ -30,8 +30,6 @@ export const CONFLICT_RESOLUTION_ACTIONS = Object.freeze([
 ]);
 
 export const BRAKE1_MAX_REPAIR_ROUNDS = 2;
-export const DEFAULT_EXECUTION_CONCURRENCY = 3;
-export const HARD_DSH_SUBAGENT_CAP = 8;
 
 export const PAUSE_REASONS = Object.freeze([
   'retry_fuse',
@@ -101,24 +99,9 @@ export function buildSingleSliceBranchName(sliceId, fallbackSlug = 'slice') {
   return `phytory/slice-${clean}`;
 }
 
-/**
- * Build the canonical shared exploration note relative path for a spec run.
- */
-export function buildSharedExplorationNotePath(specSlug) {
-  const clean = slugifyWorkItemTitle(String(specSlug ?? ''), 'spec');
-  return `.phytory/runtime/runs/spec-${clean}/exploration.md`;
-}
-
-/**
- * Classify how a slice should be dispatched:
- *   - Enforces the `user-only` research/methodology skill hard pause redline
- *   - Routes single-ticket `/implement`, unconfirmed verification seams, runtime-approval
- *     or manual-step slices to `top-level-fresh`
- *   - Routes eligible `/implement-spec` AFK slices to `afk-subagent`
- */
+/** All slices use top-level Fresh sessions; user-only skills still hard-pause. */
 export function classifySliceDispatchMode(slice, options = {}) {
   const entrypoint = options.entrypoint === 'implement' ? 'implement' : 'implement-spec';
-  const specHasConfirmedSeam = Boolean(options.specHasConfirmedSeam);
   const catalog = options.catalog;
 
   const rawBoundSkill = typeof slice?.boundSkill === 'string' && slice.boundSkill.trim()
@@ -135,7 +118,7 @@ export function classifySliceDispatchMode(slice, options = {}) {
     const check = assertSkillInvocationAllowed({
       targetSkill: rawBoundSkill,
       callerSkill: entrypoint,
-      invokedBy: 'subagent',
+      invokedBy: 'model',
       ...(catalog ? { catalog } : {}),
     });
     if (!check.allowed && check.code === 'USER_ONLY_SKILL_FORBIDDEN') {
@@ -154,47 +137,8 @@ export function classifySliceDispatchMode(slice, options = {}) {
     }
   }
 
-  if (entrypoint === 'implement') {
-    return {
-      dispatchMode: 'top-level-fresh',
-      hardPause: false,
-      pauseReason: null,
-      awaitingUserSkill: null,
-      boundSkill: rawBoundSkill,
-      boundSkillPolicy: boundSkillMeta?.invocationPolicy ?? (rawBoundSkill ? 'composable' : null),
-      boundSkillAllowedInAuto,
-      requiresUserClick: false,
-      reason: '单票 /implement 默认在顶层 Fresh 会话中推进。',
-    };
-  }
-
-  const hasSliceSeam = typeof slice?.verificationSeam === 'string' && slice.verificationSeam.trim().length > 0;
-  const seamLocked = hasSliceSeam || specHasConfirmedSeam;
-  const requiresApproval = Boolean(slice?.requiresRuntimeApproval || options.requiresRuntimeApproval);
-  const hasManualSteps = Boolean(slice?.hasManualSteps || options.hasManualSteps);
-  const explicitHitl = slice?.executionMode === 'hitl' || options.executionMode === 'hitl';
-
-  if (!seamLocked || requiresApproval || hasManualSteps || explicitHitl) {
-    const reasons = [];
-    if (!seamLocked) reasons.push('尚未预锁验证接缝');
-    if (requiresApproval) reasons.push('需要运行时宿主审批');
-    if (hasManualSteps) reasons.push('包含人工操作步骤');
-    if (explicitHitl) reasons.push('标记为人工交互模式');
-    return {
-      dispatchMode: 'top-level-fresh',
-      hardPause: false,
-      pauseReason: null,
-      awaitingUserSkill: null,
-      boundSkill: rawBoundSkill,
-      boundSkillPolicy: boundSkillMeta?.invocationPolicy ?? (rawBoundSkill ? 'composable' : null),
-      boundSkillAllowedInAuto,
-      requiresUserClick: false,
-      reason: `该切片${reasons.join('、')}，改走顶层 Fresh 会话以便交互确认。`,
-    };
-  }
-
   return {
-    dispatchMode: 'afk-subagent',
+    dispatchMode: 'top-level-fresh',
     hardPause: false,
     pauseReason: null,
     awaitingUserSkill: null,
@@ -202,9 +146,7 @@ export function classifySliceDispatchMode(slice, options = {}) {
     boundSkillPolicy: boundSkillMeta?.invocationPolicy ?? (rawBoundSkill ? 'composable' : null),
     boundSkillAllowedInAuto,
     requiresUserClick: false,
-    reason: rawBoundSkill
-      ? `AFK 切片（可组合调用 /${rawBoundSkill}），经宿主排队器派发 Fresh 子代理执行。`
-      : 'AFK 切片已锁定验证接缝，经宿主排队器派发 Fresh 子代理执行。',
+    reason: '切片在顶层 Fresh 会话中按前沿顺序推进。',
   };
 }
 
