@@ -5,14 +5,7 @@ import type { CanvasComposerEntry } from './canvas-draft-actions.tsx';
 import { Icon } from './icons.tsx';
 import { openBranchDraft } from '../lib/canvas-branch-references.ts';
 import { openDshSession } from '../lib/host-bridge.ts';
-import { inheritedCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
 import { isWorkItemProjectionNode } from '../lib/phytory-projection.ts';
-import {
-  createLearningTrackApi,
-  isLearningTrackCanvasNode,
-  linkLearningTrackProvenanceEdge,
-  upsertLearningTrackCanvasNode,
-} from '../lib/phytory-teach-client.ts';
 
 const MENU_WIDTH = 220;
 const MENU_HEIGHT = 340;
@@ -205,58 +198,6 @@ export function NodeContextMenu({
               onClick={run(() => openPromotionPrompt(node.id), false)}
             >
               <Icon name="layers" /><span>显式升格为工作项…</span>
-            </button>
-          ) : null}
-          {node.data.kind !== 'frame' && !node.data.archived && !isLearningTrackCanvasNode(node) ? (
-            <button
-              type="button"
-              role="menuitem"
-              className="wb-menu-item"
-              data-workbench-menu-teach=""
-              onClick={run(() => {
-                const wb = useWorkbench.getState();
-                const wsId = wb.phytoryWorkspaceId
-                  ?? node.data.questionDraft?.workspaceId
-                  ?? (wb.projectId ? inheritedCanvasWorkspace(wb.projectId, [node.id], wb.nodes) : undefined)
-                  ?? null;
-                if (!wsId) {
-                  wb.openWorkspaceInitPrompt({
-                    command: 'teach',
-                    reason: '状态化学习工作区需要落盘到当前工作区的 .phytory/artifacts/learning/ 目录，请先绑定或初始化本地工作区。',
-                    pendingText: `/teach ${node.data.summary || node.data.question || ''}`.trim(),
-                    sourceNodeId: node.id,
-                  });
-                  return;
-                }
-                const title = (node.data.summary || node.data.question || node.data.topic || '专题概念学习').trim().slice(0, 42);
-                const sourceContext = `${node.data.question ?? ''}\n${node.data.response ?? ''}`.trim().slice(0, 600);
-                void createLearningTrackApi({
-                  workspaceId: wsId,
-                  title,
-                  mission: `围绕「${title}」按最近发展区逐步学懂核心概念，局部词表与根目录 GLOSSARY.md 保持隔离。`,
-                  sourceNodeId: node.id,
-                  sourceContext,
-                }).then((res) => {
-                  useWorkbench.setState((state) => {
-                    const nextNodes = upsertLearningTrackCanvasNode(state.nodes, res.track, node);
-                    const nextEdges = linkLearningTrackProvenanceEdge(state.edges, node.id, res.track.nodeId);
-                    return {
-                      nodes: nextNodes,
-                      edges: nextEdges,
-                      selectedId: res.track.nodeId,
-                      selectedIds: [res.track.nodeId],
-                      dirty: true,
-                      revision: state.revision + 1,
-                    };
-                  });
-                  window.dispatchEvent(new CustomEvent('wb-open-drawer', { detail: { nodeId: res.track.nodeId, tab: 'teach' } }));
-                  wb.notify('success', `已从当前节点派生状态化学习工作区「${res.track.title}」（非阻塞）。`);
-                }).catch((error) => {
-                  wb.notify('error', error instanceof Error ? error.message : String(error));
-                });
-              }, false)}
-            >
-              <Icon name="book" /><span>发起学习工作区（/teach）</span>
             </button>
           ) : null}
           {onOpenDrawer ? (

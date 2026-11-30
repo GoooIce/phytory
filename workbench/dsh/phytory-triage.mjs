@@ -20,7 +20,6 @@ import {
 } from './host-utils.mjs'
 import { rebuildPhytoryIndex } from './phytory-index.mjs'
 import {
-  deriveQuestionnaireFromTriage,
   finalizeTriageItem,
   intakeTriageItem,
   runTriageDeduplication,
@@ -119,18 +118,6 @@ export function createPhytoryTriageHandler(ctx, config = {}) {
         const result = await finalizeTriageItem(workspace.path, workItemId, body)
         const snapshot = await rebuildPhytoryIndex(workspace.path, workspaceId, { reclaimLeases: false })
         return send(res, 200, { ...result, snapshot })
-      }
-
-      // POST /questionnaire — One-click derive Discovery Questionnaire from needs-info triage item
-      if (req.method === 'POST' && subpath === '/questionnaire') {
-        const body = await readJsonBody(req)
-        const workspaceId = validateWorkspaceId(body.workspaceId)
-        const workItemId = typeof body.workItemId === 'string' ? body.workItemId.trim() : ''
-        if (!workItemId) fail(400, '缺少接诊单 workItemId')
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const result = await deriveQuestionnaireFromTriage(workspace.path, workItemId, body)
-        const snapshot = await rebuildPhytoryIndex(workspace.path, workspaceId, { reclaimLeases: false })
-        return send(res, 201, { ...result, snapshot })
       }
 
       // POST /transition — Exit transitions (implement, diagnosing-bugs, wayfinder, grill-with-docs)

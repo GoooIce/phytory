@@ -703,7 +703,7 @@ export function renderDiagnosticMarkdownBody(state) {
   }
   if (current.missingSeamFinding.recorded) {
     lines.push(`- 接缝缺失架构发现：${current.missingSeamFinding.summary}${current.missingSeamFinding.targetPath ? `（位置：\`${current.missingSeamFinding.targetPath}\`）` : ''}`)
-    lines.push('- 建议后续运行 `/improve-codebase-architecture` 补齐验证接缝。')
+    lines.push('- 建议后续补齐验证接缝，或拆立执行切片安排修复。')
   }
   if (current.regressionFix.status !== 'passed' && !current.missingSeamFinding.recorded) {
     lines.push('- 待完成红变绿回归检验或留档「接缝缺失架构发现」。')

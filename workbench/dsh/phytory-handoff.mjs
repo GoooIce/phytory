@@ -18,7 +18,7 @@ import {
   phytoryHandoffBasePath,
   renderHandoffMarkdown,
 } from '../../packages/workbench-protocols/src/phytory-handoff-contract.mjs'
-import { SLUG_RE, slugifyWorkItemTitle } from '../../packages/workbench-protocols/src/phytory-work-contract.mjs'
+import { slugifyWorkItemTitle } from '../../packages/workbench-protocols/src/phytory-work-contract.mjs'
 import {
   HostRouteError,
   failHostRoute as fail,
@@ -105,12 +105,11 @@ async function atomicWriteAbsoluteFile(targetPath, content) {
 }
 
 /**
- * Zero-disk-write `/wait-what`: reads root `GLOSSARY.md` and optional Learning Track local glossary
+ * Zero-disk-write `/wait-what`: reads root `GLOSSARY.md`
  * strictly read-only, never mutates `.phytory/` or creates canvas nodes.
  */
-export async function runWaitWhatReadOnly({ workspacePath = null, query = '', contextText = '', learningTrackSlug = null } = {}) {
+export async function runWaitWhatReadOnly({ workspacePath = null, query = '', contextText = '' } = {}) {
   let rootGlossaryMarkdown = ''
-  let localGlossaryMarkdown = ''
 
   if (workspacePath) {
     try {
@@ -121,33 +120,12 @@ export async function runWaitWhatReadOnly({ workspacePath = null, query = '', co
     } catch {
       rootGlossaryMarkdown = ''
     }
-
-    if (typeof learningTrackSlug === 'string' && SLUG_RE.test(learningTrackSlug.trim())) {
-      const slug = learningTrackSlug.trim()
-      const candidates = [
-        ['.phytory', 'artifacts', 'learning', slug, 'glossary.md'],
-        ['.phytory', 'artifacts', 'learning', slug, 'GLOSSARY.md'],
-      ]
-      for (const relParts of candidates) {
-        try {
-          const { targetPath } = await assertSafeWorkspacePath(workspacePath, relParts)
-          if (existsSync(targetPath)) {
-            localGlossaryMarkdown = await readFile(targetPath, 'utf8')
-            break
-          }
-        } catch {
-          // ignore unreadable candidate
-        }
-      }
-    }
   }
 
   return buildWaitWhatExplanation({
     query,
     contextText,
     rootGlossaryMarkdown,
-    localGlossaryMarkdown,
-    learningTrackSlug,
   })
 }
 
@@ -428,7 +406,6 @@ export function createPhytoryHandoffHandler(ctx, config = {}) {
           workspacePath: workspace?.path ?? null,
           query: typeof body.query === 'string' ? body.query : '',
           contextText: typeof body.contextText === 'string' ? body.contextText : '',
-          learningTrackSlug: typeof body.learningTrackSlug === 'string' ? body.learningTrackSlug : null,
         })
         return send(res, 200, { ok: true, ...result })
       }

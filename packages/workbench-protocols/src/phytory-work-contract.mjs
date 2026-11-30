@@ -37,10 +37,7 @@ export const EXECUTION_STATES = Object.freeze([
 
 export const ARTIFACT_CATEGORIES = Object.freeze([
   'deliveries',
-  'audits',
   'retros',
-  'learning',
-  'questionnaires',
   'wizards',
   'handoffs',
 ])
@@ -53,10 +50,7 @@ export const PHYTORY_TRUTH_DIRS = Object.freeze([
   'out-of-scope',
   'wiki',
   'artifacts/deliveries',
-  'artifacts/audits',
   'artifacts/retros',
-  'artifacts/learning',
-  'artifacts/questionnaires',
   'artifacts/wizards',
   'artifacts/handoffs',
   'artifacts/packs',

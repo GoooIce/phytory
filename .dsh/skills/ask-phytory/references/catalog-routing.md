@@ -17,15 +17,12 @@
 | `/implement-spec` | `user-only` | `work-item` (`spec`) | 按可执行前沿在双轨隔离环境中并发推进整框规格 |
 | `/diagnosing-bugs` | `user-only` | `work-item` (`diagnostic`) | 稳定复现变红、最小化、假说证伪与单变量探针排障 |
 | `/retro` | `user-only` | `methodology-thought` | 阶段结束后只读回溯脱敏日志，产出可勾选规范与确定性门禁提案 |
-| `/improve-codebase-architecture` | `user-only` | `methodology-thought` | 只读沙箱审计代码与分析管线结构退化，生成离线交互报告 |
-| `/setup-ts-deep-modules` | `user-only` | `methodology-thought` | 仅在工作区存在 TypeScript 信号时出现，配置深模块边界校验 |
-| `/teach` | `user-only` | `methodology-thought` | 建独立状态化学习工作区与离线课节，局部词表隔离于根词表 |
-| `/to-questionnaire` | `user-only` | `methodology-thought` | 向外部合作者或专家导出异步发现问卷，回收后显式升格 |
+| `/to-questionnaire` | `user-only` | `methodology-thought` | 纯 Markdown 提示词，在用户指定位置起草异步发现问卷，回收后人工显式升格为接诊单或决策票 |
 | `/wizard` | `user-only` | `methodology-thought` | 密钥零经手的桌面分步交互向导与脚本模板导出 |
 | `/wait-what` | `user-only` | `methodology-thought` | 原地白话讲清生词或机制，零落盘、不建节点 |
 | `/handoff` | `user-only` | `methodology-thought` | 生成脱敏交接信封（含跨工具便携交接），拉起 Fresh 会话或导出 |
 
-可组合内核（供上游编排技能按需调用，用户也可直接触发）：`/grilling`、`/domain-modeling`、`/research`、`/prototype`、`/tdd`、`/code-review`、`/pr`、`/codebase-design`、`/writing-for-agents`。
+可组合内核（供上游编排技能按需调用，用户也可直接触发）：`/grilling`、`/domain-modeling`、`/research`、`/prototype`、`/tdd`、`/code-review`、`/pr`、`/writing-for-agents`。
 
 ## 二、科研专项技能（Research Action Skills）
 

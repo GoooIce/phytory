@@ -62,22 +62,13 @@ export interface GlossaryTermEntry {
 }
 
 export interface WaitWhatMatchedTerm extends GlossaryTermEntry {
-  source: 'root-glossary' | 'learning-glossary'
-  differsFromRoot: boolean
-}
-
-export interface WaitWhatGlossaryDiff {
-  term: string
-  localDefinition: string
-  rootDefinition: string
+  source: 'root-glossary'
 }
 
 export interface WaitWhatExplanationResult {
   zeroDiskWrite: true
   zeroNewNode: true
-  learningTrackSlug: string | null
   matchedTerms: WaitWhatMatchedTerm[]
-  localDiffs: WaitWhatGlossaryDiff[]
   explanation: string
 }
 
@@ -92,6 +83,4 @@ export function buildWaitWhatExplanation(input?: {
   query?: string
   contextText?: string
   rootGlossaryMarkdown?: string
-  localGlossaryMarkdown?: string
-  learningTrackSlug?: string | null
 }): WaitWhatExplanationResult

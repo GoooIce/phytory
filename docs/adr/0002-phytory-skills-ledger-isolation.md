@@ -14,4 +14,4 @@ status: accepted
 ## Consequences
 
 - `human-ledger-core.mjs` 的 SQLite 表结构、`receipt` 防篡改算法及 `/api/human-records`、`/api/human-decisions` 线协议继续保持只读/回写兼容，仅专责领域包署名声明与假设裁定留痕。
-- 核心软件工程技能斜杠命令保持原名（如 `/tdd`、`/code-review`、`/pr`、`/diagnosing-bugs`、`/improve-codebase-architecture`、`/codebase-design`），仅更名含 `hl` 或绑定上游仓库的两个入口（`/ask-phytory`、`/init-workspace`）。
+- 核心软件工程技能斜杠命令保持原名（如 `/tdd`、`/code-review`、`/pr`、`/diagnosing-bugs`），仅更名含 `hl` 或绑定上游仓库的两个入口（`/ask-phytory`、`/init-workspace`）。*(2026-11 修订：通用架构审计技能 `/improve-codebase-architecture`、`/codebase-design` 及 `/setup-ts-deep-modules` 已从科研画布底座移除，不再纳入保留命令清单。)*

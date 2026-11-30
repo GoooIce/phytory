@@ -1,14 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  QUESTIONNAIRE_API_BASE,
-  QUESTIONNAIRE_STATUSES,
-  buildQuestionnaireMarkdown,
-  isValidQuestionnaireTransition,
-  parseQuestionnaireResponse,
-  validateQuestionnaireDraft,
-} from '../src/phytory-questionnaire-contract.mjs';
-import {
   WIZARD_API_BASE,
   WIZARD_SCHEMA_VERSION,
   WIZARD_SECRET_TARGETS,
@@ -19,67 +11,6 @@ import {
   sanitizeWizardResumeState,
   validateWizardDefinition,
 } from '../src/phytory-wizard-contract.mjs';
-
-test('questionnaire contract enforces drafted -> sent -> returned -> processed lifecycle and renders Markdown', () => {
-  assert.equal(QUESTIONNAIRE_API_BASE, '/thoughtdag/api/phytory/questionnaires');
-  assert.deepEqual(QUESTIONNAIRE_STATUSES, ['drafted', 'sent', 'returned', 'processed']);
-
-  assert.equal(isValidQuestionnaireTransition('drafted', 'sent'), true);
-  assert.equal(isValidQuestionnaireTransition('sent', 'returned'), true);
-  assert.equal(isValidQuestionnaireTransition('returned', 'processed'), true);
-  assert.equal(isValidQuestionnaireTransition('drafted', 'processed'), false);
-  assert.equal(isValidQuestionnaireTransition('processed', 'drafted'), false);
-
-  const valid = validateQuestionnaireDraft({
-    title: '实验批次异常原因征询',
-    recipient: '王老师（质谱平台）',
-    goal: '确认 2026-09 批次漂移是否来自进样针更换',
-    workItemId: 'tri-abc123',
-    workItemKind: 'triage',
-    questions: [
-      { id: 'q1', prompt: '该批次进样针是否在 9 月 12 日前更换过？', required: true },
-      { id: 'q2', prompt: '是否有同日 QC 样本可供对照？', required: false },
-    ],
-  });
-  assert.equal(valid.ok, true);
-
-  const md = buildQuestionnaireMarkdown(valid.value);
-  assert.match(md, /status: drafted/);
-  assert.match(md, /work_item_id: tri-abc123/);
-  assert.match(md, /王老师（质谱平台）/);
-  assert.match(md, /Q1\./);
-  assert.match(md, /Q2\./);
-});
-
-test('parseQuestionnaireResponse extracts confirmed facts and unanswered gaps without mutating work items', () => {
-  const questions = [
-    { id: 'q1', prompt: '该批次进样针是否在 9 月 12 日前更换过？', required: true },
-    { id: 'q2', prompt: '是否有同日 QC 样本可供对照？', required: true },
-    { id: 'q3', prompt: '内标浓度是否调整过？', required: false },
-  ];
-  const rawReply = [
-    'Q1: 是的，9 月 10 日更换了新批次进样针，编号 NJ-2026-09。',
-    'Q2: 待确认',
-    'Q3: 未调整，保持 10 uM。',
-  ].join('\n');
-
-  const parsed = parseQuestionnaireResponse({
-    questions,
-    responseText: rawReply,
-    workItemId: 'dec-norm01',
-    workItemKind: 'decision',
-    recipient: '质谱平台负责人',
-  });
-
-  assert.equal(parsed.facts.length, 2);
-  assert.equal(parsed.facts[0].questionId, 'q1');
-  assert.match(parsed.facts[0].summary, /NJ-2026-09/);
-  assert.equal(parsed.facts[1].questionId, 'q3');
-  assert.equal(parsed.gaps.length, 1);
-  assert.equal(parsed.gaps[0].questionId, 'q2');
-  assert.ok(parsed.promotionProposals.some((p) => p.action === 'decision_backfill'));
-  assert.ok(parsed.promotionProposals.some((p) => p.action === 'wiki_append'));
-});
 
 test('wizard contract rejects any plaintext secret fields in agent-authored step definitions', () => {
   assert.equal(WIZARD_SCHEMA_VERSION, 'phytory-wizard/1');

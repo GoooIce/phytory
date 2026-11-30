@@ -86,7 +86,7 @@ test('three-domain state machine enforces strict domain boundaries', () => {
   assert.equal(PHYTORY_WORK_SCHEMA_VERSION, 1)
   assert.equal(PHYTORY_WORK_API_BASE, '/thoughtdag/api/phytory')
   assert.match(PHYTORY_GITIGNORE_CONTENT, /^runtime\/$/m)
-  assert.equal(ARTIFACT_CATEGORIES.length, 7)
+  assert.deepEqual(ARTIFACT_CATEGORIES, ['deliveries', 'retros', 'wizards', 'handoffs'])
 
   assert.equal(getWorkItemDomain('effort'), 'planning')
   assert.equal(getWorkItemDomain('decision'), 'planning')

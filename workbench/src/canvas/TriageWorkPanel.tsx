@@ -19,7 +19,6 @@ import { NODE_WIDTH } from '../lib/graph.ts';
 import { inheritedCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
 import {
   analyzeTriageApi,
-  deriveTriageQuestionnaireApi,
   finalizeTriageApi,
   transitionTriageExitApi,
   type TriageAnalysisResponse,
@@ -171,7 +170,6 @@ export function TriageWorkPanel({
   const phytoryWorkspaceId = useWorkbench((s) => s.phytoryWorkspaceId);
   const applyPhytorySnapshot = useWorkbench((s) => s.applyPhytorySnapshot);
   const addProvenanceEdge = useWorkbench((s) => s.addProvenanceEdge);
-  const pinArtifactToCanvas = useWorkbench((s) => s.pinArtifactToCanvas);
   const select = useWorkbench((s) => s.select);
   const focusNode = useWorkbench((s) => s.focusNode);
   const notify = useWorkbench((s) => s.notify);
@@ -325,22 +323,17 @@ export function TriageWorkPanel({
     }
   };
 
-  const handleDeriveQuestionnaire = async () => {
-    if (!phytoryWorkspaceId || readOnly) return;
-    setTransitioning('questionnaire');
-    try {
-      const res = await deriveTriageQuestionnaireApi(phytoryWorkspaceId, {
-        workItemId: item.id,
-        confirmedFacts: parsedNotes.confirmedFacts,
-        openQuestions: parsedNotes.openQuestions,
-      });
-      applyPhytorySnapshot(res.snapshot);
-      pinArtifactToCanvas(res.artifact, nodeId);
-      notify('success', `已派生发现问卷：${res.artifact.relativePath}`);
-    } catch (error) {
-      notify('error', error instanceof Error ? error.message : String(error));
-    } finally {
-      setTransitioning(null);
+  const handleDeriveQuestionnaire = () => {
+    if (readOnly) return;
+    const draft = buildTriageExitThoughtDraft({
+      skill: 'to-questionnaire',
+      triageItemId: item.id,
+      triageTitle: item.title,
+      triagePath: item.relativePath,
+      prefillPrompt: '/to-questionnaire 根据接诊单中的已确认事实与待补充问题，在用户指定位置起草异步 Markdown 征询单。',
+    });
+    if (spawnThoughtWithProvenance(nodeId, draft)) {
+      notify('info', '已创建发现问卷提示词草稿，可补充收件人与保存位置后发送');
     }
   };
 
@@ -510,7 +503,7 @@ export function TriageWorkPanel({
               disabled={transitioning !== null}
               onClick={() => { void handleDeriveQuestionnaire(); }}
             >
-              {transitioning === 'questionnaire' ? '派生中…' : '派生发现问卷'}
+              起草发现问卷提示词
             </button>
           ) : null}
 

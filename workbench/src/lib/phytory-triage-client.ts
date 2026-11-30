@@ -13,7 +13,6 @@ import {
   type TriageWontfixReason,
 } from '../../../packages/workbench-protocols/src/phytory-triage-contract.mjs';
 import type {
-  CollaborationArtifactRecord,
   PhytoryWorkspaceSnapshot,
   TriageState,
   WorkItemRecord,
@@ -107,24 +106,6 @@ export async function finalizeTriageApi(
   input: TriageFinalizeInput,
 ): Promise<TriageFinalizeResponse> {
   return postTriageJson<TriageFinalizeResponse>('/finalize', { workspaceId, ...input });
-}
-
-export interface TriageQuestionnaireResponse {
-  triageItem: WorkItemRecord;
-  artifact: CollaborationArtifactRecord;
-  snapshot: PhytoryWorkspaceSnapshot;
-}
-
-export async function deriveTriageQuestionnaireApi(
-  workspaceId: string,
-  input: {
-    workItemId: string;
-    title?: string;
-    confirmedFacts?: string[];
-    openQuestions?: string[];
-  },
-): Promise<TriageQuestionnaireResponse> {
-  return postTriageJson<TriageQuestionnaireResponse>('/questionnaire', { workspaceId, ...input });
 }
 
 export interface TriageTransitionResponse {

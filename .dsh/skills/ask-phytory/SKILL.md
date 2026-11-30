@@ -22,6 +22,5 @@ user-invocable: true
 
 ## 红线边界
 
-- 绝不替用户静默调用 `user-only` 技能（例如 `/lit-review`、`/paper-plot`、`/paper-draft`、`/paper-review`、`/improve-codebase-architecture`）。
-- 仅在工作区存在 TypeScript 工程信号时才推荐 `/setup-ts-deep-modules`。
+- 绝不替用户静默调用 `user-only` 技能（例如 `/lit-review`、`/paper-plot`、`/paper-draft`、`/paper-review`）。
 - 严禁写入 `/api/human-records` 或 `/api/human-decisions` 账本。

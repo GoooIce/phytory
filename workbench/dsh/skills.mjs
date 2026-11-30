@@ -4,12 +4,12 @@
  * Serves:
  *   - `GET  /thoughtdag/api/skills?workspaceId=<id>&sessionId=<id>`
  *       Returns metadata-enriched discovered skills, the visible full Phytory Skills catalog
- *       (28 methodology + 5 research-action + domain extensions), and detected workspace signals.
+ *       (24 methodology + 5 research-action + domain extensions), and detected workspace signals.
  *   - `POST /thoughtdag/api/skills/check-invocation`
  *       Enforces the `user-only` redline so other skills or subagents cannot silently invoke
  *       user-only skills.
  */
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   assertSkillInvocationAllowed,
@@ -30,8 +30,7 @@ const ALLOWED_QUERY_KEYS = new Set(['workspaceId', 'sessionId'])
 const MAX_JSON_BODY = 64 * 1024
 
 /**
- * Detect lightweight workspace capability signals (e.g. `typescript`, `git`) used
- * to gate conditional skills such as `setup-ts-deep-modules`.
+ * Detect whether the workspace is backed by Git.
  */
 export function detectWorkspaceSignals(cwd) {
   if (typeof cwd !== 'string' || !cwd.trim()) return []
@@ -39,24 +38,6 @@ export function detectWorkspaceSignals(cwd) {
   try {
     if (existsSync(join(cwd, '.git'))) {
       signals.push('git')
-    }
-    let hasTs = existsSync(join(cwd, 'tsconfig.json'))
-      || existsSync(join(cwd, 'tsconfig.base.json'))
-      || existsSync(join(cwd, 'workbench', 'tsconfig.json'))
-    if (!hasTs) {
-      const pkgPath = join(cwd, 'package.json')
-      if (existsSync(pkgPath)) {
-        try {
-          const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
-          const deps = { ...(pkg?.dependencies ?? {}), ...(pkg?.devDependencies ?? {}) }
-          if (typeof deps.typescript === 'string' || typeof deps['@types/node'] === 'string') {
-            hasTs = true
-          }
-        } catch { /* ignore unreadable package.json */ }
-      }
-    }
-    if (hasTs) {
-      signals.push('typescript')
     }
   } catch { /* non-existent or unreadable cwd */ }
   return signals

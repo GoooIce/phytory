@@ -1,4 +1,4 @@
-/* Dedicated styles for /to-questionnaire Discovery Questionnaire Panel & /wizard Human Wizard Drawer (Ticket #47) */
+/* Dedicated styles for /wizard Human Wizard Drawer (Ticket #47) */
 
 .wb-collab-drawer {
   position: fixed;
@@ -113,35 +113,6 @@
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-}
-
-.wb-collab-pipeline {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.wb-collab-stage {
-  font-size: 11px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid #e7e5e4;
-  background: #f5f5f4;
-  color: #78716c;
-}
-
-.wb-collab-stage.is-active {
-  border-color: #6d28d9;
-  background: #f5f3ff;
-  color: #5b21b6;
-  font-weight: 600;
-}
-
-.wb-collab-stage.is-done {
-  border-color: #059669;
-  background: #ecfdf5;
-  color: #047857;
 }
 
 .wb-collab-pill {
@@ -261,37 +232,4 @@
   font-weight: 600;
   font-size: 13px;
   color: #1c1917;
-}
-
-.wb-work-collab-bar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  margin-top: 4px;
-}
-
-.wb-work-q-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid #ddd6fe;
-  background: #f5f3ff;
-  color: #5b21b6;
-  cursor: pointer;
-}
-
-.wb-work-q-chip[data-q-status='returned'] {
-  border-color: #fde68a;
-  background: #fffbeb;
-  color: #92400e;
-}
-
-.wb-work-q-chip[data-q-status='processed'] {
-  border-color: #a7f3d0;
-  background: #ecfdf5;
-  color: #065f46;
 }

@@ -4,7 +4,6 @@ import {
   buildTriageExitThoughtDraft,
   buildTriageIntakeThoughtDraft,
   evaluateManualTriageStateOverride,
-  isPromotableQuestionnaireArtifact,
   parseTriageNotesFromBody,
 } from './phytory-triage-flow.ts';
 
@@ -91,31 +90,4 @@ test('buildTriageExitThoughtDraft and buildTriageIntakeThoughtDraft build prefil
   assert.equal(intakeDraft.skill, 'triage');
   assert.match(intakeDraft.question, /^\/triage\b/);
   assert.match(intakeDraft.question, /tri-1002/);
-});
-
-test('isPromotableQuestionnaireArtifact detects discovery questionnaires cleanly', () => {
-  assert.equal(
-    isPromotableQuestionnaireArtifact({
-      id: 'art:123',
-      category: 'questionnaires',
-      packId: null,
-      title: '发现问卷：批次口径',
-      relativePath: '.phytory/artifacts/questionnaires/01-batch.md',
-      workItemIds: ['tri-1001'],
-      mtimeMs: 1,
-    }),
-    true,
-  );
-  assert.equal(
-    isPromotableQuestionnaireArtifact({
-      id: 'art:456',
-      category: 'handoffs',
-      packId: null,
-      title: '上下文指针',
-      relativePath: '.phytory/artifacts/handoffs/01-ptr.md',
-      workItemIds: [],
-      mtimeMs: 1,
-    }),
-    false,
-  );
 });

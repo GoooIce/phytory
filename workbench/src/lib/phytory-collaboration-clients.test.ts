@@ -1,32 +1,26 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  QUESTIONNAIRE_STATUS_LABELS,
-  buildInterviewQuestionsFromLines,
-} from './phytory-questionnaire-client.ts';
-import {
   computeWizardStepStates,
   isBoundaryConfirmError,
   isEnvGitignoreBlockedError,
 } from './phytory-wizard-client.ts';
 import { PhytoryApiError } from './phytory-work-client.ts';
+import { openPhytoryWizardDrawer, usePhytoryCollabUi } from './phytory-collab-ui-store.ts';
 
-test('questionnaire client helpers format status labels and parse interview lines', () => {
-  assert.equal(QUESTIONNAIRE_STATUS_LABELS.drafted, '已起草');
-  assert.equal(QUESTIONNAIRE_STATUS_LABELS.sent, '已发出');
-  assert.equal(QUESTIONNAIRE_STATUS_LABELS.returned, '已回收');
-  assert.equal(QUESTIONNAIRE_STATUS_LABELS.processed, '已升格');
-
-  const qs = buildInterviewQuestionsFromLines([
-    '1. 进样针是否在 9 月 10 日更换过？',
-    '2. 是否有同日 QC 图谱？（选填）',
-    '',
-  ].join('\n'));
-  assert.equal(qs.length, 2);
-  assert.equal(qs[0].id, 'q1');
-  assert.equal(qs[0].required, true);
-  assert.equal(qs[1].id, 'q2');
-  assert.equal(qs[1].required, false);
+test('wizard drawer opens, switches targets, and clears transient state on close', () => {
+  const first = { workItemId: 'spc-001', workItemTitle: '外部配置' };
+  const second = { slug: 'resume-setup' };
+  try {
+    openPhytoryWizardDrawer(first);
+    assert.deepEqual(usePhytoryCollabUi.getState().wizardTarget, first);
+    usePhytoryCollabUi.getState().openWizardDrawer(second);
+    assert.deepEqual(usePhytoryCollabUi.getState().wizardTarget, second);
+    usePhytoryCollabUi.getState().closeWizardDrawer();
+    assert.equal(usePhytoryCollabUi.getState().wizardTarget, null);
+  } finally {
+    usePhytoryCollabUi.getState().closeWizardDrawer();
+  }
 });
 
 test('wizard client computes auto-skipped steps from live probes and detects gate errors', () => {

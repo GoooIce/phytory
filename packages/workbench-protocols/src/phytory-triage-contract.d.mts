@@ -126,10 +126,3 @@ export function buildTriageClosureNoteMarkdown(input?: {
   summary?: string;
   recordedAt?: string;
 }): string;
-export function buildDiscoveryQuestionnaireMarkdown(input?: {
-  triageItem?: { id?: string; title?: string; relativePath?: string };
-  title?: string;
-  confirmedFacts?: string[];
-  openQuestions?: string[];
-  createdAt?: string;
-}): string;

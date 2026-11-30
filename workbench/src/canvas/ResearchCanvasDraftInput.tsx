@@ -47,16 +47,6 @@ import {
   detectDirectHandoffOrWaitWhatCommand,
   requestWaitWhat,
 } from '../lib/phytory-handoff-client.ts';
-import {
-  createLearningTrackApi,
-  detectDirectTeachCommand,
-  linkLearningTrackProvenanceEdge,
-  upsertLearningTrackCanvasNode,
-} from '../lib/phytory-teach-client.ts';
-import {
-  buildArchAuditNodeDataPatch,
-  detectArchAuditSlashIntent,
-} from '../lib/phytory-arch-audit-flow.ts';
 import type { DshPresetOption, DshSkillOption, HostModel } from '../lib/host-bridge.ts';
 
 type SkillFetchStatus = 'idle' | 'loading' | 'ok' | 'unavailable';
@@ -408,7 +398,6 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
           workspaceId: effectiveWsId ?? null,
           query: directCmd.arg || targetNode?.data.question || contextText.slice(0, 120),
           contextText,
-          learningTrackSlug: targetNode?.data.learningTrackSlug ?? null,
         });
         if (parentId && targetNode && targetNode.id === parentId) {
           wbState.updateNodeData(parentId, { waitWhatResult: result }, false);
@@ -458,105 +447,6 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
       } finally {
         flight.current = false; setBusy(false);
       }
-      return;
-    }
-
-    // `/teach`: spawns an independent non-blocking Stateful Learning Workspace under `.phytory/artifacts/learning/<slug>/`
-    // linked via a non-blocking `provenance` edge from the triggering node (never enters blocking DAG).
-    const teachCmd = detectDirectTeachCommand(text);
-    if (teachCmd) {
-      const initGate = detectWorkspaceInitGateTrigger(
-        text,
-        effectiveWsId,
-        wbState.phytorySnapshot?.initialized === true && wbState.phytorySnapshot.workspaceId === effectiveWsId,
-      );
-      if (initGate.required && initGate.command && initGate.reason) {
-        wbState.openWorkspaceInitPrompt({
-          command: initGate.command,
-          reason: initGate.reason,
-          pendingText: text,
-          sourceNodeId: nodeId,
-        });
-        return;
-      }
-      if (effectiveWsId) {
-        flight.current = true; setBusy(true); setError(null);
-        try {
-          const parentSourceId = draft.branchParentNodeId ?? draft.sourceNodeIds[0] ?? null;
-          const sourceNode = (parentSourceId ? wbState.nodes.find((n) => n.id === parentSourceId) : null)
-            ?? wbState.nodes.find((n) => n.id === nodeId)
-            ?? null;
-          const title = teachCmd.arg
-            || sourceNode?.data.summary?.trim()
-            || sourceNode?.data.question?.trim().slice(0, 36)
-            || '专题概念学习';
-          const sourceContext = sourceNode
-            ? `${sourceNode.data.question ?? ''}\n${sourceNode.data.response ?? ''}`.trim().slice(0, 600)
-            : '';
-          const res = await createLearningTrackApi({
-            workspaceId: effectiveWsId,
-            title,
-            mission: `围绕「${title}」按最近发展区逐步学懂核心概念，局部词表与项目根目录 GLOSSARY.md 保持隔离。`,
-            sourceNodeId: sourceNode?.id ?? null,
-            sourceContext,
-          });
-          useWorkbench.setState((state) => {
-            const baseNodes = parentSourceId && sourceNode?.id === parentSourceId
-              ? state.nodes.filter((n) => n.id !== nodeId)
-              : state.nodes;
-            const baseEdges = parentSourceId && sourceNode?.id === parentSourceId
-              ? state.edges.filter((e) => e.source !== nodeId && e.target !== nodeId)
-              : state.edges;
-            const nextNodes = upsertLearningTrackCanvasNode(baseNodes, res.track, sourceNode);
-            const nextEdges = linkLearningTrackProvenanceEdge(baseEdges, sourceNode?.id ?? null, res.track.nodeId);
-            return {
-              nodes: nextNodes,
-              edges: nextEdges,
-              selectedId: res.track.nodeId,
-              selectedIds: [res.track.nodeId],
-              dirty: true,
-              revision: state.revision + 1,
-            };
-          });
-          window.dispatchEvent(new CustomEvent('wb-open-drawer', { detail: { nodeId: res.track.nodeId, tab: 'teach' } }));
-          wbState.notify('success', `已创建状态化学习工作区「${res.track.title}」（${res.track.rootRelativePath}/，非阻塞且词表隔离）。`);
-        } catch (caught) {
-          setError(caught instanceof Error ? caught.message : String(caught));
-        } finally {
-          flight.current = false; setBusy(false);
-        }
-        return;
-      }
-    }
-
-    // `/improve-codebase-architecture` & `/setup-ts-deep-modules`: route directly into `<ArchAuditPanel>`
-    const archAuditIntent = detectArchAuditSlashIntent(text);
-    if (archAuditIntent) {
-      const initGate = detectWorkspaceInitGateTrigger(
-        text,
-        effectiveWsId,
-        wbState.phytorySnapshot?.initialized === true && wbState.phytorySnapshot.workspaceId === effectiveWsId,
-      );
-      if (initGate.required && initGate.command && initGate.reason) {
-        wbState.openWorkspaceInitPrompt({
-          command: initGate.command,
-          reason: initGate.reason,
-          pendingText: text,
-          sourceNodeId: nodeId,
-        });
-        return;
-      }
-      const patch = buildArchAuditNodeDataPatch({ text, intent: archAuditIntent });
-      wbState.updateNodeData(nodeId, patch, false);
-      wbState.select(nodeId);
-      wbState.focusNode(nodeId);
-      window.dispatchEvent(new CustomEvent('wb-open-drawer', { detail: { nodeId, tab: 'audit' } }));
-      wbState.notify(
-        'success',
-        archAuditIntent === 'setup-ts'
-          ? '已打开 TS 深模块边界约束面板（/setup-ts-deep-modules）。'
-          : '已打开离线架构深化审计面板（/improve-codebase-architecture）。',
-      );
       return;
     }
 

@@ -313,7 +313,7 @@ export function parseHandoffMarkdown(markdown) {
 }
 
 /**
- * Parse root `GLOSSARY.md` or local Learning Track glossary Markdown into structured entries.
+ * Parse root `GLOSSARY.md` Markdown into structured entries.
  */
 export function parseGlossaryMarkdown(markdown) {
   if (typeof markdown !== 'string' || !markdown.trim()) return []
@@ -382,59 +382,16 @@ function termAppearsInHaystack(entry, haystackLower) {
 
 /**
  * Zero-side-effect `/wait-what` plain Chinese explanation generator aligned with
- * root `GLOSSARY.md` and (inside a Learning Track) local learning glossary + diff callouts.
+ * root `GLOSSARY.md`.
  */
 export function buildWaitWhatExplanation(input = {}) {
   const query = typeof input.query === 'string' ? input.query.trim() : ''
   const contextText = typeof input.contextText === 'string' ? input.contextText.trim() : ''
-  const learningTrackSlug = typeof input.learningTrackSlug === 'string' && input.learningTrackSlug.trim()
-    ? input.learningTrackSlug.trim()
-    : null
-
   const rootEntries = parseGlossaryMarkdown(input.rootGlossaryMarkdown ?? '')
-  const localEntries = learningTrackSlug ? parseGlossaryMarkdown(input.localGlossaryMarkdown ?? '') : []
 
   const haystackLower = `${query}\n${contextText}`.toLowerCase()
-  const rootByKey = new Map()
-  for (const entry of rootEntries) {
-    rootByKey.set(normalizeTermKey(entry.termZh), entry)
-    if (entry.termEn) rootByKey.set(normalizeTermKey(entry.termEn), entry)
-  }
-
   const matchedTerms = []
-  const localDiffs = []
   const seenKeys = new Set()
-
-  // Inside a Learning Track, local learning glossary takes precedence; explicitly flag diffs vs root GLOSSARY.md.
-  for (const localEntry of localEntries) {
-    if (!termAppearsInHaystack(localEntry, haystackLower)) continue
-    const key = normalizeTermKey(localEntry.termZh || localEntry.termEn)
-    if (seenKeys.has(key)) continue
-    seenKeys.add(key)
-
-    const rootMatch = rootByKey.get(normalizeTermKey(localEntry.termZh))
-      ?? (localEntry.termEn ? rootByKey.get(normalizeTermKey(localEntry.termEn)) : undefined)
-      ?? null
-    const differsFromRoot = Boolean(rootMatch && rootMatch.definition !== localEntry.definition)
-
-    matchedTerms.push({
-      termZh: localEntry.termZh,
-      termEn: localEntry.termEn,
-      label: localEntry.label,
-      definition: localEntry.definition,
-      avoid: localEntry.avoid,
-      source: 'learning-glossary',
-      differsFromRoot,
-    })
-
-    if (differsFromRoot && rootMatch) {
-      localDiffs.push({
-        term: localEntry.termZh || localEntry.label,
-        localDefinition: localEntry.definition,
-        rootDefinition: rootMatch.definition,
-      })
-    }
-  }
 
   for (const rootEntry of rootEntries) {
     if (!termAppearsInHaystack(rootEntry, haystackLower)) continue
@@ -448,35 +405,24 @@ export function buildWaitWhatExplanation(input = {}) {
       definition: rootEntry.definition,
       avoid: rootEntry.avoid,
       source: 'root-glossary',
-      differsFromRoot: false,
     })
   }
 
   const paragraphs = []
   if (matchedTerms.length > 0) {
     paragraphs.push(
-      learningTrackSlug
-        ? `当前在状态化学习工作区「${learningTrackSlug}」里，优先按局部学习词表用白话说明涉及的概念：`
-        : '按当前工作区 `GLOSSARY.md` 的术语口径，用白话把上下文里的概念拆开讲清楚：',
+      '按当前工作区 `GLOSSARY.md` 的术语口径，用白话把上下文里的概念拆开讲清楚：',
     )
     for (const item of matchedTerms) {
       const display = item.termEn ? `${item.termZh}（${item.termEn}）` : item.termZh
       const avoidNote = item.avoid.length > 0 ? `；日常沟通里不要混叫成 ${item.avoid.join(' / ')}` : ''
       paragraphs.push(`- **${display}**：${item.definition}${avoidNote}。`)
     }
-    if (localDiffs.length > 0) {
-      paragraphs.push('')
-      paragraphs.push('**局部学习词表与项目术语表（`GLOSSARY.md`）的差异**：')
-      for (const diff of localDiffs) {
-        paragraphs.push(`- **${diff.term}**：当前学习工作区按「${diff.localDefinition}」理解；项目根目录 ` +
-          `\`GLOSSARY.md\` 的定义是「${diff.rootDefinition}」。等确认概念相通后，再决定是否升格入项目术语表。`)
-      }
-    }
   } else {
     const target = query || (contextText ? contextText.slice(0, 80) : '这段回复')
     paragraphs.push(
       `这段内容（${target}）在当前 ` +
-      `${learningTrackSlug ? '局部学习词表和项目 `GLOSSARY.md`' : '项目 `GLOSSARY.md`'} 里没有单独登记的专有词条。` +
+      '项目 `GLOSSARY.md` 里没有单独登记的专有词条。' +
       '你可以继续贴出具体想拆解的英文词或句子，我会留在当前会话里直接用白话解释，不会新建画布节点，也不会改动工作区文件。',
     )
   }
@@ -484,9 +430,7 @@ export function buildWaitWhatExplanation(input = {}) {
   return {
     zeroDiskWrite: true,
     zeroNewNode: true,
-    learningTrackSlug,
     matchedTerms,
-    localDiffs,
     explanation: paragraphs.join('\n'),
   }
 }

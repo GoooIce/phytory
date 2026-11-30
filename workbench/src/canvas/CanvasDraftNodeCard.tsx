@@ -12,8 +12,6 @@ import { Icon } from './icons.tsx';
 import { ResearchCanvasDraftInput } from './ResearchCanvasDraftInput.tsx';
 import { WaitWhatInlineBox } from './WaitWhatInlineBox.tsx';
 import { HandoffPanel } from './HandoffPanel.tsx';
-import { ArchAuditPanel } from './ArchAuditPanel.tsx';
-import { shouldShowArchAuditPanel } from '../lib/phytory-arch-audit-flow.ts';
 import { FrozenTableCitationsView, ResearchSubmissionSnapshotView } from './ResearchSubmissionSnapshot.tsx';
 import { isInlineThoughtDraft } from '../lib/canvas-branch-references.ts';
 import { inspectCanvasDraft } from '../lib/canvas-drafts.ts';
@@ -196,7 +194,6 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
             result={data.waitWhatResult}
             contextText={draft.branchDraftText ?? draft.question ?? ''}
             workspaceId={useWorkbench.getState().phytoryWorkspaceId}
-            learningTrackSlug={data.learningTrackSlug ?? null}
             onClose={() => useWorkbench.getState().updateNodeData(id, { waitWhatResult: undefined }, false)}
           />
         ) : null}
@@ -207,18 +204,6 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
             markdown={data.handoffMarkdown}
             workspaceId={useWorkbench.getState().phytoryWorkspaceId}
             onClose={() => useWorkbench.getState().updateNodeData(id, { handoffPacket: undefined, handoffMarkdown: undefined }, false)}
-          />
-        ) : null}
-        {!data.sandboxPin && shouldShowArchAuditPanel(data) ? (
-          <ArchAuditPanel
-            nodeId={id}
-            workspaceId={draft.workspaceId ?? useWorkbench.getState().phytoryWorkspaceId ?? null}
-            archAudit={data.archAudit}
-            variant="compact"
-            onOpenDrawer={() => {
-              useWorkbench.getState().select(id);
-              window.dispatchEvent(new CustomEvent('wb-open-drawer', { detail: { nodeId: id, tab: 'audit' } }));
-            }}
           />
         ) : null}
         {usedSummary?.caption ? (

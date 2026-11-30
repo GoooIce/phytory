@@ -16,7 +16,6 @@ import type { WorkItemRecord } from '../../../../packages/workbench-protocols/sr
 import { NODE_WIDTH } from '../../lib/graph.ts';
 import { inheritedCanvasWorkspace } from '../../lib/canvas-workspace-selection.ts';
 import {
-  buildArchitectureAuditJumpPrompt,
   buildDiagnosticSideThoughtPrompt,
   performPhytoryDiagnosticAction,
   sanitizeDiagnosticDisplayText,
@@ -46,7 +45,6 @@ function spawnDiagnosticRightThoughtNode(options: {
   summary: string;
   topic: string;
   draftSkill?: string;
-  openAsAuditNode?: boolean;
   edgeRole: 'thought' | 'provenance';
   edgePrefix: string;
 }): string | null {
@@ -104,27 +102,23 @@ function spawnDiagnosticRightThoughtNode(options: {
       ...(options.draftSkill ? { draftSkill: options.draftSkill } : {}),
       dshPreset: source.data.dshPreset ?? 'standard',
       dshModel: source.data.dshModel,
-      ...(options.openAsAuditNode
-        ? {}
-        : {
-            dshTurnState: 'draft' as const,
-            questionDraft: {
-              version: 1 as const,
-              requestId: newId,
-              projectId,
-              composition: { mode: 'entity' as const, condition: 'ln' as const, direction: 'both' as const, datasetVersion: null },
-              question: options.prompt,
-              branchDraftText: options.prompt,
-              intent: 'branch' as const,
-              branchParentNodeId: options.sourceNodeId,
-              sourceNodeIds: [options.sourceNodeId],
-              sourceSnapshots: [],
-              contextText: options.prompt,
-              ...(workspaceId ? { workspaceId } : {}),
-              createdAt: now,
-              updatedAt: now,
-            },
-          }),
+      dshTurnState: 'draft' as const,
+      questionDraft: {
+        version: 1 as const,
+        requestId: newId,
+        projectId,
+        composition: { mode: 'entity' as const, condition: 'ln' as const, direction: 'both' as const, datasetVersion: null },
+        question: options.prompt,
+        branchDraftText: options.prompt,
+        intent: 'branch' as const,
+        branchParentNodeId: options.sourceNodeId,
+        sourceNodeIds: [options.sourceNodeId],
+        sourceSnapshots: [],
+        contextText: options.prompt,
+        ...(workspaceId ? { workspaceId } : {}),
+        createdAt: now,
+        updatedAt: now,
+      },
     },
   };
 
@@ -147,7 +141,7 @@ function spawnDiagnosticRightThoughtNode(options: {
     dirty: true,
     revision: current.revision + 1,
   }));
-  useWorkbench.getState().focusNode(newId, options.openAsAuditNode ? undefined : { draftInput: true });
+  useWorkbench.getState().focusNode(newId, { draftInput: true });
   return newId;
 }
 
@@ -390,32 +384,8 @@ export function DiagnosticLoopCard({
         summary: seamSummary,
         targetPath: seamTargetPath,
       },
-      '已留档「接缝缺失架构发现」，可一键转入架构审计',
+      '已留档「接缝缺失架构发现」，可后续补齐验证接缝或拆立执行切片',
     );
-  };
-
-  const handleJumpArchitectureAudit = () => {
-    const prompt = buildArchitectureAuditJumpPrompt({
-      workItemId: item.id,
-      relativePath: item.relativePath,
-      title: item.title,
-      summary: diag.missingSeamFinding.summary || seamSummary || '该排查链路缺少独立验证接缝，需要评估结构深化。',
-      targetPath: diag.missingSeamFinding.targetPath || seamTargetPath || undefined,
-    });
-    const spawned = spawnDiagnosticRightThoughtNode({
-      sourceNodeId: nodeId,
-      prompt,
-      summary: `架构审计（源自 ${item.id} 接缝缺失发现）`,
-      topic: '/improve-codebase-architecture',
-      draftSkill: 'improve-codebase-architecture',
-      openAsAuditNode: true,
-      edgeRole: 'provenance',
-      edgePrefix: 'diag-audit',
-    });
-    if (spawned) {
-      window.dispatchEvent(new CustomEvent('wb-open-drawer', { detail: { nodeId: spawned, tab: 'audit' } }));
-      notify('success', '已在右侧打开 /improve-codebase-architecture 架构审计面板并连出溯源引用边');
-    }
   };
 
   const handlePullSideThought = () => {
@@ -1024,7 +994,7 @@ export function DiagnosticLoopCard({
           ) : (
             <div className="wb-diag-form">
               <p className="wb-diag-hint">
-                如果确认代码或科研管线缺少可复用的验证接缝，不要写凑数的浅层假测试；在此如实留档并一键转入架构审计。
+                如果确认代码或科研管线缺少可复用的验证接缝，在此如实留档，后续补齐验证接缝或拆立执行切片。
               </p>
               {diag.missingSeamFinding.recorded ? (
                 <div className="wb-diag-banner is-warn" data-diag-seam-recorded="">
@@ -1061,15 +1031,6 @@ export function DiagnosticLoopCard({
                     留档接缝缺失发现
                   </button>
                 ) : null}
-                <button
-                  type="button"
-                  className="wb-toolbar-btn wb-toolbar-btn--primary"
-                  data-diag-jump-arch-audit={item.id}
-                  disabled={readOnly}
-                  onClick={handleJumpArchitectureAudit}
-                >
-                  转架构审计 (/improve-codebase-architecture)
-                </button>
               </div>
               {!readOnly && phase5Ready ? (
                 <div className="wb-diag-actions">

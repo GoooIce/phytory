@@ -79,37 +79,25 @@ test('GET /thoughtdag/api/skills resolves blank root node via workspaceId, prese
   assert.equal(res.body.skills[0].modelInvocable, false)
   assert.equal(res.body.skills[1].name, 'global-tool')
   assert.equal(res.body.skills[1].source, 'user-agents')
-  assert.equal(res.body.catalog.length, 32) // TypeScript-only skill is hidden without its workspace signal.
+  assert.equal(res.body.catalog.length, 29)
   assert.ok(Array.isArray(res.body.workspaceSignals))
 })
 
-test('GET /thoughtdag/api/skills gates setup-ts-deep-modules on typescript signal and POST /check-invocation blocks user-only silent calls', async () => {
+test('GET /thoughtdag/api/skills includes the Markdown prompt and POST /check-invocation blocks user-only silent calls', async () => {
   const skillRegistry = {
     async list() {
       return [
-        { name: 'setup-ts-deep-modules', description: 'TS deep modules', source: 'project-dsh', invocation: { modelInvocable: false, userInvocable: true } },
+        { name: 'to-questionnaire', description: 'Markdown prompt', source: 'project-dsh', invocation: { modelInvocable: false, userInvocable: true } },
         { name: 'ask-phytory', description: 'Router', source: 'project-dsh', invocation: { modelInvocable: false, userInvocable: true } },
       ]
     },
   }
 
-  let signals = ['git']
-  const handler = createSkillsHandler({}, {
-    defaultCwd: '/ws/no-ts',
-    skillRegistry,
-    detectWorkspaceSignals: () => signals,
-  })
-
-  const noTs = await callSkills(handler, '')
-  assert.equal(noTs.status, 200)
-  assert.equal(noTs.body.skills.some(s => s.name === 'setup-ts-deep-modules'), false)
-  assert.equal(noTs.body.catalog.some(s => s.name === 'setup-ts-deep-modules'), false)
-
-  signals = ['git', 'typescript']
-  const withTs = await callSkills(handler, '')
-  assert.equal(withTs.status, 200)
-  assert.equal(withTs.body.skills.some(s => s.name === 'setup-ts-deep-modules'), true)
-  assert.equal(withTs.body.catalog.some(s => s.name === 'setup-ts-deep-modules'), true)
+  const handler = createSkillsHandler({}, { defaultCwd: '/ws/project', skillRegistry });
+  const result = await callSkills(handler);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.catalog.length, 29);
+  assert.equal(result.body.skills.some(s => s.name === 'to-questionnaire'), true);
 
   // POST /thoughtdag/api/skills/check-invocation blocks silent invocation of user-only skill
   const postCheck = async (body) => {

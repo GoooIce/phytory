@@ -105,7 +105,7 @@ test('buildHandoffPacket builds pointer-only redacted envelope with Suggested sk
   assert.equal(parsed.packet.suggestedSkills[0].skill, 'to-spec')
 })
 
-test('parseGlossaryMarkdown and buildWaitWhatExplanation align with GLOSSARY.md and flag learning track diffs', () => {
+test('parseGlossaryMarkdown and buildWaitWhatExplanation align with GLOSSARY.md', () => {
   const rootGlossary = [
     '# Phytory',
     '',
@@ -118,13 +118,6 @@ test('parseGlossaryMarkdown and buildWaitWhatExplanation align with GLOSSARY.md 
     '**阶段边界（Phase Boundary）**:',
     '会话内连续工作阶段之间的切换节点，是决定延续会话、新开空白窗口、交接或压缩上下文的唯一时机。',
     '_Avoid_: 随时压缩',
-  ].join('\n')
-
-  const localGlossary = [
-    '# Learning Track Glossary',
-    '',
-    '**前沿（Frontier）**:',
-    '在本门课程的实验图里，特指已完成前置数据清洗、可直接跑统计检验的样本批次。',
   ].join('\n')
 
   const rootTerms = parseGlossaryMarkdown(rootGlossary)
@@ -143,20 +136,4 @@ test('parseGlossaryMarkdown and buildWaitWhatExplanation align with GLOSSARY.md 
   assert.equal(standardExplain.matchedTerms[0].source, 'root-glossary')
   assert.match(standardExplain.explanation, /前沿（Frontier）/)
   assert.match(standardExplain.explanation, /前置条件已全部结案/)
-  assert.equal(standardExplain.localDiffs.length, 0)
-
-  const learningExplain = buildWaitWhatExplanation({
-    query: '这里说的前沿是什么意思？',
-    contextText: '请检查当前前沿。',
-    rootGlossaryMarkdown: rootGlossary,
-    localGlossaryMarkdown: localGlossary,
-    learningTrackSlug: 'stats-101',
-  })
-  assert.equal(learningExplain.learningTrackSlug, 'stats-101')
-  assert.equal(learningExplain.matchedTerms[0].source, 'learning-glossary')
-  assert.equal(learningExplain.localDiffs.length, 1)
-  assert.equal(learningExplain.localDiffs[0].term, '前沿')
-  assert.match(learningExplain.explanation, /局部学习词表/)
-  assert.match(learningExplain.explanation, /与项目术语表.*差异/)
 })
-

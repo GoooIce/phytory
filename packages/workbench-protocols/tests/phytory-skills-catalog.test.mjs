@@ -33,14 +33,14 @@ for (const name of ['chief-of-staff', 'loop-me', 'software-factory']) {
   });
 }
 
-test('catalog includes 28 methodology skills plus 5 base research-action skills with zero HL/ask-hl/misc leakage', () => {
-  assert.equal(PHYTORY_METHODOLOGY_SKILLS.length, 28);
+test('catalog includes 24 methodology skills plus 5 base research-action skills with zero HL/ask-hl/misc leakage', () => {
+  assert.equal(PHYTORY_METHODOLOGY_SKILLS.length, 24);
   assert.equal(PHYTORY_RESEARCH_ACTION_SKILLS.length, 5);
-  assert.equal(PHYTORY_SKILLS_CATALOG.length, 33);
+  assert.equal(PHYTORY_SKILLS_CATALOG.length, 29);
 
   const directories = readdirSync(join(REPO_ROOT, '.dsh', 'skills'), { withFileTypes: true })
     .filter(entry => entry.isDirectory()).map(entry => entry.name).sort();
-  assert.equal(directories.length, 33);
+  assert.equal(directories.length, 29);
   assert.deepEqual(directories, PHYTORY_SKILLS_CATALOG.map(skill => skill.name).sort());
 
   const names = new Set();
@@ -71,20 +71,15 @@ test('catalog includes 28 methodology skills plus 5 base research-action skills 
 
   // Key methodology policies match Spec #33
   assert.equal(getPhytorySkillMetadata('ask-phytory')?.invocationPolicy, 'user-only');
-  assert.equal(getPhytorySkillMetadata('improve-codebase-architecture')?.invocationPolicy, 'user-only');
+  assert.equal(getPhytorySkillMetadata('to-questionnaire')?.invocationPolicy, 'user-only');
   assert.equal(getPhytorySkillMetadata('grilling')?.invocationPolicy, 'composable');
   assert.equal(getPhytorySkillMetadata('tdd')?.invocationPolicy, 'composable');
   assert.equal(getPhytorySkillMetadata('code-review')?.invocationPolicy, 'composable');
 });
 
-test('workspace visibility hides setup-ts-deep-modules unless TypeScript signal is present', () => {
-  const withoutTs = filterVisibleCatalogSkills(PHYTORY_SKILLS_CATALOG, { workspaceSignals: ['git'] });
-  assert.equal(withoutTs.some((s) => s.name === 'setup-ts-deep-modules'), false);
-  assert.equal(withoutTs.some((s) => s.name === 'claude-handoff'), false);
-  assert.equal(withoutTs.some((s) => s.name === 'ask-phytory'), true);
-
-  const withTs = filterVisibleCatalogSkills(PHYTORY_SKILLS_CATALOG, { workspaceSignals: ['git', 'typescript'] });
-  assert.equal(withTs.some((s) => s.name === 'setup-ts-deep-modules'), true);
+test('the Markdown questionnaire prompt is visible without an initialized workspace', () => {
+  assert.equal(getPhytorySkillMetadata('to-questionnaire').requiresInitializedWorkspace, false);
+  assert.equal(filterVisibleCatalogSkills(PHYTORY_SKILLS_CATALOG).length, 29);
 });
 
 test('user-only guard blocks silent invocation by another skill or subagent while allowing explicit user and composable calls', () => {
@@ -97,7 +92,7 @@ test('user-only guard blocks silent invocation by another skill or subagent whil
   assert.equal(blockedFromSkill.code, 'USER_ONLY_SKILL_FORBIDDEN');
 
   const blockedMethodology = assertSkillInvocationAllowed({
-    targetSkill: 'improve-codebase-architecture',
+    targetSkill: 'to-questionnaire',
     callerSkill: 'diagnosing-bugs',
     invokedBy: 'subagent',
   });

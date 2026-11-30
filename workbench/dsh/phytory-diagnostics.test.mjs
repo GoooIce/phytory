@@ -407,6 +407,6 @@ test('.dsh/skills/diagnosing-bugs/SKILL.md exists, stays compact, disables model
   assert.match(skillText, /disable-model-invocation:\s*true/)
   assert.match(skillText, /<REDACTED>/)
   assert.match(skillText, /\[DEBUG-<tag>\]/)
-  assert.match(skillText, /\/improve-codebase-architecture/)
+  assert.match(skillText, /补齐验证接缝|执行切片/)
   assert.match(skillText, /references\/six-phase-discipline\.md/)
 })

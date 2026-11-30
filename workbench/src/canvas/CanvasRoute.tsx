@@ -47,13 +47,11 @@ import { FrameNodeCard } from './nodes/FrameNodeCard.tsx';
 import { ParadigmNodeCard } from './nodes/ParadigmNodeCard.tsx';
 import { ThoughtNodeCard } from './nodes/ThoughtNodeCard.tsx';
 import { WorkItemNodeCard } from './nodes/WorkItemNodeCard.tsx';
-import { LearningTrackCard } from './LearningTrackCard.tsx';
 import { PinnedDeliveryBriefNodeCard } from './DeliveryBriefCopilotSurface.tsx';
 import { RetroProposalCard } from './RetroProposalCard.tsx';
 import { WorkItemPromotionDialog } from './WorkItemPromotionDialog.tsx';
 import { TriageCreateDialog } from './TriageCreateDialog.tsx';
 import { WorkspaceInitDialog } from './WorkspaceInitDialog.tsx';
-import { PhytoryQuestionnairePanel } from './PhytoryQuestionnairePanel.tsx';
 import { PhytoryWizardDrawer } from './PhytoryWizardDrawer.tsx';
 import { inheritedCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
 import { computeSpotlightDimmed, isWorkItemProjectionNode } from '../lib/phytory-projection.ts';
@@ -158,9 +156,6 @@ function FoldChainNodeCard({ fold }: { fold: FoldChainData }) {
 const NodeDispatch = memo(function NodeDispatch(props: NodeProps<WorkbenchFlowNode>) {
   const fold = (props.data as unknown as { foldChain?: FoldChainData }).foldChain;
   if (fold) return <FoldChainNodeCard fold={fold} />;
-  if (props.data.learningTrack !== undefined) {
-    return <LearningTrackCard {...props} />;
-  }
   if (props.data.retroProposal !== undefined) {
     return <RetroProposalCard {...props} />;
   }
@@ -420,7 +415,7 @@ function CanvasSurface() {
   }, [selectedId]);
   useEffect(() => {
     const onOpenSearch = () => setQuickSearchOpen(true);
-    const allowedDrawerTabs = new Set<RightDrawerTab>(['content', 'qa', 'audit', 'teach', 'charts', 'literature', 'review', 'evidence', 'execution']);
+    const allowedDrawerTabs = new Set<RightDrawerTab>(['content', 'qa', 'charts', 'literature', 'review', 'evidence', 'execution']);
     const onOpenDrawer = (event: Event) => {
       const detail = (event as CustomEvent<{ nodeId?: string; tab?: RightDrawerTab }>).detail;
       const targetId = detail?.nodeId ?? useWorkbench.getState().selectedId;
@@ -1486,7 +1481,6 @@ function CanvasSurface() {
       <WorkspaceInitDialog />
       <WorkItemPromotionDialog />
       <TriageCreateDialog />
-      <PhytoryQuestionnairePanel />
       <PhytoryWizardDrawer />
     </div>
     </CanvasDraftActions.Provider>

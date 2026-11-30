@@ -24,7 +24,7 @@ test('retired slash drafts with arguments show the retirement message before dis
 });
 
 test('PROJECT_SKILL_WORKFLOW_ORDER is derived from the full metadata catalog with zero HL or ask-hl entries', () => {
-  assert.equal(PROJECT_SKILL_WORKFLOW_ORDER.length, 33);
+  assert.equal(PROJECT_SKILL_WORKFLOW_ORDER.length, 29);
   assert.equal(PROJECT_SKILL_WORKFLOW_ORDER.includes('ask-phytory'), true);
   assert.equal(PROJECT_SKILL_WORKFLOW_ORDER.includes('ask-hl'), false);
   for (const name of PROJECT_SKILL_WORKFLOW_ORDER) {
@@ -55,15 +55,8 @@ test('groupAndFilterSlashSkills separates methodology and research-action skills
     assert.equal(withoutTs.methodologyGroup.label, '方法论编排技能');
     assert.equal(withoutTs.researchActionGroup.label, '科研专项技能');
     assert.equal(withoutTs.methodologyGroup.items.some((s) => s.name === 'ask-phytory'), true);
-    assert.equal(withoutTs.methodologyGroup.items.some((s) => s.name === 'setup-ts-deep-modules'), false);
     assert.equal(withoutTs.researchActionGroup.items.some((s) => s.name === 'lit-review'), true);
     assert.equal(withoutTs.researchActionGroup.items.some((s) => s.name === 'omics-qc'), true);
-
-    const withTs = groupAndFilterSlashSkills([], 'setup-ts', {
-      workspaceSignals: ['git', 'typescript'],
-      includeCatalogDefaults: true,
-    });
-    assert.equal(withTs.methodologyGroup.items.some((s) => s.name === 'setup-ts-deep-modules'), true);
 
     const askHlMatch = groupAndFilterSlashSkills([], 'ask-hl', { includeCatalogDefaults: true });
     assert.equal(askHlMatch.totalCount, 0);

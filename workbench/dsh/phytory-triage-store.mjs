@@ -11,12 +11,11 @@
  * - Exit transitions (`implement`, `diagnosing-bugs`, `wayfinder`, `grill-with-docs`) with strict 5-state isolation
  */
 import { existsSync } from 'node:fs'
-import { mkdir, readdir, readFile, stat } from 'node:fs/promises'
+import { readdir, readFile, stat } from 'node:fs/promises'
 import { basename, extname, join, relative, sep } from 'node:path'
 import { parseMarkdownFrontmatter } from '../../packages/workbench-protocols/src/frontmatter.mjs'
 import {
   appendTriageNotesMarkdown,
-  buildDiscoveryQuestionnaireMarkdown,
   buildOutOfScopeConceptMarkdown,
   buildStructuredTriageBriefMarkdown,
   buildTriageClosureNoteMarkdown,
@@ -40,7 +39,6 @@ import {
   initPhytoryWorkspace,
   isPhytoryInitialized,
   scanPhytoryTruth,
-  sha256Text,
   updateWorkItem,
   withSerialLock,
 } from './phytory-store.mjs'
@@ -71,7 +69,6 @@ const STOP_WORDS = new Set([
 
 const MAX_CODEBASE_FILES = 180
 const MAX_CODEBASE_FILE_BYTES = 131_072
-const SEQ_PREFIX_RE = /^(\d{2,})-(.+)\.md$/i
 
 function toPosix(relPath) {
   return relPath.split(sep).join('/')
@@ -565,76 +562,6 @@ export async function finalizeTriageItem(workspaceRoot, workItemId, input = {}) 
     outOfScopeWritten,
     outOfScopePath,
   }
-}
-
-async function allocateNextSeq(dirPath) {
-  await mkdir(dirPath, { recursive: true, mode: 0o755 })
-  const entries = await readdir(dirPath).catch(() => [])
-  let maxSeq = 0
-  for (const name of entries) {
-    const match = SEQ_PREFIX_RE.exec(name)
-    if (match) {
-      const n = Number.parseInt(match[1], 10)
-      if (Number.isFinite(n) && n > maxSeq) maxSeq = n
-    }
-  }
-  return String(maxSeq + 1).padStart(2, '0')
-}
-
-/**
- * One-click derive a Discovery Questionnaire artifact from a `needs-info` triage item
- * under `.phytory/artifacts/questionnaires/<seq>-<slug>.md`.
- */
-export async function deriveQuestionnaireFromTriage(workspaceRoot, workItemId, input = {}) {
-  const truth = await scanPhytoryTruth(workspaceRoot)
-  const triageItem = truth.workItems.find(item => item.id === workItemId)
-  if (!triageItem) throw new HostRouteError(404, `未找到接诊单：${workItemId}`)
-  if (triageItem.kind !== 'triage') {
-    throw new HostRouteError(400, '只有接诊单可以通过接诊接口派生发现问卷')
-  }
-
-  const { workspaceReal } = await assertSafeWorkspacePath(workspaceRoot)
-  const dirParts = ['.phytory', 'artifacts', 'questionnaires']
-  const lockKey = `dir:${workspaceReal}:${dirParts.join('/')}`
-
-  return withSerialLock(lockKey, async () => {
-    const { targetPath: dirPath } = await assertSafeWorkspacePath(workspaceReal, dirParts)
-    const seq = await allocateNextSeq(dirPath)
-    const baseSlug = slugifyWorkItemTitle(input.title || triageItem.title, 'questionnaire')
-    const fileStem = `${seq}-${baseSlug}`
-    const fileName = `${fileStem}.md`
-    const relParts = [...dirParts, fileName]
-
-    const md = buildDiscoveryQuestionnaireMarkdown({
-      triageItem,
-      slug: fileStem,
-      title: input.title,
-      recipient: input.recipient,
-      goal: input.goal,
-      confirmedFacts: input.confirmedFacts,
-      openQuestions: input.openQuestions,
-    })
-
-    const writtenPath = await atomicWriteText(workspaceReal, relParts, md)
-    const st = await stat(writtenPath)
-    const relativePath = relParts.join('/')
-    const cleanTitle = typeof input.title === 'string' && input.title.trim()
-      ? input.title.trim()
-      : `发现问卷：${triageItem.title}`
-
-    return {
-      triageItem,
-      artifact: {
-        id: `art:${sha256Text(relativePath).slice(0, 10)}`,
-        category: 'questionnaires',
-        packId: null,
-        title: cleanTitle,
-        relativePath,
-        workItemIds: [triageItem.id],
-        mtimeMs: st.mtimeMs,
-      },
-    }
-  })
 }
 
 /**

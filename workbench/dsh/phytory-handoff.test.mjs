@@ -86,7 +86,7 @@ async function startHandoffTestServer(wsDir, extra = {}) {
   }
 }
 
-test('POST /wait-what aligns with root GLOSSARY.md and Learning Track local glossary with ZERO disk writes', async () => {
+test('POST /wait-what aligns with root GLOSSARY.md with ZERO disk writes', async () => {
   const wsDir = await mkdtemp(join(tmpdir(), 'phytory-waitwhat-'))
   try {
     await initPhytoryWorkspace(wsDir)
@@ -97,14 +97,6 @@ test('POST /wait-what aligns with root GLOSSARY.md and Learning Track local glos
       '前置条件已全部结案、尚未认领且当前可直接推进的开放项集合。',
       '_Avoid_: 待办列表',
     ].join('\n'), 'utf8')
-    await mkdir(join(wsDir, '.phytory', 'artifacts', 'learning', 'stats-101'), { recursive: true })
-    await writeFile(join(wsDir, '.phytory', 'artifacts', 'learning', 'stats-101', 'glossary.md'), [
-      '# Stats 101 Glossary',
-      '',
-      '**前沿（Frontier）**:',
-      '本课程里特指已经完成清洗、等待显著性检验的数据批次。',
-    ].join('\n'), 'utf8')
-
     const beforeTree = await snapshotDirTree(wsDir)
     const srv = await startHandoffTestServer(wsDir)
     try {
@@ -118,18 +110,6 @@ test('POST /wait-what aligns with root GLOSSARY.md and Learning Track local glos
       assert.equal(rootRes.data.zeroNewNode, true)
       assert.equal(rootRes.data.matchedTerms[0].source, 'root-glossary')
       assert.match(rootRes.data.explanation, /前置条件已全部结案/)
-
-      const learningRes = await srv.reqJson('POST', '/wait-what', {
-        workspaceId: 'ws-handoff',
-        learningTrackSlug: 'stats-101',
-        query: '请解释一下前沿',
-        contextText: '请检查当前前沿。',
-      })
-      assert.equal(learningRes.status, 200)
-      assert.equal(learningRes.data.zeroDiskWrite, true)
-      assert.equal(learningRes.data.matchedTerms[0].source, 'learning-glossary')
-      assert.equal(learningRes.data.localDiffs.length, 1)
-      assert.match(learningRes.data.explanation, /与项目术语表.*差异/)
 
       const afterTree = await snapshotDirTree(wsDir)
       assert.deepEqual(afterTree, beforeTree, '/wait-what MUST NOT create or modify any file on disk')

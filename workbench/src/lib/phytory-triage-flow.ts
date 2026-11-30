@@ -1,13 +1,12 @@
 /**
  * Pure frontend flow helpers for `/triage` inbox, manual state override non-blocking Brief hint,
- * structured `Triage Notes` extraction, questionnaire promotion detection, and exit Thought Node drafts.
+ * structured `Triage Notes` extraction, exit Thought Node drafts.
  */
 import {
   hasStructuredTriageBrief,
   type TriageItemMeta,
 } from '../../../packages/workbench-protocols/src/phytory-triage-contract.mjs';
 import type {
-  CollaborationArtifactRecord,
   WorkItemKind,
   WorkItemState,
 } from '../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
@@ -152,10 +151,4 @@ export function buildTriageIntakeThoughtDraft(input: {
     question: `/triage 对接诊单 ${input.triageItemId}（${input.triagePath}）「${input.triageTitle}」执行五步查重、双栖三分类与分诊落盘。`,
     branchContext: `接诊交互立案（${input.triageItemId}）`,
   };
-}
-
-export function isPromotableQuestionnaireArtifact(
-  artifact: CollaborationArtifactRecord | Pick<CollaborationArtifactRecord, 'category'> | null | undefined,
-): boolean {
-  return artifact?.category === 'questionnaires';
 }

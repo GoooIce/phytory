@@ -170,29 +170,6 @@ export function sanitizeDiagnosticDisplayText(text: string): string {
 }
 
 /**
- * Build a sanitized `/improve-codebase-architecture` prefilled prompt for a Phase 5
- * "missing verification seam" finding.
- */
-export function buildArchitectureAuditJumpPrompt(input: {
-  workItemId: string;
-  relativePath: string;
-  title: string;
-  summary: string;
-  targetPath?: string;
-}): string {
-  const safeTitle = sanitizeDiagnosticDisplayText(input.title);
-  const safeSummary = sanitizeDiagnosticDisplayText(input.summary);
-  const safeTarget = input.targetPath ? sanitizeDiagnosticDisplayText(input.targetPath) : '';
-  const parts = [
-    `/improve-codebase-architecture 针对故障诊断环「${safeTitle}」(${input.workItemId}) 发现的验证接缝缺失进行只读架构深化审计。`,
-    `接缝缺失说明：${safeSummary}`,
-    ...(safeTarget ? [`重点关注路径：\`${safeTarget}\``] : []),
-    `来源诊断真源：\`${input.relativePath}\``,
-  ];
-  return parts.join('\n');
-}
-
-/**
  * Build a sanitized prompt for a manual side-experiment Thought Node pulled out to the right
  * of a Diagnostic Loop card (strictly outside the work-item dependency DAG).
  */

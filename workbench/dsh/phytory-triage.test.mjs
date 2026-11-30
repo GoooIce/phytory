@@ -285,7 +285,7 @@ test('wontfix rejection creates/appends .phytory/out-of-scope/<concept>.md while
   }
 })
 
-test('needs-info appends structured Triage Notes and derives a Discovery Questionnaire linked to the triage item', async () => {
+test('needs-info appends structured Triage Notes without creating collaboration artifacts', async () => {
   const ws = await mkdtemp(join(tmpdir(), 'phytory-triage-notes-'))
   const srv = await startTriageServer(ws)
   try {
@@ -311,18 +311,12 @@ test('needs-info appends structured Triage Notes and derives a Discovery Questio
     assert.match(fin.payload.item.body, /### 已确认事实/)
     assert.match(fin.payload.item.body, /### 待补充问题/)
     assert.match(fin.payload.item.body, /低质量样本的剔除阈值/)
-
-    const qRes = await srv.post('/questionnaire', {
+    assert.equal(existsSync(join(ws, '.phytory', 'artifacts', 'questionnaires')), false)
+    const removedRoute = await srv.post('/questionnaire', {
       workspaceId: 'ws-triage',
       workItemId: t1.payload.item.id,
-      confirmedFacts: ['当前数据表位于 data/cohort_v2.csv'],
-      openQuestions: ['低质量样本的剔除阈值是 5% 还是 10%？', '是否需要保留批次 1 作为对照？'],
     })
-    assert.equal(qRes.status, 201)
-    assert.equal(qRes.payload.artifact.category, 'questionnaires')
-    assert.deepEqual(qRes.payload.artifact.workItemIds, [t1.payload.item.id])
-    assert.equal(existsSync(join(ws, qRes.payload.artifact.relativePath)), true)
-    assert.ok(qRes.payload.snapshot.artifacts.some(a => a.relativePath === qRes.payload.artifact.relativePath))
+    assert.equal(removedRoute.status, 404)
   } finally {
     await srv.close()
     await rm(ws, { recursive: true, force: true })

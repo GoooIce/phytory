@@ -24,7 +24,7 @@ user-invocable: true
 ## 收尾落盘与出池规则
 
 - **拒绝并关闭为 `wontfix`**：当 `enhancement` 或 `research-lead` 因超出范围被拒绝时，按被拒概念写入或追加 `.phytory/out-of-scope/<concept-slug>.md`，保留 `## Prior requests` 历史诉求。如果关闭原因是「已经实现或已有覆盖」，绝不写入排除记忆，只在结案说明里标出现存实现位置。
-- **信息不足（`needs-info`）**：在正文追加结构化 `## Triage Notes`（列出已确认事实和待补充问题），并提示用户可一键派生发现问卷（`.phytory/artifacts/questionnaires/`）。
+- **信息不足（`needs-info`）**：在正文追加结构化 `## Triage Notes`（列出已确认事实和待补充问题），并提示用户可用 `/to-questionnaire` 在指定位置起草纯 Markdown 发现问卷。
 - **单点清晰条目（`ready-for-agent` / `ready-for-human`）**：直接交给 `/implement` 执行，或一键转为故障诊断环交给 `/diagnosing-bugs`，不用硬套一层空壳规格。
 - **范围较大或迷雾较重的条目**：通过显式升格派生出探索地图（`/wayfinder`）或进入 `/grill-with-docs`，关闭原接诊单（状态保持在五态分诊角色内）并连出非阻塞溯源引用边。
 

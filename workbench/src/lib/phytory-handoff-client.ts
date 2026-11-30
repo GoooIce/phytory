@@ -18,7 +18,6 @@ export interface WaitWhatRequestInput {
   workspaceId?: string | null;
   query?: string;
   contextText?: string;
-  learningTrackSlug?: string | null;
 }
 
 export interface CreateHandoffInput {

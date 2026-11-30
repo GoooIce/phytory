@@ -9,7 +9,7 @@
  * Strictly enforces:
  *   - Canonical Phytory Skills naming only (ADR-0002, zero retired aliases)
  *   - Explicit role (`methodology` | `research-action`) and invocationPolicy (`user-only` | `composable`)
- *   - Workspace visibility signals (e.g. `setup-ts-deep-modules` requires `typescript`)
+ *   - Workspace visibility signals for extension skills
  *   - Hard guard preventing other skills or subagents from silently invoking `user-only` skills
  */
 
@@ -299,67 +299,15 @@ export const PHYTORY_METHODOLOGY_SKILLS = Object.freeze([
     keywords: ['retro', 'retrospective', 'guardrail', '复盘', '门禁', '经验沉淀'],
   }),
 
-  // ── 5. Architecture & Deep Modules ────────────────────────────────────
-  Object.freeze({
-    name: 'improve-codebase-architecture',
-    role: 'methodology',
-    invocationPolicy: 'user-only',
-    category: 'architecture',
-    titleZh: '架构深化只读审计',
-    description: '在只读沙箱审计代码与分析管线结构退化，产出离线可交互审计报告 (Architecture deepening audit)',
-    order: 170,
-    requiresInitializedWorkspace: true,
-    workItemTargetKind: null,
-    keywords: ['architecture', 'audit', 'refactor', 'deep module', '架构审计', '重构'],
-  }),
-  Object.freeze({
-    name: 'codebase-design',
-    role: 'methodology',
-    invocationPolicy: 'composable',
-    category: 'architecture',
-    titleZh: '深模块设计词汇',
-    description: '提供模块边界、接缝与深接口设计评估标准，供审计与立题复用 (Deep-module design vocabulary)',
-    order: 175,
-    requiresInitializedWorkspace: false,
-    workItemTargetKind: null,
-    keywords: ['codebase-design', 'module', 'interface', 'seam', '深模块', '边界'],
-  }),
-  Object.freeze({
-    name: 'setup-ts-deep-modules',
-    role: 'methodology',
-    invocationPolicy: 'user-only',
-    category: 'architecture',
-    titleZh: 'TS 深模块边界约束',
-    description: '为 TypeScript 工程配置模块边界与依赖方向校验规则 (TypeScript deep-module boundary checks)',
-    order: 180,
-    requiresInitializedWorkspace: true,
-    requiresWorkspaceSignals: Object.freeze(['typescript']),
-    workItemTargetKind: null,
-    keywords: ['typescript', 'ts', 'dependency-cruiser', 'deep-modules', '边界规则'],
-  }),
-
-  // ── 6. Human Collaboration, Learning, Handoff & Chief of Staff ────────
-  Object.freeze({
-    name: 'teach',
-    role: 'methodology',
-    invocationPolicy: 'user-only',
-    category: 'collaboration',
-    titleZh: '状态化学习工作区',
-    description: '建立隔离局部词表的跨学科学习分支与离线交互课节，学懂后再升格术语 (Stateful learning workspace)',
-    order: 190,
-    requiresInitializedWorkspace: true,
-    workItemTargetKind: null,
-    keywords: ['teach', 'learn', 'course', '学习', '补课', '课节'],
-  }),
   Object.freeze({
     name: 'to-questionnaire',
     role: 'methodology',
     invocationPolicy: 'user-only',
     category: 'collaboration',
     titleZh: '异步发现问卷',
-    description: '向合作者或领域专家导出结构化征询问卷，回收后再人工升格回填 (Async discovery questionnaire)',
+    description: '纯 Markdown 提示词：在用户指定位置起草异步征询单，回收后经人工显式升格为接诊单或决策票 (Markdown questionnaire prompt)',
     order: 200,
-    requiresInitializedWorkspace: true,
+    requiresInitializedWorkspace: false,
     workItemTargetKind: null,
     keywords: ['questionnaire', 'survey', 'collaborator', '问卷', '征询', '合作者'],
   }),
@@ -529,7 +477,7 @@ export function filterVisibleCatalogSkills(
 }
 
 /**
- * Build the effective skills catalog combining base 28 methodology + 5 research-action
+ * Build the effective skills catalog combining base 24 methodology + 5 research-action
  * skills with domain pack registered extensions, enforcing base symbol protection and
  * workspace visibility signals.
  */
@@ -593,7 +541,7 @@ export class SkillInvocationGuardError extends Error {
 /**
  * Enforce the `user-only` redline: no other skill, model turn, or subagent may
  * silently invoke a `user-only` skill (including `lit-review`, `paper-plot`,
- * `paper-draft`, `paper-review`, `improve-codebase-architecture`, etc.).
+ * `paper-draft`, `paper-review`, etc.).
  */
 export function assertSkillInvocationAllowed({
   targetSkill,

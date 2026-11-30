@@ -34,18 +34,12 @@ import type { WorkbenchNode } from '../lib/model.ts';
 import { PhytoryRouterCard } from './PhytoryRouterCard.tsx';
 import { SessionQaDrawerHistory } from './InlineSessionQaCard.tsx';
 import { SmartZoneBadge } from './SmartZoneBadge.tsx';
-import { ArchAuditPanel } from './ArchAuditPanel.tsx';
-import { LearningTrackDrawerPanel } from './LearningTrackDrawerPanel.tsx';
 import { DeliveryBriefDrawerPanel } from './PhytoryReviewDeliveryPanel.tsx';
-import { OfflineSandboxViewer } from './OfflineSandboxViewer.tsx';
-import { applySelectedAuditCandidate, shouldShowArchAuditPanel } from '../lib/phytory-arch-audit-flow.ts';
 
-export type RightDrawerTab = 'content' | 'qa' | 'audit' | 'teach' | 'delivery' | 'charts' | 'literature' | 'review' | 'evidence' | 'execution';
+export type RightDrawerTab = 'content' | 'qa' | 'delivery' | 'charts' | 'literature' | 'review' | 'evidence' | 'execution';
 
 interface DrawerTabAvailability {
   hasQa: boolean;
-  hasAudit: boolean;
-  hasTeach: boolean;
   hasDelivery: boolean;
   hasCharts: boolean;
   hasLiteratureAudits: boolean;
@@ -59,8 +53,6 @@ function resolveDrawerTab(
   available: DrawerTabAvailability,
 ): RightDrawerTab {
   if (requestedTab === 'qa' && available.hasQa) return 'qa';
-  if (requestedTab === 'audit' && available.hasAudit) return 'audit';
-  if (requestedTab === 'teach' && available.hasTeach) return 'teach';
   if (requestedTab === 'delivery' && available.hasDelivery) return 'delivery';
   if (requestedTab === 'charts' && available.hasCharts) return 'charts';
   if (requestedTab === 'literature' && available.hasLiteratureAudits) return 'literature';
@@ -68,7 +60,6 @@ function resolveDrawerTab(
   if (requestedTab === 'evidence' && available.hasEvidence) return 'evidence';
   if (requestedTab === 'execution' && available.hasExecution) return 'execution';
   if (available.hasDelivery && requestedTab === 'content') return 'delivery';
-  if (available.hasTeach && requestedTab === 'content') return 'teach';
   return 'content';
 }
 
@@ -115,8 +106,6 @@ export function CanvasRightDrawer({
     ? liveQaState.rounds
     : (node.data.sessionQaRounds ?? []);
   const hasQa = qaRounds.length > 0;
-  const hasAudit = Boolean(node.data.archAudit || node.data.sandboxPin || shouldShowArchAuditPanel(node.data));
-  const hasTeach = Boolean(node.data.learningTrack);
   const hasDelivery = Boolean(
     node.data.phytoryPinnedArtifact?.category === 'deliveries'
     || (typeof node.data.phytoryPinnedArtifactPath === 'string' && node.data.phytoryPinnedArtifactPath.includes('/deliveries/'))
@@ -139,8 +128,6 @@ export function CanvasRightDrawer({
 
   const [tab, setTab] = useState<RightDrawerTab>(() => resolveDrawerTab(initialTab, {
     hasQa,
-    hasAudit,
-    hasTeach,
     hasDelivery,
     hasCharts,
     hasLiteratureAudits,
@@ -152,8 +139,6 @@ export function CanvasRightDrawer({
   useEffect(() => {
     setTab(resolveDrawerTab(initialTab, {
       hasQa,
-      hasAudit,
-      hasTeach,
       hasDelivery,
       hasCharts,
       hasLiteratureAudits,
@@ -161,7 +146,7 @@ export function CanvasRightDrawer({
       hasEvidence,
       hasExecution,
     }));
-  }, [node.id, initialTab, hasQa, hasAudit, hasTeach, hasDelivery, hasCharts, hasLiteratureAudits, hasPaperReviews, hasEvidence, hasExecution]);
+  }, [node.id, initialTab, hasQa, hasDelivery, hasCharts, hasLiteratureAudits, hasPaperReviews, hasEvidence, hasExecution]);
 
   return (
     <aside
@@ -280,30 +265,6 @@ export function CanvasRightDrawer({
             多轮问答 ({qaRounds.length})
           </button>
         ) : null}
-        {hasAudit ? (
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'audit'}
-            className={`wb-right-drawer-tab${tab === 'audit' ? ' is-active' : ''}`}
-            data-drawer-tab="audit"
-            onClick={() => setTab('audit')}
-          >
-            离线审计
-          </button>
-        ) : null}
-        {hasTeach ? (
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'teach'}
-            className={`wb-right-drawer-tab${tab === 'teach' ? ' is-active' : ''}`}
-            data-drawer-tab="teach"
-            onClick={() => setTab('teach')}
-          >
-            学习工作区
-          </button>
-        ) : null}
         {hasDelivery ? (
           <button
             type="button"
@@ -380,46 +341,6 @@ export function CanvasRightDrawer({
       <div className="wb-right-drawer-body">
         {tab === 'qa' && hasQa ? (
           <SessionQaDrawerHistory rounds={qaRounds} />
-        ) : tab === 'audit' && hasAudit ? (
-          node.data.sandboxPin ? (
-            <OfflineSandboxViewer
-              mode={node.data.sandboxPin.mode}
-              title={node.data.sandboxPin.title}
-              reportId={node.data.sandboxPin.reportId}
-              workspaceId={effectiveWorkspaceId}
-              relativePath={node.data.sandboxPin.relativePath}
-              assembledHtml={node.data.sandboxPin.assembledHtml}
-              bridgeNonce={node.data.sandboxPin.bridgeNonce}
-              variant="drawer"
-              onSelectCandidate={(message) => {
-                const targetId = node.data.sandboxPin?.sourceNodeId ?? node.id;
-                const wb = useWorkbench.getState();
-                const sourceNode = wb.nodes.find((n) => n.id === targetId);
-                if (sourceNode?.data.archAudit) {
-                  wb.updateNodeData(
-                    targetId,
-                    { archAudit: applySelectedAuditCandidate(sourceNode.data.archAudit, message) },
-                    false,
-                  );
-                  wb.select(targetId);
-                  wb.focusNode(targetId);
-                  notify('info', `已选定候选项「${message.title}」，在触发节点展开深化讨论`);
-                }
-              }}
-            />
-          ) : (
-            <ArchAuditPanel
-              nodeId={node.id}
-              workspaceId={effectiveWorkspaceId}
-              archAudit={node.data.archAudit}
-              variant="drawer"
-            />
-          )
-        ) : tab === 'teach' && hasTeach ? (
-          <LearningTrackDrawerPanel
-            node={node}
-            workspaceId={effectiveWorkspaceId}
-          />
         ) : tab === 'delivery' && hasDelivery ? (
           <DeliveryBriefDrawerPanel
             node={node}

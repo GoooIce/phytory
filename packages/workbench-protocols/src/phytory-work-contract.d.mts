@@ -17,10 +17,7 @@ export type WorkItemState = PlanningState | TriageState | SpecState | ExecutionS
 
 export type ArtifactCategory =
   | 'deliveries'
-  | 'audits'
   | 'retros'
-  | 'learning'
-  | 'questionnaires'
   | 'wizards'
   | 'handoffs';
 

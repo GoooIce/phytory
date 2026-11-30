@@ -7,7 +7,6 @@ import {
   TRIAGE_STEPS,
   TRIAGE_WONTFIX_REASONS,
   appendTriageNotesMarkdown,
-  buildDiscoveryQuestionnaireMarkdown,
   buildOutOfScopeConceptMarkdown,
   buildStructuredTriageBriefMarkdown,
   buildTriageClosureNoteMarkdown,
@@ -195,7 +194,7 @@ test('buildOutOfScopeConceptMarkdown creates and appends Prior requests without 
   assert.match(parsedSecond.body, /本次依然超出本地优先边界/)
 })
 
-test('hasStructuredTriageBrief, buildStructuredTriageBriefMarkdown, appendTriageNotesMarkdown, and questionnaire/closure builders work cleanly', () => {
+test('hasStructuredTriageBrief, buildStructuredTriageBriefMarkdown, appendTriageNotesMarkdown, and closure builder work cleanly', () => {
   assert.equal(hasStructuredTriageBrief({ body: '只有一句简短描述', triageMeta: null }), false)
 
   const brief = buildStructuredTriageBriefMarkdown({
@@ -218,21 +217,6 @@ test('hasStructuredTriageBrief, buildStructuredTriageBriefMarkdown, appendTriage
   assert.match(withNotes, /发生在 macOS 桌面端/)
   assert.match(withNotes, /### 待补充问题/)
   assert.match(withNotes, /样本表格是否包含合并单元格？/)
-
-  const questionnaire = buildDiscoveryQuestionnaireMarkdown({
-    triageItem: {
-      id: 'tri-0099',
-      title: '合作者数据口径不明确',
-      relativePath: '.phytory/work/triage/03-data-spec.md',
-    },
-    confirmedFacts: ['原始表包含 4 个批次'],
-    openQuestions: ['批次 4 是否纳入主分析？'],
-  })
-  const parsedQ = parseMarkdownFrontmatter(questionnaire)
-  assert.equal(parsedQ.ok, true)
-  assert.deepEqual(parsedQ.frontmatter.work_item_ids, ['tri-0099'])
-  assert.equal(parsedQ.frontmatter.source_triage_id, 'tri-0099')
-  assert.match(parsedQ.body, /批次 4 是否纳入主分析？/)
 
   const closureAlreadyDone = buildTriageClosureNoteMarkdown({
     reason: 'already-implemented',
