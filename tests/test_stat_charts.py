@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import stat
+import subprocess
+import sys
 from pathlib import Path
 from unittest import mock
 
@@ -196,10 +199,11 @@ def test_roc_pr_calibration_dca_cic_rcs_bland_altman_and_nomogram(tmp_path: Path
     csv_path = _write_csv(tmp_path, "clinical.csv", df)
     out_dir = tmp_path / "out"
 
-    # ROC multi-marker + combined model + 95% CI + time-dependent survival ROC
+    # ROC multi-marker + opt-in OOF combined model + 95% CI + time-dependent survival ROC
     roc = SC.run_statistical_chart(
         {
             "chart_family": "roc_curve",
+            "include_combined": True,
             "data_path": str(csv_path),
             "columns": {"label": "y", "scores": ["score1", "score2"]},
         },
@@ -207,7 +211,7 @@ def test_roc_pr_calibration_dca_cic_rcs_bland_altman_and_nomogram(tmp_path: Path
     )
     _assert_valid_envelope(roc, "flint")
     assert roc["summary"]["auc"]["score1"] > 0.70
-    assert "Combined Model" in roc["summary"]["auc"]
+    assert "Combined Model (5-fold OOF)" in roc["summary"]["auc"]
     assert roc["summary"]["auc_ci"]["score1"][0] < roc["summary"]["auc"]["score1"] < roc["summary"]["auc_ci"]["score1"][1]
 
     surv_roc = SC.run_statistical_chart(
@@ -469,3 +473,264 @@ else:
         assert "metaprop(" in r_res["analysis_chart"]["provenance"]["script_content"]
         assert "forest(fit)" in r_res["analysis_chart"]["provenance"]["script_content"]
         assert "R forest fixture" in r_res["analysis_chart"]["publication_asset"]["svg_content"]
+
+
+def test_cox_tie_handling_is_row_order_invariant_and_matches_efron(tmp_path: Path) -> None:
+    df = pd.DataFrame([
+        {"time": 1.0, "event": 1, "x": 1.0},
+        {"time": 1.0, "event": 1, "x": 1.0},
+        {"time": 1.0, "event": 0, "x": 0.0},
+        {"time": 2.0, "event": 1, "x": 0.0},
+        {"time": 2.0, "event": 1, "x": 1.0},
+        {"time": 3.0, "event": 1, "x": 0.0},
+        {"time": 3.0, "event": 0, "x": 1.0},
+        {"time": 4.0, "event": 0, "x": 0.0},
+    ])
+    df_rev = df.iloc[::-1].reset_index(drop=True)
+    df_shuf = df.sample(frac=1.0, random_state=7).reset_index(drop=True)
+
+    betas: list[float] = []
+    survivals: list[float] = []
+    for tag, frame in [("orig", df), ("rev", df_rev), ("shuf", df_shuf)]:
+        csv_path = _write_csv(tmp_path, f"cox_ties_{tag}.csv", frame)
+        res = SC.run_statistical_chart(
+            {
+                "chart_family": "nomogram",
+                "model_type": "cox",
+                "horizons": [2.0],
+                "data_path": str(csv_path),
+                "columns": {"time": "time", "event": "event", "predictors": ["x"]},
+            },
+            output_dir=tmp_path / f"out_{tag}",
+        )
+        _assert_valid_envelope(res, "nomogram")
+        mp = res["analysis_chart"]["model_payload"]
+        betas.append(mp["predictors"][0]["coefficient"])
+        survivals.append(mp["baselineSurvivals"][0]["baselineSurvival"])
+
+    assert math.isclose(betas[0], betas[1], abs_tol=1e-5)
+    assert math.isclose(betas[0], betas[2], abs_tol=1e-5)
+    assert math.isclose(survivals[0], survivals[1], abs_tol=1e-5)
+    assert math.isclose(survivals[0], survivals[2], abs_tol=1e-5)
+    # Exact Efron partial MLE (reg=1e-4) on centered x for this 8-row tied table:
+    # At t=1 (d=2, both x=1): R={all 8}, E=2*exp(0.5*b); at t=2 (d=2, x=0,1): R={5 rows};
+    # at t=3 (d=1, x=0): R={3 rows}. Closed-form 1D Efron optimum is beta = 0.790491.
+    assert math.isclose(betas[0], 0.790491, abs_tol=1e-4)
+
+    # Cox RCS on tied survival times is also row-order invariant.
+    df_rcs = pd.DataFrame([
+        {"time": 1.0, "event": 1, "x": 1.0},
+        {"time": 1.0, "event": 1, "x": 2.0},
+        {"time": 2.0, "event": 1, "x": 3.0},
+        {"time": 2.0, "event": 0, "x": 4.0},
+        {"time": 3.0, "event": 1, "x": 5.0},
+        {"time": 3.0, "event": 1, "x": 6.0},
+        {"time": 4.0, "event": 0, "x": 7.0},
+        {"time": 4.0, "event": 1, "x": 8.0},
+    ])
+    rcs_orig = SC.run_statistical_chart(
+        {
+            "chart_family": "rcs_curve",
+            "model_type": "cox",
+            "data_path": str(_write_csv(tmp_path, "rcs_orig.csv", df_rcs)),
+            "columns": {"exposure": "x", "time": "time", "event": "event"},
+        },
+        output_dir=tmp_path / "out_rcs_orig",
+    )
+    rcs_rev = SC.run_statistical_chart(
+        {
+            "chart_family": "rcs_curve",
+            "model_type": "cox",
+            "data_path": str(_write_csv(tmp_path, "rcs_rev.csv", df_rcs.iloc[::-1].reset_index(drop=True))),
+            "columns": {"exposure": "x", "time": "time", "event": "event"},
+        },
+        output_dir=tmp_path / "out_rcs_rev",
+    )
+    assert math.isclose(rcs_orig["summary"]["p_nonlinearity"], rcs_rev["summary"]["p_nonlinearity"], abs_tol=1e-4)
+
+
+def test_cox_calibration_brier_uses_graf_ipcw_and_marks_undefined_not_run(tmp_path: Path) -> None:
+    # 1. Constant p=0.5 with no censoring and 50% events by horizon=5.0 -> exact Brier = 0.25 (not binned MSE 0.0)
+    df_uncensored = pd.DataFrame([
+        {"time": 1.0, "event": 1, "prob": 0.5},
+        {"time": 3.0, "event": 1, "prob": 0.5},
+        {"time": 7.0, "event": 1, "prob": 0.5},
+        {"time": 9.0, "event": 1, "prob": 0.5},
+    ])
+    res_unc = SC.run_statistical_chart(
+        {
+            "chart_family": "calibration_curve",
+            "model_type": "cox",
+            "horizon": 5.0,
+            "data_path": str(_write_csv(tmp_path, "cal_uncensored.csv", df_uncensored)),
+            "columns": {"time": "time", "event": "event", "prob": "prob"},
+        },
+        output_dir=tmp_path / "out_cal_unc",
+    )
+    _assert_valid_envelope(res_unc, "flint")
+    assert res_unc["summary"]["brier_status"] == "computed"
+    assert math.isclose(res_unc["summary"]["brier_score"], 0.25, abs_tol=1e-5)
+
+    # 2. Censored analytical Graf (1999) IPCW case at horizon=5.0:
+    # t=2 (e=1, p=0.2): G(2-)=1 -> 0.64; t=3 (e=0): G(3)=2/3, weight=0;
+    # t=4 (e=1, p=0.2): G(4-)=2/3 -> 0.96; t=8 (e=1, p=0.2): G(5)=2/3 -> 0.06;
+    # BS(5) = (0.64 + 0 + 0.96 + 0.06) / 4 = 0.415.
+    df_censored = pd.DataFrame([
+        {"time": 2.0, "event": 1, "prob": 0.2},
+        {"time": 3.0, "event": 0, "prob": 0.5},
+        {"time": 4.0, "event": 1, "prob": 0.2},
+        {"time": 8.0, "event": 1, "prob": 0.2},
+    ])
+    res_cen = SC.run_statistical_chart(
+        {
+            "chart_family": "calibration_curve",
+            "model_type": "cox",
+            "horizon": 5.0,
+            "data_path": str(_write_csv(tmp_path, "cal_censored.csv", df_censored)),
+            "columns": {"time": "time", "event": "event", "prob": "prob"},
+        },
+        output_dir=tmp_path / "out_cal_cen",
+    )
+    _assert_valid_envelope(res_cen, "flint")
+    assert res_cen["summary"]["brier_status"] == "computed"
+    assert math.isclose(res_cen["summary"]["brier_score"], 0.415, abs_tol=1e-5)
+
+    # 3. All observations censored at or before horizon -> IPCW Brier undefined -> explicit not_run (not 0.0)
+    df_all_censored = pd.DataFrame([
+        {"time": 1.0, "event": 0, "prob": 0.3},
+        {"time": 2.0, "event": 0, "prob": 0.6},
+        {"time": 4.0, "event": 0, "prob": 0.8},
+    ])
+    res_undef = SC.run_statistical_chart(
+        {
+            "chart_family": "calibration_curve",
+            "model_type": "cox",
+            "horizon": 5.0,
+            "data_path": str(_write_csv(tmp_path, "cal_all_censored.csv", df_all_censored)),
+            "columns": {"time": "time", "event": "event", "prob": "prob"},
+        },
+        output_dir=tmp_path / "out_cal_undef",
+    )
+    _assert_valid_envelope(res_undef, "flint")
+    assert res_undef["summary"]["brier_status"] == "not_run"
+    assert res_undef["summary"]["brier_score"] is None
+    assert "not_run" in res_undef["analysis_chart"]["flint_spec"]["chart_spec"]["subtitle"]
+
+
+def test_roc_combined_model_defaults_off_and_uses_oof_without_noise_overfit(tmp_path: Path) -> None:
+    rng = np.random.default_rng(2026)
+    n = 40
+    y = np.array([1] * 20 + [0] * 20)
+    noise_cols = [f"noise_{i}" for i in range(10)]
+    data: dict[str, np.ndarray] = {"y": y}
+    for col in noise_cols:
+        data[col] = rng.normal(0.0, 1.0, size=n)
+    csv_path = _write_csv(tmp_path, "roc_noise.csv", pd.DataFrame(data))
+
+    # 1. Default include_combined=False omits combined model completely
+    res_default = SC.run_statistical_chart(
+        {
+            "chart_family": "roc_curve",
+            "data_path": str(csv_path),
+            "columns": {"label": "y", "scores": noise_cols},
+        },
+        output_dir=tmp_path / "out_roc_default",
+    )
+    _assert_valid_envelope(res_default, "flint")
+    assert set(res_default["summary"]["auc"].keys()) == set(noise_cols)
+
+    # 2. Explicit include_combined=True uses deterministic stratified K-fold OOF and avoids in-sample inflation
+    res_oof = SC.run_statistical_chart(
+        {
+            "chart_family": "roc_curve",
+            "include_combined": True,
+            "data_path": str(csv_path),
+            "columns": {"label": "y", "scores": noise_cols},
+        },
+        output_dir=tmp_path / "out_roc_oof",
+    )
+    _assert_valid_envelope(res_oof, "flint")
+    comb_key = "Combined Model (5-fold OOF)"
+    assert comb_key in res_oof["summary"]["auc"]
+    assert "Combined Model" not in res_oof["summary"]["auc"]
+    assert res_oof["summary"]["combined_model_cv_folds"] == 5
+    oof_auc = res_oof["summary"]["auc"][comb_key]
+    oof_lo, _ = res_oof["summary"]["auc_ci"][comb_key]
+    assert oof_auc < 0.65
+    assert oof_lo <= 0.50
+
+    # 3. Fewer than 2 samples in either class fails closed when include_combined=True
+    df_tiny = pd.DataFrame({
+        "y": [1, 0, 0, 0],
+        "s1": [0.9, 0.2, 0.1, 0.3],
+        "s2": [0.8, 0.4, 0.2, 0.1],
+    })
+    with pytest.raises(SC.StatChartInputError, match="OOF|交叉验证|样本"):
+        SC.run_statistical_chart(
+            {
+                "chart_family": "roc_curve",
+                "include_combined": True,
+                "data_path": str(_write_csv(tmp_path, "roc_tiny.csv", df_tiny)),
+                "columns": {"label": "y", "scores": ["s1", "s2"]},
+            },
+            output_dir=tmp_path / "out_roc_tiny",
+        )
+
+
+def test_repro_script_pins_metadata_and_fails_closed_on_hash_mismatch(tmp_path: Path) -> None:
+    df = pd.DataFrame([
+        {"study": "S1", "events": 20, "n": 100},
+        {"study": "S2", "events": 30, "n": 100},
+    ])
+    csv_path = _write_csv(tmp_path, "repro_meta.csv", df)
+    out_dir = tmp_path / "out_repro"
+    res = SC.run_statistical_chart(
+        {
+            "chart_family": "meta_forest",
+            "mode": "single_rate",
+            "data_path": str(csv_path),
+            "columns": {"label": "study", "events": "events", "n": "n"},
+        },
+        output_dir=out_dir,
+    )
+    prov = res["analysis_chart"]["provenance"]
+    script_path = Path(res["script_path"])
+    script_text = script_path.read_text(encoding="utf-8")
+    assert prov["data_sha256"] in script_text
+    assert prov["engine_version"] in script_text
+    assert "EXPECTED_DATA_SHA256" in script_text
+    assert "EXPECTED_ENGINE_VERSION" in script_text
+    assert "EXPECTED_PACKAGES" in script_text
+    for pkg in prov["packages"]:
+        assert pkg in script_text
+
+    repo_root = Path(__file__).resolve().parents[1]
+    env = {**os.environ, "PYTHONPATH": str(repo_root)}
+    ok_proc = subprocess.run(
+        [sys.executable, str(script_path)],
+        cwd=str(repo_root),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ok_proc.returncode == 0, ok_proc.stderr
+    replayed = json.loads(ok_proc.stdout)
+    assert replayed["provenance"]["data_sha256"] == prov["data_sha256"]
+
+    # Mutate input CSV and mark SVG sentinel to confirm hash mismatch fails closed before modeling
+    csv_path.write_text(csv_path.read_text(encoding="utf-8") + "S3,40,100\n", encoding="utf-8")
+    svg_path = Path(res["svg_path"])
+    svg_path.write_text("SENTINEL_UNTOUCHED", encoding="utf-8")
+    bad_proc = subprocess.run(
+        [sys.executable, str(script_path)],
+        cwd=str(repo_root),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad_proc.returncode != 0
+    assert "data_sha256" in (bad_proc.stderr + bad_proc.stdout)
+    assert svg_path.read_text(encoding="utf-8") == "SENTINEL_UNTOUCHED"
+

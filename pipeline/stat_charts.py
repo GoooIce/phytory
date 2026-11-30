@@ -22,6 +22,7 @@ import numpy as np
 import pandas as pd
 from scipy import optimize, stats
 from sklearn import metrics as sk_metrics
+from sklearn.model_selection import StratifiedKFold
 
 SCHEMA_VERSION = "analysis-chart/1"
 CHART_FAMILIES = (
@@ -601,19 +602,31 @@ def _fit_logistic_mle(X: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndar
 
 
 def _fit_cox_ph_mle(X: np.ndarray, times: np.ndarray, events: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    order = np.argsort(-times)
-    X_s = X[order]
-    t_s = times[order]
-    e_s = events[order]
     p = X.shape[1]
     reg = 1e-4
+    unique_times = np.unique(times)[::-1]
+    strata: list[tuple[np.ndarray, np.ndarray]] = []
+    for t_u in unique_times:
+        at_t = times == t_u
+        all_idx = np.flatnonzero(at_t)
+        ev_idx = np.flatnonzero(at_t & (events == 1))
+        strata.append((all_idx, ev_idx))
 
     def neg_partial_ll(beta: np.ndarray) -> float:
-        eta = np.clip(X_s @ beta, -20.0, 20.0)
+        eta = np.clip(X @ beta, -20.0, 20.0)
         exp_eta = np.exp(eta)
-        cum_risk = np.cumsum(exp_eta)
-        ev_mask = e_s == 1
-        ll = np.sum(eta[ev_mask] - np.log(np.maximum(cum_risk[ev_mask], 1e-12)))
+        risk_sum = 0.0
+        ll = 0.0
+        for all_idx, ev_idx in strata:
+            risk_sum += float(np.sum(exp_eta[all_idx]))
+            d = len(ev_idx)
+            if d == 0:
+                continue
+            event_exp_sum = float(np.sum(exp_eta[ev_idx]))
+            ll += float(np.sum(eta[ev_idx]))
+            for tie_idx in range(d):
+                denom = max(risk_sum - (tie_idx / d) * event_exp_sum, 1e-12)
+                ll -= math.log(denom)
         return float(-ll + 0.5 * reg * np.sum(beta ** 2))
 
     res = optimize.minimize(neg_partial_ll, np.zeros(p), method="BFGS")
@@ -654,6 +667,34 @@ def _hanley_mcneil_auc_ci(auc_val: float, n_pos: int, n_neg: int) -> tuple[float
     ) / (n_pos * n_neg)
     se = math.sqrt(max(var, 0.0))
     return (max(0.0, auc_val - 1.95996398454 * se), min(1.0, auc_val + 1.95996398454 * se))
+
+
+def _oof_logistic_probabilities(
+    X: np.ndarray,
+    y: np.ndarray,
+    *,
+    requested_folds: int = 5,
+) -> tuple[np.ndarray, int]:
+    """Compute deterministic stratified K-fold out-of-fold logistic probabilities."""
+    n_pos = int(np.sum(y == 1))
+    n_neg = int(np.sum(y == 0))
+    max_folds = min(n_pos, n_neg)
+    if max_folds < 2:
+        raise StatChartInputError("Combined Model 交叉验证（OOF）要求正负类样本数均不少于 2")
+    n_splits = min(max(2, requested_folds), max_folds)
+    splitter = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=42)
+    oof_prob = np.zeros(len(y), dtype=float)
+    for train_idx, val_idx in splitter.split(X, y):
+        X_train = X[train_idx]
+        X_val = X[val_idx]
+        mu = np.mean(X_train, axis=0)
+        sd = np.std(X_train, axis=0)
+        sd = np.where(sd > 1e-12, sd, 1.0)
+        X_train_std = (X_train - mu) / sd
+        X_val_std = (X_val - mu) / sd
+        beta, _ = _fit_logistic_mle(X_train_std, y[train_idx].astype(float))
+        oof_prob[val_idx] = 1.0 / (1.0 + np.exp(-np.clip(beta[0] + X_val_std @ beta[1:], -30.0, 30.0)))
+    return oof_prob, n_splits
 
 
 def _compute_roc_curve(df: pd.DataFrame, req: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any], str]:
@@ -703,11 +744,12 @@ def _compute_roc_curve(df: pd.DataFrame, req: Mapping[str, Any]) -> tuple[dict[s
     svg_series: list[tuple[str, list[tuple[float, float]]]] = []
 
     eval_cols: list[tuple[str, np.ndarray]] = [(col, df_eval[col].astype(float).to_numpy()) for col in score_cols]
-    if len(score_cols) > 1 and req.get("include_combined", True):
+    combined_folds: int | None = None
+    if len(score_cols) > 1 and bool(req.get("include_combined", False)):
         X_comb = df_eval[score_cols].astype(float).to_numpy()
-        beta, _ = _fit_logistic_mle(X_comb, y.astype(float))
-        comb_prob = 1.0 / (1.0 + np.exp(-np.clip(beta[0] + X_comb @ beta[1:], -30.0, 30.0)))
-        eval_cols.append(("Combined Model", comb_prob))
+        requested_folds = int(req.get("cv_folds") or 5)
+        comb_prob, combined_folds = _oof_logistic_probabilities(X_comb, y, requested_folds=requested_folds)
+        eval_cols.append((f"Combined Model ({combined_folds}-fold OOF)", comb_prob))
 
     for col, scores in eval_cols:
         fpr, tpr, _ = sk_metrics.roc_curve(y, scores, sample_weight=weights)
@@ -737,7 +779,10 @@ def _compute_roc_curve(df: pd.DataFrame, req: Mapping[str, Any]) -> tuple[dict[s
         x_label="1 - Specificity (FPR)",
         y_label="Sensitivity (TPR)",
     )
-    return flint_spec, {"auc": auc_map, "auc_ci": auc_ci_map}, svg
+    summary: dict[str, Any] = {"auc": auc_map, "auc_ci": auc_ci_map}
+    if combined_folds is not None:
+        summary["combined_model_cv_folds"] = combined_folds
+    return flint_spec, summary, svg
 
 
 def _compute_pr_curve(df: pd.DataFrame, req: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any], str]:
@@ -771,12 +816,64 @@ def _compute_pr_curve(df: pd.DataFrame, req: Mapping[str, Any]) -> tuple[dict[st
     return flint_spec, {"ap": ap_map}, svg
 
 
+def _ipcw_graf_brier_score(
+    times: np.ndarray,
+    events: np.ndarray,
+    event_probs: np.ndarray,
+    horizon: float,
+) -> float | None:
+    """Compute Graf (1999) IPCW Brier score at `horizon`, or None when undefined."""
+    n = len(times)
+    if n == 0:
+        return None
+    case_mask = (times <= horizon) & (events == 1)
+    ctrl_mask = times > horizon
+    if not np.any(case_mask | ctrl_mask):
+        return None
+
+    cens_events = (events == 0).astype(int)
+    unique_c_times = np.unique(times[cens_events == 1])
+    g_steps: list[tuple[float, float]] = []
+    g_val = 1.0
+    for t_c in unique_c_times:
+        n_risk = int(np.sum(times >= t_c))
+        d_c = int(np.sum((times == t_c) & (cens_events == 1)))
+        if n_risk <= 0:
+            break
+        g_val *= 1.0 - d_c / n_risk
+        g_steps.append((float(t_c), g_val))
+
+    def _g_eval(t: float, *, left_limit: bool) -> float:
+        g = 1.0
+        for t_c, s_c in g_steps:
+            if (t_c < t) if left_limit else (t_c <= t):
+                g = s_c
+            else:
+                break
+        return g
+
+    g_horizon = _g_eval(horizon, left_limit=False)
+    total = 0.0
+    for idx in range(n):
+        if case_mask[idx]:
+            g_i = _g_eval(float(times[idx]), left_limit=True)
+            if g_i <= 0.0:
+                return None
+            total += ((1.0 - float(event_probs[idx])) ** 2) / g_i
+        elif ctrl_mask[idx]:
+            if g_horizon <= 0.0:
+                return None
+            total += (float(event_probs[idx]) ** 2) / g_horizon
+    return total / n
+
+
 def _compute_calibration_curve(df: pd.DataFrame, req: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any], str]:
     cols = req.get("columns") or {}
     model_type = str(req.get("model_type") or "logistic")
     p_col = cols.get("prob", "prob")
     bins = int(req.get("bins") or 8)
     rows: list[dict[str, Any]] = []
+    brier: float | None
 
     if model_type == "cox":
         t_col, e_col = cols.get("time", "time"), cols.get("event", "event")
@@ -787,7 +884,6 @@ def _compute_calibration_curve(df: pd.DataFrame, req: Mapping[str, Any]) -> tupl
         horizon = float(req.get("horizon") or np.median(times))
         edges = np.quantile(p, np.linspace(0, 1, bins + 1))
         edges[0], edges[-1] = 0.0, 1.0
-        sq_errs: list[float] = []
         for i in range(bins):
             mask = (p >= edges[i]) & (p <= edges[i + 1] if i == bins - 1 else p < edges[i + 1])
             if not np.any(mask):
@@ -801,10 +897,9 @@ def _compute_calibration_curve(df: pd.DataFrame, req: Mapping[str, Any]) -> tupl
                 else:
                     break
             obs_event = 1.0 - s_at_h
-            sq_errs.append((obs_event - pred_mean) ** 2)
             rows.append({"predicted": round(pred_mean, 5), "observed": round(obs_event, 5), "series": f"Cox Calibration (t={horizon:g})"})
             rows.append({"predicted": round(pred_mean, 5), "observed": round(pred_mean, 5), "series": "Ideal 45°"})
-        brier = float(np.mean(sq_errs)) if sq_errs else 0.0
+        brier = _ipcw_graf_brier_score(times, events, p, horizon)
     else:
         y_col = cols.get("label", "y")
         _require_columns(df, [y_col, p_col])
@@ -820,14 +915,16 @@ def _compute_calibration_curve(df: pd.DataFrame, req: Mapping[str, Any]) -> tupl
             obs_mean = float(np.mean(y[mask]))
             rows.append({"predicted": round(pred_mean, 5), "observed": round(obs_mean, 5), "series": "Model Calibration"})
             rows.append({"predicted": round(pred_mean, 5), "observed": round(pred_mean, 5), "series": "Ideal 45°"})
-        brier = float(np.mean((y - p) ** 2))
+        brier = float(np.mean((y - p) ** 2)) if len(y) > 0 else None
 
+    brier_status = "computed" if brier is not None else "not_run"
+    subtitle = f"Brier Score = {brier:.4f}" if brier is not None else "Brier Score = not_run"
     flint_spec = {
         "data": {"values": rows},
         "chart_spec": {
             "chartType": "Line Chart",
             "title": str(req.get("title") or f"校准曲线 ({model_type.upper()} Calibration)"),
-            "subtitle": f"Brier Score = {brier:.4f}",
+            "subtitle": subtitle,
             "encodings": {"x": "predicted", "y": "observed", "color": "series"},
         },
         "options": {"addTooltips": True},
@@ -841,7 +938,11 @@ def _compute_calibration_curve(df: pd.DataFrame, req: Mapping[str, Any]) -> tupl
         x_label="Predicted Probability",
         y_label="Observed Probability",
     )
-    return flint_spec, {"brier_score": round(brier, 5), "model_type": model_type}, svg
+    return flint_spec, {
+        "brier_score": round(brier, 5) if brier is not None else None,
+        "brier_status": brier_status,
+        "model_type": model_type,
+    }, svg
 
 
 def _compute_dca_curve(df: pd.DataFrame, req: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any], str]:
@@ -1281,17 +1382,41 @@ def _assemble_analysis_chart_envelope(
     }
 
 
-def _write_reproducible_python_script(out_dir: Path, family: str, req: Mapping[str, Any]) -> tuple[Path, str]:
+def _write_reproducible_python_script(
+    out_dir: Path,
+    family: str,
+    req: Mapping[str, Any],
+    *,
+    data_sha256: str,
+    engine_version: str,
+    packages: Sequence[str],
+) -> tuple[Path, str]:
     script_path = out_dir / f"{family}_repro.py"
     req_literal = json.dumps(dict(req), ensure_ascii=False, indent=2)
+    packages_literal = json.dumps(list(packages), ensure_ascii=False)
     code = (
         "#!/usr/bin/env python3\n"
         f'"""Reproducible Python statistical chart script ({family}, ADR 0036)."""\n'
+        "import hashlib\n"
         "import json\n"
-        "from pathlib import Path\n"
-        "from pipeline.stat_charts import run_statistical_chart\n\n"
+        "from pathlib import Path\n\n"
+        f"EXPECTED_DATA_SHA256 = {json.dumps(data_sha256)}\n"
+        f"EXPECTED_ENGINE_VERSION = {json.dumps(engine_version)}\n"
+        f"EXPECTED_PACKAGES = json.loads({json.dumps(packages_literal)})\n"
         f"REQUEST = json.loads({json.dumps(req_literal)})\n\n"
+        "def _verify_data_sha256(path: Path, expected: str) -> None:\n"
+        "    digest = hashlib.sha256()\n"
+        "    with path.open('rb') as fh:\n"
+        "        for chunk in iter(lambda: fh.read(65536), b''):\n"
+        "            digest.update(chunk)\n"
+        "    actual = digest.hexdigest()\n"
+        "    if actual != expected:\n"
+        "        raise SystemExit(\n"
+        "            f'Input data_sha256 mismatch for {path}: expected {expected}, got {actual}'\n"
+        "        )\n\n"
         "if __name__ == '__main__':\n"
+        "    _verify_data_sha256(Path(str(REQUEST['data_path'])).resolve(), EXPECTED_DATA_SHA256)\n"
+        "    from pipeline.stat_charts import run_statistical_chart\n"
         "    result = run_statistical_chart(REQUEST, output_dir=Path(__file__).parent)\n"
         "    print(json.dumps(result['analysis_chart'], ensure_ascii=False, indent=2))\n"
     )
@@ -1374,18 +1499,27 @@ def run_statistical_chart(
     }
     renderer, fn = dispatch[family]
     computed, summary, svg_text = fn(df, request)
-    script_path, script_text = _write_reproducible_python_script(out_dir, family, request)
+    engine_version = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+    packages = _python_packages()
+    script_path, script_text = _write_reproducible_python_script(
+        out_dir,
+        family,
+        request,
+        data_sha256=data_sha256,
+        engine_version=engine_version,
+        packages=packages,
+    )
     svg_path = out_dir / f"{family}.svg"
     svg_path.write_text(svg_text, encoding="utf-8")
 
     provenance = {
         "stat_engine": "python",
-        "engine_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+        "engine_version": engine_version,
         "script_ref": str(script_path),
         "script_content": script_text,
         "data_sha256": data_sha256,
         "dataset_source": dataset_source,
-        "packages": _python_packages(),
+        "packages": packages,
     }
     analysis_chart = _assemble_analysis_chart_envelope(
         request=request,
