@@ -86,7 +86,7 @@ Desktop UI verification targets `1440` CSS px viewport width.
 | [`pipeline/`](pipeline/) | Base Python runtime modules: local launcher (`workbench_launcher.py`), neutral `dsh` overlay (`workbench_overlay.py`), statistical engine (`stat_charts.py`), and `dsh` launcher command construction |
 | [`.dsh/skills/`](.dsh/skills/) | 39 MIT-licensed Phytory Skills (34 methodology + 5 research-action) |
 | [`vendor/thoughtdag/`](vendor/thoughtdag/UPSTREAM.md) | Minimal MIT-attributed [ThoughtDAG](https://github.com/chenxiachan/thoughtdag) host library retained for delegated `/thoughtdag/api` routes |
-| [`scripts/`](scripts/) | Compliance gate (`check_base_compliance.mjs`), Chrome harness (`lib/workbench-browser.mjs`), and standalone verification |
+| [`scripts/`](scripts/) | Compliance gate (`check_base_compliance.mjs`) |
 | [`tests/`](tests/) | Python tests for `db-probe.py`, `stat_charts.py`, local `dsh` launching, overlay generation, and Ruff check coverage |
 
 ## Current Status

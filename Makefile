@@ -1,7 +1,7 @@
 PYTHON ?= .venv/bin/python
 PORT ?= 3080
 
-.PHONY: setup workbench-install desktop-install workbench-build workbench-lint workbench-test check-compliance check-python check-protocols check-dsh check-desktop python-runtime smoke-python-runtime check web verify-standalone
+.PHONY: setup workbench-install desktop-install workbench-build workbench-lint workbench-test check-compliance check-python check-protocols check-dsh check-desktop python-runtime smoke-python-runtime check web
 
 setup:
 	python3 -m venv .venv
@@ -24,7 +24,7 @@ workbench-test:
 
 check-compliance:
 	node scripts/check_base_compliance.mjs
-	node --test scripts/check_base_compliance.test.mjs scripts/build_python_runtime.test.mjs scripts/desktop_release_lib.test.mjs scripts/lib/workbench-browser.test.mjs
+	node --test scripts/check_base_compliance.test.mjs scripts/build_python_runtime.test.mjs scripts/desktop_release_lib.test.mjs
 
 python-runtime:
 	node scripts/build_python_runtime.mjs --out-dir .build/runtime
@@ -49,6 +49,3 @@ check: check-compliance check-protocols check-dsh workbench-lint workbench-test 
 
 web: workbench-build
 	$(PYTHON) -m pipeline.workbench_launcher --port $(PORT)
-
-verify-standalone: workbench-build
-	node scripts/verify_base_standalone.mjs
