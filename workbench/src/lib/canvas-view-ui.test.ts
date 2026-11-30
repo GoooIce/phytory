@@ -14,7 +14,6 @@ const compiled = await build({
     import React from 'react';
     import {renderToStaticMarkup} from 'react-dom/server';
     import {EvidenceSpecimen} from '../evidence/EvidenceSpecimen.tsx';
-    import {FigureReadings} from '../figures/FigureReadings.tsx';
     import {recordFromAnswer} from './evidence/record.ts';
     export function specimen(answer, actions, relationIndex) {
       const record=recordFromAnswer(answer, '{}');
@@ -22,11 +21,7 @@ const compiled = await build({
       return renderToStaticMarkup(<EvidenceSpecimen record={record}
         variant="full" actions={actions} relationIndex={relationIndex} onCopyCitation={()=>{}} onExport={()=>{}}/>);
     }
-    export function readings(selectable) {
-      return renderToStaticMarkup(<FigureReadings rows={[{id:'e1'}]} columns={['对象']} rowId={r=>r.id}
-        rowPositions={new Map([['e1',0]])} selectedId={null} onSelect={()=>{}} selectable={selectable}>
-        {r=><td>{r.id}</td>}</FigureReadings>);
-    }`, resolveDir: import.meta.dirname, loader: 'tsx', sourcefile: 'canvas-view-ui-harness.tsx' },
+`, resolveDir: import.meta.dirname, loader: 'tsx', sourcefile: 'canvas-view-ui-harness.tsx' },
   bundle: true, write: false, format: 'cjs', platform: 'node', logLevel: 'silent',
   define: { 'import.meta.env': '{}' }, loader: { '.css': 'text' },
   plugins: [{ name: 'inline-styles', setup(api) {
@@ -41,7 +36,7 @@ await writeFile(entry, compiled.outputFiles[0].text);
 const htmlElement = Object.getOwnPropertyDescriptor(globalThis, 'HTMLElement');
 if (!htmlElement) Object.defineProperty(globalThis, 'HTMLElement', { configurable: true, value: class {} });
 after(() => { if (!htmlElement) Reflect.deleteProperty(globalThis, 'HTMLElement'); });
-const { specimen, readings } = createRequire(import.meta.url)(entry);
+const { specimen } = createRequire(import.meta.url)(entry);
 
 const answer = { answer_type: 'entity_relations', dataset_version: 'ds1', entity: { type: 'gene', id: 'G1' }, condition: 'ln',
   relations: ['M1', 'M2'].map((id, index) => ({ edge: { edge_id: `e${index + 1}`, src: { type: 'gene', id: 'G1' },
@@ -54,12 +49,6 @@ test('完整证据卡只开放声明动作，未传动作时保留原调用方�
   assert.doesNotMatch(specimen(answer, []), /data-specimen-select-relation=|data-specimen-copy=|data-specimen-export=|data-specimen-hypothesis-open=/);
   assert.doesNotMatch(specimen(answer, ['source']), /data-specimen-select-relation=|data-specimen-copy=/);
   assert.match(specimen(answer, ['quote']), /data-specimen-copy=/);
-});
-
-test('只读图表读数仍可读原行，未声明选行时没有选行按钮', () => {
-  assert.match(readings(undefined), /<button/);
-  assert.doesNotMatch(readings(false), /<button/);
-  assert.match(readings(false), /e1/);
 });
 
 test('完整证据卡受控配对沿用第二行，未回落为默认最强行', () => {

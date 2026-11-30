@@ -1,4 +1,3 @@
-import { writeClipboardText } from '../lib/browser-compat.ts';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   evidenceFindingGroups,
@@ -33,16 +32,12 @@ import {
 import { copyCitation, exportEvidenceCsv, exportEvidenceJson } from '../lib/evidence/export.ts';
 import { loadEvidenceScan, rowIsCurrent, type EvidenceScan } from '../lib/evidence/storage.ts';
 import { datasetVersion } from '../lib/host-bridge.ts';
-import { focusResearchEntry } from '../lib/focus-research.ts';
-import { buildCanvasDraft, serializeDraft } from '../lib/evidence/canvas-snapshot.ts';
-import { ReviewClientError, absoluteUrl, freezeSnapshot, shareSnapshot } from '../lib/evidence/review-client.ts';
 import { useWorkbench } from '../store.ts';
 import { Icon } from '../canvas/icons.tsx';
 import { AbsenceNote } from './AbsenceNote.tsx';
 import { EvidenceSpecimen } from './EvidenceSpecimen.tsx';
 import { ModulePairTable } from './ModulePairTable.tsx';
 import { LineageDiff } from './LineageDiff.tsx';
-import { useActionConfirmation } from './RequestConfirmation.tsx';
 
 type ArrayFilterKey = Exclude<keyof EvidenceIndexFilter, 'search'>;
 
@@ -106,67 +101,9 @@ function MobileReader({
   const row = group.rows[turnIndex] ?? group.row;
   const record = group.records[turnIndex] ?? group.record;
   const [copied, setCopied] = useState(false);
-  const [shareBusy, setShareBusy] = useState(false);
-  const [shareNote, setShareNote] = useState<string | null>(null);
-  const [shareUrl, setShareUrl] = useState<string | null>(null);
-  const shareLock = useRef(false);
-  const { confirmAction, actionDialog } = useActionConfirmation();
-  const nodes = useWorkbench((state) => state.nodes);
-  const edges = useWorkbench((state) => state.edges);
-  const source = useWorkbench((state) => state.source);
   const projectId = useWorkbench((state) => state.projectId);
-  const projectName = useWorkbench((state) => state.projectName);
-  const corpusId = useWorkbench((state) => state.corpusId);
   const citable = isCitable(record);
   const directionText = row.queryDirection === 'both' ? '双向' : row.queryDirection === 'out' ? '仅出边' : row.queryDirection === 'in' ? '仅入边' : '方向未记录';
-  const fixture = record.fixture === true || record.provenance?.fixture === true;
-  const share = async () => {
-    if (!citable || fixture || shareLock.current) return;
-    shareLock.current = true;
-    let frozenId: string | null = null;
-    try {
-      const draft = buildCanvasDraft({
-        project: {
-          id: projectId ?? corpusId ?? 'example',
-          name: projectName ?? (source === 'corpus' ? '示例图集' : '未命名画布'),
-          kind: source === 'corpus' ? 'corpus' : 'canvas',
-        },
-        nodes,
-        edges,
-      });
-      const confirmed = await confirmAction({
-        title: '确认冻结画布并生成分享链接',
-        message: `项目 ${draft.project.name} · ${draft.project.id}；当前所读记录 ${row.recordId} · dataset ${row.datasetVersion}。将向本地 host 冻结整个当前画布的节点、边与证据（不是仅这一条），保存不可变快照，不能从这里撤回。随后为新快照生成一个只读 bearer 链接并尝试复制。任何持有链接的人都能读取和下载，无需账号，没有自动到期时间。同一快照只保留一个有效 token；以后轮换该快照的链接会立即使旧链接失效。撤销只终止服务器访问，不能收回已下载副本。`,
-        confirmLabel: '冻结并生成链接',
-      });
-      if (!confirmed) return;
-      setShareBusy(true);
-      setShareNote(null);
-      setShareUrl(null);
-      const frozen = await freezeSnapshot(serializeDraft(draft).draft as any, {});
-      frozenId = frozen.id;
-      const link = await shareSnapshot(frozen.id, {});
-      const address = absoluteUrl(link.url);
-      setShareUrl(address);
-      try {
-        await writeClipboardText(address);
-        setShareNote(`已冻结 ${frozen.id} 并复制只读链接；dataset ${String(frozen.dataset?.version ?? 'not_recorded')}。没有自动到期时间。`);
-      } catch {
-        setShareNote(`已冻结 ${frozen.id} 并生成链接；自动复制失败，可使用下方链接。不要重复生成。`);
-      }
-    } catch (error) {
-      if (error instanceof ReviewClientError && error.code === 'REVIEW_DISABLED') {
-        setShareNote('审阅模式未启用；在本地以 GENIEYUMI_REVIEW_BRIDGE=1 启动后才能分享。');
-      } else if (error instanceof ReviewClientError && error.code === 'NO_CITABLE_EVIDENCE') {
-        setShareNote(`已冻结 ${frozenId ?? 'not_recorded'}，但没有可引用的 live 记录，不能分享。`);
-      } else {
-        setShareNote(`${frozenId === null ? '冻结或分享结果尚未确认。' : `已冻结 ${frozenId}；分享结果尚未确认。`}请在审阅页核对，不会自动重试。${error instanceof Error ? error.message : String(error)}`);
-      }
-    } finally {
-      shareLock.current = false;
-      setShareBusy(false);
-    }
-  };
   return (
     <section
       className="wb-mobile-reader"
@@ -177,7 +114,6 @@ function MobileReader({
       data-group-attempts={group.attempts}
       data-group-failures={group.failures}
     >
-      {actionDialog}
       <header className="wb-mobile-reader-head">
         <button type="button" className="wb-toolbar-btn" onClick={onBack} data-mobile-back="">
           <Icon name="chevron-left" />返回证据
@@ -197,24 +133,12 @@ function MobileReader({
         >
           <Icon name="copy-clipboard" />{copied ? '已复制' : '复制引用'}
         </button>
-        <button
-          type="button"
-          className="wb-toolbar-btn"
-          disabled={!citable || fixture || shareBusy}
-          title={fixture ? '离线样例不可分享' : '冻结当前画布并生成只读链接'}
-          onClick={() => { void share(); }}
-          data-mobile-share=""
-        >
-          <Icon name="link" />{shareBusy ? '生成中…' : '分享'}
-        </button>
       </header>
       <div className="wb-mobile-reader-meta">
         <span data-mobile-direction={row.queryDirection ?? 'not_recorded'}>{directionText}</span>
         <span>{row.condition} · dataset {row.datasetVersion}</span>
-        <span>{row.fixture ? '离线样例：不可引用/分享' : 'live/imported'}</span>
+        <span>{row.fixture ? '离线样例：不可引用' : 'live/imported'}</span>
       </div>
-      {shareNote ? <div className="wb-index-note" data-mobile-share-note="">{shareNote}</div> : null}
-      {shareUrl ? <a href={shareUrl} target="_blank" rel="noreferrer" data-mobile-share-link="">打开已生成的只读链接</a> : null}
       {group.turns > 1 ? (
         <div className="wb-mobile-turns" role="tablist" aria-label="证据 turn" data-mobile-turns="">
           {group.rows.map((turn, index) => (
@@ -907,17 +831,6 @@ export function EvidenceIndexRoute() {
           <AbsenceNote cause="no_record" subject="已保存的证据记录">
           {readOnly ? null : (
             <div className="wb-index-empty-actions">
-              <button
-                type="button"
-                className="wb-toolbar-btn"
-                onClick={() => {
-                  setRoute('research');
-                  focusResearchEntry();
-                }}
-                data-index-empty-research=""
-              >
-                <Icon name="spark" />去研究起点提问
-              </button>
               <button
                 type="button"
                 className="wb-toolbar-btn"

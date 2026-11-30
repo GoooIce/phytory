@@ -4,13 +4,13 @@ import { initialReadingHistory, readingHistorySnapshot, readReadingHistory, with
 
 test('history restores route, selected object and filters while preserving the host state outside its namespace', () => {
   const host = { hostSession: 'chat-17', navigation: { tab: 'chat', scroll: 240 } };
-  const snapshot = readingHistorySnapshot({ route: 'runs', reading: {
+  const snapshot = readingHistorySnapshot({ route: 'sessions', reading: {
     runs: { root: 'root-two', locator: 'run-second', record: { payload: 'must not persist' }, auth: 'secret' },
     sessions: { id: 'session-7' },
   }, nodes: [{ payload: 'also not persisted' }], runHandoff: { secret: 'transient' } });
   const written = withReadingHistory(host, snapshot);
   assert.deepEqual(readReadingHistory(written), {
-    route: 'runs', reading: { runs: { root: 'root-two', locator: 'run-second' }, sessions: { id: 'session-7' } },
+    route: 'sessions', reading: { runs: { root: 'root-two', locator: 'run-second' }, sessions: { id: 'session-7' } },
   });
   assert.equal(written?.hostSession, 'chat-17');
   assert.deepEqual(written?.navigation, { tab: 'chat', scroll: 240 });
@@ -19,11 +19,11 @@ test('history restores route, selected object and filters while preserving the h
   assert.equal(readReadingHistory(host), null, 'host-only history entries do not invent a workbench route');
 });
 
-test('reloading GWAS restores the native query and discards stored result data', () => {
+test('reloading a retired route opens canvas while preserving saved pointers and discarding result data', () => {
   const selected = { type: 'root_trait', id: 'ACH', condition: 'nn', bin: '50kb' };
   const snapshot = readingHistorySnapshot({ route: 'gwas', reading: { gwas: { ...selected, bins: [{ min_p: 0.01 }] } } });
   const history = withReadingHistory({ dshPanel: 'main' }, snapshot);
-  assert.deepEqual(initialReadingHistory(history, {}, 'reload'), { route: 'gwas', reading: { gwas: selected } });
+  assert.deepEqual(initialReadingHistory(history, {}, 'reload'), { route: 'canvas', reading: { gwas: selected } });
   assert.doesNotMatch(JSON.stringify(history), /min_p/);
 });
 
@@ -44,7 +44,7 @@ class BrowserHistory {
   }
 }
 
-test('route, run selection and root filter get restorable steps without registering an empty view as a second step', () => {
+test('route and session selection get restorable steps without registering an empty view as a second step', () => {
   const history = new BrowserHistory();
   let previous: ReadingHistorySnapshot | null = null;
   const navigate = (value: unknown) => {
@@ -53,18 +53,18 @@ test('route, run selection and root filter get restorable steps without register
     previous = next;
   };
   navigate({ route: 'canvas', reading: {} });
-  navigate({ route: 'runs', reading: {} });
-  navigate({ route: 'runs', reading: { runs: { locator: null, root: '' } } });
+  navigate({ route: 'sessions', reading: {} });
+  navigate({ route: 'sessions', reading: { sessions: { id: null } } });
   assert.equal(history.entries.length, 2);
-  navigate({ route: 'runs', reading: { runs: { locator: 'run-a', root: '' } } });
-  navigate({ route: 'runs', reading: { runs: { locator: 'run-a', root: '' } } });
-  navigate({ route: 'runs', reading: { runs: { locator: null, root: 'root-two' } } });
+  navigate({ route: 'sessions', reading: { sessions: { id: 'session-a' } } });
+  navigate({ route: 'sessions', reading: { sessions: { id: 'session-a' } } });
+  navigate({ route: 'sessions', reading: { sessions: { id: 'session-b' } } });
   assert.equal(history.entries.length, 4);
   assert.deepEqual(readReadingHistory(history.entries[2]), {
-    route: 'runs', reading: { runs: { locator: 'run-a', root: '' } },
+    route: 'sessions', reading: { sessions: { id: 'session-a' } },
   });
   assert.deepEqual(readReadingHistory(history.entries[3]), {
-    route: 'runs', reading: { runs: { locator: null, root: 'root-two' } },
+    route: 'sessions', reading: { sessions: { id: 'session-b' } },
   });
   assert.ok(history.entries.every((entry) => (entry as { hostSession: string }).hostSession === 'chat-17'));
   assert.deepEqual(history.urlArguments, [], 'history leaves the current URL, auth query and hash untouched');
@@ -94,15 +94,15 @@ test('resolving the opened hypothesis revision updates its step; explicit revisi
 
 test('back restores the snapshot and a fresh restore marker while discarding every transient handoff/focus', () => {
   const entry = withReadingHistory({ hostSession: 'chat-17' }, readingHistorySnapshot({
-    route: 'runs', reading: { runs: { locator: 'run-missing-from-catalog', root: 'root-two' } },
+    route: 'sessions', reading: { sessions: { id: 'session-missing-from-catalog' } },
   }));
   assert.deepEqual(restoreReadingHistory(entry, 7), {
-    route: 'runs', reading: { runs: { locator: 'run-missing-from-catalog', root: 'root-two' } },
-    readingRestore: 8, runHandoff: null, runFocus: null, hypothesisFocus: null,
+    route: 'sessions', reading: { sessions: { id: 'session-missing-from-catalog' } },
+    readingRestore: 8, runHandoff: null, hypothesisFocus: null,
     hypothesisPairFocus: null, evidenceFocus: null, focusRequest: null, menu: null,
   });
   assert.equal(restoreReadingHistory({ hostSession: 'chat-18' }, 7), null);
   assert.equal(restoreReadingHistory(null, 7), null);
-  assert.equal(withReadingHistory('host-owned-string', readingHistorySnapshot({ route: 'runs' })), null,
+  assert.equal(withReadingHistory('host-owned-string', readingHistorySnapshot({ route: 'sessions' })), null,
     'non-object host state is left intact when it cannot safely hold a namespace');
 });

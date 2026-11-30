@@ -38,10 +38,6 @@
   margin-block: .35rem;
 }
 
-.wb-research-preview .wb-manhattan-stage {
-  box-sizing: border-box;
-}
-
 .wb-research-preview [data-a2ui-research-questions] li {
   margin-block-end: .6rem;
 }

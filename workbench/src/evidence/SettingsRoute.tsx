@@ -18,10 +18,9 @@ import {
 import { EMPTY_ROLE_LIB, ROLE_TEMPLATES, effectiveRoles, parseRoleLib, removeCustomRole, setRoleHidden, upsertCustomRole, type RoleLib } from '../lib/roles.ts';
 import { memoryTopics } from '../lib/context.ts';
 import { buildReadOnlyLink } from '../lib/readonly-link.ts';
-import { listRunRoots, type RunRoot } from '../lib/runs/client.ts';
 import { Icon } from '../canvas/icons.tsx';
 import { BRAND } from '../lib/brand.ts';
-import { getDomainApiBase, useDomainExtensions } from '../lib/domain-extensions.ts';
+import { useDomainExtensions } from '../lib/domain-extensions.ts';
 import {
   WORKBENCH_STATE_PATHS,
   WORKBENCH_STATE_SCHEMA_VERSION,
@@ -345,7 +344,6 @@ function DesktopPacksAndUpdaterCard() {
  */
 export function SettingsRoute() {
   const domainExtensions = useDomainExtensions();
-  const domainApiBase = getDomainApiBase();
   const [notificationPermission, setNotificationPermission] = useState(() =>
     typeof Notification === 'undefined' ? 'unavailable' : Notification.permission);
   const source = useWorkbench((state) => state.source);
@@ -380,8 +378,6 @@ export function SettingsRoute() {
   const [memories, setMemories] = useState<unknown>(null);
   const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null);
   const [sessionCount, setSessionCount] = useState<number | null>(null);
-  const [runRoots, setRunRoots] = useState<RunRoot[]>([]);
-  const [runRootsError, setRunRootsError] = useState<string | null>(null);
   const [shareStatus, setShareStatus] = useState<string | null>(null);
   const [roleStatus, setRoleStatus] = useState<string | null>(null);
   const [topicsInfo, setTopicsInfo] = useState<WhyTopicsInfo | null>(null);
@@ -543,17 +539,6 @@ export function SettingsRoute() {
         .catch(() => {});
     }
   }, []);
-
-  useEffect(() => {
-    if (!domainApiBase) {
-      setRunRoots([]);
-      setRunRootsError(null);
-      return;
-    }
-    void listRunRoots()
-      .then((roots) => { setRunRoots(roots); setRunRootsError(null); })
-      .catch((caught: unknown) => setRunRootsError(caught instanceof Error ? caught.message : String(caught)));
-  }, [domainApiBase]);
 
   const harnessModels = models.filter((model) => model.id.startsWith('harness/'));
   const apiModels = models.filter((model) => !model.id.startsWith('harness/'));
@@ -897,34 +882,6 @@ ${rows}
           </div>
           <pre className="wb-settings-json" tabIndex={0} data-memory-json="">{JSON.stringify(memories, null, 2) ?? 'null'}</pre>
         </section>
-
-        {domainApiBase ? (
-          <section className="wb-settings-card" data-settings-section="runs">
-            <h2>运行记录（只读）</h2>
-            <p className="wb-settings-note">默认根与显式添加的根；浏览器只看到标签和计数，不接收文件路径。run 记录在「运行」查看。</p>
-            {runRootsError !== null ? (
-              <div className="wb-index-warning" role="alert" data-run-roots-error="">读取失败：{runRootsError}</div>
-            ) : null}
-            {runRoots.length === 0 && runRootsError === null ? (
-              <div className="wb-index-state" data-run-roots-empty="">没有可读取的运行根。</div>
-            ) : (
-              <ul className="wb-runs-root-list" data-settings-run-roots="">
-                {runRoots.map((root) => (
-                  <li key={root.id} data-settings-run-root={root.id}>
-                    <span className="wb-runs-root-shape" aria-hidden="true">{root.available ? '■' : '▧'}</span>
-                    <strong>{root.label}</strong>
-                    <span>{root.kind === 'default' ? '默认根' : '显式添加'}</span>
-                    <span>{root.available ? `${root.run_count} runs` : `不可用（${root.reason ?? 'unknown'}）`}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-            <p className="wb-settings-note">配置由 host 环境变量完成：GENIEYUMI_RUNS_ROOT（默认根）与 GENIEYUMI_RUNS_ROOTS（多个显式根）。</p>
-            <div className="wb-settings-actions">
-              <button type="button" className="wb-toolbar-btn" onClick={() => setRoute('runs')} data-settings-open-runs="">打开运行记录</button>
-            </div>
-          </section>
-        ) : null}
 
         <section className="wb-settings-card" data-settings-section="operations">
           <h2>压缩 / 分叉 / 导入</h2>

@@ -89,12 +89,11 @@ const OWNERS: Record<AbsenceCause, string> = {
 };
 
 /** An HTTP status alone cannot establish whether a capability is configured. */
-export function readFailureCause(error: unknown, capability: 'review' | 'runs' | 'hypotheses'): AbsenceCause {
+export function readFailureCause(error: unknown): AbsenceCause {
   const failure = error !== null && typeof error === 'object'
     ? error as { status?: number; code?: string }
     : {};
-  if (capability === 'review' && failure.code === 'REVIEW_DISABLED') return 'disabled';
-  if (failure.status === 404 && ['SNAPSHOT_NOT_FOUND', 'RUN_NOT_FOUND', 'HYPOTHESIS_NOT_FOUND'].includes(failure.code ?? '')) {
+  if (failure.status === 404 && ['RUN_NOT_FOUND', 'HYPOTHESIS_NOT_FOUND'].includes(failure.code ?? '')) {
     return 'missing_object';
   }
   return 'api_error';

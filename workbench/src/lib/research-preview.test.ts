@@ -2,8 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { z } from 'zod';
 import type { InvestigationArtifactCandidate, ResearchInvestigationProjection } from './research-investigation.ts';
-import { previewGwas, previewInvestigation } from './research-preview.ts';
-import { pendingAssociationReading, projectAssociation, receivedScan } from './figures/association-plot.ts';
+import { previewInvestigation } from './research-preview.ts';
 import {
   SurfaceCatalog as Catalog,
   createResearchPreviewProcessor,
@@ -174,76 +173,6 @@ test('only a matching native validated declaration can display a task figure', (
   }
 });
 
-test('GWAS 待输入与正在读取分别显示，精确归档可在表型为空时读取', () => {
-  const query = { type: 'gene', id: '   ', condition: 'ln', bin: '100kb' };
-  const idle = previewGwas(pendingAssociationReading(query)).data;
-  assert.equal(idle.status, '请输入表型 ID');
-  assert.equal(idle.scope.target.id, null);
-  assert.deepEqual(idle.scope.absences, []);
-  assert.deepEqual(idle.sources, []);
-  const archive = { run_id: 'cis-' + 'a'.repeat(32), output_sha256: 'b'.repeat(64) };
-  for (const target of [{ ...query, id: 'TRL' }, { ...query, run: archive }]) {
-    const pending = previewGwas(pendingAssociationReading(target)).data;
-    assert.equal(pending.status, '正在读取 GWAS 结果');
-    assert.deepEqual(pending.scope.absences.map(item => item.cause), ['loading']);
-    assert.equal(pending.scope.counts.loaded, null);
-  }
-});
-
-test('a GWAS preview uses the loaded record’s coverage and refuses an unrelated condition', () => {
-  const requested = { type: 'root_trait', id: 'TRL', condition: 'ln', bin: '100kb' };
-  const record = { dataset_version: 'ds20261017.0', condition: 'ln', phenotype: { type: 'root_trait', id: 'TRL' }, n_eff: 231, total: 5 };
-  const bins = [{ chr: 1, start: 1, end: 100_000, min_p: 0.01, bin_id: 'chr1:1-100000', lead_snp: 'chr1_150', n_bin: 1, n_tested_bin: 1 }];
-  const summary = { ...record, mode: 'summary', bin: '100kb', coverage: 'scan_summary', bins, n_bins: 70 };
-
-  const variants = { ...record, variants: [{ entity: { type: 'variant', id: 'chr1_100' }, evidence: { p_raw: 0.01 } }] };
-  const show = (query: typeof requested & { datasetVersion?: string }, scan: unknown, calls: unknown) =>
-    previewGwas(projectAssociation(query, receivedScan(scan), receivedScan(calls)));
-  const scan = show(requested, summary, variants);
-  const figure = scan.figures[0];
-  assert.equal(figure?.chartType, 'manhattan');
-  if (figure?.chartType === 'manhattan') assert.equal(figure.plot.thresholdP, null);
-  assert.ok(scan.data.scope.filters.some(filter => filter.includes('min_p')));
-  assert.deepEqual(scan.data.scope.counts, { unit: '分箱', loaded: 1, total: 70, effectiveN: 231 });
-  const significant = show(requested, null, { ...variants, n_eff: 0 });
-  assert.equal(significant.figures[0]?.chartType, 'variant_track');
-  assert.deepEqual(significant.data.scope.counts, { unit: '位点', loaded: 1, total: 5, effectiveN: null });
-  assert.match(significant.data.status, /缺少扫描摘要/);
-  const bound = { ...requested, datasetVersion: record.dataset_version };
-  const staleSummary = previewGwas(projectAssociation(bound, { kind: 'stale' }, receivedScan(variants)));
-  assert.equal(staleSummary.figures[0]?.chartType, 'variant_track');
-  assert.match(staleSummary.data.status, /扫描摘要与当前数据版本不匹配/);
-  const unverified = previewGwas(projectAssociation(requested, { kind: 'stale' }, receivedScan(variants)));
-  assert.deepEqual(unverified.figures, []);
-  assert.equal(unverified.data.scope.datasetVersion, null);
-  const stale = show({ ...requested, condition: 'nn' }, summary, variants);
-  assert.deepEqual(stale.figures, []);
-  assert.match(stale.data.status, /不匹配/);
-});
-
-test('GWAS scope distinguishes partial coverage, a recorded empty scan, and an unreadable result', () => {
-  const query = { type: 'root_trait', id: 'TRL', condition: 'ln', bin: '100kb', datasetVersion: 'ds20261017.0' };
-  const bins = [{ chr: 1, start: 1, end: 100_000, min_p: 0.01, bin_id: 'chr1:1-100000', lead_snp: 'chr1_150', n_bin: 1, n_tested_bin: 1 }];
-  const summary = { dataset_version: 'ds20261017.0', condition: 'ln', phenotype: { type: 'root_trait', id: 'TRL' },
-    mode: 'summary', coverage: 'scan_summary', bin: '100kb', n_eff: 231, n_bins: 70, bins };
-  const partial = previewGwas(projectAssociation(query, receivedScan(summary), { kind: 'absent' })).data.scope;
-  assert.deepEqual(partial.target, { type: 'root_trait', id: 'TRL', label: null });
-  assert.equal(partial.condition, 'ln');
-  assert.equal(partial.datasetVersion, 'ds20261017.0');
-  assert.deepEqual(partial.counts, { unit: '分箱', loaded: 1, total: 70, effectiveN: 231 });
-  assert.ok(partial.absences.some(item => item.cause === 'truncated'));
-
-  const empty = previewGwas(projectAssociation(query, receivedScan({ ...summary, bins: [], n_bins: 0 }), { kind: 'absent' })).data.scope;
-  assert.equal(empty.coverage, 'scan_summary');
-  assert.equal(empty.counts.total, 0);
-  assert.ok(empty.absences.some(item => item.cause === 'recorded_empty'));
-
-  const failure = previewGwas(projectAssociation(query, { kind: 'failed' }, { kind: 'failed' })).data.scope;
-  assert.ok(failure.absences.every(item => item.cause === 'api_error'));
-  assert.equal(failure.counts.total, null);
-  assert.equal(failure.datasetVersion, null);
-});
-
 test('the real A2UI processor validates preview commands and keeps replay scoped to its owner', () => {
   const catalogId = 'urn:genieyumi:preview-test:1';
   const catalog = new Catalog(catalogId, version, [{ name: 'Progress', schema: z.object({}).strict() }]);
@@ -274,9 +203,8 @@ test('the real A2UI processor validates preview commands and keeps replay scoped
 test('the bound A2UI surface keeps its last valid scope when an update is outside the selected record', () => {
   const catalogId = 'urn:genieyumi:bound-preview-test:1';
   const catalog = new Catalog(catalogId, version, [{ name: 'Scope', schema: z.object({}).strict() }]);
-  const query = { type: 'root_trait', id: 'TRL', condition: 'ln', bin: '100kb', datasetVersion: 'ds20261017.0' };
-  const record = { condition: 'ln', dataset_version: 'ds20261017.0', phenotype: { type: 'root_trait', id: 'TRL' }, total: 0 };
-  const data = previewGwas(projectAssociation(query, { kind: 'absent' }, receivedScan({ ...record, variants: [] }))).data;
+  const data = previewInvestigation(investigationWith({ answer_type: 'evidence_bundle',
+    dataset_version: 'ds-example', condition: 'ln', confounder: { status: 'not_run' } })).data;
   let native = { owner: 'selected', data };
   const view = createResearchPreviewSurface(catalog, { surfaceId: 'view', catalogId,
     components: [{ id: 'root', component: 'Scope' }] }, () => native);
@@ -293,7 +221,7 @@ test('the bound A2UI surface keeps its last valid scope when an update is outsid
       questions: [{ prompt: '为什么？', reason: '旧记录', sourceId: 'stale-source' }],
     }));
     assert.equal(view.surface.dataModel.get('/preview/status'), data.status);
-    assert.equal(view.surface.dataModel.get('/preview/scope/datasetVersion'), 'ds20261017.0');
+    assert.equal(view.surface.dataModel.get('/preview/scope/datasetVersion'), 'ds-example');
     const updated = { ...data, sources: [...data.sources, { id: 'followup', label: '新来源', notes: [] }] };
     native = { owner: 'selected', data: updated };
     view.publish('selected', updated);

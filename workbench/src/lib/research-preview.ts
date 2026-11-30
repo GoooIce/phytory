@@ -2,7 +2,6 @@ import type { ResearchInvestigationProjection } from './research-investigation.t
 import { evidenceForInvestigation } from './canvas-investigation.ts';
 import { evidenceAnatomy } from './evidence/anatomy.ts';
 import { declaredForest } from './figures/forest.ts';
-import type { AssociationFigure, AssociationReading } from './figures/association-plot.ts';
 import type { ForestProjection } from './figures/types.ts';
 import { researchScope, type ResearchScope } from './research-scope.ts';
 import { researchEvidenceLocator, type ResearchEvidenceLocator, type ResearchEvidenceRow } from './research-evidence-locator.ts';
@@ -37,15 +36,13 @@ export interface ResearchPreviewData {
   figures?: ResearchPreviewFigureRef[];
 }
 
-export type ResearchPreviewFigure = { sourceId: string } & ({
+export interface ResearchPreviewFigure {
+  sourceId: string;
   chartType: 'forest';
   plot: Pick<ForestProjection, 'rows' | 'title'>;
   details: string;
   rowLocators: ReadonlyMap<string, string>;
-} | {
-  chartType: AssociationFigure['chartType'];
-  plot: AssociationFigure;
-});
+}
 
 interface ResearchPreviewProjection {
   data: ResearchPreviewData;
@@ -205,47 +202,4 @@ export function previewInvestigation(projection: ResearchInvestigationProjection
     steps: [...progress, ...projection.issues.map((note, index) => ({ id: `issue-${index}`, label: '原生记录说明', notes: [note] }))],
     sources, questions: visibleQuestions(state, questions), figures: figureRefs,
   }, figures, locators };
-}
-
-export function previewGwas(reading: AssociationReading): ResearchPreviewProjection {
-  const { query } = reading;
-  const result = reading.state === 'settled' ? reading : null;
-  const sourceId = 'gwas-original';
-  const plot = result?.plot;
-  const observed = result?.observed;
-  const run = observed?.provenance;
-  const summary = observed?.coverage === 'scan_summary';
-  const issues = result?.issues ?? [];
-  const data: ResearchPreviewData = {
-    kind: 'gwas',
-    scope: researchScope({
-      target: { type: query.type, id: recordedText(query.id), label: null },
-      condition: query.condition,
-      datasetVersion: observed?.datasetVersion ?? null,
-      analysisId: observed?.analysisId ?? null,
-      coverage: observed?.coverage ?? null,
-      thresholdP: observed?.thresholdP ?? null,
-      filters: summary ? [`分箱 ${query.bin}`, '分箱聚合 min_p'] : [],
-      counts: { unit: observed ? summary ? '分箱' : '位点' : null,
-        loaded: observed?.bins.length ?? null, total: observed?.total ?? null, effectiveN: observed?.effectiveN ?? null },
-      absences: issues.map(item => ({ cause: item.cause, subject: item.detail })),
-    }),
-    status: reading.state === 'settled' ? [
-      ...(plot ? [plot.chartType === 'manhattan' ? '已有扫描摘要' : '显著位点轨道'] : ['无可绘制的记录']),
-      ...issues.map(item => item.detail),
-    ].join(' · ') : reading.message,
-    steps: [], questions: [],
-    sources: result ? [{ id: sourceId, label: '原 GWAS 详情', notes: [
-      ...(observed ? [observed.datasetVersion] : []),
-      ...(observed?.asOf ? [`原扫描时间 ${observed.asOf}`] : []),
-      ...(observed?.sourceHash ? [`原扫描 SHA-256 ${observed.sourceHash}`] : []),
-      ...(run ? [run.run_id, run.reference_assembly, run.method] : []),
-    ] }] : [],
-  };
-  if (reading.state === 'loading') data.scope.absences.push({ cause: 'loading', subject: 'GWAS 结果' });
-  if (observed?.truncated) {
-    data.scope.absences.push({ cause: 'truncated', subject: summary ? '扫描分箱' : '显著位点' });
-  }
-  if (plot) data.figures = [{ sourceId, label: run ? '查看 cis-eQTL 图' : '查看 GWAS 图' }];
-  return { data, figures: plot ? [{ sourceId, chartType: plot.chartType, plot }] : [] };
 }

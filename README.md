@@ -80,7 +80,7 @@ Desktop UI verification targets `1440` CSS px viewport width.
 | Path | Role |
 |---|---|
 | [`workbench/`](workbench/README.md) | First-party React / React Flow Shadow DOM UI (`src/`), `dsh` host plugin (`dsh/`), and static brand marks (`assets/`) |
-| [`packages/workbench-protocols/`](packages/workbench-protocols/package.json) | Shared host/workbench wire contracts: canvas views, scientific predictions, task control, review snapshots, workbench state, desktop IPC, and append-only SQLite ledger core |
+| [`packages/workbench-protocols/`](packages/workbench-protocols/package.json) | Shared host/workbench wire contracts: canvas views, scientific predictions, task control, workbench state, desktop IPC, and append-only SQLite ledger core |
 | [`pipeline/`](pipeline/) | Base Python runtime modules: launcher (`workbench_launcher.py`), neutral `dsh` overlay (`workbench_overlay.py`), statistical engine (`stat_charts.py`), `dsh` invocation, and LAN proxy utilities |
 | [`.dsh/skills/`](.dsh/skills/) | MIT-licensed Phytory Skills (`flint-charts`, `lit-review`, `paper-draft`, `paper-plot`, `paper-review`) |
 | [`vendor/deepseek-harness/`](vendor/deepseek-harness/LICENSE) | Pinned upstream [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) submodule (MIT, read-only) |

@@ -41,12 +41,11 @@ test('the fixture state keeps the machine word and one plain name', () => {
   assert.equal(absenceFor('excluded_fixture').word, 'fixture_excluded');
 });
 
-test('a disabled review capability and a missing snapshot retain different recovery actions', () => {
-  assert.equal(readFailureCause({ status: 404, code: 'REVIEW_DISABLED' }, 'review'), 'disabled');
-  assert.equal(readFailureCause({ status: 404, code: 'SNAPSHOT_NOT_FOUND' }, 'review'), 'missing_object');
-  assert.equal(readFailureCause({ status: 404 }, 'review'), 'api_error');
-  assert.equal(readFailureCause({ status: 404, code: 'REVIEW_DISABLED' }, 'runs'), 'api_error');
-  const disabled = absenceFor('disabled', { subject: '审阅服务' });
+test('missing ledger objects and disabled capabilities retain different recovery actions', () => {
+  assert.equal(readFailureCause({ status: 404, code: 'RUN_NOT_FOUND' }), 'missing_object');
+  assert.equal(readFailureCause({ status: 404, code: 'HYPOTHESIS_NOT_FOUND' }), 'missing_object');
+  assert.equal(readFailureCause({ status: 404 }), 'api_error');
+  const disabled = absenceFor('disabled', { subject: '宿主能力' });
   assert.equal(disabled.retryable, false);
   assert.match(disabled.owner, /运维/);
   assert.equal(absenceFor('api_error').retryable, true);

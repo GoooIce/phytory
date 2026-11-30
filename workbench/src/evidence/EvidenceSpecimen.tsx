@@ -2,13 +2,10 @@ import { useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } 
 import type { EvidenceRecord } from '../lib/evidence/types.ts';
 import { evidenceAnatomy, relationIndexForLocation, type EvidenceAnatomy, type PrimaryNegative } from '../lib/evidence/anatomy.ts';
 import { methodsCitation, normalizeEvidenceRecord } from '../lib/evidence/record.ts';
-import { forestRowsFromRecord, figureMeta, negativeSummary } from '../lib/figures/forest.ts';
+import { forestRowsFromRecord, figureMeta } from '../lib/figures/forest.ts';
 import { ForestPlot } from '../figures/ForestPlot.tsx';
-import { NegativePanel } from '../figures/NegativePanel.tsx';
 import { Icon } from '../canvas/icons.tsx';
 import { HypothesisPill } from './HypothesisPill.tsx';
-import { linearFromRecord } from '../lib/figures/linear.ts';
-import { ReportedVariants } from './ReportedVariants.tsx';
 import { useWorkbench } from '../store.ts';
 import { verificationReference, verificationNodeSummary } from '../lib/evidence/verification-reference.ts';
 import { CanvasResearchSurface } from '../canvas/CanvasResearchSurface.tsx';
@@ -232,7 +229,6 @@ export function EvidenceSpecimen({
   const fixture = anatomy.header.fixture;
   const failed = anatomy.header.validationState === 'failed';
   const forest = forestRowsFromRecord(normalized);
-  const negative = negativeSummary(forest);
   const figure = figureMeta(normalized);
   const showFigure = forest.rows.length > 0;
   const statisticBand = (
@@ -273,19 +269,6 @@ export function EvidenceSpecimen({
       </div> : null}
     </section>
   );
-  const linear = linearFromRecord(normalized);
-  if (linear) return <section className={`wb-specimen wb-specimen--${variant}`} data-evidence-specimen=""
-    data-specimen-kind={normalized.kind} data-specimen-variant={variant}
-    data-specimen-validation={anatomy.header.validationState ?? 'none'}
-    data-specimen-fixture={fixture ? 'true' : 'false'} data-specimen-citable={fixture || failed ? 'false' : 'true'}>
-    <header className="wb-specimen-head"><div className="wb-specimen-seals">
-      <Seal>{anatomy.header.validationText}</Seal><Seal>{fixture ? 'fixture' : '来源报告'}</Seal>
-      <Seal>{anatomy.header.datasetVersion}</Seal><Seal>参考版本 {anatomy.header.genomeVersion}</Seal>
-    </div></header>
-    <ReportedVariants report={linear} compact={variant === 'compact'} selectable={selectPair} exportable={actions === undefined} />
-    {normalized.narration ? <p>{normalized.narration}</p> : null}
-  </section>;
-
   if (variant === 'compact') {
     return (
       <div
@@ -340,7 +323,6 @@ export function EvidenceSpecimen({
           <div className="wb-specimen-figure" data-specimen-figure="">
             {anatomy.relationScope ? <p className="wb-reading-basis">图示仅含本卡选登关系，当前展示 {Math.min(forest.rows.length, 4)} 条，不是全体候选排序。</p> : null}
             <ForestPlot rows={forest.rows.slice(0, 4)} title={forest.title} compact />
-            <NegativePanel summary={negative} compact />
           </div>
         ) : null}
         <div className="wb-specimen-boundary">{anatomy.finding.boundary}</div>
@@ -439,7 +421,6 @@ export function EvidenceSpecimen({
               ? anatomy.currentRelation?.edgeId ?? undefined : locatedRow?.kind === 'effect' ? locatedRow.id : undefined}
             onSelect={anatomy.relationScope && selectPair ? readFigureRelation : undefined}
             focusOriginal={locatedRow?.kind === 'effect' && !currentReturn} />
-          <NegativePanel summary={negative} />
           {normalized.figureSpec?.read_hint ? (
             <p className="wb-specimen-read-hint">{anatomy.relationScope ? '本卡选登图原文提示：' : ''}{normalized.figureSpec.read_hint}</p>
           ) : null}

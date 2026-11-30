@@ -54,7 +54,7 @@ export interface ReadingHistoryPort {
 
 function activeReading(snapshot: ReadingHistorySnapshot) {
   const route = snapshot.route;
-  return route === 'runs' || route === 'hypotheses' || route === 'sessions'
+  return route === 'hypotheses' || route === 'sessions'
     ? snapshot.reading[route] : undefined;
 }
 
@@ -90,7 +90,6 @@ export function restoreReadingHistory(hostState: unknown, restoreCounter: number
     ...snapshot,
     readingRestore: restoreCounter + 1,
     runHandoff: null,
-    runFocus: null,
     hypothesisFocus: null,
     hypothesisPairFocus: null,
     evidenceFocus: null,

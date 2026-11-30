@@ -44,11 +44,22 @@ test('a valid slice round-trips, including multi-selection and route', () => {
   assert.equal(parsed.restoredViewport, true);
 });
 
-test('the recall, sessions, runs and aux routes are valid internal routes', () => {
-  for (const route of ['recall', 'sessions', 'runs', 'aux', 'hypotheses', 'review', 'governance']) {
+test('retained internal routes restore their saved navigation', () => {
+  for (const route of ['canvas', 'evidence', 'recall', 'sessions', 'aux', 'hypotheses']) {
     const parsed = parseUiSlice(JSON.stringify({ route }));
     assert.equal(parsed.slice.route, route);
     assert.equal(parsed.restoredRoute, true);
+  }
+});
+
+test('retired routes fall back to canvas without losing selection or viewport', () => {
+  for (const route of ['research', 'runs', 'gwas', 'review', 'governance']) {
+    const parsed = parseUiSlice(JSON.stringify({ route, selectedId: 'saved-node',
+      viewport: { x: 12, y: -34, zoom: 0.75 } }));
+    assert.equal(parsed.slice.route, 'canvas');
+    assert.equal(parsed.restoredRoute, false);
+    assert.equal(parsed.slice.selectedId, 'saved-node');
+    assert.deepEqual(parsed.slice.viewport, { x: 12, y: -34, zoom: 0.75 });
   }
 });
 
@@ -115,10 +126,10 @@ test('legacy persisted map and glyph zoom tiers normalize to overview and invali
 
 test('a corrupt camera does not mark the viewport as restored', () => {
   const parsed = parseUiSlice(JSON.stringify({
-    route: 'research',
+    route: 'evidence',
     viewport: { x: 0, y: 0, zoom: -1 },
   }));
-  assert.equal(parsed.slice.route, 'research');
+  assert.equal(parsed.slice.route, 'evidence');
   assert.deepEqual(parsed.slice.viewport, DEFAULT_VIEWPORT);
   assert.equal(parsed.restoredViewport, false);
 });

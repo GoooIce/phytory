@@ -9,8 +9,6 @@ import {
 } from '../lib/copilotkit-bridge.tsx';
 
 import { ForestPlot } from '../figures/ForestPlot.tsx';
-import { AssociationFigureView, type AssociationSelection } from '../figures/AssociationFigureView.tsx';
-import { FigureReadings } from '../figures/FigureReadings.tsx';
 import { AbsenceNote } from '../evidence/AbsenceNote.tsx';
 import { writeClipboardText } from '../lib/browser-compat.ts';
 import type { ResearchPreviewData, ResearchPreviewEntry, ResearchPreviewFigure, ResearchPreviewFigureRef } from '../lib/research-preview.ts';
@@ -29,7 +27,6 @@ import css from './research-preview.css?inline';
 interface PreviewLinks {
   sources?: ReadonlyMap<string, () => void>;
   figures?: readonly ResearchPreviewFigure[];
-  associationSelection?: AssociationSelection;
   locators?: ResearchLocatorControls;
   actions?: readonly CanvasViewAction[];
 }
@@ -117,18 +114,13 @@ function ForestReadback({ figure, restoringId }: {
   return <>
     <p>{figure.details}</p>
     <ForestPlot rows={rows} title={title} selectedId={selected} onSelect={selectable ? row => select(row.id) : undefined} />
-    <FigureReadings rows={rows} columns={['对象', '效应', '95% CI', '统计单位', '有效 n']}
-      rowId={row => row.id} rowPositions={positions} selectedId={selected} onSelect={select} selectable={selectable}>
-      {row => <><td>{row.candidate}</td><td>{row.effect}</td><td>{row.ciLow}–{row.ciHigh}</td>
-        <td>{row.unit}</td><td>{row.n ?? '未记录'}</td></>}
-    </FigureReadings>
     {selected ? <button className="wb-toolbar-btn" type="button" onClick={() => select(null)}>清除选择</button> : null}
     {locator ? <LocatorLinks ids={[locator]} group={['figure', figure.sourceId]} /> : null}
   </>;
 }
 
 function FigureDisclosure({ reference }: { reference: ResearchPreviewFigureRef }) {
-  const { figures, associationSelection, locators } = useContext(Links);
+  const { figures, locators } = useContext(Links);
   const figure = figures?.find(item => item.sourceId === reference.sourceId);
   const restore = figure?.chartType === 'forest' && locators?.restore
     ? [...figure.rowLocators].find(([, id]) => id === locators.restore?.locator.id)?.[0] : undefined;
@@ -137,9 +129,8 @@ function FigureDisclosure({ reference }: { reference: ResearchPreviewFigureRef }
   return <details data-a2ui-research-figure={reference.sourceId} open={open} onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>{reference.label}</summary>
     {open ? <>
-      {issue || !figure ? <p role="status">{issue}</p> : figure.chartType === 'forest'
-        ? <ForestReadback figure={figure} restoringId={restore} />
-        : <AssociationFigureView plot={figure.plot} selection={associationSelection} height={240} />}
+      {issue || !figure ? <p role="status">{issue}</p>
+        : <ForestReadback figure={figure} restoringId={restore} />}
       <OriginalSourceButton sourceId={reference.sourceId} />
     </> : null}
   </details>;
@@ -247,11 +238,11 @@ function ResearchSurface({ owner, data, links, preset }: { owner: string; data: 
 }
 
 /** A display-only surface owned by a single selected record. The native details remain available. */
-export function ResearchPreview({ owner, data, sources, figures, associationSelection, locators, locatorFallback, preset, actions }: ResearchPreviewProps) {
+export function ResearchPreview({ owner, data, sources, figures, locators, locatorFallback, preset, actions }: ResearchPreviewProps) {
   const [open, setOpen] = useState(Boolean(locators?.restore));
   if (preset) return <div className="wb-research-preview" data-a2ui-research-preset={preset}>
     <style>{css}</style><ResearchSurface key={JSON.stringify([researchPreviewKey(owner, data), preset])}
-      owner={owner} data={data} links={{ sources, figures, associationSelection, locators, actions }} preset={preset} />
+      owner={owner} data={data} links={{ sources, figures, locators, actions }} preset={preset} />
   </div>;
   return <details className="wb-research-preview" data-a2ui-research-preview={data.kind}
     open={open} onToggle={event => setOpen(event.currentTarget.open)}>
@@ -261,7 +252,7 @@ export function ResearchPreview({ owner, data, sources, figures, associationSele
         <ul role="status">{locatorFallback.issues.map(issue => <li key={issue}>{issue}</li>)}</ul>
         <button className="wb-toolbar-btn" type="button" onClick={locatorFallback.openNativeSession}>查看原生执行轨迹</button>
       </section> : null}
-      <ResearchSurface key={researchPreviewKey(owner, data)} owner={owner} data={data} links={{ sources, figures, associationSelection, locators, actions }} />
+      <ResearchSurface key={researchPreviewKey(owner, data)} owner={owner} data={data} links={{ sources, figures, locators, actions }} />
     </div></> : null}
   </details>;
 }

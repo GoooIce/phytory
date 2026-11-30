@@ -1,15 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { CanvasRoute } from './canvas/CanvasRoute.tsx';
 import { EvidenceIndexRoute } from './evidence/EvidenceIndexRoute.tsx';
-import { ResearchRoute } from './evidence/ResearchRoute.tsx';
 import { RecallRoute } from './evidence/RecallRoute.tsx';
 import { SessionsRoute } from './evidence/SessionsRoute.tsx';
 import { SettingsRoute } from './evidence/SettingsRoute.tsx';
 import { HypothesisLedgerRoute } from './evidence/HypothesisLedgerRoute.tsx';
-import { ReviewRoute } from './evidence/ReviewRoute.tsx';
-import { RsiRoute } from './evidence/RsiRoute.tsx';
-import { RunsRoute } from './evidence/RunsRoute.tsx';
-import { GwasRoute } from './evidence/GwasRoute.tsx';
 import { PresentationCard } from './evidence/PresentationCard.tsx';
 import { FeedbackLayer } from './FeedbackLayer.tsx';
 import { RouteBoundary } from './RouteBoundary.tsx';
@@ -42,14 +37,6 @@ function renderBuiltInLedgerRoute(route: WorkbenchRoute) {
       return <EvidenceIndexRoute />;
     case 'hypotheses':
       return <HypothesisLedgerRoute />;
-    case 'runs':
-      return <RunsRoute />;
-    case 'gwas':
-      return <GwasRoute />;
-    case 'review':
-      return <ReviewRoute />;
-    case 'governance':
-      return <RsiRoute />;
     default:
       return null;
   }
@@ -80,7 +67,7 @@ const LABELS = {
     loadedEvidence: '搜索、筛选和排序仅作用于本次已加载的证据记录；读取范围以本页说明为准。',
     loadedHypotheses: '状态筛选和排序仅作用于当前已加载页；打开详情与勾选条目分别操作。',
     primary: { canvas: '画布', ledger: '科研台账', aux: '设置' } as Record<PrimaryTab, string>,
-    routes: { canvas: '画布', evidence: '证据', research: '研究', hypotheses: '假设', runs: '运行', gwas: 'GWAS', review: '审阅', governance: '研究循环', recall: '回顾', sessions: '会话', aux: '设置' } as Record<WorkbenchRoute, string>,
+    routes: { canvas: '画布', evidence: '证据', hypotheses: '假设', recall: '回顾', sessions: '会话', aux: '设置' } as Record<WorkbenchRoute, string>,
     project: '画布',
     untitled: '未命名画布',
     share: '只读快照',
@@ -96,7 +83,7 @@ const LABELS = {
     loadedEvidence: 'Search, filters and sorting apply to loaded evidence records; the current view states the read scope.',
     loadedHypotheses: 'Status filters and sorting apply to the loaded page; opening details and checking rows are separate actions.',
     primary: { canvas: 'Canvas', ledger: 'Ledger', aux: 'Settings' } as Record<PrimaryTab, string>,
-    routes: { canvas: 'Canvas', evidence: 'Evidence', research: 'Research', hypotheses: 'Hypotheses', runs: 'Runs', gwas: 'GWAS', review: 'Review', governance: 'RSI', recall: 'Recall', sessions: 'Sessions', aux: 'Settings' } as Record<WorkbenchRoute, string>,
+    routes: { canvas: 'Canvas', evidence: 'Evidence', hypotheses: 'Hypotheses', recall: 'Recall', sessions: 'Sessions', aux: 'Settings' } as Record<WorkbenchRoute, string>,
     project: 'Canvas',
     untitled: 'Untitled canvas',
     share: 'Read-only snapshot',
@@ -449,8 +436,6 @@ export function WorkbenchApp() {
           </section>
         ) : route === 'canvas' ? (
           <CanvasRoute />
-        ) : route === 'research' ? (
-          <ResearchRoute />
         ) : route === 'recall' ? (
           <RecallRoute />
         ) : route === 'sessions' ? (

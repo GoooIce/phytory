@@ -134,7 +134,7 @@ async function readDefense(id: string, revision: number): Promise<{ payload: Def
     const matches = payload.hypothesis_id === id && payload.revision === revision;
     return { payload: matches ? payload : null, read: { cause: matches ? null : 'identity_mismatch', asOf: new Date().toISOString() } };
   } catch (error) {
-    return { payload: null, read: { cause: readFailureCause(error, 'hypotheses'), asOf: new Date().toISOString() } };
+    return { payload: null, read: { cause: readFailureCause(error), asOf: new Date().toISOString() } };
   }
 }
 
@@ -333,10 +333,8 @@ export function HypothesisLedgerRoute() {
   const clearHypothesisPairFocus = useWorkbench((state) => state.clearHypothesisPairFocus);
   const runHandoff = useWorkbench((state) => state.runHandoff);
   const clearRunHandoff = useWorkbench((state) => state.clearRunHandoff);
-  const focusRun = useWorkbench((state) => state.focusRun);
   const createHypothesisRequests = useWorkbench((state) => state.createHypothesisRequests);
   const setRoute = useWorkbench((state) => state.setRoute);
-  const focusStoryRun = useWorkbench((state) => state.focusRun);
   const [list, setList] = useState<HypothesisListResponse | null>(null);
   const [appliedQueryKey, setAppliedQueryKey] = useState<string | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -798,7 +796,7 @@ export function HypothesisLedgerRoute() {
       const provenance = run.record?.provenance ?? null;
       return result(provenance === null ? 'no_record' : null, provenance, row.token);
     } catch (error) {
-      return result(readFailureCause(error, 'runs'));
+      return result(readFailureCause(error));
     }
   }, []);
 
@@ -970,14 +968,6 @@ export function HypothesisLedgerRoute() {
               <span>selection_origin=not_recorded · 不声明 decision_source</span>
             )}
           </div>
-          <button
-            type="button"
-            className="wb-toolbar-btn"
-            onClick={() => focusRun(runHandoff.runToken)}
-            data-hyp-source-run-back=""
-          >
-            <Icon name="chevron-left" />返回 run detail
-          </button>
         </div>
       </div>
     );
@@ -1456,11 +1446,9 @@ export function HypothesisLedgerRoute() {
                       <span className="wb-hyp-story-value" data-hop-value="">{hop.unavailable && story.read.cause !== null ? absenceFor(story.read.cause).word : 'not_recorded'}</span>
                     ) : (hop.id === 'evidence' ? (
                       <button type="button" className="wb-link-btn" data-hop-value="" onClick={() => setRoute('evidence')}>{hop.value}</button>
-                    ) : (hop.id !== 'hypothesis' && story.runToken !== null ? (
-                      <button type="button" className="wb-link-btn" data-hop-value="" onClick={() => focusStoryRun(story.runToken as string)}>{hop.value}</button>
                     ) : (
                       <span className="wb-hyp-story-value" data-hop-value="">{hop.value}</span>
-                    )))}
+                    ))}
                     <span className="wb-hyp-story-owner">{hop.value === null ? hop.owner : ''}</span>
                   </li>
                 ))}

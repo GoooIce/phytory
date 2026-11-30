@@ -216,12 +216,6 @@ export interface HypothesisFocusRequest {
   nonce: number;
 }
 
-/** A transient request to open one run in the read-only runs surface. */
-export interface RunFocusRequest {
-  token: string;
-  nonce: number;
-}
-
 /** The selection → ledger handoff plus the nonce that makes a repeat request
  *  observable. It carries ids only: no filesystem path and no re-derived
  *  judgement. The ledger must name `revision` even when it no longer has it. */
@@ -333,7 +327,6 @@ export interface WorkbenchState {
   hypothesisFocus: HypothesisFocusRequest | null;
   hypothesisPairFocus: HypothesisPairFocus | null;
   runHandoff: RunLedgerHandoffRequest | null;
-  runFocus: RunFocusRequest | null;
   menu: MenuState | null;
   /** Spec #33: Frontier Spotlight default ('frontier') with one-click 'all' ("全量共存") toggle. */
   canvasLens: CanvasLens;
@@ -397,8 +390,6 @@ export interface WorkbenchState {
   clearHypothesisPairFocus: () => void;
   openRunLedger: (handoff: RunLedgerHandoff) => void;
   clearRunHandoff: () => void;
-  focusRun: (token: string) => void;
-  clearRunFocus: () => void;
   select: (id: string | null, additive?: boolean) => void;
   setSelection: (ids: string[], primary?: string | null) => void;
   selectEdge: (id: string | null) => void;
@@ -651,7 +642,6 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   hypothesisFocus: null,
   hypothesisPairFocus: null,
   runHandoff: null,
-  runFocus: null,
   menu: null,
   canvasLens: 'frontier',
   phytoryWorkspaceId: null,
@@ -1160,13 +1150,6 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     },
   })),
   clearRunHandoff: () => set({ runHandoff: null }),
-  focusRun: (token) => set((state) => ({
-    route: 'runs',
-    reading: parseReading({ ...state.reading, runs: { root: state.reading.runs?.root ?? '', locator: token } }),
-    menu: null,
-    runFocus: { token, nonce: (state.runFocus?.nonce ?? 0) + 1 },
-  })),
-  clearRunFocus: () => set({ runFocus: null }),
   select: (id, additive = false) => {
     const state = get();
     const current = state.focusRequest;
