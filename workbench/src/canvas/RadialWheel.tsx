@@ -30,17 +30,16 @@ const CENTER = WHEEL_SVG_SIZE / 2;
 const PETALS = buildRadialWheelPetals(CENTER, CENTER);
 
 const PETAL_COLORS = {
-  idle: { fill: '#FFFFFF', stroke: '#E4E2DA' },
-  research: { fill: '#1F5E4B', stroke: '#17493A' },
-  note: { fill: '#9A5B13', stroke: '#78440C' },
+  idle: { fill: 'var(--color-surface, #ffffff)', stroke: 'var(--color-line, #e4e2da)' },
+  research: { fill: 'var(--color-botanical, #1f5e4b)', stroke: 'var(--color-botanical-hover, #17493a)' },
+  note: { fill: 'var(--color-status-warn, #9a5b13)', stroke: 'var(--color-status-warn-hover, #78440c)' },
 } as const;
 
 export function RadialWheel({ session, onSelect, onCancel, onActiveChange, wheelRef }: RadialWheelProps) {
   const rawId = useId();
   const safeId = rawId.replace(/[^a-zA-Z0-9_-]/g, '') || 'rw';
   const idleFilterId = `wb-rw-${safeId}-idle`;
-  const researchFilterId = `wb-rw-${safeId}-research`;
-  const noteFilterId = `wb-rw-${safeId}-note`;
+  const activeFilterId = `wb-rw-${safeId}-active`;
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const itemRefs = useRef<Record<RadialWheelAction['id'], HTMLButtonElement | null>>({
@@ -119,11 +118,8 @@ export function RadialWheel({ session, onSelect, onCancel, onActiveChange, wheel
           <filter id={idleFilterId} x="-25%" y="-25%" width="150%" height="150%">
             <feDropShadow dx="0" dy="5" stdDeviation="7" floodColor="#18181b" floodOpacity="0.08" />
           </filter>
-          <filter id={researchFilterId} x="-25%" y="-25%" width="150%" height="150%">
-            <feDropShadow dx="0" dy="10" stdDeviation="12" floodColor="#1f5e4b" floodOpacity="0.24" />
-          </filter>
-          <filter id={noteFilterId} x="-25%" y="-25%" width="150%" height="150%">
-            <feDropShadow dx="0" dy="10" stdDeviation="12" floodColor="#9a5b13" floodOpacity="0.24" />
+          <filter id={activeFilterId} x="-25%" y="-25%" width="150%" height="150%">
+            <feDropShadow dx="0" dy="8" stdDeviation="9" floodColor="#18181b" floodOpacity="0.14" />
           </filter>
         </defs>
 
@@ -131,35 +127,44 @@ export function RadialWheel({ session, onSelect, onCancel, onActiveChange, wheel
           const petal = PETALS[index];
           const isActive = session.active === action.id;
           const colors = isActive ? PETAL_COLORS[action.tone] : PETAL_COLORS.idle;
-          const filterId = !isActive
-            ? idleFilterId
-            : action.tone === 'note'
-              ? noteFilterId
-              : researchFilterId;
+          const filterId = isActive ? activeFilterId : idleFilterId;
           const transform = isActive ? `translate(${petal.nudgeX}px, ${petal.nudgeY}px)` : 'translate(0px, 0px)';
 
           return (
-            <g
-              key={action.id}
-              data-radial-petal={action.id}
-              data-radial-tone={action.tone}
-              data-radial-active={isActive ? 'true' : 'false'}
-              className={`wb-radial-petal${isPinned ? ' is-pinned' : ''}`}
-              style={{ transform }}
-              filter={`url(#${filterId})`}
-            >
-              <path
-                className="wb-radial-petal-path"
-                d={petal.path}
-                fill={colors.fill}
-                stroke={colors.stroke}
-                strokeWidth={1.2}
-                strokeLinejoin="round"
-                onClick={isPinned ? (event) => {
-                  event.stopPropagation();
-                  onSelect(action.id);
-                } : undefined}
-              />
+            <g key={action.id} data-radial-sector={action.id}>
+              {isPinned ? (
+                <path
+                  className="wb-radial-hit-path"
+                  data-radial-hit-area={action.id}
+                  d={petal.hitPath}
+                  fill="transparent"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onSelect(action.id);
+                  }}
+                />
+              ) : null}
+              <g
+                data-radial-petal={action.id}
+                data-radial-tone={action.tone}
+                data-radial-active={isActive ? 'true' : 'false'}
+                className={`wb-radial-petal${isPinned ? ' is-pinned' : ''}`}
+                style={{ transform }}
+                filter={`url(#${filterId})`}
+              >
+                <path
+                  className="wb-radial-petal-path"
+                  d={petal.path}
+                  fill={colors.fill}
+                  stroke={colors.stroke}
+                  strokeWidth={1.2}
+                  strokeLinejoin="round"
+                  onClick={isPinned ? (event) => {
+                    event.stopPropagation();
+                    onSelect(action.id);
+                  } : undefined}
+                />
+              </g>
             </g>
           );
         })}
@@ -168,8 +173,9 @@ export function RadialWheel({ session, onSelect, onCancel, onActiveChange, wheel
           cx={CENTER}
           cy={CENTER}
           r={WHEEL_DEADZONE}
-          fill="rgba(250, 249, 246, 0.94)"
-          stroke="#CBC8BC"
+          fill="var(--color-paper, #faf9f6)"
+          fillOpacity={0.94}
+          stroke="var(--color-line-strong, #cbc8bc)"
           strokeWidth={1.2}
         />
       </svg>

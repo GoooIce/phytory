@@ -30,9 +30,10 @@ export function NodeContextMenu({
   const node = menu === null
     ? undefined
     : nodes.find((candidate) => candidate.id === menu.nodeId);
+  const nodeId = node?.id ?? null;
 
   useLayoutEffect(() => {
-    if (menu === null || node === undefined) return;
+    if (menu === null || nodeId === null) return;
     const canvas = ref.current?.parentElement;
     const width = canvas?.clientWidth ?? window.innerWidth;
     const height = canvas?.clientHeight ?? window.innerHeight;
@@ -40,10 +41,10 @@ export function NodeContextMenu({
       left: Math.max(8, Math.min(menu.x, width - (ref.current?.offsetWidth ?? MENU_WIDTH) - 8)),
       top: Math.max(8, Math.min(menu.y, height - (ref.current?.offsetHeight ?? MENU_HEIGHT) - 8)),
     });
-  }, [menu, node]);
+  }, [menu, nodeId]);
 
   useEffect(() => {
-    if (menu === null || node === undefined) return;
+    if (menu === null || nodeId === null) return;
     firstRef.current?.focus();
     const onPointerDown = (event: MouseEvent) => {
       const menuElement = ref.current;
@@ -53,7 +54,7 @@ export function NodeContextMenu({
     document.addEventListener('mousedown', onPointerDown, true);
     return () => document.removeEventListener('mousedown', onPointerDown, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [menu, node]);
+  }, [menu, nodeId]);
 
   const focusCard = (nodeId: string | null) => {
     if (nodeId === null) return;

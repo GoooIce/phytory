@@ -52,12 +52,15 @@ export interface RadialWheelContainerBounds {
 
 export interface RadialWheelPetalGeometry {
   id: RadialWheelAction['id'];
+  sectorStartDeg: number;
+  sectorEndDeg: number;
   startDeg: number;
   endDeg: number;
   midDeg: number;
   innerRadius: number;
   outerRadius: number;
   path: string;
+  hitPath: string;
   labelX: number;
   labelY: number;
   nudgeX: number;
@@ -77,13 +80,18 @@ export type RadialWheelKeyResult =
   | { type: 'select'; action: RadialWheelAction['id']; position: { x: number; y: number } };
 
 const FULL_TURN = Math.PI * 2;
+const TOP_SECTOR_MID_DEG = -90;
 const LABEL_RADIUS = 84;
 
-const SECTOR_DEGREES: Record<RadialWheelAction['id'], { startDeg: number; endDeg: number; midDeg: number }> = {
-  root: { startDeg: -150, endDeg: -30, midDeg: -90 },
-  note: { startDeg: -30, endDeg: 90, midDeg: 30 },
-  import: { startDeg: 90, endDeg: 210, midDeg: 150 },
-};
+function sectorBoundsDeg(index: number, count: number): { sectorStartDeg: number; sectorEndDeg: number; midDeg: number } {
+  const sectorDeg = 360 / count;
+  const midDeg = TOP_SECTOR_MID_DEG + index * sectorDeg;
+  return {
+    sectorStartDeg: midDeg - sectorDeg / 2,
+    sectorEndDeg: midDeg + sectorDeg / 2,
+    midDeg,
+  };
+}
 
 /** Pick the sector matching pointer coordinates within the valid ring, ignoring move threshold. */
 export function pickRadialActionInRing(
@@ -110,12 +118,91 @@ export function pickRadialAction(
   return pickRadialActionInRing(anchor, clientX, clientY);
 }
 
+export interface FocusableSurface {
+  focus: (options?: { preventScroll?: boolean }) => void;
+}
+
+export interface ContextMenuSuppressionGuard {
+  arm: () => void;
+  consume: () => boolean;
+  clear: () => void;
+  isArmed: () => boolean;
+}
+
+/** Whether the canvas mode allows opening or executing the blank-pane radial wheel. */
+export function canOpenRadialWheel(mode: { readOnly: boolean; presentation: boolean }): boolean {
+  return !mode.readOnly && !mode.presentation;
+}
+
+/** Whether a pointer/mouse event is a macOS Ctrl+left-click trigger without extra modifiers. */
+export function isRadialWheelCtrlLeftClick(
+  event: Pick<MouseEvent, 'button' | 'ctrlKey' | 'metaKey' | 'altKey'>,
+): boolean {
+  return event.button === 0 && event.ctrlKey && !event.metaKey && !event.altKey;
+}
+
 /** Whether a pointerdown event should trigger the blank-pane radial wheel (right-click or macOS Ctrl+left-click). */
 export function isRadialWheelTriggerEvent(
   event: Pick<MouseEvent, 'button' | 'ctrlKey' | 'metaKey' | 'altKey'>,
 ): boolean {
-  if (event.button === 2) return true;
-  return event.button === 0 && event.ctrlKey && !event.metaKey && !event.altKey;
+  return event.button === 2 || isRadialWheelCtrlLeftClick(event);
+}
+
+/** Close an active radial wheel session and optionally restore keyboard focus to the canvas stage. */
+export function dismissRadialWheelSession(params: {
+  session: RadialWheelSession | null;
+  restoreFocus?: boolean;
+  focusTarget?: FocusableSurface | null;
+}): { closed: boolean; next: null; restoredFocus: boolean } {
+  if (params.session === null) {
+    return { closed: false, next: null, restoredFocus: false };
+  }
+  const restoredFocus = Boolean(params.restoreFocus && params.focusTarget);
+  if (restoredFocus) {
+    params.focusTarget?.focus({ preventScroll: true });
+  }
+  return { closed: true, next: null, restoredFocus };
+}
+
+/** Short-lived guard that absorbs a single trailing contextmenu event after a blank-pane radial drag release. */
+export function createContextMenuSuppressionGuard<TTimer>(
+  schedule: (callback: () => void, delayMs: number) => TTimer,
+  cancel: (timerId: TTimer) => void,
+  delayMs = 300,
+): ContextMenuSuppressionGuard {
+  let armed = false;
+  let timerId: TTimer | null = null;
+
+  const clearTimer = () => {
+    if (timerId !== null) {
+      cancel(timerId);
+      timerId = null;
+    }
+  };
+
+  return {
+    arm() {
+      armed = true;
+      clearTimer();
+      timerId = schedule(() => {
+        armed = false;
+        timerId = null;
+      }, delayMs);
+    },
+    consume() {
+      if (!armed) return false;
+      armed = false;
+      clearTimer();
+      return true;
+    },
+    clear() {
+      armed = false;
+      clearTimer();
+    },
+    isArmed() {
+      return armed;
+    },
+  };
 }
 
 /** Whether a canvas-stage keydown event should open the radial wheel via keyboard (ContextMenu or Shift+F10). */
@@ -328,25 +415,29 @@ function annularPetalPath(
   ].join(' ');
 }
 
-/** Build the V2 detached curved-arc petal geometries with breathing gaps and outward radial nudge vectors. */
+/** Build the V2 detached curved-arc petal geometries and full-sector hit paths derived from RADIAL_WHEEL_ACTIONS. */
 export function buildRadialWheelPetals(
   cx = WHEEL_SVG_SIZE / 2,
   cy = WHEEL_SVG_SIZE / 2,
 ): ReadonlyArray<RadialWheelPetalGeometry> {
-  return RADIAL_WHEEL_ACTIONS.map((action) => {
-    const sector = SECTOR_DEGREES[action.id];
-    const startDeg = sector.startDeg + WHEEL_PETAL_GAP_DEG;
-    const endDeg = sector.endDeg - WHEEL_PETAL_GAP_DEG;
-    const midRad = (sector.midDeg * Math.PI) / 180;
-    const [labelX, labelY] = polarPoint(cx, cy, LABEL_RADIUS, sector.midDeg);
+  const count = RADIAL_WHEEL_ACTIONS.length;
+  return RADIAL_WHEEL_ACTIONS.map((action, index) => {
+    const { sectorStartDeg, sectorEndDeg, midDeg } = sectorBoundsDeg(index, count);
+    const startDeg = sectorStartDeg + WHEEL_PETAL_GAP_DEG;
+    const endDeg = sectorEndDeg - WHEEL_PETAL_GAP_DEG;
+    const midRad = (midDeg * Math.PI) / 180;
+    const [labelX, labelY] = polarPoint(cx, cy, LABEL_RADIUS, midDeg);
     return {
       id: action.id,
+      sectorStartDeg,
+      sectorEndDeg,
       startDeg,
       endDeg,
-      midDeg: sector.midDeg,
+      midDeg,
       innerRadius: WHEEL_PETAL_INNER_RADIUS,
       outerRadius: WHEEL_RADIUS,
       path: annularPetalPath(cx, cy, WHEEL_PETAL_INNER_RADIUS, WHEEL_RADIUS, startDeg, endDeg),
+      hitPath: annularPetalPath(cx, cy, WHEEL_DEADZONE, WHEEL_RADIUS, sectorStartDeg, sectorEndDeg),
       labelX: Number(labelX.toFixed(2)),
       labelY: Number(labelY.toFixed(2)),
       nudgeX: Number((Math.cos(midRad) * WHEEL_PETAL_NUDGE).toFixed(2)),

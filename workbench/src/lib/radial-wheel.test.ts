@@ -2,8 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   buildRadialWheelPetals,
+  canOpenRadialWheel,
   clampRadialWheelCenter,
   commitRadialWheelAction,
+  createContextMenuSuppressionGuard,
+  dismissRadialWheelSession,
+  isRadialWheelCtrlLeftClick,
   isRadialWheelKeyboardTrigger,
   isRadialWheelTriggerEvent,
   openRadialWheelFromKeyboard,
@@ -151,26 +155,50 @@ test('Gesture A short click (< 5px) transitions to pinned, hovers without move t
   assert.deepEqual(committed, { action: 'note', position: { x: 48, y: 64 } });
 });
 
-test('buildRadialWheelPetals produces 3 detached curved-arc petals with breathing gaps and outward radial nudge', () => {
+test('buildRadialWheelPetals produces 3 detached curved-arc petals and contiguous full-sector hit paths matching pickRadialActionInRing', () => {
   const petals = buildRadialWheelPetals(154, 154);
   assert.equal(petals.length, 3);
   assert.deepEqual(petals.map((petal) => petal.id), ['root', 'note', 'import']);
 
   const [root, note, imp] = petals;
-  // Breathing gaps exist between consecutive sectors
+  // Breathing gaps exist between consecutive visual petals
   assert.ok(note.startDeg > root.endDeg);
   assert.ok(imp.startDeg > note.endDeg);
   assert.ok(root.startDeg + 360 > imp.endDeg);
+
+  // Underlying sector boundaries partition the full 360° ring with zero angular gap
+  assert.equal(root.sectorStartDeg, -150);
+  assert.equal(root.sectorEndDeg, -30);
+  assert.equal(note.sectorStartDeg, root.sectorEndDeg);
+  assert.equal(note.sectorEndDeg, 90);
+  assert.equal(imp.sectorStartDeg, note.sectorEndDeg);
+  assert.equal(imp.sectorEndDeg, 210);
+  assert.equal(imp.sectorEndDeg - root.sectorStartDeg, 360);
 
   // Top petal nudges strictly upward (negative Y), bottom-right down-right, bottom-left down-left
   assert.ok(Math.abs(root.nudgeX) < 0.01 && root.nudgeY < -5);
   assert.ok(note.nudgeX > 4 && note.nudgeY > 2);
   assert.ok(imp.nudgeX < -4 && imp.nudgeY > 2);
 
+  // Sample points inside the 27..35px inner band and inter-petal angular gap map to the derived sector
+  const center = { centerX: 154, centerY: 154 };
   for (const petal of petals) {
     assert.ok(petal.innerRadius > WHEEL_DEADZONE);
     assert.equal(petal.outerRadius, WHEEL_RADIUS);
     assert.match(petal.path, /^M .* A .* L .* A .* Z$/);
+    assert.match(petal.hitPath, new RegExp(`^M .* A ${WHEEL_RADIUS} ${WHEEL_RADIUS} 0 0 1 .* L .* A ${WHEEL_DEADZONE} ${WHEEL_DEADZONE} 0 0 0 .* Z$`));
+    assert.notEqual(petal.hitPath, petal.path);
+
+    // Check inner gap band (r = 30, between 27 and 35) and angular gap edge (+1° past sectorStartDeg)
+    for (const [radius, deg] of [
+      [WHEEL_DEADZONE + 3, petal.midDeg],
+      [80, petal.sectorStartDeg + 1],
+      [80, petal.sectorEndDeg - 1],
+    ]) {
+      const rad = (deg * Math.PI) / 180;
+      const picked = pickRadialActionInRing(center, center.centerX + Math.cos(rad) * radius, center.centerY + Math.sin(rad) * radius);
+      assert.equal(picked, petal.id);
+    }
   }
 });
 
@@ -301,4 +329,100 @@ test('resolveRadialWheelKeyDown handles navigation, Enter/Space confirmation, ca
   const dragging = openRadialWheelFromPointer({ clientX: 500, clientY: 400, flowX: 100, flowY: 100, bounds });
   assert.deepEqual(resolveRadialWheelKeyDown(dragging, { key: 'Escape', shiftKey: false }), { type: 'cancel' });
   assert.deepEqual(resolveRadialWheelKeyDown(dragging, { key: 'ArrowRight', shiftKey: false }), { type: 'ignore' });
+});
+
+test('canOpenRadialWheel blocks readOnly and presentation modes and isRadialWheelCtrlLeftClick isolates macOS Ctrl+left-click', () => {
+  assert.equal(canOpenRadialWheel({ readOnly: false, presentation: false }), true);
+  assert.equal(canOpenRadialWheel({ readOnly: true, presentation: false }), false);
+  assert.equal(canOpenRadialWheel({ readOnly: false, presentation: true }), false);
+  assert.equal(canOpenRadialWheel({ readOnly: true, presentation: true }), false);
+
+  assert.equal(isRadialWheelCtrlLeftClick({ button: 0, ctrlKey: true, metaKey: false, altKey: false }), true);
+  assert.equal(isRadialWheelCtrlLeftClick({ button: 2, ctrlKey: false, metaKey: false, altKey: false }), false);
+  assert.equal(isRadialWheelCtrlLeftClick({ button: 0, ctrlKey: false, metaKey: false, altKey: false }), false);
+  assert.equal(isRadialWheelCtrlLeftClick({ button: 0, ctrlKey: true, metaKey: true, altKey: false }), false);
+  assert.equal(isRadialWheelCtrlLeftClick({ button: 0, ctrlKey: true, metaKey: false, altKey: true }), false);
+});
+
+test('Escape dismissal closes session and restores focus to canvas stage without scrolling', () => {
+  const focusCalls: Array<{ preventScroll?: boolean } | undefined> = [];
+  const stage = {
+    focus(options?: { preventScroll?: boolean }) {
+      focusCalls.push(options);
+    },
+  };
+
+  // Keyboard-opened pinned session -> Escape -> dismiss restores focus to stage
+  const pinned = openRadialWheelFromKeyboard({ flowX: 330, flowY: 190, bounds });
+  const escResult = resolveRadialWheelKeyDown(pinned, { key: 'Escape', shiftKey: false });
+  assert.deepEqual(escResult, { type: 'cancel' });
+  const dismissedPinned = dismissRadialWheelSession({ session: pinned, restoreFocus: true, focusTarget: stage });
+  assert.deepEqual(dismissedPinned, { closed: true, next: null, restoredFocus: true });
+  assert.deepEqual(focusCalls, [{ preventScroll: true }]);
+
+  // Pointer dragging session -> Escape -> dismiss restores focus to stage
+  const dragging = openRadialWheelFromPointer({ clientX: 500, clientY: 400, flowX: 120, flowY: 160, bounds });
+  const dismissedDragging = dismissRadialWheelSession({ session: dragging, restoreFocus: true, focusTarget: stage });
+  assert.deepEqual(dismissedDragging, { closed: true, next: null, restoredFocus: true });
+  assert.equal(focusCalls.length, 2);
+
+  // Outside pointer dismissal does not steal focus back to stage
+  const dismissedOutside = dismissRadialWheelSession({ session: pinned, restoreFocus: false, focusTarget: stage });
+  assert.deepEqual(dismissedOutside, { closed: true, next: null, restoredFocus: false });
+  assert.equal(focusCalls.length, 2);
+
+  // Dismissing when no session is open is a no-op
+  const dismissedNone = dismissRadialWheelSession({ session: null, restoreFocus: true, focusTarget: stage });
+  assert.deepEqual(dismissedNone, { closed: false, next: null, restoredFocus: false });
+  assert.equal(focusCalls.length, 2);
+});
+
+test('createContextMenuSuppressionGuard absorbs one trailing post-drag contextmenu and clears on timeout or fresh pointerdown', () => {
+  let nextId = 1;
+  const scheduled = new Map<number, () => void>();
+  const cancelled: number[] = [];
+  const guard = createContextMenuSuppressionGuard(
+    (callback) => {
+      const id = nextId++;
+      scheduled.set(id, callback);
+      return id;
+    },
+    (id) => {
+      cancelled.push(id);
+      scheduled.delete(id);
+    },
+    300,
+  );
+
+  // Unarmed by default
+  assert.equal(guard.isArmed(), false);
+  assert.equal(guard.consume(), false);
+
+  // Arm on drag release -> absorbs the trailing contextmenu once and cancels timer
+  guard.arm();
+  assert.equal(guard.isArmed(), true);
+  assert.equal(scheduled.size, 1);
+  assert.equal(guard.consume(), true);
+  assert.equal(guard.isArmed(), false);
+  assert.equal(scheduled.size, 0);
+  assert.equal(guard.consume(), false);
+
+  // Re-arming replaces existing timer; timer expiration disarms guard automatically
+  guard.arm();
+  const firstTimer = [...scheduled.keys()][0];
+  guard.arm();
+  assert.ok(cancelled.includes(firstTimer));
+  assert.equal(scheduled.size, 1);
+  const [secondTimer, expire] = [...scheduled.entries()][0];
+  expire();
+  assert.equal(guard.isArmed(), false);
+  assert.equal(guard.consume(), false);
+  assert.ok(secondTimer > firstTimer);
+
+  // Fresh pointerdown calls clear() so an immediate intentional right-click is not swallowed
+  guard.arm();
+  assert.equal(guard.isArmed(), true);
+  guard.clear();
+  assert.equal(guard.isArmed(), false);
+  assert.equal(guard.consume(), false);
 });
