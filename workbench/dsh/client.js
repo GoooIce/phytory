@@ -70,6 +70,7 @@ window.__ModuleLoader__.load({
           folder: 'M3 6h7l2 3h9v11H3z',
           tools: 'M4 7h16M4 17h16M8 4v6M16 14v6',
           chevron: 'M9 5l7 7-7 7',
+          arrowLeft: 'M19 12H5m6-6l-6 6 6 6',
         }
         return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
           h('path', { d: paths[name] ?? paths.canvas }))
@@ -1113,7 +1114,7 @@ window.__ModuleLoader__.load({
         document.head.append(workspacesStyle)
       }
       workspacesStyle.textContent = `
-.dsh-td-sidebar{--td-ink:#18181b;--td-muted:#52525b;--td-line:#e4e2da;--td-accent:#1f5e4b;--td-accent-hover:#17493a;--td-selection:#eef5f2;--td-surface:#faf9f6;box-sizing:border-box;display:flex;flex-direction:column;height:100%;min-height:0;min-width:0;color:var(--td-ink);background:var(--td-surface);font:13px/1.5 "Geist","SF Pro Text",-apple-system,BlinkMacSystemFont,"PingFang SC",system-ui,sans-serif;padding:0 12px;border-right:1px solid var(--td-line)}
+.dsh-td-sidebar{--td-ink:#18181b;--td-muted:#52525b;--td-line:#e4e2da;--td-hover:#f2f1ec;--td-accent:#1f5e4b;--td-accent-hover:#17493a;--td-selection:#eef5f2;--td-surface:#faf9f6;box-sizing:border-box;display:flex;flex-direction:column;height:100%;min-height:0;min-width:0;color:var(--td-ink);background:var(--td-surface);font:13px/1.5 "Geist","SF Pro Text",-apple-system,BlinkMacSystemFont,"PingFang SC",system-ui,sans-serif;padding:0 12px;border-right:1px solid var(--td-line)}
 .dsh-td-sidebar *, .dsh-td-ws *{box-sizing:border-box}
 .dsh-td-sidebar [hidden],.dsh-td-ws [hidden]{display:none!important}
 .dsh-td-sidebar button,.dsh-td-sidebar input{font:inherit}
@@ -1121,15 +1122,17 @@ window.__ModuleLoader__.load({
 .dsh-td-sidebar button:disabled{opacity:.5;cursor:default}
 .dsh-td-sidebar :is(button,input,summary):focus-visible{outline:2px solid var(--td-accent);outline-offset:2px}
 .dsh-td-sidebar svg{flex:none}
-.dsh-td-sidebar-brand{display:flex;align-items:center;gap:10px;min-height:56px}
+.dsh-td-sidebar-brand{display:flex;align-items:center;gap:6px;min-height:56px}
+.dsh-td-sidebar-brand-btn{display:flex;align-items:center;gap:10px;flex:1;min-width:0;padding:4px 6px;margin-left:-6px;border:0;border-radius:7px;background:transparent;color:inherit;text-align:left;transition:background-color 140ms cubic-bezier(0.2,0,0,1)}
+.dsh-td-sidebar-brand-btn:hover{background:var(--td-hover,#f2f1ec)}
 .dsh-td-sidebar-wordmark{display:flex;align-items:baseline;gap:7px;font-size:18px;font-weight:650;letter-spacing:-.6px;flex:1;white-space:nowrap}
 .dsh-td-sidebar-wordmark small{font-size:12px;font-weight:500;letter-spacing:.08em;color:var(--td-muted)}
 .dsh-td-sidebar-mark{display:grid;place-items:center;width:28px;height:28px;color:var(--td-accent)}
 .dsh-td-sidebar-mark img{display:block;object-fit:contain}
 .dsh-td-sidebar-icon{display:grid;place-items:center;width:32px;height:32px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--td-muted)}
 .dsh-td-sidebar-icon:hover{background:var(--dsw-alias-interactive-bg-hover,#eeebf2)}
-.dsh-td-sidebar-home{display:flex;align-items:center;gap:10px;min-height:38px;width:100%;padding:8px 10px;border:0;border-radius:7px;background:transparent;text-align:left;font-weight:550!important}
-.dsh-td-sidebar-home:hover{background:var(--dsw-alias-interactive-bg-hover,#efedf5)}
+.dsh-td-sidebar-return{display:flex;align-items:center;gap:8px;width:100%;min-height:32px;margin:2px 0 6px;padding:5px 10px;border:1px solid var(--td-return-border,#c6ddd4);border-radius:6px;background:var(--td-selection,#eef5f2);color:var(--td-return-ink,#17493a);font-size:12.5px;font-weight:500;text-align:left;transition:background-color 140ms cubic-bezier(0.2,0,0,1),border-color 140ms cubic-bezier(0.2,0,0,1)}
+.dsh-td-sidebar-return:hover{background:var(--td-return-hover,#e2efe9);border-color:var(--td-accent,#1f5e4b)}
 .dsh-td-sidebar-browser{flex:1;min-height:0;margin-top:12px}
 .dsh-td-sidebar-foot{flex:none;padding:10px 0 8px;border-top:1px solid var(--td-line)}
 .dsh-td-sidebar-disclosure{max-height:35vh;overflow:auto}
@@ -1142,7 +1145,7 @@ window.__ModuleLoader__.load({
 .dsh-td-sidebar-account{margin-top:6px}
 .dsh-td-sidebar.is-collapsed{padding:0 8px;align-items:center}
 .dsh-td-sidebar.is-collapsed .dsh-td-sidebar-brand{flex-direction:column;gap:6px;padding:14px 0;min-height:0}
-.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-home{width:36px;height:36px;padding:9px}
+.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-brand-btn{flex:none;justify-content:center;width:36px;height:36px;padding:4px;margin-left:0}
 .dsh-td-sidebar.is-collapsed .dsh-td-sidebar-foot{margin-top:auto;width:100%;border:0}
 .dsh-td-sidebar.is-collapsed .dsh-td-sidebar-icon{margin:4px auto}
 .dsh-td-ws{position:relative;display:flex;flex-direction:column;gap:10px;height:100%;min-height:0;color:var(--dsw-alias-label-primary,inherit);font-size:13px;line-height:1.5}
@@ -1215,9 +1218,9 @@ window.__ModuleLoader__.load({
 .dsh-td-ws-dialog-actions button{padding:4px 8px;border:1px solid var(--dsw-alias-border-l4,#e5e1da);border-radius:var(--dsw-radius-sm,6px);background:transparent;color:inherit;font:inherit;cursor:pointer}
 .dsh-td-ws-dialog-actions button.is-primary{border-color:var(--td-accent,#1f5e4b);background:var(--td-accent,#1f5e4b);color:#ffffff}
 .dsh-td-ws-dialog-actions button.is-danger{border-color:#a62626;color:#a62626}
-@media(prefers-reduced-motion:reduce){.dsh-td-chevron{transition:none!important}}
-.dsh-td-sidebar{--td-accent:#1f5e4b;--td-selection:#eef5f2;--td-surface:#faf9f6;background:var(--td-surface)}
-[data-ds-dark-theme] .dsh-td-sidebar{--td-accent:#7ec4ac;--td-selection:#1f2e29;--td-surface:var(--dsw-specific-sidebar-fill,#18181b)}
+@media(prefers-reduced-motion:reduce){.dsh-td-chevron,.dsh-td-sidebar-brand-btn,.dsh-td-sidebar-return{transition:none!important}}
+.dsh-td-sidebar{--td-accent:#1f5e4b;--td-selection:#eef5f2;--td-surface:#faf9f6;--td-return-border:#c6ddd4;--td-return-ink:#17493a;--td-return-hover:#e2efe9;background:var(--td-surface)}
+[data-ds-dark-theme] .dsh-td-sidebar{--td-ink:#f4f4f5;--td-muted:#a1a1aa;--td-line:#2e2e32;--td-hover:#27272a;--td-accent:#7ec4ac;--td-selection:#1f2e29;--td-return-border:#2d4a40;--td-return-ink:#7ec4ac;--td-return-hover:#263b34;--td-surface:var(--dsw-specific-sidebar-fill,#18181b)}
 `
 
       // Keep the host layout/account services, while owning the visible shell.
@@ -1248,27 +1251,33 @@ window.__ModuleLoader__.load({
           toggleRef.current?.focus()
           ctx.layout.toggleSidebar()
         }
+        const returnToCanvas = () => {
+          setHomeError(null)
+          void loadWorkbench().then(({ sidebarBridge }) => {
+            sidebarBridge.openCanvas()
+            ctx.layout.selectPanel(WORKBENCH_PANEL_ID)
+          }).catch(error => setHomeError(describeError(error)))
+        }
         return h('aside', { className: 'dsh-td-sidebar' + (collapsed ? ' is-collapsed' : ''),
           'aria-label': tWorkbench('navigation'), 'data-td-sidebar': '', 'data-td-sidebar-collapsed': String(collapsed) },
           h('div', { className: 'dsh-td-sidebar-brand' },
-            h('span', { className: 'dsh-td-sidebar-mark' },
-              renderSlot('sidebar.brand.mark', { size: 28 }, { fallback: h(BrandMark, { size: 28 }) })),
-            h('span', { className: 'dsh-td-sidebar-wordmark', hidden: collapsed },
-              renderSlot('sidebar.brand.name', {}, { fallback: h(BrandName) })),
+            h('button', { type: 'button', className: 'dsh-td-sidebar-brand-btn', 'data-td-sidebar-brand-home': '',
+              'aria-label': tWorkbench('home'), title: tWorkbench('home'),
+              'aria-current': activePanel === WORKBENCH_PANEL_ID ? 'page' : undefined,
+              onClick: returnToCanvas },
+              h('span', { className: 'dsh-td-sidebar-mark' },
+                renderSlot('sidebar.brand.mark', { size: 28 }, { fallback: h(BrandMark, { size: 28 }) })),
+              h('span', { className: 'dsh-td-sidebar-wordmark', hidden: collapsed },
+                renderSlot('sidebar.brand.name', {}, { fallback: h(BrandName) }))),
             h('button', { ref: toggleRef, type: 'button', className: 'dsh-td-sidebar-icon',
               'aria-label': tWorkbench(collapsed ? 'expand' : 'collapse'), title: tWorkbench(collapsed ? 'expand' : 'collapse'),
               'aria-expanded': !collapsed, 'data-td-sidebar-toggle': '', onClick: toggle },
               h(SidebarIcon, { name: 'collapse' }), renderSlot('sidebar.toggle.badge', {}))),
-          h('button', { type: 'button', className: 'dsh-td-sidebar-home', 'aria-label': tWorkbench('panel'), title: tWorkbench('home'),
-            'aria-current': activePanel === WORKBENCH_PANEL_ID ? 'page' : undefined,
-            onClick: () => {
-              setHomeError(null)
-              void loadWorkbench().then(({ sidebarBridge }) => {
-                sidebarBridge.openCanvas()
-                ctx.layout.selectPanel(WORKBENCH_PANEL_ID)
-              }).catch(error => setHomeError(describeError(error)))
-            } },
-            h(WorkbenchIcon, { size: 18 }), h('span', { hidden: collapsed }, tWorkbench('home'))),
+          activePanel !== WORKBENCH_PANEL_ID && !collapsed
+            ? h('button', { type: 'button', className: 'dsh-td-sidebar-return', 'data-td-sidebar-return': '',
+              title: tWorkbench('home'), onClick: returnToCanvas },
+              h(SidebarIcon, { name: 'arrowLeft', size: 15 }), h('span', {}, tWorkbench('home')))
+            : null,
           homeError ? h('p', { role: 'alert', className: 'dsh-td-ws-note is-error' }, homeError) : null,
           // Keep the browser mounted while hidden: search and unsubmitted row
           // edits survive collapse. Hidden removes every child from tab order.
@@ -2121,7 +2130,20 @@ window.__ModuleLoader__.load({
           )
         }
 
-        const changeView = (view) => { setBrowserView(view); setMenuId(null) }
+        const changeView = (view) => {
+          setBrowserView(view)
+          setMenuId(null)
+          if (view === 'canvas') {
+            try { ctx.layout.selectPanel(WORKBENCH_PANEL_ID) } catch { /* host has no panel mode */ }
+            if (typeof bridgeApi?.openCanvas === 'function') {
+              bridgeApi.openCanvas()
+            } else {
+              void loadWorkbench().then(({ sidebarBridge }) => {
+                sidebarBridge?.openCanvas?.()
+              }).catch(() => {})
+            }
+          }
+        }
         return h('section', { className: 'dsh-td-ws', 'data-td-workspaces': '', 'data-td-browser-view': browserView },
           h('div', { className: 'dsh-td-ws-tabs', role: 'tablist', 'aria-label': tWorkbench('objects'),
             onKeyDown: (event) => {

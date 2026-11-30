@@ -1,7 +1,31 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { Script } from 'node:vm'
+import { registerHooks } from 'node:module'
+import { Script, constants as vmConstants } from 'node:vm'
+
+const workbenchProviders = new Map()
+let activeWorkbenchRunId = null
+globalThis.__phytoryTestWorkbenchProviders = workbenchProviders
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === '/thoughtdag/workbench.mjs' && activeWorkbenchRunId !== null) {
+      return { shortCircuit: true, url: `phytory-test://workbench/${activeWorkbenchRunId}` }
+    }
+    return nextResolve(specifier, context)
+  },
+  load(url, context, nextLoad) {
+    if (url.startsWith('phytory-test://workbench/')) {
+      const id = url.slice('phytory-test://workbench/'.length)
+      return {
+        shortCircuit: true,
+        format: 'module',
+        source: `const mod = await globalThis.__phytoryTestWorkbenchProviders.get(${JSON.stringify(id)})(); export const BRAND = mod.BRAND; export const sidebarBridge = mod.sidebarBridge; export const mountWorkbench = mod.mountWorkbench;`,
+      }
+    }
+    return nextLoad(url, context)
+  },
+})
 
 const source = await readFile(new URL('./client.js', import.meta.url), 'utf8')
 
@@ -654,4 +678,810 @@ test('researchMaterials exposes workspace state, pickDirectory, createWorkspace,
   assert.deepEqual(JSON.parse(JSON.stringify(createdCalls)), [{ path: '/tmp/phytory-default' }])
   assert.deepEqual(opened, ['ws-created'])
   assert.equal(notified, 1)
+})
+
+// ---------------------------------------------------------------------------
+// Reusable hooks-capable virtual-tree React harness for sidebar verification
+// seam (shared across tickets #73, #74, #75).
+// ---------------------------------------------------------------------------
+
+function createTestReact() {
+  const Fragment = Symbol('Fragment')
+  const createElement = (type, props, ...children) => ({
+    $$el: true,
+    type,
+    props: props ?? {},
+    children,
+  })
+
+  let activeInstance = null
+  let activeHookIndex = 0
+  let scheduleRerender = null
+
+  const useState = (initial) => {
+    const inst = activeInstance
+    const idx = activeHookIndex++
+    if (!(idx in inst.hooks)) {
+      inst.hooks[idx] = { value: typeof initial === 'function' ? initial() : initial }
+    }
+    const slot = inst.hooks[idx]
+    const setState = (next) => {
+      const nextValue = typeof next === 'function' ? next(slot.value) : next
+      if (!Object.is(slot.value, nextValue)) {
+        slot.value = nextValue
+        scheduleRerender?.()
+      }
+    }
+    return [slot.value, setState]
+  }
+
+  const useRef = (initial) => {
+    const inst = activeInstance
+    const idx = activeHookIndex++
+    if (!(idx in inst.hooks)) {
+      inst.hooks[idx] = { current: initial }
+    }
+    return inst.hooks[idx]
+  }
+
+  const useEffect = (fn, deps) => {
+    const inst = activeInstance
+    const idx = activeHookIndex++
+    inst.pendingEffects.push({ idx, fn, deps })
+  }
+
+  const React = { createElement, Fragment, useState, useRef, useEffect }
+
+  const mount = (renderRoot) => {
+    const instances = new Map()
+    const focusLog = []
+    let currentTree = null
+    let dirty = false
+    let rendering = false
+    let microtaskQueued = false
+
+    const depsChanged = (prev, next) => {
+      if (next === undefined || prev === undefined) return true
+      if (prev.length !== next.length) return true
+      for (let i = 0; i < next.length; i += 1) {
+        if (!Object.is(prev[i], next[i])) return true
+      }
+      return false
+    }
+
+    const renderNode = (node, path, visited, parent) => {
+      if (node === null || node === undefined || typeof node === 'boolean') return []
+      if (typeof node === 'string' || typeof node === 'number') return [String(node)]
+      if (Array.isArray(node)) {
+        const out = []
+        for (let i = 0; i < node.length; i += 1) {
+          const item = node[i]
+          const seg = item && typeof item === 'object' && item.props?.key != null ? `k:${item.props.key}` : String(i)
+          out.push(...renderNode(item, `${path}/${seg}`, visited, parent))
+        }
+        return out
+      }
+      if (!node.$$el) return [String(node)]
+      if (node.type === Fragment) {
+        return renderNode(node.children, `${path}/frag`, visited, parent)
+      }
+      if (typeof node.type === 'function') {
+        const compPath = `${path}/${node.type.name || 'Comp'}`
+        visited.add(compPath)
+        let inst = instances.get(compPath)
+        if (!inst || inst.fn !== node.type) {
+          if (inst) {
+            for (const eff of Object.values(inst.effects)) eff.cleanup?.()
+          }
+          inst = { fn: node.type, hooks: [], effects: {}, pendingEffects: [] }
+          instances.set(compPath, inst)
+        }
+        inst.pendingEffects = []
+        const prevInst = activeInstance
+        const prevIdx = activeHookIndex
+        activeInstance = inst
+        activeHookIndex = 0
+        let output
+        try {
+          output = node.type({ ...node.props, children: node.children })
+        } finally {
+          activeInstance = prevInst
+          activeHookIndex = prevIdx
+        }
+        return renderNode(output, `${compPath}/0`, visited, parent)
+      }
+      const hostNode = {
+        $$host: true,
+        tag: node.type,
+        props: { ...node.props },
+        children: [],
+        parent,
+        focusCount: 0,
+        focus() {
+          this.focusCount += 1
+          focusLog.push(this)
+        },
+      }
+      if (node.props.ref && typeof node.props.ref === 'object') {
+        node.props.ref.current = hostNode
+      } else if (typeof node.props.ref === 'function') {
+        node.props.ref(hostNode)
+      }
+      hostNode.children = renderNode(node.children, `${path}/${node.type}`, visited, hostNode)
+      return [hostNode]
+    }
+
+    const commitRender = () => {
+      if (rendering) { dirty = true; return }
+      rendering = true
+      try {
+        for (let pass = 0; pass < 25; pass += 1) {
+          dirty = false
+          const visited = new Set()
+          const nodes = renderNode(renderRoot(), 'root', visited, null)
+          currentTree = nodes[0] ?? null
+          for (const [key, inst] of [...instances.entries()]) {
+            if (!visited.has(key)) {
+              for (const eff of Object.values(inst.effects)) eff.cleanup?.()
+              instances.delete(key)
+            }
+          }
+          for (const key of visited) {
+            const inst = instances.get(key)
+            if (!inst) continue
+            for (const pending of inst.pendingEffects) {
+              const prev = inst.effects[pending.idx]
+              if (!prev || depsChanged(prev.deps, pending.deps)) {
+                prev?.cleanup?.()
+                const cleanup = pending.fn()
+                inst.effects[pending.idx] = {
+                  deps: pending.deps,
+                  cleanup: typeof cleanup === 'function' ? cleanup : null,
+                }
+              }
+            }
+          }
+          if (!dirty) break
+        }
+      } finally {
+        rendering = false
+      }
+    }
+
+    scheduleRerender = () => {
+      dirty = true
+      if (!rendering && !microtaskQueued) {
+        microtaskQueued = true
+        queueMicrotask(() => {
+          microtaskQueued = false
+          if (dirty) commitRender()
+        })
+      }
+    }
+
+    commitRender()
+
+    return {
+      tree: () => currentTree,
+      rerender: () => { commitRender(); return currentTree },
+      async flush(turns = 6) {
+        for (let i = 0; i < turns; i += 1) {
+          await new Promise(resolve => setImmediate(resolve))
+          if (dirty) commitRender()
+        }
+        return currentTree
+      },
+      focusLog,
+      unmount() {
+        for (const inst of instances.values()) {
+          for (const eff of Object.values(inst.effects)) eff.cleanup?.()
+        }
+        instances.clear()
+      },
+    }
+  }
+
+  return { React, mount }
+}
+
+function findAll(root, predicate, out = []) {
+  if (!root || typeof root !== 'object' || !root.$$host) return out
+  if (predicate(root)) out.push(root)
+  for (const child of root.children ?? []) {
+    if (child && typeof child === 'object' && child.$$host) findAll(child, predicate, out)
+  }
+  return out
+}
+
+function findOne(root, predicate) {
+  return findAll(root, predicate)[0] ?? null
+}
+
+function textOf(node) {
+  if (node === null || node === undefined) return ''
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  return (node.children ?? []).map(textOf).join('')
+}
+
+function hasClass(node, className) {
+  return String(node?.props?.className ?? '').split(/\s+/).filter(Boolean).includes(className)
+}
+
+function isHiddenInTree(node) {
+  let cursor = node
+  while (cursor) {
+    if (cursor.props?.hidden === true) return true
+    cursor = cursor.parent
+  }
+  return false
+}
+
+async function mountSidebar(t, options = {}) {
+  const { React, mount } = createTestReact()
+  const cleanups = []
+  const calls = []
+  let activePanel = options.activePanel ?? 'native-workbench'
+  let collapsed = options.collapsed ?? false
+  let currentLocale = options.locale ?? 'zh'
+  let workspaceItems = options.workspaces ?? []
+  let defaultWorkspaceId = options.defaultWorkspaceId ?? null
+  let projectRows = options.projects ?? [{ id: 'proj-1', name: '拟南芥信号通路', archived: false }]
+  let projectSource = options.source ?? 'project'
+  let sessionSnapshot = options.sessions ?? { ids: [], byId: {} }
+
+  const brand = options.brand ?? {
+    name: 'Phytory',
+    chineseName: '禾络',
+    displayName: 'Phytory 禾络',
+    assets: { mark: '/mark.png' },
+  }
+
+  const slotEntries = new Map()
+  const slotListeners = new Map()
+  const localeDicts = new Map()
+  const localeListeners = new Set()
+  const windowListeners = new Map()
+  const documentListeners = new Map()
+  const styles = new Map()
+  const bridgeListeners = new Set()
+
+  const addSlotEntry = (slotName, entry) => {
+    const list = slotEntries.get(slotName) ?? []
+    list.push(entry)
+    slotEntries.set(slotName, list)
+    for (const fn of slotListeners.get(slotName) ?? []) fn()
+    return () => {
+      const cur = slotEntries.get(slotName)
+      if (!cur) return
+      const idx = cur.indexOf(entry)
+      if (idx >= 0) cur.splice(idx, 1)
+      for (const fn of slotListeners.get(slotName) ?? []) fn()
+    }
+  }
+
+  // Register extra host panels before plugin.apply so CanvasSidebar sees them
+  for (const panel of options.extraPanels ?? [
+    { id: 'host-chat', order: 10, label: '对话' },
+    { id: 'host-settings', order: 40, label: '设置' },
+  ]) {
+    addSlotEntry('sidebar.panellist', {
+      options: { name: 'sidebar.panellist', id: panel.id, order: panel.order, label: panel.label },
+      component: () => React.createElement('span', { 'data-panel-icon': panel.id }),
+    })
+  }
+
+  const sidebarBridge = {
+    openCanvas() { calls.push({ kind: 'openCanvas' }) },
+    async snapshot() {
+      return {
+        activeId: projectRows[0]?.id ?? null,
+        activeName: projectRows[0]?.name ?? null,
+        source: projectSource,
+        readOnly: false,
+        switchingProject: false,
+        projects: projectRows,
+      }
+    },
+    subscribe(fn) { bridgeListeners.add(fn); return () => bridgeListeners.delete(fn) },
+    async sessionAssociations() { return [] },
+    subscribeSessionAssociations() { return () => {} },
+    sessionLabel(session) { return session.title || session.id },
+    async switchProject(id) { calls.push({ kind: 'switchProject', id }); return true },
+  }
+
+  let resolveDeferredWorkbench
+  let rejectDeferredWorkbench
+  const workbenchLoadMode = options.workbenchLoadMode ?? 'resolve'
+  const workbenchError = options.workbenchError ?? new Error('workbench bundle failed to load')
+  const runId = `wb-${++mountSidebar.seq}`
+  const loadModule = () => {
+    if (workbenchLoadMode === 'reject') return Promise.reject(workbenchError)
+    if (workbenchLoadMode === 'deferred') {
+      return new Promise((resolve, reject) => {
+        resolveDeferredWorkbench = () => resolve({ BRAND: brand, sidebarBridge })
+        rejectDeferredWorkbench = (err = workbenchError) => reject(err)
+      })
+    }
+    return Promise.resolve({ BRAND: brand, sidebarBridge })
+  }
+  workbenchProviders.set(runId, loadModule)
+
+  let mounted = null
+
+  const ctx = {
+    sessions: {
+      list: { getSnapshot: () => sessionSnapshot },
+      retain: () => ({ ready: Promise.resolve({}), release() {} }),
+    },
+    uiSession: { sessionStatus: { getSnapshot: () => new Map(), subscribe: () => () => {} } },
+    workspaces: {
+      list: { getSnapshot: () => ({ phase: 'ready', state: 'ready', items: workspaceItems }), subscribe: () => () => {} },
+      rename: async (id, title) => { calls.push({ kind: 'renameWorkspace', id, title }) },
+      delete: async (id) => { calls.push({ kind: 'deleteWorkspace', id }) },
+    },
+    uiWorkspace: {
+      openWorkspace: async (id) => { calls.push({ kind: 'openWorkspace', id }) },
+      pickDirectory: async () => '/tmp/picked',
+      startSession: async () => { calls.push({ kind: 'startSession' }) },
+    },
+    slots: {
+      inject(_name, factory) {
+        const dispose = factory()
+        if (typeof dispose === 'function') cleanups.push(dispose)
+      },
+      register(entryOptions, component) {
+        return addSlotEntry(entryOptions.name, { options: entryOptions, component })
+      },
+      entriesOfSlot(name) {
+        return [...(slotEntries.get(name) ?? [])]
+      },
+      subscribe(name, fn) {
+        const set = slotListeners.get(name) ?? new Set()
+        set.add(fn)
+        slotListeners.set(name, set)
+        return () => set.delete(fn)
+      },
+    },
+    layout: {
+      selectPanel(panelId) {
+        calls.push({ kind: 'selectPanel', panelId })
+        activePanel = panelId
+        mounted?.rerender()
+      },
+      toggleSidebar() {
+        calls.push({ kind: 'toggleSidebar' })
+        collapsed = !collapsed
+        mounted?.rerender()
+      },
+    },
+    locale: {
+      register(ns, dicts) {
+        localeDicts.set(ns, dicts)
+        return () => localeDicts.delete(ns)
+      },
+      bind(ns) {
+        return (key) => localeDicts.get(ns)?.[currentLocale]?.[key] ?? key
+      },
+      subscribe(fn) {
+        localeListeners.add(fn)
+        return () => localeListeners.delete(fn)
+      },
+    },
+    effect(fn) {
+      const dispose = fn()
+      if (typeof dispose === 'function') cleanups.push(dispose)
+    },
+  }
+
+  let plugin
+  const windowObj = {
+    __ModuleLoader__: {
+      load(spec) {
+        plugin = spec.factory((name) => {
+          assert.equal(name, 'react')
+          return React
+        })
+      },
+    },
+    setTimeout() { return 1 },
+    clearTimeout() {},
+    addEventListener(type, fn) {
+      const set = windowListeners.get(type) ?? new Set()
+      set.add(fn)
+      windowListeners.set(type, set)
+    },
+    removeEventListener(type, fn) {
+      windowListeners.get(type)?.delete(fn)
+    },
+  }
+
+  const head = {
+    querySelector(selector) {
+      const match = /^style\[data-plugin-css="([^"]+)"\]$/.exec(selector)
+      return match ? (styles.get(match[1]) ?? null) : null
+    },
+    querySelectorAll() { return [] },
+    append(el) {
+      const cssId = el.attrs?.['data-plugin-css']
+      if (cssId) styles.set(cssId, el)
+    },
+  }
+
+  const docObj = {
+    title: 'Phytory 禾络',
+    head,
+    createElement(tag) {
+      return {
+        tag,
+        attrs: {},
+        textContent: '',
+        setAttribute(k, v) { this.attrs[k] = String(v) },
+        getAttribute(k) { return this.attrs[k] ?? null },
+      }
+    },
+    addEventListener(type, fn) {
+      const set = documentListeners.get(type) ?? new Set()
+      set.add(fn)
+      documentListeners.set(type, set)
+    },
+    removeEventListener(type, fn) {
+      documentListeners.get(type)?.delete(fn)
+    },
+  }
+
+  const script = new Script(source, {
+    filename: 'workbench/dsh/client.js',
+    importModuleDynamically: vmConstants.USE_MAIN_CONTEXT_DEFAULT_LOADER,
+  })
+
+  script.runInNewContext({
+    window: windowObj,
+    document: docObj,
+    AbortController,
+    AbortSignal,
+    console: { warn() {}, info() {}, error() {} },
+    performance: { now: () => 0 },
+    localStorage: { getItem: () => null },
+    location: { search: '' },
+    URLSearchParams,
+    URL,
+    async fetch(url) {
+      if (url === '/thoughtdag/api/workbench/state/workspace-onboarding') {
+        return {
+          ok: true,
+          status: 200,
+          async json() { return { defaultWorkspaceId } },
+        }
+      }
+      return { ok: true, status: 200, async json() { return { extensions: [] } } }
+    },
+  })
+
+  activeWorkbenchRunId = runId
+  try {
+    plugin.apply(ctx)
+  } finally {
+    activeWorkbenchRunId = null
+  }
+
+  const sidebarEntry = (slotEntries.get('sidebar') ?? [])[0]
+  assert.ok(sidebarEntry, 'sidebar slot must be registered')
+
+  const useSessions = (selector) => selector(sessionSnapshot)
+  const useWorkspaces = (selector) => selector({
+    items: workspaceItems,
+    archivedSessionIds: [],
+    pinnedSessionIds: [],
+  })
+
+  const injectedCache = new WeakMap()
+  const renderSlot = (slotName, slotProps = {}, slotOpts = {}) => {
+    const entries = [...(slotEntries.get(slotName) ?? [])]
+    if (slotOpts.only) {
+      const target = entries.find(e => e.options?.id === slotOpts.only)
+      return target ? React.createElement(target.component, slotProps) : (slotOpts.fallback ?? null)
+    }
+    if (entries.length === 0) return slotOpts.fallback ?? null
+    entries.sort((a, b) => (a.options?.priority ?? 0) - (b.options?.priority ?? 0))
+    const winner = entries[0]
+    let injected = injectedCache.get(winner)
+    if (!injected) {
+      injected = typeof winner.options?.inject === 'function' ? winner.options.inject() : {}
+      injectedCache.set(winner, injected)
+    }
+    const extra = slotName === 'sidebar.workspaces' ? { useSessions, useWorkspaces } : {}
+    return React.createElement(winner.component, { ...extra, ...injected, ...slotProps })
+  }
+
+  mounted = mount(() => React.createElement(sidebarEntry.component, {
+    collapsed,
+    usePanelInfo: (selector) => selector({ activePanelId: activePanel }),
+    renderSlot,
+  }))
+
+  t.after(() => {
+    mounted.unmount()
+    for (const cleanup of cleanups.reverse()) cleanup?.()
+    workbenchProviders.delete(runId)
+  })
+
+  await mounted.flush()
+
+  return {
+    tree: () => mounted.tree(),
+    rerender: () => mounted.rerender(),
+    flush: (turns) => mounted.flush(turns),
+    calls,
+    focusLog: mounted.focusLog,
+    styles,
+    windowListeners,
+    documentListeners,
+    get activePanel() { return activePanel },
+    get collapsed() { return collapsed },
+    setActivePanel(panelId) { activePanel = panelId; return mounted.rerender() },
+    setCollapsed(next) { collapsed = next; return mounted.rerender() },
+    setLocale(next) {
+      currentLocale = next
+      for (const fn of localeListeners) fn()
+      return mounted.rerender()
+    },
+    setWorkspaces(next) { workspaceItems = next; return mounted.rerender() },
+    setDefaultWorkspace(nextId) { defaultWorkspaceId = nextId },
+    dispatchWindowEvent(type, detail) {
+      for (const fn of windowListeners.get(type) ?? []) fn({ type, detail })
+      return mounted.rerender()
+    },
+    resolveWorkbench() { resolveDeferredWorkbench?.() },
+    rejectWorkbench(err) { rejectDeferredWorkbench?.(err) },
+  }
+}
+mountSidebar.seq = 0
+
+test('default canvas view removes permanent .dsh-td-sidebar-home button and CSS with zero top return-button footprint', async t => {
+  const s = await mountSidebar(t, { activePanel: 'native-workbench', collapsed: false })
+
+  assert.equal(findOne(s.tree(), n => hasClass(n, 'dsh-td-sidebar-home')), null,
+    'permanent .dsh-td-sidebar-home button must be removed')
+  assert.equal(findOne(s.tree(), n => 'data-td-sidebar-return' in n.props), null,
+    'conditional return bar must not render on default canvas view')
+
+  // Also verify zero return-button footprint when collapsed on default canvas view
+  s.setCollapsed(true)
+  assert.equal(findOne(s.tree(), n => hasClass(n, 'dsh-td-sidebar-home')), null)
+  assert.equal(findOne(s.tree(), n => 'data-td-sidebar-return' in n.props), null)
+
+  // Verify permanent .dsh-td-sidebar-home CSS rules are removed
+  const css = s.styles.get('dsh-thoughtdag/workspaces.css')?.textContent ?? ''
+  assert.equal(css.includes('.dsh-td-sidebar-home'), false,
+    'stale .dsh-td-sidebar-home CSS rules must be removed')
+})
+
+test('brand mark and wordmark act as a sibling home button in expanded and collapsed states without affecting collapse toggle focus', async t => {
+  const s = await mountSidebar(t, { activePanel: 'host-chat', collapsed: false, locale: 'zh' })
+
+  const brandBar = findOne(s.tree(), n => hasClass(n, 'dsh-td-sidebar-brand'))
+  assert.ok(brandBar, 'brand header container must render')
+
+  const toggleBtn = findOne(brandBar, n => n.tag === 'button' && 'data-td-sidebar-toggle' in n.props)
+  assert.ok(toggleBtn, 'collapse toggle button must render')
+
+  const brandBtn = findOne(brandBar, n => n.tag === 'button' && !('data-td-sidebar-toggle' in n.props))
+  assert.ok(brandBtn, 'brand mark and wordmark must be rendered inside a clickable button')
+  assert.equal(brandBtn.props.type, 'button')
+  assert.equal(brandBtn.parent, brandBar, 'brand button must be a direct child of .dsh-td-sidebar-brand')
+  assert.equal(toggleBtn.parent, brandBar, 'collapse toggle must remain a direct sibling of the brand button')
+  assert.equal(findOne(brandBtn, n => n === toggleBtn), null, 'collapse toggle must never be nested inside brand button')
+
+  // Verify mark + wordmark live inside the brand button and brand module loaded
+  assert.ok(findOne(brandBtn, n => hasClass(n, 'dsh-td-sidebar-mark') && findOne(n, c => c.tag === 'img' && 'data-phytory-mark' in c.props)),
+    'brand button must contain the Phytory brand mark')
+  const wordmark = findOne(brandBtn, n => hasClass(n, 'dsh-td-sidebar-wordmark'))
+  assert.ok(wordmark, 'brand button must contain the wordmark')
+  assert.equal(textOf(wordmark), 'Phytory禾络')
+  assert.equal(wordmark.props.hidden, false)
+
+  // Accessible name & aria-current when off canvas (zh + en)
+  assert.equal(brandBtn.props['aria-label'], '返回画布工作台')
+  assert.equal(brandBtn.props.title, '返回画布工作台')
+  assert.equal(brandBtn.props['aria-current'], undefined)
+  s.setLocale('en')
+  const brandBtnEn = findOne(s.tree(), n => n.tag === 'button' && n.parent && hasClass(n.parent, 'dsh-td-sidebar-brand') && !('data-td-sidebar-toggle' in n.props))
+  assert.equal(brandBtnEn.props['aria-label'], 'Back to canvas workbench')
+  assert.equal(brandBtnEn.props.title, 'Back to canvas workbench')
+  s.setLocale('zh')
+
+  // Clicking brand button in expanded state opens canvas and selects workbench panel
+  brandBtn.props.onClick()
+  await s.flush()
+  assert.deepEqual(
+    s.calls.filter(c => c.kind === 'openCanvas' || c.kind === 'selectPanel'),
+    [{ kind: 'openCanvas' }, { kind: 'selectPanel', panelId: 'native-workbench' }],
+  )
+  assert.equal(s.activePanel, 'native-workbench')
+  const activeBrandBtn = findOne(s.tree(), n => n.tag === 'button' && n.parent && hasClass(n.parent, 'dsh-td-sidebar-brand') && !('data-td-sidebar-toggle' in n.props))
+  assert.equal(activeBrandBtn.props['aria-current'], 'page')
+
+  // Collapsing preserves focus on toggleRef and accessibility attributes
+  s.focusLog.length = 0
+  const currentToggle = findOne(s.tree(), n => n.tag === 'button' && 'data-td-sidebar-toggle' in n.props)
+  assert.equal(currentToggle.props['aria-expanded'], true)
+  currentToggle.props.onClick()
+  await s.flush()
+  assert.equal(s.collapsed, true)
+  assert.ok(s.focusLog.length >= 1, 'collapsing sidebar must focus toggleRef')
+  assert.ok(s.focusLog.every(el => 'data-td-sidebar-toggle' in el.props),
+    'focus must land exclusively on the collapse toggle button')
+  const collapsedToggle = findOne(s.tree(), n => n.tag === 'button' && 'data-td-sidebar-toggle' in n.props)
+  assert.equal(collapsedToggle.props['aria-expanded'], false)
+  assert.equal(collapsedToggle.props['aria-label'], '展开侧边栏')
+
+  // Clicking brand button in collapsed state returns to canvas WITHOUT expanding sidebar
+  s.setActivePanel('host-settings')
+  s.calls.length = 0
+  const collapsedBrandBtn = findOne(s.tree(), n => n.tag === 'button' && n.parent && hasClass(n.parent, 'dsh-td-sidebar-brand') && !('data-td-sidebar-toggle' in n.props))
+  assert.ok(collapsedBrandBtn, 'brand button must remain rendered when collapsed')
+  assert.equal(isHiddenInTree(collapsedBrandBtn), false)
+  assert.equal(findOne(collapsedBrandBtn, n => hasClass(n, 'dsh-td-sidebar-wordmark')).props.hidden, true)
+  collapsedBrandBtn.props.onClick()
+  await s.flush()
+  assert.equal(s.collapsed, true, 'clicking brand button in collapsed mode must not expand the sidebar')
+  assert.deepEqual(
+    s.calls.filter(c => c.kind === 'openCanvas' || c.kind === 'selectPanel' || c.kind === 'toggleSidebar'),
+    [{ kind: 'openCanvas' }, { kind: 'selectPanel', panelId: 'native-workbench' }],
+  )
+})
+
+test('brand button surfaces an inline role="alert" error when workbench module fails to load', async t => {
+  const s = await mountSidebar(t, {
+    activePanel: 'host-chat',
+    collapsed: false,
+    workbenchLoadMode: 'reject',
+    workbenchError: new Error('workbench chunk offline'),
+  })
+
+  const brandBtn = findOne(s.tree(), n => n.tag === 'button' && n.parent && hasClass(n.parent, 'dsh-td-sidebar-brand') && !('data-td-sidebar-toggle' in n.props))
+  assert.ok(brandBtn, 'brand button must render even if workbench bundle failed')
+  brandBtn.props.onClick()
+  await s.flush()
+
+  const alert = findOne(s.tree(), n => n.props?.role === 'alert' && textOf(n).includes('workbench chunk offline'))
+  assert.ok(alert, 'loadWorkbench failure must render an inline role="alert" error')
+  assert.deepEqual(s.calls.filter(c => c.kind === 'selectPanel'), [])
+})
+
+test('conditional return bar renders directly below brand bar only when off-canvas and expanded, with no Esc badge or global Esc listener', async t => {
+  const s = await mountSidebar(t, { activePanel: 'host-chat', collapsed: false, locale: 'zh' })
+
+  const aside = s.tree()
+  const brandIndex = aside.children.findIndex(n => hasClass(n, 'dsh-td-sidebar-brand'))
+  const returnIndex = aside.children.findIndex(n => 'data-td-sidebar-return' in (n?.props ?? {}))
+  assert.ok(brandIndex >= 0, 'brand bar must render')
+  assert.equal(returnIndex, brandIndex + 1, 'conditional return bar must sit directly below .dsh-td-sidebar-brand')
+
+  const returnBar = aside.children[returnIndex]
+  assert.equal(returnBar.tag, 'button')
+  assert.equal(returnBar.props.type, 'button')
+  assert.equal(hasClass(returnBar, 'dsh-td-sidebar-return'), true)
+
+  // Left-arrow SVG icon + localized zh/en label, no Esc badge
+  const arrowPath = findOne(returnBar, n => n.tag === 'path' && n.props.d === 'M19 12H5m6-6l-6 6 6 6')
+  assert.ok(arrowPath, 'conditional return bar must include left-arrow SVG icon')
+  assert.equal(textOf(returnBar), '返回画布工作台')
+  assert.equal(findOne(returnBar, n => n.tag === 'kbd'), null, 'must not render an Esc <kbd> badge')
+  assert.equal(/esc/i.test(textOf(returnBar)), false, 'must not include Esc text')
+
+  // No global keydown/Escape listener registered
+  assert.equal(s.windowListeners.get('keydown')?.size ?? 0, 0, 'must not register a global window keydown listener')
+  assert.equal(s.documentListeners.get('keydown')?.size ?? 0, 0, 'must not register a document keydown listener when menu is closed')
+
+  // English localization
+  s.setLocale('en')
+  const returnBarEn = findOne(s.tree(), n => 'data-td-sidebar-return' in n.props)
+  assert.equal(textOf(returnBarEn), 'Back to canvas workbench')
+  s.setLocale('zh')
+
+  // Collapsed off-canvas must hide/omit conditional return bar
+  s.setCollapsed(true)
+  assert.equal(findOne(s.tree(), n => 'data-td-sidebar-return' in n.props), null,
+    'conditional return bar must not render when sidebar is collapsed')
+
+  // Expanding again off-canvas restores the bar; clicking returns to canvas and removes the bar
+  s.setCollapsed(false)
+  const activeReturnBar = findOne(s.tree(), n => 'data-td-sidebar-return' in n.props)
+  assert.ok(activeReturnBar)
+  activeReturnBar.props.onClick()
+  await s.flush()
+  assert.deepEqual(
+    s.calls.filter(c => c.kind === 'openCanvas' || c.kind === 'selectPanel'),
+    [{ kind: 'openCanvas' }, { kind: 'selectPanel', panelId: 'native-workbench' }],
+  )
+  assert.equal(s.activePanel, 'native-workbench')
+  assert.equal(findOne(s.tree(), n => 'data-td-sidebar-return' in n.props), null,
+    'conditional return bar must disappear once back on the canvas panel')
+
+  // Stylesheet defines light & dark rules for brand button and conditional return bar with Botanical tokens (no purple)
+  const css = s.styles.get('dsh-thoughtdag/workspaces.css')?.textContent ?? ''
+  assert.ok(css.includes('.dsh-td-sidebar-brand-btn'), 'CSS must style .dsh-td-sidebar-brand-btn')
+  assert.ok(css.includes('.dsh-td-sidebar-return'), 'CSS must style .dsh-td-sidebar-return')
+  assert.ok(css.includes('[data-ds-dark-theme] .dsh-td-sidebar'), 'CSS must include dark theme overrides')
+  assert.equal(/#6b5ce7|#efedf5/i.test(css), false, 'new return CSS must not contain banned purple tokens')
+})
+
+test('clicking the Canvas tab switches back to the workbench panel and opens canvas both after and before bridge hydration', async t => {
+  // Case 1: bridgeApi already hydrated
+  const s = await mountSidebar(t, {
+    activePanel: 'host-chat',
+    collapsed: false,
+    locale: 'zh',
+    projects: [{ id: 'proj-alpha', name: '水稻耐盐试验', archived: false }],
+  })
+
+  const sessionsTab = findOne(s.tree(), n => n.props?.['data-td-browser-tab'] === 'sessions')
+  const canvasTab = findOne(s.tree(), n => n.props?.['data-td-browser-tab'] === 'canvas')
+  assert.equal(textOf(canvasTab), '画布')
+  assert.equal(textOf(sessionsTab), '会话记录')
+
+  // Switching to Sessions tab must NOT trigger canvas return
+  sessionsTab.props.onClick()
+  await s.flush()
+  assert.deepEqual(s.calls.filter(c => c.kind === 'selectPanel' || c.kind === 'openCanvas'), [])
+  assert.equal(s.activePanel, 'host-chat')
+
+  // Switching to Canvas tab returns to workbench panel and calls openCanvas
+  const canvasTabAfter = findOne(s.tree(), n => n.props?.['data-td-browser-tab'] === 'canvas')
+  canvasTabAfter.props.onClick()
+  await s.flush()
+  assert.equal(s.activePanel, 'native-workbench')
+  assert.deepEqual(
+    s.calls.filter(c => c.kind === 'selectPanel' || c.kind === 'openCanvas'),
+    [{ kind: 'selectPanel', panelId: 'native-workbench' }, { kind: 'openCanvas' }],
+  )
+
+  // English tab labels work cleanly too
+  s.setLocale('en')
+  assert.equal(textOf(findOne(s.tree(), n => n.props?.['data-td-browser-tab'] === 'canvas')), 'Canvas')
+  assert.equal(textOf(findOne(s.tree(), n => n.props?.['data-td-browser-tab'] === 'sessions')), 'Session records')
+
+  // Existing canvas row click still selects workbench panel and switches project
+  s.setActivePanel('host-chat')
+  s.calls.length = 0
+  const projectRow = findOne(s.tree(), n => n.props?.['data-td-project'] === 'proj-alpha')
+  assert.ok(projectRow, 'existing canvas row must render')
+  projectRow.props.onClick()
+  await s.flush()
+  assert.equal(s.activePanel, 'native-workbench')
+  assert.deepEqual(
+    s.calls.filter(c => c.kind === 'selectPanel' || c.kind === 'switchProject'),
+    [{ kind: 'selectPanel', panelId: 'native-workbench' }, { kind: 'switchProject', id: 'proj-alpha' }],
+  )
+
+  // Case 2: clicking Canvas tab BEFORE bridgeApi has hydrated falls back to loadWorkbench()
+  const deferred = await mountSidebar(t, {
+    activePanel: 'host-chat',
+    collapsed: false,
+    workbenchLoadMode: 'deferred',
+  })
+  const deferredCanvasTab = findOne(deferred.tree(), n => n.props?.['data-td-browser-tab'] === 'canvas')
+  deferredCanvasTab.props.onClick()
+  await deferred.flush()
+  assert.equal(deferred.activePanel, 'native-workbench', 'selectPanel must run immediately even before bridge hydration')
+  assert.deepEqual(deferred.calls.filter(c => c.kind === 'openCanvas'), [])
+
+  deferred.resolveWorkbench()
+  await deferred.flush()
+  assert.deepEqual(deferred.calls.filter(c => c.kind === 'openCanvas'), [{ kind: 'openCanvas' }],
+    'openCanvas must run via loadWorkbench() fallback once the module resolves')
+
+  // Case 3: sample corpus row still returns to workbench panel
+  const corpus = await mountSidebar(t, {
+    activePanel: 'host-settings',
+    collapsed: false,
+    source: 'corpus',
+    projects: [],
+  })
+  const corpusRow = findOne(corpus.tree(), n => 'data-td-corpus' in n.props)
+  assert.ok(corpusRow, 'sample corpus row must render when source is corpus')
+  corpusRow.props.onClick()
+  await corpus.flush()
+  assert.equal(corpus.activePanel, 'native-workbench')
 })
