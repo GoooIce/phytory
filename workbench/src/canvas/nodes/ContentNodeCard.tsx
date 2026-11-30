@@ -412,13 +412,6 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
           onAfterExcerptSave: () => setFullscreen(false),
         })}
         <div className="wb-workspace-path-bar nodrag nopan" data-workspace-path-status={workspaceStatus}>
-          <span className="wb-workspace-path-badge">
-            {workspaceStatus === 'matched' && data.workspacePath
-              ? `已匹配 @${data.workspacePath}`
-              : workspaceStatus === 'ambiguous'
-                ? '存在多个同名路径'
-                : '未在工作区匹配（使用文件名）'}
-          </span>
           {!readOnly ? (
             editingWorkspacePath ? (
               <div className="wb-workspace-path-editor">
@@ -468,23 +461,13 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 </button>
               </div>
             ) : (
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', width: '100%' }}>
                 <button
                   type="button"
-                  className="wb-toolbar-btn"
-                  data-material-ask-btn=""
-                  onClick={event => {
-                    event.stopPropagation();
-                    try { openBranchDraft(id); }
-                    catch (caught) { useWorkbench.getState().notify('error', caught instanceof Error ? caught.message : String(caught)); }
-                  }}
-                >
-                  基于此材料提问
-                </button>
-                <button
-                  type="button"
-                  className="wb-toolbar-btn"
+                  className="wb-workspace-path-badge nodrag nopan"
+                  data-workspace-path-pill=""
                   data-edit-workspace-path=""
+                  aria-label="编辑工作区相对路径"
                   onClick={event => {
                     event.stopPropagation();
                     setWorkspacePathError(null);
@@ -492,11 +475,37 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                     setEditingWorkspacePath(true);
                   }}
                 >
-                  {data.workspacePath ? '修正路径' : '绑定路径'}
+                  {workspaceStatus === 'matched' && data.workspacePath
+                    ? `已匹配 @${data.workspacePath}`
+                    : workspaceStatus === 'ambiguous'
+                      ? '存在多个同名路径'
+                      : '未在工作区匹配（点击绑定路径）'}
                 </button>
+                <div style={{ marginLeft: 'auto' }}>
+                  <button
+                    type="button"
+                    className="wb-toolbar-btn"
+                    data-material-ask-btn=""
+                    onClick={event => {
+                      event.stopPropagation();
+                      try { openBranchDraft(id); }
+                      catch (caught) { useWorkbench.getState().notify('error', caught instanceof Error ? caught.message : String(caught)); }
+                    }}
+                  >
+                    基于此材料提问
+                  </button>
+                </div>
               </div>
             )
-          ) : null}
+          ) : (
+            <span className="wb-workspace-path-badge">
+              {workspaceStatus === 'matched' && data.workspacePath
+                ? `已匹配 @${data.workspacePath}`
+                : workspaceStatus === 'ambiguous'
+                  ? '存在多个同名路径'
+                  : '未在工作区匹配（使用文件名）'}
+            </span>
+          )}
           {workspacePathError ? (
             <p role="alert" className="wb-retrieve-error" data-workspace-path-error="">
               {workspacePathError}
@@ -572,21 +581,6 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
             <span className="wb-spacer" />
             {kind === 'file' ? (
               <div className="fileActions nodrag nopan">
-                {!readOnly ? (
-                  <button
-                    type="button"
-                    className="wb-toolbar-btn"
-                    data-material-ask-header-btn=""
-                    title="基于此材料新建关联提问"
-                    onClick={event => {
-                      event.stopPropagation();
-                      try { openBranchDraft(id); }
-                      catch (caught) { useWorkbench.getState().notify('error', caught instanceof Error ? caught.message : String(caught)); }
-                    }}
-                  >
-                    提问
-                  </button>
-                ) : null}
                 {expanded && isFolder && activeEntry ? (
                   <button
                     type="button"

@@ -367,21 +367,6 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
             )}
             {badge !== undefined ? <span className={`wb-type-chip ${badge.className}`}><Icon name={badge.icon} size={12} /> {badge.label}</span> : null}
             <span className="wb-spacer" />
-            {!archived && !readOnly ? (
-              <button
-                type="button"
-                className="wb-toolbar-btn nodrag nopan"
-                data-thought-promote-btn={id}
-                aria-label="显式升格为工作项"
-                title="显式升格为工作项（保留原思维节点）"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  useWorkbench.getState().openPromotionPrompt(id);
-                }}
-              >
-                升格
-              </button>
-            ) : null}
             <button
               type="button"
               className="wb-toolbar-btn nodrag nopan"
@@ -451,79 +436,6 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
               {response !== '' ? (
                 <div className="wb-response" data-node-response="">
                   <MentionText text={response} />
-                  {!archived && !readOnly ? (
-                    <div className="wb-reply-quick-actions nodrag nopan" onClick={(event) => event.stopPropagation()}>
-                      <button
-                        type="button"
-                        className="wb-toolbar-btn"
-                        data-wait-what-trigger={id}
-                        disabled={waitWhatBusy}
-                        title="在原会话原地用白话讲清生词，不新建节点也不写盘（/wait-what）"
-                        onClick={() => {
-                          if (waitWhatBusy) return;
-                          setWaitWhatBusy(true);
-                          const wb = useWorkbench.getState();
-                          const wsId = wb.phytoryWorkspaceId
-                            || (wb.projectId ? inheritedCanvasWorkspace(wb.projectId, [id], wb.nodes) : null);
-                          void requestWaitWhat({
-                            workspaceId: wsId,
-                            query: question || response.slice(0, 120),
-                            contextText: `${question}\n${response}`,
-                          })
-                            .then((res) => {
-                              wb.updateNodeData(id, { waitWhatResult: res }, false);
-                            })
-                            .catch((error) => {
-                              notify('error', error instanceof Error ? error.message : '白话解释失败');
-                            })
-                            .finally(() => setWaitWhatBusy(false));
-                        }}
-                      >
-                        {waitWhatBusy ? '解释中…' : '白话解释 /wait-what'}
-                      </button>
-                      <button
-                        type="button"
-                        className="wb-toolbar-btn"
-                        data-handoff-trigger={id}
-                        disabled={handoffBusy}
-                        title="生成脱敏便携交接包，支持拉起 Fresh 会话续跑或导出 Markdown（/handoff）"
-                        onClick={() => {
-                          if (handoffBusy) return;
-                          setHandoffBusy(true);
-                          const wb = useWorkbench.getState();
-                          const wsId = wb.phytoryWorkspaceId
-                            || (wb.projectId ? inheritedCanvasWorkspace(wb.projectId, [id], wb.nodes) : null);
-                          void createHandoffPacketApi({
-                            workspaceId: wsId,
-                            sourceNodeId: id,
-                            sourceSessionId: data.dshSessionId ?? data.researchSessionId ?? null,
-                            title: `交接：${(question || data.summary || '当前会话').slice(0, 48)}`,
-                            summary: response.slice(0, 600),
-                            currentState: [question ? `原问题：${question.slice(0, 120)}` : '当前节点已完成本轮讨论'],
-                            nextSteps: ['在干净的 Fresh 窗口对照上下文指针继续下一步'],
-                            pointers: [
-                              { label: '来源思维节点', ref: id, kind: 'node' },
-                              ...(wsId ? [{ label: '工作区百科索引', ref: '.phytory/wiki/index.md', kind: 'wiki' as const }] : []),
-                            ],
-                            suggestedSkills: [{ skill: 'ask-phytory', reason: '进入干净窗口后按阶段选择下一步入口' }],
-                          })
-                            .then((res) => {
-                              wb.updateNodeData(id, {
-                                handoffPacket: res.packet,
-                                handoffMarkdown: res.markdown,
-                              }, false);
-                              notify('success', `已生成脱敏交接包（${res.relativePath ?? res.exportPath}）。`);
-                            })
-                            .catch((error) => {
-                              notify('error', error instanceof Error ? error.message : '生成交接包失败');
-                            })
-                            .finally(() => setHandoffBusy(false));
-                        }}
-                      >
-                        {handoffBusy ? '生成中…' : '交接续跑 /handoff'}
-                      </button>
-                    </div>
-                  ) : null}
                 </div>
               ) : null}
               {data.waitWhatResult ? (
@@ -763,59 +675,41 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   {!readOnly && !archived ? (
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                       {data.dshSessionId ? (
-                        <>
-                          <button
-                            type="button"
-                            className="wb-toolbar-btn wb-toolbar-btn--primary"
-                            data-dsh-resume-btn=""
-                            title="沿用当前会话已完成的工具调用与中间产物继续生成结论"
-                            onClick={event => {
-                              event.stopPropagation();
-                              void sendDshTurn(
-                                id,
-                                '请基于当前会话已完成的工具调用与中间结果直接继续并给出完整结论，不要重复已经成功的耗时步骤。',
-                                {
-                                  preset: data.dshPreset,
-                                  model: data.dshModel,
-                                  resumeSessionId: data.dshSessionId,
-                                  preserveQuestion: true,
-                                },
-                              ).catch(caught => notify('error', caught instanceof Error ? caught.message : String(caught)));
-                            }}
-                          >
-                            继续当前会话
-                          </button>
-                          <button
-                            type="button"
-                            className="wb-toolbar-btn"
-                            data-dsh-sync-btn=""
-                            onClick={event => {
-                              event.stopPropagation();
-                              void syncDshTurnFromSession(id)
-                                .then(status => {
-                                  if (status === 'completed') notify('success', '已从会话同步最新完成结果');
-                                  else if (status === 'running') notify('info', '会话仍在运行中，已刷新最新进度');
-                                  else if (status === 'missing') notify('error', '未在会话日志中找到对应回合');
-                                })
-                                .catch(caught => notify('error', caught instanceof Error ? caught.message : String(caught)));
-                            }}
-                          >
-                            同步会话结果
-                          </button>
-                        </>
-                      ) : null}
-                      <button
-                        type="button"
-                        className={`wb-toolbar-btn${data.dshSessionId ? '' : ' wb-toolbar-btn--primary'}`}
-                        data-dsh-retry-btn=""
-                        onClick={event => {
-                          event.stopPropagation();
-                          void sendDshTurn(id, data.question, { preset: data.dshPreset, model: data.dshModel })
-                            .catch(caught => notify('error', caught instanceof Error ? caught.message : String(caught)));
-                        }}
-                      >
-                        {data.dshSessionId ? '重开新会话' : '重试'}
-                      </button>
+                        <button
+                          type="button"
+                          className="wb-toolbar-btn wb-toolbar-btn--primary"
+                          data-dsh-resume-btn=""
+                          title="沿用当前会话已完成的工具调用与中间产物继续生成结论"
+                          onClick={event => {
+                            event.stopPropagation();
+                            void sendDshTurn(
+                              id,
+                              '请基于当前会话已完成的工具调用与中间结果直接继续并给出完整结论，不要重复已经成功的耗时步骤。',
+                              {
+                                preset: data.dshPreset,
+                                model: data.dshModel,
+                                resumeSessionId: data.dshSessionId,
+                                preserveQuestion: true,
+                              },
+                            ).catch(caught => notify('error', caught instanceof Error ? caught.message : String(caught)));
+                          }}
+                        >
+                          继续会话
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="wb-toolbar-btn wb-toolbar-btn--primary"
+                          data-dsh-retry-btn=""
+                          onClick={event => {
+                            event.stopPropagation();
+                            void sendDshTurn(id, data.question, { preset: data.dshPreset, model: data.dshModel })
+                              .catch(caught => notify('error', caught instanceof Error ? caught.message : String(caught)));
+                          }}
+                        >
+                          重试
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="wb-toolbar-btn"
@@ -825,7 +719,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                           reopenFailedDshDraft(id);
                         }}
                       >
-                        编辑 / 换模型
+                        修改重试
                       </button>
                     </div>
                   ) : null}
@@ -943,15 +837,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   </span>
                 </div>
               ) : null}
-              {!readOnly && !archived && (data.dshTurnState === 'completed' || Boolean(data.response) || Boolean(data.domainDocReceipts?.length)) ? (
-                <SessionToSpecInlineTrigger
-                  nodeId={id}
-                  question={data.question}
-                  summary={data.summary}
-                  response={data.response}
-                  readOnly={readOnly}
-                />
-              ) : null}
+
               <div className="wb-node-foot">
                 {!example && evidence !== null ? <EvidenceChip evidence={evidence} onOpen={openEvidence} /> : null}
                 {data.topic !== '' ? <span className="wb-topic">{data.topic}</span> : null}

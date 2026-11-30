@@ -565,13 +565,13 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
 
           {!data.isCollapsed ? (
             <>
-              {!editing && bodySummary ? (
+              {!bodySummary ? null : (
                 <p className="wb-work-body" data-work-item-body="">
                   {bodySummary}
                 </p>
-              ) : null}
+              )}
 
-              {!readOnly && !editing ? (
+              {!readOnly ? (
                 <div className="wb-work-controls nodrag nopan" data-work-controls={item.id}>
                   <select
                     className="wb-work-state-select"
@@ -605,49 +605,26 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   <button
                     type="button"
                     className="wb-work-mini-btn"
-                    data-work-edit-btn={item.id}
-                    disabled={saving}
+                    data-card-open-drawer={id}
                     onClick={(event) => {
                       event.stopPropagation();
-                      beginEdit();
+                      useWorkbench.getState().select(id);
+                      window.dispatchEvent(new CustomEvent('wb-open-drawer', {
+                        detail: { nodeId: id, tab: 'content' },
+                      }));
                     }}
                   >
-                    编辑
-                  </button>
-                  {item.kind === 'triage' ? (
-                    <button
-                      type="button"
-                      className="wb-work-mini-btn"
-                      data-triage-to-diagnostic={item.id}
-                      disabled={saving}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        void handleConvertTriageToDiagnostic();
-                      }}
-                    >
-                      转故障诊断环
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    className="wb-work-mini-btn"
-                    data-work-wizard-btn={item.id}
-                    title="打开密钥零经手人工向导抽屉（/wizard）"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      openWizardDrawer({
-                        workItemId: item.id,
-                        workItemTitle: item.title,
-                      });
-                    }}
-                  >
-                    人工向导
+                    详情
                   </button>
                 </div>
               ) : null}
 
-              {item.kind === 'diagnostic' && !editing ? (
-                <DiagnosticLoopCard nodeId={id} item={item} readOnly={readOnly} />
+              {item.kind === 'diagnostic' ? (
+                <div className="wb-work-meta-row" style={{ marginTop: 6 }}>
+                  <span className="wb-work-meta-pill" data-diagnostic-stage-summary="">
+                    诊断阶段：{item.redReproRecorded ? (item.rootCauseIdentified ? '已确认根因' : '已复现') : '待录变红复现'}
+                  </span>
+                </div>
               ) : null}
 
               <div className="wb-work-meta-row">

@@ -35,6 +35,13 @@ import { PhytoryRouterCard } from './PhytoryRouterCard.tsx';
 import { SessionQaDrawerHistory } from './InlineSessionQaCard.tsx';
 import { SmartZoneBadge } from './SmartZoneBadge.tsx';
 import { DeliveryBriefDrawerPanel } from './PhytoryReviewDeliveryPanel.tsx';
+import { SessionToSpecInlineTrigger } from './PhytorySpecHandoffPanel.tsx';
+import { DiagnosticLoopCard } from './nodes/DiagnosticLoopCard.tsx';
+import { createHandoffPacketApi, requestWaitWhat } from '../lib/phytory-handoff-client.ts';
+import { workItemNodeId } from '../lib/phytory-projection.ts';
+import { createProvenanceEdge } from '../lib/phytory-writeback.ts';
+import { createPhytoryDiagnosticLoop } from '../lib/phytory-diagnostics-client.ts';
+import { usePhytoryCollabUi } from '../lib/phytory-collab-ui-store.ts';
 
 export type RightDrawerTab = 'content' | 'qa' | 'delivery' | 'charts' | 'literature' | 'review' | 'evidence' | 'execution';
 
@@ -62,6 +69,9 @@ function resolveDrawerTab(
   if (available.hasDelivery && requestedTab === 'content') return 'delivery';
   return 'content';
 }
+
+// ThoughtDrawerActions and WorkItemDrawerPanel are defined at top-level above CanvasRightDrawer to satisfy React Hook rules.
+
 
 export function CanvasRightDrawer({
   node,
@@ -503,10 +513,32 @@ export function CanvasRightDrawer({
               </section>
             ) : null}
             {node.data.dshTurnState === 'error' && node.data.dshTurnError ? (
-              <section role="alert" style={{ padding: '8px 10px', borderRadius: 8, background: '#fef2f2', border: '1px solid #fecaca', color: '#991b1b', fontSize: 12.5, lineHeight: 1.5 }}>
-                <strong>执行出错</strong>
-                {node.data.dshModel ? <span style={{ marginLeft: 8, color: '#78716c' }}>模型：{node.data.dshModel}</span> : null}
-                <div style={{ marginTop: 4, wordBreak: 'break-word' }}>{node.data.dshTurnError}</div>
+              <section role="alert" style={{ padding: '8px 10px', borderRadius: 8, background: '#fef2f2', border: '1px solid #fecaca', color: '#991b1b', fontSize: 12.5, lineHeight: 1.5, display: 'grid', gap: 6 }}>
+                <div>
+                  <strong>执行出错</strong>
+                  {node.data.dshModel ? <span style={{ marginLeft: 8, color: '#78716c' }}>模型：{node.data.dshModel}</span> : null}
+                  <div style={{ marginTop: 4, wordBreak: 'break-word' }}>{node.data.dshTurnError}</div>
+                </div>
+                {node.data.dshSessionId ? (
+                  <div>
+                    <button
+                      type="button"
+                      className="wb-toolbar-btn"
+                      data-drawer-dsh-sync=""
+                      onClick={() => {
+                        void syncDshTurnFromSession(node.id)
+                          .then(status => {
+                            if (status === 'completed') notify('success', '已从会话同步最新完成结果');
+                            else if (status === 'running') notify('info', '会话仍在运行中，已刷新最新进度');
+                            else if (status === 'missing') notify('error', '未在会话日志中找到对应回合');
+                          })
+                          .catch(caught => notify('error', caught instanceof Error ? caught.message : String(caught)));
+                      }}
+                    >
+                      同步会话结果
+                    </button>
+                  </div>
+                ) : null}
               </section>
             ) : null}
             {node.data.response ? (
@@ -529,12 +561,277 @@ export function CanvasRightDrawer({
                 <ArtifactPathChips sourceNodeId={node.id} artifacts={standaloneArtifacts} variant="drawer" />
               </section>
             ) : null}
-            {!node.data.question && !node.data.response && !node.data.record && !hasCharts && !hasLiteratureAudits && !hasPaperReviews ? (
-              <p style={{ color: '#78716c', fontSize: 13 }}>当前节点暂无已生成的回答内容。</p>
+            {node.type === 'thought' || node.data.kind === undefined ? (
+              <ThoughtDrawerActions node={node} readOnly={readOnly} notify={notify} />
+            ) : null}
+            {node.data.workItemProjection ? (
+              <WorkItemDrawerPanel node={node} readOnly={readOnly} notify={notify} phytoryWorkspaceId={effectiveWorkspaceId} />
             ) : null}
           </div>
         )}
       </div>
     </aside>
+  );
+}
+
+function ThoughtDrawerActions({ node, readOnly, notify }: { node: WorkbenchNode; readOnly: boolean; notify: (tone: 'success' | 'info' | 'error', message: string) => void }) {
+  const [waitWhatBusy, setWaitWhatBusy] = useState(false);
+  const [handoffBusy, setHandoffBusy] = useState(false);
+  const question = node.data.question ?? '';
+  const response = node.data.response ?? '';
+
+  return (
+    <section style={{ borderTop: '1px solid #e7e5e4', paddingTop: 12, marginTop: 12, display: 'grid', gap: 8 }}>
+      <div style={{ fontSize: 12, fontWeight: 600, color: '#78716c' }}>节点扩展操作</div>
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+        {!readOnly ? (
+          <button
+            type="button"
+            className="wb-toolbar-btn"
+            onClick={() => useWorkbench.getState().openPromotionPrompt(node.id)}
+          >
+            显式升格
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className="wb-toolbar-btn"
+          disabled={waitWhatBusy}
+          onClick={() => {
+            if (waitWhatBusy) return;
+            setWaitWhatBusy(true);
+            const wb = useWorkbench.getState();
+            const wsId = wb.phytoryWorkspaceId
+              || (wb.projectId ? inheritedCanvasWorkspace(wb.projectId, [node.id], wb.nodes) : null);
+            void requestWaitWhat({
+              workspaceId: wsId,
+              query: question || response.slice(0, 120),
+              contextText: `${question}\n${response}`,
+            })
+              .then((res) => {
+                wb.updateNodeData(node.id, { waitWhatResult: res }, false);
+                notify('success', '白话解释已生成');
+              })
+              .catch((error) => {
+                notify('error', error instanceof Error ? error.message : '白话解释失败');
+              })
+              .finally(() => setWaitWhatBusy(false));
+          }}
+        >
+          {waitWhatBusy ? '解释中…' : '白话解释 /wait-what'}
+        </button>
+        <button
+          type="button"
+          className="wb-toolbar-btn"
+          disabled={handoffBusy}
+          onClick={() => {
+            if (handoffBusy) return;
+            setHandoffBusy(true);
+            const wb = useWorkbench.getState();
+            const wsId = wb.phytoryWorkspaceId
+              || (wb.projectId ? inheritedCanvasWorkspace(wb.projectId, [node.id], wb.nodes) : null);
+            void createHandoffPacketApi({
+              workspaceId: wsId,
+              sourceNodeId: node.id,
+              sourceSessionId: node.data.dshSessionId ?? node.data.researchSessionId ?? null,
+              title: `交接：${(question || node.data.summary || '当前会话').slice(0, 48)}`,
+              summary: response.slice(0, 600),
+              currentState: [question ? `原问题：${question.slice(0, 120)}` : '当前节点已完成本轮讨论'],
+              nextSteps: ['在干净的 Fresh 窗口对照上下文指针继续下一步'],
+              pointers: [
+                { label: '来源思维节点', ref: node.id, kind: 'node' },
+                ...(wsId ? [{ label: '工作区百科索引', ref: '.phytory/wiki/index.md', kind: 'wiki' as const }] : []),
+              ],
+              suggestedSkills: [{ skill: 'ask-phytory', reason: '进入干净窗口后按阶段选择下一步入口' }],
+            })
+              .then((res) => {
+                wb.updateNodeData(node.id, {
+                  handoffPacket: res.packet,
+                  handoffMarkdown: res.markdown,
+                }, false);
+                notify('success', `已生成脱敏交接包（${res.relativePath ?? res.exportPath}）。`);
+              })
+              .catch((error) => {
+                notify('error', error instanceof Error ? error.message : '生成交接包失败');
+              })
+              .finally(() => setHandoffBusy(false));
+          }}
+        >
+          {handoffBusy ? '生成中…' : '交接续跑 /handoff'}
+        </button>
+      </div>
+      {!readOnly && (node.data.dshTurnState === 'completed' || Boolean(response) || Boolean(node.data.domainDocReceipts?.length)) ? (
+        <div style={{ marginTop: 4 }}>
+          <SessionToSpecInlineTrigger
+            nodeId={node.id}
+            question={question}
+            summary={node.data.summary}
+            response={response}
+            readOnly={readOnly}
+          />
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function WorkItemDrawerPanel({ node, readOnly, notify, phytoryWorkspaceId }: { node: WorkbenchNode; readOnly: boolean; notify: (tone: 'success' | 'info' | 'error', message: string) => void; phytoryWorkspaceId: string | null }) {
+  const updateWorkItemTruth = useWorkbench(state => state.updateWorkItemTruth);
+  const openWizardDrawer = usePhytoryCollabUi(state => state.openWizardDrawer);
+
+  const projection = node.data.workItemProjection;
+  const item = projection?.item;
+
+  const [editing, setEditing] = useState(false);
+  const [draftTitle, setDraftTitle] = useState(item?.title ?? '');
+  const [draftBody, setDraftBody] = useState(item?.body ?? '');
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (item && !editing) {
+      setDraftTitle(item.title);
+      setDraftBody(item.body);
+    }
+  }, [item, editing]);
+
+  if (!projection || !item) return null;
+
+  const commitEdit = async () => {
+    const nextTitle = draftTitle.trim();
+    if (!nextTitle) {
+      notify('error', '工作项标题不能为空');
+      return;
+    }
+    setSaving(true);
+    const result = await updateWorkItemTruth(
+      item.id,
+      { expectedEtag: item.etag, title: nextTitle, body: draftBody },
+      { localDraft: { title: nextTitle, body: draftBody } },
+    );
+    setSaving(false);
+    if (result.ok) {
+      setEditing(false);
+      notify('success', `已将「${nextTitle}」原子写回磁盘真源`);
+    }
+  };
+
+  const handleConvertTriageToDiagnostic = async () => {
+    if (readOnly || !phytoryWorkspaceId) return;
+    setSaving(true);
+    try {
+      const res = await createPhytoryDiagnosticLoop(phytoryWorkspaceId, {
+        title: `诊断：${item.title}`,
+        symptom: item.body,
+        sourceTriageId: item.id,
+      });
+      const targetNodeId = workItemNodeId(res.item.id);
+      const provEdge = createProvenanceEdge(node.id, targetNodeId);
+      useWorkbench.setState((prev) => ({
+        edges: prev.edges.some((e) => e.source === node.id && e.target === targetNodeId && e.data.edgeRole === 'provenance')
+          ? prev.edges
+          : [...prev.edges, provEdge],
+        dirty: true,
+      }));
+      useWorkbench.getState().applyPhytorySnapshot(res.snapshot);
+      useWorkbench.getState().select(targetNodeId);
+      useWorkbench.getState().focusNode(targetNodeId);
+      notify('success', `已从接诊单 ${item.id} 转入故障诊断环 ${res.item.id}`);
+    } catch (error) {
+      notify('error', error instanceof Error ? error.message : String(error));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section style={{ borderTop: '1px solid #e7e5e4', paddingTop: 12, marginTop: 12, display: 'grid', gap: 10 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <strong style={{ fontSize: 12.5, color: '#1c1917' }}>工作项编辑与操作</strong>
+        <span style={{ fontSize: 11, color: '#78716c' }}>{item.id} · {item.kind}</span>
+      </div>
+      {editing ? (
+        <div style={{ display: 'grid', gap: 8 }}>
+          <input
+            type="text"
+            className="wb-work-editor-title"
+            value={draftTitle}
+            data-work-edit-title=""
+            disabled={saving}
+            onChange={e => setDraftTitle(e.target.value)}
+          />
+          <textarea
+            rows={6}
+            className="wb-work-editor-body"
+            value={draftBody}
+            data-work-edit-body=""
+            disabled={saving}
+            onChange={e => setDraftBody(e.target.value)}
+          />
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button
+              type="button"
+              className="wb-toolbar-btn"
+              disabled={saving}
+              onClick={() => {
+                setEditing(false);
+                setDraftTitle(item.title);
+                setDraftBody(item.body);
+              }}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="wb-toolbar-btn wb-toolbar-btn--primary"
+              data-work-edit-save=""
+              disabled={saving}
+              onClick={() => void commitEdit()}
+            >
+              {saving ? '保存中…' : '保存写盘'}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          {!readOnly ? (
+            <button
+              type="button"
+              className="wb-toolbar-btn"
+              onClick={() => {
+                setDraftTitle(item.title);
+                setDraftBody(item.body);
+                setEditing(true);
+              }}
+            >
+              编辑标题与正文
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="wb-toolbar-btn"
+            data-work-wizard-btn={item.id}
+            onClick={() => openWizardDrawer({ workItemId: item.id, workItemTitle: item.title })}
+          >
+            人工向导
+          </button>
+          {item.kind === 'triage' && !readOnly ? (
+            <button
+              type="button"
+              className="wb-toolbar-btn"
+              data-triage-to-diagnostic={item.id}
+              disabled={saving}
+              onClick={() => void handleConvertTriageToDiagnostic()}
+            >
+              转故障诊断环
+            </button>
+          ) : null}
+        </div>
+      )}
+      {item.kind === 'diagnostic' ? (
+        <div style={{ marginTop: 4 }}>
+          <DiagnosticLoopCard nodeId={node.id} item={item} readOnly={readOnly} />
+        </div>
+      ) : null}
+    </section>
   );
 }
