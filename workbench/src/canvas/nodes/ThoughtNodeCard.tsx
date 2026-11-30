@@ -18,7 +18,7 @@ import { useCanvasDraftComposer } from '../canvas-draft-actions.tsx';
 import { ResearchCanvasQuestions } from '../ResearchCanvasQuestions.tsx';
 import { ResearchCanvasSourceReturns } from '../ResearchCanvasSourceReturns.tsx';
 import { researchCanvasExample } from '../../lib/research-canvas-examples.ts';
-import { getDomainCanvasExamples, isScientificPreset, useDomainExtensions } from '../../lib/domain-extensions.ts';
+import { getDomainCanvasExamples, useDomainExtensions } from '../../lib/domain-extensions.ts';
 import { ResearchCanvasExamplePanel } from '../ResearchCanvasExamplePanel.tsx';
 import { removeSessionCopyTurn } from '../../lib/session-copy-actions.ts';
 import { beginSessionCopyVisit } from '../../lib/session-copy-navigation.ts';
@@ -167,6 +167,15 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   }, [readOnly, data.dshTurnState, data.dshSessionId, id]);
 
   const finding = nodeFinding(data);
+  const standaloneArtifacts = filterStandaloneAcademicArtifacts(data);
+  const agentPreset = useWorkbench((state) => state.agentPreset);
+  const agentModel = useWorkbench((state) => state.agentModel);
+  const hasPresetOverride = Boolean(data.dshPreset && data.dshPreset !== agentPreset);
+  const hasModelOverride = Boolean(data.dshModel && data.dshModel !== agentModel);
+  const isOverridden = hasPresetOverride || hasModelOverride;
+  const overrideLabel = isOverridden
+    ? [hasPresetOverride ? data.dshPreset : null, hasModelOverride ? data.dshModel : null].filter(Boolean).join(' · ')
+    : null;
   const question = data.question;
   const identityIssues = researchQuestionIdentityIssues(question);
   const repairable = !data.researchDelivery || data.researchDelivery === 'failed' || data.researchDelivery === 'manual';

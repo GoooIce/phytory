@@ -13,6 +13,15 @@ import {
 import { useWorkbench } from '../store.ts';
 import { openPhytoryWizardDrawer } from '../lib/phytory-collab-ui-store.ts';
 import { listPhytoryRetrosApi, runPhytoryRetroApi, upsertRetroCanvasNode } from '../lib/phytory-retro-client.ts';
+import { useDomainExtensions } from '../lib/domain-extensions.ts';
+import {
+  getFallbackDshPresets,
+  listAvailableDshModels,
+  listAvailableDshPresets,
+} from '../lib/dsh-canvas-session.ts';
+import { toCanvasModelId } from '../lib/dsh-model-id.ts';
+import { formatModelOptionLabel, getModelHealth, subscribeModelHealth } from '../lib/dsh-model-health.ts';
+import type { DshPresetOption, HostModel } from '../lib/host-bridge.ts';
 import { Icon } from './icons.tsx';
 import { ResearchWorkspaceConvention } from './ResearchWorkspaceConvention.tsx';
 
@@ -51,7 +60,23 @@ export function CanvasToolbar({
   const openTriageCreatePrompt = useWorkbench(state => state.openTriageCreatePrompt);
   const phytoryWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
   const phytoryInitialized = useWorkbench(state => state.phytorySnapshot?.initialized === true);
+  const agentPreset = useWorkbench(state => state.agentPreset);
+  const agentModel = useWorkbench(state => state.agentModel);
+  const setAgentPreset = useWorkbench(state => state.setAgentPreset);
+  const setAgentModel = useWorkbench(state => state.setAgentModel);
+  const readOnly = useWorkbench(state => state.readOnly);
+  const domainExtensions = useDomainExtensions();
+  const [presets, setPresets] = useState<DshPresetOption[]>(() => getFallbackDshPresets());
+  const normalizedModel = toCanvasModelId(agentModel);
+  const [models, setModels] = useState<HostModel[]>(() => [
+    { id: normalizedModel, name: normalizedModel === 'harness/agent' ? '宿主默认模型' : normalizedModel, provider: 'dsh' },
+  ]);
   const [checkingDrift, setCheckingDrift] = useState(false);
+  const activeModelHealth = useSyncExternalStore(
+    subscribeModelHealth,
+    () => getModelHealth(normalizedModel),
+    () => null,
+  );
   const hostDrift = useSyncExternalStore(
     subscribeHostDrift,
     getHostDriftState,
@@ -60,6 +85,17 @@ export function CanvasToolbar({
   useEffect(() => {
     void probeHostDriftOnce();
   }, []);
+  useEffect(() => {
+    let active = true;
+    setPresets(getFallbackDshPresets());
+    void listAvailableDshPresets().then((list) => {
+      if (active && list.length > 0) setPresets(list);
+    });
+    void listAvailableDshModels().then((list) => {
+      if (active && list.length > 0) setModels(list);
+    });
+    return () => { active = false; };
+  }, [domainExtensions]);
 
   const handleDriftAction = async () => {
     if (checkingDrift) return;
@@ -148,6 +184,54 @@ export function CanvasToolbar({
         <button type="button" className="wb-toolbar-btn" data-canvas-fan-in="" onClick={onFanIn}>
           合并提问
         </button>
+      ) : null}
+      <span className="wb-toolbar-sep" aria-hidden="true" />
+      {!presentation ? (
+        <div
+          className="wb-toolbar-channel-group nodrag nopan"
+          data-canvas-default-channel-group=""
+          role="group"
+          aria-label="画布默认执行通道"
+        >
+          {presets.length >= 2 ? (
+            <select
+              className="wb-dsh-select wb-toolbar-channel-select"
+              aria-label="默认执行模式"
+              data-toolbar-preset-select=""
+              disabled={readOnly}
+              value={agentPreset}
+              onChange={(event) => setAgentPreset(event.target.value)}
+            >
+              {presets.map((item) => (
+                <option key={item.id} value={item.id} title={item.description}>
+                  {item.name}
+                </option>
+              ))}
+              {!presets.some((item) => item.id === agentPreset) ? (
+                <option value={agentPreset}>{agentPreset}</option>
+              ) : null}
+            </select>
+          ) : null}
+          <select
+            className="wb-dsh-select wb-toolbar-channel-select"
+            aria-label="默认模型"
+            data-toolbar-model-select=""
+            disabled={readOnly}
+            value={normalizedModel}
+            onChange={(event) => setAgentModel(event.target.value)}
+          >
+            {models.map((item) => (
+              <option key={item.id} value={item.id}>
+                {formatModelOptionLabel(item.name || item.id, getModelHealth(item.id))}
+              </option>
+            ))}
+            {!models.some((item) => item.id === normalizedModel) ? (
+              <option value={normalizedModel}>
+                {formatModelOptionLabel(normalizedModel, activeModelHealth)}
+              </option>
+            ) : null}
+          </select>
+        </div>
       ) : null}
       <span className="wb-toolbar-sep" aria-hidden="true" />
       <ResearchWorkspaceConvention />

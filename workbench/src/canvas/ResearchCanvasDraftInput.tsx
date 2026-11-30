@@ -25,10 +25,8 @@ import {
 } from '../lib/canvas-slash-skills.ts';
 import { isContentKind } from '../lib/model.ts';
 import { ResearchCanvasSourceReturns } from './ResearchCanvasSourceReturns.tsx';
-import { useDomainExtensions } from '../lib/domain-extensions.ts';
 import {
   DEFAULT_DSH_PRESET,
-  getFallbackDshPresets,
   resolveTurnSessionStrategy,
 } from '../lib/dsh-canvas-session.ts';
 import { toCanvasModelId } from '../lib/dsh-model-id.ts';
@@ -44,7 +42,7 @@ import {
   detectDirectHandoffOrWaitWhatCommand,
   requestWaitWhat,
 } from '../lib/phytory-handoff-client.ts';
-import type { DshPresetOption, DshSkillOption, HostModel } from '../lib/host-bridge.ts';
+import type { DshSkillOption } from '../lib/host-bridge.ts';
 
 type SkillFetchStatus = 'idle' | 'loading' | 'ok' | 'unavailable';
 interface SkillFetchResult {
@@ -157,8 +155,8 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
   const nodes = useWorkbench(state => state.nodes);
   const edges = useWorkbench(state => state.edges);
   const projectId = useWorkbench(state => state.projectId);
+  const agentPreset = useWorkbench(state => state.agentPreset);
   const agentModel = useWorkbench(state => state.agentModel);
-  const updateNodeData = useWorkbench(state => state.updateNodeData);
   const selected = useWorkbench(state => state.selectedId === nodeId);
   const focusNonce = useWorkbench(state => state.focusRequest?.id === nodeId ? state.focusRequest.nonce : 0);
   const readOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
@@ -170,9 +168,6 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
   const [convertingLive, setConvertingLive] = useState(false);
   const [liveVersionError, setLiveVersionError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const domainExtensions = useDomainExtensions();
-  const initialModelId = toCanvasModelId(agentModel);
-  const [models, setModels] = useState<HostModel[]>([{ id: initialModelId, name: initialModelId === 'harness/agent' ? '宿主默认模型' : initialModelId, provider: 'dsh' }]);
   const [skills, setSkills] = useState<DshSkillOption[]>([]);
   const [workspaceSignals, setWorkspaceSignals] = useState<string[]>([]);
   const [skillsStatus, setSkillsStatus] = useState<SkillFetchStatus>('idle');
@@ -212,13 +207,6 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
   const sourceNodeIds = useMemo(() => draft?.sourceNodeIds ?? [], [draft?.sourceNodeIds]);
   const skillWorkspaceId = draft?.workspaceId
     ?? (projectId ? inheritedCanvasWorkspace(projectId, sourceNodeIds, nodes) : undefined);
-
-  useEffect(() => {
-    let active = true;
-    void listAvailableDshPresets().then(list => { if (active && list.length) setPresets(list); });
-    void listAvailableDshModels().then(list => { if (active && list.length) setModels(list); });
-    return () => { active = false; };
-  }, [domainExtensions]);
 
   const loadSkills = useCallback((forceRefresh = false) => {
     setSkillsStatus(prev => (prev === 'ok' && !forceRefresh ? prev : 'loading'));

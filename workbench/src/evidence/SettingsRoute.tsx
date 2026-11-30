@@ -221,6 +221,7 @@ export function SettingsRoute() {
   const setAgentModel = useWorkbench((state) => state.setAgentModel);
   const setAgentRole = useWorkbench((state) => state.setAgentRole);
   const setPresentation = useWorkbench((state) => state.setPresentation);
+  const tutorialDone = useWorkbench((state) => state.tutorialDone);
   const setTutorialDone = useWorkbench((state) => state.setTutorialDone);
   const setPaper = useWorkbench((state) => state.setPaper);
   const setLocale = useWorkbench((state) => state.setLocale);

@@ -3,8 +3,15 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as Rea
 import { useWorkbench } from '../store.ts';
 import { Icon } from './icons.tsx';
 import { openBranchDraft } from '../lib/canvas-branch-references.ts';
-import { openDshSession } from '../lib/host-bridge.ts';
+import { openDshSession, type DshPresetOption, type HostModel } from '../lib/host-bridge.ts';
 import { isWorkItemProjectionNode } from '../lib/phytory-projection.ts';
+import {
+  getFallbackDshPresets,
+  listAvailableDshModels,
+  listAvailableDshPresets,
+} from '../lib/dsh-canvas-session.ts';
+import { toCanvasModelId } from '../lib/dsh-model-id.ts';
+import { useDomainExtensions } from '../lib/domain-extensions.ts';
 
 const MENU_WIDTH = 220;
 const MENU_HEIGHT = 340;
@@ -30,11 +37,36 @@ export function NodeContextMenu({
   const agentPreset = useWorkbench(state => state.agentPreset);
   const agentModel = useWorkbench(state => state.agentModel);
   const updateNodeData = useWorkbench(state => state.updateNodeData);
+  const domainExtensions = useDomainExtensions();
+  const [presets, setPresets] = useState<DshPresetOption[]>(() => getFallbackDshPresets());
+  const [models, setModels] = useState<HostModel[]>([]);
+  const [overridePresetDraft, setOverridePresetDraft] = useState('');
+  const [overrideModelDraft, setOverrideModelDraft] = useState('');
 
   const node = menu === null
     ? undefined
     : nodes.find((candidate) => candidate.id === menu.nodeId);
   const nodeId = node?.id ?? null;
+
+  useEffect(() => {
+    setOverridePickerOpen(false);
+    if (!node) return;
+    setOverridePresetDraft(node.data.dshPreset ?? agentPreset);
+    setOverrideModelDraft(toCanvasModelId(node.data.dshModel ?? agentModel));
+  }, [nodeId, node, agentPreset, agentModel]);
+
+  useEffect(() => {
+    if (!overridePickerOpen) return;
+    let active = true;
+    setPresets(getFallbackDshPresets());
+    void listAvailableDshPresets().then((list) => {
+      if (active && list.length > 0) setPresets(list);
+    });
+    void listAvailableDshModels().then((list) => {
+      if (active && list.length > 0) setModels(list);
+    });
+    return () => { active = false; };
+  }, [overridePickerOpen, domainExtensions]);
 
   useLayoutEffect(() => {
     if (menu === null || nodeId === null) return;
@@ -196,38 +228,64 @@ export function NodeContextMenu({
         </button>
       )}
       {overridePickerOpen && (
-        <div className="wb-menu-sub" style={{ padding: '8px 12px', background: 'var(--color-wash)', borderTop: '1px solid var(--color-line)', borderBottom: '1px solid var(--color-line)' }} onClick={(e) => e.stopPropagation()}>
+        <div
+          className="wb-menu-sub"
+          data-node-override-panel=""
+          style={{ padding: '8px 12px', background: 'var(--color-wash)', borderTop: '1px solid var(--color-line)', borderBottom: '1px solid var(--color-line)' }}
+          onClick={(e) => e.stopPropagation()}
+        >
           <div style={{ fontSize: '11px', marginBottom: 4, fontWeight: 600 }}>覆盖本节点执行通道</div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {presets.length >= 2 ? (
+              <label style={{ fontSize: '11.5px', display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <span>模式</span>
+                <select
+                  aria-label="覆盖本节点模式"
+                  data-node-override-preset-select=""
+                  value={overridePresetDraft}
+                  onChange={(event) => setOverridePresetDraft(event.target.value)}
+                  style={{ padding: '3px 6px', fontSize: '11.5px', borderRadius: 4, border: '1px solid var(--color-line-strong)', background: 'var(--color-surface)' }}
+                >
+                  {presets.map((item) => (
+                    <option key={item.id} value={item.id}>{item.name}</option>
+                  ))}
+                  {!presets.some((item) => item.id === overridePresetDraft) ? (
+                    <option value={overridePresetDraft}>{overridePresetDraft}</option>
+                  ) : null}
+                </select>
+              </label>
+            ) : null}
             <label style={{ fontSize: '11.5px', display: 'flex', flexDirection: 'column', gap: 2 }}>
-              <span>模式 (Preset)</span>
-              <input
-                type="text"
-                defaultValue={node.data.dshPreset ?? agentPreset}
-                id={`override-preset-${node.id}`}
-                style={{ padding: '3px 6px', fontSize: '11.5px', borderRadius: 4, border: '1px solid var(--color-line-strong)' }}
-              />
-            </label>
-            <label style={{ fontSize: '11.5px', display: 'flex', flexDirection: 'column', gap: 2 }}>
-              <span>模型 (Model)</span>
-              <input
-                type="text"
-                defaultValue={node.data.dshModel ?? agentModel}
-                id={`override-model-${node.id}`}
-                style={{ padding: '3px 6px', fontSize: '11.5px', borderRadius: 4, border: '1px solid var(--color-line-strong)' }}
-              />
+              <span>模型</span>
+              <select
+                aria-label="覆盖本节点模型"
+                data-node-override-model-select=""
+                value={overrideModelDraft}
+                onChange={(event) => setOverrideModelDraft(event.target.value)}
+                style={{ padding: '3px 6px', fontSize: '11.5px', borderRadius: 4, border: '1px solid var(--color-line-strong)', background: 'var(--color-surface)' }}
+              >
+                {models.map((item) => (
+                  <option key={item.id} value={item.id}>{item.name || item.id}</option>
+                ))}
+                {!models.some((item) => item.id === overrideModelDraft) ? (
+                  <option value={overrideModelDraft}>
+                    {overrideModelDraft === 'harness/agent' ? '宿主默认模型' : overrideModelDraft}
+                  </option>
+                ) : null}
+              </select>
             </label>
             <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
               <button
                 type="button"
                 className="wb-toolbar-btn"
+                data-node-override-apply=""
                 style={{ flex: 1, fontSize: '11px', padding: '3px 6px' }}
                 onClick={run(() => {
-                  const presetEl = document.getElementById(`override-preset-${node.id}`) as HTMLInputElement | null;
-                  const modelEl = document.getElementById(`override-model-${node.id}`) as HTMLInputElement | null;
+                  const nextPreset = presets.length >= 2 && overridePresetDraft !== agentPreset ? overridePresetDraft : undefined;
+                  const nextModel = overrideModelDraft !== toCanvasModelId(agentModel) ? overrideModelDraft : undefined;
                   updateNodeData(node.id, {
-                    dshPreset: presetEl?.value.trim() || undefined,
-                    dshModel: modelEl?.value.trim() || undefined,
+                    dshPreset: nextPreset,
+                    dshModel: nextModel,
                   }, true);
                 })}
               >
@@ -236,6 +294,7 @@ export function NodeContextMenu({
               <button
                 type="button"
                 className="wb-toolbar-btn"
+                data-node-override-reset=""
                 style={{ fontSize: '11px', padding: '3px 6px' }}
                 onClick={run(() => {
                   updateNodeData(node.id, {

@@ -4,7 +4,6 @@ import { savedResearchGoal, hypothesisScopeKey } from '../lib/hypothesis-goal-sc
 import { CONDITION_LABEL } from '../lib/research.ts';
 import { NodePorts } from './NodePorts.tsx';
 import { useWorkbench } from '../store.ts';
-import { useCanvasDraftComposer } from './canvas-draft-actions.tsx';
 import type { WorkbenchCardProps } from './types.ts';
 import { verificationSummary } from '../lib/research-revision.ts';
 import { VerificationDraftRecovery } from './VerificationDraftRecovery.tsx';
@@ -46,9 +45,12 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
   const agentModel = useWorkbench(state => state.agentModel);
   const agentPreset = useWorkbench(state => state.agentPreset);
   const activePreset = data.dshPreset ?? agentPreset;
-  const activeModel = data.dshModel ?? agentModel;
-  const isOverridden = Boolean(data.dshPreset && data.dshPreset !== agentPreset) || Boolean(data.dshModel && data.dshModel !== agentModel);
-  const overrideLabel = isOverridden ? `${activePreset}/${activeModel}` : null;
+  const hasPresetOverride = Boolean(data.dshPreset && data.dshPreset !== agentPreset);
+  const hasModelOverride = Boolean(data.dshModel && data.dshModel !== agentModel);
+  const isOverridden = hasPresetOverride || hasModelOverride;
+  const overrideLabel = isOverridden
+    ? [hasPresetOverride ? data.dshPreset : null, hasModelOverride ? data.dshModel : null].filter(Boolean).join(' · ')
+    : null;
   const sendSnapshot = data.researchSendSnapshot as ResearchSubmissionSnapshot | undefined;
   const usedSourceIds = sent
     ? edges

@@ -1511,11 +1511,20 @@
     @apply overflow-x-auto rounded-[var(--radius-control)] border border-line bg-wash/80 p-3 font-mono text-[11.5px] leading-relaxed text-ink;
   }
 
-  .wb-toolbar-channel-group {
-    @apply inline-flex items-center gap-1.5 whitespace-nowrap;
+  .wb-evidence-chip {
+    @apply inline-flex cursor-pointer items-center gap-1.5 rounded-[5px] border border-botanical-line bg-botanical-tint px-2 py-0.5 font-mono text-[11px] font-medium text-botanical hover:bg-botanical hover:text-white;
   }
+
+  .wb-toolbar-channel-group {
+    @apply inline-flex shrink-0 flex-nowrap items-center gap-1.5 whitespace-nowrap;
+  }
+
+  .wb-toolbar-channel-select {
+    @apply h-[28px] max-w-[168px] shrink-0 whitespace-nowrap rounded-[var(--radius-control)] border border-line bg-surface px-2 text-[12px] font-medium text-ink;
+  }
+
   .wb-node-override-badge {
-    @apply inline-flex items-center rounded bg-botanical-tint px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-botanical;
+    @apply inline-flex items-center rounded border border-botanical-line bg-botanical-tint px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-botanical;
   }
 }
 
