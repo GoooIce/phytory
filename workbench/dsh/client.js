@@ -183,10 +183,19 @@ window.__ModuleLoader__.load({
         }, [])
         return brand
       }
-      const BrandMark = ({ size = 28 }) => {
+      const BrandMark = ({ size = 28, omitTitle = false }) => {
         const brand = useBrand()
-        return brand ? h('img', { src: brand.assets.mark, alt: brand.displayName, title: brand.displayName,
-          width: size, height: size, draggable: false, 'data-phytory-mark': '' }) : h(SidebarIcon, { size })
+        if (!brand) return h(SidebarIcon, { size })
+        const imgProps = {
+          src: brand.assets.mark,
+          alt: brand.displayName,
+          width: size,
+          height: size,
+          draggable: false,
+          'data-phytory-mark': '',
+        }
+        if (!omitTitle) imgProps.title = brand.displayName
+        return h('img', imgProps)
       }
       const BrandName = () => {
         const brand = useBrand()
@@ -1114,8 +1123,9 @@ window.__ModuleLoader__.load({
         document.head.append(workspacesStyle)
       }
       workspacesStyle.textContent = `
-.dsh-td-sidebar{--td-surface:#faf9f6;--td-card:#ffffff;--td-hover:#f2f1ec;--td-line:#e4e2da;--td-border-strong:#cbc8bc;--td-ink:#18181b;--td-muted:#52525b;--td-faint:#71717a;--td-accent:#1f5e4b;--td-accent-hover:#17493a;--td-on-accent:#ffffff;--td-selection:#eef5f2;--td-badge-bg:#eef5f2;--td-badge-ink:#17493a;--td-badge-border:#c6ddd4;--td-return-border:#c6ddd4;--td-return-ink:#17493a;--td-return-hover:#e2efe9;--td-danger:#a62626;--td-shadow:0 12px 30px rgb(24 24 27/18%);box-sizing:border-box;display:flex;flex-direction:column;height:100%;min-height:0;min-width:0;color:var(--td-ink);background:var(--td-surface);font:13px/1.5 "Geist","SF Pro Text",-apple-system,BlinkMacSystemFont,"PingFang SC",system-ui,sans-serif;padding:0 12px;border-right:1px solid var(--td-line)}
-[data-ds-dark-theme] .dsh-td-sidebar{--td-surface:var(--dsw-specific-sidebar-fill,#18181b);--td-card:#202024;--td-hover:#27272a;--td-line:#2e2e32;--td-border-strong:#46464c;--td-ink:#f4f4f5;--td-muted:#a1a1aa;--td-faint:#8e8e96;--td-accent:#7ec4ac;--td-accent-hover:#9ad3bf;--td-on-accent:#0f1f1a;--td-selection:#1f2e29;--td-badge-bg:#1f2e29;--td-badge-ink:#7ec4ac;--td-badge-border:#2d4a40;--td-return-border:#2d4a40;--td-return-ink:#7ec4ac;--td-return-hover:#263b34;--td-danger:#f87171;--td-shadow:0 12px 30px rgb(0 0 0/45%)}
+.dsh-td-sidebar,.dsh-td-ws{--td-surface:#faf9f6;--td-card:#ffffff;--td-hover:#f2f1ec;--td-line:#e4e2da;--td-border-strong:#cbc8bc;--td-ink:#18181b;--td-muted:#52525b;--td-faint:#71717a;--td-accent:#1f5e4b;--td-accent-hover:#17493a;--td-on-accent:#ffffff;--td-selection:#eef5f2;--td-badge-bg:#eef5f2;--td-badge-ink:#17493a;--td-badge-border:#c6ddd4;--td-return-border:#c6ddd4;--td-return-ink:#17493a;--td-return-hover:#e2efe9;--td-danger:#a62626;--td-shadow:0 12px 30px rgb(24 24 27/18%)}
+[data-ds-dark-theme] .dsh-td-sidebar,[data-ds-dark-theme] .dsh-td-ws{--td-surface:var(--dsw-specific-sidebar-fill,#18181b);--td-card:#202024;--td-hover:#27272a;--td-line:#2e2e32;--td-border-strong:#46464c;--td-ink:#f4f4f5;--td-muted:#a1a1aa;--td-faint:#8e8e96;--td-accent:#7ec4ac;--td-accent-hover:#9ad3bf;--td-on-accent:#0f1f1a;--td-selection:#1f2e29;--td-badge-bg:#1f2e29;--td-badge-ink:#7ec4ac;--td-badge-border:#2d4a40;--td-return-border:#2d4a40;--td-return-ink:#7ec4ac;--td-return-hover:#263b34;--td-danger:#f87171;--td-shadow:0 12px 30px rgb(0 0 0/45%)}
+.dsh-td-sidebar{box-sizing:border-box;display:flex;flex-direction:column;height:100%;min-height:0;min-width:0;color:var(--td-ink);background:var(--td-surface);font:13px/1.5 "Geist","SF Pro Text",-apple-system,BlinkMacSystemFont,"PingFang SC",system-ui,sans-serif;padding:0 12px;border-right:1px solid var(--td-line)}
 .dsh-td-sidebar *, .dsh-td-ws *{box-sizing:border-box}
 .dsh-td-sidebar [hidden],.dsh-td-ws [hidden]{display:none!important}
 .dsh-td-sidebar button,.dsh-td-sidebar input{font:inherit}
@@ -1130,7 +1140,7 @@ window.__ModuleLoader__.load({
 .dsh-td-sidebar-wordmark small{font-size:12px;font-weight:500;letter-spacing:.08em;color:var(--td-muted)}
 .dsh-td-sidebar-mark{display:grid;place-items:center;width:28px;height:28px;color:var(--td-accent)}
 .dsh-td-sidebar-mark img{display:block;object-fit:contain}
-.dsh-td-sidebar-icon{display:grid;place-items:center;width:32px;height:32px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--td-muted);transition:background-color 140ms cubic-bezier(0.2,0,0,1),color 140ms cubic-bezier(0.2,0,0,1)}
+.dsh-td-sidebar-icon{display:grid;place-items:center;width:32px;height:32px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--td-muted);transition:background-color 140ms cubic-bezier(0.2,0,0,1)}
 .dsh-td-sidebar-icon:hover{background:var(--td-hover);color:var(--td-ink)}
 .dsh-td-sidebar-return{display:flex;align-items:center;gap:8px;width:100%;min-height:32px;margin:2px 0 6px;padding:5px 10px;border:1px solid var(--td-return-border);border-radius:6px;background:var(--td-selection);color:var(--td-return-ink);font-size:12.5px;font-weight:500;text-align:left;transition:background-color 140ms cubic-bezier(0.2,0,0,1),border-color 140ms cubic-bezier(0.2,0,0,1)}
 .dsh-td-sidebar-return:hover{background:var(--td-return-hover);border-color:var(--td-accent)}
@@ -1234,6 +1244,38 @@ window.__ModuleLoader__.load({
 @media(prefers-reduced-motion:reduce){.dsh-td-chevron,.dsh-td-sidebar-brand-btn,.dsh-td-sidebar-icon,.dsh-td-sidebar-return,.dsh-td-ws-manage>summary{transition:none!important}}
 `
 
+      const describeError = (error) => {
+        if (error instanceof Error) return error.message
+        if (error !== null && typeof error === 'object' && typeof error.message === 'string') return error.message
+        return String(error)
+      }
+      const selectWorkbenchPanel = () => {
+        try { ctx.layout.selectPanel(WORKBENCH_PANEL_ID) } catch { /* host has no panel mode */ }
+      }
+      const openCanvasWorkbench = ({ bridge = null, selectBeforeLoad = false, onSuccess, onError } = {}) => {
+        if (selectBeforeLoad) selectWorkbenchPanel()
+        if (typeof bridge?.openCanvas === 'function') {
+          try {
+            bridge.openCanvas()
+            if (!selectBeforeLoad) selectWorkbenchPanel()
+            onSuccess?.()
+          } catch (error) {
+            onError?.(describeError(error))
+          }
+          return
+        }
+        void loadWorkbench().then(({ sidebarBridge }) => {
+          if (typeof sidebarBridge?.openCanvas !== 'function') {
+            throw new Error('Workbench canvas bridge unavailable')
+          }
+          sidebarBridge.openCanvas()
+          if (!selectBeforeLoad) selectWorkbenchPanel()
+          onSuccess?.()
+        }).catch((error) => {
+          onError?.(describeError(error))
+        })
+      }
+
       // Keep the host layout/account services, while owning the visible shell.
       // Registered panel metadata remains reactive: optional plugins retain a
       // reachable entry without occupying the canvas's primary navigation.
@@ -1265,10 +1307,7 @@ window.__ModuleLoader__.load({
         }
         const returnToCanvas = () => {
           setHomeError(null)
-          void loadWorkbench().then(({ sidebarBridge }) => {
-            sidebarBridge.openCanvas()
-            ctx.layout.selectPanel(WORKBENCH_PANEL_ID)
-          }).catch(error => setHomeError(describeError(error)))
+          openCanvasWorkbench({ onError: setHomeError })
         }
         return h('aside', { className: 'dsh-td-sidebar' + (collapsed ? ' is-collapsed' : ''),
           'aria-label': tWorkbench('navigation'), 'data-td-sidebar': '', 'data-td-sidebar-collapsed': String(collapsed) },
@@ -1278,7 +1317,7 @@ window.__ModuleLoader__.load({
               'aria-current': activePanel === WORKBENCH_PANEL_ID ? 'page' : undefined,
               onClick: returnToCanvas },
               h('span', { className: 'dsh-td-sidebar-mark' },
-                renderSlot('sidebar.brand.mark', { size: 28 }, { fallback: h(BrandMark, { size: 28 }) })),
+                renderSlot('sidebar.brand.mark', { size: 28, omitTitle: true }, { fallback: h(BrandMark, { size: 28, omitTitle: true }) })),
               h('span', { className: 'dsh-td-sidebar-wordmark', hidden: collapsed },
                 renderSlot('sidebar.brand.name', {}, { fallback: h(BrandName) }))),
             h('button', { ref: toggleRef, type: 'button', className: 'dsh-td-sidebar-icon',
@@ -1322,11 +1361,6 @@ window.__ModuleLoader__.load({
               renderSlot('sidebar.footer.action', { wide: !collapsed }))))
       }
 
-      const describeError = (error) => {
-        if (error instanceof Error) return error.message
-        if (error !== null && typeof error === 'object' && typeof error.message === 'string') return error.message
-        return String(error)
-      }
       // The Host refuses to archive a Session with running work and hands back
       // what is running; only that refusal is worth a confirmation.
       const archiveActivity = (error) => {
@@ -2158,14 +2192,12 @@ window.__ModuleLoader__.load({
           setBrowserView(view)
           setMenuId(null)
           if (view === 'canvas') {
-            try { ctx.layout.selectPanel(WORKBENCH_PANEL_ID) } catch { /* host has no panel mode */ }
-            if (typeof bridgeApi?.openCanvas === 'function') {
-              bridgeApi.openCanvas()
-            } else {
-              void loadWorkbench().then(({ sidebarBridge }) => {
-                sidebarBridge?.openCanvas?.()
-              }).catch(() => {})
-            }
+            openCanvasWorkbench({
+              bridge: bridgeApi,
+              selectBeforeLoad: true,
+              onSuccess: () => setBridgeError(null),
+              onError: setBridgeError,
+            })
           }
         }
         const defaultWorkspace = defaultWorkspaceId
@@ -2183,7 +2215,7 @@ window.__ModuleLoader__.load({
             open: effectiveWsManageOpen,
             onToggle: (event) => {
               const nextOpen = Boolean(event.currentTarget.open)
-              setWsManageOpen(nextOpen)
+              if (typeof workspaceManagementOpen !== 'boolean') setWsManageOpen(nextOpen)
               onWorkspaceManagementOpenChange?.(nextOpen)
             },
           },
@@ -2434,7 +2466,7 @@ window.__ModuleLoader__.load({
       }, CanvasSidebar))
       ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register({
         name: 'sidebar.brand.mark', priority: -100,
-      }, ({ size }) => h(BrandMark, { size })))
+      }, ({ size, omitTitle }) => h(BrandMark, { size, omitTitle })))
       ctx.slots.inject('sidebar.brand.name', () => ctx.slots.register({
         name: 'sidebar.brand.name', priority: -100,
       }, BrandName))

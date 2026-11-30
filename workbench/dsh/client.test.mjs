@@ -1045,6 +1045,7 @@ async function mountSidebar(t, options = {}) {
     layout: {
       selectPanel(panelId) {
         calls.push({ kind: 'selectPanel', panelId })
+        if (options.selectPanelThrows) throw new Error('panel mode unavailable')
         activePanel = panelId
         mounted?.rerender()
       },
@@ -1221,11 +1222,13 @@ async function mountSidebar(t, options = {}) {
 
   mounted = options.mount === 'workspaces'
     ? mount(() => renderSlot('sidebar.workspaces', { wide: true, ...(options.workspacesProps ?? {}) }))
-    : mount(() => React.createElement(sidebarEntry.component, {
-      collapsed,
-      usePanelInfo: (selector) => selector({ activePanelId: activePanel }),
-      renderSlot,
-    }))
+    : options.mount === 'hero-mark'
+      ? mount(() => renderSlot('conversation.hero.brand.mark', options.slotProps ?? {}))
+      : mount(() => React.createElement(sidebarEntry.component, {
+        collapsed,
+        usePanelInfo: (selector) => selector({ activePanelId: activePanel }),
+        renderSlot,
+      }))
 
   t.after(() => {
     mounted.unmount()
@@ -1301,8 +1304,12 @@ test('brand mark and wordmark act as a sibling home button in expanded and colla
   assert.equal(findOne(brandBtn, n => n === toggleBtn), null, 'collapse toggle must never be nested inside brand button')
 
   // Verify mark + wordmark live inside the brand button and brand module loaded
-  assert.ok(findOne(brandBtn, n => hasClass(n, 'dsh-td-sidebar-mark') && findOne(n, c => c.tag === 'img' && 'data-phytory-mark' in c.props)),
-    'brand button must contain the Phytory brand mark')
+  const markWrap = findOne(brandBtn, n => hasClass(n, 'dsh-td-sidebar-mark'))
+  const markImg = findOne(markWrap, c => c.tag === 'img' && 'data-phytory-mark' in c.props)
+  assert.ok(markImg, 'brand button must contain the Phytory brand mark')
+  assert.equal(markImg.props.alt, 'Phytory 禾络')
+  assert.equal('title' in markImg.props, false,
+    'sidebar brand mark <img> must omit title so it does not override the brand button localized tooltip')
   const wordmark = findOne(brandBtn, n => hasClass(n, 'dsh-td-sidebar-wordmark'))
   assert.ok(wordmark, 'brand button must contain the wordmark')
   assert.equal(textOf(wordmark), 'Phytory禾络')
@@ -1349,6 +1356,10 @@ test('brand mark and wordmark act as a sibling home button in expanded and colla
   const collapsedBrandBtn = findOne(s.tree(), n => n.tag === 'button' && n.parent && hasClass(n.parent, 'dsh-td-sidebar-brand') && !('data-td-sidebar-toggle' in n.props))
   assert.ok(collapsedBrandBtn, 'brand button must remain rendered when collapsed')
   assert.equal(isHiddenInTree(collapsedBrandBtn), false)
+  const collapsedMarkImg = findOne(collapsedBrandBtn, c => c.tag === 'img' && 'data-phytory-mark' in c.props)
+  assert.ok(collapsedMarkImg, 'collapsed brand button must render the Phytory brand mark')
+  assert.equal('title' in collapsedMarkImg.props, false,
+    'collapsed sidebar brand mark <img> must omit title so button tooltip remains localized')
   assert.equal(findOne(collapsedBrandBtn, n => hasClass(n, 'dsh-td-sidebar-wordmark')).props.hidden, true)
   collapsedBrandBtn.props.onClick()
   await s.flush()
@@ -1357,6 +1368,13 @@ test('brand mark and wordmark act as a sibling home button in expanded and colla
     s.calls.filter(c => c.kind === 'openCanvas' || c.kind === 'selectPanel' || c.kind === 'toggleSidebar'),
     [{ kind: 'openCanvas' }, { kind: 'selectPanel', panelId: 'native-workbench' }],
   )
+
+  // conversation.hero.brand.mark keeps default BrandMark title attribute unchanged
+  const hero = await mountSidebar(t, { mount: 'hero-mark' })
+  const heroImg = findOne(hero.tree(), c => c.tag === 'img' && 'data-phytory-mark' in c.props)
+  assert.ok(heroImg, 'conversation hero brand mark must render <img>')
+  assert.equal(heroImg.props.title, 'Phytory 禾络',
+    'conversation.hero.brand.mark must preserve default BrandMark title')
 })
 
 test('brand button surfaces an inline role="alert" error when workbench module fails to load', async t => {
@@ -1514,6 +1532,39 @@ test('clicking the Canvas tab switches back to the workbench panel and opens can
   assert.equal(corpus.activePanel, 'native-workbench')
 })
 
+test('clicking the Canvas tab surfaces an inline role="alert" error when loadWorkbench rejects and guards selectPanel failures', async t => {
+  const failed = await mountSidebar(t, {
+    activePanel: 'host-chat',
+    collapsed: false,
+    workbenchLoadMode: 'reject',
+    workbenchError: new Error('canvas chunk unreachable'),
+  })
+
+  // Click Canvas tab while bridgeApi is null -> loadWorkbench() rejects and must surface an inline alert in Canvas tabpanel
+  const canvasTab = findOne(failed.tree(), n => n.props?.['data-td-browser-tab'] === 'canvas')
+  assert.ok(canvasTab, 'Canvas tab must render')
+  canvasTab.props.onClick()
+  await failed.flush()
+
+  const canvasPanel = findOne(failed.tree(), n => n.props?.id === 'td-browser-canvas')
+  assert.ok(canvasPanel, 'Canvas tabpanel must render')
+  const alert = findOne(canvasPanel, n => n.props?.role === 'alert' && textOf(n).includes('canvas chunk unreachable'))
+  assert.ok(alert, 'clicking Canvas tab when loadWorkbench() rejects must surface an inline role="alert" error in Canvas tabpanel')
+
+  // Guarded selectPanel failure in CanvasSidebar returnToCanvas must not surface a spurious homeError after openCanvas succeeds
+  const noPanelMode = await mountSidebar(t, {
+    activePanel: 'host-chat',
+    collapsed: false,
+    selectPanelThrows: true,
+  })
+  const brandBtn = findOne(noPanelMode.tree(), n => 'data-td-sidebar-brand-home' in n.props)
+  brandBtn.props.onClick()
+  await noPanelMode.flush()
+  assert.deepEqual(noPanelMode.calls.filter(c => c.kind === 'openCanvas'), [{ kind: 'openCanvas' }])
+  assert.equal(findOne(noPanelMode.tree(), n => n.tag === 'p' && n.props?.role === 'alert'), null,
+    'selectPanel throwing when host has no panel mode must be safely caught without surfacing an error')
+})
+
 test('workspace management disclosure sits at top slot directly above tabs, starts collapsed, and uses bounded-scroll Botanical tokens', async t => {
   const s = await mountSidebar(t, {
     activePanel: 'native-workbench',
@@ -1558,9 +1609,9 @@ test('workspace management disclosure sits at top slot directly above tabs, star
   assert.ok(css.includes('.dsh-td-ws-manage-label'), 'CSS must style truncated summary label')
   assert.ok(css.includes('--td-card:') && css.includes('--td-badge-bg:') && css.includes('--td-badge-border:'),
     'CSS must define Botanical card and badge tokens')
-  const darkBlock = /\[data-ds-dark-theme\]\s*\.dsh-td-sidebar\{([^}]*)\}/.exec(css)?.[1] ?? ''
+  const darkBlock = /\[data-ds-dark-theme\]\s*\.dsh-td-sidebar\s*,\s*\[data-ds-dark-theme\]\s*\.dsh-td-ws\{([^}]*)\}/.exec(css)?.[1] ?? ''
   assert.ok(darkBlock.includes('--td-card:') && darkBlock.includes('--td-badge-bg:') && darkBlock.includes('--td-badge-ink:') && darkBlock.includes('--td-badge-border:'),
-    'dark theme must define parity tokens for top workspace well and default badge')
+    'dark theme must define parity tokens for top workspace well and default badge on both .dsh-td-sidebar and .dsh-td-ws')
   assert.equal(/#6b5ce7|#efedf5/i.test(css), false, 'workspace management CSS must not introduce purple tokens')
 })
 
@@ -1903,6 +1954,27 @@ test('standalone WorkbenchWorkspaces without controlled props starts closed and 
   await s.flush()
   assert.equal(findOne(s.tree(), n => n.tag === 'details' && 'data-td-workspace-management' in n.props).props.open, false,
     'standalone WorkbenchWorkspaces must close independently on toggle')
+
+  // Controlled mode: onToggle notifies parent without triggering a redundant internal state rerender
+  const observed = []
+  const controlled = await mountSidebar(t, {
+    mount: 'workspaces',
+    locale: 'zh',
+    workspaces: [{ workspaceId: 'ws-ctrl', title: '受控工作区', sessionIds: [] }],
+    defaultWorkspaceId: 'ws-ctrl',
+    workspacesProps: {
+      workspaceManagementOpen: false,
+      onWorkspaceManagementOpenChange: (next) => observed.push(next),
+    },
+  })
+  const treeBefore = controlled.tree()
+  const controlledDisclosure = findOne(treeBefore, n => n.tag === 'details' && 'data-td-workspace-management' in n.props)
+  assert.equal(controlledDisclosure.props.open, false)
+  controlledDisclosure.props.onToggle({ currentTarget: { open: true } })
+  await controlled.flush()
+  assert.deepEqual(observed, [true], 'controlled disclosure must still notify onWorkspaceManagementOpenChange')
+  assert.equal(controlled.tree(), treeBefore,
+    'controlled disclosure must not trigger a redundant internal wsManageOpen state rerender')
 })
 
 test('sidebar stylesheet aligns light and dark tokens with Phytory Botanical Workbench with zero residual purple or hardcoded light-only component hexes', async t => {
@@ -1916,14 +1988,26 @@ test('sidebar stylesheet aligns light and dark tokens with Phytory Botanical Wor
     'sidebar CSS must contain zero residual purple-tinted or legacy upstream hex values',
   )
 
-  // 2. Single consolidated .dsh-td-sidebar light token block (no duplicate conflicting declarations)
-  const lightSidebarBlocks = [...css.matchAll(/(?:^|\n)\.dsh-td-sidebar\{([^}]*)\}/g)]
-  assert.equal(lightSidebarBlocks.length, 1, 'sidebar CSS must consolidate .dsh-td-sidebar into a single root declaration block')
-  const lightBlock = lightSidebarBlocks[0][1]
+  // 2. Single consolidated light/dark token blocks shared across .dsh-td-sidebar and standalone .dsh-td-ws,
+  // with sidebar layout rules scoped strictly to .dsh-td-sidebar
+  const lightTokenBlocks = [...css.matchAll(/(?:^|\n)\.dsh-td-sidebar\s*,\s*\.dsh-td-ws\{([^}]*)\}/g)]
+  assert.equal(lightTokenBlocks.length, 1,
+    'sidebar CSS must declare a single light --td-* token block scoped to .dsh-td-sidebar, .dsh-td-ws')
+  const lightBlock = lightTokenBlocks[0][1]
+  assert.equal(/padding:|border-right:|display:flex/.test(lightBlock), false,
+    'shared .dsh-td-sidebar, .dsh-td-ws token block must not leak sidebar-only layout rules onto standalone .dsh-td-ws')
 
-  const darkSidebarBlocks = [...css.matchAll(/\[data-ds-dark-theme\]\s*\.dsh-td-sidebar\{([^}]*)\}/g)]
-  assert.equal(darkSidebarBlocks.length, 1, 'sidebar CSS must define a single [data-ds-dark-theme] .dsh-td-sidebar token block')
-  const darkBlock = darkSidebarBlocks[0][1]
+  const darkTokenBlocks = [...css.matchAll(/\[data-ds-dark-theme\]\s*\.dsh-td-sidebar\s*,\s*\[data-ds-dark-theme\]\s*\.dsh-td-ws\{([^}]*)\}/g)]
+  assert.equal(darkTokenBlocks.length, 1,
+    'sidebar CSS must declare a single dark --td-* token block scoped to [data-ds-dark-theme] .dsh-td-sidebar, [data-ds-dark-theme] .dsh-td-ws')
+  const darkBlock = darkTokenBlocks[0][1]
+
+  const sidebarLayoutBlocks = [...css.matchAll(/(?:^|\n)\.dsh-td-sidebar\{([^}]*)\}/g)]
+  assert.equal(sidebarLayoutBlocks.length, 1, 'sidebar CSS must keep a single .dsh-td-sidebar layout rule')
+  assert.ok(sidebarLayoutBlocks[0][1].includes('display:flex') && sidebarLayoutBlocks[0][1].includes('padding:0 12px') && sidebarLayoutBlocks[0][1].includes('border-right:'),
+    'sidebar layout properties must remain scoped strictly to .dsh-td-sidebar')
+  assert.equal(/(?:^|;)\s*--td-[a-z0-9-]+\s*:/i.test(sidebarLayoutBlocks[0][1]), false,
+    '.dsh-td-sidebar layout block must not duplicate --td-* token declarations')
 
   // 3. Light tokens match .stitch/DESIGN.md Phytory Botanical Workbench palette
   const expectedLightTokens = {
@@ -1960,14 +2044,14 @@ test('sidebar stylesheet aligns light and dark tokens with Phytory Botanical Wor
     assert.equal(lightVars.get(token), expectedHex, `light theme ${token} must match .stitch/DESIGN.md (${expectedHex})`)
   }
 
-  // 4. Full dark-theme parity for every --td-* custom property declared on .dsh-td-sidebar
+  // 4. Full dark-theme parity for every --td-* custom property declared on .dsh-td-sidebar, .dsh-td-ws
   const missingDarkTokens = [...lightVars.keys()].filter(name => !darkVars.has(name))
-  assert.deepEqual(missingDarkTokens, [], 'every light --td-* token must have a dark-theme counterpart under [data-ds-dark-theme] .dsh-td-sidebar')
+  assert.deepEqual(missingDarkTokens, [], 'every light --td-* token must have a dark-theme counterpart under [data-ds-dark-theme] .dsh-td-sidebar, [data-ds-dark-theme] .dsh-td-ws')
 
   // 5. All component rules outside the two theme token blocks route colors through --td-* variables (no hardcoded hex literals)
   const componentCss = css
-    .replace(/(?:^|\n)\.dsh-td-sidebar\{[^}]*\}/g, '')
-    .replace(/\[data-ds-dark-theme\]\s*\.dsh-td-sidebar\{[^}]*\}/g, '')
+    .replace(/(?:^|\n)\.dsh-td-sidebar\s*,\s*\.dsh-td-ws\{[^}]*\}/g, '')
+    .replace(/\[data-ds-dark-theme\]\s*\.dsh-td-sidebar\s*,\s*\[data-ds-dark-theme\]\s*\.dsh-td-ws\{[^}]*\}/g, '')
   const strayHexes = componentCss.match(/#[0-9a-f]{3,8}\b/gi) ?? []
   assert.deepEqual(strayHexes, [], 'sidebar component rules must route all colors through --td-* custom properties rather than hardcoded hex values')
 
@@ -1977,4 +2061,34 @@ test('sidebar stylesheet aligns light and dark tokens with Phytory Botanical Wor
   assert.ok(/\.dsh-td-ws-search\{[^}]*background:var\(--td-card\)/.test(componentCss))
   assert.ok(/\.dsh-td-ws-row:hover\{[^}]*background:var\(--td-hover\)/.test(componentCss))
   assert.ok(/\.dsh-td-ws-dot\{[^}]*background:var\(--td-border-strong\)/.test(componentCss))
+
+  // 7. .stitch/DESIGN.md §6 Motion rule: every transition strictly targets transform, opacity, background-color, border-color (or none for reduced motion)
+  const allowedTransitionProps = new Set(['transform', 'opacity', 'background-color', 'border-color', 'none'])
+  const splitTopLevelCommas = (value) => {
+    const parts = []
+    let depth = 0
+    let start = 0
+    for (let i = 0; i < value.length; i += 1) {
+      const ch = value[i]
+      if (ch === '(') depth += 1
+      else if (ch === ')') depth = Math.max(0, depth - 1)
+      else if (ch === ',' && depth === 0) {
+        parts.push(value.slice(start, i))
+        start = i + 1
+      }
+    }
+    parts.push(value.slice(start))
+    return parts
+  }
+  const transitionMatches = [...css.matchAll(/transition\s*:\s*([^;}]+)/gi)]
+  assert.ok(transitionMatches.length > 0, 'sidebar CSS must include transition declarations to validate')
+  const disallowedTransitions = []
+  for (const [, rawValue] of transitionMatches) {
+    for (const clause of splitTopLevelCommas(rawValue)) {
+      const prop = clause.trim().split(/\s+/)[0]?.replace(/!important$/i, '').toLowerCase()
+      if (prop && !allowedTransitionProps.has(prop)) disallowedTransitions.push(prop)
+    }
+  }
+  assert.deepEqual(disallowedTransitions, [],
+    '.stitch/DESIGN.md §6 requires all transitions to stay strictly within transform, opacity, background-color, border-color (or none)')
 })
