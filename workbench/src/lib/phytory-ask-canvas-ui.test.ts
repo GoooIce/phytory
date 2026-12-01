@@ -11,6 +11,29 @@ const resolveDir = dirname(fileURLToPath(import.meta.url));
 
 type AskCanvasUiHarness = Record<string, unknown> & {
   renderBlankThoughtDraftInput: () => { nodeId: string; html: string };
+  renderWorkspaceInitDialog: (prompt: {
+    mode?: 'onboarding' | 'bind';
+    command: string;
+    reason: string;
+    pendingText?: string;
+    sourceNodeId?: string;
+  }) => string;
+  runDraftSubmitGate: (input: {
+    text: string;
+    workspaceId: string | null;
+    initialized: boolean;
+    followUp?: boolean;
+  }) => {
+    gated: boolean;
+    workspaceInitPrompt: {
+      mode?: 'onboarding' | 'bind';
+      command: string;
+      reason: string;
+      pendingText?: string;
+      sourceNodeId?: string;
+    } | null;
+    draftTextPreserved: string | undefined;
+  };
   renderRouterCard: (nodeId: string, card: unknown, variant?: 'compact' | 'drawer') => string;
   runRouterEntryClick: (input: {
     nodeId: string;
@@ -67,9 +90,10 @@ const harnessPromise = loadTsxHarness<AskCanvasUiHarness>({
     import React from 'react';
     import { renderToStaticMarkup } from 'react-dom/server';
     import { PhytoryRouterCard, activatePhytoryRouteEntry } from '../canvas/PhytoryRouterCard.tsx';
-    import { ResearchCanvasDraftInput } from '../canvas/ResearchCanvasDraftInput.tsx';
+    import { ResearchCanvasDraftInput, gateDraftSubmissionForWorkspace } from '../canvas/ResearchCanvasDraftInput.tsx';
+    import { WorkspaceInitDialog } from '../canvas/WorkspaceInitDialog.tsx';
     import { useWorkbench } from '../store.ts';
-    import { openThoughtDraft } from './canvas-branch-references.ts';
+    import { openBranchDraft, openThoughtDraft, saveBranchQuestionText } from './canvas-branch-references.ts';
     import { emptyHistory } from './history.ts';
 
     function makeSourceNode(id = 'thought-root') {
@@ -165,6 +189,88 @@ const harnessPromise = loadTsxHarness<AskCanvasUiHarness>({
       } finally {
         Object.assign(init, prevInit);
       }
+    }
+
+    export function renderWorkspaceInitDialog(prompt) {
+      useWorkbench.setState({
+        ready: true,
+        source: 'project',
+        projectId: 'proj-init-dialog',
+        projectName: '引导弹窗画布',
+        readOnly: false,
+        presentation: false,
+        switchingProject: false,
+        phytoryWorkspaceId: null,
+        phytorySnapshot: null,
+        workspaceInitPrompt: prompt,
+        nodes: [],
+        edges: [],
+        history: emptyHistory(),
+      });
+      const init = useWorkbench.getInitialState();
+      const prevPrompt = init.workspaceInitPrompt;
+      try {
+        init.workspaceInitPrompt = prompt;
+        return renderToStaticMarkup(React.createElement(WorkspaceInitDialog));
+      } finally {
+        init.workspaceInitPrompt = prevPrompt;
+      }
+    }
+
+    export function runDraftSubmitGate({ text, workspaceId, initialized, followUp = false }) {
+      const snapshot = workspaceId
+        ? {
+            schemaVersion: 1,
+            workspaceId,
+            workspacePath: '/tmp/' + workspaceId,
+            initialized,
+            isGitRepo: true,
+            gitHead: 'abc1234',
+            hasGlossary: initialized,
+            hasAdrDir: initialized,
+            revision: 1,
+            workItems: [],
+            frontierIds: [],
+            attentionIds: [],
+            recoverableIds: [],
+            blockedMap: {},
+            activeLeases: {},
+            artifacts: [],
+            parseErrors: [],
+          }
+        : null;
+      useWorkbench.setState({
+        ready: true,
+        source: 'project',
+        projectId: 'proj-draft-gate',
+        projectName: '门禁测试画布',
+        readOnly: false,
+        presentation: false,
+        switchingProject: false,
+        phytoryWorkspaceId: workspaceId,
+        phytorySnapshot: snapshot,
+        workspaceInitPrompt: null,
+        nodes: followUp ? [makeSourceNode('parent-thought')] : [],
+        edges: [],
+        selectedId: null,
+        selectedIds: [],
+        focusRequest: null,
+        history: emptyHistory(),
+      });
+      const nodeId = followUp ? openBranchDraft('parent-thought') : openThoughtDraft();
+      saveBranchQuestionText(nodeId, text);
+      const gated = gateDraftSubmissionForWorkspace({
+        text,
+        nodeId,
+        effectiveWorkspaceId: workspaceId ?? undefined,
+      });
+      const after = useWorkbench.getState();
+      const draftNode = after.nodes.find((n) => n.id === nodeId);
+      return {
+        gated,
+        workspaceInitPrompt: after.workspaceInitPrompt,
+        draftTextPreserved: draftNode?.data.questionDraft?.branchDraftText ?? draftNode?.data.questionDraft?.question,
+      };
     }
 
     export function renderRouterCard(nodeId, card, variant = 'compact') {
@@ -526,5 +632,91 @@ test('ResearchCanvasDraftInput blank Thought Node draft placeholder keeps slash 
   assert.match(placeholder, /Shift\+Enter 换行/);
   assert.ok(placeholder.length <= 80, `placeholder should stay compact, got ${placeholder.length} chars`);
   assert.doesNotMatch(placeholder, /\bHL\b|\/ask-hl/i);
+});
+
+test('ResearchCanvasDraftInput submit gate blocks all submissions when unbound (including free-form) and preserves draft', async () => {
+  const harness = await harnessPromise;
+
+  // Unbound canvas: free-form, /ask-phytory, /lit-review, and /wayfinder all open workspaceInitPrompt and preserve draft text
+  for (const [text, expectedCommand] of [
+    ['请帮我对比这两组实验结果', 'thought-send'],
+    ['/ask-phytory 不确定用哪个技能', 'ask-phytory'],
+    ['/lit-review 总结近期相关文献', 'lit-review'],
+    ['/wayfinder 开启新课题', 'wayfinder'],
+  ] as const) {
+    const res = harness.runDraftSubmitGate({
+      text,
+      workspaceId: null,
+      initialized: false,
+    });
+    assert.equal(res.gated, true, `expected unbound submission "${text}" to be gated`);
+    assert.equal(res.workspaceInitPrompt?.command, expectedCommand);
+    assert.equal(res.workspaceInitPrompt?.pendingText, text);
+    assert.match(res.workspaceInitPrompt?.reason ?? '', /绑定/);
+    assert.equal(res.draftTextPreserved, text);
+  }
+
+  // Bound-uninitialized canvas: free-form, /ask-phytory, /lit-review pass; /wayfinder still gates on .phytory/
+  for (const text of [
+    '请帮我对比这两组实验结果',
+    '/ask-phytory 不确定用哪个技能',
+    '/lit-review 总结近期相关文献',
+  ]) {
+    const res = harness.runDraftSubmitGate({
+      text,
+      workspaceId: 'ws-1',
+      initialized: false,
+    });
+    assert.equal(res.gated, false, `expected bound-uninitialized "${text}" to pass`);
+    assert.equal(res.workspaceInitPrompt, null);
+  }
+
+  const boundTruth = harness.runDraftSubmitGate({
+    text: '/wayfinder 开启新课题',
+    workspaceId: 'ws-1',
+    initialized: false,
+  });
+  assert.equal(boundTruth.gated, true);
+  assert.equal(boundTruth.workspaceInitPrompt?.command, 'wayfinder');
+  assert.match(boundTruth.workspaceInitPrompt?.reason ?? '', /\.phytory\//);
+
+  // Bound & initialized canvas: all pass
+  for (const text of [
+    '请帮我对比这两组实验结果',
+    '/ask-phytory 不确定用哪个技能',
+    '/lit-review 总结近期相关文献',
+    '/wayfinder 开启新课题',
+  ]) {
+    const res = harness.runDraftSubmitGate({
+      text,
+      workspaceId: 'ws-1',
+      initialized: true,
+    });
+    assert.equal(res.gated, false, `expected initialized "${text}" to pass`);
+    assert.equal(res.workspaceInitPrompt, null);
+  }
+
+  // Unbound follow-up branch draft (parentId present) is also gated
+  const followUpRes = harness.runDraftSubmitGate({
+    text: '基于上一轮继续深入分析',
+    workspaceId: null,
+    initialized: false,
+    followUp: true,
+  });
+  assert.equal(followUpRes.gated, true);
+  assert.equal(followUpRes.workspaceInitPrompt?.command, 'thought-send');
+  assert.equal(followUpRes.workspaceInitPrompt?.pendingText, '基于上一轮继续深入分析');
+  assert.equal(followUpRes.draftTextPreserved, '基于上一轮继续深入分析');
+});
+
+test('WorkspaceInitDialog checks .phytory/ initialization by default when opened for unbound canvas', async () => {
+  const harness = await harnessPromise;
+  const html = harness.renderWorkspaceInitDialog({
+    mode: 'bind',
+    command: 'init-workspace',
+    reason: '当前尚未设置默认工作区。请为新建画布绑定本地工作区目录（默认同时初始化 .phytory/）。',
+  });
+  assert.match(html, /data-workspace-init-dialog=""/);
+  assert.match(html, /<input[^>]*type="checkbox"[^>]*data-workspace-init-phytory-toggle=""[^>]*checked=""/);
 });
 

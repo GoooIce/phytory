@@ -102,6 +102,9 @@ import { hydrateSessionAssociationsFromHost } from './lib/session-associations.t
 import {
   hydrateCanvasWorkspaceBindingsFromHost,
   hydrateWorkspaceOnboardingFromHost,
+  inheritedCanvasWorkspace,
+  resolveAvailableDefaultWorkspaceId,
+  setDefaultWorkspaceId,
 } from './lib/canvas-workspace-selection.ts';
 import type {
   CollaborationArtifactRecord,
@@ -409,7 +412,7 @@ export interface WorkbenchState {
   /** Import one session's turns by id, reading its log first. */
   importSessionById: (sessionId: string) => Promise<ImportedTurns | null>;
   /** Create an empty canvas, switch to it and return its id. */
-  createCanvas: (name?: string) => Promise<string | null>;
+  createCanvas: (name?: string, options?: { skipWorkspaceInitPrompt?: boolean }) => Promise<string | null>;
   renameCanvas: (projectId: string, name: string) => Promise<boolean>;
   /** Hide or restore a canvas; hiding the open one first leaves it. */
   archiveCanvas: (projectId: string, archived?: boolean) => Promise<boolean>;
@@ -2271,7 +2274,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     await get().probeSessionTurns(sessionId);
     return result;
   },
-  createCanvas: async (name) => {
+  createCanvas: async (name, options) => {
     set({ saveError: null });
     try {
       const id = await createWorkbenchProject(name);
@@ -2282,6 +2285,63 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
         set({ saveError: '新画布已创建，但未能切换过去' });
         return null;
       }
+
+      const nextState = get();
+      if (!nextState.readOnly && !nextState.presentation) {
+        let hostMaterials: NonNullable<Window['__dshThoughtDagHost']>['researchMaterials'] | undefined;
+        try {
+          if (typeof window !== 'undefined') {
+            hostMaterials = window.__dshThoughtDagHost?.researchMaterials;
+          }
+        } catch {
+          hostMaterials = undefined;
+        }
+        const hasHostBridge = Boolean(
+          hostMaterials
+          && typeof hostMaterials === 'object'
+          && (typeof hostMaterials.getWorkspacesState === 'function' || typeof hostMaterials.listWorkspaces === 'function'),
+        );
+        if (hasHostBridge && hostMaterials) {
+          const wsState = typeof hostMaterials.getWorkspacesState === 'function'
+            ? hostMaterials.getWorkspacesState()
+            : (() => {
+                try {
+                  return { phase: 'ready' as const, items: hostMaterials.listWorkspaces() };
+                } catch {
+                  return { phase: 'loading' as const, items: [] };
+                }
+              })();
+          if (wsState.phase === 'ready') {
+            const items = wsState.items;
+            const resolution = resolveAvailableDefaultWorkspaceId(items);
+            if (resolution.clearedStale) {
+              void setDefaultWorkspaceId(null);
+            } else if (resolution.fellBack && resolution.workspaceId) {
+              void setDefaultWorkspaceId(resolution.workspaceId);
+            }
+            const resolvedWsId = resolution.workspaceId ?? inheritedCanvasWorkspace(id, [], []) ?? null;
+            if (resolvedWsId) {
+              if (nextState.phytoryWorkspaceId !== resolvedWsId) {
+                get().setPhytoryWorkspaceId(resolvedWsId);
+              }
+            } else {
+              if (nextState.phytoryWorkspaceId !== null) {
+                get().setPhytoryWorkspaceId(null);
+              }
+              if (!options?.skipWorkspaceInitPrompt && nextState.workspaceInitPrompt === null) {
+                get().openWorkspaceInitPrompt({
+                  mode: 'bind',
+                  command: 'init-workspace',
+                  reason: items.length === 0
+                    ? '当前尚未建立本地工作区目录。建立默认工作区并初始化 .phytory/ 后，即可在画布上开始提问与协作。'
+                    : '当前尚未设置默认工作区。请为新建画布绑定本地工作区目录（默认同时初始化 .phytory/）。',
+                });
+              }
+            }
+          }
+        }
+      }
+
       return id;
     } catch (error) {
       set({ saveError: `新建画布失败：${error instanceof Error ? error.message : String(error)}` });

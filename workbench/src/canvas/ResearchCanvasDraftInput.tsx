@@ -146,6 +146,34 @@ async function fetchHostSkillsWithStatus(
     : { skills: [], workspaceSignals: [], status: 'unavailable' };
 }
 
+/**
+ * Pre-submit workspace gate for `ResearchCanvasDraftInput`.
+ * Returns `true` when submission is blocked and the workspace binding/init dialog was opened.
+ */
+export function gateDraftSubmissionForWorkspace(input: {
+  text: string;
+  nodeId: string;
+  effectiveWorkspaceId?: string;
+}): boolean {
+  const wbState = useWorkbench.getState();
+  const effectiveWsId = input.effectiveWorkspaceId || wbState.phytoryWorkspaceId || undefined;
+  const initGate = detectWorkspaceInitGateTrigger(
+    input.text,
+    effectiveWsId,
+    wbState.phytorySnapshot?.initialized === true && wbState.phytorySnapshot.workspaceId === effectiveWsId,
+  );
+  if (initGate.required && initGate.reason) {
+    wbState.openWorkspaceInitPrompt({
+      command: initGate.command ?? 'thought-send',
+      reason: initGate.reason,
+      pendingText: input.text,
+      sourceNodeId: input.nodeId,
+    });
+    return true;
+  }
+  return false;
+}
+
 /** ADR 0035: Native dsh single-card draft input.
  *  - Dynamically consumes all dsh host presets & models (wired to Settings).
  *  - One-step Enter submission (no forced draft→execute→confirm 7-step maze).
@@ -205,8 +233,10 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
     ?? parent?.data.importSessionId
     ?? parent?.data.researchSessionId;
   const sourceNodeIds = useMemo(() => draft?.sourceNodeIds ?? [], [draft?.sourceNodeIds]);
+  const phytoryWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
   const skillWorkspaceId = draft?.workspaceId
-    ?? (projectId ? inheritedCanvasWorkspace(projectId, sourceNodeIds, nodes) : undefined);
+    ?? (projectId ? inheritedCanvasWorkspace(projectId, sourceNodeIds, nodes) : undefined)
+    ?? (phytoryWorkspaceId || undefined);
 
   const loadSkills = useCallback((forceRefresh = false) => {
     setSkillsStatus(prev => (prev === 'ok' && !forceRefresh ? prev : 'loading'));
@@ -432,18 +462,11 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
       return;
     }
 
-    const initGate = detectWorkspaceInitGateTrigger(
+    if (gateDraftSubmissionForWorkspace({
       text,
-      effectiveWsId,
-      wbState.phytorySnapshot?.initialized === true && wbState.phytorySnapshot.workspaceId === effectiveWsId,
-    );
-    if (initGate.required && initGate.command && initGate.reason) {
-      wbState.openWorkspaceInitPrompt({
-        command: initGate.command,
-        reason: initGate.reason,
-        pendingText: text,
-        sourceNodeId: nodeId,
-      });
+      nodeId,
+      effectiveWorkspaceId: effectiveWsId,
+    })) {
       return;
     }
     flight.current = true; setBusy(true); setError(null);
