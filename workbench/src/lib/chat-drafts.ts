@@ -31,3 +31,13 @@ export function assignUnassignedChatDraft(state: ChatTextState, projectId: strin
   delete chatPrompts[source];
   return { chatDrafts, chatPrompts };
 }
+
+/** Auto-fills an empty draft from a queued prompt without touching occupied drafts. */
+export function takeQueuedChatPromptForEmptyDraft(
+  chatDrafts: Record<string, string>,
+  chatPrompt: string | null,
+  key: string,
+): string | null {
+  if (chatPrompt === null || chatPrompt === '' || (chatDrafts[key] ?? '') !== '') return null;
+  return chatPrompt;
+}

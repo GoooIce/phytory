@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assignUnassignedChatDraft, chatDraftKey, queueChatHandoff } from './chat-drafts.ts';
+import { assignUnassignedChatDraft, chatDraftKey, queueChatHandoff, takeQueuedChatPromptForEmptyDraft } from './chat-drafts.ts';
 
 test('the first explicit destination receives both an unassigned draft and its pending handoff', () => {
   const source = chatDraftKey('canvas-a', null), target = chatDraftKey('canvas-a', 'session-a');
@@ -27,4 +27,13 @@ test('a second handoff preserves the first and clearing one destination preserve
   assert.equal(second[a], 'first action\n\nsecond action');
   assert.equal(first[a], 'first action');
   assert.deepEqual(queueChatHandoff(second, a, null), { [b]: 'other canvas' });
+});
+
+test('takeQueuedChatPromptForEmptyDraft fills only when target draft is empty and does not clear occupied drafts', () => {
+  const key = chatDraftKey('canvas-a', 'session-a');
+  assert.equal(takeQueuedChatPromptForEmptyDraft({}, 'queued prompt', key), 'queued prompt');
+  assert.equal(takeQueuedChatPromptForEmptyDraft({ [key]: '' }, 'queued prompt', key), 'queued prompt');
+  assert.equal(takeQueuedChatPromptForEmptyDraft({ [key]: 'user typing' }, 'queued prompt', key), null);
+  assert.equal(takeQueuedChatPromptForEmptyDraft({}, '', key), null);
+  assert.equal(takeQueuedChatPromptForEmptyDraft({}, null, key), null);
 });

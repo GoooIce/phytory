@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   parseDelimitedProfile,
   type CanvasMaterialPreview,
@@ -11,6 +11,7 @@ import {
   isLegacyXlsFile,
   isXlsxFile,
   resolveSelectedIndices,
+  shouldLoadTablePreview,
   upsertSheetColumnSelection,
 } from '../../lib/materials/plugins/table.ts';
 import type {
@@ -490,14 +491,27 @@ function TablePreviewBody({
     ?? sheets[0]
     ?? null;
 
-  useEffect(() => {
-    setParsedState(null);
-  }, [handleId, entry?.id]);
+  const entryId = entry?.id;
+  const hasEntry = Boolean(entry);
+  const hasProfile = Boolean(activeProfile);
+  const hasParseError = Boolean(parseError);
+  const previewRef = useRef(preview);
+  previewRef.current = preview;
+  const handledRetryRef = useRef(0);
 
   useEffect(() => {
-    if (!handleId || isLegacy) return;
-    const needsLoad = retryNonce > 0 || (!activeProfile && !parseError);
-    if (!needsLoad) return;
+    setParsedState(null);
+  }, [handleId, entryId]);
+
+  useEffect(() => {
+    if (!handleId || !shouldLoadTablePreview({
+      handleId,
+      isLegacy,
+      retryNonce,
+      handledRetryNonce: handledRetryRef.current,
+      hasProfile,
+      hasParseError,
+    })) return;
 
     let disposed = false;
     setLoading(true);
@@ -505,6 +519,7 @@ function TablePreviewBody({
       try {
         const file = await readStoredMaterialFile(handleId);
         if (disposed) return;
+        handledRetryRef.current = retryNonce;
         if (!file) {
           setParsedState({ profile: null, sheets: [], parseError: '未能读取本地表格文件。' });
           return;
@@ -519,13 +534,13 @@ function TablePreviewBody({
           setParsedState({ profile: parsed.profile, sheets: parsed.sheets });
           if (!readOnly) {
             const latestNode = useWorkbench.getState().nodes.find(item => item.id === nodeId);
-            if (entry && Array.isArray(latestNode?.data.entries)) {
+            if (hasEntry && Array.isArray(latestNode?.data.entries)) {
               const nextEntries = latestNode.data.entries.map(item =>
-                item.id === entry.id ? { ...item, profile: parsed.profile, sheets: parsed.sheets, parseError: undefined } : item,
+                item.id === entryId ? { ...item, profile: parsed.profile, sheets: parsed.sheets, parseError: undefined } : item,
               );
               updateNodeData(nodeId, { entries: nextEntries }, false);
-            } else if (!entry) {
-              const latestPreview = (latestNode?.data.materialPreview as CanvasMaterialPreview | undefined) ?? preview;
+            } else if (!hasEntry) {
+              const latestPreview = (latestNode?.data.materialPreview as CanvasMaterialPreview | undefined) ?? previewRef.current;
               updateNodeData(nodeId, {
                 materialPreview: {
                   ...(latestPreview ?? { kind: 'excel', title }),
@@ -546,13 +561,13 @@ function TablePreviewBody({
         setParsedState({ profile: prof, sheets: [prof] });
         if (!readOnly) {
           const latestNode = useWorkbench.getState().nodes.find(item => item.id === nodeId);
-          if (entry && Array.isArray(latestNode?.data.entries)) {
+          if (hasEntry && Array.isArray(latestNode?.data.entries)) {
             const nextEntries = latestNode.data.entries.map(item =>
-              item.id === entry.id ? { ...item, profile: prof, sheets: [prof], parseError: undefined } : item,
+              item.id === entryId ? { ...item, profile: prof, sheets: [prof], parseError: undefined } : item,
             );
             updateNodeData(nodeId, { entries: nextEntries }, false);
-          } else if (!entry) {
-            const latestPreview = (latestNode?.data.materialPreview as CanvasMaterialPreview | undefined) ?? preview;
+          } else if (!hasEntry) {
+            const latestPreview = (latestNode?.data.materialPreview as CanvasMaterialPreview | undefined) ?? previewRef.current;
             updateNodeData(nodeId, {
               materialPreview: {
                 ...(latestPreview ?? { kind: 'table', title }),
@@ -567,6 +582,7 @@ function TablePreviewBody({
         }
       } catch (caught) {
         if (!disposed) {
+          handledRetryRef.current = retryNonce;
           const msg = caught instanceof Error && caught.message
             ? caught.message
             : '未能解析这份表格，请检查文件格式或密码。';
@@ -578,7 +594,7 @@ function TablePreviewBody({
     })();
 
     return () => { disposed = true; };
-  }, [handleId, isLegacy, retryNonce, activeProfile, parseError]);
+  }, [handleId, isLegacy, retryNonce, hasProfile, hasParseError, readOnly, nodeId, hasEntry, entryId, title, updateNodeData]);
 
   const columnSelections: TableColumnSelection[] | undefined = entry
     ? entry.columnSelections
@@ -893,6 +909,8 @@ function TextOrMarkdownPreviewBody({
   const [loadFailed, setLoadFailed] = useState(false);
 
   const handleId = entry?.handleId ?? rf?.handleId;
+  const hasEntry = Boolean(entry);
+  const hasPreviewText = Boolean(preview?.text);
 
   useEffect(() => {
     if (!handleId) {
@@ -905,7 +923,7 @@ function TextOrMarkdownPreviewBody({
     void readStoredMaterialFile(handleId).then(async file => {
       if (disposed) return;
       if (!file) {
-        if (!preview?.text || entry) setLoadFailed(true);
+        if (!hasPreviewText || hasEntry) setLoadFailed(true);
         return;
       }
       const raw = await file.text();
@@ -913,10 +931,10 @@ function TextOrMarkdownPreviewBody({
         setFullText(kind === 'text' ? formatTextPreviewContent(raw, file.name, file.type) : raw);
       }
     }).catch(() => {
-      if (!disposed && (!preview?.text || entry)) setLoadFailed(true);
+      if (!disposed && (!hasPreviewText || hasEntry)) setLoadFailed(true);
     });
     return () => { disposed = true; };
-  }, [entry, handleId, preview?.text]);
+  }, [handleId, hasEntry, hasPreviewText, kind]);
 
   const title = entry?.name ?? preview?.title ?? rf?.name ?? node.data.attachmentNames[0] ?? (kind === 'markdown' ? '文档' : '文本');
   const rawText = entry ? fullText : (fullText ?? preview?.text ?? null);

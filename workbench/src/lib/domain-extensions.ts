@@ -160,7 +160,7 @@ export interface DomainExtensionRegistryApi {
   clearDomainExtensions: () => void;
   getDomainExtensions: () => readonly DomainExtensionDescriptor[];
   useDomainExtensions: () => readonly DomainExtensionDescriptor[];
-  getDomainLedgerRoutes: () => readonly DomainLedgerRouteDescriptor[];
+  getDomainLedgerRoutes: (extensions?: readonly DomainExtensionDescriptor[]) => readonly DomainLedgerRouteDescriptor[];
   getDomainCanvasExamples: () => readonly DomainCanvasExampleDescriptor[];
   getDomainCorpora: () => readonly DomainCorpusDescriptor[];
   getDomainPresets: () => readonly DomainPresetDescriptor[];
@@ -249,10 +249,12 @@ export function useDomainExtensions(): readonly DomainExtensionDescriptor[] {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
-export function getDomainLedgerRoutes(): readonly DomainLedgerRouteDescriptor[] {
+export function getDomainLedgerRoutes(
+  extensions: readonly DomainExtensionDescriptor[] = registeredExtensions,
+): readonly DomainLedgerRouteDescriptor[] {
   const seen = new Set<string>();
   const routes: DomainLedgerRouteDescriptor[] = [];
-  for (const ext of registeredExtensions) {
+  for (const ext of extensions) {
     for (const route of ext.ledgerRoutes ?? []) {
       const id = String(route.id);
       if (!route.component && !route.isolatedPanelUrl) continue;

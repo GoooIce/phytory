@@ -111,10 +111,17 @@ export function InspectorPanel({ onClose, onReturnRequest }: { onClose: () => vo
   const [replayStatus, setReplayStatus] = useState<string | null>(null);
   const replayLock = useRef(false);
 
+  const focusNonce = focusRequest?.nonce;
+  const hasVerificationVisit = Boolean(focusRequest?.verificationVisit);
+  const readingOwner = reading?.owner;
+  const readingNarration = reading?.narration;
+  const hasLocated = Boolean(located);
+
   useLayoutEffect(() => {
     const panel = inspector.current;
-    if (!panel || !savedEvidence || !reading || !focusRequest || focusRequest.verificationVisit || located) return;
-    const owner = { projectId, source, selectedId, nonce: focusRequest.nonce, reading: reading.owner, narration: reading.narration };
+    if (!panel || !savedEvidence || readingOwner === undefined || readingNarration === undefined
+      || focusNonce === undefined || hasVerificationVisit || hasLocated) return;
+    const owner = { projectId, source, selectedId, nonce: focusNonce, reading: readingOwner, narration: readingNarration };
     const root = panel.getRootNode() as Document | ShadowRoot;
     const previousFocus = root.activeElement;
     let observer: MutationObserver | undefined;
@@ -152,7 +159,7 @@ export function InspectorPanel({ onClose, onReturnRequest }: { onClose: () => vo
       observer.observe(panel, { childList: true, subtree: true, characterData: true });
     }
     return () => observer?.disconnect();
-  }, [savedEvidence, focusRequest?.nonce, selectedId, projectId, source, record, located?.nonce]);
+  }, [savedEvidence, focusNonce, hasVerificationVisit, selectedId, projectId, source, readingOwner, readingNarration, hasLocated]);
 
   useEffect(() => {
     setCheck({ status: 'idle' });

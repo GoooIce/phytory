@@ -25,6 +25,7 @@ import { copySessionTurns } from '../lib/session-copies.ts';
 import { readSessionCopyTargets, setSessionCopyTarget } from '../lib/session-copy-settings.ts';
 import { currentSessionCopyVisit, returnFromSessionCopyVisit } from '../lib/session-copy-navigation.ts';
 import { settleSessionCopies } from '../lib/session-copy-runtime.ts';
+import { takeQueuedChatPromptForEmptyDraft } from '../lib/chat-drafts.ts';
 
 function whenOf(session: HostSession): string {
   const value = session.createdAt ?? session.mtime;
@@ -256,11 +257,12 @@ export function SessionsRoute() {
   useEffect(() => { load(); }, []);
 
   useEffect(() => {
-    if (chatPrompt !== null && chatPrompt !== '' && draft === '') {
-      setDraft(chatPrompt);
+    const nextDraft = takeQueuedChatPromptForEmptyDraft(useWorkbench.getState().chatDrafts, chatPrompt, draftKey);
+    if (nextDraft !== null) {
+      setChatDraft(draftKey, nextDraft);
       queueChatPrompt(null, draftKey);
     }
-  }, [chatPrompt, queueChatPrompt, draftKey]);
+  }, [chatPrompt, queueChatPrompt, setChatDraft, draftKey]);
 
   const selected = useMemo(
     () => sessions.find((session) => session.id === selectedId) ?? null,

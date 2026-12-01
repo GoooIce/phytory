@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { readResearchFile, replaceResearchFile, researchTableColumns, type ResearchLocalFile } from '../lib/research-file.ts';
 import { useWorkbench } from '../store.ts';
 
@@ -7,9 +7,11 @@ export function ResearchFileControls({ nodeId, reference }: { nodeId: string; re
   const update = useWorkbench(state => state.updateNodeData);
   const [columns, setColumns] = useState<string[]>([]);
   const [error, setError] = useState('');
+  const referenceRef = useRef(reference);
+  referenceRef.current = reference;
   useEffect(() => {
     let disposed = false;
-    void readResearchFile(reference).then(file => { if (!disposed) { setColumns(researchTableColumns(file.text, reference.name)); setError(''); } })
+    void readResearchFile(referenceRef.current).then(file => { if (!disposed) { setColumns(researchTableColumns(file.text, reference.name)); setError(''); } })
       .catch(caught => { if (!disposed) setError(caught instanceof Error ? caught.message : String(caught)); });
     return () => { disposed = true; };
   }, [reference.handleId, reference.name]);

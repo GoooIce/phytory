@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createMethodCandidatesClient, methodExtractionAvailable, type MethodCandidate, type MethodCandidateRead, type MethodSourceBinding, type MethodStorage } from '../lib/method-candidates.ts';
 import { MethodEvaluationPanel } from './MethodEvaluationPanel.tsx';
 
@@ -22,19 +22,24 @@ function MethodCandidatesBody({ binding, readOnly }: { binding: MethodSourceBind
   const [comment, setComment] = useState(initialReview?.comment ?? '');
   const [correction, setCorrection] = useState(initialReview?.correction ?? '');
   const active = useRef(true), locked = useRef(false);
+  const { taskId, sessionId, requestId, turn, datasetVersion } = binding;
+  const stableBinding = useMemo(
+    () => ({ taskId, sessionId, requestId, turn, datasetVersion }),
+    [taskId, sessionId, requestId, turn, datasetVersion],
+  );
   let pending = null;
   try { pending = client.pending(binding); } catch { /* read() exposes corrupt storage and blocks sending */ }
-  const run = async (action: () => Promise<MethodCandidateRead>) => {
+  const run = useCallback(async (action: () => Promise<MethodCandidateRead>) => {
     if (locked.current) return;
     locked.current = true; setBusy(true); setError(null);
     try { const value = await action(); if (active.current) setResult(value); }
     catch (caught) { if (active.current) setError(caught instanceof Error ? caught.message : String(caught)); }
     finally { if (active.current) { locked.current = false; setBusy(false); } }
-  };
-  useEffect(() => {
-    active.current = true; void run(() => client.read(binding));
-    return () => { active.current = false; };
   }, []);
+  useEffect(() => {
+    active.current = true; void run(() => client.read(stableBinding));
+    return () => { active.current = false; };
+  }, [client, run, stableBinding]);
   const review = (item: MethodCandidate, action: 'keep' | 'correct' | 'reject') => run(() => client.review(binding, {
     requestId: crypto.randomUUID(), candidateId: item.id, expectedHead: item.head, action,
     operator, comment, correction: action === 'correct' ? correction : null,

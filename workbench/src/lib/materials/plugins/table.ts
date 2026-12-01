@@ -33,6 +33,27 @@ export function isXlsxFile(name: string, mime = ''): boolean {
     || mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 }
 
+/** Guards table preview hydration so committed profiles/errors do not re-trigger parsing, while explicit retries run once. */
+export function shouldLoadTablePreview({
+  handleId,
+  isLegacy,
+  retryNonce,
+  handledRetryNonce,
+  hasProfile,
+  hasParseError,
+}: {
+  handleId: string | undefined;
+  isLegacy: boolean;
+  retryNonce: number;
+  handledRetryNonce: number;
+  hasProfile: boolean;
+  hasParseError: boolean;
+}): boolean {
+  if (!handleId || isLegacy) return false;
+  if (retryNonce !== handledRetryNonce) return true;
+  return !hasProfile && !hasParseError;
+}
+
 export function columnLabel(profile: Pick<TableSheetProfile, 'header'>, index: number): string {
   return profile.header[index] || `列 ${index + 1}`;
 }

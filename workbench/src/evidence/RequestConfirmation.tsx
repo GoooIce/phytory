@@ -35,16 +35,20 @@ function Confirmation({ pending, finish, canRestoreFocus }: { pending: Pending; 
     const preferred = pending.request?.preferredSessionId?.trim();
     return preferred ? `session:${preferred}` : '';
   });
+  const canRestoreFocusRef = useRef(canRestoreFocus);
+  canRestoreFocusRef.current = canRestoreFocus;
+  const hasPreviewRef = useRef(Boolean(pending.preview));
+  hasPreviewRef.current = Boolean(pending.preview);
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
     const root = dialog.getRootNode() as Document | ShadowRoot;
     const previous = root.activeElement;
     dialog.showModal();
-    if (pending.preview) dialog.querySelector<HTMLButtonElement>('[data-confirm-cancel]')?.focus({ preventScroll: true });
+    if (hasPreviewRef.current) dialog.querySelector<HTMLButtonElement>('[data-confirm-cancel]')?.focus({ preventScroll: true });
     return () => {
       dialog.close();
-      if (canRestoreFocus() && previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+      if (canRestoreFocusRef.current() && previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
     };
   }, []);
   useEffect(() => {

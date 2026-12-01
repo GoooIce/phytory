@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createMethodEvaluationsClient, methodDecisionBinding, buildMethodDecisionRequest, type MethodEvaluation, type MethodEvaluationRead, type MethodExecutionRequest, type MethodDecisionRequest, type MethodEvaluationStorage } from '../lib/method-evaluations.ts';
 
 /** Closed readers do nothing. Evaluation and each human decision are explicit. */
@@ -18,14 +18,14 @@ function MethodEvaluationBody({ candidateId, readOnly }: { candidateId: string; 
   const active = useRef(true), locked = useRef(false);
   let pending = null;
   try { pending = client.pending(candidateId); } catch { /* read exposes the retained-storage error */ }
-  const run = async (action: () => Promise<MethodEvaluationRead>) => {
+  const run = useCallback(async (action: () => Promise<MethodEvaluationRead>) => {
     if (locked.current) return;
     locked.current = true; setBusy(true); setError(null);
     try { const next = await action(); if (active.current) setValue(next); }
     catch (caught) { if (active.current) setError(caught instanceof Error ? caught.message : String(caught)); }
     finally { if (active.current) { locked.current = false; setBusy(false); } }
-  };
-  useEffect(() => { active.current = true; void run(() => client.read(candidateId)); return () => { active.current = false; }; }, []);
+  }, []);
+  useEffect(() => { active.current = true; void run(() => client.read(candidateId)); return () => { active.current = false; }; }, [candidateId, client, run]);
   const send = (request: MethodExecutionRequest) => run(() => client.send(candidateId, request));
   return <div data-method-evaluation-body={candidateId}>
     <p>读取历史不会执行研究。明确评估后，独立 dsh 入口最多 4 次工具调用、300 秒，在隔离副本运行既有固定 dev gate。原科学记录、阈值与正式策略文件保持原样。</p>

@@ -135,6 +135,9 @@ export function InlinePdfReader({
     return () => observer.disconnect();
   }, [showingFallbackImage, loadingDoc, loadError]);
 
+  const referenceRef = useRef(reference);
+  referenceRef.current = reference;
+
   useEffect(() => {
     let disposed = false;
     let loaded: PDFDocumentProxy | undefined;
@@ -145,7 +148,7 @@ export function InlinePdfReader({
     setRendered(null);
     void (async () => {
       try {
-        const result = await readResearchPdf(reference);
+        const result = await readResearchPdf(referenceRef.current);
         if (disposed) return;
         setupWorker();
         loaded = await getDocument({

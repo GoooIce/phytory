@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import test, { afterEach, beforeEach } from 'node:test';
 import {
   clearDomainExtensions,
+  domainExtensionRegistryApi,
   getDomainApiBase,
   getDomainCanvasExamples,
   getDomainCorpora,
@@ -165,4 +166,24 @@ test('hydrateDomainExtensionsFromHost dynamically imports extensionModuleUrl and
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('getDomainLedgerRoutes(extensions) derives routes from the passed snapshot rather than freezing on initial []', () => {
+  const initialSnapshot = getDomainExtensions();
+  assert.deepEqual(getDomainLedgerRoutes(initialSnapshot), []);
+
+  registerDomainExtension({
+    id: 'late-pack',
+    ledgerRoutes: [
+      { id: 'late-panel', labelZh: '后注册面板', labelEn: 'Late Panel', isolatedPanelUrl: '/domain-packs/late/index.html' },
+    ],
+  });
+
+  // Explicit snapshot argument determines output without reading stale closures.
+  assert.deepEqual(getDomainLedgerRoutes(initialSnapshot), []);
+  const updatedSnapshot = getDomainExtensions();
+  assert.deepEqual(getDomainLedgerRoutes(updatedSnapshot).map((r) => r.id), ['late-panel']);
+  assert.deepEqual(domainExtensionRegistryApi.getDomainLedgerRoutes(updatedSnapshot).map((r) => r.id), ['late-panel']);
+  // Zero-arg callers remain compatible with module-level state.
+  assert.deepEqual(getDomainLedgerRoutes().map((r) => r.id), ['late-panel']);
 });

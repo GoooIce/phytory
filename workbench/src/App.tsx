@@ -147,7 +147,7 @@ export function WorkbenchApp() {
   const labels = LABELS[locale];
   const mainRef = useRef<HTMLElement>(null);
   const domainExtensions = useDomainExtensions();
-  const domainLedgerRoutes = useMemo(() => getDomainLedgerRoutes(), [domainExtensions]);
+  const domainLedgerRoutes = useMemo(() => getDomainLedgerRoutes(domainExtensions), [domainExtensions]);
   const visibleLedgerRoutes = useMemo(
     () => domainLedgerRoutes.filter((item) => !readOnly || item.readOnlyAllowed === true),
     [domainLedgerRoutes, readOnly],
