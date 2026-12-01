@@ -90,7 +90,9 @@ import { savedCanvasView } from '../lib/canvas-composed-view.ts';
 import { CanvasDraftNodeCard } from './CanvasDraftNodeCard.tsx';
 import type { WorkbenchFlowEdge, WorkbenchFlowNode } from './types.ts';
 import { researchCanvasExample } from '../lib/research-canvas-examples.ts';
-import { addBranchReference, isBranchReferenceEdge, openBranchDraft, openThoughtDraft, openFanInDraft, removeBranchReference, wireReferenceToFollowUp } from '../lib/canvas-branch-references.ts';
+import { addBranchReference, isBranchReferenceEdge, launchInlineThoughtOnCanvas, openBranchDraft, openFanInDraft, removeBranchReference, wireReferenceToFollowUp } from '../lib/canvas-branch-references.ts';
+import { CanvasEmptyOverlay } from './EmptyCanvasTipsCarousel.tsx';
+import { focusDraftTextareaAtEnd } from './ResearchCanvasDraftInput.tsx';
 import { collectFoldableChains } from '../lib/canvas-fold-chains.ts';
 import { Handle, Position } from '@xyflow/react';
 import { OverviewCardShell } from './nodes/OverviewCardShell.tsx';
@@ -1129,27 +1131,24 @@ function CanvasSurface() {
     };
   };
 
-  const launchInlineNode = useCallback((position?: { x: number; y: number }) => {
+  const launchInlineNode = useCallback((options?: { position?: { x: number; y: number }; initialText?: string }) => {
     if (readOnly || presentation) return;
-    const launch = () => {
-      try {
-        const draftId = openThoughtDraft(position ? { position } : {});
+    void launchInlineThoughtOnCanvas({
+      position: options?.position,
+      initialText: options?.initialText,
+      onCreatedDraft: (draftId) => {
         window.setTimeout(() => {
           const field = canvasRef.current?.querySelector<HTMLTextAreaElement>(`[data-research-canvas-draft-input="${CSS.escape(draftId)}"]`);
-          if (field && !field.disabled) field.focus({ preventScroll: true });
+          if (!field || field.disabled) return;
+          const root = field.getRootNode?.() as Document | ShadowRoot | undefined;
+          if (root && 'activeElement' in root && root.activeElement === field) return;
+          focusDraftTextareaAtEnd(field);
         }, 80);
-      } catch {
+      },
+      onFallback: (position) => {
         openResearchComposer(position ? { position } : {});
-      }
-    };
-    const state = useWorkbench.getState();
-    if (state.source !== 'project' || !state.projectId) {
-      void state.createCanvas().then(createdId => {
-        if (createdId) launch();
-      });
-      return;
-    }
-    launch();
+      },
+    });
   }, [openResearchComposer, presentation, readOnly]);
 
   const launchFanInInlineNode = useCallback((sourceIds: string[]) => {
@@ -1204,7 +1203,7 @@ function CanvasSurface() {
     closeRadialWheel();
     if (!canOpenRadialWheel({ readOnly, presentation })) return;
     if (action === 'root') {
-      launchInlineNode(position);
+      launchInlineNode({ position });
     } else if (action === 'note') {
       createNoteAt(position);
     } else {
@@ -1676,39 +1675,14 @@ function CanvasSurface() {
           </div>
         </div>
         {nodes.length === 0 ? (
-          <div className="wb-canvas-empty wb-canvas-empty--proto" data-workbench-empty="">
-            {readOnly ? (
-              <div className="wb-canvas-empty-card"><p>这个画布没有节点。</p></div>
-            ) : (
-              <div className="wb-empty-hub nodrag nopan">
-                <div className="wb-empty-hub-actions">
-                  <button
-                    type="button"
-                    className="wb-toolbar-btn wb-toolbar-btn--primary"
-                    data-workbench-empty-research=""
-                    onClick={() => launchInlineNode()}
-                  >
-                    <Icon name="spark" /><span>新建对话节点</span>
-                  </button>
-                  <button type="button" className="wb-toolbar-btn" onClick={() => createNoteAt()}>
-                    <Icon name="sticky" /><span>新建便签</span>
-                  </button>
-                  <button type="button" className="wb-toolbar-btn" onClick={() => setImportPrompt({ position: { x: 160, y: 120 } })}>
-                    <Icon name="paperclip" /><span>导入文件 / 文件夹</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="wb-toolbar-btn"
-                    data-workbench-empty-tutorial=""
-                    onClick={() => openGuidedTutorial()}
-                  >
-                    <Icon name="book" /><span>使用教程</span>
-                  </button>
-                </div>
-                <p className="wb-empty-hub-hint">右键空白处可随时新建节点，也可直接将本地文件拖放到画布中</p>
-              </div>
-            )}
-          </div>
+          <CanvasEmptyOverlay
+            readOnly={readOnly}
+            onNewThought={() => launchInlineNode()}
+            onNewNote={() => createNoteAt()}
+            onImport={() => setImportPrompt({ position: { x: 160, y: 120 } })}
+            onOpenTutorial={() => openGuidedTutorial()}
+            onDraftTip={(tip) => launchInlineNode({ initialText: tip.draftText })}
+          />
         ) : null}
         {tutorialActive ? (
           <GuidedTutorialStepper

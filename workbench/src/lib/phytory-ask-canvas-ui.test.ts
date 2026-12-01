@@ -11,6 +11,16 @@ const resolveDir = dirname(fileURLToPath(import.meta.url));
 
 type AskCanvasUiHarness = Record<string, unknown> & {
   renderBlankThoughtDraftInput: () => { nodeId: string; html: string };
+  renderPrefilledThoughtDraftInput: (initialText: string) => { nodeId: string; html: string };
+  runFocusDraftTextareaAtEnd: (initialValue: string) => {
+    returnedPos: number;
+    focused: boolean;
+    selectionStart: number;
+    selectionEnd: number;
+    slashQueryAtReturnedPos: unknown;
+  };
+  renderEmptyCanvasTipsCarousel: (activeIndex?: number) => string;
+  renderCanvasEmptyOverlay: (options: { readOnly: boolean; activeTipIndex?: number }) => string;
   renderWorkspaceInitDialog: (prompt: {
     mode?: 'onboarding' | 'bind';
     command: string;
@@ -89,11 +99,13 @@ const harnessPromise = loadTsxHarness<AskCanvasUiHarness>({
   contents: `
     import React from 'react';
     import { renderToStaticMarkup } from 'react-dom/server';
+    import { CanvasEmptyOverlay, EmptyCanvasTipsCarousel } from '../canvas/EmptyCanvasTipsCarousel.tsx';
     import { PhytoryRouterCard, activatePhytoryRouteEntry } from '../canvas/PhytoryRouterCard.tsx';
-    import { ResearchCanvasDraftInput, gateDraftSubmissionForWorkspace } from '../canvas/ResearchCanvasDraftInput.tsx';
+    import { ResearchCanvasDraftInput, focusDraftTextareaAtEnd, gateDraftSubmissionForWorkspace } from '../canvas/ResearchCanvasDraftInput.tsx';
     import { WorkspaceInitDialog } from '../canvas/WorkspaceInitDialog.tsx';
     import { useWorkbench } from '../store.ts';
     import { openBranchDraft, openThoughtDraft, saveBranchQuestionText } from './canvas-branch-references.ts';
+    import { detectSlashQuery } from './canvas-slash-skills.ts';
     import { emptyHistory } from './history.ts';
 
     function makeSourceNode(id = 'thought-root') {
@@ -143,6 +155,10 @@ const harnessPromise = loadTsxHarness<AskCanvasUiHarness>({
     }
 
     export function renderBlankThoughtDraftInput() {
+      return renderPrefilledThoughtDraftInput('');
+    }
+
+    export function renderPrefilledThoughtDraftInput(initialText) {
       useWorkbench.setState({
         ready: true,
         source: 'project',
@@ -160,7 +176,7 @@ const harnessPromise = loadTsxHarness<AskCanvasUiHarness>({
         focusRequest: null,
         history: emptyHistory(),
       });
-      const nodeId = openThoughtDraft();
+      const nodeId = openThoughtDraft(initialText ? { initialText } : {});
       const created = useWorkbench.getState();
       const init = useWorkbench.getInitialState();
       const prevInit = {
@@ -189,6 +205,54 @@ const harnessPromise = loadTsxHarness<AskCanvasUiHarness>({
       } finally {
         Object.assign(init, prevInit);
       }
+    }
+
+    export function runFocusDraftTextareaAtEnd(initialValue) {
+      let focused = false;
+      const fakeTextarea = {
+        value: initialValue,
+        disabled: false,
+        selectionStart: 0,
+        selectionEnd: 0,
+        focus() {
+          focused = true;
+        },
+        setSelectionRange(start, end) {
+          this.selectionStart = start;
+          this.selectionEnd = end;
+        },
+      };
+      const returnedPos = focusDraftTextareaAtEnd(fakeTextarea);
+      return {
+        returnedPos,
+        focused,
+        selectionStart: fakeTextarea.selectionStart,
+        selectionEnd: fakeTextarea.selectionEnd,
+        slashQueryAtReturnedPos: detectSlashQuery(fakeTextarea.value, returnedPos),
+      };
+    }
+
+    export function renderEmptyCanvasTipsCarousel(activeIndex) {
+      return renderToStaticMarkup(
+        React.createElement(EmptyCanvasTipsCarousel, {
+          ...(activeIndex !== undefined ? { activeIndex } : {}),
+          onDraftTip: () => {},
+        }),
+      );
+    }
+
+    export function renderCanvasEmptyOverlay({ readOnly, activeTipIndex }) {
+      return renderToStaticMarkup(
+        React.createElement(CanvasEmptyOverlay, {
+          readOnly,
+          activeTipIndex,
+          onNewThought: () => {},
+          onNewNote: () => {},
+          onImport: () => {},
+          onOpenTutorial: () => {},
+          onDraftTip: () => {},
+        }),
+      );
     }
 
     export function renderWorkspaceInitDialog(prompt) {
@@ -634,6 +698,21 @@ test('ResearchCanvasDraftInput blank Thought Node draft placeholder keeps slash 
   assert.doesNotMatch(placeholder, /\bHL\b|\/ask-hl/i);
 });
 
+test('ResearchCanvasDraftInput prefilled slash command focuses caret at end and keeps slash skill menu closed', async () => {
+  const harness = await harnessPromise;
+  const { nodeId, html } = harness.renderPrefilledThoughtDraftInput('/ask-phytory ');
+  assert.match(html, new RegExp(`data-research-canvas-draft-input="${nodeId}"`));
+  assert.match(html, />\/ask-phytory <\/textarea>/);
+  assert.doesNotMatch(html, /data-slash-skill-menu=/);
+
+  const focusResult = harness.runFocusDraftTextareaAtEnd('/ask-phytory ');
+  assert.equal(focusResult.focused, true);
+  assert.equal(focusResult.returnedPos, '/ask-phytory '.length);
+  assert.equal(focusResult.selectionStart, '/ask-phytory '.length);
+  assert.equal(focusResult.selectionEnd, '/ask-phytory '.length);
+  assert.equal(focusResult.slashQueryAtReturnedPos, null);
+});
+
 test('ResearchCanvasDraftInput submit gate blocks all submissions when unbound (including free-form) and preserves draft', async () => {
   const harness = await harnessPromise;
 
@@ -718,5 +797,63 @@ test('WorkspaceInitDialog checks .phytory/ initialization by default when opened
   });
   assert.match(html, /data-workspace-init-dialog=""/);
   assert.match(html, /<input[^>]*type="checkbox"[^>]*data-workspace-init-phytory-toggle=""[^>]*checked=""/);
+});
+
+test('EmptyCanvasTipsCarousel renders default /ask-phytory (1 / 4), all 4 pages, semantic aria-labels, secondary draft button, and zero dismiss toggles', async () => {
+  const harness = await harnessPromise;
+
+  const defaultHtml = harness.renderEmptyCanvasTipsCarousel();
+  assert.match(defaultHtml, /data-empty-canvas-tips=""/);
+  assert.match(defaultHtml, /每日提示 · 上游方法论入口/);
+  assert.match(defaultHtml, /data-empty-tip-counter=""[^>]*>1 \/ 4</);
+  assert.match(defaultHtml, /data-empty-tip-command=""[^>]*>\/ask-phytory</);
+  assert.match(defaultHtml, /不知道该用哪个禾络技能？描述现状，只读匹配 1–3 个直达入口（不改本地文件）。/);
+  assert.match(defaultHtml, /data-empty-tip-prev=""[^>]*aria-label="上一条提示"/);
+  assert.match(defaultHtml, /data-empty-tip-next=""[^>]*aria-label="下一条提示"/);
+  assert.match(defaultHtml, /data-empty-tip-dot="0"[^>]*aria-pressed="true"/);
+  assert.match(defaultHtml, /data-empty-tip-dot="1"[^>]*aria-pressed="false"/);
+  assert.match(defaultHtml, /data-empty-tip-dot="2"[^>]*aria-pressed="false"/);
+  assert.match(defaultHtml, /data-empty-tip-dot="3"[^>]*aria-pressed="false"/);
+  assert.match(defaultHtml, /class="wb-toolbar-btn"[^>]*data-empty-tip-draft="ask-phytory"/);
+  assert.match(defaultHtml, /用 \/ask-phytory 起草/);
+  assert.doesNotMatch(defaultHtml, /wb-toolbar-btn--primary/);
+  assert.doesNotMatch(defaultHtml, /关闭|收起|不再显示/);
+
+  const expectedPages = [
+    ['1 / 4', '/ask-phytory', 'ask-phytory', '用 /ask-phytory 起草'],
+    ['2 / 4', '/wayfinder', 'wayfinder', '用 /wayfinder 起草'],
+    ['3 / 4', '/grill-with-docs', 'grill-with-docs', '用 /grill-with-docs 起草'],
+    ['4 / 4', '/triage', 'triage', '用 /triage 起草'],
+  ] as const;
+  for (let idx = 0; idx < expectedPages.length; idx += 1) {
+    const [counter, command, skill, actionLabel] = expectedPages[idx];
+    const pageHtml = harness.renderEmptyCanvasTipsCarousel(idx);
+    assert.match(pageHtml, new RegExp(`data-empty-tip-counter=""[^>]*>${counter}<`));
+    assert.match(pageHtml, new RegExp(`data-empty-tip-command=""[^>]*>${command}<`));
+    assert.match(pageHtml, new RegExp(`data-empty-tip-draft="${skill}"`));
+    assert.match(pageHtml, new RegExp(actionLabel));
+    assert.match(pageHtml, new RegExp(`data-empty-tip-dot="${idx}"[^>]*aria-pressed="true"`));
+  }
+});
+
+test('CanvasEmptyOverlay preserves sole primary CTA on editable empty canvas and omits carousel/actions when readOnly', async () => {
+  const harness = await harnessPromise;
+
+  const editableHtml = harness.renderCanvasEmptyOverlay({ readOnly: false });
+  const primaryMatches = editableHtml.match(/wb-toolbar-btn--primary/g) ?? [];
+  assert.equal(primaryMatches.length, 1, 'Expected 新建对话节点 to be the sole primary button');
+  assert.match(editableHtml, /data-workbench-empty-research=""/);
+  assert.match(editableHtml, /新建对话节点/);
+  assert.match(editableHtml, /新建便签/);
+  assert.match(editableHtml, /导入文件 \/ 文件夹/);
+  assert.match(editableHtml, /data-workbench-empty-tutorial=""/);
+  assert.match(editableHtml, /使用教程/);
+  assert.match(editableHtml, /data-empty-canvas-tips=""/);
+  assert.match(editableHtml, /右键空白处可随时新建节点，也可直接将本地文件拖放到画布中/);
+
+  const readOnlyHtml = harness.renderCanvasEmptyOverlay({ readOnly: true });
+  assert.match(readOnlyHtml, /这个画布没有节点。/);
+  assert.doesNotMatch(readOnlyHtml, /data-empty-canvas-tips=/);
+  assert.doesNotMatch(readOnlyHtml, /wb-empty-hub-actions/);
 });
 

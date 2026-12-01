@@ -174,6 +174,18 @@ export function gateDraftSubmissionForWorkspace(input: {
   return false;
 }
 
+/** Focus a draft textarea and place the caret at the end of its current value. */
+export function focusDraftTextareaAtEnd(el: HTMLTextAreaElement): number {
+  const end = el.value.length;
+  if (!el.disabled) {
+    el.focus({ preventScroll: true });
+    if (typeof el.setSelectionRange === 'function') {
+      el.setSelectionRange(end, end);
+    }
+  }
+  return end;
+}
+
 /** ADR 0035: Native dsh single-card draft input.
  *  - Dynamically consumes all dsh host presets & models (wired to Settings).
  *  - One-step Enter submission (no forced draft→execute→confirm 7-step maze).
@@ -199,12 +211,15 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
   const [skills, setSkills] = useState<DshSkillOption[]>([]);
   const [workspaceSignals, setWorkspaceSignals] = useState<string[]>([]);
   const [skillsStatus, setSkillsStatus] = useState<SkillFetchStatus>('idle');
-  const [cursorPos, setCursorPos] = useState<number>(0);
+  const draft = node?.data.questionDraft;
+  const rawDraftText = draft
+    ? (draft.branchDraftText ?? (node?.data.researchCanvasFollowUp as { draftText?: string } | undefined)?.draftText ?? draft.question)
+    : '';
+  const [cursorPos, setCursorPos] = useState<number>(() => rawDraftText.length);
   const [activeSkillIndex, setActiveSkillIndex] = useState<number>(0);
   const [globalExpandedOverride, setGlobalExpandedOverride] = useState<boolean>(false);
   const [dismissedSlashStart, setDismissedSlashStart] = useState<number | null>(null);
 
-  const draft = node?.data.questionDraft;
   const example = researchCanvasExample(node);
   const inlineThought = isInlineThoughtDraft(draft);
   const eligible = !!draft && draft.requestId === nodeId && (
@@ -269,7 +284,7 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
 
   useEffect(() => {
     if (!eligible || !selected || locked || !input.current) return;
-    input.current.focus({ preventScroll: true });
+    setCursorPos(focusDraftTextareaAtEnd(input.current));
   }, [eligible, selected, focusNonce, locked, projectId, nodeId]);
 
   const forceFork = Boolean(
@@ -285,9 +300,6 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
     forceFork,
   }), [nodeId, activePreset, sourceNodeIds, nodes, edges, forceFork]);
 
-  const rawDraftText = draft
-    ? (draft.branchDraftText ?? (node?.data.researchCanvasFollowUp as { draftText?: string } | undefined)?.draftText ?? draft.question)
-    : '';
   const slashMatch = useMemo(
     () => (!locked && eligible ? detectSlashQuery(rawDraftText, cursorPos) : null),
     [locked, eligible, rawDraftText, cursorPos],

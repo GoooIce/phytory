@@ -76,11 +76,12 @@ export function wireReferenceToFollowUp(
 }
 
 /** Start an inline root thought card directly on the canvas. */
-export function openThoughtDraft(options: { position?: { x: number; y: number } } = {}): string {
+export function openThoughtDraft(options: { position?: { x: number; y: number }; initialText?: string } = {}): string {
   const state = useWorkbench.getState();
   if (!state.ready || state.source !== 'project' || !state.projectId || state.readOnly || state.presentation || state.switchingProject) {
     throw new Error('请先打开或新建一个可编辑的画布');
   }
+  const initialText = options.initialText ?? '';
   const id = `thought-${crypto.randomUUID()}`;
   const draft = prepareCanvasDraft({
     projectId: state.projectId,
@@ -91,7 +92,7 @@ export function openThoughtDraft(options: { position?: { x: number; y: number } 
     sourceNodeIds: [],
     now: new Date().toISOString(),
     composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
-    branchQuestionText: '请继续说明',
+    branchQuestionText: initialText.trim() ? initialText : '请继续说明',
   });
   let position = options.position;
   if (!position) {
@@ -105,8 +106,38 @@ export function openThoughtDraft(options: { position?: { x: number; y: number } 
     }
   }
   saveCanvasQuestionDraft(draft, { position, focusDraftInput: true });
-  saveBranchQuestionText(id, '');
+  saveBranchQuestionText(id, initialText);
   return id;
+}
+
+/** Ensure an editable project canvas exists (skipping workspace init prompt for starter templates) and open a Thought Node draft. */
+export async function launchInlineThoughtOnCanvas(options: {
+  position?: { x: number; y: number };
+  initialText?: string;
+  onCreatedDraft?: (draftId: string) => void;
+  onFallback?: (position?: { x: number; y: number }) => void;
+} = {}): Promise<string | null> {
+  const { position, initialText, onCreatedDraft, onFallback } = options;
+  const hasInitialText = typeof initialText === 'string' && initialText.length > 0;
+  const state = useWorkbench.getState();
+  if (state.source !== 'project' || !state.projectId) {
+    const createdId = await state.createCanvas(
+      undefined,
+      hasInitialText ? { skipWorkspaceInitPrompt: true } : undefined,
+    );
+    if (!createdId) return null;
+  }
+  try {
+    const draftId = openThoughtDraft({
+      ...(position ? { position } : {}),
+      ...(initialText !== undefined ? { initialText } : {}),
+    });
+    onCreatedDraft?.(draftId);
+    return draftId;
+  } catch {
+    onFallback?.(position);
+    return null;
+  }
 }
 
 /** Start an independent, unsent real follow-up at the selected answer or material card. */
