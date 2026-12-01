@@ -267,6 +267,16 @@ export function getDomainLedgerRoutes(
   return routes;
 }
 
+export function resolveLedgerTabRoute(
+  route: string,
+  visibleLedgerRoutes: readonly Pick<DomainLedgerRouteDescriptor, 'id'>[],
+  rememberedRoute: string,
+): string {
+  if (visibleLedgerRoutes.some((item) => item.id === route)) return route;
+  if (visibleLedgerRoutes.some((item) => item.id === rememberedRoute)) return rememberedRoute;
+  return visibleLedgerRoutes.length > 0 ? String(visibleLedgerRoutes[0].id) : '';
+}
+
 export function getDomainCanvasExamples(): readonly DomainCanvasExampleDescriptor[] {
   const seen = new Set<string>();
   const examples: DomainCanvasExampleDescriptor[] = [];

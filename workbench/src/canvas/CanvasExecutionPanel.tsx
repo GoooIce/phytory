@@ -80,11 +80,12 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
     return (projectId && selectedId ? useCanvasExecutions.getState().views[executionKey(projectId, selectedId)]?.execution : undefined)
       ?.attemptId ?? node?.data.canvasExecution?.attemptId ?? null;
   };
-  const ownsAttempt = (expected = attemptId) => {
+  const matchesLiveAttempt = (expected = attemptId) => {
     const canvas = useWorkbench.getState();
-    return mounted.current && panelOwner === JSON.stringify([canvas.source, canvas.projectId, canvas.selectedId, canvas.switchingProject, canvas.readOnly])
+    return panelOwner === JSON.stringify([canvas.source, canvas.projectId, canvas.selectedId, canvas.switchingProject, canvas.readOnly])
       && canvas.nodes.some(item => item.id === selectedId) && currentAttempt() === expected;
   };
+  const ownsAttempt = (expected = attemptId) => mounted.current && matchesLiveAttempt(expected);
   // Async failures from a departed panel/attempt never become the new one's
   // message. Synchronous recovery callers keep the existing setError API.
   const setError = (message: string | null, expected = attemptId) => {
@@ -151,7 +152,7 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
     const now = useCanvasExecutions.getState().views[executionKey(projectId, node.id)];
     const result = resolveResearchRecord(target, execution, now, current);
     if (result.ok) current.focusNode(result.nodeId, { savedEvidence: true });
-    else setError(result.message);
+    else if (matchesLiveAttempt(attemptId)) setFailure({ attemptId, message: result.message });
   };
   const revision = draft.researchRevision;
   const previousView = revision ? views[executionKey(revision.projectId, revision.nodeId)] : undefined;

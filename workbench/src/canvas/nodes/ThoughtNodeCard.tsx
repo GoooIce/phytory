@@ -851,7 +851,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
         open={fullscreen}
         title={question || finding || KIND_LABEL.thought}
         root={fullscreenRoot}
-        returnFocusTo={fullscreenTriggerRef.current}
+        returnFocusTo={fullscreenTriggerRef}
         onClose={() => setFullscreen(false)}
       >
         <div className="wb-node-body">

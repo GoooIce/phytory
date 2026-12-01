@@ -1,5 +1,12 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
+
+export type FocusReturnTarget = HTMLElement | RefObject<HTMLElement | null> | null | undefined;
+
+export function resolveFocusReturnTarget(target: FocusReturnTarget): HTMLElement | null {
+  if (!target) return null;
+  return 'current' in target ? target.current : target;
+}
 
 /** Unified prototype fullscreen <dialog> surface (bc) usable by all canvas cards. */
 export function CardFullscreenModal({
@@ -14,7 +21,7 @@ export function CardFullscreenModal({
   title: string;
   root: ShadowRoot | Document | null;
   onClose: () => void;
-  returnFocusTo?: HTMLElement | null;
+  returnFocusTo?: FocusReturnTarget;
   children: ReactNode;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -27,8 +34,9 @@ export function CardFullscreenModal({
     }
     return () => {
       if (dialog.open) dialog.close();
-      if (returnFocusTo && returnFocusTo.isConnected) {
-        requestAnimationFrame(() => returnFocusTo.focus({ preventScroll: true }));
+      const focusTarget = resolveFocusReturnTarget(returnFocusTo);
+      if (focusTarget && focusTarget.isConnected) {
+        requestAnimationFrame(() => focusTarget.focus({ preventScroll: true }));
       }
     };
   }, [open, returnFocusTo]);

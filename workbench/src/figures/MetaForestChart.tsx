@@ -2,7 +2,7 @@
  * `MetaForestChart` — CopilotKit-registered Meta-analysis & stratified regression
  * forest plot component (ADR 0036).
  */
-import { useMemo, useRef, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import {
   validateAnalysisChart,
   type AnalysisChartPayload,
@@ -52,7 +52,7 @@ export function MetaForestChart({
     () => externalValidation ?? validateAnalysisChart(payload),
     [externalValidation, payload],
   );
-  const svgRef = useRef<SVGSVGElement | null>(null);
+  const [svgEl, setSvgEl] = useState<SVGSVGElement | null>(null);
   const compact = variant === 'compact';
 
   const validModel = validation.ok
@@ -128,7 +128,7 @@ export function MetaForestChart({
 
       <div className="wb-ac-stage">
         <svg
-          ref={svgRef}
+          ref={!compact && exportSlot ? setSvgEl : undefined}
           className="wb-meta-svg"
           viewBox={`0 0 ${layout.width} ${layout.height}`}
           role="img"
@@ -233,7 +233,7 @@ export function MetaForestChart({
         <div className="wb-ac-export-row">
           {exportSlot({
             payload: chart,
-            getSvgElement: () => svgRef.current,
+            getSvgElement: () => svgEl,
             getCanvasElement: () => null,
           })}
         </div>

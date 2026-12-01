@@ -12,6 +12,7 @@ import { getCorpora } from './lib/corpus.ts';
 import {
   getDomainLedgerRoutes,
   hydrateDomainExtensionsFromHost,
+  resolveLedgerTabRoute,
   useDomainExtensions,
   type DomainLedgerRouteDescriptor,
 } from './lib/domain-extensions.ts';
@@ -153,12 +154,13 @@ export function WorkbenchApp() {
     [domainLedgerRoutes, readOnly],
   );
   const activePrimary = primaryOfRoute(route);
-  const lastLedgerRouteRef = useRef<string>('');
-  if (visibleLedgerRoutes.some((item) => item.id === route)) {
-    lastLedgerRouteRef.current = route;
-  } else if (visibleLedgerRoutes.length > 0 && !visibleLedgerRoutes.some((item) => item.id === lastLedgerRouteRef.current)) {
-    lastLedgerRouteRef.current = String(visibleLedgerRoutes[0].id);
-  }
+  const [lastLedgerRoute, setLastLedgerRoute] = useState<string>('');
+  const targetLedgerRoute = resolveLedgerTabRoute(route, visibleLedgerRoutes, lastLedgerRoute);
+  useEffect(() => {
+    if (visibleLedgerRoutes.some((item) => item.id === route)) {
+      setLastLedgerRoute(route);
+    }
+  }, [route, visibleLedgerRoutes]);
   const visiblePrimaryTabs: PrimaryTab[] = useMemo(() => {
     const tabs: PrimaryTab[] = ['canvas'];
     if (visibleLedgerRoutes.length > 0) tabs.push('ledger');
@@ -282,7 +284,7 @@ export function WorkbenchApp() {
               ? 'canvas'
               : item === 'aux'
                 ? 'aux'
-                : (lastLedgerRouteRef.current as WorkbenchRoute);
+                : (targetLedgerRoute as WorkbenchRoute);
             return (
               <button
                 key={item}

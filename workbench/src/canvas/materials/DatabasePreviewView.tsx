@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CanvasMaterialPreview } from '../../lib/canvas-material-import.ts';
 import { inheritedCanvasWorkspace } from '../../lib/canvas-workspace-selection.ts';
 import {
@@ -86,7 +86,9 @@ export function DatabasePreviewView(props: MaterialPreviewProps) {
   const [retryNonce, setRetryNonce] = useState(0);
   const lastProbeKeyRef = useRef<string | null>(null);
   const cachedMetaRef = useRef<DatabaseSummaryMeta | undefined>(cachedMeta);
-  cachedMetaRef.current = cachedMeta;
+  useLayoutEffect(() => {
+    cachedMetaRef.current = cachedMeta;
+  }, [cachedMeta]);
 
   useEffect(() => {
     setMeta(cachedMeta ?? null);

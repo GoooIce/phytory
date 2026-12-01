@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { canonicalJson } from '../lib/evidence/audit.ts';
 import { relationIndexForLocation } from '../lib/evidence/anatomy.ts';
 import { normalizeEvidenceRecord } from '../lib/evidence/record.ts';
@@ -6,6 +6,20 @@ import type { EvidenceRecord } from '../lib/evidence/types.ts';
 
 type Location = Parameters<typeof relationIndexForLocation>[1];
 type Choice = { owner: string | null; index: number | undefined };
+
+export interface AppliedRelationLocation<L = unknown> {
+  owner: string;
+  location: L;
+}
+
+export function isIncomingDirectedRelation<L>(
+  directed: number | undefined,
+  applied: AppliedRelationLocation<L> | null,
+  readerOwner: string,
+  locatedRow: L,
+): boolean {
+  return directed !== undefined && (applied?.owner !== readerOwner || applied?.location !== locatedRow);
+}
 const CurrentRelationReading = createContext<{
   owner: string | null; index: number | undefined; choose: (index: number) => void;
 } | null>(null);
@@ -55,16 +69,17 @@ export function useCurrentRelationReading(record: EvidenceRecord, options: {
     else setLocal({ owner: readerOwner, index });
   }, [sharesCanvas, sharedChoose, readerOwner]);
   const directed = record.kind === 'entity_relations' ? relationIndexForLocation(record, locatedRow) : undefined;
-  const applied = useRef<{ owner: string; location: Location } | null>(null);
-  const incoming = directed !== undefined && (applied.current?.owner !== readerOwner || applied.current?.location !== locatedRow);
+  const [applied, setApplied] = useState<AppliedRelationLocation<Location> | null>(null);
+  const locationChanged = applied?.owner !== readerOwner || applied?.location !== locatedRow;
+  const incoming = isIncomingDirectedRelation(directed, applied, readerOwner, locatedRow);
   // A newly directed row wins over a previous generic choice. Publish it to
   // the card in the same layout commit; subsequent native row clicks are new
   // reading intents, rather than being undone by an unchanged locator prop.
   useLayoutEffect(() => {
-    const changed = applied.current?.owner !== readerOwner || applied.current?.location !== locatedRow;
-    applied.current = { owner: readerOwner, location: locatedRow };
-    if (changed && directed !== undefined) choose(directed);
-  }, [readerOwner, locatedRow, directed, choose]);
+    if (!locationChanged) return;
+    setApplied({ owner: readerOwner, location: locatedRow });
+    if (directed !== undefined) choose(directed);
+  }, [locationChanged, readerOwner, locatedRow, directed, choose]);
   const index = incoming ? directed : sharesCanvas ? shared!.index : local.owner === readerOwner ? local.index : undefined;
   return { index, choose, readerOwner, shared: sharesCanvas };
 }

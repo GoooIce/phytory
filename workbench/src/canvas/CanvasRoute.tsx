@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   Background,
   BackgroundVariant,
@@ -388,6 +388,12 @@ function CanvasSurface() {
   const updateNodeInternals = useUpdateNodeInternals();
   const wrapperRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
+  const [canvasRoot, setCanvasRoot] = useState<ShadowRoot | Document | null>(null);
+  const setCanvasNode = useCallback((node: HTMLDivElement | null) => {
+    canvasRef.current = node;
+    const next = (node?.getRootNode() as ShadowRoot | Document | null) ?? null;
+    setCanvasRoot((prev) => (prev === next ? prev : next));
+  }, []);
   const bodyRef = useRef<HTMLDivElement>(null);
   const measuredSizesRef = useRef<Map<string, { width: number; height: number }>>(new Map());
   const liveTierRef = useRef<ZoomTier>(tier);
@@ -430,6 +436,11 @@ function CanvasSurface() {
   const [composerEntry, setComposerEntry] = useState<CanvasComposerEntry | null>(null);
   const [importPrompt, setImportPrompt] = useState<{ position: { x: number; y: number } } | null>(null);
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
+  useLayoutEffect(() => {
+    if (!importPrompt && !quickSearchOpen) return;
+    const next = (canvasRef.current?.getRootNode() as ShadowRoot | Document | null) ?? null;
+    if (next) setCanvasRoot((prev) => (prev === next ? prev : next));
+  }, [importPrompt, quickSearchOpen]);
   const [fileDragOver, setFileDragOver] = useState(false);
   const [lineageActive, setLineageActive] = useState(false);
   const [expandedFoldIds, setExpandedFoldIds] = useState<Set<string>>(() => new Set());
@@ -1307,7 +1318,7 @@ function CanvasSurface() {
   return (
     <CanvasDraftActions.Provider value={openResearchComposer}>
     <div
-      ref={canvasRef}
+      ref={setCanvasNode}
       className="wb-canvas"
       data-workbench-canvas=""
       data-workbench-camera={cameraReady ? 'ready' : 'pending'}
@@ -1732,12 +1743,12 @@ function CanvasSurface() {
       <CanvasImportDialog
         open={importPrompt !== null}
         position={importPrompt?.position ?? { x: 160, y: 120 }}
-        root={(canvasRef.current?.getRootNode() as ShadowRoot | Document | null) ?? null}
+        root={canvasRoot}
         onClose={() => setImportPrompt(null)}
       />
       <CanvasQuickSearch
         open={quickSearchOpen}
-        root={(canvasRef.current?.getRootNode() as ShadowRoot | Document | null) ?? null}
+        root={canvasRoot}
         onClose={() => setQuickSearchOpen(false)}
         onNewNode={() => launchInlineNode()}
         onImport={() => setImportPrompt({ position: { x: 160, y: 120 } })}
