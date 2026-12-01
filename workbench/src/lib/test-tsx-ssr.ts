@@ -1,26 +1,37 @@
 import { build } from 'esbuild';
+import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const DEFAULT_RESOLVE_DIR = dirname(fileURLToPath(import.meta.url));
 
 /**
  * Compile and load an inline TSX harness module for Node SSR unit tests.
  *
+ * Defaults `resolveDir` to `workbench/src/lib` via `import.meta.url` so tests
+ * pass identically from both repo root and `npm --prefix workbench test`.
  * Handles Vite `?inline` CSS imports and installs a minimal `HTMLElement`
  * global stub when absent in Node. Call `dispose()` in `after(...)`.
  */
 export async function loadTsxHarness<T extends Record<string, unknown>>({
   contents,
-  resolveDir,
+  resolveDir = DEFAULT_RESOLVE_DIR,
   sourcefile = 'tsx-harness.tsx',
   prefix = 'phytory-tsx-harness-',
 }: {
   contents: string;
-  resolveDir: string;
+  resolveDir?: string;
   sourcefile?: string;
   prefix?: string;
 }): Promise<{ exports: T; dispose: () => Promise<void> }> {
+  if (!existsSync(resolveDir)) {
+    throw new Error(
+      `loadTsxHarness resolveDir does not exist: ${resolveDir}. Derive resolveDir from import.meta.url (or omit it to default to workbench/src/lib) instead of process.cwd().`,
+    );
+  }
   const directory = await mkdtemp(join(tmpdir(), prefix));
   const htmlElement = Object.getOwnPropertyDescriptor(globalThis, 'HTMLElement');
   const documentCtor = Object.getOwnPropertyDescriptor(globalThis, 'Document');

@@ -29,7 +29,7 @@ const SUB_10PX_FONT_RE = /\btext-\[([0-9]+(?:\.[0-9]+)?)px\]/g;
 
 // Known purple / indigo / violet / fuchsia / magenta / neon hex literals banned by .stitch/DESIGN.md §2 & §7.
 const FORBIDDEN_HEX_RE =
-  /#(?:7c3aed|8b5cf6|a855f7|9333ea|6d28d9|5b21b6|4c1d95|c084fc|d8b4fe|a78bfa|c4b5fd|e879f9|d946ef|c026d3|a21caf|6366f1|4f46e5|4338ca|3730a3|818cf8|a5b4fc|5b4ce2|4d3ed1|eeebf2|efedf5|ff00ff|00ff00|00ffff|39ff14)\b/gi;
+  /#(?:7c3aed|8b5cf6|a855f7|9333ea|6d28d9|5b21b6|4c1d95|c084fc|d8b4fe|a78bfa|c4b5fd|e879f9|d946ef|c026d3|a21caf|6366f1|4f46e5|4338ca|3730a3|818cf8|a5b4fc|5b4ce2|4d3ed1|eeebf2|efedf5|f5f3ff|e9d5ff|ddd6fe|ff00ff|00ff00|00ffff|39ff14)\b/gi;
 
 const ALLOWED_TRANSITION_PROPS = new Set([
   'none',
@@ -136,10 +136,12 @@ function scanFile(root, absFile, violations) {
       }
     }
 
-    // 2. Banned purple / indigo / violet / fuchsia / neon hexes on UI stylesheets & shell HTML
+    // 2. Banned purple / indigo / violet / fuchsia / neon hexes on UI stylesheets, shell HTML, dsh chrome, and JSX inline styles
     const isUiStyleSurface =
       relFile.startsWith('workbench/src/styles/')
-      || relFile.startsWith('apps/desktop/shell/');
+      || relFile.startsWith('apps/desktop/shell/')
+      || isDshClient
+      || (relFile.endsWith('.tsx') && /\bstyle=\{\{/.test(line));
     if (isUiStyleSurface) {
       FORBIDDEN_HEX_RE.lastIndex = 0;
       const hexMatch = FORBIDDEN_HEX_RE.exec(line);

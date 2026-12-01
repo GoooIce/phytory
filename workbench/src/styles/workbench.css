@@ -1649,6 +1649,30 @@
     @apply grid gap-1.5 rounded-[var(--radius-control)] border border-status-danger/25 bg-status-danger-tint px-2.5 py-2 text-[12.5px] leading-relaxed text-status-danger;
   }
 
+  .wb-dsh-running-hint {
+    @apply my-1.5 flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint px-2 py-1.5 text-[12px] leading-snug text-botanical;
+  }
+
+  .wb-dsh-running-hint-text {
+    @apply min-w-0 flex-1;
+  }
+
+  .wb-drawer-running-box {
+    @apply grid gap-1.5 rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint px-2.5 py-2 text-[12.5px] leading-relaxed text-botanical;
+  }
+
+  .wb-drawer-running-head {
+    @apply flex flex-wrap items-center justify-between gap-x-2 gap-y-1;
+  }
+
+  .wb-drawer-running-title {
+    @apply whitespace-nowrap;
+  }
+
+  .wb-drawer-running-model {
+    @apply break-all;
+  }
+
   .wb-drawer-error-model {
     @apply ml-2;
   }

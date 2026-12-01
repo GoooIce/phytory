@@ -619,9 +619,8 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   role="status"
                   className="wb-dsh-running-hint nodrag nopan"
                   data-dsh-running-hint=""
-                  style={{ margin: '6px 0 4px', padding: '5px 8px', borderRadius: 7, background: '#f5f3ff', border: '1px solid #e9d5ff', color: '#5b21b6', fontSize: 12, lineHeight: 1.4, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}
                 >
-                  <span style={{ minWidth: 0, flex: 1 }}>{data.summary || '正在调用模型与工具，请稍候…'}</span>
+                  <span className="wb-dsh-running-hint-text">{data.summary || '正在调用模型与工具，请稍候…'}</span>
                   {!readOnly && data.dshSessionId ? (
                     <button
                       type="button"

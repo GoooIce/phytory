@@ -47,6 +47,7 @@ test('flags sub-10px arbitrary font classes, forbidden purple/neon hexes, and di
       'workbench/src/canvas/Widget.tsx': [
         'export const A = () => <span className="text-[8px]" />;',
         'export const B = () => <span className="text-[11px]" />; // design-token-ignore',
+        'export const C = () => <div style={{ background: "#f5f3ff", color: "#5b21b6" }} />;',
       ].join('\n'),
       'apps/desktop/shell/loading.html': '<style>.accent { color: #5b4ce2; }</style>\n',
       'workbench/src/canvas/Widget.test.tsx': 'export const fixture = "text-[8px] #7c3aed";\n',
@@ -59,6 +60,7 @@ test('flags sub-10px arbitrary font classes, forbidden purple/neon hexes, and di
         'apps/desktop/shell/loading.html:1:design-forbidden-purple-neon',
         'workbench/dsh/client.js:1:design-transition-allowlist',
         'workbench/src/canvas/Widget.tsx:1:design-sub-10px-font',
+        'workbench/src/canvas/Widget.tsx:3:design-forbidden-purple-neon',
         'workbench/src/styles/workbench.css:1:design-sub-10px-font',
         'workbench/src/styles/workbench.css:1:design-sub-10px-font',
         'workbench/src/styles/workbench.css:2:design-forbidden-purple-neon',

@@ -4,13 +4,17 @@ Reference for live browser verification of Phytory UI changes (`workbench/src/`,
 
 ## 1. Launch an isolated local server
 
-Use an ephemeral port, `--dsh-home`, and `--state-dir` so verification never mutates user workspaces:
+Use an ephemeral port, `--dsh-home`, and `--state-dir` so verification never mutates user workspaces.
+
+Build the workbench bundle first (`npm --prefix workbench run build`), then start the launcher directly with `rtk bypass` and unbuffered Python stdout so the startup URL (including its `?token=...` auth query) prints immediately instead of being buffered by `rtk` or delayed behind a rebuild:
 
 ```bash
-make web-isolated PORT=3089
+rtk bypass .venv/bin/python -u -m pipeline.workbench_launcher --port 3089 --dsh-home /tmp/phytory-verify-3089-dsh --state-dir /tmp/phytory-verify-3089-state
 ```
 
-Run it as a background daemon (`WaitMsBeforeAsync: 500`, `IsDaemon: true`), wait until `http://127.0.0.1:3089` responds, and stop the task when finished (`rm -rf /tmp/phytory-verify-3089-dsh /tmp/phytory-verify-3089-state`).
+Run it as a background daemon (`WaitMsBeforeAsync: 3000`, `IsDaemon: true`), read the printed `dsh web: http://127.0.0.1:3089/?token=...` URL from the daemon log, and navigate `ego-browser` to that exact tokenized URL. (`make web-isolated PORT=3089` runs the same launcher after `workbench-build` for manual interactive use.) Stop the daemon and run `rm -rf /tmp/phytory-verify-3089-dsh /tmp/phytory-verify-3089-state` when finished.
+
+Note: `ego-browser` exposes its own compact API (run `ego-browser skill` first) — it is not Playwright, so avoid Playwright-only methods such as `page.setViewportSize()` or `page.locator()`.
 
 ## 2. Query inside the Phytory Shadow Root
 

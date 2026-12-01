@@ -461,11 +461,11 @@ export function CanvasRightDrawer({
               <section
                 role="status"
                 data-drawer-dsh-running=""
-                style={{ padding: '8px 10px', borderRadius: 8, background: '#f5f3ff', border: '1px solid #ddd6fe', color: '#4c1d95', fontSize: 12.5, lineHeight: 1.5, display: 'grid', gap: 6 }}
+                className="wb-drawer-running-box"
               >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '4px 8px' }}>
-                  <strong style={{ whiteSpace: 'nowrap' }}>{node.data.dshTurnState === 'waiting' ? '等待确认或补充' : 'dsh 正在运行'}</strong>
-                  {node.data.dshModel ? <span style={{ color: '#6b7280', fontSize: 11.5, wordBreak: 'break-all' }}>{node.data.dshModel}</span> : null}
+                <div className="wb-drawer-running-head">
+                  <strong className="wb-drawer-running-title">{node.data.dshTurnState === 'waiting' ? '等待确认或补充' : 'dsh 正在运行'}</strong>
+                  {node.data.dshModel ? <span className="wb-drawer-meta-muted wb-drawer-running-model">{node.data.dshModel}</span> : null}
                 </div>
                 <div>{node.data.summary || '正在调用模型与工具，请稍候…'}</div>
                 {toolTrail.length > 0 ? (
