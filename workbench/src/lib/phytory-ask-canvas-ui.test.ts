@@ -1,0 +1,530 @@
+import assert from 'node:assert/strict';
+import test, { after } from 'node:test';
+import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { loadTsxHarness } from './test-tsx-ssr.ts';
+import { validatePhytoryRoutePayload } from '../../../packages/workbench-protocols/src/phytory-route-contract.mjs';
+import { NODE_WIDTH } from './graph.ts';
+import { workItemNodeId } from './phytory-projection.ts';
+
+const resolveDir = dirname(fileURLToPath(import.meta.url));
+
+type AskCanvasUiHarness = Record<string, unknown> & {
+  renderBlankThoughtDraftInput: () => { nodeId: string; html: string };
+  renderRouterCard: (nodeId: string, card: unknown, variant?: 'compact' | 'drawer') => string;
+  runRouterEntryClick: (input: {
+    nodeId: string;
+    entry: unknown;
+    workspaceId: string | null;
+    initialized: boolean;
+    workItems?: unknown[];
+  }) => Promise<{
+    workspaceInitPrompt: {
+      command: string;
+      reason: string;
+      pendingText?: string;
+      sourceNodeId?: string;
+    } | null;
+    nodeCount: number;
+    edgeCount: number;
+    spawnedNode: {
+      id: string;
+      x: number;
+      y: number;
+      kind: string;
+      question: string;
+      topic: string;
+      draftSkill?: string;
+      branchDraftText?: string;
+      workspaceId?: string;
+    } | null;
+    addedEdge: {
+      source: string;
+      target: string;
+      edgeRole?: string;
+    } | null;
+    selectedId: string | null;
+    focusRequest: { id: string; draftInput?: boolean } | null;
+  }>;
+  cleanupStore: () => void;
+};
+
+let disposeHarness: (() => Promise<void>) | undefined;
+after(async () => {
+  try {
+    const harness = await harnessPromise;
+    harness.cleanupStore();
+  } catch {
+    /* ignore cleanup failure if harness failed to load */
+  }
+  await disposeHarness?.();
+});
+
+const harnessPromise = loadTsxHarness<AskCanvasUiHarness>({
+  resolveDir,
+  prefix: 'phytory-ask-canvas-ui-',
+  contents: `
+    import React from 'react';
+    import { renderToStaticMarkup } from 'react-dom/server';
+    import { PhytoryRouterCard, activatePhytoryRouteEntry } from '../canvas/PhytoryRouterCard.tsx';
+    import { ResearchCanvasDraftInput } from '../canvas/ResearchCanvasDraftInput.tsx';
+    import { useWorkbench } from '../store.ts';
+    import { openThoughtDraft } from './canvas-branch-references.ts';
+    import { emptyHistory } from './history.ts';
+
+    function makeSourceNode(id = 'thought-root') {
+      return {
+        id,
+        position: { x: 120, y: 160 },
+        data: {
+          kind: 'thought',
+          question: '/ask-phytory 我目前还不确定应该开启探索地图还是先查文献',
+          response: '已生成路由推荐卡',
+          summary: '',
+          topic: '/ask-phytory',
+          branchContext: '',
+          instruction: '',
+          linkTitle: '',
+          linkUrl: '',
+          attachmentNames: [],
+          tokenCount: 40,
+          highlightCount: 0,
+          isRoot: true,
+          isBranch: false,
+          isEvaluator: false,
+          isCollapsed: false,
+          archived: false,
+          frameColor: 'gray',
+          frameCarry: true,
+          evidence: null,
+          evidenceSummary: '',
+          createdAt: '2026-12-01T00:00:00Z',
+          modifiedAt: '2026-12-01T00:00:00Z',
+        },
+      };
+    }
+
+    export function cleanupStore() {
+      for (const toast of useWorkbench.getState().toasts) {
+        useWorkbench.getState().dismissToast(toast.id);
+      }
+      useWorkbench.setState({
+        workspaceInitPrompt: null,
+        nodes: [],
+        edges: [],
+        selectedId: null,
+        selectedIds: [],
+        focusRequest: null,
+      });
+    }
+
+    export function renderBlankThoughtDraftInput() {
+      useWorkbench.setState({
+        ready: true,
+        source: 'project',
+        projectId: 'proj-draft-placeholder',
+        projectName: '草稿测试画布',
+        readOnly: false,
+        presentation: false,
+        switchingProject: false,
+        phytoryWorkspaceId: null,
+        phytorySnapshot: null,
+        nodes: [],
+        edges: [],
+        selectedId: null,
+        selectedIds: [],
+        focusRequest: null,
+        history: emptyHistory(),
+      });
+      const nodeId = openThoughtDraft();
+      const created = useWorkbench.getState();
+      const init = useWorkbench.getInitialState();
+      const prevInit = {
+        ready: init.ready,
+        source: init.source,
+        projectId: init.projectId,
+        nodes: init.nodes,
+        edges: init.edges,
+        selectedId: init.selectedId,
+        focusRequest: init.focusRequest,
+      };
+      try {
+        Object.assign(init, {
+          ready: created.ready,
+          source: created.source,
+          projectId: created.projectId,
+          nodes: created.nodes,
+          edges: created.edges,
+          selectedId: created.selectedId,
+          focusRequest: created.focusRequest,
+        });
+        const html = renderToStaticMarkup(
+          React.createElement(ResearchCanvasDraftInput, { nodeId }),
+        );
+        return { nodeId, html };
+      } finally {
+        Object.assign(init, prevInit);
+      }
+    }
+
+    export function renderRouterCard(nodeId, card, variant = 'compact') {
+      useWorkbench.setState({
+        ready: true,
+        source: 'project',
+        projectId: 'proj-ask-ui',
+        projectName: '路由测试画布',
+        readOnly: false,
+        presentation: false,
+        switchingProject: false,
+        nodes: [makeSourceNode(nodeId)],
+        edges: [],
+        history: emptyHistory(),
+      });
+      return renderToStaticMarkup(
+        React.createElement(PhytoryRouterCard, {
+          nodeId,
+          card,
+          variant,
+        }),
+      );
+    }
+
+    export async function runRouterEntryClick({ nodeId, entry, workspaceId, initialized, workItems = [] }) {
+      const source = makeSourceNode(nodeId);
+      const projectedNodes = workItems.map((item, idx) => ({
+        id: 'work-item:' + item.id,
+        position: { x: 700, y: 120 + idx * 380 },
+        data: {
+          kind: 'work-item',
+          question: item.title,
+          response: '',
+          summary: '',
+          topic: '',
+          branchContext: '',
+          instruction: '',
+          linkTitle: '',
+          linkUrl: '',
+          attachmentNames: [],
+          tokenCount: 0,
+          highlightCount: 0,
+          isRoot: false,
+          isBranch: false,
+          isEvaluator: false,
+          isCollapsed: false,
+          archived: false,
+          frameColor: 'gray',
+          frameCarry: true,
+          evidence: null,
+          evidenceSummary: '',
+          workItemId: item.id,
+          workItemProjection: {
+            item,
+            blockers: [],
+            isFrontier: true,
+            isAttention: false,
+            activeLease: null,
+            isRecoverable: false,
+            linkedArtifacts: [],
+          },
+        },
+      }));
+      const snapshot = workspaceId
+        ? {
+            schemaVersion: 1,
+            workspaceId,
+            workspacePath: '/tmp/' + workspaceId,
+            initialized,
+            isGitRepo: true,
+            gitHead: 'abc1234',
+            hasGlossary: initialized,
+            hasAdrDir: initialized,
+            revision: 1,
+            workItems,
+            frontierIds: [],
+            attentionIds: [],
+            recoverableIds: [],
+            blockedMap: {},
+            activeLeases: {},
+            artifacts: [],
+            parseErrors: [],
+          }
+        : null;
+
+      useWorkbench.setState({
+        ready: true,
+        source: 'project',
+        projectId: 'proj-ask-ui',
+        projectName: '路由测试画布',
+        readOnly: false,
+        presentation: false,
+        switchingProject: false,
+        phytoryWorkspaceId: workspaceId,
+        phytorySnapshot: snapshot,
+        workspaceInitPrompt: null,
+        nodes: [source, ...projectedNodes],
+        edges: [],
+        selectedId: nodeId,
+        selectedIds: [nodeId],
+        focusRequest: null,
+        history: emptyHistory(),
+      });
+
+      const beforeNodeIds = new Set(useWorkbench.getState().nodes.map((n) => n.id));
+      const beforeEdgeIds = new Set(useWorkbench.getState().edges.map((e) => e.id));
+
+      await activatePhytoryRouteEntry(nodeId, entry);
+
+      const after = useWorkbench.getState();
+      const spawned = after.nodes.find((n) => !beforeNodeIds.has(n.id)) ?? null;
+      const addedEdge = after.edges.find((e) => !beforeEdgeIds.has(e.id)) ?? null;
+
+      for (const toast of after.toasts) {
+        after.dismissToast(toast.id);
+      }
+
+      return {
+        workspaceInitPrompt: after.workspaceInitPrompt,
+        nodeCount: after.nodes.length,
+        edgeCount: after.edges.length,
+        spawnedNode: spawned
+          ? {
+              id: spawned.id,
+              x: spawned.position.x,
+              y: spawned.position.y,
+              kind: spawned.data.kind,
+              question: spawned.data.question,
+              topic: spawned.data.topic,
+              draftSkill: spawned.data.draftSkill,
+              branchDraftText: spawned.data.questionDraft?.branchDraftText,
+              workspaceId: spawned.data.questionDraft?.workspaceId,
+            }
+          : null,
+        addedEdge: addedEdge
+          ? {
+              source: addedEdge.source,
+              target: addedEdge.target,
+              edgeRole: addedEdge.data.edgeRole,
+            }
+          : null,
+        selectedId: after.selectedId,
+        focusRequest: after.focusRequest
+          ? { id: after.focusRequest.id, draftInput: after.focusRequest.draftInput }
+          : null,
+      };
+    }
+  `,
+}).then((loaded) => {
+  disposeHarness = loaded.dispose;
+  return loaded.exports;
+});
+
+const SAMPLE_CARD = validatePhytoryRoutePayload({
+  schema_version: 'phytory-route/1',
+  summary: '开放课题适合新建探索地图；若只想先做只读背景调研或压力测试，可直接派生右侧思维节点。',
+  entries: [
+    {
+      skill: 'wayfinder',
+      label: '开启大课题探索地图',
+      role: 'methodology',
+      actionKind: 'work-item',
+      workItemKind: 'effort',
+      suggestedTitle: '多模态归一化探索地图',
+      prefillPrompt: '拆解待决策问题与未知雾区。',
+      contextPointers: [{ label: '当前节点', ref: 'thought-root', kind: 'node' }],
+      rationale: '跨会话多子问题需沉淀为探索地图与决策票。',
+    },
+    {
+      skill: 'lit-review',
+      label: '派生文献综述卡',
+      role: 'research-action',
+      actionKind: 'research-thought',
+      prefillPrompt: '先检索近三年相关方法文献并形成对比表。',
+      contextPointers: [{ label: '来源思考', ref: 'thought-root', kind: 'node' }],
+      rationale: '文献调研属于非真源科研专项，直接在思维节点推进即可。',
+    },
+    {
+      skill: 'grill-me',
+      label: '轻量方案压力测试',
+      role: 'methodology',
+      actionKind: 'methodology-thought',
+      prefillPrompt: '对当前初步假设做三轮边界追问。',
+      contextPointers: [],
+      rationale: '无需写盘即可先做思路压力测试。',
+    },
+  ],
+  disambiguation: {
+    comparedSkills: ['wayfinder', 'grill-with-docs'],
+    note: '跨多会话、需拆子问题的课题用 /wayfinder；单会话能定稿时用 /grill-with-docs。',
+  },
+});
+
+test('PhytoryRouterCard renders valid phytory-route/1 payload with Push Right vs work-item contract', async () => {
+  const harness = await harnessPromise;
+  const html = harness.renderRouterCard('thought-root', SAMPLE_CARD);
+
+  assert.match(html, /data-phytory-route-card="thought-root"/);
+  assert.match(html, /\/ask-phytory 直达入口/);
+  assert.match(html, /3 个推荐方向/);
+
+  assert.match(html, /data-route-entry="wayfinder"[^>]*data-route-action-kind="work-item"/);
+  assert.match(html, /class="wb-toolbar-btn wb-toolbar-btn--primary"[^>]*data-route-trigger="wayfinder"[^>]*>开启大课题探索地图</);
+
+  assert.match(html, /data-route-entry="lit-review"[^>]*data-route-action-kind="research-thought"/);
+  assert.match(html, /class="wb-toolbar-btn "[^>]*data-route-trigger="lit-review"[^>]*>派生文献综述卡</);
+
+  assert.match(html, /data-route-entry="grill-me"[^>]*data-route-action-kind="methodology-thought"/);
+  assert.match(html, /class="wb-toolbar-btn "[^>]*data-route-trigger="grill-me"[^>]*>轻量方案压力测试</);
+
+  assert.match(html, /data-route-context-pointer="thought-root"/);
+  assert.match(html, /data-route-disambiguation=""/);
+  assert.match(html, /辨析 \/wayfinder 与 \/grill-with-docs/);
+});
+
+test('PhytoryRouterCard Push Right gates work-item on unbound/uninitialized canvas and spawns right Thought Node for non-work-item entries', async () => {
+  const harness = await harnessPromise;
+  const wayfinderEntry = SAMPLE_CARD.entries[0];
+  const litReviewEntry = SAMPLE_CARD.entries[1];
+  const grillMeEntry = SAMPLE_CARD.entries[2];
+  const triageEntry = validatePhytoryRoutePayload({
+    schema_version: 'phytory-route/1',
+    summary: '先录入接诊单查重。',
+    entries: [{
+      skill: 'triage',
+      label: '新建接诊单',
+      role: 'methodology',
+      actionKind: 'work-item',
+      workItemKind: 'triage',
+      prefillPrompt: '先对外部反馈做三分类查重。',
+      contextPointers: [],
+      rationale: '需写入接诊单真源。',
+    }],
+  }).entries[0];
+
+  // 1. Unbound workspace + work-item entry -> opens workspaceInitPrompt without spawning node
+  const unboundWork = await harness.runRouterEntryClick({
+    nodeId: 'thought-root',
+    entry: wayfinderEntry,
+    workspaceId: null,
+    initialized: false,
+  });
+  assert.equal(unboundWork.workspaceInitPrompt?.command, '/wayfinder');
+  assert.equal(unboundWork.workspaceInitPrompt?.sourceNodeId, 'thought-root');
+  assert.equal(unboundWork.workspaceInitPrompt?.pendingText, `/wayfinder ${wayfinderEntry.prefillPrompt}`);
+  assert.match(unboundWork.workspaceInitPrompt?.reason ?? '', /绑定本地工作区/);
+  assert.equal(unboundWork.nodeCount, 1);
+  assert.equal(unboundWork.edgeCount, 0);
+
+  // 2. Unbound workspace + research-thought entry -> spawns prefilled right Thought Node, never opens init prompt
+  const unboundThought = await harness.runRouterEntryClick({
+    nodeId: 'thought-root',
+    entry: litReviewEntry,
+    workspaceId: null,
+    initialized: false,
+  });
+  assert.equal(unboundThought.workspaceInitPrompt, null);
+  assert.equal(unboundThought.nodeCount, 2);
+  assert.equal(unboundThought.edgeCount, 1);
+  assert.ok(unboundThought.spawnedNode);
+  assert.equal(unboundThought.spawnedNode.x, 120 + NODE_WIDTH + 96);
+  assert.equal(unboundThought.spawnedNode.kind, 'thought');
+  assert.equal(unboundThought.spawnedNode.topic, '/lit-review');
+  assert.equal(unboundThought.spawnedNode.draftSkill, 'lit-review');
+  assert.match(unboundThought.spawnedNode.question, /^\/lit-review 先检索近三年相关方法文献/);
+  assert.match(unboundThought.spawnedNode.question, /上下文指针：来源思考 \(thought-root\)/);
+  assert.equal(unboundThought.spawnedNode.branchDraftText, unboundThought.spawnedNode.question);
+  assert.deepEqual(unboundThought.addedEdge, {
+    source: 'thought-root',
+    target: unboundThought.spawnedNode.id,
+    edgeRole: 'thought',
+  });
+  assert.equal(unboundThought.selectedId, unboundThought.spawnedNode.id);
+  assert.deepEqual(unboundThought.focusRequest, {
+    id: unboundThought.spawnedNode.id,
+    draftInput: true,
+  });
+
+  // 3. Bound-uninitialized workspace + work-item entry -> opens workspaceInitPrompt for `.phytory/` init
+  const uninitWork = await harness.runRouterEntryClick({
+    nodeId: 'thought-root',
+    entry: triageEntry,
+    workspaceId: 'ws-1',
+    initialized: false,
+  });
+  assert.equal(uninitWork.workspaceInitPrompt?.command, '/triage');
+  assert.match(uninitWork.workspaceInitPrompt?.reason ?? '', /\.phytory\//);
+  assert.equal(uninitWork.nodeCount, 1);
+
+  // 4. Bound-uninitialized workspace + methodology-thought entry -> spawns right Thought Node without gating
+  const uninitThought = await harness.runRouterEntryClick({
+    nodeId: 'thought-root',
+    entry: grillMeEntry,
+    workspaceId: 'ws-1',
+    initialized: false,
+  });
+  assert.equal(uninitThought.workspaceInitPrompt, null);
+  assert.equal(uninitThought.nodeCount, 2);
+  assert.equal(uninitThought.spawnedNode?.draftSkill, 'grill-me');
+  assert.equal(uninitThought.spawnedNode?.workspaceId, 'ws-1');
+  assert.equal(uninitThought.addedEdge?.edgeRole, 'thought');
+
+  // 5. Bound-initialized workspace + existing workItemId -> links provenance edge & focuses existing node
+  const existingEffort = {
+    id: 'eff-42',
+    schemaVersion: 1,
+    kind: 'effort',
+    domain: 'planning',
+    title: '多模态归一化探索地图',
+    state: 'open',
+    relativePath: '.phytory/work/efforts/norm/map.md',
+    slug: 'norm',
+    parentSlug: null,
+    parentId: null,
+    blockedBy: [],
+    claimedBy: null,
+    claimedAt: null,
+    extensions: {},
+    body: '',
+    etag: 'e1',
+    mtimeMs: 1,
+  };
+  const existingEntry = validatePhytoryRoutePayload({
+    schema_version: 'phytory-route/1',
+    summary: '定位已有探索地图',
+    entries: [{
+      ...wayfinderEntry,
+      workItemId: 'eff-42',
+    }],
+  }).entries[0];
+  const initExisting = await harness.runRouterEntryClick({
+    nodeId: 'thought-root',
+    entry: existingEntry,
+    workspaceId: 'ws-1',
+    initialized: true,
+    workItems: [existingEffort],
+  });
+  assert.equal(initExisting.workspaceInitPrompt, null);
+  assert.deepEqual(initExisting.addedEdge, {
+    source: 'thought-root',
+    target: workItemNodeId('eff-42'),
+    edgeRole: 'provenance',
+  });
+  assert.equal(initExisting.selectedId, workItemNodeId('eff-42'));
+});
+
+test('ResearchCanvasDraftInput blank Thought Node draft placeholder keeps slash discovery, Enter/Shift+Enter cues, and lightly mentions /ask-phytory', async () => {
+  const harness = await harnessPromise;
+  const { nodeId, html } = harness.renderBlankThoughtDraftInput();
+
+  assert.match(html, new RegExp(`data-research-canvas-draft-input="${nodeId}"`));
+  const textareaMatch = /<textarea\b[^>]*\bplaceholder="([^"]+)"/.exec(html);
+  assert.ok(textareaMatch, 'expected blank Thought Node draft textarea with placeholder');
+  const placeholder = textareaMatch[1];
+
+  assert.match(placeholder, /输入 \/ 调用禾络与本地技能/);
+  assert.match(placeholder, /\/ask-phytory/);
+  assert.match(placeholder, /Enter 发送/);
+  assert.match(placeholder, /Shift\+Enter 换行/);
+  assert.ok(placeholder.length <= 80, `placeholder should stay compact, got ${placeholder.length} chars`);
+  assert.doesNotMatch(placeholder, /\bHL\b|\/ask-hl/i);
+});
+

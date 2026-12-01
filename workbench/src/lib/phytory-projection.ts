@@ -48,7 +48,6 @@ export type CanvasLens = 'frontier' | 'all';
 
 export const METHODOLOGY_TRUTH_COMMANDS: ReadonlySet<string> = new Set([
   'init-workspace',
-  'ask-phytory',
   'handoff',
   ...METHODOLOGY_TRUTH_SKILL_NAMES,
 ]);

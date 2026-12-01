@@ -544,7 +544,7 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
           value={text}
           disabled={locked}
           maxLength={24000}
-          placeholder="输入问题，或输入 / 调用禾络与本地技能…（Enter 发送，Shift+Enter 换行）"
+          placeholder="输入问题，或输入 / 调用禾络与本地技能（不确定用哪个可试 /ask-phytory）…（Enter 发送，Shift+Enter 换行）"
           onChange={event => {
             const nextVal = event.target.value;
             const nextPos = event.target.selectionStart ?? nextVal.length;

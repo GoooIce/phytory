@@ -359,19 +359,44 @@ test('frontier spotlight dims peripheral branches by default and clears dimming 
 });
 
 test('lazy workspace initialization gate permits free thought exploration and gates truth-writing methodology commands', () => {
-  assert.equal(detectWorkspaceInitGateTrigger('帮我对比这两种归一化方法的优缺点', undefined).required, false);
-  assert.equal(detectWorkspaceInitGateTrigger('/lit-review 总结近期相关文献', undefined).required, false);
+  const states: Array<[string | undefined, boolean]> = [
+    [undefined, false],
+    ['ws-1', false],
+    ['ws-1', true],
+  ];
 
-  const initGate = detectWorkspaceInitGateTrigger('/init-workspace', undefined);
-  assert.equal(initGate.required, true);
-  assert.equal(initGate.command, 'init-workspace');
+  // Free thought & non-truth research-action skills never gate in any workspace state
+  for (const [wsId, initialized] of states) {
+    assert.equal(detectWorkspaceInitGateTrigger('帮我对比这两种归一化方法的优缺点', wsId, initialized).required, false);
+    assert.equal(detectWorkspaceInitGateTrigger('/lit-review 总结近期相关文献', wsId, initialized).required, false);
+  }
 
-  const triageGate = detectWorkspaceInitGateTrigger('/triage 收到合作者的异常报告', undefined);
-  assert.equal(triageGate.required, true);
-  assert.equal(triageGate.command, 'triage');
+  // `/ask-phytory` is a pure read-only router and never gates in any workspace state (bare or with argument)
+  for (const [wsId, initialized] of states) {
+    for (const input of ['/ask-phytory', '/ask-phytory 我目前不确定该用哪个技能，先帮我路由']) {
+      const gate = detectWorkspaceInitGateTrigger(input, wsId, initialized);
+      assert.equal(gate.required, false, `expected /ask-phytory not to gate for (${String(wsId)}, ${initialized})`);
+      assert.equal(gate.command, 'ask-phytory');
+      assert.equal(gate.reason, null);
+    }
+  }
 
-  // Once bound & initialized, regular methodology commands pass through
-  assert.equal(detectWorkspaceInitGateTrigger('/triage 收到合作者的异常报告', 'ws-1', true).required, false);
-  // If bound but `.phytory/` not yet initialized, still prompts init
-  assert.equal(detectWorkspaceInitGateTrigger('/wayfinder 开启新课题', 'ws-1', false).required, true);
+  // Truth-writing methodology commands gate when unbound or uninitialized, and pass when bound & initialized
+  for (const [cmd, input] of [
+    ['init-workspace', '/init-workspace'],
+    ['triage', '/triage 收到合作者的异常报告'],
+    ['grill-with-docs', '/grill-with-docs 明确变量定义与边界'],
+    ['wayfinder', '/wayfinder 开启新课题'],
+  ] as const) {
+    const unbound = detectWorkspaceInitGateTrigger(input, undefined, false);
+    assert.equal(unbound.required, true, `expected ${cmd} to gate when unbound`);
+    assert.equal(unbound.command, cmd);
+
+    const uninit = detectWorkspaceInitGateTrigger(input, 'ws-1', false);
+    assert.equal(uninit.required, true, `expected ${cmd} to gate when bound but uninitialized`);
+    assert.equal(uninit.command, cmd);
+
+    const ready = detectWorkspaceInitGateTrigger(input, 'ws-1', true);
+    assert.equal(ready.required, false, `expected ${cmd} to pass when bound & initialized`);
+  }
 });
