@@ -103,6 +103,7 @@ async function startWizardServer(wsDir, { vault, ghExec, sessionLog = [] } = {})
     request,
     buildWizardTool,
     async close() {
+      server.closeAllConnections?.();
       await new Promise((resolve) => server.close(resolve));
     },
   };

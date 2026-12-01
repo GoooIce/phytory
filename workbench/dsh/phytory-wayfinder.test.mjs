@@ -45,6 +45,7 @@ async function startWayfinderHost(wsDir, { workspaceId = 'ws-wf-1', runner } = {
     async close() {
       dispose()
       coordinator.dispose()
+      server.closeAllConnections?.()
       await new Promise(resolve => server.close(resolve))
     },
   }

@@ -547,10 +547,21 @@ test('real-repo smoke test (--report-only --json) exits 0 and confirms zero lice
 });
 
 test('tracked-symlink: flags git-tracked dependency symlinks (mode 120000)', () => {
+  const gitEnv = { ...process.env };
+  for (const key of [
+    'GIT_DIR',
+    'GIT_WORK_TREE',
+    'GIT_INDEX_FILE',
+    'GIT_COMMON_DIR',
+    'GIT_OBJECT_DIRECTORY',
+    'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  ]) {
+    delete gitEnv[key];
+  }
   withFixture({ 'README.md': 'ok\n' }, (root) => {
-    execFileSync('git', ['init', '-q'], { cwd: root });
+    execFileSync('git', ['init', '-q'], { cwd: root, env: gitEnv });
     execFileSync('ln', ['-s', '/tmp/nonexistent-venv', join(root, '.venv')]);
-    execFileSync('git', ['add', '.venv'], { cwd: root });
+    execFileSync('git', ['add', '.venv'], { cwd: root, env: gitEnv });
     const res = scanBaseCompliance({ root });
     assert.equal(res.ok, false);
     const symlinkHits = res.violations.filter((v) => v.rule === 'tracked-symlink');

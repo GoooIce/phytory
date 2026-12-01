@@ -35,6 +35,7 @@ async function startHostServer(workspaceMap, extraConfig = {}) {
     baseUrl,
     async close() {
       await dispose()
+      server.closeAllConnections?.()
       await new Promise(resolve => server.close(resolve))
     },
   }
@@ -393,12 +394,16 @@ test('malformed YAML is preserved untouched and recursive watcher pushes deep su
 
   // Connect SSE listener and externally add a deep nested work item
   const controller = new AbortController()
-  t.after(() => controller.abort())
+  let reader
+  t.after(async () => {
+    await reader?.cancel().catch(() => {})
+    controller.abort()
+  })
   const sseRes = await fetch(`${host.baseUrl}/thoughtdag/api/phytory/events?workspaceId=ws-watch`, {
     signal: controller.signal,
   })
   assert.equal(sseRes.status, 200)
-  const reader = sseRes.body.getReader()
+  reader = sseRes.body.getReader()
   const decoder = new TextDecoder()
 
   let buffer = ''

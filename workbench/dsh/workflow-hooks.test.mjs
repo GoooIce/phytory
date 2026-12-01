@@ -35,6 +35,7 @@ async function startRouteServer(handler, prefix = '') {
       return { status: res.status, data }
     },
     async close() {
+      server.closeAllConnections?.()
       await new Promise(resolve => server.close(resolve))
     },
   }

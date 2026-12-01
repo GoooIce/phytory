@@ -48,7 +48,10 @@ async function startTriageServer(workspaceRoot, workspaceId = 'ws-triage') {
 
   return {
     post,
-    close: () => new Promise(resolveClose => server.close(resolveClose)),
+    close: () => {
+      server.closeAllConnections?.()
+      return new Promise(resolveClose => server.close(resolveClose))
+    },
   }
 }
 

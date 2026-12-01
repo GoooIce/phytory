@@ -1,10 +1,29 @@
 import assert from 'node:assert/strict';
-import { lstatSync, mkdirSync, mkdtempSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { bootstrapWorktreeDeps } from './bootstrap_worktree.mjs';
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+function cleanGitEnv() {
+  const env = { ...process.env };
+  for (const key of [
+    'GIT_DIR',
+    'GIT_WORK_TREE',
+    'GIT_INDEX_FILE',
+    'GIT_COMMON_DIR',
+    'GIT_OBJECT_DIRECTORY',
+    'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  ]) {
+    delete env[key];
+  }
+  return env;
+}
 
 test('symlinks matching dependency directories from main worktree and skips mismatched lockfiles', () => {
   const base = mkdtempSync(join(tmpdir(), 'phytory-wt-bootstrap-'));
@@ -54,6 +73,54 @@ test('returns no-op when worktreeRoot equals mainRoot', () => {
     const res = bootstrapWorktreeDeps({ worktreeRoot: base, mainRoot: base });
     assert.equal(res.isWorktree, false);
     assert.deepEqual(res.actions, []);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('repo .gitignore hides symlinked worktree dependencies from git status', () => {
+  const base = mkdtempSync(join(tmpdir(), 'phytory-wt-gitignore-'));
+  const gitEnv = cleanGitEnv();
+  try {
+    const mainRoot = join(base, 'main');
+    const wtRoot = join(base, 'wt');
+    mkdirSync(join(mainRoot, 'workbench'), { recursive: true });
+    mkdirSync(join(mainRoot, 'apps', 'desktop'), { recursive: true });
+    copyFileSync(join(REPO_ROOT, '.gitignore'), join(mainRoot, '.gitignore'));
+    writeFileSync(join(mainRoot, 'workbench', 'package-lock.json'), '{"lock":1}\n');
+    writeFileSync(join(mainRoot, 'apps', 'desktop', 'package-lock.json'), '{"lock":1}\n');
+    writeFileSync(join(mainRoot, 'requirements.txt'), 'pytest==8.0.0\n');
+
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: mainRoot, env: gitEnv });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: mainRoot, env: gitEnv });
+    execFileSync('git', ['config', 'user.name', 'Phytory Test'], { cwd: mainRoot, env: gitEnv });
+    execFileSync('git', ['add', '.'], { cwd: mainRoot, env: gitEnv });
+    execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: mainRoot, env: gitEnv });
+
+    mkdirSync(join(mainRoot, 'workbench', 'node_modules'), { recursive: true });
+    mkdirSync(join(mainRoot, 'apps', 'desktop', 'node_modules'), { recursive: true });
+    mkdirSync(join(mainRoot, '.venv', 'bin'), { recursive: true });
+
+    execFileSync('git', ['worktree', 'add', '-q', '-b', 'wt-test', wtRoot, 'main'], {
+      cwd: mainRoot,
+      env: gitEnv,
+    });
+
+    const res = bootstrapWorktreeDeps({ worktreeRoot: wtRoot, mainRoot });
+    assert.equal(res.isWorktree, true);
+    const byPath = Object.fromEntries(res.actions.map((a) => [a.path, a.status]));
+    assert.deepEqual(byPath, {
+      'workbench/node_modules': 'linked',
+      'apps/desktop/node_modules': 'linked',
+      '.venv': 'linked',
+    });
+
+    const porcelain = execFileSync('git', ['status', '--porcelain'], {
+      cwd: wtRoot,
+      env: gitEnv,
+      encoding: 'utf8',
+    });
+    assert.equal(porcelain, '');
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

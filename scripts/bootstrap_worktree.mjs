@@ -26,14 +26,30 @@ function sha256File(absPath) {
   return createHash('sha256').update(readFileSync(absPath)).digest('hex');
 }
 
+function cleanGitEnv() {
+  const env = { ...process.env };
+  for (const key of [
+    'GIT_DIR',
+    'GIT_WORK_TREE',
+    'GIT_INDEX_FILE',
+    'GIT_COMMON_DIR',
+    'GIT_OBJECT_DIRECTORY',
+    'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  ]) {
+    delete env[key];
+  }
+  return env;
+}
+
 export function detectMainWorktreeRoot(worktreeRoot) {
+  const env = cleanGitEnv();
   const gitDir = resolve(
     worktreeRoot,
-    execFileSync('git', ['rev-parse', '--git-dir'], { cwd: worktreeRoot, encoding: 'utf8' }).trim(),
+    execFileSync('git', ['rev-parse', '--git-dir'], { cwd: worktreeRoot, env, encoding: 'utf8' }).trim(),
   );
   const commonDir = resolve(
     worktreeRoot,
-    execFileSync('git', ['rev-parse', '--git-common-dir'], { cwd: worktreeRoot, encoding: 'utf8' }).trim(),
+    execFileSync('git', ['rev-parse', '--git-common-dir'], { cwd: worktreeRoot, env, encoding: 'utf8' }).trim(),
   );
   if (gitDir === commonDir) return null;
   return dirname(commonDir);

@@ -48,6 +48,7 @@ async function startDomainDocsHost(wsDir, workspaceId = 'ws-domain-1') {
     baseUrl,
     workspaceId,
     async close() {
+      server.closeAllConnections?.()
       await new Promise(resolve => server.close(resolve))
     },
   }
