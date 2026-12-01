@@ -203,7 +203,7 @@ export function WorkspaceBindingChip() {
         className={`wb-workspace-chip${workspaceId ? '' : ' is-unbound'}`}
         data-header-workspace-chip=""
         data-workspace-binding-state={workspaceId ? 'bound' : 'unbound'}
-        data-tooltip={tooltipText}
+        data-tooltip={open ? undefined : tooltipText}
         aria-label={tooltipText}
         aria-expanded={open}
         aria-haspopup="dialog"

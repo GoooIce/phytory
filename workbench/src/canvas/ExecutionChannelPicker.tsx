@@ -289,7 +289,7 @@ export function ExecutionChannelPicker({
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-label={locale === 'en' ? `Default model and reasoning effort: ${triggerLabel}` : `默认模型与推理强度：${triggerLabel}`}
-        data-tooltip={fullTooltipText}
+        data-tooltip={open ? undefined : fullTooltipText}
         disabled={disabled}
         onClick={handleToggle}
       >

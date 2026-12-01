@@ -411,7 +411,7 @@ export function CanvasToolbar({
           aria-expanded={moreOpen}
           aria-haspopup="menu"
           data-toolbar-more-trigger=""
-          data-tooltip="更多工作区工具"
+          data-tooltip={moreOpen ? undefined : '更多工作区工具'}
           aria-label="更多工作区工具"
           onClick={handleToggleMoreMenu}
         >

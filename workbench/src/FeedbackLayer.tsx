@@ -208,6 +208,15 @@ export function FeedbackLayer() {
     const show = (event: Event) => {
       const element = event.target instanceof Element ? event.target.closest('[data-tooltip]') as HTMLElement | null : null;
       if (element === null) return;
+      if (element.getAttribute('aria-expanded') === 'true') {
+        setTip(null);
+        return;
+      }
+      if (event.type === 'focusin' && typeof element.matches === 'function') {
+        try {
+          if (!element.matches(':focus-visible')) return;
+        } catch { /* fallback for environments without :focus-visible */ }
+      }
       const text = (element.getAttribute('data-tooltip') ?? element.getAttribute('aria-label') ?? '').trim();
       if (!text) {
         setTip(null);
@@ -244,6 +253,7 @@ export function FeedbackLayer() {
     target.addEventListener('pointerover', show);
     target.addEventListener('pointerout', hide);
     target.addEventListener('pointerdown', clear, true);
+    target.addEventListener('click', clear, true);
     target.addEventListener('scroll', clear, true);
     window.addEventListener('scroll', clear, true);
     window.addEventListener('wheel', clear, { passive: true });
@@ -254,6 +264,7 @@ export function FeedbackLayer() {
       target.removeEventListener('pointerover', show);
       target.removeEventListener('pointerout', hide);
       target.removeEventListener('pointerdown', clear, true);
+      target.removeEventListener('click', clear, true);
       target.removeEventListener('scroll', clear, true);
       window.removeEventListener('scroll', clear, true);
       window.removeEventListener('wheel', clear);

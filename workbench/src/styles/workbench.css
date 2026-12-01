@@ -1890,7 +1890,7 @@
   }
 
   .wb-channel-trigger {
-    @apply inline-flex h-7 max-w-[230px] shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-line bg-surface px-2.5 text-[12px] font-medium text-ink transition-colors duration-150 hover:border-line-strong hover:bg-wash active:translate-y-px disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+    @apply inline-flex h-7 max-w-[290px] shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-line bg-surface px-2.5 text-[12px] font-medium text-ink transition-colors duration-150 hover:border-line-strong hover:bg-wash active:translate-y-px disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
   }
 
   .wb-channel-trigger.is-open {
