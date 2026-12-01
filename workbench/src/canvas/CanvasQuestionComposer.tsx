@@ -21,8 +21,63 @@ import { CanvasContextSources } from './CanvasContextSources.tsx';
 import { beginSessionCopyVisit } from '../lib/session-copy-navigation.ts';
 import { researchCanvasExample } from '../lib/research-canvas-examples.ts';
 import { confirmedExampleVersion } from '../lib/research-canvas-send.ts';
+import { detectWorkspaceInitGateTrigger } from '../lib/phytory-projection.ts';
 
 const INTENTS: Record<ExecutionIntent, string> = { root: '独立问题', continue: '从一个来源继续', branch: '从一个来源新建分支', 'fan-in': '合并多个来源' };
+
+/**
+ * Commit a structured composer draft while enforcing the workspace binding /
+ * `.phytory/` initialization gate when `mode === 'save-and-execute'`.
+ */
+export async function commitComposerWithWorkspaceGate(input: {
+  candidate: CanvasQuestionDraft;
+  mode: ComposerCommitMode;
+  expectedText: string;
+  position?: { x: number; y: number };
+  hypothesisScope: boolean;
+  onSaved?: (draft: CanvasQuestionDraft) => void;
+  onClose: () => void;
+  commit?: typeof commitComposerDraft;
+}): Promise<{ gated: boolean }> {
+  const {
+    candidate,
+    mode,
+    expectedText,
+    position,
+    hypothesisScope,
+    onSaved,
+    onClose,
+    commit = commitComposerDraft,
+  } = input;
+  const wbState = useWorkbench.getState();
+  const effectiveWsId = candidate.workspaceId || wbState.phytoryWorkspaceId || undefined;
+  const initGate = mode === 'save-and-execute'
+    ? detectWorkspaceInitGateTrigger(
+        expectedText,
+        effectiveWsId,
+        wbState.phytorySnapshot?.initialized === true && wbState.phytorySnapshot.workspaceId === effectiveWsId,
+      )
+    : null;
+  const gated = Boolean(initGate?.required && initGate.reason);
+  await commit({
+    candidate,
+    mode: gated ? 'save-only' : mode,
+    position,
+    hypothesisScope,
+    expectedText,
+    onSaved,
+  });
+  onClose();
+  if (gated && initGate?.reason) {
+    useWorkbench.getState().openWorkspaceInitPrompt({
+      command: initGate.command ?? 'thought-send',
+      reason: initGate.reason,
+      pendingText: expectedText,
+      sourceNodeId: candidate.requestId,
+    });
+  }
+  return { gated };
+}
 
 export function CanvasQuestionComposer({ entry, onClose, onSaved, onGoalChange }: { entry: CanvasComposerEntry; onClose: () => void;
   onSaved?: (draft: CanvasQuestionDraft) => void; onGoalChange?: (goal: string) => void }) {
@@ -175,20 +230,20 @@ export function CanvasQuestionComposer({ entry, onClose, onSaved, onGoalChange }
     if (saveDisabled || saveLock.current) return;
     saveLock.current = true; setSavingMode(mode); setError(null);
     try {
-      await commitComposerDraft({
+      await commitComposerWithWorkspaceGate({
         candidate,
         mode,
+        expectedText: compilation.text,
         position: entry.position,
         hypothesisScope: Boolean(hypothesisScope),
-        expectedText: compilation.text,
         onSaved: savedDraft => {
           clearGoalBuffer(localStorage, bufferKey);
           if (originBufferKey !== bufferKey) clearGoalBuffer(localStorage, originBufferKey);
           setInputChanged(false);
           onSaved?.(savedDraft);
         },
+        onClose,
       });
-      onClose();
     }
     catch (caught) { setError(caught instanceof Error ? caught.message : String(caught)); }
     finally { saveLock.current = false; setSavingMode(null); }

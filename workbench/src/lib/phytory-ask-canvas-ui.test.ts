@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
-import { dirname } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadTsxHarness } from './test-tsx-ssr.ts';
 import { validatePhytoryRoutePayload } from '../../../packages/workbench-protocols/src/phytory-route-contract.mjs';
@@ -44,6 +45,23 @@ type AskCanvasUiHarness = Record<string, unknown> & {
     } | null;
     draftTextPreserved: string | undefined;
   };
+  runComposerSaveGate: (input: {
+    text: string;
+    mode: 'save-only' | 'save-and-execute';
+    workspaceId: string | null;
+    initialized: boolean;
+  }) => Promise<{
+    gated: boolean;
+    committedModes: Array<'save-only' | 'save-and-execute'>;
+    closedCount: number;
+    workspaceInitPrompt: {
+      mode?: 'onboarding' | 'bind';
+      command: string;
+      reason: string;
+      pendingText?: string;
+      sourceNodeId?: string;
+    } | null;
+  }>;
   renderRouterCard: (nodeId: string, card: unknown, variant?: 'compact' | 'drawer') => string;
   runRouterEntryClick: (input: {
     nodeId: string;
@@ -100,6 +118,7 @@ const harnessPromise = loadTsxHarness<AskCanvasUiHarness>({
     import React from 'react';
     import { renderToStaticMarkup } from 'react-dom/server';
     import { CanvasEmptyOverlay, EmptyCanvasTipsCarousel } from '../canvas/EmptyCanvasTipsCarousel.tsx';
+    import { commitComposerWithWorkspaceGate } from '../canvas/CanvasQuestionComposer.tsx';
     import { PhytoryRouterCard, activatePhytoryRouteEntry } from '../canvas/PhytoryRouterCard.tsx';
     import { ResearchCanvasDraftInput, focusDraftTextareaAtEnd, gateDraftSubmissionForWorkspace } from '../canvas/ResearchCanvasDraftInput.tsx';
     import { WorkspaceInitDialog } from '../canvas/WorkspaceInitDialog.tsx';
@@ -334,6 +353,78 @@ const harnessPromise = loadTsxHarness<AskCanvasUiHarness>({
         gated,
         workspaceInitPrompt: after.workspaceInitPrompt,
         draftTextPreserved: draftNode?.data.questionDraft?.branchDraftText ?? draftNode?.data.questionDraft?.question,
+      };
+    }
+
+    export async function runComposerSaveGate({ text, mode, workspaceId, initialized }) {
+      const snapshot = workspaceId
+        ? {
+            schemaVersion: 1,
+            workspaceId,
+            workspacePath: '/tmp/' + workspaceId,
+            initialized,
+            isGitRepo: true,
+            gitHead: 'abc1234',
+            hasGlossary: initialized,
+            hasAdrDir: initialized,
+            revision: 1,
+            workItems: [],
+            frontierIds: [],
+            attentionIds: [],
+            recoverableIds: [],
+            blockedMap: {},
+            activeLeases: {},
+            artifacts: [],
+            parseErrors: [],
+          }
+        : null;
+      useWorkbench.setState({
+        ready: true,
+        source: 'project',
+        projectId: 'proj-composer-gate',
+        projectName: '结构化草稿门禁画布',
+        readOnly: false,
+        presentation: false,
+        switchingProject: false,
+        phytoryWorkspaceId: workspaceId,
+        phytorySnapshot: snapshot,
+        workspaceInitPrompt: null,
+        nodes: [],
+        edges: [],
+        history: emptyHistory(),
+      });
+      const committedModes = [];
+      let closedCount = 0;
+      const candidate = {
+        version: 1,
+        requestId: 'req-composer-1',
+        projectId: 'proj-composer-gate',
+        composition: { condition: 'gene', src: null, dst: null, datasetVersion: null },
+        question: text,
+        intent: 'root',
+        sourceNodeIds: [],
+        sourceSnapshots: [],
+        contextText: text,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:00:00Z',
+        ...(workspaceId ? { workspaceId } : {}),
+      };
+      const result = await commitComposerWithWorkspaceGate({
+        candidate,
+        mode,
+        expectedText: text,
+        hypothesisScope: false,
+        onClose: () => { closedCount += 1; },
+        commit: async (opts) => {
+          committedModes.push(opts.mode);
+          return { draft: opts.candidate, dispatched: opts.mode === 'save-and-execute' };
+        },
+      });
+      return {
+        gated: result.gated,
+        committedModes,
+        closedCount,
+        workspaceInitPrompt: useWorkbench.getState().workspaceInitPrompt,
       };
     }
 
@@ -786,6 +877,90 @@ test('ResearchCanvasDraftInput submit gate blocks all submissions when unbound (
   assert.equal(followUpRes.workspaceInitPrompt?.command, 'thought-send');
   assert.equal(followUpRes.workspaceInitPrompt?.pendingText, '基于上一轮继续深入分析');
   assert.equal(followUpRes.draftTextPreserved, '基于上一轮继续深入分析');
+
+  // Unbound /wait-what and /handoff are gated (and ResearchCanvasDraftInput.submit gates BEFORE directCmd dispatch)
+  for (const [text, expectedCommand] of [
+    ['/wait-what 什么是验证接缝', 'wait-what'],
+    ['/handoff 准备进入规格冻结', 'handoff'],
+  ] as const) {
+    const unboundRes = harness.runDraftSubmitGate({
+      text,
+      workspaceId: null,
+      initialized: false,
+    });
+    assert.equal(unboundRes.gated, true, `expected unbound "${text}" to be gated`);
+    assert.equal(unboundRes.workspaceInitPrompt?.command, expectedCommand);
+    assert.equal(unboundRes.workspaceInitPrompt?.pendingText, text);
+    assert.match(unboundRes.workspaceInitPrompt?.reason ?? '', /绑定/);
+    assert.equal(unboundRes.draftTextPreserved, text);
+  }
+
+  // Bound-uninitialized: /wait-what passes (zero-disk), /handoff gates on `.phytory/`
+  const boundWaitWhat = harness.runDraftSubmitGate({
+    text: '/wait-what 什么是验证接缝',
+    workspaceId: 'ws-1',
+    initialized: false,
+  });
+  assert.equal(boundWaitWhat.gated, false);
+  assert.equal(boundWaitWhat.workspaceInitPrompt, null);
+
+  const boundHandoff = harness.runDraftSubmitGate({
+    text: '/handoff 准备进入规格冻结',
+    workspaceId: 'ws-1',
+    initialized: false,
+  });
+  assert.equal(boundHandoff.gated, true);
+  assert.equal(boundHandoff.workspaceInitPrompt?.command, 'handoff');
+  assert.match(boundHandoff.workspaceInitPrompt?.reason ?? '', /\.phytory\//);
+
+  const draftInputSrc = readFileSync(join(resolveDir, '../canvas/ResearchCanvasDraftInput.tsx'), 'utf8');
+  const submitSlice = draftInputSrc.slice(draftInputSrc.indexOf('const submit = async () =>'));
+  const gateIdx = submitSlice.indexOf('gateDraftSubmissionForWorkspace(');
+  const directCmdIdx = submitSlice.indexOf('detectDirectHandoffOrWaitWhatCommand(');
+  assert.ok(gateIdx > 0 && directCmdIdx > 0, 'expected both gateDraftSubmissionForWorkspace and detectDirectHandoffOrWaitWhatCommand in submit');
+  assert.ok(gateIdx < directCmdIdx, 'gateDraftSubmissionForWorkspace must execute before detectDirectHandoffOrWaitWhatCommand');
+});
+
+test('CanvasQuestionComposer save-and-execute gates unbound canvas by downgrading to save-only and opening workspaceInitPrompt', async () => {
+  const harness = await harnessPromise;
+
+  const unboundExec = await harness.runComposerSaveGate({
+    text: '结构化研究问题：比较两组特征稳定性',
+    mode: 'save-and-execute',
+    workspaceId: null,
+    initialized: false,
+  });
+  assert.equal(unboundExec.gated, true);
+  assert.deepEqual(unboundExec.committedModes, ['save-only']);
+  assert.equal(unboundExec.closedCount, 1);
+  assert.equal(unboundExec.workspaceInitPrompt?.command, 'thought-send');
+  assert.equal(unboundExec.workspaceInitPrompt?.pendingText, '结构化研究问题：比较两组特征稳定性');
+  assert.equal(unboundExec.workspaceInitPrompt?.sourceNodeId, 'req-composer-1');
+  assert.match(unboundExec.workspaceInitPrompt?.reason ?? '', /绑定/);
+
+  // Save-only never opens the init prompt even when unbound
+  const unboundSaveOnly = await harness.runComposerSaveGate({
+    text: '仅存草稿问题',
+    mode: 'save-only',
+    workspaceId: null,
+    initialized: false,
+  });
+  assert.equal(unboundSaveOnly.gated, false);
+  assert.deepEqual(unboundSaveOnly.committedModes, ['save-only']);
+  assert.equal(unboundSaveOnly.closedCount, 1);
+  assert.equal(unboundSaveOnly.workspaceInitPrompt, null);
+
+  // Bound and initialized executes directly
+  const boundExec = await harness.runComposerSaveGate({
+    text: '/wayfinder 拆解探索路径',
+    mode: 'save-and-execute',
+    workspaceId: 'ws-1',
+    initialized: true,
+  });
+  assert.equal(boundExec.gated, false);
+  assert.deepEqual(boundExec.committedModes, ['save-and-execute']);
+  assert.equal(boundExec.closedCount, 1);
+  assert.equal(boundExec.workspaceInitPrompt, null);
 });
 
 test('WorkspaceInitDialog checks .phytory/ initialization by default when opened for unbound canvas', async () => {
@@ -855,5 +1030,12 @@ test('CanvasEmptyOverlay preserves sole primary CTA on editable empty canvas and
   assert.match(readOnlyHtml, /这个画布没有节点。/);
   assert.doesNotMatch(readOnlyHtml, /data-empty-canvas-tips=/);
   assert.doesNotMatch(readOnlyHtml, /wb-empty-hub-actions/);
+
+  const canvasRouteSrc = readFileSync(join(resolveDir, '../canvas/CanvasRoute.tsx'), 'utf8');
+  assert.match(
+    canvasRouteSrc,
+    /<CanvasEmptyOverlay\s+key=\{\`\$\{source\}:\$\{projectId \?\? 'none'\}\`\}/,
+    'CanvasRoute must key CanvasEmptyOverlay by canvas identity so carousel resets to 1 / 4 across empty canvas switches',
+  );
 });
 

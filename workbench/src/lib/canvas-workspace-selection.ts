@@ -158,6 +158,79 @@ export function resolveAvailableDefaultWorkspaceId(
   return { workspaceId: null, fellBack: false, clearedStale: true };
 }
 
+export interface HostWorkspaceSummary {
+  workspaceId: string;
+  title?: string;
+  path?: string;
+  sessionIds: string[];
+}
+
+export interface HostWorkspacesState {
+  phase: 'loading' | 'ready' | 'error' | 'unavailable';
+  items: HostWorkspaceSummary[];
+}
+
+export interface HostResearchMaterialsReader {
+  listWorkspaces?: () => HostWorkspaceSummary[];
+  getWorkspacesState?: () => HostWorkspacesState;
+  subscribeWorkspaces?: (listener: () => void) => () => void;
+}
+
+/**
+ * Read host `researchMaterials` workspace state, falling back to `listWorkspaces()`
+ * when `getWorkspacesState` is unavailable on older host bridges.
+ */
+export function readHostWorkspacesState(
+  hostMaterials?: HostResearchMaterialsReader | null,
+): HostWorkspacesState | null {
+  if (
+    !hostMaterials
+    || typeof hostMaterials !== 'object'
+    || (typeof hostMaterials.getWorkspacesState !== 'function' && typeof hostMaterials.listWorkspaces !== 'function')
+  ) {
+    return null;
+  }
+  if (typeof hostMaterials.getWorkspacesState === 'function') {
+    return hostMaterials.getWorkspacesState();
+  }
+  try {
+    return { phase: 'ready', items: hostMaterials.listWorkspaces?.() ?? [] };
+  } catch {
+    return { phase: 'loading', items: [] };
+  }
+}
+
+/**
+ * Reconcile the saved default workspace against available host workspaces,
+ * persisting stale-clear or fallback updates and returning an optional notice.
+ */
+export function syncDefaultWorkspaceFromItems(
+  items: ReadonlyArray<{ workspaceId: string; title?: string }>,
+): {
+  workspaceId: string | null;
+  fellBack: boolean;
+  clearedStale: boolean;
+  notice: string | null;
+} {
+  const resolution = resolveAvailableDefaultWorkspaceId(items);
+  if (resolution.clearedStale) {
+    void setDefaultWorkspaceId(null);
+    return {
+      ...resolution,
+      notice: '原默认工作区已移除，请重新建立或选择本地工作区。',
+    };
+  }
+  if (resolution.fellBack && resolution.workspaceId) {
+    const nextWs = items.find(item => item.workspaceId === resolution.workspaceId);
+    void setDefaultWorkspaceId(resolution.workspaceId);
+    return {
+      ...resolution,
+      notice: `原默认工作区已移除，已自动回退到「${nextWs?.title || resolution.workspaceId}」。`,
+    };
+  }
+  return { ...resolution, notice: null };
+}
+
 export async function fetchDefaultWorkspaceDirectory(): Promise<WorkspaceDirectorySuggestion | null> {
   if (typeof fetch !== 'function') return null;
   try {

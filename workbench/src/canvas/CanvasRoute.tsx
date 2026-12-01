@@ -74,8 +74,8 @@ import {
   getDefaultWorkspaceId,
   inheritedCanvasWorkspace,
   isWorkspaceOnboardingDismissed,
-  resolveAvailableDefaultWorkspaceId,
-  setDefaultWorkspaceId,
+  readHostWorkspacesState,
+  syncDefaultWorkspaceFromItems,
 } from '../lib/canvas-workspace-selection.ts';
 import { computeSpotlightDimmed, isWorkItemProjectionNode } from '../lib/phytory-projection.ts';
 import { fetchPhytorySnapshot, subscribePhytoryEvents } from '../lib/phytory-work-client.ts';
@@ -604,28 +604,15 @@ function CanvasSurface() {
     if (!hostMaterials) return;
 
     const syncWorkspaces = () => {
-      const wsState = typeof hostMaterials.getWorkspacesState === 'function'
-        ? hostMaterials.getWorkspacesState()
-        : (() => {
-            try {
-              return { phase: 'ready' as const, items: hostMaterials.listWorkspaces() };
-            } catch {
-              return { phase: 'loading' as const, items: [] };
-            }
-          })();
-      if (wsState.phase !== 'ready') return;
+      const wsState = readHostWorkspacesState(hostMaterials);
+      if (!wsState || wsState.phase !== 'ready') return;
 
       const items = wsState.items;
-      const resolution = resolveAvailableDefaultWorkspaceId(items);
+      const resolution = syncDefaultWorkspaceFromItems(items);
       const wb = useWorkbench.getState();
 
-      if (resolution.clearedStale) {
-        void setDefaultWorkspaceId(null);
-        wb.notify('info', '原默认工作区已移除，请重新建立或选择本地工作区。');
-      } else if (resolution.fellBack && resolution.workspaceId) {
-        const nextWs = items.find(item => item.workspaceId === resolution.workspaceId);
-        void setDefaultWorkspaceId(resolution.workspaceId);
-        wb.notify('info', `原默认工作区已移除，已自动回退到「${nextWs?.title || resolution.workspaceId}」。`);
+      if (resolution.notice) {
+        wb.notify('info', resolution.notice);
       }
 
       if (items.length === 0) {
@@ -1676,6 +1663,7 @@ function CanvasSurface() {
         </div>
         {nodes.length === 0 ? (
           <CanvasEmptyOverlay
+            key={`${source}:${projectId ?? 'none'}`}
             readOnly={readOnly}
             onNewThought={() => launchInlineNode()}
             onNewNote={() => createNoteAt()}
