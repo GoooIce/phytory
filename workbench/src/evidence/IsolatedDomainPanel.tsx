@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useWorkbench } from '../store.ts';
 import { isWorkbenchRoute } from '../lib/ui-slice.ts';
 
@@ -41,7 +41,7 @@ export function IsolatedDomainPanel({ panelId, title, url, payload }: IsolatedDo
     return { src: null, origin: '' };
   }, [url]);
 
-  const sendInit = () => {
+  const sendInit = useCallback(() => {
     const win = iframeRef.current?.contentWindow;
     if (!win || !safePanel.origin) return;
     // With sandbox="allow-scripts" (no allow-same-origin), child origin is opaque ('null');
@@ -56,7 +56,7 @@ export function IsolatedDomainPanel({ panelId, title, url, payload }: IsolatedDo
       },
       '*',
     );
-  };
+  }, [panelId, safePanel.origin, locale, projectId, payload]);
 
   useEffect(() => {
     setReady(false);
@@ -84,7 +84,7 @@ export function IsolatedDomainPanel({ panelId, title, url, payload }: IsolatedDo
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [panelId, safePanel.origin, locale, projectId, payload]);
+  }, [safePanel.origin, sendInit]);
 
   if (!safePanel.src) {
     return (

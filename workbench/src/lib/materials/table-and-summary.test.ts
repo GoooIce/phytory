@@ -16,6 +16,7 @@ import {
   freezeTableCitation,
   resolveSelectedIndices,
   selectedIndicesForSheet,
+  shouldLoadTablePreview,
   tableMaterialPlugin,
   upsertSheetColumnSelection,
 } from './plugins/table.ts';
@@ -743,4 +744,30 @@ test('folder open multi-sheet excel entry preserves other selected sheets when a
   });
   assert.match(exec.text, /工作表：Sheet1/);
   assert.match(exec.text, /引用列名：tissue（第 2 列）/);
+});
+
+test('shouldLoadTablePreview prevents re-parse loops when profiles commit or retry finishes', () => {
+  assert.equal(shouldLoadTablePreview({
+    handleId: undefined, isLegacy: false, retryNonce: 0, handledRetryNonce: 0, hasProfile: false, hasParseError: false,
+  }), false);
+  assert.equal(shouldLoadTablePreview({
+    handleId: 'h-1', isLegacy: true, retryNonce: 0, handledRetryNonce: 0, hasProfile: false, hasParseError: false,
+  }), false);
+  assert.equal(shouldLoadTablePreview({
+    handleId: 'h-1', isLegacy: false, retryNonce: 0, handledRetryNonce: 0, hasProfile: false, hasParseError: false,
+  }), true);
+  // Once updateNodeData commits a parsed profile or parseError, subsequent renders do not re-load.
+  assert.equal(shouldLoadTablePreview({
+    handleId: 'h-1', isLegacy: false, retryNonce: 0, handledRetryNonce: 0, hasProfile: true, hasParseError: false,
+  }), false);
+  assert.equal(shouldLoadTablePreview({
+    handleId: 'h-1', isLegacy: false, retryNonce: 0, handledRetryNonce: 0, hasProfile: false, hasParseError: true,
+  }), false);
+  // Explicit retry triggers exactly once even when a profile or error already existed, then stops once handled.
+  assert.equal(shouldLoadTablePreview({
+    handleId: 'h-1', isLegacy: false, retryNonce: 1, handledRetryNonce: 0, hasProfile: true, hasParseError: true,
+  }), true);
+  assert.equal(shouldLoadTablePreview({
+    handleId: 'h-1', isLegacy: false, retryNonce: 1, handledRetryNonce: 1, hasProfile: true, hasParseError: false,
+  }), false);
 });

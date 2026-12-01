@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { getDocument, GlobalWorkerOptions, TextLayer, type PDFDocumentProxy, type RenderTask } from 'pdfjs-dist';
 import workerSource from 'pdfjs-dist/build/pdf.worker.min.mjs?raw';
 import type { MaterialPdfHighlight } from '../lib/materials/types.ts';
@@ -135,6 +135,11 @@ export function InlinePdfReader({
     return () => observer.disconnect();
   }, [showingFallbackImage, loadingDoc, loadError]);
 
+  const referenceRef = useRef(reference);
+  useLayoutEffect(() => {
+    referenceRef.current = reference;
+  });
+
   useEffect(() => {
     let disposed = false;
     let loaded: PDFDocumentProxy | undefined;
@@ -145,7 +150,7 @@ export function InlinePdfReader({
     setRendered(null);
     void (async () => {
       try {
-        const result = await readResearchPdf(reference);
+        const result = await readResearchPdf(referenceRef.current);
         if (disposed) return;
         setupWorker();
         loaded = await getDocument({

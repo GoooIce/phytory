@@ -102,23 +102,26 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
     verificationReadFlight.current = null;
   }, [attemptId, selectedFocus?.nonce]);
   const compose = useCanvasDraftComposer();
+  const nodeId = node?.id;
+  const focusId = selectedFocus?.id;
+  const focusNonce = selectedFocus?.nonce;
+  const visit = selectedFocus?.verificationVisit;
   useLayoutEffect(() => {
-    const visit = selectedFocus?.verificationVisit;
-    if (!visit?.recoveryKey || !node || !selectedFocus || visit.branchId !== node.id || selectedFocus.id !== node.id
-      || recoveryFocusHandled.current === selectedFocus.nonce) return;
+    if (!visit?.recoveryKey || !nodeId || focusNonce === undefined || visit.branchId !== nodeId || focusId !== nodeId
+      || recoveryFocusHandled.current === focusNonce) return;
     const current = useWorkbench.getState();
-    if (!matchesVerificationRecovery(visit, verificationRecovery(current, useCanvasExecutions.getState().views, node.id))) return;
+    if (!matchesVerificationRecovery(visit, verificationRecovery(current, useCanvasExecutions.getState().views, nodeId))) return;
     const frame = requestAnimationFrame(() => {
       const latest = useWorkbench.getState();
-      if (latest.focusRequest?.nonce !== selectedFocus.nonce || latest.selectedId !== node.id
-        || !matchesVerificationRecovery(visit, verificationRecovery(latest, useCanvasExecutions.getState().views, node.id))) return;
+      if (latest.focusRequest?.nonce !== focusNonce || latest.selectedId !== nodeId
+        || !matchesVerificationRecovery(visit, verificationRecovery(latest, useCanvasExecutions.getState().views, nodeId))) return;
       if (!verificationRetryButton.current) return;
-      recoveryFocusHandled.current = selectedFocus.nonce;
+      recoveryFocusHandled.current = focusNonce;
       verificationRetryButton.current.focus({ preventScroll: true });
       scrollWithinCanvasReader(verificationRetryButton.current, verificationRetryButton.current, 'center');
     });
     return () => cancelAnimationFrame(frame);
-  }, [node?.id, selectedFocus?.nonce, views, readOnly]);
+  }, [nodeId, focusId, focusNonce, visit, views, readOnly]);
   const orphans = Object.values(views).filter(item => item.orphaned);
   if (!draft || !node || !projectId || !researchIdentity) return recoveryError || orphans.length ? <aside className="wb-canvas-execution" aria-label="执行恢复">
     {recoveryError ? <p role="alert">{recoveryError}；未重新发送任何请求。</p> : null}

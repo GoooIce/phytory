@@ -50,7 +50,7 @@ export function ReturnToVerification() {
     && (!visit.recoveryKey || matchesVerificationRecovery(visit, verificationRecovery(canvas, views, visit.branchId)));
   useLayoutEffect(() => {
     if (atSource && valid && !visit?.recoveryKey) button.current?.focus();
-  }, [atSource, valid, canvas.focus?.nonce]);
+  }, [atSource, valid, canvas.focus?.nonce, visit?.recoveryKey]);
   if (!atSource || !visit) return null;
   if (!valid) return <p role="status">核验节点或来时的来源已变化，可从时间线重新选择。</p>;
   return <button ref={button} type="button" className="wb-toolbar-btn wb-verification-return" data-verification-return={visit.branchId}

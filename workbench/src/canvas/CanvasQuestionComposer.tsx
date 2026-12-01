@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useWorkbench } from '../store.ts';
 import { VerificationScopeControl } from './VerificationScopeControl.tsx';
 import { ResearchComposer, useResearchComposer } from '../evidence/ResearchComposer.tsx';
@@ -141,6 +141,15 @@ export function CanvasQuestionComposer({ entry, onClose, onSaved, onGoalChange }
     } catch { setBufferError('目标输入未能保存在浏览器；请保留当前页面并保存画布草稿'); }
   }, [entryMode, inputChanged, readOnly, locked, bufferKey, goal, limits, intent, sourceNodeIds, investigation, compareExplanations]);
 
+  const fallbackSourceId = entry.draftId ?? entry.sourceNodeIds?.[0];
+  const fallbackSourceIdRef = useRef<string | undefined>(fallbackSourceId);
+  useLayoutEffect(() => {
+    fallbackSourceIdRef.current = fallbackSourceId;
+  });
+  const caretStart = entry.sessionCopyCaret?.start;
+  const caretEnd = entry.sessionCopyCaret?.end;
+  const appliedCaretRef = useRef<string | null>(null);
+
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
@@ -152,7 +161,7 @@ export function CanvasQuestionComposer({ entry, onClose, onSaved, onGoalChange }
       dialog.close();
       if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
       else {
-        const sourceId = entry.draftId ?? entry.sourceNodeIds?.[0];
+        const sourceId = fallbackSourceIdRef.current;
         const sourceCard = sourceId ? root.querySelector<HTMLElement>(`[data-workbench-node-id="${CSS.escape(sourceId)}"]`) : null;
         (sourceCard ?? root.querySelector<HTMLElement>('[data-canvas-new-question]'))?.focus({ preventScroll: true });
       }
@@ -164,12 +173,15 @@ export function CanvasQuestionComposer({ entry, onClose, onSaved, onGoalChange }
   }, [taskMode]);
 
   useEffect(() => {
-    if (!entry.sessionCopyCaret) return;
+    if (caretStart === undefined || caretEnd === undefined) return;
+    const key = `${caretStart}:${caretEnd}`;
+    if (appliedCaretRef.current === key) return;
     const input = ref.current?.querySelector<HTMLTextAreaElement>('[data-research-goal]');
     if (!input) return;
+    appliedCaretRef.current = key;
     input.focus();
-    input.setSelectionRange(entry.sessionCopyCaret.start, entry.sessionCopyCaret.end);
-  }, []);
+    input.setSelectionRange(caretStart, caretEnd);
+  }, [caretStart, caretEnd]);
 
   const save = async (mode: ComposerCommitMode) => {
     if (saveDisabled || saveLock.current) return;

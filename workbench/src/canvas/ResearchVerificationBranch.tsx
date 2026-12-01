@@ -51,18 +51,29 @@ export function ResearchVerificationBranch({ view, context, onPrepareRevision, p
     return matchesVerificationRecovery(visit, candidate) && candidate?.origin.attemptId === view.execution.attemptId ? candidate : null;
   }, [canvas, views, recoveryRequested, visit, view.execution.attemptId]);
   const source = investigationVerification(view, context);
+  const hasSource = Boolean(source);
+  const focusNonce = canvas.focus?.nonce;
+  const recoveryKey = recovery?.key;
+  const recoveryRef = useRef(recovery);
+  const visitRef = useRef(visit);
   useLayoutEffect(() => {
-    if (!recovery || !source || !visit || !canvas.focus) return;
-    const focusKey = JSON.stringify([canvas.focus.nonce, recovery.key]);
+    recoveryRef.current = recovery;
+    visitRef.current = visit;
+  });
+  useLayoutEffect(() => {
+    const activeRecovery = recoveryRef.current;
+    const activeVisit = visitRef.current;
+    if (!activeRecovery || !recoveryKey || !hasSource || !activeVisit || focusNonce === undefined) return;
+    const focusKey = JSON.stringify([focusNonce, recoveryKey]);
     if (restoredRecovery.current === focusKey) return;
-    setPairNodeId(recovery.pair.nodeId);
-    setCondition(recovery.condition);
-    setGapValue(recovery.gap);
+    setPairNodeId(activeRecovery.pair.nodeId);
+    setCondition(activeRecovery.condition);
+    setGapValue(activeRecovery.gap);
     setSourceKey(''); setExcerpt(''); setPickedRange(null); setError('');
     const frame = requestAnimationFrame(() => {
       const current = useWorkbench.getState();
-      if (current.focusRequest?.nonce !== canvas.focus?.nonce || current.selectedId !== recovery.origin.nodeId
-        || !matchesVerificationRecovery(visit, verificationRecovery(current, useCanvasExecutions.getState().views, visit.branchId))) return;
+      if (current.focusRequest?.nonce !== focusNonce || current.selectedId !== activeRecovery.origin.nodeId
+        || !matchesVerificationRecovery(activeVisit, verificationRecovery(current, useCanvasExecutions.getState().views, activeVisit.branchId))) return;
       const target = form.current?.querySelector<HTMLElement>('select[name="criterionSource"]')
         ?? form.current?.querySelector<HTMLElement>('[data-verification-criterion-excerpt]')
         ?? form.current?.querySelector<HTMLElement>('[data-verification-recovery-context]') ?? form.current;
@@ -72,7 +83,7 @@ export function ResearchVerificationBranch({ view, context, onPrepareRevision, p
       scrollWithinCanvasReader(target, target, 'center');
     });
     return () => cancelAnimationFrame(frame);
-  }, [recovery?.key, canvas.focus?.nonce, source?.origin.attemptId]);
+  }, [recoveryKey, focusNonce, hasSource]);
   useLayoutEffect(() => {
     if (!prefill || !source || prefill === quotedMaterial.current || recoveryRequested) return;
     const prediction = source.predictions.find(item => item.callId === prefill.predictionCallId);
