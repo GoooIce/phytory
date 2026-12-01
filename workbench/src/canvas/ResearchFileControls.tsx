@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { readResearchFile, replaceResearchFile, researchTableColumns, type ResearchLocalFile } from '../lib/research-file.ts';
 import { useWorkbench } from '../store.ts';
 
@@ -8,7 +8,9 @@ export function ResearchFileControls({ nodeId, reference }: { nodeId: string; re
   const [columns, setColumns] = useState<string[]>([]);
   const [error, setError] = useState('');
   const referenceRef = useRef(reference);
-  referenceRef.current = reference;
+  useLayoutEffect(() => {
+    referenceRef.current = reference;
+  });
   useEffect(() => {
     let disposed = false;
     void readResearchFile(referenceRef.current).then(file => { if (!disposed) { setColumns(researchTableColumns(file.text, reference.name)); setError(''); } })

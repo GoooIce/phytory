@@ -55,9 +55,11 @@ export function ResearchVerificationBranch({ view, context, onPrepareRevision, p
   const focusNonce = canvas.focus?.nonce;
   const recoveryKey = recovery?.key;
   const recoveryRef = useRef(recovery);
-  recoveryRef.current = recovery;
   const visitRef = useRef(visit);
-  visitRef.current = visit;
+  useLayoutEffect(() => {
+    recoveryRef.current = recovery;
+    visitRef.current = visit;
+  });
   useLayoutEffect(() => {
     const activeRecovery = recoveryRef.current;
     const activeVisit = visitRef.current;

@@ -36,9 +36,12 @@ function Confirmation({ pending, finish, canRestoreFocus }: { pending: Pending; 
     return preferred ? `session:${preferred}` : '';
   });
   const canRestoreFocusRef = useRef(canRestoreFocus);
-  canRestoreFocusRef.current = canRestoreFocus;
-  const hasPreviewRef = useRef(Boolean(pending.preview));
-  hasPreviewRef.current = Boolean(pending.preview);
+  const hasPreview = Boolean(pending.preview);
+  const hasPreviewRef = useRef(hasPreview);
+  useLayoutEffect(() => {
+    canRestoreFocusRef.current = canRestoreFocus;
+    hasPreviewRef.current = hasPreview;
+  });
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;

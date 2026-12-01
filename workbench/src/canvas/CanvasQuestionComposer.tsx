@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useWorkbench } from '../store.ts';
 import { VerificationScopeControl } from './VerificationScopeControl.tsx';
 import { ResearchComposer, useResearchComposer } from '../evidence/ResearchComposer.tsx';
@@ -141,8 +141,11 @@ export function CanvasQuestionComposer({ entry, onClose, onSaved, onGoalChange }
     } catch { setBufferError('目标输入未能保存在浏览器；请保留当前页面并保存画布草稿'); }
   }, [entryMode, inputChanged, readOnly, locked, bufferKey, goal, limits, intent, sourceNodeIds, investigation, compareExplanations]);
 
-  const fallbackSourceIdRef = useRef<string | undefined>(undefined);
-  fallbackSourceIdRef.current = entry.draftId ?? entry.sourceNodeIds?.[0];
+  const fallbackSourceId = entry.draftId ?? entry.sourceNodeIds?.[0];
+  const fallbackSourceIdRef = useRef<string | undefined>(fallbackSourceId);
+  useLayoutEffect(() => {
+    fallbackSourceIdRef.current = fallbackSourceId;
+  });
   const caretStart = entry.sessionCopyCaret?.start;
   const caretEnd = entry.sessionCopyCaret?.end;
   const appliedCaretRef = useRef<string | null>(null);

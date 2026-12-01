@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   parseDelimitedProfile,
   type CanvasMaterialPreview,
@@ -496,7 +496,9 @@ function TablePreviewBody({
   const hasProfile = Boolean(activeProfile);
   const hasParseError = Boolean(parseError);
   const previewRef = useRef(preview);
-  previewRef.current = preview;
+  useLayoutEffect(() => {
+    previewRef.current = preview;
+  });
   const handledRetryRef = useRef(0);
 
   useEffect(() => {
