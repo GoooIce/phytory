@@ -129,7 +129,9 @@ export function WorkspaceInitDialog() {
   const ensureCanvasForDefaultWorkspace = async (workspaceLabel: string): Promise<string | null> => {
     if (source === 'project' && projectId) return projectId;
     if (source === 'corpus' && projects.length === 0) {
-      const createdCanvasId = await createCanvas(workspaceLabel || '默认画布');
+      const createdCanvasId = await createCanvas(workspaceLabel || '默认画布', {
+        skipWorkspaceInitPrompt: true,
+      });
       return createdCanvasId;
     }
     return projectId;

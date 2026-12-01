@@ -755,10 +755,12 @@ export interface WorkspaceInitGateResult {
 }
 
 /**
- * Lazy workspace initialization gate:
- * - Free exploration (Thought Nodes & Thought Edges) and non-truth research skills never gate.
- * - `/init-workspace` or methodology skills that read/write `.phytory/` truth trigger workspace
- *   binding / initialization when the canvas has no bound or initialized local directory.
+ * Workspace binding & initialization gate (Spec #90 / #96):
+ * - Unbound canvases block every non-empty submission until bound to a local directory.
+ * - Bound canvases without `.phytory/` initialized allow free exploration, `/ask-phytory`,
+ *   and non-truth research-action skills, while gating `/init-workspace` and truth-writing
+ *   methodology commands (`METHODOLOGY_TRUTH_COMMANDS`).
+ * - Bound and initialized canvases allow all submissions.
  */
 export function detectWorkspaceInitGateTrigger(
   rawText: string,
@@ -766,20 +768,53 @@ export function detectWorkspaceInitGateTrigger(
   workspaceInitialized = false,
 ): WorkspaceInitGateResult {
   const trimmed = rawText.trim();
-  const match = /^\/([a-z0-9-]+)(?:\s|$)/i.exec(trimmed);
-  if (!match) return { required: false, command: null, reason: null };
-  const command = match[1].toLowerCase();
+  if (!trimmed) return { required: false, command: null, reason: null };
 
-  if (command === 'init-workspace') {
-    if (boundWorkspaceId && workspaceInitialized) {
-      return { required: false, command, reason: null };
+  const match = /^\/([a-z0-9-]+)(?:\s|$)/i.exec(trimmed);
+  const command = match ? match[1].toLowerCase() : null;
+
+  if (!boundWorkspaceId) {
+    if (command === 'init-workspace') {
+      return {
+        required: true,
+        command,
+        reason: '请先绑定本地工作区目录并初始化 .phytory/，再开始结构化工作项协作。',
+      };
+    }
+    if (command && METHODOLOGY_TRUTH_COMMANDS.has(command)) {
+      return {
+        required: true,
+        command,
+        reason: `/${command} 会读写本地 .phytory/ 真源。请先为当前画布绑定本地工作区目录并完成初始化。`,
+      };
+    }
+    if (command) {
+      return {
+        required: true,
+        command,
+        reason: `当前画布尚未绑定本地工作区目录。请先绑定工作区目录，再发送 /${command}。`,
+      };
     }
     return {
       required: true,
+      command: null,
+      reason: '当前画布尚未绑定本地工作区目录。请先绑定工作区目录，再发送提问。',
+    };
+  }
+
+  if (workspaceInitialized) {
+    return { required: false, command, reason: null };
+  }
+
+  if (!command) {
+    return { required: false, command: null, reason: null };
+  }
+
+  if (command === 'init-workspace') {
+    return {
+      required: true,
       command,
-      reason: boundWorkspaceId
-        ? '当前工作区尚未初始化 .phytory/ 目录结构，初始化后即可启用本地 Markdown 真源与画布投影。'
-        : '请先绑定本地工作区目录并初始化 .phytory/，再开始结构化工作项协作。',
+      reason: '当前工作区尚未初始化 .phytory/ 目录结构，初始化后即可启用本地 Markdown 真源与画布投影。',
     };
   }
 
@@ -787,21 +822,9 @@ export function detectWorkspaceInitGateTrigger(
     return { required: false, command, reason: null };
   }
 
-  if (!boundWorkspaceId) {
-    return {
-      required: true,
-      command,
-      reason: `/${command} 会读写本地 .phytory/ 真源。请先为当前画布绑定本地工作区目录并完成初始化。`,
-    };
-  }
-
-  if (!workspaceInitialized) {
-    return {
-      required: true,
-      command,
-      reason: `/${command} 需要已初始化的 .phytory/ 目录结构。点击确认即可在当前工作区创建目录与 .gitignore。`,
-    };
-  }
-
-  return { required: false, command, reason: null };
+  return {
+    required: true,
+    command,
+    reason: `/${command} 需要已初始化的 .phytory/ 目录结构。点击确认即可在当前工作区创建目录与 .gitignore。`,
+  };
 }
