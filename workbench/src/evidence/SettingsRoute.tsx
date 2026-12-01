@@ -1,6 +1,6 @@
 import type { DesktopReleaseInfo, DesktopReleaseInfoBridge } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import { writeClipboardText } from '../lib/browser-compat.ts';
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { readCanvasStorage as get } from '../lib/shared-canvas-client.ts';
 import { getHostDriftState, probeHostDriftOnce, subscribeHostDrift } from '../lib/dsh-host-drift.ts';
 import { useWorkbench } from '../store.ts';
@@ -10,7 +10,31 @@ import {
   listModels,
   listSessions,
   type HostModel,
+  type HostModelCatalog,
+  type HostModelDefault,
 } from '../lib/host-bridge.ts';
+import { getAvailableDshModelCatalog } from '../lib/dsh-canvas-session.ts';
+import { toCanvasModelId, toSettingsModelId } from '../lib/dsh-model-id.ts';
+import { DEFAULT_AGENT_MODEL, type WorkbenchLocale } from '../lib/settings.ts';
+import {
+  localizeReasoningEffortLabel,
+  localizeReasoningEffortOption,
+  reconcileReasoningEffort,
+  resolveModelCatalogEntry,
+  shortModelDisplayName,
+  type ResolvedModelCatalogEntry,
+} from '../lib/execution-channel.ts';
+import {
+  readHostWorkspacesState,
+  resolveCanvasWorkspaceBinding,
+  type HostWorkspaceSummary,
+} from '../lib/canvas-workspace-selection.ts';
+import { readWorkspaceConvention, saveWorkspaceConvention } from '../lib/workspace-conventions.ts';
+import {
+  clearConventionDraft,
+  readConventionDraft,
+  writeConventionDraft,
+} from '../lib/workspace-convention-draft.ts';
 import { EMPTY_ROLE_LIB, ROLE_TEMPLATES, effectiveRoles, parseRoleLib, removeCustomRole, setRoleHidden, upsertCustomRole, type RoleLib } from '../lib/roles.ts';
 import { buildReadOnlyLink } from '../lib/readonly-link.ts';
 import { Icon } from '../canvas/icons.tsx';
@@ -197,6 +221,367 @@ function DesktopPacksAndReleaseCard() {
   );
 }
 
+const HOST_DEFAULT_MODEL_OPTION: HostModel = {
+  id: DEFAULT_AGENT_MODEL,
+  name: '宿主默认模型',
+  provider: 'dsh',
+};
+
+function isRoutableHostModel(model: HostModel): boolean {
+  return model.id === DEFAULT_AGENT_MODEL || model.id.includes('::') || model.id.startsWith('harness/');
+}
+
+function mergeUnifiedModelCatalog(
+  catalog: HostModelCatalog | null,
+  httpPayload: {
+    models: HostModel[];
+    default: string | null;
+    defaultSelection: HostModelDefault | null;
+    capabilities: Record<string, unknown> | null;
+  } | null,
+): {
+  catalog: HostModelCatalog;
+  routableCount: number;
+  apiModelCount: number;
+  totalCount: number;
+  defaultLabel: string | null;
+} {
+  const byId = new Map<string, HostModel>();
+  byId.set(DEFAULT_AGENT_MODEL, HOST_DEFAULT_MODEL_OPTION);
+
+  const ingest = (list: readonly HostModel[] | undefined) => {
+    if (!Array.isArray(list)) return;
+    for (const entry of list) {
+      if (!entry || !isRoutableHostModel(entry)) continue;
+      const canonicalId = toCanvasModelId(entry.id);
+      if (canonicalId === DEFAULT_AGENT_MODEL) continue;
+      if (!byId.has(canonicalId)) {
+        byId.set(canonicalId, { ...entry, id: canonicalId });
+      }
+    }
+  };
+
+  ingest(catalog?.models);
+  ingest(httpPayload?.models);
+
+  const models = [...byId.values()];
+  const defaultSelection = catalog?.defaultSelection ?? catalog?.default ?? httpPayload?.defaultSelection ?? null;
+  const apiModelCount = (httpPayload?.models ?? []).filter((entry) => !isRoutableHostModel(entry)).length;
+  const routableCount = Math.max(0, models.length - 1);
+  const totalCount = Math.max(routableCount, httpPayload?.models.length ?? 0);
+  const defaultLabel = defaultSelection?.provider && defaultSelection?.model
+    ? `${defaultSelection.provider}::${defaultSelection.model}`
+    : (httpPayload?.default ?? null);
+
+  return {
+    catalog: { models, defaultSelection },
+    routableCount,
+    apiModelCount,
+    totalCount,
+    defaultLabel,
+  };
+}
+
+function formatSettingsModelOptionLabel(
+  model: HostModel,
+  resolvedDefault: ResolvedModelCatalogEntry,
+  catalog: HostModelCatalog,
+  locale: WorkbenchLocale,
+): string {
+  if (model.id === DEFAULT_AGENT_MODEL) {
+    const base = locale === 'en' ? 'Host default model' : '宿主默认模型';
+    const defaultName = resolvedDefault.model
+      ? shortModelDisplayName(resolvedDefault.model, locale)
+      : (catalog.defaultSelection?.model ? shortModelDisplayName(catalog.defaultSelection.model, locale) : null);
+    if (!defaultName) return base;
+    return locale === 'en' ? `${base} (${defaultName})` : `${base}（${defaultName}）`;
+  }
+  const trimmedName = model.name.trim();
+  if (!trimmedName || trimmedName === model.id) return model.id;
+  if (model.providerName && !trimmedName.includes(model.providerName)) {
+    return `${trimmedName} · ${model.providerName}`;
+  }
+  return trimmedName;
+}
+
+function safeReadSettingsConventionDraft(scope: string, workspaceId: string): string | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    return readConventionDraft(localStorage, scope, workspaceId);
+  } catch {
+    return null;
+  }
+}
+
+function safeWriteSettingsConventionDraft(scope: string, workspaceId: string, text: string): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return false;
+    writeConventionDraft(localStorage, scope, workspaceId, text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function safeClearSettingsConventionDraft(scope: string, workspaceId: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    clearConventionDraft(localStorage, scope, workspaceId);
+  } catch {
+    /* ignore storage errors */
+  }
+}
+
+function readSettingsWorkspaces(): HostWorkspaceSummary[] {
+  if (typeof window === 'undefined') return [];
+  const state = readHostWorkspacesState(window.__dshThoughtDagHost?.researchMaterials);
+  return state?.items ?? [];
+}
+
+function WorkspaceConventionsSettingsCard() {
+  const projectId = useWorkbench((state) => state.projectId);
+  const draftScope = projectId && projectId.trim() ? projectId : 'global';
+
+  const [workspaces, setWorkspaces] = useState<HostWorkspaceSummary[]>(readSettingsWorkspaces);
+  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState('');
+  const [bindingTick, setBindingTick] = useState(0);
+  const [syncTick, setSyncTick] = useState(0);
+  const [text, setText] = useState('');
+  const [version, setVersion] = useState<number | null>(null);
+  const [loadedWorkspaceId, setLoadedWorkspaceId] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const generationRef = useRef(0);
+
+  const refreshWorkspaces = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const state = readHostWorkspacesState(window.__dshThoughtDagHost?.researchMaterials);
+      if (state) {
+        setWorkspaces(state.items);
+        setError('');
+      }
+    } catch (caught: unknown) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    refreshWorkspaces();
+    const unsubscribeHost = window.__dshThoughtDagHost?.researchMaterials?.subscribeWorkspaces?.(() => {
+      refreshWorkspaces();
+      setBindingTick((tick) => tick + 1);
+    });
+    const onBindingChanged = () => {
+      refreshWorkspaces();
+      setBindingTick((tick) => tick + 1);
+    };
+    const onConventionSaved = (event: Event) => {
+      const detail = (event as CustomEvent<{ source?: string }>).detail;
+      if (detail?.source !== 'settings') {
+        setSyncTick((tick) => tick + 1);
+      }
+    };
+    window.addEventListener('wb-workspace-bound', onBindingChanged);
+    window.addEventListener('wb-default-workspace-changed', onBindingChanged);
+    window.addEventListener('wb-workspace-convention-saved', onConventionSaved);
+    return () => {
+      unsubscribeHost?.();
+      window.removeEventListener('wb-workspace-bound', onBindingChanged);
+      window.removeEventListener('wb-default-workspace-changed', onBindingChanged);
+      window.removeEventListener('wb-workspace-convention-saved', onConventionSaved);
+    };
+  }, [refreshWorkspaces]);
+
+  const boundWorkspaceId = useMemo(() => {
+    if (!projectId) return undefined;
+    void workspaces;
+    void bindingTick;
+    return resolveCanvasWorkspaceBinding(projectId, [], []).workspaceId;
+  }, [projectId, workspaces, bindingTick]);
+
+  const preferredWorkspaceId = useMemo(() => {
+    if (workspaces.length === 0) return '';
+    if (boundWorkspaceId && workspaces.some((ws) => ws.workspaceId === boundWorkspaceId)) {
+      return boundWorkspaceId;
+    }
+    return workspaces[0]?.workspaceId ?? '';
+  }, [workspaces, boundWorkspaceId]);
+
+  const activeWorkspaceId = selectedWorkspaceId && workspaces.some((ws) => ws.workspaceId === selectedWorkspaceId)
+    ? selectedWorkspaceId
+    : preferredWorkspaceId;
+
+  const ready = Boolean(activeWorkspaceId) && loadedWorkspaceId === activeWorkspaceId;
+
+  useEffect(() => {
+    generationRef.current += 1;
+    setLoadedWorkspaceId(null);
+    setText('');
+    setVersion(null);
+    setError('');
+    setBusy(false);
+
+    if (!activeWorkspaceId) return undefined;
+    let cancelled = false;
+    void readWorkspaceConvention(activeWorkspaceId)
+      .then((value) => {
+        if (cancelled) return;
+        const draft = safeReadSettingsConventionDraft(draftScope, activeWorkspaceId);
+        setText(draft ?? value?.text ?? '');
+        setVersion(value?.version ?? null);
+        setLoadedWorkspaceId(activeWorkspaceId);
+        setError('');
+      })
+      .catch((caught: unknown) => {
+        if (cancelled) return;
+        setError(caught instanceof Error ? caught.message : String(caught));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeWorkspaceId, draftScope, syncTick]);
+
+  const save = useCallback(async () => {
+    if (!ready || busy || !activeWorkspaceId) return;
+    const currentGeneration = generationRef.current;
+    setBusy(true);
+    try {
+      const result = await saveWorkspaceConvention(activeWorkspaceId, text);
+      if (currentGeneration !== generationRef.current) return;
+      safeClearSettingsConventionDraft(draftScope, activeWorkspaceId);
+      setVersion(result.version);
+      setError('');
+      if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('wb-workspace-convention-saved', {
+          detail: { workspaceId: activeWorkspaceId, version: result.version, source: 'settings' },
+        }));
+      }
+    } catch (caught: unknown) {
+      if (currentGeneration === generationRef.current) {
+        setError(caught instanceof Error ? caught.message : String(caught));
+      }
+    } finally {
+      if (currentGeneration === generationRef.current) {
+        setBusy(false);
+      }
+    }
+  }, [ready, busy, activeWorkspaceId, text, draftScope]);
+
+  return (
+    <section className="wb-settings-card" data-settings-section="workspace-conventions">
+      <div className="wb-settings-card-head">
+        <h2>工作区约定</h2>
+        <button
+          type="button"
+          className="wb-toolbar-btn wb-settings-convention-refresh"
+          data-settings-convention-refresh=""
+          onClick={refreshWorkspaces}
+        >
+          <Icon name="refresh" />刷新
+        </button>
+      </div>
+      <p className="wb-settings-note">
+        按本地工作区跨画布共享的口径与输出规范；提交对话时快照注入上下文，与科研存证记录隔离。
+      </p>
+
+      {workspaces.length === 0 ? (
+        <div className="wb-settings-convention-empty" data-settings-convention-empty="">
+          <p className="wb-settings-note">
+            当前还没有已注册的本地工作区。建立或选择本地工作区后，可在此统一查看和修改跨画布共享的工作区约定。
+          </p>
+          <div className="wb-settings-actions">
+            <button
+              type="button"
+              className="wb-toolbar-btn wb-toolbar-btn--primary"
+              data-settings-convention-create=""
+              onClick={() => {
+                useWorkbench.getState().openWorkspaceInitPrompt({
+                  mode: 'onboarding',
+                  command: 'workspace-onboarding',
+                  reason: '新建一个本地工作区目录或选择已有本地目录，并可将其设为默认工作区。',
+                });
+              }}
+            >
+              + 建立或选择本地工作区
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <label className="wb-settings-field">
+            <span>目标工作区</span>
+            <select
+              value={activeWorkspaceId}
+              disabled={busy}
+              onChange={(event) => setSelectedWorkspaceId(event.currentTarget.value)}
+              data-settings-convention-workspace-select=""
+            >
+              {workspaces.map((ws) => (
+                <option key={ws.workspaceId} value={ws.workspaceId}>
+                  {ws.title || ws.workspaceId}{ws.workspaceId === boundWorkspaceId ? '（当前画布已绑定）' : ''}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="wb-settings-field">
+            <span>共享口径与输出规范</span>
+            <textarea
+              className="wb-settings-convention-textarea"
+              rows={5}
+              value={text}
+              disabled={!ready || busy}
+              placeholder="记录该工作区跨画布共享的数据口径、术语约定与输出要求…（Enter 保存，Shift+Enter 换行）"
+              data-settings-convention-textarea=""
+              onChange={(event) => {
+                const next = event.currentTarget.value;
+                setText(next);
+                if (safeWriteSettingsConventionDraft(draftScope, activeWorkspaceId, next)) {
+                  setError('');
+                } else {
+                  setError('草稿无法保存在本浏览器，请先保存约定再离开');
+                }
+              }}
+              onKeyDown={(event) => {
+                if (
+                  event.key === 'Enter'
+                  && !event.shiftKey
+                  && !event.nativeEvent.isComposing
+                  && event.nativeEvent.keyCode !== 229
+                ) {
+                  event.preventDefault();
+                  void save();
+                }
+              }}
+            />
+          </label>
+          <div className="wb-settings-convention-foot">
+            <span className="wb-settings-convention-status" role="status" data-settings-convention-status="">
+              {version ? `已保存 · 第 ${version} 版` : '尚未保存约定'}
+            </span>
+            <button
+              type="button"
+              className="wb-toolbar-btn wb-toolbar-btn--primary"
+              data-settings-convention-save=""
+              disabled={!ready || busy}
+              onClick={() => { void save(); }}
+            >
+              {busy ? '保存中…' : '保存约定'}
+            </button>
+          </div>
+        </>
+      )}
+
+      {error ? (
+        <div className="wb-index-warning" role="alert" data-settings-convention-error="">
+          {error}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
 /**
  * Native aux/settings route. UI preferences live in localStorage and role
  * library persists via host state; credentials live strictly in the host
@@ -212,6 +597,7 @@ export function SettingsRoute() {
   const nodes = useWorkbench((state) => state.nodes);
   const edges = useWorkbench((state) => state.edges);
   const agentModel = useWorkbench((state) => state.agentModel);
+  const agentReasoningEffort = useWorkbench((state) => state.agentReasoningEffort);
   const agentRole = useWorkbench((state) => state.agentRole);
   const presentation = useWorkbench((state) => state.presentation);
   const executionBudget = useWorkbench((state) => state.executionBudget);
@@ -219,6 +605,7 @@ export function SettingsRoute() {
   const paper = useWorkbench((state) => state.paper);
   const locale = useWorkbench((state) => state.locale);
   const setAgentModel = useWorkbench((state) => state.setAgentModel);
+  const setAgentReasoningEffort = useWorkbench((state) => state.setAgentReasoningEffort);
   const setAgentRole = useWorkbench((state) => state.setAgentRole);
   const setPresentation = useWorkbench((state) => state.setPresentation);
   const tutorialDone = useWorkbench((state) => state.tutorialDone);
@@ -231,8 +618,13 @@ export function SettingsRoute() {
   const queueChatPrompt = useWorkbench((state) => state.queueChatPrompt);
   const notify = useWorkbench((state) => state.notify);
 
-  const [models, setModels] = useState<HostModel[]>([]);
+  const [modelCatalog, setModelCatalog] = useState<HostModelCatalog>({
+    models: [HOST_DEFAULT_MODEL_OPTION],
+    defaultSelection: null,
+  });
   const [defaultModel, setDefaultModel] = useState<string | null>(null);
+  const [apiModelCount, setApiModelCount] = useState(0);
+  const [totalModelCount, setTotalModelCount] = useState(0);
   const [capabilities, setCapabilities] = useState<Record<string, unknown> | null>(null);
   const [modelError, setModelError] = useState<string | null>(null);
   const [modelsLoading, setModelsLoading] = useState(true);
@@ -282,22 +674,27 @@ export function SettingsRoute() {
     if (agentRole?.id === id) setAgentRole(null);
   };
 
-  const loadModels = () => {
+  const loadModels = useCallback(() => {
     setModelsLoading(true);
     setModelError(null);
-    void listModels()
-      .then((payload) => {
-        setModels(payload.models);
-        setDefaultModel(payload.default);
-        setCapabilities(payload.capabilities);
-      })
-      .catch((caught: unknown) => {
-        setModelError(caught instanceof Error ? caught.message : String(caught));
+    void Promise.allSettled([getAvailableDshModelCatalog(), listModels()])
+      .then(([catalogRes, httpRes]) => {
+        const catalogPayload = catalogRes.status === 'fulfilled' ? catalogRes.value : null;
+        const httpPayload = httpRes.status === 'fulfilled' ? httpRes.value : null;
+        const merged = mergeUnifiedModelCatalog(catalogPayload, httpPayload);
+        setModelCatalog(merged.catalog);
+        setDefaultModel(merged.defaultLabel);
+        setApiModelCount(merged.apiModelCount);
+        setTotalModelCount(merged.totalCount);
+        setCapabilities(httpPayload?.capabilities ?? null);
+        if (httpRes.status === 'rejected' && merged.routableCount === 0) {
+          setModelError(httpRes.reason instanceof Error ? httpRes.reason.message : String(httpRes.reason));
+        }
       })
       .finally(() => setModelsLoading(false));
-  };
+  }, []);
 
-  const loadDiagnostics = () => {
+  const loadDiagnostics = useCallback(() => {
     setDiagnosticsError(null);
     void Promise.allSettled([hostVersion(), listSessions()])
       .then(([verRes, sessRes]) => {
@@ -312,7 +709,7 @@ export function SettingsRoute() {
         }
         if (errors.length > 0) setDiagnosticsError(errors.join('；'));
       });
-  };
+  }, []);
 
   useEffect(() => {
     clearLegacySecretStorage();
@@ -343,14 +740,30 @@ export function SettingsRoute() {
         })
         .catch(() => {});
     }
-  }, []);
+  }, [loadModels, loadDiagnostics]);
 
-  const harnessModels = models.filter((model) => model.id.startsWith('harness/'));
-  const apiModels = models.filter((model) => !model.id.startsWith('harness/'));
-  const modelOptions = harnessModels.some((model) => model.id === 'harness/agent')
-    ? harnessModels
-    : [{ id: 'harness/agent', name: 'Harness agent', provider: 'harness' }, ...harnessModels];
-  const selectedModel = modelOptions.some((model) => model.id === agentModel) ? agentModel : modelOptions[0]?.id ?? 'harness/agent';
+  const selectedModel = toCanvasModelId(agentModel);
+  const modelOptions = modelCatalog.models;
+  const hasSelectedInCatalog = modelOptions.some((model) => model.id === selectedModel);
+  const resolvedHostDefault = useMemo(
+    () => resolveModelCatalogEntry(DEFAULT_AGENT_MODEL, modelCatalog),
+    [modelCatalog],
+  );
+  const resolvedEntry = useMemo(
+    () => resolveModelCatalogEntry(selectedModel, modelCatalog),
+    [selectedModel, modelCatalog],
+  );
+  const localizedEfforts = useMemo(
+    () => resolvedEntry.efforts.map((effort) => localizeReasoningEffortOption(effort, locale)),
+    [resolvedEntry.efforts, locale],
+  );
+  const effectiveReasoningEffort = reconcileReasoningEffort(agentReasoningEffort, resolvedEntry);
+  const defaultEffortFallbackName = resolvedEntry.defaultEffort
+    ? resolvedEntry.efforts.find((item) => item.id === resolvedEntry.defaultEffort)?.name
+    : undefined;
+  const defaultEffortLabel = resolvedEntry.defaultEffort
+    ? localizeReasoningEffortLabel(resolvedEntry.defaultEffort, defaultEffortFallbackName, locale)
+    : null;
 
   const exportSnapshot = async () => {
     const raw = source === 'project' && projectId !== null
@@ -452,31 +865,79 @@ ${rows}
 
       <div className="wb-settings-grid">
         <section className="wb-settings-card" data-settings-section="models">
-          <h2>模型</h2>
+          <h2>模型与推理强度</h2>
           {modelError ? <div className="wb-index-warning" data-model-error="">{modelError}</div> : null}
           <label className="wb-settings-field">
             <span>原生 chat 模型</span>
             <select
               value={selectedModel}
-              onChange={(event) => setAgentModel(event.target.value)}
+              onChange={(event) => {
+                const nextCanvasId = toCanvasModelId(event.target.value);
+                setAgentModel(toSettingsModelId(nextCanvasId));
+                const nextResolved = resolveModelCatalogEntry(nextCanvasId, modelCatalog);
+                const reconciled = reconcileReasoningEffort(agentReasoningEffort, nextResolved);
+                if (reconciled !== agentReasoningEffort) {
+                  setAgentReasoningEffort(reconciled);
+                }
+              }}
               disabled={modelsLoading}
               data-model-select=""
             >
               {modelOptions.map((model) => (
-                <option key={model.id} value={model.id} data-model-option={model.id}>{model.name} · {model.id}</option>
+                <option key={model.id} value={model.id} data-model-option={model.id}>
+                  {formatSettingsModelOptionLabel(model, resolvedHostDefault, modelCatalog, locale)}
+                </option>
               ))}
+              {!hasSelectedInCatalog ? (
+                <option key={selectedModel} value={selectedModel} data-model-option={selectedModel}>
+                  {selectedModel}
+                </option>
+              ) : null}
             </select>
           </label>
+          {resolvedEntry.supportsReasoning ? (
+            <label className="wb-settings-field">
+              <span>{locale === 'en' ? 'Default reasoning effort' : '默认推理强度'}</span>
+              <select
+                value={effectiveReasoningEffort}
+                onChange={(event) => setAgentReasoningEffort(event.target.value)}
+                disabled={modelsLoading}
+                data-reasoning-effort-select=""
+              >
+                <option value="">
+                  {defaultEffortLabel
+                    ? (locale === 'en' ? `Follow model default (${defaultEffortLabel})` : `跟随模型默认（${defaultEffortLabel}）`)
+                    : (locale === 'en' ? 'Follow model default' : '跟随模型默认')}
+                </option>
+                {localizedEfforts.map((effort) => (
+                  <option key={effort.id} value={effort.id} data-reasoning-effort-option={effort.id}>
+                    {effort.name ?? effort.id}{effort.description ? ` · ${effort.description}` : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <div className="wb-settings-field">
+              <span>{locale === 'en' ? 'Default reasoning effort' : '默认推理强度'}</span>
+              <p className="wb-settings-note wb-settings-effort-unsupported" data-reasoning-effort-unsupported="">
+                {locale === 'en' ? 'Current model does not support adjusting reasoning effort' : '当前模型不支持调节推理强度'}
+              </p>
+            </div>
+          )}
           <p className="wb-settings-note">
-            {modelsLoading ? '读取模型目录…' : `默认 ${defaultModel ?? 'not_recorded'} · ${apiModels.length} 个 API 模型未用于原生对话（对话统一由禾络本地引擎驱动）`}
+            {modelsLoading
+              ? '读取模型目录…'
+              : `默认 ${defaultModel ?? 'not_recorded'} · ${apiModelCount} 个 API 模型未用于原生对话（对话统一由禾络本地引擎驱动）`}
           </p>
           <div className="wb-settings-tags">
-            <span>{models.length} 模型</span>
+            <span>{totalModelCount} 模型</span>
             {capabilities?.webSearch === true ? <span>web search</span> : null}
             {capabilities?.scholarSearch === true ? <span>scholar</span> : null}
             {capabilities?.vision === true ? <span>vision</span> : null}
           </div>
         </section>
+
+        <WorkspaceConventionsSettingsCard />
 
         <section className="wb-settings-card" data-settings-section="roles">
           <h2>角色</h2>
@@ -546,7 +1007,7 @@ ${rows}
           <dl className="wb-settings-kv" data-credential-vault-status="">
             <dt>存储位置</dt><dd>宿主本机凭证保险库（OS 加密）</dd>
             <dt>浏览器存储</dt><dd>零明文密钥（已自动清理历史残留）</dd>
-            <dt>已注册模型</dt><dd>{models.length > 0 ? `${models.length} 个模型可用` : 'not_recorded'}</dd>
+            <dt>已注册模型</dt><dd>{totalModelCount > 0 ? `${totalModelCount} 个模型可用` : 'not_recorded'}</dd>
           </dl>
           <p className="wb-settings-note" data-search-exemption="">
             SearchToggles 豁免：原生对话运行本地 Agent 工具循环，web/scholar 搜索由引擎工具决定；

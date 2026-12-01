@@ -110,9 +110,20 @@ test('a role missing name or prompt is rejected', () => {
   assert.equal(loadSettings().agentRole, null);
 });
 
-test('native chat rejects non-harness model ids', () => {
+test('native chat accepts harness and dsh provider::model catalog ids and rejects bare non-harness ids', () => {
   assert.equal(normalizeAgentModel('harness/agent'), 'harness/agent');
   assert.equal(normalizeAgentModel('harness/agent/test'), 'harness/agent/test');
+  assert.equal(
+    normalizeAgentModel('deepseek-account::deepseek-chat'),
+    'harness/agent/deepseek-account/deepseek-chat',
+  );
+  assert.equal(
+    normalizeAgentModel('  magpie :: auto/deepseek-v4.1-flash  '),
+    'harness/agent/magpie/auto/deepseek-v4.1-flash',
+  );
+  assert.equal(normalizeAgentModel('::deepseek-chat'), DEFAULT_AGENT_MODEL);
+  assert.equal(normalizeAgentModel('deepseek-account::'), DEFAULT_AGENT_MODEL);
+  assert.equal(normalizeAgentModel('openai/gpt-4o'), DEFAULT_AGENT_MODEL);
   assert.equal(normalizeAgentModel('openrouter/anthropic/claude'), DEFAULT_AGENT_MODEL);
   assert.equal(normalizeAgentModel(''), DEFAULT_AGENT_MODEL);
 });

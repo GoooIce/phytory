@@ -8,13 +8,21 @@ import {
   savedCanvasView,
 } from '../lib/canvas-composed-view.ts';
 import { openBranchDraft } from '../lib/canvas-branch-references.ts';
-import { openDshSession, type DshPresetOption, type HostModel } from '../lib/host-bridge.ts';
+import { openDshSession, type DshPresetOption, type HostModelCatalog } from '../lib/host-bridge.ts';
 import { isWorkItemProjectionNode } from '../lib/phytory-projection.ts';
 import {
+  getAvailableDshModelCatalog,
   getFallbackDshPresets,
-  listAvailableDshModels,
   listAvailableDshPresets,
 } from '../lib/dsh-canvas-session.ts';
+import {
+  localizePresetLabel,
+  localizeReasoningEffortLabel,
+  localizeReasoningEffortOption,
+  reconcileReasoningEffort,
+  resolveModelCatalogEntry,
+  shortModelDisplayName,
+} from '../lib/execution-channel.ts';
 import { toCanvasModelId } from '../lib/dsh-model-id.ts';
 import { useDomainExtensions } from '../lib/domain-extensions.ts';
 
@@ -39,14 +47,18 @@ export function NodeContextMenu({
   const firstRef = useRef<HTMLButtonElement>(null);
   const [position, setPosition] = useState({ left: 0, top: 0 });
   const [overridePickerOpen, setOverridePickerOpen] = useState(false);
-  const agentPreset = useWorkbench(state => state.agentPreset);
-  const agentModel = useWorkbench(state => state.agentModel);
-  const updateNodeData = useWorkbench(state => state.updateNodeData);
+  const readOnly = useWorkbench((state) => state.readOnly);
+  const agentPreset = useWorkbench((state) => state.agentPreset);
+  const agentModel = useWorkbench((state) => state.agentModel);
+  const agentReasoningEffort = useWorkbench((state) => state.agentReasoningEffort);
+  const locale = useWorkbench((state) => state.locale);
+  const updateNodeData = useWorkbench((state) => state.updateNodeData);
   const domainExtensions = useDomainExtensions();
-  const [presets, setPresets] = useState<DshPresetOption[]>(() => getFallbackDshPresets());
-  const [models, setModels] = useState<HostModel[]>([]);
+  const [presets, setPresets] = useState<DshPresetOption[]>(() => getFallbackDshPresets(locale));
+  const [catalog, setCatalog] = useState<HostModelCatalog>({ models: [], defaultSelection: null });
   const [overridePresetDraft, setOverridePresetDraft] = useState('');
   const [overrideModelDraft, setOverrideModelDraft] = useState('');
+  const [overrideEffortDraft, setOverrideEffortDraft] = useState('');
 
   const node = menu === null
     ? undefined
@@ -58,20 +70,21 @@ export function NodeContextMenu({
     if (!node) return;
     setOverridePresetDraft(node.data.dshPreset ?? agentPreset);
     setOverrideModelDraft(toCanvasModelId(node.data.dshModel ?? agentModel));
-  }, [nodeId, node, agentPreset, agentModel]);
+    setOverrideEffortDraft(node.data.dshReasoningEffort ?? agentReasoningEffort);
+  }, [nodeId, node, agentPreset, agentModel, agentReasoningEffort]);
 
   useEffect(() => {
     if (!overridePickerOpen) return;
     let active = true;
-    setPresets(getFallbackDshPresets());
-    void listAvailableDshPresets().then((list) => {
+    setPresets(getFallbackDshPresets(locale));
+    void listAvailableDshPresets(locale).then((list) => {
       if (active && list.length > 0) setPresets(list);
     });
-    void listAvailableDshModels().then((list) => {
-      if (active && list.length > 0) setModels(list);
+    void getAvailableDshModelCatalog().then((nextCatalog) => {
+      if (active) setCatalog(nextCatalog);
     });
     return () => { active = false; };
-  }, [overridePickerOpen, domainExtensions]);
+  }, [overridePickerOpen, domainExtensions, locale]);
 
   useLayoutEffect(() => {
     if (menu === null || nodeId === null) return;
@@ -145,6 +158,20 @@ export function NodeContextMenu({
     ?? node.data.importSessionId
     ?? node.data.researchSessionId
     ?? (node.data as { dshSessionId?: string }).dshSessionId;
+
+  const canOverrideChannel = !readOnly && !node.data.archived
+    && (node.data.kind === 'thought' || node.data.kind === 'note' || Boolean(node.data.questionDraft));
+  const resolvedOverrideModel = resolveModelCatalogEntry(overrideModelDraft, catalog);
+  const reconciledOverrideEffort = reconcileReasoningEffort(overrideEffortDraft, resolvedOverrideModel);
+  const localizedOverrideEfforts = resolvedOverrideModel.efforts.map((effort) =>
+    localizeReasoningEffortOption(effort, locale),
+  );
+  const hostDefaultResolved = resolveModelCatalogEntry('harness/agent', catalog);
+  const hostDefaultLabel = hostDefaultResolved.model
+    ? shortModelDisplayName(hostDefaultResolved.model, locale)
+    : ((catalog.defaultSelection ?? catalog.default)?.model
+      ? shortModelDisplayName((catalog.defaultSelection ?? catalog.default)?.model, locale)
+      : '');
 
   return (
     <div
@@ -278,7 +305,7 @@ export function NodeContextMenu({
       <button type="button" role="menuitem" className="wb-menu-item" onClick={run(() => focusNode(node.id))}>
         <Icon name="fit" /><span>居中聚焦</span>
       </button>
-      {(node.data.kind === 'thought' || node.data.kind === 'note' || node.data.questionDraft) && (
+      {canOverrideChannel && (
         <button
           type="button"
           role="menuitem"
@@ -289,10 +316,10 @@ export function NodeContextMenu({
             setOverridePickerOpen((prev) => !prev);
           }}
         >
-          <Icon name="help" /><span>切换本节点模型/模式…</span>
+          <Icon name="sliders" /><span>覆盖本节点执行通道…</span>
         </button>
       )}
-      {overridePickerOpen && (
+      {canOverrideChannel && overridePickerOpen && (
         <div
           className="wb-menu-sub wb-menu-override-panel"
           data-node-override-panel=""
@@ -314,7 +341,7 @@ export function NodeContextMenu({
                     <option key={item.id} value={item.id}>{item.name}</option>
                   ))}
                   {!presets.some((item) => item.id === overridePresetDraft) ? (
-                    <option value={overridePresetDraft}>{overridePresetDraft}</option>
+                    <option value={overridePresetDraft}>{localizePresetLabel(overridePresetDraft, undefined, locale)}</option>
                   ) : null}
                 </select>
               </label>
@@ -326,18 +353,54 @@ export function NodeContextMenu({
                 className="wb-menu-override-select"
                 data-node-override-model-select=""
                 value={overrideModelDraft}
-                onChange={(event) => setOverrideModelDraft(event.target.value)}
+                onChange={(event) => {
+                  const nextModel = event.target.value;
+                  setOverrideModelDraft(nextModel);
+                  const nextResolved = resolveModelCatalogEntry(nextModel, catalog);
+                  setOverrideEffortDraft((prev) => reconcileReasoningEffort(prev, nextResolved));
+                }}
               >
-                {models.map((item) => (
-                  <option key={item.id} value={item.id}>{item.name || item.id}</option>
+                {catalog.models.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.id === 'harness/agent' && hostDefaultLabel
+                      ? `宿主默认模型（${hostDefaultLabel}）`
+                      : (item.name || item.id)}
+                  </option>
                 ))}
-                {!models.some((item) => item.id === overrideModelDraft) ? (
+                {!catalog.models.some((item) => item.id === overrideModelDraft) ? (
                   <option value={overrideModelDraft}>
-                    {overrideModelDraft === 'harness/agent' ? '宿主默认模型' : overrideModelDraft}
+                    {overrideModelDraft === 'harness/agent'
+                      ? (hostDefaultLabel ? `宿主默认模型（${hostDefaultLabel}）` : '宿主默认模型')
+                      : overrideModelDraft}
                   </option>
                 ) : null}
               </select>
             </label>
+            {resolvedOverrideModel.supportsReasoning ? (
+              <label className="wb-menu-override-field">
+                <span>推理强度</span>
+                <select
+                  aria-label="覆盖本节点推理强度"
+                  className="wb-menu-override-select"
+                  data-node-override-effort-select=""
+                  value={reconciledOverrideEffort}
+                  onChange={(event) => setOverrideEffortDraft(event.target.value)}
+                >
+                  <option value="">
+                    {resolvedOverrideModel.defaultEffort
+                      ? `跟随默认（${localizeReasoningEffortLabel(
+                        resolvedOverrideModel.defaultEffort,
+                        resolvedOverrideModel.efforts.find((item) => item.id === resolvedOverrideModel.defaultEffort)?.name,
+                        locale,
+                      )}）`
+                      : '跟随默认'}
+                  </option>
+                  {localizedOverrideEfforts.map((effort) => (
+                    <option key={effort.id} value={effort.id}>{effort.name || effort.id}</option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
             <div className="wb-menu-override-actions">
               <button
                 type="button"
@@ -346,9 +409,16 @@ export function NodeContextMenu({
                 onClick={run(() => {
                   const nextPreset = presets.length >= 2 && overridePresetDraft !== agentPreset ? overridePresetDraft : undefined;
                   const nextModel = overrideModelDraft !== toCanvasModelId(agentModel) ? overrideModelDraft : undefined;
+                  const catalogLoaded = catalog.models.length > 0 || catalog.defaultSelection !== null;
+                  const normalizedGlobalEffort = agentReasoningEffort.trim();
+                  const effectiveEffort = !catalogLoaded
+                    ? overrideEffortDraft.trim()
+                    : (resolvedOverrideModel.supportsReasoning ? reconciledOverrideEffort : '');
+                  const nextEffort = effectiveEffort !== normalizedGlobalEffort ? effectiveEffort : undefined;
                   updateNodeData(node.id, {
                     dshPreset: nextPreset,
                     dshModel: nextModel,
+                    dshReasoningEffort: nextEffort,
                   }, true);
                 })}
               >
@@ -362,6 +432,7 @@ export function NodeContextMenu({
                   updateNodeData(node.id, {
                     dshPreset: undefined,
                     dshModel: undefined,
+                    dshReasoningEffort: undefined,
                   }, true);
                 })}
               >

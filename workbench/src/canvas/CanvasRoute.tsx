@@ -30,6 +30,7 @@ import {
   collectResizedNodeIds,
   computeNextZoomTier,
   shouldBlurCanvasEditorOnTierTransition,
+  tierLabel,
   type ZoomTier,
 } from '../lib/zoom.ts';
 import { rememberCanvasCardSize, useWorkbench } from '../store.ts';
@@ -1653,12 +1654,20 @@ function CanvasSurface() {
         </ReconnectingEdge.Provider>
         <div className="wb-canvas-bottom-hud nodrag nopan" data-canvas-bottom-hud="">
           <div className="wb-zoom-pill nodrag nopan" data-workbench-zoom-pill="" role="group" aria-label="画布缩放">
-            <button type="button" className="wb-zoom-pill-btn" data-workbench-action="zoom-out" data-tooltip="缩小" aria-label="缩小" title="缩小" onClick={() => adjustZoom(1 / 1.2)}>−</button>
+            <button type="button" className="wb-zoom-pill-btn" data-workbench-action="zoom-out" data-tooltip="缩小" aria-label="缩小" onClick={() => adjustZoom(1 / 1.2)}>−</button>
             <span className="wb-zoom-pill-value" data-workbench-zoom-pct="">{Math.round(viewport.zoom * 100)}%</span>
-            <button type="button" className="wb-zoom-pill-btn" data-workbench-action="zoom-in" data-tooltip="放大" aria-label="放大" title="放大" onClick={() => adjustZoom(1.2)}>+</button>
-            <button type="button" className="wb-zoom-pill-btn" data-workbench-action="fit" data-tooltip="适应视图（F）" aria-label="适应视图" title="适应视图（F）" onClick={requestFit}>
+            <button type="button" className="wb-zoom-pill-btn" data-workbench-action="zoom-in" data-tooltip="放大" aria-label="放大" onClick={() => adjustZoom(1.2)}>+</button>
+            <button type="button" className="wb-zoom-pill-btn" data-workbench-action="fit" data-tooltip="适应视图（F）" aria-label="适应视图" onClick={requestFit}>
               <Icon name="fit" size={14} />
             </button>
+            <span className="wb-zoom-pill-sep" aria-hidden="true" />
+            <span
+              className="wb-zoom-pill-tier"
+              data-workbench-tier={tier}
+              data-tooltip={tier === 'work' ? '当前为工作档（完整正文与编辑）' : '当前为概览档（结构浏览与区域地标）'}
+            >
+              {tierLabel(tier)}
+            </span>
           </div>
           <div className="wb-canvas-legend nodrag nopan" data-canvas-legend="" aria-label="双层画布图例">
             <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--thought" />思维节点</span>

@@ -474,7 +474,7 @@ window.__ModuleLoader__.load({
         return 'standard'
       }
       let remoteSessionSvc = ctx.remote?.session ?? null
-      let remotePresetsSvc = ctx.remote?.agentPresets ?? null
+      let remotePresetsSvc = null
       let remoteSkillsSvc = null
       let remoteFileRefsSvc = null
       if (typeof ctx.inject === 'function') {

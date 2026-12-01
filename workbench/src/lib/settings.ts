@@ -43,7 +43,18 @@ export const DEFAULT_EXECUTION_BUDGET: ExecutionBudget = { maxCalls: 8, deadline
 
 /** Native chat only runs dsh harness models; anything else falls back. */
 export function normalizeAgentModel(model: string): string {
-  return model.startsWith('harness/') ? model : DEFAULT_AGENT_MODEL;
+  const trimmed = typeof model === 'string' ? model.trim() : '';
+  if (!trimmed) return DEFAULT_AGENT_MODEL;
+  if (trimmed.startsWith('harness/')) return trimmed;
+  const sep = trimmed.indexOf('::');
+  if (sep > 0) {
+    const provider = trimmed.slice(0, sep).trim();
+    const modelName = trimmed.slice(sep + 2).trim();
+    if (provider && modelName) {
+      return `harness/agent/${provider}/${modelName}`;
+    }
+  }
+  return DEFAULT_AGENT_MODEL;
 }
 
 function read(key: string): string | null {
