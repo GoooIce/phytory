@@ -1,10 +1,11 @@
-.venv/
+.venv
 __pycache__/
 *.pyc
 *.pyo
 .pytest_cache/
-node_modules/
-workbench/node_modules/
+node_modules
+workbench/node_modules
+apps/desktop/node_modules
 workbench/dist/
 processed/
 .artifacts/

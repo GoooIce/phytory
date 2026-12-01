@@ -794,11 +794,27 @@ function scanSourceFile(root, absFile, violations) {
   }
 }
 
+function cleanGitEnv() {
+  const env = { ...process.env };
+  for (const key of [
+    'GIT_DIR',
+    'GIT_WORK_TREE',
+    'GIT_INDEX_FILE',
+    'GIT_COMMON_DIR',
+    'GIT_OBJECT_DIRECTORY',
+    'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  ]) {
+    delete env[key];
+  }
+  return env;
+}
+
 function scanTrackedSymlinks(root, violations) {
   if (!existsSync(join(root, '.git'))) return;
   try {
     const out = execFileSync('git', ['ls-files', '-s'], {
       cwd: root,
+      env: cleanGitEnv(),
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     });

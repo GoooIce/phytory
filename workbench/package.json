@@ -10,7 +10,7 @@
   },
   "scripts": {
     "dev": "vite",
-    "lint": "eslint src dsh",
+    "lint": "eslint --max-warnings=25 src dsh",
     "build": "tsc --noEmit && vite build",
     "build:shell-css": "tailwindcss -i src/styles/shell-tailwind.css -o ../apps/desktop/shell/shell.css --minify",
     "test": "node --test --test-concurrency=4 --test-timeout=30000 \"src/**/*.test.ts\""

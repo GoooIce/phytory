@@ -327,6 +327,7 @@ test('forwardToLoopbackHost injects __DSH_TRANSPORT__.streamBaseUrl into HTML re
     assert.equal(normalizeLoopbackDevOrigin('http://user:pass@127.0.0.1:5173'), null);
     assert.equal(normalizeLoopbackDevOrigin('javascript:alert(1)'), null);
   } finally {
+    server.closeAllConnections?.();
     await new Promise((resolveClose) => server.close(resolveClose));
   }
 });

@@ -27,15 +27,19 @@ desktop-dev:
 	node scripts/dev_desktop.mjs
 
 workbench-build:
+	@echo '==> workbench-build'
 	npm --prefix workbench run build
 
 workbench-lint:
+	@echo '==> workbench-lint'
 	npm --prefix workbench run lint
 
 workbench-test:
+	@echo '==> workbench-test'
 	npm --prefix workbench test
 
 check-compliance:
+	@echo '==> check-compliance'
 	node scripts/check_base_compliance.mjs
 	node scripts/check_design_tokens.mjs
 	node --test scripts/check_base_compliance.test.mjs scripts/check_design_tokens.test.mjs scripts/bootstrap_worktree.test.mjs scripts/build_python_runtime.test.mjs scripts/desktop_release_lib.test.mjs scripts/prepare_desktop_app.test.mjs
@@ -47,17 +51,21 @@ smoke-python-runtime:
 	node scripts/smoke_python_runtime.mjs --runtime-dir .build/runtime --restore-writable
 
 check-protocols:
+	@echo '==> check-protocols'
 	node --test packages/workbench-protocols/tests/*.test.mjs
 
 check-dsh:
+	@echo '==> check-dsh'
 	node --test --test-concurrency=4 --test-timeout=30000 workbench/dsh/*.test.mjs
 
 check-python:
+	@echo '==> check-python'
 	@$(PYTHON) -m ruff --version >/dev/null 2>&1 || { echo "ruff is missing in $(PYTHON); run: uv pip install --python $(PYTHON) -r requirements-dev.txt" >&2; exit 1; }
 	$(PYTHON) -m ruff check --select F --extend-exclude vendor .
 	$(PYTHON) -m pytest tests/ -q
 
 check-desktop:
+	@echo '==> check-desktop'
 	PHYTORY_PYTHON_BIN=$(abspath $(PYTHON)) node --test --test-concurrency=4 --test-timeout=30000 apps/desktop/tests/*.test.mjs
 
 check: check-compliance check-protocols check-dsh workbench-lint workbench-test workbench-build check-python check-desktop

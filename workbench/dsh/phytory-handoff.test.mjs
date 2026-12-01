@@ -81,6 +81,7 @@ async function startHandoffTestServer(wsDir, extra = {}) {
     createdSessions,
     promptedTurns,
     async close() {
+      server.closeAllConnections?.()
       await new Promise(resolve => server.close(resolve))
     },
   }

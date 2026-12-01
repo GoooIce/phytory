@@ -55,6 +55,7 @@ async function createHostFixture() {
     api,
     async close() {
       await phytory.dispose()
+      server.closeAllConnections?.()
       await new Promise(resolveClose => server.close(resolveClose))
       await rm(wsDir, { recursive: true, force: true })
     },

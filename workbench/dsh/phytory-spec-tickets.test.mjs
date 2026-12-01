@@ -397,7 +397,10 @@ test('HTTP routes under /thoughtdag/api/phytory/spec-tickets/* serve full /to-sp
   const { handler } = createPhytorySpecTicketsHandler(ctx, {})
   const server = createServer((req, res) => void handler(req, res))
   await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen))
-  t.after(() => new Promise((resolveClose) => server.close(resolveClose)))
+  t.after(() => {
+    server.closeAllConnections?.()
+    return new Promise((resolveClose) => server.close(resolveClose))
+  })
   const { port } = server.address()
   const baseUrl = `http://127.0.0.1:${port}${SPEC_TICKETS_API_BASE}`
   const headers = { 'content-type': 'application/json', origin: `http://127.0.0.1:${port}` }
