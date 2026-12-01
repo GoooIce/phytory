@@ -138,6 +138,73 @@ function ensureProvenanceEdge(sourceNodeId: string, targetNodeId: string): void 
   });
 }
 
+/**
+ * Execute a `/ask-phytory` router entry click under Push Right rules:
+ * - `work-item` entries gate on bound & initialized `.phytory/` workspace before creating/focusing truth items.
+ * - Non-`work-item` entries immediately spawn a prefilled Thought Node to the right without gating.
+ */
+export async function activatePhytoryRouteEntry(
+  nodeId: string,
+  entry: PhytoryRouteEntry,
+): Promise<void> {
+  const wb = useWorkbench.getState();
+  if (wb.readOnly) return;
+
+  if (entry.actionKind === 'work-item') {
+    const wsId = wb.phytoryWorkspaceId
+      ?? (wb.projectId ? inheritedCanvasWorkspace(wb.projectId, [nodeId], wb.nodes) : undefined)
+      ?? undefined;
+
+    if (!wsId || !wb.phytorySnapshot?.initialized) {
+      wb.openWorkspaceInitPrompt({
+        command: `/${entry.skill}`,
+        reason: !wsId
+          ? '创建或打开本地工作项需要先绑定本地工作区目录。'
+          : '当前工作区尚未初始化 .phytory/ 真源目录，请先完成初始化。',
+        pendingText: `/${entry.skill} ${entry.prefillPrompt}`,
+        sourceNodeId: nodeId,
+      });
+      return;
+    }
+
+    // 1. Open existing matched work item if present
+    if (entry.workItemId && wb.phytorySnapshot.workItems.some((item) => item.id === entry.workItemId)) {
+      const targetId = workItemNodeId(entry.workItemId);
+      ensureProvenanceEdge(nodeId, targetId);
+      wb.select(targetId);
+      wb.focusNode(targetId);
+      wb.notify('success', `已定位工作项投影节点 ${entry.workItemId} 并连出溯源引用边。`);
+      return;
+    }
+
+    // 2. Otherwise create work item in local `.phytory/` truth and project deterministically
+    const workKind = entry.workItemKind ?? 'triage';
+    const pointerLines = entry.contextPointers.map((p) => `- ${p.label}: \`${p.ref}\``);
+    const bodyParts = [
+      entry.prefillPrompt,
+      ...(pointerLines.length > 0 ? ['', '## 上下文指针', ...pointerLines] : []),
+    ];
+    const created = await createPhytoryWorkItem(wsId, {
+      kind: workKind,
+      title: entry.suggestedTitle || entry.label,
+      body: bodyParts.join('\n'),
+    });
+    wb.applyPhytorySnapshot(created.snapshot);
+    const targetId = workItemNodeId(created.item.id);
+    ensureProvenanceEdge(nodeId, targetId);
+    wb.select(targetId);
+    wb.focusNode(targetId);
+    wb.notify('success', `已创建工作项「${created.item.title}」并连出非阻塞溯源引用边。`);
+    return;
+  }
+
+  // Research-action or non-work-item methodology entry -> spawn prefilled Thought Node on the right
+  const spawnedId = spawnPrefilledRightThoughtNode(nodeId, entry);
+  if (spawnedId) {
+    wb.notify('success', `已在右侧派生预填思维节点（/${entry.skill}）。`);
+  }
+}
+
 export function PhytoryRouterCard({
   nodeId,
   card,
@@ -155,60 +222,7 @@ export function PhytoryRouterCard({
     if (readOnly || busySkill) return;
     setBusySkill(entry.skill);
     try {
-      if (entry.actionKind === 'work-item') {
-        const wb = useWorkbench.getState();
-        const wsId = wb.phytoryWorkspaceId
-          ?? (wb.projectId ? inheritedCanvasWorkspace(wb.projectId, [nodeId], wb.nodes) : undefined)
-          ?? undefined;
-
-        if (!wsId || !wb.phytorySnapshot?.initialized) {
-          wb.openWorkspaceInitPrompt({
-            command: `/${entry.skill}`,
-            reason: !wsId
-              ? '创建或打开本地工作项需要先绑定本地工作区目录。'
-              : '当前工作区尚未初始化 .phytory/ 真源目录，请先完成初始化。',
-            pendingText: `/${entry.skill} ${entry.prefillPrompt}`,
-            sourceNodeId: nodeId,
-          });
-          return;
-        }
-
-        // 1. Open existing matched work item if present
-        if (entry.workItemId && wb.phytorySnapshot.workItems.some((item) => item.id === entry.workItemId)) {
-          const targetId = workItemNodeId(entry.workItemId);
-          ensureProvenanceEdge(nodeId, targetId);
-          wb.select(targetId);
-          wb.focusNode(targetId);
-          notify('success', `已定位工作项投影节点 ${entry.workItemId} 并连出溯源引用边。`);
-          return;
-        }
-
-        // 2. Otherwise create work item in local `.phytory/` truth and project deterministically
-        const workKind = entry.workItemKind ?? 'triage';
-        const pointerLines = entry.contextPointers.map((p) => `- ${p.label}: \`${p.ref}\``);
-        const bodyParts = [
-          entry.prefillPrompt,
-          ...(pointerLines.length > 0 ? ['', '## 上下文指针', ...pointerLines] : []),
-        ];
-        const created = await createPhytoryWorkItem(wsId, {
-          kind: workKind,
-          title: entry.suggestedTitle || entry.label,
-          body: bodyParts.join('\n'),
-        });
-        wb.applyPhytorySnapshot(created.snapshot);
-        const targetId = workItemNodeId(created.item.id);
-        ensureProvenanceEdge(nodeId, targetId);
-        wb.select(targetId);
-        wb.focusNode(targetId);
-        notify('success', `已创建工作项「${created.item.title}」并连出非阻塞溯源引用边。`);
-        return;
-      }
-
-      // Research-action or non-work-item methodology entry -> spawn prefilled Thought Node on the right
-      const spawnedId = spawnPrefilledRightThoughtNode(nodeId, entry);
-      if (spawnedId) {
-        notify('success', `已在右侧派生预填思维节点（/${entry.skill}）。`);
-      }
+      await activatePhytoryRouteEntry(nodeId, entry);
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
     } finally {

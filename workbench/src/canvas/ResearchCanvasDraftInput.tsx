@@ -146,6 +146,46 @@ async function fetchHostSkillsWithStatus(
     : { skills: [], workspaceSignals: [], status: 'unavailable' };
 }
 
+/**
+ * Pre-submit workspace gate for `ResearchCanvasDraftInput`.
+ * Returns `true` when submission is blocked and the workspace binding/init dialog was opened.
+ */
+export function gateDraftSubmissionForWorkspace(input: {
+  text: string;
+  nodeId: string;
+  effectiveWorkspaceId?: string;
+}): boolean {
+  const wbState = useWorkbench.getState();
+  const effectiveWsId = input.effectiveWorkspaceId || wbState.phytoryWorkspaceId || undefined;
+  const initGate = detectWorkspaceInitGateTrigger(
+    input.text,
+    effectiveWsId,
+    wbState.phytorySnapshot?.initialized === true && wbState.phytorySnapshot.workspaceId === effectiveWsId,
+  );
+  if (initGate.required && initGate.reason) {
+    wbState.openWorkspaceInitPrompt({
+      command: initGate.command ?? 'thought-send',
+      reason: initGate.reason,
+      pendingText: input.text,
+      sourceNodeId: input.nodeId,
+    });
+    return true;
+  }
+  return false;
+}
+
+/** Focus a draft textarea and place the caret at the end of its current value. */
+export function focusDraftTextareaAtEnd(el: HTMLTextAreaElement): number {
+  const end = el.value.length;
+  if (!el.disabled) {
+    el.focus({ preventScroll: true });
+    if (typeof el.setSelectionRange === 'function') {
+      el.setSelectionRange(end, end);
+    }
+  }
+  return end;
+}
+
 /** ADR 0035: Native dsh single-card draft input.
  *  - Dynamically consumes all dsh host presets & models (wired to Settings).
  *  - One-step Enter submission (no forced draft→execute→confirm 7-step maze).
@@ -171,12 +211,15 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
   const [skills, setSkills] = useState<DshSkillOption[]>([]);
   const [workspaceSignals, setWorkspaceSignals] = useState<string[]>([]);
   const [skillsStatus, setSkillsStatus] = useState<SkillFetchStatus>('idle');
-  const [cursorPos, setCursorPos] = useState<number>(0);
+  const draft = node?.data.questionDraft;
+  const rawDraftText = draft
+    ? (draft.branchDraftText ?? (node?.data.researchCanvasFollowUp as { draftText?: string } | undefined)?.draftText ?? draft.question)
+    : '';
+  const [cursorPos, setCursorPos] = useState<number>(() => rawDraftText.length);
   const [activeSkillIndex, setActiveSkillIndex] = useState<number>(0);
   const [globalExpandedOverride, setGlobalExpandedOverride] = useState<boolean>(false);
   const [dismissedSlashStart, setDismissedSlashStart] = useState<number | null>(null);
 
-  const draft = node?.data.questionDraft;
   const example = researchCanvasExample(node);
   const inlineThought = isInlineThoughtDraft(draft);
   const eligible = !!draft && draft.requestId === nodeId && (
@@ -205,8 +248,10 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
     ?? parent?.data.importSessionId
     ?? parent?.data.researchSessionId;
   const sourceNodeIds = useMemo(() => draft?.sourceNodeIds ?? [], [draft?.sourceNodeIds]);
+  const phytoryWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
   const skillWorkspaceId = draft?.workspaceId
-    ?? (projectId ? inheritedCanvasWorkspace(projectId, sourceNodeIds, nodes) : undefined);
+    ?? (projectId ? inheritedCanvasWorkspace(projectId, sourceNodeIds, nodes) : undefined)
+    ?? (phytoryWorkspaceId || undefined);
 
   const loadSkills = useCallback((forceRefresh = false) => {
     setSkillsStatus(prev => (prev === 'ok' && !forceRefresh ? prev : 'loading'));
@@ -239,7 +284,7 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
 
   useEffect(() => {
     if (!eligible || !selected || locked || !input.current) return;
-    input.current.focus({ preventScroll: true });
+    setCursorPos(focusDraftTextareaAtEnd(input.current));
   }, [eligible, selected, focusNonce, locked, projectId, nodeId]);
 
   const forceFork = Boolean(
@@ -255,9 +300,6 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
     forceFork,
   }), [nodeId, activePreset, sourceNodeIds, nodes, edges, forceFork]);
 
-  const rawDraftText = draft
-    ? (draft.branchDraftText ?? (node?.data.researchCanvasFollowUp as { draftText?: string } | undefined)?.draftText ?? draft.question)
-    : '';
   const slashMatch = useMemo(
     () => (!locked && eligible ? detectSlashQuery(rawDraftText, cursorPos) : null),
     [locked, eligible, rawDraftText, cursorPos],
@@ -364,6 +406,13 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
     }
     const wbState = useWorkbench.getState();
     const effectiveWsId = skillWorkspaceId || wbState.phytoryWorkspaceId || undefined;
+    if (gateDraftSubmissionForWorkspace({
+      text,
+      nodeId,
+      effectiveWorkspaceId: effectiveWsId,
+    })) {
+      return;
+    }
     const directCmd = detectDirectHandoffOrWaitWhatCommand(text);
 
     // Zero-side-effect `/wait-what`: explain in-place on parent/current node with zero disk writes & zero new nodes.
@@ -396,7 +445,7 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
       return;
     }
 
-    // `/handoff`: works with bound workspace (`.phytory/runtime/handoffs/`) or unbound (`$TMPDIR`).
+    // `/handoff`: requires bound & initialized workspace (`.phytory/runtime/handoffs/`).
     if (directCmd?.command === 'handoff') {
       flight.current = true; setBusy(true); setError(null);
       try {
@@ -432,20 +481,6 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
       return;
     }
 
-    const initGate = detectWorkspaceInitGateTrigger(
-      text,
-      effectiveWsId,
-      wbState.phytorySnapshot?.initialized === true && wbState.phytorySnapshot.workspaceId === effectiveWsId,
-    );
-    if (initGate.required && initGate.command && initGate.reason) {
-      wbState.openWorkspaceInitPrompt({
-        command: initGate.command,
-        reason: initGate.reason,
-        pendingText: text,
-        sourceNodeId: nodeId,
-      });
-      return;
-    }
     flight.current = true; setBusy(true); setError(null);
     try {
       const outcome = await submitInlineCanvasDraft(nodeId, {
@@ -544,7 +579,7 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
           value={text}
           disabled={locked}
           maxLength={24000}
-          placeholder="输入问题，或输入 / 调用禾络与本地技能…（Enter 发送，Shift+Enter 换行）"
+          placeholder="输入问题，或输入 / 调用禾络与本地技能（不确定用哪个可试 /ask-phytory）…（Enter 发送，Shift+Enter 换行）"
           onChange={event => {
             const nextVal = event.target.value;
             const nextPos = event.target.selectionStart ?? nextVal.length;

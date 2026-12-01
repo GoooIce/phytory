@@ -358,20 +358,97 @@ test('frontier spotlight dims peripheral branches by default and clears dimming 
   assert.equal(pureThoughtSpotlight.dimmedNodeIds.size, 0);
 });
 
-test('lazy workspace initialization gate permits free thought exploration and gates truth-writing methodology commands', () => {
-  assert.equal(detectWorkspaceInitGateTrigger('帮我对比这两种归一化方法的优缺点', undefined).required, false);
-  assert.equal(detectWorkspaceInitGateTrigger('/lit-review 总结近期相关文献', undefined).required, false);
+test('workspace init gate blocks all non-empty submissions when unbound, splits truth vs non-truth when bound-uninitialized, and allows all when initialized', () => {
+  const states: Array<[string | undefined, boolean]> = [
+    [undefined, false],
+    ['ws-1', false],
+    ['ws-1', true],
+  ];
 
-  const initGate = detectWorkspaceInitGateTrigger('/init-workspace', undefined);
-  assert.equal(initGate.required, true);
-  assert.equal(initGate.command, 'init-workspace');
+  // Empty or whitespace-only text never triggers the gate in any state
+  for (const [wsId, initialized] of states) {
+    for (const emptyInput of ['', '   \n\t  ']) {
+      const gate = detectWorkspaceInitGateTrigger(emptyInput, wsId, initialized);
+      assert.equal(gate.required, false);
+      assert.equal(gate.command, null);
+      assert.equal(gate.reason, null);
+    }
+  }
 
-  const triageGate = detectWorkspaceInitGateTrigger('/triage 收到合作者的异常报告', undefined);
-  assert.equal(triageGate.required, true);
-  assert.equal(triageGate.command, 'triage');
+  // 1. Unbound workspace (boundWorkspaceId === undefined): EVERY non-empty submission is gated
+  {
+    const freePrompt = detectWorkspaceInitGateTrigger('帮我对比这两种归一化方法的优缺点', undefined, false);
+    assert.equal(freePrompt.required, true);
+    assert.equal(freePrompt.command, null);
+    assert.match(freePrompt.reason ?? '', /绑定/);
 
-  // Once bound & initialized, regular methodology commands pass through
-  assert.equal(detectWorkspaceInitGateTrigger('/triage 收到合作者的异常报告', 'ws-1', true).required, false);
-  // If bound but `.phytory/` not yet initialized, still prompts init
-  assert.equal(detectWorkspaceInitGateTrigger('/wayfinder 开启新课题', 'ws-1', false).required, true);
+    for (const [cmd, input] of [
+      ['ask-phytory', '/ask-phytory'],
+      ['ask-phytory', '/ask-phytory 我目前不确定该用哪个技能，先帮我路由'],
+      ['lit-review', '/lit-review 总结近期相关文献'],
+      ['init-workspace', '/init-workspace'],
+      ['triage', '/triage 收到合作者的异常报告'],
+      ['grill-with-docs', '/grill-with-docs 明确变量定义与边界'],
+      ['wayfinder', '/wayfinder 开启新课题'],
+    ] as const) {
+      const gate = detectWorkspaceInitGateTrigger(input, undefined, false);
+      assert.equal(gate.required, true, `expected ${input} to gate when unbound`);
+      assert.equal(gate.command, cmd);
+      assert.match(gate.reason ?? '', /绑定/);
+    }
+  }
+
+  // 2. Bound workspace but `.phytory/` uninitialized: free thought, /ask-phytory, and research-action skills pass; truth commands gate
+  {
+    const freePrompt = detectWorkspaceInitGateTrigger('帮我对比这两种归一化方法的优缺点', 'ws-1', false);
+    assert.equal(freePrompt.required, false);
+    assert.equal(freePrompt.command, null);
+    assert.equal(freePrompt.reason, null);
+
+    for (const [cmd, input] of [
+      ['ask-phytory', '/ask-phytory'],
+      ['ask-phytory', '/ask-phytory 我目前不确定该用哪个技能，先帮我路由'],
+      ['lit-review', '/lit-review 总结近期相关文献'],
+    ] as const) {
+      const gate = detectWorkspaceInitGateTrigger(input, 'ws-1', false);
+      assert.equal(gate.required, false, `expected ${input} not to gate when bound-uninitialized`);
+      assert.equal(gate.command, cmd);
+      assert.equal(gate.reason, null);
+    }
+
+    for (const [cmd, input] of [
+      ['init-workspace', '/init-workspace'],
+      ['triage', '/triage 收到合作者的异常报告'],
+      ['grill-with-docs', '/grill-with-docs 明确变量定义与边界'],
+      ['wayfinder', '/wayfinder 开启新课题'],
+    ] as const) {
+      const gate = detectWorkspaceInitGateTrigger(input, 'ws-1', false);
+      assert.equal(gate.required, true, `expected ${cmd} to gate when bound-uninitialized`);
+      assert.equal(gate.command, cmd);
+      assert.match(gate.reason ?? '', /\.phytory\//);
+    }
+  }
+
+  // 3. Bound workspace and `.phytory/` initialized: all submissions pass
+  {
+    const freePrompt = detectWorkspaceInitGateTrigger('帮我对比这两种归一化方法的优缺点', 'ws-1', true);
+    assert.equal(freePrompt.required, false);
+    assert.equal(freePrompt.command, null);
+    assert.equal(freePrompt.reason, null);
+
+    for (const [cmd, input] of [
+      ['ask-phytory', '/ask-phytory'],
+      ['ask-phytory', '/ask-phytory 我目前不确定该用哪个技能，先帮我路由'],
+      ['lit-review', '/lit-review 总结近期相关文献'],
+      ['init-workspace', '/init-workspace'],
+      ['triage', '/triage 收到合作者的异常报告'],
+      ['grill-with-docs', '/grill-with-docs 明确变量定义与边界'],
+      ['wayfinder', '/wayfinder 开启新课题'],
+    ] as const) {
+      const gate = detectWorkspaceInitGateTrigger(input, 'ws-1', true);
+      assert.equal(gate.required, false, `expected ${cmd} to pass when bound & initialized`);
+      assert.equal(gate.command, cmd);
+      assert.equal(gate.reason, null);
+    }
+  }
 });
