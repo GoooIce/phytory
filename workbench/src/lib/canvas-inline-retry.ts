@@ -77,6 +77,7 @@ async function dispatchInlineOrLegacy(options: {
     await sendDshTurn(targetNodeId, question, {
       preset,
       model: sourceNode.data.dshModel,
+      ...(sourceNode.data.dshReasoningEffort ? { reasoningEffort: sourceNode.data.dshReasoningEffort } : {}),
       ...(originalSessionId ? { resumeSessionId: originalSessionId } : {}),
     });
     const updated = useWorkbench.getState().nodes.find(item => item.id === targetNodeId);

@@ -130,7 +130,7 @@ export interface CanvasHostObserver {
   cancel?(): Promise<{ ok: boolean; error?: string }>;
   submit(text: string, beforePrompt: (requestId: string) => Promise<void>, task?: ResearchTaskOptions,
     materials?: never[],
-    options?: { agentPreset?: string; model?: string; skipPresetCheck?: boolean }): Promise<{ accepted: boolean; rejected?: boolean; error?: string }>;
+    options?: { agentPreset?: string; model?: string; reasoningEffort?: string; skipPresetCheck?: boolean }): Promise<{ accepted: boolean; rejected?: boolean; error?: string }>;
   answerApproval(key: string, callId: string, decision: 'allowed-once' | 'rejected'): Promise<void>;
   answerQuestion?(key: string, callId: string, answers: ResearchQuestionAnswer[]): Promise<void>;
   cancelQuestion?(key: string, callId: string): Promise<void>;
@@ -186,6 +186,7 @@ interface ThoughtDagHost {
   canvasExecution?: {
     listPresets?(): Promise<DshPresetOption[]>;
     listModels?(): Promise<HostModel[]>;
+    getModelCatalog?(): Promise<HostModelCatalog>;
     listSkills?(input?: string | { sessionId?: string; workspaceId?: string }): Promise<DshSkillOption[]>;
     fork?(options: { sessionId: string; atSeq?: number }): Promise<string>;
     cancel?(sessionId: string): Promise<{ ok: boolean; error?: string }>;
@@ -536,33 +537,127 @@ export async function searchEntities(type: string, query: string, limit = 8, exp
     .filter((item): item is { type: string; id: string; label: string | null } => item !== null);
 }
 
+export interface HostModelReasoningEffort {
+  id: string;
+  name?: string;
+  description?: string;
+}
+
+export interface HostModelReasoning {
+  efforts: HostModelReasoningEffort[];
+  defaultEffort?: string;
+}
+
+export interface HostModelDefault {
+  provider: string;
+  model: string;
+  reasoningEffort?: string;
+}
+
 export interface HostModel {
   id: string;
   name: string;
   provider: string;
+  providerName?: string;
+  description?: string;
   vision?: boolean;
   efforts?: string[];
+  reasoning?: HostModelReasoning;
 }
 
-export async function listModels(): Promise<{ models: HostModel[]; default: string | null; capabilities: Record<string, unknown> | null }> {
-  const payload = await json<{ models?: unknown; default?: unknown; capabilities?: unknown }>('/models');
+export interface HostModelCatalog {
+  models: HostModel[];
+  defaultSelection: HostModelDefault | null;
+  /** Compatibility alias emitted alongside `defaultSelection` by host `getModelCatalog()`. */
+  default?: HostModelDefault | null;
+}
+
+function parseHostModelReasoning(value: unknown): HostModelReasoning | undefined {
+  const record = asRecord(value);
+  if (!record) return undefined;
+  const efforts: HostModelReasoningEffort[] = Array.isArray(record.efforts)
+    ? record.efforts
+      .map((item): HostModelReasoningEffort | null => {
+        if (typeof item === 'string') {
+          const id = asText(item);
+          return id ? { id: id.trim() } : null;
+        }
+        const obj = asRecord(item);
+        const id = asText(obj?.id);
+        if (!id) return null;
+        const name = asText(obj?.name);
+        const description = asText(obj?.description);
+        return {
+          id: id.trim(),
+          ...(name ? { name: name.trim() } : {}),
+          ...(description ? { description: description.trim() } : {}),
+        };
+      })
+      .filter((item): item is HostModelReasoningEffort => item !== null)
+    : [];
+  const defaultEffort = asText(record.defaultEffort)?.trim() || undefined;
+  if (efforts.length === 0 && !defaultEffort) return undefined;
+  return {
+    efforts,
+    ...(defaultEffort ? { defaultEffort } : {}),
+  };
+}
+
+function parseHostModelDefault(value: unknown): HostModelDefault | null {
+  const record = asRecord(value);
+  const provider = asText(record?.provider)?.trim();
+  const model = asText(record?.model)?.trim();
+  if (!provider || !model) return null;
+  const reasoningEffort = asText(record?.reasoningEffort)?.trim() || undefined;
+  return {
+    provider,
+    model,
+    ...(reasoningEffort ? { reasoningEffort } : {}),
+  };
+}
+
+export async function listModels(): Promise<{
+  models: HostModel[];
+  default: string | null;
+  defaultSelection: HostModelDefault | null;
+  capabilities: Record<string, unknown> | null;
+}> {
+  const payload = await json<{
+    models?: unknown;
+    default?: unknown;
+    defaultSelection?: unknown;
+    capabilities?: unknown;
+  }>('/models');
   const models = Array.isArray(payload.models)
     ? payload.models.map((entry): HostModel | null => {
       const record = asRecord(entry);
       const id = asText(record?.id);
       if (id === null) return null;
+      const reasoning = parseHostModelReasoning(record?.reasoning);
+      const providerName = asText(record?.providerName)?.trim() || undefined;
+      const description = asText(record?.description)?.trim() || undefined;
+      const rawEfforts = Array.isArray(record?.efforts)
+        ? record.efforts.filter((value): value is string => typeof value === 'string' && value.trim() !== '')
+        : undefined;
+      const efforts = rawEfforts && rawEfforts.length > 0
+        ? rawEfforts
+        : (reasoning?.efforts.length ? reasoning.efforts.map((item) => item.id) : undefined);
       return {
         id,
         name: asText(record?.name) ?? id,
         provider: asText(record?.provider) ?? 'model',
+        ...(providerName ? { providerName } : {}),
+        ...(description ? { description } : {}),
         vision: record?.vision === true,
-        efforts: Array.isArray(record?.efforts) ? record.efforts.filter((value): value is string => typeof value === 'string') : undefined,
+        ...(efforts ? { efforts } : {}),
+        ...(reasoning ? { reasoning } : {}),
       };
     }).filter((entry): entry is HostModel => entry !== null)
     : [];
   return {
     models,
     default: asText(payload.default),
+    defaultSelection: parseHostModelDefault(payload.defaultSelection),
     capabilities: asRecord(payload.capabilities),
   };
 }

@@ -180,6 +180,7 @@ test('listPresets falls back to standard only and getRegisteredPresets resolves 
   const api = window.__dshThoughtDagHost.canvasExecution
   const fallback = JSON.parse(JSON.stringify(await api.listPresets()))
   assert.deepEqual(fallback.map(p => p.id), ['standard'])
+  assert.equal(fallback[0].name, '标准模式')
 
   const registered = await api.getRegisteredPresets()
   assert.equal(registered.protocolPresets['investigation.v1'], 'domain-investigation')
@@ -2091,4 +2092,255 @@ test('sidebar stylesheet aligns light and dark tokens with Phytory Botanical Wor
   }
   assert.deepEqual(disallowedTransitions, [],
     '.stitch/DESIGN.md §6 requires all transitions to stay strictly within transform, opacity, background-color, border-color (or none)')
+})
+
+test('listPresets localizes built-in presets to Chinese while preserving custom preset names and descriptions', async t => {
+  const cleanups = []
+  const remotePresets = {
+    async list() {
+      return {
+        ok: true,
+        value: {
+          presets: [
+            { id: 'standard', name: 'standard', description: '', isDefault: true },
+            { id: 'ptc', name: '', description: '' },
+            { id: 'minimal', name: 'minimal' },
+            { id: 'cordis', name: 'cordis' },
+            { id: 'scientific', name: '科研证据模式', description: '带证据校验的科研模式' },
+            { id: 'broken-one', name: '坏掉的', broken: true },
+          ],
+        },
+      }
+    },
+  }
+  const ctx = {
+    sessions: { list: { getSnapshot: () => ({ byId: {} }) }, create: () => 's1', retain: () => ({ ready: Promise.resolve({}), release() {} }) },
+    uiSession: { sessionStatus: { getSnapshot: () => new Map(), subscribe: () => () => {} } },
+    slots: { inject() {}, register: () => () => {} },
+    layout: {},
+    locale: { register: () => () => {}, bind: () => key => key },
+    remote: { agentPresets: remotePresets },
+    inject(deps, fn) {
+      if (Array.isArray(deps) && deps.includes('remote.agentPresets')) {
+        fn({ remote: { agentPresets: remotePresets } })
+      }
+    },
+    effect(fn) { cleanups.push(fn()) },
+  }
+  let plugin
+  const window = { __ModuleLoader__: { load(spec) { plugin = spec.factory(() => ({ createElement() {} })) } }, setTimeout() {} }
+  new Script(source, { filename: 'workbench/dsh/client.js', importModuleDynamically: () => new Promise(() => {}) }).runInNewContext({
+    window,
+    console: { warn() {}, info() {}, error() {} },
+    performance: { now: () => 0 },
+    localStorage: { getItem: () => null },
+    location: { search: '?tdPanel=off' },
+    URLSearchParams,
+    URL,
+    document: { head: { querySelector: () => ({ textContent: '' }), querySelectorAll: () => [] } },
+  })
+  plugin.apply(ctx)
+  t.after(() => { for (const cleanup of cleanups.reverse()) cleanup?.() })
+
+  const presets = JSON.parse(JSON.stringify(await window.__dshThoughtDagHost.canvasExecution.listPresets()))
+  assert.deepEqual(presets.map(p => [p.id, p.name]), [
+    ['standard', '标准模式'],
+    ['ptc', 'PTC 模式'],
+    ['minimal', '极简模式'],
+    ['cordis', '创造模式'],
+    ['scientific', '科研证据模式'],
+  ])
+  assert.match(presets[0].description, /处理代码、文件和资料/)
+  assert.match(presets[1].description, /批量调用工具/)
+  assert.match(presets[2].description, /上下文压缩/)
+  assert.match(presets[3].description, /用对话定制 DSH/)
+  assert.equal(presets[4].description, '带证据校验的科研模式')
+})
+
+test('getModelCatalog forwards reasoning metadata and submit passes reasoningEffort for explicit and host-default models', async t => {
+  const cleanups = []
+  const selectCalls = []
+  const sessionId = 'session-effort-1'
+  let preset = 'standard'
+  const session = {
+    projections: { faceOf: () => ({ getSnapshot: () => preset }) },
+    getSnapshot: () => ({ openState: 'ready', running: false, removed: false }),
+    subscribe: () => () => {},
+    beginSubmission() {
+      return { requestId: 'req-effort-1', abandon() {} }
+    },
+    async prompt() {
+      return { ok: true }
+    },
+  }
+  const remoteSession = {
+    async modelCatalog() {
+      return {
+        ok: true,
+        value: {
+          groups: [
+            {
+              id: 'deepseek',
+              name: 'DeepSeek',
+              models: [
+                {
+                  id: 'deepseek-reasoner',
+                  name: 'DeepSeek R1',
+                  description: 'Reasoning model',
+                  reasoning: {
+                    efforts: [
+                      { id: 'low', name: 'Low' },
+                      { id: 'high', name: 'High', description: 'Deep think' },
+                    ],
+                    defaultEffort: 'high',
+                  },
+                },
+              ],
+            },
+            {
+              id: 'openai',
+              name: 'OpenAI',
+              models: [
+                {
+                  id: 'gpt-4o',
+                  name: 'GPT-4o',
+                  description: 'Fast chat model',
+                },
+              ],
+            },
+          ],
+          default: {
+            provider: 'deepseek',
+            model: 'deepseek-reasoner',
+            reasoningEffort: 'high',
+          },
+        },
+      }
+    },
+    async selectModel(payload) {
+      selectCalls.push(structuredClone(payload))
+      return { ok: true }
+    },
+  }
+  const ctx = {
+    sessions: {
+      list: { getSnapshot: () => ({ byId: { [sessionId]: { id: sessionId } } }) },
+      create: () => sessionId,
+      retain: () => ({ ready: Promise.resolve({ session, eventSource: { getSnapshot: () => ({ entries: [] }), subscribe: () => () => {} } }), release() {} }),
+    },
+    uiSession: { sessionStatus: { getSnapshot: () => new Map(), subscribe: () => () => {} } },
+    slots: { inject() {}, register: () => () => {} },
+    layout: {},
+    locale: { register: () => () => {}, bind: () => key => key },
+    remote: { session: remoteSession },
+    effect(fn) { cleanups.push(fn()) },
+  }
+  let plugin
+  const window = { __ModuleLoader__: { load(spec) { plugin = spec.factory(() => ({ createElement() {} })) } }, setTimeout() {} }
+  new Script(source, { filename: 'workbench/dsh/client.js', importModuleDynamically: () => new Promise(() => {}) }).runInNewContext({
+    window,
+    console: { warn() {}, info() {}, error() {} },
+    performance: { now: () => 0 },
+    localStorage: { getItem: () => null },
+    location: { search: '?tdPanel=off' },
+    URLSearchParams,
+    URL,
+    document: { head: { querySelector: () => ({ textContent: '' }), querySelectorAll: () => [] } },
+  })
+  plugin.apply(ctx)
+  t.after(() => { for (const cleanup of cleanups.reverse()) cleanup?.() })
+
+  const api = window.__dshThoughtDagHost.canvasExecution
+  const catalog = JSON.parse(JSON.stringify(await api.getModelCatalog()))
+  assert.deepEqual(catalog.default, {
+    provider: 'deepseek',
+    model: 'deepseek-reasoner',
+    reasoningEffort: 'high',
+  })
+  assert.deepEqual(catalog.defaultSelection, catalog.default)
+  assert.equal(catalog.models.length, 2)
+  assert.deepEqual(catalog.models[0], {
+    id: 'deepseek::deepseek-reasoner',
+    name: 'DeepSeek R1 · DeepSeek',
+    provider: 'deepseek',
+    providerName: 'DeepSeek',
+    description: 'Reasoning model',
+    reasoning: {
+      efforts: [
+        { id: 'low', name: 'Low' },
+        { id: 'high', name: 'High', description: 'Deep think' },
+      ],
+      defaultEffort: 'high',
+    },
+    efforts: ['low', 'high'],
+  })
+  assert.equal(catalog.models[1].reasoning, undefined)
+  assert.equal(catalog.models[1].efforts, undefined)
+
+  // Backward-compatible listModels returns the same models array.
+  const listOnly = JSON.parse(JSON.stringify(await api.listModels()))
+  assert.deepEqual(listOnly, catalog.models)
+
+  const observer = await api.observe(sessionId, () => {})
+
+  // 1. Explicit provider::model + reasoningEffort
+  await observer.submit('q1', async () => {}, undefined, [], {
+    model: 'deepseek::deepseek-reasoner',
+    reasoningEffort: 'low',
+    skipPresetCheck: true,
+  })
+  assert.deepEqual(selectCalls.at(-1), {
+    sessionId,
+    provider: 'deepseek',
+    model: 'deepseek-reasoner',
+    reasoningEffort: 'low',
+  })
+
+  // 2. Explicit harness/agent/provider/model + reasoningEffort
+  await observer.submit('q2', async () => {}, undefined, [], {
+    model: 'harness/agent/openai/gpt-4o',
+    reasoningEffort: 'medium',
+    skipPresetCheck: true,
+  })
+  assert.deepEqual(selectCalls.at(-1), {
+    sessionId,
+    provider: 'openai',
+    model: 'gpt-4o',
+    reasoningEffort: 'medium',
+  })
+
+  // 3. Host-default model ('harness/agent') + explicit reasoningEffort resolves default from modelCatalog
+  await observer.submit('q3', async () => {}, undefined, [], {
+    model: 'harness/agent',
+    reasoningEffort: 'low',
+    skipPresetCheck: true,
+  })
+  assert.deepEqual(selectCalls.at(-1), {
+    sessionId,
+    provider: 'deepseek',
+    model: 'deepseek-reasoner',
+    reasoningEffort: 'low',
+  })
+
+  // 4. Omitted model + explicit reasoningEffort also resolves default from modelCatalog
+  await observer.submit('q4', async () => {}, undefined, [], {
+    reasoningEffort: 'high',
+    skipPresetCheck: true,
+  })
+  assert.deepEqual(selectCalls.at(-1), {
+    sessionId,
+    provider: 'deepseek',
+    model: 'deepseek-reasoner',
+    reasoningEffort: 'high',
+  })
+
+  // 5. Host-default model without reasoningEffort does not call selectModel
+  const countBefore = selectCalls.length
+  await observer.submit('q5', async () => {}, undefined, [], {
+    model: 'harness/agent',
+    skipPresetCheck: true,
+  })
+  assert.equal(selectCalls.length, countBefore)
+
+  observer.release()
 })

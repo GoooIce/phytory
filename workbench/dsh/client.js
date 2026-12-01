@@ -382,9 +382,82 @@ window.__ModuleLoader__.load({
           return text.trim() ? [{ sessionId: item.sessionId, turn: item.turn, step: item.step, attemptId: item.attemptId, text }] : []
         })
       }
+      const BUILTIN_PRESET_ZH = {
+        standard: {
+          name: '标准模式',
+          description: '处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。',
+        },
+        ptc: {
+          name: 'PTC 模式',
+          description: '包含标准模式的所有能力，更适合批量调用工具，并对结果进行筛选、整理、去重、统计或汇总的任务。',
+        },
+        minimal: {
+          name: '极简模式',
+          description: 'Agent 使用终端和图片读取工具，并支持上下文压缩，适合测试和对比其基础表现。',
+        },
+        cordis: {
+          name: '创造模式',
+          description: '用对话定制 DSH：让 Agent 编写插件，添加新功能或界面；也能组合工具和提示词，创建自己的模式。',
+        },
+      }
       const FALLBACK_PRESETS = [
-        { id: 'standard', name: 'dsh 通用模式', description: '通用 Agent：自由讨论、读本地文件/PDF、写代码与外部调研', isDefault: true },
+        { id: 'standard', name: BUILTIN_PRESET_ZH.standard.name, description: BUILTIN_PRESET_ZH.standard.description, isDefault: true },
       ]
+      const localizeHostPreset = (item) => {
+        const id = item.id
+        const builtin = BUILTIN_PRESET_ZH[id]
+        const rawName = typeof item.name === 'string' ? item.name.trim() : ''
+        const rawDesc = typeof item.description === 'string' ? item.description.trim() : ''
+        const useBuiltinName = Boolean(builtin) && (!rawName || rawName.toLowerCase() === id.toLowerCase() || rawName === 'dsh 通用模式')
+        const useBuiltinDesc = Boolean(builtin) && !rawDesc
+        return {
+          id,
+          name: useBuiltinName ? builtin.name : (rawName || id),
+          description: useBuiltinDesc ? builtin.description : rawDesc,
+          isDefault: item.isDefault === true,
+        }
+      }
+      const normalizeHostReasoning = (raw) => {
+        if (!raw || typeof raw !== 'object') return undefined
+        const efforts = Array.isArray(raw.efforts)
+          ? raw.efforts
+            .map(entry => {
+              if (typeof entry === 'string') {
+                const id = entry.trim()
+                return id ? { id } : null
+              }
+              if (!entry || typeof entry !== 'object' || typeof entry.id !== 'string' || !entry.id.trim()) return null
+              return {
+                id: entry.id.trim(),
+                ...(typeof entry.name === 'string' && entry.name.trim() ? { name: entry.name.trim() } : {}),
+                ...(typeof entry.description === 'string' && entry.description.trim() ? { description: entry.description.trim() } : {}),
+              }
+            })
+            .filter(Boolean)
+          : []
+        const defaultEffort = typeof raw.defaultEffort === 'string' && raw.defaultEffort.trim()
+          ? raw.defaultEffort.trim()
+          : undefined
+        if (efforts.length === 0 && !defaultEffort) return undefined
+        return {
+          efforts,
+          ...(defaultEffort ? { defaultEffort } : {}),
+        }
+      }
+      const normalizeHostModelDefault = (raw) => {
+        if (!raw || typeof raw !== 'object') return null
+        const provider = typeof raw.provider === 'string' ? raw.provider.trim() : ''
+        const model = typeof raw.model === 'string' ? raw.model.trim() : ''
+        if (!provider || !model) return null
+        const reasoningEffort = typeof raw.reasoningEffort === 'string' && raw.reasoningEffort.trim()
+          ? raw.reasoningEffort.trim()
+          : undefined
+        return {
+          provider,
+          model,
+          ...(reasoningEffort ? { reasoningEffort } : {}),
+        }
+      }
       const resolvePresetForCreate = (options, protocolPresets = cachedDomainExtensions?.protocolPresets) => {
         if (options && typeof options.agentPreset === 'string') {
           return options.agentPreset.trim() === '' || options.agentPreset === 'default' ? undefined : options.agentPreset.trim()
@@ -401,7 +474,7 @@ window.__ModuleLoader__.load({
         return 'standard'
       }
       let remoteSessionSvc = ctx.remote?.session ?? null
-      let remotePresetsSvc = null
+      let remotePresetsSvc = ctx.remote?.agentPresets ?? null
       let remoteSkillsSvc = null
       let remoteFileRefsSvc = null
       if (typeof ctx.inject === 'function') {
@@ -439,18 +512,13 @@ window.__ModuleLoader__.load({
               if (res?.ok && Array.isArray(res.value?.presets) && res.value.presets.length > 0) {
                 return res.value.presets
                   .filter(item => item && typeof item.id === 'string' && !item.broken)
-                  .map(item => ({
-                    id: item.id,
-                    name: item.name || item.id,
-                    description: item.description || '',
-                    isDefault: item.isDefault === true,
-                  }))
+                  .map(localizeHostPreset)
               }
             }
           } catch { /* fall back to default roster */ }
           return FALLBACK_PRESETS
         },
-        listModels: async () => {
+        getModelCatalog: async () => {
           try {
             const remoteSession = remoteSessionSvc
             if (remoteSession && typeof remoteSession.modelCatalog === 'function') {
@@ -462,18 +530,34 @@ window.__ModuleLoader__.load({
                   const providerLabel = group.name || group.id
                   for (const model of group.models) {
                     if (!model || typeof model.id !== 'string') continue
+                    const reasoning = normalizeHostReasoning(model.reasoning)
+                    const efforts = reasoning?.efforts?.length
+                      ? reasoning.efforts.map(item => item.id)
+                      : (Array.isArray(model.efforts)
+                        ? model.efforts.filter(item => typeof item === 'string' && item.trim()).map(item => item.trim())
+                        : undefined)
                     out.push({
                       id: `${group.id}::${model.id}`,
                       name: `${model.name || model.id} · ${providerLabel}`,
                       provider: group.id,
+                      providerName: providerLabel,
+                      ...(typeof model.description === 'string' && model.description.trim() ? { description: model.description.trim() } : {}),
+                      ...(typeof model.vision === 'boolean' ? { vision: model.vision } : {}),
+                      ...(reasoning ? { reasoning } : {}),
+                      ...(efforts && efforts.length > 0 ? { efforts } : {}),
                     })
                   }
                 }
-                if (out.length > 0) return out
+                const defaultSelection = normalizeHostModelDefault(res.value.default)
+                return { models: out, default: defaultSelection, defaultSelection }
               }
             }
           } catch { /* fallback */ }
-          return []
+          return { models: [], default: null, defaultSelection: null }
+        },
+        listModels: async () => {
+          const catalog = await canvasExecution.getModelCatalog()
+          return catalog.models
         },
         listSkills: async (input) => {
           const inferSkillSource = (skillPath) => {
@@ -764,28 +848,47 @@ window.__ModuleLoader__.load({
                     throw new Error(`无法确认目标 Agent preset（期望 ${expectedPreset}）；问题未发送`)
                   }
                 }
-                if (typeof options?.model === 'string' && options.model.trim() && options.model.trim() !== 'harness/agent') {
-                  const trimmedModel = options.model.trim()
-                  let provider = ''
-                  let modelId = ''
-                  if (trimmedModel.includes('::')) {
-                    const sep = trimmedModel.indexOf('::')
-                    provider = trimmedModel.slice(0, sep).trim()
-                    modelId = trimmedModel.slice(sep + 2).trim()
-                  } else if (trimmedModel.startsWith('harness/agent/')) {
-                    const rest = trimmedModel.slice('harness/agent/'.length)
+                const requestedEffort = typeof options?.reasoningEffort === 'string' && options.reasoningEffort.trim()
+                  ? options.reasoningEffort.trim()
+                  : undefined
+                const rawModel = typeof options?.model === 'string' ? options.model.trim() : ''
+                const isExplicitModel = Boolean(rawModel && rawModel !== 'harness/agent')
+                let provider = ''
+                let modelId = ''
+                if (isExplicitModel) {
+                  if (rawModel.includes('::')) {
+                    const sep = rawModel.indexOf('::')
+                    provider = rawModel.slice(0, sep).trim()
+                    modelId = rawModel.slice(sep + 2).trim()
+                  } else if (rawModel.startsWith('harness/agent/')) {
+                    const rest = rawModel.slice('harness/agent/'.length)
                     const slash = rest.indexOf('/')
                     if (slash > 0 && slash < rest.length - 1) {
                       provider = rest.slice(0, slash).trim()
                       modelId = rest.slice(slash + 1).trim()
                     }
                   }
+                } else if (requestedEffort) {
                   const remoteSession = remoteSessionSvc
-                  if (provider && modelId && remoteSession && typeof remoteSession.selectModel === 'function') {
-                    const selected = await remoteSession.selectModel({ sessionId, provider, model: modelId })
-                    if (!selected?.ok) {
-                      throw new Error(`切换模型失败（${provider}/${modelId}）：${selected?.error?.message ?? '未知错误'}`)
+                  if (remoteSession && typeof remoteSession.modelCatalog === 'function') {
+                    const catalogRes = await remoteSession.modelCatalog()
+                    const def = normalizeHostModelDefault(catalogRes?.ok ? catalogRes.value?.default : null)
+                    if (def) {
+                      provider = def.provider
+                      modelId = def.model
                     }
+                  }
+                }
+                const remoteSession = remoteSessionSvc
+                if (provider && modelId && remoteSession && typeof remoteSession.selectModel === 'function') {
+                  const selected = await remoteSession.selectModel({
+                    sessionId,
+                    provider,
+                    model: modelId,
+                    ...(requestedEffort ? { reasoningEffort: requestedEffort } : {}),
+                  })
+                  if (!selected?.ok) {
+                    throw new Error(`切换模型失败（${provider}/${modelId}）：${selected?.error?.message ?? '未知错误'}`)
                   }
                 }
                 if (Array.isArray(materials) && materials.length > 0) {

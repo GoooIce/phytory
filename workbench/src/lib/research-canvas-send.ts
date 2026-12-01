@@ -52,6 +52,7 @@ export interface SubmitInlineCanvasDraftOptions {
   text?: string;
   preset?: string;
   model?: string;
+  reasoningEffort?: string;
   fetchVersion?: () => Promise<string | null>;
 }
 
@@ -150,6 +151,7 @@ export async function submitInlineCanvasDraft(
       dispatchMode: 'dsh',
       preset: options.preset,
       model: options.model,
+      reasoningEffort: options.reasoningEffort,
     });
     return { status };
   }
@@ -157,6 +159,7 @@ export async function submitInlineCanvasDraft(
   await sendDshTurn(nodeId, options.text ?? effectiveText, {
     preset: options.preset,
     model: options.model,
+    reasoningEffort: options.reasoningEffort,
   });
   return { status: 'sent' };
 }

@@ -72,6 +72,7 @@ import {
   normalizeAgentModel,
   saveAgentModel,
   saveAgentPreset,
+  saveAgentReasoningEffort,
   saveExecutionBudget,
   saveAgentRole,
   saveLocale,
@@ -262,6 +263,7 @@ export interface WorkbenchState {
   switchingProject: boolean;
   agentModel: string;
   agentPreset: string;
+  agentReasoningEffort: string;
   executionBudget: ExecutionBudget;
   agentRole: AgentRoleChoice | null;
   presentation: boolean;
@@ -419,6 +421,7 @@ export interface WorkbenchState {
   deleteCanvas: (projectId: string) => Promise<boolean>;
   setAgentModel: (model: string) => void;
   setAgentPreset: (preset: string) => void;
+  setAgentReasoningEffort: (effort: string) => void;
   setExecutionBudget: (budget: ExecutionBudget) => void;
   setAgentRole: (role: AgentRoleChoice | null) => void;
   setPresentation: (on: boolean) => void;
@@ -589,6 +592,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     return {
       agentModel: settings.agentModel,
       agentPreset: settings.agentPreset,
+      agentReasoningEffort: settings.agentReasoningEffort,
       executionBudget: settings.executionBudget,
       agentRole: settings.agentRole,
       presentation: settings.presentation,
@@ -1762,6 +1766,11 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   setAgentPreset: (preset) => {
     saveAgentPreset(preset);
     set({ agentPreset: preset });
+  },
+  setAgentReasoningEffort: (effort) => {
+    const normalized = effort.trim();
+    saveAgentReasoningEffort(normalized);
+    set({ agentReasoningEffort: normalized });
   },
   setExecutionBudget: (budget) => {
     saveExecutionBudget(budget);

@@ -31,7 +31,14 @@ import {
   type CanvasHostSnapshot,
   type DshPresetOption,
   type HostModel,
+  type HostModelCatalog,
 } from './host-bridge.ts';
+import {
+  localizePresetLabel,
+  localizePresetOption,
+  localizeReasoningEffortLabel,
+} from './execution-channel.ts';
+import type { WorkbenchLocale } from './settings.ts';
 import { getDomainApiBase, getDomainPresets, isScientificPreset } from './domain-extensions.ts';
 import { extractPhytoryRouteCardsFromToolCalls } from '../../../packages/workbench-protocols/src/phytory-route-contract.mjs';
 import { extractDomainReceiptsFromLog, mergeDomainReceipts } from './domain-model-session.ts';
@@ -42,16 +49,21 @@ import { estimateSessionTokensFromLog } from './smart-zone.ts';
 export const DEFAULT_DSH_PRESET = 'standard';
 
 export const FALLBACK_DSH_PRESETS: ReadonlyArray<DshPresetOption> = [
-  { id: 'standard', name: 'dsh 通用模式', description: '通用 Agent：自由讨论、读文件/PDF、写代码与外部调研', isDefault: true },
+  {
+    id: 'standard',
+    name: '标准模式',
+    description: '处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。',
+    isDefault: true,
+  },
 ];
 
-export function getFallbackDshPresets(): DshPresetOption[] {
+export function getFallbackDshPresets(locale: WorkbenchLocale = 'zh'): DshPresetOption[] {
   const seen = new Set<string>();
   const merged: DshPresetOption[] = [];
   for (const preset of [...FALLBACK_DSH_PRESETS, ...getDomainPresets()]) {
     if (seen.has(preset.id)) continue;
     seen.add(preset.id);
-    merged.push(preset);
+    merged.push(localizePresetOption(preset, locale));
   }
   return merged;
 }
@@ -124,36 +136,79 @@ export function resolveTurnSessionStrategy(input: {
   return { kind: 'continue', sessionId: parentSessionId, preset, compileContext: false };
 }
 
-export async function listAvailableDshPresets(): Promise<DshPresetOption[]> {
-  const host = window.__dshThoughtDagHost?.canvasExecution;
+const HOST_DEFAULT_MODEL_OPTION: HostModel = {
+  id: 'harness/agent',
+  name: '宿主默认模型',
+  provider: 'dsh',
+};
+
+function withHostDefaultModel(models: readonly HostModel[]): HostModel[] {
+  const filtered = models.filter((entry) => entry && entry.id !== HOST_DEFAULT_MODEL_OPTION.id);
+  return [HOST_DEFAULT_MODEL_OPTION, ...filtered];
+}
+
+export async function listAvailableDshPresets(locale: WorkbenchLocale = 'zh'): Promise<DshPresetOption[]> {
+  const host = typeof window !== 'undefined' ? window.__dshThoughtDagHost?.canvasExecution : undefined;
   if (host?.listPresets) {
     try {
       const list = await host.listPresets();
       if (Array.isArray(list) && list.length > 0) {
         // Put general dsh mode and registered scientific modes first for clear discovery.
         const rank = (id: string) => id === 'standard' ? 0 : isScientificPreset(id) ? 1 : 2;
-        return [...list].sort((a, b) => rank(a.id) - rank(b.id));
+        return [...list]
+          .map((preset) => localizePresetOption(preset, locale))
+          .sort((a, b) => rank(a.id) - rank(b.id));
       }
     } catch { /* fallback below */ }
   }
-  return getFallbackDshPresets();
+  return getFallbackDshPresets(locale);
 }
 
-export async function listAvailableDshModels(): Promise<HostModel[]> {
-  const host = window.__dshThoughtDagHost?.canvasExecution;
+export async function getAvailableDshModelCatalog(): Promise<HostModelCatalog> {
+  const host = typeof window !== 'undefined' ? window.__dshThoughtDagHost?.canvasExecution : undefined;
+  if (host?.getModelCatalog) {
+    try {
+      const catalog = await host.getModelCatalog();
+      if (catalog && Array.isArray(catalog.models)) {
+        const defaultSelection = catalog.defaultSelection ?? catalog.default ?? null;
+        if (catalog.models.length > 0 || defaultSelection !== null) {
+          return {
+            models: withHostDefaultModel(catalog.models),
+            defaultSelection,
+          };
+        }
+      }
+    } catch { /* fallback below */ }
+  }
   if (host?.listModels) {
     try {
       const catalog = await host.listModels();
       if (Array.isArray(catalog) && catalog.length > 0) {
-        return [{ id: 'harness/agent', name: '宿主默认模型', provider: 'dsh' }, ...catalog];
+        return {
+          models: withHostDefaultModel(catalog),
+          defaultSelection: null,
+        };
       }
     } catch { /* fallback below */ }
   }
   try {
     const result = await listModels();
-    if (result.models.length > 0) return result.models;
+    if (result.models.length > 0 || result.defaultSelection !== null) {
+      return {
+        models: withHostDefaultModel(result.models),
+        defaultSelection: result.defaultSelection ?? null,
+      };
+    }
   } catch { /* fallback */ }
-  return [{ id: 'harness/agent', name: '宿主默认模型', provider: 'dsh' }];
+  return {
+    models: [HOST_DEFAULT_MODEL_OPTION],
+    defaultSelection: null,
+  };
+}
+
+export async function listAvailableDshModels(): Promise<HostModel[]> {
+  const catalog = await getAvailableDshModelCatalog();
+  return catalog.models;
 }
 
 async function fetchActiveDatasetVersion(): Promise<string | null> {
@@ -641,7 +696,14 @@ async function applyCompletedTurnToNode(input: {
 export async function sendDshTurn(
   nodeId: string,
   rawQuestion: string,
-  options?: { preset?: string; model?: string; resumeSessionId?: string; preserveQuestion?: boolean; cwd?: string },
+  options?: {
+    preset?: string;
+    model?: string;
+    reasoningEffort?: string;
+    resumeSessionId?: string;
+    preserveQuestion?: boolean;
+    cwd?: string;
+  },
 ): Promise<void> {
   const question = rawQuestion.trim();
   if (!question) throw new Error('请输入问题内容');
@@ -666,6 +728,14 @@ export async function sendDshTurn(
   try {
     const preset = (options?.preset ?? node.data.dshPreset ?? state.agentPreset ?? DEFAULT_DSH_PRESET).trim() || DEFAULT_DSH_PRESET;
     const model = toCanvasModelId(options?.model ?? node.data.dshModel ?? state.agentModel ?? 'harness/agent');
+    const resolvedEffortRaw = options?.reasoningEffort !== undefined
+      ? options.reasoningEffort
+      : (node.data.dshReasoningEffort !== undefined
+        ? node.data.dshReasoningEffort
+        : state.agentReasoningEffort);
+    const reasoningEffort = typeof resolvedEffortRaw === 'string' && resolvedEffortRaw.trim() !== ''
+      ? resolvedEffortRaw.trim()
+      : undefined;
     const role = state.agentRole;
     const sourceNodeIds = node.data.questionDraft?.sourceNodeIds ?? state.edges
       .filter(edge => edge.target === nodeId && !edge.data.isWatch && !edge.data.isEvidenceLineage)
@@ -757,6 +827,7 @@ export async function sendDshTurn(
       question: displayQuestion,
       dshPreset: preset,
       dshModel: model,
+      dshReasoningEffort: reasoningEffort,
       dshTurnState: 'running',
       dshTurnError: undefined,
       dshOverridePrompt: undefined,
@@ -852,7 +923,12 @@ export async function sendDshTurn(
         async (requestId) => { activeRequestId = requestId; },
         undefined,
         [],
-        { agentPreset: preset, model, skipPresetCheck: true },
+        {
+          agentPreset: preset,
+          model,
+          ...(reasoningEffort ? { reasoningEffort } : {}),
+          skipPresetCheck: true,
+        },
       );
 
       if (!result.accepted) {
@@ -991,19 +1067,46 @@ export async function sendDshTurn(
 }
 
 export function getNodeChannelOverride(
-  data: Pick<WorkbenchNode['data'], 'dshPreset' | 'dshModel'>,
+  data: Pick<WorkbenchNode['data'], 'dshPreset' | 'dshModel' | 'dshReasoningEffort'>,
   defaultPreset: string,
   defaultModel: string,
-): { hasPresetOverride: boolean; hasModelOverride: boolean; isOverridden: boolean; label: string | null } {
+  defaultReasoningEffort = '',
+  locale: WorkbenchLocale = 'zh',
+): {
+  hasPresetOverride: boolean;
+  hasModelOverride: boolean;
+  hasReasoningEffortOverride: boolean;
+  isOverridden: boolean;
+  label: string | null;
+} {
   const normalizedDefaultModel = toCanvasModelId(defaultModel);
   const normalizedNodeModel = data.dshModel ? toCanvasModelId(data.dshModel) : undefined;
+  const normalizedDefaultEffort = defaultReasoningEffort.trim();
+  const normalizedNodeEffort = typeof data.dshReasoningEffort === 'string'
+    ? data.dshReasoningEffort.trim()
+    : '';
   const hasPresetOverride = Boolean(data.dshPreset && data.dshPreset !== defaultPreset);
   const hasModelOverride = Boolean(normalizedNodeModel && normalizedNodeModel !== normalizedDefaultModel);
-  const isOverridden = hasPresetOverride || hasModelOverride;
-  const label = isOverridden
-    ? [hasPresetOverride ? data.dshPreset : null, hasModelOverride ? normalizedNodeModel : null].filter(Boolean).join(' · ')
+  const hasReasoningEffortOverride = Boolean(
+    normalizedNodeEffort && normalizedNodeEffort !== normalizedDefaultEffort,
+  );
+  const isOverridden = hasPresetOverride || hasModelOverride || hasReasoningEffortOverride;
+  const presetLabel = hasPresetOverride && data.dshPreset
+    ? localizePresetLabel(data.dshPreset, undefined, locale)
     : null;
-  return { hasPresetOverride, hasModelOverride, isOverridden, label };
+  const effortLabel = hasReasoningEffortOverride
+    ? localizeReasoningEffortLabel(normalizedNodeEffort, undefined, locale)
+    : null;
+  const label = isOverridden
+    ? [presetLabel, hasModelOverride ? normalizedNodeModel : null, effortLabel].filter(Boolean).join(' · ')
+    : null;
+  return {
+    hasPresetOverride,
+    hasModelOverride,
+    hasReasoningEffortOverride,
+    isOverridden,
+    label,
+  };
 }
 
 /** Restore an errored native dsh node back into an editable draft preserving prompt, preset, model, and incoming edges. */

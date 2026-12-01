@@ -510,8 +510,18 @@ async function modelsPayload(ctx, ownProviders = []) {
   for (const g of cat.groups ?? []) {
     const vision = await visionIdsOf(ctx, g.id, g.models ?? [])
     for (const m of g.models ?? []) {
-      models.push({ id: `${g.id}/${m.id}`, name: m.name ?? m.id, provider: g.name ?? g.id, vision: vision.has(m.id) })
-      agents.push({ id: `${AGENT_MODEL}/${g.id}/${m.id}`, name: `Harness · ${m.name ?? m.id}`, provider: AGENT_GROUP, vision: vision.has(m.id) })
+      const reasoning = m.reasoning && typeof m.reasoning === 'object' ? m.reasoning : undefined
+      const efforts = Array.isArray(reasoning?.efforts)
+        ? reasoning.efforts.map(e => (typeof e === 'string' ? e : e?.id)).filter(id => typeof id === 'string' && id)
+        : undefined
+      const meta = {
+        ...(g.name ? { providerName: g.name } : {}),
+        ...(typeof m.description === 'string' && m.description ? { description: m.description } : {}),
+        ...(reasoning ? { reasoning } : {}),
+        ...(efforts && efforts.length > 0 ? { efforts } : {}),
+      }
+      models.push({ id: `${g.id}/${m.id}`, name: m.name ?? m.id, provider: g.name ?? g.id, vision: vision.has(m.id), ...meta })
+      agents.push({ id: `${AGENT_MODEL}/${g.id}/${m.id}`, name: `Harness · ${m.name ?? m.id}`, provider: AGENT_GROUP, vision: vision.has(m.id), ...meta })
     }
   }
   models.push(...agents)
@@ -522,6 +532,7 @@ async function modelsPayload(ctx, ownProviders = []) {
   return {
     models,
     default: def && models.some(m => m.id === def) ? def : (models[0]?.id ?? null),
+    defaultSelection: cat.default ?? null,
     // the harness's own models search through the host's web service; an own OpenRouter interface through `:online`
     capabilities: { webSearch: typeof ctx.web?.search === 'function' || ownProviders.some(p => isOpenRouterURL(p.baseURL)), searchEngine: 'none', scholarSearch: false, vision: models.some(m => m.vision) },
     harness: { routableProviders: cat.routableProviders ?? [], failures: (cat.failures ?? []).map(f => ({ provider: f.id, message: f.message })) },
