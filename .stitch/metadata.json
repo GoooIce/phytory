@@ -8,7 +8,7 @@
     "displayName": "Phytory Botanical Workbench",
     "sourceDesignMdScreen": "projects/6986398576035845283/screens/7123441482727132589"
   },
-  "lastSyncTime": "2026-11-30T12:59:38.731182+00:00",
+  "lastSyncTime": "2026-12-01T09:50:00.000000+00:00",
   "screens": {
     "shell-loading": {
       "id": "b3cb062fe2e04e5ea5ee605cd68131ac",
@@ -30,6 +30,13 @@
       "title": "Phytory 禾络 - 思维导图与 Agent 协作画布工作台",
       "width": "2560",
       "height": "2048"
+    },
+    "empty-canvas-tips": {
+      "id": "2b801b08b32340d0bc5899f76ad01aac",
+      "name": "projects/6986398576035845283/screens/2b801b08b32340d0bc5899f76ad01aac",
+      "title": "Phytory 禾络 - 空白画布上游方法论手动轮播",
+      "width": "2560",
+      "height": "2160"
     },
     "sessions": {
       "id": "db1b558e88ff4a1aabae502b639a07b8",
