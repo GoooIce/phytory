@@ -74,7 +74,7 @@ export function EmptyCanvasTipsCarousel({
       <div className="mt-2.5">
         <code
           data-empty-tip-command=""
-          className="inline-flex items-center rounded-[5px] border border-botanical-line bg-botanical-tint px-2 py-0.5 font-mono text-[12px] font-semibold text-botanical"
+          className="inline-flex items-center rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint px-2 py-0.5 font-mono text-[12px] font-semibold text-botanical"
         >
           {tip.command}
         </code>

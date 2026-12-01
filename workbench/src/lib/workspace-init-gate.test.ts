@@ -35,6 +35,12 @@ test('createCanvas auto-inherits valid default workspace, prompts when missing (
   let hostWorkspaces: Array<{ workspaceId: string; title: string; sessionIds: string[] }> = [];
   let hostPhase: 'ready' | 'loading' = 'ready';
   let hasResearchMaterials = true;
+  const workspaceListeners = new Set<() => void>();
+  const emitWorkspaceChange = () => {
+    for (const listener of [...workspaceListeners]) {
+      listener();
+    }
+  };
 
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
   Object.defineProperty(globalThis, 'document', { configurable: true, value: { activeElement: null } });
@@ -50,6 +56,12 @@ test('createCanvas auto-inherits valid default workspace, prompts when missing (
           researchMaterials: {
             getWorkspacesState: () => ({ phase: hostPhase, items: hostWorkspaces }),
             listWorkspaces: () => hostWorkspaces,
+            subscribeWorkspaces: (listener: () => void) => {
+              workspaceListeners.add(listener);
+              return () => {
+                workspaceListeners.delete(listener);
+              };
+            },
           },
         };
       },
@@ -154,4 +166,63 @@ test('createCanvas auto-inherits valid default workspace, prompts when missing (
   const headlessCanvasId = await useWorkbench.getState().createCanvas('无宿主桥接画布');
   assert.ok(headlessCanvasId);
   assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
+
+  // 7. hostMaterials still 'loading' when createCanvas runs -> resolves once 'ready' fires
+  hasResearchMaterials = true;
+  hostPhase = 'loading';
+  hostWorkspaces = [];
+  await setDefaultWorkspaceId('ws-late');
+  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, presentation: false, readOnly: false });
+
+  const lateInheritCanvasId = await useWorkbench.getState().createCanvas('延迟继承默认画布');
+  assert.ok(lateInheritCanvasId);
+  assert.equal(useWorkbench.getState().phytoryWorkspaceId, null);
+  assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
+  assert.equal(workspaceListeners.size, 1);
+
+  hostWorkspaces = [{ workspaceId: 'ws-late', title: '延迟就绪工作区', sessionIds: [] }];
+  hostPhase = 'ready';
+  emitWorkspaceChange();
+  assert.equal(useWorkbench.getState().phytoryWorkspaceId, 'ws-late');
+  assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
+  assert.equal(workspaceListeners.size, 0, 'subscription must clean up after ready');
+
+  // 8. 'loading' -> 'ready' with no default workspace -> opens bind prompt and unsubscribes
+  hostPhase = 'loading';
+  hostWorkspaces = [];
+  await setDefaultWorkspaceId(null);
+  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: 'ws-stale' });
+
+  const lateBindCanvasId = await useWorkbench.getState().createCanvas('延迟引导画布');
+  assert.ok(lateBindCanvasId);
+  assert.equal(workspaceListeners.size, 1);
+
+  hostWorkspaces = [{ workspaceId: 'ws-other', title: '其他工作区', sessionIds: [] }];
+  hostPhase = 'ready';
+  emitWorkspaceChange();
+  assert.equal(useWorkbench.getState().phytoryWorkspaceId, null);
+  assert.equal(useWorkbench.getState().workspaceInitPrompt?.mode, 'bind');
+  assert.equal(useWorkbench.getState().workspaceInitPrompt?.command, 'init-workspace');
+  assert.equal(workspaceListeners.size, 0);
+
+  // 9. 'loading' -> user switches away to another project before 'ready' -> unsubscribes without mutating new canvas
+  hostPhase = 'loading';
+  hostWorkspaces = [];
+  await setDefaultWorkspaceId(null);
+  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null });
+
+  const abandonedCanvasId = await useWorkbench.getState().createCanvas('切走前新建画布');
+  assert.ok(abandonedCanvasId);
+  assert.equal(workspaceListeners.size, 1);
+
+  const switchedBack = await useWorkbench.getState().switchProject(inheritedCanvasId);
+  assert.equal(switchedBack, true);
+  useWorkbench.setState({ phytoryWorkspaceId: 'ws-existing-project', workspaceInitPrompt: null });
+
+  hostWorkspaces = [{ workspaceId: 'ws-other', title: '其他工作区', sessionIds: [] }];
+  hostPhase = 'ready';
+  emitWorkspaceChange();
+  assert.equal(useWorkbench.getState().phytoryWorkspaceId, 'ws-existing-project');
+  assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
+  assert.equal(workspaceListeners.size, 0);
 });

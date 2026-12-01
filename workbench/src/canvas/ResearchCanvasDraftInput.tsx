@@ -406,6 +406,13 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
     }
     const wbState = useWorkbench.getState();
     const effectiveWsId = skillWorkspaceId || wbState.phytoryWorkspaceId || undefined;
+    if (gateDraftSubmissionForWorkspace({
+      text,
+      nodeId,
+      effectiveWorkspaceId: effectiveWsId,
+    })) {
+      return;
+    }
     const directCmd = detectDirectHandoffOrWaitWhatCommand(text);
 
     // Zero-side-effect `/wait-what`: explain in-place on parent/current node with zero disk writes & zero new nodes.
@@ -438,7 +445,7 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
       return;
     }
 
-    // `/handoff`: works with bound workspace (`.phytory/runtime/handoffs/`) or unbound (`$TMPDIR`).
+    // `/handoff`: requires bound & initialized workspace (`.phytory/runtime/handoffs/`).
     if (directCmd?.command === 'handoff') {
       flight.current = true; setBusy(true); setError(null);
       try {
@@ -474,13 +481,6 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
       return;
     }
 
-    if (gateDraftSubmissionForWorkspace({
-      text,
-      nodeId,
-      effectiveWorkspaceId: effectiveWsId,
-    })) {
-      return;
-    }
     flight.current = true; setBusy(true); setError(null);
     try {
       const outcome = await submitInlineCanvasDraft(nodeId, {

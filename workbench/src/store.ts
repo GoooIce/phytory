@@ -103,8 +103,8 @@ import {
   hydrateCanvasWorkspaceBindingsFromHost,
   hydrateWorkspaceOnboardingFromHost,
   inheritedCanvasWorkspace,
-  resolveAvailableDefaultWorkspaceId,
-  setDefaultWorkspaceId,
+  readHostWorkspacesState,
+  syncDefaultWorkspaceFromItems,
 } from './lib/canvas-workspace-selection.ts';
 import type {
   CollaborationArtifactRecord,
@@ -2296,48 +2296,68 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
         } catch {
           hostMaterials = undefined;
         }
-        const hasHostBridge = Boolean(
-          hostMaterials
-          && typeof hostMaterials === 'object'
-          && (typeof hostMaterials.getWorkspacesState === 'function' || typeof hostMaterials.listWorkspaces === 'function'),
-        );
-        if (hasHostBridge && hostMaterials) {
-          const wsState = typeof hostMaterials.getWorkspacesState === 'function'
-            ? hostMaterials.getWorkspacesState()
-            : (() => {
-                try {
-                  return { phase: 'ready' as const, items: hostMaterials.listWorkspaces() };
-                } catch {
-                  return { phase: 'loading' as const, items: [] };
-                }
-              })();
-          if (wsState.phase === 'ready') {
-            const items = wsState.items;
-            const resolution = resolveAvailableDefaultWorkspaceId(items);
-            if (resolution.clearedStale) {
-              void setDefaultWorkspaceId(null);
-            } else if (resolution.fellBack && resolution.workspaceId) {
-              void setDefaultWorkspaceId(resolution.workspaceId);
+        const applyCreatedCanvasWorkspace = (items: ReadonlyArray<{ workspaceId: string; title?: string }>) => {
+          const current = get();
+          if (current.source !== 'project' || current.projectId !== id || current.readOnly || current.presentation) {
+            return;
+          }
+          const resolution = syncDefaultWorkspaceFromItems(items);
+          const resolvedWsId = resolution.workspaceId ?? inheritedCanvasWorkspace(id, [], []) ?? null;
+          if (resolvedWsId) {
+            if (current.phytoryWorkspaceId !== resolvedWsId) {
+              current.setPhytoryWorkspaceId(resolvedWsId);
             }
-            const resolvedWsId = resolution.workspaceId ?? inheritedCanvasWorkspace(id, [], []) ?? null;
-            if (resolvedWsId) {
-              if (nextState.phytoryWorkspaceId !== resolvedWsId) {
-                get().setPhytoryWorkspaceId(resolvedWsId);
-              }
-            } else {
-              if (nextState.phytoryWorkspaceId !== null) {
-                get().setPhytoryWorkspaceId(null);
-              }
-              if (!options?.skipWorkspaceInitPrompt && nextState.workspaceInitPrompt === null) {
-                get().openWorkspaceInitPrompt({
-                  mode: 'bind',
-                  command: 'init-workspace',
-                  reason: items.length === 0
-                    ? '当前尚未建立本地工作区目录。建立默认工作区并初始化 .phytory/ 后，即可在画布上开始提问与协作。'
-                    : '当前尚未设置默认工作区。请为新建画布绑定本地工作区目录（默认同时初始化 .phytory/）。',
-                });
-              }
+            return;
+          }
+          if (current.phytoryWorkspaceId !== null) {
+            current.setPhytoryWorkspaceId(null);
+          }
+          if (!options?.skipWorkspaceInitPrompt && current.workspaceInitPrompt === null) {
+            current.openWorkspaceInitPrompt({
+              mode: 'bind',
+              command: 'init-workspace',
+              reason: items.length === 0
+                ? '当前尚未建立本地工作区目录。建立默认工作区并初始化 .phytory/ 后，即可在画布上开始提问与协作。'
+                : '当前尚未设置默认工作区。请为新建画布绑定本地工作区目录（默认同时初始化 .phytory/）。',
+            });
+          }
+        };
+
+        const wsState = readHostWorkspacesState(hostMaterials);
+        if (wsState?.phase === 'ready') {
+          applyCreatedCanvasWorkspace(wsState.items);
+        } else if (wsState?.phase === 'loading' && typeof hostMaterials?.subscribeWorkspaces === 'function') {
+          let settled = false;
+          let unsubscribe: (() => void) | undefined;
+          const finishIfReady = () => {
+            if (settled) return;
+            const current = get();
+            if (current.source !== 'project' || current.projectId !== id || current.readOnly || current.presentation) {
+              settled = true;
+              unsubscribe?.();
+              return;
             }
+            const latest = readHostWorkspacesState(hostMaterials);
+            if (!latest) {
+              settled = true;
+              unsubscribe?.();
+              return;
+            }
+            if (latest.phase === 'ready') {
+              settled = true;
+              unsubscribe?.();
+              applyCreatedCanvasWorkspace(latest.items);
+            } else if (latest.phase === 'error' || latest.phase === 'unavailable') {
+              settled = true;
+              unsubscribe?.();
+            }
+          };
+          const rawUnsub = hostMaterials.subscribeWorkspaces(finishIfReady);
+          unsubscribe = typeof rawUnsub === 'function' ? rawUnsub : undefined;
+          if (settled) {
+            unsubscribe?.();
+          } else {
+            finishIfReady();
           }
         }
       }
