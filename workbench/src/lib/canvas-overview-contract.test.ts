@@ -142,6 +142,28 @@ test('edges use continuous screen-pixel stroke, userSpaceOnUse markers, measured
     edgeViewSrc.includes('useZoomTier'),
     'ThoughtEdgeView must subscribe to useZoomTier to hide passive labels in overview',
   );
+  // Regression guard: motion pulse <path> must never fall back to SVG default fill: black.
+  assert.match(
+    edgeViewSrc,
+    /className=\{`wb-wire-motion-path[^`]*`\}[\s\S]*?fill="none"/,
+    'ThoughtEdgeView .wb-wire-motion-path must declare explicit fill="none"',
+  );
+  assert.match(
+    stylesCss,
+    /\.wb-wire-motion-path\s*\{[^}]*fill:\s*none;[^}]*pointer-events:\s*none;[^}]*opacity:\s*0;/s,
+    'workbench.css must style .wb-wire-motion-path with fill: none, pointer-events: none, and default opacity: 0',
+  );
+  assert.match(stylesCss, /@keyframes\s+wbWirePass\b/, 'workbench.css must define @keyframes wbWirePass');
+  assert.match(stylesCss, /\.wb-edge-chip\s*\{/, 'workbench.css must define .wb-edge-chip');
+  assert.match(stylesCss, /\.wb-edge-scissors\s*\{/, 'workbench.css must define .wb-edge-scissors');
+  assert.match(stylesCss, /\.wb-edge-merge\s*\{/, 'workbench.css must define .wb-edge-merge');
+  assert.match(stylesCss, /\.react-flow__edgeupdater\s*\{/, 'workbench.css must define .react-flow__edgeupdater');
+
+  const mainSrc = readSrc('main.tsx');
+  assert.ok(
+    mainSrc.includes('composeShadowStylesheet(xyflowCss, workbenchCss)'),
+    'main.tsx must layer xyflowCss via composeShadowStylesheet so unlayered vendor rules cannot override @layer components',
+  );
 });
 
 test('all overview node cards support double-click focus-to-work and FrameNodeCard title fits frame viewport', () => {

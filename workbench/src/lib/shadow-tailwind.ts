@@ -16,6 +16,23 @@ export interface SplitPropertyResult {
 }
 
 /**
+ * Combines vendor CSS (e.g. `@xyflow/react/dist/style.css`) with the Tailwind v4
+ * workbench stylesheet while keeping vendor defaults in an explicit `xyflow`
+ * layer ordered after Tailwind's `base` Preflight and before `components` /
+ * `utilities`. Without this, unlayered vendor selectors outrank every
+ * `@layer components` rule in `workbench.css`.
+ */
+export function composeShadowStylesheet(vendorCss: string, workbenchCss: string): string {
+  return [
+    '@layer properties, theme, base, xyflow, components, utilities;',
+    '@layer xyflow {',
+    vendorCss,
+    '}',
+    workbenchCss,
+  ].join('\n');
+}
+
+/**
  * Splits top-level `@property --name { ... }` blocks out of a CSS string so
  * they can be mounted in the host document while the remaining stylesheet stays
  * encapsulated inside the workbench ShadowRoot.
