@@ -115,6 +115,29 @@ export interface DomainLegacyEntityAlias {
 
 export type DomainCisProvenanceValidator = (value: Record<string, unknown>) => boolean;
 
+export interface DomainComposedViewBlockDescriptor {
+  extensionType: string;
+  label: string;
+  component: ComponentType<{
+    id: string;
+    kind: string;
+    title?: string;
+    markdown?: string;
+    source?: unknown;
+    payload?: unknown;
+    readOnly?: boolean;
+  }>;
+}
+
+export interface DomainDraftFormDescriptor {
+  id: string;
+  label: string;
+  component: ComponentType<{
+    nodeId: string;
+    readOnly: boolean;
+  }>;
+}
+
 export interface DomainExtensionDescriptor {
   id: string;
   name?: string;
@@ -128,6 +151,8 @@ export interface DomainExtensionDescriptor {
   researchExample?: DomainResearchExampleDescriptor;
   legacyEntityAliases?: readonly DomainLegacyEntityAlias[];
   cisProvenanceValidator?: DomainCisProvenanceValidator;
+  composedViewBlocks?: readonly DomainComposedViewBlockDescriptor[];
+  draftForms?: readonly DomainDraftFormDescriptor[];
 }
 
 export interface DomainExtensionRegistryApi {
@@ -146,15 +171,30 @@ export interface DomainExtensionRegistryApi {
   getDomainPredictionPolicy: () => DomainPredictionPolicyDescriptor | null;
   getDomainResearchExample: () => DomainResearchExampleDescriptor | null;
   getDomainCisProvenanceValidator: () => DomainCisProvenanceValidator | null;
+  getDomainComposedViewBlocks: () => readonly DomainComposedViewBlockDescriptor[];
+  getDomainDraftForms: () => readonly DomainDraftFormDescriptor[];
   hydrateDomainExtensionsFromHost: () => Promise<readonly DomainExtensionDescriptor[]>;
 }
 
 const EXTENSIONS_ENDPOINT = '/thoughtdag/api/workbench/extensions';
 
 let registeredExtensions: readonly DomainExtensionDescriptor[] = [];
+let cachedComposedViewBlocks: readonly DomainComposedViewBlockDescriptor[] = Object.freeze([]);
+let cachedDraftForms: readonly DomainDraftFormDescriptor[] = Object.freeze([]);
 const listeners = new Set<() => void>();
 const loadedModuleUrls = new Set<string>();
 let activeHydration: Promise<readonly DomainExtensionDescriptor[]> | null = null;
+
+function rebuildDerivedSnapshots(): void {
+  const blocks: DomainComposedViewBlockDescriptor[] = [];
+  const forms: DomainDraftFormDescriptor[] = [];
+  for (const ext of registeredExtensions) {
+    if (Array.isArray(ext.composedViewBlocks)) blocks.push(...ext.composedViewBlocks);
+    if (Array.isArray(ext.draftForms)) forms.push(...ext.draftForms);
+  }
+  cachedComposedViewBlocks = Object.freeze(blocks);
+  cachedDraftForms = Object.freeze(forms);
+}
 
 function emitChange(): void {
   for (const listener of listeners) {
@@ -189,11 +229,13 @@ export function registerDomainExtension(descriptor: DomainExtensionDescriptor): 
   } else {
     registeredExtensions = Object.freeze([...registeredExtensions, normalized]);
   }
+  rebuildDerivedSnapshots();
   emitChange();
 }
 
 export function clearDomainExtensions(): void {
   registeredExtensions = [];
+  rebuildDerivedSnapshots();
   loadedModuleUrls.clear();
   activeHydration = null;
   emitChange();
@@ -337,9 +379,27 @@ export function getDomainResearchExample(): DomainResearchExampleDescriptor | nu
 
 export function getDomainCisProvenanceValidator(): DomainCisProvenanceValidator | null {
   for (const ext of registeredExtensions) {
-    if (typeof ext.cisProvenanceValidator === 'function') return ext.cisProvenanceValidator;
+    if (typeof ext.cisProvenanceValidator === 'function') {
+      return ext.cisProvenanceValidator;
+    }
   }
   return null;
+}
+
+export function getDomainComposedViewBlocks(): readonly DomainComposedViewBlockDescriptor[] {
+  return cachedComposedViewBlocks;
+}
+
+export function useDomainComposedViewBlocks(): readonly DomainComposedViewBlockDescriptor[] {
+  return useSyncExternalStore(subscribe, getDomainComposedViewBlocks, getDomainComposedViewBlocks);
+}
+
+export function getDomainDraftForms(): readonly DomainDraftFormDescriptor[] {
+  return cachedDraftForms;
+}
+
+export function useDomainDraftForms(): readonly DomainDraftFormDescriptor[] {
+  return useSyncExternalStore(subscribe, getDomainDraftForms, getDomainDraftForms);
 }
 
 export const domainExtensionRegistryApi: DomainExtensionRegistryApi = Object.freeze({
@@ -358,6 +418,8 @@ export const domainExtensionRegistryApi: DomainExtensionRegistryApi = Object.fre
   getDomainPredictionPolicy,
   getDomainResearchExample,
   getDomainCisProvenanceValidator,
+  getDomainComposedViewBlocks,
+  getDomainDraftForms,
   hydrateDomainExtensionsFromHost,
 });
 

@@ -17,7 +17,7 @@ All UI work in `phytory` uses **Google Stitch** as the primary upstream design w
 
 ## Engineering Rules
 
-1. **Design first in Stitch**: Check `.stitch/DESIGN.md` and `.stitch/metadata.json`, generate/edit/explore variants in Stitch with strictly domain-neutral content, and inspect downloaded screenshots before coding. To decode large `stitch/download_file` JSON step outputs to `.stitch/designs/`, run `python3 scripts/stitch_unpack.py --in <step-output.txt> --out <dest> [--copy <artifact-dest>]`.
+1. **Design & prototype first in Stitch**: Check `.stitch/DESIGN.md` and `.stitch/metadata.json`, generate/edit/explore visual prototypes in Stitch early during design discussions (not only right before coding) with strictly domain-neutral content, and inspect downloaded screenshots before coding. When asking the user to decide between UI/interaction alternatives (e.g. during `/grill-with-docs` or spec trade-offs), pair Stitch prototypes with a lightweight `flash_lite` (or Gemini 4 Hydrogen) subagent-built interactive HTML (`generative_ui`) comparator. To decode large `stitch/download_file` JSON step outputs to `.stitch/designs/`, run `python3 scripts/stitch_unpack.py --in <step-output.txt> --out <dest> [--copy <artifact-dest>]`.
 2. **Pure Tailwind v4 (no `shadcn/ui`)**:
    - Design tokens live in `workbench/src/styles/tailwind-tokens.css` (`@theme`) and mirror `.stitch/DESIGN.md`.
    - `workbench` renders inside an open Shadow Root (`workbench/src/main.tsx`). Tailwind v4 stylesheets injected into the Shadow Root must hoist `@property` rules to `document.head` via `workbench/src/lib/shadow-tailwind.ts`.

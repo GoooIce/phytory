@@ -20,7 +20,9 @@
  *   7. phytory-skills-ledger-isolation - Phytory Skills (.dsh/skills/) and canvas planning code must never write to /api/human-records or /api/human-decisions (ADR-0002)
  *   8. license-attribution         - Upstream dsh identity, copyright and MIT terms remain in third-party notices
  *   9. domain-neutral-base         - Retired domain defaults, routes, projections and styles stay out of base UI/desktop source (ADR-0008)
+ *  10. tracked-symlink             - Git-tracked symlinks (e.g. accidental `make worktree-deps` `.venv`/`node_modules` symlinks) are disallowed
  */
+import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -792,6 +794,31 @@ function scanSourceFile(root, absFile, violations) {
   }
 }
 
+function scanTrackedSymlinks(root, violations) {
+  if (!existsSync(join(root, '.git'))) return;
+  try {
+    const out = execFileSync('git', ['ls-files', '-s'], {
+      cwd: root,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    for (const line of out.split(/\r?\n/)) {
+      if (!line.startsWith('120000 ')) continue;
+      const tabIdx = line.indexOf('\t');
+      const relFile = tabIdx >= 0 ? line.slice(tabIdx + 1).trim() : line.trim();
+      violations.push({
+        rule: 'tracked-symlink',
+        file: relFile,
+        line: 1,
+        snippet: line.trim(),
+        message: 'Git-tracked symlink detected (never commit worktree dependency symlinks like .venv or node_modules)',
+      });
+    }
+  } catch {
+    /* ignore when git is unavailable or root is not a git worktree */
+  }
+}
+
 export function scanBaseCompliance({ root = SCRIPT_REPO_ROOT, scope } = {}) {
   const resolvedRoot = resolve(root);
   const sourceTargets = Array.isArray(scope) && scope.length > 0
@@ -815,6 +842,9 @@ export function scanBaseCompliance({ root = SCRIPT_REPO_ROOT, scope } = {}) {
   const violations = [];
   for (const absFile of [...files].sort()) {
     scanSourceFile(resolvedRoot, absFile, violations);
+  }
+  if (!Array.isArray(scope) || scope.length === 0) {
+    scanTrackedSymlinks(resolvedRoot, violations);
   }
 
   const npmCount = scanNpmLockfile(resolvedRoot, violations) + scanDshLicense(resolvedRoot, violations);

@@ -21,6 +21,9 @@ export interface CanvasViewMaterial {
   quote?: { text: string; attribution: string; predictionCallId?: string; publicationCallId?: string };
   history?: { text: string; attribution: string; predictionCallId: string }[];
   attempts?: { nodeId: string; attemptId: string; requestId: string; label: string }[];
+  title?: string;
+  markdown?: string;
+  payload?: unknown;
   status?: string;
   issue?: string;
 }
@@ -173,10 +176,31 @@ function verificationMaterial(nodes: WorkbenchNode[], view: SavedCanvasView, rec
  * linked native products are the only addresses accepted from a declaration. */
 export function resolveCanvasViewMaterial(nodes: WorkbenchNode[], view: SavedCanvasView, receipt: CanvasViewReceipt,
   component: CanvasViewComponent): CanvasViewMaterial {
+  const ref = component.source;
+  const inlineFields = {
+    ...(typeof component.title === 'string' && component.title ? { title: component.title } : {}),
+    ...(typeof component.markdown === 'string' ? { markdown: component.markdown } : {}),
+    ...(component.payload !== undefined ? { payload: component.payload } : {}),
+  };
+  if (ref?.type === 'inline' || view.mode === 'static') {
+    if (ref?.type === 'node') {
+      const targetNode = uniqueCanvasViewNode(nodes, ref.node_id);
+      if (targetNode) {
+        return {
+          nodeId: targetNode.id,
+          ...inlineFields,
+          status: component.title ?? (nodeLabel(targetNode.data) || targetNode.id),
+        };
+      }
+    }
+    return {
+      ...inlineFields,
+      status: component.title ?? (component.markdown ? undefined : '内联组合视图区块'),
+    };
+  }
   const request = canvasViewRequest(nodes, view.projectId, receipt);
   const draft = request?.data.questionDraft;
   if (!request || !draft) return { issue: '无法核对声明对应的项目、请求和执行尝试。' };
-  const ref = component.source;
   if (!ref || ref.type === 'request') {
     if (component.kind === 'criterion' || component.kind === 'quote') {
       const criterion = criterionMaterial(nodes, request);

@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { GUIDED_TUTORIAL_STEPS, buildGuidedTutorialGraph } from './lib/guided-tutorial.ts';
 import type { ResearchLocatorNavigation } from './lib/research-evidence-locator.ts';
 import type { VerificationVisit } from './lib/verification-sources.ts';
 import { assignUnassignedChatDraft, chatDraftKey, queueChatHandoff } from './lib/chat-drafts.ts';
@@ -70,6 +71,8 @@ import {
   loadSettings,
   normalizeAgentModel,
   saveAgentModel,
+  saveAgentPreset,
+  saveExecutionBudget,
   saveAgentRole,
   saveLocale,
   savePaper,
@@ -77,6 +80,7 @@ import {
   saveTutorialDone,
   type AgentRoleChoice,
   type WorkbenchLocale,
+  type ExecutionBudget,
 } from './lib/settings.ts';
 import { DEFAULT_CORPUS, corpusGraph } from './lib/corpus.ts';
 import { readSessionLog, type HostSession } from './lib/host-bridge.ts';
@@ -197,6 +201,7 @@ export interface PdfHighlightTarget {
 export interface FocusRequest {
   id: string;
   nonce: number;
+  zoom?: number;
   savedEvidence?: true;
   draftInput?: true;
   researchLocator?: ResearchLocatorNavigation;
@@ -253,11 +258,25 @@ export interface WorkbenchState {
   projects: ProjectMeta[];
   switchingProject: boolean;
   agentModel: string;
+  agentPreset: string;
+  executionBudget: ExecutionBudget;
   agentRole: AgentRoleChoice | null;
   presentation: boolean;
   /** The single evidence node shown by the optional presentation card. */
   presentationRecordId: string | null;
   tutorialDone: boolean;
+  tutorialActive: boolean;
+  tutorialStep: number;
+  tutorialReturnSnapshot: {
+    projectId: string | null;
+    source: 'project' | 'corpus' | 'share' | null;
+    corpusId: string | null;
+    route: WorkbenchRoute;
+    readOnly: boolean;
+  } | null;
+  openGuidedTutorial: () => void;
+  setTutorialStep: (index: number) => void;
+  exitGuidedTutorial: () => void;
   paper: 'plain' | 'grid';
   locale: WorkbenchLocale;
   /** Auxiliary handoffs retain their originating canvas/session destination. */
@@ -396,6 +415,8 @@ export interface WorkbenchState {
   archiveCanvas: (projectId: string, archived?: boolean) => Promise<boolean>;
   deleteCanvas: (projectId: string) => Promise<boolean>;
   setAgentModel: (model: string) => void;
+  setAgentPreset: (preset: string) => void;
+  setExecutionBudget: (budget: ExecutionBudget) => void;
   setAgentRole: (role: AgentRoleChoice | null) => void;
   setPresentation: (on: boolean) => void;
   startPresentation: (nodeId: string) => void;
@@ -564,10 +585,15 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     const settings = loadSettings();
     return {
       agentModel: settings.agentModel,
+      agentPreset: settings.agentPreset,
+      executionBudget: settings.executionBudget,
       agentRole: settings.agentRole,
       presentation: settings.presentation,
       presentationRecordId: null,
       tutorialDone: settings.tutorialDone,
+      tutorialActive: false,
+      tutorialStep: 0,
+      tutorialReturnSnapshot: null,
       paper: settings.paper,
       locale: settings.locale,
       chatPrompts: {},
@@ -1730,6 +1756,14 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     saveAgentModel(normalized);
     set({ agentModel: normalized });
   },
+  setAgentPreset: (preset) => {
+    saveAgentPreset(preset);
+    set({ agentPreset: preset });
+  },
+  setExecutionBudget: (budget) => {
+    saveExecutionBudget(budget);
+    set({ executionBudget: budget });
+  },
   setAgentRole: (agentRole) => {
     saveAgentRole(agentRole);
     set({ agentRole });
@@ -2294,6 +2328,110 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
       return false;
     }
   },
+  openGuidedTutorial: () => {
+    const current = get();
+    rememberCanvasView(current);
+    const snapshot = current.tutorialActive
+      ? current.tutorialReturnSnapshot
+      : {
+          projectId: current.projectId,
+          source: current.source,
+          corpusId: current.corpusId,
+          route: current.route,
+          readOnly: current.readOnly,
+        };
+    const graph = buildGuidedTutorialGraph();
+    const firstStep = GUIDED_TUTORIAL_STEPS[0];
+    const firstLandmark = firstStep?.landmarkNodeId ?? null;
+    set({
+      ready: true,
+      route: 'canvas',
+      readOnly: true,
+      source: 'corpus',
+      corpusId: 'guided-tutorial',
+      projectId: null,
+      projectName: '使用教程',
+      projectRecovery: null,
+      error: null,
+      saveError: null,
+      nodes: graph.nodes,
+      edges: graph.edges,
+      selectedId: null,
+      selectedIds: [],
+      selectedEdgeId: null,
+      dirty: false,
+      tutorialActive: true,
+      tutorialStep: 0,
+      tutorialReturnSnapshot: snapshot,
+      focusRequest: firstLandmark
+        ? { id: firstLandmark, nonce: nextFocusNonce(current), ...(firstStep?.recommendedZoom ? { zoom: firstStep.recommendedZoom } : {}) }
+        : null,
+    });
+  },
+  setTutorialStep: (index) => {
+    const current = get();
+    if (!current.tutorialActive) return;
+    const clamped = Math.max(0, Math.min(GUIDED_TUTORIAL_STEPS.length - 1, Math.trunc(index)));
+    const step = GUIDED_TUTORIAL_STEPS[clamped];
+    const landmark = step?.landmarkNodeId ?? null;
+    set({
+      tutorialStep: clamped,
+      focusRequest: landmark
+        ? { id: landmark, nonce: nextFocusNonce(current), ...(step?.recommendedZoom ? { zoom: step.recommendedZoom } : {}) }
+        : current.focusRequest,
+    });
+  },
+  exitGuidedTutorial: () => {
+    const current = get();
+    const snapshot = current.tutorialReturnSnapshot;
+    const returnRoute = snapshot?.route ?? 'canvas';
+    set({
+      tutorialActive: false,
+      tutorialStep: 0,
+      tutorialReturnSnapshot: null,
+      readOnly: false,
+      route: returnRoute,
+    });
+    if (snapshot?.projectId) {
+      void get().switchProject(snapshot.projectId).then(() => {
+        if (returnRoute !== 'canvas') set({ route: returnRoute });
+      });
+      return;
+    }
+    if (snapshot?.source === 'corpus' && snapshot.corpusId && snapshot.corpusId !== 'guided-tutorial') {
+      const restored = corpusGraph(snapshot.corpusId);
+      set({
+        source: 'corpus',
+        projectId: null,
+        projectName: null,
+        corpusId: snapshot.corpusId,
+        readOnly: snapshot.readOnly ?? true,
+        nodes: restored.nodes,
+        edges: restored.edges,
+        selectedId: null,
+        selectedIds: [],
+        selectedEdgeId: null,
+        dirty: false,
+        route: returnRoute,
+      });
+      return;
+    }
+    const empty = corpusGraph('empty');
+    set({
+      source: 'project',
+      projectId: null,
+      projectName: null,
+      corpusId: null,
+      readOnly: false,
+      nodes: empty.nodes,
+      edges: empty.edges,
+      selectedId: null,
+      selectedIds: [],
+      selectedEdgeId: null,
+      dirty: false,
+      route: returnRoute,
+    });
+  },
   deleteCanvas: async (projectId) => {
     try {
       const current = get();
@@ -2355,7 +2493,7 @@ function rememberCanvasView(state: WorkbenchState): void {
 
 function writeUiSlice(state: WorkbenchState): void {
   // Keep the saved selection/view available for retry after an unavailable read.
-  if (!state.ready || state.readOnly || state.projectRecovery !== null) return;
+  if (!state.ready || state.readOnly || state.tutorialActive || state.projectRecovery !== null) return;
   rememberCanvasView(state);
   try {
     window.localStorage.setItem(UI_SLICE_KEY, serializeUiSlice({

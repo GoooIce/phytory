@@ -2581,14 +2581,14 @@ window.__ModuleLoader__.load({
             padding: 0 20px;
             border: 0;
             border-radius: 10px;
-            background: #5b4ce2;
+            background: #1f5e4b;
             color: #ffffff;
             font-size: 14px;
             font-weight: 500;
             cursor: pointer;
             transition: background-color 140ms ease, opacity 140ms ease;
           }
-          .dsh-td-welcome-primary:hover:not(:disabled) { background: #4d3ed1; }
+          .dsh-td-welcome-primary:hover:not(:disabled) { background: #17493a; }
           .dsh-td-welcome-primary:disabled { opacity: 0.6; cursor: default; }
           @media (max-width: 560px) {
             dialog.dsh-td-welcome-dialog { padding: 22px; }

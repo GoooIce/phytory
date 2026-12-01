@@ -1,10 +1,22 @@
 import { writeClipboardText } from '../lib/browser-compat.ts';
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { useWorkbench } from '../store.ts';
+import { useWorkbench, updateCanvasProject } from '../store.ts';
 import { Icon } from './icons.tsx';
+import {
+  canvasViewOrder,
+  editCanvasView,
+  savedCanvasView,
+} from '../lib/canvas-composed-view.ts';
 import { openBranchDraft } from '../lib/canvas-branch-references.ts';
-import { openDshSession } from '../lib/host-bridge.ts';
+import { openDshSession, type DshPresetOption, type HostModel } from '../lib/host-bridge.ts';
 import { isWorkItemProjectionNode } from '../lib/phytory-projection.ts';
+import {
+  getFallbackDshPresets,
+  listAvailableDshModels,
+  listAvailableDshPresets,
+} from '../lib/dsh-canvas-session.ts';
+import { toCanvasModelId } from '../lib/dsh-model-id.ts';
+import { useDomainExtensions } from '../lib/domain-extensions.ts';
 
 const MENU_WIDTH = 220;
 const MENU_HEIGHT = 340;
@@ -26,11 +38,40 @@ export function NodeContextMenu({
   const ref = useRef<HTMLDivElement>(null);
   const firstRef = useRef<HTMLButtonElement>(null);
   const [position, setPosition] = useState({ left: 0, top: 0 });
+  const [overridePickerOpen, setOverridePickerOpen] = useState(false);
+  const agentPreset = useWorkbench(state => state.agentPreset);
+  const agentModel = useWorkbench(state => state.agentModel);
+  const updateNodeData = useWorkbench(state => state.updateNodeData);
+  const domainExtensions = useDomainExtensions();
+  const [presets, setPresets] = useState<DshPresetOption[]>(() => getFallbackDshPresets());
+  const [models, setModels] = useState<HostModel[]>([]);
+  const [overridePresetDraft, setOverridePresetDraft] = useState('');
+  const [overrideModelDraft, setOverrideModelDraft] = useState('');
 
   const node = menu === null
     ? undefined
     : nodes.find((candidate) => candidate.id === menu.nodeId);
   const nodeId = node?.id ?? null;
+
+  useEffect(() => {
+    setOverridePickerOpen(false);
+    if (!node) return;
+    setOverridePresetDraft(node.data.dshPreset ?? agentPreset);
+    setOverrideModelDraft(toCanvasModelId(node.data.dshModel ?? agentModel));
+  }, [nodeId, node, agentPreset, agentModel]);
+
+  useEffect(() => {
+    if (!overridePickerOpen) return;
+    let active = true;
+    setPresets(getFallbackDshPresets());
+    void listAvailableDshPresets().then((list) => {
+      if (active && list.length > 0) setPresets(list);
+    });
+    void listAvailableDshModels().then((list) => {
+      if (active && list.length > 0) setModels(list);
+    });
+    return () => { active = false; };
+  }, [overridePickerOpen, domainExtensions]);
 
   useLayoutEffect(() => {
     if (menu === null || nodeId === null) return;
@@ -151,7 +192,67 @@ export function NodeContextMenu({
           <Icon name="layers" /><span>显式升格为工作项…</span>
         </button>
       ) : null}
-      {onOpenDrawer ? (
+      {onOpenDrawer && node.data.canvasResearchView !== undefined ? (() => {
+        const view = savedCanvasView(node.data.canvasResearchView);
+        const receipt = view?.declarations.at(-1) ?? null;
+        const ordered = view && receipt ? canvasViewOrder(view, receipt) : [];
+        return (
+          <>
+            <button
+              type="button"
+              role="menuitem"
+              className="wb-menu-item"
+              data-workbench-menu-organize-composed-view=""
+              onClick={run(() => onOpenDrawer(node.id, 'content'), false)}
+            >
+              <Icon name="layout" /><span>在右侧整理视图</span>
+            </button>
+            {view && ordered.length > 1 ? (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="wb-menu-item"
+                  data-workbench-menu-move-composed-block-up=""
+                  onClick={run(() => {
+                    const ids = ordered.map(c => c.id);
+                    const nextOrder = [...ids.slice(0, -2), ids[ids.length - 1], ids[ids.length - 2]];
+                    void updateCanvasProject(view.projectId, (graph) => editCanvasView(graph, node.id, { order: nextOrder }, view));
+                  }, false)}
+                >
+                  <Icon name="chevron-up" /><span>块前移（末项上移）</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="wb-menu-item"
+                  data-workbench-menu-move-composed-block-down=""
+                  onClick={run(() => {
+                    const ids = ordered.map(c => c.id);
+                    const nextOrder = [ids[1], ids[0], ...ids.slice(2)];
+                    void updateCanvasProject(view.projectId, (graph) => editCanvasView(graph, node.id, { order: nextOrder }, view));
+                  }, false)}
+                >
+                  <Icon name="chevron-down" /><span>块后移（首项下移）</span>
+                </button>
+              </>
+            ) : null}
+            <button
+              type="button"
+              role="menuitem"
+              className="wb-menu-item"
+              data-workbench-menu-hide-composed-view=""
+              onClick={run(() => {
+                if (!view) return;
+                void updateCanvasProject(view.projectId, (graph) => editCanvasView(graph, node.id, { hidden: true }, view));
+              }, false)}
+            >
+              <Icon name="close" /><span>撤下视图</span>
+            </button>
+          </>
+        );
+      })() : null}
+      {onOpenDrawer && node.data.canvasResearchView === undefined ? (
         <button
           ref={node.data.kind === 'frame' || node.data.archived ? firstRef : undefined}
           type="button"
@@ -177,6 +278,99 @@ export function NodeContextMenu({
       <button type="button" role="menuitem" className="wb-menu-item" onClick={run(() => focusNode(node.id))}>
         <Icon name="fit" /><span>居中聚焦</span>
       </button>
+      {(node.data.kind === 'thought' || node.data.kind === 'note' || node.data.questionDraft) && (
+        <button
+          type="button"
+          role="menuitem"
+          className="wb-menu-item"
+          data-workbench-menu-override-channel=""
+          onClick={(event) => {
+            event.stopPropagation();
+            setOverridePickerOpen((prev) => !prev);
+          }}
+        >
+          <Icon name="help" /><span>切换本节点模型/模式…</span>
+        </button>
+      )}
+      {overridePickerOpen && (
+        <div
+          className="wb-menu-sub wb-menu-override-panel"
+          data-node-override-panel=""
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="wb-menu-override-title">覆盖本节点执行通道</div>
+          <div className="wb-menu-override-fields">
+            {presets.length >= 2 ? (
+              <label className="wb-menu-override-field">
+                <span>模式</span>
+                <select
+                  aria-label="覆盖本节点模式"
+                  className="wb-menu-override-select"
+                  data-node-override-preset-select=""
+                  value={overridePresetDraft}
+                  onChange={(event) => setOverridePresetDraft(event.target.value)}
+                >
+                  {presets.map((item) => (
+                    <option key={item.id} value={item.id}>{item.name}</option>
+                  ))}
+                  {!presets.some((item) => item.id === overridePresetDraft) ? (
+                    <option value={overridePresetDraft}>{overridePresetDraft}</option>
+                  ) : null}
+                </select>
+              </label>
+            ) : null}
+            <label className="wb-menu-override-field">
+              <span>模型</span>
+              <select
+                aria-label="覆盖本节点模型"
+                className="wb-menu-override-select"
+                data-node-override-model-select=""
+                value={overrideModelDraft}
+                onChange={(event) => setOverrideModelDraft(event.target.value)}
+              >
+                {models.map((item) => (
+                  <option key={item.id} value={item.id}>{item.name || item.id}</option>
+                ))}
+                {!models.some((item) => item.id === overrideModelDraft) ? (
+                  <option value={overrideModelDraft}>
+                    {overrideModelDraft === 'harness/agent' ? '宿主默认模型' : overrideModelDraft}
+                  </option>
+                ) : null}
+              </select>
+            </label>
+            <div className="wb-menu-override-actions">
+              <button
+                type="button"
+                className="wb-toolbar-btn wb-menu-override-btn"
+                data-node-override-apply=""
+                onClick={run(() => {
+                  const nextPreset = presets.length >= 2 && overridePresetDraft !== agentPreset ? overridePresetDraft : undefined;
+                  const nextModel = overrideModelDraft !== toCanvasModelId(agentModel) ? overrideModelDraft : undefined;
+                  updateNodeData(node.id, {
+                    dshPreset: nextPreset,
+                    dshModel: nextModel,
+                  }, true);
+                })}
+              >
+                应用覆盖
+              </button>
+              <button
+                type="button"
+                className="wb-toolbar-btn wb-menu-override-btn"
+                data-node-override-reset=""
+                onClick={run(() => {
+                  updateNodeData(node.id, {
+                    dshPreset: undefined,
+                    dshModel: undefined,
+                  }, true);
+                })}
+              >
+                恢复画布默认
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {node.data.kind !== 'frame' ? (
         <button type="button" role="menuitem" className="wb-menu-item" onClick={run(() => toggleCollapse(node.id))}>
           <Icon name={node.data.isCollapsed ? 'chevron-right' : 'chevron-down'} />

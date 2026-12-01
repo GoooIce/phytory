@@ -664,7 +664,7 @@ export async function sendDshTurn(
 
   inFlightTurns.add(nodeId);
   try {
-    const preset = (options?.preset ?? node.data.dshPreset ?? DEFAULT_DSH_PRESET).trim() || DEFAULT_DSH_PRESET;
+    const preset = (options?.preset ?? node.data.dshPreset ?? state.agentPreset ?? DEFAULT_DSH_PRESET).trim() || DEFAULT_DSH_PRESET;
     const model = toCanvasModelId(options?.model ?? node.data.dshModel ?? state.agentModel ?? 'harness/agent');
     const role = state.agentRole;
     const sourceNodeIds = node.data.questionDraft?.sourceNodeIds ?? state.edges
@@ -759,6 +759,7 @@ export async function sendDshTurn(
       dshModel: model,
       dshTurnState: 'running',
       dshTurnError: undefined,
+      dshOverridePrompt: undefined,
       canvasAnswerLive: true,
       phaseBoundaryReady: false,
       ...(researchSendSnapshot ? { researchSendSnapshot } : {}),
@@ -989,8 +990,27 @@ export async function sendDshTurn(
   }
 }
 
+export function getNodeChannelOverride(
+  data: Pick<WorkbenchNode['data'], 'dshPreset' | 'dshModel'>,
+  defaultPreset: string,
+  defaultModel: string,
+): { hasPresetOverride: boolean; hasModelOverride: boolean; isOverridden: boolean; label: string | null } {
+  const normalizedDefaultModel = toCanvasModelId(defaultModel);
+  const normalizedNodeModel = data.dshModel ? toCanvasModelId(data.dshModel) : undefined;
+  const hasPresetOverride = Boolean(data.dshPreset && data.dshPreset !== defaultPreset);
+  const hasModelOverride = Boolean(normalizedNodeModel && normalizedNodeModel !== normalizedDefaultModel);
+  const isOverridden = hasPresetOverride || hasModelOverride;
+  const label = isOverridden
+    ? [hasPresetOverride ? data.dshPreset : null, hasModelOverride ? normalizedNodeModel : null].filter(Boolean).join(' · ')
+    : null;
+  return { hasPresetOverride, hasModelOverride, isOverridden, label };
+}
+
 /** Restore an errored native dsh node back into an editable draft preserving prompt, preset, model, and incoming edges. */
-export function reopenFailedDshDraft(nodeId: string): void {
+export function reopenFailedDshDraft(
+  nodeId: string,
+  options: { openChannelOverride?: boolean } = {},
+): void {
   const state = useWorkbench.getState();
   if (!state.projectId || state.source !== 'project' || state.readOnly || state.switchingProject) return;
   const node = state.nodes.find(item => item.id === nodeId);
@@ -1030,6 +1050,7 @@ export function reopenFailedDshDraft(nodeId: string): void {
     questionDraft: restoredDraft,
     dshTurnState: 'draft',
     dshTurnError: undefined,
+    dshOverridePrompt: options.openChannelOverride ? true : undefined,
     dshSessionId: undefined,
     dshTurnSeq: undefined,
     importIdentity: undefined,

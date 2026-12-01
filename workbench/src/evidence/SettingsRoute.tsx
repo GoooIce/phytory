@@ -214,13 +214,16 @@ export function SettingsRoute() {
   const agentModel = useWorkbench((state) => state.agentModel);
   const agentRole = useWorkbench((state) => state.agentRole);
   const presentation = useWorkbench((state) => state.presentation);
-  const tutorialDone = useWorkbench((state) => state.tutorialDone);
+  const executionBudget = useWorkbench((state) => state.executionBudget);
+  const setExecutionBudget = useWorkbench((state) => state.setExecutionBudget);
   const paper = useWorkbench((state) => state.paper);
   const locale = useWorkbench((state) => state.locale);
   const setAgentModel = useWorkbench((state) => state.setAgentModel);
   const setAgentRole = useWorkbench((state) => state.setAgentRole);
   const setPresentation = useWorkbench((state) => state.setPresentation);
+  const tutorialDone = useWorkbench((state) => state.tutorialDone);
   const setTutorialDone = useWorkbench((state) => state.setTutorialDone);
+  const openGuidedTutorial = useWorkbench((state) => state.openGuidedTutorial);
   const setPaper = useWorkbench((state) => state.setPaper);
   const setLocale = useWorkbench((state) => state.setLocale);
   const setRoute = useWorkbench((state) => state.setRoute);
@@ -551,6 +554,45 @@ ${rows}
           </p>
         </section>
 
+        <section className="wb-settings-card" data-settings-section="execution-budget">
+          <h2>执行预算默认设置</h2>
+          <p className="wb-settings-note">配置新任务执行时的默认调用上限与超时约束，支持本地持久化。</p>
+          <div className="wb-settings-field-row">
+            <label className="wb-settings-field">
+              <span>最大调用次数 (maxCalls)</span>
+              <input
+                type="number"
+                min={1}
+                max={100}
+                value={executionBudget.maxCalls}
+                onChange={(event) => {
+                  const val = parseInt(event.target.value, 10);
+                  if (Number.isFinite(val) && val > 0) {
+                    setExecutionBudget({ ...executionBudget, maxCalls: val });
+                  }
+                }}
+                data-budget-max-calls=""
+              />
+            </label>
+            <label className="wb-settings-field">
+              <span>超时限制（秒）</span>
+              <input
+                type="number"
+                min={10}
+                max={3600}
+                value={Math.round(executionBudget.deadlineMs / 1000)}
+                onChange={(event) => {
+                  const secs = parseInt(event.target.value, 10);
+                  if (Number.isFinite(secs) && secs > 0) {
+                    setExecutionBudget({ ...executionBudget, deadlineMs: secs * 1000 });
+                  }
+                }}
+                data-budget-deadline-secs=""
+              />
+            </label>
+          </div>
+        </section>
+
         <section className="wb-settings-card" data-settings-section="notifications">
           <h2>分支回答通知</h2>
           {notificationPermission === 'default' ? <button type="button" className="wb-toolbar-btn"
@@ -617,12 +659,15 @@ ${rows}
         <section className="wb-settings-card" data-settings-section="tutorial">
           <h2>教程</h2>
           <ol className="wb-settings-steps">
-            <li>在「画布」点击「新建对话」或右键空白处创建思维节点，直接输入问题并选择执行模式与模型。</li>
+            <li>在「画布」点击「新建对话」或右键空白处创建思维节点；在顶栏选择全局默认执行模式与模型，右键单卡可按需覆盖。</li>
             <li>从节点右侧端口拖拽拉出分支追问，或导入本地文档/便签作为上下文连线引用。</li>
-            <li>选中任意节点打开右侧详情抽屉，查看完整回答、多轮问答、图表与会话溯源。</li>
+            <li>选中任意节点打开右侧详情抽屉，查看完整回答、多轮问答、图表与组合视图区块排序。</li>
             <li>从侧栏或卡片进入「会话」页查看只读轨迹、处理实时许可卡片，或将历史回合导入画布。</li>
           </ol>
           <div className="wb-settings-actions">
+            <button type="button" className="wb-toolbar-btn wb-toolbar-btn--primary" onClick={() => openGuidedTutorial()} data-settings-open-tutorial="">
+              <Icon name="book" />打开教程导览画布
+            </button>
             <button type="button" className="wb-toolbar-btn" onClick={() => setTutorialDone(!tutorialDone)} data-tutorial-toggle="">
               <Icon name="check" />{tutorialDone ? '重置教程状态' : '标记教程已完成'}
             </button>

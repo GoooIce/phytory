@@ -22,3 +22,10 @@ Engineering standards enforced in review and CI for the Phytory base workbench.
 - Every runtime dependency (npm production dependencies and Python base packages) must use MIT-compatible permissive OSI licenses.
 - Zero private network hosts (`192.168.*`, `*.local`), personal filesystem paths, or domain-specific dataset hardcodes may enter tracked base files.
 - Before pushing or opening a PR, run `make check`.
+
+## Workbench UI & Protocol Invariants
+
+- **Stable `useSyncExternalStore` snapshots.** External store and registry hooks must return a cached, referentially stable snapshot rebuilt on mutation — never allocate a fresh array or object inside `getSnapshot` (React 19 loops infinitely on mount).
+- **Read-only gating across drawers and menus.** Every mutation or host API trigger mounted inside `CanvasRightDrawer`, `NodeContextMenu`, or node cards must gate on `!readOnly && !node.data.archived` so read-only views (such as the Guided Tutorial Canvas) stay strictly non-mutating.
+- **Explicit `fill: none` on Shadow DOM SVG edges.** Edge paths styled inside the workbench Shadow Root (e.g. `.react-flow__edge-path` in `workbench/src/styles/workbench.css`) must declare `fill: none` explicitly so SVG Bezier strokes cannot fall back to solid black fills.
+- **Protocol `.d.mts` and runtime validator parity.** Every field declared in `packages/workbench-protocols/src/*.d.mts` must be accepted and validated by the paired `.mjs` runtime parser, with at least one positive and one malformed-input test in `packages/workbench-protocols/tests/`.

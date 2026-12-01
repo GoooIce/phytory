@@ -2,13 +2,14 @@ import { useRef, useState } from 'react';
 import { updateCanvasProject, useWorkbench } from '../store.ts';
 import { canvasViewEditMatches, canvasViewOrder, editCanvasView, savedCanvasView, uniqueCanvasViewNode, type SavedCanvasView } from '../lib/canvas-composed-view.ts';
 
-const componentLabels = {
-  criterion: '判据', quote: '原文', reading: '读数', answer: '回答', source: '出处',
+const componentLabels: Record<string, string> = {
+  summary: '摘要', table: '表格', chart: '图表', checklist: '清单', source: '引用出处', delivery_brief: '交付证据摘要', extension: '扩展块',
+  criterion: '判据', quote: '原文', reading: '读数', answer: '回答',
   figure: '图形', status: '状态', preset: '研究组件',
 };
 
 export function CanvasComposedViewControls({ nodeId, view }: { nodeId: string; view: SavedCanvasView }) {
-  const writable = useWorkbench(state => state.projectId === view.projectId && !state.readOnly && !state.presentation && !state.switchingProject);
+  const writable = useWorkbench(state => (state.projectId === view.projectId || view.mode === 'static') && !state.readOnly && !state.presentation && !state.switchingProject);
   const [saving, setSaving] = useState(false);
   const busy = useRef(false);
   const [error, setError] = useState('');
@@ -42,26 +43,25 @@ export function CanvasComposedViewControls({ nodeId, view }: { nodeId: string; v
       if (!written) setError('视图已变化，请重新选择。');
       else if (change.hide && useWorkbench.getState().projectId === view.projectId) useWorkbench.getState().focusNode(view.ownerNodeId);
     } catch {
-      setError('无法保存研究视图的布局。');
+      setError('无法保存组合视图的布局。');
     } finally {
       busy.current = false;
       setSaving(false);
     }
   }
-  return <div className="nodrag nopan" onClick={event => event.stopPropagation()}>
-    <details>
-      <summary>整理视图</summary>
-      <ol aria-label="组件顺序">
-        {items.map((item, index) => <li key={item.id}>{componentLabels[item.kind]} {index + 1}
-          <button type="button" className="wb-toolbar-btn" disabled={saving || index === 0}
-            data-view-move-up={item.id} onClick={() => void save({ move: { id: item.id, offset: -1 } })}>前移</button>
-          <button type="button" className="wb-toolbar-btn" disabled={saving || index === items.length - 1}
-            data-view-move-down={item.id} onClick={() => void save({ move: { id: item.id, offset: 1 } })}>后移</button>
-        </li>)}
-      </ol>
-      <button type="button" className="wb-toolbar-btn" data-hide-composed-view="" disabled={saving}
-        onClick={() => void save({ hide: true })}>撤下视图</button>
-    </details>
+  return <section className="wb-drawer-composed-controls nodrag nopan" data-drawer-composed-controls="" aria-label="组合视图区块顺序" onClick={event => event.stopPropagation()}>
+    <h4 style={{ margin: '0 0 8px', fontSize: 13, fontWeight: 600 }}>组合视图布局与区块顺序</h4>
+    <ol aria-label="组件顺序" style={{ display: 'grid', gap: 6, paddingLeft: 18, margin: '0 0 10px' }}>
+      {items.map((item, index) => <li key={item.id} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <span style={{ flex: 1 }}>{item.title || componentLabels[item.kind] || item.kind} {index + 1}</span>
+        <button type="button" className="wb-toolbar-btn" disabled={saving || index === 0}
+          data-view-move-up={item.id} onClick={() => void save({ move: { id: item.id, offset: -1 } })}>前移</button>
+        <button type="button" className="wb-toolbar-btn" disabled={saving || index === items.length - 1}
+          data-view-move-down={item.id} onClick={() => void save({ move: { id: item.id, offset: 1 } })}>后移</button>
+      </li>)}
+    </ol>
+    <button type="button" className="wb-toolbar-btn" data-hide-composed-view="" disabled={saving}
+      onClick={() => void save({ hide: true })}>撤下视图</button>
     {error && <p role="alert">{error}</p>}
-  </div>;
+  </section>;
 }

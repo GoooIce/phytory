@@ -727,7 +727,7 @@ function TablePreviewBody({
           ) : null}
           <section className="csvOverview nodrag nopan" data-widget="csv" aria-label={`${title} 数据概览`}>
             <header className="tableWidgetHead">
-              数据概览 <small>CopilotKit</small>
+              数据概览
               {activeProfile.sheetName ? <span>{activeProfile.sheetName}</span> : null}
             </header>
             <p>

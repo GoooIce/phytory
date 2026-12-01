@@ -1,4 +1,8 @@
 /** Display references and native action names. Scientific values stay in their owning records. */
+export const COMPOSED_VIEW_BLOCK_KINDS = Object.freeze([
+  'summary', 'table', 'chart', 'checklist', 'source', 'delivery_brief', 'extension'
+])
+
 export const CANVAS_VIEW_PRESETS = Object.freeze([
   'ResearchScope', 'ResearchProgress', 'EvidenceLocator', 'ResearchFigure', 'ResearchQuestions',
   'EvidenceSpecimen', 'InvestigationPreview',
@@ -9,6 +13,7 @@ const identifier = { type: 'string', minLength: 1, maxLength: 256, pattern: '^\\
 const object = (properties, required = Object.keys(properties)) => ({ type: 'object', additionalProperties: false, properties, required })
 const sourceSchema = { oneOf: [
   object({ type: { const: 'node' }, node_id: identifier }),
+  object({ type: { const: 'inline' } }),
   ...['publication', 'prediction'].map(type => object({ type: { const: type }, call_id: identifier })),
   ...['verification', 'request'].map(type => object({ type: { const: type } })),
 ] }
@@ -18,6 +23,8 @@ export const CANVAS_VIEW_SCHEMA = object({
     object({ id: identifier, kind: { enum: ['criterion', 'quote', 'reading', 'answer', 'source', 'figure'] }, source: sourceSchema, actions: actionSchema }, ['id', 'kind', 'source']),
     object({ id: identifier, kind: { const: 'status' }, source: sourceSchema, actions: actionSchema }, ['id', 'kind']),
     object({ id: identifier, kind: { const: 'preset' }, source: sourceSchema, preset: { enum: CANVAS_VIEW_PRESETS }, actions: actionSchema }, ['id', 'kind', 'source']),
+    object({ id: identifier, kind: { enum: ['summary', 'table', 'chart', 'checklist', 'source', 'delivery_brief'] }, source: sourceSchema, title: { type: 'string', minLength: 1, maxLength: 256 }, markdown: { type: 'string', maxLength: 16000 }, payload: { type: ['object', 'array'] }, actions: actionSchema }, ['id', 'kind']),
+    object({ id: identifier, kind: { const: 'extension' }, source: sourceSchema, extension_type: identifier, title: { type: 'string', minLength: 1, maxLength: 256 }, markdown: { type: 'string', maxLength: 16000 }, payload: { type: ['object', 'array'] }, actions: actionSchema }, ['id', 'kind', 'extension_type']),
   ] } },
 })
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -27,6 +34,7 @@ const id = value => typeof value === 'string' && value.length > 0 && value.lengt
 function source(value) {
   if (!record(value)) return false
   if (value.type === 'node') return keys(value, ['type', 'node_id']) && id(value.node_id)
+  if (value.type === 'inline') return keys(value, ['type'])
   if (['publication', 'prediction'].includes(value.type)) return keys(value, ['type', 'call_id']) && id(value.call_id)
   return ['verification', 'request'].includes(value.type) && keys(value, ['type'])
 }
@@ -39,10 +47,17 @@ export function readCanvasViewDeclaration(value) {
       || value.components.length < 1 || value.components.length > 64) return null
     const ids = new Set()
     for (const item of value.components) {
-      if (!keys(item, ['id', 'kind', 'source', 'preset', 'actions'], ['id', 'kind']) || !id(item.id) || ids.has(item.id)
-        || !['criterion', 'quote', 'reading', 'answer', 'source', 'figure', 'status', 'preset'].includes(item.kind)
-        || (Object.hasOwn(item, 'source') ? !source(item.source) : item.kind !== 'status')
-        || (Object.hasOwn(item, 'preset') && (item.kind !== 'preset' || !CANVAS_VIEW_PRESETS.includes(item.preset)))) return null
+      const allowedKinds = ['criterion', 'quote', 'reading', 'answer', 'source', 'figure', 'status', 'preset', ...COMPOSED_VIEW_BLOCK_KINDS]
+      const isComposedKind = COMPOSED_VIEW_BLOCK_KINDS.includes(item.kind)
+      if (!keys(item, ['id', 'kind', 'source', 'preset', 'extension_type', 'title', 'markdown', 'payload', 'actions'], ['id', 'kind']) || !id(item.id) || ids.has(item.id)
+        || !allowedKinds.includes(item.kind)
+        || (Object.hasOwn(item, 'source') ? !source(item.source) : (item.kind !== 'status' && !isComposedKind))
+        || (Object.hasOwn(item, 'preset') && (item.kind !== 'preset' || !CANVAS_VIEW_PRESETS.includes(item.preset)))
+        || (Object.hasOwn(item, 'extension_type') && (item.kind !== 'extension' || !id(item.extension_type)))
+        || (Object.hasOwn(item, 'title') && (typeof item.title !== 'string' || item.title.length === 0 || item.title.length > 256))
+        || (Object.hasOwn(item, 'markdown') && (typeof item.markdown !== 'string' || item.markdown.length > 16000))
+        || (Object.hasOwn(item, 'payload') && (!isComposedKind || (!record(item.payload) && !Array.isArray(item.payload))))) return null
+      if (item.kind === 'extension' && !Object.hasOwn(item, 'extension_type')) return null
       if (Object.hasOwn(item, 'actions') && (!Array.isArray(item.actions) || new Set(item.actions).size !== item.actions.length
         || !item.actions.every(action => actions.includes(action))
         || (item.actions.includes('draft_verification') && !item.actions.includes('quote')))) return null

@@ -232,14 +232,18 @@ export function WorkbenchApp() {
     return () => window.removeEventListener('keydown', onKey);
   }, [setRoute]);
 
+  const tutorialActive = useWorkbench((state) => state.tutorialActive);
+  const openGuidedTutorial = useWorkbench((state) => state.openGuidedTutorial);
   const corpusLabel = getCorpora().find((entry) => entry.id === corpusId)?.label ?? corpusId;
-  const currentTitle = source === 'project'
-    ? (projectName ?? labels.untitled)
-    : source === 'share'
-      ? labels.share
-      : source === 'corpus'
-        ? `${labels.corpus} · ${locale === 'zh' ? corpusLabel ?? labels.untitled : corpusId ?? labels.untitled}`
-        : labels.loading;
+  const currentTitle = tutorialActive
+    ? (locale === 'zh' ? '使用教程' : 'Tutorial')
+    : source === 'project'
+      ? (projectName ?? labels.untitled)
+      : source === 'share'
+        ? labels.share
+        : source === 'corpus'
+          ? `${labels.corpus} · ${locale === 'zh' ? corpusLabel ?? labels.untitled : corpusId ?? labels.untitled}`
+          : labels.loading;
 
   return (
     <WorkbenchCopilotProvider>
@@ -327,6 +331,16 @@ export function WorkbenchApp() {
             <span>{nodes.length} {labels.nodes} · {edges.length} {labels.edges}</span>
           </div>
         )}
+        {!presentation ? (
+          <button
+            type="button"
+            className={`wb-toolbar-btn wb-header-tutorial-btn${tutorialActive ? ' is-pressed' : ''}`}
+            data-header-tutorial-trigger=""
+            onClick={() => openGuidedTutorial()}
+          >
+            {locale === 'zh' ? '教程' : 'Tutorial'}
+          </button>
+        ) : null}
       </header>
       {activePrimary === 'ledger' && visibleLedgerRoutes.length > 0 ? (
         <nav className="wb-subnav" role="tablist" aria-label={labels.ledgerLabel} data-workbench-ledger-subnav="">

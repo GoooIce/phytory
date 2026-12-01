@@ -811,7 +811,9 @@
   [data-workbench-zoom-tier='overview'] .wb-node:is(:hover, :focus-within, .is-selected) .wb-port-dot,
   [data-workbench-zoom-tier='overview'] .wb-stage.is-wiring .wb-port-dot { opacity: 1; }
 
+  .react-flow__edge-path,
   .wb-edge .react-flow__edge-path {
+    fill: none;
     stroke: var(--color-line-strong);
     stroke-width: clamp(0.9px, calc(1.7px / var(--wb-zoom, 1)), 6.8px);
   }
@@ -1389,6 +1391,10 @@
     @apply text-[11.5px] text-ink-muted;
   }
 
+  .wb-settings-field input {
+    @apply h-[34px] rounded-[var(--radius-control)] border border-line bg-surface px-2.5 font-mono text-[12.5px] font-medium text-ink focus:border-botanical focus:outline-none;
+  }
+
   .wb-settings-note {
     @apply m-0 text-[12px] leading-relaxed text-ink-muted;
   }
@@ -1513,6 +1519,206 @@
 
   .wb-evidence-chip {
     @apply inline-flex cursor-pointer items-center gap-1.5 rounded-[5px] border border-botanical-line bg-botanical-tint px-2 py-0.5 font-mono text-[11px] font-medium text-botanical hover:bg-botanical hover:text-white;
+  }
+
+  .wb-toolbar-channel-group {
+    @apply inline-flex shrink-0 flex-nowrap items-center gap-1.5 whitespace-nowrap;
+  }
+
+  .wb-toolbar-channel-select {
+    @apply h-[28px] max-w-[168px] shrink-0 whitespace-nowrap rounded-[var(--radius-control)] border border-line bg-surface px-2 text-[12px] font-medium text-ink;
+  }
+
+  .wb-node-override-badge {
+    @apply inline-flex items-center rounded border border-botanical-line bg-botanical-tint px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-botanical;
+  }
+
+  .wb-tutorial-stepper {
+    @apply pointer-events-auto absolute top-3 left-1/2 z-30 w-[min(720px,calc(100%-32px))] -translate-x-1/2 rounded-[var(--radius-card)] border border-botanical-line bg-surface/95 px-4 py-3 shadow-md backdrop-blur-sm;
+  }
+
+  .wb-tutorial-stepper-inner {
+    @apply flex flex-col gap-2;
+  }
+
+  .wb-tutorial-header-info {
+    @apply flex flex-wrap items-center gap-2;
+  }
+
+  .wb-tutorial-title-badge {
+    @apply inline-flex items-center rounded bg-botanical-tint px-2 py-0.5 font-mono text-[11px] font-semibold text-botanical;
+  }
+
+  .wb-tutorial-counter {
+    @apply font-mono text-[12px] font-medium tabular-nums text-ink-muted;
+  }
+
+  .wb-tutorial-step-name {
+    @apply text-[13.5px] font-semibold text-ink;
+  }
+
+  .wb-tutorial-description {
+    @apply m-0 text-[12.5px] leading-relaxed text-ink-muted;
+  }
+
+  .wb-tutorial-controls {
+    @apply flex flex-wrap items-center justify-between gap-2 pt-1;
+  }
+
+  .wb-tutorial-dots {
+    @apply inline-flex items-center gap-1.5;
+  }
+
+  .wb-tutorial-dot {
+    @apply inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-full border border-line bg-wash font-mono text-[11px] font-medium text-ink-muted hover:border-botanical-line hover:text-ink;
+  }
+
+  .wb-tutorial-dot.active {
+    @apply border-botanical bg-botanical text-white;
+  }
+
+  .wb-tutorial-action-buttons {
+    @apply inline-flex items-center gap-1.5;
+  }
+
+  .wb-tutorial-btn {
+    @apply inline-flex h-[28px] cursor-pointer items-center rounded-[var(--radius-control)] border border-line bg-surface px-2.5 text-[12px] font-medium text-ink hover:bg-wash disabled:cursor-not-allowed disabled:opacity-45;
+  }
+
+  .wb-tutorial-btn--primary {
+    @apply border-botanical bg-botanical text-white hover:bg-botanical-hover;
+  }
+
+  .wb-tutorial-exit-btn {
+    @apply inline-flex h-[28px] cursor-pointer items-center rounded-[var(--radius-control)] border border-line-strong bg-wash px-2.5 text-[12px] font-medium text-ink hover:bg-surface;
+  }
+
+  .wb-settings-field-row {
+    @apply mt-3 flex flex-wrap gap-4;
+  }
+
+  .wb-settings-field-row > .wb-settings-field {
+    @apply min-w-[180px] flex-1;
+  }
+
+  .wb-draft-retry-channel {
+    @apply mb-2 flex flex-wrap items-center gap-1.5 rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint px-2 py-1.5 text-[11.5px] text-ink;
+  }
+
+  .wb-draft-retry-channel-label {
+    @apply font-medium text-botanical;
+  }
+
+  .wb-draft-retry-select {
+    @apply h-[24px] max-w-[160px] rounded-[var(--radius-control)] border border-line-strong bg-surface px-1.5 text-[11.5px] text-ink;
+  }
+
+  .wb-draft-extension-forms {
+    @apply mt-2 flex flex-col gap-2 border-t border-line pt-2;
+  }
+
+  .wb-menu-override-panel {
+    @apply border-y border-line bg-wash px-3 py-2;
+  }
+
+  .wb-menu-override-title {
+    @apply mb-1 text-[11px] font-semibold text-ink;
+  }
+
+  .wb-menu-override-fields {
+    @apply flex flex-col gap-1.5;
+  }
+
+  .wb-menu-override-field {
+    @apply flex flex-col gap-0.5 text-[11.5px] text-ink-muted;
+  }
+
+  .wb-menu-override-select {
+    @apply rounded-[4px] border border-line-strong bg-surface px-1.5 py-0.5 text-[11.5px] text-ink;
+  }
+
+  .wb-menu-override-actions {
+    @apply mt-1 flex gap-1.5;
+  }
+
+  .wb-menu-override-btn {
+    @apply flex-1 px-1.5 py-0.5 text-[11px];
+  }
+
+  .wb-drawer-error-box {
+    @apply grid gap-1.5 rounded-[var(--radius-control)] border border-status-danger/25 bg-status-danger-tint px-2.5 py-2 text-[12.5px] leading-relaxed text-status-danger;
+  }
+
+  .wb-dsh-running-hint {
+    @apply my-1.5 flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint px-2 py-1.5 text-[12px] leading-snug text-botanical;
+  }
+
+  .wb-dsh-running-hint-text {
+    @apply min-w-0 flex-1;
+  }
+
+  .wb-drawer-running-box {
+    @apply grid gap-1.5 rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint px-2.5 py-2 text-[12.5px] leading-relaxed text-botanical;
+  }
+
+  .wb-drawer-running-head {
+    @apply flex flex-wrap items-center justify-between gap-x-2 gap-y-1;
+  }
+
+  .wb-drawer-running-title {
+    @apply whitespace-nowrap;
+  }
+
+  .wb-drawer-running-model {
+    @apply break-all;
+  }
+
+  .wb-drawer-error-model {
+    @apply ml-2;
+  }
+
+  .wb-drawer-error-text {
+    @apply mt-1 break-words;
+  }
+
+  .wb-drawer-body-section {
+    @apply min-w-0;
+  }
+
+  .wb-drawer-section {
+    @apply mt-3 grid gap-2 border-t border-line pt-3;
+  }
+
+  .wb-drawer-section--work {
+    @apply gap-2.5;
+  }
+
+  .wb-drawer-section-head {
+    @apply flex items-center justify-between gap-2;
+  }
+
+  .wb-drawer-section-title {
+    @apply mb-1 text-[12px] font-semibold text-ink-muted;
+  }
+
+  .wb-drawer-work-heading {
+    @apply text-[12.5px] font-semibold text-ink;
+  }
+
+  .wb-drawer-meta-muted {
+    @apply text-[11px] text-ink-muted;
+  }
+
+  .wb-drawer-btn-row {
+    @apply flex flex-wrap gap-1.5;
+  }
+
+  .wb-drawer-editor-stack {
+    @apply grid gap-2;
+  }
+
+  .wb-drawer-spec-trigger {
+    @apply mt-1;
   }
 }
 

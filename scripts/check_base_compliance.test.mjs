@@ -545,3 +545,16 @@ test('real-repo smoke test (--report-only --json) exits 0 and confirms zero lice
   );
   assert.deepEqual(lockfileLicenseViolations, []);
 });
+
+test('tracked-symlink: flags git-tracked dependency symlinks (mode 120000)', () => {
+  withFixture({ 'README.md': 'ok\n' }, (root) => {
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    execFileSync('ln', ['-s', '/tmp/nonexistent-venv', join(root, '.venv')]);
+    execFileSync('git', ['add', '.venv'], { cwd: root });
+    const res = scanBaseCompliance({ root });
+    assert.equal(res.ok, false);
+    const symlinkHits = res.violations.filter((v) => v.rule === 'tracked-symlink');
+    assert.equal(symlinkHits.length, 1);
+    assert.equal(symlinkHits[0].file, '.venv');
+  });
+});

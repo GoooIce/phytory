@@ -16,6 +16,10 @@ Default five canonical triage labels (`needs-triage`, `needs-info`, `ready-for-a
 
 Single-context layout (`GLOSSARY.md` and `docs/adr/` at the repo root). See `docs/agents/domain.md`.
 
-### UI Design (Stitch primary workflow)
+### UI Design & Visual Prototypes
 
-UI design and redesign follow **Google Stitch** as the primary upstream workflow. Design source of truth lives in `.stitch/DESIGN.md`, `.stitch/SITE.md`, and `.stitch/metadata.json`. See `.agents/rules/stitch-workflow.md`.
+UI design, Stitch visual prototypes, and interactive HTML decision comparators follow `.agents/rules/stitch-workflow.md` (design source of truth in `.stitch/DESIGN.md`, `.stitch/SITE.md`, `.stitch/metadata.json`).
+
+### Subagent & Model Tiers
+
+Match subagent cost to task scope: use `flash_lite` (or Gemini 4 Hydrogen) for disposable interactive HTML comparators and trivial single-file tasks; keep multi-file code slices on `inherit` (Gemini 4 Neon), Orchestrator, or `/swarm` (Gemini 4 Carbon is the heavy long-horizon tier, not a lightweight tier).

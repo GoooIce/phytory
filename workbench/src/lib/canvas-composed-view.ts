@@ -30,6 +30,7 @@ export interface CanvasViewReceipt extends DisplayControlReceipt {
 }
 export interface SavedCanvasView {
   version: 1;
+  mode?: 'static' | 'live';
   projectId: string;
   ownerNodeId: string;
   viewId: string;
@@ -112,10 +113,11 @@ export const canvasViewNodeId = (requestNodeId: string, viewId: string) =>
 export function savedCanvasView(value: unknown): SavedCanvasView | null {
   const view = object(value);
   if (view?.version !== 1 || !text(view.projectId) || !text(view.ownerNodeId) || !text(view.viewId)
-    || !Array.isArray(view.declarations) || view.declarations.length === 0
+    || !Array.isArray(view.declarations) || (view.mode !== undefined && view.mode !== 'static' && view.mode !== 'live')
     || (view.hidden !== undefined && typeof view.hidden !== 'boolean')
     || (view.humanOrder !== undefined && (!Array.isArray(view.humanOrder) || view.humanOrder.some(id => !text(id))
       || new Set(view.humanOrder).size !== view.humanOrder.length))) return null;
+  if (view.declarations.length === 0 && view.mode !== 'static') return null;
   for (const entry of view.declarations) {
     const receipt = object(entry), declaration = readCanvasViewDeclaration(receipt?.declaration);
     if (!receipt || !declaration || declaration.view_id !== view.viewId
@@ -170,7 +172,7 @@ export function attachCanvasViews(graph: WorkbenchGraph, execution: CanvasExecut
     } else {
       const place = { x: anchor.position.x + (anchor.width ?? 520) + 72, y: anchor.position.y + 480 * ids.size };
       const created = decodeGraph({ nodes: [{ id, position: place,
-        data: { kind: 'note', summary: '研究视图', isBranch: true, createdAt: execution.startedAt } }] })!.nodes[0];
+        data: { kind: 'note', summary: '组合视图', isBranch: true, createdAt: execution.startedAt } }] })!.nodes[0];
       created.data.canvasResearchView = view;
       nodes.push(created);
       ids.add(id);

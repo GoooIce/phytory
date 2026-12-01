@@ -25,18 +25,13 @@ import {
 } from '../lib/canvas-slash-skills.ts';
 import { isContentKind } from '../lib/model.ts';
 import { ResearchCanvasSourceReturns } from './ResearchCanvasSourceReturns.tsx';
-import { useDomainExtensions } from '../lib/domain-extensions.ts';
 import {
   DEFAULT_DSH_PRESET,
-  getFallbackDshPresets,
-  listAvailableDshModels,
-  listAvailableDshPresets,
   resolveTurnSessionStrategy,
 } from '../lib/dsh-canvas-session.ts';
 import { toCanvasModelId } from '../lib/dsh-model-id.ts';
 import {
   countRunningNodesForModel,
-  formatModelOptionLabel,
   getModelHealth,
   subscribeModelHealth,
 } from '../lib/dsh-model-health.ts';
@@ -47,7 +42,7 @@ import {
   detectDirectHandoffOrWaitWhatCommand,
   requestWaitWhat,
 } from '../lib/phytory-handoff-client.ts';
-import type { DshPresetOption, DshSkillOption, HostModel } from '../lib/host-bridge.ts';
+import type { DshSkillOption } from '../lib/host-bridge.ts';
 
 type SkillFetchStatus = 'idle' | 'loading' | 'ok' | 'unavailable';
 interface SkillFetchResult {
@@ -160,8 +155,8 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
   const nodes = useWorkbench(state => state.nodes);
   const edges = useWorkbench(state => state.edges);
   const projectId = useWorkbench(state => state.projectId);
+  const agentPreset = useWorkbench(state => state.agentPreset);
   const agentModel = useWorkbench(state => state.agentModel);
-  const updateNodeData = useWorkbench(state => state.updateNodeData);
   const selected = useWorkbench(state => state.selectedId === nodeId);
   const focusNonce = useWorkbench(state => state.focusRequest?.id === nodeId ? state.focusRequest.nonce : 0);
   const readOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
@@ -173,10 +168,6 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
   const [convertingLive, setConvertingLive] = useState(false);
   const [liveVersionError, setLiveVersionError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const domainExtensions = useDomainExtensions();
-  const [presets, setPresets] = useState<DshPresetOption[]>(() => getFallbackDshPresets());
-  const initialModelId = toCanvasModelId(agentModel);
-  const [models, setModels] = useState<HostModel[]>([{ id: initialModelId, name: initialModelId === 'harness/agent' ? '宿主默认模型' : initialModelId, provider: 'dsh' }]);
   const [skills, setSkills] = useState<DshSkillOption[]>([]);
   const [workspaceSignals, setWorkspaceSignals] = useState<string[]>([]);
   const [skillsStatus, setSkillsStatus] = useState<SkillFetchStatus>('idle');
@@ -198,10 +189,8 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
   const isPeerFanIn = draft?.intent === 'fan-in' && !draft.branchParentNodeId;
   const parentId = isPeerFanIn ? undefined : (draft?.branchParentNodeId ?? draft?.sourceNodeIds[0]);
   const parent = parentId ? nodes.find(item => item.id === parentId) : undefined;
-  const inheritedPreset = parent?.data.dshPreset ?? DEFAULT_DSH_PRESET;
-  const activePreset = node?.data.dshPreset ?? inheritedPreset;
+  const activePreset = node?.data.dshPreset ?? agentPreset ?? DEFAULT_DSH_PRESET;
   const activeModel = toCanvasModelId(node?.data.dshModel ?? agentModel ?? 'harness/agent');
-  const activeModelLabel = models.find(item => item.id === activeModel)?.name || activeModel;
   const activeModelHealth = useSyncExternalStore(
     subscribeModelHealth,
     () => getModelHealth(activeModel),
@@ -218,13 +207,6 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
   const sourceNodeIds = useMemo(() => draft?.sourceNodeIds ?? [], [draft?.sourceNodeIds]);
   const skillWorkspaceId = draft?.workspaceId
     ?? (projectId ? inheritedCanvasWorkspace(projectId, sourceNodeIds, nodes) : undefined);
-
-  useEffect(() => {
-    let active = true;
-    void listAvailableDshPresets().then(list => { if (active && list.length) setPresets(list); });
-    void listAvailableDshModels().then(list => { if (active && list.length) setModels(list); });
-    return () => { active = false; };
-  }, [domainExtensions]);
 
   const loadSkills = useCallback((forceRefresh = false) => {
     setSkillsStatus(prev => (prev === 'ok' && !forceRefresh ? prev : 'loading'));
@@ -834,45 +816,6 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
       {(error || view?.error) ? <p role="alert" style={{ color: '#b91c1c', margin: '4px 0' }}>{error || view?.error}</p> : null}
 
       <div className="wb-dsh-capability-bar" data-dsh-capability-bar="">
-        <select
-          className="wb-dsh-select"
-          aria-label="选择执行模式"
-          data-dsh-preset-select=""
-          disabled={locked}
-          value={activePreset}
-          onChange={event => updateNodeData(nodeId, { dshPreset: event.target.value }, false)}
-        >
-          {presets.map(item => (
-            <option key={item.id} value={item.id} title={item.description}>
-              {item.name}
-            </option>
-          ))}
-          {!presets.some(item => item.id === activePreset) ? (
-            <option value={activePreset}>{activePreset}</option>
-          ) : null}
-        </select>
-
-        <select
-          className="wb-dsh-select"
-          aria-label="选择模型"
-          data-dsh-model-select=""
-          title={activeModelLabel}
-          disabled={locked}
-          value={activeModel}
-          onChange={event => updateNodeData(nodeId, { dshModel: event.target.value }, false)}
-        >
-          {models.map(item => (
-            <option key={item.id} value={item.id}>
-              {formatModelOptionLabel(item.name || item.id, getModelHealth(item.id))}
-            </option>
-          ))}
-          {!models.some(item => item.id === activeModel) ? (
-            <option value={activeModel}>
-              {formatModelOptionLabel(activeModel, activeModelHealth)}
-            </option>
-          ) : null}
-        </select>
-
         <span className="wb-spacer" />
 
         {example && !example.native ? (

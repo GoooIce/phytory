@@ -1,31 +1,44 @@
 import { build } from 'esbuild';
+import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const DEFAULT_RESOLVE_DIR = dirname(fileURLToPath(import.meta.url));
 
 /**
  * Compile and load an inline TSX harness module for Node SSR unit tests.
  *
+ * Defaults `resolveDir` to `workbench/src/lib` via `import.meta.url` so tests
+ * pass identically from both repo root and `npm --prefix workbench test`.
  * Handles Vite `?inline` CSS imports and installs a minimal `HTMLElement`
  * global stub when absent in Node. Call `dispose()` in `after(...)`.
  */
 export async function loadTsxHarness<T extends Record<string, unknown>>({
   contents,
-  resolveDir,
+  resolveDir = DEFAULT_RESOLVE_DIR,
   sourcefile = 'tsx-harness.tsx',
   prefix = 'phytory-tsx-harness-',
 }: {
   contents: string;
-  resolveDir: string;
+  resolveDir?: string;
   sourcefile?: string;
   prefix?: string;
 }): Promise<{ exports: T; dispose: () => Promise<void> }> {
+  if (!existsSync(resolveDir)) {
+    throw new Error(
+      `loadTsxHarness resolveDir does not exist: ${resolveDir}. Derive resolveDir from import.meta.url (or omit it to default to workbench/src/lib) instead of process.cwd().`,
+    );
+  }
   const directory = await mkdtemp(join(tmpdir(), prefix));
   const htmlElement = Object.getOwnPropertyDescriptor(globalThis, 'HTMLElement');
+  const documentCtor = Object.getOwnPropertyDescriptor(globalThis, 'Document');
 
   const cleanup = async () => {
     if (!htmlElement) Reflect.deleteProperty(globalThis, 'HTMLElement');
+    if (!documentCtor) Reflect.deleteProperty(globalThis, 'Document');
     await rm(directory, { recursive: true, force: true });
   };
 
@@ -51,6 +64,22 @@ export async function loadTsxHarness<T extends Record<string, unknown>>({
               contents: await readFile(args.path, 'utf8'),
               loader: 'text',
             }));
+            api.onResolve({ filter: /\?raw$/ }, (args) => ({
+              path: args.path,
+              namespace: 'raw-stub',
+            }));
+            api.onLoad({ filter: /.*/, namespace: 'raw-stub' }, () => ({
+              contents: 'export default "";',
+              loader: 'js',
+            }));
+            api.onResolve({ filter: /^vega-canvas$/ }, (args) => ({
+              path: args.path,
+              namespace: 'vega-canvas-stub',
+            }));
+            api.onLoad({ filter: /.*/, namespace: 'vega-canvas-stub' }, () => ({
+              contents: 'export function canvas() { return null; } export function image() { return null; }',
+              loader: 'js',
+            }));
           },
         },
       ],
@@ -59,6 +88,9 @@ export async function loadTsxHarness<T extends Record<string, unknown>>({
     await writeFile(entry, compiled.outputFiles[0].text);
     if (!htmlElement) {
       Object.defineProperty(globalThis, 'HTMLElement', { configurable: true, value: class {} });
+    }
+    if (!documentCtor) {
+      Object.defineProperty(globalThis, 'Document', { configurable: true, value: class {} });
     }
     const exports = createRequire(import.meta.url)(entry) as T;
     return { exports, dispose: cleanup };

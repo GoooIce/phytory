@@ -1,17 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Handle, Position } from '@xyflow/react';
 import {
   getValidWorkItemStates,
   type WorkItemState,
 } from '../../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
 import { openPhytoryWorkspaceFile } from '../../lib/phytory-work-client.ts';
-import { createPhytoryDiagnosticLoop } from '../../lib/phytory-diagnostics-client.ts';
-import { usePhytoryCollabUi } from '../../lib/phytory-collab-ui-store.ts';
 import {
   evaluateManualTriageStateOverride,
 } from '../../lib/phytory-triage-flow.ts';
-import { workItemNodeId } from '../../lib/phytory-projection.ts';
-import { computeLineDiff, createProvenanceEdge } from '../../lib/phytory-writeback.ts';
+import { computeLineDiff } from '../../lib/phytory-writeback.ts';
 import { useZoomTier } from '../../lib/use-zoom-tier.ts';
 import { useWorkbench } from '../../store.ts';
 import { Icon } from '../icons.tsx';
@@ -19,7 +16,6 @@ import { NodePorts } from '../NodePorts.tsx';
 import { TriageWorkPanel } from '../TriageWorkPanel.tsx';
 import type { WorkbenchCardProps } from '../types.ts';
 import { PhytorySliceControls } from '../PhytorySliceControls.tsx';
-import { DiagnosticLoopCard } from './DiagnosticLoopCard.tsx';
 import { WayfinderDecisionControls } from '../WayfinderDecisionControls.tsx';
 import { OverviewCardShell, type OverviewStatusTone } from './OverviewCardShell.tsx';
 
@@ -118,24 +114,13 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
 
   const workItemId = data.workItemProjection?.item.id ?? null;
   const conflict = useWorkbench((state) => (workItemId ? state.workItemConflicts[workItemId] ?? null : null));
-  const openWizardDrawer = usePhytoryCollabUi((state) => state.openWizardDrawer);
 
-  const [editing, setEditing] = useState(false);
-  const [draftTitle, setDraftTitle] = useState('');
-  const [draftBody, setDraftBody] = useState('');
   const [saving, setSaving] = useState(false);
   const [showDiff, setShowDiff] = useState(false);
   const [openingExternal, setOpeningExternal] = useState(false);
   const [missingBriefHint, setMissingBriefHint] = useState<string | null>(null);
-  const editBaseEtagRef = useRef<string | undefined>(undefined);
 
   const projection = data.workItemProjection;
-
-  useEffect(() => {
-    if (!projection || editing || conflict) return;
-    setDraftTitle(projection.item.title);
-    setDraftBody(projection.item.body);
-  }, [projection, editing, conflict]);
 
   useEffect(() => {
     if (!conflict) setShowDiff(false);
@@ -234,49 +219,6 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const bodySummary = summarizeBody(item.body);
   const validStates = getValidWorkItemStates(item.kind);
 
-  const beginEdit = () => {
-    if (readOnly || tier !== 'work') return;
-    editBaseEtagRef.current = item.etag;
-    setDraftTitle(conflict ? conflict.localTitle : item.title);
-    setDraftBody(conflict ? conflict.localBody : item.body);
-    setEditing(true);
-  };
-
-  const cancelEdit = () => {
-    setEditing(false);
-    setDraftTitle(item.title);
-    setDraftBody(item.body);
-    editBaseEtagRef.current = undefined;
-  };
-
-  const commitEdit = async () => {
-    const nextTitle = draftTitle.trim();
-    if (!nextTitle) {
-      notify('error', '工作项标题不能为空');
-      return;
-    }
-    setSaving(true);
-    const result = await updateWorkItemTruth(
-      item.id,
-      {
-        expectedEtag: editBaseEtagRef.current ?? item.etag,
-        title: nextTitle,
-        body: draftBody,
-      },
-      {
-        localDraft: { title: nextTitle, body: draftBody },
-      },
-    );
-    setSaving(false);
-    if (result.ok) {
-      setEditing(false);
-      editBaseEtagRef.current = undefined;
-      notify('success', `已将「${nextTitle}」原子写回磁盘真源`);
-    } else if (result.conflict) {
-      setEditing(false);
-    }
-  };
-
   const handleStateChange = async (nextState: WorkItemState) => {
     if (readOnly || nextState === item.state) return;
     const overrideCheck = evaluateManualTriageStateOverride(item, nextState);
@@ -313,42 +255,12 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
     }
   };
 
-  const handleConvertTriageToDiagnostic = async () => {
-    if (readOnly || !phytoryWorkspaceId) return;
-    setSaving(true);
-    try {
-      const res = await createPhytoryDiagnosticLoop(phytoryWorkspaceId, {
-        title: `诊断：${item.title}`,
-        symptom: item.body,
-        sourceTriageId: item.id,
-      });
-      const targetNodeId = workItemNodeId(res.item.id);
-      const provEdge = createProvenanceEdge(id, targetNodeId);
-      useWorkbench.setState((prev) => ({
-        edges: prev.edges.some((e) => e.source === id && e.target === targetNodeId && e.data.edgeRole === 'provenance')
-          ? prev.edges
-          : [...prev.edges, provEdge],
-        dirty: true,
-      }));
-      useWorkbench.getState().applyPhytorySnapshot(res.snapshot);
-      useWorkbench.getState().select(targetNodeId);
-      useWorkbench.getState().focusNode(targetNodeId);
-      notify('success', `已从接诊单 ${item.id} 转入故障诊断环 ${res.item.id}`);
-    } catch (error) {
-      notify('error', error instanceof Error ? error.message : String(error));
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const handleConflictAction = async (resolution: 'adopt-disk' | 'overwrite-local') => {
     setSaving(true);
     const ok = await resolveWorkItemConflict(item.id, resolution);
     setSaving(false);
     if (ok) {
-      setEditing(false);
       setShowDiff(false);
-      editBaseEtagRef.current = undefined;
     }
   };
 
@@ -494,84 +406,28 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
             </section>
           ) : null}
 
-          {editing ? (
-            <div className="wb-work-editor nodrag nopan" data-work-editor={item.id}>
-              <input
-                type="text"
-                className="wb-work-editor-title"
-                value={draftTitle}
-                data-work-edit-title=""
-                disabled={saving}
-                aria-label="编辑工作项标题"
-                onChange={(event) => setDraftTitle(event.target.value)}
-                onKeyDown={(event) => {
-                  event.stopPropagation();
-                  if (event.key === 'Escape') cancelEdit();
-                }}
-              />
-              <textarea
-                rows={4}
-                className="wb-work-editor-body"
-                value={draftBody}
-                data-work-edit-body=""
-                disabled={saving}
-                aria-label="编辑工作项正文"
-                onChange={(event) => setDraftBody(event.target.value)}
-                onKeyDown={(event) => {
-                  event.stopPropagation();
-                  if (event.key === 'Escape') cancelEdit();
-                }}
-              />
-              <div className="wb-work-editor-actions">
-                <button
-                  type="button"
-                  className="wb-toolbar-btn"
-                  data-work-edit-cancel=""
-                  disabled={saving}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    cancelEdit();
-                  }}
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  className="wb-toolbar-btn wb-toolbar-btn--primary"
-                  data-work-edit-save=""
-                  disabled={saving}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    void commitEdit();
-                  }}
-                >
-                  {saving ? '保存中…' : '保存写盘'}
-                </button>
-              </div>
-            </div>
-          ) : (
-            <h3
-              className="wb-work-title"
-              data-work-item-title=""
-              onDoubleClick={(event) => {
-                event.stopPropagation();
-                beginEdit();
-              }}
-              title={readOnly ? undefined : '双击内联编辑标题和正文'}
-            >
-              {item.title}
-            </h3>
-          )}
+          <h3
+            className="wb-work-title"
+            data-work-item-title=""
+            onDoubleClick={(event) => {
+              event.stopPropagation();
+              useWorkbench.getState().select(id);
+              window.dispatchEvent(new CustomEvent('wb-open-drawer', { detail: { nodeId: id, tab: 'content' } }));
+            }}
+            title="双击在右侧抽屉查看与编辑"
+          >
+            {item.title}
+          </h3>
 
           {!data.isCollapsed ? (
             <>
-              {!editing && bodySummary ? (
+              {!bodySummary ? null : (
                 <p className="wb-work-body" data-work-item-body="">
                   {bodySummary}
                 </p>
-              ) : null}
+              )}
 
-              {!readOnly && !editing ? (
+              {!readOnly ? (
                 <div className="wb-work-controls nodrag nopan" data-work-controls={item.id}>
                   <select
                     className="wb-work-state-select"
@@ -605,49 +461,26 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   <button
                     type="button"
                     className="wb-work-mini-btn"
-                    data-work-edit-btn={item.id}
-                    disabled={saving}
+                    data-card-open-drawer={id}
                     onClick={(event) => {
                       event.stopPropagation();
-                      beginEdit();
+                      useWorkbench.getState().select(id);
+                      window.dispatchEvent(new CustomEvent('wb-open-drawer', {
+                        detail: { nodeId: id, tab: 'content' },
+                      }));
                     }}
                   >
-                    编辑
-                  </button>
-                  {item.kind === 'triage' ? (
-                    <button
-                      type="button"
-                      className="wb-work-mini-btn"
-                      data-triage-to-diagnostic={item.id}
-                      disabled={saving}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        void handleConvertTriageToDiagnostic();
-                      }}
-                    >
-                      转故障诊断环
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    className="wb-work-mini-btn"
-                    data-work-wizard-btn={item.id}
-                    title="打开密钥零经手人工向导抽屉（/wizard）"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      openWizardDrawer({
-                        workItemId: item.id,
-                        workItemTitle: item.title,
-                      });
-                    }}
-                  >
-                    人工向导
+                    详情
                   </button>
                 </div>
               ) : null}
 
-              {item.kind === 'diagnostic' && !editing ? (
-                <DiagnosticLoopCard nodeId={id} item={item} readOnly={readOnly} />
+              {item.kind === 'diagnostic' ? (
+                <div className="wb-work-meta-row" style={{ marginTop: 6 }}>
+                  <span className="wb-work-meta-pill" data-diagnostic-stage-summary="">
+                    诊断阶段：{item.redReproRecorded ? '已录变红复现（详情抽屉推进）' : '待录变红复现'}
+                  </span>
+                </div>
               ) : null}
 
               <div className="wb-work-meta-row">

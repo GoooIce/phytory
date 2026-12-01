@@ -32,7 +32,7 @@ import {
   shouldBlurCanvasEditorOnTierTransition,
   type ZoomTier,
 } from '../lib/zoom.ts';
-import { openCorpusSandbox, rememberCanvasCardSize, useWorkbench } from '../store.ts';
+import { rememberCanvasCardSize, useWorkbench } from '../store.ts';
 import { workbenchPerf } from '../lib/perf.ts';
 import { CanvasRelationReadingProvider, canvasRelationReadingOwner } from '../evidence/CurrentRelationReading.tsx';
 import { CanvasRightDrawer, type RightDrawerTab } from './CanvasRightDrawer.tsx';
@@ -64,6 +64,7 @@ import { ParadigmNodeCard } from './nodes/ParadigmNodeCard.tsx';
 import { ThoughtNodeCard } from './nodes/ThoughtNodeCard.tsx';
 import { WorkItemNodeCard } from './nodes/WorkItemNodeCard.tsx';
 import { PinnedDeliveryBriefNodeCard } from './DeliveryBriefCopilotSurface.tsx';
+import { GuidedTutorialStepper } from './GuidedTutorialStepper.tsx';
 import { RetroProposalCard } from './RetroProposalCard.tsx';
 import { WorkItemPromotionDialog } from './WorkItemPromotionDialog.tsx';
 import { TriageCreateDialog } from './TriageCreateDialog.tsx';
@@ -304,6 +305,11 @@ function CanvasSurface() {
   const onboardingCheckedRef = useRef(false);
   const activatedDefaultWsRef = useRef<string | null>(null);
   const selectedIds = useWorkbench((state) => state.selectedIds);
+  const tutorialActive = useWorkbench((state) => state.tutorialActive);
+  const tutorialStep = useWorkbench((state) => state.tutorialStep);
+  const openGuidedTutorial = useWorkbench((state) => state.openGuidedTutorial);
+  const setTutorialStep = useWorkbench((state) => state.setTutorialStep);
+  const exitGuidedTutorial = useWorkbench((state) => state.exitGuidedTutorial);
   const presentation = useWorkbench((state) => state.presentation);
   const readOnly = useWorkbench((state) => state.readOnly);
   const setPresentation = useWorkbench((state) => state.setPresentation);
@@ -556,12 +562,14 @@ function CanvasSurface() {
     const rect = wrapperRef.current?.getBoundingClientRect();
     if (rect === undefined) return null;
     const pad = 24;
-    const toastOpen = useWorkbench.getState().toasts.length > 0;
+    const state = useWorkbench.getState();
+    const toastOpen = state.toasts.length > 0;
+    const topPad = state.tutorialActive ? 156 : 24;
     return {
       left: pad,
-      top: 24,
+      top: topPad,
       right: Math.max(pad + 120, rect.width - pad),
-      bottom: Math.max(24 + 120, rect.height - (toastOpen ? 96 : 24)),
+      bottom: Math.max(topPad + 120, rect.height - (toastOpen ? 96 : 24)),
     };
   }, []);
 
@@ -860,6 +868,7 @@ function CanvasSurface() {
     instance: ReactFlowInstance<WorkbenchFlowNode, WorkbenchFlowEdge>,
     node: WorkbenchNode,
     reserveExecutionPanel: boolean,
+    targetZoom?: number,
   ) => {
     const safe = safeRect();
     if (safe === null) return;
@@ -877,7 +886,8 @@ function CanvasSurface() {
       const internal = flowStore.getState().nodeLookup.get(node.id);
       const width = Math.max(1, internal?.measured?.width ?? rect.width);
       const height = Math.max(1, internal?.measured?.height ?? rect.height);
-      const zoom = clampZoom(Math.min(1.2, Math.min(availableWidth / width, availableHeight / height) * 0.92));
+      const computedZoom = clampZoom(Math.min(1.2, Math.min(availableWidth / width, availableHeight / height) * 0.92));
+      const zoom = typeof targetZoom === 'number' && Number.isFinite(targetZoom) ? clampZoom(targetZoom) : computedZoom;
       const next = {
         x: safe.left + availableWidth / 2 - (rect.x + width / 2) * zoom,
         y: safe.top + availableHeight / 2 - (rect.y + height / 2) * zoom,
@@ -891,9 +901,11 @@ function CanvasSurface() {
     }
     const fitZoom = Math.min(availableWidth / rect.width, availableHeight / rect.height);
     const composed = node.data.canvasResearchView !== undefined;
-    // Focus smoothly zooms back to work tier (>= 0.85, normally 1.0).
-    let zoom = Math.max(1, Math.min(instance.getZoom(), ZOOM_MAX, fitZoom));
-    if (composed) zoom = Math.max(EXIT_OVERVIEW_ZOOM, Math.min(1, availableWidth / rect.width));
+    // Focus smoothly zooms back to work tier (>= 0.85, normally 1.0) unless caller requests an explicit zoom (e.g., tutorial overview step).
+    let zoom = typeof targetZoom === 'number' && Number.isFinite(targetZoom)
+      ? clampZoom(targetZoom)
+      : Math.max(1, Math.min(instance.getZoom(), ZOOM_MAX, fitZoom));
+    if (composed && typeof targetZoom !== 'number') zoom = Math.max(EXIT_OVERVIEW_ZOOM, Math.min(1, availableWidth / rect.width));
     const next = {
       x: safe.left + availableWidth / 2 - (rect.x + rect.width / 2) * zoom,
       // 展示视图内部可滚动，定位时让标题与滚动区域从画布顶部可达。
@@ -1017,7 +1029,7 @@ function CanvasSurface() {
     if (node === undefined || instance === null) return;
     const owner = useWorkbench.getState();
     markFocusHandled(focusRequest.nonce);
-    void focusOnNode(instance, node, !!(focusRequest.verificationVisit || focusRequest.draftInput)).then(() => {
+    void focusOnNode(instance, node, !!(focusRequest.verificationVisit || focusRequest.draftInput), focusRequest.zoom).then(() => {
       const state = useWorkbench.getState();
       if (state.projectId !== owner.projectId || state.source !== owner.source || state.switchingProject
         || state.selectedId !== node.id || state.focusRequest?.nonce !== focusRequest.nonce
@@ -1687,16 +1699,24 @@ function CanvasSurface() {
                   <button
                     type="button"
                     className="wb-toolbar-btn"
-                    data-workbench-empty-sandbox=""
-                    onClick={() => openCorpusSandbox('parity')}
+                    data-workbench-empty-tutorial=""
+                    onClick={() => openGuidedTutorial()}
                   >
-                    <Icon name="book" /><span>试用示例画布</span>
+                    <Icon name="book" /><span>使用教程</span>
                   </button>
                 </div>
                 <p className="wb-empty-hub-hint">右键空白处可随时新建节点，也可直接将本地文件拖放到画布中</p>
               </div>
             )}
           </div>
+        ) : null}
+        {tutorialActive ? (
+          <GuidedTutorialStepper
+            tutorialActive={tutorialActive}
+            tutorialStep={tutorialStep}
+            onSetStep={setTutorialStep}
+            onExit={exitGuidedTutorial}
+          />
         ) : null}
         {presentation ? (
           <button type="button" className="wb-presentation-exit" onClick={() => setPresentation(false)} data-presentation-exit="">
