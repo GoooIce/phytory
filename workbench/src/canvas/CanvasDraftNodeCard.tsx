@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { CanvasResearchSurface } from './CanvasResearchSurface.tsx';
 import { CanvasContextSources } from './CanvasContextSources.tsx';
 import { savedResearchGoal, hypothesisScopeKey } from '../lib/hypothesis-goal-scope.ts';
@@ -38,7 +38,7 @@ import type { ResearchSubmissionSnapshot } from '../lib/research-submission.ts';
 import { useZoomTier } from '../lib/use-zoom-tier.ts';
 import { OverviewCardShell } from './nodes/OverviewCardShell.tsx';
 import { overviewCardSummary } from '../lib/canvas-card-layout.ts';
-import { useNodeLineageState } from './CanvasSemanticContexts.tsx';
+import { useCanvasTopology, useNodeLineageState } from './CanvasSemanticContexts.tsx';
 
 function DraftRetryChannelStrip({
   nodeId,
@@ -191,7 +191,7 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
   const tier = useZoomTier();
 
   const nodes = useWorkbench(state => state.nodes);
-  const edges = useWorkbench(state => state.edges);
+  const topology = useCanvasTopology();
   const projectId = useWorkbench(state => state.projectId);
   const storeBlocked = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
   const readOnly = storeBlocked || Boolean(data.archived);
@@ -221,12 +221,14 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
     locale,
   );
   const sendSnapshot = data.researchSendSnapshot as ResearchSubmissionSnapshot | undefined;
-  const usedSourceIds = sent
-    ? edges
-        .filter(edge => edge.target === id && !edge.data.isWatch && !edge.data.isEvidenceLineage
-          && (edge.data.isUsedReference === true || Boolean(edge.data.usedRefKind) || edge.data.isCrossLink === true))
+  const usedSourceIds = useMemo(
+    () => (sent
+      ? topology.getIncomingContextEdges(id)
+        .filter(edge => edge.data.isUsedReference === true || Boolean(edge.data.usedRefKind) || edge.data.isCrossLink === true)
         .map(edge => edge.source)
-    : [];
+      : []),
+    [sent, topology, id],
+  );
   const usedSummary = sent
     ? summarizeMaterialContext({
         scope: 'used',
@@ -252,7 +254,7 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
 
   const draftPreview = (draft.branchDraftText ?? '').trim() || title || '待发送草稿';
   const draftInspection = !sent && !identityMismatch && projectId
-    ? inspectCanvasDraft(draft, { projectId, requestId: id, nodes, edges })
+    ? inspectCanvasDraft(draft, { projectId, requestId: id, nodes, edges: [...topology.edges] })
     : null;
   const upstreamStale = Boolean(draftInspection?.upstreamUpdated && draftInspection.blockingIssues.length === 0);
   const overviewTitle = draftPreview;

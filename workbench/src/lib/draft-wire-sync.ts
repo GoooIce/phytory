@@ -1,5 +1,5 @@
 import type { CanvasQuestionDraft } from './canvas-drafts.ts';
-import { isContentKind, type ContextPassMode, type WorkbenchEdge, type WorkbenchNode } from './model.ts';
+import { isContentKind, isContextEdge, type ContextPassMode, type WorkbenchEdge, type WorkbenchNode } from './model.ts';
 
 export type DraftWireSyncInput = {
   projectId: string;
@@ -21,10 +21,6 @@ let registeredSync: DraftWireSyncHandler | null = null;
 /** Registered by canvas-drafts.ts on load so store.ts avoids circular imports with materials/registry.ts. */
 export function registerDraftWireSync(handler: DraftWireSyncHandler): void {
   registeredSync = handler;
-}
-
-export function isDraftContextEdge(edge: WorkbenchEdge): boolean {
-  return edge.data.isWatch !== true && edge.data.isEvidenceLineage !== true && edge.data.isRelationOverlay !== true;
 }
 
 /** True when a node can serve as a native Session Carry parent (non-archived thought node, not content/excerpt). */
@@ -119,7 +115,7 @@ export function reconcileDraftContextEdges(
   const matchedSources = new Set<string>();
   const nextEdges: WorkbenchEdge[] = [];
   for (const edge of edges) {
-    if (edge.target !== requestId || !isDraftContextEdge(edge)) {
+    if (edge.target !== requestId || !isContextEdge(edge)) {
       nextEdges.push(edge);
       continue;
     }

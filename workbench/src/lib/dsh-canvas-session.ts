@@ -6,7 +6,7 @@
 
 import { useWorkbench, updateCanvasProject } from '../store.ts';
 import type { ContextPassMode, WorkbenchEdge, WorkbenchNode } from './model.ts';
-import { isCompletedThoughtNode, resolveEdgeContextPassMode } from './model.ts';
+import { isCompletedThoughtNode, isContextEdge, resolveEdgeContextPassMode } from './model.ts';
 import { isCarryableThoughtNode } from './draft-wire-sync.ts';
 import { openComparativeReplayDraft } from './comparative-replay.ts';
 import { compileExecutionContext } from './execution-context.ts';
@@ -171,14 +171,6 @@ export type TurnSessionStrategy =
       canFallbackToOutputCitation: true;
     };
 
-function isThoughtContextEdge(edge: WorkbenchEdge): boolean {
-  return edge.data.isWatch !== true
-    && edge.data.isEvidenceLineage !== true
-    && edge.data.isRelationOverlay !== true
-    && edge.data.edgeRole !== 'dependency'
-    && edge.data.edgeRole !== 'provenance';
-}
-
 /**
  * Pure explicit dual-track routing law (ADR-0012 §1):
  * - Root node (no sources) -> `create` (`passMode: 'root'`, `compileContext: false`).
@@ -217,7 +209,7 @@ export function resolveTurnSessionStrategy(input: {
     return { kind: 'create', preset, compileContext: true, passMode: 'output-citation' };
   }
 
-  const incomingContextEdges = edges.filter(edge => edge.target === nodeId && isThoughtContextEdge(edge));
+  const incomingContextEdges = edges.filter(edge => edge.target === nodeId && isContextEdge(edge));
   const explicitCarryEdges = incomingContextEdges.filter(
     edge => edge.data.contextPassMode === 'session-carry' && uniqueSources.includes(edge.source),
   );
@@ -1001,7 +993,7 @@ export async function sendDshTurn(
       : undefined;
     const role = state.agentRole;
     const sourceNodeIds = node.data.questionDraft?.sourceNodeIds ?? state.edges
-      .filter(edge => edge.target === nodeId && !edge.data.isWatch && !edge.data.isEvidenceLineage)
+      .filter(edge => edge.target === nodeId && isContextEdge(edge))
       .map(edge => edge.source);
 
     const resumeSid = options?.resumeSessionId?.trim();
@@ -1171,7 +1163,7 @@ export async function sendDshTurn(
         provenanceStrategy = strategy;
       } else {
         const incomingContextEdges = state.edges.filter(
-          edge => edge.target === nodeId && isThoughtContextEdge(edge),
+          edge => edge.target === nodeId && isContextEdge(edge),
         );
         const realCarryEdges = incomingContextEdges.filter(
           edge => resolveEdgeContextPassMode(edge, state.nodes, state.edges) === 'session-carry',
@@ -1626,7 +1618,7 @@ export function reopenFailedDshDraft(
     return openComparativeReplayDraft(nodeId, { openChannelOverride: options.openChannelOverride });
   }
   const incomingSources = state.edges
-    .filter(edge => edge.target === nodeId && !edge.data.isWatch && !edge.data.isEvidenceLineage)
+    .filter(edge => edge.target === nodeId && isContextEdge(edge))
     .map(edge => edge.source);
   const question = node.data.question || '';
   const now = new Date().toISOString();

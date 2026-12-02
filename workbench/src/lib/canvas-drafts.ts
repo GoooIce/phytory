@@ -1,7 +1,7 @@
 import { composeQuestion, type ResearchMode, type ResearchEntity, type ResearchCondition, type ResearchDirection } from './research.ts';
-import { compileExecutionContext, canvasDraftSource, isExecutionContextEdge, type CanvasDraftSource, type ExecutionIntent, type ExecutionContextSource } from './execution-context.ts';
+import { compileExecutionContext, canvasDraftSource, type CanvasDraftSource, type ExecutionIntent, type ExecutionContextSource } from './execution-context.ts';
 export type { CanvasDraftSource } from './execution-context.ts';
-import { type ContextPassMode, type WorkbenchNode, type WorkbenchEdge } from './model.ts';
+import { isContextEdge, type ContextPassMode, type WorkbenchNode, type WorkbenchEdge } from './model.ts';
 import { hypothesisScopeReconciliation } from './hypothesis-goal-scope.ts';
 import { researchIdentityIssues } from './research-identity.ts';
 import { validateResearchGoal, type ResearchGoal } from './research-task.ts';
@@ -239,7 +239,7 @@ export function inspectCanvasDraft(draft: CanvasQuestionDraft, graph: CanvasDraf
   if (graph.requestId !== undefined && graph.requestId !== draft.requestId) blockingIssues.push('副本的请求身份不匹配；请新建问题或分支。');
   if (draft.projectId !== graph.projectId) blockingIssues.push('请求属于另一画布；不能在当前画布执行。');
   if (graph.nodes.some(node => node.id === draft.requestId)) {
-    const incoming = graph.edges.filter(edge => edge.target === draft.requestId && isExecutionContextEdge(edge))
+    const incoming = graph.edges.filter(edge => edge.target === draft.requestId && isContextEdge(edge))
       .sort((a, b) => (a.data.contextOrder ?? Number.MAX_SAFE_INTEGER) - (b.data.contextOrder ?? Number.MAX_SAFE_INTEGER));
     if (incoming.some(edge => edge.data.isCrossLink)
       || JSON.stringify(incoming.map(edge => edge.source)) !== JSON.stringify(draft.sourceNodeIds)) {

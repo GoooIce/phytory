@@ -12,9 +12,10 @@ import { saveCanvasQuestionDraft } from './canvas-draft-store.ts';
 import { dispatchCanvasRequest } from './canvas-execution.ts';
 import { requestBranchSend } from './canvas-branch-send.ts';
 import { clearSessionCarryBlock } from './dsh-canvas-session.ts';
+import { buildCanvasContextTopology } from './canvas-context-topology.ts';
 import { formatOrdinaryDeleteToastText } from './canvas-delete-protection.ts';
 import { connectionProblem } from './graph.ts';
-import { isContentKind, resolveEdgeContextPassMode, type ContextPassMode, type WorkbenchNode, type WorkbenchEdge } from './model.ts';
+import { isContentKind, isContextEdge, type ContextPassMode, type WorkbenchNode, type WorkbenchEdge } from './model.ts';
 import type { ResearchRevision } from './research-revision.ts';
 import { DEFAULT_RESEARCH_LIMITS } from './research-task.ts';
 
@@ -48,27 +49,7 @@ export function hasAncestorContext(
   nodes: WorkbenchNode[],
   edges: WorkbenchEdge[],
 ): boolean {
-  if (sourceId === targetId) return true;
-  const seen = new Set<string>([targetId]);
-  const queue = [targetId];
-  while (queue.length > 0) {
-    const cur = queue.shift()!;
-    for (const edge of edges) {
-      if (edge.target !== cur || seen.has(edge.source)) continue;
-      if (resolveEdgeContextPassMode(edge, nodes, edges) !== 'session-carry') continue;
-      if (edge.source === sourceId) return true;
-      seen.add(edge.source);
-      queue.push(edge.source);
-    }
-    const node = nodes.find(item => item.id === cur);
-    const excerptSrc = (node?.data.researchExcerpt as { sourceNodeId?: unknown } | undefined)?.sourceNodeId;
-    if (typeof excerptSrc === 'string' && !seen.has(excerptSrc)) {
-      if (excerptSrc === sourceId) return true;
-      seen.add(excerptSrc);
-      queue.push(excerptSrc);
-    }
-  }
-  return false;
+  return buildCanvasContextTopology(nodes, edges).hasAncestorContext(sourceId, targetId);
 }
 
 /** Drop a wire onto an answered card's compact follow-up bar: deduplicate ancestor context or attach to follow-up draft. */
@@ -441,7 +422,7 @@ export function setDraftContextPassMode(nodeId: string, mode: ContextPassMode): 
   if (draft.contextPassMode === mode) {
     const expectedModes = computeDraftEdgePassModes(draft, state.nodes);
     const alreadySynced = draft.sourceNodeIds.every(sourceId => {
-      const edge = state.edges.find(e => e.source === sourceId && e.target === nodeId && !e.data.isWatch && !e.data.isEvidenceLineage && !e.data.isRelationOverlay);
+      const edge = state.edges.find(e => e.source === sourceId && e.target === nodeId && isContextEdge(e));
       return edge?.data.contextPassMode === expectedModes.get(sourceId);
     });
     if (alreadySynced) return;

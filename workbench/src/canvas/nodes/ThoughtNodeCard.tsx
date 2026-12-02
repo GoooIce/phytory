@@ -34,7 +34,7 @@ import { overviewCardSummary, resolveThoughtOverviewStatus, sessionCardLayoutSta
 import { CardFullscreenModal } from '../CardFullscreenModal.tsx';
 import { AnalysisChartList } from '../../figures/AnalysisChartSurface.tsx';
 import { AnalysisChartSummaryBar } from '../../figures/AnalysisChartSummaryBar.tsx';
-import { useNodeLineageState, useNodePremiseDrift } from '../CanvasSemanticContexts.tsx';
+import { useCanvasTopology, useCarriedSessionAncestors, useNodeLineageState, useNodePremiseDrift } from '../CanvasSemanticContexts.tsx';
 import { LiteratureAuditList, PeerReviewChecklistList } from '../../academic/AcademicCardSurface.tsx';
 import { ArtifactPathChips } from '../../academic/ArtifactPathChips.tsx';
 import { DraftPerspectiveForkBar } from '../../academic/DraftPerspectiveForkBar.tsx';
@@ -53,7 +53,6 @@ import {
 } from '../../lib/dsh-canvas-session.ts';
 import { SafeMarkdownView, type MarkdownCitationContext } from '../materials/SafeMarkdownView.tsx';
 import { CompactCitationResponse, navigateInlineCitation } from '../InlineCitationText.tsx';
-import { collectCarriedSessionAncestors } from '../../lib/inline-citations.ts';
 import { PhytoryRouterCard } from '../PhytoryRouterCard.tsx';
 import { InlineSessionQaCard } from '../InlineSessionQaCard.tsx';
 import { DomainModelReceiptStrip } from '../DomainModelReceiptStrip.tsx';
@@ -97,13 +96,15 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const importSessionById = useWorkbench((state) => state.importSessionById);
   const linkRequestAnswer = useWorkbench((state) => state.linkRequestAnswer);
   const nodes = useWorkbench(state => state.nodes);
-  const edges = useWorkbench(state => state.edges);
+  const topology = useCanvasTopology();
   const submissionSnapshot = useWorkbench(state => data.researchSendSnapshot ?? (data.canvasAnswer
     ? state.nodes.find(node => node.id === data.canvasAnswer?.requestNodeId)?.data.researchSendSnapshot : undefined)) as ResearchSubmissionSnapshot | undefined;
-  const usedSourceIds = edges
-    .filter(edge => edge.target === id && !edge.data.isWatch && !edge.data.isEvidenceLineage
-      && (edge.data.isUsedReference === true || Boolean(edge.data.usedRefKind) || edge.data.isCrossLink === true))
-    .map(edge => edge.source);
+  const usedSourceIds = useMemo(
+    () => topology.getIncomingContextEdges(id)
+      .filter(edge => edge.data.isUsedReference === true || Boolean(edge.data.usedRefKind) || edge.data.isCrossLink === true)
+      .map(edge => edge.source),
+    [topology, id],
+  );
   const usedSummary = summarizeMaterialContext({
     scope: 'used',
     sourceIds: usedSourceIds,
@@ -209,10 +210,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   );
   const effectiveProvenance = data.turnProvenance ?? requestAnchorNode?.data.turnProvenance;
   const effectiveToolReadReceipt = data.toolReadReceipt ?? requestAnchorNode?.data.toolReadReceipt;
-  const carriedAncestors = useMemo(
-    () => collectCarriedSessionAncestors(id, nodes, edges),
-    [id, nodes, edges],
-  );
+  const carriedAncestors = useCarriedSessionAncestors(id);
   const answerCitationContext = useMemo<MarkdownCitationContext>(() => ({
     provenance: effectiveProvenance,
     toolReadReceipt: effectiveToolReadReceipt,
@@ -690,7 +688,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 tokens={data.tokenCount}
                 visible={showPhaseBoundary && canMutate}
               />
-              <PaperDraftGateBanner nodeId={id} data={data} nodes={nodes} edges={edges} />
+              <PaperDraftGateBanner nodeId={id} data={data} nodes={nodes} edges={[...topology.edges]} />
               <DraftPerspectiveForkBar nodeId={id} data={data} variant="compact" readOnly={!canMutate} />
               {standaloneArtifacts.length > 0 ? (
                 <ArtifactPathChips sourceNodeId={id} artifacts={standaloneArtifacts} variant="compact" readOnly={!canMutate} />

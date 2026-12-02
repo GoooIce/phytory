@@ -45,6 +45,7 @@ import {
   encodeGraph,
   decodeGraph,
   isContentKind,
+  isContextEdge,
   type DecodedGraph,
   type WorkbenchEdge,
   type WorkbenchGraph,
@@ -52,7 +53,7 @@ import {
   type ProjectMeta,
   type WorkbenchNodeData,
 } from './lib/model.ts';
-import { draftWireRejectionReason, isDraftContextEdge, runDraftWireSync } from './lib/draft-wire-sync.ts';
+import { draftWireRejectionReason, runDraftWireSync } from './lib/draft-wire-sync.ts';
 import {
   clearActiveProject,
   createWorkbenchProject,
@@ -1746,7 +1747,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     if (state.source === 'project' && state.projectId) {
       const affectedDraftIds = new Set(
         removedOrdinary
-          .filter((edge) => isDraftContextEdge(edge))
+          .filter((edge) => isContextEdge(edge))
           .map((edge) => edge.target),
       );
       const now = new Date().toISOString();
@@ -1757,7 +1758,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
         if (draftWireRejectionReason(draft)) continue;
         const removedSources = new Set(
           removedOrdinary
-            .filter((edge) => edge.target === draftId && isDraftContextEdge(edge))
+            .filter((edge) => edge.target === draftId && isContextEdge(edge))
             .map((edge) => edge.source),
         );
         const remainingSources = draft.sourceNodeIds.filter((sourceId) => !removedSources.has(sourceId));
@@ -1873,7 +1874,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
       });
       if (!synced) return false;
       const addedEdgeId = synced.edges.find(
-        (edge) => edge.target === targetDraft.requestId && edge.source === resolvedSource && isDraftContextEdge(edge),
+        (edge) => edge.target === targetDraft.requestId && edge.source === resolvedSource && isContextEdge(edge),
       )?.id ?? `${targetDraft.requestId}:context:${resolvedSource}`;
       set({
         history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),

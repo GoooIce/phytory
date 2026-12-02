@@ -1,8 +1,7 @@
 import type { WorkbenchState } from '../store.ts';
 import { savedAnswerRequest } from './evidence/verification-reference.ts';
-import { isExecutionContextEdge } from './execution-context.ts';
 import { savedResearchGoal } from './hypothesis-goal-scope.ts';
-import { edgeKind, type WorkbenchEdge } from './model.ts';
+import { edgeKind, isContextEdge, type WorkbenchEdge } from './model.ts';
 import { CONDITION_LABEL } from './research.ts';
 import { matchesVerificationPair, researchRevisionIssue, researchRevisionShape, verificationPair } from './research-revision.ts';
 
@@ -72,7 +71,7 @@ export function verificationPathEdges(canvas: Canvas, edges: WorkbenchEdge[], se
   const sources = verificationSources(canvas, branchId);
   if (!sources?.investigation || !sources.evidence || (visit && !matchesVerificationVisit(visit, sources))) return [];
   const origin = sources.investigation.id, evidence = sources.evidence.id;
-  return edges.filter(edge => edgeKind(edge) === 'structural' && isExecutionContextEdge(edge) && (
+  return edges.filter(edge => edgeKind(edge) === 'structural' && isContextEdge(edge) && (
     (edge.id === `${evidence}:request` && edge.source === origin && edge.target === evidence)
     || (edge.id === `${branchId}:context:${evidence}` && edge.source === evidence && edge.target === branchId)
   )).map(edge => edge.id);

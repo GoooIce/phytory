@@ -7,6 +7,7 @@
  * (`verdict`, `claim_level`, `export_tier`) sets `ok: false` so changes
  * are never silently passed.
  */
+import { buildCanvasContextTopology } from '../canvas-context-topology.ts';
 import { formatDshFileMention } from '../materials/mention.ts';
 import type { WorkbenchEdge, WorkbenchNode } from '../model.ts';
 import type {
@@ -430,13 +431,12 @@ export function resolveRevisionBaseline(input: {
   edges: readonly WorkbenchEdge[];
 }): RevisionBaseline | undefined {
   const { reviewNodeId, payload, nodes, edges } = input;
-  const byId = new Map(nodes.map(node => [node.id, node]));
+  const topology = buildCanvasContextTopology(nodes, edges);
+  const byId = topology.nodeById;
   const incomingOf = (targetId: string): WorkbenchNode[] => {
     const ids = new Set<string>();
-    for (const edge of edges) {
-      if (edge.target === targetId && !edge.data.isWatch && !edge.data.isEvidenceLineage) {
-        ids.add(edge.source);
-      }
+    for (const edge of topology.getIncomingContextEdges(targetId)) {
+      ids.add(edge.source);
     }
     const targetNode = byId.get(targetId);
     for (const srcId of targetNode?.data.questionDraft?.sourceNodeIds ?? []) {

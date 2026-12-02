@@ -18,10 +18,9 @@ import {
 import { computeArrowMarkerSize } from '../lib/edge-path.ts';
 import { FRAME_DEFAULT_HEIGHT, FRAME_DEFAULT_WIDTH, NODE_WIDTH, canConnect, canReconnectEdge, connectionProblem, nodeRect } from '../lib/graph.ts';
 import { cardRenderWidth } from '../lib/canvas-card-layout.ts';
-import { decodeGraph, edgeKind, isContentKind, resolveEdgeContextPassMode, type WorkbenchEdge, type WorkbenchNode } from '../lib/model.ts';
+import { decodeGraph, edgeKind, isContentKind, type WorkbenchEdge, type WorkbenchNode } from '../lib/model.ts';
+import { buildCanvasContextTopology, type CanvasContextTopology } from '../lib/canvas-context-topology.ts';
 import {
-  collectDraftContextHighlight,
-  collectSemanticLineagePath,
   draftContextHighlightToSemanticLineage,
   resolveSemanticEdgeRole,
   resolveSemanticNodeRole,
@@ -277,13 +276,13 @@ function flowEdge(
   editable: boolean,
   onVerificationPath: boolean,
   nodes: WorkbenchNode[],
-  allEdges: WorkbenchEdge[],
+  topology: CanvasContextTopology,
   lineageState: 'none' | 'active' | 'muted' = 'none',
   spotlightDimmed = false,
   lineageRole: SemanticLineageRole | null = null,
 ): WorkbenchFlowEdge {
   const kind = edgeKind(edge);
-  const passMode = resolveEdgeContextPassMode(edge, nodes, allEdges);
+  const passMode = topology.getEdgePassMode(edge);
   const emphasized = onVerificationPath || lineageState === 'active';
   const style = lineageState === 'active' && lineageRole
     ? {
@@ -671,14 +670,18 @@ function CanvasSurface() {
     };
   }, []);
 
+  const topology = useMemo(
+    () => buildCanvasContextTopology(nodes, edges),
+    [nodes, edges],
+  );
   const lineage = useMemo(
-    () => (lineageActive && selectedId ? collectSemanticLineagePath(selectedId, nodes, edges) : null),
-    [lineageActive, selectedId, nodes, edges],
+    () => (lineageActive && selectedId ? topology.getSemanticLineagePath(selectedId) : null),
+    [lineageActive, selectedId, topology],
   );
   // Highlight actual upstream context whenever an unsent draft node is selected (respecting Output Citation single-node cuts).
   const activeContextHighlight = useMemo(
-    () => collectDraftContextHighlight(selectedNode, nodes, edges),
-    [selectedNode, nodes, edges],
+    () => topology.getDraftContextHighlight(selectedNode),
+    [selectedNode, topology],
   );
   const effectiveSemanticLineage = useMemo<SemanticLineagePath | null>(() => {
     if (lineage !== null) return lineage;
@@ -688,8 +691,8 @@ function CanvasSurface() {
     return null;
   }, [lineage, activeContextHighlight]);
   const premiseDriftMap = useMemo(
-    () => computePremiseDriftMap(nodes, edges),
-    [nodes, edges],
+    () => computePremiseDriftMap(nodes, edges, topology),
+    [nodes, edges, topology],
   );
   useEffect(() => {
     setExpandedFoldIds(new Set());
@@ -967,7 +970,7 @@ function CanvasSurface() {
           !readOnly && !presentation && !switchingProject,
           verificationPath?.includes(edge.id) ?? false,
           nodes,
-          edges,
+          topology,
           lineageState,
           spotlight.active && spotlight.dimmedEdgeIds.has(edge.id),
           lineageEdgeRole,
@@ -976,7 +979,7 @@ function CanvasSurface() {
       });
     }
     return result;
-  }, [edges, nodes, selectedEdgeId, readOnly, presentation, switchingProject, verificationPath, effectiveSemanticLineage, foldInfo, spotlight]);
+  }, [edges, nodes, topology, selectedEdgeId, readOnly, presentation, switchingProject, verificationPath, effectiveSemanticLineage, foldInfo, spotlight]);
 
   const fitAll = useCallback(async (instance: ReactFlowInstance<WorkbenchFlowNode, WorkbenchFlowEdge>) => {
     const current = useWorkbench.getState().nodes;
@@ -1503,7 +1506,7 @@ function CanvasSurface() {
           onFanIn={!presentation && !switchingProject ? () => launchFanInInlineNode(selectedIds) : undefined}
         />
       ) : null}
-      <CanvasSemanticContextsProvider semanticLineage={effectiveSemanticLineage} premiseDriftMap={premiseDriftMap}>
+      <CanvasSemanticContextsProvider topology={topology} semanticLineage={effectiveSemanticLineage} premiseDriftMap={premiseDriftMap}>
       <CanvasRelationReadingProvider owner={relationReadingOwner}>
       <div
         ref={bodyRef}

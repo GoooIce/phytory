@@ -20,7 +20,6 @@ import { DraftPerspectiveForkBar } from '../academic/DraftPerspectiveForkBar.tsx
 import { RevisionInvarianceBanner } from '../academic/RevisionInvarianceBanner.tsx';
 import { SafeMarkdownView, type MarkdownCitationContext } from './materials/SafeMarkdownView.tsx';
 import { navigateInlineCitation } from './InlineCitationText.tsx';
-import { collectCarriedSessionAncestors } from '../lib/inline-citations.ts';
 import { filterStandaloneAcademicArtifacts } from '../lib/academic/contracts.ts';
 import { openDshSession } from '../lib/host-bridge.ts';
 import {
@@ -53,7 +52,7 @@ import { createProvenanceEdge } from '../lib/phytory-writeback.ts';
 import { createPhytoryDiagnosticLoop } from '../lib/phytory-diagnostics-client.ts';
 import { usePhytoryCollabUi } from '../lib/phytory-collab-ui-store.ts';
 import { TurnProvenancePanel } from './TurnProvenancePanel.tsx';
-import { useNodePremiseDrift } from './CanvasSemanticContexts.tsx';
+import { useCarriedSessionAncestors, useNodePremiseDrift } from './CanvasSemanticContexts.tsx';
 import type { NodePremiseDriftReport } from '../lib/premise-drift.ts';
 
 export type RightDrawerTab = 'content' | 'qa' | 'delivery' | 'charts' | 'literature' | 'review' | 'evidence' | 'execution';
@@ -107,7 +106,6 @@ export function CanvasRightDrawer({
   const driftSectionRef = useRef<HTMLElement>(null);
   const projectId = useWorkbench(state => state.projectId);
   const nodes = useWorkbench(state => state.nodes);
-  const edges = useWorkbench(state => state.edges);
   const readOnly = useWorkbench(state => state.readOnly);
   const presentation = useWorkbench(state => state.presentation);
   const switchingProject = useWorkbench(state => state.switchingProject);
@@ -132,10 +130,7 @@ export function CanvasRightDrawer({
   );
   const effectiveProvenance = node.data.turnProvenance ?? requestAnchorNode?.data.turnProvenance;
   const effectiveToolReadReceipt = node.data.toolReadReceipt ?? requestAnchorNode?.data.toolReadReceipt;
-  const carriedAncestors = useMemo(
-    () => (isThoughtDetailNode ? collectCarriedSessionAncestors(node.id, nodes, edges) : { receipts: [], provenances: [] }),
-    [isThoughtDetailNode, node.id, nodes, edges],
-  );
+  const carriedAncestors = useCarriedSessionAncestors(isThoughtDetailNode ? node.id : null);
   const answerCitationContext = useMemo<MarkdownCitationContext | undefined>(() => {
     if (!isThoughtDetailNode) return undefined;
     const isStreaming = node.data.dshTurnState === 'running' || node.data.dshTurnState === 'waiting';

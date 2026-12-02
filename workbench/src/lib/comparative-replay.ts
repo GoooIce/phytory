@@ -6,11 +6,11 @@ import {
   reconcileDraftContextEdges,
   type CanvasQuestionDraft,
 } from './canvas-drafts.ts';
-import { isExecutionContextEdge } from './execution-context.ts';
 import {
   decodeGraph,
   isCompletedThoughtNode,
   isContentKind,
+  isContextEdge,
   resolveEdgeContextPassMode,
   type ContextPassMode,
   type RejectedExplorationState,
@@ -64,7 +64,7 @@ function adjacentRootReplayPosition(
  *   and execution channel overrides (`dshPreset`, `dshModel`, `dshReasoningEffort`, `forceFork`).
  * - Persists a non-blocking provenance edge (`isEvidenceLineage: true`, `edgeRole: 'provenance'`,
  *   `supersedesNodeId: sourceNodeId`) linking original -> replay sibling, strictly excluded from
- *   `isExecutionContextEdge` so the old node's answer is never injected as context.
+ *   `isContextEdge` so the old node's answer is never injected as context.
  */
 export function openComparativeReplayDraft(
   sourceNodeId: string,
@@ -85,7 +85,7 @@ export function openComparativeReplayDraft(
   }
 
   const incomingEdges = state.edges
-    .filter((edge) => edge.target === sourceNodeId && isExecutionContextEdge(edge))
+    .filter((edge) => edge.target === sourceNodeId && isContextEdge(edge))
     .sort((a, b) => (a.data.contextOrder ?? Number.MAX_SAFE_INTEGER) - (b.data.contextOrder ?? Number.MAX_SAFE_INTEGER));
 
   const validNodeIds = new Set(state.nodes.filter((n) => !n.data.archived).map((n) => n.id));

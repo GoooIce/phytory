@@ -933,12 +933,12 @@ export function edgeKind(edge: WorkbenchEdge): 'structural' | 'reference' | 'wat
   return edge.data.isCrossLink === true ? 'reference' : 'structural';
 }
 
-function isNonContextEdge(edge: Pick<WorkbenchEdge, 'data'>): boolean {
-  return edge.data.isWatch === true
-    || edge.data.isEvidenceLineage === true
-    || edge.data.isRelationOverlay === true
-    || edge.data.edgeRole === 'dependency'
-    || edge.data.edgeRole === 'provenance';
+export function isContextEdge(edge: Pick<WorkbenchEdge, 'data'>): boolean {
+  return edge.data?.isWatch !== true
+    && edge.data?.isEvidenceLineage !== true
+    && edge.data?.isRelationOverlay !== true
+    && edge.data?.edgeRole !== 'dependency'
+    && edge.data?.edgeRole !== 'provenance';
 }
 
 /**
@@ -958,7 +958,7 @@ export function resolveEdgeContextPassMode(
   nodes: readonly Pick<WorkbenchNode, 'id' | 'data'>[],
   edges?: readonly Pick<WorkbenchEdge, 'source' | 'target' | 'data'>[],
 ): ContextPassMode | null {
-  if (isNonContextEdge(edge)) return null;
+  if (!isContextEdge(edge)) return null;
   const sourceNode = nodes.find(node => node.id === edge.source);
   if (sourceNode && (isContentKind(sourceNode.data.kind) || Boolean(sourceNode.data.researchExcerpt))) {
     return 'output-citation';
@@ -982,7 +982,7 @@ export function resolveEdgeContextPassMode(
   }
   if (edges) {
     const incomingThoughtStructural = edges.filter(candidate => {
-      if (candidate.target !== edge.target || isNonContextEdge(candidate)) return false;
+      if (candidate.target !== edge.target || !isContextEdge(candidate)) return false;
       if (candidate.data.isCrossLink === true || candidate.data.isUsedReference === true || Boolean(candidate.data.usedRefKind)) {
         return false;
       }

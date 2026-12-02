@@ -53,11 +53,6 @@ export interface ExecutionContextCompilation {
   issues: string[];
 }
 
-/** Only intentional context wiring participates in an execution prompt. */
-export function isExecutionContextEdge(edge: WorkbenchEdge): boolean {
-  return edge.data.isWatch !== true && edge.data.isEvidenceLineage !== true && edge.data.isRelationOverlay !== true;
-}
-
 /** 1-line question title anchor used by Output Citation so multi-line prompt walls never leak downstream. */
 export function oneLineQuestionAnchor(rawQuestion: string | undefined, maxLen = 120): string {
   if (typeof rawQuestion !== 'string') return '';

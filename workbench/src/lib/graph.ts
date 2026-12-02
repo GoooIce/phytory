@@ -5,6 +5,7 @@
 import { detectDependencyCycle } from '../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
 import {
   isContentKind,
+  isContextEdge,
   type WorkbenchEdge,
   type WorkbenchNode,
 } from './model.ts';
@@ -146,11 +147,7 @@ export interface ContextPartition {
 export function partitionContext(nodeId: string, nodes: WorkbenchNode[], edges: WorkbenchEdge[]): ContextPartition {
   const byId = new Map(nodes.map((node) => [node.id, node]));
   const structural = structuralEdges(edges);
-  const cross = edges.filter((edge) => (
-    edge.data.isCrossLink === true
-    && edge.data.isWatch !== true
-    && edge.data.isEvidenceLineage !== true
-  ));
+  const cross = edges.filter((edge) => edge.data.isCrossLink === true && isContextEdge(edge));
   const ordered = ancestors(nodeId, nodes, structural);
   const materials: WorkbenchNode[] = [];
   const mainline: WorkbenchNode[] = [];

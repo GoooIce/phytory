@@ -1,15 +1,13 @@
 import {
   edgeKind,
-  noteText,
   resolveEdgeContextPassMode,
   type ContextPassMode,
   type WorkbenchEdge,
   type WorkbenchNode,
 } from './model.ts';
+import { deriveNodeDisplayTitle } from './canvas-context-topology.ts';
 import { isDerivationEdge } from './lineage-path.ts';
 import { isBranchReferenceEdge } from './canvas-branch-references.ts';
-import { readLocalPdfReference } from './research-pdf.ts';
-import { readResearchFileReference } from './research-file.ts';
 
 export interface CanvasWireReading {
   edgeId: string;
@@ -22,21 +20,6 @@ export interface CanvasWireReading {
   isPendingReference: boolean;
   isUsedReference: boolean;
   isDerivation: boolean;
-}
-
-function shortCardTitle(node: WorkbenchNode | undefined, fallbackId: string): string {
-  if (!node) return fallbackId;
-  const pdf = readLocalPdfReference(node.data.researchFile);
-  if (pdf?.name) return pdf.name;
-  const file = readResearchFileReference(node.data.researchFile);
-  if (file?.name) return file.name;
-  if (node.data.kind === 'file' && node.data.attachmentNames[0]) return node.data.attachmentNames[0];
-  if (node.data.kind === 'link') return node.data.linkTitle || node.data.linkUrl || '链接';
-  const raw = (node.data.question || noteText(node.data.question) || node.data.summary || node.data.response || fallbackId)
-    .split('\n')
-    .map(line => line.replace(/^#+\s*/, '').trim())
-    .find(Boolean) ?? fallbackId;
-  return raw.length > 26 ? `${raw.slice(0, 26)}…` : raw;
 }
 
 /** Describe a canvas edge for the prototype footer wireReading and midpoint unlink affordance. */
@@ -80,8 +63,18 @@ export function describeCanvasWire(
     edgeId: edge.id,
     kindLabel,
     contextPassMode,
-    sourceLabel: shortCardTitle(sourceNode, edge.source),
-    targetLabel: shortCardTitle(targetNode, edge.target),
+    sourceLabel: deriveNodeDisplayTitle(sourceNode, {
+      fallback: sourceNode?.data.kind === 'link' ? '链接' : edge.source,
+      maxLength: 26,
+      includeResponse: true,
+      stripNoteSyntax: true,
+    }),
+    targetLabel: deriveNodeDisplayTitle(targetNode, {
+      fallback: targetNode?.data.kind === 'link' ? '链接' : edge.target,
+      maxLength: 26,
+      includeResponse: true,
+      stripNoteSyntax: true,
+    }),
     disconnectable,
     disconnectLabel,
     isPendingReference: pendingReference,

@@ -6,11 +6,11 @@ import { fileURLToPath } from 'node:url';
 import { useWorkbench } from '../store.ts';
 import { emptyHistory } from './history.ts';
 import { loadTsxHarness } from './test-tsx-ssr.ts';
-import { decodeGraph, encodeGraph } from './model.ts';
+import { decodeGraph, encodeGraph, isContextEdge } from './model.ts';
 import { reopenFailedDshDraft } from './dsh-canvas-session.ts';
 import { retryThoughtNodeRequest } from './canvas-inline-retry.ts';
 import { isCompletedThoughtNode, openComparativeReplayDraft, setNodeRejectedExploration } from './comparative-replay.ts';
-import { compileExecutionContext, isExecutionContextEdge } from './execution-context.ts';
+import { compileExecutionContext } from './execution-context.ts';
 import { supersedingNodeIds } from './graph.ts';
 
 const LIB_DIR = dirname(fileURLToPath(import.meta.url));
@@ -321,8 +321,8 @@ test('openComparativeReplayDraft inherits question, dual-track upstream sources,
   assert.equal(replay.data.forceFork, true);
 
   // Incoming context edges to replay sibling preserve session-carry vs output-citation modes.
-  const carryEdgeToReplay = state.edges.find(e => e.source === 'p-thought' && e.target === replayId && isExecutionContextEdge(e));
-  const citeEdgeToReplay = state.edges.find(e => e.source === 'ref-file' && e.target === replayId && isExecutionContextEdge(e));
+  const carryEdgeToReplay = state.edges.find(e => e.source === 'p-thought' && e.target === replayId && isContextEdge(e));
+  const citeEdgeToReplay = state.edges.find(e => e.source === 'ref-file' && e.target === replayId && isContextEdge(e));
   assert.equal(carryEdgeToReplay?.data.contextPassMode, 'session-carry');
   assert.equal(citeEdgeToReplay?.data.contextPassMode, 'output-citation');
 
@@ -332,7 +332,7 @@ test('openComparativeReplayDraft inherits question, dual-track upstream sources,
   assert.equal(provEdge.data.isEvidenceLineage, true);
   assert.equal(provEdge.data.edgeRole, 'provenance');
   assert.equal(provEdge.data.supersedesNodeId, 'orig-completed');
-  assert.equal(isExecutionContextEdge(provEdge), false, 'provenance edge must never be an execution context edge');
+  assert.equal(isContextEdge(provEdge), false, 'provenance edge must never be an execution context edge');
 
   // Context compilation for replay sibling must NOT inject orig-completed's old answer!
   const compiled = compileExecutionContext({
