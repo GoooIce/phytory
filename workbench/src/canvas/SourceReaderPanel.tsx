@@ -404,6 +404,7 @@ export function SourceReaderPanel({
               ...(patch.lineCount !== undefined ? { lineCount: patch.lineCount } : {}),
               ...(patch.pageCount !== undefined ? { pageCount: patch.pageCount } : {}),
               ...(patch.slideCount !== undefined ? { slideCount: patch.slideCount } : {}),
+              ...(patch.staleColumns !== undefined ? { staleColumns: patch.staleColumns } : {}),
             }
           : item
       ));

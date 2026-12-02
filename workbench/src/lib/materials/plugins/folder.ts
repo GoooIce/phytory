@@ -1,6 +1,7 @@
 import type { CanvasMaterialPreview } from '../../canvas-material-import.ts';
 import type { WorkbenchNode } from '../../model.ts';
 import { formatDshFileMention } from '../mention.ts';
+import { formatEncodingDisplayLabel } from '../text-encoding.ts';
 import type {
   FrozenTableCitation,
   MaterialCandidate,
@@ -17,7 +18,12 @@ import { formatByteSize, resolveNodeWorkspacePath } from '../workspace-match.ts'
 import { detectDatabaseFormat, formatDatabaseReferenceSummary } from './database.ts';
 import { formatModel3dReferenceSummary } from './model3d.ts';
 import { formatPageRangesSummary } from '../page-ranges.ts';
-import { formatFrozenColumnLabels, freezeTableCitation } from './table.ts';
+import {
+  formatFrozenColumnLabels,
+  formatStaleColumnsSummary,
+  freezeTableCitation,
+  resolveSelectedIndices,
+} from './table.ts';
 
 export function readFolderEntries(node: WorkbenchNode): MaterialEntry[] {
   if (Array.isArray(node.data.entries)) {
@@ -61,9 +67,11 @@ function resolveEntrySheetProfile(entry: MaterialEntry, sheetKey: string): Table
   return undefined;
 }
 
-function formatFrozenTableMeta(baseChildMeta: string, frozen: FrozenTableCitation): string {
+function formatFrozenTableMeta(baseChildMeta: string, frozen: FrozenTableCitation, encoding?: string): string {
   const citationLabels = formatFrozenColumnLabels(frozen);
+  const encodingLabel = formatEncodingDisplayLabel(encoding);
   const tableParts = [
+    ...(encodingLabel ? [`编码：${encodingLabel}`] : []),
     ...(frozen.sheetName ? [`工作表：${frozen.sheetName}`] : []),
     ...(typeof frozen.rowCount === 'number' ? [`共 ${frozen.rowCount} 行`] : []),
     `引用列名：${citationLabels.join('、') || '未选择'}`,
@@ -79,8 +87,9 @@ function formatFolderTableSelectionsMeta(
   excludeSheetName?: string,
 ): string[] {
   const baseChildMeta = `${entry.kind}，${formatByteSize(entry.size)}`;
+  const encodingLabel = formatEncodingDisplayLabel(entry.encoding);
   if (explicitFrozen) {
-    return [formatFrozenTableMeta(baseChildMeta, explicitFrozen)];
+    return [formatFrozenTableMeta(baseChildMeta, explicitFrozen, entry.encoding)];
   }
   const nonEmpty = (entry.columnSelections ?? []).filter(
     sel => Array.isArray(sel?.indices)
@@ -92,16 +101,19 @@ function formatFolderTableSelectionsMeta(
   for (const sel of nonEmpty) {
     const profile = resolveEntrySheetProfile(entry, sel.sheet);
     if (profile) {
-      const computed = freezeTableCitation(nodeId, entry.name, profile, sel.indices, entry.id);
+      const validIndices = resolveSelectedIndices(profile, [sel], undefined);
+      if (validIndices.length === 0) continue;
+      const computed = freezeTableCitation(nodeId, entry.name, profile, validIndices, entry.id);
       if (computed.header.length > 0) {
-        out.push(formatFrozenTableMeta(baseChildMeta, computed));
+        out.push(formatFrozenTableMeta(baseChildMeta, computed, entry.encoding));
       }
     } else {
       const cleanIndices = [...new Set(sel.indices.filter(i => Number.isInteger(i) && i >= 0))].sort((a, b) => a - b);
       if (cleanIndices.length === 0) continue;
+      const encPart = encodingLabel ? `编码：${encodingLabel}；` : '';
       const sheetPart = sel.sheet ? `工作表：${sel.sheet}；` : '';
       const posLabels = cleanIndices.map(i => `第 ${i + 1} 列`).join('、');
-      out.push(`${baseChildMeta}；${sheetPart}引用列：${posLabels}`);
+      out.push(`${baseChildMeta}；${encPart}${sheetPart}引用列：${posLabels}`);
     }
   }
   return out;
@@ -234,15 +246,26 @@ export const folderMaterialPlugin: MaterialPlugin = {
           ...(rangeLabel ? [`已选页范围：${rangeLabel}`] : []),
         ];
         childMeta = pdfParts.join('，');
+      } else if ((context.activeEntry.kind === 'table' || context.activeEntry.kind === 'excel') && context.activeEntry.legacyFormat === 'xls') {
+        childMeta = `${baseChildMeta}（旧版二进制 .xls，未在线解析，无内置可读文本缓存）`;
       } else if ((context.activeEntry.kind === 'table' || context.activeEntry.kind === 'excel') && context.activeEntry.legacyFormat !== 'xls') {
+        const encodingLabel = formatEncodingDisplayLabel(context.activeEntry.encoding);
+        const staleSummary = formatStaleColumnsSummary(context.activeEntry.staleColumns);
+        const fallbackMeta = [
+          baseChildMeta,
+          ...(encodingLabel ? [`编码：${encodingLabel}`] : []),
+          ...(staleSummary ? [staleSummary] : []),
+        ].join('；');
         if (frozen) {
-          childMeta = formatFolderTableSelectionsMeta(node.id, context.activeEntry, frozen)[0] ?? baseChildMeta;
+          const baseMeta = formatFolderTableSelectionsMeta(node.id, context.activeEntry, frozen)[0] ?? fallbackMeta;
+          childMeta = staleSummary && !baseMeta.includes(staleSummary) ? `${baseMeta}；${staleSummary}` : baseMeta;
           for (const extraMeta of formatFolderTableSelectionsMeta(node.id, context.activeEntry, undefined, frozen.sheetName ?? '')) {
             activeExtraLines.push(`已选子文件引用：${childMention}（${extraMeta}）`);
           }
         } else {
           const activeMetas = formatFolderTableSelectionsMeta(node.id, context.activeEntry);
-          childMeta = activeMetas[0] ?? baseChildMeta;
+          const baseMeta = activeMetas[0] ?? fallbackMeta;
+          childMeta = staleSummary && !baseMeta.includes(staleSummary) ? `${baseMeta}；${staleSummary}` : baseMeta;
           for (const extraMeta of activeMetas.slice(1)) {
             activeExtraLines.push(`已选子文件引用：${childMention}（${extraMeta}）`);
           }
