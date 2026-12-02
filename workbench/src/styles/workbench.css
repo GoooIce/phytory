@@ -2611,6 +2611,54 @@
     @apply flex flex-wrap items-center gap-2;
   }
 
+  .wb-reader-mode-toggle {
+    @apply inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-line bg-surface p-0.5;
+  }
+
+  .wb-reader-mode-toggle .wb-toolbar-btn {
+    @apply h-6 border-0 bg-transparent px-2 text-[11.5px] text-ink-muted;
+  }
+
+  .wb-reader-mode-toggle .wb-toolbar-btn[aria-pressed="true"] {
+    @apply bg-botanical-tint font-semibold text-botanical;
+  }
+
+  .wb-reader-md-outline {
+    @apply rounded-[var(--radius-control)] border border-line bg-surface p-2;
+  }
+
+  .wb-reader-md-outline-list {
+    @apply flex max-h-[180px] flex-col gap-0.5 overflow-y-auto;
+  }
+
+  .wb-reader-md-outline-item {
+    @apply flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-control)] border-0 bg-transparent py-1 pr-2 text-left text-[12px] text-ink-muted transition-colors duration-150 hover:bg-wash hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
+  .wb-reader-md-outline-item.is-active {
+    @apply bg-botanical-tint font-semibold text-botanical;
+  }
+
+  .wb-reader-md-outline-title {
+    @apply min-w-0 flex-1 truncate;
+  }
+
+  .wb-reader-md-outline-line {
+    @apply shrink-0 font-mono text-[10.5px] text-ink-faint;
+  }
+
+  .wb-reader-drift-inline-note {
+    @apply rounded-[var(--radius-control)] border border-status-warn/30 bg-status-warn-tint px-3 py-1.5 text-[12px] text-status-warn;
+  }
+
+  .wb-reader-lined-wrap {
+    @apply flex flex-col gap-2;
+  }
+
+  .wb-reader-text-more-bar {
+    @apply flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-line bg-surface px-3 py-1.5;
+  }
+
   .wb-reader-lined-text {
     @apply flex flex-col rounded-[var(--radius-control)] border border-line bg-surface py-1.5 font-mono text-[12px] leading-relaxed text-ink;
   }
@@ -2629,6 +2677,72 @@
 
   .wb-source-highlight-match {
     @apply rounded-[4px] bg-status-warn-tint ring-1 ring-status-warn/35;
+  }
+
+  .wb-reader-text-container .wb-markdown-view {
+    @apply flex flex-col gap-2.5 text-[13px] leading-relaxed text-ink;
+  }
+
+  .wb-reader-text-container .wb-markdown-view h1 {
+    @apply mt-1 border-b border-line pb-1 text-[17px] font-bold leading-snug text-ink;
+  }
+
+  .wb-reader-text-container .wb-markdown-view h2 {
+    @apply mt-2 text-[15px] font-semibold leading-snug text-ink;
+  }
+
+  .wb-reader-text-container .wb-markdown-view h3,
+  .wb-reader-text-container .wb-markdown-view h4 {
+    @apply mt-1.5 text-[13.5px] font-semibold leading-snug text-ink;
+  }
+
+  .wb-reader-text-container .wb-markdown-view p {
+    @apply m-0;
+  }
+
+  .wb-reader-text-container .wb-markdown-view ul {
+    @apply m-0 list-disc space-y-1 pl-5;
+  }
+
+  .wb-reader-text-container .wb-markdown-view ol {
+    @apply m-0 list-decimal space-y-1 pl-5;
+  }
+
+  .wb-reader-text-container .wb-markdown-view blockquote {
+    @apply m-0 border-l-2 border-botanical bg-surface px-3 py-2 text-ink-muted;
+  }
+
+  .wb-reader-text-container .wb-markdown-view .wb-md-code-block {
+    @apply overflow-hidden rounded-[var(--radius-control)] border border-line bg-surface;
+  }
+
+  .wb-reader-text-container .wb-markdown-view .wb-md-code-head {
+    @apply flex items-center justify-between border-b border-line bg-wash px-2.5 py-1 text-[11px] text-ink-muted;
+  }
+
+  .wb-reader-text-container .wb-markdown-view .wb-md-code-copy {
+    @apply cursor-pointer rounded-[var(--radius-control)] border border-line bg-surface px-1.5 py-0.5 text-[11px] text-ink-muted hover:text-ink;
+  }
+
+  .wb-reader-text-container .wb-markdown-view pre {
+    @apply m-0 overflow-x-auto px-3 py-2 font-mono text-[12px] leading-relaxed;
+  }
+
+  .wb-reader-text-container .wb-markdown-view .wb-md-table-wrap {
+    @apply overflow-x-auto rounded-[var(--radius-control)] border border-line bg-surface;
+  }
+
+  .wb-reader-text-container .wb-markdown-view table {
+    @apply w-full border-collapse text-[12px];
+  }
+
+  .wb-reader-text-container .wb-markdown-view th,
+  .wb-reader-text-container .wb-markdown-view td {
+    @apply border-b border-line px-2.5 py-1.5 text-left;
+  }
+
+  .wb-reader-text-container .wb-markdown-view th {
+    @apply bg-wash font-semibold text-ink;
   }
 }
 

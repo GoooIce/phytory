@@ -4,8 +4,6 @@ import {
   type CanvasMaterialPreview,
 } from '../../lib/canvas-material-import.ts';
 import { folderTitle, readFolderEntries } from '../../lib/materials/plugins/folder.ts';
-import { extractMarkdownOutline } from '../../lib/materials/plugins/markdown.ts';
-import { formatTextPreviewContent } from '../../lib/materials/plugins/text.ts';
 import {
   columnLabel,
   isLegacyXlsFile,
@@ -15,21 +13,16 @@ import {
 } from '../../lib/materials/plugins/table.ts';
 import {
   loadSourceBytes,
-  loadSourceTextSlice,
   resolveSourceTargetDescriptor,
   type SourceLoadErrorCode,
 } from '../../lib/materials/source-loader.ts';
 import {
-  countLinesInText,
   decodeTextBytes,
   formatEncodingDisplayLabel,
-  isProbablyBinaryBytes,
 } from '../../lib/materials/text-encoding.ts';
 import type {
   MaterialEntry,
   MaterialPreviewProps,
-  SourceExcerptAnchor,
-  SourceHighlightTarget,
   TableColumnSelection,
   TableSheetProfile,
 } from '../../lib/materials/types.ts';
@@ -41,14 +34,14 @@ import { readLocalPdfReference, type ResearchLocalPdf } from '../../lib/research
 import { useWorkbench } from '../../store.ts';
 import { InlinePdfReader } from '../InlinePdfReader.tsx';
 import { DatabasePreviewView } from './DatabasePreviewView.tsx';
+import { MarkdownReaderView } from './MarkdownReaderView.tsx';
 import { Model3dPreviewView } from './Model3dPreviewView.tsx';
 import { RetrieveOriginalButton } from './RetrieveOriginalButton.tsx';
-import { SafeMarkdownView } from './SafeMarkdownView.tsx';
 import { SourceDegradationCard } from './SourceDegradationCard.tsx';
+import { TextReaderView } from './TextReaderView.tsx';
 
 export { RetrieveOriginalButton } from './RetrieveOriginalButton.tsx';
 
-const MAX_READER_TEXT_BYTES = 512 * 1024;
 const MAX_READER_CSV_BYTES = 256 * 1024;
 
 function FolderPreviewView(props: MaterialPreviewProps) {
@@ -954,267 +947,6 @@ function TablePreviewView(props: MaterialPreviewProps) {
   return <TablePreviewBody {...props} />;
 }
 
-function readClosestHeadingFromNode(container: HTMLElement, anchorNode: Node | null): { headingId?: string; headingText?: string } {
-  if (!anchorNode) return {};
-  const targetEl = anchorNode instanceof HTMLElement ? anchorNode : anchorNode.parentElement;
-  if (!targetEl || !container.contains(targetEl)) return {};
-  const headings = [...container.querySelectorAll<HTMLElement>('[data-heading-id]')];
-  let matched: HTMLElement | null = null;
-  for (const h of headings) {
-    const rel = h.compareDocumentPosition(targetEl);
-    if (h === targetEl || (rel & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 || (rel & Node.DOCUMENT_POSITION_CONTAINED_BY) !== 0) {
-      matched = h;
-    } else {
-      break;
-    }
-  }
-  if (!matched) return {};
-  return {
-    headingId: matched.dataset.headingId || undefined,
-    headingText: matched.dataset.headingText || matched.textContent?.trim() || undefined,
-  };
-}
-
-function readLineRangeFromSelection(container: HTMLElement, sel: Selection): { startLine?: number; endLine?: number } {
-  const getLine = (node: Node | null): number | undefined => {
-    const el = node instanceof HTMLElement ? node : node?.parentElement;
-    const lineEl = el?.closest<HTMLElement>('[data-line-number]');
-    if (!lineEl || !container.contains(lineEl)) return undefined;
-    const n = Number.parseInt(lineEl.dataset.lineNumber ?? '', 10);
-    return Number.isFinite(n) && n >= 1 ? n : undefined;
-  };
-  const a = getLine(sel.anchorNode);
-  const b = getLine(sel.focusNode);
-  if (a === undefined && b === undefined) return {};
-  const start = Math.min(a ?? b!, b ?? a!);
-  const end = Math.max(a ?? b!, b ?? a!);
-  return { startLine: start, endLine: end };
-}
-
-function TextOrMarkdownPreviewBody({
-  kind,
-  props,
-}: {
-  kind: 'markdown' | 'text';
-  props: MaterialPreviewProps;
-}) {
-  const { node, entry, readOnly, readerContext } = props;
-  const workspaceId = props.workspaceId ?? readerContext?.workspaceId;
-  const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;
-  const desc = resolveSourceTargetDescriptor({ node, entry, workspaceId });
-  const containerRef = useRef<HTMLDivElement | null>(null);
-
-  const [loadedText, setLoadedText] = useState<string | null>(null);
-  const [encoding, setEncoding] = useState<string | undefined>(undefined);
-  const [truncated, setTruncated] = useState(false);
-  const [loadFailure, setLoadFailure] = useState<{ code: SourceLoadErrorCode; message: string } | null>(null);
-  const [retryNonce, setRetryNonce] = useState(0);
-  const [selectionCapture, setSelectionCapture] = useState<{ text: string; anchor: SourceExcerptAnchor } | null>(null);
-
-  const nodeRef = useRef(node);
-  const entryRef = useRef(entry);
-  const readerContextRef = useRef(readerContext);
-  useLayoutEffect(() => {
-    nodeRef.current = node;
-    entryRef.current = entry;
-    readerContextRef.current = readerContext;
-  });
-
-  const loadKey = `${props.nodeId}:${entry?.id ?? ''}:${desc.resolvedPath}:${desc.handleId ?? ''}:${workspaceId ?? ''}:${retryNonce}`;
-
-  useEffect(() => {
-    let disposed = false;
-    setLoadedText(null);
-    setLoadFailure(null);
-    setSelectionCapture(null);
-
-    void loadSourceTextSlice(
-      { node: nodeRef.current, entry: entryRef.current, workspaceId },
-      { maxBytes: MAX_READER_TEXT_BYTES },
-    ).then((res) => {
-      if (disposed) return;
-      if (!res.ok) {
-        // Legacy fallback ONLY if older canvas still had cached text in memory.
-        if (!entryRef.current && typeof preview?.text === 'string' && preview.text.length > 0) {
-          setLoadedText(preview.text);
-          return;
-        }
-        setLoadFailure({ code: res.code, message: res.message });
-        return;
-      }
-      if (isProbablyBinaryBytes(res.bytes, res.decoded)) {
-        setLoadFailure({
-          code: 'corrupted',
-          message: '文件内容包含二进制字节，无法按纯文本安全预览，请使用系统默认应用打开。',
-        });
-        return;
-      }
-      const raw = res.decoded.text;
-      const formatted = kind === 'text' ? formatTextPreviewContent(raw, res.name, res.mimeType ?? '') : raw;
-      setLoadedText(formatted);
-      setEncoding(res.decoded.isUtf8 ? undefined : res.decoded.encoding);
-      setTruncated(res.decoded.truncated);
-
-      const lineCount = countLinesInText(raw);
-      const outline = kind === 'markdown' ? extractMarkdownOutline(raw) : undefined;
-      readerContextRef.current?.onRefreshMetadata({
-        fileVersion: res.fileVersion,
-        lineCount,
-        ...(!res.decoded.isUtf8 ? { encoding: res.decoded.encoding } : { encoding: undefined }),
-        ...(outline && outline.length > 0 ? { outline } : {}),
-      });
-    }).catch(() => {
-      if (!disposed) {
-        setLoadFailure({ code: 'unreadable', message: '未能读取文本内容。' });
-      }
-    });
-
-    return () => { disposed = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loadKey, kind, workspaceId]);
-
-  const highlight: SourceHighlightTarget | null = props.sourceHighlight ?? readerContext?.sourceHighlight ?? null;
-  const activeAnchor = highlight && (!highlight.entryId || highlight.entryId === entry?.id)
-    ? highlight.anchor
-    : undefined;
-
-  // Auto-scroll highlighted heading/line/quote into view when loaded.
-  useEffect(() => {
-    if (!activeAnchor || !loadedText || !containerRef.current) return;
-    const match = containerRef.current.querySelector<HTMLElement>('[data-source-highlight-match="true"]');
-    if (match && typeof match.scrollIntoView === 'function') {
-      match.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }
-  }, [activeAnchor, loadedText, highlight?.nonce]);
-
-  const handleCaptureSelection = () => {
-    if (readOnly || !readerContext?.onCreateTextExcerpt || !containerRef.current) {
-      setSelectionCapture(null);
-      return;
-    }
-    const root = containerRef.current.getRootNode() as (ShadowRoot & { getSelection?: () => Selection | null }) | Document;
-    const sel = (typeof (root as { getSelection?: () => Selection | null }).getSelection === 'function'
-      ? (root as { getSelection: () => Selection | null }).getSelection()
-      : null) ?? window.getSelection();
-    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
-      setSelectionCapture(null);
-      return;
-    }
-    if (!containerRef.current.contains(sel.anchorNode) && !containerRef.current.contains(sel.focusNode)) {
-      setSelectionCapture(null);
-      return;
-    }
-    const text = sel.toString().trim();
-    if (!text) {
-      setSelectionCapture(null);
-      return;
-    }
-    const anchor: SourceExcerptAnchor = kind === 'markdown'
-      ? { ...readClosestHeadingFromNode(containerRef.current, sel.anchorNode), quote: text.slice(0, 240) }
-      : { ...readLineRangeFromSelection(containerRef.current, sel), quote: text.slice(0, 240) };
-    setSelectionCapture({ text, anchor });
-  };
-
-  if (loadFailure && loadedText === null) {
-    return (
-      <SourceDegradationCard
-        title={desc.name}
-        formatLabel={kind === 'markdown' ? '文档' : '文本'}
-        size={desc.size}
-        code={loadFailure.code}
-        reason={loadFailure.message}
-        resolvedPath={desc.hasWorkspacePath ? desc.resolvedPath : undefined}
-        canOpenSystemApp={Boolean(readerContext?.onOpenSystemApp)}
-        handleId={desc.handleId}
-        onOpenSystemApp={() => readerContext?.onOpenSystemApp(entry)}
-        onRetry={() => setRetryNonce((n) => n + 1)}
-      />
-    );
-  }
-
-  const encodingLabel = formatEncodingDisplayLabel(encoding ?? entry?.encoding ?? node.data.encoding);
-  const lines = kind === 'text' && loadedText !== null ? loadedText.replace(/\r\n?/g, '\n').split('\n') : [];
-
-  return (
-    <div
-      ref={containerRef}
-      className="wb-material-preview wb-reader-text-container"
-      data-material-preview={kind}
-      onMouseUp={handleCaptureSelection}
-      onKeyUp={handleCaptureSelection}
-    >
-      <div className="wb-reader-text-meta-bar">
-        {encodingLabel ? (
-          <span className="wb-source-chip" data-reader-encoding={encodingLabel}>编码：{encodingLabel}</span>
-        ) : null}
-        {truncated ? (
-          <span className="wb-source-chip">已按前 512 KB 限流预览</span>
-        ) : null}
-        {selectionCapture && readerContext?.onCreateTextExcerpt ? (
-          <button
-            type="button"
-            className="wb-toolbar-btn wb-toolbar-btn--primary"
-            data-reader-create-excerpt=""
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={(event) => {
-              event.stopPropagation();
-              readerContext.onCreateTextExcerpt?.({
-                sourceKind: kind === 'markdown' ? 'md' : 'txt',
-                text: selectionCapture.text,
-                anchor: selectionCapture.anchor,
-              });
-              setSelectionCapture(null);
-            }}
-          >
-            生成资料摘录
-          </button>
-        ) : null}
-      </div>
-
-      {loadedText === null ? (
-        <div className="wb-pdf-mode-tag">正在读取…</div>
-      ) : kind === 'markdown' ? (
-        <SafeMarkdownView text={loadedText} highlightAnchor={activeAnchor} />
-      ) : (
-        <div className="wb-reader-lined-text markdownText" data-reader-lined-text="">
-          {lines.map((line, idx) => {
-            const lineNo = idx + 1;
-            const inLineRange = Boolean(
-              activeAnchor?.startLine !== undefined
-              && lineNo >= activeAnchor.startLine
-              && lineNo <= (activeAnchor.endLine ?? activeAnchor.startLine),
-            );
-            const matchesQuote = Boolean(
-              !activeAnchor?.startLine
-              && activeAnchor?.quote
-              && activeAnchor.quote.length >= 4
-              && line.includes(activeAnchor.quote.slice(0, 80)),
-            );
-            const matched = inLineRange || matchesQuote;
-            return (
-              <div
-                key={lineNo}
-                className={`wb-reader-line${matched ? ' wb-source-highlight-match' : ''}`}
-                data-line-number={lineNo}
-                data-source-highlight-match={matched ? 'true' : undefined}
-              >
-                <span className="wb-reader-line-no wb-tabular" aria-hidden="true">{lineNo}</span>
-                <span className="wb-reader-line-code">{line || ' '}</span>
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function createTextPreviewView(kind: 'markdown' | 'text') {
-  return function TextPreviewView(props: MaterialPreviewProps) {
-    return <TextOrMarkdownPreviewBody kind={kind} props={props} />;
-  };
-}
-
 function GenericFilePreviewView(props: MaterialPreviewProps) {
   const workspaceId = props.workspaceId ?? props.readerContext?.workspaceId;
   const desc = resolveSourceTargetDescriptor({
@@ -1251,10 +983,8 @@ export function ensureBuiltinMaterialViewsRegistered(): void {
   registerMaterialPreviewRenderer('pdf', (props) => <PdfPreviewView {...props} />);
   registerMaterialPreviewRenderer('table', (props) => <TablePreviewView {...props} />);
   registerMaterialPreviewRenderer('excel', (props) => <TablePreviewView {...props} />);
-  const MarkdownView = createTextPreviewView('markdown');
-  const TextView = createTextPreviewView('text');
-  registerMaterialPreviewRenderer('markdown', (props) => <MarkdownView {...props} />);
-  registerMaterialPreviewRenderer('text', (props) => <TextView {...props} />);
+  registerMaterialPreviewRenderer('markdown', (props) => <MarkdownReaderView {...props} />);
+  registerMaterialPreviewRenderer('text', (props) => <TextReaderView {...props} />);
   registerMaterialPreviewRenderer('model3d', (props) => <Model3dPreviewView {...props} />);
   registerMaterialPreviewRenderer('database', (props) => <DatabasePreviewView {...props} />);
   registerMaterialPreviewRenderer('file', (props) => <GenericFilePreviewView {...props} />);
