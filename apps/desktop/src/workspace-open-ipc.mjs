@@ -182,6 +182,59 @@ export async function resolveScopedWorkspaceOpenTarget(rawInput, {
   return { ok: true, targetPath: targetReal, workspaceRoot: workspaceReal };
 }
 
+/**
+ * Check whether a dropped local filesystem path resides strictly inside an authorized
+ * workspace root (without leaking arbitrary host paths outside the workspace).
+ */
+export async function resolveDroppedWorkspacePath(rawInput, {
+  resolveWorkspaceRootById,
+  getRegisteredWorkspaceRoots,
+} = {}) {
+  const payload = normalizePayload(rawInput);
+  if (!payload || !payload.targetPath || CONTROL_CHAR_RE.test(payload.targetPath)) {
+    return { ok: true, insideWorkspace: false };
+  }
+
+  let effectiveInput = payload;
+  if (payload.workspaceId && typeof resolveWorkspaceRootById === 'function') {
+    const resolvedById = await Promise.resolve(resolveWorkspaceRootById(payload.workspaceId)).catch(() => null);
+    if (typeof resolvedById === 'string' && resolvedById.trim()) {
+      effectiveInput = { ...payload, workspaceRoot: resolvedById.trim() };
+    }
+  }
+
+  const resolved = await resolveScopedWorkspaceOpenTarget(effectiveInput, {
+    resolveWorkspaceRootById,
+    getRegisteredWorkspaceRoots,
+  });
+  if (!resolved.ok) {
+    return { ok: true, insideWorkspace: false };
+  }
+
+  if (resolved.targetPath === resolved.workspaceRoot || !resolved.targetPath.startsWith(resolved.workspaceRoot + sep)) {
+    return { ok: true, insideWorkspace: false };
+  }
+
+  const relPosix = relative(resolved.workspaceRoot, resolved.targetPath).split(sep).join('/');
+  if (!relPosix || relPosix === '.' || relPosix.startsWith('..')) {
+    return { ok: true, insideWorkspace: false };
+  }
+
+  const st = await stat(resolved.targetPath).catch(() => null);
+  if (!st || (!st.isFile() && !st.isDirectory())) {
+    return { ok: true, insideWorkspace: false };
+  }
+
+  return {
+    ok: true,
+    insideWorkspace: true,
+    relativePath: relPosix,
+    kind: st.isDirectory() ? 'directory' : 'file',
+    size: st.isDirectory() ? 0 : st.size,
+    mtimeMs: Math.floor(st.mtimeMs),
+  };
+}
+
 export function registerWorkspaceOpenIpcHandler({
   ipcMain,
   isAllowedSender,
@@ -203,5 +256,13 @@ export function registerWorkspaceOpenIpcHandler({
       return { ok: false, error: openErr };
     }
     return { ok: true, path: resolved.targetPath };
+  });
+
+  ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.WORKSPACE_RESOLVE_DROPPED_PATH, async (event, rawInput) => {
+    if (!isAllowedSender(event)) throw new Error('Unauthorized IPC sender');
+    return resolveDroppedWorkspacePath(rawInput, {
+      resolveWorkspaceRootById,
+      getRegisteredWorkspaceRoots,
+    });
   });
 }

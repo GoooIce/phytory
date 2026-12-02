@@ -27,6 +27,8 @@ test('locks desktop identity and manual release IPC contract constants', () => {
   assert.equal(DESKTOP_DATA_SCHEMA_VERSION, 1);
   assert.equal(DESKTOP_PRELOAD_CHANNELS.RELEASE_INFO, 'phytory:release:info');
   assert.equal(DESKTOP_PRELOAD_CHANNELS.RELEASE_OPEN_PAGE, 'phytory:release:open-page');
+  assert.equal(DESKTOP_PRELOAD_CHANNELS.WORKSPACE_OPEN_PATH, 'phytory:workspace:open-path');
+  assert.equal(DESKTOP_PRELOAD_CHANNELS.WORKSPACE_RESOLVE_DROPPED_PATH, 'phytory:workspace:resolve-dropped-path');
   assert.ok(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_IMPORT);
 });
 
