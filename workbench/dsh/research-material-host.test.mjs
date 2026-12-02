@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -1014,4 +1014,105 @@ test('client.js researchMaterials exposes session-independent workspace tree, se
   assert.equal(getCache.ok, true)
   assert.equal(getCache.hit, true)
   assert.equal(getCache.content, '# Cache\n')
+})
+
+test('GET /source-cache treats >64 MB sourcePath files as stale/unverifiable instead of silently returning cached content', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-oversized-cache-'))
+  const wsDir = join(root, 'workspace')
+  await mkdir(join(wsDir, 'docs'), { recursive: true })
+  t.after(async () => { await rm(root, { recursive: true, force: true }) })
+
+  // Create a sparse file > 64 MB (MAX_HASH_FILE_BYTES = 64 * 1024 * 1024)
+  const bigPath = join(wsDir, 'docs', 'huge.docx')
+  await writeFile(bigPath, Buffer.from('seed'))
+  await truncate(bigPath, 64 * 1024 * 1024 + 1)
+
+  const cachedSha = 'a'.repeat(64)
+  const handler = createMaterialsHandler({
+    workspaceRegistry: { get: id => (id === 'ws-big' ? { id: 'ws-big', path: wsDir } : undefined) },
+  })
+
+  const callJson = async (method, subpathWithQuery, body) => {
+    const raw = body !== undefined ? Buffer.from(JSON.stringify(body), 'utf8') : null
+    const req = {
+      method,
+      url: `/thoughtdag/api/materials${subpathWithQuery}`,
+      headers: {
+        host: 'localhost:3080',
+        ...(method !== 'GET' ? { origin: 'http://localhost:3080', 'content-type': 'application/json' } : {}),
+      },
+      ...(raw ? { async *[Symbol.asyncIterator]() { yield raw } } : {}),
+    }
+    const res = {
+      status: 0,
+      headers: {},
+      body: null,
+      writeHead(s, h) { this.status = s; this.headers = h },
+      end(b) { this.body = b ? JSON.parse(b) : null },
+    }
+    await handler(req, res)
+    return res
+  }
+
+  // Seed a source-cache entry under cachedSha
+  const putRes = await callJson('PUT', '/source-cache', {
+    workspaceId: 'ws-big',
+    sourceSha256: cachedSha,
+    content: '# Stale Cached Markdown\n',
+    format: 'docx',
+  })
+  assert.equal(putRes.status, 200)
+
+  // With sourcePath pointing to >64 MB file, hash cannot be verified: MUST return stale: true, hit: false
+  const getWithSha = await callJson(
+    'GET',
+    `/source-cache?workspaceId=ws-big&sha256=${cachedSha}&sourcePath=docs%2Fhuge.docx`,
+  )
+  assert.equal(getWithSha.status, 200)
+  assert.equal(getWithSha.body.hit, false)
+  assert.equal(getWithSha.body.stale, true)
+  assert.equal(getWithSha.body.reason, 'source_too_large_to_hash')
+  assert.equal(getWithSha.body.expectedSha256, cachedSha)
+
+  // Also without sha256 param, >64 MB sourcePath returns stale: true, hit: false
+  const getOnlyPath = await callJson(
+    'GET',
+    '/source-cache?workspaceId=ws-big&sourcePath=docs%2Fhuge.docx',
+  )
+  assert.equal(getOnlyPath.status, 200)
+  assert.equal(getOnlyPath.body.hit, false)
+  assert.equal(getOnlyPath.body.stale, true)
+  assert.equal(getOnlyPath.body.reason, 'source_too_large_to_hash')
+
+  // /workspace-read rejects unknown and duplicate query parameters via shared validateQueryParams
+  assert.equal((await callJson('GET', '/workspace-read?workspaceId=ws-big&path=docs%2Fhuge.docx&extra=1')).status, 400)
+  assert.equal((await callJson('GET', '/workspace-read?workspaceId=ws-big&workspaceId=ws-big&path=docs%2Fhuge.docx')).status, 400)
+
+  // /imports deduplicates repeated identical payloads for both single-file and bundleDir imports
+  const payload = Buffer.from('dedup-content-bytes').toString('base64')
+  const imp1 = await callJson('POST', '/imports', { workspaceId: 'ws-big', filename: 'note.txt', contentBase64: payload })
+  assert.equal(imp1.status, 200)
+  assert.equal(imp1.body.deduplicated, false)
+  const imp2 = await callJson('POST', '/imports', { workspaceId: 'ws-big', filename: 'note.txt', contentBase64: payload })
+  assert.equal(imp2.status, 200)
+  assert.equal(imp2.body.deduplicated, true)
+
+  const b1 = await callJson('POST', '/imports', {
+    workspaceId: 'ws-big',
+    filename: 'a.txt',
+    bundleDir: 'bundle-1234',
+    relativePath: 'sub/a.txt',
+    contentBase64: payload,
+  })
+  assert.equal(b1.status, 200)
+  assert.equal(b1.body.deduplicated, false)
+  const b2 = await callJson('POST', '/imports', {
+    workspaceId: 'ws-big',
+    filename: 'a.txt',
+    bundleDir: 'bundle-1234',
+    relativePath: 'sub/a.txt',
+    contentBase64: payload,
+  })
+  assert.equal(b2.status, 200)
+  assert.equal(b2.body.deduplicated, true)
 })

@@ -13,11 +13,19 @@ import {
   importExternalFile,
   listWorkspaceTree,
   statWorkspacePaths,
+  type readSourceCache,
+  type readWorkspaceBytes,
+  type writeSourceCache,
 } from '../host-bridge.ts';
 import { handlesStore, readStoredMaterialFile } from '../local-material-storage.ts';
 import { decodeGraph, type WorkbenchNode } from '../model.ts';
 import { readResearchFileReference } from '../research-file.ts';
 import { readLocalPdfReference } from '../research-pdf.ts';
+import { isValidSha256Hex } from './ooxml-cache.ts';
+import {
+  hydrateOoxmlCompanionFromBytes,
+  hydrateWorkspaceFileSkeleton,
+} from './skeleton-hydration.ts';
 import type { MaterialEntry } from './types.ts';
 import { validateWorkspacePathDraft } from './workspace-match.ts';
 
@@ -200,7 +208,14 @@ export async function mountWorkspaceReferences(
   workspaceId: string,
   targets: readonly WorkspaceReferenceTarget[],
   origin: { x: number; y: number },
-  options?: { layout?: 'cascade' | 'spread' },
+  options?: {
+    layout?: 'cascade' | 'spread';
+    statFn?: typeof statWorkspacePaths;
+    listTreeFn?: typeof listWorkspaceTree;
+    readWorkspaceBytesFn?: typeof readWorkspaceBytes;
+    readCacheFn?: typeof readSourceCache;
+    writeCacheFn?: typeof writeSourceCache;
+  },
 ): Promise<{ count: number; firstId: string | null; label: string; nodeIds: string[] }> {
   if (!projectId || !workspaceId || targets.length === 0) {
     return { count: 0, firstId: null, label: '', nodeIds: [] };
@@ -225,8 +240,10 @@ export async function mountWorkspaceReferences(
     return { count: 0, firstId: null, label: '', nodeIds: [] };
   }
 
+  const statFn = options?.statFn ?? statWorkspacePaths;
+  const listTreeFn = options?.listTreeFn ?? listWorkspaceTree;
   const statMap = new Map<string, { size?: number; sha256?: string; fingerprint?: string; kind?: 'file' | 'directory' }>();
-  const statRes = await statWorkspacePaths(workspaceId, normalizedTargets.map(item => item.path)).catch(() => null);
+  const statRes = await statFn(workspaceId, normalizedTargets.map(item => item.path), { includeHash: true }).catch(() => null);
   if (statRes?.ok) {
     for (const item of statRes.items) {
       if (item.exists) {
@@ -265,7 +282,7 @@ export async function mountWorkspaceReferences(
 
     if (effectiveKind === 'directory') {
       const id = `folder-${crypto.randomUUID()}`;
-      const tree = await listWorkspaceTree(workspaceId, { path: target.path, depth: 3, limit: 500 }).catch(() => null);
+      const tree = await listTreeFn(workspaceId, { path: target.path, depth: 3, limit: 500 }).catch(() => null);
       const prefix = `${target.path}/`;
       const folderEntries: MaterialEntry[] = (tree?.ok ? tree.entries : [])
         .filter(entry => entry.kind === 'file')
@@ -328,8 +345,28 @@ export async function mountWorkspaceReferences(
         : lowerTargetName.endsWith('.ppt')
           ? 'ppt'
           : undefined;
-    const size = statInfo?.size ?? target.size;
-    const fileVersion = statInfo?.sha256 ?? statInfo?.fingerprint;
+    const baseSize = statInfo?.size ?? target.size;
+    const baseFileVersion = statInfo?.sha256 ?? statInfo?.fingerprint;
+
+    // Best-effort bounded skeleton + OOXML companion .md cache hydration (zero body text; never fails mount).
+    const skeleton = !legacyFormat
+      ? await hydrateWorkspaceFileSkeleton({
+          workspaceId,
+          workspacePath: target.path,
+          name: target.name,
+          kind: classified,
+          size: baseSize,
+          fileVersion: baseFileVersion,
+          readWorkspaceBytesFn: options?.readWorkspaceBytesFn,
+          readCacheFn: options?.readCacheFn,
+          writeCacheFn: options?.writeCacheFn,
+        }).catch(() => null)
+      : null;
+
+    const size = skeleton?.size ?? baseSize;
+    const fileVersion = (skeleton?.fileVersion && isValidSha256Hex(skeleton.fileVersion))
+      ? skeleton.fileVersion
+      : (baseFileVersion ?? skeleton?.fileVersion);
     const id = classified === 'pdf' ? `pdf-${crypto.randomUUID()}` : `file-${crypto.randomUUID()}`;
     const researchFile: Record<string, unknown> = {
       version: 1,
@@ -347,6 +384,17 @@ export async function mountWorkspaceReferences(
           ...(typeof size === 'number' ? { size } : {}),
           ...(fileVersion ? { fileVersion } : {}),
           ...(legacyFormat ? { legacyFormat } : {}),
+          ...(skeleton?.encoding ? { encoding: skeleton.encoding } : {}),
+          ...(skeleton?.companionCachePath ? { companionCachePath: skeleton.companionCachePath } : {}),
+          ...(skeleton?.outline ? { outline: skeleton.outline } : {}),
+          ...(typeof skeleton?.lineCount === 'number' ? { lineCount: skeleton.lineCount } : {}),
+          ...(typeof skeleton?.slideCount === 'number' ? { slideCount: skeleton.slideCount } : {}),
+          ...(typeof skeleton?.wordCount === 'number' ? { wordCount: skeleton.wordCount } : {}),
+          ...(typeof skeleton?.tableCount === 'number' ? { tableCount: skeleton.tableCount } : {}),
+          ...(skeleton?.profile ? { profile: skeleton.profile } : {}),
+          ...(skeleton?.sheets ? { sheets: skeleton.sheets } : {}),
+          ...(skeleton?.table ? { table: skeleton.table } : {}),
+          ...(skeleton?.parseError ? { parseError: skeleton.parseError } : {}),
         };
 
     const node = decodeGraph({
@@ -363,6 +411,12 @@ export async function mountWorkspaceReferences(
           workspacePathStatus: 'matched',
           workspacePathCandidates: [target.path],
           ...(fileVersion ? { fileVersion } : {}),
+          ...(skeleton?.encoding ? { encoding: skeleton.encoding } : {}),
+          ...(skeleton?.companionCachePath ? { companionCachePath: skeleton.companionCachePath } : {}),
+          ...(skeleton?.outline ? { outline: skeleton.outline } : {}),
+          ...(typeof skeleton?.lineCount === 'number' ? { lineCount: skeleton.lineCount } : {}),
+          ...(typeof skeleton?.pageCount === 'number' ? { pageCount: skeleton.pageCount } : {}),
+          ...(typeof skeleton?.slideCount === 'number' ? { slideCount: skeleton.slideCount } : {}),
           researchFile,
           ...(preview ? { materialPreview: preview } : {}),
         },
@@ -425,6 +479,9 @@ export async function flushPendingImportedCopiesForProject(
     store?: UseStore;
     nodes?: WorkbenchNode[];
     importFile?: typeof importExternalFile;
+    readCacheFn?: typeof readSourceCache;
+    writeCacheFn?: typeof writeSourceCache;
+    onNodeUpdated?: (nodeId: string, patch: Partial<WorkbenchNode['data']>) => void;
   } = {},
 ): Promise<Map<string, string>> {
   const flushed = new Map<string, string>();
@@ -447,24 +504,62 @@ export async function flushPendingImportedCopiesForProject(
       if (handleId) {
         const stored = await readStoredMaterialFile(handleId, store).catch(() => null);
         if (!stored) continue;
+        const filename = stored.name || pdf?.name || localFile?.name || node.data.question || 'file';
         const bytes = new Uint8Array(await stored.arrayBuffer());
         const res = await doImport({
           workspaceId,
-          filename: stored.name || pdf?.name || localFile?.name || node.data.question || 'file',
+          filename,
           bytes,
         });
         if (!res.ok || !res.relativePath) continue;
+        const effectiveSha = res.sha256 && isValidSha256Hex(res.sha256)
+          ? res.sha256.trim().toLowerCase()
+          : sha256Hex(bytes);
+
+        // After flushing .docx/.pptx copies, sync read-only companion Markdown cache to .phytory/runtime/source-cache/.
+        const ooxmlSync = await hydrateOoxmlCompanionFromBytes({
+          workspaceId,
+          sourcePath: res.relativePath,
+          name: filename,
+          mimeType: stored.type || localFile?.mimeType,
+          bytes,
+          fileVersion: effectiveSha,
+          readCacheFn: options.readCacheFn,
+          writeCacheFn: options.writeCacheFn,
+        }).catch(() => null);
+
+        const prevPreview = node.data.materialPreview as CanvasMaterialPreview | undefined;
+        const nextPreview: CanvasMaterialPreview | undefined = prevPreview
+          ? {
+              ...prevPreview,
+              fileVersion: ooxmlSync?.fileVersion ?? effectiveSha,
+              ...(ooxmlSync?.companionCachePath ? { companionCachePath: ooxmlSync.companionCachePath } : {}),
+              ...(ooxmlSync?.outline ? { outline: ooxmlSync.outline } : {}),
+              ...(typeof ooxmlSync?.wordCount === 'number' ? { wordCount: ooxmlSync.wordCount } : {}),
+              ...(typeof ooxmlSync?.tableCount === 'number' ? { tableCount: ooxmlSync.tableCount } : {}),
+              ...(typeof ooxmlSync?.slideCount === 'number' ? { slideCount: ooxmlSync.slideCount } : {}),
+              ...(ooxmlSync?.parseError ? { parseError: ooxmlSync.parseError } : ooxmlSync?.clearedParseError ? { parseError: undefined } : {}),
+            }
+          : undefined;
+
+        const patch: Partial<WorkbenchNode['data']> = {
+          sourceOrigin: 'imported-copy',
+          workspacePath: res.relativePath,
+          workspacePathStatus: 'matched',
+          workspacePathCandidates: [res.relativePath],
+          fileVersion: ooxmlSync?.fileVersion ?? effectiveSha,
+          ...(ooxmlSync?.companionCachePath ? { companionCachePath: ooxmlSync.companionCachePath } : {}),
+          ...(ooxmlSync?.outline ? { outline: ooxmlSync.outline } : {}),
+          ...(typeof ooxmlSync?.slideCount === 'number' ? { slideCount: ooxmlSync.slideCount } : {}),
+          ...(nextPreview ? { materialPreview: nextPreview } : {}),
+        };
+
         flushed.set(node.id, res.relativePath);
+        options.onNodeUpdated?.(node.id, patch);
         if (typeof useWorkbench?.getState === 'function') {
           const state = useWorkbench.getState();
           if (state.projectId === projectId || options.nodes !== undefined) {
-            state.updateNodeData(node.id, {
-              sourceOrigin: 'imported-copy',
-              workspacePath: res.relativePath,
-              workspacePathStatus: 'matched',
-              workspacePathCandidates: [res.relativePath],
-              ...(res.sha256 ? { fileVersion: res.sha256 } : {}),
-            });
+            state.updateNodeData(node.id, patch);
           }
         }
         continue;
@@ -472,7 +567,7 @@ export async function flushPendingImportedCopiesForProject(
 
       if (Array.isArray(node.data.entries) && node.data.entries.length > 0) {
         const entries = node.data.entries as MaterialEntry[];
-        const loaded: Array<{ entry: MaterialEntry; relWithinFolder: string; bytes: Uint8Array; digest: string }> = [];
+        const loaded: Array<{ entry: MaterialEntry; relWithinFolder: string; bytes: Uint8Array; digest: string; mimeType?: string }> = [];
         const folderTitle = (node.data.materialPreview as { title?: string } | undefined)?.title
           ?? node.data.question
           ?? 'folder';
@@ -486,7 +581,7 @@ export async function flushPendingImportedCopiesForProject(
           const relWithinFolder = rawPath.startsWith(prefix) ? rawPath.slice(prefix.length) : rawPath;
           if (!relWithinFolder || isIgnoredImportPath(relWithinFolder)) continue;
           const bytes = new Uint8Array(await stored.arrayBuffer());
-          loaded.push({ entry, relWithinFolder, bytes, digest: sha256Hex(bytes) });
+          loaded.push({ entry, relWithinFolder, bytes, digest: sha256Hex(bytes), mimeType: stored.type || entry.mimeType });
         }
         if (loaded.length === 0) continue;
 
@@ -497,6 +592,7 @@ export async function flushPendingImportedCopiesForProject(
         const bundleDir = sanitizeBundleDirSegment(folderTitle, sha256Hex(new TextEncoder().encode(manifestText)));
 
         let allOk = true;
+        const entryUpdates = new Map<string, Partial<MaterialEntry>>();
         for (const item of loaded) {
           const res = await doImport({
             workspaceId,
@@ -509,20 +605,47 @@ export async function flushPendingImportedCopiesForProject(
             allOk = false;
             break;
           }
+          const childCache = await hydrateOoxmlCompanionFromBytes({
+            workspaceId,
+            sourcePath: res.relativePath ?? `.phytory/runtime/imports/${bundleDir}/${item.relWithinFolder}`,
+            name: item.entry.name,
+            mimeType: item.mimeType,
+            bytes: item.bytes,
+            fileVersion: item.digest,
+            readCacheFn: options.readCacheFn,
+            writeCacheFn: options.writeCacheFn,
+          }).catch(() => null);
+          entryUpdates.set(item.entry.id, {
+            fileVersion: childCache?.fileVersion ?? item.digest,
+            ...(childCache?.companionCachePath ? { companionCachePath: childCache.companionCachePath } : {}),
+            ...(childCache?.outline ? { outline: childCache.outline } : {}),
+            ...(typeof childCache?.wordCount === 'number' ? { wordCount: childCache.wordCount } : {}),
+            ...(typeof childCache?.tableCount === 'number' ? { tableCount: childCache.tableCount } : {}),
+            ...(typeof childCache?.slideCount === 'number' ? { slideCount: childCache.slideCount } : {}),
+          });
         }
         if (!allOk) continue;
 
         const bundleRelPath = `.phytory/runtime/imports/${bundleDir}`;
+        const nextEntries = entries.map((entry) => {
+          const upd = entryUpdates.get(entry.id);
+          return upd ? { ...entry, ...upd } : entry;
+        });
+        const prevPreview = node.data.materialPreview as CanvasMaterialPreview | undefined;
+        const patch: Partial<WorkbenchNode['data']> = {
+          sourceOrigin: 'imported-copy',
+          workspacePath: bundleRelPath,
+          workspacePathStatus: 'matched',
+          workspacePathCandidates: [bundleRelPath],
+          entries: nextEntries,
+          ...(prevPreview ? { materialPreview: { ...prevPreview, entries: nextEntries } } : {}),
+        };
         flushed.set(node.id, bundleRelPath);
+        options.onNodeUpdated?.(node.id, patch);
         if (typeof useWorkbench?.getState === 'function') {
           const state = useWorkbench.getState();
           if (state.projectId === projectId || options.nodes !== undefined) {
-            state.updateNodeData(node.id, {
-              sourceOrigin: 'imported-copy',
-              workspacePath: bundleRelPath,
-              workspacePathStatus: 'matched',
-              workspacePathCandidates: [bundleRelPath],
-            });
+            state.updateNodeData(node.id, patch);
           }
         }
       }
@@ -582,7 +705,7 @@ export async function probeWorkspaceReferencePaths(
 
   for (let i = 0; i < uniquePaths.length; i += STAT_BATCH_SIZE) {
     const chunk = uniquePaths.slice(i, i + STAT_BATCH_SIZE);
-    const res = await statFn(workspaceId, chunk, { includeHash: options.includeHash ?? false }).catch(() => null);
+    const res = await statFn(workspaceId, chunk, { includeHash: options.includeHash ?? true }).catch(() => null);
     if (!res?.ok || !Array.isArray(res.items)) continue;
     anyOk = true;
     for (const item of res.items) {
@@ -626,16 +749,51 @@ export async function probeWorkspaceReferencePaths(
       patch.workspacePathStatus = 'matched';
       restoredNodeIds.push(node.id);
     }
-    const nextVersion = stat.sha256 ?? stat.fingerprint;
-    if (nextVersion && nextVersion !== node.data.fileVersion) {
+
+    const prevVersion = typeof node.data.fileVersion === 'string' ? node.data.fileVersion.trim() : undefined;
+    const prevIsSha256 = isValidSha256Hex(prevVersion);
+    const statSha = typeof stat.sha256 === 'string' && stat.sha256.trim() ? stat.sha256.trim() : undefined;
+    const statFingerprint = typeof stat.fingerprint === 'string' && stat.fingerprint.trim() ? stat.fingerprint.trim() : undefined;
+    // Never downgrade an existing 64-hex sha256 fileVersion to an mtime:... fallback string.
+    const nextVersion = statSha ?? (!prevIsSha256 ? statFingerprint : undefined);
+
+    const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;
+    const rf = readResearchFileReference(node.data.researchFile);
+    const pdf = readLocalPdfReference(node.data.researchFile);
+    const prevSize = preview?.size ?? rf?.size ?? pdf?.size;
+    const sizeChanged = typeof stat.size === 'number' && typeof prevSize === 'number' && stat.size !== prevSize;
+    const versionChanged = Boolean(nextVersion && prevVersion && nextVersion !== prevVersion);
+    const existingCache = node.data.companionCachePath ?? preview?.companionCachePath;
+    const cacheShaMismatch = Boolean(
+      statSha
+      && isValidSha256Hex(statSha)
+      && existingCache
+      && !existingCache.toLowerCase().includes(statSha.toLowerCase()),
+    );
+    const contentChanged = versionChanged || sizeChanged || cacheShaMismatch;
+
+    if (nextVersion && nextVersion !== prevVersion) {
       patch.fileVersion = nextVersion;
     }
-    const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;
-    if (preview && ((typeof stat.size === 'number' && stat.size !== preview.size) || (nextVersion && nextVersion !== preview.fileVersion))) {
+    if (contentChanged && node.data.companionCachePath !== undefined) {
+      patch.companionCachePath = undefined;
+    }
+
+    const previewVersionToWrite = nextVersion ?? (prevIsSha256 ? prevVersion : undefined);
+    const needsPreviewUpdate = Boolean(
+      preview
+      && (
+        (typeof stat.size === 'number' && stat.size !== preview.size)
+        || (previewVersionToWrite && previewVersionToWrite !== preview.fileVersion)
+        || (contentChanged && preview.companionCachePath !== undefined)
+      ),
+    );
+    if (preview && needsPreviewUpdate) {
       patch.materialPreview = {
         ...preview,
         ...(typeof stat.size === 'number' ? { size: stat.size } : {}),
-        ...(nextVersion ? { fileVersion: nextVersion } : {}),
+        ...(previewVersionToWrite ? { fileVersion: previewVersionToWrite } : {}),
+        ...(contentChanged ? { companionCachePath: undefined } : {}),
       };
     }
 
@@ -755,6 +913,8 @@ export async function relocateWorkspaceReferencePath(
     ? node.data.researchFile as Record<string, unknown>
     : undefined;
 
+  const pathOrVersionChanged = normalized !== node.data.workspacePath
+    || Boolean(fileVersion && node.data.fileVersion && fileVersion !== node.data.fileVersion);
   const patch: Partial<WorkbenchNode['data']> = {
     question: nextName,
     workspacePath: normalized,
@@ -762,6 +922,7 @@ export async function relocateWorkspaceReferencePath(
     workspacePathCandidates: [normalized],
     ...(node.data.sourceOrigin === 'local-preview' ? { sourceOrigin: 'workspace-ref' } : {}),
     ...(fileVersion ? { fileVersion } : {}),
+    ...(pathOrVersionChanged && node.data.companionCachePath !== undefined ? { companionCachePath: undefined } : {}),
   };
 
   if (isDirectory) {
@@ -790,6 +951,7 @@ export async function relocateWorkspaceReferencePath(
         ...(typeof size === 'number' ? { size } : {}),
         ...(fileVersion ? { fileVersion } : {}),
         ...(nextLegacyFormat ? { legacyFormat: nextLegacyFormat } : { legacyFormat: undefined }),
+        ...(pathOrVersionChanged ? { companionCachePath: undefined } : {}),
       };
     } else if (prevPreview) {
       patch.materialPreview = {

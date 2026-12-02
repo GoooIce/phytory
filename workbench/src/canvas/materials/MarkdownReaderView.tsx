@@ -79,7 +79,8 @@ export type MarkdownReaderViewProps = MaterialPreviewProps & {
 };
 
 export function MarkdownReaderView(props: MarkdownReaderViewProps) {
-  const { node, entry, readOnly, readerContext, initialChunkState } = props;
+  const { node, entry, readOnly: readOnlyProp, readerContext, initialChunkState } = props;
+  const readOnly = Boolean(readOnlyProp || node.data.archived);
   const workspaceId = props.workspaceId ?? readerContext?.workspaceId;
   const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;
   const desc = resolveSourceTargetDescriptor({ node, entry, workspaceId });
@@ -319,6 +320,8 @@ export function MarkdownReaderView(props: MarkdownReaderViewProps) {
     });
   };
 
+  const canOpenSystemApp = !readOnly && Boolean(readerContext?.onOpenSystemApp);
+
   if (loadFailure && !chunkState) {
     return (
       <SourceDegradationCard
@@ -328,9 +331,9 @@ export function MarkdownReaderView(props: MarkdownReaderViewProps) {
         code={loadFailure.code}
         reason={loadFailure.message}
         resolvedPath={desc.hasWorkspacePath ? desc.resolvedPath : undefined}
-        canOpenSystemApp={Boolean(readerContext?.onOpenSystemApp)}
+        canOpenSystemApp={canOpenSystemApp}
         handleId={desc.handleId}
-        onOpenSystemApp={() => readerContext?.onOpenSystemApp(entry)}
+        onOpenSystemApp={canOpenSystemApp ? () => readerContext?.onOpenSystemApp?.(entry) : undefined}
         onRetry={() => setRetryNonce((n) => n + 1)}
       />
     );

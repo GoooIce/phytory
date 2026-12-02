@@ -1,13 +1,22 @@
+import type { CanvasMaterialPreview } from './canvas-material-import.ts';
 import {
   type importExternalFile,
+  type readSourceCache,
+  type readWorkspaceBytes,
   type statWorkspacePaths,
+  type writeSourceCache,
 } from './host-bridge.ts';
 import { formatDshFileMention } from './materials/mention.ts';
+import { isValidSha256Hex } from './materials/ooxml-cache.ts';
 import {
   formatExcerptProvenance,
   inspectReferenceSourcesForSubmission,
   ReferenceSourceGateError,
 } from './materials/reference-submission-gate.ts';
+import {
+  hydrateNodeSkeletonForSubmission,
+  needsWorkspaceSkeletonHydration,
+} from './materials/skeleton-hydration.ts';
 import { flushPendingImportedCopiesForProject } from './materials/workspace-reference.ts';
 import type { WorkbenchNode } from './model.ts';
 import { flushPendingExcerptsForProject } from './pending-excerpts.ts';
@@ -29,6 +38,9 @@ export interface PrepareResearchSubmissionOptions {
   projectId?: string;
   statWorkspacePaths?: typeof statWorkspacePaths;
   importFile?: typeof importExternalFile;
+  readWorkspaceBytes?: typeof readWorkspaceBytes;
+  readSourceCache?: typeof readSourceCache;
+  writeSourceCache?: typeof writeSourceCache;
 }
 
 function resolveAvailableStatFn(
@@ -68,6 +80,8 @@ export async function prepareResearchSubmission(
   let effectiveNodes = nodes;
   const targetIdSet = new Set(sourceIds);
 
+  const driftedNodeIds = new Set<string>();
+
   if (workspaceId && sourceIds.length > 0) {
     const projectId = options?.projectId ?? 'default-canvas';
     const flushedExcerpts = await flushPendingExcerptsForProject(projectId, workspaceId, { nodes: effectiveNodes });
@@ -93,14 +107,21 @@ export async function prepareResearchSubmission(
     const importFn = resolveAvailableImportFn(options?.importFile);
     if (importFn) {
       const wiredNodes = effectiveNodes.filter(node => targetIdSet.has(node.id));
+      const flushedPatches = new Map<string, Partial<WorkbenchNode['data']>>();
       const flushedImports = await flushPendingImportedCopiesForProject(projectId, workspaceId, {
         nodes: wiredNodes,
         importFile: importFn,
+        readCacheFn: options?.readSourceCache,
+        writeCacheFn: options?.writeSourceCache,
+        onNodeUpdated: (updatedId, patch) => {
+          flushedPatches.set(updatedId, patch);
+        },
       }).catch(() => new Map<string, string>());
       if (flushedImports.size > 0) {
         effectiveNodes = effectiveNodes.map(node => {
           const relativePath = flushedImports.get(node.id);
           if (!relativePath) return node;
+          const fullPatch = flushedPatches.get(node.id);
           return {
             ...node,
             data: {
@@ -109,6 +130,7 @@ export async function prepareResearchSubmission(
               workspacePath: relativePath,
               workspacePathStatus: 'matched',
               workspacePathCandidates: [relativePath],
+              ...(fullPatch ?? {}),
             },
           };
         });
@@ -124,33 +146,65 @@ export async function prepareResearchSubmission(
           .filter(Boolean),
       )];
       if (pathsToProbe.length > 0) {
-        const statRes = await statFn(workspaceId, pathsToProbe, { includeHash: false }).catch(() => null);
+        const statRes = await statFn(workspaceId, pathsToProbe, { includeHash: true }).catch(() => null);
         if (statRes?.ok && Array.isArray(statRes.items)) {
-          const existsByPath = new Map(statRes.items.map(item => [item.path, item.exists]));
+          const statByPath = new Map(statRes.items.map(item => [item.path, item]));
           effectiveNodes = effectiveNodes.map(node => {
             if (!targetIdSet.has(node.id) || node.data.archived || node.data.kind !== 'file') return node;
             const wsPath = typeof node.data.workspacePath === 'string' ? node.data.workspacePath.trim() : '';
-            if (!wsPath || !existsByPath.has(wsPath)) return node;
-            const exists = existsByPath.get(wsPath);
-            if (exists === false && node.data.workspacePathStatus !== 'missing') {
-              return {
-                ...node,
-                data: {
-                  ...node.data,
-                  workspacePathStatus: 'missing',
-                },
-              };
+            const stat = wsPath ? statByPath.get(wsPath) : undefined;
+            if (!stat) return node;
+            if (stat.exists === false) {
+              return node.data.workspacePathStatus === 'missing'
+                ? node
+                : { ...node, data: { ...node.data, workspacePathStatus: 'missing' } };
             }
-            if (exists === true && node.data.workspacePathStatus === 'missing') {
-              return {
-                ...node,
-                data: {
-                  ...node.data,
-                  workspacePathStatus: 'matched',
-                },
-              };
+            const prevVersion = typeof node.data.fileVersion === 'string' ? node.data.fileVersion.trim() : undefined;
+            const prevIsSha = isValidSha256Hex(prevVersion);
+            const statSha = typeof stat.sha256 === 'string' && stat.sha256.trim() ? stat.sha256.trim() : undefined;
+            const statFp = typeof stat.fingerprint === 'string' && stat.fingerprint.trim() ? stat.fingerprint.trim() : undefined;
+            const nextVersion = statSha ?? (!prevIsSha ? statFp : undefined);
+            const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;
+            const existingCache = node.data.companionCachePath ?? preview?.companionCachePath;
+            const versionDrifted = Boolean(
+              (nextVersion && prevVersion && nextVersion !== prevVersion)
+              || (typeof stat.size === 'number' && typeof preview?.size === 'number' && stat.size !== preview.size)
+              || (statSha && isValidSha256Hex(statSha) && existingCache && !existingCache.toLowerCase().includes(statSha.toLowerCase())),
+            );
+            if (versionDrifted) {
+              driftedNodeIds.add(node.id);
             }
-            return node;
+            const nextData: WorkbenchNode['data'] = { ...node.data };
+            let changed = false;
+            if (node.data.workspacePathStatus === 'missing') {
+              nextData.workspacePathStatus = 'matched';
+              changed = true;
+            }
+            if (nextVersion && nextVersion !== prevVersion) {
+              nextData.fileVersion = nextVersion;
+              changed = true;
+            }
+            if (versionDrifted && nextData.companionCachePath !== undefined) {
+              nextData.companionCachePath = undefined;
+              changed = true;
+            }
+            if (
+              preview
+              && (
+                versionDrifted
+                || (nextVersion && nextVersion !== preview.fileVersion)
+                || (typeof stat.size === 'number' && stat.size !== preview.size)
+              )
+            ) {
+              nextData.materialPreview = {
+                ...preview,
+                ...(typeof stat.size === 'number' ? { size: stat.size } : {}),
+                ...(nextVersion ? { fileVersion: nextVersion } : {}),
+                ...(versionDrifted ? { companionCachePath: undefined } : {}),
+              };
+              changed = true;
+            }
+            return changed ? { ...node, data: nextData } : node;
           });
         }
       }
@@ -161,6 +215,28 @@ export async function prepareResearchSubmission(
   const gateReport = inspectReferenceSourcesForSubmission(effectiveNodes, sourceIds, { workspaceId });
   if (gateReport.hasBlocking) {
     throw new ReferenceSourceGateError(gateReport.blocking);
+  }
+
+  // Lazily hydrate lightweight format skeletons & OOXML companion .md caches when missing or drifted on disk.
+  if (workspaceId && sourceIds.length > 0) {
+    const hydratedList: WorkbenchNode[] = [];
+    for (const node of effectiveNodes) {
+      if (
+        targetIdSet.has(node.id)
+        && needsWorkspaceSkeletonHydration(node, { drifted: driftedNodeIds.has(node.id) })
+      ) {
+        const hydrated = await hydrateNodeSkeletonForSubmission(node, workspaceId, {
+          drifted: driftedNodeIds.has(node.id),
+          readWorkspaceBytesFn: options?.readWorkspaceBytes,
+          readCacheFn: options?.readSourceCache,
+          writeCacheFn: options?.writeSourceCache,
+        }).catch(() => node);
+        hydratedList.push(hydrated);
+      } else {
+        hydratedList.push(node);
+      }
+    }
+    effectiveNodes = hydratedList;
   }
 
   const materials = await snapshotResearchMaterials(effectiveNodes, sourceIds, { workspaceId });

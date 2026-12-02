@@ -338,8 +338,8 @@ export interface SourceReaderPluginContext {
   onRefreshMetadata: (patch: Partial<MaterialReferenceMetadata>) => void;
   /** Promote a folder child file into a standalone canvas Reference Source card. */
   onDetachFolderEntry?: (entry: MaterialEntry) => void;
-  /** Open current source (or folder entry) with the system default application. */
-  onOpenSystemApp: (entry?: MaterialEntry) => Promise<void>;
+  /** Open current source (or folder entry) with the system default application (omitted in read-only/archived views). */
+  onOpenSystemApp?: (entry?: MaterialEntry) => Promise<void>;
   /** Report an unrecoverable parse/encryption/corruption failure for unified honest degradation. */
   onReportDegradation?: (failure: SourceReaderDegradationReport) => void;
   /** Create a cross-format text Source Excerpt card from a user selection in the reader. */

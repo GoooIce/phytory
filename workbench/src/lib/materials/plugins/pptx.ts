@@ -4,7 +4,8 @@ import { readResearchFileReference } from '../../research-file.ts';
 import { formatDshFileMention } from '../mention.ts';
 import { syncCompanionMarkdownCache } from '../ooxml-cache.ts';
 import { classifyOoxmlError } from '../ooxml-zip.ts';
-import { formatPageRangesCompact, parsePptx, renderPptxToMarkdown } from '../pptx-parser.ts';
+import { formatPageRangesCompact } from '../page-ranges.ts';
+import { parsePptx, renderPptxToMarkdown } from '../pptx-parser.ts';
 import type {
   MaterialCandidate,
   MaterialFormattedReference,

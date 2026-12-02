@@ -3,7 +3,6 @@ import {
   Fragment,
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -305,7 +304,8 @@ function readLineRange(container: HTMLElement, sel: Selection): { startLine?: nu
 }
 
 export function HtmlPreviewView(props: MaterialPreviewProps) {
-  const { node, entry, readOnly, readerContext } = props;
+  const { node, entry, readOnly: readOnlyProp, readerContext } = props;
+  const readOnly = Boolean(readOnlyProp || node.data.archived);
   const workspaceId = props.workspaceId ?? readerContext?.workspaceId;
   const desc = resolveSourceTargetDescriptor({ node, entry, workspaceId });
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -313,6 +313,7 @@ export function HtmlPreviewView(props: MaterialPreviewProps) {
   const rememberedMode = normalizeViewMode(readerContext?.readerMemory?.viewMode);
   const [viewMode, setViewMode] = useState<HtmlReaderViewMode>(rememberedMode);
   const [rawSource, setRawSource] = useState<string | null>(null);
+  const [sanitizedDoc, setSanitizedDoc] = useState<SanitizedHtmlDocument | null>(null);
   const [encoding, setEncoding] = useState<string | undefined>(undefined);
   const [truncated, setTruncated] = useState(false);
   const [loadFailure, setLoadFailure] = useState<{ code: SourceLoadErrorCode; message: string } | null>(null);
@@ -354,6 +355,7 @@ export function HtmlPreviewView(props: MaterialPreviewProps) {
   useEffect(() => {
     let disposed = false;
     setRawSource(null);
+    setSanitizedDoc(null);
     setLoadFailure(null);
     setSelectionCapture(null);
 
@@ -377,11 +379,12 @@ export function HtmlPreviewView(props: MaterialPreviewProps) {
         });
         return;
       }
+      const doc = sanitizeHtmlToDocument(decoded.text);
       setRawSource(decoded.text);
+      setSanitizedDoc(doc);
       setEncoding(decoded.isUtf8 ? undefined : decoded.encoding);
       setTruncated(decoded.truncated);
 
-      const doc = sanitizeHtmlToDocument(decoded.text);
       const lineCount = countLinesInText(decoded.text);
       readerContextRef.current?.onRefreshMetadata({
         fileVersion: loaded.fileVersion,
@@ -398,11 +401,6 @@ export function HtmlPreviewView(props: MaterialPreviewProps) {
     return () => { disposed = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadKey, workspaceId]);
-
-  const sanitizedDoc = useMemo<SanitizedHtmlDocument | null>(
-    () => (rawSource !== null ? sanitizeHtmlToDocument(rawSource) : null),
-    [rawSource],
-  );
 
   useEffect(() => {
     if (!activeAnchor || rawSource === null || !containerRef.current) return;
@@ -450,7 +448,8 @@ export function HtmlPreviewView(props: MaterialPreviewProps) {
     setSelectionCapture({ text, anchor });
   };
 
-  const canOpenBrowser = Boolean(readerContext?.onOpenSystemApp && ((workspaceId && desc.hasWorkspacePath) || desc.handleId));
+  const canOpenSystemApp = !readOnly && Boolean(readerContext?.onOpenSystemApp);
+  const canOpenBrowser = canOpenSystemApp && Boolean((workspaceId && desc.hasWorkspacePath) || desc.handleId);
 
   if (loadFailure && rawSource === null) {
     return (
@@ -461,9 +460,9 @@ export function HtmlPreviewView(props: MaterialPreviewProps) {
         code={loadFailure.code}
         reason={loadFailure.message}
         resolvedPath={desc.hasWorkspacePath ? desc.resolvedPath : undefined}
-        canOpenSystemApp={Boolean(readerContext?.onOpenSystemApp)}
+        canOpenSystemApp={canOpenSystemApp}
         handleId={desc.handleId}
-        onOpenSystemApp={() => readerContext?.onOpenSystemApp(entry)}
+        onOpenSystemApp={canOpenSystemApp ? () => readerContext?.onOpenSystemApp?.(entry) : undefined}
         onRetry={() => setRetryNonce((n) => n + 1)}
       />
     );
@@ -540,7 +539,7 @@ export function HtmlPreviewView(props: MaterialPreviewProps) {
               disabled={openingBrowser}
               onClick={(event) => {
                 event.stopPropagation();
-                if (!readerContext?.onOpenSystemApp || openingBrowser) return;
+                if (readOnly || !readerContext?.onOpenSystemApp || openingBrowser) return;
                 setOpeningBrowser(true);
                 void readerContext.onOpenSystemApp(entry).finally(() => setOpeningBrowser(false));
               }}

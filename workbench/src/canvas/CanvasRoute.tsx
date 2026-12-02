@@ -401,11 +401,17 @@ function CanvasSurface() {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const [canvasRoot, setCanvasRoot] = useState<ShadowRoot | Document | null>(null);
+  const resolvePortalRoot = useCallback((node: HTMLDivElement | null): ShadowRoot | Document | null => {
+    const raw = node?.getRootNode();
+    if (typeof ShadowRoot !== 'undefined' && raw instanceof ShadowRoot) return raw;
+    if (typeof Document !== 'undefined' && raw instanceof Document) return raw;
+    return null;
+  }, []);
   const setCanvasNode = useCallback((node: HTMLDivElement | null) => {
     canvasRef.current = node;
-    const next = (node?.getRootNode() as ShadowRoot | Document | null) ?? null;
+    const next = resolvePortalRoot(node);
     setCanvasRoot((prev) => (prev === next ? prev : next));
-  }, []);
+  }, [resolvePortalRoot]);
   const bodyRef = useRef<HTMLDivElement>(null);
   const measuredSizesRef = useRef<Map<string, { width: number; height: number }>>(new Map());
   const liveTierRef = useRef<ZoomTier>(tier);
@@ -448,16 +454,20 @@ function CanvasSurface() {
   const [composerEntry, setComposerEntry] = useState<CanvasComposerEntry | null>(null);
   const [importPrompt, setImportPrompt] = useState<{ position: { x: number; y: number } } | null>(null);
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
+  const [stageBoundaryConfirm, setStageBoundaryConfirm] = useState<{
+    need: ExternalImportConfirmationNeed;
+    resolve: (confirmed: boolean) => void;
+  } | null>(null);
   const sourceReader = useWorkbench((state) => state.sourceReader);
+  const relocateSourceNodeId = useWorkbench((state) => state.relocateSourceNodeId);
   const openSourceReader = useWorkbench((state) => state.openSourceReader);
   const closeSourceReader = useWorkbench((state) => state.closeSourceReader);
   const setSourceReaderMode = useWorkbench((state) => state.setSourceReaderMode);
   const clearSourceReaderHighlight = useWorkbench((state) => state.clearSourceReaderHighlight);
   useLayoutEffect(() => {
-    if (!importPrompt && !quickSearchOpen && !sourceReader) return;
-    const next = (canvasRef.current?.getRootNode() as ShadowRoot | Document | null) ?? null;
+    const next = resolvePortalRoot(canvasRef.current);
     if (next) setCanvasRoot((prev) => (prev === next ? prev : next));
-  }, [importPrompt, quickSearchOpen, sourceReader]);
+  }, [ready, importPrompt, quickSearchOpen, sourceReader, stageBoundaryConfirm, relocateSourceNodeId, resolvePortalRoot]);
   const [fileDragOver, setFileDragOver] = useState(false);
   const [lineageActive, setLineageActive] = useState(false);
   const [expandedFoldIds, setExpandedFoldIds] = useState<Set<string>>(() => new Set());
@@ -721,7 +731,7 @@ function CanvasSurface() {
               useWorkbench.getState().notify('success', `已将 ${flushed.size} 份导入副本同步至工作区，@path 已生效`);
             }
           }).catch(() => {}).finally(() => {
-            void probeWorkspaceReferencePaths(projectId, nextWsId).catch(() => {});
+            void probeWorkspaceReferencePaths(projectId, nextWsId, { includeHash: true }).catch(() => {});
           });
         }
       }
@@ -774,11 +784,49 @@ function CanvasSurface() {
     };
   }, [source, phytoryWorkspaceId, applyPhytorySnapshot]);
 
-  // Batch-probe bound workspace Reference Source paths on canvas load / workspace binding switch.
+  const attemptedAutoFlushRef = useRef<Set<string>>(new Set());
+  const lingeringLocalPreviewKey = useMemo(() => (
+    nodes
+      .filter((n) => (
+        !n.data.archived
+        && n.data.kind === 'file'
+        && n.data.sourceOrigin === 'local-preview'
+        && !(typeof n.data.workspacePath === 'string' && n.data.workspacePath.trim())
+      ))
+      .map((n) => n.id)
+      .sort()
+      .join(',')
+  ), [nodes]);
+
+  // Auto-flush lingering local-preview copies when canvas loads or inherits an effective bound workspace,
+  // then batch-probe bound workspace Reference Source paths with real sha256 verification.
   useEffect(() => {
     if (!ready || readOnly || source !== 'project' || !projectId || !phytoryWorkspaceId) return;
-    void probeWorkspaceReferencePaths(projectId, phytoryWorkspaceId).catch(() => {});
-  }, [ready, readOnly, source, projectId, phytoryWorkspaceId]);
+    let cancelled = false;
+    const pendingIds = lingeringLocalPreviewKey
+      ? lingeringLocalPreviewKey.split(',').filter(Boolean)
+      : [];
+    const unattempted = pendingIds.filter(
+      (id) => !attemptedAutoFlushRef.current.has(`${projectId}:${phytoryWorkspaceId}:${id}`),
+    );
+    if (unattempted.length > 0) {
+      for (const id of unattempted) {
+        attemptedAutoFlushRef.current.add(`${projectId}:${phytoryWorkspaceId}:${id}`);
+      }
+      void flushPendingImportedCopiesForProject(projectId, phytoryWorkspaceId).then((flushed) => {
+        if (!cancelled && flushed.size > 0) {
+          useWorkbench.getState().notify('success', `已将 ${flushed.size} 份导入副本同步至工作区，@path 已生效`);
+        }
+      }).catch(() => {}).finally(() => {
+        if (!cancelled) {
+          void probeWorkspaceReferencePaths(projectId, phytoryWorkspaceId, { includeHash: true }).catch(() => {});
+        }
+      });
+      return () => { cancelled = true; };
+    }
+    void probeWorkspaceReferencePaths(projectId, phytoryWorkspaceId, { includeHash: true }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [ready, readOnly, source, projectId, phytoryWorkspaceId, lingeringLocalPreviewKey]);
 
   const spotlight = useMemo(() => computeSpotlightDimmed({
     nodes,
@@ -1321,11 +1369,6 @@ function CanvasSurface() {
       window.removeEventListener('blur', onBlur);
     };
   }, [radialWheelOpen, closeRadialWheel, contextMenuGuard, executeRadialAction, setRadialWheelState, suppressNextPaneClick]);
-
-  const [stageBoundaryConfirm, setStageBoundaryConfirm] = useState<{
-    need: ExternalImportConfirmationNeed;
-    resolve: (confirmed: boolean) => void;
-  } | null>(null);
 
   const handleStageFileDrop = useCallback(async (captured: CapturedDropData, clientX: number, clientY: number) => {
     if ((captured.items.length === 0 && captured.files.length === 0) || readOnly || presentation) return;

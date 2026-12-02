@@ -133,13 +133,20 @@ export function formatPageRangesText(ranges: readonly MaterialPageRange[] | unde
 }
 
 /**
+ * Format ranges compactly with Chinese list punctuation (e.g. `"1、3–5、8"`).
+ */
+export function formatPageRangesCompact(ranges: readonly MaterialPageRange[] | undefined): string {
+  const normalized = normalizePageRanges(ranges);
+  if (normalized.length === 0) return '';
+  return normalized.map(r => (r.end > r.start ? `${r.start}–${r.end}` : `${r.start}`)).join('、');
+}
+
+/**
  * Format ranges as a human-readable Chinese label (e.g. `"第 1、3–5 页"`).
  */
 export function formatPageRangesSummary(ranges: readonly MaterialPageRange[] | undefined): string | null {
-  const normalized = normalizePageRanges(ranges);
-  if (normalized.length === 0) return null;
-  const parts = normalized.map(r => (r.end > r.start ? `${r.start}–${r.end}` : `${r.start}`));
-  return `第 ${parts.join('、')} 页`;
+  const compact = formatPageRangesCompact(ranges);
+  return compact ? `第 ${compact} 页` : null;
 }
 
 export function isPageInRanges(
@@ -200,17 +207,16 @@ export function updateNodePageRanges(
   const state = useWorkbench.getState();
   if (state.readOnly || state.presentation) return [];
   const node = state.nodes.find(item => item.id === nodeId);
-  if (!node) return [];
+  if (!node || node.data.archived) return [];
 
   const clean = normalizePageRanges(nextRanges, options.maxPage);
   const mergeRange = (prev: MaterialStructuralRange | undefined): MaterialStructuralRange | undefined => {
     if (clean.length > 0) {
       return { ...(prev ?? {}), pageRanges: clean };
     }
-    if (prev?.activeSheet) {
-      return { activeSheet: prev.activeSheet };
-    }
-    return undefined;
+    if (!prev) return undefined;
+    const { pageRanges: _omitted, ...rest } = prev as MaterialStructuralRange & Record<string, unknown>;
+    return Object.keys(rest).length > 0 ? (rest as MaterialStructuralRange) : undefined;
   };
 
   if (options.entryId && Array.isArray(node.data.entries)) {

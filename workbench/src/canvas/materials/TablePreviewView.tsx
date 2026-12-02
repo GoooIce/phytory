@@ -38,7 +38,8 @@ interface ParsedTableState {
 }
 
 export function TablePreviewView(props: MaterialPreviewProps) {
-  const { nodeId, node, entry, readOnly, readerContext } = props;
+  const { nodeId, node, entry, readOnly: readOnlyProp, readerContext } = props;
+  const readOnly = Boolean(readOnlyProp || node.data.archived);
   const workspaceId = props.workspaceId ?? readerContext?.workspaceId;
   const updateNodeData = useWorkbench((state) => state.updateNodeData);
   const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;
@@ -355,6 +356,11 @@ export function TablePreviewView(props: MaterialPreviewProps) {
     : (parsedState?.encoding ?? entry?.encoding ?? node.data.encoding ?? preview?.encoding);
   const encodingLabel = formatEncodingDisplayLabel(rawEncoding);
 
+  const canOpenSystemApp = !readOnly && Boolean(readerContext?.onOpenSystemApp);
+  const handleOpenSystemApp = canOpenSystemApp
+    ? () => readerContext?.onOpenSystemApp?.(entry)
+    : undefined;
+
   if (isLegacy) {
     return (
       <SourceDegradationCard
@@ -364,9 +370,9 @@ export function TablePreviewView(props: MaterialPreviewProps) {
         code="legacy-binary"
         legacyFormat="xls"
         resolvedPath={desc.hasWorkspacePath ? desc.resolvedPath : undefined}
-        canOpenSystemApp={Boolean(readerContext?.onOpenSystemApp)}
+        canOpenSystemApp={canOpenSystemApp}
         handleId={handleId}
-        onOpenSystemApp={() => readerContext?.onOpenSystemApp(entry)}
+        onOpenSystemApp={handleOpenSystemApp}
       />
     );
   }
@@ -381,9 +387,9 @@ export function TablePreviewView(props: MaterialPreviewProps) {
         code={parsedState?.errorCode ?? classifyTableError(effectiveError)}
         reason={effectiveError}
         resolvedPath={desc.hasWorkspacePath ? desc.resolvedPath : undefined}
-        canOpenSystemApp={Boolean(readerContext?.onOpenSystemApp)}
+        canOpenSystemApp={canOpenSystemApp}
         handleId={handleId}
-        onOpenSystemApp={() => readerContext?.onOpenSystemApp(entry)}
+        onOpenSystemApp={handleOpenSystemApp}
         onRetry={() => {
           setParsedState(null);
           setRetryNonce((n) => n + 1);

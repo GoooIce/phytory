@@ -3270,6 +3270,28 @@
   .wb-retrieve-error {
     @apply m-0 text-[12px] text-status-danger;
   }
+
+  .wb-research-pdf-modal {
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    @apply fixed inset-0 z-[75] flex items-center justify-center bg-ink/35 p-5 backdrop-blur-[2px];
+  }
+
+  .wb-research-pdf-panel {
+    @apply flex max-h-[85vh] w-[min(640px,calc(100vw-32px))] flex-col gap-3 overflow-y-auto rounded-[var(--radius-shell)] border border-line-strong bg-paper p-4 text-ink shadow-[0_18px_56px_rgba(24,24,27,0.22)];
+  }
+
+  .wb-research-pdf-controls {
+    @apply flex items-center justify-between gap-3 border-b border-line pb-2.5 text-[13.5px] font-semibold text-ink;
+  }
+
+  .wb-research-pdf-note {
+    @apply m-0 text-[12.5px] leading-relaxed text-ink-muted;
+  }
+}
+
+.wb-root.wb-research-pdf-modal {
+  background: rgba(24, 24, 27, 0.36);
 }
 
 @media (prefers-reduced-motion: reduce) {

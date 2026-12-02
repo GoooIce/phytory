@@ -2,15 +2,19 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { CanvasMaterialPreview } from '../../lib/canvas-material-import.ts';
 import { syncCompanionMarkdownCache } from '../../lib/materials/ooxml-cache.ts';
 import { classifyOoxmlError } from '../../lib/materials/ooxml-zip.ts';
-import { isLegacyPptFile } from '../../lib/materials/plugins/pptx.ts';
 import {
   formatPageRangesCompact,
+  formatPageRangesText,
   isPageInRanges,
   normalizePageRanges,
   parsePageRangesInput,
+  togglePageInRanges,
+  updateNodePageRanges,
+} from '../../lib/materials/page-ranges.ts';
+import { isLegacyPptFile } from '../../lib/materials/plugins/pptx.ts';
+import {
   parsePptx,
   renderPptxToMarkdown,
-  togglePageInRanges,
   type ParsedPptxDocument,
   type ParsedPptxSlide,
 } from '../../lib/materials/pptx-parser.ts';
@@ -26,7 +30,6 @@ import type {
   SourceHighlightTarget,
 } from '../../lib/materials/types.ts';
 import { sha256Hex } from '../../lib/materials/workspace-reference.ts';
-import { useWorkbench } from '../../store.ts';
 import { SourceDegradationCard } from './SourceDegradationCard.tsx';
 
 function slideMatchesBlockHighlight(
@@ -184,7 +187,7 @@ export function PptxDeckBody({
       {deck.outline.length > 0 ? (
         <nav className="wb-pptx-outline" data-pptx-outline="" aria-label="幻灯片目录">
           {deck.slides.map((slide) => {
-            const selected = isPageInRanges(pageRanges, slide.slideNumber);
+            const selected = isPageInRanges(slide.slideNumber, pageRanges);
             return (
               <button
                 key={slide.slideNumber}
@@ -206,7 +209,7 @@ export function PptxDeckBody({
 
       <div className="wb-pptx-slides" data-pptx-slides="">
         {deck.slides.map((slide) => {
-          const isSelected = isPageInRanges(pageRanges, slide.slideNumber);
+          const isSelected = isPageInRanges(slide.slideNumber, pageRanges);
           const isTargetSlide = highlightAnchor?.slideNumber === slide.slideNumber;
           const anyInnerMatched = isTargetSlide && (
             slide.body.some((item) => slideMatchesBlockHighlight(slide, item.blockIndex, item.text, highlightAnchor))
@@ -364,9 +367,9 @@ function resolvePptxAnchorFromSelection(container: HTMLElement, anchorNode: Node
 }
 
 export function PptxPreviewView(props: MaterialPreviewProps) {
-  const { nodeId, node, entry, readOnly, readerContext } = props;
+  const { nodeId, node, entry, readOnly: readOnlyProp, readerContext } = props;
+  const readOnly = Boolean(readOnlyProp || node.data.archived);
   const workspaceId = props.workspaceId ?? readerContext?.workspaceId;
-  const updateNodeData = useWorkbench((state) => state.updateNodeData);
   const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;
   const desc = resolveSourceTargetDescriptor({ node, entry, workspaceId });
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -377,8 +380,8 @@ export function PptxPreviewView(props: MaterialPreviewProps) {
     (entry ? entry.legacyFormat === 'ppt' : preview?.legacyFormat === 'ppt')
     || isLegacyPptFile(title, mimeType),
   );
-  const canSelectRange = !entry;
-  const pageRanges = normalizePageRanges(!entry ? node.data.structuralRange?.pageRanges : undefined);
+  const canSelectRange = !isLegacy;
+  const pageRanges = normalizePageRanges(entry ? entry.structuralRange?.pageRanges : node.data.structuralRange?.pageRanges);
 
   const [deck, setDeck] = useState<ParsedPptxDocument | null>(null);
   const [imageUrlMap, setImageUrlMap] = useState<Map<string, string>>(() => new Map());
@@ -387,7 +390,7 @@ export function PptxPreviewView(props: MaterialPreviewProps) {
   );
   const [loadFailure, setLoadFailure] = useState<{ code: SourceLoadErrorCode; message: string } | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
-  const [rangeDraft, setRangeDraft] = useState(() => formatPageRangesCompact(pageRanges).replaceAll('–', '-').replaceAll('、', ', '));
+  const [rangeDraft, setRangeDraft] = useState(() => formatPageRangesText(pageRanges));
   const [rangeError, setRangeError] = useState<string | null>(null);
   const [selectionCapture, setSelectionCapture] = useState<{ text: string; anchor: SourceExcerptAnchor } | null>(null);
 
@@ -400,11 +403,11 @@ export function PptxPreviewView(props: MaterialPreviewProps) {
     readerContextRef.current = readerContext;
   });
 
-  const rangeSyncKey = formatPageRangesCompact(pageRanges);
+  const rangeSyncKey = formatPageRangesText(pageRanges);
   useEffect(() => {
-    setRangeDraft(rangeSyncKey.replaceAll('–', '-').replaceAll('、', ', '));
+    setRangeDraft(rangeSyncKey);
     setRangeError(null);
-  }, [rangeSyncKey, nodeId]);
+  }, [rangeSyncKey, nodeId, entry?.id]);
 
   const loadKey = `${nodeId}:${entry?.id ?? ''}:${desc.resolvedPath}:${desc.handleId ?? ''}:${workspaceId ?? ''}:${retryNonce}`;
 
@@ -453,8 +456,8 @@ export function PptxPreviewView(props: MaterialPreviewProps) {
           ...(parsed.outline.length > 0 ? { outline: parsed.outline } : {}),
         });
 
-        // Sync read-only companion Markdown (including Speaker Notes) in background.
-        if (workspaceId) {
+        // Sync read-only companion Markdown (including Speaker Notes) only in editable views.
+        if (!readOnly && workspaceId) {
           const markdown = renderPptxToMarkdown(parsed, title);
           const cacheRes = await syncCompanionMarkdownCache({
             workspaceId,
@@ -485,7 +488,7 @@ export function PptxPreviewView(props: MaterialPreviewProps) {
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loadKey, isLegacy, workspaceId]);
+  }, [loadKey, isLegacy, workspaceId, readOnly]);
 
   const highlight: SourceHighlightTarget | null = props.sourceHighlight ?? readerContext?.sourceHighlight ?? null;
   const activeAnchor = highlight && (!highlight.entryId || highlight.entryId === entry?.id)
@@ -505,20 +508,16 @@ export function PptxPreviewView(props: MaterialPreviewProps) {
 
   const commitPageRanges = (nextRanges: MaterialPageRange[]) => {
     if (readOnly || !canSelectRange) return;
-    const normalized = normalizePageRanges(nextRanges, deck?.slideCount);
-    const existing = node.data.structuralRange;
-    const nextStructuralRange = normalized.length > 0
-      ? { ...(existing ?? {}), pageRanges: normalized }
-      : existing?.activeSheet
-        ? { activeSheet: existing.activeSheet }
-        : undefined;
-    updateNodeData(nodeId, { structuralRange: nextStructuralRange });
+    updateNodePageRanges(nodeId, nextRanges, {
+      ...(entry ? { entryId: entry.id } : {}),
+      ...(deck?.slideCount ? { maxPage: deck.slideCount } : {}),
+    });
   };
 
   const handleApplyRangeDraft = () => {
-    if (!deck) return;
+    if (!deck || readOnly) return;
     const parsed = parsePageRangesInput(rangeDraft, deck.slideCount);
-    if (parsed.error) {
+    if (!parsed.ok) {
       setRangeError(parsed.error);
       return;
     }
@@ -527,8 +526,9 @@ export function PptxPreviewView(props: MaterialPreviewProps) {
   };
 
   const handleToggleSlideRange = (slideNumber: number) => {
+    if (readOnly) return;
     setRangeError(null);
-    commitPageRanges(togglePageInRanges(pageRanges, slideNumber, deck?.slideCount));
+    commitPageRanges(togglePageInRanges(slideNumber, pageRanges, deck?.slideCount));
   };
 
   const handleJumpSlide = (slideNumber: number) => {
@@ -570,6 +570,11 @@ export function PptxPreviewView(props: MaterialPreviewProps) {
     setSelectionCapture({ text, anchor });
   };
 
+  const canOpenSystemApp = !readOnly && Boolean(readerContext?.onOpenSystemApp);
+  const handleOpenSystemApp = canOpenSystemApp
+    ? () => readerContext?.onOpenSystemApp?.(entry)
+    : undefined;
+
   if (isLegacy) {
     return (
       <SourceDegradationCard
@@ -579,9 +584,9 @@ export function PptxPreviewView(props: MaterialPreviewProps) {
         code="legacy-binary"
         legacyFormat="ppt"
         resolvedPath={desc.hasWorkspacePath ? desc.resolvedPath : undefined}
-        canOpenSystemApp={Boolean(readerContext?.onOpenSystemApp)}
+        canOpenSystemApp={canOpenSystemApp}
         handleId={desc.handleId}
-        onOpenSystemApp={() => readerContext?.onOpenSystemApp(entry)}
+        onOpenSystemApp={handleOpenSystemApp}
       />
     );
   }
@@ -595,9 +600,9 @@ export function PptxPreviewView(props: MaterialPreviewProps) {
         code={loadFailure.code}
         reason={loadFailure.message}
         resolvedPath={desc.hasWorkspacePath ? desc.resolvedPath : undefined}
-        canOpenSystemApp={Boolean(readerContext?.onOpenSystemApp)}
+        canOpenSystemApp={canOpenSystemApp}
         handleId={desc.handleId}
-        onOpenSystemApp={() => readerContext?.onOpenSystemApp(entry)}
+        onOpenSystemApp={handleOpenSystemApp}
         onRetry={() => setRetryNonce((n) => n + 1)}
       />
     );

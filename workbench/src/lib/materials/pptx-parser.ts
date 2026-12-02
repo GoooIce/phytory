@@ -11,7 +11,7 @@ import {
   type OoxmlRelationship,
   type XmlNode,
 } from './ooxml-zip.ts';
-import type { MaterialOutlineItem, MaterialPageRange } from './types.ts';
+import type { MaterialOutlineItem } from './types.ts';
 
 const MAX_SLIDES = 500;
 const MAX_SINGLE_IMAGE_BYTES = 16 * 1024 * 1024;
@@ -64,101 +64,6 @@ export interface ParsedPptxDocument {
   tableCount: number;
   imageCount: number;
   warnings: string[];
-}
-
-export function normalizePageRanges(
-  ranges: readonly MaterialPageRange[] | undefined,
-  maxPage?: number,
-): MaterialPageRange[] {
-  if (!Array.isArray(ranges) || ranges.length === 0) return [];
-  const cap = typeof maxPage === 'number' && Number.isFinite(maxPage) && maxPage >= 1
-    ? Math.floor(maxPage)
-    : undefined;
-  const cleaned: MaterialPageRange[] = [];
-  for (const item of ranges) {
-    if (!item || !Number.isFinite(item.start) || !Number.isFinite(item.end)) continue;
-    let start = Math.max(1, Math.floor(Math.min(item.start, item.end)));
-    let end = Math.max(1, Math.floor(Math.max(item.start, item.end)));
-    if (cap !== undefined) {
-      if (start > cap) continue;
-      end = Math.min(end, cap);
-    }
-    cleaned.push({ start, end });
-  }
-  if (cleaned.length === 0) return [];
-  cleaned.sort((a, b) => (a.start !== b.start ? a.start - b.start : a.end - b.end));
-  const merged: MaterialPageRange[] = [cleaned[0]];
-  for (let i = 1; i < cleaned.length; i += 1) {
-    const prev = merged[merged.length - 1];
-    const curr = cleaned[i];
-    if (curr.start <= prev.end + 1) {
-      prev.end = Math.max(prev.end, curr.end);
-    } else {
-      merged.push({ ...curr });
-    }
-  }
-  return merged;
-}
-
-export function parsePageRangesInput(
-  raw: string,
-  maxPage: number,
-): { ranges: MaterialPageRange[]; error?: string } {
-  const trimmed = raw.trim();
-  if (!trimmed) return { ranges: [] };
-  const cap = Math.max(1, Math.floor(maxPage));
-  const tokens = trimmed.split(/[,，、;\s]+/).filter(Boolean);
-  const ranges: MaterialPageRange[] = [];
-  for (const token of tokens) {
-    const match = /^(\d+)(?:\s*[-–—~]\s*(\d+))?$/.exec(token);
-    if (!match) {
-      return { ranges: [], error: `页码格式无效：「${token}」，示例：1-3, 5` };
-    }
-    const a = Number.parseInt(match[1], 10);
-    const b = match[2] ? Number.parseInt(match[2], 10) : a;
-    if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b) || a < 1 || b < 1 || a > cap || b > cap) {
-      return { ranges: [], error: `页码超出范围（共 ${cap} 页）：${token}` };
-    }
-    ranges.push({ start: Math.min(a, b), end: Math.max(a, b) });
-  }
-  return { ranges: normalizePageRanges(ranges, cap) };
-}
-
-export function isPageInRanges(
-  ranges: readonly MaterialPageRange[] | undefined,
-  page: number,
-): boolean {
-  if (!Array.isArray(ranges) || ranges.length === 0) return false;
-  return ranges.some((r) => page >= r.start && page <= r.end);
-}
-
-export function togglePageInRanges(
-  ranges: readonly MaterialPageRange[] | undefined,
-  page: number,
-  maxPage?: number,
-): MaterialPageRange[] {
-  const target = Math.floor(page);
-  if (!Number.isSafeInteger(target) || target < 1) return normalizePageRanges(ranges, maxPage);
-  const current = normalizePageRanges(ranges, maxPage);
-  if (!isPageInRanges(current, target)) {
-    return normalizePageRanges([...current, { start: target, end: target }], maxPage);
-  }
-  const next: MaterialPageRange[] = [];
-  for (const r of current) {
-    if (target < r.start || target > r.end) {
-      next.push(r);
-    } else {
-      if (r.start < target) next.push({ start: r.start, end: target - 1 });
-      if (r.end > target) next.push({ start: target + 1, end: r.end });
-    }
-  }
-  return normalizePageRanges(next, maxPage);
-}
-
-export function formatPageRangesCompact(ranges: readonly MaterialPageRange[] | undefined): string {
-  const normalized = normalizePageRanges(ranges);
-  if (normalized.length === 0) return '';
-  return normalized.map((r) => (r.end > r.start ? `${r.start}–${r.end}` : `${r.start}`)).join('、');
 }
 
 function relsPathForPart(partPath: string): { relsPath: string; baseDir: string } {

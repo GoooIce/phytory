@@ -98,14 +98,14 @@ export function ImportBoundaryConfirmDialog({
       try { dialog.showModal(); } catch { dialog.setAttribute('open', ''); }
     }
     return () => { if (dialog.open) dialog.close(); };
-  }, [need]);
+  }, [need, root]);
 
-  if (!need || !root) return null;
-  const target = root instanceof Document ? root.body : root;
+  if (!need) return null;
 
-  return createPortal(
+  const dialogNode = (
     <dialog
       ref={dialogRef}
+      open={!root}
       className="wb-root wb-confirm nodrag nopan nowheel"
       aria-label="边界确认：外部导入确认"
       onCancel={(event) => {
@@ -117,9 +117,12 @@ export function ImportBoundaryConfirmDialog({
       }}
     >
       <ImportBoundaryConfirmView need={need} workspaceBound={workspaceBound} onDecision={onDecision} />
-    </dialog>,
-    target,
+    </dialog>
   );
+
+  if (!root) return dialogNode;
+  const target = root instanceof Document ? root.body : root;
+  return createPortal(dialogNode, target);
 }
 
 export interface CanvasImportDialogContentProps {

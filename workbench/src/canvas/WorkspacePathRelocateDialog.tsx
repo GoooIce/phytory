@@ -382,7 +382,7 @@ export function WorkspacePathRelocateDialog({
         dialog.close();
       }
     };
-  }, [open]);
+  }, [open, root]);
 
   if (!open || !node) return null;
 

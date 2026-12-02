@@ -27,7 +27,10 @@ import { convertExampleToLive, researchCanvasExample } from '../lib/research-can
 import { editResearchCanvasDraft, submitInlineCanvasDraft } from '../lib/research-canvas-send.ts';
 import { summarizeMaterialContext } from '../lib/materials/context-summary.ts';
 import { inspectReferenceSourcesForSubmission } from '../lib/materials/reference-submission-gate.ts';
-import { probeWorkspaceReferencePaths } from '../lib/materials/workspace-reference.ts';
+import {
+  flushPendingImportedCopiesForProject,
+  probeWorkspaceReferencePaths,
+} from '../lib/materials/workspace-reference.ts';
 import { inheritedCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
 import {
   applySlashSkillSelection,
@@ -216,7 +219,8 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
   const agentModel = useWorkbench(state => state.agentModel);
   const selected = useWorkbench(state => state.selectedId === nodeId);
   const focusNonce = useWorkbench(state => state.focusRequest?.id === nodeId ? state.focusRequest.nonce : 0);
-  const readOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const storeReadOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const readOnly = storeReadOnly || Boolean(node?.data.archived);
   const view = useBranchSendState(state => projectId ? state.views[executionKey(projectId, nodeId)] : undefined);
   const input = useRef<HTMLTextAreaElement>(null);
   const composing = useRef(false);
@@ -243,6 +247,8 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
   const [knownWorkspacePaths, setKnownWorkspacePaths] = useState<Set<string>>(() => new Set());
   const [pinningPath, setPinningPath] = useState<string | null>(null);
   const [recheckingNodeId, setRecheckingNodeId] = useState<string | null>(null);
+  const [syncingLocalPreview, setSyncingLocalPreview] = useState(false);
+  const autoSyncAttemptedRef = useRef<Set<string>>(new Set());
   const slashMenuId = useId();
   const mentionMenuId = useId();
   const gateBannerId = useId();
@@ -443,6 +449,48 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
     setCursorPos(el.selectionStart ?? el.value.length);
   }, []);
 
+  const referenceGate = useMemo(
+    () => (draft
+      ? inspectReferenceSourcesForSubmission(nodes, draft.sourceNodeIds, {
+          edges,
+          requestId: nodeId,
+          workspaceId: skillWorkspaceId,
+        })
+      : { blocking: [], warnings: [], hasBlocking: false, hasWarnings: false }),
+    [draft, nodes, edges, nodeId, skillWorkspaceId],
+  );
+  const localPreviewGateKey = useMemo(
+    () => referenceGate.blocking
+      .filter((issue) => issue.reason === 'local-preview')
+      .map((issue) => issue.nodeId)
+      .sort()
+      .join(','),
+    [referenceGate.blocking],
+  );
+
+  // When a bound workspace already exists and wired local-preview copies are still pending flush,
+  // trigger automatic sync once per (project, workspace, pendingSet) so Send unblocks seamlessly.
+  useEffect(() => {
+    if (!eligible || readOnly || !projectId || !skillWorkspaceId || !localPreviewGateKey) return undefined;
+    const attemptKey = `${projectId}:${skillWorkspaceId}:${localPreviewGateKey}`;
+    if (autoSyncAttemptedRef.current.has(attemptKey)) return undefined;
+    autoSyncAttemptedRef.current.add(attemptKey);
+    let cancelled = false;
+    setSyncingLocalPreview(true);
+    void flushPendingImportedCopiesForProject(projectId, skillWorkspaceId)
+      .then((flushed) => {
+        if (!cancelled && flushed.size > 0) {
+          useWorkbench.getState().notify('success', `已将 ${flushed.size} 份导入副本同步至工作区，@path 已生效`);
+          setError(null);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setSyncingLocalPreview(false);
+      });
+    return () => { cancelled = true; };
+  }, [eligible, readOnly, projectId, skillWorkspaceId, localPreviewGateKey]);
+
   if (!node || !draft || !eligible || example?.completed || node.data.canvasExecution || node.data.researchDelivery) return null;
 
   const text = rawDraftText;
@@ -450,11 +498,6 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
     ? inspectCanvasDraft(draft, { projectId, requestId: nodeId, nodes, edges })
     : null;
   const upstreamStale = Boolean(draftInspection?.upstreamUpdated && draftInspection.blockingIssues.length === 0);
-  const referenceGate = inspectReferenceSourcesForSubmission(nodes, draft.sourceNodeIds, {
-    edges,
-    requestId: nodeId,
-    workspaceId: skillWorkspaceId,
-  });
   const unmountedWorkspaceMentions = skillWorkspaceId && projectId && !readOnly
     ? extractMentionedWorkspacePaths(text, knownWorkspacePaths).filter(
       item => !findMountedWorkspacePathNode(nodes, item.path),
@@ -696,7 +739,7 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
   };
 
   const handleRecheckMissingNode = async (targetNodeId: string) => {
-    if (!projectId || !skillWorkspaceId || recheckingNodeId) return;
+    if (readOnly || !projectId || !skillWorkspaceId || recheckingNodeId) return;
     setRecheckingNodeId(targetNodeId);
     try {
       const res = await probeWorkspaceReferencePaths(projectId, skillWorkspaceId, {
@@ -712,6 +755,25 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
       }
     } finally {
       setRecheckingNodeId(null);
+    }
+  };
+
+  const handleSyncLocalPreviewCopies = async () => {
+    if (readOnly || !projectId || !skillWorkspaceId || syncingLocalPreview) return;
+    setSyncingLocalPreview(true);
+    setError(null);
+    try {
+      const flushed = await flushPendingImportedCopiesForProject(projectId, skillWorkspaceId);
+      const wb = useWorkbench.getState();
+      if (flushed.size > 0) {
+        wb.notify('success', `已将 ${flushed.size} 份导入副本同步至工作区，@path 已生效`);
+      } else {
+        wb.notify('info', '未能找到可同步的本地副本，可重新导入文件或移除此引用');
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setSyncingLocalPreview(false);
     }
   };
 
@@ -1196,29 +1258,50 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
               <p className="wb-draft-ref-gate-msg">{issue.message}</p>
               <div className="wb-draft-ref-gate-actions">
                 {issue.reason === 'local-preview' ? (
-                  <button
-                    type="button"
-                    className="wb-toolbar-btn wb-toolbar-btn--primary"
-                    data-draft-gate-bind={issue.nodeId}
-                    onClick={() => {
-                      useWorkbench.getState().openWorkspaceInitPrompt({
-                        mode: 'bind',
-                        command: 'reference-source-bind',
-                        reason: issue.message,
-                        pendingText: text,
-                        sourceNodeId: nodeId,
-                      });
-                    }}
-                  >
-                    绑定工作区
-                  </button>
+                  skillWorkspaceId && projectId ? (
+                    <button
+                      type="button"
+                      className="wb-toolbar-btn wb-toolbar-btn--primary"
+                      disabled={locked || syncingLocalPreview}
+                      data-draft-gate-sync={issue.nodeId}
+                      onClick={() => {
+                        if (locked || syncingLocalPreview) return;
+                        void handleSyncLocalPreviewCopies();
+                      }}
+                    >
+                      {syncingLocalPreview ? '正在同步导入副本…' : '同步导入副本到工作区'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="wb-toolbar-btn wb-toolbar-btn--primary"
+                      disabled={locked}
+                      data-draft-gate-bind={issue.nodeId}
+                      onClick={() => {
+                        if (locked) return;
+                        useWorkbench.getState().openWorkspaceInitPrompt({
+                          mode: 'bind',
+                          command: 'reference-source-bind',
+                          reason: issue.message,
+                          pendingText: text,
+                          sourceNodeId: nodeId,
+                        });
+                      }}
+                    >
+                      绑定工作区
+                    </button>
+                  )
                 ) : (
                   <>
                     <button
                       type="button"
                       className="wb-toolbar-btn wb-toolbar-btn--primary"
+                      disabled={locked}
                       data-draft-gate-relocate={issue.nodeId}
-                      onClick={() => useWorkbench.getState().openSourceRelocateDialog(issue.nodeId)}
+                      onClick={() => {
+                        if (locked) return;
+                        useWorkbench.getState().openSourceRelocateDialog(issue.nodeId);
+                      }}
                     >
                       重新定位路径
                     </button>
@@ -1226,9 +1309,12 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
                       <button
                         type="button"
                         className="wb-toolbar-btn"
-                        disabled={recheckingNodeId === issue.nodeId}
+                        disabled={locked || recheckingNodeId === issue.nodeId}
                         data-draft-gate-recheck={issue.nodeId}
-                        onClick={() => void handleRecheckMissingNode(issue.nodeId)}
+                        onClick={() => {
+                          if (locked) return;
+                          void handleRecheckMissingNode(issue.nodeId);
+                        }}
                       >
                         {recheckingNodeId === issue.nodeId ? '检查中…' : '重新检查'}
                       </button>
@@ -1240,7 +1326,10 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
                   className="wb-toolbar-btn"
                   disabled={wireLocked}
                   data-draft-gate-remove={issue.nodeId}
-                  onClick={() => action(() => removeBranchReference(nodeId, issue.nodeId))}
+                  onClick={() => {
+                    if (wireLocked) return;
+                    action(() => removeBranchReference(nodeId, issue.nodeId));
+                  }}
                 >
                   移除此引用后再发
                 </button>

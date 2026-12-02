@@ -44,7 +44,7 @@ export function ResearchPdfViewer({
     : null;
 
   return (
-    <div className="wb-research-pdf-modal nodrag nopan" role="dialog" aria-modal="true" aria-label={`阅读 ${reference.name}`}>
+    <div className="wb-root wb-research-pdf-modal nodrag nopan" role="dialog" aria-modal="true" aria-label={`阅读 ${reference.name}`}>
       <div className="wb-research-pdf-panel">
         <div className="wb-research-pdf-controls">
           <strong>{reference.name}</strong>

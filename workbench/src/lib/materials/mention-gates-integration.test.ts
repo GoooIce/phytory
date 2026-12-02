@@ -1020,6 +1020,7 @@ test('Slice 3: SSR UI contracts render @ dual-source menu, inline pin chip, pre-
       mentionHtml: string;
       slashExclusiveHtml: string;
       blockedHtml: string;
+      unboundBlockedHtml: string;
       staleWarnHtml: string;
       missingCardHtml: string;
       relocateDialogHtml: string;
@@ -1131,10 +1132,14 @@ test('Slice 3: SSR UI contracts render @ dual-source menu, inline pin chip, pre-
         const slashDraftId = openThoughtDraft({ initialText: '/lit' });
         const slashExclusiveHtml = renderWithSyncState(React.createElement(ResearchCanvasDraftInput, { nodeId: slashDraftId }));
 
-        // 3. Draft wired to both unbound local-preview and missing path
+        // 3. Draft wired to both local-preview and missing path (bound workspace offers sync; unbound offers bind)
         const blockedDraftId = openBranchDraft('src-local', { initialGoal: '总结资料' });
         addBranchReference(blockedDraftId, 'src-missing');
         const blockedHtml = renderWithSyncState(React.createElement(ResearchCanvasDraftInput, { nodeId: blockedDraftId }));
+
+        useWorkbench.setState({ phytoryWorkspaceId: null });
+        const unboundBlockedHtml = renderWithSyncState(React.createElement(ResearchCanvasDraftInput, { nodeId: blockedDraftId }));
+        useWorkbench.setState({ phytoryWorkspaceId: 'ws-107' });
 
         // 4. Draft wired to stale table (non-blocking yellow warning)
         const staleDraftId = openBranchDraft('src-stale', { initialGoal: '分析表格' });
@@ -1156,7 +1161,7 @@ test('Slice 3: SSR UI contracts render @ dual-source menu, inline pin chip, pre-
           React.createElement(WorkspacePathRelocateDialog, { workspaceId: 'ws-107' }),
         );
 
-        return { mentionHtml, slashExclusiveHtml, blockedHtml, staleWarnHtml, missingCardHtml, relocateDialogHtml };
+        return { mentionHtml, slashExclusiveHtml, blockedHtml, unboundBlockedHtml, staleWarnHtml, missingCardHtml, relocateDialogHtml };
       }
     `,
   });
@@ -1176,15 +1181,20 @@ test('Slice 3: SSR UI contracts render @ dual-source menu, inline pin chip, pre-
     assert.match(out.slashExclusiveHtml, /data-slash-skill-menu=/);
     assert.doesNotMatch(out.slashExclusiveHtml, /data-mention-menu=/);
 
-    // 3. Blocking banner for local-preview + missing with bind / relocate / remove actions
+    // 3a. Bound canvas blocking banner offers one-click sync for lingering local-preview + relocate/recheck/remove
     assert.match(out.blockedHtml, /data-draft-reference-gate=/);
-    assert.match(out.blockedHtml, /data-draft-gate-bind="src-local"/);
+    assert.match(out.blockedHtml, /data-draft-gate-sync="src-local"/);
+    assert.match(out.blockedHtml, /同步导入副本到工作区/);
     assert.match(out.blockedHtml, /data-draft-gate-relocate="src-missing"/);
+    assert.match(out.blockedHtml, /data-draft-gate-recheck="src-missing"/);
     assert.match(out.blockedHtml, /data-draft-gate-remove="src-local"/);
     assert.match(out.blockedHtml, /data-draft-gate-remove="src-missing"/);
-    assert.match(out.blockedHtml, /绑定工作区/);
     assert.match(out.blockedHtml, /重新定位路径/);
     assert.match(out.blockedHtml, /移除此引用/);
+
+    // 3b. Unbound canvas blocking banner offers workspace binding
+    assert.match(out.unboundBlockedHtml, /data-draft-gate-bind="src-local"/);
+    assert.match(out.unboundBlockedHtml, /绑定工作区/);
 
     // 4. Non-blocking yellow warning for staleColumns
     assert.match(out.staleWarnHtml, /data-draft-stale-columns-warning=/);

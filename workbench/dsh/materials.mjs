@@ -662,6 +662,23 @@ async function readBoundedWorkspaceFile(workspacePath, segments) {
   };
 }
 
+async function writeDeduplicatedImportBytes(targetDirReal, leafName, bytes, sha256) {
+  const targetAbs = resolve(targetDirReal, leafName);
+  let deduplicated = false;
+  const existing = await lstat(targetAbs).catch(err => (err?.code === 'ENOENT' ? null : Promise.reject(err)));
+  if (existing) {
+    if (existing.isSymbolicLink() || !existing.isFile()) fail(403, 'unsafe import target');
+    const existingHash = await hashFileSha256(await realpath(targetAbs), existing.size);
+    if (existingHash === sha256) {
+      deduplicated = true;
+    }
+  }
+  if (!deduplicated) {
+    await atomicWriteBytes(targetDirReal, leafName, bytes);
+  }
+  return deduplicated;
+}
+
 function resolveWorkspace(ctx, workspaceId) {
   const registry = safeService(ctx, 'workspaceRegistry');
   if (!registry || typeof registry.get !== 'function') {
@@ -814,19 +831,7 @@ export function createMaterialsHandler(ctx, config = {}) {
             targetDirReal = await ensureSafeSubdir(targetDirReal, relSegments[i]);
           }
           const leafName = relSegments[relSegments.length - 1];
-          const targetAbs = resolve(targetDirReal, leafName);
-          let deduplicated = false;
-          const existing = await lstat(targetAbs).catch(err => (err?.code === 'ENOENT' ? null : Promise.reject(err)));
-          if (existing) {
-            if (existing.isSymbolicLink() || !existing.isFile()) fail(403, 'unsafe import target');
-            const existingHash = await hashFileSha256(await realpath(targetAbs), existing.size);
-            if (existingHash === sha256) {
-              deduplicated = true;
-            }
-          }
-          if (!deduplicated) {
-            await atomicWriteBytes(targetDirReal, leafName, bytes);
-          }
+          const deduplicated = await writeDeduplicatedImportBytes(targetDirReal, leafName, bytes, sha256);
           const normalizedSubPath = relSegments.join('/');
           return send(res, 200, {
             workspaceId,
@@ -840,19 +845,7 @@ export function createMaterialsHandler(ctx, config = {}) {
         }
 
         const hashedFilename = deriveHashedImportFilename(filename, sha256);
-        const targetAbs = resolve(importsReal, hashedFilename);
-        let deduplicated = false;
-        const existing = await lstat(targetAbs).catch(err => (err?.code === 'ENOENT' ? null : Promise.reject(err)));
-        if (existing) {
-          if (existing.isSymbolicLink() || !existing.isFile()) fail(403, 'unsafe import target');
-          const existingHash = await hashFileSha256(await realpath(targetAbs), existing.size);
-          if (existingHash === sha256) {
-            deduplicated = true;
-          }
-        }
-        if (!deduplicated) {
-          await atomicWriteBytes(importsReal, hashedFilename, bytes);
-        }
+        const deduplicated = await writeDeduplicatedImportBytes(importsReal, hashedFilename, bytes, sha256);
         return send(res, 200, {
           workspaceId,
           filename: hashedFilename,
@@ -881,7 +874,15 @@ export function createMaterialsHandler(ctx, config = {}) {
             fieldName: 'sourcePath',
           });
           currentSha256 = await hashFileSha256(targetReal, fileStat.size);
-          if (expectedSha && currentSha256 && currentSha256 !== expectedSha) {
+          if (currentSha256 === null) {
+            return send(res, 200, {
+              hit: false,
+              stale: true,
+              reason: 'source_too_large_to_hash',
+              ...(expectedSha ? { expectedSha256: expectedSha } : {}),
+            });
+          }
+          if (expectedSha && currentSha256 !== expectedSha) {
             return send(res, 200, {
               hit: false,
               stale: true,
@@ -981,12 +982,7 @@ export function createMaterialsHandler(ctx, config = {}) {
       }
 
       if (req.method === 'GET' && subpath === '/workspace-read') {
-        for (const key of url.searchParams.keys()) {
-          if (!ALLOWED_READ_QUERY_KEYS.has(key)) fail(400, 'unknown query parameter');
-        }
-        if (url.searchParams.getAll('workspaceId').length > 1 || url.searchParams.getAll('path').length > 1) {
-          fail(400, 'duplicate query parameter');
-        }
+        validateQueryParams(url.searchParams, ALLOWED_READ_QUERY_KEYS);
         const workspaceId = validateWorkspaceId(url.searchParams.get('workspaceId'));
         const { normalizedPath, segments } = validateWorkspaceReadPath(url.searchParams.get('path'));
         const workspace = resolveWorkspace(ctx, workspaceId);

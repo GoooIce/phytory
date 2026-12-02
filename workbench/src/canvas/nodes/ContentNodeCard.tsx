@@ -25,7 +25,7 @@ import { openBranchDraft, submitsBranchKey } from '../../lib/canvas-branch-refer
 import { defaultMaterialRegistry } from '../../lib/materials/registry.ts';
 import { formatPageRangesSummary } from '../../lib/materials/page-ranges.ts';
 import { readFolderEntries } from '../../lib/materials/plugins/folder.ts';
-import { columnLabel, resolveSelectedIndices } from '../../lib/materials/plugins/table.ts';
+import { columnLabel, resolvePreviewSheetProfile, resolveSelectedIndices } from '../../lib/materials/plugins/table.ts';
 import { resolveSourceTargetDescriptor } from '../../lib/materials/source-loader.ts';
 import { formatEncodingDisplayLabel } from '../../lib/materials/text-encoding.ts';
 import type { MaterialPageRange } from '../../lib/materials/types.ts';
@@ -314,13 +314,25 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
     const outlineCount = data.outline?.length ?? materialPreview?.outline?.length ?? 0;
     const encodingLabel = formatEncodingDisplayLabel(data.encoding ?? materialPreview?.encoding);
     const tableProfile = materialPreview?.profile;
-    const sheetsCount = Array.isArray(materialPreview?.sheets) ? materialPreview.sheets.length : 0;
+    const sheetsList = Array.isArray(materialPreview?.sheets) ? materialPreview.sheets : [];
+    const sheetsCount = sheetsList.length;
+    const activeSheetName = data.structuralRange?.activeSheet?.trim()
+      || tableProfile?.sheetName?.trim()
+      || (materialPreview?.kind === 'excel' ? sheetsList[0]?.sheetName?.trim() : undefined)
+      || undefined;
+    const previewForSheet = materialPreview ?? undefined;
+    const activeTableProfile = activeSheetName
+      ? (resolvePreviewSheetProfile(previewForSheet, activeSheetName) ?? tableProfile)
+      : tableProfile;
 
     if (typeof pageCount === 'number' && pageCount > 0) metaChips.push(`共 ${pageCount} 页`);
     if (typeof slideCount === 'number' && slideCount > 0) metaChips.push(`共 ${slideCount} 页幻灯片`);
+    if (activeSheetName && !materialPreview?.legacyFormat) {
+      metaChips.push(`工作表：${activeSheetName}`);
+    }
     if (sheetsCount > 1) metaChips.push(`${sheetsCount} 个工作表`);
-    if (tableProfile && tableProfile.columns > 0) {
-      metaChips.push(`${tableProfile.rowCount} 行 · ${tableProfile.columns} 列`);
+    if (activeTableProfile && activeTableProfile.columns > 0) {
+      metaChips.push(`${activeTableProfile.rowCount} 行 · ${activeTableProfile.columns} 列`);
     } else if (materialPreview?.table && materialPreview.table.headers.length > 0) {
       metaChips.push(`${materialPreview.table.totalRows} 行 · ${materialPreview.table.headers.length} 列`);
     }
@@ -338,18 +350,69 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
     if (pageRangesLabel) {
       rangeChips.push({ key: 'pages', label: pageRangesLabel });
     }
-    if (tableProfile && !materialPreview?.legacyFormat) {
-      const selIdx = resolveSelectedIndices(tableProfile, data.columnSelections, data.columnSelections !== undefined ? undefined : researchFile?.selectedColumns);
-      if (selIdx.length > 0) {
-        const names = selIdx.slice(0, 3).map((i) => columnLabel(tableProfile, i)).join('、');
-        rangeChips.push({
-          key: 'cols',
-          label: `已选列：${names}${selIdx.length > 3 ? ` 等 ${selIdx.length} 列` : ''}`,
-        });
+    if (!materialPreview?.legacyFormat) {
+      const selections = Array.isArray(data.columnSelections) ? data.columnSelections : undefined;
+      if (selections && selections.length > 0) {
+        const activeSheetKey = activeSheetName ?? activeTableProfile?.sheetName ?? '';
+        const activeNames: string[] = [];
+        let totalSelectedCols = 0;
+        let offSheetSelectedCols = 0;
+        const offSheetNames: string[] = [];
+
+        for (const sel of selections) {
+          if (!Array.isArray(sel?.indices) || sel.indices.length === 0) continue;
+          const sheetProf = resolvePreviewSheetProfile(previewForSheet, sel.sheet);
+          const validIdx = sheetProf
+            ? resolveSelectedIndices(sheetProf, [sel], undefined)
+            : [...new Set(sel.indices.filter((i) => Number.isInteger(i) && i >= 0))].sort((a, b) => a - b);
+          if (validIdx.length === 0) continue;
+          totalSelectedCols += validIdx.length;
+          const isCurrentSheet = (sel.sheet ?? '') === activeSheetKey
+            || (sel.sheet === '' && activeTableProfile !== undefined && sheetsCount <= 1);
+          if (isCurrentSheet) {
+            for (const idx of validIdx) {
+              const posInSel = sel.indices.indexOf(idx);
+              activeNames.push(sheetProf ? columnLabel(sheetProf, idx) : (sel.headers?.[posInSel] || `列 ${idx + 1}`));
+            }
+          } else {
+            offSheetSelectedCols += validIdx.length;
+            if (sel.sheet && !offSheetNames.includes(sel.sheet)) {
+              offSheetNames.push(sel.sheet);
+            }
+          }
+        }
+
+        if (totalSelectedCols > 0) {
+          if (activeNames.length > 0) {
+            const previewNames = activeNames.slice(0, 3).join('、');
+            const activeSuffix = activeNames.length > 3 ? ` 等 ${activeNames.length} 列` : '';
+            const crossSheetSuffix = offSheetSelectedCols > 0
+              ? `（共 ${totalSelectedCols} 列，含其他工作表 ${offSheetSelectedCols} 列）`
+              : '';
+            rangeChips.push({
+              key: 'cols',
+              label: `已选列：${previewNames}${activeSuffix}${crossSheetSuffix}`,
+            });
+          } else {
+            const sheetHint = offSheetNames.length > 0
+              ? `（${offSheetNames.slice(0, 2).join('、')}${offSheetNames.length > 2 ? ` 等 ${offSheetNames.length} 表` : ''}）`
+              : '';
+            rangeChips.push({
+              key: 'cols-count',
+              label: `已选 ${totalSelectedCols} 列${sheetHint}`,
+            });
+          }
+        }
+      } else if (activeTableProfile && selections === undefined && researchFile?.selectedColumns?.length) {
+        const selIdx = resolveSelectedIndices(activeTableProfile, undefined, researchFile.selectedColumns);
+        if (selIdx.length > 0) {
+          const names = selIdx.slice(0, 3).map((i) => columnLabel(activeTableProfile, i)).join('、');
+          rangeChips.push({
+            key: 'cols',
+            label: `已选列：${names}${selIdx.length > 3 ? ` 等 ${selIdx.length} 列` : ''}`,
+          });
+        }
       }
-    } else if (Array.isArray(data.columnSelections) && data.columnSelections.some((s) => s.indices.length > 0)) {
-      const totalSelectedCols = data.columnSelections.reduce((acc, s) => acc + s.indices.length, 0);
-      rangeChips.push({ key: 'cols-count', label: `已选 ${totalSelectedCols} 列` });
     }
     if (Array.isArray(data.dbSelections) && data.dbSelections.length > 0) {
       const tableNames = data.dbSelections.map((s) => s.table).slice(0, 2).join('、');
@@ -896,13 +959,21 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
           )}
 
           {fallbackSnapshotModal && fallbackPortalTarget ? createPortal(
-            <div className="wb-research-pdf-modal nodrag nopan" role="dialog" aria-modal="true" aria-label="摘录快照回看">
+            <div
+              className="wb-root wb-research-pdf-modal nodrag nopan"
+              role="dialog"
+              aria-modal="true"
+              aria-label="摘录快照回看"
+              onClick={(event) => {
+                if (event.target === event.currentTarget) setFallbackSnapshotModal(null);
+              }}
+            >
               <div className="wb-research-pdf-panel">
                 <div className="wb-research-pdf-controls">
                   <strong>{fallbackSnapshotModal.filename} · {fallbackSnapshotModal.anchorLabel}</strong>
                   <button type="button" className="wb-toolbar-btn" onClick={() => setFallbackSnapshotModal(null)}>关闭</button>
                 </div>
-                <p>原引用资料卡已不在当前画布上，显示摘录创建时冻结的快照。</p>
+                <p className="wb-research-pdf-note">原引用资料卡已不在当前画布上，显示摘录创建时冻结的快照。</p>
                 {fallbackSnapshotModal.image ? (
                   <img
                     src={fallbackSnapshotModal.image}

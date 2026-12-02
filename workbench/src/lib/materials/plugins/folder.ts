@@ -17,8 +17,7 @@ import { renderRegisteredMaterialPreview } from '../view-registry.ts';
 import { formatByteSize, resolveNodeWorkspacePath } from '../workspace-match.ts';
 import { detectDatabaseFormat, formatDatabaseReferenceSummary } from './database.ts';
 import { formatModel3dReferenceSummary } from './model3d.ts';
-import { formatPageRangesSummary } from '../page-ranges.ts';
-import { formatPageRangesCompact } from '../pptx-parser.ts';
+import { formatPageRangesCompact, formatPageRangesSummary } from '../page-ranges.ts';
 import {
   formatFrozenColumnLabels,
   formatStaleColumnsSummary,

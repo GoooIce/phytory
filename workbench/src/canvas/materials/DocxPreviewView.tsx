@@ -339,7 +339,8 @@ function resolveDocxAnchorFromSelection(container: HTMLElement, anchorNode: Node
 }
 
 export function DocxPreviewView(props: MaterialPreviewProps) {
-  const { nodeId, node, entry, readOnly, readerContext } = props;
+  const { nodeId, node, entry, readOnly: readOnlyProp, readerContext } = props;
+  const readOnly = Boolean(readOnlyProp || node.data.archived);
   const workspaceId = props.workspaceId ?? readerContext?.workspaceId;
   const updateNodeData = useWorkbench((state) => state.updateNodeData);
   const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;
@@ -451,8 +452,8 @@ export function DocxPreviewView(props: MaterialPreviewProps) {
           }
         }
 
-        // Sync read-only companion Markdown cache in background (never fails reader).
-        if (workspaceId) {
+        // Sync read-only companion Markdown cache in background only in editable views (never mutates disk when readOnly/archived).
+        if (!readOnly && workspaceId) {
           const markdown = renderDocxToMarkdown(parsed, title);
           const cacheRes = await syncCompanionMarkdownCache({
             workspaceId,
@@ -484,7 +485,7 @@ export function DocxPreviewView(props: MaterialPreviewProps) {
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loadKey, isLegacy, workspaceId]);
+  }, [loadKey, isLegacy, workspaceId, readOnly]);
 
   const highlight: SourceHighlightTarget | null = props.sourceHighlight ?? readerContext?.sourceHighlight ?? null;
   const activeAnchor = highlight && (!highlight.entryId || highlight.entryId === entry?.id)
@@ -534,6 +535,11 @@ export function DocxPreviewView(props: MaterialPreviewProps) {
     }
   };
 
+  const canOpenSystemApp = !readOnly && Boolean(readerContext?.onOpenSystemApp);
+  const handleOpenSystemApp = canOpenSystemApp
+    ? () => readerContext?.onOpenSystemApp?.(entry)
+    : undefined;
+
   if (isLegacy) {
     return (
       <SourceDegradationCard
@@ -543,9 +549,9 @@ export function DocxPreviewView(props: MaterialPreviewProps) {
         code="legacy-binary"
         legacyFormat="doc"
         resolvedPath={desc.hasWorkspacePath ? desc.resolvedPath : undefined}
-        canOpenSystemApp={Boolean(readerContext?.onOpenSystemApp)}
+        canOpenSystemApp={canOpenSystemApp}
         handleId={desc.handleId}
-        onOpenSystemApp={() => readerContext?.onOpenSystemApp(entry)}
+        onOpenSystemApp={handleOpenSystemApp}
       />
     );
   }
@@ -559,9 +565,9 @@ export function DocxPreviewView(props: MaterialPreviewProps) {
         code={loadFailure.code}
         reason={loadFailure.message}
         resolvedPath={desc.hasWorkspacePath ? desc.resolvedPath : undefined}
-        canOpenSystemApp={Boolean(readerContext?.onOpenSystemApp)}
+        canOpenSystemApp={canOpenSystemApp}
         handleId={desc.handleId}
-        onOpenSystemApp={() => readerContext?.onOpenSystemApp(entry)}
+        onOpenSystemApp={handleOpenSystemApp}
         onRetry={() => setRetryNonce((n) => n + 1)}
       />
     );

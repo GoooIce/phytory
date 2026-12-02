@@ -14,6 +14,7 @@ import {
   readMaterialPreview,
 } from '../lib/canvas-material-import.ts';
 import { listWorkspaceTree, statWorkspacePaths } from '../lib/host-bridge.ts';
+import { isValidSha256Hex } from '../lib/materials/ooxml-cache.ts';
 import { readFolderEntries } from '../lib/materials/plugins/folder.ts';
 import { defaultMaterialRegistry } from '../lib/materials/registry.ts';
 import {
@@ -151,7 +152,7 @@ export function SourceReaderPanel({
 
   const storeReadOnly = useWorkbench((state) => state.readOnly || state.presentation);
   const storeProjectId = useWorkbench((state) => (state.source === 'project' && !state.readOnly ? state.projectId : null));
-  const readOnly = readOnlyProp ?? storeReadOnly;
+  const readOnly = Boolean((readOnlyProp ?? storeReadOnly) || node.data.archived);
   const projectId = projectIdProp !== undefined ? projectIdProp : storeProjectId;
   const notify = useWorkbench((state) => state.notify);
   const updateNodeData = useWorkbench((state) => state.updateNodeData);
@@ -279,7 +280,7 @@ export function SourceReaderPanel({
       }
     }
     return undefined;
-  }, [mode]);
+  }, [mode, root]);
 
   // Esc in drawer mode closes reader cleanly when not typing in an input.
   useEffect(() => {
@@ -321,7 +322,11 @@ export function SourceReaderPanel({
           return;
         }
 
-        const nextVersion = item.sha256 ?? item.fingerprint;
+        const prevVersion = typeof node.data.fileVersion === 'string' ? node.data.fileVersion.trim() : undefined;
+        const prevIsSha256 = isValidSha256Hex(prevVersion);
+        const statSha = typeof item.sha256 === 'string' && item.sha256.trim() ? item.sha256.trim() : undefined;
+        const statFp = typeof item.fingerprint === 'string' && item.fingerprint.trim() ? item.fingerprint.trim() : undefined;
+        const nextVersion = statSha ?? (!prevIsSha256 ? statFp : undefined);
         if (nextVersion) setLiveFileVersion(nextVersion);
 
         if (!readOnly && !activeEntry) {
@@ -329,8 +334,30 @@ export function SourceReaderPanel({
           if (node.data.workspacePathStatus === 'missing') {
             patch.workspacePathStatus = 'matched';
           }
-          if (nextVersion && nextVersion !== node.data.fileVersion) {
+          const sizeChanged = typeof item.size === 'number'
+            && typeof materialPreview?.size === 'number'
+            && item.size !== materialPreview.size;
+          const versionChanged = Boolean(nextVersion && prevVersion && nextVersion !== prevVersion);
+          const existingCache = node.data.companionCachePath ?? materialPreview?.companionCachePath;
+          const cacheShaMismatch = Boolean(
+            statSha && isValidSha256Hex(statSha) && existingCache
+            && !existingCache.toLowerCase().includes(statSha.toLowerCase()),
+          );
+          const contentChanged = versionChanged || sizeChanged || cacheShaMismatch;
+
+          if (nextVersion && nextVersion !== prevVersion) {
             patch.fileVersion = nextVersion;
+          }
+          if (contentChanged && node.data.companionCachePath !== undefined) {
+            patch.companionCachePath = undefined;
+          }
+          if (contentChanged && materialPreview && materialPreview.companionCachePath !== undefined) {
+            patch.materialPreview = {
+              ...materialPreview,
+              ...(typeof item.size === 'number' ? { size: item.size } : {}),
+              ...(nextVersion ? { fileVersion: nextVersion } : {}),
+              companionCachePath: undefined,
+            };
           }
           if (isFolder && item.kind === 'directory' && node.data.workspacePath) {
             const tree = await listWorkspaceTree(workspaceId, { path: node.data.workspacePath, depth: 3, limit: 500 }).catch(() => null);
@@ -438,6 +465,7 @@ export function SourceReaderPanel({
   }, [projectId, readOnly, node.id, notify]);
 
   const handleOpenSystemApp = useCallback(async (entryOverride?: MaterialEntry) => {
+    if (readOnly || node.data.archived) return;
     const res = await openSourceWithSystemApp({
       node,
       entry: entryOverride ?? activeEntry,
@@ -450,7 +478,7 @@ export function SourceReaderPanel({
     } else {
       notify('success', '已调用系统默认应用打开原文件');
     }
-  }, [node, activeEntry, workspaceId, notify]);
+  }, [readOnly, node, activeEntry, workspaceId, notify]);
 
   const handleCreateTextExcerpt = useCallback((capture: {
     sourceKind: SourceExcerptFormat;
@@ -505,7 +533,7 @@ export function SourceReaderPanel({
     onUpdateReaderMemory: handleUpdateReaderMemory,
     onRefreshMetadata: handleRefreshMetadata,
     onDetachFolderEntry: isFolder && !readOnly ? handleDetachFolderEntry : undefined,
-    onOpenSystemApp: handleOpenSystemApp,
+    onOpenSystemApp: !readOnly ? handleOpenSystemApp : undefined,
     onReportDegradation: (failure) => setDegradation(failure),
     onCreateTextExcerpt: !readOnly ? handleCreateTextExcerpt : undefined,
   }), [
@@ -539,7 +567,7 @@ export function SourceReaderPanel({
   const viewMode: MaterialViewMode = mode === 'fullscreen' ? 'fullscreen' : 'expanded';
   const originLabel = resolveSourceOriginLabel(targetDescriptor.sourceOrigin, node.data.workspacePathStatus);
   const canReplaceImportedCopy = !readOnly && !isFolder && Boolean(projectId) && targetDescriptor.sourceOrigin !== 'workspace-ref';
-  const canOpenSystemApp = Boolean((workspaceId && targetDescriptor.hasWorkspacePath) || targetDescriptor.handleId);
+  const canOpenSystemApp = !readOnly && Boolean((workspaceId && targetDescriptor.hasWorkspacePath) || targetDescriptor.handleId);
 
   const renderChildEntry = (entry: MaterialEntry, options?: { viewMode?: MaterialViewMode; paused?: boolean }) => {
     const childPlugin = defaultMaterialRegistry.resolve({
@@ -626,7 +654,7 @@ export function SourceReaderPanel({
             resolvedPath={targetDescriptor.hasWorkspacePath ? targetDescriptor.resolvedPath : undefined}
             canOpenSystemApp={canOpenSystemApp && degradation.code !== 'missing'}
             handleId={targetDescriptor.handleId}
-            onOpenSystemApp={() => handleOpenSystemApp()}
+            onOpenSystemApp={!readOnly ? () => handleOpenSystemApp() : undefined}
             onRetry={() => {
               setDegradation(null);
               setReloadNonce((n) => n + 1);
@@ -673,7 +701,7 @@ export function SourceReaderPanel({
             resolvedPath={targetDescriptor.hasWorkspacePath ? targetDescriptor.resolvedPath : undefined}
             canOpenSystemApp={canOpenSystemApp}
             handleId={targetDescriptor.handleId}
-            onOpenSystemApp={() => handleOpenSystemApp()}
+            onOpenSystemApp={!readOnly ? () => handleOpenSystemApp() : undefined}
             onRetry={() => {
               reset();
               setReloadNonce((n) => n + 1);

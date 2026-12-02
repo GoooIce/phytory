@@ -7,9 +7,11 @@ import {
   formatPageRangesCompact,
   isPageInRanges,
   parsePageRangesInput,
+  togglePageInRanges,
+} from './page-ranges.ts';
+import {
   parsePptx,
   renderPptxToMarkdown,
-  togglePageInRanges,
 } from './pptx-parser.ts';
 import { isLegacyPptFile, isPptxFile, pptxMaterialPlugin } from './plugins/pptx.ts';
 
@@ -150,22 +152,24 @@ test('parsePptx respects presentation.xml slide order, extracts titles, body, ta
   assert.match(md, /\[内嵌图片：柱状对比图\]/);
 });
 
-test('page range helpers parse, toggle, coalesce, and format slide ranges accurately', () => {
-  const parsed = parsePageRangesInput('1-3, 5、7-8, 2-4', 10);
-  assert.equal(parsed.error, undefined);
-  assert.deepEqual(parsed.ranges, [{ start: 1, end: 5 }, { start: 7, end: 8 }]);
-  assert.equal(formatPageRangesCompact(parsed.ranges), '1–5、7–8');
-  assert.equal(isPageInRanges(parsed.ranges, 3), true);
-  assert.equal(isPageInRanges(parsed.ranges, 6), false);
+test('page range helpers parse, toggle, coalesce, and format slide ranges accurately (including spaced hyphen "1 - 3")', () => {
+  const parsed = parsePageRangesInput('1 - 3, 5、7-8, 2-4', 10);
+  assert.equal(parsed.ok, true);
+  if (parsed.ok) {
+    assert.deepEqual(parsed.ranges, [{ start: 1, end: 5 }, { start: 7, end: 8 }]);
+    assert.equal(formatPageRangesCompact(parsed.ranges), '1–5、7–8');
+    assert.equal(isPageInRanges(3, parsed.ranges), true);
+    assert.equal(isPageInRanges(6, parsed.ranges), false);
 
-  const toggledOff = togglePageInRanges(parsed.ranges, 3, 10);
-  assert.deepEqual(toggledOff, [{ start: 1, end: 2 }, { start: 4, end: 5 }, { start: 7, end: 8 }]);
+    const toggledOff = togglePageInRanges(3, parsed.ranges, 10);
+    assert.deepEqual(toggledOff, [{ start: 1, end: 2 }, { start: 4, end: 5 }, { start: 7, end: 8 }]);
 
-  const toggledOn = togglePageInRanges(toggledOff, 6, 10);
-  assert.deepEqual(toggledOn, [{ start: 1, end: 2 }, { start: 4, end: 8 }]);
+    const toggledOn = togglePageInRanges(6, toggledOff, 10);
+    assert.deepEqual(toggledOn, [{ start: 1, end: 2 }, { start: 4, end: 8 }]);
+  }
 
   const invalid = parsePageRangesInput('1-99', 10);
-  assert.ok(invalid.error);
+  assert.equal(invalid.ok, false);
 });
 
 test('pptxMaterialPlugin extracts skeleton, formats selected slide ranges and companion cache, and degrades legacy .ppt honestly', async () => {

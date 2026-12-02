@@ -285,7 +285,7 @@ export function WorkspaceBindingChip() {
                         useWorkbench.getState().notify('success', `已将 ${flushed.size} 份导入副本同步至工作区，@path 已生效`);
                       }
                     }).catch(() => {}).finally(() => {
-                      void probeWorkspaceReferencePaths(editableProjectId, next).catch(() => {});
+                      void probeWorkspaceReferencePaths(editableProjectId, next, { includeHash: true }).catch(() => {});
                     });
                   }
                   setError('');

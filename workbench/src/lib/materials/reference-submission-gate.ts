@@ -194,12 +194,15 @@ export function inspectReferenceSourcesForSubmission(
 
     if (!meta.workspacePath) {
       if (meta.sourceOrigin === 'local-preview') {
+        const hasBoundWorkspace = Boolean(options.workspaceId && options.workspaceId.trim());
         blocking.push({
           nodeId,
           title: meta.title,
           reason: 'local-preview',
           sourceOrigin: 'local-preview',
-          message: `导入副本「${meta.title}」当前仅限本地预览，请先绑定工作区（将自动落盘至 .phytory/runtime/imports/ 激活 @path）或移除此引用后再发送。`,
+          message: hasBoundWorkspace
+            ? `导入副本「${meta.title}」尚未同步至当前工作区（.phytory/runtime/imports/），请点击「同步导入副本到工作区」激活 @path 或移除此引用后再发送。`
+            : `导入副本「${meta.title}」当前仅限本地预览，请先绑定工作区（将自动落盘至 .phytory/runtime/imports/ 激活 @path）或移除此引用后再发送。`,
         });
       } else {
         blocking.push({

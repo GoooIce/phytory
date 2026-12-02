@@ -311,8 +311,28 @@ export async function dispatchCanvasRequest(nodeId: string, confirmedText: strin
               return { ...item, data: { ...item.data, researchSendSnapshot: prepared.snapshot } };
             }
             const flushed = updatedById.get(item.id);
-            if (flushed?.data.researchExcerpt && flushed.data.researchExcerpt !== item.data.researchExcerpt) {
-              return { ...item, data: { ...item.data, researchExcerpt: flushed.data.researchExcerpt } };
+            if (flushed && flushed !== item) {
+              return {
+                ...item,
+                data: {
+                  ...item.data,
+                  ...(flushed.data.researchExcerpt !== item.data.researchExcerpt ? { researchExcerpt: flushed.data.researchExcerpt } : {}),
+                  ...(flushed.data.workspacePath !== item.data.workspacePath ? { workspacePath: flushed.data.workspacePath, workspacePathCandidates: flushed.data.workspacePathCandidates } : {}),
+                  ...(flushed.data.sourceOrigin !== item.data.sourceOrigin ? { sourceOrigin: flushed.data.sourceOrigin } : {}),
+                  ...(flushed.data.workspacePathStatus !== item.data.workspacePathStatus ? { workspacePathStatus: flushed.data.workspacePathStatus } : {}),
+                  ...(flushed.data.fileVersion !== item.data.fileVersion ? { fileVersion: flushed.data.fileVersion } : {}),
+                  ...(flushed.data.companionCachePath !== item.data.companionCachePath ? { companionCachePath: flushed.data.companionCachePath } : {}),
+                  ...(flushed.data.outline !== item.data.outline ? { outline: flushed.data.outline } : {}),
+                  ...(flushed.data.encoding !== item.data.encoding ? { encoding: flushed.data.encoding } : {}),
+                  ...(flushed.data.lineCount !== item.data.lineCount ? { lineCount: flushed.data.lineCount } : {}),
+                  ...(flushed.data.pageCount !== item.data.pageCount ? { pageCount: flushed.data.pageCount } : {}),
+                  ...(flushed.data.slideCount !== item.data.slideCount ? { slideCount: flushed.data.slideCount } : {}),
+                  ...(flushed.data.materialPreview !== item.data.materialPreview ? { materialPreview: flushed.data.materialPreview } : {}),
+                  ...(flushed.data.columnSelections !== item.data.columnSelections ? { columnSelections: flushed.data.columnSelections } : {}),
+                  ...(flushed.data.staleColumns !== item.data.staleColumns ? { staleColumns: flushed.data.staleColumns } : {}),
+                  ...(flushed.data.entries !== item.data.entries ? { entries: flushed.data.entries } : {}),
+                },
+              };
             }
             return item;
           }),

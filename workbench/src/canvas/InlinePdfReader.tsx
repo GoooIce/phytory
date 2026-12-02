@@ -759,7 +759,7 @@ export function InlinePdfReader({
             ) : null}
             {effectiveHandleId ? (
               <RetrieveOriginalButton handleId={effectiveHandleId} filename={reference.name} />
-            ) : onOpenSystemApp ? (
+            ) : !readOnly && !node?.data.archived && onOpenSystemApp ? (
               <button
                 type="button"
                 className="wb-toolbar-btn"
@@ -785,9 +785,9 @@ export function InlinePdfReader({
           code={loadFailure.code}
           reason={loadFailure.message}
           resolvedPath={desc.hasWorkspacePath ? (loadFailure.resolvedPath ?? desc.resolvedPath) : undefined}
-          canOpenSystemApp={Boolean(onOpenSystemApp) && loadFailure.code !== 'missing'}
+          canOpenSystemApp={!readOnly && !node?.data.archived && Boolean(onOpenSystemApp) && loadFailure.code !== 'missing'}
           handleId={effectiveHandleId}
-          onOpenSystemApp={onOpenSystemApp}
+          onOpenSystemApp={!readOnly && !node?.data.archived ? onOpenSystemApp : undefined}
           onRetry={loadFailure.code !== 'missing' ? () => setRetryNonce(n => n + 1) : undefined}
         />
       ) : null}
