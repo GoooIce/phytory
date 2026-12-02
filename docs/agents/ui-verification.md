@@ -16,7 +16,45 @@ Run it as a background daemon (`WaitMsBeforeAsync: 3000`, `IsDaemon: true`), rea
 
 Note: `ego-browser` exposes its own compact API (run `ego-browser skill` first) — it is not Playwright, so avoid Playwright-only methods such as `page.setViewportSize()` or `page.locator()`.
 
-## 2. Query inside the Phytory Shadow Root
+## 2. Seed a synthetic canvas fixture (optional)
+
+When verifying specific multi-node states against an isolated server, seed a canvas project from inside `page.evaluate()` and reload the tokenized URL. The isolated launcher uses `/api/workbench/canvases/commit` when shared canvases are enabled and falls back to IndexedDB `keyval-store` (`keyval` object store) otherwise; `thoughtdag:projects` is an object `{ projects, activeId }` (not an array or a `localStorage` key):
+
+```js
+const catalog = { projects: [{ id: projectId, name: 'Verify', createdAt: now, updatedAt: now }], activeId: projectId };
+const graph = { nodes, edges };
+let seeded = false;
+try {
+  const res = await fetch(new URL('/api/workbench/canvases', location.origin), { credentials: 'same-origin' });
+  const snap = res.ok ? await res.json() : null;
+  if (snap?.enabled === true) {
+    const values = { ...(snap.values || {}), 'thoughtdag:projects': catalog, [`thoughtdag:project:${projectId}`]: graph };
+    await fetch(new URL('/api/workbench/canvases/commit', location.origin), {
+      method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ baseRevision: snap.revision, values }),
+    });
+    localStorage.setItem('phytory.shared-canvas.active', projectId);
+    seeded = true;
+  }
+} catch {}
+if (!seeded) {
+  await new Promise((resolve, reject) => {
+    const req = indexedDB.open('keyval-store', 1);
+    req.onupgradeneeded = () => { if (!req.result.objectStoreNames.contains('keyval')) req.result.createObjectStore('keyval'); };
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      const tx = db.transaction('keyval', 'readwrite');
+      tx.objectStore('keyval').put(catalog, 'thoughtdag:projects');
+      tx.objectStore('keyval').put(graph, `thoughtdag:project:${projectId}`);
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onerror = () => reject(tx.error);
+    };
+  });
+}
+```
+
+## 3. Query inside the Phytory Shadow Root
 
 The workbench mounts inside an open Shadow Root (`workbench/src/main.tsx`), while outer `dsh` sidebar chrome (`workbench/dsh/client.js`) lives in the light DOM. Locate workbench elements via the shadow host:
 
@@ -34,7 +72,7 @@ const box = await page.evaluate(() => {
 // Guard finite coordinates before calling page.mouse.move / click / down / up.
 ```
 
-## 3. Capture screenshots and clean up
+## 4. Capture screenshots and clean up
 
 `page.screenshot({ path })` writes directly to an **absolute** path and returns that path string (it does not return a base64 buffer):
 
@@ -42,4 +80,4 @@ const box = await page.evaluate(() => {
 await page.screenshot({ path: '/absolute/path/to/01-state.png' });
 ```
 
-Inspect every captured screenshot with `read_file` before reporting done, then close the temporary `ego-browser` task space (`await task.finish({ keep: [] })`) and terminate the background server task.
+Inspect every captured screenshot with `read_file` before reporting done. During CSS polish iterations, run the fast gate (`npm --prefix workbench run build && node scripts/check_design_tokens.mjs && make workbench-lint`) between captures and save the full `make check` for once after visual verification passes. Close the temporary `ego-browser` task space (`await task.finish({ keep: [] })`), terminate the background server task, and delete the `/tmp/phytory-verify-*` directories.
