@@ -3407,6 +3407,159 @@
   .wb-research-pdf-note {
     @apply m-0 text-[12.5px] leading-relaxed text-ink-muted;
   }
+
+  /* ── ADR-0012 Ticket #111: Deterministic Provenance & Tool-Read Receipts ── */
+  .wb-provenance-panel {
+    @apply grid gap-2.5;
+  }
+
+  .wb-provenance-heading {
+    @apply mb-0;
+  }
+
+  .wb-provenance-mode-badge {
+    @apply inline-flex items-center rounded-[var(--radius-control)] border px-2 py-0.5 text-[11px] font-medium leading-4;
+  }
+
+  .wb-provenance-mode-badge.is-carry {
+    @apply border-line-strong bg-wash text-ink;
+  }
+
+  .wb-provenance-mode-badge.is-citation {
+    @apply border-botanical-line bg-botanical-tint text-botanical;
+  }
+
+  .wb-provenance-mode-badge.is-neutral {
+    @apply border-line bg-paper text-ink-muted;
+  }
+
+  .wb-provenance-block {
+    @apply grid gap-2 rounded-[var(--radius-control)] border border-line bg-paper p-2.5;
+  }
+
+  .wb-provenance-subhead {
+    @apply flex flex-wrap items-center justify-between gap-2 border-b border-line pb-1.5 text-[12px] font-semibold text-ink;
+  }
+
+  .wb-provenance-meta-mono {
+    font-family: var(--font-mono);
+    @apply text-[11px] font-medium text-ink-faint;
+  }
+
+  .wb-provenance-empty {
+    @apply rounded-[var(--radius-control)] border border-dashed border-line-strong bg-wash/70 px-2.5 py-2 text-[12px] text-ink-muted;
+  }
+
+  .wb-provenance-groups {
+    @apply grid gap-2.5;
+  }
+
+  .wb-provenance-group {
+    @apply grid gap-1;
+  }
+
+  .wb-provenance-group-label {
+    @apply text-[11px] font-semibold tracking-wide text-ink-faint;
+  }
+
+  .wb-provenance-list {
+    @apply m-0 grid list-none gap-1.5 p-0;
+  }
+
+  .wb-provenance-row,
+  .wb-provenance-receipt-row {
+    @apply grid gap-1 rounded-[var(--radius-control)] border border-line bg-surface px-2 py-1.5;
+  }
+
+  .wb-provenance-receipt-row[data-receipt-status='error'] {
+    @apply border-status-danger/30 bg-status-danger-tint/60;
+  }
+
+  .wb-provenance-link-btn {
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);
+    @apply flex w-full cursor-pointer items-center justify-between gap-2 rounded-[4px] border border-transparent bg-transparent px-1 py-0.5 text-left text-[12.5px] text-ink hover:border-botanical-line hover:bg-botanical-tint/70 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
+  .wb-provenance-row-title {
+    @apply min-w-0 flex-1 break-words text-[12.5px] font-medium text-ink;
+  }
+
+  .wb-provenance-row-title.is-muted {
+    @apply font-normal text-ink-muted;
+  }
+
+  .wb-provenance-action-hint {
+    @apply shrink-0 text-[11px] font-medium text-botanical;
+  }
+
+  .wb-provenance-meta-line {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-provenance-meta-line.is-danger {
+    @apply text-[11.5px] text-status-danger;
+  }
+
+  .wb-provenance-meta-text {
+    @apply break-words text-[11.5px] leading-snug text-ink-muted;
+  }
+
+  .wb-provenance-code {
+    font-family: var(--font-mono);
+    @apply max-w-full break-all rounded-[4px] bg-wash px-1.5 py-0.5 text-[11px] text-ink;
+  }
+
+  .wb-provenance-cmd {
+    @apply block whitespace-pre-wrap break-all;
+  }
+
+  .wb-provenance-hash {
+    font-family: var(--font-mono);
+    @apply rounded-[4px] border border-line bg-paper px-1.5 py-0.5 text-[11px] text-ink-faint;
+  }
+
+  .wb-provenance-receipt-head {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-provenance-tool-tag {
+    font-family: var(--font-mono);
+    @apply rounded-[4px] border border-line bg-wash px-1.5 py-0.5 text-[11px] font-semibold text-ink;
+  }
+
+  .wb-provenance-status-pill {
+    @apply inline-flex items-center rounded-[4px] border px-1.5 py-0.5 text-[11px] font-semibold leading-none;
+  }
+
+  .wb-provenance-status-pill.is-ok {
+    @apply border-botanical-line bg-botanical-tint text-status-ok;
+  }
+
+  .wb-provenance-status-pill.is-error {
+    @apply border-status-danger/30 bg-status-danger-tint text-status-danger;
+  }
+
+  .wb-provenance-range {
+    font-family: var(--font-mono);
+    @apply rounded-[4px] border border-line bg-paper px-1.5 py-0.5 text-[11px] text-ink-muted;
+  }
+
+  .wb-provenance-error-note {
+    @apply break-words text-[11.5px] text-status-danger;
+  }
+
+  .wb-provenance-convention {
+    @apply rounded-[var(--radius-control)] border border-line bg-surface px-2 py-1.5 text-[12px] text-ink-muted;
+  }
+
+  .wb-provenance-convention summary {
+    @apply cursor-pointer font-medium text-ink;
+  }
+
+  .wb-provenance-convention-text {
+    font-family: var(--font-mono);
+    @apply mt-1.5 mb-0 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-[4px] bg-paper p-2 text-[11px] text-ink-muted;
+  }
 }
 
 .wb-root.wb-research-pdf-modal {

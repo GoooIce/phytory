@@ -45,6 +45,7 @@ import { workItemNodeId } from '../lib/phytory-projection.ts';
 import { createProvenanceEdge } from '../lib/phytory-writeback.ts';
 import { createPhytoryDiagnosticLoop } from '../lib/phytory-diagnostics-client.ts';
 import { usePhytoryCollabUi } from '../lib/phytory-collab-ui-store.ts';
+import { TurnProvenancePanel } from './TurnProvenancePanel.tsx';
 
 export type RightDrawerTab = 'content' | 'qa' | 'delivery' | 'charts' | 'literature' | 'review' | 'evidence' | 'execution';
 
@@ -564,6 +565,9 @@ export function CanvasRightDrawer({
                 <div className="wb-drawer-section-title">工作区产物</div>
                 <ArtifactPathChips sourceNodeId={node.id} artifacts={standaloneArtifacts} variant="drawer" />
               </section>
+            ) : null}
+            {node.data.kind === 'thought' && !node.data.workItemProjection && !node.data.canvasResearchView ? (
+              <TurnProvenancePanel node={node} />
             ) : null}
             {node.data.kind === 'thought' && !node.data.workItemProjection && !node.data.canvasResearchView ? (
               <ThoughtDrawerActions node={node} readOnly={readOnly} notify={notify} />

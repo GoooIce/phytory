@@ -45,6 +45,8 @@ import { extractDomainReceiptsFromLog, mergeDomainReceipts } from './domain-mode
 import { extractSessionQaRounds, type SessionQaRound } from './session-qa-rounds.ts';
 import type { ResearchQuestionAnswer, ResearchQuestionReply } from './canvas-question.ts';
 import { estimateSessionTokensFromLog } from './smart-zone.ts';
+import { extractToolReadReceiptFromLog } from './tool-read-receipt.ts';
+import { buildTurnProvenanceSnapshot } from './turn-provenance.ts';
 
 export const DEFAULT_DSH_PRESET = 'standard';
 
@@ -772,10 +774,20 @@ async function applyCompletedTurnToNode(input: {
   const currentNodeData = useWorkbench.getState().nodes.find(item => item.id === nodeId)?.data;
   const existingArtifacts = currentNodeData?.academicArtifacts;
   const mergedArtifacts = mergeAcademicArtifacts(existingArtifacts, academic.academicArtifacts);
-  const logDomainReceipts = extractDomainReceiptsFromLog(logText ?? qaEntry?.logText ?? '');
+  const effectiveLogText = logText ?? qaEntry?.logText ?? '';
+  const logDomainReceipts = extractDomainReceiptsFromLog(effectiveLogText);
   const mergedDomainReceipts = logDomainReceipts.length > 0
     ? mergeDomainReceipts(currentNodeData?.domainDocReceipts, logDomainReceipts)
     : currentNodeData?.domainDocReceipts;
+  const toolReadReceipt = (turn !== null || effectiveLogText.trim() !== '')
+    ? extractToolReadReceiptFromLog(effectiveLogText, {
+      sessionId,
+      turn,
+      requestId: turn?.requestId ?? currentNodeData?.importIdentity?.requestId,
+      turnNumber: turn?.turn ?? currentNodeData?.importTurn,
+      endSeq: turn?.endSeq ?? currentNodeData?.dshTurnSeq,
+    })
+    : undefined;
   const finalAnswerText = turn?.response || latestLiveText;
   const baseline = currentNodeData?.revisionBaseline ?? fallbackBaseline;
   let afterTextForInvariance = finalAnswerText;
@@ -859,6 +871,7 @@ async function applyCompletedTurnToNode(input: {
     ...(phytoryRouteCards.length > 0 ? { phytoryRouteCards } : {}),
     ...(completedRounds.length > 0 ? { sessionQaRounds: completedRounds } : {}),
     ...(mergedDomainReceipts && mergedDomainReceipts.length > 0 ? { domainDocReceipts: mergedDomainReceipts } : {}),
+    ...(toolReadReceipt ? { toolReadReceipt } : {}),
     ...(computedTokens > 0 ? { tokenCount: computedTokens } : {}),
     importIdentity: admission ?? undefined,
     importTurn: turn?.turn ?? undefined,
@@ -970,7 +983,7 @@ export async function sendDshTurn(
 
     const workspaceId = node.data.questionDraft?.workspaceId
       ?? inheritedCanvasWorkspace(projectId, sourceNodeIds, state.nodes)
-      ?? undefined;
+      ?? (state.phytoryWorkspaceId || undefined);
 
     const applyUpdatedMaterialNodes = (materialNodes: WorkbenchNode[], updatedNodes: WorkbenchNode[]) => {
       const wb = useWorkbench.getState();
@@ -1039,6 +1052,12 @@ export async function sendDshTurn(
     let promptText = question;
     let researchSendSnapshot: ResearchSubmissionSnapshot | undefined;
     let consumedSourceIds: string[] = [];
+    let snapshotNodes: WorkbenchNode[] = state.nodes;
+    const mergeUpdatedSnapshotNodes = (updatedNodes: WorkbenchNode[]) => {
+      if (updatedNodes.length === 0) return;
+      const byId = new Map(updatedNodes.map(item => [item.id, item]));
+      snapshotNodes = snapshotNodes.map(item => byId.get(item.id) ?? item);
+    };
     if (strategy.kind === 'create' && strategy.compileContext && sourceNodeIds.length > 0) {
       const datasetVersion = isScientificPreset(preset) ? await fetchActiveDatasetVersion() : undefined;
       const compiled = compileExecutionContext({
@@ -1061,6 +1080,7 @@ export async function sendDshTurn(
         promptText = prepared.text;
         researchSendSnapshot = prepared.snapshot;
         applyUpdatedMaterialNodes(materialNodes, prepared.updatedNodes);
+        mergeUpdatedSnapshotNodes(prepared.updatedNodes);
       }
     } else if ((strategy.kind === 'continue' || strategy.kind === 'fork') && strategy.extraSourceIds.length > 0) {
       const extraIds = strategy.extraSourceIds;
@@ -1087,12 +1107,21 @@ export async function sendDshTurn(
         promptText = prepared.text;
         researchSendSnapshot = prepared.snapshot;
         applyUpdatedMaterialNodes(materialNodes, prepared.updatedNodes);
+        mergeUpdatedSnapshotNodes(prepared.updatedNodes);
       }
     } else if (workspaceId && strategy.kind === 'create') {
       const prepared = await prepareResearchSubmission(promptText, [], [], workspaceId, undefined, { projectId });
       promptText = prepared.text;
       researchSendSnapshot = prepared.snapshot;
     }
+
+    const turnProvenance = buildTurnProvenanceSnapshot({
+      question,
+      strategy,
+      sourceNodeIds,
+      nodes: snapshotNodes,
+      materials: researchSendSnapshot?.materials,
+    });
 
     if (role && strategy.kind === 'create') {
       promptText = `[角色设定：${role.name}]\n${role.prompt}\n\n${promptText}`;
@@ -1139,6 +1168,8 @@ export async function sendDshTurn(
       dshOverridePrompt: undefined,
       canvasAnswerLive: true,
       phaseBoundaryReady: false,
+      turnProvenance,
+      toolReadReceipt: undefined,
       ...(researchSendSnapshot ? { researchSendSnapshot } : {}),
     }, false);
 
@@ -1404,7 +1435,7 @@ export async function sendDshTurn(
         dshTurnState: accepted ? 'error' : 'draft',
         dshTurnError: errText,
         canvasAnswerLive: false,
-        ...(!accepted ? { dshSessionId: undefined } : {}),
+        ...(!accepted ? { dshSessionId: undefined, turnProvenance: undefined } : {}),
       }, false);
       throw caught;
     }
@@ -1505,6 +1536,8 @@ export function reopenFailedDshDraft(
     dshTurnSeq: undefined,
     importIdentity: undefined,
     importTurn: undefined,
+    turnProvenance: undefined,
+    toolReadReceipt: undefined,
     canvasAnswerLive: false,
   }, false);
   state.focusNode(nodeId, { draftInput: true });
@@ -1525,9 +1558,17 @@ export async function syncDshTurnFromSession(nodeId: string): Promise<'completed
 
   const log = await readCanvasExecutionLog(sessionId);
   const parsed = parseSessionJsonl(log);
-  const targetTurn = (node.data.importTurn
-    ? parsed.turns.find(t => t.turn === node.data.importTurn)
-    : undefined) ?? parsed.turns.at(-1) ?? null;
+  const targetTurn = (node.data.importIdentity?.requestId
+    ? parsed.turns.find(t => t.requestId === node.data.importIdentity?.requestId)
+    : undefined)
+    ?? (node.data.importTurn
+      ? parsed.turns.find(t => t.turn === node.data.importTurn)
+      : undefined)
+    ?? (typeof node.data.dshTurnSeq === 'number'
+      ? parsed.turns.find(t => t.endSeq === node.data.dshTurnSeq)
+      : undefined)
+    ?? parsed.turns.at(-1)
+    ?? null;
 
   const patchNode = async (patch: Partial<WorkbenchNode['data']>) => {
     await updateCanvasProject(projectId, graph => ({
@@ -1539,7 +1580,7 @@ export async function syncDshTurnFromSession(nodeId: string): Promise<'completed
   };
 
   if (!targetTurn) return 'missing';
-  if (targetTurn.endSeq !== undefined) {
+  if (targetTurn.endSeq !== undefined || targetTurn.finished === true) {
     const status = targetTurn.endReason === 'completed' ? 'completed' : 'ended';
     await applyCompletedTurnToNode({
       projectId,
