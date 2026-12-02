@@ -8,6 +8,7 @@ import {
   type LocalFileHandle,
 } from './local-material-storage.ts';
 import { inheritedCanvasWorkspace } from './canvas-workspace-selection.ts';
+import type { MaterialsHost } from './materials/host.ts';
 import { resolveWorkspaceMatch } from './materials/workspace-match.ts';
 import type { WorkbenchNode } from './model.ts';
 
@@ -37,14 +38,19 @@ export function readResearchFileReference(value: unknown): ResearchLocalFile | n
   };
 }
 
-export async function importResearchFile(projectId: string, file: File, handle?: LocalFileHandle): Promise<string> {
+export async function importResearchFile(
+  projectId: string,
+  file: File,
+  handle?: LocalFileHandle,
+  options?: { host?: MaterialsHost },
+): Promise<string> {
   const before = useWorkbench.getState();
   if (!before.ready || before.source !== 'project' || before.projectId !== projectId || before.readOnly || before.presentation || before.switchingProject || before.projectRecovery !== null) {
     throw new Error('请打开可编辑的画布');
   }
   const [handleId] = await storeMaterialBatch([{ file, ...(handle ? { handle } : {}) }]);
   const workspaceId = inheritedCanvasWorkspace(projectId, [], before.nodes);
-  const match = await resolveWorkspaceMatch(workspaceId, file.name, false);
+  const match = await resolveWorkspaceMatch(workspaceId, file.name, false, options?.host);
   const state = useWorkbench.getState();
   if (state.projectId !== projectId || state.readOnly || state.presentation || state.switchingProject) throw new Error('画布已变化，请重新选择文件');
   const id = `material-${crypto.randomUUID()}`, now = new Date().toISOString();

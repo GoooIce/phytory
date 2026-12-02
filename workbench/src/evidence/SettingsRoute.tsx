@@ -6,6 +6,7 @@ import { getHostDriftState, probeHostDriftOnce, subscribeHostDrift } from '../li
 import { useWorkbench } from '../store.ts';
 import { PROJECT_KEY_PREFIX, nodeLabel } from '../lib/model.ts';
 import {
+  defaultMaterialsHost,
   hostVersion,
   listModels,
   listSessions,
@@ -334,7 +335,7 @@ function safeClearSettingsConventionDraft(scope: string, workspaceId: string): v
 
 function readSettingsWorkspaces(): HostWorkspaceSummary[] {
   if (typeof window === 'undefined') return [];
-  const state = readHostWorkspacesState(window.__dshThoughtDagHost?.researchMaterials);
+  const state = readHostWorkspacesState(defaultMaterialsHost);
   return state?.items ?? [];
 }
 
@@ -357,7 +358,7 @@ function WorkspaceConventionsSettingsCard() {
   const refreshWorkspaces = useCallback(() => {
     if (typeof window === 'undefined') return;
     try {
-      const state = readHostWorkspacesState(window.__dshThoughtDagHost?.researchMaterials);
+      const state = readHostWorkspacesState(defaultMaterialsHost);
       if (state) {
         setWorkspaces(state.items);
         setError('');
@@ -370,7 +371,7 @@ function WorkspaceConventionsSettingsCard() {
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
     refreshWorkspaces();
-    const unsubscribeHost = window.__dshThoughtDagHost?.researchMaterials?.subscribeWorkspaces?.(() => {
+    const unsubscribeHost = defaultMaterialsHost.subscribeWorkspaces(() => {
       refreshWorkspaces();
       setBindingTick((tick) => tick + 1);
     });

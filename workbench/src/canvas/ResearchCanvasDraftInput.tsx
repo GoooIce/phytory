@@ -67,6 +67,7 @@ import {
   requestWaitWhat,
 } from '../lib/phytory-handoff-client.ts';
 import {
+  defaultMaterialsHost,
   searchWorkspaceFiles,
   type DshSkillOption,
   type WorkspaceTreeEntry,
@@ -83,10 +84,8 @@ const SKILL_CACHE_TTL_MS = 30_000;
 const skillCache = new Map<string, { skills: DshSkillOption[]; workspaceSignals: string[]; fetchedAt: number }>();
 
 function resolveFallbackWorkspaceSessionId(workspaceId?: string): string | undefined {
-  const listWorkspaces = window.__dshThoughtDagHost?.researchMaterials?.listWorkspaces;
-  if (typeof listWorkspaces !== 'function') return undefined;
   try {
-    const items = listWorkspaces();
+    const items = defaultMaterialsHost.listWorkspaces();
     if (!Array.isArray(items) || items.length === 0) return undefined;
     if (workspaceId) {
       const matched = items.find(item => item.workspaceId === workspaceId && Array.isArray(item.sessionIds) && item.sessionIds.length > 0);

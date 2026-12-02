@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import '../lib/host-bridge.ts';
+import { defaultMaterialsHost, hasMaterialsHostBridge } from '../lib/host-bridge.ts';
 
 /** Selection is explicit: a canvas itself does not identify a dsh workspace. */
 export function ResearchWorkspaceSelector({ value, onChange }: { value: string; onChange: (value: string) => void }) {
@@ -7,9 +7,8 @@ export function ResearchWorkspaceSelector({ value, onChange }: { value: string; 
   const [error, setError] = useState('');
   useEffect(() => {
     try {
-      const adapter = window.__dshThoughtDagHost?.researchMaterials;
-      if (!adapter) return;
-      setItems(adapter.listWorkspaces());
+      if (!hasMaterialsHostBridge()) return;
+      setItems(defaultMaterialsHost.listWorkspaces());
     } catch (caught) { setError(caught instanceof Error ? caught.message : String(caught)); }
   }, []);
   return <label className="wb-research-field"><span>执行工作区</span>

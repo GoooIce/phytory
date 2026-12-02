@@ -9,18 +9,12 @@ import {
   type CanvasMaterialPreview,
   type DropMaterialBatch,
 } from '../canvas-material-import.ts';
-import {
-  importExternalFile,
-  listWorkspaceTree,
-  statWorkspacePaths,
-  type readSourceCache,
-  type readWorkspaceBytes,
-  type writeSourceCache,
-} from '../host-bridge.ts';
+import { defaultMaterialsHost } from '../host-bridge.ts';
 import { handlesStore, readStoredMaterialFile } from '../local-material-storage.ts';
 import { decodeGraph, type WorkbenchNode } from '../model.ts';
 import { readResearchFileReference } from '../research-file.ts';
 import { readLocalPdfReference } from '../research-pdf.ts';
+import type { MaterialsHost } from './host.ts';
 import { isValidSha256Hex } from './ooxml-cache.ts';
 import {
   hydrateOoxmlCompanionFromBytes,
@@ -156,11 +150,14 @@ export function evaluateExternalImportThreshold(
   };
 }
 
-export function getBoundWorkspaceRootPath(workspaceId: string): string | undefined {
-  if (!workspaceId || typeof window === 'undefined') return undefined;
+export function getBoundWorkspaceRootPath(
+  workspaceId: string,
+  host: MaterialsHost = defaultMaterialsHost,
+): string | undefined {
+  if (!workspaceId) return undefined;
   try {
-    const items = window.__dshThoughtDagHost?.researchMaterials?.listWorkspaces?.();
-    const matched = items?.find(item => item.workspaceId === workspaceId);
+    const items = host.listWorkspaces();
+    const matched = items.find(item => item.workspaceId === workspaceId);
     return typeof matched?.path === 'string' && matched.path.trim() ? matched.path.trim() : undefined;
   } catch {
     return undefined;
@@ -224,11 +221,7 @@ export async function mountWorkspaceReferences(
   origin: { x: number; y: number },
   options?: {
     layout?: 'cascade' | 'spread';
-    statFn?: typeof statWorkspacePaths;
-    listTreeFn?: typeof listWorkspaceTree;
-    readWorkspaceBytesFn?: typeof readWorkspaceBytes;
-    readCacheFn?: typeof readSourceCache;
-    writeCacheFn?: typeof writeSourceCache;
+    host?: MaterialsHost;
   },
 ): Promise<{ count: number; firstId: string | null; label: string; nodeIds: string[] }> {
   if (!projectId || !workspaceId || targets.length === 0) {
@@ -257,10 +250,9 @@ export async function mountWorkspaceReferences(
     return { count: 0, firstId: null, label: '', nodeIds: [] };
   }
 
-  const statFn = options?.statFn ?? statWorkspacePaths;
-  const listTreeFn = options?.listTreeFn ?? listWorkspaceTree;
+  const host = options?.host ?? defaultMaterialsHost;
   const statMap = new Map<string, { size?: number; sha256?: string; fingerprint?: string; kind?: 'file' | 'directory' }>();
-  const statRes = await statFn(workspaceId, normalizedTargets.map(item => item.path), { includeHash: true }).catch(() => null);
+  const statRes = await host.statWorkspacePaths(workspaceId, normalizedTargets.map(item => item.path), { includeHash: true }).catch(() => null);
   if (statRes?.ok) {
     for (const item of statRes.items) {
       if (item.exists) {
@@ -299,7 +291,7 @@ export async function mountWorkspaceReferences(
 
     if (effectiveKind === 'directory') {
       const id = `folder-${crypto.randomUUID()}`;
-      const tree = await listTreeFn(workspaceId, { path: target.path, depth: 3, limit: 500 }).catch(() => null);
+      const tree = await host.listWorkspaceTree(workspaceId, { path: target.path, depth: 3, limit: 500 }).catch(() => null);
       const prefix = `${target.path}/`;
       const folderEntries: MaterialEntry[] = (tree?.ok ? tree.entries : [])
         .filter(entry => entry.kind === 'file')
@@ -374,9 +366,7 @@ export async function mountWorkspaceReferences(
           kind: classified,
           size: baseSize,
           fileVersion: baseFileVersion,
-          readWorkspaceBytesFn: options?.readWorkspaceBytesFn,
-          readCacheFn: options?.readCacheFn,
-          writeCacheFn: options?.writeCacheFn,
+          host,
         }).catch(() => null)
       : null;
 
@@ -498,9 +488,7 @@ export async function flushPendingImportedCopiesForProject(
   options: {
     store?: UseStore;
     nodes?: WorkbenchNode[];
-    importFile?: typeof importExternalFile;
-    readCacheFn?: typeof readSourceCache;
-    writeCacheFn?: typeof writeSourceCache;
+    host?: MaterialsHost;
     onNodeUpdated?: (nodeId: string, patch: Partial<WorkbenchNode['data']>) => void;
   } = {},
 ): Promise<Map<string, string>> {
@@ -512,7 +500,7 @@ export async function flushPendingImportedCopiesForProject(
   }
 
   const store = options.store ?? handlesStore;
-  const doImport = options.importFile ?? importExternalFile;
+  const host = options.host ?? defaultMaterialsHost;
   const sourceNodes = options.nodes ?? initialState?.nodes ?? [];
   const targets = sourceNodes.filter(isUnboundLocalPreviewNode);
 
@@ -534,7 +522,7 @@ export async function flushPendingImportedCopiesForProject(
         if (!stored) continue;
         const filename = stored.name || pdf?.name || localFile?.name || node.data.question || 'file';
         const bytes = new Uint8Array(await stored.arrayBuffer());
-        const res = await doImport({
+        const res = await host.importExternalFile({
           workspaceId,
           filename,
           bytes,
@@ -552,8 +540,7 @@ export async function flushPendingImportedCopiesForProject(
           mimeType: stored.type || localFile?.mimeType,
           bytes,
           fileVersion: effectiveSha,
-          readCacheFn: options.readCacheFn,
-          writeCacheFn: options.writeCacheFn,
+          host,
         }).catch(() => null);
 
         const prevPreview = node.data.materialPreview as CanvasMaterialPreview | undefined;
@@ -622,7 +609,7 @@ export async function flushPendingImportedCopiesForProject(
         let allOk = true;
         const entryUpdates = new Map<string, Partial<MaterialEntry>>();
         for (const item of loaded) {
-          const res = await doImport({
+          const res = await host.importExternalFile({
             workspaceId,
             filename: item.entry.name,
             bundleDir,
@@ -640,8 +627,7 @@ export async function flushPendingImportedCopiesForProject(
             mimeType: item.mimeType,
             bytes: item.bytes,
             fileVersion: item.digest,
-            readCacheFn: options.readCacheFn,
-            writeCacheFn: options.writeCacheFn,
+            host,
           }).catch(() => null);
           entryUpdates.set(item.entry.id, {
             fileVersion: childCache?.fileVersion ?? item.digest,
@@ -707,7 +693,7 @@ export async function probeWorkspaceReferencePaths(
     nodes?: WorkbenchNode[];
     targetNodeIds?: readonly string[];
     includeHash?: boolean;
-    statFn?: typeof statWorkspacePaths;
+    host?: MaterialsHost;
   } = {},
 ): Promise<ProbeWorkspacePathsResult> {
   if (!projectId || !workspaceId) {
@@ -718,7 +704,7 @@ export async function probeWorkspaceReferencePaths(
     return { ok: false, checkedCount: 0, missingNodeIds: [], restoredNodeIds: [], updatedNodeIds: [] };
   }
 
-  const statFn = options.statFn ?? statWorkspacePaths;
+  const host = options.host ?? defaultMaterialsHost;
   const targetSet = options.targetNodeIds ? new Set(options.targetNodeIds) : null;
   const sourceNodes = options.nodes ?? initialState?.nodes ?? [];
   const candidateNodes = sourceNodes.filter(node => {
@@ -737,7 +723,7 @@ export async function probeWorkspaceReferencePaths(
 
   for (let i = 0; i < uniquePaths.length; i += STAT_BATCH_SIZE) {
     const chunk = uniquePaths.slice(i, i + STAT_BATCH_SIZE);
-    const res = await statFn(workspaceId, chunk, { includeHash: options.includeHash ?? true }).catch(() => null);
+    const res = await host.statWorkspacePaths(workspaceId, chunk, { includeHash: options.includeHash ?? true }).catch(() => null);
     if (!res?.ok || !Array.isArray(res.items)) continue;
     anyOk = true;
     for (const item of res.items) {
@@ -873,8 +859,7 @@ export async function relocateWorkspaceReferencePath(
   rawNextPath: string,
   workspaceId: string | null | undefined,
   options: {
-    statFn?: typeof statWorkspacePaths;
-    listTreeFn?: typeof listWorkspaceTree;
+    host?: MaterialsHost;
   } = {},
 ): Promise<RelocateWorkspacePathResult> {
   const state = useWorkbench.getState();
@@ -905,8 +890,8 @@ export async function relocateWorkspaceReferencePath(
   let refreshedEntries: MaterialEntry[] | undefined;
 
   if (workspaceId) {
-    const statFn = options.statFn ?? statWorkspacePaths;
-    const statRes = await statFn(workspaceId, [normalized], { includeHash: true }).catch(() => null);
+    const host = options.host ?? defaultMaterialsHost;
+    const statRes = await host.statWorkspacePaths(workspaceId, [normalized], { includeHash: true }).catch(() => null);
     if (!statRes?.ok) {
       return { ok: false, error: statRes?.error || '无法校验工作区路径，请确认本地工作区服务已就绪。' };
     }
@@ -920,8 +905,7 @@ export async function relocateWorkspaceReferencePath(
       isDirectory = item.kind === 'directory';
     }
     if (isDirectory) {
-      const listTreeFn = options.listTreeFn ?? listWorkspaceTree;
-      const tree = await listTreeFn(workspaceId, { path: normalized, depth: 3, limit: 500 }).catch(() => null);
+      const tree = await host.listWorkspaceTree(workspaceId, { path: normalized, depth: 3, limit: 500 }).catch(() => null);
       if (tree?.ok) {
         const folderName = basenameOf(normalized);
         const prefix = `${normalized}/`;

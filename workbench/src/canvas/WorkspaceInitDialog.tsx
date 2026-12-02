@@ -7,6 +7,7 @@ import {
   setWorkspaceOnboardingDismissed,
 } from '../lib/canvas-workspace-selection.ts';
 import { initPhytoryWorkspaceApi } from '../lib/phytory-work-client.ts';
+import { defaultMaterialsHost } from '../lib/host-bridge.ts';
 import { useWorkbench } from '../store.ts';
 
 interface RegisteredWorkspace {
@@ -54,18 +55,16 @@ export function WorkspaceInitDialog() {
 
   const open = prompt !== null && !canvasBlocked;
   const isOnboarding = prompt?.mode === 'onboarding';
-  const canPickNativeDir = typeof window !== 'undefined'
-    && typeof window.__dshThoughtDagHost?.researchMaterials?.pickDirectory === 'function';
+  const canPickNativeDir = defaultMaterialsHost.canPickDirectory();
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
     if (open) {
-      const hostMaterials = window.__dshThoughtDagHost?.researchMaterials;
       let list: RegisteredWorkspace[] = [];
       try {
-        const wsState = hostMaterials?.getWorkspacesState?.();
-        list = wsState?.phase === 'ready' ? wsState.items : (hostMaterials?.listWorkspaces?.() ?? []);
+        const wsState = defaultMaterialsHost.getWorkspacesState();
+        list = wsState?.phase === 'ready' ? wsState.items : defaultMaterialsHost.listWorkspaces();
       } catch {
         list = [];
       }
@@ -109,7 +108,7 @@ export function WorkspaceInitDialog() {
     if (busy) return;
     setError(null);
     try {
-      const picked = await window.__dshThoughtDagHost?.researchMaterials?.pickDirectory?.();
+      const picked = await defaultMaterialsHost.pickDirectory();
       if (picked) setParentDir(picked);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -120,7 +119,7 @@ export function WorkspaceInitDialog() {
     if (busy) return;
     setError(null);
     try {
-      const picked = await window.__dshThoughtDagHost?.researchMaterials?.pickDirectory?.();
+      const picked = await defaultMaterialsHost.pickDirectory();
       if (picked) setExistingPath(picked);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -141,8 +140,7 @@ export function WorkspaceInitDialog() {
   const handleCreateOrAdoptWorkspace = async () => {
     const live = useWorkbench.getState();
     if (busy || live.readOnly || live.presentation || live.switchingProject) return;
-    const hostMaterials = window.__dshThoughtDagHost?.researchMaterials;
-    if (typeof hostMaterials?.createWorkspace !== 'function') {
+    if (!defaultMaterialsHost.canCreateWorkspace()) {
       setError('当前运行环境暂不支持直接创建工作区，请先在左侧工作区栏添加本地目录。');
       return;
     }
@@ -154,7 +152,7 @@ export function WorkspaceInitDialog() {
         : await ensureWorkspaceDirectory({ path: existingPath.trim() });
 
       const title = setupKind === 'create' ? folderName.trim() || dirResult.name : dirResult.name;
-      const created = await hostMaterials.createWorkspace({ path: dirResult.path, title });
+      const created = await defaultMaterialsHost.createWorkspace({ path: dirResult.path, title });
       const workspaceId = created.workspaceId;
 
       await setDefaultWorkspaceId(workspaceId);

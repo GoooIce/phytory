@@ -7,8 +7,9 @@ import {
 } from '../canvas-material-import.ts';
 import { inheritedCanvasWorkspace } from '../canvas-workspace-selection.ts';
 import { recordHistory } from '../history.ts';
-import '../host-bridge.ts';
+import { defaultMaterialsHost } from '../host-bridge.ts';
 import type { WorkbenchNode } from '../model.ts';
+import type { MaterialsHost } from './host.ts';
 import { extractMarkdownOutline } from './plugins/markdown.ts';
 import { countLinesInText } from './text-encoding.ts';
 import type { MaterialOutlineItem } from './types.ts';
@@ -226,12 +227,12 @@ export function resolveArtifactWorkspaceId(
   projectId: string,
   sourceNodeId: string,
   nodes: WorkbenchNode[],
+  host: MaterialsHost = defaultMaterialsHost,
 ): string | undefined {
   const inherited = inheritedCanvasWorkspace(projectId, [sourceNodeId], nodes);
   if (inherited) return inherited;
-  if (typeof window === 'undefined') return undefined;
   try {
-    const workspaces = window.__dshThoughtDagHost?.researchMaterials?.listWorkspaces();
+    const workspaces = host.listWorkspaces();
     if (Array.isArray(workspaces) && workspaces.length === 1 && workspaces[0]?.workspaceId) {
       return workspaces[0].workspaceId;
     }
@@ -245,7 +246,9 @@ export function resolveArtifactWorkspaceId(
 export async function mountWorkspaceArtifactCard(
   sourceNodeId: string,
   artifact: WorkspaceArtifactRef,
+  options: { host?: MaterialsHost } = {},
 ): Promise<MountWorkspaceArtifactResult> {
+  const host = options.host ?? defaultMaterialsHost;
   const normalizedPath = validateRequiredWorkspacePath(artifact.workspace_path);
   const initialState = useWorkbench.getState();
   if (!initialState.ready || initialState.source !== 'project' || !initialState.projectId
@@ -267,12 +270,11 @@ export async function mountWorkspaceArtifactCard(
 
   const basename = basenameOf(normalizedPath);
   let preview: WorkspaceArtifactPreviewData | undefined;
-  if (shouldFetchTextPreview(artifact, basename) && typeof window !== 'undefined') {
-    const readWorkspaceText = window.__dshThoughtDagHost?.researchMaterials?.readWorkspaceText;
-    const workspaceId = resolveArtifactWorkspaceId(projectId, sourceNodeId, initialState.nodes);
-    if (typeof readWorkspaceText === 'function' && workspaceId) {
+  if (shouldFetchTextPreview(artifact, basename)) {
+    const workspaceId = resolveArtifactWorkspaceId(projectId, sourceNodeId, initialState.nodes, host);
+    if (workspaceId) {
       try {
-        const res = await readWorkspaceText({ workspaceId, path: normalizedPath });
+        const res = await host.readWorkspaceText({ workspaceId, path: normalizedPath });
         if (res?.ok && typeof res.content === 'string') {
           preview = {
             content: res.content,

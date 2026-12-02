@@ -13,6 +13,7 @@ import { compileExecutionContext } from './execution-context.ts';
 import { markUsedReferenceEdges } from './materials/context-summary.ts';
 import { prepareResearchSubmission, type ResearchSubmissionSnapshot } from './research-submission.ts';
 import { inheritedCanvasWorkspace } from './canvas-workspace-selection.ts';
+import { defaultMaterialsHost } from './host-bridge.ts';
 import { resolveArtifactWorkspaceId } from './materials/mount-workspace-artifact.ts';
 import { readCanvasExecutionLog } from './canvas-execution.ts';
 import { observeExecution } from './execution-observation.ts';
@@ -843,22 +844,21 @@ async function applyCompletedTurnToNode(input: {
   const finalAnswerText = turn?.response || latestLiveText;
   const baseline = currentNodeData?.revisionBaseline ?? fallbackBaseline;
   let afterTextForInvariance = finalAnswerText;
-  if (baseline?.draftPath && typeof window !== 'undefined') {
-    const readWorkspaceText = window.__dshThoughtDagHost?.researchMaterials?.readWorkspaceText;
-    if (typeof readWorkspaceText === 'function') {
-      try {
-        const targetWorkspaceId = workspaceId
-          ?? resolveArtifactWorkspaceId(projectId, nodeId, useWorkbench.getState().nodes);
-        const diskRes = await readWorkspaceText({
-          ...(targetWorkspaceId ? { workspaceId: targetWorkspaceId } : {}),
+  if (baseline?.draftPath) {
+    try {
+      const targetWorkspaceId = workspaceId
+        ?? resolveArtifactWorkspaceId(projectId, nodeId, useWorkbench.getState().nodes);
+      if (targetWorkspaceId) {
+        const diskRes = await defaultMaterialsHost.readWorkspaceText({
+          workspaceId: targetWorkspaceId,
           path: baseline.draftPath,
         });
         if (diskRes?.ok && typeof diskRes.content === 'string' && diskRes.content.trim()) {
           afterTextForInvariance = diskRes.content;
         }
-      } catch {
-        /* fall back to completedAnswerText when workspace read is unavailable */
       }
+    } catch {
+      /* fall back to completedAnswerText when workspace read is unavailable */
     }
   }
   const revisionInvarianceCheck = baseline?.beforeText && afterTextForInvariance.trim()

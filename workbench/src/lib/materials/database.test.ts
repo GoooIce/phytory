@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { classifyImportedFile } from '../canvas-material-import.ts';
 import { decodeGraph, encodeGraph } from '../model.ts';
 import { summarizeMaterialContext } from './context-summary.ts';
+import { createInMemoryMaterialsHost } from './host.ts';
 import {
   nextLastProbeKeyOnCleanup,
   probeLocalDatabase,
@@ -340,7 +341,7 @@ test('summarizeMaterialContext 将数据库节点归类为 file（Q 份文件）
   assert.equal(summary.caption, '新增 1 份数据表和 1 份文件');
 });
 
-test('probeLocalDatabase 在缺少参数或接口返回失败时规范化 probeError 而不抛出', async () => {
+test('probeLocalDatabase 在缺少参数或接口返回失败时规范化 probeError 而不抛出，并通过 MaterialsHost 返回探测表结构', async () => {
   const missing = await probeLocalDatabase({
     workspaceId: '',
     path: 'data/study.sqlite',
@@ -349,6 +350,29 @@ test('probeLocalDatabase 在缺少参数或接口返回失败时规范化 probeE
   });
   assert.ok(missing.probeError);
   assert.deepEqual(missing.tables, []);
+
+  const host = createInMemoryMaterialsHost({
+    workspaces: [{ workspaceId: 'ws-1' }],
+    databases: {
+      'ws-1:data/study.sqlite': {
+        ok: true,
+        engine: 'sqlite',
+        tables: [{ name: 'samples', kind: 'table', rowCount: 4, columns: [{ name: 'gene', type: 'TEXT' }] }],
+        truncated: false,
+        warnings: [],
+      },
+    },
+  });
+  const okMeta = await probeLocalDatabase({
+    workspaceId: 'ws-1',
+    path: 'data/study.sqlite',
+    format: 'sqlite',
+    engine: 'sqlite',
+    host,
+  });
+  assert.equal(okMeta.probeError, undefined);
+  assert.equal(okMeta.tables[0].name, 'samples');
+  assert.equal(host.calls.probeDatabase, 1);
 });
 
 test('shouldStartDatabaseProbe 与 nextLastProbeKeyOnCleanup 在文件夹/单卡探测失败后不重复探测，仅在显式重试或路径/条目变更时重新探测', () => {

@@ -122,22 +122,28 @@ function installHostEnv(
             },
           }),
         },
-        researchMaterials: {
-          statWorkspacePaths: async (_workspaceId: string, paths: string[]) => ({
-            ok: true,
-            items: paths.map(p => ({
-              path: p,
-              exists: options.statByPath?.[p]?.exists ?? true,
-              ...(options.statByPath?.[p]?.sha256 ? { sha256: options.statByPath[p].sha256 } : {}),
-              ...(options.statByPath?.[p]?.size ? { size: options.statByPath[p].size } : {}),
-            })),
-          }),
-        },
       },
     },
   });
-  globalThis.fetch = (async (input: string | URL | Request) => {
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : (input instanceof URL ? input.toString() : input.url);
+    if (url.includes('/thoughtdag/api/materials/stat')) {
+      const body = init?.body ? JSON.parse(String(init.body)) as { workspaceId?: string; paths?: string[] } : {};
+      const paths = Array.isArray(body.paths) ? body.paths : [];
+      return new Response(JSON.stringify({
+        ok: true,
+        workspaceId: body.workspaceId ?? 'ws-1',
+        items: paths.map(p => ({
+          path: p,
+          exists: options.statByPath?.[p]?.exists ?? true,
+          ...(options.statByPath?.[p]?.sha256 ? { sha256: options.statByPath[p].sha256 } : {}),
+          ...(options.statByPath?.[p]?.size ? { size: options.statByPath[p].size } : {}),
+        })),
+      }), { status: 200 });
+    }
+    if (url.includes('/thoughtdag/api/materials/')) {
+      return new Response(JSON.stringify({ ok: false, error: 'not mocked in test' }), { status: 404 });
+    }
     // Reject incremental events route so polling falls back cleanly to full JSONL log fetch
     if (url.includes('/events')) {
       return new Response(JSON.stringify({ ok: false }), { status: 404 });

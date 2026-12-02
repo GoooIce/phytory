@@ -101,6 +101,7 @@ import { listCanvasExecutions } from './lib/canvas-execution-store.ts';
 import { sharedCanvasActive, sharedCanvasEnabled, refreshSharedCanvases, subscribeSharedCanvases } from './lib/shared-canvas-client.ts';
 import { hydrateDomainExtensionsFromHost } from './lib/domain-extensions.ts';
 import { hydrateSessionAssociationsFromHost } from './lib/session-associations.ts';
+import { defaultMaterialsHost } from './lib/host-bridge.ts';
 import {
   hydrateCanvasWorkspaceBindingsFromHost,
   hydrateWorkspaceOnboardingFromHost,
@@ -2603,14 +2604,6 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
 
       const nextState = get();
       if (!nextState.readOnly && !nextState.presentation) {
-        let hostMaterials: NonNullable<Window['__dshThoughtDagHost']>['researchMaterials'] | undefined;
-        try {
-          if (typeof window !== 'undefined') {
-            hostMaterials = window.__dshThoughtDagHost?.researchMaterials;
-          }
-        } catch {
-          hostMaterials = undefined;
-        }
         const applyCreatedCanvasWorkspace = (items: ReadonlyArray<{ workspaceId: string; title?: string }>) => {
           const current = get();
           if (current.source !== 'project' || current.projectId !== id || current.readOnly || current.presentation) {
@@ -2638,10 +2631,10 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
           }
         };
 
-        const wsState = readHostWorkspacesState(hostMaterials);
+        const wsState = readHostWorkspacesState(defaultMaterialsHost);
         if (wsState?.phase === 'ready') {
           applyCreatedCanvasWorkspace(wsState.items);
-        } else if (wsState?.phase === 'loading' && typeof hostMaterials?.subscribeWorkspaces === 'function') {
+        } else if (wsState?.phase === 'loading') {
           let settled = false;
           let unsubscribe: (() => void) | undefined;
           const finishIfReady = () => {
@@ -2652,7 +2645,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
               unsubscribe?.();
               return;
             }
-            const latest = readHostWorkspacesState(hostMaterials);
+            const latest = readHostWorkspacesState(defaultMaterialsHost);
             if (!latest) {
               settled = true;
               unsubscribe?.();
@@ -2667,7 +2660,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
               unsubscribe?.();
             }
           };
-          const rawUnsub = hostMaterials.subscribeWorkspaces(finishIfReady);
+          const rawUnsub = defaultMaterialsHost.subscribeWorkspaces(finishIfReady);
           unsubscribe = typeof rawUnsub === 'function' ? rawUnsub : undefined;
           if (settled) {
             unsubscribe?.();

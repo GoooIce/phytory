@@ -1,5 +1,6 @@
 import { useWorkbench } from '../store.ts';
-import type { WorkspaceTreeEntry } from './host-bridge.ts';
+import { defaultMaterialsHost, type WorkspaceTreeEntry } from './host-bridge.ts';
+import type { MaterialsHost } from './materials/host.ts';
 import { formatDshFileMention } from './materials/mention.ts';
 import { formatByteSize, validateWorkspacePathDraft } from './materials/workspace-match.ts';
 import { mountWorkspaceReferences } from './materials/workspace-reference.ts';
@@ -322,6 +323,7 @@ export async function pinWorkspaceMentionToCanvas(
   workspaceId: string,
   target: { path: string; kind: 'file' | 'directory'; size?: number; name?: string },
   anchorPosition?: { x: number; y: number },
+  options?: { host?: MaterialsHost },
 ): Promise<PinWorkspaceMentionResult> {
   if (!projectId || !workspaceId || !target.path.trim()) {
     return { status: 'failed' };
@@ -356,6 +358,7 @@ export async function pinWorkspaceMentionToCanvas(
       ...(target.name ? { name: target.name } : {}),
     }],
     origin,
+    { host: options?.host ?? defaultMaterialsHost },
   );
   if (!mounted.firstId) {
     return { status: 'failed' };

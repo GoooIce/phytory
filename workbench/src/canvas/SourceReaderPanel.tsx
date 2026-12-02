@@ -13,7 +13,7 @@ import {
   classifyImportedFile,
   readMaterialPreview,
 } from '../lib/canvas-material-import.ts';
-import { listWorkspaceTree, statWorkspacePaths } from '../lib/host-bridge.ts';
+import { defaultMaterialsHost } from '../lib/host-bridge.ts';
 import { isValidSha256Hex } from '../lib/materials/ooxml-cache.ts';
 import { readFolderEntries } from '../lib/materials/plugins/folder.ts';
 import { defaultMaterialRegistry } from '../lib/materials/registry.ts';
@@ -347,7 +347,7 @@ export function SourceReaderPanel({
 
     void (async () => {
       try {
-        const res = await statWorkspacePaths(workspaceId, [targetDescriptor.resolvedPath], { includeHash: true });
+        const res = await defaultMaterialsHost.statWorkspacePaths(workspaceId, [targetDescriptor.resolvedPath], { includeHash: true });
         if (disposed || !res.ok) return;
         const item = res.items[0];
         if (!item) return;
@@ -400,7 +400,7 @@ export function SourceReaderPanel({
             };
           }
           if (isFolder && item.kind === 'directory' && node.data.workspacePath) {
-            const tree = await listWorkspaceTree(workspaceId, { path: node.data.workspacePath, depth: 3, limit: 500 }).catch(() => null);
+            const tree = await defaultMaterialsHost.listWorkspaceTree(workspaceId, { path: node.data.workspacePath, depth: 3, limit: 500 }).catch(() => null);
             if (!disposed && tree?.ok) {
               const folderName = materialPreview?.title || node.data.question || '文件夹';
               const prefix = `${node.data.workspacePath.replace(/\/+$/, '')}/`;

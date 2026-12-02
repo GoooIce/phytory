@@ -5673,6 +5673,7 @@ test('standalone WorkspacePathRelocatePicker, relocateWorkspaceReferencePath, an
       import { emptyHistory } from '../lib/history.ts';
       import { WorkspacePathRelocatePicker } from '../canvas/WorkspacePathRelocateDialog.tsx';
       import { ResearchPdfViewer } from '../canvas/ResearchPdfViewer.tsx';
+      import { createInMemoryMaterialsHost } from '../lib/materials/host.ts';
       import { relocateWorkspaceReferencePath } from '../lib/materials/workspace-reference.ts';
 
       export async function runBug5Probes() {
@@ -5766,27 +5767,17 @@ test('standalone WorkspacePathRelocatePicker, relocateWorkspaceReferencePath, an
             Object.assign(init, prev);
           }
 
-          let statCalls = 0;
-          let listTreeCalls = 0;
+          const relocateHost = createInMemoryMaterialsHost({
+            workspaces: [{ workspaceId: 'ws-b5', files: { 'data/found.csv': 'a,b\\n1,2\\n' } }],
+          });
           const res = await relocateWorkspaceReferencePath('f-reloc', 'data/found.csv', 'ws-b5', {
-            statFn: async () => {
-              statCalls += 1;
-              return {
-                ok: true,
-                workspaceId: 'ws-b5',
-                items: [{ path: 'data/found.csv', exists: true, kind: 'file', size: 64, sha256: 'sha-found' }],
-              };
-            },
-            listTreeFn: async () => {
-              listTreeCalls += 1;
-              return { ok: true, workspaceId: 'ws-b5', entries: [] };
-            },
+            host: relocateHost,
           });
           const afterNode = useWorkbench.getState().nodes.find(n => n.id === 'f-reloc');
           relocateRes[m.key] = {
             ok: res.ok,
-            statCalls,
-            listTreeCalls,
+            statCalls: relocateHost.calls.statWorkspacePaths,
+            listTreeCalls: relocateHost.calls.listWorkspaceTree,
             pathUnchanged: afterNode?.data.workspacePath === 'data/missing.csv',
           };
         }
@@ -5822,8 +5813,8 @@ test('standalone WorkspacePathRelocatePicker, relocateWorkspaceReferencePath, an
     assert.equal(out.relocateRes.writable.pathUnchanged, false);
     for (const mode of ['readOnly', 'presentation', 'switchingProject', 'archived'] as const) {
       assert.equal(out.relocateRes[mode].ok, false, `${mode}: relocateWorkspaceReferencePath must return ok: false`);
-      assert.equal(out.relocateRes[mode].statCalls, 0, `${mode}: relocateWorkspaceReferencePath must not invoke statFn`);
-      assert.equal(out.relocateRes[mode].listTreeCalls, 0, `${mode}: relocateWorkspaceReferencePath must not invoke listTreeFn`);
+      assert.equal(out.relocateRes[mode].statCalls, 0, `${mode}: relocateWorkspaceReferencePath must not invoke statWorkspacePaths`);
+      assert.equal(out.relocateRes[mode].listTreeCalls, 0, `${mode}: relocateWorkspaceReferencePath must not invoke listWorkspaceTree`);
       assert.equal(out.relocateRes[mode].pathUnchanged, true, `${mode}: relocateWorkspaceReferencePath must keep original path`);
     }
 
@@ -6084,6 +6075,7 @@ test('mountWorkspaceReferences and pinWorkspaceMentionToCanvas fail closed acros
       import { useWorkbench } from '../store.ts';
       import { decodeGraph } from '../lib/model.ts';
       import { emptyHistory } from '../lib/history.ts';
+      import { createInMemoryMaterialsHost } from '../lib/materials/host.ts';
       import { mountWorkspaceReferences } from '../lib/materials/workspace-reference.ts';
       import { pinWorkspaceMentionToCanvas } from '../lib/canvas-mention-autocomplete.ts';
 
@@ -6146,8 +6138,9 @@ test('mountWorkspaceReferences and pinWorkspaceMentionToCanvas fail closed acros
             }) as typeof prevFocus,
           });
 
-          let statCalls = 0;
-          let listTreeCalls = 0;
+          const mountHost = createInMemoryMaterialsHost({
+            workspaces: [{ workspaceId: 'ws-1', files: { 'data/a.csv': 'x\\n1\\n', 'data/new.csv': 'y\\n2\\n' } }],
+          });
           let mountRejected = false;
           try {
             await mountWorkspaceReferences(
@@ -6155,30 +6148,21 @@ test('mountWorkspaceReferences and pinWorkspaceMentionToCanvas fail closed acros
               'ws-1',
               [{ path: 'data/a.csv', kind: 'file' }],
               { x: 100, y: 100 },
-              {
-                statFn: async () => {
-                  statCalls += 1;
-                  return { ok: true, workspaceId: 'ws-1', items: [{ path: 'data/a.csv', exists: true, kind: 'file', size: 12 }] };
-                },
-                listTreeFn: async () => {
-                  listTreeCalls += 1;
-                  return { ok: true, workspaceId: 'ws-1', path: 'data', entries: [] };
-                },
-              },
+              { host: mountHost },
             );
           } catch {
             mountRejected = true;
           }
 
-          const pinExisting = await pinWorkspaceMentionToCanvas('p-1', 'ws-1', { path: 'data/already.csv', kind: 'file' });
-          const pinNew = await pinWorkspaceMentionToCanvas('p-1', 'ws-1', { path: 'data/new.csv', kind: 'file' });
+          const pinExisting = await pinWorkspaceMentionToCanvas('p-1', 'ws-1', { path: 'data/already.csv', kind: 'file' }, undefined, { host: mountHost });
+          const pinNew = await pinWorkspaceMentionToCanvas('p-1', 'ws-1', { path: 'data/new.csv', kind: 'file' }, undefined, { host: mountHost });
           const after = useWorkbench.getState();
           useWorkbench.setState({ focusNode: prevFocus });
 
           out[c.key] = {
             mountRejected,
-            statCalls,
-            listTreeCalls,
+            statCalls: mountHost.calls.statWorkspacePaths,
+            listTreeCalls: mountHost.calls.listWorkspaceTree,
             pinExistingStatus: pinExisting.status,
             pinNewStatus: pinNew.status,
             focusCalls,
@@ -6197,8 +6181,8 @@ test('mountWorkspaceReferences and pinWorkspaceMentionToCanvas fail closed acros
     for (const key of ['readOnly', 'presentation', 'switchingProject', 'notReady', 'wrongSource', 'wrongProject'] as const) {
       const r = out[key];
       assert.equal(r.mountRejected, true, `${key}: mountWorkspaceReferences must reject`);
-      assert.equal(r.statCalls, 0, `${key}: statFn must not be called`);
-      assert.equal(r.listTreeCalls, 0, `${key}: listTreeFn must not be called`);
+      assert.equal(r.statCalls, 0, `${key}: statWorkspacePaths must not be called`);
+      assert.equal(r.listTreeCalls, 0, `${key}: listWorkspaceTree must not be called`);
       assert.equal(r.pinExistingStatus, 'failed', `${key}: pinWorkspaceMentionToCanvas on existing node must fail closed`);
       assert.equal(r.pinNewStatus, 'failed', `${key}: pinWorkspaceMentionToCanvas on new node must fail closed`);
       assert.equal(r.focusCalls, 0, `${key}: focusNode must not be called`);
@@ -6228,6 +6212,7 @@ test('importBatchToCanvas fails closed before desktop drop, boundary confirm, ID
     contents: `
       import { useWorkbench } from '../store.ts';
       import { emptyHistory } from '../lib/history.ts';
+      import { createInMemoryMaterialsHost } from '../lib/materials/host.ts';
       import { importBatchToCanvas } from '../lib/materials/import-batch.ts';
 
       export async function runImportBatchProbes() {
@@ -6345,6 +6330,7 @@ test('importBatchToCanvas fails closed before desktop drop, boundary confirm, ID
               },
             });
 
+            const importHost = createInMemoryMaterialsHost({ workspaces: [{ workspaceId: 'ws-1' }] });
             let desktopRejected = false;
             try {
               await importBatchToCanvas(
@@ -6355,10 +6341,7 @@ test('importBatchToCanvas fails closed before desktop drop, boundary confirm, ID
                   workspaceId: 'ws-1',
                   countThreshold: 1,
                   onConfirmBoundary: async () => { confirmBoundaryCalls += 1; return true; },
-                  importFile: async () => {
-                    importFileCalls += 1;
-                    return { ok: true, workspaceId: 'ws-1', filename: 'drop.csv', relativePath: '.phytory/runtime/imports/drop.csv' };
-                  },
+                  host: importHost,
                 },
               );
             } catch {
@@ -6379,15 +6362,13 @@ test('importBatchToCanvas fails closed before desktop drop, boundary confirm, ID
                   workspaceId: 'ws-1',
                   countThreshold: 1,
                   onConfirmBoundary: async () => { confirmBoundaryCalls += 1; return true; },
-                  importFile: async () => {
-                    importFileCalls += 1;
-                    return { ok: true, workspaceId: 'ws-1', filename: 'ext1.csv', relativePath: '.phytory/runtime/imports/ext1.csv' };
-                  },
+                  host: importHost,
                 },
               );
             } catch {
               externalRejected = true;
             }
+            importFileCalls += importHost.calls.importExternalFile;
 
             const after = useWorkbench.getState();
             out[c.key] = {
@@ -6636,6 +6617,7 @@ test('research-canvas-examples and submitInlineCanvasDraft fail closed on archiv
         convertExampleToLive,
         prepareResearchCanvasNativeQuestion,
       } from '../lib/research-canvas-examples.ts';
+      import { createInMemoryMaterialsHost } from '../lib/materials/host.ts';
       import { submitInlineCanvasDraft } from '../lib/research-canvas-send.ts';
 
       export async function runExamplesAndInlineSendProbes() {
@@ -6761,16 +6743,15 @@ test('research-canvas-examples and submitInlineCanvasDraft fail closed on archiv
           });
 
           let fetchVersionCalls = 0;
-          let statCalls = 0;
+          const sendHost = createInMemoryMaterialsHost({
+            workspaces: [{ workspaceId: 'ws-ex', files: { 'data/a.csv': 'x\\n1\\n' } }],
+          });
           let submitThrew = false;
           try {
             await submitInlineCanvasDraft('ex-draft', {
               text: 'TAMPERED',
               fetchVersion: async () => { fetchVersionCalls += 1; return 'v-99'; },
-              statWorkspacePaths: async () => {
-                statCalls += 1;
-                return { ok: true, workspaceId: 'ws-ex', items: [{ path: 'data/a.csv', exists: true, kind: 'file' }] };
-              },
+              host: sendHost,
             });
           } catch {
             submitThrew = true;
@@ -6781,7 +6762,7 @@ test('research-canvas-examples and submitInlineCanvasDraft fail closed on archiv
           submitModes[cfg.key] = {
             submitThrew,
             fetchVersionCalls,
-            statCalls,
+            statCalls: sendHost.calls.statWorkspacePaths,
             revertReasonUnchanged: n.data.questionDraft?.queueRevertReason === 'orig-reason',
             questionUnchanged: n.data.question === 'OrigExQ',
             dirty: after.dirty,
@@ -6843,6 +6824,7 @@ test('pending-excerpts, flushPendingImportedCopiesForProject, and probeWorkspace
         flushPendingExcerptsForProject,
         queuePendingExcerpt,
       } from '../lib/pending-excerpts.ts';
+      import { createInMemoryMaterialsHost } from '../lib/materials/host.ts';
       import {
         flushPendingImportedCopiesForProject,
         probeWorkspaceReferencePaths,
@@ -6995,33 +6977,24 @@ test('pending-excerpts, flushPendingImportedCopiesForProject, and probeWorkspace
             createdAt: '2026-12-01T00:00:00.000Z',
           }, excerptMem.useStore);
 
-          let persistCalls = 0;
+          const gateHost = createInMemoryMaterialsHost({
+            workspaces: [{ workspaceId: 'ws-1', files: { 'data/ref.csv': 'a,b\\n1,2\\n' } }],
+          });
           const flushedExcerpts = await flushPendingExcerptsForProject('p-ex', 'ws-1', {
             store: excerptMem.useStore,
-            persist: async () => {
-              persistCalls += 1;
-              return { ok: true, relativePath: '.phytory/runtime/excerpts/ex-n.md' };
-            },
+            host: gateHost,
           });
 
           const importMem = createMemStore(new Map<string, unknown>([
             ['h-local', new File(['hello'], 'draft.txt', { type: 'text/plain' })],
           ]));
-          let importCalls = 0;
           const flushedImports = await flushPendingImportedCopiesForProject('p-ex', 'ws-1', {
             store: importMem.useStore as never,
-            importFile: async () => {
-              importCalls += 1;
-              return { ok: true, workspaceId: 'ws-1', filename: 'draft.txt', relativePath: '.phytory/runtime/imports/draft.txt' };
-            },
+            host: gateHost,
           });
 
-          let statCalls = 0;
           const probeRes = await probeWorkspaceReferencePaths('p-ex', 'ws-1', {
-            statFn: async () => {
-              statCalls += 1;
-              return { ok: true, workspaceId: 'ws-1', items: [{ path: 'data/ref.csv', exists: true, kind: 'file', size: 10 }] };
-            },
+            host: gateHost,
           });
 
           const afterAll = useWorkbench.getState();
@@ -7030,12 +7003,12 @@ test('pending-excerpts, flushPendingImportedCopiesForProject, and probeWorkspace
             patchDirty,
             patchRevisionDelta,
             flushExcerptSize: flushedExcerpts.size,
-            persistCalls,
+            persistCalls: gateHost.calls.persistExcerpt,
             flushImportSize: flushedImports.size,
-            importCalls,
+            importCalls: gateHost.calls.importExternalFile,
             probeOk: probeRes.ok,
             probeChecked: probeRes.checkedCount,
-            statCalls,
+            statCalls: gateHost.calls.statWorkspacePaths,
             dirty: afterAll.dirty,
           };
         }
@@ -7057,7 +7030,7 @@ test('pending-excerpts, flushPendingImportedCopiesForProject, and probeWorkspace
       assert.equal(r.flushImportSize, 0, `${key}: flushPendingImportedCopiesForProject must flush 0 items`);
       assert.equal(r.importCalls, 0, `${key}: flushPendingImportedCopiesForProject must not call importFile`);
       assert.equal(r.probeChecked, 0, `${key}: probeWorkspaceReferencePaths must check 0 nodes`);
-      assert.equal(r.statCalls, 0, `${key}: probeWorkspaceReferencePaths must not call statFn`);
+      assert.equal(r.statCalls, 0, `${key}: probeWorkspaceReferencePaths must not call statWorkspacePaths`);
       if (key !== 'archived') {
         assert.equal(r.probeOk, false, `${key}: probeWorkspaceReferencePaths must return ok: false when canvas is blocked`);
       }

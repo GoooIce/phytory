@@ -6,10 +6,11 @@ import {
   type DropMaterialBatch,
 } from '../canvas-material-import.ts';
 import { inheritedCanvasWorkspace } from '../canvas-workspace-selection.ts';
-import { importExternalFile } from '../host-bridge.ts';
+import { defaultMaterialsHost } from '../host-bridge.ts';
 import { deleteStoredMaterialHandles, storeMaterialBatch } from '../local-material-storage.ts';
 import { decodeGraph, type WorkbenchNode } from '../model.ts';
 import { useWorkbench } from '../../store.ts';
+import type { MaterialsHost } from './host.ts';
 import { databaseMaterialPlugin } from './plugins/database.ts';
 import { model3dMaterialPlugin } from './plugins/model3d.ts';
 import { defaultMaterialRegistry } from './registry.ts';
@@ -33,7 +34,7 @@ export interface ImportBatchOptions {
   byteThreshold?: number;
   countThreshold?: number;
   onConfirmBoundary?: (need: ExternalImportConfirmationNeed) => Promise<boolean> | boolean;
-  importFile?: typeof importExternalFile;
+  host?: MaterialsHost;
 }
 
 export interface ImportBatchResult {
@@ -159,13 +160,14 @@ export async function importBatchToCanvas(
     return { count: 0, firstId: null, label: '', workspaceRefCount: 0, importedCopyCount: 0, localPreviewCount: 0 };
   }
 
+  const host = options?.host ?? defaultMaterialsHost;
   const workspaceId = options?.workspaceId ?? inheritedCanvasWorkspace(projectId, [], initialState.nodes);
 
   // 1. Desktop auto-downgrade: files/folders already inside the bound workspace become zero-copy workspace references.
   const workspaceRefTargets: WorkspaceReferenceTarget[] = [];
   let externalBatches: DropMaterialBatch[] = [];
   if (workspaceId && hasDesktopDropPathBridge()) {
-    const workspaceRoot = getBoundWorkspaceRootPath(workspaceId);
+    const workspaceRoot = getBoundWorkspaceRootPath(workspaceId, host);
     for (const batch of batches) {
       if (batch.kind === 'folder') {
         const dirRel = await resolveFolderWorkspaceRootFromFirstItem(batch, workspaceId, workspaceRoot);
@@ -228,6 +230,7 @@ export async function importBatchToCanvas(
   if (workspaceId && workspaceRefTargets.length > 0) {
     const refRes = await mountWorkspaceReferences(projectId, workspaceId, workspaceRefTargets, origin, {
       layout: options?.layout,
+      host,
     });
     workspaceRefCount = refRes.count;
     if (refRes.firstId && !firstId) firstId = refRes.firstId;
@@ -260,12 +263,8 @@ export async function importBatchToCanvas(
 
   const canHostImport = Boolean(
     workspaceId
-    && (
-      typeof options?.importFile === 'function'
-      || (typeof window !== 'undefined' && typeof window.__dshThoughtDagHost?.researchMaterials?.importExternalFile === 'function')
-    ),
+    && (options?.host || (typeof window !== 'undefined' && typeof document !== 'undefined')),
   );
-  const doHostImport = options?.importFile ?? importExternalFile;
 
   try {
     const stateBeforeExternal = useWorkbench.getState();
@@ -357,7 +356,7 @@ export async function importBatchToCanvas(
             .join('\n');
           const bundleDir = sanitizeBundleDirSegment(batch.title, sha256Hex(new TextEncoder().encode(manifestText)));
           for (const child of loadedChildren) {
-            const res = await doHostImport({
+            const res = await host.importExternalFile({
               workspaceId,
               filename: child.name,
               bundleDir,
@@ -374,7 +373,7 @@ export async function importBatchToCanvas(
           workspacePathCandidates = [workspacePath];
           importedCopyCount += 1;
         } else if (workspaceId && !canHostImport) {
-          const match = await resolveWorkspaceMatch(workspaceId, batch.title, true);
+          const match = await resolveWorkspaceMatch(workspaceId, batch.title, true, host);
           workspacePath = match.workspacePath;
           workspacePathStatus = match.workspacePathStatus;
           workspacePathCandidates = match.workspacePathCandidates;
@@ -432,7 +431,7 @@ export async function importBatchToCanvas(
 
       if (canHostImport && workspaceId) {
         const bytes = new Uint8Array(await file.arrayBuffer());
-        const impRes = await doHostImport({
+        const impRes = await host.importExternalFile({
           workspaceId,
           filename: file.name,
           bytes,
@@ -447,7 +446,7 @@ export async function importBatchToCanvas(
         fileVersion = impRes.sha256 ?? sha256Hex(bytes);
         importedCopyCount += 1;
       } else if (workspaceId && !canHostImport) {
-        const match = await resolveWorkspaceMatch(workspaceId, file.name, false);
+        const match = await resolveWorkspaceMatch(workspaceId, file.name, false, host);
         workspacePath = match.workspacePath;
         workspacePathStatus = match.workspacePathStatus;
         workspacePathCandidates = match.workspacePathCandidates;
@@ -504,6 +503,7 @@ export async function importBatchToCanvas(
         ...(workspaceId ? { workspaceId } : {}),
         ...(workspacePath ? { sourcePath: workspacePath } : {}),
         ...(fileVersion ? { fileVersion } : {}),
+        host,
       });
       const preview: CanvasMaterialPreview = {
         kind: summary.kind === 'folder' || summary.kind === 'pdf'

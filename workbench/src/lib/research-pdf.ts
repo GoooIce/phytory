@@ -8,6 +8,7 @@ import {
   type LocalFileHandle,
 } from './local-material-storage.ts';
 import { inheritedCanvasWorkspace } from './canvas-workspace-selection.ts';
+import type { MaterialsHost } from './materials/host.ts';
 import { resolveWorkspaceMatch } from './materials/workspace-match.ts';
 import type { WorkbenchNode } from './model.ts';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -61,7 +62,7 @@ export async function chooseResearchPdf(projectId: string): Promise<string | nul
 export async function importResearchPdf(
   projectId: string,
   file: File,
-  options?: { position?: { x: number; y: number } },
+  options?: { position?: { x: number; y: number }; host?: MaterialsHost },
 ): Promise<string> {
   return addResearchPdf(projectId, file, undefined, options);
 }
@@ -70,7 +71,7 @@ async function addResearchPdf(
   projectId: string,
   file: File,
   handle?: LocalFileHandle,
-  options?: { position?: { x: number; y: number } },
+  options?: { position?: { x: number; y: number }; host?: MaterialsHost },
 ): Promise<string> {
   if (!file.name.toLowerCase().endsWith('.pdf') && file.type !== 'application/pdf') throw new Error('请选择 PDF 文件');
   const state = useWorkbench.getState();
@@ -78,7 +79,7 @@ async function addResearchPdf(
     || state.source !== 'project' || state.projectId !== projectId) throw new Error('画布已变化，请重新选择文件');
   const [handleId] = await storeMaterialBatch([{ file, ...(handle ? { handle } : {}) }]);
   const workspaceId = inheritedCanvasWorkspace(projectId, [], state.nodes);
-  const match = await resolveWorkspaceMatch(workspaceId, file.name, false);
+  const match = await resolveWorkspaceMatch(workspaceId, file.name, false, options?.host);
   const current = useWorkbench.getState();
   if (current.projectId !== projectId || current.readOnly || current.presentation || current.switchingProject) throw new Error('画布已变化，请重新选择文件');
   const id = `pdf-${crypto.randomUUID()}`;

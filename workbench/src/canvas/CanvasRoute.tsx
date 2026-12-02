@@ -82,6 +82,7 @@ import { WorkItemPromotionDialog } from './WorkItemPromotionDialog.tsx';
 import { TriageCreateDialog } from './TriageCreateDialog.tsx';
 import { WorkspaceInitDialog } from './WorkspaceInitDialog.tsx';
 import { PhytoryWizardDrawer } from './PhytoryWizardDrawer.tsx';
+import { defaultMaterialsHost, hasMaterialsHostBridge } from '../lib/host-bridge.ts';
 import {
   getDefaultWorkspaceId,
   inheritedCanvasWorkspace,
@@ -697,11 +698,10 @@ function CanvasSurface() {
   // First-load workspace onboarding & default workspace auto-load / fallback.
   useEffect(() => {
     if (!ready || readOnly || presentation || switchingProject) return;
-    const hostMaterials = window.__dshThoughtDagHost?.researchMaterials;
-    if (!hostMaterials) return;
+    if (!hasMaterialsHostBridge()) return;
 
     const syncWorkspaces = () => {
-      const wsState = readHostWorkspacesState(hostMaterials);
+      const wsState = readHostWorkspacesState(defaultMaterialsHost);
       if (!wsState || wsState.phase !== 'ready') return;
 
       const items = wsState.items;
@@ -728,7 +728,7 @@ function CanvasSurface() {
       const activeDefaultId = resolution.workspaceId ?? getDefaultWorkspaceId();
       if (activeDefaultId && activatedDefaultWsRef.current !== activeDefaultId) {
         activatedDefaultWsRef.current = activeDefaultId;
-        void hostMaterials.openWorkspace?.(activeDefaultId).catch(() => {});
+        void defaultMaterialsHost.openWorkspace(activeDefaultId).catch(() => {});
       }
       if (wb.source === 'project' && wb.projectId) {
         const bound = inheritedCanvasWorkspace(wb.projectId, [], wb.nodes) ?? null;
@@ -739,7 +739,7 @@ function CanvasSurface() {
     };
 
     syncWorkspaces();
-    const unsubWorkspaces = hostMaterials.subscribeWorkspaces?.(syncWorkspaces);
+    const unsubWorkspaces = defaultMaterialsHost.subscribeWorkspaces(syncWorkspaces);
     const onDefaultChanged = () => syncWorkspaces();
     window.addEventListener('wb-default-workspace-changed', onDefaultChanged);
     return () => {

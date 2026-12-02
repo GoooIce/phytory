@@ -5,11 +5,8 @@ import {
   parseDelimitedProfile,
   type CanvasMaterialPreview,
 } from '../canvas-material-import.ts';
-import {
-  readSourceCache,
-  readWorkspaceBytes,
-  writeSourceCache,
-} from '../host-bridge.ts';
+import { defaultMaterialsHost } from '../host-bridge.ts';
+import type { MaterialsHost } from './host.ts';
 import type { WorkbenchNode } from '../model.ts';
 import { readResearchFileReference } from '../research-file.ts';
 import { readLocalPdfReference } from '../research-pdf.ts';
@@ -93,20 +90,6 @@ export function extractLightweightPdfPageCount(bytes: Uint8Array): number | unde
   return maxCount > 0 ? maxCount : undefined;
 }
 
-export function resolveAvailableWorkspaceBytesReader(
-  injected?: typeof readWorkspaceBytes,
-): typeof readWorkspaceBytes | undefined {
-  if (typeof injected === 'function') return injected;
-  if (typeof window === 'undefined') return undefined;
-  if (typeof window.__dshThoughtDagHost?.researchMaterials?.readWorkspaceBytes === 'function') {
-    return window.__dshThoughtDagHost.researchMaterials.readWorkspaceBytes;
-  }
-  if (typeof window.location?.origin === 'string' && /^https?:/i.test(window.location.origin)) {
-    return readWorkspaceBytes;
-  }
-  return undefined;
-}
-
 export interface HydratedSkeletonPatch {
   fileVersion?: string;
   size?: number;
@@ -133,8 +116,7 @@ export interface HydrateOoxmlBytesInput {
   mimeType?: string;
   bytes: Uint8Array;
   fileVersion?: string;
-  readCacheFn?: typeof readSourceCache;
-  writeCacheFn?: typeof writeSourceCache;
+  host?: MaterialsHost;
 }
 
 /**
@@ -164,8 +146,7 @@ export async function hydrateOoxmlCompanionFromBytes(
             ...(input.sourcePath ? { sourcePath: input.sourcePath } : {}),
             format: 'docx',
             markdown: renderDocxToMarkdown(parsed, input.name),
-            ...(input.readCacheFn ? { readCacheFn: input.readCacheFn } : {}),
-            ...(input.writeCacheFn ? { writeCacheFn: input.writeCacheFn } : {}),
+            ...(input.host ? { host: input.host } : {}),
           })
         : null;
       return {
@@ -187,8 +168,7 @@ export async function hydrateOoxmlCompanionFromBytes(
           ...(input.sourcePath ? { sourcePath: input.sourcePath } : {}),
           format: 'pptx',
           markdown: renderPptxToMarkdown(parsed, input.name),
-          ...(input.readCacheFn ? { readCacheFn: input.readCacheFn } : {}),
-          ...(input.writeCacheFn ? { writeCacheFn: input.writeCacheFn } : {}),
+          ...(input.host ? { host: input.host } : {}),
         })
       : null;
     return {
@@ -217,9 +197,7 @@ export interface HydrateWorkspaceFileSkeletonOptions {
   kind?: MaterialKind;
   size?: number;
   fileVersion?: string;
-  readWorkspaceBytesFn?: typeof readWorkspaceBytes;
-  readCacheFn?: typeof readSourceCache;
-  writeCacheFn?: typeof writeSourceCache;
+  host?: MaterialsHost;
 }
 
 /**
@@ -242,8 +220,7 @@ export async function hydrateWorkspaceFileSkeleton(
   const supportedKinds = new Set<MaterialKind>(['table', 'excel', 'markdown', 'text', 'html', 'docx', 'pptx', 'pdf']);
   if (!supportedKinds.has(kind)) return null;
 
-  const reader = resolveAvailableWorkspaceBytesReader(options.readWorkspaceBytesFn);
-  if (!reader) return null;
+  const host = options.host ?? defaultMaterialsHost;
 
   const isOoxmlOrWorkbook = kind === 'docx' || kind === 'pptx' || kind === 'excel' || isXlsxFile(name, mime);
   const maxLength = isOoxmlOrWorkbook
@@ -255,7 +232,7 @@ export async function hydrateWorkspaceFileSkeleton(
         : MAX_TEXT_SKELETON_BYTES;
 
   try {
-    const loaded = await reader({
+    const loaded = await host.readWorkspaceBytes({
       workspaceId,
       path: workspacePath,
       offset: 0,
@@ -287,8 +264,7 @@ export async function hydrateWorkspaceFileSkeleton(
         mimeType: mime,
         bytes,
         fileVersion: realSha,
-        readCacheFn: options.readCacheFn,
-        writeCacheFn: options.writeCacheFn,
+        host,
       });
     }
 
@@ -619,9 +595,7 @@ export async function hydrateNodeSkeletonForSubmission(
   workspaceId: string,
   options: {
     drifted?: boolean;
-    readWorkspaceBytesFn?: typeof readWorkspaceBytes;
-    readCacheFn?: typeof readSourceCache;
-    writeCacheFn?: typeof writeSourceCache;
+    host?: MaterialsHost;
   } = {},
 ): Promise<WorkbenchNode> {
   if (!needsWorkspaceSkeletonHydration(node, { drifted: options.drifted })) {
@@ -640,9 +614,7 @@ export async function hydrateNodeSkeletonForSubmission(
     kind,
     size: preview?.size,
     fileVersion: node.data.fileVersion,
-    readWorkspaceBytesFn: options.readWorkspaceBytesFn,
-    readCacheFn: options.readCacheFn,
-    writeCacheFn: options.writeCacheFn,
+    host: options.host,
   });
   if (!skeleton) return node;
   return applyHydratedSkeletonToNode(node, skeleton, { drifted: options.drifted });

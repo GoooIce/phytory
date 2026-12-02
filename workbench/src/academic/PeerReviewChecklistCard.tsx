@@ -14,6 +14,7 @@
  *   with automatic `revisionBaseline` capture.
  */
 import { useMemo, useState } from 'react';
+import { defaultMaterialsHost } from '../lib/host-bridge.ts';
 import { useWorkbench } from '../store.ts';
 import { openBranchDraft, saveBranchQuestionText } from '../lib/canvas-branch-references.ts';
 import { resolveArtifactWorkspaceId } from '../lib/materials/mount-workspace-artifact.ts';
@@ -245,18 +246,15 @@ function ValidatedPeerReviewChecklistCard({
       let beforeText = fallbackBaseline?.beforeText ?? '';
       let auditText = fallbackBaseline?.auditText;
 
-      const readWorkspaceText = typeof window !== 'undefined'
-        ? window.__dshThoughtDagHost?.researchMaterials?.readWorkspaceText
-        : undefined;
-      if (review.draft_path && typeof readWorkspaceText === 'function') {
+      if (review.draft_path) {
         const workspaceId = state.projectId
           ? resolveArtifactWorkspaceId(state.projectId, nodeId, state.nodes)
           : undefined;
         const readIfPresent = async (path: string | undefined): Promise<string | undefined> => {
-          if (!path) return undefined;
+          if (!path || !workspaceId) return undefined;
           try {
-            const res = await readWorkspaceText({
-              ...(workspaceId ? { workspaceId } : {}),
+            const res = await defaultMaterialsHost.readWorkspaceText({
+              workspaceId,
               path,
             });
             if (res?.ok && typeof res.content === 'string' && res.content.trim()) {

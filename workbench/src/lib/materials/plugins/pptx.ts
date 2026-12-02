@@ -77,6 +77,7 @@ export const pptxMaterialPlugin: MaterialPlugin = {
             sourcePath: context.sourcePath,
             format: 'pptx',
             markdown: renderPptxToMarkdown(parsed, file.name),
+            ...(context.host ? { host: context.host } : {}),
           })
         : null;
       return {

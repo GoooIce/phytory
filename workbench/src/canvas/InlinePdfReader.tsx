@@ -12,9 +12,9 @@ import {
   loadSourceBytes,
   resolveSourceTargetDescriptor,
   type SourceLoadErrorCode,
-  type SourceLoadResult,
   type SourceLoadTarget,
 } from '../lib/materials/source-loader.ts';
+import type { MaterialsHost } from '../lib/materials/host.ts';
 import type {
   MaterialEntry,
   MaterialPageRange,
@@ -85,14 +85,18 @@ export function mapPdfLoadError(caught: unknown): { code: SourceLoadErrorCode; m
 export async function loadFullPdfBytes(
   target: SourceLoadTarget,
   options: {
-    loadSliceFn?: (target: SourceLoadTarget, opts?: { offset?: number; length?: number }) => Promise<SourceLoadResult>;
+    host?: MaterialsHost;
     maxBytes?: number;
   } = {},
 ): Promise<
   | { ok: true; bytes: Uint8Array; fileVersion: string; size: number; resolvedPath: string }
   | { ok: false; code: SourceLoadErrorCode; message: string; size?: number; resolvedPath?: string }
 > {
-  const readSlice = options.loadSliceFn ?? loadSourceBytes;
+  const readSlice = (sliceTarget: SourceLoadTarget, opts?: { offset?: number; length?: number }) =>
+    loadSourceBytes(sliceTarget, {
+      ...opts,
+      ...(options.host ? { host: options.host } : {}),
+    });
   const maxBytes = options.maxBytes ?? MAX_FULL_PDF_BYTES;
   const first = await readSlice(target);
   if (!first.ok) {

@@ -5,6 +5,7 @@ import { useWorkbench } from '../../store.ts';
 import { emptyHistory } from '../history.ts';
 import type { WorkspaceBytesReadResult } from '../host-bridge.ts';
 import { decodeGraph } from '../model.ts';
+import { createInMemoryMaterialsHost } from './host.ts';
 import {
   detachFolderEntryToCard,
   loadSourceBytes,
@@ -141,26 +142,16 @@ test('loadSourceBytes reads live disk bytes & sha256 for workspace-ref without I
     edges: [],
   })!.nodes[0];
 
-  const calls: Array<{ workspaceId: string; path: string; offset?: number; length?: number }> = [];
-  const mockRead = async (input: { workspaceId: string; path: string; offset?: number; length?: number }): Promise<WorkspaceBytesReadResult> => {
-    calls.push(input);
-    return {
-      ok: true,
-      path: input.path,
-      size: payload.byteLength,
-      offset: 0,
-      bytesRead: payload.byteLength,
-      truncated: false,
-      mtimeMs: 1700000000000,
-      sha256: expectedSha,
-      fingerprint: expectedSha,
-      bytes: payload,
-    };
-  };
+  const host = createInMemoryMaterialsHost({
+    workspaces: [{
+      workspaceId: 'ws-live',
+      files: { 'docs/notes.md': payload },
+    }],
+  });
 
   const res = await loadSourceBytes(
     { node: wsNode, workspaceId: 'ws-live' },
-    { readWorkspaceBytesFn: mockRead },
+    { host },
   );
   assert.equal(res.ok, true);
   if (res.ok) {
@@ -169,7 +160,7 @@ test('loadSourceBytes reads live disk bytes & sha256 for workspace-ref without I
     assert.equal(res.resolvedPath, 'docs/notes.md');
     assert.deepEqual(res.bytes, payload);
   }
-  assert.deepEqual(calls, [{ workspaceId: 'ws-live', path: 'docs/notes.md' }]);
+  assert.equal(host.calls.readWorkspaceBytes, 1);
 });
 
 test('loadSourceBytes reports missing/unreadable/oversized/unbound error codes cleanly and never falls back to IDB on workspace-ref 404', async () => {
@@ -189,11 +180,12 @@ test('loadSourceBytes reports missing/unreadable/oversized/unbound error codes c
     edges: [],
   })!.nodes[0];
 
+  const baseHost = createInMemoryMaterialsHost({ workspaces: [{ workspaceId: 'ws-live' }] });
   const notFound = await loadSourceBytes(
     { node: wsNode, workspaceId: 'ws-live' },
     {
       idbStore,
-      readWorkspaceBytesFn: async () => ({ ok: false, status: 404, error: 'not found' }),
+      host: baseHost,
     },
   );
   assert.equal(notFound.ok, false);
@@ -201,14 +193,24 @@ test('loadSourceBytes reports missing/unreadable/oversized/unbound error codes c
 
   const forbidden = await loadSourceBytes(
     { node: wsNode, workspaceId: 'ws-live' },
-    { readWorkspaceBytesFn: async () => ({ ok: false, status: 403, error: 'forbidden' }) },
+    {
+      host: {
+        ...baseHost,
+        readWorkspaceBytes: async (): Promise<WorkspaceBytesReadResult> => ({ ok: false, status: 403, error: 'forbidden' }),
+      },
+    },
   );
   assert.equal(forbidden.ok, false);
   if (!forbidden.ok) assert.equal(forbidden.code, 'unreadable');
 
   const tooLarge = await loadSourceBytes(
     { node: wsNode, workspaceId: 'ws-live' },
-    { readWorkspaceBytesFn: async () => ({ ok: false, status: 413, error: 'too large' }) },
+    {
+      host: {
+        ...baseHost,
+        readWorkspaceBytes: async (): Promise<WorkspaceBytesReadResult> => ({ ok: false, status: 413, error: 'too large' }),
+      },
+    },
   );
   assert.equal(tooLarge.ok, false);
   if (!tooLarge.ok) assert.equal(tooLarge.code, 'oversized');
@@ -241,27 +243,17 @@ test('loadSourceTextSlice resolves folder child workspace path and decodes GBK b
   })!.nodes[0];
 
   const entry = folderNode.data.entries![0];
-  let requestedPath = '';
+  const host = createInMemoryMaterialsHost({
+    workspaces: [{ workspaceId: 'ws-live', files: { 'exp/data/sub/traits.csv': gbkBytes } }],
+  });
   const res = await loadSourceTextSlice(
     { node: folderNode, entry: entry as never, workspaceId: 'ws-live' },
     {
       length: 1024,
-      readWorkspaceBytesFn: async (input) => {
-        requestedPath = input.path;
-        return {
-          ok: true,
-          path: input.path,
-          size: gbkBytes.byteLength,
-          offset: 0,
-          bytesRead: gbkBytes.byteLength,
-          truncated: false,
-          sha256: sha256Hex(gbkBytes),
-          bytes: gbkBytes,
-        };
-      },
+      host,
     },
   );
-  assert.equal(requestedPath, 'exp/data/sub/traits.csv');
+  assert.equal(host.calls.readWorkspaceBytes, 1);
   assert.equal(res.ok, true);
   if (res.ok) {
     assert.equal(res.decoded.encoding, 'gbk');
@@ -395,19 +387,10 @@ test('replaceImportedCopySource updates imported copy disk file, fingerprint, an
   const newFile = new File([newContent], 'report-v2.md', { type: 'text/markdown' });
   const expectedNewSha = sha256Hex(new TextEncoder().encode(newContent));
 
+  const host = createInMemoryMaterialsHost({ workspaces: [{ workspaceId: 'ws-live' }] });
   const res = await replaceImportedCopySource('p-loader', 'imp-1', newFile, {
     workspaceId: 'ws-live',
-    importFile: async ({ filename, bytes }) => {
-      const digest = sha256Hex(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
-      return {
-        ok: true,
-        workspaceId: 'ws-live',
-        relativePath: `.phytory/runtime/imports/${filename.replace('.md', '')}-${digest.slice(0, 12)}.md`,
-        filename,
-        size: bytes.byteLength,
-        sha256: digest,
-      };
-    },
+    host,
   });
 
   assert.equal(res.fileVersion, expectedNewSha);

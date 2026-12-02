@@ -1,11 +1,6 @@
 import type { CanvasMaterialPreview } from './canvas-material-import.ts';
-import {
-  type importExternalFile,
-  type readSourceCache,
-  type readWorkspaceBytes,
-  type statWorkspacePaths,
-  type writeSourceCache,
-} from './host-bridge.ts';
+import { defaultMaterialsHost } from './host-bridge.ts';
+import type { MaterialsHost } from './materials/host.ts';
 import { formatDshFileMention } from './materials/mention.ts';
 import { isValidSha256Hex } from './materials/ooxml-cache.ts';
 import {
@@ -37,31 +32,7 @@ export type ResearchSubmissionAttachment = never;
 export interface PrepareResearchSubmissionOptions {
   projectId?: string;
   includeConvention?: boolean;
-  statWorkspacePaths?: typeof statWorkspacePaths;
-  importFile?: typeof importExternalFile;
-  readWorkspaceBytes?: typeof readWorkspaceBytes;
-  readSourceCache?: typeof readSourceCache;
-  writeSourceCache?: typeof writeSourceCache;
-}
-
-function resolveAvailableStatFn(
-  injected?: typeof statWorkspacePaths,
-): typeof statWorkspacePaths | undefined {
-  if (typeof injected === 'function') return injected;
-  if (typeof window !== 'undefined' && typeof window.__dshThoughtDagHost?.researchMaterials?.statWorkspacePaths === 'function') {
-    return window.__dshThoughtDagHost.researchMaterials.statWorkspacePaths;
-  }
-  return undefined;
-}
-
-function resolveAvailableImportFn(
-  injected?: typeof importExternalFile,
-): typeof importExternalFile | undefined {
-  if (typeof injected === 'function') return injected;
-  if (typeof window !== 'undefined' && typeof window.__dshThoughtDagHost?.researchMaterials?.importExternalFile === 'function') {
-    return window.__dshThoughtDagHost.researchMaterials.importExternalFile;
-  }
-  return undefined;
+  host?: MaterialsHost;
 }
 
 /** Freeze exactly what is handed to the native session, immediately before admission. */
@@ -83,9 +54,14 @@ export async function prepareResearchSubmission(
 
   const driftedNodeIds = new Set<string>();
 
+  const host = options?.host ?? defaultMaterialsHost;
+
   if (workspaceId && sourceIds.length > 0) {
     const projectId = options?.projectId ?? 'default-canvas';
-    const flushedExcerpts = await flushPendingExcerptsForProject(projectId, workspaceId, { nodes: effectiveNodes });
+    const flushedExcerpts = await flushPendingExcerptsForProject(projectId, workspaceId, {
+      nodes: effectiveNodes,
+      host,
+    });
     if (flushedExcerpts.size > 0) {
       effectiveNodes = effectiveNodes.map(node => {
         const relativePath = flushedExcerpts.get(node.id);
@@ -105,50 +81,43 @@ export async function prepareResearchSubmission(
       });
     }
 
-    const importFn = resolveAvailableImportFn(options?.importFile);
-    if (importFn) {
-      const wiredNodes = effectiveNodes.filter(node => targetIdSet.has(node.id));
-      const flushedPatches = new Map<string, Partial<WorkbenchNode['data']>>();
-      const flushedImports = await flushPendingImportedCopiesForProject(projectId, workspaceId, {
-        nodes: wiredNodes,
-        importFile: importFn,
-        readCacheFn: options?.readSourceCache,
-        writeCacheFn: options?.writeSourceCache,
-        onNodeUpdated: (updatedId, patch) => {
-          flushedPatches.set(updatedId, patch);
-        },
-      }).catch(() => new Map<string, string>());
-      if (flushedImports.size > 0) {
-        effectiveNodes = effectiveNodes.map(node => {
-          const relativePath = flushedImports.get(node.id);
-          if (!relativePath) return node;
-          const fullPatch = flushedPatches.get(node.id);
-          return {
-            ...node,
-            data: {
-              ...node.data,
-              sourceOrigin: 'imported-copy',
-              workspacePath: relativePath,
-              workspacePathStatus: 'matched',
-              workspacePathCandidates: [relativePath],
-              ...(fullPatch ?? {}),
-            },
-          };
-        });
-      }
+    const wiredNodes = effectiveNodes.filter(node => targetIdSet.has(node.id));
+    const flushedPatches = new Map<string, Partial<WorkbenchNode['data']>>();
+    const flushedImports = await flushPendingImportedCopiesForProject(projectId, workspaceId, {
+      nodes: wiredNodes,
+      host,
+      onNodeUpdated: (updatedId, patch) => {
+        flushedPatches.set(updatedId, patch);
+      },
+    }).catch(() => new Map<string, string>());
+    if (flushedImports.size > 0) {
+      effectiveNodes = effectiveNodes.map(node => {
+        const relativePath = flushedImports.get(node.id);
+        if (!relativePath) return node;
+        const fullPatch = flushedPatches.get(node.id);
+        return {
+          ...node,
+          data: {
+            ...node.data,
+            sourceOrigin: 'imported-copy',
+            workspacePath: relativePath,
+            workspacePathStatus: 'matched',
+            workspacePathCandidates: [relativePath],
+            ...(fullPatch ?? {}),
+          },
+        };
+      });
     }
 
-    const statFn = resolveAvailableStatFn(options?.statWorkspacePaths);
-    if (statFn) {
-      const pathsToProbe = [...new Set(
-        effectiveNodes
-          .filter(node => targetIdSet.has(node.id) && !node.data.archived && node.data.kind === 'file')
-          .map(node => (typeof node.data.workspacePath === 'string' ? node.data.workspacePath.trim() : ''))
-          .filter(Boolean),
-      )];
-      if (pathsToProbe.length > 0) {
-        const statRes = await statFn(workspaceId, pathsToProbe, { includeHash: true }).catch(() => null);
-        if (statRes?.ok && Array.isArray(statRes.items)) {
+    const pathsToProbe = [...new Set(
+      effectiveNodes
+        .filter(node => targetIdSet.has(node.id) && !node.data.archived && node.data.kind === 'file')
+        .map(node => (typeof node.data.workspacePath === 'string' ? node.data.workspacePath.trim() : ''))
+        .filter(Boolean),
+    )];
+    if (pathsToProbe.length > 0) {
+      const statRes = await host.statWorkspacePaths(workspaceId, pathsToProbe, { includeHash: true }).catch(() => null);
+      if (statRes?.ok && Array.isArray(statRes.items)) {
           const statByPath = new Map(statRes.items.map(item => [item.path, item]));
           effectiveNodes = effectiveNodes.map(node => {
             if (!targetIdSet.has(node.id) || node.data.archived || node.data.kind !== 'file') return node;
@@ -207,7 +176,6 @@ export async function prepareResearchSubmission(
             }
             return changed ? { ...node, data: nextData } : node;
           });
-        }
       }
     }
   }
@@ -228,9 +196,7 @@ export async function prepareResearchSubmission(
       ) {
         const hydrated = await hydrateNodeSkeletonForSubmission(node, workspaceId, {
           drifted: driftedNodeIds.has(node.id),
-          readWorkspaceBytesFn: options?.readWorkspaceBytes,
-          readCacheFn: options?.readSourceCache,
-          writeCacheFn: options?.writeSourceCache,
+          host,
         }).catch(() => node);
         hydratedList.push(hydrated);
       } else {

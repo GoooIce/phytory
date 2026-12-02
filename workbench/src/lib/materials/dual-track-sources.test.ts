@@ -15,6 +15,7 @@ import {
   type DropFileSystemEntryLike,
 } from '../canvas-material-import.ts';
 import { emptyHistory } from '../history.ts';
+import { createHttpMaterialsHost } from '../host-bridge.ts';
 import { decodeGraph, encodeGraph } from '../model.ts';
 import { loadTsxHarness } from '../test-tsx-ssr.ts';
 import { importBatchToCanvas } from './import-batch.ts';
@@ -115,20 +116,32 @@ beforeEach(() => {
   });
 });
 
-function createDirectHostAdapter(wsId: string, wsDir: string) {
+function createDirectMaterialsHost(wsId: string, wsDir: string) {
   const handler = createMaterialsHandler({
     workspaceRegistry: { get: (id: string) => (id === wsId ? { id: wsId, path: wsDir } : undefined) },
   });
 
-  const dispatch = async (method: string, url: string, body?: Buffer | Uint8Array | string, headers: Record<string, string> = {}) => {
-    const buf = body === undefined ? null : Buffer.isBuffer(body) ? body : body instanceof Uint8Array ? Buffer.from(body) : Buffer.from(body, 'utf8');
+  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const body = init?.body;
+    const buf = body === undefined || body === null
+      ? null
+      : Buffer.isBuffer(body)
+        ? body
+        : body instanceof Uint8Array
+          ? Buffer.from(body.buffer, body.byteOffset, body.byteLength)
+          : body instanceof ArrayBuffer
+            ? Buffer.from(body)
+            : Buffer.from(String(body), 'utf8');
     const req = (buf ? Readable.from([buf]) : {}) as Record<string, unknown>;
     req.method = method;
-    req.url = url;
+    req.url = urlStr;
+    const hdrs = init?.headers && !(init.headers instanceof Headers) && !Array.isArray(init.headers) ? init.headers : {};
     req.headers = {
       host: 'localhost:3080',
       ...(method !== 'GET' ? { origin: 'http://localhost:3080' } : {}),
-      ...headers,
+      ...Object.fromEntries(Object.entries(hdrs).map(([k, v]) => [k.toLowerCase(), String(v)])),
     };
     const res = {
       status: 0,
@@ -143,45 +156,22 @@ function createDirectHostAdapter(wsId: string, wsDir: string) {
       },
     };
     await handler(req, res);
-    return res;
-  };
+    return {
+      ok: res.status >= 200 && res.status < 300,
+      status: res.status,
+      headers: new Headers(res.headers),
+      async json() { return JSON.parse(res.raw.toString('utf8')); },
+      async text() { return res.raw.toString('utf8'); },
+      async arrayBuffer() { return res.raw.buffer.slice(res.raw.byteOffset, res.raw.byteOffset + res.raw.byteLength); },
+    } as Response;
+  }) as typeof fetch;
 
-  return {
-    listWorkspaces: () => [{ workspaceId: wsId, title: '测试工作区', path: wsDir, sessionIds: [] }],
-    listWorkspaceTree: async (workspaceId: string, options?: { path?: string; depth?: number; limit?: number }) => {
-      const params = new URLSearchParams({ workspaceId });
-      if (options?.path) params.set('path', options.path);
-      if (options?.depth) params.set('depth', String(options.depth));
-      if (options?.limit) params.set('limit', String(options.limit));
-      const res = await dispatch('GET', `/thoughtdag/api/materials/tree?${params.toString()}`);
-      const json = JSON.parse(res.raw.toString('utf8'));
-      return res.status === 200 ? { ok: true, ...json } : { ok: false, status: res.status, entries: [], truncated: false, error: json.error };
-    },
-    statWorkspacePaths: async (workspaceId: string, paths: string[]) => {
-      const res = await dispatch(
-        'POST',
-        '/thoughtdag/api/materials/stat',
-        JSON.stringify({ workspaceId, paths }),
-        { 'content-type': 'application/json' },
-      );
-      const json = JSON.parse(res.raw.toString('utf8'));
-      return res.status === 200 ? { ok: true, ...json } : { ok: false, status: res.status, items: [], error: json.error };
-    },
-    importExternalFile: async (input: { workspaceId: string; filename: string; bytes: Uint8Array | ArrayBuffer; bundleDir?: string; relativePath?: string }) => {
-      const params = new URLSearchParams({ workspaceId: input.workspaceId, filename: input.filename });
-      if (input.bundleDir) params.set('bundleDir', input.bundleDir);
-      if (input.relativePath) params.set('relativePath', input.relativePath);
-      const buf = input.bytes instanceof Uint8Array ? input.bytes : new Uint8Array(input.bytes);
-      const res = await dispatch(
-        'POST',
-        `/thoughtdag/api/materials/imports?${params.toString()}`,
-        buf,
-        { 'content-type': 'application/octet-stream' },
-      );
-      const json = JSON.parse(res.raw.toString('utf8'));
-      return res.status === 200 ? { ok: true, ...json } : { ok: false, status: res.status, error: json.error };
-    },
-  };
+  return createHttpMaterialsHost({
+    fetchImpl,
+    getHostBridge: () => ({
+      listWorkspaces: () => [{ workspaceId: wsId, title: '测试工作区', path: wsDir, sessionIds: [] }],
+    }),
+  });
 }
 
 test('model decodeGraph & encodeGraph round-trip ADR-0011 dual-track and reader structural fields', () => {
@@ -242,19 +232,15 @@ test('mountWorkspaceReferences mounts workspace files and folders zero-copy with
   await writeFile(join(wsDir, 'data', 'sub', 'readme.md'), '# Sub\n', 'utf8');
   t.after(() => rm(root, { recursive: true, force: true }));
 
-  const hostAdapter = createDirectHostAdapter('ws-1', wsDir);
+  const baseHost = createDirectMaterialsHost('ws-1', wsDir);
   let importCalls = 0;
-  setMockWindow({
-    __dshThoughtDagHost: {
-      researchMaterials: {
-        ...hostAdapter,
-        importExternalFile: async () => {
-          importCalls += 1;
-          throw new Error('must not call importExternalFile for workspace references');
-        },
-      },
+  const host = {
+    ...baseHost,
+    importExternalFile: async () => {
+      importCalls += 1;
+      throw new Error('must not call importExternalFile for workspace references');
     },
-  });
+  };
 
   const res = await mountWorkspaceReferences(
     'p-dual-track',
@@ -264,7 +250,7 @@ test('mountWorkspaceReferences mounts workspace files and folders zero-copy with
       { path: 'data', kind: 'directory' },
     ],
     { x: 160, y: 120 },
-    { layout: 'spread' },
+    { layout: 'spread', host },
   );
 
   assert.equal(res.count, 2);
@@ -296,12 +282,11 @@ test('desktop in-workspace drop auto-downgrades to zero-copy workspace-ref; exte
   await writeFile(join(wsDir, 'papers', 'local.pdf'), '%PDF-1.7\nlocal\n', 'utf8');
   t.after(() => rm(root, { recursive: true, force: true }));
 
-  const hostAdapter = createDirectHostAdapter('ws-1', wsDir);
+  const host = createDirectMaterialsHost('ws-1', wsDir);
   const inWsFile = new File(['%PDF-1.7\nlocal\n'], 'local.pdf', { type: 'application/pdf' });
   const extFile = new File(['external report body'], 'outside.md', { type: 'text/markdown' });
 
   setMockWindow({
-    __dshThoughtDagHost: { researchMaterials: hostAdapter },
     phytoryDesktop: {
       workspace: {
         resolveDroppedPath: async (file: File) => {
@@ -314,7 +299,7 @@ test('desktop in-workspace drop auto-downgrades to zero-copy workspace-ref; exte
     },
   });
 
-  const result = await importBatchToCanvas([inWsFile, extFile], 'p-dual-track', { x: 100, y: 100 }, { workspaceId: 'ws-1' });
+  const result = await importBatchToCanvas([inWsFile, extFile], 'p-dual-track', { x: 100, y: 100 }, { workspaceId: 'ws-1', host });
   assert.equal(result.count, 2);
   assert.equal(result.workspaceRefCount, 1);
   assert.equal(result.importedCopyCount, 1);
@@ -350,19 +335,15 @@ test('external folder drop skips .git, node_modules, .venv, .DS_Store and 50 MB 
   await mkdir(wsDir, { recursive: true });
   t.after(() => rm(root, { recursive: true, force: true }));
 
-  const hostAdapter = createDirectHostAdapter('ws-1', wsDir);
+  const baseHost = createDirectMaterialsHost('ws-1', wsDir);
   let importCalls = 0;
-  setMockWindow({
-    __dshThoughtDagHost: {
-      researchMaterials: {
-        ...hostAdapter,
-        importExternalFile: async (input: Parameters<typeof hostAdapter.importExternalFile>[0]) => {
-          importCalls += 1;
-          return hostAdapter.importExternalFile(input);
-        },
-      },
+  const host = {
+    ...baseHost,
+    importExternalFile: async (input: Parameters<typeof baseHost.importExternalFile>[0]) => {
+      importCalls += 1;
+      return baseHost.importExternalFile(input);
     },
-  });
+  };
 
   const mkFile = (name: string, body = 'x'): DropFileSystemEntryLike => ({
     name,
@@ -425,6 +406,7 @@ test('external folder drop skips .git, node_modules, .venv, .DS_Store and 50 MB 
   let confirmPrompted = false;
   const cancelled = await importBatchToCanvas([hugeVirtualFile], 'p-dual-track', { x: 50, y: 50 }, {
     workspaceId: 'ws-1',
+    host,
     onConfirmBoundary: async (need) => {
       confirmPrompted = true;
       assert.equal(need.required, true);
@@ -446,7 +428,7 @@ test('unbound canvas marks external import as local-preview and auto-flushes to 
   await mkdir(wsDir, { recursive: true });
   t.after(() => rm(root, { recursive: true, force: true }));
 
-  const hostAdapter = createDirectHostAdapter('ws-bound', wsDir);
+  const host = createDirectMaterialsHost('ws-bound', wsDir);
 
   // 1. Canvas is unbound (no workspaceId)
   const extCsv = new File(['gene,score\nZm1,9.5\n'], 'scores.csv', { type: 'text/csv' });
@@ -460,8 +442,7 @@ test('unbound canvas marks external import as local-preview and auto-flushes to 
   assert.equal(beforeNode.data.workspacePathStatus, 'unmatched');
 
   // 2. Canvas binds to workspace -> auto-flush writes .phytory/runtime/imports/ and activates @path
-  setMockWindow({ __dshThoughtDagHost: { researchMaterials: hostAdapter } });
-  const flushed = await flushPendingImportedCopiesForProject('p-dual-track', 'ws-bound');
+  const flushed = await flushPendingImportedCopiesForProject('p-dual-track', 'ws-bound', { host });
   assert.equal(flushed.size, 1);
 
   const afterNode = useWorkbench.getState().nodes[0];
@@ -481,12 +462,11 @@ test('desktop in-workspace folder drop auto-downgrades to zero-copy workspace-re
   await writeFile(join(wsDir, 'exp-in', 'sub', 'b.md'), '# B\n', 'utf8');
   t.after(() => rm(root, { recursive: true, force: true }));
 
-  const hostAdapter = createDirectHostAdapter('ws-1', wsDir);
+  const host = createDirectMaterialsHost('ws-1', wsDir);
   const inDirHandle = new File([], 'exp-in');
   const childFile = new File(['x\n1\n'], 'a.csv', { type: 'text/csv' });
 
   setMockWindow({
-    __dshThoughtDagHost: { researchMaterials: hostAdapter },
     phytoryDesktop: {
       workspace: {
         resolveDroppedPath: async (file: File) => {
@@ -508,7 +488,7 @@ test('desktop in-workspace folder drop auto-downgrades to zero-copy workspace-re
     }],
     'p-dual-track',
     { x: 120, y: 120 },
-    { workspaceId: 'ws-1' },
+    { workspaceId: 'ws-1', host },
   );
   assert.equal(dirRes.workspaceRefCount, 1);
   assert.equal(idbData.size, 0, 'in-workspace folder drop must not write to IDB');
@@ -534,8 +514,7 @@ test('desktop in-workspace folder drop auto-downgrades to zero-copy workspace-re
   const extFolderNode = useWorkbench.getState().nodes[1];
   assert.equal(extFolderNode.data.sourceOrigin, 'local-preview');
 
-  setMockWindow({ __dshThoughtDagHost: { researchMaterials: hostAdapter } });
-  const flushed = await flushPendingImportedCopiesForProject('p-dual-track', 'ws-1');
+  const flushed = await flushPendingImportedCopiesForProject('p-dual-track', 'ws-1', { host });
   const bundlePath = flushed.get(extFolderNode.id);
   assert.ok(bundlePath && /^\.phytory\/runtime\/imports\/ext-bundle-[a-f0-9]{12}$/.test(bundlePath));
   assert.equal(await readFile(join(wsDir, bundlePath!, 'm.csv'), 'utf8'), 'k,v\n1,2\n');

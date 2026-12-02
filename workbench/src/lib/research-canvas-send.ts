@@ -7,7 +7,8 @@ import { canvasDraftVersionIssue, inspectCanvasDraft, type CanvasQuestionDraft }
 import { dispatchCanvasRequest } from './canvas-execution.ts';
 import { inheritedCanvasWorkspace } from './canvas-workspace-selection.ts';
 import { sendDshTurn } from './dsh-canvas-session.ts';
-import { datasetVersion, type statWorkspacePaths } from './host-bridge.ts';
+import { datasetVersion, defaultMaterialsHost } from './host-bridge.ts';
+import type { MaterialsHost } from './materials/host.ts';
 import {
   collectWiredReferenceNodeIds,
   inspectReferenceSourcesForSubmission,
@@ -61,7 +62,7 @@ export interface SubmitInlineCanvasDraftOptions {
   model?: string;
   reasoningEffort?: string;
   fetchVersion?: () => Promise<string | null>;
-  statWorkspacePaths?: typeof statWorkspacePaths;
+  host?: MaterialsHost;
 }
 
 export type SubmitInlineCanvasDraftResult =
@@ -148,37 +149,31 @@ export async function submitInlineCanvasDraft(
     ?? (state.phytoryWorkspaceId || undefined);
   const wiredIds = collectWiredReferenceNodeIds(state.nodes, draft.sourceNodeIds, state.edges, nodeId);
   if (effectiveWorkspaceId && wiredIds.length > 0) {
-    const hostMaterials = typeof window !== 'undefined' ? window.__dshThoughtDagHost?.researchMaterials : undefined;
-    if (typeof hostMaterials?.importExternalFile === 'function') {
-      const wiredNodes = useWorkbench.getState().nodes.filter(item => wiredIds.includes(item.id));
-      await flushPendingImportedCopiesForProject(state.projectId, effectiveWorkspaceId, {
-        nodes: wiredNodes,
-        importFile: hostMaterials.importExternalFile,
-      }).catch(() => {});
-    }
-    const statFn = options.statWorkspacePaths
-      ?? (typeof hostMaterials?.statWorkspacePaths === 'function' ? hostMaterials.statWorkspacePaths : undefined);
-    if (statFn) {
-      const currentNodes = useWorkbench.getState().nodes;
-      const wiredFiles = currentNodes.filter(
-        item => wiredIds.includes(item.id) && !item.data.archived && item.data.kind === 'file'
-          && typeof item.data.workspacePath === 'string' && item.data.workspacePath.trim().length > 0,
-      );
-      const uniquePaths = [...new Set(wiredFiles.map(item => item.data.workspacePath!.trim()))];
-      if (uniquePaths.length > 0) {
-        const statRes = await statFn(effectiveWorkspaceId, uniquePaths, { includeHash: false }).catch(() => null);
-        if (statRes?.ok && Array.isArray(statRes.items)) {
-          const existsByPath = new Map(statRes.items.map(entry => [entry.path, entry.exists]));
-          const wb = useWorkbench.getState();
-          for (const fileNode of wiredFiles) {
-            const p = fileNode.data.workspacePath!.trim();
-            if (!existsByPath.has(p)) continue;
-            const exists = existsByPath.get(p);
-            if (exists === false && fileNode.data.workspacePathStatus !== 'missing') {
-              wb.updateNodeData(fileNode.id, { workspacePathStatus: 'missing' }, false);
-            } else if (exists === true && fileNode.data.workspacePathStatus === 'missing') {
-              wb.updateNodeData(fileNode.id, { workspacePathStatus: 'matched' }, false);
-            }
+    const host = options.host ?? defaultMaterialsHost;
+    const wiredNodes = useWorkbench.getState().nodes.filter(item => wiredIds.includes(item.id));
+    await flushPendingImportedCopiesForProject(state.projectId, effectiveWorkspaceId, {
+      nodes: wiredNodes,
+      host,
+    }).catch(() => {});
+    const currentNodes = useWorkbench.getState().nodes;
+    const wiredFiles = currentNodes.filter(
+      item => wiredIds.includes(item.id) && !item.data.archived && item.data.kind === 'file'
+        && typeof item.data.workspacePath === 'string' && item.data.workspacePath.trim().length > 0,
+    );
+    const uniquePaths = [...new Set(wiredFiles.map(item => item.data.workspacePath!.trim()))];
+    if (uniquePaths.length > 0) {
+      const statRes = await host.statWorkspacePaths(effectiveWorkspaceId, uniquePaths, { includeHash: false }).catch(() => null);
+      if (statRes?.ok && Array.isArray(statRes.items)) {
+        const existsByPath = new Map(statRes.items.map(entry => [entry.path, entry.exists]));
+        const wb = useWorkbench.getState();
+        for (const fileNode of wiredFiles) {
+          const p = fileNode.data.workspacePath!.trim();
+          if (!existsByPath.has(p)) continue;
+          const exists = existsByPath.get(p);
+          if (exists === false && fileNode.data.workspacePathStatus !== 'missing') {
+            wb.updateNodeData(fileNode.id, { workspacePathStatus: 'missing' }, false);
+          } else if (exists === true && fileNode.data.workspacePathStatus === 'missing') {
+            wb.updateNodeData(fileNode.id, { workspacePathStatus: 'matched' }, false);
           }
         }
       }

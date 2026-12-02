@@ -6,6 +6,7 @@ import {
 } from './mount-workspace-artifact.ts';
 import { decodeGraph, encodeGraph, type WorkbenchNode } from '../model.ts';
 import { useWorkbench } from '../../store.ts';
+import { createInMemoryMaterialsHost } from './host.ts';
 
 function makeSourceNode(overrides: Partial<WorkbenchNode> = {}): WorkbenchNode {
   return {
@@ -128,8 +129,6 @@ test('buildWorkspaceArtifactFileNode fails closed on traversal, absolute, or emp
 
 test('mountWorkspaceArtifactCard fetches workspace preview, inserts card, and deduplicates repeat clicks', async () => {
   const prevState = useWorkbench.getState();
-  const prevWindow = (globalThis as { window?: unknown }).window;
-  let readCalls = 0;
 
   try {
     const source = makeSourceNode();
@@ -144,26 +143,26 @@ test('mountWorkspaceArtifactCard fetches workspace preview, inserts card, and de
       edges: [],
     });
 
-    (globalThis as { window?: unknown }).window = {
-      __dshThoughtDagHost: {
-        researchMaterials: {
-          listWorkspaces: () => [{ workspaceId: 'ws-1', path: '/tmp/ws-1', sessionIds: [] }],
-          readWorkspaceText: async ({ workspaceId, path }: { workspaceId?: string; path: string }) => {
-            readCalls += 1;
-            assert.equal(workspaceId, 'ws-1');
-            assert.equal(path, 'reports/lit-review/summary.md');
-            return { ok: true, path, name: 'summary.md', size: 42, truncated: false, content: '# Summary\nOK' };
-          },
+    const host = createInMemoryMaterialsHost({
+      workspaces: [{
+        workspaceId: 'ws-1',
+        path: '/tmp/ws-1',
+        files: {
+          'reports/lit-review/summary.md': '# Summary\nOK',
         },
-      },
-    };
-
-    const first = await mountWorkspaceArtifactCard(source.id, {
-      kind: 'markdown',
-      workspace_path: 'reports/lit-review/summary.md',
+      }],
     });
+
+    const first = await mountWorkspaceArtifactCard(
+      source.id,
+      {
+        kind: 'markdown',
+        workspace_path: 'reports/lit-review/summary.md',
+      },
+      { host },
+    );
     assert.equal(first.alreadyMounted, false);
-    assert.equal(readCalls, 1);
+    assert.equal(host.calls.readWorkspaceText, 1);
 
     const mounted = useWorkbench.getState().nodes.find(item => item.id === first.nodeId);
     assert.ok(mounted);
@@ -172,20 +171,19 @@ test('mountWorkspaceArtifactCard fetches workspace preview, inserts card, and de
     assert.equal(mounted.data.lineCount, 2);
     assert.deepEqual(mounted.data.outline?.map(item => item.title), ['Summary']);
 
-    const second = await mountWorkspaceArtifactCard(source.id, {
-      kind: 'markdown',
-      workspace_path: 'reports/lit-review/summary.md',
-    });
+    const second = await mountWorkspaceArtifactCard(
+      source.id,
+      {
+        kind: 'markdown',
+        workspace_path: 'reports/lit-review/summary.md',
+      },
+      { host },
+    );
     assert.equal(second.alreadyMounted, true);
     assert.equal(second.nodeId, first.nodeId);
-    assert.equal(readCalls, 1);
+    assert.equal(host.calls.readWorkspaceText, 1);
     assert.equal(useWorkbench.getState().nodes.length, 2);
   } finally {
     useWorkbench.setState(prevState, true);
-    if (prevWindow === undefined) {
-      delete (globalThis as { window?: unknown }).window;
-    } else {
-      (globalThis as { window?: unknown }).window = prevWindow;
-    }
   }
 });

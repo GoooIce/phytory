@@ -7,8 +7,7 @@ import {
 } from '../canvas-material-import.ts';
 import { inheritedCanvasWorkspace } from '../canvas-workspace-selection.ts';
 import {
-  importExternalFile,
-  readWorkspaceBytes,
+  defaultMaterialsHost,
   type WorkspaceBytesReadResult,
 } from '../host-bridge.ts';
 import {
@@ -22,6 +21,7 @@ import { decodeGraph, type WorkbenchNode } from '../model.ts';
 import { openPhytoryWorkspaceFile } from '../phytory-work-client.ts';
 import { readResearchFileReference } from '../research-file.ts';
 import { readLocalPdfReference } from '../research-pdf.ts';
+import type { MaterialsHost } from './host.ts';
 import { defaultMaterialRegistry } from './registry.ts';
 import {
   classifyTableError,
@@ -75,8 +75,8 @@ export interface SourceLoadOptions {
   length?: number;
   /** Optional IndexedDB store override (primarily for tests). */
   idbStore?: UseStore;
-  /** Optional host workspace byte reader override (primarily for tests). */
-  readWorkspaceBytesFn?: typeof readWorkspaceBytes;
+  /** Optional MaterialsHost override (defaults to defaultMaterialsHost). */
+  host?: MaterialsHost;
 }
 
 export interface LoadedSourceBytes {
@@ -283,7 +283,7 @@ export async function loadSourceBytes(
   const workspaceId = typeof target.workspaceId === 'string' && target.workspaceId.trim()
     ? target.workspaceId.trim()
     : null;
-  const reader = options.readWorkspaceBytesFn ?? readWorkspaceBytes;
+  const host = options.host ?? defaultMaterialsHost;
 
   const shouldTryWorkspace = desc.hasWorkspacePath && (
     desc.sourceOrigin === 'workspace-ref'
@@ -307,7 +307,7 @@ export async function loadSourceBytes(
       return loadFromIndexedDb(desc, options);
     }
 
-    const res = await reader({
+    const res = await host.readWorkspaceBytes({
       workspaceId,
       path: desc.resolvedPath,
       ...(typeof options.offset === 'number' ? { offset: options.offset } : {}),
@@ -403,7 +403,7 @@ export async function loadAndAnalyzeTableSource(
   const isWorkbook = isXlsxFile(desc.name, mime);
   const loaded = await loadSourceBytes(target, {
     ...(options.idbStore ? { idbStore: options.idbStore } : {}),
-    ...(options.readWorkspaceBytesFn ? { readWorkspaceBytesFn: options.readWorkspaceBytesFn } : {}),
+    ...(options.host ? { host: options.host } : {}),
     ...(isWorkbook ? {} : { length: options.maxCsvBytes ?? MAX_TABLE_SAMPLE_BYTES }),
   });
 
@@ -525,7 +525,7 @@ export async function loadSourceTextSlice(
  */
 export async function openSourceWithSystemApp(
   target: SourceLoadTarget,
-  options: { workspaceRoot?: string; idbStore?: UseStore } = {},
+  options: { workspaceRoot?: string; idbStore?: UseStore; host?: MaterialsHost } = {},
 ): Promise<{ ok: boolean; error?: string; via?: 'desktop' | 'host' | 'download' }> {
   const desc = resolveSourceTargetDescriptor(target);
   const workspaceId = typeof target.workspaceId === 'string' && target.workspaceId.trim()
@@ -534,9 +534,10 @@ export async function openSourceWithSystemApp(
 
   if (workspaceId && desc.hasWorkspacePath) {
     try {
-      const root = options.workspaceRoot ?? getBoundWorkspaceRootPath(workspaceId);
+      const root = options.workspaceRoot ?? getBoundWorkspaceRootPath(workspaceId, options.host);
       const res = await openPhytoryWorkspaceFile(workspaceId, desc.resolvedPath, {
         ...(root ? { workspaceRoot: root } : {}),
+        ...(options.host ? { host: options.host } : {}),
       });
       if (res.ok && res.opened) {
         return { ok: true, via: res.via === 'desktop' ? 'desktop' : 'host' };
@@ -728,7 +729,7 @@ export async function replaceImportedCopySource(
   options: {
     workspaceId?: string | null;
     idbStore?: UseStore;
-    importFile?: typeof importExternalFile;
+    host?: MaterialsHost;
   } = {},
 ): Promise<ReplaceImportedCopyResult> {
   const before = useWorkbench.getState();
@@ -750,24 +751,21 @@ export async function replaceImportedCopySource(
   const [newHandleId] = await storeMaterialBatch([file], store);
 
   try {
+    const host = options.host ?? defaultMaterialsHost;
     const workspaceId = options.workspaceId !== undefined
       ? (options.workspaceId || undefined)
       : (before.phytoryWorkspaceId ?? inheritedCanvasWorkspace(projectId, [], before.nodes));
     const canHostImport = Boolean(
       workspaceId
-      && (
-        typeof options.importFile === 'function'
-        || (typeof window !== 'undefined' && typeof window.__dshThoughtDagHost?.researchMaterials?.importExternalFile === 'function')
-      ),
+      && (options.host || (typeof window !== 'undefined' && typeof document !== 'undefined')),
     );
-    const doImport = options.importFile ?? importExternalFile;
 
     let sourceOrigin: MaterialSourceOrigin = 'local-preview';
     let workspacePath: string | undefined;
     let resolvedSha = fileVersion;
 
     if (canHostImport && workspaceId) {
-      const impRes = await doImport({
+      const impRes = await host.importExternalFile({
         workspaceId,
         filename: file.name,
         bytes,
@@ -790,6 +788,7 @@ export async function replaceImportedCopySource(
       ...(workspaceId ? { workspaceId } : {}),
       ...(workspacePath ? { sourcePath: workspacePath } : {}),
       fileVersion: resolvedSha,
+      host,
     });
 
     const current = useWorkbench.getState();

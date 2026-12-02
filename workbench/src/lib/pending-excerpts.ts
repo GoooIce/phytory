@@ -1,6 +1,8 @@
 import { del, get, keys, set, type UseStore } from 'idb-keyval';
 import { useWorkbench } from '../store.ts';
+import { defaultMaterialsHost } from './host-bridge.ts';
 import { pendingExcerptsStore } from './local-material-storage.ts';
+import type { MaterialsHost } from './materials/host.ts';
 import {
   deleteStagingMaterial,
   listStagingMaterials,
@@ -26,53 +28,24 @@ export interface ExcerptPersistenceResponse {
   workspaceId: string;
 }
 
-export type PersistExcerptFn = (
-  workspaceId: string,
-  record: PendingExcerptRecord,
-) => Promise<{ ok: true; relativePath: string } | { ok: false; rejected: boolean; error: string }>;
-
 export async function persistExcerptToHost(
   workspaceId: string,
   record: PendingExcerptRecord,
+  host: MaterialsHost = defaultMaterialsHost,
 ): Promise<{ ok: true; relativePath: string } | { ok: false; rejected: boolean; error: string }> {
-  try {
-    const response = await fetch('/thoughtdag/api/materials/excerpts', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        workspaceId,
-        id: record.excerptId,
-        kind: record.kind,
-        ...(record.kind === 'text' ? { content: record.content ?? '' } : { pngDataUrl: record.pngDataUrl ?? '' }),
-        provenance: {
-          ...record.provenance,
-          sourceNodeId: record.sourceNodeId,
-          createdAt: record.createdAt,
-        },
-      }),
-    });
-    if (!response.ok) {
-      let message = `HTTP ${response.status}`;
-      try {
-        const errBody = await response.json() as { error?: unknown };
-        if (typeof errBody.error === 'string' && errBody.error) message = errBody.error;
-      } catch { /* ignore */ }
-      return {
-        ok: false,
-        rejected: response.status >= 400 && response.status < 500,
-        error: message,
-      };
-    }
-    const payload = await response.json() as ExcerptPersistenceResponse;
-    return { ok: true, relativePath: payload.relativePath };
-  } catch (error) {
-    return {
-      ok: false,
-      rejected: false,
-      error: error instanceof Error ? error.message : String(error),
-    };
+  const res = await host.persistExcerpt(workspaceId, {
+    excerptId: record.excerptId,
+    sourceNodeId: record.sourceNodeId,
+    kind: record.kind,
+    ...(record.content !== undefined ? { content: record.content } : {}),
+    ...(record.pngDataUrl !== undefined ? { pngDataUrl: record.pngDataUrl } : {}),
+    provenance: record.provenance,
+    createdAt: record.createdAt,
+  });
+  if (res.ok) {
+    return { ok: true, relativePath: res.relativePath };
   }
+  return { ok: false, rejected: res.rejected, error: res.error };
 }
 
 function canUseHostStaging(): boolean {
@@ -82,9 +55,10 @@ function canUseHostStaging(): boolean {
 export async function queuePendingExcerpt(
   record: PendingExcerptRecord,
   store: UseStore = pendingExcerptsStore,
+  host?: MaterialsHost,
 ): Promise<void> {
   await set(record.excerptId, record, store);
-  if (canUseHostStaging()) {
+  if (host || canUseHostStaging()) {
     void saveStagingMaterial({
       id: record.excerptId,
       projectId: record.projectId,
@@ -94,13 +68,14 @@ export async function queuePendingExcerpt(
       pngDataUrl: record.pngDataUrl,
       provenance: record.provenance,
       createdAt: record.createdAt,
-    }).catch(() => {});
+    }, host).catch(() => {});
   }
 }
 
 export async function listPendingExcerpts(
   projectId: string,
   store: UseStore = pendingExcerptsStore,
+  host?: MaterialsHost,
 ): Promise<PendingExcerptRecord[]> {
   const allKeys = await keys<string>(store);
   const byId = new Map<string, PendingExcerptRecord>();
@@ -108,11 +83,11 @@ export async function listPendingExcerpts(
     const item = await get<PendingExcerptRecord>(key, store);
     if (item && item.projectId === projectId) byId.set(item.excerptId, item);
   }
-  if (canUseHostStaging() && store === pendingExcerptsStore) {
-    const hostItems = await listStagingMaterials(projectId).catch(() => []);
+  if (host || (canUseHostStaging() && store === pendingExcerptsStore)) {
+    const hostItems = await listStagingMaterials(projectId, host).catch(() => []);
     for (const meta of hostItems) {
       if (byId.has(meta.id)) continue;
-      const full = await readStagingMaterial(meta.id).catch(() => null);
+      const full = await readStagingMaterial(meta.id, host).catch(() => null);
       if (!full) continue;
       byId.set(full.id, {
         excerptId: full.id,
@@ -132,10 +107,11 @@ export async function listPendingExcerpts(
 export async function removePendingExcerpt(
   excerptId: string,
   store: UseStore = pendingExcerptsStore,
+  host?: MaterialsHost,
 ): Promise<void> {
   await del(excerptId, store);
-  if (canUseHostStaging() && store === pendingExcerptsStore) {
-    void deleteStagingMaterial(excerptId).catch(() => {});
+  if (host || (canUseHostStaging() && store === pendingExcerptsStore)) {
+    void deleteStagingMaterial(excerptId, host).catch(() => {});
   }
 }
 
@@ -211,12 +187,12 @@ export async function flushPendingExcerptsForProject(
   workspaceId: string,
   options: {
     store?: UseStore;
-    persist?: PersistExcerptFn;
+    host?: MaterialsHost;
     nodes?: WorkbenchNode[];
   } = {},
 ): Promise<Map<string, string>> {
   const store = options.store ?? pendingExcerptsStore;
-  const persist = options.persist ?? persistExcerptToHost;
+  const host = options.host ?? defaultMaterialsHost;
   const flushed = new Map<string, string>();
   if (!projectId || !workspaceId) return flushed;
   const initialState = typeof useWorkbench?.getState === 'function' ? useWorkbench.getState() : null;
@@ -224,7 +200,7 @@ export async function flushPendingExcerptsForProject(
     return flushed;
   }
 
-  const queued = await listPendingExcerpts(projectId, store).catch(() => [] as PendingExcerptRecord[]);
+  const queued = await listPendingExcerpts(projectId, store, options.host).catch(() => [] as PendingExcerptRecord[]);
   const byId = new Map<string, PendingExcerptRecord>(queued.map(item => [item.excerptId, item]));
   const graphNodes = options.nodes ?? initialState?.nodes ?? [];
   for (const node of graphNodes) {
@@ -249,10 +225,10 @@ export async function flushPendingExcerptsForProject(
     ) {
       continue;
     }
-    const res = await persist(workspaceId, record);
+    const res = await persistExcerptToHost(workspaceId, record, host);
     if (res.ok) {
       flushed.set(record.excerptId, res.relativePath);
-      await removePendingExcerpt(record.excerptId, store).catch(() => {});
+      await removePendingExcerpt(record.excerptId, store, options.host).catch(() => {});
       if (typeof useWorkbench?.getState === 'function') {
         patchExcerptNodePersistence(record.excerptId, {
           persistedPath: res.relativePath,

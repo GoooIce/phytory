@@ -16,6 +16,8 @@ async function loadMaterialsHandlerFactory(): Promise<
   };
   return mod.createMaterialsHandler;
 }
+import { createHttpMaterialsHost } from '../host-bridge.ts';
+import { createInMemoryMaterialsHost } from './host.ts';
 import { syncCompanionMarkdownCache } from './ooxml-cache.ts';
 import { buildTestZip } from './ooxml-test-zip.ts';
 import { docxMaterialPlugin } from './plugins/docx.ts';
@@ -69,29 +71,31 @@ async function buildPptxWithNotes(notesText: string): Promise<Uint8Array> {
 }
 
 test('syncCompanionMarkdownCache skips unbound workspaces and fails gracefully when host cache is offline', async () => {
-  let readCalls = 0;
-  let writeCalls = 0;
   const sha = 'a'.repeat(64);
+  const memHost = createInMemoryMaterialsHost({ workspaces: [{ workspaceId: 'ws-1' }] });
 
   const unbound = await syncCompanionMarkdownCache({
     workspaceId: null,
     sourceSha256: sha,
     format: 'docx',
     markdown: '# Title\n',
-    readCacheFn: async () => { readCalls += 1; return { ok: true, hit: false, stale: false }; },
-    writeCacheFn: async () => { writeCalls += 1; return { ok: true }; },
+    host: memHost,
   });
   assert.equal(unbound.synced, false);
-  assert.equal(readCalls, 0);
-  assert.equal(writeCalls, 0);
+  assert.equal(memHost.calls.readSourceCache, 0);
+  assert.equal(memHost.calls.writeSourceCache, 0);
 
+  const offlineHost = {
+    ...memHost,
+    readSourceCache: async () => { throw new Error('network down'); },
+    writeSourceCache: async () => { throw new Error('network down'); },
+  };
   const offline = await syncCompanionMarkdownCache({
     workspaceId: 'ws-1',
     sourceSha256: sha,
     format: 'docx',
     markdown: '# Title\n',
-    readCacheFn: async () => { throw new Error('network down'); },
-    writeCacheFn: async () => { throw new Error('network down'); },
+    host: offlineHost,
   });
   assert.equal(offline.synced, false);
 });
@@ -108,41 +112,16 @@ test('syncCompanionMarkdownCache writes real .phytory/runtime/source-cache/*.md 
   const server = createServer((req, res) => { void handler(req, res); });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
   const { port } = server.address() as AddressInfo;
-  const baseUrl = `http://127.0.0.1:${port}/thoughtdag/api/materials/source-cache`;
-
-  const readCacheFn = async (input: { workspaceId: string; sha256?: string; sourcePath?: string }) => {
-    const params = new URLSearchParams({ workspaceId: input.workspaceId });
-    if (input.sha256) params.set('sha256', input.sha256);
-    if (input.sourcePath) params.set('sourcePath', input.sourcePath);
-    const res = await fetch(`${baseUrl}?${params.toString()}`);
-    const payload = await res.json() as Record<string, unknown>;
-    return {
-      ok: res.ok,
-      status: res.status,
-      hit: payload.hit === true,
-      stale: payload.stale === true,
-      sha256: typeof payload.sha256 === 'string' ? payload.sha256 : undefined,
-      relativePath: typeof payload.relativePath === 'string' ? payload.relativePath : undefined,
-      content: typeof payload.content === 'string' ? payload.content : undefined,
-    };
-  };
-  const writeCacheFn = async (input: { workspaceId: string; sourceSha256: string; sourcePath?: string; content: string; format?: string }) => {
-    const res = await fetch(baseUrl, {
-      method: 'PUT',
-      headers: {
-        'content-type': 'application/json',
-        origin: `http://127.0.0.1:${port}`,
-      },
-      body: JSON.stringify(input),
-    });
-    const payload = await res.json() as Record<string, unknown>;
-    return {
-      ok: res.ok,
-      status: res.status,
-      sha256: typeof payload.sha256 === 'string' ? payload.sha256 : undefined,
-      relativePath: typeof payload.relativePath === 'string' ? payload.relativePath : undefined,
-    };
-  };
+  const host = createHttpMaterialsHost({
+    apiBase: `http://127.0.0.1:${port}/thoughtdag/api`,
+    fetchImpl: ((input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      if (init?.method && init.method !== 'GET') {
+        headers.set('origin', `http://127.0.0.1:${port}`);
+      }
+      return fetch(input, { ...init, headers });
+    }) as typeof fetch,
+  });
 
   try {
     // 1. Write DOCX v1 to disk and sync companion cache
@@ -156,8 +135,7 @@ test('syncCompanionMarkdownCache writes real .phytory/runtime/source-cache/*.md 
       sourcePath: 'plan.docx',
       format: 'docx',
       markdown: renderDocxToMarkdown(parsedV1, 'plan.docx'),
-      readCacheFn,
-      writeCacheFn,
+      host,
     });
     assert.equal(firstSync.synced, true);
     assert.equal(firstSync.rebuilt, true);
@@ -177,8 +155,7 @@ test('syncCompanionMarkdownCache writes real .phytory/runtime/source-cache/*.md 
       sourcePath: 'plan.docx',
       format: 'docx',
       markdown: renderDocxToMarkdown(parsedV1, 'plan.docx'),
-      readCacheFn,
-      writeCacheFn,
+      host,
     });
     assert.equal(secondSync.synced, true);
     assert.equal(secondSync.cacheHit, true);
@@ -190,7 +167,7 @@ test('syncCompanionMarkdownCache writes real .phytory/runtime/source-cache/*.md 
     const shaV2 = sha256Hex(docxV2);
     assert.notEqual(shaV2, shaV1);
 
-    const staleCheck = await readCacheFn({ workspaceId, sha256: shaV1, sourcePath: 'plan.docx' });
+    const staleCheck = await host.readSourceCache({ workspaceId, sha256: shaV1, sourcePath: 'plan.docx' });
     assert.equal(staleCheck.hit, false);
     assert.equal(staleCheck.stale, true);
 
@@ -201,8 +178,7 @@ test('syncCompanionMarkdownCache writes real .phytory/runtime/source-cache/*.md 
       sourcePath: 'plan.docx',
       format: 'docx',
       markdown: renderDocxToMarkdown(parsedV2, 'plan.docx'),
-      readCacheFn,
-      writeCacheFn,
+      host,
     });
     assert.equal(rebuiltSync.synced, true);
     assert.equal(rebuiltSync.rebuilt, true);
@@ -221,47 +197,29 @@ test('syncCompanionMarkdownCache writes real .phytory/runtime/source-cache/*.md 
       sourcePath: 'review.pptx',
       format: 'pptx',
       markdown: renderPptxToMarkdown(parsedDeck, 'review.pptx'),
-      readCacheFn,
-      writeCacheFn,
+      host,
     });
     assert.equal(pptSync.synced, true);
     const pptMd = await readFile(join(dir, pptSync.relativePath!), 'utf8');
     assert.match(pptMd, /演讲者备注/);
     assert.match(pptMd, /重点回应审稿人关于样本量的提问/);
 
-    // 5. Verify plugins attach companionCachePath when extractSummary is invoked with bound workspaceId
-    const origWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
-    Object.defineProperty(globalThis, 'window', {
-      configurable: true,
-      value: {
-        __dshThoughtDagHost: {
-          researchMaterials: {
-            readSourceCache: readCacheFn,
-            writeSourceCache: writeCacheFn,
-          },
-        },
-      },
-    });
-    try {
-      const docxCopy = new Uint8Array(docxV2.byteLength);
-      docxCopy.set(docxV2);
-      const docxSummary = await docxMaterialPlugin.extractSummary(
-        { file: new File([docxCopy], 'plan.docx') },
-        { workspaceId, sourcePath: 'plan.docx', fileVersion: shaV2 },
-      );
-      assert.equal(docxSummary.companionCachePath, `.phytory/runtime/source-cache/${shaV2}.md`);
+    // 5. Verify plugins attach companionCachePath when extractSummary is invoked with bound workspaceId and host
+    const docxCopy = new Uint8Array(docxV2.byteLength);
+    docxCopy.set(docxV2);
+    const docxSummary = await docxMaterialPlugin.extractSummary(
+      { file: new File([docxCopy], 'plan.docx') },
+      { workspaceId, sourcePath: 'plan.docx', fileVersion: shaV2, host },
+    );
+    assert.equal(docxSummary.companionCachePath, `.phytory/runtime/source-cache/${shaV2}.md`);
 
-      const pptCopy = new Uint8Array(pptxBytes.byteLength);
-      pptCopy.set(pptxBytes);
-      const pptSummary = await pptxMaterialPlugin.extractSummary(
-        { file: new File([pptCopy], 'review.pptx') },
-        { workspaceId, sourcePath: 'review.pptx', fileVersion: pptSha },
-      );
-      assert.equal(pptSummary.companionCachePath, `.phytory/runtime/source-cache/${pptSha}.md`);
-    } finally {
-      if (origWindow) Object.defineProperty(globalThis, 'window', origWindow);
-      else Reflect.deleteProperty(globalThis, 'window');
-    }
+    const pptCopy = new Uint8Array(pptxBytes.byteLength);
+    pptCopy.set(pptxBytes);
+    const pptSummary = await pptxMaterialPlugin.extractSummary(
+      { file: new File([pptCopy], 'review.pptx') },
+      { workspaceId, sourcePath: 'review.pptx', fileVersion: pptSha, host },
+    );
+    assert.equal(pptSummary.companionCachePath, `.phytory/runtime/source-cache/${pptSha}.md`);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(dir, { recursive: true, force: true });

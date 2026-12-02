@@ -1,5 +1,5 @@
-import '../host-bridge.ts';
-import type { DbProbeResponse } from '../host-bridge.ts';
+import { defaultMaterialsHost } from '../host-bridge.ts';
+import type { MaterialsHost } from './host.ts';
 import type { DatabaseEngine, DatabaseFormat, DatabaseSummaryMeta, MaterialViewMode } from './types.ts';
 
 export function buildDatabaseProbeKey(params: {
@@ -79,6 +79,7 @@ export async function probeLocalDatabase(options: {
   format: DatabaseFormat;
   engine: DatabaseEngine;
   signal?: AbortSignal;
+  host?: MaterialsHost;
 }): Promise<DatabaseSummaryMeta> {
   const workspaceId = options.workspaceId.trim();
   const path = options.path.trim();
@@ -93,46 +94,8 @@ export async function probeLocalDatabase(options: {
   }
 
   try {
-    const hostProbe = typeof window !== 'undefined'
-      ? window.__dshThoughtDagHost?.researchMaterials?.probeDatabase
-      : undefined;
-
-    let result: DbProbeResponse;
-    if (typeof hostProbe === 'function' && !options.signal) {
-      result = await hostProbe(workspaceId, path);
-    } else {
-      const query = `workspaceId=${encodeURIComponent(workspaceId)}&path=${encodeURIComponent(path)}`;
-      const response = await fetch(`/thoughtdag/api/materials/db-probe?${query}`, {
-        method: 'GET',
-        credentials: 'same-origin',
-        ...(options.signal ? { signal: options.signal } : {}),
-      });
-      const payload = await response.json().catch(() => null) as {
-        engine?: unknown;
-        tables?: unknown;
-        truncated?: unknown;
-        warnings?: unknown;
-        error?: unknown;
-      } | null;
-      if (!response.ok || !payload || typeof payload.engine !== 'string' || !Array.isArray(payload.tables)) {
-        const msg = typeof payload?.error === 'string' ? payload.error : undefined;
-        result = {
-          ok: false,
-          status: response.status,
-          error: normalizeProbeHttpError(response.status, msg),
-        };
-      } else {
-        result = {
-          ok: true,
-          engine: payload.engine as DatabaseEngine,
-          tables: payload.tables as DatabaseSummaryMeta['tables'],
-          truncated: payload.truncated === true,
-          warnings: Array.isArray(payload.warnings)
-            ? payload.warnings.filter((item): item is string => typeof item === 'string')
-            : [],
-        };
-      }
-    }
+    const host = options.host ?? defaultMaterialsHost;
+    const result = await host.probeDatabase(workspaceId, path, { signal: options.signal });
 
     if (!result.ok) {
       return {

@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import type { WorkbenchNode } from '../model.ts';
+import type { MaterialsHost } from './host.ts';
 
 export type MaterialKind =
   | 'folder'
@@ -414,6 +415,7 @@ export interface MaterialPlugin {
       workspaceId?: string;
       sourcePath?: string;
       fileVersion?: string;
+      host?: MaterialsHost;
     },
   ): Promise<MaterialSummaryResult> | MaterialSummaryResult;
   renderPreview(props: MaterialPreviewProps): ReactNode;

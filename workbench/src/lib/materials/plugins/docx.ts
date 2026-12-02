@@ -76,6 +76,7 @@ export const docxMaterialPlugin: MaterialPlugin = {
             sourcePath: context.sourcePath,
             format: 'docx',
             markdown: renderDocxToMarkdown(parsed, file.name),
+            ...(context.host ? { host: context.host } : {}),
           })
         : null;
       return {

@@ -9,6 +9,7 @@ import { emptyHistory } from '../history.ts';
 import { decodeGraph } from '../model.ts';
 import { prepareResearchSubmission } from '../research-submission.ts';
 import { loadTsxHarness } from '../test-tsx-ssr.ts';
+import { createInMemoryMaterialsHost } from './host.ts';
 import { buildTestZip } from './ooxml-test-zip.ts';
 import {
   formatPageRangesCompact,
@@ -308,19 +309,23 @@ test('Finding 9: probeWorkspaceReferencePaths defaults to includeHash=true, neve
   useWorkbench.setState({ nodes: graph.nodes, edges: [], projectId: 'p-rf-9', phytoryWorkspaceId: 'ws-9' });
 
   let observedIncludeHash: boolean | undefined;
+  const baseHost = createInMemoryMaterialsHost({ workspaces: [{ workspaceId: 'ws-9' }] });
   const res = await probeWorkspaceReferencePaths('p-rf-9', 'ws-9', {
-    statFn: async (_ws, _paths, opts) => {
-      observedIncludeHash = opts?.includeHash;
-      return {
-        ok: true,
-        workspaceId: 'ws-9',
-        items: [
-          // Simulate oversized / no-hash stat returning only mtime:... fallback with same size
-          { path: 'docs/manuscript.docx', exists: true, kind: 'file', size: 1024, fingerprint: 'mtime:1700000000:1024' },
-          // Simulate changed file on disk returning new sha256
-          { path: 'slides/slides.pptx', exists: true, kind: 'file', size: 3000, sha256: shaV2, fingerprint: shaV2 },
-        ],
-      };
+    host: {
+      ...baseHost,
+      statWorkspacePaths: async (_ws, _paths, opts) => {
+        observedIncludeHash = opts?.includeHash;
+        return {
+          ok: true,
+          workspaceId: 'ws-9',
+          items: [
+            // Simulate oversized / no-hash stat returning only mtime:... fallback with same size
+            { path: 'docs/manuscript.docx', exists: true, kind: 'file', size: 1024, fingerprint: 'mtime:1700000000:1024' },
+            // Simulate changed file on disk returning new sha256
+            { path: 'slides/slides.pptx', exists: true, kind: 'file', size: 3000, sha256: shaV2, fingerprint: shaV2 },
+          ],
+        };
+      },
     },
   });
 
@@ -358,48 +363,20 @@ test('Finding 6: mountWorkspaceReferences, flushPendingImportedCopiesForProject,
 
   assert.equal(extractLightweightPdfPageCount(pdfBytes), 7);
 
-  const disk = new Map<string, Uint8Array>([
-    ['docs/report.docx', docxV1],
-    ['slides/talk.pptx', pptxBytes],
-    ['docs/notes.md', mdBytes],
-    ['data/traits.csv', csvBytes],
-    ['reports/qc.html', htmlBytes],
-    ['logs/run.txt', txtBytes],
-    ['papers/study.pdf', pdfBytes],
-  ]);
-
-  const cacheWrites: Array<{ sha: string; format?: string; content: string }> = [];
-  const cacheStore = new Map<string, { relativePath: string; content: string }>();
-
-  const readCacheFn = async ({ sha256 }: { workspaceId: string; sha256?: string; sourcePath?: string }) => {
-    const hit = sha256 ? cacheStore.get(sha256) : undefined;
-    if (!hit) return { ok: true, hit: false, stale: false };
-    return { ok: true, hit: true, stale: false, sha256, relativePath: hit.relativePath, content: hit.content };
-  };
-  const writeCacheFn = async ({ sourceSha256, content, format }: { workspaceId: string; sourceSha256: string; sourcePath?: string; content: string; format?: string }) => {
-    const relativePath = `.phytory/runtime/source-cache/${sourceSha256}.md`;
-    cacheWrites.push({ sha: sourceSha256, format, content });
-    cacheStore.set(sourceSha256, { relativePath, content });
-    return { ok: true, workspaceId: 'ws-6', sha256: sourceSha256, relativePath, size: content.length };
-  };
-  const readWorkspaceBytesFn = async ({ path, length }: { workspaceId: string; path: string; offset?: number; length?: number }) => {
-    const bytes = disk.get(path);
-    if (!bytes) return { ok: false, status: 404, error: 'not found' };
-    const slice = typeof length === 'number' && length < bytes.byteLength ? bytes.subarray(0, length) : bytes;
-    const sha = sha256Hex(bytes);
-    return {
-      ok: true,
-      path,
-      size: bytes.byteLength,
-      offset: 0,
-      bytesRead: slice.byteLength,
-      truncated: slice.byteLength < bytes.byteLength,
-      mtimeMs: 1700000000,
-      fingerprint: sha,
-      sha256: sha,
-      bytes: slice,
-    };
-  };
+  const host = createInMemoryMaterialsHost({
+    workspaces: [{
+      workspaceId: 'ws-6',
+      files: {
+        'docs/report.docx': docxV1,
+        'slides/talk.pptx': pptxBytes,
+        'docs/notes.md': mdBytes,
+        'data/traits.csv': csvBytes,
+        'reports/qc.html': htmlBytes,
+        'logs/run.txt': txtBytes,
+        'papers/study.pdf': pdfBytes,
+      },
+    }],
+  });
 
   useWorkbench.setState({
     ready: true,
@@ -430,20 +407,7 @@ test('Finding 6: mountWorkspaceReferences, flushPendingImportedCopiesForProject,
       { path: 'papers/study.pdf', kind: 'file' },
     ],
     { x: 0, y: 0 },
-    {
-      statFn: async (_ws, paths) => ({
-        ok: true,
-        workspaceId: 'ws-6',
-        items: paths.map((p) => {
-          const b = disk.get(p)!;
-          const sha = sha256Hex(b);
-          return { path: p, exists: true, kind: 'file' as const, size: b.byteLength, sha256: sha, fingerprint: sha };
-        }),
-      }),
-      readWorkspaceBytesFn,
-      readCacheFn,
-      writeCacheFn,
-    },
+    { host },
   );
   assert.equal(mounted.count, 7);
 
@@ -483,8 +447,11 @@ test('Finding 6: mountWorkspaceReferences, flushPendingImportedCopiesForProject,
     [{ path: 'docs/broken.docx', kind: 'file' }],
     { x: 400, y: 0 },
     {
-      statFn: async () => ({ ok: true, workspaceId: 'ws-6', items: [{ path: 'docs/broken.docx', exists: true, kind: 'file', size: 120 }] }),
-      readWorkspaceBytesFn: async () => { throw new Error('transient read error'); },
+      host: {
+        ...host,
+        statWorkspacePaths: async () => ({ ok: true, workspaceId: 'ws-6', items: [{ path: 'docs/broken.docx', exists: true, kind: 'file', size: 120 }] }),
+        readWorkspaceBytes: async () => { throw new Error('transient read error'); },
+      },
     },
   );
   assert.equal(resilient.count, 1);
@@ -511,23 +478,10 @@ test('Finding 6: mountWorkspaceReferences, flushPendingImportedCopiesForProject,
     edges: [],
   })!;
   useWorkbench.setState({ nodes: localDocxGraph.nodes, projectId: 'p-rf-6' });
-  cacheStore.clear();
 
   const flushed = await flushPendingImportedCopiesForProject('p-rf-6', 'ws-6', {
     store: mockStore,
-    importFile: async ({ filename, bytes }) => {
-      const raw = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-      const digest = sha256Hex(raw);
-      return {
-        ok: true,
-        workspaceId: 'ws-6',
-        filename,
-        relativePath: `.phytory/runtime/imports/external-draft-${digest.slice(0, 12)}.docx`,
-        sha256: digest,
-      };
-    },
-    readCacheFn,
-    writeCacheFn,
+    host,
   });
   assert.equal(flushed.size, 1);
   const flushedDocx = useWorkbench.getState().nodes.find((n) => n.id === 'n-local-docx')!;
@@ -568,7 +522,7 @@ test('Finding 6: mountWorkspaceReferences, flushPendingImportedCopiesForProject,
   })!;
 
   // Mutate docs/report.docx on disk to V2 so fileVersion drifts right before submission!
-  disk.set('docs/report.docx', docxV2);
+  host.seedFile('ws-6', 'docs/report.docx', docxV2);
 
   const prepared = await prepareResearchSubmission(
     '请对比报告与表格',
@@ -578,18 +532,7 @@ test('Finding 6: mountWorkspaceReferences, flushPendingImportedCopiesForProject,
     undefined,
     {
       projectId: 'p-rf-6',
-      statWorkspacePaths: async (_ws, paths) => ({
-        ok: true,
-        workspaceId: 'ws-6',
-        items: paths.map((p) => {
-          const b = disk.get(p)!;
-          const sha = sha256Hex(b);
-          return { path: p, exists: true, kind: 'file' as const, size: b.byteLength, sha256: sha, fingerprint: sha };
-        }),
-      }),
-      readWorkspaceBytes: readWorkspaceBytesFn,
-      readSourceCache: readCacheFn,
-      writeSourceCache: writeCacheFn,
+      host,
     },
   );
 

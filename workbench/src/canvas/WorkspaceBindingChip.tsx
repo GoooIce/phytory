@@ -14,11 +14,11 @@ import {
 import { readWorkspaceConvention } from '../lib/workspace-conventions.ts';
 import { useWorkbench } from '../store.ts';
 import { WorkspaceConventionDialog } from './WorkspaceConventionDialog.tsx';
-import '../lib/host-bridge.ts';
+import { defaultMaterialsHost } from '../lib/host-bridge.ts';
 
 function readInitialWorkspaces(): HostWorkspaceSummary[] {
   if (typeof window === 'undefined') return [];
-  const state = readHostWorkspacesState(window.__dshThoughtDagHost?.researchMaterials);
+  const state = readHostWorkspacesState(defaultMaterialsHost);
   return state?.items ?? [];
 }
 
@@ -55,7 +55,7 @@ export function WorkspaceBindingChip() {
   const refreshWorkspaces = useCallback(() => {
     if (typeof window === 'undefined') return;
     try {
-      const state = readHostWorkspacesState(window.__dshThoughtDagHost?.researchMaterials);
+      const state = readHostWorkspacesState(defaultMaterialsHost);
       if (state) {
         setWorkspaces(state.items);
         setError('');
@@ -75,7 +75,7 @@ export function WorkspaceBindingChip() {
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
     refreshWorkspaces();
-    const unsubscribeHost = window.__dshThoughtDagHost?.researchMaterials?.subscribeWorkspaces?.(() => {
+    const unsubscribeHost = defaultMaterialsHost.subscribeWorkspaces(() => {
       refreshWorkspaces();
       setBindingTick((tick) => tick + 1);
     });

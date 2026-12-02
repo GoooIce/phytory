@@ -12,6 +12,8 @@ import {
   type WorkItemRecord,
   type WorkItemState,
 } from '../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
+import { defaultMaterialsHost, hasMaterialsHostBridge } from './host-bridge.ts';
+import type { MaterialsHost } from './materials/host.ts';
 
 export class PhytoryApiError extends Error {
   readonly status: number;
@@ -128,13 +130,14 @@ export interface OpenWorkspaceFileResult {
 
 export interface OpenWorkspaceFileOptions {
   workspaceRoot?: string;
+  host?: MaterialsHost;
 }
 
 /**
  * Open a workspace-relative file in the user's external editor.
  * Priority chain:
  * 1. Electron desktop IPC (`window.phytoryDesktop.workspace.openPath`)
- * 2. DSH host bridge (`window.__dshThoughtDagHost.researchMaterials.openWorkspacePath`)
+ * 2. MaterialsHost adapter (`options.host` or `defaultMaterialsHost` when DSH host bridge is mounted)
  * 3. Safe host HTTP route (`POST /thoughtdag/api/phytory/open-file`)
  */
 export async function openPhytoryWorkspaceFile(
@@ -151,16 +154,6 @@ export async function openPhytoryWorkspaceFile(
               relativePath: string;
               workspaceRoot?: string;
             }) => Promise<{ ok?: boolean; opened?: boolean; path?: string; absolutePath?: string }>;
-          };
-        };
-        __dshThoughtDagHost?: {
-          researchMaterials?: {
-            openWorkspacePath?: (input: { workspaceId: string; path: string }) => Promise<{
-              ok?: boolean;
-              opened?: boolean;
-              resolvedPath?: string;
-              absolutePath?: string;
-            }>;
           };
         };
       })
@@ -180,16 +173,17 @@ export async function openPhytoryWorkspaceFile(
       via: 'desktop',
     };
   }
-  if (typeof win?.__dshThoughtDagHost?.researchMaterials?.openWorkspacePath === 'function') {
-    const res = await win.__dshThoughtDagHost.researchMaterials.openWorkspacePath({
+  if (options?.host || hasMaterialsHostBridge()) {
+    const host = options?.host ?? defaultMaterialsHost;
+    const res = await host.openWorkspacePath({
       workspaceId,
       path: relativePath,
     });
     return {
-      ok: res?.ok !== false,
+      ok: res.ok,
       relativePath,
-      absolutePath: res?.resolvedPath ?? res?.absolutePath,
-      opened: res?.ok !== false && res?.opened !== false,
+      absolutePath: res.resolvedPath,
+      opened: res.ok,
       via: 'desktop',
     };
   }
