@@ -33,7 +33,9 @@ export function PhaseBoundaryBar({
   onDismiss?: () => void;
   onSelectOption?: (option: PhaseBoundaryOptionId) => void;
 }) {
-  const readOnly = useWorkbench((s) => s.readOnly);
+  const storeBlocked = useWorkbench((s) => s.readOnly || s.presentation || s.switchingProject);
+  const archived = useWorkbench((s) => Boolean(s.nodes.find((n) => n.id === nodeId)?.data.archived));
+  const readOnly = storeBlocked || archived;
   const notify = useWorkbench((s) => s.notify);
   if (!visible || readOnly) return null;
 
@@ -41,6 +43,7 @@ export function PhaseBoundaryBar({
   const recommended = recommendPhaseBoundaryOption(tokens, maxSmartZone);
 
   const handleOption = async (optionId: PhaseBoundaryOptionId) => {
+    if (readOnly) return;
     if (onSelectOption) {
       onSelectOption(optionId);
       return;
@@ -166,6 +169,7 @@ export function PhaseBoundaryBar({
           className="wb-link-btn"
           data-phase-boundary-dismiss={nodeId}
           onClick={() => {
+            if (readOnly) return;
             if (onDismiss) onDismiss();
             else useWorkbench.getState().updateNodeData(nodeId, { phaseBoundaryDismissed: true }, false);
           }}
@@ -181,6 +185,7 @@ export function PhaseBoundaryBar({
             data-phase-output-citation={nodeId}
             title="新建仅引输出草稿，只带入当前节点最终输出与产物指针，隔离上游长会话"
             onClick={() => {
+              if (readOnly) return;
               openBranchDraft(nodeId, { contextPassMode: 'output-citation' });
               useWorkbench.getState().updateNodeData(nodeId, { phaseBoundaryDismissed: true }, false);
               notify('info', '已新开「仅引输出」追问草稿，隔离上游长会话历史。');

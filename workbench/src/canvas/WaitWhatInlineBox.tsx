@@ -12,21 +12,26 @@ export function WaitWhatInlineBox({
   result,
   contextText,
   workspaceId,
+  readOnly: readOnlyProp,
   onClose,
 }: {
   nodeId: string;
   result: WaitWhatExplanationResult;
   contextText: string;
   workspaceId?: string | null;
+  readOnly?: boolean;
   onClose: () => void;
 }) {
   const [termQuery, setTermQuery] = useState('');
   const [busy, setBusy] = useState(false);
   const notify = useWorkbench((s) => s.notify);
+  const storeReadOnly = useWorkbench((s) => s.readOnly || s.presentation || s.switchingProject);
+  const archived = useWorkbench((s) => Boolean(s.nodes.find((n) => n.id === nodeId)?.data.archived));
+  const readOnly = Boolean(readOnlyProp || storeReadOnly || archived);
 
   const handleAskTerm = async () => {
     const q = termQuery.trim();
-    if (!q || busy) return;
+    if (readOnly || !q || busy) return;
     setBusy(true);
     try {
       const next = await requestWaitWhat({
@@ -56,14 +61,16 @@ export function WaitWhatInlineBox({
         <span className="wb-wait-what-pill">不建节点 · 不写盘</span>
         <span className="wb-wait-what-pill">对齐 GLOSSARY.md</span>
         <span className="wb-spacer" />
-        <button
-          type="button"
-          className="wb-link-btn"
-          data-wait-what-close={nodeId}
-          onClick={onClose}
-        >
-          收起
-        </button>
+        {!readOnly ? (
+          <button
+            type="button"
+            className="wb-link-btn"
+            data-wait-what-close={nodeId}
+            onClick={onClose}
+          >
+            收起
+          </button>
+        ) : null}
       </div>
 
       <div className="wb-wait-what-body" data-wait-what-explanation={nodeId}>
@@ -79,7 +86,7 @@ export function WaitWhatInlineBox({
           data-wait-what-input={nodeId}
           placeholder="再点一个想听懂的词（原地解释，不写盘）…"
           value={termQuery}
-          disabled={busy}
+          disabled={readOnly || busy}
           onChange={(event) => setTermQuery(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === 'Enter') {
@@ -92,7 +99,7 @@ export function WaitWhatInlineBox({
           type="button"
           className="wb-toolbar-btn"
           data-wait-what-submit={nodeId}
-          disabled={busy || !termQuery.trim()}
+          disabled={readOnly || busy || !termQuery.trim()}
           onClick={() => void handleAskTerm()}
         >
           {busy ? '解释中…' : '解释'}

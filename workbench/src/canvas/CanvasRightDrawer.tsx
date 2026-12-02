@@ -34,10 +34,10 @@ import {
 import { useCanvasExecutions, executionKey } from '../lib/canvas-execution.ts';
 import type { RejectedExplorationState, WorkbenchNode } from '../lib/model.ts';
 import {
-  isCompletedThoughtNode,
   openComparativeReplayDraft,
   setNodeRejectedExploration,
 } from '../lib/comparative-replay.ts';
+import { resolveNodeActionCapabilities, resolveNodeSessionId, type NodeActionCapabilities } from '../lib/node-action-policy.ts';
 import { PhytoryRouterCard } from './PhytoryRouterCard.tsx';
 import { SessionQaDrawerHistory } from './InlineSessionQaCard.tsx';
 import { SmartZoneBadge } from './SmartZoneBadge.tsx';
@@ -109,6 +109,8 @@ export function CanvasRightDrawer({
   const nodes = useWorkbench(state => state.nodes);
   const edges = useWorkbench(state => state.edges);
   const readOnly = useWorkbench(state => state.readOnly);
+  const presentation = useWorkbench(state => state.presentation);
+  const switchingProject = useWorkbench(state => state.switchingProject);
   const notify = useWorkbench(state => state.notify);
   const focusNode = useWorkbench(state => state.focusNode);
   const select = useWorkbench(state => state.select);
@@ -175,10 +177,18 @@ export function CanvasRightDrawer({
   const standaloneArtifacts = useMemo(() => filterStandaloneAcademicArtifacts(node.data), [node.data]);
   const premiseDrift = useNodePremiseDrift(node.id);
   const view = projectId ? views[executionKey(projectId, node.id)] : undefined;
-  const sessionId = node.data.canvasExecution?.sessionId
-    ?? node.data.importSessionId
-    ?? node.data.researchSessionId
-    ?? node.data.dshSessionId;
+  const sessionId = resolveNodeSessionId(node.data);
+  const capabilities = useMemo(
+    () => resolveNodeActionCapabilities(node, {
+      readOnly,
+      presentation,
+      switchingProject,
+      projectId,
+      workspaceId: effectiveWorkspaceId,
+      hasLinkedChartViewer: Boolean(linkedViewerNode),
+    }),
+    [node, readOnly, presentation, switchingProject, projectId, effectiveWorkspaceId, linkedViewerNode],
+  );
 
   const [tab, setTab] = useState<RightDrawerTab>(() => resolveDrawerTab(initialTab, {
     hasQa,
@@ -281,7 +291,7 @@ export function CanvasRightDrawer({
               {expanded ? '收窄' : '加宽'}
             </button>
           ) : null}
-          {typeof sessionId === 'string' && sessionId ? (
+          {capabilities.canOpenSession && typeof sessionId === 'string' && sessionId ? (
             <button
               type="button"
               className="wb-toolbar-btn"
@@ -405,31 +415,44 @@ export function CanvasRightDrawer({
           <DeliveryBriefDrawerPanel
             node={node}
             workspaceId={effectiveWorkspaceId}
+            readOnly={!capabilities.canMutateNode}
           />
         ) : tab === 'charts' && hasCharts ? (
           <>
-            {!isChartExcerptNode && (!readOnly || linkedViewerNode) ? (
+            {linkedViewerNode && capabilities.canLocateLinkedChartViewer ? (
               <div className="wb-drawer-charts-bar">
                 <span style={{ fontSize: 12, color: '#57534e' }}>
-                  共 {node.data.analysisCharts!.length} 张图表{linkedViewerNode ? ' · 已引出到画布' : ''}
+                  共 {node.data.analysisCharts!.length} 张图表 · 已引出到画布
+                </span>
+                <button
+                  type="button"
+                  className="wb-toolbar-btn wb-toolbar-btn--primary"
+                  data-drawer-locate-viewer-btn=""
+                  onClick={() => {
+                    select(linkedViewerNode.id);
+                    focusNode(linkedViewerNode.id);
+                  }}
+                >
+                  定位画布查看器 ↗
+                </button>
+              </div>
+            ) : !linkedViewerNode && capabilities.canExtractCharts ? (
+              <div className="wb-drawer-charts-bar">
+                <span style={{ fontSize: 12, color: '#57534e' }}>
+                  共 {node.data.analysisCharts!.length} 张图表
                 </span>
                 <button
                   type="button"
                   className="wb-toolbar-btn wb-toolbar-btn--primary"
                   data-drawer-extract-viewer-btn=""
                   onClick={() => {
-                    if (linkedViewerNode) {
-                      select(linkedViewerNode.id);
-                      focusNode(linkedViewerNode.id);
-                      return;
-                    }
                     const res = extractChartsToCanvasViewer(node.id);
                     if (res) {
                       notify('success', res.created ? '已将全部图表引出为画布查看器' : '已定位画布图表查看器');
                     }
                   }}
                 >
-                  {linkedViewerNode ? '定位画布查看器 ↗' : '引出为画布查看器'}
+                  引出为画布查看器
                 </button>
               </div>
             ) : null}
@@ -438,7 +461,7 @@ export function CanvasRightDrawer({
               nodeId={node.id}
               charts={node.data.analysisCharts!}
               variant="drawer"
-              {...(!isChartExcerptNode && !readOnly ? {
+              {...(capabilities.canExtractCharts ? {
                 onExtractChart: (index: number) => {
                   const res = extractSingleChartToCanvasNode(node.id, index);
                   if (res) {
@@ -457,21 +480,23 @@ export function CanvasRightDrawer({
             />
           </>
         ) : tab === 'literature' && hasLiteratureAudits ? (
-          <LiteratureAuditList nodeId={node.id} audits={node.data.literatureAudits!} variant="drawer" />
+          <LiteratureAuditList nodeId={node.id} audits={node.data.literatureAudits!} variant="drawer" readOnly={!capabilities.canMutateNode} />
         ) : tab === 'review' && hasPaperReviews ? (
-          <PeerReviewChecklistList nodeId={node.id} reviews={node.data.paperReviews!} variant="drawer" />
+          <PeerReviewChecklistList nodeId={node.id} reviews={node.data.paperReviews!} variant="drawer" readOnly={!capabilities.canMutateNode} />
         ) : tab === 'evidence' && hasEvidence ? (
-          <InspectorPanel onClose={onClose} onReturnRequest={onReturnRequest} />
+          <InspectorPanel onClose={onClose} onReturnRequest={onReturnRequest} readOnly={!capabilities.canMutateNode} />
         ) : tab === 'execution' && hasExecution ? (
-          <CanvasExecutionPanel />
+          <CanvasExecutionPanel readOnly={!capabilities.canMutateNode} />
         ) : (
           <div style={{ display: 'grid', gap: 12, minWidth: 0 }}>
             {(() => {
               const savedComposed = savedCanvasView(node.data.canvasResearchView);
-              return savedComposed ? <CanvasComposedViewControls nodeId={node.id} view={savedComposed} /> : null;
+              return savedComposed && capabilities.canEditComposedView
+                ? <CanvasComposedViewControls nodeId={node.id} view={savedComposed} node={node} />
+                : null;
             })()}
             {node.data.revisionInvarianceCheck ? (
-              <RevisionInvarianceBanner nodeId={node.id} check={node.data.revisionInvarianceCheck} variant="drawer" />
+              <RevisionInvarianceBanner nodeId={node.id} check={node.data.revisionInvarianceCheck} variant="drawer" readOnly={!capabilities.canMutateNode} />
             ) : null}
             {node.data.question ? (
               <section style={{ minWidth: 0 }}>
@@ -483,6 +508,7 @@ export function CanvasRightDrawer({
               <AnalysisChartSummaryBar
                 nodeId={node.id}
                 charts={node.data.analysisCharts!}
+                readOnly={!capabilities.canMutateNode}
                 onOpenDrawer={() => setTab('charts')}
               />
             ) : hasCharts ? (
@@ -493,6 +519,7 @@ export function CanvasRightDrawer({
                 nodeId={node.id}
                 audits={node.data.literatureAudits!}
                 variant="compact"
+                readOnly={!capabilities.canMutateNode}
                 onOpenDrawer={() => setTab('literature')}
               />
             ) : null}
@@ -501,6 +528,7 @@ export function CanvasRightDrawer({
                 nodeId={node.id}
                 reviews={node.data.paperReviews!}
                 variant="compact"
+                readOnly={!capabilities.canMutateNode}
                 onOpenDrawer={() => setTab('review')}
               />
             ) : null}
@@ -533,17 +561,19 @@ export function CanvasRightDrawer({
                     </ol>
                   </details>
                 ) : null}
-                {node.data.dshSessionId ? (
+                {node.data.dshSessionId && (capabilities.canSyncDshTurn || capabilities.canCancelDshTurn) ? (
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    <button
-                      type="button"
-                      className="wb-toolbar-btn"
-                      data-drawer-dsh-sync=""
-                      onClick={() => { void syncDshTurnFromSession(node.id); }}
-                    >
-                      立即同步进度
-                    </button>
-                    {!readOnly ? (
+                    {capabilities.canSyncDshTurn ? (
+                      <button
+                        type="button"
+                        className="wb-toolbar-btn"
+                        data-drawer-dsh-sync=""
+                        onClick={() => { void syncDshTurnFromSession(node.id); }}
+                      >
+                        立即同步进度
+                      </button>
+                    ) : null}
+                    {capabilities.canCancelDshTurn ? (
                       <button
                         type="button"
                         className="wb-toolbar-btn wb-toolbar-btn--danger"
@@ -573,7 +603,7 @@ export function CanvasRightDrawer({
                   {node.data.dshModel ? <span className="wb-drawer-meta-muted wb-drawer-error-model">模型：{node.data.dshModel}</span> : null}
                   <div className="wb-drawer-error-text">{node.data.dshTurnError}</div>
                 </div>
-                {node.data.dshSessionId ? (
+                {node.data.dshSessionId && capabilities.canSyncDshTurn ? (
                   <div>
                     <button
                       type="button"
@@ -600,7 +630,7 @@ export function CanvasRightDrawer({
                 sectionRef={driftSectionRef}
                 node={node}
                 report={premiseDrift}
-                readOnly={readOnly}
+                canRerun={capabilities.canRerunFromPremiseDrift}
                 focusNode={focusNode}
                 select={select}
                 notify={notify}
@@ -616,14 +646,25 @@ export function CanvasRightDrawer({
             ) : null}
             {Array.isArray(node.data.phytoryRouteCards) && node.data.phytoryRouteCards.length > 0 ? (
               node.data.phytoryRouteCards.map((routeCard, idx) => (
-                <PhytoryRouterCard key={`${node.id}:drawer-route:${idx}`} nodeId={node.id} card={routeCard} variant="drawer" />
+                <PhytoryRouterCard
+                  key={`${node.id}:drawer-route:${idx}`}
+                  nodeId={node.id}
+                  card={routeCard}
+                  variant="drawer"
+                  readOnly={!capabilities.canMutateNode}
+                />
               ))
             ) : null}
-            <DraftPerspectiveForkBar nodeId={node.id} data={node.data} variant="drawer" />
+            <DraftPerspectiveForkBar
+              nodeId={node.id}
+              data={node.data}
+              variant="drawer"
+              readOnly={!capabilities.canMutateNode}
+            />
             {standaloneArtifacts.length > 0 ? (
               <section>
                 <div className="wb-drawer-section-title">工作区产物</div>
-                <ArtifactPathChips sourceNodeId={node.id} artifacts={standaloneArtifacts} variant="drawer" />
+                <ArtifactPathChips sourceNodeId={node.id} artifacts={standaloneArtifacts} variant="drawer" readOnly={!capabilities.canMutateNode} />
               </section>
             ) : null}
             {isThoughtDetailNode && node.data.rejectedExploration ? (
@@ -631,7 +672,7 @@ export function CanvasRightDrawer({
                 key={`${node.id}:${node.data.rejectedExploration.rejectedAt}:${node.data.rejectedExploration.reason ?? ''}`}
                 nodeId={node.id}
                 rejected={node.data.rejectedExploration}
-                readOnly={readOnly || Boolean(node.data.archived)}
+                readOnly={!capabilities.canToggleRejectedExploration}
                 notify={notify}
               />
             ) : null}
@@ -639,10 +680,10 @@ export function CanvasRightDrawer({
               <TurnProvenancePanel node={node} />
             ) : null}
             {isThoughtDetailNode ? (
-              <ThoughtDrawerActions node={node} readOnly={readOnly} notify={notify} />
+              <ThoughtDrawerActions node={node} capabilities={capabilities} notify={notify} />
             ) : null}
             {node.data.workItemProjection ? (
-              <WorkItemDrawerPanel node={node} readOnly={readOnly} notify={notify} phytoryWorkspaceId={effectiveWorkspaceId} />
+              <WorkItemDrawerPanel node={node} capabilities={capabilities} notify={notify} phytoryWorkspaceId={effectiveWorkspaceId} />
             ) : null}
           </div>
         )}
@@ -655,7 +696,7 @@ function PremiseDriftDrawerSection({
   sectionRef,
   node,
   report,
-  readOnly,
+  canRerun,
   focusNode,
   select,
   notify,
@@ -663,7 +704,7 @@ function PremiseDriftDrawerSection({
   sectionRef: RefObject<HTMLElement | null>;
   node: WorkbenchNode;
   report: NodePremiseDriftReport;
-  readOnly: boolean;
+  canRerun: boolean;
   focusNode: (nodeId: string) => void;
   select: (nodeId: string) => void;
   notify: (tone: 'success' | 'info' | 'error', message: string) => void;
@@ -726,7 +767,7 @@ function PremiseDriftDrawerSection({
           </li>
         ))}
       </ul>
-      {!readOnly && !node.data.archived ? (
+      {canRerun ? (
         <div className="wb-drawer-btn-row">
           <button
             type="button"
@@ -814,21 +855,19 @@ function RejectedExplorationDrawerSection({
   );
 }
 
-function ThoughtDrawerActions({ node, readOnly, notify }: { node: WorkbenchNode; readOnly: boolean; notify: (tone: 'success' | 'info' | 'error', message: string) => void }) {
+function ThoughtDrawerActions({ node, capabilities, notify }: { node: WorkbenchNode; capabilities: NodeActionCapabilities; notify: (tone: 'success' | 'info' | 'error', message: string) => void }) {
   const [waitWhatBusy, setWaitWhatBusy] = useState(false);
   const [handoffBusy, setHandoffBusy] = useState(false);
   const question = node.data.question ?? '';
   const response = node.data.response ?? '';
-  const canMutate = !readOnly && !node.data.archived;
-  const completed = isCompletedThoughtNode(node);
 
-  if (!canMutate) return null;
+  if (!capabilities.canRunThoughtTools) return null;
 
   return (
     <section className="wb-drawer-section">
       <div className="wb-drawer-section-title">节点扩展操作</div>
       <div className="wb-drawer-btn-row">
-        {completed ? (
+        {capabilities.canComparativeReplay ? (
           <button
             type="button"
             className="wb-toolbar-btn"
@@ -844,7 +883,7 @@ function ThoughtDrawerActions({ node, readOnly, notify }: { node: WorkbenchNode;
             对照重跑
           </button>
         ) : null}
-        {!node.data.rejectedExploration ? (
+        {capabilities.canToggleRejectedExploration && !node.data.rejectedExploration ? (
           <button
             type="button"
             className="wb-toolbar-btn"
@@ -857,13 +896,15 @@ function ThoughtDrawerActions({ node, readOnly, notify }: { node: WorkbenchNode;
             标记为探索否定
           </button>
         ) : null}
-        <button
-          type="button"
-          className="wb-toolbar-btn"
-          onClick={() => useWorkbench.getState().openPromotionPrompt(node.id)}
-        >
-          显式升格
-        </button>
+        {capabilities.canPromoteToWorkItem ? (
+          <button
+            type="button"
+            className="wb-toolbar-btn"
+            onClick={() => useWorkbench.getState().openPromotionPrompt(node.id)}
+          >
+            显式升格
+          </button>
+        ) : null}
         <button
           type="button"
           className="wb-toolbar-btn"
@@ -931,14 +972,14 @@ function ThoughtDrawerActions({ node, readOnly, notify }: { node: WorkbenchNode;
           {handoffBusy ? '生成中…' : '交接续跑 /handoff'}
         </button>
       </div>
-      {node.data.dshTurnState === 'completed' || Boolean(response) || Boolean(node.data.domainDocReceipts?.length) ? (
+      {capabilities.canTriggerSessionToSpec ? (
         <div className="wb-drawer-spec-trigger">
           <SessionToSpecInlineTrigger
             nodeId={node.id}
             question={question}
             summary={node.data.summary}
             response={response}
-            readOnly={readOnly}
+            readOnly={!capabilities.canTriggerSessionToSpec}
           />
         </div>
       ) : null}
@@ -946,7 +987,7 @@ function ThoughtDrawerActions({ node, readOnly, notify }: { node: WorkbenchNode;
   );
 }
 
-function WorkItemDrawerPanel({ node, readOnly, notify, phytoryWorkspaceId }: { node: WorkbenchNode; readOnly: boolean; notify: (tone: 'success' | 'info' | 'error', message: string) => void; phytoryWorkspaceId: string | null }) {
+function WorkItemDrawerPanel({ node, capabilities, notify, phytoryWorkspaceId }: { node: WorkbenchNode; capabilities: NodeActionCapabilities; notify: (tone: 'success' | 'info' | 'error', message: string) => void; phytoryWorkspaceId: string | null }) {
   const updateWorkItemTruth = useWorkbench(state => state.updateWorkItemTruth);
   const openWizardDrawer = usePhytoryCollabUi(state => state.openWizardDrawer);
 
@@ -968,6 +1009,7 @@ function WorkItemDrawerPanel({ node, readOnly, notify, phytoryWorkspaceId }: { n
   if (!projection || !item) return null;
 
   const commitEdit = async () => {
+    if (!capabilities.canEditWorkItem) return;
     const nextTitle = draftTitle.trim();
     if (!nextTitle) {
       notify('error', '工作项标题不能为空');
@@ -987,7 +1029,7 @@ function WorkItemDrawerPanel({ node, readOnly, notify, phytoryWorkspaceId }: { n
   };
 
   const handleConvertTriageToDiagnostic = async () => {
-    if (readOnly || !phytoryWorkspaceId) return;
+    if (!capabilities.canConvertTriageToDiagnostic || !phytoryWorkspaceId) return;
     setSaving(true);
     try {
       const res = await createPhytoryDiagnosticLoop(phytoryWorkspaceId, {
@@ -997,15 +1039,26 @@ function WorkItemDrawerPanel({ node, readOnly, notify, phytoryWorkspaceId }: { n
       });
       const targetNodeId = workItemNodeId(res.item.id);
       const provEdge = createProvenanceEdge(node.id, targetNodeId);
-      useWorkbench.setState((prev) => ({
-        edges: prev.edges.some((e) => e.source === node.id && e.target === targetNodeId && e.data.edgeRole === 'provenance')
-          ? prev.edges
-          : [...prev.edges, provEdge],
-        dirty: true,
-      }));
-      useWorkbench.getState().applyPhytorySnapshot(res.snapshot);
-      useWorkbench.getState().select(targetNodeId);
-      useWorkbench.getState().focusNode(targetNodeId);
+      useWorkbench.setState((prev) => {
+        const liveNode = prev.nodes.find((n) => n.id === node.id);
+        if (prev.readOnly || prev.presentation || prev.switchingProject || !liveNode || liveNode.data.archived) {
+          return prev;
+        }
+        return {
+          edges: prev.edges.some((e) => e.source === node.id && e.target === targetNodeId && e.data.edgeRole === 'provenance')
+            ? prev.edges
+            : [...prev.edges, provEdge],
+          dirty: true,
+        };
+      });
+      const latestWb = useWorkbench.getState();
+      const latestNode = latestWb.nodes.find((n) => n.id === node.id);
+      if (latestWb.readOnly || latestWb.presentation || latestWb.switchingProject || !latestNode || latestNode.data.archived) {
+        return;
+      }
+      latestWb.applyPhytorySnapshot(res.snapshot);
+      latestWb.select(targetNodeId);
+      latestWb.focusNode(targetNodeId);
       notify('success', `已从接诊单 ${item.id} 转入故障诊断环 ${res.item.id}`);
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
@@ -1020,7 +1073,7 @@ function WorkItemDrawerPanel({ node, readOnly, notify, phytoryWorkspaceId }: { n
         <strong className="wb-drawer-work-heading">工作项编辑与操作</strong>
         <span className="wb-drawer-meta-muted">{item.id} · {item.kind}</span>
       </div>
-      {editing ? (
+      {editing && capabilities.canEditWorkItem ? (
         <div className="wb-drawer-editor-stack">
           <input
             type="text"
@@ -1064,7 +1117,7 @@ function WorkItemDrawerPanel({ node, readOnly, notify, phytoryWorkspaceId }: { n
         </div>
       ) : (
         <div className="wb-drawer-btn-row">
-          {!readOnly ? (
+          {capabilities.canEditWorkItem ? (
             <button
               type="button"
               className="wb-toolbar-btn"
@@ -1077,15 +1130,17 @@ function WorkItemDrawerPanel({ node, readOnly, notify, phytoryWorkspaceId }: { n
               编辑标题与正文
             </button>
           ) : null}
-          <button
-            type="button"
-            className="wb-toolbar-btn"
-            data-work-wizard-btn={item.id}
-            onClick={() => openWizardDrawer({ workItemId: item.id, workItemTitle: item.title })}
-          >
-            人工向导
-          </button>
-          {item.kind === 'triage' && !readOnly ? (
+          {capabilities.canOpenWorkItemWizard ? (
+            <button
+              type="button"
+              className="wb-toolbar-btn"
+              data-work-wizard-btn={item.id}
+              onClick={() => openWizardDrawer({ workItemId: item.id, workItemTitle: item.title })}
+            >
+              人工向导
+            </button>
+          ) : null}
+          {capabilities.canConvertTriageToDiagnostic ? (
             <button
               type="button"
               className="wb-toolbar-btn"
@@ -1100,7 +1155,7 @@ function WorkItemDrawerPanel({ node, readOnly, notify, phytoryWorkspaceId }: { n
       )}
       {item.kind === 'diagnostic' ? (
         <div className="wb-drawer-spec-trigger">
-          <DiagnosticLoopCard nodeId={node.id} item={item} readOnly={readOnly} />
+          <DiagnosticLoopCard nodeId={node.id} item={item} readOnly={!capabilities.canEditWorkItem} />
         </div>
       ) : null}
     </section>

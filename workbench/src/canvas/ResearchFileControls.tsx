@@ -3,7 +3,12 @@ import { readResearchFile, replaceResearchFile, researchTableColumns, type Resea
 import { useWorkbench } from '../store.ts';
 
 export function ResearchFileControls({ nodeId, reference }: { nodeId: string; reference: ResearchLocalFile }) {
-  const projectId = useWorkbench(state => state.source === 'project' && !state.readOnly ? state.projectId : null);
+  const projectId = useWorkbench((state) => {
+    if (state.source !== 'project' || state.readOnly || state.presentation || state.switchingProject) return null;
+    const node = state.nodes.find((candidate) => candidate.id === nodeId);
+    if (node?.data.archived) return null;
+    return state.projectId;
+  });
   const update = useWorkbench(state => state.updateNodeData);
   const [columns, setColumns] = useState<string[]>([]);
   const [error, setError] = useState('');
@@ -22,11 +27,12 @@ export function ResearchFileControls({ nodeId, reference }: { nodeId: string; re
     {projectId ? <label className="wb-toolbar-btn">替换文件
       <input type="file" aria-label="替换文件" style={{ position: 'absolute', width: 1, height: 1, opacity: 0 }} onChange={event => {
         const file = event.currentTarget.files?.[0]; event.currentTarget.value = '';
-        if (file) void replaceResearchFile(projectId, nodeId, file).catch(caught => setError(caught instanceof Error ? caught.message : String(caught)));
+        if (file && projectId) void replaceResearchFile(projectId, nodeId, file).catch(caught => setError(caught instanceof Error ? caught.message : String(caught)));
       }} />
     </label> : null}
     {columns.length ? <fieldset><legend>选列</legend>{columns.map(column => <label key={column}>
       <input type="checkbox" checked={reference.selectedColumns.includes(column)} disabled={!projectId} onChange={event => {
+        if (!projectId) return;
         const selectedColumns = event.currentTarget.checked ? [...reference.selectedColumns, column] : reference.selectedColumns.filter(value => value !== column);
         update(nodeId, { researchFile: { ...reference, selectedColumns } });
       }} />{column}</label>)}</fieldset> : null}

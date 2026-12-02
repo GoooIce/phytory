@@ -353,7 +353,7 @@ function replaceReferences(nodeId: string, sourceIds: string[]): void {
   const state = useWorkbench.getState();
   const node = state.nodes.find(item => item.id === nodeId);
   const draft = node?.data.questionDraft;
-  if (!draft || !node || node.data.canvasExecution || node.data.researchDelivery
+  if (!draft || !node || node.data.archived || node.data.canvasExecution || node.data.researchDelivery
     || state.source !== 'project' || state.projectId !== draft.projectId || state.readOnly || state.presentation || state.switchingProject) {
     throw new Error('只能修改当前画布中尚未发送的草稿');
   }
@@ -428,7 +428,7 @@ export function setDraftContextPassMode(nodeId: string, mode: ContextPassMode): 
   const state = useWorkbench.getState();
   const node = state.nodes.find(item => item.id === nodeId);
   const draft = node?.data.questionDraft;
-  if (!draft || !node || node.data.canvasExecution || node.data.researchDelivery
+  if (!draft || !node || node.data.archived || node.data.canvasExecution || node.data.researchDelivery
     || state.source !== 'project' || state.projectId !== draft.projectId || state.readOnly || state.presentation || state.switchingProject) {
     throw new Error('只能修改当前画布中尚未发送的草稿');
   }
@@ -483,7 +483,10 @@ export function addBranchReference(nodeId: string, sourceId: string): void {
   const node = state.nodes.find(item => item.id === nodeId);
   const draft = node?.data.questionDraft;
   if (!draft || !node) throw new Error('草稿已不存在');
-  if (node.data.canvasExecution || node.data.researchDelivery) throw new Error('只能修改当前画布中尚未发送的草稿');
+  if (node.data.archived || node.data.canvasExecution || node.data.researchDelivery
+    || state.readOnly || state.presentation || state.switchingProject) {
+    throw new Error('只能修改当前画布中尚未发送的草稿');
+  }
   const wireRejection = draftWireRejectionReason(draft);
   if (wireRejection) throw new Error(wireRejection);
   let source = state.nodes.find(node => node.id === sourceId);
@@ -548,7 +551,11 @@ export function laterBranchAnswers(sourceId: string, nodes: WorkbenchNode[], edg
 
 export function chooseLaterBranchAnswer(nodeId: string, sourceId: string, laterId: string, choice: 'replace' | 'both'): void {
   const state = useWorkbench.getState();
-  const draft = state.nodes.find(node => node.id === nodeId)?.data.questionDraft;
+  const node = state.nodes.find(item => item.id === nodeId);
+  const draft = node?.data.questionDraft;
+  if (!node || node.data.archived || state.readOnly || state.presentation || state.switchingProject) {
+    throw new Error('只能修改当前画布中尚未发送的草稿');
+  }
   if (!draft || !draft.sourceNodeIds.slice(1).includes(sourceId)
     || !laterBranchAnswers(sourceId, state.nodes, state.edges).includes(laterId)) throw new Error('后续回答已不可用');
   const sources = choice === 'replace' ? draft.sourceNodeIds.map(id => id === sourceId ? laterId : id)
@@ -560,7 +567,7 @@ export function saveBranchQuestionText(nodeId: string, text: string): void {
   const state = useWorkbench.getState();
   const node = state.nodes.find(item => item.id === nodeId);
   const draft = node?.data.questionDraft;
-  if (!draft || !node || node.data.canvasExecution || node.data.researchDelivery || state.readOnly || state.presentation
+  if (!draft || !node || node.data.archived || node.data.canvasExecution || node.data.researchDelivery || state.readOnly || state.presentation
     || state.switchingProject || state.source !== 'project' || state.projectId !== draft.projectId) throw new Error('这张草稿不可编辑');
   const existingIntent = draft.branchSendIntent;
   if (existingIntent && existingIntent.state !== 'waiting') throw new Error('请先修改并取消等待发送');
@@ -600,7 +607,7 @@ export function clearQueueRevertReason(nodeId: string): void {
   const state = useWorkbench.getState();
   const node = state.nodes.find(item => item.id === nodeId);
   const draft = node?.data.questionDraft;
-  if (!draft || !draft.queueRevertReason || state.readOnly || state.presentation || state.switchingProject) return;
+  if (!node || node.data.archived || !draft || !draft.queueRevertReason || state.readOnly || state.presentation || state.switchingProject) return;
   const { queueRevertReason: _removed, ...rest } = draft;
   useWorkbench.setState({
     nodes: state.nodes.map(item => item.id !== nodeId ? item : {
@@ -615,7 +622,7 @@ export function clearQueueRevertReason(nodeId: string): void {
 export function saveDraftSkill(nodeId: string, skillId: string | undefined): void {
   const state = useWorkbench.getState();
   const node = state.nodes.find(item => item.id === nodeId);
-  if (!node || !node.data.questionDraft || node.data.canvasExecution || node.data.researchDelivery
+  if (!node || node.data.archived || !node.data.questionDraft || node.data.canvasExecution || node.data.researchDelivery
     || state.readOnly || state.presentation || state.switchingProject) return;
   useWorkbench.setState({
     nodes: state.nodes.map(item => item.id !== nodeId ? item : {

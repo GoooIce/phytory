@@ -47,6 +47,7 @@ function canUseInlineDshTurn(): boolean {
     state.source === 'project'
     && state.projectId
     && !state.readOnly
+    && !state.presentation
     && !state.switchingProject
     && typeof window !== 'undefined'
     && window.__dshThoughtDagHost?.canvasExecution,
@@ -111,9 +112,9 @@ async function dispatchInlineOrLegacy(options: {
  */
 export async function retryThoughtNodeRequest(nodeId: string): Promise<InlineRetryResult> {
   const state = useWorkbench.getState();
-  if (state.readOnly) throw new Error('当前画布为只读模式，无法发送请求');
+  if (state.readOnly || state.presentation || state.switchingProject) throw new Error('当前画布为只读模式，无法发送请求');
   const node = state.nodes.find(item => item.id === nodeId);
-  if (!node) throw new Error('目标节点已不存在');
+  if (!node || node.data.archived) throw new Error(node?.data.archived ? '已归档节点不可发送请求' : '目标节点已不存在');
   if (isCompletedThoughtNode(node)) {
     throw new Error('已完成思维节点不可原地重试，请使用「对照重跑」派生新节点');
   }
@@ -144,9 +145,9 @@ export async function retryThoughtNodeRequest(nodeId: string): Promise<InlineRet
  */
 export async function replayEvidenceNode(sourceNodeId: string): Promise<InlineRetryResult> {
   const state = useWorkbench.getState();
-  if (state.readOnly) throw new Error('当前画布为只读模式，无法发起重跑');
+  if (state.readOnly || state.presentation || state.switchingProject) throw new Error('当前画布为只读模式，无法发起重跑');
   const node = state.nodes.find(item => item.id === sourceNodeId);
-  if (!node || !node.data.record) throw new Error('未找到可重跑的证据节点');
+  if (!node || node.data.archived || !node.data.record) throw new Error(node?.data.archived ? '已归档节点不可发起重跑' : '未找到可重跑的证据节点');
   const selection = inspectorSelection({
     id: node.id,
     data: {

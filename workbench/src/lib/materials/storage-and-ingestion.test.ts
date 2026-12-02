@@ -299,6 +299,7 @@ test('importBatchToCanvas with layout spread places multiple imported files with
   const fileB = new File(['<h1>Schema</h1>'], 'schema.html', { type: 'text/html' });
   const fileC = new File(['notes'], 'readme.txt', { type: 'text/plain' });
 
+  useWorkbench.setState({ projectId: 'p-spread' });
   await importBatchToCanvas([fileA, fileB, fileC], 'p-spread', { x: 120, y: 120 }, { layout: 'spread' });
   const nodes = useWorkbench.getState().nodes;
   assert.equal(nodes.length, 3);

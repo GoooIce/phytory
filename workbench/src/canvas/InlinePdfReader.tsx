@@ -741,7 +741,11 @@ export function InlinePdfReader({
 
   if (showingFallbackImage && highlight) {
     return (
-      <div className="wb-inline-pdf-reader nodrag nopan" data-inline-pdf-reader={sourceId}>
+      <div
+        className="wb-inline-pdf-reader nodrag nopan"
+        data-inline-pdf-reader={sourceId}
+        data-inline-pdf-readonly={readOnly ? 'true' : undefined}
+      >
         <div className="wb-pdf-fallback-box">
           <p role="status">
             原版页面不可用，显示当时保存的截图 · {highlight.filename ?? reference.name} 第 {highlight.page} 页
@@ -775,7 +779,11 @@ export function InlinePdfReader({
   }
 
   return (
-    <div className="wb-inline-pdf-reader nodrag nopan" data-inline-pdf-reader={sourceId}>
+    <div
+      className="wb-inline-pdf-reader nodrag nopan"
+      data-inline-pdf-reader={sourceId}
+      data-inline-pdf-readonly={readOnly ? 'true' : undefined}
+    >
       {loadingDoc ? <p role="status" className="wb-pdf-mode-tag">正在打开 PDF…</p> : null}
       {loadFailure ? (
         <SourceDegradationCard

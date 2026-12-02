@@ -50,7 +50,7 @@ export function ThoughtEdgeView({
   const nodes = useWorkbench((state) => state.nodes);
   const edges = useWorkbench((state) => state.edges);
   const deleteEdges = useWorkbench((state) => state.deleteEdges);
-  const editable = useWorkbench(state => !state.readOnly && !state.presentation);
+  const editable = useWorkbench(state => !state.readOnly && !state.presentation && !state.switchingProject);
   const zoom = useWorkbench(state => state.viewport.zoom);
   const tier = useZoomTier();
   const sourceInternal = useInternalNode(source);
@@ -184,6 +184,7 @@ export function ThoughtEdgeView({
     <g
       data-workbench-edge-id={id}
       data-edge-kind={kind}
+      data-edge-editable={editable ? 'true' : undefined}
       data-context-pass-mode={passMode ?? undefined}
       data-lineage-role={lineageState.role ?? undefined}
       data-edge-queued={queuedEdge ? 'true' : undefined}

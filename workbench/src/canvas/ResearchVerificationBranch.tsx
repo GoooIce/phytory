@@ -39,7 +39,7 @@ export function ResearchVerificationBranch({ view, context, onPrepareRevision, p
   const restoredRecovery = useRef<string | null>(null);
   const quotedMaterial = useRef<QuotedMaterial | null>(null);
   const canvas = useWorkbench(useShallow(state => ({ projectId: state.projectId, source: state.source, nodes: state.nodes,
-    readOnly: state.readOnly, switchingProject: state.switchingProject,
+    readOnly: state.readOnly, presentation: state.presentation, switchingProject: state.switchingProject,
     selectedId: state.selectedIds.length === 1 ? state.selectedId : null, focus: state.focusRequest })));
   const views = useCanvasExecutions(state => state.views);
   const visit = canvas.focus?.verificationVisit;
@@ -103,6 +103,8 @@ export function ResearchVerificationBranch({ view, context, onPrepareRevision, p
   </p>;
   if (!source) return null;
   const { origin } = source;
+  const canMutate = !canvas.readOnly && !canvas.presentation && !canvas.switchingProject
+    && !canvas.nodes.find(item => item.id === origin.nodeId)?.data.archived;
   const selectedPair = source.pairs.find(pair => pair.nodeId === pairNodeId) ?? source.pairs[0];
   const gap = source.gaps.includes(gapValue) ? gapValue : source.gaps[0];
   const publication = source.publications.find(item => publicationKey(item) === sourceKey);
@@ -154,7 +156,9 @@ export function ResearchVerificationBranch({ view, context, onPrepareRevision, p
         setError('恢复请求或保存的配对、目标条件、缺口已变化。请返回中断请求重新定位；更换范围请从原调查另行准备。');
         return;
       }
-      if (state.readOnly || state.switchingProject || !fresh || JSON.stringify(fresh.origin) !== JSON.stringify(origin)
+      if (state.readOnly || state.presentation || state.switchingProject
+        || Boolean(state.nodes.find(item => item.id === origin.nodeId)?.data.archived)
+        || !fresh || JSON.stringify(fresh.origin) !== JSON.stringify(origin)
         || !criterion || !fresh.gaps.includes(gap) || !pair
         || JSON.stringify(pair) !== JSON.stringify(selectedPair) || !isVerificationCondition(condition)) {
         setError('调查记录或画布已变化，请重新选择核验范围。');
@@ -186,15 +190,15 @@ export function ResearchVerificationBranch({ view, context, onPrepareRevision, p
     }}>
     <h3>按原判据核验</h3>
     <label className="wb-research-field">待核验的缺口
-      <select name="gap" value={gap} style={{ maxWidth: '100%' }} onChange={event => { setGapValue(event.target.value); }}>{source.gaps.map((gap, index) => <option key={index} value={gap}>{gap}</option>)}</select>
+      <select name="gap" value={gap} disabled={!canMutate} style={{ maxWidth: '100%' }} onChange={event => { setGapValue(event.target.value); }}>{source.gaps.map((gap, index) => <option key={index} value={gap}>{gap}</option>)}</select>
     </label>
     <label className="wb-research-field">来源配对
-      <select name="pair" value={selectedPair.nodeId} onChange={event => { setPairNodeId(event.target.value); }}>
+      <select name="pair" value={selectedPair.nodeId} disabled={!canMutate} onChange={event => { setPairNodeId(event.target.value); }}>
         {source.pairs.map(pair => <option key={pair.nodeId} value={pair.nodeId}>{CONDITION_LABEL[pair.condition]}（{pair.condition}） · {pair.src.type}:{pair.src.id} → {pair.dst.type}:{pair.dst.id}</option>)}
       </select>
     </label>
     <label className="wb-research-field">本次核验条件
-      <select name="condition" required value={condition} onChange={event => { setCondition(event.target.value); }}><option value="">请选择条件</option>
+      <select name="condition" required value={condition} disabled={!canMutate} onChange={event => { setCondition(event.target.value); }}><option value="">请选择条件</option>
         {Object.entries(CONDITION_LABEL).map(([value, label]) => <option key={value} value={value}>{label}（{value}）</option>)}
       </select>
     </label>
@@ -212,7 +216,7 @@ export function ResearchVerificationBranch({ view, context, onPrepareRevision, p
         }}>回到中断的核验请求</button>
       </> : <p role="alert">恢复定位已失效，请从中断请求重新核对；没有代选其他范围。</p>}
     </div> : null}
-    <label className="wb-research-field">判据出处<select name="criterionSource" value={sourceKey}
+    <label className="wb-research-field">判据出处<select name="criterionSource" value={sourceKey} disabled={!canMutate}
       onChange={event => { setSourceKey(event.target.value); setExcerpt(''); setPickedRange(null); }}>
       <option value="">请选择公开陈述或一项具体发表原文</option>
       {source.publicStatement ? <option value="public">禾络在原调查中的公开陈述</option> : null}
@@ -226,20 +230,21 @@ export function ResearchVerificationBranch({ view, context, onPrepareRevision, p
             ? publicStatementLocation(origin.requestId, publicStatement)
             : prediction ? canvasPredictionLocation(prediction) : `成功发表 ${publication!.publicationCallId} · ${publication!.label}` }} />
       </CriterionExcerptAction.Provider>
-      <label className="wb-research-field">逐字摘录包含预测与可判别判据的原文<textarea rows={4} value={excerpt} data-verification-criterion-excerpt=""
+      <label className="wb-research-field">逐字摘录包含预测与可判别判据的原文<textarea rows={4} value={excerpt} disabled={!canMutate} data-verification-criterion-excerpt=""
         onChange={event => { setPickedRange(null); setExcerpt(event.target.value); }} /></label>
-      <button type="button" className="wb-toolbar-btn" data-verification-quote-full="" onClick={() => quoteRange(readableText, 0, readableText.length)}>引用这段全文</button>
+      <button type="button" className="wb-toolbar-btn" disabled={!canMutate} data-verification-quote-full="" onClick={() => quoteRange(readableText, 0, readableText.length)}>引用这段全文</button>
       {excerpt && start >= 0 ? <p role="status" data-verification-criterion-selected="">已选定判据原文 · UTF-16 [{start}, {start + excerpt.length})</p> : null}
       {excerpt && start < 0 ? <p role="alert">{repeated ? '原文中有多处相同文字，请在来源中选中本次引用的位置。'
         : '摘录与这项来源不逐字一致，请在来源中选择连续原文。'}</p> : null}
     </> : null}
     {criterion ? <CanvasResearchSurface owner={JSON.stringify(['criterion-preview', origin, criterion])}
       value={{ kind: 'criterion', statement, gap, source: origin.requestId, attribution: verificationCriterionLabel(selectedRevision) }} /> : null}
-    {onPrepareRevision ? <button type="button" className="wb-toolbar-btn" disabled={!isVerificationCondition(condition)} onClick={event => {
+    {onPrepareRevision ? <button type="button" className="wb-toolbar-btn" disabled={!canMutate || !isVerificationCondition(condition)} onClick={event => {
       const fields = event.currentTarget.form ? new FormData(event.currentTarget.form) : null;
       const canvas = useWorkbench.getState();
       if (!isVerificationCondition(condition) || !fields || fields.get('pair') !== selectedPair.nodeId
-        || fields.get('condition') !== condition || fields.get('gap') !== gap || canvas.readOnly || canvas.switchingProject
+        || fields.get('condition') !== condition || fields.get('gap') !== gap || canvas.readOnly || canvas.presentation || canvas.switchingProject
+        || Boolean(canvas.nodes.find(item => item.id === origin.nodeId)?.data.archived)
         || canvas.projectId !== origin.projectId || canvas.selectedId !== origin.nodeId) {
         setError('画布或当前选择已变化，请重新选择补写来源。'); return;
       }
@@ -255,7 +260,7 @@ export function ResearchVerificationBranch({ view, context, onPrepareRevision, p
     {sameCondition ? <p className="wb-verification-semantic-row" role="status">
       <span className="wb-pill wb-pill--warm" data-verification-same-condition-badge="">{SAME_CONDITION_SEMANTIC_BADGE}</span>
     </p> : condition ? <p>本次为跨条件核验，沿用原判据，使用独立预算。</p> : null}
-    <button type="submit" className="wb-toolbar-btn" data-prepare-verification="" disabled={recoveryRequested && !recovery || !criterion || !isVerificationCondition(condition) || prediction && prediction.prediction.target_condition !== condition}>准备核验分支</button>
+    <button type="submit" className="wb-toolbar-btn" data-prepare-verification="" disabled={!canMutate || recoveryRequested && !recovery || !criterion || !isVerificationCondition(condition) || prediction && prediction.prediction.target_condition !== condition}>准备核验分支</button>
     {error ? <p role="alert">{error}</p> : null}
   </form>;
 }

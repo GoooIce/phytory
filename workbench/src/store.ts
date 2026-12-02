@@ -717,6 +717,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   }),
   hideWorkItemsInView: (workItemIds) => {
     const state = get();
+    if (state.readOnly || state.presentation || state.switchingProject) return;
     const nextHidden = [...new Set([...state.hiddenWorkItemIds, ...workItemIds])];
     writeHiddenWorkItemIds(state.projectId, nextHidden);
     const merged = mergeWorkItemProjection(state.nodes, state.edges, state.phytorySnapshot, {
@@ -734,6 +735,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   },
   restoreHiddenWorkItems: () => {
     const state = get();
+    if (state.readOnly || state.presentation || state.switchingProject) return;
     if (state.hiddenWorkItemIds.length === 0) return;
     writeHiddenWorkItemIds(state.projectId, []);
     const merged = mergeWorkItemProjection(state.nodes, state.edges, state.phytorySnapshot, {
@@ -748,6 +750,13 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   },
   updateWorkItemTruth: async (workItemId, patch, options) => {
     const state = get();
+    if (state.readOnly || state.presentation || state.switchingProject) {
+      return { ok: false, error: '当前画布只读' };
+    }
+    const targetNode = state.nodes.find((node) => node.data.workItemProjection?.item.id === workItemId);
+    if (targetNode?.data.archived) {
+      return { ok: false, error: '已归档工作项只读' };
+    }
     const wsId = state.phytoryWorkspaceId;
     if (!wsId) {
       state.notify('error', '当前画布尚未绑定本地工作区，无法回写磁盘真源');
@@ -800,6 +809,9 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   },
   resolveWorkItemConflict: async (workItemId, resolution) => {
     const state = get();
+    if (state.readOnly || state.presentation || state.switchingProject) return false;
+    const targetNode = state.nodes.find((node) => node.data.workItemProjection?.item.id === workItemId);
+    if (targetNode?.data.archived) return false;
     const wsId = state.phytoryWorkspaceId;
     const conflict = state.workItemConflicts[workItemId];
     if (!wsId || !conflict) return false;
@@ -846,8 +858,9 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   },
   handleNodeDragDrop: async (nodeId, preDragPosition) => {
     const state = get();
+    if (state.readOnly || state.presentation || state.switchingProject) return;
     const node = state.nodes.find((candidate) => candidate.id === nodeId);
-    if (!node) return;
+    if (!node || node.data.archived) return;
     const drop = evaluateWorkItemFrameDrop(node, state.nodes);
     if (drop.action === 'noop') return;
     if (drop.action === 'reject') {
@@ -885,7 +898,9 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     set({ workItemDeleteConfirm: null });
   },
   confirmWorkItemDeleteBoundary: async (tier, physicalConfirmed) => {
-    const pending = get().workItemDeleteConfirm;
+    const state = get();
+    if (state.readOnly || state.presentation || state.switchingProject) return;
+    const pending = state.workItemDeleteConfirm;
     if (pending === null || pending.busy) return;
     if (tier === 'physical' && !physicalConfirmed) {
       get().notify('error', '请先勾选危险确认项并核对受影响的依赖边清单，再执行物理删除');
@@ -952,8 +967,9 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   },
   openPromotionPrompt: (sourceNodeId) => {
     const state = get();
+    if (state.readOnly || state.presentation || state.switchingProject) return;
     const sourceNode = state.nodes.find((node) => node.id === sourceNodeId);
-    if (!sourceNode || isWorkItemProjectionNode(sourceNode)) return;
+    if (!sourceNode || sourceNode.data.archived || isWorkItemProjectionNode(sourceNode)) return;
     if (!state.phytoryWorkspaceId || state.phytorySnapshot?.initialized !== true) {
       state.openWorkspaceInitPrompt({
         command: 'init-workspace',
@@ -967,6 +983,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   closePromotionPrompt: () => set({ promotionPrompt: null }),
   openTriageCreatePrompt: () => {
     const state = get();
+    if (state.readOnly || state.presentation || state.switchingProject) return;
     if (!state.phytoryWorkspaceId || state.phytorySnapshot?.initialized !== true) {
       state.openWorkspaceInitPrompt({
         command: 'triage',
@@ -978,6 +995,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   },
   closeTriageCreatePrompt: () => set({ triageCreatePromptOpen: false }),
   addProvenanceEdge: (sourceNodeId, targetNodeId) => set((state) => {
+    if (state.readOnly || state.presentation || state.switchingProject) return state;
     const exists = state.edges.some(
       (edge) => edge.source === sourceNodeId && edge.target === targetNodeId && edge.data.edgeRole === 'provenance',
     );
@@ -990,10 +1008,16 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   }),
   promoteThoughtNode: async (input) => {
     const state = get();
+    if (state.readOnly || state.presentation || state.switchingProject) {
+      return { ok: false, error: '当前画布只读' };
+    }
     const wsId = state.phytoryWorkspaceId;
     const sourceNode = state.nodes.find((node) => node.id === input.sourceNodeId);
     if (!wsId || !sourceNode) {
       return { ok: false, error: '未绑定工作区或原思维节点不存在' };
+    }
+    if (sourceNode.data.archived) {
+      return { ok: false, error: '已归档节点只读' };
     }
     const cleanTitle = input.title.trim();
     if (!cleanTitle) {
@@ -1089,15 +1113,18 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     }
   },
   pinArtifactToCanvas: (artifact, ownerNodeId) => set((state) => {
+    if (state.readOnly || state.presentation || state.switchingProject) return state;
     const nodeId = pinnedArtifactNodeId(artifact.relativePath);
-    if (state.nodes.some((node) => node.id === nodeId)) {
+    const existing = state.nodes.find((node) => node.id === nodeId);
+    const owner = ownerNodeId ? state.nodes.find((node) => node.id === ownerNodeId) : undefined;
+    if (existing?.data.archived || owner?.data.archived) return state;
+    if (existing) {
       return {
         selectedIds: [nodeId],
         selectedId: nodeId,
         focusRequest: { id: nodeId, nonce: nextFocusNonce(state) },
       };
     }
-    const owner = ownerNodeId ? state.nodes.find((node) => node.id === ownerNodeId) : undefined;
     const position = owner
       ? { x: owner.position.x + 460, y: owner.position.y }
       : { x: 120, y: 120 };
@@ -1152,7 +1179,14 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
       dirty: true,
     };
   }),
-  openWorkspaceInitPrompt: (workspaceInitPrompt) => set({ workspaceInitPrompt }),
+  openWorkspaceInitPrompt: (workspaceInitPrompt) => set((state) => {
+    if (state.readOnly || state.presentation || state.switchingProject) return {};
+    if (workspaceInitPrompt.sourceNodeId) {
+      const source = state.nodes.find((node) => node.id === workspaceInitPrompt.sourceNodeId);
+      if (source?.data.archived) return {};
+    }
+    return { workspaceInitPrompt };
+  }),
   closeWorkspaceInitPrompt: () => set({ workspaceInitPrompt: null }),
 
   setRoute: (route) => set({ route }),
@@ -1335,6 +1369,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     return { sourceReader: { ...state.sourceReader, highlight: null } };
   }),
   openSourceRelocateDialog: (nodeId) => set((state) => {
+    if (state.readOnly || state.presentation || state.switchingProject) return {};
     const target = state.nodes.find((node) => node.id === nodeId && !node.data.archived && node.data.kind === 'file');
     if (!target) return {};
     return { relocateSourceNodeId: nodeId };
@@ -1356,11 +1391,11 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
       ...state.sourceReaderMemory,
       [nodeId]: nextMem,
     };
-    if (!persistToNode || state.readOnly) {
+    if (!persistToNode || state.readOnly || state.presentation || state.switchingProject) {
       return { sourceReaderMemory: nextMemoryMap };
     }
     const target = state.nodes.find((node) => node.id === nodeId);
-    if (!target || target.data.kind !== 'file') {
+    if (!target || target.data.archived || target.data.kind !== 'file') {
       return { sourceReaderMemory: nextMemoryMap };
     }
     const nextReader = {
@@ -1385,11 +1420,14 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   })),
 
   moveNode: (id, position) => set((state) => {
+    if (state.readOnly || state.presentation || state.switchingProject) return {};
     const node = state.nodes.find((candidate) => candidate.id === id);
-    if (node === undefined) return {};
+    if (node === undefined || node.data.archived) return {};
     if (isFrameNode(node) && node.data.frameCarry) {
       const selected = new Set(state.selectedIds);
-      const members = frameMembers(node, state.nodes).filter((member) => !selected.has(member.id));
+      const members = frameMembers(node, state.nodes).filter(
+        (member) => !selected.has(member.id) && !member.data.archived,
+      );
       const memberIds = new Set(members.map((member) => member.id));
       const dx = position.x - node.position.x;
       const dy = position.y - node.position.y;
@@ -1413,17 +1451,24 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
       dirty: true,
     };
   }),
-  resizeNode: (id, width, height) => set((state) => ({
-    nodes: state.nodes.map((node) => node.id === id
-      ? { ...node, width: Math.max(1, width), height: Math.max(1, height) }
-      : node),
-    revision: state.revision + 1,
-    dirty: true,
-  })),
+  resizeNode: (id, width, height) => {
+    const state = get();
+    if (state.readOnly || state.presentation || state.switchingProject) return;
+    const target = state.nodes.find((node) => node.id === id);
+    if (!target || target.data.archived) return;
+    set({
+      nodes: state.nodes.map((node) => node.id === id
+        ? { ...node, width: Math.max(1, width), height: Math.max(1, height) }
+        : node),
+      revision: state.revision + 1,
+      dirty: true,
+    });
+  },
   toggleCollapse: (id) => {
     const state = get();
+    if (state.readOnly || state.presentation || state.switchingProject) return;
     const node = state.nodes.find((candidate) => candidate.id === id);
-    if (node === undefined) return;
+    if (node === undefined || node.data.archived) return;
     set({
       history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
       nodes: state.nodes.map((candidate) => candidate.id === id
@@ -1435,6 +1480,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   },
   setArchived: (ids, archived) => {
     const state = get();
+    if (state.readOnly || state.presentation || state.switchingProject) return;
     const targets = new Set(uniqueIds(state.nodes, ids));
     if (targets.size === 0) return;
     set({
@@ -1449,7 +1495,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   },
   setNodeRejectedExploration: (id, rejected, reason) => {
     const state = get();
-    if (state.readOnly || state.switchingProject) return;
+    if (state.readOnly || state.presentation || state.switchingProject) return;
     const target = state.nodes.find((node) => node.id === id);
     if (
       !target
@@ -1492,7 +1538,9 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   },
   updateNodeData: (id, patch, record = true) => {
     const state = get();
-    if (!state.nodes.some((node) => node.id === id)) return;
+    if (state.readOnly || state.presentation || state.switchingProject) return;
+    const target = state.nodes.find((node) => node.id === id);
+    if (!target || target.data.archived) return;
     const nodes = state.nodes.map((node) => node.id === id
       ? { ...node, data: { ...node.data, ...patch } }
       : node);
@@ -1508,7 +1556,9 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   },
   setNodeKind: (id, kind) => {
     const state = get();
-    if (!state.nodes.some((node) => node.id === id)) return;
+    if (state.readOnly || state.presentation || state.switchingProject) return;
+    const target = state.nodes.find((node) => node.id === id);
+    if (!target || target.data.archived) return;
     set({
       history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
       nodes: state.nodes.map((node) => node.id === id
@@ -1519,8 +1569,8 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     });
   },
   deleteNodes: (ids) => {
-    if (get().readOnly) return;
     const state = get();
+    if (state.readOnly || state.presentation || state.switchingProject) return;
     const targets = new Set(uniqueIds(state.nodes, ids));
     if (targets.size === 0) return;
 
@@ -1562,9 +1612,10 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     set({ deleteBoundaryConfirm: null });
   },
   confirmDeleteBoundary: async () => {
-    const pending = get().deleteBoundaryConfirm;
+    const initial = get();
+    const pending = initial.deleteBoundaryConfirm;
     if (pending === null || pending.stopping) return;
-    if (get().readOnly) {
+    if (initial.readOnly || initial.presentation || initial.switchingProject) {
       set({ deleteBoundaryConfirm: null });
       return;
     }
@@ -1602,11 +1653,11 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
 
       if (pending.otherExecutionRunningIds.length > 0) {
         const cancelHost = typeof window !== 'undefined' ? window.__dshThoughtDagHost?.canvasExecution?.cancel : undefined;
-        const { cancelCanvasTask } = await import('./lib/canvas-execution.ts');
+        const { stopCanvasTaskForDeletion } = await import('./lib/canvas-execution.ts');
         for (const nodeId of pending.otherExecutionRunningIds) {
           const exec = otherExecByNode.get(nodeId);
           if (ownerProjectId && exec?.task && exec.sessionId && exec.requestId) {
-            await cancelCanvasTask(ownerProjectId, nodeId);
+            await stopCanvasTaskForDeletion(ownerProjectId, nodeId);
           } else if (exec?.sessionId && typeof cancelHost === 'function') {
             const res = await cancelHost(exec.sessionId);
             if (!res.ok) throw new Error(res.error ?? '停止运行中任务失败');
@@ -1616,7 +1667,9 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
 
       const current = get();
       if (ownerProjectId === null || (current.source === 'project' && current.projectId === ownerProjectId)) {
-        if (current.readOnly || !matches(current.nodes)) throw new Error('原请求身份已变化；未删除。');
+        if (current.readOnly || current.presentation || current.switchingProject || !matches(current.nodes)) {
+          throw new Error('原请求身份已变化；未删除。');
+        }
         const presentCount = current.nodes.filter(node => targets.has(node.id)).length;
         if (presentCount > 0) {
           const safeSnapshot = buildSafeStoppedSnapshot(current.nodes, current.edges, runningSet);
@@ -1652,8 +1705,8 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     }
   },
   deleteEdges: (ids) => {
-    if (get().readOnly) return;
     const state = get();
+    if (state.readOnly || state.presentation || state.switchingProject) return;
     const targets = new Set(ids);
     const removedEdges = state.edges.filter((edge) => targets.has(edge.id));
     if (targets.size === 0 || removedEdges.length === 0) return;
@@ -1878,6 +1931,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   },
   duplicateNodes: (ids) => {
     const state = get();
+    if (state.readOnly || state.presentation || state.switchingProject) return;
     const selected = new Set(uniqueIds(state.nodes, ids));
     if (selected.size === 0) return;
     const idMap = new Map<string, string>();
@@ -1918,6 +1972,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   },
   alignNodes: (ids) => {
     const state = get();
+    if (state.readOnly || state.presentation || state.switchingProject) return;
     const selected = new Set(uniqueIds(state.nodes, ids));
     if (selected.size < 2) return;
     const ordered = state.nodes
@@ -1942,6 +1997,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   },
   autoLayoutGraph: () => {
     const state = get();
+    if (state.readOnly || state.presentation || state.switchingProject) return;
     set({
       history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
       nodes: autoLayout(state.nodes, state.edges),
@@ -1951,8 +2007,8 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     });
   },
   undo: () => {
-    if (get().readOnly) return;
     const state = get();
+    if (state.readOnly || state.presentation || state.switchingProject) return;
     const result = undoHistory(state.history, { nodes: state.nodes, edges: state.edges });
     if (result.restore === null) return;
     const restore = result.restore;
@@ -1975,8 +2031,8 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     });
   },
   redo: () => {
-    if (get().readOnly) return;
     const state = get();
+    if (state.readOnly || state.presentation || state.switchingProject) return;
     const result = redoHistory(state.history, { nodes: state.nodes, edges: state.edges });
     if (result.restore === null) return;
     const restore = result.restore;
@@ -2137,6 +2193,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   },
   createRequestNode: (question, options = {}) => {
     const state = get();
+    if (state.readOnly || state.presentation || state.switchingProject) return '';
     const now = new Date().toISOString();
     const id = `request-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const fromId = options.fromNodeId ?? null;
@@ -2201,6 +2258,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   createHypothesisRequests: (items) => get().createRequestBatch(items),
   createRequestBatch: (items) => {
     const state = get();
+    if (state.readOnly || state.presentation || state.switchingProject) return [];
     if (items.length === 0) return [];
     const now = new Date().toISOString();
     const created = items.map((item, index) => {
@@ -2278,6 +2336,9 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   },
   syncSessionTurns: (sessionId, turns, options = {}) => {
     const state = get();
+    if (state.readOnly || state.presentation || state.switchingProject) {
+      return { added: 0, updated: 0, evidence: 0, latestEvidenceId: null, latestNodeId: null };
+    }
     const usable = turns.filter((turn) => turn.question.trim() !== '');
     if (usable.length === 0) return { added: 0, updated: 0, evidence: 0, latestEvidenceId: null, latestNodeId: null };
     const byTurn = new Map<number, WorkbenchNode>();
@@ -2316,7 +2377,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
       if (origin?.data.answeredByNodeId && !state.nodes.some(node => node.id === origin.data.answeredByNodeId)) continue;
       const existing = identity ? pinned : byTurn.get(turn.index);
       if (existing !== undefined) {
-        if (existing.data.record === null || existing.data.record === undefined) {
+        if (!existing.data.archived && (existing.data.record === null || existing.data.record === undefined)) {
           const changing = existing.data.response !== turn.response || record !== undefined || validation !== undefined;
           if (changing) {
             nodes = nodes.map((node) => node.id === existing.id ? {
@@ -2518,6 +2579,8 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     }
   },
   importSessionById: async (sessionId) => {
+    const state = get();
+    if (state.readOnly || state.presentation || state.switchingProject) return null;
     const text = await readSessionLogText(sessionId);
     if (text === null) return null;
     const turns = parseSessionJsonl(text).turns;
@@ -3165,7 +3228,7 @@ export function updateCanvasProject(projectId: string,
       const written = await updatePersistedProject(projectId, (stored) => {
         const current = useWorkbench.getState();
         const active = current.source === 'project' && current.projectId === projectId;
-        if (active && (current.readOnly || current.projectRecovery !== null)) return null;
+        if (active && (current.readOnly || current.presentation || current.switchingProject || current.projectRecovery !== null)) return null;
         const next = transform(active ? graphFromState(current) : stored);
         if (next === null) return null;
         if (next.source !== 'project' || next.projectId !== projectId) throw new Error('画布更新不能改变所属项目');

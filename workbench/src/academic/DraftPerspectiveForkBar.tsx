@@ -68,12 +68,15 @@ export function DraftPerspectiveForkBar({
   nodeId,
   data,
   variant = 'compact',
+  readOnly: readOnlyProp,
 }: {
   nodeId: string;
   data: WorkbenchNodeData;
   variant?: 'compact' | 'drawer';
+  readOnly?: boolean;
 }) {
-  const readOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const storeReadOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const readOnly = Boolean(readOnlyProp || storeReadOnly || data.archived);
   const notify = useWorkbench(state => state.notify);
   const draftPath = resolvePaperDraftPath(data);
   if (!draftPath) return null;

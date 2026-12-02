@@ -793,7 +793,7 @@ export async function replaceImportedCopySource(
     });
 
     const current = useWorkbench.getState();
-    if (current.projectId !== projectId || current.readOnly || current.switchingProject
+    if (current.projectId !== projectId || current.readOnly || current.presentation || current.switchingProject
       || !current.nodes.some(item => item.id === nodeId && !item.data.archived)) {
       throw new Error('画布状态已变化，请重试替换文件');
     }

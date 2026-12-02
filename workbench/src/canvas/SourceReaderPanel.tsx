@@ -38,6 +38,7 @@ import type {
 } from '../lib/materials/types.ts';
 import { formatByteSize } from '../lib/materials/workspace-match.ts';
 import type { WorkbenchNode } from '../lib/model.ts';
+import { resolveNodeActionCapabilities } from '../lib/node-action-policy.ts';
 import {
   excerptSourceText,
   formatSourceExcerptAnchorLabel,
@@ -150,9 +151,10 @@ export function SourceReaderPanel({
 }: SourceReaderPanelProps) {
   ensureBuiltinMaterialViewsRegistered();
 
-  const storeReadOnly = useWorkbench((state) => state.readOnly || state.presentation);
+  const storeReadOnly = useWorkbench((state) => state.readOnly);
+  const presentation = useWorkbench((state) => state.presentation);
+  const switchingProject = useWorkbench((state) => state.switchingProject);
   const storeProjectId = useWorkbench((state) => (state.source === 'project' && !state.readOnly ? state.projectId : null));
-  const readOnly = Boolean((readOnlyProp ?? storeReadOnly) || node.data.archived);
   const projectId = projectIdProp !== undefined ? projectIdProp : storeProjectId;
   const notify = useWorkbench((state) => state.notify);
   const updateNodeData = useWorkbench((state) => state.updateNodeData);
@@ -198,6 +200,44 @@ export function SourceReaderPanel({
     () => resolveSourceTargetDescriptor({ node, entry: activeEntry, workspaceId }),
     [node, activeEntry, workspaceId],
   );
+
+  const capabilities = useMemo(
+    () => resolveNodeActionCapabilities(node, {
+      readOnly: Boolean(readOnlyProp || storeReadOnly),
+      presentation,
+      switchingProject,
+      projectId,
+      workspaceId,
+      sourceTarget: {
+        isFolder,
+        hasActiveEntry: Boolean(activeEntry),
+        sourceOrigin: targetDescriptor.sourceOrigin,
+        hasWorkspacePath: targetDescriptor.hasWorkspacePath,
+        handleId: targetDescriptor.handleId,
+        degradationCode: degradation?.code ?? null,
+      },
+    }),
+    [
+      node,
+      readOnlyProp,
+      storeReadOnly,
+      presentation,
+      switchingProject,
+      projectId,
+      workspaceId,
+      isFolder,
+      activeEntry,
+      targetDescriptor.sourceOrigin,
+      targetDescriptor.hasWorkspacePath,
+      targetDescriptor.handleId,
+      degradation?.code,
+    ],
+  );
+  const readOnly = !capabilities.canMutateNode;
+  const canRefreshMetadataRef = useRef(capabilities.canRefreshSourceMetadata);
+  useEffect(() => {
+    canRefreshMetadataRef.current = capabilities.canRefreshSourceMetadata;
+  }, [capabilities.canRefreshSourceMetadata]);
 
   const resolvedPlugin = useMemo(
     () => defaultMaterialRegistry.resolve({
@@ -316,7 +356,7 @@ export function SourceReaderPanel({
             code: 'missing',
             message: '工作区原文件已移动、重命名或删除，路径已失效。',
           });
-          if (!readOnly && !activeEntry && node.data.workspacePathStatus !== 'missing') {
+          if (canRefreshMetadataRef.current && !activeEntry && node.data.workspacePathStatus !== 'missing') {
             updateNodeData(node.id, { workspacePathStatus: 'missing' }, false);
           }
           return;
@@ -329,7 +369,7 @@ export function SourceReaderPanel({
         const nextVersion = statSha ?? (!prevIsSha256 ? statFp : undefined);
         if (nextVersion) setLiveFileVersion(nextVersion);
 
-        if (!readOnly && !activeEntry) {
+        if (canRefreshMetadataRef.current && !activeEntry) {
           const patch: Partial<WorkbenchNode['data']> = {};
           if (node.data.workspacePathStatus === 'missing') {
             patch.workspacePathStatus = 'matched';
@@ -405,18 +445,18 @@ export function SourceReaderPanel({
   }, [node.id, activeEntry?.id, workspaceId, targetDescriptor.resolvedPath, targetDescriptor.hasWorkspacePath, reloadNonce]);
 
   const handleSelectEntry = useCallback((entryId: string | null) => {
-    rememberSourceReaderState(node.id, { entryId, scrollTop: 0 }, !readOnly);
-  }, [node.id, readOnly, rememberSourceReaderState]);
+    rememberSourceReaderState(node.id, { entryId, scrollTop: 0 }, capabilities.canPersistReaderMemory);
+  }, [node.id, capabilities.canPersistReaderMemory, rememberSourceReaderState]);
 
   const handleUpdateReaderMemory = useCallback((patch: Partial<SourceReaderCardMemory>, persistToNode = false) => {
-    rememberSourceReaderState(node.id, patch, persistToNode && !readOnly);
-  }, [node.id, readOnly, rememberSourceReaderState]);
+    rememberSourceReaderState(node.id, patch, persistToNode && capabilities.canPersistReaderMemory);
+  }, [node.id, capabilities.canPersistReaderMemory, rememberSourceReaderState]);
 
   const handleRefreshMetadata = useCallback((patch: Partial<MaterialReferenceMetadata>) => {
     if (patch.fileVersion) {
       setLiveFileVersion(patch.fileVersion);
     }
-    if (readOnly) return;
+    if (!capabilities.canRefreshSourceMetadata) return;
     if (activeEntry && Array.isArray(node.data.entries)) {
       const nextEntries = (node.data.entries as MaterialEntry[]).map((item) => (
         item.id === activeEntry.id
@@ -452,20 +492,20 @@ export function SourceReaderPanel({
       ...patch,
       ...(nextPreview ? { materialPreview: nextPreview } : {}),
     }, false);
-  }, [readOnly, activeEntry, node.data.entries, node.id, materialPreview, updateNodeData]);
+  }, [capabilities.canRefreshSourceMetadata, activeEntry, node.data.entries, node.id, materialPreview, updateNodeData]);
 
   const handleDetachFolderEntry = useCallback((entry: MaterialEntry) => {
-    if (!projectId || readOnly) return;
+    if (!projectId || !capabilities.canDetachFolderEntry) return;
     try {
       const res = detachFolderEntryToCard(projectId, node.id, entry.id);
       notify('success', `已拆出独立引用资料卡：${res.title}`);
     } catch (caught) {
       notify('error', caught instanceof Error ? caught.message : String(caught));
     }
-  }, [projectId, readOnly, node.id, notify]);
+  }, [projectId, capabilities.canDetachFolderEntry, node.id, notify]);
 
   const handleOpenSystemApp = useCallback(async (entryOverride?: MaterialEntry) => {
-    if (readOnly || node.data.archived) return;
+    if (!capabilities.canOpenSourceWithSystemApp) return;
     const res = await openSourceWithSystemApp({
       node,
       entry: entryOverride ?? activeEntry,
@@ -478,14 +518,14 @@ export function SourceReaderPanel({
     } else {
       notify('success', '已调用系统默认应用打开原文件');
     }
-  }, [readOnly, node, activeEntry, workspaceId, notify]);
+  }, [capabilities.canOpenSourceWithSystemApp, node, activeEntry, workspaceId, notify]);
 
   const handleCreateTextExcerpt = useCallback((capture: {
     sourceKind: SourceExcerptFormat;
     text: string;
     anchor: SourceExcerptAnchor;
   }): string | null => {
-    if (!projectId || readOnly) {
+    if (!projectId || !capabilities.canCreateSourceExcerpt) {
       notify('error', '当前画布为只读模式，无法创建资料摘录');
       return null;
     }
@@ -505,10 +545,10 @@ export function SourceReaderPanel({
       notify('error', caught instanceof Error ? caught.message : String(caught));
       return null;
     }
-  }, [projectId, readOnly, effectiveLiveVersion, node.id, targetDescriptor.name, activeEntry, notify]);
+  }, [projectId, capabilities.canCreateSourceExcerpt, effectiveLiveVersion, node.id, targetDescriptor.name, activeEntry, notify]);
 
   const handleReplaceFile = async (file: File) => {
-    if (!projectId || readOnly || replacing) return;
+    if (!projectId || !capabilities.canReplaceSourceCopy || replacing) return;
     setReplacing(true);
     try {
       const res = await replaceImportedCopySource(projectId, node.id, file, { workspaceId });
@@ -532,10 +572,10 @@ export function SourceReaderPanel({
     readerMemory: storedMemory,
     onUpdateReaderMemory: handleUpdateReaderMemory,
     onRefreshMetadata: handleRefreshMetadata,
-    onDetachFolderEntry: isFolder && !readOnly ? handleDetachFolderEntry : undefined,
-    onOpenSystemApp: !readOnly ? handleOpenSystemApp : undefined,
+    onDetachFolderEntry: capabilities.canDetachFolderEntry ? handleDetachFolderEntry : undefined,
+    onOpenSystemApp: capabilities.canOpenSourceWithSystemApp ? handleOpenSystemApp : undefined,
     onReportDegradation: (failure) => setDegradation(failure),
-    onCreateTextExcerpt: !readOnly ? handleCreateTextExcerpt : undefined,
+    onCreateTextExcerpt: capabilities.canCreateSourceExcerpt ? handleCreateTextExcerpt : undefined,
   }), [
     mode,
     workspaceId,
@@ -545,8 +585,9 @@ export function SourceReaderPanel({
     storedMemory,
     handleUpdateReaderMemory,
     handleRefreshMetadata,
-    isFolder,
-    readOnly,
+    capabilities.canDetachFolderEntry,
+    capabilities.canOpenSourceWithSystemApp,
+    capabilities.canCreateSourceExcerpt,
     handleDetachFolderEntry,
     handleOpenSystemApp,
     handleCreateTextExcerpt,
@@ -566,8 +607,6 @@ export function SourceReaderPanel({
 
   const viewMode: MaterialViewMode = mode === 'fullscreen' ? 'fullscreen' : 'expanded';
   const originLabel = resolveSourceOriginLabel(targetDescriptor.sourceOrigin, node.data.workspacePathStatus);
-  const canReplaceImportedCopy = !readOnly && !isFolder && Boolean(projectId) && targetDescriptor.sourceOrigin !== 'workspace-ref';
-  const canOpenSystemApp = !readOnly && Boolean((workspaceId && targetDescriptor.hasWorkspacePath) || targetDescriptor.handleId);
 
   const renderChildEntry = (entry: MaterialEntry, options?: { viewMode?: MaterialViewMode; paused?: boolean }) => {
     const childPlugin = defaultMaterialRegistry.resolve({
@@ -652,14 +691,14 @@ export function SourceReaderPanel({
             reason={degradation.message}
             legacyFormat={degradation.legacyFormat}
             resolvedPath={targetDescriptor.hasWorkspacePath ? targetDescriptor.resolvedPath : undefined}
-            canOpenSystemApp={canOpenSystemApp && degradation.code !== 'missing'}
+            canOpenSystemApp={capabilities.canOpenSourceWithSystemApp}
             handleId={targetDescriptor.handleId}
-            onOpenSystemApp={!readOnly ? () => handleOpenSystemApp() : undefined}
+            onOpenSystemApp={capabilities.canOpenSourceWithSystemApp ? () => handleOpenSystemApp() : undefined}
             onRetry={() => {
               setDegradation(null);
               setReloadNonce((n) => n + 1);
             }}
-            onRelocatePath={!readOnly && degradation.code === 'missing' ? () => {
+            onRelocatePath={capabilities.canRelocateSourcePath && degradation.code === 'missing' ? () => {
               setRelocatingPath(true);
             } : undefined}
           />
@@ -669,7 +708,7 @@ export function SourceReaderPanel({
                 node={node}
                 workspaceId={workspaceId}
                 projectId={projectId}
-                readOnly={readOnly}
+                readOnly={!capabilities.canRelocateSourcePath}
                 compact
                 onSuccess={() => {
                   setRelocatingPath(false);
@@ -699,9 +738,9 @@ export function SourceReaderPanel({
             code="corrupted"
             reason={error.message || '解析该引用资料时发生异常，已安全降级。'}
             resolvedPath={targetDescriptor.hasWorkspacePath ? targetDescriptor.resolvedPath : undefined}
-            canOpenSystemApp={canOpenSystemApp}
+            canOpenSystemApp={capabilities.canOpenSourceWithSystemApp}
             handleId={targetDescriptor.handleId}
-            onOpenSystemApp={!readOnly ? () => handleOpenSystemApp() : undefined}
+            onOpenSystemApp={capabilities.canOpenSourceWithSystemApp ? () => handleOpenSystemApp() : undefined}
             onRetry={() => {
               reset();
               setReloadNonce((n) => n + 1);
@@ -776,7 +815,7 @@ export function SourceReaderPanel({
               >
                 返回目录
               </button>
-              {!readOnly ? (
+              {capabilities.canDetachFolderEntry ? (
                 <button
                   type="button"
                   className="wb-toolbar-btn"
@@ -788,7 +827,7 @@ export function SourceReaderPanel({
               ) : null}
             </>
           ) : null}
-          {canReplaceImportedCopy ? (
+          {capabilities.canReplaceSourceCopy ? (
             <label
               className="wb-toolbar-btn wb-reader-file-label"
               data-reader-replace-file=""
@@ -808,7 +847,7 @@ export function SourceReaderPanel({
               />
             </label>
           ) : null}
-          {canOpenSystemApp ? (
+          {capabilities.canOpenSourceWithSystemApp ? (
             <button
               type="button"
               className="wb-toolbar-btn"
@@ -855,7 +894,7 @@ export function SourceReaderPanel({
         <div className="wb-source-reader-subbar">
           <code className="wb-source-reader-path">@{targetDescriptor.resolvedPath}</code>
           <div className="wb-source-reader-actions">
-            {!readOnly && node.data.workspacePathStatus === 'missing' ? (
+            {capabilities.canRelocateSourcePath && node.data.workspacePathStatus === 'missing' ? (
               <button
                 type="button"
                 className="wb-toolbar-btn"

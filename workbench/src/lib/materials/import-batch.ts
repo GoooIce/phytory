@@ -130,18 +130,35 @@ async function resolveFolderWorkspaceRootFromFirstItem(
   return null;
 }
 
+function isWritableProjectCanvas(
+  state: ReturnType<typeof useWorkbench.getState>,
+  projectId: string,
+): boolean {
+  return state.ready
+    && state.source === 'project'
+    && Boolean(state.projectId)
+    && state.projectId === projectId
+    && !state.readOnly
+    && !state.presentation
+    && !state.switchingProject
+    && state.projectRecovery === null;
+}
+
 export async function importBatchToCanvas(
   input: File[] | DropMaterialBatch[],
   projectId: string,
   origin: { x: number; y: number },
   options?: ImportBatchOptions,
 ): Promise<ImportBatchResult> {
+  const initialState = useWorkbench.getState();
+  if (!isWritableProjectCanvas(initialState, projectId)) {
+    throw new Error('请先打开可编辑的画布');
+  }
   const batches = normalizeImportBatches(input);
   if (batches.length === 0) {
     return { count: 0, firstId: null, label: '', workspaceRefCount: 0, importedCopyCount: 0, localPreviewCount: 0 };
   }
 
-  const initialState = useWorkbench.getState();
   const workspaceId = options?.workspaceId ?? inheritedCanvasWorkspace(projectId, [], initialState.nodes);
 
   // 1. Desktop auto-downgrade: files/folders already inside the bound workspace become zero-copy workspace references.
@@ -229,6 +246,9 @@ export async function importBatchToCanvas(
   }
 
   // 4. Persist external files atomically to local IDB (rolled back on any failure).
+  if (!isWritableProjectCanvas(useWorkbench.getState(), projectId)) {
+    throw new Error('请先打开可编辑的画布');
+  }
   const allFiles: File[] = [];
   for (const batch of externalBatches) {
     for (const item of batch.items) {
@@ -555,6 +575,9 @@ export async function importBatchToCanvas(
 
     if (createdNodes.length > 0) {
       const state = useWorkbench.getState();
+      if (!isWritableProjectCanvas(state, projectId)) {
+        throw new Error('请先打开可编辑的画布');
+      }
       const lastId = createdNodes[createdNodes.length - 1].id;
       state.record();
       useWorkbench.setState({

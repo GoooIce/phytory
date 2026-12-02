@@ -14,7 +14,12 @@ export function ResearchCanvasExamplePanel({
   nodeId: string;
   panel: DomainCanvasExampleSignalPanel;
 }) {
-  const readOnly = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const readOnly = useWorkbench((state) => Boolean(
+    state.readOnly
+    || state.presentation
+    || state.switchingProject
+    || state.nodes.find((item) => item.id === nodeId)?.data.archived,
+  ));
   const branch = (key: string) => {
     try {
       openResearchCanvasQuestion(nodeId, key);
@@ -56,7 +61,7 @@ export function ResearchCanvasExamplePanel({
             />
           ))}
         </svg>
-        <ResearchFigureExcerpt sourceNodeId={nodeId} />
+        <ResearchFigureExcerpt sourceNodeId={nodeId} readOnly={readOnly} />
       </details>
       <details>
         <summary>{panel.tableSummary}</summary>

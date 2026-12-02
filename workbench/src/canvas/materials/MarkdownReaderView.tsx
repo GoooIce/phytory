@@ -27,6 +27,7 @@ import {
 } from './LinedTextView.tsx';
 import { hasMarkdownAnchorMatch, SafeMarkdownView } from './SafeMarkdownView.tsx';
 import { SourceDegradationCard } from './SourceDegradationCard.tsx';
+import { useWorkbench } from '../../store.ts';
 
 function readClosestHeadingFromNode(
   container: HTMLElement,
@@ -80,7 +81,8 @@ export type MarkdownReaderViewProps = MaterialPreviewProps & {
 
 export function MarkdownReaderView(props: MarkdownReaderViewProps) {
   const { node, entry, readOnly: readOnlyProp, readerContext, initialChunkState } = props;
-  const readOnly = Boolean(readOnlyProp || node.data.archived);
+  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const readOnly = Boolean(readOnlyProp || storeBlocked || node.data.archived);
   const workspaceId = props.workspaceId ?? readerContext?.workspaceId;
   const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;
   const desc = resolveSourceTargetDescriptor({ node, entry, workspaceId });
@@ -364,6 +366,7 @@ export function MarkdownReaderView(props: MarkdownReaderViewProps) {
       ref={containerRef}
       className="wb-material-preview wb-reader-text-container"
       data-material-preview="markdown"
+      data-reader-readonly={readOnly ? 'true' : undefined}
       onMouseUp={handleCaptureSelection}
       onKeyUp={handleCaptureSelection}
     >

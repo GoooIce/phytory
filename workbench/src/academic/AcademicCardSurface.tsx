@@ -39,6 +39,7 @@ export const ACADEMIC_CARD_CATALOG_ID = 'urn:genieyumi:academic-card:1';
 export interface AcademicCardHostContextValue {
   nodeId: string;
   variant: AcademicCardVariant;
+  readOnly?: boolean;
   literatureValidations: readonly LiteratureAuditValidationResult[];
   paperReviewValidations: readonly PaperReviewValidationResult[];
   onOpenDrawer?: () => void;
@@ -82,6 +83,7 @@ function makeAcademicCardCatalog() {
             payload={payload}
             validation={validation}
             variant={host.variant}
+            readOnly={host.readOnly}
             onOpenDrawer={host.onOpenDrawer}
             onOpenFullscreen={host.onOpenFullscreen}
           />
@@ -120,6 +122,7 @@ function makeAcademicCardCatalog() {
             payload={payload}
             validation={validation}
             variant={host.variant}
+            readOnly={host.readOnly}
             onOpenDrawer={host.onOpenDrawer}
             onOpenFullscreen={host.onOpenFullscreen}
           />
@@ -209,12 +212,14 @@ export function LiteratureAuditList({
   nodeId,
   audits,
   variant = 'compact',
+  readOnly,
   onOpenDrawer,
   onOpenFullscreen,
 }: {
   nodeId: string;
   audits: readonly unknown[];
   variant?: AcademicCardVariant;
+  readOnly?: boolean;
   onOpenDrawer?: () => void;
   onOpenFullscreen?: () => void;
 }) {
@@ -238,12 +243,13 @@ export function LiteratureAuditList({
     () => ({
       nodeId,
       variant,
+      readOnly,
       literatureValidations: validations,
       paperReviewValidations: [],
       onOpenDrawer,
       onOpenFullscreen,
     }),
-    [nodeId, variant, validations, onOpenDrawer, onOpenFullscreen],
+    [nodeId, variant, readOnly, validations, onOpenDrawer, onOpenFullscreen],
   );
 
   if (audits.length === 0) return null;
@@ -269,12 +275,14 @@ export function PeerReviewChecklistList({
   nodeId,
   reviews,
   variant = 'compact',
+  readOnly,
   onOpenDrawer,
   onOpenFullscreen,
 }: {
   nodeId: string;
   reviews: readonly unknown[];
   variant?: AcademicCardVariant;
+  readOnly?: boolean;
   onOpenDrawer?: () => void;
   onOpenFullscreen?: () => void;
 }) {
@@ -298,12 +306,13 @@ export function PeerReviewChecklistList({
     () => ({
       nodeId,
       variant,
+      readOnly,
       literatureValidations: [],
       paperReviewValidations: validations,
       onOpenDrawer,
       onOpenFullscreen,
     }),
-    [nodeId, variant, validations, onOpenDrawer, onOpenFullscreen],
+    [nodeId, variant, readOnly, validations, onOpenDrawer, onOpenFullscreen],
   );
 
   if (reviews.length === 0) return null;

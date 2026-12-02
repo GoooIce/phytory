@@ -1,6 +1,8 @@
 import { useRef, useState } from 'react';
 import { updateCanvasProject, useWorkbench } from '../store.ts';
 import { canvasViewEditMatches, canvasViewOrder, editCanvasView, savedCanvasView, uniqueCanvasViewNode, type SavedCanvasView } from '../lib/canvas-composed-view.ts';
+import type { WorkbenchNode } from '../lib/model.ts';
+import { resolveNodeActionCapabilities } from '../lib/node-action-policy.ts';
 
 const componentLabels: Record<string, string> = {
   summary: '摘要', table: '表格', chart: '图表', checklist: '清单', source: '引用出处', delivery_brief: '交付证据摘要', extension: '扩展块',
@@ -8,8 +10,21 @@ const componentLabels: Record<string, string> = {
   figure: '图形', status: '状态', preset: '研究组件',
 };
 
-export function CanvasComposedViewControls({ nodeId, view }: { nodeId: string; view: SavedCanvasView }) {
-  const writable = useWorkbench(state => (state.projectId === view.projectId || view.mode === 'static') && !state.readOnly && !state.presentation && !state.switchingProject);
+export function CanvasComposedViewControls({ nodeId, view, node }: { nodeId: string; view: SavedCanvasView; node?: WorkbenchNode }) {
+  const storeNode = useWorkbench(state => uniqueCanvasViewNode(state.nodes, nodeId));
+  const readOnly = useWorkbench(state => state.readOnly);
+  const presentation = useWorkbench(state => state.presentation);
+  const switchingProject = useWorkbench(state => state.switchingProject);
+  const projectId = useWorkbench(state => state.projectId);
+  const targetNode = node ?? storeNode;
+  const writable = targetNode
+    ? resolveNodeActionCapabilities(targetNode, {
+        readOnly,
+        presentation,
+        switchingProject,
+        projectId,
+      }).canEditComposedView
+    : false;
   const [saving, setSaving] = useState(false);
   const busy = useRef(false);
   const [error, setError] = useState('');
@@ -18,10 +33,19 @@ export function CanvasComposedViewControls({ nodeId, view }: { nodeId: string; v
   async function save(change: { move?: { id: string; offset: number }; hide?: true }) {
     const before = useWorkbench.getState();
     const expected = structuredClone(view);
-    const current = savedCanvasView(uniqueCanvasViewNode(before.nodes, nodeId)?.data.canvasResearchView);
+    const currentNode = uniqueCanvasViewNode(before.nodes, nodeId);
+    const current = savedCanvasView(currentNode?.data.canvasResearchView);
+    const beforeCanEdit = currentNode
+      ? resolveNodeActionCapabilities(currentNode, {
+          readOnly: before.readOnly,
+          presentation: before.presentation,
+          switchingProject: before.switchingProject,
+          projectId: before.projectId,
+        }).canEditComposedView
+      : false;
     if (busy.current) return;
-    if (before.source !== 'project' || before.projectId !== view.projectId || before.readOnly || before.presentation
-      || before.switchingProject || !current || !canvasViewEditMatches(current, expected, Boolean(change.move))) {
+    if (before.source !== 'project' || before.projectId !== view.projectId || !beforeCanEdit
+      || !current || !canvasViewEditMatches(current, expected, Boolean(change.move))) {
       setError('视图已变化，请重新选择。'); return;
     }
     busy.current = true;
@@ -30,9 +54,18 @@ export function CanvasComposedViewControls({ nodeId, view }: { nodeId: string; v
     try {
       const written = await updateCanvasProject(view.projectId, graph => {
         const state = useWorkbench.getState();
-        if (state.source !== 'project' || state.projectId !== view.projectId || state.switchingProject || state.readOnly || state.presentation) return null;
+        const graphNode = uniqueCanvasViewNode(graph.nodes, nodeId);
+        const canEditInGraph = graphNode
+          ? resolveNodeActionCapabilities(graphNode, {
+              readOnly: state.readOnly,
+              presentation: state.presentation,
+              switchingProject: state.switchingProject,
+              projectId: state.projectId,
+            }).canEditComposedView
+          : false;
+        if (state.source !== 'project' || state.projectId !== view.projectId || !canEditInGraph) return null;
         if (change.hide) return editCanvasView(graph, nodeId, { hidden: true }, expected);
-        const current = savedCanvasView(uniqueCanvasViewNode(graph.nodes, nodeId)?.data.canvasResearchView);
+        const current = savedCanvasView(graphNode?.data.canvasResearchView);
         if (!current || !change.move) return null;
         const order = canvasViewOrder(current).map(item => item.id);
         const from = order.indexOf(change.move.id), to = from + change.move.offset;

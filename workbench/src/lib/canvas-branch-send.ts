@@ -154,8 +154,8 @@ export async function requestBranchSend(
   const projectId = state.projectId;
   const node = state.nodes.find(item => item.id === nodeId);
   const draft = node?.data.questionDraft as BranchDraft | undefined;
-  if (!projectId || state.source !== 'project' || state.readOnly || state.switchingProject || !draft
-    || node?.data.canvasExecution || node?.data.dshTurnState === 'running' || node?.data.dshTurnState === 'waiting') {
+  if (!projectId || state.source !== 'project' || state.readOnly || state.presentation || state.switchingProject || !draft
+    || node?.data.archived || node?.data.canvasExecution || node?.data.dshTurnState === 'running' || node?.data.dshTurnState === 'waiting') {
     throw new Error('请在原画布中保存未发送的草稿');
   }
   if (draft.branchSendIntent) throw new Error('此追问已有待发送意图');
@@ -222,7 +222,10 @@ export async function requestBranchSend(
 export async function cancelBranchSend(nodeId: string): Promise<void> {
   const state = useWorkbench.getState();
   const projectId = state.projectId;
-  if (!projectId || state.source !== 'project' || state.readOnly) throw new Error('请回到原画布修改');
+  const targetNode = state.nodes.find(item => item.id === nodeId);
+  if (!projectId || state.source !== 'project' || state.readOnly || state.presentation || state.switchingProject || targetNode?.data.archived) {
+    throw new Error('请回到原画布修改');
+  }
   let removed = false;
   await updateCanvasProject(projectId, graph => {
     const node = graph.nodes.find(item => item.id === nodeId);
@@ -411,7 +414,7 @@ async function executeWaiting(projectId: string, nodeId: string): Promise<void> 
 
     if (dispatchMode === 'dsh') {
       // Native dsh turns execute on the active workbench project.
-      if (!isActiveProject || active.readOnly || active.switchingProject) {
+      if (!isActiveProject || active.readOnly || active.presentation || active.switchingProject) {
         publish(projectId, nodeId, { state: 'waiting' });
         return;
       }
@@ -486,6 +489,11 @@ async function executeWaiting(projectId: string, nodeId: string): Promise<void> 
         }
         throw error;
       }
+      return;
+    }
+
+    if (active.presentation || (isActiveProject && (active.readOnly || active.switchingProject))) {
+      publish(projectId, nodeId, { state: 'waiting' });
       return;
     }
 
@@ -572,7 +580,7 @@ export function startBranchSendQueue(): void {
   started = true;
   const observe = () => {
     const state = useWorkbench.getState();
-    if (!state.ready || state.source !== 'project' || !state.projectId || state.readOnly || state.switchingProject) return;
+    if (!state.ready || state.source !== 'project' || !state.projectId || state.readOnly || state.presentation || state.switchingProject) return;
     if (!restored && !restoring) {
       restoring = true;
       void restoreBranchSendQueue().then(() => { restored = true; }).catch(() => { /* Active drafts remain visible; retry on the next state change. */ })

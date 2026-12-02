@@ -340,6 +340,7 @@ function readSettingsWorkspaces(): HostWorkspaceSummary[] {
 
 function WorkspaceConventionsSettingsCard() {
   const projectId = useWorkbench((state) => state.projectId);
+  const canvasBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
   const draftScope = projectId && projectId.trim() ? projectId : 'global';
 
   const [workspaces, setWorkspaces] = useState<HostWorkspaceSummary[]>(readSettingsWorkspaces);
@@ -496,8 +497,11 @@ function WorkspaceConventionsSettingsCard() {
               type="button"
               className="wb-toolbar-btn wb-toolbar-btn--primary"
               data-settings-convention-create=""
+              disabled={canvasBlocked}
               onClick={() => {
-                useWorkbench.getState().openWorkspaceInitPrompt({
+                const live = useWorkbench.getState();
+                if (live.readOnly || live.presentation || live.switchingProject) return;
+                live.openWorkspaceInitPrompt({
                   mode: 'onboarding',
                   command: 'workspace-onboarding',
                   reason: '新建一个本地工作区目录或选择已有本地目录，并可将其设为默认工作区。',

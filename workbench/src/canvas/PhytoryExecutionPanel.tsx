@@ -25,6 +25,7 @@ import {
   deriveSpecExecutionBannerModel,
 } from '../lib/phytory-execution-flow.ts';
 import { usePhytoryExecutionStore } from '../lib/phytory-execution-store.ts';
+import { workItemNodeId } from '../lib/phytory-projection.ts';
 import { useWorkbench } from '../store.ts';
 import { SpecReviewDeliveryPanel } from './PhytoryReviewDeliveryPanel.tsx';
 
@@ -42,10 +43,14 @@ const CONFLICT_ACTION_LABELS: Record<ConflictResolutionAction, string> = {
 
 export function SpecExecutionBar({
   region,
+  readOnly: readOnlyProp,
 }: {
   region: PhytoryRegionFrameMeta;
+  readOnly?: boolean;
 }) {
-  const readOnly = useWorkbench((state) => state.readOnly);
+  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const regionArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === region.regionId)?.data.archived));
+  const readOnly = Boolean(readOnlyProp || storeBlocked || regionArchived);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const applyPhytorySnapshot = useWorkbench((state) => state.applyPhytorySnapshot);
   const notify = useWorkbench((state) => state.notify);
@@ -76,7 +81,7 @@ export function SpecExecutionBar({
   if (region.specState !== 'locked' || region.totalCount <= 0) return null;
 
   const handleStartSpecExecution = async () => {
-    if (!phytoryWorkspaceId || busy) return;
+    if (readOnly || !phytoryWorkspaceId || busy) return;
     setBusy(true);
     try {
       const res = await startSpecExecutionApi(phytoryWorkspaceId, specRef, {
@@ -96,7 +101,7 @@ export function SpecExecutionBar({
   };
 
   const handleCleanupRun = async () => {
-    if (!phytoryWorkspaceId || !banner.runId || busy) return;
+    if (readOnly || !phytoryWorkspaceId || !banner.runId || busy) return;
     setBusy(true);
     try {
       const res = await cleanupExecutionRunApi(phytoryWorkspaceId, banner.runId);
@@ -197,7 +202,7 @@ export function SpecExecutionBar({
         </div>
       ) : null}
 
-      <SpecReviewDeliveryPanel region={region} activeRun={activeRun} />
+      <SpecReviewDeliveryPanel region={region} activeRun={activeRun} readOnly={readOnly} />
     </div>
   );
 }
@@ -205,12 +210,15 @@ export function SpecExecutionBar({
 export function SliceExecutionStatus({
   item,
   isBlocked,
-  readOnly,
+  readOnly: readOnlyProp,
 }: {
   item: WorkItemRecord;
   isBlocked: boolean;
-  readOnly: boolean;
+  readOnly?: boolean;
 }) {
+  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const nodeArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === workItemNodeId(item.id))?.data.archived));
+  const readOnly = Boolean(readOnlyProp || storeBlocked || nodeArchived);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const applyPhytorySnapshot = useWorkbench((state) => state.applyPhytorySnapshot);
   const notify = useWorkbench((state) => state.notify);
@@ -232,7 +240,7 @@ export function SliceExecutionStatus({
   );
 
   const handleRunSingleSlice = async () => {
-    if (!phytoryWorkspaceId || busy) return;
+    if (readOnly || !phytoryWorkspaceId || busy) return;
     setBusy(true);
     try {
       const branchMode: SingleSliceBranchMode = useSliceBranch ? 'slice-branch' : 'current';
@@ -250,7 +258,7 @@ export function SliceExecutionStatus({
   };
 
   const handleTriggerUserSkill = async () => {
-    if (!phytoryWorkspaceId || busy) return;
+    if (readOnly || !phytoryWorkspaceId || busy) return;
     setBusy(true);
     try {
       const res = vm.runId
@@ -270,7 +278,7 @@ export function SliceExecutionStatus({
   };
 
   const handleResolveConflict = async (action: ConflictResolutionAction) => {
-    if (!phytoryWorkspaceId || !vm.runId || busy) return;
+    if (readOnly || !phytoryWorkspaceId || !vm.runId || busy) return;
     setBusy(true);
     try {
       const res = await resolveSliceConflictApi(phytoryWorkspaceId, vm.runId, item.id, action);
@@ -285,7 +293,7 @@ export function SliceExecutionStatus({
   };
 
   const handleResumeFused = async () => {
-    if (!phytoryWorkspaceId || !vm.runId || busy) return;
+    if (readOnly || !phytoryWorkspaceId || !vm.runId || busy) return;
     setBusy(true);
     try {
       const res = await resumePausedSliceApi(phytoryWorkspaceId, vm.runId, item.id);
@@ -300,7 +308,7 @@ export function SliceExecutionStatus({
   };
 
   const handleRollback = async () => {
-    if (!phytoryWorkspaceId || !vm.runId || busy) return;
+    if (readOnly || !phytoryWorkspaceId || !vm.runId || busy) return;
     setBusy(true);
     try {
       const res = await rollbackNonGitSliceApi(phytoryWorkspaceId, vm.runId, item.id);

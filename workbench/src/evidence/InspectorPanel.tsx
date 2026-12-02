@@ -9,6 +9,7 @@ import {
   summarizeFindings,
 } from '../lib/evidence/audit.ts';
 import { replayEvidenceNode } from '../lib/canvas-inline-retry.ts';
+import { resolveNodeActionCapabilities } from '../lib/node-action-policy.ts';
 import { useWorkbench } from '../store.ts';
 import { Icon } from '../canvas/icons.tsx';
 import { EvidenceSpecimen } from './EvidenceSpecimen.tsx';
@@ -73,7 +74,15 @@ function Attempts({ attempts }: { attempts: InspectorAttemptView[] }) {
  * `inspectorSelection` projection and the one `EvidenceSpecimen` renderer; it
  * never reformats a stat or invents a status.
  */
-export function InspectorPanel({ onClose, onReturnRequest }: { onClose: () => void; onReturnRequest?: (nodeId: string) => void }) {
+export function InspectorPanel({
+  onClose,
+  onReturnRequest,
+  readOnly: readOnlyProp,
+}: {
+  onClose: () => void;
+  onReturnRequest?: (nodeId: string) => void;
+  readOnly?: boolean;
+}) {
   const selectedId = useWorkbench((state) => state.selectedId);
   const located = useLocatedResearchRecord(selectedId);
   const inspector = useRef<HTMLElement>(null);
@@ -81,13 +90,29 @@ export function InspectorPanel({ onClose, onReturnRequest }: { onClose: () => vo
   const savedEvidence = useWorkbench((state) => state.focusRequest?.id === state.selectedId && state.focusRequest?.savedEvidence === true);
   const focusRequest = useWorkbench((state) => state.focusRequest);
   const nodes = useWorkbench((state) => state.nodes);
-  const readOnly = useWorkbench((state) => state.readOnly);
+  const storeReadOnly = useWorkbench((state) => state.readOnly);
+  const presentation = useWorkbench((state) => state.presentation);
+  const switchingProject = useWorkbench((state) => state.switchingProject);
+  const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const requestConfirm = useWorkbench((state) => state.requestConfirm);
   const notify = useWorkbench((state) => state.notify);
   const startPresentation = useWorkbench((state) => state.startPresentation);
   const projectId = useWorkbench((state) => (state.source === 'project' ? state.projectId : null));
   const source = useWorkbench((state) => state.source);
   const node = selectedId === null ? undefined : nodes.find((candidate) => candidate.id === selectedId);
+  const capabilities = useMemo(
+    () => (node
+      ? resolveNodeActionCapabilities(node, {
+          readOnly: Boolean(readOnlyProp || storeReadOnly),
+          presentation,
+          switchingProject,
+          projectId,
+          workspaceId: phytoryWorkspaceId,
+        })
+      : null),
+    [node, readOnlyProp, storeReadOnly, presentation, switchingProject, projectId, phytoryWorkspaceId],
+  );
+  const canMutate = Boolean(!readOnlyProp && capabilities?.canMutateNode);
   const record = node?.data.record ?? null;
   const researchIdentity = useMemo(() => node ? researchNodeIdentity(node, nodes, projectId) : null, [node, nodes, projectId]);
   const reading = researchIdentity?.reading ?? null;
@@ -171,7 +196,7 @@ export function InspectorPanel({ onClose, onReturnRequest }: { onClose: () => vo
   if (node === undefined || selection === null) return null;
 
   const runCheck = async () => {
-    if (record === null || selection.actions.canCheck !== true) return;
+    if (!canMutate || record === null || selection.actions.canCheck !== true) return;
     const apiBase = getDomainApiBase();
     if (!apiBase) {
       setCheck({ status: 'error', text: '当前未加载领域数据服务，无法核对数据集版本' });
@@ -197,7 +222,7 @@ export function InspectorPanel({ onClose, onReturnRequest }: { onClose: () => vo
   };
 
   const replay = async () => {
-    if (record === null || selection.actions.canReplay !== true || readOnly || replayLock.current) return;
+    if (!canMutate || record === null || selection.actions.canReplay !== true || replayLock.current) return;
     replayLock.current = true;
     setReplayStatus(null);
     try {
@@ -345,7 +370,7 @@ export function InspectorPanel({ onClose, onReturnRequest }: { onClose: () => vo
               type="button"
               className="wb-toolbar-btn"
               onClick={() => { void runCheck(); }}
-              disabled={readOnly || !selection.actions.canCheck || check.status === 'checking'}
+              disabled={!canMutate || !selection.actions.canCheck || check.status === 'checking'}
               data-inspector-check=""
             >
               <Icon name="refresh" />{check.status === 'checking' ? '检查中…' : '检查新鲜度'}
@@ -380,7 +405,7 @@ export function InspectorPanel({ onClose, onReturnRequest }: { onClose: () => vo
             <button
               type="button"
               className="wb-toolbar-btn"
-              disabled={readOnly || !selection.actions.canReplay}
+              disabled={!canMutate || !selection.actions.canReplay}
               title={selection.actions.canReplay
                 ? '创建重跑节点并在 dsh 会话中触发一次 agent 调用；旧证据不变'
                 : 'fixture 或失败回合不能重跑'}

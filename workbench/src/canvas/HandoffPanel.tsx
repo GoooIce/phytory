@@ -21,18 +21,22 @@ export function HandoffPanel({
   packet,
   markdown,
   workspaceId,
+  readOnly: readOnlyProp,
   onClose,
 }: {
   nodeId: string;
   packet: HandoffPacket;
   markdown?: string;
   workspaceId?: string | null;
+  readOnly?: boolean;
   onClose: () => void;
 }) {
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [lastExportPath, setLastExportPath] = useState<string | null>(packet.exportPath ?? null);
   const notify = useWorkbench((s) => s.notify);
-  const readOnly = useWorkbench((s) => s.readOnly);
+  const storeReadOnly = useWorkbench((s) => s.readOnly || s.presentation || s.switchingProject);
+  const archived = useWorkbench((s) => Boolean(s.nodes.find((n) => n.id === nodeId)?.data.archived));
+  const readOnly = Boolean(readOnlyProp || storeReadOnly || archived);
 
   const storageLabel = packet.storageTier === 'artifact'
     ? '已归档 · .phytory/artifacts/handoffs/'
@@ -41,7 +45,7 @@ export function HandoffPanel({
       : '临时目录 · $TMPDIR';
 
   const handleArchive = async () => {
-    if (!workspaceId || !packet.relativePath || busyAction) return;
+    if (readOnly || !workspaceId || !packet.relativePath || busyAction) return;
     setBusyAction('archive');
     try {
       const archived = await archiveHandoffPacketApi(workspaceId, packet.relativePath);
@@ -69,6 +73,9 @@ export function HandoffPanel({
       });
       const wb = useWorkbench.getState();
       const sourceNode = wb.nodes.find((n) => n.id === nodeId) ?? null;
+      if (wb.readOnly || wb.presentation || wb.switchingProject || !sourceNode || sourceNode.data.archived) {
+        return;
+      }
       const { node: freshNode, provenanceEdge } = buildFreshHandoffCanvasAddition({
         sourceNode,
         packet: launched.packet,
@@ -76,14 +83,20 @@ export function HandoffPanel({
         freshSessionId: launched.sessionId,
         handoffPrompt: launched.handoffPrompt,
       });
-      useWorkbench.setState((state) => ({
-        nodes: [...state.nodes, freshNode],
-        edges: provenanceEdge ? [...state.edges, provenanceEdge] : state.edges,
-        selectedId: freshNode.id,
-        selectedIds: [freshNode.id],
-        dirty: true,
-        revision: state.revision + 1,
-      }));
+      useWorkbench.setState((state) => {
+        const liveSource = state.nodes.find((n) => n.id === nodeId);
+        if (state.readOnly || state.presentation || state.switchingProject || !liveSource || liveSource.data.archived) {
+          return state;
+        }
+        return {
+          nodes: [...state.nodes, freshNode],
+          edges: provenanceEdge ? [...state.edges, provenanceEdge] : state.edges,
+          selectedId: freshNode.id,
+          selectedIds: [freshNode.id],
+          dirty: true,
+          revision: state.revision + 1,
+        };
+      });
       notify('success', `已拉起 Fresh 顶层会话（${launched.sessionId}），并用溯源引用边连回原节点。`);
     } catch (error) {
       notify('error', error instanceof Error ? error.message : '拉起 Fresh 会话失败');
@@ -93,7 +106,7 @@ export function HandoffPanel({
   };
 
   const handleExportTmpdir = async () => {
-    if (busyAction) return;
+    if (readOnly || busyAction) return;
     setBusyAction('export');
     try {
       const exported = await exportHandoffPacketApi({
@@ -153,9 +166,11 @@ export function HandoffPanel({
           已脱敏 {packet.redactionSummary.totalRedacted} 处
         </span>
         <span className="wb-spacer" />
-        <button type="button" className="wb-link-btn" data-handoff-close={nodeId} onClick={onClose}>
-          收起
-        </button>
+        {!readOnly ? (
+          <button type="button" className="wb-link-btn" data-handoff-close={nodeId} onClick={onClose}>
+            收起
+          </button>
+        ) : null}
       </div>
 
       <p className="wb-handoff-summary" data-handoff-summary={nodeId}>{packet.summary}</p>
@@ -210,7 +225,7 @@ export function HandoffPanel({
           type="button"
           className="wb-toolbar-btn"
           data-handoff-export-btn={nodeId}
-          disabled={busyAction !== null}
+          disabled={busyAction !== null || readOnly}
           onClick={() => void handleExportTmpdir()}
         >
           {busyAction === 'export' ? '导出中…' : '导出 $TMPDIR'}
@@ -229,7 +244,7 @@ export function HandoffPanel({
             type="button"
             className="wb-toolbar-btn"
             data-handoff-archive-btn={nodeId}
-            disabled={busyAction !== null}
+            disabled={busyAction !== null || readOnly}
             onClick={() => void handleArchive()}
           >
             {busyAction === 'archive' ? '归档中…' : '归档到 artifacts/handoffs/'}

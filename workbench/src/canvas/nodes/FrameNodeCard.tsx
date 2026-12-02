@@ -1,5 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Handle, NodeResizer, Position } from '@xyflow/react';
+import type { WorkbenchNode } from '../../lib/model.ts';
+import { resolveNodeActionCapabilities } from '../../lib/node-action-policy.ts';
 import { useZoomTier } from '../../lib/use-zoom-tier.ts';
 import { useWorkbench } from '../../store.ts';
 import { Icon } from '../icons.tsx';
@@ -13,9 +15,29 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const record = useWorkbench((state) => state.record);
   const deleteNodes = useWorkbench((state) => state.deleteNodes);
   const updateNodeData = useWorkbench((state) => state.updateNodeData);
+  const storeReadOnly = useWorkbench((state) => state.readOnly);
+  const presentation = useWorkbench((state) => state.presentation);
+  const switchingProject = useWorkbench((state) => state.switchingProject);
+  const projectId = useWorkbench((state) => (state.source === 'project' ? state.projectId : null));
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(data.question);
   const [specQuizOpen, setSpecQuizOpen] = useState(false);
+
+  const syntheticNode = useMemo<WorkbenchNode>(() => ({
+    id,
+    position: { x: 0, y: 0 },
+    data,
+  }), [id, data]);
+  const capabilities = useMemo(
+    () => resolveNodeActionCapabilities(syntheticNode, {
+      readOnly: storeReadOnly,
+      presentation,
+      switchingProject,
+      projectId,
+    }),
+    [syntheticNode, storeReadOnly, presentation, switchingProject, projectId],
+  );
+  const canMutate = capabilities.canMutateNode;
 
   useEffect(() => {
     if (!editing) setDraft(data.question);
@@ -23,10 +45,11 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
 
   const commit = () => {
     setEditing(false);
+    if (!canMutate) return;
     if (draft !== data.question) updateNodeData(id, { question: draft }, true);
   };
 
-  const isEditingTitle = editing && tier === 'work';
+  const isEditingTitle = editing && tier === 'work' && canMutate;
   const region = data.phytoryRegion;
   const regionLabel = region
     ? (region.kind === 'effort'
@@ -66,6 +89,7 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
         } else if (event.key === 'Delete' || event.key === 'Backspace') {
           event.preventDefault();
           event.stopPropagation();
+          if (!capabilities.canDelete) return;
           const state = useWorkbench.getState();
           if (state.selectedIds.includes(id)) state.deleteSelection();
           else deleteNodes([id]);
@@ -79,7 +103,7 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
         </>
       ) : null}
       <NodeResizer
-        isVisible={selected && tier === 'work'}
+        isVisible={selected && tier === 'work' && capabilities.canResize}
         minWidth={280}
         minHeight={180}
         onResizeStart={record}
@@ -108,20 +132,20 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
             data-frame-title=""
             onDoubleClick={(event) => {
               event.stopPropagation();
-              if (tier === 'work') {
+              if (tier === 'work' && canMutate) {
                 setEditing(true);
               } else {
                 useWorkbench.getState().focusNode(id);
               }
             }}
-            title={tier === 'work' ? '双击编辑区域名' : '双击适配该区域视野'}
+            title={tier === 'work' && canMutate ? '双击编辑区域名' : '双击适配该区域视野'}
           >
             <Icon name="frame" size={14} className="wb-frame-icon" />
             {regionLabel ? <span className={`wb-frame-region-badge wb-frame-region-badge--${region?.kind}`}>{regionLabel}</span> : null}
             <span className="wb-frame-title-text">{data.question || '未命名区域'}</span>
           </span>
         )}
-        {tier === 'work' ? (
+        {tier === 'work' && canMutate ? (
           <button
             type="button"
             className="wb-icon-btn nodrag"
@@ -130,13 +154,14 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
             title={data.frameCarry ? '拖动时携带内部节点' : '拖动时只移动区域'}
             onClick={(event) => {
               event.stopPropagation();
+              if (!canMutate) return;
               updateNodeData(id, { frameCarry: !data.frameCarry }, true);
             }}
           >
             <Icon name={data.frameCarry ? 'link' : 'link-off'} />
           </button>
         ) : null}
-        {selected && tier === 'work' ? (
+        {selected && tier === 'work' && canMutate ? (
           <span className="wb-frame-palette nodrag">
             {Object.entries(FRAME_COLORS).map(([color, meta]) => (
               <button
@@ -148,13 +173,14 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 title={`区域颜色：${meta.label}`}
                 onClick={(event) => {
                   event.stopPropagation();
+                  if (!canMutate) return;
                   updateNodeData(id, { frameColor: color }, true);
                 }}
               />
             ))}
           </span>
         ) : null}
-        {selected && tier === 'work' ? (
+        {selected && tier === 'work' && capabilities.canDelete ? (
           <button
             type="button"
             className="wb-icon-btn wb-icon-btn--danger nodrag"
@@ -162,6 +188,7 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
             title="删除区域"
             onClick={(event) => {
               event.stopPropagation();
+              if (!capabilities.canDelete) return;
               deleteNodes([id]);
             }}
           >
@@ -170,26 +197,28 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
         ) : null}
       </div>
       {region && region.kind === 'effort' ? (
-        <WayfinderOverviewHeader region={region} tier={tier} />
+        <WayfinderOverviewHeader region={region} tier={tier} readOnly={!canMutate} />
       ) : region && region.kind === 'spec' ? (
         <SpecRegionHeader
           region={region}
           tier={tier}
           quizOpen={specQuizOpen}
           onToggleQuiz={() => setSpecQuizOpen((prev) => !prev)}
+          readOnly={!canMutate}
         />
       ) : region && tier === 'work' ? (
         <div className="wb-frame-region-strip nodrag" data-phytory-region-strip={region.kind}>
           <div className="wb-frame-region-summary">
             <span className="wb-work-chip wb-work-chip--neutral">共 {region.totalCount} 项</span>
             <span className="wb-work-chip wb-work-chip--frontier">活跃 {region.frontierCount}</span>
-            {region.kind === 'triage' ? (
+            {region.kind === 'triage' && canMutate ? (
               <button
                 type="button"
                 className="wb-triage-btn wb-triage-btn--amber nodrag nopan"
                 data-triage-region-create=""
                 onClick={(event) => {
                   event.stopPropagation();
+                  if (!canMutate) return;
                   useWorkbench.getState().openTriageCreatePrompt();
                 }}
               >
@@ -204,11 +233,12 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
           region={region}
           quizOpen={specQuizOpen}
           onCloseQuiz={() => setSpecQuizOpen(false)}
+          readOnly={!canMutate}
         />
       ) : null}
       <div className="wb-frame-body" />
       {region && region.kind === 'effort' && tier === 'work' ? (
-        <WayfinderBottomPanels region={region} />
+        <WayfinderBottomPanels region={region} readOnly={!canMutate} />
       ) : null}
       <div className="wb-frame-grip wb-frame-grip--bottom drag-handle" />
       <div className="wb-frame-grip wb-frame-grip--left drag-handle" />

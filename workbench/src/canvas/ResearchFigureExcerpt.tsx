@@ -3,13 +3,21 @@ import { excerptAnswerFigure } from '../lib/research-excerpt.ts';
 import { useWorkbench } from '../store.ts';
 
 /** Capture the rendered, validated SVG, not agent-authored drawing commands. */
-export function ResearchFigureExcerpt({ sourceNodeId }: { sourceNodeId: string }) {
-  const projectId = useWorkbench(state => state.source === 'project' && !state.readOnly ? state.projectId : null);
+export function ResearchFigureExcerpt({ sourceNodeId, readOnly: readOnlyProp }: { sourceNodeId: string; readOnly?: boolean }) {
+  const blocked = useWorkbench(state => Boolean(
+    readOnlyProp
+    || state.readOnly
+    || state.presentation
+    || state.switchingProject
+    || state.nodes.find(n => n.id === sourceNodeId)?.data.archived,
+  ));
+  const projectId = useWorkbench(state => state.source === 'project' ? state.projectId : null);
   const focusNode = useWorkbench(state => state.focusNode);
   const [savedId, setSavedId] = useState<string | null>(null);
   const [error, setError] = useState('');
-  if (!projectId) return null;
+  if (blocked || !projectId) return null;
   const capture = async (button: HTMLButtonElement) => {
+    if (blocked) return;
     try {
       const svg = button.closest('details')?.querySelector<SVGSVGElement>('svg')
         ?? button.closest('[data-workbench-node-id]')?.querySelector<SVGSVGElement>('[data-specimen-figure] svg, figure[data-figure] svg');

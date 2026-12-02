@@ -29,6 +29,8 @@ import { TextReaderView } from './TextReaderView.tsx';
 export { RetrieveOriginalButton } from './RetrieveOriginalButton.tsx';
 
 function FolderPreviewView(props: MaterialPreviewProps) {
+  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const readOnly = Boolean(props.readOnly || storeBlocked || props.node.data.archived);
   const entries = props.entries ?? readFolderEntries(props.node);
   const activeEntry = props.entry;
   const onDetach = props.readerContext?.onDetachFolderEntry;
@@ -71,7 +73,7 @@ function FolderPreviewView(props: MaterialPreviewProps) {
                 <span className="wb-reader-folder-entry-path">{item.path}</span>
                 <span className="wb-source-meta-inline wb-tabular">{formatByteSize(item.size)}</span>
               </button>
-              {onDetach && !props.readOnly ? (
+              {onDetach && !readOnly ? (
                 <button
                   type="button"
                   className="wb-toolbar-btn wb-reader-detach-btn"
@@ -94,6 +96,8 @@ function FolderPreviewView(props: MaterialPreviewProps) {
 }
 
 function ImagePreviewBody(props: MaterialPreviewProps) {
+  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const readOnly = Boolean(props.readOnly || storeBlocked || props.node.data.archived);
   const preview = props.node.data.materialPreview as { title?: string; imageDataUrl?: string } | undefined;
   const desc = resolveSourceTargetDescriptor({
     node: props.node,
@@ -149,7 +153,7 @@ function ImagePreviewBody(props: MaterialPreviewProps) {
 
   const src = imageDataUrl || objectUrl;
   if (loadFailure && !src) {
-    const canOpenSystemApp = !props.readOnly && !props.node.data.archived && Boolean(props.readerContext?.onOpenSystemApp);
+    const canOpenSystemApp = !readOnly && Boolean(props.readerContext?.onOpenSystemApp);
     return (
       <SourceDegradationCard
         title={desc.name}
@@ -189,6 +193,8 @@ function MediaPreviewBody({
   kind: 'audio' | 'video';
   props: MaterialPreviewProps;
 }) {
+  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const readOnly = Boolean(props.readOnly || storeBlocked || props.node.data.archived);
   const workspaceId = props.workspaceId ?? props.readerContext?.workspaceId;
   const desc = resolveSourceTargetDescriptor({
     node: props.node,
@@ -237,7 +243,7 @@ function MediaPreviewBody({
   }, [kind, loadKey, workspaceId]);
 
   if (loadFailure) {
-    const canOpenSystemApp = !props.readOnly && !props.node.data.archived && Boolean(props.readerContext?.onOpenSystemApp);
+    const canOpenSystemApp = !readOnly && Boolean(props.readerContext?.onOpenSystemApp);
     return (
       <SourceDegradationCard
         title={desc.name}
@@ -388,6 +394,8 @@ function PdfCardBody({
 }
 
 function PdfPreviewView(props: MaterialPreviewProps) {
+  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const readOnly = Boolean(props.readOnly || storeBlocked || props.node.data.archived);
   const workspaceId = props.workspaceId ?? props.readerContext?.workspaceId;
   const desc = resolveSourceTargetDescriptor({
     node: props.node,
@@ -412,7 +420,7 @@ function PdfPreviewView(props: MaterialPreviewProps) {
         workspaceId={workspaceId}
         reference={entryRef}
         projectId={props.projectId}
-        readOnly={props.readOnly}
+        readOnly={readOnly}
         showReplace={false}
         pdfHighlight={props.pdfHighlight}
         readerContext={props.readerContext}
@@ -439,7 +447,7 @@ function PdfPreviewView(props: MaterialPreviewProps) {
         workspaceId={workspaceId}
         reference={effectiveRef}
         projectId={props.projectId}
-        readOnly={props.readOnly}
+        readOnly={readOnly}
         showReplace={false}
         pdfHighlight={props.pdfHighlight}
         readerContext={props.readerContext}
@@ -449,7 +457,7 @@ function PdfPreviewView(props: MaterialPreviewProps) {
     );
   }
 
-  const canOpenSystemApp = !props.readOnly && !props.node.data.archived && Boolean(props.readerContext?.onOpenSystemApp);
+  const canOpenSystemApp = !readOnly && Boolean(props.readerContext?.onOpenSystemApp);
   return (
     <SourceDegradationCard
       title={desc.name}
@@ -464,13 +472,15 @@ function PdfPreviewView(props: MaterialPreviewProps) {
 }
 
 function GenericFilePreviewView(props: MaterialPreviewProps) {
+  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const readOnly = Boolean(props.readOnly || storeBlocked || props.node.data.archived);
   const workspaceId = props.workspaceId ?? props.readerContext?.workspaceId;
   const desc = resolveSourceTargetDescriptor({
     node: props.node,
     entry: props.entry,
     workspaceId,
   });
-  const canOpenSystemApp = !props.readOnly && !props.node.data.archived && Boolean(props.readerContext?.onOpenSystemApp);
+  const canOpenSystemApp = !readOnly && Boolean(props.readerContext?.onOpenSystemApp);
 
   return (
     <SourceDegradationCard

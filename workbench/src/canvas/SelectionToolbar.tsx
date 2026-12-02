@@ -2,6 +2,7 @@ import { useWorkbench } from '../store.ts';
 import { Icon } from './icons.tsx';
 
 export function SelectionToolbar({ onFanIn }: { onFanIn?: () => void }) {
+  const readOnly = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
   const selectedIds = useWorkbench((state) => state.selectedIds);
   const nodes = useWorkbench((state) => state.nodes);
   const alignNodes = useWorkbench((state) => state.alignNodes);
@@ -10,7 +11,7 @@ export function SelectionToolbar({ onFanIn }: { onFanIn?: () => void }) {
   const deleteNodes = useWorkbench((state) => state.deleteNodes);
   const clearSelection = useWorkbench((state) => state.clearSelection);
 
-  if (selectedIds.length < 2) return null;
+  if (readOnly || selectedIds.length < 2) return null;
   const selected = nodes.filter((node) => selectedIds.includes(node.id));
   const tokens = selected.reduce((sum, node) => sum + node.data.tokenCount, 0);
 

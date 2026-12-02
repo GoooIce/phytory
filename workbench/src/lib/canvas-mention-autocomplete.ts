@@ -327,6 +327,18 @@ export async function pinWorkspaceMentionToCanvas(
     return { status: 'failed' };
   }
   const state = useWorkbench.getState();
+  if (
+    !state.ready
+    || state.source !== 'project'
+    || !state.projectId
+    || state.projectId !== projectId
+    || state.readOnly
+    || state.presentation
+    || state.switchingProject
+    || state.projectRecovery !== null
+  ) {
+    return { status: 'failed' };
+  }
   const existing = findMountedWorkspacePathNode(state.nodes, target.path);
   if (existing) {
     state.focusNode(existing.id);

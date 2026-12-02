@@ -7,7 +7,7 @@ export function ResearchCanvasExamples() {
   useDomainExtensions();
   const domainExamples = getDomainCanvasExamples();
   const excerptExamples = domainExamples.filter((entry) => entry.supportsExcerptStart);
-  const disabled = useWorkbench((state) => state.readOnly || state.switchingProject || !state.ready);
+  const disabled = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject || !state.ready);
   const selectedExcerpt = useWorkbench((state) => state.source === 'project' && state.nodes.some((node) => node.id === state.selectedId
     && !node.data.archived && Boolean(node.data.researchExcerpt)));
   const [busy, setBusy] = useState(false);
@@ -23,6 +23,8 @@ export function ResearchCanvasExamples() {
         onChange={async (event) => {
           const value = event.target.value;
           if (!value) return;
+          const live = useWorkbench.getState();
+          if (live.readOnly || live.presentation || live.switchingProject || !live.ready) return;
           setBusy(true);
           try {
             const state = useWorkbench.getState();

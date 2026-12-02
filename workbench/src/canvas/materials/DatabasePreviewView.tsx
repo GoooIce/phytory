@@ -61,6 +61,8 @@ export function DatabasePreviewView(props: MaterialPreviewProps) {
   const engine = cachedMeta?.engine ?? engineForDatabaseFormat(format);
 
   const nodes = useWorkbench(state => state.nodes);
+  const storeBlocked = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const readOnly = Boolean(props.readOnly || storeBlocked || props.node.data.archived);
   const [workspaceNonce, setWorkspaceNonce] = useState(0);
   useEffect(() => {
     const onBound = (event: Event) => {
@@ -126,10 +128,11 @@ export function DatabasePreviewView(props: MaterialPreviewProps) {
       settled = true;
       setMeta(nextMeta);
       setLoading(false);
-      if (props.readOnly) return;
+      if (readOnly) return;
       const store = useWorkbench.getState();
+      if (store.readOnly || store.presentation || store.switchingProject) return;
       const latestNode = store.nodes.find(item => item.id === props.nodeId);
-      if (!latestNode) return;
+      if (!latestNode || latestNode.data.archived) return;
       if (entryId && Array.isArray(latestNode.data.entries)) {
         const nextEntries = latestNode.data.entries.map(item =>
           item.id === entryId ? { ...item, database: nextMeta } : item,
@@ -175,7 +178,7 @@ export function DatabasePreviewView(props: MaterialPreviewProps) {
     format,
     props.nodeId,
     props.paused,
-    props.readOnly,
+    readOnly,
     props.viewMode,
     resolvedPath,
     retryNonce,
@@ -183,10 +186,11 @@ export function DatabasePreviewView(props: MaterialPreviewProps) {
   ]);
 
   const persistSelections = (nextSelections: DatabaseTableSelection[]) => {
-    if (props.readOnly) return;
+    if (readOnly) return;
     const store = useWorkbench.getState();
+    if (store.readOnly || store.presentation || store.switchingProject) return;
     const latestNode = store.nodes.find(item => item.id === props.nodeId);
-    if (!latestNode) return;
+    if (!latestNode || latestNode.data.archived) return;
     const normalized = nextSelections.length > 0 ? nextSelections : undefined;
     if (props.entry && Array.isArray(latestNode.data.entries)) {
       const nextEntries = latestNode.data.entries.map(item =>
@@ -330,7 +334,7 @@ export function DatabasePreviewView(props: MaterialPreviewProps) {
                     <button
                       type="button"
                       className="wb-toolbar-btn"
-                      disabled={props.readOnly}
+                      disabled={readOnly}
                       onClick={event => {
                         event.stopPropagation();
                         selectAll();
@@ -341,7 +345,7 @@ export function DatabasePreviewView(props: MaterialPreviewProps) {
                     <button
                       type="button"
                       className="wb-toolbar-btn"
-                      disabled={props.readOnly || selections.length === 0}
+                      disabled={readOnly || selections.length === 0}
                       onClick={event => {
                         event.stopPropagation();
                         clearAll();
@@ -362,7 +366,7 @@ export function DatabasePreviewView(props: MaterialPreviewProps) {
                             <input
                               type="checkbox"
                               checked={tableChecked}
-                              disabled={props.readOnly}
+                              disabled={readOnly}
                               aria-label={`引用数据表 ${table.name}`}
                               onChange={() => toggleTable(table)}
                             />
@@ -381,7 +385,7 @@ export function DatabasePreviewView(props: MaterialPreviewProps) {
                                     <input
                                       type="checkbox"
                                       checked={chosenSet.has(col.name)}
-                                      disabled={props.readOnly}
+                                      disabled={readOnly}
                                       aria-label={`引用字段 ${table.name}.${col.name}`}
                                       onChange={() => toggleColumn(table, col.name)}
                                     />

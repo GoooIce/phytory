@@ -402,6 +402,12 @@ test('Finding 6: mountWorkspaceReferences, flushPendingImportedCopiesForProject,
   };
 
   useWorkbench.setState({
+    ready: true,
+    source: 'project',
+    readOnly: false,
+    presentation: false,
+    switchingProject: false,
+    projectRecovery: null,
     nodes: [],
     edges: [],
     projectId: 'p-rf-6',

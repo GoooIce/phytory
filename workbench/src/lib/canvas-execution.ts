@@ -71,7 +71,7 @@ async function save(job: Job) {
 
 function writableAssociationRecovery(): boolean {
   const state = useWorkbench.getState();
-  return state.ready && state.source === 'project' && !state.readOnly
+  return state.ready && state.source === 'project' && !state.readOnly && !state.presentation
     && state.projectRecovery === null && !state.switchingProject;
 }
 
@@ -270,7 +270,8 @@ export async function dispatchCanvasRequest(nodeId: string, confirmedText: strin
   const executionProjectName = state.projectName ?? '未命名画布';
   const node = state.nodes.find(item => item.id === nodeId);
   const draft = node?.data.questionDraft;
-  if (!draft || !state.projectId || state.source !== 'project' || state.readOnly || state.switchingProject) throw new Error('请在原画布中保存并选择问题草稿');
+  if (!draft || !state.projectId || state.source !== 'project' || state.readOnly || (!otherProject && state.presentation)
+    || state.switchingProject || node?.data.archived) throw new Error('请在原画布中保存并选择问题草稿');
   assertExampleReadyForDispatch(node!, draft);
   if (branchParentWaiting(draft, state.nodes)) throw new Error('来源轮尚未完成，请等待完整回答后再发送追问');
   if (draft.intent === 'branch' || draft.intent === 'continue') {
@@ -497,7 +498,33 @@ export async function dispatchCanvasRequest(nodeId: string, confirmedText: strin
   }
 }
 
+function assertWritableCanvasExecutionTarget(
+  projectId: string,
+  nodeId: string,
+  options?: { allowArchived?: boolean; allowOffscreenProject?: boolean },
+): void {
+  const wb = useWorkbench.getState();
+  if (
+    wb.readOnly
+    || wb.presentation
+    || wb.switchingProject
+    || wb.source !== 'project'
+    || !wb.projectId
+  ) {
+    throw new Error('当前画布为只读或正在切换，无法执行此操作');
+  }
+  if (wb.projectId !== projectId) {
+    if (options?.allowOffscreenProject) return;
+    throw new Error('请先切回原画布后再操作');
+  }
+  const target = wb.nodes.find(item => item.id === nodeId);
+  if (!target || (!options?.allowArchived && target.data.archived)) {
+    throw new Error('当前节点不存在或已归档，无法执行此操作');
+  }
+}
+
 export async function answerCanvasApproval(projectId: string, nodeId: string, key: string, auditId: string, decision: 'allowed-once' | 'rejected') {
+  assertWritableCanvasExecutionTarget(projectId, nodeId);
   const job = jobs.get(executionKey(projectId, nodeId));
   if (!job?.observer) throw new Error('无法确认该审批仍可回答，请重新读取');
   if (job.approval && job.approval.state !== 'failed') return;
@@ -529,6 +556,7 @@ export async function refreshCanvasExecution(projectId: string, nodeId: string) 
 }
 
 export async function answerCanvasQuestion(projectId: string, nodeId: string, key: string, answers: ResearchQuestionAnswer[]) {
+  assertWritableCanvasExecutionTarget(projectId, nodeId);
   const job = jobs.get(executionKey(projectId, nodeId));
   if (!job?.observer?.answerQuestion) throw new Error('当前宿主不支持在此回复');
   const submission = prepareQuestionAnswer(job, key, answers);
@@ -549,6 +577,7 @@ export async function answerCanvasQuestion(projectId: string, nodeId: string, ke
 }
 
 export async function cancelCanvasQuestion(projectId: string, nodeId: string, key: string) {
+  assertWritableCanvasExecutionTarget(projectId, nodeId);
   const job = jobs.get(executionKey(projectId, nodeId));
   if (!job?.observer) throw new Error('当前宿主不支持取消提问');
   const card = canvasQuestionCard(job);
@@ -578,7 +607,12 @@ export async function cancelCanvasQuestion(projectId: string, nodeId: string, ke
   void read(job);
 }
 
-export async function cancelCanvasTask(projectId: string, nodeId: string) {
+async function cancelCanvasTaskInternal(
+  projectId: string,
+  nodeId: string,
+  options?: { allowArchived?: boolean; allowOffscreenProject?: boolean },
+) {
+  assertWritableCanvasExecutionTarget(projectId, nodeId, options);
   const job = jobs.get(executionKey(projectId, nodeId));
   if (!job?.execution.task || !job.execution.sessionId || !job.execution.requestId) throw new Error('任务身份未确认；无法取消');
   const status = await hostJson<ResearchTaskStatus>(`/research-tasks/${encodeURIComponent(job.execution.task.taskId)}/cancel`, {
@@ -590,6 +624,14 @@ export async function cancelCanvasTask(projectId: string, nodeId: string) {
   job.execution = { ...job.execution, taskStatus: reconcileResearchTaskStatus(job.execution.taskStatus, status) };
   await save(job);
   void read(job);
+}
+
+export async function cancelCanvasTask(projectId: string, nodeId: string) {
+  return cancelCanvasTaskInternal(projectId, nodeId);
+}
+
+export async function stopCanvasTaskForDeletion(projectId: string, nodeId: string) {
+  return cancelCanvasTaskInternal(projectId, nodeId, { allowArchived: true, allowOffscreenProject: true });
 }
 
 let started = false;

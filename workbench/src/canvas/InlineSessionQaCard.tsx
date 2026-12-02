@@ -16,11 +16,13 @@ function buildEmptyAnswers(round: SessionQaRound): ResearchQuestionAnswer[] {
 function ActiveRoundForm({
   nodeId,
   round,
+  readOnly,
   onSubmit,
   onCancel,
 }: {
   nodeId: string;
   round: SessionQaRound;
+  readOnly: boolean;
   onSubmit: (key: string, callId: string, answers: ResearchQuestionAnswer[]) => Promise<void>;
   onCancel?: (key: string, callId: string) => Promise<void>;
 }) {
@@ -30,11 +32,12 @@ function ActiveRoundForm({
   const canAcceptRecommended = useMemo(() => hasAnyRoundRecommendation(round.questions), [round.questions]);
 
   const updateAnswer = (index: number, patch: Partial<ResearchQuestionAnswer>) => {
+    if (readOnly) return;
     setAnswers((prev) => prev.map((item, idx) => (idx === index ? { ...item, ...patch } : item)));
   };
 
   const submitBatch = async (batch: ResearchQuestionAnswer[]) => {
-    if (busy || !round.answerable) return;
+    if (readOnly || busy || !round.answerable) return;
     setBusy(true);
     setError(null);
     try {
@@ -47,13 +50,14 @@ function ActiveRoundForm({
   };
 
   const handleAdoptRecommended = async () => {
+    if (readOnly) return;
     const recommended = buildRecommendedRoundAnswers(round.questions);
     setAnswers(recommended);
     await submitBatch(recommended);
   };
 
   const handleCancel = async () => {
-    if (busy || !round.answerable || !onCancel) return;
+    if (readOnly || busy || !round.answerable || !onCancel) return;
     setBusy(true);
     setError(null);
     try {
@@ -73,12 +77,12 @@ function ActiveRoundForm({
     >
       <div className="wb-qa-round-head">
         <strong>第 {round.roundIndex} 轮内联问答</strong>
-        {canAcceptRecommended && round.answerable ? (
+        {canAcceptRecommended && round.answerable && !readOnly ? (
           <button
             type="button"
             className="wb-toolbar-btn wb-toolbar-btn--primary"
             data-qa-accept-recommended={nodeId}
-            disabled={busy}
+            disabled={readOnly || busy}
             onClick={() => void handleAdoptRecommended()}
           >
             {busy ? '采纳中…' : '按推荐采纳本轮'}
@@ -94,7 +98,7 @@ function ActiveRoundForm({
             <fieldset
               key={question.id}
               className="wb-qa-fieldset"
-              disabled={!round.answerable || busy}
+              disabled={readOnly || !round.answerable || busy}
               data-qa-question-id={question.id}
             >
               <legend className="wb-qa-legend">
@@ -179,14 +183,14 @@ function ActiveRoundForm({
           );
         })}
       </div>
-      {round.answerable ? (
+      {round.answerable && !readOnly ? (
         <div className="wb-qa-actions">
           {onCancel ? (
             <button
               type="button"
               className="wb-toolbar-btn"
               data-qa-cancel-round={nodeId}
-              disabled={busy}
+              disabled={readOnly || busy}
               onClick={() => void handleCancel()}
             >
               取消本轮
@@ -196,7 +200,7 @@ function ActiveRoundForm({
             type="button"
             className="wb-toolbar-btn wb-toolbar-btn--primary"
             data-qa-submit-round={nodeId}
-            disabled={busy}
+            disabled={readOnly || busy}
             onClick={() => void submitBatch(answers)}
           >
             {busy ? '提交中…' : '提交本轮回复'}
@@ -211,14 +215,19 @@ function ActiveRoundForm({
 export function InlineSessionQaCard({
   nodeId,
   rounds,
+  readOnly: readOnlyProp,
   onSubmitAnswer,
   onCancelQuestion,
 }: {
   nodeId: string;
   rounds: readonly SessionQaRound[];
+  readOnly?: boolean;
   onSubmitAnswer: (key: string, callId: string, answers: ResearchQuestionAnswer[]) => Promise<void>;
   onCancelQuestion?: (key: string, callId: string) => Promise<void>;
 }) {
+  const storeReadOnly = useWorkbench((s) => s.readOnly || s.presentation || s.switchingProject);
+  const archived = useWorkbench((s) => Boolean(s.nodes.find((n) => n.id === nodeId)?.data.archived));
+  const readOnly = Boolean(readOnlyProp || storeReadOnly || archived);
   if (rounds.length === 0) return null;
 
   const activeRound = rounds.find((r) => r.status === 'open' && r.answerable) ?? null;
@@ -269,6 +278,7 @@ export function InlineSessionQaCard({
           key={activeRound.callId}
           nodeId={nodeId}
           round={activeRound}
+          readOnly={readOnly}
           onSubmit={onSubmitAnswer}
           onCancel={onCancelQuestion}
         />

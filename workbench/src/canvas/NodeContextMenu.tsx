@@ -9,12 +9,11 @@ import {
 } from '../lib/canvas-composed-view.ts';
 import { openBranchDraft } from '../lib/canvas-branch-references.ts';
 import {
-  isCompletedThoughtNode,
   openComparativeReplayDraft,
   setNodeRejectedExploration,
 } from '../lib/comparative-replay.ts';
 import { openDshSession, type DshPresetOption, type HostModelCatalog } from '../lib/host-bridge.ts';
-import { isWorkItemProjectionNode } from '../lib/phytory-projection.ts';
+import { resolveNodeActionCapabilities, resolveNodeSessionId } from '../lib/node-action-policy.ts';
 import {
   getAvailableDshModelCatalog,
   getFallbackDshPresets,
@@ -53,6 +52,10 @@ export function NodeContextMenu({
   const [position, setPosition] = useState({ left: 0, top: 0 });
   const [overridePickerOpen, setOverridePickerOpen] = useState(false);
   const readOnly = useWorkbench((state) => state.readOnly);
+  const presentation = useWorkbench((state) => state.presentation);
+  const switchingProject = useWorkbench((state) => state.switchingProject);
+  const projectId = useWorkbench((state) => (state.source === 'project' && !state.readOnly ? state.projectId : null));
+  const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const agentPreset = useWorkbench((state) => state.agentPreset);
   const agentModel = useWorkbench((state) => state.agentModel);
   const agentReasoningEffort = useWorkbench((state) => state.agentReasoningEffort);
@@ -159,13 +162,17 @@ export function NodeContextMenu({
     items[next].focus();
   };
 
-  const sessionId = node.data.canvasExecution?.sessionId
-    ?? node.data.importSessionId
-    ?? node.data.researchSessionId
-    ?? (node.data as { dshSessionId?: string }).dshSessionId;
+  const sessionId = resolveNodeSessionId(node.data);
 
-  const canOverrideChannel = !readOnly && !node.data.archived
-    && (node.data.kind === 'thought' || node.data.kind === 'note' || Boolean(node.data.questionDraft));
+  const capabilities = resolveNodeActionCapabilities(node, {
+    readOnly,
+    presentation,
+    switchingProject,
+    projectId,
+    workspaceId: phytoryWorkspaceId,
+  });
+
+  const canOverrideChannel = capabilities.canOverrideExecutionChannel;
   const resolvedOverrideModel = resolveModelCatalogEntry(overrideModelDraft, catalog);
   const reconciledOverrideEffort = reconcileReasoningEffort(overrideEffortDraft, resolvedOverrideModel);
   const localizedOverrideEfforts = resolvedOverrideModel.efforts.map((effort) =>
@@ -188,17 +195,7 @@ export function NodeContextMenu({
       style={{ left: position.left, top: position.top }}
       onKeyDown={onMenuKeyDown}
     >
-      {!readOnly && node.data.kind !== 'frame' && !node.data.archived && node.data.canvasResearchView === undefined && (
-        node.data.response
-        || node.data.canvasExecution
-        || node.data.canvasAnswer
-        || node.data.record
-        || node.data.dshTurnState === 'running'
-        || node.data.dshTurnState === 'waiting'
-        || node.data.kind === 'note'
-        || node.data.kind === 'file'
-        || node.data.kind === 'link'
-      ) ? (
+      {capabilities.canBranchFollowUp ? (
         <button
           ref={firstRef}
           type="button"
@@ -213,7 +210,7 @@ export function NodeContextMenu({
           <Icon name="spark" /><span>继续追问</span>
         </button>
       ) : null}
-      {node.data.kind === 'thought' && !readOnly && !node.data.archived && !isWorkItemProjectionNode(node) && node.data.canvasResearchView === undefined && isCompletedThoughtNode(node) ? (
+      {capabilities.canComparativeReplay ? (
         <button
           type="button"
           role="menuitem"
@@ -227,7 +224,7 @@ export function NodeContextMenu({
           <Icon name="refresh" /><span>对照重跑</span>
         </button>
       ) : null}
-      {node.data.kind === 'thought' && !readOnly && !node.data.archived && !isWorkItemProjectionNode(node) && node.data.canvasResearchView === undefined ? (
+      {capabilities.canToggleRejectedExploration ? (
         <button
           type="button"
           role="menuitem"
@@ -241,7 +238,7 @@ export function NodeContextMenu({
           <span>{node.data.rejectedExploration ? '取消探索否定' : '标记为探索否定'}</span>
         </button>
       ) : null}
-      {!readOnly && node.data.kind !== 'frame' && !node.data.archived && !isWorkItemProjectionNode(node) ? (
+      {capabilities.canPromoteToWorkItem ? (
         <button
           type="button"
           role="menuitem"
@@ -252,7 +249,7 @@ export function NodeContextMenu({
           <Icon name="layers" /><span>显式升格为工作项…</span>
         </button>
       ) : null}
-      {onOpenDrawer && node.data.canvasResearchView !== undefined ? (() => {
+      {onOpenDrawer && capabilities.canOpenComposedViewDrawer ? (() => {
         const view = savedCanvasView(node.data.canvasResearchView);
         const receipt = view?.declarations.at(-1) ?? null;
         const ordered = view && receipt ? canvasViewOrder(view, receipt) : [];
@@ -267,7 +264,7 @@ export function NodeContextMenu({
             >
               <Icon name="layout" /><span>在右侧整理视图</span>
             </button>
-            {!readOnly && !node.data.archived && view && ordered.length > 1 ? (
+            {capabilities.canReorderComposedViewBlocks && view ? (
               <>
                 <button
                   type="button"
@@ -297,14 +294,13 @@ export function NodeContextMenu({
                 </button>
               </>
             ) : null}
-            {!readOnly && !node.data.archived ? (
+            {capabilities.canEditComposedView && view ? (
               <button
                 type="button"
                 role="menuitem"
                 className="wb-menu-item"
                 data-workbench-menu-hide-composed-view=""
                 onClick={run(() => {
-                  if (!view) return;
                   void updateCanvasProject(view.projectId, (graph) => editCanvasView(graph, node.id, { hidden: true }, view));
                 }, false)}
               >
@@ -314,9 +310,9 @@ export function NodeContextMenu({
           </>
         );
       })() : null}
-      {onOpenDrawer && node.data.canvasResearchView === undefined ? (
+      {onOpenDrawer && capabilities.canOpenDetails ? (
         <button
-          ref={node.data.kind === 'frame' || node.data.archived ? firstRef : undefined}
+          ref={!capabilities.canBranchFollowUp ? firstRef : undefined}
           type="button"
           role="menuitem"
           className="wb-menu-item"
@@ -326,7 +322,7 @@ export function NodeContextMenu({
           <Icon name="book" /><span>{node.data.kind === 'file' ? '在资料阅读器中打开' : '在右侧查看详情'}</span>
         </button>
       ) : null}
-      {typeof sessionId === 'string' && sessionId ? (
+      {capabilities.canOpenSession && typeof sessionId === 'string' ? (
         <button
           type="button"
           role="menuitem"
@@ -477,13 +473,13 @@ export function NodeContextMenu({
           </div>
         </div>
       )}
-      {node.data.kind !== 'frame' ? (
+      {capabilities.canToggleCollapse ? (
         <button type="button" role="menuitem" className="wb-menu-item" onClick={run(() => toggleCollapse(node.id))}>
           <Icon name={node.data.isCollapsed ? 'chevron-right' : 'chevron-down'} />
           <span>{node.data.isCollapsed ? '展开节点' : '折叠节点'}</span>
         </button>
       ) : null}
-      {!readOnly && !node.data.archived ? (
+      {capabilities.canDuplicate ? (
         <button type="button" role="menuitem" className="wb-menu-item" onClick={run(() => duplicateNodes([node.id]))}>
           <Icon name="copy" /><span>复制节点</span>
         </button>
@@ -499,21 +495,27 @@ export function NodeContextMenu({
       >
         <Icon name="copy-clipboard" /><span>复制内容</span>
       </button>
-      {!readOnly ? (
+      {capabilities.canToggleArchive || capabilities.canDelete ? (
         <>
-          <button
-            type="button"
-            role="menuitem"
-            className="wb-menu-item"
-            onClick={run(() => setArchived([node.id], !node.data.archived))}
-          >
-            <Icon name={node.data.archived ? 'unarchive' : 'archive'} />
-            <span>{node.data.archived ? '取消归档' : '归档节点'}</span>
-          </button>
-          <div className="wb-menu-sep" role="separator" />
-          <button type="button" role="menuitem" className="wb-menu-item wb-menu-item--danger" onClick={run(() => deleteNodes([node.id]), false)}>
-            <Icon name="trash" /><span>删除节点</span>
-          </button>
+          {capabilities.canToggleArchive ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="wb-menu-item"
+              onClick={run(() => setArchived([node.id], !node.data.archived))}
+            >
+              <Icon name={node.data.archived ? 'unarchive' : 'archive'} />
+              <span>{node.data.archived ? '取消归档' : '归档节点'}</span>
+            </button>
+          ) : null}
+          {capabilities.canDelete ? (
+            <>
+              <div className="wb-menu-sep" role="separator" />
+              <button type="button" role="menuitem" className="wb-menu-item wb-menu-item--danger" onClick={run(() => deleteNodes([node.id]), false)}>
+                <Icon name="trash" /><span>删除节点</span>
+              </button>
+            </>
+          ) : null}
         </>
       ) : null}
     </div>

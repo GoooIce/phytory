@@ -22,11 +22,16 @@ import { useWorkbench } from '../store.ts';
 
 export function WayfinderToSpecInlinePanel({
   region,
+  readOnly: readOnlyProp,
   onClose,
 }: {
   region: PhytoryRegionFrameMeta;
+  readOnly?: boolean;
   onClose: () => void;
 }) {
+  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const regionArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === region.regionId)?.data.archived));
+  const readOnly = Boolean(readOnlyProp || storeBlocked || regionArchived);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const applyPhytorySnapshot = useWorkbench((state) => state.applyPhytorySnapshot);
   const addProvenanceEdge = useWorkbench((state) => state.addProvenanceEdge);
@@ -49,7 +54,10 @@ export function WayfinderToSpecInlinePanel({
 
   const effortRef = region.workItemId || region.slug;
 
+  if (readOnly) return null;
+
   const runInspect = async (allowPartial: boolean) => {
+    if (readOnly) return;
     if (!phytoryWorkspaceId) {
       setErrorText('请先绑定并初始化本地工作区。');
       return;
@@ -85,7 +93,7 @@ export function WayfinderToSpecInlinePanel({
   };
 
   const handleCreateDraftSpec = async () => {
-    if (!phytoryWorkspaceId || submitting) return;
+    if (readOnly || !phytoryWorkspaceId || submitting) return;
     setSubmitting(true);
     setErrorText(null);
     try {
@@ -247,14 +255,17 @@ export function SessionToSpecInlineTrigger({
   question,
   summary,
   response,
-  readOnly,
+  readOnly: readOnlyProp,
 }: {
   nodeId: string;
   question: string;
   summary: string;
   response: string;
-  readOnly: boolean;
+  readOnly?: boolean;
 }) {
+  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const nodeArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === nodeId)?.data.archived));
+  const readOnly = Boolean(readOnlyProp || storeBlocked || nodeArchived);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const initialized = useWorkbench((state) => state.phytorySnapshot?.initialized === true);
   const applyPhytorySnapshot = useWorkbench((state) => state.applyPhytorySnapshot);
@@ -273,7 +284,7 @@ export function SessionToSpecInlineTrigger({
   if (readOnly || !phytoryWorkspaceId || !initialized) return null;
 
   const handleSubmit = async () => {
-    if (submitting || !title.trim()) return;
+    if (readOnly || submitting || !title.trim()) return;
     setSubmitting(true);
     try {
       const res = await createDraftSpecApi(phytoryWorkspaceId, {

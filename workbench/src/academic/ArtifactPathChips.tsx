@@ -16,13 +16,17 @@ export function ArtifactPathChips({
   sourceNodeId,
   artifacts,
   variant = 'compact',
+  readOnly: readOnlyProp,
 }: {
   sourceNodeId: string;
   artifacts?: ReadonlyArray<WorkspaceArtifactRef>;
   variant?: 'compact' | 'drawer';
+  readOnly?: boolean;
 }) {
   const nodes = useWorkbench(state => state.nodes);
-  const readOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const storeReadOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const sourceArchived = useWorkbench(state => Boolean(state.nodes.find(n => n.id === sourceNodeId)?.data.archived));
+  const readOnly = Boolean(readOnlyProp || storeReadOnly || sourceArchived);
   const notify = useWorkbench(state => state.notify);
   const [mountingPath, setMountingPath] = useState<string | null>(null);
 
@@ -34,7 +38,7 @@ export function ArtifactPathChips({
 
   const handleMount = async (artifact: WorkspaceArtifactRef) => {
     const path = artifact.workspace_path.trim();
-    if (!path || mountingPath === path) return;
+    if (readOnly || !path || mountingPath === path) return;
     setMountingPath(path);
     try {
       const result = await mountWorkspaceArtifactCard(sourceNodeId, artifact);

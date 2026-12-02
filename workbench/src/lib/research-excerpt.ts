@@ -240,10 +240,10 @@ function saveExcerpt(state: ReturnType<typeof useWorkbench.getState>, sourceNode
 /** Researcher's selected answer text becomes a material; no agent is invoked. */
 export function excerptAnswer(projectId: string, sourceNodeId: string, selectedText: string): string {
   const state = useWorkbench.getState();
-  if (!state.ready || state.readOnly || state.switchingProject || state.projectRecovery !== null
+  if (!state.ready || state.readOnly || state.presentation || state.switchingProject || state.projectRecovery !== null
     || state.source !== 'project' || state.projectId !== projectId) throw new Error('请先打开可编辑的原画布');
   const source = state.nodes.find(node => node.id === sourceNodeId);
-  if (!source || selectedText.trim() === '' || !source.data.response.includes(selectedText)) {
+  if (!source || source.data.archived || selectedText.trim() === '' || !source.data.response.includes(selectedText)) {
     throw new Error('所选文字已变化，请重新选择回答原文');
   }
   return saveExcerpt(state, sourceNodeId, selectedText, { kind: 'answer-text' }, Math.ceil(selectedText.length / 4));
@@ -264,8 +264,8 @@ export function excerptPdfImage(projectId: string, sourceNodeId: string, capture
   const state = useWorkbench.getState();
   const source = state.nodes.find(node => node.id === sourceNodeId);
   const rect = capture.rect;
-  if (!state.ready || state.readOnly || state.switchingProject || state.projectRecovery !== null
-    || state.source !== 'project' || state.projectId !== projectId || source?.data.kind !== 'file') {
+  if (!state.ready || state.readOnly || state.presentation || state.switchingProject || state.projectRecovery !== null
+    || state.source !== 'project' || state.projectId !== projectId || !source || source.data.archived || source.data.kind !== 'file') {
     throw new Error('请先打开可编辑的原画布和 PDF 引用资料');
   }
   if (!capture.filename || !capture.fileVersion || !Number.isSafeInteger(capture.page) || capture.page < 1
@@ -288,8 +288,8 @@ export function excerptPdfText(projectId: string, sourceNodeId: string, capture:
 }): string {
   const state = useWorkbench.getState();
   const source = state.nodes.find(node => node.id === sourceNodeId);
-  if (!state.ready || state.readOnly || state.switchingProject || state.projectRecovery !== null
-    || state.source !== 'project' || state.projectId !== projectId || source?.data.kind !== 'file'
+  if (!state.ready || state.readOnly || state.presentation || state.switchingProject || state.projectRecovery !== null
+    || state.source !== 'project' || state.projectId !== projectId || !source || source.data.archived || source.data.kind !== 'file'
     || !capture.filename || !capture.fileVersion || !Number.isSafeInteger(capture.page) || capture.page < 1 || !capture.text.trim()) {
     throw new Error('摘录或出处不完整，请重新选择');
   }
@@ -318,8 +318,8 @@ export function excerptSourceText(
   const state = useWorkbench.getState();
   const source = state.nodes.find(node => node.id === sourceNodeId);
   const text = capture.text.trim();
-  if (!state.ready || state.readOnly || state.switchingProject || state.projectRecovery !== null
-    || state.source !== 'project' || state.projectId !== projectId || source?.data.kind !== 'file'
+  if (!state.ready || state.readOnly || state.presentation || state.switchingProject || state.projectRecovery !== null
+    || state.source !== 'project' || state.projectId !== projectId || !source || source.data.archived || source.data.kind !== 'file'
     || !capture.filename || !capture.fileVersion || !text) {
     throw new Error('摘录或出处不完整，请重新选择');
   }
@@ -350,8 +350,8 @@ export function excerptSourceText(
 export function excerptAnswerFigure(projectId: string, sourceNodeId: string, image: string): string {
   const state = useWorkbench.getState();
   const source = state.nodes.find(node => node.id === sourceNodeId);
-  if (!state.ready || state.readOnly || state.switchingProject || state.projectRecovery !== null
-    || state.source !== 'project' || state.projectId !== projectId || !source || !image.startsWith('data:image/png;base64,')) {
+  if (!state.ready || state.readOnly || state.presentation || state.switchingProject || state.projectRecovery !== null
+    || state.source !== 'project' || state.projectId !== projectId || !source || source.data.archived || !image.startsWith('data:image/png;base64,')) {
     throw new Error('图表或原画布不可用，请重试');
   }
   return saveExcerpt(state, sourceNodeId, '回答中的图表', { kind: 'answer-image', image }, 0);

@@ -182,7 +182,17 @@ export function patchExcerptNodePersistence(
 ): void {
   const state = useWorkbench.getState();
   const target = state.nodes.find(item => item.id === nodeId);
-  if (!target || !target.data.researchExcerpt || typeof target.data.researchExcerpt !== 'object') return;
+  if (
+    state.readOnly
+    || state.presentation
+    || state.switchingProject
+    || !target
+    || target.data.archived
+    || !target.data.researchExcerpt
+    || typeof target.data.researchExcerpt !== 'object'
+  ) {
+    return;
+  }
   const nextExcerpt = {
     ...(target.data.researchExcerpt as Record<string, unknown>),
     ...(patch.persistedPath ? { persistedPath: patch.persistedPath } : {}),
@@ -209,11 +219,16 @@ export async function flushPendingExcerptsForProject(
   const persist = options.persist ?? persistExcerptToHost;
   const flushed = new Map<string, string>();
   if (!projectId || !workspaceId) return flushed;
+  const initialState = typeof useWorkbench?.getState === 'function' ? useWorkbench.getState() : null;
+  if (initialState && (initialState.readOnly || initialState.presentation || initialState.switchingProject)) {
+    return flushed;
+  }
 
   const queued = await listPendingExcerpts(projectId, store).catch(() => [] as PendingExcerptRecord[]);
   const byId = new Map<string, PendingExcerptRecord>(queued.map(item => [item.excerptId, item]));
-  const graphNodes = options.nodes ?? useWorkbench.getState().nodes;
+  const graphNodes = options.nodes ?? initialState?.nodes ?? [];
   for (const node of graphNodes) {
+    if (node.data.archived) continue;
     const excerpt = node.data.researchExcerpt as Record<string, unknown> | undefined;
     if (!excerpt || typeof excerpt !== 'object') continue;
     if (typeof excerpt.persistedPath === 'string' && excerpt.persistedPath) continue;
@@ -224,6 +239,16 @@ export async function flushPendingExcerptsForProject(
   }
 
   for (const record of byId.values()) {
+    const currentState = typeof useWorkbench?.getState === 'function' ? useWorkbench.getState() : null;
+    if (currentState && (currentState.readOnly || currentState.presentation || currentState.switchingProject)) {
+      break;
+    }
+    if (
+      options.nodes?.some(n => n.id === record.excerptId && n.data.archived)
+      || currentState?.nodes.some(n => n.id === record.excerptId && n.data.archived)
+    ) {
+      continue;
+    }
     const res = await persist(workspaceId, record);
     if (res.ok) {
       flushed.set(record.excerptId, res.relativePath);

@@ -87,8 +87,25 @@ export function PhytoryWizardDrawer() {
   const closeWizardDrawer = usePhytoryCollabUi((state) => state.closeWizardDrawer);
 
   const workspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
+  const canvasBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const nodes = useWorkbench((state) => state.nodes);
   const applyPhytorySnapshot = useWorkbench((state) => state.applyPhytorySnapshot);
   const notify = useWorkbench((state) => state.notify);
+
+  const targetArchived = Boolean(
+    target?.workItemId && nodes.some((node) => node.data.archived && (
+      node.data.workItemId === target.workItemId || node.data.workItemProjection?.item.id === target.workItemId
+    )),
+  );
+  const blocked = canvasBlocked || targetArchived;
+  const isLiveBlocked = () => {
+    const live = useWorkbench.getState();
+    if (live.readOnly || live.presentation || live.switchingProject) return true;
+    if (!target?.workItemId) return false;
+    return live.nodes.some((node) => node.data.archived && (
+      node.data.workItemId === target.workItemId || node.data.workItemProjection?.item.id === target.workItemId
+    ));
+  };
 
   const [loading, setLoading] = useState(false);
   const [busyStepId, setBusyStepId] = useState<string | null>(null);
@@ -104,7 +121,7 @@ export function PhytoryWizardDrawer() {
   const [showScriptPreview, setShowScriptPreview] = useState(false);
 
   useEffect(() => {
-    if (!target || !workspaceId) return;
+    if (!target || !workspaceId || blocked) return;
     let cancelled = false;
     setLoading(true);
     setBundle(null);
@@ -158,14 +175,14 @@ export function PhytoryWizardDrawer() {
     return () => {
       cancelled = true;
     };
-  }, [target, workspaceId, notify]);
+  }, [target, workspaceId, blocked, notify]);
 
   const stepStates = useMemo(
     () => (bundle ? computeWizardStepStates(bundle.definition.steps, bundle.state.completedStepIds, bundle.keyProbes) : []),
     [bundle],
   );
 
-  if (!target) return null;
+  if (!target || blocked) return null;
 
   const refreshWorkspaceSnapshot = async () => {
     if (!workspaceId) return;
@@ -178,7 +195,7 @@ export function PhytoryWizardDrawer() {
   };
 
   const handleLoadExecutorPreset = async (executor: WizardExternalExecutorKind) => {
-    if (!workspaceId) return;
+    if (!workspaceId || isLiveBlocked()) return;
     setLoading(true);
     try {
       const preset = buildExternalExecutorWizardPreset(executor, {
@@ -204,7 +221,7 @@ export function PhytoryWizardDrawer() {
     secretTarget: 'env' | 'credential-vault' | 'gh-secret',
     envFile = '.env',
   ) => {
-    if (!workspaceId || !bundle) return;
+    if (!workspaceId || !bundle || isLiveBlocked()) return;
     const rawValue = secretInputs[stepId] ?? '';
     if (!rawValue) {
       notify('error', `请输入 ${key} 的值`);
@@ -243,7 +260,7 @@ export function PhytoryWizardDrawer() {
   };
 
   const handlePatchGitignoreAndRetry = async () => {
-    if (!workspaceId || !bundle || !gitignoreBlock) return;
+    if (!workspaceId || !bundle || !gitignoreBlock || isLiveBlocked()) return;
     const blockedStep = bundle.definition.steps.find((s) => s.id === gitignoreBlock.stepId);
     setBusyStepId(gitignoreBlock.stepId);
     try {
@@ -270,7 +287,7 @@ export function PhytoryWizardDrawer() {
   };
 
   const handleCompleteStep = async (stepId: string, options?: { paramValue?: string; boundaryConfirmed?: boolean }) => {
-    if (!workspaceId || !bundle) return;
+    if (!workspaceId || !bundle || isLiveBlocked()) return;
     setBusyStepId(stepId);
     try {
       const res = await completePhytoryWizardStep(workspaceId, bundle.definition.slug, {
@@ -289,7 +306,7 @@ export function PhytoryWizardDrawer() {
   };
 
   const handleArchiveScript = async () => {
-    if (!workspaceId || !bundle) return;
+    if (!workspaceId || !bundle || isLiveBlocked()) return;
     setBusyStepId('archive');
     try {
       const res = await archivePhytoryWizard(workspaceId, bundle.definition.slug);

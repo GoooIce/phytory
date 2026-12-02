@@ -186,15 +186,23 @@ function ApprovalCard({ approval, onAnswer, connected, sessionId }: {
   );
 }
 
-export function SessionsRoute() {
-  const [sessions, setSessions] = useState<HostSession[]>([]);
+export function SessionsRoute({
+  initialSessions = [],
+  initialRows = [],
+  initialLogText = '',
+}: {
+  initialSessions?: HostSession[];
+  initialRows?: TraceRow[];
+  initialLogText?: string;
+} = {}) {
+  const [sessions, setSessions] = useState<HostSession[]>(initialSessions);
   const [selectedId, setSelectedId] = useState<string | null>(() => useWorkbench.getState().reading.sessions?.id ?? null);
   const rememberReading = useWorkbench((state) => state.rememberReading);
   const readingRestore = useWorkbench((state) => state.readingRestore);
   useEffect(() => { setSelectedId(useWorkbench.getState().reading.sessions?.id ?? null); }, [readingRestore]);
-  const [rows, setRows] = useState<TraceRow[]>([]);
+  const [rows, setRows] = useState<TraceRow[]>(initialRows);
   const traceRowsRef = useRef<HTMLDivElement>(null);
-  const [logText, setLogText] = useState('');
+  const [logText, setLogText] = useState(initialLogText);
   const [loading, setLoading] = useState(true);
   const [traceLoading, setTraceLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -203,6 +211,7 @@ export function SessionsRoute() {
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const projectId = useWorkbench(state => state.projectId);
   const projects = useWorkbench(state => state.projects);
+  const canvasBlocked = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
   const [copyProjectId, setCopyProjectId] = useState(() => currentSessionCopyVisit()?.projectId ?? '');
   const [copySelection, setCopySelection] = useState<number[]>([]);
   const [copySettingsVersion, setCopySettingsVersion] = useState(0);
@@ -456,7 +465,8 @@ export function SessionsRoute() {
   };
 
   const importTurns = () => {
-    if (selected === null) return;
+    const live = useWorkbench.getState();
+    if (selected === null || live.readOnly || live.presentation || live.switchingProject) return;
     const result = importSessionTurns(selected.id, turns);
     if (turns.length === 0) {
       setImportStatus('没有可导入的 Q/A 回合（需要用户消息后跟一个助手回答）。');
@@ -590,7 +600,7 @@ export function SessionsRoute() {
                     type="button"
                     className="wb-toolbar-btn"
                     onClick={importTurns}
-                    disabled={turns.length === 0}
+                    disabled={canvasBlocked || turns.length === 0}
                     title="把会话回合导入画布；submit_answer 结果会投影为 EvidenceRecord"
                     data-session-import=""
                   >
@@ -695,6 +705,7 @@ export function SessionsRoute() {
                         <button
                           type="button"
                           className="wb-link-btn wb-trace-handoff"
+                          disabled={canvasBlocked}
                           onClick={() => {
                             if (selected === null) return;
                             importTurns();

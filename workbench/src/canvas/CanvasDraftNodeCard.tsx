@@ -45,12 +45,17 @@ function DraftRetryChannelStrip({
   dshPreset,
   dshModel,
   dshReasoningEffort,
+  readOnly: readOnlyProp,
 }: {
   nodeId: string;
   dshPreset?: string;
   dshModel?: string;
   dshReasoningEffort?: string;
+  readOnly?: boolean;
 }) {
+  const storeBlocked = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const archived = useWorkbench(state => Boolean(state.nodes.find(n => n.id === nodeId)?.data.archived));
+  const readOnly = Boolean(readOnlyProp || storeBlocked || archived);
   const agentPreset = useWorkbench(state => state.agentPreset);
   const agentModel = useWorkbench(state => state.agentModel);
   const agentReasoningEffort = useWorkbench(state => state.agentReasoningEffort);
@@ -73,6 +78,8 @@ function DraftRetryChannelStrip({
     });
     return () => { active = false; };
   }, [domainExtensions, locale]);
+
+  if (readOnly) return null;
 
   const currentPreset = dshPreset ?? agentPreset;
   const currentModel = dshModel ? toCanvasModelId(dshModel) : toCanvasModelId(agentModel);
@@ -186,7 +193,8 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
   const nodes = useWorkbench(state => state.nodes);
   const edges = useWorkbench(state => state.edges);
   const projectId = useWorkbench(state => state.projectId);
-  const readOnly = useWorkbench(state => state.readOnly);
+  const storeBlocked = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const readOnly = storeBlocked || Boolean(data.archived);
   const draft = data.questionDraft!;
   const sent = Boolean(data.researchDelivery || data.canvasExecution);
   const intentState = draft.branchSendIntent?.state;
@@ -336,6 +344,7 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
             title="移除未发送卡片"
             onClick={event => {
               event.stopPropagation();
+              if (readOnly) return;
               useWorkbench.getState().deleteNodes([id]);
             }}
           >
@@ -362,6 +371,7 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
             dshPreset={data.dshPreset}
             dshModel={data.dshModel}
             dshReasoningEffort={data.dshReasoningEffort}
+            readOnly={readOnly}
           />
         ) : null}
         <ResearchCanvasDraftInput nodeId={id} />
@@ -379,7 +389,10 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
             result={data.waitWhatResult}
             contextText={draft.branchDraftText ?? draft.question ?? ''}
             workspaceId={useWorkbench.getState().phytoryWorkspaceId}
-            onClose={() => useWorkbench.getState().updateNodeData(id, { waitWhatResult: undefined }, false)}
+            readOnly={readOnly}
+            onClose={() => {
+              if (!readOnly) useWorkbench.getState().updateNodeData(id, { waitWhatResult: undefined }, false);
+            }}
           />
         ) : null}
         {data.handoffPacket ? (
@@ -388,7 +401,10 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
             packet={data.handoffPacket}
             markdown={data.handoffMarkdown}
             workspaceId={useWorkbench.getState().phytoryWorkspaceId}
-            onClose={() => useWorkbench.getState().updateNodeData(id, { handoffPacket: undefined, handoffMarkdown: undefined }, false)}
+            readOnly={readOnly}
+            onClose={() => {
+              if (!readOnly) useWorkbench.getState().updateNodeData(id, { handoffPacket: undefined, handoffMarkdown: undefined }, false);
+            }}
           />
         ) : null}
         {usedSummary?.caption ? (

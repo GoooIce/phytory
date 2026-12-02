@@ -67,6 +67,7 @@ export function CanvasToolbar({
   const autoLayoutGraph = useWorkbench((state) => state.autoLayoutGraph);
   const hasSelection = useWorkbench((state) => state.selectedId !== null);
   const presentation = useWorkbench((state) => state.presentation);
+  const switchingProject = useWorkbench((state) => state.switchingProject);
   const notify = useWorkbench((state) => state.notify);
   const canvasLens = useWorkbench((state) => state.canvasLens);
   const toggleCanvasLens = useWorkbench((state) => state.toggleCanvasLens);
@@ -82,6 +83,7 @@ export function CanvasToolbar({
   const setAgentModel = useWorkbench((state) => state.setAgentModel);
   const setAgentReasoningEffort = useWorkbench((state) => state.setAgentReasoningEffort);
   const readOnly = useWorkbench((state) => state.readOnly);
+  const canvasBlocked = readOnly || presentation || switchingProject;
   const locale = useWorkbench((state) => state.locale);
   const domainExtensions = useDomainExtensions();
 
@@ -106,7 +108,7 @@ export function CanvasToolbar({
   const moreMenuRef = useRef<HTMLDivElement>(null);
 
   const hasWorkspaceTools = Boolean(phytoryWorkspaceId && phytoryInitialized);
-  const showMoreMenu = hasWorkspaceTools || hiddenWorkItemIds.length > 0;
+  const showMoreMenu = !canvasBlocked && (hasWorkspaceTools || hiddenWorkItemIds.length > 0);
 
   const hostDrift = useSyncExternalStore(
     subscribeHostDrift,
@@ -170,6 +172,7 @@ export function CanvasToolbar({
   }, [moreOpen, showMoreMenu]);
 
   const handleToggleMoreMenu = () => {
+    if (canvasBlocked) return;
     if (!moreOpen && moreTriggerRef.current) {
       setMoreAnchor(computeMoreMenuAnchor(moreTriggerRef.current));
       setMorePortalRoot(moreTriggerRef.current.getRootNode() as ShadowRoot | Document);
@@ -199,18 +202,21 @@ export function CanvasToolbar({
 
   const handleOpenRetro = () => {
     setMoreOpen(false);
-    if (!phytoryWorkspaceId) return;
+    if (canvasBlocked || !phytoryWorkspaceId) return;
     void (async () => {
       try {
         const listed = await listPhytoryRetrosApi(phytoryWorkspaceId);
         const report = listed.reports.length > 0
           ? listed.reports[0]
           : (await runPhytoryRetroApi({ workspaceId: phytoryWorkspaceId })).retro;
-        useWorkbench.setState((state) => ({
-          nodes: upsertRetroCanvasNode(state.nodes, phytoryWorkspaceId, report),
-          dirty: true,
-          revision: state.revision + 1,
-        }));
+        useWorkbench.setState((state) => {
+          if (state.readOnly || state.presentation || state.switchingProject) return state;
+          return {
+            nodes: upsertRetroCanvasNode(state.nodes, phytoryWorkspaceId, report),
+            dirty: true,
+            revision: state.revision + 1,
+          };
+        });
         notify('success', `已投影只读复盘提案卡：${report.artifactPath}`);
       } catch (error) {
         notify('error', error instanceof Error ? error.message : '发起 /retro 复盘失败');
@@ -220,11 +226,13 @@ export function CanvasToolbar({
 
   const handleOpenWizard = () => {
     setMoreOpen(false);
+    if (canvasBlocked) return;
     openPhytoryWizardDrawer({});
   };
 
   const handleRestoreHidden = () => {
     setMoreOpen(false);
+    if (canvasBlocked) return;
     restoreHiddenWorkItems();
   };
 
@@ -270,10 +278,12 @@ export function CanvasToolbar({
         type="button"
         className="wb-toolbar-icon-btn"
         data-workbench-action="undo"
-        disabled={!canUndo(history)}
+        disabled={canvasBlocked || !canUndo(history)}
         data-tooltip="撤销（⌘Z）"
         aria-label="撤销"
-        onClick={undo}
+        onClick={() => {
+          if (!canvasBlocked) undo();
+        }}
       >
         <Icon name="undo" />
       </button>
@@ -281,44 +291,57 @@ export function CanvasToolbar({
         type="button"
         className="wb-toolbar-icon-btn"
         data-workbench-action="redo"
-        disabled={!canRedo(history)}
+        disabled={canvasBlocked || !canRedo(history)}
         data-tooltip="重做（⇧⌘Z）"
         aria-label="重做"
-        onClick={redo}
+        onClick={() => {
+          if (!canvasBlocked) redo();
+        }}
       >
         <Icon name="redo" />
       </button>
       <span className="wb-toolbar-sep" aria-hidden="true" />
-      {!presentation && onNewQuestion ? (
-        <button type="button" className="wb-toolbar-btn wb-toolbar-btn--accent" data-canvas-new-question="" onClick={onNewQuestion}>
+      {!canvasBlocked && onNewQuestion ? (
+        <button
+          type="button"
+          className="wb-toolbar-btn wb-toolbar-btn--accent"
+          data-canvas-new-question=""
+          onClick={() => {
+            if (!canvasBlocked) onNewQuestion();
+          }}
+        >
           <Icon name="spark" /><span>新建对话</span>
         </button>
       ) : null}
-      {!presentation && onImportMaterials ? (
+      {!canvasBlocked && onImportMaterials ? (
         <button
           type="button"
           className="wb-toolbar-icon-btn"
           data-research-materials-trigger=""
           data-tooltip="添加引用资料"
           aria-label="添加引用资料"
-          onClick={onImportMaterials}
+          onClick={() => {
+            if (!canvasBlocked) onImportMaterials();
+          }}
         >
           <Icon name="paperclip" />
         </button>
       ) : null}
-      {!presentation ? (
+      {!canvasBlocked ? (
         <button
           type="button"
           className="wb-toolbar-icon-btn"
           data-canvas-new-triage=""
           data-tooltip="新建接诊单（或启动 /triage 分诊）"
           aria-label="新建接诊单"
-          onClick={openTriageCreatePrompt}
+          onClick={() => {
+            if (!canvasBlocked) openTriageCreatePrompt();
+          }}
         >
           <Icon name="triage" />
         </button>
       ) : null}
-      {!presentation ? (
+      {!canvasBlocked ? (
         <>
           <span className="wb-toolbar-sep" aria-hidden="true" />
           <div
@@ -333,9 +356,11 @@ export function CanvasToolbar({
                 aria-label="默认执行模式"
                 data-toolbar-preset-select=""
                 data-tooltip={presetTooltip}
-                disabled={readOnly}
+                disabled={canvasBlocked}
                 value={agentPreset}
-                onChange={(event) => setAgentPreset(event.target.value)}
+                onChange={(event) => {
+                  if (!canvasBlocked) setAgentPreset(event.target.value);
+                }}
               >
                 {presets.map((item) => (
                   <option key={item.id} value={item.id}>
@@ -352,14 +377,16 @@ export function CanvasToolbar({
               modelId={normalizedModel}
               reasoningEffort={agentReasoningEffort}
               locale={locale}
-              disabled={readOnly}
+              disabled={canvasBlocked}
               onSelectModel={(nextModel, nextEffort) => {
+                if (canvasBlocked) return;
                 setAgentModel(toSettingsModelId(nextModel));
                 if (nextEffort !== agentReasoningEffort) {
                   setAgentReasoningEffort(nextEffort);
                 }
               }}
               onSelectReasoningEffort={(nextEffort) => {
+                if (canvasBlocked) return;
                 setAgentReasoningEffort(nextEffort);
               }}
             />
@@ -371,9 +398,12 @@ export function CanvasToolbar({
         type="button"
         className="wb-toolbar-icon-btn"
         data-workbench-action="layout"
+        disabled={canvasBlocked}
         data-tooltip="整理布局（自动横向排布）"
         aria-label="整理布局"
-        onClick={autoLayoutGraph}
+        onClick={() => {
+          if (!canvasBlocked) autoLayoutGraph();
+        }}
       >
         <Icon name="layout" />
       </button>

@@ -130,8 +130,8 @@ export interface ContextMenuSuppressionGuard {
 }
 
 /** Whether the canvas mode allows opening or executing the blank-pane radial wheel. */
-export function canOpenRadialWheel(mode: { readOnly: boolean; presentation: boolean }): boolean {
-  return !mode.readOnly && !mode.presentation;
+export function canOpenRadialWheel(mode: { readOnly: boolean; presentation: boolean; switchingProject?: boolean }): boolean {
+  return !mode.readOnly && !mode.presentation && !mode.switchingProject;
 }
 
 /** Whether a pointer/mouse event is a macOS Ctrl+left-click trigger without extra modifiers. */

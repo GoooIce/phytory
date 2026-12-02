@@ -1,8 +1,9 @@
 import { writeClipboardText } from '../../lib/browser-compat.ts';
 import { NodePorts } from '../NodePorts.tsx';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
-import { nodeFinding, stripMarkdown, type WorkbenchNodeData } from '../../lib/model.ts';
-import { isCompletedThoughtNode, openComparativeReplayDraft } from '../../lib/comparative-replay.ts';
+import { nodeFinding, stripMarkdown, type WorkbenchNode, type WorkbenchNodeData } from '../../lib/model.ts';
+import { resolveNodeActionCapabilities } from '../../lib/node-action-policy.ts';
+import { openComparativeReplayDraft } from '../../lib/comparative-replay.ts';
 import { openDshSession } from '../../lib/host-bridge.ts';
 import { retryThoughtNodeRequest } from '../../lib/canvas-inline-retry.ts';
 import { useZoomTier } from '../../lib/use-zoom-tier.ts';
@@ -87,7 +88,10 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const tier = useZoomTier();
   const toggleCollapse = useWorkbench((state) => state.toggleCollapse);
   const deleteNodes = useWorkbench((state) => state.deleteNodes);
-  const readOnly = useWorkbench((state) => state.readOnly);
+  const storeReadOnly = useWorkbench((state) => state.readOnly);
+  const presentation = useWorkbench((state) => state.presentation);
+  const switchingProject = useWorkbench((state) => state.switchingProject);
+  const projectId = useWorkbench((state) => (state.source === 'project' ? state.projectId : null));
   const focusNode = useWorkbench((state) => state.focusNode);
   const probeSessionTurns = useWorkbench((state) => state.probeSessionTurns);
   const importSessionById = useWorkbench((state) => state.importSessionById);
@@ -113,6 +117,22 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const updateNodeData = useWorkbench((state) => state.updateNodeData);
   const effectiveWorkspaceId = phytoryWorkspaceId ?? data.questionDraft?.workspaceId ?? null;
+  const syntheticNode = useMemo<WorkbenchNode>(() => ({
+    id,
+    position: { x: 0, y: 0 },
+    data,
+  }), [id, data]);
+  const capabilities = useMemo(
+    () => resolveNodeActionCapabilities(syntheticNode, {
+      readOnly: storeReadOnly,
+      presentation,
+      switchingProject,
+      projectId,
+      workspaceId: effectiveWorkspaceId,
+    }),
+    [syntheticNode, storeReadOnly, presentation, switchingProject, projectId, effectiveWorkspaceId],
+  );
+  const canMutate = capabilities.canMutateNode;
   const domainReceipts = data.domainDocReceipts ?? [];
   const domainConflict = data.domainDocConflict ?? null;
   const pendingQaAnswersRef = useRef<{ key: string; callId: string; answers: ResearchQuestionAnswer[] } | null>(null);
@@ -140,13 +160,14 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   // A delivered request reads its session once so "waiting for dsh" and "the
   // session has turns the canvas has not imported" stop looking the same.
   useEffect(() => {
+    if (!canMutate) return;
     if (data.researchPending !== true || data.researchDelivery !== 'sent') return;
     if (sessionId === undefined) return;
     void probeSessionTurns(sessionId);
-  }, [data.researchDelivery, data.researchPending, probeSessionTurns, sessionId]);
+  }, [canMutate, data.researchDelivery, data.researchPending, probeSessionTurns, sessionId]);
 
   useEffect(() => {
-    if (readOnly || data.dshTurnState !== 'running' || !data.dshSessionId) return;
+    if (!capabilities.canSyncDshTurn || data.dshTurnState !== 'running' || !data.dshSessionId) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const tick = async () => {
@@ -164,7 +185,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [readOnly, data.dshTurnState, data.dshSessionId, id]);
+  }, [capabilities.canSyncDshTurn, data.dshTurnState, data.dshSessionId, id]);
 
   const finding = nodeFinding(data);
   const standaloneArtifacts = filterStandaloneAcademicArtifacts(data);
@@ -214,7 +235,6 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const archived = data.archived;
   const collapsed = data.isCollapsed;
   const rejected = data.rejectedExploration;
-  const completed = isCompletedThoughtNode({ data });
   const premiseDrift = useNodePremiseDrift(id);
   const lineageState = useNodeLineageState(id);
   const title = example ? '示例演练 · 预设回复，不是科学证据' : statusTitle(validation, evidence?.fixture ?? false, evidence?.staleness);
@@ -236,7 +256,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
         : '草稿未发送';
 
   const retrySend = async () => {
-    if (retryLock.current || readOnly || data.researchDelivery === 'pending' || data.researchDelivery === 'unknown' || question.trim() === '') return;
+    if (retryLock.current || !canMutate || data.researchDelivery === 'pending' || data.researchDelivery === 'unknown' || question.trim() === '') return;
     if (identityIssues.length) { notify('error', identityIssues.join('\n')); return; }
     retryLock.current = true;
     setRetrying(true);
@@ -265,6 +285,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
     } else if (event.key === 'Delete' || event.key === 'Backspace') {
       event.preventDefault();
       event.stopPropagation();
+      if (!capabilities.canDelete) return;
       const state = useWorkbench.getState();
       if (state.selectedIds.includes(id)) state.deleteSelection();
       else deleteNodes([id]);
@@ -435,8 +456,10 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 state.rememberReading({ sessions: { id: data.importSessionId } });
                 state.setRoute('sessions');
               }}>查看原会话 · 第 {data.importTurn ?? (data.importTurnIndex ?? 0) + 1} 轮</button>
-              <button type="button" className="wb-toolbar-btn nodrag" data-session-copy-remove="" disabled={readOnly} onClick={event => {
-                event.stopPropagation(); removeSessionCopyTurn(id);
+              <button type="button" className="wb-toolbar-btn nodrag" data-session-copy-remove="" disabled={!canMutate} onClick={event => {
+                event.stopPropagation();
+                if (!canMutate) return;
+                removeSessionCopyTurn(id);
               }}>从当前副本移除</button>
             </> : null}
             <ValidationBadge state={validation} />
@@ -484,19 +507,22 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
             >
               全屏
             </button>
-            <button
-              type="button"
-              className="wb-icon-btn nodrag"
-              aria-expanded={!collapsed}
-              aria-label={collapsed ? '展开节点' : '折叠节点'}
-              title={collapsed ? '展开节点' : '折叠节点'}
-              onClick={(event) => {
-                event.stopPropagation();
-                toggleCollapse(id);
-              }}
-            >
-              <Icon name={collapsed ? 'chevron-right' : 'chevron-down'} />
-            </button>
+            {capabilities.canToggleCollapse ? (
+              <button
+                type="button"
+                className="wb-icon-btn nodrag"
+                aria-expanded={!collapsed}
+                aria-label={collapsed ? '展开节点' : '折叠节点'}
+                title={collapsed ? '展开节点' : '折叠节点'}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  if (!capabilities.canToggleCollapse) return;
+                  toggleCollapse(id);
+                }}
+              >
+                <Icon name={collapsed ? 'chevron-right' : 'chevron-down'} />
+              </button>
+            ) : null}
           </div>
           {collapsed ? null : (
             <div className="wb-node-body">
@@ -507,7 +533,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 </div>
               ) : null}
               {data.revisionInvarianceCheck ? (
-                <RevisionInvarianceBanner nodeId={id} check={data.revisionInvarianceCheck} variant="compact" />
+                <RevisionInvarianceBanner nodeId={id} check={data.revisionInvarianceCheck} variant="compact" readOnly={!canMutate} />
               ) : null}
               {data.branchContext !== '' ? (
                 <div className="wb-branch-context" data-branch-context="">
@@ -546,7 +572,11 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   result={data.waitWhatResult}
                   contextText={`${question}\n${response}`}
                   workspaceId={useWorkbench.getState().phytoryWorkspaceId}
-                  onClose={() => useWorkbench.getState().updateNodeData(id, { waitWhatResult: undefined }, false)}
+                  readOnly={!canMutate}
+                  onClose={() => {
+                    if (!canMutate) return;
+                    useWorkbench.getState().updateNodeData(id, { waitWhatResult: undefined }, false);
+                  }}
                 />
               ) : null}
               {data.handoffPacket ? (
@@ -555,19 +585,25 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   packet={data.handoffPacket}
                   markdown={data.handoffMarkdown}
                   workspaceId={useWorkbench.getState().phytoryWorkspaceId}
-                  onClose={() => useWorkbench.getState().updateNodeData(id, { handoffPacket: undefined, handoffMarkdown: undefined }, false)}
+                  readOnly={!canMutate}
+                  onClose={() => {
+                    if (!canMutate) return;
+                    useWorkbench.getState().updateNodeData(id, { handoffPacket: undefined, handoffMarkdown: undefined }, false);
+                  }}
                 />
               ) : null}
               {Array.isArray(data.phytoryRouteCards) && data.phytoryRouteCards.length > 0 ? (
                 data.phytoryRouteCards.map((routeCard, idx) => (
-                  <PhytoryRouterCard key={`${id}:route:${idx}`} nodeId={id} card={routeCard} variant="compact" />
+                  <PhytoryRouterCard key={`${id}:route:${idx}`} nodeId={id} card={routeCard} variant="compact" readOnly={!canMutate} />
                 ))
               ) : null}
               {effectiveQaRounds.length > 0 ? (
                 <InlineSessionQaCard
                   nodeId={id}
                   rounds={effectiveQaRounds}
+                  readOnly={!canMutate}
                   onSubmitAnswer={async (key, callId, answers) => {
+                    if (!canMutate) return;
                     const activeRound = effectiveQaRounds.find((r) => r.callId === callId);
                     const adopted = activeRound
                       ? collectAdoptedDomainProposals(activeRound.questions, answers)
@@ -609,7 +645,10 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                     }
                     await answerLiveSessionQuestion(id, key, callId, answers);
                   }}
-                  onCancelQuestion={(key, callId) => cancelLiveSessionQuestion(id, key, callId)}
+                  onCancelQuestion={(key, callId) => {
+                    if (!canMutate) return Promise.resolve();
+                    return cancelLiveSessionQuestion(id, key, callId);
+                  }}
                 />
               ) : null}
               <DomainModelReceiptStrip
@@ -617,14 +656,15 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 workspaceId={effectiveWorkspaceId}
                 receipts={domainReceipts}
                 conflict={domainConflict}
+                readOnly={!canMutate}
                 onUndoReceipt={async (receiptId) => {
-                  if (!effectiveWorkspaceId) return;
+                  if (!canMutate || !effectiveWorkspaceId) return;
                   await undoDomainDocReceiptApi(effectiveWorkspaceId, receiptId);
                   updateNodeData(id, { domainDocReceipts: markDomainReceiptUndone(domainReceipts, receiptId) }, false);
                   notify('info', '已一键撤回该次领域模型写入');
                 }}
                 onAuthorizeConflict={async (mode) => {
-                  if (!effectiveWorkspaceId || !domainConflict) return;
+                  if (!canMutate || !effectiveWorkspaceId || !domainConflict) return;
                   const res = await applyDomainDocProposalApi(effectiveWorkspaceId, domainConflict.proposal, {
                     ...(mode === 'authorizeRevision' ? { authorizeRevision: true } : { authorizeSupersede: true }),
                     nodeId: id,
@@ -640,6 +680,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   }
                 }}
                 onDismissConflict={() => {
+                  if (!canMutate) return;
                   pendingQaAnswersRef.current = null;
                   updateNodeData(id, { domainDocConflict: null }, false);
                 }}
@@ -647,12 +688,12 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
               <PhaseBoundaryBar
                 nodeId={id}
                 tokens={data.tokenCount}
-                visible={showPhaseBoundary}
+                visible={showPhaseBoundary && canMutate}
               />
               <PaperDraftGateBanner nodeId={id} data={data} nodes={nodes} edges={edges} />
-              <DraftPerspectiveForkBar nodeId={id} data={data} variant="compact" />
+              <DraftPerspectiveForkBar nodeId={id} data={data} variant="compact" readOnly={!canMutate} />
               {standaloneArtifacts.length > 0 ? (
-                <ArtifactPathChips sourceNodeId={id} artifacts={standaloneArtifacts} variant="compact" />
+                <ArtifactPathChips sourceNodeId={id} artifacts={standaloneArtifacts} variant="compact" readOnly={!canMutate} />
               ) : null}
               {usedSummary.caption ? (
                 <p className="wb-context-caption contextCaption" data-context-anchor="used">{usedSummary.caption}</p>
@@ -663,6 +704,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   nodeId={id}
                   audits={data.literatureAudits}
                   variant="compact"
+                  readOnly={!canMutate}
                   onOpenDrawer={() => {
                     useWorkbench.getState().select(id);
                     window.dispatchEvent(new CustomEvent('wb-open-drawer', {
@@ -681,6 +723,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   nodeId={id}
                   reviews={data.paperReviews}
                   variant="compact"
+                  readOnly={!canMutate}
                   onOpenDrawer={() => {
                     useWorkbench.getState().select(id);
                     window.dispatchEvent(new CustomEvent('wb-open-drawer', {
@@ -698,6 +741,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 <AnalysisChartSummaryBar
                   nodeId={id}
                   charts={data.analysisCharts}
+                  readOnly={!canMutate}
                   onOpenDrawer={() => {
                     useWorkbench.getState().select(id);
                     window.dispatchEvent(new CustomEvent('wb-open-drawer', {
@@ -716,8 +760,8 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 return signalPanel ? <ResearchCanvasExamplePanel nodeId={id} panel={signalPanel} /> : null;
               })() : null}
               {expanded ? <ResearchCanvasSourceReturns nodeId={id} /> : null}
-              {expanded && data.response !== '' ? <ResearchAnswerExcerpt sourceNodeId={id} response={data.response} /> : null}
-              {expanded && data.record ? <ResearchFigureExcerpt sourceNodeId={id} /> : null}
+              {expanded && data.response !== '' ? <ResearchAnswerExcerpt sourceNodeId={id} response={data.response} readOnly={!canMutate} /> : null}
+              {expanded && data.record ? <ResearchFigureExcerpt sourceNodeId={id} readOnly={!canMutate} /> : null}
               {expanded ? <ResearchSubmissionSnapshotView value={submissionSnapshot} /> : null}
               {!data.record && data.summary !== '' && data.dshTurnState !== 'running' ? (
                 <div className="wb-takeaway" data-node-takeaway="">
@@ -732,7 +776,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   data-dsh-running-hint=""
                 >
                   <span className="wb-dsh-running-hint-text">{data.summary || '正在调用模型与工具，请稍候…'}</span>
-                  {!readOnly && data.dshSessionId ? (
+                  {capabilities.canCancelDshTurn && data.dshSessionId ? (
                     <button
                       type="button"
                       className="wb-toolbar-btn wb-toolbar-btn--danger"
@@ -740,6 +784,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                       style={{ flexShrink: 0, height: 22, padding: '0 7px', fontSize: 11 }}
                       onClick={event => {
                         event.stopPropagation();
+                        if (!capabilities.canCancelDshTurn) return;
                         void cancelDshTurn(id).then(res => {
                           if (res.ok) notify('info', '已发送停止生成请求');
                           else notify('error', res.error || '停止生成失败');
@@ -773,7 +818,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   <p role="alert" style={{ margin: '0 0 6px', color: '#991b1b', fontSize: 12, lineHeight: 1.45, wordBreak: 'break-word' }}>
                     {data.dshTurnError || '执行异常结束'}
                   </p>
-                  {!readOnly && !archived ? (
+                  {canMutate ? (
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                       {data.dshSessionId ? (
                         <button
@@ -783,6 +828,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                           title="沿用当前会话已完成的工具调用与中间产物继续生成结论"
                           onClick={event => {
                             event.stopPropagation();
+                            if (!canMutate) return;
                             void sendDshTurn(
                               id,
                               '请基于当前会话已完成的工具调用与中间结果直接继续并给出完整结论，不要重复已经成功的耗时步骤。',
@@ -805,6 +851,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                           data-dsh-retry-btn=""
                           onClick={event => {
                             event.stopPropagation();
+                            if (!canMutate) return;
                             void sendDshTurn(id, data.question, {
                               preset: data.dshPreset,
                               model: data.dshModel,
@@ -822,6 +869,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                         data-dsh-edit-retry-btn=""
                         onClick={event => {
                           event.stopPropagation();
+                          if (!canMutate) return;
                           reopenFailedDshDraft(id, { openChannelOverride: true });
                         }}
                       >
@@ -831,7 +879,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   ) : null}
                 </div>
               ) : null}
-              {data.dshTurnState === 'cancelled' && !readOnly && !archived ? (
+              {data.dshTurnState === 'cancelled' && canMutate ? (
                 <div className="wb-dsh-cancelled-panel nodrag nopan" data-dsh-cancelled-panel="">
                   <button
                     type="button"
@@ -839,6 +887,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                     data-dsh-edit-retry-btn=""
                     onClick={event => {
                       event.stopPropagation();
+                      if (!canMutate) return;
                       reopenFailedDshDraft(id, { openChannelOverride: true });
                     }}
                   >
@@ -846,7 +895,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   </button>
                 </div>
               ) : null}
-              {!readOnly && !archived && (
+              {canMutate && (
                 data.dshTurnState === 'running'
                 || data.dshTurnState === 'waiting'
                 || data.response
@@ -863,13 +912,14 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                     data-citation-input={id}
                     onClick={event => {
                       event.stopPropagation();
+                      if (!canMutate) return;
                       try { openBranchDraft(id); }
                       catch (error) { notify('error', error instanceof Error ? error.message : String(error)); }
                     }}
                   >
                     {data.dshTurnState === 'running' || data.dshTurnState === 'waiting' ? '排队追问…' : '继续追问…'}
                   </button>
-                  {completed ? (
+                  {capabilities.canComparativeReplay ? (
                     <button
                       type="button"
                       className="wb-toolbar-btn wb-card-replay-btn nodrag nopan"
@@ -877,6 +927,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                       title="派生独立对照重跑草稿，原基线节点保持不可变"
                       onClick={event => {
                         event.stopPropagation();
+                        if (!capabilities.canComparativeReplay) return;
                         try { openComparativeReplayDraft(id); }
                         catch (error) { notify('error', error instanceof Error ? error.message : String(error)); }
                       }}
@@ -890,7 +941,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 <div className="wb-request-handoff nodrag" data-request-handoff="">
                   {repairable && identityIssues.length > 0 ? <>
                     <p role="alert" className="wb-index-warning" data-request-identity-error="">{identityIssues.join(' ')}</p>
-                    <button type="button" className="wb-toolbar-btn" data-request-reselect="" onClick={() => compose({})}>重新选择实体，另存草稿</button>
+                    {canMutate ? <button type="button" className="wb-toolbar-btn" data-request-reselect="" onClick={() => compose({})}>重新选择实体，另存草稿</button> : null}
                   </> : null}
                   {data.researchDelivery === 'sent' && data.researchSessionId !== undefined ? (
                     <>
@@ -906,12 +957,13 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                       >
                         <Icon name="book" />打开对话会话
                       </button>
-                      {turnsAhead ? (
+                      {canMutate && turnsAhead ? (
                         <button
                           type="button"
                           className="wb-toolbar-btn"
-                          disabled={importing}
+                          disabled={!canMutate || importing}
                           onClick={() => {
+                            if (!canMutate) return;
                             setImporting(true);
                             void importSessionById(data.researchSessionId as string)
                               .then((result) => {
@@ -947,7 +999,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                       type="button"
                       className="wb-toolbar-btn"
                       onClick={() => { void retrySend(); }}
-                      disabled={readOnly || retrying || data.researchDelivery === 'pending' || data.researchDelivery === 'unknown' || identityIssues.length > 0}
+                      disabled={!canMutate || retrying || data.researchDelivery === 'pending' || data.researchDelivery === 'unknown' || identityIssues.length > 0}
                       data-request-retry=""
                     >
                       <Icon name="refresh" />{retrying ? '发送中…' : '重试发送'}
@@ -992,7 +1044,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
               </div>
             </div>
           )}
-          <ResearchCanvasQuestions nodeId={id} />
+          <ResearchCanvasQuestions nodeId={id} readOnly={!canMutate} />
         </>
       )}
       <CardFullscreenModal
@@ -1004,7 +1056,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
       >
         <div className="wb-node-body">
           {data.revisionInvarianceCheck ? (
-            <RevisionInvarianceBanner nodeId={id} check={data.revisionInvarianceCheck} variant="fullscreen" />
+            <RevisionInvarianceBanner nodeId={id} check={data.revisionInvarianceCheck} variant="fullscreen" readOnly={!canMutate} />
           ) : null}
           {question ? <div className="wb-question wb-question--lead">{question}</div> : null}
           {data.response ? (
@@ -1012,16 +1064,16 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
               <SafeMarkdownView text={data.response} citationContext={answerCitationContext} />
             </div>
           ) : null}
-          <DraftPerspectiveForkBar nodeId={id} data={data} variant="drawer" />
+          <DraftPerspectiveForkBar nodeId={id} data={data} variant="drawer" readOnly={!canMutate} />
           {standaloneArtifacts.length > 0 ? (
-            <ArtifactPathChips sourceNodeId={id} artifacts={standaloneArtifacts} variant="drawer" />
+            <ArtifactPathChips sourceNodeId={id} artifacts={standaloneArtifacts} variant="drawer" readOnly={!canMutate} />
           ) : null}
-          {data.response !== '' ? <ResearchAnswerExcerpt sourceNodeId={id} response={data.response} /> : null}
+          {data.response !== '' ? <ResearchAnswerExcerpt sourceNodeId={id} response={data.response} readOnly={!canMutate} /> : null}
           {Array.isArray(data.literatureAudits) && data.literatureAudits.length > 0 ? (
-            <LiteratureAuditList nodeId={id} audits={data.literatureAudits} variant="fullscreen" />
+            <LiteratureAuditList nodeId={id} audits={data.literatureAudits} variant="fullscreen" readOnly={!canMutate} />
           ) : null}
           {Array.isArray(data.paperReviews) && data.paperReviews.length > 0 ? (
-            <PeerReviewChecklistList nodeId={id} reviews={data.paperReviews} variant="fullscreen" />
+            <PeerReviewChecklistList nodeId={id} reviews={data.paperReviews} variant="fullscreen" readOnly={!canMutate} />
           ) : null}
           {Array.isArray(data.analysisCharts) && data.analysisCharts.length > 0 ? (
             <AnalysisChartList ownerId={`${id}:fullscreen`} nodeId={id} charts={data.analysisCharts} variant="fullscreen" />

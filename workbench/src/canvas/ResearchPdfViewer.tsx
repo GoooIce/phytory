@@ -28,7 +28,12 @@ export function ResearchPdfViewer({
   prior?: Prior;
 }) {
   const projectId = useWorkbench(state => state.projectId);
-  const readOnly = useWorkbench(state => state.readOnly || state.presentation);
+  const readOnly = useWorkbench(state => (
+    state.readOnly
+    || state.presentation
+    || state.switchingProject
+    || Boolean(node?.data.archived || state.nodes.find(item => item.id === sourceId)?.data.archived)
+  ));
   const [page, setPage] = useState(prior?.page ?? 1);
 
   const highlight = prior

@@ -74,13 +74,13 @@ async function addResearchPdf(
 ): Promise<string> {
   if (!file.name.toLowerCase().endsWith('.pdf') && file.type !== 'application/pdf') throw new Error('请选择 PDF 文件');
   const state = useWorkbench.getState();
-  if (!state.ready || state.readOnly || state.switchingProject || state.projectRecovery !== null
+  if (!state.ready || state.readOnly || state.presentation || state.switchingProject || state.projectRecovery !== null
     || state.source !== 'project' || state.projectId !== projectId) throw new Error('画布已变化，请重新选择文件');
   const [handleId] = await storeMaterialBatch([{ file, ...(handle ? { handle } : {}) }]);
   const workspaceId = inheritedCanvasWorkspace(projectId, [], state.nodes);
   const match = await resolveWorkspaceMatch(workspaceId, file.name, false);
   const current = useWorkbench.getState();
-  if (current.projectId !== projectId || current.readOnly || current.switchingProject) throw new Error('画布已变化，请重新选择文件');
+  if (current.projectId !== projectId || current.readOnly || current.presentation || current.switchingProject) throw new Error('画布已变化，请重新选择文件');
   const id = `pdf-${crypto.randomUUID()}`;
   const now = new Date().toISOString();
   const reference: ResearchLocalPdf = { version: 1, kind: 'local-pdf', handleId, name: file.name, size: file.size, mode: handle ? 'handle' : 'copy' };
@@ -105,14 +105,17 @@ async function addResearchPdf(
 export async function replaceResearchPdf(projectId: string, nodeId: string, file: File): Promise<void> {
   if (!file.name.toLowerCase().endsWith('.pdf') && file.type !== 'application/pdf') throw new Error('请选择 PDF 文件');
   const before = useWorkbench.getState();
-  const previous = readLocalPdfReference(before.nodes.find(node => node.id === nodeId)?.data.researchFile);
-  if (!previous || before.source !== 'project' || before.projectId !== projectId || before.readOnly || before.switchingProject) {
+  const target = before.nodes.find(node => node.id === nodeId);
+  const previous = readLocalPdfReference(target?.data.researchFile);
+  if (!target || target.data.archived || !previous || before.source !== 'project' || before.projectId !== projectId
+    || before.readOnly || before.presentation || before.switchingProject) {
     throw new Error('原画布或引用资料已不可编辑');
   }
   const [handleId] = await storeMaterialBatch([file]);
   const current = useWorkbench.getState();
-  if (current.projectId !== projectId || current.readOnly || current.switchingProject
-    || readLocalPdfReference(current.nodes.find(node => node.id === nodeId)?.data.researchFile)?.handleId !== previous.handleId) {
+  const currentTarget = current.nodes.find(node => node.id === nodeId);
+  if (!currentTarget || currentTarget.data.archived || current.projectId !== projectId || current.readOnly || current.presentation || current.switchingProject
+    || readLocalPdfReference(currentTarget.data.researchFile)?.handleId !== previous.handleId) {
     throw new Error('画布或引用资料已变化，请重新选择');
   }
   current.updateNodeData(nodeId, { researchFile: { version: 1, kind: 'local-pdf', handleId, name: file.name, size: file.size, mode: 'copy' }, attachmentNames: [file.name] });

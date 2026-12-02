@@ -10,7 +10,7 @@ export function NodePorts({ input = true }: { input?: boolean }) {
   const dragFrom = useConnection(connection => connection.fromHandle);
   const clickFrom = useStore(state => state.connectionClickStartHandle);
   const from = dragFrom ?? clickFrom;
-  const editable = useWorkbench(state => !state.readOnly && !state.presentation);
+  const editable = useWorkbench(state => !state.readOnly && !state.presentation && !state.switchingProject);
   const nodes = useWorkbench(state => state.nodes);
   const edges = useWorkbench(state => state.edges);
   const reconnectingId = useContext(ReconnectingEdge);

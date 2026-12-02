@@ -64,6 +64,7 @@ export interface PeerReviewChecklistCardProps {
   payload: unknown;
   validation?: PaperReviewValidationResult;
   variant?: AcademicCardVariant;
+  readOnly?: boolean;
   onOpenDrawer?: () => void;
   onOpenFullscreen?: () => void;
 }
@@ -74,6 +75,7 @@ export function PeerReviewChecklistCard({
   payload,
   validation: externalValidation,
   variant = 'compact',
+  readOnly,
   onOpenDrawer,
   onOpenFullscreen,
 }: PeerReviewChecklistCardProps) {
@@ -99,6 +101,7 @@ export function PeerReviewChecklistCard({
       reviewIndex={reviewIndex}
       review={validation.value}
       variant={variant}
+      readOnly={readOnly}
       onOpenDrawer={onOpenDrawer}
       onOpenFullscreen={onOpenFullscreen}
     />
@@ -110,6 +113,7 @@ function ValidatedPeerReviewChecklistCard({
   reviewIndex,
   review,
   variant,
+  readOnly: readOnlyProp,
   onOpenDrawer,
   onOpenFullscreen,
 }: {
@@ -117,6 +121,7 @@ function ValidatedPeerReviewChecklistCard({
   reviewIndex: number;
   review: PaperReviewPayload;
   variant: AcademicCardVariant;
+  readOnly?: boolean;
   onOpenDrawer?: () => void;
   onOpenFullscreen?: () => void;
 }) {
@@ -124,7 +129,9 @@ function ValidatedPeerReviewChecklistCard({
   const persistedMap = useWorkbench(
     state => state.nodes.find(node => node.id === nodeId)?.data.paperReviewState?.[stateKey],
   );
-  const readOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const storeReadOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const archived = useWorkbench(state => Boolean(state.nodes.find(node => node.id === nodeId)?.data.archived));
+  const readOnly = Boolean(readOnlyProp || storeReadOnly || archived);
   const notify = useWorkbench(state => state.notify);
 
   const [dimensionFilter, setDimensionFilter] = useState<'all' | ReviewDimension>('all');
@@ -427,7 +434,7 @@ function ValidatedPeerReviewChecklistCard({
             </div>
           ) : null}
 
-          <ArtifactPathChips sourceNodeId={nodeId} artifacts={review.artifacts} variant="compact" />
+          <ArtifactPathChips sourceNodeId={nodeId} artifacts={review.artifacts} variant="compact" readOnly={readOnly} />
         </>
       ) : (
         <>
@@ -585,7 +592,7 @@ function ValidatedPeerReviewChecklistCard({
             >
               {creatingRevision ? '正在读取草稿基线…' : '按勾选决策向右建修订节点'}
             </button>
-            <ArtifactPathChips sourceNodeId={nodeId} artifacts={review.artifacts} variant="drawer" />
+            <ArtifactPathChips sourceNodeId={nodeId} artifacts={review.artifacts} variant="drawer" readOnly={readOnly} />
           </footer>
         </>
       )}

@@ -31,6 +31,7 @@ export function WorkspaceInitDialog() {
   const source = useWorkbench(state => state.source);
   const projects = useWorkbench(state => state.projects);
   const boundWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
+  const canvasBlocked = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
   const closeWorkspaceInitPrompt = useWorkbench(state => state.closeWorkspaceInitPrompt);
   const setPhytoryWorkspaceId = useWorkbench(state => state.setPhytoryWorkspaceId);
   const applyPhytorySnapshot = useWorkbench(state => state.applyPhytorySnapshot);
@@ -51,7 +52,7 @@ export function WorkspaceInitDialog() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const open = prompt !== null;
+  const open = prompt !== null && !canvasBlocked;
   const isOnboarding = prompt?.mode === 'onboarding';
   const canPickNativeDir = typeof window !== 'undefined'
     && typeof window.__dshThoughtDagHost?.researchMaterials?.pickDirectory === 'function';
@@ -138,7 +139,8 @@ export function WorkspaceInitDialog() {
   };
 
   const handleCreateOrAdoptWorkspace = async () => {
-    if (busy) return;
+    const live = useWorkbench.getState();
+    if (busy || live.readOnly || live.presentation || live.switchingProject) return;
     const hostMaterials = window.__dshThoughtDagHost?.researchMaterials;
     if (typeof hostMaterials?.createWorkspace !== 'function') {
       setError('当前运行环境暂不支持直接创建工作区，请先在左侧工作区栏添加本地目录。');
@@ -184,7 +186,8 @@ export function WorkspaceInitDialog() {
   };
 
   const handleBindExisting = async () => {
-    if (!selectedWs || busy) return;
+    const live = useWorkbench.getState();
+    if (!selectedWs || busy || live.readOnly || live.presentation || live.switchingProject) return;
     setBusy(true);
     setError(null);
     try {
@@ -230,7 +233,7 @@ export function WorkspaceInitDialog() {
         }
       }}
     >
-      {prompt ? (
+      {open && prompt ? (
         <>
           <h1 id={titleId} className="wb-confirm-title">
             {showSetup ? '建立默认本地工作区' : '绑定并初始化本地工作区'}

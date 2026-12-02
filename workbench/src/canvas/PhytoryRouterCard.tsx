@@ -12,9 +12,9 @@ import { useWorkbench } from '../store.ts';
 function spawnPrefilledRightThoughtNode(sourceNodeId: string, entry: PhytoryRouteEntry): string | null {
   const state = useWorkbench.getState();
   const projectId = state.projectId;
-  if (!projectId || state.readOnly) return null;
+  if (!projectId || state.readOnly || state.presentation || state.switchingProject) return null;
   const source = state.nodes.find((n) => n.id === sourceNodeId);
-  if (!source) return null;
+  if (!source || source.data.archived) return null;
 
   const newId = `thought-route-${crypto.randomUUID().slice(0, 8)}`;
   const now = new Date().toISOString();
@@ -114,6 +114,10 @@ function spawnPrefilledRightThoughtNode(sourceNodeId: string, entry: PhytoryRout
 function ensureProvenanceEdge(sourceNodeId: string, targetNodeId: string): void {
   const edgeId = `prov-route:${sourceNodeId}->${targetNodeId}`;
   useWorkbench.setState((current) => {
+    const liveSource = current.nodes.find((n) => n.id === sourceNodeId);
+    if (current.readOnly || current.presentation || current.switchingProject || !liveSource || liveSource.data.archived) {
+      return current;
+    }
     const exists = current.edges.some(
       (e) => e.source === sourceNodeId && e.target === targetNodeId && e.data.edgeRole === 'provenance',
     );
@@ -148,7 +152,8 @@ export async function activatePhytoryRouteEntry(
   entry: PhytoryRouteEntry,
 ): Promise<void> {
   const wb = useWorkbench.getState();
-  if (wb.readOnly) return;
+  const source = wb.nodes.find((n) => n.id === nodeId);
+  if (wb.readOnly || wb.presentation || wb.switchingProject || source?.data.archived) return;
 
   if (entry.actionKind === 'work-item') {
     const wsId = wb.phytoryWorkspaceId
@@ -189,12 +194,17 @@ export async function activatePhytoryRouteEntry(
       title: entry.suggestedTitle || entry.label,
       body: bodyParts.join('\n'),
     });
-    wb.applyPhytorySnapshot(created.snapshot);
+    const latestWb = useWorkbench.getState();
+    const liveSource = latestWb.nodes.find((n) => n.id === nodeId);
+    if (latestWb.readOnly || latestWb.presentation || latestWb.switchingProject || !liveSource || liveSource.data.archived) {
+      return;
+    }
+    latestWb.applyPhytorySnapshot(created.snapshot);
     const targetId = workItemNodeId(created.item.id);
     ensureProvenanceEdge(nodeId, targetId);
-    wb.select(targetId);
-    wb.focusNode(targetId);
-    wb.notify('success', `已创建工作项「${created.item.title}」并连出非阻塞溯源引用边。`);
+    latestWb.select(targetId);
+    latestWb.focusNode(targetId);
+    latestWb.notify('success', `已创建工作项「${created.item.title}」并连出非阻塞溯源引用边。`);
     return;
   }
 
@@ -209,12 +219,16 @@ export function PhytoryRouterCard({
   nodeId,
   card,
   variant = 'compact',
+  readOnly: readOnlyProp,
 }: {
   nodeId: string;
   card: PhytoryRouteCardPayload;
   variant?: 'compact' | 'drawer';
+  readOnly?: boolean;
 }) {
-  const readOnly = useWorkbench((s) => s.readOnly);
+  const storeReadOnly = useWorkbench((s) => s.readOnly || s.presentation || s.switchingProject);
+  const archived = useWorkbench((s) => Boolean(s.nodes.find((n) => n.id === nodeId)?.data.archived));
+  const readOnly = Boolean(readOnlyProp || storeReadOnly || archived);
   const notify = useWorkbench((s) => s.notify);
   const [busySkill, setBusySkill] = useState<string | null>(null);
 

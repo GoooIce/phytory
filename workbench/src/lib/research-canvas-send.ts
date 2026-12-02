@@ -82,7 +82,20 @@ export async function submitInlineCanvasDraft(
   const initialState = useWorkbench.getState();
   const initialNode = initialState.nodes.find(item => item.id === nodeId);
   const initialDraft = initialNode?.data.questionDraft;
-  if (!initialNode || !initialDraft) throw new Error('追问草稿已不存在');
+  if (
+    !initialState.ready
+    || initialState.source !== 'project'
+    || !initialState.projectId
+    || initialState.readOnly
+    || initialState.presentation
+    || initialState.switchingProject
+    || initialState.projectRecovery !== null
+    || !initialNode
+    || initialNode.data.archived
+    || !initialDraft
+  ) {
+    throw new Error('当前画布或草稿不可发送');
+  }
 
   if (initialDraft.queueRevertReason) {
     clearQueueRevertReason(nodeId);
@@ -110,7 +123,21 @@ export async function submitInlineCanvasDraft(
   const state = useWorkbench.getState();
   const node = state.nodes.find(item => item.id === nodeId);
   const draft = node?.data.questionDraft;
-  if (!node || !draft || !state.projectId) throw new Error('追问草稿已不存在');
+  if (
+    !state.ready
+    || state.source !== 'project'
+    || !state.projectId
+    || state.projectId !== initialState.projectId
+    || state.readOnly
+    || state.presentation
+    || state.switchingProject
+    || state.projectRecovery !== null
+    || !node
+    || node.data.archived
+    || !draft
+  ) {
+    throw new Error('追问草稿已不存在');
+  }
 
   const effectiveText = (options.text ?? draft.branchDraftText ?? draft.question).trim();
   if (!effectiveText) throw new Error('请先填写追问');

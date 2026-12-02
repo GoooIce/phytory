@@ -39,7 +39,8 @@ interface ParsedTableState {
 
 export function TablePreviewView(props: MaterialPreviewProps) {
   const { nodeId, node, entry, readOnly: readOnlyProp, readerContext } = props;
-  const readOnly = Boolean(readOnlyProp || node.data.archived);
+  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const readOnly = Boolean(readOnlyProp || storeBlocked || node.data.archived);
   const workspaceId = props.workspaceId ?? readerContext?.workspaceId;
   const updateNodeData = useWorkbench((state) => state.updateNodeData);
   const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;
@@ -179,8 +180,9 @@ export function TablePreviewView(props: MaterialPreviewProps) {
           encoding: res.encoding,
         });
 
-        if (!readOnly) {
-          const latestNode = useWorkbench.getState().nodes.find((item) => item.id === nodeId);
+        const live = useWorkbench.getState();
+        const latestNode = live.nodes.find((item) => item.id === nodeId);
+        if (!readOnly && !live.readOnly && !live.presentation && !live.switchingProject && !latestNode?.data.archived) {
           if (hasEntry && Array.isArray(latestNode?.data.entries)) {
             const nextEntries = latestNode.data.entries.map((item) => {
               if (item.id !== entryId) return item;

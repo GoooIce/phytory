@@ -261,7 +261,7 @@ function flowNode(
     data: node.data,
     selected,
     measured,
-    draggable: true,
+    draggable: !node.data.archived,
     hidden: view?.hidden === true || node.data.sessionCopyRemoved === true,
     dragHandle: '.drag-handle',
     ...(style === undefined ? {} : { style }),
@@ -408,7 +408,7 @@ function CanvasSurface() {
     wireGesture.current = null;
     setWiring(false);
   }, [flowStore]);
-  useEffect(() => { cancelWire(); }, [projectId, source, readOnly, presentation, cancelWire]);
+  useEffect(() => { cancelWire(); }, [projectId, source, readOnly, presentation, switchingProject, cancelWire]);
   useEffect(() => {
     const cancelOnBlur = () => cancelWire();
     const cancelTouchWire = (event: TouchEvent) => {
@@ -557,15 +557,15 @@ function CanvasSurface() {
       event: Pick<MouseEvent, 'button' | 'ctrlKey' | 'metaKey' | 'altKey'>,
       ctrlLeftOnly = false,
     ) => {
-      if (!canOpenRadialWheel({ readOnly, presentation })) return false;
+      if (!canOpenRadialWheel({ readOnly, presentation, switchingProject })) return false;
       if (!(target instanceof Element) || !target.matches('.react-flow__pane')) return false;
       return ctrlLeftOnly ? isRadialWheelCtrlLeftClick(event) : isRadialWheelTriggerEvent(event);
     },
-    [presentation, readOnly],
+    [presentation, readOnly, switchingProject],
   );
   useEffect(() => {
     closeRadialWheel();
-  }, [projectId, source, readOnly, presentation, closeRadialWheel]);
+  }, [projectId, source, readOnly, presentation, switchingProject, closeRadialWheel]);
   useEffect(() => {
     if (menu !== null) closeRadialWheel();
   }, [menu, closeRadialWheel]);
@@ -696,7 +696,7 @@ function CanvasSurface() {
 
   // First-load workspace onboarding & default workspace auto-load / fallback.
   useEffect(() => {
-    if (!ready || readOnly) return;
+    if (!ready || readOnly || presentation || switchingProject) return;
     const hostMaterials = window.__dshThoughtDagHost?.researchMaterials;
     if (!hostMaterials) return;
 
@@ -746,7 +746,7 @@ function CanvasSurface() {
       unsubWorkspaces?.();
       window.removeEventListener('wb-default-workspace-changed', onDefaultChanged);
     };
-  }, [ready, readOnly, presentation, setPhytoryWorkspaceId]);
+  }, [ready, readOnly, presentation, switchingProject, setPhytoryWorkspaceId]);
 
   // Sync bound local workspace ID for the active canvas project.
   useEffect(() => {
@@ -840,7 +840,7 @@ function CanvasSurface() {
   // Auto-flush lingering local-preview copies when canvas loads or inherits an effective bound workspace,
   // then batch-probe bound workspace Reference Source paths with real sha256 verification.
   useEffect(() => {
-    if (!ready || readOnly || source !== 'project' || !projectId || !phytoryWorkspaceId) return;
+    if (!ready || readOnly || presentation || switchingProject || source !== 'project' || !projectId || !phytoryWorkspaceId) return;
     let cancelled = false;
     const pendingIds = lingeringLocalPreviewKey
       ? lingeringLocalPreviewKey.split(',').filter(Boolean)
@@ -865,7 +865,7 @@ function CanvasSurface() {
     }
     void probeWorkspaceReferencePaths(projectId, phytoryWorkspaceId, { includeHash: true }).catch(() => {});
     return () => { cancelled = true; };
-  }, [ready, readOnly, source, projectId, phytoryWorkspaceId, lingeringLocalPreviewKey]);
+  }, [ready, readOnly, presentation, switchingProject, source, projectId, phytoryWorkspaceId, lingeringLocalPreviewKey]);
 
   const spotlight = useMemo(() => computeSpotlightDimmed({
     nodes,
@@ -964,7 +964,7 @@ function CanvasSurface() {
         ...flowEdge(
           mappedEdge,
           selectedEdgeId === edge.id,
-          !readOnly && !presentation,
+          !readOnly && !presentation && !switchingProject,
           verificationPath?.includes(edge.id) ?? false,
           nodes,
           edges,
@@ -976,7 +976,7 @@ function CanvasSurface() {
       });
     }
     return result;
-  }, [edges, nodes, selectedEdgeId, readOnly, presentation, verificationPath, effectiveSemanticLineage, foldInfo, spotlight]);
+  }, [edges, nodes, selectedEdgeId, readOnly, presentation, switchingProject, verificationPath, effectiveSemanticLineage, foldInfo, spotlight]);
 
   const fitAll = useCallback(async (instance: ReactFlowInstance<WorkbenchFlowNode, WorkbenchFlowEdge>) => {
     const current = useWorkbench.getState().nodes;
@@ -1240,8 +1240,8 @@ function CanvasSurface() {
         return;
       }
       if (event.key === 'Delete' || event.key === 'Backspace') {
-        if (useWorkbench.getState().readOnly) return;
         const state = useWorkbench.getState();
+        if (state.readOnly || state.presentation || state.switchingProject) return;
         if (state.selectedIds.length === 0 && state.selectedEdgeId === null) return;
         event.preventDefault();
         const edge = state.edges.find(item => item.id === state.selectedEdgeId);
@@ -1277,7 +1277,7 @@ function CanvasSurface() {
   };
 
   const launchInlineNode = useCallback((options?: { position?: { x: number; y: number }; initialText?: string }) => {
-    if (readOnly || presentation) return;
+    if (readOnly || presentation || switchingProject) return;
     void launchInlineThoughtOnCanvas({
       position: options?.position,
       initialText: options?.initialText,
@@ -1294,10 +1294,10 @@ function CanvasSurface() {
         openResearchComposer(position ? { position } : {});
       },
     });
-  }, [openResearchComposer, presentation, readOnly]);
+  }, [openResearchComposer, presentation, readOnly, switchingProject]);
 
   const launchFanInInlineNode = useCallback((sourceIds: string[]) => {
-    if (readOnly || presentation) return;
+    if (readOnly || presentation || switchingProject) return;
     try {
       const draftId = openFanInDraft(sourceIds);
       window.setTimeout(() => {
@@ -1307,10 +1307,10 @@ function CanvasSurface() {
     } catch (error) {
       useWorkbench.getState().notify('error', error instanceof Error ? error.message : String(error));
     }
-  }, [presentation, readOnly]);
+  }, [presentation, readOnly, switchingProject]);
 
   const createNoteAt = useCallback((position?: { x: number; y: number }) => {
-    if (readOnly || presentation) return;
+    if (readOnly || presentation || switchingProject) return;
     const addNote = () => {
       const state = useWorkbench.getState();
       if (state.source !== 'project') return;
@@ -1342,11 +1342,11 @@ function CanvasSurface() {
       return;
     }
     addNote();
-  }, [presentation, readOnly]);
+  }, [presentation, readOnly, switchingProject]);
 
   const executeRadialAction = useCallback((action: RadialWheelAction['id'], position: { x: number; y: number }) => {
     closeRadialWheel();
-    if (!canOpenRadialWheel({ readOnly, presentation })) return;
+    if (!canOpenRadialWheel({ readOnly, presentation, switchingProject })) return;
     if (action === 'root') {
       launchInlineNode({ position });
     } else if (action === 'note') {
@@ -1354,7 +1354,7 @@ function CanvasSurface() {
     } else {
       setImportPrompt({ position });
     }
-  }, [closeRadialWheel, createNoteAt, launchInlineNode, presentation, readOnly]);
+  }, [closeRadialWheel, createNoteAt, launchInlineNode, presentation, readOnly, switchingProject]);
 
   const radialWheelOpen = radialWheel !== null;
   useEffect(() => {
@@ -1417,7 +1417,7 @@ function CanvasSurface() {
   }, [radialWheelOpen, closeRadialWheel, contextMenuGuard, executeRadialAction, setRadialWheelState, suppressNextPaneClick]);
 
   const handleStageFileDrop = useCallback(async (captured: CapturedDropData, clientX: number, clientY: number) => {
-    if ((captured.items.length === 0 && captured.files.length === 0) || readOnly || presentation) return;
+    if ((captured.items.length === 0 && captured.files.length === 0) || readOnly || presentation || switchingProject) return;
     let state = useWorkbench.getState();
     let targetProjectId = state.source === 'project' ? state.projectId : null;
     if (!targetProjectId) {
@@ -1449,7 +1449,7 @@ function CanvasSurface() {
     } finally {
       setStageBoundaryConfirm(null);
     }
-  }, [presentation, readOnly]);
+  }, [presentation, readOnly, switchingProject]);
 
   const adjustZoom = useCallback((factor: number) => {
     const instance = instanceRef.current;
@@ -1497,10 +1497,10 @@ function CanvasSurface() {
         <CanvasToolbar
           lineageActive={lineageActive}
           onToggleLineage={() => setLineageActive(prev => !prev)}
-          onNewQuestion={!presentation ? () => launchInlineNode() : undefined}
-          onImportMaterials={!presentation ? () => setImportPrompt({ position: { x: 160, y: 120 } }) : undefined}
+          onNewQuestion={!presentation && !switchingProject ? () => launchInlineNode() : undefined}
+          onImportMaterials={!presentation && !switchingProject ? () => setImportPrompt({ position: { x: 160, y: 120 } }) : undefined}
           onQuickSearch={() => setQuickSearchOpen(true)}
-          onFanIn={!presentation ? () => launchFanInInlineNode(selectedIds) : undefined}
+          onFanIn={!presentation && !switchingProject ? () => launchFanInInlineNode(selectedIds) : undefined}
         />
       ) : null}
       <CanvasSemanticContextsProvider semanticLineage={effectiveSemanticLineage} premiseDriftMap={premiseDriftMap}>
@@ -1519,6 +1519,7 @@ function CanvasSurface() {
         className={`wb-flowwrap wb-stage${wiring ? ' is-wiring' : ''}${fileDragOver ? ' is-file-drag-over' : ''}`}
         tabIndex={0}
         onPointerDownCapture={event => {
+          if (!canOpenRadialWheel({ readOnly, presentation, switchingProject })) return;
           if (!canTriggerBlankPaneRadialWheel(event.target, event.nativeEvent)) return;
           const wrapper = wrapperRef.current;
           if (!wrapper) return;
@@ -1541,6 +1542,7 @@ function CanvasSurface() {
           }));
         }}
         onMouseDownCapture={event => {
+          if (!canOpenRadialWheel({ readOnly, presentation, switchingProject })) return;
           if (!canTriggerBlankPaneRadialWheel(event.target, event.nativeEvent, true)) return;
           event.preventDefault();
           event.stopPropagation();
@@ -1556,7 +1558,7 @@ function CanvasSurface() {
           }
         }}
         onDragOver={event => {
-          if (readOnly || presentation) return;
+          if (readOnly || presentation || switchingProject) return;
           if (event.dataTransfer.types.includes('Files')) {
             event.preventDefault();
             event.dataTransfer.dropEffect = 'copy';
@@ -1574,7 +1576,7 @@ function CanvasSurface() {
           void handleStageFileDrop(captured, event.clientX, event.clientY);
         }}
         onKeyDown={event => {
-          if (!canOpenRadialWheel({ readOnly, presentation }) || event.target !== wrapperRef.current) return;
+          if (!canOpenRadialWheel({ readOnly, presentation, switchingProject }) || event.target !== wrapperRef.current) return;
           if (isRadialWheelKeyboardTrigger(event)) {
             event.preventDefault();
             closeMenu();
@@ -1626,7 +1628,7 @@ function CanvasSurface() {
             event.preventDefault();
             if (contextMenuGuard.consume()) return;
             closeRadialWheel();
-            if (readOnly) return;
+            if (readOnly || presentation || switchingProject) return;
             if (!useWorkbench.getState().selectedIds.includes(node.id)) {
               useWorkbench.getState().select(node.id);
             }
@@ -1799,8 +1801,8 @@ function CanvasSurface() {
           minZoom={ZOOM_MIN}
           maxZoom={ZOOM_MAX}
           fitView={false}
-          nodesDraggable={!presentation && !readOnly}
-          nodesConnectable={!presentation && !readOnly}
+          nodesDraggable={!presentation && !readOnly && !switchingProject}
+          nodesConnectable={!presentation && !readOnly && !switchingProject}
           elementsSelectable={!presentation}
           selectionOnDrag={false}
           proOptions={{ hideAttribution: true }}
@@ -1855,7 +1857,7 @@ function CanvasSurface() {
         {nodes.length === 0 ? (
           <CanvasEmptyOverlay
             key={`${source}:${projectId ?? 'none'}`}
-            readOnly={readOnly}
+            readOnly={readOnly || presentation || switchingProject}
             onNewThought={() => launchInlineNode()}
             onNewNote={() => createNoteAt()}
             onImport={() => setImportPrompt({ position: { x: 160, y: 120 } })}
@@ -1876,8 +1878,8 @@ function CanvasSurface() {
             退出演示
           </button>
         ) : null}
-        {!presentation && !readOnly ? <SelectionToolbar onFanIn={() => launchFanInInlineNode(selectedIds)} /> : null}
-        {canOpenRadialWheel({ readOnly, presentation }) && radialWheel !== null ? (
+        {!presentation && !readOnly && !switchingProject ? <SelectionToolbar onFanIn={() => launchFanInInlineNode(selectedIds)} /> : null}
+        {canOpenRadialWheel({ readOnly, presentation, switchingProject }) && radialWheel !== null ? (
           <RadialWheel
             session={radialWheel}
             wheelRef={radialWheelElRef}
@@ -1893,10 +1895,10 @@ function CanvasSurface() {
             onCancel={() => closeRadialWheel({ restoreFocus: true })}
           />
         ) : null}
-        {!presentation && !readOnly ? (
+        {!presentation && !readOnly && !switchingProject ? (
           <NodeContextMenu
             onOpenDrawer={(nodeId, tab) => {
-              const target = useWorkbench.getState().nodes.find((candidate) => candidate.id === nodeId && !candidate.data.archived);
+              const target = useWorkbench.getState().nodes.find((candidate) => candidate.id === nodeId);
               if (target?.data.kind === 'file') {
                 setDrawerState(null);
                 openSourceReader(nodeId);
@@ -1914,8 +1916,8 @@ function CanvasSurface() {
           mode={sourceReader.mode}
           highlight={sourceReader.highlight}
           width={Math.max(440, drawerWidth)}
-          projectId={source === 'project' && !readOnly ? projectId : null}
-          readOnly={readOnly || presentation}
+          projectId={source === 'project' && !readOnly && !presentation && !switchingProject ? projectId : null}
+          readOnly={readOnly || presentation || switchingProject}
           workspaceId={phytoryWorkspaceId}
           root={canvasRoot}
           onWidthChange={(next) => setDrawerWidth(clampDrawerWidth(next))}
@@ -1953,7 +1955,7 @@ function CanvasSurface() {
       </CanvasSemanticContextsProvider>
       {composerEntry !== null ? <CanvasQuestionComposer entry={composerEntry} onClose={() => setComposerEntry(null)} /> : null}
       <CanvasImportDialog
-        open={importPrompt !== null}
+        open={importPrompt !== null && !readOnly && !presentation && !switchingProject}
         position={importPrompt?.position ?? { x: 160, y: 120 }}
         root={canvasRoot}
         workspaceId={phytoryWorkspaceId}
@@ -1978,8 +1980,8 @@ function CanvasSurface() {
         open={quickSearchOpen}
         root={canvasRoot}
         onClose={() => setQuickSearchOpen(false)}
-        onNewNode={() => launchInlineNode()}
-        onImport={() => setImportPrompt({ position: { x: 160, y: 120 } })}
+        onNewNode={() => { if (!readOnly && !presentation && !switchingProject) launchInlineNode(); }}
+        onImport={() => { if (!readOnly && !presentation && !switchingProject) setImportPrompt({ position: { x: 160, y: 120 } }); }}
       />
       <WorkspaceInitDialog />
       <WorkItemPromotionDialog />

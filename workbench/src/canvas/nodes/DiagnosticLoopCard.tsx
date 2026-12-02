@@ -50,9 +50,9 @@ function spawnDiagnosticRightThoughtNode(options: {
 }): string | null {
   const state = useWorkbench.getState();
   const projectId = state.projectId;
-  if (!projectId || state.readOnly) return null;
+  if (!projectId || state.readOnly || state.presentation || state.switchingProject) return null;
   const source = state.nodes.find((n) => n.id === options.sourceNodeId);
-  if (!source) return null;
+  if (!source || source.data.archived) return null;
 
   const newId = `${options.edgePrefix}-${crypto.randomUUID().slice(0, 8)}`;
   const now = new Date().toISOString();
@@ -148,12 +148,15 @@ function spawnDiagnosticRightThoughtNode(options: {
 export function DiagnosticLoopCard({
   nodeId,
   item,
-  readOnly,
+  readOnly: readOnlyProp,
 }: {
   nodeId: string;
   item: WorkItemRecord;
   readOnly: boolean;
 }) {
+  const storeBlocked = useWorkbench((s) => s.readOnly || s.presentation || s.switchingProject);
+  const nodeArchived = useWorkbench((s) => Boolean(s.nodes.find((n) => n.id === nodeId)?.data.archived));
+  const readOnly = Boolean(readOnlyProp || storeBlocked || nodeArchived);
   const phytoryWorkspaceId = useWorkbench((s) => s.phytoryWorkspaceId);
   const applyPhytorySnapshot = useWorkbench((s) => s.applyPhytorySnapshot);
   const notify = useWorkbench((s) => s.notify);
@@ -227,7 +230,15 @@ export function DiagnosticLoopCard({
     action: DiagnosticActionInput,
     successMessage?: string,
   ): Promise<boolean> => {
-    if (readOnly || busy) return false;
+    const current = useWorkbench.getState();
+    const currentBlocked = Boolean(
+      readOnly
+      || current.readOnly
+      || current.presentation
+      || current.switchingProject
+      || current.nodes.find((n) => n.id === nodeId)?.data.archived,
+    );
+    if (currentBlocked || busy) return false;
     if (!phytoryWorkspaceId) {
       notify('error', '当前画布尚未绑定本地工作区，无法更新故障诊断环真源');
       return false;
@@ -389,6 +400,7 @@ export function DiagnosticLoopCard({
   };
 
   const handlePullSideThought = () => {
+    if (readOnly) return;
     const prompt = buildDiagnosticSideThoughtPrompt({
       workItemId: item.id,
       title: item.title,

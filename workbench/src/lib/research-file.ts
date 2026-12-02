@@ -39,14 +39,14 @@ export function readResearchFileReference(value: unknown): ResearchLocalFile | n
 
 export async function importResearchFile(projectId: string, file: File, handle?: LocalFileHandle): Promise<string> {
   const before = useWorkbench.getState();
-  if (!before.ready || before.source !== 'project' || before.projectId !== projectId || before.readOnly || before.switchingProject || before.projectRecovery !== null) {
+  if (!before.ready || before.source !== 'project' || before.projectId !== projectId || before.readOnly || before.presentation || before.switchingProject || before.projectRecovery !== null) {
     throw new Error('请打开可编辑的画布');
   }
   const [handleId] = await storeMaterialBatch([{ file, ...(handle ? { handle } : {}) }]);
   const workspaceId = inheritedCanvasWorkspace(projectId, [], before.nodes);
   const match = await resolveWorkspaceMatch(workspaceId, file.name, false);
   const state = useWorkbench.getState();
-  if (state.projectId !== projectId || state.readOnly || state.switchingProject) throw new Error('画布已变化，请重新选择文件');
+  if (state.projectId !== projectId || state.readOnly || state.presentation || state.switchingProject) throw new Error('画布已变化，请重新选择文件');
   const id = `material-${crypto.randomUUID()}`, now = new Date().toISOString();
   const researchFile: ResearchLocalFile = {
     version: 1,
@@ -82,12 +82,15 @@ export async function chooseResearchFile(projectId: string): Promise<string | nu
 
 export async function replaceResearchFile(projectId: string, nodeId: string, file: File): Promise<void> {
   const before = useWorkbench.getState();
-  const previous = readResearchFileReference(before.nodes.find(node => node.id === nodeId)?.data.researchFile);
-  if (!previous || before.projectId !== projectId || before.source !== 'project' || before.readOnly || before.switchingProject) throw new Error('原引用资料已不可编辑');
+  const target = before.nodes.find(node => node.id === nodeId);
+  const previous = readResearchFileReference(target?.data.researchFile);
+  if (!target || target.data.archived || !previous || before.projectId !== projectId || before.source !== 'project'
+    || before.readOnly || before.presentation || before.switchingProject) throw new Error('原引用资料已不可编辑');
   const [handleId] = await storeMaterialBatch([file]);
   const current = useWorkbench.getState();
-  if (current.projectId !== projectId || current.readOnly || current.switchingProject
-    || readResearchFileReference(current.nodes.find(node => node.id === nodeId)?.data.researchFile)?.handleId !== previous.handleId) throw new Error('原引用资料已变化');
+  const currentTarget = current.nodes.find(node => node.id === nodeId);
+  if (!currentTarget || currentTarget.data.archived || current.projectId !== projectId || current.readOnly || current.presentation || current.switchingProject
+    || readResearchFileReference(currentTarget.data.researchFile)?.handleId !== previous.handleId) throw new Error('原引用资料已变化');
   current.updateNodeData(nodeId, {
     researchFile: { ...previous, handleId, name: file.name, ...(file.type ? { mimeType: file.type } : {}), size: file.size, mode: 'copy' },
     attachmentNames: [file.name],

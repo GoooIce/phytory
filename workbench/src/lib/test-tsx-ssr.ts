@@ -21,11 +21,13 @@ export async function loadTsxHarness<T extends Record<string, unknown>>({
   resolveDir = DEFAULT_RESOLVE_DIR,
   sourcefile = 'tsx-harness.tsx',
   prefix = 'phytory-tsx-harness-',
+  portalInline = false,
 }: {
   contents: string;
   resolveDir?: string;
   sourcefile?: string;
   prefix?: string;
+  portalInline?: boolean;
 }): Promise<{ exports: T; dispose: () => Promise<void> }> {
   if (!existsSync(resolveDir)) {
     throw new Error(
@@ -80,6 +82,19 @@ export async function loadTsxHarness<T extends Record<string, unknown>>({
               contents: 'export function canvas() { return null; } export function image() { return null; }',
               loader: 'js',
             }));
+            if (portalInline) {
+              api.onResolve({ filter: /^react-dom$/ }, (args) => {
+                if (args.importer.includes('/react-dom/') || args.importer.includes('\\react-dom\\')) return undefined;
+                return {
+                  path: 'react-dom-ssr-portal',
+                  namespace: 'portal-stub',
+                };
+              });
+              api.onLoad({ filter: /.*/, namespace: 'portal-stub' }, () => ({
+                contents: 'export function createPortal(children) { return children; }',
+                loader: 'js',
+              }));
+            }
           },
         },
       ],

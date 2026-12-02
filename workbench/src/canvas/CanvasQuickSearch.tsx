@@ -11,8 +11,34 @@ export interface CanvasQuickSearchProps {
   onImport: () => void;
 }
 
+export function buildCanvasQuickSearchCommands({
+  readOnly,
+  onClose,
+  onNewNode,
+  onImport,
+  autoLayoutGraph,
+  requestFit,
+}: {
+  readOnly: boolean;
+  onClose: () => void;
+  onNewNode: () => void;
+  onImport: () => void;
+  autoLayoutGraph: () => void;
+  requestFit: () => void;
+}) {
+  return [
+    ...(!readOnly ? [
+      { id: 'cmd:new', label: '新建对话节点', meta: '命令', run: () => { onClose(); onNewNode(); } },
+      { id: 'cmd:import', label: '导入文件或文件夹', meta: '命令', run: () => { onClose(); onImport(); } },
+      { id: 'cmd:layout', label: '自动横向布局', meta: '命令', run: () => { onClose(); autoLayoutGraph(); } },
+    ] : []),
+    { id: 'cmd:fit', label: '适应视图', meta: '快捷键 F', run: () => { onClose(); requestFit(); } },
+  ];
+}
+
 export function CanvasQuickSearch({ open, root, onClose, onNewNode, onImport }: CanvasQuickSearchProps) {
   const nodes = useWorkbench(state => state.nodes);
+  const readOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
   const focusNode = useWorkbench(state => state.focusNode);
   const autoLayoutGraph = useWorkbench(state => state.autoLayoutGraph);
   const requestFit = useWorkbench(state => state.requestFit);
@@ -35,12 +61,14 @@ export function CanvasQuickSearch({ open, root, onClose, onNewNode, onImport }: 
 
   const items = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const commands = [
-      { id: 'cmd:new', label: '新建对话节点', meta: '命令', run: () => { onClose(); onNewNode(); } },
-      { id: 'cmd:import', label: '导入文件或文件夹', meta: '命令', run: () => { onClose(); onImport(); } },
-      { id: 'cmd:layout', label: '自动横向布局', meta: '命令', run: () => { onClose(); autoLayoutGraph(); } },
-      { id: 'cmd:fit', label: '适应视图', meta: '快捷键 F', run: () => { onClose(); requestFit(); } },
-    ];
+    const commands = buildCanvasQuickSearchCommands({
+      readOnly,
+      onClose,
+      onNewNode,
+      onImport,
+      autoLayoutGraph,
+      requestFit,
+    });
     const nodeItems = nodes
       .filter(node => !node.data.archived && node.data.sessionCopyRemoved !== true)
       .map(node => {
@@ -65,7 +93,7 @@ export function CanvasQuickSearch({ open, root, onClose, onNewNode, onImport }: 
       ? commands.filter(item => `${item.label} ${item.meta}`.toLowerCase().includes(q))
       : commands;
     return [...matchedNodes, ...matchedCommands];
-  }, [query, nodes, onClose, onNewNode, onImport, autoLayoutGraph, requestFit, focusNode]);
+  }, [query, nodes, readOnly, onClose, onNewNode, onImport, autoLayoutGraph, requestFit, focusNode]);
 
   if (!open || !root) return null;
   const target = root instanceof Document ? root.body : root;

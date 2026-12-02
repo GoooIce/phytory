@@ -46,6 +46,7 @@ import {
   extractSingleChartToCanvasNode,
   readAnswerChartExcerpt,
 } from '../../lib/figures/chart-node-projection.ts';
+import { resolveNodeActionCapabilities } from '../../lib/node-action-policy.ts';
 
 function contentKind(kind: StepKind): 'note' | 'file' | 'link' | null {
   if (kind === 'note' || kind === 'file' || kind === 'link') return kind;
@@ -107,7 +108,10 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const [noteDraft, setNoteDraft] = useState('');
   const [activeChartIndex, setActiveChartIndex] = useState<number>(() => readAnswerChartExcerpt(data.researchExcerpt)?.activeIndex ?? 0);
   const noteComposingRef = useRef(false);
-  const readOnly = useWorkbench((state) => state.readOnly || state.presentation);
+  const storeReadOnly = useWorkbench((state) => state.readOnly);
+  const presentation = useWorkbench((state) => state.presentation);
+  const switchingProject = useWorkbench((state) => state.switchingProject);
+  const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const sourceNodes = useWorkbench((state) => state.nodes);
   const projectId = useWorkbench((state) => (state.source === 'project' && !state.readOnly ? state.projectId : null));
   const notify = useWorkbench((state) => state.notify);
@@ -118,6 +122,17 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
     data,
   }), [id, data]);
   const lineageState = useNodeLineageState(id);
+  const boundWorkspaceId = projectId ? inheritedCanvasWorkspace(projectId, [], sourceNodes) : undefined;
+  const capabilities = useMemo(
+    () => resolveNodeActionCapabilities(syntheticNode, {
+      readOnly: storeReadOnly,
+      presentation,
+      switchingProject,
+      projectId,
+      workspaceId: boundWorkspaceId ?? phytoryWorkspaceId,
+    }),
+    [syntheticNode, storeReadOnly, presentation, switchingProject, projectId, boundWorkspaceId, phytoryWorkspaceId],
+  );
 
   if (kind === null) return null;
 
@@ -151,7 +166,6 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const isSourceTextExcerpt = isSourceTextExcerptKind(normalizedExcerpt?.kind);
   const isTextExcerpt = isSourceTextExcerpt || normalizedExcerpt?.kind === 'answer-text';
   const isSourceBackedExcerpt = isSourceTextExcerpt || normalizedExcerpt?.kind === 'pdf-image';
-  const boundWorkspaceId = projectId ? inheritedCanvasWorkspace(projectId, [], sourceNodes) : undefined;
 
   const isFolder = kind === 'file' && (
     materialPreview?.kind === 'folder'
@@ -226,7 +240,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
   ]);
 
   const startEditingNote = () => {
-    if (readOnly || !isStickyNote) return;
+    if (!capabilities.canEditStickyNote) return;
     setNoteDraft(data.question);
     setEditingNote(true);
   };
@@ -234,7 +248,16 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const finishEditingNote = (nextText = noteDraft) => {
     setEditingNote(false);
     const state = useWorkbench.getState();
-    if (state.readOnly || state.presentation) return;
+    const freshProjectId = state.source === 'project' && !state.readOnly ? state.projectId : null;
+    const freshNode = state.nodes.find((item) => item.id === id) ?? syntheticNode;
+    const freshCaps = resolveNodeActionCapabilities(freshNode, {
+      readOnly: state.readOnly,
+      presentation: state.presentation,
+      switchingProject: state.switchingProject,
+      projectId: freshProjectId,
+      workspaceId: state.phytoryWorkspaceId,
+    });
+    if (!freshCaps.canEditStickyNote) return;
     const result = commitNoteEdit(state.nodes, state.edges, id, nextText);
     if (!result.changed) return;
     state.record();
@@ -275,6 +298,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
     } else if (event.key === 'Delete' || event.key === 'Backspace') {
       event.preventDefault();
       event.stopPropagation();
+      if (!capabilities.canDelete) return;
       const state = useWorkbench.getState();
       if (state.selectedIds.includes(id)) state.deleteSelection();
       else deleteNodes([id]);
@@ -289,6 +313,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
     const datalistId = `wb-ws-candidates-${id}`;
 
     const commitWorkspacePathDraft = () => {
+      if (!capabilities.canEditWorkspacePath) return;
       const checked = validateWorkspacePathDraft(workspacePathDraft);
       if (!checked.valid) {
         setWorkspacePathError(checked.error);
@@ -482,63 +507,63 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
         ) : null}
 
         <div className="wb-workspace-path-bar nodrag nopan" data-workspace-path-status={workspaceStatus}>
-          {!readOnly ? (
-            editingWorkspacePath ? (
-              <div className="wb-workspace-path-editor">
-                <input
-                  type="text"
-                  list={datalistId}
-                  value={workspacePathDraft}
-                  aria-label="工作区相对路径"
-                  placeholder="输入工作区相对路径…"
-                  onChange={(event) => {
-                    setWorkspacePathDraft(event.currentTarget.value);
-                    if (workspacePathError) setWorkspacePathError(null);
-                  }}
-                  onKeyDown={(event) => {
-                    event.stopPropagation();
-                    if (event.key === 'Enter') {
-                      event.preventDefault();
-                      commitWorkspacePathDraft();
-                    } else if (event.key === 'Escape') {
-                      event.preventDefault();
-                      setWorkspacePathError(null);
-                      setEditingWorkspacePath(false);
-                    }
-                  }}
-                />
-                {candidates.length > 0 ? (
-                  <datalist id={datalistId}>
-                    {candidates.map((candidate) => <option key={candidate} value={candidate} />)}
-                  </datalist>
-                ) : null}
-                <button type="button" className="wb-toolbar-btn" onClick={commitWorkspacePathDraft}>
-                  保存
-                </button>
-                <button
-                  type="button"
-                  className="wb-toolbar-btn"
-                  onClick={() => {
+          {capabilities.canEditWorkspacePath && editingWorkspacePath ? (
+            <div className="wb-workspace-path-editor">
+              <input
+                type="text"
+                list={datalistId}
+                value={workspacePathDraft}
+                aria-label="工作区相对路径"
+                placeholder="输入工作区相对路径…"
+                onChange={(event) => {
+                  setWorkspacePathDraft(event.currentTarget.value);
+                  if (workspacePathError) setWorkspacePathError(null);
+                }}
+                onKeyDown={(event) => {
+                  event.stopPropagation();
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    commitWorkspacePathDraft();
+                  } else if (event.key === 'Escape') {
+                    event.preventDefault();
                     setWorkspacePathError(null);
                     setEditingWorkspacePath(false);
-                  }}
-                >
-                  取消
-                </button>
-              </div>
-            ) : (
-              <div className="wb-source-card-footer-row">
+                  }
+                }}
+              />
+              {candidates.length > 0 ? (
+                <datalist id={datalistId}>
+                  {candidates.map((candidate) => <option key={candidate} value={candidate} />)}
+                </datalist>
+              ) : null}
+              <button type="button" className="wb-toolbar-btn" onClick={commitWorkspacePathDraft}>
+                保存
+              </button>
+              <button
+                type="button"
+                className="wb-toolbar-btn"
+                onClick={() => {
+                  setWorkspacePathError(null);
+                  setEditingWorkspacePath(false);
+                }}
+              >
+                取消
+              </button>
+            </div>
+          ) : capabilities.canEditWorkspacePath || capabilities.canBranchFollowUp ? (
+            <div className="wb-source-card-footer-row">
+              {capabilities.canEditWorkspacePath ? (
                 <button
                   type="button"
                   className={`wb-workspace-path-badge nodrag nopan${workspaceStatus === 'missing' ? ' is-missing' : ''}`}
                   data-workspace-path-pill=""
                   data-edit-workspace-path=""
-                  data-relocate-source-trigger={workspaceStatus === 'missing' ? id : undefined}
+                  data-relocate-source-trigger={workspaceStatus === 'missing' && capabilities.canRelocateSourcePath ? id : undefined}
                   aria-label={workspaceStatus === 'missing' ? '路径失效，点击重新定位工作区路径' : '编辑工作区相对路径'}
                   onClick={(event) => {
                     event.stopPropagation();
                     if (workspaceStatus === 'missing') {
-                      openSourceRelocateDialog(id);
+                      if (capabilities.canRelocateSourcePath) openSourceRelocateDialog(id);
                       return;
                     }
                     setWorkspacePathError(null);
@@ -548,6 +573,12 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 >
                   {pathPillText}
                 </button>
+              ) : (
+                <span className={`wb-workspace-path-badge${workspaceStatus === 'missing' ? ' is-missing' : ''}`}>
+                  {pathPillText}
+                </span>
+              )}
+              {capabilities.canBranchFollowUp ? (
                 <button
                   type="button"
                   className="wb-toolbar-btn wb-source-ask-btn"
@@ -560,8 +591,8 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 >
                   基于此引用资料提问
                 </button>
-              </div>
-            )
+              ) : null}
+            </div>
           ) : (
             <span className={`wb-workspace-path-badge${workspaceStatus === 'missing' ? ' is-missing' : ''}`}>
               {pathPillText}
@@ -632,7 +663,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
       <NodePorts input={isExcerptCard} />
       {tier === 'work' ? (
         <NodeResizer
-          isVisible={selected}
+          isVisible={selected && capabilities.canResize}
           minWidth={FIXED_CARD_WIDTH}
           maxWidth={FIXED_CARD_WIDTH}
           minHeight={140}
@@ -691,7 +722,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
               </div>
             ) : (
               <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }} className="nodrag nopan">
-                {isChartExcerpt && !readOnly ? (
+                {isChartExcerpt && capabilities.canBranchFollowUp ? (
                   <button
                     type="button"
                     className="wb-toolbar-btn"
@@ -722,18 +753,20 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 </button>
               </div>
             )}
-            <button
-              type="button"
-              className="wb-icon-btn wb-icon-btn--danger nodrag"
-              aria-label="删除节点"
-              title="删除节点"
-              onClick={(event) => {
-                event.stopPropagation();
-                deleteNodes([id]);
-              }}
-            >
-              <Icon name="close" />
-            </button>
+            {capabilities.canDelete ? (
+              <button
+                type="button"
+                className="wb-icon-btn wb-icon-btn--danger nodrag"
+                aria-label="删除节点"
+                title="删除节点"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  deleteNodes([id]);
+                }}
+              >
+                <Icon name="close" />
+              </button>
+            ) : null}
           </div>
 
           {kind === 'file' ? (
@@ -790,7 +823,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                                 下一张
                               </button>
                             </div>
-                            {!readOnly ? (
+                            {capabilities.canPopoutSingleChart ? (
                               <button
                                 type="button"
                                 className="wb-toolbar-btn"
@@ -857,7 +890,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                       />
                     </div>
                   ) : isStickyNote ? (
-                    editingNote ? (
+                    editingNote && capabilities.canEditStickyNote ? (
                       <textarea
                         className="wb-sticky-input nodrag nopan nowheel"
                         data-note-editor={id}
@@ -887,7 +920,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                           }
                         }}
                       />
-                    ) : (
+                    ) : capabilities.canEditStickyNote ? (
                       <button
                         type="button"
                         className="wb-sticky-body nodrag nopan"
@@ -896,6 +929,10 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                       >
                         {data.question.trim() === '' ? '写下便签…' : noteBody}
                       </button>
+                    ) : (
+                      <div className="wb-sticky-body" data-note-body={id}>
+                        {data.question.trim() === '' ? '写下便签…' : noteBody}
+                      </div>
                     )
                   ) : (
                     <div className={isTextExcerpt ? 'wb-excerpt-quote' : undefined}>
@@ -1034,7 +1071,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 </div>
               ) : isImageExcerpt && typeof normalizedExcerpt?.image === 'string' ? (
                 <img className="wb-fullscreen-img" src={normalizedExcerpt.image} alt={badgeLabel} />
-              ) : isStickyNote && !readOnly ? (
+              ) : isStickyNote && capabilities.canEditStickyNote ? (
                 <textarea
                   className="wb-sticky-input wb-sticky-input--full"
                   aria-label="全屏编辑便签"

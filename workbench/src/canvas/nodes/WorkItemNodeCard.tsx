@@ -9,6 +9,8 @@ import {
   evaluateManualTriageStateOverride,
 } from '../../lib/phytory-triage-flow.ts';
 import { computeLineDiff } from '../../lib/phytory-writeback.ts';
+import { resolveNodeActionCapabilities } from '../../lib/node-action-policy.ts';
+import type { WorkbenchNode } from '../../lib/model.ts';
 import { useZoomTier } from '../../lib/use-zoom-tier.ts';
 import { useWorkbench } from '../../store.ts';
 import { Icon } from '../icons.tsx';
@@ -104,13 +106,34 @@ function summarizeBody(body: string): string {
 
 export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const tier = useZoomTier();
-  const readOnly = useWorkbench((state) => state.readOnly);
+  const storeReadOnly = useWorkbench((state) => state.readOnly);
+  const presentation = useWorkbench((state) => state.presentation);
+  const switchingProject = useWorkbench((state) => state.switchingProject);
+  const projectId = useWorkbench((state) => state.projectId);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const toggleCollapse = useWorkbench((state) => state.toggleCollapse);
   const pinArtifactToCanvas = useWorkbench((state) => state.pinArtifactToCanvas);
   const updateWorkItemTruth = useWorkbench((state) => state.updateWorkItemTruth);
   const resolveWorkItemConflict = useWorkbench((state) => state.resolveWorkItemConflict);
   const notify = useWorkbench((state) => state.notify);
+
+  const syntheticNode = useMemo<WorkbenchNode>(() => ({
+    id,
+    position: { x: 0, y: 0 },
+    data,
+  }), [id, data]);
+  const capabilities = useMemo(
+    () => resolveNodeActionCapabilities(syntheticNode, {
+      readOnly: storeReadOnly,
+      presentation,
+      switchingProject,
+      projectId,
+      workspaceId: phytoryWorkspaceId,
+    }),
+    [syntheticNode, storeReadOnly, presentation, switchingProject, projectId, phytoryWorkspaceId],
+  );
+  const canMutate = capabilities.canMutateNode;
+  const readOnly = !canMutate;
 
   const workItemId = data.workItemProjection?.item.id ?? null;
   const conflict = useWorkbench((state) => (workItemId ? state.workItemConflicts[workItemId] ?? null : null));
@@ -135,6 +158,7 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
   if (data.workItemParseError) {
     const err = data.workItemParseError;
     const handleOpenExternal = async () => {
+      if (!canMutate) return;
       if (!phytoryWorkspaceId) {
         notify('error', '未绑定本地工作区，无法定位文件路径');
         return;
@@ -189,20 +213,22 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
               原磁盘文件保持未改动（<code>{err.relativePath}</code>）。请在外部编辑器修复 YAML Frontmatter，保存后画布会自动恢复正常投影。
             </p>
             {err.rawPreview ? <pre className="wb-work-error-preview">{err.rawPreview.slice(0, 260)}</pre> : null}
-            <div className="wb-work-card-actions nodrag nopan">
-              <button
-                type="button"
-                className="wb-toolbar-btn wb-toolbar-btn--primary"
-                data-work-parse-error-open={err.relativePath}
-                disabled={openingExternal}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  void handleOpenExternal();
-                }}
-              >
-                {openingExternal ? '打开中…' : '在外部编辑器打开'}
-              </button>
-            </div>
+            {canMutate ? (
+              <div className="wb-work-card-actions nodrag nopan">
+                <button
+                  type="button"
+                  className="wb-toolbar-btn wb-toolbar-btn--primary"
+                  data-work-parse-error-open={err.relativePath}
+                  disabled={openingExternal}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    void handleOpenExternal();
+                  }}
+                >
+                  {openingExternal ? '打开中…' : '在外部编辑器打开'}
+                </button>
+              </div>
+            ) : null}
           </div>
         )}
         <Handle type="source" position={Position.Right} id="out" isConnectable={false} className="wb-handle wb-handle--anchor wb-handle--anchor-right" />
@@ -256,6 +282,7 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
   };
 
   const handleConflictAction = async (resolution: 'adopt-disk' | 'overwrite-local') => {
+    if (!canMutate) return;
     setSaving(true);
     const ok = await resolveWorkItemConflict(item.id, resolution);
     setSaving(false);
@@ -295,6 +322,7 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return;
         if (event.key === 'Delete' || event.key === 'Backspace') {
+          if (!capabilities.canDelete) return;
           event.preventDefault();
           event.stopPropagation();
           const state = useWorkbench.getState();
@@ -324,18 +352,21 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
             >
               {conflict ? '冲突待决' : status.label}
             </span>
-            <button
-              type="button"
-              className="wb-icon-btn nodrag"
-              aria-label={data.isCollapsed ? '展开工作项卡片' : '折叠工作项卡片'}
-              title={data.isCollapsed ? '展开' : '折叠'}
-              onClick={(event) => {
-                event.stopPropagation();
-                toggleCollapse(id);
-              }}
-            >
-              <Icon name={data.isCollapsed ? 'chevron-right' : 'chevron-down'} size={13} />
-            </button>
+            {capabilities.canToggleCollapse ? (
+              <button
+                type="button"
+                className="wb-icon-btn nodrag"
+                aria-label={data.isCollapsed ? '展开工作项卡片' : '折叠工作项卡片'}
+                title={data.isCollapsed ? '展开' : '折叠'}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  if (!capabilities.canToggleCollapse) return;
+                  toggleCollapse(id);
+                }}
+              >
+                <Icon name={data.isCollapsed ? 'chevron-right' : 'chevron-down'} size={13} />
+              </button>
+            ) : null}
           </header>
 
           {conflict ? (
@@ -345,30 +376,34 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 磁盘文件 <code>{conflict.relativePath}</code> 在你编辑期间已被外部改写。请选择采用磁盘最新内容，或用当前画布编辑覆盖磁盘。
               </p>
               <div className="wb-work-conflict-actions">
-                <button
-                  type="button"
-                  className="wb-toolbar-btn"
-                  data-conflict-action="adopt-disk"
-                  disabled={saving}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    void handleConflictAction('adopt-disk');
-                  }}
-                >
-                  采用磁盘最新
-                </button>
-                <button
-                  type="button"
-                  className="wb-toolbar-btn wb-toolbar-btn--primary"
-                  data-conflict-action="overwrite-local"
-                  disabled={saving}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    void handleConflictAction('overwrite-local');
-                  }}
-                >
-                  保留当前编辑覆盖
-                </button>
+                {canMutate ? (
+                  <>
+                    <button
+                      type="button"
+                      className="wb-toolbar-btn"
+                      data-conflict-action="adopt-disk"
+                      disabled={saving}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        void handleConflictAction('adopt-disk');
+                      }}
+                    >
+                      采用磁盘最新
+                    </button>
+                    <button
+                      type="button"
+                      className="wb-toolbar-btn wb-toolbar-btn--primary"
+                      data-conflict-action="overwrite-local"
+                      disabled={saving}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        void handleConflictAction('overwrite-local');
+                      }}
+                    >
+                      保留当前编辑覆盖
+                    </button>
+                  </>
+                ) : null}
                 <button
                   type="button"
                   className="wb-toolbar-btn"
@@ -535,18 +570,21 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   {linkedArtifacts.map((art) => (
                     <span key={art.id} className="wb-work-artifact-chip">
                       <span>{ARTIFACT_CATEGORY_LABELS[art.category] ?? art.category} · {art.title}</span>
-                      <button
-                        type="button"
-                        className="wb-work-pin-btn"
-                        data-pin-artifact={art.relativePath}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          pinArtifactToCanvas(art, id);
-                          notify('info', `已将「${art.title}」钉到画布视图`);
-                        }}
-                      >
-                        钉到画布
-                      </button>
+                      {canMutate ? (
+                        <button
+                          type="button"
+                          className="wb-work-pin-btn"
+                          data-pin-artifact={art.relativePath}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            if (!canMutate) return;
+                            pinArtifactToCanvas(art, id);
+                            notify('info', `已将「${art.title}」钉到画布视图`);
+                          }}
+                        >
+                          钉到画布
+                        </button>
+                      ) : null}
                     </span>
                   ))}
                 </div>

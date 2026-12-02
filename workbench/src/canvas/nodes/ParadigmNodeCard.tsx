@@ -1,5 +1,7 @@
 import { NodePorts } from '../NodePorts.tsx';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import type { WorkbenchNode } from '../../lib/model.ts';
+import { resolveNodeActionCapabilities } from '../../lib/node-action-policy.ts';
 import { useZoomTier } from '../../lib/use-zoom-tier.ts';
 import { useWorkbench } from '../../store.ts';
 import { Icon } from '../icons.tsx';
@@ -11,11 +13,34 @@ import { overviewCardSummary } from '../../lib/canvas-card-layout.ts';
 export function ParadigmNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const tier = useZoomTier();
   const kind = data.kind === 'human' ? 'human' : 'prompt';
+  const storeReadOnly = useWorkbench((state) => state.readOnly);
+  const presentation = useWorkbench((state) => state.presentation);
+  const switchingProject = useWorkbench((state) => state.switchingProject);
+  const projectId = useWorkbench((state) => state.projectId);
+  const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const setNodeKind = useWorkbench((state) => state.setNodeKind);
   const updateNodeData = useWorkbench((state) => state.updateNodeData);
   const deleteNodes = useWorkbench((state) => state.deleteNodes);
   const [title, setTitle] = useState(data.question);
   const [instruction, setInstruction] = useState(data.instruction);
+
+  const syntheticNode = useMemo<WorkbenchNode>(() => ({
+    id,
+    position: { x: 0, y: 0 },
+    data,
+  }), [id, data]);
+  const capabilities = useMemo(
+    () => resolveNodeActionCapabilities(syntheticNode, {
+      readOnly: storeReadOnly,
+      presentation,
+      switchingProject,
+      projectId,
+      workspaceId: phytoryWorkspaceId,
+    }),
+    [syntheticNode, storeReadOnly, presentation, switchingProject, projectId, phytoryWorkspaceId],
+  );
+  const canMutate = capabilities.canMutateNode;
+  const canDelete = capabilities.canDelete;
 
   useEffect(() => {
     setTitle(data.question);
@@ -25,9 +50,11 @@ export function ParadigmNodeCard({ id, data, selected }: WorkbenchCardProps) {
   }, [data.instruction]);
 
   const commitTitle = () => {
+    if (!canMutate) return;
     if (title !== data.question) updateNodeData(id, { question: title }, true);
   };
   const commitInstruction = () => {
+    if (!canMutate) return;
     if (instruction !== data.instruction) updateNodeData(id, { instruction }, true);
   };
 
@@ -59,6 +86,7 @@ export function ParadigmNodeCard({ id, data, selected }: WorkbenchCardProps) {
           event.preventDefault();
           useWorkbench.getState().select(id);
         } else if (event.key === 'Delete' || event.key === 'Backspace') {
+          if (!canDelete) return;
           event.preventDefault();
           event.stopPropagation();
           const state = useWorkbench.getState();
@@ -81,46 +109,53 @@ export function ParadigmNodeCard({ id, data, selected }: WorkbenchCardProps) {
             <span className="wb-node-mark" data-tone={kind === 'human' ? 'note' : 'research'} aria-hidden="true">
               <Icon name={kind === 'human' ? 'book' : 'layout'} size={16} />
             </span>
-            <span className="wb-kind-switch nodrag" role="group" aria-label="步骤类型">
-              <button
-                type="button"
-                className={`wb-kind-btn${kind === 'prompt' ? ' is-active' : ''}`}
-                aria-pressed={kind === 'prompt'}
-                title="机器步骤"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  setNodeKind(id, 'prompt');
-                }}
-              >
-                <Icon name="layout" size={13} />
-              </button>
-              <button
-                type="button"
-                className={`wb-kind-btn${kind === 'human' ? ' is-active' : ''}`}
-                aria-pressed={kind === 'human'}
-                title="研究者回合"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  setNodeKind(id, 'human');
-                }}
-              >
-                <Icon name="book" size={13} />
-              </button>
-            </span>
+            {canMutate ? (
+              <span className="wb-kind-switch nodrag" role="group" aria-label="步骤类型">
+                <button
+                  type="button"
+                  className={`wb-kind-btn${kind === 'prompt' ? ' is-active' : ''}`}
+                  aria-pressed={kind === 'prompt'}
+                  title="机器步骤"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    if (!canMutate) return;
+                    setNodeKind(id, 'prompt');
+                  }}
+                >
+                  <Icon name="layout" size={13} />
+                </button>
+                <button
+                  type="button"
+                  className={`wb-kind-btn${kind === 'human' ? ' is-active' : ''}`}
+                  aria-pressed={kind === 'human'}
+                  title="研究者回合"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    if (!canMutate) return;
+                    setNodeKind(id, 'human');
+                  }}
+                >
+                  <Icon name="book" size={13} />
+                </button>
+              </span>
+            ) : null}
             <span className="wb-node-kind">{KIND_LABEL[kind]}</span>
             <span className="wb-spacer" />
-            <button
-              type="button"
-              className="wb-icon-btn wb-icon-btn--danger nodrag"
-              aria-label="删除节点"
-              title="删除节点"
-              onClick={(event) => {
-                event.stopPropagation();
-                deleteNodes([id]);
-              }}
-            >
-              <Icon name="close" />
-            </button>
+            {canDelete ? (
+              <button
+                type="button"
+                className="wb-icon-btn wb-icon-btn--danger nodrag"
+                aria-label="删除节点"
+                title="删除节点"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  if (!canDelete) return;
+                  deleteNodes([id]);
+                }}
+              >
+                <Icon name="close" />
+              </button>
+            ) : null}
           </div>
           <div className="wb-node-body">
             <input
@@ -128,7 +163,12 @@ export function ParadigmNodeCard({ id, data, selected }: WorkbenchCardProps) {
               value={title}
               placeholder="步骤标题"
               aria-label="步骤标题"
-              onChange={(event) => setTitle(event.target.value)}
+              disabled={!canMutate}
+              readOnly={!canMutate}
+              onChange={(event) => {
+                if (!canMutate) return;
+                setTitle(event.target.value);
+              }}
               onBlur={commitTitle}
               onKeyDown={(event) => {
                 if (event.key === 'Enter') {
@@ -143,7 +183,12 @@ export function ParadigmNodeCard({ id, data, selected }: WorkbenchCardProps) {
               rows={kind === 'human' ? 3 : 4}
               placeholder={kind === 'human' ? '研究者的操作说明' : '机器步骤的固定 prompt'}
               aria-label={kind === 'human' ? '研究者说明' : '步骤 prompt'}
-              onChange={(event) => setInstruction(event.target.value)}
+              disabled={!canMutate}
+              readOnly={!canMutate}
+              onChange={(event) => {
+                if (!canMutate) return;
+                setInstruction(event.target.value);
+              }}
               onBlur={commitInstruction}
             />
           </div>

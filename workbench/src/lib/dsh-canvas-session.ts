@@ -484,6 +484,19 @@ export async function answerLiveSessionQuestion(
   callId: string,
   answers: ResearchQuestionAnswer[],
 ): Promise<void> {
+  const wb = useWorkbench.getState();
+  const target = wb.nodes.find(item => item.id === nodeId);
+  if (
+    wb.readOnly
+    || wb.presentation
+    || wb.switchingProject
+    || wb.source !== 'project'
+    || !wb.projectId
+    || !target
+    || target.data.archived
+  ) {
+    throw new Error('当前画布或节点不可编辑，无法提交提问回复。');
+  }
   const entry = liveQaByNode.get(nodeId);
   if (!entry?.observer?.answerQuestion) {
     throw new Error('当前会话未连接实时提问通道，请先刷新或打开宿主会话。');
@@ -502,8 +515,19 @@ export async function answerLiveSessionQuestion(
     await entry.observer.answerQuestion(key, callId, answers);
     const submittedReplies = nextReplies.map(r => r.callId === callId ? { ...r, state: 'recorded' as const } : r);
     const rounds = updateLiveQaForNode(nodeId, { replies: submittedReplies, interaction: null });
-    const wb = useWorkbench.getState();
-    wb.updateNodeData(nodeId, { sessionQaRounds: rounds, dshTurnState: 'running' }, false);
+    const latestWb = useWorkbench.getState();
+    const latestTarget = latestWb.nodes.find(item => item.id === nodeId);
+    if (
+      !latestWb.readOnly
+      && !latestWb.presentation
+      && !latestWb.switchingProject
+      && latestWb.source === 'project'
+      && latestWb.projectId === wb.projectId
+      && latestTarget
+      && !latestTarget.data.archived
+    ) {
+      latestWb.updateNodeData(nodeId, { sessionQaRounds: rounds, dshTurnState: 'running' }, false);
+    }
   } catch (error) {
     const failedReplies = nextReplies.filter(r => r.callId !== callId);
     updateLiveQaForNode(nodeId, { replies: failedReplies });
@@ -516,6 +540,19 @@ export async function cancelLiveSessionQuestion(
   key: string,
   callId: string,
 ): Promise<void> {
+  const wb = useWorkbench.getState();
+  const target = wb.nodes.find(item => item.id === nodeId);
+  if (
+    wb.readOnly
+    || wb.presentation
+    || wb.switchingProject
+    || wb.source !== 'project'
+    || !wb.projectId
+    || !target
+    || target.data.archived
+  ) {
+    throw new Error('当前画布或节点不可编辑，无法取消提问。');
+  }
   const entry = liveQaByNode.get(nodeId);
   if (!entry?.observer) {
     throw new Error('当前会话未连接实时提问通道，无法取消提问。');
@@ -538,8 +575,19 @@ export async function cancelLiveSessionQuestion(
       await entry.observer.answerQuestion(key, callId, qs.map(q => ({ id: q.id, selected: [] })));
     }
     const rounds = updateLiveQaForNode(nodeId, { replies: nextReplies, interaction: null });
-    const wb = useWorkbench.getState();
-    wb.updateNodeData(nodeId, { sessionQaRounds: rounds, dshTurnState: 'running' }, false);
+    const latestWb = useWorkbench.getState();
+    const latestTarget = latestWb.nodes.find(item => item.id === nodeId);
+    if (
+      !latestWb.readOnly
+      && !latestWb.presentation
+      && !latestWb.switchingProject
+      && latestWb.source === 'project'
+      && latestWb.projectId === wb.projectId
+      && latestTarget
+      && !latestTarget.data.archived
+    ) {
+      latestWb.updateNodeData(nodeId, { sessionQaRounds: rounds, dshTurnState: 'running' }, false);
+    }
   } catch (error) {
     const revertedReplies = nextReplies.filter(r => r.callId !== callId);
     updateLiveQaForNode(nodeId, { replies: revertedReplies });
@@ -913,12 +961,12 @@ export async function sendDshTurn(
     throw new Error('该节点正在执行中，请勿重复提交');
   }
   const state = useWorkbench.getState();
-  if (!state.projectId || state.source !== 'project' || state.readOnly || state.switchingProject) {
+  if (!state.projectId || state.source !== 'project' || state.readOnly || state.presentation || state.switchingProject) {
     throw new Error('请先打开可编辑画布');
   }
   const projectId = state.projectId;
   const node = state.nodes.find(item => item.id === nodeId);
-  if (!node) throw new Error('目标节点已不存在');
+  if (!node || node.data.archived) throw new Error(node?.data.archived ? '已归档节点不可继续运行' : '目标节点已不存在');
   if (node.data.dshTurnState === 'running' || node.data.dshTurnState === 'waiting') {
     throw new Error('该节点正在执行中，请勿重复提交');
   }
@@ -1538,9 +1586,9 @@ export function reopenFailedDshDraft(
   options: { openChannelOverride?: boolean } = {},
 ): string | null {
   const state = useWorkbench.getState();
-  if (!state.projectId || state.source !== 'project' || state.readOnly || state.switchingProject) return null;
+  if (!state.projectId || state.source !== 'project' || state.readOnly || state.presentation || state.switchingProject) return null;
   const node = state.nodes.find(item => item.id === nodeId);
-  if (!node || node.data.dshTurnState === 'running' || node.data.dshTurnState === 'waiting') return null;
+  if (!node || node.data.archived || node.data.dshTurnState === 'running' || node.data.dshTurnState === 'waiting') return null;
   if (isCompletedThoughtNode(node)) {
     return openComparativeReplayDraft(nodeId, { openChannelOverride: options.openChannelOverride });
   }
@@ -1599,11 +1647,11 @@ export function reopenFailedDshDraft(
 export async function syncDshTurnFromSession(nodeId: string): Promise<'completed' | 'running' | 'ended' | 'missing'> {
   if (inFlightTurns.has(nodeId)) return 'running';
   const state = useWorkbench.getState();
-  if (!state.projectId || state.source !== 'project' || state.readOnly) return 'missing';
+  if (!state.projectId || state.source !== 'project' || state.readOnly || state.presentation || state.switchingProject) return 'missing';
   const projectId = state.projectId;
   const node = state.nodes.find(item => item.id === nodeId);
   const sessionId = node?.data.dshSessionId;
-  if (!node || !sessionId) return 'missing';
+  if (!node || node.data.archived || !sessionId) return 'missing';
 
   const log = await readCanvasExecutionLog(sessionId);
   const parsed = parseSessionJsonl(log);
@@ -1697,14 +1745,14 @@ export async function stopDshTurnForDeletion(
 /** Stop an in-flight dsh turn from the canvas without discarding prior completed tool outputs. */
 export async function cancelDshTurn(nodeId: string): Promise<{ ok: boolean; error?: string }> {
   const state = useWorkbench.getState();
-  if (!state.projectId || state.source !== 'project' || state.readOnly) {
+  if (!state.projectId || state.source !== 'project' || state.readOnly || state.presentation || state.switchingProject) {
     return { ok: false, error: '当前画布不可编辑' };
   }
   const projectId = state.projectId;
   const node = state.nodes.find(item => item.id === nodeId);
   const sessionId = node?.data.dshSessionId;
-  if (!node || !sessionId) {
-    return { ok: false, error: '当前节点尚未绑定运行中的 dsh 会话' };
+  if (!node || node.data.archived || !sessionId) {
+    return { ok: false, error: node?.data.archived ? '已归档节点不可停止生成' : '当前节点尚未绑定运行中的 dsh 会话' };
   }
   const active = activeTurnControls.get(nodeId);
   let res: { ok: boolean; error?: string };

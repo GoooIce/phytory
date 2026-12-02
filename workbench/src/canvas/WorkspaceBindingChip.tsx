@@ -34,6 +34,8 @@ export function WorkspaceBindingChip() {
   const projectId = useWorkbench((state) => state.projectId);
   const source = useWorkbench((state) => state.source);
   const readOnly = useWorkbench((state) => state.readOnly);
+  const presentation = useWorkbench((state) => state.presentation);
+  const switchingProject = useWorkbench((state) => state.switchingProject);
   const locale = useWorkbench((state) => state.locale);
 
   const [open, setOpen] = useState(false);
@@ -48,7 +50,7 @@ export function WorkspaceBindingChip() {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
 
-  const editableProjectId = source === 'project' && !readOnly ? projectId : null;
+  const editableProjectId = source === 'project' && !readOnly && !presentation && !switchingProject ? projectId : null;
 
   const refreshWorkspaces = useCallback(() => {
     if (typeof window === 'undefined') return;

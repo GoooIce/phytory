@@ -198,6 +198,20 @@ export async function resolveDesktopDroppedWorkspacePath(
   }
 }
 
+function isWritableProjectCanvas(
+  state: ReturnType<typeof useWorkbench.getState>,
+  projectId: string,
+): boolean {
+  return state.ready
+    && state.source === 'project'
+    && Boolean(state.projectId)
+    && state.projectId === projectId
+    && !state.readOnly
+    && !state.presentation
+    && !state.switchingProject
+    && state.projectRecovery === null;
+}
+
 /**
  * Mount one or more bound-workspace files or directories onto the canvas as zero-copy
  * Workspace References (`sourceOrigin: 'workspace-ref'`).
@@ -219,6 +233,9 @@ export async function mountWorkspaceReferences(
 ): Promise<{ count: number; firstId: string | null; label: string; nodeIds: string[] }> {
   if (!projectId || !workspaceId || targets.length === 0) {
     return { count: 0, firstId: null, label: '', nodeIds: [] };
+  }
+  if (!isWritableProjectCanvas(useWorkbench.getState(), projectId)) {
+    throw new Error('请先打开可编辑的画布');
   }
 
   const normalizedTargets: Array<{ path: string; kind: 'file' | 'directory'; size?: number; name: string }> = [];
@@ -432,6 +449,9 @@ export async function mountWorkspaceReferences(
 
   if (createdNodes.length > 0) {
     const state = useWorkbench.getState();
+    if (!isWritableProjectCanvas(state, projectId)) {
+      throw new Error('请先打开可编辑的画布');
+    }
     const lastId = createdNodes[createdNodes.length - 1].id;
     state.record();
     useWorkbench.setState({
@@ -486,13 +506,21 @@ export async function flushPendingImportedCopiesForProject(
 ): Promise<Map<string, string>> {
   const flushed = new Map<string, string>();
   if (!projectId || !workspaceId) return flushed;
+  const initialState = typeof useWorkbench?.getState === 'function' ? useWorkbench.getState() : null;
+  if (initialState && (initialState.readOnly || initialState.presentation || initialState.switchingProject)) {
+    return flushed;
+  }
 
   const store = options.store ?? handlesStore;
   const doImport = options.importFile ?? importExternalFile;
-  const sourceNodes = options.nodes ?? useWorkbench.getState().nodes;
+  const sourceNodes = options.nodes ?? initialState?.nodes ?? [];
   const targets = sourceNodes.filter(isUnboundLocalPreviewNode);
 
   for (const node of targets) {
+    const currentState = typeof useWorkbench?.getState === 'function' ? useWorkbench.getState() : null;
+    if (currentState && (currentState.readOnly || currentState.presentation || currentState.switchingProject)) {
+      break;
+    }
     const lockKey = `${projectId}:${workspaceId}:${node.id}`;
     if (inFlightImportedFlushes.has(lockKey)) continue;
     inFlightImportedFlushes.add(lockKey);
@@ -685,10 +713,14 @@ export async function probeWorkspaceReferencePaths(
   if (!projectId || !workspaceId) {
     return { ok: false, checkedCount: 0, missingNodeIds: [], restoredNodeIds: [], updatedNodeIds: [] };
   }
+  const initialState = typeof useWorkbench?.getState === 'function' ? useWorkbench.getState() : null;
+  if (initialState && (initialState.readOnly || initialState.presentation || initialState.switchingProject)) {
+    return { ok: false, checkedCount: 0, missingNodeIds: [], restoredNodeIds: [], updatedNodeIds: [] };
+  }
 
   const statFn = options.statFn ?? statWorkspacePaths;
   const targetSet = options.targetNodeIds ? new Set(options.targetNodeIds) : null;
-  const sourceNodes = options.nodes ?? useWorkbench.getState().nodes;
+  const sourceNodes = options.nodes ?? initialState?.nodes ?? [];
   const candidateNodes = sourceNodes.filter(node => {
     if (node.data.archived || node.data.kind !== 'file') return false;
     if (targetSet && !targetSet.has(node.id)) return false;
@@ -727,8 +759,14 @@ export async function probeWorkspaceReferencePaths(
   const restoredNodeIds: string[] = [];
   const updatedNodeIds: string[] = [];
 
-  const canPatchStore = typeof useWorkbench?.getState === 'function'
-    && (options.nodes !== undefined || useWorkbench.getState().projectId === projectId);
+  const latestState = typeof useWorkbench?.getState === 'function' ? useWorkbench.getState() : null;
+  const canPatchStore = Boolean(
+    latestState
+    && !latestState.readOnly
+    && !latestState.presentation
+    && !latestState.switchingProject
+    && (options.nodes !== undefined || latestState.projectId === projectId),
+  );
 
   for (const node of candidateNodes) {
     const wsPath = node.data.workspacePath!.trim();
@@ -839,6 +877,10 @@ export async function relocateWorkspaceReferencePath(
     listTreeFn?: typeof listWorkspaceTree;
   } = {},
 ): Promise<RelocateWorkspacePathResult> {
+  const state = useWorkbench.getState();
+  if (state.readOnly || state.presentation || state.switchingProject) {
+    return { ok: false, error: '当前画布不可编辑，无法重新定位引用资料。' };
+  }
   const checked = validateWorkspacePathDraft(rawNextPath);
   if (!checked.valid || !checked.normalized) {
     return {
@@ -847,10 +889,12 @@ export async function relocateWorkspaceReferencePath(
     };
   }
   const normalized = checked.normalized;
-  const state = useWorkbench.getState();
   const node = state.nodes.find(item => item.id === nodeId);
-  if (!node || node.data.kind !== 'file') {
-    return { ok: false, error: '目标引用资料卡已不存在。' };
+  if (!node || node.data.kind !== 'file' || node.data.archived) {
+    return {
+      ok: false,
+      error: node?.data.archived ? '已归档引用资料不可重新定位。' : '目标引用资料卡已不存在。',
+    };
   }
 
   let size: number | undefined;
@@ -981,7 +1025,13 @@ export async function relocateWorkspaceReferencePath(
     }
   }
 
-  state.updateNodeData(nodeId, patch);
+  const latestState = useWorkbench.getState();
+  const latestNode = latestState.nodes.find(item => item.id === nodeId);
+  if (latestState.readOnly || latestState.presentation || latestState.switchingProject
+    || !latestNode || latestNode.data.kind !== 'file' || latestNode.data.archived) {
+    return { ok: false, error: '当前画布或引用资料状态已不可编辑。' };
+  }
+  latestState.updateNodeData(nodeId, patch);
   return {
     ok: true,
     nodeId,

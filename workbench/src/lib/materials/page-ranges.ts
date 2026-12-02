@@ -205,7 +205,7 @@ export function updateNodePageRanges(
   options: { entryId?: string; maxPage?: number } = {},
 ): MaterialPageRange[] {
   const state = useWorkbench.getState();
-  if (state.readOnly || state.presentation) return [];
+  if (state.readOnly || state.presentation || state.switchingProject) return [];
   const node = state.nodes.find(item => item.id === nodeId);
   if (!node || node.data.archived) return [];
 

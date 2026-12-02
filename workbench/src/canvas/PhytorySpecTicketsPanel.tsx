@@ -45,15 +45,18 @@ export function SpecRegionHeader({
   tier,
   quizOpen,
   onToggleQuiz,
+  readOnly: readOnlyProp,
 }: {
   region: PhytoryRegionFrameMeta;
   tier: 'work' | 'overview';
   quizOpen: boolean;
   onToggleQuiz: () => void;
+  readOnly?: boolean;
 }) {
-  const readOnly = useWorkbench((state) => state.readOnly);
-  const phytorySnapshot = useWorkbench((state) => state.phytorySnapshot);
+  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
   const nodes = useWorkbench((state) => state.nodes);
+  const readOnly = Boolean(readOnlyProp || storeBlocked || nodes.find((n) => n.id === region.regionId)?.data.archived);
+  const phytorySnapshot = useWorkbench((state) => state.phytorySnapshot);
   const addProvenanceEdge = useWorkbench((state) => state.addProvenanceEdge);
   const updateNodeData = useWorkbench((state) => state.updateNodeData);
   const notify = useWorkbench((state) => state.notify);
@@ -62,6 +65,7 @@ export function SpecRegionHeader({
   const stateLabel = SPEC_STATE_LABELS[specState] ?? specState;
 
   const handleLaunchImplementSpec = () => {
+    if (readOnly) return;
     const frameNode = nodes.find((n) => n.id === region.regionId);
     const frontierSet = new Set(phytorySnapshot?.frontierIds ?? []);
     const specSlices = (phytorySnapshot?.workItems ?? []).filter(
@@ -174,6 +178,7 @@ export function SpecRegionHeader({
               data-spec-open-to-tickets={region.slug}
               onClick={(event) => {
                 event.stopPropagation();
+                if (readOnly) return;
                 onToggleQuiz();
               }}
             >
@@ -203,12 +208,16 @@ export function SpecRegionWorkflowPanel({
   region,
   quizOpen,
   onCloseQuiz,
+  readOnly: readOnlyProp,
 }: {
   region: PhytoryRegionFrameMeta;
   quizOpen: boolean;
   onCloseQuiz: () => void;
+  readOnly?: boolean;
 }) {
-  const readOnly = useWorkbench((state) => state.readOnly);
+  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const regionArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === region.regionId)?.data.archived));
+  const readOnly = Boolean(readOnlyProp || storeBlocked || regionArchived);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const applyPhytorySnapshot = useWorkbench((state) => state.applyPhytorySnapshot);
   const notify = useWorkbench((state) => state.notify);
@@ -241,7 +250,7 @@ export function SpecRegionWorkflowPanel({
   if (readOnly) return null;
 
   const handleConfirmLock = async () => {
-    if (!phytoryWorkspaceId || locking || !seamText.trim()) return;
+    if (readOnly || !phytoryWorkspaceId || locking || !seamText.trim()) return;
     setLocking(true);
     setServerError(null);
     try {
@@ -319,7 +328,7 @@ export function SpecRegionWorkflowPanel({
   };
 
   const handleServerPreview = async () => {
-    if (!phytoryWorkspaceId || previewBusy) return;
+    if (readOnly || !phytoryWorkspaceId || previewBusy) return;
     setPreviewBusy(true);
     setServerError(null);
     try {
@@ -339,7 +348,7 @@ export function SpecRegionWorkflowPanel({
   };
 
   const handleCommitQuiz = async () => {
-    if (!phytoryWorkspaceId || committing || !quizValidation.ok) return;
+    if (readOnly || !phytoryWorkspaceId || committing || !quizValidation.ok) return;
     setCommitting(true);
     setServerError(null);
     try {
@@ -579,7 +588,7 @@ export function SpecRegionWorkflowPanel({
   }
 
   if (specState === 'locked' && region.totalCount > 0) {
-    return <SpecExecutionBar region={region} />;
+    return <SpecExecutionBar region={region} readOnly={readOnly} />;
   }
 
   return null;

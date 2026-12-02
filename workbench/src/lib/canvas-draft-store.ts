@@ -7,10 +7,13 @@ import { datasetVersion } from './host-bridge.ts';
  * host session. The caller has already shown contextText and reconciled changes. */
 export function saveCanvasQuestionDraft(draft: CanvasQuestionDraft, options: { position?: { x: number; y: number }; focusDraftInput?: boolean } = {}): void {
   const state = useWorkbench.getState();
-  if (state.readOnly || state.switchingProject || state.source !== 'project' || !state.projectId || state.projectId !== draft.projectId) {
+  if (state.readOnly || state.presentation || state.switchingProject || state.source !== 'project' || !state.projectId || state.projectId !== draft.projectId) {
     throw new Error('请先打开或新建一个可保存的画布。');
   }
   const existing = state.nodes.find(node => node.id === draft.requestId);
+  if (existing?.data.archived) {
+    throw new Error('已归档节点不可编辑');
+  }
   if (existing && (isCompletedThoughtNode(existing) || !existing.data.questionDraft || existing.data.researchDelivery || existing.data.canvasExecution)) {
     throw new Error('这个请求已进入执行或已完成；请创建新的分支或对照重跑。');
   }
@@ -46,12 +49,12 @@ export function saveCanvasQuestionDraft(draft: CanvasQuestionDraft, options: { p
  * unsent draft while preserving the user's handwritten question verbatim. */
 export function syncCanvasDraftContext(nodeId: string): CanvasQuestionDraft | null {
   const state = useWorkbench.getState();
-  if (state.readOnly || state.switchingProject || state.source !== 'project' || !state.projectId) {
+  if (state.readOnly || state.presentation || state.switchingProject || state.source !== 'project' || !state.projectId) {
     return null;
   }
   const node = state.nodes.find(item => item.id === nodeId);
   const draft = node?.data.questionDraft;
-  if (!node || !draft || draft.projectId !== state.projectId || node.data.canvasExecution || node.data.researchDelivery) {
+  if (!node || node.data.archived || !draft || draft.projectId !== state.projectId || node.data.canvasExecution || node.data.researchDelivery) {
     return null;
   }
   if ('branchSendIntent' in draft && draft.branchSendIntent) return null;
@@ -89,13 +92,13 @@ export async function fetchAndApplyDraftDatasetVersion(
   fetchVersion: () => Promise<string | null> = datasetVersion,
 ): Promise<{ ok: true; datasetVersion: string; draft: CanvasQuestionDraft } | { ok: false; error: string }> {
   const initial = useWorkbench.getState();
-  if (initial.readOnly || initial.switchingProject || initial.source !== 'project' || !initial.projectId) {
+  if (initial.readOnly || initial.presentation || initial.switchingProject || initial.source !== 'project' || !initial.projectId) {
     return { ok: false, error: '当前画布不可编辑，无法更新数据版本。' };
   }
   const initialProjectId = initial.projectId;
   const initialNode = initial.nodes.find(item => item.id === nodeId);
   const initialDraft = initialNode?.data.questionDraft;
-  if (!initialNode || !initialDraft || initialDraft.projectId !== initialProjectId
+  if (!initialNode || initialNode.data.archived || !initialDraft || initialDraft.projectId !== initialProjectId
     || initialNode.data.canvasExecution || initialNode.data.researchDelivery) {
     return { ok: false, error: '当前草稿已进入执行或不存在，无法读取数据版本。' };
   }
@@ -123,12 +126,12 @@ export async function fetchAndApplyDraftDatasetVersion(
   }
 
   const latest = useWorkbench.getState();
-  if (latest.readOnly || latest.switchingProject || latest.source !== 'project' || latest.projectId !== initialProjectId) {
+  if (latest.readOnly || latest.presentation || latest.switchingProject || latest.source !== 'project' || latest.projectId !== initialProjectId) {
     return { ok: false, error: '画布已切换，未修改原草稿。' };
   }
   const node = latest.nodes.find(item => item.id === nodeId);
   const draft = node?.data.questionDraft;
-  if (!node || !draft || draft.projectId !== initialProjectId || node.data.canvasExecution || node.data.researchDelivery) {
+  if (!node || node.data.archived || !draft || draft.projectId !== initialProjectId || node.data.canvasExecution || node.data.researchDelivery) {
     return { ok: false, error: '草稿状态已变化，请重新检查。' };
   }
   if ('branchSendIntent' in draft && draft.branchSendIntent) {
