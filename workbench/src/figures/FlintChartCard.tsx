@@ -151,7 +151,7 @@ export function FlintChartCard({
     [externalValidation, payload],
   );
   const chartRef = useRef<FlintChartHandle | null>(null);
-  const hostRef = useRef<HTMLDivElement | null>(null);
+  const [hostEl, setHostEl] = useState<HTMLDivElement | null>(null);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [interactionNote, setInteractionNote] = useState<string | null>(null);
   const [specOpen, setSpecOpen] = useState(false);
@@ -258,8 +258,8 @@ export function FlintChartCard({
     else if (typeof raw.kind === 'string') setInteractionNote(`视图状态变更：${raw.kind}`);
   };
 
-  const getSvgElement = () => hostRef.current?.querySelector('svg') ?? null;
-  const getCanvasElement = () => hostRef.current?.querySelector('canvas') ?? null;
+  const getSvgElement = () => hostEl?.querySelector('svg') ?? null;
+  const getCanvasElement = () => hostEl?.querySelector('canvas') ?? null;
 
   return (
     <article
@@ -301,7 +301,7 @@ export function FlintChartCard({
         </div>
       ) : (
         <div
-          ref={hostRef}
+          ref={!compact && exportSlot ? setHostEl : undefined}
           className="wb-ac-stage"
           data-flint-chart-stage=""
           style={{ maxWidth: '100%', overflow: 'hidden' }}

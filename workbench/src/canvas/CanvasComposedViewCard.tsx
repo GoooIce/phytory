@@ -664,7 +664,7 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
           open={fullscreen}
           title={overviewTitle}
           root={fullscreenRoot}
-          returnFocusTo={fullscreenTriggerRef.current}
+          returnFocusTo={fullscreenTriggerRef}
           onClose={() => setFullscreen(false)}
         >
           <div className="wb-composed-body">

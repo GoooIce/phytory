@@ -2,7 +2,7 @@
  * `InteractiveNomogram` — CopilotKit-registered Logistic & Cox nomogram
  * component with live predictor sliders/selectors (ADR 0036).
  */
-import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import {
   validateAnalysisChart,
   type AnalysisChartPayload,
@@ -43,7 +43,7 @@ export function InteractiveNomogram({
     () => externalValidation ?? validateAnalysisChart(payload),
     [externalValidation, payload],
   );
-  const svgRef = useRef<SVGSVGElement | null>(null);
+  const [svgEl, setSvgEl] = useState<SVGSVGElement | null>(null);
   const compact = variant === 'compact';
 
   const validModel = validation.ok
@@ -137,7 +137,7 @@ export function InteractiveNomogram({
       {/* Static + live-annotated Nomogram SVG scale diagram */}
       <div className="wb-ac-stage">
         <svg
-          ref={svgRef}
+          ref={!compact && exportSlot ? setSvgEl : undefined}
           className="wb-meta-svg"
           viewBox={`0 0 ${svgWidth} ${svgHeight}`}
           role="img"
@@ -294,7 +294,7 @@ export function InteractiveNomogram({
         <div className="wb-ac-export-row">
           {exportSlot({
             payload: chart,
-            getSvgElement: () => svgRef.current,
+            getSvgElement: () => svgEl,
             getCanvasElement: () => null,
           })}
         </div>

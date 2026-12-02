@@ -172,6 +172,7 @@ export interface WorkbenchNodeData {
   /** ADR 0035: native dsh mode / model / session binding for single-card Q+A turns. */
   dshPreset?: string;
   dshModel?: string;
+  dshReasoningEffort?: string;
   dshSessionId?: string;
   dshTurnSeq?: number;
   dshTurnState?: 'draft' | 'running' | 'waiting' | 'completed' | 'cancelled' | 'error';
@@ -555,6 +556,8 @@ function nodeData(data: RawRecord): WorkbenchNodeData {
     ...(typeof data.draftSkill === 'string' ? { draftSkill: data.draftSkill } : {}),
     ...(typeof data.dshPreset === 'string' ? { dshPreset: data.dshPreset } : {}),
     ...(typeof data.dshModel === 'string' ? { dshModel: data.dshModel } : {}),
+    ...(typeof data.dshReasoningEffort === 'string' && data.dshReasoningEffort.trim() !== ''
+      ? { dshReasoningEffort: data.dshReasoningEffort.trim() } : {}),
     ...(typeof data.dshSessionId === 'string' ? { dshSessionId: data.dshSessionId } : {}),
     ...(typeof data.dshTurnSeq === 'number' ? { dshTurnSeq: data.dshTurnSeq } : {}),
     ...(['draft', 'running', 'waiting', 'completed', 'cancelled', 'error'].includes(String(data.dshTurnState))
@@ -1037,6 +1040,11 @@ function encodeNode(node: WorkbenchNode, raw: RawRecord | undefined): RawRecord 
   else delete data.dshPreset;
   if (node.data.dshModel !== undefined) data.dshModel = node.data.dshModel;
   else delete data.dshModel;
+  if (typeof node.data.dshReasoningEffort === 'string' && node.data.dshReasoningEffort.trim() !== '') {
+    data.dshReasoningEffort = node.data.dshReasoningEffort.trim();
+  } else {
+    delete data.dshReasoningEffort;
+  }
   if (node.data.dshSessionId !== undefined) data.dshSessionId = node.data.dshSessionId;
   else delete data.dshSessionId;
   if (node.data.dshTurnSeq !== undefined) data.dshTurnSeq = node.data.dshTurnSeq;

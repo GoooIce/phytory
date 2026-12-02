@@ -166,6 +166,7 @@ export function ThoughtEdgeView({
       <path
         className={`wb-wire-motion-path${selected ? ' is-selected' : ''}`}
         d={routed.path}
+        fill="none"
         pathLength={100}
         aria-hidden="true"
       />

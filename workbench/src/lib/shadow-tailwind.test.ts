@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { splitAtPropertyRules } from './shadow-tailwind.ts';
+import { composeShadowStylesheet, splitAtPropertyRules } from './shadow-tailwind.ts';
 
 test('splitAtPropertyRules extracts @property blocks and keeps scoped CSS intact', () => {
   const input = [
@@ -25,4 +25,15 @@ test('splitAtPropertyRules returns original CSS untouched when no @property rule
   const { hoistedProperties, scopedCss } = splitAtPropertyRules(input);
   assert.equal(hoistedProperties, '');
   assert.equal(scopedCss, input);
+});
+
+test('composeShadowStylesheet places vendor xyflow CSS strictly after base and before components', () => {
+  const composed = composeShadowStylesheet(
+    '.react-flow__edge-path { stroke-width: 1; }',
+    '@layer components { .wb-edge .react-flow__edge-path { stroke-width: 2px; } }',
+  );
+  const orderLine = composed.split('\n')[0];
+  assert.equal(orderLine, '@layer properties, theme, base, xyflow, components, utilities;');
+  assert.match(composed, /@layer xyflow \{\n\.react-flow__edge-path \{ stroke-width: 1; \}\n\}/);
+  assert.ok(composed.indexOf('@layer xyflow {') < composed.indexOf('@layer components {'));
 });

@@ -20,6 +20,7 @@ import {
   isScientificPreset,
   registerDomainExtension,
   resolveDomainLegacyEntityAlias,
+  resolveLedgerTabRoute,
   useDomainExtensions,
 } from './domain-extensions.ts';
 
@@ -186,4 +187,19 @@ test('getDomainLedgerRoutes(extensions) derives routes from the passed snapshot 
   assert.deepEqual(domainExtensionRegistryApi.getDomainLedgerRoutes(updatedSnapshot).map((r) => r.id), ['late-panel']);
   // Zero-arg callers remain compatible with module-level state.
   assert.deepEqual(getDomainLedgerRoutes().map((r) => r.id), ['late-panel']);
+});
+
+test('resolveLedgerTabRoute prefers active ledger route, remembers last visible ledger route, and falls back when removed', () => {
+  const routes = [{ id: 'hypotheses' }, { id: 'literature' }];
+
+  // Initial canvas view falls back to the first visible ledger route.
+  assert.equal(resolveLedgerTabRoute('canvas', routes, ''), 'hypotheses');
+  // Active ledger route takes precedence over remembered route.
+  assert.equal(resolveLedgerTabRoute('literature', routes, 'hypotheses'), 'literature');
+  // Switching back to canvas preserves the remembered visible ledger route.
+  assert.equal(resolveLedgerTabRoute('canvas', routes, 'literature'), 'literature');
+  // Removing the remembered route (e.g. read-only mode) falls back to the first visible route.
+  assert.equal(resolveLedgerTabRoute('canvas', [{ id: 'hypotheses' }], 'literature'), 'hypotheses');
+  // Empty visible routes returns empty string.
+  assert.equal(resolveLedgerTabRoute('canvas', [], 'literature'), '');
 });

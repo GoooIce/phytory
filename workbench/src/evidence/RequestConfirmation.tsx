@@ -21,8 +21,17 @@ interface ActionOptions {
     contextSources?: { owner: string; value: Extract<CanvasResearchReading, { kind: 'contextSources' }> } };
 }
 interface Pending extends ActionOptions {
+  owner?: string;
   request?: RequestConfirmationOptions;
   resolve: (value: RequestTarget | boolean | null) => void;
+}
+
+export function canRestoreConfirmationFocus(
+  active: boolean,
+  currentOwner: string | undefined,
+  pendingOwner: string | undefined,
+): boolean {
+  return active && currentOwner === pendingOwner;
 }
 
 function Confirmation({ pending, finish, canRestoreFocus }: { pending: Pending; finish: (value: RequestTarget | boolean | null) => void; canRestoreFocus: () => boolean }) {
@@ -142,8 +151,8 @@ function useConfirmation(owner?: string) {
   const current = useRef<Pending | null>(null);
   const active = useRef(false);
   const currentOwner = useRef(owner);
-  currentOwner.current = owner;
   useLayoutEffect(() => {
+    currentOwner.current = owner;
     active.current = true;
     setPending(null);
     return () => { active.current = false; current.current?.resolve(null); current.current = null; };
@@ -154,14 +163,14 @@ function useConfirmation(owner?: string) {
     setPending(null);
     item?.resolve(value);
   };
-  const ask = (options: Omit<Pending, 'resolve'>) => new Promise<RequestTarget | boolean | null>((resolve) => {
+  const ask = (options: Omit<Pending, 'resolve' | 'owner'>) => new Promise<RequestTarget | boolean | null>((resolve) => {
     if (current.current) { resolve(null); return; }
-    const item = { ...options, resolve };
+    const item: Pending = { ...options, owner: currentOwner.current, resolve };
     current.current = item;
     setPending(item);
   });
   return { ask, dialog: pending ? <Confirmation pending={pending} finish={finish}
-    canRestoreFocus={() => active.current && currentOwner.current === owner} /> : null };
+    canRestoreFocus={() => canRestoreConfirmationFocus(active.current, currentOwner.current, pending.owner)} /> : null };
 }
 
 export function useRequestConfirmation(): {

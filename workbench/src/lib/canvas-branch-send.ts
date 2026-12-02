@@ -28,6 +28,7 @@ export interface RequestBranchSendOptions {
   dispatchMode?: BranchDispatchMode;
   preset?: string;
   model?: string;
+  reasoningEffort?: string;
 }
 
 function publish(projectId: string, nodeId: string, view?: BranchSendView) {
@@ -177,6 +178,11 @@ export async function requestBranchSend(
     ? {
       ...(options.preset ? { preset: options.preset } : node?.data.dshPreset ? { preset: node.data.dshPreset } : {}),
       ...(options.model ? { model: options.model } : node?.data.dshModel ? { model: node.data.dshModel } : {}),
+      ...(options.reasoningEffort
+        ? { reasoningEffort: options.reasoningEffort }
+        : node?.data.dshReasoningEffort
+          ? { reasoningEffort: node.data.dshReasoningEffort }
+          : {}),
     }
     : undefined;
   let stored = false;
@@ -397,6 +403,7 @@ async function executeWaiting(projectId: string, nodeId: string): Promise<void> 
       let claimedText = draftText;
       let claimedPreset: string | undefined;
       let claimedModel: string | undefined;
+      let claimedReasoningEffort: string | undefined;
       const written = await updateCanvasProject(projectId, current => {
         const anchor = current.nodes.find(item => item.id === nodeId);
         const currentDraft = anchor?.data.questionDraft as BranchDraft | undefined;
@@ -424,6 +431,7 @@ async function executeWaiting(projectId: string, nodeId: string): Promise<void> 
         claimedText = currentText;
         claimedPreset = anchor.data.dshPreset ?? intent.dshOptions?.preset;
         claimedModel = anchor.data.dshModel ?? intent.dshOptions?.model;
+        claimedReasoningEffort = anchor.data.dshReasoningEffort ?? intent.dshOptions?.reasoningEffort;
         return {
           ...current,
           nodes: current.nodes.map(item => item.id === nodeId
@@ -438,6 +446,7 @@ async function executeWaiting(projectId: string, nodeId: string): Promise<void> 
         await sendDshTurn(nodeId, claimedText, {
           ...(claimedPreset ? { preset: claimedPreset } : {}),
           ...(claimedModel ? { model: claimedModel } : {}),
+          ...(claimedReasoningEffort ? { reasoningEffort: claimedReasoningEffort } : {}),
         });
         publish(projectId, nodeId);
       } catch (error) {

@@ -3,6 +3,7 @@
 
 export const AGENT_MODEL_KEY = 'thoughtdag.workbench.agentModel';
 export const AGENT_PRESET_KEY = 'thoughtdag.workbench.agentPreset';
+export const AGENT_REASONING_EFFORT_KEY = 'thoughtdag.workbench.agentReasoningEffort';
 export const EXECUTION_BUDGET_KEY = 'thoughtdag.workbench.executionBudget';
 export const AGENT_ROLE_KEY = 'thoughtdag.workbench.agentRole';
 export const PRESENTATION_KEY = 'thoughtdag.workbench.presentation';
@@ -26,6 +27,7 @@ export interface ExecutionBudget {
 export interface WorkbenchSettings {
   agentModel: string;
   agentPreset: string;
+  agentReasoningEffort: string;
   executionBudget: ExecutionBudget;
   agentRole: AgentRoleChoice | null;
   presentation: boolean;
@@ -36,11 +38,23 @@ export interface WorkbenchSettings {
 
 export const DEFAULT_AGENT_MODEL = 'harness/agent';
 export const DEFAULT_AGENT_PRESET = 'standard';
+export const DEFAULT_AGENT_REASONING_EFFORT = '';
 export const DEFAULT_EXECUTION_BUDGET: ExecutionBudget = { maxCalls: 8, deadlineMs: 120_000 };
 
 /** Native chat only runs dsh harness models; anything else falls back. */
 export function normalizeAgentModel(model: string): string {
-  return model.startsWith('harness/') ? model : DEFAULT_AGENT_MODEL;
+  const trimmed = typeof model === 'string' ? model.trim() : '';
+  if (!trimmed) return DEFAULT_AGENT_MODEL;
+  if (trimmed.startsWith('harness/')) return trimmed;
+  const sep = trimmed.indexOf('::');
+  if (sep > 0) {
+    const provider = trimmed.slice(0, sep).trim();
+    const modelName = trimmed.slice(sep + 2).trim();
+    if (provider && modelName) {
+      return `harness/agent/${provider}/${modelName}`;
+    }
+  }
+  return DEFAULT_AGENT_MODEL;
 }
 
 function read(key: string): string | null {
@@ -80,6 +94,7 @@ export function loadSettings(): WorkbenchSettings {
   return {
     agentModel: read(AGENT_MODEL_KEY) ?? DEFAULT_AGENT_MODEL,
     agentPreset: read(AGENT_PRESET_KEY) ?? DEFAULT_AGENT_PRESET,
+    agentReasoningEffort: read(AGENT_REASONING_EFFORT_KEY)?.trim() ?? DEFAULT_AGENT_REASONING_EFFORT,
     executionBudget: loadExecutionBudget(),
     agentRole: loadAgentRole(),
     presentation: read(PRESENTATION_KEY) === 'on',
@@ -95,6 +110,15 @@ export function saveAgentModel(model: string): void {
 
 export function saveAgentPreset(preset: string): void {
   write(AGENT_PRESET_KEY, preset);
+}
+
+export function saveAgentReasoningEffort(effort: string): void {
+  const normalized = effort.trim();
+  if (normalized === '') {
+    try { window.localStorage.removeItem(AGENT_REASONING_EFFORT_KEY); } catch { /* ignore */ }
+  } else {
+    write(AGENT_REASONING_EFFORT_KEY, normalized);
+  }
 }
 
 export function saveExecutionBudget(budget: ExecutionBudget): void {

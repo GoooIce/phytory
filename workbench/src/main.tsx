@@ -7,7 +7,7 @@ import { startCanvasExecutions } from './lib/canvas-execution.ts';
 import { startBranchSendQueue } from './lib/canvas-branch-send.ts';
 import { startSessionCopies } from './lib/session-copy-runtime.ts';
 import { cleanInvitationUrl, installUuidFallback } from './lib/browser-compat.ts';
-import { hoistShadowProperties } from './lib/shadow-tailwind.ts';
+import { composeShadowStylesheet, hoistShadowProperties } from './lib/shadow-tailwind.ts';
 
 installUuidFallback();
 if (typeof window !== 'undefined') {
@@ -40,7 +40,7 @@ export function mountWorkbench(host: HTMLElement): WorkbenchHandle {
 
   const style = document.createElement('style');
   style.setAttribute('data-workbench-style', '');
-  style.textContent = hoistShadowProperties(`${xyflowCss}\n${workbenchCss}`);
+  style.textContent = hoistShadowProperties(composeShadowStylesheet(xyflowCss, workbenchCss));
 
   const mount = document.createElement('div');
   mount.className = 'wb-root';

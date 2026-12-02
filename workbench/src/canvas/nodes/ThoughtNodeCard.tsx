@@ -166,7 +166,15 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const standaloneArtifacts = filterStandaloneAcademicArtifacts(data);
   const agentPreset = useWorkbench((state) => state.agentPreset);
   const agentModel = useWorkbench((state) => state.agentModel);
-  const { isOverridden, label: overrideLabel } = getNodeChannelOverride(data, agentPreset, agentModel);
+  const agentReasoningEffort = useWorkbench((state) => state.agentReasoningEffort);
+  const locale = useWorkbench((state) => state.locale);
+  const { isOverridden, label: overrideLabel } = getNodeChannelOverride(
+    data,
+    agentPreset,
+    agentModel,
+    agentReasoningEffort,
+    locale,
+  );
   const question = data.question;
   const identityIssues = researchQuestionIdentityIssues(question);
   const repairable = !data.researchDelivery || data.researchDelivery === 'failed' || data.researchDelivery === 'manual';
@@ -678,6 +686,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                               {
                                 preset: data.dshPreset,
                                 model: data.dshModel,
+                                reasoningEffort: data.dshReasoningEffort,
                                 resumeSessionId: data.dshSessionId,
                                 preserveQuestion: true,
                               },
@@ -693,7 +702,11 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                           data-dsh-retry-btn=""
                           onClick={event => {
                             event.stopPropagation();
-                            void sendDshTurn(id, data.question, { preset: data.dshPreset, model: data.dshModel })
+                            void sendDshTurn(id, data.question, {
+                              preset: data.dshPreset,
+                              model: data.dshModel,
+                              reasoningEffort: data.dshReasoningEffort,
+                            })
                               .catch(caught => notify('error', caught instanceof Error ? caught.message : String(caught)));
                           }}
                         >
@@ -851,7 +864,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
         open={fullscreen}
         title={question || finding || KIND_LABEL.thought}
         root={fullscreenRoot}
-        returnFocusTo={fullscreenTriggerRef.current}
+        returnFocusTo={fullscreenTriggerRef}
         onClose={() => setFullscreen(false)}
       >
         <div className="wb-node-body">

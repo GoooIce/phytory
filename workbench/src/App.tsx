@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { CanvasRoute } from './canvas/CanvasRoute.tsx';
+import { WorkspaceBindingChip } from './canvas/WorkspaceBindingChip.tsx';
 import { SessionsRoute } from './evidence/SessionsRoute.tsx';
 import { SettingsRoute } from './evidence/SettingsRoute.tsx';
 import { PresentationCard } from './evidence/PresentationCard.tsx';
@@ -12,6 +13,7 @@ import { getCorpora } from './lib/corpus.ts';
 import {
   getDomainLedgerRoutes,
   hydrateDomainExtensionsFromHost,
+  resolveLedgerTabRoute,
   useDomainExtensions,
   type DomainLedgerRouteDescriptor,
 } from './lib/domain-extensions.ts';
@@ -153,12 +155,13 @@ export function WorkbenchApp() {
     [domainLedgerRoutes, readOnly],
   );
   const activePrimary = primaryOfRoute(route);
-  const lastLedgerRouteRef = useRef<string>('');
-  if (visibleLedgerRoutes.some((item) => item.id === route)) {
-    lastLedgerRouteRef.current = route;
-  } else if (visibleLedgerRoutes.length > 0 && !visibleLedgerRoutes.some((item) => item.id === lastLedgerRouteRef.current)) {
-    lastLedgerRouteRef.current = String(visibleLedgerRoutes[0].id);
-  }
+  const [lastLedgerRoute, setLastLedgerRoute] = useState<string>('');
+  const targetLedgerRoute = resolveLedgerTabRoute(route, visibleLedgerRoutes, lastLedgerRoute);
+  useEffect(() => {
+    if (visibleLedgerRoutes.some((item) => item.id === route)) {
+      setLastLedgerRoute(route);
+    }
+  }, [route, visibleLedgerRoutes]);
   const visiblePrimaryTabs: PrimaryTab[] = useMemo(() => {
     const tabs: PrimaryTab[] = ['canvas'];
     if (visibleLedgerRoutes.length > 0) tabs.push('ledger');
@@ -275,6 +278,7 @@ export function WorkbenchApp() {
         <span className="wb-canvas-title-pill" data-workbench-canvas-title="" title={currentTitle}>
           {currentTitle}
         </span>
+        {source === 'project' && !readOnly && !tutorialActive ? <WorkspaceBindingChip /> : null}
         <nav className="wb-tabs" role="tablist" aria-label={labels.viewLabel} onKeyDown={navigatePrimaryTabs}>
           {visiblePrimaryTabs.map((item) => {
             const active = activePrimary === item;
@@ -282,7 +286,7 @@ export function WorkbenchApp() {
               ? 'canvas'
               : item === 'aux'
                 ? 'aux'
-                : (lastLedgerRouteRef.current as WorkbenchRoute);
+                : (targetLedgerRoute as WorkbenchRoute);
             return (
               <button
                 key={item}

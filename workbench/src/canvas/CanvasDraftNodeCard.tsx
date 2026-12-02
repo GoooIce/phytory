@@ -16,13 +16,23 @@ import { FrozenTableCitationsView, ResearchSubmissionSnapshotView } from './Rese
 import { isInlineThoughtDraft } from '../lib/canvas-branch-references.ts';
 import { inspectCanvasDraft } from '../lib/canvas-drafts.ts';
 import {
+  getAvailableDshModelCatalog,
+  getFallbackDshPresets,
   getNodeChannelOverride,
   isScientificPreset,
-  listAvailableDshModels,
   listAvailableDshPresets,
 } from '../lib/dsh-canvas-session.ts';
+import {
+  localizePresetLabel,
+  localizeReasoningEffortLabel,
+  localizeReasoningEffortOption,
+  reconcileReasoningEffort,
+  resolveModelCatalogEntry,
+  shortModelDisplayName,
+} from '../lib/execution-channel.ts';
+import type { DshPresetOption, HostModelCatalog } from '../lib/host-bridge.ts';
 import { toCanvasModelId } from '../lib/dsh-model-id.ts';
-import { useDomainDraftForms } from '../lib/domain-extensions.ts';
+import { useDomainDraftForms, useDomainExtensions } from '../lib/domain-extensions.ts';
 import { summarizeMaterialContext } from '../lib/materials/context-summary.ts';
 import { isContentKind } from '../lib/model.ts';
 import type { ResearchSubmissionSnapshot } from '../lib/research-submission.ts';
@@ -34,32 +44,49 @@ function DraftRetryChannelStrip({
   nodeId,
   dshPreset,
   dshModel,
+  dshReasoningEffort,
 }: {
   nodeId: string;
   dshPreset?: string;
   dshModel?: string;
+  dshReasoningEffort?: string;
 }) {
   const agentPreset = useWorkbench(state => state.agentPreset);
   const agentModel = useWorkbench(state => state.agentModel);
+  const agentReasoningEffort = useWorkbench(state => state.agentReasoningEffort);
+  const locale = useWorkbench(state => state.locale);
   const updateNodeData = useWorkbench(state => state.updateNodeData);
-  const [presets, setPresets] = useState<Array<{ id: string; name: string }>>([]);
-  const [models, setModels] = useState<Array<{ id: string; name?: string }>>([]);
+  const domainExtensions = useDomainExtensions();
+  const [presets, setPresets] = useState<DshPresetOption[]>(() => getFallbackDshPresets(locale));
+  const [catalog, setCatalog] = useState<HostModelCatalog>({ models: [], defaultSelection: null });
 
   useEffect(() => {
     let active = true;
+    setPresets(getFallbackDshPresets(locale));
     void Promise.all([
-      listAvailableDshPresets().catch(() => []),
-      listAvailableDshModels().catch(() => []),
-    ]).then(([p, m]) => {
+      listAvailableDshPresets(locale).catch(() => getFallbackDshPresets(locale)),
+      getAvailableDshModelCatalog().catch(() => ({ models: [], defaultSelection: null })),
+    ]).then(([p, c]) => {
       if (!active) return;
-      setPresets(p);
-      setModels(m);
+      if (p.length > 0) setPresets(p);
+      setCatalog(c);
     });
     return () => { active = false; };
-  }, []);
+  }, [domainExtensions, locale]);
 
   const currentPreset = dshPreset ?? agentPreset;
   const currentModel = dshModel ? toCanvasModelId(dshModel) : toCanvasModelId(agentModel);
+  const currentEffort = dshReasoningEffort !== undefined ? dshReasoningEffort : agentReasoningEffort;
+  const resolvedModel = resolveModelCatalogEntry(currentModel, catalog);
+  const reconciledEffort = reconcileReasoningEffort(currentEffort, resolvedModel);
+  const localizedEfforts = resolvedModel.efforts.map((effort) => localizeReasoningEffortOption(effort, locale));
+  const normalizedGlobalEffort = agentReasoningEffort.trim();
+  const hostDefaultResolved = resolveModelCatalogEntry('harness/agent', catalog);
+  const hostDefaultLabel = hostDefaultResolved.model
+    ? shortModelDisplayName(hostDefaultResolved.model, locale)
+    : ((catalog.defaultSelection ?? catalog.default)?.model
+      ? shortModelDisplayName((catalog.defaultSelection ?? catalog.default)?.model, locale)
+      : '');
 
   return (
     <div className="wb-draft-retry-channel nodrag nopan" data-draft-retry-channel-strip={nodeId}>
@@ -76,7 +103,9 @@ function DraftRetryChannelStrip({
           }}
         >
           {presets.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-          {!presets.some(item => item.id === currentPreset) ? <option value={currentPreset}>{currentPreset}</option> : null}
+          {!presets.some(item => item.id === currentPreset) ? (
+            <option value={currentPreset}>{localizePresetLabel(currentPreset, undefined, locale)}</option>
+          ) : null}
         </select>
       ) : null}
       <select
@@ -85,19 +114,64 @@ function DraftRetryChannelStrip({
         data-draft-retry-model-select=""
         value={currentModel}
         onChange={event => {
-          const next = event.target.value;
-          updateNodeData(nodeId, { dshModel: next === toCanvasModelId(agentModel) ? undefined : next }, true);
+          const nextModel = event.target.value;
+          const nextResolved = resolveModelCatalogEntry(nextModel, catalog);
+          const nextEffort = reconcileReasoningEffort(currentEffort, nextResolved);
+          updateNodeData(nodeId, {
+            dshModel: nextModel === toCanvasModelId(agentModel) ? undefined : nextModel,
+            dshReasoningEffort: nextEffort === normalizedGlobalEffort ? undefined : nextEffort,
+          }, true);
         }}
       >
-        {models.map(item => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}
-        {!models.some(item => item.id === currentModel) ? (
-          <option value={currentModel}>{currentModel === 'harness/agent' ? '宿主默认模型' : currentModel}</option>
+        {catalog.models.map(item => (
+          <option key={item.id} value={item.id}>
+            {item.id === 'harness/agent' && hostDefaultLabel
+              ? `宿主默认模型（${hostDefaultLabel}）`
+              : (item.name || item.id)}
+          </option>
+        ))}
+        {!catalog.models.some(item => item.id === currentModel) ? (
+          <option value={currentModel}>
+            {currentModel === 'harness/agent'
+              ? (hostDefaultLabel ? `宿主默认模型（${hostDefaultLabel}）` : '宿主默认模型')
+              : currentModel}
+          </option>
         ) : null}
       </select>
+      {resolvedModel.supportsReasoning ? (
+        <select
+          className="wb-draft-retry-select"
+          aria-label="重试推理强度"
+          data-draft-retry-effort-select=""
+          value={reconciledEffort}
+          onChange={event => {
+            const nextEffort = event.target.value;
+            updateNodeData(nodeId, {
+              dshReasoningEffort: nextEffort === normalizedGlobalEffort ? undefined : nextEffort,
+            }, true);
+          }}
+        >
+          <option value="">
+            {resolvedModel.defaultEffort
+              ? `默认（${localizeReasoningEffortLabel(
+                resolvedModel.defaultEffort,
+                resolvedModel.efforts.find(item => item.id === resolvedModel.defaultEffort)?.name,
+                locale,
+              )}）`
+              : '模型默认'}
+          </option>
+          {localizedEfforts.map(item => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}
+        </select>
+      ) : null}
       <button
         type="button"
         className="wb-link-btn"
-        onClick={() => updateNodeData(nodeId, { dshPreset: undefined, dshModel: undefined, dshOverridePrompt: undefined }, false)}
+        onClick={() => updateNodeData(nodeId, {
+          dshPreset: undefined,
+          dshModel: undefined,
+          dshReasoningEffort: undefined,
+          dshOverridePrompt: undefined,
+        }, false)}
       >
         恢复默认
       </button>
@@ -127,9 +201,17 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
   const title = issue ?? goal ?? draft.question;
   const agentModel = useWorkbench(state => state.agentModel);
   const agentPreset = useWorkbench(state => state.agentPreset);
+  const agentReasoningEffort = useWorkbench(state => state.agentReasoningEffort);
+  const locale = useWorkbench(state => state.locale);
   const draftForms = useDomainDraftForms();
   const activePreset = data.dshPreset ?? agentPreset;
-  const { isOverridden, label: overrideLabel } = getNodeChannelOverride(data, agentPreset, agentModel);
+  const { isOverridden, label: overrideLabel } = getNodeChannelOverride(
+    data,
+    agentPreset,
+    agentModel,
+    agentReasoningEffort,
+    locale,
+  );
   const sendSnapshot = data.researchSendSnapshot as ResearchSubmissionSnapshot | undefined;
   const usedSourceIds = sent
     ? edges
@@ -259,7 +341,12 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
           </p>
         ) : null}
         {data.dshOverridePrompt && !sent && !sending && !readOnly ? (
-          <DraftRetryChannelStrip nodeId={id} dshPreset={data.dshPreset} dshModel={data.dshModel} />
+          <DraftRetryChannelStrip
+            nodeId={id}
+            dshPreset={data.dshPreset}
+            dshModel={data.dshModel}
+            dshReasoningEffort={data.dshReasoningEffort}
+          />
         ) : null}
         <ResearchCanvasDraftInput nodeId={id} />
         {!sent && draftForms.length > 0 ? (

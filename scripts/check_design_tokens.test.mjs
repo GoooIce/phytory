@@ -85,6 +85,155 @@ test('flags missing prefers-reduced-motion guard on primary stylesheets', () => 
   );
 });
 
+test('enforces explicit fill attribute on canvas edge SVG <path> elements', () => {
+  withFixture(
+    {
+      'workbench/src/canvas/ThoughtEdgeView.tsx': [
+        'export function Edge({ d, selected }: { d: string; selected: boolean }) {',
+        '  return (',
+        '    <g>',
+        '      <path',
+        '        className={`wb-wire-ok${selected ? " is-selected" : ""}`}',
+        '        d={d}',
+        '        fill="none"',
+        '      />',
+        '      <path d={d} fill={\'none\'} />',
+        '      <path d={d} fill="#1f5e4b" />',
+        '      <path d={d} /> // design-token-ignore',
+        '      <path d={d} stroke="#1f5e4b" />',
+        '      <path',
+        '        d={d}',
+        '        data-fill="none"',
+        '      />',
+        '      <path d={d} fill="" />',
+        '    </g>',
+        '  );',
+        '}',
+      ].join('\n'),
+      'workbench/src/canvas/IconGlyph.tsx': 'export const Icon = () => <svg><path d="M0 0L4 4" /></svg>;\n',
+      'workbench/src/canvas/ThoughtEdgeView.test.tsx': 'export const fixture = "<path d=\\"M0 0\\" />";\n',
+    },
+    (root) => {
+      const res = scanDesignTokens({ root });
+      assert.equal(res.ok, false);
+      const edgeViolations = res.violations
+        .filter((v) => v.rule === 'design-edge-svg-fill-none')
+        .map((v) => `${v.file}:${v.line}`);
+      assert.deepEqual(edgeViolations, [
+        'workbench/src/canvas/ThoughtEdgeView.tsx:12',
+        'workbench/src/canvas/ThoughtEdgeView.tsx:13',
+        'workbench/src/canvas/ThoughtEdgeView.tsx:17',
+      ]);
+    },
+  );
+});
+
+test('passes design-edge-svg-fill-none when all edge <path> elements declare explicit fill', () => {
+  withFixture(
+    {
+      'workbench/src/canvas/CustomEdge.tsx': [
+        'export const CustomEdge = ({ d }: { d: string }) => (',
+        '  <g>',
+        '    <path d={d} fill="none" stroke="#71717a" />',
+        '    {/* <path d="commented-out" /> */}',
+        '  </g>',
+        ');',
+      ].join('\n'),
+    },
+    (root) => {
+      const res = scanDesignTokens({ root });
+      assert.equal(res.ok, true, JSON.stringify(res.violations, null, 2));
+    },
+  );
+});
+
+test('enforces runtime Shadow DOM chrome CSS selectors when referencing components exist', () => {
+  withFixture(
+    {
+      'workbench/src/FeedbackLayer.tsx': 'export const Tip = () => <div className="wb-tooltip" />;\n',
+      'workbench/src/canvas/ThoughtEdgeView.tsx': [
+        'export const Edge = ({ d, selected }: { d: string; selected: boolean }) => (',
+        '  <path className={`wb-wire-motion-path${selected ? " is-selected" : ""}`} d={d} fill="none" />',
+        ');',
+      ].join('\n'),
+      'workbench/src/styles/workbench.css': [
+        '/* .wb-tooltip { position: fixed; } */',
+        '.wb-tooltip-arrow { opacity: 1; }',
+        '@media (prefers-reduced-motion: reduce) { .wb-root * { transition: none; } }',
+      ].join('\n'),
+    },
+    (root) => {
+      const res = scanDesignTokens({ root });
+      assert.equal(res.ok, false);
+      const chromeViolations = res.violations
+        .filter((v) => v.rule === 'design-runtime-chrome-css')
+        .map((v) => v.snippet)
+        .sort();
+      assert.deepEqual(chromeViolations, [
+        '.wb-tooltip (referenced in workbench/src/FeedbackLayer.tsx)',
+        '.wb-wire-motion-path (referenced in workbench/src/canvas/ThoughtEdgeView.tsx)',
+      ]);
+    },
+  );
+
+  withFixture(
+    {
+      'workbench/src/FeedbackLayer.tsx': 'export const Tip = () => <div className="wb-tooltip" />;\n',
+      'workbench/src/canvas/ThoughtEdgeView.tsx': [
+        'export const Edge = ({ d }: { d: string }) => (',
+        '  <path className="wb-wire-motion-path" d={d} fill="none" />',
+        ');',
+      ].join('\n'),
+      'workbench/src/styles/workbench.css': [
+        '.wb-tooltip { position: fixed; }',
+        '.wb-wire-motion-path { fill: none; }',
+        '@media (prefers-reduced-motion: reduce) { .wb-root * { transition: none; } }',
+      ].join('\n'),
+    },
+    (root) => {
+      const res = scanDesignTokens({ root });
+      assert.equal(res.ok, true, JSON.stringify(res.violations, null, 2));
+    },
+  );
+});
+
+test('enforces composeShadowStylesheet when main.tsx imports xyflow and workbench CSS together', () => {
+  withFixture(
+    {
+      'workbench/src/main.tsx': [
+        "import xyflowCss from '@xyflow/react/dist/style.css?inline';",
+        "import workbenchCss from './styles/workbench.css?inline';",
+        "import { composeShadowStylesheet, hoistShadowProperties } from './lib/shadow-tailwind.ts';",
+        '// composeShadowStylesheet(xyflowCss, workbenchCss)',
+        'export const css = hoistShadowProperties(`${xyflowCss}\\n${workbenchCss}`);',
+      ].join('\n'),
+    },
+    (root) => {
+      const res = scanDesignTokens({ root });
+      assert.equal(res.ok, false);
+      const layerViolations = res.violations.filter((v) => v.rule === 'design-shadow-vendor-layer');
+      assert.equal(layerViolations.length, 1);
+      assert.equal(layerViolations[0].file, 'workbench/src/main.tsx');
+      assert.equal(layerViolations[0].line, 1);
+    },
+  );
+
+  withFixture(
+    {
+      'workbench/src/main.tsx': [
+        "import xyflowCss from '@xyflow/react/dist/style.css?inline';",
+        "import workbenchCss from './styles/workbench.css?inline';",
+        "import { composeShadowStylesheet, hoistShadowProperties } from './lib/shadow-tailwind.ts';",
+        'export const css = hoistShadowProperties(composeShadowStylesheet(xyflowCss, workbenchCss));',
+      ].join('\n'),
+    },
+    (root) => {
+      const res = scanDesignTokens({ root });
+      assert.equal(res.ok, true, JSON.stringify(res.violations, null, 2));
+    },
+  );
+});
+
 test('real repository passes design-tokens guardrail cleanly', () => {
   const res = scanDesignTokens({ root: REPO_ROOT });
   assert.equal(res.ok, true, JSON.stringify(res.violations, null, 2));

@@ -28,7 +28,7 @@ export interface BranchSendIntent {
   /** Execution path to invoke once upstream sources finish. Defaults to 'branch'. */
   dispatchMode?: BranchDispatchMode;
   /** Native dsh turn options captured when queuing an inline follow-up. */
-  dshOptions?: { preset?: string; model?: string };
+  dshOptions?: { preset?: string; model?: string; reasoningEffort?: string };
 }
 
 export interface CanvasQuestionDraft {

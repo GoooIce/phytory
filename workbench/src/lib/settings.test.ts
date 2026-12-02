@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   AGENT_MODEL_KEY,
   AGENT_PRESET_KEY,
+  AGENT_REASONING_EFFORT_KEY,
   EXECUTION_BUDGET_KEY,
   AGENT_ROLE_KEY,
   LOCALE_KEY,
@@ -11,11 +12,13 @@ import {
   TUTORIAL_KEY,
   DEFAULT_AGENT_MODEL,
   DEFAULT_AGENT_PRESET,
+  DEFAULT_AGENT_REASONING_EFFORT,
   DEFAULT_EXECUTION_BUDGET,
   loadSettings,
   normalizeAgentModel,
   saveAgentModel,
   saveAgentPreset,
+  saveAgentReasoningEffort,
   saveExecutionBudget,
   saveAgentRole,
   saveLocale,
@@ -39,11 +42,12 @@ function reset(): void {
   values.clear();
 }
 
-test('settings default to the harness agent, standard preset, default budget, no role, plain paper', () => {
+test('settings default to the harness agent, standard preset, empty reasoning effort, default budget, no role, plain paper', () => {
   reset();
   assert.deepEqual(loadSettings(), {
     agentModel: DEFAULT_AGENT_MODEL,
     agentPreset: DEFAULT_AGENT_PRESET,
+    agentReasoningEffort: DEFAULT_AGENT_REASONING_EFFORT,
     executionBudget: DEFAULT_EXECUTION_BUDGET,
     agentRole: null,
     presentation: false,
@@ -53,10 +57,11 @@ test('settings default to the harness agent, standard preset, default budget, no
   });
 });
 
-test('model, preset, budget, role, paper, presentation and tutorial round-trip', () => {
+test('model, preset, reasoning effort, budget, role, paper, presentation and tutorial round-trip', () => {
   reset();
   saveAgentModel('harness/agent/test');
   saveAgentPreset('research');
+  saveAgentReasoningEffort('high');
   saveExecutionBudget({ maxCalls: 10, deadlineMs: 60_000 });
   const role = { id: 'reviewer', name: '审稿人', prompt: '严格审稿' };
   saveAgentRole(role);
@@ -67,6 +72,7 @@ test('model, preset, budget, role, paper, presentation and tutorial round-trip',
   assert.deepEqual(loadSettings(), {
     agentModel: 'harness/agent/test',
     agentPreset: 'research',
+    agentReasoningEffort: 'high',
     executionBudget: { maxCalls: 10, deadlineMs: 60_000 },
     agentRole: role,
     presentation: true,
@@ -74,9 +80,12 @@ test('model, preset, budget, role, paper, presentation and tutorial round-trip',
     paper: 'grid',
     locale: 'en',
   });
+  saveAgentReasoningEffort('');
   saveAgentRole(null);
   savePresentation(false);
   saveTutorialDone(false);
+  assert.equal(loadSettings().agentReasoningEffort, '');
+  assert.equal(values.has(AGENT_REASONING_EFFORT_KEY), false);
   assert.equal(loadSettings().agentRole, null);
   assert.equal(loadSettings().presentation, false);
   assert.equal(loadSettings().tutorialDone, false);
@@ -101,15 +110,36 @@ test('a role missing name or prompt is rejected', () => {
   assert.equal(loadSettings().agentRole, null);
 });
 
-test('native chat rejects non-harness model ids', () => {
+test('native chat accepts harness and dsh provider::model catalog ids and rejects bare non-harness ids', () => {
   assert.equal(normalizeAgentModel('harness/agent'), 'harness/agent');
   assert.equal(normalizeAgentModel('harness/agent/test'), 'harness/agent/test');
+  assert.equal(
+    normalizeAgentModel('deepseek-account::deepseek-chat'),
+    'harness/agent/deepseek-account/deepseek-chat',
+  );
+  assert.equal(
+    normalizeAgentModel('  magpie :: auto/deepseek-v4.1-flash  '),
+    'harness/agent/magpie/auto/deepseek-v4.1-flash',
+  );
+  assert.equal(normalizeAgentModel('::deepseek-chat'), DEFAULT_AGENT_MODEL);
+  assert.equal(normalizeAgentModel('deepseek-account::'), DEFAULT_AGENT_MODEL);
+  assert.equal(normalizeAgentModel('openai/gpt-4o'), DEFAULT_AGENT_MODEL);
   assert.equal(normalizeAgentModel('openrouter/anthropic/claude'), DEFAULT_AGENT_MODEL);
   assert.equal(normalizeAgentModel(''), DEFAULT_AGENT_MODEL);
 });
 
 test('the settings keys stay namespaced and never hold credentials', () => {
-  for (const key of [AGENT_MODEL_KEY, AGENT_PRESET_KEY, EXECUTION_BUDGET_KEY, AGENT_ROLE_KEY, PAPER_KEY, PRESENTATION_KEY, TUTORIAL_KEY, LOCALE_KEY]) {
+  for (const key of [
+    AGENT_MODEL_KEY,
+    AGENT_PRESET_KEY,
+    AGENT_REASONING_EFFORT_KEY,
+    EXECUTION_BUDGET_KEY,
+    AGENT_ROLE_KEY,
+    PAPER_KEY,
+    PRESENTATION_KEY,
+    TUTORIAL_KEY,
+    LOCALE_KEY,
+  ]) {
     assert.match(key, /^thoughtdag\.workbench\./);
   }
 });

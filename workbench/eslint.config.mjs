@@ -34,7 +34,7 @@ export default [
       ...coreSafetyRules,
       'react-hooks/rules-of-hooks': 'error',
       'react-hooks/exhaustive-deps': 'error',
-      'react-hooks/refs': 'warn',
+      'react-hooks/refs': 'error',
     },
   },
   {

@@ -1023,7 +1023,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
               open={fullscreen}
               title={`${badgeLabel} · ${displayTitle}`}
               root={fullscreenRoot}
-              returnFocusTo={fullscreenBtnRef.current}
+              returnFocusTo={fullscreenBtnRef}
               onClose={() => setFullscreen(false)}
             >
               {isChartExcerpt ? (

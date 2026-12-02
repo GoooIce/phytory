@@ -8,6 +8,7 @@ import {
 const WORKSPACE_PREFIX = 'phytory.canvas-workspace.v1:';
 const DEFAULT_WORKSPACE_KEY = 'phytory.default-workspace.v1';
 const ONBOARDING_DISMISSED_KEY = 'phytory.workspace-onboarding-dismissed.v1';
+export const UNBOUND_WORKSPACE_SENTINEL = '__unbound__';
 const STATE_API_PATH = WORKBENCH_STATE_PATHS.workspaceBindings;
 const ONBOARDING_API_PATH = WORKBENCH_STATE_PATHS.workspaceOnboarding;
 const DIRECTORY_API_PATH = WORKBENCH_STATE_PATHS.workspaceDirectory;
@@ -336,48 +337,103 @@ export async function hydrateCanvasWorkspaceBindingsFromHost(): Promise<Record<s
   }
 }
 
-/** Only a researcher's explicit selection is remembered for a canvas. */
-export function rememberCanvasWorkspace(projectId: string, workspaceId: string): void {
-  if (!projectId) throw new Error('缺少画布身份');
-  if (workspaceId) globalThis.localStorage.setItem(key(projectId), workspaceId);
-  else globalThis.localStorage.removeItem(key(projectId));
-  syncWorkspaceBindingsToHost(projectId, workspaceId);
-  if (typeof globalThis.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-    globalThis.dispatchEvent(new CustomEvent('wb-workspace-bound', { detail: { projectId, workspaceId } }));
+export type CanvasWorkspaceBindingSource = 'node' | 'canvas' | 'default' | 'explicit-unbound' | 'none';
+
+export interface ResolvedCanvasWorkspaceBinding {
+  workspaceId: string | undefined;
+  source: CanvasWorkspaceBindingSource;
+  explicitlyUnbound: boolean;
+}
+
+function readRememberedCanvasWorkspaceRaw(projectId: string): string | null {
+  if (!projectId) return null;
+  try {
+    const raw = globalThis.localStorage?.getItem(key(projectId));
+    return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : null;
+  } catch {
+    return null;
   }
 }
 
-export function inheritedCanvasWorkspace(projectId: string, sourceIds: string[], nodes: WorkbenchNode[]): string | undefined {
+export function isExplicitlyUnboundCanvasWorkspace(projectId: string): boolean {
+  return readRememberedCanvasWorkspaceRaw(projectId) === UNBOUND_WORKSPACE_SENTINEL;
+}
+
+/** Only a researcher's explicit selection is remembered for a canvas. */
+export function rememberCanvasWorkspace(projectId: string, workspaceId: string): void {
+  if (!projectId) throw new Error('缺少画布身份');
+  const trimmed = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+  const stored = trimmed && trimmed !== UNBOUND_WORKSPACE_SENTINEL ? trimmed : UNBOUND_WORKSPACE_SENTINEL;
+  const publicWorkspaceId = stored === UNBOUND_WORKSPACE_SENTINEL ? '' : stored;
+  globalThis.localStorage.setItem(key(projectId), stored);
+  syncWorkspaceBindingsToHost(projectId, stored);
+  if (typeof globalThis.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+    globalThis.dispatchEvent(new CustomEvent('wb-workspace-bound', {
+      detail: { projectId, workspaceId: publicWorkspaceId },
+    }));
+  }
+}
+
+export function resolveCanvasWorkspaceBinding(
+  projectId: string,
+  sourceIds: string[] = [],
+  nodes: WorkbenchNode[] = [],
+): ResolvedCanvasWorkspaceBinding {
   const source = nodes.find(node => node.id === sourceIds[0]);
   const owner = source?.data.canvasAnswer ? nodes.find(node => node.id === source.data.canvasAnswer?.requestNodeId) : source;
   const explicit = owner?.data.questionDraft?.workspaceId;
-  if (typeof explicit === 'string' && explicit) return explicit;
+  if (typeof explicit === 'string' && explicit && explicit !== UNBOUND_WORKSPACE_SENTINEL) {
+    return { workspaceId: explicit, source: 'node', explicitlyUnbound: false };
+  }
   const snapshot = owner?.data.researchSendSnapshot as { convention?: { workspaceId?: unknown } } | undefined;
-  if (typeof snapshot?.convention?.workspaceId === 'string' && snapshot.convention.workspaceId) return snapshot.convention.workspaceId;
+  if (
+    typeof snapshot?.convention?.workspaceId === 'string'
+    && snapshot.convention.workspaceId
+    && snapshot.convention.workspaceId !== UNBOUND_WORKSPACE_SENTINEL
+  ) {
+    return { workspaceId: snapshot.convention.workspaceId, source: 'node', explicitlyUnbound: false };
+  }
   const sessionId = source?.data.canvasAnswer?.sessionId ?? source?.data.importSessionId ?? owner?.data.canvasExecution?.sessionId;
   if (sessionId && typeof window !== 'undefined') {
     try {
       const matches = window.__dshThoughtDagHost?.researchMaterials?.listWorkspaces().filter(item => item.sessionIds.includes(sessionId));
-      if (matches?.length === 1) return matches[0].workspaceId;
+      if (matches?.length === 1) {
+        return { workspaceId: matches[0].workspaceId, source: 'node', explicitlyUnbound: false };
+      }
     } catch { /* no authoritative source mapping; try the explicit canvas choice */ }
   }
-  try {
-    const remembered = globalThis.localStorage?.getItem(key(projectId)) || undefined;
-    if (remembered) return remembered;
-  } catch { /* ignore */ }
+  const remembered = readRememberedCanvasWorkspaceRaw(projectId);
+  if (remembered === UNBOUND_WORKSPACE_SENTINEL) {
+    return { workspaceId: undefined, source: 'explicit-unbound', explicitlyUnbound: true };
+  }
+  if (remembered) {
+    return { workspaceId: remembered, source: 'canvas', explicitlyUnbound: false };
+  }
   const fallbackDefault = getDefaultWorkspaceId();
-  if (!fallbackDefault) return undefined;
+  if (!fallbackDefault) {
+    return { workspaceId: undefined, source: 'none', explicitlyUnbound: false };
+  }
   if (typeof window !== 'undefined') {
     try {
       const state = window.__dshThoughtDagHost?.researchMaterials?.getWorkspacesState?.();
       if (state?.phase === 'ready') {
-        return state.items.some(item => item.workspaceId === fallbackDefault) ? fallbackDefault : undefined;
+        const available = state.items.some(item => item.workspaceId === fallbackDefault);
+        return available
+          ? { workspaceId: fallbackDefault, source: 'default', explicitlyUnbound: false }
+          : { workspaceId: undefined, source: 'none', explicitlyUnbound: false };
       }
       const listed = window.__dshThoughtDagHost?.researchMaterials?.listWorkspaces?.();
       if (Array.isArray(listed)) {
-        return listed.some(item => item.workspaceId === fallbackDefault) ? fallbackDefault : undefined;
+        const available = listed.some(item => item.workspaceId === fallbackDefault);
+        return available
+          ? { workspaceId: fallbackDefault, source: 'default', explicitlyUnbound: false }
+          : { workspaceId: undefined, source: 'none', explicitlyUnbound: false };
       }
     } catch { /* host list not ready yet; still allow default id */ }
   }
-  return fallbackDefault;
+  return { workspaceId: fallbackDefault, source: 'default', explicitlyUnbound: false };
+}
+
+export function inheritedCanvasWorkspace(projectId: string, sourceIds: string[], nodes: WorkbenchNode[]): string | undefined {
+  return resolveCanvasWorkspaceBinding(projectId, sourceIds, nodes).workspaceId;
 }

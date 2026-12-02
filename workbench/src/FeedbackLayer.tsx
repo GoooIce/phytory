@@ -208,26 +208,67 @@ export function FeedbackLayer() {
     const show = (event: Event) => {
       const element = event.target instanceof Element ? event.target.closest('[data-tooltip]') as HTMLElement | null : null;
       if (element === null) return;
+      if (element.getAttribute('aria-expanded') === 'true') {
+        setTip(null);
+        return;
+      }
+      if (event.type === 'focusin' && typeof element.matches === 'function') {
+        try {
+          if (!element.matches(':focus-visible')) return;
+        } catch { /* fallback for environments without :focus-visible */ }
+      }
+      const text = (element.getAttribute('data-tooltip') ?? element.getAttribute('aria-label') ?? '').trim();
+      if (!text) {
+        setTip(null);
+        return;
+      }
       const rect = element.getBoundingClientRect();
-      setTip({
-        text: element.getAttribute('data-tooltip') ?? element.getAttribute('aria-label') ?? '',
-        left: Math.max(8, Math.min(window.innerWidth - 8, rect.left + rect.width / 2)),
-        top: rect.bottom + 6,
-      });
+      let estimatedWidth = 18;
+      for (const ch of text) {
+        estimatedWidth += ch.charCodeAt(0) > 255 ? 11.5 : 6.5;
+      }
+      const maxHalfWidth = Math.max(8, window.innerWidth / 2 - 8);
+      const halfWidth = Math.min(maxHalfWidth, Math.ceil(estimatedWidth / 2));
+      const minLeft = halfWidth + 8;
+      const maxLeft = Math.max(minLeft, window.innerWidth - halfWidth - 8);
+      const left = Math.max(minLeft, Math.min(maxLeft, rect.left + rect.width / 2));
+      const top = rect.bottom + 36 > window.innerHeight
+        ? Math.max(8, rect.top - 34)
+        : rect.bottom + 6;
+      setTip({ text, left, top });
     };
     const hide = (event: Event) => {
       const element = event.target instanceof Element ? event.target.closest('[data-tooltip]') : null;
-      if (element !== null) setTip(null);
+      if (element === null) return;
+      const related = 'relatedTarget' in event ? (event as MouseEvent | FocusEvent).relatedTarget : null;
+      if (related instanceof Node && element.contains(related)) return;
+      setTip(null);
+    };
+    const clear = () => setTip(null);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setTip(null);
     };
     target.addEventListener('focusin', show);
     target.addEventListener('focusout', hide);
     target.addEventListener('pointerover', show);
     target.addEventListener('pointerout', hide);
+    target.addEventListener('pointerdown', clear, true);
+    target.addEventListener('click', clear, true);
+    target.addEventListener('scroll', clear, true);
+    window.addEventListener('scroll', clear, true);
+    window.addEventListener('wheel', clear, { passive: true });
+    window.addEventListener('keydown', onKeyDown, true);
     return () => {
       target.removeEventListener('focusin', show);
       target.removeEventListener('focusout', hide);
       target.removeEventListener('pointerover', show);
       target.removeEventListener('pointerout', hide);
+      target.removeEventListener('pointerdown', clear, true);
+      target.removeEventListener('click', clear, true);
+      target.removeEventListener('scroll', clear, true);
+      window.removeEventListener('scroll', clear, true);
+      window.removeEventListener('wheel', clear);
+      window.removeEventListener('keydown', onKeyDown, true);
     };
   }, []);
 
