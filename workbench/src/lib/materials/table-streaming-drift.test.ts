@@ -99,7 +99,7 @@ test('Slice 1: CSV bounded-prefix streaming sampling avoids file.text(), prevent
   const realFile = new File([fullBytes], 'large-traits.csv', { type: 'text/csv' });
 
   const guardedFile = new Proxy(realFile, {
-    get(target, prop, receiver) {
+    get(target, prop) {
       if (prop === 'text') {
         return () => {
           throw new Error('must not call file.text() on CSV/TSV');
@@ -110,7 +110,8 @@ test('Slice 1: CSV bounded-prefix streaming sampling avoids file.text(), prevent
           throw new Error('must not call full-file file.arrayBuffer() on CSV/TSV');
         };
       }
-      const val = Reflect.get(target, prop, receiver);
+      // Bind getter receiver to `target` so Node 22's private `#name` field on `File` does not throw TypeError.
+      const val = Reflect.get(target, prop, target);
       return typeof val === 'function' ? val.bind(target) : val;
     },
   });
