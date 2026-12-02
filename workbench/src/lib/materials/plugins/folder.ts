@@ -16,6 +16,7 @@ import { renderRegisteredMaterialPreview } from '../view-registry.ts';
 import { formatByteSize, resolveNodeWorkspacePath } from '../workspace-match.ts';
 import { detectDatabaseFormat, formatDatabaseReferenceSummary } from './database.ts';
 import { formatModel3dReferenceSummary } from './model3d.ts';
+import { formatPageRangesSummary } from '../page-ranges.ts';
 import { formatFrozenColumnLabels, freezeTableCitation } from './table.ts';
 
 export function readFolderEntries(node: WorkbenchNode): MaterialEntry[] {
@@ -136,6 +137,17 @@ function collectSelectedFolderEntryLines(
         detectDatabaseFormat(entry.name, entry.mimeType),
       );
       lines.push(`已选子文件引用：${childMention}（${dbMeta}）`);
+    } else if (entry.kind === 'pdf' && entry.structuralRange?.pageRanges?.length) {
+      const rangeLabel = formatPageRangesSummary(entry.structuralRange.pageRanges);
+      if (!rangeLabel) continue;
+      const childPath = resolveNodeWorkspacePath(node, entry.path, entry);
+      const childMention = formatDshFileMention(childPath.resolvedPath, false);
+      const pdfParts = [
+        `PDF，${formatByteSize(entry.size)}`,
+        ...(typeof entry.pageCount === 'number' && entry.pageCount > 0 ? [`共 ${entry.pageCount} 页`] : []),
+        `已选页范围：${rangeLabel}`,
+      ];
+      lines.push(`已选子文件引用：${childMention}（${pdfParts.join('，')}）`);
     }
   }
   return lines;
@@ -214,6 +226,14 @@ export const folderMaterialPlugin: MaterialPlugin = {
           context.activeEntry.dbSelections,
           detectDatabaseFormat(context.activeEntry.name, context.activeEntry.mimeType),
         );
+      } else if (context.activeEntry.kind === 'pdf') {
+        const rangeLabel = formatPageRangesSummary(context.activeEntry.structuralRange?.pageRanges);
+        const pdfParts = [
+          baseChildMeta,
+          ...(typeof context.activeEntry.pageCount === 'number' && context.activeEntry.pageCount > 0 ? [`共 ${context.activeEntry.pageCount} 页`] : []),
+          ...(rangeLabel ? [`已选页范围：${rangeLabel}`] : []),
+        ];
+        childMeta = pdfParts.join('，');
       } else if ((context.activeEntry.kind === 'table' || context.activeEntry.kind === 'excel') && context.activeEntry.legacyFormat !== 'xls') {
         if (frozen) {
           childMeta = formatFolderTableSelectionsMeta(node.id, context.activeEntry, frozen)[0] ?? baseChildMeta;

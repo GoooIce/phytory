@@ -1,6 +1,8 @@
+import type { CanvasMaterialPreview } from '../../canvas-material-import.ts';
 import type { WorkbenchNode } from '../../model.ts';
 import { readLocalPdfReference } from '../../research-pdf.ts';
 import { formatDshFileMention } from '../mention.ts';
+import { formatPageRangesSummary } from '../page-ranges.ts';
 import type {
   MaterialCandidate,
   MaterialFormattedReference,
@@ -40,13 +42,23 @@ export const legacyPdfMaterialPlugin: MaterialPlugin = {
 
   formatReference(node: WorkbenchNode, context: MaterialReferenceContext): MaterialFormattedReference {
     const pdf = readLocalPdfReference(node.data.researchFile);
-    const name = context.activeEntry?.name ?? pdf?.name ?? node.data.attachmentNames[0] ?? 'document.pdf';
-    const size = context.activeEntry?.size ?? pdf?.size;
-    const { resolvedPath, status } = resolveNodeWorkspacePath(node, name, context.activeEntry);
-    const sizeNote = typeof size === 'number' ? `，${formatByteSize(size)}` : '';
+    const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;
+    const entry = context.activeEntry;
+    const name = entry?.name ?? pdf?.name ?? preview?.title ?? node.data.attachmentNames[0] ?? 'document.pdf';
+    const size = entry?.size ?? pdf?.size ?? preview?.size;
+    const pageCount = entry?.pageCount ?? (!entry ? (node.data.pageCount ?? preview?.pageCount) : undefined);
+    const pageRanges = entry ? entry.structuralRange?.pageRanges : node.data.structuralRange?.pageRanges;
+    const pageRangesSummary = formatPageRangesSummary(pageRanges);
+    const { resolvedPath, status } = resolveNodeWorkspacePath(node, name, entry);
+    const parts = [
+      `PDF ${name}`,
+      ...(typeof size === 'number' ? [formatByteSize(size)] : []),
+      ...(typeof pageCount === 'number' && pageCount > 0 ? [`共 ${pageCount} 页`] : []),
+      ...(pageRangesSummary ? [`已选页范围：${pageRangesSummary}`] : []),
+    ];
     return {
       mention: formatDshFileMention(resolvedPath, false),
-      summary: `[PDF ${name}${sizeNote}]`,
+      summary: `[${parts.join('，')}]`,
       isDirectory: false,
       resolvedPath,
       status,

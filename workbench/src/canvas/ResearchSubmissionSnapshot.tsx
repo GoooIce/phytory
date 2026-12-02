@@ -1,5 +1,6 @@
 import { Fragment, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { inheritedCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
 import { formatFrozenColumnLabels } from '../lib/materials/plugins/table.ts';
 import type { FrozenTableCitation } from '../lib/materials/types.ts';
 import { readLocalPdfReference } from '../lib/research-pdf.ts';
@@ -167,10 +168,15 @@ export function ResearchSubmissionSnapshotView({ value }: { value: unknown }) {
         return null;
       })}
       {view && (() => {
-        const reference = readLocalPdfReference(nodes.find(node => node.id === view.sourceId)?.data.researchFile);
+        const sourceNode = nodes.find(node => node.id === view.sourceId);
+        const reference = readLocalPdfReference(sourceNode?.data.researchFile);
+        const projectId = useWorkbench.getState().projectId;
+        const workspaceId = projectId ? inheritedCanvasWorkspace(projectId, [], nodes) : undefined;
         return reference ? createPortal(
           <ResearchPdfViewer
             sourceId={view.sourceId}
+            node={sourceNode}
+            workspaceId={workspaceId}
             reference={reference}
             close={() => setView(null)}
             prior={{ filename: view.filename, page: view.page, fileVersion: view.fileVersion, image: view.image, rect: view.rect }}
