@@ -263,8 +263,8 @@ export function WorkspaceBindingChip() {
 
           <p className="wb-workspace-popover-desc">
             {isEn
-              ? 'Applies only to this canvas’s @path material references, work-item source of truth, and new session working directory.'
-              : '仅作用于当前画布的 @path 材料引用、工作项真源与新建会话目录。'}
+              ? 'Applies only to this canvas’s @path reference sources, work-item source of truth, and new session working directory.'
+              : '仅作用于当前画布的 @path 引用资料、工作项真源与新建会话目录。'}
           </p>
 
           <label className="wb-workspace-popover-field">

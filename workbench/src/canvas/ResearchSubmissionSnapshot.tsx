@@ -84,7 +84,7 @@ export function ResearchSubmissionSnapshotView({ value }: { value: unknown }) {
   if (snapshot.version !== 1 || !Array.isArray(snapshot.materials)) return null;
   return (
     <details className="nodrag nopan" data-research-submission-snapshot="">
-      <summary>查看本次请求的材料与约定</summary>
+      <summary>查看本次请求的引用资料与约定</summary>
       {snapshot.convention ? (
         <div>
           <strong>工作区约定 · 第 {snapshot.convention.version} 版</strong>

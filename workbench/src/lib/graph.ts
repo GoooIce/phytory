@@ -309,7 +309,7 @@ export function connectionProblem(
     }
   }
   // Material feeds context; nothing flows into it.
-  if (isContentKind(targetNode.data.kind)) return '材料只能提供上下文，不能作为接入目标';
+  if (isContentKind(targetNode.data.kind)) return '引用资料只能提供上下文，不能作为接入目标';
   if (edges.some((edge) => edge.source === source && edge.target === target && edge.data.isCrossLink !== true)) return '这两个节点已经连接';
   // A structural edge may not create a cycle.
   if (descendantIds(target, edges).includes(source)) return '这条连线会形成循环';

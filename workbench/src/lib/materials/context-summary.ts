@@ -127,7 +127,7 @@ export function summarizeMaterialContext(input: MaterialContextSummaryInput): Ma
   } else if (description) {
     caption = input.hasHistory ? `沿用上文，新增 ${description}` : `新增 ${description}`;
   } else {
-    caption = input.hasHistory ? '沿用上文' : '可拖入参考材料';
+    caption = input.hasHistory ? '沿用上文' : '可拖入引用资料';
   }
 
   return { counts, total, description, caption };

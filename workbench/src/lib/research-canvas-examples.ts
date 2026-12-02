@@ -104,7 +104,7 @@ export function installResearchCanvasExample(
   const state = writableCanvas();
   const sourceNodeIds = [...new Set(options.sourceNodeIds ?? [])];
   if (sourceNodeIds.some((sourceId) => !state.nodes.some((node) => node.id === sourceId && !node.data.archived))) {
-    throw new Error('所选材料已不可用，请重新选择');
+    throw new Error('所选引用资料或节点已不可用，请重新选择');
   }
   if (id === 'excerpt-derivation') {
     const suffix = crypto.randomUUID().slice(0, 8);

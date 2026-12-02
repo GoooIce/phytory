@@ -892,7 +892,7 @@ window.__ModuleLoader__.load({
                   }
                 }
                 if (Array.isArray(materials) && materials.length > 0) {
-                  throw new Error('画布材料统一通过 @path 引用发送，不支持文件上传或 base64 图片附件')
+                  throw new Error('画布引用资料统一通过 @path 引用发送，不支持文件上传或 base64 图片附件')
                 }
                 const submission = session.beginSubmission({ text, mode: 'queue', attachments: [] })
                 try { await beforePrompt(submission.requestId) } catch (error) { submission.abandon(); throw error }

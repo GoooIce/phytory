@@ -266,7 +266,7 @@ export function excerptPdfImage(projectId: string, sourceNodeId: string, capture
   const rect = capture.rect;
   if (!state.ready || state.readOnly || state.switchingProject || state.projectRecovery !== null
     || state.source !== 'project' || state.projectId !== projectId || source?.data.kind !== 'file') {
-    throw new Error('请先打开可编辑的原画布和 PDF 材料');
+    throw new Error('请先打开可编辑的原画布和 PDF 引用资料');
   }
   if (!capture.filename || !capture.fileVersion || !Number.isSafeInteger(capture.page) || capture.page < 1
     || !capture.image.startsWith('data:image/png;base64,')

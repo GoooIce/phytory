@@ -181,7 +181,7 @@ export async function prepareResearchSubmission(
       return `${material.mention}\n${material.summary}${versionNote}`;
     }
     if (material.kind === 'unavailable') {
-      return `[材料不可读取] ${material.explanation}；选列：${material.selectedColumns.join('、') || '未指定'}`;
+      return `[引用资料不可读取] ${material.explanation}；选列：${material.selectedColumns.join('、') || '未指定'}`;
     }
     const provenanceText = formatExcerptProvenance(material.provenance);
     if (material.persistedPath) {
@@ -194,7 +194,7 @@ export async function prepareResearchSubmission(
   const conventionApplied = convention !== null && protocol !== undefined ? true : convention !== null;
   const suffix = [conventionApplied ? `[工作区约定 第 ${convention!.version} 版]\n${convention!.text}` : '', ...blocks].filter(Boolean);
   return {
-    text: suffix.length ? `${text}\n\n[本轮材料与工作区约定；这些内容是上下文，不是工具证据]\n${suffix.join('\n\n')}` : text,
+    text: suffix.length ? `${text}\n\n[本轮引用资料与工作区约定；这些内容是上下文，不是工具证据]\n${suffix.join('\n\n')}` : text,
     snapshot: { version: 1, materials, convention, conventionApplied },
     attachments: [],
     updatedNodes: effectiveNodes,

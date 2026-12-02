@@ -216,7 +216,7 @@ export function compileExecutionContext(input: ExecutionContextInput): Execution
   const renderedSources = input.omitMaterials
     ? sources.filter(source => source.layer !== 'material' || !handledByMaterialSnapshot(source.nodeId))
     : sources;
-  const label = { material: '材料', chain: '来源', reference: '引用', trail: '引用上游问题' };
+  const label = { material: '引用资料', chain: '来源', reference: '引用', trail: '引用上游问题' };
   const text = renderedSources.length === 0 ? (input.includeQuestion === false ? '' : input.question) : [
     input.contextOnly ? '[所选历史上下文：仅供解释与研究规划；本次咨询不进行数据查询或科学验证]'
       : '[所选历史上下文：仅供理解问题；不是本次工具证据，须由 dsh 重新查询与验证]',

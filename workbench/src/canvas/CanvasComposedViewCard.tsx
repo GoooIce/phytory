@@ -47,7 +47,7 @@ const names = { criterion: 'ViewCriterion', quote: 'ViewQuote', reading: 'ViewRe
   source: 'ViewSource', figure: 'ViewFigure', status: 'ViewStatus', preset: 'ViewPreset',
   summary: 'ViewSummary', table: 'ViewTable', chart: 'ViewChart', checklist: 'ViewChecklist', delivery_brief: 'ViewDeliveryBrief', extension: 'ViewExtension' } as Record<string, string>;
 const labels = { criterion: '判据原文', quote: '引用原文', reading: '配对读数', answer: '已接收回答',
-  source: '材料出处', figure: '科学图形', status: '执行状态', preset: '完整研究组件',
+  source: '引用出处', figure: '科学图形', status: '执行状态', preset: '完整研究组件',
   summary: '摘要', table: '表格', chart: '图表', checklist: '清单', delivery_brief: '交付证据摘要', extension: '扩展块' } as Record<string, string>;
 const presetLabels = { ResearchScope: '研究范围', ResearchProgress: '研究进度', EvidenceLocator: '出处和产物',
   ResearchFigure: '科学图形', ResearchQuestions: '建议下一问', EvidenceSpecimen: '完整证据卡', InvestigationPreview: '完整调查详情' } as const;
@@ -78,8 +78,8 @@ function MaterialSource({ component, material }: Slot) {
     if (!state.nodes.some(node => node.id === id && !node.data.archived)) return;
     state.focusNode(id, { savedEvidence: id === nodeId && Boolean(material.record) });
   }
-  return <nav className="wb-composed-sources" aria-label="当前材料出处">
-    {nodeId && allows(component, 'source') && <button type="button" className="wb-source-link" data-view-source-node={nodeId} onClick={() => open(nodeId)}>查看原材料</button>}
+  return <nav className="wb-composed-sources" aria-label="当前引用出处">
+    {nodeId && allows(component, 'source') && <button type="button" className="wb-source-link" data-view-source-node={nodeId} onClick={() => open(nodeId)}>查看原出处</button>}
     {requestNodeId && requestNodeId !== nodeId && allows(component, 'source') && <button type="button" className="wb-source-link"
       data-view-source-request={requestNodeId} onClick={() => open(requestNodeId)}>查看原请求</button>}
     {material.quote && <small>{material.quote.attribution}</small>}
@@ -386,7 +386,7 @@ function SlotReading({ slot }: { slot: Slot }) {
     <h3>{label}</h3>
     <MaterialReading slot={slot} />
     {slot.material.quote && !['quote', 'criterion'].includes(slot.component.kind) && slot.component.actions?.includes('quote')
-      ? <details data-view-material-quote=""><summary>引用当前材料原文</summary>
+      ? <details data-view-material-quote=""><summary>引用当前来源原文</summary>
         <QuoteReading slot={slot} ownerKey={JSON.stringify([owner.view.projectId, owner.receipt.callId, slot.component.id, 'quote-action'])} />
       </details> : null}
     {slot.material.history?.length ? <details data-view-quote-history=""><summary>历史预测原文（{slot.material.history.length}）</summary>
@@ -460,7 +460,7 @@ function ComposedSurface({ view, receipt }: { view: SavedCanvasView; receipt: Ca
         }])) } });
       return { processor: nextProcessor, surface: nextProcessor.getSurface(surfaceId) ?? null, issue: '' };
     } catch {
-      return { processor: nextProcessor, surface: null, issue: '组合视图已回退为可读摘要，可从原请求查阅材料。' };
+      return { processor: nextProcessor, surface: null, issue: '组合视图已回退为可读摘要，可从原请求查阅来源。' };
     }
   }, [components, nodes, view, receipt]);
   useEffect(() => () => {

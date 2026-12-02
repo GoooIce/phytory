@@ -34,14 +34,14 @@ export function createCanvasComparisonReference(nodes: WorkbenchNode[], projectI
   const run = request?.data.canvasExecution, record = node?.data.record;
   if (!origin || !request || !run || !record || !run.sessionId || !run.requestId || !run.userMessageId
     || !Number.isSafeInteger(run.turn) || !Number.isSafeInteger(run.turnSeq)) {
-    throw new Error('无法核对原材料的项目、请求和执行尝试。');
+    throw new Error('无法核对原来源的项目、请求和执行尝试。');
   }
   if ([record.turn, record.provenance.turn].some(turn => turn != null && turn !== run.turn)) {
-    throw new Error('原材料的回合身份与执行尝试不符。');
+    throw new Error('原来源的回合身份与执行尝试不符。');
   }
   if (['evidence_bundle', 'entity_relations'].includes(record.kind)
     && !evidenceAnatomy(normalizeEvidenceRecord({ ...record, stats: undefined })).acceptedReading) {
-    throw new Error('原材料与已接收的科学记录无法核对。');
+    throw new Error('原来源与已接收的科学记录无法核对。');
   }
   const digest = sha256(new TextEncoder().encode(canonicalJson(record)));
   return { version: 1, projectId, nodeId, requestNodeId: request.id, recordId: record.id,
@@ -69,7 +69,7 @@ export function resolveCanvasComparison(nodes: WorkbenchNode[], projectId: strin
     // Compare the entire pin, including accepted record contents. An ID reused
     // for another pair, version or attempt cannot silently replace this material.
     if (canonicalJson(current) !== canonicalJson(value)) return { reference: value,
-      issue: '对照材料的记录版本、配对或执行尝试已变化；请返回原来源核对后重新加入。' };
+      issue: '对照来源的记录版本、配对或执行尝试已变化；请返回原来源核对后重新加入。' };
     const record = normalizeEvidenceRecord({ ...uniqueCanvasViewNode(nodes, value.nodeId)!.data.record!, stats: undefined });
     const text = evidenceAnatomy(record).acceptedReading?.narration;
     return { reference: value, material: { nodeId: value.nodeId, requestNodeId: value.requestNodeId, record,
@@ -115,7 +115,7 @@ export function changeCanvasViewComparisons(graph: WorkbenchGraph, nodeId: strin
     const resolved = resolveCanvasComparison(graph.nodes, view.projectId, reference);
     if (resolved.issue) throw new Error(resolved.issue);
     if (saved.items.some(item => canonicalJson(item) === canonicalJson(reference))) return graph;
-    if (saved.items.length >= 64) throw new Error('本视图已有 64 项对照，请先移除部分材料。');
+    if (saved.items.length >= 64) throw new Error('本视图已有 64 项对照，请先移除部分来源。');
   }
   const items = saved.items.filter(item => action === 'add'
     ? !referenceShape(item) || item.nodeId !== reference.nodeId
@@ -165,14 +165,14 @@ export function prepareCanvasComparisonDraft(graph: WorkbenchGraph, nodeId: stri
   selected: readonly CanvasComparisonReference[], readOnly = false) {
   if (readOnly) throw new Error('只读画布不能起草研究问题。');
   const { view } = currentComparisonView(graph, nodeId, expected);
-  if (!selected.length) throw new Error('请明确选择本次执行的原材料节点。');
+  if (!selected.length) throw new Error('请明确选择本次执行的原来源节点。');
   const available = canvasViewComparisonMaterials(graph.nodes, view).items;
   const sourceNodeIds: string[] = [];
   for (const reference of selected) {
     const resolved = resolveCanvasComparison(graph.nodes, view.projectId, reference);
     if (resolved.issue) throw new Error(resolved.issue);
     if (!available.some(item => !item.issue && item.reference && canonicalJson(item.reference) === canonicalJson(reference))) {
-      throw new Error('所选原材料已不在当前视图中，请重新核对。');
+      throw new Error('所选原来源已不在当前视图中，请重新核对。');
     }
     if (!sourceNodeIds.includes(reference.nodeId)) sourceNodeIds.push(reference.nodeId);
   }

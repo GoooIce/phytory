@@ -217,7 +217,7 @@ test('summarizeMaterialContext emits categorized Chinese counts, used/next capti
   );
   assert.equal(
     summarizeMaterialContext({ scope: 'next', sourceIds: [], nodes: graph.nodes, hasHistory: false }).caption,
-    '可拖入参考材料',
+    '可拖入引用资料',
   );
 
   const markedEdges = markUsedReferenceEdges(graph.edges, graph.nodes, 'q2', ['q1', 'c1', 't1'], 'q1');

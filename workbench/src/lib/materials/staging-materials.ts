@@ -104,7 +104,7 @@ export async function saveStagingMaterial(input: StagingMaterialInput): Promise<
   const id = input.id.trim();
   const projectId = input.projectId.trim();
   if (!id || !projectId) {
-    throw new Error('暂存摘录缺少 id 或 projectId');
+    throw new Error('暂存资料摘录缺少 id 或 projectId');
   }
   const hostKind = toHostKind(input.kind);
   const clientKind: 'text' | 'image' = hostKind === 'png' ? 'image' : 'text';
@@ -129,7 +129,7 @@ export async function saveStagingMaterial(input: StagingMaterialInput): Promise<
     body: JSON.stringify(body),
   });
   if (!response.ok) {
-    throw new Error(`保存暂存摘录失败（HTTP ${response.status}）`);
+    throw new Error(`保存暂存资料摘录失败（HTTP ${response.status}）`);
   }
   const decoded = normalizeResponseRecord(await response.json().catch(() => null));
   if (decoded) {
@@ -161,7 +161,7 @@ export async function listStagingMaterials(projectId?: string): Promise<StagingM
   });
   if (response.status === 404) return [];
   if (!response.ok) {
-    throw new Error(`读取暂存摘录列表失败（HTTP ${response.status}）`);
+    throw new Error(`读取暂存资料摘录列表失败（HTTP ${response.status}）`);
   }
   const payload = await response.json().catch(() => null) as unknown;
   const rawItems = Array.isArray(payload)
@@ -184,7 +184,7 @@ export async function readStagingMaterial(id: string): Promise<StagingMaterialRe
   });
   if (response.status === 404) return null;
   if (!response.ok) {
-    throw new Error(`读取暂存摘录失败（HTTP ${response.status}）`);
+    throw new Error(`读取暂存资料摘录失败（HTTP ${response.status}）`);
   }
   return normalizeResponseRecord(await response.json().catch(() => null));
 }
@@ -197,7 +197,7 @@ export async function deleteStagingMaterial(id: string): Promise<boolean> {
   });
   if (response.status === 404) return false;
   if (!response.ok) {
-    throw new Error(`删除暂存摘录失败（HTTP ${response.status}）`);
+    throw new Error(`删除暂存资料摘录失败（HTTP ${response.status}）`);
   }
   return true;
 }

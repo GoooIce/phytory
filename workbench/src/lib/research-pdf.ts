@@ -107,13 +107,13 @@ export async function replaceResearchPdf(projectId: string, nodeId: string, file
   const before = useWorkbench.getState();
   const previous = readLocalPdfReference(before.nodes.find(node => node.id === nodeId)?.data.researchFile);
   if (!previous || before.source !== 'project' || before.projectId !== projectId || before.readOnly || before.switchingProject) {
-    throw new Error('原画布或文件材料已不可编辑');
+    throw new Error('原画布或引用资料已不可编辑');
   }
   const [handleId] = await storeMaterialBatch([file]);
   const current = useWorkbench.getState();
   if (current.projectId !== projectId || current.readOnly || current.switchingProject
     || readLocalPdfReference(current.nodes.find(node => node.id === nodeId)?.data.researchFile)?.handleId !== previous.handleId) {
-    throw new Error('画布或文件材料已变化，请重新选择');
+    throw new Error('画布或引用资料已变化，请重新选择');
   }
   current.updateNodeData(nodeId, { researchFile: { version: 1, kind: 'local-pdf', handleId, name: file.name, size: file.size, mode: 'copy' }, attachmentNames: [file.name] });
 }

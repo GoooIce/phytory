@@ -79,13 +79,13 @@ function ComparisonPanel({ nodeId, view }: { nodeId: string; view: SavedCanvasVi
   }
 
   return <section className="wb-canvas-comparison nodrag nopan nowheel" data-canvas-view-comparison={nodeId}
-    aria-label="跨分支材料对照" onClick={event => event.stopPropagation()} onPointerDown={event => event.stopPropagation()}>
+    aria-label="跨分支来源对照" onClick={event => event.stopPropagation()} onPointerDown={event => event.stopPropagation()}>
     <header>
       <h3>跨分支对照</h3>
-      <p>加入对照只保存查阅引用。起草时，请明确勾选本次要带入的原材料。</p>
+      <p>加入对照只保存查阅引用。起草时，请明确勾选本次要带入的原来源。</p>
     </header>
     {editable ? <details data-canvas-comparison-picker="">
-      <summary>加入其他分支材料</summary>
+      <summary>加入其他分支来源</summary>
       <ul className="wb-canvas-comparison-picker">
         {candidates.map(({ reference, label }) => <li key={reference.nodeId}>
           <span>{label}<small>原节点 {reference.nodeId} · 分支 {reference.requestNodeId} · 记录 {reference.recordId}</small></span>
@@ -93,7 +93,7 @@ function ComparisonPanel({ nodeId, view }: { nodeId: string; view: SavedCanvasVi
             disabled={saving || !!materials.issue} onClick={() => void save(reference, 'add')}>加入对照</button>
         </li>)}
       </ul>
-      {!candidates.length ? <p>同一画布暂无其他可核对原生出处的材料。</p> : null}
+      {!candidates.length ? <p>同一画布暂无其他可核对原生出处的来源。</p> : null}
     </details> : <p data-canvas-comparison-readonly="">当前画布仅供查阅。</p>}
     {materials.issue ? <p role="alert" data-canvas-comparison-issue="">{materials.issue}</p> : null}
     <div className="wb-canvas-comparison-grid" data-canvas-comparison-grid="">
@@ -101,10 +101,10 @@ function ComparisonPanel({ nodeId, view }: { nodeId: string; view: SavedCanvasVi
         const reference = item.reference, record = item.material?.record;
         const original = reference && uniqueCanvasViewNode(nodes, reference.nodeId);
         const request = reference && uniqueCanvasViewNode(nodes, reference.requestNodeId);
-        const label = original ? researchNodeIdentity(original, nodes, view.projectId).sourceLabel : '原材料待核对';
+        const label = original ? researchNodeIdentity(original, nodes, view.projectId).sourceLabel : '原来源待核对';
         return <article key={item.key} data-canvas-comparison-item={reference?.nodeId ?? item.key}
           data-comparison-origin={item.origin} data-comparison-state={item.issue ? 'unavailable' : 'available'}>
-          <h4>{item.origin === 'view' ? '当前视图材料' : '加入的对照'} · {label}</h4>
+          <h4>{item.origin === 'view' ? '当前视图来源' : '加入的对照'} · {label}</h4>
           {reference ? <p className="wb-canvas-comparison-pin" data-canvas-comparison-pin="">
             原节点 {reference.nodeId}<br />分支 {reference.requestNodeId} · 记录 {reference.recordId}<br />
             dataset {reference.datasetVersion ?? '未记录'} · 条件 {reference.condition ?? '未记录'}<br />
@@ -136,7 +136,7 @@ function ComparisonPanel({ nodeId, view }: { nodeId: string; view: SavedCanvasVi
         </article>;
       })}
     </div>
-    {!materials.items.length ? <p>将其他分支中已接收、可核对出处的材料加入这里，即可并排查阅。</p> : null}
+    {!materials.items.length ? <p>将其他分支中已接收、可核对出处的来源加入这里，即可并排查阅。</p> : null}
     {editable ? <footer>
       <p>已明确选择 {selected.length} 个原节点；直接来源和继承的上下文将在输入预览中逐项展示。</p>
       <button type="button" className="wb-toolbar-btn" data-canvas-comparison-draft=""

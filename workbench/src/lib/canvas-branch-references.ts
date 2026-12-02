@@ -172,7 +172,7 @@ export function openBranchDraft(
   );
   if (!state.ready || state.source !== 'project' || !state.projectId || state.readOnly || state.presentation
     || state.switchingProject || !source || source.data.kind === 'frame' || source.data.canvasResearchView !== undefined || !hasUsableContent) {
-    throw new Error('请先选择可用的回答或材料');
+    throw new Error('请先选择可用的回答或引用资料');
   }
   const owner = source.data.canvasAnswer ? state.nodes.find(node => node.id === source.data.canvasAnswer?.requestNodeId) : source;
   const prior = owner?.data.questionDraft;
@@ -424,7 +424,7 @@ export function addBranchReference(nodeId: string, sourceId: string): void {
     || isRunningDshSource
   );
   if (!usable) {
-    throw new Error('请选择可读材料或已有回答的来源');
+    throw new Error('请选择可读引用资料或已有回答的来源');
   }
   const issue = connectionProblem({ source: sourceId, target: nodeId }, state.nodes, state.edges);
   if (issue) throw new Error(issue);

@@ -18,9 +18,9 @@ export const GUIDED_TUTORIAL_STEPS: readonly GuidedTutorialStep[] = [
   },
   {
     id: 'step-2',
-    title: '材料导入与连线引用',
+    title: '引用资料导入与连线引用',
     landmarkNodeId: 'tut-frame-2',
-    description: '将本地便签、文档或表格拖入画布，连线即可作为对话上下文；点击材料卡底部「基于此材料提问」可快速发起关联追问。',
+    description: '将本地便签、文档或表格拖入画布，连线即可作为对话上下文；点击引用资料卡底部「基于此引用资料提问」可快速发起关联追问。',
   },
   {
     id: 'step-3',
@@ -136,7 +136,7 @@ function makeTutorialComposedView(): SavedCanvasView {
               kind: 'checklist',
               source: { type: 'inline' },
               title: '工作台实践清单',
-              markdown: '- 已完成主线提问与多模型分支对比\n- 已通过材料连线注入本地参考文档\n- 已明确组合视图为只读投影，追问自动溯源底层源节点',
+              markdown: '- 已完成主线提问与多模型分支对比\n- 已通过引用资料连线注入本地参考文档\n- 已明确组合视图为只读投影，追问自动溯源底层源节点',
             },
           ],
         },
@@ -172,12 +172,12 @@ export function buildGuidedTutorialGraph(): WorkbenchGraph {
       dshTurnState: 'completed',
     }),
 
-    // Step 2: 材料导入与连线引用
+    // Step 2: 引用资料导入与连线引用
     makeTutorialNode('tut-frame-2', 'frame', { x: 1000, y: 40 }, {
       width: 900,
       height: 360,
       frameColor: 'blue',
-      question: '2. 材料导入与连线引用',
+      question: '2. 引用资料导入与连线引用',
     }),
     makeTutorialNode('tut-node-2-note', 'note', { x: 1040, y: 112 }, {
       question: '# 接口契约速查\n- 鉴权统一使用本地令牌\n- 超时默认 30s，失败自动指数退避',
@@ -188,9 +188,9 @@ export function buildGuidedTutorialGraph(): WorkbenchGraph {
     makeTutorialNode('tut-node-2-question', 'thought', { x: 1480, y: 112 }, {
       isBranch: true,
       question: '结合左侧接口契约，梳理最容易漏测的边界场景',
-      response: '拖入便签、文档或 CSV 表格后，连线即可自动成为提问上下文；也可点击材料卡底部「基于此材料提问」一键拉起追问。',
-      summary: '连线引用本地材料发起定向追问。',
-      topic: '材料追问',
+      response: '拖入便签、文档或 CSV 表格后，连线即可自动成为提问上下文；也可点击引用资料卡底部「基于此引用资料提问」一键拉起追问。',
+      summary: '连线引用本地资料发起定向追问。',
+      topic: '资料追问',
       dshTurnState: 'completed',
     }),
 

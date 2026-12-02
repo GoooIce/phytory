@@ -302,7 +302,7 @@ export async function dispatchCanvasRequest(nodeId: string, confirmedText: strin
           const current = graph.nodes.find(item => item.id === original.id);
           if (!current || JSON.stringify(current.data.researchFile) !== JSON.stringify(original.data.researchFile)
             || JSON.stringify(normalizeExcerptForCompare(current.data.researchExcerpt)) !== JSON.stringify(normalizeExcerptForCompare(original.data.researchExcerpt))
-            || current.data.question !== original.data.question) throw new Error('材料选择已变化，请重新发送');
+            || current.data.question !== original.data.question) throw new Error('引用资料选择已变化，请重新发送');
         }
         return {
           ...graph,
@@ -319,7 +319,7 @@ export async function dispatchCanvasRequest(nodeId: string, confirmedText: strin
           edges: markUsedReferenceEdges(graph.edges, graph.nodes, nodeId, [...new Set([...draft.sourceNodeIds, ...consumedSourceIds])], draft.branchParentNodeId ?? draft.sourceNodeIds[0]),
         };
       });
-      if (!written) throw new Error('原请求不可用；材料未发送');
+      if (!written) throw new Error('原请求不可用；引用资料未发送');
     } else if (draft.sourceNodeIds.length > 0) {
       const consumedSourceIds = checked.compilation.sources.map(src => src.nodeId);
       await updateCanvasProject(job.execution.projectId, graph => ({

@@ -43,7 +43,7 @@ test('intentional references keep quote/full depth and material identity without
       edge('quote', 'main', { isCrossLink: true }), edge('full', 'main', { isCrossLink: true, contextDepth: 'full' }),
       edge('nested', 'quote', { isCrossLink: true })],
   });
-  assert.match(compiled.text, /\[材料/);
+  assert.match(compiled.text, /\[引用资料/);
   assert.match(compiled.text, /MATERIAL/);
   assert.match(compiled.text, /Q-quote-root/);
   assert.doesNotMatch(compiled.text, /A-quote-root|nested/);

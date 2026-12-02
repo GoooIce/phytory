@@ -83,11 +83,11 @@ export async function chooseResearchFile(projectId: string): Promise<string | nu
 export async function replaceResearchFile(projectId: string, nodeId: string, file: File): Promise<void> {
   const before = useWorkbench.getState();
   const previous = readResearchFileReference(before.nodes.find(node => node.id === nodeId)?.data.researchFile);
-  if (!previous || before.projectId !== projectId || before.source !== 'project' || before.readOnly || before.switchingProject) throw new Error('原文件材料已不可编辑');
+  if (!previous || before.projectId !== projectId || before.source !== 'project' || before.readOnly || before.switchingProject) throw new Error('原引用资料已不可编辑');
   const [handleId] = await storeMaterialBatch([file]);
   const current = useWorkbench.getState();
   if (current.projectId !== projectId || current.readOnly || current.switchingProject
-    || readResearchFileReference(current.nodes.find(node => node.id === nodeId)?.data.researchFile)?.handleId !== previous.handleId) throw new Error('原文件材料已变化');
+    || readResearchFileReference(current.nodes.find(node => node.id === nodeId)?.data.researchFile)?.handleId !== previous.handleId) throw new Error('原引用资料已变化');
   current.updateNodeData(nodeId, {
     researchFile: { ...previous, handleId, name: file.name, ...(file.type ? { mimeType: file.type } : {}), size: file.size, mode: 'copy' },
     attachmentNames: [file.name],
