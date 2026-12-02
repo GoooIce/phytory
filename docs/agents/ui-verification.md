@@ -4,7 +4,7 @@ Reference for live browser verification of Phytory UI changes (`workbench/src/`,
 
 ## 1. Launch an isolated local server
 
-Use an ephemeral port, `--dsh-home`, and `--state-dir` so verification never mutates user workspaces.
+Use a fresh ephemeral port, `--dsh-home`, and `--state-dir` so verification starts clean without mutating user workspaces: `ego-browser` persists `localStorage` and IndexedDB per origin (`127.0.0.1:<port>`), so pick an unused port for each run (or clear `localStorage` and IndexedDB on first load) to avoid leftover canvas or workspace state from earlier verification runs.
 
 Build the workbench bundle first (`npm --prefix workbench run build`), then start the launcher directly with `rtk bypass` and unbuffered Python stdout so the startup URL (including its `?token=...` auth query) prints immediately instead of being buffered by `rtk` or delayed behind a rebuild:
 

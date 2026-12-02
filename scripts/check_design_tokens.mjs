@@ -9,6 +9,12 @@
  *                                    approved visual properties (no `all`, `color`, or layout-thrashing properties)
  *   4. design-reduced-motion-guard - Base stylesheets (`workbench.css`, `workbench/dsh/client.js`) retain
  *                                    `prefers-reduced-motion: reduce` protection
+ *   5. design-edge-svg-fill-none   - Canvas edge `<path>` elements (`workbench/src/canvas/*Edge*.tsx`) declare
+ *                                    an explicit `fill` attribute (e.g. `fill="none"`) to prevent SVG black fills
+ *   6. design-runtime-chrome-css   - Critical runtime Shadow DOM classes (`wb-tooltip`, `wb-wire-motion-path`)
+ *                                    referenced in components have matching selectors in `workbench.css`
+ *   7. design-shadow-vendor-layer  - `workbench/src/main.tsx` composes `@xyflow/react/dist/style.css` with
+ *                                    `workbench.css` via `composeShadowStylesheet(` so vendor CSS stays layered
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, extname, join, relative, resolve } from 'node:path';
@@ -45,6 +51,21 @@ const ALLOWED_TRANSITION_PROPS = new Set([
 
 // Match raw CSS `transition:` or `transition-property:` declarations (not JS keys or `transition-duration`).
 const RAW_TRANSITION_RE = /(?:^|[;{\s])(transition(?:-property)?)\s*:\s*([^;}{]+?)(?=[;}]|$)/gi;
+
+const CANVAS_EDGE_FILE_RE = /^workbench\/src\/canvas\/(?:.+\/)?[^/]*Edge[^/]*\.tsx$/;
+
+const RUNTIME_CHROME_CSS_CONTRACTS = Object.freeze([
+  {
+    componentFile: 'workbench/src/FeedbackLayer.tsx',
+    className: 'wb-tooltip',
+    stylesheetFile: 'workbench/src/styles/workbench.css',
+  },
+  {
+    componentFile: 'workbench/src/canvas/ThoughtEdgeView.tsx',
+    className: 'wb-wire-motion-path',
+    stylesheetFile: 'workbench/src/styles/workbench.css',
+  },
+]);
 
 function toPosix(relPath) {
   return relPath.split('\\').join('/');
@@ -105,6 +126,181 @@ export function extractTransitionProperties(value) {
     props.push(first);
   }
   return props;
+}
+
+function lineNumberAt(raw, index) {
+  let line = 1;
+  for (let i = 0; i < index; i += 1) {
+    if (raw.charCodeAt(i) === 10) line += 1;
+  }
+  return line;
+}
+
+function isCommentedOffset(raw, index) {
+  const prevNewline = raw.lastIndexOf('\n', index);
+  const linePrefix = raw.slice(prevNewline + 1, index);
+  if (/(?:^|[^:])\/\//.test(linePrefix)) return true;
+  const lastBlockOpen = raw.lastIndexOf('/*', index);
+  const lastBlockClose = raw.lastIndexOf('*/', index);
+  return lastBlockOpen !== -1 && lastBlockOpen > lastBlockClose;
+}
+
+function scanEdgeSvgPaths(relFile, raw, lines, violations) {
+  const pathRe = /<path(?=[\s/>])/g;
+  let match;
+  while ((match = pathRe.exec(raw)) !== null) {
+    const startIndex = match.index;
+    if (isCommentedOffset(raw, startIndex)) continue;
+
+    const stack = [];
+    let topLevel = '';
+    let valueStart = -1;
+    let endIndex = -1;
+
+    for (let i = startIndex + 5; i < raw.length; i += 1) {
+      const ch = raw[i];
+      const top = stack[stack.length - 1];
+
+      if (top === '"' || top === "'") {
+        if (ch === '\\') {
+          i += 1;
+        } else if (ch === top) {
+          stack.pop();
+          if (stack.length === 0) {
+            const inner = raw.slice(valueStart, i).trim();
+            topLevel += inner.length > 0 ? `X${ch}` : ch;
+          }
+        }
+        continue;
+      }
+
+      if (top === '`') {
+        if (ch === '\\') {
+          i += 1;
+        } else if (ch === '`') {
+          stack.pop();
+        } else if (ch === '$' && raw[i + 1] === '{') {
+          stack.push('{');
+          i += 1;
+        }
+        continue;
+      }
+
+      if (top === '{') {
+        if (ch === '"' || ch === "'" || ch === '`') {
+          stack.push(ch);
+        } else if (ch === '{') {
+          stack.push('{');
+        } else if (ch === '}') {
+          stack.pop();
+          if (stack.length === 0) {
+            const inner = raw.slice(valueStart, i).trim();
+            const isEmptyLiteral = /^['"`]\s*['"`]$/.test(inner);
+            topLevel += inner.length > 0 && !isEmptyLiteral ? 'X}' : '}';
+          }
+        }
+        continue;
+      }
+
+      if (ch === '>') {
+        endIndex = i;
+        break;
+      }
+
+      if (ch === '"' || ch === "'" || ch === '{') {
+        topLevel += ch;
+        stack.push(ch);
+        valueStart = i + 1;
+        continue;
+      }
+
+      topLevel += ch;
+    }
+
+    if (endIndex === -1) continue;
+
+    const startLine = lineNumberAt(raw, startIndex);
+    const endLine = lineNumberAt(raw, endIndex);
+    if (lines.slice(startLine - 1, endLine).some((line) => line.includes('design-token-ignore'))) {
+      continue;
+    }
+
+    const hasExplicitFill = /(?:^|\s)fill\s*=\s*(?:"X"|'X'|\{X\})/.test(topLevel);
+    if (!hasExplicitFill) {
+      violations.push({
+        rule: 'design-edge-svg-fill-none',
+        file: relFile,
+        line: startLine,
+        snippet: trimSnippet(lines[startLine - 1] ?? '<path'),
+        message: 'Canvas edge <path> must declare an explicit fill attribute (e.g. fill="none") so Shadow DOM SVG strokes never fall back to solid black fills',
+      });
+    }
+  }
+}
+
+function stripJsComments(source) {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:])\/\/.*$/gm, '$1');
+}
+
+function scanShadowVendorLayer(relFile, raw, lines, violations) {
+  const activeCode = stripJsComments(raw);
+  const importsXyflowCss = /\bimport\s+[^;\n]*['"]@xyflow\/react\/dist\/style\.css(?:\?inline)?['"]/.test(activeCode);
+  const importsWorkbenchCss = /\bimport\s+[^;\n]*['"][^'"]*workbench\.css(?:\?inline)?['"]/.test(activeCode);
+  if (importsXyflowCss && importsWorkbenchCss && !/\bcomposeShadowStylesheet\s*\(/.test(activeCode)) {
+    const importLineIdx = lines.findIndex((line) => line.includes('@xyflow/react/dist/style.css'));
+    const lineNo = importLineIdx >= 0 ? importLineIdx + 1 : 1;
+    violations.push({
+      rule: 'design-shadow-vendor-layer',
+      file: relFile,
+      line: lineNo,
+      snippet: trimSnippet(lines[lineNo - 1] ?? relFile),
+      message: 'workbench/src/main.tsx imports @xyflow/react/dist/style.css alongside workbench.css and must compose them via composeShadowStylesheet(...) so vendor CSS stays inside @layer xyflow below @layer components',
+    });
+  }
+}
+
+function hasCssClassSelector(css, className) {
+  const stripped = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const escaped = className.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`\\.${escaped}(?![A-Za-z0-9_-])[^{};]*\\{`).test(stripped);
+}
+
+function componentReferencesClass(raw, className) {
+  const escaped = className.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_-])`);
+  return raw
+    .split(/\r?\n/)
+    .some((line) => !line.includes('design-token-ignore') && re.test(line));
+}
+
+function scanRuntimeChromeCss(resolvedRoot, files, violations) {
+  const cssCache = new Map();
+  for (const contract of RUNTIME_CHROME_CSS_CONTRACTS) {
+    const componentAbs = resolve(resolvedRoot, contract.componentFile);
+    const stylesheetAbs = resolve(resolvedRoot, contract.stylesheetFile);
+    if (!files.has(componentAbs) && !files.has(stylesheetAbs)) continue;
+    if (!existsSync(componentAbs)) continue;
+
+    const componentRaw = readFileSync(componentAbs, 'utf8');
+    if (!componentReferencesClass(componentRaw, contract.className)) continue;
+
+    let stylesheetRaw = cssCache.get(stylesheetAbs);
+    if (stylesheetRaw === undefined) {
+      stylesheetRaw = existsSync(stylesheetAbs) ? readFileSync(stylesheetAbs, 'utf8') : null;
+      cssCache.set(stylesheetAbs, stylesheetRaw);
+    }
+    if (stylesheetRaw === null || !hasCssClassSelector(stylesheetRaw, contract.className)) {
+      violations.push({
+        rule: 'design-runtime-chrome-css',
+        file: contract.stylesheetFile,
+        line: 1,
+        snippet: `.${contract.className} (referenced in ${contract.componentFile})`,
+        message: `Runtime Shadow DOM class ".${contract.className}" referenced in ${contract.componentFile} must define a matching selector in ${contract.stylesheetFile}`,
+      });
+    }
+  }
 }
 
 function scanFile(root, absFile, violations) {
@@ -194,6 +390,16 @@ function scanFile(root, absFile, violations) {
       });
     }
   }
+
+  // 5. Explicit fill attribute on canvas edge SVG <path> elements
+  if (CANVAS_EDGE_FILE_RE.test(relFile) && !relFile.endsWith('.test.tsx')) {
+    scanEdgeSvgPaths(relFile, raw, lines, violations);
+  }
+
+  // 7. Shadow DOM vendor stylesheet layering in main.tsx
+  if (relFile === 'workbench/src/main.tsx') {
+    scanShadowVendorLayer(relFile, raw, lines, violations);
+  }
 }
 
 export function scanDesignTokens({ root = SCRIPT_REPO_ROOT, scope } = {}) {
@@ -215,6 +421,9 @@ export function scanDesignTokens({ root = SCRIPT_REPO_ROOT, scope } = {}) {
   for (const absFile of [...files].sort()) {
     scanFile(resolvedRoot, absFile, violations);
   }
+
+  // 6. Critical runtime Shadow DOM chrome classes must exist in workbench.css
+  scanRuntimeChromeCss(resolvedRoot, files, violations);
 
   return {
     ok: violations.length === 0,
