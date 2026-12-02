@@ -30,7 +30,12 @@ import {
   syncDshTurnFromSession,
 } from '../lib/dsh-canvas-session.ts';
 import { useCanvasExecutions, executionKey } from '../lib/canvas-execution.ts';
-import type { WorkbenchNode } from '../lib/model.ts';
+import type { RejectedExplorationState, WorkbenchNode } from '../lib/model.ts';
+import {
+  isCompletedThoughtNode,
+  openComparativeReplayDraft,
+  setNodeRejectedExploration,
+} from '../lib/comparative-replay.ts';
 import { PhytoryRouterCard } from './PhytoryRouterCard.tsx';
 import { SessionQaDrawerHistory } from './InlineSessionQaCard.tsx';
 import { SmartZoneBadge } from './SmartZoneBadge.tsx';
@@ -565,6 +570,15 @@ export function CanvasRightDrawer({
                 <ArtifactPathChips sourceNodeId={node.id} artifacts={standaloneArtifacts} variant="drawer" />
               </section>
             ) : null}
+            {node.data.kind === 'thought' && !node.data.workItemProjection && !node.data.canvasResearchView && node.data.rejectedExploration ? (
+              <RejectedExplorationDrawerSection
+                key={`${node.id}:${node.data.rejectedExploration.rejectedAt}:${node.data.rejectedExploration.reason ?? ''}`}
+                nodeId={node.id}
+                rejected={node.data.rejectedExploration}
+                readOnly={readOnly}
+                notify={notify}
+              />
+            ) : null}
             {node.data.kind === 'thought' && !node.data.workItemProjection && !node.data.canvasResearchView ? (
               <ThoughtDrawerActions node={node} readOnly={readOnly} notify={notify} />
             ) : null}
@@ -578,12 +592,78 @@ export function CanvasRightDrawer({
   );
 }
 
+function RejectedExplorationDrawerSection({
+  nodeId,
+  rejected,
+  readOnly,
+  notify,
+}: {
+  nodeId: string;
+  rejected: RejectedExplorationState;
+  readOnly: boolean;
+  notify: (tone: 'success' | 'info' | 'error', message: string) => void;
+}) {
+  const [reasonDraft, setReasonDraft] = useState(rejected.reason ?? '');
+
+  return (
+    <section className="wb-drawer-section wb-drawer-rejected-box" data-drawer-rejected-section="">
+      <div className="wb-drawer-rejected-head">
+        <span className="wb-pill wb-pill--rejected">探索否定</span>
+        <span className="wb-drawer-meta-muted wb-tabular">{rejected.rejectedAt.slice(0, 16).replace('T', ' ')}</span>
+      </div>
+      <p className="wb-drawer-meta-muted" style={{ margin: 0 }}>
+        仅保留在画布思维层作为排雷记录，不会自动写入假设裁定账本或正式工作项。
+      </p>
+      {readOnly ? (
+        rejected.reason ? <div className="wb-rejected-reason">{rejected.reason}</div> : null
+      ) : (
+        <div className="wb-drawer-editor-stack">
+          <input
+            type="text"
+            className="wb-input"
+            aria-label="探索否定说明"
+            placeholder="可选：简要记录否定或排雷原因"
+            data-drawer-rejected-reason-input=""
+            value={reasonDraft}
+            onChange={(event) => setReasonDraft(event.target.value)}
+          />
+          <div className="wb-drawer-btn-row">
+            <button
+              type="button"
+              className="wb-toolbar-btn"
+              data-drawer-rejected-reason-save=""
+              onClick={() => {
+                setNodeRejectedExploration(nodeId, true, reasonDraft);
+                notify('info', '已更新探索否定说明');
+              }}
+            >
+              保存说明
+            </button>
+            <button
+              type="button"
+              className="wb-toolbar-btn"
+              data-drawer-reject-toggle=""
+              onClick={() => {
+                setNodeRejectedExploration(nodeId, false);
+                notify('info', '已取消探索否定标记');
+              }}
+            >
+              取消探索否定
+            </button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
 function ThoughtDrawerActions({ node, readOnly, notify }: { node: WorkbenchNode; readOnly: boolean; notify: (tone: 'success' | 'info' | 'error', message: string) => void }) {
   const [waitWhatBusy, setWaitWhatBusy] = useState(false);
   const [handoffBusy, setHandoffBusy] = useState(false);
   const question = node.data.question ?? '';
   const response = node.data.response ?? '';
   const canMutate = !readOnly && !node.data.archived;
+  const completed = isCompletedThoughtNode(node);
 
   if (!canMutate) return null;
 
@@ -591,6 +671,35 @@ function ThoughtDrawerActions({ node, readOnly, notify }: { node: WorkbenchNode;
     <section className="wb-drawer-section">
       <div className="wb-drawer-section-title">节点扩展操作</div>
       <div className="wb-drawer-btn-row">
+        {completed ? (
+          <button
+            type="button"
+            className="wb-toolbar-btn"
+            data-drawer-comparative-replay=""
+            onClick={() => {
+              try {
+                openComparativeReplayDraft(node.id);
+              } catch (error) {
+                notify('error', error instanceof Error ? error.message : String(error));
+              }
+            }}
+          >
+            对照重跑
+          </button>
+        ) : null}
+        {!node.data.rejectedExploration ? (
+          <button
+            type="button"
+            className="wb-toolbar-btn"
+            data-drawer-reject-toggle=""
+            onClick={() => {
+              setNodeRejectedExploration(node.id, true);
+              notify('info', '已标记为探索否定');
+            }}
+          >
+            标记为探索否定
+          </button>
+        ) : null}
         <button
           type="button"
           className="wb-toolbar-btn"

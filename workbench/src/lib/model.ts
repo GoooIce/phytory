@@ -154,6 +154,8 @@ export interface WorkbenchNodeData {
   researchSessionId?: string;
   /** Replay lineage: the old node this request supersedes. */
   replayOf?: string;
+  /** Spec #109 / ADR-0012: lightweight canvas-only negative-result marker (never written to ledgers). */
+  rejectedExploration?: RejectedExplorationState;
   /** A session this node was imported from (idempotence key). */
   importSessionId?: string;
   /** Exact admission even when the imported turn has no accepted evidence. */
@@ -271,6 +273,11 @@ export interface WorkbenchNode {
   width?: number;
   height?: number;
   data: WorkbenchNodeData;
+}
+
+export interface RejectedExplorationState {
+  rejectedAt: string;
+  reason?: string;
 }
 
 export type ContextPassMode = 'session-carry' | 'output-citation';
@@ -510,6 +517,18 @@ function importIdentityOf(value: unknown): SessionTurnIdentity | undefined {
   return identity !== null && identity.sourceId === raw.sourceId ? identity : undefined;
 }
 
+function rejectedExplorationOf(value: unknown): RejectedExplorationState | undefined {
+  const raw = asRecord(value);
+  if (!raw) return undefined;
+  const rejectedAt = text(raw.rejectedAt);
+  if (rejectedAt === null || rejectedAt.trim() === '') return undefined;
+  const reason = text(raw.reason);
+  return {
+    rejectedAt: rejectedAt.trim(),
+    ...(reason !== null && reason.trim() !== '' ? { reason: reason.trim() } : {}),
+  };
+}
+
 function revisionBaselineOf(value: unknown): WorkbenchNodeData['revisionBaseline'] | undefined {
   const raw = asRecord(value);
   if (!raw || typeof raw.beforeText !== 'string' || raw.beforeText === '') return undefined;
@@ -647,6 +666,7 @@ function nodeData(data: RawRecord): WorkbenchNodeData {
       : {}),
     ...(text(data.researchSessionId) === null ? {} : { researchSessionId: text(data.researchSessionId) as string }),
     ...(text(data.replayOf) === null ? {} : { replayOf: text(data.replayOf) as string }),
+    ...(rejectedExplorationOf(data.rejectedExploration) ? { rejectedExploration: rejectedExplorationOf(data.rejectedExploration) } : {}),
     ...(text(data.importSessionId) === null ? {} : { importSessionId: text(data.importSessionId) as string }),
     ...(importIdentityOf(data.importIdentity) === undefined ? {} : { importIdentity: importIdentityOf(data.importIdentity) }),
     ...(finite(data.importTurnIndex) === null ? {} : { importTurnIndex: finite(data.importTurnIndex) as number }),
@@ -848,6 +868,41 @@ export function stripMarkdown(value: string): string {
 
 export function isContentKind(kind: StepKind): boolean {
   return kind === 'note' || kind === 'file' || kind === 'link';
+}
+
+/**
+ * True when a Thought Node has reached a completed terminal result and MUST remain
+ * immutable (any retry/edit-retry routes through Comparative Replay `replayOf` instead
+ * of mutating the node in place). Incomplete `error`, `cancelled`, `draft`, `running`,
+ * or `waiting` nodes return `false` so failed/stopped recovery continues to work in place.
+ */
+export function isCompletedThoughtNode(node: Pick<WorkbenchNode, 'data'> | undefined): boolean {
+  if (!node || node.data.kind !== 'thought') return false;
+  if (node.data.workItemProjection || node.data.canvasResearchView !== undefined) return false;
+  const turnState = node.data.dshTurnState;
+  if (turnState === 'completed') return true;
+  if (
+    turnState === 'error'
+    || turnState === 'cancelled'
+    || turnState === 'draft'
+    || turnState === 'running'
+    || turnState === 'waiting'
+  ) {
+    return false;
+  }
+  if (
+    node.data.canvasExecution?.endReason === 'cancelled'
+    || node.data.canvasExecution?.endReason === 'error'
+    || node.data.canvasExecution?.taskStatus?.status === 'cancelled'
+    || node.data.researchDelivery === 'failed'
+  ) {
+    return false;
+  }
+  if (node.data.record) return true;
+  if (node.data.canvasAnswer && node.data.canvasAnswerLive !== true) return true;
+  if (node.data.response.trim() !== '') return true;
+  if (node.data.summary.trim() !== '' && node.data.researchPending !== true) return true;
+  return false;
 }
 
 export function isStructuralEdge(edge: WorkbenchEdge): boolean {
@@ -1258,6 +1313,17 @@ function encodeNode(node: WorkbenchNode, raw: RawRecord | undefined): RawRecord 
   }
   if (node.data.kind === 'file' && node.data.attachmentNames.length > 0 && (!Array.isArray(data.attachments) || data.attachments.length === 0)) {
     data.attachments = node.data.attachmentNames.map(name => ({ name }));
+  }
+  if (typeof node.data.replayOf === 'string' && node.data.replayOf.trim() !== '') {
+    data.replayOf = node.data.replayOf.trim();
+  } else {
+    delete data.replayOf;
+  }
+  const rejectedExploration = rejectedExplorationOf(node.data.rejectedExploration);
+  if (rejectedExploration) {
+    data.rejectedExploration = rejectedExploration;
+  } else {
+    delete data.rejectedExploration;
   }
   if (node.data.researchSendSnapshot !== undefined) data.researchSendSnapshot = node.data.researchSendSnapshot;
   if (node.data.sessionCopyRemoved !== undefined) data.sessionCopyRemoved = node.data.sessionCopyRemoved;

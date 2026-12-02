@@ -46,7 +46,10 @@ export function supersedingNodeIds(
   for (const edge of edges) {
     if (edge.data.isEvidenceLineage !== true) continue;
     const oldId = edge.data.supersedesNodeId;
-    if (typeof oldId === 'string' && oldId !== '') map.set(oldId, edge.source);
+    if (typeof oldId === 'string' && oldId !== '') {
+      const replacementId = edge.source === oldId ? edge.target : edge.source;
+      map.set(oldId, replacementId);
+    }
   }
   for (const node of nodes) {
     const replayOf = node.data.replayOf;

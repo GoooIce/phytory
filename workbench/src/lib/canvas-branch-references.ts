@@ -20,7 +20,8 @@ export function isBranchReferenceEdge(edge: WorkbenchEdge, nodes: WorkbenchNode[
   if (!draft || target?.data.canvasExecution || target?.data.researchDelivery) return false;
   const parentId = draft.branchParentNodeId ?? draft.sourceNodeIds[0];
   const parentNode = parentId ? nodes.find(node => node.id === parentId) : undefined;
-  const branchFromTurn = edge.target.startsWith('branch-') && Boolean(parentNode && !isContentKind(parentNode.data.kind));
+  const branchFromTurn = (edge.target.startsWith('branch-') || edge.target.startsWith('replay-'))
+    && Boolean(parentNode && !isContentKind(parentNode.data.kind));
   if (edge.target.startsWith('thought-') || edge.target.startsWith('fanin-') || (!branchFromTurn && isInlineThoughtDraft(draft) && !target?.data.researchCanvasFollowUp)) {
     return draft.sourceNodeIds.includes(edge.source);
   }

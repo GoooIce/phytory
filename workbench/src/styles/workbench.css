@@ -307,6 +307,14 @@
     @apply border-status-danger/30 bg-status-danger-tint text-status-danger;
   }
 
+  .wb-pill--rejected {
+    @apply border-dashed border-line-strong bg-wash text-ink-faint;
+  }
+
+  .wb-pill--replay {
+    @apply border-botanical-line bg-botanical-tint text-botanical;
+  }
+
   /* ── Canvas Stage, Top Toolbar, Bottom HUD & Empty Hub ──────────────────── */
   .wb-canvas,
   .wb-canvas-route,
@@ -520,6 +528,48 @@
 
   .wb-node.is-archived {
     @apply opacity-60;
+  }
+
+  .wb-node.is-rejected-exploration {
+    border-style: dashed;
+    border-color: var(--color-line-strong);
+    background-color: var(--color-wash);
+    opacity: 0.78;
+  }
+
+  .wb-node--overview.is-rejected-exploration .wb-overview-card {
+    border-style: dashed;
+    border-color: var(--color-line-strong);
+    background-color: var(--color-wash);
+    opacity: 0.78;
+  }
+
+  .wb-rejected-reason {
+    @apply rounded-[var(--radius-control)] border border-dashed border-line-strong bg-wash px-2.5 py-1.5 text-[11.5px] leading-snug text-ink-faint;
+  }
+
+  .wb-dsh-cancelled-panel {
+    @apply mt-1 flex items-center gap-1.5;
+  }
+
+  .wb-card-completed-actions {
+    @apply flex items-center gap-1.5;
+  }
+
+  .wb-card-completed-actions .wb-compact-composer {
+    @apply flex-1;
+  }
+
+  .wb-card-replay-btn {
+    @apply shrink-0;
+  }
+
+  .wb-drawer-rejected-box {
+    @apply grid gap-2 rounded-[var(--radius-control)] border border-dashed border-line-strong bg-wash p-2.5;
+  }
+
+  .wb-drawer-rejected-head {
+    @apply flex items-center justify-between gap-2;
   }
 
   .wb-node-head {

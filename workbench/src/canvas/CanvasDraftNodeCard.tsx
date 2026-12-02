@@ -273,6 +273,7 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
       data-node-tier={tier}
       data-node-evidence="false"
       data-node-archived={data.archived ? 'true' : 'false'}
+      data-replay-of={data.replayOf || undefined}
       role="group"
       tabIndex={0}
       aria-label={`对话节点：${verification?.label ?? title}`}
@@ -298,6 +299,9 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
           summary={overviewSummary}
           status={sent ? 'running' : isQueued ? 'waiting' : isDispatching ? 'pending' : 'draft'}
           statusLabel={sent ? '已发送' : isQueued ? '排队等待中' : isDispatching ? '发送中' : upstreamStale ? '上游已更新' : '草稿'}
+          trailing={data.replayOf ? (
+            <span className="wb-pill wb-pill--replay" data-comparative-replay-badge={data.replayOf}>对照重跑</span>
+          ) : undefined}
         />
       ) : (
         <>
@@ -305,6 +309,7 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
         <span className="wb-node-mark" data-tone={isScientificPreset(activePreset) ? 'research' : 'note'} aria-hidden="true">
           <Icon name="draft" size={16} />
         </span>
+        {data.replayOf ? <span className="wb-pill wb-pill--replay" data-comparative-replay-badge={data.replayOf}>对照重跑</span> : null}
         {isOverridden && overrideLabel ? <span className="wb-node-override-badge" data-node-override-badge="">{overrideLabel}</span> : null}
         {sent ? <span className="wb-dsh-status-pill is-running">已发送</span> : null}
         {isQueued ? <span className="wb-dsh-status-pill is-queued" data-queued-status-pill="">排队等待中</span> : null}

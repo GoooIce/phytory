@@ -6,7 +6,8 @@
 
 import { useWorkbench, updateCanvasProject } from '../store.ts';
 import type { ContextPassMode, WorkbenchEdge, WorkbenchNode } from './model.ts';
-import { isContentKind, resolveEdgeContextPassMode } from './model.ts';
+import { isCompletedThoughtNode, isContentKind, resolveEdgeContextPassMode } from './model.ts';
+import { openComparativeReplayDraft } from './comparative-replay.ts';
 import { compileExecutionContext } from './execution-context.ts';
 import { markUsedReferenceEdges } from './materials/context-summary.ts';
 import { prepareResearchSubmission, type ResearchSubmissionSnapshot } from './research-submission.ts';
@@ -915,6 +916,9 @@ export async function sendDshTurn(
   if (node.data.dshTurnState === 'running' || node.data.dshTurnState === 'waiting') {
     throw new Error('该节点正在执行中，请勿重复提交');
   }
+  if (isCompletedThoughtNode(node)) {
+    throw new Error('已完成思维节点不可原地重跑，请使用「对照重跑」派生新节点');
+  }
 
   const adapter = window.__dshThoughtDagHost?.canvasExecution;
   if (!adapter) throw new Error('当前宿主不支持原生画布执行');
@@ -1456,15 +1460,23 @@ export function getNodeChannelOverride(
   };
 }
 
-/** Restore an errored native dsh node back into an editable draft preserving prompt, preset, model, and incoming edges. */
+/**
+ * Restore an incomplete/errored/cancelled native dsh node back into an editable draft
+ * preserving prompt, preset, model, and incoming edges.
+ * Completed Thought Nodes are strictly immutable and always derive a Comparative Replay
+ * sibling (`replayOf`) instead of mutating in place.
+ */
 export function reopenFailedDshDraft(
   nodeId: string,
   options: { openChannelOverride?: boolean } = {},
-): void {
+): string | null {
   const state = useWorkbench.getState();
-  if (!state.projectId || state.source !== 'project' || state.readOnly || state.switchingProject) return;
+  if (!state.projectId || state.source !== 'project' || state.readOnly || state.switchingProject) return null;
   const node = state.nodes.find(item => item.id === nodeId);
-  if (!node || node.data.dshTurnState === 'running' || node.data.dshTurnState === 'waiting') return;
+  if (!node || node.data.dshTurnState === 'running' || node.data.dshTurnState === 'waiting') return null;
+  if (isCompletedThoughtNode(node)) {
+    return openComparativeReplayDraft(nodeId, { openChannelOverride: options.openChannelOverride });
+  }
   const incomingSources = state.edges
     .filter(edge => edge.target === nodeId && !edge.data.isWatch && !edge.data.isEvidenceLineage)
     .map(edge => edge.source);
@@ -1508,6 +1520,7 @@ export function reopenFailedDshDraft(
     canvasAnswerLive: false,
   }, false);
   state.focusNode(nodeId, { draftInput: true });
+  return nodeId;
 }
 
 /**

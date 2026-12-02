@@ -1,5 +1,5 @@
 import { useWorkbench } from '../store.ts';
-import { decodeGraph } from './model.ts';
+import { decodeGraph, isCompletedThoughtNode } from './model.ts';
 import { computeDraftEdgePassModes, inspectCanvasDraft, prepareCanvasDraft, reconcileDraftContextEdges, type CanvasQuestionDraft } from './canvas-drafts.ts';
 import { datasetVersion } from './host-bridge.ts';
 
@@ -11,8 +11,8 @@ export function saveCanvasQuestionDraft(draft: CanvasQuestionDraft, options: { p
     throw new Error('请先打开或新建一个可保存的画布。');
   }
   const existing = state.nodes.find(node => node.id === draft.requestId);
-  if (existing && (!existing.data.questionDraft || existing.data.researchDelivery || existing.data.canvasExecution)) {
-    throw new Error('这个请求已进入执行；请创建新的分支问题。');
+  if (existing && (isCompletedThoughtNode(existing) || !existing.data.questionDraft || existing.data.researchDelivery || existing.data.canvasExecution)) {
+    throw new Error('这个请求已进入执行或已完成；请创建新的分支或对照重跑。');
   }
   if (existing?.data.questionDraft && 'branchSendIntent' in existing.data.questionDraft && existing.data.questionDraft.branchSendIntent) {
     throw new Error('请先取消等待发送，再修改草稿。');

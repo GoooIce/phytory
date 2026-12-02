@@ -426,6 +426,7 @@ export interface WorkbenchState {
   resizeNode: (id: string, width: number, height: number) => void;
   toggleCollapse: (id: string) => void;
   setArchived: (ids: string[], archived: boolean) => void;
+  setNodeRejectedExploration: (id: string, rejected: boolean, reason?: string) => void;
   updateNodeData: (id: string, patch: Partial<WorkbenchNodeData>, record?: boolean) => void;
   setNodeKind: (id: string, kind: WorkbenchNodeData['kind']) => void;
   deleteNodes: (ids: string[]) => void;
@@ -559,7 +560,14 @@ function nextFocusNonce(state: {
 function lineageEdgesFor(nodes: WorkbenchNode[], edges: WorkbenchEdge[]): WorkbenchEdge[] {
   const existing = new Set(edges
     .filter((edge) => edge.data.isEvidenceLineage === true)
-    .map((edge) => `${edge.source}->${edge.target}`));
+    .flatMap((edge) => {
+      const keys = [`${edge.source}->${edge.target}`];
+      if (typeof edge.data.supersedesNodeId === 'string' && edge.data.supersedesNodeId !== '') {
+        const replacement = edge.source === edge.data.supersedesNodeId ? edge.target : edge.source;
+        keys.push(`${replacement}->${edge.data.supersedesNodeId}`);
+      }
+      return keys;
+    }));
   const additions: WorkbenchEdge[] = [];
   for (const node of nodes) {
     if (typeof node.data.replayOf !== 'string' || node.data.replayOf === '') continue;
@@ -1437,6 +1445,43 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
       revision: state.revision + 1,
       dirty: true,
       ...(archived && state.sourceReader && targets.has(state.sourceReader.nodeId) ? { sourceReader: null } : {}),
+    });
+  },
+  setNodeRejectedExploration: (id, rejected, reason) => {
+    const state = get();
+    if (state.readOnly || state.switchingProject) return;
+    const target = state.nodes.find((node) => node.id === id);
+    if (!target || target.data.kind !== 'thought' || target.data.workItemProjection || target.data.canvasResearchView !== undefined) {
+      return;
+    }
+    const trimmedReason = typeof reason === 'string' && reason.trim() !== '' ? reason.trim() : undefined;
+    const nextRejected = rejected
+      ? {
+          rejectedAt: target.data.rejectedExploration?.rejectedAt ?? new Date().toISOString(),
+          ...(trimmedReason !== undefined ? { reason: trimmedReason } : {}),
+        }
+      : undefined;
+    const prevRejected = target.data.rejectedExploration;
+    if (
+      prevRejected?.rejectedAt === nextRejected?.rejectedAt
+      && prevRejected?.reason === nextRejected?.reason
+    ) {
+      return;
+    }
+    set({
+      history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
+      nodes: state.nodes.map((node) => {
+        if (node.id !== id) return node;
+        const nextData = { ...node.data, modifiedAt: new Date().toISOString() };
+        if (nextRejected) {
+          nextData.rejectedExploration = nextRejected;
+        } else {
+          delete nextData.rejectedExploration;
+        }
+        return { ...node, data: nextData };
+      }),
+      revision: state.revision + 1,
+      dirty: true,
     });
   },
   updateNodeData: (id, patch, record = true) => {

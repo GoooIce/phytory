@@ -8,6 +8,11 @@ import {
   savedCanvasView,
 } from '../lib/canvas-composed-view.ts';
 import { openBranchDraft } from '../lib/canvas-branch-references.ts';
+import {
+  isCompletedThoughtNode,
+  openComparativeReplayDraft,
+  setNodeRejectedExploration,
+} from '../lib/comparative-replay.ts';
 import { openDshSession, type DshPresetOption, type HostModelCatalog } from '../lib/host-bridge.ts';
 import { isWorkItemProjectionNode } from '../lib/phytory-projection.ts';
 import {
@@ -206,6 +211,34 @@ export function NodeContextMenu({
           }, false)}
         >
           <Icon name="spark" /><span>继续追问</span>
+        </button>
+      ) : null}
+      {node.data.kind === 'thought' && !readOnly && !node.data.archived && !isWorkItemProjectionNode(node) && node.data.canvasResearchView === undefined && isCompletedThoughtNode(node) ? (
+        <button
+          type="button"
+          role="menuitem"
+          className="wb-menu-item"
+          data-workbench-menu-comparative-replay=""
+          onClick={run(() => {
+            try { openComparativeReplayDraft(node.id); }
+            catch (caught) { useWorkbench.getState().notify('error', caught instanceof Error ? caught.message : String(caught)); }
+          }, false)}
+        >
+          <Icon name="refresh" /><span>对照重跑</span>
+        </button>
+      ) : null}
+      {node.data.kind === 'thought' && !readOnly && !isWorkItemProjectionNode(node) && node.data.canvasResearchView === undefined ? (
+        <button
+          type="button"
+          role="menuitem"
+          className="wb-menu-item"
+          data-workbench-menu-reject-exploration=""
+          onClick={run(() => {
+            setNodeRejectedExploration(node.id, !node.data.rejectedExploration);
+          })}
+        >
+          <Icon name={node.data.rejectedExploration ? 'unarchive' : 'close'} />
+          <span>{node.data.rejectedExploration ? '取消探索否定' : '标记为探索否定'}</span>
         </button>
       ) : null}
       {node.data.kind !== 'frame' && !node.data.archived && !isWorkItemProjectionNode(node) ? (

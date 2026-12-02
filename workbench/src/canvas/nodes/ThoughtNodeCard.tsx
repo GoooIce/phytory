@@ -2,6 +2,7 @@ import { writeClipboardText } from '../../lib/browser-compat.ts';
 import { NodePorts } from '../NodePorts.tsx';
 import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { nodeFinding, stripMarkdown, type WorkbenchNodeData } from '../../lib/model.ts';
+import { isCompletedThoughtNode, openComparativeReplayDraft } from '../../lib/comparative-replay.ts';
 import { openDshSession } from '../../lib/host-bridge.ts';
 import { retryThoughtNodeRequest } from '../../lib/canvas-inline-retry.ts';
 import { useZoomTier } from '../../lib/use-zoom-tier.ts';
@@ -186,6 +187,8 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const badge = data.summaryType === undefined ? undefined : TYPE_BADGE[data.summaryType];
   const archived = data.archived;
   const collapsed = data.isCollapsed;
+  const rejected = data.rejectedExploration;
+  const completed = isCompletedThoughtNode({ data });
   const title = example ? '示例演练 · 预设回复，不是科学证据' : statusTitle(validation, evidence?.fixture ?? false, evidence?.staleness);
   // A pending request may only claim it is waiting when a session accepted it;
   // a draft that never left the browser says so instead.
@@ -274,6 +277,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
     tier === 'work' ? (expanded ? 'is-expanded-topic' : 'is-compact-topic') : '',
     selected ? 'is-selected' : '',
     archived ? 'is-archived' : '',
+    rejected ? 'is-rejected-exploration' : '',
     collapsed && tier === 'work' ? 'is-collapsed' : '',
     stale ? 'is-stale' : '',
     validation === 'failed' ? 'is-failed' : '',
@@ -289,6 +293,9 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
       data-node-tier={tier}
       data-node-collapsed={collapsed ? 'true' : 'false'}
       data-node-archived={archived ? 'true' : 'false'}
+      data-node-rejected={rejected ? 'true' : undefined}
+      data-rejected-reason={rejected?.reason || undefined}
+      data-replay-of={data.replayOf || undefined}
       data-node-validation={validation ?? 'none'}
       data-node-evidence={data.record ? 'true' : 'false'}
       data-canvas-answer-live={data.canvasAnswerLive ? 'true' : undefined}
@@ -321,6 +328,9 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
           summary={overviewSummary}
           status={overviewStatus}
           statusLabel={overviewStatusLabel}
+          trailing={rejected ? (
+            <span className="wb-pill wb-pill--rejected" data-rejected-exploration-badge="">探索否定</span>
+          ) : undefined}
         />
       ) : (
         <>
@@ -336,6 +346,8 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
             {data.dshTurnState === 'waiting' ? <span className="wb-dsh-status-pill is-waiting">待你确认</span> : null}
             {data.dshTurnState === 'cancelled' ? <span className="wb-dsh-status-pill is-cancelled" data-dsh-cancelled-badge="">已取消</span> : null}
             {data.dshTurnState === 'error' ? <span className="wb-dsh-status-pill is-error">出错</span> : null}
+            {data.replayOf ? <span className="wb-pill wb-pill--replay" data-comparative-replay-badge={data.replayOf}>对照重跑</span> : null}
+            {rejected ? <span className="wb-pill wb-pill--rejected" data-rejected-exploration-badge="">探索否定</span> : null}
             <SmartZoneBadge tokens={data.tokenCount} />
             {data.importSessionId ? <>
               <button type="button" className="wb-toolbar-btn nodrag" data-session-copy-origin="" onClick={event => {
@@ -411,6 +423,12 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
           </div>
           {collapsed ? null : (
             <div className="wb-node-body">
+              {rejected ? (
+                <div className="wb-rejected-reason" data-rejected-exploration-reason="">
+                  <strong>探索否定</strong>
+                  {rejected.reason ? <span>：{rejected.reason}</span> : <span>：已标记为负结果排雷记录，仅保留在画布思维层</span>}
+                </div>
+              ) : null}
               {data.revisionInvarianceCheck ? (
                 <RevisionInvarianceBanner nodeId={id} check={data.revisionInvarianceCheck} variant="compact" />
               ) : null}
@@ -728,6 +746,21 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   ) : null}
                 </div>
               ) : null}
+              {data.dshTurnState === 'cancelled' && !readOnly && !archived ? (
+                <div className="wb-dsh-cancelled-panel nodrag nopan" data-dsh-cancelled-panel="">
+                  <button
+                    type="button"
+                    className="wb-toolbar-btn"
+                    data-dsh-edit-retry-btn=""
+                    onClick={event => {
+                      event.stopPropagation();
+                      reopenFailedDshDraft(id, { openChannelOverride: true });
+                    }}
+                  >
+                    修改重试
+                  </button>
+                </div>
+              ) : null}
               {!readOnly && !archived && (
                 data.dshTurnState === 'running'
                 || data.dshTurnState === 'waiting'
@@ -735,21 +768,38 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 || data.canvasAnswer
                 || data.dshTurnState === 'completed'
               ) ? (
-                <button
-                  type="button"
-                  className="wb-compact-composer nodrag nopan"
-                  data-prototype-follow-up-bar={id}
-                  data-queued-follow-up-trigger={data.dshTurnState === 'running' || data.dshTurnState === 'waiting' ? id : undefined}
-                  data-followup-drop={id}
-                  data-citation-input={id}
-                  onClick={event => {
-                    event.stopPropagation();
-                    try { openBranchDraft(id); }
-                    catch (error) { notify('error', error instanceof Error ? error.message : String(error)); }
-                  }}
-                >
-                  {data.dshTurnState === 'running' || data.dshTurnState === 'waiting' ? '排队追问…' : '继续追问…'}
-                </button>
+                <div className="wb-card-completed-actions nodrag nopan">
+                  <button
+                    type="button"
+                    className="wb-compact-composer nodrag nopan"
+                    data-prototype-follow-up-bar={id}
+                    data-queued-follow-up-trigger={data.dshTurnState === 'running' || data.dshTurnState === 'waiting' ? id : undefined}
+                    data-followup-drop={id}
+                    data-citation-input={id}
+                    onClick={event => {
+                      event.stopPropagation();
+                      try { openBranchDraft(id); }
+                      catch (error) { notify('error', error instanceof Error ? error.message : String(error)); }
+                    }}
+                  >
+                    {data.dshTurnState === 'running' || data.dshTurnState === 'waiting' ? '排队追问…' : '继续追问…'}
+                  </button>
+                  {completed ? (
+                    <button
+                      type="button"
+                      className="wb-toolbar-btn wb-card-replay-btn nodrag nopan"
+                      data-comparative-replay-btn={id}
+                      title="派生独立对照重跑草稿，原基线节点保持不可变"
+                      onClick={event => {
+                        event.stopPropagation();
+                        try { openComparativeReplayDraft(id); }
+                        catch (error) { notify('error', error instanceof Error ? error.message : String(error)); }
+                      }}
+                    >
+                      对照重跑
+                    </button>
+                  ) : null}
+                </div>
               ) : null}
               {data.researchPending === true && data.dshTurnState !== 'running' && tier === 'work' ? (
                 <div className="wb-request-handoff nodrag" data-request-handoff="">
