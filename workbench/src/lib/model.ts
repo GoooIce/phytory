@@ -31,6 +31,14 @@ import type { HandedOffSpecPointer } from '../../../packages/workbench-protocols
 import type { DomainDocConflictBlockState } from './domain-model-session.ts';
 import type { SessionQaRound } from './session-qa-rounds.ts';
 import type { RetroProposalCardData } from './phytory-retro-client.ts';
+import {
+  sanitizeToolReadReceipt,
+  sanitizeTurnProvenanceSnapshot,
+  type TurnProvenanceSnapshot,
+  type TurnToolReadReceipt,
+} from './provenance-types.ts';
+
+export type { TurnProvenanceSnapshot, TurnToolReadReceipt };
 
 export interface WorkItemProjectionPayload {
   item: WorkItemRecord;
@@ -242,6 +250,10 @@ export interface WorkbenchNodeData {
   reader?: { entryId?: string | null; pages?: Record<string, number>; activeSheet?: string; scrollTop?: number };
   columnSelections?: Array<{ sheet: string; indices: number[]; headers?: string[] }>;
   dbSelections?: Array<{ table: string; columns?: string[] }>;
+  /** Spec #109 / Ticket #111: deterministic frozen input snapshot captured before turn dispatch. */
+  turnProvenance?: TurnProvenanceSnapshot;
+  /** Spec #109 / Ticket #111: deterministic host JSONL tool-read receipt extracted for this turn. */
+  toolReadReceipt?: TurnToolReadReceipt;
   /** Spec #33 / Ticket #37: structured `/ask-phytory` route action cards, multi-turn Q&A history, and Phase Boundary state. */
   phytoryRouteCards?: PhytoryRouteCardPayload[];
   sessionQaRounds?: SessionQaRound[];
@@ -648,6 +660,8 @@ function nodeData(data: RawRecord): WorkbenchNodeData {
         }
       : {}),
     ...(Object.hasOwn(data, 'researchSendSnapshot') ? { researchSendSnapshot: data.researchSendSnapshot } : {}),
+    ...(sanitizeTurnProvenanceSnapshot(data.turnProvenance) ? { turnProvenance: sanitizeTurnProvenanceSnapshot(data.turnProvenance) } : {}),
+    ...(sanitizeToolReadReceipt(data.toolReadReceipt) ? { toolReadReceipt: sanitizeToolReadReceipt(data.toolReadReceipt) } : {}),
     ...(canvasAnswerOf(data.canvasAnswer) === undefined ? {} : { canvasAnswer: canvasAnswerOf(data.canvasAnswer) }),
     ...(data.canvasAnswerLive === true ? { canvasAnswerLive: true } : {}),
     // Opaque capture/deletion metadata is validated by its projection owner.
@@ -1326,6 +1340,12 @@ function encodeNode(node: WorkbenchNode, raw: RawRecord | undefined): RawRecord 
     delete data.rejectedExploration;
   }
   if (node.data.researchSendSnapshot !== undefined) data.researchSendSnapshot = node.data.researchSendSnapshot;
+  const sanitizedTurnProvenance = sanitizeTurnProvenanceSnapshot(node.data.turnProvenance);
+  if (sanitizedTurnProvenance !== undefined) data.turnProvenance = sanitizedTurnProvenance;
+  else delete data.turnProvenance;
+  const sanitizedToolReadReceipt = sanitizeToolReadReceipt(node.data.toolReadReceipt);
+  if (sanitizedToolReadReceipt !== undefined) data.toolReadReceipt = sanitizedToolReadReceipt;
+  else delete data.toolReadReceipt;
   if (node.data.sessionCopyRemoved !== undefined) data.sessionCopyRemoved = node.data.sessionCopyRemoved;
   if (node.data.answeredByNodeId !== undefined) data.answeredByNodeId = node.data.answeredByNodeId;
   if (node.data.researchArtifactIds !== undefined) data.researchArtifactIds = node.data.researchArtifactIds;
