@@ -64,10 +64,22 @@ function renderMathNodes(nodes: MathNode[], keyPrefix: string): ReactNode[] {
   });
 }
 
-function CodeBlockView({ lang, code }: { lang: string; code: string }) {
+function CodeBlockView({
+  lang,
+  code,
+  highlighted = false,
+}: {
+  lang: string;
+  code: string;
+  highlighted?: boolean;
+}) {
   const [copied, setCopied] = useState(false);
   return (
-    <div className="wb-md-code-block" data-lang={lang || undefined}>
+    <div
+      className={`wb-md-code-block${highlighted ? ' wb-source-highlight-match' : ''}`}
+      data-lang={lang || undefined}
+      data-source-highlight-match={highlighted ? 'true' : undefined}
+    >
       <div className="wb-md-code-head">
         <span className="wb-md-code-lang">{lang || 'text'}</span>
         <button
@@ -141,12 +153,18 @@ function renderInlines(inlines: MarkdownInline[], keyPrefix: string): ReactNode[
   });
 }
 
-function renderList(block: MarkdownListBlock, key: string): ReactNode {
+function renderList(block: MarkdownListBlock, key: string, anchor?: SourceExcerptAnchor): ReactNode {
   const items = block.items.map((item, idx) => {
     const itemKey = `${key}-li-${idx}`;
     const isTask = item.checked !== undefined;
+    const plain = inlinePlainText(item.children);
+    const highlighted = matchesHighlightBlock(plain, undefined, anchor);
     return (
-      <li key={itemKey} className={isTask ? 'wb-md-task-item' : undefined}>
+      <li
+        key={itemKey}
+        className={[isTask ? 'wb-md-task-item' : '', highlighted ? 'wb-source-highlight-match' : ''].filter(Boolean).join(' ') || undefined}
+        data-source-highlight-match={highlighted ? 'true' : undefined}
+      >
         {isTask ? (
           <input
             type="checkbox"
@@ -157,7 +175,7 @@ function renderList(block: MarkdownListBlock, key: string): ReactNode {
           />
         ) : null}
         <span>{renderInlines(item.children, itemKey)}</span>
-        {item.sublists?.map((sub, subIdx) => renderList(sub, `${itemKey}-sub-${subIdx}`))}
+        {item.sublists?.map((sub, subIdx) => renderList(sub, `${itemKey}-sub-${subIdx}`, anchor))}
       </li>
     );
   });
@@ -168,6 +186,10 @@ function renderList(block: MarkdownListBlock, key: string): ReactNode {
   );
 }
 
+function normalizeMatchText(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
 function matchesHighlightBlock(
   plain: string,
   headingId: string | undefined,
@@ -175,13 +197,54 @@ function matchesHighlightBlock(
 ): boolean {
   if (!anchor) return false;
   if (headingId && anchor.headingId && headingId === anchor.headingId) return true;
-  if (headingId && anchor.headingText && plain && plain === anchor.headingText.trim()) return true;
-  if (headingId && anchor.sectionTitle && plain && plain === anchor.sectionTitle.trim()) return true;
+  if (headingId && anchor.headingText && plain && normalizeMatchText(plain) === normalizeMatchText(anchor.headingText)) return true;
+  if (headingId && anchor.sectionTitle && plain && normalizeMatchText(plain) === normalizeMatchText(anchor.sectionTitle)) return true;
   if (!headingId && anchor.quote) {
-    const q = anchor.quote.trim();
-    if (q.length >= 4 && plain.includes(q.slice(0, 80))) return true;
+    const normPlain = normalizeMatchText(plain);
+    const firstLine = normalizeMatchText(anchor.quote.split(/\r?\n/, 1)[0] ?? '');
+    const q = firstLine.length >= 2 ? firstLine : normalizeMatchText(anchor.quote);
+    if (q.length >= 2 && normPlain.includes(q.slice(0, 80))) return true;
   }
   return false;
+}
+
+/** Check whether any block in a Markdown AST matches a Source Excerpt jump-back anchor. */
+export function hasMarkdownAnchorMatch(text: string, anchor: SourceExcerptAnchor | undefined): boolean {
+  if (!anchor) return false;
+  const blocks = parseSafeMarkdown(text);
+  const headingCounter = { count: 0 };
+  const walk = (list: MarkdownBlock[]): boolean => {
+    for (const block of list) {
+      if (block.type === 'heading') {
+        headingCounter.count += 1;
+        const plain = inlinePlainText(block.children);
+        const headingId = slugifyHeadingText(plain, headingCounter.count);
+        if (matchesHighlightBlock(plain, headingId, anchor)) return true;
+      } else if (block.type === 'paragraph') {
+        if (matchesHighlightBlock(inlinePlainText(block.children), undefined, anchor)) return true;
+      } else if (block.type === 'code') {
+        if (matchesHighlightBlock(block.code, undefined, anchor)) return true;
+      } else if (block.type === 'blockquote') {
+        if (walk(block.blocks)) return true;
+      } else if (block.type === 'list') {
+        const walkList = (lb: MarkdownListBlock): boolean => lb.items.some(item => (
+          matchesHighlightBlock(inlinePlainText(item.children), undefined, anchor)
+          || Boolean(item.sublists?.some(walkList))
+        ));
+        if (walkList(block)) return true;
+      } else if (block.type === 'table') {
+        const headerPlain = block.headers.map(c => inlinePlainText(c)).join(' ');
+        if (matchesHighlightBlock(headerPlain, undefined, anchor)) return true;
+        if (block.rows.some(row => matchesHighlightBlock(row.map(c => inlinePlainText(c)).join(' '), undefined, anchor))) {
+          return true;
+        }
+      } else if (block.type === 'footnotes') {
+        if (block.items.some(fn => walk(fn.blocks))) return true;
+      }
+    }
+    return false;
+  };
+  return walk(blocks);
 }
 
 function renderBlocks(
@@ -224,8 +287,10 @@ function renderBlocks(
           </p>
         );
       }
-      case 'code':
-        return <CodeBlockView key={key} lang={block.lang} code={block.code} />;
+      case 'code': {
+        const highlighted = matchesHighlightBlock(block.code, undefined, anchor);
+        return <CodeBlockView key={key} lang={block.lang} code={block.code} highlighted={highlighted} />;
+      }
       case 'math-block':
         return (
           <div key={key} className="wb-md-math-block" data-md-math="block" title={block.tex}>
@@ -248,7 +313,7 @@ function renderBlocks(
       case 'hr':
         return <hr key={key} />;
       case 'list':
-        return renderList(block, key);
+        return renderList(block, key, anchor);
       case 'footnotes':
         return (
           <section key={key} className="wb-md-footnotes" data-md-footnotes="" aria-label="脚注">
@@ -263,12 +328,17 @@ function renderBlocks(
             </ol>
           </section>
         );
-      case 'table':
+      case 'table': {
+        const headerPlain = block.headers.map(c => inlinePlainText(c)).join(' ');
+        const headerHighlighted = matchesHighlightBlock(headerPlain, undefined, anchor);
         return (
           <div key={key} className="wb-md-table-wrap">
             <table>
               <thead>
-                <tr>
+                <tr
+                  className={headerHighlighted ? 'wb-source-highlight-match' : undefined}
+                  data-source-highlight-match={headerHighlighted ? 'true' : undefined}
+                >
                   {block.headers.map((cell, cIdx) => (
                     <th key={`${key}-h-${cIdx}`} style={block.alignments[cIdx] ? { textAlign: block.alignments[cIdx]! } : undefined}>
                       {renderInlines(cell, `${key}-h-${cIdx}`)}
@@ -277,19 +347,28 @@ function renderBlocks(
                 </tr>
               </thead>
               <tbody>
-                {block.rows.map((row, rIdx) => (
-                  <tr key={`${key}-r-${rIdx}`}>
-                    {row.map((cell, cIdx) => (
-                      <td key={`${key}-r-${rIdx}-c-${cIdx}`} style={block.alignments[cIdx] ? { textAlign: block.alignments[cIdx]! } : undefined}>
-                        {renderInlines(cell, `${key}-r-${rIdx}-c-${cIdx}`)}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
+                {block.rows.map((row, rIdx) => {
+                  const rowPlain = row.map(c => inlinePlainText(c)).join(' ');
+                  const rowHighlighted = matchesHighlightBlock(rowPlain, undefined, anchor);
+                  return (
+                    <tr
+                      key={`${key}-r-${rIdx}`}
+                      className={rowHighlighted ? 'wb-source-highlight-match' : undefined}
+                      data-source-highlight-match={rowHighlighted ? 'true' : undefined}
+                    >
+                      {row.map((cell, cIdx) => (
+                        <td key={`${key}-r-${rIdx}-c-${cIdx}`} style={block.alignments[cIdx] ? { textAlign: block.alignments[cIdx]! } : undefined}>
+                          {renderInlines(cell, `${key}-r-${rIdx}-c-${cIdx}`)}
+                        </td>
+                      ))}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         );
+      }
     }
   });
 }

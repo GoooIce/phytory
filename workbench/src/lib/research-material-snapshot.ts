@@ -4,7 +4,7 @@ import { readStoredMaterialFile } from './local-material-storage.ts';
 import { formatDshFileMention } from './materials/mention.ts';
 import { collectStandaloneFrozenTables, freezeTableCitation, resolveSelectedIndices } from './materials/plugins/table.ts';
 import { defaultMaterialRegistry } from './materials/registry.ts';
-import type { FrozenTableCitation, MaterialEntry, MaterialKind, TableSheetProfile, WorkspacePathStatus } from './materials/types.ts';
+import type { FrozenTableCitation, MaterialEntry, MaterialKind, MaterialStructuralRange, TableSheetProfile, WorkspacePathStatus } from './materials/types.ts';
 import type { WorkbenchNode } from './model.ts';
 import { readResearchFileReference } from './research-file.ts';
 import { readLocalPdfReference } from './research-pdf.ts';
@@ -23,6 +23,8 @@ export type ResearchMaterialSnapshot =
       materialKind?: MaterialKind;
       frozenTable?: FrozenTableCitation;
       frozenTables?: FrozenTableCitation[];
+      structuralRange?: MaterialStructuralRange;
+      pageCount?: number;
       version?: string;
       entryCount?: number;
     }
@@ -63,7 +65,9 @@ function collectFolderFrozenTables(nodeId: string, entries: MaterialEntry[]): Fr
     for (const sel of selections) {
       const sheetProfile = resolveEntryProfileForSheet(entry, sel.sheet);
       if (!sheetProfile) continue;
-      const computed = freezeTableCitation(nodeId, entry.name, sheetProfile, sel.indices, entry.id);
+      const validIndices = resolveSelectedIndices(sheetProfile, [sel], undefined);
+      if (validIndices.length === 0) continue;
+      const computed = freezeTableCitation(nodeId, entry.name, sheetProfile, validIndices, entry.id);
       if (computed.header.length > 0) {
         out.push(computed);
       }
@@ -178,6 +182,8 @@ export async function snapshotResearchMaterials(
       ...(effectiveStandaloneFrozenTables ? { frozenTables: effectiveStandaloneFrozenTables } : {}),
     });
 
+    const pageCount = activeEntry?.pageCount ?? (!isFolder ? (node.data.pageCount ?? preview?.pageCount) : undefined);
+    const structuralRange = activeEntry?.structuralRange ?? (!isFolder ? node.data.structuralRange : undefined);
     const handleId = pdf?.handleId ?? file?.handleId;
     if (handleId) {
       try {
@@ -195,6 +201,8 @@ export async function snapshotResearchMaterials(
           materialKind: preview?.kind ?? plugin.kind,
           ...(effectiveStandaloneFrozenTable ? { frozenTable: effectiveStandaloneFrozenTable } : {}),
           ...(effectiveStandaloneFrozenTables ? { frozenTables: effectiveStandaloneFrozenTables } : {}),
+          ...(structuralRange ? { structuralRange } : {}),
+          ...(typeof pageCount === 'number' && pageCount > 0 ? { pageCount } : {}),
           version,
         });
       } catch {
@@ -281,6 +289,9 @@ export async function snapshotResearchMaterials(
       materialKind: preview?.kind ?? plugin.kind,
       ...(effectiveStandaloneFrozenTable ? { frozenTable: effectiveStandaloneFrozenTable } : {}),
       ...(effectiveStandaloneFrozenTables ? { frozenTables: effectiveStandaloneFrozenTables } : {}),
+      ...(structuralRange ? { structuralRange } : {}),
+      ...(typeof pageCount === 'number' && pageCount > 0 ? { pageCount } : {}),
+      ...(node.data.fileVersion ? { version: node.data.fileVersion } : {}),
     });
   }
   return result;

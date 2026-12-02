@@ -223,16 +223,22 @@ export interface WorkbenchNodeData {
     fileVersion?: string;
     encoding?: string;
     companionCachePath?: string;
+    pageCount?: number;
+    structuralRange?: {
+      pageRanges?: Array<{ start: number; end: number }>;
+      activeSheet?: string;
+    };
     legacyFormat?: 'xls' | 'doc' | 'ppt';
     profile?: unknown;
     sheets?: unknown[];
-    columnSelections?: Array<{ sheet: string; indices: number[] }>;
+    columnSelections?: Array<{ sheet: string; indices: number[]; headers?: string[] }>;
+    staleColumns?: Array<{ sheet: string; missingColumns: string[]; detectedAt: string }>;
     model3d?: unknown;
     database?: unknown;
     dbSelections?: Array<{ table: string; columns?: string[] }>;
   }>;
   reader?: { entryId?: string | null; pages?: Record<string, number>; activeSheet?: string; scrollTop?: number };
-  columnSelections?: Array<{ sheet: string; indices: number[] }>;
+  columnSelections?: Array<{ sheet: string; indices: number[]; headers?: string[] }>;
   dbSelections?: Array<{ table: string; columns?: string[] }>;
   /** Spec #33 / Ticket #37: structured `/ask-phytory` route action cards, multi-turn Q&A history, and Phase Boundary state. */
   phytoryRouteCards?: PhytoryRouteCardPayload[];

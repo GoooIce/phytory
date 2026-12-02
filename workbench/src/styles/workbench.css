@@ -2603,12 +2603,72 @@
     @apply mb-2 flex flex-wrap items-center gap-2;
   }
 
+  .wb-reader-table-drift-banner {
+    @apply mb-2.5 flex flex-wrap items-start justify-between gap-2 rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn-tint px-3 py-2 text-[12px] text-status-warn;
+  }
+
+  .wb-reader-table-drift-content {
+    @apply flex min-w-0 flex-1 flex-col gap-0.5;
+  }
+
+  .wb-reader-table-drift-detail {
+    @apply text-[11.5px] text-ink-muted;
+  }
+
   .wb-reader-text-container {
     @apply flex flex-col gap-2;
   }
 
   .wb-reader-text-meta-bar {
     @apply flex flex-wrap items-center gap-2;
+  }
+
+  .wb-reader-mode-toggle {
+    @apply inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-line bg-surface p-0.5;
+  }
+
+  .wb-reader-mode-toggle .wb-toolbar-btn {
+    @apply h-6 border-0 bg-transparent px-2 text-[11.5px] text-ink-muted;
+  }
+
+  .wb-reader-mode-toggle .wb-toolbar-btn[aria-pressed="true"] {
+    @apply bg-botanical-tint font-semibold text-botanical;
+  }
+
+  .wb-reader-md-outline {
+    @apply rounded-[var(--radius-control)] border border-line bg-surface p-2;
+  }
+
+  .wb-reader-md-outline-list {
+    @apply flex max-h-[180px] flex-col gap-0.5 overflow-y-auto;
+  }
+
+  .wb-reader-md-outline-item {
+    @apply flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-control)] border-0 bg-transparent py-1 pr-2 text-left text-[12px] text-ink-muted transition-colors duration-150 hover:bg-wash hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
+  .wb-reader-md-outline-item.is-active {
+    @apply bg-botanical-tint font-semibold text-botanical;
+  }
+
+  .wb-reader-md-outline-title {
+    @apply min-w-0 flex-1 truncate;
+  }
+
+  .wb-reader-md-outline-line {
+    @apply shrink-0 font-mono text-[10.5px] text-ink-faint;
+  }
+
+  .wb-reader-drift-inline-note {
+    @apply rounded-[var(--radius-control)] border border-status-warn/30 bg-status-warn-tint px-3 py-1.5 text-[12px] text-status-warn;
+  }
+
+  .wb-reader-lined-wrap {
+    @apply flex flex-col gap-2;
+  }
+
+  .wb-reader-text-more-bar {
+    @apply flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-line bg-surface px-3 py-1.5;
   }
 
   .wb-reader-lined-text {
@@ -2792,6 +2852,251 @@
 
   .wb-pptx-notes-text {
     @apply m-0 whitespace-pre-wrap text-[12.5px] leading-relaxed text-ink-muted;
+  }
+
+  .wb-reader-text-container .wb-markdown-view {
+    @apply flex flex-col gap-2.5 text-[13px] leading-relaxed text-ink;
+  }
+
+  .wb-reader-text-container .wb-markdown-view h1 {
+    @apply mt-1 border-b border-line pb-1 text-[17px] font-bold leading-snug text-ink;
+  }
+
+  .wb-reader-text-container .wb-markdown-view h2 {
+    @apply mt-2 text-[15px] font-semibold leading-snug text-ink;
+  }
+
+  .wb-reader-text-container .wb-markdown-view h3,
+  .wb-reader-text-container .wb-markdown-view h4 {
+    @apply mt-1.5 text-[13.5px] font-semibold leading-snug text-ink;
+  }
+
+  .wb-reader-text-container .wb-markdown-view p {
+    @apply m-0;
+  }
+
+  .wb-reader-text-container .wb-markdown-view ul {
+    @apply m-0 list-disc space-y-1 pl-5;
+  }
+
+  .wb-reader-text-container .wb-markdown-view ol {
+    @apply m-0 list-decimal space-y-1 pl-5;
+  }
+
+  .wb-reader-text-container .wb-markdown-view blockquote {
+    @apply m-0 border-l-2 border-botanical bg-surface px-3 py-2 text-ink-muted;
+  }
+
+  .wb-reader-text-container .wb-markdown-view .wb-md-code-block {
+    @apply overflow-hidden rounded-[var(--radius-control)] border border-line bg-surface;
+  }
+
+  .wb-reader-text-container .wb-markdown-view .wb-md-code-head {
+    @apply flex items-center justify-between border-b border-line bg-wash px-2.5 py-1 text-[11px] text-ink-muted;
+  }
+
+  .wb-reader-text-container .wb-markdown-view .wb-md-code-copy {
+    @apply cursor-pointer rounded-[var(--radius-control)] border border-line bg-surface px-1.5 py-0.5 text-[11px] text-ink-muted hover:text-ink;
+  }
+
+  .wb-reader-text-container .wb-markdown-view pre {
+    @apply m-0 overflow-x-auto px-3 py-2 font-mono text-[12px] leading-relaxed;
+  }
+
+  .wb-reader-text-container .wb-markdown-view .wb-md-table-wrap {
+    @apply overflow-x-auto rounded-[var(--radius-control)] border border-line bg-surface;
+  }
+
+  .wb-reader-text-container .wb-markdown-view table {
+    @apply w-full border-collapse text-[12px];
+  }
+
+  .wb-reader-text-container .wb-markdown-view th,
+  .wb-reader-text-container .wb-markdown-view td {
+    @apply border-b border-line px-2.5 py-1.5 text-left;
+  }
+
+  .wb-reader-text-container .wb-markdown-view th {
+    @apply bg-wash font-semibold text-ink;
+  }
+
+  .wb-reader-html-container {
+    @apply flex flex-col gap-2.5;
+  }
+
+  .wb-reader-html-toolbar {
+    @apply flex flex-wrap items-center justify-between gap-2;
+  }
+
+  .wb-reader-html-tabs {
+    @apply inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-line bg-wash p-0.5;
+  }
+
+  .wb-reader-html-tabs .wb-toolbar-btn.is-active {
+    @apply border-botanical-line bg-surface text-botanical shadow-xs;
+  }
+
+  .wb-reader-html-toolbar-actions {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-html-static-view {
+    @apply flex flex-col gap-2.5;
+  }
+
+  .wb-html-safety-banner {
+    @apply flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint/70 px-3 py-1.5 text-[11.5px] font-medium text-botanical;
+  }
+
+  .wb-html-doc-title {
+    @apply rounded-[var(--radius-control)] border border-line bg-surface px-3 py-2 text-[14px] font-semibold text-ink;
+  }
+
+  .wb-html-article {
+    @apply flex flex-col gap-2 rounded-[var(--radius-card)] border border-line bg-surface px-4 py-3 text-[13px] leading-relaxed text-ink;
+  }
+
+  .wb-html-table-wrap {
+    @apply overflow-x-auto rounded-[var(--radius-control)] border border-line bg-paper;
+  }
+
+  .wb-html-table-wrap table {
+    @apply w-full border-collapse text-[12px];
+  }
+
+  .wb-html-table-wrap th,
+  .wb-html-table-wrap td {
+    @apply border-b border-line px-2.5 py-1.5 text-left align-top;
+  }
+
+  .wb-html-table-wrap th {
+    @apply bg-wash font-semibold text-ink;
+  }
+
+  .wb-html-inline-img {
+    @apply max-w-full self-start rounded-[var(--radius-control)] border border-line bg-paper;
+    height: auto;
+  }
+
+  .wb-html-blocked-media {
+    @apply inline-flex self-start items-center rounded-[var(--radius-control)] border border-status-warn/30 bg-status-warn-tint px-2 py-0.5 text-[11.5px] text-status-warn;
+  }
+
+  .wb-inline-pdf-reader {
+    @apply flex min-h-0 flex-1 flex-col gap-2;
+  }
+
+  .pdfPages {
+    @apply flex flex-none flex-wrap items-center justify-center gap-3 text-[12px] text-ink;
+  }
+
+  .clipTools {
+    @apply flex flex-none flex-wrap items-center gap-1.5 text-[12px];
+  }
+
+  .clipTools [aria-pressed='true'] {
+    outline: 2px solid var(--color-botanical);
+  }
+
+  .wb-pdf-range-bar {
+    @apply flex flex-none flex-wrap items-center gap-2 rounded-[var(--radius-control)] border border-line bg-surface px-2.5 py-1.5 text-[12px];
+  }
+
+  .wb-pdf-page-check {
+    @apply inline-flex cursor-pointer items-center gap-1.5 font-medium text-ink;
+  }
+
+  .wb-pdf-range-input-group {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-pdf-range-input {
+    @apply w-36 rounded-[var(--radius-control)] border border-line-strong bg-paper px-2 py-1 font-mono text-[12px] text-ink;
+  }
+
+  .pdfPaper {
+    @apply h-[60vh] w-full flex-1 overflow-auto rounded-[var(--radius-control)] bg-wash p-1.5 text-center;
+    overscroll-behavior: contain;
+  }
+
+  .clipSurface {
+    @apply relative mx-auto bg-surface text-left shadow-[0_1px_4px_rgba(24,24,27,0.08)];
+  }
+
+  .clipSurface canvas {
+    @apply block h-full w-full bg-surface;
+  }
+
+  .clipSurface canvas[hidden] {
+    display: none;
+  }
+
+  .clipTextLayer {
+    @apply absolute inset-0 overflow-hidden leading-none;
+    text-size-adjust: none;
+    forced-color-adjust: none;
+    user-select: text;
+    -webkit-user-select: text;
+    cursor: text;
+    transform-origin: 0 0;
+  }
+
+  .clipTextLayer :is(span, br) {
+    position: absolute;
+    color: transparent;
+    white-space: pre;
+    cursor: text;
+    transform-origin: 0 0;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  .clipTextLayer .markedContent {
+    display: contents;
+  }
+
+  .clipTextLayer ::selection {
+    background: rgba(31, 94, 75, 0.28);
+  }
+
+  .cropOverlay {
+    @apply absolute inset-0 cursor-crosshair;
+    touch-action: none;
+  }
+
+  .cropBox,
+  .clipHighlight {
+    @apply pointer-events-none absolute;
+    background: rgba(31, 94, 75, 0.2);
+    outline: 1px solid var(--color-botanical);
+  }
+
+  .wb-pdf-card-actions {
+    @apply flex flex-wrap items-center gap-2;
+  }
+
+  .wb-pdf-mode-tag {
+    @apply inline-flex items-center text-[12px] text-ink-muted;
+  }
+
+  .wb-pdf-fallback-box {
+    @apply flex flex-col gap-2.5 rounded-[var(--radius-card)] border border-status-warn/30 bg-surface p-3.5 text-[12.5px] text-ink;
+  }
+
+  .wb-excerpt-image-frame {
+    @apply overflow-hidden rounded-[var(--radius-control)] border border-line bg-surface;
+  }
+
+  .wb-material-img {
+    @apply block max-h-[56vh] max-w-full object-contain;
+  }
+
+  .wb-fullscreen-img {
+    @apply block max-h-[78vh] max-w-full object-contain;
+  }
+
+  .wb-retrieve-error {
+    @apply m-0 text-[12px] text-status-danger;
   }
 }
 

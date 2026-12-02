@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { classifyImportedFile, groupImportedEntries, parseDelimitedPreview, readMaterialPreview } from './canvas-material-import.ts';
-import { extractReadableHtmlPreview } from './materials/plugins/text.ts';
 import { decodeGraph, encodeGraph } from './model.ts';
 
 test('classifyImportedFile detects pdf, csv/tsv tables, markdown, html, images, and text', () => {
@@ -9,24 +8,10 @@ test('classifyImportedFile detects pdf, csv/tsv tables, markdown, html, images, 
   assert.equal(classifyImportedFile('counts.csv'), 'table');
   assert.equal(classifyImportedFile('genes.tsv'), 'table');
   assert.equal(classifyImportedFile('notes.md'), 'markdown');
-  assert.equal(classifyImportedFile('investigator_nacc75_数据格式一览.html'), 'text');
+  assert.equal(classifyImportedFile('investigator_nacc75_数据格式一览.html'), 'html');
   assert.equal(classifyImportedFile('fig4f.png'), 'image');
   assert.equal(classifyImportedFile('summary.txt'), 'text');
   assert.equal(classifyImportedFile('archive.bin'), 'file');
-});
-
-test('extractReadableHtmlPreview strips style/script blocks and caps oversized HTML payloads', () => {
-  const html = `<!doctype html><html><head><title>NACC75 概览</title><style>body{color:red}</style></head>
-    <body><h1>investigator_nacc75.csv</h1><p>总行数 218,535 · 变量 1736</p><script>const DATA = "secret_huge";</script></body></html>`;
-  const preview = extractReadableHtmlPreview(html, 200);
-  assert.match(preview, /NACC75 概览/);
-  assert.match(preview, /218,535/);
-  assert.doesNotMatch(preview, /color:red/);
-  assert.doesNotMatch(preview, /secret_huge/);
-
-  const huge = `<html><body><p>${'A'.repeat(500)}</p></body></html>`;
-  const truncated = extractReadableHtmlPreview(huge, 80);
-  assert.ok(truncated.includes('已截断'));
 });
 
 test('parseDelimitedPreview parses CSV quotes, TSV tabs, and row truncation', () => {

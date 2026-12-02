@@ -3,6 +3,7 @@ import { databaseMaterialPlugin } from './plugins/database.ts';
 import { docxMaterialPlugin } from './plugins/docx.ts';
 import { genericFileMaterialPlugin } from './plugins/file.ts';
 import { folderMaterialPlugin } from './plugins/folder.ts';
+import { htmlMaterialPlugin } from './plugins/html.ts';
 import { imageMaterialPlugin } from './plugins/image.ts';
 import { markdownMaterialPlugin } from './plugins/markdown.ts';
 import { model3dMaterialPlugin } from './plugins/model3d.ts';
@@ -58,6 +59,7 @@ export function createDefaultMaterialPluginRegistry(): MaterialPluginRegistry {
   registry.register(tableMaterialPlugin);
   registry.register(docxMaterialPlugin);
   registry.register(pptxMaterialPlugin);
+  registry.register(htmlMaterialPlugin);
   registry.register(markdownMaterialPlugin);
   registry.register(textMaterialPlugin);
   registry.register(genericFileMaterialPlugin);

@@ -151,8 +151,13 @@ export function buildWorkspaceArtifactFileNode(
     };
     if (previewText !== undefined) {
       if (previewKind === 'table') {
-        basePreview.table = parseDelimitedPreview(previewText, basename, 5);
-        basePreview.profile = parseDelimitedProfile(previewText, basename);
+        basePreview.table = parseDelimitedPreview(previewText, basename, 5, {
+          sourceTruncated: previewData.truncated,
+        });
+        basePreview.profile = parseDelimitedProfile(previewText, basename, {
+          sourceTruncated: previewData.truncated,
+          ...(typeof size === 'number' ? { totalBytes: size } : {}),
+        });
       } else if (previewKind === 'image' && basename.toLowerCase().endsWith('.svg') && previewText.includes('<svg')) {
         basePreview.imageDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(previewText)}`;
       } else if (previewKind === 'markdown') {
