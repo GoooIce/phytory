@@ -88,7 +88,8 @@ export async function snapshotResearchMaterials(
     const value = node.data.researchExcerpt;
     if (value && typeof value === 'object') {
       const excerpt = value as Record<string, unknown>;
-      if (['answer-text', 'answer-image', 'answer-chart', 'pdf-text', 'pdf-image'].includes(String(excerpt.kind))) {
+      const excerptKind = String(excerpt.kind ?? '');
+      if (['answer-text', 'answer-image', 'answer-chart', 'pdf-text', 'pdf-image', 'source-text', 'md-text', 'txt-text', 'html-text', 'docx-text', 'pptx-text'].includes(excerptKind)) {
         const persistedPath = typeof excerpt.persistedPath === 'string' && excerpt.persistedPath.trim()
           ? excerpt.persistedPath.trim()
           : undefined;

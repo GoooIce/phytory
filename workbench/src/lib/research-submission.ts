@@ -15,10 +15,21 @@ export type ResearchSubmissionAttachment = never;
 
 function formatExcerptProvenance(provenance: unknown): string {
   const meta = provenance && typeof provenance === 'object' ? provenance as Record<string, unknown> : {};
+  const anchor = meta.anchor && typeof meta.anchor === 'object' ? meta.anchor as Record<string, unknown> : {};
   const parts: string[] = [];
   if (typeof meta.kind === 'string') parts.push(`类型 ${meta.kind}`);
   if (typeof meta.filename === 'string') parts.push(`来源文件 ${meta.filename}`);
-  if (typeof meta.page === 'number') parts.push(`第 ${meta.page} 页`);
+  const page = typeof anchor.page === 'number' ? anchor.page : (typeof meta.page === 'number' ? meta.page : undefined);
+  if (typeof page === 'number') parts.push(`第 ${page} 页`);
+  if (typeof anchor.slideNumber === 'number') parts.push(`第 ${anchor.slideNumber} 页幻灯片`);
+  if (typeof anchor.startLine === 'number') {
+    const end = typeof anchor.endLine === 'number' && anchor.endLine >= anchor.startLine ? anchor.endLine : anchor.startLine;
+    parts.push(end > anchor.startLine ? `第 ${anchor.startLine}–${end} 行` : `第 ${anchor.startLine} 行`);
+  }
+  const heading = typeof anchor.headingText === 'string' && anchor.headingText
+    ? anchor.headingText
+    : (typeof anchor.sectionTitle === 'string' && anchor.sectionTitle ? anchor.sectionTitle : undefined);
+  if (heading) parts.push(`章节「${heading}」`);
   if (typeof meta.sourceNodeId === 'string') parts.push(`源节点 ${meta.sourceNodeId}`);
   return parts.join('，') || '摘录';
 }

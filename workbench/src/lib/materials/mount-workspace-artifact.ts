@@ -9,6 +9,9 @@ import { inheritedCanvasWorkspace } from '../canvas-workspace-selection.ts';
 import { recordHistory } from '../history.ts';
 import '../host-bridge.ts';
 import type { WorkbenchNode } from '../model.ts';
+import { extractMarkdownOutline } from './plugins/markdown.ts';
+import { countLinesInText } from './text-encoding.ts';
+import type { MaterialOutlineItem } from './types.ts';
 import { validateWorkspacePathDraft } from './workspace-match.ts';
 
 export interface WorkspaceArtifactRef {
@@ -135,6 +138,8 @@ export function buildWorkspaceArtifactFileNode(
   };
 
   let materialPreview: CanvasMaterialPreview | undefined;
+  let lineCount: number | undefined;
+  let outline: MaterialOutlineItem[] | undefined;
   if (classifiedKind !== 'pdf') {
     const previewKind: CanvasMaterialPreview['kind'] = classifiedKind === 'file' && previewText !== undefined
       ? 'text'
@@ -146,12 +151,19 @@ export function buildWorkspaceArtifactFileNode(
     };
     if (previewText !== undefined) {
       if (previewKind === 'table') {
-        basePreview.table = parseDelimitedPreview(previewText, basename);
+        basePreview.table = parseDelimitedPreview(previewText, basename, 5);
         basePreview.profile = parseDelimitedProfile(previewText, basename);
       } else if (previewKind === 'image' && basename.toLowerCase().endsWith('.svg') && previewText.includes('<svg')) {
         basePreview.imageDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(previewText)}`;
-      } else if (previewKind === 'markdown' || previewKind === 'text') {
-        basePreview.text = previewText;
+      } else if (previewKind === 'markdown') {
+        lineCount = countLinesInText(previewText);
+        const extractedOutline = extractMarkdownOutline(previewText);
+        if (extractedOutline.length > 0) outline = extractedOutline;
+        basePreview.lineCount = lineCount;
+        if (outline) basePreview.outline = outline;
+      } else if (previewKind === 'text') {
+        lineCount = countLinesInText(previewText);
+        basePreview.lineCount = lineCount;
       }
     }
     materialPreview = basePreview;
@@ -189,9 +201,12 @@ export function buildWorkspaceArtifactFileNode(
       importSource: false,
       createdAt: now,
       modifiedAt: now,
+      sourceOrigin: 'workspace-ref',
       workspacePath: normalizedPath,
       workspacePathStatus: 'matched',
       workspacePathCandidates: [normalizedPath],
+      ...(typeof lineCount === 'number' ? { lineCount } : {}),
+      ...(outline ? { outline } : {}),
       researchFile,
       ...(materialPreview ? { materialPreview } : {}),
     },

@@ -18,8 +18,11 @@ import type {
   TableSheetProfile,
 } from '../types.ts';
 import { renderRegisteredMaterialPreview } from '../view-registry.ts';
+import { decodeTextBytes } from '../text-encoding.ts';
 import { formatByteSize, resolveNodeWorkspacePath } from '../workspace-match.ts';
 import { parseXlsxSummary } from '../xlsx-parser.ts';
+
+const MAX_TABLE_SAMPLE_BYTES = 256 * 1024;
 
 export function isLegacyXlsFile(name: string, mime = ''): boolean {
   const lower = name.toLowerCase();
@@ -212,14 +215,18 @@ export const tableMaterialPlugin: MaterialPlugin = {
         };
       }
     }
-    const raw = await file.text();
-    const profile = parseDelimitedProfile(raw, file.name);
-    const table = parseDelimitedPreview(raw, file.name, 5);
+    const maxBytes = MAX_TABLE_SAMPLE_BYTES;
+    const slice = file.size > maxBytes ? file.slice(0, maxBytes) : file;
+    const bytes = new Uint8Array(await slice.arrayBuffer());
+    const decoded = decodeTextBytes(bytes, { sourceTruncated: file.size > maxBytes });
+    const profile = parseDelimitedProfile(decoded.text, file.name);
+    const table = parseDelimitedPreview(decoded.text, file.name, 5);
     return {
       kind: 'table',
       title: file.name,
       ...(file.type ? { mimeType: file.type } : {}),
       size: file.size,
+      ...(!decoded.isUtf8 ? { encoding: decoded.encoding } : {}),
       table,
       profile,
       sheets: [profile],

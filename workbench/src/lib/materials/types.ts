@@ -223,6 +223,119 @@ export interface MaterialSummaryResult {
   database?: DatabaseSummaryMeta;
 }
 
+export type SourceExcerptFormat = 'pdf' | 'md' | 'txt' | 'html' | 'docx' | 'pptx' | 'file';
+
+export type SourceTextExcerptKind =
+  | 'source-text'
+  | 'pdf-text'
+  | 'md-text'
+  | 'txt-text'
+  | 'html-text'
+  | 'docx-text'
+  | 'pptx-text';
+
+export interface SourceExcerptAnchor {
+  /** 1-based PDF page number. */
+  page?: number;
+  /** PDF normalized selection rectangles. */
+  rects?: Array<{ x: number; y: number; w: number; h: number }>;
+  /** Legacy PDF single bounding rectangle. */
+  rect?: { x: number; y: number; width: number; height: number };
+  /** Heading ID (Markdown / HTML / DOCX). */
+  headingId?: string;
+  /** Heading text (Markdown / HTML / DOCX). */
+  headingText?: string;
+  /** Section title (HTML / DOCX / PPTX). */
+  sectionTitle?: string;
+  /** 1-based inclusive start line (TXT / Markdown source). */
+  startLine?: number;
+  /** 1-based inclusive end line (TXT / Markdown source). */
+  endLine?: number;
+  /** 1-based slide number (PPTX). */
+  slideNumber?: number;
+  /** Block/paragraph index (DOCX / HTML / MD). */
+  blockIndex?: number;
+  /** Short frozen quote snippet for fallback locating. */
+  quote?: string;
+}
+
+export interface SourceHighlightTarget {
+  /** Originating excerpt node ID for snapshot fallback. */
+  excerptNodeId?: string;
+  /** Folder child entry ID when excerpting from a folder card. */
+  entryId?: string;
+  /** Source format of the excerpt. */
+  sourceKind?: SourceExcerptFormat;
+  /** Original filename when the excerpt was created. */
+  filename?: string;
+  /** Frozen source content fingerprint (sha256) at excerpt creation time. */
+  fileVersion?: string;
+  /** Frozen text snapshot preserved for version-drift fallback. */
+  snapshotText?: string;
+  /** Frozen PNG data URL preserved for PDF image version-drift fallback. */
+  image?: string;
+  /** Structured jump-back location anchor. */
+  anchor: SourceExcerptAnchor;
+  /** Optional jump nonce to re-trigger scroll into view on repeated clicks. */
+  nonce?: number;
+}
+
+export interface SourceReaderCardMemory {
+  entryId?: string | null;
+  page?: number;
+  pages?: Record<string, number>;
+  activeSheet?: string;
+  scrollTop?: number;
+  /** Format-specific reading view preference (e.g. 'rendered' | 'source' | 'static' | 'text'). */
+  viewMode?: string;
+}
+
+export interface SourceReaderDegradationReport {
+  code:
+    | 'missing'
+    | 'unreadable'
+    | 'truncated'
+    | 'encrypted'
+    | 'corrupted'
+    | 'legacy-binary'
+    | 'unbound'
+    | 'oversized'
+    | 'unsupported';
+  message: string;
+  legacyFormat?: 'xls' | 'doc' | 'ppt';
+}
+
+export interface SourceReaderPluginContext {
+  /** Active container mode of the single-instance Source Reader. */
+  readerMode: 'drawer' | 'fullscreen';
+  /** Active workspaceId bound to the canvas (for live disk reads & companion source-cache). */
+  workspaceId?: string | null;
+  /** Live fileVersion verified from disk or local store by the Source Reader. */
+  liveFileVersion?: string;
+  /** True when active sourceHighlight.fileVersion differs from liveFileVersion. */
+  versionDrifted?: boolean;
+  /** Active cross-format jump-back highlight. */
+  sourceHighlight?: SourceHighlightTarget | null;
+  /** Per-card remembered reading state (restored automatically across card switches). */
+  readerMemory?: SourceReaderCardMemory;
+  /** Update remembered reading state for this card. */
+  onUpdateReaderMemory: (patch: Partial<SourceReaderCardMemory>, persistToNode?: boolean) => void;
+  /** Refresh lightweight node skeleton metadata after live load (never stores full body text). */
+  onRefreshMetadata: (patch: Partial<MaterialReferenceMetadata>) => void;
+  /** Promote a folder child file into a standalone canvas Reference Source card. */
+  onDetachFolderEntry?: (entry: MaterialEntry) => void;
+  /** Open current source (or folder entry) with the system default application. */
+  onOpenSystemApp: (entry?: MaterialEntry) => Promise<void>;
+  /** Report an unrecoverable parse/encryption/corruption failure for unified honest degradation. */
+  onReportDegradation?: (failure: SourceReaderDegradationReport) => void;
+  /** Create a cross-format text Source Excerpt card from a user selection in the reader. */
+  onCreateTextExcerpt?: (capture: {
+    sourceKind: SourceExcerptFormat;
+    text: string;
+    anchor: SourceExcerptAnchor;
+  }) => string | null;
+}
+
 export interface MaterialPdfHighlight {
   entryId?: string;
   page: number;
@@ -241,10 +354,13 @@ export interface MaterialPreviewProps {
   entries?: MaterialEntry[];
   readOnly: boolean;
   projectId: string | null;
+  workspaceId?: string | null;
   onSelectEntry?: (entryId: string | null) => void;
   renderChildEntry?: (entry: MaterialEntry, options?: { viewMode?: MaterialViewMode; paused?: boolean }) => ReactNode;
   onNotify?: (kind: 'info' | 'success' | 'error', text: string) => void;
   pdfHighlight?: MaterialPdfHighlight | null;
+  sourceHighlight?: SourceHighlightTarget | null;
+  readerContext?: SourceReaderPluginContext;
   onAfterExcerptSave?: () => void;
 }
 

@@ -36,7 +36,9 @@ export function classifyNodeForContextSummary(node: WorkbenchNode): MaterialCont
   if (excerpt && typeof excerpt === 'object') {
     const kind = String(excerpt.kind ?? '');
     if (kind === 'pdf-image' || kind === 'answer-image' || kind === 'answer-chart') return 'imageClip';
-    if (kind === 'pdf-text' || kind === 'answer-text') return 'textClip';
+    if (kind === 'pdf-text' || kind === 'answer-text' || kind === 'source-text'
+      || kind === 'md-text' || kind === 'txt-text' || kind === 'html-text'
+      || kind === 'docx-text' || kind === 'pptx-text') return 'textClip';
   }
   if (node.data.kind === 'note') return 'note';
   if (node.data.kind === 'link') return 'file';

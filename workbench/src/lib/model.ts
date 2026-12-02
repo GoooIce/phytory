@@ -916,6 +916,54 @@ function defaultNodeData(kind: StepKind): RawRecord {
   return base;
 }
 
+const MAX_PERSISTED_SAMPLE_ROWS = 5;
+
+function sanitizeTableProfileForPersistence(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const profile = raw as Record<string, unknown>;
+  if (!Array.isArray(profile.rows) || profile.rows.length <= MAX_PERSISTED_SAMPLE_ROWS) return raw;
+  return {
+    ...profile,
+    rows: profile.rows.slice(0, MAX_PERSISTED_SAMPLE_ROWS),
+  };
+}
+
+/**
+ * ADR-0011: Canvas graph JSON must never persist full file body text or full table rows.
+ * Only lightweight structural skeletons (title, size, outline, line/page/slide counts,
+ * encoding, headers, and at most 5 sample rows) are serialized.
+ */
+function sanitizeMaterialPreviewForPersistence(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const src = raw as Record<string, unknown>;
+  const next: Record<string, unknown> = { ...src };
+  if ('text' in next) delete next.text;
+  if (next.table && typeof next.table === 'object' && !Array.isArray(next.table)) {
+    const tbl = next.table as Record<string, unknown>;
+    if (Array.isArray(tbl.rows) && tbl.rows.length > MAX_PERSISTED_SAMPLE_ROWS) {
+      next.table = { ...tbl, rows: tbl.rows.slice(0, MAX_PERSISTED_SAMPLE_ROWS), truncated: true };
+    }
+  }
+  if (next.profile) next.profile = sanitizeTableProfileForPersistence(next.profile);
+  if (Array.isArray(next.sheets)) {
+    next.sheets = next.sheets.map(sanitizeTableProfileForPersistence);
+  }
+  return next;
+}
+
+function sanitizeEntriesForPersistence(entries: NonNullable<WorkbenchNodeData['entries']>): NonNullable<WorkbenchNodeData['entries']> {
+  return entries.map((entry) => {
+    const hasBigProfile = Boolean(entry.profile && typeof entry.profile === 'object' && Array.isArray((entry.profile as { rows?: unknown }).rows) && ((entry.profile as { rows: unknown[] }).rows.length > MAX_PERSISTED_SAMPLE_ROWS));
+    const hasBigSheets = Array.isArray(entry.sheets) && entry.sheets.some((s) => Boolean(s && typeof s === 'object' && Array.isArray((s as { rows?: unknown }).rows) && ((s as { rows: unknown[] }).rows.length > MAX_PERSISTED_SAMPLE_ROWS)));
+    if (!hasBigProfile && !hasBigSheets) return entry;
+    return {
+      ...entry,
+      ...(entry.profile ? { profile: sanitizeTableProfileForPersistence(entry.profile) } : {}),
+      ...(Array.isArray(entry.sheets) ? { sheets: entry.sheets.map(sanitizeTableProfileForPersistence) } : {}),
+    };
+  });
+}
+
 function encodeNode(node: WorkbenchNode, raw: RawRecord | undefined): RawRecord {
   // ADR-0003 view separation: projected work-item nodes and spatial region frames
   // persist ONLY coordinates, dimensions, collapse state, and immutable foreign keys.
@@ -1046,7 +1094,11 @@ function encodeNode(node: WorkbenchNode, raw: RawRecord | undefined): RawRecord 
   }
   if (node.data.researchExcerpt !== undefined) data.researchExcerpt = node.data.researchExcerpt;
   if (node.data.researchFile !== undefined) data.researchFile = node.data.researchFile;
-  if (node.data.materialPreview !== undefined) data.materialPreview = node.data.materialPreview;
+  if (node.data.materialPreview !== undefined) {
+    data.materialPreview = node.data.kind === 'file'
+      ? sanitizeMaterialPreviewForPersistence(node.data.materialPreview)
+      : node.data.materialPreview;
+  }
   if (node.data.sourceOrigin !== undefined) data.sourceOrigin = node.data.sourceOrigin;
   else delete data.sourceOrigin;
   if (node.data.workspacePath !== undefined) data.workspacePath = node.data.workspacePath;
@@ -1073,7 +1125,7 @@ function encodeNode(node: WorkbenchNode, raw: RawRecord | undefined): RawRecord 
   else delete data.slideCount;
   if (node.data.staleColumns !== undefined) data.staleColumns = node.data.staleColumns;
   else delete data.staleColumns;
-  if (node.data.entries !== undefined) data.entries = node.data.entries;
+  if (node.data.entries !== undefined) data.entries = sanitizeEntriesForPersistence(node.data.entries);
   else delete data.entries;
   if (node.data.reader !== undefined) data.reader = node.data.reader;
   else delete data.reader;

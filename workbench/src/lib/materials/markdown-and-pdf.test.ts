@@ -156,19 +156,22 @@ test('parseSafeMarkdown scans large unclosed _x_y runs in linear time', () => {
   }
 });
 
-test('markdownMaterialPlugin and textMaterialPlugin preserve full >10,000-char content without truncation', async () => {
+test('markdownMaterialPlugin and textMaterialPlugin extract lightweight skeleton metadata without storing body text', async () => {
   assert.equal(defaultMaterialRegistry.resolve({ name: 'notes.md' }).id, 'markdown');
   assert.equal(defaultMaterialRegistry.resolve({ name: 'log.txt' }).id, 'text');
 
-  const longMd = '# 长文档\n\n' + 'A'.repeat(10500);
+  const longMd = '# 长文档\n\n## 实验方法\n\n' + 'A'.repeat(10500);
   const mdFile = new File([longMd], 'long.md', { type: 'text/markdown' });
   const mdSummary = await markdownMaterialPlugin.extractSummary({ file: mdFile });
-  assert.equal(mdSummary.text?.length, longMd.length);
+  assert.equal(mdSummary.text, undefined, 'ADR-0011: markdown extractSummary must never store full document text');
+  assert.equal(mdSummary.lineCount, 5);
+  assert.deepEqual(mdSummary.outline?.map(item => item.title), ['长文档', '实验方法']);
 
-  const longTxt = 'B'.repeat(10200);
+  const longTxt = 'line1\n' + 'B'.repeat(10200);
   const txtFile = new File([longTxt], 'long.txt', { type: 'text/plain' });
   const txtSummary = await textMaterialPlugin.extractSummary({ file: txtFile });
-  assert.equal(txtSummary.text?.length, longTxt.length);
+  assert.equal(txtSummary.text, undefined, 'ADR-0011: text extractSummary must never store full document text');
+  assert.equal(txtSummary.lineCount, 2);
 });
 
 test('excerptPdfText and excerptPdfImage preserve entryId, rect, and rects provenance through graph round-trip', () => {
