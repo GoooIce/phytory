@@ -23,6 +23,7 @@ import { commitNoteEdit, readNoteVersion } from '../../lib/canvas-notes.ts';
 import { readMaterialPreview } from '../../lib/canvas-material-import.ts';
 import { openBranchDraft, submitsBranchKey } from '../../lib/canvas-branch-references.ts';
 import { defaultMaterialRegistry } from '../../lib/materials/registry.ts';
+import { formatPageRangesSummary } from '../../lib/materials/page-ranges.ts';
 import { readFolderEntries } from '../../lib/materials/plugins/folder.ts';
 import { columnLabel, resolveSelectedIndices } from '../../lib/materials/plugins/table.ts';
 import { resolveSourceTargetDescriptor } from '../../lib/materials/source-loader.ts';
@@ -71,12 +72,8 @@ function domainOf(url: string): string {
 }
 
 function formatPageRangesLabel(ranges: MaterialPageRange[] | undefined): string | null {
-  if (!Array.isArray(ranges) || ranges.length === 0) return null;
-  const parts = ranges
-    .filter((r) => Number.isFinite(r.start) && Number.isFinite(r.end) && r.start >= 1)
-    .map((r) => (r.end > r.start ? `${r.start}–${r.end}` : `${r.start}`));
-  if (parts.length === 0) return null;
-  return `页范围：第 ${parts.join('、')} 页`;
+  const summary = formatPageRangesSummary(ranges);
+  return summary ? `页范围：${summary}` : null;
 }
 
 export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {

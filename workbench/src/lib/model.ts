@@ -223,6 +223,11 @@ export interface WorkbenchNodeData {
     fileVersion?: string;
     encoding?: string;
     companionCachePath?: string;
+    pageCount?: number;
+    structuralRange?: {
+      pageRanges?: Array<{ start: number; end: number }>;
+      activeSheet?: string;
+    };
     legacyFormat?: 'xls' | 'doc' | 'ppt';
     profile?: unknown;
     sheets?: unknown[];

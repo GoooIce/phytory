@@ -2744,6 +2744,123 @@
   .wb-reader-text-container .wb-markdown-view th {
     @apply bg-wash font-semibold text-ink;
   }
+
+  .wb-inline-pdf-reader {
+    @apply flex min-h-0 flex-1 flex-col gap-2;
+  }
+
+  .pdfPages {
+    @apply flex flex-none flex-wrap items-center justify-center gap-3 text-[12px] text-ink;
+  }
+
+  .clipTools {
+    @apply flex flex-none flex-wrap items-center gap-1.5 text-[12px];
+  }
+
+  .clipTools [aria-pressed='true'] {
+    outline: 2px solid var(--color-botanical);
+  }
+
+  .wb-pdf-range-bar {
+    @apply flex flex-none flex-wrap items-center gap-2 rounded-[var(--radius-control)] border border-line bg-surface px-2.5 py-1.5 text-[12px];
+  }
+
+  .wb-pdf-page-check {
+    @apply inline-flex cursor-pointer items-center gap-1.5 font-medium text-ink;
+  }
+
+  .wb-pdf-range-input-group {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-pdf-range-input {
+    @apply w-36 rounded-[var(--radius-control)] border border-line-strong bg-paper px-2 py-1 font-mono text-[12px] text-ink;
+  }
+
+  .pdfPaper {
+    @apply h-[60vh] w-full flex-1 overflow-auto rounded-[var(--radius-control)] bg-wash p-1.5 text-center;
+    overscroll-behavior: contain;
+  }
+
+  .clipSurface {
+    @apply relative mx-auto bg-surface text-left shadow-[0_1px_4px_rgba(24,24,27,0.08)];
+  }
+
+  .clipSurface canvas {
+    @apply block h-full w-full bg-surface;
+  }
+
+  .clipSurface canvas[hidden] {
+    display: none;
+  }
+
+  .clipTextLayer {
+    @apply absolute inset-0 overflow-hidden leading-none;
+    text-size-adjust: none;
+    forced-color-adjust: none;
+    user-select: text;
+    -webkit-user-select: text;
+    cursor: text;
+    transform-origin: 0 0;
+  }
+
+  .clipTextLayer :is(span, br) {
+    position: absolute;
+    color: transparent;
+    white-space: pre;
+    cursor: text;
+    transform-origin: 0 0;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  .clipTextLayer .markedContent {
+    display: contents;
+  }
+
+  .clipTextLayer ::selection {
+    background: rgba(31, 94, 75, 0.28);
+  }
+
+  .cropOverlay {
+    @apply absolute inset-0 cursor-crosshair;
+    touch-action: none;
+  }
+
+  .cropBox,
+  .clipHighlight {
+    @apply pointer-events-none absolute;
+    background: rgba(31, 94, 75, 0.2);
+    outline: 1px solid var(--color-botanical);
+  }
+
+  .wb-pdf-card-actions {
+    @apply flex flex-wrap items-center gap-2;
+  }
+
+  .wb-pdf-mode-tag {
+    @apply inline-flex items-center text-[12px] text-ink-muted;
+  }
+
+  .wb-pdf-fallback-box {
+    @apply flex flex-col gap-2.5 rounded-[var(--radius-card)] border border-status-warn/30 bg-surface p-3.5 text-[12.5px] text-ink;
+  }
+
+  .wb-excerpt-image-frame {
+    @apply overflow-hidden rounded-[var(--radius-control)] border border-line bg-surface;
+  }
+
+  .wb-material-img {
+    @apply block max-h-[56vh] max-w-full object-contain;
+  }
+
+  .wb-fullscreen-img {
+    @apply block max-h-[78vh] max-w-full object-contain;
+  }
+
+  .wb-retrieve-error {
+    @apply m-0 text-[12px] text-status-danger;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
