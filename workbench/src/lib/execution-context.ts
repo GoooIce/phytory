@@ -3,6 +3,8 @@ import { researchQuestionIdentityIssues } from './research-identity.ts';
 import { defaultMaterialRegistry } from './materials/registry.ts';
 import { formatDshFileMention } from './materials/mention.ts';
 import { formatExcerptProvenance } from './materials/reference-submission-gate.ts';
+import { appendShortCodeLegendToPrompt, buildShortCodeIndex } from './inline-citations.ts';
+import type { ShortCodeEntry, TurnInputNodeSnapshot } from './provenance-types.ts';
 
 export type ExecutionIntent = 'root' | 'continue' | 'branch' | 'fan-in';
 export interface ExecutionContextInput {
@@ -20,6 +22,8 @@ export interface ExecutionContextInput {
   omitMaterials?: boolean;
   /** True when injecting newly attached extra Reference Sources / Output Citations into an existing Session Carry turn. */
   incremental?: boolean;
+  /** Optional opt-in: append deterministic short-code legend when sources exist (zero overhead on root turns). */
+  includeShortCodeLegend?: boolean;
 }
 export interface ExecutionContextSource {
   nodeId: string;
@@ -51,6 +55,7 @@ export interface ExecutionContextCompilation {
   text: string;
   sources: ExecutionContextSource[];
   issues: string[];
+  shortCodeIndex?: ShortCodeEntry[];
 }
 
 /** Only intentional context wiring participates in an execution prompt. */
@@ -266,5 +271,36 @@ export function compileExecutionContext(input: ExecutionContextInput): Execution
   const dataset = input.datasetVersion === undefined ? '' : input.contextOnly
     ? `[草稿记录 dataset ${input.datasetVersion ?? 'not_recorded'}；本次咨询未读取或核对数据版本]\n\n`
     : `[dataset ${input.datasetVersion ?? 'not_recorded'}；若当前数据集不匹配，须明确报告，不能静默替换]\n\n`;
-  return { text: dataset + text, sources, issues };
+  let finalText = dataset + text;
+  let shortCodeIndex: ShortCodeEntry[] | undefined;
+  if (input.includeShortCodeLegend && input.intent !== 'root' && sources.length > 0) {
+    const inputNodeSnaps: TurnInputNodeSnapshot[] = sources.map(src => {
+      const target = byId.get(src.nodeId);
+      return {
+        nodeId: src.nodeId,
+        passMode: 'output-citation',
+        title: oneLineQuestionAnchor(target?.data.question) || target?.data.linkTitle || src.nodeId,
+        ...(target ? { kind: target.data.kind } : {}),
+        ...(typeof target?.data.fileVersion === 'string' && target.data.fileVersion.trim()
+          ? { fileVersion: target.data.fileVersion.trim() }
+          : {}),
+      };
+    });
+    const built = buildShortCodeIndex({
+      inputNodes: inputNodeSnaps,
+      materials: [],
+      inlineWorkspaceMentions: [],
+      nodes: input.nodes,
+    });
+    if (built.shortCodeIndex.length > 0) {
+      shortCodeIndex = built.shortCodeIndex;
+      finalText = appendShortCodeLegendToPrompt(finalText, shortCodeIndex, inputNodeSnaps);
+    }
+  }
+  return {
+    text: finalText,
+    sources,
+    issues,
+    ...(shortCodeIndex ? { shortCodeIndex } : {}),
+  };
 }

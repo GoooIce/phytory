@@ -1,5 +1,6 @@
 import { Fragment, useState, type ReactNode } from 'react';
 import { writeClipboardText } from '../../lib/browser-compat.ts';
+import type { InlineCitationContext, ResolvedInlineCitation } from '../../lib/inline-citations.ts';
 import { slugifyHeadingText } from '../../lib/materials/plugins/markdown.ts';
 import {
   parseSafeMarkdown,
@@ -11,6 +12,11 @@ import {
   type MathNode,
 } from '../../lib/materials/safe-markdown.ts';
 import type { SourceExcerptAnchor } from '../../lib/materials/types.ts';
+import { InlineCitationProseSpan } from '../InlineCitationText.tsx';
+
+export interface MarkdownCitationContext extends InlineCitationContext {
+  onSelectCitation?: (citation: ResolvedInlineCitation) => void;
+}
 
 function inlinePlainText(inlines: MarkdownInline[]): string {
   return inlines
@@ -103,20 +109,34 @@ function CodeBlockView({
   );
 }
 
-function renderInlines(inlines: MarkdownInline[], keyPrefix: string): ReactNode[] {
+function renderInlines(
+  inlines: MarkdownInline[],
+  keyPrefix: string,
+  citationContext?: MarkdownCitationContext,
+): ReactNode[] {
   return inlines.map((node, index) => {
     const key = `${keyPrefix}-${index}`;
     switch (node.type) {
       case 'text':
+        if (citationContext) {
+          return (
+            <InlineCitationProseSpan
+              key={key}
+              text={node.text}
+              context={citationContext}
+              onSelect={citationContext.onSelectCitation}
+            />
+          );
+        }
         return <Fragment key={key}>{node.text}</Fragment>;
       case 'br':
         return <br key={key} />;
       case 'code':
         return <code key={key}>{node.text}</code>;
       case 'sup':
-        return <sup key={key}>{renderInlines(node.children, key)}</sup>;
+        return <sup key={key}>{renderInlines(node.children, key, citationContext)}</sup>;
       case 'sub':
-        return <sub key={key}>{renderInlines(node.children, key)}</sub>;
+        return <sub key={key}>{renderInlines(node.children, key, citationContext)}</sub>;
       case 'math':
         return (
           <span key={key} className="wb-md-math-inline" data-md-math="inline" title={node.tex}>
@@ -124,21 +144,22 @@ function renderInlines(inlines: MarkdownInline[], keyPrefix: string): ReactNode[
           </span>
         );
       case 'strong':
-        return <strong key={key}>{renderInlines(node.children, key)}</strong>;
+        return <strong key={key}>{renderInlines(node.children, key, citationContext)}</strong>;
       case 'em':
-        return <em key={key}>{renderInlines(node.children, key)}</em>;
+        return <em key={key}>{renderInlines(node.children, key, citationContext)}</em>;
       case 'del':
-        return <del key={key}>{renderInlines(node.children, key)}</del>;
+        return <del key={key}>{renderInlines(node.children, key, citationContext)}</del>;
       case 'link':
+        // Strictly disable inline citation parsing inside Markdown links.
         return (
           <a key={key} href={node.href} target="_blank" rel="noopener noreferrer">
-            {renderInlines(node.children, key)}
+            {renderInlines(node.children, key, undefined)}
           </a>
         );
       case 'rel-path':
         return (
           <code key={key} className="wb-md-rel-path" title={node.path}>
-            {renderInlines(node.children, key)}
+            {renderInlines(node.children, key, undefined)}
           </code>
         );
       case 'footnote-ref':
@@ -153,7 +174,12 @@ function renderInlines(inlines: MarkdownInline[], keyPrefix: string): ReactNode[
   });
 }
 
-function renderList(block: MarkdownListBlock, key: string, anchor?: SourceExcerptAnchor): ReactNode {
+function renderList(
+  block: MarkdownListBlock,
+  key: string,
+  anchor?: SourceExcerptAnchor,
+  citationContext?: MarkdownCitationContext,
+): ReactNode {
   const items = block.items.map((item, idx) => {
     const itemKey = `${key}-li-${idx}`;
     const isTask = item.checked !== undefined;
@@ -174,8 +200,8 @@ function renderList(block: MarkdownListBlock, key: string, anchor?: SourceExcerp
             aria-label={item.checked ? '已完成任务项' : '未完成任务项'}
           />
         ) : null}
-        <span>{renderInlines(item.children, itemKey)}</span>
-        {item.sublists?.map((sub, subIdx) => renderList(sub, `${itemKey}-sub-${subIdx}`, anchor))}
+        <span>{renderInlines(item.children, itemKey, citationContext)}</span>
+        {item.sublists?.map((sub, subIdx) => renderList(sub, `${itemKey}-sub-${subIdx}`, anchor, citationContext))}
       </li>
     );
   });
@@ -252,6 +278,7 @@ function renderBlocks(
   keyPrefix: string,
   anchor?: SourceExcerptAnchor,
   headingCounter = { count: 0 },
+  citationContext?: MarkdownCitationContext,
 ): ReactNode[] {
   return blocks.map((block, index) => {
     const key = `${keyPrefix}-b-${index}`;
@@ -261,7 +288,7 @@ function renderBlocks(
         const plain = inlinePlainText(block.children);
         const headingId = slugifyHeadingText(plain, headingCounter.count);
         const highlighted = matchesHighlightBlock(plain, headingId, anchor);
-        const children = renderInlines(block.children, key);
+        const children = renderInlines(block.children, key, citationContext);
         const headingProps = {
           'data-heading-id': headingId,
           'data-heading-text': plain,
@@ -283,7 +310,7 @@ function renderBlocks(
             className={highlighted ? 'wb-source-highlight-match' : undefined}
             data-source-highlight-match={highlighted ? 'true' : undefined}
           >
-            {renderInlines(block.children, key)}
+            {renderInlines(block.children, key, citationContext)}
           </p>
         );
       }
@@ -307,13 +334,13 @@ function renderBlocks(
             {block.callout ? (
               <div className="wb-md-callout-title">{CALLOUT_LABELS[block.callout]}</div>
             ) : null}
-            {renderBlocks(block.blocks, key, anchor, headingCounter)}
+            {renderBlocks(block.blocks, key, anchor, headingCounter, citationContext)}
           </blockquote>
         );
       case 'hr':
         return <hr key={key} />;
       case 'list':
-        return renderList(block, key, anchor);
+        return renderList(block, key, anchor, citationContext);
       case 'footnotes':
         return (
           <section key={key} className="wb-md-footnotes" data-md-footnotes="" aria-label="脚注">
@@ -322,7 +349,7 @@ function renderBlocks(
               {block.items.map(fn => (
                 <li key={`${key}-fn-${fn.id}`} data-footnote-id={fn.id}>
                   <span className="wb-md-fn-label">[{fn.id}]</span>
-                  <div className="wb-md-fn-body">{renderBlocks(fn.blocks, `${key}-fn-${fn.id}`, anchor, headingCounter)}</div>
+                  <div className="wb-md-fn-body">{renderBlocks(fn.blocks, `${key}-fn-${fn.id}`, anchor, headingCounter, citationContext)}</div>
                 </li>
               ))}
             </ol>
@@ -341,7 +368,7 @@ function renderBlocks(
                 >
                   {block.headers.map((cell, cIdx) => (
                     <th key={`${key}-h-${cIdx}`} style={block.alignments[cIdx] ? { textAlign: block.alignments[cIdx]! } : undefined}>
-                      {renderInlines(cell, `${key}-h-${cIdx}`)}
+                      {renderInlines(cell, `${key}-h-${cIdx}`, citationContext)}
                     </th>
                   ))}
                 </tr>
@@ -358,7 +385,7 @@ function renderBlocks(
                     >
                       {row.map((cell, cIdx) => (
                         <td key={`${key}-r-${rIdx}-c-${cIdx}`} style={block.alignments[cIdx] ? { textAlign: block.alignments[cIdx]! } : undefined}>
-                          {renderInlines(cell, `${key}-r-${rIdx}-c-${cIdx}`)}
+                          {renderInlines(cell, `${key}-r-${rIdx}-c-${cIdx}`, citationContext)}
                         </td>
                       ))}
                     </tr>
@@ -376,14 +403,16 @@ function renderBlocks(
 export function SafeMarkdownView({
   text,
   highlightAnchor,
+  citationContext,
 }: {
   text: string;
   highlightAnchor?: SourceExcerptAnchor;
+  citationContext?: MarkdownCitationContext;
 }) {
   const blocks = parseSafeMarkdown(text);
   return (
     <div className="markdownText wb-markdown-view" data-safe-markdown="">
-      {renderBlocks(blocks, 'md', highlightAnchor)}
+      {renderBlocks(blocks, 'md', highlightAnchor, { count: 0 }, citationContext)}
     </div>
   );
 }

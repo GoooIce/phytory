@@ -5,10 +5,12 @@ import {
 } from './canvas-mention-autocomplete.ts';
 import type { TurnSessionStrategy } from './dsh-canvas-session.ts';
 import { extractNodeWorkspaceArtifactPaths, oneLineQuestionAnchor } from './execution-context.ts';
+import { buildShortCodeIndex } from './inline-citations.ts';
 import type { ContextPassMode, WorkbenchNode } from './model.ts';
 import {
   sanitizeMaterialSnapshotForProvenance,
   sanitizeTurnProvenanceSnapshot,
+  type ShortCodeEntry,
   type TurnInlineMentionSnapshot,
   type TurnInputNodeSnapshot,
   type TurnProvenanceSnapshot,
@@ -21,6 +23,7 @@ import { readLocalPdfReference } from './research-pdf.ts';
 export {
   sanitizeMaterialSnapshotForProvenance,
   sanitizeTurnProvenanceSnapshot,
+  type ShortCodeEntry,
   type TurnInlineMentionSnapshot,
   type TurnInputNodeSnapshot,
   type TurnProvenanceSnapshot,
@@ -29,6 +32,7 @@ export {
 export type DispatchableTurnStrategy = Exclude<TurnSessionStrategy, { kind: 'blocked' }>;
 
 export interface BuildTurnProvenanceInput {
+  requestNodeId?: string;
   question: string;
   strategy: DispatchableTurnStrategy;
   sourceNodeIds: readonly string[];
@@ -94,7 +98,7 @@ function buildInputNodeSnapshot(
  * - Inline `@path` workspace mentions extracted from the sent question and reconciled against mounted canvas file nodes
  */
 export function buildTurnProvenanceSnapshot(input: BuildTurnProvenanceInput): TurnProvenanceSnapshot {
-  const { question, strategy, sourceNodeIds, nodes, materials = [], capturedAt = new Date().toISOString() } = input;
+  const { requestNodeId, question, strategy, sourceNodeIds, nodes, materials = [], capturedAt = new Date().toISOString() } = input;
   const byId = new Map(nodes.map(node => [node.id, node]));
 
   const cleanMaterials: ResearchMaterialSnapshot[] = [];
@@ -111,7 +115,7 @@ export function buildTurnProvenanceSnapshot(input: BuildTurnProvenanceInput): Tu
   const inputNodes: TurnInputNodeSnapshot[] = [];
   const seenNodeIds = new Set<string>();
   const pushNode = (id: string, passMode: ContextPassMode) => {
-    if (!id || seenNodeIds.has(id)) return;
+    if (!id || (requestNodeId && id === requestNodeId) || seenNodeIds.has(id)) return;
     const node = byId.get(id);
     if (!node || node.data.kind === 'frame' || node.data.canvasResearchView !== undefined) return;
     seenNodeIds.add(id);
@@ -122,9 +126,14 @@ export function buildTurnProvenanceSnapshot(input: BuildTurnProvenanceInput): Tu
   let carryParentSessionId: string | undefined;
 
   if (strategy.kind === 'continue' || strategy.kind === 'fork') {
-    carryParentNodeId = strategy.carryParentId;
-    carryParentSessionId = strategy.kind === 'continue' ? strategy.sessionId : strategy.parentSessionId;
-    pushNode(strategy.carryParentId, 'session-carry');
+    const hasDistinctCarryParent = Boolean(
+      strategy.carryParentId && (!requestNodeId || strategy.carryParentId !== requestNodeId),
+    );
+    if (hasDistinctCarryParent) {
+      carryParentNodeId = strategy.carryParentId;
+      carryParentSessionId = strategy.kind === 'continue' ? strategy.sessionId : strategy.parentSessionId;
+      pushNode(strategy.carryParentId, 'session-carry');
+    }
     for (const extraId of strategy.extraSourceIds) {
       pushNode(extraId, 'output-citation');
     }
@@ -144,7 +153,7 @@ export function buildTurnProvenanceSnapshot(input: BuildTurnProvenanceInput): Tu
   }
 
   const extractedMentions = extractMentionedWorkspacePaths(question, knownMountedPaths);
-  const inlineWorkspaceMentions: TurnInlineMentionSnapshot[] = extractedMentions.map(item => {
+  const baseInlineMentions: TurnInlineMentionSnapshot[] = extractedMentions.map(item => {
     const mounted = findMountedWorkspacePathNode(nodes, item.path);
     const mountedVersion = mounted && typeof mounted.data.fileVersion === 'string' && mounted.data.fileVersion.trim()
       ? mounted.data.fileVersion.trim()
@@ -157,14 +166,32 @@ export function buildTurnProvenanceSnapshot(input: BuildTurnProvenanceInput): Tu
     };
   });
 
+  const { shortCodeIndex, nodeCodeById, mentionCodeByPath } = buildShortCodeIndex({
+    inputNodes,
+    materials: cleanMaterials,
+    inlineWorkspaceMentions: baseInlineMentions,
+    nodes,
+  });
+
+  const nodesWithCodes: TurnInputNodeSnapshot[] = inputNodes.map(item => {
+    const shortCode = nodeCodeById.get(item.nodeId);
+    return shortCode ? { ...item, shortCode } : item;
+  });
+
+  const inlineWorkspaceMentions: TurnInlineMentionSnapshot[] = baseInlineMentions.map(item => {
+    const shortCode = mentionCodeByPath.get(item.path);
+    return shortCode ? { ...item, shortCode } : item;
+  });
+
   return {
     version: 1,
     capturedAt,
     ...(carryParentNodeId ? { carryParentNodeId } : {}),
     ...(carryParentSessionId ? { carryParentSessionId } : {}),
     strategyKind: strategy.kind,
-    nodes: inputNodes,
+    nodes: nodesWithCodes,
     materials: cleanMaterials,
     inlineWorkspaceMentions,
+    ...(shortCodeIndex.length > 0 ? { shortCodeIndex } : {}),
   };
 }

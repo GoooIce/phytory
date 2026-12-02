@@ -168,6 +168,17 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
     [effectiveMaterials],
   );
 
+  const shortCodeByNodeId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of provenance?.nodes ?? []) {
+      if (item.shortCode) map.set(item.nodeId, item.shortCode);
+    }
+    for (const entry of provenance?.shortCodeIndex ?? []) {
+      if (entry.nodeId && !map.has(entry.nodeId)) map.set(entry.nodeId, entry.code);
+    }
+    return map;
+  }, [provenance]);
+
   const carryParent = useMemo(() => {
     if (!provenance?.carryParentNodeId) return null;
     const entry = provenance.nodes.find(
@@ -176,10 +187,11 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
     return {
       nodeId: provenance.carryParentNodeId,
       sessionId: provenance.carryParentSessionId,
+      shortCode: entry?.shortCode ?? shortCodeByNodeId.get(provenance.carryParentNodeId),
       title: entry?.title ?? activeNodeById.get(provenance.carryParentNodeId)?.data.question.split('\n')[0] ?? provenance.carryParentNodeId,
       artifactPaths: entry?.artifactPaths,
     };
-  }, [provenance, activeNodeById]);
+  }, [provenance, activeNodeById, shortCodeByNodeId]);
 
   const citedNodes = useMemo(() => {
     if (!provenance) return [];
@@ -284,11 +296,21 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
                       data-provenance-focus-node={carryParent.nodeId}
                       onClick={() => { navigateProvenanceNode(carryParent.nodeId); }}
                     >
+                      {carryParent.shortCode ? (
+                        <code className="wb-provenance-shortcode wb-tabular" data-provenance-shortcode={carryParent.shortCode}>
+                          [{carryParent.shortCode}]
+                        </code>
+                      ) : null}
                       <span className="wb-provenance-row-title">{carryParent.title}</span>
                       <span className="wb-provenance-action-hint">定位节点</span>
                     </button>
                   ) : (
                     <span className="wb-provenance-row-title is-muted">
+                      {carryParent.shortCode ? (
+                        <code className="wb-provenance-shortcode wb-tabular" data-provenance-shortcode={carryParent.shortCode}>
+                          [{carryParent.shortCode}]
+                        </code>
+                      ) : null}
                       {carryParent.title}（已移出画布）
                     </span>
                   )}
@@ -307,6 +329,7 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
                 <ul className="wb-provenance-list">
                   {citedNodes.map(item => {
                     const liveExists = activeNodeById.has(item.nodeId);
+                    const code = item.shortCode ?? shortCodeByNodeId.get(item.nodeId);
                     return (
                       <li key={item.nodeId} className="wb-provenance-row">
                         {liveExists ? (
@@ -316,11 +339,21 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
                             data-provenance-focus-node={item.nodeId}
                             onClick={() => { navigateProvenanceNode(item.nodeId); }}
                           >
+                            {code ? (
+                              <code className="wb-provenance-shortcode wb-tabular" data-provenance-shortcode={code}>
+                                [{code}]
+                              </code>
+                            ) : null}
                             <span className="wb-provenance-row-title">{item.title}</span>
                             <span className="wb-provenance-action-hint">定位节点</span>
                           </button>
                         ) : (
                           <span className="wb-provenance-row-title is-muted">
+                            {code ? (
+                              <code className="wb-provenance-shortcode wb-tabular" data-provenance-shortcode={code}>
+                                [{code}]
+                              </code>
+                            ) : null}
                             {item.title}（已移出画布）
                           </span>
                         )}
@@ -357,6 +390,7 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
                     }
                     const rangeNote = formatMaterialRangeNote(mat);
                     const shortVer = formatShortHash(mat.version);
+                    const code = shortCodeByNodeId.get(mat.nodeId);
                     return (
                       <li key={mat.nodeId} className="wb-provenance-row">
                         {canOpenReader ? (
@@ -366,11 +400,21 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
                             data-provenance-open-source={mat.nodeId}
                             onClick={() => { navigateProvenanceMaterial(mat.nodeId); }}
                           >
+                            {code ? (
+                              <code className="wb-provenance-shortcode wb-tabular" data-provenance-shortcode={code}>
+                                [{code}]
+                              </code>
+                            ) : null}
                             <span className="wb-provenance-row-title">{mat.name}</span>
                             <span className="wb-provenance-action-hint">阅读器打开</span>
                           </button>
                         ) : (
                           <span className="wb-provenance-row-title is-muted">
+                            {code ? (
+                              <code className="wb-provenance-shortcode wb-tabular" data-provenance-shortcode={code}>
+                                [{code}]
+                              </code>
+                            ) : null}
                             {mat.name}（未挂载）
                           </span>
                         )}
@@ -406,6 +450,7 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
                     const canNavigate = canOpenReader || canFocusCard;
                     const anchorNote = formatExcerptProvenance(mat.provenance);
                     const snippet = mat.text.length > 100 ? `${mat.text.slice(0, 100)}…` : mat.text;
+                    const code = shortCodeByNodeId.get(mat.nodeId);
                     return (
                       <li key={mat.nodeId} className="wb-provenance-row">
                         {canNavigate ? (
@@ -415,13 +460,25 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
                             data-provenance-open-excerpt={mat.nodeId}
                             onClick={() => { navigateProvenanceExcerpt(mat); }}
                           >
+                            {code ? (
+                              <code className="wb-provenance-shortcode wb-tabular" data-provenance-shortcode={code}>
+                                [{code}]
+                              </code>
+                            ) : null}
                             <span className="wb-provenance-row-title">{snippet || '资料摘录'}</span>
                             <span className="wb-provenance-action-hint">
                               {canOpenReader ? '阅读器定位' : '定位摘录'}
                             </span>
                           </button>
                         ) : (
-                          <span className="wb-provenance-row-title is-muted">{snippet || '资料摘录'}</span>
+                          <span className="wb-provenance-row-title is-muted">
+                            {code ? (
+                              <code className="wb-provenance-shortcode wb-tabular" data-provenance-shortcode={code}>
+                                [{code}]
+                              </code>
+                            ) : null}
+                            {snippet || '资料摘录'}
+                          </span>
                         )}
                         <div className="wb-provenance-meta-text">{anchorNote}</div>
                         {mat.persistedPath ? (
@@ -455,11 +512,21 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
                             data-provenance-open-source={liveMounted.id}
                             onClick={() => { navigateProvenanceMaterial(liveMounted.id); }}
                           >
+                            {item.shortCode ? (
+                              <code className="wb-provenance-shortcode wb-tabular" data-provenance-shortcode={item.shortCode}>
+                                [{item.shortCode}]
+                              </code>
+                            ) : null}
                             <code className="wb-provenance-code wb-tabular">{displayPath}</code>
                             <span className="wb-provenance-action-hint">阅读器打开</span>
                           </button>
                         ) : (
                           <div className="wb-provenance-meta-line">
+                            {item.shortCode ? (
+                              <code className="wb-provenance-shortcode wb-tabular" data-provenance-shortcode={item.shortCode}>
+                                [{item.shortCode}]
+                              </code>
+                            ) : null}
                             <code className="wb-provenance-code wb-tabular">{displayPath}</code>
                             <span className="wb-provenance-meta-text">未挂载画布</span>
                           </div>

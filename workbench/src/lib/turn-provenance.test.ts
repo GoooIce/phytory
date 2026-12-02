@@ -225,16 +225,19 @@ test('buildTurnProvenanceSnapshot freezes session-carry parent, incremental extr
     {
       path: 'configs/run-config.yaml',
       isDirectory: false,
+      shortCode: 'M1',
       mountedNodeId: 'mounted-inline',
       fileVersion: 'sha256-cfg-001122',
     },
     {
       path: 'scripts/analyze.py',
       isDirectory: false,
+      shortCode: 'M2',
     },
     {
       path: 'datasets/raw',
       isDirectory: true,
+      shortCode: 'M3',
     },
   ]);
 });
