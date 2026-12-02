@@ -188,7 +188,7 @@ export function NodeContextMenu({
       style={{ left: position.left, top: position.top }}
       onKeyDown={onMenuKeyDown}
     >
-      {node.data.kind !== 'frame' && !node.data.archived && node.data.canvasResearchView === undefined && (
+      {!readOnly && node.data.kind !== 'frame' && !node.data.archived && node.data.canvasResearchView === undefined && (
         node.data.response
         || node.data.canvasExecution
         || node.data.canvasAnswer
@@ -241,7 +241,7 @@ export function NodeContextMenu({
           <span>{node.data.rejectedExploration ? '取消探索否定' : '标记为探索否定'}</span>
         </button>
       ) : null}
-      {node.data.kind !== 'frame' && !node.data.archived && !isWorkItemProjectionNode(node) ? (
+      {!readOnly && node.data.kind !== 'frame' && !node.data.archived && !isWorkItemProjectionNode(node) ? (
         <button
           type="button"
           role="menuitem"
@@ -267,7 +267,7 @@ export function NodeContextMenu({
             >
               <Icon name="layout" /><span>在右侧整理视图</span>
             </button>
-            {view && ordered.length > 1 ? (
+            {!readOnly && !node.data.archived && view && ordered.length > 1 ? (
               <>
                 <button
                   type="button"
@@ -297,18 +297,20 @@ export function NodeContextMenu({
                 </button>
               </>
             ) : null}
-            <button
-              type="button"
-              role="menuitem"
-              className="wb-menu-item"
-              data-workbench-menu-hide-composed-view=""
-              onClick={run(() => {
-                if (!view) return;
-                void updateCanvasProject(view.projectId, (graph) => editCanvasView(graph, node.id, { hidden: true }, view));
-              }, false)}
-            >
-              <Icon name="close" /><span>撤下视图</span>
-            </button>
+            {!readOnly && !node.data.archived ? (
+              <button
+                type="button"
+                role="menuitem"
+                className="wb-menu-item"
+                data-workbench-menu-hide-composed-view=""
+                onClick={run(() => {
+                  if (!view) return;
+                  void updateCanvasProject(view.projectId, (graph) => editCanvasView(graph, node.id, { hidden: true }, view));
+                }, false)}
+              >
+                <Icon name="close" /><span>撤下视图</span>
+              </button>
+            ) : null}
           </>
         );
       })() : null}
@@ -481,9 +483,11 @@ export function NodeContextMenu({
           <span>{node.data.isCollapsed ? '展开节点' : '折叠节点'}</span>
         </button>
       ) : null}
-      <button type="button" role="menuitem" className="wb-menu-item" onClick={run(() => duplicateNodes([node.id]))}>
-        <Icon name="copy" /><span>复制节点</span>
-      </button>
+      {!readOnly && !node.data.archived ? (
+        <button type="button" role="menuitem" className="wb-menu-item" onClick={run(() => duplicateNodes([node.id]))}>
+          <Icon name="copy" /><span>复制节点</span>
+        </button>
+      ) : null}
       <button
         type="button"
         role="menuitem"
@@ -495,19 +499,23 @@ export function NodeContextMenu({
       >
         <Icon name="copy-clipboard" /><span>复制内容</span>
       </button>
-      <button
-        type="button"
-        role="menuitem"
-        className="wb-menu-item"
-        onClick={run(() => setArchived([node.id], !node.data.archived))}
-      >
-        <Icon name={node.data.archived ? 'unarchive' : 'archive'} />
-        <span>{node.data.archived ? '取消归档' : '归档节点'}</span>
-      </button>
-      <div className="wb-menu-sep" role="separator" />
-      <button type="button" role="menuitem" className="wb-menu-item wb-menu-item--danger" onClick={run(() => deleteNodes([node.id]), false)}>
-        <Icon name="trash" /><span>删除节点</span>
-      </button>
+      {!readOnly ? (
+        <>
+          <button
+            type="button"
+            role="menuitem"
+            className="wb-menu-item"
+            onClick={run(() => setArchived([node.id], !node.data.archived))}
+          >
+            <Icon name={node.data.archived ? 'unarchive' : 'archive'} />
+            <span>{node.data.archived ? '取消归档' : '归档节点'}</span>
+          </button>
+          <div className="wb-menu-sep" role="separator" />
+          <button type="button" role="menuitem" className="wb-menu-item wb-menu-item--danger" onClick={run(() => deleteNodes([node.id]), false)}>
+            <Icon name="trash" /><span>删除节点</span>
+          </button>
+        </>
+      ) : null}
     </div>
   );
 }
