@@ -360,7 +360,12 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
         label: `已选表：${tableNames}${data.dbSelections.length > 2 ? ` 等 ${data.dbSelections.length} 张` : ''}`,
       });
     }
-    if (Array.isArray(data.staleColumns) && data.staleColumns.length > 0) {
+    const activeStaleColumns = Array.isArray(data.staleColumns) && data.staleColumns.length > 0
+      ? data.staleColumns
+      : isFolder
+        ? folderEntries.flatMap((item) => (Array.isArray(item.staleColumns) ? item.staleColumns : []))
+        : [];
+    if (activeStaleColumns.length > 0) {
       rangeChips.push({ key: 'stale', label: '表头已变更，请重选列', tone: 'warn' });
     }
     if (materialPreview?.parseError) {

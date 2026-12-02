@@ -2,6 +2,7 @@ import type { UseStore } from 'idb-keyval';
 import { useWorkbench } from '../../store.ts';
 import {
   classifyImportedFile,
+  parseDelimitedProfile,
   type CanvasMaterialPreview,
 } from '../canvas-material-import.ts';
 import { inheritedCanvasWorkspace } from '../canvas-workspace-selection.ts';
@@ -23,19 +24,32 @@ import { readResearchFileReference } from '../research-file.ts';
 import { readLocalPdfReference } from '../research-pdf.ts';
 import { defaultMaterialRegistry } from './registry.ts';
 import {
+  classifyTableError,
+  detectTableHeaderDrift,
+  isLegacyXlsFile,
+  isXlsxFile,
+  MAX_TABLE_SAMPLE_BYTES,
+  mergeStaleColumnNotices,
+  type TableHeaderDriftResult,
+} from './plugins/table.ts';
+import {
   decodeTextBytes,
+  isProbablyBinaryBytes,
   type DecodedTextResult,
   type DetectedTextEncoding,
 } from './text-encoding.ts';
 import type {
   MaterialEntry,
   MaterialSourceOrigin,
+  TableColumnSelection,
+  TableSheetProfile,
 } from './types.ts';
 import { resolveNodeWorkspacePath } from './workspace-match.ts';
 import {
   getBoundWorkspaceRootPath,
   sha256Hex,
 } from './workspace-reference.ts';
+import { parseXlsxSummary } from './xlsx-parser.ts';
 
 export type SourceLoadErrorCode =
   | 'missing'
@@ -343,6 +357,142 @@ export async function loadSourceSlice(
   return loadSourceBytes(target, options);
 }
 
+export interface TableSourceLoadOptions extends SourceLoadOptions {
+  previousSheets?: readonly TableSheetProfile[];
+  columnSelections?: readonly TableColumnSelection[];
+  legacySelectedColumns?: readonly string[];
+  maxCsvBytes?: number;
+}
+
+export type TableSourceLoadResult =
+  | {
+      ok: true;
+      isWorkbook: boolean;
+      profile: TableSheetProfile;
+      sheets: TableSheetProfile[];
+      encoding?: string;
+      fileVersion: string;
+      drift: TableHeaderDriftResult;
+    }
+  | {
+      ok: false;
+      legacyFormat?: 'xls';
+      errorCode: SourceLoadErrorCode;
+      message: string;
+    };
+
+/**
+ * Load and parse a table source (CSV/TSV via bounded-prefix streaming + encoding detection, or XLSX),
+ * detecting header drift against previously frozen column selections.
+ */
+export async function loadAndAnalyzeTableSource(
+  target: SourceLoadTarget,
+  options: TableSourceLoadOptions = {},
+): Promise<TableSourceLoadResult> {
+  const desc = resolveSourceTargetDescriptor(target);
+  const mime = desc.mimeType ?? '';
+  if (isLegacyXlsFile(desc.name, mime)) {
+    return {
+      ok: false,
+      legacyFormat: 'xls',
+      errorCode: 'legacy-binary',
+      message: '旧版二进制 .xls 暂不支持在线预览，请使用系统默认应用打开。',
+    };
+  }
+
+  const isWorkbook = isXlsxFile(desc.name, mime);
+  const loaded = await loadSourceBytes(target, {
+    ...(options.idbStore ? { idbStore: options.idbStore } : {}),
+    ...(options.readWorkspaceBytesFn ? { readWorkspaceBytesFn: options.readWorkspaceBytesFn } : {}),
+    ...(isWorkbook ? {} : { length: options.maxCsvBytes ?? MAX_TABLE_SAMPLE_BYTES }),
+  });
+
+  if (!loaded.ok) {
+    return {
+      ok: false,
+      errorCode: loaded.code,
+      message: loaded.message,
+    };
+  }
+
+  if (isLegacyXlsFile(loaded.name, loaded.mimeType ?? mime)) {
+    return {
+      ok: false,
+      legacyFormat: 'xls',
+      errorCode: 'legacy-binary',
+      message: '旧版二进制 .xls 暂不支持在线预览，请使用系统默认应用打开。',
+    };
+  }
+
+  if (isWorkbook) {
+    if (loaded.truncated) {
+      return {
+        ok: false,
+        errorCode: 'oversized',
+        message: '表格文件体积超出在线预览上限，请使用系统默认应用打开。',
+      };
+    }
+    try {
+      const copy = new Uint8Array(loaded.bytes.byteLength);
+      copy.set(loaded.bytes);
+      const parsed = await parseXlsxSummary(copy.buffer);
+      const drift = detectTableHeaderDrift({
+        previousSheets: options.previousSheets ?? [],
+        nextSheets: parsed.sheets,
+        columnSelections: options.columnSelections,
+        legacySelectedColumns: options.legacySelectedColumns,
+      });
+      return {
+        ok: true,
+        isWorkbook: true,
+        profile: parsed.profile,
+        sheets: parsed.sheets,
+        fileVersion: loaded.fileVersion,
+        drift,
+      };
+    } catch (caught) {
+      const msg = caught instanceof Error && caught.message
+        ? caught.message
+        : '未能解析这份表格，请检查文件格式或密码。';
+      return {
+        ok: false,
+        errorCode: classifyTableError(msg),
+        message: msg,
+      };
+    }
+  }
+
+  const decoded = decodeTextBytes(loaded.bytes, { sourceTruncated: loaded.truncated });
+  if (isProbablyBinaryBytes(loaded.bytes, decoded)) {
+    return {
+      ok: false,
+      errorCode: 'corrupted',
+      message: '文件内容包含二进制字节，无法作为分隔符表格安全解析，请使用系统默认应用打开。',
+    };
+  }
+  const profile = parseDelimitedProfile(decoded.text, loaded.name, {
+    sourceTruncated: decoded.truncated,
+    totalBytes: loaded.size,
+    bytesDecoded: decoded.bytesDecoded,
+  });
+  const nextSheets = [profile];
+  const drift = detectTableHeaderDrift({
+    previousSheets: options.previousSheets ?? [],
+    nextSheets,
+    columnSelections: options.columnSelections,
+    legacySelectedColumns: options.legacySelectedColumns,
+  });
+  return {
+    ok: true,
+    isWorkbook: false,
+    profile,
+    sheets: nextSheets,
+    ...(!decoded.isUtf8 ? { encoding: decoded.encoding } : {}),
+    fileVersion: loaded.fileVersion,
+    drift,
+  };
+}
+
 export type LoadedSourceTextSlice = (LoadedSourceBytes & { decoded: DecodedTextResult }) | SourceLoadFailure;
 
 /**
@@ -644,6 +794,31 @@ export async function replaceImportedCopySource(
       throw new Error('画布状态已变化，请重试替换文件');
     }
 
+    const prevPreview = existing.data.materialPreview as CanvasMaterialPreview | undefined;
+    const prevSheets = Array.isArray(prevPreview?.sheets) && prevPreview.sheets.length > 0
+      ? prevPreview.sheets
+      : (prevPreview?.profile ? [prevPreview.profile] : []);
+    const nextSheets = Array.isArray(summary.sheets) && summary.sheets.length > 0
+      ? summary.sheets
+      : (summary.profile ? [summary.profile] : []);
+    const prevRf = readResearchFileReference(existing.data.researchFile);
+    const isTableReplacement = (summary.kind === 'table' || summary.kind === 'excel') && nextSheets.length > 0;
+    const drift = isTableReplacement
+      ? detectTableHeaderDrift({
+          previousSheets: prevSheets,
+          nextSheets,
+          columnSelections: existing.data.columnSelections,
+          legacySelectedColumns: prevRf?.selectedColumns,
+        })
+      : null;
+    const nextColumnSelections = drift
+      ? (drift.drifted ? drift.cleanedSelections : existing.data.columnSelections)
+      : undefined;
+    const nextStaleColumns = drift?.drifted
+      ? mergeStaleColumnNotices(existing.data.staleColumns, drift.staleColumns)
+      : undefined;
+    const nextSelectedCols = drift?.cleanedLegacyColumns ?? prevRf?.selectedColumns ?? [];
+
     const researchFile: Record<string, unknown> = kind === 'pdf'
       ? {
           version: 1,
@@ -661,7 +836,7 @@ export async function replaceImportedCopySource(
           ...(file.type ? { mimeType: file.type } : {}),
           size: file.size,
           mode: 'copy',
-          selectedColumns: [],
+          selectedColumns: isTableReplacement ? nextSelectedCols : [],
         };
 
     const preview: CanvasMaterialPreview | undefined = kind === 'pdf'
@@ -705,7 +880,8 @@ export async function replaceImportedCopySource(
       lineCount: summary.lineCount,
       pageCount: summary.pageCount,
       slideCount: summary.slideCount,
-      staleColumns: undefined,
+      columnSelections: nextColumnSelections,
+      staleColumns: nextStaleColumns,
       researchFile,
       materialPreview: preview,
     });

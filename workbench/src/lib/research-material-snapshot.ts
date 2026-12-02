@@ -63,7 +63,9 @@ function collectFolderFrozenTables(nodeId: string, entries: MaterialEntry[]): Fr
     for (const sel of selections) {
       const sheetProfile = resolveEntryProfileForSheet(entry, sel.sheet);
       if (!sheetProfile) continue;
-      const computed = freezeTableCitation(nodeId, entry.name, sheetProfile, sel.indices, entry.id);
+      const validIndices = resolveSelectedIndices(sheetProfile, [sel], undefined);
+      if (validIndices.length === 0) continue;
+      const computed = freezeTableCitation(nodeId, entry.name, sheetProfile, validIndices, entry.id);
       if (computed.header.length > 0) {
         out.push(computed);
       }

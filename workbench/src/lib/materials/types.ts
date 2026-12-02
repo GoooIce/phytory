@@ -119,11 +119,17 @@ export interface TableSheetProfile {
   rowCount: number;
   warnings: number;
   fieldPositions?: number[];
+  /** True when computed from a bounded-prefix streaming sample of a larger CSV/TSV file. */
+  sampled?: boolean;
+  /** Estimated total data rows when sampled from a bounded prefix. */
+  estimatedRowCount?: number;
 }
 
 export interface TableColumnSelection {
   sheet: string;
   indices: number[];
+  /** Optional frozen column names aligned 1-to-1 with `indices` at selection time for drift detection. */
+  headers?: string[];
 }
 
 export interface FrozenTableCitation {
@@ -155,6 +161,7 @@ export interface MaterialEntry {
   profile?: TableSheetProfile;
   sheets?: TableSheetProfile[];
   columnSelections?: TableColumnSelection[];
+  staleColumns?: MaterialStaleColumnNotice[];
   legacyFormat?: 'xls' | 'doc' | 'ppt';
   parseError?: string;
   model3d?: Model3dSummaryMeta;
