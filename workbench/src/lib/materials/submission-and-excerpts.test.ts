@@ -188,6 +188,9 @@ test('zero-upload compileExecutionContext and prepareResearchSubmission emit @pa
         data: {
           kind: 'file',
           question: 'plot.png',
+          sourceOrigin: 'imported-copy',
+          workspacePath: '.phytory/runtime/imports/abc-plot.png',
+          workspacePathStatus: 'matched',
           researchFile: { version: 1, kind: 'local-file', handleId: 'h-png', name: 'plot.png', mimeType: 'image/png', size: 4, mode: 'copy', selectedColumns: [] },
         },
       },
@@ -196,6 +199,9 @@ test('zero-upload compileExecutionContext and prepareResearchSubmission emit @pa
         data: {
           kind: 'file',
           question: 'paper.pdf',
+          sourceOrigin: 'workspace-ref',
+          workspacePath: 'papers/paper.pdf',
+          workspacePathStatus: 'matched',
           researchFile: { version: 1, kind: 'local-pdf', handleId: 'h-pdf', name: 'paper.pdf', size: 9, mode: 'copy' },
         },
       },
@@ -252,8 +258,8 @@ test('zero-upload compileExecutionContext and prepareResearchSubmission emit @pa
     edges: graph.edges,
   });
   assert.match(compiled.text, /@"data\/my counts\.csv"/);
-  assert.match(compiled.text, /@plot\.png/);
-  assert.match(compiled.text, /@paper\.pdf/);
+  assert.match(compiled.text, /@\.phytory\/runtime\/imports\/abc-plot\.png/);
+  assert.match(compiled.text, /@papers\/paper\.pdf/);
   assert.match(compiled.text, /@"raw\/my exp\/"/);
   assert.match(compiled.text, /@\.phytory\/materials\/excerpt-1\.png/);
   assert.doesNotMatch(compiled.text, /Zm01,14|data:image\/png;base64/);

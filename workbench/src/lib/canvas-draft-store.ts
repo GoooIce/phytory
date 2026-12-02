@@ -1,6 +1,6 @@
 import { useWorkbench } from '../store.ts';
-import { decodeGraph } from './model.ts';
-import { inspectCanvasDraft, prepareCanvasDraft, reconcileDraftContextEdges, type CanvasQuestionDraft } from './canvas-drafts.ts';
+import { decodeGraph, isCompletedThoughtNode } from './model.ts';
+import { computeDraftEdgePassModes, inspectCanvasDraft, prepareCanvasDraft, reconcileDraftContextEdges, type CanvasQuestionDraft } from './canvas-drafts.ts';
 import { datasetVersion } from './host-bridge.ts';
 
 /** Save through the existing store/persistence owner. This never allocates a
@@ -11,15 +11,16 @@ export function saveCanvasQuestionDraft(draft: CanvasQuestionDraft, options: { p
     throw new Error('请先打开或新建一个可保存的画布。');
   }
   const existing = state.nodes.find(node => node.id === draft.requestId);
-  if (existing && (!existing.data.questionDraft || existing.data.researchDelivery || existing.data.canvasExecution)) {
-    throw new Error('这个请求已进入执行；请创建新的分支问题。');
+  if (existing && (isCompletedThoughtNode(existing) || !existing.data.questionDraft || existing.data.researchDelivery || existing.data.canvasExecution)) {
+    throw new Error('这个请求已进入执行或已完成；请创建新的分支或对照重跑。');
   }
   if (existing?.data.questionDraft && 'branchSendIntent' in existing.data.questionDraft && existing.data.questionDraft.branchSendIntent) {
     throw new Error('请先取消等待发送，再修改草稿。');
   }
   // Saving is the explicit reconciliation action: update surviving incoming
   // context wires in place and add canonical edges for genuinely new sources.
-  const edges = reconcileDraftContextEdges(state.edges, draft.requestId, draft.sourceNodeIds, draft.updatedAt);
+  const passModes = computeDraftEdgePassModes(draft, state.nodes);
+  const edges = reconcileDraftContextEdges(state.edges, draft.requestId, draft.sourceNodeIds, draft.updatedAt, passModes);
   const inspection = inspectCanvasDraft(draft, { projectId: state.projectId, nodes: state.nodes, edges });
   if (inspection.reconciliation.length > 0) throw new Error(inspection.reconciliation.join('\n'));
   if (options.position && (!Number.isFinite(options.position.x) || !Number.isFinite(options.position.y))) {

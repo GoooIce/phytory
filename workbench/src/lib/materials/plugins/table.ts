@@ -13,13 +13,24 @@ import type {
   MaterialPlugin,
   MaterialPreviewProps,
   MaterialReferenceContext,
+  MaterialStaleColumnNotice,
   MaterialSummaryResult,
+  SourceReaderDegradationReport,
   TableColumnSelection,
   TableSheetProfile,
 } from '../types.ts';
 import { renderRegisteredMaterialPreview } from '../view-registry.ts';
+import { decodeTextBytes, formatEncodingDisplayLabel, isProbablyBinaryBytes } from '../text-encoding.ts';
 import { formatByteSize, resolveNodeWorkspacePath } from '../workspace-match.ts';
 import { parseXlsxSummary } from '../xlsx-parser.ts';
+
+export const MAX_TABLE_SAMPLE_BYTES = 256 * 1024;
+
+export function classifyTableError(message: string): SourceReaderDegradationReport['code'] {
+  if (/加密|密码|encrypted|password/i.test(message)) return 'encrypted';
+  if (/旧版|\.xls/i.test(message)) return 'legacy-binary';
+  return 'corrupted';
+}
 
 export function isLegacyXlsFile(name: string, mime = ''): boolean {
   const lower = name.toLowerCase();
@@ -71,11 +82,14 @@ export function upsertSheetColumnSelection(
   columnSelections: TableColumnSelection[] | undefined,
   sheetName: string | undefined,
   indices: number[],
+  header?: readonly string[],
 ): TableColumnSelection[] {
   const sheet = sheetName ?? '';
   const clean = [...new Set(indices.filter(i => Number.isInteger(i) && i >= 0))].sort((a, b) => a - b);
   const rest = (columnSelections ?? []).filter(item => item.sheet !== sheet);
-  return clean.length > 0 ? [...rest, { sheet, indices: clean }] : rest;
+  if (clean.length === 0) return rest;
+  const headers = Array.isArray(header) ? clean.map(i => header[i] ?? '') : undefined;
+  return [...rest, { sheet, indices: clean, ...(headers ? { headers } : {}) }];
 }
 
 export function resolveSelectedIndices(
@@ -83,8 +97,21 @@ export function resolveSelectedIndices(
   columnSelections: TableColumnSelection[] | undefined,
   legacySelectedColumns: string[] | undefined,
 ): number[] {
+  const maxCols = Math.max(profile.columns, profile.header.length);
   if (columnSelections && columnSelections.length > 0) {
-    return selectedIndicesForSheet(columnSelections, profile.sheetName);
+    const sheet = profile.sheetName ?? '';
+    const match = columnSelections.find(item => item.sheet === sheet);
+    if (!match) return [];
+    const out: number[] = [];
+    for (let pos = 0; pos < match.indices.length; pos += 1) {
+      const idx = match.indices[pos];
+      if (!Number.isInteger(idx) || idx < 0 || idx >= maxCols) continue;
+      if (Array.isArray(match.headers) && pos < match.headers.length) {
+        if ((profile.header[idx] ?? '') !== match.headers[pos]) continue;
+      }
+      out.push(idx);
+    }
+    return [...new Set(out)].sort((a, b) => a - b);
   }
   if (legacySelectedColumns && legacySelectedColumns.length > 0) {
     const out: number[] = [];
@@ -95,6 +122,183 @@ export function resolveSelectedIndices(
     return [...new Set(out)].sort((a, b) => a - b);
   }
   return [];
+}
+
+export interface TableHeaderDriftInput {
+  previousSheets: readonly TableSheetProfile[];
+  nextSheets: readonly TableSheetProfile[];
+  columnSelections?: readonly TableColumnSelection[];
+  legacySelectedColumns?: readonly string[];
+  now?: string;
+}
+
+export interface TableHeaderDriftResult {
+  drifted: boolean;
+  staleColumns: MaterialStaleColumnNotice[];
+  cleanedSelections: TableColumnSelection[];
+  cleanedLegacyColumns?: string[];
+}
+
+function findMatchingSheetProfile(
+  sheets: readonly TableSheetProfile[],
+  sheetKey: string,
+  otherSheets: readonly TableSheetProfile[],
+): TableSheetProfile | undefined {
+  const exact = sheets.find(item => (item.sheetName ?? '') === sheetKey);
+  if (exact) return exact;
+  if (sheetKey === '' && sheets.length === 1 && otherSheets.length <= 1) {
+    return sheets[0];
+  }
+  return undefined;
+}
+
+/**
+ * Detect renamed, removed, or reordered columns (and removed sheets) on live reload so
+ * previously selected columns never silently bind to shifted positions.
+ */
+export function detectTableHeaderDrift(input: TableHeaderDriftInput): TableHeaderDriftResult {
+  const now = input.now ?? new Date().toISOString();
+  const staleColumns: MaterialStaleColumnNotice[] = [];
+  const cleanedSelections: TableColumnSelection[] = [];
+
+  if (Array.isArray(input.columnSelections) && input.columnSelections.length > 0) {
+    for (const sel of input.columnSelections) {
+      if (!Array.isArray(sel?.indices) || sel.indices.length === 0) continue;
+      const prevProfile = findMatchingSheetProfile(input.previousSheets, sel.sheet, input.nextSheets);
+      const nextProfile = findMatchingSheetProfile(input.nextSheets, sel.sheet, input.previousSheets);
+
+      const validIndices: number[] = [];
+      const validHeaders: string[] = [];
+      const missingColumns: string[] = [];
+      let trackHeaders = false;
+
+      for (let pos = 0; pos < sel.indices.length; pos += 1) {
+        const idx = sel.indices[pos];
+        if (!Number.isInteger(idx) || idx < 0) continue;
+        const expectedHeader = Array.isArray(sel.headers) && pos < sel.headers.length
+          ? sel.headers[pos]
+          : (prevProfile && idx < Math.max(prevProfile.columns, prevProfile.header.length)
+              ? (prevProfile.header[idx] ?? '')
+              : undefined);
+        const label = expectedHeader && expectedHeader.trim() ? expectedHeader : `列 ${idx + 1}`;
+
+        if (!nextProfile) {
+          missingColumns.push(label);
+          continue;
+        }
+        const nextMaxCols = Math.max(nextProfile.columns, nextProfile.header.length);
+        if (idx >= nextMaxCols) {
+          missingColumns.push(label);
+          continue;
+        }
+        if (expectedHeader !== undefined) {
+          trackHeaders = true;
+          const actualHeader = nextProfile.header[idx] ?? '';
+          if (actualHeader !== expectedHeader) {
+            missingColumns.push(label);
+            continue;
+          }
+          validHeaders.push(actualHeader);
+        }
+        validIndices.push(idx);
+      }
+
+      if (missingColumns.length > 0) {
+        staleColumns.push({
+          sheet: sel.sheet,
+          missingColumns: [...new Set(missingColumns)],
+          detectedAt: now,
+        });
+      }
+      if (validIndices.length > 0) {
+        cleanedSelections.push({
+          sheet: sel.sheet,
+          indices: validIndices,
+          ...(trackHeaders && validHeaders.length === validIndices.length ? { headers: validHeaders } : {}),
+        });
+      }
+    }
+
+    return {
+      drifted: staleColumns.length > 0,
+      staleColumns,
+      cleanedSelections,
+    };
+  }
+
+  if (Array.isArray(input.legacySelectedColumns) && input.legacySelectedColumns.length > 0) {
+    const nextPrimary = input.nextSheets[0];
+    const missing: string[] = [];
+    const validLegacy: string[] = [];
+    for (const colName of input.legacySelectedColumns) {
+      if (!nextPrimary || !nextPrimary.header.includes(colName)) {
+        missing.push(colName);
+      } else {
+        validLegacy.push(colName);
+      }
+    }
+    if (missing.length > 0) {
+      staleColumns.push({
+        sheet: nextPrimary?.sheetName ?? input.previousSheets[0]?.sheetName ?? '',
+        missingColumns: [...new Set(missing)],
+        detectedAt: now,
+      });
+    }
+    return {
+      drifted: staleColumns.length > 0,
+      staleColumns,
+      cleanedSelections,
+      cleanedLegacyColumns: validLegacy,
+    };
+  }
+
+  return {
+    drifted: false,
+    staleColumns: [],
+    cleanedSelections,
+  };
+}
+
+export function mergeStaleColumnNotices(
+  existing: readonly MaterialStaleColumnNotice[] | undefined,
+  incoming: readonly MaterialStaleColumnNotice[],
+): MaterialStaleColumnNotice[] {
+  if (incoming.length === 0) return existing ? [...existing] : [];
+  const bySheet = new Map<string, MaterialStaleColumnNotice>();
+  for (const item of existing ?? []) {
+    bySheet.set(item.sheet, item);
+  }
+  for (const item of incoming) {
+    const prev = bySheet.get(item.sheet);
+    if (!prev) {
+      bySheet.set(item.sheet, item);
+    } else {
+      bySheet.set(item.sheet, {
+        sheet: item.sheet,
+        missingColumns: [...new Set([...prev.missingColumns, ...item.missingColumns])],
+        detectedAt: item.detectedAt,
+      });
+    }
+  }
+  return [...bySheet.values()];
+}
+
+export function clearSheetStaleColumnNotices(
+  existing: readonly MaterialStaleColumnNotice[] | undefined,
+  sheetName: string | undefined,
+): MaterialStaleColumnNotice[] {
+  if (!Array.isArray(existing) || existing.length === 0) return [];
+  const key = sheetName ?? '';
+  return existing.filter(item => item.sheet !== key);
+}
+
+export function formatStaleColumnsSummary(staleColumns: readonly MaterialStaleColumnNotice[] | undefined): string | undefined {
+  if (!Array.isArray(staleColumns) || staleColumns.length === 0) return undefined;
+  const segments = staleColumns
+    .filter(item => Array.isArray(item.missingColumns) && item.missingColumns.length > 0)
+    .map(item => `${item.sheet ? `工作表「${item.sheet}」` : ''}原选列「${item.missingColumns.join('、')}」已失效`);
+  if (segments.length === 0) return undefined;
+  return `表头漂移警示：${segments.join('；')}，请重选引用列`;
 }
 
 export function freezeTableCitation(
@@ -147,7 +351,9 @@ export function collectStandaloneFrozenTables(
     if (!Array.isArray(sel?.indices) || sel.indices.length === 0) continue;
     const sheetProfile = resolvePreviewSheetProfile(preview, sel.sheet);
     if (!sheetProfile) continue;
-    const computed = freezeTableCitation(nodeId, name, sheetProfile, sel.indices);
+    const validIndices = resolveSelectedIndices(sheetProfile, [sel], undefined);
+    if (validIndices.length === 0) continue;
+    const computed = freezeTableCitation(nodeId, name, sheetProfile, validIndices);
     if (computed.header.length > 0) {
       out.push(computed);
     }
@@ -176,7 +382,7 @@ export const tableMaterialPlugin: MaterialPlugin = {
       || candidate.mimeType === 'application/vnd.ms-excel';
   },
 
-  async extractSummary(source): Promise<MaterialSummaryResult> {
+  async extractSummary(source, context): Promise<MaterialSummaryResult> {
     const file = source.file;
     if (!file) {
       return { kind: 'table', title: source.entry?.name ?? '表格' };
@@ -212,14 +418,35 @@ export const tableMaterialPlugin: MaterialPlugin = {
         };
       }
     }
-    const raw = await file.text();
-    const profile = parseDelimitedProfile(raw, file.name);
-    const table = parseDelimitedPreview(raw, file.name, 5);
+    const maxBytes = typeof context?.maxPreviewBytes === 'number' && Number.isFinite(context.maxPreviewBytes) && context.maxPreviewBytes > 0
+      ? Math.floor(context.maxPreviewBytes)
+      : MAX_TABLE_SAMPLE_BYTES;
+    const truncatedByCap = file.size > maxBytes;
+    const slice = file.slice(0, Math.min(file.size, maxBytes));
+    const bytes = new Uint8Array(await slice.arrayBuffer());
+    const decoded = decodeTextBytes(bytes, { sourceTruncated: truncatedByCap });
+    if (isProbablyBinaryBytes(bytes, decoded)) {
+      return {
+        kind: 'table',
+        title: file.name,
+        ...(file.type ? { mimeType: file.type } : {}),
+        size: file.size,
+        parseError: '文件内容包含二进制字节，无法作为分隔符表格安全解析，请使用系统默认应用打开。',
+      };
+    }
+    const parseOptions = {
+      sourceTruncated: decoded.truncated,
+      totalBytes: file.size,
+      bytesDecoded: decoded.bytesDecoded,
+    };
+    const profile = parseDelimitedProfile(decoded.text, file.name, parseOptions);
+    const table = parseDelimitedPreview(decoded.text, file.name, 5, { sourceTruncated: decoded.truncated });
     return {
       kind: 'table',
       title: file.name,
       ...(file.type ? { mimeType: file.type } : {}),
       size: file.size,
+      ...(!decoded.isUtf8 ? { encoding: decoded.encoding } : {}),
       table,
       profile,
       sheets: [profile],
@@ -244,7 +471,7 @@ export const tableMaterialPlugin: MaterialPlugin = {
       const sizePart = typeof size === 'number' ? `，${formatByteSize(size)}` : '';
       return {
         mention: formatDshFileMention(resolvedPath, false),
-        summary: `[Excel 工作簿 ${name}${sizePart}（旧版二进制 .xls，未在线解析）]`,
+        summary: `[Excel 工作簿 ${name}${sizePart}（旧版二进制 .xls，未在线解析，无内置可读文本缓存）]`,
         isDirectory: false,
         resolvedPath,
         status,
@@ -322,13 +549,26 @@ export const tableMaterialPlugin: MaterialPlugin = {
       ? `Excel 工作簿 ${name}${sheetName ? ` · ${sheetName}` : ''}`
       : `表格 ${name}`;
 
+    const rowCountLabel = typeof totalRows === 'number'
+      ? (effectiveProfile?.sampled
+          ? `已抽样 ${totalRows} 行${effectiveProfile.estimatedRowCount ? `（估算约 ${effectiveProfile.estimatedRowCount} 行）` : ''}`
+          : `共 ${totalRows} 行`)
+      : undefined;
+
+    const encoding = entry?.encoding ?? (!entry ? (node.data.encoding ?? preview?.encoding) : undefined);
+    const encodingLabel = formatEncodingDisplayLabel(encoding);
+    const staleColumns = entry?.staleColumns ?? (!entry ? node.data.staleColumns : undefined);
+    const staleSummary = formatStaleColumnsSummary(staleColumns);
+
     const parts = [
       titlePrefix,
       ...(typeof size === 'number' ? [formatByteSize(size)] : []),
+      ...(encodingLabel ? [`编码：${encodingLabel}`] : []),
       ...(headerPreview.length > 0 ? [`表头：${headerPreview.slice(0, 24).join('、')}`] : []),
-      ...(typeof totalRows === 'number' ? [`共 ${totalRows} 行`] : []),
+      ...(rowCountLabel ? [rowCountLabel] : []),
       `引用列名：${citationLabels.join('、') || '未选择'}`,
       `选列：${selectedNames.join('、') || '未指定'}`,
+      ...(staleSummary ? [staleSummary] : []),
     ];
 
     const extraLines = extraFrozenTables.map(extra => {

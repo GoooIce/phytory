@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const CHANNELS = {
   APP_INFO: 'phytory:app:info',
@@ -25,6 +25,7 @@ const CHANNELS = {
   DOMAIN_PACKS_RESTART_ENGINE: 'phytory:domain-packs:restart-engine',
   DOMAIN_PACKS_STATUS_CHANGED: 'phytory:domain-packs:status-changed',
   WORKSPACE_OPEN_PATH: 'phytory:workspace:open-path',
+  WORKSPACE_RESOLVE_DROPPED_PATH: 'phytory:workspace:resolve-dropped-path',
   WIZARD_WRITE_SECRET: 'phytory:wizard:write-secret',
   WIZARD_PROBE_KEYS: 'phytory:wizard:probe-keys',
   WIZARD_OPEN_EXTERNAL_URL: 'phytory:wizard:open-external-url',
@@ -75,6 +76,26 @@ contextBridge.exposeInMainWorld('phytoryDesktop', Object.freeze({
       return ipcRenderer.invoke(CHANNELS.WORKSPACE_OPEN_PATH, {
         targetPath: targetOrPayload,
         ...(options && typeof options === 'object' && !Array.isArray(options) ? options : {}),
+      });
+    },
+    resolveDroppedPath: (file, scope) => {
+      if (!file || typeof file !== 'object' || typeof webUtils?.getPathForFile !== 'function') {
+        return Promise.resolve({ ok: false, insideWorkspace: false });
+      }
+      let targetPath = '';
+      try {
+        targetPath = webUtils.getPathForFile(file);
+      } catch {
+        return Promise.resolve({ ok: false, insideWorkspace: false });
+      }
+      if (typeof targetPath !== 'string' || !targetPath.trim()) {
+        return Promise.resolve({ ok: false, insideWorkspace: false });
+      }
+      const options = scope && typeof scope === 'object' && !Array.isArray(scope) ? scope : {};
+      return ipcRenderer.invoke(CHANNELS.WORKSPACE_RESOLVE_DROPPED_PATH, {
+        targetPath: targetPath.trim(),
+        ...(typeof options.workspaceId === 'string' && options.workspaceId.trim() ? { workspaceId: options.workspaceId.trim() } : {}),
+        ...(typeof options.workspaceRoot === 'string' && options.workspaceRoot.trim() ? { workspaceRoot: options.workspaceRoot.trim() } : {}),
       });
     },
   }),

@@ -156,9 +156,9 @@ export function PhaseBoundaryBar({
         <strong>阶段边界引导</strong>
         <span className="wb-phase-boundary-hint">
           {status === 'over'
-            ? '上下文已超区，优先换窗或 /handoff；阶段中途不会自动压缩'
+            ? '上下文已超区，不会静默切断或自动压缩；建议切至「输出引用」或 /handoff 交接'
             : status === 'warn'
-              ? '上下文接近预警线，建议新开 Fresh 会话衔接下一阶段'
+              ? '上下文接近预警线，建议新开 Fresh 会话或切至「输出引用」衔接下一阶段'
               : '阶段已收口，可按优先级选择下一阶段上下文方式'}
         </span>
         <button
@@ -174,6 +174,21 @@ export function PhaseBoundaryBar({
         </button>
       </div>
       <div className="wb-phase-boundary-options" role="group" aria-label="阶段边界五选一">
+        {status === 'over' ? (
+          <button
+            type="button"
+            className="wb-toolbar-btn wb-phase-option-btn is-recommended"
+            data-phase-output-citation={nodeId}
+            title="新建仅引输出草稿，只带入当前节点最终输出与产物指针，隔离上游长会话"
+            onClick={() => {
+              openBranchDraft(nodeId, { contextPassMode: 'output-citation' });
+              useWorkbench.getState().updateNodeData(nodeId, { phaseBoundaryDismissed: true }, false);
+              notify('info', '已新开「仅引输出」追问草稿，隔离上游长会话历史。');
+            }}
+          >
+            输出引用
+          </button>
+        ) : null}
         {PHASE_BOUNDARY_OPTIONS.map((opt) => {
           const isRec = opt.id === recommended;
           return (

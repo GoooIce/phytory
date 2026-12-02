@@ -7,6 +7,10 @@ import {
   type HostWorkspaceSummary,
 } from '../lib/canvas-workspace-selection.ts';
 import { flushPendingExcerptsForProject } from '../lib/pending-excerpts.ts';
+import {
+  flushPendingImportedCopiesForProject,
+  probeWorkspaceReferencePaths,
+} from '../lib/materials/workspace-reference.ts';
 import { readWorkspaceConvention } from '../lib/workspace-conventions.ts';
 import { useWorkbench } from '../store.ts';
 import { WorkspaceConventionDialog } from './WorkspaceConventionDialog.tsx';
@@ -259,8 +263,8 @@ export function WorkspaceBindingChip() {
 
           <p className="wb-workspace-popover-desc">
             {isEn
-              ? 'Applies only to this canvas’s @path material references, work-item source of truth, and new session working directory.'
-              : '仅作用于当前画布的 @path 材料引用、工作项真源与新建会话目录。'}
+              ? 'Applies only to this canvas’s @path reference sources, work-item source of truth, and new session working directory.'
+              : '仅作用于当前画布的 @path 引用资料、工作项真源与新建会话目录。'}
           </p>
 
           <label className="wb-workspace-popover-field">
@@ -276,6 +280,13 @@ export function WorkspaceBindingChip() {
                   rememberCanvasWorkspace(editableProjectId, next);
                   if (next) {
                     void flushPendingExcerptsForProject(editableProjectId, next);
+                    void flushPendingImportedCopiesForProject(editableProjectId, next).then((flushed) => {
+                      if (flushed.size > 0) {
+                        useWorkbench.getState().notify('success', `已将 ${flushed.size} 份导入副本同步至工作区，@path 已生效`);
+                      }
+                    }).catch(() => {}).finally(() => {
+                      void probeWorkspaceReferencePaths(editableProjectId, next, { includeHash: true }).catch(() => {});
+                    });
                   }
                   setError('');
                   setBindingTick((tick) => tick + 1);

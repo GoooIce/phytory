@@ -69,7 +69,10 @@ test('buildWorkspaceArtifactFileNode constructs a zero-upload @path file node an
   const preview = node.data.materialPreview as Record<string, unknown>;
   assert.equal(preview.kind, 'markdown');
   assert.equal(preview.title, 'maize-ln.md');
-  assert.equal(preview.text, '# 玉米低氮文献综述\n\n已核实 12 篇。');
+  assert.equal('text' in preview, false, 'ADR-0011: canvas artifact card must store skeleton only, never full body text');
+  assert.equal(node.data.sourceOrigin, 'workspace-ref');
+  assert.equal(node.data.lineCount, 3);
+  assert.deepEqual(node.data.outline?.map(item => item.title), ['玉米低氮文献综述']);
   assert.ok(node.position.y >= source.position.y + 300, 'should be placed adjacent without overlapping source');
 
   const decoded = decodeGraph({ nodes: [], edges: [] });
@@ -81,7 +84,9 @@ test('buildWorkspaceArtifactFileNode constructs a zero-upload @path file node an
   assert.ok(rtNode);
   assert.equal(rtNode.data.workspacePath, 'reports/lit-review/maize-ln.md');
   assert.equal(rtNode.data.workspacePathStatus, 'matched');
-  assert.equal((rtNode.data.materialPreview as { text?: string })?.text, '# 玉米低氮文献综述\n\n已核实 12 篇。');
+  assert.equal((rtNode.data.materialPreview as { text?: string })?.text, undefined);
+  assert.equal(rtNode.data.lineCount, 3);
+  assert.deepEqual(rtNode.data.outline?.map(item => item.title), ['玉米低氮文献综述']);
 });
 
 test('buildWorkspaceArtifactFileNode handles bibtex, csv, svg, and pdf artifacts', () => {
@@ -93,7 +98,8 @@ test('buildWorkspaceArtifactFileNode handles bibtex, csv, svg, and pdf artifacts
     '@article{wang2025, title={Maize N}}',
   );
   assert.equal((bib.data.materialPreview as { kind?: string; text?: string })?.kind, 'text');
-  assert.equal((bib.data.materialPreview as { text?: string })?.text, '@article{wang2025, title={Maize N}}');
+  assert.equal((bib.data.materialPreview as { text?: string })?.text, undefined);
+  assert.equal(bib.data.lineCount, 1);
 
   const csv = buildWorkspaceArtifactFileNode(
     source,
@@ -162,7 +168,9 @@ test('mountWorkspaceArtifactCard fetches workspace preview, inserts card, and de
     const mounted = useWorkbench.getState().nodes.find(item => item.id === first.nodeId);
     assert.ok(mounted);
     assert.equal(mounted.data.workspacePath, 'reports/lit-review/summary.md');
-    assert.equal((mounted.data.materialPreview as { text?: string })?.text, '# Summary\nOK');
+    assert.equal((mounted.data.materialPreview as { text?: string })?.text, undefined);
+    assert.equal(mounted.data.lineCount, 2);
+    assert.deepEqual(mounted.data.outline?.map(item => item.title), ['Summary']);
 
     const second = await mountWorkspaceArtifactCard(source.id, {
       kind: 'markdown',

@@ -5,7 +5,7 @@ import { researchEvidenceLocator, resolveCurrentResearchLocator, type ResearchEv
 import { isVerificationCondition, verificationPair } from './research-revision.ts';
 import { criterionPublicationTexts } from './verification-criterion.ts';
 import { CONDITION_LABEL, type ResearchCondition, type ResearchEntity } from './research.ts';
-import { compileExecutionContext } from './execution-context.ts';
+import { compileExecutionContext, isExecutionContextEdge } from './execution-context.ts';
 import type { WorkbenchEdge } from './model.ts';
 import { canonicalJson } from './evidence/audit.ts';
 export { isVerificationCondition } from './research-revision.ts';
@@ -81,12 +81,15 @@ export function resolveVerificationPredictionSource(request: VerificationPredict
     || artifacts[0].identity.stepId !== steps[0].id) {
     return { ok: false as const, issue: '所选配对的成功发表步骤无法核对；请读取原调查后重新选择。' };
   }
+  const hasOriginEdge = edges.some(
+    edge => isExecutionContextEdge(edge) && edge.source === investigation.origin.nodeId && edge.target === pair.nodeId,
+  );
   const compilation = compileExecutionContext({ projectId: investigation.origin.projectId,
     requestId: `supplement-preview:${request.source.locator.id}`, question: verificationPredictionGoal(request, request.gap),
-    datasetVersion: request.datasetVersion, intent: 'branch', sourceNodeIds: [pair.nodeId], nodes: [...context.nodes], edges });
+    datasetVersion: request.datasetVersion, intent: 'fan-in', sourceNodeIds: [investigation.origin.nodeId, pair.nodeId], nodes: [...context.nodes], edges });
   const evidence = compilation.sources.find(source => source.nodeId === pair.nodeId);
   const origin = compilation.sources.find(source => source.nodeId === investigation.origin.nodeId);
-  if (compilation.issues.length || !evidence?.text.trim() || evidence.identity.recordId !== request.source.recordId || !origin?.text.trim()) {
+  if (!hasOriginEdge || compilation.issues.length || !evidence?.text.trim() || evidence.identity.recordId !== request.source.recordId || !origin?.text.trim()) {
     return { ok: false as const, issue: '选定发表的画布上下文未同时包含原调查与配对证据；请保留并核对原来源连线后再准备。' };
   }
   return { ok: true as const, sourceNodeId: pair.nodeId, origin: investigation.origin };

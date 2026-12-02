@@ -31,6 +31,14 @@ import type { HandedOffSpecPointer } from '../../../packages/workbench-protocols
 import type { DomainDocConflictBlockState } from './domain-model-session.ts';
 import type { SessionQaRound } from './session-qa-rounds.ts';
 import type { RetroProposalCardData } from './phytory-retro-client.ts';
+import {
+  sanitizeToolReadReceipt,
+  sanitizeTurnProvenanceSnapshot,
+  type TurnProvenanceSnapshot,
+  type TurnToolReadReceipt,
+} from './provenance-types.ts';
+
+export type { TurnProvenanceSnapshot, TurnToolReadReceipt };
 
 export interface WorkItemProjectionPayload {
   item: WorkItemRecord;
@@ -154,6 +162,8 @@ export interface WorkbenchNodeData {
   researchSessionId?: string;
   /** Replay lineage: the old node this request supersedes. */
   replayOf?: string;
+  /** Spec #109 / ADR-0012: lightweight canvas-only negative-result marker (never written to ledgers). */
+  rejectedExploration?: RejectedExplorationState;
   /** A session this node was imported from (idempotence key). */
   importSessionId?: string;
   /** Exact admission even when the imported turn has no accepted evidence. */
@@ -195,10 +205,23 @@ export interface WorkbenchNodeData {
   revisionBaseline?: { beforeText: string; draftPath?: string; auditText?: string; reviewNodeId?: string };
   /** ADR 0038: workspace artifact paths emitted by academic skills (zero-upload mountable). */
   academicArtifacts?: Array<{ kind: string; workspace_path: string; label?: string }>;
-  /** ADR 0037: additive MaterialPlugin reference & folder/reader metadata. */
+  /** ADR 0037 / ADR 0011: dual-track Reference Source & Source Reader metadata. */
+  sourceOrigin?: 'workspace-ref' | 'imported-copy' | 'local-preview';
   workspacePath?: string;
-  workspacePathStatus?: 'matched' | 'ambiguous' | 'unmatched';
+  workspacePathStatus?: 'matched' | 'ambiguous' | 'unmatched' | 'missing';
   workspacePathCandidates?: string[];
+  fileVersion?: string;
+  encoding?: string;
+  companionCachePath?: string;
+  structuralRange?: {
+    pageRanges?: Array<{ start: number; end: number }>;
+    activeSheet?: string;
+  };
+  outline?: Array<{ id: string; title: string; level: number; page?: number; slide?: number; line?: number }>;
+  lineCount?: number;
+  pageCount?: number;
+  slideCount?: number;
+  staleColumns?: Array<{ sheet: string; missingColumns: string[]; detectedAt: string }>;
   entries?: Array<{
     id: string;
     name: string;
@@ -207,16 +230,30 @@ export interface WorkbenchNodeData {
     size: number;
     mimeType?: string;
     handleId?: string;
+    fileVersion?: string;
+    encoding?: string;
+    companionCachePath?: string;
+    pageCount?: number;
+    structuralRange?: {
+      pageRanges?: Array<{ start: number; end: number }>;
+      activeSheet?: string;
+    };
+    legacyFormat?: 'xls' | 'doc' | 'ppt';
     profile?: unknown;
     sheets?: unknown[];
-    columnSelections?: Array<{ sheet: string; indices: number[] }>;
+    columnSelections?: Array<{ sheet: string; indices: number[]; headers?: string[] }>;
+    staleColumns?: Array<{ sheet: string; missingColumns: string[]; detectedAt: string }>;
     model3d?: unknown;
     database?: unknown;
     dbSelections?: Array<{ table: string; columns?: string[] }>;
   }>;
-  reader?: { entryId?: string | null; pages?: Record<string, number> };
-  columnSelections?: Array<{ sheet: string; indices: number[] }>;
+  reader?: { entryId?: string | null; pages?: Record<string, number>; activeSheet?: string; scrollTop?: number };
+  columnSelections?: Array<{ sheet: string; indices: number[]; headers?: string[] }>;
   dbSelections?: Array<{ table: string; columns?: string[] }>;
+  /** Spec #109 / Ticket #111: deterministic frozen input snapshot captured before turn dispatch. */
+  turnProvenance?: TurnProvenanceSnapshot;
+  /** Spec #109 / Ticket #111: deterministic host JSONL tool-read receipt extracted for this turn. */
+  toolReadReceipt?: TurnToolReadReceipt;
   /** Spec #33 / Ticket #37: structured `/ask-phytory` route action cards, multi-turn Q&A history, and Phase Boundary state. */
   phytoryRouteCards?: PhytoryRouteCardPayload[];
   sessionQaRounds?: SessionQaRound[];
@@ -250,6 +287,13 @@ export interface WorkbenchNode {
   data: WorkbenchNodeData;
 }
 
+export interface RejectedExplorationState {
+  rejectedAt: string;
+  reason?: string;
+}
+
+export type ContextPassMode = 'session-carry' | 'output-citation';
+
 export interface WorkbenchEdgeData {
   [key: string]: unknown;
   isCrossLink?: boolean;
@@ -267,6 +311,8 @@ export interface WorkbenchEdgeData {
   /** Spec #33 / ADR-0001: strict edge separation across thought, dependency, and non-blocking provenance edges. */
   edgeRole?: 'thought' | 'dependency' | 'provenance';
   dependencySatisfied?: boolean;
+  /** Spec #109 / ADR-0012: explicit dual-track context passing semantics on Thought Edges. */
+  contextPassMode?: ContextPassMode;
 }
 
 export interface WorkbenchEdge {
@@ -444,6 +490,7 @@ function questionDraftOf(value: unknown): CanvasQuestionDraft | undefined {
   if (!draft || draft.version !== 1 || !composition) return undefined;
   if (!['requestId', 'projectId', 'question', 'createdAt', 'updatedAt', 'contextText'].every(key => typeof draft[key] === 'string')) return undefined;
   if (draft.workspaceId !== undefined && (typeof draft.workspaceId !== 'string' || draft.workspaceId.trim() === '')) return undefined;
+  if (draft.contextPassMode !== undefined && draft.contextPassMode !== 'session-carry' && draft.contextPassMode !== 'output-citation') return undefined;
   if (!['root', 'continue', 'branch', 'fan-in'].includes(String(draft.intent))) return undefined;
   if (!Array.isArray(draft.sourceNodeIds) || !draft.sourceNodeIds.every(id => typeof id === 'string')) return undefined;
   if (!Array.isArray(draft.sourceSnapshots) || !draft.sourceSnapshots.every(source => {
@@ -480,6 +527,18 @@ function importIdentityOf(value: unknown): SessionTurnIdentity | undefined {
   if (!raw || ['sessionId', 'requestId', 'userMessageId'].some(key => typeof raw[key] !== 'string')) return undefined;
   const identity = identityForTurn(raw as unknown as SessionTurnIdentity, raw.sessionId as string);
   return identity !== null && identity.sourceId === raw.sourceId ? identity : undefined;
+}
+
+function rejectedExplorationOf(value: unknown): RejectedExplorationState | undefined {
+  const raw = asRecord(value);
+  if (!raw) return undefined;
+  const rejectedAt = text(raw.rejectedAt);
+  if (rejectedAt === null || rejectedAt.trim() === '') return undefined;
+  const reason = text(raw.reason);
+  return {
+    rejectedAt: rejectedAt.trim(),
+    ...(reason !== null && reason.trim() !== '' ? { reason: reason.trim() } : {}),
+  };
 }
 
 function revisionBaselineOf(value: unknown): WorkbenchNodeData['revisionBaseline'] | undefined {
@@ -542,11 +601,23 @@ function nodeData(data: RawRecord): WorkbenchNodeData {
     ...(Object.hasOwn(data, 'researchExcerpt') ? { researchExcerpt: data.researchExcerpt } : {}),
     ...(Object.hasOwn(data, 'researchFile') ? { researchFile: data.researchFile } : {}),
     ...(Object.hasOwn(data, 'materialPreview') ? { materialPreview: data.materialPreview } : {}),
+    ...(['workspace-ref', 'imported-copy', 'local-preview'].includes(String(data.sourceOrigin))
+      ? { sourceOrigin: data.sourceOrigin as WorkbenchNodeData['sourceOrigin'] } : {}),
     ...(typeof data.workspacePath === 'string' && data.workspacePath !== '' ? { workspacePath: data.workspacePath } : {}),
-    ...(['matched', 'ambiguous', 'unmatched'].includes(String(data.workspacePathStatus))
+    ...(['matched', 'ambiguous', 'unmatched', 'missing'].includes(String(data.workspacePathStatus))
       ? { workspacePathStatus: data.workspacePathStatus as WorkbenchNodeData['workspacePathStatus'] } : {}),
     ...(Array.isArray(data.workspacePathCandidates)
       ? { workspacePathCandidates: data.workspacePathCandidates.filter((item): item is string => typeof item === 'string') } : {}),
+    ...(typeof data.fileVersion === 'string' && data.fileVersion !== '' ? { fileVersion: data.fileVersion } : {}),
+    ...(typeof data.encoding === 'string' && data.encoding !== '' ? { encoding: data.encoding } : {}),
+    ...(typeof data.companionCachePath === 'string' && data.companionCachePath !== ''
+      ? { companionCachePath: data.companionCachePath } : {}),
+    ...(asRecord(data.structuralRange) !== null ? { structuralRange: data.structuralRange as WorkbenchNodeData['structuralRange'] } : {}),
+    ...(Array.isArray(data.outline) ? { outline: data.outline as WorkbenchNodeData['outline'] } : {}),
+    ...(typeof data.lineCount === 'number' && Number.isFinite(data.lineCount) ? { lineCount: data.lineCount } : {}),
+    ...(typeof data.pageCount === 'number' && Number.isFinite(data.pageCount) ? { pageCount: data.pageCount } : {}),
+    ...(typeof data.slideCount === 'number' && Number.isFinite(data.slideCount) ? { slideCount: data.slideCount } : {}),
+    ...(Array.isArray(data.staleColumns) ? { staleColumns: data.staleColumns as WorkbenchNodeData['staleColumns'] } : {}),
     ...(Array.isArray(data.entries) ? { entries: data.entries as WorkbenchNodeData['entries'] } : {}),
     ...(asRecord(data.reader) !== null ? { reader: data.reader as WorkbenchNodeData['reader'] } : {}),
     ...(Array.isArray(data.columnSelections) ? { columnSelections: data.columnSelections as WorkbenchNodeData['columnSelections'] } : {}),
@@ -589,6 +660,8 @@ function nodeData(data: RawRecord): WorkbenchNodeData {
         }
       : {}),
     ...(Object.hasOwn(data, 'researchSendSnapshot') ? { researchSendSnapshot: data.researchSendSnapshot } : {}),
+    ...(sanitizeTurnProvenanceSnapshot(data.turnProvenance) ? { turnProvenance: sanitizeTurnProvenanceSnapshot(data.turnProvenance) } : {}),
+    ...(sanitizeToolReadReceipt(data.toolReadReceipt) ? { toolReadReceipt: sanitizeToolReadReceipt(data.toolReadReceipt) } : {}),
     ...(canvasAnswerOf(data.canvasAnswer) === undefined ? {} : { canvasAnswer: canvasAnswerOf(data.canvasAnswer) }),
     ...(data.canvasAnswerLive === true ? { canvasAnswerLive: true } : {}),
     // Opaque capture/deletion metadata is validated by its projection owner.
@@ -607,6 +680,7 @@ function nodeData(data: RawRecord): WorkbenchNodeData {
       : {}),
     ...(text(data.researchSessionId) === null ? {} : { researchSessionId: text(data.researchSessionId) as string }),
     ...(text(data.replayOf) === null ? {} : { replayOf: text(data.replayOf) as string }),
+    ...(rejectedExplorationOf(data.rejectedExploration) ? { rejectedExploration: rejectedExplorationOf(data.rejectedExploration) } : {}),
     ...(text(data.importSessionId) === null ? {} : { importSessionId: text(data.importSessionId) as string }),
     ...(importIdentityOf(data.importIdentity) === undefined ? {} : { importIdentity: importIdentityOf(data.importIdentity) }),
     ...(finite(data.importTurnIndex) === null ? {} : { importTurnIndex: finite(data.importTurnIndex) as number }),
@@ -686,6 +760,8 @@ function parseEdge(value: unknown): WorkbenchEdge | null {
       ...(['thought', 'dependency', 'provenance'].includes(String(data.edgeRole))
         ? { edgeRole: data.edgeRole as WorkbenchEdgeData['edgeRole'] } : {}),
       ...(typeof data.dependencySatisfied === 'boolean' ? { dependencySatisfied: data.dependencySatisfied } : {}),
+      ...(data.contextPassMode === 'session-carry' || data.contextPassMode === 'output-citation'
+        ? { contextPassMode: data.contextPassMode as ContextPassMode } : {}),
     },
   };
 }
@@ -808,6 +884,41 @@ export function isContentKind(kind: StepKind): boolean {
   return kind === 'note' || kind === 'file' || kind === 'link';
 }
 
+/**
+ * True when a Thought Node has reached a completed terminal result and MUST remain
+ * immutable (any retry/edit-retry routes through Comparative Replay `replayOf` instead
+ * of mutating the node in place). Incomplete `error`, `cancelled`, `draft`, `running`,
+ * or `waiting` nodes return `false` so failed/stopped recovery continues to work in place.
+ */
+export function isCompletedThoughtNode(node: Pick<WorkbenchNode, 'data'> | undefined): boolean {
+  if (!node || node.data.kind !== 'thought') return false;
+  if (node.data.workItemProjection || node.data.canvasResearchView !== undefined) return false;
+  const turnState = node.data.dshTurnState;
+  if (turnState === 'completed') return true;
+  if (
+    turnState === 'error'
+    || turnState === 'cancelled'
+    || turnState === 'draft'
+    || turnState === 'running'
+    || turnState === 'waiting'
+  ) {
+    return false;
+  }
+  if (
+    node.data.canvasExecution?.endReason === 'cancelled'
+    || node.data.canvasExecution?.endReason === 'error'
+    || node.data.canvasExecution?.taskStatus?.status === 'cancelled'
+    || node.data.researchDelivery === 'failed'
+  ) {
+    return false;
+  }
+  if (node.data.record) return true;
+  if (node.data.canvasAnswer && node.data.canvasAnswerLive !== true) return true;
+  if (node.data.response.trim() !== '') return true;
+  if (node.data.summary.trim() !== '' && node.data.researchPending !== true) return true;
+  return false;
+}
+
 export function isStructuralEdge(edge: WorkbenchEdge): boolean {
   return edge.data.isCrossLink !== true
     && edge.data.isWatch !== true
@@ -820,6 +931,69 @@ export function edgeKind(edge: WorkbenchEdge): 'structural' | 'reference' | 'wat
   if (edge.data.edgeRole === 'provenance') return 'provenance';
   if (edge.data.isWatch === true) return 'watch';
   return edge.data.isCrossLink === true ? 'reference' : 'structural';
+}
+
+function isNonContextEdge(edge: Pick<WorkbenchEdge, 'data'>): boolean {
+  return edge.data.isWatch === true
+    || edge.data.isEvidenceLineage === true
+    || edge.data.isRelationOverlay === true
+    || edge.data.edgeRole === 'dependency'
+    || edge.data.edgeRole === 'provenance';
+}
+
+/**
+ * Resolve effective dual-track context passing mode for a Thought Edge (ADR-0012):
+ * - Non-context edges (watch, dependency, provenance, evidence lineage, relation overlay) -> `null`
+ * - Content / excerpt sources (`file`, `note`, `link`, `researchExcerpt`) -> always `'output-citation'`
+ * - Explicit `edge.data.contextPassMode` -> honored verbatim
+ * - Backward-compatible inference for legacy graphs lacking `contextPassMode`:
+ *   - `isCrossLink`, `isUsedReference`, or `usedRefKind` -> `'output-citation'`
+ *   - Unsent target draft: primary carry parent follows `draft.contextPassMode ?? 'session-carry'`,
+ *     extra attached sources and peer fan-in edges infer `'output-citation'`
+ *   - Multi-parent legacy structural fan-in (>1 incoming structural thought edges) -> `'output-citation'`
+ *   - Single-parent thought structural edge -> `'session-carry'`
+ */
+export function resolveEdgeContextPassMode(
+  edge: Pick<WorkbenchEdge, 'source' | 'target' | 'data'>,
+  nodes: readonly Pick<WorkbenchNode, 'id' | 'data'>[],
+  edges?: readonly Pick<WorkbenchEdge, 'source' | 'target' | 'data'>[],
+): ContextPassMode | null {
+  if (isNonContextEdge(edge)) return null;
+  const sourceNode = nodes.find(node => node.id === edge.source);
+  if (sourceNode && (isContentKind(sourceNode.data.kind) || Boolean(sourceNode.data.researchExcerpt))) {
+    return 'output-citation';
+  }
+  if (edge.data.contextPassMode === 'session-carry' || edge.data.contextPassMode === 'output-citation') {
+    return edge.data.contextPassMode;
+  }
+  if (edge.data.isCrossLink === true || edge.data.isUsedReference === true || Boolean(edge.data.usedRefKind)) {
+    return 'output-citation';
+  }
+  const targetNode = nodes.find(node => node.id === edge.target);
+  const draft = targetNode?.data.questionDraft;
+  if (draft && !targetNode?.data.canvasExecution && !targetNode?.data.researchDelivery) {
+    const isPeerFanIn = draft.intent === 'fan-in' && !draft.branchParentNodeId;
+    if (isPeerFanIn) return 'output-citation';
+    const primaryParentId = draft.branchParentNodeId ?? (draft.sourceNodeIds.length === 1 ? draft.sourceNodeIds[0] : undefined);
+    if (primaryParentId && edge.source === primaryParentId) {
+      return draft.contextPassMode ?? 'session-carry';
+    }
+    return 'output-citation';
+  }
+  if (edges) {
+    const incomingThoughtStructural = edges.filter(candidate => {
+      if (candidate.target !== edge.target || isNonContextEdge(candidate)) return false;
+      if (candidate.data.isCrossLink === true || candidate.data.isUsedReference === true || Boolean(candidate.data.usedRefKind)) {
+        return false;
+      }
+      if (candidate.data.contextPassMode === 'output-citation') return false;
+      const src = nodes.find(node => node.id === candidate.source);
+      if (src && (isContentKind(src.data.kind) || Boolean(src.data.researchExcerpt))) return false;
+      return true;
+    });
+    if (incomingThoughtStructural.length > 1) return 'output-citation';
+  }
+  return 'session-carry';
 }
 
 export interface ProjectMeta {
@@ -885,6 +1059,54 @@ function defaultNodeData(kind: StepKind): RawRecord {
     base.frameCarry = false;
   }
   return base;
+}
+
+const MAX_PERSISTED_SAMPLE_ROWS = 5;
+
+function sanitizeTableProfileForPersistence(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const profile = raw as Record<string, unknown>;
+  if (!Array.isArray(profile.rows) || profile.rows.length <= MAX_PERSISTED_SAMPLE_ROWS) return raw;
+  return {
+    ...profile,
+    rows: profile.rows.slice(0, MAX_PERSISTED_SAMPLE_ROWS),
+  };
+}
+
+/**
+ * ADR-0011: Canvas graph JSON must never persist full file body text or full table rows.
+ * Only lightweight structural skeletons (title, size, outline, line/page/slide counts,
+ * encoding, headers, and at most 5 sample rows) are serialized.
+ */
+function sanitizeMaterialPreviewForPersistence(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const src = raw as Record<string, unknown>;
+  const next: Record<string, unknown> = { ...src };
+  if ('text' in next) delete next.text;
+  if (next.table && typeof next.table === 'object' && !Array.isArray(next.table)) {
+    const tbl = next.table as Record<string, unknown>;
+    if (Array.isArray(tbl.rows) && tbl.rows.length > MAX_PERSISTED_SAMPLE_ROWS) {
+      next.table = { ...tbl, rows: tbl.rows.slice(0, MAX_PERSISTED_SAMPLE_ROWS), truncated: true };
+    }
+  }
+  if (next.profile) next.profile = sanitizeTableProfileForPersistence(next.profile);
+  if (Array.isArray(next.sheets)) {
+    next.sheets = next.sheets.map(sanitizeTableProfileForPersistence);
+  }
+  return next;
+}
+
+function sanitizeEntriesForPersistence(entries: NonNullable<WorkbenchNodeData['entries']>): NonNullable<WorkbenchNodeData['entries']> {
+  return entries.map((entry) => {
+    const hasBigProfile = Boolean(entry.profile && typeof entry.profile === 'object' && Array.isArray((entry.profile as { rows?: unknown }).rows) && ((entry.profile as { rows: unknown[] }).rows.length > MAX_PERSISTED_SAMPLE_ROWS));
+    const hasBigSheets = Array.isArray(entry.sheets) && entry.sheets.some((s) => Boolean(s && typeof s === 'object' && Array.isArray((s as { rows?: unknown }).rows) && ((s as { rows: unknown[] }).rows.length > MAX_PERSISTED_SAMPLE_ROWS)));
+    if (!hasBigProfile && !hasBigSheets) return entry;
+    return {
+      ...entry,
+      ...(entry.profile ? { profile: sanitizeTableProfileForPersistence(entry.profile) } : {}),
+      ...(Array.isArray(entry.sheets) ? { sheets: entry.sheets.map(sanitizeTableProfileForPersistence) } : {}),
+    };
+  });
 }
 
 function encodeNode(node: WorkbenchNode, raw: RawRecord | undefined): RawRecord {
@@ -1017,14 +1239,38 @@ function encodeNode(node: WorkbenchNode, raw: RawRecord | undefined): RawRecord 
   }
   if (node.data.researchExcerpt !== undefined) data.researchExcerpt = node.data.researchExcerpt;
   if (node.data.researchFile !== undefined) data.researchFile = node.data.researchFile;
-  if (node.data.materialPreview !== undefined) data.materialPreview = node.data.materialPreview;
+  if (node.data.materialPreview !== undefined) {
+    data.materialPreview = node.data.kind === 'file'
+      ? sanitizeMaterialPreviewForPersistence(node.data.materialPreview)
+      : node.data.materialPreview;
+  }
+  if (node.data.sourceOrigin !== undefined) data.sourceOrigin = node.data.sourceOrigin;
+  else delete data.sourceOrigin;
   if (node.data.workspacePath !== undefined) data.workspacePath = node.data.workspacePath;
   else delete data.workspacePath;
   if (node.data.workspacePathStatus !== undefined) data.workspacePathStatus = node.data.workspacePathStatus;
   else delete data.workspacePathStatus;
   if (node.data.workspacePathCandidates !== undefined) data.workspacePathCandidates = node.data.workspacePathCandidates;
   else delete data.workspacePathCandidates;
-  if (node.data.entries !== undefined) data.entries = node.data.entries;
+  if (node.data.fileVersion !== undefined) data.fileVersion = node.data.fileVersion;
+  else delete data.fileVersion;
+  if (node.data.encoding !== undefined) data.encoding = node.data.encoding;
+  else delete data.encoding;
+  if (node.data.companionCachePath !== undefined) data.companionCachePath = node.data.companionCachePath;
+  else delete data.companionCachePath;
+  if (node.data.structuralRange !== undefined) data.structuralRange = node.data.structuralRange;
+  else delete data.structuralRange;
+  if (node.data.outline !== undefined) data.outline = node.data.outline;
+  else delete data.outline;
+  if (node.data.lineCount !== undefined) data.lineCount = node.data.lineCount;
+  else delete data.lineCount;
+  if (node.data.pageCount !== undefined) data.pageCount = node.data.pageCount;
+  else delete data.pageCount;
+  if (node.data.slideCount !== undefined) data.slideCount = node.data.slideCount;
+  else delete data.slideCount;
+  if (node.data.staleColumns !== undefined) data.staleColumns = node.data.staleColumns;
+  else delete data.staleColumns;
+  if (node.data.entries !== undefined) data.entries = sanitizeEntriesForPersistence(node.data.entries);
   else delete data.entries;
   if (node.data.reader !== undefined) data.reader = node.data.reader;
   else delete data.reader;
@@ -1082,7 +1328,24 @@ function encodeNode(node: WorkbenchNode, raw: RawRecord | undefined): RawRecord 
   if (node.data.kind === 'file' && node.data.attachmentNames.length > 0 && (!Array.isArray(data.attachments) || data.attachments.length === 0)) {
     data.attachments = node.data.attachmentNames.map(name => ({ name }));
   }
+  if (typeof node.data.replayOf === 'string' && node.data.replayOf.trim() !== '') {
+    data.replayOf = node.data.replayOf.trim();
+  } else {
+    delete data.replayOf;
+  }
+  const rejectedExploration = rejectedExplorationOf(node.data.rejectedExploration);
+  if (rejectedExploration) {
+    data.rejectedExploration = rejectedExploration;
+  } else {
+    delete data.rejectedExploration;
+  }
   if (node.data.researchSendSnapshot !== undefined) data.researchSendSnapshot = node.data.researchSendSnapshot;
+  const sanitizedTurnProvenance = sanitizeTurnProvenanceSnapshot(node.data.turnProvenance);
+  if (sanitizedTurnProvenance !== undefined) data.turnProvenance = sanitizedTurnProvenance;
+  else delete data.turnProvenance;
+  const sanitizedToolReadReceipt = sanitizeToolReadReceipt(node.data.toolReadReceipt);
+  if (sanitizedToolReadReceipt !== undefined) data.toolReadReceipt = sanitizedToolReadReceipt;
+  else delete data.toolReadReceipt;
   if (node.data.sessionCopyRemoved !== undefined) data.sessionCopyRemoved = node.data.sessionCopyRemoved;
   if (node.data.answeredByNodeId !== undefined) data.answeredByNodeId = node.data.answeredByNodeId;
   if (node.data.researchArtifactIds !== undefined) data.researchArtifactIds = node.data.researchArtifactIds;
@@ -1147,6 +1410,11 @@ function encodeEdge(edge: WorkbenchEdge, raw: RawRecord | undefined): RawRecord 
     ...(edge.data.isUsedReference === true ? { isUsedReference: true } : {}),
     ...(edge.data.edgeRole === undefined ? {} : { edgeRole: edge.data.edgeRole }),
   };
+  if (edge.data.contextPassMode === 'session-carry' || edge.data.contextPassMode === 'output-citation') {
+    data.contextPassMode = edge.data.contextPassMode;
+  } else {
+    delete data.contextPassMode;
+  }
   return {
     ...(raw ?? {}),
     id: edge.id,

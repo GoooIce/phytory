@@ -1,5 +1,5 @@
 import { useWorkbench } from '../store.ts';
-import type { WorkbenchNode } from './model.ts';
+import { isCompletedThoughtNode, type WorkbenchNode } from './model.ts';
 import { getDomainPresets } from './domain-extensions.ts';
 import { DEFAULT_DSH_PRESET, sendDshTurn } from './dsh-canvas-session.ts';
 import { deliveryMessage, handOffQuestion, type DeliveryResult, type RequestTarget } from './request-handoff.ts';
@@ -114,6 +114,9 @@ export async function retryThoughtNodeRequest(nodeId: string): Promise<InlineRet
   if (state.readOnly) throw new Error('当前画布为只读模式，无法发送请求');
   const node = state.nodes.find(item => item.id === nodeId);
   if (!node) throw new Error('目标节点已不存在');
+  if (isCompletedThoughtNode(node)) {
+    throw new Error('已完成思维节点不可原地重试，请使用「对照重跑」派生新节点');
+  }
   if (node.data.researchDelivery === 'pending' || node.data.researchDelivery === 'unknown') {
     throw new Error('该请求仍在等待回执或送达状态未知，不能自动重试');
   }

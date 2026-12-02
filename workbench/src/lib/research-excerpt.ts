@@ -1,6 +1,12 @@
 import { placeCanvasNodes, useWorkbench } from '../store.ts';
 import { inheritedCanvasWorkspace } from './canvas-workspace-selection.ts';
 import { recordHistory } from './history.ts';
+import type {
+  SourceExcerptAnchor,
+  SourceExcerptFormat,
+  SourceHighlightTarget,
+  SourceTextExcerptKind,
+} from './materials/types.ts';
 import type { WorkbenchNode } from './model.ts';
 import {
   patchExcerptNodePersistence,
@@ -8,6 +14,155 @@ import {
   queuePendingExcerpt,
   type PendingExcerptRecord,
 } from './pending-excerpts.ts';
+
+export const SOURCE_TEXT_EXCERPT_KINDS = new Set<SourceTextExcerptKind>([
+  'source-text',
+  'pdf-text',
+  'md-text',
+  'txt-text',
+  'html-text',
+  'docx-text',
+  'pptx-text',
+]);
+
+export function isSourceTextExcerptKind(kind: unknown): kind is SourceTextExcerptKind {
+  return typeof kind === 'string' && SOURCE_TEXT_EXCERPT_KINDS.has(kind as SourceTextExcerptKind);
+}
+
+export function isImageExcerptKind(kind: unknown): boolean {
+  return kind === 'pdf-image' || kind === 'answer-image';
+}
+
+export interface NormalizedSourceExcerpt {
+  kind: string;
+  sourceKind?: SourceExcerptFormat;
+  sourceNodeId?: string;
+  entryId?: string;
+  filename?: string;
+  fileVersion?: string;
+  snapshotText?: string;
+  image?: string;
+  persistedPath?: string;
+  persistenceStatus?: string;
+  anchor: SourceExcerptAnchor;
+}
+
+function inferSourceFormatFromKind(kind: string, sourceKind?: unknown): SourceExcerptFormat | undefined {
+  if (sourceKind === 'pdf' || sourceKind === 'md' || sourceKind === 'txt' || sourceKind === 'html'
+    || sourceKind === 'docx' || sourceKind === 'pptx' || sourceKind === 'file') {
+    return sourceKind;
+  }
+  if (kind === 'pdf-text' || kind === 'pdf-image') return 'pdf';
+  if (kind === 'md-text') return 'md';
+  if (kind === 'txt-text') return 'txt';
+  if (kind === 'html-text') return 'html';
+  if (kind === 'docx-text') return 'docx';
+  if (kind === 'pptx-text') return 'pptx';
+  if (kind === 'source-text') return 'file';
+  return undefined;
+}
+
+export function readSourceExcerptProvenance(value: unknown): NormalizedSourceExcerpt | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as Record<string, unknown>;
+  const kind = typeof raw.kind === 'string' ? raw.kind : '';
+  if (!kind) return null;
+
+  const rawAnchor = raw.anchor && typeof raw.anchor === 'object' ? raw.anchor as Record<string, unknown> : {};
+  const page = typeof rawAnchor.page === 'number'
+    ? rawAnchor.page
+    : (typeof raw.page === 'number' ? raw.page : undefined);
+  const rawRects = Array.isArray(rawAnchor.rects)
+    ? rawAnchor.rects
+    : (Array.isArray(raw.rects) ? raw.rects : undefined);
+  const rawRect = (rawAnchor.rect && typeof rawAnchor.rect === 'object'
+    ? rawAnchor.rect
+    : (raw.rect && typeof raw.rect === 'object' ? raw.rect : undefined)) as
+    | { x: number; y: number; width: number; height: number }
+    | undefined;
+  const rects = rawRects
+    ? (rawRects as Array<{ x: number; y: number; w: number; h: number }>)
+    : (rawRect ? [{ x: rawRect.x, y: rawRect.y, w: rawRect.width, h: rawRect.height }] : undefined);
+
+  const anchor: SourceExcerptAnchor = {
+    ...(typeof page === 'number' ? { page } : {}),
+    ...(rects && rects.length > 0 ? { rects } : {}),
+    ...(rawRect ? { rect: rawRect } : {}),
+    ...(typeof rawAnchor.headingId === 'string' && rawAnchor.headingId ? { headingId: rawAnchor.headingId } : {}),
+    ...(typeof rawAnchor.headingText === 'string' && rawAnchor.headingText ? { headingText: rawAnchor.headingText } : {}),
+    ...(typeof rawAnchor.sectionTitle === 'string' && rawAnchor.sectionTitle ? { sectionTitle: rawAnchor.sectionTitle } : {}),
+    ...(typeof rawAnchor.startLine === 'number' ? { startLine: rawAnchor.startLine } : {}),
+    ...(typeof rawAnchor.endLine === 'number' ? { endLine: rawAnchor.endLine } : {}),
+    ...(typeof rawAnchor.slideNumber === 'number' ? { slideNumber: rawAnchor.slideNumber } : {}),
+    ...(typeof rawAnchor.blockIndex === 'number' ? { blockIndex: rawAnchor.blockIndex } : {}),
+    ...(typeof rawAnchor.quote === 'string' && rawAnchor.quote ? { quote: rawAnchor.quote } : {}),
+  };
+
+  return {
+    kind,
+    sourceKind: inferSourceFormatFromKind(kind, raw.sourceKind),
+    ...(typeof raw.sourceNodeId === 'string' ? { sourceNodeId: raw.sourceNodeId } : {}),
+    ...(typeof raw.entryId === 'string' && raw.entryId ? { entryId: raw.entryId } : {}),
+    ...(typeof raw.filename === 'string' && raw.filename ? { filename: raw.filename } : {}),
+    ...(typeof raw.fileVersion === 'string' && raw.fileVersion ? { fileVersion: raw.fileVersion } : {}),
+    ...(typeof raw.snapshotText === 'string' ? { snapshotText: raw.snapshotText } : {}),
+    ...(typeof raw.image === 'string' ? { image: raw.image } : {}),
+    ...(typeof raw.persistedPath === 'string' && raw.persistedPath ? { persistedPath: raw.persistedPath } : {}),
+    ...(typeof raw.persistenceStatus === 'string' ? { persistenceStatus: raw.persistenceStatus } : {}),
+    anchor,
+  };
+}
+
+export function formatSourceExcerptAnchorLabel(provenance: NormalizedSourceExcerpt): string {
+  const { anchor, sourceKind } = provenance;
+  const parts: string[] = [];
+  if (typeof anchor.page === 'number') {
+    parts.push(`第 ${anchor.page} 页`);
+  }
+  if (typeof anchor.slideNumber === 'number') {
+    parts.push(`第 ${anchor.slideNumber} 页幻灯片`);
+  }
+  if (typeof anchor.startLine === 'number') {
+    const end = typeof anchor.endLine === 'number' && anchor.endLine >= anchor.startLine ? anchor.endLine : anchor.startLine;
+    parts.push(end > anchor.startLine ? `第 ${anchor.startLine}–${end} 行` : `第 ${anchor.startLine} 行`);
+  }
+  const heading = anchor.headingText || anchor.sectionTitle;
+  if (heading) {
+    parts.push(`章节「${heading.length > 24 ? `${heading.slice(0, 24)}…` : heading}」`);
+  }
+  if (parts.length > 0) return parts.join(' · ');
+  if (sourceKind === 'pdf') return 'PDF 摘录';
+  if (sourceKind === 'md') return 'Markdown 摘录';
+  if (sourceKind === 'txt') return '纯文本摘录';
+  if (sourceKind === 'html') return 'HTML 摘录';
+  if (sourceKind === 'docx') return 'Word 摘录';
+  if (sourceKind === 'pptx') return 'PPT 摘录';
+  return '资料摘录';
+}
+
+export function buildSourceHighlightFromExcerpt(
+  excerptNodeId: string,
+  questionText: string,
+  rawExcerpt: unknown,
+): SourceHighlightTarget | null {
+  const normalized = readSourceExcerptProvenance(rawExcerpt);
+  if (!normalized || !normalized.sourceNodeId) return null;
+  if (!isSourceTextExcerptKind(normalized.kind) && normalized.kind !== 'pdf-image') return null;
+  const snapshotText = normalized.snapshotText ?? (normalized.kind === 'pdf-image' ? undefined : questionText);
+  return {
+    excerptNodeId,
+    ...(normalized.entryId ? { entryId: normalized.entryId } : {}),
+    ...(normalized.sourceKind ? { sourceKind: normalized.sourceKind } : {}),
+    ...(normalized.filename ? { filename: normalized.filename } : {}),
+    ...(normalized.fileVersion ? { fileVersion: normalized.fileVersion } : {}),
+    ...(snapshotText ? { snapshotText } : {}),
+    ...(normalized.image ? { image: normalized.image } : {}),
+    anchor: {
+      ...normalized.anchor,
+      ...(snapshotText && !normalized.anchor.quote ? { quote: snapshotText.slice(0, 240) } : {}),
+    },
+  };
+}
 
 function scheduleExcerptPersistence(
   projectId: string,
@@ -111,7 +266,7 @@ export function excerptPdfImage(projectId: string, sourceNodeId: string, capture
   const rect = capture.rect;
   if (!state.ready || state.readOnly || state.switchingProject || state.projectRecovery !== null
     || state.source !== 'project' || state.projectId !== projectId || source?.data.kind !== 'file') {
-    throw new Error('请先打开可编辑的原画布和 PDF 材料');
+    throw new Error('请先打开可编辑的原画布和 PDF 引用资料');
   }
   if (!capture.filename || !capture.fileVersion || !Number.isSafeInteger(capture.page) || capture.page < 1
     || !capture.image.startsWith('data:image/png;base64,')
@@ -139,6 +294,56 @@ export function excerptPdfText(projectId: string, sourceNodeId: string, capture:
     throw new Error('摘录或出处不完整，请重新选择');
   }
   return saveExcerpt(state, sourceNodeId, capture.text, { ...capture, kind: 'pdf-text' }, Math.ceil(capture.text.length / 4));
+}
+
+export interface SourceTextExcerptCapture {
+  sourceKind?: SourceExcerptFormat;
+  kind?: SourceTextExcerptKind;
+  filename: string;
+  fileVersion: string;
+  text: string;
+  entryId?: string;
+  anchor: SourceExcerptAnchor;
+}
+
+/**
+ * Create a frozen cross-format text Source Excerpt card (`pdf`/`md`/`txt`/`html`/`docx`/`pptx`)
+ * carrying a structured jump-back anchor and creation-time `fileVersion` fingerprint.
+ */
+export function excerptSourceText(
+  projectId: string,
+  sourceNodeId: string,
+  capture: SourceTextExcerptCapture,
+): string {
+  const state = useWorkbench.getState();
+  const source = state.nodes.find(node => node.id === sourceNodeId);
+  const text = capture.text.trim();
+  if (!state.ready || state.readOnly || state.switchingProject || state.projectRecovery !== null
+    || state.source !== 'project' || state.projectId !== projectId || source?.data.kind !== 'file'
+    || !capture.filename || !capture.fileVersion || !text) {
+    throw new Error('摘录或出处不完整，请重新选择');
+  }
+  const sourceKind: SourceExcerptFormat = capture.sourceKind ?? 'file';
+  const kind: SourceTextExcerptKind = capture.kind ?? (
+    sourceKind === 'file' ? 'source-text' : (`${sourceKind}-text` as SourceTextExcerptKind)
+  );
+  const anchor: SourceExcerptAnchor = {
+    ...capture.anchor,
+    quote: capture.anchor.quote?.trim() || text.slice(0, 240),
+  };
+  const provenance: Record<string, unknown> = {
+    kind,
+    sourceKind,
+    filename: capture.filename,
+    fileVersion: capture.fileVersion,
+    ...(capture.entryId ? { entryId: capture.entryId } : {}),
+    anchor,
+    snapshotText: text,
+    ...(typeof anchor.page === 'number' ? { page: anchor.page } : {}),
+    ...(anchor.rects ? { rects: anchor.rects } : {}),
+    ...(anchor.rect ? { rect: anchor.rect } : {}),
+  };
+  return saveExcerpt(state, sourceNodeId, text, provenance, Math.ceil(text.length / 4));
 }
 
 /** A captured chart stays a material and retains its originating answer. */

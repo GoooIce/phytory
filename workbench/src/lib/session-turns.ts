@@ -200,7 +200,11 @@ export function parseSessionJsonl(text: string): ParsedSession {
     if (event.type === 'tool/result') {
       const message = asRecord(data.message) ?? {};
       const source = asRecord(message.source);
-      const callId = typeof source?.callId === 'string' ? source.callId : null;
+      const callId = typeof source?.callId === 'string'
+        ? source.callId
+        : (typeof message.toolCallId === 'string'
+          ? message.toolCallId
+          : (typeof data.callId === 'string' ? data.callId : null));
       if (callId === null) continue;
       const call = pending.get(callId);
       if (call === undefined) continue;

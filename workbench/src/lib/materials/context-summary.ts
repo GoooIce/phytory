@@ -1,4 +1,4 @@
-import { isContentKind, type WorkbenchEdge, type WorkbenchEdgeData, type WorkbenchNode } from '../model.ts';
+import { isContentKind, type ContextPassMode, type WorkbenchEdge, type WorkbenchEdgeData, type WorkbenchNode } from '../model.ts';
 import type { ResearchMaterialSnapshot } from '../research-material-snapshot.ts';
 import { readResearchFileReference } from '../research-file.ts';
 
@@ -19,6 +19,7 @@ export interface MaterialContextSummaryInput {
   nodes: WorkbenchNode[];
   snapshot?: ResearchMaterialSnapshot[];
   hasHistory?: boolean;
+  contextPassMode?: ContextPassMode;
 }
 
 export interface MaterialContextSummaryResult {
@@ -36,7 +37,9 @@ export function classifyNodeForContextSummary(node: WorkbenchNode): MaterialCont
   if (excerpt && typeof excerpt === 'object') {
     const kind = String(excerpt.kind ?? '');
     if (kind === 'pdf-image' || kind === 'answer-image' || kind === 'answer-chart') return 'imageClip';
-    if (kind === 'pdf-text' || kind === 'answer-text') return 'textClip';
+    if (kind === 'pdf-text' || kind === 'answer-text' || kind === 'source-text'
+      || kind === 'md-text' || kind === 'txt-text' || kind === 'html-text'
+      || kind === 'docx-text' || kind === 'pptx-text') return 'textClip';
   }
   if (node.data.kind === 'note') return 'note';
   if (node.data.kind === 'link') return 'file';
@@ -122,10 +125,14 @@ export function summarizeMaterialContext(input: MaterialContextSummaryInput): Ma
   let caption = '';
   if (input.scope === 'used') {
     caption = description ? `本轮引用了 ${description}` : '';
+  } else if (input.contextPassMode === 'session-carry') {
+    caption = description ? `延续会话，新增 ${description}` : '延续会话';
+  } else if (input.contextPassMode === 'output-citation') {
+    caption = description ? `仅引输出：${description}` : '仅引输出';
   } else if (description) {
     caption = input.hasHistory ? `沿用上文，新增 ${description}` : `新增 ${description}`;
   } else {
-    caption = input.hasHistory ? '沿用上文' : '可拖入参考材料';
+    caption = input.hasHistory ? '沿用上文' : '可拖入引用资料';
   }
 
   return { counts, total, description, caption };
@@ -155,16 +162,35 @@ export function markUsedReferenceEdges(
     if (edge.target !== targetId || edge.data.isWatch === true || edge.data.isEvidenceLineage === true) {
       return edge;
     }
+    const sourceNode = byId.get(edge.source);
     const isMainlineTurnEdge = Boolean(
       mainParentTurnId
       && edge.source === mainParentTurnId
       && !edge.data.isCrossLink
-      && !isContentKind(byId.get(edge.source)?.data.kind ?? 'thought'),
+      && edge.data.contextPassMode !== 'output-citation'
+      && !isContentKind(sourceNode?.data.kind ?? 'thought')
+      && !sourceNode?.data.researchExcerpt,
     );
-    if (isMainlineTurnEdge) return edge;
+    if (isMainlineTurnEdge) {
+      if (edge.data.contextPassMode === 'session-carry') return edge;
+      changed = true;
+      return {
+        ...edge,
+        data: {
+          ...edge.data,
+          contextPassMode: 'session-carry' as const,
+        },
+      };
+    }
     if (!consumedSet.has(edge.source) && edge.data.isCrossLink !== true) return edge;
-    const usedRefKind = usedRefKindForNode(byId.get(edge.source));
-    if (edge.data.isUsedReference === true && edge.data.usedRefKind === usedRefKind) return edge;
+    const usedRefKind = usedRefKindForNode(sourceNode);
+    if (
+      edge.data.isUsedReference === true
+      && edge.data.usedRefKind === usedRefKind
+      && edge.data.contextPassMode === 'output-citation'
+    ) {
+      return edge;
+    }
     changed = true;
     return {
       ...edge,
@@ -173,6 +199,7 @@ export function markUsedReferenceEdges(
         isCrossLink: true,
         isUsedReference: true,
         usedRefKind,
+        contextPassMode: 'output-citation' as const,
       },
     };
   });

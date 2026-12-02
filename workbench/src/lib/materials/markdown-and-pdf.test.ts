@@ -156,19 +156,106 @@ test('parseSafeMarkdown scans large unclosed _x_y runs in linear time', () => {
   }
 });
 
-test('markdownMaterialPlugin and textMaterialPlugin preserve full >10,000-char content without truncation', async () => {
+test('markdownMaterialPlugin and textMaterialPlugin extract lightweight skeleton metadata without storing body text', async () => {
   assert.equal(defaultMaterialRegistry.resolve({ name: 'notes.md' }).id, 'markdown');
   assert.equal(defaultMaterialRegistry.resolve({ name: 'log.txt' }).id, 'text');
 
-  const longMd = '# 长文档\n\n' + 'A'.repeat(10500);
+  const longMd = '# 长文档\n\n## 实验方法\n\n' + 'A'.repeat(10500);
   const mdFile = new File([longMd], 'long.md', { type: 'text/markdown' });
   const mdSummary = await markdownMaterialPlugin.extractSummary({ file: mdFile });
-  assert.equal(mdSummary.text?.length, longMd.length);
+  assert.equal(mdSummary.text, undefined, 'ADR-0011: markdown extractSummary must never store full document text');
+  assert.equal(mdSummary.lineCount, 5);
+  assert.deepEqual(mdSummary.outline?.map(item => item.title), ['长文档', '实验方法']);
 
-  const longTxt = 'B'.repeat(10200);
+  const longTxt = 'line1\n' + 'B'.repeat(10200);
   const txtFile = new File([longTxt], 'long.txt', { type: 'text/plain' });
   const txtSummary = await textMaterialPlugin.extractSummary({ file: txtFile });
-  assert.equal(txtSummary.text?.length, longTxt.length);
+  assert.equal(txtSummary.text, undefined, 'ADR-0011: text extractSummary must never store full document text');
+  assert.equal(txtSummary.lineCount, 2);
+});
+
+test('textMaterialPlugin excludes HTML files and surfaces non-UTF-8 encoding in skeleton and @path reference', async () => {
+  assert.equal(textMaterialPlugin.match({ name: 'report.html', mimeType: 'text/html' }), false);
+  assert.equal(textMaterialPlugin.match({ name: 'report.htm' }), false);
+  assert.equal(textMaterialPlugin.match({ name: 'report.html', kindHint: 'text' }), false);
+  assert.equal(textMaterialPlugin.match({ name: 'report.html', kindHint: 'html' }), false);
+  assert.equal(textMaterialPlugin.match({ name: 'pipeline.log', mimeType: 'text/plain' }), true);
+  assert.equal(textMaterialPlugin.match({ name: 'script.py' }), true);
+
+  // GBK bytes for: "# 实验记录\n第一行"
+  const gbkBytes = new Uint8Array([
+    0x23, 0x20, 0xca, 0xb5, 0xd1, 0xe9, 0xbc, 0xc7, 0xc2, 0xbc, 0x0a,
+    0xb5, 0xda, 0xd2, 0xbb, 0xd0, 0xd0,
+  ]);
+  const gbkMdFile = new File([gbkBytes], 'notes-gbk.md', { type: 'text/markdown' });
+  const mdSummary = await markdownMaterialPlugin.extractSummary({ file: gbkMdFile });
+  assert.equal(mdSummary.text, undefined);
+  assert.equal(mdSummary.encoding, 'gbk');
+  assert.equal(mdSummary.lineCount, 2);
+  assert.deepEqual(mdSummary.outline?.map(item => item.title), ['实验记录']);
+
+  const gbkTxtFile = new File([gbkBytes], 'run-gbk.log', { type: 'text/plain' });
+  const txtSummary = await textMaterialPlugin.extractSummary({ file: gbkTxtFile });
+  assert.equal(txtSummary.text, undefined);
+  assert.equal(txtSummary.encoding, 'gbk');
+  assert.equal(txtSummary.lineCount, 2);
+
+  const mdNode = decodeGraph({
+    nodes: [{
+      id: 'md-gbk',
+      data: {
+        kind: 'file',
+        question: 'notes-gbk.md',
+        sourceOrigin: 'workspace-ref',
+        workspacePath: 'docs/notes-gbk.md',
+        workspacePathStatus: 'matched',
+        encoding: mdSummary.encoding,
+        lineCount: mdSummary.lineCount,
+        outline: mdSummary.outline,
+        materialPreview: {
+          kind: 'markdown',
+          title: 'notes-gbk.md',
+          size: gbkBytes.byteLength,
+          encoding: mdSummary.encoding,
+          lineCount: mdSummary.lineCount,
+          outline: mdSummary.outline,
+        },
+      },
+    }],
+    edges: [],
+  })!.nodes[0];
+  const mdRef = markdownMaterialPlugin.formatReference(mdNode, { workspaceBound: true });
+  assert.equal(mdRef.mention, '@docs/notes-gbk.md');
+  assert.match(mdRef.summary, /约 2 行/);
+  assert.match(mdRef.summary, /编码：GBK/);
+  assert.match(mdRef.summary, /大纲：实验记录/);
+
+  const txtNode = decodeGraph({
+    nodes: [{
+      id: 'txt-gbk',
+      data: {
+        kind: 'file',
+        question: 'run-gbk.log',
+        sourceOrigin: 'workspace-ref',
+        workspacePath: 'logs/run-gbk.log',
+        workspacePathStatus: 'matched',
+        encoding: txtSummary.encoding,
+        lineCount: txtSummary.lineCount,
+        materialPreview: {
+          kind: 'text',
+          title: 'run-gbk.log',
+          size: gbkBytes.byteLength,
+          encoding: txtSummary.encoding,
+          lineCount: txtSummary.lineCount,
+        },
+      },
+    }],
+    edges: [],
+  })!.nodes[0];
+  const txtRef = textMaterialPlugin.formatReference(txtNode, { workspaceBound: true });
+  assert.equal(txtRef.mention, '@logs/run-gbk.log');
+  assert.match(txtRef.summary, /约 2 行/);
+  assert.match(txtRef.summary, /编码：GBK/);
 });
 
 test('excerptPdfText and excerptPdfImage preserve entryId, rect, and rects provenance through graph round-trip', () => {

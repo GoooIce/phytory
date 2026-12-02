@@ -147,8 +147,10 @@ export function buildPendingRecordFromNode(
   if (!raw || typeof raw !== 'object') return null;
   const excerpt = raw as Record<string, unknown>;
   const kind = String(excerpt.kind ?? '');
-  if (kind === 'answer-text' || kind === 'pdf-text') {
-    const content = node.data.question?.trim() || String(excerpt.text ?? '').trim();
+  if (kind === 'answer-text' || kind === 'pdf-text' || kind === 'source-text'
+    || kind === 'md-text' || kind === 'txt-text' || kind === 'html-text'
+    || kind === 'docx-text' || kind === 'pptx-text') {
+    const content = node.data.question?.trim() || String(excerpt.snapshotText ?? excerpt.text ?? '').trim();
     if (!content) return null;
     return {
       excerptId: node.id,

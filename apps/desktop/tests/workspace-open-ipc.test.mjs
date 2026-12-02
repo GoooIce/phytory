@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { DESKTOP_PRELOAD_CHANNELS } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import { registerWorkspaceOpenIpcHandler } from '../src/workspace-open-ipc.mjs';
 
@@ -130,7 +131,156 @@ test('desktop workspace openPath IPC enforces workspace root scoping, realpath c
     assert.equal(validById.ok, true);
     assert.equal(validById.path, expectedReal);
     assert.equal(openedPaths.length, 2);
+
+    // 11. Allow opening disk-backed imported copies inside .phytory/runtime/imports/
+    await mkdir(join(workspaceRoot, '.phytory', 'runtime', 'imports'), { recursive: true });
+    const importedFile = join(workspaceRoot, '.phytory', 'runtime', 'imports', 'report-abcdef123456.pdf');
+    await writeFile(importedFile, '%PDF-1.4\n', 'utf8');
+    const openImported = await openHandler(
+      { allowed: true },
+      { workspaceId: 'ws-a', relativePath: '.phytory/runtime/imports/report-abcdef123456.pdf' },
+    );
+    assert.equal(openImported.ok, true);
+    assert.equal(openImported.path, await realpath(importedFile));
   } finally {
     await rm(base, { recursive: true, force: true });
   }
+});
+
+test('desktop WORKSPACE_RESOLVE_DROPPED_PATH IPC classifies in-workspace files/dirs for zero-copy downgrade and rejects escapes', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'phytory-desktop-drop-'));
+  try {
+    const workspaceRoot = join(base, 'workspace-a');
+    const outsideDir = join(base, 'outside-drop');
+    await mkdir(join(workspaceRoot, 'data', 'nested'), { recursive: true });
+    await mkdir(outsideDir, { recursive: true });
+
+    const insideFile = join(workspaceRoot, 'data', 'nested', 'counts.csv');
+    const outsideFile = join(outsideDir, 'external.pdf');
+    await writeFile(insideFile, 'a,b\n1,2\n', 'utf8');
+    await writeFile(outsideFile, '%PDF-1.7\n', 'utf8');
+    await symlink(outsideFile, join(workspaceRoot, 'data', 'escape-file.pdf'));
+    await symlink(outsideDir, join(workspaceRoot, 'linked-out'));
+
+    const handlers = new Map();
+    const fakeIpcMain = {
+      handle(channel, fn) {
+        handlers.set(channel, fn);
+      },
+    };
+
+    registerWorkspaceOpenIpcHandler({
+      ipcMain: fakeIpcMain,
+      isAllowedSender: (event) => event?.allowed === true,
+      openPath: async () => '',
+      resolveWorkspaceRootById: async (workspaceId) => (workspaceId === 'ws-a' ? workspaceRoot : null),
+      getRegisteredWorkspaceRoots: async () => [workspaceRoot],
+    });
+
+    const resolveHandler = handlers.get(DESKTOP_PRELOAD_CHANNELS.WORKSPACE_RESOLVE_DROPPED_PATH);
+    assert.ok(resolveHandler, 'WORKSPACE_RESOLVE_DROPPED_PATH handler must be registered');
+
+    // 1. Unauthorized sender rejected
+    await assert.rejects(
+      () => resolveHandler({ allowed: false }, { workspaceId: 'ws-a', targetPath: insideFile }),
+      /Unauthorized/i,
+    );
+
+    // 2. File inside bound workspace -> zero-copy workspace relativePath
+    const insideFileRes = await resolveHandler({ allowed: true }, { workspaceId: 'ws-a', targetPath: insideFile });
+    assert.equal(insideFileRes.ok, true);
+    assert.equal(insideFileRes.insideWorkspace, true);
+    assert.equal(insideFileRes.relativePath, 'data/nested/counts.csv');
+    assert.equal(insideFileRes.kind, 'file');
+    assert.equal(insideFileRes.size, Buffer.byteLength('a,b\n1,2\n', 'utf8'));
+
+    // 3. Directory inside bound workspace -> zero-copy workspace folder relativePath
+    const insideDirRes = await resolveHandler(
+      { allowed: true },
+      { workspaceId: 'ws-a', targetPath: join(workspaceRoot, 'data') },
+    );
+    assert.equal(insideDirRes.ok, true);
+    assert.equal(insideDirRes.insideWorkspace, true);
+    assert.equal(insideDirRes.relativePath, 'data');
+    assert.equal(insideDirRes.kind, 'directory');
+
+    // 4. File outside bound workspace -> insideWorkspace: false (no host path leak)
+    const outsideRes = await resolveHandler({ allowed: true }, { workspaceId: 'ws-a', targetPath: outsideFile });
+    assert.equal(outsideRes.ok, true);
+    assert.equal(outsideRes.insideWorkspace, false);
+    assert.equal(outsideRes.relativePath, undefined);
+
+    // 5. Direct or parent escaping symlink -> insideWorkspace: false
+    const directSymRes = await resolveHandler(
+      { allowed: true },
+      { workspaceId: 'ws-a', targetPath: join(workspaceRoot, 'data', 'escape-file.pdf') },
+    );
+    assert.equal(directSymRes.insideWorkspace, false);
+
+    const parentSymRes = await resolveHandler(
+      { allowed: true },
+      { workspaceId: 'ws-a', targetPath: join(workspaceRoot, 'linked-out', 'external.pdf') },
+    );
+    assert.equal(parentSymRes.insideWorkspace, false);
+
+    // 6. Control chars or workspace root itself -> insideWorkspace: false
+    const ctrlRes = await resolveHandler(
+      { allowed: true },
+      { workspaceId: 'ws-a', targetPath: `${insideFile}\u0000` },
+    );
+    assert.equal(ctrlRes.insideWorkspace, false);
+
+    const rootSelfRes = await resolveHandler(
+      { allowed: true },
+      { workspaceId: 'ws-a', targetPath: workspaceRoot },
+    );
+    assert.equal(rootSelfRes.insideWorkspace, false);
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test('preload workspace.resolveDroppedPath uses webUtils.getPathForFile and delegates to scoped Main IPC', async () => {
+  const source = await readFile(new URL('../src/preload.cjs', import.meta.url), 'utf8');
+  const calls = [];
+  let bridge;
+  const fakeFile = { name: 'counts.csv' };
+
+  runInNewContext(source, {
+    require(name) {
+      assert.equal(name, 'electron');
+      return {
+        contextBridge: {
+          exposeInMainWorld(_name, api) {
+            bridge = api;
+          },
+        },
+        webUtils: {
+          getPathForFile(file) {
+            assert.equal(file, fakeFile);
+            return '/tmp/ws/data/counts.csv';
+          },
+        },
+        ipcRenderer: {
+          async invoke(channel, payload) {
+            calls.push({ channel, payload });
+            return { ok: true, insideWorkspace: true, relativePath: 'data/counts.csv', kind: 'file', size: 12 };
+          },
+        },
+      };
+    },
+  });
+
+  assert.equal(typeof bridge.workspace.resolveDroppedPath, 'function');
+  const res = await bridge.workspace.resolveDroppedPath(fakeFile, { workspaceId: 'ws-a' });
+  assert.deepEqual(res, { ok: true, insideWorkspace: true, relativePath: 'data/counts.csv', kind: 'file', size: 12 });
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{
+    channel: DESKTOP_PRELOAD_CHANNELS.WORKSPACE_RESOLVE_DROPPED_PATH,
+    payload: { targetPath: '/tmp/ws/data/counts.csv', workspaceId: 'ws-a' },
+  }]);
+
+  // Non-file input degrades cleanly without invoking IPC
+  const invalid = await bridge.workspace.resolveDroppedPath(null, { workspaceId: 'ws-a' });
+  assert.equal(invalid.insideWorkspace, false);
+  assert.equal(calls.length, 1);
 });

@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { BaseEdge, EdgeLabelRenderer, useInternalNode, type EdgeProps } from '@xyflow/react';
 import { routeEdge, type EdgePosition, type MeasuredRect } from '../lib/edge-path.ts';
-import { edgeKind, type WorkbenchEdgeData } from '../lib/model.ts';
+import { edgeKind, isContentKind, type WorkbenchEdgeData } from '../lib/model.ts';
 import { canReconnectEdge, mergeOrder } from '../lib/graph.ts';
 import { useZoomTier } from '../lib/use-zoom-tier.ts';
 import { clampZoom } from '../lib/zoom.ts';
@@ -10,6 +10,7 @@ import { Icon } from './icons.tsx';
 import type { WorkbenchFlowEdge } from './types.ts';
 import { removeBranchReference } from '../lib/canvas-branch-references.ts';
 import { describeCanvasWire } from '../lib/canvas-wire-reading.ts';
+import { useEdgeLineageState } from './CanvasSemanticContexts.tsx';
 
 const EDGE_COLOR: Record<'structural' | 'reference' | 'watch' | 'derivation' | 'dependency' | 'provenance', string> = {
   structural: '#71717a',
@@ -55,10 +56,16 @@ export function ThoughtEdgeView({
   const sourceInternal = useInternalNode(source);
   const targetInternal = useInternalNode(target);
   const edgeData = (data ?? {}) as WorkbenchEdgeData;
-  const wire = describeCanvasWire({ id, source, target, data: edgeData }, nodes);
+  const lineageState = useEdgeLineageState(id);
+  const wire = describeCanvasWire({ id, source, target, data: edgeData }, nodes, edges);
   const derivation = wire.isDerivation;
   const pendingReference = wire.isPendingReference;
-  const kind = derivation ? 'derivation' : pendingReference ? 'reference' : edgeKind({ id, source, target, data: edgeData });
+  const passMode = wire.contextPassMode;
+  const kind = derivation
+    ? 'derivation'
+    : pendingReference || passMode === 'output-citation'
+      ? 'reference'
+      : edgeKind({ id, source, target, data: edgeData });
   const sourceNode = nodes.find((node) => node.id === source);
   const targetNode = nodes.find((node) => node.id === target);
   const sourceRect = readMeasuredRect(sourceInternal);
@@ -116,11 +123,27 @@ export function ThoughtEdgeView({
   );
 
   const dependencySatisfied = kind === 'dependency' && edgeData.dependencySatisfied === true;
+  const isOutputCitation = passMode === 'output-citation';
+  const showMidpointCitationBadge = Boolean(
+    tier === 'work'
+    && !selected
+    && isOutputCitation
+    && !queuedEdge
+    && sourceNode
+    && !isContentKind(sourceNode.data.kind)
+    && !sourceNode.data.researchExcerpt,
+  );
   const style = selected
     ? {
         stroke: kind === 'dependency' ? (dependencySatisfied ? '#1f6e50' : '#9a5b13') : '#1f5e4b',
         opacity: 1,
-        strokeDasharray: kind === 'derivation' || kind === 'provenance' ? '3 4' : kind === 'watch' ? '2 4' : (queuedEdge || dependencySatisfied) ? '6 4' : undefined,
+        strokeDasharray: kind === 'derivation' || kind === 'provenance'
+          ? '3 4'
+          : kind === 'watch'
+            ? '2 4'
+            : (queuedEdge || dependencySatisfied || isOutputCitation)
+              ? '6 4'
+              : undefined,
       }
     : queuedEdge
       ? { stroke: '#9a5b13', opacity: 0.95, strokeDasharray: '6 4' }
@@ -135,11 +158,21 @@ export function ThoughtEdgeView({
           ? { stroke: EDGE_COLOR.provenance, opacity: 0.82, strokeDasharray: '4 4' }
           : kind === 'derivation'
             ? { stroke: EDGE_COLOR.derivation, opacity: 0.9, strokeDasharray: '3 4' }
-            : kind === 'reference'
-              ? { stroke: EDGE_COLOR.reference, opacity: 0.92 }
-              : kind === 'watch'
-                ? { stroke: EDGE_COLOR.watch, opacity: 0.9, strokeDasharray: '2 4' }
-                : { stroke: EDGE_COLOR.structural, opacity: 0.88 };
+            : isOutputCitation
+              ? { stroke: EDGE_COLOR.reference, opacity: 0.92, strokeDasharray: '6 4' }
+              : kind === 'reference'
+                ? { stroke: EDGE_COLOR.reference, opacity: 0.92 }
+                : kind === 'watch'
+                  ? { stroke: EDGE_COLOR.watch, opacity: 0.9, strokeDasharray: '2 4' }
+                  : { stroke: EDGE_COLOR.structural, opacity: 0.88 };
+
+  const lineageRoleStyle = lineageState.role === 'session-carry'
+    ? { stroke: '#18181b', strokeWidth: 2.4, opacity: 1 }
+    : lineageState.role === 'cited-input'
+      ? { stroke: '#1f5e4b', strokeWidth: 2.2, opacity: 1, strokeDasharray: '6 4' }
+      : lineageState.role === 'drift-impact'
+        ? { stroke: '#9a5b13', strokeWidth: 2.2, opacity: 1, strokeDasharray: '5 3' }
+        : undefined;
 
   const effectiveMarkerEnd = kind === 'derivation'
     ? undefined
@@ -151,6 +184,8 @@ export function ThoughtEdgeView({
     <g
       data-workbench-edge-id={id}
       data-edge-kind={kind}
+      data-context-pass-mode={passMode ?? undefined}
+      data-lineage-role={lineageState.role ?? undefined}
       data-edge-queued={queuedEdge ? 'true' : undefined}
       data-edge-mirrored={routed.mirrored ? 'true' : 'false'}
       data-edge-corridor-y={routed.corridorY !== undefined ? String(Math.round(routed.corridorY)) : undefined}
@@ -159,7 +194,7 @@ export function ThoughtEdgeView({
     >
       <BaseEdge
         path={routed.path}
-        style={pathEmphasis ? { ...style, ...pathEmphasis } : style}
+        style={lineageRoleStyle ? { ...style, ...pathEmphasis, ...lineageRoleStyle } : (pathEmphasis ? { ...style, ...pathEmphasis } : style)}
         markerEnd={effectiveMarkerEnd}
         interactionWidth={interactionWidth ?? 20 / clampZoom(zoom)}
       />
@@ -170,6 +205,18 @@ export function ThoughtEdgeView({
         pathLength={100}
         aria-hidden="true"
       />
+      {showMidpointCitationBadge ? (
+        <EdgeLabelRenderer>
+          <span
+            className="wb-edge-pass-badge wb-edge-pass-badge--citation nodrag nopan"
+            data-edge-pass-badge={id}
+            style={{ transform: `translate(-50%, -50%) translate(${routed.labelX}px, ${routed.labelY}px)` }}
+            title="输出引用：仅携带目标节点自身输出与产物指针，不继承上游会话"
+          >
+            输出引用
+          </span>
+        </EdgeLabelRenderer>
+      ) : null}
       {tier === 'work' && kind === 'derivation' ? (
         <EdgeLabelRenderer>
           <span
@@ -203,7 +250,7 @@ export function ThoughtEdgeView({
       {selected ? (
         <EdgeLabelRenderer>
           <div
-            className="wb-edge-chip nodrag nopan"
+            className={`wb-edge-chip nodrag nopan${passMode === 'output-citation' ? ' wb-edge-chip--output-citation' : passMode === 'session-carry' ? ' wb-edge-chip--session-carry' : ''}`}
             data-workbench-edge-chip={id}
             style={{
               transform: `translate(-50%, -50%) translate(${routed.labelX}px, ${routed.labelY}px) scale(clamp(0.75, calc(1 / var(--wb-zoom, 1)), 3.6))`,

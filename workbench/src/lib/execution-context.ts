@@ -2,6 +2,7 @@ import { isContentKind, type WorkbenchNode, type WorkbenchEdge } from './model.t
 import { researchQuestionIdentityIssues } from './research-identity.ts';
 import { defaultMaterialRegistry } from './materials/registry.ts';
 import { formatDshFileMention } from './materials/mention.ts';
+import { formatExcerptProvenance } from './materials/reference-submission-gate.ts';
 
 export type ExecutionIntent = 'root' | 'continue' | 'branch' | 'fan-in';
 export interface ExecutionContextInput {
@@ -17,6 +18,8 @@ export interface ExecutionContextInput {
   contextOnly?: boolean;
   includeQuestion?: boolean;
   omitMaterials?: boolean;
+  /** True when injecting newly attached extra Reference Sources / Output Citations into an existing Session Carry turn. */
+  incremental?: boolean;
 }
 export interface ExecutionContextSource {
   nodeId: string;
@@ -55,7 +58,61 @@ export function isExecutionContextEdge(edge: WorkbenchEdge): boolean {
   return edge.data.isWatch !== true && edge.data.isEvidenceLineage !== true && edge.data.isRelationOverlay !== true;
 }
 
-/** Pure execution boundary; never reads host history or fetches evidence. */
+/** 1-line question title anchor used by Output Citation so multi-line prompt walls never leak downstream. */
+export function oneLineQuestionAnchor(rawQuestion: string | undefined, maxLen = 120): string {
+  if (typeof rawQuestion !== 'string') return '';
+  const firstLine = rawQuestion
+    .split(/\r?\n/)
+    .map(line => line.replace(/^#+\s*/, '').trim())
+    .find(Boolean) ?? '';
+  if (!firstLine) return '';
+  return firstLine.length > maxLen ? `${firstLine.slice(0, maxLen - 1)}…` : firstLine;
+}
+
+/** Deterministic list of persisted workspace artifact paths produced by a Thought Node. */
+export function extractNodeWorkspaceArtifactPaths(node: Pick<WorkbenchNode, 'data'>): string[] {
+  const paths: string[] = [];
+  const seen = new Set<string>();
+  const addPath = (raw: unknown) => {
+    if (typeof raw !== 'string') return;
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    paths.push(trimmed);
+  };
+  if (Array.isArray(node.data.academicArtifacts)) {
+    for (const item of node.data.academicArtifacts) {
+      if (item && typeof item === 'object') {
+        addPath((item as { workspace_path?: unknown }).workspace_path);
+      }
+    }
+  }
+  if (Array.isArray(node.data.analysisCharts)) {
+    for (const chart of node.data.analysisCharts) {
+      if (!chart || typeof chart !== 'object') continue;
+      const rec = chart as Record<string, unknown>;
+      const pub = rec.publication_asset && typeof rec.publication_asset === 'object'
+        ? rec.publication_asset as Record<string, unknown>
+        : null;
+      const prov = rec.provenance && typeof rec.provenance === 'object'
+        ? rec.provenance as Record<string, unknown>
+        : null;
+      addPath(pub?.svg_path);
+      addPath(pub?.pdf_path);
+      addPath(prov?.script_ref);
+    }
+  }
+  if (Array.isArray(node.data.toolReadReceipt?.entries)) {
+    for (const entry of node.data.toolReadReceipt.entries) {
+      if (entry.kind === 'artifact-write' && entry.status === 'ok' && entry.path) {
+        addPath(entry.path);
+      }
+    }
+  }
+  return paths;
+}
+
+/** Pure execution boundary (ADR-0012 §2): strict single-node Output Citation, never reads host history or walks ancestors recursively. */
 export function compileExecutionContext(input: ExecutionContextInput): ExecutionContextCompilation {
   const sources: ExecutionContextSource[] = [];
   const issues: string[] = [];
@@ -73,21 +130,7 @@ export function compileExecutionContext(input: ExecutionContextInput): Execution
     if (byId.get(id)?.data.canvasResearchView !== undefined) issues.push(`请从组合视图回溯底层源节点：${id}`);
     if (byId.get(id)?.data.kind === 'frame') issues.push(`框架不是上下文来源：${id}`);
   }
-  const edges = input.edges.filter(isExecutionContextEdge);
-  const ordered: WorkbenchNode[] = [];
-  const seen = new Set([input.requestId]);
-  const walk = (id: string, result: WorkbenchNode[], visited: Set<string>) => {
-    if (visited.has(id)) return;
-    visited.add(id);
-    const node = byId.get(id);
-    if (!node) { issues.push(`来源节点已缺失：${id}`); return; }
-    if (node.data.canvasResearchView !== undefined) return;
-    const parents = edges.filter(edge => edge.target === id && !edge.data.isCrossLink)
-      .sort((a, b) => (a.data.contextOrder ?? Number.MAX_SAFE_INTEGER) - (b.data.contextOrder ?? Number.MAX_SAFE_INTEGER));
-    for (const edge of parents) walk(edge.source, result, visited);
-    result.push(node);
-  };
-  if (input.intent !== 'root') for (const id of input.branchParentNodeId ? selected.slice(0, 1) : selected) walk(id, ordered, seen);
+
   const add = (node: WorkbenchNode, layer: ExecutionContextSource['layer']) => {
     if (node.data.archived || node.data.kind === 'frame' || node.data.canvasResearchView !== undefined || node.id === input.requestId) return;
     if (node.data.kind === 'file') {
@@ -143,23 +186,48 @@ export function compileExecutionContext(input: ExecutionContextInput): Execution
     }
     if (excerpt && typeof excerpt === 'object' && typeof excerpt.persistedPath === 'string' && excerpt.persistedPath.trim()) {
       const mention = formatDshFileMention(excerpt.persistedPath.trim(), false);
-      const kindLabel = typeof excerpt.kind === 'string' ? excerpt.kind : 'excerpt';
-      const summary = node.data.question && excerpt.kind !== 'pdf-image' && excerpt.kind !== 'answer-image'
-        ? `${mention}\n[摘录 ${kindLabel}] ${node.data.question.slice(0, 160)}`
-        : `${mention}\n[摘录 ${kindLabel}]`;
+      const provenanceText = formatExcerptProvenance(excerpt);
+      const snippet = node.data.question && excerpt.kind !== 'pdf-image' && excerpt.kind !== 'answer-image'
+        ? `；内容摘要：${node.data.question.slice(0, 160)}`
+        : '';
+      const summary = `${mention}\n[摘录出处：${provenanceText}${snippet}]`;
       sources.push({ nodeId: node.id, layer, text: summary, identity: canvasDraftSource(node) });
       return;
     }
+    if (excerpt && typeof excerpt === 'object' && typeof excerpt.kind === 'string'
+      && ['pdf-text', 'source-text', 'md-text', 'txt-text', 'html-text', 'docx-text', 'pptx-text'].includes(excerpt.kind)) {
+      const provenanceText = formatExcerptProvenance(excerpt);
+      const summary = `[资料摘录；${provenanceText}]\n${node.data.question}`;
+      sources.push({ nodeId: node.id, layer, text: summary, identity: canvasDraftSource(node) });
+      return;
+    }
+    if (isContentKind(node.data.kind)) {
+      // Plain sticky notes and link cards keep their full content text without 1-line truncation.
+      const linkLine = node.data.kind === 'link'
+        ? [node.data.linkTitle, node.data.linkUrl].filter(Boolean).join(' ')
+        : '';
+      const contentText = [
+        linkLine,
+        node.data.question ? `Q: ${node.data.question}` : '',
+        node.data.response ? `A: ${node.data.response}` : '',
+      ].filter(Boolean).join('\n');
+      sources.push({ nodeId: node.id, layer, text: contentText, identity: canvasDraftSource(node) });
+      return;
+    }
+    // Thought Node Output Citation (ADR-0012 §2):
+    // 1-line question title anchor + own final output (or highlight filter) + persisted workspace artifact @path pointers.
+    const questionAnchor = oneLineQuestionAnchor(node.data.question);
     const response = node.data.highlightMode === 'filter' && node.data.highlights.length > 0
-      ? [...new Set(node.data.highlights.map(highlight => highlight.text))].join('\n\n') : node.data.response;
-    let text = layer === 'trail' ? node.data.question : [
-      node.data.question ? `Q: ${node.data.question}` : '',
+      ? [...new Set(node.data.highlights.map(highlight => highlight.text))].join('\n\n')
+      : node.data.response;
+    const artifactMentions = extractNodeWorkspaceArtifactPaths(node).map(p => formatDshFileMention(p, false));
+    let text = [
+      questionAnchor ? `Q: ${questionAnchor}` : '',
       response ? `A: ${response}` : '',
+      artifactMentions.length > 0 ? `产物指针: ${artifactMentions.join(' ')}` : '',
     ].filter(Boolean).join('\n');
-    // An intentional passage already present in Q/A must not be injected twice.
-    if (layer !== 'trail' && node.data.branchContext && !text.includes(node.data.branchContext)
-      && !sources.some(source => source.text.includes(node.data.branchContext))) {
-      text += `\n[选段] ${node.data.branchContext}`;
+    if (node.data.branchContext && !text.includes(node.data.branchContext)) {
+      text += `${text ? '\n' : ''}[选段] ${node.data.branchContext}`;
     }
     const example = node.data.researchCanvasExample as { version?: number; fixture?: boolean; completed?: boolean; native?: boolean } | undefined;
     if (example?.version === 1 && example.fixture && example.completed && !example.native) {
@@ -167,39 +235,23 @@ export function compileExecutionContext(input: ExecutionContextInput): Execution
     }
     sources.push({ nodeId: node.id, layer, text, identity: canvasDraftSource(node) });
   };
-  for (const node of ordered.filter(node => isContentKind(node.data.kind))) add(node, 'material');
-  const references = edges.filter(edge => edge.data.isCrossLink && seen.has(edge.target) && edge.target !== input.requestId && !seen.has(edge.source));
-  const referenced = new Set(seen);
-  // Full references take precedence over a repeated quote of the same source.
-  references.sort((a, b) => Number(b.data.contextDepth === 'full') - Number(a.data.contextDepth === 'full'));
-  for (const edge of references) {
-    if (referenced.has(edge.source)) continue;
-    const source = byId.get(edge.source);
-    if (!source) { issues.push(`引用来源已缺失：${edge.source}`); continue; }
-    if (source.data.archived || source.data.canvasResearchView !== undefined) continue;
-    if (isContentKind(source.data.kind)) {
-      add(source, 'material'); referenced.add(source.id); continue;
-    }
-    const chain: WorkbenchNode[] = [];
-    walk(source.id, chain, new Set(seen));
-    for (const node of chain) {
-      if (referenced.has(node.id) || isContentKind(node.data.kind)) continue;
-      const full = node.id === source.id || edge.data.contextDepth === 'full';
-      add(node, full ? 'reference' : 'trail');
-      referenced.add(node.id);
+
+  if (input.intent !== 'root') {
+    for (const id of selected) {
+      if (id === input.requestId) continue;
+      const node = byId.get(id);
+      if (!node) {
+        issues.push(`来源节点已缺失：${id}`);
+        continue;
+      }
+      const isMaterial = isContentKind(node.data.kind) || Boolean(node.data.researchExcerpt);
+      const layer: ExecutionContextSource['layer'] = isMaterial
+        ? 'material'
+        : (input.branchParentNodeId && id === input.branchParentNodeId ? 'chain' : 'reference');
+      add(node, layer);
     }
   }
-  // Extra branch citations are exact selected turns, not their entire later
-  // history. In particular, replacing an earlier answer must not silently
-  // reintroduce that earlier turn through the newer answer's ancestry.
-  if (input.branchParentNodeId) for (const id of selected.slice(1)) {
-    if (referenced.has(id)) continue;
-    const node = byId.get(id);
-    if (!node) { issues.push(`引用来源已缺失：${id}`); continue; }
-    add(node, isContentKind(node.data.kind) ? 'material' : 'reference');
-    referenced.add(id);
-  }
-  for (const node of ordered.filter(node => !isContentKind(node.data.kind))) add(node, 'chain');
+
   const handledByMaterialSnapshot = (nodeId: string) => {
     const candidate = byId.get(nodeId);
     return Boolean(candidate && (candidate.data.kind === 'file' || candidate.data.researchExcerpt));
@@ -207,15 +259,23 @@ export function compileExecutionContext(input: ExecutionContextInput): Execution
   const renderedSources = input.omitMaterials
     ? sources.filter(source => source.layer !== 'material' || !handledByMaterialSnapshot(source.nodeId))
     : sources;
-  const label = { material: '材料', chain: '来源', reference: '引用', trail: '引用上游问题' };
+  const label = { material: '引用资料', chain: '输出引用', reference: '输出引用', trail: '引用上游问题' };
+  const header = input.incremental
+    ? '[本轮新增引用上下文：以下为本轮额外附加的输出引用与资料，仅包含对应目标节点自身输出；不是本次工具证据，须由 dsh 重新查询与验证]'
+    : input.contextOnly
+      ? '[所选历史上下文：仅供解释与研究规划；本次咨询不进行数据查询或科学验证]'
+      : '[所选历史上下文：仅供理解问题；不是本次工具证据，须由 dsh 重新查询与验证]';
   const text = renderedSources.length === 0 ? (input.includeQuestion === false ? '' : input.question) : [
-    input.contextOnly ? '[所选历史上下文：仅供解释与研究规划；本次咨询不进行数据查询或科学验证]'
-      : '[所选历史上下文：仅供理解问题；不是本次工具证据，须由 dsh 重新查询与验证]',
+    header,
     ...renderedSources.map(source => `[${label[source.layer]} ${source.nodeId}]\n${source.text}`),
     ...(input.includeQuestion === false ? [] : ['[当前问题]', input.question]),
   ].join('\n\n');
   const dataset = input.datasetVersion === undefined ? '' : input.contextOnly
     ? `[草稿记录 dataset ${input.datasetVersion ?? 'not_recorded'}；本次咨询未读取或核对数据版本]\n\n`
     : `[dataset ${input.datasetVersion ?? 'not_recorded'}；若当前数据集不匹配，须明确报告，不能静默替换]\n\n`;
-  return { text: dataset + text, sources, issues };
+  return {
+    text: dataset + text,
+    sources,
+    issues,
+  };
 }

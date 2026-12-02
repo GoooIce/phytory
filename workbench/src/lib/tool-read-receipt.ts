@@ -1,0 +1,829 @@
+// Pure deterministic Tool-Read Receipt extractor over dsh JSONL session logs.
+// Never mutates state, never grants verified read status to failed/denied calls,
+// and strictly isolates receipts to the requested turn in carried sessions.
+
+import {
+  sanitizeToolReadReceipt,
+  type ToolReadReceiptEntry,
+  type ToolReadReceiptKind,
+  type ToolReadReceiptRange,
+  type TurnToolReadReceipt,
+} from './provenance-types.ts';
+import { parseSessionJsonl, type SessionTool, type SessionTurn } from './session-turns.ts';
+
+export {
+  sanitizeToolReadReceipt,
+  type ToolReadReceiptEntry,
+  type ToolReadReceiptKind,
+  type ToolReadReceiptRange,
+  type TurnToolReadReceipt,
+};
+
+export interface ExtractToolReadReceiptOptions {
+  sessionId?: string;
+  /** Exact parsed SessionTurn when already matched by observeExecution / syncDshTurnFromSession. */
+  turn?: SessionTurn | null;
+  /** Durable admission identity (`user/message.source.rpcId`). */
+  requestId?: string;
+  /** 1-based harness turn number (`turn/start.data.turn`). */
+  turnNumber?: number | null;
+  /** Zero-based turn index inside parsed.turns. */
+  turnIndex?: number | null;
+  /** Sequence boundary fallback (`turn.endSeq` / `dshTurnSeq`). */
+  endSeq?: number | null;
+  /** Fallback workspace root directory when session header omits `cwd`. */
+  workspaceRoot?: string | null;
+  /** Deterministic extraction timestamp override (defaults to current ISO time). */
+  extractedAt?: string;
+}
+
+const FILE_READ_TOOLS = new Set<string>([
+  'read',
+  'read_image',
+  'read_file',
+  'view_file',
+  'view',
+  'cat',
+  'fs_read',
+  'open_file',
+  'read_workspace_file',
+  'read_pdf',
+  'read_document',
+  'inspect_file',
+  'get_file_content',
+]);
+
+const ARTIFACT_WRITE_TOOLS = new Set<string>([
+  'write',
+  'edit',
+  'write_file',
+  'edit_file',
+  'create_file',
+  'replace_file_content',
+  'multi_replace_file_content',
+  'patch_file',
+  'apply_patch',
+  'save_file',
+  'fs_write',
+  'fs_edit',
+  'apply_domain_doc_update',
+]);
+
+const COMMAND_TOOLS = new Set<string>([
+  'bash',
+  'pwsh',
+  'shell',
+  'run_command',
+  'exec',
+  'execute_command',
+  'python',
+  'run_python',
+  'run_script',
+  'execute_script',
+  'sh',
+  'terminal_send',
+]);
+
+const SCRIPT_CODE_TOOLS = new Set<string>([
+  'python',
+  'run_python',
+  'run_script',
+  'execute_script',
+]);
+
+/** Shell commands that only inspect directory listings, file metadata, or mutate paths without reading file contents. */
+const NON_CONTENT_READ_COMMANDS = new Set<string>([
+  'ls',
+  'll',
+  'la',
+  'dir',
+  'tree',
+  'find',
+  'fd',
+  'locate',
+  'which',
+  'whereis',
+  'type',
+  'stat',
+  'du',
+  'df',
+  'mkdir',
+  'rmdir',
+  'rm',
+  'unlink',
+  'touch',
+  'chmod',
+  'chown',
+  'chgrp',
+  'ln',
+  'mv',
+  'cp',
+  'pwd',
+  'cd',
+  'echo',
+  'printf',
+  'true',
+  'false',
+  'test',
+  '[',
+]);
+
+const SHELL_WRAPPER_COMMANDS = new Set<string>(['env', 'time', 'nice', 'nohup', 'command']);
+
+const EVIDENCE_TOOLS = new Set<string>([
+  'submit_answer',
+  'submit_evidence',
+  'record_evidence',
+]);
+
+const MAX_SUMMARY_CHARS = 160;
+const MAX_ERROR_CHARS = 120;
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+function parseJsonObject(raw: string | undefined): Record<string, unknown> | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('{')) return null;
+  try {
+    return asRecord(JSON.parse(trimmed));
+  } catch {
+    return null;
+  }
+}
+
+function collapseWhitespace(value: string, maxLen: number): string {
+  const clean = value.replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean;
+}
+
+function normalizePosixSegments(input: string): string {
+  const isAbs = input.startsWith('/');
+  const out: string[] = [];
+  for (const seg of input.split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      if (out.length > 0 && out[out.length - 1] !== '..') {
+        out.pop();
+      } else if (!isAbs) {
+        out.push('..');
+      }
+      continue;
+    }
+    out.push(seg);
+  }
+  return isAbs ? `/${out.join('/')}` : out.join('/');
+}
+
+/**
+ * Normalize a tool path into a clean workspace-relative POSIX path when it falls inside `workspaceRoot`,
+ * or a normalized POSIX path otherwise. Never throws on empty or malformed strings.
+ */
+export function normalizeReceiptWorkspacePath(
+  rawPath: string | null | undefined,
+  workspaceRoot?: string | null,
+): string | undefined {
+  if (typeof rawPath !== 'string') return undefined;
+  let cleaned = rawPath.trim();
+  if (!cleaned) return undefined;
+  cleaned = cleaned.replace(/\\/g, '/');
+  cleaned = normalizePosixSegments(cleaned);
+  if (!cleaned || cleaned === '.') return undefined;
+
+  if (typeof workspaceRoot === 'string' && workspaceRoot.trim()) {
+    const normRoot = normalizePosixSegments(workspaceRoot.trim().replace(/\\/g, '/')).replace(/\/+$/, '');
+    if (normRoot && cleaned.startsWith(`${normRoot}/`)) {
+      cleaned = cleaned.slice(normRoot.length + 1);
+    }
+  }
+
+  cleaned = cleaned.replace(/^\.\//, '').replace(/\/+$/, '');
+  return cleaned || undefined;
+}
+
+function canonicalToolName(rawName: string): string {
+  const lower = rawName.trim().toLowerCase();
+  if (lower.startsWith('tool:')) return lower.slice(5);
+  const lastColon = lower.lastIndexOf(':');
+  if (lastColon >= 0 && lastColon < lower.length - 1) {
+    return lower.slice(lastColon + 1);
+  }
+  return lower;
+}
+
+function firstStringArg(record: Record<string, unknown> | null, keys: readonly string[]): string | undefined {
+  if (!record) return undefined;
+  for (const key of keys) {
+    const val = record[key];
+    if (typeof val === 'string' && val.trim()) return val.trim();
+  }
+  return undefined;
+}
+
+function positiveInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 ? value : undefined;
+}
+
+function extractPathFromReadText(resultText: string): string | undefined {
+  const match = resultText.match(/<path>([^<\n]+)<\/path>/);
+  return match?.[1]?.trim() || undefined;
+}
+
+function extractObservedLineBoundsFromMetaOrText(
+  meta: Record<string, unknown> | null,
+  resultText: string,
+): ToolReadReceiptRange | undefined {
+  if (meta && Array.isArray(meta.lines) && meta.lines.length > 0) {
+    const first = positiveInt(asRecord(meta.lines[0])?.number);
+    const last = positiveInt(asRecord(meta.lines[meta.lines.length - 1])?.number);
+    if (first !== undefined && last !== undefined && last >= first) {
+      return { start: first, end: last };
+    }
+  }
+  const showing = resultText.match(/Showing lines\s+(\d+)\s*[-–]\s*(\d+)/i);
+  if (showing) {
+    const start = Number(showing[1]);
+    const end = Number(showing[2]);
+    if (Number.isInteger(start) && Number.isInteger(end) && start >= 1 && end >= start) {
+      return { start, end };
+    }
+  }
+  const numberedLines: number[] = [];
+  for (const line of resultText.split('\n')) {
+    const m = line.match(/^\s*(\d+):\s/);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isInteger(n) && n >= 1) numberedLines.push(n);
+    }
+  }
+  if (numberedLines.length > 0) {
+    const start = numberedLines[0];
+    const end = numberedLines[numberedLines.length - 1];
+    if (end >= start) return { start, end };
+  }
+  return undefined;
+}
+
+function extractLineRange(
+  args: Record<string, unknown> | null,
+  meta: Record<string, unknown> | null,
+  resultText: string,
+): ToolReadReceiptRange | undefined {
+  // 1. Explicit start/end line parameters (`read_file`, `view_file`)
+  const explicitStart = positiveInt(args?.start_line ?? args?.startLine ?? args?.StartLine ?? args?.from_line);
+  const explicitEnd = positiveInt(args?.end_line ?? args?.endLine ?? args?.EndLine ?? args?.to_line);
+  if (explicitStart !== undefined) {
+    const end = explicitEnd !== undefined && explicitEnd >= explicitStart ? explicitEnd : explicitStart;
+    return { start: explicitStart, end };
+  }
+
+  // 2. `str_replace_editor` `view_range: [start, end]`
+  if (Array.isArray(args?.view_range) && args.view_range.length >= 2) {
+    const start = positiveInt(args.view_range[0]);
+    const rawEnd = args.view_range[1];
+    if (start !== undefined) {
+      if (typeof rawEnd === 'number' && Number.isInteger(rawEnd) && rawEnd >= start) {
+        return { start, end: rawEnd };
+      }
+      if (rawEnd === -1) {
+        const observed = extractObservedLineBoundsFromMetaOrText(meta, resultText);
+        if (observed && observed.end >= start) return { start, end: observed.end };
+      }
+    }
+  }
+
+  // 3. `dsh` `read` tool `offset` + `limit`, tightened by observed `meta.lines` or rendered lines
+  const offset = positiveInt(args?.offset);
+  const limit = positiveInt(args?.limit);
+  if (offset !== undefined || limit !== undefined) {
+    const start = offset ?? 1;
+    const requestedEnd = limit !== undefined ? start + limit - 1 : undefined;
+    const observed = extractObservedLineBoundsFromMetaOrText(meta, resultText);
+    if (observed && observed.start >= start) {
+      const end = requestedEnd !== undefined ? Math.min(requestedEnd, observed.end) : observed.end;
+      if (end >= start) return { start: observed.start, end };
+    }
+    if (requestedEnd !== undefined && requestedEnd >= start) {
+      return { start, end: requestedEnd };
+    }
+  }
+
+  // 4. Explicit partial window reported by `meta` or `(Showing lines X-Y ...)`
+  const showing = resultText.match(/Showing lines\s+(\d+)\s*[-–]\s*(\d+)/i);
+  if (showing) {
+    const start = Number(showing[1]);
+    const end = Number(showing[2]);
+    if (Number.isInteger(start) && Number.isInteger(end) && start >= 1 && end >= start) {
+      return { start, end };
+    }
+  }
+  if (meta && Array.isArray(meta.lines) && meta.lines.length > 0 && typeof meta.totalLines === 'number') {
+    const first = positiveInt(asRecord(meta.lines[0])?.number);
+    const last = positiveInt(asRecord(meta.lines[meta.lines.length - 1])?.number);
+    if (first !== undefined && last !== undefined && last >= first && (first > 1 || last < meta.totalLines)) {
+      return { start: first, end: last };
+    }
+  }
+
+  return undefined;
+}
+
+function extractPageRange(args: Record<string, unknown> | null): ToolReadReceiptRange | undefined {
+  if (!args) return undefined;
+  const single = positiveInt(args.page ?? args.slide ?? args.slide_number ?? args.slideNumber);
+  if (single !== undefined) return { start: single, end: single };
+
+  const start = positiveInt(args.start_page ?? args.startPage ?? args.from_page ?? args.start_slide ?? args.startSlide);
+  const end = positiveInt(args.end_page ?? args.endPage ?? args.to_page ?? args.end_slide ?? args.endSlide);
+  if (start !== undefined) {
+    return { start, end: end !== undefined && end >= start ? end : start };
+  }
+
+  const pages = args.pages;
+  if (typeof pages === 'string') {
+    const m = pages.trim().match(/^(\d+)(?:\s*[-–]\s*(\d+))?$/);
+    if (m) {
+      const s = Number(m[1]);
+      const e = m[2] ? Number(m[2]) : s;
+      if (Number.isInteger(s) && Number.isInteger(e) && s >= 1 && e >= s) return { start: s, end: e };
+    }
+  } else if (Array.isArray(pages)) {
+    const nums = pages.filter((v): v is number => positiveInt(v) !== undefined).sort((a, b) => a - b);
+    if (nums.length > 0) return { start: nums[0], end: nums[nums.length - 1] };
+  } else {
+    const obj = asRecord(pages);
+    if (obj) {
+      const s = positiveInt(obj.start);
+      const e = positiveInt(obj.end);
+      if (s !== undefined) return { start: s, end: e !== undefined && e >= s ? e : s };
+    }
+  }
+  return undefined;
+}
+
+interface RawToolResultSupplement {
+  meta: Record<string, unknown> | null;
+  error: unknown;
+  isError: boolean;
+}
+
+function scanLogSupplements(logText: string): {
+  resultSupplements: Map<string, RawToolResultSupplement>;
+  deniedCallIds: Set<string>;
+} {
+  const resultSupplements = new Map<string, RawToolResultSupplement>();
+  const deniedCallIds = new Set<string>();
+  const approvalIdToCallId = new Map<string, string>();
+
+  for (const rawLine of logText.split('\n')) {
+    if (!rawLine.trim()) continue;
+    let ev: { type?: string; data?: Record<string, unknown> } | null = null;
+    try {
+      ev = asRecord(JSON.parse(rawLine)) as { type?: string; data?: Record<string, unknown> } | null;
+    } catch {
+      continue;
+    }
+    if (!ev) continue;
+    const data = asRecord(ev.data) ?? {};
+
+    if (ev.type === 'approval/asked') {
+      const id = typeof data.id === 'string' ? data.id : '';
+      const callId = typeof data.callId === 'string' ? data.callId : '';
+      if (id && callId) approvalIdToCallId.set(id, callId);
+      continue;
+    }
+    if (ev.type === 'approval/decided') {
+      const id = typeof data.id === 'string' ? data.id : '';
+      const outcome = typeof data.outcome === 'string' ? data.outcome : '';
+      const callId = (typeof data.callId === 'string' && data.callId)
+        || (id ? approvalIdToCallId.get(id) : undefined);
+      if (callId && /deny|denied|reject|rejected|cancel/i.test(outcome)) {
+        deniedCallIds.add(callId);
+      }
+      continue;
+    }
+    if (ev.type === 'tool/result') {
+      const msg = asRecord(data.message);
+      const src = asRecord(msg?.source);
+      const callId = (typeof src?.callId === 'string' && src.callId)
+        || (typeof msg?.toolCallId === 'string' && msg.toolCallId)
+        || (typeof data.callId === 'string' && data.callId)
+        || '';
+      if (!callId) continue;
+      const isError = msg?.isError === true
+        || msg?.is_error === true
+        || data.isError === true
+        || data.is_error === true
+        || data.error !== undefined;
+      resultSupplements.set(callId, {
+        meta: asRecord(data.meta) ?? asRecord(msg?.meta),
+        error: data.error ?? msg?.error,
+        isError,
+      });
+    }
+  }
+
+  return { resultSupplements, deniedCallIds };
+}
+
+function extractErrorDetail(
+  resultText: string,
+  supplement: RawToolResultSupplement | undefined,
+  denied: boolean,
+): string | undefined {
+  if (denied) return '审批已拒绝';
+  const errRec = asRecord(supplement?.error);
+  if (typeof errRec?.message === 'string' && errRec.message.trim()) {
+    return collapseWhitespace(errRec.message, MAX_ERROR_CHARS);
+  }
+  if (typeof supplement?.error === 'string' && supplement.error.trim()) {
+    return collapseWhitespace(supplement.error, MAX_ERROR_CHARS);
+  }
+  const metaExit = supplement?.meta?.exitCode;
+  if (typeof metaExit === 'number' && metaExit !== 0) {
+    return `exit code ${metaExit}`;
+  }
+  const exitMatch = resultText.match(/\[exit code:\s*(-?[1-9]\d*)\]/i);
+  if (exitMatch) return `exit code ${exitMatch[1]}`;
+  const firstLine = resultText.split('\n').map(l => l.trim()).find(Boolean);
+  return firstLine ? collapseWhitespace(firstLine, MAX_ERROR_CHARS) : undefined;
+}
+
+function classifyToolEntry(
+  tool: SessionTool,
+  index: number,
+  workspaceRoot: string | null,
+  supplement: RawToolResultSupplement | undefined,
+  denied: boolean,
+): ToolReadReceiptEntry | null {
+  const canonical = canonicalToolName(tool.name);
+  const args = parseJsonObject(tool.call);
+  const meta = supplement?.meta ?? null;
+  const resultJson = parseJsonObject(tool.result);
+  const id = tool.callId || `tool-${index + 1}-${canonical}`;
+
+  const baseError = Boolean(
+    denied
+    || tool.resultMessage?.isError === true
+    || (tool.resultMessage as Record<string, unknown> | undefined)?.is_error === true
+    || supplement?.isError === true,
+  );
+
+  // `str_replace_editor`: branch on `command` (`view` -> file-read, mutations -> artifact-write)
+  let kind: ToolReadReceiptKind | null = null;
+  if (canonical === 'str_replace_editor') {
+    const cmd = typeof args?.command === 'string' ? args.command.trim().toLowerCase() : '';
+    if (cmd === 'view') kind = 'file-read';
+    else if (cmd === 'create' || cmd === 'str_replace' || cmd === 'insert') kind = 'artifact-write';
+  } else if (FILE_READ_TOOLS.has(canonical)) {
+    kind = 'file-read';
+  } else if (ARTIFACT_WRITE_TOOLS.has(canonical)) {
+    kind = 'artifact-write';
+  } else if (COMMAND_TOOLS.has(canonical)) {
+    kind = 'command';
+  } else if (EVIDENCE_TOOLS.has(canonical)) {
+    kind = 'evidence';
+  }
+
+  if (kind === null) return null;
+
+  if (kind === 'file-read') {
+    const rawPath = firstStringArg(args, ['file_path', 'path', 'filepath', 'target_file', 'file', 'filename', 'AbsolutePath', 'Path'])
+      ?? firstStringArg(meta, ['path'])
+      ?? extractPathFromReadText(tool.result);
+    const path = normalizeReceiptWorkspacePath(rawPath, workspaceRoot);
+    const lineRange = extractLineRange(args, meta, tool.result);
+    const pageRange = extractPageRange(args);
+    const status: 'ok' | 'error' = baseError ? 'error' : 'ok';
+    const errorDetail = status === 'error' ? extractErrorDetail(tool.result, supplement, denied) : undefined;
+    return {
+      id,
+      kind,
+      tool: tool.name,
+      status,
+      ...(path ? { path } : {}),
+      ...(lineRange ? { lineRange } : {}),
+      ...(pageRange ? { pageRange } : {}),
+      ...(errorDetail ? { errorDetail } : {}),
+    };
+  }
+
+  if (kind === 'artifact-write') {
+    const receiptRec = asRecord(resultJson?.receipt);
+    const rawPath = firstStringArg(args, ['file_path', 'path', 'filepath', 'target_file', 'output_path', 'workspace_path', 'relativePath'])
+      ?? firstStringArg(meta, ['path'])
+      ?? firstStringArg(receiptRec, ['relativePath', 'path'])
+      ?? firstStringArg(resultJson, ['relativePath', 'path']);
+    const path = normalizeReceiptWorkspacePath(rawPath, workspaceRoot);
+    const status: 'ok' | 'error' = baseError ? 'error' : 'ok';
+    const errorDetail = status === 'error' ? extractErrorDetail(tool.result, supplement, denied) : undefined;
+    return {
+      id,
+      kind,
+      tool: tool.name,
+      status,
+      ...(path ? { path } : {}),
+      ...(errorDetail ? { errorDetail } : {}),
+    };
+  }
+
+  if (kind === 'command') {
+    const rawCommand = firstStringArg(args, ['command', 'cmd', 'script', 'code', 'input'])
+      ?? firstStringArg(args, ['description']);
+    const summary = rawCommand ? collapseWhitespace(rawCommand, MAX_SUMMARY_CHARS) : undefined;
+    const exitCodeMeta = typeof meta?.exitCode === 'number' ? meta.exitCode : undefined;
+    const exitCodeResult = typeof resultJson?.exitCode === 'number' ? resultJson.exitCode : undefined;
+    const nonZeroMarker = /\[exit code:\s*(-?[1-9]\d*)\]|\[timed out\]|\[aborted\]/i.test(tool.result);
+    const isCmdError = Boolean(
+      baseError
+      || (exitCodeMeta !== undefined && exitCodeMeta !== 0)
+      || (exitCodeResult !== undefined && exitCodeResult !== 0)
+      || nonZeroMarker,
+    );
+    const status: 'ok' | 'error' = isCmdError ? 'error' : 'ok';
+    const errorDetail = status === 'error' ? extractErrorDetail(tool.result, supplement, denied) : undefined;
+    return {
+      id,
+      kind,
+      tool: tool.name,
+      status,
+      ...(summary ? { summary } : {}),
+      ...(errorDetail ? { errorDetail } : {}),
+    };
+  }
+
+  // kind === 'evidence'
+  const resultRecord = asRecord(resultJson?.record);
+  const rejected = Boolean(
+    baseError
+    || resultJson?.ok === false
+    || resultJson?.accepted === false
+    || resultJson?.rejected === true
+    || (typeof resultJson?.error === 'string' && resultJson.error.trim() !== ''),
+  );
+  const status: 'ok' | 'error' = rejected ? 'error' : 'ok';
+  const evidenceRecordId = firstStringArg(resultRecord, ['id'])
+    ?? firstStringArg(resultJson, ['id', 'evidence_id', 'recordId'])
+    ?? (status === 'ok' ? tool.callId : undefined);
+  const rawSummary = firstStringArg(resultRecord, ['summary', 'finding'])
+    ?? firstStringArg(resultJson, ['summary', 'finding', 'claim'])
+    ?? firstStringArg(args, ['summary', 'finding', 'claim']);
+  const summary = rawSummary ? collapseWhitespace(rawSummary, MAX_SUMMARY_CHARS) : undefined;
+  const errorDetail = status === 'error'
+    ? (typeof resultJson?.error === 'string' && resultJson.error.trim()
+        ? collapseWhitespace(resultJson.error, MAX_ERROR_CHARS)
+        : extractErrorDetail(tool.result, supplement, denied))
+    : undefined;
+  return {
+    id,
+    kind,
+    tool: tool.name,
+    status,
+    ...(evidenceRecordId ? { evidenceRecordId } : {}),
+    ...(summary ? { summary } : {}),
+    ...(errorDetail ? { errorDetail } : {}),
+  };
+}
+
+function resolveTargetTurn(
+  parsedTurns: readonly SessionTurn[],
+  options: ExtractToolReadReceiptOptions,
+): SessionTurn | null {
+  if (options.turn !== undefined) {
+    return options.turn;
+  }
+  if (typeof options.requestId === 'string' && options.requestId.trim()) {
+    return parsedTurns.find(t => t.requestId === options.requestId!.trim()) ?? null;
+  }
+  if (typeof options.turnNumber === 'number' && Number.isInteger(options.turnNumber)) {
+    return parsedTurns.find(t => t.turn === options.turnNumber) ?? null;
+  }
+  if (typeof options.endSeq === 'number' && Number.isInteger(options.endSeq)) {
+    const exact = parsedTurns.find(t => t.endSeq === options.endSeq);
+    if (exact) return exact;
+    return parsedTurns.find(
+      t => typeof t.startSeq === 'number'
+        && options.endSeq! >= t.startSeq
+        && (t.endSeq === undefined || options.endSeq! <= t.endSeq),
+    ) ?? null;
+  }
+  if (typeof options.turnIndex === 'number' && Number.isInteger(options.turnIndex)) {
+    return parsedTurns[options.turnIndex] ?? null;
+  }
+  return parsedTurns.at(-1) ?? null;
+}
+
+/**
+ * Extract deterministic host Tool-Read Receipts for a single turn from a `dsh` JSONL session log.
+ * Resilient to empty, missing, or partially corrupted JSONL logs; never attributes an earlier turn's
+ * reads to a later carried turn; never marks errored or approval-denied calls as verified (`status: 'ok'`).
+ */
+export function extractToolReadReceiptFromLog(
+  logText: string | null | undefined,
+  options: ExtractToolReadReceiptOptions = {},
+): TurnToolReadReceipt {
+  const extractedAt = options.extractedAt ?? new Date().toISOString();
+  const safeLog = typeof logText === 'string' ? logText : '';
+  const parsed = safeLog ? parseSessionJsonl(safeLog) : { sessionId: null, cwd: null, title: null, turns: [] };
+  const sessionId = options.sessionId?.trim() || parsed.sessionId || '';
+  const workspaceRoot = options.workspaceRoot ?? parsed.cwd ?? null;
+  const targetTurn = resolveTargetTurn(parsed.turns, options);
+
+  if (!targetTurn) {
+    return {
+      version: 1,
+      sessionId,
+      ...(typeof options.turnNumber === 'number' ? { turn: options.turnNumber } : {}),
+      extractedAt,
+      entries: [],
+    };
+  }
+
+  const { resultSupplements, deniedCallIds } = safeLog
+    ? scanLogSupplements(safeLog)
+    : { resultSupplements: new Map<string, RawToolResultSupplement>(), deniedCallIds: new Set<string>() };
+
+  const entries: ToolReadReceiptEntry[] = [];
+  targetTurn.tools.forEach((tool, idx) => {
+    const supplement = tool.callId ? resultSupplements.get(tool.callId) : undefined;
+    const denied = Boolean(tool.callId && deniedCallIds.has(tool.callId));
+    const entry = classifyToolEntry(tool, idx, workspaceRoot, supplement, denied);
+    if (entry) entries.push(entry);
+  });
+
+  const turnNumber = typeof targetTurn.turn === 'number'
+    ? targetTurn.turn
+    : (typeof options.turnNumber === 'number' ? options.turnNumber : undefined);
+
+  return {
+    version: 1,
+    sessionId,
+    ...(turnNumber !== undefined ? { turn: turnNumber } : {}),
+    extractedAt,
+    entries,
+  };
+}
+
+/**
+ * Return true iff the receipt proves a successful (`status: 'ok'`) `file-read` of `workspacePath`
+ * in this turn. Failed or denied reads NEVER qualify.
+ */
+export function hasVerifiedFileRead(
+  receipt: TurnToolReadReceipt | null | undefined,
+  workspacePath: string,
+  workspaceRoot?: string | null,
+): boolean {
+  if (!receipt || !Array.isArray(receipt.entries) || receipt.entries.length === 0) return false;
+  const target = normalizeReceiptWorkspacePath(workspacePath, workspaceRoot);
+  if (!target) return false;
+  return receipt.entries.some(
+    entry => entry.kind === 'file-read'
+      && entry.status === 'ok'
+      && entry.path !== undefined
+      && normalizeReceiptWorkspacePath(entry.path, workspaceRoot) === target,
+  );
+}
+
+function splitShellCommandSegments(summary: string): string[] {
+  const segments: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < summary.length; i += 1) {
+    const ch = summary[i];
+    if (quote) {
+      current += ch;
+      if (ch === '\\' && quote === '"' && i + 1 < summary.length) {
+        i += 1;
+        current += summary[i];
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === ';' || ch === '\n') {
+      if (current.trim()) segments.push(current.trim());
+      current = '';
+      continue;
+    }
+    if ((ch === '&' && summary[i + 1] === '&') || (ch === '|' && summary[i + 1] === '|')) {
+      if (current.trim()) segments.push(current.trim());
+      current = '';
+      i += 1;
+      continue;
+    }
+    if (ch === '|') {
+      if (current.trim()) segments.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) segments.push(current.trim());
+  return segments;
+}
+
+function extractLeadingShellCommand(segment: string): string | null {
+  const tokens = segment.trim().split(/\s+/);
+  for (const raw of tokens) {
+    const token = raw.replace(/^['"]+|['"]+$/g, '');
+    if (!token) continue;
+    // Skip env assignments like FOO=1
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) continue;
+    const base = token.split(/[\\/]/).pop()?.toLowerCase() ?? '';
+    if (!base) continue;
+    if (SHELL_WRAPPER_COMMANDS.has(base)) continue;
+    return base;
+  }
+  return null;
+}
+
+function collectCandidatePathTokensFromText(text: string, out: Set<string>, depth = 0): void {
+  if (!text || depth > 2) return;
+  // 1. Quoted string literals (supports spaces in filenames and inner Python string literals)
+  const quoteRe = /'([^'\n]+)'|"([^"\n]+)"/g;
+  let match: RegExpExecArray | null;
+  while ((match = quoteRe.exec(text)) !== null) {
+    const inner = (match[1] ?? match[2] ?? '').trim();
+    if (!inner) continue;
+    out.add(inner.replace(/^@/, ''));
+    if (inner.includes("'") || inner.includes('"') || /\s/.test(inner)) {
+      collectCandidatePathTokensFromText(inner, out, depth + 1);
+    }
+  }
+  // 2. Delimiter-bounded unquoted tokens (handles `--input=path`, `open(path)`, bare args)
+  for (const piece of text.split(/[\s=(),;<>|"'`{}[\]]+/)) {
+    const cleaned = piece.trim().replace(/^@/, '');
+    if (!cleaned || cleaned.startsWith('-')) continue;
+    out.add(cleaned);
+  }
+}
+
+/**
+ * Return true iff a `command` receipt entry (`bash`/`python`/script) explicitly references
+ * `targetPath` as a normalized path token in `entry.summary` inside a content-reading command
+ * (never an unrelated substring or directory-only listing like `ls` / `find` / `stat` / `echo`).
+ */
+export function commandEntryReferencesWorkspacePath(
+  entry: Pick<ToolReadReceiptEntry, 'kind' | 'tool' | 'summary'>,
+  targetPath: string,
+  options?: { workspaceRoot?: string | null; isDirectory?: boolean },
+): boolean {
+  if (entry.kind !== 'command' || typeof entry.summary !== 'string' || !entry.summary.trim()) {
+    return false;
+  }
+  const workspaceRoot = options?.workspaceRoot;
+  const isDirectory = options?.isDirectory === true;
+  const normalizedTarget = normalizeReceiptWorkspacePath(targetPath, workspaceRoot);
+  if (!normalizedTarget) return false;
+
+  const isDirectScriptTool = SCRIPT_CODE_TOOLS.has(canonicalToolName(entry.tool));
+  const segments = isDirectScriptTool ? [entry.summary] : splitShellCommandSegments(entry.summary);
+
+  for (const segment of segments) {
+    if (!isDirectScriptTool) {
+      const lead = extractLeadingShellCommand(segment);
+      if (!lead || NON_CONTENT_READ_COMMANDS.has(lead)) continue;
+    }
+    const candidates = new Set<string>();
+    collectCandidatePathTokensFromText(segment, candidates);
+    for (const rawToken of candidates) {
+      const normToken = normalizeReceiptWorkspacePath(rawToken, workspaceRoot);
+      if (!normToken) continue;
+      if (normToken === normalizedTarget && !isDirectory) {
+        return true;
+      }
+      if (isDirectory && normToken.startsWith(`${normalizedTarget}/`)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Return true iff the receipt proves a successful (`status: 'ok'`) script/command read
+ * referencing `workspacePath` as an explicit path token. Failed/non-zero commands NEVER qualify.
+ */
+export function hasVerifiedCommandFileRead(
+  receipt: TurnToolReadReceipt | null | undefined,
+  workspacePath: string,
+  workspaceRoot?: string | null,
+  isDirectory = false,
+): boolean {
+  if (!receipt || !Array.isArray(receipt.entries) || receipt.entries.length === 0) return false;
+  return receipt.entries.some(
+    entry => entry.kind === 'command'
+      && entry.status === 'ok'
+      && commandEntryReferencesWorkspacePath(entry, workspacePath, { workspaceRoot, isDirectory }),
+  );
+}

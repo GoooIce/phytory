@@ -150,6 +150,9 @@ test('tableMaterialPlugin handles legacy .xls fallback and per-sheet frozen turn
       data: {
         kind: 'file',
         question: 'traits.xlsx',
+        sourceOrigin: 'workspace-ref',
+        workspacePath: 'data/traits.xlsx',
+        workspacePathStatus: 'matched',
         columnSelections: selections,
         materialPreview: { kind: 'excel', title: 'traits.xlsx', profile: sheet1, sheets: [sheet1, sheet2] },
         researchFile: { version: 1, kind: 'local-file', handleId: 'h-xlsx', name: 'traits.xlsx', size: 11, mode: 'copy', selectedColumns: ['根长', '鲜重'] },
@@ -214,17 +217,20 @@ test('summarizeMaterialContext emits categorized Chinese counts, used/next capti
   );
   assert.equal(
     summarizeMaterialContext({ scope: 'next', sourceIds: [], nodes: graph.nodes, hasHistory: false }).caption,
-    '可拖入参考材料',
+    '可拖入引用资料',
   );
 
   const markedEdges = markUsedReferenceEdges(graph.edges, graph.nodes, 'q2', ['q1', 'c1', 't1'], 'q1');
   const encoded = encodeGraph({ nodes: graph.nodes, edges: markedEdges }, graph);
   const restored = decodeGraph(encoded)!;
 
-  const turnWire = describeCanvasWire(restored.edges[0], restored.nodes);
+  const turnWire = describeCanvasWire(restored.edges[0], restored.nodes, restored.edges);
   assert.equal(turnWire.isUsedReference, false);
-  const clipWire = describeCanvasWire(restored.edges[1], restored.nodes);
-  assert.equal(clipWire.kindLabel, '已引用');
+  assert.equal(turnWire.contextPassMode, 'session-carry');
+  assert.equal(turnWire.kindLabel, '会话延续');
+  const clipWire = describeCanvasWire(restored.edges[1], restored.nodes, restored.edges);
+  assert.equal(clipWire.kindLabel, '输出引用 · 已引用');
+  assert.equal(clipWire.contextPassMode, 'output-citation');
   assert.equal(clipWire.disconnectable, false);
   assert.equal(restored.edges[1].data.usedRefKind, 'usedClip');
   assert.equal(restored.edges[2].data.usedRefKind, 'usedTable');
@@ -563,6 +569,9 @@ test('standalone multi-sheet .xlsx preserves non-empty columnSelections when act
       data: {
         kind: 'file',
         question: 'multi.xlsx',
+        sourceOrigin: 'workspace-ref',
+        workspacePath: 'data/multi.xlsx',
+        workspacePathStatus: 'matched',
         columnSelections: [{ sheet: 'Metabolites', indices: [0] }],
         materialPreview: { kind: 'excel', title: 'multi.xlsx', profile: genes, sheets: [metabolites, genes] },
         researchFile: { version: 1, kind: 'local-file', handleId: 'h-standalone-multi', name: 'multi.xlsx', size: 4, mode: 'copy', selectedColumns: [] },

@@ -5,8 +5,10 @@
 // merges create a fresh session with explicit wired context.
 
 import { useWorkbench, updateCanvasProject } from '../store.ts';
-import type { WorkbenchEdge, WorkbenchNode } from './model.ts';
-import { isContentKind } from './model.ts';
+import type { ContextPassMode, WorkbenchEdge, WorkbenchNode } from './model.ts';
+import { isCompletedThoughtNode, resolveEdgeContextPassMode } from './model.ts';
+import { isCarryableThoughtNode } from './draft-wire-sync.ts';
+import { openComparativeReplayDraft } from './comparative-replay.ts';
 import { compileExecutionContext } from './execution-context.ts';
 import { markUsedReferenceEdges } from './materials/context-summary.ts';
 import { prepareResearchSubmission, type ResearchSubmissionSnapshot } from './research-submission.ts';
@@ -45,6 +47,9 @@ import { extractDomainReceiptsFromLog, mergeDomainReceipts } from './domain-mode
 import { extractSessionQaRounds, type SessionQaRound } from './session-qa-rounds.ts';
 import type { ResearchQuestionAnswer, ResearchQuestionReply } from './canvas-question.ts';
 import { estimateSessionTokensFromLog } from './smart-zone.ts';
+import { extractToolReadReceiptFromLog } from './tool-read-receipt.ts';
+import { buildTurnProvenanceSnapshot, type DispatchableTurnStrategy } from './turn-provenance.ts';
+import { appendShortCodeLegendToPrompt } from './inline-citations.ts';
 
 export const DEFAULT_DSH_PRESET = 'standard';
 
@@ -70,18 +75,113 @@ export function getFallbackDshPresets(locale: WorkbenchLocale = 'zh'): DshPreset
 
 export { isScientificPreset };
 
-export type TurnSessionStrategy =
-  | { kind: 'continue'; sessionId: string; preset: string; compileContext: false }
-  | { kind: 'fork'; parentSessionId: string; atSeq?: number; preset: string; compileContext: false }
-  | { kind: 'create'; preset: string; compileContext: boolean };
+export type SessionCarryBlockReasonCode =
+  | 'preset-mismatch'
+  | 'parent-session-missing'
+  | 'parent-session-unreadable'
+  | 'fork-failed';
 
-/** Pure routing law (ADR 0035 §2.2):
- *  - Single parent turn with same preset, no extra cross-references, and no
- *    earlier sibling continuing that same session -> continue parent session.
- *  - Same as above, but parent already has another child using that session ->
- *    fork natively at parent turn seq.
- *  - Root node, mode switch, material-only parent, or multi-source fan-in ->
- *    create a fresh dsh session (compiling wired context when sources exist). */
+export interface SessionCarryBlockedInfo {
+  reasonCode: SessionCarryBlockReasonCode;
+  reason: string;
+  carryParentId: string;
+  canFallbackToOutputCitation: true;
+}
+
+export class SessionCarryBlockedError extends Error {
+  readonly code = 'SESSION_CARRY_BLOCKED' as const;
+  readonly info: SessionCarryBlockedInfo;
+
+  constructor(info: SessionCarryBlockedInfo) {
+    super(info.reason);
+    this.name = 'SessionCarryBlockedError';
+    this.info = info;
+  }
+}
+
+const carryBlockByNode = new Map<string, SessionCarryBlockedInfo>();
+const carryBlockListeners = new Set<() => void>();
+
+function emitCarryBlockChange(): void {
+  for (const listener of carryBlockListeners) {
+    try { listener(); } catch { /* ignore */ }
+  }
+}
+
+export function setSessionCarryBlock(nodeId: string, info: SessionCarryBlockedInfo): void {
+  carryBlockByNode.set(nodeId, info);
+  emitCarryBlockChange();
+}
+
+export function clearSessionCarryBlock(nodeId: string): void {
+  if (!carryBlockByNode.has(nodeId)) return;
+  carryBlockByNode.delete(nodeId);
+  emitCarryBlockChange();
+}
+
+export function getSessionCarryBlock(nodeId: string): SessionCarryBlockedInfo | null {
+  return carryBlockByNode.get(nodeId) ?? null;
+}
+
+export function subscribeSessionCarryBlock(listener: () => void): () => void {
+  carryBlockListeners.add(listener);
+  return () => { carryBlockListeners.delete(listener); };
+}
+
+export type TurnSessionStrategy =
+  | {
+      kind: 'continue';
+      sessionId: string;
+      preset: string;
+      carryParentId: string;
+      compileContext: false;
+      extraSourceIds: string[];
+    }
+  | {
+      kind: 'fork';
+      parentSessionId: string;
+      atSeq?: number;
+      preset: string;
+      carryParentId: string;
+      compileContext: false;
+      extraSourceIds: string[];
+    }
+  | {
+      kind: 'create';
+      preset: string;
+      compileContext: boolean;
+      passMode: 'output-citation' | 'root';
+    }
+  | {
+      kind: 'blocked';
+      preset: string;
+      compileContext: false;
+      reasonCode: SessionCarryBlockReasonCode;
+      reason: string;
+      carryParentId: string;
+      canFallbackToOutputCitation: true;
+    };
+
+function isThoughtContextEdge(edge: WorkbenchEdge): boolean {
+  return edge.data.isWatch !== true
+    && edge.data.isEvidenceLineage !== true
+    && edge.data.isRelationOverlay !== true
+    && edge.data.edgeRole !== 'dependency'
+    && edge.data.edgeRole !== 'provenance';
+}
+
+/**
+ * Pure explicit dual-track routing law (ADR-0012 §1):
+ * - Root node (no sources) -> `create` (`passMode: 'root'`, `compileContext: false`).
+ * - Explicit `output-citation` draft, multi-source peer fan-in, cross-branch wire, or content/excerpt parent ->
+ *   `create` (`passMode: 'output-citation'`, `compileContext: true`) using strict single-node Output Citation.
+ * - Single carry-eligible thought parent in `session-carry` mode:
+ *   - Additional attached Reference Sources or cross-node Output Citations are kept in `extraSourceIds`
+ *     and injected incrementally instead of silently dropping parent session history!
+ *   - Missing parent host session or incompatible preset switch -> `blocked` (never silently degrades to `create`).
+ *   - Sibling occupation counts ONLY siblings that actually carried the parent session (never `output-citation` siblings).
+ *   - First child -> `continue`; subsequent siblings or `forceFork` -> native `fork`.
+ */
 export function resolveTurnSessionStrategy(input: {
   nodeId: string;
   targetPreset: string;
@@ -89,51 +189,142 @@ export function resolveTurnSessionStrategy(input: {
   nodes: WorkbenchNode[];
   edges: WorkbenchEdge[];
   forceFork?: boolean;
+  branchParentNodeId?: string;
+  contextPassMode?: ContextPassMode;
 }): TurnSessionStrategy {
   const { nodeId, targetPreset, sourceNodeIds, nodes, edges, forceFork } = input;
   const preset = targetPreset.trim() || DEFAULT_DSH_PRESET;
   const uniqueSources = [...new Set(sourceNodeIds)].filter(id => id !== nodeId);
   if (uniqueSources.length === 0) {
-    return { kind: 'create', preset, compileContext: false };
+    return { kind: 'create', preset, compileContext: false, passMode: 'root' };
   }
-  if (uniqueSources.length > 1) {
-    return { kind: 'create', preset, compileContext: true };
+
+  const targetNode = nodes.find(node => node.id === nodeId);
+  const draft = targetNode?.data.questionDraft;
+  const draftPassMode = input.contextPassMode ?? draft?.contextPassMode;
+  const branchParentId = input.branchParentNodeId ?? draft?.branchParentNodeId;
+
+  if (draftPassMode === 'output-citation') {
+    return { kind: 'create', preset, compileContext: true, passMode: 'output-citation' };
   }
-  const parent = nodes.find(node => node.id === uniqueSources[0] && !node.data.archived);
-  if (!parent || isContentKind(parent.data.kind)) {
-    return { kind: 'create', preset, compileContext: true };
+
+  const incomingContextEdges = edges.filter(edge => edge.target === nodeId && isThoughtContextEdge(edge));
+  const explicitCarryEdges = incomingContextEdges.filter(
+    edge => edge.data.contextPassMode === 'session-carry' && uniqueSources.includes(edge.source),
+  );
+
+  let carryParentId: string | undefined;
+  if (explicitCarryEdges.length === 1) {
+    carryParentId = explicitCarryEdges[0].source;
+  } else if (explicitCarryEdges.length > 1) {
+    // Cannot natively carry multiple sessions simultaneously -> Output Citation fan-in.
+    return { kind: 'create', preset, compileContext: true, passMode: 'output-citation' };
+  } else if (branchParentId && uniqueSources.includes(branchParentId)) {
+    const parentEdge = incomingContextEdges.find(edge => edge.source === branchParentId);
+    if (parentEdge?.data.contextPassMode === 'output-citation' || parentEdge?.data.isCrossLink === true) {
+      return { kind: 'create', preset, compileContext: true, passMode: 'output-citation' };
+    }
+    carryParentId = branchParentId;
+  } else if (uniqueSources.length === 1) {
+    const soleSource = uniqueSources[0];
+    const soleEdge = incomingContextEdges.find(edge => edge.source === soleSource);
+    const resolvedSoleMode = soleEdge
+      ? resolveEdgeContextPassMode(soleEdge, nodes, edges)
+      : 'session-carry';
+    if (resolvedSoleMode === 'output-citation') {
+      return { kind: 'create', preset, compileContext: true, passMode: 'output-citation' };
+    }
+    carryParentId = soleSource;
+  } else {
+    // Multi-source peer fan-in (no single carry parent) -> Output Citation.
+    return { kind: 'create', preset, compileContext: true, passMode: 'output-citation' };
   }
+
+  const parent = nodes.find(node => node.id === carryParentId);
+  if (!isCarryableThoughtNode(parent)) {
+    return { kind: 'create', preset, compileContext: true, passMode: 'output-citation' };
+  }
+
   const parentSessionId = parent.data.dshSessionId
     ?? parent.data.canvasExecution?.sessionId
     ?? parent.data.importSessionId
     ?? parent.data.researchSessionId;
+  if (!parentSessionId) {
+    return {
+      kind: 'blocked',
+      preset,
+      compileContext: false,
+      reasonCode: 'parent-session-missing',
+      reason: '父节点缺少可延续的宿主会话，无法以「会话延续」发送；请改用「仅引输出」发送。',
+      carryParentId: parent.id,
+      canFallbackToOutputCitation: true,
+    };
+  }
+
   const defaultScientificPreset = getDomainPresets().find((entry) => entry.scientific)?.id ?? DEFAULT_DSH_PRESET;
   const parentPreset = parent.data.dshPreset
     ?? (parent.data.questionDraft?.researchGoal
       ? defaultScientificPreset
-      : undefined);
-  if (!parentSessionId || !parentPreset || parentPreset !== preset) {
-    return { kind: 'create', preset, compileContext: true };
+      : DEFAULT_DSH_PRESET);
+  if (parentPreset !== preset) {
+    return {
+      kind: 'blocked',
+      preset,
+      compileContext: false,
+      reasonCode: 'preset-mismatch',
+      reason: `当前执行模式（${localizePresetLabel(preset)}）与父节点会话模式（${localizePresetLabel(parentPreset)}）不兼容，无法原生延续会话；请切回原模式或改用「仅引输出」发送。`,
+      carryParentId: parent.id,
+      canFallbackToOutputCitation: true,
+    };
   }
-  // Check whether any extra cross-link reference enters this node.
-  const hasExtraRef = edges.some(edge => edge.target === nodeId && edge.data.isCrossLink === true && edge.source !== parent.id);
-  if (hasExtraRef) {
-    return { kind: 'create', preset, compileContext: true };
+
+  // Collect extra directly wired sources (Reference Sources & cross-node Output Citations) for incremental injection.
+  const extraSourceIds: string[] = [];
+  const extraSeen = new Set<string>([nodeId, parent.id]);
+  for (const id of uniqueSources) {
+    if (extraSeen.has(id)) continue;
+    extraSeen.add(id);
+    extraSourceIds.push(id);
   }
-  // If another sibling already continued this parent's session, fork instead of colliding.
-  const otherChildUsingSession = nodes.some(candidate =>
-    candidate.id !== nodeId
-    && candidate.id !== parent.id
-    && !candidate.data.archived
-    && (candidate.data.dshSessionId === parentSessionId
-      || edges.some(edge => edge.source === parent.id && edge.target === candidate.id && !edge.data.isCrossLink && !edge.data.isWatch
-        && Boolean(candidate.data.dshSessionId || candidate.data.canvasExecution || candidate.data.response))),
-  );
+  for (const edge of incomingContextEdges) {
+    if (extraSeen.has(edge.source)) continue;
+    extraSeen.add(edge.source);
+    extraSourceIds.push(edge.source);
+  }
+
+  // Sibling occupation counts ONLY siblings that actually carried the parent session (never Output Citation siblings).
+  const otherChildUsingSession = nodes.some(candidate => {
+    if (candidate.id === nodeId || candidate.id === parent.id || candidate.data.archived) return false;
+    if (candidate.data.dshSessionId === parentSessionId) return true;
+    const hasExecuted = Boolean(candidate.data.dshSessionId || candidate.data.canvasExecution || candidate.data.response);
+    if (!hasExecuted) return false;
+    return edges.some(edge =>
+      edge.source === parent.id
+      && edge.target === candidate.id
+      && resolveEdgeContextPassMode(edge, nodes, edges) === 'session-carry',
+    );
+  });
+
   if (forceFork === true || otherChildUsingSession) {
     const atSeq = parent.data.dshTurnSeq ?? parent.data.canvasExecution?.endSeq;
-    return { kind: 'fork', parentSessionId, ...(typeof atSeq === 'number' ? { atSeq } : {}), preset, compileContext: false };
+    return {
+      kind: 'fork',
+      parentSessionId,
+      ...(typeof atSeq === 'number' ? { atSeq } : {}),
+      preset,
+      carryParentId: parent.id,
+      compileContext: false,
+      extraSourceIds,
+    };
   }
-  return { kind: 'continue', sessionId: parentSessionId, preset, compileContext: false };
+  return {
+    kind: 'continue',
+    sessionId: parentSessionId,
+    preset,
+    carryParentId: parent.id,
+    compileContext: false,
+    extraSourceIds,
+  };
 }
 
 const HOST_DEFAULT_MODEL_OPTION: HostModel = {
@@ -577,10 +768,20 @@ async function applyCompletedTurnToNode(input: {
   const currentNodeData = useWorkbench.getState().nodes.find(item => item.id === nodeId)?.data;
   const existingArtifacts = currentNodeData?.academicArtifacts;
   const mergedArtifacts = mergeAcademicArtifacts(existingArtifacts, academic.academicArtifacts);
-  const logDomainReceipts = extractDomainReceiptsFromLog(logText ?? qaEntry?.logText ?? '');
+  const effectiveLogText = logText ?? qaEntry?.logText ?? '';
+  const logDomainReceipts = extractDomainReceiptsFromLog(effectiveLogText);
   const mergedDomainReceipts = logDomainReceipts.length > 0
     ? mergeDomainReceipts(currentNodeData?.domainDocReceipts, logDomainReceipts)
     : currentNodeData?.domainDocReceipts;
+  const toolReadReceipt = (turn !== null || effectiveLogText.trim() !== '')
+    ? extractToolReadReceiptFromLog(effectiveLogText, {
+      sessionId,
+      turn,
+      requestId: turn?.requestId ?? currentNodeData?.importIdentity?.requestId,
+      turnNumber: turn?.turn ?? currentNodeData?.importTurn,
+      endSeq: turn?.endSeq ?? currentNodeData?.dshTurnSeq,
+    })
+    : undefined;
   const finalAnswerText = turn?.response || latestLiveText;
   const baseline = currentNodeData?.revisionBaseline ?? fallbackBaseline;
   let afterTextForInvariance = finalAnswerText;
@@ -664,6 +865,7 @@ async function applyCompletedTurnToNode(input: {
     ...(phytoryRouteCards.length > 0 ? { phytoryRouteCards } : {}),
     ...(completedRounds.length > 0 ? { sessionQaRounds: completedRounds } : {}),
     ...(mergedDomainReceipts && mergedDomainReceipts.length > 0 ? { domainDocReceipts: mergedDomainReceipts } : {}),
+    ...(toolReadReceipt ? { toolReadReceipt } : {}),
     ...(computedTokens > 0 ? { tokenCount: computedTokens } : {}),
     importIdentity: admission ?? undefined,
     importTurn: turn?.turn ?? undefined,
@@ -720,6 +922,9 @@ export async function sendDshTurn(
   if (node.data.dshTurnState === 'running' || node.data.dshTurnState === 'waiting') {
     throw new Error('该节点正在执行中，请勿重复提交');
   }
+  if (isCompletedThoughtNode(node)) {
+    throw new Error('已完成思维节点不可原地重跑，请使用「对照重跑」派生新节点');
+  }
 
   const adapter = window.__dshThoughtDagHost?.canvasExecution;
   if (!adapter) throw new Error('当前宿主不支持原生画布执行');
@@ -742,8 +947,9 @@ export async function sendDshTurn(
       .map(edge => edge.source);
 
     const resumeSid = options?.resumeSessionId?.trim();
-    const strategy: TurnSessionStrategy = resumeSid
-      ? { kind: 'continue', sessionId: resumeSid, preset, compileContext: false }
+    const isResumingSession = Boolean(resumeSid);
+    const strategy: TurnSessionStrategy | null = isResumingSession
+      ? null
       : resolveTurnSessionStrategy({
         nodeId,
         targetPreset: preset,
@@ -751,18 +957,99 @@ export async function sendDshTurn(
         nodes: state.nodes,
         edges: state.edges,
         forceFork: node.data.forceFork,
+        branchParentNodeId: node.data.questionDraft?.branchParentNodeId,
+        contextPassMode: node.data.questionDraft?.contextPassMode,
       });
+
+    if (strategy?.kind === 'blocked') {
+      const info: SessionCarryBlockedInfo = {
+        reasonCode: strategy.reasonCode,
+        reason: strategy.reason,
+        carryParentId: strategy.carryParentId,
+        canFallbackToOutputCitation: true,
+      };
+      setSessionCarryBlock(nodeId, info);
+      throw new SessionCarryBlockedError(info);
+    }
 
     const workspaceId = node.data.questionDraft?.workspaceId
       ?? inheritedCanvasWorkspace(projectId, sourceNodeIds, state.nodes)
-      ?? undefined;
+      ?? (state.phytoryWorkspaceId || undefined);
 
-    // Prepare prompt text: only compile wired context when creating a new session
-    // (continuing/forking natively preserves session history).
+    const applyUpdatedMaterialNodes = (materialNodes: WorkbenchNode[], updatedNodes: WorkbenchNode[]) => {
+      const wb = useWorkbench.getState();
+      if (wb.projectId !== projectId) return;
+      const origById = new Map(materialNodes.map(item => [item.id, item]));
+      for (const updated of updatedNodes) {
+        const orig = origById.get(updated.id);
+        if (!orig) continue;
+        const patch: Partial<WorkbenchNode['data']> = {};
+        if (updated.data.researchExcerpt !== orig.data.researchExcerpt) {
+          patch.researchExcerpt = updated.data.researchExcerpt;
+        }
+        if (updated.data.workspacePath !== orig.data.workspacePath) {
+          patch.workspacePath = updated.data.workspacePath;
+          patch.workspacePathCandidates = updated.data.workspacePathCandidates;
+        }
+        if (updated.data.sourceOrigin !== orig.data.sourceOrigin) {
+          patch.sourceOrigin = updated.data.sourceOrigin;
+        }
+        if (updated.data.workspacePathStatus !== orig.data.workspacePathStatus) {
+          patch.workspacePathStatus = updated.data.workspacePathStatus;
+        }
+        if (updated.data.fileVersion !== orig.data.fileVersion) {
+          patch.fileVersion = updated.data.fileVersion;
+        }
+        if (updated.data.companionCachePath !== orig.data.companionCachePath) {
+          patch.companionCachePath = updated.data.companionCachePath;
+        }
+        if (updated.data.outline !== orig.data.outline) {
+          patch.outline = updated.data.outline;
+        }
+        if (updated.data.encoding !== orig.data.encoding) {
+          patch.encoding = updated.data.encoding;
+        }
+        if (updated.data.lineCount !== orig.data.lineCount) {
+          patch.lineCount = updated.data.lineCount;
+        }
+        if (updated.data.pageCount !== orig.data.pageCount) {
+          patch.pageCount = updated.data.pageCount;
+        }
+        if (updated.data.slideCount !== orig.data.slideCount) {
+          patch.slideCount = updated.data.slideCount;
+        }
+        if (updated.data.materialPreview !== orig.data.materialPreview) {
+          patch.materialPreview = updated.data.materialPreview;
+        }
+        if (updated.data.columnSelections !== orig.data.columnSelections) {
+          patch.columnSelections = updated.data.columnSelections;
+        }
+        if (updated.data.staleColumns !== orig.data.staleColumns) {
+          patch.staleColumns = updated.data.staleColumns;
+        }
+        if (updated.data.entries !== orig.data.entries) {
+          patch.entries = updated.data.entries;
+        }
+        if (Object.keys(patch).length > 0) {
+          wb.updateNodeData(updated.id, patch, false);
+        }
+      }
+    };
+
+    // Prepare prompt text:
+    // - Output Citation (`strategy.kind === 'create' && strategy.compileContext`): compile all wired sources (strict single-node boundary).
+    // - Session Carry (`continue` / `fork`) with extra attached Reference Sources or cross-node Output Citations:
+    //   incrementally compile & inject ONLY `strategy.extraSourceIds` without re-packing parent history.
     let promptText = question;
     let researchSendSnapshot: ResearchSubmissionSnapshot | undefined;
     let consumedSourceIds: string[] = [];
-    if (strategy.compileContext && sourceNodeIds.length > 0) {
+    let snapshotNodes: WorkbenchNode[] = state.nodes;
+    const mergeUpdatedSnapshotNodes = (updatedNodes: WorkbenchNode[]) => {
+      if (updatedNodes.length === 0) return;
+      const byId = new Map(updatedNodes.map(item => [item.id, item]));
+      snapshotNodes = snapshotNodes.map(item => byId.get(item.id) ?? item);
+    };
+    if (strategy && strategy.kind === 'create' && strategy.compileContext && sourceNodeIds.length > 0) {
       const datasetVersion = isScientificPreset(preset) ? await fetchActiveDatasetVersion() : undefined;
       const compiled = compileExecutionContext({
         projectId,
@@ -783,14 +1070,98 @@ export async function sendDshTurn(
         const prepared = await prepareResearchSubmission(promptText, materialNodes, materialIds, workspaceId, undefined, { projectId });
         promptText = prepared.text;
         researchSendSnapshot = prepared.snapshot;
+        applyUpdatedMaterialNodes(materialNodes, prepared.updatedNodes);
+        mergeUpdatedSnapshotNodes(prepared.updatedNodes);
       }
-    } else if (workspaceId && strategy.kind === 'create') {
+    } else if (strategy && (strategy.kind === 'continue' || strategy.kind === 'fork') && strategy.extraSourceIds.length > 0) {
+      const extraIds = strategy.extraSourceIds;
+      const compiled = compileExecutionContext({
+        projectId,
+        requestId: nodeId,
+        question,
+        intent: extraIds.length > 1 ? 'fan-in' : 'branch',
+        sourceNodeIds: extraIds,
+        nodes: state.nodes,
+        edges: state.edges,
+        omitMaterials: true,
+        incremental: true,
+      });
+      promptText = compiled.text || question;
+      consumedSourceIds = compiled.sources.map(src => src.nodeId);
+      const materialIds = compiled.sources.filter(src => src.layer === 'material').map(src => src.nodeId);
+      const materialNodes = state.nodes.filter(item => materialIds.includes(item.id));
+      if (materialNodes.length > 0) {
+        const prepared = await prepareResearchSubmission(promptText, materialNodes, materialIds, workspaceId, undefined, {
+          projectId,
+          includeConvention: false,
+        });
+        promptText = prepared.text;
+        researchSendSnapshot = prepared.snapshot;
+        applyUpdatedMaterialNodes(materialNodes, prepared.updatedNodes);
+        mergeUpdatedSnapshotNodes(prepared.updatedNodes);
+      }
+    } else if (workspaceId && strategy?.kind === 'create') {
       const prepared = await prepareResearchSubmission(promptText, [], [], workspaceId, undefined, { projectId });
       promptText = prepared.text;
       researchSendSnapshot = prepared.snapshot;
     }
 
-    if (role && strategy.kind === 'create') {
+    let turnProvenance = isResumingSession ? node.data.turnProvenance : undefined;
+    if (!turnProvenance) {
+      let provenanceStrategy: DispatchableTurnStrategy;
+      if (strategy) {
+        provenanceStrategy = strategy;
+      } else {
+        const incomingContextEdges = state.edges.filter(
+          edge => edge.target === nodeId && isThoughtContextEdge(edge),
+        );
+        const realCarryEdges = incomingContextEdges.filter(
+          edge => resolveEdgeContextPassMode(edge, state.nodes, state.edges) === 'session-carry',
+        );
+        const carryCandidate = realCarryEdges.length === 1
+          ? state.nodes.find(item => item.id === realCarryEdges[0].source)
+          : undefined;
+        if (carryCandidate && isCarryableThoughtNode(carryCandidate) && resumeSid) {
+          const extraSourceIds = sourceNodeIds.filter(id => id !== nodeId && id !== carryCandidate.id);
+          provenanceStrategy = {
+            kind: 'continue',
+            sessionId: resumeSid,
+            preset,
+            carryParentId: carryCandidate.id,
+            compileContext: false,
+            extraSourceIds,
+          };
+        } else {
+          provenanceStrategy = {
+            kind: 'create',
+            preset,
+            compileContext: false,
+            passMode: sourceNodeIds.length > 0 ? 'output-citation' : 'root',
+          };
+        }
+      }
+      const provenanceQuestion = options?.preserveQuestion && node.data.question.trim()
+        ? node.data.question
+        : question;
+      turnProvenance = buildTurnProvenanceSnapshot({
+        requestNodeId: nodeId,
+        question: provenanceQuestion,
+        strategy: provenanceStrategy,
+        sourceNodeIds,
+        nodes: snapshotNodes,
+        materials: researchSendSnapshot?.materials,
+      });
+    }
+
+    if (!isResumingSession && turnProvenance.shortCodeIndex && turnProvenance.shortCodeIndex.length > 0) {
+      promptText = appendShortCodeLegendToPrompt(
+        promptText,
+        turnProvenance.shortCodeIndex,
+        turnProvenance.nodes,
+      );
+    }
+
+    if (role && strategy?.kind === 'create') {
       promptText = `[角色设定：${role.name}]\n${role.prompt}\n\n${promptText}`;
     }
 
@@ -807,14 +1178,16 @@ export async function sendDshTurn(
     };
 
     // Durable persisted patch for turn lifecycle transitions (start / waiting / completed / error).
-    const mainParentTurnId = node.data.questionDraft?.branchParentNodeId ?? sourceNodeIds[0];
+    const mainParentTurnId = (strategy?.kind === 'continue' || strategy?.kind === 'fork')
+      ? strategy.carryParentId
+      : undefined;
     const patchNode = async (patch: Partial<WorkbenchNode['data']>, markEdges = false) => {
       await updateCanvasProject(projectId, graph => ({
         ...graph,
         nodes: graph.nodes.map(item => item.id === nodeId
           ? { ...item, data: { ...item.data, ...patch, modifiedAt: new Date().toISOString() } }
           : item),
-        ...(markEdges ? {
+        ...(markEdges && !isResumingSession ? {
           edges: markUsedReferenceEdges(graph.edges, graph.nodes, nodeId, [...new Set([...sourceNodeIds, ...consumedSourceIds])], mainParentTurnId),
         } : {}),
       }));
@@ -833,6 +1206,8 @@ export async function sendDshTurn(
       dshOverridePrompt: undefined,
       canvasAnswerLive: true,
       phaseBoundaryReady: false,
+      turnProvenance,
+      toolReadReceipt: undefined,
       ...(researchSendSnapshot ? { researchSendSnapshot } : {}),
     }, false);
 
@@ -858,14 +1233,29 @@ export async function sendDshTurn(
 
     try {
       const customCwd = typeof options?.cwd === 'string' && options.cwd.trim() ? options.cwd.trim() : undefined;
-      if (strategy.kind === 'continue') {
+      if (resumeSid) {
+        sessionId = resumeSid;
+      } else if (strategy?.kind === 'continue') {
         sessionId = strategy.sessionId;
-      } else if (strategy.kind === 'fork' && adapter.fork) {
+      } else if (strategy?.kind === 'fork') {
+        if (!adapter.fork) {
+          throw new SessionCarryBlockedError({
+            reasonCode: 'fork-failed',
+            reason: '当前宿主不支持原生会话分叉（fork），未静默新建空会话；请改用「仅引输出」发送。',
+            carryParentId: strategy.carryParentId,
+            canFallbackToOutputCitation: true,
+          });
+        }
         try {
           sessionId = await adapter.fork({ sessionId: strategy.parentSessionId, atSeq: strategy.atSeq });
-        } catch {
-          // Fallback cleanly to a fresh session with compiled context if host fork rejects.
-          sessionId = await adapter.create({ agentPreset: preset, workspaceId, ...(customCwd ? { cwd: customCwd } : {}) });
+        } catch (forkErr) {
+          const detail = forkErr instanceof Error ? forkErr.message : String(forkErr);
+          throw new SessionCarryBlockedError({
+            reasonCode: 'fork-failed',
+            reason: `原生会话分叉（fork）失败（${detail}），未静默新建空会话；请重试或改用「仅引输出」发送。`,
+            carryParentId: strategy.carryParentId,
+            canFallbackToOutputCitation: true,
+          });
         }
       } else {
         sessionId = await adapter.create({ agentPreset: preset, workspaceId, ...(customCwd ? { cwd: customCwd } : {}) });
@@ -879,43 +1269,56 @@ export async function sendDshTurn(
       let sawRunning = false;
       let triggerImmediatePoll: (() => void) | null = null;
 
-      observer = await adapter.observe(sessionId, snapshot => {
-        if (settled) return;
-        if (snapshot.running) sawRunning = true;
-        if (typeof snapshot.tokenCount === 'number' && snapshot.tokenCount > latestTokenCount) {
-          latestTokenCount = snapshot.tokenCount;
-        }
-        const waiting = Boolean(snapshot.interaction?.answerable);
-        const liveText = snapshot.liveAnswers?.at(-1)?.text ?? '';
-        const qaRounds = snapshot.interaction?.kind === 'question'
-          ? updateLiveQaForNode(nodeId, {
-            sessionId,
-            observer,
-            interaction: snapshot.interaction,
-          })
-          : null;
-        if (liveText && liveText !== latestLiveText) {
-          latestLiveText = liveText;
-          patchNodeLive({
-            response: liveText,
-            dshTurnState: waiting ? 'waiting' : 'running',
-            canvasAnswerLive: true,
-            ...(latestTokenCount > 0 ? { tokenCount: latestTokenCount } : {}),
-            ...(qaRounds ? { sessionQaRounds: qaRounds } : {}),
+      try {
+        observer = await adapter.observe(sessionId, snapshot => {
+          if (settled) return;
+          if (snapshot.running) sawRunning = true;
+          if (typeof snapshot.tokenCount === 'number' && snapshot.tokenCount > latestTokenCount) {
+            latestTokenCount = snapshot.tokenCount;
+          }
+          const waiting = Boolean(snapshot.interaction?.answerable);
+          const liveText = snapshot.liveAnswers?.at(-1)?.text ?? '';
+          const qaRounds = snapshot.interaction?.kind === 'question'
+            ? updateLiveQaForNode(nodeId, {
+              sessionId,
+              observer,
+              interaction: snapshot.interaction,
+            })
+            : null;
+          if (liveText && liveText !== latestLiveText) {
+            latestLiveText = liveText;
+            patchNodeLive({
+              response: liveText,
+              dshTurnState: waiting ? 'waiting' : 'running',
+              canvasAnswerLive: true,
+              ...(latestTokenCount > 0 ? { tokenCount: latestTokenCount } : {}),
+              ...(qaRounds ? { sessionQaRounds: qaRounds } : {}),
+            });
+          } else if (waiting || qaRounds) {
+            patchNodeLive({
+              dshTurnState: waiting ? 'waiting' : 'running',
+              ...(latestTokenCount > 0 ? { tokenCount: latestTokenCount } : {}),
+              ...(qaRounds ? { sessionQaRounds: qaRounds } : {}),
+            });
+          } else if (latestTokenCount > 0) {
+            patchNodeLive({ tokenCount: latestTokenCount });
+          }
+          if (sawRunning && !snapshot.running && activeRequestId) {
+            triggerImmediatePoll?.();
+          }
+        });
+      } catch (observeErr) {
+        if (!isResumingSession && strategy?.kind === 'continue') {
+          const detail = observeErr instanceof Error ? observeErr.message : String(observeErr);
+          throw new SessionCarryBlockedError({
+            reasonCode: 'parent-session-unreadable',
+            reason: `父会话无法读取或连接（${detail}），未静默新建空会话；请改用「仅引输出」发送。`,
+            carryParentId: strategy.carryParentId,
+            canFallbackToOutputCitation: true,
           });
-        } else if (waiting || qaRounds) {
-          patchNodeLive({
-            dshTurnState: waiting ? 'waiting' : 'running',
-            ...(latestTokenCount > 0 ? { tokenCount: latestTokenCount } : {}),
-            ...(qaRounds ? { sessionQaRounds: qaRounds } : {}),
-          });
-        } else if (latestTokenCount > 0) {
-          patchNodeLive({ tokenCount: latestTokenCount });
         }
-        if (sawRunning && !snapshot.running && activeRequestId) {
-          triggerImmediatePoll?.();
-        }
-      });
+        throw observeErr;
+      }
       updateLiveQaForNode(nodeId, { sessionId, observer });
 
       const result = await observer.submit(
@@ -933,10 +1336,20 @@ export async function sendDshTurn(
 
       if (!result.accepted) {
         releaseObserver();
-        throw new Error(result.error ?? '宿主拒绝了本次请求');
+        const errMsg = result.error ?? '宿主拒绝了本次请求';
+        if (!isResumingSession && strategy?.kind === 'continue' && /not\s*found|missing|enoent|unreadable|不存在|找不到|不可读|损坏/i.test(errMsg)) {
+          throw new SessionCarryBlockedError({
+            reasonCode: 'parent-session-unreadable',
+            reason: `父会话不可读（${errMsg}），未静默新建空会话；请改用「仅引输出」发送。`,
+            carryParentId: strategy.carryParentId,
+            canFallbackToOutputCitation: true,
+          });
+        }
+        throw new Error(errMsg);
       }
 
       accepted = true;
+      clearSessionCarryBlock(nodeId);
       await patchNode({
         questionDraft: undefined,
         researchPending: undefined,
@@ -1052,12 +1465,17 @@ export async function sendDshTurn(
         releaseObserver();
       }
       const errText = caught instanceof Error ? caught.message : String(caught);
-      recordModelOutcome(model, classifyModelError(errText));
+      if (caught instanceof SessionCarryBlockedError) {
+        setSessionCarryBlock(nodeId, caught.info);
+      } else {
+        recordModelOutcome(model, classifyModelError(errText));
+      }
       setNodeTurnTrail(nodeId, []);
       await patchNode({
-        dshTurnState: accepted ? 'error' : 'draft',
+        dshTurnState: accepted || isResumingSession ? 'error' : 'draft',
         dshTurnError: errText,
         canvasAnswerLive: false,
+        ...(!accepted && !isResumingSession ? { dshSessionId: undefined, turnProvenance: undefined } : {}),
       }, false);
       throw caught;
     }
@@ -1109,15 +1527,23 @@ export function getNodeChannelOverride(
   };
 }
 
-/** Restore an errored native dsh node back into an editable draft preserving prompt, preset, model, and incoming edges. */
+/**
+ * Restore an incomplete/errored/cancelled native dsh node back into an editable draft
+ * preserving prompt, preset, model, and incoming edges.
+ * Completed Thought Nodes are strictly immutable and always derive a Comparative Replay
+ * sibling (`replayOf`) instead of mutating in place.
+ */
 export function reopenFailedDshDraft(
   nodeId: string,
   options: { openChannelOverride?: boolean } = {},
-): void {
+): string | null {
   const state = useWorkbench.getState();
-  if (!state.projectId || state.source !== 'project' || state.readOnly || state.switchingProject) return;
+  if (!state.projectId || state.source !== 'project' || state.readOnly || state.switchingProject) return null;
   const node = state.nodes.find(item => item.id === nodeId);
-  if (!node || node.data.dshTurnState === 'running' || node.data.dshTurnState === 'waiting') return;
+  if (!node || node.data.dshTurnState === 'running' || node.data.dshTurnState === 'waiting') return null;
+  if (isCompletedThoughtNode(node)) {
+    return openComparativeReplayDraft(nodeId, { openChannelOverride: options.openChannelOverride });
+  }
   const incomingSources = state.edges
     .filter(edge => edge.target === nodeId && !edge.data.isWatch && !edge.data.isEvidenceLineage)
     .map(edge => edge.source);
@@ -1158,9 +1584,12 @@ export function reopenFailedDshDraft(
     dshTurnSeq: undefined,
     importIdentity: undefined,
     importTurn: undefined,
+    turnProvenance: undefined,
+    toolReadReceipt: undefined,
     canvasAnswerLive: false,
   }, false);
   state.focusNode(nodeId, { draftInput: true });
+  return nodeId;
 }
 
 /**
@@ -1178,9 +1607,17 @@ export async function syncDshTurnFromSession(nodeId: string): Promise<'completed
 
   const log = await readCanvasExecutionLog(sessionId);
   const parsed = parseSessionJsonl(log);
-  const targetTurn = (node.data.importTurn
-    ? parsed.turns.find(t => t.turn === node.data.importTurn)
-    : undefined) ?? parsed.turns.at(-1) ?? null;
+  const targetTurn = (node.data.importIdentity?.requestId
+    ? parsed.turns.find(t => t.requestId === node.data.importIdentity?.requestId)
+    : undefined)
+    ?? (node.data.importTurn
+      ? parsed.turns.find(t => t.turn === node.data.importTurn)
+      : undefined)
+    ?? (typeof node.data.dshTurnSeq === 'number'
+      ? parsed.turns.find(t => t.endSeq === node.data.dshTurnSeq)
+      : undefined)
+    ?? parsed.turns.at(-1)
+    ?? null;
 
   const patchNode = async (patch: Partial<WorkbenchNode['data']>) => {
     await updateCanvasProject(projectId, graph => ({
@@ -1192,7 +1629,7 @@ export async function syncDshTurnFromSession(nodeId: string): Promise<'completed
   };
 
   if (!targetTurn) return 'missing';
-  if (targetTurn.endSeq !== undefined) {
+  if (targetTurn.endSeq !== undefined || targetTurn.finished === true) {
     const status = targetTurn.endReason === 'completed' ? 'completed' : 'ended';
     await applyCompletedTurnToNode({
       projectId,

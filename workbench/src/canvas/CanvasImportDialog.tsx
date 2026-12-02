@@ -1,34 +1,466 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   captureDataTransferDrop,
   extractDropMaterialBatches,
   type DropMaterialBatch,
 } from '../lib/canvas-material-import.ts';
+import {
+  listWorkspaceTree,
+  searchWorkspaceFiles,
+  type WorkspaceTreeEntry,
+} from '../lib/host-bridge.ts';
 import { importBatchToCanvas, normalizeImportBatches } from '../lib/materials/import-batch.ts';
+import { formatByteSize } from '../lib/materials/workspace-match.ts';
+import {
+  mountWorkspaceReferences,
+  type ExternalImportConfirmationNeed,
+  type WorkspaceReferenceTarget,
+} from '../lib/materials/workspace-reference.ts';
 import { useWorkbench } from '../store.ts';
 
 export { importBatchToCanvas } from '../lib/materials/import-batch.ts';
 
-/** Prototype importDrop modal: drag-and-drop or choose files / folders directly onto the canvas. */
+export type ImportDialogTab = 'workspace' | 'external';
+
+export function ImportBoundaryConfirmView({
+  need,
+  workspaceBound,
+  busy,
+  onDecision,
+}: {
+  need: ExternalImportConfirmationNeed;
+  workspaceBound: boolean;
+  busy?: boolean;
+  onDecision: (confirmed: boolean) => void;
+}) {
+  const destination = workspaceBound
+    ? '工作区隔离目录 .phytory/runtime/imports/（已纳入 .gitignore）'
+    : '浏览器本地预览暂存（绑定工作区后将自动同步至 .phytory/runtime/imports/）';
+  return (
+    <div className="wb-import-boundary" data-import-boundary-confirm="" role="alertdialog" aria-label="边界确认：外部导入确认">
+      <div className="wb-import-boundary-title">边界确认：外部导入体积或文件数较大</div>
+      <p className="wb-import-boundary-desc">
+        即将导入 <strong className="font-mono tabular-nums">{need.fileCount}</strong> 个外部文件，总计{' '}
+        <strong className="font-mono tabular-nums">{formatByteSize(need.totalBytes)}</strong>
+        {need.largestFileName ? (
+          <>
+            （最大单文件 <code className="wb-inline-code">{need.largestFileName}</code> ·{' '}
+            <span className="font-mono tabular-nums">{formatByteSize(need.largestFileBytes)}</span>）
+          </>
+        ) : null}
+        。
+      </p>
+      <p className="wb-import-boundary-meta">目标落盘位置：{destination}</p>
+      <p className="wb-import-boundary-meta">取消后不会写入任何本地缓存或磁盘副本。</p>
+      <div className="wb-import-actions">
+        <button
+          type="button"
+          className="wb-toolbar-btn"
+          disabled={busy}
+          data-boundary-cancel=""
+          onClick={() => onDecision(false)}
+        >
+          取消
+        </button>
+        <button
+          type="button"
+          className="wb-toolbar-btn wb-toolbar-btn--primary"
+          disabled={busy}
+          data-boundary-confirm=""
+          onClick={() => onDecision(true)}
+        >
+          确认导入
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Standalone modal boundary confirmation used for direct canvas stage drops exceeding safety thresholds. */
+export function ImportBoundaryConfirmDialog({
+  need,
+  workspaceBound,
+  root,
+  onDecision,
+}: {
+  need: ExternalImportConfirmationNeed | null;
+  workspaceBound: boolean;
+  root: ShadowRoot | Document | null;
+  onDecision: (confirmed: boolean) => void;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!need || !dialog) return;
+    if (!dialog.open) {
+      try { dialog.showModal(); } catch { dialog.setAttribute('open', ''); }
+    }
+    return () => { if (dialog.open) dialog.close(); };
+  }, [need, root]);
+
+  if (!need) return null;
+
+  const dialogNode = (
+    <dialog
+      ref={dialogRef}
+      open={!root}
+      className="wb-root wb-confirm nodrag nopan nowheel"
+      aria-label="边界确认：外部导入确认"
+      onCancel={(event) => {
+        event.preventDefault();
+        onDecision(false);
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onDecision(false);
+      }}
+    >
+      <ImportBoundaryConfirmView need={need} workspaceBound={workspaceBound} onDecision={onDecision} />
+    </dialog>
+  );
+
+  if (!root) return dialogNode;
+  const target = root instanceof Document ? root.body : root;
+  return createPortal(dialogNode, target);
+}
+
+export interface CanvasImportDialogContentProps {
+  activeTab: ImportDialogTab;
+  onSelectTab: (tab: ImportDialogTab) => void;
+  workspaceId: string | null;
+  busy: boolean;
+  error: string | null;
+  onClose: () => void;
+  treePath: string;
+  treeEntries: WorkspaceTreeEntry[];
+  treeLoading: boolean;
+  treeTruncated: boolean;
+  searchQuery: string;
+  onSearchChange: (next: string) => void;
+  onNavigateDir: (dirPath: string) => void;
+  selectedMap: Map<string, WorkspaceReferenceTarget>;
+  onToggleSelect: (entry: WorkspaceTreeEntry) => void;
+  onSubmitWorkspaceRefs: () => void;
+  onBindWorkspace: () => void;
+  dragOver: boolean;
+  onDragOver: (event: React.DragEvent<HTMLDivElement>) => void;
+  onDragLeave: () => void;
+  onDrop: (event: React.DragEvent<HTMLDivElement>) => void;
+  onChooseFiles: () => void;
+  onChooseFolder: () => void;
+  pendingBoundary: ExternalImportConfirmationNeed | null;
+  onConfirmBoundaryDecision: (confirmed: boolean) => void;
+}
+
+export function CanvasImportDialogContent({
+  activeTab,
+  onSelectTab,
+  workspaceId,
+  busy,
+  error,
+  onClose,
+  treePath,
+  treeEntries,
+  treeLoading,
+  treeTruncated,
+  searchQuery,
+  onSearchChange,
+  onNavigateDir,
+  selectedMap,
+  onToggleSelect,
+  onSubmitWorkspaceRefs,
+  onBindWorkspace,
+  dragOver,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+  onChooseFiles,
+  onChooseFolder,
+  pendingBoundary,
+  onConfirmBoundaryDecision,
+}: CanvasImportDialogContentProps) {
+  const breadcrumbs = treePath ? treePath.split('/').filter(Boolean) : [];
+  const isSearching = searchQuery.trim().length > 0;
+
+  return (
+    <>
+      <header className="wb-import-dialog-head">
+        <strong>添加引用资料</strong>
+        <button type="button" className="wb-toolbar-btn" disabled={busy} onClick={onClose} aria-label="关闭添加引用资料">
+          关闭
+        </button>
+      </header>
+
+      <div className="wb-import-tabs" role="tablist" aria-label="引用资料来源">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'workspace'}
+          className={`wb-import-tab${activeTab === 'workspace' ? ' is-active' : ''}`}
+          data-import-tab="workspace"
+          disabled={busy}
+          onClick={() => onSelectTab('workspace')}
+        >
+          从工作区引用
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'external'}
+          className={`wb-import-tab${activeTab === 'external' ? ' is-active' : ''}`}
+          data-import-tab="external"
+          disabled={busy}
+          onClick={() => onSelectTab('external')}
+        >
+          导入外部文件/文件夹
+        </button>
+      </div>
+
+      {activeTab === 'workspace' ? (
+        workspaceId ? (
+          <div className="wb-workspace-picker" data-workspace-ref-panel="">
+            <div className="wb-workspace-picker-search">
+              <input
+                type="search"
+                className="wb-dsh-input wb-workspace-picker-input"
+                data-workspace-tree-search=""
+                value={searchQuery}
+                disabled={busy}
+                placeholder="搜索工作区文件名或路径…"
+                aria-label="搜索工作区文件"
+                onChange={(event) => onSearchChange(event.currentTarget.value)}
+              />
+            </div>
+
+            {!isSearching ? (
+              <nav className="wb-workspace-breadcrumbs" aria-label="工作区目录路径">
+                <button
+                  type="button"
+                  className="wb-workspace-crumb"
+                  disabled={busy || breadcrumbs.length === 0}
+                  onClick={() => onNavigateDir('')}
+                >
+                  根目录
+                </button>
+                {breadcrumbs.map((seg, idx) => {
+                  const target = breadcrumbs.slice(0, idx + 1).join('/');
+                  const isLast = idx === breadcrumbs.length - 1;
+                  return (
+                    <span key={target} className="wb-workspace-crumb-seg">
+                      <span aria-hidden="true">/</span>
+                      <button
+                        type="button"
+                        className="wb-workspace-crumb"
+                        disabled={busy || isLast}
+                        onClick={() => onNavigateDir(target)}
+                      >
+                        {seg}
+                      </button>
+                    </span>
+                  );
+                })}
+              </nav>
+            ) : null}
+
+            <div className="wb-workspace-tree-list" data-workspace-tree-list="" role="list">
+              {treeLoading ? (
+                <p className="wb-workspace-tree-empty" role="status">正在读取工作区目录…</p>
+              ) : treeEntries.length === 0 ? (
+                <p className="wb-workspace-tree-empty">
+                  {isSearching ? '未找到匹配的工作区文件或文件夹。' : '当前目录为空（已自动忽略 .git、node_modules、.venv 与 .DS_Store）。'}
+                </p>
+              ) : (
+                treeEntries.map((entry) => {
+                  const checked = selectedMap.has(entry.path);
+                  return (
+                    <div
+                      key={entry.path}
+                      role="listitem"
+                      className={`wb-workspace-tree-row${checked ? ' is-selected' : ''}`}
+                      data-workspace-entry-path={entry.path}
+                    >
+                      <label className="wb-workspace-tree-check">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={busy}
+                          aria-label={`选择 ${entry.path}`}
+                          onChange={() => onToggleSelect(entry)}
+                        />
+                        <span className="wb-workspace-tree-kind">{entry.kind === 'directory' ? '目录' : '文件'}</span>
+                        <span className="wb-workspace-tree-name" title={entry.path}>
+                          {isSearching ? entry.path : entry.name}
+                        </span>
+                      </label>
+                      <div className="wb-workspace-tree-right">
+                        {entry.kind === 'file' ? (
+                          <span className="wb-workspace-tree-size">{formatByteSize(entry.size)}</span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="wb-toolbar-btn"
+                            disabled={busy}
+                            data-workspace-enter-dir={entry.path}
+                            onClick={() => onNavigateDir(entry.path)}
+                          >
+                            进入
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {treeTruncated ? (
+              <p className="wb-workspace-tree-note">结果已按安全上限截断，可通过上方关键字缩小范围。</p>
+            ) : null}
+
+            <footer className="wb-workspace-picker-foot">
+              <span className="wb-workspace-picker-count">
+                已选 <strong className="font-mono tabular-nums">{selectedMap.size}</strong> 项 · 零拷贝工作区引用
+              </span>
+              <button
+                type="button"
+                className="wb-toolbar-btn wb-toolbar-btn--primary"
+                disabled={busy || selectedMap.size === 0}
+                data-workspace-ref-submit=""
+                onClick={onSubmitWorkspaceRefs}
+              >
+                {busy ? '正在引用…' : '添加到画布'}
+              </button>
+            </footer>
+          </div>
+        ) : (
+          <div className="wb-workspace-unbound-guide" data-workspace-unbound-guide="">
+            <p className="wb-workspace-unbound-title">当前画布尚未绑定本地工作区</p>
+            <p className="wb-workspace-unbound-desc">
+              绑定本地工作区后，无需活跃会话即可直接浏览并搜索项目目录，零拷贝挂载为工作区引用资料，实时读取磁盘最新内容。
+            </p>
+            <div className="wb-import-actions">
+              <button
+                type="button"
+                className="wb-toolbar-btn wb-toolbar-btn--primary"
+                disabled={busy}
+                data-import-bind-workspace=""
+                onClick={onBindWorkspace}
+              >
+                绑定本地工作区
+              </button>
+              <button
+                type="button"
+                className="wb-toolbar-btn"
+                disabled={busy}
+                onClick={() => onSelectTab('external')}
+              >
+                先导入外部文件（仅本地预览）
+              </button>
+            </div>
+          </div>
+        )
+      ) : pendingBoundary ? (
+        <ImportBoundaryConfirmView
+          need={pendingBoundary}
+          workspaceBound={Boolean(workspaceId)}
+          busy={busy}
+          onDecision={onConfirmBoundaryDecision}
+        />
+      ) : (
+        <div
+          className={`wb-import-dropzone${dragOver ? ' is-drag-over' : ''}`}
+          data-import-dropzone=""
+          onDragOver={onDragOver}
+          onDragLeave={onDragLeave}
+          onDrop={onDrop}
+        >
+          <p role="status" aria-live="polite">
+            {busy ? '正在导入引用资料…' : '把外部文件或文件夹拖到这里，或点击下方选择'}
+          </p>
+          <p className="wb-import-hint">
+            {workspaceId
+              ? '外部文件将按内容指纹去重落盘至 .phytory/runtime/imports/（已纳入 .gitignore）；桌面端拖入当前工作区内文件将自动降级为零拷贝工作区引用。'
+              : '当前画布未绑定工作区，外部文件将暂存为「仅本地预览」；绑定工作区后将自动同步落盘并激活 @path。'}
+          </p>
+          <p className="wb-import-hint">
+            文件夹自动跳过 .git、node_modules、.venv 与 .DS_Store；单批超 50 MB 或文件数超 100 时将先触发边界确认。
+          </p>
+          <div className="wb-import-actions">
+            <button
+              type="button"
+              className="wb-toolbar-btn wb-toolbar-btn--primary"
+              disabled={busy}
+              data-import-choose-files=""
+              onClick={onChooseFiles}
+            >
+              选择文件
+            </button>
+            <button
+              type="button"
+              className="wb-toolbar-btn"
+              disabled={busy}
+              data-import-choose-folder=""
+              onClick={onChooseFolder}
+            >
+              选择文件夹
+            </button>
+          </div>
+        </div>
+      )}
+
+      {error ? <p role="alert" className="wb-import-error">{error}</p> : null}
+    </>
+  );
+}
+
+/** Dual-entry Reference Source modal: Workspace Reference browser/search + Controlled External Import. */
 export function CanvasImportDialog({
   open,
   position,
   root,
+  workspaceId: propWorkspaceId,
   onClose,
 }: {
   open: boolean;
   position: { x: number; y: number };
   root: ShadowRoot | Document | null;
+  workspaceId?: string | null;
   onClose: () => void;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const folderRef = useRef<HTMLInputElement>(null);
+  const storeWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
+  const workspaceId = propWorkspaceId !== undefined ? propWorkspaceId : storeWorkspaceId;
+  const projectId = useWorkbench(state => state.source === 'project' ? state.projectId : null);
+
+  const [activeTab, setActiveTab] = useState<ImportDialogTab>(workspaceId ? 'workspace' : 'external');
   const [busy, setBusy] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const projectId = useWorkbench(state => state.source === 'project' ? state.projectId : null);
+
+  const [treePath, setTreePath] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [treeEntries, setTreeEntries] = useState<WorkspaceTreeEntry[]>([]);
+  const [treeLoading, setTreeLoading] = useState(false);
+  const [treeTruncated, setTreeTruncated] = useState(false);
+  const [selectedMap, setSelectedMap] = useState<Map<string, WorkspaceReferenceTarget>>(() => new Map());
+
+  const [pendingBoundary, setPendingBoundary] = useState<{
+    need: ExternalImportConfirmationNeed;
+    resolve: (confirmed: boolean) => void;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setActiveTab(workspaceId ? 'workspace' : 'external');
+    setError(null);
+    setTreePath('');
+    setSearchQuery('');
+    setSelectedMap(new Map());
+    setPendingBoundary(null);
+  }, [open, workspaceId]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -39,34 +471,97 @@ export function CanvasImportDialog({
     return () => { if (dialog.open) dialog.close(); };
   }, [open]);
 
+  // Load workspace directory tree or search results without requiring any active dsh session.
+  useEffect(() => {
+    if (!open || activeTab !== 'workspace' || !workspaceId) return;
+    let cancelled = false;
+    const trimmed = searchQuery.trim();
+    const timer = setTimeout(() => {
+      setTreeLoading(true);
+      setError(null);
+      const promise = trimmed
+        ? searchWorkspaceFiles(workspaceId, trimmed, { limit: 150 }).then(res => ({
+            ok: res.ok,
+            entries: res.items,
+            truncated: res.truncated,
+            error: res.error,
+          }))
+        : listWorkspaceTree(workspaceId, { path: treePath, depth: 1, limit: 500 }).then(res => ({
+            ok: res.ok,
+            entries: res.entries,
+            truncated: res.truncated,
+            error: res.error,
+          }));
+      void promise.then((res) => {
+        if (cancelled) return;
+        setTreeLoading(false);
+        if (!res.ok) {
+          setTreeEntries([]);
+          setTreeTruncated(false);
+          setError(res.error ?? '读取工作区目录失败');
+          return;
+        }
+        setTreeEntries(res.entries);
+        setTreeTruncated(res.truncated);
+      });
+    }, trimmed ? 120 : 0);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [open, activeTab, workspaceId, treePath, searchQuery]);
+
+  const requestBoundaryConfirm = useCallback((need: ExternalImportConfirmationNeed) => (
+    new Promise<boolean>((resolve) => {
+      setPendingBoundary({ need, resolve });
+    })
+  ), []);
+
+  const handleBoundaryDecision = useCallback((confirmed: boolean) => {
+    setPendingBoundary((current) => {
+      current?.resolve(confirmed);
+      return null;
+    });
+  }, []);
+
   if (!open || !root) return null;
   const target = root instanceof Document ? root.body : root;
 
   const runImport = async (batches: DropMaterialBatch[]) => {
     if (busy) return;
     if (batches.length === 0) {
-      setError('没有读到文件。空文件夹可以直接拖到这里。');
+      setError('没有读到可导入文件（已自动跳过 .git、node_modules、.venv 与 .DS_Store）。空文件夹可直接拖入。');
       setDragOver(false);
       return;
     }
     if (!projectId) {
-      setError('请先打开或新建一个画布，再导入材料。');
+      setError('请先打开或新建一个画布，再添加引用资料。');
       setDragOver(false);
       return;
     }
     setBusy(true);
     setError(null);
     try {
-      const result = await importBatchToCanvas(batches, projectId, position, { layout: 'spread' });
+      const result = await importBatchToCanvas(batches, projectId, position, {
+        layout: 'spread',
+        workspaceId: workspaceId ?? undefined,
+        onConfirmBoundary: requestBoundaryConfirm,
+      });
+      if (result.cancelled) {
+        return;
+      }
       const state = useWorkbench.getState();
       if (result.firstId) state.focusNode(result.firstId);
-      state.notify('success', result.count === 1 ? `已加入画布 · ${result.label}` : `已加入画布 · ${result.count} 个项目`);
+      const label = result.count === 1 ? `已添加引用资料 · ${result.label}` : `已添加引用资料 · ${result.count} 个项目`;
+      state.notify('success', label);
       onClose();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setBusy(false);
       setDragOver(false);
+      setPendingBoundary(null);
     }
   };
 
@@ -79,25 +574,115 @@ export function CanvasImportDialog({
     await runImport(normalizeImportBatches(files));
   };
 
+  const handleToggleSelect = (entry: WorkspaceTreeEntry) => {
+    setSelectedMap((prev) => {
+      const next = new Map(prev);
+      if (next.has(entry.path)) {
+        next.delete(entry.path);
+      } else {
+        next.set(entry.path, {
+          path: entry.path,
+          kind: entry.kind,
+          size: entry.size,
+          name: entry.name,
+        });
+      }
+      return next;
+    });
+  };
+
+  const handleSubmitWorkspaceRefs = async () => {
+    if (busy || !workspaceId || selectedMap.size === 0) return;
+    if (!projectId) {
+      setError('请先打开或新建一个画布，再添加引用资料。');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await mountWorkspaceReferences(
+        projectId,
+        workspaceId,
+        [...selectedMap.values()],
+        position,
+        { layout: 'spread' },
+      );
+      const state = useWorkbench.getState();
+      if (result.firstId) state.focusNode(result.firstId);
+      state.notify(
+        'success',
+        result.count === 1 ? `已引用工作区资料 · ${result.label}` : `已引用工作区资料 · ${result.count} 个项目`,
+      );
+      onClose();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleBindWorkspace = () => {
+    onClose();
+    useWorkbench.getState().openWorkspaceInitPrompt({
+      mode: 'onboarding',
+      command: 'workspace-onboarding',
+      reason: '绑定本地工作区后，可直接零拷贝引用目录内文件或文件夹。',
+    });
+  };
+
   return createPortal(
     <dialog
       ref={dialogRef}
       className="wb-root wb-import-dialog nodrag nopan nowheel"
       data-canvas-import-dialog=""
-      aria-label="导入文件或文件夹"
-      onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}
-      onClick={event => { if (event.target === event.currentTarget && !busy) onClose(); }}
+      aria-label="添加引用资料"
+      onCancel={(event) => {
+        event.preventDefault();
+        if (pendingBoundary) {
+          handleBoundaryDecision(false);
+          return;
+        }
+        if (!busy) onClose();
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget && !busy && !pendingBoundary) onClose();
+      }}
     >
-      <header className="wb-import-dialog-head">
-        <strong>导入文件或文件夹</strong>
-        <button type="button" className="wb-toolbar-btn" disabled={busy} onClick={onClose} aria-label="关闭导入">关闭</button>
-      </header>
-      <div
-        className={`wb-import-dropzone${dragOver ? ' is-drag-over' : ''}`}
-        data-import-dropzone=""
-        onDragOver={event => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; setDragOver(true); }}
+      <CanvasImportDialogContent
+        activeTab={activeTab}
+        onSelectTab={(tab) => {
+          setError(null);
+          setActiveTab(tab);
+        }}
+        workspaceId={workspaceId ?? null}
+        busy={busy}
+        error={error}
+        onClose={() => {
+          if (pendingBoundary) handleBoundaryDecision(false);
+          onClose();
+        }}
+        treePath={treePath}
+        treeEntries={treeEntries}
+        treeLoading={treeLoading}
+        treeTruncated={treeTruncated}
+        searchQuery={searchQuery}
+        onSearchChange={setSearchQuery}
+        onNavigateDir={(dirPath) => {
+          setSearchQuery('');
+          setTreePath(dirPath);
+        }}
+        selectedMap={selectedMap}
+        onToggleSelect={handleToggleSelect}
+        onSubmitWorkspaceRefs={() => void handleSubmitWorkspaceRefs()}
+        onBindWorkspace={handleBindWorkspace}
+        dragOver={dragOver}
+        onDragOver={(event) => {
+          event.preventDefault();
+          event.dataTransfer.dropEffect = 'copy';
+          setDragOver(true);
+        }}
         onDragLeave={() => setDragOver(false)}
-        onDrop={event => {
+        onDrop={(event) => {
           event.preventDefault();
           const captured = captureDataTransferDrop(event.dataTransfer);
           void extractDropMaterialBatches(captured)
@@ -107,40 +692,32 @@ export function CanvasImportDialog({
               setDragOver(false);
             });
         }}
-      >
-        <p role="status" aria-live="polite">{busy ? '正在导入材料…' : '把文件或文件夹拖到这里，或点击下方选择'}</p>
-        <p className="wb-import-hint">支持 PDF、Excel (.xlsx)/CSV/TSV 表格、Markdown、HTML 概览页、图片、音视频、3D 模型（.glb/.gltf/.obj/.stl/.pdb/.cif）、数据库（.sqlite/.db/.duckdb/.parquet）、文本与整个文件夹。</p>
-        <div className="wb-import-actions">
-          <button type="button" className="wb-toolbar-btn wb-toolbar-btn--primary" disabled={busy} data-import-choose-files="" onClick={() => fileRef.current?.click()}>
-            选择文件
-          </button>
-          <button type="button" className="wb-toolbar-btn" disabled={busy} data-import-choose-folder="" onClick={() => folderRef.current?.click()}>
-            选择文件夹
-          </button>
-        </div>
-        <input
-          ref={fileRef}
-          type="file"
-          multiple
-          style={{ display: 'none' }}
-          onChange={event => {
-            void handleFiles(event.currentTarget.files);
-            event.currentTarget.value = '';
-          }}
-        />
-        <input
-          ref={folderRef}
-          type="file"
-          multiple
-          {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
-          style={{ display: 'none' }}
-          onChange={event => {
-            void handleFiles(event.currentTarget.files);
-            event.currentTarget.value = '';
-          }}
-        />
-      </div>
-      {error ? <p role="alert" className="wb-import-error">{error}</p> : null}
+        onChooseFiles={() => fileRef.current?.click()}
+        onChooseFolder={() => folderRef.current?.click()}
+        pendingBoundary={pendingBoundary?.need ?? null}
+        onConfirmBoundaryDecision={handleBoundaryDecision}
+      />
+      <input
+        ref={fileRef}
+        type="file"
+        multiple
+        style={{ display: 'none' }}
+        onChange={(event) => {
+          void handleFiles(event.currentTarget.files);
+          event.currentTarget.value = '';
+        }}
+      />
+      <input
+        ref={folderRef}
+        type="file"
+        multiple
+        {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+        style={{ display: 'none' }}
+        onChange={(event) => {
+          void handleFiles(event.currentTarget.files);
+          event.currentTarget.value = '';
+        }}
+      />
     </dialog>,
     target,
   );

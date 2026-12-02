@@ -1,11 +1,34 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { getDocument, GlobalWorkerOptions, TextLayer, type PDFDocumentProxy, type RenderTask } from 'pdfjs-dist';
 import workerSource from 'pdfjs-dist/build/pdf.worker.min.mjs?raw';
-import type { MaterialPdfHighlight } from '../lib/materials/types.ts';
+import {
+  formatPageRangesSummary,
+  formatPageRangesText,
+  isPageInRanges,
+  parsePageRangesInput,
+  togglePageInRanges,
+} from '../lib/materials/page-ranges.ts';
+import {
+  loadSourceBytes,
+  resolveSourceTargetDescriptor,
+  type SourceLoadErrorCode,
+  type SourceLoadResult,
+  type SourceLoadTarget,
+} from '../lib/materials/source-loader.ts';
+import type {
+  MaterialEntry,
+  MaterialPageRange,
+  MaterialPdfHighlight,
+  SourceReaderDegradationReport,
+} from '../lib/materials/types.ts';
+import type { WorkbenchNode } from '../lib/model.ts';
 import { excerptPdfImage, excerptPdfText } from '../lib/research-excerpt.ts';
 import { readResearchPdf, replaceResearchPdf, type ResearchLocalPdf } from '../lib/research-pdf.ts';
 import { useWorkbench } from '../store.ts';
 import { RetrieveOriginalButton } from './materials/RetrieveOriginalButton.tsx';
+import { SourceDegradationCard } from './materials/SourceDegradationCard.tsx';
+
+const MAX_FULL_PDF_BYTES = 64 * 1024 * 1024;
 
 let workerUrl: string | undefined;
 function setupWorker() {
@@ -44,43 +67,252 @@ function unionRects(rects: NormalizedPdfRect[]): { x: number; y: number; width: 
   };
 }
 
-function mapPdfLoadError(caught: unknown): string {
+export function mapPdfLoadError(caught: unknown): { code: SourceLoadErrorCode; message: string } {
   const name = typeof caught === 'object' && caught !== null && 'name' in caught
     ? String((caught as { name?: unknown }).name ?? '')
     : '';
   const msg = caught instanceof Error ? caught.message : String(caught);
   if (name === 'PasswordException' || /password/i.test(msg)) {
-    return '这份 PDF 需要密码，请取回原文件打开。';
+    return { code: 'encrypted', message: '这份 PDF 受密码保护，请用系统默认应用打开。' };
   }
-  return '未能解析这份 PDF，可以取回原文件查看。';
+  return { code: 'corrupted', message: '未能解析这份 PDF，可能已损坏或格式异常，请用系统默认应用打开。' };
+}
+
+/**
+ * Load a complete PDF byte buffer from `loadSourceBytes`, assembling consecutive host slices
+ * when a workspace PDF exceeds a single 16 MB host slice (up to 64 MB).
+ */
+export async function loadFullPdfBytes(
+  target: SourceLoadTarget,
+  options: {
+    loadSliceFn?: (target: SourceLoadTarget, opts?: { offset?: number; length?: number }) => Promise<SourceLoadResult>;
+    maxBytes?: number;
+  } = {},
+): Promise<
+  | { ok: true; bytes: Uint8Array; fileVersion: string; size: number; resolvedPath: string }
+  | { ok: false; code: SourceLoadErrorCode; message: string; size?: number; resolvedPath?: string }
+> {
+  const readSlice = options.loadSliceFn ?? loadSourceBytes;
+  const maxBytes = options.maxBytes ?? MAX_FULL_PDF_BYTES;
+  const first = await readSlice(target);
+  if (!first.ok) {
+    return {
+      ok: false,
+      code: first.code,
+      message: first.message,
+      ...(typeof first.size === 'number' ? { size: first.size } : {}),
+      ...(first.resolvedPath ? { resolvedPath: first.resolvedPath } : {}),
+    };
+  }
+  if (!first.truncated || first.size <= first.bytesRead) {
+    return {
+      ok: true,
+      bytes: first.bytes,
+      fileVersion: first.fileVersion,
+      size: first.size,
+      resolvedPath: first.resolvedPath,
+    };
+  }
+  if (first.size > maxBytes) {
+    return {
+      ok: false,
+      code: 'oversized',
+      message: 'PDF 文件超过 64 MB 在线阅读上限，请使用系统默认应用打开。',
+      size: first.size,
+      resolvedPath: first.resolvedPath,
+    };
+  }
+
+  const combined = new Uint8Array(first.size);
+  combined.set(first.bytes, 0);
+  let cursor = first.offset + first.bytesRead;
+  let guard = 0;
+
+  while (cursor < first.size && guard < 16) {
+    guard += 1;
+    const chunk = await readSlice(target, { offset: cursor });
+    if (!chunk.ok) {
+      return {
+        ok: false,
+        code: chunk.code,
+        message: chunk.message,
+        ...(typeof chunk.size === 'number' ? { size: chunk.size } : {}),
+        ...(chunk.resolvedPath ? { resolvedPath: chunk.resolvedPath } : {}),
+      };
+    }
+    if (chunk.bytesRead <= 0) break;
+    const writeLen = Math.min(chunk.bytes.byteLength, first.size - cursor);
+    combined.set(chunk.bytes.subarray(0, writeLen), cursor);
+    cursor += writeLen;
+    if (!chunk.truncated) break;
+  }
+
+  return {
+    ok: true,
+    bytes: cursor === first.size ? combined : combined.subarray(0, cursor),
+    fileVersion: first.fileVersion,
+    size: first.size,
+    resolvedPath: first.resolvedPath,
+  };
+}
+
+export interface PdfPageRangeBarProps {
+  currentPage: number;
+  numPages: number;
+  pageRanges?: MaterialPageRange[];
+  readOnly: boolean;
+  onChange: (ranges: MaterialPageRange[]) => void;
+}
+
+export function PdfPageRangeBar({
+  currentPage,
+  numPages,
+  pageRanges,
+  readOnly,
+  onChange,
+}: PdfPageRangeBarProps) {
+  const [rangeInput, setRangeInput] = useState(() => formatPageRangesText(pageRanges));
+  const [rangeError, setRangeError] = useState('');
+
+  useEffect(() => {
+    setRangeInput(formatPageRangesText(pageRanges));
+    setRangeError('');
+  }, [pageRanges]);
+
+  const currentSelected = isPageInRanges(currentPage, pageRanges);
+  const summaryLabel = formatPageRangesSummary(pageRanges);
+  const hasSelection = Boolean(pageRanges && pageRanges.length > 0);
+
+  const applyRangeInput = () => {
+    if (readOnly) return;
+    const parsed = parsePageRangesInput(rangeInput, numPages);
+    if (!parsed.ok) {
+      setRangeError(parsed.error);
+      return;
+    }
+    setRangeError('');
+    setRangeInput(formatPageRangesText(parsed.ranges));
+    onChange(parsed.ranges);
+  };
+
+  return (
+    <div className="wb-pdf-range-bar nodrag nopan" data-pdf-range-bar="">
+      <label className="wb-pdf-page-check">
+        <input
+          type="checkbox"
+          data-pdf-toggle-current-page=""
+          checked={currentSelected}
+          disabled={readOnly}
+          onChange={() => {
+            setRangeError('');
+            onChange(togglePageInRanges(currentPage, pageRanges, numPages));
+          }}
+        />
+        <span>{`勾选第 ${currentPage} 页`}</span>
+      </label>
+      <div className="wb-pdf-range-input-group">
+        <input
+          type="text"
+          className="wb-pdf-range-input"
+          data-pdf-page-range-input=""
+          aria-label="指定页码范围"
+          placeholder={`1-${numPages}（如 3-5, 8）`}
+          value={rangeInput}
+          disabled={readOnly}
+          onChange={(event) => {
+            setRangeInput(event.currentTarget.value);
+            if (rangeError) setRangeError('');
+          }}
+          onKeyDown={(event) => {
+            event.stopPropagation();
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              applyRangeInput();
+            }
+          }}
+        />
+        <button
+          type="button"
+          className="wb-toolbar-btn"
+          data-pdf-page-range-apply=""
+          disabled={readOnly}
+          onClick={applyRangeInput}
+        >
+          应用范围
+        </button>
+        <button
+          type="button"
+          className="wb-toolbar-btn"
+          data-pdf-page-range-clear=""
+          disabled={readOnly || !hasSelection}
+          onClick={() => {
+            setRangeError('');
+            setRangeInput('');
+            onChange([]);
+          }}
+        >
+          清空范围
+        </button>
+      </div>
+      {summaryLabel ? (
+        <span className="wb-source-chip wb-tabular" data-pdf-page-range-summary="">
+          {`已选范围：${summaryLabel}`}
+        </span>
+      ) : null}
+      {rangeError ? (
+        <p role="alert" className="wb-retrieve-error" data-pdf-page-range-error="">
+          {rangeError}
+        </p>
+      ) : null}
+    </div>
+  );
 }
 
 export interface InlinePdfReaderProps {
   sourceId: string;
   entryId?: string;
+  node?: WorkbenchNode;
+  entry?: MaterialEntry;
+  workspaceId?: string | null;
   reference: ResearchLocalPdf;
   page: number;
   onPageChange: (page: number) => void;
+  pageRanges?: MaterialPageRange[];
+  onPageRangesChange?: (ranges: MaterialPageRange[]) => void;
   highlight?: MaterialPdfHighlight | null;
   readOnly: boolean;
   projectId: string | null;
   onAfterSave?: () => void;
   showReplace?: boolean;
   onNotify?: (kind: 'info' | 'success' | 'error', text: string) => void;
+  onLoadedMetadata?: (meta: { pageCount: number; fileVersion: string }) => void;
+  onOpenSystemApp?: () => Promise<void> | void;
+  onReportDegradation?: (failure: SourceReaderDegradationReport) => void;
+  /** Optional version seed for deterministic SSR/unit verification. */
+  initialVersionForTest?: string;
 }
 
 export function InlinePdfReader({
   sourceId,
   entryId,
+  node,
+  entry,
+  workspaceId,
   reference,
   page,
   onPageChange,
+  pageRanges,
+  onPageRangesChange,
   highlight,
   readOnly,
   projectId,
   onAfterSave,
   showReplace,
   onNotify,
+  onLoadedMetadata,
+  onOpenSystemApp,
+  onReportDegradation,
+  initialVersionForTest,
 }: InlinePdfReaderProps) {
   const focusNode = useWorkbench(state => state.focusNode);
   const paperRef = useRef<HTMLDivElement>(null);
@@ -91,9 +323,15 @@ export function InlinePdfReader({
   const scrolledHighlightRef = useRef<string | null>(null);
 
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
-  const [version, setVersion] = useState('');
+  const [version, setVersion] = useState(initialVersionForTest ?? '');
   const [loadingDoc, setLoadingDoc] = useState(true);
-  const [loadError, setLoadError] = useState('');
+  const [loadFailure, setLoadFailure] = useState<{
+    code: SourceLoadErrorCode;
+    message: string;
+    size?: number;
+    resolvedPath?: string;
+  } | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
   const [renderError, setRenderError] = useState('');
   const [cropMode, setCropMode] = useState(false);
   const [cropRect, setCropRect] = useState<NormalizedPdfRect | null>(null);
@@ -106,6 +344,17 @@ export function InlinePdfReader({
   const [containerWidth, setContainerWidth] = useState(520);
   const [rendered, setRendered] = useState<{ page: number; version: string } | null>(null);
 
+  const desc = node
+    ? resolveSourceTargetDescriptor({ node, entry, workspaceId })
+    : {
+        name: reference.name,
+        size: reference.size,
+        resolvedPath: reference.name,
+        hasWorkspacePath: false,
+        sourceOrigin: reference.mode === 'reference' ? ('workspace-ref' as const) : ('local-preview' as const),
+        handleId: reference.handleId || undefined,
+        isFolder: false,
+      };
   const clampedPage = doc ? Math.max(1, Math.min(page, doc.numPages)) : Math.max(1, page);
   const pageReady = rendered?.page === clampedPage && rendered.version === version && version !== '';
 
@@ -133,28 +382,65 @@ export function InlinePdfReader({
     const observer = new ResizeObserver(() => updateWidth());
     observer.observe(paper);
     return () => observer.disconnect();
-  }, [showingFallbackImage, loadingDoc, loadError]);
+  }, [showingFallbackImage, loadingDoc, loadFailure]);
 
   const referenceRef = useRef(reference);
+  const nodeRef = useRef(node);
+  const entryRef = useRef(entry);
+  const onLoadedMetadataRef = useRef(onLoadedMetadata);
+  const onReportDegradationRef = useRef(onReportDegradation);
   useLayoutEffect(() => {
     referenceRef.current = reference;
+    nodeRef.current = node;
+    entryRef.current = entry;
+    onLoadedMetadataRef.current = onLoadedMetadata;
+    onReportDegradationRef.current = onReportDegradation;
   });
+
+  const sourceKey = `${reference.handleId || ''}:${node?.data.workspacePath || ''}:${entry?.path || ''}:${workspaceId || ''}:${retryNonce}`;
 
   useEffect(() => {
     let disposed = false;
     let loaded: PDFDocumentProxy | undefined;
     setLoadingDoc(true);
-    setLoadError('');
+    setLoadFailure(null);
     setDoc(null);
-    setVersion('');
+    setVersion(initialVersionForTest ?? '');
     setRendered(null);
     void (async () => {
       try {
-        const result = await readResearchPdf(referenceRef.current);
-        if (disposed) return;
+        let bytes: Uint8Array;
+        let fileVersion: string;
+        if (nodeRef.current) {
+          const loadedRes = await loadFullPdfBytes({
+            node: nodeRef.current,
+            entry: entryRef.current,
+            workspaceId,
+          });
+          if (disposed) return;
+          if (!loadedRes.ok) {
+            if (loadedRes.code === 'missing' && onReportDegradationRef.current) {
+              onReportDegradationRef.current({ code: 'missing', message: loadedRes.message });
+            }
+            setLoadFailure({
+              code: loadedRes.code,
+              message: loadedRes.message,
+              size: loadedRes.size,
+              resolvedPath: loadedRes.resolvedPath,
+            });
+            return;
+          }
+          bytes = loadedRes.bytes;
+          fileVersion = loadedRes.fileVersion;
+        } else {
+          const result = await readResearchPdf(referenceRef.current);
+          if (disposed) return;
+          bytes = result.bytes;
+          fileVersion = result.version;
+        }
         setupWorker();
         loaded = await getDocument({
-          data: new Uint8Array(result.bytes),
+          data: new Uint8Array(bytes),
           isEvalSupported: false,
           useWorkerFetch: false,
         }).promise;
@@ -162,11 +448,12 @@ export function InlinePdfReader({
           void loaded.destroy();
           return;
         }
-        setVersion(result.version);
+        setVersion(fileVersion);
         setDoc(loaded);
+        onLoadedMetadataRef.current?.({ pageCount: loaded.numPages, fileVersion });
       } catch (caught) {
         if (!disposed) {
-          setLoadError(mapPdfLoadError(caught));
+          setLoadFailure(mapPdfLoadError(caught));
         }
       } finally {
         if (!disposed) setLoadingDoc(false);
@@ -176,7 +463,7 @@ export function InlinePdfReader({
       disposed = true;
       if (loaded) void loaded.destroy();
     };
-  }, [reference.handleId]);
+  }, [sourceKey, workspaceId, initialVersionForTest]);
 
   useEffect(() => {
     if (!doc || showingFallbackImage || !canvasRef.current || !textLayerRef.current || !surfaceRef.current) return;
@@ -443,6 +730,15 @@ export function InlinePdfReader({
     }
   };
 
+  const modeTagLabel = desc.sourceOrigin === 'workspace-ref' || reference.mode === 'reference'
+    ? '工作区原件实时读取'
+    : desc.sourceOrigin === 'imported-copy'
+      ? '工作区导入副本'
+      : reference.mode === 'handle'
+        ? '读取文件最新版'
+        : '本地预览副本';
+  const effectiveHandleId = desc.handleId || reference.handleId || undefined;
+
   if (showingFallbackImage && highlight) {
     return (
       <div className="wb-inline-pdf-reader nodrag nopan" data-inline-pdf-reader={sourceId}>
@@ -461,7 +757,17 @@ export function InlinePdfReader({
                 查看新版 PDF
               </button>
             ) : null}
-            <RetrieveOriginalButton handleId={reference.handleId} filename={reference.name} />
+            {effectiveHandleId ? (
+              <RetrieveOriginalButton handleId={effectiveHandleId} filename={reference.name} />
+            ) : !readOnly && !node?.data.archived && onOpenSystemApp ? (
+              <button
+                type="button"
+                className="wb-toolbar-btn"
+                onClick={() => { void onOpenSystemApp(); }}
+              >
+                用系统默认应用打开
+              </button>
+            ) : null}
           </div>
         </div>
       </div>
@@ -471,10 +777,19 @@ export function InlinePdfReader({
   return (
     <div className="wb-inline-pdf-reader nodrag nopan" data-inline-pdf-reader={sourceId}>
       {loadingDoc ? <p role="status" className="wb-pdf-mode-tag">正在打开 PDF…</p> : null}
-      {loadError ? (
-        <div role="alert" className="wb-retrieve-error">
-          <p>{loadError}</p>
-        </div>
+      {loadFailure ? (
+        <SourceDegradationCard
+          title={reference.name}
+          formatLabel="PDF"
+          size={loadFailure.size ?? desc.size ?? reference.size}
+          code={loadFailure.code}
+          reason={loadFailure.message}
+          resolvedPath={desc.hasWorkspacePath ? (loadFailure.resolvedPath ?? desc.resolvedPath) : undefined}
+          canOpenSystemApp={!readOnly && !node?.data.archived && Boolean(onOpenSystemApp) && loadFailure.code !== 'missing'}
+          handleId={effectiveHandleId}
+          onOpenSystemApp={!readOnly && !node?.data.archived ? onOpenSystemApp : undefined}
+          onRetry={loadFailure.code !== 'missing' ? () => setRetryNonce(n => n + 1) : undefined}
+        />
       ) : null}
       {doc ? (
         <>
@@ -487,7 +802,7 @@ export function InlinePdfReader({
             >
               上一页
             </button>
-            <span>第 {clampedPage} / {doc.numPages} 页</span>
+            <span className="wb-tabular">第 {clampedPage} / {doc.numPages} 页</span>
             <button
               type="button"
               className="wb-toolbar-btn"
@@ -497,6 +812,15 @@ export function InlinePdfReader({
               下一页
             </button>
           </div>
+          {onPageRangesChange ? (
+            <PdfPageRangeBar
+              currentPage={clampedPage}
+              numPages={doc.numPages}
+              pageRanges={pageRanges}
+              readOnly={readOnly}
+              onChange={onPageRangesChange}
+            />
+          ) : null}
           <div className="clipTools">
             <button
               type="button"
@@ -611,7 +935,7 @@ export function InlinePdfReader({
         </>
       ) : null}
       <div className="wb-pdf-card-actions" style={{ marginTop: 6 }}>
-        <span className="wb-pdf-mode-tag">{reference.mode === 'handle' ? '读取文件最新版' : '已保存副本'}</span>
+        <span className="wb-pdf-mode-tag">{modeTagLabel}</span>
         {showReplace && projectId && !readOnly ? (
           <label className="wb-toolbar-btn" onClick={event => event.stopPropagation()}>
             替换 PDF
@@ -632,7 +956,9 @@ export function InlinePdfReader({
             />
           </label>
         ) : null}
-        <RetrieveOriginalButton handleId={reference.handleId} filename={reference.name} />
+        {effectiveHandleId ? (
+          <RetrieveOriginalButton handleId={effectiveHandleId} filename={reference.name} />
+        ) : null}
       </div>
     </div>
   );

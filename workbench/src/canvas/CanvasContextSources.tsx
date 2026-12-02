@@ -21,7 +21,7 @@ function sourceStatus(node: WorkbenchNode | undefined, projectId: string | null,
   if (record?.fixture || record?.provenance?.fixture || node.data.evidence?.fixture) return '离线样例';
   if ((record?.validation?.state ?? node.data.validationRecord?.state) === 'failed') return '校验未通过的历史记录';
   if (hasRecord) return hasReceipt ? '历史证据引用 · 已核对原生出处' : '历史证据引用 · 原生出处待核对';
-  if (!canvasExecution && !questionDraft) return '历史材料';
+  if (!canvasExecution && !questionDraft) return '历史引用资料';
   const bound = canvasExecution?.delivery === 'accepted' && canvasExecution.projectId === projectId && canvasExecution.nodeId === node.id
     && canvasExecution.sessionId && canvasExecution.requestId && canvasExecution.userMessageId && canvasExecution.observation !== 'ambiguous';
   if (!bound) return '历史研究请求 · 原生接收待核对';
@@ -34,7 +34,7 @@ function sourceStatus(node: WorkbenchNode | undefined, projectId: string | null,
  * parsed, walked through again, changed or promoted into new evidence. */
 export function canvasContextSourcesReading({ sources, directSourceNodeIds, nodes, projectId, stage }: ContextSourcesInput): Extract<CanvasResearchReading, { kind: 'contextSources' }> {
   const direct = new Set(directSourceNodeIds);
-  const layer = { material: '材料', chain: '上下文链', reference: '引用', trail: '上游问题' };
+  const layer = { material: '引用资料', chain: '上下文链', reference: '引用', trail: '上游问题' };
   const items: CanvasContextSourceReading[] = sources.map(source => {
     const matches = nodes.filter(node => node.id === source.nodeId);
     const candidate = matches.length === 1 ? matches[0] : undefined;

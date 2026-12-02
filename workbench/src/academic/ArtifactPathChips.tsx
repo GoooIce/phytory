@@ -41,8 +41,8 @@ export function ArtifactPathChips({
       notify(
         'success',
         result.alreadyMounted
-          ? `已定位画布材料卡 @${path}`
-          : `已挂为画布材料卡 @${path}`,
+          ? `已定位画布资料卡 @${path}`
+          : `已挂为画布资料卡 @${path}`,
       );
     } catch (caught) {
       notify('error', caught instanceof Error ? caught.message : String(caught));
@@ -85,7 +85,7 @@ export function ArtifactPathChips({
                 void handleMount(artifact);
               }}
             >
-              {busy ? '挂载中…' : mounted ? '已挂载 · 定位' : '挂为画布材料卡'}
+              {busy ? '挂载中…' : mounted ? '已挂载 · 定位' : '挂为画布资料卡'}
             </button>
           </div>
         );

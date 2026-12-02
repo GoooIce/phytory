@@ -14,7 +14,7 @@ import { WaitWhatInlineBox } from './WaitWhatInlineBox.tsx';
 import { HandoffPanel } from './HandoffPanel.tsx';
 import { FrozenTableCitationsView, ResearchSubmissionSnapshotView } from './ResearchSubmissionSnapshot.tsx';
 import { isInlineThoughtDraft } from '../lib/canvas-branch-references.ts';
-import { inspectCanvasDraft } from '../lib/canvas-drafts.ts';
+import { inspectCanvasDraft, resolveDraftPassModeState } from '../lib/canvas-drafts.ts';
 import {
   getAvailableDshModelCatalog,
   getFallbackDshPresets,
@@ -34,11 +34,11 @@ import type { DshPresetOption, HostModelCatalog } from '../lib/host-bridge.ts';
 import { toCanvasModelId } from '../lib/dsh-model-id.ts';
 import { useDomainDraftForms, useDomainExtensions } from '../lib/domain-extensions.ts';
 import { summarizeMaterialContext } from '../lib/materials/context-summary.ts';
-import { isContentKind } from '../lib/model.ts';
 import type { ResearchSubmissionSnapshot } from '../lib/research-submission.ts';
 import { useZoomTier } from '../lib/use-zoom-tier.ts';
 import { OverviewCardShell } from './nodes/OverviewCardShell.tsx';
 import { overviewCardSummary } from '../lib/canvas-card-layout.ts';
+import { useNodeLineageState } from './CanvasSemanticContexts.tsx';
 
 function DraftRetryChannelStrip({
   nodeId,
@@ -227,12 +227,19 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
         snapshot: sendSnapshot?.version === 1 ? sendSnapshot.materials : undefined,
       })
     : null;
-  const parentId = draft.branchParentNodeId ?? draft.sourceNodeIds[0];
-  const parentNode = parentId ? nodes.find(item => item.id === parentId) : undefined;
-  const hasHistory = Boolean(parentNode && !isContentKind(parentNode.data.kind));
-  const nextSourceIds = hasHistory ? draft.sourceNodeIds.slice(1) : draft.sourceNodeIds;
+  const { primaryParentId: parentId, effectivePassMode } = resolveDraftPassModeState(draft, nodes);
+  const hasHistory = effectivePassMode === 'session-carry';
+  const nextSourceIds = hasHistory && parentId
+    ? draft.sourceNodeIds.filter(sourceId => sourceId !== parentId)
+    : draft.sourceNodeIds;
   const nextSummary = !sent && !inlineDraft
-    ? summarizeMaterialContext({ scope: 'next', sourceIds: nextSourceIds, nodes, hasHistory })
+    ? summarizeMaterialContext({
+        scope: 'next',
+        sourceIds: nextSourceIds,
+        nodes,
+        hasHistory,
+        ...(effectivePassMode ? { contextPassMode: effectivePassMode } : {}),
+      })
     : null;
 
   const draftPreview = (draft.branchDraftText ?? '').trim() || title || '待发送草稿';
@@ -248,6 +255,8 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
     nextSummary?.caption,
   ]);
 
+  const lineageState = useNodeLineageState(id);
+
   return (
     <div
       className={`wb-node wb-node--thought wb-node--draft wb-node--${tier} wb-canvas-draft-node${inlineDraft ? ' wb-canvas-draft-node--inline' : ''}${isQueued ? ' is-queued' : ''}${selected ? ' is-selected' : ''}${data.archived ? ' is-archived' : ''}`}
@@ -260,6 +269,9 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
       data-node-tier={tier}
       data-node-evidence="false"
       data-node-archived={data.archived ? 'true' : 'false'}
+      data-replay-of={data.replayOf || undefined}
+      data-lineage-role={lineageState.role ?? undefined}
+      data-lineage-focal={lineageState.focal ? 'true' : undefined}
       role="group"
       tabIndex={0}
       aria-label={`对话节点：${verification?.label ?? title}`}
@@ -285,6 +297,9 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
           summary={overviewSummary}
           status={sent ? 'running' : isQueued ? 'waiting' : isDispatching ? 'pending' : 'draft'}
           statusLabel={sent ? '已发送' : isQueued ? '排队等待中' : isDispatching ? '发送中' : upstreamStale ? '上游已更新' : '草稿'}
+          trailing={data.replayOf ? (
+            <span className="wb-pill wb-pill--replay" data-comparative-replay-badge={data.replayOf}>对照重跑</span>
+          ) : undefined}
         />
       ) : (
         <>
@@ -292,6 +307,7 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
         <span className="wb-node-mark" data-tone={isScientificPreset(activePreset) ? 'research' : 'note'} aria-hidden="true">
           <Icon name="draft" size={16} />
         </span>
+        {data.replayOf ? <span className="wb-pill wb-pill--replay" data-comparative-replay-badge={data.replayOf}>对照重跑</span> : null}
         {isOverridden && overrideLabel ? <span className="wb-node-override-badge" data-node-override-badge="">{overrideLabel}</span> : null}
         {sent ? <span className="wb-dsh-status-pill is-running">已发送</span> : null}
         {isQueued ? <span className="wb-dsh-status-pill is-queued" data-queued-status-pill="">排队等待中</span> : null}

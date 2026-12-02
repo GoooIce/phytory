@@ -1,14 +1,27 @@
 import { composeQuestion, type ResearchMode, type ResearchEntity, type ResearchCondition, type ResearchDirection } from './research.ts';
 import { compileExecutionContext, canvasDraftSource, isExecutionContextEdge, type CanvasDraftSource, type ExecutionIntent, type ExecutionContextSource } from './execution-context.ts';
 export type { CanvasDraftSource } from './execution-context.ts';
-import type { WorkbenchNode, WorkbenchEdge } from './model.ts';
+import { type ContextPassMode, type WorkbenchNode, type WorkbenchEdge } from './model.ts';
 import { hypothesisScopeReconciliation } from './hypothesis-goal-scope.ts';
 import { researchIdentityIssues } from './research-identity.ts';
 import { validateResearchGoal, type ResearchGoal } from './research-task.ts';
 import { researchRevisionShape, verificationContext, type ResearchRevision } from './research-revision.ts';
 import { inheritedCanvasWorkspace } from './canvas-workspace-selection.ts';
-import { draftWireRejectionReason, reconcileDraftContextEdges, registerDraftWireSync } from './draft-wire-sync.ts';
-export { draftWireRejectionReason, reconcileDraftContextEdges } from './draft-wire-sync.ts';
+import {
+  computeDraftEdgePassModes,
+  draftWireRejectionReason,
+  isCarryableThoughtNode,
+  reconcileDraftContextEdges,
+  registerDraftWireSync,
+} from './draft-wire-sync.ts';
+export {
+  computeDraftEdgePassModes,
+  draftWireRejectionReason,
+  isCarryableThoughtNode,
+  reconcileDraftContextEdges,
+  resolveDraftPassModeState,
+  type DraftPassModeState,
+} from './draft-wire-sync.ts';
 
 export interface ResearchComposition {
   mode: ResearchMode;
@@ -41,6 +54,8 @@ export interface CanvasQuestionDraft {
   sourceNodeIds: string[];
   /** Stable mainline when a branch also cites other answered turns. */
   branchParentNodeId?: string;
+  /** Spec #109 / ADR-0012: explicit dual-track context passing mode for this draft. */
+  contextPassMode?: ContextPassMode;
   /** Card editor's raw text, including an intentionally empty unsent draft. */
   branchDraftText?: string;
   branchQuestionText?: string;
@@ -80,6 +95,7 @@ export interface PrepareCanvasDraftInput extends CanvasDraftGraph {
   intent: ExecutionIntent;
   sourceNodeIds: string[];
   branchParentNodeId?: string;
+  contextPassMode?: ContextPassMode;
   branchQuestionText?: string;
   source?: CanvasDraftSource;
   now: string;
@@ -118,6 +134,7 @@ export function syncDraftSourcesInGraph(input: {
   edges: WorkbenchEdge[];
   now: string;
   branchParentNodeId?: string;
+  contextPassMode?: ContextPassMode;
 }): { draft: CanvasQuestionDraft; edges: WorkbenchEdge[] } | null {
   const { projectId, node, nodes, edges, now } = input;
   const draft = node.data.questionDraft;
@@ -134,9 +151,31 @@ export function syncDraftSourcesInGraph(input: {
     : input.branchParentNodeId !== undefined
       ? (uniqueSources.includes(input.branchParentNodeId) ? input.branchParentNodeId : undefined)
       : (draft.branchParentNodeId && uniqueSources.includes(draft.branchParentNodeId) ? draft.branchParentNodeId : undefined);
-  const nextEdges = reconcileDraftContextEdges(edges, draft.requestId, uniqueSources, now);
+  const wasRoot = draft.intent === 'root' && draft.sourceNodeIds.length === 0;
+  const primaryNode = nextBranchParent ? nodes.find(item => item.id === nextBranchParent) : undefined;
+  const primaryIsCarryableThought = isCarryableThoughtNode(primaryNode);
+  const nextContextPassMode: ContextPassMode | undefined = uniqueSources.length === 0
+    ? undefined
+    : input.contextPassMode !== undefined
+      ? input.contextPassMode
+      : wasRoot
+        ? 'output-citation'
+        : nextBranchParent
+          ? (primaryIsCarryableThought ? (draft.contextPassMode ?? 'session-carry') : 'output-citation')
+          : 'output-citation';
+  const passModes = computeDraftEdgePassModes(
+    {
+      intent: nextIntent,
+      sourceNodeIds: uniqueSources,
+      branchParentNodeId: nextBranchParent,
+      contextPassMode: nextContextPassMode,
+    },
+    nodes,
+  );
+  const nextEdges = reconcileDraftContextEdges(edges, draft.requestId, uniqueSources, now, passModes);
   const baseDraft = { ...draft };
   if (!nextBranchParent) delete baseDraft.branchParentNodeId;
+  if (!nextContextPassMode) delete baseDraft.contextPassMode;
   const updated = prepareCanvasDraft({
     ...baseDraft,
     baseDraft,
@@ -145,6 +184,7 @@ export function syncDraftSourcesInGraph(input: {
     intent: nextIntent,
     sourceNodeIds: uniqueSources,
     branchParentNodeId: nextBranchParent,
+    contextPassMode: nextContextPassMode,
     now,
   });
   if (draft.branchDraftText !== undefined) updated.branchDraftText = draft.branchDraftText;
@@ -163,8 +203,12 @@ export function prepareCanvasDraft(input: PrepareCanvasDraftInput): CanvasQuesti
   const previous = structuredClone(input.baseDraft ?? {}) as Partial<CanvasQuestionDraft>;
   const workspaceId = input.workspaceId === null ? undefined
     : input.workspaceId ?? input.baseDraft?.workspaceId ?? inheritedCanvasWorkspace(input.projectId, input.sourceNodeIds, input.nodes);
+  const contextPassMode = input.sourceNodeIds.length === 0
+    ? undefined
+    : (input.contextPassMode ?? input.baseDraft?.contextPassMode);
   delete previous.researchGoal;
   delete previous.source;
+  delete previous.contextPassMode;
   if (input.workspaceId === null) delete previous.workspaceId;
   return {
     ...previous,
@@ -172,6 +216,7 @@ export function prepareCanvasDraft(input: PrepareCanvasDraftInput): CanvasQuesti
     composition: { ...input.baseDraft?.composition, ...structuredClone(input.composition) }, question, intent: input.intent,
     sourceNodeIds: [...new Set(input.sourceNodeIds)], sourceSnapshots: compilation.sources,
     ...(input.branchParentNodeId ? { branchParentNodeId: input.branchParentNodeId } : {}),
+    ...(contextPassMode ? { contextPassMode } : {}),
     ...(input.branchQuestionText !== undefined ? { branchQuestionText: input.branchQuestionText } : {}),
     contextText: compilation.text, ...(source ? { source: structuredClone(source) } : {}),
     createdAt: input.createdAt ?? input.baseDraft?.createdAt ?? input.now, updatedAt: input.now,

@@ -1,7 +1,8 @@
 import { writeClipboardText } from '../../lib/browser-compat.ts';
 import { NodePorts } from '../NodePorts.tsx';
-import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { nodeFinding, stripMarkdown, type WorkbenchNodeData } from '../../lib/model.ts';
+import { isCompletedThoughtNode, openComparativeReplayDraft } from '../../lib/comparative-replay.ts';
 import { openDshSession } from '../../lib/host-bridge.ts';
 import { retryThoughtNodeRequest } from '../../lib/canvas-inline-retry.ts';
 import { useZoomTier } from '../../lib/use-zoom-tier.ts';
@@ -32,6 +33,7 @@ import { overviewCardSummary, resolveThoughtOverviewStatus, sessionCardLayoutSta
 import { CardFullscreenModal } from '../CardFullscreenModal.tsx';
 import { AnalysisChartList } from '../../figures/AnalysisChartSurface.tsx';
 import { AnalysisChartSummaryBar } from '../../figures/AnalysisChartSummaryBar.tsx';
+import { useNodeLineageState, useNodePremiseDrift } from '../CanvasSemanticContexts.tsx';
 import { LiteratureAuditList, PeerReviewChecklistList } from '../../academic/AcademicCardSurface.tsx';
 import { ArtifactPathChips } from '../../academic/ArtifactPathChips.tsx';
 import { DraftPerspectiveForkBar } from '../../academic/DraftPerspectiveForkBar.tsx';
@@ -48,7 +50,9 @@ import {
   subscribeLiveSessionQaState,
   syncDshTurnFromSession,
 } from '../../lib/dsh-canvas-session.ts';
-import { SafeMarkdownView } from '../materials/SafeMarkdownView.tsx';
+import { SafeMarkdownView, type MarkdownCitationContext } from '../materials/SafeMarkdownView.tsx';
+import { CompactCitationResponse, navigateInlineCitation } from '../InlineCitationText.tsx';
+import { collectCarriedSessionAncestors } from '../../lib/inline-citations.ts';
 import { PhytoryRouterCard } from '../PhytoryRouterCard.tsx';
 import { InlineSessionQaCard } from '../InlineSessionQaCard.tsx';
 import { DomainModelReceiptStrip } from '../DomainModelReceiptStrip.tsx';
@@ -176,6 +180,29 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
     locale,
   );
   const question = data.question;
+  const requestAnchorNode = useMemo(
+    () => (data.canvasAnswer?.requestNodeId
+      ? nodes.find(node => node.id === data.canvasAnswer?.requestNodeId)
+      : undefined),
+    [data.canvasAnswer?.requestNodeId, nodes],
+  );
+  const effectiveProvenance = data.turnProvenance ?? requestAnchorNode?.data.turnProvenance;
+  const effectiveToolReadReceipt = data.toolReadReceipt ?? requestAnchorNode?.data.toolReadReceipt;
+  const carriedAncestors = useMemo(
+    () => collectCarriedSessionAncestors(id, nodes, edges),
+    [id, nodes, edges],
+  );
+  const answerCitationContext = useMemo<MarkdownCitationContext>(() => ({
+    provenance: effectiveProvenance,
+    toolReadReceipt: effectiveToolReadReceipt,
+    carriedAncestorReceipts: carriedAncestors.receipts,
+    carriedAncestorProvenances: carriedAncestors.provenances,
+    nodes,
+    isStreaming: data.dshTurnState === 'running' || data.dshTurnState === 'waiting',
+    onSelectCitation: (citation) => {
+      navigateInlineCitation(citation, { notify, provenance: effectiveProvenance });
+    },
+  }), [effectiveProvenance, effectiveToolReadReceipt, carriedAncestors, data.dshTurnState, nodes, notify]);
   const identityIssues = researchQuestionIdentityIssues(question);
   const repairable = !data.researchDelivery || data.researchDelivery === 'failed' || data.researchDelivery === 'manual';
   const response = stripMarkdown(data.response);
@@ -186,6 +213,10 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const badge = data.summaryType === undefined ? undefined : TYPE_BADGE[data.summaryType];
   const archived = data.archived;
   const collapsed = data.isCollapsed;
+  const rejected = data.rejectedExploration;
+  const completed = isCompletedThoughtNode({ data });
+  const premiseDrift = useNodePremiseDrift(id);
+  const lineageState = useNodeLineageState(id);
   const title = example ? '示例演练 · 预设回复，不是科学证据' : statusTitle(validation, evidence?.fixture ?? false, evidence?.staleness);
   // A pending request may only claim it is waiting when a session accepted it;
   // a draft that never left the browser says so instead.
@@ -274,10 +305,44 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
     tier === 'work' ? (expanded ? 'is-expanded-topic' : 'is-compact-topic') : '',
     selected ? 'is-selected' : '',
     archived ? 'is-archived' : '',
+    rejected ? 'is-rejected-exploration' : '',
+    premiseDrift.drifted ? 'is-premise-drifted' : '',
     collapsed && tier === 'work' ? 'is-collapsed' : '',
     stale ? 'is-stale' : '',
     validation === 'failed' ? 'is-failed' : '',
   ].filter(Boolean).join(' ');
+
+  const premiseDriftTitle = premiseDrift.sources
+    .map(src => `${src.sourceTitle}：${src.reasonLabel}`)
+    .join('；');
+  const openPremiseDriftDrawer = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    useWorkbench.getState().select(id);
+    window.dispatchEvent(new CustomEvent('wb-open-drawer', {
+      detail: { nodeId: id, tab: 'content', section: 'premise-drift' },
+    }));
+  };
+
+  const overviewTrailing = (premiseDrift.drifted || rejected) ? (
+    <span className="wb-overview-trailing-group">
+      {premiseDrift.drifted ? (
+        <button
+          type="button"
+          className="wb-premise-drift-dot nodrag nopan"
+          data-premise-drift-pill={id}
+          data-premise-drift-count={premiseDrift.sources.length}
+          title={premiseDriftTitle || `前提漂移 · ${premiseDrift.sources.length} 项上游变更`}
+          aria-label={`前提漂移：${premiseDrift.sources.length} 项上游变更，点击查看详情`}
+          onPointerDown={(event) => event.stopPropagation()}
+          onMouseDown={(event) => event.stopPropagation()}
+          onClick={openPremiseDriftDrawer}
+        />
+      ) : null}
+      {rejected ? (
+        <span className="wb-pill wb-pill--rejected" data-rejected-exploration-badge="">探索否定</span>
+      ) : null}
+    </span>
+  ) : undefined;
 
   return (
     <div
@@ -289,6 +354,12 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
       data-node-tier={tier}
       data-node-collapsed={collapsed ? 'true' : 'false'}
       data-node-archived={archived ? 'true' : 'false'}
+      data-node-rejected={rejected ? 'true' : undefined}
+      data-rejected-reason={rejected?.reason || undefined}
+      data-premise-drifted={premiseDrift.drifted ? 'true' : undefined}
+      data-lineage-role={lineageState.role ?? undefined}
+      data-lineage-focal={lineageState.focal ? 'true' : undefined}
+      data-replay-of={data.replayOf || undefined}
       data-node-validation={validation ?? 'none'}
       data-node-evidence={data.record ? 'true' : 'false'}
       data-canvas-answer-live={data.canvasAnswerLive ? 'true' : undefined}
@@ -321,6 +392,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
           summary={overviewSummary}
           status={overviewStatus}
           statusLabel={overviewStatusLabel}
+          trailing={overviewTrailing}
         />
       ) : (
         <>
@@ -336,6 +408,23 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
             {data.dshTurnState === 'waiting' ? <span className="wb-dsh-status-pill is-waiting">待你确认</span> : null}
             {data.dshTurnState === 'cancelled' ? <span className="wb-dsh-status-pill is-cancelled" data-dsh-cancelled-badge="">已取消</span> : null}
             {data.dshTurnState === 'error' ? <span className="wb-dsh-status-pill is-error">出错</span> : null}
+            {data.replayOf ? <span className="wb-pill wb-pill--replay" data-comparative-replay-badge={data.replayOf}>对照重跑</span> : null}
+            {rejected ? <span className="wb-pill wb-pill--rejected" data-rejected-exploration-badge="">探索否定</span> : null}
+            {premiseDrift.drifted ? (
+              <button
+                type="button"
+                className="wb-pill wb-pill--premise-drift nodrag nopan"
+                data-premise-drift-pill={id}
+                data-premise-drift-count={premiseDrift.sources.length}
+                title={premiseDriftTitle}
+                aria-label={`前提漂移：${premiseDrift.sources.length} 项上游变更，点击查看详情`}
+                onPointerDown={(event) => event.stopPropagation()}
+                onMouseDown={(event) => event.stopPropagation()}
+                onClick={openPremiseDriftDrawer}
+              >
+                {premiseDrift.sources.length > 1 ? `前提漂移 · ${premiseDrift.sources.length}` : '前提已变更'}
+              </button>
+            ) : null}
             <SmartZoneBadge tokens={data.tokenCount} />
             {data.importSessionId ? <>
               <button type="button" className="wb-toolbar-btn nodrag" data-session-copy-origin="" onClick={event => {
@@ -411,6 +500,12 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
           </div>
           {collapsed ? null : (
             <div className="wb-node-body">
+              {rejected ? (
+                <div className="wb-rejected-reason" data-rejected-exploration-reason="">
+                  <strong>探索否定</strong>
+                  {rejected.reason ? <span>：{rejected.reason}</span> : <span>：已标记为负结果排雷记录，仅保留在画布思维层</span>}
+                </div>
+              ) : null}
               {data.revisionInvarianceCheck ? (
                 <RevisionInvarianceBanner nodeId={id} check={data.revisionInvarianceCheck} variant="compact" />
               ) : null}
@@ -434,7 +529,15 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
               ) : null}
               {response !== '' ? (
                 <div className="wb-response" data-node-response="">
-                  <MentionText text={response} />
+                  {data.response.includes('[') || data.response.includes('@') ? (
+                    <CompactCitationResponse
+                      markdown={data.response}
+                      context={answerCitationContext}
+                      onSelect={answerCitationContext.onSelectCitation}
+                    />
+                  ) : (
+                    <MentionText text={response} />
+                  )}
                 </div>
               ) : null}
               {data.waitWhatResult ? (
@@ -728,6 +831,21 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   ) : null}
                 </div>
               ) : null}
+              {data.dshTurnState === 'cancelled' && !readOnly && !archived ? (
+                <div className="wb-dsh-cancelled-panel nodrag nopan" data-dsh-cancelled-panel="">
+                  <button
+                    type="button"
+                    className="wb-toolbar-btn"
+                    data-dsh-edit-retry-btn=""
+                    onClick={event => {
+                      event.stopPropagation();
+                      reopenFailedDshDraft(id, { openChannelOverride: true });
+                    }}
+                  >
+                    修改重试
+                  </button>
+                </div>
+              ) : null}
               {!readOnly && !archived && (
                 data.dshTurnState === 'running'
                 || data.dshTurnState === 'waiting'
@@ -735,21 +853,38 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 || data.canvasAnswer
                 || data.dshTurnState === 'completed'
               ) ? (
-                <button
-                  type="button"
-                  className="wb-compact-composer nodrag nopan"
-                  data-prototype-follow-up-bar={id}
-                  data-queued-follow-up-trigger={data.dshTurnState === 'running' || data.dshTurnState === 'waiting' ? id : undefined}
-                  data-followup-drop={id}
-                  data-citation-input={id}
-                  onClick={event => {
-                    event.stopPropagation();
-                    try { openBranchDraft(id); }
-                    catch (error) { notify('error', error instanceof Error ? error.message : String(error)); }
-                  }}
-                >
-                  {data.dshTurnState === 'running' || data.dshTurnState === 'waiting' ? '排队追问…' : '继续追问…'}
-                </button>
+                <div className="wb-card-completed-actions nodrag nopan">
+                  <button
+                    type="button"
+                    className="wb-compact-composer nodrag nopan"
+                    data-prototype-follow-up-bar={id}
+                    data-queued-follow-up-trigger={data.dshTurnState === 'running' || data.dshTurnState === 'waiting' ? id : undefined}
+                    data-followup-drop={id}
+                    data-citation-input={id}
+                    onClick={event => {
+                      event.stopPropagation();
+                      try { openBranchDraft(id); }
+                      catch (error) { notify('error', error instanceof Error ? error.message : String(error)); }
+                    }}
+                  >
+                    {data.dshTurnState === 'running' || data.dshTurnState === 'waiting' ? '排队追问…' : '继续追问…'}
+                  </button>
+                  {completed ? (
+                    <button
+                      type="button"
+                      className="wb-toolbar-btn wb-card-replay-btn nodrag nopan"
+                      data-comparative-replay-btn={id}
+                      title="派生独立对照重跑草稿，原基线节点保持不可变"
+                      onClick={event => {
+                        event.stopPropagation();
+                        try { openComparativeReplayDraft(id); }
+                        catch (error) { notify('error', error instanceof Error ? error.message : String(error)); }
+                      }}
+                    >
+                      对照重跑
+                    </button>
+                  ) : null}
+                </div>
               ) : null}
               {data.researchPending === true && data.dshTurnState !== 'running' && tier === 'work' ? (
                 <div className="wb-request-handoff nodrag" data-request-handoff="">
@@ -874,7 +1009,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
           {question ? <div className="wb-question wb-question--lead">{question}</div> : null}
           {data.response ? (
             <div className="wb-drawer-markdown" data-fullscreen-markdown-response="">
-              <SafeMarkdownView text={data.response} />
+              <SafeMarkdownView text={data.response} citationContext={answerCitationContext} />
             </div>
           ) : null}
           <DraftPerspectiveForkBar nodeId={id} data={data} variant="drawer" />

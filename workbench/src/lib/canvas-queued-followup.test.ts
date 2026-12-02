@@ -6,7 +6,7 @@ import { useWorkbench, updateCanvasProject } from '../store.ts';
 import { emptyHistory } from './history.ts';
 import { prepareCanvasDraft } from './canvas-drafts.ts';
 import { saveCanvasQuestionDraft } from './canvas-draft-store.ts';
-import { openBranchDraft, saveBranchQuestionText } from './canvas-branch-references.ts';
+import { openBranchDraft, saveBranchQuestionText, setDraftContextPassMode } from './canvas-branch-references.ts';
 import { cancelBranchSend, requestBranchSend, startBranchSendQueue } from './canvas-branch-send.ts';
 import { branchParentWaiting } from './canvas-branch-lifecycle.ts';
 import { commitComposerDraft } from './canvas-composer-actions.ts';
@@ -220,7 +220,8 @@ test('native dsh running parent: queue follow-up, edit in place, cancel preservi
   // 1. Running native dsh parent allows spawning inline child follow-up card even before any response streams
   const childId = openBranchDraft('parent-dsh');
   saveBranchQuestionText(childId, '初稿追问：列出前 5 个核心基因');
-  // Switch child preset so dispatch compiles parent context explicitly and creates a fresh session
+  // ADR-0012: explicitly switch to Output Citation (preset mismatch in Session Carry now blocks explicitly rather than silently creating a fresh session).
+  setDraftContextPassMode(childId, 'output-citation');
   useWorkbench.getState().updateNodeData(childId, { dshPreset: 'custom-review' }, false);
 
   // 2. Submit while parent is running -> enters queued ('waiting') state without calling host
@@ -465,7 +466,9 @@ test('native dsh same-preset running parent completes -> queued child continues 
   await waitFor(() => submitted.length === 1);
   assert.equal(creates, 0, 'same-preset single parent must continue parent session instead of creating a new one');
   assert.deepEqual(observedSessions, ['sess-linear-1']);
-  assert.equal(submitted[0], '同一会话续接追问');
+  assert.match(submitted[0], /^同一会话续接追问/);
+  assert.match(submitted[0], /\[N1\] 上游节点（延续会话）：线性父轮问题/);
+  assert.doesNotMatch(submitted[0], /父轮完成/);
 });
 
 test('parent failure automatically cancels queued follow-up, preserves draft text, shows inline revert reason, and never dispatches', async () => {

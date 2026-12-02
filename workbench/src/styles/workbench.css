@@ -288,8 +288,17 @@
   .wb-imported,
   .wb-seal-chip,
   .wb-dsh-mode-tag,
-  .wb-dsh-status-pill {
-    @apply inline-flex items-center gap-1 rounded-[5px] border border-line bg-wash px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-ink-muted;
+  .wb-dsh-status-pill,
+  .wb-smart-zone-badge {
+    @apply inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[5px] border border-line bg-wash px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-ink-muted;
+  }
+
+  .wb-smart-zone-badge.is-warn {
+    @apply border-status-warn/35 bg-status-warn-tint text-status-warn;
+  }
+
+  .wb-smart-zone-badge.is-over {
+    @apply border-status-danger/35 bg-status-danger-tint text-status-danger;
   }
 
   .wb-pill--validated,
@@ -305,6 +314,34 @@
 
   .wb-pill--failed {
     @apply border-status-danger/30 bg-status-danger-tint text-status-danger;
+  }
+
+  .wb-pill--rejected {
+    @apply border-dashed border-line-strong bg-wash text-ink-faint;
+  }
+
+  .wb-pill--replay {
+    @apply border-botanical-line bg-botanical-tint text-botanical;
+  }
+
+  .wb-pill--premise-drift {
+    @apply cursor-pointer border-status-warn/35 bg-status-warn-tint text-status-warn;
+  }
+
+  button.wb-pill--premise-drift:hover {
+    @apply border-status-warn/60;
+  }
+
+  .wb-overview-trailing-group {
+    @apply inline-flex shrink-0 items-center gap-1.5;
+  }
+
+  .wb-premise-drift-dot {
+    @apply inline-block h-2.5 w-2.5 shrink-0 cursor-pointer appearance-none rounded-full border border-status-warn-tint bg-status-warn p-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-status-warn;
+  }
+
+  button.wb-premise-drift-dot:hover {
+    @apply scale-110 border-status-warn;
   }
 
   /* ── Canvas Stage, Top Toolbar, Bottom HUD & Empty Hub ──────────────────── */
@@ -455,6 +492,13 @@
   .wb-legend-dot--frontier { background: #1d5d6e; }
   .wb-legend-dot--dep { background: var(--color-status-warn); }
   .wb-legend-dot--prov { background: #64748b; }
+  .wb-legend-dot--carry { background: var(--color-ink); }
+  .wb-legend-dot--cited { background: var(--color-botanical); }
+  .wb-legend-dot--drift { background: var(--color-status-warn); }
+
+  .wb-semantic-lineage-legend {
+    @apply pointer-events-auto inline-flex flex-wrap items-center gap-3 rounded-[var(--radius-pill)] border border-line bg-surface/95 px-3 py-1 text-[11px] font-medium text-ink shadow-[0_2px_10px_rgba(24,24,27,0.06)];
+  }
 
   .wb-legend-stale {
     @apply rounded-[4px] bg-status-warn-tint px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-status-warn;
@@ -522,8 +566,94 @@
     @apply opacity-60;
   }
 
+  .wb-node.is-rejected-exploration {
+    border-style: dashed;
+    border-color: var(--color-line-strong);
+    background-color: var(--color-wash);
+    opacity: 0.78;
+  }
+
+  .wb-node--overview.is-rejected-exploration .wb-overview-card {
+    border-style: dashed;
+    border-color: var(--color-line-strong);
+    background-color: var(--color-wash);
+    opacity: 0.78;
+  }
+
+  .wb-rejected-reason {
+    @apply rounded-[var(--radius-control)] border border-dashed border-line-strong bg-wash px-2.5 py-1.5 text-[11.5px] leading-snug text-ink-faint;
+  }
+
+  .wb-dsh-cancelled-panel {
+    @apply mt-1 flex items-center gap-1.5;
+  }
+
+  .wb-card-completed-actions {
+    @apply flex items-center gap-1.5;
+  }
+
+  .wb-card-completed-actions .wb-compact-composer {
+    @apply flex-1;
+  }
+
+  .wb-card-replay-btn {
+    @apply shrink-0;
+  }
+
+  .wb-drawer-rejected-box {
+    @apply grid gap-2 rounded-[var(--radius-control)] border border-dashed border-line-strong bg-wash p-2.5;
+  }
+
+  .wb-drawer-rejected-head {
+    @apply flex items-center justify-between gap-2;
+  }
+
+  .wb-drawer-premise-drift-box {
+    @apply grid gap-2.5 rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn-tint/70 p-2.5;
+  }
+
+  .wb-drawer-premise-drift-head {
+    @apply flex flex-wrap items-center justify-between gap-2;
+  }
+
+  .wb-premise-drift-list {
+    @apply m-0 grid list-none gap-2 p-0;
+  }
+
+  .wb-premise-drift-item {
+    @apply flex flex-col gap-1.5 rounded-[var(--radius-control)] border border-status-warn/25 bg-surface px-2.5 py-2;
+  }
+
+  .wb-premise-drift-item-title {
+    @apply flex items-center justify-between gap-2 text-[12px] text-ink;
+  }
+
+  .wb-premise-drift-hop {
+    @apply shrink-0 rounded-[4px] bg-status-warn-tint px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-status-warn;
+  }
+
+  .wb-premise-drift-item-reason {
+    @apply flex flex-wrap items-center gap-1.5 text-[11.5px] text-ink-muted;
+  }
+
+  .wb-premise-drift-version {
+    @apply rounded-[4px] bg-wash px-1.5 py-0.5 font-mono text-[10.5px] text-ink;
+  }
+
+  .wb-premise-drift-item-actions {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-premise-drift-rerun-btn {
+    @apply border-status-warn/45 bg-surface font-semibold text-status-warn hover:border-status-warn hover:bg-status-warn-tint;
+  }
+
   .wb-node-head {
-    @apply flex items-center gap-1.5 border-b border-line/80 px-3 py-2;
+    @apply flex flex-wrap items-center gap-1.5 border-b border-line/80 px-3 py-2;
+  }
+
+  .wb-node-kind {
+    @apply shrink-0 whitespace-nowrap;
   }
 
   .wb-node-mark {
@@ -619,6 +749,264 @@
 
   .wb-skill-policy-tag {
     @apply shrink-0 rounded-[4px] bg-wash px-1.5 py-0.5 font-mono text-[10px] text-ink-faint;
+  }
+
+  /* ── Dual-source @ Mention Autocomplete & Pre-Submit Gates ──────────────── */
+  .wb-mention-menu {
+    @apply z-30 mt-1 flex max-h-[280px] flex-col gap-1 overflow-y-auto rounded-[var(--radius-card)] border border-line bg-surface p-1.5 shadow-[0_12px_30px_rgba(24,24,27,0.12)];
+  }
+
+  .wb-mention-row {
+    @apply flex items-center gap-1.5;
+  }
+
+  .wb-mention-option {
+    @apply flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-[var(--radius-control)] border-0 bg-transparent px-2 py-1.5 text-left text-[12px] text-ink hover:bg-wash;
+  }
+
+  .wb-mention-option.is-active {
+    @apply bg-botanical-tint text-botanical;
+  }
+
+  .wb-mention-kind-tag {
+    @apply shrink-0 rounded-[4px] border border-line bg-wash px-1.5 py-0.5 text-[10.5px] font-medium text-ink-muted;
+  }
+
+  .wb-mention-kind-tag.is-missing {
+    @apply border-status-danger/35 bg-status-danger-tint text-status-danger;
+  }
+
+  .wb-mention-kind-tag.is-local-preview {
+    @apply border-status-warn/35 bg-status-warn-tint text-status-warn;
+  }
+
+  .wb-mention-title {
+    @apply min-w-0 shrink truncate font-medium text-ink;
+  }
+
+  .wb-mention-sub {
+    @apply min-w-0 flex-1 truncate font-mono text-[11px] text-ink-faint;
+  }
+
+  .wb-mention-pin-btn {
+    @apply shrink-0 cursor-pointer whitespace-nowrap rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint px-2 py-1 text-[11px] font-medium text-botanical hover:bg-botanical/15 disabled:opacity-50;
+  }
+
+  .wb-mention-mounted-tag {
+    @apply shrink-0 whitespace-nowrap rounded-[var(--radius-control)] border border-line bg-wash px-1.5 py-0.5 text-[10.5px] text-ink-faint;
+  }
+
+  .wb-draft-unmounted-mentions {
+    @apply mt-1.5 flex flex-wrap items-center gap-1.5 rounded-[var(--radius-control)] border border-line bg-wash/60 px-2 py-1.5 text-[11.5px];
+  }
+
+  .wb-draft-unmounted-label {
+    @apply shrink-0 text-[11px] text-ink-muted;
+  }
+
+  .wb-draft-unmounted-chip {
+    @apply inline-flex max-w-full items-center gap-1.5 rounded-[var(--radius-control)] border border-line bg-surface px-2 py-0.5;
+  }
+
+  .wb-draft-unmounted-chip code {
+    @apply max-w-[180px] truncate font-mono text-[11px] text-ink;
+  }
+
+  .wb-draft-ref-gate-banner {
+    @apply mt-1.5 flex flex-col gap-2 rounded-[var(--radius-control)] border border-status-danger/35 bg-status-danger-tint px-2.5 py-2 text-[12px] text-status-danger;
+  }
+
+  .wb-draft-ref-gate-item {
+    @apply flex flex-col gap-1.5;
+  }
+
+  .wb-draft-ref-gate-msg {
+    @apply m-0 leading-snug font-medium;
+  }
+
+  .wb-draft-ref-gate-actions {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-draft-stale-warning {
+    @apply mt-1.5 flex flex-col gap-1.5 rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn-tint px-2.5 py-2 text-[12px] text-status-warn;
+  }
+
+  .wb-draft-stale-warning-item {
+    @apply flex flex-wrap items-center justify-between gap-2;
+  }
+
+  .wb-draft-carry-blocked {
+    @apply mt-1.5 flex flex-col gap-1.5 rounded-[var(--radius-control)] border border-status-danger/35 bg-status-danger-tint px-2.5 py-2 text-[12px] text-status-danger;
+  }
+
+  .wb-draft-carry-blocked-msg {
+    @apply m-0 leading-snug font-medium;
+  }
+
+  .wb-draft-carry-blocked-actions {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-draft-smart-zone-advisory {
+    @apply mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn-tint px-2.5 py-2 text-[11.5px] leading-snug text-status-warn;
+  }
+
+  .wb-phase-boundary {
+    @apply mt-2 flex flex-col gap-2 rounded-[var(--radius-control)] border border-line bg-wash px-2.5 py-2 text-[11.5px] leading-snug text-ink;
+  }
+
+  .wb-phase-boundary--over {
+    @apply border-status-warn/35 bg-status-warn-tint;
+  }
+
+  .wb-phase-boundary-head {
+    @apply flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1;
+  }
+
+  .wb-phase-boundary-hint {
+    @apply flex-1 basis-[160px] text-ink-muted;
+  }
+
+  .wb-phase-boundary-options {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-context-pass-toggle {
+    @apply inline-flex items-center rounded-[var(--radius-control)] border border-line-strong bg-wash p-0.5;
+  }
+
+  .wb-context-pass-btn {
+    min-height: 24px;
+    padding: 2px 8px;
+    border: 1px solid transparent;
+    border-radius: calc(var(--radius-control) - 2px);
+    background: transparent;
+    color: var(--color-ink-muted);
+    font-size: 11.5px;
+    font-weight: 500;
+    line-height: 1.3;
+    cursor: pointer;
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .wb-context-pass-btn:hover:not(:disabled) {
+    background-color: var(--color-surface);
+  }
+
+  .wb-context-pass-btn:focus-visible {
+    outline: 2px solid var(--color-botanical);
+    outline-offset: 2px;
+  }
+
+  .wb-context-pass-btn.is-active.is-carry {
+    background-color: var(--color-surface);
+    border-color: var(--color-line-strong);
+    color: var(--color-ink);
+    font-weight: 600;
+  }
+
+  .wb-context-pass-btn.is-active.is-citation {
+    background-color: var(--color-botanical-tint);
+    border-color: var(--color-botanical-line);
+    color: var(--color-botanical);
+    font-weight: 600;
+  }
+
+  .wb-context-pass-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .wb-dsh-strategy-hint {
+    @apply mt-1 text-[11.5px] text-ink-faint;
+  }
+
+  /* ── Workspace Path Relocate Modal & Picker ─────────────────────────────── */
+  .wb-relocate-dialog:modal {
+    overscroll-behavior: contain;
+  }
+
+  .wb-relocate-dialog::backdrop {
+    overflow: hidden;
+    overscroll-behavior: contain;
+    background: rgba(24, 24, 27, 0.36);
+  }
+
+  .wb-relocate-dialog {
+    @apply m-auto w-[min(560px,92vw)] rounded-[var(--radius-card)] border border-line bg-paper p-0 text-ink shadow-[0_18px_56px_rgba(24,24,27,0.22)];
+  }
+
+  .wb-relocate-dialog-inner {
+    @apply flex flex-col gap-3 p-4;
+  }
+
+  .wb-relocate-dialog-head {
+    @apply flex items-center justify-between gap-2 border-b border-line pb-2.5;
+  }
+
+  .wb-relocate-dialog-title {
+    @apply m-0 text-[15px] font-semibold tracking-[-0.01em] text-ink;
+  }
+
+  .wb-relocate-dialog-desc {
+    @apply m-0 text-[12.5px] leading-relaxed text-ink-muted;
+  }
+
+  .wb-relocate-picker {
+    @apply flex flex-col gap-2.5;
+  }
+
+  .wb-relocate-current {
+    @apply flex flex-wrap items-center gap-2 rounded-[var(--radius-control)] border border-line bg-wash/70 px-2.5 py-1.5 text-[12px] text-ink-muted;
+  }
+
+  .wb-relocate-current code {
+    @apply min-w-0 flex-1 truncate font-mono text-[11.5px] text-status-danger;
+  }
+
+  .wb-relocate-field {
+    @apply flex flex-col gap-1;
+  }
+
+  .wb-relocate-field input {
+    @apply w-full rounded-[var(--radius-control)] border border-line-strong bg-surface px-2.5 py-1.5 font-mono text-[12px] text-ink;
+  }
+
+  .wb-relocate-results-wrap {
+    @apply max-h-[210px] overflow-y-auto rounded-[var(--radius-control)] border border-line bg-surface p-1;
+  }
+
+  .wb-relocate-list {
+    @apply flex flex-col gap-0.5;
+  }
+
+  .wb-relocate-option {
+    @apply flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-control)] border-0 bg-transparent px-2 py-1.5 text-left text-[12px] text-ink hover:bg-wash;
+  }
+
+  .wb-relocate-option.is-active {
+    @apply bg-botanical-tint text-botanical;
+  }
+
+  .wb-relocate-option-kind {
+    @apply shrink-0 rounded-[4px] border border-line bg-wash px-1.5 py-0.5 text-[10px] text-ink-muted;
+  }
+
+  .wb-relocate-option-path {
+    @apply min-w-0 flex-1 truncate font-mono text-[11.5px];
+  }
+
+  .wb-relocate-option-size {
+    @apply shrink-0 font-mono text-[11px] text-ink-faint;
+  }
+
+  .wb-relocate-hint {
+    @apply px-2 py-2.5 text-[12px] text-ink-faint;
+  }
+
+  .wb-relocate-unbound {
+    @apply flex flex-col items-start gap-2 rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn-tint p-3 text-[12.5px] text-status-warn;
   }
 
   /* ── Frame Regions ──────────────────────────────────────────────────────── */
@@ -1001,6 +1389,38 @@
     pointer-events: all;
   }
 
+  .wb-edge-chip--output-citation {
+    border-color: var(--color-botanical-line);
+    background: var(--color-botanical-tint);
+  }
+
+  .wb-edge-chip--output-citation .wb-edge-chip-label {
+    color: var(--color-botanical);
+    font-weight: 600;
+  }
+
+  .wb-edge-chip--session-carry .wb-edge-chip-label {
+    color: var(--color-ink);
+    font-weight: 600;
+  }
+
+  .wb-edge-pass-badge {
+    position: absolute;
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 999px;
+    border: 1px solid var(--color-botanical-line);
+    background: var(--color-botanical-tint);
+    color: var(--color-botanical);
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1.4;
+    white-space: nowrap;
+    pointer-events: none;
+    box-shadow: 0 1px 3px rgba(24, 24, 27, 0.08);
+  }
+
   .wb-edge-chip-label {
     color: var(--wb-ink-muted);
     font-size: 10px;
@@ -1023,6 +1443,22 @@
     transition: opacity 150ms ease;
   }
 
+  .wb-flow-node.is-lineage-session-carry > .wb-node {
+    box-shadow: 0 0 0 2px var(--color-ink);
+  }
+
+  .wb-flow-node.is-lineage-cited-input > .wb-node {
+    box-shadow: 0 0 0 2px var(--color-botanical);
+  }
+
+  .wb-flow-node.is-lineage-drift-impact > .wb-node {
+    box-shadow: 0 0 0 2px var(--color-status-warn);
+  }
+
+  .wb-flow-node.is-lineage-focal > .wb-node {
+    box-shadow: 0 0 0 2px var(--color-botanical), 0 6px 18px rgba(31, 94, 75, 0.16);
+  }
+
   .wb-flow-node.is-spotlight-dimmed {
     opacity: 0.42;
     filter: saturate(0.32);
@@ -1036,7 +1472,8 @@
   }
 
   [data-workbench-zoom-tier='overview'] .wb-edge-scissors,
-  [data-workbench-zoom-tier='overview'] .wb-edge-merge {
+  [data-workbench-zoom-tier='overview'] .wb-edge-merge,
+  [data-workbench-zoom-tier='overview'] .wb-edge-pass-badge {
     display: none;
   }
 
@@ -1059,7 +1496,12 @@
 
   .wb-right-drawer-head,
   .wb-inspector-head {
-    @apply flex items-center justify-between gap-2 border-b border-line px-4 py-3;
+    @apply flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3;
+  }
+
+  .wb-right-drawer-head strong,
+  .wb-inspector-head strong {
+    @apply shrink-0 whitespace-nowrap;
   }
 
   .wb-inspector-actions {
@@ -1207,7 +1649,7 @@
   .wb-import-dialog,
   .wb-quick-search-dialog,
   .wb-canvas-composer {
-    @apply flex max-h-[85vh] w-full max-w-[560px] flex-col gap-3.5 overflow-y-auto rounded-[var(--radius-shell)] border border-line bg-surface p-5 shadow-[0_16px_44px_rgba(24,24,27,0.16)];
+    @apply m-auto flex max-h-[85vh] w-full max-w-[560px] flex-col gap-3.5 overflow-y-auto rounded-[var(--radius-shell)] border border-line bg-surface p-5 shadow-[0_16px_44px_rgba(24,24,27,0.16)];
   }
 
   .wb-confirm {
@@ -1463,8 +1905,132 @@
     @apply flex items-center justify-between gap-2 border-b border-line pb-2.5;
   }
 
+  .wb-import-tabs {
+    @apply flex items-center gap-1 rounded-[var(--radius-control)] border border-line bg-paper p-1;
+  }
+
+  .wb-import-tab {
+    @apply flex-1 cursor-pointer rounded-[6px] border border-transparent bg-transparent px-3 py-1.5 text-[12.5px] font-medium text-ink-muted transition-colors hover:text-ink;
+  }
+
+  .wb-import-tab.is-active {
+    @apply border-botanical-line bg-surface text-botanical shadow-xs;
+  }
+
+  .wb-workspace-picker {
+    @apply flex flex-col gap-2.5;
+  }
+
+  .wb-workspace-picker-search {
+    @apply flex items-center gap-2;
+  }
+
+  .wb-workspace-picker-input {
+    @apply w-full min-w-0;
+  }
+
+  .wb-workspace-breadcrumbs {
+    @apply flex flex-wrap items-center gap-1 rounded-[var(--radius-control)] bg-paper px-2.5 py-1.5 text-[11.5px] text-ink-muted;
+  }
+
+  .wb-workspace-crumb-seg {
+    @apply inline-flex items-center gap-1;
+  }
+
+  .wb-workspace-crumb {
+    @apply cursor-pointer border-0 bg-transparent p-0 font-mono text-[11.5px] text-ink-muted hover:text-botanical disabled:cursor-default disabled:text-ink;
+  }
+
+  .wb-workspace-tree-list {
+    @apply flex max-h-[280px] flex-col gap-1 overflow-y-auto rounded-[var(--radius-control)] border border-line bg-paper p-1.5;
+  }
+
+  .wb-workspace-tree-empty {
+    @apply m-0 px-3 py-6 text-center text-[12px] text-ink-muted;
+  }
+
+  .wb-workspace-tree-row {
+    @apply flex items-center justify-between gap-2 rounded-[6px] border border-transparent px-2 py-1.5 text-[12.5px] text-ink hover:bg-wash;
+  }
+
+  .wb-workspace-tree-row.is-selected {
+    @apply border-botanical-line bg-botanical-tint;
+  }
+
+  .wb-workspace-tree-check {
+    @apply flex min-w-0 flex-1 cursor-pointer items-center gap-2;
+  }
+
+  .wb-workspace-tree-kind {
+    @apply shrink-0 rounded-[5px] border border-line bg-surface px-1.5 py-0.5 font-mono text-[10.5px] text-ink-muted;
+  }
+
+  .wb-workspace-tree-name {
+    @apply truncate font-mono text-[12px] text-ink;
+  }
+
+  .wb-workspace-tree-right {
+    @apply flex shrink-0 items-center gap-2;
+  }
+
+  .wb-workspace-tree-size {
+    @apply font-mono text-[11px] tabular-nums text-ink-faint;
+  }
+
+  .wb-workspace-tree-note {
+    @apply m-0 text-[11.5px] text-ink-muted;
+  }
+
+  .wb-workspace-picker-foot {
+    @apply flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2.5;
+  }
+
+  .wb-workspace-picker-count {
+    @apply text-[12px] text-ink-muted;
+  }
+
+  .wb-workspace-unbound-guide {
+    @apply flex flex-col gap-2.5 rounded-[var(--radius-card)] border border-line bg-paper p-4;
+  }
+
+  .wb-workspace-unbound-title {
+    @apply m-0 text-[13.5px] font-semibold text-ink;
+  }
+
+  .wb-workspace-unbound-desc {
+    @apply m-0 text-[12.5px] leading-relaxed text-ink-muted;
+  }
+
+  .wb-import-boundary {
+    @apply flex flex-col gap-2 rounded-[var(--radius-card)] border border-status-warn/35 bg-status-warn-tint p-4 text-ink;
+  }
+
+  .wb-import-boundary-title {
+    @apply text-[13.5px] font-semibold text-ink;
+  }
+
+  .wb-import-boundary-desc {
+    @apply m-0 text-[12.5px] leading-relaxed text-ink;
+  }
+
+  .wb-import-boundary-meta {
+    @apply m-0 text-[11.5px] text-ink-muted;
+  }
+
   .wb-import-dropzone {
     @apply flex flex-col items-center justify-center gap-2 rounded-[var(--radius-card)] border border-dashed border-line-strong bg-paper px-5 py-8 text-center text-[12.5px] text-ink-muted;
+  }
+
+  .wb-import-dropzone.is-drag-over {
+    @apply border-botanical bg-botanical-tint text-ink;
+  }
+
+  .wb-import-hint {
+    @apply m-0 max-w-[440px] text-[11.5px] leading-relaxed text-ink-faint;
+  }
+
+  .wb-import-error {
+    @apply m-0 rounded-[var(--radius-control)] border border-status-danger/25 bg-status-danger-tint px-3 py-2 text-[12px] text-status-danger;
   }
 
   .wb-import-actions,
@@ -2221,6 +2787,972 @@
   .wb-drawer-spec-trigger {
     @apply mt-1;
   }
+
+  /* ── ADR-0011: Light Summary Card & Single-Instance Source Reader ───────── */
+  .wb-tabular {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .wb-node--source-summary.is-reading {
+    @apply border-botanical ring-1 ring-botanical/35;
+  }
+
+  .wb-source-summary-body {
+    @apply flex flex-col gap-2;
+  }
+
+  .wb-source-card-title {
+    @apply truncate text-[14px] font-semibold leading-snug text-ink;
+  }
+
+  .wb-source-card-meta {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-source-chip {
+    @apply inline-flex items-center rounded-[var(--radius-control)] border border-line bg-wash px-1.5 py-0.5 text-[11px] font-medium leading-tight text-ink-muted;
+  }
+
+  .wb-source-meta-inline {
+    @apply text-[11px] text-ink-faint;
+  }
+
+  .wb-source-origin-chip {
+    @apply inline-flex shrink-0 items-center rounded-[var(--radius-control)] border px-1.5 py-0.5 text-[11px] font-medium leading-tight;
+  }
+
+  .wb-source-origin-chip.is-workspace-ref {
+    @apply border-botanical-line bg-botanical-tint text-botanical;
+  }
+
+  .wb-source-origin-chip.is-imported-copy {
+    @apply border-line-strong bg-wash text-ink-muted;
+  }
+
+  .wb-source-origin-chip.is-local-preview {
+    @apply border-status-warn/30 bg-status-warn-tint text-status-warn;
+  }
+
+  .wb-source-origin-chip.is-missing {
+    @apply border-status-danger/35 bg-status-danger-tint text-status-danger;
+  }
+
+  .wb-source-folder-peek {
+    @apply flex flex-wrap items-center gap-1 text-[11.5px] text-ink-muted;
+  }
+
+  .wb-source-folder-peek-item {
+    @apply max-w-[130px] truncate rounded-[4px] border border-line bg-paper px-1.5 py-0.5 font-mono text-[11px] text-ink-muted;
+  }
+
+  .wb-source-card-ranges {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-source-range-chip {
+    @apply inline-flex items-center rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint px-2 py-0.5 text-[11px] font-medium text-botanical;
+  }
+
+  .wb-source-range-chip.is-warn {
+    @apply border-status-warn/35 bg-status-warn-tint text-status-warn;
+  }
+
+  .wb-source-card-footer-row {
+    @apply flex w-full flex-wrap items-center gap-1.5;
+  }
+
+  .wb-source-ask-btn {
+    @apply ml-auto shrink-0;
+  }
+
+  .wb-workspace-path-badge.is-missing {
+    @apply border-status-danger/35 bg-status-danger-tint text-status-danger;
+  }
+
+  .wb-excerpt-anchor-pill {
+    @apply inline-flex items-center rounded-[var(--radius-control)] border border-line bg-wash px-1.5 py-0.5 font-mono text-[11px] text-ink-muted;
+  }
+
+  .wb-source-reader {
+    @apply max-w-[66vw] bg-paper;
+  }
+
+  .wb-source-reader-fullscreen {
+    @apply m-auto h-[92vh] w-[94vw] max-w-[1280px] rounded-[var(--radius-card)] border border-line bg-paper p-0 text-ink shadow-[0_18px_56px_rgba(24,24,27,0.22)];
+  }
+
+  .wb-source-reader-fullscreen-inner {
+    @apply flex h-full w-full flex-col overflow-hidden;
+  }
+
+  .wb-source-reader-head {
+    @apply flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface px-4 py-2.5;
+  }
+
+  .wb-source-reader-title-group {
+    @apply flex min-w-0 flex-1 flex-wrap items-center gap-1.5;
+  }
+
+  .wb-source-badge {
+    @apply inline-flex shrink-0 items-center rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint px-1.5 py-0.5 text-[11px] font-semibold text-botanical;
+  }
+
+  .wb-source-reader-title {
+    @apply min-w-0 max-w-full truncate text-[13.5px] font-semibold text-ink;
+  }
+
+  .wb-source-reader-actions {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-reader-file-label {
+    @apply relative inline-flex cursor-pointer items-center;
+  }
+
+  .wb-sr-file-input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .wb-source-reader-subbar {
+    @apply flex flex-wrap items-center justify-between gap-2 border-b border-line bg-wash/60 px-4 py-1.5 text-[11.5px] text-ink-muted;
+  }
+
+  .wb-source-reader-path {
+    @apply truncate font-mono text-[11.5px] text-ink-muted;
+  }
+
+  .wb-reader-drift-banner {
+    @apply flex flex-wrap items-center justify-between gap-2 border-b border-status-warn/30 bg-status-warn-tint px-4 py-2 text-[12px] text-status-warn;
+  }
+
+  .wb-reader-drift-text {
+    @apply font-semibold;
+  }
+
+  .wb-reader-drift-actions {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-reader-highlight-bar {
+    @apply flex flex-wrap items-center justify-between gap-2 border-b border-botanical-line bg-botanical-tint px-4 py-1.5 text-[12px] text-botanical;
+  }
+
+  .wb-source-reader-body {
+    @apply flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto bg-paper px-4 py-3;
+  }
+
+  .wb-reader-snapshot-panel {
+    @apply flex flex-col gap-2.5 rounded-[var(--radius-card)] border border-status-warn/30 bg-surface p-4;
+  }
+
+  .wb-reader-snapshot-head {
+    @apply flex flex-wrap items-center justify-between gap-2;
+  }
+
+  .wb-reader-snapshot-version {
+    @apply font-mono text-[11px] text-ink-faint;
+  }
+
+  .wb-reader-snapshot-quote {
+    @apply m-0 whitespace-pre-wrap rounded-[var(--radius-control)] border-l-2 border-botanical bg-paper px-3 py-2.5 text-[13px] leading-relaxed text-ink;
+  }
+
+  .wb-source-degradation {
+    @apply flex flex-col gap-2.5 rounded-[var(--radius-card)] border border-line bg-surface p-4;
+  }
+
+  .wb-source-degradation-head {
+    @apply flex flex-wrap items-center justify-between gap-2;
+  }
+
+  .wb-source-degradation-title {
+    @apply text-[13.5px] font-semibold text-ink;
+  }
+
+  .wb-source-degradation-meta {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-source-degradation-filename {
+    @apply break-all font-mono text-[12px] text-ink;
+  }
+
+  .wb-source-degradation-path {
+    @apply break-all font-mono text-[11.5px] text-ink-faint;
+  }
+
+  .wb-source-degradation-reason {
+    @apply m-0 text-[12.5px] leading-relaxed text-ink-muted;
+  }
+
+  .wb-source-degradation-actions {
+    @apply flex flex-wrap items-center gap-2 pt-1;
+  }
+
+  .wb-reader-degradation-wrap {
+    @apply flex flex-col gap-3;
+  }
+
+  .wb-reader-relocate-box {
+    @apply flex flex-col gap-2 rounded-[var(--radius-control)] border border-line bg-surface p-3;
+  }
+
+  .wb-reader-relocate-label {
+    @apply flex flex-col gap-1 text-[12px] font-medium text-ink-muted;
+  }
+
+  .wb-reader-relocate-label input {
+    @apply rounded-[var(--radius-control)] border border-line-strong bg-paper px-2.5 py-1.5 font-mono text-[12px] text-ink;
+  }
+
+  .wb-reader-relocate-actions {
+    @apply flex items-center gap-1.5;
+  }
+
+  .wb-reader-folder-view {
+    @apply flex flex-col gap-2.5;
+  }
+
+  .wb-reader-folder-summary {
+    @apply flex items-center justify-between gap-2;
+  }
+
+  .wb-reader-folder-list {
+    @apply flex flex-col gap-1.5;
+  }
+
+  .wb-reader-folder-row {
+    @apply flex items-center gap-2 rounded-[var(--radius-control)] border border-line bg-surface px-2.5 py-1.5;
+  }
+
+  .wb-reader-folder-open-btn {
+    @apply flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 border-0 bg-transparent p-0 text-left text-[12.5px] text-ink hover:text-botanical;
+  }
+
+  .wb-reader-folder-entry-path {
+    @apply truncate font-mono text-[12px];
+  }
+
+  .wb-reader-detach-btn {
+    @apply shrink-0 whitespace-nowrap;
+  }
+
+  .wb-reader-table-toolbar {
+    @apply mb-2 flex flex-wrap items-center gap-2;
+  }
+
+  .wb-reader-table-drift-banner {
+    @apply mb-2.5 flex flex-wrap items-start justify-between gap-2 rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn-tint px-3 py-2 text-[12px] text-status-warn;
+  }
+
+  .wb-reader-table-drift-content {
+    @apply flex min-w-0 flex-1 flex-col gap-0.5;
+  }
+
+  .wb-reader-table-drift-detail {
+    @apply text-[11.5px] text-ink-muted;
+  }
+
+  .wb-reader-text-container {
+    @apply flex flex-col gap-2;
+  }
+
+  .wb-reader-text-meta-bar {
+    @apply flex flex-wrap items-center gap-2;
+  }
+
+  .wb-reader-mode-toggle {
+    @apply inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-line bg-surface p-0.5;
+  }
+
+  .wb-reader-mode-toggle .wb-toolbar-btn {
+    @apply h-6 border-0 bg-transparent px-2 text-[11.5px] text-ink-muted;
+  }
+
+  .wb-reader-mode-toggle .wb-toolbar-btn[aria-pressed="true"] {
+    @apply bg-botanical-tint font-semibold text-botanical;
+  }
+
+  .wb-reader-md-outline {
+    @apply rounded-[var(--radius-control)] border border-line bg-surface p-2;
+  }
+
+  .wb-reader-md-outline-list {
+    @apply flex max-h-[180px] flex-col gap-0.5 overflow-y-auto;
+  }
+
+  .wb-reader-md-outline-item {
+    @apply flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-control)] border-0 bg-transparent py-1 pr-2 text-left text-[12px] text-ink-muted transition-colors duration-150 hover:bg-wash hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
+  .wb-reader-md-outline-item.is-active {
+    @apply bg-botanical-tint font-semibold text-botanical;
+  }
+
+  .wb-reader-md-outline-title {
+    @apply min-w-0 flex-1 truncate;
+  }
+
+  .wb-reader-md-outline-line {
+    @apply shrink-0 font-mono text-[10.5px] text-ink-faint;
+  }
+
+  .wb-reader-drift-inline-note {
+    @apply rounded-[var(--radius-control)] border border-status-warn/30 bg-status-warn-tint px-3 py-1.5 text-[12px] text-status-warn;
+  }
+
+  .wb-reader-lined-wrap {
+    @apply flex flex-col gap-2;
+  }
+
+  .wb-reader-text-more-bar {
+    @apply flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-line bg-surface px-3 py-1.5;
+  }
+
+  .wb-reader-lined-text {
+    @apply flex flex-col rounded-[var(--radius-control)] border border-line bg-surface py-1.5 font-mono text-[12px] leading-relaxed text-ink;
+  }
+
+  .wb-reader-line {
+    @apply grid grid-cols-[44px_minmax(0,1fr)] gap-2 px-2.5 py-0.5;
+  }
+
+  .wb-reader-line-no {
+    @apply select-none text-right text-[11px] text-ink-faint;
+  }
+
+  .wb-reader-line-code {
+    @apply whitespace-pre-wrap break-words;
+  }
+
+  .wb-source-highlight-match {
+    @apply rounded-[4px] bg-status-warn-tint ring-1 ring-status-warn/35;
+  }
+
+  .wb-docx-reader,
+  .wb-pptx-reader {
+    @apply flex flex-col gap-3;
+  }
+
+  .wb-docx-warnings {
+    @apply flex flex-col gap-1 rounded-[var(--radius-control)] border border-status-warn/30 bg-status-warn-tint px-3 py-2;
+  }
+
+  .wb-docx-outline {
+    @apply flex flex-col gap-1.5 rounded-[var(--radius-card)] border border-line bg-surface p-2.5;
+  }
+
+  .wb-docx-outline-title {
+    @apply text-[11px] font-semibold text-ink-faint;
+  }
+
+  .wb-docx-outline-list {
+    @apply flex max-h-40 flex-col gap-0.5 overflow-y-auto;
+  }
+
+  .wb-docx-outline-btn {
+    @apply w-full cursor-pointer truncate rounded-[var(--radius-control)] border-0 bg-transparent py-1 pr-2 text-left text-[12px] text-ink-muted hover:bg-wash hover:text-botanical;
+  }
+
+  .wb-docx-article {
+    @apply flex flex-col gap-2.5 rounded-[var(--radius-card)] border border-line bg-surface px-4 py-3.5 text-[13.5px] leading-relaxed text-ink;
+  }
+
+  .wb-docx-heading {
+    @apply m-0 font-semibold text-ink;
+  }
+
+  .wb-docx-para-wrap {
+    @apply flex flex-col gap-2;
+  }
+
+  .wb-docx-para {
+    @apply m-0 whitespace-pre-wrap break-words;
+  }
+
+  .wb-docx-underline {
+    @apply underline;
+  }
+
+  .wb-docx-list {
+    @apply m-0 flex flex-col gap-1 pl-5;
+  }
+
+  .wb-docx-list-item {
+    @apply break-words;
+  }
+
+  .wb-docx-media-stack,
+  .wb-pptx-media-grid {
+    @apply flex flex-col gap-2;
+  }
+
+  .wb-docx-figure,
+  .wb-pptx-figure {
+    @apply m-0 flex flex-col gap-1 rounded-[var(--radius-control)] border border-line bg-paper p-2;
+  }
+
+  .wb-docx-img {
+    @apply max-h-[360px] w-auto max-w-full self-start rounded-[4px] object-contain;
+  }
+
+  .wb-docx-figcaption {
+    @apply text-[11.5px] text-ink-muted;
+  }
+
+  .wb-docx-media-note {
+    @apply flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-line bg-wash px-2.5 py-1.5 text-[12px] text-ink-muted;
+  }
+
+  .wb-pptx-range-bar {
+    @apply flex flex-wrap items-center gap-2 rounded-[var(--radius-card)] border border-line bg-surface px-3 py-2;
+  }
+
+  .wb-pptx-range-label {
+    @apply inline-flex items-center gap-1.5 text-[12px] font-medium text-ink-muted;
+  }
+
+  .wb-pptx-range-input {
+    @apply w-32 rounded-[var(--radius-control)] border border-line-strong bg-paper px-2 py-1 font-mono text-[12px] text-ink;
+  }
+
+  .wb-pptx-outline {
+    @apply flex flex-wrap items-center gap-1.5 rounded-[var(--radius-card)] border border-line bg-surface p-2;
+  }
+
+  .wb-pptx-outline-chip {
+    @apply inline-flex max-w-[180px] cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-line bg-paper px-2 py-1 text-[11.5px] text-ink-muted hover:border-botanical-line hover:text-botanical;
+  }
+
+  .wb-pptx-outline-chip.is-selected {
+    @apply border-botanical-line bg-botanical-tint text-botanical;
+  }
+
+  .wb-pptx-outline-no {
+    @apply shrink-0 font-mono text-[11px] font-semibold;
+  }
+
+  .wb-pptx-outline-title {
+    @apply truncate;
+  }
+
+  .wb-pptx-slides {
+    @apply flex flex-col gap-3;
+  }
+
+  .wb-pptx-slide-card {
+    @apply flex flex-col gap-2.5 rounded-[var(--radius-card)] border border-line bg-surface p-3.5;
+  }
+
+  .wb-pptx-slide-card.is-in-range {
+    @apply border-botanical-line;
+  }
+
+  .wb-pptx-slide-head {
+    @apply flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2;
+  }
+
+  .wb-pptx-slide-title-group {
+    @apply flex min-w-0 flex-1 items-center gap-2;
+  }
+
+  .wb-pptx-slide-title {
+    @apply m-0 min-w-0 truncate text-[14px] font-semibold text-ink;
+  }
+
+  .wb-pptx-slide-check {
+    @apply inline-flex shrink-0 cursor-pointer items-center gap-1 text-[12px] text-ink-muted;
+  }
+
+  .wb-pptx-slide-subtitle {
+    @apply text-[12.5px] font-medium text-ink-muted;
+  }
+
+  .wb-pptx-slide-body {
+    @apply flex flex-col gap-1.5 text-[13px] leading-relaxed text-ink;
+  }
+
+  .wb-pptx-body-line {
+    @apply flex items-start gap-1.5 whitespace-pre-wrap break-words;
+  }
+
+  .wb-pptx-bullet {
+    @apply shrink-0 text-botanical;
+  }
+
+  .wb-pptx-notes {
+    @apply rounded-[var(--radius-control)] border border-line bg-wash/75 px-3 py-2;
+  }
+
+  .wb-pptx-notes-label {
+    @apply mb-1 text-[11px] font-semibold text-ink-faint;
+  }
+
+  .wb-pptx-notes-text {
+    @apply m-0 whitespace-pre-wrap text-[12.5px] leading-relaxed text-ink-muted;
+  }
+
+  .wb-reader-text-container .wb-markdown-view {
+    @apply flex flex-col gap-2.5 text-[13px] leading-relaxed text-ink;
+  }
+
+  .wb-reader-text-container .wb-markdown-view h1 {
+    @apply mt-1 border-b border-line pb-1 text-[17px] font-bold leading-snug text-ink;
+  }
+
+  .wb-reader-text-container .wb-markdown-view h2 {
+    @apply mt-2 text-[15px] font-semibold leading-snug text-ink;
+  }
+
+  .wb-reader-text-container .wb-markdown-view h3,
+  .wb-reader-text-container .wb-markdown-view h4 {
+    @apply mt-1.5 text-[13.5px] font-semibold leading-snug text-ink;
+  }
+
+  .wb-reader-text-container .wb-markdown-view p {
+    @apply m-0;
+  }
+
+  .wb-reader-text-container .wb-markdown-view ul {
+    @apply m-0 list-disc space-y-1 pl-5;
+  }
+
+  .wb-reader-text-container .wb-markdown-view ol {
+    @apply m-0 list-decimal space-y-1 pl-5;
+  }
+
+  .wb-reader-text-container .wb-markdown-view blockquote {
+    @apply m-0 border-l-2 border-botanical bg-surface px-3 py-2 text-ink-muted;
+  }
+
+  .wb-reader-text-container .wb-markdown-view .wb-md-code-block {
+    @apply overflow-hidden rounded-[var(--radius-control)] border border-line bg-surface;
+  }
+
+  .wb-reader-text-container .wb-markdown-view .wb-md-code-head {
+    @apply flex items-center justify-between border-b border-line bg-wash px-2.5 py-1 text-[11px] text-ink-muted;
+  }
+
+  .wb-reader-text-container .wb-markdown-view .wb-md-code-copy {
+    @apply cursor-pointer rounded-[var(--radius-control)] border border-line bg-surface px-1.5 py-0.5 text-[11px] text-ink-muted hover:text-ink;
+  }
+
+  .wb-reader-text-container .wb-markdown-view pre {
+    @apply m-0 overflow-x-auto px-3 py-2 font-mono text-[12px] leading-relaxed;
+  }
+
+  .wb-reader-text-container .wb-markdown-view .wb-md-table-wrap {
+    @apply overflow-x-auto rounded-[var(--radius-control)] border border-line bg-surface;
+  }
+
+  .wb-reader-text-container .wb-markdown-view table {
+    @apply w-full border-collapse text-[12px];
+  }
+
+  .wb-reader-text-container .wb-markdown-view th,
+  .wb-reader-text-container .wb-markdown-view td {
+    @apply border-b border-line px-2.5 py-1.5 text-left;
+  }
+
+  .wb-reader-text-container .wb-markdown-view th {
+    @apply bg-wash font-semibold text-ink;
+  }
+
+  .wb-reader-html-container {
+    @apply flex flex-col gap-2.5;
+  }
+
+  .wb-reader-html-toolbar {
+    @apply flex flex-wrap items-center justify-between gap-2;
+  }
+
+  .wb-reader-html-tabs {
+    @apply inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-line bg-wash p-0.5;
+  }
+
+  .wb-reader-html-tabs .wb-toolbar-btn.is-active {
+    @apply border-botanical-line bg-surface text-botanical shadow-xs;
+  }
+
+  .wb-reader-html-toolbar-actions {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-html-static-view {
+    @apply flex flex-col gap-2.5;
+  }
+
+  .wb-html-safety-banner {
+    @apply flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint/70 px-3 py-1.5 text-[11.5px] font-medium text-botanical;
+  }
+
+  .wb-html-doc-title {
+    @apply rounded-[var(--radius-control)] border border-line bg-surface px-3 py-2 text-[14px] font-semibold text-ink;
+  }
+
+  .wb-html-article {
+    @apply flex flex-col gap-2 rounded-[var(--radius-card)] border border-line bg-surface px-4 py-3 text-[13px] leading-relaxed text-ink;
+  }
+
+  .wb-html-table-wrap {
+    @apply overflow-x-auto rounded-[var(--radius-control)] border border-line bg-paper;
+  }
+
+  .wb-html-table-wrap table {
+    @apply w-full border-collapse text-[12px];
+  }
+
+  .wb-html-table-wrap th,
+  .wb-html-table-wrap td {
+    @apply border-b border-line px-2.5 py-1.5 text-left align-top;
+  }
+
+  .wb-html-table-wrap th {
+    @apply bg-wash font-semibold text-ink;
+  }
+
+  .wb-html-inline-img {
+    @apply max-w-full self-start rounded-[var(--radius-control)] border border-line bg-paper;
+    height: auto;
+  }
+
+  .wb-html-blocked-media {
+    @apply inline-flex self-start items-center rounded-[var(--radius-control)] border border-status-warn/30 bg-status-warn-tint px-2 py-0.5 text-[11.5px] text-status-warn;
+  }
+
+  .wb-inline-pdf-reader {
+    @apply flex min-h-0 flex-1 flex-col gap-2;
+  }
+
+  .pdfPages {
+    @apply flex flex-none flex-wrap items-center justify-center gap-3 text-[12px] text-ink;
+  }
+
+  .clipTools {
+    @apply flex flex-none flex-wrap items-center gap-1.5 text-[12px];
+  }
+
+  .clipTools [aria-pressed='true'] {
+    outline: 2px solid var(--color-botanical);
+  }
+
+  .wb-pdf-range-bar {
+    @apply flex flex-none flex-wrap items-center gap-2 rounded-[var(--radius-control)] border border-line bg-surface px-2.5 py-1.5 text-[12px];
+  }
+
+  .wb-pdf-page-check {
+    @apply inline-flex cursor-pointer items-center gap-1.5 font-medium text-ink;
+  }
+
+  .wb-pdf-range-input-group {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-pdf-range-input {
+    @apply w-36 rounded-[var(--radius-control)] border border-line-strong bg-paper px-2 py-1 font-mono text-[12px] text-ink;
+  }
+
+  .pdfPaper {
+    @apply h-[60vh] w-full flex-1 overflow-auto rounded-[var(--radius-control)] bg-wash p-1.5 text-center;
+    overscroll-behavior: contain;
+  }
+
+  .clipSurface {
+    @apply relative mx-auto bg-surface text-left shadow-[0_1px_4px_rgba(24,24,27,0.08)];
+  }
+
+  .clipSurface canvas {
+    @apply block h-full w-full bg-surface;
+  }
+
+  .clipSurface canvas[hidden] {
+    display: none;
+  }
+
+  .clipTextLayer {
+    @apply absolute inset-0 overflow-hidden leading-none;
+    text-size-adjust: none;
+    forced-color-adjust: none;
+    user-select: text;
+    -webkit-user-select: text;
+    cursor: text;
+    transform-origin: 0 0;
+  }
+
+  .clipTextLayer :is(span, br) {
+    position: absolute;
+    color: transparent;
+    white-space: pre;
+    cursor: text;
+    transform-origin: 0 0;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  .clipTextLayer .markedContent {
+    display: contents;
+  }
+
+  .clipTextLayer ::selection {
+    background: rgba(31, 94, 75, 0.28);
+  }
+
+  .cropOverlay {
+    @apply absolute inset-0 cursor-crosshair;
+    touch-action: none;
+  }
+
+  .cropBox,
+  .clipHighlight {
+    @apply pointer-events-none absolute;
+    background: rgba(31, 94, 75, 0.2);
+    outline: 1px solid var(--color-botanical);
+  }
+
+  .wb-pdf-card-actions {
+    @apply flex flex-wrap items-center gap-2;
+  }
+
+  .wb-pdf-mode-tag {
+    @apply inline-flex items-center text-[12px] text-ink-muted;
+  }
+
+  .wb-pdf-fallback-box {
+    @apply flex flex-col gap-2.5 rounded-[var(--radius-card)] border border-status-warn/30 bg-surface p-3.5 text-[12.5px] text-ink;
+  }
+
+  .wb-excerpt-image-frame {
+    @apply overflow-hidden rounded-[var(--radius-control)] border border-line bg-surface;
+  }
+
+  .wb-material-img {
+    @apply block max-h-[56vh] max-w-full object-contain;
+  }
+
+  .wb-fullscreen-img {
+    @apply block max-h-[78vh] max-w-full object-contain;
+  }
+
+  .wb-retrieve-error {
+    @apply m-0 text-[12px] text-status-danger;
+  }
+
+  .wb-research-pdf-modal {
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    @apply fixed inset-0 z-[75] flex items-center justify-center bg-ink/35 p-5 backdrop-blur-[2px];
+  }
+
+  .wb-research-pdf-panel {
+    @apply flex max-h-[85vh] w-[min(640px,calc(100vw-32px))] flex-col gap-3 overflow-y-auto rounded-[var(--radius-shell)] border border-line-strong bg-paper p-4 text-ink shadow-[0_18px_56px_rgba(24,24,27,0.22)];
+  }
+
+  .wb-research-pdf-controls {
+    @apply flex items-center justify-between gap-3 border-b border-line pb-2.5 text-[13.5px] font-semibold text-ink;
+  }
+
+  .wb-research-pdf-note {
+    @apply m-0 text-[12.5px] leading-relaxed text-ink-muted;
+  }
+
+  /* ── ADR-0012 Ticket #111: Deterministic Provenance & Tool-Read Receipts ── */
+  .wb-provenance-panel {
+    @apply grid gap-2.5;
+  }
+
+  .wb-provenance-heading {
+    @apply mb-0;
+  }
+
+  .wb-provenance-mode-badge {
+    @apply inline-flex items-center rounded-[var(--radius-control)] border px-2 py-0.5 text-[11px] font-medium leading-4;
+  }
+
+  .wb-provenance-mode-badge.is-carry {
+    @apply border-line-strong bg-wash text-ink;
+  }
+
+  .wb-provenance-mode-badge.is-citation {
+    @apply border-botanical-line bg-botanical-tint text-botanical;
+  }
+
+  .wb-provenance-mode-badge.is-neutral {
+    @apply border-line bg-paper text-ink-muted;
+  }
+
+  .wb-provenance-block {
+    @apply grid gap-2 rounded-[var(--radius-control)] border border-line bg-paper p-2.5;
+  }
+
+  .wb-provenance-subhead {
+    @apply flex flex-wrap items-center justify-between gap-2 border-b border-line pb-1.5 text-[12px] font-semibold text-ink;
+  }
+
+  .wb-provenance-meta-mono {
+    font-family: var(--font-mono);
+    @apply text-[11px] font-medium text-ink-faint;
+  }
+
+  .wb-provenance-empty {
+    @apply rounded-[var(--radius-control)] border border-dashed border-line-strong bg-wash/70 px-2.5 py-2 text-[12px] text-ink-muted;
+  }
+
+  .wb-provenance-groups {
+    @apply grid gap-2.5;
+  }
+
+  .wb-provenance-group {
+    @apply grid gap-1;
+  }
+
+  .wb-provenance-group-label {
+    @apply text-[11px] font-semibold tracking-wide text-ink-faint;
+  }
+
+  .wb-provenance-list {
+    @apply m-0 grid list-none gap-1.5 p-0;
+  }
+
+  .wb-provenance-row,
+  .wb-provenance-receipt-row {
+    @apply grid gap-1 rounded-[var(--radius-control)] border border-line bg-surface px-2 py-1.5;
+  }
+
+  .wb-provenance-receipt-row[data-receipt-status='error'] {
+    @apply border-status-danger/30 bg-status-danger-tint/60;
+  }
+
+  .wb-provenance-link-btn {
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);
+    @apply flex w-full cursor-pointer items-center justify-between gap-2 rounded-[4px] border border-transparent bg-transparent px-1 py-0.5 text-left text-[12.5px] text-ink hover:border-botanical-line hover:bg-botanical-tint/70 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
+  .wb-provenance-row-title {
+    @apply min-w-0 flex-1 break-words text-[12.5px] font-medium text-ink;
+  }
+
+  .wb-provenance-row-title.is-muted {
+    @apply font-normal text-ink-muted;
+  }
+
+  .wb-provenance-action-hint {
+    @apply shrink-0 text-[11px] font-medium text-botanical;
+  }
+
+  .wb-provenance-meta-line {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-provenance-meta-line.is-danger {
+    @apply text-[11.5px] text-status-danger;
+  }
+
+  .wb-provenance-meta-text {
+    @apply break-words text-[11.5px] leading-snug text-ink-muted;
+  }
+
+  .wb-provenance-code {
+    font-family: var(--font-mono);
+    @apply max-w-full break-all rounded-[4px] bg-wash px-1.5 py-0.5 text-[11px] text-ink;
+  }
+
+  .wb-provenance-cmd {
+    @apply block whitespace-pre-wrap break-all;
+  }
+
+  .wb-provenance-hash {
+    font-family: var(--font-mono);
+    @apply rounded-[4px] border border-line bg-paper px-1.5 py-0.5 text-[11px] text-ink-faint;
+  }
+
+  .wb-provenance-receipt-head {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-provenance-tool-tag {
+    font-family: var(--font-mono);
+    @apply rounded-[4px] border border-line bg-wash px-1.5 py-0.5 text-[11px] font-semibold text-ink;
+  }
+
+  .wb-provenance-status-pill {
+    @apply inline-flex items-center rounded-[4px] border px-1.5 py-0.5 text-[11px] font-semibold leading-none;
+  }
+
+  .wb-provenance-status-pill.is-ok {
+    @apply border-botanical-line bg-botanical-tint text-status-ok;
+  }
+
+  .wb-provenance-status-pill.is-error {
+    @apply border-status-danger/30 bg-status-danger-tint text-status-danger;
+  }
+
+  .wb-provenance-range {
+    font-family: var(--font-mono);
+    @apply rounded-[4px] border border-line bg-paper px-1.5 py-0.5 text-[11px] text-ink-muted;
+  }
+
+  .wb-provenance-error-note {
+    @apply break-words text-[11.5px] text-status-danger;
+  }
+
+  .wb-provenance-convention {
+    @apply rounded-[var(--radius-control)] border border-line bg-surface px-2 py-1.5 text-[12px] text-ink-muted;
+  }
+
+  .wb-provenance-convention summary {
+    @apply cursor-pointer font-medium text-ink;
+  }
+
+  .wb-provenance-convention-text {
+    font-family: var(--font-mono);
+    @apply mt-1.5 mb-0 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-[4px] bg-paper p-2 text-[11px] text-ink-muted;
+  }
+
+  .wb-provenance-shortcode {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    @apply shrink-0 rounded-[4px] border border-botanical-line bg-botanical-tint px-1.5 py-0.5 text-[11px] font-semibold leading-none text-botanical;
+  }
+
+  /* Two-tier inline claim citation pills (ADR-0012 §3 / Ticket #112) */
+  .wb-cite-pill {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1), transform 140ms cubic-bezier(0.2, 0, 0, 1);
+    @apply mx-0.5 inline-flex cursor-pointer items-center gap-1 rounded-[4px] px-1.5 py-0.5 align-baseline text-[11px] font-semibold leading-tight focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical active:translate-y-px;
+  }
+
+  .wb-cite-pill.is-verified {
+    @apply border border-solid border-botanical-line bg-botanical-tint text-botanical hover:border-botanical;
+  }
+
+  .wb-cite-pill.is-self-annotated {
+    @apply border border-dashed border-line-strong bg-wash text-ink-faint hover:border-ink-muted;
+  }
+
+  .wb-cite-pill-dot {
+    @apply inline-block h-1.5 w-1.5 shrink-0 rounded-full;
+  }
+
+  .wb-cite-pill.is-verified .wb-cite-pill-dot {
+    @apply bg-botanical;
+  }
+
+  .wb-cite-pill.is-self-annotated .wb-cite-pill-dot {
+    @apply border border-dashed border-ink-faint bg-transparent;
+  }
+
+  .wb-cite-pill-label {
+    @apply max-w-[220px] truncate;
+  }
+}
+
+.wb-root.wb-research-pdf-modal {
+  background: rgba(24, 24, 27, 0.36);
 }
 
 @media (prefers-reduced-motion: reduce) {

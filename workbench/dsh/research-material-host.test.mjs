@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -515,4 +515,604 @@ test('POST /thoughtdag/api/materials/open-path opens verified workspace files/di
   assert.equal((await callOpen({ workspaceId: 'ws-open', path: '../outside.md' })).status, 400)
   assert.equal((await callOpen({ workspaceId: 'ws-open', path: 'escape.md' })).status, 403)
   assert.equal((await callOpen({ workspaceId: 'ws-open', path: 'missing.md' })).status, 404)
+})
+
+test('GET /tree & /search browse and search workspace without active dsh session, skip ignored dirs, and reject escapes', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-ws-tree-'))
+  const wsDir = join(root, 'workspace')
+  const outsideDir = join(root, 'outside')
+  await mkdir(join(wsDir, 'data', 'nested'), { recursive: true })
+  await mkdir(join(wsDir, '.git', 'objects'), { recursive: true })
+  await mkdir(join(wsDir, 'node_modules', 'pkg'), { recursive: true })
+  await mkdir(join(wsDir, '.venv', 'bin'), { recursive: true })
+  await mkdir(outsideDir, { recursive: true })
+  t.after(async () => { await rm(root, { recursive: true, force: true }) })
+
+  await writeFile(join(wsDir, 'README.md'), '# Project\n', 'utf8')
+  await writeFile(join(wsDir, '.DS_Store'), 'junk', 'utf8')
+  await writeFile(join(wsDir, '.git', 'HEAD'), 'ref: refs/heads/main\n', 'utf8')
+  await writeFile(join(wsDir, 'node_modules', 'pkg', 'index.js'), 'module.exports = 1\n', 'utf8')
+  await writeFile(join(wsDir, '.venv', 'bin', 'python'), '#!/bin/sh\n', 'utf8')
+  await writeFile(join(wsDir, 'data', 'counts.csv'), 'gene,val\nZm1,10\n', 'utf8')
+  await writeFile(join(wsDir, 'data', 'nested', 'notes.md'), 'nested note', 'utf8')
+  await writeFile(join(outsideDir, 'secret.txt'), 'top secret', 'utf8')
+  await symlink(join(outsideDir, 'secret.txt'), join(wsDir, 'data', 'escape.txt'))
+  await symlink(outsideDir, join(wsDir, 'escape-dir'))
+
+  // Note: NO sessions service at all in ctx!
+  const handler = createMaterialsHandler({
+    workspaceRegistry: { get: id => (id === 'ws-1' ? { id: 'ws-1', path: wsDir } : undefined) },
+  })
+
+  const callGet = async (subpathWithQuery, headers = { host: 'localhost:3080' }) => {
+    const req = { method: 'GET', url: `/thoughtdag/api/materials${subpathWithQuery}`, headers }
+    const res = {
+      status: 0,
+      headers: {},
+      body: null,
+      writeHead(s, h) { this.status = s; this.headers = h },
+      end(b) { this.body = b ? JSON.parse(b) : null },
+    }
+    await handler(req, res)
+    return res
+  }
+
+  // Root tree skips .git, node_modules, .venv, .DS_Store, and escaping symlink dirs
+  const rootTree = await callGet('/tree?workspaceId=ws-1')
+  assert.equal(rootTree.status, 200)
+  assert.equal(rootTree.body.path, '')
+  assert.deepEqual(
+    rootTree.body.entries.map(e => ({ path: e.path, kind: e.kind })),
+    [
+      { path: 'data', kind: 'directory' },
+      { path: 'README.md', kind: 'file' },
+    ],
+  )
+
+  // Subdir tree skips escaping symlink files
+  const dataTree = await callGet('/tree?workspaceId=ws-1&path=data')
+  assert.equal(dataTree.status, 200)
+  assert.deepEqual(
+    dataTree.body.entries.map(e => ({ path: e.path, kind: e.kind })),
+    [
+      { path: 'data/nested', kind: 'directory' },
+      { path: 'data/counts.csv', kind: 'file' },
+    ],
+  )
+
+  // Recursive depth tree includes nested files and respects limit
+  const deepTree = await callGet('/tree?workspaceId=ws-1&path=data&depth=3&limit=2')
+  assert.equal(deepTree.status, 200)
+  assert.equal(deepTree.body.entries.length, 2)
+  assert.equal(deepTree.body.truncated, true)
+
+  // Search works without active session, skips ignored dirs & symlinks
+  const searchCounts = await callGet('/search?workspaceId=ws-1&q=counts')
+  assert.equal(searchCounts.status, 200)
+  assert.deepEqual(searchCounts.body.items.map(i => i.path), ['data/counts.csv'])
+
+  const searchIgnored = await callGet('/search?workspaceId=ws-1&q=index.js')
+  assert.equal(searchIgnored.status, 200)
+  assert.deepEqual(searchIgnored.body.items, [])
+
+  const searchEscape = await callGet('/search?workspaceId=ws-1&q=secret')
+  assert.equal(searchEscape.status, 200)
+  assert.deepEqual(searchEscape.body.items, [])
+
+  // Security rejections: traversal, control chars, escaping symlink dir
+  assert.equal((await callGet('/tree?workspaceId=ws-1&path=..%2Foutside')).status, 400)
+  assert.equal((await callGet('/tree?workspaceId=ws-1&path=data%00bad')).status, 400)
+  assert.equal((await callGet('/tree?workspaceId=ws-1&path=escape-dir')).status, 403)
+  assert.equal((await callGet('/search?workspaceId=ws-1&q=bad%00ctrl')).status, 400)
+})
+
+test('GET /workspace-bytes reads bounded binary slices with sha256/size headers and POST /stat probes paths safely', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-ws-bytes-'))
+  const wsDir = join(root, 'workspace')
+  const outsideDir = join(root, 'outside')
+  await mkdir(join(wsDir, 'papers'), { recursive: true })
+  await mkdir(outsideDir, { recursive: true })
+  t.after(async () => { await rm(root, { recursive: true, force: true }) })
+
+  const pdfBytes = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x0a, 0x00, 0xff, 0xfe])
+  await writeFile(join(wsDir, 'papers', 'study.pdf'), pdfBytes)
+  await writeFile(join(outsideDir, 'secret.pdf'), 'outside-secret')
+  await symlink(join(outsideDir, 'secret.pdf'), join(wsDir, 'papers', 'escape.pdf'))
+
+  const handler = createMaterialsHandler({
+    workspaceRegistry: { get: id => (id === 'ws-1' ? { id: 'ws-1', path: wsDir } : undefined) },
+  })
+
+  const callBytes = async (query, headers = { host: 'localhost:3080' }) => {
+    const req = { method: 'GET', url: `/thoughtdag/api/materials/workspace-bytes?${query}`, headers }
+    const res = {
+      status: 0,
+      headers: {},
+      raw: null,
+      writeHead(s, h) { this.status = s; this.headers = h },
+      end(b) { this.raw = Buffer.isBuffer(b) ? b : Buffer.from(b ?? '') },
+    }
+    await handler(req, res)
+    return res
+  }
+
+  // Full binary read
+  const full = await callBytes('workspaceId=ws-1&path=papers%2Fstudy.pdf')
+  assert.equal(full.status, 200)
+  assert.equal(full.headers['content-type'], 'application/octet-stream')
+  assert.equal(full.raw.equals(pdfBytes), true)
+  assert.equal(full.headers['x-phytory-size'], String(pdfBytes.length))
+  assert.equal(full.headers['x-phytory-truncated'], '0')
+  assert.match(full.headers['x-phytory-sha256'], /^[a-f0-9]{64}$/)
+
+  // Bounded slice read
+  const slice = await callBytes('workspaceId=ws-1&path=papers%2Fstudy.pdf&offset=4&length=5')
+  assert.equal(slice.status, 200)
+  assert.equal(slice.raw.equals(pdfBytes.subarray(4, 9)), true)
+  assert.equal(slice.headers['x-phytory-offset'], '4')
+  assert.equal(slice.headers['x-phytory-bytes-read'], '5')
+  assert.equal(slice.headers['x-phytory-truncated'], '1')
+
+  // Rejections on workspace-bytes
+  assert.equal((await callBytes('workspaceId=ws-1&path=..%2Foutside%2Fsecret.pdf')).status, 400)
+  assert.equal((await callBytes('workspaceId=ws-1&path=papers%2Fstudy%00.pdf')).status, 400)
+  assert.equal((await callBytes('workspaceId=ws-1&path=papers%2Fescape.pdf')).status, 403)
+  assert.equal((await callBytes('workspaceId=ws-1&path=papers%2Fmissing.pdf')).status, 404)
+
+  // POST /stat batch existence & fingerprint check
+  const callStat = async (body, headers = { host: 'localhost:3080', origin: 'http://localhost:3080' }) => {
+    const req = Readable.from([Buffer.from(JSON.stringify(body))])
+    req.method = 'POST'
+    req.url = '/thoughtdag/api/materials/stat'
+    req.headers = headers
+    const res = {
+      status: 0,
+      headers: {},
+      body: null,
+      writeHead(s, h) { this.status = s; this.headers = h },
+      end(b) { this.body = b ? JSON.parse(b) : null },
+    }
+    await handler(req, res)
+    return res
+  }
+
+  const statRes = await callStat({
+    workspaceId: 'ws-1',
+    paths: ['papers/study.pdf', 'papers', 'papers/gone.pdf'],
+  })
+  assert.equal(statRes.status, 200)
+  assert.equal(statRes.body.items.length, 3)
+  assert.equal(statRes.body.items[0].exists, true)
+  assert.equal(statRes.body.items[0].kind, 'file')
+  assert.equal(statRes.body.items[0].size, pdfBytes.length)
+  assert.equal(statRes.body.items[0].sha256, full.headers['x-phytory-sha256'])
+  assert.equal(statRes.body.items[1].exists, true)
+  assert.equal(statRes.body.items[1].kind, 'directory')
+  assert.equal(statRes.body.items[2].exists, false)
+
+  // Rejections on POST /stat
+  assert.equal((await callStat({ workspaceId: 'ws-1', paths: ['../outside/secret.pdf'] })).status, 400)
+  assert.equal((await callStat({ workspaceId: 'ws-1', paths: ['papers/bad\u0007.pdf'] })).status, 400)
+  assert.equal((await callStat({ workspaceId: 'ws-1', paths: ['papers/escape.pdf'] })).status, 403)
+})
+
+test('POST /imports writes content-hashed deduplicated copies under .phytory/runtime/imports/ and ensures .phytory/.gitignore ignores runtime/', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-ws-imports-'))
+  const wsDir = join(root, 'workspace')
+  const outsideDir = join(root, 'outside')
+  await mkdir(wsDir, { recursive: true })
+  await mkdir(outsideDir, { recursive: true })
+  t.after(async () => { await rm(root, { recursive: true, force: true }) })
+
+  const handler = createMaterialsHandler({
+    workspaceRegistry: { get: id => (id === 'ws-1' ? { id: 'ws-1', path: wsDir } : undefined) },
+  })
+
+  const callImportRaw = async (query, bytes, headers = { host: 'localhost:3080', origin: 'http://localhost:3080', 'content-type': 'application/octet-stream' }) => {
+    const req = Readable.from([bytes])
+    req.method = 'POST'
+    req.url = `/thoughtdag/api/materials/imports?${query}`
+    req.headers = headers
+    const res = {
+      status: 0,
+      headers: {},
+      body: null,
+      writeHead(s, h) { this.status = s; this.headers = h },
+      end(b) { this.body = b ? JSON.parse(b) : null },
+    }
+    await handler(req, res)
+    return res
+  }
+
+  // 1. First import creates .phytory/.gitignore with runtime/ and writes hashed file
+  const bytesV1 = Buffer.from('version 1 report payload', 'utf8')
+  const first = await callImportRaw('workspaceId=ws-1&filename=report.pdf', bytesV1)
+  assert.equal(first.status, 200)
+  assert.match(first.body.relativePath, /^\.phytory\/runtime\/imports\/report-[a-f0-9]{12}\.pdf$/)
+  assert.equal(first.body.deduplicated, false)
+  assert.equal((await readFile(join(wsDir, first.body.relativePath))).equals(bytesV1), true)
+
+  const gitignore = await readFile(join(wsDir, '.phytory', '.gitignore'), 'utf8')
+  assert.ok(gitignore.split(/\r?\n/).some(line => line.trim() === 'runtime/'), '.phytory/.gitignore must ignore runtime/')
+
+  // 2. Same filename + same content deduplicates without overwrite
+  const dup = await callImportRaw('workspaceId=ws-1&filename=report.pdf', bytesV1)
+  assert.equal(dup.status, 200)
+  assert.equal(dup.body.relativePath, first.body.relativePath)
+  assert.equal(dup.body.deduplicated, true)
+
+  // 3. Same filename + different content writes distinct hashed path, preserving v1
+  const bytesV2 = Buffer.from('version 2 updated payload', 'utf8')
+  const second = await callImportRaw('workspaceId=ws-1&filename=report.pdf', bytesV2)
+  assert.equal(second.status, 200)
+  assert.notEqual(second.body.relativePath, first.body.relativePath)
+  assert.equal((await readFile(join(wsDir, first.body.relativePath))).equals(bytesV1), true)
+  assert.equal((await readFile(join(wsDir, second.body.relativePath))).equals(bytesV2), true)
+
+  // 4. Existing .phytory/.gitignore without runtime/ gets runtime/ appended
+  await writeFile(join(wsDir, '.phytory', '.gitignore'), '*.tmp\n', 'utf8')
+  const afterAppend = await callImportRaw('workspaceId=ws-1&filename=notes.md', Buffer.from('# hi\n'))
+  assert.equal(afterAppend.status, 200)
+  const updatedGitignore = await readFile(join(wsDir, '.phytory', '.gitignore'), 'utf8')
+  assert.match(updatedGitignore, /\*\.tmp/)
+  assert.ok(updatedGitignore.split(/\r?\n/).some(line => line.trim() === 'runtime/'))
+
+  // 5. Folder bundle child import
+  const bundled = await callImportRaw('workspaceId=ws-1&filename=counts.csv&bundleDir=exp-abc123456789&relativePath=sub%2Fcounts.csv', Buffer.from('a,b\n1,2\n'))
+  assert.equal(bundled.status, 200)
+  assert.equal(bundled.body.relativePath, '.phytory/runtime/imports/exp-abc123456789/sub/counts.csv')
+
+  // 6. Reject path traversal, control chars, and symlink targets
+  assert.equal((await callImportRaw('workspaceId=ws-1&filename=..%2Fevil.pdf', bytesV1)).status, 400)
+  assert.equal((await callImportRaw('workspaceId=ws-1&filename=bad%00.pdf', bytesV1)).status, 400)
+  assert.equal((await callImportRaw('workspaceId=ws-1&filename=a.csv&bundleDir=..&relativePath=a.csv', bytesV1)).status, 400)
+  assert.equal((await callImportRaw('workspaceId=ws-1&filename=a.csv&bundleDir=ok-1&relativePath=..%2Fescape.csv', bytesV1)).status, 400)
+
+  // Symlinked .phytory/runtime/imports target rejected
+  await writeFile(join(outsideDir, 'owned.txt'), 'keep')
+  const symPayload = Buffer.from('symlink test payload')
+  const probe = await callImportRaw('workspaceId=ws-1&filename=probe-only.txt', symPayload)
+  const targetName = probe.body.filename.replace('probe-only', 'sym-target')
+  await symlink(join(outsideDir, 'owned.txt'), join(wsDir, '.phytory', 'runtime', 'imports', targetName))
+  assert.equal((await callImportRaw('workspaceId=ws-1&filename=sym-target.txt', symPayload)).status, 403)
+  assert.equal(await readFile(join(outsideDir, 'owned.txt'), 'utf8'), 'keep')
+})
+
+test('GET/PUT /source-cache manages sha256-keyed companion Markdown cache with stale detection and security checks', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-ws-cache-'))
+  const wsDir = join(root, 'workspace')
+  const outsideDir = join(root, 'outside')
+  await mkdir(join(wsDir, 'docs'), { recursive: true })
+  await mkdir(outsideDir, { recursive: true })
+  t.after(async () => { await rm(root, { recursive: true, force: true }) })
+
+  await writeFile(join(wsDir, 'docs', 'protocol.docx'), Buffer.from('fake-docx-v1'))
+  await writeFile(join(outsideDir, 'secret.docx'), Buffer.from('secret'))
+  await symlink(join(outsideDir, 'secret.docx'), join(wsDir, 'docs', 'escape.docx'))
+
+  const handler = createMaterialsHandler({
+    workspaceRegistry: { get: id => (id === 'ws-1' ? { id: 'ws-1', path: wsDir } : undefined) },
+  })
+
+  const callRoute = async (method, urlPath, body, headers = { host: 'localhost:3080', origin: 'http://localhost:3080' }) => {
+    const req = body !== undefined ? Readable.from([Buffer.from(JSON.stringify(body))]) : {}
+    req.method = method
+    req.url = `/thoughtdag/api/materials${urlPath}`
+    req.headers = headers
+    const res = {
+      status: 0,
+      headers: {},
+      body: null,
+      writeHead(s, h) { this.status = s; this.headers = h },
+      end(b) { this.body = b ? JSON.parse(b) : null },
+    }
+    await handler(req, res)
+    return res
+  }
+
+  // Get live sha256 via /stat
+  const stat1 = await callRoute('POST', '/stat', { workspaceId: 'ws-1', paths: ['docs/protocol.docx'] })
+  const sha1 = stat1.body.items[0].sha256
+  assert.match(sha1, /^[a-f0-9]{64}$/)
+
+  // Cache miss initially
+  const miss = await callRoute('GET', `/source-cache?workspaceId=ws-1&sha256=${sha1}&sourcePath=docs%2Fprotocol.docx`)
+  assert.equal(miss.status, 200)
+  assert.equal(miss.body.hit, false)
+  assert.equal(miss.body.stale, false)
+
+  // Write companion Markdown cache
+  const putRes = await callRoute('PUT', '/source-cache', {
+    workspaceId: 'ws-1',
+    sourceSha256: sha1,
+    sourcePath: 'docs/protocol.docx',
+    format: 'docx',
+    content: '# Protocol V1\n\nStep 1.\n',
+  })
+  assert.equal(putRes.status, 200)
+  assert.equal(putRes.body.relativePath, `.phytory/runtime/source-cache/${sha1}.md`)
+  const gitignore = await readFile(join(wsDir, '.phytory', '.gitignore'), 'utf8')
+  assert.ok(gitignore.split(/\r?\n/).some(line => line.trim() === 'runtime/'))
+
+  // Cache hit
+  const hit = await callRoute('GET', `/source-cache?workspaceId=ws-1&sha256=${sha1}&sourcePath=docs%2Fprotocol.docx`)
+  assert.equal(hit.status, 200)
+  assert.equal(hit.body.hit, true)
+  assert.equal(hit.body.stale, false)
+  assert.equal(hit.body.content, '# Protocol V1\n\nStep 1.\n')
+
+  // Source modified -> stale detected automatically
+  await writeFile(join(wsDir, 'docs', 'protocol.docx'), Buffer.from('fake-docx-v2-changed'))
+  const staleRes = await callRoute('GET', `/source-cache?workspaceId=ws-1&sha256=${sha1}&sourcePath=docs%2Fprotocol.docx`)
+  assert.equal(staleRes.status, 200)
+  assert.equal(staleRes.body.hit, false)
+  assert.equal(staleRes.body.stale, true)
+  assert.notEqual(staleRes.body.currentSha256, sha1)
+
+  // Rebuild cache for new sha256
+  const sha2 = staleRes.body.currentSha256
+  const rebuildRes = await callRoute('PUT', '/source-cache', {
+    workspaceId: 'ws-1',
+    sourceSha256: sha2,
+    sourcePath: 'docs/protocol.docx',
+    format: 'docx',
+    content: '# Protocol V2\n',
+  })
+  assert.equal(rebuildRes.status, 200)
+  const hit2 = await callRoute('GET', `/source-cache?workspaceId=ws-1&sourcePath=docs%2Fprotocol.docx`)
+  assert.equal(hit2.status, 200)
+  assert.equal(hit2.body.hit, true)
+  assert.equal(hit2.body.sha256, sha2)
+  assert.equal(hit2.body.content, '# Protocol V2\n')
+
+  // Security rejections: invalid sha256, traversal, control chars, escaping symlink sourcePath
+  assert.equal((await callRoute('GET', '/source-cache?workspaceId=ws-1&sha256=..%2Fevil')).status, 400)
+  assert.equal((await callRoute('GET', '/source-cache?workspaceId=ws-1&sourcePath=..%2Foutside%2Fsecret.docx')).status, 400)
+  assert.equal((await callRoute('GET', '/source-cache?workspaceId=ws-1&sourcePath=docs%2Fescape.docx')).status, 403)
+  assert.equal((await callRoute('PUT', '/source-cache', { workspaceId: 'ws-1', sourceSha256: 'bad', content: 'x' })).status, 400)
+})
+
+test('client.js researchMaterials exposes session-independent workspace tree, search, bytes, stat, import, and source-cache methods', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-client-materials-'))
+  const wsDir = join(root, 'workspace')
+  await mkdir(join(wsDir, 'data'), { recursive: true })
+  await writeFile(join(wsDir, 'data', 'counts.csv'), 'gene,val\nA,1\n', 'utf8')
+  t.after(async () => { await rm(root, { recursive: true, force: true }) })
+
+  const handler = createMaterialsHandler({
+    workspaceRegistry: { get: id => (id === 'ws-empty' ? { id: 'ws-empty', path: wsDir } : undefined) },
+  })
+
+  const mockFetch = async (url, init = {}) => {
+    const method = (init.method || 'GET').toUpperCase()
+    const bodyBuf = init.body === undefined
+      ? null
+      : Buffer.isBuffer(init.body)
+        ? init.body
+        : init.body instanceof Uint8Array
+          ? Buffer.from(init.body)
+          : init.body instanceof ArrayBuffer
+            ? Buffer.from(init.body)
+            : Buffer.from(String(init.body), 'utf8')
+    const req = bodyBuf ? Readable.from([bodyBuf]) : {}
+    req.method = method
+    req.url = String(url)
+    req.headers = {
+      host: 'localhost:3080',
+      ...(method !== 'GET' ? { origin: 'http://localhost:3080' } : {}),
+      ...Object.fromEntries(Object.entries(init.headers || {}).map(([k, v]) => [k.toLowerCase(), v])),
+    }
+    const res = {
+      status: 0,
+      headers: {},
+      raw: Buffer.alloc(0),
+      writeHead(s, h) {
+        this.status = s
+        this.headers = Object.fromEntries(Object.entries(h || {}).map(([k, v]) => [k.toLowerCase(), String(v)]))
+      },
+      end(b) {
+        this.raw = b ? (Buffer.isBuffer(b) ? b : Buffer.from(b)) : Buffer.alloc(0)
+      },
+    }
+    await handler(req, res)
+    return {
+      ok: res.status >= 200 && res.status < 300,
+      status: res.status,
+      headers: { get: name => res.headers[String(name).toLowerCase()] ?? null },
+      async json() { return JSON.parse(res.raw.toString('utf8')) },
+      async arrayBuffer() { return res.raw.buffer.slice(res.raw.byteOffset, res.raw.byteOffset + res.raw.byteLength) },
+    }
+  }
+
+  const cleanups = []
+  const ctx = {
+    sessions: { list: { getSnapshot: () => ({ byId: {} }) }, retain: () => ({ ready: Promise.resolve({}), release() {} }) },
+    workspaces: {
+      list: {
+        getSnapshot: () => ({
+          phase: 'ready',
+          state: 'ready',
+          items: [{ workspaceId: 'ws-empty', title: '无会话工作区', path: wsDir, sessionIds: [] }],
+        }),
+      },
+    },
+    uiSession: { sessionStatus: { getSnapshot: () => new Map(), subscribe: () => () => {} } },
+    slots: { inject() {}, register: () => () => {} },
+    layout: {},
+    locale: { register: () => () => {}, bind: () => key => key },
+    effect(fn) { cleanups.push(fn()) },
+  }
+  let plugin
+  const window = { __ModuleLoader__: { load(spec) { plugin = spec.factory(() => ({ createElement() {} })) } }, setTimeout() {} }
+  new Script(source, { importModuleDynamically: () => new Promise(() => {}) }).runInNewContext({
+    window,
+    Uint8Array,
+    ArrayBuffer,
+    AbortSignal,
+    console: { warn() {}, info() {}, error() {} },
+    performance: { now: () => 0 },
+    localStorage: { getItem: () => null },
+    location: { search: '?tdPanel=off' },
+    URLSearchParams,
+    URL,
+    document: { head: { querySelector: () => ({ textContent: '' }), querySelectorAll: () => [] } },
+    fetch: mockFetch,
+  })
+  plugin.apply(ctx)
+  t.after(() => { for (const cleanup of cleanups.reverse()) cleanup?.() })
+
+  const rmApi = window.__dshThoughtDagHost.researchMaterials
+
+  // Tree & search work with zero active dsh sessions
+  const tree = JSON.parse(JSON.stringify(await rmApi.listWorkspaceTree('ws-empty', { path: '' })))
+  assert.equal(tree.ok, true)
+  assert.deepEqual(tree.entries.map(e => e.path), ['data'])
+
+  const search = JSON.parse(JSON.stringify(await rmApi.searchWorkspaceFiles('ws-empty', 'counts')))
+  assert.equal(search.ok, true)
+  assert.deepEqual(search.items.map(i => i.path), ['data/counts.csv'])
+
+  // findWorkspaceMatches also succeeds without active session when fetch is available
+  const matched = JSON.parse(JSON.stringify(await rmApi.findWorkspaceMatches('ws-empty', 'counts.csv', false)))
+  assert.deepEqual(matched, { status: 'matched', workspacePath: 'data/counts.csv', candidates: ['data/counts.csv'] })
+
+  // Binary slice read
+  const bytesRes = await rmApi.readWorkspaceBytes({ workspaceId: 'ws-empty', path: 'data/counts.csv', offset: 0, length: 4 })
+  assert.equal(bytesRes.ok, true)
+  assert.equal(Buffer.from(bytesRes.bytes).toString('utf8'), 'gene')
+  assert.equal(bytesRes.truncated, true)
+  assert.match(bytesRes.sha256, /^[a-f0-9]{64}$/)
+
+  // Batch stat
+  const statRes = JSON.parse(JSON.stringify(await rmApi.statWorkspacePaths('ws-empty', ['data/counts.csv', 'missing.csv'])))
+  assert.equal(statRes.ok, true)
+  assert.equal(statRes.items[0].exists, true)
+  assert.equal(statRes.items[1].exists, false)
+
+  // External import
+  const impRes = JSON.parse(JSON.stringify(await rmApi.importExternalFile({
+    workspaceId: 'ws-empty',
+    filename: 'ext.txt',
+    bytes: new Uint8Array(Buffer.from('external content')),
+  })))
+  assert.equal(impRes.ok, true)
+  assert.match(impRes.relativePath, /^\.phytory\/runtime\/imports\/ext-[a-f0-9]{12}\.txt$/)
+
+  // Source cache round-trip
+  const putCache = JSON.parse(JSON.stringify(await rmApi.writeSourceCache({
+    workspaceId: 'ws-empty',
+    sourceSha256: bytesRes.sha256,
+    sourcePath: 'data/counts.csv',
+    content: '# Cache\n',
+  })))
+  assert.equal(putCache.ok, true)
+  const getCache = JSON.parse(JSON.stringify(await rmApi.readSourceCache({
+    workspaceId: 'ws-empty',
+    sha256: bytesRes.sha256,
+    sourcePath: 'data/counts.csv',
+  })))
+  assert.equal(getCache.ok, true)
+  assert.equal(getCache.hit, true)
+  assert.equal(getCache.content, '# Cache\n')
+})
+
+test('GET /source-cache treats >64 MB sourcePath files as stale/unverifiable instead of silently returning cached content', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-oversized-cache-'))
+  const wsDir = join(root, 'workspace')
+  await mkdir(join(wsDir, 'docs'), { recursive: true })
+  t.after(async () => { await rm(root, { recursive: true, force: true }) })
+
+  // Create a sparse file > 64 MB (MAX_HASH_FILE_BYTES = 64 * 1024 * 1024)
+  const bigPath = join(wsDir, 'docs', 'huge.docx')
+  await writeFile(bigPath, Buffer.from('seed'))
+  await truncate(bigPath, 64 * 1024 * 1024 + 1)
+
+  const cachedSha = 'a'.repeat(64)
+  const handler = createMaterialsHandler({
+    workspaceRegistry: { get: id => (id === 'ws-big' ? { id: 'ws-big', path: wsDir } : undefined) },
+  })
+
+  const callJson = async (method, subpathWithQuery, body) => {
+    const raw = body !== undefined ? Buffer.from(JSON.stringify(body), 'utf8') : null
+    const req = {
+      method,
+      url: `/thoughtdag/api/materials${subpathWithQuery}`,
+      headers: {
+        host: 'localhost:3080',
+        ...(method !== 'GET' ? { origin: 'http://localhost:3080', 'content-type': 'application/json' } : {}),
+      },
+      ...(raw ? { async *[Symbol.asyncIterator]() { yield raw } } : {}),
+    }
+    const res = {
+      status: 0,
+      headers: {},
+      body: null,
+      writeHead(s, h) { this.status = s; this.headers = h },
+      end(b) { this.body = b ? JSON.parse(b) : null },
+    }
+    await handler(req, res)
+    return res
+  }
+
+  // Seed a source-cache entry under cachedSha
+  const putRes = await callJson('PUT', '/source-cache', {
+    workspaceId: 'ws-big',
+    sourceSha256: cachedSha,
+    content: '# Stale Cached Markdown\n',
+    format: 'docx',
+  })
+  assert.equal(putRes.status, 200)
+
+  // With sourcePath pointing to >64 MB file, hash cannot be verified: MUST return stale: true, hit: false
+  const getWithSha = await callJson(
+    'GET',
+    `/source-cache?workspaceId=ws-big&sha256=${cachedSha}&sourcePath=docs%2Fhuge.docx`,
+  )
+  assert.equal(getWithSha.status, 200)
+  assert.equal(getWithSha.body.hit, false)
+  assert.equal(getWithSha.body.stale, true)
+  assert.equal(getWithSha.body.reason, 'source_too_large_to_hash')
+  assert.equal(getWithSha.body.expectedSha256, cachedSha)
+
+  // Also without sha256 param, >64 MB sourcePath returns stale: true, hit: false
+  const getOnlyPath = await callJson(
+    'GET',
+    '/source-cache?workspaceId=ws-big&sourcePath=docs%2Fhuge.docx',
+  )
+  assert.equal(getOnlyPath.status, 200)
+  assert.equal(getOnlyPath.body.hit, false)
+  assert.equal(getOnlyPath.body.stale, true)
+  assert.equal(getOnlyPath.body.reason, 'source_too_large_to_hash')
+
+  // /workspace-read rejects unknown and duplicate query parameters via shared validateQueryParams
+  assert.equal((await callJson('GET', '/workspace-read?workspaceId=ws-big&path=docs%2Fhuge.docx&extra=1')).status, 400)
+  assert.equal((await callJson('GET', '/workspace-read?workspaceId=ws-big&workspaceId=ws-big&path=docs%2Fhuge.docx')).status, 400)
+
+  // /imports deduplicates repeated identical payloads for both single-file and bundleDir imports
+  const payload = Buffer.from('dedup-content-bytes').toString('base64')
+  const imp1 = await callJson('POST', '/imports', { workspaceId: 'ws-big', filename: 'note.txt', contentBase64: payload })
+  assert.equal(imp1.status, 200)
+  assert.equal(imp1.body.deduplicated, false)
+  const imp2 = await callJson('POST', '/imports', { workspaceId: 'ws-big', filename: 'note.txt', contentBase64: payload })
+  assert.equal(imp2.status, 200)
+  assert.equal(imp2.body.deduplicated, true)
+
+  const b1 = await callJson('POST', '/imports', {
+    workspaceId: 'ws-big',
+    filename: 'a.txt',
+    bundleDir: 'bundle-1234',
+    relativePath: 'sub/a.txt',
+    contentBase64: payload,
+  })
+  assert.equal(b1.status, 200)
+  assert.equal(b1.body.deduplicated, false)
+  const b2 = await callJson('POST', '/imports', {
+    workspaceId: 'ws-big',
+    filename: 'a.txt',
+    bundleDir: 'bundle-1234',
+    relativePath: 'sub/a.txt',
+    contentBase64: payload,
+  })
+  assert.equal(b2.status, 200)
+  assert.equal(b2.body.deduplicated, true)
 })

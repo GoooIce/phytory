@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { GUIDED_TUTORIAL_STEPS, buildGuidedTutorialGraph } from './lib/guided-tutorial.ts';
+import type { SourceHighlightTarget, SourceReaderCardMemory } from './lib/materials/types.ts';
 import type { ResearchLocatorNavigation } from './lib/research-evidence-locator.ts';
 import type { VerificationVisit } from './lib/verification-sources.ts';
 import { assignUnassignedChatDraft, chatDraftKey, queueChatHandoff } from './lib/chat-drafts.ts';
@@ -202,6 +203,15 @@ export interface PdfHighlightTarget {
   image?: string;
 }
 
+export type SourceReaderMode = 'drawer' | 'fullscreen';
+
+export interface SourceReaderSessionState {
+  nodeId: string;
+  mode: SourceReaderMode;
+  highlight: SourceHighlightTarget | null;
+  nonce: number;
+}
+
 export interface FocusRequest {
   id: string;
   nonce: number;
@@ -211,6 +221,7 @@ export interface FocusRequest {
   researchLocator?: ResearchLocatorNavigation;
   verificationVisit?: VerificationVisit;
   pdfHighlight?: PdfHighlightTarget;
+  sourceHighlight?: SourceHighlightTarget;
 }
 
 export const DEFAULT_TOAST_DURATION_MS = 3_200;
@@ -314,6 +325,12 @@ export interface WorkbenchState {
   /** Monotonic marker so a focus request survives a route remount without
    *  firing again, and a new request always gets a higher nonce. */
   focusHandledNonce: number;
+  /** Single-instance Source Reader state (outside React Flow node tree, ADR-0011). */
+  sourceReader: SourceReaderSessionState | null;
+  /** Per-card Source Reader state memory (page, activeSheet, entryId, scrollTop, viewMode). */
+  sourceReaderMemory: Record<string, SourceReaderCardMemory>;
+  /** Target Reference Source node ID for the Workspace Path Relocate modal dialog. */
+  relocateSourceNodeId: string | null;
   /** Per-session answer probe: how many turns the session log holds and how
    *  many are already on the canvas. A delivered draft reads this to tell
    *  "waiting for dsh" apart from "answered, not imported". */
@@ -381,8 +398,26 @@ export interface WorkbenchState {
   clearSelection: () => void;
   setViewport: (viewport: WorkbenchViewport) => void;
   requestFit: () => void;
-  focusNode: (id: string, options?: { savedEvidence?: boolean; draftInput?: boolean; researchLocator?: ResearchLocatorNavigation; verificationVisit?: VerificationVisit; pdfHighlight?: PdfHighlightTarget }) => void;
+  focusNode: (id: string, options?: { savedEvidence?: boolean; draftInput?: boolean; researchLocator?: ResearchLocatorNavigation; verificationVisit?: VerificationVisit; pdfHighlight?: PdfHighlightTarget; sourceHighlight?: SourceHighlightTarget }) => void;
   markFocusHandled: (nonce: number) => void;
+  openSourceReader: (
+    nodeId: string,
+    options?: {
+      mode?: SourceReaderMode;
+      entryId?: string | null;
+      highlight?: SourceHighlightTarget | null;
+    },
+  ) => void;
+  closeSourceReader: () => void;
+  setSourceReaderMode: (mode: SourceReaderMode) => void;
+  clearSourceReaderHighlight: () => void;
+  rememberSourceReaderState: (
+    nodeId: string,
+    patch: Partial<SourceReaderCardMemory>,
+    persistToNode?: boolean,
+  ) => void;
+  openSourceRelocateDialog: (nodeId: string) => void;
+  closeSourceRelocateDialog: () => void;
   openMenu: (kind: 'node', x: number, y: number, nodeId: string) => void;
   closeMenu: () => void;
 
@@ -391,6 +426,7 @@ export interface WorkbenchState {
   resizeNode: (id: string, width: number, height: number) => void;
   toggleCollapse: (id: string) => void;
   setArchived: (ids: string[], archived: boolean) => void;
+  setNodeRejectedExploration: (id: string, rejected: boolean, reason?: string) => void;
   updateNodeData: (id: string, patch: Partial<WorkbenchNodeData>, record?: boolean) => void;
   setNodeKind: (id: string, kind: WorkbenchNodeData['kind']) => void;
   deleteNodes: (ids: string[]) => void;
@@ -524,7 +560,14 @@ function nextFocusNonce(state: {
 function lineageEdgesFor(nodes: WorkbenchNode[], edges: WorkbenchEdge[]): WorkbenchEdge[] {
   const existing = new Set(edges
     .filter((edge) => edge.data.isEvidenceLineage === true)
-    .map((edge) => `${edge.source}->${edge.target}`));
+    .flatMap((edge) => {
+      const keys = [`${edge.source}->${edge.target}`];
+      if (typeof edge.data.supersedesNodeId === 'string' && edge.data.supersedesNodeId !== '') {
+        const replacement = edge.source === edge.data.supersedesNodeId ? edge.target : edge.source;
+        keys.push(`${replacement}->${edge.data.supersedesNodeId}`);
+      }
+      return keys;
+    }));
   const additions: WorkbenchEdge[] = [];
   for (const node of nodes) {
     if (typeof node.data.replayOf !== 'string' || node.data.replayOf === '') continue;
@@ -571,6 +614,8 @@ function removeNodes(state: WorkbenchState, targets: Set<string>, snapshotOverri
     selectedEdgeId: state.selectedEdgeId !== null && edges.some(edge => edge.id === state.selectedEdgeId) ? state.selectedEdgeId : null,
     revision: state.revision + 1, dirty: true,
     menu: state.menu !== null && targets.has(state.menu.nodeId) ? null : state.menu,
+    sourceReader: state.sourceReader !== null && targets.has(state.sourceReader.nodeId) ? null : state.sourceReader,
+    relocateSourceNodeId: state.relocateSourceNodeId !== null && targets.has(state.relocateSourceNodeId) ? null : state.relocateSourceNodeId,
   };
 }
 
@@ -631,6 +676,9 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   fitRequest: 0,
   focusRequest: null,
   focusHandledNonce: 0,
+  sourceReader: null,
+  sourceReaderMemory: {},
+  relocateSourceNodeId: null,
   sessionProbe: {},
   menu: null,
   canvasLens: 'frontier',
@@ -1165,7 +1213,52 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   },
   requestFit: () => set((state) => ({ fitRequest: state.fitRequest + 1 })),
   focusNode: (id, options) => set((state) => {
-    if (!state.nodes.some((node) => node.id === id)) return {};
+    const targetNode = state.nodes.find((node) => node.id === id);
+    if (!targetNode) return {};
+    const derivedHighlight: SourceHighlightTarget | null = options?.sourceHighlight
+      ? options.sourceHighlight
+      : options?.pdfHighlight
+        ? {
+            ...(options.pdfHighlight.entryId ? { entryId: options.pdfHighlight.entryId } : {}),
+            sourceKind: 'pdf',
+            filename: options.pdfHighlight.filename,
+            fileVersion: options.pdfHighlight.fileVersion,
+            image: options.pdfHighlight.image,
+            anchor: {
+              page: options.pdfHighlight.page,
+              ...(options.pdfHighlight.rects ? { rects: options.pdfHighlight.rects } : {}),
+            },
+          }
+        : null;
+    const nextReaderPatch: Partial<WorkbenchState> = derivedHighlight && targetNode.data.kind === 'file'
+      ? (() => {
+          const nextNonce = (state.sourceReader?.nonce ?? 0) + 1;
+          const prevMem = state.sourceReaderMemory[id] ?? {};
+          const entryKey = derivedHighlight.entryId ?? '__root__';
+          const nextMem: SourceReaderCardMemory = {
+            ...prevMem,
+            ...(derivedHighlight.entryId !== undefined ? { entryId: derivedHighlight.entryId } : {}),
+            ...(typeof derivedHighlight.anchor.page === 'number'
+              ? {
+                  page: derivedHighlight.anchor.page,
+                  pages: { ...(prevMem.pages ?? {}), [entryKey]: derivedHighlight.anchor.page },
+                }
+              : {}),
+          };
+          return {
+            sourceReader: {
+              nodeId: id,
+              mode: state.sourceReader?.mode === 'fullscreen' ? 'fullscreen' : 'drawer',
+              highlight: { ...derivedHighlight, nonce: nextNonce },
+              nonce: nextNonce,
+            },
+            sourceReaderMemory: {
+              ...state.sourceReaderMemory,
+              [id]: nextMem,
+            },
+          };
+        })()
+      : {};
     return {
       selectedIds: [id],
       selectedId: id,
@@ -1174,12 +1267,116 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
         ...(options?.draftInput ? { draftInput: true } : {}),
         ...(options?.researchLocator ? { researchLocator: options.researchLocator } : {}),
         ...(options?.verificationVisit ? { verificationVisit: options.verificationVisit } : {}),
-        ...(options?.pdfHighlight ? { pdfHighlight: options.pdfHighlight } : {}) },
+        ...(options?.pdfHighlight ? { pdfHighlight: options.pdfHighlight } : {}),
+        ...(derivedHighlight ? { sourceHighlight: derivedHighlight } : {}) },
+      ...nextReaderPatch,
     };
   }),
   markFocusHandled: (nonce) => set((state) => (
     nonce > state.focusHandledNonce ? { focusHandledNonce: nonce } : {}
   )),
+  openSourceReader: (nodeId, options) => set((state) => {
+    const targetNode = state.nodes.find((node) => node.id === nodeId && !node.data.archived);
+    if (!targetNode || targetNode.data.kind !== 'file') return {};
+    const nextNonce = (state.sourceReader?.nonce ?? 0) + 1;
+    const mode: SourceReaderMode = options?.mode ?? (state.sourceReader?.mode === 'fullscreen' ? 'fullscreen' : 'drawer');
+    const highlight = options?.highlight
+      ? { ...options.highlight, nonce: nextNonce }
+      : null;
+    const prevMem = state.sourceReaderMemory[nodeId] ?? {};
+    const seededFromNode: SourceReaderCardMemory = {
+      ...(targetNode.data.reader?.entryId !== undefined ? { entryId: targetNode.data.reader.entryId } : {}),
+      ...(targetNode.data.reader?.pages ? { pages: { ...targetNode.data.reader.pages } } : {}),
+      ...(targetNode.data.reader?.activeSheet !== undefined ? { activeSheet: targetNode.data.reader.activeSheet } : {}),
+      ...(typeof targetNode.data.reader?.scrollTop === 'number' ? { scrollTop: targetNode.data.reader.scrollTop } : {}),
+    };
+    const mergedPages = {
+      ...(seededFromNode.pages ?? {}),
+      ...(prevMem.pages ?? {}),
+    };
+    const entryId = options?.entryId !== undefined
+      ? options.entryId
+      : (highlight?.entryId !== undefined ? highlight.entryId : (prevMem.entryId !== undefined ? prevMem.entryId : seededFromNode.entryId));
+    if (highlight && typeof highlight.anchor.page === 'number') {
+      mergedPages[entryId ?? '__root__'] = highlight.anchor.page;
+    }
+    const nextMem: SourceReaderCardMemory = {
+      ...seededFromNode,
+      ...prevMem,
+      ...(entryId !== undefined ? { entryId } : {}),
+      ...(Object.keys(mergedPages).length > 0 ? { pages: mergedPages } : {}),
+      ...(highlight && typeof highlight.anchor.page === 'number' ? { page: highlight.anchor.page } : {}),
+    };
+    return {
+      selectedIds: [nodeId],
+      selectedId: nodeId,
+      selectedEdgeId: null,
+      sourceReader: {
+        nodeId,
+        mode,
+        highlight,
+        nonce: nextNonce,
+      },
+      sourceReaderMemory: {
+        ...state.sourceReaderMemory,
+        [nodeId]: nextMem,
+      },
+    };
+  }),
+  closeSourceReader: () => set((state) => (
+    state.sourceReader === null ? {} : { sourceReader: null }
+  )),
+  setSourceReaderMode: (mode) => set((state) => {
+    if (state.sourceReader === null || state.sourceReader.mode === mode) return {};
+    return { sourceReader: { ...state.sourceReader, mode } };
+  }),
+  clearSourceReaderHighlight: () => set((state) => {
+    if (state.sourceReader === null || state.sourceReader.highlight === null) return {};
+    return { sourceReader: { ...state.sourceReader, highlight: null } };
+  }),
+  openSourceRelocateDialog: (nodeId) => set((state) => {
+    const target = state.nodes.find((node) => node.id === nodeId && !node.data.archived && node.data.kind === 'file');
+    if (!target) return {};
+    return { relocateSourceNodeId: nodeId };
+  }),
+  closeSourceRelocateDialog: () => set((state) => (
+    state.relocateSourceNodeId === null ? {} : { relocateSourceNodeId: null }
+  )),
+  rememberSourceReaderState: (nodeId, patch, persistToNode = false) => set((state) => {
+    const prevMem = state.sourceReaderMemory[nodeId] ?? {};
+    const nextPages = patch.pages
+      ? { ...(prevMem.pages ?? {}), ...patch.pages }
+      : prevMem.pages;
+    const nextMem: SourceReaderCardMemory = {
+      ...prevMem,
+      ...patch,
+      ...(nextPages ? { pages: nextPages } : {}),
+    };
+    const nextMemoryMap = {
+      ...state.sourceReaderMemory,
+      [nodeId]: nextMem,
+    };
+    if (!persistToNode || state.readOnly) {
+      return { sourceReaderMemory: nextMemoryMap };
+    }
+    const target = state.nodes.find((node) => node.id === nodeId);
+    if (!target || target.data.kind !== 'file') {
+      return { sourceReaderMemory: nextMemoryMap };
+    }
+    const nextReader = {
+      ...(target.data.reader ?? {}),
+      ...(nextMem.entryId !== undefined ? { entryId: nextMem.entryId } : {}),
+      ...(nextMem.pages ? { pages: { ...(target.data.reader?.pages ?? {}), ...nextMem.pages } } : {}),
+      ...(nextMem.activeSheet !== undefined ? { activeSheet: nextMem.activeSheet } : {}),
+      ...(typeof nextMem.scrollTop === 'number' ? { scrollTop: Math.max(0, Math.round(nextMem.scrollTop)) } : {}),
+    };
+    return {
+      sourceReaderMemory: nextMemoryMap,
+      nodes: state.nodes.map((node) => (
+        node.id === nodeId ? { ...node, data: { ...node.data, reader: nextReader } } : node
+      )),
+    };
+  }),
   openMenu: (kind, x, y, nodeId) => set({ menu: { kind, x, y, nodeId } }),
   closeMenu: () => set({ menu: null }),
 
@@ -1245,6 +1442,50 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
       nodes: state.nodes.map((node) => targets.has(node.id)
         ? { ...node, data: { ...node.data, archived } }
         : node),
+      revision: state.revision + 1,
+      dirty: true,
+      ...(archived && state.sourceReader && targets.has(state.sourceReader.nodeId) ? { sourceReader: null } : {}),
+    });
+  },
+  setNodeRejectedExploration: (id, rejected, reason) => {
+    const state = get();
+    if (state.readOnly || state.switchingProject) return;
+    const target = state.nodes.find((node) => node.id === id);
+    if (
+      !target
+      || target.data.kind !== 'thought'
+      || target.data.archived
+      || target.data.workItemProjection
+      || target.data.canvasResearchView !== undefined
+    ) {
+      return;
+    }
+    const trimmedReason = typeof reason === 'string' && reason.trim() !== '' ? reason.trim() : undefined;
+    const nextRejected = rejected
+      ? {
+          rejectedAt: target.data.rejectedExploration?.rejectedAt ?? new Date().toISOString(),
+          ...(trimmedReason !== undefined ? { reason: trimmedReason } : {}),
+        }
+      : undefined;
+    const prevRejected = target.data.rejectedExploration;
+    if (
+      prevRejected?.rejectedAt === nextRejected?.rejectedAt
+      && prevRejected?.reason === nextRejected?.reason
+    ) {
+      return;
+    }
+    set({
+      history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
+      nodes: state.nodes.map((node) => {
+        if (node.id !== id) return node;
+        const nextData = { ...node.data, modifiedAt: new Date().toISOString() };
+        if (nextRejected) {
+          nextData.rejectedExploration = nextRejected;
+        } else {
+          delete nextData.rejectedExploration;
+        }
+        return { ...node, data: nextData };
+      }),
       revision: state.revision + 1,
       dirty: true,
     });
@@ -1608,7 +1849,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
       id: outgoingId(),
       source,
       target,
-      data: { createdAt: new Date().toISOString() },
+      data: { createdAt: new Date().toISOString(), contextPassMode: 'output-citation' },
     };
     set({
       history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
@@ -2240,6 +2481,8 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
           fitRequest: get().fitRequest + (view?.restoredViewport ? 0 : 1),
           menu: null,
           focusRequest: null,
+          sourceReader: null,
+          sourceReaderMemory: {},
           switchingProject: false,
         });
         return true;
@@ -2632,6 +2875,8 @@ function installGraph(loaded: Awaited<ReturnType<typeof loadWorkbenchGraph>>, pa
     revision: 0,
     menu: null,
     focusRequest: null,
+    sourceReader: null,
+    sourceReaderMemory: {},
   });
 }
 

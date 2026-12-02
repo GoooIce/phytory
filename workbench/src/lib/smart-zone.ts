@@ -139,7 +139,7 @@ export function smartZoneHeaderLabel(
   return {
     status: 'over',
     label: `上下文 ${compact} · 超区`,
-    title: `已超出清晰工作区（约 ${compact} tokens，${pct}%）；阶段中途不会强行压缩，请在阶段边界优先使用 Fresh 或 /handoff。`,
+    title: `已超出清晰工作区（约 ${compact} tokens，${pct}%）；绝不会静默切断或自动压缩，建议切至「输出引用」或使用 /handoff 交接。`,
   };
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import { useWorkbench } from '../store.ts';
 import { InspectorPanel } from '../evidence/InspectorPanel.tsx';
 import { CanvasExecutionPanel } from './CanvasExecutionPanel.tsx';
@@ -18,7 +18,9 @@ import { LiteratureAuditList, PeerReviewChecklistList } from '../academic/Academ
 import { ArtifactPathChips } from '../academic/ArtifactPathChips.tsx';
 import { DraftPerspectiveForkBar } from '../academic/DraftPerspectiveForkBar.tsx';
 import { RevisionInvarianceBanner } from '../academic/RevisionInvarianceBanner.tsx';
-import { SafeMarkdownView } from './materials/SafeMarkdownView.tsx';
+import { SafeMarkdownView, type MarkdownCitationContext } from './materials/SafeMarkdownView.tsx';
+import { navigateInlineCitation } from './InlineCitationText.tsx';
+import { collectCarriedSessionAncestors } from '../lib/inline-citations.ts';
 import { filterStandaloneAcademicArtifacts } from '../lib/academic/contracts.ts';
 import { openDshSession } from '../lib/host-bridge.ts';
 import {
@@ -30,7 +32,12 @@ import {
   syncDshTurnFromSession,
 } from '../lib/dsh-canvas-session.ts';
 import { useCanvasExecutions, executionKey } from '../lib/canvas-execution.ts';
-import type { WorkbenchNode } from '../lib/model.ts';
+import type { RejectedExplorationState, WorkbenchNode } from '../lib/model.ts';
+import {
+  isCompletedThoughtNode,
+  openComparativeReplayDraft,
+  setNodeRejectedExploration,
+} from '../lib/comparative-replay.ts';
 import { PhytoryRouterCard } from './PhytoryRouterCard.tsx';
 import { SessionQaDrawerHistory } from './InlineSessionQaCard.tsx';
 import { SmartZoneBadge } from './SmartZoneBadge.tsx';
@@ -45,6 +52,9 @@ import { workItemNodeId } from '../lib/phytory-projection.ts';
 import { createProvenanceEdge } from '../lib/phytory-writeback.ts';
 import { createPhytoryDiagnosticLoop } from '../lib/phytory-diagnostics-client.ts';
 import { usePhytoryCollabUi } from '../lib/phytory-collab-ui-store.ts';
+import { TurnProvenancePanel } from './TurnProvenancePanel.tsx';
+import { useNodePremiseDrift } from './CanvasSemanticContexts.tsx';
+import type { NodePremiseDriftReport } from '../lib/premise-drift.ts';
 
 export type RightDrawerTab = 'content' | 'qa' | 'delivery' | 'charts' | 'literature' | 'review' | 'evidence' | 'execution';
 
@@ -76,6 +86,7 @@ function resolveDrawerTab(
 export function CanvasRightDrawer({
   node,
   initialTab = 'content',
+  focusSection,
   width = 380,
   onWidthChange,
   onToggleExpand,
@@ -84,6 +95,7 @@ export function CanvasRightDrawer({
 }: {
   node: WorkbenchNode;
   initialTab?: RightDrawerTab;
+  focusSection?: 'premise-drift';
   width?: number;
   onWidthChange?: (width: number) => void;
   onToggleExpand?: () => void;
@@ -92,8 +104,10 @@ export function CanvasRightDrawer({
 }) {
   const expanded = width >= 560;
   const [resizing, setResizing] = useState(false);
+  const driftSectionRef = useRef<HTMLElement>(null);
   const projectId = useWorkbench(state => state.projectId);
   const nodes = useWorkbench(state => state.nodes);
+  const edges = useWorkbench(state => state.edges);
   const readOnly = useWorkbench(state => state.readOnly);
   const notify = useWorkbench(state => state.notify);
   const focusNode = useWorkbench(state => state.focusNode);
@@ -107,6 +121,35 @@ export function CanvasRightDrawer({
     () => getRunningTurnTrail(node.id),
     () => [],
   );
+  const isThoughtDetailNode = node.data.kind === 'thought' && !node.data.workItemProjection && node.data.canvasResearchView === undefined;
+  const requestAnchorNode = useMemo(
+    () => (node.data.canvasAnswer?.requestNodeId
+      ? nodes.find(item => item.id === node.data.canvasAnswer?.requestNodeId)
+      : undefined),
+    [node.data.canvasAnswer?.requestNodeId, nodes],
+  );
+  const effectiveProvenance = node.data.turnProvenance ?? requestAnchorNode?.data.turnProvenance;
+  const effectiveToolReadReceipt = node.data.toolReadReceipt ?? requestAnchorNode?.data.toolReadReceipt;
+  const carriedAncestors = useMemo(
+    () => (isThoughtDetailNode ? collectCarriedSessionAncestors(node.id, nodes, edges) : { receipts: [], provenances: [] }),
+    [isThoughtDetailNode, node.id, nodes, edges],
+  );
+  const answerCitationContext = useMemo<MarkdownCitationContext | undefined>(() => {
+    if (!isThoughtDetailNode) return undefined;
+    const isStreaming = node.data.dshTurnState === 'running' || node.data.dshTurnState === 'waiting';
+    return {
+      provenance: effectiveProvenance,
+      toolReadReceipt: effectiveToolReadReceipt,
+      carriedAncestorReceipts: carriedAncestors.receipts,
+      carriedAncestorProvenances: carriedAncestors.provenances,
+      nodes,
+      isStreaming,
+      onSelectCitation: (citation) => {
+        navigateInlineCitation(citation, { notify, provenance: effectiveProvenance });
+      },
+    };
+  }, [isThoughtDetailNode, node.data.dshTurnState, effectiveProvenance, effectiveToolReadReceipt, carriedAncestors, nodes, notify]);
+
   const liveQaState = useSyncExternalStore(
     subscribeLiveSessionQaState,
     () => getLiveSessionQaState(node.id),
@@ -130,6 +173,7 @@ export function CanvasRightDrawer({
   const hasEvidence = Boolean(node.data.record || node.data.validationRecord);
   const hasExecution = Boolean((node.data.questionDraft && !isNativeDshNode) || node.data.canvasExecution);
   const standaloneArtifacts = useMemo(() => filterStandaloneAcademicArtifacts(node.data), [node.data]);
+  const premiseDrift = useNodePremiseDrift(node.id);
   const view = projectId ? views[executionKey(projectId, node.id)] : undefined;
   const sessionId = node.data.canvasExecution?.sessionId
     ?? node.data.importSessionId
@@ -157,6 +201,12 @@ export function CanvasRightDrawer({
       hasExecution,
     }));
   }, [node.id, initialTab, hasQa, hasDelivery, hasCharts, hasLiteratureAudits, hasPaperReviews, hasEvidence, hasExecution]);
+
+  useEffect(() => {
+    if (focusSection === 'premise-drift' && driftSectionRef.current) {
+      driftSectionRef.current.scrollIntoView?.({ block: 'nearest' });
+    }
+  }, [focusSection, node.id, premiseDrift.drifted]);
 
   return (
     <aside
@@ -545,11 +595,22 @@ export function CanvasRightDrawer({
                 ) : null}
               </section>
             ) : null}
+            {isThoughtDetailNode && premiseDrift.drifted ? (
+              <PremiseDriftDrawerSection
+                sectionRef={driftSectionRef}
+                node={node}
+                report={premiseDrift}
+                readOnly={readOnly}
+                focusNode={focusNode}
+                select={select}
+                notify={notify}
+              />
+            ) : null}
             {node.data.response ? (
               <section className="wb-drawer-body-section">
                 <div className="wb-drawer-section-title">回答</div>
                 <div className="wb-drawer-markdown" data-drawer-markdown-response="">
-                  <SafeMarkdownView text={node.data.response} />
+                  <SafeMarkdownView text={node.data.response} citationContext={answerCitationContext} />
                 </div>
               </section>
             ) : null}
@@ -565,7 +626,19 @@ export function CanvasRightDrawer({
                 <ArtifactPathChips sourceNodeId={node.id} artifacts={standaloneArtifacts} variant="drawer" />
               </section>
             ) : null}
-            {node.data.kind === 'thought' && !node.data.workItemProjection && !node.data.canvasResearchView ? (
+            {isThoughtDetailNode && node.data.rejectedExploration ? (
+              <RejectedExplorationDrawerSection
+                key={`${node.id}:${node.data.rejectedExploration.rejectedAt}:${node.data.rejectedExploration.reason ?? ''}`}
+                nodeId={node.id}
+                rejected={node.data.rejectedExploration}
+                readOnly={readOnly || Boolean(node.data.archived)}
+                notify={notify}
+              />
+            ) : null}
+            {isThoughtDetailNode ? (
+              <TurnProvenancePanel node={node} />
+            ) : null}
+            {isThoughtDetailNode ? (
               <ThoughtDrawerActions node={node} readOnly={readOnly} notify={notify} />
             ) : null}
             {node.data.workItemProjection ? (
@@ -578,12 +651,176 @@ export function CanvasRightDrawer({
   );
 }
 
+function PremiseDriftDrawerSection({
+  sectionRef,
+  node,
+  report,
+  readOnly,
+  focusNode,
+  select,
+  notify,
+}: {
+  sectionRef: RefObject<HTMLElement | null>;
+  node: WorkbenchNode;
+  report: NodePremiseDriftReport;
+  readOnly: boolean;
+  focusNode: (nodeId: string) => void;
+  select: (nodeId: string) => void;
+  notify: (tone: 'success' | 'info' | 'error', message: string) => void;
+}) {
+  return (
+    <section
+      ref={sectionRef}
+      className="wb-drawer-section wb-drawer-premise-drift-box"
+      data-drawer-premise-drift={node.id}
+    >
+      <div className="wb-drawer-premise-drift-head">
+        <span className="wb-pill wb-pill--premise-drift">前提漂移 · {report.sources.length}</span>
+        <span className="wb-drawer-meta-muted">非阻断提醒 · 原快照仍可阅读或追问</span>
+      </div>
+      <ul className="wb-premise-drift-list">
+        {report.sources.map((src) => (
+          <li key={`${src.sourceNodeId}:${src.reasonCode}`} className="wb-premise-drift-item">
+            <div className="wb-premise-drift-item-main">
+              <div className="wb-premise-drift-item-title">
+                <strong>{src.sourceTitle}</strong>
+                <span className="wb-premise-drift-hop wb-tabular">
+                  {src.hopDistance === 1 ? '直接上游' : `传递 · ${src.hopDistance} 跳`}
+                </span>
+              </div>
+              <div className="wb-premise-drift-item-reason">
+                <span>{src.reasonLabel}</span>
+                {src.expectedVersion && src.liveVersion ? (
+                  <code className="wb-premise-drift-version wb-tabular">
+                    {src.expectedVersion.slice(0, 8)} → {src.liveVersion.slice(0, 8)}
+                  </code>
+                ) : null}
+              </div>
+            </div>
+            <div className="wb-premise-drift-item-actions">
+              <button
+                type="button"
+                className="wb-toolbar-btn"
+                data-premise-drift-jump={src.sourceNodeId}
+                onClick={() => {
+                  select(src.sourceNodeId);
+                  focusNode(src.sourceNodeId);
+                }}
+              >
+                定位源头
+              </button>
+              {src.replacementNodeId ? (
+                <button
+                  type="button"
+                  className="wb-toolbar-btn"
+                  data-premise-drift-jump-replacement={src.replacementNodeId}
+                  onClick={() => {
+                    select(src.replacementNodeId!);
+                    focusNode(src.replacementNodeId!);
+                  }}
+                >
+                  查看重跑节点
+                </button>
+              ) : null}
+            </div>
+          </li>
+        ))}
+      </ul>
+      {!readOnly && !node.data.archived ? (
+        <div className="wb-drawer-btn-row">
+          <button
+            type="button"
+            className="wb-toolbar-btn wb-premise-drift-rerun-btn"
+            data-premise-drift-rerun={node.id}
+            onClick={() => {
+              try {
+                openComparativeReplayDraft(node.id, { useLatestPremises: true });
+                notify('info', '已按最新上游前提派生对照重跑草稿');
+              } catch (error) {
+                notify('error', error instanceof Error ? error.message : String(error));
+              }
+            }}
+          >
+            按新前提重跑此分支
+          </button>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function RejectedExplorationDrawerSection({
+  nodeId,
+  rejected,
+  readOnly,
+  notify,
+}: {
+  nodeId: string;
+  rejected: RejectedExplorationState;
+  readOnly: boolean;
+  notify: (tone: 'success' | 'info' | 'error', message: string) => void;
+}) {
+  const [reasonDraft, setReasonDraft] = useState(rejected.reason ?? '');
+
+  return (
+    <section className="wb-drawer-section wb-drawer-rejected-box" data-drawer-rejected-section="">
+      <div className="wb-drawer-rejected-head">
+        <span className="wb-pill wb-pill--rejected">探索否定</span>
+        <span className="wb-drawer-meta-muted wb-tabular">{rejected.rejectedAt.slice(0, 16).replace('T', ' ')}</span>
+      </div>
+      <p className="wb-drawer-meta-muted" style={{ margin: 0 }}>
+        仅保留在画布思维层作为排雷记录，不会自动写入假设裁定账本或正式工作项。
+      </p>
+      {readOnly ? (
+        rejected.reason ? <div className="wb-rejected-reason">{rejected.reason}</div> : null
+      ) : (
+        <div className="wb-drawer-editor-stack">
+          <input
+            type="text"
+            className="wb-input"
+            aria-label="探索否定说明"
+            placeholder="可选：简要记录否定或排雷原因"
+            data-drawer-rejected-reason-input=""
+            value={reasonDraft}
+            onChange={(event) => setReasonDraft(event.target.value)}
+          />
+          <div className="wb-drawer-btn-row">
+            <button
+              type="button"
+              className="wb-toolbar-btn"
+              data-drawer-rejected-reason-save=""
+              onClick={() => {
+                setNodeRejectedExploration(nodeId, true, reasonDraft);
+                notify('info', '已更新探索否定说明');
+              }}
+            >
+              保存说明
+            </button>
+            <button
+              type="button"
+              className="wb-toolbar-btn"
+              data-drawer-reject-toggle=""
+              onClick={() => {
+                setNodeRejectedExploration(nodeId, false);
+                notify('info', '已取消探索否定标记');
+              }}
+            >
+              取消探索否定
+            </button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
 function ThoughtDrawerActions({ node, readOnly, notify }: { node: WorkbenchNode; readOnly: boolean; notify: (tone: 'success' | 'info' | 'error', message: string) => void }) {
   const [waitWhatBusy, setWaitWhatBusy] = useState(false);
   const [handoffBusy, setHandoffBusy] = useState(false);
   const question = node.data.question ?? '';
   const response = node.data.response ?? '';
   const canMutate = !readOnly && !node.data.archived;
+  const completed = isCompletedThoughtNode(node);
 
   if (!canMutate) return null;
 
@@ -591,6 +828,35 @@ function ThoughtDrawerActions({ node, readOnly, notify }: { node: WorkbenchNode;
     <section className="wb-drawer-section">
       <div className="wb-drawer-section-title">节点扩展操作</div>
       <div className="wb-drawer-btn-row">
+        {completed ? (
+          <button
+            type="button"
+            className="wb-toolbar-btn"
+            data-drawer-comparative-replay=""
+            onClick={() => {
+              try {
+                openComparativeReplayDraft(node.id);
+              } catch (error) {
+                notify('error', error instanceof Error ? error.message : String(error));
+              }
+            }}
+          >
+            对照重跑
+          </button>
+        ) : null}
+        {!node.data.rejectedExploration ? (
+          <button
+            type="button"
+            className="wb-toolbar-btn"
+            data-drawer-reject-toggle=""
+            onClick={() => {
+              setNodeRejectedExploration(node.id, true);
+              notify('info', '已标记为探索否定');
+            }}
+          >
+            标记为探索否定
+          </button>
+        ) : null}
         <button
           type="button"
           className="wb-toolbar-btn"

@@ -12,8 +12,8 @@ import { resolveWorkspaceMatch } from './materials/workspace-match.ts';
 import type { WorkbenchNode } from './model.ts';
 import { sha256 } from '@noble/hashes/sha2.js';
 
-/** A browser-granted file handle, independent of a canvas or Agent session. */
-export interface ResearchLocalPdf { version: 1; kind: 'local-pdf'; handleId: string; name: string; size?: number; mode?: 'copy' | 'handle' }
+/** A browser-granted file handle or workspace reference, independent of a canvas or Agent session. */
+export interface ResearchLocalPdf { version: 1; kind: 'local-pdf'; handleId: string; name: string; size?: number; mode?: 'copy' | 'handle' | 'reference' }
 
 export async function storeLocalMaterialFile(file: File): Promise<string> {
   return storeLocalMaterialFileImpl(file);
@@ -26,8 +26,23 @@ export async function readStoredMaterialFile(handleId: string): Promise<File | n
 export function readLocalPdfReference(value: unknown): ResearchLocalPdf | null {
   if (!value || typeof value !== 'object') return null;
   const r = value as Partial<ResearchLocalPdf>;
-  return r.version === 1 && r.kind === 'local-pdf' && (r.mode === undefined || r.mode === 'copy' || r.mode === 'handle') && typeof r.handleId === 'string' && r.handleId !== ''
-    && typeof r.name === 'string' && r.name !== '' ? r as ResearchLocalPdf : null;
+  if (r.version !== 1 || r.kind !== 'local-pdf' || typeof r.name !== 'string' || r.name === '') {
+    return null;
+  }
+  if (r.mode === 'reference') {
+    return {
+      version: 1,
+      kind: 'local-pdf',
+      handleId: typeof r.handleId === 'string' ? r.handleId : '',
+      name: r.name,
+      ...(typeof r.size === 'number' ? { size: r.size } : {}),
+      mode: 'reference',
+    };
+  }
+  if ((r.mode === undefined || r.mode === 'copy' || r.mode === 'handle') && typeof r.handleId === 'string' && r.handleId !== '') {
+    return r as ResearchLocalPdf;
+  }
+  return null;
 }
 
 /** Called directly from a user gesture; the browser owns file-read permission. */
@@ -92,18 +107,19 @@ export async function replaceResearchPdf(projectId: string, nodeId: string, file
   const before = useWorkbench.getState();
   const previous = readLocalPdfReference(before.nodes.find(node => node.id === nodeId)?.data.researchFile);
   if (!previous || before.source !== 'project' || before.projectId !== projectId || before.readOnly || before.switchingProject) {
-    throw new Error('原画布或文件材料已不可编辑');
+    throw new Error('原画布或引用资料已不可编辑');
   }
   const [handleId] = await storeMaterialBatch([file]);
   const current = useWorkbench.getState();
   if (current.projectId !== projectId || current.readOnly || current.switchingProject
     || readLocalPdfReference(current.nodes.find(node => node.id === nodeId)?.data.researchFile)?.handleId !== previous.handleId) {
-    throw new Error('画布或文件材料已变化，请重新选择');
+    throw new Error('画布或引用资料已变化，请重新选择');
   }
   current.updateNodeData(nodeId, { researchFile: { version: 1, kind: 'local-pdf', handleId, name: file.name, size: file.size, mode: 'copy' }, attachmentNames: [file.name] });
 }
 
 export async function readResearchPdf(reference: ResearchLocalPdf): Promise<{ bytes: Uint8Array; version: string }> {
+  if (!reference.handleId) throw new Error('文件引用不可用，请重新选择原 PDF');
   const file = await readStoredMaterialFileImpl(reference.handleId);
   if (!file) throw new Error('文件引用不可用，请重新选择原 PDF');
   const bytes = new Uint8Array(await file.arrayBuffer());
