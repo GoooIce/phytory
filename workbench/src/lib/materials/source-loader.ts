@@ -636,7 +636,11 @@ export async function replaceImportedCopySource(
       mimeType: file.type,
       kindHint: kind,
     });
-    const summary = await plugin.extractSummary({ file });
+    const summary = await plugin.extractSummary({ file }, {
+      ...(workspaceId ? { workspaceId } : {}),
+      ...(workspacePath ? { sourcePath: workspacePath } : {}),
+      fileVersion: resolvedSha,
+    });
 
     const current = useWorkbench.getState();
     if (current.projectId !== projectId || current.readOnly || current.switchingProject
@@ -675,10 +679,13 @@ export async function replaceImportedCopySource(
           ...(summary.mimeType ? { mimeType: summary.mimeType } : file.type ? { mimeType: file.type } : {}),
           fileVersion: resolvedSha,
           ...(summary.encoding ? { encoding: summary.encoding } : {}),
+          ...(summary.companionCachePath ? { companionCachePath: summary.companionCachePath } : {}),
           ...(summary.outline ? { outline: summary.outline } : {}),
           ...(typeof summary.lineCount === 'number' ? { lineCount: summary.lineCount } : {}),
           ...(typeof summary.pageCount === 'number' ? { pageCount: summary.pageCount } : {}),
           ...(typeof summary.slideCount === 'number' ? { slideCount: summary.slideCount } : {}),
+          ...(typeof summary.wordCount === 'number' ? { wordCount: summary.wordCount } : {}),
+          ...(typeof summary.tableCount === 'number' ? { tableCount: summary.tableCount } : {}),
           ...(summary.table ? { table: { ...summary.table, rows: summary.table.rows.slice(0, 5) } } : {}),
           ...(summary.profile ? { profile: { ...summary.profile, rows: summary.profile.rows.slice(0, 5) } } : {}),
           ...(Array.isArray(summary.sheets)
@@ -700,7 +707,7 @@ export async function replaceImportedCopySource(
       workspacePathCandidates: workspacePath ? [workspacePath] : [],
       fileVersion: resolvedSha,
       encoding: summary.encoding,
-      companionCachePath: undefined,
+      companionCachePath: summary.companionCachePath,
       outline: summary.outline,
       lineCount: summary.lineCount,
       pageCount: summary.pageCount,

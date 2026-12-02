@@ -480,7 +480,11 @@ export async function importBatchToCanvas(
         mimeType: file.type,
         kindHint: kind,
       });
-      const summary = await plugin.extractSummary({ file });
+      const summary = await plugin.extractSummary({ file }, {
+        ...(workspaceId ? { workspaceId } : {}),
+        ...(workspacePath ? { sourcePath: workspacePath } : {}),
+        ...(fileVersion ? { fileVersion } : {}),
+      });
       const preview: CanvasMaterialPreview = {
         kind: summary.kind === 'folder' || summary.kind === 'pdf'
           ? 'file'
@@ -495,6 +499,8 @@ export async function importBatchToCanvas(
         ...(typeof summary.lineCount === 'number' ? { lineCount: summary.lineCount } : {}),
         ...(typeof summary.pageCount === 'number' ? { pageCount: summary.pageCount } : {}),
         ...(typeof summary.slideCount === 'number' ? { slideCount: summary.slideCount } : {}),
+        ...(typeof summary.wordCount === 'number' ? { wordCount: summary.wordCount } : {}),
+        ...(typeof summary.tableCount === 'number' ? { tableCount: summary.tableCount } : {}),
         ...(summary.table ? { table: { ...summary.table, rows: summary.table.rows.slice(0, 5) } } : {}),
         ...(summary.profile ? { profile: { ...summary.profile, rows: summary.profile.rows.slice(0, 5) } } : {}),
         ...(summary.sheets ? { sheets: summary.sheets.map(s => ({ ...s, rows: s.rows.slice(0, 5) })) } : {}),

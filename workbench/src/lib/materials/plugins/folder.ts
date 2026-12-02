@@ -227,6 +227,19 @@ export const folderMaterialPlugin: MaterialPlugin = {
             activeExtraLines.push(`已选子文件引用：${childMention}（${extraMeta}）`);
           }
         }
+      } else if (context.activeEntry.kind === 'docx' || context.activeEntry.kind === 'pptx') {
+        const ae = context.activeEntry;
+        if (ae.legacyFormat === 'doc' || ae.legacyFormat === 'ppt') {
+          childMeta = `${baseChildMeta}；旧版二进制格式，无内置可读文本缓存`;
+        } else {
+          const officeParts = [
+            baseChildMeta,
+            ...(typeof ae.slideCount === 'number' && ae.slideCount > 0 ? [`共 ${ae.slideCount} 页幻灯片`] : []),
+            ...(typeof ae.wordCount === 'number' && ae.wordCount > 0 ? [`约 ${ae.wordCount} 字`] : []),
+            ...(ae.companionCachePath ? [`伴生文本缓存：${formatDshFileMention(ae.companionCachePath, false)}`] : []),
+          ];
+          childMeta = officeParts.join('；');
+        }
       } else if (frozen) {
         childMeta = formatFolderTableSelectionsMeta(node.id, context.activeEntry, frozen)[0] ?? baseChildMeta;
       }

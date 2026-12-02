@@ -320,6 +320,14 @@ export async function mountWorkspaceReferences(
     }
 
     const classified = classifyImportedFile(target.name, '');
+    const lowerTargetName = target.name.toLowerCase();
+    const legacyFormat: 'xls' | 'doc' | 'ppt' | undefined = lowerTargetName.endsWith('.xls')
+      ? 'xls'
+      : lowerTargetName.endsWith('.doc')
+        ? 'doc'
+        : lowerTargetName.endsWith('.ppt')
+          ? 'ppt'
+          : undefined;
     const size = statInfo?.size ?? target.size;
     const fileVersion = statInfo?.sha256 ?? statInfo?.fingerprint;
     const id = classified === 'pdf' ? `pdf-${crypto.randomUUID()}` : `file-${crypto.randomUUID()}`;
@@ -338,6 +346,7 @@ export async function mountWorkspaceReferences(
           title: target.name,
           ...(typeof size === 'number' ? { size } : {}),
           ...(fileVersion ? { fileVersion } : {}),
+          ...(legacyFormat ? { legacyFormat } : {}),
         };
 
     const node = decodeGraph({

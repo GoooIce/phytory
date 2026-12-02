@@ -2630,6 +2630,169 @@
   .wb-source-highlight-match {
     @apply rounded-[4px] bg-status-warn-tint ring-1 ring-status-warn/35;
   }
+
+  .wb-docx-reader,
+  .wb-pptx-reader {
+    @apply flex flex-col gap-3;
+  }
+
+  .wb-docx-warnings {
+    @apply flex flex-col gap-1 rounded-[var(--radius-control)] border border-status-warn/30 bg-status-warn-tint px-3 py-2;
+  }
+
+  .wb-docx-outline {
+    @apply flex flex-col gap-1.5 rounded-[var(--radius-card)] border border-line bg-surface p-2.5;
+  }
+
+  .wb-docx-outline-title {
+    @apply text-[11px] font-semibold text-ink-faint;
+  }
+
+  .wb-docx-outline-list {
+    @apply flex max-h-40 flex-col gap-0.5 overflow-y-auto;
+  }
+
+  .wb-docx-outline-btn {
+    @apply w-full cursor-pointer truncate rounded-[var(--radius-control)] border-0 bg-transparent py-1 pr-2 text-left text-[12px] text-ink-muted hover:bg-wash hover:text-botanical;
+  }
+
+  .wb-docx-article {
+    @apply flex flex-col gap-2.5 rounded-[var(--radius-card)] border border-line bg-surface px-4 py-3.5 text-[13.5px] leading-relaxed text-ink;
+  }
+
+  .wb-docx-heading {
+    @apply m-0 font-semibold text-ink;
+  }
+
+  .wb-docx-para-wrap {
+    @apply flex flex-col gap-2;
+  }
+
+  .wb-docx-para {
+    @apply m-0 whitespace-pre-wrap break-words;
+  }
+
+  .wb-docx-underline {
+    @apply underline;
+  }
+
+  .wb-docx-list {
+    @apply m-0 flex flex-col gap-1 pl-5;
+  }
+
+  .wb-docx-list-item {
+    @apply break-words;
+  }
+
+  .wb-docx-media-stack,
+  .wb-pptx-media-grid {
+    @apply flex flex-col gap-2;
+  }
+
+  .wb-docx-figure,
+  .wb-pptx-figure {
+    @apply m-0 flex flex-col gap-1 rounded-[var(--radius-control)] border border-line bg-paper p-2;
+  }
+
+  .wb-docx-img {
+    @apply max-h-[360px] w-auto max-w-full self-start rounded-[4px] object-contain;
+  }
+
+  .wb-docx-figcaption {
+    @apply text-[11.5px] text-ink-muted;
+  }
+
+  .wb-docx-media-note {
+    @apply flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-line bg-wash px-2.5 py-1.5 text-[12px] text-ink-muted;
+  }
+
+  .wb-pptx-range-bar {
+    @apply flex flex-wrap items-center gap-2 rounded-[var(--radius-card)] border border-line bg-surface px-3 py-2;
+  }
+
+  .wb-pptx-range-label {
+    @apply inline-flex items-center gap-1.5 text-[12px] font-medium text-ink-muted;
+  }
+
+  .wb-pptx-range-input {
+    @apply w-32 rounded-[var(--radius-control)] border border-line-strong bg-paper px-2 py-1 font-mono text-[12px] text-ink;
+  }
+
+  .wb-pptx-outline {
+    @apply flex flex-wrap items-center gap-1.5 rounded-[var(--radius-card)] border border-line bg-surface p-2;
+  }
+
+  .wb-pptx-outline-chip {
+    @apply inline-flex max-w-[180px] cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-line bg-paper px-2 py-1 text-[11.5px] text-ink-muted hover:border-botanical-line hover:text-botanical;
+  }
+
+  .wb-pptx-outline-chip.is-selected {
+    @apply border-botanical-line bg-botanical-tint text-botanical;
+  }
+
+  .wb-pptx-outline-no {
+    @apply shrink-0 font-mono text-[11px] font-semibold;
+  }
+
+  .wb-pptx-outline-title {
+    @apply truncate;
+  }
+
+  .wb-pptx-slides {
+    @apply flex flex-col gap-3;
+  }
+
+  .wb-pptx-slide-card {
+    @apply flex flex-col gap-2.5 rounded-[var(--radius-card)] border border-line bg-surface p-3.5;
+  }
+
+  .wb-pptx-slide-card.is-in-range {
+    @apply border-botanical-line;
+  }
+
+  .wb-pptx-slide-head {
+    @apply flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2;
+  }
+
+  .wb-pptx-slide-title-group {
+    @apply flex min-w-0 flex-1 items-center gap-2;
+  }
+
+  .wb-pptx-slide-title {
+    @apply m-0 min-w-0 truncate text-[14px] font-semibold text-ink;
+  }
+
+  .wb-pptx-slide-check {
+    @apply inline-flex shrink-0 cursor-pointer items-center gap-1 text-[12px] text-ink-muted;
+  }
+
+  .wb-pptx-slide-subtitle {
+    @apply text-[12.5px] font-medium text-ink-muted;
+  }
+
+  .wb-pptx-slide-body {
+    @apply flex flex-col gap-1.5 text-[13px] leading-relaxed text-ink;
+  }
+
+  .wb-pptx-body-line {
+    @apply flex items-start gap-1.5 whitespace-pre-wrap break-words;
+  }
+
+  .wb-pptx-bullet {
+    @apply shrink-0 text-botanical;
+  }
+
+  .wb-pptx-notes {
+    @apply rounded-[var(--radius-control)] border border-line bg-wash/75 px-3 py-2;
+  }
+
+  .wb-pptx-notes-label {
+    @apply mb-1 text-[11px] font-semibold text-ink-faint;
+  }
+
+  .wb-pptx-notes-text {
+    @apply m-0 whitespace-pre-wrap text-[12.5px] leading-relaxed text-ink-muted;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -55,12 +55,30 @@ export interface CanvasMaterialPreview {
   lineCount?: number;
   pageCount?: number;
   slideCount?: number;
+  wordCount?: number;
+  tableCount?: number;
   entries?: Array<Partial<MaterialEntry> & { path: string; size: number }>;
 }
 
 export function classifyImportedFile(name: string, mime = ''): Exclude<ImportedMaterialKind, 'folder'> {
   const lower = name.toLowerCase();
   if (lower.endsWith('.pdf') || mime === 'application/pdf') return 'pdf';
+  if (
+    lower.endsWith('.docx')
+    || lower.endsWith('.doc')
+    || mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    || mime === 'application/msword'
+  ) {
+    return 'docx';
+  }
+  if (
+    lower.endsWith('.pptx')
+    || lower.endsWith('.ppt')
+    || mime === 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+    || mime === 'application/vnd.ms-powerpoint'
+  ) {
+    return 'pptx';
+  }
   if (
     lower.endsWith('.xlsx')
     || lower.endsWith('.xls')

@@ -151,6 +151,8 @@ export interface MaterialEntry {
   lineCount?: number;
   pageCount?: number;
   slideCount?: number;
+  wordCount?: number;
+  tableCount?: number;
   /** Additive M2/M4 summary caches preserved on the entry */
   profile?: TableSheetProfile;
   sheets?: TableSheetProfile[];
@@ -182,6 +184,8 @@ export interface MaterialReferenceMetadata {
   lineCount?: number;
   pageCount?: number;
   slideCount?: number;
+  wordCount?: number;
+  tableCount?: number;
   staleColumns?: MaterialStaleColumnNotice[];
   entries?: MaterialEntry[];
   reader?: MaterialReaderState;
@@ -217,6 +221,8 @@ export interface MaterialSummaryResult {
   lineCount?: number;
   pageCount?: number;
   slideCount?: number;
+  wordCount?: number;
+  tableCount?: number;
   entries?: MaterialEntry[];
   warnings?: string[];
   model3d?: Model3dSummaryMeta;
@@ -395,7 +401,12 @@ export interface MaterialPlugin {
   match(candidate: MaterialCandidate): boolean;
   extractSummary(
     source: MaterialExtractSource,
-    context?: { maxPreviewBytes?: number },
+    context?: {
+      maxPreviewBytes?: number;
+      workspaceId?: string;
+      sourcePath?: string;
+      fileVersion?: string;
+    },
   ): Promise<MaterialSummaryResult> | MaterialSummaryResult;
   renderPreview(props: MaterialPreviewProps): ReactNode;
   formatReference(node: WorkbenchNode, context: MaterialReferenceContext): MaterialFormattedReference;
