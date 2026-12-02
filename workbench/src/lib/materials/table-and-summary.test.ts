@@ -224,10 +224,13 @@ test('summarizeMaterialContext emits categorized Chinese counts, used/next capti
   const encoded = encodeGraph({ nodes: graph.nodes, edges: markedEdges }, graph);
   const restored = decodeGraph(encoded)!;
 
-  const turnWire = describeCanvasWire(restored.edges[0], restored.nodes);
+  const turnWire = describeCanvasWire(restored.edges[0], restored.nodes, restored.edges);
   assert.equal(turnWire.isUsedReference, false);
-  const clipWire = describeCanvasWire(restored.edges[1], restored.nodes);
-  assert.equal(clipWire.kindLabel, '已引用');
+  assert.equal(turnWire.contextPassMode, 'session-carry');
+  assert.equal(turnWire.kindLabel, '会话延续');
+  const clipWire = describeCanvasWire(restored.edges[1], restored.nodes, restored.edges);
+  assert.equal(clipWire.kindLabel, '输出引用 · 已引用');
+  assert.equal(clipWire.contextPassMode, 'output-citation');
   assert.equal(clipWire.disconnectable, false);
   assert.equal(restored.edges[1].data.usedRefKind, 'usedClip');
   assert.equal(restored.edges[2].data.usedRefKind, 'usedTable');

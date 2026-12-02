@@ -336,7 +336,13 @@ export async function dispatchCanvasRequest(nodeId: string, confirmedText: strin
             }
             return item;
           }),
-          edges: markUsedReferenceEdges(graph.edges, graph.nodes, nodeId, [...new Set([...draft.sourceNodeIds, ...consumedSourceIds])], draft.branchParentNodeId ?? draft.sourceNodeIds[0]),
+          edges: markUsedReferenceEdges(
+            graph.edges,
+            graph.nodes,
+            nodeId,
+            [...new Set([...draft.sourceNodeIds, ...consumedSourceIds])],
+            draft.contextPassMode === 'output-citation' ? undefined : (draft.branchParentNodeId ?? draft.sourceNodeIds[0]),
+          ),
         };
       });
       if (!written) throw new Error('原请求不可用；引用资料未发送');
@@ -344,7 +350,13 @@ export async function dispatchCanvasRequest(nodeId: string, confirmedText: strin
       const consumedSourceIds = checked.compilation.sources.map(src => src.nodeId);
       await updateCanvasProject(job.execution.projectId, graph => ({
         ...graph,
-        edges: markUsedReferenceEdges(graph.edges, graph.nodes, nodeId, [...new Set([...draft.sourceNodeIds, ...consumedSourceIds])], draft.branchParentNodeId ?? draft.sourceNodeIds[0]),
+        edges: markUsedReferenceEdges(
+          graph.edges,
+          graph.nodes,
+          nodeId,
+          [...new Set([...draft.sourceNodeIds, ...consumedSourceIds])],
+          draft.contextPassMode === 'output-citation' ? undefined : (draft.branchParentNodeId ?? draft.sourceNodeIds[0]),
+        ),
       }));
     }
     const result = await job.observer.submit(prepared.text, async requestId => {

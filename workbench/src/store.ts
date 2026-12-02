@@ -1798,7 +1798,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
       id: outgoingId(),
       source,
       target,
-      data: { createdAt: new Date().toISOString() },
+      data: { createdAt: new Date().toISOString(), contextPassMode: 'output-citation' },
     };
     set({
       history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),

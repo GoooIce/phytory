@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { persistActiveCanvas, subscribeCanvasProjectWrites, updateCanvasProject, useWorkbench } from '../store.ts';
 import {
   canvasDraftVersionIssue,
+  computeDraftEdgePassModes,
   inspectCanvasDraft,
   prepareCanvasDraft,
   reconcileDraftContextEdges,
@@ -266,9 +267,22 @@ async function revertQueuedDraft(
         ? clean.branchParentNodeId
         : undefined;
       const now = new Date().toISOString();
-      nextEdges = reconcileDraftContextEdges(current.edges, clean.requestId, remainingSources, now);
+      const nextPassMode = remainingSources.length === 0
+        ? undefined
+        : (nextParent ? clean.contextPassMode : 'output-citation');
+      const passModes = computeDraftEdgePassModes(
+        {
+          intent: nextIntent,
+          sourceNodeIds: remainingSources,
+          branchParentNodeId: nextParent,
+          contextPassMode: nextPassMode,
+        },
+        current.nodes,
+      );
+      nextEdges = reconcileDraftContextEdges(current.edges, clean.requestId, remainingSources, now, passModes);
       const base = { ...clean };
       if (!nextParent) delete base.branchParentNodeId;
+      if (!nextPassMode) delete base.contextPassMode;
       const rebuilt = prepareCanvasDraft({
         ...base,
         baseDraft: base,
@@ -277,6 +291,7 @@ async function revertQueuedDraft(
         intent: nextIntent,
         sourceNodeIds: remainingSources,
         branchParentNodeId: nextParent,
+        contextPassMode: nextPassMode,
         now,
       });
       nextDraft = {

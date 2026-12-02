@@ -110,12 +110,12 @@ test('从视图勾选原节点起草，原生输入只含明确来源及其既�
   const entry = prepareCanvasComparisonDraft(changed, 'view', saved, selected);
   assert.deepEqual(entry.sourceNodeIds, ['answer-a', 'answer-b']);
   assert.equal(entry.intent, 'fan-in');
-  // Use the existing compiler, including an inherited source outside the view.
+  // ADR-0012 §2: Output Citation fan-in strictly packs only the selected nodes without walking upward to ancestors.
   changed.edges.push({ id: 'upstream', source: 'request-b', target: 'answer-b', type: 'workbench',
     data: { isCrossLink: false, contextOrder: 0 }, raw: {} } as WorkbenchGraph['edges'][number]);
   const compiled = compileExecutionContext({ projectId: 'project', requestId: 'new-request', question: '综合问题',
     intent: entry.intent, sourceNodeIds: entry.sourceNodeIds, nodes: changed.nodes, edges: changed.edges });
-  assert.deepEqual(compiled.sources.map(source => source.nodeId), ['answer-a', 'request-b', 'answer-b']);
+  assert.deepEqual(compiled.sources.map(source => source.nodeId), ['answer-a', 'answer-b']);
   assert.deepEqual(compiled.issues, []);
   const single = prepareCanvasComparisonDraft(changed, 'view', saved, [selected[1]]);
   assert.equal(single.intent, 'branch');

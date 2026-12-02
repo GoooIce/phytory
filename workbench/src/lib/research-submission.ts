@@ -36,6 +36,7 @@ export type ResearchSubmissionAttachment = never;
 
 export interface PrepareResearchSubmissionOptions {
   projectId?: string;
+  includeConvention?: boolean;
   statWorkspacePaths?: typeof statWorkspacePaths;
   importFile?: typeof importExternalFile;
   readWorkspaceBytes?: typeof readWorkspaceBytes;
@@ -240,7 +241,8 @@ export async function prepareResearchSubmission(
   }
 
   const materials = await snapshotResearchMaterials(effectiveNodes, sourceIds, { workspaceId });
-  const convention = workspaceId ? await readWorkspaceConvention(workspaceId) : null;
+  const includeConvention = options?.includeConvention !== false;
+  const convention = includeConvention && workspaceId ? await readWorkspaceConvention(workspaceId) : null;
 
   for (const material of materials) {
     if (material.kind === 'excerpt') {

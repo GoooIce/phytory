@@ -1,5 +1,5 @@
 import type { CanvasMaterialPreview } from '../canvas-material-import.ts';
-import type { WorkbenchEdge, WorkbenchNode } from '../model.ts';
+import { isContentKind, resolveEdgeContextPassMode, type WorkbenchEdge, type WorkbenchNode } from '../model.ts';
 import { readResearchFileReference } from '../research-file.ts';
 import { readLocalPdfReference } from '../research-pdf.ts';
 import { formatStaleColumnsSummary } from './plugins/table.ts';
@@ -71,7 +71,13 @@ function isContextEdge(edge: WorkbenchEdge): boolean {
   return edge.data.isWatch !== true && edge.data.isEvidenceLineage !== true && edge.data.isRelationOverlay !== true;
 }
 
-/** Collect direct + transitive wired source node IDs that participate in submission context. */
+/**
+ * Collect wired source node IDs that participate in submission pre-submit reference gates (ADR-0012):
+ * - Always checks every directly selected source in `sourceIds`.
+ * - Walks upward ONLY across uninterrupted `session-carry` edges, strictly stopping at
+ *   `output-citation` boundaries so unrelated missing/unbound files on distant ancestors never
+ *   cause false-positive submission blocks.
+ */
 export function collectWiredReferenceNodeIds(
   nodes: readonly WorkbenchNode[],
   sourceIds: readonly string[],
@@ -83,23 +89,34 @@ export function collectWiredReferenceNodeIds(
   const ordered: string[] = [];
   const seen = new Set<string>(requestId ? [requestId] : []);
 
-  const visit = (id: string) => {
+  const visit = (id: string, canTraverseUpstream: boolean) => {
     if (!id || seen.has(id)) return;
     seen.add(id);
     const node = byId.get(id);
     if (!node || node.data.archived || node.data.kind === 'frame' || node.data.canvasResearchView !== undefined) return;
     ordered.push(id);
-    if (contextEdges.length > 0) {
-      for (const edge of contextEdges) {
-        if (edge.target === id && !seen.has(edge.source)) {
-          visit(edge.source);
-        }
+    if (!canTraverseUpstream || contextEdges.length === 0) return;
+    for (const edge of contextEdges) {
+      if (edge.target !== id || seen.has(edge.source)) continue;
+      const mode = resolveEdgeContextPassMode(edge, nodes, contextEdges);
+      if (mode === 'session-carry') {
+        visit(edge.source, true);
       }
     }
   };
 
   for (const id of sourceIds) {
-    visit(id);
+    if (!id || seen.has(id)) continue;
+    const directEdge = requestId
+      ? contextEdges.find(edge => edge.source === id && edge.target === requestId)
+      : undefined;
+    const directNode = byId.get(id);
+    const directMode = directEdge
+      ? resolveEdgeContextPassMode(directEdge, nodes, contextEdges)
+      : (sourceIds.length === 1 && directNode && !isContentKind(directNode.data.kind) && !directNode.data.researchExcerpt
+        ? 'session-carry'
+        : 'output-citation');
+    visit(id, directMode === 'session-carry');
   }
   return ordered;
 }

@@ -227,12 +227,25 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
         snapshot: sendSnapshot?.version === 1 ? sendSnapshot.materials : undefined,
       })
     : null;
-  const parentId = draft.branchParentNodeId ?? draft.sourceNodeIds[0];
+  const isPeerFanIn = draft.intent === 'fan-in' && !draft.branchParentNodeId;
+  const parentId = isPeerFanIn ? undefined : (draft.branchParentNodeId ?? draft.sourceNodeIds[0]);
   const parentNode = parentId ? nodes.find(item => item.id === parentId) : undefined;
-  const hasHistory = Boolean(parentNode && !isContentKind(parentNode.data.kind));
-  const nextSourceIds = hasHistory ? draft.sourceNodeIds.slice(1) : draft.sourceNodeIds;
+  const parentCarryableThought = Boolean(parentNode && !isContentKind(parentNode.data.kind) && !parentNode.data.researchExcerpt);
+  const effectivePassMode = draft.sourceNodeIds.length === 0
+    ? undefined
+    : (!parentCarryableThought ? 'output-citation' as const : (draft.contextPassMode ?? 'session-carry' as const));
+  const hasHistory = effectivePassMode === 'session-carry';
+  const nextSourceIds = hasHistory
+    ? draft.sourceNodeIds.filter(sourceId => sourceId !== parentId)
+    : draft.sourceNodeIds;
   const nextSummary = !sent && !inlineDraft
-    ? summarizeMaterialContext({ scope: 'next', sourceIds: nextSourceIds, nodes, hasHistory })
+    ? summarizeMaterialContext({
+        scope: 'next',
+        sourceIds: nextSourceIds,
+        nodes,
+        hasHistory,
+        ...(effectivePassMode ? { contextPassMode: effectivePassMode } : {}),
+      })
     : null;
 
   const draftPreview = (draft.branchDraftText ?? '').trim() || title || '待发送草稿';

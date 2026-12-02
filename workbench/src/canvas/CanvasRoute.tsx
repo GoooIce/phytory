@@ -18,7 +18,7 @@ import {
 import { computeArrowMarkerSize } from '../lib/edge-path.ts';
 import { FRAME_DEFAULT_HEIGHT, FRAME_DEFAULT_WIDTH, NODE_WIDTH, canConnect, canReconnectEdge, connectionProblem, nodeRect } from '../lib/graph.ts';
 import { cardRenderWidth } from '../lib/canvas-card-layout.ts';
-import { decodeGraph, edgeKind, isContentKind, type WorkbenchEdge, type WorkbenchNode } from '../lib/model.ts';
+import { decodeGraph, edgeKind, isContentKind, resolveEdgeContextPassMode, type WorkbenchEdge, type WorkbenchNode } from '../lib/model.ts';
 import { collectLineagePath } from '../lib/lineage-path.ts';
 import { verificationPathEdges } from '../lib/verification-sources.ts';
 import { useZoomTier } from '../lib/use-zoom-tier.ts';
@@ -261,10 +261,12 @@ function flowEdge(
   editable: boolean,
   onVerificationPath: boolean,
   nodes: WorkbenchNode[],
+  allEdges: WorkbenchEdge[],
   lineageState: 'none' | 'active' | 'muted' = 'none',
   spotlightDimmed = false,
 ): WorkbenchFlowEdge {
   const kind = edgeKind(edge);
+  const passMode = resolveEdgeContextPassMode(edge, nodes, allEdges);
   const emphasized = onVerificationPath || lineageState === 'active';
   const style = emphasized
     ? { stroke: 'var(--wb-accent)', opacity: 1 }
@@ -281,11 +283,16 @@ function flowEdge(
       : kind === 'structural' || kind === 'dependency' || kind === 'provenance'
         ? 'in'
         : 'left';
-  const markerKind = onVerificationPath || lineageState === 'active' || pendingRef
+  const markerKind = onVerificationPath || lineageState === 'active' || pendingRef || passMode === 'output-citation'
     ? 'reference'
     : kind === 'dependency' && edge.data.dependencySatisfied
       ? 'dependency-done'
       : kind;
+  const passModeClass = passMode === 'output-citation'
+    ? ' wb-edge--output-citation'
+    : passMode === 'session-carry'
+      ? ' wb-edge--session-carry'
+      : '';
   return {
     id: edge.id,
     source: edge.source,
@@ -298,7 +305,7 @@ function flowEdge(
     data: edge.data,
     markerEnd: `url(#wb-arrow-${markerKind})`,
     ...(style ? { style } : {}),
-    className: `wb-edge wb-edge--${kind}${emphasized ? ' is-emphasized' : ''}${edge.data.isEvidenceLineage === true ? ' wb-edge--lineage' : ''}${lineageState === 'muted' ? ' is-lineage-muted' : ''}${spotlightDimmed ? ' is-spotlight-dimmed' : ''}`,
+    className: `wb-edge wb-edge--${kind}${passModeClass}${emphasized ? ' is-emphasized' : ''}${edge.data.isEvidenceLineage === true ? ' wb-edge--lineage' : ''}${lineageState === 'muted' ? ' is-lineage-muted' : ''}${spotlightDimmed ? ' is-spotlight-dimmed' : ''}`,
   };
 }
 
@@ -637,7 +644,7 @@ function CanvasSurface() {
     () => (lineageActive && selectedId ? collectLineagePath(selectedId, edges) : null),
     [lineageActive, selectedId, edges],
   );
-  // Highlight upstream context nodes whenever an unsent draft node is selected.
+  // Highlight actual upstream context whenever an unsent draft node is selected (respecting Output Citation single-node cuts).
   const activeContextHighlight = useMemo(() => {
     if (
       !selectedNode
@@ -647,10 +654,32 @@ function CanvasSurface() {
     ) return null;
     const draft = selectedNode.data.questionDraft;
     if (draft.sourceNodeIds.length === 0) return null;
-    const path = collectLineagePath(selectedNode.id, edges);
-    const ids = new Set<string>([selectedNode.id, ...draft.sourceNodeIds, ...path.nodeIds]);
+    const ids = new Set<string>([selectedNode.id, ...draft.sourceNodeIds]);
+    const queue: string[] = [];
+    for (const sourceId of draft.sourceNodeIds) {
+      const directEdge = edges.find(
+        edge => edge.source === sourceId && edge.target === selectedNode.id && edge.data.isWatch !== true && edge.data.isEvidenceLineage !== true,
+      );
+      if (directEdge && resolveEdgeContextPassMode(directEdge, nodes, edges) === 'session-carry') {
+        queue.push(sourceId);
+      }
+    }
+    const visited = new Set<string>([selectedNode.id, ...queue]);
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      for (const edge of edges) {
+        if (edge.target !== current) continue;
+        const mode = resolveEdgeContextPassMode(edge, nodes, edges);
+        if (mode === null) continue;
+        ids.add(edge.source);
+        if (mode === 'session-carry' && !visited.has(edge.source)) {
+          visited.add(edge.source);
+          queue.push(edge.source);
+        }
+      }
+    }
     return ids;
-  }, [selectedNode, edges]);
+  }, [selectedNode, nodes, edges]);
   useEffect(() => {
     setExpandedFoldIds(new Set());
   }, [projectId, source]);
@@ -923,6 +952,7 @@ function CanvasSurface() {
           !readOnly && !presentation,
           verificationPath?.includes(edge.id) ?? false,
           nodes,
+          edges,
           lineageState,
           spotlight.active && spotlight.dimmedEdgeIds.has(edge.id),
         ),

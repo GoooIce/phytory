@@ -6,7 +6,7 @@ import { useWorkbench, updateCanvasProject } from '../store.ts';
 import { emptyHistory } from './history.ts';
 import { prepareCanvasDraft } from './canvas-drafts.ts';
 import { saveCanvasQuestionDraft } from './canvas-draft-store.ts';
-import { openBranchDraft, saveBranchQuestionText } from './canvas-branch-references.ts';
+import { openBranchDraft, saveBranchQuestionText, setDraftContextPassMode } from './canvas-branch-references.ts';
 import { cancelBranchSend, requestBranchSend, startBranchSendQueue } from './canvas-branch-send.ts';
 import { branchParentWaiting } from './canvas-branch-lifecycle.ts';
 import { commitComposerDraft } from './canvas-composer-actions.ts';
@@ -220,7 +220,8 @@ test('native dsh running parent: queue follow-up, edit in place, cancel preservi
   // 1. Running native dsh parent allows spawning inline child follow-up card even before any response streams
   const childId = openBranchDraft('parent-dsh');
   saveBranchQuestionText(childId, '初稿追问：列出前 5 个核心基因');
-  // Switch child preset so dispatch compiles parent context explicitly and creates a fresh session
+  // ADR-0012: explicitly switch to Output Citation (preset mismatch in Session Carry now blocks explicitly rather than silently creating a fresh session).
+  setDraftContextPassMode(childId, 'output-citation');
   useWorkbench.getState().updateNodeData(childId, { dshPreset: 'custom-review' }, false);
 
   // 2. Submit while parent is running -> enters queued ('waiting') state without calling host

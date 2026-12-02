@@ -19,7 +19,7 @@ test('an independent question has no canvas history and appears exactly once', (
   assert.deepEqual(compiled.issues, []);
 });
 
-test('fan-in follows selected context edges once, skips archived text and ignores overlays and siblings', () => {
+test('fan-in Output Citation strictly packs direct selected nodes without recursive ancestor walking, archived text, overlays, or siblings', () => {
   const compiled = compileExecutionContext({ projectId: 'p', requestId: 'current', question: 'CURRENT',
     intent: 'fan-in', sourceNodeIds: ['left', 'right', 'left'],
     nodes: ['root', 'archived', 'left', 'right', 'sibling', 'overlay', 'watch', 'lineage', 'current'].map(id => node(id, { archived: id === 'archived' })),
@@ -27,29 +27,51 @@ test('fan-in follows selected context edges once, skips archived text and ignore
       edge('left', 'current'), edge('overlay', 'left', { isRelationOverlay: true }),
       edge('watch', 'left', { isWatch: true }), edge('lineage', 'left', { isEvidenceLineage: true })],
   });
-  assert.deepEqual(compiled.sources.map(source => source.nodeId), ['root', 'left', 'right']);
-  assert.equal(compiled.text.match(/A-root/g)?.length, 1);
+  assert.deepEqual(compiled.sources.map(source => source.nodeId), ['left', 'right']);
+  assert.equal(compiled.text.match(/A-left/g)?.length, 1);
+  assert.equal(compiled.text.match(/A-right/g)?.length, 1);
   assert.equal(compiled.text.match(/CURRENT/g)?.length, 1);
-  assert.doesNotMatch(compiled.text, /Q-archived|A-archived|sibling|overlay|watch|lineage|Q-current|A-current/);
+  assert.doesNotMatch(compiled.text, /Q-root|A-root|Q-archived|A-archived|sibling|overlay|watch|lineage|Q-current|A-current/);
 });
 
-test('intentional references keep quote/full depth and material identity without forwarding references', () => {
-  const nodes = [node('main'), node('note', { kind: 'note', question: 'MATERIAL', response: '' }),
-    node('quote-root'), node('quote'), node('full-root'), node('full'), node('nested'),
-    node('branch', { branchContext: 'PASSAGE', response: 'PASSAGE' })];
+test('single-node Output Citation includes 1-line question anchor, own answer, and persisted workspace artifact @path pointers without forwarding ancestors or ancestor references', () => {
+  const nodes = [
+    node('main', { question: 'MAIN-ANCESTOR-Q', response: 'MAIN-ANCESTOR-A' }),
+    node('note', { kind: 'note', question: 'ANCESTOR-MATERIAL', response: '' }),
+    node('cross-cited', { question: 'CROSS-CITED-Q', response: 'CROSS-CITED-A' }),
+    node('branch', {
+      question: '核心标题行\n第二行历史长指令不应被打包',
+      branchContext: 'PASSAGE',
+      response: 'PASSAGE',
+      academicArtifacts: [
+        { kind: 'paper-draft', workspace_path: 'reports/final draft.md', label: '初稿' },
+      ],
+      analysisCharts: [
+        {
+          title: 'Fig 1',
+          publication_asset: { svg_path: 'figures/fig1.svg', pdf_path: 'figures/fig1.pdf' },
+          provenance: { script_ref: 'scripts/plot_fig1.py' },
+        },
+      ],
+    }),
+  ];
   const compiled = compileExecutionContext({ projectId: 'p', requestId: 'current', question: 'CURRENT',
-    intent: 'continue', sourceNodeIds: ['branch'], nodes,
-    edges: [edge('main', 'branch'), edge('note', 'main'), edge('quote-root', 'quote'), edge('full-root', 'full'),
-      edge('quote', 'main', { isCrossLink: true }), edge('full', 'main', { isCrossLink: true, contextDepth: 'full' }),
-      edge('nested', 'quote', { isCrossLink: true })],
+    intent: 'branch', sourceNodeIds: ['branch'], nodes,
+    edges: [
+      edge('main', 'branch'),
+      edge('note', 'main'),
+      edge('cross-cited', 'main', { isCrossLink: true }),
+    ],
   });
-  assert.match(compiled.text, /\[引用资料/);
-  assert.match(compiled.text, /MATERIAL/);
-  assert.match(compiled.text, /Q-quote-root/);
-  assert.doesNotMatch(compiled.text, /A-quote-root|nested/);
-  assert.match(compiled.text, /A-full-root/);
+  assert.deepEqual(compiled.sources.map(source => source.nodeId), ['branch']);
+  assert.match(compiled.text, /Q: 核心标题行/);
+  assert.doesNotMatch(compiled.text, /第二行历史长指令不应被打包/);
   assert.equal(compiled.text.match(/PASSAGE/g)?.length, 1);
-  assert.equal(compiled.text.match(/A-main/g)?.length, 1);
+  assert.match(compiled.text, /@"reports\/final draft\.md"/);
+  assert.match(compiled.text, /@figures\/fig1\.svg/);
+  assert.match(compiled.text, /@figures\/fig1\.pdf/);
+  assert.match(compiled.text, /@scripts\/plot_fig1\.py/);
+  assert.doesNotMatch(compiled.text, /MAIN-ANCESTOR|ANCESTOR-MATERIAL|CROSS-CITED/);
 });
 
 test('invalid source selection fails closed and intentional highlight excerpts retain only selected text', () => {
@@ -64,10 +86,13 @@ test('invalid source selection fails closed and intentional highlight excerpts r
   assert.ok(compileExecutionContext({ ...base, nodes: [node('filtered', { archived: true })] }).issues.length > 0);
 });
 
-test('a selection excerpt already carried by an ancestor is not injected again by descendants', () => {
-  const compiled = compileExecutionContext({ projectId: 'p', requestId: 'new', question: 'CURRENT', intent: 'continue',
-    sourceNodeIds: ['child'], nodes: [node('parent', { response: 'UNIQUE-EXCERPT' }), node('child', { branchContext: 'UNIQUE-EXCERPT' })],
+test('Output Citation on a child node packs only the child and its selection excerpt without pulling parent history', () => {
+  const compiled = compileExecutionContext({ projectId: 'p', requestId: 'new', question: 'CURRENT', intent: 'branch',
+    sourceNodeIds: ['child'], nodes: [node('parent', { response: 'PARENT-ONLY-OUTPUT' }), node('child', { branchContext: 'UNIQUE-EXCERPT', response: 'CHILD-ANSWER' })],
     edges: [edge('parent', 'child')],
   });
+  assert.deepEqual(compiled.sources.map(source => source.nodeId), ['child']);
   assert.equal(compiled.text.match(/UNIQUE-EXCERPT/g)?.length, 1);
+  assert.match(compiled.text, /CHILD-ANSWER/);
+  assert.doesNotMatch(compiled.text, /PARENT-ONLY-OUTPUT/);
 });

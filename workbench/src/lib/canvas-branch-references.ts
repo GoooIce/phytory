@@ -1,11 +1,12 @@
 import { persistActiveCanvas, placeCanvasNodes, useWorkbench } from '../store.ts';
-import { draftWireRejectionReason, prepareCanvasDraft, type CanvasQuestionDraft } from './canvas-drafts.ts';
+import { computeDraftEdgePassModes, draftWireRejectionReason, prepareCanvasDraft, reconcileDraftContextEdges, type CanvasQuestionDraft } from './canvas-drafts.ts';
 import { saveCanvasQuestionDraft } from './canvas-draft-store.ts';
 import { dispatchCanvasRequest } from './canvas-execution.ts';
 import { requestBranchSend } from './canvas-branch-send.ts';
+import { clearSessionCarryBlock } from './dsh-canvas-session.ts';
 import { formatOrdinaryDeleteToastText } from './canvas-delete-protection.ts';
 import { connectionProblem } from './graph.ts';
-import { isContentKind, type WorkbenchNode, type WorkbenchEdge } from './model.ts';
+import { isContentKind, resolveEdgeContextPassMode, type ContextPassMode, type WorkbenchNode, type WorkbenchEdge } from './model.ts';
 import type { ResearchRevision } from './research-revision.ts';
 import { DEFAULT_RESEARCH_LIMITS } from './research-task.ts';
 
@@ -27,7 +28,11 @@ export function isBranchReferenceEdge(edge: WorkbenchEdge, nodes: WorkbenchNode[
     && draft.sourceNodeIds.slice(1).includes(edge.source);
 }
 
-/** True when sourceId is already upstream of targetId via edges or excerpt origin. */
+/**
+ * True when sourceId is already carried in targetId's uninterrupted Session Carry context.
+ * Strictly stops traversing upward at `output-citation` boundaries (ADR-0012 §2) so users
+ * may explicitly re-wire earlier ancestors after an Output Citation cut.
+ */
 export function hasAncestorContext(
   sourceId: string,
   targetId: string,
@@ -40,11 +45,11 @@ export function hasAncestorContext(
   while (queue.length > 0) {
     const cur = queue.shift()!;
     for (const edge of edges) {
-      if (edge.target === cur && !edge.data.isWatch && !seen.has(edge.source)) {
-        if (edge.source === sourceId) return true;
-        seen.add(edge.source);
-        queue.push(edge.source);
-      }
+      if (edge.target !== cur || seen.has(edge.source)) continue;
+      if (resolveEdgeContextPassMode(edge, nodes, edges) !== 'session-carry') continue;
+      if (edge.source === sourceId) return true;
+      seen.add(edge.source);
+      queue.push(edge.source);
     }
     const node = nodes.find(item => item.id === cur);
     const excerptSrc = (node?.data.researchExcerpt as { sourceNodeId?: unknown } | undefined)?.sourceNodeId;
@@ -63,13 +68,14 @@ export function wireReferenceToFollowUp(
   sourceId: string,
 ): { status: 'duplicate' | 'attached'; draftId?: string } {
   const state = useWorkbench.getState();
-  if (hasAncestorContext(sourceId, targetCardId, state.nodes, state.edges)) {
-    return { status: 'duplicate' };
-  }
   const existing = state.nodes.find(node =>
     !node.data.archived && !node.data.canvasExecution && !node.data.researchDelivery
     && node.data.questionDraft?.branchParentNodeId === targetCardId,
   );
+  const existingIsOutputCitation = existing?.data.questionDraft?.contextPassMode === 'output-citation';
+  if (!existingIsOutputCitation && hasAncestorContext(sourceId, targetCardId, state.nodes, state.edges)) {
+    return { status: 'duplicate' };
+  }
   const draftId = existing ? existing.id : openBranchDraft(targetCardId);
   addBranchReference(draftId, sourceId);
   return { status: 'attached', draftId };
@@ -148,6 +154,7 @@ export function openBranchDraft(
     initialGoal?: string;
     researchMode?: 'thought' | 'evidence';
     limits?: { maxCalls: number; deadlineMs: number };
+    contextPassMode?: ContextPassMode;
   } = {},
 ): string {
   const state = useWorkbench.getState();
@@ -185,6 +192,10 @@ export function openBranchDraft(
       : Boolean(prior?.researchGoal && frozenVersion);
   const limits = options.limits ?? state.executionBudget ?? DEFAULT_RESEARCH_LIMITS;
   const initialGoal = options.initialGoal ?? '';
+  const sourceIsCarryableThought = !isContentKind(source.data.kind) && !source.data.researchExcerpt;
+  const defaultContextPassMode: ContextPassMode = !sourceIsCarryableThought
+    ? 'output-citation'
+    : (options.contextPassMode ?? 'session-carry');
   const id = `branch-${crypto.randomUUID()}`;
   const draft = prepareCanvasDraft({
     projectId: state.projectId,
@@ -194,6 +205,7 @@ export function openBranchDraft(
     intent: 'branch',
     sourceNodeIds: [sourceId],
     branchParentNodeId: sourceId,
+    contextPassMode: defaultContextPassMode,
     now: new Date().toISOString(),
     composition: prior?.composition ?? { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
     ...(useEvidenceGoal
@@ -297,6 +309,7 @@ export function openFanInDraft(
     edges: state.edges,
     intent: 'fan-in',
     sourceNodeIds: eligible,
+    contextPassMode: 'output-citation',
     now: new Date().toISOString(),
     composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
     branchQuestionText: initialGoal.trim() || '请综合以上来源进行分析',
@@ -349,6 +362,7 @@ function replaceReferences(nodeId: string, sourceIds: string[]): void {
     const emptyDraft = draft.branchDraftText !== undefined && !draft.branchDraftText.trim();
     const baseWithoutParent = { ...draft };
     delete baseWithoutParent.branchParentNodeId;
+    delete baseWithoutParent.contextPassMode;
     const updated = prepareCanvasDraft({
       ...baseWithoutParent,
       nodes: state.nodes,
@@ -356,6 +370,7 @@ function replaceReferences(nodeId: string, sourceIds: string[]): void {
       baseDraft: baseWithoutParent,
       sourceNodeIds: [],
       branchParentNodeId: undefined,
+      contextPassMode: undefined,
       intent: 'root',
       now: new Date().toISOString(),
     });
@@ -378,17 +393,93 @@ function replaceReferences(nodeId: string, sourceIds: string[]): void {
   const nextIntent = sourceIds.length > 1
     ? 'fan-in'
     : (draft.intent === 'continue' ? 'continue' : 'branch');
+  const parentNode = parent ? state.nodes.find(item => item.id === parent) : undefined;
+  const parentCarryableThought = Boolean(
+    parentNode && !parentNode.data.archived && !isContentKind(parentNode.data.kind) && !parentNode.data.researchExcerpt,
+  );
+  // Independent root thought drafts wired cross-branch and peer fan-in drafts default to output-citation;
+  // existing single-parent follow-ups preserve their explicit mode (defaulting to session-carry).
+  const nextContextPassMode: ContextPassMode = isPeerFanIn || !parentCarryableThought
+    ? 'output-citation'
+    : rootDraft
+      ? 'output-citation'
+      : (draft.contextPassMode ?? 'session-carry');
   const emptyDraft = draft.branchDraftText !== undefined && !draft.branchDraftText.trim();
   const baseDraft = { ...draft };
   if (!parent) delete baseDraft.branchParentNodeId;
   const updated = prepareCanvasDraft({ ...baseDraft, nodes: state.nodes, edges: state.edges, baseDraft,
-    sourceNodeIds: sourceIds, branchParentNodeId: parent, intent: nextIntent, now: new Date().toISOString() });
+    sourceNodeIds: sourceIds, branchParentNodeId: parent, contextPassMode: nextContextPassMode, intent: nextIntent, now: new Date().toISOString() });
   if (emptyDraft) {
     saveCanvasQuestionDraft({ ...updated, branchDraftText: undefined }, { focusDraftInput: true });
     saveBranchQuestionText(nodeId, '');
   } else {
     saveCanvasQuestionDraft(updated);
   }
+}
+
+/** Toggle an unsent draft between Session Carry (`session-carry`) and Output Citation (`output-citation`), syncing its incoming edges losslessly. */
+export function setDraftContextPassMode(nodeId: string, mode: ContextPassMode): void {
+  const state = useWorkbench.getState();
+  const node = state.nodes.find(item => item.id === nodeId);
+  const draft = node?.data.questionDraft;
+  if (!draft || !node || node.data.canvasExecution || node.data.researchDelivery
+    || state.source !== 'project' || state.projectId !== draft.projectId || state.readOnly || state.presentation || state.switchingProject) {
+    throw new Error('只能修改当前画布中尚未发送的草稿');
+  }
+  const wireRejection = draftWireRejectionReason(draft);
+  if (wireRejection) throw new Error(wireRejection);
+  const isPeerFanIn = draft.intent === 'fan-in' && !draft.branchParentNodeId;
+  const primaryParentId = isPeerFanIn
+    ? undefined
+    : (draft.branchParentNodeId ?? (draft.sourceNodeIds.length === 1 ? draft.sourceNodeIds[0] : undefined));
+  const primaryParent = primaryParentId ? state.nodes.find(item => item.id === primaryParentId) : undefined;
+  const parentCarryableThought = Boolean(
+    primaryParent
+    && !primaryParent.data.archived
+    && !isContentKind(primaryParent.data.kind)
+    && !primaryParent.data.researchExcerpt,
+  );
+  if (mode === 'session-carry' && !parentCarryableThought) {
+    throw new Error('当前草稿没有单一可延续会话的父思维节点，无法切至「会话延续」');
+  }
+  if (draft.contextPassMode === mode) {
+    const expectedModes = computeDraftEdgePassModes(draft, state.nodes);
+    const alreadySynced = draft.sourceNodeIds.every(sourceId => {
+      const edge = state.edges.find(e => e.source === sourceId && e.target === nodeId && !e.data.isWatch && !e.data.isEvidenceLineage && !e.data.isRelationOverlay);
+      return edge?.data.contextPassMode === expectedModes.get(sourceId);
+    });
+    if (alreadySynced) return;
+  }
+  const now = new Date().toISOString();
+  const passModes = computeDraftEdgePassModes({ ...draft, contextPassMode: mode }, state.nodes);
+  const nextEdges = reconcileDraftContextEdges(state.edges, draft.requestId, draft.sourceNodeIds, now, passModes);
+  const updated = prepareCanvasDraft({
+    ...draft,
+    baseDraft: draft,
+    nodes: state.nodes,
+    edges: nextEdges,
+    contextPassMode: mode,
+    now,
+  });
+  if (draft.branchDraftText !== undefined) {
+    updated.branchDraftText = draft.branchDraftText;
+  }
+  state.record();
+  clearSessionCarryBlock(nodeId);
+  useWorkbench.setState({
+    nodes: state.nodes.map(item => item.id !== nodeId ? item : {
+      ...item,
+      data: {
+        ...item.data,
+        question: updated.question,
+        questionDraft: updated,
+        modifiedAt: updated.updatedAt,
+      },
+    }),
+    edges: nextEdges,
+    dirty: true,
+    revision: state.revision + 1,
+  });
 }
 
 export function addBranchReference(nodeId: string, sourceId: string): void {

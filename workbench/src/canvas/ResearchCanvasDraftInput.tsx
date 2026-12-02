@@ -11,6 +11,7 @@ import {
   isInlineThoughtDraft,
   laterBranchAnswers,
   removeBranchReference,
+  setDraftContextPassMode,
   submitsBranchKey,
 } from '../lib/canvas-branch-references.ts';
 import {
@@ -39,12 +40,17 @@ import {
   shouldSubmitExactSlashOnEnter,
   slashSkillInvocationError,
 } from '../lib/canvas-slash-skills.ts';
-import { isContentKind } from '../lib/model.ts';
+import { isContentKind, type ContextPassMode } from '../lib/model.ts';
 import { ResearchCanvasSourceReturns } from './ResearchCanvasSourceReturns.tsx';
 import {
   DEFAULT_DSH_PRESET,
+  getSessionCarryBlock,
   resolveTurnSessionStrategy,
+  SessionCarryBlockedError,
+  subscribeSessionCarryBlock,
+  type SessionCarryBlockedInfo,
 } from '../lib/dsh-canvas-session.ts';
+import { computeSmartZoneStatus, formatTokenCountCompact } from '../lib/smart-zone.ts';
 import { toCanvasModelId } from '../lib/dsh-model-id.ts';
 import {
   countRunningNodesForModel,
@@ -252,6 +258,12 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
   const slashMenuId = useId();
   const mentionMenuId = useId();
   const gateBannerId = useId();
+  const carryBlockBannerId = useId();
+  const runtimeCarryBlock = useSyncExternalStore(
+    subscribeSessionCarryBlock,
+    () => getSessionCarryBlock(nodeId),
+    () => null,
+  );
 
   const example = researchCanvasExample(node);
   const inlineThought = isInlineThoughtDraft(draft);
@@ -331,7 +343,9 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
     nodes,
     edges,
     forceFork,
-  }), [nodeId, activePreset, sourceNodeIds, nodes, edges, forceFork]);
+    branchParentNodeId: draft?.branchParentNodeId,
+    contextPassMode: draft?.contextPassMode,
+  }), [nodeId, activePreset, sourceNodeIds, nodes, edges, forceFork, draft?.branchParentNodeId, draft?.contextPassMode]);
 
   const slashMatch = useMemo(
     () => (!locked && eligible ? detectSlashQuery(rawDraftText, cursorPos) : null),
@@ -505,11 +519,23 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
     : [];
   const canSubmit = !locked && !waiting && text.trim().length > 0;
   const revertReason = !waiting && !dispatching ? draft.queueRevertReason : undefined;
-  const hasHistory = Boolean(!isPeerFanIn && parent && !isContentKind(parent.data.kind));
-  const pendingRefIds = isPeerFanIn
+  const canToggleContextPassMode = Boolean(
+    !isPeerFanIn
+    && parent
+    && !parent.data.archived
+    && !isContentKind(parent.data.kind)
+    && !parent.data.researchExcerpt,
+  );
+  const effectivePassMode: ContextPassMode | null = sourceNodeIds.length === 0
+    ? null
+    : !canToggleContextPassMode
+      ? 'output-citation'
+      : (draft.contextPassMode ?? 'session-carry');
+  const hasHistory = effectivePassMode === 'session-carry';
+  const pendingRefIds = isPeerFanIn || effectivePassMode === 'output-citation'
     ? draft.sourceNodeIds
     : hasHistory
-      ? draft.sourceNodeIds.slice(1)
+      ? draft.sourceNodeIds.filter(id => id !== parentId)
       : (inlineThought || nodeId.startsWith('thought-') || nodeId.startsWith('fanin-'))
         ? draft.sourceNodeIds
         : draft.sourceNodeIds.slice(1);
@@ -518,15 +544,42 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
     sourceIds: pendingRefIds,
     nodes,
     hasHistory,
+    ...(effectivePassMode ? { contextPassMode: effectivePassMode } : {}),
   });
 
+  const staticCarryBlock: SessionCarryBlockedInfo | null =
+    strategy.kind === 'blocked' && !(parentWaiting && strategy.reasonCode === 'parent-session-missing')
+      ? {
+          reasonCode: strategy.reasonCode,
+          reason: strategy.reason,
+          carryParentId: strategy.carryParentId,
+          canFallbackToOutputCitation: true,
+        }
+      : null;
+  const activeCarryBlock: SessionCarryBlockedInfo | null = staticCarryBlock
+    ?? (effectivePassMode === 'session-carry' ? runtimeCarryBlock : null);
+  const parentTokenCount = parent?.data.tokenCount ?? 0;
+  const parentSmartZoneOver = Boolean(
+    effectivePassMode === 'session-carry'
+    && !activeCarryBlock
+    && computeSmartZoneStatus(parentTokenCount) === 'over',
+  );
+
   const strategyLabel = strategy.kind === 'continue'
-    ? '续接主线会话'
+    ? (strategy.extraSourceIds.length > 0
+      ? `会话延续 · 续接主线会话（增量注入 ${strategy.extraSourceIds.length} 项附加来源）`
+      : '会话延续 · 续接主线会话')
     : strategy.kind === 'fork'
-      ? '分叉新会话'
-      : sourceNodeIds.length > 0
-        ? `新建会话 · 带入 ${sourceNodeIds.length} 项来源`
-        : '新建独立会话';
+      ? (strategy.extraSourceIds.length > 0
+        ? `会话延续 · 原生分叉父会话（增量注入 ${strategy.extraSourceIds.length} 项附加来源）`
+        : '会话延续 · 原生分叉父会话')
+      : strategy.kind === 'blocked'
+        ? (parentWaiting && strategy.reasonCode === 'parent-session-missing'
+          ? '会话延续 · 等待父轮完成后续接'
+          : `会话延续已阻断 · ${strategy.reasonCode === 'preset-mismatch' ? '执行模式不兼容' : '父会话不可延续'}`)
+        : sourceNodeIds.length > 0
+          ? `输出引用 · 仅带入 ${sourceNodeIds.length} 项单节点输出（不继承祖先会话）`
+          : '新建独立会话';
 
   const confirmedExampleLiveVersion = example?.native
     && draft.composition.datasetVersion
@@ -661,8 +714,41 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
         setLiveVersionError(null);
       }
     }
-    catch (caught) { setError(caught instanceof Error ? caught.message : String(caught)); }
+    catch (caught) {
+      if (caught instanceof SessionCarryBlockedError) {
+        setError(null);
+      } else {
+        setError(caught instanceof Error ? caught.message : String(caught));
+      }
+    }
     finally { flight.current = false; setBusy(false); }
+  };
+
+  const fallbackToOutputCitationAndSend = async () => {
+    if (locked || waiting || flight.current || !text.trim()) return;
+    try {
+      setDraftContextPassMode(nodeId, 'output-citation');
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+      return;
+    }
+    flight.current = true; setBusy(true); setError(null);
+    try {
+      const outcome = await submitInlineCanvasDraft(nodeId, {
+        text,
+        preset: activePreset,
+        model: activeModel,
+      });
+      if (outcome.status === 'version-error') {
+        setLiveVersionError(outcome.error);
+      } else {
+        setLiveVersionError(null);
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      flight.current = false; setBusy(false);
+    }
   };
 
   const modify = async () => {
@@ -1391,9 +1477,93 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
           ) : null}
         </div>
       ) : null}
-      {(error || view?.error) ? <p role="alert" style={{ color: '#b91c1c', margin: '4px 0' }}>{error || view?.error}</p> : null}
+      {activeCarryBlock ? (
+        <div
+          id={carryBlockBannerId}
+          className="wb-draft-carry-blocked"
+          role="alert"
+          data-session-carry-blocked={activeCarryBlock.reasonCode}
+        >
+          <p className="wb-draft-carry-blocked-msg">{activeCarryBlock.reason}</p>
+          <div className="wb-draft-carry-blocked-actions">
+            <button
+              type="button"
+              className="wb-toolbar-btn wb-toolbar-btn--primary"
+              disabled={wireLocked || !text.trim()}
+              data-session-carry-fallback-send={nodeId}
+              onClick={() => void fallbackToOutputCitationAndSend()}
+            >
+              改用「仅引输出」发送
+            </button>
+            <button
+              type="button"
+              className="wb-toolbar-btn"
+              disabled={wireLocked}
+              data-session-carry-switch-only={nodeId}
+              onClick={() => action(() => setDraftContextPassMode(nodeId, 'output-citation'))}
+            >
+              仅切为「仅引输出」
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {parentSmartZoneOver ? (
+        <div
+          className="wb-draft-smart-zone-advisory"
+          role="status"
+          data-smart-zone-carry-advisory="over"
+        >
+          <span>
+            父会话已进入超区（约 {formatTokenCountCompact(parentTokenCount)} tokens），不会自动切断或压缩；建议切至「仅引输出」隔离历史，或使用 /handoff 交接续跑。
+          </span>
+          <button
+            type="button"
+            className="wb-toolbar-btn"
+            disabled={wireLocked}
+            data-smart-zone-switch-citation={nodeId}
+            onClick={() => action(() => setDraftContextPassMode(nodeId, 'output-citation'))}
+          >
+            切至「仅引输出」
+          </button>
+        </div>
+      ) : null}
+
+      {(error || view?.error) ? <p role="alert" style={{ color: '#a62626', margin: '4px 0' }}>{error || view?.error}</p> : null}
 
       <div className="wb-dsh-capability-bar" data-dsh-capability-bar="">
+        {canToggleContextPassMode ? (
+          <div
+            className="wb-context-pass-toggle"
+            role="group"
+            aria-label="上下文传递模式"
+            data-context-pass-group={nodeId}
+          >
+            <button
+              type="button"
+              className={`wb-context-pass-btn${effectivePassMode === 'session-carry' ? ' is-active is-carry' : ''}`}
+              disabled={wireLocked}
+              data-context-pass-toggle="session-carry"
+              aria-pressed={effectivePassMode === 'session-carry'}
+              title="延续父节点完整会话历史（额外资料与跨分支引用增量注入）"
+              onClick={() => action(() => setDraftContextPassMode(nodeId, 'session-carry'))}
+            >
+              延续会话
+            </button>
+            <button
+              type="button"
+              className={`wb-context-pass-btn${effectivePassMode === 'output-citation' ? ' is-active is-citation' : ''}`}
+              disabled={wireLocked}
+              data-context-pass-toggle="output-citation"
+              aria-pressed={effectivePassMode === 'output-citation'}
+              title="新建隔离会话，仅引入父节点最终输出与产物指针，不继承祖先链"
+              onClick={() => action(() => setDraftContextPassMode(nodeId, 'output-citation'))}
+            >
+              仅引输出
+            </button>
+          </div>
+        ) : null}
+
         <span className="wb-spacer" />
 
         {example && !example.native ? (
@@ -1415,8 +1585,8 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
           <button
             type="button"
             className={`wb-toolbar-btn ${anySourceWaiting ? 'wb-toolbar-btn--queued' : 'wb-toolbar-btn--primary'}`}
-            disabled={!canSubmit || referenceGate.hasBlocking}
-            aria-describedby={referenceGate.hasBlocking ? gateBannerId : undefined}
+            disabled={!canSubmit || referenceGate.hasBlocking || Boolean(staticCarryBlock)}
+            aria-describedby={referenceGate.hasBlocking ? gateBannerId : activeCarryBlock ? carryBlockBannerId : undefined}
             data-branch-send={nodeId}
             data-queue-submit={anySourceWaiting ? nodeId : undefined}
             data-research-canvas-draft-send={example ? nodeId : undefined}
@@ -1427,7 +1597,7 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
         )}
       </div>
 
-      <div style={{ fontSize: 11.5, color: '#78716c', marginTop: 4 }} data-dsh-strategy-hint={strategy.kind}>
+      <div className="wb-dsh-strategy-hint" data-dsh-strategy-hint={strategy.kind}>
         {strategyLabel}
       </div>
       {activeModelHealth && activeModelHealth.status !== 'ok' ? (

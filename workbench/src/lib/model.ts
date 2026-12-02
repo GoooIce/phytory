@@ -273,6 +273,8 @@ export interface WorkbenchNode {
   data: WorkbenchNodeData;
 }
 
+export type ContextPassMode = 'session-carry' | 'output-citation';
+
 export interface WorkbenchEdgeData {
   [key: string]: unknown;
   isCrossLink?: boolean;
@@ -290,6 +292,8 @@ export interface WorkbenchEdgeData {
   /** Spec #33 / ADR-0001: strict edge separation across thought, dependency, and non-blocking provenance edges. */
   edgeRole?: 'thought' | 'dependency' | 'provenance';
   dependencySatisfied?: boolean;
+  /** Spec #109 / ADR-0012: explicit dual-track context passing semantics on Thought Edges. */
+  contextPassMode?: ContextPassMode;
 }
 
 export interface WorkbenchEdge {
@@ -467,6 +471,7 @@ function questionDraftOf(value: unknown): CanvasQuestionDraft | undefined {
   if (!draft || draft.version !== 1 || !composition) return undefined;
   if (!['requestId', 'projectId', 'question', 'createdAt', 'updatedAt', 'contextText'].every(key => typeof draft[key] === 'string')) return undefined;
   if (draft.workspaceId !== undefined && (typeof draft.workspaceId !== 'string' || draft.workspaceId.trim() === '')) return undefined;
+  if (draft.contextPassMode !== undefined && draft.contextPassMode !== 'session-carry' && draft.contextPassMode !== 'output-citation') return undefined;
   if (!['root', 'continue', 'branch', 'fan-in'].includes(String(draft.intent))) return undefined;
   if (!Array.isArray(draft.sourceNodeIds) || !draft.sourceNodeIds.every(id => typeof id === 'string')) return undefined;
   if (!Array.isArray(draft.sourceSnapshots) || !draft.sourceSnapshots.every(source => {
@@ -721,6 +726,8 @@ function parseEdge(value: unknown): WorkbenchEdge | null {
       ...(['thought', 'dependency', 'provenance'].includes(String(data.edgeRole))
         ? { edgeRole: data.edgeRole as WorkbenchEdgeData['edgeRole'] } : {}),
       ...(typeof data.dependencySatisfied === 'boolean' ? { dependencySatisfied: data.dependencySatisfied } : {}),
+      ...(data.contextPassMode === 'session-carry' || data.contextPassMode === 'output-citation'
+        ? { contextPassMode: data.contextPassMode as ContextPassMode } : {}),
     },
   };
 }
@@ -855,6 +862,69 @@ export function edgeKind(edge: WorkbenchEdge): 'structural' | 'reference' | 'wat
   if (edge.data.edgeRole === 'provenance') return 'provenance';
   if (edge.data.isWatch === true) return 'watch';
   return edge.data.isCrossLink === true ? 'reference' : 'structural';
+}
+
+function isNonContextEdge(edge: Pick<WorkbenchEdge, 'data'>): boolean {
+  return edge.data.isWatch === true
+    || edge.data.isEvidenceLineage === true
+    || edge.data.isRelationOverlay === true
+    || edge.data.edgeRole === 'dependency'
+    || edge.data.edgeRole === 'provenance';
+}
+
+/**
+ * Resolve effective dual-track context passing mode for a Thought Edge (ADR-0012):
+ * - Non-context edges (watch, dependency, provenance, evidence lineage, relation overlay) -> `null`
+ * - Content / excerpt sources (`file`, `note`, `link`, `researchExcerpt`) -> always `'output-citation'`
+ * - Explicit `edge.data.contextPassMode` -> honored verbatim
+ * - Backward-compatible inference for legacy graphs lacking `contextPassMode`:
+ *   - `isCrossLink`, `isUsedReference`, or `usedRefKind` -> `'output-citation'`
+ *   - Unsent target draft: primary carry parent follows `draft.contextPassMode ?? 'session-carry'`,
+ *     extra attached sources and peer fan-in edges infer `'output-citation'`
+ *   - Multi-parent legacy structural fan-in (>1 incoming structural thought edges) -> `'output-citation'`
+ *   - Single-parent thought structural edge -> `'session-carry'`
+ */
+export function resolveEdgeContextPassMode(
+  edge: Pick<WorkbenchEdge, 'source' | 'target' | 'data'>,
+  nodes: readonly Pick<WorkbenchNode, 'id' | 'data'>[],
+  edges?: readonly Pick<WorkbenchEdge, 'source' | 'target' | 'data'>[],
+): ContextPassMode | null {
+  if (isNonContextEdge(edge)) return null;
+  const sourceNode = nodes.find(node => node.id === edge.source);
+  if (sourceNode && (isContentKind(sourceNode.data.kind) || Boolean(sourceNode.data.researchExcerpt))) {
+    return 'output-citation';
+  }
+  if (edge.data.contextPassMode === 'session-carry' || edge.data.contextPassMode === 'output-citation') {
+    return edge.data.contextPassMode;
+  }
+  if (edge.data.isCrossLink === true || edge.data.isUsedReference === true || Boolean(edge.data.usedRefKind)) {
+    return 'output-citation';
+  }
+  const targetNode = nodes.find(node => node.id === edge.target);
+  const draft = targetNode?.data.questionDraft;
+  if (draft && !targetNode?.data.canvasExecution && !targetNode?.data.researchDelivery) {
+    const isPeerFanIn = draft.intent === 'fan-in' && !draft.branchParentNodeId;
+    if (isPeerFanIn) return 'output-citation';
+    const primaryParentId = draft.branchParentNodeId ?? (draft.sourceNodeIds.length === 1 ? draft.sourceNodeIds[0] : undefined);
+    if (primaryParentId && edge.source === primaryParentId) {
+      return draft.contextPassMode ?? 'session-carry';
+    }
+    return 'output-citation';
+  }
+  if (edges) {
+    const incomingThoughtStructural = edges.filter(candidate => {
+      if (candidate.target !== edge.target || isNonContextEdge(candidate)) return false;
+      if (candidate.data.isCrossLink === true || candidate.data.isUsedReference === true || Boolean(candidate.data.usedRefKind)) {
+        return false;
+      }
+      if (candidate.data.contextPassMode === 'output-citation') return false;
+      const src = nodes.find(node => node.id === candidate.source);
+      if (src && (isContentKind(src.data.kind) || Boolean(src.data.researchExcerpt))) return false;
+      return true;
+    });
+    if (incomingThoughtStructural.length > 1) return 'output-citation';
+  }
+  return 'session-carry';
 }
 
 export interface ProjectMeta {
@@ -1254,6 +1324,11 @@ function encodeEdge(edge: WorkbenchEdge, raw: RawRecord | undefined): RawRecord 
     ...(edge.data.isUsedReference === true ? { isUsedReference: true } : {}),
     ...(edge.data.edgeRole === undefined ? {} : { edgeRole: edge.data.edgeRole }),
   };
+  if (edge.data.contextPassMode === 'session-carry' || edge.data.contextPassMode === 'output-citation') {
+    data.contextPassMode = edge.data.contextPassMode;
+  } else {
+    delete data.contextPassMode;
+  }
   return {
     ...(raw ?? {}),
     id: edge.id,
