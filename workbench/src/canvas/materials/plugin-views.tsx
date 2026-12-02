@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { type CanvasMaterialPreview } from '../../lib/canvas-material-import.ts';
 import { folderTitle, readFolderEntries } from '../../lib/materials/plugins/folder.ts';
 import { extractMarkdownOutline } from '../../lib/materials/plugins/markdown.ts';
+import { updateNodePageRanges } from '../../lib/materials/page-ranges.ts';
 import { formatTextPreviewContent } from '../../lib/materials/plugins/text.ts';
 import {
   loadSourceBytes,
@@ -351,6 +352,8 @@ function PdfCardBody({
     }
   };
 
+  const pageRanges = entry ? entry.structuralRange?.pageRanges : node.data.structuralRange?.pageRanges;
+
   return (
     <InlinePdfReader
       sourceId={nodeId}
@@ -361,6 +364,16 @@ function PdfCardBody({
       reference={reference}
       page={localPage}
       onPageChange={handlePageChange}
+      pageRanges={pageRanges}
+      onPageRangesChange={(nextRanges) => {
+        if (readOnly) return;
+        updateNodePageRanges(nodeId, nextRanges, {
+          ...(entry ? { entryId: entry.id } : {}),
+          ...(typeof (entry?.pageCount ?? node.data.pageCount) === 'number'
+            ? { maxPage: entry?.pageCount ?? node.data.pageCount }
+            : {}),
+        });
+      }}
       highlight={activeHighlight}
       readOnly={readOnly}
       projectId={projectId}
@@ -374,6 +387,7 @@ function PdfCardBody({
         });
       }}
       onOpenSystemApp={readerContext ? () => readerContext.onOpenSystemApp(entry) : undefined}
+      onReportDegradation={readerContext?.onReportDegradation}
     />
   );
 }
@@ -393,7 +407,7 @@ function PdfPreviewView(props: MaterialPreviewProps) {
       handleId: props.entry.handleId ?? '',
       name: props.entry.name,
       size: props.entry.size,
-      mode: props.entry.handleId ? 'copy' : 'handle',
+      mode: props.entry.handleId ? 'copy' : 'reference',
     };
     return (
       <PdfCardBody
@@ -421,7 +435,7 @@ function PdfPreviewView(props: MaterialPreviewProps) {
       handleId: '',
       name: desc.name,
       ...(typeof desc.size === 'number' ? { size: desc.size } : {}),
-      mode: 'handle',
+      mode: desc.sourceOrigin === 'workspace-ref' ? 'reference' : 'copy',
     };
     return (
       <PdfCardBody

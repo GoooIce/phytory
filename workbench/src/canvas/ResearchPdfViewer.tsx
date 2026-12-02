@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import type { WorkbenchNode } from '../lib/model.ts';
 import type { ResearchLocalPdf } from '../lib/research-pdf.ts';
 import { useWorkbench } from '../store.ts';
 import { InlinePdfReader } from './InlinePdfReader.tsx';
@@ -13,11 +14,15 @@ interface Prior {
 
 export function ResearchPdfViewer({
   sourceId,
+  node,
+  workspaceId,
   reference,
   close,
   prior,
 }: {
   sourceId: string;
+  node?: WorkbenchNode;
+  workspaceId?: string | null;
   reference: ResearchLocalPdf;
   close: () => void;
   prior?: Prior;
@@ -47,6 +52,8 @@ export function ResearchPdfViewer({
         </div>
         <InlinePdfReader
           sourceId={sourceId}
+          node={node}
+          workspaceId={workspaceId}
           reference={reference}
           page={page}
           onPageChange={setPage}

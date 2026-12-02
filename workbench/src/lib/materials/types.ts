@@ -157,6 +157,7 @@ export interface MaterialEntry {
   lineCount?: number;
   pageCount?: number;
   slideCount?: number;
+  structuralRange?: MaterialStructuralRange;
   /** Additive M2/M4 summary caches preserved on the entry */
   profile?: TableSheetProfile;
   sheets?: TableSheetProfile[];
