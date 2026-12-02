@@ -83,6 +83,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const deleteNodes = useWorkbench((state) => state.deleteNodes);
   const focusNode = useWorkbench((state) => state.focusNode);
   const openSourceReader = useWorkbench((state) => state.openSourceReader);
+  const openSourceRelocateDialog = useWorkbench((state) => state.openSourceRelocateDialog);
   const updateNodeData = useWorkbench((state) => state.updateNodeData);
   const activeReaderNodeId = useWorkbench((state) => state.sourceReader?.nodeId ?? null);
 
@@ -467,9 +468,14 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   className={`wb-workspace-path-badge nodrag nopan${workspaceStatus === 'missing' ? ' is-missing' : ''}`}
                   data-workspace-path-pill=""
                   data-edit-workspace-path=""
-                  aria-label="编辑工作区相对路径"
+                  data-relocate-source-trigger={workspaceStatus === 'missing' ? id : undefined}
+                  aria-label={workspaceStatus === 'missing' ? '路径失效，点击重新定位工作区路径' : '编辑工作区相对路径'}
                   onClick={(event) => {
                     event.stopPropagation();
+                    if (workspaceStatus === 'missing') {
+                      openSourceRelocateDialog(id);
+                      return;
+                    }
                     setWorkspacePathError(null);
                     setWorkspacePathDraft(data.workspacePath ?? candidates[0] ?? '');
                     setEditingWorkspacePath(true);

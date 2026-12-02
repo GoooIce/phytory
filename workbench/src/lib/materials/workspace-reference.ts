@@ -533,3 +533,299 @@ export async function flushPendingImportedCopiesForProject(
 
   return flushed;
 }
+
+export interface ProbeWorkspacePathsResult {
+  ok: boolean;
+  checkedCount: number;
+  missingNodeIds: string[];
+  restoredNodeIds: string[];
+  updatedNodeIds: string[];
+}
+
+const STAT_BATCH_SIZE = 50;
+
+/**
+ * Batch-probe all bound-workspace Reference Source paths on the canvas via `statWorkspacePaths`.
+ * Marks absent paths `workspacePathStatus: 'missing'` and restores re-appearing paths to `'matched'`
+ * while refreshing lightweight fingerprint/size metadata.
+ */
+export async function probeWorkspaceReferencePaths(
+  projectId: string,
+  workspaceId: string,
+  options: {
+    nodes?: WorkbenchNode[];
+    targetNodeIds?: readonly string[];
+    includeHash?: boolean;
+    statFn?: typeof statWorkspacePaths;
+  } = {},
+): Promise<ProbeWorkspacePathsResult> {
+  if (!projectId || !workspaceId) {
+    return { ok: false, checkedCount: 0, missingNodeIds: [], restoredNodeIds: [], updatedNodeIds: [] };
+  }
+
+  const statFn = options.statFn ?? statWorkspacePaths;
+  const targetSet = options.targetNodeIds ? new Set(options.targetNodeIds) : null;
+  const sourceNodes = options.nodes ?? useWorkbench.getState().nodes;
+  const candidateNodes = sourceNodes.filter(node => {
+    if (node.data.archived || node.data.kind !== 'file') return false;
+    if (targetSet && !targetSet.has(node.id)) return false;
+    return typeof node.data.workspacePath === 'string' && node.data.workspacePath.trim().length > 0;
+  });
+
+  if (candidateNodes.length === 0) {
+    return { ok: true, checkedCount: 0, missingNodeIds: [], restoredNodeIds: [], updatedNodeIds: [] };
+  }
+
+  const uniquePaths = [...new Set(candidateNodes.map(node => node.data.workspacePath!.trim()))];
+  const statByPath = new Map<string, { exists: boolean; kind?: 'file' | 'directory'; size?: number; sha256?: string; fingerprint?: string }>();
+  let anyOk = false;
+
+  for (let i = 0; i < uniquePaths.length; i += STAT_BATCH_SIZE) {
+    const chunk = uniquePaths.slice(i, i + STAT_BATCH_SIZE);
+    const res = await statFn(workspaceId, chunk, { includeHash: options.includeHash ?? false }).catch(() => null);
+    if (!res?.ok || !Array.isArray(res.items)) continue;
+    anyOk = true;
+    for (const item of res.items) {
+      statByPath.set(item.path, {
+        exists: item.exists,
+        kind: item.kind,
+        size: item.size,
+        sha256: item.sha256,
+        fingerprint: item.fingerprint,
+      });
+    }
+  }
+
+  if (!anyOk) {
+    return { ok: false, checkedCount: 0, missingNodeIds: [], restoredNodeIds: [], updatedNodeIds: [] };
+  }
+
+  const missingNodeIds: string[] = [];
+  const restoredNodeIds: string[] = [];
+  const updatedNodeIds: string[] = [];
+
+  const canPatchStore = typeof useWorkbench?.getState === 'function'
+    && (options.nodes !== undefined || useWorkbench.getState().projectId === projectId);
+
+  for (const node of candidateNodes) {
+    const wsPath = node.data.workspacePath!.trim();
+    const stat = statByPath.get(wsPath);
+    if (!stat) continue;
+
+    if (!stat.exists) {
+      missingNodeIds.push(node.id);
+      if (canPatchStore && node.data.workspacePathStatus !== 'missing') {
+        useWorkbench.getState().updateNodeData(node.id, { workspacePathStatus: 'missing' }, false);
+        updatedNodeIds.push(node.id);
+      }
+      continue;
+    }
+
+    const patch: Partial<WorkbenchNode['data']> = {};
+    if (node.data.workspacePathStatus !== 'matched') {
+      patch.workspacePathStatus = 'matched';
+      restoredNodeIds.push(node.id);
+    }
+    const nextVersion = stat.sha256 ?? stat.fingerprint;
+    if (nextVersion && nextVersion !== node.data.fileVersion) {
+      patch.fileVersion = nextVersion;
+    }
+    const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;
+    if (preview && ((typeof stat.size === 'number' && stat.size !== preview.size) || (nextVersion && nextVersion !== preview.fileVersion))) {
+      patch.materialPreview = {
+        ...preview,
+        ...(typeof stat.size === 'number' ? { size: stat.size } : {}),
+        ...(nextVersion ? { fileVersion: nextVersion } : {}),
+      };
+    }
+
+    if (canPatchStore && Object.keys(patch).length > 0) {
+      useWorkbench.getState().updateNodeData(node.id, patch, false);
+      updatedNodeIds.push(node.id);
+    }
+  }
+
+  return {
+    ok: true,
+    checkedCount: candidateNodes.length,
+    missingNodeIds,
+    restoredNodeIds,
+    updatedNodeIds,
+  };
+}
+
+export type RelocateWorkspacePathResult =
+  | {
+      ok: true;
+      nodeId: string;
+      workspacePath: string;
+      fileVersion?: string;
+      size?: number;
+      isDirectory: boolean;
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
+/**
+ * Validate and relocate a missing/unmatched Reference Source card to a live bound workspace path,
+ * restoring `workspacePathStatus: 'matched'` and refreshing lightweight metadata/fingerprint.
+ */
+export async function relocateWorkspaceReferencePath(
+  nodeId: string,
+  rawNextPath: string,
+  workspaceId: string | null | undefined,
+  options: {
+    statFn?: typeof statWorkspacePaths;
+    listTreeFn?: typeof listWorkspaceTree;
+  } = {},
+): Promise<RelocateWorkspacePathResult> {
+  const checked = validateWorkspacePathDraft(rawNextPath);
+  if (!checked.valid || !checked.normalized) {
+    return {
+      ok: false,
+      error: checked.valid ? '请输入有效的工作区相对路径。' : checked.error,
+    };
+  }
+  const normalized = checked.normalized;
+  const state = useWorkbench.getState();
+  const node = state.nodes.find(item => item.id === nodeId);
+  if (!node || node.data.kind !== 'file') {
+    return { ok: false, error: '目标引用资料卡已不存在。' };
+  }
+
+  let size: number | undefined;
+  let fileVersion: string | undefined;
+  let isDirectory = (node.data.materialPreview as { kind?: string } | undefined)?.kind === 'folder'
+    || (node.data.researchFile as { kind?: string } | undefined)?.kind === 'local-folder'
+    || Array.isArray(node.data.entries);
+  let refreshedEntries: MaterialEntry[] | undefined;
+
+  if (workspaceId) {
+    const statFn = options.statFn ?? statWorkspacePaths;
+    const statRes = await statFn(workspaceId, [normalized], { includeHash: true }).catch(() => null);
+    if (!statRes?.ok) {
+      return { ok: false, error: statRes?.error || '无法校验工作区路径，请确认本地工作区服务已就绪。' };
+    }
+    const item = statRes.items[0];
+    if (!item || !item.exists) {
+      return { ok: false, error: `工作区中未找到「${normalized}」，请核对路径或从列表中选择文件。` };
+    }
+    size = item.size;
+    fileVersion = item.sha256 ?? item.fingerprint;
+    if (item.kind === 'directory' || item.kind === 'file') {
+      isDirectory = item.kind === 'directory';
+    }
+    if (isDirectory) {
+      const listTreeFn = options.listTreeFn ?? listWorkspaceTree;
+      const tree = await listTreeFn(workspaceId, { path: normalized, depth: 3, limit: 500 }).catch(() => null);
+      if (tree?.ok) {
+        const folderName = basenameOf(normalized);
+        const prefix = `${normalized}/`;
+        refreshedEntries = tree.entries
+          .filter(entry => entry.kind === 'file')
+          .map(entry => {
+            const relInFolder = entry.path.startsWith(prefix) ? entry.path.slice(prefix.length) : entry.name;
+            return {
+              id: crypto.randomUUID(),
+              name: entry.name,
+              path: `${folderName}/${relInFolder}`,
+              kind: classifyImportedFile(entry.name, ''),
+              size: entry.size,
+            };
+          });
+      }
+    }
+  }
+
+  const nextName = basenameOf(normalized);
+  const nextClassified = isDirectory ? 'folder' : classifyImportedFile(nextName, '');
+  const lowerName = nextName.toLowerCase();
+  const nextLegacyFormat: 'xls' | 'doc' | 'ppt' | undefined = lowerName.endsWith('.xls')
+    ? 'xls'
+    : lowerName.endsWith('.doc')
+      ? 'doc'
+      : lowerName.endsWith('.ppt')
+        ? 'ppt'
+        : undefined;
+
+  const prevPreview = node.data.materialPreview as CanvasMaterialPreview | undefined;
+  const prevRf = node.data.researchFile && typeof node.data.researchFile === 'object'
+    ? node.data.researchFile as Record<string, unknown>
+    : undefined;
+
+  const patch: Partial<WorkbenchNode['data']> = {
+    question: nextName,
+    workspacePath: normalized,
+    workspacePathStatus: 'matched',
+    workspacePathCandidates: [normalized],
+    ...(node.data.sourceOrigin === 'local-preview' ? { sourceOrigin: 'workspace-ref' } : {}),
+    ...(fileVersion ? { fileVersion } : {}),
+  };
+
+  if (isDirectory) {
+    const entries = refreshedEntries ?? (Array.isArray(node.data.entries) ? node.data.entries as MaterialEntry[] : []);
+    patch.entries = entries;
+    patch.attachmentNames = entries.map(entry => entry.path);
+    patch.materialPreview = {
+      ...(prevPreview ?? {}),
+      kind: 'folder',
+      title: nextName,
+      entries,
+    };
+    patch.researchFile = {
+      ...(prevRf ?? { version: 1, mode: 'reference' }),
+      kind: 'local-folder',
+      name: nextName,
+      entries,
+    };
+  } else {
+    patch.attachmentNames = [nextName];
+    if (nextClassified !== 'pdf') {
+      patch.materialPreview = {
+        ...(prevPreview && prevPreview.kind === nextClassified ? prevPreview : {}),
+        kind: nextClassified,
+        title: nextName,
+        ...(typeof size === 'number' ? { size } : {}),
+        ...(fileVersion ? { fileVersion } : {}),
+        ...(nextLegacyFormat ? { legacyFormat: nextLegacyFormat } : { legacyFormat: undefined }),
+      };
+    } else if (prevPreview) {
+      patch.materialPreview = {
+        ...prevPreview,
+        kind: 'pdf',
+        title: nextName,
+        ...(typeof size === 'number' ? { size } : {}),
+        ...(fileVersion ? { fileVersion } : {}),
+      };
+    }
+    if (prevRf) {
+      patch.researchFile = {
+        ...prevRf,
+        kind: nextClassified === 'pdf' ? 'local-pdf' : 'local-file',
+        name: nextName,
+        ...(typeof size === 'number' ? { size } : {}),
+      };
+    } else {
+      patch.researchFile = {
+        version: 1,
+        kind: nextClassified === 'pdf' ? 'local-pdf' : 'local-file',
+        name: nextName,
+        mode: node.data.sourceOrigin === 'imported-copy' ? 'copy' : 'reference',
+        ...(typeof size === 'number' ? { size } : {}),
+        ...(nextClassified === 'pdf' ? {} : { selectedColumns: [] }),
+      };
+    }
+  }
+
+  state.updateNodeData(nodeId, patch);
+  return {
+    ok: true,
+    nodeId,
+    workspacePath: normalized,
+    ...(fileVersion ? { fileVersion } : {}),
+    ...(typeof size === 'number' ? { size } : {}),
+    isDirectory,
+  };
+}

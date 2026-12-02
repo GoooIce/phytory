@@ -329,6 +329,8 @@ export interface WorkbenchState {
   sourceReader: SourceReaderSessionState | null;
   /** Per-card Source Reader state memory (page, activeSheet, entryId, scrollTop, viewMode). */
   sourceReaderMemory: Record<string, SourceReaderCardMemory>;
+  /** Target Reference Source node ID for the Workspace Path Relocate modal dialog. */
+  relocateSourceNodeId: string | null;
   /** Per-session answer probe: how many turns the session log holds and how
    *  many are already on the canvas. A delivered draft reads this to tell
    *  "waiting for dsh" apart from "answered, not imported". */
@@ -414,6 +416,8 @@ export interface WorkbenchState {
     patch: Partial<SourceReaderCardMemory>,
     persistToNode?: boolean,
   ) => void;
+  openSourceRelocateDialog: (nodeId: string) => void;
+  closeSourceRelocateDialog: () => void;
   openMenu: (kind: 'node', x: number, y: number, nodeId: string) => void;
   closeMenu: () => void;
 
@@ -603,6 +607,7 @@ function removeNodes(state: WorkbenchState, targets: Set<string>, snapshotOverri
     revision: state.revision + 1, dirty: true,
     menu: state.menu !== null && targets.has(state.menu.nodeId) ? null : state.menu,
     sourceReader: state.sourceReader !== null && targets.has(state.sourceReader.nodeId) ? null : state.sourceReader,
+    relocateSourceNodeId: state.relocateSourceNodeId !== null && targets.has(state.relocateSourceNodeId) ? null : state.relocateSourceNodeId,
   };
 }
 
@@ -665,6 +670,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   focusHandledNonce: 0,
   sourceReader: null,
   sourceReaderMemory: {},
+  relocateSourceNodeId: null,
   sessionProbe: {},
   menu: null,
   canvasLens: 'frontier',
@@ -1320,6 +1326,14 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     if (state.sourceReader === null || state.sourceReader.highlight === null) return {};
     return { sourceReader: { ...state.sourceReader, highlight: null } };
   }),
+  openSourceRelocateDialog: (nodeId) => set((state) => {
+    const target = state.nodes.find((node) => node.id === nodeId && !node.data.archived && node.data.kind === 'file');
+    if (!target) return {};
+    return { relocateSourceNodeId: nodeId };
+  }),
+  closeSourceRelocateDialog: () => set((state) => (
+    state.relocateSourceNodeId === null ? {} : { relocateSourceNodeId: null }
+  )),
   rememberSourceReaderState: (nodeId, patch, persistToNode = false) => set((state) => {
     const prevMem = state.sourceReaderMemory[nodeId] ?? {};
     const nextPages = patch.pages

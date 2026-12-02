@@ -7,7 +7,10 @@ import {
   type HostWorkspaceSummary,
 } from '../lib/canvas-workspace-selection.ts';
 import { flushPendingExcerptsForProject } from '../lib/pending-excerpts.ts';
-import { flushPendingImportedCopiesForProject } from '../lib/materials/workspace-reference.ts';
+import {
+  flushPendingImportedCopiesForProject,
+  probeWorkspaceReferencePaths,
+} from '../lib/materials/workspace-reference.ts';
 import { readWorkspaceConvention } from '../lib/workspace-conventions.ts';
 import { useWorkbench } from '../store.ts';
 import { WorkspaceConventionDialog } from './WorkspaceConventionDialog.tsx';
@@ -281,7 +284,9 @@ export function WorkspaceBindingChip() {
                       if (flushed.size > 0) {
                         useWorkbench.getState().notify('success', `已将 ${flushed.size} 份导入副本同步至工作区，@path 已生效`);
                       }
-                    }).catch(() => {});
+                    }).catch(() => {}).finally(() => {
+                      void probeWorkspaceReferencePaths(editableProjectId, next).catch(() => {});
+                    });
                   }
                   setError('');
                   setBindingTick((tick) => tick + 1);

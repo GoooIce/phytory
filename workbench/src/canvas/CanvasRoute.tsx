@@ -92,8 +92,10 @@ import {
 import { captureDataTransferDrop, extractDropMaterialBatches, type CapturedDropData } from '../lib/canvas-material-import.ts';
 import {
   flushPendingImportedCopiesForProject,
+  probeWorkspaceReferencePaths,
   type ExternalImportConfirmationNeed,
 } from '../lib/materials/workspace-reference.ts';
+import { WorkspacePathRelocateDialog } from './WorkspacePathRelocateDialog.tsx';
 import { queueCardDraftReturn, takeCardDraftReturn, takeSessionCopyReturn } from '../lib/session-copy-navigation.ts';
 import { CanvasComposedViewCard } from './CanvasComposedViewCard.tsx';
 import { savedCanvasView } from '../lib/canvas-composed-view.ts';
@@ -718,7 +720,9 @@ function CanvasSurface() {
             if (flushed.size > 0) {
               useWorkbench.getState().notify('success', `已将 ${flushed.size} 份导入副本同步至工作区，@path 已生效`);
             }
-          }).catch(() => {});
+          }).catch(() => {}).finally(() => {
+            void probeWorkspaceReferencePaths(projectId, nextWsId).catch(() => {});
+          });
         }
       }
     };
@@ -769,6 +773,12 @@ function CanvasSurface() {
       unsubscribe();
     };
   }, [source, phytoryWorkspaceId, applyPhytorySnapshot]);
+
+  // Batch-probe bound workspace Reference Source paths on canvas load / workspace binding switch.
+  useEffect(() => {
+    if (!ready || readOnly || source !== 'project' || !projectId || !phytoryWorkspaceId) return;
+    void probeWorkspaceReferencePaths(projectId, phytoryWorkspaceId).catch(() => {});
+  }, [ready, readOnly, source, projectId, phytoryWorkspaceId]);
 
   const spotlight = useMemo(() => computeSpotlightDimmed({
     nodes,
@@ -1843,6 +1853,10 @@ function CanvasSurface() {
         root={canvasRoot}
         workspaceId={phytoryWorkspaceId}
         onClose={() => setImportPrompt(null)}
+      />
+      <WorkspacePathRelocateDialog
+        root={canvasRoot}
+        workspaceId={phytoryWorkspaceId}
       />
       <ImportBoundaryConfirmDialog
         need={stageBoundaryConfirm?.need ?? null}

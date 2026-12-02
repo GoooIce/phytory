@@ -35,7 +35,7 @@ import type {
   SourceReaderDegradationReport,
   SourceReaderPluginContext,
 } from '../lib/materials/types.ts';
-import { formatByteSize, validateWorkspacePathDraft } from '../lib/materials/workspace-match.ts';
+import { formatByteSize } from '../lib/materials/workspace-match.ts';
 import type { WorkbenchNode } from '../lib/model.ts';
 import {
   excerptSourceText,
@@ -45,6 +45,7 @@ import { readLocalPdfReference } from '../lib/research-pdf.ts';
 import { useWorkbench, type SourceReaderMode } from '../store.ts';
 import { ensureBuiltinMaterialViewsRegistered } from './materials/plugin-views.tsx';
 import { SourceDegradationCard } from './materials/SourceDegradationCard.tsx';
+import { WorkspacePathRelocatePicker } from './WorkspacePathRelocateDialog.tsx';
 
 export interface SourceVersionDriftState {
   drifted: boolean;
@@ -165,8 +166,6 @@ export function SourceReaderPanel({
   const [showingSnapshot, setShowingSnapshot] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [relocatingPath, setRelocatingPath] = useState(false);
-  const [pathDraft, setPathDraft] = useState('');
-  const [pathError, setPathError] = useState<string | null>(null);
 
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
   const fullscreenDialogRef = useRef<HTMLDialogElement | null>(null);
@@ -227,7 +226,6 @@ export function SourceReaderPanel({
     setDegradation(null);
     setShowingSnapshot(false);
     setRelocatingPath(false);
-    setPathError(null);
   }, [node.id, activeEntry?.id, reloadNonce]);
 
   // Reset snapshot view whenever highlight changes.
@@ -497,23 +495,6 @@ export function SourceReaderPanel({
     }
   };
 
-  const commitRelocatedPath = () => {
-    const checked = validateWorkspacePathDraft(pathDraft);
-    if (!checked.valid || !checked.normalized) {
-      setPathError(checked.valid ? '请输入有效的工作区相对路径' : checked.error);
-      return;
-    }
-    setPathError(null);
-    updateNodeData(node.id, {
-      workspacePath: checked.normalized,
-      workspacePathStatus: 'matched',
-      workspacePathCandidates: [checked.normalized],
-    });
-    setRelocatingPath(false);
-    setDegradation(null);
-    setReloadNonce((n) => n + 1);
-  };
-
   const readerContext = useMemo<SourceReaderPluginContext>(() => ({
     readerMode: mode,
     workspaceId,
@@ -651,44 +632,24 @@ export function SourceReaderPanel({
               setReloadNonce((n) => n + 1);
             }}
             onRelocatePath={!readOnly && degradation.code === 'missing' ? () => {
-              setPathDraft(node.data.workspacePath ?? '');
-              setPathError(null);
               setRelocatingPath(true);
             } : undefined}
           />
           {relocatingPath ? (
             <div className="wb-reader-relocate-box" data-reader-relocate-form="">
-              <label className="wb-reader-relocate-label">
-                输入新的工作区相对路径
-                <input
-                  type="text"
-                  value={pathDraft}
-                  placeholder="例如：docs/updated-file.md"
-                  onChange={(event) => {
-                    setPathDraft(event.currentTarget.value);
-                    if (pathError) setPathError(null);
-                  }}
-                  onKeyDown={(event) => {
-                    event.stopPropagation();
-                    if (event.key === 'Enter') {
-                      event.preventDefault();
-                      commitRelocatedPath();
-                    } else if (event.key === 'Escape') {
-                      event.preventDefault();
-                      setRelocatingPath(false);
-                    }
-                  }}
-                />
-              </label>
-              <div className="wb-reader-relocate-actions">
-                <button type="button" className="wb-toolbar-btn wb-toolbar-btn--primary" onClick={commitRelocatedPath}>
-                  保存并重新读取
-                </button>
-                <button type="button" className="wb-toolbar-btn" onClick={() => setRelocatingPath(false)}>
-                  取消
-                </button>
-              </div>
-              {pathError ? <p role="alert" className="wb-retrieve-error">{pathError}</p> : null}
+              <WorkspacePathRelocatePicker
+                node={node}
+                workspaceId={workspaceId}
+                projectId={projectId}
+                readOnly={readOnly}
+                compact
+                onSuccess={() => {
+                  setRelocatingPath(false);
+                  setDegradation(null);
+                  setReloadNonce((n) => n + 1);
+                }}
+                onCancel={() => setRelocatingPath(false)}
+              />
             </div>
           ) : null}
         </div>
@@ -865,11 +826,29 @@ export function SourceReaderPanel({
       {targetDescriptor.hasWorkspacePath ? (
         <div className="wb-source-reader-subbar">
           <code className="wb-source-reader-path">@{targetDescriptor.resolvedPath}</code>
-          {effectiveLiveVersion ? (
-            <span className="wb-source-meta-inline wb-tabular" title={effectiveLiveVersion}>
-              指纹 {effectiveLiveVersion.slice(0, 10)}
-            </span>
-          ) : null}
+          <div className="wb-source-reader-actions">
+            {!readOnly && node.data.workspacePathStatus === 'missing' ? (
+              <button
+                type="button"
+                className="wb-toolbar-btn"
+                data-reader-subbar-relocate=""
+                onClick={() => {
+                  setDegradation({
+                    code: 'missing',
+                    message: '工作区原文件已移动、重命名或删除，路径已失效。',
+                  });
+                  setRelocatingPath(true);
+                }}
+              >
+                重新定位路径
+              </button>
+            ) : null}
+            {effectiveLiveVersion ? (
+              <span className="wb-source-meta-inline wb-tabular" title={effectiveLiveVersion}>
+                指纹 {effectiveLiveVersion.slice(0, 10)}
+              </span>
+            ) : null}
+          </div>
         </div>
       ) : null}
 
