@@ -13,6 +13,7 @@ import {
   markDomainReceiptUndone,
   mergeDomainReceipts,
 } from './domain-model-session.ts';
+import { createSessionLogDecoder } from './session-turns.ts';
 
 test('collects domain proposals attached to a Q&A round and honors option-scoped proposals', () => {
   const roundQuestions = [
@@ -77,6 +78,11 @@ test('extracts applied domain receipts from session JSONL logs, deduplicates, an
   const extracted = extractDomainReceiptsFromLog(log);
   assert.equal(extracted.length, 1);
   assert.equal(extracted[0].receiptId, 'rcpt-abc123');
+
+  const decoder = createSessionLogDecoder();
+  decoder.appendChunk(log);
+  const parsed = decoder.finish();
+  assert.deepEqual(extractDomainReceiptsFromLog(parsed), extracted);
 
   const merged = mergeDomainReceipts(extracted, extracted);
   assert.equal(merged.length, 1);

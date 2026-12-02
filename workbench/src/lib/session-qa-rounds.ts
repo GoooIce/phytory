@@ -11,6 +11,7 @@
 import type { ResearchQuestion, ResearchQuestionAnswer, ResearchQuestionReply } from './canvas-question.ts';
 import { normalizeScopedDomainProposals, type ScopedDomainDocProposal } from './domain-model-session.ts';
 import type { CanvasHostSnapshot } from './host-bridge.ts';
+import { parseSessionJsonl, type ParsedSession } from './session-turns.ts';
 
 export interface SessionQaOption {
   label: string;
@@ -191,75 +192,57 @@ function parseToolResultAnswers(message: unknown): { answers?: ResearchQuestionA
 
 /**
  * Extract all sequential `ask_user_question` rounds on a single session/node from
- * its session log, persisted replies, and any currently open live host interaction.
+ * its decoded session or session log, persisted replies, and any currently open live host interaction.
  */
 export function extractSessionQaRounds(input: {
+  parsed?: ParsedSession | null;
   log?: string | null;
   activeInteraction?: CanvasHostSnapshot['interaction'] | null;
   replies?: readonly ResearchQuestionReply[] | null;
   sessionId?: string | null;
 }): SessionQaRound[] {
-  const { log, activeInteraction, replies, sessionId } = input;
+  const { parsed, log, activeInteraction, replies, sessionId } = input;
   const replyByCallId = new Map<string, ResearchQuestionReply>();
   for (const reply of replies ?? []) {
     if (reply?.callId) replyByCallId.set(reply.callId, reply);
   }
 
+  const decoded = parsed ?? (typeof log === 'string' && log.trim() ? parseSessionJsonl(log) : null);
   const rounds: SessionQaRound[] = [];
   const roundByCallId = new Map<string, SessionQaRound>();
 
-  for (const rawLine of (log ?? '').split('\n')) {
-    if (!rawLine.trim()) continue;
-    let ev: { type?: string; data?: Record<string, unknown> };
-    try {
-      ev = JSON.parse(rawLine);
-    } catch {
-      continue;
+  for (const qaCall of decoded?.qaCalls ?? []) {
+    let args: Record<string, unknown> | null = null;
+    if (typeof qaCall.rawArguments === 'string') {
+      try { args = JSON.parse(qaCall.rawArguments); } catch { args = null; }
+    } else if (isRecord(qaCall.rawArguments)) {
+      args = qaCall.rawArguments;
     }
-    if (ev.type === 'tool/call' && ev.data?.name === 'ask_user_question' && typeof ev.data.callId === 'string') {
-      const callId = ev.data.callId;
-      let args: Record<string, unknown> | null = null;
-      if (typeof ev.data.arguments === 'string') {
-        try { args = JSON.parse(ev.data.arguments); } catch { args = null; }
-      } else if (isRecord(ev.data.arguments)) {
-        args = ev.data.arguments;
-      }
-      const questions = normalizeQuestionList(args?.questions);
-      if (questions.length === 0) continue;
-      const existingReply = replyByCallId.get(callId);
-      const round: SessionQaRound = {
-        roundIndex: rounds.length + 1,
-        callId,
-        key: existingReply?.key ?? `question:${sessionId ?? 'session'}:${callId}`,
-        questions,
-        status: existingReply?.state ?? 'recorded',
-        answerable: false,
-        ...(existingReply?.answers ? { answers: existingReply.answers } : {}),
-        ...(existingReply?.error ? { error: existingReply.error } : {}),
-      };
-      rounds.push(round);
-      roundByCallId.set(callId, round);
-    } else if (ev.type === 'tool/result') {
-      const msg = ev.data?.message as { toolCallId?: unknown; source?: { callId?: unknown } } | undefined;
-      const callId = typeof ev.data?.callId === 'string'
-        ? ev.data.callId
-        : typeof msg?.toolCallId === 'string'
-          ? msg.toolCallId
-          : typeof msg?.source?.callId === 'string'
-            ? msg.source.callId
-            : null;
-      if (!callId) continue;
-      const round = roundByCallId.get(callId);
-      if (!round) continue;
-      const parsed = parseToolResultAnswers(msg);
-      if (parsed?.cancelled) {
+    const questions = normalizeQuestionList(args?.questions);
+    if (questions.length === 0) continue;
+    const existingReply = replyByCallId.get(qaCall.callId);
+    const round: SessionQaRound = {
+      roundIndex: rounds.length + 1,
+      callId: qaCall.callId,
+      key: existingReply?.key ?? `question:${sessionId ?? 'session'}:${qaCall.callId}`,
+      questions,
+      status: existingReply?.state ?? 'recorded',
+      answerable: false,
+      ...(existingReply?.answers ? { answers: existingReply.answers } : {}),
+      ...(existingReply?.error ? { error: existingReply.error } : {}),
+    };
+    if (qaCall.resultMessage) {
+      const parsedResult = parseToolResultAnswers(qaCall.resultMessage);
+      if (parsedResult?.cancelled) {
         round.status = 'cancelled';
         round.answers = [];
-      } else if (parsed?.answers) {
+      } else if (parsedResult?.answers) {
         round.status = 'recorded';
-        round.answers = parsed.answers;
+        round.answers = parsedResult.answers;
       }
     }
+    rounds.push(round);
+    roundByCallId.set(qaCall.callId, round);
   }
 
   // Merge active live interaction (may already exist in log or be ahead of log flush)

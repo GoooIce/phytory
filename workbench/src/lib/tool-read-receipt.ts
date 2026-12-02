@@ -9,7 +9,13 @@ import {
   type ToolReadReceiptRange,
   type TurnToolReadReceipt,
 } from './provenance-types.ts';
-import { parseSessionJsonl, type SessionTool, type SessionTurn } from './session-turns.ts';
+import {
+  parseSessionJsonl,
+  type ParsedSession,
+  type SessionTool,
+  type SessionToolResultSupplement,
+  type SessionTurn,
+} from './session-turns.ts';
 
 export {
   sanitizeToolReadReceipt,
@@ -21,6 +27,8 @@ export {
 
 export interface ExtractToolReadReceiptOptions {
   sessionId?: string;
+  /** Pre-decoded ParsedSession from createSessionLogDecoder / parseSessionJsonl. */
+  parsed?: ParsedSession | null;
   /** Exact parsed SessionTurn when already matched by observeExecution / syncDshTurnFromSession. */
   turn?: SessionTurn | null;
   /** Durable admission identity (`user/message.source.rpcId`). */
@@ -366,69 +374,25 @@ function extractPageRange(args: Record<string, unknown> | null): ToolReadReceipt
   return undefined;
 }
 
-interface RawToolResultSupplement {
-  meta: Record<string, unknown> | null;
-  error: unknown;
-  isError: boolean;
-}
+type RawToolResultSupplement = SessionToolResultSupplement;
 
-function scanLogSupplements(logText: string): {
-  resultSupplements: Map<string, RawToolResultSupplement>;
-  deniedCallIds: Set<string>;
-} {
-  const resultSupplements = new Map<string, RawToolResultSupplement>();
-  const deniedCallIds = new Set<string>();
-  const approvalIdToCallId = new Map<string, string>();
-
-  for (const rawLine of logText.split('\n')) {
-    if (!rawLine.trim()) continue;
-    let ev: { type?: string; data?: Record<string, unknown> } | null = null;
-    try {
-      ev = asRecord(JSON.parse(rawLine)) as { type?: string; data?: Record<string, unknown> } | null;
-    } catch {
-      continue;
-    }
-    if (!ev) continue;
-    const data = asRecord(ev.data) ?? {};
-
-    if (ev.type === 'approval/asked') {
-      const id = typeof data.id === 'string' ? data.id : '';
-      const callId = typeof data.callId === 'string' ? data.callId : '';
-      if (id && callId) approvalIdToCallId.set(id, callId);
-      continue;
-    }
-    if (ev.type === 'approval/decided') {
-      const id = typeof data.id === 'string' ? data.id : '';
-      const outcome = typeof data.outcome === 'string' ? data.outcome : '';
-      const callId = (typeof data.callId === 'string' && data.callId)
-        || (id ? approvalIdToCallId.get(id) : undefined);
-      if (callId && /deny|denied|reject|rejected|cancel/i.test(outcome)) {
-        deniedCallIds.add(callId);
-      }
-      continue;
-    }
-    if (ev.type === 'tool/result') {
-      const msg = asRecord(data.message);
-      const src = asRecord(msg?.source);
-      const callId = (typeof src?.callId === 'string' && src.callId)
-        || (typeof msg?.toolCallId === 'string' && msg.toolCallId)
-        || (typeof data.callId === 'string' && data.callId)
-        || '';
-      if (!callId) continue;
-      const isError = msg?.isError === true
-        || msg?.is_error === true
-        || data.isError === true
-        || data.is_error === true
-        || data.error !== undefined;
-      resultSupplements.set(callId, {
-        meta: asRecord(data.meta) ?? asRecord(msg?.meta),
-        error: data.error ?? msg?.error,
-        isError,
-      });
-    }
+function supplementForTool(
+  tool: SessionTool,
+  parsed: ParsedSession,
+): RawToolResultSupplement | undefined {
+  const fromMap = tool.callId ? parsed.toolSupplementsByCallId?.[tool.callId] : undefined;
+  if (
+    tool.resultMeta !== undefined
+    || tool.resultError !== undefined
+    || tool.resultIsError !== undefined
+  ) {
+    return {
+      meta: tool.resultMeta ?? fromMap?.meta ?? null,
+      error: tool.resultError !== undefined ? tool.resultError : fromMap?.error,
+      isError: Boolean(tool.resultIsError ?? fromMap?.isError),
+    };
   }
-
-  return { resultSupplements, deniedCallIds };
+  return fromMap;
 }
 
 function extractErrorDetail(
@@ -624,12 +588,17 @@ function resolveTargetTurn(
  * reads to a later carried turn; never marks errored or approval-denied calls as verified (`status: 'ok'`).
  */
 export function extractToolReadReceiptFromLog(
-  logText: string | null | undefined,
+  logOrParsed: string | ParsedSession | null | undefined,
   options: ExtractToolReadReceiptOptions = {},
 ): TurnToolReadReceipt {
   const extractedAt = options.extractedAt ?? new Date().toISOString();
-  const safeLog = typeof logText === 'string' ? logText : '';
-  const parsed = safeLog ? parseSessionJsonl(safeLog) : { sessionId: null, cwd: null, title: null, turns: [] };
+  const parsed: ParsedSession = (typeof logOrParsed === 'object' && logOrParsed !== null)
+    ? logOrParsed
+    : options.parsed
+      ? options.parsed
+      : (typeof logOrParsed === 'string' && logOrParsed !== ''
+        ? parseSessionJsonl(logOrParsed)
+        : { sessionId: null, cwd: null, title: null, turns: [] });
   const sessionId = options.sessionId?.trim() || parsed.sessionId || '';
   const workspaceRoot = options.workspaceRoot ?? parsed.cwd ?? null;
   const targetTurn = resolveTargetTurn(parsed.turns, options);
@@ -644,14 +613,15 @@ export function extractToolReadReceiptFromLog(
     };
   }
 
-  const { resultSupplements, deniedCallIds } = safeLog
-    ? scanLogSupplements(safeLog)
-    : { resultSupplements: new Map<string, RawToolResultSupplement>(), deniedCallIds: new Set<string>() };
+  const deniedCallIds = new Set<string>([
+    ...(parsed.deniedCallIds ?? []),
+    ...(targetTurn.deniedCallIds ?? []),
+  ]);
 
   const entries: ToolReadReceiptEntry[] = [];
   targetTurn.tools.forEach((tool, idx) => {
-    const supplement = tool.callId ? resultSupplements.get(tool.callId) : undefined;
-    const denied = Boolean(tool.callId && deniedCallIds.has(tool.callId));
+    const supplement = supplementForTool(tool, parsed);
+    const denied = Boolean(tool.denied || (tool.callId && deniedCallIds.has(tool.callId)));
     const entry = classifyToolEntry(tool, idx, workspaceRoot, supplement, denied);
     if (entry) entries.push(entry);
   });

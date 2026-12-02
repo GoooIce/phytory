@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createSessionLogDecoder } from './session-turns.ts';
 import {
   buildRecommendedRoundAnswers,
   extractSessionQaRounds,
@@ -86,4 +87,24 @@ test('extractSessionQaRounds tracks unlimited sequential ask_user_question round
   const decided2 = summarizeDecidedRound(rounds[1]);
   assert.match(decided2, /默认开启/);
   assert.match(decided2, /顶栏保留全量开关/);
+
+  // Pure projection from pre-decoded ParsedSession
+  const decoder = createSessionLogDecoder();
+  decoder.appendChunk(log);
+  const parsed = decoder.finish();
+  const fromParsed = extractSessionQaRounds({
+    parsed,
+    activeInteraction: {
+      key: 'question:s1:c3',
+      kind: 'question',
+      sessionId: 's1',
+      callId: 'c3',
+      toolName: 'ask_user_question',
+      reason: null,
+      answerable: true,
+      questionState: 'open',
+      questions: q3,
+    },
+  });
+  assert.deepEqual(fromParsed, rounds);
 });

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { useWorkbench } from '../store.ts';
+import { updateCanvasProject, useWorkbench } from '../store.ts';
 import { addBranchReference, openBranchDraft, openFanInDraft } from './canvas-branch-references.ts';
 import {
   sendDshTurn,
@@ -19,6 +19,8 @@ function installHostEnv(
     onFork?: (args: { sessionId: string; atSeq?: number }) => Promise<string>;
     submitRpcId?: string;
     statByPath?: Record<string, { exists: boolean; sha256?: string; size?: number }>;
+    streamEvents?: (sessionId: string, opts?: { since?: number }) => Promise<unknown>;
+    onLogFetch?: (sessionId: string) => void;
   },
 ) {
   const savedGlobals = new Map<string, PropertyDescriptor | undefined>();
@@ -111,6 +113,7 @@ function installHostEnv(
         canvasExecution: {
           create: options.onCreate ?? (async () => 'sess-created-1'),
           ...(options.onFork ? { fork: options.onFork } : {}),
+          ...(options.streamEvents ? { streamEvents: options.streamEvents } : {}),
           observe: async () => ({
             release: () => {},
             submit: async (_prompt: string, before: (id: string) => Promise<void>) => {
@@ -140,6 +143,7 @@ function installHostEnv(
       return new Response(JSON.stringify({ ok: false }), { status: 404 });
     }
     const matchedSession = Object.keys(options.logBySession).find(sid => url.includes(encodeURIComponent(sid)) || url.includes(sid));
+    if (matchedSession) options.onLogFetch?.(matchedSession);
     const body = matchedSession ? options.logBySession[matchedSession] : '';
     return new Response(body, { status: 200 });
   }) as typeof fetch;
@@ -539,4 +543,123 @@ test('sendDshTurn with resumeSessionId preserves frozen turnProvenance, shortCod
   assert.ok(resumedNode.data.toolReadReceipt);
   assert.equal(resumedNode.data.toolReadReceipt.entries.length, 1);
   assert.equal(resumedNode.data.toolReadReceipt.entries[0].path, 'docs/assay.pdf');
+});
+
+test('pollCompletion decodes incremental streamEvents batches (including header-only first tick) and resets cleanly on fallback to full log', async t => {
+  let streamTick = 0;
+  let logFetches = 0;
+  const header = { type: 'session', id: 'sess-inc-stream', cwd: '/repo/lab' };
+  const batch1 = [
+    { type: 'turn/start', seq: 1, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, data: { id: 'mu1', source: { kind: 'user', rpcId: 'rpc-inc-1' }, content: '增量读取' } },
+    { type: 'step/start', seq: 3, data: {} },
+    { type: 'tool/call', seq: 4, data: { callId: 'c-inc-1', name: 'read', arguments: JSON.stringify({ file_path: '/repo/lab/data/inc.csv' }) } },
+  ];
+  const batch2 = [
+    { type: 'tool/result', seq: 5, data: { message: { toolCallId: 'c-inc-1', isError: false, content: [{ type: 'text', text: '1: ok' }] } } },
+    { type: 'assistant/message', seq: 6, data: { message: { id: 'ma1', content: '增量流完成。' } } },
+    { type: 'turn/end', seq: 7, data: { turn: 1, reason: { kind: 'completed' } } },
+  ];
+
+  // Second session tests fallback after initial incremental tick
+  let fallbackTick = 0;
+  const fallbackEvents = [
+    { type: 'session', id: 'sess-inc-fallback', cwd: '/repo/lab' },
+    { type: 'turn/start', seq: 1, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, data: { id: 'mf1', source: { kind: 'user', rpcId: 'rpc-fb-1' }, content: '回退读取' } },
+    { type: 'tool/call', seq: 3, data: { callId: 'c-fb-1', name: 'read', arguments: JSON.stringify({ file_path: '/repo/lab/data/fb.csv' }) } },
+    { type: 'tool/result', seq: 4, data: { message: { source: { kind: 'tool', callId: 'c-fb-1' }, isError: false, content: [{ type: 'text', text: '1: fb' }] } } },
+    { type: 'assistant/message', seq: 5, data: { message: { id: 'maf1', content: '回退完成。' } } },
+    { type: 'turn/end', seq: 6, data: { turn: 1, reason: { kind: 'completed' } } },
+  ];
+
+  let nextCreateId = 'sess-inc-stream';
+  let activeRpc = 'rpc-inc-1';
+  installHostEnv(t, {
+    logBySession: {
+      'sess-inc-fallback': fallbackEvents.map((e) => JSON.stringify(e)).join('\n'),
+    },
+    onCreate: async () => nextCreateId,
+    submitRpcId: activeRpc,
+    onLogFetch: () => { logFetches += 1; },
+    streamEvents: async (sid) => {
+      if (sid === 'sess-inc-stream') {
+        streamTick += 1;
+        if (streamTick === 1) {
+          return { ok: true, sessionId: sid, header, events: [], nextSeq: 0, totalTokens: 0, smartZone: 'normal' };
+        }
+        if (streamTick === 2) {
+          return { ok: true, sessionId: sid, events: batch1, nextSeq: 4, totalTokens: 400, smartZone: 'normal' };
+        }
+        return { ok: true, sessionId: sid, events: batch2, nextSeq: 7, totalTokens: 1650, smartZone: 'normal' };
+      }
+      fallbackTick += 1;
+      if (fallbackTick === 1) {
+        return { ok: true, sessionId: sid, header: fallbackEvents[0], events: fallbackEvents.slice(1, 4), nextSeq: 3, totalTokens: 0, smartZone: 'normal' };
+      }
+      return { ok: false, status: 404, events: [], nextSeq: 3, totalTokens: 0, smartZone: 'normal' };
+    },
+  });
+
+  const projectId = await createWorkbenchProject('Incremental Poll');
+  const graph = decodeGraph({ nodes: [], edges: [] })!;
+  await saveWorkbenchGraph({ source: 'project', projectId, projectName: 'Incremental Poll', ...graph }, graph);
+  useWorkbench.setState({
+    ready: true,
+    source: 'project',
+    projectId,
+    projectName: 'Incremental Poll',
+    readOnly: false,
+    presentation: false,
+    switchingProject: false,
+    projectRecovery: null,
+    nodes: graph.nodes,
+    edges: graph.edges,
+    history: emptyHistory(),
+    revision: 0,
+  });
+
+  const n1Id = 'n-inc-1';
+  await updateCanvasProject(projectId, (g) => ({
+    ...g,
+    nodes: [
+      ...g.nodes,
+      ...decodeGraph({
+        nodes: [
+          { id: n1Id, data: { kind: 'thought', question: '增量读取', response: '', dshPreset: 'standard', dshTurnState: 'draft' } },
+          { id: 'n-fb-1', data: { kind: 'thought', question: '回退读取', response: '', dshPreset: 'standard', dshTurnState: 'draft' } },
+        ],
+        edges: [],
+      })!.nodes,
+    ],
+  }));
+
+  await sendDshTurn(n1Id, '增量读取', { preset: 'standard' });
+  await waitForTurnState(n1Id, 'completed');
+  const n1 = useWorkbench.getState().nodes.find((n) => n.id === n1Id)!;
+  assert.equal(logFetches, 0);
+  assert.equal(n1.data.response, '增量流完成。');
+  assert.equal(n1.data.tokenCount, 1650);
+  assert.equal(n1.data.toolReadReceipt?.entries.length, 1);
+  assert.equal(n1.data.toolReadReceipt?.entries[0].path, 'data/inc.csv');
+
+  // Now run fallback session: tick 1 incremental -> tick 2 404 fallback to full log
+  nextCreateId = 'sess-inc-fallback';
+  activeRpc = 'rpc-fb-1';
+  // Update submitRpcId via window hook directly for second turn
+  const host = (globalThis as { window: { __dshThoughtDagHost: { canvasExecution: { observe: unknown } } } }).window.__dshThoughtDagHost;
+  host.canvasExecution.observe = async () => ({
+    release: () => {},
+    submit: async (_prompt: string, before: (id: string) => Promise<void>) => {
+      await before('rpc-fb-1');
+      return { accepted: true };
+    },
+  });
+  await sendDshTurn('n-fb-1', '回退读取', { preset: 'standard' });
+  await waitForTurnState('n-fb-1', 'completed');
+  const nFb = useWorkbench.getState().nodes.find((n) => n.id === 'n-fb-1')!;
+  assert.ok(logFetches >= 1);
+  assert.equal(nFb.data.response, '回退完成。');
+  assert.equal(nFb.data.toolReadReceipt?.entries.length, 1);
+  assert.equal(nFb.data.toolReadReceipt?.entries[0].path, 'data/fb.csv');
 });

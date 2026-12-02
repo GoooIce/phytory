@@ -16,7 +16,15 @@ import { inheritedCanvasWorkspace } from './canvas-workspace-selection.ts';
 import { resolveArtifactWorkspaceId } from './materials/mount-workspace-artifact.ts';
 import { readCanvasExecutionLog } from './canvas-execution.ts';
 import { observeExecution } from './execution-observation.ts';
-import { evidenceForTurn, identityForTurn, parseSessionJsonl, type SessionTurn } from './session-turns.ts';
+import {
+  createSessionLogDecoder,
+  evidenceForTurn,
+  identityForTurn,
+  parseSessionJsonl,
+  type ParsedSession,
+  type SessionActivitySummary,
+  type SessionTurn,
+} from './session-turns.ts';
 import { extractAnalysisChartsFromTurn } from './figures/analysis-chart.ts';
 import {
   detectChartExtractionIntent,
@@ -430,6 +438,7 @@ const liveQaByNode = new Map<string, {
   state: LiveSessionQaState;
   observer?: CanvasHostObserver;
   logText: string;
+  parsedSession?: ParsedSession | null;
 }>();
 const liveQaListeners = new Set<() => void>();
 
@@ -455,6 +464,7 @@ function updateLiveQaForNode(
     observer?: CanvasHostObserver;
     interaction?: CanvasHostSnapshot['interaction'];
     logText?: string;
+    parsedSession?: ParsedSession | null;
     replies?: ResearchQuestionReply[];
   },
 ): SessionQaRound[] {
@@ -462,8 +472,10 @@ function updateLiveQaForNode(
   const sessionId = patch.sessionId ?? prev?.state.sessionId ?? '';
   const interaction = patch.interaction !== undefined ? patch.interaction : (prev?.state.interaction ?? null);
   const logText = patch.logText !== undefined ? patch.logText : (prev?.logText ?? '');
+  const parsedSession = patch.parsedSession !== undefined ? patch.parsedSession : (prev?.parsedSession ?? null);
   const replies = patch.replies ?? prev?.state.replies ?? [];
   const rounds = extractSessionQaRounds({
+    parsed: parsedSession,
     log: logText,
     activeInteraction: interaction,
     replies,
@@ -472,6 +484,7 @@ function updateLiveQaForNode(
   liveQaByNode.set(nodeId, {
     observer: patch.observer ?? prev?.observer,
     logText,
+    parsedSession,
     state: { sessionId, interaction, rounds, replies },
   });
   emitLiveQaChange();
@@ -635,132 +648,125 @@ export function subscribeRunningTurnTrail(listener: () => void): () => void {
   return () => { trailListeners.delete(listener); };
 }
 
+function isParsedSessionInput(value: unknown): value is ParsedSession {
+  return value !== null && typeof value === 'object' && Array.isArray((value as ParsedSession).turns);
+}
+
+function resolveTurnActivitySource(
+  logOrParsed: string | ParsedSession | null | undefined,
+  turn?: SessionTurn | null,
+): SessionTurn | SessionActivitySummary | null {
+  if (turn && turn.toolTimeline !== undefined && turn.stepCount !== undefined) {
+    return turn;
+  }
+  let parsed: ParsedSession | null = null;
+  if (isParsedSessionInput(logOrParsed)) {
+    parsed = logOrParsed;
+  } else if (typeof logOrParsed === 'string' && logOrParsed.trim() !== '') {
+    parsed = parseSessionJsonl(logOrParsed);
+  }
+  if (!parsed) return turn ?? null;
+  if (turn) {
+    const matched = parsed.turns.find((candidate) => (
+      (turn.requestId && candidate.requestId === turn.requestId)
+      || (turn.startSeq !== undefined && candidate.startSeq === turn.startSeq)
+      || candidate.index === turn.index
+    ));
+    if (matched) return matched;
+  }
+  return parsed.sessionActivity ?? null;
+}
+
+/** Extract the latest tool calls from an already-decoded turn or session. */
+export function extractRunningTurnTrailFromTurn(
+  turnOrParsed: SessionTurn | ParsedSession | null | undefined,
+  limit = 6,
+): RunningTurnTrailEntry[] {
+  const timeline = !turnOrParsed
+    ? []
+    : isParsedSessionInput(turnOrParsed)
+      ? (turnOrParsed.sessionActivity?.toolTimeline ?? [])
+      : (turnOrParsed.toolTimeline ?? []);
+  return timeline
+    .slice(-Math.max(1, limit))
+    .map(({ seq, step, tool, detail, status }) => ({
+      seq,
+      step,
+      tool,
+      ...(detail ? { detail } : {}),
+      status,
+    }));
+}
+
 /** Extract the latest tool calls for the active turn so users can see recent steps without leaving the canvas. */
-export function extractRunningTurnTrail(log: string, turn?: SessionTurn | null, limit = 6): RunningTurnTrailEntry[] {
-  let step = 0;
-  const startSeq = turn?.startSeq ?? 0;
-  const entries: RunningTurnTrailEntry[] = [];
-  const byCallId = new Map<string, RunningTurnTrailEntry>();
-  for (const rawLine of log.split('\n')) {
-    if (!rawLine.trim()) continue;
-    let ev: { seq?: number; type?: string; data?: Record<string, unknown> };
-    try { ev = JSON.parse(rawLine); } catch { continue; }
-    if (typeof ev.seq === 'number' && ev.seq < startSeq) continue;
-    if (ev.type === 'step/start') {
-      step += 1;
-    } else if (ev.type === 'tool/call' && typeof ev.data?.name === 'string') {
-      const detail = extractToolDetail(ev.data) ?? undefined;
-      const entry: RunningTurnTrailEntry = {
-        seq: typeof ev.seq === 'number' ? ev.seq : entries.length + 1,
-        step: Math.max(1, step),
-        tool: ev.data.name,
-        ...(detail ? { detail } : {}),
-        status: 'running',
-      };
-      entries.push(entry);
-      if (typeof ev.data.callId === 'string' && ev.data.callId) {
-        byCallId.set(ev.data.callId, entry);
-      }
-    } else if (ev.type === 'tool/result') {
-      const msg = ev.data?.message as { source?: { callId?: unknown } } | undefined;
-      const callId = typeof ev.data?.callId === 'string'
-        ? ev.data.callId
-        : (typeof msg?.source?.callId === 'string' ? msg.source.callId : null);
-      const matched = callId ? byCallId.get(callId) : undefined;
-      if (matched) {
-        matched.status = 'done';
-      } else {
-        for (let i = entries.length - 1; i >= 0; i -= 1) {
-          if (entries[i].status === 'running') {
-            entries[i].status = 'done';
-            break;
-          }
-        }
-      }
-    }
-  }
-  return entries.slice(-Math.max(1, limit));
+export function extractRunningTurnTrail(
+  logOrParsed: string | ParsedSession | null | undefined,
+  turn?: SessionTurn | null,
+  limit = 6,
+): RunningTurnTrailEntry[] {
+  const source = resolveTurnActivitySource(logOrParsed, turn);
+  if (!source) return [];
+  const timeline = source.toolTimeline ?? [];
+  return timeline
+    .slice(-Math.max(1, limit))
+    .map(({ seq, step, tool, detail, status }) => ({
+      seq,
+      step,
+      tool,
+      ...(detail ? { detail } : {}),
+      status,
+    }));
 }
 
-function extractToolDetail(data: Record<string, unknown>): string | null {
-  const rawArgs = data.arguments ?? data.args ?? data.input;
-  let parsed: Record<string, unknown> | null = null;
-  if (rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
-    parsed = rawArgs as Record<string, unknown>;
-  } else if (typeof rawArgs === 'string' && rawArgs.trim().startsWith('{')) {
-    try {
-      const obj = JSON.parse(rawArgs);
-      if (obj && typeof obj === 'object' && !Array.isArray(obj)) parsed = obj as Record<string, unknown>;
-    } catch { /* ignore malformed partial JSON */ }
-  }
-  const candidate = (typeof data.description === 'string' && data.description.trim())
-    || (typeof parsed?.description === 'string' && parsed.description.trim())
-    || (typeof parsed?.path === 'string' && parsed.path.trim().split('/').pop())
-    || (typeof parsed?.file_path === 'string' && parsed.file_path.trim().split('/').pop())
-    || null;
-  if (!candidate) return null;
-  const clean = candidate.replace(/\s+/g, ' ').trim();
-  return clean.length > 48 ? `${clean.slice(0, 47)}…` : clean;
-}
-
-function extractRetryHint(data?: Record<string, unknown>): string | null {
-  if (!data) return null;
-  const errObj = data.error && typeof data.error === 'object' ? data.error as Record<string, unknown> : null;
-  const raw = (typeof data.error === 'string' ? data.error : null)
-    ?? (typeof errObj?.message === 'string' ? errObj.message : null)
-    ?? (typeof data.message === 'string' ? data.message : null)
-    ?? (typeof data.reason === 'string' ? data.reason : null);
-  if (!raw) return null;
-  const httpMatch = raw.match(/\bHTTP\s*(\d{3})\b/i);
-  if (httpMatch) return `HTTP ${httpMatch[1]}`;
-  const clean = raw.replace(/\s+/g, ' ').trim();
-  return clean.length > 40 ? `${clean.slice(0, 39)}…` : clean;
-}
-
-/** Summarize the latest live tool/step activity from a running dsh JSONL log. */
-export function summarizeRunningTurnActivity(log: string, turn?: SessionTurn | null): string | null {
-  let step = 0;
-  let lastTool: string | null = null;
-  let lastToolDetail: string | null = null;
-  let completedTools = 0;
-  let pendingTool: string | null = null;
-  let pendingToolDetail: string | null = null;
-  let activeRetry: number | null = null;
-  let activeRetryHint: string | null = null;
-  const startSeq = turn?.startSeq ?? 0;
-  for (const rawLine of log.split('\n')) {
-    if (!rawLine.trim()) continue;
-    let ev: { seq?: number; type?: string; data?: Record<string, unknown> };
-    try { ev = JSON.parse(rawLine); } catch { continue; }
-    if (typeof ev.seq === 'number' && ev.seq < startSeq) continue;
-    if (ev.type === 'step/start') {
-      step += 1;
-      activeRetry = null;
-      activeRetryHint = null;
-    } else if (ev.type === 'tool/call' && typeof ev.data?.name === 'string') {
-      lastTool = ev.data.name;
-      lastToolDetail = extractToolDetail(ev.data);
-      pendingTool = ev.data.name;
-      pendingToolDetail = lastToolDetail;
-      activeRetry = null;
-      activeRetryHint = null;
-    } else if (ev.type === 'tool/result') {
-      pendingTool = null;
-      pendingToolDetail = null;
-      completedTools += 1;
-      activeRetry = null;
-      activeRetryHint = null;
-    } else if (ev.type === 'assistant/message') {
-      activeRetry = null;
-      activeRetryHint = null;
-    } else if (ev.type === 'llm/retry') {
-      activeRetry = typeof ev.data?.retry === 'number' ? ev.data.retry : 1;
-      activeRetryHint = extractRetryHint(ev.data);
-    }
-  }
+/** Summarize the latest live tool/step activity from an already-decoded turn or session. */
+export function summarizeRunningTurnActivityFromTurn(
+  turnOrParsed: SessionTurn | ParsedSession | null | undefined,
+): string | null {
+  if (!turnOrParsed) return null;
+  const source: SessionTurn | SessionActivitySummary | null = isParsedSessionInput(turnOrParsed)
+    ? (turnOrParsed.sessionActivity ?? null)
+    : turnOrParsed;
+  if (!source) return null;
+  const step = source.stepCount ?? 0;
+  const completedTools = source.completedToolCount ?? 0;
+  const lastTool = source.lastTool ?? null;
+  const lastToolDetail = source.lastToolDetail ?? null;
+  const pendingTool = source.pendingTool ?? null;
+  const pendingToolDetail = source.pendingToolDetail ?? null;
+  const activeRetry = source.activeRetry ?? null;
   if (activeRetry !== null) {
-    const hint = activeRetryHint ? `（${activeRetryHint}）` : '';
-    return `第 ${Math.max(1, step)} 步 · 模型请求波动${hint}，正在第 ${activeRetry} 次自动重试…`;
+    const hint = activeRetry.hint ? `（${activeRetry.hint}）` : '';
+    return `第 ${Math.max(1, step)} 步 · 模型请求波动${hint}，正在第 ${activeRetry.attempt} 次自动重试…`;
+  }
+  if (pendingTool) {
+    const detail = pendingToolDetail ? `：${pendingToolDetail}` : '';
+    return `第 ${Math.max(1, step)} 步 · 正在执行工具 ${pendingTool}${detail}（已完成 ${completedTools} 次工具调用）`;
+  }
+  if (lastTool) {
+    const detail = lastToolDetail ? `（${lastToolDetail}）` : '';
+    return `第 ${Math.max(1, step)} 步 · 模型正在综合 ${lastTool}${detail} 结果（已完成 ${completedTools} 次工具调用）`;
+  }
+  if (step > 0) return `第 ${step} 步 · 模型正在推理…`;
+  return null;
+}
+
+/** Summarize the latest live tool/step activity from a running dsh JSONL log or decoded session. */
+export function summarizeRunningTurnActivity(
+  logOrParsed: string | ParsedSession | null | undefined,
+  turn?: SessionTurn | null,
+): string | null {
+  const source = resolveTurnActivitySource(logOrParsed, turn);
+  if (!source) return null;
+  const step = source.stepCount ?? 0;
+  const completedTools = source.completedToolCount ?? 0;
+  const lastTool = source.lastTool ?? null;
+  const lastToolDetail = source.lastToolDetail ?? null;
+  const pendingTool = source.pendingTool ?? null;
+  const pendingToolDetail = source.pendingToolDetail ?? null;
+  const activeRetry = source.activeRetry ?? null;
+  if (activeRetry !== null) {
+    const hint = activeRetry.hint ? `（${activeRetry.hint}）` : '';
+    return `第 ${Math.max(1, step)} 步 · 模型请求波动${hint}，正在第 ${activeRetry.attempt} 次自动重试…`;
   }
   if (pendingTool) {
     const detail = pendingToolDetail ? `：${pendingToolDetail}` : '';
@@ -789,18 +795,22 @@ async function applyCompletedTurnToNode(input: {
   status: 'completed' | 'ended';
   latestLiveText?: string;
   logText?: string;
+  parsedSession?: ParsedSession | null;
   tokenCount?: number;
   fallbackBaseline?: WorkbenchNode['data']['revisionBaseline'];
   patchNode: (patch: Partial<WorkbenchNode['data']>, markEdges?: boolean) => Promise<void>;
 }): Promise<void> {
-  const { projectId, nodeId, sessionId, workspaceId, turn, status, latestLiveText = '', logText, tokenCount, fallbackBaseline, patchNode } = input;
+  const { projectId, nodeId, sessionId, workspaceId, turn, status, latestLiveText = '', logText, parsedSession, tokenCount, fallbackBaseline, patchNode } = input;
   const projected = turn ? evidenceForTurn(turn, sessionId) : null;
   const analysisCharts = turn ? extractAnalysisChartsFromTurn(turn) : [];
   const phytoryRouteCards = turn ? extractPhytoryRouteCardsFromToolCalls(turn.tools) : [];
   const qaEntry = liveQaByNode.get(nodeId);
-  const completedRounds = logText || qaEntry
+  const effectiveParsed = parsedSession ?? qaEntry?.parsedSession ?? null;
+  const effectiveLogText = logText ?? qaEntry?.logText ?? '';
+  const completedRounds = effectiveParsed || effectiveLogText || qaEntry
     ? extractSessionQaRounds({
-      log: logText ?? qaEntry?.logText ?? '',
+      parsed: effectiveParsed,
+      log: effectiveLogText,
       activeInteraction: null,
       replies: qaEntry?.state.replies ?? [],
       sessionId,
@@ -808,7 +818,7 @@ async function applyCompletedTurnToNode(input: {
     : [];
   const computedTokens = Math.max(
     tokenCount ?? 0,
-    estimateSessionTokensFromLog(logText),
+    estimateSessionTokensFromLog(effectiveParsed ?? logText),
   );
   const academic = turn
     ? extractAcademicCardsFromTurn(turn)
@@ -816,13 +826,13 @@ async function applyCompletedTurnToNode(input: {
   const currentNodeData = useWorkbench.getState().nodes.find(item => item.id === nodeId)?.data;
   const existingArtifacts = currentNodeData?.academicArtifacts;
   const mergedArtifacts = mergeAcademicArtifacts(existingArtifacts, academic.academicArtifacts);
-  const effectiveLogText = logText ?? qaEntry?.logText ?? '';
-  const logDomainReceipts = extractDomainReceiptsFromLog(effectiveLogText);
+  const logDomainReceipts = extractDomainReceiptsFromLog(effectiveParsed ?? effectiveLogText);
   const mergedDomainReceipts = logDomainReceipts.length > 0
     ? mergeDomainReceipts(currentNodeData?.domainDocReceipts, logDomainReceipts)
     : currentNodeData?.domainDocReceipts;
-  const toolReadReceipt = (turn !== null || effectiveLogText.trim() !== '')
-    ? extractToolReadReceiptFromLog(effectiveLogText, {
+  const toolReadReceipt = (turn !== null || effectiveParsed !== null || effectiveLogText.trim() !== '')
+    ? extractToolReadReceiptFromLog(effectiveParsed ?? effectiveLogText, {
+      parsed: effectiveParsed,
       sessionId,
       turn,
       requestId: turn?.requestId ?? currentNodeData?.importIdentity?.requestId,
@@ -1418,44 +1428,66 @@ export async function sendDshTurn(
       let lastLogLen = 0;
       let lastActivityAt = startedAt;
       let incrementalSeq = 0;
-      let incrementalLines: string[] = [];
+      let headerFed = false;
       let incrementalSupported = true;
+      const decoder = createSessionLogDecoder();
       const pollCompletion = async () => {
         if (settled) return;
         try {
-          let log = '';
+          let parsedSession: ParsedSession;
+          let fallbackLogText: string | undefined;
           if (incrementalSupported) {
             const delta = await readSessionEventsSince(sessionId, incrementalSeq).catch(() => null);
             if (delta?.ok) {
-              if (incrementalLines.length === 0 && delta.header) {
-                incrementalLines.push(JSON.stringify(delta.header));
+              let gotNewEvents = false;
+              if (!headerFed && delta.header) {
+                decoder.appendEvent(delta.header as Record<string, unknown>);
+                headerFed = true;
+                gotNewEvents = true;
               }
-              for (const ev of delta.events) {
-                incrementalLines.push(JSON.stringify(ev));
+              if (delta.events.length > 0) {
+                decoder.appendEvents(delta.events as Array<Record<string, unknown>>);
+                gotNewEvents = true;
               }
               incrementalSeq = Math.max(incrementalSeq, delta.nextSeq);
               if (delta.totalTokens > latestTokenCount) {
                 latestTokenCount = delta.totalTokens;
               }
-              log = incrementalLines.join('\n');
+              if (gotNewEvents) {
+                lastActivityAt = Date.now();
+              }
+              parsedSession = decoder.snapshot();
             } else {
               incrementalSupported = false;
-              incrementalLines = [];
-              log = await readCanvasExecutionLog(sessionId);
+              headerFed = false;
+              decoder.reset();
+              const fullLog = await readCanvasExecutionLog(sessionId);
+              if (fullLog.length !== lastLogLen) {
+                lastLogLen = fullLog.length;
+                lastActivityAt = Date.now();
+              }
+              fallbackLogText = fullLog;
+              parsedSession = parseSessionJsonl(fullLog);
             }
           } else {
-            log = await readCanvasExecutionLog(sessionId);
+            const fullLog = await readCanvasExecutionLog(sessionId);
+            if (fullLog.length !== lastLogLen) {
+              lastLogLen = fullLog.length;
+              lastActivityAt = Date.now();
+            }
+            fallbackLogText = fullLog;
+            parsedSession = parseSessionJsonl(fullLog);
           }
 
-          const logTokens = estimateSessionTokensFromLog(log);
+          const logTokens = estimateSessionTokensFromLog(parsedSession);
           if (logTokens > latestTokenCount) latestTokenCount = logTokens;
 
-          if (log.length !== lastLogLen) {
-            lastLogLen = log.length;
-            lastActivityAt = Date.now();
-          }
-          const qaRounds = updateLiveQaForNode(nodeId, { sessionId, logText: log });
-          const obs = observeExecution(log, activeRequestId);
+          const qaRounds = updateLiveQaForNode(nodeId, {
+            sessionId,
+            parsedSession,
+            ...(fallbackLogText !== undefined ? { logText: fallbackLogText } : {}),
+          });
+          const obs = observeExecution(parsedSession, activeRequestId);
           const turn = obs.turn;
           if (obs.status === 'completed' || obs.status === 'ended') {
             releaseObserver();
@@ -1467,15 +1499,16 @@ export async function sendDshTurn(
               turn,
               status: obs.status,
               latestLiveText,
-              logText: log,
+              ...(fallbackLogText !== undefined ? { logText: fallbackLogText } : {}),
+              parsedSession,
               tokenCount: latestTokenCount,
               fallbackBaseline: node.data.revisionBaseline,
               patchNode,
             });
             return;
           }
-          const liveActivity = summarizeRunningTurnActivity(log, turn);
-          const trail = extractRunningTurnTrail(log, turn, 6);
+          const liveActivity = summarizeRunningTurnActivity(parsedSession, turn);
+          const trail = extractRunningTurnTrail(parsedSession, turn, 6);
           setNodeTurnTrail(nodeId, trail);
           if (liveActivity || latestTokenCount > 0 || qaRounds.length > 0) {
             if (liveActivity?.includes('HTTP 429')) {
@@ -1686,14 +1719,15 @@ export async function syncDshTurnFromSession(nodeId: string): Promise<'completed
       turn: targetTurn,
       status,
       logText: log,
+      parsedSession: parsed,
       fallbackBaseline: node.data.revisionBaseline,
       patchNode,
     });
     return status;
   }
 
-  const liveActivity = summarizeRunningTurnActivity(log, targetTurn);
-  setNodeTurnTrail(nodeId, extractRunningTurnTrail(log, targetTurn, 6));
+  const liveActivity = summarizeRunningTurnActivity(parsed, targetTurn);
+  setNodeTurnTrail(nodeId, extractRunningTurnTrail(parsed, targetTurn, 6));
   if (liveActivity?.includes('HTTP 429')) {
     recordModelOutcome(node.data.dshModel, { status: 'rate_limited', reason: '近期触发限流（HTTP 429）' });
   }

@@ -7,11 +7,8 @@ import type {
   DomainDocProposal,
   DomainDocReceipt,
 } from '../../../packages/workbench-protocols/src/phytory-domain-docs.mjs';
-import {
-  DOMAIN_DOC_RECEIPT_SCHEMA,
-  DOMAIN_DOC_TOOL_NAME,
-} from '../../../packages/workbench-protocols/src/phytory-domain-docs.mjs';
 import type { ResearchQuestionAnswer } from './canvas-question.ts';
+import { parseSessionJsonl, type ParsedSession } from './session-turns.ts';
 
 export interface ScopedDomainDocProposal extends DomainDocProposal {
   /** If set, this proposal is only applied when the user selects the matching option label. */
@@ -98,53 +95,27 @@ export function collectAdoptedDomainProposals(
   return adopted;
 }
 
-function isDomainDocReceipt(value: unknown): value is DomainDocReceipt {
-  if (!isRecord(value)) return false;
-  return (
-    value.schema_version === DOMAIN_DOC_RECEIPT_SCHEMA
-    && typeof value.receiptId === 'string'
-    && (value.target === 'glossary' || value.target === 'adr')
-    && typeof value.relativePath === 'string'
-  );
+/**
+ * Project applied `DomainDocReceipt` objects from an already-decoded session.
+ */
+export function extractDomainReceiptsFromParsed(
+  parsed: ParsedSession | null | undefined,
+): DomainDocReceipt[] {
+  return [...(parsed?.domainReceipts ?? [])];
 }
 
 /**
- * Extract applied `DomainDocReceipt` objects emitted by `apply_domain_doc_update` tool calls in a session log.
+ * Extract applied `DomainDocReceipt` objects emitted by `apply_domain_doc_update` tool calls in a session log or decoded session.
  */
-export function extractDomainReceiptsFromLog(log: string | null | undefined): DomainDocReceipt[] {
-  if (!log) return [];
-  const receipts: DomainDocReceipt[] = [];
-  const seen = new Set<string>();
-
-  for (const rawLine of log.split('\n')) {
-    if (!rawLine.trim()) continue;
-    let ev: { type?: string; data?: Record<string, unknown> };
-    try {
-      ev = JSON.parse(rawLine);
-    } catch {
-      continue;
-    }
-    if (ev.type !== 'tool/result') continue;
-    const toolName = typeof ev.data?.name === 'string' ? ev.data.name : '';
-    if (toolName && toolName !== DOMAIN_DOC_TOOL_NAME) continue;
-    const msg = ev.data?.message as { isError?: boolean; content?: unknown[] } | undefined;
-    if (!msg || msg.isError === true || !Array.isArray(msg.content)) continue;
-    const text = msg.content
-      .filter((part): part is { type: string; text: string } => isRecord(part) && part.type === 'text' && typeof part.text === 'string')
-      .map((part) => part.text)
-      .join('');
-    if (!text.trim()) continue;
-    try {
-      const parsed = JSON.parse(text) as { receipt?: unknown };
-      if (isDomainDocReceipt(parsed.receipt) && !seen.has(parsed.receipt.receiptId)) {
-        seen.add(parsed.receipt.receiptId);
-        receipts.push(parsed.receipt);
-      }
-    } catch {
-      continue;
-    }
+export function extractDomainReceiptsFromLog(
+  logOrParsed: string | ParsedSession | null | undefined,
+): DomainDocReceipt[] {
+  if (!logOrParsed) return [];
+  if (typeof logOrParsed !== 'string') {
+    return extractDomainReceiptsFromParsed(logOrParsed);
   }
-  return receipts;
+  if (!logOrParsed.trim()) return [];
+  return extractDomainReceiptsFromParsed(parseSessionJsonl(logOrParsed));
 }
 
 export function mergeDomainReceipts(

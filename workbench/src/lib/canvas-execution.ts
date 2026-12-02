@@ -153,6 +153,7 @@ async function read(job: Job) {
       const predictions = readCanvasPredictions(job.log, job.execution, observed);
       const completedReceipt = (observed.status === 'completed' || observed.status === 'ended') && job.log
         ? extractToolReadReceiptFromLog(job.log, {
+            parsed: observed.session,
             sessionId: job.execution.sessionId,
             turn,
             requestId: job.execution.requestId,

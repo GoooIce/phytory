@@ -10,8 +10,8 @@ import {
   readSessionLog,
   type HostSession,
 } from '../lib/host-bridge.ts';
-import { traceRowsFromJsonl, traceSummary, type TraceRow } from '../lib/trace.ts';
-import { parseSessionJsonl, type SessionTurn } from '../lib/session-turns.ts';
+import { traceSummary, type TraceRow } from '../lib/trace.ts';
+import { parseSessionJsonl, type ParsedSession, type SessionTurn } from '../lib/session-turns.ts';
 import { Icon } from '../canvas/icons.tsx';
 import {
   answerApproval,
@@ -203,6 +203,9 @@ export function SessionsRoute({
   const [rows, setRows] = useState<TraceRow[]>(initialRows);
   const traceRowsRef = useRef<HTMLDivElement>(null);
   const [logText, setLogText] = useState(initialLogText);
+  const [parsedSession, setParsedSession] = useState<ParsedSession | null>(() => (
+    initialLogText ? parseSessionJsonl(initialLogText, { includeTrace: true }) : null
+  ));
   const [loading, setLoading] = useState(true);
   const [traceLoading, setTraceLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -278,7 +281,10 @@ export function SessionsRoute({
     [sessions, selectedId],
   );
   const summary = useMemo(() => traceSummary(rows), [rows]);
-  const parsed = useMemo(() => parseSessionJsonl(logText), [logText]);
+  const parsed = useMemo(
+    () => parsedSession ?? parseSessionJsonl(logText, { includeTrace: true }),
+    [parsedSession, logText],
+  );
   const turns: SessionTurn[] = parsed.turns;
   useEffect(() => {
     const visit = currentSessionCopyVisit();
@@ -322,6 +328,7 @@ export function SessionsRoute({
 
   useEffect(() => {
     if (selected === null) {
+      setParsedSession(null);
       setRows([]);
       setLogText('');
       return;
@@ -329,15 +336,18 @@ export function SessionsRoute({
     let active = true;
     setTraceLoading(true);
     setTraceError(null);
+    setParsedSession(null);
     setRows([]);
     setLogText('');
     void readSessionLog(selected)
       .then((text) => {
         if (active) {
+          const decoded = parseSessionJsonl(text, { includeTrace: true });
+          setParsedSession(decoded);
           setLogText(text);
-          setRows(traceRowsFromJsonl(text));
+          setRows(decoded.traceRows ?? []);
           setCopySelection(currentSessionCopyVisit()?.sessionId === selected.id ? []
-            : parseSessionJsonl(text).turns.filter(turn => turn.question.trim() && turn.response.trim()).map(turn => turn.index));
+            : decoded.turns.filter(turn => turn.question.trim() && turn.response.trim()).map(turn => turn.index));
         }
       })
       .catch((caught: unknown) => {
@@ -356,8 +366,10 @@ export function SessionsRoute({
   };
 
   const applyLog = (text: string) => {
+    const decoded = parseSessionJsonl(text, { includeTrace: true });
+    setParsedSession(decoded);
     setLogText(text);
-    setRows(traceRowsFromJsonl(text));
+    setRows(decoded.traceRows ?? []);
   };
 
   const sendChat = async () => {
