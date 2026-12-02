@@ -1054,12 +1054,342 @@ window.__ModuleLoader__.load({
             await Promise.resolve(ctx.uiWorkspace.openWorkspace(workspaceId.trim()))
           }
         },
+        listWorkspaceTree: async (workspaceId, options = {}) => {
+          if (typeof workspaceId !== 'string' || !workspaceId.trim()) {
+            return { ok: false, status: 400, entries: [], truncated: false, error: '需要有效的工作区标识' }
+          }
+          if (typeof fetch !== 'function') {
+            return { ok: false, status: 0, entries: [], truncated: false, error: '当前环境不可访问宿主文件系统' }
+          }
+          try {
+            const params = new URLSearchParams({ workspaceId: workspaceId.trim() })
+            if (typeof options?.path === 'string' && options.path.trim()) params.set('path', options.path.trim())
+            if (typeof options?.depth === 'number' && Number.isFinite(options.depth)) params.set('depth', String(Math.floor(options.depth)))
+            if (typeof options?.limit === 'number' && Number.isFinite(options.limit)) params.set('limit', String(Math.floor(options.limit)))
+            const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+              ? AbortSignal.timeout(8000) : undefined
+            const response = await fetch(`/thoughtdag/api/materials/tree?${params.toString()}`, {
+              method: 'GET',
+              credentials: 'same-origin',
+              ...(signal ? { signal } : {}),
+            })
+            const payload = await response.json().catch(() => null)
+            if (!response.ok || !payload || !Array.isArray(payload.entries)) {
+              return {
+                ok: false,
+                status: response.status,
+                entries: [],
+                truncated: false,
+                error: payload?.error ?? `浏览工作区目录失败：HTTP ${response.status}`,
+              }
+            }
+            return {
+              ok: true,
+              workspaceId: payload.workspaceId ?? workspaceId.trim(),
+              path: typeof payload.path === 'string' ? payload.path : '',
+              entries: payload.entries,
+              truncated: payload.truncated === true,
+            }
+          } catch (error) {
+            return {
+              ok: false,
+              status: 0,
+              entries: [],
+              truncated: false,
+              error: error && typeof error.message === 'string' && error.message ? error.message : '浏览工作区目录请求失败',
+            }
+          }
+        },
+        searchWorkspaceFiles: async (workspaceId, query = '', options = {}) => {
+          if (typeof workspaceId !== 'string' || !workspaceId.trim()) {
+            return { ok: false, status: 400, items: [], truncated: false, error: '需要有效的工作区标识' }
+          }
+          if (typeof fetch !== 'function') {
+            return { ok: false, status: 0, items: [], truncated: false, error: '当前环境不可访问宿主文件系统' }
+          }
+          try {
+            const params = new URLSearchParams({ workspaceId: workspaceId.trim(), q: String(query ?? '') })
+            if (typeof options?.limit === 'number' && Number.isFinite(options.limit)) params.set('limit', String(Math.floor(options.limit)))
+            if (options?.kind === 'file' || options?.kind === 'directory' || options?.kind === 'all') params.set('kind', options.kind)
+            const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+              ? AbortSignal.timeout(8000) : undefined
+            const response = await fetch(`/thoughtdag/api/materials/search?${params.toString()}`, {
+              method: 'GET',
+              credentials: 'same-origin',
+              ...(signal ? { signal } : {}),
+            })
+            const payload = await response.json().catch(() => null)
+            if (!response.ok || !payload || !Array.isArray(payload.items)) {
+              return {
+                ok: false,
+                status: response.status,
+                items: [],
+                truncated: false,
+                error: payload?.error ?? `搜索工作区文件失败：HTTP ${response.status}`,
+              }
+            }
+            return {
+              ok: true,
+              workspaceId: payload.workspaceId ?? workspaceId.trim(),
+              query: typeof payload.query === 'string' ? payload.query : String(query ?? ''),
+              items: payload.items,
+              truncated: payload.truncated === true,
+            }
+          } catch (error) {
+            return {
+              ok: false,
+              status: 0,
+              items: [],
+              truncated: false,
+              error: error && typeof error.message === 'string' && error.message ? error.message : '搜索工作区文件请求失败',
+            }
+          }
+        },
+        readWorkspaceBytes: async (input) => {
+          const workspaceId = typeof input?.workspaceId === 'string' ? input.workspaceId.trim() : ''
+          const path = typeof input?.path === 'string' ? input.path.trim() : ''
+          if (!workspaceId || !path) {
+            return { ok: false, status: 400, error: '需要有效的工作区与文件相对路径' }
+          }
+          if (typeof fetch !== 'function') {
+            return { ok: false, status: 0, error: '当前环境不可访问宿主文件系统' }
+          }
+          try {
+            const params = new URLSearchParams({ workspaceId, path })
+            if (typeof input?.offset === 'number' && Number.isFinite(input.offset) && input.offset >= 0) {
+              params.set('offset', String(Math.floor(input.offset)))
+            }
+            if (typeof input?.length === 'number' && Number.isFinite(input.length) && input.length > 0) {
+              params.set('length', String(Math.floor(input.length)))
+            }
+            const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+              ? AbortSignal.timeout(20000) : undefined
+            const response = await fetch(`/thoughtdag/api/materials/workspace-bytes?${params.toString()}`, {
+              method: 'GET',
+              credentials: 'same-origin',
+              ...(signal ? { signal } : {}),
+            })
+            if (!response.ok) {
+              const errPayload = await response.json().catch(() => null)
+              return {
+                ok: false,
+                status: response.status,
+                error: errPayload?.error ?? `读取工作区文件字节失败：HTTP ${response.status}`,
+              }
+            }
+            const ab = await response.arrayBuffer()
+            const bytes = new Uint8Array(ab)
+            const hdr = name => response.headers?.get?.(name) ?? null
+            const rawPath = hdr('x-phytory-path')
+            const decodedPath = rawPath ? decodeURIComponent(rawPath) : path
+            const size = Number.parseInt(hdr('x-phytory-size') ?? String(bytes.byteLength), 10)
+            const offset = Number.parseInt(hdr('x-phytory-offset') ?? '0', 10)
+            const bytesRead = Number.parseInt(hdr('x-phytory-bytes-read') ?? String(bytes.byteLength), 10)
+            const mtimeMs = Number.parseInt(hdr('x-phytory-mtime-ms') ?? '0', 10)
+            const sha256 = hdr('x-phytory-sha256') || undefined
+            const fingerprint = hdr('x-phytory-fingerprint') || sha256 || `mtime:${mtimeMs}:${size}`
+            return {
+              ok: true,
+              path: decodedPath,
+              size: Number.isFinite(size) ? size : bytes.byteLength,
+              offset: Number.isFinite(offset) ? offset : 0,
+              bytesRead: Number.isFinite(bytesRead) ? bytesRead : bytes.byteLength,
+              truncated: hdr('x-phytory-truncated') === '1',
+              mtimeMs: Number.isFinite(mtimeMs) ? mtimeMs : 0,
+              fingerprint,
+              ...(sha256 ? { sha256 } : {}),
+              bytes,
+            }
+          } catch (error) {
+            return {
+              ok: false,
+              status: 0,
+              error: error && typeof error.message === 'string' && error.message ? error.message : '读取工作区文件字节请求失败',
+            }
+          }
+        },
+        statWorkspacePaths: async (workspaceId, paths, options = {}) => {
+          if (typeof workspaceId !== 'string' || !workspaceId.trim() || !Array.isArray(paths)) {
+            return { ok: false, status: 400, items: [], error: '需要有效的工作区标识与路径列表' }
+          }
+          if (typeof fetch !== 'function') {
+            return { ok: false, status: 0, items: [], error: '当前环境不可访问宿主文件系统' }
+          }
+          try {
+            const response = await fetch('/thoughtdag/api/materials/stat', {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                workspaceId: workspaceId.trim(),
+                paths,
+                ...(typeof options?.includeHash === 'boolean' ? { includeHash: options.includeHash } : {}),
+              }),
+            })
+            const payload = await response.json().catch(() => null)
+            if (!response.ok || !payload || !Array.isArray(payload.items)) {
+              return {
+                ok: false,
+                status: response.status,
+                items: [],
+                error: payload?.error ?? `探测工作区路径失败：HTTP ${response.status}`,
+              }
+            }
+            return { ok: true, workspaceId: payload.workspaceId ?? workspaceId.trim(), items: payload.items }
+          } catch (error) {
+            return {
+              ok: false,
+              status: 0,
+              items: [],
+              error: error && typeof error.message === 'string' && error.message ? error.message : '探测工作区路径请求失败',
+            }
+          }
+        },
+        importExternalFile: async (input) => {
+          const workspaceId = typeof input?.workspaceId === 'string' ? input.workspaceId.trim() : ''
+          const filename = typeof input?.filename === 'string' ? input.filename.trim() : ''
+          const rawBytes = input?.bytes
+          if (!workspaceId || !filename || !(rawBytes instanceof Uint8Array || rawBytes instanceof ArrayBuffer)) {
+            return { ok: false, status: 400, error: '需要有效的工作区标识、文件名与文件内容' }
+          }
+          if (typeof fetch !== 'function') {
+            return { ok: false, status: 0, error: '当前环境不可访问宿主文件系统' }
+          }
+          try {
+            const params = new URLSearchParams({ workspaceId, filename })
+            if (typeof input?.bundleDir === 'string' && input.bundleDir.trim()) params.set('bundleDir', input.bundleDir.trim())
+            if (typeof input?.relativePath === 'string' && input.relativePath.trim()) params.set('relativePath', input.relativePath.trim())
+            const body = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes)
+            const response = await fetch(`/thoughtdag/api/materials/imports?${params.toString()}`, {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'content-type': 'application/octet-stream' },
+              body,
+            })
+            const payload = await response.json().catch(() => null)
+            if (!response.ok || !payload || typeof payload.relativePath !== 'string') {
+              return {
+                ok: false,
+                status: response.status,
+                error: payload?.error ?? `写入导入副本失败：HTTP ${response.status}`,
+              }
+            }
+            return {
+              ok: true,
+              workspaceId: payload.workspaceId ?? workspaceId,
+              relativePath: payload.relativePath,
+              filename: payload.filename,
+              ...(typeof payload.bundleDir === 'string' ? { bundleDir: payload.bundleDir } : {}),
+              size: payload.size,
+              sha256: payload.sha256,
+              deduplicated: payload.deduplicated === true,
+            }
+          } catch (error) {
+            return {
+              ok: false,
+              status: 0,
+              error: error && typeof error.message === 'string' && error.message ? error.message : '写入导入副本请求失败',
+            }
+          }
+        },
+        readSourceCache: async (input) => {
+          const workspaceId = typeof input?.workspaceId === 'string' ? input.workspaceId.trim() : ''
+          const sha256 = typeof input?.sha256 === 'string' ? input.sha256.trim() : ''
+          const sourcePath = typeof input?.sourcePath === 'string' ? input.sourcePath.trim() : ''
+          if (!workspaceId || (!sha256 && !sourcePath)) {
+            return { ok: false, status: 400, hit: false, stale: false, error: '需要工作区标识以及 sha256 或原文件路径' }
+          }
+          if (typeof fetch !== 'function') {
+            return { ok: false, status: 0, hit: false, stale: false, error: '当前环境不可访问宿主文件系统' }
+          }
+          try {
+            const params = new URLSearchParams({ workspaceId })
+            if (sha256) params.set('sha256', sha256)
+            if (sourcePath) params.set('sourcePath', sourcePath)
+            const response = await fetch(`/thoughtdag/api/materials/source-cache?${params.toString()}`, {
+              method: 'GET',
+              credentials: 'same-origin',
+            })
+            const payload = await response.json().catch(() => null)
+            if (!response.ok || !payload) {
+              return {
+                ok: false,
+                status: response.status,
+                hit: false,
+                stale: false,
+                error: payload?.error ?? `读取伴生缓存失败：HTTP ${response.status}`,
+              }
+            }
+            return { ok: true, ...payload }
+          } catch (error) {
+            return {
+              ok: false,
+              status: 0,
+              hit: false,
+              stale: false,
+              error: error && typeof error.message === 'string' && error.message ? error.message : '读取伴生缓存请求失败',
+            }
+          }
+        },
+        writeSourceCache: async (input) => {
+          const workspaceId = typeof input?.workspaceId === 'string' ? input.workspaceId.trim() : ''
+          const sourceSha256 = typeof input?.sourceSha256 === 'string' ? input.sourceSha256.trim() : ''
+          const content = typeof input?.content === 'string' ? input.content : null
+          if (!workspaceId || !sourceSha256 || content === null) {
+            return { ok: false, status: 400, error: '需要工作区标识、原件 sha256 与伴生文本内容' }
+          }
+          if (typeof fetch !== 'function') {
+            return { ok: false, status: 0, error: '当前环境不可访问宿主文件系统' }
+          }
+          try {
+            const response = await fetch('/thoughtdag/api/materials/source-cache', {
+              method: 'PUT',
+              credentials: 'same-origin',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                workspaceId,
+                sourceSha256,
+                content,
+                ...(typeof input?.sourcePath === 'string' && input.sourcePath.trim() ? { sourcePath: input.sourcePath.trim() } : {}),
+                ...(typeof input?.format === 'string' && input.format.trim() ? { format: input.format.trim() } : {}),
+              }),
+            })
+            const payload = await response.json().catch(() => null)
+            if (!response.ok || !payload || typeof payload.relativePath !== 'string') {
+              return {
+                ok: false,
+                status: response.status,
+                error: payload?.error ?? `写入伴生缓存失败：HTTP ${response.status}`,
+              }
+            }
+            return { ok: true, ...payload }
+          } catch (error) {
+            return {
+              ok: false,
+              status: 0,
+              error: error && typeof error.message === 'string' && error.message ? error.message : '写入伴生缓存请求失败',
+            }
+          }
+        },
         listFileReferences: async (workspaceId, query = '') => {
+          const fallbackHostSearch = async () => {
+            if (typeof fetch !== 'function') return null
+            const res = await researchMaterials.searchWorkspaceFiles(workspaceId, query, { limit: 100 })
+            if (!res.ok) return null
+            return {
+              available: true,
+              items: res.items.map(item => ({ path: item.path, kind: item.kind === 'directory' ? 'directory' : 'file' })),
+            }
+          }
           if (!remoteFileRefsSvc || typeof remoteFileRefsSvc.list !== 'function') {
+            const viaHost = await fallbackHostSearch()
+            if (viaHost) return viaHost
             return { available: false, reason: 'unavailable', items: [] }
           }
           const sessionId = resolveWorkspaceSessionId(workspaceId)
           if (!sessionId) {
+            const viaHost = await fallbackHostSearch()
+            if (viaHost) return viaHost
             return { available: false, reason: 'no-session', items: [] }
           }
           try {
@@ -1072,6 +1402,8 @@ window.__ModuleLoader__.load({
               .map(item => ({ path: item.path, kind: item.kind === 'directory' ? 'directory' : 'file' }))
             return { available: true, items }
           } catch {
+            const viaHost = await fallbackHostSearch()
+            if (viaHost) return viaHost
             return { available: false, reason: 'error', items: [] }
           }
         },

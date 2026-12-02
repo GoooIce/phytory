@@ -139,6 +139,95 @@ export interface HostFileReferenceItem {
   path: string;
   kind: 'file' | 'directory';
 }
+export interface WorkspaceTreeEntry {
+  name: string;
+  path: string;
+  kind: 'file' | 'directory';
+  size: number;
+  mtimeMs: number;
+}
+export interface WorkspaceTreeResult {
+  ok: boolean;
+  status?: number;
+  workspaceId?: string;
+  path?: string;
+  entries: WorkspaceTreeEntry[];
+  truncated: boolean;
+  error?: string;
+}
+export interface WorkspaceSearchResult {
+  ok: boolean;
+  status?: number;
+  workspaceId?: string;
+  query?: string;
+  items: WorkspaceTreeEntry[];
+  truncated: boolean;
+  error?: string;
+}
+export interface WorkspaceBytesReadResult {
+  ok: boolean;
+  status?: number;
+  path?: string;
+  size?: number;
+  offset?: number;
+  bytesRead?: number;
+  truncated?: boolean;
+  mtimeMs?: number;
+  fingerprint?: string;
+  sha256?: string;
+  bytes?: Uint8Array;
+  error?: string;
+}
+export interface WorkspacePathStatItem {
+  path: string;
+  exists: boolean;
+  kind?: 'file' | 'directory';
+  size?: number;
+  mtimeMs?: number;
+  fingerprint?: string;
+  sha256?: string;
+}
+export interface WorkspaceStatResult {
+  ok: boolean;
+  status?: number;
+  workspaceId?: string;
+  items: WorkspacePathStatItem[];
+  error?: string;
+}
+export interface ExternalImportFileResult {
+  ok: boolean;
+  status?: number;
+  workspaceId?: string;
+  relativePath?: string;
+  filename?: string;
+  bundleDir?: string;
+  size?: number;
+  sha256?: string;
+  deduplicated?: boolean;
+  error?: string;
+}
+export interface SourceCacheReadResult {
+  ok: boolean;
+  status?: number;
+  hit: boolean;
+  stale: boolean;
+  sha256?: string;
+  expectedSha256?: string;
+  currentSha256?: string;
+  relativePath?: string;
+  content?: string;
+  meta?: Record<string, unknown>;
+  error?: string;
+}
+export interface SourceCacheWriteResult {
+  ok: boolean;
+  status?: number;
+  workspaceId?: string;
+  sha256?: string;
+  relativePath?: string;
+  size?: number;
+  error?: string;
+}
 export interface HostWorkspaceMatchResult {
   status: 'matched' | 'ambiguous' | 'unmatched';
   workspacePath?: string;
@@ -178,6 +267,13 @@ interface ThoughtDagHost {
     createWorkspace?(input: string | { path: string; title?: string }): Promise<{ workspaceId: string; path?: string; title?: string; existed?: boolean }>;
     openWorkspace?(workspaceId: string): Promise<void>;
     listFileReferences?(workspaceId: string, query?: string): Promise<{ available: boolean; reason?: string; items: HostFileReferenceItem[] }>;
+    listWorkspaceTree?(workspaceId: string, options?: { path?: string; depth?: number; limit?: number }): Promise<WorkspaceTreeResult>;
+    searchWorkspaceFiles?(workspaceId: string, query?: string, options?: { limit?: number; kind?: 'all' | 'file' | 'directory' }): Promise<WorkspaceSearchResult>;
+    readWorkspaceBytes?(input: { workspaceId: string; path: string; offset?: number; length?: number }): Promise<WorkspaceBytesReadResult>;
+    statWorkspacePaths?(workspaceId: string, paths: string[], options?: { includeHash?: boolean }): Promise<WorkspaceStatResult>;
+    importExternalFile?(input: { workspaceId: string; filename: string; bytes: Uint8Array | ArrayBuffer; bundleDir?: string; relativePath?: string }): Promise<ExternalImportFileResult>;
+    readSourceCache?(input: { workspaceId: string; sha256?: string; sourcePath?: string }): Promise<SourceCacheReadResult>;
+    writeSourceCache?(input: { workspaceId: string; sourceSha256: string; sourcePath?: string; content: string; format?: string }): Promise<SourceCacheWriteResult>;
     findWorkspaceMatches?(workspaceId: string, name: string, isDirectory?: boolean): Promise<HostWorkspaceMatchResult>;
     probeDatabase?(workspaceId: string, path: string): Promise<DbProbeResponse>;
     readWorkspaceText?(input: { workspaceId?: string; path: string }): Promise<WorkspaceTextReadResult>;
@@ -423,6 +519,328 @@ export async function openWorkspacePath(input: {
     path: typeof payload.path === 'string' ? payload.path : (input.path ?? '.'),
     ...(typeof payload.resolvedPath === 'string' ? { resolvedPath: payload.resolvedPath } : {}),
   };
+}
+
+/** Browse a bound workspace directory tree without requiring an active dsh session. */
+export async function listWorkspaceTree(
+  workspaceId: string,
+  options?: { path?: string; depth?: number; limit?: number },
+): Promise<WorkspaceTreeResult> {
+  const hostFn = typeof window !== 'undefined' ? window.__dshThoughtDagHost?.researchMaterials?.listWorkspaceTree : undefined;
+  if (typeof hostFn === 'function') {
+    return hostFn(workspaceId, options);
+  }
+  if (!workspaceId.trim()) {
+    return { ok: false, status: 400, entries: [], truncated: false, error: '需要有效的工作区标识' };
+  }
+  const params = new URLSearchParams({ workspaceId: workspaceId.trim() });
+  if (options?.path?.trim()) params.set('path', options.path.trim());
+  if (typeof options?.depth === 'number' && Number.isFinite(options.depth)) params.set('depth', String(Math.floor(options.depth)));
+  if (typeof options?.limit === 'number' && Number.isFinite(options.limit)) params.set('limit', String(Math.floor(options.limit)));
+  try {
+    const response = await fetch(`${API}/materials/tree?${params.toString()}`, { credentials: 'same-origin' });
+    const payload = await response.json().catch(() => null) as Record<string, unknown> | null;
+    if (!response.ok || !payload || !Array.isArray(payload.entries)) {
+      return {
+        ok: false,
+        status: response.status,
+        entries: [],
+        truncated: false,
+        error: typeof payload?.error === 'string' ? payload.error : `浏览工作区目录失败：HTTP ${response.status}`,
+      };
+    }
+    return {
+      ok: true,
+      workspaceId: typeof payload.workspaceId === 'string' ? payload.workspaceId : workspaceId.trim(),
+      path: typeof payload.path === 'string' ? payload.path : '',
+      entries: payload.entries as WorkspaceTreeEntry[],
+      truncated: payload.truncated === true,
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      status: 0,
+      entries: [],
+      truncated: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/** Search files and directories inside a bound workspace without requiring an active dsh session. */
+export async function searchWorkspaceFiles(
+  workspaceId: string,
+  query = '',
+  options?: { limit?: number; kind?: 'all' | 'file' | 'directory' },
+): Promise<WorkspaceSearchResult> {
+  const hostFn = typeof window !== 'undefined' ? window.__dshThoughtDagHost?.researchMaterials?.searchWorkspaceFiles : undefined;
+  if (typeof hostFn === 'function') {
+    return hostFn(workspaceId, query, options);
+  }
+  if (!workspaceId.trim()) {
+    return { ok: false, status: 400, items: [], truncated: false, error: '需要有效的工作区标识' };
+  }
+  const params = new URLSearchParams({ workspaceId: workspaceId.trim(), q: query });
+  if (typeof options?.limit === 'number' && Number.isFinite(options.limit)) params.set('limit', String(Math.floor(options.limit)));
+  if (options?.kind) params.set('kind', options.kind);
+  try {
+    const response = await fetch(`${API}/materials/search?${params.toString()}`, { credentials: 'same-origin' });
+    const payload = await response.json().catch(() => null) as Record<string, unknown> | null;
+    if (!response.ok || !payload || !Array.isArray(payload.items)) {
+      return {
+        ok: false,
+        status: response.status,
+        items: [],
+        truncated: false,
+        error: typeof payload?.error === 'string' ? payload.error : `搜索工作区文件失败：HTTP ${response.status}`,
+      };
+    }
+    return {
+      ok: true,
+      workspaceId: typeof payload.workspaceId === 'string' ? payload.workspaceId : workspaceId.trim(),
+      query: typeof payload.query === 'string' ? payload.query : query,
+      items: payload.items as WorkspaceTreeEntry[],
+      truncated: payload.truncated === true,
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      status: 0,
+      items: [],
+      truncated: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/** Read a bounded binary or text slice from a workspace file with fingerprint metadata. */
+export async function readWorkspaceBytes(input: {
+  workspaceId: string;
+  path: string;
+  offset?: number;
+  length?: number;
+}): Promise<WorkspaceBytesReadResult> {
+  const hostFn = typeof window !== 'undefined' ? window.__dshThoughtDagHost?.researchMaterials?.readWorkspaceBytes : undefined;
+  if (typeof hostFn === 'function') {
+    return hostFn(input);
+  }
+  if (!input.workspaceId.trim() || !input.path.trim()) {
+    return { ok: false, status: 400, error: '需要有效的工作区与文件相对路径' };
+  }
+  const params = new URLSearchParams({ workspaceId: input.workspaceId.trim(), path: input.path.trim() });
+  if (typeof input.offset === 'number' && Number.isFinite(input.offset) && input.offset >= 0) {
+    params.set('offset', String(Math.floor(input.offset)));
+  }
+  if (typeof input.length === 'number' && Number.isFinite(input.length) && input.length > 0) {
+    params.set('length', String(Math.floor(input.length)));
+  }
+  try {
+    const response = await fetch(`${API}/materials/workspace-bytes?${params.toString()}`, { credentials: 'same-origin' });
+    if (!response.ok) {
+      const payload = await response.json().catch(() => null) as Record<string, unknown> | null;
+      return {
+        ok: false,
+        status: response.status,
+        error: typeof payload?.error === 'string' ? payload.error : `读取工作区文件失败：HTTP ${response.status}`,
+      };
+    }
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const rawPath = response.headers.get('x-phytory-path');
+    const size = Number.parseInt(response.headers.get('x-phytory-size') ?? String(bytes.byteLength), 10);
+    const offset = Number.parseInt(response.headers.get('x-phytory-offset') ?? '0', 10);
+    const bytesRead = Number.parseInt(response.headers.get('x-phytory-bytes-read') ?? String(bytes.byteLength), 10);
+    const mtimeMs = Number.parseInt(response.headers.get('x-phytory-mtime-ms') ?? '0', 10);
+    const sha256 = response.headers.get('x-phytory-sha256') || undefined;
+    const fingerprint = response.headers.get('x-phytory-fingerprint') || sha256 || `mtime:${mtimeMs}:${size}`;
+    return {
+      ok: true,
+      path: rawPath ? decodeURIComponent(rawPath) : input.path.trim(),
+      size: Number.isFinite(size) ? size : bytes.byteLength,
+      offset: Number.isFinite(offset) ? offset : 0,
+      bytesRead: Number.isFinite(bytesRead) ? bytesRead : bytes.byteLength,
+      truncated: response.headers.get('x-phytory-truncated') === '1',
+      mtimeMs: Number.isFinite(mtimeMs) ? mtimeMs : 0,
+      fingerprint,
+      ...(sha256 ? { sha256 } : {}),
+      bytes,
+    };
+  } catch (error) {
+    return { ok: false, status: 0, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/** Batch probe workspace path existence and content fingerprints. */
+export async function statWorkspacePaths(
+  workspaceId: string,
+  paths: string[],
+  options?: { includeHash?: boolean },
+): Promise<WorkspaceStatResult> {
+  const hostFn = typeof window !== 'undefined' ? window.__dshThoughtDagHost?.researchMaterials?.statWorkspacePaths : undefined;
+  if (typeof hostFn === 'function') {
+    return hostFn(workspaceId, paths, options);
+  }
+  if (!workspaceId.trim()) {
+    return { ok: false, status: 400, items: [], error: '需要有效的工作区标识' };
+  }
+  try {
+    const response = await fetch(`${API}/materials/stat`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        workspaceId: workspaceId.trim(),
+        paths,
+        ...(typeof options?.includeHash === 'boolean' ? { includeHash: options.includeHash } : {}),
+      }),
+    });
+    const payload = await response.json().catch(() => null) as Record<string, unknown> | null;
+    if (!response.ok || !payload || !Array.isArray(payload.items)) {
+      return {
+        ok: false,
+        status: response.status,
+        items: [],
+        error: typeof payload?.error === 'string' ? payload.error : `探测工作区路径失败：HTTP ${response.status}`,
+      };
+    }
+    return {
+      ok: true,
+      workspaceId: typeof payload.workspaceId === 'string' ? payload.workspaceId : workspaceId.trim(),
+      items: payload.items as WorkspacePathStatItem[],
+    };
+  } catch (error) {
+    return { ok: false, status: 0, items: [], error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/** Persist an external file copy under `.phytory/runtime/imports/` with content-hash deduplication. */
+export async function importExternalFile(input: {
+  workspaceId: string;
+  filename: string;
+  bytes: Uint8Array | ArrayBuffer;
+  bundleDir?: string;
+  relativePath?: string;
+}): Promise<ExternalImportFileResult> {
+  const hostFn = typeof window !== 'undefined' ? window.__dshThoughtDagHost?.researchMaterials?.importExternalFile : undefined;
+  if (typeof hostFn === 'function') {
+    return hostFn(input);
+  }
+  if (!input.workspaceId.trim() || !input.filename.trim()) {
+    return { ok: false, status: 400, error: '需要有效的工作区标识与文件名' };
+  }
+  const params = new URLSearchParams({ workspaceId: input.workspaceId.trim(), filename: input.filename.trim() });
+  if (input.bundleDir?.trim()) params.set('bundleDir', input.bundleDir.trim());
+  if (input.relativePath?.trim()) params.set('relativePath', input.relativePath.trim());
+  const rawBody = input.bytes instanceof Uint8Array
+    ? new Uint8Array(input.bytes)
+    : new Uint8Array(input.bytes);
+  try {
+    const response = await fetch(`${API}/materials/imports?${params.toString()}`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/octet-stream' },
+      body: rawBody,
+    });
+    const payload = await response.json().catch(() => null) as Record<string, unknown> | null;
+    if (!response.ok || !payload || typeof payload.relativePath !== 'string') {
+      return {
+        ok: false,
+        status: response.status,
+        error: typeof payload?.error === 'string' ? payload.error : `写入导入副本失败：HTTP ${response.status}`,
+      };
+    }
+    return {
+      ok: true,
+      workspaceId: typeof payload.workspaceId === 'string' ? payload.workspaceId : input.workspaceId.trim(),
+      relativePath: payload.relativePath,
+      filename: typeof payload.filename === 'string' ? payload.filename : input.filename.trim(),
+      ...(typeof payload.bundleDir === 'string' ? { bundleDir: payload.bundleDir } : {}),
+      size: typeof payload.size === 'number' ? payload.size : rawBody.byteLength,
+      sha256: typeof payload.sha256 === 'string' ? payload.sha256 : undefined,
+      deduplicated: payload.deduplicated === true,
+    };
+  } catch (error) {
+    return { ok: false, status: 0, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/** Read a sha256-verified companion Markdown cache entry from `.phytory/runtime/source-cache/`. */
+export async function readSourceCache(input: {
+  workspaceId: string;
+  sha256?: string;
+  sourcePath?: string;
+}): Promise<SourceCacheReadResult> {
+  const hostFn = typeof window !== 'undefined' ? window.__dshThoughtDagHost?.researchMaterials?.readSourceCache : undefined;
+  if (typeof hostFn === 'function') {
+    return hostFn(input);
+  }
+  const params = new URLSearchParams({ workspaceId: input.workspaceId.trim() });
+  if (input.sha256?.trim()) params.set('sha256', input.sha256.trim());
+  if (input.sourcePath?.trim()) params.set('sourcePath', input.sourcePath.trim());
+  try {
+    const response = await fetch(`${API}/materials/source-cache?${params.toString()}`, { credentials: 'same-origin' });
+    const payload = await response.json().catch(() => null) as Record<string, unknown> | null;
+    if (!response.ok || !payload) {
+      return {
+        ok: false,
+        status: response.status,
+        hit: false,
+        stale: false,
+        error: typeof payload?.error === 'string' ? payload.error : `读取伴生缓存失败：HTTP ${response.status}`,
+      };
+    }
+    return {
+      ok: true,
+      hit: payload.hit === true,
+      stale: payload.stale === true,
+      ...(typeof payload.sha256 === 'string' ? { sha256: payload.sha256 } : {}),
+      ...(typeof payload.expectedSha256 === 'string' ? { expectedSha256: payload.expectedSha256 } : {}),
+      ...(typeof payload.currentSha256 === 'string' ? { currentSha256: payload.currentSha256 } : {}),
+      ...(typeof payload.relativePath === 'string' ? { relativePath: payload.relativePath } : {}),
+      ...(typeof payload.content === 'string' ? { content: payload.content } : {}),
+      ...(payload.meta && typeof payload.meta === 'object' ? { meta: payload.meta as Record<string, unknown> } : {}),
+    };
+  } catch (error) {
+    return { ok: false, status: 0, hit: false, stale: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/** Write a sha256-keyed companion Markdown cache entry under `.phytory/runtime/source-cache/`. */
+export async function writeSourceCache(input: {
+  workspaceId: string;
+  sourceSha256: string;
+  sourcePath?: string;
+  content: string;
+  format?: string;
+}): Promise<SourceCacheWriteResult> {
+  const hostFn = typeof window !== 'undefined' ? window.__dshThoughtDagHost?.researchMaterials?.writeSourceCache : undefined;
+  if (typeof hostFn === 'function') {
+    return hostFn(input);
+  }
+  try {
+    const response = await fetch(`${API}/materials/source-cache`, {
+      method: 'PUT',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    const payload = await response.json().catch(() => null) as Record<string, unknown> | null;
+    if (!response.ok || !payload || typeof payload.relativePath !== 'string') {
+      return {
+        ok: false,
+        status: response.status,
+        error: typeof payload?.error === 'string' ? payload.error : `写入伴生缓存失败：HTTP ${response.status}`,
+      };
+    }
+    return {
+      ok: true,
+      workspaceId: typeof payload.workspaceId === 'string' ? payload.workspaceId : input.workspaceId,
+      sha256: typeof payload.sha256 === 'string' ? payload.sha256 : input.sourceSha256,
+      relativePath: payload.relativePath,
+      ...(typeof payload.size === 'number' ? { size: payload.size } : {}),
+    };
+  } catch (error) {
+    return { ok: false, status: 0, error: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 export async function dispatchSubagent(input: {
