@@ -260,7 +260,7 @@ export function buildWorkspaceMentionItems(
   return out;
 }
 
-const WORKSPACE_MENTION_SCAN_RE = /@"([^"\n]+)"|@([^\s@「」"'\n,，。；;：:（）()[\]【】]+)/g;
+const WORKSPACE_MENTION_SCAN_RE = /@"([^"\n]+)"|@([^\s@「」"'\n,，、。；;：:！？!?（）()[\]【】《》<>]+)/g;
 const PLAUSIBLE_BARE_PATH_RE = /(?:\/|\.[A-Za-z0-9_-]{1,12}$)/;
 
 /**

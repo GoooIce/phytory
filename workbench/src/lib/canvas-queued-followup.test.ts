@@ -466,7 +466,9 @@ test('native dsh same-preset running parent completes -> queued child continues 
   await waitFor(() => submitted.length === 1);
   assert.equal(creates, 0, 'same-preset single parent must continue parent session instead of creating a new one');
   assert.deepEqual(observedSessions, ['sess-linear-1']);
-  assert.equal(submitted[0], '同一会话续接追问');
+  assert.match(submitted[0], /^同一会话续接追问/);
+  assert.match(submitted[0], /\[N1\] 上游节点（延续会话）：线性父轮问题/);
+  assert.doesNotMatch(submitted[0], /父轮完成/);
 });
 
 test('parent failure automatically cancels queued follow-up, preserves draft text, shows inline revert reason, and never dispatches', async () => {

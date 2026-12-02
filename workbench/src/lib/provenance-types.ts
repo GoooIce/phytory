@@ -1,6 +1,44 @@
-import type { FrozenTableCitation, MaterialKind, MaterialStructuralRange, WorkspacePathStatus } from './materials/types.ts';
+import type {
+  FrozenTableCitation,
+  MaterialKind,
+  MaterialStructuralRange,
+  SourceExcerptAnchor,
+  SourceExcerptFormat,
+  WorkspacePathStatus,
+} from './materials/types.ts';
 import type { ContextPassMode, StepKind } from './model.ts';
 import type { ResearchMaterialSnapshot } from './research-material-snapshot.ts';
+
+export type ShortCodeTargetKind = 'node' | 'source' | 'excerpt' | 'mention';
+
+export interface ShortCodeStructuralBounds {
+  pageCount?: number;
+  lineCount?: number;
+  slideCount?: number;
+}
+
+export interface ShortCodeEntry {
+  code: string;
+  kind: ShortCodeTargetKind;
+  nodeId?: string;
+  label: string;
+  workspacePath?: string;
+  companionCachePath?: string;
+  /** Structural bounds frozen at send time for anchor validation. */
+  bounds?: ShortCodeStructuralBounds;
+  /** Pre-bound excerpt anchor when kind === 'excerpt'. */
+  excerptAnchor?: SourceExcerptAnchor;
+  /** Originating Reference Source node ID when kind === 'excerpt'. */
+  sourceNodeId?: string;
+  /** Folder child entry ID when referencing a folder entry or excerpt. */
+  entryId?: string;
+  /** Frozen source version fingerprint/hash. */
+  fileVersion?: string;
+  /** Normalized source format hint for reader navigation. */
+  sourceKind?: SourceExcerptFormat;
+  /** True when the workspace path refers to a directory. */
+  isDirectory?: boolean;
+}
 
 export interface TurnInputNodeSnapshot {
   nodeId: string;
@@ -30,8 +68,8 @@ export interface TurnProvenanceSnapshot {
   nodes: TurnInputNodeSnapshot[];
   materials: ResearchMaterialSnapshot[];
   inlineWorkspaceMentions: TurnInlineMentionSnapshot[];
-  /** Reserved for Slice 3 (#112) deterministic short-code index entries. */
-  shortCodeIndex?: unknown[];
+  /** Deterministic short-code index entries frozen at send time (Slice 3 / #112). */
+  shortCodeIndex?: ShortCodeEntry[];
 }
 
 export type ToolReadReceiptKind = 'file-read' | 'command' | 'evidence' | 'artifact-write';
@@ -320,7 +358,9 @@ export function sanitizeTurnProvenanceSnapshot(raw: unknown): TurnProvenanceSnap
   const carryParentNodeId = nonEmptyString(rec.carryParentNodeId);
   const carryParentSessionId = nonEmptyString(rec.carryParentSessionId);
   const shortCodeIndex = Array.isArray(rec.shortCodeIndex)
-    ? rec.shortCodeIndex.filter(item => asRecord(item) !== null).map(item => structuredClone(item))
+    ? rec.shortCodeIndex
+        .map(sanitizeShortCodeEntry)
+        .filter((item): item is ShortCodeEntry => item !== undefined)
     : undefined;
 
   return {
@@ -332,7 +372,137 @@ export function sanitizeTurnProvenanceSnapshot(raw: unknown): TurnProvenanceSnap
     nodes,
     materials,
     inlineWorkspaceMentions,
-    ...(shortCodeIndex !== undefined ? { shortCodeIndex } : {}),
+    ...(shortCodeIndex && shortCodeIndex.length > 0 ? { shortCodeIndex } : {}),
+  };
+}
+
+const VALID_SHORT_CODE_KINDS = new Set<string>(['node', 'source', 'excerpt', 'mention']);
+const VALID_SOURCE_FORMATS = new Set<string>(['pdf', 'md', 'txt', 'html', 'docx', 'pptx', 'file']);
+const VALID_SHORT_CODE_RE = /^[NSEM][1-9]\d*$/;
+
+function positiveIntOrUndefined(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 ? value : undefined;
+}
+
+function sanitizeShortCodeBounds(raw: unknown): ShortCodeStructuralBounds | undefined {
+  const rec = asRecord(raw);
+  if (!rec) return undefined;
+  const pageCount = positiveIntOrUndefined(rec.pageCount);
+  const lineCount = positiveIntOrUndefined(rec.lineCount);
+  const slideCount = positiveIntOrUndefined(rec.slideCount);
+  if (pageCount === undefined && lineCount === undefined && slideCount === undefined) return undefined;
+  return {
+    ...(pageCount !== undefined ? { pageCount } : {}),
+    ...(lineCount !== undefined ? { lineCount } : {}),
+    ...(slideCount !== undefined ? { slideCount } : {}),
+  };
+}
+
+function sanitizeExcerptAnchorForShortCode(raw: unknown): SourceExcerptAnchor | undefined {
+  const rec = asRecord(raw);
+  if (!rec) return undefined;
+  const page = positiveIntOrUndefined(rec.page);
+  const startLine = positiveIntOrUndefined(rec.startLine);
+  const endLineRaw = positiveIntOrUndefined(rec.endLine);
+  const endLine = endLineRaw !== undefined && (startLine === undefined || endLineRaw >= startLine)
+    ? endLineRaw
+    : undefined;
+  const slideNumber = positiveIntOrUndefined(rec.slideNumber);
+  const blockIndex = typeof rec.blockIndex === 'number' && Number.isInteger(rec.blockIndex) && rec.blockIndex >= 0
+    ? rec.blockIndex
+    : undefined;
+  const headingId = nonEmptyString(rec.headingId);
+  const headingText = nonEmptyString(rec.headingText);
+  const sectionTitle = nonEmptyString(rec.sectionTitle);
+  const quoteRaw = nonEmptyString(rec.quote);
+  const quote = quoteRaw && !quoteRaw.startsWith('data:image/')
+    ? (quoteRaw.length > 240 ? `${quoteRaw.slice(0, 240)}…` : quoteRaw)
+    : undefined;
+  const rects = Array.isArray(rec.rects)
+    ? rec.rects
+        .map(item => asRecord(item))
+        .filter((item): item is Record<string, unknown> =>
+          item !== null
+          && typeof item.x === 'number' && Number.isFinite(item.x)
+          && typeof item.y === 'number' && Number.isFinite(item.y)
+          && typeof item.w === 'number' && Number.isFinite(item.w)
+          && typeof item.h === 'number' && Number.isFinite(item.h),
+        )
+        .map(item => ({
+          x: item.x as number,
+          y: item.y as number,
+          w: item.w as number,
+          h: item.h as number,
+        }))
+    : undefined;
+  const rawRect = asRecord(rec.rect);
+  const rect = rawRect
+    && typeof rawRect.x === 'number' && Number.isFinite(rawRect.x)
+    && typeof rawRect.y === 'number' && Number.isFinite(rawRect.y)
+    && typeof rawRect.width === 'number' && Number.isFinite(rawRect.width)
+    && typeof rawRect.height === 'number' && Number.isFinite(rawRect.height)
+    ? {
+        x: rawRect.x,
+        y: rawRect.y,
+        width: rawRect.width,
+        height: rawRect.height,
+      }
+    : undefined;
+
+  const clean: SourceExcerptAnchor = {
+    ...(page !== undefined ? { page } : {}),
+    ...(rects && rects.length > 0 ? { rects } : {}),
+    ...(rect ? { rect } : {}),
+    ...(headingId ? { headingId } : {}),
+    ...(headingText ? { headingText } : {}),
+    ...(sectionTitle ? { sectionTitle } : {}),
+    ...(startLine !== undefined ? { startLine } : {}),
+    ...(endLine !== undefined ? { endLine } : {}),
+    ...(slideNumber !== undefined ? { slideNumber } : {}),
+    ...(blockIndex !== undefined ? { blockIndex } : {}),
+    ...(quote ? { quote } : {}),
+  };
+  return Object.keys(clean).length > 0 ? clean : undefined;
+}
+
+export function sanitizeShortCodeEntry(raw: unknown): ShortCodeEntry | undefined {
+  const rec = asRecord(raw);
+  if (!rec) return undefined;
+  const code = nonEmptyString(rec.code);
+  if (!code || !VALID_SHORT_CODE_RE.test(code)) return undefined;
+  const kind = typeof rec.kind === 'string' && VALID_SHORT_CODE_KINDS.has(rec.kind)
+    ? (rec.kind as ShortCodeTargetKind)
+    : undefined;
+  const label = nonEmptyString(rec.label);
+  if (!kind || !label) return undefined;
+
+  const nodeId = nonEmptyString(rec.nodeId);
+  const workspacePath = nonEmptyString(rec.workspacePath);
+  const companionCachePath = nonEmptyString(rec.companionCachePath);
+  const bounds = sanitizeShortCodeBounds(rec.bounds);
+  const excerptAnchor = sanitizeExcerptAnchorForShortCode(rec.excerptAnchor);
+  const sourceNodeId = nonEmptyString(rec.sourceNodeId);
+  const entryId = nonEmptyString(rec.entryId);
+  const fileVersion = nonEmptyString(rec.fileVersion);
+  const sourceKind = typeof rec.sourceKind === 'string' && VALID_SOURCE_FORMATS.has(rec.sourceKind)
+    ? (rec.sourceKind as SourceExcerptFormat)
+    : undefined;
+  const isDirectory = rec.isDirectory === true ? true : undefined;
+
+  return {
+    code,
+    kind,
+    ...(nodeId ? { nodeId } : {}),
+    label,
+    ...(workspacePath ? { workspacePath } : {}),
+    ...(companionCachePath ? { companionCachePath } : {}),
+    ...(bounds ? { bounds } : {}),
+    ...(excerptAnchor ? { excerptAnchor } : {}),
+    ...(sourceNodeId ? { sourceNodeId } : {}),
+    ...(entryId ? { entryId } : {}),
+    ...(fileVersion ? { fileVersion } : {}),
+    ...(sourceKind ? { sourceKind } : {}),
+    ...(isDirectory ? { isDirectory } : {}),
   };
 }
 

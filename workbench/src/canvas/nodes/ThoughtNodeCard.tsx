@@ -1,6 +1,6 @@
 import { writeClipboardText } from '../../lib/browser-compat.ts';
 import { NodePorts } from '../NodePorts.tsx';
-import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { nodeFinding, stripMarkdown, type WorkbenchNodeData } from '../../lib/model.ts';
 import { isCompletedThoughtNode, openComparativeReplayDraft } from '../../lib/comparative-replay.ts';
 import { openDshSession } from '../../lib/host-bridge.ts';
@@ -49,7 +49,8 @@ import {
   subscribeLiveSessionQaState,
   syncDshTurnFromSession,
 } from '../../lib/dsh-canvas-session.ts';
-import { SafeMarkdownView } from '../materials/SafeMarkdownView.tsx';
+import { SafeMarkdownView, type MarkdownCitationContext } from '../materials/SafeMarkdownView.tsx';
+import { CompactCitationResponse, navigateInlineCitation } from '../InlineCitationText.tsx';
 import { PhytoryRouterCard } from '../PhytoryRouterCard.tsx';
 import { InlineSessionQaCard } from '../InlineSessionQaCard.tsx';
 import { DomainModelReceiptStrip } from '../DomainModelReceiptStrip.tsx';
@@ -177,6 +178,15 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
     locale,
   );
   const question = data.question;
+  const answerCitationContext = useMemo<MarkdownCitationContext>(() => ({
+    provenance: data.turnProvenance,
+    toolReadReceipt: data.toolReadReceipt,
+    nodes,
+    isStreaming: data.dshTurnState === 'running' || data.dshTurnState === 'waiting',
+    onSelectCitation: (citation) => {
+      navigateInlineCitation(citation, { notify, provenance: data.turnProvenance });
+    },
+  }), [data.turnProvenance, data.toolReadReceipt, data.dshTurnState, nodes, notify]);
   const identityIssues = researchQuestionIdentityIssues(question);
   const repairable = !data.researchDelivery || data.researchDelivery === 'failed' || data.researchDelivery === 'manual';
   const response = stripMarkdown(data.response);
@@ -452,7 +462,15 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
               ) : null}
               {response !== '' ? (
                 <div className="wb-response" data-node-response="">
-                  <MentionText text={response} />
+                  {data.response.includes('[') || data.response.includes('@') ? (
+                    <CompactCitationResponse
+                      markdown={data.response}
+                      context={answerCitationContext}
+                      onSelect={answerCitationContext.onSelectCitation}
+                    />
+                  ) : (
+                    <MentionText text={response} />
+                  )}
                 </div>
               ) : null}
               {data.waitWhatResult ? (
@@ -924,7 +942,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
           {question ? <div className="wb-question wb-question--lead">{question}</div> : null}
           {data.response ? (
             <div className="wb-drawer-markdown" data-fullscreen-markdown-response="">
-              <SafeMarkdownView text={data.response} />
+              <SafeMarkdownView text={data.response} citationContext={answerCitationContext} />
             </div>
           ) : null}
           <DraftPerspectiveForkBar nodeId={id} data={data} variant="drawer" />

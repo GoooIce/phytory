@@ -262,6 +262,24 @@ function findInlineMathClose(source: string, start: number): number {
   return -1;
 }
 
+function findMatchingCloseBracket(source: string, openIndex: number): number {
+  let depth = 0;
+  for (let idx = openIndex; idx < source.length; idx += 1) {
+    const c = source[idx];
+    if (c === '\\' && idx + 1 < source.length) {
+      idx += 1;
+      continue;
+    }
+    if (c === '\n') return -1;
+    if (c === '[') depth += 1;
+    else if (c === ']') {
+      depth -= 1;
+      if (depth === 0) return idx;
+    }
+  }
+  return -1;
+}
+
 export function parseMarkdownInlines(source: string): MarkdownInline[] {
   const out: MarkdownInline[] = [];
   const deadAfter = new Map<string, number>();
@@ -377,11 +395,13 @@ export function parseMarkdownInlines(source: string): MarkdownInline[] {
       }
     }
 
-    // Link [label](href)
+    // Link [label](href) (supports balanced nested brackets like `[查看 [S1]](https://...)`)
     if (ch === '[' && i + 1 < noCloseBracketFrom) {
-      const closeBracket = source.indexOf(']', i + 1);
+      const closeBracket = findMatchingCloseBracket(source, i);
       if (closeBracket < 0) {
-        noCloseBracketFrom = Math.min(noCloseBracketFrom, i + 1);
+        if (source.indexOf(']', i + 1) < 0) {
+          noCloseBracketFrom = Math.min(noCloseBracketFrom, i + 1);
+        }
       } else if (source[closeBracket + 1] === '(' && closeBracket + 2 < noCloseParenFrom) {
         const closeParen = source.indexOf(')', closeBracket + 2);
         if (closeParen < 0) {

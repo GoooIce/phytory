@@ -279,8 +279,8 @@ test('sendDshTurn freezes turnProvenance (with fresh fileVersion + inline @path)
     assert.deepEqual(docMatSnap.structuralRange, { pageRanges: [{ start: 1, end: 3 }] });
   }
   assert.deepEqual(child.data.turnProvenance.inlineWorkspaceMentions, [
-    { path: 'docs/protocol.md', isDirectory: false, mountedNodeId: 'doc-proto', fileVersion: freshSha },
-    { path: 'scripts/verify.py', isDirectory: false },
+    { path: 'docs/protocol.md', isDirectory: false, shortCode: 'S1', mountedNodeId: 'doc-proto', fileVersion: freshSha },
+    { path: 'scripts/verify.py', isDirectory: false, shortCode: 'M1' },
   ]);
 
   // Tool-Read Receipt persisted and strictly scoped to Turn 2 (no parent-only.csv leak!)

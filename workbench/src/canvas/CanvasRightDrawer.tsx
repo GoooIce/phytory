@@ -18,7 +18,8 @@ import { LiteratureAuditList, PeerReviewChecklistList } from '../academic/Academ
 import { ArtifactPathChips } from '../academic/ArtifactPathChips.tsx';
 import { DraftPerspectiveForkBar } from '../academic/DraftPerspectiveForkBar.tsx';
 import { RevisionInvarianceBanner } from '../academic/RevisionInvarianceBanner.tsx';
-import { SafeMarkdownView } from './materials/SafeMarkdownView.tsx';
+import { SafeMarkdownView, type MarkdownCitationContext } from './materials/SafeMarkdownView.tsx';
+import { navigateInlineCitation } from './InlineCitationText.tsx';
 import { filterStandaloneAcademicArtifacts } from '../lib/academic/contracts.ts';
 import { openDshSession } from '../lib/host-bridge.ts';
 import {
@@ -113,6 +114,21 @@ export function CanvasRightDrawer({
     () => getRunningTurnTrail(node.id),
     () => [],
   );
+  const isThoughtAnswerNode = node.data.kind === 'thought' && !node.data.workItemProjection && !node.data.canvasResearchView;
+  const answerCitationContext = useMemo<MarkdownCitationContext | undefined>(() => {
+    if (!isThoughtAnswerNode) return undefined;
+    const isStreaming = node.data.dshTurnState === 'running' || node.data.dshTurnState === 'waiting';
+    return {
+      provenance: node.data.turnProvenance,
+      toolReadReceipt: node.data.toolReadReceipt,
+      nodes,
+      isStreaming,
+      onSelectCitation: (citation) => {
+        navigateInlineCitation(citation, { notify, provenance: node.data.turnProvenance });
+      },
+    };
+  }, [isThoughtAnswerNode, node.data.dshTurnState, node.data.turnProvenance, node.data.toolReadReceipt, nodes, notify]);
+
   const liveQaState = useSyncExternalStore(
     subscribeLiveSessionQaState,
     () => getLiveSessionQaState(node.id),
@@ -555,7 +571,7 @@ export function CanvasRightDrawer({
               <section className="wb-drawer-body-section">
                 <div className="wb-drawer-section-title">回答</div>
                 <div className="wb-drawer-markdown" data-drawer-markdown-response="">
-                  <SafeMarkdownView text={node.data.response} />
+                  <SafeMarkdownView text={node.data.response} citationContext={answerCitationContext} />
                 </div>
               </section>
             ) : null}

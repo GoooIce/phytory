@@ -3610,6 +3610,44 @@
     font-family: var(--font-mono);
     @apply mt-1.5 mb-0 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-[4px] bg-paper p-2 text-[11px] text-ink-muted;
   }
+
+  .wb-provenance-shortcode {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    @apply shrink-0 rounded-[4px] border border-botanical-line bg-botanical-tint px-1.5 py-0.5 text-[11px] font-semibold leading-none text-botanical;
+  }
+
+  /* Two-tier inline claim citation pills (ADR-0012 §3 / Ticket #112) */
+  .wb-cite-pill {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1), transform 140ms cubic-bezier(0.2, 0, 0, 1);
+    @apply mx-0.5 inline-flex cursor-pointer items-center gap-1 rounded-[4px] px-1.5 py-0.5 align-baseline text-[11px] font-semibold leading-tight focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical active:translate-y-px;
+  }
+
+  .wb-cite-pill.is-verified {
+    @apply border border-solid border-botanical-line bg-botanical-tint text-botanical hover:border-botanical;
+  }
+
+  .wb-cite-pill.is-self-annotated {
+    @apply border border-dashed border-line-strong bg-wash text-ink-faint hover:border-ink-muted;
+  }
+
+  .wb-cite-pill-dot {
+    @apply inline-block h-1.5 w-1.5 shrink-0 rounded-full;
+  }
+
+  .wb-cite-pill.is-verified .wb-cite-pill-dot {
+    @apply bg-botanical;
+  }
+
+  .wb-cite-pill.is-self-annotated .wb-cite-pill-dot {
+    @apply border border-dashed border-ink-faint bg-transparent;
+  }
+
+  .wb-cite-pill-label {
+    @apply max-w-[220px] truncate;
+  }
 }
 
 .wb-root.wb-research-pdf-modal {

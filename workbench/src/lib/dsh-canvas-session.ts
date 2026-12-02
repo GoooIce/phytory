@@ -48,6 +48,7 @@ import type { ResearchQuestionAnswer, ResearchQuestionReply } from './canvas-que
 import { estimateSessionTokensFromLog } from './smart-zone.ts';
 import { extractToolReadReceiptFromLog } from './tool-read-receipt.ts';
 import { buildTurnProvenanceSnapshot } from './turn-provenance.ts';
+import { appendShortCodeLegendToPrompt } from './inline-citations.ts';
 
 export const DEFAULT_DSH_PRESET = 'standard';
 
@@ -1120,12 +1121,21 @@ export async function sendDshTurn(
     }
 
     const turnProvenance = buildTurnProvenanceSnapshot({
+      requestNodeId: nodeId,
       question,
       strategy,
       sourceNodeIds,
       nodes: snapshotNodes,
       materials: researchSendSnapshot?.materials,
     });
+
+    if (turnProvenance.shortCodeIndex && turnProvenance.shortCodeIndex.length > 0) {
+      promptText = appendShortCodeLegendToPrompt(
+        promptText,
+        turnProvenance.shortCodeIndex,
+        turnProvenance.nodes,
+      );
+    }
 
     if (role && strategy.kind === 'create') {
       promptText = `[角色设定：${role.name}]\n${role.prompt}\n\n${promptText}`;
