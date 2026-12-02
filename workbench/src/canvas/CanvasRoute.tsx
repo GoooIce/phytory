@@ -83,8 +83,16 @@ import { fetchPhytorySnapshot, subscribePhytoryEvents } from '../lib/phytory-wor
 import { Icon } from './icons.tsx';
 import { CanvasDraftActions, type CanvasComposerEntry } from './canvas-draft-actions.tsx';
 import { CanvasQuestionComposer } from './CanvasQuestionComposer.tsx';
-import { CanvasImportDialog, importBatchToCanvas } from './CanvasImportDialog.tsx';
+import {
+  CanvasImportDialog,
+  ImportBoundaryConfirmDialog,
+  importBatchToCanvas,
+} from './CanvasImportDialog.tsx';
 import { captureDataTransferDrop, extractDropMaterialBatches, type CapturedDropData } from '../lib/canvas-material-import.ts';
+import {
+  flushPendingImportedCopiesForProject,
+  type ExternalImportConfirmationNeed,
+} from '../lib/materials/workspace-reference.ts';
 import { queueCardDraftReturn, takeCardDraftReturn, takeSessionCopyReturn } from '../lib/session-copy-navigation.ts';
 import { CanvasComposedViewCard } from './CanvasComposedViewCard.tsx';
 import { savedCanvasView } from '../lib/canvas-composed-view.ts';
@@ -677,7 +685,15 @@ function CanvasSurface() {
     const onWorkspaceBound = (event: Event) => {
       const detail = (event as CustomEvent<{ projectId?: string; workspaceId?: string }>).detail;
       if (!detail || detail.projectId === projectId) {
-        setPhytoryWorkspaceId(detail?.workspaceId || null);
+        const nextWsId = detail?.workspaceId || null;
+        setPhytoryWorkspaceId(nextWsId);
+        if (nextWsId) {
+          void flushPendingImportedCopiesForProject(projectId, nextWsId).then((flushed) => {
+            if (flushed.size > 0) {
+              useWorkbench.getState().notify('success', `已将 ${flushed.size} 份导入副本同步至工作区，@path 已生效`);
+            }
+          }).catch(() => {});
+        }
       }
     };
     const onDefaultChanged = () => resolveBound();
@@ -1270,6 +1286,11 @@ function CanvasSurface() {
     };
   }, [radialWheelOpen, closeRadialWheel, contextMenuGuard, executeRadialAction, setRadialWheelState, suppressNextPaneClick]);
 
+  const [stageBoundaryConfirm, setStageBoundaryConfirm] = useState<{
+    need: ExternalImportConfirmationNeed;
+    resolve: (confirmed: boolean) => void;
+  } | null>(null);
+
   const handleStageFileDrop = useCallback(async (captured: CapturedDropData, clientX: number, clientY: number) => {
     if ((captured.items.length === 0 && captured.files.length === 0) || readOnly || presentation) return;
     let state = useWorkbench.getState();
@@ -1285,12 +1306,23 @@ function CanvasSurface() {
         useWorkbench.getState().notify('info', '没有读到文件。空文件夹可以直接拖到这里。');
         return;
       }
-      const result = await importBatchToCanvas(batches, targetProjectId, flowPos, { layout: 'spread' });
+      const result = await importBatchToCanvas(batches, targetProjectId, flowPos, {
+        layout: 'spread',
+        workspaceId: useWorkbench.getState().phytoryWorkspaceId ?? undefined,
+        onConfirmBoundary: (need) => new Promise<boolean>((resolve) => {
+          setStageBoundaryConfirm({ need, resolve });
+        }),
+      });
+      if (result.cancelled) {
+        return;
+      }
       state = useWorkbench.getState();
       if (result.firstId) state.focusNode(result.firstId);
-      state.notify('success', result.count === 1 ? `已导入画布 · ${result.label}` : `已导入画布 · ${result.count} 个项目`);
+      state.notify('success', result.count === 1 ? `已添加引用资料 · ${result.label}` : `已添加引用资料 · ${result.count} 个项目`);
     } catch (error) {
       useWorkbench.getState().notify('error', error instanceof Error ? error.message : String(error));
+    } finally {
+      setStageBoundaryConfirm(null);
     }
   }, [presentation, readOnly]);
 
@@ -1753,7 +1785,19 @@ function CanvasSurface() {
         open={importPrompt !== null}
         position={importPrompt?.position ?? { x: 160, y: 120 }}
         root={canvasRoot}
+        workspaceId={phytoryWorkspaceId}
         onClose={() => setImportPrompt(null)}
+      />
+      <ImportBoundaryConfirmDialog
+        need={stageBoundaryConfirm?.need ?? null}
+        workspaceBound={Boolean(phytoryWorkspaceId)}
+        root={canvasRoot}
+        onDecision={(confirmed) => {
+          setStageBoundaryConfirm((current) => {
+            current?.resolve(confirmed);
+            return null;
+          });
+        }}
       />
       <CanvasQuickSearch
         open={quickSearchOpen}

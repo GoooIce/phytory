@@ -7,6 +7,7 @@ import {
   type HostWorkspaceSummary,
 } from '../lib/canvas-workspace-selection.ts';
 import { flushPendingExcerptsForProject } from '../lib/pending-excerpts.ts';
+import { flushPendingImportedCopiesForProject } from '../lib/materials/workspace-reference.ts';
 import { readWorkspaceConvention } from '../lib/workspace-conventions.ts';
 import { useWorkbench } from '../store.ts';
 import { WorkspaceConventionDialog } from './WorkspaceConventionDialog.tsx';
@@ -276,6 +277,11 @@ export function WorkspaceBindingChip() {
                   rememberCanvasWorkspace(editableProjectId, next);
                   if (next) {
                     void flushPendingExcerptsForProject(editableProjectId, next);
+                    void flushPendingImportedCopiesForProject(editableProjectId, next).then((flushed) => {
+                      if (flushed.size > 0) {
+                        useWorkbench.getState().notify('success', `已将 ${flushed.size} 份导入副本同步至工作区，@path 已生效`);
+                      }
+                    }).catch(() => {});
                   }
                   setError('');
                   setBindingTick((tick) => tick + 1);

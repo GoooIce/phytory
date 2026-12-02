@@ -4,6 +4,9 @@ import type { WorkbenchNode } from '../model.ts';
 export type MaterialKind =
   | 'folder'
   | 'pdf'
+  | 'html'
+  | 'docx'
+  | 'pptx'
   | 'table'
   | 'excel'
   | 'markdown'
@@ -17,7 +20,36 @@ export type MaterialKind =
 
 export type MaterialViewMode = 'compact' | 'expanded' | 'fullscreen';
 
-export type WorkspacePathStatus = 'matched' | 'ambiguous' | 'unmatched';
+export type WorkspacePathStatus = 'matched' | 'ambiguous' | 'unmatched' | 'missing';
+
+export type MaterialSourceOrigin = 'workspace-ref' | 'imported-copy' | 'local-preview';
+
+export interface MaterialPageRange {
+  /** 1-based inclusive start page or slide number */
+  start: number;
+  /** 1-based inclusive end page or slide number */
+  end: number;
+}
+
+export interface MaterialStructuralRange {
+  pageRanges?: MaterialPageRange[];
+  activeSheet?: string;
+}
+
+export interface MaterialOutlineItem {
+  id: string;
+  title: string;
+  level: number;
+  page?: number;
+  slide?: number;
+  line?: number;
+}
+
+export interface MaterialStaleColumnNotice {
+  sheet: string;
+  missingColumns: string[];
+  detectedAt: string;
+}
 
 export type Model3dFormat = 'glb' | 'gltf' | 'obj' | 'stl' | 'pdb' | 'cif';
 
@@ -112,11 +144,18 @@ export interface MaterialEntry {
   size: number;
   mimeType?: string;
   handleId?: string;
+  fileVersion?: string;
+  encoding?: string;
+  companionCachePath?: string;
+  outline?: MaterialOutlineItem[];
+  lineCount?: number;
+  pageCount?: number;
+  slideCount?: number;
   /** Additive M2/M4 summary caches preserved on the entry */
   profile?: TableSheetProfile;
   sheets?: TableSheetProfile[];
   columnSelections?: TableColumnSelection[];
-  legacyFormat?: 'xls';
+  legacyFormat?: 'xls' | 'doc' | 'ppt';
   parseError?: string;
   model3d?: Model3dSummaryMeta;
   database?: DatabaseSummaryMeta;
@@ -126,12 +165,24 @@ export interface MaterialEntry {
 export interface MaterialReaderState {
   entryId?: string | null;
   pages?: Record<string, number>;
+  activeSheet?: string;
+  scrollTop?: number;
 }
 
 export interface MaterialReferenceMetadata {
+  sourceOrigin?: MaterialSourceOrigin;
   workspacePath?: string;
   workspacePathStatus?: WorkspacePathStatus;
   workspacePathCandidates?: string[];
+  fileVersion?: string;
+  encoding?: string;
+  companionCachePath?: string;
+  structuralRange?: MaterialStructuralRange;
+  outline?: MaterialOutlineItem[];
+  lineCount?: number;
+  pageCount?: number;
+  slideCount?: number;
+  staleColumns?: MaterialStaleColumnNotice[];
   entries?: MaterialEntry[];
   reader?: MaterialReaderState;
   columnSelections?: TableColumnSelection[];
@@ -155,10 +206,17 @@ export interface MaterialSummaryResult {
   table?: { headers: string[]; rows: string[][]; totalRows: number; truncated: boolean };
   profile?: TableSheetProfile;
   sheets?: TableSheetProfile[];
-  legacyFormat?: 'xls';
+  legacyFormat?: 'xls' | 'doc' | 'ppt';
   parseError?: string;
   text?: string;
   imageDataUrl?: string;
+  fileVersion?: string;
+  encoding?: string;
+  companionCachePath?: string;
+  outline?: MaterialOutlineItem[];
+  lineCount?: number;
+  pageCount?: number;
+  slideCount?: number;
   entries?: MaterialEntry[];
   warnings?: string[];
   model3d?: Model3dSummaryMeta;

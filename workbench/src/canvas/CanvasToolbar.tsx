@@ -299,8 +299,8 @@ export function CanvasToolbar({
           type="button"
           className="wb-toolbar-icon-btn"
           data-research-materials-trigger=""
-          data-tooltip="导入材料"
-          aria-label="导入材料"
+          data-tooltip="添加引用资料"
+          aria-label="添加引用资料"
           onClick={onImportMaterials}
         >
           <Icon name="paperclip" />

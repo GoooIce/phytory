@@ -195,10 +195,23 @@ export interface WorkbenchNodeData {
   revisionBaseline?: { beforeText: string; draftPath?: string; auditText?: string; reviewNodeId?: string };
   /** ADR 0038: workspace artifact paths emitted by academic skills (zero-upload mountable). */
   academicArtifacts?: Array<{ kind: string; workspace_path: string; label?: string }>;
-  /** ADR 0037: additive MaterialPlugin reference & folder/reader metadata. */
+  /** ADR 0037 / ADR 0011: dual-track Reference Source & Source Reader metadata. */
+  sourceOrigin?: 'workspace-ref' | 'imported-copy' | 'local-preview';
   workspacePath?: string;
-  workspacePathStatus?: 'matched' | 'ambiguous' | 'unmatched';
+  workspacePathStatus?: 'matched' | 'ambiguous' | 'unmatched' | 'missing';
   workspacePathCandidates?: string[];
+  fileVersion?: string;
+  encoding?: string;
+  companionCachePath?: string;
+  structuralRange?: {
+    pageRanges?: Array<{ start: number; end: number }>;
+    activeSheet?: string;
+  };
+  outline?: Array<{ id: string; title: string; level: number; page?: number; slide?: number; line?: number }>;
+  lineCount?: number;
+  pageCount?: number;
+  slideCount?: number;
+  staleColumns?: Array<{ sheet: string; missingColumns: string[]; detectedAt: string }>;
   entries?: Array<{
     id: string;
     name: string;
@@ -207,6 +220,10 @@ export interface WorkbenchNodeData {
     size: number;
     mimeType?: string;
     handleId?: string;
+    fileVersion?: string;
+    encoding?: string;
+    companionCachePath?: string;
+    legacyFormat?: 'xls' | 'doc' | 'ppt';
     profile?: unknown;
     sheets?: unknown[];
     columnSelections?: Array<{ sheet: string; indices: number[] }>;
@@ -214,7 +231,7 @@ export interface WorkbenchNodeData {
     database?: unknown;
     dbSelections?: Array<{ table: string; columns?: string[] }>;
   }>;
-  reader?: { entryId?: string | null; pages?: Record<string, number> };
+  reader?: { entryId?: string | null; pages?: Record<string, number>; activeSheet?: string; scrollTop?: number };
   columnSelections?: Array<{ sheet: string; indices: number[] }>;
   dbSelections?: Array<{ table: string; columns?: string[] }>;
   /** Spec #33 / Ticket #37: structured `/ask-phytory` route action cards, multi-turn Q&A history, and Phase Boundary state. */
@@ -542,11 +559,23 @@ function nodeData(data: RawRecord): WorkbenchNodeData {
     ...(Object.hasOwn(data, 'researchExcerpt') ? { researchExcerpt: data.researchExcerpt } : {}),
     ...(Object.hasOwn(data, 'researchFile') ? { researchFile: data.researchFile } : {}),
     ...(Object.hasOwn(data, 'materialPreview') ? { materialPreview: data.materialPreview } : {}),
+    ...(['workspace-ref', 'imported-copy', 'local-preview'].includes(String(data.sourceOrigin))
+      ? { sourceOrigin: data.sourceOrigin as WorkbenchNodeData['sourceOrigin'] } : {}),
     ...(typeof data.workspacePath === 'string' && data.workspacePath !== '' ? { workspacePath: data.workspacePath } : {}),
-    ...(['matched', 'ambiguous', 'unmatched'].includes(String(data.workspacePathStatus))
+    ...(['matched', 'ambiguous', 'unmatched', 'missing'].includes(String(data.workspacePathStatus))
       ? { workspacePathStatus: data.workspacePathStatus as WorkbenchNodeData['workspacePathStatus'] } : {}),
     ...(Array.isArray(data.workspacePathCandidates)
       ? { workspacePathCandidates: data.workspacePathCandidates.filter((item): item is string => typeof item === 'string') } : {}),
+    ...(typeof data.fileVersion === 'string' && data.fileVersion !== '' ? { fileVersion: data.fileVersion } : {}),
+    ...(typeof data.encoding === 'string' && data.encoding !== '' ? { encoding: data.encoding } : {}),
+    ...(typeof data.companionCachePath === 'string' && data.companionCachePath !== ''
+      ? { companionCachePath: data.companionCachePath } : {}),
+    ...(asRecord(data.structuralRange) !== null ? { structuralRange: data.structuralRange as WorkbenchNodeData['structuralRange'] } : {}),
+    ...(Array.isArray(data.outline) ? { outline: data.outline as WorkbenchNodeData['outline'] } : {}),
+    ...(typeof data.lineCount === 'number' && Number.isFinite(data.lineCount) ? { lineCount: data.lineCount } : {}),
+    ...(typeof data.pageCount === 'number' && Number.isFinite(data.pageCount) ? { pageCount: data.pageCount } : {}),
+    ...(typeof data.slideCount === 'number' && Number.isFinite(data.slideCount) ? { slideCount: data.slideCount } : {}),
+    ...(Array.isArray(data.staleColumns) ? { staleColumns: data.staleColumns as WorkbenchNodeData['staleColumns'] } : {}),
     ...(Array.isArray(data.entries) ? { entries: data.entries as WorkbenchNodeData['entries'] } : {}),
     ...(asRecord(data.reader) !== null ? { reader: data.reader as WorkbenchNodeData['reader'] } : {}),
     ...(Array.isArray(data.columnSelections) ? { columnSelections: data.columnSelections as WorkbenchNodeData['columnSelections'] } : {}),
@@ -1018,12 +1047,32 @@ function encodeNode(node: WorkbenchNode, raw: RawRecord | undefined): RawRecord 
   if (node.data.researchExcerpt !== undefined) data.researchExcerpt = node.data.researchExcerpt;
   if (node.data.researchFile !== undefined) data.researchFile = node.data.researchFile;
   if (node.data.materialPreview !== undefined) data.materialPreview = node.data.materialPreview;
+  if (node.data.sourceOrigin !== undefined) data.sourceOrigin = node.data.sourceOrigin;
+  else delete data.sourceOrigin;
   if (node.data.workspacePath !== undefined) data.workspacePath = node.data.workspacePath;
   else delete data.workspacePath;
   if (node.data.workspacePathStatus !== undefined) data.workspacePathStatus = node.data.workspacePathStatus;
   else delete data.workspacePathStatus;
   if (node.data.workspacePathCandidates !== undefined) data.workspacePathCandidates = node.data.workspacePathCandidates;
   else delete data.workspacePathCandidates;
+  if (node.data.fileVersion !== undefined) data.fileVersion = node.data.fileVersion;
+  else delete data.fileVersion;
+  if (node.data.encoding !== undefined) data.encoding = node.data.encoding;
+  else delete data.encoding;
+  if (node.data.companionCachePath !== undefined) data.companionCachePath = node.data.companionCachePath;
+  else delete data.companionCachePath;
+  if (node.data.structuralRange !== undefined) data.structuralRange = node.data.structuralRange;
+  else delete data.structuralRange;
+  if (node.data.outline !== undefined) data.outline = node.data.outline;
+  else delete data.outline;
+  if (node.data.lineCount !== undefined) data.lineCount = node.data.lineCount;
+  else delete data.lineCount;
+  if (node.data.pageCount !== undefined) data.pageCount = node.data.pageCount;
+  else delete data.pageCount;
+  if (node.data.slideCount !== undefined) data.slideCount = node.data.slideCount;
+  else delete data.slideCount;
+  if (node.data.staleColumns !== undefined) data.staleColumns = node.data.staleColumns;
+  else delete data.staleColumns;
   if (node.data.entries !== undefined) data.entries = node.data.entries;
   else delete data.entries;
   if (node.data.reader !== undefined) data.reader = node.data.reader;

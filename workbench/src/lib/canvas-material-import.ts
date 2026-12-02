@@ -1,9 +1,31 @@
 import { mapMaterialStorageError } from './local-material-storage.ts';
 import { isModel3dFile } from './materials/model3d-parser.ts';
 import { isDatabaseFile } from './materials/plugins/database.ts';
-import type { DatabaseSummaryMeta, MaterialEntry, MaterialKind, Model3dSummaryMeta, TableSheetProfile } from './materials/types.ts';
+import type {
+  DatabaseSummaryMeta,
+  MaterialEntry,
+  MaterialKind,
+  MaterialOutlineItem,
+  Model3dSummaryMeta,
+  TableSheetProfile,
+} from './materials/types.ts';
 
-export type ImportedMaterialKind = 'pdf' | 'table' | 'excel' | 'markdown' | 'image' | 'audio' | 'video' | 'model3d' | 'database' | 'text' | 'folder' | 'file';
+export type ImportedMaterialKind = MaterialKind;
+
+/** VCS / dependency / OS noise directories & files always skipped during external folder import. */
+export const IGNORED_IMPORT_NAMES = new Set(['.git', 'node_modules', '.venv', '.DS_Store']);
+
+/** Single-file or single-batch external import byte threshold triggering boundary confirmation (50 MB). */
+export const IMPORT_MAX_BYTES_THRESHOLD = 50 * 1024 * 1024;
+
+/** External folder / batch file-count threshold triggering boundary confirmation. */
+export const IMPORT_MAX_FILE_COUNT_THRESHOLD = 100;
+
+export function isIgnoredImportPath(rawPath: string): boolean {
+  if (!rawPath) return false;
+  const segments = rawPath.replaceAll('\\', '/').split('/').filter(Boolean);
+  return segments.some(seg => IGNORED_IMPORT_NAMES.has(seg));
+}
 
 export interface TablePreview {
   headers: string[];
@@ -20,12 +42,19 @@ export interface CanvasMaterialPreview {
   table?: TablePreview;
   profile?: TableSheetProfile;
   sheets?: TableSheetProfile[];
-  legacyFormat?: 'xls';
+  legacyFormat?: 'xls' | 'doc' | 'ppt';
   parseError?: string;
   model3d?: Model3dSummaryMeta;
   database?: DatabaseSummaryMeta;
   text?: string;
   imageDataUrl?: string;
+  fileVersion?: string;
+  encoding?: string;
+  companionCachePath?: string;
+  outline?: MaterialOutlineItem[];
+  lineCount?: number;
+  pageCount?: number;
+  slideCount?: number;
   entries?: Array<Partial<MaterialEntry> & { path: string; size: number }>;
 }
 
@@ -171,6 +200,8 @@ export interface DropMaterialBatch {
   kind: 'folder' | 'single';
   title: string;
   items: DropBatchFileItem[];
+  /** Optional native File handle for the dropped directory itself (used by Electron webUtils.getPathForFile). */
+  sourceFile?: File;
 }
 
 export interface DropFileSystemEntryLike {
@@ -231,8 +262,12 @@ async function traverseFileSystemEntry(
   currentPath: string,
   out: DropBatchFileItem[],
 ): Promise<void> {
+  if (IGNORED_IMPORT_NAMES.has(entry.name)) {
+    return;
+  }
   if (entry.isFile) {
     const file = await readEntryFile(entry);
+    if (IGNORED_IMPORT_NAMES.has(file.name)) return;
     out.push({
       file,
       name: file.name || entry.name,
@@ -247,6 +282,7 @@ async function traverseFileSystemEntry(
       const batch = await readDirectoryBatch(reader);
       if (batch.length === 0) break;
       for (const child of batch) {
+        if (IGNORED_IMPORT_NAMES.has(child.name)) continue;
         const childPath = `${currentPath}/${child.name}`;
         await traverseFileSystemEntry(child, childPath, out);
       }
@@ -259,6 +295,7 @@ export async function extractDropMaterialBatches(captured: CapturedDropData): Pr
     const batches: DropMaterialBatch[] = [];
     for (const item of captured.items) {
       if (item.entry) {
+        if (IGNORED_IMPORT_NAMES.has(item.entry.name)) continue;
         if (item.entry.isDirectory) {
           const out: DropBatchFileItem[] = [];
           await traverseFileSystemEntry(item.entry, item.entry.name, out);
@@ -266,6 +303,7 @@ export async function extractDropMaterialBatches(captured: CapturedDropData): Pr
             kind: 'folder',
             title: item.entry.name || '文件夹',
             items: out,
+            ...(item.file ? { sourceFile: item.file } : {}),
           });
           continue;
         }
@@ -273,22 +311,30 @@ export async function extractDropMaterialBatches(captured: CapturedDropData): Pr
           const out: DropBatchFileItem[] = [];
           await traverseFileSystemEntry(item.entry, item.entry.name, out);
           if (out.length > 0) {
-            batches.push({ kind: 'single', title: out[0].name, items: out });
+            batches.push({
+              kind: 'single',
+              title: out[0].name,
+              items: out,
+              ...(item.file ? { sourceFile: item.file } : {}),
+            });
           }
           continue;
         }
       }
       if (item.file) {
         const file = item.file;
+        const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
+        if (isIgnoredImportPath(rel) || IGNORED_IMPORT_NAMES.has(file.name)) continue;
         batches.push({
           kind: 'single',
           title: file.name,
           items: [{
             file,
             name: file.name,
-            relativePath: (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name,
+            relativePath: rel,
             kind: classifyImportedFile(file.name, file.type),
           }],
+          sourceFile: file,
         });
       }
     }
@@ -317,6 +363,7 @@ export function groupImportedEntries<T extends { name: string; relativePath?: st
   const singles: GroupedImportBatch<T>[] = [];
   for (const file of files) {
     const rel = file.relativePath?.trim();
+    if (isIgnoredImportPath(rel || file.name)) continue;
     if (rel && rel.includes('/')) {
       const root = rel.split('/')[0] || '文件夹';
       const existing = folders.get(root);

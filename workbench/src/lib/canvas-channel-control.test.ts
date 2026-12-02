@@ -306,7 +306,7 @@ test('CanvasToolbar ADR-0010 slimming: single CTA, icon+tooltip buttons without 
   // Icon buttons use data-tooltip and never duplicate native title on any [data-tooltip] element
   assert.match(html, /class="wb-toolbar-icon-btn"[^>]*data-workbench-action="undo"[^>]*data-tooltip="撤销（⌘Z）"/);
   assert.match(html, /class="wb-toolbar-icon-btn"[^>]*data-workbench-action="redo"[^>]*data-tooltip="重做（⇧⌘Z）"/);
-  assert.match(html, /class="wb-toolbar-icon-btn"[^>]*data-research-materials-trigger=""[^>]*data-tooltip="导入材料"/);
+  assert.match(html, /class="wb-toolbar-icon-btn"[^>]*data-research-materials-trigger=""[^>]*data-tooltip="添加引用资料"/);
   assert.match(html, /class="wb-toolbar-icon-btn"[^>]*data-canvas-new-triage=""[^>]*data-tooltip="新建接诊单（或启动 \/triage 分诊）"/);
   assert.match(html, /class="wb-toolbar-icon-btn"[^>]*data-workbench-action="layout"[^>]*data-tooltip="整理布局（自动横向排布）"/);
   assert.match(html, /class="wb-toolbar-icon-btn"[^>]*data-canvas-lens-toggle=""[^>]*data-tooltip=/);

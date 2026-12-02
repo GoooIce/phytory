@@ -1463,8 +1463,132 @@
     @apply flex items-center justify-between gap-2 border-b border-line pb-2.5;
   }
 
+  .wb-import-tabs {
+    @apply flex items-center gap-1 rounded-[var(--radius-control)] border border-line bg-paper p-1;
+  }
+
+  .wb-import-tab {
+    @apply flex-1 cursor-pointer rounded-[6px] border border-transparent bg-transparent px-3 py-1.5 text-[12.5px] font-medium text-ink-muted transition-colors hover:text-ink;
+  }
+
+  .wb-import-tab.is-active {
+    @apply border-botanical-line bg-surface text-botanical shadow-xs;
+  }
+
+  .wb-workspace-picker {
+    @apply flex flex-col gap-2.5;
+  }
+
+  .wb-workspace-picker-search {
+    @apply flex items-center gap-2;
+  }
+
+  .wb-workspace-picker-input {
+    @apply w-full min-w-0;
+  }
+
+  .wb-workspace-breadcrumbs {
+    @apply flex flex-wrap items-center gap-1 rounded-[var(--radius-control)] bg-paper px-2.5 py-1.5 text-[11.5px] text-ink-muted;
+  }
+
+  .wb-workspace-crumb-seg {
+    @apply inline-flex items-center gap-1;
+  }
+
+  .wb-workspace-crumb {
+    @apply cursor-pointer border-0 bg-transparent p-0 font-mono text-[11.5px] text-ink-muted hover:text-botanical disabled:cursor-default disabled:text-ink;
+  }
+
+  .wb-workspace-tree-list {
+    @apply flex max-h-[280px] flex-col gap-1 overflow-y-auto rounded-[var(--radius-control)] border border-line bg-paper p-1.5;
+  }
+
+  .wb-workspace-tree-empty {
+    @apply m-0 px-3 py-6 text-center text-[12px] text-ink-muted;
+  }
+
+  .wb-workspace-tree-row {
+    @apply flex items-center justify-between gap-2 rounded-[6px] border border-transparent px-2 py-1.5 text-[12.5px] text-ink hover:bg-wash;
+  }
+
+  .wb-workspace-tree-row.is-selected {
+    @apply border-botanical-line bg-botanical-tint;
+  }
+
+  .wb-workspace-tree-check {
+    @apply flex min-w-0 flex-1 cursor-pointer items-center gap-2;
+  }
+
+  .wb-workspace-tree-kind {
+    @apply shrink-0 rounded-[5px] border border-line bg-surface px-1.5 py-0.5 font-mono text-[10.5px] text-ink-muted;
+  }
+
+  .wb-workspace-tree-name {
+    @apply truncate font-mono text-[12px] text-ink;
+  }
+
+  .wb-workspace-tree-right {
+    @apply flex shrink-0 items-center gap-2;
+  }
+
+  .wb-workspace-tree-size {
+    @apply font-mono text-[11px] tabular-nums text-ink-faint;
+  }
+
+  .wb-workspace-tree-note {
+    @apply m-0 text-[11.5px] text-ink-muted;
+  }
+
+  .wb-workspace-picker-foot {
+    @apply flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2.5;
+  }
+
+  .wb-workspace-picker-count {
+    @apply text-[12px] text-ink-muted;
+  }
+
+  .wb-workspace-unbound-guide {
+    @apply flex flex-col gap-2.5 rounded-[var(--radius-card)] border border-line bg-paper p-4;
+  }
+
+  .wb-workspace-unbound-title {
+    @apply m-0 text-[13.5px] font-semibold text-ink;
+  }
+
+  .wb-workspace-unbound-desc {
+    @apply m-0 text-[12.5px] leading-relaxed text-ink-muted;
+  }
+
+  .wb-import-boundary {
+    @apply flex flex-col gap-2 rounded-[var(--radius-card)] border border-status-warn/35 bg-status-warn-tint p-4 text-ink;
+  }
+
+  .wb-import-boundary-title {
+    @apply text-[13.5px] font-semibold text-ink;
+  }
+
+  .wb-import-boundary-desc {
+    @apply m-0 text-[12.5px] leading-relaxed text-ink;
+  }
+
+  .wb-import-boundary-meta {
+    @apply m-0 text-[11.5px] text-ink-muted;
+  }
+
   .wb-import-dropzone {
     @apply flex flex-col items-center justify-center gap-2 rounded-[var(--radius-card)] border border-dashed border-line-strong bg-paper px-5 py-8 text-center text-[12.5px] text-ink-muted;
+  }
+
+  .wb-import-dropzone.is-drag-over {
+    @apply border-botanical bg-botanical-tint text-ink;
+  }
+
+  .wb-import-hint {
+    @apply m-0 max-w-[440px] text-[11.5px] leading-relaxed text-ink-faint;
+  }
+
+  .wb-import-error {
+    @apply m-0 rounded-[var(--radius-control)] border border-status-danger/25 bg-status-danger-tint px-3 py-2 text-[12px] text-status-danger;
   }
 
   .wb-import-actions,
