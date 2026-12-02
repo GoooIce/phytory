@@ -9,7 +9,7 @@ test('classifyImportedFile detects pdf, csv/tsv tables, markdown, html, images, 
   assert.equal(classifyImportedFile('counts.csv'), 'table');
   assert.equal(classifyImportedFile('genes.tsv'), 'table');
   assert.equal(classifyImportedFile('notes.md'), 'markdown');
-  assert.equal(classifyImportedFile('investigator_nacc75_数据格式一览.html'), 'text');
+  assert.equal(classifyImportedFile('investigator_nacc75_数据格式一览.html'), 'html');
   assert.equal(classifyImportedFile('fig4f.png'), 'image');
   assert.equal(classifyImportedFile('summary.txt'), 'text');
   assert.equal(classifyImportedFile('archive.bin'), 'file');

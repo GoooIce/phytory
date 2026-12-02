@@ -2630,6 +2630,68 @@
   .wb-source-highlight-match {
     @apply rounded-[4px] bg-status-warn-tint ring-1 ring-status-warn/35;
   }
+
+  .wb-reader-html-container {
+    @apply flex flex-col gap-2.5;
+  }
+
+  .wb-reader-html-toolbar {
+    @apply flex flex-wrap items-center justify-between gap-2;
+  }
+
+  .wb-reader-html-tabs {
+    @apply inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-line bg-wash p-0.5;
+  }
+
+  .wb-reader-html-tabs .wb-toolbar-btn.is-active {
+    @apply border-botanical-line bg-surface text-botanical shadow-xs;
+  }
+
+  .wb-reader-html-toolbar-actions {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-html-static-view {
+    @apply flex flex-col gap-2.5;
+  }
+
+  .wb-html-safety-banner {
+    @apply flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint/70 px-3 py-1.5 text-[11.5px] font-medium text-botanical;
+  }
+
+  .wb-html-doc-title {
+    @apply rounded-[var(--radius-control)] border border-line bg-surface px-3 py-2 text-[14px] font-semibold text-ink;
+  }
+
+  .wb-html-article {
+    @apply flex flex-col gap-2 rounded-[var(--radius-card)] border border-line bg-surface px-4 py-3 text-[13px] leading-relaxed text-ink;
+  }
+
+  .wb-html-table-wrap {
+    @apply overflow-x-auto rounded-[var(--radius-control)] border border-line bg-paper;
+  }
+
+  .wb-html-table-wrap table {
+    @apply w-full border-collapse text-[12px];
+  }
+
+  .wb-html-table-wrap th,
+  .wb-html-table-wrap td {
+    @apply border-b border-line px-2.5 py-1.5 text-left align-top;
+  }
+
+  .wb-html-table-wrap th {
+    @apply bg-wash font-semibold text-ink;
+  }
+
+  .wb-html-inline-img {
+    @apply max-w-full self-start rounded-[var(--radius-control)] border border-line bg-paper;
+    height: auto;
+  }
+
+  .wb-html-blocked-media {
+    @apply inline-flex self-start items-center rounded-[var(--radius-control)] border border-status-warn/30 bg-status-warn-tint px-2 py-0.5 text-[11.5px] text-status-warn;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

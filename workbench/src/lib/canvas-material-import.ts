@@ -1,6 +1,7 @@
 import { mapMaterialStorageError } from './local-material-storage.ts';
 import { isModel3dFile } from './materials/model3d-parser.ts';
 import { isDatabaseFile } from './materials/plugins/database.ts';
+import { isHtmlFile } from './materials/plugins/html.ts';
 import type {
   DatabaseSummaryMeta,
   MaterialEntry,
@@ -70,13 +71,14 @@ export function classifyImportedFile(name: string, mime = ''): Exclude<ImportedM
     return 'excel';
   }
   if (lower.endsWith('.csv') || lower.endsWith('.tsv') || mime === 'text/csv' || mime === 'text/tab-separated-values') return 'table';
+  if (isHtmlFile(name, mime)) return 'html';
   if (lower.endsWith('.md') || lower.endsWith('.markdown') || mime === 'text/markdown') return 'markdown';
   if (/\.(png|jpe?g|webp|gif|svg|bmp|tiff?)$/i.test(lower) || mime.startsWith('image/')) return 'image';
   if (/\.(mp3|wav|ogg|flac|m4a|aac|opus)$/i.test(lower) || mime.startsWith('audio/')) return 'audio';
   if (/\.(mp4|webm|mov|m4v|ogv)$/i.test(lower) || mime.startsWith('video/')) return 'video';
   if (isModel3dFile(name, mime)) return 'model3d';
   if (isDatabaseFile(name, mime)) return 'database';
-  if (/\.(txt|html?|xml|bib|tex|json|yaml|yml|log|py|ts|tsx|js|mjs|r|sh|sql)$/i.test(lower) || mime.startsWith('text/')) return 'text';
+  if (/\.(txt|xml|bib|tex|json|yaml|yml|log|py|ts|tsx|js|mjs|r|sh|sql)$/i.test(lower) || mime.startsWith('text/')) return 'text';
   return 'file';
 }
 

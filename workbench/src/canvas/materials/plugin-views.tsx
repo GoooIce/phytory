@@ -41,6 +41,7 @@ import { readLocalPdfReference, type ResearchLocalPdf } from '../../lib/research
 import { useWorkbench } from '../../store.ts';
 import { InlinePdfReader } from '../InlinePdfReader.tsx';
 import { DatabasePreviewView } from './DatabasePreviewView.tsx';
+import { HtmlPreviewView } from './HtmlPreviewView.tsx';
 import { Model3dPreviewView } from './Model3dPreviewView.tsx';
 import { RetrieveOriginalButton } from './RetrieveOriginalButton.tsx';
 import { SafeMarkdownView } from './SafeMarkdownView.tsx';
@@ -1251,6 +1252,7 @@ export function ensureBuiltinMaterialViewsRegistered(): void {
   registerMaterialPreviewRenderer('pdf', (props) => <PdfPreviewView {...props} />);
   registerMaterialPreviewRenderer('table', (props) => <TablePreviewView {...props} />);
   registerMaterialPreviewRenderer('excel', (props) => <TablePreviewView {...props} />);
+  registerMaterialPreviewRenderer('html', (props) => <HtmlPreviewView {...props} />);
   const MarkdownView = createTextPreviewView('markdown');
   const TextView = createTextPreviewView('text');
   registerMaterialPreviewRenderer('markdown', (props) => <MarkdownView {...props} />);
