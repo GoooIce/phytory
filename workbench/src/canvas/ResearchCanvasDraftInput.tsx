@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useWorkbench } from '../store.ts';
 import { supportsBranchFollowUp } from '../lib/canvas-branch-lifecycle.ts';
 import { inspectCanvasDraft } from '../lib/canvas-drafts.ts';
 import { executionKey } from '../lib/canvas-execution.ts';
 import { cancelBranchSend, classifySourceStatus, useBranchSendState } from '../lib/canvas-branch-send.ts';
 import {
+  addBranchReference,
   chooseLaterBranchAnswer,
   clearQueueRevertReason,
   isInlineThoughtDraft,
@@ -12,9 +13,21 @@ import {
   removeBranchReference,
   submitsBranchKey,
 } from '../lib/canvas-branch-references.ts';
+import {
+  applyMentionSelection,
+  buildWorkspaceMentionItems,
+  collectCanvasMentionItems,
+  detectMentionQuery,
+  extractMentionedWorkspacePaths,
+  findMountedWorkspacePathNode,
+  pinWorkspaceMentionToCanvas,
+  type MentionAutocompleteOption,
+} from '../lib/canvas-mention-autocomplete.ts';
 import { convertExampleToLive, researchCanvasExample } from '../lib/research-canvas-examples.ts';
 import { editResearchCanvasDraft, submitInlineCanvasDraft } from '../lib/research-canvas-send.ts';
 import { summarizeMaterialContext } from '../lib/materials/context-summary.ts';
+import { inspectReferenceSourcesForSubmission } from '../lib/materials/reference-submission-gate.ts';
+import { probeWorkspaceReferencePaths } from '../lib/materials/workspace-reference.ts';
 import { inheritedCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
 import {
   applySlashSkillSelection,
@@ -42,7 +55,11 @@ import {
   detectDirectHandoffOrWaitWhatCommand,
   requestWaitWhat,
 } from '../lib/phytory-handoff-client.ts';
-import type { DshSkillOption } from '../lib/host-bridge.ts';
+import {
+  searchWorkspaceFiles,
+  type DshSkillOption,
+  type WorkspaceTreeEntry,
+} from '../lib/host-bridge.ts';
 
 type SkillFetchStatus = 'idle' | 'loading' | 'ok' | 'unavailable';
 interface SkillFetchResult {
@@ -219,6 +236,16 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
   const [activeSkillIndex, setActiveSkillIndex] = useState<number>(0);
   const [globalExpandedOverride, setGlobalExpandedOverride] = useState<boolean>(false);
   const [dismissedSlashStart, setDismissedSlashStart] = useState<number | null>(null);
+  const [activeMentionIndex, setActiveMentionIndex] = useState<number>(0);
+  const [dismissedMentionStart, setDismissedMentionStart] = useState<number | null>(null);
+  const [wsMentionEntries, setWsMentionEntries] = useState<WorkspaceTreeEntry[]>([]);
+  const [wsMentionLoading, setWsMentionLoading] = useState(false);
+  const [knownWorkspacePaths, setKnownWorkspacePaths] = useState<Set<string>>(() => new Set());
+  const [pinningPath, setPinningPath] = useState<string | null>(null);
+  const [recheckingNodeId, setRecheckingNodeId] = useState<string | null>(null);
+  const slashMenuId = useId();
+  const mentionMenuId = useId();
+  const gateBannerId = useId();
 
   const example = researchCanvasExample(node);
   const inlineThought = isInlineThoughtDraft(draft);
@@ -325,6 +352,79 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
     ? Math.max(0, Math.min(activeSkillIndex, visibleSkillOptions.length - 1))
     : -1;
 
+  const mentionMatch = useMemo(
+    () => (!locked && eligible ? detectMentionQuery(rawDraftText, cursorPos) : null),
+    [locked, eligible, rawDraftText, cursorPos],
+  );
+  const mentionMenuOpen = !slashMenuOpen && mentionMatch !== null && dismissedMentionStart !== mentionMatch.start;
+  const canvasMentionOptions = useMemo(
+    () => (mentionMenuOpen
+      ? collectCanvasMentionItems(nodes, mentionMatch?.query ?? '', { excludeNodeId: nodeId, limit: 12 })
+      : []),
+    [mentionMenuOpen, nodes, mentionMatch?.query, nodeId],
+  );
+  const workspaceMentionOptions = useMemo(
+    () => (mentionMenuOpen && skillWorkspaceId
+      ? buildWorkspaceMentionItems(wsMentionEntries, nodes, 20)
+      : []),
+    [mentionMenuOpen, skillWorkspaceId, wsMentionEntries, nodes],
+  );
+  const visibleMentionOptions = useMemo<MentionAutocompleteOption[]>(
+    () => [...canvasMentionOptions, ...workspaceMentionOptions],
+    [canvasMentionOptions, workspaceMentionOptions],
+  );
+  const safeActiveMentionIndex = visibleMentionOptions.length > 0
+    ? Math.max(0, Math.min(activeMentionIndex, visibleMentionOptions.length - 1))
+    : -1;
+
+  // Session-independent bound workspace search for `@` autocomplete.
+  useEffect(() => {
+    if (!mentionMenuOpen || !skillWorkspaceId) {
+      setWsMentionLoading(false);
+      if (!skillWorkspaceId) setWsMentionEntries([]);
+      return undefined;
+    }
+    let cancelled = false;
+    const query = mentionMatch?.query ?? '';
+    const timer = setTimeout(() => {
+      setWsMentionLoading(true);
+      void searchWorkspaceFiles(skillWorkspaceId, query, { limit: 25 }).then(res => {
+        if (cancelled) return;
+        setWsMentionLoading(false);
+        if (res.ok) {
+          setWsMentionEntries(res.items);
+          if (res.items.length > 0) {
+            setKnownWorkspacePaths(prev => {
+              let changed = false;
+              for (const item of res.items) {
+                if (!prev.has(item.path)) {
+                  changed = true;
+                  break;
+                }
+              }
+              if (!changed) return prev;
+              const next = new Set(prev);
+              for (const item of res.items) next.add(item.path);
+              return next;
+            });
+          }
+        } else {
+          setWsMentionEntries([]);
+        }
+      }).catch(() => {
+        if (!cancelled) {
+          setWsMentionLoading(false);
+          setWsMentionEntries([]);
+        }
+      });
+    }, query ? 90 : 0);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [mentionMenuOpen, skillWorkspaceId, mentionMatch?.query]);
+
   useEffect(() => {
     if (!slashMenuOpen) return;
     let active = true;
@@ -350,6 +450,16 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
     ? inspectCanvasDraft(draft, { projectId, requestId: nodeId, nodes, edges })
     : null;
   const upstreamStale = Boolean(draftInspection?.upstreamUpdated && draftInspection.blockingIssues.length === 0);
+  const referenceGate = inspectReferenceSourcesForSubmission(nodes, draft.sourceNodeIds, {
+    edges,
+    requestId: nodeId,
+    workspaceId: skillWorkspaceId,
+  });
+  const unmountedWorkspaceMentions = skillWorkspaceId && projectId && !readOnly
+    ? extractMentionedWorkspacePaths(text, knownWorkspacePaths).filter(
+      item => !findMountedWorkspacePathNode(nodes, item.path),
+    )
+    : [];
   const canSubmit = !locked && !waiting && text.trim().length > 0;
   const revertReason = !waiting && !dispatching ? draft.queueRevertReason : undefined;
   const hasHistory = Boolean(!isPeerFanIn && parent && !isContentKind(parent.data.kind));
@@ -411,6 +521,20 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
       nodeId,
       effectiveWorkspaceId: effectiveWsId,
     })) {
+      return;
+    }
+    if (referenceGate.hasBlocking) {
+      const localPreviewIssue = referenceGate.blocking.find(issue => issue.reason === 'local-preview');
+      if (localPreviewIssue && !effectiveWsId) {
+        wbState.openWorkspaceInitPrompt({
+          mode: 'bind',
+          command: 'reference-source-bind',
+          reason: localPreviewIssue.message,
+          pendingText: text,
+          sourceNodeId: nodeId,
+        });
+      }
+      setError(referenceGate.blocking.map(issue => issue.message).join(' '));
       return;
     }
     const directCmd = detectDirectHandoffOrWaitWhatCommand(text);
@@ -527,6 +651,77 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
     });
   };
 
+  const selectMentionOption = (option: MentionAutocompleteOption) => {
+    if (!mentionMatch) return;
+    const { nextText, nextCursor } = applyMentionSelection(text, mentionMatch, option.insertText);
+    action(() => editResearchCanvasDraft(nodeId, nextText));
+    if (option.source === 'canvas' && !wireLocked) {
+      try { addBranchReference(nodeId, option.nodeId); } catch { /* text mention still inserted cleanly */ }
+    } else if (option.source === 'workspace') {
+      setKnownWorkspacePaths(prev => (prev.has(option.path) ? prev : new Set([...prev, option.path])));
+    }
+    setCursorPos(nextCursor);
+    setActiveMentionIndex(0);
+    setDismissedMentionStart(null);
+    requestAnimationFrame(() => {
+      const el = input.current;
+      if (!el) return;
+      el.focus({ preventScroll: true });
+      el.setSelectionRange(nextCursor, nextCursor);
+    });
+  };
+
+  const handlePinWorkspacePath = async (target: { path: string; kind: 'file' | 'directory'; size?: number; name?: string }) => {
+    if (!projectId || !skillWorkspaceId || readOnly || pinningPath) return;
+    setPinningPath(target.path);
+    try {
+      const anchor = {
+        x: Math.round(node.position.x + (node.width ?? 420) + 48),
+        y: Math.round(node.position.y),
+      };
+      const res = await pinWorkspaceMentionToCanvas(projectId, skillWorkspaceId, target, anchor);
+      const wb = useWorkbench.getState();
+      if (res.status === 'mounted') {
+        wb.notify('success', `已固定为画布资料卡：@${target.path}`);
+      } else if (res.status === 'already-mounted') {
+        wb.notify('info', `画布上已有此引用资料卡：@${target.path}`);
+      } else {
+        wb.notify('error', `未能固定引用资料卡：@${target.path}`);
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setPinningPath(null);
+    }
+  };
+
+  const handleRecheckMissingNode = async (targetNodeId: string) => {
+    if (!projectId || !skillWorkspaceId || recheckingNodeId) return;
+    setRecheckingNodeId(targetNodeId);
+    try {
+      const res = await probeWorkspaceReferencePaths(projectId, skillWorkspaceId, {
+        targetNodeIds: [targetNodeId],
+        includeHash: true,
+      });
+      const wb = useWorkbench.getState();
+      if (res.ok && res.restoredNodeIds.includes(targetNodeId)) {
+        wb.notify('success', '原路径已恢复可用，可继续发送');
+        setError(null);
+      } else {
+        wb.notify('info', '原路径仍不可用，请点击「重新定位路径」选择新位置');
+      }
+    } finally {
+      setRecheckingNodeId(null);
+    }
+  };
+
+  const activeListboxId = slashMenuOpen ? slashMenuId : mentionMenuOpen ? mentionMenuId : undefined;
+  const activeOptionId = slashMenuOpen && safeActiveSkillIndex >= 0
+    ? `${slashMenuId}-opt-${safeActiveSkillIndex}`
+    : mentionMenuOpen && safeActiveMentionIndex >= 0
+      ? `${mentionMenuId}-opt-${safeActiveMentionIndex}`
+      : undefined;
+
   return (
     <section
       className="research-canvas-draft-input nodrag nopan nowheel"
@@ -575,17 +770,23 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
           ref={input}
           data-research-canvas-draft-input={nodeId}
           aria-label="提问内容"
+          aria-expanded={slashMenuOpen || mentionMenuOpen}
+          aria-controls={activeListboxId}
+          aria-activedescendant={activeOptionId}
+          aria-describedby={referenceGate.hasBlocking ? gateBannerId : undefined}
           rows={3}
           value={text}
           disabled={locked}
           maxLength={24000}
-          placeholder="输入问题，或输入 / 调用禾络与本地技能（不确定用哪个可试 /ask-phytory）…（Enter 发送，Shift+Enter 换行）"
+          placeholder="输入问题，输入 / 调用禾络与本地技能（/ask-phytory）或 @ 引用资料（Enter 发送，Shift+Enter 换行）"
           onChange={event => {
             const nextVal = event.target.value;
             const nextPos = event.target.selectionStart ?? nextVal.length;
             setCursorPos(nextPos);
             setDismissedSlashStart(null);
+            setDismissedMentionStart(null);
             setActiveSkillIndex(0);
+            setActiveMentionIndex(0);
             action(() => editResearchCanvasDraft(nodeId, nextVal));
           }}
           onFocus={syncCursorFromTextarea}
@@ -642,6 +843,40 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
                 }
               }
             }
+            if (mentionMenuOpen && !isIme) {
+              if (event.key === 'ArrowDown') {
+                if (visibleMentionOptions.length > 0) {
+                  event.preventDefault();
+                  setActiveMentionIndex(current => (current + 1) % visibleMentionOptions.length);
+                }
+                return;
+              }
+              if (event.key === 'ArrowUp') {
+                if (visibleMentionOptions.length > 0) {
+                  event.preventDefault();
+                  setActiveMentionIndex(current => (current - 1 + visibleMentionOptions.length) % visibleMentionOptions.length);
+                }
+                return;
+              }
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                if (mentionMatch) setDismissedMentionStart(mentionMatch.start);
+                return;
+              }
+              if ((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab') {
+                const activeOption = safeActiveMentionIndex >= 0 ? visibleMentionOptions[safeActiveMentionIndex] : undefined;
+                if (activeOption) {
+                  event.preventDefault();
+                  selectMentionOption(activeOption);
+                  return;
+                }
+                if (event.key === 'Tab') {
+                  event.preventDefault();
+                  return;
+                }
+              }
+            }
             if (submitsBranchKey({
               key: event.key,
               shiftKey: event.shiftKey,
@@ -657,6 +892,7 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
 
       {slashMenuOpen ? (
         <div
+          id={slashMenuId}
           className="wb-skill-menu nodrag nopan"
           role="listbox"
           aria-label="选择斜杠技能"
@@ -668,6 +904,7 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
               {groupedSkills.methodologyGroup.items.map((skill, idx) => (
                 <button
                   key={skill.name}
+                  id={`${slashMenuId}-opt-${idx}`}
                   type="button"
                   role="option"
                   aria-selected={safeActiveSkillIndex === idx}
@@ -697,6 +934,7 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
                 return (
                   <button
                     key={skill.name}
+                    id={`${slashMenuId}-opt-${optionIndex}`}
                     type="button"
                     role="option"
                     aria-selected={safeActiveSkillIndex === optionIndex}
@@ -737,6 +975,7 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
                 return (
                   <button
                     key={skill.name}
+                    id={`${slashMenuId}-opt-${optionIndex}`}
                     type="button"
                     role="option"
                     aria-selected={safeActiveSkillIndex === optionIndex}
@@ -786,6 +1025,133 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
         </div>
       ) : null}
 
+      {mentionMenuOpen ? (
+        <div
+          id={mentionMenuId}
+          className="wb-mention-menu nodrag nopan"
+          role="listbox"
+          aria-label="选择画布引用资料或工作区文件"
+          data-mention-menu={nodeId}
+        >
+          {canvasMentionOptions.length > 0 ? (
+            <div className="wb-skill-group" data-mention-group="canvas">
+              <div className="wb-skill-group-head">画布已有节点（{canvasMentionOptions.length}）</div>
+              {canvasMentionOptions.map((item, idx) => (
+                <div className="wb-mention-row" key={`canvas:${item.nodeId}`}>
+                  <button
+                    id={`${mentionMenuId}-opt-${idx}`}
+                    type="button"
+                    role="option"
+                    aria-selected={safeActiveMentionIndex === idx}
+                    className={`wb-mention-option${safeActiveMentionIndex === idx ? ' is-active' : ''}`}
+                    data-mention-option-canvas={item.nodeId}
+                    onMouseDown={event => event.preventDefault()}
+                    onMouseEnter={() => setActiveMentionIndex(idx)}
+                    onClick={() => selectMentionOption(item)}
+                  >
+                    <span
+                      className={`wb-mention-kind-tag${item.status === 'missing' ? ' is-missing' : item.status === 'local-preview' ? ' is-local-preview' : ''}`}
+                    >
+                      {item.categoryLabel}
+                    </span>
+                    <span className="wb-mention-title" title={item.title}>{item.title}</span>
+                    {item.subtitle ? (
+                      <span className="wb-mention-sub" title={item.subtitle}>{item.subtitle}</span>
+                    ) : null}
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : null}
+
+          <div className="wb-skill-group" data-mention-group="workspace">
+            <div className="wb-skill-group-head">
+              工作区文件（插入纯 @path，不自动建卡）
+              {skillWorkspaceId && workspaceMentionOptions.length > 0 ? `（${workspaceMentionOptions.length}）` : ''}
+            </div>
+            {!skillWorkspaceId ? (
+              <div className="wb-skill-empty" data-mention-workspace-unbound="">
+                <span>绑定本地工作区后，可在此直接检索并引用工作区文件</span>
+              </div>
+            ) : wsMentionLoading && workspaceMentionOptions.length === 0 ? (
+              <div className="wb-skill-empty">正在检索工作区文件…</div>
+            ) : workspaceMentionOptions.length > 0 ? (
+              workspaceMentionOptions.map((item, wIdx) => {
+                const optionIndex = canvasMentionOptions.length + wIdx;
+                return (
+                  <div className="wb-mention-row" key={`ws:${item.kind}:${item.path}`}>
+                    <button
+                      id={`${mentionMenuId}-opt-${optionIndex}`}
+                      type="button"
+                      role="option"
+                      aria-selected={safeActiveMentionIndex === optionIndex}
+                      className={`wb-mention-option${safeActiveMentionIndex === optionIndex ? ' is-active' : ''}`}
+                      data-mention-option-workspace={item.path}
+                      onMouseDown={event => event.preventDefault()}
+                      onMouseEnter={() => setActiveMentionIndex(optionIndex)}
+                      onClick={() => selectMentionOption(item)}
+                    >
+                      <span className="wb-mention-kind-tag">{item.kind === 'directory' ? '目录' : '文件'}</span>
+                      <code className="wb-mention-title" title={item.path}>{item.path}</code>
+                      {item.sizeLabel ? <span className="wb-mention-sub wb-tabular">{item.sizeLabel}</span> : null}
+                    </button>
+                    {item.mountedNodeId ? (
+                      <span className="wb-mention-mounted-tag">已在画布</span>
+                    ) : !readOnly && projectId ? (
+                      <button
+                        type="button"
+                        className="wb-mention-pin-btn"
+                        disabled={pinningPath === item.path}
+                        data-mention-pin-card={item.path}
+                        onMouseDown={event => event.preventDefault()}
+                        onClick={() => void handlePinWorkspacePath({
+                          path: item.path,
+                          kind: item.kind,
+                          size: item.size,
+                          name: item.name,
+                        })}
+                      >
+                        {pinningPath === item.path ? '固定中…' : '固定为画布资料卡'}
+                      </button>
+                    ) : null}
+                  </div>
+                );
+              })
+            ) : (
+              <div className="wb-skill-empty">
+                {mentionMatch?.query ? `未匹配到工作区文件「${mentionMatch.query}」` : '当前工作区暂无可引用文件'}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : null}
+
+      {unmountedWorkspaceMentions.length > 0 ? (
+        <div
+          className="wb-draft-unmounted-mentions"
+          data-draft-unmounted-mentions={nodeId}
+        >
+          <span className="wb-draft-unmounted-label">已引用工作区路径（未建卡）：</span>
+          {unmountedWorkspaceMentions.map(item => (
+            <span key={item.path} className="wb-draft-unmounted-chip">
+              <code title={item.path}>{item.rawMention}</code>
+              <button
+                type="button"
+                className="wb-mention-pin-btn"
+                disabled={pinningPath === item.path}
+                data-inline-pin-mention={item.path}
+                onClick={() => void handlePinWorkspacePath({
+                  path: item.path,
+                  kind: item.isDirectory ? 'directory' : 'file',
+                })}
+              >
+                {pinningPath === item.path ? '固定中…' : '固定为画布资料卡'}
+              </button>
+            </span>
+          ))}
+        </div>
+      ) : null}
+
       <p className="wb-context-caption contextCaption refDrop" data-context-anchor="next">{nextSummary.caption}</p>
 
       {pendingRefIds.map(sourceId => {
@@ -817,6 +1183,94 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
           </div>
         );
       })}
+
+      {referenceGate.hasBlocking ? (
+        <div
+          id={gateBannerId}
+          className="wb-draft-ref-gate-banner"
+          role="alert"
+          data-draft-reference-gate={nodeId}
+        >
+          {referenceGate.blocking.map(issue => (
+            <div key={`${issue.reason}:${issue.nodeId}`} className="wb-draft-ref-gate-item">
+              <p className="wb-draft-ref-gate-msg">{issue.message}</p>
+              <div className="wb-draft-ref-gate-actions">
+                {issue.reason === 'local-preview' ? (
+                  <button
+                    type="button"
+                    className="wb-toolbar-btn wb-toolbar-btn--primary"
+                    data-draft-gate-bind={issue.nodeId}
+                    onClick={() => {
+                      useWorkbench.getState().openWorkspaceInitPrompt({
+                        mode: 'bind',
+                        command: 'reference-source-bind',
+                        reason: issue.message,
+                        pendingText: text,
+                        sourceNodeId: nodeId,
+                      });
+                    }}
+                  >
+                    绑定工作区
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="wb-toolbar-btn wb-toolbar-btn--primary"
+                      data-draft-gate-relocate={issue.nodeId}
+                      onClick={() => useWorkbench.getState().openSourceRelocateDialog(issue.nodeId)}
+                    >
+                      重新定位路径
+                    </button>
+                    {skillWorkspaceId && projectId ? (
+                      <button
+                        type="button"
+                        className="wb-toolbar-btn"
+                        disabled={recheckingNodeId === issue.nodeId}
+                        data-draft-gate-recheck={issue.nodeId}
+                        onClick={() => void handleRecheckMissingNode(issue.nodeId)}
+                      >
+                        {recheckingNodeId === issue.nodeId ? '检查中…' : '重新检查'}
+                      </button>
+                    ) : null}
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="wb-toolbar-btn"
+                  disabled={wireLocked}
+                  data-draft-gate-remove={issue.nodeId}
+                  onClick={() => action(() => removeBranchReference(nodeId, issue.nodeId))}
+                >
+                  移除此引用后再发
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {referenceGate.hasWarnings ? (
+        <div
+          className="wb-draft-stale-warning"
+          role="status"
+          data-draft-stale-columns-warning={nodeId}
+        >
+          {referenceGate.warnings.map(warn => (
+            <div key={warn.nodeId} className="wb-draft-stale-warning-item">
+              <span>{warn.title}：{warn.summary}（不会静默按位移列号引用，可直接发送或重选列）</span>
+              <button
+                type="button"
+                className="wb-toolbar-btn"
+                data-draft-stale-open-reader={warn.nodeId}
+                onClick={() => useWorkbench.getState().openSourceReader(warn.nodeId)}
+              >
+                打开阅读器重选列
+              </button>
+            </div>
+          ))}
+        </div>
+      ) : null}
 
       {upstreamStale && !waiting ? (
         <p className="wb-draft-upstream-hint" role="status" data-draft-upstream-stale={nodeId}>
@@ -872,7 +1326,8 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
           <button
             type="button"
             className={`wb-toolbar-btn ${anySourceWaiting ? 'wb-toolbar-btn--queued' : 'wb-toolbar-btn--primary'}`}
-            disabled={!canSubmit}
+            disabled={!canSubmit || referenceGate.hasBlocking}
+            aria-describedby={referenceGate.hasBlocking ? gateBannerId : undefined}
             data-branch-send={nodeId}
             data-queue-submit={anySourceWaiting ? nodeId : undefined}
             data-research-canvas-draft-send={example ? nodeId : undefined}
