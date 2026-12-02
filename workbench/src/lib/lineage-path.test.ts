@@ -5,7 +5,10 @@ import {
   collectDraftContextHighlight,
   collectLineagePath,
   collectSemanticLineagePath,
+  draftContextHighlightToSemanticLineage,
   isDerivationEdge,
+  resolveSemanticEdgeRole,
+  resolveSemanticNodeRole,
 } from './lineage-path.ts';
 
 test('collectLineagePath collects both ancestors and descendants while excluding unrelated branches', () => {
@@ -142,5 +145,23 @@ test('collectDraftContextHighlight respects output-citation single-node boundary
   assert.deepEqual([...highlight.sessionCarryNodeIds].sort(), ['p0', 'p1']);
   assert.deepEqual([...highlight.citedInputNodeIds].sort(), ['c1']);
   assert.equal(highlight.nodeIds.has('c0'), false);
+
+  // Edge sets & focal semantic conversion distinguish session-carry chain vs direct cited inputs
+  assert.equal(highlight.focalNodeId, 'draft-node');
+  assert.deepEqual([...highlight.sessionCarryEdgeIds].sort(), ['e-p0-p1', 'e-p1-draft']);
+  assert.deepEqual([...highlight.citedInputEdgeIds].sort(), ['e-c1-draft']);
+  assert.deepEqual([...highlight.edgeIds].sort(), ['e-c1-draft', 'e-p0-p1', 'e-p1-draft']);
+  assert.equal(highlight.edgeIds.has('e-c0-c1'), false);
+
+  const asLineage = draftContextHighlightToSemanticLineage(highlight);
+  assert.equal(asLineage.focalNodeId, 'draft-node');
+  assert.equal(resolveSemanticNodeRole(asLineage, 'p0'), 'session-carry');
+  assert.equal(resolveSemanticNodeRole(asLineage, 'p1'), 'session-carry');
+  assert.equal(resolveSemanticNodeRole(asLineage, 'c1'), 'cited-input');
+  assert.equal(resolveSemanticNodeRole(asLineage, 'c0'), null);
+  assert.equal(resolveSemanticEdgeRole(asLineage, 'e-p0-p1'), 'session-carry');
+  assert.equal(resolveSemanticEdgeRole(asLineage, 'e-p1-draft'), 'session-carry');
+  assert.equal(resolveSemanticEdgeRole(asLineage, 'e-c1-draft'), 'cited-input');
+  assert.equal(resolveSemanticEdgeRole(asLineage, 'e-c0-c1'), null);
 });
 

@@ -27,6 +27,55 @@ export function isDraftContextEdge(edge: WorkbenchEdge): boolean {
   return edge.data.isWatch !== true && edge.data.isEvidenceLineage !== true && edge.data.isRelationOverlay !== true;
 }
 
+/** True when a node can serve as a native Session Carry parent (non-archived thought node, not content/excerpt). */
+export function isCarryableThoughtNode<T extends Pick<WorkbenchNode, 'data'>>(
+  node: T | undefined,
+): node is T {
+  return Boolean(
+    node
+    && !node.data.archived
+    && !isContentKind(node.data.kind)
+    && !node.data.researchExcerpt,
+  );
+}
+
+export interface DraftPassModeState<T extends Pick<WorkbenchNode, 'id' | 'data'> = WorkbenchNode> {
+  isPeerFanIn: boolean;
+  primaryParentId: string | undefined;
+  primaryParent: T | undefined;
+  canSessionCarry: boolean;
+  effectivePassMode: ContextPassMode | null;
+}
+
+/**
+ * Single source of truth for deriving an unsent draft's carryable parent and effective
+ * dual-track context pass mode across cards, draft input, wire sync, and reference editing.
+ */
+export function resolveDraftPassModeState<T extends Pick<WorkbenchNode, 'id' | 'data'>>(
+  draft: Pick<CanvasQuestionDraft, 'intent' | 'sourceNodeIds' | 'branchParentNodeId' | 'contextPassMode'>,
+  nodes: readonly T[],
+): DraftPassModeState<T> {
+  const uniqueSources = [...new Set(draft.sourceNodeIds)];
+  const isPeerFanIn = draft.intent === 'fan-in' && !draft.branchParentNodeId;
+  const primaryParentId = isPeerFanIn
+    ? undefined
+    : (draft.branchParentNodeId ?? (uniqueSources.length === 1 ? uniqueSources[0] : undefined));
+  const primaryParent = primaryParentId ? nodes.find(node => node.id === primaryParentId) : undefined;
+  const canSessionCarry = isCarryableThoughtNode(primaryParent);
+  const effectivePassMode: ContextPassMode | null = uniqueSources.length === 0
+    ? null
+    : !canSessionCarry
+      ? 'output-citation'
+      : (draft.contextPassMode ?? 'session-carry');
+  return {
+    isPeerFanIn,
+    primaryParentId,
+    primaryParent,
+    canSessionCarry,
+    effectivePassMode,
+  };
+}
+
 /**
  * Derive canonical per-source `contextPassMode` for all incoming context edges of an unsent draft:
  * - Single carry-eligible thought parent follows `draft.contextPassMode ?? 'session-carry'`.
@@ -40,24 +89,12 @@ export function computeDraftEdgePassModes(
   const uniqueSources = [...new Set(draft.sourceNodeIds)];
   const passModes = new Map<string, ContextPassMode>();
   if (uniqueSources.length === 0) return passModes;
-  const isPeerFanIn = draft.intent === 'fan-in' && !draft.branchParentNodeId;
-  const primaryParentId = isPeerFanIn
-    ? undefined
-    : (draft.branchParentNodeId ?? (uniqueSources.length === 1 ? uniqueSources[0] : undefined));
-  const primaryParent = primaryParentId ? nodes.find(node => node.id === primaryParentId) : undefined;
-  const parentIsCarryableThought = Boolean(
-    primaryParent
-    && !primaryParent.data.archived
-    && !isContentKind(primaryParent.data.kind)
-    && !primaryParent.data.researchExcerpt,
-  );
-  const primaryMode: ContextPassMode = !parentIsCarryableThought
-    ? 'output-citation'
-    : (draft.contextPassMode ?? 'session-carry');
+  const { primaryParentId, canSessionCarry, effectivePassMode } = resolveDraftPassModeState(draft, nodes);
+  const primaryMode: ContextPassMode = effectivePassMode ?? 'output-citation';
   for (const sourceId of uniqueSources) {
     passModes.set(
       sourceId,
-      sourceId === primaryParentId && parentIsCarryableThought ? primaryMode : 'output-citation',
+      sourceId === primaryParentId && canSessionCarry ? primaryMode : 'output-citation',
     );
   }
   return passModes;

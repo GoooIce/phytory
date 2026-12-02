@@ -6,7 +6,8 @@
 
 import { useWorkbench, updateCanvasProject } from '../store.ts';
 import type { ContextPassMode, WorkbenchEdge, WorkbenchNode } from './model.ts';
-import { isCompletedThoughtNode, isContentKind, resolveEdgeContextPassMode } from './model.ts';
+import { isCompletedThoughtNode, resolveEdgeContextPassMode } from './model.ts';
+import { isCarryableThoughtNode } from './draft-wire-sync.ts';
 import { openComparativeReplayDraft } from './comparative-replay.ts';
 import { compileExecutionContext } from './execution-context.ts';
 import { markUsedReferenceEdges } from './materials/context-summary.ts';
@@ -47,7 +48,7 @@ import { extractSessionQaRounds, type SessionQaRound } from './session-qa-rounds
 import type { ResearchQuestionAnswer, ResearchQuestionReply } from './canvas-question.ts';
 import { estimateSessionTokensFromLog } from './smart-zone.ts';
 import { extractToolReadReceiptFromLog } from './tool-read-receipt.ts';
-import { buildTurnProvenanceSnapshot } from './turn-provenance.ts';
+import { buildTurnProvenanceSnapshot, type DispatchableTurnStrategy } from './turn-provenance.ts';
 import { appendShortCodeLegendToPrompt } from './inline-citations.ts';
 
 export const DEFAULT_DSH_PRESET = 'standard';
@@ -167,15 +168,6 @@ function isThoughtContextEdge(edge: WorkbenchEdge): boolean {
     && edge.data.isRelationOverlay !== true
     && edge.data.edgeRole !== 'dependency'
     && edge.data.edgeRole !== 'provenance';
-}
-
-function isCarryableThoughtNode(node: WorkbenchNode | undefined): node is WorkbenchNode {
-  return Boolean(
-    node
-    && !node.data.archived
-    && !isContentKind(node.data.kind)
-    && !node.data.researchExcerpt,
-  );
 }
 
 /**
@@ -955,15 +947,9 @@ export async function sendDshTurn(
       .map(edge => edge.source);
 
     const resumeSid = options?.resumeSessionId?.trim();
-    const strategy: TurnSessionStrategy = resumeSid
-      ? {
-          kind: 'continue',
-          sessionId: resumeSid,
-          preset,
-          carryParentId: node.data.questionDraft?.branchParentNodeId ?? sourceNodeIds[0] ?? nodeId,
-          compileContext: false,
-          extraSourceIds: [],
-        }
+    const isResumingSession = Boolean(resumeSid);
+    const strategy: TurnSessionStrategy | null = isResumingSession
+      ? null
       : resolveTurnSessionStrategy({
         nodeId,
         targetPreset: preset,
@@ -975,7 +961,7 @@ export async function sendDshTurn(
         contextPassMode: node.data.questionDraft?.contextPassMode,
       });
 
-    if (strategy.kind === 'blocked') {
+    if (strategy?.kind === 'blocked') {
       const info: SessionCarryBlockedInfo = {
         reasonCode: strategy.reasonCode,
         reason: strategy.reason,
@@ -1063,7 +1049,7 @@ export async function sendDshTurn(
       const byId = new Map(updatedNodes.map(item => [item.id, item]));
       snapshotNodes = snapshotNodes.map(item => byId.get(item.id) ?? item);
     };
-    if (strategy.kind === 'create' && strategy.compileContext && sourceNodeIds.length > 0) {
+    if (strategy && strategy.kind === 'create' && strategy.compileContext && sourceNodeIds.length > 0) {
       const datasetVersion = isScientificPreset(preset) ? await fetchActiveDatasetVersion() : undefined;
       const compiled = compileExecutionContext({
         projectId,
@@ -1087,7 +1073,7 @@ export async function sendDshTurn(
         applyUpdatedMaterialNodes(materialNodes, prepared.updatedNodes);
         mergeUpdatedSnapshotNodes(prepared.updatedNodes);
       }
-    } else if ((strategy.kind === 'continue' || strategy.kind === 'fork') && strategy.extraSourceIds.length > 0) {
+    } else if (strategy && (strategy.kind === 'continue' || strategy.kind === 'fork') && strategy.extraSourceIds.length > 0) {
       const extraIds = strategy.extraSourceIds;
       const compiled = compileExecutionContext({
         projectId,
@@ -1114,22 +1100,60 @@ export async function sendDshTurn(
         applyUpdatedMaterialNodes(materialNodes, prepared.updatedNodes);
         mergeUpdatedSnapshotNodes(prepared.updatedNodes);
       }
-    } else if (workspaceId && strategy.kind === 'create') {
+    } else if (workspaceId && strategy?.kind === 'create') {
       const prepared = await prepareResearchSubmission(promptText, [], [], workspaceId, undefined, { projectId });
       promptText = prepared.text;
       researchSendSnapshot = prepared.snapshot;
     }
 
-    const turnProvenance = buildTurnProvenanceSnapshot({
-      requestNodeId: nodeId,
-      question,
-      strategy,
-      sourceNodeIds,
-      nodes: snapshotNodes,
-      materials: researchSendSnapshot?.materials,
-    });
+    let turnProvenance = isResumingSession ? node.data.turnProvenance : undefined;
+    if (!turnProvenance) {
+      let provenanceStrategy: DispatchableTurnStrategy;
+      if (strategy) {
+        provenanceStrategy = strategy;
+      } else {
+        const incomingContextEdges = state.edges.filter(
+          edge => edge.target === nodeId && isThoughtContextEdge(edge),
+        );
+        const realCarryEdges = incomingContextEdges.filter(
+          edge => resolveEdgeContextPassMode(edge, state.nodes, state.edges) === 'session-carry',
+        );
+        const carryCandidate = realCarryEdges.length === 1
+          ? state.nodes.find(item => item.id === realCarryEdges[0].source)
+          : undefined;
+        if (carryCandidate && isCarryableThoughtNode(carryCandidate) && resumeSid) {
+          const extraSourceIds = sourceNodeIds.filter(id => id !== nodeId && id !== carryCandidate.id);
+          provenanceStrategy = {
+            kind: 'continue',
+            sessionId: resumeSid,
+            preset,
+            carryParentId: carryCandidate.id,
+            compileContext: false,
+            extraSourceIds,
+          };
+        } else {
+          provenanceStrategy = {
+            kind: 'create',
+            preset,
+            compileContext: false,
+            passMode: sourceNodeIds.length > 0 ? 'output-citation' : 'root',
+          };
+        }
+      }
+      const provenanceQuestion = options?.preserveQuestion && node.data.question.trim()
+        ? node.data.question
+        : question;
+      turnProvenance = buildTurnProvenanceSnapshot({
+        requestNodeId: nodeId,
+        question: provenanceQuestion,
+        strategy: provenanceStrategy,
+        sourceNodeIds,
+        nodes: snapshotNodes,
+        materials: researchSendSnapshot?.materials,
+      });
+    }
 
-    if (turnProvenance.shortCodeIndex && turnProvenance.shortCodeIndex.length > 0) {
+    if (!isResumingSession && turnProvenance.shortCodeIndex && turnProvenance.shortCodeIndex.length > 0) {
       promptText = appendShortCodeLegendToPrompt(
         promptText,
         turnProvenance.shortCodeIndex,
@@ -1137,7 +1161,7 @@ export async function sendDshTurn(
       );
     }
 
-    if (role && strategy.kind === 'create') {
+    if (role && strategy?.kind === 'create') {
       promptText = `[角色设定：${role.name}]\n${role.prompt}\n\n${promptText}`;
     }
 
@@ -1154,7 +1178,7 @@ export async function sendDshTurn(
     };
 
     // Durable persisted patch for turn lifecycle transitions (start / waiting / completed / error).
-    const mainParentTurnId = (strategy.kind === 'continue' || strategy.kind === 'fork')
+    const mainParentTurnId = (strategy?.kind === 'continue' || strategy?.kind === 'fork')
       ? strategy.carryParentId
       : undefined;
     const patchNode = async (patch: Partial<WorkbenchNode['data']>, markEdges = false) => {
@@ -1163,7 +1187,7 @@ export async function sendDshTurn(
         nodes: graph.nodes.map(item => item.id === nodeId
           ? { ...item, data: { ...item.data, ...patch, modifiedAt: new Date().toISOString() } }
           : item),
-        ...(markEdges ? {
+        ...(markEdges && !isResumingSession ? {
           edges: markUsedReferenceEdges(graph.edges, graph.nodes, nodeId, [...new Set([...sourceNodeIds, ...consumedSourceIds])], mainParentTurnId),
         } : {}),
       }));
@@ -1209,9 +1233,11 @@ export async function sendDshTurn(
 
     try {
       const customCwd = typeof options?.cwd === 'string' && options.cwd.trim() ? options.cwd.trim() : undefined;
-      if (strategy.kind === 'continue') {
+      if (resumeSid) {
+        sessionId = resumeSid;
+      } else if (strategy?.kind === 'continue') {
         sessionId = strategy.sessionId;
-      } else if (strategy.kind === 'fork') {
+      } else if (strategy?.kind === 'fork') {
         if (!adapter.fork) {
           throw new SessionCarryBlockedError({
             reasonCode: 'fork-failed',
@@ -1282,7 +1308,7 @@ export async function sendDshTurn(
           }
         });
       } catch (observeErr) {
-        if (strategy.kind === 'continue') {
+        if (!isResumingSession && strategy?.kind === 'continue') {
           const detail = observeErr instanceof Error ? observeErr.message : String(observeErr);
           throw new SessionCarryBlockedError({
             reasonCode: 'parent-session-unreadable',
@@ -1311,7 +1337,7 @@ export async function sendDshTurn(
       if (!result.accepted) {
         releaseObserver();
         const errMsg = result.error ?? '宿主拒绝了本次请求';
-        if (strategy.kind === 'continue' && /not\s*found|missing|enoent|unreadable|不存在|找不到|不可读|损坏/i.test(errMsg)) {
+        if (!isResumingSession && strategy?.kind === 'continue' && /not\s*found|missing|enoent|unreadable|不存在|找不到|不可读|损坏/i.test(errMsg)) {
           throw new SessionCarryBlockedError({
             reasonCode: 'parent-session-unreadable',
             reason: `父会话不可读（${errMsg}），未静默新建空会话；请改用「仅引输出」发送。`,
@@ -1446,10 +1472,10 @@ export async function sendDshTurn(
       }
       setNodeTurnTrail(nodeId, []);
       await patchNode({
-        dshTurnState: accepted ? 'error' : 'draft',
+        dshTurnState: accepted || isResumingSession ? 'error' : 'draft',
         dshTurnError: errText,
         canvasAnswerLive: false,
-        ...(!accepted ? { dshSessionId: undefined, turnProvenance: undefined } : {}),
+        ...(!accepted && !isResumingSession ? { dshSessionId: undefined, turnProvenance: undefined } : {}),
       }, false);
       throw caught;
     }

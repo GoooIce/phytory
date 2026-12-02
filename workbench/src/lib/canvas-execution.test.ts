@@ -775,3 +775,144 @@ test('starting recovery leaves historical receipts and source-only method sessio
   assert.equal(useCanvasExecutions.getState().views[executionKey('old-canvas', 'old-question')].execution.sessionId, 'old-session');
   assert.deepEqual(readSessionAssociations(), []);
 });
+
+test('dispatchCanvasRequest freezes turnProvenance with shortCodeIndex + @path mentions, appends short-code legend when upstream sources exist, and persists toolReadReceipt onto request and answer nodes on completion', async t => {
+  const projectId = await createWorkbenchProject('Structured Provenance Parity');
+  const seed = decodeGraph({
+    nodes: [
+      { id: 'up-thought', position: { x: 0, y: 0 }, data: { kind: 'thought', question: '上游基线结论', response: '基线均值 1.24' } },
+      {
+        id: 'up-file',
+        position: { x: 0, y: 200 },
+        data: {
+          kind: 'file',
+          question: 'protocol.pdf',
+          sourceOrigin: 'workspace-ref',
+          workspacePath: 'docs/protocol.pdf',
+          workspacePathStatus: 'matched',
+          fileVersion: 'sha-proto-v1',
+          pageCount: 10,
+          attachmentNames: ['protocol.pdf'],
+          materialPreview: { kind: 'pdf', title: 'protocol.pdf', size: 2048, pageCount: 10 },
+        },
+      },
+    ],
+    edges: [],
+  })!;
+  await saveWorkbenchGraph({ source: 'project', projectId, projectName: 'Structured Provenance Parity', ...seed }, seed);
+  useWorkbench.setState({
+    ready: true,
+    source: 'project',
+    projectId,
+    projectName: 'Structured Provenance Parity',
+    readOnly: false,
+    switchingProject: false,
+    projectRecovery: null,
+    nodes: seed.nodes,
+    edges: seed.edges,
+  });
+
+  const draft = prepareCanvasDraft({
+    projectId,
+    requestId: 'req-structured-prov',
+    intent: 'fan-in',
+    sourceNodeIds: ['up-thought', 'up-file'],
+    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v-frozen-1' },
+    researchGoal: {
+      text: '结合 @scripts/check.py 核验上游基线与协议参数',
+      maxCalls: 6,
+      deadlineMs: 120_000,
+    },
+    nodes: seed.nodes,
+    edges: seed.edges,
+    now: '2026-12-02T09:00:00Z',
+  });
+  saveCanvasQuestionDraft(draft);
+  const current = useWorkbench.getState();
+  await saveWorkbenchGraph({ source: 'project', projectId, projectName: 'Structured Provenance Parity', nodes: current.nodes, edges: current.edges }, seed);
+
+  const submittedPrompts: string[] = [];
+  const finished = deferred<void>();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input: string | URL | Request) => {
+    const url = typeof input === 'string' ? input : (input instanceof URL ? input.toString() : input.url);
+    if (url.includes('/research-tasks/')) {
+      return new Response(JSON.stringify({
+        taskId: useCanvasExecutions.getState().views[executionKey(projectId, 'req-structured-prov')]?.execution.attemptId,
+        sessionId: 'native-structured-prov',
+        requestId: 'rpc-structured-prov',
+        status: 'completed',
+      }));
+    }
+    return new Response([
+      { type: 'session', id: 'native-structured-prov', cwd: '/repo/lab' },
+      { type: 'turn/start', seq: 1, data: { turn: 1 } },
+      { type: 'user/message', seq: 2, data: { id: 'u-sp-1', source: { kind: 'user', rpcId: 'rpc-structured-prov' }, content: [{ type: 'text', text: draft.question }] } },
+      { type: 'tool/call', seq: 3, data: { callId: 'c-read-proto', name: 'read', arguments: JSON.stringify({ file_path: '/repo/lab/docs/protocol.pdf', offset: 1, limit: 20 }) } },
+      { type: 'tool/result', seq: 4, data: { message: { source: { kind: 'tool', callId: 'c-read-proto' }, isError: false, content: [{ type: 'text', text: '1: protocol ok' }] } } },
+      { type: 'tool/call', seq: 5, data: { callId: 'c-write-rep', name: 'write', arguments: JSON.stringify({ file_path: '/repo/lab/reports/structured.md', content: '# Done' }) } },
+      { type: 'tool/result', seq: 6, data: { message: { source: { kind: 'tool', callId: 'c-write-rep' }, isError: false, content: [{ type: 'text', text: 'Wrote report' }] } } },
+      { type: 'assistant/message', seq: 7, data: { turn: 1, message: { id: 'a-sp-1', content: [{ type: 'text', text: '核验结论见 [N1] 与 [S1:p2]。' }] } } },
+      { type: 'turn/end', seq: 8, data: { turn: 1, reason: { kind: 'completed' } } },
+    ].map(ev => JSON.stringify(ev)).join('\n'));
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      __dshThoughtDagHost: {
+        canvasExecution: {
+          create: async () => 'native-structured-prov',
+          observe: async () => ({
+            release: () => finished.resolve(),
+            answerApproval: async () => {},
+            submit: async (text: string, beforePrompt: (requestId: string) => Promise<void>) => {
+              submittedPrompts.push(text);
+              await beforePrompt('rpc-structured-prov');
+              return { accepted: true };
+            },
+          }),
+        },
+      },
+    },
+  });
+
+  await dispatchCanvasRequest('req-structured-prov', draft.contextText, draft);
+  await finished.promise;
+
+  // 1) Short-code legend appended to submitted prompt while confirmedText contract stayed intact
+  assert.equal(submittedPrompts.length, 1);
+  assert.match(submittedPrompts[0], /\[本轮引用短码索引/);
+  assert.match(submittedPrompts[0], /\[N1\]/);
+  assert.match(submittedPrompts[0], /\[S1\]/);
+  assert.match(submittedPrompts[0], /\[M1\]/);
+
+  // 2) Frozen turnProvenance & extracted toolReadReceipt persisted onto request node AND projected answer node
+  const loaded = await loadProjectById(projectId);
+  assert.equal(loaded.error, null);
+  const reqNode = loaded.graph.nodes.find(n => n.id === 'req-structured-prov')!;
+  assert.ok(reqNode.data.turnProvenance, 'request node must freeze turnProvenance');
+  assert.deepEqual(
+    reqNode.data.turnProvenance.shortCodeIndex?.map(e => [e.code, e.kind]),
+    [['N1', 'node'], ['S1', 'source'], ['M1', 'mention']],
+  );
+  assert.deepEqual(
+    reqNode.data.turnProvenance.inlineWorkspaceMentions.map(m => m.path),
+    ['scripts/check.py'],
+  );
+  assert.ok(reqNode.data.toolReadReceipt, 'request node must persist toolReadReceipt on completion');
+  assert.deepEqual(
+    reqNode.data.toolReadReceipt.entries.map(e => ({ kind: e.kind, path: e.path, status: e.status })),
+    [
+      { kind: 'file-read', path: 'docs/protocol.pdf', status: 'ok' },
+      { kind: 'artifact-write', path: 'reports/structured.md', status: 'ok' },
+    ],
+  );
+
+  assert.ok(reqNode.data.answeredByNodeId, 'structured execution must project answer node');
+  const ansNode = loaded.graph.nodes.find(n => n.id === reqNode.data.answeredByNodeId)!;
+  assert.ok(ansNode, 'projected answer node must exist');
+  assert.deepEqual(ansNode.data.turnProvenance, reqNode.data.turnProvenance);
+  assert.deepEqual(ansNode.data.toolReadReceipt, reqNode.data.toolReadReceipt);
+});

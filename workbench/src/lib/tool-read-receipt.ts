@@ -84,6 +84,52 @@ const COMMAND_TOOLS = new Set<string>([
   'terminal_send',
 ]);
 
+const SCRIPT_CODE_TOOLS = new Set<string>([
+  'python',
+  'run_python',
+  'run_script',
+  'execute_script',
+]);
+
+/** Shell commands that only inspect directory listings, file metadata, or mutate paths without reading file contents. */
+const NON_CONTENT_READ_COMMANDS = new Set<string>([
+  'ls',
+  'll',
+  'la',
+  'dir',
+  'tree',
+  'find',
+  'fd',
+  'locate',
+  'which',
+  'whereis',
+  'type',
+  'stat',
+  'du',
+  'df',
+  'mkdir',
+  'rmdir',
+  'rm',
+  'unlink',
+  'touch',
+  'chmod',
+  'chown',
+  'chgrp',
+  'ln',
+  'mv',
+  'cp',
+  'pwd',
+  'cd',
+  'echo',
+  'printf',
+  'true',
+  'false',
+  'test',
+  '[',
+]);
+
+const SHELL_WRAPPER_COMMANDS = new Set<string>(['env', 'time', 'nice', 'nohup', 'command']);
+
 const EVIDENCE_TOOLS = new Set<string>([
   'submit_answer',
   'submit_evidence',
@@ -640,5 +686,144 @@ export function hasVerifiedFileRead(
       && entry.status === 'ok'
       && entry.path !== undefined
       && normalizeReceiptWorkspacePath(entry.path, workspaceRoot) === target,
+  );
+}
+
+function splitShellCommandSegments(summary: string): string[] {
+  const segments: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < summary.length; i += 1) {
+    const ch = summary[i];
+    if (quote) {
+      current += ch;
+      if (ch === '\\' && quote === '"' && i + 1 < summary.length) {
+        i += 1;
+        current += summary[i];
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === ';' || ch === '\n') {
+      if (current.trim()) segments.push(current.trim());
+      current = '';
+      continue;
+    }
+    if ((ch === '&' && summary[i + 1] === '&') || (ch === '|' && summary[i + 1] === '|')) {
+      if (current.trim()) segments.push(current.trim());
+      current = '';
+      i += 1;
+      continue;
+    }
+    if (ch === '|') {
+      if (current.trim()) segments.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) segments.push(current.trim());
+  return segments;
+}
+
+function extractLeadingShellCommand(segment: string): string | null {
+  const tokens = segment.trim().split(/\s+/);
+  for (const raw of tokens) {
+    const token = raw.replace(/^['"]+|['"]+$/g, '');
+    if (!token) continue;
+    // Skip env assignments like FOO=1
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) continue;
+    const base = token.split(/[\\/]/).pop()?.toLowerCase() ?? '';
+    if (!base) continue;
+    if (SHELL_WRAPPER_COMMANDS.has(base)) continue;
+    return base;
+  }
+  return null;
+}
+
+function collectCandidatePathTokensFromText(text: string, out: Set<string>, depth = 0): void {
+  if (!text || depth > 2) return;
+  // 1. Quoted string literals (supports spaces in filenames and inner Python string literals)
+  const quoteRe = /'([^'\n]+)'|"([^"\n]+)"/g;
+  let match: RegExpExecArray | null;
+  while ((match = quoteRe.exec(text)) !== null) {
+    const inner = (match[1] ?? match[2] ?? '').trim();
+    if (!inner) continue;
+    out.add(inner.replace(/^@/, ''));
+    if (inner.includes("'") || inner.includes('"') || /\s/.test(inner)) {
+      collectCandidatePathTokensFromText(inner, out, depth + 1);
+    }
+  }
+  // 2. Delimiter-bounded unquoted tokens (handles `--input=path`, `open(path)`, bare args)
+  for (const piece of text.split(/[\s=(),;<>|"'`{}[\]]+/)) {
+    const cleaned = piece.trim().replace(/^@/, '');
+    if (!cleaned || cleaned.startsWith('-')) continue;
+    out.add(cleaned);
+  }
+}
+
+/**
+ * Return true iff a `command` receipt entry (`bash`/`python`/script) explicitly references
+ * `targetPath` as a normalized path token in `entry.summary` inside a content-reading command
+ * (never an unrelated substring or directory-only listing like `ls` / `find` / `stat` / `echo`).
+ */
+export function commandEntryReferencesWorkspacePath(
+  entry: Pick<ToolReadReceiptEntry, 'kind' | 'tool' | 'summary'>,
+  targetPath: string,
+  options?: { workspaceRoot?: string | null; isDirectory?: boolean },
+): boolean {
+  if (entry.kind !== 'command' || typeof entry.summary !== 'string' || !entry.summary.trim()) {
+    return false;
+  }
+  const workspaceRoot = options?.workspaceRoot;
+  const isDirectory = options?.isDirectory === true;
+  const normalizedTarget = normalizeReceiptWorkspacePath(targetPath, workspaceRoot);
+  if (!normalizedTarget) return false;
+
+  const isDirectScriptTool = SCRIPT_CODE_TOOLS.has(canonicalToolName(entry.tool));
+  const segments = isDirectScriptTool ? [entry.summary] : splitShellCommandSegments(entry.summary);
+
+  for (const segment of segments) {
+    if (!isDirectScriptTool) {
+      const lead = extractLeadingShellCommand(segment);
+      if (!lead || NON_CONTENT_READ_COMMANDS.has(lead)) continue;
+    }
+    const candidates = new Set<string>();
+    collectCandidatePathTokensFromText(segment, candidates);
+    for (const rawToken of candidates) {
+      const normToken = normalizeReceiptWorkspacePath(rawToken, workspaceRoot);
+      if (!normToken) continue;
+      if (normToken === normalizedTarget && !isDirectory) {
+        return true;
+      }
+      if (isDirectory && normToken.startsWith(`${normalizedTarget}/`)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Return true iff the receipt proves a successful (`status: 'ok'`) script/command read
+ * referencing `workspacePath` as an explicit path token. Failed/non-zero commands NEVER qualify.
+ */
+export function hasVerifiedCommandFileRead(
+  receipt: TurnToolReadReceipt | null | undefined,
+  workspacePath: string,
+  workspaceRoot?: string | null,
+  isDirectory = false,
+): boolean {
+  if (!receipt || !Array.isArray(receipt.entries) || receipt.entries.length === 0) return false;
+  return receipt.entries.some(
+    entry => entry.kind === 'command'
+      && entry.status === 'ok'
+      && commandEntryReferencesWorkspacePath(entry, workspacePath, { workspaceRoot, isDirectory }),
   );
 }

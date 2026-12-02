@@ -20,6 +20,7 @@ import { DraftPerspectiveForkBar } from '../academic/DraftPerspectiveForkBar.tsx
 import { RevisionInvarianceBanner } from '../academic/RevisionInvarianceBanner.tsx';
 import { SafeMarkdownView, type MarkdownCitationContext } from './materials/SafeMarkdownView.tsx';
 import { navigateInlineCitation } from './InlineCitationText.tsx';
+import { collectCarriedSessionAncestors } from '../lib/inline-citations.ts';
 import { filterStandaloneAcademicArtifacts } from '../lib/academic/contracts.ts';
 import { openDshSession } from '../lib/host-bridge.ts';
 import {
@@ -106,6 +107,7 @@ export function CanvasRightDrawer({
   const driftSectionRef = useRef<HTMLElement>(null);
   const projectId = useWorkbench(state => state.projectId);
   const nodes = useWorkbench(state => state.nodes);
+  const edges = useWorkbench(state => state.edges);
   const readOnly = useWorkbench(state => state.readOnly);
   const notify = useWorkbench(state => state.notify);
   const focusNode = useWorkbench(state => state.focusNode);
@@ -119,20 +121,34 @@ export function CanvasRightDrawer({
     () => getRunningTurnTrail(node.id),
     () => [],
   );
-  const isThoughtAnswerNode = node.data.kind === 'thought' && !node.data.workItemProjection && !node.data.canvasResearchView;
+  const isThoughtDetailNode = node.data.kind === 'thought' && !node.data.workItemProjection && node.data.canvasResearchView === undefined;
+  const requestAnchorNode = useMemo(
+    () => (node.data.canvasAnswer?.requestNodeId
+      ? nodes.find(item => item.id === node.data.canvasAnswer?.requestNodeId)
+      : undefined),
+    [node.data.canvasAnswer?.requestNodeId, nodes],
+  );
+  const effectiveProvenance = node.data.turnProvenance ?? requestAnchorNode?.data.turnProvenance;
+  const effectiveToolReadReceipt = node.data.toolReadReceipt ?? requestAnchorNode?.data.toolReadReceipt;
+  const carriedAncestors = useMemo(
+    () => (isThoughtDetailNode ? collectCarriedSessionAncestors(node.id, nodes, edges) : { receipts: [], provenances: [] }),
+    [isThoughtDetailNode, node.id, nodes, edges],
+  );
   const answerCitationContext = useMemo<MarkdownCitationContext | undefined>(() => {
-    if (!isThoughtAnswerNode) return undefined;
+    if (!isThoughtDetailNode) return undefined;
     const isStreaming = node.data.dshTurnState === 'running' || node.data.dshTurnState === 'waiting';
     return {
-      provenance: node.data.turnProvenance,
-      toolReadReceipt: node.data.toolReadReceipt,
+      provenance: effectiveProvenance,
+      toolReadReceipt: effectiveToolReadReceipt,
+      carriedAncestorReceipts: carriedAncestors.receipts,
+      carriedAncestorProvenances: carriedAncestors.provenances,
       nodes,
       isStreaming,
       onSelectCitation: (citation) => {
-        navigateInlineCitation(citation, { notify, provenance: node.data.turnProvenance });
+        navigateInlineCitation(citation, { notify, provenance: effectiveProvenance });
       },
     };
-  }, [isThoughtAnswerNode, node.data.dshTurnState, node.data.turnProvenance, node.data.toolReadReceipt, nodes, notify]);
+  }, [isThoughtDetailNode, node.data.dshTurnState, effectiveProvenance, effectiveToolReadReceipt, carriedAncestors, nodes, notify]);
 
   const liveQaState = useSyncExternalStore(
     subscribeLiveSessionQaState,
@@ -158,7 +174,6 @@ export function CanvasRightDrawer({
   const hasExecution = Boolean((node.data.questionDraft && !isNativeDshNode) || node.data.canvasExecution);
   const standaloneArtifacts = useMemo(() => filterStandaloneAcademicArtifacts(node.data), [node.data]);
   const premiseDrift = useNodePremiseDrift(node.id);
-  const isThoughtDetailNode = node.data.kind === 'thought' && !node.data.workItemProjection && !node.data.canvasResearchView;
   const view = projectId ? views[executionKey(projectId, node.id)] : undefined;
   const sessionId = node.data.canvasExecution?.sessionId
     ?? node.data.importSessionId
@@ -611,19 +626,19 @@ export function CanvasRightDrawer({
                 <ArtifactPathChips sourceNodeId={node.id} artifacts={standaloneArtifacts} variant="drawer" />
               </section>
             ) : null}
-            {node.data.kind === 'thought' && !node.data.workItemProjection && !node.data.canvasResearchView && node.data.rejectedExploration ? (
+            {isThoughtDetailNode && node.data.rejectedExploration ? (
               <RejectedExplorationDrawerSection
                 key={`${node.id}:${node.data.rejectedExploration.rejectedAt}:${node.data.rejectedExploration.reason ?? ''}`}
                 nodeId={node.id}
                 rejected={node.data.rejectedExploration}
-                readOnly={readOnly}
+                readOnly={readOnly || Boolean(node.data.archived)}
                 notify={notify}
               />
             ) : null}
-            {node.data.kind === 'thought' && !node.data.workItemProjection && !node.data.canvasResearchView ? (
+            {isThoughtDetailNode ? (
               <TurnProvenancePanel node={node} />
             ) : null}
-            {node.data.kind === 'thought' && !node.data.workItemProjection && !node.data.canvasResearchView ? (
+            {isThoughtDetailNode ? (
               <ThoughtDrawerActions node={node} readOnly={readOnly} notify={notify} />
             ) : null}
             {node.data.workItemProjection ? (

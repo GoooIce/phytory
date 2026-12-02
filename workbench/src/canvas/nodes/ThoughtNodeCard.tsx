@@ -1,6 +1,6 @@
 import { writeClipboardText } from '../../lib/browser-compat.ts';
 import { NodePorts } from '../NodePorts.tsx';
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { nodeFinding, stripMarkdown, type WorkbenchNodeData } from '../../lib/model.ts';
 import { isCompletedThoughtNode, openComparativeReplayDraft } from '../../lib/comparative-replay.ts';
 import { openDshSession } from '../../lib/host-bridge.ts';
@@ -52,6 +52,7 @@ import {
 } from '../../lib/dsh-canvas-session.ts';
 import { SafeMarkdownView, type MarkdownCitationContext } from '../materials/SafeMarkdownView.tsx';
 import { CompactCitationResponse, navigateInlineCitation } from '../InlineCitationText.tsx';
+import { collectCarriedSessionAncestors } from '../../lib/inline-citations.ts';
 import { PhytoryRouterCard } from '../PhytoryRouterCard.tsx';
 import { InlineSessionQaCard } from '../InlineSessionQaCard.tsx';
 import { DomainModelReceiptStrip } from '../DomainModelReceiptStrip.tsx';
@@ -179,15 +180,29 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
     locale,
   );
   const question = data.question;
+  const requestAnchorNode = useMemo(
+    () => (data.canvasAnswer?.requestNodeId
+      ? nodes.find(node => node.id === data.canvasAnswer?.requestNodeId)
+      : undefined),
+    [data.canvasAnswer?.requestNodeId, nodes],
+  );
+  const effectiveProvenance = data.turnProvenance ?? requestAnchorNode?.data.turnProvenance;
+  const effectiveToolReadReceipt = data.toolReadReceipt ?? requestAnchorNode?.data.toolReadReceipt;
+  const carriedAncestors = useMemo(
+    () => collectCarriedSessionAncestors(id, nodes, edges),
+    [id, nodes, edges],
+  );
   const answerCitationContext = useMemo<MarkdownCitationContext>(() => ({
-    provenance: data.turnProvenance,
-    toolReadReceipt: data.toolReadReceipt,
+    provenance: effectiveProvenance,
+    toolReadReceipt: effectiveToolReadReceipt,
+    carriedAncestorReceipts: carriedAncestors.receipts,
+    carriedAncestorProvenances: carriedAncestors.provenances,
     nodes,
     isStreaming: data.dshTurnState === 'running' || data.dshTurnState === 'waiting',
     onSelectCitation: (citation) => {
-      navigateInlineCitation(citation, { notify, provenance: data.turnProvenance });
+      navigateInlineCitation(citation, { notify, provenance: effectiveProvenance });
     },
-  }), [data.turnProvenance, data.toolReadReceipt, data.dshTurnState, nodes, notify]);
+  }), [effectiveProvenance, effectiveToolReadReceipt, carriedAncestors, data.dshTurnState, nodes, notify]);
   const identityIssues = researchQuestionIdentityIssues(question);
   const repairable = !data.researchDelivery || data.researchDelivery === 'failed' || data.researchDelivery === 'manual';
   const response = stripMarkdown(data.response);
@@ -297,15 +312,30 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
     validation === 'failed' ? 'is-failed' : '',
   ].filter(Boolean).join(' ');
 
+  const premiseDriftTitle = premiseDrift.sources
+    .map(src => `${src.sourceTitle}：${src.reasonLabel}`)
+    .join('；');
+  const openPremiseDriftDrawer = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    useWorkbench.getState().select(id);
+    window.dispatchEvent(new CustomEvent('wb-open-drawer', {
+      detail: { nodeId: id, tab: 'content', section: 'premise-drift' },
+    }));
+  };
+
   const overviewTrailing = (premiseDrift.drifted || rejected) ? (
     <span className="wb-overview-trailing-group">
       {premiseDrift.drifted ? (
-        <span
-          className="wb-premise-drift-dot"
+        <button
+          type="button"
+          className="wb-premise-drift-dot nodrag nopan"
           data-premise-drift-pill={id}
           data-premise-drift-count={premiseDrift.sources.length}
-          title={`前提漂移 · ${premiseDrift.sources.length} 项上游变更`}
-          aria-label={`前提漂移：${premiseDrift.sources.length} 项上游变更`}
+          title={premiseDriftTitle || `前提漂移 · ${premiseDrift.sources.length} 项上游变更`}
+          aria-label={`前提漂移：${premiseDrift.sources.length} 项上游变更，点击查看详情`}
+          onPointerDown={(event) => event.stopPropagation()}
+          onMouseDown={(event) => event.stopPropagation()}
+          onClick={openPremiseDriftDrawer}
         />
       ) : null}
       {rejected ? (
@@ -386,15 +416,11 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 className="wb-pill wb-pill--premise-drift nodrag nopan"
                 data-premise-drift-pill={id}
                 data-premise-drift-count={premiseDrift.sources.length}
-                title={premiseDrift.sources.map(src => `${src.sourceTitle}：${src.reasonLabel}`).join('；')}
+                title={premiseDriftTitle}
                 aria-label={`前提漂移：${premiseDrift.sources.length} 项上游变更，点击查看详情`}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  useWorkbench.getState().select(id);
-                  window.dispatchEvent(new CustomEvent('wb-open-drawer', {
-                    detail: { nodeId: id, tab: 'content', section: 'premise-drift' },
-                  }));
-                }}
+                onPointerDown={(event) => event.stopPropagation()}
+                onMouseDown={(event) => event.stopPropagation()}
+                onClick={openPremiseDriftDrawer}
               >
                 {premiseDrift.sources.length > 1 ? `前提漂移 · ${premiseDrift.sources.length}` : '前提已变更'}
               </button>

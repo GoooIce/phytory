@@ -417,3 +417,178 @@ test('Slice C: SafeMarkdownView, CanvasRightDrawer, and compact ThoughtNodeCard 
     await harness.dispose();
   }
 });
+
+test('ThoughtNodeCard and CanvasRightDrawer pass carried-session ancestor receipts (stopping at output-citation cuts) into inline citation rendering', async () => {
+  const harness = await loadTsxHarness<{
+    runCarriedUiChecks: () => {
+      carryCardHtml: string;
+      carryDrawerHtml: string;
+      cutCardHtml: string;
+    };
+  }>({
+    resolveDir: LIB_DIR,
+    sourcefile: 'inline-citations-carried-ui-harness.tsx',
+    contents: `
+      import React from 'react';
+      import { renderToStaticMarkup } from 'react-dom/server';
+      import { ReactFlowProvider } from '@xyflow/react';
+      import { useWorkbench } from '../store.ts';
+      import { decodeGraph } from './model.ts';
+      import { emptyHistory } from './history.ts';
+      import { buildTurnProvenanceSnapshot } from './turn-provenance.ts';
+      import { ThoughtNodeCard } from '../canvas/nodes/ThoughtNodeCard.tsx';
+      import { CanvasRightDrawer } from '../canvas/CanvasRightDrawer.tsx';
+
+      export function runCarriedUiChecks() {
+        const base = decodeGraph({
+          nodes: [
+            {
+              id: 'file-pdf',
+              position: { x: 0, y: 0 },
+              data: {
+                kind: 'file',
+                question: 'assay.pdf',
+                sourceOrigin: 'workspace-ref',
+                workspacePath: 'docs/assay.pdf',
+                workspacePathStatus: 'matched',
+                fileVersion: 'sha-assay',
+                pageCount: 10,
+                materialPreview: { kind: 'pdf', title: 'assay.pdf', size: 4096, pageCount: 10 },
+              },
+            },
+          ],
+          edges: [],
+        })!;
+
+        const parentProv = buildTurnProvenanceSnapshot({
+          requestNodeId: 'parent-t1',
+          question: '读取协议',
+          strategy: { kind: 'create', preset: 'standard', compileContext: true, passMode: 'output-citation' },
+          sourceNodeIds: ['file-pdf'],
+          nodes: base.nodes,
+          materials: [{
+            kind: 'file-ref',
+            nodeId: 'file-pdf',
+            name: 'assay.pdf',
+            mention: '@docs/assay.pdf',
+            summary: 'PDF（10 页）',
+            resolvedPath: 'docs/assay.pdf',
+            pathStatus: 'matched',
+            isDirectory: false,
+            selectedColumns: [],
+            materialKind: 'pdf',
+            pageCount: 10,
+            version: 'sha-assay',
+          }],
+          capturedAt: '2026-12-02T10:00:00Z',
+        });
+
+        const graph = decodeGraph({
+          nodes: [
+            base.nodes[0],
+            {
+              id: 'parent-t1',
+              position: { x: 200, y: 0 },
+              data: {
+                kind: 'thought',
+                question: '父回合读盘',
+                response: '已读 [S1:p3]',
+                dshTurnState: 'completed',
+                dshSessionId: 'sess-c1',
+                turnProvenance: parentProv,
+                toolReadReceipt: {
+                  version: 1,
+                  sessionId: 'sess-c1',
+                  turn: 1,
+                  extractedAt: '2026-12-02T10:01:00Z',
+                  entries: [{ id: 'r1', kind: 'file-read', tool: 'read_pdf', status: 'ok', path: 'docs/assay.pdf' }],
+                },
+              },
+            },
+            {
+              id: 'child-carry',
+              position: { x: 500, y: 0 },
+              data: {
+                kind: 'thought',
+                question: '会话延续追问',
+                response: '延续引用 [S1:p3] 得到复核结论。',
+                dshTurnState: 'completed',
+                dshSessionId: 'sess-c1',
+                turnProvenance: {
+                  version: 1,
+                  capturedAt: '2026-12-02T10:02:00Z',
+                  carryParentNodeId: 'parent-t1',
+                  carryParentSessionId: 'sess-c1',
+                  strategyKind: 'continue',
+                  nodes: [{ nodeId: 'parent-t1', passMode: 'session-carry', title: '父回合读盘', shortCode: 'N1' }],
+                  materials: [],
+                  inlineWorkspaceMentions: [],
+                  shortCodeIndex: [{ code: 'N1', kind: 'node', nodeId: 'parent-t1', label: '父回合读盘' }],
+                },
+                toolReadReceipt: { version: 1, sessionId: 'sess-c1', turn: 2, extractedAt: '2026-12-02T10:03:00Z', entries: [] },
+              },
+            },
+            {
+              id: 'child-cut',
+              position: { x: 500, y: 200 },
+              data: {
+                kind: 'thought',
+                question: '输出引用分支',
+                response: '截断分支自注 [S1:p3]。',
+                dshTurnState: 'completed',
+                dshSessionId: 'sess-cut',
+                turnProvenance: parentProv,
+                toolReadReceipt: { version: 1, sessionId: 'sess-cut', turn: 1, extractedAt: '2026-12-02T10:03:00Z', entries: [] },
+              },
+            },
+          ],
+          edges: [
+            { id: 'e-carry', source: 'parent-t1', target: 'child-carry', data: { contextPassMode: 'session-carry' } },
+            { id: 'e-cut', source: 'parent-t1', target: 'child-cut', data: { contextPassMode: 'output-citation' } },
+          ],
+        })!;
+
+        const init = useWorkbench.getInitialState();
+        const prevNodes = init.nodes;
+        const prevEdges = init.edges;
+        try {
+          init.nodes = graph.nodes;
+          init.edges = graph.edges;
+          useWorkbench.setState({
+            ready: true,
+            projectId: 'proj-carry-ui',
+            source: 'project',
+            readOnly: false,
+            nodes: graph.nodes,
+            edges: graph.edges,
+            history: emptyHistory(),
+          });
+          const carryNode = graph.nodes.find(n => n.id === 'child-carry')!;
+          const cutNode = graph.nodes.find(n => n.id === 'child-cut')!;
+          const carryCardHtml = renderToStaticMarkup(
+            React.createElement(ReactFlowProvider, null, React.createElement(ThoughtNodeCard, { id: carryNode.id, data: carryNode.data, selected: false })),
+          );
+          const carryDrawerHtml = renderToStaticMarkup(
+            React.createElement(ReactFlowProvider, null, React.createElement(CanvasRightDrawer, { node: carryNode, onClose: () => {} })),
+          );
+          const cutCardHtml = renderToStaticMarkup(
+            React.createElement(ReactFlowProvider, null, React.createElement(ThoughtNodeCard, { id: cutNode.id, data: cutNode.data, selected: false })),
+          );
+          return { carryCardHtml, carryDrawerHtml, cutCardHtml };
+        } finally {
+          init.nodes = prevNodes;
+          init.edges = prevEdges;
+        }
+      }
+    `,
+  });
+
+  try {
+    const res = harness.exports.runCarriedUiChecks();
+    assert.match(res.carryCardHtml, /data-inline-citation="verified"[^>]*data-citation-raw="\[S1:p3\]"/);
+    assert.match(res.carryDrawerHtml, /data-inline-citation="verified"[^>]*data-citation-raw="\[S1:p3\]"/);
+    assert.match(res.cutCardHtml, /data-inline-citation="self-annotated"[^>]*data-citation-raw="\[S1:p3\]"/);
+  } finally {
+    await harness.dispose();
+  }
+});

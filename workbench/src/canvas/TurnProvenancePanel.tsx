@@ -137,15 +137,21 @@ function strategyBadgeLabel(strategyKind: 'continue' | 'fork' | 'create', hasInp
  */
 export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
   const nodes = useWorkbench(state => state.nodes);
-  const provenance = node.data.turnProvenance;
-  const receipt = node.data.toolReadReceipt;
+  const requestAnchor = useMemo(
+    () => (node.data.canvasAnswer?.requestNodeId
+      ? nodes.find(item => item.id === node.data.canvasAnswer?.requestNodeId)
+      : undefined),
+    [node.data.canvasAnswer?.requestNodeId, nodes],
+  );
+  const provenance = node.data.turnProvenance ?? requestAnchor?.data.turnProvenance;
+  const receipt = node.data.toolReadReceipt ?? requestAnchor?.data.toolReadReceipt;
   const legacySendSnapshot = useMemo(() => {
-    const raw = node.data.researchSendSnapshot;
+    const raw = node.data.researchSendSnapshot ?? requestAnchor?.data.researchSendSnapshot;
     if (!raw || typeof raw !== 'object') return null;
     const candidate = raw as Partial<ResearchSubmissionSnapshot>;
     if (candidate.version !== 1 || !Array.isArray(candidate.materials)) return null;
     return candidate;
-  }, [node.data.researchSendSnapshot]);
+  }, [node.data.researchSendSnapshot, requestAnchor?.data.researchSendSnapshot]);
 
   const activeNodeById = useMemo(() => {
     const map = new Map<string, WorkbenchNode>();

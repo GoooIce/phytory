@@ -1104,3 +1104,226 @@ test('Slice 1D: SSR UI contracts render dual-track toggle, explicit blocked conf
     await harness.dispose();
   }
 });
+
+test('resolveDraftPassModeState derives canonical carryable-parent and effectivePassMode across all draft shapes', async () => {
+  const draftWireMod = await import('./draft-wire-sync.ts') as Record<string, unknown>;
+  assert.equal(typeof draftWireMod.resolveDraftPassModeState, 'function', 'resolveDraftPassModeState must be exported from draft-wire-sync.ts');
+  const resolveDraftPassModeState = draftWireMod.resolveDraftPassModeState as (
+    draft: { intent: 'root' | 'continue' | 'branch' | 'fan-in'; sourceNodeIds: string[]; branchParentNodeId?: string; contextPassMode?: 'session-carry' | 'output-citation' },
+    nodes: ReturnType<typeof decodeGraph> extends infer G ? G extends { nodes: infer N } ? N : never : never,
+  ) => {
+    isPeerFanIn: boolean;
+    primaryParentId: string | undefined;
+    canSessionCarry: boolean;
+    effectivePassMode: 'session-carry' | 'output-citation' | null;
+  };
+
+  const graph = decodeGraph({
+    nodes: [
+      { id: 't-live', data: { kind: 'thought', question: '活节点', response: '回答' } },
+      { id: 't-archived', data: { kind: 'thought', question: '归档节点', response: '回答', archived: true } },
+      { id: 'file-1', data: { kind: 'file', question: 'doc.pdf', workspacePath: 'docs/doc.pdf' } },
+      { id: 'exc-1', data: { kind: 'note', question: '摘录', researchExcerpt: { kind: 'pdf-text', sourceNodeId: 'file-1' } } },
+    ],
+    edges: [],
+  })!;
+
+  // Root draft -> null
+  assert.deepEqual(
+    resolveDraftPassModeState({ intent: 'root', sourceNodeIds: [] }, graph.nodes),
+    { isPeerFanIn: false, primaryParentId: undefined, primaryParent: undefined, canSessionCarry: false, effectivePassMode: null },
+  );
+
+  // Single carryable thought parent -> session-carry by default, respects explicit output-citation
+  const carryState = resolveDraftPassModeState(
+    { intent: 'branch', sourceNodeIds: ['t-live', 'file-1'], branchParentNodeId: 't-live' },
+    graph.nodes,
+  );
+  assert.equal(carryState.isPeerFanIn, false);
+  assert.equal(carryState.primaryParentId, 't-live');
+  assert.equal(carryState.canSessionCarry, true);
+  assert.equal(carryState.effectivePassMode, 'session-carry');
+
+  const explicitCite = resolveDraftPassModeState(
+    { intent: 'branch', sourceNodeIds: ['t-live'], branchParentNodeId: 't-live', contextPassMode: 'output-citation' },
+    graph.nodes,
+  );
+  assert.equal(explicitCite.canSessionCarry, true);
+  assert.equal(explicitCite.effectivePassMode, 'output-citation');
+
+  // Archived thought parent -> cannot session-carry -> output-citation
+  const archivedParent = resolveDraftPassModeState(
+    { intent: 'branch', sourceNodeIds: ['t-archived'], branchParentNodeId: 't-archived', contextPassMode: 'session-carry' },
+    graph.nodes,
+  );
+  assert.equal(archivedParent.canSessionCarry, false);
+  assert.equal(archivedParent.effectivePassMode, 'output-citation');
+
+  // File or excerpt parent -> cannot session-carry -> output-citation
+  assert.equal(
+    resolveDraftPassModeState({ intent: 'branch', sourceNodeIds: ['file-1'], branchParentNodeId: 'file-1' }, graph.nodes).effectivePassMode,
+    'output-citation',
+  );
+  assert.equal(
+    resolveDraftPassModeState({ intent: 'branch', sourceNodeIds: ['exc-1'], branchParentNodeId: 'exc-1' }, graph.nodes).effectivePassMode,
+    'output-citation',
+  );
+
+  // Peer fan-in (no branchParentNodeId) -> isPeerFanIn true, output-citation
+  const fanIn = resolveDraftPassModeState(
+    { intent: 'fan-in', sourceNodeIds: ['t-live', 'file-1'] },
+    graph.nodes,
+  );
+  assert.equal(fanIn.isPeerFanIn, true);
+  assert.equal(fanIn.primaryParentId, undefined);
+  assert.equal(fanIn.canSessionCarry, false);
+  assert.equal(fanIn.effectivePassMode, 'output-citation');
+});
+
+test('blocked-carry fallback send routes through standard slash, workspace, /handoff, and reference gates before switching to output-citation', async t => {
+  const harness = await loadTsxHarness<{
+    executeDraftSubmitWithGates: (input: {
+      nodeId: string;
+      text: string;
+      preset?: string;
+      model?: string;
+      effectiveWorkspaceId?: string;
+      forceOutputCitation?: boolean;
+    }) => Promise<{ status: string; error?: string }>;
+    useWorkbench: typeof useWorkbench;
+    openBranchDraft: typeof openBranchDraft;
+    addBranchReference: typeof addBranchReference;
+    removeBranchReference: (nodeId: string, sourceId: string) => void;
+    createWorkbenchProject: typeof createWorkbenchProject;
+    saveWorkbenchGraph: typeof saveWorkbenchGraph;
+    decodeGraph: typeof decodeGraph;
+    emptyHistory: typeof emptyHistory;
+  }>({
+    resolveDir: LIB_DIR,
+    sourcefile: 'fallback-gate-parity-harness.tsx',
+    contents: `
+      export { executeDraftSubmitWithGates } from '../canvas/ResearchCanvasDraftInput.tsx';
+      export { useWorkbench } from '../store.ts';
+      export { openBranchDraft, addBranchReference, removeBranchReference } from './canvas-branch-references.ts';
+      export { createWorkbenchProject, saveWorkbenchGraph } from './graph-storage.ts';
+      export { decodeGraph } from './model.ts';
+      export { emptyHistory } from './history.ts';
+    `,
+  });
+  t.after(() => harness.dispose());
+
+  const {
+    executeDraftSubmitWithGates,
+    useWorkbench: harnessWb,
+    openBranchDraft: hOpenBranchDraft,
+    addBranchReference: hAddBranchReference,
+    removeBranchReference: hRemoveBranchReference,
+    createWorkbenchProject: hCreateProject,
+    saveWorkbenchGraph: hSaveGraph,
+    decodeGraph: hDecodeGraph,
+    emptyHistory: hEmptyHistory,
+  } = harness.exports;
+
+  let createCalls = 0;
+  installOfflineHostEnv(t, {
+    onCreate: async () => { createCalls += 1; return `sess-fallback-${createCalls}`; },
+  });
+
+  const projectId = await hCreateProject('Fallback Gate Parity');
+  const graph = hDecodeGraph({
+    nodes: [
+      { id: 'p-blocked', data: { kind: 'thought', question: '父节点', response: '父结论', dshSessionId: 'sess-p', dshPreset: 'standard', dshTurnSeq: 4 } },
+      {
+        id: 'missing-ref-file',
+        data: {
+          kind: 'file',
+          question: 'missing-data.csv',
+          sourceOrigin: 'workspace-ref',
+          workspacePath: 'data/missing-data.csv',
+          workspacePathStatus: 'missing',
+          attachmentNames: ['missing-data.csv'],
+          materialPreview: { kind: 'table', title: 'missing-data.csv', size: 1024 },
+        },
+      },
+    ],
+    edges: [],
+  })!;
+  await hSaveGraph({ source: 'project', projectId, projectName: 'Fallback Gate Parity', ...graph }, graph);
+  harnessWb.setState({
+    ready: true,
+    source: 'project',
+    projectId,
+    projectName: 'Fallback Gate Parity',
+    readOnly: false,
+    presentation: false,
+    switchingProject: false,
+    projectRecovery: null,
+    phytoryWorkspaceId: null,
+    workspaceInitPrompt: null,
+    nodes: graph.nodes,
+    edges: graph.edges,
+    history: hEmptyHistory(),
+    revision: 0,
+  });
+
+  const draftId = hOpenBranchDraft('p-blocked', { initialGoal: '初稿' });
+  harnessWb.getState().updateNodeData(draftId, { dshPreset: 'science-review' }, false);
+
+  // 1) Retired slash skill MUST block fallback send without switching mode or creating a session
+  const slashRes = await executeDraftSubmitWithGates({
+    nodeId: draftId,
+    text: '/chief-of-staff 请继续分析',
+    preset: 'science-review',
+    forceOutputCitation: true,
+  });
+  assert.equal(slashRes.status, 'blocked-slash');
+  assert.match(slashRes.error ?? '', /已移除/);
+  assert.equal(harnessWb.getState().nodes.find(n => n.id === draftId)?.data.questionDraft?.contextPassMode, 'session-carry');
+  assert.equal(createCalls, 0);
+
+  // 2) `/handoff` on unbound workspace MUST trigger workspace init gate without switching mode or dispatching
+  const handoffRes = await executeDraftSubmitWithGates({
+    nodeId: draftId,
+    text: '/handoff 整理阶段交接',
+    preset: 'science-review',
+    forceOutputCitation: true,
+  });
+  assert.equal(handoffRes.status, 'blocked-workspace');
+  assert.ok(harnessWb.getState().workspaceInitPrompt, 'workspace init prompt must open for /handoff on unbound workspace');
+  assert.equal(harnessWb.getState().nodes.find(n => n.id === draftId)?.data.questionDraft?.contextPassMode, 'session-carry');
+  assert.equal(createCalls, 0);
+  harnessWb.setState({ workspaceInitPrompt: null });
+
+  // 3) Bound workspace + missing workspace-ref Reference Source MUST block at referenceGate without dispatching
+  harnessWb.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: 'ws-bound' });
+  hAddBranchReference(draftId, 'missing-ref-file');
+  const refRes = await executeDraftSubmitWithGates({
+    nodeId: draftId,
+    text: '结合缺失引用资料重新分析',
+    preset: 'science-review',
+    effectiveWorkspaceId: 'ws-bound',
+    forceOutputCitation: true,
+  });
+  assert.equal(refRes.status, 'blocked-reference');
+  assert.match(refRes.error ?? '', /不存在|缺失|定位/);
+  assert.equal(harnessWb.getState().nodes.find(n => n.id === draftId)?.data.questionDraft?.contextPassMode, 'session-carry');
+  assert.equal(createCalls, 0);
+
+  // 4) Once blocking source is removed and gates pass, forceOutputCitation switches to output-citation and dispatches cleanly!
+  harnessWb.setState({ workspaceInitPrompt: null });
+  hRemoveBranchReference(draftId, 'missing-ref-file');
+  const latest = harnessWb.getState();
+  await hSaveGraph({ source: 'project', projectId, projectName: 'Fallback Gate Parity', nodes: latest.nodes, edges: latest.edges }, graph);
+
+  const okRes = await executeDraftSubmitWithGates({
+    nodeId: draftId,
+    text: '仅引输出重新验证',
+    preset: 'science-review',
+    effectiveWorkspaceId: 'ws-bound',
+    forceOutputCitation: true,
+  });
+  assert.equal(okRes.status, 'dispatched');
+  assert.equal(createCalls, 1);
+  const edge = harnessWb.getState().edges.find(e => e.source === 'p-blocked' && e.target === draftId)!;
+  assert.equal(edge.data.contextPassMode, 'output-citation');
+});

@@ -1,14 +1,27 @@
 import { composeQuestion, type ResearchMode, type ResearchEntity, type ResearchCondition, type ResearchDirection } from './research.ts';
 import { compileExecutionContext, canvasDraftSource, isExecutionContextEdge, type CanvasDraftSource, type ExecutionIntent, type ExecutionContextSource } from './execution-context.ts';
 export type { CanvasDraftSource } from './execution-context.ts';
-import { isContentKind, type ContextPassMode, type WorkbenchNode, type WorkbenchEdge } from './model.ts';
+import { type ContextPassMode, type WorkbenchNode, type WorkbenchEdge } from './model.ts';
 import { hypothesisScopeReconciliation } from './hypothesis-goal-scope.ts';
 import { researchIdentityIssues } from './research-identity.ts';
 import { validateResearchGoal, type ResearchGoal } from './research-task.ts';
 import { researchRevisionShape, verificationContext, type ResearchRevision } from './research-revision.ts';
 import { inheritedCanvasWorkspace } from './canvas-workspace-selection.ts';
-import { computeDraftEdgePassModes, draftWireRejectionReason, reconcileDraftContextEdges, registerDraftWireSync } from './draft-wire-sync.ts';
-export { computeDraftEdgePassModes, draftWireRejectionReason, reconcileDraftContextEdges } from './draft-wire-sync.ts';
+import {
+  computeDraftEdgePassModes,
+  draftWireRejectionReason,
+  isCarryableThoughtNode,
+  reconcileDraftContextEdges,
+  registerDraftWireSync,
+} from './draft-wire-sync.ts';
+export {
+  computeDraftEdgePassModes,
+  draftWireRejectionReason,
+  isCarryableThoughtNode,
+  reconcileDraftContextEdges,
+  resolveDraftPassModeState,
+  type DraftPassModeState,
+} from './draft-wire-sync.ts';
 
 export interface ResearchComposition {
   mode: ResearchMode;
@@ -140,12 +153,7 @@ export function syncDraftSourcesInGraph(input: {
       : (draft.branchParentNodeId && uniqueSources.includes(draft.branchParentNodeId) ? draft.branchParentNodeId : undefined);
   const wasRoot = draft.intent === 'root' && draft.sourceNodeIds.length === 0;
   const primaryNode = nextBranchParent ? nodes.find(item => item.id === nextBranchParent) : undefined;
-  const primaryIsCarryableThought = Boolean(
-    primaryNode
-    && !primaryNode.data.archived
-    && !isContentKind(primaryNode.data.kind)
-    && !primaryNode.data.researchExcerpt,
-  );
+  const primaryIsCarryableThought = isCarryableThoughtNode(primaryNode);
   const nextContextPassMode: ContextPassMode | undefined = uniqueSources.length === 0
     ? undefined
     : input.contextPassMode !== undefined

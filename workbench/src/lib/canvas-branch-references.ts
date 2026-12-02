@@ -1,5 +1,13 @@
 import { persistActiveCanvas, placeCanvasNodes, useWorkbench } from '../store.ts';
-import { computeDraftEdgePassModes, draftWireRejectionReason, prepareCanvasDraft, reconcileDraftContextEdges, type CanvasQuestionDraft } from './canvas-drafts.ts';
+import {
+  computeDraftEdgePassModes,
+  draftWireRejectionReason,
+  isCarryableThoughtNode,
+  prepareCanvasDraft,
+  reconcileDraftContextEdges,
+  resolveDraftPassModeState,
+  type CanvasQuestionDraft,
+} from './canvas-drafts.ts';
 import { saveCanvasQuestionDraft } from './canvas-draft-store.ts';
 import { dispatchCanvasRequest } from './canvas-execution.ts';
 import { requestBranchSend } from './canvas-branch-send.ts';
@@ -193,8 +201,7 @@ export function openBranchDraft(
       : Boolean(prior?.researchGoal && frozenVersion);
   const limits = options.limits ?? state.executionBudget ?? DEFAULT_RESEARCH_LIMITS;
   const initialGoal = options.initialGoal ?? '';
-  const sourceIsCarryableThought = !isContentKind(source.data.kind) && !source.data.researchExcerpt;
-  const defaultContextPassMode: ContextPassMode = !sourceIsCarryableThought
+  const defaultContextPassMode: ContextPassMode = !isCarryableThoughtNode(source)
     ? 'output-citation'
     : (options.contextPassMode ?? 'session-carry');
   const id = `branch-${crypto.randomUUID()}`;
@@ -395,9 +402,7 @@ function replaceReferences(nodeId: string, sourceIds: string[]): void {
     ? 'fan-in'
     : (draft.intent === 'continue' ? 'continue' : 'branch');
   const parentNode = parent ? state.nodes.find(item => item.id === parent) : undefined;
-  const parentCarryableThought = Boolean(
-    parentNode && !parentNode.data.archived && !isContentKind(parentNode.data.kind) && !parentNode.data.researchExcerpt,
-  );
+  const parentCarryableThought = isCarryableThoughtNode(parentNode);
   // Independent root thought drafts wired cross-branch and peer fan-in drafts default to output-citation;
   // existing single-parent follow-ups preserve their explicit mode (defaulting to session-carry).
   const nextContextPassMode: ContextPassMode = isPeerFanIn || !parentCarryableThought
@@ -429,18 +434,8 @@ export function setDraftContextPassMode(nodeId: string, mode: ContextPassMode): 
   }
   const wireRejection = draftWireRejectionReason(draft);
   if (wireRejection) throw new Error(wireRejection);
-  const isPeerFanIn = draft.intent === 'fan-in' && !draft.branchParentNodeId;
-  const primaryParentId = isPeerFanIn
-    ? undefined
-    : (draft.branchParentNodeId ?? (draft.sourceNodeIds.length === 1 ? draft.sourceNodeIds[0] : undefined));
-  const primaryParent = primaryParentId ? state.nodes.find(item => item.id === primaryParentId) : undefined;
-  const parentCarryableThought = Boolean(
-    primaryParent
-    && !primaryParent.data.archived
-    && !isContentKind(primaryParent.data.kind)
-    && !primaryParent.data.researchExcerpt,
-  );
-  if (mode === 'session-carry' && !parentCarryableThought) {
+  const { canSessionCarry } = resolveDraftPassModeState(draft, state.nodes);
+  if (mode === 'session-carry' && !canSessionCarry) {
     throw new Error('当前草稿没有单一可延续会话的父思维节点，无法切至「会话延续」');
   }
   if (draft.contextPassMode === mode) {

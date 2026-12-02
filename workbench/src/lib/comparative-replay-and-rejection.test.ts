@@ -625,3 +625,151 @@ test('ThoughtNodeCard, CanvasDraftNodeCard, NodeContextMenu, and CanvasRightDraw
     await harness.dispose();
   }
 });
+
+test('archived thought nodes enforce read-only gating across store, NodeContextMenu, and CanvasRightDrawer rejected-exploration controls', async () => {
+  const graph = decodeGraph({
+    nodes: [
+      {
+        id: 'arch-plain',
+        position: { x: 0, y: 0 },
+        data: {
+          kind: 'thought',
+          question: '已归档普通节点',
+          response: '已完成回答',
+          dshTurnState: 'completed',
+          archived: true,
+        },
+      },
+      {
+        id: 'arch-rejected',
+        position: { x: 400, y: 0 },
+        data: {
+          kind: 'thought',
+          question: '已归档排雷节点',
+          response: '已被否定结论',
+          dshTurnState: 'completed',
+          archived: true,
+          rejectedExploration: {
+            rejectedAt: '2026-12-01T10:00:00.000Z',
+            reason: '归档排雷原因',
+          },
+        },
+      },
+    ],
+    edges: [],
+  })!;
+
+  useWorkbench.setState({
+    ready: true,
+    projectId: 'proj-arch-ro',
+    source: 'project',
+    readOnly: false,
+    presentation: false,
+    switchingProject: false,
+    nodes: graph.nodes,
+    edges: graph.edges,
+    history: emptyHistory(),
+    dirty: false,
+    revision: 5,
+  });
+
+  // 1) Store guard: archived nodes cannot be marked, edited, or unmarked
+  const plainRes = setNodeRejectedExploration('arch-plain', true, '试图写入归档节点');
+  assert.equal(plainRes, undefined);
+  assert.equal(useWorkbench.getState().revision, 5);
+  assert.equal(useWorkbench.getState().dirty, false);
+
+  const editRes = setNodeRejectedExploration('arch-rejected', true, '试图篡改归档原因');
+  assert.equal(editRes?.reason, '归档排雷原因');
+  assert.equal(useWorkbench.getState().revision, 5);
+
+  const clearRes = setNodeRejectedExploration('arch-rejected', false);
+  assert.equal(clearRes?.reason, '归档排雷原因');
+  assert.equal(useWorkbench.getState().revision, 5);
+
+  // 2) UI SSR: NodeContextMenu & CanvasRightDrawer enforce read-only state for archived nodes
+  const harness = await loadTsxHarness({
+    resolveDir: LIB_DIR,
+    sourcefile: 'archived-rejected-ro-harness.tsx',
+    contents: `
+      import React from 'react';
+      import { renderToStaticMarkup } from 'react-dom/server';
+      import { ReactFlowProvider } from '@xyflow/react';
+      import { useWorkbench } from '../store.ts';
+      import { decodeGraph } from './model.ts';
+      import { NodeContextMenu } from '../canvas/NodeContextMenu.tsx';
+      import { CanvasRightDrawer } from '../canvas/CanvasRightDrawer.tsx';
+
+      export function runArchivedUiChecks() {
+        const graph = decodeGraph({
+          nodes: [
+            {
+              id: 'arch-plain',
+              position: { x: 0, y: 0 },
+              data: { kind: 'thought', question: '已归档普通节点', response: '回答', dshTurnState: 'completed', archived: true },
+            },
+            {
+              id: 'arch-rejected',
+              position: { x: 300, y: 0 },
+              data: {
+                kind: 'thought',
+                question: '已归档排雷节点',
+                response: '回答',
+                dshTurnState: 'completed',
+                archived: true,
+                rejectedExploration: { rejectedAt: '2026-12-01T10:00:00.000Z', reason: '归档排雷原因' },
+              },
+            },
+          ],
+          edges: [],
+        })!;
+        const init = useWorkbench.getInitialState();
+        const prevNodes = init.nodes;
+        const prevEdges = init.edges;
+        const prevMenu = init.menu;
+        const prevReadOnly = init.readOnly;
+        try {
+          init.nodes = graph.nodes;
+          init.edges = graph.edges;
+          init.readOnly = false;
+          useWorkbench.setState({ nodes: graph.nodes, edges: graph.edges, readOnly: false });
+
+          init.menu = { kind: 'node', x: 80, y: 80, nodeId: 'arch-plain' };
+          const htmlMenuArchivedPlain = renderToStaticMarkup(
+            React.createElement(ReactFlowProvider, null, React.createElement(NodeContextMenu, { onOpenDrawer: () => {} })),
+          );
+
+          init.menu = { kind: 'node', x: 80, y: 80, nodeId: 'arch-rejected' };
+          const htmlMenuArchivedRejected = renderToStaticMarkup(
+            React.createElement(ReactFlowProvider, null, React.createElement(NodeContextMenu, { onOpenDrawer: () => {} })),
+          );
+
+          const archivedRejectedNode = graph.nodes.find(n => n.id === 'arch-rejected')!;
+          const htmlDrawerArchivedRejected = renderToStaticMarkup(
+            React.createElement(ReactFlowProvider, null, React.createElement(CanvasRightDrawer, { node: archivedRejectedNode, onClose: () => {} })),
+          );
+
+          return { htmlMenuArchivedPlain, htmlMenuArchivedRejected, htmlDrawerArchivedRejected };
+        } finally {
+          init.nodes = prevNodes;
+          init.edges = prevEdges;
+          init.menu = prevMenu;
+          init.readOnly = prevReadOnly;
+        }
+      }
+    `,
+  });
+
+  try {
+    const out = (harness.exports.runArchivedUiChecks as () => Record<string, string>)();
+    assert.equal(out.htmlMenuArchivedPlain.includes('data-workbench-menu-reject-exploration'), false);
+    assert.equal(out.htmlMenuArchivedRejected.includes('data-workbench-menu-reject-exploration'), false);
+    assert.equal(out.htmlDrawerArchivedRejected.includes('data-drawer-rejected-section'), true);
+    assert.equal(out.htmlDrawerArchivedRejected.includes('归档排雷原因'), true);
+    assert.equal(out.htmlDrawerArchivedRejected.includes('data-drawer-rejected-reason-input'), false);
+    assert.equal(out.htmlDrawerArchivedRejected.includes('data-drawer-rejected-reason-save'), false);
+    assert.equal(out.htmlDrawerArchivedRejected.includes('data-drawer-reject-toggle'), false);
+  } finally {
+    await harness.dispose();
+  }
+});

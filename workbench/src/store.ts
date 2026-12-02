@@ -1451,7 +1451,13 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     const state = get();
     if (state.readOnly || state.switchingProject) return;
     const target = state.nodes.find((node) => node.id === id);
-    if (!target || target.data.kind !== 'thought' || target.data.workItemProjection || target.data.canvasResearchView !== undefined) {
+    if (
+      !target
+      || target.data.kind !== 'thought'
+      || target.data.archived
+      || target.data.workItemProjection
+      || target.data.canvasResearchView !== undefined
+    ) {
       return;
     }
     const trimmedReason = typeof reason === 'string' && reason.trim() !== '' ? reason.trim() : undefined;

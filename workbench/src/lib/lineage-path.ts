@@ -24,9 +24,13 @@ export interface SemanticLineagePath {
 }
 
 export interface DraftContextHighlight {
+  focalNodeId: string;
   nodeIds: Set<string>;
+  edgeIds: Set<string>;
   sessionCarryNodeIds: Set<string>;
+  sessionCarryEdgeIds: Set<string>;
   citedInputNodeIds: Set<string>;
+  citedInputEdgeIds: Set<string>;
 }
 
 /** Collect all upstream ancestors and downstream descendants of a focal node. */
@@ -276,8 +280,11 @@ export function collectDraftContextHighlight(
   if (draft.sourceNodeIds.length === 0) return null;
 
   const sessionCarryNodeIds = new Set<string>();
+  const sessionCarryEdgeIds = new Set<string>();
   const citedInputNodeIds = new Set<string>();
+  const citedInputEdgeIds = new Set<string>();
   const nodeIds = new Set<string>([draftNode.id]);
+  const edgeIds = new Set<string>();
   const carrySeeds: string[] = [];
 
   for (const sourceId of draft.sourceNodeIds) {
@@ -298,22 +305,50 @@ export function collectDraftContextHighlight(
 
     if (mode === 'session-carry') {
       sessionCarryNodeIds.add(sourceId);
+      if (directEdge) sessionCarryEdgeIds.add(directEdge.id);
       carrySeeds.push(sourceId);
     } else {
       citedInputNodeIds.add(sourceId);
-      collectExcerptDerivationInput(sourceId, draftNode.id, nodes, edges, citedInputNodeIds);
+      if (directEdge) citedInputEdgeIds.add(directEdge.id);
+      collectExcerptDerivationInput(sourceId, draftNode.id, nodes, edges, citedInputNodeIds, citedInputEdgeIds);
     }
   }
 
-  walkSessionCarryChain(draftNode.id, carrySeeds, nodes, edges, sessionCarryNodeIds);
+  walkSessionCarryChain(draftNode.id, carrySeeds, nodes, edges, sessionCarryNodeIds, sessionCarryEdgeIds);
 
   for (const id of sessionCarryNodeIds) nodeIds.add(id);
   for (const id of citedInputNodeIds) nodeIds.add(id);
+  for (const id of sessionCarryEdgeIds) edgeIds.add(id);
+  for (const id of citedInputEdgeIds) edgeIds.add(id);
 
   return {
+    focalNodeId: draftNode.id,
     nodeIds,
+    edgeIds,
     sessionCarryNodeIds,
+    sessionCarryEdgeIds,
     citedInputNodeIds,
+    citedInputEdgeIds,
+  };
+}
+
+/**
+ * Convert an unsent draft's context highlight into a `SemanticLineagePath`
+ * so nodes and edges visibly distinguish active Session Carry chains vs direct Output Citations.
+ */
+export function draftContextHighlightToSemanticLineage(
+  highlight: DraftContextHighlight,
+): SemanticLineagePath {
+  return {
+    focalNodeId: highlight.focalNodeId,
+    sessionCarryNodeIds: highlight.sessionCarryNodeIds,
+    sessionCarryEdgeIds: highlight.sessionCarryEdgeIds,
+    citedInputNodeIds: highlight.citedInputNodeIds,
+    citedInputEdgeIds: highlight.citedInputEdgeIds,
+    driftImpactNodeIds: new Set<string>(),
+    driftImpactEdgeIds: new Set<string>(),
+    nodeIds: highlight.nodeIds,
+    edgeIds: highlight.edgeIds,
   };
 }
 

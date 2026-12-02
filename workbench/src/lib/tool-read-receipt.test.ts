@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { decodeGraph, encodeGraph } from './model.ts';
 import {
+  commandEntryReferencesWorkspacePath,
   extractToolReadReceiptFromLog,
+  hasVerifiedCommandFileRead,
   hasVerifiedFileRead,
   normalizeReceiptWorkspacePath,
   sanitizeToolReadReceipt,
@@ -499,4 +501,50 @@ test('missing or corrupt JSONL logs degrade cleanly without throwing and toolRea
   const redecodedCleared = decodeGraph(encodeGraph(cleared, redecoded))!;
   assert.equal(redecodedCleared.nodes[0].data.toolReadReceipt, undefined);
   assert.equal(sanitizeToolReadReceipt({ version: 99, entries: [] }), undefined);
+});
+
+test('commandEntryReferencesWorkspacePath and hasVerifiedCommandFileRead recognize genuine ok script/command reads while rejecting substrings, ls/directory listings, and failed commands', () => {
+  const receipt: TurnToolReadReceipt = {
+    version: 1,
+    sessionId: 'sess-script-1',
+    turn: 1,
+    extractedAt: '2026-12-02T09:00:00Z',
+    entries: [
+      { id: 'c1', kind: 'command', tool: 'bash', status: 'ok', summary: 'python3 -c "import pandas as pd; df = pd.read_csv(\'data/exp.csv\'); print(df.shape)"' },
+      { id: 'c2', kind: 'command', tool: 'bash', status: 'ok', summary: 'python3 scripts/parse.py --input=/work/project/docs/assay-protocol.pdf --pages 1-5' },
+      { id: 'c3', kind: 'command', tool: 'python', status: 'ok', summary: 'import openpyxl; wb = openpyxl.load_workbook("./data/my cohort.xlsx")' },
+      // Substring trap (must NOT match data/exp.csv or data/notes.md!)
+      { id: 'c4', kind: 'command', tool: 'bash', status: 'ok', summary: 'python3 scripts/check.py data/exp.csv.bak backup/data/notes.md' },
+      // Directory-only ls / find / stat / echo (must NOT count as reading contents!)
+      { id: 'c5', kind: 'command', tool: 'bash', status: 'ok', summary: 'ls -la data/ && ls -lh data/unlisted.csv && stat data/unlisted.csv && echo data/unlisted.csv' },
+      // Chained cd + ls + actual python read (the python segment DOES match!)
+      { id: 'c6', kind: 'command', tool: 'bash', status: 'ok', summary: 'cd /work/project && ls data/ && python3 -c "open(\'data/chained.csv\').read()"' },
+      // Failed / non-zero exit command (NEVER verifies!)
+      { id: 'c7', kind: 'command', tool: 'bash', status: 'error', summary: 'python3 scripts/fail.py data/failed.csv', errorDetail: 'exit code 1' },
+    ],
+  };
+
+  assert.equal(hasVerifiedCommandFileRead(receipt, 'data/exp.csv', '/work/project'), true);
+  assert.equal(hasVerifiedCommandFileRead(receipt, 'docs/assay-protocol.pdf', '/work/project'), true);
+  assert.equal(hasVerifiedCommandFileRead(receipt, 'data/my cohort.xlsx', '/work/project'), true);
+  assert.equal(hasVerifiedCommandFileRead(receipt, 'data/chained.csv', '/work/project'), true);
+
+  // Strict negatives: substrings, directory listings, and failed commands MUST return false
+  assert.equal(hasVerifiedCommandFileRead(receipt, 'data/notes.md', '/work/project'), false);
+  assert.equal(hasVerifiedCommandFileRead(receipt, 'data/unlisted.csv', '/work/project'), false);
+  assert.equal(hasVerifiedCommandFileRead(receipt, 'data/failed.csv', '/work/project'), false);
+
+  // Direct entry-level check on substring vs exact token
+  assert.equal(
+    commandEntryReferencesWorkspacePath(receipt.entries[3], 'data/exp.csv', { workspaceRoot: '/work/project' }),
+    false,
+  );
+  assert.equal(
+    commandEntryReferencesWorkspacePath(receipt.entries[3], 'data/exp.csv.bak', { workspaceRoot: '/work/project' }),
+    true,
+  );
+  assert.equal(
+    commandEntryReferencesWorkspacePath(receipt.entries[4], 'data/unlisted.csv', { workspaceRoot: '/work/project' }),
+    false,
+  );
 });

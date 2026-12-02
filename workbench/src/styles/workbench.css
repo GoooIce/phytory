@@ -328,7 +328,11 @@
   }
 
   .wb-premise-drift-dot {
-    @apply inline-block h-2.5 w-2.5 shrink-0 rounded-full border border-status-warn-tint bg-status-warn;
+    @apply inline-block h-2.5 w-2.5 shrink-0 cursor-pointer appearance-none rounded-full border border-status-warn-tint bg-status-warn p-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-status-warn;
+  }
+
+  button.wb-premise-drift-dot:hover {
+    @apply scale-110 border-status-warn;
   }
 
   /* ── Canvas Stage, Top Toolbar, Bottom HUD & Empty Hub ──────────────────── */

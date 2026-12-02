@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useWorkbench } from '../store.ts';
 import { supportsBranchFollowUp } from '../lib/canvas-branch-lifecycle.ts';
-import { inspectCanvasDraft } from '../lib/canvas-drafts.ts';
+import { inspectCanvasDraft, resolveDraftPassModeState } from '../lib/canvas-drafts.ts';
 import { executionKey } from '../lib/canvas-execution.ts';
 import { cancelBranchSend, classifySourceStatus, useBranchSendState } from '../lib/canvas-branch-send.ts';
 import {
@@ -25,9 +25,12 @@ import {
   type MentionAutocompleteOption,
 } from '../lib/canvas-mention-autocomplete.ts';
 import { convertExampleToLive, researchCanvasExample } from '../lib/research-canvas-examples.ts';
-import { editResearchCanvasDraft, submitInlineCanvasDraft } from '../lib/research-canvas-send.ts';
+import { editResearchCanvasDraft, submitInlineCanvasDraft, type SubmitInlineCanvasDraftResult } from '../lib/research-canvas-send.ts';
 import { summarizeMaterialContext } from '../lib/materials/context-summary.ts';
-import { inspectReferenceSourcesForSubmission } from '../lib/materials/reference-submission-gate.ts';
+import {
+  inspectReferenceSourcesForSubmission,
+  type ReferenceSourceGateReport,
+} from '../lib/materials/reference-submission-gate.ts';
 import {
   flushPendingImportedCopiesForProject,
   probeWorkspaceReferencePaths,
@@ -40,7 +43,6 @@ import {
   shouldSubmitExactSlashOnEnter,
   slashSkillInvocationError,
 } from '../lib/canvas-slash-skills.ts';
-import { isContentKind, type ContextPassMode } from '../lib/model.ts';
 import { ResearchCanvasSourceReturns } from './ResearchCanvasSourceReturns.tsx';
 import {
   DEFAULT_DSH_PRESET,
@@ -274,9 +276,9 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
       || !!node?.data.researchCanvasFollowUp))
   );
 
-  const isPeerFanIn = draft?.intent === 'fan-in' && !draft.branchParentNodeId;
-  const parentId = isPeerFanIn ? undefined : (draft?.branchParentNodeId ?? draft?.sourceNodeIds[0]);
-  const parent = parentId ? nodes.find(item => item.id === parentId) : undefined;
+  const passModeState = draft ? resolveDraftPassModeState(draft, nodes) : null;
+  const parentId = passModeState?.primaryParentId;
+  const parent = passModeState?.primaryParent;
   const activePreset = node?.data.dshPreset ?? agentPreset ?? DEFAULT_DSH_PRESET;
   const activeModel = toCanvasModelId(node?.data.dshModel ?? agentModel ?? 'harness/agent');
   const activeModelHealth = useSyncExternalStore(
@@ -519,26 +521,12 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
     : [];
   const canSubmit = !locked && !waiting && text.trim().length > 0;
   const revertReason = !waiting && !dispatching ? draft.queueRevertReason : undefined;
-  const canToggleContextPassMode = Boolean(
-    !isPeerFanIn
-    && parent
-    && !parent.data.archived
-    && !isContentKind(parent.data.kind)
-    && !parent.data.researchExcerpt,
-  );
-  const effectivePassMode: ContextPassMode | null = sourceNodeIds.length === 0
-    ? null
-    : !canToggleContextPassMode
-      ? 'output-citation'
-      : (draft.contextPassMode ?? 'session-carry');
+  const canToggleContextPassMode = passModeState?.canSessionCarry ?? false;
+  const effectivePassMode = passModeState?.effectivePassMode ?? null;
   const hasHistory = effectivePassMode === 'session-carry';
-  const pendingRefIds = isPeerFanIn || effectivePassMode === 'output-citation'
-    ? draft.sourceNodeIds
-    : hasHistory
-      ? draft.sourceNodeIds.filter(id => id !== parentId)
-      : (inlineThought || nodeId.startsWith('thought-') || nodeId.startsWith('fanin-'))
-        ? draft.sourceNodeIds
-        : draft.sourceNodeIds.slice(1);
+  const pendingRefIds = hasHistory && parentId
+    ? draft.sourceNodeIds.filter(id => id !== parentId)
+    : draft.sourceNodeIds;
   const nextSummary = summarizeMaterialContext({
     scope: 'next',
     sourceIds: pendingRefIds,
@@ -603,153 +591,45 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
     }
   };
 
-  const submit = async () => {
+  const runSubmit = async (forceOutputCitation: boolean) => {
     if (!canSubmit || flight.current) return;
-    const invocationError = slashSkillInvocationError(text);
-    if (invocationError) {
-      setError(invocationError);
-      return;
-    }
-    const wbState = useWorkbench.getState();
-    const effectiveWsId = skillWorkspaceId || wbState.phytoryWorkspaceId || undefined;
-    if (gateDraftSubmissionForWorkspace({
-      text,
-      nodeId,
-      effectiveWorkspaceId: effectiveWsId,
-    })) {
-      return;
-    }
-    if (referenceGate.hasBlocking) {
-      const localPreviewIssue = referenceGate.blocking.find(issue => issue.reason === 'local-preview');
-      if (localPreviewIssue && !effectiveWsId) {
-        wbState.openWorkspaceInitPrompt({
-          mode: 'bind',
-          command: 'reference-source-bind',
-          reason: localPreviewIssue.message,
-          pendingText: text,
-          sourceNodeId: nodeId,
-        });
-      }
-      setError(referenceGate.blocking.map(issue => issue.message).join(' '));
-      return;
-    }
-    const directCmd = detectDirectHandoffOrWaitWhatCommand(text);
-
-    // Zero-side-effect `/wait-what`: explain in-place on parent/current node with zero disk writes & zero new nodes.
-    if (directCmd?.command === 'wait-what') {
-      flight.current = true; setBusy(true); setError(null);
-      try {
-        const parentId = draft.branchParentNodeId ?? draft.sourceNodeIds[0] ?? null;
-        const targetNode = (parentId ? wbState.nodes.find((n) => n.id === parentId) : null)
-          ?? wbState.nodes.find((n) => n.id === nodeId);
-        const contextText = targetNode
-          ? `${targetNode.data.question ?? ''}\n${targetNode.data.response ?? ''}`.trim()
-          : text;
-        const result = await requestWaitWhat({
-          workspaceId: effectiveWsId ?? null,
-          query: directCmd.arg || targetNode?.data.question || contextText.slice(0, 120),
-          contextText,
-        });
-        if (parentId && targetNode && targetNode.id === parentId) {
-          wbState.updateNodeData(parentId, { waitWhatResult: result }, false);
-          wbState.deleteNodes([nodeId]);
-        } else {
-          wbState.updateNodeData(nodeId, { waitWhatResult: result }, false);
-        }
-        wbState.notify('success', '已在原会话生成白话解释（未新建节点，未写入 .phytory/）。');
-      } catch (caught) {
-        setError(caught instanceof Error ? caught.message : String(caught));
-      } finally {
-        flight.current = false; setBusy(false);
-      }
-      return;
-    }
-
-    // `/handoff`: requires bound & initialized workspace (`.phytory/runtime/handoffs/`).
-    if (directCmd?.command === 'handoff') {
-      flight.current = true; setBusy(true); setError(null);
-      try {
-        const parentId = draft.branchParentNodeId ?? draft.sourceNodeIds[0] ?? null;
-        const targetNode = (parentId ? wbState.nodes.find((n) => n.id === parentId) : null)
-          ?? wbState.nodes.find((n) => n.id === nodeId);
-        const created = await createHandoffPacketApi({
-          workspaceId: effectiveWsId ?? null,
-          sourceNodeId: targetNode?.id ?? nodeId,
-          sourceSessionId: targetNode?.data.dshSessionId ?? targetNode?.data.researchSessionId ?? null,
-          title: directCmd.arg ? `交接：${directCmd.arg.slice(0, 48)}` : `交接：${(targetNode?.data.question || '当前会话').slice(0, 48)}`,
-          summary: directCmd.arg || targetNode?.data.response?.slice(0, 600) || '跨会话便携交接包',
-          currentState: [targetNode?.data.summary || '已完成当前阶段讨论'],
-          nextSteps: ['在干净 Fresh 窗口依据上下文指针继续推进'],
-          pointers: [
-            ...(targetNode ? [{ label: '来源节点', ref: targetNode.id, kind: 'node' as const }] : []),
-            ...(effectiveWsId ? [{ label: '工作区百科索引', ref: '.phytory/wiki/index.md', kind: 'wiki' as const }] : []),
-          ],
-          suggestedSkills: [{ skill: 'ask-phytory', reason: '进入干净窗口后按上下文路由下一步' }],
-        });
-        if (parentId && targetNode && targetNode.id === parentId) {
-          wbState.updateNodeData(parentId, { handoffPacket: created.packet, handoffMarkdown: created.markdown }, false);
-          wbState.deleteNodes([nodeId]);
-        } else {
-          wbState.updateNodeData(nodeId, { handoffPacket: created.packet, handoffMarkdown: created.markdown }, false);
-        }
-        wbState.notify('success', `已生成脱敏便携交接包（${created.relativePath ?? created.exportPath}）。`);
-      } catch (caught) {
-        setError(caught instanceof Error ? caught.message : String(caught));
-      } finally {
-        flight.current = false; setBusy(false);
-      }
-      return;
-    }
-
-    flight.current = true; setBusy(true); setError(null);
+    flight.current = true;
+    setBusy(true);
+    setError(null);
     try {
-      const outcome = await submitInlineCanvasDraft(nodeId, {
+      const result = await executeDraftSubmitWithGates({
+        nodeId,
         text,
         preset: activePreset,
         model: activeModel,
+        effectiveWorkspaceId: skillWorkspaceId || useWorkbench.getState().phytoryWorkspaceId || undefined,
+        referenceGate,
+        forceOutputCitation,
       });
-      if (outcome.status === 'version-error') {
-        setLiveVersionError(outcome.error);
-      } else {
+      if (result.status === 'blocked-slash' || result.status === 'blocked-reference') {
+        setError(result.error ?? null);
+        return;
+      }
+      if (result.status === 'dispatched' && result.submitResult?.status === 'version-error') {
+        setLiveVersionError(result.submitResult.error);
+      } else if (result.status === 'dispatched') {
         setLiveVersionError(null);
       }
-    }
-    catch (caught) {
-      if (caught instanceof SessionCarryBlockedError) {
+    } catch (caught) {
+      if (caught instanceof SessionCarryBlockedError && !forceOutputCitation) {
         setError(null);
       } else {
         setError(caught instanceof Error ? caught.message : String(caught));
       }
+    } finally {
+      flight.current = false;
+      setBusy(false);
     }
-    finally { flight.current = false; setBusy(false); }
   };
 
-  const fallbackToOutputCitationAndSend = async () => {
-    if (locked || waiting || flight.current || !text.trim()) return;
-    try {
-      setDraftContextPassMode(nodeId, 'output-citation');
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-      return;
-    }
-    flight.current = true; setBusy(true); setError(null);
-    try {
-      const outcome = await submitInlineCanvasDraft(nodeId, {
-        text,
-        preset: activePreset,
-        model: activeModel,
-      });
-      if (outcome.status === 'version-error') {
-        setLiveVersionError(outcome.error);
-      } else {
-        setLiveVersionError(null);
-      }
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      flight.current = false; setBusy(false);
-    }
-  };
+  const submit = async () => runSubmit(false);
+
+  const fallbackToOutputCitationAndSend = async () => runSubmit(true);
 
   const modify = async () => {
     if (flight.current) return;
@@ -1620,4 +1500,136 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
       ) : null}
     </section>
   );
+}
+
+export interface DraftSubmitExecutionResult {
+  status: 'blocked-slash' | 'blocked-workspace' | 'blocked-reference' | 'direct-wait-what' | 'direct-handoff' | 'dispatched';
+  error?: string;
+  submitResult?: SubmitInlineCanvasDraftResult;
+}
+
+/**
+ * Unified pre-submit gate and dispatch handler shared by both standard Send and blocked-carry
+ * Output Citation fallback (`forceOutputCitation: true`), enforcing identical slash-skill,
+ * workspace binding/init, reference source, `/wait-what`, and `/handoff` gates (ADR-0011 × ADR-0012).
+ */
+export async function executeDraftSubmitWithGates(input: {
+  nodeId: string;
+  text: string;
+  preset?: string;
+  model?: string;
+  effectiveWorkspaceId?: string;
+  referenceGate?: ReferenceSourceGateReport;
+  forceOutputCitation?: boolean;
+}): Promise<DraftSubmitExecutionResult> {
+  const { nodeId, text, preset, model, forceOutputCitation } = input;
+  const invocationError = slashSkillInvocationError(text);
+  if (invocationError) {
+    return { status: 'blocked-slash', error: invocationError };
+  }
+  const wbState = useWorkbench.getState();
+  const node = wbState.nodes.find((item) => item.id === nodeId);
+  const draft = node?.data.questionDraft;
+  const effectiveWsId = input.effectiveWorkspaceId
+    ?? draft?.workspaceId
+    ?? (wbState.projectId && draft ? inheritedCanvasWorkspace(wbState.projectId, draft.sourceNodeIds, wbState.nodes) : undefined)
+    ?? (wbState.phytoryWorkspaceId || undefined);
+
+  if (gateDraftSubmissionForWorkspace({
+    text,
+    nodeId,
+    effectiveWorkspaceId: effectiveWsId,
+  })) {
+    return { status: 'blocked-workspace' };
+  }
+
+  const referenceGate = input.referenceGate ?? (draft
+    ? inspectReferenceSourcesForSubmission(wbState.nodes, draft.sourceNodeIds, {
+        edges: wbState.edges,
+        requestId: nodeId,
+        workspaceId: effectiveWsId,
+      })
+    : { blocking: [], warnings: [], hasBlocking: false, hasWarnings: false });
+
+  if (referenceGate.hasBlocking) {
+    const localPreviewIssue = referenceGate.blocking.find(issue => issue.reason === 'local-preview');
+    if (localPreviewIssue && !effectiveWsId) {
+      wbState.openWorkspaceInitPrompt({
+        mode: 'bind',
+        command: 'reference-source-bind',
+        reason: localPreviewIssue.message,
+        pendingText: text,
+        sourceNodeId: nodeId,
+      });
+    }
+    return {
+      status: 'blocked-reference',
+      error: referenceGate.blocking.map(issue => issue.message).join(' '),
+    };
+  }
+
+  const directCmd = detectDirectHandoffOrWaitWhatCommand(text);
+
+  // Zero-side-effect `/wait-what`: explain in-place on parent/current node with zero disk writes & zero new nodes.
+  if (directCmd?.command === 'wait-what') {
+    const parentId = draft?.branchParentNodeId ?? draft?.sourceNodeIds[0] ?? null;
+    const targetNode = (parentId ? wbState.nodes.find((n) => n.id === parentId) : null)
+      ?? wbState.nodes.find((n) => n.id === nodeId);
+    const contextText = targetNode
+      ? `${targetNode.data.question ?? ''}\n${targetNode.data.response ?? ''}`.trim()
+      : text;
+    const result = await requestWaitWhat({
+      workspaceId: effectiveWsId ?? null,
+      query: directCmd.arg || targetNode?.data.question || contextText.slice(0, 120),
+      contextText,
+    });
+    if (parentId && targetNode && targetNode.id === parentId) {
+      wbState.updateNodeData(parentId, { waitWhatResult: result }, false);
+      wbState.deleteNodes([nodeId]);
+    } else {
+      wbState.updateNodeData(nodeId, { waitWhatResult: result }, false);
+    }
+    wbState.notify('success', '已在原会话生成白话解释（未新建节点，未写入 .phytory/）。');
+    return { status: 'direct-wait-what' };
+  }
+
+  // `/handoff`: requires bound & initialized workspace (`.phytory/runtime/handoffs/`).
+  if (directCmd?.command === 'handoff') {
+    const parentId = draft?.branchParentNodeId ?? draft?.sourceNodeIds[0] ?? null;
+    const targetNode = (parentId ? wbState.nodes.find((n) => n.id === parentId) : null)
+      ?? wbState.nodes.find((n) => n.id === nodeId);
+    const created = await createHandoffPacketApi({
+      workspaceId: effectiveWsId ?? null,
+      sourceNodeId: targetNode?.id ?? nodeId,
+      sourceSessionId: targetNode?.data.dshSessionId ?? targetNode?.data.researchSessionId ?? null,
+      title: directCmd.arg ? `交接：${directCmd.arg.slice(0, 48)}` : `交接：${(targetNode?.data.question || '当前会话').slice(0, 48)}`,
+      summary: directCmd.arg || targetNode?.data.response?.slice(0, 600) || '跨会话便携交接包',
+      currentState: [targetNode?.data.summary || '已完成当前阶段讨论'],
+      nextSteps: ['在干净 Fresh 窗口依据上下文指针继续推进'],
+      pointers: [
+        ...(targetNode ? [{ label: '来源节点', ref: targetNode.id, kind: 'node' as const }] : []),
+        ...(effectiveWsId ? [{ label: '工作区百科索引', ref: '.phytory/wiki/index.md', kind: 'wiki' as const }] : []),
+      ],
+      suggestedSkills: [{ skill: 'ask-phytory', reason: '进入干净窗口后按上下文路由下一步' }],
+    });
+    if (parentId && targetNode && targetNode.id === parentId) {
+      wbState.updateNodeData(parentId, { handoffPacket: created.packet, handoffMarkdown: created.markdown }, false);
+      wbState.deleteNodes([nodeId]);
+    } else {
+      wbState.updateNodeData(nodeId, { handoffPacket: created.packet, handoffMarkdown: created.markdown }, false);
+    }
+    wbState.notify('success', `已生成脱敏便携交接包（${created.relativePath ?? created.exportPath}）。`);
+    return { status: 'direct-handoff' };
+  }
+
+  if (forceOutputCitation) {
+    setDraftContextPassMode(nodeId, 'output-citation');
+  }
+
+  const submitResult = await submitInlineCanvasDraft(nodeId, {
+    text,
+    preset,
+    model,
+  });
+  return { status: 'dispatched', submitResult };
 }

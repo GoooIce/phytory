@@ -1,5 +1,6 @@
 import { oneLineQuestionAnchor } from './execution-context.ts';
 import {
+  isCompletedThoughtNode,
   isContentKind,
   resolveEdgeContextPassMode,
   type WorkbenchEdge,
@@ -99,8 +100,8 @@ function liveFileVersionForNode(
 }
 
 /**
- * Resolve the latest non-archived Comparative Replay descendant for `upstreamId`,
- * traversing `replayOf` chains safely without cycles.
+ * Resolve the latest completed, non-archived, non-rejected Comparative Replay descendant
+ * for `upstreamId`, traversing `replayOf` chains safely without cycles.
  */
 export function resolveLatestReplayReplacement(
   upstreamId: string,
@@ -124,7 +125,11 @@ export function resolveLatestReplayReplacement(
     const children = byReplayOf.get(current.id) ?? [];
     for (const child of children) {
       const nextDepth = current.depth + 1;
-      if (!child.node.data.archived) {
+      if (
+        isCompletedThoughtNode(child.node)
+        && !child.node.data.archived
+        && !child.node.data.rejectedExploration
+      ) {
         const candidateStamp = nonEmpty(child.node.data.modifiedAt) ?? nonEmpty(child.node.data.createdAt) ?? '';
         const bestStamp = best
           ? (nonEmpty(best.node.data.modifiedAt) ?? nonEmpty(best.node.data.createdAt) ?? '')

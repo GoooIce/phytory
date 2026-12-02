@@ -409,3 +409,134 @@ test('output-citation fan-in with zero tools persists empty receipt, syncDshTurn
   const blockedNode = useWorkbench.getState().nodes.find(n => n.id === blockedId)!;
   assert.equal(blockedNode.data.turnProvenance, undefined);
 });
+
+test('sendDshTurn with resumeSessionId preserves frozen turnProvenance, shortCodeIndex, and existing edge contextPassMode on output-citation fan-in and file-wired turns', async t => {
+  const resumeLog = [
+    { type: 'session', id: 'sess-err-fanin', cwd: '/repo/lab' },
+    { type: 'turn/start', seq: 1, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, data: { id: 'm1', source: { kind: 'user', rpcId: 'rpc-orig-failed' }, content: '初始提问' } },
+    { type: 'turn/end', seq: 3, data: { turn: 1, reason: { kind: 'error', message: 'rate_limit' } } },
+    { type: 'turn/start', seq: 4, data: { turn: 2 } },
+    { type: 'user/message', seq: 5, data: { id: 'm2', source: { kind: 'user', rpcId: 'rpc-resume-ok' }, content: '继续' } },
+    { type: 'tool/call', seq: 6, data: { callId: 'c-res-read', name: 'read', arguments: JSON.stringify({ file_path: 'docs/assay.pdf' }) } },
+    { type: 'tool/result', seq: 7, data: { message: { source: { kind: 'tool', callId: 'c-res-read' }, isError: false, content: [{ type: 'text', text: '1: ok' }] } } },
+    { type: 'assistant/message', seq: 8, data: { message: { id: 'a2', content: '接续完成，引用 [N1]、[N2] 和 [S1]。' } } },
+    { type: 'turn/end', seq: 9, data: { turn: 2, reason: { kind: 'completed' } } },
+  ].map(ev => JSON.stringify(ev)).join('\n');
+
+  installHostEnv(t, {
+    logBySession: { 'sess-err-fanin': resumeLog },
+    submitRpcId: 'rpc-resume-ok',
+  });
+
+  const frozenProvenance = {
+    version: 1 as const,
+    capturedAt: '2026-12-02T06:00:00.000Z',
+    strategyKind: 'create' as const,
+    nodes: [
+      { nodeId: 'src-a', passMode: 'output-citation' as const, title: '来源 A', kind: 'thought' as const, shortCode: 'N1' },
+      { nodeId: 'src-b', passMode: 'output-citation' as const, title: '来源 B', kind: 'thought' as const, shortCode: 'N2' },
+      { nodeId: 'doc-1', passMode: 'output-citation' as const, title: 'assay.pdf', kind: 'file' as const, fileVersion: 'sha-assay-v1', shortCode: 'S1' },
+    ],
+    materials: [
+      {
+        kind: 'file-ref' as const,
+        nodeId: 'doc-1',
+        name: 'assay.pdf',
+        mention: '@docs/assay.pdf',
+        summary: 'PDF (8 pages)',
+        resolvedPath: 'docs/assay.pdf',
+        pathStatus: 'matched' as const,
+        isDirectory: false,
+        selectedColumns: [],
+        materialKind: 'pdf' as const,
+        pageCount: 8,
+        version: 'sha-assay-v1',
+      },
+    ],
+    inlineWorkspaceMentions: [
+      { path: 'data/raw.csv', isDirectory: false, shortCode: 'M1' },
+    ],
+    shortCodeIndex: [
+      { code: 'N1', kind: 'node' as const, nodeId: 'src-a', label: '来源 A' },
+      { code: 'N2', kind: 'node' as const, nodeId: 'src-b', label: '来源 B' },
+      { code: 'S1', kind: 'source' as const, nodeId: 'doc-1', label: 'assay.pdf', workspacePath: 'docs/assay.pdf', bounds: { pageCount: 8 }, fileVersion: 'sha-assay-v1', sourceKind: 'pdf' as const },
+      { code: 'M1', kind: 'mention' as const, label: 'data/raw.csv', workspacePath: 'data/raw.csv' },
+    ],
+  };
+
+  const projectId = await createWorkbenchProject('Resume Provenance Guard');
+  const graph = decodeGraph({
+    nodes: [
+      { id: 'src-a', data: { kind: 'thought', question: '来源 A', response: '回答 A', dshSessionId: 'sess-src-a', dshPreset: 'standard' } },
+      { id: 'src-b', data: { kind: 'thought', question: '来源 B', response: '回答 B', dshSessionId: 'sess-src-b', dshPreset: 'standard' } },
+      { id: 'doc-1', data: { kind: 'file', question: 'assay.pdf', workspacePath: 'docs/assay.pdf', sourceOrigin: 'workspace-ref', workspacePathStatus: 'matched', fileVersion: 'sha-assay-v1' } },
+      {
+        id: 'n-errored-fanin',
+        data: {
+          kind: 'thought',
+          question: '综合比较来源 A、来源 B 与 @data/raw.csv',
+          response: '',
+          dshSessionId: 'sess-err-fanin',
+          dshPreset: 'standard',
+          dshTurnState: 'error',
+          dshTurnError: 'rate_limit',
+          turnProvenance: frozenProvenance,
+        },
+      },
+    ],
+    edges: [
+      // Even without isCrossLink: true, an output-citation edge (and any existing edge on resume) MUST NOT be rewritten to session-carry
+      { id: 'e-src-a', source: 'src-a', target: 'n-errored-fanin', data: { contextOrder: 0, contextPassMode: 'output-citation' } },
+      { id: 'e-src-b', source: 'src-b', target: 'n-errored-fanin', data: { contextOrder: 1, contextPassMode: 'output-citation' } },
+      { id: 'e-doc-1', source: 'doc-1', target: 'n-errored-fanin', data: { contextOrder: 2, contextPassMode: 'output-citation' } },
+    ],
+  })!;
+  await saveWorkbenchGraph({ source: 'project', projectId, projectName: 'Resume Provenance Guard', ...graph }, graph);
+  useWorkbench.setState({
+    ready: true,
+    source: 'project',
+    projectId,
+    projectName: 'Resume Provenance Guard',
+    readOnly: false,
+    presentation: false,
+    switchingProject: false,
+    projectRecovery: null,
+    nodes: graph.nodes,
+    edges: graph.edges,
+    history: emptyHistory(),
+    revision: 0,
+  });
+
+  await sendDshTurn(
+    'n-errored-fanin',
+    '请基于当前会话已完成的工具调用与中间结果直接继续并给出完整结论。',
+    {
+      preset: 'standard',
+      resumeSessionId: 'sess-err-fanin',
+      preserveQuestion: true,
+    },
+  );
+  await waitForTurnState('n-errored-fanin', 'completed');
+
+  const reloaded = await loadProjectById(projectId);
+  assert.equal(reloaded.error, null);
+  const resumedNode = reloaded.graph.nodes.find(n => n.id === 'n-errored-fanin')!;
+  assert.equal(resumedNode.data.question, '综合比较来源 A、来源 B 与 @data/raw.csv');
+  assert.deepEqual(resumedNode.data.turnProvenance, frozenProvenance);
+  assert.equal((resumedNode.data.turnProvenance as { carryParentNodeId?: string } | undefined)?.carryParentNodeId, undefined);
+  assert.equal(resumedNode.data.turnProvenance?.strategyKind, 'create');
+
+  // Every incoming edge keeps its original contextPassMode ('output-citation')
+  const edgeA = reloaded.graph.edges.find(e => e.id === 'e-src-a')!;
+  const edgeB = reloaded.graph.edges.find(e => e.id === 'e-src-b')!;
+  const edgeDoc = reloaded.graph.edges.find(e => e.id === 'e-doc-1')!;
+  assert.equal(edgeA.data.contextPassMode, 'output-citation');
+  assert.equal(edgeB.data.contextPassMode, 'output-citation');
+  assert.equal(edgeDoc.data.contextPassMode, 'output-citation');
+
+  // Tool-read receipt from the resumed completed turn is persisted
+  assert.ok(resumedNode.data.toolReadReceipt);
+  assert.equal(resumedNode.data.toolReadReceipt.entries.length, 1);
+  assert.equal(resumedNode.data.toolReadReceipt.entries[0].path, 'docs/assay.pdf');
+});

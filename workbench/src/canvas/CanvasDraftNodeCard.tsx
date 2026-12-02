@@ -14,7 +14,7 @@ import { WaitWhatInlineBox } from './WaitWhatInlineBox.tsx';
 import { HandoffPanel } from './HandoffPanel.tsx';
 import { FrozenTableCitationsView, ResearchSubmissionSnapshotView } from './ResearchSubmissionSnapshot.tsx';
 import { isInlineThoughtDraft } from '../lib/canvas-branch-references.ts';
-import { inspectCanvasDraft } from '../lib/canvas-drafts.ts';
+import { inspectCanvasDraft, resolveDraftPassModeState } from '../lib/canvas-drafts.ts';
 import {
   getAvailableDshModelCatalog,
   getFallbackDshPresets,
@@ -34,7 +34,6 @@ import type { DshPresetOption, HostModelCatalog } from '../lib/host-bridge.ts';
 import { toCanvasModelId } from '../lib/dsh-model-id.ts';
 import { useDomainDraftForms, useDomainExtensions } from '../lib/domain-extensions.ts';
 import { summarizeMaterialContext } from '../lib/materials/context-summary.ts';
-import { isContentKind } from '../lib/model.ts';
 import type { ResearchSubmissionSnapshot } from '../lib/research-submission.ts';
 import { useZoomTier } from '../lib/use-zoom-tier.ts';
 import { OverviewCardShell } from './nodes/OverviewCardShell.tsx';
@@ -228,15 +227,9 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
         snapshot: sendSnapshot?.version === 1 ? sendSnapshot.materials : undefined,
       })
     : null;
-  const isPeerFanIn = draft.intent === 'fan-in' && !draft.branchParentNodeId;
-  const parentId = isPeerFanIn ? undefined : (draft.branchParentNodeId ?? draft.sourceNodeIds[0]);
-  const parentNode = parentId ? nodes.find(item => item.id === parentId) : undefined;
-  const parentCarryableThought = Boolean(parentNode && !isContentKind(parentNode.data.kind) && !parentNode.data.researchExcerpt);
-  const effectivePassMode = draft.sourceNodeIds.length === 0
-    ? undefined
-    : (!parentCarryableThought ? 'output-citation' as const : (draft.contextPassMode ?? 'session-carry' as const));
+  const { primaryParentId: parentId, effectivePassMode } = resolveDraftPassModeState(draft, nodes);
   const hasHistory = effectivePassMode === 'session-carry';
-  const nextSourceIds = hasHistory
+  const nextSourceIds = hasHistory && parentId
     ? draft.sourceNodeIds.filter(sourceId => sourceId !== parentId)
     : draft.sourceNodeIds;
   const nextSummary = !sent && !inlineDraft

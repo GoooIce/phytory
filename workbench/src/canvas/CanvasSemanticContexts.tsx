@@ -1,10 +1,11 @@
-import { createContext, useContext, useMemo, type ReactNode } from 'react';
+import { createContext, useContext, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import {
   resolveSemanticEdgeRole,
   resolveSemanticNodeRole,
   type SemanticLineagePath,
   type SemanticLineageRole,
 } from '../lib/lineage-path.ts';
+import type { WorkbenchEdge, WorkbenchNode } from '../lib/model.ts';
 import {
   computeNodePremiseDrift,
   type NodePremiseDriftReport,
@@ -13,6 +14,41 @@ import { useWorkbench } from '../store.ts';
 
 const SemanticLineageContext = createContext<SemanticLineagePath | null>(null);
 const PremiseDriftContext = createContext<ReadonlyMap<string, NodePremiseDriftReport> | null>(null);
+
+interface FallbackGraphSnapshot {
+  nodes: readonly WorkbenchNode[];
+  edges: readonly WorkbenchEdge[];
+}
+
+const NOOP_SUBSCRIBE = () => () => {};
+const getProvidedSentinel = (): FallbackGraphSnapshot | null => null;
+
+let fallbackGraphSnapshot: FallbackGraphSnapshot | null = null;
+
+function subscribeFallbackGraph(onStoreChange: () => void): () => void {
+  return useWorkbench.subscribe((state) => {
+    if (
+      !fallbackGraphSnapshot
+      || fallbackGraphSnapshot.nodes !== state.nodes
+      || fallbackGraphSnapshot.edges !== state.edges
+    ) {
+      fallbackGraphSnapshot = { nodes: state.nodes, edges: state.edges };
+      onStoreChange();
+    }
+  });
+}
+
+function getFallbackGraphSnapshot(): FallbackGraphSnapshot {
+  const { nodes, edges } = useWorkbench.getState();
+  if (
+    !fallbackGraphSnapshot
+    || fallbackGraphSnapshot.nodes !== nodes
+    || fallbackGraphSnapshot.edges !== edges
+  ) {
+    fallbackGraphSnapshot = { nodes, edges };
+  }
+  return fallbackGraphSnapshot;
+}
 
 export function CanvasSemanticContextsProvider({
   semanticLineage,
@@ -64,12 +100,18 @@ export function useEdgeLineageState(edgeId: string): {
 
 export function useNodePremiseDrift(nodeId: string): NodePremiseDriftReport {
   const map = useContext(PremiseDriftContext);
-  const nodes = useWorkbench((state) => state.nodes);
-  const edges = useWorkbench((state) => state.edges);
+  const fallbackGraph = useSyncExternalStore(
+    map !== null ? NOOP_SUBSCRIBE : subscribeFallbackGraph,
+    map !== null ? getProvidedSentinel : getFallbackGraphSnapshot,
+    map !== null ? getProvidedSentinel : getFallbackGraphSnapshot,
+  );
   return useMemo(() => {
-    if (map) {
+    if (map !== null) {
       return map.get(nodeId) ?? { nodeId, drifted: false, sources: [] };
     }
-    return computeNodePremiseDrift(nodeId, nodes, edges);
-  }, [map, nodeId, nodes, edges]);
+    if (!fallbackGraph) {
+      return { nodeId, drifted: false, sources: [] };
+    }
+    return computeNodePremiseDrift(nodeId, fallbackGraph.nodes, fallbackGraph.edges);
+  }, [map, nodeId, fallbackGraph]);
 }

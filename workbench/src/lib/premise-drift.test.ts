@@ -3,7 +3,11 @@ import { dirname } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { decodeGraph, type WorkbenchNode } from './model.ts';
-import { computeNodePremiseDrift, computePremiseDriftMap } from './premise-drift.ts';
+import {
+  computeNodePremiseDrift,
+  computePremiseDriftMap,
+  resolveLatestReplayReplacement,
+} from './premise-drift.ts';
 import { loadTsxHarness } from './test-tsx-ssr.ts';
 
 const LIB_DIR = dirname(fileURLToPath(import.meta.url));
@@ -363,7 +367,7 @@ test('ThoughtNodeCard, CanvasRightDrawer, and ThoughtEdgeView render Premise Dri
     contents: `
       import React from 'react';
       import { renderToStaticMarkup } from 'react-dom/server';
-      import { ReactFlowProvider } from '@xyflow/react';
+      import { ReactFlowProvider, useStoreApi } from '@xyflow/react';
       import { useWorkbench } from '../store.ts';
       import { decodeGraph } from './model.ts';
       import { emptyHistory } from './history.ts';
@@ -490,7 +494,13 @@ test('ThoughtNodeCard, CanvasRightDrawer, and ThoughtEdgeView render Premise Dri
           ),
         );
 
-        useWorkbench.setState({ viewport: { x: 0, y: 0, zoom: 0.4 } });
+        function SeedZoom({ zoom, children }: { zoom: number; children: React.ReactNode }) {
+          const store = useStoreApi();
+          store.getState().transform[2] = zoom;
+          return React.createElement(React.Fragment, null, children);
+        }
+
+        useWorkbench.setState({ viewport: { x: 0, y: 0, zoom: 0.4 }, zoomTier: 'overview' });
         const overviewDriftedHtml = renderToStaticMarkup(
           React.createElement(
             CanvasSemanticContextsProvider,
@@ -498,12 +508,16 @@ test('ThoughtNodeCard, CanvasRightDrawer, and ThoughtEdgeView render Premise Dri
             React.createElement(
               ReactFlowProvider,
               null,
-              React.createElement(ThoughtNodeCard, { id: 'focal-b', data: focalNode.data, selected: false }),
+              React.createElement(
+                SeedZoom,
+                { zoom: 0.4 },
+                React.createElement(ThoughtNodeCard, { id: 'focal-b', data: focalNode.data, selected: false }),
+              ),
             ),
           ),
         );
 
-        useWorkbench.setState({ viewport: { x: 0, y: 0, zoom: 1 } });
+        useWorkbench.setState({ viewport: { x: 0, y: 0, zoom: 1 }, zoomTier: 'work' });
         const cleanWorkHtml = renderToStaticMarkup(
           React.createElement(
             CanvasSemanticContextsProvider,
@@ -601,6 +615,12 @@ test('ThoughtNodeCard, CanvasRightDrawer, and ThoughtEdgeView render Premise Dri
     assert.ok(res.workDriftedHtml.includes('data-premise-drift-count="2"'));
     assert.ok(res.workDriftedHtml.includes('data-lineage-focal="true"'));
     assert.ok(res.overviewDriftedHtml.includes('data-premise-drift-pill="focal-b"'));
+    assert.match(
+      res.overviewDriftedHtml,
+      /<button[^>]*type="button"[^>]*class="[^"]*wb-premise-drift-dot[^"]*nodrag[^"]*"[^>]*data-premise-drift-pill="focal-b"/,
+      'overview-tier premise drift indicator must be an interactive accessible <button type="button">',
+    );
+    assert.match(res.overviewDriftedHtml, /aria-label="前提漂移：2 项上游变更，点击查看详情"/);
     assert.equal(res.cleanWorkHtml.includes('data-premise-drift-pill'), false);
     assert.ok(res.cleanWorkHtml.includes('data-lineage-role="session-carry"'));
 
@@ -617,6 +637,270 @@ test('ThoughtNodeCard, CanvasRightDrawer, and ThoughtEdgeView render Premise Dri
 
     assert.ok(res.rerunReplayId.startsWith('replay-'));
     assert.equal(res.rerunParentId, 'up-a-replay');
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test('resolveLatestReplayReplacement and upstream-replayed drift ignore unsent drafts, errored/cancelled replays, and rejected replays', async () => {
+  const { useWorkbench } = await import('../store.ts');
+  const { emptyHistory } = await import('./history.ts');
+  const { openComparativeReplayDraft } = await import('./comparative-replay.ts');
+
+  const upBase = buildThought('up-base', {
+    question: '基线上游',
+    response: '基线结论',
+    dshSessionId: 'sess-up-base',
+  });
+  const replayDraft = buildThought('replay-draft', {
+    question: '未发送重跑草稿',
+    response: '',
+    dshTurnState: 'draft',
+    replayOf: 'up-base',
+    modifiedAt: '2026-12-02T09:00:00Z',
+  });
+  const replayError = buildThought('replay-error', {
+    question: '报错的重跑',
+    response: '',
+    dshTurnState: 'error',
+    dshTurnError: 'HTTP 500',
+    replayOf: 'up-base',
+    modifiedAt: '2026-12-02T09:05:00Z',
+  });
+  const replayCancelled = buildThought('replay-cancelled', {
+    question: '已取消的重跑',
+    response: '',
+    dshTurnState: 'cancelled',
+    replayOf: 'up-base',
+    modifiedAt: '2026-12-02T09:10:00Z',
+  });
+  const replayRejected = buildThought('replay-rejected', {
+    question: '被探索否定的完成重跑',
+    response: '错误模型设定',
+    dshTurnState: 'completed',
+    replayOf: 'up-base',
+    rejectedExploration: { rejectedAt: '2026-12-02T09:15:00Z', reason: '排雷放弃' },
+    modifiedAt: '2026-12-02T09:15:00Z',
+  });
+  const child = buildThought('child-node', {
+    question: '下游结论',
+    response: '基于基线推导',
+    dshSessionId: 'sess-child',
+  });
+
+  // 1) With ONLY draft, error, cancelled, and rejected replays -> NO replacement and NO upstream-replayed drift
+  const graphNoValid = decodeGraph({
+    nodes: [upBase, replayDraft, replayError, replayCancelled, replayRejected, child],
+    edges: [
+      { id: 'e-base-child', source: 'up-base', target: 'child-node', data: { contextOrder: 0, contextPassMode: 'session-carry' } },
+    ],
+  })!;
+
+  assert.equal(resolveLatestReplayReplacement('up-base', graphNoValid.nodes), undefined);
+  const reportNoValid = computeNodePremiseDrift('child-node', graphNoValid.nodes, graphNoValid.edges);
+  assert.equal(reportNoValid.drifted, false);
+  assert.equal(reportNoValid.sources.some(s => s.reasonCode === 'upstream-replayed'), false);
+
+  // openComparativeReplayDraft({ useLatestPremises: true }) MUST keep up-base (never wire to draft/error/rejected!)
+  useWorkbench.setState({
+    ready: true,
+    projectId: 'proj-replay-filter',
+    source: 'project',
+    readOnly: false,
+    presentation: false,
+    switchingProject: false,
+    nodes: graphNoValid.nodes,
+    edges: graphNoValid.edges,
+    history: emptyHistory(),
+    dirty: false,
+    revision: 1,
+  });
+  const rerunNoValidId = openComparativeReplayDraft('child-node', { useLatestPremises: true });
+  const rerunNoValid = useWorkbench.getState().nodes.find(n => n.id === rerunNoValidId)!;
+  assert.deepEqual(rerunNoValid.data.questionDraft?.sourceNodeIds, ['up-base']);
+
+  // 2) Add an earlier valid completed non-archived non-rejected replay -> MUST select r-valid despite newer draft/rejected!
+  const replayValid = buildThought('replay-valid', {
+    question: '有效完成重跑',
+    response: '新有效结论',
+    dshTurnState: 'completed',
+    dshSessionId: 'sess-replay-valid',
+    replayOf: 'up-base',
+    modifiedAt: '2026-12-02T08:00:00Z',
+  });
+  const replayChildDraft = buildThought('replay-valid-draft-child', {
+    question: '基于有效重跑派生的未发送草稿',
+    response: '',
+    dshTurnState: 'draft',
+    replayOf: 'replay-valid',
+    modifiedAt: '2026-12-02T10:00:00Z',
+  });
+  const graphWithValid = decodeGraph({
+    nodes: [upBase, replayValid, replayChildDraft, replayDraft, replayError, replayCancelled, replayRejected, child],
+    edges: [
+      { id: 'e-base-child', source: 'up-base', target: 'child-node', data: { contextOrder: 0, contextPassMode: 'session-carry' } },
+    ],
+  })!;
+
+  assert.equal(resolveLatestReplayReplacement('up-base', graphWithValid.nodes), 'replay-valid');
+  const reportWithValid = computeNodePremiseDrift('child-node', graphWithValid.nodes, graphWithValid.edges);
+  assert.equal(reportWithValid.drifted, true);
+  assert.equal(reportWithValid.sources[0].reasonCode, 'upstream-replayed');
+  assert.equal(reportWithValid.sources[0].replacementNodeId, 'replay-valid');
+
+  useWorkbench.setState({ nodes: graphWithValid.nodes, edges: graphWithValid.edges });
+  const rerunWithValidId = openComparativeReplayDraft('child-node', { useLatestPremises: true });
+  const rerunWithValid = useWorkbench.getState().nodes.find(n => n.id === rerunWithValidId)!;
+  assert.deepEqual(rerunWithValid.data.questionDraft?.sourceNodeIds, ['replay-valid']);
+});
+
+test('useNodePremiseDrift avoids store subscriptions when PremiseDriftContext provides map and draft-selection highlight renders semantic carry vs cited roles', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const semanticCtxSrc = readFileSync(resolve(LIB_DIR, '../canvas/CanvasSemanticContexts.tsx'), 'utf8');
+  // Must not unconditionally subscribe to state.nodes / state.edges inside useNodePremiseDrift
+  assert.equal(semanticCtxSrc.includes('useWorkbench((state) => state.nodes)'), false);
+  assert.equal(semanticCtxSrc.includes('useWorkbench((state) => state.edges)'), false);
+
+  const canvasRouteSrc = readFileSync(resolve(LIB_DIR, '../canvas/CanvasRoute.tsx'), 'utf8');
+  assert.ok(
+    canvasRouteSrc.includes('draftContextHighlightToSemanticLineage'),
+    'CanvasRoute must wire draft-selection highlight semantic roles into CanvasSemanticContextsProvider and edge/node highlighting',
+  );
+
+  const harness = await loadTsxHarness<{
+    runDraftHighlightUiChecks: () => {
+      carryNodeHtml: string;
+      citedNodeHtml: string;
+      carryEdgeHtml: string;
+      citedEdgeHtml: string;
+      fallbackDrifted: boolean;
+    };
+  }>({
+    resolveDir: LIB_DIR,
+    sourcefile: 'draft-highlight-roles-harness.tsx',
+    contents: `
+      import React from 'react';
+      import { renderToStaticMarkup } from 'react-dom/server';
+      import { ReactFlowProvider, useStoreApi } from '@xyflow/react';
+      import { useWorkbench } from '../store.ts';
+      import { decodeGraph } from './model.ts';
+      import { emptyHistory } from './history.ts';
+      import {
+        collectDraftContextHighlight,
+        draftContextHighlightToSemanticLineage,
+      } from './lineage-path.ts';
+      import { computePremiseDriftMap } from './premise-drift.ts';
+      import { CanvasSemanticContextsProvider, useNodePremiseDrift } from '../canvas/CanvasSemanticContexts.tsx';
+      import { ThoughtNodeCard } from '../canvas/nodes/ThoughtNodeCard.tsx';
+      import { ThoughtEdgeView } from '../canvas/ThoughtEdgeView.tsx';
+
+      function DriftProbe({ nodeId }: { nodeId: string }) {
+        const report = useNodePremiseDrift(nodeId);
+        return React.createElement('span', { 'data-probe-drifted': report.drifted ? 'true' : 'false' });
+      }
+
+      export function runDraftHighlightUiChecks() {
+        const graph = decodeGraph({
+          nodes: [
+            { id: 'p0', position: { x: 0, y: 0 }, data: { kind: 'thought', question: '延续父节点', response: '父回答', dshTurnState: 'completed', archived: true } },
+            { id: 'c1', position: { x: 0, y: 180 }, data: { kind: 'thought', question: '输出引用节点', response: '引用回答', dshTurnState: 'completed' } },
+            {
+              id: 'draft-1',
+              position: { x: 300, y: 80 },
+              data: {
+                kind: 'thought',
+                question: '草稿问题',
+                dshTurnState: 'draft',
+                questionDraft: {
+                  version: 1,
+                  requestId: 'draft-1',
+                  projectId: 'proj-hl',
+                  composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
+                  question: '草稿问题',
+                  intent: 'branch',
+                  sourceNodeIds: ['p0', 'c1'],
+                  branchParentNodeId: 'p0',
+                  contextPassMode: 'session-carry',
+                  sourceSnapshots: [],
+                  contextText: '',
+                  createdAt: '2026-12-02T00:00:00Z',
+                  updatedAt: '2026-12-02T00:00:00Z',
+                },
+              },
+            },
+          ],
+          edges: [
+            { id: 'e-carry', source: 'p0', target: 'draft-1', data: { contextOrder: 0, contextPassMode: 'session-carry' } },
+            { id: 'e-cited', source: 'c1', target: 'draft-1', data: { contextOrder: 1, contextPassMode: 'output-citation' } },
+          ],
+        })!;
+
+        useWorkbench.setState({
+          ready: true,
+          projectId: 'proj-hl',
+          source: 'project',
+          readOnly: false,
+          nodes: graph.nodes,
+          edges: graph.edges,
+          history: emptyHistory(),
+          viewport: { x: 0, y: 0, zoom: 1 },
+        });
+
+        const draftNode = graph.nodes.find(n => n.id === 'draft-1')!;
+        const p0 = graph.nodes.find(n => n.id === 'p0')!;
+        const c1 = graph.nodes.find(n => n.id === 'c1')!;
+        const highlight = collectDraftContextHighlight(draftNode, graph.nodes, graph.edges)!;
+        const semanticLineage = draftContextHighlightToSemanticLineage(highlight);
+        const driftMap = computePremiseDriftMap(graph.nodes, graph.edges);
+
+        const carryNodeHtml = renderToStaticMarkup(
+          React.createElement(
+            CanvasSemanticContextsProvider,
+            { semanticLineage, premiseDriftMap: driftMap },
+            React.createElement(ReactFlowProvider, null, React.createElement(ThoughtNodeCard, { id: 'p0', data: p0.data, selected: false })),
+          ),
+        );
+        const citedNodeHtml = renderToStaticMarkup(
+          React.createElement(
+            CanvasSemanticContextsProvider,
+            { semanticLineage, premiseDriftMap: driftMap },
+            React.createElement(ReactFlowProvider, null, React.createElement(ThoughtNodeCard, { id: 'c1', data: c1.data, selected: false })),
+          ),
+        );
+        const renderEdge = (edgeId: string, source: string, target: string, data: Record<string, unknown>) => renderToStaticMarkup(
+          React.createElement(
+            CanvasSemanticContextsProvider,
+            { semanticLineage, premiseDriftMap: driftMap },
+            React.createElement(
+              ReactFlowProvider,
+              null,
+              React.createElement('svg', null, React.createElement(ThoughtEdgeView, {
+                id: edgeId, source, target, sourceX: 0, sourceY: 0, targetX: 200, targetY: 0,
+                sourcePosition: 'right' as never, targetPosition: 'left' as never, data: data as never,
+              } as never)),
+            ),
+          ),
+        );
+        const carryEdgeHtml = renderEdge('e-carry', 'p0', 'draft-1', { contextPassMode: 'session-carry' });
+        const citedEdgeHtml = renderEdge('e-cited', 'c1', 'draft-1', { contextPassMode: 'output-citation' });
+
+        // Fallback without provider still computes accurate drift report
+        const probeHtml = renderToStaticMarkup(React.createElement(DriftProbe, { nodeId: 'draft-1' }));
+        const fallbackDrifted = probeHtml.includes('data-probe-drifted="true"');
+
+        return { carryNodeHtml, citedNodeHtml, carryEdgeHtml, citedEdgeHtml, fallbackDrifted };
+      }
+    `,
+  });
+
+  try {
+    const res = harness.exports.runDraftHighlightUiChecks();
+    assert.ok(res.carryNodeHtml.includes('data-lineage-role="session-carry"'));
+    assert.ok(res.citedNodeHtml.includes('data-lineage-role="cited-input"'));
+    assert.ok(res.carryEdgeHtml.includes('data-lineage-role="session-carry"'));
+    assert.ok(res.citedEdgeHtml.includes('data-lineage-role="cited-input"'));
+    assert.equal(res.fallbackDrifted, true);
   } finally {
     await harness.dispose();
   }

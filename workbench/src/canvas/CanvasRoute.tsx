@@ -22,8 +22,10 @@ import { decodeGraph, edgeKind, isContentKind, resolveEdgeContextPassMode, type 
 import {
   collectDraftContextHighlight,
   collectSemanticLineagePath,
+  draftContextHighlightToSemanticLineage,
   resolveSemanticEdgeRole,
   resolveSemanticNodeRole,
+  type SemanticLineagePath,
   type SemanticLineageRole,
 } from '../lib/lineage-path.ts';
 import { computePremiseDriftMap } from '../lib/premise-drift.ts';
@@ -677,6 +679,13 @@ function CanvasSurface() {
     () => collectDraftContextHighlight(selectedNode, nodes, edges),
     [selectedNode, nodes, edges],
   );
+  const effectiveSemanticLineage = useMemo<SemanticLineagePath | null>(() => {
+    if (lineage !== null) return lineage;
+    if (activeContextHighlight !== null) {
+      return draftContextHighlightToSemanticLineage(activeContextHighlight);
+    }
+    return null;
+  }, [lineage, activeContextHighlight]);
   const premiseDriftMap = useMemo(
     () => computePremiseDriftMap(nodes, edges),
     [nodes, edges],
@@ -887,16 +896,15 @@ function CanvasSurface() {
       .map(node => {
         const previous = rendered.get(node.id);
         const measured = previous?.data === node.data ? previous.measured : undefined;
-        const faded = (lineage !== null && !lineage.nodeIds.has(node.id))
-          || (activeContextHighlight !== null && !activeContextHighlight.nodeIds.has(node.id));
+        const faded = effectiveSemanticLineage !== null && !effectiveSemanticLineage.nodeIds.has(node.id);
         const highlighted = activeContextHighlight !== null && activeContextHighlight.nodeIds.has(node.id) && node.id !== selectedNode?.id;
         const endpoint = activeWireEdge !== null && (activeWireEdge.source === node.id || activeWireEdge.target === node.id);
         const spotlightDimmed = spotlight.active && spotlight.dimmedNodeIds.has(node.id);
-        const lineageNodeRole = lineage === null
+        const lineageNodeRole = effectiveSemanticLineage === null
           ? null
-          : lineage.focalNodeId === node.id
+          : effectiveSemanticLineage.focalNodeId === node.id
             ? 'focal'
-            : resolveSemanticNodeRole(lineage, node.id);
+            : resolveSemanticNodeRole(effectiveSemanticLineage, node.id);
         const built = flowNode(node, selectedIds.includes(node.id), tier, measured, faded, endpoint, spotlightDimmed, lineageNodeRole);
         if (highlighted) {
           built.className = `${built.className ?? ''} is-context-highlighted`;
@@ -928,7 +936,7 @@ function CanvasSurface() {
       });
     }
     return base;
-  }, [flowStore, nodes, selectedIds, tier, lineage, activeWireEdge, foldInfo, activeContextHighlight, selectedNode, spotlight]);
+  }, [flowStore, nodes, selectedIds, tier, effectiveSemanticLineage, activeWireEdge, foldInfo, activeContextHighlight, selectedNode, spotlight]);
   useEffect(() => {
     if (tier === 'work' && expandedFoldIds.size > 0) {
       setExpandedFoldIds(new Set());
@@ -947,8 +955,8 @@ function CanvasSurface() {
       const mappedSource = foldInfo.hiddenToFold.get(edge.source) ?? edge.source;
       const mappedTarget = foldInfo.hiddenToFold.get(edge.target) ?? edge.target;
       if (mappedSource === mappedTarget) continue;
-      const lineageState = lineage === null ? 'none' : lineage.edgeIds.has(edge.id) ? 'active' : 'muted';
-      const lineageEdgeRole = lineageState === 'active' ? resolveSemanticEdgeRole(lineage, edge.id) : null;
+      const lineageState = effectiveSemanticLineage === null ? 'none' : effectiveSemanticLineage.edgeIds.has(edge.id) ? 'active' : 'muted';
+      const lineageEdgeRole = lineageState === 'active' ? resolveSemanticEdgeRole(effectiveSemanticLineage, edge.id) : null;
       const mappedEdge = mappedSource === edge.source && mappedTarget === edge.target
         ? edge
         : { ...edge, source: mappedSource, target: mappedTarget };
@@ -968,7 +976,7 @@ function CanvasSurface() {
       });
     }
     return result;
-  }, [edges, nodes, selectedEdgeId, readOnly, presentation, verificationPath, lineage, foldInfo, spotlight]);
+  }, [edges, nodes, selectedEdgeId, readOnly, presentation, verificationPath, effectiveSemanticLineage, foldInfo, spotlight]);
 
   const fitAll = useCallback(async (instance: ReactFlowInstance<WorkbenchFlowNode, WorkbenchFlowEdge>) => {
     const current = useWorkbench.getState().nodes;
@@ -1495,7 +1503,7 @@ function CanvasSurface() {
           onFanIn={!presentation ? () => launchFanInInlineNode(selectedIds) : undefined}
         />
       ) : null}
-      <CanvasSemanticContextsProvider semanticLineage={lineage} premiseDriftMap={premiseDriftMap}>
+      <CanvasSemanticContextsProvider semanticLineage={effectiveSemanticLineage} premiseDriftMap={premiseDriftMap}>
       <CanvasRelationReadingProvider owner={relationReadingOwner}>
       <div
         ref={bodyRef}

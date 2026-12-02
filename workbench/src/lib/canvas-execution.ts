@@ -26,6 +26,9 @@ import {
   inspectReferenceSourcesForSubmission,
   ReferenceSourceGateError,
 } from './materials/reference-submission-gate.ts';
+import { appendShortCodeLegendToPrompt } from './inline-citations.ts';
+import { extractToolReadReceiptFromLog } from './tool-read-receipt.ts';
+import { buildTurnProvenanceSnapshot, type DispatchableTurnStrategy } from './turn-provenance.ts';
 
 export interface CanvasExecutionView {
   execution: CanvasExecution;
@@ -148,6 +151,15 @@ async function read(job: Job) {
       let notice: BranchAnswerNotice | null = null;
       const declarations = readCanvasViewReceipts(job.log, job.execution, observed);
       const predictions = readCanvasPredictions(job.log, job.execution, observed);
+      const completedReceipt = (observed.status === 'completed' || observed.status === 'ended') && job.log
+        ? extractToolReadReceiptFromLog(job.log, {
+            sessionId: job.execution.sessionId,
+            turn,
+            requestId: job.execution.requestId,
+            turnNumber: turn.turn,
+            endSeq: turn.endSeq,
+          })
+        : undefined;
       await updateCanvasProject(job.execution.projectId, graph => {
         let next = job.execution.task?.protocol === 'investigation.v1' && job.investigation
           ? attachInvestigationArtifacts(graph, job.execution, job.investigation) : attachCanvasAnswer(graph, job.execution, observed, job.host?.liveAnswers, placeCanvasNodes);
@@ -156,7 +168,53 @@ async function read(job: Job) {
           next = attachCanvasAnswer(next, job.execution, observed, job.host?.liveAnswers, placeCanvasNodes) ?? next;
         }
         const withPredictions = attachCanvasPredictions(next ?? graph, job.execution, predictions);
-        const projected = attachCanvasViews(withPredictions, job.execution, declarations);
+        let projected = attachCanvasViews(withPredictions, job.execution, declarations);
+        if (completedReceipt) {
+          const requestAnchor = projected.nodes.find(
+            item => item.id === job.execution.nodeId
+              && item.data.canvasExecution?.attemptId === job.execution.attemptId,
+          );
+          if (requestAnchor) {
+            const answerNodeId = requestAnchor.data.answeredByNodeId;
+            const matchesCompletedReceipt = (existing: typeof completedReceipt | undefined) => (
+              existing?.sessionId === completedReceipt.sessionId
+              && existing?.turn === completedReceipt.turn
+              && JSON.stringify(existing.entries) === JSON.stringify(completedReceipt.entries)
+            );
+            let receiptChanged = false;
+            const nextNodes = projected.nodes.map(item => {
+              if (item.id === requestAnchor.id) {
+                if (matchesCompletedReceipt(item.data.toolReadReceipt)) return item;
+                receiptChanged = true;
+                return { ...item, data: { ...item.data, toolReadReceipt: completedReceipt } };
+              }
+              const isProjectedAnswer = Boolean(
+                answerNodeId
+                && item.id === answerNodeId
+                && item.data.canvasAnswer?.requestNodeId === requestAnchor.id
+                && item.data.canvasAnswer?.requestId === job.execution.requestId,
+              );
+              if (isProjectedAnswer) {
+                const needProv = Boolean(requestAnchor.data.turnProvenance && !item.data.turnProvenance);
+                const sameReceipt = matchesCompletedReceipt(item.data.toolReadReceipt);
+                if (!needProv && sameReceipt) return item;
+                receiptChanged = true;
+                return {
+                  ...item,
+                  data: {
+                    ...item.data,
+                    ...(needProv ? { turnProvenance: requestAnchor.data.turnProvenance } : {}),
+                    toolReadReceipt: completedReceipt,
+                  },
+                };
+              }
+              return item;
+            });
+            if (receiptChanged) {
+              projected = { ...projected, nodes: nextNodes };
+            }
+          }
+        }
         if (!job.completionHandled && !projectionConflict && observed.status === 'completed') {
           notice = completedBranchAnswer(projected, job.execution);
         }
@@ -292,9 +350,38 @@ export async function dispatchCanvasRequest(nodeId: string, confirmedText: strin
       delete copy.workspaceId;
       return copy;
     };
+    const updatedById = new Map(prepared.updatedNodes.map(item => [item.id, item]));
+    const snapshotNodes = state.nodes.map(item => updatedById.get(item.id) ?? item);
+    const consumedSourceIds = checked.compilation.sources.map(src => src.nodeId);
+    const allSourceIds = [...new Set([...draft.sourceNodeIds, ...consumedSourceIds])];
+    const structuredStrategy: DispatchableTurnStrategy = {
+      kind: 'create',
+      preset: draft.researchGoal ? 'research' : 'standard',
+      compileContext: allSourceIds.length > 0,
+      passMode: allSourceIds.length > 0 ? 'output-citation' : 'root',
+    };
+    const turnProvenance = buildTurnProvenanceSnapshot({
+      requestNodeId: nodeId,
+      question: draft.question,
+      strategy: structuredStrategy,
+      sourceNodeIds: allSourceIds,
+      nodes: snapshotNodes,
+      materials: prepared.snapshot.materials,
+    });
+    // In structured dispatch, compiled output-citation blocks already include each node's question
+    // under `[输出引用 <nodeId>]`; reference compiled node entries by `nodeId` in the legend so
+    // the prompt never duplicates referenced question text while keeping full labels in turnProvenance.
+    const compiledNodeIds = new Set(checked.compilation.sources.map(src => src.nodeId));
+    const promptLegendIndex = turnProvenance.shortCodeIndex?.map(entry => (
+      entry.kind === 'node' && entry.nodeId && compiledNodeIds.has(entry.nodeId)
+        ? { ...entry, label: entry.nodeId }
+        : entry
+    ));
+    const submitText = promptLegendIndex && promptLegendIndex.length > 0
+      ? appendShortCodeLegendToPrompt(prepared.text, promptLegendIndex, turnProvenance.nodes)
+      : prepared.text;
+
     if (prepared.snapshot.materials.length || prepared.snapshot.convention) {
-      const updatedById = new Map(prepared.updatedNodes.map(item => [item.id, item]));
-      const consumedSourceIds = checked.compilation.sources.map(src => src.nodeId);
       const written = await updateCanvasProject(job.execution.projectId, graph => {
         const anchor = graph.nodes.find(item => item.id === nodeId);
         if (!anchor || anchor.data.canvasExecution?.attemptId !== job.execution.attemptId) return null;
@@ -308,7 +395,15 @@ export async function dispatchCanvasRequest(nodeId: string, confirmedText: strin
           ...graph,
           nodes: graph.nodes.map(item => {
             if (item.id === nodeId) {
-              return { ...item, data: { ...item.data, researchSendSnapshot: prepared.snapshot } };
+              return {
+                ...item,
+                data: {
+                  ...item.data,
+                  researchSendSnapshot: prepared.snapshot,
+                  turnProvenance,
+                  toolReadReceipt: undefined,
+                },
+              };
             }
             const flushed = updatedById.get(item.id);
             if (flushed && flushed !== item) {
@@ -340,26 +435,36 @@ export async function dispatchCanvasRequest(nodeId: string, confirmedText: strin
             graph.edges,
             graph.nodes,
             nodeId,
-            [...new Set([...draft.sourceNodeIds, ...consumedSourceIds])],
+            allSourceIds,
             draft.contextPassMode === 'output-citation' ? undefined : (draft.branchParentNodeId ?? draft.sourceNodeIds[0]),
           ),
         };
       });
       if (!written) throw new Error('原请求不可用；引用资料未发送');
-    } else if (draft.sourceNodeIds.length > 0) {
-      const consumedSourceIds = checked.compilation.sources.map(src => src.nodeId);
-      await updateCanvasProject(job.execution.projectId, graph => ({
-        ...graph,
-        edges: markUsedReferenceEdges(
-          graph.edges,
-          graph.nodes,
-          nodeId,
-          [...new Set([...draft.sourceNodeIds, ...consumedSourceIds])],
-          draft.contextPassMode === 'output-citation' ? undefined : (draft.branchParentNodeId ?? draft.sourceNodeIds[0]),
-        ),
-      }));
+    } else {
+      await updateCanvasProject(job.execution.projectId, graph => {
+        const anchor = graph.nodes.find(item => item.id === nodeId);
+        if (!anchor || anchor.data.canvasExecution?.attemptId !== job.execution.attemptId) return null;
+        return {
+          ...graph,
+          nodes: graph.nodes.map(item => (
+            item.id === nodeId
+              ? { ...item, data: { ...item.data, turnProvenance, toolReadReceipt: undefined } }
+              : item
+          )),
+          ...(draft.sourceNodeIds.length > 0 ? {
+            edges: markUsedReferenceEdges(
+              graph.edges,
+              graph.nodes,
+              nodeId,
+              allSourceIds,
+              draft.contextPassMode === 'output-citation' ? undefined : (draft.branchParentNodeId ?? draft.sourceNodeIds[0]),
+            ),
+          } : {}),
+        };
+      });
     }
-    const result = await job.observer.submit(prepared.text, async requestId => {
+    const result = await job.observer.submit(submitText, async requestId => {
       job.execution = { ...job.execution, requestId, delivery: 'submitting',
         associationIntent: { version: 1, projectName: executionProjectName, state: 'pending' } };
       const owned = await save(job);

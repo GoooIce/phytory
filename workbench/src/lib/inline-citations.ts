@@ -12,7 +12,7 @@ import {
 } from './materials/safe-markdown.ts';
 import type { MaterialEntry, MaterialKind, SourceExcerptAnchor, SourceExcerptFormat } from './materials/types.ts';
 import { validateWorkspacePathDraft } from './materials/workspace-match.ts';
-import type { WorkbenchNode } from './model.ts';
+import { resolveEdgeContextPassMode, type WorkbenchEdge, type WorkbenchNode } from './model.ts';
 import type {
   ShortCodeEntry,
   ShortCodeStructuralBounds,
@@ -25,7 +25,11 @@ import type {
 } from './provenance-types.ts';
 import { formatSourceExcerptAnchorLabel, readSourceExcerptProvenance } from './research-excerpt.ts';
 import type { ResearchMaterialSnapshot } from './research-material-snapshot.ts';
-import { hasVerifiedFileRead, normalizeReceiptWorkspacePath } from './tool-read-receipt.ts';
+import {
+  commandEntryReferencesWorkspacePath,
+  hasVerifiedFileRead,
+  normalizeReceiptWorkspacePath,
+} from './tool-read-receipt.ts';
 
 function positiveInt(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1 ? value : undefined;
@@ -440,11 +444,80 @@ export interface ResolvedInlineCitation {
 export interface InlineCitationContext {
   provenance?: TurnProvenanceSnapshot;
   toolReadReceipt?: TurnToolReadReceipt;
+  /** Optional ancestor tool-read receipts collected along the uninterrupted `session-carry` chain (stopping at `output-citation` cuts). */
+  carriedAncestorReceipts?: readonly TurnToolReadReceipt[];
+  /** Optional ancestor frozen provenances along the uninterrupted `session-carry` chain (fallback for inherited S/E/M short codes). */
+  carriedAncestorProvenances?: readonly TurnProvenanceSnapshot[];
   /** Live canvas nodes used solely to locate mounted Reference Source cards for verified paths (never to grant verification). */
   nodes?: readonly WorkbenchNode[];
   workspaceRoot?: string | null;
   /** True while the assistant turn is still streaming and tool-read receipts have not been finalized yet. */
   isStreaming?: boolean;
+}
+
+export interface CarriedSessionAncestors {
+  receipts: TurnToolReadReceipt[];
+  provenances: TurnProvenanceSnapshot[];
+}
+
+/**
+ * Walk uninterrupted `session-carry` ancestors nearest-first from `nodeId`, strictly stopping
+ * at any `output-citation` boundary (ADR-0012 §2). Used to verify citations in carried follow-up
+ * turns while keeping each node's persisted `toolReadReceipt` strictly per-turn.
+ */
+export function collectCarriedSessionAncestors(
+  nodeId: string,
+  nodes: readonly WorkbenchNode[],
+  edges: readonly WorkbenchEdge[],
+): CarriedSessionAncestors {
+  const receipts: TurnToolReadReceipt[] = [];
+  const provenances: TurnProvenanceSnapshot[] = [];
+  if (!nodeId) return { receipts, provenances };
+
+  const byId = new Map(nodes.map(node => [node.id, node]));
+  const visited = new Set<string>([nodeId]);
+  const queue: string[] = [nodeId];
+
+  while (queue.length > 0) {
+    const currentId = queue.shift()!;
+    const incomingContextEdges = edges.filter(
+      edge => edge.target === currentId && resolveEdgeContextPassMode(edge, nodes, edges) !== null,
+    );
+
+    const nextParentIds: string[] = [];
+    if (incomingContextEdges.length > 0) {
+      for (const edge of incomingContextEdges) {
+        if (resolveEdgeContextPassMode(edge, nodes, edges) === 'session-carry') {
+          nextParentIds.push(edge.source);
+        }
+      }
+    } else {
+      const currentNode = byId.get(currentId);
+      const prov = currentNode?.data.turnProvenance;
+      if (
+        prov?.carryParentNodeId
+        && (prov.strategyKind === 'continue' || prov.strategyKind === 'fork')
+      ) {
+        nextParentIds.push(prov.carryParentNodeId);
+      }
+    }
+
+    for (const parentId of nextParentIds) {
+      if (!parentId || visited.has(parentId)) continue;
+      visited.add(parentId);
+      const parentNode = byId.get(parentId);
+      if (!parentNode) continue;
+      if (parentNode.data.toolReadReceipt) {
+        receipts.push(parentNode.data.toolReadReceipt);
+      }
+      if (parentNode.data.turnProvenance) {
+        provenances.push(parentNode.data.turnProvenance);
+      }
+      queue.push(parentId);
+    }
+  }
+
+  return { receipts, provenances };
 }
 
 export type InlineCitationSegment =
@@ -531,34 +604,51 @@ function toSourceAnchor(sub: ParsedSubAnchor): SourceExcerptAnchor {
   return { startLine: sub.start, endLine: sub.end ?? sub.start };
 }
 
-function collectMatchingFileReadEntries(
+interface MatchedReceiptReads {
+  okFileReads: ToolReadReceiptEntry[];
+  okCommandReads: ToolReadReceiptEntry[];
+  errReads: ToolReadReceiptEntry[];
+}
+
+function collectMatchingReceiptReads(
   receipt: TurnToolReadReceipt | undefined,
   candidatePaths: readonly string[],
   isDirectory: boolean,
   workspaceRoot?: string | null,
-): { okReads: ToolReadReceiptEntry[]; errReads: ToolReadReceiptEntry[] } {
-  const okReads: ToolReadReceiptEntry[] = [];
+): MatchedReceiptReads {
+  const okFileReads: ToolReadReceiptEntry[] = [];
+  const okCommandReads: ToolReadReceiptEntry[] = [];
   const errReads: ToolReadReceiptEntry[] = [];
   if (!receipt || !Array.isArray(receipt.entries) || receipt.entries.length === 0 || candidatePaths.length === 0) {
-    return { okReads, errReads };
+    return { okFileReads, okCommandReads, errReads };
   }
   const normalizedTargets = candidatePaths
     .map(p => normalizeReceiptWorkspacePath(p, workspaceRoot))
     .filter((p): p is string => Boolean(p));
-  if (normalizedTargets.length === 0) return { okReads, errReads };
+  if (normalizedTargets.length === 0) return { okFileReads, okCommandReads, errReads };
 
   for (const entry of receipt.entries) {
-    if (entry.kind !== 'file-read' || !entry.path) continue;
-    const entryPath = normalizeReceiptWorkspacePath(entry.path, workspaceRoot);
-    if (!entryPath) continue;
-    const matched = normalizedTargets.some(target => (
-      entryPath === target || (isDirectory && entryPath.startsWith(`${target}/`))
-    ));
-    if (!matched) continue;
-    if (entry.status === 'ok') okReads.push(entry);
-    else errReads.push(entry);
+    if (entry.kind === 'file-read' && entry.path) {
+      const entryPath = normalizeReceiptWorkspacePath(entry.path, workspaceRoot);
+      if (!entryPath) continue;
+      const matched = normalizedTargets.some(target => (
+        entryPath === target || (isDirectory && entryPath.startsWith(`${target}/`))
+      ));
+      if (!matched) continue;
+      if (entry.status === 'ok') okFileReads.push(entry);
+      else errReads.push(entry);
+      continue;
+    }
+    if (entry.kind === 'command' && entry.summary) {
+      const matched = normalizedTargets.some(target => (
+        commandEntryReferencesWorkspacePath(entry, target, { workspaceRoot, isDirectory })
+      ));
+      if (!matched) continue;
+      if (entry.status === 'ok') okCommandReads.push(entry);
+      else errReads.push(entry);
+    }
   }
-  return { okReads, errReads };
+  return { okFileReads, okCommandReads, errReads };
 }
 
 function validateFileAnchorAndReceipts(input: {
@@ -568,24 +658,67 @@ function validateFileAnchorAndReceipts(input: {
   sourceKind?: SourceExcerptFormat;
   subAnchor?: ParsedSubAnchor;
   inProvenance: boolean;
+  wiredMaterialSnapshot?: boolean;
   context: InlineCitationContext;
 }): { verified: true; reason: string; anchor?: SourceExcerptAnchor } | { verified: false; reason: string } {
-  const { candidatePaths, isDirectory, bounds, sourceKind, subAnchor, inProvenance, context } = input;
-  const { okReads, errReads } = collectMatchingFileReadEntries(
+  const {
+    candidatePaths,
+    isDirectory,
+    bounds,
+    sourceKind,
+    subAnchor,
+    inProvenance,
+    wiredMaterialSnapshot = false,
+    context,
+  } = input;
+
+  const current = collectMatchingReceiptReads(
     context.toolReadReceipt,
     candidatePaths,
     isDirectory,
     context.workspaceRoot,
   );
-  const verifiedReadViaHelper = candidatePaths.some(p => hasVerifiedFileRead(context.toolReadReceipt, p, context.workspaceRoot));
-  const hasOkRead = okReads.length > 0 || verifiedReadViaHelper;
+  const verifiedFileViaHelper = candidatePaths.some(p => hasVerifiedFileRead(context.toolReadReceipt, p, context.workspaceRoot));
+  const hasCurrentFileRead = current.okFileReads.length > 0 || verifiedFileViaHelper;
+  const hasCurrentCommandRead = current.okCommandReads.length > 0;
+  const hasCurrentOkRead = hasCurrentFileRead || hasCurrentCommandRead;
 
-  if (!hasOkRead) {
+  const ancestorOkFileReads: ToolReadReceiptEntry[] = [];
+  const ancestorOkCommandReads: ToolReadReceiptEntry[] = [];
+  if (Array.isArray(context.carriedAncestorReceipts)) {
+    for (const ancestorReceipt of context.carriedAncestorReceipts) {
+      const matched = collectMatchingReceiptReads(
+        ancestorReceipt,
+        candidatePaths,
+        isDirectory,
+        context.workspaceRoot,
+      );
+      ancestorOkFileReads.push(...matched.okFileReads);
+      ancestorOkCommandReads.push(...matched.okCommandReads);
+    }
+  }
+  const hasAncestorOkRead = ancestorOkFileReads.length > 0 || ancestorOkCommandReads.length > 0;
+
+  // Any failed/denied read in this turn without a succeeding read in this turn downgrades to self-annotated.
+  if (!hasCurrentOkRead && current.errReads.length > 0) {
+    return { verified: false, reason: `${SELF_ANNOTATED_PREFIX}（工具读取失败或被拒绝）` };
+  }
+
+  let readOriginLabel: string | null = null;
+  if (hasCurrentFileRead) {
+    readOriginLabel = '宿主工具实读';
+  } else if (hasCurrentCommandRead) {
+    readOriginLabel = '宿主脚本实读';
+  } else if (hasAncestorOkRead) {
+    readOriginLabel = '延续会话上游实读';
+  }
+
+  if (!readOriginLabel) {
+    if (!subAnchor && wiredMaterialSnapshot) {
+      return { verified: true, reason: '已核验：本轮输入快照已挂接（结构骨架）' };
+    }
     if (context.isStreaming) {
       return { verified: false, reason: `${SELF_ANNOTATED_PREFIX}（生成中，待回合完成后按工具实读回执核验）` };
-    }
-    if (errReads.length > 0) {
-      return { verified: false, reason: `${SELF_ANNOTATED_PREFIX}（工具读取失败或被拒绝）` };
     }
     if (inProvenance) {
       return { verified: false, reason: `${SELF_ANNOTATED_PREFIX}（本轮工具未实读该文件）` };
@@ -594,7 +727,7 @@ function validateFileAnchorAndReceipts(input: {
   }
 
   if (!subAnchor) {
-    return { verified: true, reason: '已核验 · 宿主工具实读' };
+    return { verified: true, reason: `已核验：${readOriginLabel}` };
   }
 
   if (!subAnchor.validRange) {
@@ -622,37 +755,41 @@ function validateFileAnchorAndReceipts(input: {
     }
   }
 
-  // 2. Check partial read window coverage when tool receipts only read sub-ranges
-  if (subAnchor.kind === 'line' && okReads.length > 0) {
-    const hasWholeFileRead = okReads.some(r => r.lineRange === undefined);
-    if (!hasWholeFileRead) {
-      const readLineRanges = okReads
-        .map(r => r.lineRange)
-        .filter((r): r is ToolReadReceiptRange => r !== undefined);
-      if (!isRangeCoveredByIntervals(readLineRanges, subAnchor.start, targetEnd)) {
-        return { verified: false, reason: `${SELF_ANNOTATED_PREFIX}（引用行号未在工具实读范围内）` };
+  // 2. Check partial read window coverage when only sub-range file-reads exist (no whole-file read or script read)
+  const combinedOkFileReads = [...current.okFileReads, ...ancestorOkFileReads];
+  const hasOkScriptRead = hasCurrentCommandRead || ancestorOkCommandReads.length > 0;
+  if (!hasOkScriptRead && combinedOkFileReads.length > 0) {
+    if (subAnchor.kind === 'line') {
+      const hasWholeFileRead = combinedOkFileReads.some(r => r.lineRange === undefined);
+      if (!hasWholeFileRead) {
+        const readLineRanges = combinedOkFileReads
+          .map(r => r.lineRange)
+          .filter((r): r is ToolReadReceiptRange => r !== undefined);
+        if (!isRangeCoveredByIntervals(readLineRanges, subAnchor.start, targetEnd)) {
+          return { verified: false, reason: `${SELF_ANNOTATED_PREFIX}（引用行号未在工具实读范围内）` };
+        }
       }
-    }
-  } else if ((subAnchor.kind === 'page' || subAnchor.kind === 'slide') && okReads.length > 0) {
-    const hasWholePageRead = okReads.some(r => r.pageRange === undefined);
-    if (!hasWholePageRead) {
-      const readPageRanges = okReads
-        .map(r => r.pageRange)
-        .filter((r): r is ToolReadReceiptRange => r !== undefined);
-      if (!isRangeCoveredByIntervals(readPageRanges, subAnchor.start, targetEnd)) {
-        return { verified: false, reason: `${SELF_ANNOTATED_PREFIX}（引用页码未在工具实读范围内）` };
+    } else if (subAnchor.kind === 'page' || subAnchor.kind === 'slide') {
+      const hasWholePageRead = combinedOkFileReads.some(r => r.pageRange === undefined);
+      if (!hasWholePageRead) {
+        const readPageRanges = combinedOkFileReads
+          .map(r => r.pageRange)
+          .filter((r): r is ToolReadReceiptRange => r !== undefined);
+        if (!isRangeCoveredByIntervals(readPageRanges, subAnchor.start, targetEnd)) {
+          return { verified: false, reason: `${SELF_ANNOTATED_PREFIX}（引用页码未在工具实读范围内）` };
+        }
       }
     }
   }
 
   return {
     verified: true,
-    reason: `已核验 · 宿主工具实读（${formatSubAnchorNote(subAnchor)}）`,
+    reason: `已核验：${readOriginLabel}（${formatSubAnchorNote(subAnchor)}）`,
     anchor: toSourceAnchor(subAnchor),
   };
 }
 
-function findShortCodeEntry(
+function findShortCodeEntryInProvenance(
   code: string,
   provenance: TurnProvenanceSnapshot | undefined,
 ): ShortCodeEntry | undefined {
@@ -686,15 +823,47 @@ function findShortCodeEntry(
   return undefined;
 }
 
+function findShortCodeEntry(
+  code: string,
+  context: InlineCitationContext,
+): { entry: ShortCodeEntry; originProvenance: TurnProvenanceSnapshot | undefined; inherited: boolean } | undefined {
+  const direct = findShortCodeEntryInProvenance(code, context.provenance);
+  if (direct) {
+    return { entry: direct, originProvenance: context.provenance, inherited: false };
+  }
+  // In a Session Carry follow-up, if the current turn did not assign any short codes with this
+  // S/E/M prefix, resolve inherited source/excerpt/mention short codes from nearest carried ancestor.
+  const prefix = code[0];
+  if (
+    (prefix === 'S' || prefix === 'E' || prefix === 'M')
+    && Array.isArray(context.carriedAncestorProvenances)
+    && context.carriedAncestorProvenances.length > 0
+  ) {
+    const currentHasPrefix = Boolean(
+      context.provenance?.shortCodeIndex?.some(item => item.code.startsWith(prefix))
+      || context.provenance?.nodes.some(item => item.shortCode?.startsWith(prefix))
+      || context.provenance?.inlineWorkspaceMentions.some(item => item.shortCode?.startsWith(prefix)),
+    );
+    if (!currentHasPrefix) {
+      for (const ancestorProv of context.carriedAncestorProvenances) {
+        const hit = findShortCodeEntryInProvenance(code, ancestorProv);
+        if (hit && hit.kind !== 'node') {
+          return { entry: hit, originProvenance: ancestorProv, inherited: true };
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
 function resolveShortCodeToken(
   raw: string,
   code: string,
   subAnchor: ParsedSubAnchor | undefined,
   context: InlineCitationContext,
 ): ResolvedInlineCitation {
-  const provenance = context.provenance;
-  const entry = findShortCodeEntry(code, provenance);
-  if (!entry) {
+  const matched = findShortCodeEntry(code, context);
+  if (!matched) {
     return {
       raw,
       displayLabel: raw,
@@ -704,6 +873,8 @@ function resolveShortCodeToken(
       reason: `${SELF_ANNOTATED_PREFIX}（未注册短码 ${code}）`,
     };
   }
+  const { entry, originProvenance } = matched;
+  const provenance = originProvenance ?? context.provenance;
 
   if (entry.kind === 'node') {
     const nodeSnap = entry.nodeId
@@ -736,7 +907,7 @@ function resolveShortCodeToken(
       code,
       targetKind: 'node',
       tier: 'verified',
-      reason: `已核验 · 本轮输入快照（${modeNote}：${entry.label}）`,
+      reason: `已核验：本轮输入快照（${modeNote}：${entry.label}）`,
       targetNodeId: nodeSnap.nodeId,
     };
   }
@@ -783,7 +954,7 @@ function resolveShortCodeToken(
       code,
       targetKind: 'excerpt',
       tier: 'verified',
-      reason: `已核验 · 本轮输入快照（资料摘录：${entry.label}）`,
+      reason: `已核验：本轮输入快照（资料摘录：${entry.label}）`,
       ...(entry.nodeId ? { targetNodeId: entry.nodeId } : {}),
       ...(entry.sourceNodeId ? { sourceNodeId: entry.sourceNodeId } : {}),
       ...(entry.entryId ? { entryId: entry.entryId } : {}),
@@ -800,6 +971,11 @@ function resolveShortCodeToken(
     ? findMountedWorkspacePathNode(context.nodes, entry.workspacePath)
     : undefined;
   const resolvedNodeId = entry.nodeId ?? liveMounted?.id;
+  const wiredMaterialSnapshot = entry.kind === 'source'
+    && Boolean(
+      entry.nodeId
+      && provenance?.materials.some(m => m.kind === 'file-ref' && m.nodeId === entry.nodeId),
+    );
 
   const check = validateFileAnchorAndReceipts({
     candidatePaths,
@@ -808,6 +984,7 @@ function resolveShortCodeToken(
     sourceKind: entry.sourceKind,
     subAnchor,
     inProvenance: true,
+    wiredMaterialSnapshot,
     context,
   });
 
@@ -845,19 +1022,31 @@ function collectKnownWorkspacePaths(context: InlineCitationContext): Set<string>
     const norm = normalizeReceiptWorkspacePath(raw, context.workspaceRoot);
     if (norm) known.add(norm);
   };
-  for (const entry of context.provenance?.shortCodeIndex ?? []) {
-    add(entry.workspacePath);
-    add(entry.companionCachePath);
+  const allProvenances = [
+    ...(context.provenance ? [context.provenance] : []),
+    ...(context.carriedAncestorProvenances ?? []),
+  ];
+  for (const prov of allProvenances) {
+    for (const entry of prov.shortCodeIndex ?? []) {
+      add(entry.workspacePath);
+      add(entry.companionCachePath);
+    }
+    for (const mention of prov.inlineWorkspaceMentions ?? []) {
+      add(mention.path);
+    }
+    for (const mat of prov.materials ?? []) {
+      if (mat.kind === 'file-ref') add(mat.resolvedPath);
+      if (mat.kind === 'excerpt') add(mat.persistedPath);
+    }
   }
-  for (const mention of context.provenance?.inlineWorkspaceMentions ?? []) {
-    add(mention.path);
-  }
-  for (const mat of context.provenance?.materials ?? []) {
-    if (mat.kind === 'file-ref') add(mat.resolvedPath);
-    if (mat.kind === 'excerpt') add(mat.persistedPath);
-  }
-  for (const entry of context.toolReadReceipt?.entries ?? []) {
-    if (entry.kind === 'file-read') add(entry.path);
+  const allReceipts = [
+    ...(context.toolReadReceipt ? [context.toolReadReceipt] : []),
+    ...(context.carriedAncestorReceipts ?? []),
+  ];
+  for (const rec of allReceipts) {
+    for (const entry of rec.entries ?? []) {
+      if (entry.kind === 'file-read') add(entry.path);
+    }
   }
   return known;
 }
@@ -873,14 +1062,22 @@ function resolveWorkspacePathToken(
   if (!validated.valid || !validated.normalized) return null;
   const normPath = normalizeReceiptWorkspacePath(validated.normalized, context.workspaceRoot) ?? validated.normalized;
 
-  // Look up matching ShortCodeEntry (for frozen bounds, companionCachePath, fileVersion, mounted nodeId)
-  const matchedEntry = context.provenance?.shortCodeIndex?.find(entry => (
-    (entry.kind === 'source' || entry.kind === 'mention')
-    && (
-      (entry.workspacePath && normalizeReceiptWorkspacePath(entry.workspacePath, context.workspaceRoot) === normPath)
-      || (entry.companionCachePath && normalizeReceiptWorkspacePath(entry.companionCachePath, context.workspaceRoot) === normPath)
-    )
-  ));
+  // Look up matching ShortCodeEntry across current turn and carried ancestors (for frozen bounds, companionCachePath, fileVersion, mounted nodeId)
+  const searchProvenances = [
+    ...(context.provenance ? [context.provenance] : []),
+    ...(context.carriedAncestorProvenances ?? []),
+  ];
+  let matchedEntry: ShortCodeEntry | undefined;
+  for (const prov of searchProvenances) {
+    matchedEntry = prov.shortCodeIndex?.find(entry => (
+      (entry.kind === 'source' || entry.kind === 'mention')
+      && (
+        (entry.workspacePath && normalizeReceiptWorkspacePath(entry.workspacePath, context.workspaceRoot) === normPath)
+        || (entry.companionCachePath && normalizeReceiptWorkspacePath(entry.companionCachePath, context.workspaceRoot) === normPath)
+      )
+    ));
+    if (matchedEntry) break;
+  }
   const inProvenance = Boolean(
     matchedEntry
     || context.provenance?.inlineWorkspaceMentions.some(

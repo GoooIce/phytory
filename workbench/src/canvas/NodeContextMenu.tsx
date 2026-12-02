@@ -227,7 +227,7 @@ export function NodeContextMenu({
           <Icon name="refresh" /><span>对照重跑</span>
         </button>
       ) : null}
-      {node.data.kind === 'thought' && !readOnly && !isWorkItemProjectionNode(node) && node.data.canvasResearchView === undefined ? (
+      {node.data.kind === 'thought' && !readOnly && !node.data.archived && !isWorkItemProjectionNode(node) && node.data.canvasResearchView === undefined ? (
         <button
           type="button"
           role="menuitem"

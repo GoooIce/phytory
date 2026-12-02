@@ -11,6 +11,7 @@ import { buildTurnProvenanceSnapshot, sanitizeTurnProvenanceSnapshot } from './t
 import {
   appendShortCodeLegendToPrompt,
   buildShortCodeIndex,
+  collectCarriedSessionAncestors,
   extractInlineCitations,
   formatShortCodeLegendPrompt,
   resolveInlineCitation,
@@ -842,4 +843,253 @@ test('Slice A/B integration: sendDshTurn injects deterministic short-code legend
   assert.match(submittedPrompts[3], /\[N1\].*父主线：测定反应速率/);
   assert.match(submittedPrompts[3], /\[N2\].*对照分支 B/);
   assert.match(submittedPrompts[3], /\[S1\].*protocol\.pdf/);
+});
+
+test('Fix #9: carried-session ancestor reads (stopping at output-citation cuts), script/command reads, and wired bare [S*] input skeletons verify accurately', () => {
+  const nodes = makeFixtureNodes();
+  const pdfMat: ResearchMaterialSnapshot = {
+    kind: 'file-ref',
+    nodeId: 'file-pdf',
+    name: 'assay-protocol.pdf',
+    mention: '@docs/assay-protocol.pdf',
+    summary: 'PDF（12 页）',
+    resolvedPath: 'docs/assay-protocol.pdf',
+    pathStatus: 'matched',
+    isDirectory: false,
+    selectedColumns: [],
+    materialKind: 'pdf',
+    pageCount: 12,
+    version: 'sha256-pdf-111122223333',
+  };
+  const mdMat: ResearchMaterialSnapshot = {
+    kind: 'file-ref',
+    nodeId: 'file-md',
+    name: 'notes.md',
+    mention: '@docs/notes.md',
+    summary: 'Markdown（80 行）',
+    resolvedPath: 'docs/notes.md',
+    pathStatus: 'matched',
+    isDirectory: false,
+    selectedColumns: [],
+    materialKind: 'markdown',
+    version: 'sha256-md-444455556666',
+  };
+
+  // --- 1) Wired bare [S*] input snapshot vs tool-read vs sub-anchor vs failed read ---
+  const wiredProv = buildTurnProvenanceSnapshot({
+    question: '对照 @data/unwired-mention.csv 审阅资料',
+    strategy: { kind: 'create', preset: 'standard', compileContext: true, passMode: 'output-citation' },
+    sourceNodeIds: ['file-pdf', 'file-md'],
+    nodes,
+    materials: [pdfMat, mdMat],
+    capturedAt: '2026-12-02T10:00:00Z',
+  });
+
+  // Zero tool reads in this turn:
+  const emptyReceipt: TurnToolReadReceipt = {
+    version: 1,
+    sessionId: 'sess-skel',
+    turn: 1,
+    extractedAt: '2026-12-02T10:01:00Z',
+    entries: [],
+  };
+  const skelCtx: InlineCitationContext = {
+    provenance: wiredProv,
+    toolReadReceipt: emptyReceipt,
+    nodes,
+  };
+
+  // Bare [S1] in frozen provenance.materials with no errors -> verified as wired skeleton
+  const bareS1 = resolveInlineCitation('[S1]', skelCtx)!;
+  assert.equal(bareS1.tier, 'verified');
+  assert.equal(bareS1.targetNodeId, 'file-pdf');
+  assert.match(bareS1.reason, /已核验：本轮输入快照已挂接（结构骨架）/);
+
+  // Specific sub-anchor [S1:p3] or [S2:L10-20] STILL strictly requires ok tool/script read!
+  assert.equal(resolveInlineCitation('[S1:p3]', skelCtx)?.tier, 'self-annotated');
+  assert.equal(resolveInlineCitation('[S2:L10-20]', skelCtx)?.tier, 'self-annotated');
+
+  // Unwired inline mention [M1] (not in provenance.materials) STILL requires tool read!
+  assert.equal(resolveInlineCitation('[M1]', skelCtx)?.tier, 'self-annotated');
+
+  // Tool read present -> distinguishes「已核验：宿主工具实读」vs「已核验：本轮输入快照已挂接（结构骨架）」
+  const directReadReceipt: TurnToolReadReceipt = {
+    version: 1,
+    sessionId: 'sess-skel',
+    turn: 1,
+    extractedAt: '2026-12-02T10:01:00Z',
+    entries: [
+      { id: 'r-ok', kind: 'file-read', tool: 'read', status: 'ok', path: 'docs/assay-protocol.pdf' },
+      { id: 'r-err', kind: 'file-read', tool: 'read', status: 'error', path: 'docs/notes.md', errorDetail: 'EACCES' },
+    ],
+  };
+  const directReadCtx: InlineCitationContext = {
+    provenance: wiredProv,
+    toolReadReceipt: directReadReceipt,
+    nodes,
+  };
+  const bareS1Read = resolveInlineCitation('[S1]', directReadCtx)!;
+  assert.equal(bareS1Read.tier, 'verified');
+  assert.match(bareS1Read.reason, /已核验：宿主工具实读/);
+  // Failed tool read downgrades even bare wired [S2] to self-annotated!
+  const bareS2Err = resolveInlineCitation('[S2]', directReadCtx)!;
+  assert.equal(bareS2Err.tier, 'self-annotated');
+  assert.match(bareS2Err.reason, /失败/);
+
+  // --- 2) Script/command (`bash`/`python`) reads ---
+  const scriptReceipt: TurnToolReadReceipt = {
+    version: 1,
+    sessionId: 'sess-script',
+    turn: 1,
+    extractedAt: '2026-12-02T10:02:00Z',
+    entries: [
+      { id: 'cmd-pdf', kind: 'command', tool: 'bash', status: 'ok', summary: 'python3 -c "import pypdf; r = pypdf.PdfReader(\'docs/assay-protocol.pdf\'); print(len(r.pages))"' },
+      { id: 'cmd-ls-only', kind: 'command', tool: 'bash', status: 'ok', summary: 'ls -la docs/notes.md' },
+      { id: 'cmd-fail', kind: 'command', tool: 'bash', status: 'error', summary: 'python3 analyze.py data/unwired-mention.csv', errorDetail: 'exit code 1' },
+    ],
+  };
+  const scriptCtx: InlineCitationContext = {
+    provenance: wiredProv,
+    toolReadReceipt: scriptReceipt,
+    nodes,
+  };
+  const s1ScriptBare = resolveInlineCitation('[S1]', scriptCtx)!;
+  assert.equal(s1ScriptBare.tier, 'verified');
+  assert.match(s1ScriptBare.reason, /已核验：宿主脚本实读/);
+
+  const s1ScriptPage = resolveInlineCitation('[S1:p3]', scriptCtx)!;
+  assert.equal(s1ScriptPage.tier, 'verified');
+  assert.equal(s1ScriptPage.anchor?.page, 3);
+  assert.match(s1ScriptPage.reason, /已核验：宿主脚本实读/);
+
+  // Out-of-bounds sub-anchor STILL downgrades even with ok script read!
+  assert.equal(resolveInlineCitation('[S1:p999]', scriptCtx)?.tier, 'self-annotated');
+  // ls-only command does NOT verify sub-anchor on S2!
+  assert.equal(resolveInlineCitation('[S2:L10-20]', scriptCtx)?.tier, 'self-annotated');
+  // Failed command NEVER verifies M1!
+  assert.equal(resolveInlineCitation('[M1]', scriptCtx)?.tier, 'self-annotated');
+
+  // --- 3) Carried-session ancestor receipts (stopping strictly at output-citation cuts) ---
+  const parentReceipt: TurnToolReadReceipt = {
+    version: 1,
+    sessionId: 'sess-chain',
+    turn: 1,
+    extractedAt: '2026-12-02T10:05:00Z',
+    entries: [
+      { id: 'p-read-pdf', kind: 'file-read', tool: 'read_pdf', status: 'ok', path: 'docs/assay-protocol.pdf' },
+      { id: 'p-read-md', kind: 'file-read', tool: 'read', status: 'ok', path: 'docs/notes.md', lineRange: { start: 1, end: 30 } },
+    ],
+  };
+  const chainGraph = decodeGraph({
+    nodes: [
+      ...nodes,
+      {
+        id: 'turn-0-cut',
+        position: { x: 0, y: 0 },
+        data: {
+          kind: 'thought',
+          question: '截断前祖先',
+          response: '旧结论',
+          dshTurnState: 'completed',
+          toolReadReceipt: {
+            version: 1,
+            sessionId: 'sess-old',
+            turn: 1,
+            extractedAt: '2026-12-02T09:00:00Z',
+            entries: [{ id: 'old-r', kind: 'file-read', tool: 'read', status: 'ok', path: 'data/unwired-mention.csv' }],
+          },
+        },
+      },
+      {
+        id: 'turn-1',
+        position: { x: 200, y: 0 },
+        data: {
+          kind: 'thought',
+          question: '主线第 1 轮',
+          response: '读完协议 [S1:p3]',
+          dshTurnState: 'completed',
+          turnProvenance: wiredProv,
+          toolReadReceipt: parentReceipt,
+        },
+      },
+      {
+        id: 'turn-2-carry',
+        position: { x: 400, y: 0 },
+        data: {
+          kind: 'thought',
+          question: '主线第 2 轮（会话延续）',
+          response: '续接结论见 [S1:p3] 和 [S2:L5-15]',
+          dshTurnState: 'completed',
+          turnProvenance: buildTurnProvenanceSnapshot({
+            requestNodeId: 'turn-2-carry',
+            question: '续接追问',
+            strategy: { kind: 'continue', sessionId: 'sess-chain', preset: 'standard', carryParentId: 'turn-1', compileContext: false, extraSourceIds: [] },
+            sourceNodeIds: ['turn-1'],
+            nodes,
+            materials: [],
+            capturedAt: '2026-12-02T10:06:00Z',
+          }),
+          toolReadReceipt: { version: 1, sessionId: 'sess-chain', turn: 2, extractedAt: '2026-12-02T10:07:00Z', entries: [] },
+        },
+      },
+      {
+        id: 'turn-2-cut',
+        position: { x: 400, y: 200 },
+        data: {
+          kind: 'thought',
+          question: '输出引用分支（截断会话）',
+          response: '引用 [S1:p3]',
+          dshTurnState: 'completed',
+          turnProvenance: wiredProv,
+          toolReadReceipt: { version: 1, sessionId: 'sess-fresh', turn: 1, extractedAt: '2026-12-02T10:07:00Z', entries: [] },
+        },
+      },
+    ],
+    edges: [
+      { id: 'e-0-1', source: 'turn-0-cut', target: 'turn-1', data: { contextPassMode: 'output-citation' } },
+      { id: 'e-1-2c', source: 'turn-1', target: 'turn-2-carry', data: { contextPassMode: 'session-carry' } },
+      { id: 'e-1-2x', source: 'turn-1', target: 'turn-2-cut', data: { contextPassMode: 'output-citation' } },
+    ],
+  })!;
+
+  const carryAncestors = collectCarriedSessionAncestors('turn-2-carry', chainGraph.nodes, chainGraph.edges);
+  assert.deepEqual(carryAncestors.receipts.map(r => r.sessionId), ['sess-chain']);
+  // Output-citation cut between turn-0-cut -> turn-1 MUST block sess-old!
+  assert.equal(carryAncestors.receipts.some(r => r.sessionId === 'sess-old'), false);
+
+  const cutAncestors = collectCarriedSessionAncestors('turn-2-cut', chainGraph.nodes, chainGraph.edges);
+  assert.deepEqual(cutAncestors.receipts, []);
+
+  const turn2CarryNode = chainGraph.nodes.find(n => n.id === 'turn-2-carry')!;
+  const carryFollowUpCtx: InlineCitationContext = {
+    provenance: turn2CarryNode.data.turnProvenance,
+    toolReadReceipt: turn2CarryNode.data.toolReadReceipt,
+    carriedAncestorReceipts: carryAncestors.receipts,
+    carriedAncestorProvenances: carryAncestors.provenances,
+    nodes: chainGraph.nodes,
+  };
+  // Carried follow-up verifies parent's [S1], [S1:p3], [S2:L5-15], and @docs/assay-protocol.pdf:p3!
+  const carriedS1p3 = resolveInlineCitation('[S1:p3]', carryFollowUpCtx)!;
+  assert.equal(carriedS1p3.tier, 'verified');
+  assert.equal(carriedS1p3.targetNodeId, 'file-pdf');
+  assert.equal(carriedS1p3.anchor?.page, 3);
+  assert.match(carriedS1p3.reason, /延续会话上游实读/);
+
+  const carriedS2Range = resolveInlineCitation('[S2:L5-15]', carryFollowUpCtx)!;
+  assert.equal(carriedS2Range.tier, 'verified');
+  // Out of parent's read window (1-30) STILL fails!
+  assert.equal(resolveInlineCitation('[S2:L50-60]', carryFollowUpCtx)?.tier, 'self-annotated');
+  // Cut-off turn-0-cut's read MUST NOT leak!
+  assert.equal(resolveInlineCitation('@data/unwired-mention.csv', carryFollowUpCtx)?.tier, 'self-annotated');
+
+  // Output-citation sibling (cutAncestors = []) MUST NOT verify [S1:p3] from parent!
+  const turn2CutNode = chainGraph.nodes.find(n => n.id === 'turn-2-cut')!;
+  const cutFollowUpCtx: InlineCitationContext = {
+    provenance: turn2CutNode.data.turnProvenance,
+    toolReadReceipt: turn2CutNode.data.toolReadReceipt,
+    carriedAncestorReceipts: cutAncestors.receipts,
+    carriedAncestorProvenances: cutAncestors.provenances,
+    nodes: chainGraph.nodes,
+  };
+  assert.equal(resolveInlineCitation('[S1:p3]', cutFollowUpCtx)?.tier, 'self-annotated');
 });

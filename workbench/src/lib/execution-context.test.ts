@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { decodeGraph, type WorkbenchEdge } from './model.ts';
-import { compileExecutionContext } from './execution-context.ts';
+import { compileExecutionContext, extractNodeWorkspaceArtifactPaths } from './execution-context.ts';
 
 const node = (id: string, data: Record<string, unknown> = {}) => decodeGraph({ nodes: [{
   id, position: { x: 0, y: 0 }, data: { question: `Q-${id}`, response: `A-${id}`, ...data },
@@ -95,4 +95,57 @@ test('Output Citation on a child node packs only the child and its selection exc
   assert.equal(compiled.text.match(/UNIQUE-EXCERPT/g)?.length, 1);
   assert.match(compiled.text, /CHILD-ANSWER/);
   assert.doesNotMatch(compiled.text, /PARENT-ONLY-OUTPUT/);
+});
+
+test('extractNodeWorkspaceArtifactPaths and Output Citation include deduplicated ok toolReadReceipt artifact-write paths while excluding failed writes and file-reads', () => {
+  const produced = node('producer', {
+    question: '生成数据清洗脚本与报告',
+    response: '已输出清洗脚本和报告。',
+    academicArtifacts: [
+      { kind: 'paper-draft', workspace_path: 'reports/summary.md', label: '总结报告' },
+    ],
+    analysisCharts: [
+      {
+        title: 'Fig 2',
+        publication_asset: { svg_path: 'figures/fig2.svg' },
+      },
+    ],
+    toolReadReceipt: {
+      version: 1,
+      sessionId: 'sess-art-1',
+      turn: 1,
+      extractedAt: '2026-12-02T09:00:00Z',
+      entries: [
+        // Duplicate of academicArtifacts -> deduplicated
+        { id: 'w-dup', kind: 'artifact-write', tool: 'write', status: 'ok', path: 'reports/summary.md' },
+        // Genuine new written workspace artifact -> INCLUDED
+        { id: 'w-new', kind: 'artifact-write', tool: 'write_file', status: 'ok', path: 'scripts/clean data.py' },
+        // Failed / denied write -> EXCLUDED
+        { id: 'w-err', kind: 'artifact-write', tool: 'write', status: 'error', path: 'reports/denied.md', errorDetail: '审批已拒绝' },
+        // Read file -> EXCLUDED (not a written output artifact)
+        { id: 'r-in', kind: 'file-read', tool: 'read', status: 'ok', path: 'data/raw.csv' },
+      ],
+    },
+  });
+
+  assert.deepEqual(extractNodeWorkspaceArtifactPaths(produced), [
+    'reports/summary.md',
+    'figures/fig2.svg',
+    'scripts/clean data.py',
+  ]);
+
+  const compiled = compileExecutionContext({
+    projectId: 'p',
+    requestId: 'consumer',
+    question: '基于输出继续分析',
+    intent: 'branch',
+    sourceNodeIds: ['producer'],
+    nodes: [produced],
+    edges: [],
+  });
+  assert.match(compiled.text, /@reports\/summary\.md/);
+  assert.match(compiled.text, /@figures\/fig2\.svg/);
+  assert.match(compiled.text, /@"scripts\/clean data\.py"/);
+  assert.doesNotMatch(compiled.text, /denied\.md/);
+  assert.doesNotMatch(compiled.text, /raw\.csv/);
 });
