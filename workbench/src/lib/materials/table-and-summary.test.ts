@@ -150,6 +150,9 @@ test('tableMaterialPlugin handles legacy .xls fallback and per-sheet frozen turn
       data: {
         kind: 'file',
         question: 'traits.xlsx',
+        sourceOrigin: 'workspace-ref',
+        workspacePath: 'data/traits.xlsx',
+        workspacePathStatus: 'matched',
         columnSelections: selections,
         materialPreview: { kind: 'excel', title: 'traits.xlsx', profile: sheet1, sheets: [sheet1, sheet2] },
         researchFile: { version: 1, kind: 'local-file', handleId: 'h-xlsx', name: 'traits.xlsx', size: 11, mode: 'copy', selectedColumns: ['根长', '鲜重'] },
@@ -563,6 +566,9 @@ test('standalone multi-sheet .xlsx preserves non-empty columnSelections when act
       data: {
         kind: 'file',
         question: 'multi.xlsx',
+        sourceOrigin: 'workspace-ref',
+        workspacePath: 'data/multi.xlsx',
+        workspacePathStatus: 'matched',
         columnSelections: [{ sheet: 'Metabolites', indices: [0] }],
         materialPreview: { kind: 'excel', title: 'multi.xlsx', profile: genes, sheets: [metabolites, genes] },
         researchFile: { version: 1, kind: 'local-file', handleId: 'h-standalone-multi', name: 'multi.xlsx', size: 4, mode: 'copy', selectedColumns: [] },

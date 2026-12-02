@@ -22,6 +22,10 @@ import { branchParentWaiting } from './canvas-branch-lifecycle.ts';
 import { assertExampleReadyForDispatch } from './canvas-example-guard.ts';
 import { markUsedReferenceEdges } from './materials/context-summary.ts';
 import { prepareResearchSubmission } from './research-submission.ts';
+import {
+  inspectReferenceSourcesForSubmission,
+  ReferenceSourceGateError,
+} from './materials/reference-submission-gate.ts';
 
 export interface CanvasExecutionView {
   execution: CanvasExecution;
@@ -244,6 +248,12 @@ export async function dispatchCanvasRequest(nodeId: string, confirmedText: strin
       ?? (state.projectId === r.projectId ? state.nodes.find(item => item.id === r.nodeId)?.data.canvasExecution : undefined);
     const issue = researchRevisionIssue(r, prior) ?? publicCriterionReplayIssue(r, priorView);
     if (issue) throw new Error(issue);
+  }
+  const preMaterialIds = checked.compilation.sources.filter(source => source.layer === 'material').map(source => source.nodeId);
+  const preGate = inspectReferenceSourcesForSubmission(state.nodes, preMaterialIds, { workspaceId: draft.workspaceId });
+  const preBlocking = preGate.blocking.filter(issue => !(issue.reason === 'local-preview' && Boolean(draft.workspaceId)));
+  if (preBlocking.length > 0) {
+    throw new ReferenceSourceGateError(preBlocking);
   }
   const adapter = window.__dshThoughtDagHost?.canvasExecution;
   if (!adapter) throw new Error('当前宿主不支持画布执行，请刷新已更新的工作台');

@@ -5,8 +5,15 @@ import { classifySourceStatus, requestBranchSend } from './canvas-branch-send.ts
 import { fetchAndApplyDraftDatasetVersion, syncCanvasDraftContext } from './canvas-draft-store.ts';
 import { canvasDraftVersionIssue, inspectCanvasDraft, type CanvasQuestionDraft } from './canvas-drafts.ts';
 import { dispatchCanvasRequest } from './canvas-execution.ts';
+import { inheritedCanvasWorkspace } from './canvas-workspace-selection.ts';
 import { sendDshTurn } from './dsh-canvas-session.ts';
-import { datasetVersion } from './host-bridge.ts';
+import { datasetVersion, type statWorkspacePaths } from './host-bridge.ts';
+import {
+  collectWiredReferenceNodeIds,
+  inspectReferenceSourcesForSubmission,
+  ReferenceSourceGateError,
+} from './materials/reference-submission-gate.ts';
+import { flushPendingImportedCopiesForProject } from './materials/workspace-reference.ts';
 import { convertExampleToLive, researchCanvasExample, sendResearchCanvasExample } from './research-canvas-examples.ts';
 
 export function confirmedExampleVersion(draft: CanvasQuestionDraft, liveVersion: string | null, previous?: string): string | undefined {
@@ -54,6 +61,7 @@ export interface SubmitInlineCanvasDraftOptions {
   model?: string;
   reasoningEffort?: string;
   fetchVersion?: () => Promise<string | null>;
+  statWorkspacePaths?: typeof statWorkspacePaths;
 }
 
 export type SubmitInlineCanvasDraftResult =
@@ -107,7 +115,59 @@ export async function submitInlineCanvasDraft(
   const effectiveText = (options.text ?? draft.branchDraftText ?? draft.question).trim();
   if (!effectiveText) throw new Error('请先填写追问');
 
-  const anySourceWaiting = draft.sourceNodeIds.some(id => classifySourceStatus(id, state.nodes) === 'waiting');
+  // Enforce pre-submit reference source gates (auto-flush if bound, live stat probe if available, fail closed on unbound/missing).
+  const effectiveWorkspaceId = draft.workspaceId
+    ?? inheritedCanvasWorkspace(state.projectId, draft.sourceNodeIds, state.nodes)
+    ?? (state.phytoryWorkspaceId || undefined);
+  const wiredIds = collectWiredReferenceNodeIds(state.nodes, draft.sourceNodeIds, state.edges, nodeId);
+  if (effectiveWorkspaceId && wiredIds.length > 0) {
+    const hostMaterials = typeof window !== 'undefined' ? window.__dshThoughtDagHost?.researchMaterials : undefined;
+    if (typeof hostMaterials?.importExternalFile === 'function') {
+      const wiredNodes = useWorkbench.getState().nodes.filter(item => wiredIds.includes(item.id));
+      await flushPendingImportedCopiesForProject(state.projectId, effectiveWorkspaceId, {
+        nodes: wiredNodes,
+        importFile: hostMaterials.importExternalFile,
+      }).catch(() => {});
+    }
+    const statFn = options.statWorkspacePaths
+      ?? (typeof hostMaterials?.statWorkspacePaths === 'function' ? hostMaterials.statWorkspacePaths : undefined);
+    if (statFn) {
+      const currentNodes = useWorkbench.getState().nodes;
+      const wiredFiles = currentNodes.filter(
+        item => wiredIds.includes(item.id) && !item.data.archived && item.data.kind === 'file'
+          && typeof item.data.workspacePath === 'string' && item.data.workspacePath.trim().length > 0,
+      );
+      const uniquePaths = [...new Set(wiredFiles.map(item => item.data.workspacePath!.trim()))];
+      if (uniquePaths.length > 0) {
+        const statRes = await statFn(effectiveWorkspaceId, uniquePaths, { includeHash: false }).catch(() => null);
+        if (statRes?.ok && Array.isArray(statRes.items)) {
+          const existsByPath = new Map(statRes.items.map(entry => [entry.path, entry.exists]));
+          const wb = useWorkbench.getState();
+          for (const fileNode of wiredFiles) {
+            const p = fileNode.data.workspacePath!.trim();
+            if (!existsByPath.has(p)) continue;
+            const exists = existsByPath.get(p);
+            if (exists === false && fileNode.data.workspacePathStatus !== 'missing') {
+              wb.updateNodeData(fileNode.id, { workspacePathStatus: 'missing' }, false);
+            } else if (exists === true && fileNode.data.workspacePathStatus === 'missing') {
+              wb.updateNodeData(fileNode.id, { workspacePathStatus: 'matched' }, false);
+            }
+          }
+        }
+      }
+    }
+  }
+  const latestStateForGate = useWorkbench.getState();
+  const gateReport = inspectReferenceSourcesForSubmission(latestStateForGate.nodes, draft.sourceNodeIds, {
+    edges: latestStateForGate.edges,
+    requestId: nodeId,
+    workspaceId: effectiveWorkspaceId,
+  });
+  if (gateReport.hasBlocking) {
+    throw new ReferenceSourceGateError(gateReport.blocking);
+  }
+
+  const anySourceWaiting = draft.sourceNodeIds.some(id => classifySourceStatus(id, latestStateForGate.nodes) === 'waiting');
   if (!anySourceWaiting) {
     const inspection = inspectCanvasDraft(draft, {
       projectId: state.projectId,

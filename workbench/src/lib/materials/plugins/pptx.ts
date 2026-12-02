@@ -130,7 +130,7 @@ export const pptxMaterialPlugin: MaterialPlugin = {
 
     const slideCount = entry?.slideCount ?? (!entry ? (node.data.slideCount ?? preview?.slideCount) : undefined);
     const outline = entry?.outline ?? (!entry ? (node.data.outline ?? preview?.outline) : undefined);
-    const pageRanges = !entry ? node.data.structuralRange?.pageRanges : undefined;
+    const pageRanges = entry ? entry.structuralRange?.pageRanges : node.data.structuralRange?.pageRanges;
     const rangeCompact = formatPageRangesCompact(pageRanges);
     const companionCachePath = entry?.companionCachePath
       ?? (!entry ? (node.data.companionCachePath ?? preview?.companionCachePath) : undefined);

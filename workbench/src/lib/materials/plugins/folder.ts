@@ -18,6 +18,7 @@ import { formatByteSize, resolveNodeWorkspacePath } from '../workspace-match.ts'
 import { detectDatabaseFormat, formatDatabaseReferenceSummary } from './database.ts';
 import { formatModel3dReferenceSummary } from './model3d.ts';
 import { formatPageRangesSummary } from '../page-ranges.ts';
+import { formatPageRangesCompact } from '../pptx-parser.ts';
 import {
   formatFrozenColumnLabels,
   formatStaleColumnsSummary,
@@ -160,6 +161,18 @@ function collectSelectedFolderEntryLines(
         `已选页范围：${rangeLabel}`,
       ];
       lines.push(`已选子文件引用：${childMention}（${pdfParts.join('，')}）`);
+    } else if (entry.kind === 'pptx' && entry.legacyFormat !== 'ppt' && entry.structuralRange?.pageRanges?.length) {
+      const rangeCompact = formatPageRangesCompact(entry.structuralRange.pageRanges);
+      if (!rangeCompact) continue;
+      const childPath = resolveNodeWorkspacePath(node, entry.path, entry);
+      const childMention = formatDshFileMention(childPath.resolvedPath, false);
+      const pptParts = [
+        `PPT，${formatByteSize(entry.size)}`,
+        ...(typeof entry.slideCount === 'number' && entry.slideCount > 0 ? [`共 ${entry.slideCount} 页幻灯片`] : []),
+        `已选幻灯片：第 ${rangeCompact} 页`,
+        ...(entry.companionCachePath ? [`伴生文本缓存：${formatDshFileMention(entry.companionCachePath, false)}`] : []),
+      ];
+      lines.push(`已选子文件引用：${childMention}（${pptParts.join('；')}）`);
     }
   }
   return lines;
@@ -275,14 +288,33 @@ export const folderMaterialPlugin: MaterialPlugin = {
         if (ae.legacyFormat === 'doc' || ae.legacyFormat === 'ppt') {
           childMeta = `${baseChildMeta}；旧版二进制格式，无内置可读文本缓存`;
         } else {
+          const rangeCompact = ae.kind === 'pptx' ? formatPageRangesCompact(ae.structuralRange?.pageRanges) : '';
+          const outlineTitles = Array.isArray(ae.outline) && ae.outline.length > 0
+            ? ae.outline.slice(0, 6).map(item => item.title).join(' / ')
+            : '';
           const officeParts = [
             baseChildMeta,
             ...(typeof ae.slideCount === 'number' && ae.slideCount > 0 ? [`共 ${ae.slideCount} 页幻灯片`] : []),
+            ...(rangeCompact ? [`已选幻灯片：第 ${rangeCompact} 页`] : []),
             ...(typeof ae.wordCount === 'number' && ae.wordCount > 0 ? [`约 ${ae.wordCount} 字`] : []),
+            ...(outlineTitles ? [`${ae.kind === 'pptx' ? '幻灯片标题' : '大纲'}：${outlineTitles}`] : []),
             ...(ae.companionCachePath ? [`伴生文本缓存：${formatDshFileMention(ae.companionCachePath, false)}`] : []),
           ];
           childMeta = officeParts.join('；');
         }
+      } else if (context.activeEntry.kind === 'html' || context.activeEntry.kind === 'markdown' || context.activeEntry.kind === 'text') {
+        const ae = context.activeEntry;
+        const encodingLabel = formatEncodingDisplayLabel(ae.encoding);
+        const outlineTitles = Array.isArray(ae.outline) && ae.outline.length > 0
+          ? ae.outline.filter(item => item.id !== 'html-title' && item.level !== 0).slice(0, 6).map(item => item.title).join(' / ')
+          : '';
+        const textParts = [
+          baseChildMeta,
+          ...(typeof ae.lineCount === 'number' && ae.lineCount > 0 ? [`约 ${ae.lineCount} 行`] : []),
+          ...(encodingLabel ? [`编码：${encodingLabel}`] : []),
+          ...(outlineTitles ? [`大纲：${outlineTitles}`] : []),
+        ];
+        childMeta = textParts.join('，');
       } else if (frozen) {
         childMeta = formatFolderTableSelectionsMeta(node.id, context.activeEntry, frozen)[0] ?? baseChildMeta;
       }

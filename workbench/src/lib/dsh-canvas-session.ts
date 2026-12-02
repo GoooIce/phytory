@@ -783,6 +783,31 @@ export async function sendDshTurn(
         const prepared = await prepareResearchSubmission(promptText, materialNodes, materialIds, workspaceId, undefined, { projectId });
         promptText = prepared.text;
         researchSendSnapshot = prepared.snapshot;
+        const wb = useWorkbench.getState();
+        if (wb.projectId === projectId) {
+          const origById = new Map(materialNodes.map(item => [item.id, item]));
+          for (const updated of prepared.updatedNodes) {
+            const orig = origById.get(updated.id);
+            if (!orig) continue;
+            const patch: Partial<WorkbenchNode['data']> = {};
+            if (updated.data.researchExcerpt !== orig.data.researchExcerpt) {
+              patch.researchExcerpt = updated.data.researchExcerpt;
+            }
+            if (updated.data.workspacePath !== orig.data.workspacePath) {
+              patch.workspacePath = updated.data.workspacePath;
+              patch.workspacePathCandidates = updated.data.workspacePathCandidates;
+            }
+            if (updated.data.sourceOrigin !== orig.data.sourceOrigin) {
+              patch.sourceOrigin = updated.data.sourceOrigin;
+            }
+            if (updated.data.workspacePathStatus !== orig.data.workspacePathStatus) {
+              patch.workspacePathStatus = updated.data.workspacePathStatus;
+            }
+            if (Object.keys(patch).length > 0) {
+              wb.updateNodeData(updated.id, patch, false);
+            }
+          }
+        }
       }
     } else if (workspaceId && strategy.kind === 'create') {
       const prepared = await prepareResearchSubmission(promptText, [], [], workspaceId, undefined, { projectId });

@@ -2,6 +2,7 @@ import { isContentKind, type WorkbenchNode, type WorkbenchEdge } from './model.t
 import { researchQuestionIdentityIssues } from './research-identity.ts';
 import { defaultMaterialRegistry } from './materials/registry.ts';
 import { formatDshFileMention } from './materials/mention.ts';
+import { formatExcerptProvenance } from './materials/reference-submission-gate.ts';
 
 export type ExecutionIntent = 'root' | 'continue' | 'branch' | 'fan-in';
 export interface ExecutionContextInput {
@@ -143,10 +144,18 @@ export function compileExecutionContext(input: ExecutionContextInput): Execution
     }
     if (excerpt && typeof excerpt === 'object' && typeof excerpt.persistedPath === 'string' && excerpt.persistedPath.trim()) {
       const mention = formatDshFileMention(excerpt.persistedPath.trim(), false);
-      const kindLabel = typeof excerpt.kind === 'string' ? excerpt.kind : 'excerpt';
-      const summary = node.data.question && excerpt.kind !== 'pdf-image' && excerpt.kind !== 'answer-image'
-        ? `${mention}\n[摘录 ${kindLabel}] ${node.data.question.slice(0, 160)}`
-        : `${mention}\n[摘录 ${kindLabel}]`;
+      const provenanceText = formatExcerptProvenance(excerpt);
+      const snippet = node.data.question && excerpt.kind !== 'pdf-image' && excerpt.kind !== 'answer-image'
+        ? `；内容摘要：${node.data.question.slice(0, 160)}`
+        : '';
+      const summary = `${mention}\n[摘录出处：${provenanceText}${snippet}]`;
+      sources.push({ nodeId: node.id, layer, text: summary, identity: canvasDraftSource(node) });
+      return;
+    }
+    if (excerpt && typeof excerpt === 'object' && typeof excerpt.kind === 'string'
+      && ['pdf-text', 'source-text', 'md-text', 'txt-text', 'html-text', 'docx-text', 'pptx-text'].includes(excerpt.kind)) {
+      const provenanceText = formatExcerptProvenance(excerpt);
+      const summary = `[资料摘录；${provenanceText}]\n${node.data.question}`;
       sources.push({ nodeId: node.id, layer, text: summary, identity: canvasDraftSource(node) });
       return;
     }
