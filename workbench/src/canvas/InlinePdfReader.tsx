@@ -1,11 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { getDocument, GlobalWorkerOptions, TextLayer, type PDFDocumentProxy, type RenderTask } from 'pdfjs-dist';
 import workerSource from 'pdfjs-dist/build/pdf.worker.min.mjs?raw';
-import type { MaterialPdfHighlight } from '../lib/materials/types.ts';
+import { loadSourceBytes, type SourceLoadErrorCode } from '../lib/materials/source-loader.ts';
+import type { MaterialEntry, MaterialPdfHighlight } from '../lib/materials/types.ts';
+import type { WorkbenchNode } from '../lib/model.ts';
 import { excerptPdfImage, excerptPdfText } from '../lib/research-excerpt.ts';
 import { readResearchPdf, replaceResearchPdf, type ResearchLocalPdf } from '../lib/research-pdf.ts';
 import { useWorkbench } from '../store.ts';
 import { RetrieveOriginalButton } from './materials/RetrieveOriginalButton.tsx';
+import { SourceDegradationCard } from './materials/SourceDegradationCard.tsx';
 
 let workerUrl: string | undefined;
 function setupWorker() {
@@ -44,20 +47,23 @@ function unionRects(rects: NormalizedPdfRect[]): { x: number; y: number; width: 
   };
 }
 
-function mapPdfLoadError(caught: unknown): string {
+function mapPdfLoadError(caught: unknown): { code: SourceLoadErrorCode; message: string } {
   const name = typeof caught === 'object' && caught !== null && 'name' in caught
     ? String((caught as { name?: unknown }).name ?? '')
     : '';
   const msg = caught instanceof Error ? caught.message : String(caught);
   if (name === 'PasswordException' || /password/i.test(msg)) {
-    return '这份 PDF 需要密码，请取回原文件打开。';
+    return { code: 'encrypted', message: '这份 PDF 受密码保护，请用系统默认应用打开。' };
   }
-  return '未能解析这份 PDF，可以取回原文件查看。';
+  return { code: 'corrupted', message: '未能解析这份 PDF，可能已损坏或格式异常，请用系统默认应用打开。' };
 }
 
 export interface InlinePdfReaderProps {
   sourceId: string;
   entryId?: string;
+  node?: WorkbenchNode;
+  entry?: MaterialEntry;
+  workspaceId?: string | null;
   reference: ResearchLocalPdf;
   page: number;
   onPageChange: (page: number) => void;
@@ -67,11 +73,16 @@ export interface InlinePdfReaderProps {
   onAfterSave?: () => void;
   showReplace?: boolean;
   onNotify?: (kind: 'info' | 'success' | 'error', text: string) => void;
+  onLoadedMetadata?: (meta: { pageCount: number; fileVersion: string }) => void;
+  onOpenSystemApp?: () => Promise<void> | void;
 }
 
 export function InlinePdfReader({
   sourceId,
   entryId,
+  node,
+  entry,
+  workspaceId,
   reference,
   page,
   onPageChange,
@@ -81,6 +92,8 @@ export function InlinePdfReader({
   onAfterSave,
   showReplace,
   onNotify,
+  onLoadedMetadata,
+  onOpenSystemApp,
 }: InlinePdfReaderProps) {
   const focusNode = useWorkbench(state => state.focusNode);
   const paperRef = useRef<HTMLDivElement>(null);
@@ -93,7 +106,7 @@ export function InlinePdfReader({
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
   const [version, setVersion] = useState('');
   const [loadingDoc, setLoadingDoc] = useState(true);
-  const [loadError, setLoadError] = useState('');
+  const [loadFailure, setLoadFailure] = useState<{ code: SourceLoadErrorCode; message: string } | null>(null);
   const [renderError, setRenderError] = useState('');
   const [cropMode, setCropMode] = useState(false);
   const [cropRect, setCropRect] = useState<NormalizedPdfRect | null>(null);
@@ -133,28 +146,55 @@ export function InlinePdfReader({
     const observer = new ResizeObserver(() => updateWidth());
     observer.observe(paper);
     return () => observer.disconnect();
-  }, [showingFallbackImage, loadingDoc, loadError]);
+  }, [showingFallbackImage, loadingDoc, loadFailure]);
 
   const referenceRef = useRef(reference);
+  const nodeRef = useRef(node);
+  const entryRef = useRef(entry);
+  const onLoadedMetadataRef = useRef(onLoadedMetadata);
   useLayoutEffect(() => {
     referenceRef.current = reference;
+    nodeRef.current = node;
+    entryRef.current = entry;
+    onLoadedMetadataRef.current = onLoadedMetadata;
   });
+
+  const sourceKey = `${reference.handleId || ''}:${node?.data.workspacePath || ''}:${entry?.path || ''}:${workspaceId || ''}`;
 
   useEffect(() => {
     let disposed = false;
     let loaded: PDFDocumentProxy | undefined;
     setLoadingDoc(true);
-    setLoadError('');
+    setLoadFailure(null);
     setDoc(null);
     setVersion('');
     setRendered(null);
     void (async () => {
       try {
-        const result = await readResearchPdf(referenceRef.current);
-        if (disposed) return;
+        let bytes: Uint8Array;
+        let fileVersion: string;
+        if (nodeRef.current) {
+          const loadedRes = await loadSourceBytes({
+            node: nodeRef.current,
+            entry: entryRef.current,
+            workspaceId,
+          });
+          if (disposed) return;
+          if (!loadedRes.ok) {
+            setLoadFailure({ code: loadedRes.code, message: loadedRes.message });
+            return;
+          }
+          bytes = loadedRes.bytes;
+          fileVersion = loadedRes.fileVersion;
+        } else {
+          const result = await readResearchPdf(referenceRef.current);
+          if (disposed) return;
+          bytes = result.bytes;
+          fileVersion = result.version;
+        }
         setupWorker();
         loaded = await getDocument({
-          data: new Uint8Array(result.bytes),
+          data: new Uint8Array(bytes),
           isEvalSupported: false,
           useWorkerFetch: false,
         }).promise;
@@ -162,11 +202,12 @@ export function InlinePdfReader({
           void loaded.destroy();
           return;
         }
-        setVersion(result.version);
+        setVersion(fileVersion);
         setDoc(loaded);
+        onLoadedMetadataRef.current?.({ pageCount: loaded.numPages, fileVersion });
       } catch (caught) {
         if (!disposed) {
-          setLoadError(mapPdfLoadError(caught));
+          setLoadFailure(mapPdfLoadError(caught));
         }
       } finally {
         if (!disposed) setLoadingDoc(false);
@@ -176,7 +217,7 @@ export function InlinePdfReader({
       disposed = true;
       if (loaded) void loaded.destroy();
     };
-  }, [reference.handleId]);
+  }, [sourceKey, workspaceId]);
 
   useEffect(() => {
     if (!doc || showingFallbackImage || !canvasRef.current || !textLayerRef.current || !surfaceRef.current) return;
@@ -471,10 +512,18 @@ export function InlinePdfReader({
   return (
     <div className="wb-inline-pdf-reader nodrag nopan" data-inline-pdf-reader={sourceId}>
       {loadingDoc ? <p role="status" className="wb-pdf-mode-tag">正在打开 PDF…</p> : null}
-      {loadError ? (
-        <div role="alert" className="wb-retrieve-error">
-          <p>{loadError}</p>
-        </div>
+      {loadFailure ? (
+        <SourceDegradationCard
+          title={reference.name}
+          formatLabel="PDF"
+          size={reference.size}
+          code={loadFailure.code}
+          reason={loadFailure.message}
+          resolvedPath={node?.data.workspacePath}
+          canOpenSystemApp={Boolean(onOpenSystemApp)}
+          handleId={reference.handleId || undefined}
+          onOpenSystemApp={onOpenSystemApp}
+        />
       ) : null}
       {doc ? (
         <>

@@ -288,7 +288,7 @@ export function NodeContextMenu({
           data-workbench-menu-drawer=""
           onClick={run(() => onOpenDrawer(node.id, node.data.record ? 'evidence' : 'content'), false)}
         >
-          <Icon name="book" /><span>在右侧查看详情</span>
+          <Icon name="book" /><span>{node.data.kind === 'file' ? '在资料阅读器中打开' : '在右侧查看详情'}</span>
         </button>
       ) : null}
       {typeof sessionId === 'string' && sessionId ? (

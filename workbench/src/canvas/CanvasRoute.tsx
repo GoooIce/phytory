@@ -37,6 +37,7 @@ import { rememberCanvasCardSize, useWorkbench } from '../store.ts';
 import { workbenchPerf } from '../lib/perf.ts';
 import { CanvasRelationReadingProvider, canvasRelationReadingOwner } from '../evidence/CurrentRelationReading.tsx';
 import { CanvasRightDrawer, type RightDrawerTab } from './CanvasRightDrawer.tsx';
+import { SourceReaderPanel } from './SourceReaderPanel.tsx';
 import { CanvasQuickSearch } from './CanvasQuickSearch.tsx';
 import { CanvasToolbar } from './CanvasToolbar.tsx';
 import { NodeContextMenu } from './NodeContextMenu.tsx';
@@ -445,11 +446,16 @@ function CanvasSurface() {
   const [composerEntry, setComposerEntry] = useState<CanvasComposerEntry | null>(null);
   const [importPrompt, setImportPrompt] = useState<{ position: { x: number; y: number } } | null>(null);
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
+  const sourceReader = useWorkbench((state) => state.sourceReader);
+  const openSourceReader = useWorkbench((state) => state.openSourceReader);
+  const closeSourceReader = useWorkbench((state) => state.closeSourceReader);
+  const setSourceReaderMode = useWorkbench((state) => state.setSourceReaderMode);
+  const clearSourceReaderHighlight = useWorkbench((state) => state.clearSourceReaderHighlight);
   useLayoutEffect(() => {
-    if (!importPrompt && !quickSearchOpen) return;
+    if (!importPrompt && !quickSearchOpen && !sourceReader) return;
     const next = (canvasRef.current?.getRootNode() as ShadowRoot | Document | null) ?? null;
     if (next) setCanvasRoot((prev) => (prev === next ? prev : next));
-  }, [importPrompt, quickSearchOpen]);
+  }, [importPrompt, quickSearchOpen, sourceReader]);
   const [fileDragOver, setFileDragOver] = useState(false);
   const [lineageActive, setLineageActive] = useState(false);
   const [expandedFoldIds, setExpandedFoldIds] = useState<Set<string>>(() => new Set());
@@ -523,9 +529,18 @@ function CanvasSurface() {
     const allowedDrawerTabs = new Set<RightDrawerTab>(['content', 'qa', 'charts', 'literature', 'review', 'evidence', 'execution']);
     const onOpenDrawer = (event: Event) => {
       const detail = (event as CustomEvent<{ nodeId?: string; tab?: RightDrawerTab }>).detail;
-      const targetId = detail?.nodeId ?? useWorkbench.getState().selectedId;
+      const state = useWorkbench.getState();
+      const targetId = detail?.nodeId ?? state.selectedId;
       const nextTab = detail?.tab && allowedDrawerTabs.has(detail.tab) ? detail.tab : 'content';
-      if (targetId) setDrawerState({ nodeId: targetId, tab: nextTab });
+      if (!targetId) return;
+      const targetNode = state.nodes.find((candidate) => candidate.id === targetId && !candidate.data.archived);
+      if (targetNode?.data.kind === 'file') {
+        setDrawerState(null);
+        state.openSourceReader(targetId);
+        return;
+      }
+      state.closeSourceReader();
+      setDrawerState({ nodeId: targetId, tab: nextTab });
     };
     window.addEventListener('wb-open-quick-search', onOpenSearch);
     window.addEventListener('wb-open-drawer', onOpenDrawer);
@@ -566,19 +581,30 @@ function CanvasSurface() {
   const relationReadingOwner = useMemo(() => source === 'project' && !switchingProject
     ? canvasRelationReadingOwner(projectId, selectedNode?.id, selectedNode?.data.record) : null,
   [source, switchingProject, projectId, selectedNode?.id, selectedNode?.data.record]);
+  const sourceReaderNode = sourceReader !== null
+    ? nodes.find((node) => node.id === sourceReader.nodeId && !node.data.archived && node.data.kind === 'file')
+    : undefined;
+  const sourceReaderOpen = sourceReaderNode !== undefined && !presentation;
   const drawerNode = drawerState !== null
     ? nodes.find(node => node.id === drawerState.nodeId && !node.data.archived)
     : undefined;
+  // Keep right drawer and Source Reader drawer strictly single-instance.
+  useEffect(() => {
+    if (sourceReader !== null && drawerState !== null) {
+      setDrawerState(null);
+    }
+  }, [sourceReader, drawerState]);
   // ADR 0035: On-demand docked drawer (380px) never auto-opens to cover cards on click.
   // Only open when user explicitly triggers detail/activity or navigates from saved evidence.
   useEffect(() => {
     if (focusRequest !== null && focusRequest.nonce > focusHandledNonce && focusRequest.savedEvidence) {
+      closeSourceReader();
       setDrawerState({ nodeId: focusRequest.id, tab: 'evidence' });
     }
-  }, [focusRequest, focusHandledNonce]);
-  const drawerOpen = drawerNode !== undefined && !presentation;
+  }, [focusRequest, focusHandledNonce, closeSourceReader]);
+  const drawerOpen = drawerNode !== undefined && !sourceReaderOpen && !presentation;
   const inspectorMode: 'docked' = 'docked';
-  const inspectorWidth = drawerOpen ? drawerWidth : 0;
+  const inspectorWidth = (drawerOpen || (sourceReaderOpen && sourceReader?.mode === 'drawer')) ? drawerWidth : 0;
 
   const safeRect = useCallback(() => {
     const rect = wrapperRef.current?.getBoundingClientRect();
@@ -1756,10 +1782,40 @@ function CanvasSurface() {
         ) : null}
         {!presentation && !readOnly ? (
           <NodeContextMenu
-            onOpenDrawer={(nodeId, tab) => setDrawerState({ nodeId, tab: tab ?? 'content' })}
+            onOpenDrawer={(nodeId, tab) => {
+              const target = useWorkbench.getState().nodes.find((candidate) => candidate.id === nodeId && !candidate.data.archived);
+              if (target?.data.kind === 'file') {
+                setDrawerState(null);
+                openSourceReader(nodeId);
+                return;
+              }
+              closeSourceReader();
+              setDrawerState({ nodeId, tab: tab ?? 'content' });
+            }}
           />
         ) : null}
       </div>
+      {sourceReaderOpen && sourceReader !== null && sourceReaderNode !== undefined ? (
+        <SourceReaderPanel
+          node={sourceReaderNode}
+          mode={sourceReader.mode}
+          highlight={sourceReader.highlight}
+          width={Math.max(440, drawerWidth)}
+          projectId={source === 'project' && !readOnly ? projectId : null}
+          readOnly={readOnly || presentation}
+          workspaceId={phytoryWorkspaceId}
+          root={canvasRoot}
+          onWidthChange={(next) => setDrawerWidth(clampDrawerWidth(next))}
+          onToggleExpand={() => setDrawerWidth((current) => (current >= 620 ? 460 : clampDrawerWidth(820)))}
+          onSetMode={setSourceReaderMode}
+          onClearHighlight={clearSourceReaderHighlight}
+          onClose={() => {
+            const targetId = sourceReaderNode.id;
+            closeSourceReader();
+            canvasRef.current?.querySelector<HTMLElement>(`[data-workbench-node-id="${CSS.escape(targetId)}"]`)?.focus({ preventScroll: true });
+          }}
+        />
+      ) : null}
       {drawerOpen && drawerNode !== undefined ? (
         <CanvasRightDrawer
           node={drawerNode}

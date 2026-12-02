@@ -1,5 +1,6 @@
 import { Fragment, useState, type ReactNode } from 'react';
 import { writeClipboardText } from '../../lib/browser-compat.ts';
+import { slugifyHeadingText } from '../../lib/materials/plugins/markdown.ts';
 import {
   parseSafeMarkdown,
   parseSafeMath,
@@ -9,6 +10,30 @@ import {
   type MarkdownListBlock,
   type MathNode,
 } from '../../lib/materials/safe-markdown.ts';
+import type { SourceExcerptAnchor } from '../../lib/materials/types.ts';
+
+function inlinePlainText(inlines: MarkdownInline[]): string {
+  return inlines
+    .map((node) => {
+      switch (node.type) {
+        case 'text':
+        case 'code':
+          return node.text;
+        case 'math':
+          return node.tex;
+        case 'image-alt':
+          return node.alt;
+        case 'footnote-ref':
+          return `[${node.id}]`;
+        case 'br':
+          return ' ';
+        default:
+          return inlinePlainText(node.children);
+      }
+    })
+    .join('')
+    .trim();
+}
 
 const CALLOUT_LABELS: Record<MarkdownCalloutKind, string> = {
   note: '说明',
@@ -143,21 +168,62 @@ function renderList(block: MarkdownListBlock, key: string): ReactNode {
   );
 }
 
-function renderBlocks(blocks: MarkdownBlock[], keyPrefix: string): ReactNode[] {
+function matchesHighlightBlock(
+  plain: string,
+  headingId: string | undefined,
+  anchor: SourceExcerptAnchor | undefined,
+): boolean {
+  if (!anchor) return false;
+  if (headingId && anchor.headingId && headingId === anchor.headingId) return true;
+  if (headingId && anchor.headingText && plain && plain === anchor.headingText.trim()) return true;
+  if (headingId && anchor.sectionTitle && plain && plain === anchor.sectionTitle.trim()) return true;
+  if (!headingId && anchor.quote) {
+    const q = anchor.quote.trim();
+    if (q.length >= 4 && plain.includes(q.slice(0, 80))) return true;
+  }
+  return false;
+}
+
+function renderBlocks(
+  blocks: MarkdownBlock[],
+  keyPrefix: string,
+  anchor?: SourceExcerptAnchor,
+  headingCounter = { count: 0 },
+): ReactNode[] {
   return blocks.map((block, index) => {
     const key = `${keyPrefix}-b-${index}`;
     switch (block.type) {
       case 'heading': {
+        headingCounter.count += 1;
+        const plain = inlinePlainText(block.children);
+        const headingId = slugifyHeadingText(plain, headingCounter.count);
+        const highlighted = matchesHighlightBlock(plain, headingId, anchor);
         const children = renderInlines(block.children, key);
-        if (block.level === 1) return <h1 key={key}>{children}</h1>;
-        if (block.level === 2) return <h2 key={key}>{children}</h2>;
-        if (block.level === 3) return <h3 key={key}>{children}</h3>;
-        if (block.level === 4) return <h4 key={key}>{children}</h4>;
-        if (block.level === 5) return <h5 key={key}>{children}</h5>;
-        return <h6 key={key}>{children}</h6>;
+        const headingProps = {
+          'data-heading-id': headingId,
+          'data-heading-text': plain,
+          ...(highlighted ? { 'data-source-highlight-match': 'true', className: 'wb-source-highlight-match' } : {}),
+        };
+        if (block.level === 1) return <h1 key={key} {...headingProps}>{children}</h1>;
+        if (block.level === 2) return <h2 key={key} {...headingProps}>{children}</h2>;
+        if (block.level === 3) return <h3 key={key} {...headingProps}>{children}</h3>;
+        if (block.level === 4) return <h4 key={key} {...headingProps}>{children}</h4>;
+        if (block.level === 5) return <h5 key={key} {...headingProps}>{children}</h5>;
+        return <h6 key={key} {...headingProps}>{children}</h6>;
       }
-      case 'paragraph':
-        return <p key={key}>{renderInlines(block.children, key)}</p>;
+      case 'paragraph': {
+        const plain = inlinePlainText(block.children);
+        const highlighted = matchesHighlightBlock(plain, undefined, anchor);
+        return (
+          <p
+            key={key}
+            className={highlighted ? 'wb-source-highlight-match' : undefined}
+            data-source-highlight-match={highlighted ? 'true' : undefined}
+          >
+            {renderInlines(block.children, key)}
+          </p>
+        );
+      }
       case 'code':
         return <CodeBlockView key={key} lang={block.lang} code={block.code} />;
       case 'math-block':
@@ -176,7 +242,7 @@ function renderBlocks(blocks: MarkdownBlock[], keyPrefix: string): ReactNode[] {
             {block.callout ? (
               <div className="wb-md-callout-title">{CALLOUT_LABELS[block.callout]}</div>
             ) : null}
-            {renderBlocks(block.blocks, key)}
+            {renderBlocks(block.blocks, key, anchor, headingCounter)}
           </blockquote>
         );
       case 'hr':
@@ -191,7 +257,7 @@ function renderBlocks(blocks: MarkdownBlock[], keyPrefix: string): ReactNode[] {
               {block.items.map(fn => (
                 <li key={`${key}-fn-${fn.id}`} data-footnote-id={fn.id}>
                   <span className="wb-md-fn-label">[{fn.id}]</span>
-                  <div className="wb-md-fn-body">{renderBlocks(fn.blocks, `${key}-fn-${fn.id}`)}</div>
+                  <div className="wb-md-fn-body">{renderBlocks(fn.blocks, `${key}-fn-${fn.id}`, anchor, headingCounter)}</div>
                 </li>
               ))}
             </ol>
@@ -228,11 +294,17 @@ function renderBlocks(blocks: MarkdownBlock[], keyPrefix: string): ReactNode[] {
   });
 }
 
-export function SafeMarkdownView({ text }: { text: string }) {
+export function SafeMarkdownView({
+  text,
+  highlightAnchor,
+}: {
+  text: string;
+  highlightAnchor?: SourceExcerptAnchor;
+}) {
   const blocks = parseSafeMarkdown(text);
   return (
     <div className="markdownText wb-markdown-view" data-safe-markdown="">
-      {renderBlocks(blocks, 'md')}
+      {renderBlocks(blocks, 'md', highlightAnchor)}
     </div>
   );
 }

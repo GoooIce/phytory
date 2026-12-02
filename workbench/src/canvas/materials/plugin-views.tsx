@@ -3,40 +3,58 @@ import {
   parseDelimitedProfile,
   type CanvasMaterialPreview,
 } from '../../lib/canvas-material-import.ts';
-import { readStoredMaterialFile } from '../../lib/local-material-storage.ts';
 import { folderTitle, readFolderEntries } from '../../lib/materials/plugins/folder.ts';
+import { extractMarkdownOutline } from '../../lib/materials/plugins/markdown.ts';
 import { formatTextPreviewContent } from '../../lib/materials/plugins/text.ts';
 import {
   columnLabel,
   isLegacyXlsFile,
   isXlsxFile,
   resolveSelectedIndices,
-  shouldLoadTablePreview,
   upsertSheetColumnSelection,
 } from '../../lib/materials/plugins/table.ts';
+import {
+  loadSourceBytes,
+  loadSourceTextSlice,
+  resolveSourceTargetDescriptor,
+  type SourceLoadErrorCode,
+} from '../../lib/materials/source-loader.ts';
+import {
+  countLinesInText,
+  decodeTextBytes,
+  formatEncodingDisplayLabel,
+  isProbablyBinaryBytes,
+} from '../../lib/materials/text-encoding.ts';
 import type {
   MaterialEntry,
   MaterialPreviewProps,
+  SourceExcerptAnchor,
+  SourceHighlightTarget,
   TableColumnSelection,
   TableSheetProfile,
 } from '../../lib/materials/types.ts';
 import { registerMaterialPreviewRenderer } from '../../lib/materials/view-registry.ts';
 import { formatByteSize } from '../../lib/materials/workspace-match.ts';
 import { parseXlsxSummary } from '../../lib/materials/xlsx-parser.ts';
-import { readResearchFileReference, replaceResearchFile } from '../../lib/research-file.ts';
-import { readLocalPdfReference, replaceResearchPdf, type ResearchLocalPdf } from '../../lib/research-pdf.ts';
+import { readResearchFileReference } from '../../lib/research-file.ts';
+import { readLocalPdfReference, type ResearchLocalPdf } from '../../lib/research-pdf.ts';
 import { useWorkbench } from '../../store.ts';
 import { InlinePdfReader } from '../InlinePdfReader.tsx';
 import { DatabasePreviewView } from './DatabasePreviewView.tsx';
 import { Model3dPreviewView } from './Model3dPreviewView.tsx';
 import { RetrieveOriginalButton } from './RetrieveOriginalButton.tsx';
 import { SafeMarkdownView } from './SafeMarkdownView.tsx';
+import { SourceDegradationCard } from './SourceDegradationCard.tsx';
 
 export { RetrieveOriginalButton } from './RetrieveOriginalButton.tsx';
+
+const MAX_READER_TEXT_BYTES = 512 * 1024;
+const MAX_READER_CSV_BYTES = 256 * 1024;
 
 function FolderPreviewView(props: MaterialPreviewProps) {
   const entries = props.entries ?? readFolderEntries(props.node);
   const activeEntry = props.entry;
+  const onDetach = props.readerContext?.onDetachFolderEntry;
 
   if (activeEntry) {
     return (
@@ -52,47 +70,45 @@ function FolderPreviewView(props: MaterialPreviewProps) {
     );
   }
 
-  if (props.viewMode === 'compact') {
-    return (
-      <div className="wb-material-preview" data-material-preview="folder">
-        <div className="wb-pdf-card-title">{folderTitle(props.node)}</div>
-        <div className="wb-pdf-mode-tag">{entries.length} 个文件</div>
-        {entries.length === 0 ? (
-          <div className="wb-empty-line">空文件夹</div>
-        ) : (
-          <ul className="wb-file-list wb-folder-list">
-            {entries.slice(0, 5).map(item => (
-              <li key={item.id}><span className="wb-file-entry">{item.path}</span></li>
-            ))}
-            {entries.length > 5 ? <li className="wb-pdf-mode-tag">另有 {entries.length - 5} 个文件…</li> : null}
-          </ul>
-        )}
-      </div>
-    );
-  }
-
   return (
-    <div className="wb-material-preview" data-material-preview="folder">
-      {props.viewMode === 'expanded' ? (
-        <div className="wb-pdf-card-title">{folderTitle(props.node)}</div>
-      ) : null}
-      <div className="fileList wb-folder-list" data-folder-list="">
+    <div className="wb-material-preview wb-reader-folder-view" data-material-preview="folder">
+      <div className="wb-reader-folder-summary">
+        <strong>{folderTitle(props.node)}</strong>
+        <span className="wb-source-chip wb-tabular">{entries.length} 个文件</span>
+      </div>
+      <div className="fileList wb-folder-list wb-reader-folder-list" data-folder-list="">
         {entries.length === 0 ? (
           <div className="wb-empty-line">空文件夹</div>
         ) : (
-          entries.map(item => (
-            <button
-              key={item.id}
-              type="button"
-              className="wb-toolbar-btn fileEntry"
-              data-folder-entry={item.id}
-              onClick={event => {
-                event.stopPropagation();
-                props.onSelectEntry?.(item.id);
-              }}
-            >
-              {item.path}
-            </button>
+          entries.map((item) => (
+            <div key={item.id} className="wb-reader-folder-row" data-folder-row={item.id}>
+              <button
+                type="button"
+                className="wb-reader-folder-open-btn fileEntry"
+                data-folder-entry={item.id}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  props.onSelectEntry?.(item.id);
+                }}
+              >
+                <span className="wb-reader-folder-entry-path">{item.path}</span>
+                <span className="wb-source-meta-inline wb-tabular">{formatByteSize(item.size)}</span>
+              </button>
+              {onDetach && !props.readOnly ? (
+                <button
+                  type="button"
+                  className="wb-toolbar-btn wb-reader-detach-btn"
+                  data-folder-detach-entry={item.id}
+                  title="将此子文件拆出为画布上的独立引用资料卡"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onDetach(item);
+                  }}
+                >
+                  拆出为独立引用资料卡
+                </button>
+              ) : null}
+            </div>
           ))
         )}
       </div>
@@ -100,128 +116,170 @@ function FolderPreviewView(props: MaterialPreviewProps) {
   );
 }
 
-function ImagePreviewBody({
-  title,
-  imageDataUrl,
-  handleId,
-  viewMode,
-}: {
-  title: string;
-  imageDataUrl?: string;
-  handleId?: string;
-  viewMode: MaterialPreviewProps['viewMode'];
-}) {
+function ImagePreviewBody(props: MaterialPreviewProps) {
+  const preview = props.node.data.materialPreview as { title?: string; imageDataUrl?: string } | undefined;
+  const desc = resolveSourceTargetDescriptor({
+    node: props.node,
+    entry: props.entry,
+    workspaceId: props.workspaceId ?? props.readerContext?.workspaceId,
+  });
+  const imageDataUrl = props.entry ? undefined : preview?.imageDataUrl;
+  const workspaceId = props.workspaceId ?? props.readerContext?.workspaceId;
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
-  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadFailure, setLoadFailure] = useState<{ code: SourceLoadErrorCode; message: string } | null>(null);
+
+  const nodeRef = useRef(props.node);
+  const entryRef = useRef(props.entry);
+  useLayoutEffect(() => {
+    nodeRef.current = props.node;
+    entryRef.current = props.entry;
+  });
+
+  const loadKey = `${props.nodeId}:${props.entry?.id ?? ''}:${desc.resolvedPath}:${desc.handleId ?? ''}:${workspaceId ?? ''}`;
 
   useEffect(() => {
-    if (imageDataUrl || !handleId) {
+    if (imageDataUrl) {
       setObjectUrl(null);
-      return;
+      setLoadFailure(null);
+      return undefined;
     }
     let disposed = false;
     let created: string | null = null;
-    void readStoredMaterialFile(handleId).then(file => {
-      if (disposed || !file) return;
-      created = URL.createObjectURL(file);
+    setLoadFailure(null);
+    void loadSourceBytes({
+      node: nodeRef.current,
+      entry: entryRef.current,
+      workspaceId,
+    }).then((res) => {
+      if (disposed) return;
+      if (!res.ok) {
+        setLoadFailure({ code: res.code, message: res.message });
+        return;
+      }
+      const copy = new Uint8Array(res.bytes.byteLength);
+      copy.set(res.bytes);
+      const blob = new Blob([copy], { type: res.mimeType || 'image/png' });
+      created = URL.createObjectURL(blob);
       setObjectUrl(created);
     }).catch(() => {
-      if (!disposed) setLoadFailed(true);
+      if (!disposed) setLoadFailure({ code: 'unreadable', message: '图片预览不可用' });
     });
     return () => {
       disposed = true;
       if (created) URL.revokeObjectURL(created);
     };
-  }, [handleId, imageDataUrl]);
+  }, [imageDataUrl, loadKey, workspaceId]);
 
   const src = imageDataUrl || objectUrl;
+  if (loadFailure && !src) {
+    return (
+      <SourceDegradationCard
+        title={desc.name}
+        formatLabel="图片"
+        size={desc.size}
+        code={loadFailure.code}
+        reason={loadFailure.message}
+        resolvedPath={desc.hasWorkspacePath ? desc.resolvedPath : undefined}
+        canOpenSystemApp={Boolean(props.readerContext?.onOpenSystemApp)}
+        handleId={desc.handleId}
+        onOpenSystemApp={() => props.readerContext?.onOpenSystemApp(props.entry)}
+      />
+    );
+  }
+
   return (
     <div className="wb-material-preview" data-material-preview="image">
-      <div className="wb-pdf-card-title">{title}</div>
       {src ? (
         <div className="wb-excerpt-image-frame">
           <img
             src={src}
-            alt={title}
-            className={viewMode === 'fullscreen' ? 'wb-fullscreen-img' : 'wb-material-img'}
+            alt={desc.name}
+            className={props.viewMode === 'fullscreen' ? 'wb-fullscreen-img' : 'wb-material-img'}
           />
         </div>
       ) : (
-        <div className="wb-pdf-mode-tag">{loadFailed ? '图片预览不可用' : '正在加载图片…'}</div>
+        <div className="wb-pdf-mode-tag">正在加载图片…</div>
       )}
-      {viewMode !== 'compact' ? <RetrieveOriginalButton handleId={handleId} filename={title} /> : null}
     </div>
-  );
-}
-
-function ImagePreviewView(props: MaterialPreviewProps) {
-  const preview = props.node.data.materialPreview as { title?: string; imageDataUrl?: string } | undefined;
-  const rf = props.node.data.researchFile as { handleId?: string; name?: string } | undefined;
-  const title = props.entry?.name ?? preview?.title ?? rf?.name ?? props.node.data.attachmentNames[0] ?? '图片';
-  const handleId = props.entry?.handleId ?? rf?.handleId;
-  const imageDataUrl = props.entry ? undefined : preview?.imageDataUrl;
-  return (
-    <ImagePreviewBody
-      title={title}
-      imageDataUrl={imageDataUrl}
-      handleId={handleId}
-      viewMode={props.viewMode}
-    />
   );
 }
 
 function MediaPreviewBody({
   kind,
-  title,
-  mimeType,
-  size,
-  handleId,
-  viewMode,
+  props,
 }: {
   kind: 'audio' | 'video';
-  title: string;
-  mimeType?: string;
-  size?: number;
-  handleId?: string;
-  viewMode: MaterialPreviewProps['viewMode'];
+  props: MaterialPreviewProps;
 }) {
+  const workspaceId = props.workspaceId ?? props.readerContext?.workspaceId;
+  const desc = resolveSourceTargetDescriptor({
+    node: props.node,
+    entry: props.entry,
+    workspaceId,
+  });
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [loadFailure, setLoadFailure] = useState<{ code: SourceLoadErrorCode; message: string } | null>(null);
+
+  const nodeRef = useRef(props.node);
+  const entryRef = useRef(props.entry);
+  useLayoutEffect(() => {
+    nodeRef.current = props.node;
+    entryRef.current = props.entry;
+  });
+
+  const loadKey = `${props.nodeId}:${props.entry?.id ?? ''}:${desc.resolvedPath}:${desc.handleId ?? ''}:${workspaceId ?? ''}`;
 
   useEffect(() => {
-    if (!handleId) {
-      setObjectUrl(null);
-      return;
-    }
     let disposed = false;
     let created: string | null = null;
-    setError(null);
-    void readStoredMaterialFile(handleId).then(file => {
+    setObjectUrl(null);
+    setLoadFailure(null);
+    void loadSourceBytes({
+      node: nodeRef.current,
+      entry: entryRef.current,
+      workspaceId,
+    }).then((res) => {
       if (disposed) return;
-      if (!file) {
-        setError('原文件副本不可用');
+      if (!res.ok) {
+        setLoadFailure({ code: res.code, message: res.message });
         return;
       }
-      created = URL.createObjectURL(file);
+      const copy = new Uint8Array(res.bytes.byteLength);
+      copy.set(res.bytes);
+      const blob = new Blob([copy], { type: res.mimeType || (kind === 'audio' ? 'audio/mpeg' : 'video/mp4') });
+      created = URL.createObjectURL(blob);
       setObjectUrl(created);
     }).catch(() => {
-      if (!disposed) setError('无法加载媒体文件');
+      if (!disposed) setLoadFailure({ code: 'unreadable', message: '无法加载媒体文件' });
     });
     return () => {
       disposed = true;
       if (created) URL.revokeObjectURL(created);
     };
-  }, [handleId]);
+  }, [kind, loadKey, workspaceId]);
+
+  if (loadFailure) {
+    return (
+      <SourceDegradationCard
+        title={desc.name}
+        formatLabel={kind === 'audio' ? '音频' : '视频'}
+        size={desc.size}
+        code={loadFailure.code}
+        reason={loadFailure.message}
+        resolvedPath={desc.hasWorkspacePath ? desc.resolvedPath : undefined}
+        canOpenSystemApp={Boolean(props.readerContext?.onOpenSystemApp)}
+        handleId={desc.handleId}
+        onOpenSystemApp={() => props.readerContext?.onOpenSystemApp(props.entry)}
+      />
+    );
+  }
 
   return (
     <div className="wb-material-preview" data-material-preview={kind}>
-      <div className="wb-pdf-card-title">{title}</div>
       <div className="wb-pdf-mode-tag">
-        {mimeType || (kind === 'audio' ? '音频' : '视频')} · {formatByteSize(size)}
+        {desc.mimeType || (kind === 'audio' ? '音频' : '视频')} · {formatByteSize(desc.size)}
       </div>
-      {error ? (
-        <p role="alert" className="wb-retrieve-error">{error}</p>
-      ) : objectUrl ? (
+      {objectUrl ? (
         kind === 'audio' ? (
           <audio controls preload="metadata" src={objectUrl} className="wb-media-audio nodrag nopan" />
         ) : (
@@ -230,30 +288,13 @@ function MediaPreviewBody({
       ) : (
         <div className="wb-pdf-mode-tag">正在加载媒体…</div>
       )}
-      {viewMode !== 'compact' ? <RetrieveOriginalButton handleId={handleId} filename={title} /> : null}
     </div>
   );
 }
 
 function createMediaPreviewView(kind: 'audio' | 'video') {
-  const label = kind === 'audio' ? '音频' : '视频';
   return function MediaPreviewView(props: MaterialPreviewProps) {
-    const preview = props.node.data.materialPreview as { title?: string; mimeType?: string; size?: number } | undefined;
-    const rf = props.node.data.researchFile as { handleId?: string; name?: string; mimeType?: string; size?: number } | undefined;
-    const title = props.entry?.name ?? preview?.title ?? rf?.name ?? props.node.data.attachmentNames[0] ?? label;
-    const mimeType = props.entry?.mimeType ?? rf?.mimeType ?? preview?.mimeType;
-    const size = props.entry?.size ?? rf?.size ?? preview?.size;
-    const handleId = props.entry?.handleId ?? rf?.handleId;
-    return (
-      <MediaPreviewBody
-        kind={kind}
-        title={title}
-        mimeType={mimeType}
-        size={size}
-        handleId={handleId}
-        viewMode={props.viewMode}
-      />
-    );
+    return <MediaPreviewBody kind={kind} props={props} />;
   };
 }
 
@@ -261,30 +302,34 @@ function PdfCardBody({
   nodeId,
   node,
   entry,
+  workspaceId,
   reference,
-  viewMode,
   projectId,
   readOnly,
   showReplace,
   pdfHighlight,
+  readerContext,
   onAfterExcerptSave,
   onNotify,
 }: {
   nodeId: string;
   node: MaterialPreviewProps['node'];
   entry?: MaterialEntry;
+  workspaceId?: string | null;
   reference: ResearchLocalPdf;
-  viewMode: MaterialPreviewProps['viewMode'];
   projectId: string | null;
   readOnly: boolean;
   showReplace: boolean;
   pdfHighlight?: MaterialPreviewProps['pdfHighlight'];
+  readerContext?: MaterialPreviewProps['readerContext'];
   onAfterExcerptSave?: () => void;
   onNotify?: (kind: 'info' | 'success' | 'error', text: string) => void;
 }) {
-  const updateNodeData = useWorkbench(state => state.updateNodeData);
+  const updateNodeData = useWorkbench((state) => state.updateNodeData);
   const pageKey = entry?.id ?? '__root__';
-  const storedPage = node.data.reader?.pages?.[pageKey] ?? 1;
+  const storedPage = readerContext?.readerMemory?.pages?.[pageKey]
+    ?? node.data.reader?.pages?.[pageKey]
+    ?? 1;
   const [localPage, setLocalPage] = useState(storedPage);
   const activeHighlight = pdfHighlight && (!pdfHighlight.entryId || pdfHighlight.entryId === entry?.id)
     ? pdfHighlight
@@ -292,7 +337,7 @@ function PdfCardBody({
 
   useEffect(() => {
     setLocalPage(storedPage);
-  }, [storedPage]);
+  }, [storedPage, nodeId, pageKey]);
 
   useEffect(() => {
     if (activeHighlight?.page) {
@@ -302,6 +347,14 @@ function PdfCardBody({
 
   const handlePageChange = (nextPage: number) => {
     setLocalPage(nextPage);
+    if (readerContext) {
+      readerContext.onUpdateReaderMemory({
+        page: nextPage,
+        pages: { [pageKey]: nextPage },
+        ...(entry ? { entryId: entry.id } : {}),
+      }, !readOnly);
+      return;
+    }
     if (!readOnly) {
       updateNodeData(nodeId, {
         reader: {
@@ -313,82 +366,62 @@ function PdfCardBody({
     }
   };
 
-  if (viewMode === 'compact') {
-    return (
-      <div className="wb-pdf-card-body">
-        <div className="wb-pdf-card-title">{reference.name}</div>
-        <div className="wb-pdf-card-actions nodrag nopan">
-          <span className="wb-pdf-mode-tag">{reference.mode === 'handle' ? '读取文件最新版' : '已保存副本'}</span>
-          {typeof reference.size === 'number' ? (
-            <span className="wb-pdf-mode-tag">{formatByteSize(reference.size)}</span>
-          ) : null}
-          {showReplace && projectId && !readOnly ? (
-            <label className="wb-toolbar-btn" onClick={event => event.stopPropagation()}>
-              替换 PDF
-              <input
-                type="file"
-                accept="application/pdf,.pdf"
-                aria-label="替换 PDF"
-                style={{ position: 'absolute', width: 1, height: 1, opacity: 0 }}
-                onChange={event => {
-                  const file = event.currentTarget.files?.[0];
-                  event.currentTarget.value = '';
-                  if (file) {
-                    void replaceResearchPdf(projectId, nodeId, file).catch(error => {
-                      onNotify?.('error', error instanceof Error ? error.message : String(error));
-                    });
-                  }
-                }}
-              />
-            </label>
-          ) : null}
-          <RetrieveOriginalButton handleId={reference.handleId} filename={reference.name} />
-        </div>
-      </div>
-    );
-  }
-
   return (
-    <>
-      {viewMode === 'expanded' && !entry ? <div className="wb-pdf-card-title">{reference.name}</div> : null}
-      <InlinePdfReader
-        sourceId={nodeId}
-        entryId={entry?.id}
-        reference={reference}
-        page={localPage}
-        onPageChange={handlePageChange}
-        highlight={activeHighlight}
-        readOnly={readOnly}
-        projectId={projectId}
-        onAfterSave={onAfterExcerptSave}
-        showReplace={showReplace}
-        onNotify={onNotify}
-      />
-    </>
+    <InlinePdfReader
+      sourceId={nodeId}
+      entryId={entry?.id}
+      node={node}
+      entry={entry}
+      workspaceId={workspaceId}
+      reference={reference}
+      page={localPage}
+      onPageChange={handlePageChange}
+      highlight={activeHighlight}
+      readOnly={readOnly}
+      projectId={projectId}
+      onAfterSave={onAfterExcerptSave}
+      showReplace={showReplace}
+      onNotify={onNotify}
+      onLoadedMetadata={(meta) => {
+        readerContext?.onRefreshMetadata({
+          pageCount: meta.pageCount,
+          fileVersion: meta.fileVersion,
+        });
+      }}
+      onOpenSystemApp={readerContext ? () => readerContext.onOpenSystemApp(entry) : undefined}
+    />
   );
 }
 
 function PdfPreviewView(props: MaterialPreviewProps) {
-  if (props.entry?.handleId) {
+  const workspaceId = props.workspaceId ?? props.readerContext?.workspaceId;
+  const desc = resolveSourceTargetDescriptor({
+    node: props.node,
+    entry: props.entry,
+    workspaceId,
+  });
+
+  if (props.entry) {
     const entryRef: ResearchLocalPdf = {
       version: 1,
       kind: 'local-pdf',
-      handleId: props.entry.handleId,
+      handleId: props.entry.handleId ?? '',
       name: props.entry.name,
       size: props.entry.size,
-      mode: 'copy',
+      mode: props.entry.handleId ? 'copy' : 'handle',
     };
     return (
       <PdfCardBody
         nodeId={props.nodeId}
         node={props.node}
         entry={props.entry}
+        workspaceId={workspaceId}
         reference={entryRef}
-        viewMode={props.viewMode}
         projectId={props.projectId}
         readOnly={props.readOnly}
         showReplace={false}
         pdfHighlight={props.pdfHighlight}
+        readerContext={props.readerContext}
         onAfterExcerptSave={props.onAfterExcerptSave}
         onNotify={props.onNotify}
       />
@@ -396,62 +429,72 @@ function PdfPreviewView(props: MaterialPreviewProps) {
   }
 
   const pdf = readLocalPdfReference(props.node.data.researchFile);
-  if (pdf) {
+  if (pdf || desc.hasWorkspacePath) {
+    const effectiveRef: ResearchLocalPdf = pdf ?? {
+      version: 1,
+      kind: 'local-pdf',
+      handleId: '',
+      name: desc.name,
+      ...(typeof desc.size === 'number' ? { size: desc.size } : {}),
+      mode: 'handle',
+    };
     return (
       <PdfCardBody
         nodeId={props.nodeId}
         node={props.node}
-        reference={pdf}
-        viewMode={props.viewMode}
+        workspaceId={workspaceId}
+        reference={effectiveRef}
         projectId={props.projectId}
         readOnly={props.readOnly}
-        showReplace={true}
+        showReplace={false}
         pdfHighlight={props.pdfHighlight}
+        readerContext={props.readerContext}
         onAfterExcerptSave={props.onAfterExcerptSave}
         onNotify={props.onNotify}
       />
     );
   }
 
-  const title = props.node.data.attachmentNames[0] ?? props.node.data.question.split('\n')[0] ?? 'PDF';
   return (
-    <div className="wb-pdf-card-body">
-      <div className="wb-pdf-card-title">{title}</div>
-      <div className="wb-pdf-mode-tag">原文件副本不可用</div>
-    </div>
+    <SourceDegradationCard
+      title={desc.name}
+      formatLabel="PDF"
+      size={desc.size}
+      code="missing"
+      reason="PDF 原文件副本不可用。"
+      canOpenSystemApp={Boolean(props.readerContext?.onOpenSystemApp)}
+      onOpenSystemApp={() => props.readerContext?.onOpenSystemApp()}
+    />
   );
 }
 
 interface ParsedTableState {
   profile: TableSheetProfile | null;
   sheets: TableSheetProfile[];
+  encoding?: string;
   legacyFormat?: 'xls';
+  errorCode?: SourceLoadErrorCode;
   parseError?: string;
 }
 
-function TablePreviewBody({
-  nodeId,
-  node,
-  entry,
-  viewMode,
-  projectId,
-  readOnly,
-}: {
-  nodeId: string;
-  node: MaterialPreviewProps['node'];
-  entry?: MaterialPreviewProps['entry'];
-  viewMode: MaterialPreviewProps['viewMode'];
-  projectId: string | null;
-  readOnly: boolean;
-}) {
-  const updateNodeData = useWorkbench(state => state.updateNodeData);
+function classifyTableError(message: string): SourceLoadErrorCode {
+  if (/加密|密码|encrypted|password/i.test(message)) return 'encrypted';
+  if (/旧版|\.xls/i.test(message)) return 'legacy-binary';
+  return 'corrupted';
+}
+
+function TablePreviewBody(props: MaterialPreviewProps) {
+  const { nodeId, node, entry, readOnly, readerContext } = props;
+  const workspaceId = props.workspaceId ?? readerContext?.workspaceId;
+  const updateNodeData = useWorkbench((state) => state.updateNodeData);
   const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;
   const rf = readResearchFileReference(node.data.researchFile);
+  const desc = resolveSourceTargetDescriptor({ node, entry, workspaceId });
 
-  const title = entry?.name ?? preview?.title ?? rf?.name ?? node.data.attachmentNames[0] ?? '数据表';
-  const mimeType = entry?.mimeType ?? rf?.mimeType ?? preview?.mimeType ?? '';
-  const size = entry?.size ?? rf?.size ?? preview?.size;
-  const handleId = entry?.handleId ?? rf?.handleId;
+  const title = desc.name || '数据表';
+  const mimeType = desc.mimeType ?? '';
+  const size = desc.size;
+  const handleId = desc.handleId;
 
   const initialSheets = useMemo<TableSheetProfile[]>(() => {
     if (entry) {
@@ -486,60 +529,82 @@ function TablePreviewBody({
   );
   const parseError = parsedState?.parseError ?? (entry ? entry.parseError : preview?.parseError);
   const sheets = parsedState?.sheets.length ? parsedState.sheets : initialSheets;
-  const activeProfile = parsedState?.profile
-    ?? (entry ? entry.profile : preview?.profile)
-    ?? sheets[0]
-    ?? null;
+  const rememberedSheetName = readerContext?.readerMemory?.activeSheet ?? node.data.reader?.activeSheet;
+
+  const activeProfile = useMemo<TableSheetProfile | null>(() => {
+    if (rememberedSheetName && sheets.length > 0) {
+      const matched = sheets.find((item) => (item.sheetName ?? '') === rememberedSheetName);
+      if (matched) return matched;
+    }
+    return parsedState?.profile
+      ?? (entry ? entry.profile : preview?.profile)
+      ?? sheets[0]
+      ?? null;
+  }, [rememberedSheetName, sheets, parsedState?.profile, entry, preview?.profile]);
 
   const entryId = entry?.id;
   const hasEntry = Boolean(entry);
-  const hasProfile = Boolean(activeProfile);
-  const hasParseError = Boolean(parseError);
   const previewRef = useRef(preview);
+  const nodeRef = useRef(node);
+  const entryRef = useRef(entry);
+  const readerContextRef = useRef(readerContext);
   useLayoutEffect(() => {
     previewRef.current = preview;
+    nodeRef.current = node;
+    entryRef.current = entry;
+    readerContextRef.current = readerContext;
   });
-  const handledRetryRef = useRef(0);
+
+  const loadKey = `${nodeId}:${entryId ?? ''}:${desc.resolvedPath}:${handleId ?? ''}:${workspaceId ?? ''}:${retryNonce}`;
+  const canLoadSource = Boolean((workspaceId && desc.hasWorkspacePath) || handleId);
 
   useEffect(() => {
     setParsedState(null);
-  }, [handleId, entryId]);
+  }, [nodeId, entryId, handleId, desc.resolvedPath]);
 
   useEffect(() => {
-    if (!handleId || !shouldLoadTablePreview({
-      handleId,
-      isLegacy,
-      retryNonce,
-      handledRetryNonce: handledRetryRef.current,
-      hasProfile,
-      hasParseError,
-    })) return;
+    if (isLegacy || !canLoadSource) return undefined;
+    // If we already have a cached profile and this is NOT a live workspace-ref (or explicit retry), keep it.
+    if (retryNonce === 0 && desc.sourceOrigin !== 'workspace-ref' && initialSheets.length > 0 && !parseError) {
+      return undefined;
+    }
 
     let disposed = false;
     setLoading(true);
     void (async () => {
       try {
-        const file = await readStoredMaterialFile(handleId);
+        const isWorkbook = isXlsxFile(title, mimeType);
+        const loaded = await loadSourceBytes(
+          { node: nodeRef.current, entry: entryRef.current, workspaceId },
+          isWorkbook ? {} : { length: MAX_READER_CSV_BYTES },
+        );
         if (disposed) return;
-        handledRetryRef.current = retryNonce;
-        if (!file) {
-          setParsedState({ profile: null, sheets: [], parseError: '未能读取本地表格文件。' });
+        if (!loaded.ok) {
+          setParsedState({
+            profile: null,
+            sheets: [],
+            errorCode: loaded.code,
+            parseError: loaded.message,
+          });
           return;
         }
-        if (isLegacyXlsFile(file.name, file.type)) {
+        if (isLegacyXlsFile(loaded.name, loaded.mimeType ?? mimeType)) {
           setParsedState({ profile: null, sheets: [], legacyFormat: 'xls' });
           return;
         }
-        if (isXlsxFile(file.name, file.type)) {
-          const parsed = await parseXlsxSummary(await file.arrayBuffer());
+        if (isWorkbook) {
+          const copy = new Uint8Array(loaded.bytes.byteLength);
+          copy.set(loaded.bytes);
+          const parsed = await parseXlsxSummary(copy.buffer);
           if (disposed) return;
           setParsedState({ profile: parsed.profile, sheets: parsed.sheets });
+          readerContextRef.current?.onRefreshMetadata({ fileVersion: loaded.fileVersion });
           if (!readOnly) {
-            const latestNode = useWorkbench.getState().nodes.find(item => item.id === nodeId);
+            const latestNode = useWorkbench.getState().nodes.find((item) => item.id === nodeId);
             if (hasEntry && Array.isArray(latestNode?.data.entries)) {
-              const nextEntries = latestNode.data.entries.map(item =>
-                item.id === entryId ? { ...item, profile: parsed.profile, sheets: parsed.sheets, parseError: undefined } : item,
-              );
+              const nextEntries = latestNode.data.entries.map((item) => (
+                item.id === entryId ? { ...item, profile: parsed.profile, sheets: parsed.sheets, parseError: undefined } : item
+              ));
               updateNodeData(nodeId, { entries: nextEntries }, false);
             } else if (!hasEntry) {
               const latestPreview = (latestNode?.data.materialPreview as CanvasMaterialPreview | undefined) ?? previewRef.current;
@@ -557,24 +622,35 @@ function TablePreviewBody({
           }
           return;
         }
-        const raw = await file.text();
-        if (disposed) return;
-        const prof = parseDelimitedProfile(raw, file.name);
-        setParsedState({ profile: prof, sheets: [prof] });
+        const decoded = decodeTextBytes(loaded.bytes, { sourceTruncated: loaded.truncated });
+        const prof = parseDelimitedProfile(decoded.text, loaded.name);
+        setParsedState({
+          profile: prof,
+          sheets: [prof],
+          ...(!decoded.isUtf8 ? { encoding: decoded.encoding } : {}),
+        });
+        readerContextRef.current?.onRefreshMetadata({
+          fileVersion: loaded.fileVersion,
+          ...(!decoded.isUtf8 ? { encoding: decoded.encoding } : {}),
+        });
         if (!readOnly) {
-          const latestNode = useWorkbench.getState().nodes.find(item => item.id === nodeId);
+          const latestNode = useWorkbench.getState().nodes.find((item) => item.id === nodeId);
           if (hasEntry && Array.isArray(latestNode?.data.entries)) {
-            const nextEntries = latestNode.data.entries.map(item =>
-              item.id === entryId ? { ...item, profile: prof, sheets: [prof], parseError: undefined } : item,
-            );
+            const nextEntries = latestNode.data.entries.map((item) => (
+              item.id === entryId
+                ? { ...item, profile: prof, sheets: [prof], ...(!decoded.isUtf8 ? { encoding: decoded.encoding } : {}), parseError: undefined }
+                : item
+            ));
             updateNodeData(nodeId, { entries: nextEntries }, false);
           } else if (!hasEntry) {
             const latestPreview = (latestNode?.data.materialPreview as CanvasMaterialPreview | undefined) ?? previewRef.current;
             updateNodeData(nodeId, {
+              ...(!decoded.isUtf8 ? { encoding: decoded.encoding } : {}),
               materialPreview: {
                 ...(latestPreview ?? { kind: 'table', title }),
                 kind: 'table',
                 title,
+                ...(!decoded.isUtf8 ? { encoding: decoded.encoding } : {}),
                 profile: prof,
                 sheets: [prof],
                 parseError: undefined,
@@ -584,11 +660,15 @@ function TablePreviewBody({
         }
       } catch (caught) {
         if (!disposed) {
-          handledRetryRef.current = retryNonce;
           const msg = caught instanceof Error && caught.message
             ? caught.message
             : '未能解析这份表格，请检查文件格式或密码。';
-          setParsedState({ profile: null, sheets: [], parseError: msg });
+          setParsedState({
+            profile: null,
+            sheets: [],
+            errorCode: classifyTableError(msg),
+            parseError: msg,
+          });
         }
       } finally {
         if (!disposed) setLoading(false);
@@ -596,7 +676,8 @@ function TablePreviewBody({
     })();
 
     return () => { disposed = true; };
-  }, [handleId, isLegacy, retryNonce, hasProfile, hasParseError, readOnly, nodeId, hasEntry, entryId, title, updateNodeData]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadKey, isLegacy, canLoadSource]);
 
   const columnSelections: TableColumnSelection[] | undefined = entry
     ? entry.columnSelections
@@ -611,14 +692,14 @@ function TablePreviewBody({
     if (readOnly || !activeProfile) return;
     const nextSelections = upsertSheetColumnSelection(columnSelections, activeProfile.sheetName, nextIndices);
     const nextSelectedNames = [...new Set(nextIndices)]
-      .filter(i => i >= 0 && i < activeProfile.columns)
+      .filter((i) => i >= 0 && i < activeProfile.columns)
       .sort((a, b) => a - b)
-      .map(i => columnLabel(activeProfile, i));
+      .map((i) => columnLabel(activeProfile, i));
 
     if (entry && Array.isArray(node.data.entries)) {
-      const nextEntries = node.data.entries.map(item =>
-        item.id === entry.id ? { ...item, columnSelections: nextSelections } : item,
-      );
+      const nextEntries = node.data.entries.map((item) => (
+        item.id === entry.id ? { ...item, columnSelections: nextSelections } : item
+      ));
       updateNodeData(nodeId, { entries: nextEntries });
       return;
     }
@@ -630,21 +711,23 @@ function TablePreviewBody({
   };
 
   const handleSheetChange = (sheetName: string) => {
-    const nextSheet = sheets.find(item => item.sheetName === sheetName);
+    const nextSheet = sheets.find((item) => (item.sheetName ?? '') === sheetName);
     if (!nextSheet) return;
-    setParsedState(prev => ({
+    setParsedState((prev) => ({
       profile: nextSheet,
       sheets: prev?.sheets.length ? prev.sheets : sheets,
+      encoding: prev?.encoding,
     }));
+    readerContext?.onUpdateReaderMemory({ activeSheet: sheetName }, !readOnly);
     if (readOnly) return;
     if (entry && Array.isArray(node.data.entries)) {
-      const nextEntries = node.data.entries.map(item =>
-        item.id === entry.id ? { ...item, profile: nextSheet } : item,
-      );
+      const nextEntries = node.data.entries.map((item) => (
+        item.id === entry.id ? { ...item, profile: nextSheet } : item
+      ));
       updateNodeData(nodeId, { entries: nextEntries }, false);
     } else if (!entry) {
       const nextSelectedNames = resolveSelectedIndices(nextSheet, columnSelections, columnSelections !== undefined ? undefined : rf?.selectedColumns)
-        .map(i => columnLabel(nextSheet, i));
+        .map((i) => columnLabel(nextSheet, i));
       updateNodeData(nodeId, {
         materialPreview: {
           ...(preview ?? { kind: 'excel', title }),
@@ -659,101 +742,88 @@ function TablePreviewBody({
 
   const toggleIndex = (idx: number) => {
     const next = selectedSet.has(idx)
-      ? selectedIndices.filter(v => v !== idx)
+      ? selectedIndices.filter((v) => v !== idx)
       : [...selectedIndices, idx];
     commitColumnIndices(next);
   };
 
-  return (
-    <div className={`wb-material-preview tableMaterial${viewMode === 'compact' ? ' compactTable' : ''}`} data-material-preview="table">
-      <div className="wb-pdf-card-title">{title}</div>
-      {!entry && rf ? (
-        <div className="wb-pdf-card-actions nodrag nopan">
-          <span className="wb-pdf-mode-tag">{rf.name} · {rf.mode === 'handle' ? '读取文件最新版' : '已保存副本'}</span>
-          {projectId && !readOnly ? (
-            <label className="wb-toolbar-btn" onClick={event => event.stopPropagation()}>
-              替换文件
-              <input
-                type="file"
-                aria-label="替换文件"
-                style={{ position: 'absolute', width: 1, height: 1, opacity: 0 }}
-                onChange={event => {
-                  const file = event.currentTarget.files?.[0];
-                  event.currentTarget.value = '';
-                  if (file) {
-                    void replaceResearchFile(projectId, nodeId, file).then(() => {
-                      setParsedState(null);
-                      setRetryNonce(n => n + 1);
-                    }).catch(caught => {
-                      setParsedState({
-                        profile: null,
-                        sheets: [],
-                        parseError: caught instanceof Error ? caught.message : String(caught),
-                      });
-                    });
-                  }
-                }}
-              />
-            </label>
-          ) : null}
-        </div>
-      ) : null}
+  const encodingLabel = formatEncodingDisplayLabel(parsedState?.encoding ?? entry?.encoding ?? node.data.encoding ?? preview?.encoding);
 
-      {isLegacy ? (
-        <div className="wb-table-legacy-xls" data-legacy-xls="">
-          <span className="wb-pdf-mode-tag">旧版 .xls · {formatByteSize(size)}</span>
-          <p className="wb-pdf-mode-tag">旧版二进制 .xls 暂不支持在线预览，请取回原文件查看。</p>
-          <RetrieveOriginalButton handleId={handleId} filename={title} />
-        </div>
-      ) : loading && !activeProfile ? (
+  if (isLegacy) {
+    return (
+      <SourceDegradationCard
+        title={title}
+        formatLabel="表格"
+        size={size}
+        code="legacy-binary"
+        legacyFormat="xls"
+        resolvedPath={desc.hasWorkspacePath ? desc.resolvedPath : undefined}
+        canOpenSystemApp={Boolean(readerContext?.onOpenSystemApp)}
+        handleId={handleId}
+        onOpenSystemApp={() => readerContext?.onOpenSystemApp(entry)}
+      />
+    );
+  }
+
+  if (parseError && !activeProfile) {
+    return (
+      <SourceDegradationCard
+        title={title}
+        formatLabel="表格"
+        size={size}
+        code={parsedState?.errorCode ?? classifyTableError(parseError)}
+        reason={parseError}
+        resolvedPath={desc.hasWorkspacePath ? desc.resolvedPath : undefined}
+        canOpenSystemApp={Boolean(readerContext?.onOpenSystemApp)}
+        handleId={handleId}
+        onOpenSystemApp={() => readerContext?.onOpenSystemApp(entry)}
+        onRetry={() => {
+          setParsedState(null);
+          setRetryNonce((n) => n + 1);
+        }}
+      />
+    );
+  }
+
+  return (
+    <div className="wb-material-preview tableMaterial" data-material-preview="table">
+      {loading && !activeProfile ? (
         <p role="status" className="wb-pdf-mode-tag">正在读取表头和样例…</p>
-      ) : parseError && !activeProfile ? (
-        <div role="alert" className="wb-retrieve-error">
-          <p>{parseError}</p>
-          <div className="wb-pdf-card-actions">
-            <button
-              type="button"
-              className="wb-toolbar-btn"
-              onClick={event => {
-                event.stopPropagation();
-                setParsedState(null);
-                setRetryNonce(n => n + 1);
-              }}
-            >
-              重试
-            </button>
-            <RetrieveOriginalButton handleId={handleId} filename={title} />
-          </div>
-        </div>
       ) : activeProfile ? (
         <>
-          {sheets.length > 1 ? (
-            <label className="sheetPicker nodrag nopan" onClick={event => event.stopPropagation()}>
-              工作表
-              <select
-                aria-label="工作表"
-                value={activeProfile.sheetName ?? ''}
-                onChange={event => handleSheetChange(event.currentTarget.value)}
-              >
-                {sheets.map((s, idx) => (
-                  <option key={s.sheetName ?? idx} value={s.sheetName ?? ''}>
-                    {s.sheetName || `工作表 ${idx + 1}`}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ) : null}
+          <div className="wb-reader-table-toolbar">
+            {sheets.length > 1 ? (
+              <label className="sheetPicker nodrag nopan" onClick={(event) => event.stopPropagation()}>
+                工作表
+                <select
+                  aria-label="工作表"
+                  data-reader-sheet-select=""
+                  value={activeProfile.sheetName ?? ''}
+                  onChange={(event) => handleSheetChange(event.currentTarget.value)}
+                >
+                  {sheets.map((s, idx) => (
+                    <option key={s.sheetName ?? idx} value={s.sheetName ?? ''}>
+                      {s.sheetName || `工作表 ${idx + 1}`}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+            {encodingLabel ? (
+              <span className="wb-source-chip" data-reader-encoding={encodingLabel}>编码：{encodingLabel}</span>
+            ) : null}
+          </div>
           <section className="csvOverview nodrag nopan" data-widget="csv" aria-label={`${title} 数据概览`}>
             <header className="tableWidgetHead">
               数据概览
               {activeProfile.sheetName ? <span>{activeProfile.sheetName}</span> : null}
             </header>
-            <p>
+            <p className="wb-tabular">
               {activeProfile.columns
                 ? `这份表有 ${activeProfile.rowCount} 行数据、${activeProfile.columns} 列。`
                 : '文件中没有可预览的数据行。'}
               {activeProfile.header.filter(Boolean).length
-                ? `字段包括${activeProfile.header.filter(Boolean).slice(0, 3).map(h => `「${h}」`).join('、')}。`
+                ? `字段包括${activeProfile.header.filter(Boolean).slice(0, 3).map((h) => `「${h}」`).join('、')}。`
                 : ''}
             </p>
             {activeProfile.columns > 0 ? (
@@ -763,7 +833,7 @@ function TablePreviewBody({
                     type="button"
                     className="wb-toolbar-btn"
                     aria-pressed={tab === 'rows'}
-                    onClick={event => { event.stopPropagation(); setTab('rows'); }}
+                    onClick={(event) => { event.stopPropagation(); setTab('rows'); }}
                   >
                     样例行
                   </button>
@@ -771,20 +841,20 @@ function TablePreviewBody({
                     type="button"
                     className="wb-toolbar-btn"
                     aria-pressed={tab === 'headers'}
-                    onClick={event => { event.stopPropagation(); setTab('headers'); }}
+                    onClick={(event) => { event.stopPropagation(); setTab('headers'); }}
                   >
                     表头
                   </button>
                 </div>
                 <div className="fieldTools">
-                  <span>引用列 {selectedSet.size} / {activeProfile.columns}</span>
+                  <span className="wb-tabular">引用列 {selectedSet.size} / {activeProfile.columns}</span>
                   {tab === 'headers' ? (
                     <>
                       <button
                         type="button"
                         className="wb-toolbar-btn"
                         disabled={readOnly || selectedSet.size === activeProfile.columns}
-                        onClick={event => {
+                        onClick={(event) => {
                           event.stopPropagation();
                           commitColumnIndices(Array.from({ length: activeProfile.columns }, (_v, i) => i));
                         }}
@@ -795,7 +865,7 @@ function TablePreviewBody({
                         type="button"
                         className="wb-toolbar-btn"
                         disabled={readOnly || selectedSet.size === 0}
-                        onClick={event => {
+                        onClick={(event) => {
                           event.stopPropagation();
                           commitColumnIndices([]);
                         }}
@@ -861,7 +931,7 @@ function TablePreviewBody({
                     </ol>
                   )}
                 </div>
-                <small>
+                <small className="wb-tabular">
                   首行按表头读取
                   {tab === 'rows' ? ` · 预览前 ${activeProfile.rows.length} 行` : ''}
                   {tab === 'rows' && activeProfile.columns > 24 ? ' · 样例显示前 24 列' : ''}
@@ -872,7 +942,6 @@ function TablePreviewBody({
               <p role="status">部分字段格式异常，建议对照原文件。</p>
             ) : null}
           </section>
-          {viewMode !== 'compact' || !rf ? <RetrieveOriginalButton handleId={handleId} filename={title} /> : null}
         </>
       ) : (
         <RetrieveOriginalButton handleId={handleId} filename={title} />
@@ -882,121 +951,289 @@ function TablePreviewBody({
 }
 
 function TablePreviewView(props: MaterialPreviewProps) {
-  return (
-    <TablePreviewBody
-      nodeId={props.nodeId}
-      node={props.node}
-      entry={props.entry}
-      viewMode={props.viewMode}
-      projectId={props.projectId}
-      readOnly={props.readOnly}
-    />
-  );
+  return <TablePreviewBody {...props} />;
+}
+
+function readClosestHeadingFromNode(container: HTMLElement, anchorNode: Node | null): { headingId?: string; headingText?: string } {
+  if (!anchorNode) return {};
+  const targetEl = anchorNode instanceof HTMLElement ? anchorNode : anchorNode.parentElement;
+  if (!targetEl || !container.contains(targetEl)) return {};
+  const headings = [...container.querySelectorAll<HTMLElement>('[data-heading-id]')];
+  let matched: HTMLElement | null = null;
+  for (const h of headings) {
+    const rel = h.compareDocumentPosition(targetEl);
+    if (h === targetEl || (rel & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 || (rel & Node.DOCUMENT_POSITION_CONTAINED_BY) !== 0) {
+      matched = h;
+    } else {
+      break;
+    }
+  }
+  if (!matched) return {};
+  return {
+    headingId: matched.dataset.headingId || undefined,
+    headingText: matched.dataset.headingText || matched.textContent?.trim() || undefined,
+  };
+}
+
+function readLineRangeFromSelection(container: HTMLElement, sel: Selection): { startLine?: number; endLine?: number } {
+  const getLine = (node: Node | null): number | undefined => {
+    const el = node instanceof HTMLElement ? node : node?.parentElement;
+    const lineEl = el?.closest<HTMLElement>('[data-line-number]');
+    if (!lineEl || !container.contains(lineEl)) return undefined;
+    const n = Number.parseInt(lineEl.dataset.lineNumber ?? '', 10);
+    return Number.isFinite(n) && n >= 1 ? n : undefined;
+  };
+  const a = getLine(sel.anchorNode);
+  const b = getLine(sel.focusNode);
+  if (a === undefined && b === undefined) return {};
+  const start = Math.min(a ?? b!, b ?? a!);
+  const end = Math.max(a ?? b!, b ?? a!);
+  return { startLine: start, endLine: end };
 }
 
 function TextOrMarkdownPreviewBody({
   kind,
-  node,
-  entry,
-  viewMode,
+  props,
 }: {
   kind: 'markdown' | 'text';
-  node: MaterialPreviewProps['node'];
-  entry?: MaterialPreviewProps['entry'];
-  viewMode: MaterialPreviewProps['viewMode'];
+  props: MaterialPreviewProps;
 }) {
+  const { node, entry, readOnly, readerContext } = props;
+  const workspaceId = props.workspaceId ?? readerContext?.workspaceId;
   const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;
-  const rf = readResearchFileReference(node.data.researchFile);
-  const [fullText, setFullText] = useState<string | null>(null);
-  const [loadFailed, setLoadFailed] = useState(false);
+  const desc = resolveSourceTargetDescriptor({ node, entry, workspaceId });
+  const containerRef = useRef<HTMLDivElement | null>(null);
 
-  const handleId = entry?.handleId ?? rf?.handleId;
-  const hasEntry = Boolean(entry);
-  const hasPreviewText = Boolean(preview?.text);
+  const [loadedText, setLoadedText] = useState<string | null>(null);
+  const [encoding, setEncoding] = useState<string | undefined>(undefined);
+  const [truncated, setTruncated] = useState(false);
+  const [loadFailure, setLoadFailure] = useState<{ code: SourceLoadErrorCode; message: string } | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
+  const [selectionCapture, setSelectionCapture] = useState<{ text: string; anchor: SourceExcerptAnchor } | null>(null);
+
+  const nodeRef = useRef(node);
+  const entryRef = useRef(entry);
+  const readerContextRef = useRef(readerContext);
+  useLayoutEffect(() => {
+    nodeRef.current = node;
+    entryRef.current = entry;
+    readerContextRef.current = readerContext;
+  });
+
+  const loadKey = `${props.nodeId}:${entry?.id ?? ''}:${desc.resolvedPath}:${desc.handleId ?? ''}:${workspaceId ?? ''}:${retryNonce}`;
 
   useEffect(() => {
-    if (!handleId) {
-      setFullText(null);
-      setLoadFailed(false);
-      return;
-    }
     let disposed = false;
-    setLoadFailed(false);
-    void readStoredMaterialFile(handleId).then(async file => {
+    setLoadedText(null);
+    setLoadFailure(null);
+    setSelectionCapture(null);
+
+    void loadSourceTextSlice(
+      { node: nodeRef.current, entry: entryRef.current, workspaceId },
+      { maxBytes: MAX_READER_TEXT_BYTES },
+    ).then((res) => {
       if (disposed) return;
-      if (!file) {
-        if (!hasPreviewText || hasEntry) setLoadFailed(true);
+      if (!res.ok) {
+        // Legacy fallback ONLY if older canvas still had cached text in memory.
+        if (!entryRef.current && typeof preview?.text === 'string' && preview.text.length > 0) {
+          setLoadedText(preview.text);
+          return;
+        }
+        setLoadFailure({ code: res.code, message: res.message });
         return;
       }
-      const raw = await file.text();
-      if (!disposed) {
-        setFullText(kind === 'text' ? formatTextPreviewContent(raw, file.name, file.type) : raw);
+      if (isProbablyBinaryBytes(res.bytes, res.decoded)) {
+        setLoadFailure({
+          code: 'corrupted',
+          message: '文件内容包含二进制字节，无法按纯文本安全预览，请使用系统默认应用打开。',
+        });
+        return;
       }
-    }).catch(() => {
-      if (!disposed && (!hasPreviewText || hasEntry)) setLoadFailed(true);
-    });
-    return () => { disposed = true; };
-  }, [handleId, hasEntry, hasPreviewText, kind]);
+      const raw = res.decoded.text;
+      const formatted = kind === 'text' ? formatTextPreviewContent(raw, res.name, res.mimeType ?? '') : raw;
+      setLoadedText(formatted);
+      setEncoding(res.decoded.isUtf8 ? undefined : res.decoded.encoding);
+      setTruncated(res.decoded.truncated);
 
-  const title = entry?.name ?? preview?.title ?? rf?.name ?? node.data.attachmentNames[0] ?? (kind === 'markdown' ? '文档' : '文本');
-  const rawText = entry ? fullText : (fullText ?? preview?.text ?? null);
+      const lineCount = countLinesInText(raw);
+      const outline = kind === 'markdown' ? extractMarkdownOutline(raw) : undefined;
+      readerContextRef.current?.onRefreshMetadata({
+        fileVersion: res.fileVersion,
+        lineCount,
+        ...(!res.decoded.isUtf8 ? { encoding: res.decoded.encoding } : { encoding: undefined }),
+        ...(outline && outline.length > 0 ? { outline } : {}),
+      });
+    }).catch(() => {
+      if (!disposed) {
+        setLoadFailure({ code: 'unreadable', message: '未能读取文本内容。' });
+      }
+    });
+
+    return () => { disposed = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadKey, kind, workspaceId]);
+
+  const highlight: SourceHighlightTarget | null = props.sourceHighlight ?? readerContext?.sourceHighlight ?? null;
+  const activeAnchor = highlight && (!highlight.entryId || highlight.entryId === entry?.id)
+    ? highlight.anchor
+    : undefined;
+
+  // Auto-scroll highlighted heading/line/quote into view when loaded.
+  useEffect(() => {
+    if (!activeAnchor || !loadedText || !containerRef.current) return;
+    const match = containerRef.current.querySelector<HTMLElement>('[data-source-highlight-match="true"]');
+    if (match && typeof match.scrollIntoView === 'function') {
+      match.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [activeAnchor, loadedText, highlight?.nonce]);
+
+  const handleCaptureSelection = () => {
+    if (readOnly || !readerContext?.onCreateTextExcerpt || !containerRef.current) {
+      setSelectionCapture(null);
+      return;
+    }
+    const root = containerRef.current.getRootNode() as (ShadowRoot & { getSelection?: () => Selection | null }) | Document;
+    const sel = (typeof (root as { getSelection?: () => Selection | null }).getSelection === 'function'
+      ? (root as { getSelection: () => Selection | null }).getSelection()
+      : null) ?? window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      setSelectionCapture(null);
+      return;
+    }
+    if (!containerRef.current.contains(sel.anchorNode) && !containerRef.current.contains(sel.focusNode)) {
+      setSelectionCapture(null);
+      return;
+    }
+    const text = sel.toString().trim();
+    if (!text) {
+      setSelectionCapture(null);
+      return;
+    }
+    const anchor: SourceExcerptAnchor = kind === 'markdown'
+      ? { ...readClosestHeadingFromNode(containerRef.current, sel.anchorNode), quote: text.slice(0, 240) }
+      : { ...readLineRangeFromSelection(containerRef.current, sel), quote: text.slice(0, 240) };
+    setSelectionCapture({ text, anchor });
+  };
+
+  if (loadFailure && loadedText === null) {
+    return (
+      <SourceDegradationCard
+        title={desc.name}
+        formatLabel={kind === 'markdown' ? '文档' : '文本'}
+        size={desc.size}
+        code={loadFailure.code}
+        reason={loadFailure.message}
+        resolvedPath={desc.hasWorkspacePath ? desc.resolvedPath : undefined}
+        canOpenSystemApp={Boolean(readerContext?.onOpenSystemApp)}
+        handleId={desc.handleId}
+        onOpenSystemApp={() => readerContext?.onOpenSystemApp(entry)}
+        onRetry={() => setRetryNonce((n) => n + 1)}
+      />
+    );
+  }
+
+  const encodingLabel = formatEncodingDisplayLabel(encoding ?? entry?.encoding ?? node.data.encoding);
+  const lines = kind === 'text' && loadedText !== null ? loadedText.replace(/\r\n?/g, '\n').split('\n') : [];
 
   return (
-    <div className="wb-material-preview" data-material-preview={kind}>
-      <div className="wb-pdf-card-title">{title}</div>
-      {!entry && rf ? (
-        <div className="wb-pdf-mode-tag">{rf.name} · {rf.mode === 'handle' ? '读取文件最新版' : '已保存副本'}</div>
-      ) : null}
-      {loadFailed && rawText === null ? (
-        <p role="alert" className="wb-retrieve-error">未能读取本地文件。</p>
-      ) : rawText !== null && rawText !== undefined ? (
-        kind === 'markdown' ? (
-          <SafeMarkdownView text={rawText} />
-        ) : (
-          <pre className="wb-material-text-preview markdownText">{rawText}</pre>
-        )
-      ) : (
+    <div
+      ref={containerRef}
+      className="wb-material-preview wb-reader-text-container"
+      data-material-preview={kind}
+      onMouseUp={handleCaptureSelection}
+      onKeyUp={handleCaptureSelection}
+    >
+      <div className="wb-reader-text-meta-bar">
+        {encodingLabel ? (
+          <span className="wb-source-chip" data-reader-encoding={encodingLabel}>编码：{encodingLabel}</span>
+        ) : null}
+        {truncated ? (
+          <span className="wb-source-chip">已按前 512 KB 限流预览</span>
+        ) : null}
+        {selectionCapture && readerContext?.onCreateTextExcerpt ? (
+          <button
+            type="button"
+            className="wb-toolbar-btn wb-toolbar-btn--primary"
+            data-reader-create-excerpt=""
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={(event) => {
+              event.stopPropagation();
+              readerContext.onCreateTextExcerpt?.({
+                sourceKind: kind === 'markdown' ? 'md' : 'txt',
+                text: selectionCapture.text,
+                anchor: selectionCapture.anchor,
+              });
+              setSelectionCapture(null);
+            }}
+          >
+            生成资料摘录
+          </button>
+        ) : null}
+      </div>
+
+      {loadedText === null ? (
         <div className="wb-pdf-mode-tag">正在读取…</div>
+      ) : kind === 'markdown' ? (
+        <SafeMarkdownView text={loadedText} highlightAnchor={activeAnchor} />
+      ) : (
+        <div className="wb-reader-lined-text markdownText" data-reader-lined-text="">
+          {lines.map((line, idx) => {
+            const lineNo = idx + 1;
+            const inLineRange = Boolean(
+              activeAnchor?.startLine !== undefined
+              && lineNo >= activeAnchor.startLine
+              && lineNo <= (activeAnchor.endLine ?? activeAnchor.startLine),
+            );
+            const matchesQuote = Boolean(
+              !activeAnchor?.startLine
+              && activeAnchor?.quote
+              && activeAnchor.quote.length >= 4
+              && line.includes(activeAnchor.quote.slice(0, 80)),
+            );
+            const matched = inLineRange || matchesQuote;
+            return (
+              <div
+                key={lineNo}
+                className={`wb-reader-line${matched ? ' wb-source-highlight-match' : ''}`}
+                data-line-number={lineNo}
+                data-source-highlight-match={matched ? 'true' : undefined}
+              >
+                <span className="wb-reader-line-no wb-tabular" aria-hidden="true">{lineNo}</span>
+                <span className="wb-reader-line-code">{line || ' '}</span>
+              </div>
+            );
+          })}
+        </div>
       )}
-      {viewMode !== 'compact' ? <RetrieveOriginalButton handleId={handleId} filename={title} /> : null}
     </div>
   );
 }
 
 function createTextPreviewView(kind: 'markdown' | 'text') {
   return function TextPreviewView(props: MaterialPreviewProps) {
-    return (
-      <TextOrMarkdownPreviewBody
-        kind={kind}
-        node={props.node}
-        entry={props.entry}
-        viewMode={props.viewMode}
-      />
-    );
+    return <TextOrMarkdownPreviewBody kind={kind} props={props} />;
   };
 }
 
 function GenericFilePreviewView(props: MaterialPreviewProps) {
-  const rf = readResearchFileReference(props.node.data.researchFile);
-  const preview = props.node.data.materialPreview as CanvasMaterialPreview | undefined;
-  const title = props.entry?.name ?? preview?.title ?? rf?.name ?? props.node.data.attachmentNames[0] ?? '未命名文件';
-  const mimeType = props.entry?.mimeType ?? rf?.mimeType ?? preview?.mimeType;
-  const size = props.entry?.size ?? rf?.size ?? preview?.size ?? preview?.entries?.[0]?.size;
-  const handleId = props.entry?.handleId ?? rf?.handleId;
+  const workspaceId = props.workspaceId ?? props.readerContext?.workspaceId;
+  const desc = resolveSourceTargetDescriptor({
+    node: props.node,
+    entry: props.entry,
+    workspaceId,
+  });
 
   return (
-    <div className="wb-material-preview" data-material-preview="file">
-      <div className="wb-pdf-card-title">{title}</div>
-      {!props.entry && rf ? (
-        <div className="wb-pdf-mode-tag">{rf.name} · {rf.mode === 'handle' ? '读取文件最新版' : '已保存副本'}</div>
-      ) : null}
-      <div className="wb-pdf-mode-tag">
-        {mimeType || '本地文件'} · {formatByteSize(size)}
-      </div>
-      {props.viewMode !== 'compact' || handleId ? (
-        <RetrieveOriginalButton handleId={handleId} filename={title} />
-      ) : null}
-    </div>
+    <SourceDegradationCard
+      title={desc.name}
+      formatLabel={desc.mimeType || '文件'}
+      size={desc.size}
+      code="unsupported"
+      resolvedPath={desc.hasWorkspacePath ? desc.resolvedPath : undefined}
+      canOpenSystemApp={Boolean(props.readerContext?.onOpenSystemApp)}
+      handleId={desc.handleId}
+      onOpenSystemApp={() => props.readerContext?.onOpenSystemApp(props.entry)}
+    />
   );
 }
 
@@ -1005,20 +1242,20 @@ let registered = false;
 export function ensureBuiltinMaterialViewsRegistered(): void {
   if (registered) return;
   registered = true;
-  registerMaterialPreviewRenderer('folder', props => <FolderPreviewView {...props} />);
-  registerMaterialPreviewRenderer('image', props => <ImagePreviewView {...props} />);
+  registerMaterialPreviewRenderer('folder', (props) => <FolderPreviewView {...props} />);
+  registerMaterialPreviewRenderer('image', (props) => <ImagePreviewBody {...props} />);
   const AudioView = createMediaPreviewView('audio');
   const VideoView = createMediaPreviewView('video');
-  registerMaterialPreviewRenderer('audio', props => <AudioView {...props} />);
-  registerMaterialPreviewRenderer('video', props => <VideoView {...props} />);
-  registerMaterialPreviewRenderer('pdf', props => <PdfPreviewView {...props} />);
-  registerMaterialPreviewRenderer('table', props => <TablePreviewView {...props} />);
-  registerMaterialPreviewRenderer('excel', props => <TablePreviewView {...props} />);
+  registerMaterialPreviewRenderer('audio', (props) => <AudioView {...props} />);
+  registerMaterialPreviewRenderer('video', (props) => <VideoView {...props} />);
+  registerMaterialPreviewRenderer('pdf', (props) => <PdfPreviewView {...props} />);
+  registerMaterialPreviewRenderer('table', (props) => <TablePreviewView {...props} />);
+  registerMaterialPreviewRenderer('excel', (props) => <TablePreviewView {...props} />);
   const MarkdownView = createTextPreviewView('markdown');
   const TextView = createTextPreviewView('text');
-  registerMaterialPreviewRenderer('markdown', props => <MarkdownView {...props} />);
-  registerMaterialPreviewRenderer('text', props => <TextView {...props} />);
-  registerMaterialPreviewRenderer('model3d', props => <Model3dPreviewView {...props} />);
-  registerMaterialPreviewRenderer('database', props => <DatabasePreviewView {...props} />);
-  registerMaterialPreviewRenderer('file', props => <GenericFilePreviewView {...props} />);
+  registerMaterialPreviewRenderer('markdown', (props) => <MarkdownView {...props} />);
+  registerMaterialPreviewRenderer('text', (props) => <TextView {...props} />);
+  registerMaterialPreviewRenderer('model3d', (props) => <Model3dPreviewView {...props} />);
+  registerMaterialPreviewRenderer('database', (props) => <DatabasePreviewView {...props} />);
+  registerMaterialPreviewRenderer('file', (props) => <GenericFilePreviewView {...props} />);
 }
