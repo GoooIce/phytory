@@ -19,7 +19,15 @@ import { computeArrowMarkerSize } from '../lib/edge-path.ts';
 import { FRAME_DEFAULT_HEIGHT, FRAME_DEFAULT_WIDTH, NODE_WIDTH, canConnect, canReconnectEdge, connectionProblem, nodeRect } from '../lib/graph.ts';
 import { cardRenderWidth } from '../lib/canvas-card-layout.ts';
 import { decodeGraph, edgeKind, isContentKind, resolveEdgeContextPassMode, type WorkbenchEdge, type WorkbenchNode } from '../lib/model.ts';
-import { collectLineagePath } from '../lib/lineage-path.ts';
+import {
+  collectDraftContextHighlight,
+  collectSemanticLineagePath,
+  resolveSemanticEdgeRole,
+  resolveSemanticNodeRole,
+  type SemanticLineageRole,
+} from '../lib/lineage-path.ts';
+import { computePremiseDriftMap } from '../lib/premise-drift.ts';
+import { CanvasSemanticContextsProvider } from './CanvasSemanticContexts.tsx';
 import { verificationPathEdges } from '../lib/verification-sources.ts';
 import { useZoomTier } from '../lib/use-zoom-tier.ts';
 import {
@@ -139,6 +147,9 @@ function EdgeArrowDefs() {
         <marker id="wb-arrow-provenance" viewBox="0 0 12 12" refX="10" refY="6" markerWidth={arrowSize} markerHeight={arrowSize} markerUnits="userSpaceOnUse" orient="auto-start-reverse">
           <path d="M 1 2 L 10 6 L 1 10 z" fill="#64748b" />
         </marker>
+        <marker id="wb-arrow-carry" viewBox="0 0 12 12" refX="10" refY="6" markerWidth={arrowSize} markerHeight={arrowSize} markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+          <path d="M 1 2 L 10 6 L 1 10 z" fill="#18181b" />
+        </marker>
         <marker id="wb-arrow-selected" viewBox="0 0 12 12" refX="10" refY="6" markerWidth={selectedArrowSize} markerHeight={selectedArrowSize} markerUnits="userSpaceOnUse" orient="auto-start-reverse">
           <path d="M 1 2 L 10 6 L 1 10 z" fill="#1f5e4b" />
         </marker>
@@ -229,6 +240,7 @@ function flowNode(
   faded = false,
   wireEndpoint = false,
   spotlightDimmed = false,
+  lineageRole: SemanticLineageRole | 'focal' | null = null,
 ): WorkbenchFlowNode {
   const view = savedCanvasView(node.data.canvasResearchView);
   const frame = node.data.kind === 'frame';
@@ -239,6 +251,7 @@ function flowNode(
     : content && tier === 'work' && node.height !== undefined
       ? { width: renderWidth, height: node.height }
       : { width: renderWidth };
+  const lineageClass = lineageRole ? ` is-lineage-${lineageRole}` : '';
   return {
     id: node.id,
     type: 'workbench',
@@ -251,7 +264,7 @@ function flowNode(
     dragHandle: '.drag-handle',
     ...(style === undefined ? {} : { style }),
     ...(frame ? { zIndex: -1 } : {}),
-    className: `wb-flow-node wb-flow-node--${node.data.kind}${faded ? ' is-lineage-faded' : ''}${spotlightDimmed ? ' is-spotlight-dimmed' : ''}${wireEndpoint ? ' wb-wire-endpoint' : ''}`,
+    className: `wb-flow-node wb-flow-node--${node.data.kind}${faded ? ' is-lineage-faded' : ''}${lineageClass}${spotlightDimmed ? ' is-spotlight-dimmed' : ''}${wireEndpoint ? ' wb-wire-endpoint' : ''}`,
   };
 }
 
@@ -264,17 +277,28 @@ function flowEdge(
   allEdges: WorkbenchEdge[],
   lineageState: 'none' | 'active' | 'muted' = 'none',
   spotlightDimmed = false,
+  lineageRole: SemanticLineageRole | null = null,
 ): WorkbenchFlowEdge {
   const kind = edgeKind(edge);
   const passMode = resolveEdgeContextPassMode(edge, nodes, allEdges);
   const emphasized = onVerificationPath || lineageState === 'active';
-  const style = emphasized
-    ? { stroke: 'var(--wb-accent)', opacity: 1 }
-    : lineageState === 'muted'
-      ? { opacity: 0.24 }
-      : spotlightDimmed
-        ? { opacity: 0.28 }
-        : undefined;
+  const style = lineageState === 'active' && lineageRole
+    ? {
+        stroke: lineageRole === 'session-carry'
+          ? 'var(--color-ink)'
+          : lineageRole === 'cited-input'
+            ? 'var(--color-botanical)'
+            : 'var(--color-status-warn)',
+        strokeWidth: lineageRole === 'session-carry' ? 2.4 : 2.2,
+        opacity: 1,
+      }
+    : emphasized
+      ? { stroke: 'var(--wb-accent)', opacity: 1 }
+      : lineageState === 'muted'
+        ? { opacity: 0.24 }
+        : spotlightDimmed
+          ? { opacity: 0.28 }
+          : undefined;
   const pendingRef = isBranchReferenceEdge(edge, nodes);
   const targetHandle = pendingRef
     ? 'material-in'
@@ -283,16 +307,19 @@ function flowEdge(
       : kind === 'structural' || kind === 'dependency' || kind === 'provenance'
         ? 'in'
         : 'left';
-  const markerKind = onVerificationPath || lineageState === 'active' || pendingRef || passMode === 'output-citation'
-    ? 'reference'
-    : kind === 'dependency' && edge.data.dependencySatisfied
-      ? 'dependency-done'
-      : kind;
+  const markerKind = lineageState === 'active' && lineageRole
+    ? (lineageRole === 'session-carry' ? 'carry' : lineageRole === 'cited-input' ? 'reference' : 'dependency')
+    : onVerificationPath || lineageState === 'active' || pendingRef || passMode === 'output-citation'
+      ? 'reference'
+      : kind === 'dependency' && edge.data.dependencySatisfied
+        ? 'dependency-done'
+        : kind;
   const passModeClass = passMode === 'output-citation'
     ? ' wb-edge--output-citation'
     : passMode === 'session-carry'
       ? ' wb-edge--session-carry'
       : '';
+  const lineageRoleClass = lineageRole ? ` is-lineage-${lineageRole}` : '';
   return {
     id: edge.id,
     source: edge.source,
@@ -305,7 +332,7 @@ function flowEdge(
     data: edge.data,
     markerEnd: `url(#wb-arrow-${markerKind})`,
     ...(style ? { style } : {}),
-    className: `wb-edge wb-edge--${kind}${passModeClass}${emphasized ? ' is-emphasized' : ''}${edge.data.isEvidenceLineage === true ? ' wb-edge--lineage' : ''}${lineageState === 'muted' ? ' is-lineage-muted' : ''}${spotlightDimmed ? ' is-spotlight-dimmed' : ''}`,
+    className: `wb-edge wb-edge--${kind}${passModeClass}${emphasized ? ' is-emphasized' : ''}${lineageRoleClass}${edge.data.isEvidenceLineage === true ? ' wb-edge--lineage' : ''}${lineageState === 'muted' ? ' is-lineage-muted' : ''}${spotlightDimmed ? ' is-spotlight-dimmed' : ''}`,
   };
 }
 
@@ -480,7 +507,7 @@ function CanvasSurface() {
   const [expandedFoldIds, setExpandedFoldIds] = useState<Set<string>>(() => new Set());
   const [wiring, setWiring] = useState(false);
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
-  const [drawerState, setDrawerState] = useState<{ nodeId: string; tab: RightDrawerTab } | null>(null);
+  const [drawerState, setDrawerState] = useState<{ nodeId: string; tab: RightDrawerTab; section?: 'premise-drift' } | null>(null);
   const [drawerWidth, setDrawerWidth] = useState<number>(380);
   const clampDrawerWidth = useCallback((next: number) => {
     const viewportCap = typeof window !== 'undefined' ? Math.max(460, Math.floor(window.innerWidth * 0.72)) : 960;
@@ -547,10 +574,11 @@ function CanvasSurface() {
     const onOpenSearch = () => setQuickSearchOpen(true);
     const allowedDrawerTabs = new Set<RightDrawerTab>(['content', 'qa', 'charts', 'literature', 'review', 'evidence', 'execution']);
     const onOpenDrawer = (event: Event) => {
-      const detail = (event as CustomEvent<{ nodeId?: string; tab?: RightDrawerTab }>).detail;
+      const detail = (event as CustomEvent<{ nodeId?: string; tab?: RightDrawerTab; section?: 'premise-drift' }>).detail;
       const state = useWorkbench.getState();
       const targetId = detail?.nodeId ?? state.selectedId;
       const nextTab = detail?.tab && allowedDrawerTabs.has(detail.tab) ? detail.tab : 'content';
+      const nextSection = detail?.section === 'premise-drift' ? 'premise-drift' : undefined;
       if (!targetId) return;
       const targetNode = state.nodes.find((candidate) => candidate.id === targetId && !candidate.data.archived);
       if (targetNode?.data.kind === 'file') {
@@ -559,7 +587,7 @@ function CanvasSurface() {
         return;
       }
       state.closeSourceReader();
-      setDrawerState({ nodeId: targetId, tab: nextTab });
+      setDrawerState({ nodeId: targetId, tab: nextTab, ...(nextSection ? { section: nextSection } : {}) });
     };
     window.addEventListener('wb-open-quick-search', onOpenSearch);
     window.addEventListener('wb-open-drawer', onOpenDrawer);
@@ -641,45 +669,18 @@ function CanvasSurface() {
   }, []);
 
   const lineage = useMemo(
-    () => (lineageActive && selectedId ? collectLineagePath(selectedId, edges) : null),
-    [lineageActive, selectedId, edges],
+    () => (lineageActive && selectedId ? collectSemanticLineagePath(selectedId, nodes, edges) : null),
+    [lineageActive, selectedId, nodes, edges],
   );
   // Highlight actual upstream context whenever an unsent draft node is selected (respecting Output Citation single-node cuts).
-  const activeContextHighlight = useMemo(() => {
-    if (
-      !selectedNode
-      || !selectedNode.data.questionDraft
-      || selectedNode.data.canvasExecution
-      || (selectedNode.data.dshTurnState && selectedNode.data.dshTurnState !== 'draft')
-    ) return null;
-    const draft = selectedNode.data.questionDraft;
-    if (draft.sourceNodeIds.length === 0) return null;
-    const ids = new Set<string>([selectedNode.id, ...draft.sourceNodeIds]);
-    const queue: string[] = [];
-    for (const sourceId of draft.sourceNodeIds) {
-      const directEdge = edges.find(
-        edge => edge.source === sourceId && edge.target === selectedNode.id && edge.data.isWatch !== true && edge.data.isEvidenceLineage !== true,
-      );
-      if (directEdge && resolveEdgeContextPassMode(directEdge, nodes, edges) === 'session-carry') {
-        queue.push(sourceId);
-      }
-    }
-    const visited = new Set<string>([selectedNode.id, ...queue]);
-    while (queue.length > 0) {
-      const current = queue.shift()!;
-      for (const edge of edges) {
-        if (edge.target !== current) continue;
-        const mode = resolveEdgeContextPassMode(edge, nodes, edges);
-        if (mode === null) continue;
-        ids.add(edge.source);
-        if (mode === 'session-carry' && !visited.has(edge.source)) {
-          visited.add(edge.source);
-          queue.push(edge.source);
-        }
-      }
-    }
-    return ids;
-  }, [selectedNode, nodes, edges]);
+  const activeContextHighlight = useMemo(
+    () => collectDraftContextHighlight(selectedNode, nodes, edges),
+    [selectedNode, nodes, edges],
+  );
+  const premiseDriftMap = useMemo(
+    () => computePremiseDriftMap(nodes, edges),
+    [nodes, edges],
+  );
   useEffect(() => {
     setExpandedFoldIds(new Set());
   }, [projectId, source]);
@@ -887,11 +888,16 @@ function CanvasSurface() {
         const previous = rendered.get(node.id);
         const measured = previous?.data === node.data ? previous.measured : undefined;
         const faded = (lineage !== null && !lineage.nodeIds.has(node.id))
-          || (activeContextHighlight !== null && !activeContextHighlight.has(node.id));
-        const highlighted = activeContextHighlight !== null && activeContextHighlight.has(node.id) && node.id !== selectedNode?.id;
+          || (activeContextHighlight !== null && !activeContextHighlight.nodeIds.has(node.id));
+        const highlighted = activeContextHighlight !== null && activeContextHighlight.nodeIds.has(node.id) && node.id !== selectedNode?.id;
         const endpoint = activeWireEdge !== null && (activeWireEdge.source === node.id || activeWireEdge.target === node.id);
         const spotlightDimmed = spotlight.active && spotlight.dimmedNodeIds.has(node.id);
-        const built = flowNode(node, selectedIds.includes(node.id), tier, measured, faded, endpoint, spotlightDimmed);
+        const lineageNodeRole = lineage === null
+          ? null
+          : lineage.focalNodeId === node.id
+            ? 'focal'
+            : resolveSemanticNodeRole(lineage, node.id);
+        const built = flowNode(node, selectedIds.includes(node.id), tier, measured, faded, endpoint, spotlightDimmed, lineageNodeRole);
         if (highlighted) {
           built.className = `${built.className ?? ''} is-context-highlighted`;
           built.zIndex = 12;
@@ -942,6 +948,7 @@ function CanvasSurface() {
       const mappedTarget = foldInfo.hiddenToFold.get(edge.target) ?? edge.target;
       if (mappedSource === mappedTarget) continue;
       const lineageState = lineage === null ? 'none' : lineage.edgeIds.has(edge.id) ? 'active' : 'muted';
+      const lineageEdgeRole = lineageState === 'active' ? resolveSemanticEdgeRole(lineage, edge.id) : null;
       const mappedEdge = mappedSource === edge.source && mappedTarget === edge.target
         ? edge
         : { ...edge, source: mappedSource, target: mappedTarget };
@@ -955,6 +962,7 @@ function CanvasSurface() {
           edges,
           lineageState,
           spotlight.active && spotlight.dimmedEdgeIds.has(edge.id),
+          lineageEdgeRole,
         ),
         hidden: removed.has(edge.source) || removed.has(edge.target),
       });
@@ -1487,6 +1495,7 @@ function CanvasSurface() {
           onFanIn={!presentation ? () => launchFanInInlineNode(selectedIds) : undefined}
         />
       ) : null}
+      <CanvasSemanticContextsProvider semanticLineage={lineage} premiseDriftMap={premiseDriftMap}>
       <CanvasRelationReadingProvider owner={relationReadingOwner}>
       <div
         ref={bodyRef}
@@ -1821,6 +1830,19 @@ function CanvasSurface() {
               </span>
             ) : null}
           </div>
+          {lineageActive ? (
+            <div className="wb-semantic-lineage-legend nodrag nopan" data-semantic-lineage-legend="" aria-label="语义来源路径图例">
+              {lineage ? (
+                <>
+                  <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--carry" />会话延续链（{lineage.sessionCarryNodeIds.size}）</span>
+                  <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--cited" />直接引用输入（{lineage.citedInputNodeIds.size}）</span>
+                  <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--drift" />下游漂移波及（{lineage.driftImpactNodeIds.size}）</span>
+                </>
+              ) : (
+                <span className="wb-legend-item">请选择节点以查看语义来源路径</span>
+              )}
+            </div>
+          ) : null}
         </div>
         {nodes.length === 0 ? (
           <CanvasEmptyOverlay
@@ -1903,6 +1925,7 @@ function CanvasSurface() {
         <CanvasRightDrawer
           node={drawerNode}
           initialTab={drawerState?.tab}
+          focusSection={drawerState?.section}
           width={drawerWidth}
           onWidthChange={next => setDrawerWidth(clampDrawerWidth(next))}
           onToggleExpand={() => setDrawerWidth(current => (current >= 560 ? 380 : clampDrawerWidth(760)))}
@@ -1919,6 +1942,7 @@ function CanvasSurface() {
       ) : null}
       </div>
       </CanvasRelationReadingProvider>
+      </CanvasSemanticContextsProvider>
       {composerEntry !== null ? <CanvasQuestionComposer entry={composerEntry} onClose={() => setComposerEntry(null)} /> : null}
       <CanvasImportDialog
         open={importPrompt !== null}

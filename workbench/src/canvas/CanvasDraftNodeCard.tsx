@@ -39,6 +39,7 @@ import type { ResearchSubmissionSnapshot } from '../lib/research-submission.ts';
 import { useZoomTier } from '../lib/use-zoom-tier.ts';
 import { OverviewCardShell } from './nodes/OverviewCardShell.tsx';
 import { overviewCardSummary } from '../lib/canvas-card-layout.ts';
+import { useNodeLineageState } from './CanvasSemanticContexts.tsx';
 
 function DraftRetryChannelStrip({
   nodeId,
@@ -261,6 +262,8 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
     nextSummary?.caption,
   ]);
 
+  const lineageState = useNodeLineageState(id);
+
   return (
     <div
       className={`wb-node wb-node--thought wb-node--draft wb-node--${tier} wb-canvas-draft-node${inlineDraft ? ' wb-canvas-draft-node--inline' : ''}${isQueued ? ' is-queued' : ''}${selected ? ' is-selected' : ''}${data.archived ? ' is-archived' : ''}`}
@@ -274,6 +277,8 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
       data-node-evidence="false"
       data-node-archived={data.archived ? 'true' : 'false'}
       data-replay-of={data.replayOf || undefined}
+      data-lineage-role={lineageState.role ?? undefined}
+      data-lineage-focal={lineageState.focal ? 'true' : undefined}
       role="group"
       tabIndex={0}
       aria-label={`对话节点：${verification?.label ?? title}`}

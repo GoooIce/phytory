@@ -10,6 +10,7 @@ import { Icon } from './icons.tsx';
 import type { WorkbenchFlowEdge } from './types.ts';
 import { removeBranchReference } from '../lib/canvas-branch-references.ts';
 import { describeCanvasWire } from '../lib/canvas-wire-reading.ts';
+import { useEdgeLineageState } from './CanvasSemanticContexts.tsx';
 
 const EDGE_COLOR: Record<'structural' | 'reference' | 'watch' | 'derivation' | 'dependency' | 'provenance', string> = {
   structural: '#71717a',
@@ -55,6 +56,7 @@ export function ThoughtEdgeView({
   const sourceInternal = useInternalNode(source);
   const targetInternal = useInternalNode(target);
   const edgeData = (data ?? {}) as WorkbenchEdgeData;
+  const lineageState = useEdgeLineageState(id);
   const wire = describeCanvasWire({ id, source, target, data: edgeData }, nodes, edges);
   const derivation = wire.isDerivation;
   const pendingReference = wire.isPendingReference;
@@ -164,6 +166,14 @@ export function ThoughtEdgeView({
                   ? { stroke: EDGE_COLOR.watch, opacity: 0.9, strokeDasharray: '2 4' }
                   : { stroke: EDGE_COLOR.structural, opacity: 0.88 };
 
+  const lineageRoleStyle = lineageState.role === 'session-carry'
+    ? { stroke: '#18181b', strokeWidth: 2.4, opacity: 1 }
+    : lineageState.role === 'cited-input'
+      ? { stroke: '#1f5e4b', strokeWidth: 2.2, opacity: 1, strokeDasharray: '6 4' }
+      : lineageState.role === 'drift-impact'
+        ? { stroke: '#9a5b13', strokeWidth: 2.2, opacity: 1, strokeDasharray: '5 3' }
+        : undefined;
+
   const effectiveMarkerEnd = kind === 'derivation'
     ? undefined
     : selected
@@ -175,6 +185,7 @@ export function ThoughtEdgeView({
       data-workbench-edge-id={id}
       data-edge-kind={kind}
       data-context-pass-mode={passMode ?? undefined}
+      data-lineage-role={lineageState.role ?? undefined}
       data-edge-queued={queuedEdge ? 'true' : undefined}
       data-edge-mirrored={routed.mirrored ? 'true' : 'false'}
       data-edge-corridor-y={routed.corridorY !== undefined ? String(Math.round(routed.corridorY)) : undefined}
@@ -183,7 +194,7 @@ export function ThoughtEdgeView({
     >
       <BaseEdge
         path={routed.path}
-        style={pathEmphasis ? { ...style, ...pathEmphasis } : style}
+        style={lineageRoleStyle ? { ...style, ...pathEmphasis, ...lineageRoleStyle } : (pathEmphasis ? { ...style, ...pathEmphasis } : style)}
         markerEnd={effectiveMarkerEnd}
         interactionWidth={interactionWidth ?? 20 / clampZoom(zoom)}
       />

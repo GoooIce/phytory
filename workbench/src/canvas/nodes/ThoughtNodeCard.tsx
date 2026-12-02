@@ -33,6 +33,7 @@ import { overviewCardSummary, resolveThoughtOverviewStatus, sessionCardLayoutSta
 import { CardFullscreenModal } from '../CardFullscreenModal.tsx';
 import { AnalysisChartList } from '../../figures/AnalysisChartSurface.tsx';
 import { AnalysisChartSummaryBar } from '../../figures/AnalysisChartSummaryBar.tsx';
+import { useNodeLineageState, useNodePremiseDrift } from '../CanvasSemanticContexts.tsx';
 import { LiteratureAuditList, PeerReviewChecklistList } from '../../academic/AcademicCardSurface.tsx';
 import { ArtifactPathChips } from '../../academic/ArtifactPathChips.tsx';
 import { DraftPerspectiveForkBar } from '../../academic/DraftPerspectiveForkBar.tsx';
@@ -189,6 +190,8 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const collapsed = data.isCollapsed;
   const rejected = data.rejectedExploration;
   const completed = isCompletedThoughtNode({ data });
+  const premiseDrift = useNodePremiseDrift(id);
+  const lineageState = useNodeLineageState(id);
   const title = example ? '示例演练 · 预设回复，不是科学证据' : statusTitle(validation, evidence?.fixture ?? false, evidence?.staleness);
   // A pending request may only claim it is waiting when a session accepted it;
   // a draft that never left the browser says so instead.
@@ -278,10 +281,28 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
     selected ? 'is-selected' : '',
     archived ? 'is-archived' : '',
     rejected ? 'is-rejected-exploration' : '',
+    premiseDrift.drifted ? 'is-premise-drifted' : '',
     collapsed && tier === 'work' ? 'is-collapsed' : '',
     stale ? 'is-stale' : '',
     validation === 'failed' ? 'is-failed' : '',
   ].filter(Boolean).join(' ');
+
+  const overviewTrailing = (premiseDrift.drifted || rejected) ? (
+    <span className="wb-overview-trailing-group">
+      {premiseDrift.drifted ? (
+        <span
+          className="wb-premise-drift-dot"
+          data-premise-drift-pill={id}
+          data-premise-drift-count={premiseDrift.sources.length}
+          title={`前提漂移 · ${premiseDrift.sources.length} 项上游变更`}
+          aria-label={`前提漂移：${premiseDrift.sources.length} 项上游变更`}
+        />
+      ) : null}
+      {rejected ? (
+        <span className="wb-pill wb-pill--rejected" data-rejected-exploration-badge="">探索否定</span>
+      ) : null}
+    </span>
+  ) : undefined;
 
   return (
     <div
@@ -295,6 +316,9 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
       data-node-archived={archived ? 'true' : 'false'}
       data-node-rejected={rejected ? 'true' : undefined}
       data-rejected-reason={rejected?.reason || undefined}
+      data-premise-drifted={premiseDrift.drifted ? 'true' : undefined}
+      data-lineage-role={lineageState.role ?? undefined}
+      data-lineage-focal={lineageState.focal ? 'true' : undefined}
       data-replay-of={data.replayOf || undefined}
       data-node-validation={validation ?? 'none'}
       data-node-evidence={data.record ? 'true' : 'false'}
@@ -328,9 +352,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
           summary={overviewSummary}
           status={overviewStatus}
           statusLabel={overviewStatusLabel}
-          trailing={rejected ? (
-            <span className="wb-pill wb-pill--rejected" data-rejected-exploration-badge="">探索否定</span>
-          ) : undefined}
+          trailing={overviewTrailing}
         />
       ) : (
         <>
@@ -348,6 +370,25 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
             {data.dshTurnState === 'error' ? <span className="wb-dsh-status-pill is-error">出错</span> : null}
             {data.replayOf ? <span className="wb-pill wb-pill--replay" data-comparative-replay-badge={data.replayOf}>对照重跑</span> : null}
             {rejected ? <span className="wb-pill wb-pill--rejected" data-rejected-exploration-badge="">探索否定</span> : null}
+            {premiseDrift.drifted ? (
+              <button
+                type="button"
+                className="wb-pill wb-pill--premise-drift nodrag nopan"
+                data-premise-drift-pill={id}
+                data-premise-drift-count={premiseDrift.sources.length}
+                title={premiseDrift.sources.map(src => `${src.sourceTitle}：${src.reasonLabel}`).join('；')}
+                aria-label={`前提漂移：${premiseDrift.sources.length} 项上游变更，点击查看详情`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  useWorkbench.getState().select(id);
+                  window.dispatchEvent(new CustomEvent('wb-open-drawer', {
+                    detail: { nodeId: id, tab: 'content', section: 'premise-drift' },
+                  }));
+                }}
+              >
+                {premiseDrift.sources.length > 1 ? `前提漂移 · ${premiseDrift.sources.length}` : '前提已变更'}
+              </button>
+            ) : null}
             <SmartZoneBadge tokens={data.tokenCount} />
             {data.importSessionId ? <>
               <button type="button" className="wb-toolbar-btn nodrag" data-session-copy-origin="" onClick={event => {

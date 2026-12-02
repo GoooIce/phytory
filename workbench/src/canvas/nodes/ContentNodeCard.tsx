@@ -31,6 +31,7 @@ import { formatEncodingDisplayLabel } from '../../lib/materials/text-encoding.ts
 import type { MaterialPageRange } from '../../lib/materials/types.ts';
 import { formatByteSize, validateWorkspacePathDraft } from '../../lib/materials/workspace-match.ts';
 import { inheritedCanvasWorkspace } from '../../lib/canvas-workspace-selection.ts';
+import { useNodeLineageState } from '../CanvasSemanticContexts.tsx';
 import {
   buildSourceHighlightFromExcerpt,
   formatSourceExcerptAnchorLabel,
@@ -116,6 +117,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
     position: { x: 0, y: 0 },
     data,
   }), [id, data]);
+  const lineageState = useNodeLineageState(id);
 
   if (kind === null) return null;
 
@@ -611,6 +613,8 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
       data-kind={resolvedPlugin?.kind ?? kind}
       data-node-kind={kind}
       data-node-tier={tier}
+      data-lineage-role={lineageState.role ?? undefined}
+      data-lineage-focal={lineageState.focal ? 'true' : undefined}
       role="group"
       tabIndex={0}
       aria-label={`${KIND_LABEL[kind]}：${title}`}

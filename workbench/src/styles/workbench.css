@@ -315,6 +315,22 @@
     @apply border-botanical-line bg-botanical-tint text-botanical;
   }
 
+  .wb-pill--premise-drift {
+    @apply cursor-pointer border-status-warn/35 bg-status-warn-tint text-status-warn;
+  }
+
+  button.wb-pill--premise-drift:hover {
+    @apply border-status-warn/60;
+  }
+
+  .wb-overview-trailing-group {
+    @apply inline-flex shrink-0 items-center gap-1.5;
+  }
+
+  .wb-premise-drift-dot {
+    @apply inline-block h-2.5 w-2.5 shrink-0 rounded-full border border-status-warn-tint bg-status-warn;
+  }
+
   /* ── Canvas Stage, Top Toolbar, Bottom HUD & Empty Hub ──────────────────── */
   .wb-canvas,
   .wb-canvas-route,
@@ -463,6 +479,13 @@
   .wb-legend-dot--frontier { background: #1d5d6e; }
   .wb-legend-dot--dep { background: var(--color-status-warn); }
   .wb-legend-dot--prov { background: #64748b; }
+  .wb-legend-dot--carry { background: var(--color-ink); }
+  .wb-legend-dot--cited { background: var(--color-botanical); }
+  .wb-legend-dot--drift { background: var(--color-status-warn); }
+
+  .wb-semantic-lineage-legend {
+    @apply pointer-events-auto inline-flex flex-wrap items-center gap-3 rounded-[var(--radius-pill)] border border-line bg-surface/95 px-3 py-1 text-[11px] font-medium text-ink shadow-[0_2px_10px_rgba(24,24,27,0.06)];
+  }
 
   .wb-legend-stale {
     @apply rounded-[4px] bg-status-warn-tint px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-status-warn;
@@ -570,6 +593,46 @@
 
   .wb-drawer-rejected-head {
     @apply flex items-center justify-between gap-2;
+  }
+
+  .wb-drawer-premise-drift-box {
+    @apply grid gap-2.5 rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn-tint/70 p-2.5;
+  }
+
+  .wb-drawer-premise-drift-head {
+    @apply flex flex-wrap items-center justify-between gap-2;
+  }
+
+  .wb-premise-drift-list {
+    @apply m-0 grid list-none gap-2 p-0;
+  }
+
+  .wb-premise-drift-item {
+    @apply flex flex-col gap-1.5 rounded-[var(--radius-control)] border border-status-warn/25 bg-surface px-2.5 py-2;
+  }
+
+  .wb-premise-drift-item-title {
+    @apply flex items-center justify-between gap-2 text-[12px] text-ink;
+  }
+
+  .wb-premise-drift-hop {
+    @apply shrink-0 rounded-[4px] bg-status-warn-tint px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-status-warn;
+  }
+
+  .wb-premise-drift-item-reason {
+    @apply flex flex-wrap items-center gap-1.5 text-[11.5px] text-ink-muted;
+  }
+
+  .wb-premise-drift-version {
+    @apply rounded-[4px] bg-wash px-1.5 py-0.5 font-mono text-[10.5px] text-ink;
+  }
+
+  .wb-premise-drift-item-actions {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-premise-drift-rerun-btn {
+    @apply border-status-warn/45 bg-surface font-semibold text-status-warn hover:border-status-warn hover:bg-status-warn-tint;
   }
 
   .wb-node-head {
@@ -1361,6 +1424,22 @@
     opacity: 0.36;
     z-index: 0 !important;
     transition: opacity 150ms ease;
+  }
+
+  .wb-flow-node.is-lineage-session-carry > .wb-node {
+    box-shadow: 0 0 0 2px var(--color-ink);
+  }
+
+  .wb-flow-node.is-lineage-cited-input > .wb-node {
+    box-shadow: 0 0 0 2px var(--color-botanical);
+  }
+
+  .wb-flow-node.is-lineage-drift-impact > .wb-node {
+    box-shadow: 0 0 0 2px var(--color-status-warn);
+  }
+
+  .wb-flow-node.is-lineage-focal > .wb-node {
+    box-shadow: 0 0 0 2px var(--color-botanical), 0 6px 18px rgba(31, 94, 75, 0.16);
   }
 
   .wb-flow-node.is-spotlight-dimmed {

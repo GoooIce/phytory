@@ -10,12 +10,14 @@ import { isExecutionContextEdge } from './execution-context.ts';
 import {
   decodeGraph,
   isCompletedThoughtNode,
+  isContentKind,
   resolveEdgeContextPassMode,
   type ContextPassMode,
   type RejectedExplorationState,
   type WorkbenchEdge,
   type WorkbenchNode,
 } from './model.ts';
+import { resolveLatestReplayReplacement } from './premise-drift.ts';
 
 export { isCompletedThoughtNode };
 
@@ -24,6 +26,10 @@ export interface ComparativeReplayOptions {
   questionOverride?: string;
   openChannelOverride?: boolean;
   contextPassMode?: ContextPassMode;
+  /** When true, automatically rewire replayed upstream sources to their latest non-archived replay siblings. */
+  useLatestPremises?: boolean;
+  /** Optional explicit upstream node ID replacement map (`oldSourceId -> newSourceId`). */
+  sourceReplacements?: Readonly<Record<string, string>>;
 }
 
 function adjacentRootReplayPosition(
@@ -83,25 +89,43 @@ export function openComparativeReplayDraft(
     .sort((a, b) => (a.data.contextOrder ?? Number.MAX_SAFE_INTEGER) - (b.data.contextOrder ?? Number.MAX_SAFE_INTEGER));
 
   const validNodeIds = new Set(state.nodes.filter((n) => !n.data.archived).map((n) => n.id));
-  const edgeSources = [...new Set(incomingEdges.map((edge) => edge.source))]
+  const remapUpstreamId = (rawId: string): string => {
+    const explicit = options.sourceReplacements?.[rawId];
+    if (explicit && validNodeIds.has(explicit)) return explicit;
+    if (options.useLatestPremises) {
+      const latest = resolveLatestReplayReplacement(rawId, state.nodes);
+      if (latest && latest !== sourceNodeId && validNodeIds.has(latest)) return latest;
+    }
+    return rawId;
+  };
+
+  const edgeSources = [...new Set(incomingEdges.map((edge) => remapUpstreamId(edge.source)))]
     .filter((id) => id !== sourceNodeId && validNodeIds.has(id));
-  const draftSources = [...new Set(source.data.questionDraft?.sourceNodeIds ?? [])]
+  const draftSources = [...new Set((source.data.questionDraft?.sourceNodeIds ?? []).map(remapUpstreamId))]
     .filter((id) => id !== sourceNodeId && validNodeIds.has(id));
   const upstreamSourceIds = edgeSources.length > 0 ? edgeSources : draftSources;
 
   const explicitCarryEdge = incomingEdges.find(
     (edge) => resolveEdgeContextPassMode(edge, state.nodes, state.edges) === 'session-carry',
   );
+  const remappedExplicitCarry = explicitCarryEdge ? remapUpstreamId(explicitCarryEdge.source) : undefined;
   const priorDraft = source.data.questionDraft;
-  const fallbackCarryParentId = priorDraft?.branchParentNodeId && upstreamSourceIds.includes(priorDraft.branchParentNodeId)
-    ? priorDraft.branchParentNodeId
+  const remappedPriorBranchParent = priorDraft?.branchParentNodeId ? remapUpstreamId(priorDraft.branchParentNodeId) : undefined;
+  const fallbackCarryParentId = remappedPriorBranchParent && upstreamSourceIds.includes(remappedPriorBranchParent)
+    ? remappedPriorBranchParent
     : (upstreamSourceIds.length === 1 && priorDraft?.contextPassMode !== 'output-citation' ? upstreamSourceIds[0] : undefined);
 
-  const inheritedCarryParentId = explicitCarryEdge?.source ?? (
-    incomingEdges.length === 0 && priorDraft?.contextPassMode !== 'output-citation'
-      ? fallbackCarryParentId
-      : undefined
-  );
+  const rawInheritedCarryParentId = remappedExplicitCarry && upstreamSourceIds.includes(remappedExplicitCarry)
+    ? remappedExplicitCarry
+    : (
+      incomingEdges.length === 0 && priorDraft?.contextPassMode !== 'output-citation'
+        ? fallbackCarryParentId
+        : undefined
+    );
+  const carryNode = rawInheritedCarryParentId ? state.nodes.find((n) => n.id === rawInheritedCarryParentId) : undefined;
+  const inheritedCarryParentId = carryNode && !isContentKind(carryNode.data.kind) && !carryNode.data.researchExcerpt
+    ? rawInheritedCarryParentId
+    : undefined;
 
   const inheritedIntent: CanvasQuestionDraft['intent'] = upstreamSourceIds.length === 0
     ? 'root'

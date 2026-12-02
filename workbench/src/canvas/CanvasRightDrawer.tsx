@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import { useWorkbench } from '../store.ts';
 import { InspectorPanel } from '../evidence/InspectorPanel.tsx';
 import { CanvasExecutionPanel } from './CanvasExecutionPanel.tsx';
@@ -51,6 +51,8 @@ import { createProvenanceEdge } from '../lib/phytory-writeback.ts';
 import { createPhytoryDiagnosticLoop } from '../lib/phytory-diagnostics-client.ts';
 import { usePhytoryCollabUi } from '../lib/phytory-collab-ui-store.ts';
 import { TurnProvenancePanel } from './TurnProvenancePanel.tsx';
+import { useNodePremiseDrift } from './CanvasSemanticContexts.tsx';
+import type { NodePremiseDriftReport } from '../lib/premise-drift.ts';
 
 export type RightDrawerTab = 'content' | 'qa' | 'delivery' | 'charts' | 'literature' | 'review' | 'evidence' | 'execution';
 
@@ -82,6 +84,7 @@ function resolveDrawerTab(
 export function CanvasRightDrawer({
   node,
   initialTab = 'content',
+  focusSection,
   width = 380,
   onWidthChange,
   onToggleExpand,
@@ -90,6 +93,7 @@ export function CanvasRightDrawer({
 }: {
   node: WorkbenchNode;
   initialTab?: RightDrawerTab;
+  focusSection?: 'premise-drift';
   width?: number;
   onWidthChange?: (width: number) => void;
   onToggleExpand?: () => void;
@@ -98,6 +102,7 @@ export function CanvasRightDrawer({
 }) {
   const expanded = width >= 560;
   const [resizing, setResizing] = useState(false);
+  const driftSectionRef = useRef<HTMLElement>(null);
   const projectId = useWorkbench(state => state.projectId);
   const nodes = useWorkbench(state => state.nodes);
   const readOnly = useWorkbench(state => state.readOnly);
@@ -136,6 +141,8 @@ export function CanvasRightDrawer({
   const hasEvidence = Boolean(node.data.record || node.data.validationRecord);
   const hasExecution = Boolean((node.data.questionDraft && !isNativeDshNode) || node.data.canvasExecution);
   const standaloneArtifacts = useMemo(() => filterStandaloneAcademicArtifacts(node.data), [node.data]);
+  const premiseDrift = useNodePremiseDrift(node.id);
+  const isThoughtDetailNode = node.data.kind === 'thought' && !node.data.workItemProjection && !node.data.canvasResearchView;
   const view = projectId ? views[executionKey(projectId, node.id)] : undefined;
   const sessionId = node.data.canvasExecution?.sessionId
     ?? node.data.importSessionId
@@ -163,6 +170,12 @@ export function CanvasRightDrawer({
       hasExecution,
     }));
   }, [node.id, initialTab, hasQa, hasDelivery, hasCharts, hasLiteratureAudits, hasPaperReviews, hasEvidence, hasExecution]);
+
+  useEffect(() => {
+    if (focusSection === 'premise-drift' && driftSectionRef.current) {
+      driftSectionRef.current.scrollIntoView?.({ block: 'nearest' });
+    }
+  }, [focusSection, node.id, premiseDrift.drifted]);
 
   return (
     <aside
@@ -551,6 +564,17 @@ export function CanvasRightDrawer({
                 ) : null}
               </section>
             ) : null}
+            {isThoughtDetailNode && premiseDrift.drifted ? (
+              <PremiseDriftDrawerSection
+                sectionRef={driftSectionRef}
+                node={node}
+                report={premiseDrift}
+                readOnly={readOnly}
+                focusNode={focusNode}
+                select={select}
+                notify={notify}
+              />
+            ) : null}
             {node.data.response ? (
               <section className="wb-drawer-body-section">
                 <div className="wb-drawer-section-title">回答</div>
@@ -593,6 +617,104 @@ export function CanvasRightDrawer({
         )}
       </div>
     </aside>
+  );
+}
+
+function PremiseDriftDrawerSection({
+  sectionRef,
+  node,
+  report,
+  readOnly,
+  focusNode,
+  select,
+  notify,
+}: {
+  sectionRef: RefObject<HTMLElement | null>;
+  node: WorkbenchNode;
+  report: NodePremiseDriftReport;
+  readOnly: boolean;
+  focusNode: (nodeId: string) => void;
+  select: (nodeId: string) => void;
+  notify: (tone: 'success' | 'info' | 'error', message: string) => void;
+}) {
+  return (
+    <section
+      ref={sectionRef}
+      className="wb-drawer-section wb-drawer-premise-drift-box"
+      data-drawer-premise-drift={node.id}
+    >
+      <div className="wb-drawer-premise-drift-head">
+        <span className="wb-pill wb-pill--premise-drift">前提漂移 · {report.sources.length}</span>
+        <span className="wb-drawer-meta-muted">非阻断提醒 · 原快照仍可阅读或追问</span>
+      </div>
+      <ul className="wb-premise-drift-list">
+        {report.sources.map((src) => (
+          <li key={`${src.sourceNodeId}:${src.reasonCode}`} className="wb-premise-drift-item">
+            <div className="wb-premise-drift-item-main">
+              <div className="wb-premise-drift-item-title">
+                <strong>{src.sourceTitle}</strong>
+                <span className="wb-premise-drift-hop wb-tabular">
+                  {src.hopDistance === 1 ? '直接上游' : `传递 · ${src.hopDistance} 跳`}
+                </span>
+              </div>
+              <div className="wb-premise-drift-item-reason">
+                <span>{src.reasonLabel}</span>
+                {src.expectedVersion && src.liveVersion ? (
+                  <code className="wb-premise-drift-version wb-tabular">
+                    {src.expectedVersion.slice(0, 8)} → {src.liveVersion.slice(0, 8)}
+                  </code>
+                ) : null}
+              </div>
+            </div>
+            <div className="wb-premise-drift-item-actions">
+              <button
+                type="button"
+                className="wb-toolbar-btn"
+                data-premise-drift-jump={src.sourceNodeId}
+                onClick={() => {
+                  select(src.sourceNodeId);
+                  focusNode(src.sourceNodeId);
+                }}
+              >
+                定位源头
+              </button>
+              {src.replacementNodeId ? (
+                <button
+                  type="button"
+                  className="wb-toolbar-btn"
+                  data-premise-drift-jump-replacement={src.replacementNodeId}
+                  onClick={() => {
+                    select(src.replacementNodeId!);
+                    focusNode(src.replacementNodeId!);
+                  }}
+                >
+                  查看重跑节点
+                </button>
+              ) : null}
+            </div>
+          </li>
+        ))}
+      </ul>
+      {!readOnly && !node.data.archived ? (
+        <div className="wb-drawer-btn-row">
+          <button
+            type="button"
+            className="wb-toolbar-btn wb-premise-drift-rerun-btn"
+            data-premise-drift-rerun={node.id}
+            onClick={() => {
+              try {
+                openComparativeReplayDraft(node.id, { useLatestPremises: true });
+                notify('info', '已按最新上游前提派生对照重跑草稿');
+              } catch (error) {
+                notify('error', error instanceof Error ? error.message : String(error));
+              }
+            }}
+          >
+            按新前提重跑此分支
+          </button>
+        </div>
+      ) : null}
+    </section>
   );
 }
 
