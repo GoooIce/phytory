@@ -2,6 +2,7 @@ import { audioMaterialPlugin, videoMaterialPlugin } from './plugins/audio-video.
 import { databaseMaterialPlugin } from './plugins/database.ts';
 import { genericFileMaterialPlugin } from './plugins/file.ts';
 import { folderMaterialPlugin } from './plugins/folder.ts';
+import { htmlMaterialPlugin } from './plugins/html.ts';
 import { imageMaterialPlugin } from './plugins/image.ts';
 import { markdownMaterialPlugin } from './plugins/markdown.ts';
 import { model3dMaterialPlugin } from './plugins/model3d.ts';
@@ -54,6 +55,7 @@ export function createDefaultMaterialPluginRegistry(): MaterialPluginRegistry {
   registry.register(legacyPdfMaterialPlugin);
   registry.register(databaseMaterialPlugin);
   registry.register(tableMaterialPlugin);
+  registry.register(htmlMaterialPlugin);
   registry.register(markdownMaterialPlugin);
   registry.register(textMaterialPlugin);
   registry.register(genericFileMaterialPlugin);
