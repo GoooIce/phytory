@@ -5,5 +5,5 @@ set -eu
 # Install once per clone via: make install-hooks
 # Clear Git hook repository overrides so tests spawning git inside temp fixtures stay isolated.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
-echo "[pre-push] Running compliance, design-token, and workbench lint gates..."
-make check-compliance workbench-lint
+echo "[pre-push] Running fast verification tier (compliance, protocols, desktop unit, ruff, typecheck)..."
+make check-fast
