@@ -218,8 +218,10 @@ export function compileExecutionContext(input: ExecutionContextInput): Execution
       sources.push({ nodeId: node.id, layer, text: contentText, identity: canvasDraftSource(node) });
       return;
     }
-    // Thought Node Output Citation (ADR-0012 §2 + ADR-0013 §3):
+    // Thought Node Output Citation (ADR-0012 §2 + ADR-0013 §3 + ADR-0015 §1):
     // Prefer Node Semantic Title as 1-line anchor when present; fall back to 1-line question anchor.
+    // Always read the full immutable `response` truth (or explicit highlight filter), never the
+    // truncated `cardInteractiveView` projection.
     const semanticTitle = nodeDisplayTitle(node.data);
     const questionAnchor = oneLineQuestionAnchor(semanticTitle ?? node.data.question);
     const response = node.data.highlightMode === 'filter' && node.data.highlights.length > 0

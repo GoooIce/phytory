@@ -38,6 +38,11 @@ import {
   type TitleSource,
 } from '../../../packages/workbench-protocols/src/canvas-title-contract.mjs';
 import {
+  isCardInteractiveViewAllowedForNode,
+  normalizeCardInteractiveViewRecord,
+  type CardInteractiveViewRecord,
+} from '../../../packages/workbench-protocols/src/card-interactive-view-contract.mjs';
+import {
   sanitizeToolReadReceipt,
   sanitizeTurnProvenanceSnapshot,
   type TurnProvenanceSnapshot,
@@ -45,7 +50,13 @@ import {
 } from './provenance-types.ts';
 
 export { DEFAULT_CANVAS_TITLE };
-export type { CanvasTitleAutoState, TitleSource, TurnProvenanceSnapshot, TurnToolReadReceipt };
+export type {
+  CanvasTitleAutoState,
+  CardInteractiveViewRecord,
+  TitleSource,
+  TurnProvenanceSnapshot,
+  TurnToolReadReceipt,
+};
 
 export interface WorkItemProjectionPayload {
   item: WorkItemRecord;
@@ -130,6 +141,8 @@ export interface WorkbenchNodeData {
   displayTitle?: string;
   titleSource?: TitleSource;
   titleLocked?: boolean;
+  /** ADR-0015 / Ticket #134: node-local Card Interactive View projection & interaction state (free Thought Nodes only; never mutates response or triggers Premise Drift). */
+  cardInteractiveView?: CardInteractiveViewRecord;
   summaryType?: string;
   isCollapsed: boolean;
   archived: boolean;
@@ -628,12 +641,24 @@ function nodeData(data: RawRecord): WorkbenchNodeData {
   const topic = text(at(data.summaryTopics, index)) ?? '';
   const question = text(data.question) ?? text(data.label) ?? text(data.title) ?? '';
   const highlights = highlightsOf(data.highlights);
-  const isTruthProjected = text(data.workItemId) !== null
-    || text(data.phytoryRegionId) !== null
-    || text(data.phytoryPinnedArtifactPath) !== null;
+  const workItemId = text(data.workItemId);
+  const phytoryRegionId = text(data.phytoryRegionId);
+  const phytoryPinnedArtifactPath = text(data.phytoryPinnedArtifactPath);
+  const isTruthProjected = workItemId !== null
+    || phytoryRegionId !== null
+    || phytoryPinnedArtifactPath !== null;
   const displayTitle = isTruthProjected ? null : text(data.displayTitle);
   const titleSource = isTruthProjected ? undefined : titleSourceOf(data.titleSource);
   const titleLocked = isTruthProjected ? undefined : (typeof data.titleLocked === 'boolean' ? data.titleLocked : undefined);
+  const cardInteractiveView = isCardInteractiveViewAllowedForNode({
+    kind,
+    ...(workItemId === null ? {} : { workItemId }),
+    ...(phytoryRegionId === null ? {} : { phytoryRegionId }),
+    ...(phytoryPinnedArtifactPath === null ? {} : { phytoryPinnedArtifactPath }),
+    ...(control ? { canvasResearchView: data.canvasResearchView } : {}),
+  })
+    ? normalizeCardInteractiveViewRecord(data.cardInteractiveView)
+    : undefined;
   return {
     kind,
     question,
@@ -643,6 +668,7 @@ function nodeData(data: RawRecord): WorkbenchNodeData {
     ...(displayTitle === null ? {} : { displayTitle }),
     ...(titleSource === undefined ? {} : { titleSource }),
     ...(titleLocked === undefined ? {} : { titleLocked }),
+    ...(cardInteractiveView === undefined ? {} : { cardInteractiveView }),
     summaryType: text(at(data.summaryTypes, index)) ?? undefined,
     isCollapsed: data.isCollapsed === true,
     archived: data.archived === true,
@@ -1443,6 +1469,14 @@ function encodeNode(node: WorkbenchNode, raw: RawRecord | undefined): RawRecord 
     data.titleLocked = node.data.titleLocked;
   } else {
     delete data.titleLocked;
+  }
+  const encodedCardInteractiveView = isCardInteractiveViewAllowedForNode(node.data)
+    ? normalizeCardInteractiveViewRecord(node.data.cardInteractiveView)
+    : undefined;
+  if (encodedCardInteractiveView !== undefined) {
+    data.cardInteractiveView = encodedCardInteractiveView;
+  } else {
+    delete data.cardInteractiveView;
   }
   if (node.data.researchSendSnapshot !== undefined) data.researchSendSnapshot = node.data.researchSendSnapshot;
   const sanitizedTurnProvenance = sanitizeTurnProvenanceSnapshot(node.data.turnProvenance);

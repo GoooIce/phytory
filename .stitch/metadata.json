@@ -72,6 +72,20 @@
       "title": "Phytory 禾络 - 连接 Magpie 网关弹窗 (单流直连 · Layout B)",
       "width": "2560",
       "height": "2048"
+    },
+    "card-interactive-view": {
+      "id": "a5e7aed0c68448109acbe9313b4f01c3",
+      "name": "projects/6986398576035845283/screens/a5e7aed0c68448109acbe9313b4f01c3",
+      "title": "Phytory 禾络 - 思维节点卡面交互视图与三栏式工作台",
+      "width": "2560",
+      "height": "2352"
+    },
+    "settings-decision-model": {
+      "id": "cffe814335c84661912e56555d2e46f1",
+      "name": "projects/6986398576035845283/screens/cffe814335c84661912e56555d2e46f1",
+      "title": "Phytory 禾络 - 设置：卡面交互视图与决策模型",
+      "width": "2560",
+      "height": "2884"
     }
   }
 }

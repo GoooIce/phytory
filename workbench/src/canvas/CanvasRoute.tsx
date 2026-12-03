@@ -510,7 +510,13 @@ function CanvasSurface() {
   const [expandedFoldIds, setExpandedFoldIds] = useState<Set<string>>(() => new Set());
   const [wiring, setWiring] = useState(false);
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
-  const [drawerState, setDrawerState] = useState<{ nodeId: string; tab: RightDrawerTab; section?: 'premise-drift' } | null>(null);
+  const [drawerState, setDrawerState] = useState<{
+    nodeId: string;
+    tab: RightDrawerTab;
+    section?: 'premise-drift';
+    anchorId?: string;
+    anchorNonce?: number;
+  } | null>(null);
   const [drawerWidth, setDrawerWidth] = useState<number>(380);
   const clampDrawerWidth = useCallback((next: number) => {
     const viewportCap = typeof window !== 'undefined' ? Math.max(460, Math.floor(window.innerWidth * 0.72)) : 960;
@@ -577,11 +583,19 @@ function CanvasSurface() {
     const onOpenSearch = () => setQuickSearchOpen(true);
     const allowedDrawerTabs = new Set<RightDrawerTab>(['content', 'qa', 'charts', 'literature', 'review', 'evidence', 'execution']);
     const onOpenDrawer = (event: Event) => {
-      const detail = (event as CustomEvent<{ nodeId?: string; tab?: RightDrawerTab; section?: 'premise-drift' }>).detail;
+      const detail = (event as CustomEvent<{
+        nodeId?: string;
+        tab?: RightDrawerTab;
+        section?: 'premise-drift';
+        anchorId?: string;
+      }>).detail;
       const state = useWorkbench.getState();
       const targetId = detail?.nodeId ?? state.selectedId;
       const nextTab = detail?.tab && allowedDrawerTabs.has(detail.tab) ? detail.tab : 'content';
       const nextSection = detail?.section === 'premise-drift' ? 'premise-drift' : undefined;
+      const nextAnchorId = typeof detail?.anchorId === 'string' && detail.anchorId.trim() !== ''
+        ? detail.anchorId.trim()
+        : undefined;
       if (!targetId) return;
       const targetNode = state.nodes.find((candidate) => candidate.id === targetId && !candidate.data.archived);
       if (targetNode?.data.kind === 'file') {
@@ -590,7 +604,12 @@ function CanvasSurface() {
         return;
       }
       state.closeSourceReader();
-      setDrawerState({ nodeId: targetId, tab: nextTab, ...(nextSection ? { section: nextSection } : {}) });
+      setDrawerState((prev) => ({
+        nodeId: targetId,
+        tab: nextTab,
+        ...(nextSection ? { section: nextSection } : {}),
+        ...(nextAnchorId ? { anchorId: nextAnchorId, anchorNonce: (prev?.anchorNonce ?? 0) + 1 } : {}),
+      }));
     };
     window.addEventListener('wb-open-quick-search', onOpenSearch);
     window.addEventListener('wb-open-drawer', onOpenDrawer);
@@ -1940,6 +1959,8 @@ function CanvasSurface() {
           node={drawerNode}
           initialTab={drawerState?.tab}
           focusSection={drawerState?.section}
+          focusAnchorId={drawerState?.anchorId}
+          focusAnchorNonce={drawerState?.anchorNonce}
           width={drawerWidth}
           onWidthChange={next => setDrawerWidth(clampDrawerWidth(next))}
           onToggleExpand={() => setDrawerWidth(current => (current >= 560 ? 380 : clampDrawerWidth(760)))}

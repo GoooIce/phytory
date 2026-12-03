@@ -1,5 +1,9 @@
 // Workbench-local settings. They are UI preferences, not evidence and not
 // credentials; keys/Judge providers stay with the dsh host.
+import {
+  isValidCardViewDecisionStrategy,
+  type CardViewDecisionStrategy,
+} from '../../../packages/workbench-protocols/src/card-interactive-view-contract.mjs';
 
 export const AGENT_MODEL_KEY = 'thoughtdag.workbench.agentModel';
 export const AGENT_PRESET_KEY = 'thoughtdag.workbench.agentPreset';
@@ -12,7 +16,13 @@ export const PAPER_KEY = 'thoughtdag.workbench.paper';
 export const LOCALE_KEY = 'thoughtdag.workbench.locale';
 export const AUTO_TITLE_ENABLED_KEY = 'thoughtdag.workbench.autoTitleEnabled';
 export const AUTO_TITLE_MODEL_KEY = 'thoughtdag.workbench.autoTitleModel';
+export const CARD_VIEW_ENABLED_KEY = 'thoughtdag.workbench.cardInteractiveViewEnabled';
+export const CARD_VIEW_STRATEGY_KEY = 'thoughtdag.workbench.cardViewDecisionStrategy';
+export const CARD_VIEW_DECISION_MODEL_KEY = 'thoughtdag.workbench.cardViewDecisionModel';
+export const CARD_VIEW_FALLBACK_MODEL_KEY = 'thoughtdag.workbench.cardViewFallbackModel';
+export const CARD_VIEW_CUSTOM_ENDPOINT_KEY = 'thoughtdag.workbench.cardViewCustomEndpoint';
 
+export type { CardViewDecisionStrategy };
 export type WorkbenchLocale = 'zh' | 'en';
 
 export interface AutoTitleModelOverrideSpec {
@@ -43,6 +53,11 @@ export interface WorkbenchSettings {
   locale: WorkbenchLocale;
   autoTitleEnabled: boolean;
   autoTitleModel: string;
+  cardInteractiveViewEnabled: boolean;
+  cardViewDecisionStrategy: CardViewDecisionStrategy;
+  cardViewDecisionModel: string;
+  cardViewFallbackModel: string;
+  cardViewCustomEndpoint: string;
 }
 
 export const DEFAULT_AGENT_MODEL = 'harness/agent';
@@ -51,6 +66,11 @@ export const DEFAULT_AGENT_REASONING_EFFORT = '';
 export const DEFAULT_EXECUTION_BUDGET: ExecutionBudget = { maxCalls: 8, deadlineMs: 120_000 };
 export const DEFAULT_AUTO_TITLE_ENABLED = true;
 export const DEFAULT_AUTO_TITLE_MODEL = '';
+export const DEFAULT_CARD_VIEW_ENABLED = true;
+export const DEFAULT_CARD_VIEW_STRATEGY: CardViewDecisionStrategy = 'auto';
+export const DEFAULT_CARD_VIEW_DECISION_MODEL = '';
+export const DEFAULT_CARD_VIEW_FALLBACK_MODEL = '';
+export const DEFAULT_CARD_VIEW_CUSTOM_ENDPOINT = '';
 
 /** Native chat only runs dsh harness models; anything else falls back. */
 export function normalizeAgentModel(model: string): string {
@@ -120,6 +140,73 @@ export function parseAutoTitleModelOverride(raw: string | undefined | null): Aut
   return provider && model ? { provider, model } : null;
 }
 
+// eslint-disable-next-line no-control-regex
+const SETTINGS_CONTROL_CHAR_RE = /[\u0000-\u001F\u007F-\u009F\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/;
+
+/** Normalize Card Interactive View decision strategy, falling back to `'auto'`. */
+export function normalizeCardViewDecisionStrategy(raw: unknown): CardViewDecisionStrategy {
+  return isValidCardViewDecisionStrategy(raw) ? raw : DEFAULT_CARD_VIEW_STRATEGY;
+}
+
+/** Normalize optional primary Magpie/System One decision model ID (`''` = auto-select first discovered). */
+export function normalizeCardViewDecisionModel(raw: unknown): string {
+  if (typeof raw !== 'string') return DEFAULT_CARD_VIEW_DECISION_MODEL;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 160 || SETTINGS_CONTROL_CHAR_RE.test(trimmed)) {
+    return DEFAULT_CARD_VIEW_DECISION_MODEL;
+  }
+  return trimmed;
+}
+
+/** Normalize optional fallback lightweight chat model override for Card Interactive View (`''` = follow `autoTitleModel` / host default). */
+export function normalizeCardViewFallbackModel(raw: unknown): string {
+  return normalizeAutoTitleModel(typeof raw === 'string' ? raw : '');
+}
+
+/**
+ * Normalize optional custom System One endpoint URL.
+ * Strictly rejects non-http(s) protocols, embedded `user:pass@` credentials,
+ * query strings, hashes, and control characters so secrets never enter localStorage.
+ */
+export function normalizeCardViewCustomEndpoint(raw: unknown): string {
+  if (typeof raw !== 'string') return DEFAULT_CARD_VIEW_CUSTOM_ENDPOINT;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048 || SETTINGS_CONTROL_CHAR_RE.test(trimmed)) {
+    return DEFAULT_CARD_VIEW_CUSTOM_ENDPOINT;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return DEFAULT_CARD_VIEW_CUSTOM_ENDPOINT;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return DEFAULT_CARD_VIEW_CUSTOM_ENDPOINT;
+  }
+  if (parsed.username || parsed.password) {
+    return DEFAULT_CARD_VIEW_CUSTOM_ENDPOINT;
+  }
+  if (parsed.search || parsed.hash || !parsed.hostname) {
+    return DEFAULT_CARD_VIEW_CUSTOM_ENDPOINT;
+  }
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  return `${parsed.origin}${cleanPath}`;
+}
+
+/**
+ * Resolve effective `ctx.llm` fallback model override for Card Interactive View:
+ * uses explicit `cardViewFallbackModel` when set, otherwise follows `autoTitleModel`,
+ * otherwise returns `null` (host default model with lowest reasoning effort).
+ */
+export function resolveCardViewFallbackModelOverride(
+  cardViewFallbackModel: string | undefined | null,
+  autoTitleModel: string | undefined | null,
+): AutoTitleModelOverrideSpec | null {
+  const direct = parseAutoTitleModelOverride(cardViewFallbackModel);
+  if (direct) return direct;
+  return parseAutoTitleModelOverride(autoTitleModel);
+}
+
 function read(key: string): string | null {
   try { return window.localStorage.getItem(key); } catch { return null; }
 }
@@ -158,6 +245,10 @@ export function loadSettings(): WorkbenchSettings {
   const autoTitleEnabled = rawAutoTitleEnabled === null
     ? DEFAULT_AUTO_TITLE_ENABLED
     : rawAutoTitleEnabled !== 'off' && rawAutoTitleEnabled !== '0' && rawAutoTitleEnabled !== 'false';
+  const rawCardViewEnabled = read(CARD_VIEW_ENABLED_KEY);
+  const cardInteractiveViewEnabled = rawCardViewEnabled === null
+    ? DEFAULT_CARD_VIEW_ENABLED
+    : rawCardViewEnabled !== 'off' && rawCardViewEnabled !== '0' && rawCardViewEnabled !== 'false';
   return {
     agentModel: read(AGENT_MODEL_KEY) ?? DEFAULT_AGENT_MODEL,
     agentPreset: read(AGENT_PRESET_KEY) ?? DEFAULT_AGENT_PRESET,
@@ -170,6 +261,11 @@ export function loadSettings(): WorkbenchSettings {
     locale: read(LOCALE_KEY) === 'en' ? 'en' : 'zh',
     autoTitleEnabled,
     autoTitleModel: normalizeAutoTitleModel(read(AUTO_TITLE_MODEL_KEY) ?? DEFAULT_AUTO_TITLE_MODEL),
+    cardInteractiveViewEnabled,
+    cardViewDecisionStrategy: normalizeCardViewDecisionStrategy(read(CARD_VIEW_STRATEGY_KEY)),
+    cardViewDecisionModel: normalizeCardViewDecisionModel(read(CARD_VIEW_DECISION_MODEL_KEY)),
+    cardViewFallbackModel: normalizeCardViewFallbackModel(read(CARD_VIEW_FALLBACK_MODEL_KEY)),
+    cardViewCustomEndpoint: normalizeCardViewCustomEndpoint(read(CARD_VIEW_CUSTOM_ENDPOINT_KEY)),
   };
 }
 
@@ -228,5 +324,40 @@ export function saveAutoTitleModel(model: string): void {
     try { window.localStorage.removeItem(AUTO_TITLE_MODEL_KEY); } catch { /* ignore */ }
   } else {
     write(AUTO_TITLE_MODEL_KEY, normalized);
+  }
+}
+
+export function saveCardInteractiveViewEnabled(enabled: boolean): void {
+  write(CARD_VIEW_ENABLED_KEY, enabled ? 'on' : 'off');
+}
+
+export function saveCardViewDecisionStrategy(strategy: CardViewDecisionStrategy): void {
+  write(CARD_VIEW_STRATEGY_KEY, normalizeCardViewDecisionStrategy(strategy));
+}
+
+export function saveCardViewDecisionModel(model: string): void {
+  const normalized = normalizeCardViewDecisionModel(model);
+  if (normalized === '') {
+    try { window.localStorage.removeItem(CARD_VIEW_DECISION_MODEL_KEY); } catch { /* ignore */ }
+  } else {
+    write(CARD_VIEW_DECISION_MODEL_KEY, normalized);
+  }
+}
+
+export function saveCardViewFallbackModel(model: string): void {
+  const normalized = normalizeCardViewFallbackModel(model);
+  if (normalized === '') {
+    try { window.localStorage.removeItem(CARD_VIEW_FALLBACK_MODEL_KEY); } catch { /* ignore */ }
+  } else {
+    write(CARD_VIEW_FALLBACK_MODEL_KEY, normalized);
+  }
+}
+
+export function saveCardViewCustomEndpoint(endpoint: string): void {
+  const normalized = normalizeCardViewCustomEndpoint(endpoint);
+  if (normalized === '') {
+    try { window.localStorage.removeItem(CARD_VIEW_CUSTOM_ENDPOINT_KEY); } catch { /* ignore */ }
+  } else {
+    write(CARD_VIEW_CUSTOM_ENDPOINT_KEY, normalized);
   }
 }

@@ -54,6 +54,7 @@ import { usePhytoryCollabUi } from '../lib/phytory-collab-ui-store.ts';
 import { TurnProvenancePanel } from './TurnProvenancePanel.tsx';
 import { useCarriedSessionAncestors, useNodePremiseDrift } from './CanvasSemanticContexts.tsx';
 import type { NodePremiseDriftReport } from '../lib/premise-drift.ts';
+import { sliceMarkdownForCardView } from '../../../packages/workbench-protocols/src/card-interactive-view-contract.mjs';
 
 export type RightDrawerTab = 'content' | 'qa' | 'delivery' | 'charts' | 'literature' | 'review' | 'evidence' | 'execution';
 
@@ -86,6 +87,8 @@ export function CanvasRightDrawer({
   node,
   initialTab = 'content',
   focusSection,
+  focusAnchorId,
+  focusAnchorNonce,
   width = 380,
   onWidthChange,
   onToggleExpand,
@@ -95,6 +98,8 @@ export function CanvasRightDrawer({
   node: WorkbenchNode;
   initialTab?: RightDrawerTab;
   focusSection?: 'premise-drift';
+  focusAnchorId?: string;
+  focusAnchorNonce?: number;
   width?: number;
   onWidthChange?: (width: number) => void;
   onToggleExpand?: () => void;
@@ -104,6 +109,7 @@ export function CanvasRightDrawer({
   const expanded = width >= 560;
   const [resizing, setResizing] = useState(false);
   const driftSectionRef = useRef<HTMLElement>(null);
+  const drawerBodyRef = useRef<HTMLDivElement>(null);
   const projectId = useWorkbench(state => state.projectId);
   const nodes = useWorkbench(state => state.nodes);
   const readOnly = useWorkbench(state => state.readOnly);
@@ -207,11 +213,35 @@ export function CanvasRightDrawer({
     }));
   }, [node.id, initialTab, hasQa, hasDelivery, hasCharts, hasLiteratureAudits, hasPaperReviews, hasEvidence, hasExecution]);
 
+  const cardAnchorMap = useMemo<ReadonlyMap<number, string> | undefined>(() => {
+    if (!isThoughtDetailNode || !node.data.response) return undefined;
+    const sliced = sliceMarkdownForCardView(node.data.response);
+    if (sliced.blocks.length === 0) return undefined;
+    const map = new Map<number, string>();
+    for (const block of sliced.blocks) {
+      if (!map.has(block.anchorMatch.blockIndex)) {
+        map.set(block.anchorMatch.blockIndex, block.anchorId);
+      }
+    }
+    return map.size > 0 ? map : undefined;
+  }, [isThoughtDetailNode, node.data.response]);
+
   useEffect(() => {
     if (focusSection === 'premise-drift' && driftSectionRef.current) {
       driftSectionRef.current.scrollIntoView?.({ block: 'nearest' });
     }
   }, [focusSection, node.id, premiseDrift.drifted]);
+
+  useEffect(() => {
+    if (!focusAnchorId || tab !== 'content') return;
+    const container = drawerBodyRef.current;
+    if (!container) return;
+    const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+      ? CSS.escape(focusAnchorId)
+      : focusAnchorId.replace(/["\\]/g, '\\$&');
+    const target = container.querySelector<HTMLElement>(`[data-card-anchor="${escaped}"]`);
+    target?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+  }, [focusAnchorId, focusAnchorNonce, node.id, tab]);
 
   return (
     <aside
@@ -403,7 +433,7 @@ export function CanvasRightDrawer({
           </button>
         ) : null}
       </nav>
-      <div className="wb-right-drawer-body">
+      <div ref={drawerBodyRef} className="wb-right-drawer-body">
         {tab === 'qa' && hasQa ? (
           <SessionQaDrawerHistory rounds={qaRounds} />
         ) : tab === 'delivery' && hasDelivery ? (
@@ -635,7 +665,12 @@ export function CanvasRightDrawer({
               <section className="wb-drawer-body-section">
                 <div className="wb-drawer-section-title">回答</div>
                 <div className="wb-drawer-markdown" data-drawer-markdown-response="">
-                  <SafeMarkdownView text={node.data.response} citationContext={answerCitationContext} />
+                  <SafeMarkdownView
+                    text={node.data.response}
+                    citationContext={answerCitationContext}
+                    cardAnchors={cardAnchorMap}
+                    highlightedAnchorId={focusAnchorId ?? null}
+                  />
                 </div>
               </section>
             ) : null}

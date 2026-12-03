@@ -22,7 +22,11 @@ import { toCanvasModelId, toSettingsModelId } from '../lib/dsh-model-id.ts';
 import {
   DEFAULT_AGENT_MODEL,
   DEFAULT_AUTO_TITLE_MODEL,
+  DEFAULT_CARD_VIEW_FALLBACK_MODEL,
   normalizeAutoTitleModel,
+  normalizeCardViewCustomEndpoint,
+  normalizeCardViewFallbackModel,
+  type CardViewDecisionStrategy,
   type WorkbenchLocale,
 } from '../lib/settings.ts';
 import {
@@ -31,6 +35,13 @@ import {
   type TitleAuditFetchResult,
   type TitleCallStatus,
 } from '../lib/canvas-title-client.ts';
+import {
+  defaultCardInteractiveViewClient,
+  type CardViewAuditEvent,
+  type CardViewAuditSummary,
+  type CardViewFetchResult,
+  type CardViewModelsSnapshot,
+} from '../lib/card-interactive-view-client.ts';
 import {
   localizeReasoningEffortLabel,
   localizeReasoningEffortOption,
@@ -853,6 +864,730 @@ export function AutoTitlingSettingsCard({
   );
 }
 
+const CARD_VIEW_STRATEGY_OPTIONS: ReadonlyArray<{
+  value: CardViewDecisionStrategy;
+  labelZh: string;
+  labelEn: string;
+}> = [
+  { value: 'auto', labelZh: '自动优选（Magpie 优先，自动回退）', labelEn: 'Auto (Magpie first, fallback)' },
+  { value: 'magpie_only', labelZh: '仅用 Magpie 决策模型', labelEn: 'Magpie decision model only' },
+  { value: 'custom_systemone', labelZh: '独立 System One 端点', labelEn: 'Custom System One endpoint' },
+];
+
+function formatCardViewEndpointOrigin(endpoint: string): string | null {
+  const normalized = normalizeCardViewCustomEndpoint(endpoint);
+  if (!normalized) return null;
+  try {
+    return new URL(normalized).origin;
+  } catch {
+    return null;
+  }
+}
+
+function formatCardViewAuditOutcome(ev: CardViewAuditEvent, locale: WorkbenchLocale): string {
+  if (ev.status === 'upgraded') {
+    const widgets = ev.selectedWidgets.length > 0 ? ev.selectedWidgets.join(' + ') : ev.reason;
+    return locale === 'en' ? `Upgraded (${widgets})` : `升级 (${widgets})`;
+  }
+  if (ev.status === 'kept_compact') {
+    return locale === 'en' ? `Compact (${ev.reason})` : `保持精简 (${ev.reason})`;
+  }
+  if (ev.status === 'fallback') {
+    return locale === 'en' ? `Fallback (${ev.reason})` : `兜底回退 (${ev.reason})`;
+  }
+  return locale === 'en' ? `Error (${ev.reason})` : `异常 (${ev.reason})`;
+}
+
+export function CardInteractiveViewSettingsCard({
+  modelCatalog,
+  resolvedHostDefault,
+  modelsLoading,
+  locale,
+  initialModelsResult = null,
+  initialAuditResult = null,
+}: {
+  modelCatalog: HostModelCatalog;
+  resolvedHostDefault: ResolvedModelCatalogEntry;
+  modelsLoading: boolean;
+  locale: WorkbenchLocale;
+  initialModelsResult?: CardViewFetchResult<CardViewModelsSnapshot> | null;
+  initialAuditResult?: CardViewFetchResult<CardViewAuditSummary> | null;
+}) {
+  const cardInteractiveViewEnabled = useWorkbench((state) => state.cardInteractiveViewEnabled);
+  const cardViewDecisionStrategy = useWorkbench((state) => state.cardViewDecisionStrategy);
+  const cardViewDecisionModel = useWorkbench((state) => state.cardViewDecisionModel);
+  const cardViewFallbackModel = useWorkbench((state) => state.cardViewFallbackModel);
+  const cardViewCustomEndpoint = useWorkbench((state) => state.cardViewCustomEndpoint);
+  const setCardInteractiveViewEnabled = useWorkbench((state) => state.setCardInteractiveViewEnabled);
+  const setCardViewDecisionStrategy = useWorkbench((state) => state.setCardViewDecisionStrategy);
+  const setCardViewDecisionModel = useWorkbench((state) => state.setCardViewDecisionModel);
+  const setCardViewFallbackModel = useWorkbench((state) => state.setCardViewFallbackModel);
+  const setCardViewCustomEndpoint = useWorkbench((state) => state.setCardViewCustomEndpoint);
+
+  const [modelsResult, setModelsResult] = useState<CardViewFetchResult<CardViewModelsSnapshot> | null>(initialModelsResult);
+  const [modelsProbing, setModelsProbing] = useState(initialModelsResult === null);
+  const [auditResult, setAuditResult] = useState<CardViewFetchResult<CardViewAuditSummary> | null>(initialAuditResult);
+  const [auditLoading, setAuditLoading] = useState(initialAuditResult === null);
+
+  const [manualInputOpen, setManualInputOpen] = useState(false);
+  const [manualModelDraft, setManualModelDraft] = useState(cardViewDecisionModel);
+  const [endpointOpenUser, setEndpointOpenUser] = useState(
+    cardViewDecisionStrategy === 'custom_systemone' || cardViewCustomEndpoint.trim() !== '',
+  );
+  const [endpointDraft, setEndpointDraft] = useState(cardViewCustomEndpoint);
+  const [endpointError, setEndpointError] = useState<string | null>(null);
+
+  const probeDecisionModels = useCallback((refresh: boolean) => {
+    setModelsProbing(true);
+    void defaultCardInteractiveViewClient.fetchModels({ refresh })
+      .then((result) => setModelsResult(result))
+      .finally(() => setModelsProbing(false));
+  }, []);
+
+  const loadAudit = useCallback(() => {
+    setAuditLoading(true);
+    void defaultCardInteractiveViewClient.fetchAudit({ limit: 16 })
+      .then((result) => setAuditResult(result))
+      .finally(() => setAuditLoading(false));
+  }, []);
+
+  useEffect(() => {
+    if (initialModelsResult !== null) return undefined;
+    let cancelled = false;
+    void defaultCardInteractiveViewClient.fetchModels({ refresh: false })
+      .then((result) => {
+        if (!cancelled) setModelsResult(result);
+      })
+      .finally(() => {
+        if (!cancelled) setModelsProbing(false);
+      });
+    return () => { cancelled = true; };
+  }, [initialModelsResult]);
+
+  useEffect(() => {
+    if (initialAuditResult !== null) return undefined;
+    let cancelled = false;
+    void defaultCardInteractiveViewClient.fetchAudit({ limit: 16 })
+      .then((result) => {
+        if (!cancelled) setAuditResult(result);
+      })
+      .finally(() => {
+        if (!cancelled) setAuditLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [initialAuditResult]);
+
+  const modelsData = modelsResult?.ok ? modelsResult.data : null;
+  const magpieConnected = Boolean(modelsData?.magpieConnected);
+  const decisionModels = useMemo(() => modelsData?.decisionModels ?? [], [modelsData]);
+  const llmFallbackAvailable = Boolean(modelsData?.llmFallbackAvailable);
+
+  const trimmedSelectedDecisionModel = cardViewDecisionModel.trim();
+  const effectiveSelectedDecisionModel = trimmedSelectedDecisionModel !== ''
+    ? trimmedSelectedDecisionModel
+    : (decisionModels[0]?.id ?? '');
+  const hasManualOverrideOutsideCatalog = trimmedSelectedDecisionModel !== ''
+    && !decisionModels.some((entry) => entry.id === trimmedSelectedDecisionModel);
+
+  const savedEndpointOrigin = formatCardViewEndpointOrigin(cardViewCustomEndpoint);
+  const isEndpointDisclosureOpen = endpointOpenUser || cardViewDecisionStrategy === 'custom_systemone';
+
+  // Routing chain status pills
+  const magpieTierState: { tone: 'ready' | 'warn' | 'muted'; label: string } = decisionModels.length > 0
+    ? {
+        tone: 'ready',
+        label: locale === 'en'
+          ? `Ready · ${decisionModels.length} models`
+          : `已就绪 · ${decisionModels.length} 个模型`,
+      }
+    : magpieConnected
+      ? {
+          tone: 'warn',
+          label: locale === 'en' ? 'No decision models found' : '未探测到决策模型',
+        }
+      : {
+          tone: 'muted',
+          label: locale === 'en' ? 'Disconnected' : '未连接',
+        };
+
+  const magpieReadyForAuto = magpieConnected && (decisionModels.length > 0 || trimmedSelectedDecisionModel !== '');
+  const llmTierState: { tone: 'active' | 'muted'; label: string } = (
+    cardViewDecisionStrategy === 'magpie_only' || cardViewDecisionStrategy === 'custom_systemone'
+  )
+    ? { tone: 'muted', label: locale === 'en' ? 'Disabled' : '未启用' }
+    : !magpieReadyForAuto && llmFallbackAvailable
+      ? { tone: 'active', label: locale === 'en' ? 'Active' : '当前生效' }
+      : { tone: 'muted', label: locale === 'en' ? 'Standby' : '待命' };
+
+  const auditStatusPill: { tone: 'native' | 'fallback' | 'local'; label: string } = !cardInteractiveViewEnabled
+    ? { tone: 'local', label: locale === 'en' ? 'Local compact preview only' : '仅本地限高预览' }
+    : cardViewDecisionStrategy === 'custom_systemone'
+      ? (savedEndpointOrigin
+          ? { tone: 'native', label: locale === 'en' ? 'Native decision active' : '原生决策已激活' }
+          : { tone: 'local', label: locale === 'en' ? 'Local compact preview only' : '仅本地限高预览' })
+      : magpieReadyForAuto
+        ? { tone: 'native', label: locale === 'en' ? 'Native decision active' : '原生决策已激活' }
+        : (cardViewDecisionStrategy === 'auto' && llmFallbackAvailable)
+          ? { tone: 'fallback', label: locale === 'en' ? 'Lightweight fallback ready' : '轻量兜底待命' }
+          : { tone: 'local', label: locale === 'en' ? 'Local compact preview only' : '仅本地限高预览' };
+
+  const overrideOptions = useMemo(
+    () => modelCatalog.models.filter((entry) => entry.id !== DEFAULT_AGENT_MODEL),
+    [modelCatalog.models],
+  );
+  const selectedFallbackCanvasModel = useMemo(() => {
+    const normalized = normalizeCardViewFallbackModel(cardViewFallbackModel);
+    if (!normalized) return DEFAULT_CARD_VIEW_FALLBACK_MODEL;
+    const canvasId = toCanvasModelId(normalized);
+    return canvasId === DEFAULT_AGENT_MODEL ? DEFAULT_CARD_VIEW_FALLBACK_MODEL : canvasId;
+  }, [cardViewFallbackModel]);
+  const hasSelectedFallbackInCatalog = selectedFallbackCanvasModel === DEFAULT_CARD_VIEW_FALLBACK_MODEL
+    || overrideOptions.some((entry) => entry.id === selectedFallbackCanvasModel);
+
+  const recentEvents = useMemo(() => {
+    if (!auditResult || !auditResult.ok) return [];
+    return [...auditResult.data.recentEvents].reverse().slice(0, 8);
+  }, [auditResult]);
+
+  const applyManualModel = () => {
+    const trimmed = manualModelDraft.trim();
+    setCardViewDecisionModel(trimmed);
+    setManualModelDraft(trimmed);
+  };
+
+  const clearManualModel = () => {
+    setManualModelDraft('');
+    setCardViewDecisionModel('');
+  };
+
+  const applyCustomEndpoint = () => {
+    const trimmed = endpointDraft.trim();
+    if (trimmed === '') {
+      setEndpointError(null);
+      setEndpointDraft('');
+      setCardViewCustomEndpoint('');
+      return;
+    }
+    const normalized = normalizeCardViewCustomEndpoint(trimmed);
+    if (!normalized) {
+      setEndpointError(
+        locale === 'en'
+          ? 'Enter a valid http(s) URL without embedded credentials or query strings (e.g. http://127.0.0.1:8094).'
+          : '仅支持不含账号密码与查询参数的 http(s) 地址（例如 http://127.0.0.1:8094）。',
+      );
+      return;
+    }
+    setEndpointError(null);
+    setEndpointDraft(normalized);
+    setCardViewCustomEndpoint(normalized);
+  };
+
+  const clearCustomEndpoint = () => {
+    setEndpointError(null);
+    setEndpointDraft('');
+    setCardViewCustomEndpoint('');
+  };
+
+  return (
+    <section
+      className="wb-settings-card wb-card-view-settings-card"
+      data-settings-section="card-interactive-view"
+    >
+      <div className="wb-settings-card-head">
+        <h2>{locale === 'en' ? 'Card Interactive View & Decision Models' : '卡面交互视图与决策模型'}</h2>
+        <div className="wb-card-view-head-actions">
+          <button
+            type="button"
+            className="wb-toolbar-btn wb-settings-convention-refresh"
+            data-card-view-models-refresh=""
+            disabled={modelsProbing}
+            onClick={() => probeDecisionModels(true)}
+          >
+            <Icon name="spotlight" />{locale === 'en' ? 'Re-probe decision models' : '重新探测决策模型'}
+          </button>
+          <button
+            type="button"
+            className="wb-toolbar-btn wb-settings-convention-refresh"
+            data-card-view-audit-refresh=""
+            disabled={auditLoading}
+            onClick={loadAudit}
+          >
+            <Icon name="chart" />{locale === 'en' ? 'Refresh usage' : '刷新用量'}
+          </button>
+        </div>
+      </div>
+
+      <label className="wb-settings-toggle-row" data-card-view-toggle-row="">
+        <span className="wb-settings-toggle-copy">
+          <strong>
+            {locale === 'en'
+              ? 'Auto-decide Card Interactive View after Thought Node completes'
+              : '思维节点完成后自动决策卡面交互视图'}
+          </strong>
+          <span className="wb-settings-note">
+            {locale === 'en'
+              ? 'Long answers stay height-clamped on canvas; the decision model only picks up to 2 existing Markdown structural blocks in place without rewriting scientific prose.'
+              : '长回答在画布一律控高收束；仅由决策模型从既有 Markdown 结构块中挑选最多 2 块就地呈现，绝不改写科研正文，完整原文始终保留于右侧详情。'}
+          </span>
+        </span>
+        <span className="wb-settings-switch-wrap">
+          <input
+            type="checkbox"
+            role="switch"
+            className="wb-settings-switch-input"
+            checked={cardInteractiveViewEnabled}
+            onChange={(event) => setCardInteractiveViewEnabled(event.currentTarget.checked)}
+            aria-label={locale === 'en' ? 'Enable automatic Card Interactive View decision' : '启用思维节点完成后自动决策卡面交互视图'}
+            data-card-view-toggle=""
+          />
+          <span className="wb-settings-switch-track" aria-hidden="true">
+            <span className="wb-settings-switch-thumb" />
+          </span>
+        </span>
+      </label>
+
+      {!cardInteractiveViewEnabled ? (
+        <div className="wb-auto-title-notice" role="status" data-card-view-disabled-notice="">
+          {locale === 'en'
+            ? 'Background Card Interactive View decisions are paused; long answers use local deterministic height-clamped preview with zero model calls.'
+            : '已关闭后台卡面交互决策；长回答在画布仅启用本地确定性限高预览，零后台模型开销。'}
+        </div>
+      ) : null}
+
+      <div className="wb-card-view-routing-chain" data-card-view-routing-chain="">
+        <span className="wb-card-view-chain-tier" data-card-view-tier="magpie">
+          <span
+            className={`wb-card-view-chain-dot${magpieTierState.tone === 'ready' ? ' is-ready' : magpieTierState.tone === 'warn' ? ' is-warn' : ''}`}
+            aria-hidden="true"
+          />
+          <span className="wb-card-view-chain-label is-primary">
+            {locale === 'en'
+              ? 'Primary · Magpie Native Decisions API (/v1/decisions)'
+              : '首选 · Magpie 原生决策 API (/v1/decisions)'}
+          </span>
+          <span
+            className={`wb-card-view-chain-pill${magpieTierState.tone === 'ready' ? ' is-ready' : ''}`}
+            data-card-view-tier-pill="magpie"
+          >
+            {magpieTierState.label}
+          </span>
+        </span>
+        <span className="wb-card-view-chain-arrow" aria-hidden="true">→</span>
+        <span className="wb-card-view-chain-tier" data-card-view-tier="llm">
+          <span
+            className={`wb-card-view-chain-dot${llmTierState.tone === 'active' ? ' is-warn' : ''}`}
+            aria-hidden="true"
+          />
+          <span className="wb-card-view-chain-label">
+            {locale === 'en'
+              ? 'Fallback · Host Lightweight Chat Model (ctx.llm)'
+              : '兜底 · 宿主轻量对话模型 (ctx.llm)'}
+          </span>
+          <span
+            className={`wb-card-view-chain-pill${llmTierState.tone === 'active' ? ' is-active-fallback' : ''}`}
+            data-card-view-tier-pill="llm"
+          >
+            {llmTierState.label}
+          </span>
+        </span>
+        <span className="wb-card-view-chain-arrow" aria-hidden="true">→</span>
+        <span className="wb-card-view-chain-tier" data-card-view-tier="local">
+          <span className="wb-card-view-chain-label">
+            {locale === 'en' ? 'Offline Guard · Local Clamped Preview' : '离线保底 · 本地限高预览'}
+          </span>
+        </span>
+      </div>
+
+      <div className="wb-card-view-group">
+        <span className="wb-card-view-group-label" id="wb-card-view-strategy-heading">
+          {locale === 'en' ? 'Decision Engine Strategy' : '决策引擎策略'}
+        </span>
+        <div
+          className="wb-card-view-strategy-group"
+          role="radiogroup"
+          aria-labelledby="wb-card-view-strategy-heading"
+          data-card-view-strategy-group=""
+        >
+          {CARD_VIEW_STRATEGY_OPTIONS.map((option) => {
+            const active = cardViewDecisionStrategy === option.value;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                className={`wb-card-view-strategy-btn${active ? ' is-active' : ''}`}
+                data-card-view-strategy={option.value}
+                onClick={() => setCardViewDecisionStrategy(option.value)}
+              >
+                {locale === 'en' ? option.labelEn : option.labelZh}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="wb-card-view-group">
+        <div className="wb-card-view-group-head">
+          <span className="wb-card-view-group-label" id="wb-card-view-model-heading">
+            {locale === 'en' ? 'Primary Decision Model' : '首选决策模型'}
+          </span>
+          <span className="wb-card-view-group-count">
+            {decisionModels.length} MODELS
+          </span>
+        </div>
+
+        <div
+          className="wb-card-view-model-list"
+          role="radiogroup"
+          aria-labelledby="wb-card-view-model-heading"
+          data-card-view-model-list=""
+        >
+          {decisionModels.length > 0 ? (
+            decisionModels.map((model, index) => {
+              const isSelected = effectiveSelectedDecisionModel === model.id;
+              const showRecommended = isSelected || (effectiveSelectedDecisionModel === '' && index === 0);
+              const endpointTag = model.endpoints[0] ?? '/v1/decisions';
+              return (
+                <button
+                  key={model.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={isSelected}
+                  className={`wb-card-view-model-row${isSelected ? ' is-selected' : ''}`}
+                  data-card-view-model-option={model.id}
+                  onClick={() => {
+                    setCardViewDecisionModel(model.id);
+                    setManualModelDraft(model.id);
+                  }}
+                >
+                  <span className="wb-card-view-model-main">
+                    <span className="wb-card-view-radio" aria-hidden="true">
+                      <span className="wb-card-view-radio-inner" />
+                    </span>
+                    <span className="wb-card-view-model-id">{model.id}</span>
+                    <span className={`wb-card-view-model-tag${model.isGroup ? ' is-group' : ''}`}>
+                      {model.isGroup
+                        ? (locale === 'en' ? 'Decision group' : '决策路由组')
+                        : (locale === 'en' ? 'Magpie decision' : 'Magpie 决策')}
+                    </span>
+                    <span className="wb-card-view-model-tag">{endpointTag}</span>
+                  </span>
+                  {showRecommended ? (
+                    <span className="wb-card-view-model-rec">
+                      {locale === 'en' ? 'Single-pass forward · Recommended' : '零生成单次前向 · 推荐'}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })
+          ) : (
+            <div className="wb-auto-title-empty" data-card-view-model-empty="">
+              {modelsProbing && modelsResult === null
+                ? (locale === 'en' ? 'Probing Magpie decision models…' : '正在经专用探测头查询 Magpie 决策模型…')
+                : !modelsResult || !modelsResult.ok
+                  ? (locale === 'en'
+                      ? 'Could not reach host decision-model discovery route; automatic fallback to lightweight chat model or local preview remains active.'
+                      : '暂时无法连接宿主决策模型探测路由；自动优选模式下将按需回退至轻量对话模型或本地限高预览。')
+                  : magpieConnected
+                    ? (locale === 'en'
+                        ? `Connected to Magpie (${modelsData?.magpieOrigin ?? 'local gateway'}) with 0 decision models probed separately from chat models; Auto mode falls back to ctx.llm.`
+                        : `已连接 Magpie（${modelsData?.magpieOrigin ?? '本地网关'}），但未探测到专用决策模型（决策模型与普通聊天模型分开探测）；自动优选模式下将继续自动回退至宿主轻量对话模型 (ctx.llm)。`)
+                    : (locale === 'en'
+                        ? 'Magpie is not connected. Decision models are probed separately from chat models; Auto mode automatically falls back to host lightweight chat model (ctx.llm).'
+                        : '尚未连接 Magpie 网关；决策模型与普通聊天模型分开探测，当前「自动优选」模式将继续自动回退至宿主轻量对话模型 (ctx.llm)。')}
+            </div>
+          )}
+        </div>
+
+        {hasManualOverrideOutsideCatalog ? (
+          <div className="wb-card-view-manual-active" data-card-view-manual-model-active="">
+            <span>
+              {locale === 'en' ? 'Manual decision model active: ' : '当前已启用手动决策模型：'}
+              <code className="font-mono">{trimmedSelectedDecisionModel}</code>
+            </span>
+            <button
+              type="button"
+              className="wb-link-btn"
+              onClick={clearManualModel}
+            >
+              {locale === 'en' ? 'Clear' : '清除'}
+            </button>
+          </div>
+        ) : null}
+
+        <button
+          type="button"
+          className="wb-card-view-manual-toggle"
+          aria-expanded={manualInputOpen}
+          data-card-view-manual-model-toggle=""
+          onClick={() => setManualInputOpen((open) => !open)}
+        >
+          {locale === 'en'
+            ? '+ Enter decision model ID manually (fallback when probe is empty)'
+            : '+ 手动输入决策模型 ID（探测为空时兜底）'}
+        </button>
+
+        {manualInputOpen ? (
+          <div className="wb-card-view-manual-panel" data-card-view-manual-model-panel="">
+            <input
+              type="text"
+              value={manualModelDraft}
+              onChange={(event) => setManualModelDraft(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (
+                  event.key === 'Enter'
+                  && !event.nativeEvent.isComposing
+                  && event.nativeEvent.keyCode !== 229
+                ) {
+                  event.preventDefault();
+                  applyManualModel();
+                }
+              }}
+              placeholder="例如 clef-flash 或 bailian/decision-model-preview"
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              aria-label={locale === 'en' ? 'Manual decision model ID' : '手动输入决策模型 ID'}
+              data-card-view-manual-model-input=""
+            />
+            <button
+              type="button"
+              className="wb-toolbar-btn wb-toolbar-btn--primary"
+              data-card-view-manual-model-apply=""
+              onClick={applyManualModel}
+            >
+              {locale === 'en' ? 'Apply' : '应用'}
+            </button>
+            <button
+              type="button"
+              className="wb-toolbar-btn"
+              data-card-view-manual-model-clear=""
+              onClick={clearManualModel}
+            >
+              {locale === 'en' ? 'Clear' : '清除'}
+            </button>
+          </div>
+        ) : null}
+
+        <p className="wb-settings-note">
+          {locale === 'en'
+            ? 'Magpie decision models are kept separate from ordinary chat dropdowns; the host probes them via a dedicated header and reuses saved write-only Magpie credentials.'
+            : 'Magpie 决策模型不混入普通聊天模型下拉框，此处由宿主经专用探测头单独拉取，并直接复用已保存的写只写 Magpie 凭证。'}
+        </p>
+      </div>
+
+      <label className="wb-settings-field">
+        <span>{locale === 'en' ? 'Fallback lightweight chat model' : '兜底轻量对话模型'}</span>
+        <select
+          value={selectedFallbackCanvasModel}
+          onChange={(event) => {
+            const val = event.currentTarget.value.trim();
+            setCardViewFallbackModel(val === '' ? DEFAULT_CARD_VIEW_FALLBACK_MODEL : toSettingsModelId(val));
+          }}
+          disabled={modelsLoading}
+          data-card-view-fallback-model-select=""
+        >
+          <option value="" data-card-view-fallback-model-option="">
+            {locale === 'en'
+              ? 'Follow auto-titling lightweight model (used when no decision model is configured)'
+              : '跟随自动命名轻量模型（未配置决策模型时自动启用）'}
+          </option>
+          {overrideOptions.map((model) => (
+            <option key={model.id} value={model.id} data-card-view-fallback-model-option={model.id}>
+              {formatSettingsModelOptionLabel(model, resolvedHostDefault, modelCatalog, locale)}
+            </option>
+          ))}
+          {!hasSelectedFallbackInCatalog && selectedFallbackCanvasModel !== '' ? (
+            <option
+              key={selectedFallbackCanvasModel}
+              value={selectedFallbackCanvasModel}
+              data-card-view-fallback-model-option={selectedFallbackCanvasModel}
+            >
+              {selectedFallbackCanvasModel}
+            </option>
+          ) : null}
+        </select>
+      </label>
+      <p className="wb-settings-note">
+        {locale === 'en'
+          ? 'When Magpie is disconnected or has no decision model, automatically runs zero-tool lowest-effort structured enum routing via ctx.llm.'
+          : '未接入 Magpie 或未启用决策模型时（如仅登录 DeepSeek 账号），自动以零工具、最低推理强度输出同构枚举判定。'}
+      </p>
+
+      <details
+        className="wb-card-view-disclosure"
+        open={isEndpointDisclosureOpen}
+        onToggle={(event) => {
+          setEndpointOpenUser(event.currentTarget.open);
+        }}
+        data-card-view-custom-endpoint-disclosure=""
+      >
+        <summary className="wb-card-view-disclosure-summary">
+          <span className="wb-card-view-disclosure-left">
+            <Icon name="chevron-right" className="wb-card-view-disclosure-chevron" />
+            <strong>
+              {locale === 'en'
+                ? 'Standalone System One / Clef LAN Endpoint (Advanced Optional)'
+                : '独立 System One / Clef 局域网端点（高级可选）'}
+            </strong>
+          </span>
+          <span className="wb-card-view-disclosure-status" data-card-view-custom-endpoint-status="">
+            {savedEndpointOrigin
+              ? (locale === 'en' ? `Configured · ${savedEndpointOrigin}` : `已配置 · ${savedEndpointOrigin}`)
+              : (locale === 'en' ? 'Not configured · Direct /v1/systemone' : '未配置 · 可直连 /v1/systemone')}
+          </span>
+        </summary>
+        <div className="wb-card-view-disclosure-body">
+          <div className="wb-card-view-endpoint-row">
+            <input
+              type="url"
+              value={endpointDraft}
+              onChange={(event) => {
+                setEndpointDraft(event.currentTarget.value);
+                if (endpointError) setEndpointError(null);
+              }}
+              onKeyDown={(event) => {
+                if (
+                  event.key === 'Enter'
+                  && !event.nativeEvent.isComposing
+                  && event.nativeEvent.keyCode !== 229
+                ) {
+                  event.preventDefault();
+                  applyCustomEndpoint();
+                }
+              }}
+              placeholder="http://127.0.0.1:8094"
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              aria-label={locale === 'en' ? 'Standalone System One endpoint URL' : '独立 System One 端点地址'}
+              aria-invalid={endpointError ? 'true' : undefined}
+              data-card-view-custom-endpoint-input=""
+            />
+            <button
+              type="button"
+              className="wb-toolbar-btn wb-toolbar-btn--primary"
+              data-card-view-custom-endpoint-save=""
+              onClick={applyCustomEndpoint}
+            >
+              {locale === 'en' ? 'Save endpoint' : '保存端点'}
+            </button>
+            {endpointDraft.trim() !== '' || savedEndpointOrigin !== null ? (
+              <button
+                type="button"
+                className="wb-toolbar-btn"
+                data-card-view-custom-endpoint-clear=""
+                onClick={clearCustomEndpoint}
+              >
+                {locale === 'en' ? 'Clear' : '清除'}
+              </button>
+            ) : null}
+          </div>
+          {endpointError ? (
+            <p className="wb-card-view-endpoint-error" role="alert" data-card-view-custom-endpoint-error="">
+              {endpointError}
+            </p>
+          ) : null}
+          <p className="wb-settings-note">
+            {locale === 'en'
+              ? 'Only http(s) URLs without embedded credentials are accepted; standalone endpoint calls never forward host Magpie credentials.'
+              : '仅接受不含账号密码的 http(s) 本机或局域网地址；独立端点调用绝不转发宿主 Magpie 凭证。'}
+          </p>
+        </div>
+      </details>
+
+      <div className="wb-auto-title-audit" data-card-view-audit="">
+        <div className="wb-auto-title-audit-head">
+          <span>{locale === 'en' ? 'Redacted decision status & usage ledger' : '脱敏决策状态与用量汇总'}</span>
+          <span
+            className={`wb-auto-title-audit-tag${auditStatusPill.tone === 'fallback' ? ' is-fallback' : auditStatusPill.tone === 'local' ? ' is-local' : ''}`}
+            data-card-view-audit-status-pill=""
+          >
+            {auditStatusPill.label}
+          </span>
+        </div>
+
+        {auditLoading && auditResult === null ? (
+          <div className="wb-auto-title-empty" data-card-view-audit-loading="">
+            {locale === 'en' ? 'Loading redacted decision ledger…' : '正在读取脱敏决策账本…'}
+          </div>
+        ) : !auditResult || !auditResult.ok ? (
+          <div className="wb-auto-title-offline" role="status" data-card-view-audit-offline="">
+            {locale === 'en'
+              ? 'Host card decision service is offline or unavailable; long answers remain safely height-clamped locally.'
+              : '当前无法连接宿主卡面决策服务（离线或路由未就绪）；画布长回答将继续启用本地确定性限高预览。'}
+          </div>
+        ) : (
+          <>
+            <dl className="wb-card-view-stats" data-card-view-audit-stats="">
+              <div className="wb-auto-title-stat" data-card-view-stat="calls">
+                <dt>{locale === 'en' ? 'Total decisions' : '累计决策'}</dt>
+                <dd>{auditResult.data.totalCalls.toLocaleString()}</dd>
+              </div>
+              <div className="wb-auto-title-stat" data-card-view-stat="upgraded-compact">
+                <dt>{locale === 'en' ? 'Upgraded / Compact' : '升级交互 / 保持精简'}</dt>
+                <dd>
+                  {auditResult.data.upgradedCount.toLocaleString()} / {auditResult.data.keptCompactCount.toLocaleString()}
+                </dd>
+              </div>
+              <div className="wb-auto-title-stat" data-card-view-stat="fallback-error">
+                <dt>{locale === 'en' ? 'Fallback / Error' : '兜底回退 / 异常'}</dt>
+                <dd>
+                  {auditResult.data.fallbackCount.toLocaleString()} / {auditResult.data.errorCount.toLocaleString()}
+                </dd>
+              </div>
+              <div className="wb-auto-title-stat" data-card-view-stat="latency-tokens">
+                <dt>{locale === 'en' ? 'Avg latency / Input tokens' : '平均耗时 / 输入 Token'}</dt>
+                <dd>
+                  {auditResult.data.avgDurationMs.toLocaleString()} ms · {auditResult.data.totalInputTokens.toLocaleString()}
+                </dd>
+              </div>
+            </dl>
+
+            {recentEvents.length === 0 ? (
+              <div className="wb-auto-title-empty" data-card-view-audit-empty="">
+                {locale === 'en'
+                  ? 'No recent card view decisions recorded yet. Only redacted status, driver, timing, and token counts are stored.'
+                  : '暂无近期卡面决策记录（仅记录脱敏状态、驱动类型、耗时与 token 计数，不保存对话原文）。'}
+              </div>
+            ) : (
+              <ul className="wb-card-view-events" data-card-view-audit-events="">
+                {recentEvents.map((ev, index) => (
+                  <li
+                    key={`${ev.timestamp}-${ev.driver}-${index}`}
+                    className="wb-card-view-event"
+                    data-card-view-audit-row=""
+                  >
+                    <span className="wb-card-view-event-main">
+                      <span className="wb-auto-title-event-time">{formatAuditTimestamp(ev.timestamp)}</span>
+                      <span className={`wb-card-view-driver-pill is-${ev.driver}`}>{ev.driver}</span>
+                      <span className="wb-auto-title-event-model" title={ev.model ?? 'local'}>
+                        {ev.model ?? 'local'}
+                      </span>
+                      <span>{ev.durationMs}ms</span>
+                      <span className="wb-card-view-event-outcome">
+                        {formatCardViewAuditOutcome(ev, locale)}
+                      </span>
+                    </span>
+                    <span className={`wb-card-view-event-dot is-${ev.status}`} aria-hidden="true" />
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <p className="wb-settings-note wb-auto-title-privacy">
+              {locale === 'en'
+                ? 'Audit ledger stores only redacted status codes, driver type, model ID, latency, and token counts — never raw conversation text.'
+                : '账本仅记录脱敏状态码、驱动类型、模型、耗时与 token 计数，绝不保存对话原文。'}
+            </p>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
 /**
  * Native aux/settings route. UI preferences live in localStorage and role
  * library persists via host state; credentials live strictly in the host
@@ -1223,6 +1958,13 @@ ${rows}
         </section>
 
         <AutoTitlingSettingsCard
+          modelCatalog={modelCatalog}
+          resolvedHostDefault={resolvedHostDefault}
+          modelsLoading={modelsLoading}
+          locale={locale}
+        />
+
+        <CardInteractiveViewSettingsCard
           modelCatalog={modelCatalog}
           resolvedHostDefault={resolvedHostDefault}
           modelsLoading={modelsLoading}

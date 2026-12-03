@@ -2671,6 +2671,271 @@
     @apply text-[11px] text-ink-faint;
   }
 
+  /* ── Card Interactive View Settings Card (ADR-0015 / #137) ──────────────── */
+  .wb-card-view-settings-card {
+    @apply col-span-full;
+  }
+
+  .wb-card-view-head-actions {
+    @apply flex flex-wrap items-center gap-2;
+  }
+
+  .wb-card-view-routing-chain {
+    @apply flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-[var(--radius-control)] border border-line bg-wash/80 px-3 py-2 text-[12px] text-ink-muted;
+  }
+
+  .wb-card-view-chain-tier {
+    @apply inline-flex min-w-0 items-center gap-1.5;
+  }
+
+  .wb-card-view-chain-label {
+    @apply text-[12px] text-ink-muted;
+  }
+
+  .wb-card-view-chain-label.is-primary {
+    @apply font-medium text-ink;
+  }
+
+  .wb-card-view-chain-arrow {
+    @apply select-none font-mono text-[12px] text-ink-faint;
+  }
+
+  .wb-card-view-chain-dot {
+    @apply inline-block h-2 w-2 shrink-0 rounded-full bg-line-strong;
+  }
+
+  .wb-card-view-chain-dot.is-ready {
+    @apply bg-botanical;
+  }
+
+  .wb-card-view-chain-dot.is-warn {
+    @apply bg-status-warn;
+  }
+
+  .wb-card-view-chain-pill {
+    @apply inline-flex shrink-0 items-center rounded-[4px] border border-line bg-surface px-1.5 py-0.5 font-mono text-[10.5px] font-semibold tabular-nums text-ink-muted;
+  }
+
+  .wb-card-view-chain-pill.is-ready {
+    @apply border-botanical-line bg-botanical-tint text-botanical-hover;
+  }
+
+  .wb-card-view-chain-pill.is-active-fallback {
+    @apply border-[#e2caa5] bg-status-warn-tint text-status-warn-hover;
+  }
+
+  .wb-card-view-group {
+    @apply flex flex-col gap-1.5;
+  }
+
+  .wb-card-view-group-head {
+    @apply flex items-center justify-between gap-2;
+  }
+
+  .wb-card-view-group-label {
+    @apply text-[12px] font-semibold text-ink;
+  }
+
+  .wb-card-view-group-count {
+    @apply font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] tabular-nums text-ink-faint;
+  }
+
+  .wb-card-view-strategy-group {
+    @apply grid grid-cols-1 gap-1 rounded-[var(--radius-control)] border border-line bg-wash p-1 sm:grid-cols-3;
+  }
+
+  .wb-card-view-strategy-btn {
+    @apply cursor-pointer rounded-[5px] border border-transparent bg-transparent px-2.5 py-1.5 text-center text-[12px] font-medium text-ink-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+    transition: background-color 150ms cubic-bezier(0.2, 0, 0, 1), border-color 150ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .wb-card-view-strategy-btn.is-active {
+    @apply border-botanical-line bg-botanical-tint font-semibold text-botanical-hover shadow-[0_1px_2px_rgba(24,24,27,0.04)];
+  }
+
+  .wb-card-view-model-list {
+    @apply flex flex-col gap-1 rounded-[var(--radius-control)] border border-line bg-paper p-1.5;
+  }
+
+  .wb-card-view-model-row {
+    @apply flex w-full cursor-pointer items-center justify-between gap-3 rounded-[5px] border border-line bg-surface px-3 py-2 text-left hover:bg-wash/70 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+    transition: background-color 150ms cubic-bezier(0.2, 0, 0, 1), border-color 150ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .wb-card-view-model-row.is-selected {
+    @apply border-botanical-line bg-botanical-tint;
+  }
+
+  .wb-card-view-model-main {
+    @apply flex min-w-0 flex-wrap items-center gap-2;
+  }
+
+  .wb-card-view-radio {
+    @apply inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-line-strong bg-surface;
+  }
+
+  .wb-card-view-model-row.is-selected .wb-card-view-radio {
+    @apply border-botanical;
+  }
+
+  .wb-card-view-radio-inner {
+    @apply h-2 w-2 rounded-full bg-transparent;
+  }
+
+  .wb-card-view-model-row.is-selected .wb-card-view-radio-inner {
+    @apply bg-botanical;
+  }
+
+  .wb-card-view-model-id {
+    @apply truncate font-mono text-[12.5px] font-medium tabular-nums text-ink;
+  }
+
+  .wb-card-view-model-tag {
+    @apply inline-flex shrink-0 items-center rounded-[4px] border border-line bg-wash px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-ink-muted;
+  }
+
+  .wb-card-view-model-row.is-selected .wb-card-view-model-tag {
+    @apply border-botanical-line bg-surface text-ink-muted;
+  }
+
+  .wb-card-view-model-tag.is-group {
+    @apply border-[#e2caa5] bg-status-warn-tint text-status-warn-hover;
+  }
+
+  .wb-card-view-model-rec {
+    @apply shrink-0 text-[11.5px] font-semibold text-botanical-hover;
+  }
+
+  .wb-card-view-manual-toggle {
+    @apply cursor-pointer self-start border-0 bg-transparent p-0 text-[12px] font-semibold text-botanical hover:text-botanical-hover hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-botanical;
+  }
+
+  .wb-card-view-manual-panel {
+    @apply flex flex-wrap items-center gap-2 rounded-[var(--radius-control)] border border-line bg-paper p-2;
+  }
+
+  .wb-card-view-manual-panel input {
+    @apply min-w-[200px] flex-1 font-mono text-[12px];
+  }
+
+  .wb-card-view-manual-active {
+    @apply flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint px-3 py-1.5 text-[12px] text-botanical-hover;
+  }
+
+  .wb-card-view-disclosure {
+    @apply overflow-hidden rounded-[var(--radius-control)] border border-line bg-paper;
+  }
+
+  .wb-card-view-disclosure-summary {
+    @apply flex cursor-pointer list-none items-center justify-between gap-3 px-3 py-2 text-[12px] hover:bg-wash/70 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-botanical;
+  }
+
+  .wb-card-view-disclosure-summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .wb-card-view-disclosure-left {
+    @apply flex items-center gap-1.5 text-ink;
+  }
+
+  .wb-card-view-disclosure-left strong {
+    @apply text-[12px] font-semibold text-ink;
+  }
+
+  .wb-card-view-disclosure-chevron {
+    @apply shrink-0 text-ink-muted;
+    transition: transform 150ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .wb-card-view-disclosure[open] .wb-card-view-disclosure-chevron {
+    transform: rotate(90deg);
+  }
+
+  .wb-card-view-disclosure-status {
+    @apply font-mono text-[11px] tabular-nums text-ink-muted;
+  }
+
+  .wb-card-view-disclosure-body {
+    @apply flex flex-col gap-2 border-t border-line bg-surface px-3 py-2.5;
+  }
+
+  .wb-card-view-endpoint-row {
+    @apply flex flex-wrap items-center gap-2;
+  }
+
+  .wb-card-view-endpoint-row input {
+    @apply min-w-[220px] flex-1 font-mono text-[12px];
+  }
+
+  .wb-card-view-endpoint-error {
+    @apply m-0 text-[11.5px] text-status-danger;
+  }
+
+  .wb-card-view-stats {
+    @apply m-0 grid grid-cols-2 gap-2 sm:grid-cols-4;
+  }
+
+  .wb-auto-title-audit-tag.is-fallback {
+    @apply border-[#e2caa5] bg-status-warn-tint text-status-warn-hover;
+  }
+
+  .wb-auto-title-audit-tag.is-local {
+    @apply border-line bg-wash text-ink-muted;
+  }
+
+  .wb-card-view-events {
+    @apply m-0 flex max-h-[196px] list-none flex-col gap-1 overflow-y-auto p-0;
+  }
+
+  .wb-card-view-event {
+    @apply flex items-center justify-between gap-2 rounded-[5px] border border-line bg-surface px-2.5 py-1.5 font-mono text-[11px] tabular-nums text-ink-muted;
+  }
+
+  .wb-card-view-event-main {
+    @apply flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5;
+  }
+
+  .wb-card-view-event-outcome {
+    @apply font-sans text-[11px] font-medium text-ink;
+  }
+
+  .wb-card-view-driver-pill {
+    @apply inline-flex items-center rounded-[4px] border border-line bg-wash px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-ink-muted;
+  }
+
+  .wb-card-view-driver-pill.is-decisions,
+  .wb-card-view-driver-pill.is-systemone {
+    @apply border-botanical-line bg-botanical-tint text-botanical-hover;
+  }
+
+  .wb-card-view-driver-pill.is-llm {
+    @apply border-[#e2caa5] bg-status-warn-tint text-status-warn-hover;
+  }
+
+  .wb-card-view-driver-pill.is-fallback {
+    @apply border-line bg-wash text-ink-faint;
+  }
+
+  .wb-card-view-event-dot {
+    @apply inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-line-strong;
+  }
+
+  .wb-card-view-event-dot.is-upgraded {
+    @apply bg-botanical;
+  }
+
+  .wb-card-view-event-dot.is-kept_compact {
+    @apply bg-line-strong;
+  }
+
+  .wb-card-view-event-dot.is-fallback {
+    @apply bg-status-warn;
+  }
+
+  .wb-card-view-event-dot.is-error {
+    @apply bg-status-danger;
+  }
+
   /* ── Secondary Panels, Academic, Figures & Inputs ───────────────────────── */
   .wb-root input[type='text'],
   .wb-root input[type='search'],
@@ -4039,6 +4304,279 @@
 
   .wb-cite-pill-label {
     @apply max-w-[220px] truncate;
+  }
+
+  /* ── Card Interactive View (ADR-0015 / Ticket #136) ─────────────────────── */
+  .wb-response--compact-clamped {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 6;
+    overflow: hidden;
+    max-height: 9.6em;
+    @apply text-[12.5px] leading-[1.55] text-ink-muted break-words;
+  }
+
+  .wb-response--streaming-clamped {
+    max-height: 156px;
+    overflow-y: auto;
+    @apply text-[12.5px] leading-[1.55] text-ink-muted break-words pr-1;
+  }
+
+  .wb-card-view-compact-wrap {
+    @apply flex flex-col gap-1.5;
+  }
+
+  .wb-card-view-bar {
+    @apply flex items-center justify-between gap-2;
+  }
+
+  .wb-card-view-segmented {
+    @apply inline-flex shrink-0 items-center gap-0.5 rounded-[7px] border border-line/80 bg-wash p-0.5;
+  }
+
+  .wb-card-view-mode-btn {
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), box-shadow 140ms cubic-bezier(0.2, 0, 0, 1), transform 140ms cubic-bezier(0.2, 0, 0, 1);
+    @apply cursor-pointer rounded-[5px] border-0 bg-transparent px-2 py-0.5 text-[11.5px] font-medium leading-snug text-ink-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical active:translate-y-px;
+  }
+
+  .wb-card-view-mode-btn.is-active {
+    @apply bg-surface font-semibold text-ink shadow-[0_1px_2px_rgba(24,24,27,0.06)];
+  }
+
+  .wb-card-view-bar-caption {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    @apply min-w-0 truncate text-[11px] font-medium text-ink-faint;
+  }
+
+  .wb-card-view-interactive {
+    @apply flex flex-col gap-2;
+  }
+
+  .wb-card-view-lead {
+    @apply flex flex-col gap-1 rounded-[8px] border border-line/75 bg-wash/75 px-2.5 py-2;
+  }
+
+  .wb-card-view-lead-question {
+    @apply m-0 text-[13px] font-semibold leading-snug tracking-[-0.01em] text-ink break-words;
+  }
+
+  .wb-card-view-lead-text {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    @apply text-[12px] leading-[1.5] text-ink-muted break-words;
+  }
+
+  .wb-card-view-surface {
+    @apply flex flex-col gap-2;
+  }
+
+  .wb-card-block-head {
+    @apply flex items-center justify-between gap-2 px-0.5;
+  }
+
+  .wb-card-block-title {
+    @apply min-w-0 truncate text-[11.5px] font-semibold leading-snug text-ink;
+  }
+
+  .wb-card-block-hint {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    @apply shrink-0 text-[10.5px] font-medium text-ink-faint;
+  }
+
+  .wb-card-option-matrix {
+    @apply flex flex-col gap-1.5 rounded-[9px] border border-line/80 bg-wash/60 p-2;
+  }
+
+  .wb-card-option-list {
+    @apply flex flex-col gap-1;
+  }
+
+  .wb-card-option-row {
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);
+    @apply flex items-center justify-between gap-2 rounded-[7px] border border-line/80 bg-surface px-2 py-1.5 hover:border-line-strong hover:bg-paper;
+  }
+
+  .wb-card-option-row.is-selected {
+    @apply border-botanical-line bg-botanical-tint hover:border-botanical/50 hover:bg-botanical-tint;
+  }
+
+  .wb-card-option-main {
+    @apply flex min-w-0 flex-1 cursor-pointer items-start gap-2;
+  }
+
+  .wb-card-option-checkbox {
+    accent-color: var(--color-botanical);
+    @apply mt-0.5 h-3.5 w-3.5 shrink-0 cursor-pointer rounded-[3px] disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .wb-card-option-text {
+    @apply flex min-w-0 flex-1 flex-col gap-0.5;
+  }
+
+  .wb-card-option-label {
+    @apply text-[12.5px] font-semibold leading-snug text-ink break-words;
+  }
+
+  .wb-card-option-row.is-selected .wb-card-option-label {
+    @apply text-botanical-hover;
+  }
+
+  .wb-card-option-detail {
+    font-family: var(--font-mono);
+    @apply text-[11.5px] leading-snug text-ink-muted break-words;
+  }
+
+  .wb-card-option-row.is-selected .wb-card-option-detail {
+    @apply text-botanical;
+  }
+
+  .wb-card-option-ask,
+  .wb-card-step-ask {
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1), transform 140ms cubic-bezier(0.2, 0, 0, 1);
+    @apply shrink-0 cursor-pointer rounded-[5px] border border-transparent bg-transparent px-1.5 py-0.5 text-[11px] font-semibold text-botanical hover:border-botanical-line hover:bg-botanical-tint focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical active:translate-y-px disabled:cursor-not-allowed disabled:opacity-45;
+  }
+
+  .wb-card-option-actions {
+    @apply flex flex-wrap items-center justify-between gap-1.5 pt-1;
+  }
+
+  .wb-card-action-primary {
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1), transform 140ms cubic-bezier(0.2, 0, 0, 1);
+    @apply cursor-pointer rounded-[6px] border border-botanical bg-botanical px-2.5 py-1 text-[11.5px] font-semibold leading-snug text-white hover:bg-botanical-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical active:translate-y-px disabled:cursor-not-allowed disabled:opacity-45;
+  }
+
+  .wb-card-action-secondary {
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1), transform 140ms cubic-bezier(0.2, 0, 0, 1);
+    @apply cursor-pointer rounded-[6px] border border-line bg-surface px-2 py-1 text-[11.5px] font-medium leading-snug text-ink-muted hover:border-line-strong hover:bg-wash hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical active:translate-y-px;
+  }
+
+  .wb-card-checklist {
+    @apply flex flex-col gap-1.5 rounded-[9px] border border-line/80 bg-wash/60 p-2;
+  }
+
+  .wb-card-checklist-list {
+    @apply flex flex-col gap-1;
+  }
+
+  .wb-card-checklist-row {
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);
+    @apply flex items-start justify-between gap-2 rounded-[7px] border border-line/80 bg-surface px-2 py-1.5 hover:border-line-strong hover:bg-paper;
+  }
+
+  .wb-card-checklist-row.is-checked {
+    @apply border-botanical-line bg-botanical-tint/70;
+  }
+
+  .wb-card-checklist-main {
+    @apply flex min-w-0 flex-1 cursor-pointer items-start gap-1.5;
+  }
+
+  .wb-card-checklist-step-num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    @apply mt-0.5 inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-wash px-1 text-[10.5px] font-semibold leading-none text-ink-muted;
+  }
+
+  .wb-card-checklist-text {
+    @apply min-w-0 flex-1 text-[12px] leading-[1.45] text-ink break-words;
+  }
+
+  .wb-card-checklist-row.is-checked .wb-card-checklist-text {
+    @apply text-ink-faint line-through;
+  }
+
+  .wb-card-checklist-footer {
+    @apply flex items-center justify-end pt-0.5;
+  }
+
+  .wb-card-followup-block {
+    @apply flex flex-col gap-1.5;
+  }
+
+  .wb-card-followup-chips {
+    @apply flex flex-wrap gap-1.5;
+  }
+
+  .wb-card-followup-chip {
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1), transform 140ms cubic-bezier(0.2, 0, 0, 1);
+    @apply cursor-pointer rounded-full border border-line bg-wash px-2.5 py-1 text-[11.5px] font-medium leading-snug text-ink hover:border-botanical-line hover:bg-botanical-tint hover:text-botanical-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical active:translate-y-px disabled:cursor-not-allowed disabled:opacity-45;
+  }
+
+  .wb-card-callout {
+    @apply flex flex-col gap-1.5 rounded-[8px] border border-status-warn/30 bg-status-warn-tint/85 px-2.5 py-1.5;
+  }
+
+  .wb-card-callout-head {
+    @apply flex items-center justify-between gap-1.5;
+  }
+
+  .wb-card-callout-toggle {
+    @apply flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left text-[11.5px] leading-snug text-status-warn-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
+  .wb-card-callout-icon {
+    @apply inline-flex shrink-0 items-center text-status-warn;
+  }
+
+  .wb-card-callout-title {
+    @apply shrink-0 font-semibold text-status-warn;
+  }
+
+  .wb-card-callout-summary {
+    @apply min-w-0 flex-1 truncate text-[11.5px] text-ink-muted;
+  }
+
+  .wb-card-callout-chevron {
+    @apply inline-flex shrink-0 items-center text-ink-faint;
+  }
+
+  .wb-card-callout-jump {
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);
+    @apply shrink-0 cursor-pointer rounded-[5px] border border-status-warn/30 bg-surface px-1.5 py-0.5 text-[10.5px] font-medium text-status-warn hover:bg-status-warn-tint focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
+  .wb-card-callout-body {
+    @apply m-0 border-t border-status-warn/20 pt-1.5 text-[12px] leading-relaxed text-ink-muted break-words;
+  }
+
+  .wb-card-view-footer {
+    @apply flex items-center justify-between gap-2 border-t border-line/70 pt-1.5;
+  }
+
+  .wb-card-view-fallback-foot {
+    @apply flex items-center justify-end;
+  }
+
+  .wb-card-view-meta {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    @apply min-w-0 truncate text-[11px] font-medium text-ink-faint;
+  }
+
+  .wb-card-view-full-link {
+    @apply shrink-0 cursor-pointer border-0 bg-transparent p-0 text-[12px] font-semibold text-botanical hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
+  /* Right Drawer Card Interactive View anchor sync highlight */
+  .wb-markdown-view .is-card-anchor-highlighted {
+    border-left: 3px solid var(--color-botanical);
+    background-color: var(--color-botanical-tint);
+    border-radius: 6px;
+    padding: 6px 8px 6px 10px;
+    transition: background-color 160ms cubic-bezier(0.2, 0, 0, 1), border-color 160ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .wb-markdown-view ul.is-card-anchor-highlighted,
+  .wb-markdown-view ol.is-card-anchor-highlighted {
+    padding-left: 26px;
+  }
+
+  .wb-markdown-view .wb-md-table-wrap.is-card-anchor-highlighted {
+    padding: 6px 6px 6px 10px;
   }
 }
 

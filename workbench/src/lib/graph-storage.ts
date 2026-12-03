@@ -20,6 +20,7 @@ import {
   type WorkbenchGraph,
 } from './model.ts';
 import { isValidTitleSource } from '../../../packages/workbench-protocols/src/canvas-title-contract.mjs';
+import { isCardInteractiveViewAllowedForNode } from '../../../packages/workbench-protocols/src/card-interactive-view-contract.mjs';
 import { DEFAULT_CORPUS, corpusGraph, isCorpusId } from './corpus.ts';
 import { readCanvasStorage, sharedCanvasEnabled, setSharedActiveProject, transactSharedCanvases } from './shared-canvas-client.ts';
 import { mergeCanvasValues, SharedCanvasConflictError } from './shared-canvas-merge.ts';
@@ -178,6 +179,7 @@ export function encodeProjectMutation(next: WorkbenchGraph, decoded: DecodedGrap
     }
     return result;
   };
+  const nextNodesById = new Map(next.nodes.map(node => [node.id, node]));
   for (const kind of ['nodes', 'edges'] as const) {
     const previous = new Map((beforeState[kind] as Record<string, unknown>[]).map(item => [item.id, item]));
     const raw = kind === 'nodes' ? decoded.rawNodes : decoded.rawEdges;
@@ -190,6 +192,12 @@ export function encodeProjectMutation(next: WorkbenchGraph, decoded: DecodedGrap
       // demote another in-flight receipt while changing just one data field.
       const data = patch((saved.data ?? {}) as Record<string, unknown>,
         (old.data ?? {}) as Record<string, unknown>, (item.data ?? {}) as Record<string, unknown>);
+      if (kind === 'nodes' && Object.hasOwn(data, 'cardInteractiveView')) {
+        const nextNode = nextNodesById.get(String(item.id));
+        if (!nextNode || !isCardInteractiveViewAllowedForNode(nextNode.data)) {
+          delete data.cardInteractiveView;
+        }
+      }
       if (JSON.stringify(data) !== JSON.stringify(saved.data ?? {})) result.data = data;
       else if (Object.hasOwn(saved, 'data')) result.data = saved.data;
       else delete result.data;
