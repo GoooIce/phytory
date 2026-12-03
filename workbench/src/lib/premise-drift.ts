@@ -191,6 +191,9 @@ function collectDirectUpstreamIds(
  * - Propagates across BOTH `'session-carry'` and `'output-citation'` edges
  *   (and `researchExcerpt` derivation edges), tracking shortest `hopDistance`
  *   per `(sourceNodeId, reasonCode)` pair.
+ * - ADR-0015 invariant: node-local `cardInteractiveView` state (mode, selectedBlocks,
+ *   localState checkboxes/options/callouts) is presentation-only and is intentionally
+ *   excluded from all drift triggers and fingerprints.
  */
 export function computePremiseDriftMap(
   nodes: readonly WorkbenchNode[],

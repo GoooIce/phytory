@@ -57,6 +57,10 @@ import {
   DEFAULT_CANVAS_TITLE,
 } from './lib/model.ts';
 import {
+  isCardInteractiveViewAllowedForNode,
+  normalizeCardInteractiveViewRecord,
+} from '../../packages/workbench-protocols/src/card-interactive-view-contract.mjs';
+import {
   buildDeterministicCanvasTitleFallback,
   buildDeterministicFrameTitleSuggestion,
   buildDeterministicNodeTitleFallback,
@@ -1659,15 +1663,30 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     if (state.readOnly || state.presentation || state.switchingProject) return;
     const target = state.nodes.find((node) => node.id === id);
     if (!target || target.data.archived) return;
-    const effectivePatch = isTruthProjectedNodeData(target.data)
+    let effectivePatch: Partial<WorkbenchNodeData> = isTruthProjectedNodeData(target.data)
       && ('displayTitle' in patch || 'titleSource' in patch || 'titleLocked' in patch)
       ? Object.fromEntries(
           Object.entries(patch).filter(([key]) => key !== 'displayTitle' && key !== 'titleSource' && key !== 'titleLocked'),
         ) as Partial<WorkbenchNodeData>
       : patch;
-    const nodes = state.nodes.map((node) => node.id === id
-      ? { ...node, data: { ...node.data, ...effectivePatch } }
-      : node);
+    if ('cardInteractiveView' in effectivePatch) {
+      if (!isCardInteractiveViewAllowedForNode(target.data)) {
+        effectivePatch = Object.fromEntries(
+          Object.entries(effectivePatch).filter(([key]) => key !== 'cardInteractiveView'),
+        ) as Partial<WorkbenchNodeData>;
+      } else if (effectivePatch.cardInteractiveView !== undefined) {
+        const normalized = normalizeCardInteractiveViewRecord(effectivePatch.cardInteractiveView);
+        effectivePatch = { ...effectivePatch, cardInteractiveView: normalized };
+      }
+    }
+    const nodes = state.nodes.map((node) => {
+      if (node.id !== id) return node;
+      const nextData: WorkbenchNodeData = { ...node.data, ...effectivePatch };
+      if ('cardInteractiveView' in effectivePatch && effectivePatch.cardInteractiveView === undefined) {
+        delete nextData.cardInteractiveView;
+      }
+      return { ...node, data: nextData };
+    });
     set({
       ...(record
         ? { history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }) }

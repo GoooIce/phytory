@@ -61,7 +61,7 @@ function mergeEditTimestamp(local: Value, remote: Value, path: string): Value {
     && typeof local === 'number' && Number.isFinite(local)
     && typeof remote === 'number' && Number.isFinite(remote)) return Math.max(local, remote);
 
-  if (/^\/thoughtdag:project:[^/]+\/(?:state\/)?nodes\/[^/]+\/data\/modifiedAt$/.test(path)) {
+  if (/^\/thoughtdag:project:[^/]+\/(?:state\/)?nodes\/[^/]+\/data\/(?:modifiedAt|cardInteractiveView\/decidedAt)$/.test(path)) {
     const localTime = timestamp(local);
     const remoteTime = timestamp(remote);
     if (localTime !== null && remoteTime !== null) return localTime >= remoteTime ? local : remote;
