@@ -71,6 +71,7 @@ window.__ModuleLoader__.load({
           tools: 'M4 7h16M4 17h16M8 4v6M16 14v6',
           chevron: 'M9 5l7 7-7 7',
           arrowLeft: 'M19 12H5m6-6l-6 6 6 6',
+          lock: 'M7 11V8a5 5 0 0 1 10 0v3M5 11h14v9H5z',
         }
         return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
           h('path', { d: paths[name] ?? paths.canvas }))
@@ -1191,6 +1192,8 @@ window.__ModuleLoader__.load({
 .dsh-td-ws-row[data-td-session-untitled="true"] .dsh-td-ws-label{-webkit-line-clamp:unset;display:block;font-size:12px}
 .dsh-td-ws-session-meta{display:block;margin-top:3px;color:var(--td-muted);font-size:11px;font-weight:400;line-height:1.55}
 .dsh-td-ws-badge{flex:none;padding:0 4px;border:1px solid var(--td-line);border-radius:999px;color:var(--td-faint);font-size:9px;line-height:14px}
+.dsh-td-ws-lock{display:inline-flex;align-items:center;flex:none;margin-top:4px;color:var(--td-faint)}
+.dsh-td-ws-menu-status{display:flex;align-items:center;gap:6px;padding:4px 8px 5px;color:var(--td-muted);font-size:11px;line-height:1.4}
 .dsh-td-ws-more{width:28px;height:32px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--td-muted);font:inherit;line-height:1;cursor:pointer}
 .dsh-td-ws-more:hover,.dsh-td-ws-more[aria-expanded="true"]{background:var(--td-hover);color:var(--td-ink)}
 .dsh-td-ws-menu{grid-column:1/-1;min-width:0;margin:0 2px 6px;padding:4px;border:1px solid var(--td-line);border-radius:7px;background:var(--td-card)}
@@ -1859,6 +1862,27 @@ window.__ModuleLoader__.load({
             setCanvasRenameBusy(false)
           }
         }
+        const unlockCanvasTitle = async (canvas) => {
+          try {
+            await callBridge('unlockProjectTitle', canvas.id)
+            setCanvasNote({ kind: 'ok', text: '已解锁自动命名，后续将随画布演进按需更新标题。' })
+          } catch (error) {
+            setCanvasNote({ kind: 'error', text: `解锁自动命名失败：${describeError(error)}` })
+          }
+        }
+        const regenerateCanvasTitle = async (canvas) => {
+          try {
+            const fn = bridgeApi?.regenerateProjectTitle
+            if (typeof fn !== 'function') throw new Error('画布桥不可用')
+            const updated = await Promise.resolve(fn.call(bridgeApi, canvas.id))
+            setCanvasNote({
+              kind: 'ok',
+              text: updated === true ? '已重新生成画布标题。' : '当前画布尚无实质节点内容，保持当前标题。',
+            })
+          } catch (error) {
+            setCanvasNote({ kind: 'error', text: `重新生成画布标题失败：${describeError(error)}` })
+          }
+        }
         const archiveCanvas = async (canvas, archived) => {
           try {
             await callBridge('archiveProject', canvas.id, archived)
@@ -1891,7 +1915,14 @@ window.__ModuleLoader__.load({
               setCanvasNote({ kind: 'error', text: `切换画布失败：${describeError(error)}` })
             })
           }
-          return h('div', { key: menuKey, className: 'dsh-td-ws-item', 'data-td-canvas-item': canvas.id },
+          const isTitleLocked = canvas.titleLocked === true
+          return h('div', {
+            key: menuKey,
+            className: 'dsh-td-ws-item',
+            'data-td-canvas-item': canvas.id,
+            'data-td-canvas-locked': isTitleLocked ? 'true' : 'false',
+            'data-td-canvas-title-source': canvas.titleSource ?? '',
+          },
             isRenaming
               ? h('div', { className: 'dsh-td-canvas-rename-form' }, h('input', {
                 className: 'dsh-td-ws-rename',
@@ -1928,14 +1959,28 @@ window.__ModuleLoader__.load({
               : h('button', {
                 type: 'button',
                 className: 'dsh-td-ws-row' + (canvas.id === projectState.activeId ? ' is-active' : ''),
-                title: canvas.name,
+                title: isTitleLocked ? `${canvas.name}（已锁定自动命名，双击重命名）` : canvas.name,
                 'aria-current': canvas.id === projectState.activeId ? 'true' : undefined,
                 'data-td-project': isArchived ? undefined : canvas.id,
                 'data-td-canvas-archived': isArchived ? canvas.id : undefined,
                 onClick: open,
+                onDoubleClick: isArchived ? undefined : (event) => {
+                  event.stopPropagation()
+                  setMenuId(null)
+                  setCanvasNote(null)
+                  setCanvasRenaming({ id: canvas.id, draft: canvas.name ?? '', created: false })
+                },
               },
                 h(SidebarIcon, { name: 'canvas', size: 16 }),
                 h('span', { className: 'dsh-td-ws-label' }, canvas.name),
+                !isArchived && isTitleLocked
+                  ? h('span', {
+                    className: 'dsh-td-ws-lock',
+                    'data-td-canvas-lock-indicator': canvas.id,
+                    title: '标题已锁定（手动命名）',
+                    'aria-label': '标题已锁定',
+                  }, h(SidebarIcon, { name: 'lock', size: 12 }))
+                  : null,
                 isArchived ? h('span', { className: 'dsh-td-ws-badge', 'data-td-canvas-archived-badge': '' }, '已归档') : null),
             h('button', {
               type: 'button',
@@ -1954,6 +1999,11 @@ window.__ModuleLoader__.load({
               'data-td-menu-root': '',
               'data-td-canvas-menu': canvas.id,
             },
+              !isArchived && isTitleLocked
+                ? h('div', { className: 'dsh-td-ws-menu-status', 'data-td-canvas-lock-status': canvas.id },
+                  h(SidebarIcon, { name: 'lock', size: 12 }),
+                  '标题已锁定 · 手动命名')
+                : null,
               menuItem('canvas-sessions', '关联会话', () => {
                 setMenuId(null)
                 setSessionFilter(canvas.id)
@@ -1962,11 +2012,19 @@ window.__ModuleLoader__.load({
                 setBrowserView('sessions')
                 requestAnimationFrame(() => document.querySelector('[data-td-session-filter]')?.focus())
               }),
-              isArchived ? null : menuItem('canvas-rename', '重命名', () => {
+              isArchived ? null : menuItem('canvas-rename', '重命名画布', () => {
                 setMenuId(null)
                 setCanvasNote(null)
                 setCanvasRenaming({ id: canvas.id, draft: canvas.name ?? '', created: false })
               }),
+              isArchived ? null : menuItem('canvas-regenerate-title', '重新生成标题', () => {
+                setMenuId(null)
+                void regenerateCanvasTitle(canvas)
+              }),
+              !isArchived && isTitleLocked ? menuItem('canvas-unlock-title', '解锁自动命名', () => {
+                setMenuId(null)
+                void unlockCanvasTitle(canvas)
+              }) : null,
               isArchived
                 ? menuItem('canvas-unarchive', '取消归档', () => { setMenuId(null); void archiveCanvas(canvas, false) })
                 : menuItem('canvas-archive', '归档', () => { setMenuId(null); void archiveCanvas(canvas, true) }),

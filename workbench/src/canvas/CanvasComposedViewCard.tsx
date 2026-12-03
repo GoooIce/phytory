@@ -16,6 +16,7 @@ import {
   researchPreviewVersion as version,
 } from '../lib/research-preview-surface.ts';
 import { useWorkbench } from '../store.ts';
+import { nodeDisplayTitle } from '../lib/model.ts';
 import { executionKey, useCanvasExecutions } from '../lib/canvas-execution.ts';
 import { investigationVerification } from '../lib/research-verification.ts';
 import { executionLabel } from '../lib/canvas-execution-state.ts';
@@ -558,6 +559,12 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
   const [fullscreen, setFullscreen] = useState(false);
   const [fullscreenRoot, setFullscreenRoot] = useState<ShadowRoot | Document | null>(null);
   const fullscreenTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [editingAlias, setEditingAlias] = useState(false);
+  const [aliasDraft, setAliasDraft] = useState('');
+  const aliasInputRef = useRef<HTMLInputElement | null>(null);
+  const aliasComposingRef = useRef(false);
+  const aliasCommitGuardRef = useRef(false);
+  const aliasInitialDraftRef = useRef('');
   const collapsed = data.isCollapsed;
   const view = savedCanvasView(data.canvasResearchView);
   const receipt = view?.declarations.at(-1);
@@ -587,17 +594,84 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
     return { kind: 'slots', slotCount: 1, layout: 'column' };
   }, [available, nodes, receipt, view]);
 
-  const overviewTitle = (overviewThumb.kind === 'forest' && overviewThumb.title)
+  const aliasTitle = nodeDisplayTitle(data);
+  const naturalTitle = (overviewThumb.kind === 'forest' && overviewThumb.title)
     || data.question
     || data.topic
     || view?.viewId
     || '组合视图';
+  const overviewTitle = aliasTitle ?? naturalTitle;
+  const workHeadTitle = aliasTitle ?? (data.question || '组合视图');
+
+  const startAliasEdit = () => {
+    if (!capabilities.canEditDisplayAlias) return;
+    const initial = aliasTitle ?? workHeadTitle;
+    aliasInitialDraftRef.current = initial;
+    aliasCommitGuardRef.current = false;
+    setAliasDraft(initial);
+    setEditingAlias(true);
+  };
+
+  const cancelAliasEdit = () => {
+    aliasCommitGuardRef.current = true;
+    setEditingAlias(false);
+    setAliasDraft(aliasTitle ?? workHeadTitle);
+  };
+
+  const commitAliasEdit = () => {
+    if (aliasCommitGuardRef.current) return;
+    aliasCommitGuardRef.current = true;
+    setEditingAlias(false);
+    if (!capabilities.canEditDisplayAlias) return;
+    const trimmed = aliasDraft.trim();
+    if (trimmed === '') {
+      useWorkbench.getState().setNodeDisplayTitle(id, null, { record: true });
+      return;
+    }
+    if (trimmed === aliasInitialDraftRef.current.trim()) return;
+    useWorkbench.getState().setNodeDisplayTitle(id, trimmed, {
+      source: 'user',
+      locked: true,
+      record: true,
+    });
+  };
+
+  useEffect(() => {
+    if (!editingAlias) return;
+    const frame = requestAnimationFrame(() => {
+      aliasInputRef.current?.focus();
+      aliasInputRef.current?.select();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [editingAlias]);
+
+  useEffect(() => {
+    if (!capabilities.canEditDisplayAlias && editingAlias) {
+      setEditingAlias(false);
+    }
+  }, [capabilities.canEditDisplayAlias, editingAlias]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onStartRename = (event: Event) => {
+      const detail = (event as CustomEvent<{ nodeId?: string }>).detail;
+      if (detail?.nodeId === id && tier === 'work' && capabilities.canEditDisplayAlias) {
+        const initial = aliasTitle ?? workHeadTitle;
+        aliasInitialDraftRef.current = initial;
+        aliasCommitGuardRef.current = false;
+        setAliasDraft(initial);
+        setEditingAlias(true);
+      }
+    };
+    window.addEventListener('wb-start-node-rename', onStartRename);
+    return () => window.removeEventListener('wb-start-node-rename', onStartRename);
+  }, [id, tier, capabilities.canEditDisplayAlias, aliasTitle, workHeadTitle]);
 
   return <div className={`wb-node wb-node--thought wb-node--composed wb-node--${tier}${collapsed && tier === 'work' ? ' is-collapsed' : ''} wb-composed-view${selected ? ' is-selected' : ''}`}
     data-workbench-node-id={id} data-canvas-composed-view={id} data-composed-view-id={view?.viewId} data-node-tier={tier} role="group" tabIndex={0}
-    aria-label="组合视图" onClick={() => useWorkbench.getState().select(id)}
+    aria-label={overviewTitle} onClick={() => useWorkbench.getState().select(id)}
     onDoubleClick={(event) => {
-      if ((event.target as HTMLElement).closest('button,input,textarea,a,summary,.nodrag')) return;
+      if ((event.target as HTMLElement).closest('button,input,textarea,a,summary,.nodrag,[data-node-display-title]')) return;
       useWorkbench.getState().focusNode(id);
     }}
     onKeyDown={event => {
@@ -617,55 +691,101 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
       </OverviewCardShell>
     ) : (
       <>
-        <header className="wb-node-head drag-handle">
+        <header className="wb-node-head wb-node-head--thought drag-handle">
           <span className="wb-node-mark" data-tone="composed" aria-hidden="true">
             <Icon name="chart" size={16} />
           </span>
-          <span className="wb-pill wb-pill--material">{data.question || '组合视图'}</span>
-          <span className="wb-spacer" />
-          <button
-            type="button"
-            className="wb-toolbar-btn nodrag nopan"
-            data-card-open-drawer={id}
-            aria-label="在右侧查看详情"
-            onClick={(event) => {
-              event.stopPropagation();
-              useWorkbench.getState().select(id);
-              window.dispatchEvent(new CustomEvent('wb-open-drawer', { detail: { nodeId: id, tab: 'content' } }));
-            }}
-          >
-            详情
-          </button>
-          <button
-            ref={fullscreenTriggerRef}
-            type="button"
-            className="wb-toolbar-btn wb-card-fullscreen-btn nodrag nopan"
-            data-card-fullscreen=""
-            aria-label="全屏查看"
-            onClick={(event) => {
-              event.stopPropagation();
-              setFullscreenRoot(event.currentTarget.getRootNode() as ShadowRoot | Document);
-              setFullscreen(true);
-            }}
-          >
-            全屏
-          </button>
-          {capabilities.canToggleCollapse ? (
+          {editingAlias && capabilities.canEditDisplayAlias ? (
+            <input
+              ref={aliasInputRef}
+              type="text"
+              className="wb-node-title-input nodrag nopan"
+              data-node-alias-input={id}
+              aria-label="编辑组合视图显示别名"
+              placeholder={data.question || '组合视图'}
+              value={aliasDraft}
+              onChange={(event) => setAliasDraft(event.currentTarget.value)}
+              onCompositionStart={() => { aliasComposingRef.current = true; }}
+              onCompositionEnd={() => { aliasComposingRef.current = false; }}
+              onPointerDown={(event) => event.stopPropagation()}
+              onMouseDown={(event) => event.stopPropagation()}
+              onClick={(event) => event.stopPropagation()}
+              onDoubleClick={(event) => event.stopPropagation()}
+              onBlur={commitAliasEdit}
+              onKeyDown={(event) => {
+                event.stopPropagation();
+                if (event.nativeEvent.isComposing || aliasComposingRef.current || event.nativeEvent.keyCode === 229) return;
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  commitAliasEdit();
+                } else if (event.key === 'Escape') {
+                  event.preventDefault();
+                  cancelAliasEdit();
+                }
+              }}
+            />
+          ) : (
+            <div className="wb-node-title-slot">
+              <span
+                className={`wb-node-head-title${capabilities.canEditDisplayAlias ? ' is-editable' : ''}`}
+                data-node-display-title={id}
+                data-has-display-alias={aliasTitle ? 'true' : 'false'}
+                title={capabilities.canEditDisplayAlias ? `${workHeadTitle}（双击设置显示别名）` : workHeadTitle}
+                onDoubleClick={(event) => {
+                  if (!capabilities.canEditDisplayAlias) return;
+                  event.stopPropagation();
+                  startAliasEdit();
+                }}
+              >
+                {workHeadTitle}
+              </span>
+            </div>
+          )}
+          <div className="wb-node-head-actions nodrag nopan">
             <button
               type="button"
-              className="wb-icon-btn nodrag"
-              aria-expanded={!collapsed}
-              aria-label={collapsed ? '展开节点' : '折叠节点'}
-              title={collapsed ? '展开节点' : '折叠节点'}
+              className="wb-toolbar-btn nodrag nopan"
+              data-card-open-drawer={id}
+              aria-label="在右侧查看详情"
               onClick={(event) => {
                 event.stopPropagation();
-                if (!capabilities.canToggleCollapse) return;
-                toggleCollapse(id);
+                useWorkbench.getState().select(id);
+                window.dispatchEvent(new CustomEvent('wb-open-drawer', { detail: { nodeId: id, tab: 'content' } }));
               }}
             >
-              <Icon name={collapsed ? 'chevron-right' : 'chevron-down'} />
+              详情
             </button>
-          ) : null}
+            <button
+              ref={fullscreenTriggerRef}
+              type="button"
+              className="wb-toolbar-btn wb-card-fullscreen-btn nodrag nopan"
+              data-card-fullscreen=""
+              aria-label="全屏查看"
+              onClick={(event) => {
+                event.stopPropagation();
+                setFullscreenRoot(event.currentTarget.getRootNode() as ShadowRoot | Document);
+                setFullscreen(true);
+              }}
+            >
+              全屏
+            </button>
+            {capabilities.canToggleCollapse ? (
+              <button
+                type="button"
+                className="wb-icon-btn nodrag"
+                aria-expanded={!collapsed}
+                aria-label={collapsed ? '展开节点' : '折叠节点'}
+                title={collapsed ? '展开节点' : '折叠节点'}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  if (!capabilities.canToggleCollapse) return;
+                  toggleCollapse(id);
+                }}
+              >
+                <Icon name={collapsed ? 'chevron-right' : 'chevron-down'} />
+              </button>
+            ) : null}
+          </div>
         </header>
         {collapsed ? null : (
           <div className="wb-composed-body nodrag nopan nowheel" onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>

@@ -56,6 +56,8 @@ import { PhytoryRouterCard } from '../PhytoryRouterCard.tsx';
 import { InlineSessionQaCard } from '../InlineSessionQaCard.tsx';
 import { DomainModelReceiptStrip } from '../DomainModelReceiptStrip.tsx';
 import { SmartZoneBadge } from '../SmartZoneBadge.tsx';
+import { smartZoneHeaderLabel } from '../../lib/smart-zone.ts';
+import { resolveThoughtNodeSemanticTitle } from '../../lib/title-actions.ts';
 import { PhaseBoundaryBar } from '../PhaseBoundaryBar.tsx';
 import { PaperDraftGateBanner } from '../PaperDraftGateBanner.tsx';
 import { WaitWhatInlineBox } from '../WaitWhatInlineBox.tsx';
@@ -141,6 +143,12 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const [fullscreenRoot, setFullscreenRoot] = useState<ShadowRoot | Document | null>(null);
   const fullscreenTriggerRef = useRef<HTMLButtonElement | null>(null);
   const retryLock = useRef(false);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState('');
+  const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const titleComposingRef = useRef(false);
+  const titleCommitGuardRef = useRef(false);
+  const titleInitialDraftRef = useRef('');
   const compose = useCanvasDraftComposer();
   const liveQaState = useSyncExternalStore(
     subscribeLiveSessionQaState,
@@ -292,13 +300,81 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const handles = <NodePorts />;
   const layout = sessionCardLayoutState({ tier, selected, collapsed });
   const expanded = layout.expanded;
+  const resolvedTitle = resolveThoughtNodeSemanticTitle(data, KIND_LABEL.thought);
+  const semanticTitle = resolvedTitle.title;
+  const fallbackTitle = resolvedTitle.fallbackTitle;
+
+  const startTitleEdit = () => {
+    if (!capabilities.canEditThoughtTitle) return;
+    const initial = data.displayTitle ?? semanticTitle;
+    titleInitialDraftRef.current = initial;
+    titleCommitGuardRef.current = false;
+    setTitleDraft(initial);
+    setEditingTitle(true);
+  };
+
+  const cancelTitleEdit = () => {
+    titleCommitGuardRef.current = true;
+    setEditingTitle(false);
+    setTitleDraft(data.displayTitle ?? semanticTitle);
+  };
+
+  const commitTitleEdit = () => {
+    if (titleCommitGuardRef.current) return;
+    titleCommitGuardRef.current = true;
+    setEditingTitle(false);
+    if (!capabilities.canEditThoughtTitle) return;
+    const trimmed = titleDraft.trim();
+    if (trimmed === '') {
+      useWorkbench.getState().setNodeDisplayTitle(id, null, { record: true });
+      return;
+    }
+    if (trimmed === titleInitialDraftRef.current.trim()) return;
+    useWorkbench.getState().setNodeDisplayTitle(id, trimmed, {
+      source: 'user',
+      locked: true,
+      record: true,
+    });
+  };
+
+  useEffect(() => {
+    if (!editingTitle) return;
+    const frame = requestAnimationFrame(() => {
+      titleInputRef.current?.focus();
+      titleInputRef.current?.select();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [editingTitle]);
+
+  useEffect(() => {
+    if (!capabilities.canEditThoughtTitle && editingTitle) {
+      setEditingTitle(false);
+    }
+  }, [capabilities.canEditThoughtTitle, editingTitle]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onStartRename = (event: Event) => {
+      const detail = (event as CustomEvent<{ nodeId?: string }>).detail;
+      if (detail?.nodeId === id && tier === 'work' && capabilities.canEditThoughtTitle) {
+        const initial = data.displayTitle ?? semanticTitle;
+        titleInitialDraftRef.current = initial;
+        titleCommitGuardRef.current = false;
+        setTitleDraft(initial);
+        setEditingTitle(true);
+      }
+    };
+    window.addEventListener('wb-start-node-rename', onStartRename);
+    return () => window.removeEventListener('wb-start-node-rename', onStartRename);
+  }, [id, tier, capabilities.canEditThoughtTitle, data.displayTitle, semanticTitle]);
+
   const overviewIcon = badge?.icon ?? (example ? 'layout' : 'thought');
   const overviewTone = 'thought';
-  const overviewTitle = question || finding || KIND_LABEL.thought;
+  const overviewTitle = semanticTitle;
   const overviewSummary = overviewCardSummary(overviewTitle, [
     data.summary,
-    finding,
     response,
+    finding,
   ]);
   const { status: overviewStatus, label: overviewStatusLabel } = resolveThoughtOverviewStatus({
     dshTurnState: data.dshTurnState,
@@ -340,6 +416,79 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
       detail: { nodeId: id, tab: 'content', section: 'premise-drift' },
     }));
   };
+
+  const hasSmartZoneBadge = typeof data.tokenCount === 'number'
+    && Number.isFinite(data.tokenCount)
+    && data.tokenCount > 0
+    && smartZoneHeaderLabel(data.tokenCount).status !== 'normal';
+
+  const hasMetaBadges = Boolean(
+    (isOverridden && overrideLabel)
+    || data.dshTurnState === 'running'
+    || data.dshTurnState === 'waiting'
+    || data.dshTurnState === 'cancelled'
+    || data.dshTurnState === 'error'
+    || data.replayOf
+    || rejected
+    || premiseDrift.drifted
+    || hasSmartZoneBadge
+    || validation !== undefined
+    || Boolean(data.canvasAnswerLive)
+    || stale
+    || evidence?.fixture
+    || archived
+    || pendingLabel !== null
+    || badge !== undefined
+    || data.importSessionId,
+  );
+
+  const collapsedStatusSummary = (() => {
+    const parts: string[] = [];
+    let tone: 'running' | 'waiting' | 'error' | 'warn' | 'muted' | null = null;
+    if (data.dshTurnState === 'error' || validation === 'failed') {
+      parts.push(data.dshTurnState === 'error' ? '出错' : VALIDATION_LABEL.failed);
+      tone = 'error';
+    } else if (data.dshTurnState === 'waiting') {
+      parts.push('待你确认');
+      tone = 'waiting';
+    } else if (data.dshTurnState === 'running' || data.canvasAnswerLive) {
+      parts.push('运行中');
+      tone = 'running';
+    }
+    if (data.dshTurnState === 'cancelled') {
+      parts.push('已取消');
+      tone ??= 'muted';
+    }
+    if (rejected) {
+      parts.push('探索否定');
+      tone ??= 'error';
+    }
+    if (stale) {
+      parts.push('stale');
+      tone ??= 'warn';
+    }
+    if (hasSmartZoneBadge) {
+      parts.push('上下文临近上限');
+      tone ??= 'warn';
+    }
+    if (data.replayOf) {
+      parts.push('对照重跑');
+      tone ??= 'muted';
+    }
+    if (archived) {
+      parts.push('已归档');
+      tone ??= 'muted';
+    }
+    if (isOverridden && overrideLabel) {
+      parts.push(`通道覆盖：${overrideLabel}`);
+      tone ??= 'muted';
+    }
+    if (pendingLabel !== null) {
+      parts.push(pendingLabel);
+      tone ??= 'warn';
+    }
+    return { tone, label: parts.join(' · ') };
+  })();
 
   const overviewTrailing = (premiseDrift.drifted || rejected) ? (
     <span className="wb-overview-trailing-group">
@@ -392,11 +541,11 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
       data-node-hypothesis={data.hypothesisId}
       role="group"
       tabIndex={0}
-      aria-label={`${KIND_LABEL.thought}：${finding}`}
+      aria-label={`${KIND_LABEL.thought}：${semanticTitle}`}
       aria-current={selected ? 'true' : undefined}
       onKeyDown={onKeyDown}
       onDoubleClick={(event) => {
-        if ((event.target as HTMLElement).closest('button,input,textarea,a,.nodrag')) return;
+        if ((event.target as HTMLElement).closest('button,input,textarea,a,.nodrag,[data-thought-semantic-title]')) return;
         focusNode(id);
       }}
       title={title || undefined}
@@ -414,113 +563,199 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
         />
       ) : (
         <>
-          <div className="wb-node-head drag-handle">
+          <div className="wb-node-head wb-node-head--thought drag-handle" data-thought-head-primary="">
             <span className="wb-node-mark" data-tone="research" aria-hidden="true">
               <Icon name={example ? 'layout' : 'thought'} size={16} />
             </span>
-            <span className="wb-node-kind">
-              {data.importTurn ? `第 ${data.importTurn} 轮` : data.isRoot ? '第 1 轮' : example ? '第 1 轮' : KIND_LABEL.thought}
-            </span>
-            {isOverridden && overrideLabel ? <span className="wb-node-override-badge" data-node-override-badge="">{overrideLabel}</span> : null}
-            {data.dshTurnState === 'running' ? <span className="wb-dsh-status-pill is-running">运行中</span> : null}
-            {data.dshTurnState === 'waiting' ? <span className="wb-dsh-status-pill is-waiting">待你确认</span> : null}
-            {data.dshTurnState === 'cancelled' ? <span className="wb-dsh-status-pill is-cancelled" data-dsh-cancelled-badge="">已取消</span> : null}
-            {data.dshTurnState === 'error' ? <span className="wb-dsh-status-pill is-error">出错</span> : null}
-            {data.replayOf ? <span className="wb-pill wb-pill--replay" data-comparative-replay-badge={data.replayOf}>对照重跑</span> : null}
-            {rejected ? <span className="wb-pill wb-pill--rejected" data-rejected-exploration-badge="">探索否定</span> : null}
-            {premiseDrift.drifted ? (
-              <button
-                type="button"
-                className="wb-pill wb-pill--premise-drift nodrag nopan"
-                data-premise-drift-pill={id}
-                data-premise-drift-count={premiseDrift.sources.length}
-                title={premiseDriftTitle}
-                aria-label={`前提漂移：${premiseDrift.sources.length} 项上游变更，点击查看详情`}
+            {editingTitle && capabilities.canEditThoughtTitle ? (
+              <input
+                ref={titleInputRef}
+                type="text"
+                className="wb-node-title-input nodrag nopan"
+                data-node-title-input={id}
+                aria-label="编辑节点语义标题"
+                placeholder={fallbackTitle}
+                value={titleDraft}
+                onChange={(event) => setTitleDraft(event.currentTarget.value)}
+                onCompositionStart={() => { titleComposingRef.current = true; }}
+                onCompositionEnd={() => { titleComposingRef.current = false; }}
                 onPointerDown={(event) => event.stopPropagation()}
                 onMouseDown={(event) => event.stopPropagation()}
-                onClick={openPremiseDriftDrawer}
-              >
-                {premiseDrift.sources.length > 1 ? `前提漂移 · ${premiseDrift.sources.length}` : '前提已变更'}
-              </button>
-            ) : null}
-            <SmartZoneBadge tokens={data.tokenCount} />
-            {data.importSessionId ? <>
-              <button type="button" className="wb-toolbar-btn nodrag" data-session-copy-origin="" onClick={event => {
-                event.stopPropagation();
-                const state = useWorkbench.getState();
-                if (!state.projectId || !data.importSessionId) return;
-                beginSessionCopyVisit({ projectId: state.projectId, sessionId: data.importSessionId, turn: data.importTurn });
-                state.rememberReading({ sessions: { id: data.importSessionId } });
-                state.setRoute('sessions');
-              }}>查看原会话 · 第 {data.importTurn ?? (data.importTurnIndex ?? 0) + 1} 轮</button>
-              <button type="button" className="wb-toolbar-btn nodrag" data-session-copy-remove="" disabled={!canMutate} onClick={event => {
-                event.stopPropagation();
-                if (!canMutate) return;
-                removeSessionCopyTurn(id);
-              }}>从当前副本移除</button>
-            </> : null}
-            <ValidationBadge state={validation} />
-            {data.canvasAnswerLive && data.dshTurnState !== 'running' ? <span className="wb-pill wb-pill--pending">回答生成中</span> : null}
-            {stale ? <span className="wb-pill wb-pill--stale" data-stale-badge="">stale</span> : null}
-            {evidence?.fixture ? <span className="wb-pill wb-pill--fixture" data-research-canvas-example-answer={example ? '' : undefined}>{example ? '示例' : 'fixture'}</span> : null}
-            {archived ? <span className="wb-pill wb-pill--archived">已归档</span> : null}
-            {pendingLabel === null ? null : (
-              <span
-                className={`wb-pill wb-pill--pending${data.researchDelivery === 'sent' ? '' : ' is-undelivered'}`}
-                data-research-pending=""
-                data-research-delivery={data.researchDelivery ?? 'draft'}
-              >
-                {pendingLabel}
-              </span>
+                onClick={(event) => event.stopPropagation()}
+                onDoubleClick={(event) => event.stopPropagation()}
+                onBlur={commitTitleEdit}
+                onKeyDown={(event) => {
+                  event.stopPropagation();
+                  if (event.nativeEvent.isComposing || titleComposingRef.current || event.nativeEvent.keyCode === 229) return;
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    commitTitleEdit();
+                  } else if (event.key === 'Escape') {
+                    event.preventDefault();
+                    cancelTitleEdit();
+                  }
+                }}
+              />
+            ) : (
+              <div className="wb-node-title-slot">
+                <span
+                  className={`wb-node-head-title${capabilities.canEditThoughtTitle ? ' is-editable' : ''}`}
+                  data-thought-semantic-title={id}
+                  data-title-source={data.titleSource ?? 'fallback'}
+                  data-title-locked={data.titleLocked === true ? 'true' : 'false'}
+                  title={capabilities.canEditThoughtTitle ? `${semanticTitle}（双击原地重命名）` : semanticTitle}
+                  onDoubleClick={(event) => {
+                    if (!capabilities.canEditThoughtTitle) return;
+                    event.stopPropagation();
+                    startTitleEdit();
+                  }}
+                >
+                  {semanticTitle}
+                </span>
+                {data.titleLocked === true ? (
+                  <span
+                    className="wb-node-title-lock"
+                    data-node-title-lock={id}
+                    title="标题已锁定（手动命名，不会被自动覆盖）"
+                    aria-label="标题已锁定"
+                  >
+                    <Icon name="lock" size={11} />
+                  </span>
+                ) : null}
+              </div>
             )}
-            {badge !== undefined ? <span className={`wb-type-chip ${badge.className}`}><Icon name={badge.icon} size={12} /> {badge.label}</span> : null}
-            <span className="wb-spacer" />
-            <button
-              type="button"
-              className="wb-toolbar-btn nodrag nopan"
-              data-card-open-drawer={id}
-              aria-label="在右侧查看详情"
-              onClick={event => {
-                event.stopPropagation();
-                useWorkbench.getState().select(id);
-                window.dispatchEvent(new CustomEvent('wb-open-drawer', {
-                  detail: { nodeId: id, tab: data.record ? 'evidence' : 'content' },
-                }));
-              }}
-            >
-              详情
-            </button>
-            <button
-              ref={fullscreenTriggerRef}
-              type="button"
-              className="wb-toolbar-btn wb-card-fullscreen-btn nodrag nopan"
-              data-card-fullscreen=""
-              aria-label="全屏查看"
-              onClick={event => {
-                event.stopPropagation();
-                setFullscreenRoot(event.currentTarget.getRootNode() as ShadowRoot | Document);
-                setFullscreen(true);
-              }}
-            >
-              全屏
-            </button>
-            {capabilities.canToggleCollapse ? (
+            {collapsed && (premiseDrift.drifted || collapsedStatusSummary.tone !== null) ? (
+              <span className="wb-node-collapsed-status" data-collapsed-status-indicator={id}>
+                {premiseDrift.drifted ? (
+                  <button
+                    type="button"
+                    className="wb-premise-drift-dot nodrag nopan"
+                    data-premise-drift-pill={id}
+                    data-premise-drift-count={premiseDrift.sources.length}
+                    title={premiseDriftTitle || `前提漂移 · ${premiseDrift.sources.length} 项上游变更`}
+                    aria-label={`前提漂移：${premiseDrift.sources.length} 项上游变更，点击查看详情`}
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onClick={openPremiseDriftDrawer}
+                  />
+                ) : null}
+                {collapsedStatusSummary.tone !== null ? (
+                  <span
+                    className={`wb-node-collapsed-dot is-${collapsedStatusSummary.tone}`}
+                    data-collapsed-status-dot={collapsedStatusSummary.tone}
+                    title={collapsedStatusSummary.label}
+                    aria-label={collapsedStatusSummary.label}
+                  />
+                ) : null}
+              </span>
+            ) : null}
+            <div className="wb-node-head-actions nodrag nopan">
               <button
                 type="button"
-                className="wb-icon-btn nodrag"
-                aria-expanded={!collapsed}
-                aria-label={collapsed ? '展开节点' : '折叠节点'}
-                title={collapsed ? '展开节点' : '折叠节点'}
-                onClick={(event) => {
+                className="wb-toolbar-btn nodrag nopan"
+                data-card-open-drawer={id}
+                aria-label="在右侧查看详情"
+                onClick={event => {
                   event.stopPropagation();
-                  if (!capabilities.canToggleCollapse) return;
-                  toggleCollapse(id);
+                  useWorkbench.getState().select(id);
+                  window.dispatchEvent(new CustomEvent('wb-open-drawer', {
+                    detail: { nodeId: id, tab: data.record ? 'evidence' : 'content' },
+                  }));
                 }}
               >
-                <Icon name={collapsed ? 'chevron-right' : 'chevron-down'} />
+                详情
               </button>
-            ) : null}
+              <button
+                ref={fullscreenTriggerRef}
+                type="button"
+                className="wb-toolbar-btn wb-card-fullscreen-btn nodrag nopan"
+                data-card-fullscreen=""
+                aria-label="全屏查看"
+                onClick={event => {
+                  event.stopPropagation();
+                  setFullscreenRoot(event.currentTarget.getRootNode() as ShadowRoot | Document);
+                  setFullscreen(true);
+                }}
+              >
+                全屏
+              </button>
+              {capabilities.canToggleCollapse ? (
+                <button
+                  type="button"
+                  className="wb-icon-btn nodrag"
+                  aria-expanded={!collapsed}
+                  aria-label={collapsed ? '展开节点' : '折叠节点'}
+                  title={collapsed ? '展开节点' : '折叠节点'}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    if (!capabilities.canToggleCollapse) return;
+                    toggleCollapse(id);
+                  }}
+                >
+                  <Icon name={collapsed ? 'chevron-right' : 'chevron-down'} />
+                </button>
+              ) : null}
+            </div>
           </div>
+          {!collapsed && hasMetaBadges ? (
+            <div className="wb-node-meta-strip" data-node-meta-strip={id}>
+              {isOverridden && overrideLabel ? <span className="wb-node-override-badge" data-node-override-badge="">{overrideLabel}</span> : null}
+              {data.dshTurnState === 'running' ? <span className="wb-dsh-status-pill is-running">运行中</span> : null}
+              {data.dshTurnState === 'waiting' ? <span className="wb-dsh-status-pill is-waiting">待你确认</span> : null}
+              {data.dshTurnState === 'cancelled' ? <span className="wb-dsh-status-pill is-cancelled" data-dsh-cancelled-badge="">已取消</span> : null}
+              {data.dshTurnState === 'error' ? <span className="wb-dsh-status-pill is-error">出错</span> : null}
+              {data.replayOf ? <span className="wb-pill wb-pill--replay" data-comparative-replay-badge={data.replayOf}>对照重跑</span> : null}
+              {rejected ? <span className="wb-pill wb-pill--rejected" data-rejected-exploration-badge="">探索否定</span> : null}
+              {premiseDrift.drifted ? (
+                <button
+                  type="button"
+                  className="wb-pill wb-pill--premise-drift nodrag nopan"
+                  data-premise-drift-pill={id}
+                  data-premise-drift-count={premiseDrift.sources.length}
+                  title={premiseDriftTitle}
+                  aria-label={`前提漂移：${premiseDrift.sources.length} 项上游变更，点击查看详情`}
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onMouseDown={(event) => event.stopPropagation()}
+                  onClick={openPremiseDriftDrawer}
+                >
+                  {premiseDrift.sources.length > 1 ? `前提漂移 · ${premiseDrift.sources.length}` : '前提已变更'}
+                </button>
+              ) : null}
+              <SmartZoneBadge tokens={data.tokenCount} />
+              {data.importSessionId ? (
+                <>
+                  <button type="button" className="wb-toolbar-btn nodrag" data-session-copy-origin="" onClick={event => {
+                    event.stopPropagation();
+                    const state = useWorkbench.getState();
+                    if (!state.projectId || !data.importSessionId) return;
+                    beginSessionCopyVisit({ projectId: state.projectId, sessionId: data.importSessionId, turn: data.importTurn });
+                    state.rememberReading({ sessions: { id: data.importSessionId } });
+                    state.setRoute('sessions');
+                  }}>查看原会话 · 第 {data.importTurn ?? (data.importTurnIndex ?? 0) + 1} 轮</button>
+                  <button type="button" className="wb-toolbar-btn nodrag" data-session-copy-remove="" disabled={!canMutate} onClick={event => {
+                    event.stopPropagation();
+                    if (!canMutate) return;
+                    removeSessionCopyTurn(id);
+                  }}>从当前副本移除</button>
+                </>
+              ) : null}
+              <ValidationBadge state={validation} />
+              {data.canvasAnswerLive && data.dshTurnState !== 'running' ? <span className="wb-pill wb-pill--pending">回答生成中</span> : null}
+              {stale ? <span className="wb-pill wb-pill--stale" data-stale-badge="">stale</span> : null}
+              {evidence?.fixture ? <span className="wb-pill wb-pill--fixture" data-research-canvas-example-answer={example ? '' : undefined}>{example ? '示例' : 'fixture'}</span> : null}
+              {archived ? <span className="wb-pill wb-pill--archived">已归档</span> : null}
+              {pendingLabel === null ? null : (
+                <span
+                  className={`wb-pill wb-pill--pending${data.researchDelivery === 'sent' ? '' : ' is-undelivered'}`}
+                  data-research-pending=""
+                  data-research-delivery={data.researchDelivery ?? 'draft'}
+                >
+                  {pendingLabel}
+                </span>
+              )}
+              {badge !== undefined ? <span className={`wb-type-chip ${badge.className}`}><Icon name={badge.icon} size={12} /> {badge.label}</span> : null}
+            </div>
+          ) : null}
           {collapsed ? null : (
             <div className="wb-node-body">
               {rejected ? (
@@ -1046,7 +1281,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
       )}
       <CardFullscreenModal
         open={fullscreen}
-        title={question || finding || KIND_LABEL.thought}
+        title={semanticTitle}
         root={fullscreenRoot}
         returnFocusTo={fullscreenTriggerRef}
         onClose={() => setFullscreen(false)}

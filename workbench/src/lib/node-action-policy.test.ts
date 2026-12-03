@@ -27,6 +27,12 @@ const MUTATING_AND_HOST_CAPABILITIES: readonly (keyof NodeActionCapabilities)[] 
   'canSyncDshTurn',
   'canCancelDshTurn',
   'canEditStickyNote',
+  'canEditThoughtTitle',
+  'canRegenerateNodeTitle',
+  'canUnlockNodeTitle',
+  'canEditDisplayAlias',
+  'canEditFrameTitle',
+  'canSuggestFrameTitle',
   'canEditWorkItem',
   'canConvertTriageToDiagnostic',
   'canOpenWorkItemWizard',
@@ -470,6 +476,39 @@ test('writable non-archived nodes receive exact per-kind action capabilities', (
   assert.equal(frame.canPromoteToWorkItem, false);
   assert.equal(frame.canDuplicate, true);
   assert.equal(frame.canOpenFullscreen, false);
+  assert.equal(frame.canEditFrameTitle, true);
+  assert.equal(frame.canSuggestFrameTitle, true);
+  assert.equal(frame.canEditDisplayAlias, false);
+
+  const regionFrameNode = makeNode({
+    id: 'frame-region-1',
+    data: {
+      kind: 'frame',
+      question: '规格区域',
+      phytoryRegionId: 'region-spec-126',
+    },
+  });
+  const regionFrameCaps = resolveNodeActionCapabilities(regionFrameNode, {
+    readOnly: false,
+    presentation: false,
+    projectId: 'proj-1',
+  });
+  assert.equal(regionFrameCaps.canEditFrameTitle, false);
+  assert.equal(regionFrameCaps.canSuggestFrameTitle, false);
+  assert.equal(regionFrameCaps.canEditDisplayAlias, false);
+  assert.equal(regionFrameCaps.canEditThoughtTitle, false);
+
+  assert.equal(completed.canEditThoughtTitle, true);
+  assert.equal(completed.canRegenerateNodeTitle, true);
+  assert.equal(completed.canUnlockNodeTitle, false);
+  assert.equal(completed.canEditDisplayAlias, false);
+  assert.equal(triage.canEditThoughtTitle, false);
+  assert.equal(triage.canEditDisplayAlias, false);
+  assert.equal(composed.canEditDisplayAlias, true);
+  assert.equal(note.canEditDisplayAlias, true);
+  assert.equal(chartExcerpt.canEditDisplayAlias, true);
+  assert.equal(importedFile.canEditDisplayAlias, true);
+  assert.equal(folder.canEditDisplayAlias, true);
 });
 
 test('projectId: null blocks live composed-view edits and project-scoped source mutations while keeping static composed-view edits allowed', () => {

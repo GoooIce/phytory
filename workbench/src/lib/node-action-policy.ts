@@ -69,6 +69,14 @@ export interface NodeActionCapabilities {
   readonly canCancelDshTurn: boolean;
   readonly canEditStickyNote: boolean;
 
+  // Dual-layer semantic titling & display aliases (ADR-0013, require canMutateNode)
+  readonly canEditThoughtTitle: boolean;
+  readonly canRegenerateNodeTitle: boolean;
+  readonly canUnlockNodeTitle: boolean;
+  readonly canEditDisplayAlias: boolean;
+  readonly canEditFrameTitle: boolean;
+  readonly canSuggestFrameTitle: boolean;
+
   // Work-Item mutations & host triggers (require canMutateNode)
   readonly canEditWorkItem: boolean;
   readonly canConvertTriageToDiagnostic: boolean;
@@ -144,6 +152,9 @@ export function resolveNodeActionCapabilities(
   const composedReceipt = savedComposed?.declarations.at(-1) ?? null;
   const composedOrderedCount = savedComposed && composedReceipt ? canvasViewOrder(savedComposed, composedReceipt).length : 0;
   const isFreeThought = isThought && !isWorkItem && !isComposedView;
+  const isPhytoryRegionFrame = isFrame && Boolean(data.phytoryRegion || data.phytoryRegionId);
+  const isFreeFrame = isFrame && !isPhytoryRegionFrame;
+  const isAliasableNode = !isWorkItem && !isFrame && (isFile || isLink || isNote || isComposedView);
 
   const sessionId = resolveNodeSessionId(data);
   const hasSessionId = typeof sessionId === 'string' && sessionId.length > 0;
@@ -231,6 +242,14 @@ export function resolveNodeActionCapabilities(
     canSyncDshTurn: canMutateNode && hasDshSessionId && (isDshActive || isDshError),
     canCancelDshTurn: canMutateNode && hasDshSessionId && isDshActive,
     canEditStickyNote: canMutateNode && isStickyNote,
+
+    // Dual-layer semantic titling & display aliases (ADR-0013)
+    canEditThoughtTitle: canMutateNode && isFreeThought,
+    canRegenerateNodeTitle: canMutateNode && isFreeThought,
+    canUnlockNodeTitle: canMutateNode && isFreeThought && data.titleLocked === true,
+    canEditDisplayAlias: canMutateNode && isAliasableNode,
+    canEditFrameTitle: canMutateNode && isFreeFrame,
+    canSuggestFrameTitle: canMutateNode && isFreeFrame,
 
     // Work-Item mutations & host triggers
     canEditWorkItem: canMutateNode && hasWorkItemRecord,

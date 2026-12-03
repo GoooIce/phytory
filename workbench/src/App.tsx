@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { CanvasRoute } from './canvas/CanvasRoute.tsx';
+import { CanvasTitlePill } from './canvas/CanvasTitlePill.tsx';
 import { WorkspaceBindingChip } from './canvas/WorkspaceBindingChip.tsx';
 import { SessionsRoute } from './evidence/SessionsRoute.tsx';
 import { SettingsRoute } from './evidence/SettingsRoute.tsx';
@@ -275,9 +276,7 @@ export function WorkbenchApp() {
       </button>
       <header className="wb-header">
         {readOnly ? <span className="wb-badge">{locale === 'zh' ? '只读' : 'Read-only'}</span> : null}
-        <span className="wb-canvas-title-pill" data-workbench-canvas-title="" title={currentTitle}>
-          {currentTitle}
-        </span>
+        <CanvasTitlePill currentTitle={currentTitle} />
         {source === 'project' && !readOnly && !tutorialActive ? <WorkspaceBindingChip /> : null}
         <nav className="wb-tabs" role="tablist" aria-label={labels.viewLabel} onKeyDown={navigatePrimaryTabs}>
           {visiblePrimaryTabs.map((item) => {

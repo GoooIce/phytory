@@ -1,6 +1,7 @@
 import { NodePorts } from '../NodePorts.tsx';
 import { NodeResizer } from '@xyflow/react';
 import {
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -8,7 +9,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { noteText, type StepKind, type WorkbenchNode } from '../../lib/model.ts';
+import { nodeDisplayTitle, noteText, type StepKind, type WorkbenchNode } from '../../lib/model.ts';
 import { useZoomTier } from '../../lib/use-zoom-tier.ts';
 import { useWorkbench } from '../../store.ts';
 import { Icon, type IconName } from '../icons.tsx';
@@ -103,6 +104,12 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const [workspacePathError, setWorkspacePathError] = useState<string | null>(null);
   const [editingNote, setEditingNote] = useState(false);
   const [noteDraft, setNoteDraft] = useState('');
+  const [editingAlias, setEditingAlias] = useState(false);
+  const [aliasDraft, setAliasDraft] = useState('');
+  const aliasInputRef = useRef<HTMLInputElement | null>(null);
+  const aliasComposingRef = useRef(false);
+  const aliasCommitGuardRef = useRef(false);
+  const aliasInitialDraftRef = useRef('');
   const [activeChartIndex, setActiveChartIndex] = useState<number>(() => readAnswerChartExcerpt(data.researchExcerpt)?.activeIndex ?? 0);
   const noteComposingRef = useRef(false);
   const storeReadOnly = useWorkbench((state) => state.readOnly);
@@ -130,6 +137,39 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
     }),
     [syntheticNode, storeReadOnly, presentation, switchingProject, projectId, boundWorkspaceId, phytoryWorkspaceId],
   );
+
+  const aliasTitle = nodeDisplayTitle(data);
+
+  useEffect(() => {
+    if (!editingAlias) return;
+    const frame = requestAnimationFrame(() => {
+      aliasInputRef.current?.focus();
+      aliasInputRef.current?.select();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [editingAlias]);
+
+  useEffect(() => {
+    if (!capabilities.canEditDisplayAlias && editingAlias) {
+      setEditingAlias(false);
+    }
+  }, [capabilities.canEditDisplayAlias, editingAlias]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onStartRename = (event: Event) => {
+      const detail = (event as CustomEvent<{ nodeId?: string }>).detail;
+      if (detail?.nodeId === id && tier === 'work' && capabilities.canEditDisplayAlias) {
+        const initial = aliasTitle ?? '';
+        aliasInitialDraftRef.current = initial;
+        aliasCommitGuardRef.current = false;
+        setAliasDraft(initial);
+        setEditingAlias(true);
+      }
+    };
+    window.addEventListener('wb-start-node-rename', onStartRename);
+    return () => window.removeEventListener('wb-start-node-rename', onStartRename);
+  }, [id, tier, capabilities.canEditDisplayAlias, aliasTitle]);
 
   if (kind === null) return null;
 
@@ -207,14 +247,15 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
               ? 'database'
               : CONTENT_ICON[kind];
   const overviewTone: OverviewAccentTone = isExcerptCard ? 'excerpt' : kind;
-  const displayTitle = isChartExcerpt
+  const naturalTitle = isChartExcerpt
     ? analysisChartTitle(excerptCharts[safeChartIndex], safeChartIndex)
     : title;
+  const displayTitle = aliasTitle ?? naturalTitle;
   const noteSecondaryText = kind === 'note'
     ? noteText(data.question).split('\n').slice(1).join(' ').trim()
     : '';
   const overviewSummary = overviewCardSummary(displayTitle, [
-    kind === 'note' ? (isChartExcerpt ? `${excerptCharts.length} 张图表` : noteSecondaryText) : undefined,
+    kind === 'note' ? (isChartExcerpt ? `${excerptCharts.length} 张图表` : (aliasTitle ? naturalTitle : noteSecondaryText)) : undefined,
     kind === 'file'
       ? (data.workspacePathStatus === 'missing'
           ? '路径失效'
@@ -222,10 +263,45 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
             ? `${folderEntries.length} 个文件`
             : data.workspacePath
               ? `@${data.workspacePath}`
-              : resolvedPlugin?.label)
+              : (aliasTitle ? naturalTitle : resolvedPlugin?.label))
       : undefined,
     kind === 'link' ? (domainOf(data.linkUrl) || data.question) : undefined,
   ]);
+
+  const startAliasEdit = () => {
+    if (!capabilities.canEditDisplayAlias) return;
+    const initial = aliasTitle ?? naturalTitle;
+    aliasInitialDraftRef.current = aliasTitle ?? '';
+    aliasCommitGuardRef.current = false;
+    setAliasDraft(initial);
+    setEditingAlias(true);
+  };
+
+  const cancelAliasEdit = () => {
+    aliasCommitGuardRef.current = true;
+    setEditingAlias(false);
+    setAliasDraft(aliasTitle ?? '');
+  };
+
+  const commitAliasEdit = () => {
+    if (aliasCommitGuardRef.current) return;
+    aliasCommitGuardRef.current = true;
+    setEditingAlias(false);
+    if (!capabilities.canEditDisplayAlias) return;
+    const trimmed = aliasDraft.trim();
+    if (trimmed === '' || trimmed === naturalTitle) {
+      if (aliasTitle !== null) {
+        useWorkbench.getState().setNodeDisplayTitle(id, null, { record: true });
+      }
+      return;
+    }
+    if (trimmed === aliasInitialDraftRef.current.trim()) return;
+    useWorkbench.getState().setNodeDisplayTitle(id, trimmed, {
+      source: 'user',
+      locked: true,
+      record: true,
+    });
+  };
 
   const startEditingNote = () => {
     if (!capabilities.canEditStickyNote) return;
@@ -460,7 +536,57 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
 
     return (
       <div className="wb-source-summary-body" data-source-summary-card="">
-        <div className="wb-source-card-title" title={title}>{title}</div>
+        {editingAlias && capabilities.canEditDisplayAlias ? (
+          <input
+            ref={aliasInputRef}
+            type="text"
+            className="wb-node-alias-input nodrag nopan"
+            data-node-alias-input={id}
+            aria-label="编辑引用资料显示别名"
+            placeholder={title}
+            value={aliasDraft}
+            onChange={(event) => setAliasDraft(event.currentTarget.value)}
+            onCompositionStart={() => { aliasComposingRef.current = true; }}
+            onCompositionEnd={() => { aliasComposingRef.current = false; }}
+            onPointerDown={(event) => event.stopPropagation()}
+            onMouseDown={(event) => event.stopPropagation()}
+            onClick={(event) => event.stopPropagation()}
+            onDoubleClick={(event) => event.stopPropagation()}
+            onBlur={commitAliasEdit}
+            onKeyDown={(event) => {
+              event.stopPropagation();
+              if (event.nativeEvent.isComposing || aliasComposingRef.current || event.nativeEvent.keyCode === 229) return;
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                commitAliasEdit();
+              } else if (event.key === 'Escape') {
+                event.preventDefault();
+                cancelAliasEdit();
+              }
+            }}
+          />
+        ) : (
+          <div
+            className={`wb-source-card-title${capabilities.canEditDisplayAlias ? ' is-editable' : ''}`}
+            data-node-display-title={id}
+            data-has-display-alias={aliasTitle ? 'true' : 'false'}
+            title={capabilities.canEditDisplayAlias
+              ? `${displayTitle}（双击设置画布显示别名，不修改原文件名）`
+              : displayTitle}
+            onDoubleClick={(event) => {
+              if (!capabilities.canEditDisplayAlias) return;
+              event.stopPropagation();
+              startAliasEdit();
+            }}
+          >
+            {displayTitle}
+          </div>
+        )}
+        {aliasTitle ? (
+          <div className="wb-source-original-name" data-source-original-name="" title={title}>
+            原件：{title}
+          </div>
+        ) : null}
 
         {metaChips.length > 0 ? (
           <div className="wb-source-card-meta wb-tabular" data-source-meta-strip="">
@@ -636,11 +762,11 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
       data-lineage-focal={lineageState.focal ? 'true' : undefined}
       role="group"
       tabIndex={0}
-      aria-label={`${KIND_LABEL[kind]}：${title}`}
+      aria-label={`${KIND_LABEL[kind]}：${displayTitle}`}
       aria-current={selected ? 'true' : undefined}
       onKeyDown={onKeyDown}
       onDoubleClick={(event) => {
-        if ((event.target as HTMLElement).closest('button,input,textarea,a,.nodrag')) return;
+        if ((event.target as HTMLElement).closest('button,input,textarea,a,.nodrag,[data-node-display-title]')) return;
         if (kind === 'file') {
           openSourceReader(id);
           return;
@@ -677,7 +803,60 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
             <span className="wb-node-mark" data-tone={badgeTone} aria-hidden="true">
               <Icon name={icon} size={16} />
             </span>
-            <span className="wb-node-kind">{badgeLabel}</span>
+            <span
+              className={`wb-node-kind${kind === 'note' && capabilities.canEditDisplayAlias ? ' is-editable' : ''}`}
+              title={kind === 'note' && capabilities.canEditDisplayAlias ? '双击设置节点显示别名' : undefined}
+              onDoubleClick={kind === 'note' && capabilities.canEditDisplayAlias ? (event) => {
+                event.stopPropagation();
+                startAliasEdit();
+              } : undefined}
+            >
+              {badgeLabel}
+            </span>
+            {kind === 'note' && editingAlias && capabilities.canEditDisplayAlias ? (
+              <input
+                ref={aliasInputRef}
+                type="text"
+                className="wb-node-title-input nodrag nopan"
+                data-node-alias-input={id}
+                aria-label="编辑节点显示别名"
+                placeholder={naturalTitle}
+                value={aliasDraft}
+                onChange={(event) => setAliasDraft(event.currentTarget.value)}
+                onCompositionStart={() => { aliasComposingRef.current = true; }}
+                onCompositionEnd={() => { aliasComposingRef.current = false; }}
+                onPointerDown={(event) => event.stopPropagation()}
+                onMouseDown={(event) => event.stopPropagation()}
+                onClick={(event) => event.stopPropagation()}
+                onDoubleClick={(event) => event.stopPropagation()}
+                onBlur={commitAliasEdit}
+                onKeyDown={(event) => {
+                  event.stopPropagation();
+                  if (event.nativeEvent.isComposing || aliasComposingRef.current || event.nativeEvent.keyCode === 229) return;
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    commitAliasEdit();
+                  } else if (event.key === 'Escape') {
+                    event.preventDefault();
+                    cancelAliasEdit();
+                  }
+                }}
+              />
+            ) : kind === 'note' && aliasTitle ? (
+              <span
+                className={`wb-node-head-alias${capabilities.canEditDisplayAlias ? ' is-editable' : ''}`}
+                data-node-display-title={id}
+                data-has-display-alias="true"
+                title={capabilities.canEditDisplayAlias ? `${aliasTitle}（双击修改画布显示别名）` : aliasTitle}
+                onDoubleClick={(event) => {
+                  if (!capabilities.canEditDisplayAlias) return;
+                  event.stopPropagation();
+                  startAliasEdit();
+                }}
+              >
+                {aliasTitle}
+              </span>
+            ) : null}
             {kind === 'file' ? (
               <span
                 className={`wb-source-origin-chip is-${data.workspacePathStatus === 'missing' ? 'missing' : (fileMeta?.sourceOrigin ?? 'local-preview')}`}
@@ -692,7 +871,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
             ) : !isExcerptCard && !isStickyNote ? (
               <span className="wb-node-token">{domainOf(data.linkUrl)}</span>
             ) : null}
-            <span className="wb-spacer" />
+            {!(kind === 'note' && (editingAlias || Boolean(aliasTitle))) ? <span className="wb-spacer" /> : null}
             {kind === 'file' ? (
               <div className="fileActions nodrag nopan">
                 <button
@@ -979,7 +1158,57 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 </div>
               ) : (
                 <div className="wb-link-body">
-                  <div className="wb-link-title">{data.linkTitle || data.linkUrl || '未命名链接'}</div>
+                  {editingAlias && capabilities.canEditDisplayAlias ? (
+                    <input
+                      ref={aliasInputRef}
+                      type="text"
+                      className="wb-node-alias-input nodrag nopan"
+                      data-node-alias-input={id}
+                      aria-label="编辑链接显示别名"
+                      placeholder={data.linkTitle || data.linkUrl || '未命名链接'}
+                      value={aliasDraft}
+                      onChange={(event) => setAliasDraft(event.currentTarget.value)}
+                      onCompositionStart={() => { aliasComposingRef.current = true; }}
+                      onCompositionEnd={() => { aliasComposingRef.current = false; }}
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onMouseDown={(event) => event.stopPropagation()}
+                      onClick={(event) => event.stopPropagation()}
+                      onDoubleClick={(event) => event.stopPropagation()}
+                      onBlur={commitAliasEdit}
+                      onKeyDown={(event) => {
+                        event.stopPropagation();
+                        if (event.nativeEvent.isComposing || aliasComposingRef.current || event.nativeEvent.keyCode === 229) return;
+                        if (event.key === 'Enter') {
+                          event.preventDefault();
+                          commitAliasEdit();
+                        } else if (event.key === 'Escape') {
+                          event.preventDefault();
+                          cancelAliasEdit();
+                        }
+                      }}
+                    />
+                  ) : (
+                    <div
+                      className={`wb-link-title${capabilities.canEditDisplayAlias ? ' is-editable' : ''}`}
+                      data-node-display-title={id}
+                      data-has-display-alias={aliasTitle ? 'true' : 'false'}
+                      title={capabilities.canEditDisplayAlias
+                        ? `${displayTitle}（双击设置画布显示别名）`
+                        : displayTitle}
+                      onDoubleClick={(event) => {
+                        if (!capabilities.canEditDisplayAlias) return;
+                        event.stopPropagation();
+                        startAliasEdit();
+                      }}
+                    >
+                      {displayTitle}
+                    </div>
+                  )}
+                  {aliasTitle && data.linkTitle && data.linkTitle !== aliasTitle ? (
+                    <div className="wb-node-alias-origin" data-alias-original-title="">
+                      原标题：{data.linkTitle}
+                    </div>
+                  ) : null}
                   {data.linkUrl !== '' ? <div className="wb-link-url">{data.linkUrl}</div> : null}
                   {data.question !== '' ? <div className="wb-link-note">{data.question}</div> : null}
                 </div>

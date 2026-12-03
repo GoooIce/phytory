@@ -1,13 +1,16 @@
 import {
   createWorkbenchProject,
   deleteWorkbenchProject,
+  loadProjectById,
   readProjectCatalog,
   renameWorkbenchProject,
   setActiveProject,
   setWorkbenchProjectArchived,
   subscribeProjectCatalog,
+  updateWorkbenchProjectTitleMeta,
 } from './graph-storage.ts';
-import type { ProjectMeta } from './model.ts';
+import { DEFAULT_CANVAS_TITLE, type ProjectMeta, type TitleSource } from './model.ts';
+import { buildDeterministicCanvasTitleFallback, getTitleActionHandlers } from './title-actions.ts';
 import { useWorkbench } from '../store.ts';
 import { sessionLabel } from './session-label.ts';
 import { readSessionAssociationViews, referenceCanvasSession,
@@ -21,11 +24,15 @@ export interface SidebarProject {
   name: string;
   archived: boolean;
   updatedAt: number;
+  titleSource?: TitleSource;
+  titleLocked: boolean;
 }
 
 export interface SidebarProjectsSnapshot {
   activeId: string | null;
   activeName: string | null;
+  activeTitleSource: TitleSource | null;
+  activeTitleLocked: boolean;
   source: 'project' | 'corpus' | 'share';
   readOnly: boolean;
   switchingProject: boolean;
@@ -35,9 +42,11 @@ export interface SidebarProjectsSnapshot {
 function projectRow(project: ProjectMeta): SidebarProject {
   return {
     id: project.id,
-    name: project.name ?? '未命名画布',
+    name: project.name ?? DEFAULT_CANVAS_TITLE,
     archived: project.archived,
     updatedAt: project.updatedAt,
+    ...(project.titleSource !== undefined ? { titleSource: project.titleSource } : {}),
+    titleLocked: project.titleLocked === true,
   };
 }
 
@@ -49,6 +58,8 @@ export async function readSidebarProjects(): Promise<SidebarProjectsSnapshot> {
     return {
       activeId: state.projectId,
       activeName: state.projectName,
+      activeTitleSource: state.projectTitleSource,
+      activeTitleLocked: state.projectTitleLocked,
       source: state.source ?? 'corpus',
       readOnly: state.readOnly || state.projectRecovery !== null,
       switchingProject: state.switchingProject,
@@ -56,9 +67,12 @@ export async function readSidebarProjects(): Promise<SidebarProjectsSnapshot> {
     };
   }
   const catalog = await readProjectCatalog();
+  const activeMeta = catalog.activeId ? catalog.projects.find((p) => p.id === catalog.activeId) : undefined;
   return {
     activeId: catalog.activeId,
     activeName: catalog.activeName,
+    activeTitleSource: activeMeta?.titleSource ?? null,
+    activeTitleLocked: activeMeta?.titleLocked === true,
     source: catalog.activeId === null ? 'corpus' : 'project',
     readOnly: true,
     switchingProject: false,
@@ -88,17 +102,42 @@ export function openSidebarCanvas(): void {
 // Write verbs. The workbench panel may be unmounted while the sidebar is up,
 // so each one falls back to the storage layer and lets the next mount read it.
 export async function createSidebarCanvas(name?: string): Promise<string | null> {
+  const trimmed = typeof name === 'string' ? name.trim() : '';
+  const isCustomName = trimmed !== '' && trimmed !== DEFAULT_CANVAS_TITLE;
+  const createOptions = isCustomName ? { source: 'user' as const, locked: true } : {};
   const state = useWorkbench.getState();
-  if (state.ready) return state.createCanvas(name);
-  const id = await createWorkbenchProject(name);
+  if (state.ready) return state.createCanvas(name, createOptions);
+  const id = await createWorkbenchProject(name, createOptions);
   await setActiveProject(id);
   return id;
 }
 
 export async function renameSidebarCanvas(projectId: string, name: string): Promise<boolean> {
   const state = useWorkbench.getState();
-  if (state.ready) return state.renameCanvas(projectId, name);
-  await renameWorkbenchProject(projectId, name);
+  if (state.ready) return state.renameCanvas(projectId, name, { source: 'user', locked: true });
+  await renameWorkbenchProject(projectId, name, { source: 'user', locked: true });
+  return true;
+}
+
+export async function unlockSidebarCanvasTitle(projectId: string): Promise<boolean> {
+  const state = useWorkbench.getState();
+  if (state.ready) return state.unlockCanvasTitle(projectId);
+  await updateWorkbenchProjectTitleMeta(projectId, { titleLocked: false });
+  return true;
+}
+
+export async function regenerateSidebarCanvasTitle(projectId: string): Promise<boolean> {
+  const state = useWorkbench.getState();
+  if (state.ready) return state.regenerateCanvasTitle(projectId);
+  const customHandler = getTitleActionHandlers().regenerateCanvasTitle;
+  if (typeof customHandler === 'function') {
+    return customHandler(projectId);
+  }
+  const loaded = await loadProjectById(projectId).catch(() => null);
+  if (!loaded || loaded.recovery !== undefined) return false;
+  const nextTitle = buildDeterministicCanvasTitleFallback(loaded.graph.nodes);
+  if (nextTitle === DEFAULT_CANVAS_TITLE) return false;
+  await renameWorkbenchProject(projectId, nextTitle, { source: 'fallback', locked: false, force: true });
   return true;
 }
 
@@ -124,6 +163,8 @@ export function subscribeSidebarProjects(listener: () => void): () => void {
       || state.projects !== previous.projects
       || state.projectId !== previous.projectId
       || state.projectName !== previous.projectName
+      || state.projectTitleSource !== previous.projectTitleSource
+      || state.projectTitleLocked !== previous.projectTitleLocked
       || state.readOnly !== previous.readOnly
       || state.switchingProject !== previous.switchingProject
     ) listener();
@@ -179,6 +220,8 @@ export const sidebarBridge = {
   subscribe: subscribeSidebarProjects,
   createProject: createSidebarCanvas,
   renameProject: renameSidebarCanvas,
+  unlockProjectTitle: unlockSidebarCanvasTitle,
+  regenerateProjectTitle: regenerateSidebarCanvasTitle,
   archiveProject: archiveSidebarCanvas,
   deleteProject: deleteSidebarCanvas,
   sessionAssociations: readSidebarSessionAssociations,

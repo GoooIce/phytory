@@ -38,19 +38,40 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
     [syntheticNode, storeReadOnly, presentation, switchingProject, projectId],
   );
   const canMutate = capabilities.canMutateNode;
+  const region = data.phytoryRegion;
+  const isTruthProjectedRegion = Boolean(region || data.phytoryRegionId);
+  const canInlineEditTitle = capabilities.canEditFrameTitle && !isTruthProjectedRegion;
 
   useEffect(() => {
     if (!editing) setDraft(data.question);
   }, [data.question, editing]);
 
+  useEffect(() => {
+    if (!canInlineEditTitle && editing) {
+      setEditing(false);
+    }
+  }, [canInlineEditTitle, editing]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onStartRename = (event: Event) => {
+      const detail = (event as CustomEvent<{ nodeId?: string }>).detail;
+      if (detail?.nodeId === id && tier === 'work' && canInlineEditTitle) {
+        setDraft(data.question);
+        setEditing(true);
+      }
+    };
+    window.addEventListener('wb-start-node-rename', onStartRename);
+    return () => window.removeEventListener('wb-start-node-rename', onStartRename);
+  }, [id, tier, canInlineEditTitle, data.question]);
+
   const commit = () => {
     setEditing(false);
-    if (!canMutate) return;
+    if (!canInlineEditTitle) return;
     if (draft !== data.question) updateNodeData(id, { question: draft }, true);
   };
 
-  const isEditingTitle = editing && tier === 'work' && canMutate;
-  const region = data.phytoryRegion;
+  const isEditingTitle = editing && tier === 'work' && canInlineEditTitle;
   const regionLabel = region
     ? (region.kind === 'effort'
       ? '探索地图'
@@ -128,17 +149,27 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
           />
         ) : (
           <span
-            className="wb-frame-title"
+            className={`wb-frame-title${canInlineEditTitle && tier === 'work' ? ' is-editable' : ''}${isTruthProjectedRegion ? ' is-truth-projected' : ''}`}
             data-frame-title=""
+            data-frame-title-editable={canInlineEditTitle && tier === 'work' ? 'true' : 'false'}
             onDoubleClick={(event) => {
               event.stopPropagation();
-              if (tier === 'work' && canMutate) {
+              if (tier === 'work' && canInlineEditTitle) {
                 setEditing(true);
+              } else if (tier === 'work' && isTruthProjectedRegion) {
+                const state = useWorkbench.getState();
+                state.select(id);
+                state.notify('info', '工作项区域标题由本地真源驱动，请在右侧抽屉中编辑回写真源。');
+                window.dispatchEvent(new CustomEvent('wb-open-drawer', { detail: { nodeId: id, tab: 'content' } }));
               } else {
                 useWorkbench.getState().focusNode(id);
               }
             }}
-            title={tier === 'work' && canMutate ? '双击编辑区域名' : '双击适配该区域视野'}
+            title={tier === 'work'
+              ? (isTruthProjectedRegion
+                ? '工作项区域标题由本地真源驱动，请在右侧抽屉编辑回写'
+                : (canInlineEditTitle ? '双击编辑区域名' : '双击适配该区域视野'))
+              : '双击适配该区域视野'}
           >
             <Icon name="frame" size={14} className="wb-frame-icon" />
             {regionLabel ? <span className={`wb-frame-region-badge wb-frame-region-badge--${region?.kind}`}>{regionLabel}</span> : null}

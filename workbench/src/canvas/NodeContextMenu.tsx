@@ -14,6 +14,8 @@ import {
 } from '../lib/canvas-draft-store.ts';
 import { openDshSession, type DshPresetOption, type HostModelCatalog } from '../lib/host-bridge.ts';
 import { resolveNodeActionCapabilities, resolveNodeSessionId } from '../lib/node-action-policy.ts';
+import { nodeDisplayTitle } from '../lib/model.ts';
+import { resolveThoughtNodeSemanticTitle } from '../lib/title-actions.ts';
 import {
   getAvailableDshModelCatalog,
   getFallbackDshPresets,
@@ -51,6 +53,9 @@ export function NodeContextMenu({
   const firstRef = useRef<HTMLButtonElement>(null);
   const [position, setPosition] = useState({ left: 0, top: 0 });
   const [overridePickerOpen, setOverridePickerOpen] = useState(false);
+  const [titleEditorMode, setTitleEditorMode] = useState<'thought' | 'alias' | 'frame' | null>(null);
+  const [titleDraft, setTitleDraft] = useState('');
+  const titleComposingRef = useRef(false);
   const readOnly = useWorkbench((state) => state.readOnly);
   const presentation = useWorkbench((state) => state.presentation);
   const switchingProject = useWorkbench((state) => state.switchingProject);
@@ -61,6 +66,11 @@ export function NodeContextMenu({
   const agentReasoningEffort = useWorkbench((state) => state.agentReasoningEffort);
   const locale = useWorkbench((state) => state.locale);
   const updateNodeData = useWorkbench((state) => state.updateNodeData);
+  const setNodeDisplayTitle = useWorkbench((state) => state.setNodeDisplayTitle);
+  const setNodeTitleLocked = useWorkbench((state) => state.setNodeTitleLocked);
+  const regenerateNodeTitle = useWorkbench((state) => state.regenerateNodeTitle);
+  const suggestFrameTitle = useWorkbench((state) => state.suggestFrameTitle);
+  const notify = useWorkbench((state) => state.notify);
   const domainExtensions = useDomainExtensions();
   const [presets, setPresets] = useState<DshPresetOption[]>(() => getFallbackDshPresets(locale));
   const [catalog, setCatalog] = useState<HostModelCatalog>({ models: [], defaultSelection: null });
@@ -72,6 +82,11 @@ export function NodeContextMenu({
     ? undefined
     : nodes.find((candidate) => candidate.id === menu.nodeId);
   const nodeId = node?.id ?? null;
+
+  useEffect(() => {
+    setTitleEditorMode(null);
+    setTitleDraft('');
+  }, [nodeId]);
 
   useEffect(() => {
     setOverridePickerOpen(false);
@@ -146,7 +161,14 @@ export function NodeContextMenu({
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
+      if (titleEditorMode !== null) {
+        setTitleEditorMode(null);
+        return;
+      }
       closeWithFocus();
+      return;
+    }
+    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) {
       return;
     }
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return;
@@ -173,6 +195,36 @@ export function NodeContextMenu({
   });
 
   const canOverrideChannel = capabilities.canOverrideExecutionChannel;
+  const existingDisplayTitle = nodeDisplayTitle(node.data);
+  const thoughtResolvedTitle = capabilities.canEditThoughtTitle
+    ? resolveThoughtNodeSemanticTitle(node.data)
+    : null;
+
+  const commitTitlePanel = () => {
+    const trimmed = titleDraft.trim();
+    if (titleEditorMode === 'thought') {
+      if (trimmed === '') {
+        setNodeDisplayTitle(node.id, null, { record: true });
+        notify('info', '已恢复节点默认占位标题并解锁自动命名');
+      } else {
+        setNodeDisplayTitle(node.id, trimmed, { source: 'user', locked: true, record: true });
+      }
+    } else if (titleEditorMode === 'alias') {
+      if (trimmed === '') {
+        setNodeDisplayTitle(node.id, null, { record: true });
+        notify('info', '已清除节点显示别名');
+      } else {
+        setNodeDisplayTitle(node.id, trimmed, { source: 'user', locked: true, record: true });
+      }
+    } else if (titleEditorMode === 'frame') {
+      if (trimmed !== node.data.question) {
+        updateNodeData(node.id, { question: trimmed }, true);
+      }
+    }
+    setTitleEditorMode(null);
+    closeMenu();
+    focusCard(node.id);
+  };
   const resolvedOverrideModel = resolveModelCatalogEntry(overrideModelDraft, catalog);
   const reconciledOverrideEffort = reconcileReasoningEffort(overrideEffortDraft, resolvedOverrideModel);
   const localizedOverrideEfforts = resolvedOverrideModel.efforts.map((effort) =>
@@ -248,6 +300,263 @@ export function NodeContextMenu({
         >
           <Icon name="layers" /><span>显式升格为工作项…</span>
         </button>
+      ) : null}
+      {capabilities.canEditThoughtTitle ? (
+        <>
+          <button
+            type="button"
+            role="menuitem"
+            className="wb-menu-item"
+            data-workbench-menu-rename-title=""
+            onClick={(event) => {
+              event.stopPropagation();
+              setOverridePickerOpen(false);
+              setTitleDraft(existingDisplayTitle ?? thoughtResolvedTitle?.title ?? '');
+              setTitleEditorMode((prev) => (prev === 'thought' ? null : 'thought'));
+            }}
+          >
+            <Icon name="edit" /><span>重命名标题</span>
+          </button>
+          {titleEditorMode === 'thought' ? (
+            <div
+              className="wb-menu-sub wb-menu-title-panel"
+              data-node-title-menu-panel=""
+              onClick={(event) => event.stopPropagation()}
+            >
+              <input
+                type="text"
+                className="wb-menu-title-input"
+                data-node-title-menu-input=""
+                aria-label="编辑节点语义标题"
+                placeholder={thoughtResolvedTitle?.fallbackTitle ?? '短词：说明'}
+                autoFocus
+                value={titleDraft}
+                onChange={(event) => setTitleDraft(event.currentTarget.value)}
+                onCompositionStart={() => { titleComposingRef.current = true; }}
+                onCompositionEnd={() => { titleComposingRef.current = false; }}
+                onKeyDown={(event) => {
+                  event.stopPropagation();
+                  if (event.nativeEvent.isComposing || titleComposingRef.current || event.nativeEvent.keyCode === 229) return;
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    commitTitlePanel();
+                  } else if (event.key === 'Escape') {
+                    event.preventDefault();
+                    setTitleEditorMode(null);
+                  }
+                }}
+              />
+              <div className="wb-menu-title-hint">留空保存可恢复默认占位并解锁</div>
+              <div className="wb-menu-title-actions">
+                <button
+                  type="button"
+                  className="wb-toolbar-btn wb-toolbar-btn--primary wb-menu-override-btn"
+                  data-node-title-menu-save=""
+                  onClick={commitTitlePanel}
+                >
+                  保存标题
+                </button>
+                <button
+                  type="button"
+                  className="wb-toolbar-btn wb-menu-override-btn"
+                  data-node-title-menu-reset=""
+                  onClick={run(() => {
+                    setNodeDisplayTitle(node.id, null, { record: true });
+                    notify('info', '已恢复节点默认占位标题并解锁自动命名');
+                  })}
+                >
+                  恢复默认
+                </button>
+              </div>
+            </div>
+          ) : null}
+          {capabilities.canRegenerateNodeTitle ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="wb-menu-item"
+              data-workbench-menu-regenerate-title=""
+              onClick={run(() => {
+                void regenerateNodeTitle(node.id);
+              })}
+            >
+              <Icon name="refresh" /><span>重新生成标题</span>
+            </button>
+          ) : null}
+          {capabilities.canUnlockNodeTitle ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="wb-menu-item"
+              data-workbench-menu-unlock-title=""
+              onClick={run(() => {
+                setNodeTitleLocked(node.id, false);
+                notify('info', '已解锁节点自动命名');
+              })}
+            >
+              <Icon name="unlock" /><span>解锁自动命名</span>
+            </button>
+          ) : null}
+        </>
+      ) : null}
+      {capabilities.canEditDisplayAlias ? (
+        <>
+          <button
+            type="button"
+            role="menuitem"
+            className="wb-menu-item"
+            data-workbench-menu-edit-alias=""
+            onClick={(event) => {
+              event.stopPropagation();
+              setOverridePickerOpen(false);
+              setTitleDraft(existingDisplayTitle ?? '');
+              setTitleEditorMode((prev) => (prev === 'alias' ? null : 'alias'));
+            }}
+          >
+            <Icon name="edit" /><span>{existingDisplayTitle ? '修改显示别名' : '设置显示别名'}</span>
+          </button>
+          {titleEditorMode === 'alias' ? (
+            <div
+              className="wb-menu-sub wb-menu-title-panel"
+              data-node-alias-menu-panel=""
+              onClick={(event) => event.stopPropagation()}
+            >
+              <input
+                type="text"
+                className="wb-menu-title-input"
+                data-node-alias-menu-input=""
+                aria-label="编辑节点显示别名"
+                placeholder="输入当前画布显示别名…"
+                autoFocus
+                value={titleDraft}
+                onChange={(event) => setTitleDraft(event.currentTarget.value)}
+                onCompositionStart={() => { titleComposingRef.current = true; }}
+                onCompositionEnd={() => { titleComposingRef.current = false; }}
+                onKeyDown={(event) => {
+                  event.stopPropagation();
+                  if (event.nativeEvent.isComposing || titleComposingRef.current || event.nativeEvent.keyCode === 229) return;
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    commitTitlePanel();
+                  } else if (event.key === 'Escape') {
+                    event.preventDefault();
+                    setTitleEditorMode(null);
+                  }
+                }}
+              />
+              <div className="wb-menu-title-hint">仅作用于当前画布显示，不修改磁盘文件或原件</div>
+              <div className="wb-menu-title-actions">
+                <button
+                  type="button"
+                  className="wb-toolbar-btn wb-toolbar-btn--primary wb-menu-override-btn"
+                  data-node-alias-menu-save=""
+                  onClick={commitTitlePanel}
+                >
+                  保存别名
+                </button>
+                {existingDisplayTitle ? (
+                  <button
+                    type="button"
+                    className="wb-toolbar-btn wb-menu-override-btn"
+                    data-node-alias-menu-clear=""
+                    onClick={run(() => {
+                      setNodeDisplayTitle(node.id, null, { record: true });
+                      notify('info', '已清除节点显示别名');
+                    })}
+                  >
+                    清除别名
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+          {existingDisplayTitle ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="wb-menu-item"
+              data-workbench-menu-clear-alias=""
+              onClick={run(() => {
+                setNodeDisplayTitle(node.id, null, { record: true });
+                notify('info', '已清除节点显示别名');
+              })}
+            >
+              <Icon name="close" /><span>清除显示别名</span>
+            </button>
+          ) : null}
+        </>
+      ) : null}
+      {capabilities.canEditFrameTitle ? (
+        <>
+          <button
+            type="button"
+            role="menuitem"
+            className="wb-menu-item"
+            data-workbench-menu-rename-frame=""
+            onClick={(event) => {
+              event.stopPropagation();
+              setOverridePickerOpen(false);
+              setTitleDraft(node.data.question ?? '');
+              setTitleEditorMode((prev) => (prev === 'frame' ? null : 'frame'));
+            }}
+          >
+            <Icon name="edit" /><span>重命名区域</span>
+          </button>
+          {titleEditorMode === 'frame' ? (
+            <div
+              className="wb-menu-sub wb-menu-title-panel"
+              data-frame-title-menu-panel=""
+              onClick={(event) => event.stopPropagation()}
+            >
+              <input
+                type="text"
+                className="wb-menu-title-input"
+                data-frame-title-menu-input=""
+                aria-label="编辑区域标题"
+                placeholder="输入区域标题…"
+                autoFocus
+                value={titleDraft}
+                onChange={(event) => setTitleDraft(event.currentTarget.value)}
+                onCompositionStart={() => { titleComposingRef.current = true; }}
+                onCompositionEnd={() => { titleComposingRef.current = false; }}
+                onKeyDown={(event) => {
+                  event.stopPropagation();
+                  if (event.nativeEvent.isComposing || titleComposingRef.current || event.nativeEvent.keyCode === 229) return;
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    commitTitlePanel();
+                  } else if (event.key === 'Escape') {
+                    event.preventDefault();
+                    setTitleEditorMode(null);
+                  }
+                }}
+              />
+              <div className="wb-menu-title-actions">
+                <button
+                  type="button"
+                  className="wb-toolbar-btn wb-toolbar-btn--primary wb-menu-override-btn"
+                  data-frame-title-menu-save=""
+                  onClick={commitTitlePanel}
+                >
+                  保存区域名
+                </button>
+              </div>
+            </div>
+          ) : null}
+          {capabilities.canSuggestFrameTitle ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="wb-menu-item"
+              data-workbench-menu-suggest-frame-title=""
+              onClick={run(() => {
+                void suggestFrameTitle(node.id);
+              })}
+            >
+              <Icon name="spark" /><span>建议区域标题</span>
+            </button>
+          ) : null}
+        </>
       ) : null}
       {onOpenDrawer && capabilities.canOpenComposedViewDrawer ? (() => {
         const view = savedCanvasView(node.data.canvasResearchView);
