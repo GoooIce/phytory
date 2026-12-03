@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { runInNewContext } from 'node:vm';
 import { DESKTOP_PRELOAD_CHANNELS } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import { buildDesktopMenuTemplate } from '../src/menu.mjs';
+import { loadPreloadBridge } from './test-helpers.mjs';
 
 test('desktop file menu on Windows and Linux has no leading separator', () => {
   for (const platform of ['win32', 'linux']) {
@@ -17,26 +16,13 @@ test('desktop file menu on Windows and Linux has no leading separator', () => {
 });
 
 test('preload release bridge stays idle until requested and exposes immutable local metadata', async () => {
-  const source = await readFile(new URL('../src/preload.cjs', import.meta.url), 'utf8');
-  const calls = [];
-  let bridge;
-  runInNewContext(source, {
-    require(name) {
-      assert.equal(name, 'electron');
-      return {
-        contextBridge: { exposeInMainWorld(name, api) {
-          assert.equal(name, 'phytoryDesktop');
-          bridge = api;
-        } },
-        ipcRenderer: { async invoke(channel, ...args) {
-          calls.push({ channel, args });
-          if (channel === DESKTOP_PRELOAD_CHANNELS.RELEASE_INFO) {
-            return { currentVersion: '0.2.0-beta.1', releasesUrl: 'https://github.com/GoooIce/phytory/releases' };
-          }
-          assert.equal(channel, DESKTOP_PRELOAD_CHANNELS.RELEASE_OPEN_PAGE);
-          return true;
-        } },
-      };
+  const { bridge, calls } = await loadPreloadBridge({
+    invoke: async (channel) => {
+      if (channel === DESKTOP_PRELOAD_CHANNELS.RELEASE_INFO) {
+        return { currentVersion: '0.2.0-beta.1', releasesUrl: 'https://github.com/GoooIce/phytory/releases' };
+      }
+      assert.equal(channel, DESKTOP_PRELOAD_CHANNELS.RELEASE_OPEN_PAGE);
+      return true;
     },
   });
   assert.deepEqual(calls, []);

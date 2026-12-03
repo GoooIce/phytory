@@ -14,7 +14,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createDomainPackController } from '../apps/desktop/src/domain-packs/index.mjs';
+import { createDomainPackController } from '../apps/desktop/src/domain-packs/controller.mjs';
 import { CredentialVault } from '../apps/desktop/src/credential-vault.mjs';
 import { DesktopHostSupervisor } from '../apps/desktop/src/host-supervisor.mjs';
 import { resolveDesktopPaths } from '../apps/desktop/src/paths.mjs';

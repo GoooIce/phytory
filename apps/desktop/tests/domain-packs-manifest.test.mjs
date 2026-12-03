@@ -2,30 +2,22 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import {
-  buildIntegrityManifest,
   detectSymbolCollisions,
   summarizePackCapabilities,
   validateAndVerifyPackEntries,
 } from '../src/domain-packs/manifest-validator.mjs';
+import { buildDomainPackEntries } from './test-helpers.mjs';
 
 function sha256(buf) {
   return createHash('sha256').update(buf).digest('hex');
 }
 
 function makePackEntries(manifestObj, extraFiles = {}) {
-  const rawFiles = {
-    'manifest.json': Buffer.from(`${JSON.stringify(manifestObj, null, 2)}\n`, 'utf8'),
-    'dsh/plugin.mjs': Buffer.from('export const name = "demo";\nexport function apply() {}\n', 'utf8'),
-    'panel/index.html': Buffer.from('<!doctype html><html><body>demo</body></html>', 'utf8'),
-    ...extraFiles,
-  };
-  const integrity = buildIntegrityManifest(
-    Object.entries(rawFiles).map(([path, content]) => ({ path, content })),
-  );
-  return [
-    ...Object.entries(rawFiles).map(([path, content]) => ({ path, content })),
-    { path: 'integrity.sha256', content: Buffer.from(integrity, 'utf8') },
-  ];
+  return buildDomainPackEntries(manifestObj, {
+    extraFiles,
+    includeDefaultPlugin: true,
+    includeDefaultPanel: true,
+  });
 }
 
 const VALID_MANIFEST = {

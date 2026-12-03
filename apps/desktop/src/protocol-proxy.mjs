@@ -86,8 +86,8 @@ export function privilegedSchemeSpec() {
   ];
 }
 
-export async function authenticateHostSession(authenticatedUrl) {
-  const response = await fetch(authenticatedUrl, { redirect: 'manual' });
+export async function authenticateHostSession(authenticatedUrl, { fetchFn = globalThis.fetch } = {}) {
+  const response = await fetchFn(authenticatedUrl, { redirect: 'manual' });
   const cookieHeader = response.headers.get('set-cookie');
   await response.body?.cancel();
   if (response.status !== 303 || !cookieHeader) {
@@ -142,7 +142,7 @@ export async function forwardToLoopbackHost(
   request,
   hostBaseUrl,
   hostCookie,
-  { workbenchDevOrigin = null } = {},
+  { workbenchDevOrigin = null, fetchFn = globalThis.fetch } = {},
 ) {
   const source = new URL(request.url);
   const origin = request.headers.get('origin');
@@ -160,7 +160,7 @@ export async function forwardToLoopbackHost(
   headers.set('origin', target.origin);
   headers.set('cookie', hostCookie);
 
-  const response = await fetch(target, {
+  const response = await fetchFn(target, {
     method: request.method,
     headers,
     body: request.method === 'GET' || request.method === 'HEAD' ? undefined : request.body,
@@ -196,6 +196,7 @@ export function createDesktopProtocolHandler({
   getHostSession, // () => { baseUrl, cookie } | null
   resolveDomainPackAsset = null, // async (packId, relPath) => { body, mimeType } | null
   workbenchDevOrigin = null,
+  fetchFn = globalThis.fetch,
 }) {
   const validatedDevOrigin = normalizeLoopbackDevOrigin(workbenchDevOrigin);
   return async function handleProtocolRequest(request) {
@@ -240,6 +241,7 @@ export function createDesktopProtocolHandler({
       }
       return forwardToLoopbackHost(request, session.baseUrl, session.cookie, {
         workbenchDevOrigin: validatedDevOrigin,
+        fetchFn,
       });
     }
 

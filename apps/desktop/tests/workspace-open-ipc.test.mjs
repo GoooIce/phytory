@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { runInNewContext } from 'node:vm';
 import { DESKTOP_PRELOAD_CHANNELS } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import { registerWorkspaceOpenIpcHandler } from '../src/workspace-open-ipc.mjs';
+import { loadPreloadBridge } from './test-helpers.mjs';
 
 test('desktop workspace openPath IPC enforces workspace root scoping, realpath containment, and parent-symlink checks', async () => {
   const base = await mkdtemp(join(tmpdir(), 'phytory-desktop-open-'));
@@ -241,34 +241,21 @@ test('desktop WORKSPACE_RESOLVE_DROPPED_PATH IPC classifies in-workspace files/d
 });
 
 test('preload workspace.resolveDroppedPath uses webUtils.getPathForFile and delegates to scoped Main IPC', async () => {
-  const source = await readFile(new URL('../src/preload.cjs', import.meta.url), 'utf8');
-  const calls = [];
-  let bridge;
   const fakeFile = { name: 'counts.csv' };
-
-  runInNewContext(source, {
-    require(name) {
-      assert.equal(name, 'electron');
-      return {
-        contextBridge: {
-          exposeInMainWorld(_name, api) {
-            bridge = api;
-          },
-        },
-        webUtils: {
-          getPathForFile(file) {
-            assert.equal(file, fakeFile);
-            return '/tmp/ws/data/counts.csv';
-          },
-        },
-        ipcRenderer: {
-          async invoke(channel, payload) {
-            calls.push({ channel, payload });
-            return { ok: true, insideWorkspace: true, relativePath: 'data/counts.csv', kind: 'file', size: 12 };
-          },
-        },
-      };
+  const { bridge, calls } = await loadPreloadBridge({
+    webUtils: {
+      getPathForFile(file) {
+        assert.equal(file, fakeFile);
+        return '/tmp/ws/data/counts.csv';
+      },
     },
+    invoke: async () => ({
+      ok: true,
+      insideWorkspace: true,
+      relativePath: 'data/counts.csv',
+      kind: 'file',
+      size: 12,
+    }),
   });
 
   assert.equal(typeof bridge.workspace.resolveDroppedPath, 'function');
@@ -276,7 +263,7 @@ test('preload workspace.resolveDroppedPath uses webUtils.getPathForFile and dele
   assert.deepEqual(res, { ok: true, insideWorkspace: true, relativePath: 'data/counts.csv', kind: 'file', size: 12 });
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{
     channel: DESKTOP_PRELOAD_CHANNELS.WORKSPACE_RESOLVE_DROPPED_PATH,
-    payload: { targetPath: '/tmp/ws/data/counts.csv', workspaceId: 'ws-a' },
+    args: [{ targetPath: '/tmp/ws/data/counts.csv', workspaceId: 'ws-a' }],
   }]);
 
   // Non-file input degrades cleanly without invoking IPC

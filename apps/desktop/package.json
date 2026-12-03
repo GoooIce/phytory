@@ -7,7 +7,8 @@
   "description": "First-party Electron desktop shell and process supervisor for Phytory.",
   "main": "src/main.mjs",
   "scripts": {
-    "test": "node --test --test-concurrency=4 --test-timeout=30000 tests/*.test.mjs",
+    "test": "node --test --test-timeout=30000 tests/*.test.mjs",
+    "test:live": "node --test --test-timeout=60000 tests/live/*.test.mjs",
     "dev": "node ../../scripts/dev_desktop.mjs",
     "start": "electron ."
   },

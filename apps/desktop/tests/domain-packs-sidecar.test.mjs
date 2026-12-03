@@ -1,44 +1,27 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import test from 'node:test';
+import { createDomainPackController } from '../src/domain-packs/controller.mjs';
+import { createSidecarSupervisor } from '../src/domain-packs/sidecar-supervisor.mjs';
 import {
-  buildIntegrityManifest,
-  createDomainPackController,
-  createSidecarSupervisor,
   createWindowsJobObject,
-  createZipArchive,
   JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-} from '../src/domain-packs/index.mjs';
-import { resolveManagedPythonRuntime } from '../src/python-runtime.mjs';
+} from '../src/domain-packs/win-job-object.mjs';
+import {
+  buildDomainPackArchive,
+  createFakeChildProcess,
+  makeTestPackDirs,
+} from './test-helpers.mjs';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const APP_ROOT = resolve(__dirname, '..');
-const REPO_ROOT = resolve(APP_ROOT, '..', '..');
-
-const pythonRuntime = resolveManagedPythonRuntime({
-  repoRoot: REPO_ROOT,
-  allowDevFallback: true,
+const FAKE_PYTHON_RUNTIME = Object.freeze({
+  mode: 'dev-venv',
+  pythonMinor: '3.13',
+  pythonVersion: '3.13.1',
+  executable: '/fake/python3',
+  flags: ['-s', '-B', '-E'],
 });
-
-function buildPackArchive(manifestObj, extraFiles = {}) {
-  const rawFiles = {
-    'manifest.json': Buffer.from(`${JSON.stringify(manifestObj, null, 2)}\n`, 'utf8'),
-    'dsh/plugin.mjs': Buffer.from('export const name = "sidecar-pack";\nexport function apply() {}\n', 'utf8'),
-    ...extraFiles,
-  };
-  const integrity = buildIntegrityManifest(
-    Object.entries(rawFiles).map(([path, content]) => ({ path, content })),
-  );
-  return createZipArchive([
-    ...Object.entries(rawFiles).map(([path, content]) => ({ path, content })),
-    { path: 'integrity.sha256', content: Buffer.from(integrity, 'utf8') },
-  ]);
-}
 
 test('win-job-object enforces JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE on win32 and degrades cleanly on darwin', async () => {
   const macJob = createWindowsJobObject({ platform: 'darwin' });
@@ -68,24 +51,15 @@ test('win-job-object enforces JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE on win32 and de
   await winJob.close();
 });
 
-test('real FastAPI sidecar starts on dynamic 127.0.0.1 port, notifies hostSupervisor, and skips launch when data_missing', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'd6-sidecar-live-'));
+test('sidecar supervisor skips launch when data_missing and starts on allocated port once dataset is bound', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'd6-sidecar-unit-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const dirs = {
-    packagesDir: join(root, 'packages'),
-    cacheDir: join(root, 'cache'),
-    dataDir: join(root, 'data'),
-    logsDir: join(root, 'logs'),
-  };
-
-  const sidecarPy = await import('node:fs/promises').then((fs) =>
-    fs.readFile(join(REPO_ROOT, 'fixtures', 'smoke-fixture-pack', 'sidecar', 'app.py'), 'utf8'),
-  );
+  const dirs = makeTestPackDirs(root);
 
   const packPath = join(root, 'smoke.phytorypack');
   await writeFile(
     packPath,
-    buildPackArchive(
+    buildDomainPackArchive(
       {
         packId: 'smoke-fixture-pack',
         name: 'Smoke Fixture Pack',
@@ -93,10 +67,10 @@ test('real FastAPI sidecar starts on dynamic 127.0.0.1 port, notifies hostSuperv
         compatibleHostContract: '^1.0.0',
         pythonMinor: '3.13',
         dshPlugin: { entry: 'dsh/plugin.mjs', tools: ['smoke_echo'] },
-        sidecar: { entry: 'sidecar/app.py', healthPath: '/health', startupTimeoutMs: 10000 },
+        sidecar: { entry: 'sidecar/app.py', healthPath: '/health', startupTimeoutMs: 200 },
         dataRequirements: [{ id: 'demo-data', required: true, requiredFiles: ['ready.txt'] }],
       },
-      { 'sidecar/app.py': Buffer.from(sidecarPy, 'utf8') },
+      { extraFiles: { 'sidecar/app.py': 'print("fake")\n' } },
     ),
   );
 
@@ -108,21 +82,45 @@ test('real FastAPI sidecar starts on dynamic 127.0.0.1 port, notifies hostSuperv
     },
   };
 
-  const supervisor = createSidecarSupervisor();
+  const spawned = [];
+  const children = [];
+  let healthCalls = 0;
+  let jobClosed = 0;
+  const supervisor = createSidecarSupervisor({
+    healthPollIntervalMs: 5,
+    shutdownTimeoutMs: 30,
+    jobObject: { supported: false, assignProcess: async () => {}, close: async () => { jobClosed += 1; } },
+    allocatePortFn: async (preferred) => preferred || 45123,
+    spawnPythonFn: (opts) => {
+      spawned.push(opts);
+      const child = createFakeChildProcess({ pid: 7000 + spawned.length });
+      children.push(child);
+      return child;
+    },
+    fetchFn: async (url) => {
+      healthCalls += 1;
+      assert.equal(url, 'http://127.0.0.1:45123/health');
+      // Return 503 on first poll, 200 on second to verify polling loop
+      return new Response(JSON.stringify({ status: healthCalls > 1 ? 'ok' : 'starting' }), {
+        status: healthCalls > 1 ? 200 : 503,
+      });
+    },
+  });
   t.after(() => supervisor.stopAll());
-  const ctrl = createDomainPackController({ dirs, sidecarSupervisor: supervisor });
 
+  const ctrl = createDomainPackController({ dirs, sidecarSupervisor: supervisor });
   await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
   await ctrl.importArchive({ archivePath: packPath, confirmed: true });
 
-  // 1. data_missing skips sidecar launch
+  // 1. data_missing skips sidecar launch without spawning Python
   const bootMissing = await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
   assert.equal(bootMissing.packs[0].status, 'data_missing');
-  const startMissing = await ctrl.startSidecars({ pythonRuntime, hostSupervisor: fakeHostSupervisor });
+  const startMissing = await ctrl.startSidecars({ pythonRuntime: FAKE_PYTHON_RUNTIME, hostSupervisor: fakeHostSupervisor });
   assert.deepEqual(startMissing.started, []);
   assert.ok(startMissing.skipped.includes('smoke-fixture-pack'));
+  assert.equal(spawned.length, 0);
 
-  // 2. Bind dataset -> real FastAPI sidecar starts and passes /health
+  // 2. Bind dataset -> sidecar spawns, polls /health, and publishes ready endpoint
   const dsDir = join(root, 'ds');
   await mkdir(dsDir, { recursive: true });
   await writeFile(join(dsDir, 'ready.txt'), 'ok');
@@ -130,220 +128,186 @@ test('real FastAPI sidecar starts on dynamic 127.0.0.1 port, notifies hostSuperv
 
   const bootReady = await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
   assert.equal(bootReady.packs[0].status, 'ready');
-  const startRes = await ctrl.startSidecars({ pythonRuntime, hostSupervisor: fakeHostSupervisor });
+  const startRes = await ctrl.startSidecars({ pythonRuntime: FAKE_PYTHON_RUNTIME, hostSupervisor: fakeHostSupervisor });
   assert.deepEqual(startRes.started, ['smoke-fixture-pack']);
+  assert.equal(spawned.length, 1);
+  assert.equal(spawned[0].extraEnv.PHYTORY_PACK_ID, 'smoke-fixture-pack');
+  assert.equal(healthCalls, 2);
 
-  const readyUpdate = updates.find((u) => u.packId === 'smoke-fixture-pack' && u.status === 'ready');
-  assert.ok(readyUpdate?.baseUrl?.startsWith('http://127.0.0.1:'));
+  assert.deepEqual(updates, [
+    { packId: 'smoke-fixture-pack', baseUrl: 'http://127.0.0.1:45123', status: 'ready' },
+  ]);
+  assert.equal(supervisor.getStatus('smoke-fixture-pack'), 'ready');
+  assert.equal(supervisor.getEndpoint('smoke-fixture-pack')?.pid, 7001);
 
-  const healthRes = await fetch(`${readyUpdate.baseUrl}/health`);
-  assert.equal(healthRes.status, 200);
-  const healthJson = await healthRes.json();
-  assert.equal(healthJson.status, 'ok');
-  assert.equal(healthJson.pack, 'smoke-fixture-pack');
-
+  const closedBeforeStop = jobClosed;
   await ctrl.stopAllSidecars();
-  assert.ok(updates.some((u) => u.packId === 'smoke-fixture-pack' && u.status === 'stopped' && u.baseUrl === null));
+  assert.equal(children[0].stdin.ended, true);
+  assert.deepEqual(children[0].signals, ['SIGTERM']);
+  assert.equal(jobClosed, closedBeforeStop + 1);
+  assert.deepEqual(updates[1], { packId: 'smoke-fixture-pack', baseUrl: null, status: 'stopped' });
 });
 
-test('sidecar circuit breaker opens after 3 restarts within 60s without blocking canvas', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'd6-circuit-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const packDir = join(root, 'crash-pack');
-  await mkdir(join(packDir, 'sidecar'), { recursive: true });
-  await writeFile(
-    join(packDir, 'sidecar', 'crash.py'),
-    'import sys\nsys.exit(1)\n',
-    'utf8',
-  );
-
+test('sidecar restarts with exponential backoff, prefers previous port, and trips 3-crash circuit breaker in-memory', async (t) => {
   const updates = [];
+  const statusEvents = [];
+  const circuitEvents = [];
+  const portRequests = [];
+  const spawnTimes = [];
+
+  const supervisor = createSidecarSupervisor({
+    maxRestarts: 3,
+    windowMs: 60_000,
+    baseBackoffMs: 10,
+    healthPollIntervalMs: 5,
+    shutdownTimeoutMs: 25,
+    jobObject: { supported: false, assignProcess: async () => {}, close: async () => {} },
+    allocatePortFn: async (preferred) => {
+      portRequests.push(preferred);
+      return preferred || 46001;
+    },
+    spawnPythonFn: () => {
+      spawnTimes.push(Date.now());
+      const child = createFakeChildProcess({ pid: 8000 + spawnTimes.length });
+      // Crash immediately on spawn before /health succeeds
+      queueMicrotask(() => child.emitExit(1, null));
+      return child;
+    },
+    fetchFn: async () => {
+      throw new Error('connection refused');
+    },
+  });
+  t.after(() => supervisor.stopAll());
+
+  supervisor.on('status-changed', (ev) => statusEvents.push(ev));
+  supervisor.on('circuit-open', (ev) => circuitEvents.push(ev));
+
   const fakeHostSupervisor = {
     async updateSidecarEndpoint(payload) {
       updates.push(payload);
       return { ok: true };
     },
   };
-
-  const supervisor = createSidecarSupervisor({
-    maxRestarts: 3,
-    windowMs: 60_000,
-    baseBackoffMs: 20,
-    healthPollIntervalMs: 15,
-  });
-  t.after(() => supervisor.stopAll());
 
   const startRes = await supervisor.startAll({
     specs: [
       {
         packId: 'crash-pack',
-        versionDir: packDir,
-        sidecar: { entry: 'sidecar/crash.py', healthPath: '/health', startupTimeoutMs: 200 },
+        versionDir: '/fake/crash-pack',
+        sidecar: { entry: 'sidecar/crash.py', healthPath: '/health', startupTimeoutMs: 80 },
       },
     ],
-    pythonRuntime,
+    pythonRuntime: FAKE_PYTHON_RUNTIME,
     hostSupervisor: fakeHostSupervisor,
   });
 
-  assert.equal(startRes.started.length, 0);
-  assert.ok(startRes.failed.includes('crash-pack'));
+  assert.deepEqual(startRes.started, []);
+  assert.deepEqual(startRes.failed, ['crash-pack']);
 
-  // Wait briefly for 3 restart attempts to exhaust and trip circuit_open
-  const deadline = Date.now() + 5000;
+  const deadline = Date.now() + 1000;
   while (Date.now() < deadline && supervisor.getStatus('crash-pack') !== 'circuit_open') {
-    await new Promise((r) => setTimeout(r, 30));
+    await new Promise((r) => setTimeout(r, 10));
   }
+
   assert.equal(supervisor.getStatus('crash-pack'), 'circuit_open');
+  // Initial launch + 3 restarts = 4 total attempts; retries prefer previous port 46001
+  assert.equal(spawnTimes.length, 4);
+  assert.deepEqual(portRequests, [0, 46001, 46001, 46001]);
+  // Exponential backoff delays: 10ms, 20ms, 40ms -> 3rd retry gap >= 2nd retry gap
+  assert.ok(spawnTimes[3] - spawnTimes[2] >= 25, 'expected exponential backoff before 3rd restart');
+  assert.deepEqual(circuitEvents, [{ packId: 'crash-pack', restartsInWindow: 3 }]);
   assert.ok(updates.some((u) => u.packId === 'crash-pack' && u.status === 'degraded' && u.baseUrl === null));
+  assert.ok(statusEvents.some((ev) => ev.packId === 'crash-pack' && ev.status === 'circuit_open'));
 });
 
-test('parent SIGKILL triggers sidecar stdin EOF watchdog exit in < 1000ms (zero orphans)', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'd6-sigkill-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-
-  const parentScript = join(root, 'parent.mjs');
-  const pidFile = join(root, 'sidecar.pid');
-  const urlFile = join(root, 'sidecar.url');
-  const sidecarDir = join(REPO_ROOT, 'fixtures', 'smoke-fixture-pack');
-
-  await writeFile(
-    parentScript,
-    `import { writeFileSync } from 'node:fs';
-import { createSidecarSupervisor } from ${JSON.stringify(join(APP_ROOT, 'src', 'domain-packs', 'sidecar-supervisor.mjs'))};
-const sup = createSidecarSupervisor();
-const res = await sup.startAll({
-  specs: [{
-    packId: 'smoke-fixture-pack',
-    versionDir: ${JSON.stringify(sidecarDir)},
-    sidecar: { entry: 'sidecar/app.py', healthPath: '/health', startupTimeoutMs: 10000 },
-  }],
-  pythonRuntime: ${JSON.stringify(pythonRuntime)},
-});
-const info = sup.getEndpoint('smoke-fixture-pack');
-writeFileSync(${JSON.stringify(pidFile)}, String(info.pid));
-writeFileSync(${JSON.stringify(urlFile)}, info.baseUrl);
-process.stdout.write('SIDECAR_READY\\n');
-setInterval(() => {}, 1000);
-`,
-    'utf8',
-  );
-
-  const parent = spawn(process.execPath, [parentScript], {
-    stdio: ['ignore', 'pipe', 'pipe'],
+test('sidecar health check timeout kills unresponsive process and mid-run crash recovers with port reuse', async (t) => {
+  // 1. Health check timeout escalates SIGTERM -> SIGKILL when child ignores SIGTERM
+  const stubbornChild = createFakeChildProcess({
+    pid: 9001,
+    onKill(sig, c) {
+      if (sig === 'SIGKILL') queueMicrotask(() => c.emitExit(null, 'SIGKILL'));
+    },
   });
-  let sidecarPid = null;
-  t.after(() => {
-    try { parent.kill('SIGKILL'); } catch {}
-    if (sidecarPid) {
-      try { process.kill(sidecarPid, 'SIGKILL'); } catch {}
-    }
+  const timeoutSup = createSidecarSupervisor({
+    maxRestarts: 0,
+    healthPollIntervalMs: 5,
+    shutdownTimeoutMs: 25,
+    jobObject: { supported: false, assignProcess: async () => {}, close: async () => {} },
+    allocatePortFn: async () => 47001,
+    spawnPythonFn: () => stubbornChild,
+    fetchFn: async () => new Response('not ready', { status: 503 }),
   });
+  t.after(() => timeoutSup.stopAll());
 
-  await new Promise((resolveReady, rejectReady) => {
-    let out = '';
-    let err = '';
-    const timer = setTimeout(() => rejectReady(new Error(`Parent timed out: ${err}`)), 12_000);
-    parent.stdout.on('data', (d) => {
-      out += d.toString();
-      if (out.includes('SIDECAR_READY')) {
-        clearTimeout(timer);
-        resolveReady();
-      }
-    });
-    parent.stderr.on('data', (d) => { err += d.toString(); });
-    parent.once('exit', (code) => {
-      clearTimeout(timer);
-      rejectReady(new Error(`Parent exited early (${code}): ${err}`));
-    });
+  const timeoutRes = await timeoutSup.startAll({
+    specs: [
+      {
+        packId: 'slow-pack',
+        versionDir: '/fake/slow-pack',
+        sidecar: { module: 'slow.app:app', healthPath: '/health', startupTimeoutMs: 25 },
+      },
+    ],
+    pythonRuntime: FAKE_PYTHON_RUNTIME,
   });
+  assert.deepEqual(timeoutRes.failed, ['slow-pack']);
+  assert.match(timeoutSup.getEndpoint('slow-pack').lastError, /health check timed out/i);
+  assert.deepEqual(stubbornChild.signals, ['SIGTERM', 'SIGKILL']);
 
-  sidecarPid = Number(await import('node:fs/promises').then((fs) => fs.readFile(pidFile, 'utf8')));
-  assert.ok(Number.isInteger(sidecarPid) && sidecarPid > 0);
-
-  const killAt = Date.now();
-  parent.kill('SIGKILL');
-
-  // Verify sidecar dies within 1000ms without parent graceful teardown
-  let alive = true;
-  while (Date.now() - killAt < 1000) {
-    try {
-      process.kill(sidecarPid, 0);
-      await new Promise((r) => setTimeout(r, 20));
-    } catch {
-      alive = false;
-      break;
-    }
-  }
-  assert.equal(alive, false, `Sidecar PID ${sidecarPid} survived >1000ms after parent SIGKILL`);
-});
-
-test('built fixtures/smoke-fixture-pack.phytorypack imports, serves panel, boots live sidecar, and blocks colliding second pack', async (t) => {
-  const builtPackPath = join(REPO_ROOT, 'fixtures', 'smoke-fixture-pack.phytorypack');
-  assert.equal(existsSync(builtPackPath), true, 'Expected built smoke-fixture-pack.phytorypack');
-
-  const root = await mkdtemp(join(tmpdir(), 'd6-built-smoke-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const dirs = {
-    packagesDir: join(root, 'packages'),
-    cacheDir: join(root, 'cache'),
-    dataDir: join(root, 'data'),
-    logsDir: join(root, 'logs'),
-  };
-
+  // 2. Mid-run crash recovers automatically on same port
+  const spawnedChildren = [];
+  const ports = [];
   const updates = [];
-  const fakeHostSupervisor = {
+  const recoverSup = createSidecarSupervisor({
+    maxRestarts: 3,
+    baseBackoffMs: 10,
+    healthPollIntervalMs: 5,
+    shutdownTimeoutMs: 25,
+    jobObject: { supported: false, assignProcess: async () => {}, close: async () => {} },
+    allocatePortFn: async (preferred) => {
+      ports.push(preferred);
+      return preferred || 47002;
+    },
+    spawnPythonFn: () => {
+      const child = createFakeChildProcess({ pid: 9100 + spawnedChildren.length });
+      spawnedChildren.push(child);
+      return child;
+    },
+    fetchFn: async () => new Response('{"status":"ok"}', { status: 200 }),
+  });
+  t.after(() => recoverSup.stopAll());
+
+  const fakeHost = {
     async updateSidecarEndpoint(payload) {
       updates.push(payload);
       return { ok: true };
     },
   };
 
-  const ctrl = createDomainPackController({ dirs });
-  t.after(() => ctrl.stopAllSidecars());
-  await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
+  const started = await recoverSup.startAll({
+    specs: [
+      {
+        packId: 'recover-pack',
+        versionDir: '/fake/recover-pack',
+        sidecar: { module: 'recover.app:app', healthPath: '/health', startupTimeoutMs: 100 },
+      },
+    ],
+    pythonRuntime: FAKE_PYTHON_RUNTIME,
+    hostSupervisor: fakeHost,
+  });
+  assert.deepEqual(started.started, ['recover-pack']);
+  assert.equal(spawnedChildren.length, 1);
 
-  const dry = await ctrl.importArchive({ archivePath: builtPackPath, confirmed: false });
-  assert.equal(dry.ok, true);
-  assert.equal(dry.summary.packId, 'smoke-fixture-pack');
-  assert.equal(dry.summary.fileCount, 6);
-
-  const installed = await ctrl.importArchive({ archivePath: builtPackPath, confirmed: true });
-  assert.equal(installed.ok, true);
-  assert.equal(installed.pendingRestart, true);
-
-  // Attempting to import a second pack with colliding tool/preset/slash/navSlot must be rejected
-  const collidingPath = join(root, 'colliding.phytorypack');
-  await writeFile(
-    collidingPath,
-    buildPackArchive({
-      packId: 'colliding-pack',
-      name: 'Colliding Pack',
-      version: '1.0.0',
-      compatibleHostContract: '^1.0.0',
-      pythonMinor: '3.13',
-      dshPlugin: { entry: 'dsh/plugin.mjs', tools: ['smoke_echo'] },
-    }),
-  );
-  const clashRes = await ctrl.importArchive({ archivePath: collidingPath, confirmed: true });
-  assert.equal(clashRes.ok, false);
-  assert.equal(clashRes.code, 'ERR_SYMBOL_COLLISION');
-
-  // Boot & verify overlay + isolated panel + live FastAPI sidecar
-  const boot = await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
-  assert.equal(boot.packs[0].status, 'ready');
-  const overlay = ctrl.getOverlayContribution();
-  assert.equal(overlay.domainExtensions.length, 1);
-  assert.equal(overlay.extraPatches.length, 1);
-
-  const panel = await ctrl.resolvePanelAsset('smoke-fixture-pack', 'index.html');
-  assert.ok(panel);
-  assert.match(panel.body.toString('utf8'), /Smoke Fixture Pack/);
-
-  const started = await ctrl.startSidecars({ pythonRuntime, hostSupervisor: fakeHostSupervisor });
-  assert.deepEqual(started.started, ['smoke-fixture-pack']);
-  const readyEv = updates.find((u) => u.packId === 'smoke-fixture-pack' && u.status === 'ready');
-  assert.ok(readyEv?.baseUrl);
-  const res = await fetch(`${readyEv.baseUrl}/health`);
-  assert.equal(res.status, 200);
-  await ctrl.stopAllSidecars();
+  // Crash the healthy process mid-run
+  spawnedChildren[0].emitExit(1, null);
+  const deadline = Date.now() + 1000;
+  while (Date.now() < deadline && spawnedChildren.length < 2) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  while (Date.now() < deadline && recoverSup.getStatus('recover-pack') !== 'ready') {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal(spawnedChildren.length, 2);
+  assert.equal(recoverSup.getStatus('recover-pack'), 'ready');
+  assert.deepEqual(ports, [0, 47002]);
+  assert.equal(updates.filter((u) => u.status === 'ready').length, 2);
 });

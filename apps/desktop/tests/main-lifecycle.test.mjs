@@ -6,61 +6,71 @@ import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import test from 'node:test';
 import { DESKTOP_DATA_SCHEMA_VERSION, DESKTOP_PRELOAD_CHANNELS } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
+import { createDomainPackController } from '../src/domain-packs/controller.mjs';
+import { createSidecarSupervisor } from '../src/domain-packs/sidecar-supervisor.mjs';
 import {
-  buildIntegrityManifest,
-  createDomainPackController,
-  createSidecarSupervisor,
-  createZipArchive,
-} from '../src/domain-packs/index.mjs';
-import { resolveDesktopIconPath, startDesktopApp } from '../src/main.mjs';
+  resolveDesktopBootstrapOptions,
+  resolveDesktopIconPath,
+  startDesktopApp,
+} from '../src/main.mjs';
 import { resolveDesktopPaths } from '../src/paths.mjs';
+import { buildDomainPackArchive, makeAesCryptoAdapter } from './test-helpers.mjs';
 
-// Only Electron and the OS job handle are substituted. Pack discovery, boot
-// policy, persistence, and sidecar cleanup use the real controllers.
-async function desktopFixture(t, { safeMode = false, safeModeArg = false, closeJob = async () => {} } = {}) {
+// Only Electron and explicitly overridden collaborators are substituted;
+// process.argv and process.env are never mutated globally.
+async function desktopFixture(
+  t,
+  {
+    safeMode = false,
+    safeModeArg = false,
+    withDomainPack = false,
+    closeJob = async () => {},
+    extraEnv = {},
+    createHostSupervisor,
+    createCredentialVault,
+    fetchFn,
+    dialogResponse = 1,
+  } = {},
+) {
   const root = await mkdtemp(join(tmpdir(), 'phytory-main-lifecycle-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const oldDataDir = process.env.PHYTORY_DATA_DIR;
-  const oldSafeMode = process.env.PHYTORY_SAFE_MODE;
-  const oldArgv = process.argv;
-  process.argv = oldArgv.filter((arg) => arg !== '--safe-mode');
-  if (safeModeArg) process.argv.push('--safe-mode');
-  process.env.PHYTORY_DATA_DIR = root;
-  process.env.PHYTORY_SAFE_MODE = safeMode ? '1' : '0';
-  t.after(() => {
-    process.argv = oldArgv;
-    if (oldDataDir === undefined) delete process.env.PHYTORY_DATA_DIR;
-    else process.env.PHYTORY_DATA_DIR = oldDataDir;
-    if (oldSafeMode === undefined) delete process.env.PHYTORY_SAFE_MODE;
-    else process.env.PHYTORY_SAFE_MODE = oldSafeMode;
-  });
 
-  const dirs = resolveDesktopPaths({ home: root });
+  const env = {
+    PHYTORY_DATA_DIR: root,
+    PHYTORY_SAFE_MODE: safeMode ? '1' : '0',
+    ...extraEnv,
+  };
+  const argv = safeModeArg ? ['electron', '.', '--safe-mode'] : ['electron', '.'];
+
+  const dirs = resolveDesktopPaths({ env, home: root });
   const domainPackController = createDomainPackController({
     dirs,
     sidecarSupervisor: createSidecarSupervisor({ jobObject: { close: closeJob } }),
   });
-  const files = [
-    { path: 'manifest.json', content: Buffer.from(JSON.stringify({
-      packId: 'lifecycle-pack', name: 'Lifecycle fixture', version: '1.0.0',
-      compatibleHostContract: '^1.0.0', pythonMinor: '3.13',
-      dshPlugin: { entry: 'dsh/plugin.mjs', tools: ['lifecycle_tool'] },
-      workbenchExtensions: { slashSkills: [{ name: 'lifecycle-skill' }] },
-    })) },
-    { path: 'dsh/plugin.mjs', content: Buffer.from('export function apply() {}\n') },
-  ];
-  const archivePath = join(root, 'lifecycle.phytorypack');
-  await writeFile(archivePath, createZipArchive([
-    ...files,
-    { path: 'integrity.sha256', content: Buffer.from(buildIntegrityManifest(files)) },
-  ]));
-  const installed = await domainPackController.importArchive({ archivePath, confirmed: true });
-  assert.equal(installed.ok, true);
+
+  if (withDomainPack) {
+    const archivePath = join(root, 'lifecycle.phytorypack');
+    await writeFile(
+      archivePath,
+      buildDomainPackArchive({
+        packId: 'lifecycle-pack',
+        name: 'Lifecycle fixture',
+        version: '1.0.0',
+        compatibleHostContract: '^1.0.0',
+        pythonMinor: '3.13',
+        dshPlugin: { entry: 'dsh/plugin.mjs', tools: ['lifecycle_tool'] },
+        workbenchExtensions: { slashSkills: [{ name: 'lifecycle-skill' }] },
+      }),
+    );
+    const installed = await domainPackController.importArchive({ archivePath, confirmed: true });
+    assert.equal(installed.ok, true);
+  }
 
   const handlers = new Map();
   const externalUrls = [];
   const dockIcons = [];
   const windowOptions = [];
+  const dialogCalls = [];
   const app = new EventEmitter();
   let boot;
   let window;
@@ -79,7 +89,7 @@ async function desktopFixture(t, { safeMode = false, safeModeArg = false, closeJ
       super();
       window = this;
       windowOptions.push(opts);
-      this.webContents = { mainFrame: { url: '' }, setWindowOpenHandler() {}, send() {} };
+      this.webContents = { id: 1, mainFrame: { url: '' }, setWindowOpenHandler() {}, send() {} };
     }
     isDestroyed() { return false; }
     async loadURL(url) { this.webContents.mainFrame.url = url; }
@@ -95,18 +105,33 @@ async function desktopFixture(t, { safeMode = false, safeModeArg = false, closeJ
     Menu: { buildFromTemplate: (template) => template, setApplicationMenu() {} },
     screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }) },
     session: { defaultSession: { setPermissionRequestHandler() {}, webRequest: { onBeforeSendHeaders() {} } } },
-    // Stop at the credential boundary: these tests need no host process or port.
+    // Stop at the credential boundary by default: tests needing no host stay instant.
     safeStorage: {
       isEncryptionAvailable() { vaultChecks += 1; return false; },
       encryptString() {}, decryptString() {},
     },
     shell: { openExternal(url) { externalUrls.push(url); }, openPath() {} },
-    dialog: { showMessageBox: async () => ({ response: 1 }) },
+    dialog: {
+      showMessageBox: async (_win, opts) => {
+        dialogCalls.push(opts);
+        return { response: typeof dialogResponse === 'function' ? dialogResponse(opts) : dialogResponse };
+      },
+    },
   };
   return {
-    dirs, domainPackController, externalUrls, dockIcons, windowOptions,
+    root, dirs, domainPackController, externalUrls, dockIcons, windowOptions, dialogCalls,
     async start() {
-      startDesktopApp({ electron, domainPackController });
+      startDesktopApp({
+        electron,
+        domainPackController,
+        argv,
+        env,
+        isPackaged: false,
+        dirs,
+        ...(createHostSupervisor ? { createHostSupervisor } : {}),
+        ...(createCredentialVault ? { createCredentialVault } : {}),
+        ...(fetchFn ? { fetchFn } : {}),
+      });
       await boot;
     },
     async invoke(channel, arg) {
@@ -121,6 +146,31 @@ async function desktopFixture(t, { safeMode = false, safeModeArg = false, closeJ
     get url() { return window.webContents.mainFrame.url; },
   };
 }
+
+test('resolveDesktopBootstrapOptions computes safeMode, dev HMR origin, and paths purely from injected argv/env', () => {
+  const devOpts = resolveDesktopBootstrapOptions({
+    argv: ['electron', '.', '--safe-mode'],
+    env: { PHYTORY_DATA_DIR: '/tmp/phytory-pure-test', PHYTORY_DEV_HMR: '1' },
+    isPackaged: false,
+    appPath: '/tmp/app',
+  });
+  assert.equal(devOpts.safeModeFlag, true);
+  assert.equal(devOpts.devHmrEnabled, true);
+  assert.equal(devOpts.workbenchDevOrigin, 'http://127.0.0.1:5173');
+  assert.equal(devOpts.dirs.userCoreDir, '/tmp/phytory-pure-test');
+
+  const pkgOpts = resolveDesktopBootstrapOptions({
+    argv: ['Phytory'],
+    env: { PHYTORY_DATA_DIR: '/tmp/phytory-pure-test', PHYTORY_DEV_HMR: '1' },
+    resourcesPath: '/Applications/Phytory.app/Contents/Resources',
+    isPackaged: true,
+    appPath: '/Applications/Phytory.app/Contents/Resources/app',
+  });
+  assert.equal(pkgOpts.safeModeFlag, false);
+  assert.equal(pkgOpts.devHmrEnabled, false);
+  assert.equal(pkgOpts.workbenchDevOrigin, null);
+  assert.equal(pkgOpts.dirs.runtimeDir, '/Applications/Phytory.app/Contents/Resources/runtime');
+});
 
 test('desktop quit waits for domain sidecar cleanup before exiting', async (t) => {
   const cleanup = Promise.withResolvers();
@@ -186,7 +236,11 @@ test('desktop opens only the allowlisted releases page on an explicit trusted re
 for (const mode of ['normal', 'environment', 'argument']) {
   test(`desktop startup prepares domain packs before the credential boundary (${mode})`, async (t) => {
     const safeMode = mode !== 'normal';
-    const fixture = await desktopFixture(t, { safeMode: mode === 'environment', safeModeArg: mode === 'argument' });
+    const fixture = await desktopFixture(t, {
+      withDomainPack: true,
+      safeMode: mode === 'environment',
+      safeModeArg: mode === 'argument',
+    });
     assert.deepEqual(fixture.domainPackController.getOverlayContribution().domainExtensions, []);
     await fixture.start();
     const packs = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_LIST);
@@ -202,7 +256,7 @@ for (const mode of ['normal', 'environment', 'argument']) {
 }
 
 test('desktop schema recovery blocks domain pack startup and credential access', async (t) => {
-  const fixture = await desktopFixture(t);
+  const fixture = await desktopFixture(t, { withDomainPack: true });
   await mkdir(fixture.dirs.dataDir, { recursive: true });
   await writeFile(join(fixture.dirs.dataDir, 'future-schema.json'), JSON.stringify({
     schemaVersion: DESKTOP_DATA_SCHEMA_VERSION + 1,
@@ -251,4 +305,69 @@ test('desktop shell wires packaging/icons/icon.png to BrowserWindow and macOS Do
     assert.equal(fixture.dockIcons.length, 1);
     assert.ok(fixture.dockIcons[0].path.endsWith('packaging/icons/icon.png'));
   }
+});
+
+test('desktop happy-path boot via injected vault/host/fetch seams reaches phytory-app://app/ and guards quit when tasks active', async (t) => {
+  const dshDir = await mkdtemp(join(tmpdir(), 'phytory-fake-dsh-'));
+  t.after(() => rm(dshDir, { recursive: true, force: true }));
+  await mkdir(join(dshDir, '@deepseek-ai', 'dsh'), { recursive: true });
+  await writeFile(join(dshDir, '@deepseek-ai', 'dsh', 'package.json'), '{"name":"@deepseek-ai/dsh"}\n');
+
+  const cryptoAdapter = makeAesCryptoAdapter();
+  let stopCalls = 0;
+  let dialogReply = 0; // first cancel quit, then confirm quit
+
+  const fixture = await desktopFixture(t, {
+    extraEnv: { PHYTORY_DSH_NODE_MODULES: dshDir },
+    dialogResponse: () => dialogReply,
+    createCredentialVault: ({ filePath, envFallback }) => {
+      const store = new Map();
+      return {
+        async initialize() { assert.equal(cryptoAdapter.isEncryptionAvailable(), true); },
+        async describe(ref) {
+          return store.has(ref)
+            ? { configured: true, source: 'vault', writable: true }
+            : { configured: Boolean(envFallback[ref]), source: envFallback[ref] ? 'env' : undefined, writable: true };
+        },
+        async set(ref, value) { store.set(ref, value); },
+        async unset(ref) { store.delete(ref); },
+      };
+    },
+    createHostSupervisor: () => ({
+      isRunning: true,
+      async start() {
+        return {
+          url: 'http://127.0.0.1:43210/auth?t=ok',
+          baseUrl: 'http://127.0.0.1:43210',
+          port: 43210,
+        };
+      },
+      async quitInspection() {
+        return { activeTasks: true, scheduledTasks: false, tasks: [] };
+      },
+      async stop() {
+        stopCalls += 1;
+        this.isRunning = false;
+      },
+    }),
+    fetchFn: async () => new Response(null, {
+      status: 303,
+      headers: { 'set-cookie': 'dsh_session=injected; HttpOnly' },
+    }),
+  });
+
+  await fixture.start();
+  assert.equal(fixture.url, 'phytory-app://app/');
+
+  // Cancel quit when active tasks exist -> stays alive
+  await fixture.quit();
+  assert.equal(fixture.dialogCalls.length, 1);
+  assert.equal(fixture.quitCount, 0);
+  assert.equal(stopCalls, 0);
+
+  // Confirm quit -> stops host and exits
+  dialogReply = 1;
+  await fixture.quit();
+  assert.equal(stopCalls, 1);
+  assert.equal(fixture.quitCount, 1);
 });

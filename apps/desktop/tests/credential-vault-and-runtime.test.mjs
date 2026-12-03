@@ -1,18 +1,16 @@
 import assert from 'node:assert/strict';
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { runInNewContext } from 'node:vm';
 import { DESKTOP_PRELOAD_CHANNELS } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import { CredentialVault, CredentialVaultUnavailableError } from '../src/credential-vault.mjs';
 import { apply as applyCredentialsPlugin, createProcessCredentialRpc } from '../src/dsh-credentials-plugin.mjs';
-import { createServer } from 'node:http';
 import {
+  authenticateHostSession,
   createDesktopProtocolHandler,
   forwardToLoopbackHost,
   normalizeLoopbackDevOrigin,
@@ -24,57 +22,24 @@ import {
 } from '../src/python-runtime.mjs';
 import { generateDesktopRuntimeConfig } from '../src/runtime-overlay.mjs';
 import { clampWindowBounds } from '../src/window-state.mjs';
+import { loadPreloadBridge, makeAesCryptoAdapter } from './test-helpers.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '../../..');
 
 test('desktop runtime bridge only exposes Python runtime information', async () => {
-  let bridge;
-  const calls = [];
   const info = { mode: 'bundled', pythonMinor: '3.13', pythonVersion: '3.13.1' };
-  const source = await readFile(join(__dirname, '../src/preload.cjs'), 'utf8');
-  runInNewContext(source, {
-    require: (name) => {
-      assert.equal(name, 'electron');
-      return {
-        contextBridge: { exposeInMainWorld: (key, value) => {
-          assert.equal(key, 'phytoryDesktop');
-          bridge = value;
-        } },
-        ipcRenderer: { invoke: async (...args) => { calls.push(args); return info; } },
-      };
-    },
+  const { bridge, calls } = await loadPreloadBridge({
+    invoke: async () => info,
   });
   assert.deepEqual(Object.keys(bridge.runtime), ['pythonInfo']);
   assert.deepEqual(await bridge.runtime.pythonInfo(), info);
-  assert.deepEqual(calls, [[DESKTOP_PRELOAD_CHANNELS.RUNTIME_PYTHON_INFO]]);
+  assert.deepEqual(calls, [{ channel: DESKTOP_PRELOAD_CHANNELS.RUNTIME_PYTHON_INFO, args: [] }]);
   assert.deepEqual(
     Object.values(DESKTOP_PRELOAD_CHANNELS).filter((channel) => channel.startsWith('phytory:runtime:')),
     ['phytory:runtime:python-info'],
   );
 });
-
-function makeAesCryptoAdapter({ available = true } = {}) {
-  const key = scryptSync('test-passphrase', 'phytory-salt', 32);
-  return {
-    isEncryptionAvailable: () => available,
-    encryptString: (plain) => {
-      const iv = randomBytes(12);
-      const cipher = createCipheriv('aes-256-gcm', key, iv);
-      const encrypted = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
-      const tag = cipher.getAuthTag();
-      return Buffer.concat([iv, tag, encrypted]);
-    },
-    decryptString: (buf) => {
-      const iv = buf.subarray(0, 12);
-      const tag = buf.subarray(12, 28);
-      const data = buf.subarray(28);
-      const decipher = createDecipheriv('aes-256-gcm', key, iv);
-      decipher.setAuthTag(tag);
-      return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
-    },
-  };
-}
 
 test('CredentialVault encrypts at 0o600, honors vault > env precedence, strips describe() secrets, and fails closed', async () => {
   const root = await mkdtemp(join(tmpdir(), 'phytory-vault-'));
@@ -318,56 +283,98 @@ test('protocol-proxy routes shell, domain-packs, and clamps window bounds cleanl
   }
 });
 
-test('forwardToLoopbackHost injects __DSH_TRANSPORT__.streamBaseUrl into HTML responses without leaking cookies', async () => {
-  const server = createServer((req, res) => {
-    if (req.url === '/') {
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-      res.end('<!doctype html><html><head><title>dsh</title></head><body>ok</body></html>');
-      return;
+test('authenticateHostSession and forwardToLoopbackHost inject __DSH_TRANSPORT__ via injected fetchFn without leaking cookies', async () => {
+  const seenRequests = [];
+  const baseUrl = 'http://127.0.0.1:41987';
+  const fetchFn = async (target, init = {}) => {
+    const url = target instanceof URL ? target : new URL(String(target));
+    const headers = new Headers(init.headers);
+    seenRequests.push({ url: url.href, method: init.method || 'GET', headers });
+    if (url.pathname === '/auth-ok') {
+      return new Response(null, {
+        status: 303,
+        headers: { 'set-cookie': 'dsh_session=secret-cookie; HttpOnly; Path=/' },
+      });
     }
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ cookieSeen: req.headers.cookie }));
+    if (url.pathname === '/auth-bad') {
+      return new Response('forbidden', { status: 403 });
+    }
+    if (url.pathname === '/') {
+      return new Response('<!doctype html><html><head><title>dsh</title></head><body>ok</body></html>', {
+        status: 200,
+        headers: {
+          'content-type': 'text/html; charset=utf-8',
+          'set-cookie': 'upstream_leak=never',
+        },
+      });
+    }
+    return new Response(JSON.stringify({ cookieSeen: headers.get('cookie'), originSeen: headers.get('origin') }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+
+  // 1. authenticateHostSession extracts cookie pair and rejects non-303
+  const cookie = await authenticateHostSession(`${baseUrl}/auth-ok`, { fetchFn });
+  assert.equal(cookie, 'dsh_session=secret-cookie');
+  await assert.rejects(() => authenticateHostSession(`${baseUrl}/auth-bad`, { fetchFn }), /authentication failed/);
+
+  // 2. forwardToLoopbackHost injects transport stub without leaking cookie or set-cookie header
+  const htmlRes = await forwardToLoopbackHost(
+    new Request('phytory-app://app/'),
+    baseUrl,
+    cookie,
+    { fetchFn },
+  );
+  assert.equal(htmlRes.status, 200);
+  assert.equal(htmlRes.headers.get('set-cookie'), null);
+  const html = await htmlRes.text();
+  assert.match(html, /globalThis\.__DSH_TRANSPORT__\s*=\s*Object\.freeze\(\{"streamBaseUrl":"http:\/\/127\.0\.0\.1:41987"\}\)/);
+  assert.ok(!html.includes('secret-cookie'), 'Host cookie must never leak into injected HTML');
+
+  const jsonRes = await forwardToLoopbackHost(
+    new Request('phytory-app://app/api/ping'),
+    baseUrl,
+    cookie,
+    { fetchFn },
+  );
+  assert.equal(jsonRes.status, 200);
+  const body = await jsonRes.json();
+  assert.equal(body.cookieSeen, 'dsh_session=secret-cookie');
+  assert.equal(body.originSeen, baseUrl);
+
+  const devHtmlRes = await forwardToLoopbackHost(
+    new Request('phytory-app://app/'),
+    baseUrl,
+    cookie,
+    { workbenchDevOrigin: 'http://127.0.0.1:5173/src/main.tsx', fetchFn },
+  );
+  const devHtml = await devHtmlRes.text();
+  assert.match(
+    devHtml,
+    /globalThis\.__DSH_TRANSPORT__\s*=\s*Object\.freeze\(\{"streamBaseUrl":"http:\/\/127\.0\.0\.1:41987","workbenchDevOrigin":"http:\/\/127\.0\.0\.1:5173"\}\)/,
+  );
+
+  const rejectedDevRes = await forwardToLoopbackHost(
+    new Request('phytory-app://app/'),
+    baseUrl,
+    cookie,
+    { workbenchDevOrigin: 'https://evil.example.com:5173', fetchFn },
+  );
+  const rejectedHtml = await rejectedDevRes.text();
+  assert.ok(!rejectedHtml.includes('workbenchDevOrigin'));
+  assert.equal(normalizeLoopbackDevOrigin('http://localhost:5173/foo'), 'http://localhost:5173');
+  assert.equal(normalizeLoopbackDevOrigin('http://user:pass@127.0.0.1:5173'), null);
+  assert.equal(normalizeLoopbackDevOrigin('javascript:alert(1)'), null);
+
+  // 3. createDesktopProtocolHandler passes injected fetchFn when forwarding to host session
+  const handler = createDesktopProtocolHandler({
+    shellDir: '/unused',
+    getHostSession: () => ({ baseUrl, cookie }),
+    fetchFn,
   });
-  await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
-  const { port } = server.address();
-  const baseUrl = `http://127.0.0.1:${port}`;
-  try {
-    const htmlRes = await forwardToLoopbackHost(new Request('phytory-app://app/'), baseUrl, 'dsh_session=secret-cookie');
-    assert.equal(htmlRes.status, 200);
-    const html = await htmlRes.text();
-    assert.match(html, /globalThis\.__DSH_TRANSPORT__\s*=\s*Object\.freeze\(\{"streamBaseUrl":"http:\/\/127\.0\.0\.1:\d+"\}\)/);
-    assert.ok(!html.includes('secret-cookie'), 'Host cookie must never leak into injected HTML');
-
-    const jsonRes = await forwardToLoopbackHost(new Request('phytory-app://app/api/ping'), baseUrl, 'dsh_session=secret-cookie');
-    assert.equal(jsonRes.status, 200);
-    const body = await jsonRes.json();
-    assert.equal(body.cookieSeen, 'dsh_session=secret-cookie');
-
-    const devHtmlRes = await forwardToLoopbackHost(
-      new Request('phytory-app://app/'),
-      baseUrl,
-      'dsh_session=secret-cookie',
-      { workbenchDevOrigin: 'http://127.0.0.1:5173/src/main.tsx' },
-    );
-    const devHtml = await devHtmlRes.text();
-    assert.match(
-      devHtml,
-      /globalThis\.__DSH_TRANSPORT__\s*=\s*Object\.freeze\(\{"streamBaseUrl":"http:\/\/127\.0\.0\.1:\d+","workbenchDevOrigin":"http:\/\/127\.0\.0\.1:5173"\}\)/,
-    );
-
-    const rejectedDevRes = await forwardToLoopbackHost(
-      new Request('phytory-app://app/'),
-      baseUrl,
-      'dsh_session=secret-cookie',
-      { workbenchDevOrigin: 'https://evil.example.com:5173' },
-    );
-    const rejectedHtml = await rejectedDevRes.text();
-    assert.ok(!rejectedHtml.includes('workbenchDevOrigin'));
-    assert.equal(normalizeLoopbackDevOrigin('http://localhost:5173/foo'), 'http://localhost:5173');
-    assert.equal(normalizeLoopbackDevOrigin('http://user:pass@127.0.0.1:5173'), null);
-    assert.equal(normalizeLoopbackDevOrigin('javascript:alert(1)'), null);
-  } finally {
-    server.closeAllConnections?.();
-    await new Promise((resolveClose) => server.close(resolveClose));
-  }
+  const proxiedRes = await handler(new Request('phytory-app://app/api/ping'));
+  assert.equal(proxiedRes.status, 200);
+  assert.equal((await proxiedRes.json()).cookieSeen, 'dsh_session=secret-cookie');
+  assert.ok(seenRequests.length >= 6);
 });

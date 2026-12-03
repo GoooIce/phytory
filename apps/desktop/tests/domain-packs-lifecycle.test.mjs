@@ -5,44 +5,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createDomainPackController } from '../src/domain-packs/controller.mjs';
-import { buildIntegrityManifest } from '../src/domain-packs/manifest-validator.mjs';
-import { createZipArchive } from '../src/domain-packs/zip-archive.mjs';
+import { buildDomainPackArchive, makeTestPackDirs } from './test-helpers.mjs';
 
 function buildPackBuffer(manifestObj, extraFiles = {}) {
-  const rawFiles = {
-    'manifest.json': Buffer.from(`${JSON.stringify(manifestObj, null, 2)}\n`, 'utf8'),
-    'dsh/plugin.mjs': Buffer.from(
-      `export const name = ${JSON.stringify(manifestObj.packId)};\nexport function apply() {}\n`,
-      'utf8',
-    ),
-    'panel/index.html': Buffer.from(
-      `<!doctype html><html><body><h1>${manifestObj.packId}@${manifestObj.version}</h1></body></html>`,
-      'utf8',
-    ),
-    ...extraFiles,
-  };
-  const integrity = buildIntegrityManifest(
-    Object.entries(rawFiles).map(([path, content]) => ({ path, content })),
-  );
-  return createZipArchive([
-    ...Object.entries(rawFiles).map(([path, content]) => ({ path, content })),
-    { path: 'integrity.sha256', content: Buffer.from(integrity, 'utf8') },
-  ]);
-}
-
-function makeTestDirs(root) {
-  return {
-    packagesDir: join(root, 'packages'),
-    cacheDir: join(root, 'cache'),
-    dataDir: join(root, 'data'),
-    logsDir: join(root, 'logs'),
-  };
+  return buildDomainPackArchive(manifestObj, {
+    extraFiles,
+    includeDefaultPlugin: true,
+    includeDefaultPanel: true,
+  });
 }
 
 test('importArchive dry-run vs confirmed install, overlay contribution, isolated panel serving, and traversal guards', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'd6-lifecycle-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const dirs = makeTestDirs(root);
+  const dirs = makeTestPackDirs(root);
 
   const manifest = {
     packId: 'alpha-pack',
@@ -128,7 +104,7 @@ test('importArchive dry-run vs confirmed install, overlay contribution, isolated
 test('local archive reimport upgrades and downgrades while preserving dataset bindings until restart', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'd6-reimport-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const dirs = makeTestDirs(root);
+  const dirs = makeTestPackDirs(root);
   const ctrl = createDomainPackController({ dirs });
   const manifest = {
     packId: 'beta-pack', name: 'Beta Pack', version: '1.0.0',
@@ -169,7 +145,7 @@ test('local archive reimport upgrades and downgrades while preserving dataset bi
 test('boot precheck degrades incompatible packs, data_missing/data_mismatch packs, and safeMode cleanly', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'd6-degrade-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const dirs = makeTestDirs(root);
+  const dirs = makeTestPackDirs(root);
 
   const incompatPath = join(root, 'incompat.phytorypack');
   await writeFile(
