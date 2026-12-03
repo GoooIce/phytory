@@ -27,6 +27,35 @@ const CLEAN_GIT_ENV_EXCLUDED_KEYS = [
 ]
 
 const AES_KEY_CACHE = new Map()
+const LIFO_CLEANUPS = new WeakMap()
+
+/**
+ * Register a cleanup callback on a `node:test` TestContext in deterministic LIFO
+ * order across Node 22 (FIFO `t.after`) and Node 24+ (LIFO `t.after`), ensuring
+ * later resources (hosts, SSE streams, watchers) always close before temp dirs are
+ * removed and one cleanup error never prevents remaining cleanups from running.
+ */
+export function registerLifoAfter(t, fn) {
+  if (!t || typeof t.after !== 'function' || typeof fn !== 'function') return
+  let stack = LIFO_CLEANUPS.get(t)
+  if (!stack) {
+    stack = []
+    LIFO_CLEANUPS.set(t, stack)
+    t.after(async () => {
+      let firstError = null
+      for (let i = stack.length - 1; i >= 0; i -= 1) {
+        try {
+          await stack[i]()
+        } catch (err) {
+          if (!firstError) firstError = err
+        }
+      }
+      stack.length = 0
+      if (firstError) throw firstError
+    })
+  }
+  stack.push(fn)
+}
 
 function normalizeHeaders(headers = {}) {
   const out = {}
@@ -468,7 +497,7 @@ export async function withTempWorkspace(tOrOptions, optionsOrFn = {}) {
   const opts = typeof optionsOrFn === 'string' ? { prefix: optionsOrFn } : (optionsOrFn ?? {})
   const dir = await mkdtemp(join(tmpdir(), opts.prefix ?? 'phytory-test-'))
   if (t && typeof t.after === 'function') {
-    t.after(() => rm(dir, { recursive: true, force: true }))
+    registerLifoAfter(t, () => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   }
   if (opts.initGit) {
     initCleanGitRepo(dir, {

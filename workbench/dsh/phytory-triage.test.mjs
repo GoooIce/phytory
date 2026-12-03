@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { parseMarkdownFrontmatter } from '../../packages/workbench-protocols/src/frontmatter.mjs'
 import { createPhytoryTriageHandler } from './phytory-triage.mjs'
-import { createInMemoryHost, createWorkspaceCtx, withTempWorkspace } from './test-host.mjs'
+import { createInMemoryHost, createWorkspaceCtx, registerLifoAfter, withTempWorkspace } from './test-host.mjs'
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
@@ -19,7 +19,7 @@ function createTriageHost(workspaceRoot, workspaceId = 'ws-triage') {
 test('triage HTTP routes serve /intake, /analyze, /finalize, and /transition with refreshed snapshots', async (t) => {
   const ws = await withTempWorkspace(t, { prefix: 'phytory-triage-http-' })
   const host = createTriageHost(ws)
-  t.after(() => host.close())
+  registerLifoAfter(t, () => host.close())
 
   // 1. POST /intake -> 201 + refreshed snapshot
   const intake = await host.post('/intake', {
@@ -87,7 +87,7 @@ test('triage HTTP routes serve /intake, /analyze, /finalize, and /transition wit
 test('triage HTTP handler enforces security fence, parameter validation, and 404 on unknown/removed routes', async (t) => {
   const ws = await withTempWorkspace(t, { prefix: 'phytory-triage-http-err-' })
   const host = createTriageHost(ws)
-  t.after(() => host.close())
+  registerLifoAfter(t, () => host.close())
 
   // Missing Origin on POST -> 403
   const noOrigin = await host.request('/intake', {

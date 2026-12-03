@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import { createPhytoryDomainDocsHandler } from './phytory-domain-docs.mjs'
-import { apiJson, createInMemoryHost, createWorkspaceCtx, withTempWorkspace } from './test-host.mjs'
+import { apiJson, createInMemoryHost, createWorkspaceCtx, registerLifoAfter, withTempWorkspace } from './test-host.mjs'
 
 const INITIAL_GLOSSARY = `# Phytory Test Project
 
@@ -42,7 +42,7 @@ test('atomically appends a new glossary term, returns receipt with diff, and sup
   await writeFile(join(dir, 'GLOSSARY.md'), INITIAL_GLOSSARY, 'utf8')
 
   const host = await startDomainDocsHost(dir)
-  t.after(() => host.close())
+  registerLifoAfter(t, () => host.close())
 
   const applyRes = await apiJson(host.baseUrl, '/thoughtdag/api/phytory/domain-docs/apply', {
     method: 'POST',
@@ -91,7 +91,7 @@ test('hard-blocks redefining an existing glossary term with 409 conflict until e
   await writeFile(join(dir, 'GLOSSARY.md'), INITIAL_GLOSSARY, 'utf8')
 
   const host = await startDomainDocsHost(dir)
-  t.after(() => host.close())
+  registerLifoAfter(t, () => host.close())
 
   const proposal = {
     target: 'glossary',
@@ -134,7 +134,7 @@ test('hard-blocks conflicting ADR until authorized supersede, creates new ADR, m
   await writeFile(adr1Path, INITIAL_ADR_0001, 'utf8')
 
   const host = await startDomainDocsHost(dir)
-  t.after(() => host.close())
+  registerLifoAfter(t, () => host.close())
 
   const proposal = {
     target: 'adr',

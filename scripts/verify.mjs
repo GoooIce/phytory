@@ -32,7 +32,23 @@ export function resolveTestConcurrency({
     }
   }
   const normalizedCpu = Number.isInteger(cpuCount) && cpuCount > 0 ? cpuCount : 4;
-  return Math.max(4, Math.min(cap, Math.max(1, normalizedCpu - 2)));
+  return Math.max(2, Math.min(cap, Math.max(1, normalizedCpu - 2)));
+}
+
+export function resolveStageParallelism({
+  env = process.env,
+  cpuCount = availableParallelism(),
+  stageCount = 1,
+} = {}) {
+  const raw = env.PHYTORY_STAGE_PARALLELISM;
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const parsed = Number.parseInt(raw.trim(), 10);
+    if (Number.isInteger(parsed) && parsed > 0) {
+      return Math.min(stageCount, parsed);
+    }
+  }
+  const normalizedCpu = Number.isInteger(cpuCount) && cpuCount > 0 ? cpuCount : 4;
+  return Math.max(1, Math.min(stageCount, Math.max(2, Math.floor(normalizedCpu / 2))));
 }
 
 export function resolvePythonBin({
@@ -78,8 +94,13 @@ export function buildStageCatalog({
   pythonBin = resolvePythonBin({ repoRoot, env }),
   nodeBin = process.execPath,
   discoverFn = discoverTestFiles,
+  parallelStages = 1,
 } = {}) {
-  const concurrency = resolveTestConcurrency({ env, cpuCount });
+  const baseConcurrency = resolveTestConcurrency({ env, cpuCount });
+  const stageSlots = Math.max(1, parallelStages);
+  const perStageConcurrency = env.PHYTORY_TEST_CONCURRENCY
+    ? baseConcurrency
+    : Math.max(2, Math.min(baseConcurrency, Math.floor(Math.max(2, cpuCount) / Math.min(stageSlots, 4))));
   const sharedEnv = {
     ...env,
     PHYTORY_PYTHON_BIN: pythonBin,
@@ -92,7 +113,10 @@ export function buildStageCatalog({
   const desktopLiveTests = discoverFn(join(repoRoot, 'apps', 'desktop', 'tests', 'live'));
 
   const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const wbTestConcurrency = Math.max(4, Math.min(12, concurrency));
+  const wbTestConcurrency = env.PHYTORY_TEST_CONCURRENCY
+    ? baseConcurrency
+    : Math.max(2, Math.min(12, Math.max(perStageConcurrency, Math.floor(Math.max(2, cpuCount) / 2))));
+  const concurrency = perStageConcurrency;
 
   return {
     'check-compliance': {
@@ -243,14 +267,21 @@ export const VERIFY_TIERS = Object.freeze({
   ],
 });
 
-export function buildStagePlan({ mode = 'full', stages = null, catalogOptions = {} } = {}) {
-  const catalog = buildStageCatalog(catalogOptions);
+export function buildStagePlan({ mode = 'full', stages = null, catalogOptions = {}, parallel = true } = {}) {
   const selectedNames = Array.isArray(stages) && stages.length > 0
     ? stages
     : VERIFY_TIERS[mode];
   if (!selectedNames) {
     throw new Error(`Unknown verification tier "${mode}". Expected one of: ${Object.keys(VERIFY_TIERS).join(', ')}`);
   }
+  const parallelStages = parallel && selectedNames.length > 1
+    ? resolveStageParallelism({
+      env: catalogOptions.env ?? process.env,
+      cpuCount: catalogOptions.cpuCount ?? availableParallelism(),
+      stageCount: selectedNames.length,
+    })
+    : 1;
+  const catalog = buildStageCatalog({ ...catalogOptions, parallelStages });
   return selectedNames.map((name) => {
     const stage = catalog[name];
     if (!stage) {
@@ -296,6 +327,7 @@ function defaultStepRunner(step) {
 export async function runStagePlan(plan, {
   runStep = defaultStepRunner,
   parallel = true,
+  maxParallel = null,
   onStageComplete = null,
 } = {}) {
   const startedAt = performance.now();
@@ -330,7 +362,25 @@ export async function runStagePlan(plan, {
 
   let results;
   if (parallel && plan.length > 1) {
-    results = await Promise.all(plan.map(executeStage));
+    const workerLimit = Math.max(
+      1,
+      Math.min(
+        plan.length,
+        Number.isInteger(maxParallel) && maxParallel > 0
+          ? maxParallel
+          : resolveStageParallelism({ stageCount: plan.length }),
+      ),
+    );
+    results = new Array(plan.length);
+    let nextIndex = 0;
+    const worker = async () => {
+      while (nextIndex < plan.length) {
+        const current = nextIndex;
+        nextIndex += 1;
+        results[current] = await executeStage(plan[current]);
+      }
+    };
+    await Promise.all(Array.from({ length: workerLimit }, worker));
   } else {
     results = [];
     for (const stage of plan) {
@@ -382,7 +432,7 @@ function formatSeconds(ms) {
 
 async function main() {
   const opts = parseVerifyArgs(process.argv.slice(2));
-  const plan = buildStagePlan({ mode: opts.mode, stages: opts.stages });
+  const plan = buildStagePlan({ mode: opts.mode, stages: opts.stages, parallel: !opts.serial });
   const parallel = !opts.serial && plan.length > 1;
   const singleStage = plan.length === 1;
 

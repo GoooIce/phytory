@@ -8,17 +8,23 @@ import {
   discoverTestFiles,
   parseVerifyArgs,
   resolvePythonBin,
+  resolveStageParallelism,
   resolveTestConcurrency,
   runStagePlan,
   VERIFY_TIERS,
 } from './verify.mjs';
 
-test('resolveTestConcurrency adapts to CPU count and honors PHYTORY_TEST_CONCURRENCY override', () => {
-  assert.equal(resolveTestConcurrency({ env: {}, cpuCount: 2 }), 4);
+test('resolveTestConcurrency and resolveStageParallelism adapt to CPU count and honor env overrides', () => {
+  assert.equal(resolveTestConcurrency({ env: {}, cpuCount: 2 }), 2);
+  assert.equal(resolveTestConcurrency({ env: {}, cpuCount: 4 }), 2);
   assert.equal(resolveTestConcurrency({ env: {}, cpuCount: 8 }), 6);
   assert.equal(resolveTestConcurrency({ env: {}, cpuCount: 18 }), 16);
   assert.equal(resolveTestConcurrency({ env: { PHYTORY_TEST_CONCURRENCY: '7' }, cpuCount: 18 }), 7);
   assert.equal(resolveTestConcurrency({ env: { PHYTORY_TEST_CONCURRENCY: 'invalid' }, cpuCount: 12 }), 10);
+
+  assert.equal(resolveStageParallelism({ env: {}, cpuCount: 4, stageCount: 9 }), 2);
+  assert.equal(resolveStageParallelism({ env: {}, cpuCount: 18, stageCount: 9 }), 9);
+  assert.equal(resolveStageParallelism({ env: { PHYTORY_STAGE_PARALLELISM: '3' }, cpuCount: 18, stageCount: 9 }), 3);
 });
 
 test('resolvePythonBin prefers PHYTORY_PYTHON_BIN, then local .venv, then shared main-worktree .venv', () => {

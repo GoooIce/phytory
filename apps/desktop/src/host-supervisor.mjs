@@ -154,7 +154,6 @@ export class DesktopHostSupervisor extends EventEmitter {
           ),
         );
       }, this.#readyTimeoutMs);
-      timer.unref();
 
       const cleanupPending = (err) => {
         for (const [id, entry] of this.#pendingRequests.entries()) {
@@ -313,7 +312,6 @@ export class DesktopHostSupervisor extends EventEmitter {
         this.#pendingRequests.delete(requestId);
         rejectReq(new Error(`Host IPC timeout for ${payload.type}`));
       }, timeoutMs);
-      timer.unref();
       this.#pendingRequests.set(requestId, { resolve: resolveReq, reject: rejectReq, timer });
       try {
         child.send({ ...payload, requestId });
@@ -361,7 +359,6 @@ export class DesktopHostSupervisor extends EventEmitter {
           exitPromise.then((info) => ({ exited: true, info })),
           new Promise((r) => {
             shutdownTimer = setTimeout(() => r({ exited: false }), timeoutMs);
-            shutdownTimer.unref?.();
           }),
         ]);
       } finally {
@@ -378,7 +375,6 @@ export class DesktopHostSupervisor extends EventEmitter {
             exitPromise.then(() => true),
             new Promise((r) => {
               termTimer = setTimeout(() => r(false), killGraceMs);
-              termTimer.unref?.();
             }),
           ]);
         } finally {

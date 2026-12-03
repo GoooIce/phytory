@@ -46,8 +46,7 @@ export async function allocateLoopbackPort(preferredPort = 0) {
 
 function delay(ms) {
   return new Promise((resolveTimer) => {
-    const timer = setTimeout(resolveTimer, ms);
-    timer.unref?.();
+    setTimeout(resolveTimer, ms);
   });
 }
 
@@ -137,7 +136,6 @@ export function createSidecarSupervisor({
         exited,
         new Promise((resolveTimer) => {
           termTimer = setTimeout(() => resolveTimer(false), timeoutMs);
-          termTimer.unref?.();
         }),
       ]);
     } finally {
@@ -153,7 +151,6 @@ export function createSidecarSupervisor({
           exited,
           new Promise((resolveTimer) => {
             killTimer = setTimeout(() => resolveTimer(true), Math.min(500, timeoutMs));
-            killTimer.unref?.();
           }),
         ]);
       } finally {
@@ -265,7 +262,6 @@ export function createSidecarSupervisor({
     await new Promise((resolveWait) => {
       entry.restartCancel = resolveWait;
       entry.restartTimer = setTimeout(resolveWait, backoffMs);
-      entry.restartTimer.unref?.();
     });
     entry.restartTimer = null;
     entry.restartCancel = null;

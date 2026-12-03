@@ -13,6 +13,7 @@ import {
   createInMemoryHost,
   createWorkspaceCtx,
   initCleanGitRepo,
+  registerLifoAfter,
   withTempWorkspace,
 } from './test-host.mjs'
 
@@ -44,7 +45,7 @@ test('init creates .phytory/ two-layer layout, .gitignore ignoring runtime/, and
 
   const workspaces = new Map([['ws-git', { id: 'ws-git', path: dir, title: 'Git WS' }]])
   const host = await startHostServer(workspaces)
-  t.after(() => host.close())
+  registerLifoAfter(t, () => host.close())
 
   const statusBefore = await apiJson(host.baseUrl, '/thoughtdag/api/phytory/status?workspaceId=ws-git')
   assert.equal(statusBefore.status, 200)
@@ -87,7 +88,7 @@ test('concurrent creation avoids sequence collisions, title edit keeps filename,
 
   const workspaces = new Map([['ws-local', { id: 'ws-local', path: dir, title: 'Non-Git WS' }]])
   const host = await startHostServer(workspaces)
-  t.after(() => host.close())
+  registerLifoAfter(t, () => host.close())
 
   await apiJson(host.baseUrl, '/thoughtdag/api/phytory/init', {
     method: 'POST',
@@ -187,7 +188,7 @@ test('deleting .phytory/runtime/index.sqlite rebuilds deterministically; Wiki an
     ['ws-nongit', { id: 'ws-nongit', path: nonGitDir, title: 'Non-Git' }],
   ])
   const host = await startHostServer(workspaces)
-  t.after(() => host.close())
+  registerLifoAfter(t, () => host.close())
 
   await apiJson(host.baseUrl, '/thoughtdag/api/phytory/init', { method: 'POST', body: { workspaceId: 'ws-git' } })
   await apiJson(host.baseUrl, '/thoughtdag/api/phytory/init', { method: 'POST', body: { workspaceId: 'ws-nongit' } })
@@ -280,7 +281,7 @@ test('semantic claim is separated from runtime execution lease and expired locks
     now: () => fakeNow,
     isSessionAlive: lease => aliveSessions.has(lease.sessionId),
   })
-  t.after(() => host.close())
+  registerLifoAfter(t, () => host.close())
 
   await apiJson(host.baseUrl, '/thoughtdag/api/phytory/init', { method: 'POST', body: { workspaceId: 'ws-lock' } })
   const spec = await apiJson(host.baseUrl, '/thoughtdag/api/phytory/work-items', {
@@ -345,7 +346,7 @@ test('malformed YAML is preserved untouched and recursive watcher pushes deep su
 
   const workspaces = new Map([['ws-watch', { id: 'ws-watch', path: dir, title: 'Watch WS' }]])
   const host = await startHostServer(workspaces, { watcherDebounceMs: 40 })
-  t.after(() => host.close())
+  registerLifoAfter(t, () => host.close())
 
   await apiJson(host.baseUrl, '/thoughtdag/api/phytory/init', { method: 'POST', body: { workspaceId: 'ws-watch' } })
 
@@ -361,7 +362,7 @@ test('malformed YAML is preserved untouched and recursive watcher pushes deep su
 
   // Connect in-memory SSE listener and externally add a deep nested work item
   const sse = await host.openSse('/thoughtdag/api/phytory/events?workspaceId=ws-watch')
-  t.after(() => sse.close())
+  registerLifoAfter(t, () => sse.close())
   assert.equal(sse.status, 200)
 
   // Initial snapshot event
@@ -393,7 +394,7 @@ test('PATCH work-item rejects dependency cycles, supports legal re-parenting/det
 
   const workspaces = new Map([['ws-wb', { id: 'ws-wb', path: dir, title: 'Writeback WS' }]])
   const host = await startHostServer(workspaces)
-  t.after(() => host.close())
+  registerLifoAfter(t, () => host.close())
 
   await apiJson(host.baseUrl, '/thoughtdag/api/phytory/init', { method: 'POST', body: { workspaceId: 'ws-wb' } })
 
@@ -502,7 +503,7 @@ test('open-file route validates workspace boundary and context-pointers route cr
       return { opened: true }
     },
   })
-  t.after(() => host.close())
+  registerLifoAfter(t, () => host.close())
 
   await apiJson(host.baseUrl, '/thoughtdag/api/phytory/init', { method: 'POST', body: { workspaceId: 'ws-op' } })
 

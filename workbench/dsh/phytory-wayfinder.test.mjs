@@ -6,7 +6,7 @@ import test from 'node:test'
 import { initPhytoryWorkspace, scanPhytoryTruth } from './phytory-store.mjs'
 import { createPhytoryWayfinderHandler } from './phytory-wayfinder.mjs'
 import { createSubagentQueueCoordinator } from './subagents.mjs'
-import { apiJson, createInMemoryHost, createWorkspaceCtx, withTempWorkspace } from './test-host.mjs'
+import { apiJson, createInMemoryHost, createWorkspaceCtx, registerLifoAfter, withTempWorkspace } from './test-host.mjs'
 
 async function startWayfinderHost(wsDir, { workspaceId = 'ws-wf-1', runner } = {}) {
   const ctx = createWorkspaceCtx([workspaceId, wsDir, 'Wayfinder WS'])
@@ -52,7 +52,7 @@ test('atomically graduates a fog item into a numbered decision ticket and moves 
   await initPhytoryWorkspace(dir)
 
   const host = await startWayfinderHost(dir)
-  t.after(() => host.close())
+  registerLifoAfter(t, () => host.close())
 
   const created = await apiJson(host.baseUrl, '/thoughtdag/api/phytory/wayfinder/efforts', {
     method: 'POST',
@@ -115,7 +115,7 @@ test('enforces single-ticket Fresh-session claim discipline for grilling/prototy
   await initPhytoryWorkspace(dir)
 
   const host = await startWayfinderHost(dir)
-  t.after(() => host.close())
+  registerLifoAfter(t, () => host.close())
 
   const created = await apiJson(host.baseUrl, '/thoughtdag/api/phytory/wayfinder/efforts', {
     method: 'POST',
@@ -196,7 +196,7 @@ test('concurrently dispatches research and AFK task tickets via host subagent qu
       }
     },
   })
-  t.after(() => host.close())
+  registerLifoAfter(t, () => host.close())
 
   const created = await apiJson(host.baseUrl, '/thoughtdag/api/phytory/wayfinder/efforts', {
     method: 'POST',
