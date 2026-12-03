@@ -18,8 +18,8 @@
   - `apps/desktop/shell/recovery.html`
   - `apps/desktop/shell/shell.css` (compiled locally via `npm --prefix workbench run build:shell-css`)
 - **Workbench Base UI (React 19 + Vite 7 + Open Shadow DOM + Pure Tailwind v4)**:
-  - Default top header tabs: **`画布` (Canvas)** + **`设置` (Settings)** only. Optional **`扩展面板`** tab appears dynamically only when an installed `.phytorypack` registers an `isolatedPanelUrl` or custom component (no built-in domain ledger or human-attestation routes).
-  - Independent session view: **`会话` (`sessions`)** entered from the sidebar/canvas for session directory and read-only agent trace + inline approvals.
+  - Default top header navigation (ADR-0016 revising ADR-0010): primary dual-mode switch **`画布` (Canvas Mode) | `会话` (Session Mode)** + **`设置` (Settings)**. Optional **`扩展面板`** tab appears dynamically only when an installed `.phytorypack` registers an `isolatedPanelUrl` or custom full-page component.
+  - Three-pane Session Mode (`session`): shared outer left sidebar (persistent workspace switcher + collapsible Canvases & Sessions sections) + central **Workspace Report Stage** (`工作区报表台`, 2-column grid ⇄ single-card focus) + right-docked first-class linear Agent chat column with controlled read-only **Stage Actions** (replaces legacy `SessionsRoute` and intercepts default host chat navigation, keeping host chat as an explicit `⋯` escape hatch).
   - Shared tokens: `workbench/src/styles/tailwind-tokens.css` (`@theme`) + `workbench/src/styles/workbench.css` + `workbench/src/lib/shadow-tailwind.ts` (`@property` hoisting).
   - Outer host sidebar shell: `workbench/dsh/client.js` synced to the same design tokens.
 - **Stitch Workspace**:
