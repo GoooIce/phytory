@@ -1,175 +1,28 @@
 import assert from 'node:assert/strict';
-import { test, type TestContext } from 'node:test';
-import { updateCanvasProject, useWorkbench } from '../store.ts';
-import { addBranchReference, openBranchDraft, openFanInDraft } from './canvas-draft-store.ts';
+import { test } from 'node:test';
+import { applyCanvasDraftCommand } from './canvas-drafts.ts';
 import {
   sendDshTurn,
   SessionCarryBlockedError,
   syncDshTurnFromSession,
 } from './dsh-canvas-session.ts';
-import { createWorkbenchProject, loadProjectById, saveWorkbenchGraph } from './graph-storage.ts';
-import { emptyHistory } from './history.ts';
 import { decodeGraph } from './model.ts';
+import { createInMemoryTurnLifecycleEnv, type InMemoryTurnLifecycleEnv } from './thought-turn-test-adapters.ts';
 
-function installHostEnv(
-  t: TestContext,
-  options: {
-    logBySession: Record<string, string>;
-    onCreate?: () => Promise<string>;
-    onFork?: (args: { sessionId: string; atSeq?: number }) => Promise<string>;
-    submitRpcId?: string;
-    statByPath?: Record<string, { exists: boolean; sha256?: string; size?: number }>;
-    streamEvents?: (sessionId: string, opts?: { since?: number }) => Promise<unknown>;
-    onLogFetch?: (sessionId: string) => void;
-  },
-) {
-  const savedGlobals = new Map<string, PropertyDescriptor | undefined>();
-  for (const key of ['indexedDB', 'localStorage', 'window', 'fetch']) {
-    savedGlobals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-  }
-  const database = new Map<string, unknown>();
-  const local = new Map<string, string>();
-  let queue: Promise<void> = Promise.resolve();
-
-  Object.defineProperty(globalThis, 'indexedDB', {
-    configurable: true,
-    value: {
-      open: () => {
-        const request = {
-          result: {
-            objectStoreNames: { contains: () => true },
-            createObjectStore: () => ({}),
-            transaction: () => {
-              const writes = new Map<string, unknown>();
-              const deleted = new Set<string>();
-              const reqs: Array<() => void> = [];
-              let active = false;
-              const tx: Record<string, any> = {
-                oncomplete: undefined,
-                onerror: undefined,
-                onabort: undefined,
-                abort: () => {},
-                objectStore: () => ({
-                  transaction: tx,
-                  get: (key: string) => {
-                    const read: Record<string, any> = {};
-                    const run = () => {
-                      read.result = deleted.has(key)
-                        ? undefined
-                        : (writes.has(key) ? structuredClone(writes.get(key)) : structuredClone(database.get(key)));
-                      read.onsuccess?.();
-                    };
-                    if (active) queueMicrotask(run);
-                    else reqs.push(run);
-                    return read;
-                  },
-                  put: (value: unknown, key: string) => {
-                    deleted.delete(key);
-                    writes.set(key, structuredClone(value));
-                  },
-                  delete: (key: string) => {
-                    writes.delete(key);
-                    deleted.add(key);
-                  },
-                }),
-              };
-              queue = queue.then(() => new Promise<void>(done => {
-                active = true;
-                for (const fn of reqs) queueMicrotask(fn);
-                setImmediate(() => {
-                  for (const [k, v] of writes) database.set(k, v);
-                  for (const k of deleted) database.delete(k);
-                  tx.oncomplete?.();
-                  active = false;
-                  done();
-                });
-              }));
-              return tx;
-            },
-          },
-          onsuccess: undefined as (() => void) | undefined,
-          onupgradeneeded: undefined as (() => void) | undefined,
-        };
-        queueMicrotask(() => {
-          request.onupgradeneeded?.();
-          request.onsuccess?.();
-        });
-        return request;
-      },
-    },
-  });
-  Object.defineProperty(globalThis, 'localStorage', {
-    configurable: true,
-    value: {
-      getItem: (key: string) => local.get(key) ?? null,
-      setItem: (key: string, value: string) => { local.set(key, value); },
-      removeItem: (key: string) => { local.delete(key); },
-    },
-  });
-  Object.defineProperty(globalThis, 'window', {
-    configurable: true,
-    value: {
-      __dshThoughtDagHost: {
-        canvasExecution: {
-          create: options.onCreate ?? (async () => 'sess-created-1'),
-          ...(options.onFork ? { fork: options.onFork } : {}),
-          ...(options.streamEvents ? { streamEvents: options.streamEvents } : {}),
-          observe: async () => ({
-            release: () => {},
-            submit: async (_prompt: string, before: (id: string) => Promise<void>) => {
-              await before(options.submitRpcId ?? 'rpc-1');
-              return { accepted: true };
-            },
-          }),
-        },
-      },
-    },
-  });
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = typeof input === 'string' ? input : (input instanceof URL ? input.toString() : input.url);
-    if (url.includes('/thoughtdag/api/materials/stat')) {
-      const body = init?.body ? JSON.parse(String(init.body)) as { workspaceId?: string; paths?: string[] } : {};
-      const paths = Array.isArray(body.paths) ? body.paths : [];
-      return new Response(JSON.stringify({
-        ok: true,
-        workspaceId: body.workspaceId ?? 'ws-1',
-        items: paths.map(p => ({
-          path: p,
-          exists: options.statByPath?.[p]?.exists ?? true,
-          ...(options.statByPath?.[p]?.sha256 ? { sha256: options.statByPath[p].sha256 } : {}),
-          ...(options.statByPath?.[p]?.size ? { size: options.statByPath[p].size } : {}),
-        })),
-      }), { status: 200 });
-    }
-    if (url.includes('/thoughtdag/api/materials/')) {
-      return new Response(JSON.stringify({ ok: false, error: 'not mocked in test' }), { status: 404 });
-    }
-    // Reject incremental events route so polling falls back cleanly to full JSONL log fetch
-    if (url.includes('/events')) {
-      return new Response(JSON.stringify({ ok: false }), { status: 404 });
-    }
-    const matchedSession = Object.keys(options.logBySession).find(sid => url.includes(encodeURIComponent(sid)) || url.includes(sid));
-    if (matchedSession) options.onLogFetch?.(matchedSession);
-    const body = matchedSession ? options.logBySession[matchedSession] : '';
-    return new Response(body, { status: 200 });
-  }) as typeof fetch;
-
-  t.after(() => {
-    for (const [key, desc] of savedGlobals) {
-      if (desc) Object.defineProperty(globalThis, key, desc);
-      else Reflect.deleteProperty(globalThis, key);
-    }
-  });
-}
-
-async function waitForTurnState(nodeId: string, expected: string): Promise<void> {
+async function waitForTurnState(
+  env: InMemoryTurnLifecycleEnv,
+  projectId: string,
+  nodeId: string,
+  expected: string,
+): Promise<void> {
   for (let i = 0; i < 120; i += 1) {
-    if (useWorkbench.getState().nodes.find(n => n.id === nodeId)?.data.dshTurnState === expected) return;
+    if (env.graph.getProjectGraph(projectId)?.nodes.find(n => n.id === nodeId)?.data.dshTurnState === expected) return;
     await new Promise(resolve => setTimeout(resolve, 10));
   }
+  assert.fail(`Timed out waiting for ${nodeId} dshTurnState=${expected}`);
 }
 
-test('sendDshTurn freezes turnProvenance (with fresh fileVersion + inline @path) and persists turn-scoped toolReadReceipt on completion', async t => {
+test('sendDshTurn freezes turnProvenance (with fresh fileVersion + inline @path) and persists turn-scoped toolReadReceipt on completion', async () => {
   const multiTurnLog = [
     { type: 'session', id: 'sess-carry-persist', cwd: '/repo/lab' },
     // Turn 1 (parent) read parent-only.csv — MUST NOT leak into Turn 2 receipt!
@@ -179,7 +32,7 @@ test('sendDshTurn freezes turnProvenance (with fresh fileVersion + inline @path)
     { type: 'tool/result', seq: 4, data: { message: { source: { kind: 'tool', callId: 'c-parent' }, isError: false, content: [{ type: 'text', text: '1: x' }] } } },
     { type: 'assistant/message', seq: 5, data: { message: { id: 'a1', content: '父回答' } } },
     { type: 'turn/end', seq: 6, data: { turn: 1, reason: { kind: 'completed' } } },
-    // Turn 2 (child) reads docs/protocol.pdf, fails bash, writes reports/check.md
+    // Turn 2 (child) reads docs/protocol.md, fails bash, writes reports/check.md
     { type: 'turn/start', seq: 7, data: { turn: 2 } },
     { type: 'user/message', seq: 8, data: { id: 'm2', source: { kind: 'user', rpcId: 'rpc-child-2' }, content: '子问题' } },
     { type: 'tool/call', seq: 9, data: { callId: 'c-read-proto', name: 'read', arguments: JSON.stringify({ file_path: '/repo/lab/docs/protocol.md', offset: 5, limit: 20 }) } },
@@ -192,15 +45,8 @@ test('sendDshTurn freezes turnProvenance (with fresh fileVersion + inline @path)
     { type: 'turn/end', seq: 16, data: { turn: 2, reason: { kind: 'completed' } } },
   ].map(ev => JSON.stringify(ev)).join('\n');
 
-  const freshSha = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
-  installHostEnv(t, {
-    logBySession: { 'sess-carry-persist': multiTurnLog },
-    submitRpcId: 'rpc-child-2',
-    statByPath: { 'docs/protocol.md': { exists: true, sha256: freshSha, size: 1024 } },
-  });
-
-  const projectId = await createWorkbenchProject('Slice2 持久化测试');
-  const graph = decodeGraph({
+  const projectId = 'proj-slice2-persist';
+  const baseGraph = decodeGraph({
     nodes: [
       {
         id: 'parent',
@@ -238,35 +84,61 @@ test('sendDshTurn freezes turnProvenance (with fresh fileVersion + inline @path)
     ],
     edges: [],
   })!;
-  await saveWorkbenchGraph({ source: 'project', projectId, projectName: 'Slice2 持久化测试', ...graph }, graph);
-  useWorkbench.setState({
-    ready: true,
-    source: 'project',
-    projectId,
-    projectName: 'Slice2 持久化测试',
-    readOnly: false,
-    presentation: false,
-    switchingProject: false,
-    projectRecovery: null,
-    phytoryWorkspaceId: 'ws-slice2',
-    nodes: graph.nodes,
-    edges: graph.edges,
-    history: emptyHistory(),
-    revision: 0,
+
+  const branchRes = applyCanvasDraftCommand(
+    { projectId, nodes: baseGraph.nodes, edges: baseGraph.edges },
+    {
+      type: 'create-branch',
+      sourceId: 'parent',
+      draftId: 'child-draft-1',
+      initialGoal: '请结合 @docs/protocol.md 和 @scripts/verify.py 复核对照节点',
+    },
+    { now: '2026-12-03T01:00:00Z' },
+  );
+  const wiredRes = applyCanvasDraftCommand(
+    branchRes.graph,
+    {
+      type: 'reconcile-sources',
+      nodeId: branchRes.draftId!,
+      sourceNodeIds: ['parent', 'cite-node', 'doc-proto'],
+      branchParentNodeId: 'parent',
+    },
+    { now: '2026-12-03T01:00:01Z' },
+  );
+
+  const env = createInMemoryTurnLifecycleEnv({
+    host: {
+      sessionLogs: { 'sess-carry-persist': multiTurnLog },
+      resolveRpcId: () => 'rpc-child-2',
+    },
+    materials: {
+      workspaces: [{
+        workspaceId: 'ws-slice2',
+        files: { 'docs/protocol.md': '# Protocol\nStep 1\n' },
+      }],
+    },
+    graph: {
+      projectId,
+      projectName: 'Slice2 持久化测试',
+      nodes: [...wiredRes.graph.nodes],
+      edges: [...wiredRes.graph.edges],
+      phytoryWorkspaceId: 'ws-slice2',
+    },
   });
 
-  const childId = openBranchDraft('parent', { initialGoal: '请结合 @docs/protocol.md 和 @scripts/verify.py 复核对照节点' });
-  addBranchReference(childId, 'cite-node');
-  addBranchReference(childId, 'doc-proto');
-  const cur = useWorkbench.getState();
-  await saveWorkbenchGraph({ source: 'project', projectId, projectName: 'Slice2 持久化测试', nodes: cur.nodes, edges: cur.edges }, graph);
+  const statRes = await env.materials.statWorkspacePaths('ws-slice2', ['docs/protocol.md'], { includeHash: true });
+  const freshSha = statRes.items[0]!.sha256!;
 
-  await sendDshTurn(childId, '请结合 @docs/protocol.md 和 @scripts/verify.py 复核对照节点', { preset: 'standard' });
-  await waitForTurnState(childId, 'completed');
+  await sendDshTurn(
+    branchRes.draftId!,
+    '请结合 @docs/protocol.md 和 @scripts/verify.py 复核对照节点',
+    { preset: 'standard', ports: env.ports },
+  );
+  await waitForTurnState(env, projectId, branchRes.draftId!, 'completed');
 
-  const reloaded = await loadProjectById(projectId);
+  const reloaded = await env.ports.graph.loadProjectGraph(projectId);
   assert.equal(reloaded.error, null);
-  const child = reloaded.graph.nodes.find(n => n.id === childId)!;
+  const child = reloaded.graph.nodes.find(n => n.id === branchRes.draftId)!;
   assert.ok(child.data.turnProvenance, 'turnProvenance must be persisted');
   assert.equal(child.data.turnProvenance.strategyKind, 'continue');
   assert.equal(child.data.turnProvenance.carryParentNodeId, 'parent');
@@ -279,7 +151,7 @@ test('sendDshTurn freezes turnProvenance (with fresh fileVersion + inline @path)
       ['doc-proto', 'output-citation'],
     ],
   );
-  // Freshly probed sha256 from prepareResearchSubmission must be frozen in snapshot!
+  // Freshly probed sha256 from preparation must be frozen in snapshot!
   const docNodeSnap = child.data.turnProvenance.nodes.find(n => n.nodeId === 'doc-proto')!;
   assert.equal(docNodeSnap.fileVersion, freshSha);
   const docMatSnap = child.data.turnProvenance.materials.find(m => m.nodeId === 'doc-proto')!;
@@ -309,7 +181,7 @@ test('sendDshTurn freezes turnProvenance (with fresh fileVersion + inline @path)
   assert.equal(child.data.toolReadReceipt.entries[2].status, 'ok');
 });
 
-test('output-citation fan-in with zero tools persists empty receipt, syncDshTurnFromSession persists receipt, and blocked fork clears stale provenance', async t => {
+test('output-citation fan-in with zero tools persists empty receipt, syncDshTurnFromSession persists receipt, and blocked fork clears stale provenance', async () => {
   const noToolLog = [
     { type: 'session', id: 'sess-fanin-1', cwd: '/repo/lab' },
     { type: 'turn/start', seq: 1, data: { turn: 1 } },
@@ -333,18 +205,8 @@ test('output-citation fan-in with zero tools persists empty receipt, syncDshTurn
     { type: 'turn/end', seq: 11, data: { turn: 2, reason: { kind: 'completed' } } },
   ].map(ev => JSON.stringify(ev)).join('\n');
 
-  installHostEnv(t, {
-    logBySession: {
-      'sess-fanin-1': noToolLog,
-      'sess-sync-1': syncLog,
-    },
-    onCreate: async () => 'sess-fanin-1',
-    onFork: async () => { throw new Error('fork unavailable'); },
-    submitRpcId: 'rpc-fanin',
-  });
-
-  const projectId = await createWorkbenchProject('Slice2 汇聚与同步测试');
-  const graph = decodeGraph({
+  const projectId = 'proj-fanin-sync';
+  const baseGraph = decodeGraph({
     nodes: [
       { id: 'n-a', data: { kind: 'thought', question: '假说 A', response: '结果 A', dshSessionId: 'sess-a', dshPreset: 'standard', dshTurnSeq: 4 } },
       { id: 'n-b', data: { kind: 'thought', question: '假说 B', response: '结果 B', dshSessionId: 'sess-b', dshPreset: 'standard', dshTurnSeq: 4 } },
@@ -367,30 +229,41 @@ test('output-citation fan-in with zero tools persists empty receipt, syncDshTurn
       { id: 'e-a-sib', source: 'n-a', target: 'n-sib', data: { contextPassMode: 'session-carry' } },
     ],
   })!;
-  await saveWorkbenchGraph({ source: 'project', projectId, projectName: 'Slice2 汇聚与同步测试', ...graph }, graph);
-  useWorkbench.setState({
-    ready: true,
-    source: 'project',
-    projectId,
-    projectName: 'Slice2 汇聚与同步测试',
-    readOnly: false,
-    presentation: false,
-    switchingProject: false,
-    projectRecovery: null,
-    nodes: graph.nodes,
-    edges: graph.edges,
-    history: emptyHistory(),
-    revision: 0,
+
+  const fanInRes = applyCanvasDraftCommand(
+    { projectId, nodes: baseGraph.nodes, edges: baseGraph.edges },
+    { type: 'create-fan-in', sourceIds: ['n-a', 'n-b'], draftId: 'fanin-1' },
+    { now: '2026-12-03T01:10:00Z' },
+  );
+  const blockedRes = applyCanvasDraftCommand(
+    fanInRes.graph,
+    { type: 'create-branch', sourceId: 'n-a', draftId: 'blocked-fork-1', initialGoal: '分叉失败草稿' },
+    { now: '2026-12-03T01:10:01Z' },
+  );
+
+  const env = createInMemoryTurnLifecycleEnv({
+    host: {
+      sessionLogs: {
+        'sess-fanin-1': noToolLog,
+        'sess-sync-1': syncLog,
+      },
+      onCreateSession: async () => 'sess-fanin-1',
+      onForkSession: async () => { throw new Error('fork unavailable'); },
+      resolveRpcId: () => 'rpc-fanin',
+    },
+    graph: {
+      projectId,
+      projectName: 'Slice2 汇聚与同步测试',
+      nodes: [...blockedRes.graph.nodes],
+      edges: [...blockedRes.graph.edges],
+    },
   });
 
   // 1) Output Citation fan-in with zero tools -> honest empty receipt entries
-  const fanInId = openFanInDraft(['n-a', 'n-b']);
-  const cur1 = useWorkbench.getState();
-  await saveWorkbenchGraph({ source: 'project', projectId, projectName: 'Slice2 汇聚与同步测试', nodes: cur1.nodes, edges: cur1.edges }, graph);
-  await sendDshTurn(fanInId, '请对比假说 A 与 B', { preset: 'standard' });
-  await waitForTurnState(fanInId, 'completed');
+  await sendDshTurn('fanin-1', '请对比假说 A 与 B', { preset: 'standard', ports: env.ports });
+  await waitForTurnState(env, projectId, 'fanin-1', 'completed');
 
-  const fanInNode = useWorkbench.getState().nodes.find(n => n.id === fanInId)!;
+  const fanInNode = env.graph.getProjectGraph(projectId)!.nodes.find(n => n.id === 'fanin-1')!;
   assert.equal(fanInNode.data.turnProvenance?.strategyKind, 'create');
   assert.equal(fanInNode.data.turnProvenance?.carryParentNodeId, undefined);
   assert.deepEqual(fanInNode.data.turnProvenance?.nodes.map(n => n.nodeId), ['n-a', 'n-b']);
@@ -398,9 +271,9 @@ test('output-citation fan-in with zero tools persists empty receipt, syncDshTurn
   assert.deepEqual(fanInNode.data.toolReadReceipt.entries, []);
 
   // 2) Manual syncDshTurnFromSession persists turn-2 scoped receipt (no turn-1 old.csv leak)
-  const syncStatus = await syncDshTurnFromSession('n-sync');
+  const syncStatus = await syncDshTurnFromSession('n-sync', { ports: env.ports });
   assert.equal(syncStatus, 'completed');
-  const syncedNode = useWorkbench.getState().nodes.find(n => n.id === 'n-sync')!;
+  const syncedNode = env.graph.getProjectGraph(projectId)!.nodes.find(n => n.id === 'n-sync')!;
   assert.ok(syncedNode.data.toolReadReceipt);
   assert.equal(syncedNode.data.toolReadReceipt.turn, 2);
   assert.deepEqual(
@@ -409,18 +282,15 @@ test('output-citation fan-in with zero tools persists empty receipt, syncDshTurn
   );
 
   // 3) Blocked fork failure must clear turnProvenance back to undefined
-  const blockedId = openBranchDraft('n-a', { initialGoal: '分叉失败草稿' });
-  const cur2 = useWorkbench.getState();
-  await saveWorkbenchGraph({ source: 'project', projectId, projectName: 'Slice2 汇聚与同步测试', nodes: cur2.nodes, edges: cur2.edges }, graph);
   await assert.rejects(
-    sendDshTurn(blockedId, '分叉失败草稿', { preset: 'standard' }),
+    sendDshTurn('blocked-fork-1', '分叉失败草稿', { preset: 'standard', ports: env.ports }),
     (err: unknown) => err instanceof SessionCarryBlockedError,
   );
-  const blockedNode = useWorkbench.getState().nodes.find(n => n.id === blockedId)!;
+  const blockedNode = env.graph.getProjectGraph(projectId)!.nodes.find(n => n.id === 'blocked-fork-1')!;
   assert.equal(blockedNode.data.turnProvenance, undefined);
 });
 
-test('sendDshTurn with resumeSessionId preserves frozen turnProvenance, shortCodeIndex, and existing edge contextPassMode on output-citation fan-in and file-wired turns', async t => {
+test('sendDshTurn with resumeSessionId preserves frozen turnProvenance, shortCodeIndex, and existing edge contextPassMode on output-citation fan-in and file-wired turns', async () => {
   const resumeLog = [
     { type: 'session', id: 'sess-err-fanin', cwd: '/repo/lab' },
     { type: 'turn/start', seq: 1, data: { turn: 1 } },
@@ -433,11 +303,6 @@ test('sendDshTurn with resumeSessionId preserves frozen turnProvenance, shortCod
     { type: 'assistant/message', seq: 8, data: { message: { id: 'a2', content: '接续完成，引用 [N1]、[N2] 和 [S1]。' } } },
     { type: 'turn/end', seq: 9, data: { turn: 2, reason: { kind: 'completed' } } },
   ].map(ev => JSON.stringify(ev)).join('\n');
-
-  installHostEnv(t, {
-    logBySession: { 'sess-err-fanin': resumeLog },
-    submitRpcId: 'rpc-resume-ok',
-  });
 
   const frozenProvenance = {
     version: 1 as const,
@@ -475,7 +340,7 @@ test('sendDshTurn with resumeSessionId preserves frozen turnProvenance, shortCod
     ],
   };
 
-  const projectId = await createWorkbenchProject('Resume Provenance Guard');
+  const projectId = 'proj-resume-guard';
   const graph = decodeGraph({
     nodes: [
       { id: 'src-a', data: { kind: 'thought', question: '来源 A', response: '回答 A', dshSessionId: 'sess-src-a', dshPreset: 'standard' } },
@@ -502,20 +367,25 @@ test('sendDshTurn with resumeSessionId preserves frozen turnProvenance, shortCod
       { id: 'e-doc-1', source: 'doc-1', target: 'n-errored-fanin', data: { contextOrder: 2, contextPassMode: 'output-citation' } },
     ],
   })!;
-  await saveWorkbenchGraph({ source: 'project', projectId, projectName: 'Resume Provenance Guard', ...graph }, graph);
-  useWorkbench.setState({
-    ready: true,
-    source: 'project',
-    projectId,
-    projectName: 'Resume Provenance Guard',
-    readOnly: false,
-    presentation: false,
-    switchingProject: false,
-    projectRecovery: null,
-    nodes: graph.nodes,
-    edges: graph.edges,
-    history: emptyHistory(),
-    revision: 0,
+
+  const env = createInMemoryTurnLifecycleEnv({
+    host: {
+      sessionLogs: { 'sess-err-fanin': resumeLog },
+      resolveRpcId: () => 'rpc-resume-ok',
+    },
+    materials: {
+      workspaces: [{
+        workspaceId: 'ws-resume',
+        files: { 'docs/assay.pdf': '%PDF-1.4\n' },
+      }],
+    },
+    graph: {
+      projectId,
+      projectName: 'Resume Provenance Guard',
+      nodes: graph.nodes,
+      edges: graph.edges,
+      phytoryWorkspaceId: 'ws-resume',
+    },
   });
 
   await sendDshTurn(
@@ -525,11 +395,12 @@ test('sendDshTurn with resumeSessionId preserves frozen turnProvenance, shortCod
       preset: 'standard',
       resumeSessionId: 'sess-err-fanin',
       preserveQuestion: true,
+      ports: env.ports,
     },
   );
-  await waitForTurnState('n-errored-fanin', 'completed');
+  await waitForTurnState(env, projectId, 'n-errored-fanin', 'completed');
 
-  const reloaded = await loadProjectById(projectId);
+  const reloaded = await env.ports.graph.loadProjectGraph(projectId);
   assert.equal(reloaded.error, null);
   const resumedNode = reloaded.graph.nodes.find(n => n.id === 'n-errored-fanin')!;
   assert.equal(resumedNode.data.question, '综合比较来源 A、来源 B 与 @data/raw.csv');
@@ -551,9 +422,8 @@ test('sendDshTurn with resumeSessionId preserves frozen turnProvenance, shortCod
   assert.equal(resumedNode.data.toolReadReceipt.entries[0].path, 'docs/assay.pdf');
 });
 
-test('pollCompletion decodes incremental streamEvents batches (including header-only first tick) and resets cleanly on fallback to full log', async t => {
+test('pollCompletion decodes incremental streamEvents batches (including header-only first tick) and resets cleanly on fallback to full log', async () => {
   let streamTick = 0;
-  let logFetches = 0;
   const header = { type: 'session', id: 'sess-inc-stream', cwd: '/repo/lab' };
   const batch1 = [
     { type: 'turn/start', seq: 1, data: { turn: 1 } },
@@ -581,69 +451,52 @@ test('pollCompletion decodes incremental streamEvents batches (including header-
 
   let nextCreateId = 'sess-inc-stream';
   let activeRpc = 'rpc-inc-1';
-  installHostEnv(t, {
-    logBySession: {
-      'sess-inc-fallback': fallbackEvents.map((e) => JSON.stringify(e)).join('\n'),
-    },
-    onCreate: async () => nextCreateId,
-    submitRpcId: activeRpc,
-    onLogFetch: () => { logFetches += 1; },
-    streamEvents: async (sid) => {
-      if (sid === 'sess-inc-stream') {
-        streamTick += 1;
-        if (streamTick === 1) {
-          return { ok: true, sessionId: sid, header, events: [], nextSeq: 0, totalTokens: 0, smartZone: 'normal' };
-        }
-        if (streamTick === 2) {
-          return { ok: true, sessionId: sid, events: batch1, nextSeq: 4, totalTokens: 400, smartZone: 'normal' };
-        }
-        return { ok: true, sessionId: sid, events: batch2, nextSeq: 7, totalTokens: 1650, smartZone: 'normal' };
-      }
-      fallbackTick += 1;
-      if (fallbackTick === 1) {
-        return { ok: true, sessionId: sid, header: fallbackEvents[0], events: fallbackEvents.slice(1, 4), nextSeq: 3, totalTokens: 0, smartZone: 'normal' };
-      }
-      return { ok: false, status: 404, events: [], nextSeq: 3, totalTokens: 0, smartZone: 'normal' };
-    },
-  });
-
-  const projectId = await createWorkbenchProject('Incremental Poll');
-  const graph = decodeGraph({ nodes: [], edges: [] })!;
-  await saveWorkbenchGraph({ source: 'project', projectId, projectName: 'Incremental Poll', ...graph }, graph);
-  useWorkbench.setState({
-    ready: true,
-    source: 'project',
-    projectId,
-    projectName: 'Incremental Poll',
-    readOnly: false,
-    presentation: false,
-    switchingProject: false,
-    projectRecovery: null,
-    nodes: graph.nodes,
-    edges: graph.edges,
-    history: emptyHistory(),
-    revision: 0,
-  });
-
-  const n1Id = 'n-inc-1';
-  await updateCanvasProject(projectId, (g) => ({
-    ...g,
+  const projectId = 'proj-inc-poll';
+  const graph = decodeGraph({
     nodes: [
-      ...g.nodes,
-      ...decodeGraph({
-        nodes: [
-          { id: n1Id, data: { kind: 'thought', question: '增量读取', response: '', dshPreset: 'standard', dshTurnState: 'draft' } },
-          { id: 'n-fb-1', data: { kind: 'thought', question: '回退读取', response: '', dshPreset: 'standard', dshTurnState: 'draft' } },
-        ],
-        edges: [],
-      })!.nodes,
+      { id: 'n-inc-1', data: { kind: 'thought', question: '增量读取', response: '', dshPreset: 'standard', dshTurnState: 'draft' } },
+      { id: 'n-fb-1', data: { kind: 'thought', question: '回退读取', response: '', dshPreset: 'standard', dshTurnState: 'draft' } },
     ],
-  }));
+    edges: [],
+  })!;
 
-  await sendDshTurn(n1Id, '增量读取', { preset: 'standard' });
-  await waitForTurnState(n1Id, 'completed');
-  const n1 = useWorkbench.getState().nodes.find((n) => n.id === n1Id)!;
-  assert.equal(logFetches, 0);
+  const env = createInMemoryTurnLifecycleEnv({
+    host: {
+      sessionLogs: {
+        'sess-inc-fallback': fallbackEvents.map(e => JSON.stringify(e)).join('\n'),
+      },
+      onCreateSession: async () => nextCreateId,
+      resolveRpcId: () => activeRpc,
+      onReadSessionEventsSince: async (sid) => {
+        if (sid === 'sess-inc-stream') {
+          streamTick += 1;
+          if (streamTick === 1) {
+            return { ok: true, sessionId: sid, header, events: [], nextSeq: 0, totalTokens: 0, smartZone: 'normal' };
+          }
+          if (streamTick === 2) {
+            return { ok: true, sessionId: sid, events: batch1, nextSeq: 4, totalTokens: 400, smartZone: 'normal' };
+          }
+          return { ok: true, sessionId: sid, events: batch2, nextSeq: 7, totalTokens: 1650, smartZone: 'normal' };
+        }
+        fallbackTick += 1;
+        if (fallbackTick === 1) {
+          return { ok: true, sessionId: sid, header: fallbackEvents[0], events: fallbackEvents.slice(1, 4), nextSeq: 3, totalTokens: 0, smartZone: 'normal' };
+        }
+        return { ok: false, status: 404, events: [], nextSeq: 3, totalTokens: 0, smartZone: 'normal' };
+      },
+    },
+    graph: {
+      projectId,
+      projectName: 'Incremental Poll',
+      nodes: graph.nodes,
+      edges: graph.edges,
+    },
+  });
+
+  await sendDshTurn('n-inc-1', '增量读取', { preset: 'standard', ports: env.ports });
+  await waitForTurnState(env, projectId, 'n-inc-1', 'completed');
+  const n1 = env.graph.getProjectGraph(projectId)!.nodes.find(n => n.id === 'n-inc-1')!;
+  assert.equal(env.host.logReads.length, 0);
   assert.equal(n1.data.response, '增量流完成。');
   assert.equal(n1.data.tokenCount, 1650);
   assert.equal(n1.data.toolReadReceipt?.entries.length, 1);
@@ -652,19 +505,10 @@ test('pollCompletion decodes incremental streamEvents batches (including header-
   // Now run fallback session: tick 1 incremental -> tick 2 404 fallback to full log
   nextCreateId = 'sess-inc-fallback';
   activeRpc = 'rpc-fb-1';
-  // Update submitRpcId via window hook directly for second turn
-  const host = (globalThis as { window: { __dshThoughtDagHost: { canvasExecution: { observe: unknown } } } }).window.__dshThoughtDagHost;
-  host.canvasExecution.observe = async () => ({
-    release: () => {},
-    submit: async (_prompt: string, before: (id: string) => Promise<void>) => {
-      await before('rpc-fb-1');
-      return { accepted: true };
-    },
-  });
-  await sendDshTurn('n-fb-1', '回退读取', { preset: 'standard' });
-  await waitForTurnState('n-fb-1', 'completed');
-  const nFb = useWorkbench.getState().nodes.find((n) => n.id === 'n-fb-1')!;
-  assert.ok(logFetches >= 1);
+  await sendDshTurn('n-fb-1', '回退读取', { preset: 'standard', ports: env.ports });
+  await waitForTurnState(env, projectId, 'n-fb-1', 'completed');
+  const nFb = env.graph.getProjectGraph(projectId)!.nodes.find(n => n.id === 'n-fb-1')!;
+  assert.ok(env.host.logReads.includes('sess-inc-fallback'));
   assert.equal(nFb.data.response, '回退完成。');
   assert.equal(nFb.data.toolReadReceipt?.entries.length, 1);
   assert.equal(nFb.data.toolReadReceipt?.entries[0].path, 'data/fb.csv');

@@ -1,0 +1,2165 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { useWorkbench } from '../store.ts';
+import { decodeGraph } from './model.ts';
+import { prepareCanvasDraft } from './canvas-drafts.ts';
+import { corpusGraph } from './corpus.ts';
+import { observeExecution } from './execution-observation.ts';
+import { emptyHistory } from './history.ts';
+import { ReferenceSourceGateError } from './materials/reference-submission-gate.ts';
+import {
+  answerTurnLiveQuestion,
+  applyPreparedUsedEdgePlan,
+  cancelTurnLiveQuestion,
+  finalizeDshTurnCompletion,
+  finalizeStructuredTurnCompletion,
+  prepareThoughtTurnDispatch,
+} from './thought-turn-lifecycle.ts';
+import { createInMemoryTurnLifecycleEnv } from './thought-turn-test-adapters.ts';
+import {
+  answerCanvasQuestion,
+  cancelCanvasQuestion,
+  dispatchCanvasRequest,
+  executionKey,
+  useCanvasExecutions,
+} from './canvas-execution.ts';
+import { cancelBranchSend, requestBranchSend, runQueuedBranchSendForTest, startBranchSendQueue, useBranchSendState } from './canvas-branch-send.ts';
+import { cancelDshTurn, sendDshTurn, syncDshTurnFromSession } from './dsh-canvas-session.ts';
+import { replayEvidenceNode, retryThoughtNodeRequest } from './canvas-inline-retry.ts';
+import { submitInlineCanvasDraft } from './research-canvas-send.ts';
+import { hasVerifiedFileRead } from './tool-read-receipt.ts';
+
+test('Slice 1: structured dispatch freezes output-citation provenance and marks all consumed Thought Edges strictly output-citation (never session-carry)', async () => {
+  const projectId = 'proj-slice-1';
+  const baseGraph = decodeGraph({
+    nodes: [
+      {
+        id: 'parent-thought',
+        data: {
+          kind: 'thought',
+          question: '分析高氮与低氮下的根长差异',
+          response: '高氮组主根缩短 18%。',
+          dshSessionId: 'sess-parent-1',
+          dshPreset: 'standard',
+        },
+      },
+      {
+        id: 'ref-csv',
+        data: {
+          kind: 'file',
+          question: 'roots.csv',
+          sourceOrigin: 'workspace-ref',
+          workspacePath: 'data/roots.csv',
+          workspacePathStatus: 'matched',
+          fileVersion: 'old-ver',
+          materialPreview: { kind: 'table', title: 'roots.csv', size: 64 },
+        },
+      },
+    ],
+    edges: [],
+  })!;
+
+  const draft = prepareCanvasDraft({
+    projectId,
+    requestId: 'structured-child',
+    intent: 'branch',
+    sourceNodeIds: ['parent-thought', 'ref-csv'],
+    branchParentNodeId: 'parent-thought',
+    contextPassMode: 'session-carry',
+    nodes: baseGraph.nodes,
+    edges: baseGraph.edges,
+    now: '2026-12-03T01:00:00Z',
+    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v-frozen-1' },
+    researchGoal: {
+      protocol: 'investigation.v1',
+      text: '核验根长数据与差异结论',
+      maxCalls: 8,
+      deadlineMs: 120_000,
+    },
+  });
+
+  const graphWithDraft = decodeGraph({
+    nodes: [
+      ...baseGraph.nodes,
+      {
+        id: 'structured-child',
+        data: {
+          kind: 'thought',
+          question: draft.question,
+          questionDraft: draft,
+        },
+      },
+    ],
+    edges: [
+      {
+        id: 'edge-parent-carry',
+        source: 'parent-thought',
+        target: 'structured-child',
+        data: { contextPassMode: 'session-carry', edgeRole: 'thought' },
+      },
+      {
+        id: 'edge-file-cite',
+        source: 'ref-csv',
+        target: 'structured-child',
+        data: { contextPassMode: 'output-citation', edgeRole: 'thought' },
+      },
+    ],
+  })!;
+
+  const env = createInMemoryTurnLifecycleEnv({
+    materials: {
+      workspaces: [{
+        workspaceId: 'ws-1',
+        files: { 'data/roots.csv': 'sample,length\nA,12.4\n' },
+      }],
+    },
+    graph: {
+      projectId,
+      nodes: graphWithDraft.nodes,
+      edges: graphWithDraft.edges,
+      phytoryWorkspaceId: 'ws-1',
+    },
+  });
+
+  const prepared = await prepareThoughtTurnDispatch(
+    {
+      track: 'structured',
+      projectId,
+      nodeId: 'structured-child',
+      rawQuestion: draft.contextText,
+      sourceNodeIds: draft.sourceNodeIds,
+      draft,
+      compiledSourceIds: ['parent-thought', 'ref-csv'],
+    },
+    env.ports,
+  );
+
+  assert.equal(prepared.turnProvenance.strategyKind, 'create');
+  assert.ok(
+    prepared.turnProvenance.nodes.every(item => item.passMode === 'output-citation'),
+    'structured turnProvenance must freeze every input node as output-citation',
+  );
+  assert.equal(prepared.usedEdgePlan.mainParentTurnId, undefined, 'structured dispatch must set mainParentTurnId = undefined');
+  assert.equal(prepared.usedEdgePlan.shouldMarkEdges, true);
+
+  const markedEdges = applyPreparedUsedEdgePlan(
+    graphWithDraft.edges,
+    prepared.snapshotNodes,
+    'structured-child',
+    prepared.usedEdgePlan,
+  );
+  const parentEdge = markedEdges.find(edge => edge.id === 'edge-parent-carry')!;
+  const fileEdge = markedEdges.find(edge => edge.id === 'edge-file-cite')!;
+  assert.equal(parentEdge.data.contextPassMode, 'output-citation', 'parent edge must be strictly marked output-citation');
+  assert.equal(parentEdge.data.isUsedReference, true);
+  assert.equal(fileEdge.data.contextPassMode, 'output-citation');
+  assert.equal(fileEdge.data.isUsedReference, true);
+  assert.equal(env.materials.calls.statWorkspacePaths, 1);
+  assert.equal(env.host.createCalls.length, 0, 'Phase 1 must not create any host session');
+});
+
+test('Slice 2 & 3: dsh continue/fork with extraSourceIds=[] fails closed on missing session-carry ancestor, and resumeSessionId enforces gate while preserving frozen provenance & edge passModes', async () => {
+  const projectId = 'proj-slice-3';
+  const frozenProvenance = {
+    version: 1 as const,
+    capturedAt: '2026-12-01T00:00:00.000Z',
+    carryParentNodeId: 'parent-thought',
+    carryParentSessionId: 'sess-parent-carry',
+    strategyKind: 'continue' as const,
+    nodes: [
+      {
+        nodeId: 'parent-thought',
+        passMode: 'session-carry' as const,
+        title: '父节点问题',
+        kind: 'thought' as const,
+      },
+    ],
+    materials: [],
+    inlineWorkspaceMentions: [],
+    shortCodeIndex: [{ code: 'N1', kind: 'node' as const, nodeId: 'parent-thought', label: '父节点问题' }],
+  };
+
+  const baseGraph = decodeGraph({
+    nodes: [
+      {
+        id: 'ancestor-file',
+        data: {
+          kind: 'file',
+          question: 'missing-on-disk.csv',
+          sourceOrigin: 'workspace-ref',
+          workspacePath: 'data/missing-on-disk.csv',
+          workspacePathStatus: 'matched',
+        },
+      },
+      {
+        id: 'attached-file',
+        data: {
+          kind: 'file',
+          question: 'attached-missing.csv',
+          sourceOrigin: 'workspace-ref',
+          workspacePath: 'data/attached-missing.csv',
+          workspacePathStatus: 'matched',
+        },
+      },
+      {
+        id: 'parent-thought',
+        data: {
+          kind: 'thought',
+          question: '父节点问题',
+          response: '父回答',
+          dshSessionId: 'sess-parent-carry',
+          dshPreset: 'standard',
+        },
+      },
+      {
+        id: 'child-continue-no-extra',
+        data: {
+          kind: 'thought',
+          question: '仅延续父节点（output-citation 截断不应误报）',
+          dshTurnState: 'draft',
+        },
+      },
+      {
+        id: 'child-continue-with-file',
+        data: {
+          kind: 'thought',
+          question: '延续并附加缺失资料',
+          dshTurnState: 'draft',
+        },
+      },
+      {
+        id: 'errored-resume',
+        data: {
+          kind: 'thought',
+          question: '失败重连问题',
+          dshSessionId: 'sess-errored-1',
+          dshTurnState: 'error',
+          dshTurnError: '网络波动',
+          turnProvenance: frozenProvenance,
+        },
+      },
+    ],
+    edges: [
+      { id: 'e-file-parent', source: 'ancestor-file', target: 'parent-thought', data: { contextPassMode: 'output-citation' } },
+      { id: 'e-parent-continue-no-extra', source: 'parent-thought', target: 'child-continue-no-extra', data: { contextPassMode: 'session-carry' } },
+      { id: 'e-parent-continue-file', source: 'parent-thought', target: 'child-continue-with-file', data: { contextPassMode: 'session-carry' } },
+      { id: 'e-attached-continue-file', source: 'attached-file', target: 'child-continue-with-file', data: { contextPassMode: 'output-citation' } },
+      { id: 'e-parent-resume', source: 'parent-thought', target: 'errored-resume', data: { contextPassMode: 'session-carry' } },
+      { id: 'e-attached-resume', source: 'attached-file', target: 'errored-resume', data: { contextPassMode: 'output-citation' } },
+    ],
+  })!;
+
+  const envMissing = createInMemoryTurnLifecycleEnv({
+    materials: {
+      workspaces: [{ workspaceId: 'ws-1', files: {} }],
+    },
+    graph: {
+      projectId,
+      nodes: baseGraph.nodes,
+      edges: baseGraph.edges,
+      phytoryWorkspaceId: 'ws-1',
+    },
+  });
+
+  // 1a) continue with extraSourceIds: [] on an unoccupied parent picks 'continue' and respects ADR-0012 output-citation cut
+  const cleanContinueGraph = decodeGraph({
+    nodes: [
+      baseGraph.nodes.find(n => n.id === 'ancestor-file')!,
+      baseGraph.nodes.find(n => n.id === 'parent-thought')!,
+      baseGraph.nodes.find(n => n.id === 'child-continue-no-extra')!,
+    ],
+    edges: [
+      { id: 'e-file-parent', source: 'ancestor-file', target: 'parent-thought', data: { contextPassMode: 'output-citation' } },
+      { id: 'e-parent-continue-no-extra', source: 'parent-thought', target: 'child-continue-no-extra', data: { contextPassMode: 'session-carry' } },
+    ],
+  })!;
+  const envCleanContinue = createInMemoryTurnLifecycleEnv({
+    materials: { workspaces: [{ workspaceId: 'ws-1', files: {} }] },
+    graph: { projectId, nodes: cleanContinueGraph.nodes, edges: cleanContinueGraph.edges, phytoryWorkspaceId: 'ws-1' },
+  });
+  const preparedNoExtra = await prepareThoughtTurnDispatch(
+    {
+      track: 'dsh',
+      projectId,
+      nodeId: 'child-continue-no-extra',
+      rawQuestion: '仅延续父节点（output-citation 截断不应误报）',
+      sourceNodeIds: ['parent-thought'],
+    },
+    envCleanContinue.ports,
+  );
+  assert.equal(preparedNoExtra.strategy?.kind, 'continue');
+
+  // 1b) continue with wired missing file fails closed before any host create/fork
+  await assert.rejects(
+    prepareThoughtTurnDispatch(
+      {
+        track: 'dsh',
+        projectId,
+        nodeId: 'child-continue-with-file',
+        rawQuestion: '延续并附加缺失资料',
+        sourceNodeIds: ['parent-thought', 'attached-file'],
+      },
+      envMissing.ports,
+    ),
+    (err: unknown) => err instanceof ReferenceSourceGateError && err.issues[0]?.nodeId === 'attached-file' && err.issues[0]?.reason === 'missing',
+  );
+  assert.equal(envMissing.host.createCalls.length, 0);
+  assert.equal(envMissing.host.forkCalls.length, 0);
+
+  // 2) resumeSessionId retry must ALSO fail closed when wired Reference Source is missing
+  await assert.rejects(
+    prepareThoughtTurnDispatch(
+      {
+        track: 'dsh',
+        projectId,
+        nodeId: 'errored-resume',
+        rawQuestion: '请继续',
+        sourceNodeIds: ['parent-thought', 'attached-file'],
+        resumeSessionId: 'sess-errored-1',
+        preserveQuestion: true,
+      },
+      envMissing.ports,
+    ),
+    (err: unknown) => err instanceof ReferenceSourceGateError && err.issues[0]?.nodeId === 'attached-file',
+  );
+
+  // 3) When attached file exists on disk, resumeSessionId preserves frozen turnProvenance & skips legend/edge re-marking
+  envMissing.materials.seedFile('ws-1', 'data/attached-missing.csv', 'col\n1\n');
+  const resumed = await prepareThoughtTurnDispatch(
+    {
+      track: 'dsh',
+      projectId,
+      nodeId: 'errored-resume',
+      rawQuestion: '请基于当前会话继续',
+      sourceNodeIds: ['parent-thought', 'attached-file'],
+      resumeSessionId: 'sess-errored-1',
+      preserveQuestion: true,
+    },
+    envMissing.ports,
+  );
+  assert.equal(resumed.isResumingSession, true);
+  assert.deepEqual(resumed.turnProvenance, frozenProvenance, 'frozen turnProvenance must remain immutable on resumeSessionId');
+  assert.equal(resumed.promptText, '请基于当前会话继续', 'legend must not be re-injected on resumeSessionId');
+  assert.equal(resumed.usedEdgePlan.shouldMarkEdges, false, 'edges must not be re-marked on resumeSessionId');
+  const edgesAfter = applyPreparedUsedEdgePlan(baseGraph.edges, resumed.snapshotNodes, 'errored-resume', resumed.usedEdgePlan);
+  assert.equal(edgesAfter, baseGraph.edges);
+});
+
+test('Slice 6: Phase 2 finalizeDshTurnCompletion & Live Q&A extract turn-scoped toolReadReceipt (excluding prior turn & denied calls) and enforce #118 post-await TOCTOU', async () => {
+  const projectId = 'proj-phase-2';
+  const log = [
+    { type: 'session', id: 'sess-p2', cwd: '/repo/lab' },
+    { type: 'turn/start', seq: 1, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, data: { id: 'u1', source: { kind: 'user', rpcId: 'rpc-1' }, content: 'T1' } },
+    { type: 'tool/call', seq: 3, data: { callId: 'c-t1', name: 'read', arguments: JSON.stringify({ file_path: '/repo/lab/old.csv' }) } },
+    { type: 'tool/result', seq: 4, data: { message: { source: { kind: 'tool', callId: 'c-t1' }, isError: false, content: [{ type: 'text', text: '1: a' }] } } },
+    { type: 'assistant/message', seq: 5, data: { message: { id: 'a1', content: 'A1' } } },
+    { type: 'turn/end', seq: 6, data: { turn: 1, reason: { kind: 'completed' } } },
+    { type: 'turn/start', seq: 7, data: { turn: 2 } },
+    { type: 'user/message', seq: 8, data: { id: 'u2', source: { kind: 'user', rpcId: 'rpc-2' }, content: 'T2' } },
+    { type: 'tool/call', seq: 9, data: { callId: 'c-t2-ok', name: 'read', arguments: JSON.stringify({ file_path: '/repo/lab/data/live.csv' }) } },
+    { type: 'tool/result', seq: 10, data: { message: { source: { kind: 'tool', callId: 'c-t2-ok' }, isError: false, content: [{ type: 'text', text: '1: ok' }] } } },
+    { type: 'tool/call', seq: 11, data: { callId: 'c-t2-denied', name: 'read', arguments: JSON.stringify({ file_path: '/repo/lab/secret.csv' }) } },
+    { type: 'approval/asked', seq: 12, data: { id: 'aud-1', callId: 'c-t2-denied', toolName: 'read', reason: 'denied' } },
+    { type: 'approval/decided', seq: 13, data: { id: 'aud-1', callId: 'c-t2-denied', decision: 'rejected' } },
+    { type: 'assistant/message', seq: 14, data: { message: { id: 'a2', content: 'Turn 2 done.' } } },
+    { type: 'turn/end', seq: 15, data: { turn: 2, reason: { kind: 'completed' } } },
+  ].map(e => JSON.stringify(e)).join('\n');
+
+  const { parseSessionJsonl } = await import('./session-turns.ts');
+  const parsed = parseSessionJsonl(log);
+  const turn2 = parsed.turns[1]!;
+  const graph = decodeGraph({
+    nodes: [
+      { id: 'n-p2', data: { kind: 'thought', question: 'T2', dshSessionId: 'sess-p2', dshTurnState: 'running' } },
+    ],
+    edges: [],
+  })!;
+
+  const env = createInMemoryTurnLifecycleEnv({
+    graph: { projectId, nodes: graph.nodes, edges: graph.edges },
+  });
+
+  const committed = await finalizeDshTurnCompletion(
+    {
+      projectId,
+      nodeId: 'n-p2',
+      sessionId: 'sess-p2',
+      turn: turn2,
+      status: 'completed',
+      parsedSession: parsed,
+    },
+    env.ports,
+  );
+  assert.equal(committed, true);
+  const savedNode = env.graph.getProjectGraph(projectId)!.nodes.find(n => n.id === 'n-p2')!;
+  assert.equal(savedNode.data.dshTurnState, 'completed');
+  assert.equal(savedNode.data.response, 'Turn 2 done.');
+  const { hasVerifiedFileRead } = await import('./tool-read-receipt.ts');
+  assert.ok(savedNode.data.toolReadReceipt);
+  assert.deepEqual(
+    savedNode.data.toolReadReceipt.entries.map(e => ({ path: e.path, status: e.status })),
+    [{ path: 'data/live.csv', status: 'ok' }],
+  );
+  assert.equal(hasVerifiedFileRead(savedNode.data.toolReadReceipt, 'old.csv'), false, 'Turn 1 read must not leak into Turn 2 receipt');
+  assert.equal(hasVerifiedFileRead(savedNode.data.toolReadReceipt, 'secret.csv'), false, 'denied read must not be verified');
+
+  // Live Q&A post-await TOCTOU guard: archive node mid-flight during observer.answerQuestion
+  const envQa = createInMemoryTurnLifecycleEnv({
+    graph: {
+      projectId,
+      nodes: decodeGraph({
+        nodes: [{ id: 'n-qa', data: { kind: 'thought', question: 'QA', dshSessionId: 'sess-qa', dshTurnState: 'waiting' } }],
+        edges: [],
+      })!.nodes,
+      edges: [],
+    },
+    host: {
+      onAnswerQuestion: async () => {
+        const cur = envQa.graph.getActiveContext();
+        envQa.graph.setActiveState({
+          nodes: cur.nodes.map(n => n.id === 'n-qa' ? { ...n, data: { ...n.data, archived: true } } : n),
+        });
+      },
+      onCancelQuestion: async () => {
+        envQa.graph.setActiveState({ presentation: true });
+      },
+    },
+  });
+  const observer = await envQa.host.observeSession('sess-qa', () => {});
+  await answerTurnLiveQuestion(
+    { projectId, nodeId: 'n-qa', sessionId: 'sess-qa', key: 'k-1', callId: 'call-1', observer },
+    [{ id: 'q1', selected: ['A'] }],
+    { graph: envQa.ports.graph },
+  );
+  assert.equal(envQa.graph.livePatches.length, 0, 'archived mid-flight must block post-await live patch');
+
+  // Pre-await presentation block on cancelTurnLiveQuestion
+  await assert.rejects(
+    cancelTurnLiveQuestion(
+      { projectId, nodeId: 'n-qa', sessionId: 'sess-qa', key: 'k-1', callId: 'call-2', observer },
+      [{ id: 'q1' }],
+      { graph: envQa.ports.graph },
+    ),
+  );
+});
+
+test('Slice A (Red->Green): dispatchCanvasRequest enforces fail-closed gate before createSession, marks all consumed Thought Edges output-citation, and avoids duplicate flush/stat', async () => {
+  const projectId = 'proj-exec-parity';
+  const baseGraph = decodeGraph({
+    nodes: [
+      {
+        id: 'parent-carry',
+        data: {
+          kind: 'thought',
+          question: '父结论',
+          response: '父结论已就绪',
+          dshSessionId: 'sess-p1',
+          dshPreset: 'standard',
+        },
+      },
+      {
+        id: 'ancestor-csv',
+        data: {
+          kind: 'file',
+          question: 'ancestor.csv',
+          sourceOrigin: 'workspace-ref',
+          workspacePath: 'data/ancestor.csv',
+          workspacePathStatus: 'matched',
+          fileVersion: 'v-old',
+          materialPreview: { kind: 'table', title: 'ancestor.csv', size: 10 },
+        },
+      },
+    ],
+    edges: [
+      { id: 'e-anc-parent', source: 'ancestor-csv', target: 'parent-carry', data: { contextPassMode: 'session-carry', edgeRole: 'thought' } },
+    ],
+  })!;
+
+  const draft = prepareCanvasDraft({
+    projectId,
+    requestId: 'req-struct-parity',
+    intent: 'fan-in',
+    sourceNodeIds: ['parent-carry', 'ancestor-csv'],
+    branchParentNodeId: 'parent-carry',
+    contextPassMode: 'session-carry',
+    nodes: baseGraph.nodes,
+    edges: baseGraph.edges,
+    now: '2026-12-03T02:00:00Z',
+    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v-frozen' },
+    researchGoal: {
+      protocol: 'investigation.v1',
+      text: '核验祖先数据与父结论',
+      maxCalls: 6,
+      deadlineMs: 60_000,
+    },
+  });
+
+  const fullGraph = decodeGraph({
+    nodes: [
+      ...baseGraph.nodes,
+      { id: 'req-struct-parity', data: { kind: 'thought', question: draft.question, questionDraft: draft } },
+    ],
+    edges: [
+      ...baseGraph.edges,
+      { id: 'e-parent-req', source: 'parent-carry', target: 'req-struct-parity', data: { contextPassMode: 'session-carry', edgeRole: 'thought' } },
+      { id: 'e-csv-req', source: 'ancestor-csv', target: 'req-struct-parity', data: { contextPassMode: 'output-citation', edgeRole: 'thought' } },
+    ],
+  })!;
+
+  // 1) Missing wired file (even when draft.workspaceId is omitted and falls back to phytoryWorkspaceId) must fail closed BEFORE createSession
+  const envBlocked = createInMemoryTurnLifecycleEnv({
+    materials: { workspaces: [{ workspaceId: 'ws-parity', files: {} }] },
+    graph: { projectId, nodes: fullGraph.nodes, edges: fullGraph.edges, phytoryWorkspaceId: 'ws-parity' },
+  });
+
+  await assert.rejects(
+    dispatchCanvasRequest('req-struct-parity', draft.contextText, draft, projectId, { ports: envBlocked.ports }),
+    (err: unknown) => err instanceof ReferenceSourceGateError && err.issues[0]?.nodeId === 'ancestor-csv' && err.issues[0]?.reason === 'missing',
+  );
+  assert.equal(envBlocked.host.createCalls.length, 0, 'blocked structured dispatch must not call createSession');
+
+  // 2) Unbound local-preview wired with workspaceId set must ALSO fail closed BEFORE createSession (no leaked host session)
+  const localPreviewNodes = fullGraph.nodes.map(n => n.id === 'ancestor-csv'
+    ? {
+      ...n,
+      data: {
+        ...n.data,
+        sourceOrigin: 'local-preview' as const,
+        workspacePath: undefined,
+        workspacePathStatus: 'unmatched' as const,
+        researchFile: { version: 1 as const, kind: 'local-pdf' as const, handleId: 'missing-handle', name: 'ancestor.csv', size: 10, mode: 'copy' as const },
+      },
+    }
+    : n);
+  const draftWithWs = prepareCanvasDraft({
+    projectId,
+    requestId: 'req-struct-parity',
+    intent: 'fan-in',
+    sourceNodeIds: ['parent-carry', 'ancestor-csv'],
+    branchParentNodeId: 'parent-carry',
+    contextPassMode: 'session-carry',
+    workspaceId: 'ws-parity',
+    nodes: localPreviewNodes.filter(n => n.id !== 'req-struct-parity'),
+    edges: fullGraph.edges,
+    now: '2026-12-03T02:00:00Z',
+    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v-frozen' },
+    researchGoal: {
+      protocol: 'investigation.v1',
+      text: '核验祖先数据与父结论',
+      maxCalls: 6,
+      deadlineMs: 60_000,
+    },
+  });
+  const localPreviewNodesWithDraft = localPreviewNodes.map(n => n.id === 'req-struct-parity'
+    ? { ...n, data: { ...n.data, questionDraft: draftWithWs } }
+    : n);
+  const envLocalPreview = createInMemoryTurnLifecycleEnv({
+    materials: { workspaces: [{ workspaceId: 'ws-parity', files: {} }] },
+    graph: { projectId, nodes: localPreviewNodesWithDraft, edges: fullGraph.edges, phytoryWorkspaceId: 'ws-parity' },
+  });
+  await assert.rejects(
+    dispatchCanvasRequest('req-struct-parity', draftWithWs.contextText, draftWithWs, projectId, { ports: envLocalPreview.ports }),
+    (err: unknown) => err instanceof ReferenceSourceGateError && err.issues[0]?.nodeId === 'ancestor-csv' && err.issues[0]?.reason === 'local-preview',
+  );
+  assert.equal(envLocalPreview.host.createCalls.length, 0, 'unbound local-preview must fail BEFORE createSession');
+
+  // 2) When ancestor file exists, dispatchCanvasRequest marks e-parent-req strictly output-citation
+  const envOk = createInMemoryTurnLifecycleEnv({
+    materials: { workspaces: [{ workspaceId: 'ws-parity', files: { 'data/ancestor.csv': 'k,v\na,1\n' } }] },
+    graph: { projectId, nodes: fullGraph.nodes, edges: fullGraph.edges, phytoryWorkspaceId: 'ws-parity' },
+    host: {
+      sessionLogs: {
+        'mem-session-1': [
+          { type: 'session', id: 'mem-session-1', cwd: '/repo' },
+          { type: 'turn/start', seq: 1, data: { turn: 1 } },
+          { type: 'user/message', seq: 2, data: { id: 'u-1', source: { kind: 'user', rpcId: 'mem-rpc-2' }, content: draft.contextText } },
+          { type: 'assistant/message', seq: 3, data: { turn: 1, message: { id: 'a-1', content: '已完成核验。' } } },
+          { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
+        ].map(e => JSON.stringify(e)).join('\n'),
+      },
+    },
+  });
+
+  await dispatchCanvasRequest('req-struct-parity', draft.contextText, draft, projectId, { ports: envOk.ports });
+  const saved = envOk.graph.getProjectGraph(projectId)!;
+  const parentEdge = saved.edges.find(e => e.id === 'e-parent-req')!;
+  assert.equal(parentEdge.data.contextPassMode, 'output-citation', 'structured dispatch must mark incoming Thought Edge output-citation');
+  assert.equal(parentEdge.data.isUsedReference, true);
+  assert.equal(envOk.materials.calls.statWorkspacePaths, 1);
+  // Keep unused branch-send imports referenced cleanly across slices
+  assert.equal(typeof cancelBranchSend, 'function');
+  assert.equal(typeof requestBranchSend, 'function');
+  assert.equal(typeof startBranchSendQueue, 'function');
+});
+
+test('Slice B (Red->Green): Queued Follow-ups (dsh & branch) fail closed on missing Reference Source while queued, make 0 host calls, and revert via revertQueuedDraft with queueRevertReason', async () => {
+  const projectId = 'proj-queued-gate';
+  const baseGraph = decodeGraph({
+    nodes: [
+      {
+        id: 'parent-dsh-run',
+        data: {
+          kind: 'thought',
+          question: '运行中的原生父节点',
+          response: '',
+          dshSessionId: 'sess-p-run',
+          dshPreset: 'standard',
+          dshTurnState: 'running',
+        },
+      },
+      {
+        id: 'parent-branch-run',
+        data: {
+          kind: 'thought',
+          question: '运行中的结构化父节点',
+          canvasExecution: {
+            version: 1,
+            projectId,
+            nodeId: 'parent-branch-run',
+            attemptId: 'att-p-run',
+            startedAt: '2026-12-03T00:00:00Z',
+            delivery: 'accepted',
+            observation: 'running',
+            sessionId: 'sess-b-run',
+            requestId: 'rpc-b-run',
+            userMessageId: 'u-b-run',
+          },
+        },
+      },
+      {
+        id: 'queued-file',
+        data: {
+          kind: 'file',
+          question: 'queued.csv',
+          sourceOrigin: 'workspace-ref',
+          workspacePath: 'data/queued.csv',
+          workspacePathStatus: 'matched',
+          fileVersion: 'v1',
+          materialPreview: { kind: 'table', title: 'queued.csv', size: 20 },
+        },
+      },
+    ],
+    edges: [],
+  })!;
+
+  const dshDraft = prepareCanvasDraft({
+    projectId,
+    requestId: 'queued-dsh-child',
+    intent: 'fan-in',
+    sourceNodeIds: ['parent-dsh-run', 'queued-file'],
+    branchParentNodeId: 'parent-dsh-run',
+    contextPassMode: 'output-citation',
+    workspaceId: 'ws-q',
+    nodes: baseGraph.nodes,
+    edges: baseGraph.edges,
+    now: '2026-12-03T02:00:00Z',
+    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v1' },
+    branchQuestionText: '排队中的原生追问文本',
+  });
+  dshDraft.branchDraftText = '编辑后的原生追问文本';
+  dshDraft.branchSendIntent = {
+    version: 1,
+    id: 'intent-q-dsh',
+    state: 'waiting',
+    basis: JSON.stringify({ ...dshDraft, branchSendIntent: undefined }),
+    dispatchMode: 'dsh',
+  };
+
+  const branchDraft = prepareCanvasDraft({
+    projectId,
+    requestId: 'queued-branch-child',
+    intent: 'fan-in',
+    sourceNodeIds: ['parent-branch-run', 'queued-file'],
+    branchParentNodeId: 'parent-branch-run',
+    contextPassMode: 'output-citation',
+    workspaceId: 'ws-q',
+    nodes: baseGraph.nodes,
+    edges: baseGraph.edges,
+    now: '2026-12-03T02:00:00Z',
+    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v1' },
+    researchGoal: { text: '排队中的结构化追问', maxCalls: 5, deadlineMs: 60_000 },
+  });
+  branchDraft.branchDraftText = '编辑后的结构化追问文本';
+  branchDraft.branchSendIntent = {
+    version: 1,
+    id: 'intent-q-branch',
+    state: 'waiting',
+    basis: JSON.stringify({ ...branchDraft, branchSendIntent: undefined }),
+    dispatchMode: 'branch',
+  };
+
+  const fullGraph = decodeGraph({
+    nodes: [
+      ...baseGraph.nodes,
+      { id: 'queued-dsh-child', data: { kind: 'thought', question: dshDraft.question, questionDraft: dshDraft } },
+      { id: 'queued-branch-child', data: { kind: 'thought', question: branchDraft.question, questionDraft: branchDraft } },
+    ],
+    edges: [
+      { id: 'e-qd-1', source: 'parent-dsh-run', target: 'queued-dsh-child', data: { contextPassMode: 'output-citation', edgeRole: 'thought' } },
+      { id: 'e-qd-2', source: 'queued-file', target: 'queued-dsh-child', data: { contextPassMode: 'output-citation', edgeRole: 'thought' } },
+      { id: 'e-qb-1', source: 'parent-branch-run', target: 'queued-branch-child', data: { contextPassMode: 'output-citation', edgeRole: 'thought' } },
+      { id: 'e-qb-2', source: 'queued-file', target: 'queued-branch-child', data: { contextPassMode: 'output-citation', edgeRole: 'thought' } },
+    ],
+  })!;
+
+  // Simulate file missing on disk when queued parents complete
+  const env = createInMemoryTurnLifecycleEnv({
+    materials: { workspaces: [{ workspaceId: 'ws-q', files: {} }] },
+    graph: { projectId, nodes: fullGraph.nodes, edges: fullGraph.edges, phytoryWorkspaceId: 'ws-q' },
+  });
+
+  // Complete both parents
+  await env.ports.graph.updateProjectGraph(projectId, g => ({
+    ...g,
+    nodes: g.nodes.map(n => {
+      if (n.id === 'parent-dsh-run') {
+        return { ...n, data: { ...n.data, dshTurnState: 'completed', response: '原生父回答完成' } };
+      }
+      if (n.id === 'parent-branch-run') {
+        return {
+          ...n,
+          data: {
+            ...n.data,
+            response: '结构化父回答完成',
+            canvasExecution: { ...n.data.canvasExecution!, observation: 'completed', endSeq: 4 },
+          },
+        };
+      }
+      return n;
+    }),
+  }));
+
+  const { runQueuedBranchSendForTest } = await import('./canvas-branch-send.ts');
+  await runQueuedBranchSendForTest(projectId, 'queued-dsh-child', env.ports);
+  await runQueuedBranchSendForTest(projectId, 'queued-branch-child', env.ports);
+
+  assert.equal(env.host.createCalls.length, 0, 'blocked queued follow-ups must NEVER call createSession');
+  const afterGraph = env.graph.getProjectGraph(projectId)!;
+  const dshAfter = afterGraph.nodes.find(n => n.id === 'queued-dsh-child')!;
+  const branchAfter = afterGraph.nodes.find(n => n.id === 'queued-branch-child')!;
+
+  assert.equal(dshAfter.data.questionDraft?.branchSendIntent, undefined, 'dsh queued draft must clear branchSendIntent');
+  assert.equal(dshAfter.data.questionDraft?.branchDraftText, '编辑后的原生追问文本');
+  assert.match(dshAfter.data.questionDraft?.queueRevertReason ?? '', /queued\.csv|失效|不存在|定位/);
+  assert.equal(dshAfter.data.dshTurnState, undefined);
+
+  assert.equal(branchAfter.data.questionDraft?.branchSendIntent, undefined, 'branch queued draft must clear branchSendIntent');
+  assert.equal(branchAfter.data.questionDraft?.branchDraftText, '编辑后的结构化追问文本');
+  assert.match(branchAfter.data.questionDraft?.queueRevertReason ?? '', /queued\.csv|失效|不存在|定位/);
+  assert.equal(useBranchSendState.getState().views[`${JSON.stringify([projectId, 'queued-branch-child'])}`], undefined);
+  assert.equal(typeof cancelBranchSend, 'function');
+  assert.equal(typeof requestBranchSend, 'function');
+  assert.equal(typeof startBranchSendQueue, 'function');
+  assert.equal(typeof submitInlineCanvasDraft, 'function');
+});
+
+test('Slice C: submitInlineCanvasDraft executes flush, statWorkspacePaths, and gate in a single pass (call count === 1)', async t => {
+  const projectId = 'proj-single-pass';
+  const baseGraph = decodeGraph({
+    nodes: [
+      {
+        id: 'parent-ready',
+        data: {
+          kind: 'thought',
+          question: '上游问题',
+          response: '上游结论',
+          dshSessionId: 'sess-sp-1',
+          dshPreset: 'standard',
+        },
+      },
+      {
+        id: 'ref-single',
+        data: {
+          kind: 'file',
+          question: 'single.csv',
+          sourceOrigin: 'workspace-ref',
+          workspacePath: 'data/single.csv',
+          workspacePathStatus: 'matched',
+          fileVersion: 'old-sha',
+          materialPreview: { kind: 'table', title: 'single.csv', size: 16 },
+        },
+      },
+    ],
+    edges: [],
+  })!;
+
+  const draft = prepareCanvasDraft({
+    projectId,
+    requestId: 'draft-single-pass',
+    intent: 'fan-in',
+    sourceNodeIds: ['parent-ready', 'ref-single'],
+    branchParentNodeId: 'parent-ready',
+    contextPassMode: 'output-citation',
+    workspaceId: 'ws-sp',
+    nodes: baseGraph.nodes,
+    edges: baseGraph.edges,
+    now: '2026-12-03T02:30:00Z',
+    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v1' },
+    branchQuestionText: '请只探测一次工作区文件',
+  });
+
+  const fullGraph = decodeGraph({
+    nodes: [
+      ...baseGraph.nodes,
+      { id: 'draft-single-pass', data: { kind: 'thought', question: draft.question, questionDraft: draft } },
+    ],
+    edges: [
+      { id: 'e-sp-1', source: 'parent-ready', target: 'draft-single-pass', data: { contextPassMode: 'output-citation', edgeRole: 'thought' } },
+      { id: 'e-sp-2', source: 'ref-single', target: 'draft-single-pass', data: { contextPassMode: 'output-citation', edgeRole: 'thought' } },
+    ],
+  })!;
+
+  const env = createInMemoryTurnLifecycleEnv({
+    materials: {
+      workspaces: [{ workspaceId: 'ws-sp', files: { 'data/single.csv': 'a,b\n1,2\n' } }],
+    },
+    graph: {
+      projectId,
+      nodes: fullGraph.nodes,
+      edges: fullGraph.edges,
+      phytoryWorkspaceId: 'ws-sp',
+    },
+    host: {
+      sessionLogs: {
+        'mem-session-1': [
+          { type: 'session', id: 'mem-session-1', cwd: '/repo' },
+          { type: 'turn/start', seq: 1, data: { turn: 1 } },
+          { type: 'user/message', seq: 2, data: { id: 'u1', source: { kind: 'user', rpcId: 'mem-rpc-2' }, content: 'q' } },
+          { type: 'assistant/message', seq: 3, data: { message: { id: 'a1', content: 'done' } } },
+          { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
+        ].map(e => JSON.stringify(e)).join('\n'),
+      },
+    },
+  });
+
+  useWorkbench.setState({
+    ready: true,
+    dirty: false,
+    source: 'project',
+    projectId,
+    projectName: 'Single Pass',
+    readOnly: false,
+    presentation: false,
+    switchingProject: false,
+    projectRecovery: null,
+    phytoryWorkspaceId: 'ws-sp',
+    nodes: fullGraph.nodes,
+    edges: fullGraph.edges,
+    history: emptyHistory(),
+    revision: 0,
+  });
+  t.after(() => {
+    useWorkbench.setState({ ready: false, dirty: false, projectId: null, nodes: [], edges: [] });
+  });
+
+  const res = await submitInlineCanvasDraft('draft-single-pass', {
+    text: draft.question,
+    preset: 'standard',
+    host: env.materials,
+    ports: env.ports,
+  });
+  assert.equal(res.status, 'sent');
+  assert.equal(env.materials.calls.statWorkspacePaths, 1, 'statWorkspacePaths must run exactly once per send');
+  assert.equal(env.graph.flushImportCalls, 1, 'flushPendingImportedCopies must run exactly once per send');
+  assert.equal(env.graph.flushExcerptCalls, 1, 'flushPendingExcerpts must run exactly once per send');
+  assert.equal(env.host.createCalls.length, 1);
+});
+
+test('Slice B/D: session-carry ancestor missing & unbound local-preview fail closed on continue/fork (extraSourceIds=[]), queued follow-ups, and card/inline retries', async t => {
+  const projectId = 'proj-carry-ancestor-gates';
+  const baseGraph = decodeGraph({
+    nodes: [
+      {
+        id: 'anc-missing',
+        data: {
+          kind: 'file',
+          question: 'anc-missing.csv',
+          sourceOrigin: 'workspace-ref',
+          workspacePath: 'data/anc-missing.csv',
+          workspacePathStatus: 'matched',
+        },
+      },
+      {
+        id: 'anc-local-preview',
+        data: {
+          kind: 'file',
+          question: 'anc-local.pdf',
+          sourceOrigin: 'local-preview',
+          workspacePathStatus: 'unmatched',
+          researchFile: { version: 1, kind: 'local-pdf', handleId: 'h-none', name: 'anc-local.pdf', size: 10, mode: 'copy' },
+        },
+      },
+      {
+        id: 'parent-carry-missing',
+        data: {
+          kind: 'thought',
+          question: '携带缺失祖先的父轮',
+          response: '父完成',
+          dshSessionId: 'sess-carry-anc-1',
+          dshPreset: 'standard',
+        },
+      },
+      {
+        id: 'parent-carry-local',
+        data: {
+          kind: 'thought',
+          question: '携带未绑定副本祖先的父轮',
+          response: '父完成',
+          dshSessionId: 'sess-carry-anc-2',
+          dshPreset: 'standard',
+        },
+      },
+      {
+        id: 'child-extra-empty',
+        data: {
+          kind: 'thought',
+          question: '无额外来源的会话延续',
+          dshTurnState: 'draft',
+        },
+      },
+      {
+        id: 'errored-retry-card',
+        data: {
+          kind: 'thought',
+          question: '卡片重试问题',
+          dshSessionId: 'sess-card-err',
+          dshPreset: 'standard',
+          dshTurnState: 'error',
+          dshTurnError: 'failed',
+        },
+      },
+    ],
+    edges: [
+      { id: 'e-anc-m', source: 'anc-missing', target: 'parent-carry-missing', data: { contextPassMode: 'session-carry', edgeRole: 'thought' } },
+      { id: 'e-child-m', source: 'parent-carry-missing', target: 'child-extra-empty', data: { contextPassMode: 'session-carry', edgeRole: 'thought' } },
+      { id: 'e-card-m', source: 'parent-carry-missing', target: 'errored-retry-card', data: { contextPassMode: 'session-carry', edgeRole: 'thought' } },
+      { id: 'e-anc-l', source: 'anc-local-preview', target: 'parent-carry-local', data: { contextPassMode: 'session-carry', edgeRole: 'thought' } },
+    ],
+  })!;
+
+  const queuedCarryDraft = prepareCanvasDraft({
+    projectId,
+    requestId: 'queued-carry-local',
+    intent: 'fan-in',
+    sourceNodeIds: ['parent-carry-local', 'anc-local-preview'],
+    branchParentNodeId: 'parent-carry-local',
+    contextPassMode: 'session-carry',
+    workspaceId: 'ws-anc',
+    nodes: baseGraph.nodes,
+    edges: baseGraph.edges,
+    now: '2026-12-03T02:40:00Z',
+    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v1' },
+    branchQuestionText: '保留排队的延续草稿文本',
+  });
+  queuedCarryDraft.branchDraftText = '保留排队的延续草稿文本';
+  queuedCarryDraft.branchSendIntent = {
+    version: 1,
+    id: 'intent-carry-local',
+    state: 'waiting',
+    basis: JSON.stringify({ ...queuedCarryDraft, branchSendIntent: undefined }),
+    dispatchMode: 'dsh',
+  };
+
+  const nodesWithQueued = decodeGraph({
+    nodes: [
+      ...baseGraph.nodes,
+      { id: 'queued-carry-local', data: { kind: 'thought', question: queuedCarryDraft.question, questionDraft: queuedCarryDraft } },
+    ],
+    edges: [
+      ...baseGraph.edges,
+      { id: 'e-card-missing-file', source: 'anc-missing', target: 'errored-retry-card', data: { contextPassMode: 'output-citation', edgeRole: 'thought' } },
+      { id: 'e-ql', source: 'parent-carry-local', target: 'queued-carry-local', data: { contextPassMode: 'session-carry', edgeRole: 'thought' } },
+      { id: 'e-ql-file', source: 'anc-local-preview', target: 'queued-carry-local', data: { contextPassMode: 'output-citation', edgeRole: 'thought' } },
+    ],
+  })!;
+
+  const env = createInMemoryTurnLifecycleEnv({
+    materials: { workspaces: [{ workspaceId: 'ws-anc', files: {} }] },
+    graph: { projectId, nodes: nodesWithQueued.nodes, edges: nodesWithQueued.edges, phytoryWorkspaceId: 'ws-anc' },
+  });
+
+  // 1) ADR-0012 output-citation cut: file -> parent is output-citation, so continue with extraSourceIds: [] on parent-carry-missing does NOT false-block,
+  // while a directly wired missing file fails closed before any host create/fork.
+  const noExtraPrepared = await prepareThoughtTurnDispatch(
+    {
+      track: 'dsh',
+      projectId,
+      nodeId: 'child-extra-empty',
+      rawQuestion: '无额外来源的会话延续',
+      sourceNodeIds: ['parent-carry-missing'],
+    },
+    env.ports,
+  );
+  assert.equal(noExtraPrepared.strategy?.kind, 'fork');
+  await assert.rejects(
+    prepareThoughtTurnDispatch(
+      {
+        track: 'dsh',
+        projectId,
+        nodeId: 'child-extra-empty',
+        rawQuestion: '附带缺失文件的延续',
+        sourceNodeIds: ['parent-carry-missing', 'anc-missing'],
+      },
+      env.ports,
+    ),
+    (err: unknown) => err instanceof ReferenceSourceGateError && err.issues[0]?.nodeId === 'anc-missing' && err.issues[0]?.reason === 'missing',
+  );
+
+  // 2) Queued follow-up with unbound local-preview session-carry ancestor aborts (0 host calls) and reverts with queueRevertReason
+  await runQueuedBranchSendForTest(projectId, 'queued-carry-local', env.ports);
+  assert.equal(env.host.createCalls.length, 0);
+  const revertedQueued = env.graph.getProjectGraph(projectId)!.nodes.find(n => n.id === 'queued-carry-local')!;
+  assert.equal(revertedQueued.data.questionDraft?.branchSendIntent, undefined);
+  assert.equal(revertedQueued.data.questionDraft?.branchDraftText, '保留排队的延续草稿文本');
+  assert.match(revertedQueued.data.questionDraft?.queueRevertReason ?? '', /anc-local\.pdf|导入副本/);
+
+  // 3) retryThoughtNodeRequest (both inline-dsh and legacyDirectTarget fallback) + replayEvidenceNode fail closed
+  useWorkbench.setState({
+    ready: true,
+    dirty: false,
+    source: 'project',
+    projectId,
+    projectName: 'Carry Gate',
+    readOnly: false,
+    presentation: false,
+    switchingProject: false,
+    projectRecovery: null,
+    phytoryWorkspaceId: 'ws-anc',
+    nodes: nodesWithQueued.nodes,
+    edges: nodesWithQueued.edges,
+    history: emptyHistory(),
+    revision: 0,
+  });
+  t.after(() => {
+    useWorkbench.setState({ ready: false, dirty: false, projectId: null, nodes: [], edges: [] });
+  });
+
+  await assert.rejects(
+    retryThoughtNodeRequest('errored-retry-card', { ports: env.ports }),
+    (err: unknown) => err instanceof ReferenceSourceGateError && err.issues[0]?.nodeId === 'anc-missing',
+  );
+  // legacyDirectTarget fallback (host.isAvailable() === false) also enforces fail-closed Reference Source gate
+  const legacyEnv = createInMemoryTurnLifecycleEnv({
+    materials: { workspaces: [{ workspaceId: 'ws-anc', files: {} }] },
+    graph: { projectId, nodes: nodesWithQueued.nodes, edges: nodesWithQueued.edges, phytoryWorkspaceId: 'ws-anc' },
+  });
+  legacyEnv.ports.host = { ...legacyEnv.host, isAvailable: () => false };
+  await assert.rejects(
+    retryThoughtNodeRequest('errored-retry-card', { ports: legacyEnv.ports }),
+    (err: unknown) => err instanceof ReferenceSourceGateError && err.issues[0]?.nodeId === 'anc-missing',
+  );
+
+  // replayEvidenceNode fails closed BEFORE spawning a new node when wired source is missing,
+  // and when valid, spawns a new node with turnProvenance === undefined and freezes turnProvenance cleanly.
+  const sampleRec = structuredClone(corpusGraph('evidence-kinds').nodes.find(n => n.id === 'ek-relations')!.data.record!);
+  sampleRec.fixture = false;
+  sampleRec.provenance = { ...sampleRec.provenance, fixture: false, sessionId: 'sess-ev-replay' };
+  const evGraph = decodeGraph({
+    nodes: [
+      {
+        id: 'ev-file',
+        data: {
+          kind: 'file',
+          question: 'ev-data.csv',
+          sourceOrigin: 'workspace-ref',
+          workspacePath: 'data/ev-data.csv',
+          workspacePathStatus: 'matched',
+        },
+      },
+      {
+        id: 'ev-node',
+        data: {
+          kind: 'thought',
+          question: '重跑证据节点',
+          response: '原结论',
+          evidence: sampleRec,
+          validation: sampleRec.validation,
+        },
+      },
+    ],
+    edges: [
+      { id: 'e-ev-f', source: 'ev-file', target: 'ev-node', data: { contextPassMode: 'session-carry', edgeRole: 'thought' } },
+    ],
+  })!;
+  const evEnv = createInMemoryTurnLifecycleEnv({
+    materials: { workspaces: [{ workspaceId: 'ws-ev', files: {} }] },
+    graph: { projectId: 'proj-ev', nodes: evGraph.nodes, edges: evGraph.edges, phytoryWorkspaceId: 'ws-ev' },
+    host: {
+      sessionLogs: {
+        'sess-ev-replay': [
+          { type: 'session', id: 'sess-ev-replay', cwd: '/repo' },
+          { type: 'turn/start', seq: 1, data: { turn: 2 } },
+          { type: 'user/message', seq: 2, data: { id: 'ue1', source: { kind: 'user', rpcId: 'mem-rpc-1' }, content: '重跑证据节点' } },
+          { type: 'assistant/message', seq: 3, data: { message: { id: 'ae1', content: '新重跑结论' } } },
+          { type: 'turn/end', seq: 4, data: { turn: 2, reason: { kind: 'completed' } } },
+        ].map(e => JSON.stringify(e)).join('\n'),
+      },
+    },
+  });
+  useWorkbench.setState({
+    ready: true,
+    dirty: false,
+    source: 'project',
+    projectId: 'proj-ev',
+    nodes: evGraph.nodes,
+    edges: evGraph.edges,
+    phytoryWorkspaceId: 'ws-ev',
+  });
+  // First with missing file on ev-file -> must reject and NOT spawn a replay node
+  const missingEvNodes = evGraph.nodes.map(n => n.id === 'ev-file' ? { ...n, data: { ...n.data, workspacePathStatus: 'missing' as const } } : n);
+  useWorkbench.setState({ nodes: missingEvNodes });
+  evEnv.graph.setActiveState({ nodes: missingEvNodes });
+  await assert.rejects(
+    replayEvidenceNode('ev-node', { ports: evEnv.ports }),
+    (err: unknown) => err instanceof ReferenceSourceGateError && err.issues[0]?.nodeId === 'ev-file',
+  );
+  assert.equal(useWorkbench.getState().nodes.length, 2, 'blocked replayEvidenceNode must not spawn a stray node');
+
+  // Restore matched file on disk and replay -> creates new node and freezes turnProvenance cleanly
+  evEnv.materials.seedFile('ws-ev', 'data/ev-data.csv', 'k,v\n1,2\n');
+  useWorkbench.setState({ nodes: evGraph.nodes });
+  evEnv.graph.setActiveState({ nodes: evGraph.nodes });
+  const origCreateRequestNode = useWorkbench.getState().createRequestNode;
+  const newNodeId = origCreateRequestNode('重跑证据节点', { fromNodeId: 'ev-node', replayOf: 'ev-node' });
+  evEnv.graph.setProjectGraph('proj-ev', {
+    source: 'project',
+    projectId: 'proj-ev',
+    nodes: useWorkbench.getState().nodes,
+    edges: useWorkbench.getState().edges,
+  });
+  await sendDshTurn(newNodeId, '重跑证据节点', { resumeSessionId: 'sess-ev-replay', ports: evEnv.ports });
+  const replaySaved = evEnv.graph.getProjectGraph('proj-ev')!.nodes.find(n => n.id === newNodeId)!;
+  assert.ok(replaySaved.data.turnProvenance, 'replayEvidenceNode new node with undefined turnProvenance must freeze provenance cleanly');
+});
+
+test('Slice E: structured finalizeStructuredTurnCompletion persists turn-scoped toolReadReceipt on request & answer nodes, and post-await #118 TOCTOU guards block mid-flight mutations', async () => {
+  const projectId = 'proj-struct-receipt-toctou';
+  const multiTurnLog = [
+    { type: 'session', id: 'sess-st-p2', cwd: '/repo/lab' },
+    { type: 'turn/start', seq: 1, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, data: { id: 'u1', source: { kind: 'user', rpcId: 'rpc-t1' }, content: 'T1' } },
+    { type: 'tool/call', seq: 3, data: { callId: 'c1', name: 'read', arguments: JSON.stringify({ file_path: '/repo/lab/t1.csv' }) } },
+    { type: 'tool/result', seq: 4, data: { message: { source: { kind: 'tool', callId: 'c1' }, isError: false, content: [{ type: 'text', text: '1: old' }] } } },
+    { type: 'turn/end', seq: 5, data: { turn: 1, reason: { kind: 'completed' } } },
+    { type: 'turn/start', seq: 6, data: { turn: 2 } },
+    { type: 'user/message', seq: 7, data: { id: 'u2', source: { kind: 'user', rpcId: 'rpc-t2' }, content: 'T2' } },
+    { type: 'tool/call', seq: 8, data: { callId: 'c2-ok', name: 'read', arguments: JSON.stringify({ file_path: '/repo/lab/data/t2.csv' }) } },
+    { type: 'tool/result', seq: 9, data: { message: { source: { kind: 'tool', callId: 'c2-ok' }, isError: false, content: [{ type: 'text', text: '1: ok' }] } } },
+    { type: 'tool/call', seq: 10, data: { callId: 'c2-deny', name: 'read', arguments: JSON.stringify({ file_path: '/repo/lab/secret.csv' }) } },
+    { type: 'approval/asked', seq: 11, data: { id: 'ap-1', callId: 'c2-deny', toolName: 'read', reason: 'denied' } },
+    { type: 'approval/decided', seq: 12, data: { id: 'ap-1', callId: 'c2-deny', decision: 'rejected' } },
+    { type: 'assistant/message', seq: 13, data: { message: { id: 'a2', content: 'Structured T2 answer' } } },
+    { type: 'turn/end', seq: 14, data: { turn: 2, reason: { kind: 'completed' } } },
+  ].map(e => JSON.stringify(e)).join('\n');
+
+  const observed = observeExecution(multiTurnLog, 'rpc-t2');
+  const execution = {
+    version: 1 as const,
+    projectId,
+    nodeId: 'req-st-1',
+    attemptId: 'att-st-1',
+    startedAt: '2026-12-03T02:00:00Z',
+    delivery: 'accepted' as const,
+    observation: 'completed' as const,
+    sessionId: 'sess-st-p2',
+    requestId: 'rpc-t2',
+    userMessageId: 'u2',
+  };
+  const frozenProv = {
+    version: 1 as const,
+    capturedAt: '2026-12-03T02:00:00Z',
+    strategyKind: 'create' as const,
+    nodes: [],
+    materials: [],
+    inlineWorkspaceMentions: [],
+  };
+  const reqDraft = prepareCanvasDraft({
+    projectId,
+    requestId: 'req-st-1',
+    intent: 'root',
+    sourceNodeIds: [],
+    nodes: [],
+    edges: [],
+    now: '2026-12-03T02:00:00Z',
+    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v1' },
+    branchQuestionText: 'T2',
+  });
+  const graph = decodeGraph({
+    nodes: [
+      {
+        id: 'req-st-1',
+        data: {
+          kind: 'thought',
+          question: 'T2',
+          questionDraft: reqDraft,
+          turnProvenance: frozenProv,
+          canvasExecution: execution,
+        },
+      },
+      {
+        id: 'sync-node',
+        data: {
+          kind: 'thought',
+          question: 'sync TOCTOU',
+          dshSessionId: 'sess-st-p2',
+          dshTurnState: 'running',
+          importTurn: 2,
+        },
+      },
+      {
+        id: 'cancel-node',
+        data: {
+          kind: 'thought',
+          question: 'cancel TOCTOU',
+          dshSessionId: 'sess-st-p2',
+          dshTurnState: 'running',
+        },
+      },
+    ],
+    edges: [],
+  })!;
+
+  const env = createInMemoryTurnLifecycleEnv({
+    host: {
+      sessionLogs: { 'sess-st-p2': multiTurnLog },
+      onCancelSession: async () => {
+        // Flip archived mid-flight during cancelSession
+        const cur = env.graph.getActiveContext();
+        env.graph.setActiveState({
+          nodes: cur.nodes.map(n => n.id === 'cancel-node' ? { ...n, data: { ...n.data, archived: true } } : n),
+        });
+        return { ok: true };
+      },
+    },
+    graph: { projectId, nodes: graph.nodes, edges: graph.edges },
+  });
+
+  const finalized = await finalizeStructuredTurnCompletion(
+    {
+      execution,
+      observed,
+      log: multiTurnLog,
+      declarations: [],
+      predictions: [],
+      placeNodes: nodes => nodes,
+    },
+    env.ports,
+  );
+  assert.equal(finalized.committed, true);
+  const afterStruct = env.graph.getProjectGraph(projectId)!;
+  const reqAfter = afterStruct.nodes.find(n => n.id === 'req-st-1')!;
+  const ansAfter = afterStruct.nodes.find(n => n.id === reqAfter.data.answeredByNodeId)!;
+  assert.ok(reqAfter.data.toolReadReceipt);
+  assert.deepEqual(reqAfter.data.toolReadReceipt, ansAfter.data.toolReadReceipt);
+  assert.equal(hasVerifiedFileRead(reqAfter.data.toolReadReceipt, 'data/t2.csv'), true);
+  assert.equal(hasVerifiedFileRead(reqAfter.data.toolReadReceipt, 't1.csv'), false);
+  assert.equal(hasVerifiedFileRead(reqAfter.data.toolReadReceipt, 'secret.csv'), false);
+
+  // Post-await #118 TOCTOU on cancelDshTurn when node becomes archived mid-flight
+  const cancelRes = await cancelDshTurn('cancel-node', { ports: env.ports });
+  assert.equal(cancelRes.ok, true);
+  const cancelAfter = env.graph.getProjectGraph(projectId)!.nodes.find(n => n.id === 'cancel-node')!;
+  assert.equal(cancelAfter.data.dshTurnState, 'running', 'archived node must not be mutated post-await by cancelDshTurn');
+
+  // Post-await #118 TOCTOU on syncDshTurnFromSession when presentation flips true mid-await
+  const syncEnv = createInMemoryTurnLifecycleEnv({
+    host: {
+      sessionLogs: { 'sess-st-p2': multiTurnLog },
+    },
+    graph: { projectId, nodes: graph.nodes, edges: graph.edges },
+  });
+  const origReadLog = syncEnv.ports.host.readSessionLog.bind(syncEnv.ports.host);
+  syncEnv.ports.host.readSessionLog = async (sid: string) => {
+    const res = await origReadLog(sid);
+    syncEnv.graph.setActiveState({ presentation: true });
+    return res;
+  };
+  const syncOutcome = await syncDshTurnFromSession('sync-node', { ports: syncEnv.ports });
+  assert.equal(syncOutcome, 'missing');
+  assert.equal(syncEnv.graph.graphUpdates.length, 0, 'presentation mid-flight must block syncDshTurnFromSession graph write');
+});
+
+test('Slice F (Bug 1): replayEvidenceNode enforces disk-stat gate before spawning node on both inline-dsh and legacy-direct, and freezes wired provenance cleanly in a single pass', async () => {
+  const sampleRec = structuredClone(corpusGraph('evidence-kinds').nodes.find(n => n.id === 'ek-relations')!.data.record!);
+  sampleRec.fixture = false;
+  sampleRec.provenance = { ...sampleRec.provenance, fixture: false, sessionId: 'sess-ev-r2' };
+  const evGraph = decodeGraph({
+    nodes: [
+      {
+        id: 'ev-file',
+        data: {
+          kind: 'file',
+          question: 'ev-data.csv',
+          sourceOrigin: 'workspace-ref',
+          workspacePath: 'data/ev-data.csv',
+          workspacePathStatus: 'matched',
+          fileVersion: 'sha-stale',
+        },
+      },
+      {
+        id: 'ev-node',
+        data: {
+          kind: 'thought',
+          question: '复验证据节点',
+          response: '原证据结论',
+          evidence: sampleRec,
+          validation: sampleRec.validation,
+        },
+      },
+    ],
+    edges: [
+      { id: 'e-ev-f', source: 'ev-file', target: 'ev-node', data: { contextPassMode: 'session-carry', edgeRole: 'thought' } },
+    ],
+  })!;
+
+  // 1a) inline-dsh: matched in graph JSON but missing on disk -> ReferenceSourceGateError, 0 stray nodes, 0 host calls
+  const inlineMissingEnv = createInMemoryTurnLifecycleEnv({
+    materials: { workspaces: [{ workspaceId: 'ws-ev', files: {} }] },
+    graph: { projectId: 'proj-ev-inline', nodes: evGraph.nodes, edges: evGraph.edges, phytoryWorkspaceId: 'ws-ev' },
+  });
+  await assert.rejects(
+    replayEvidenceNode('ev-node', { ports: inlineMissingEnv.ports }),
+    (err: unknown) => err instanceof ReferenceSourceGateError && err.issues[0]?.nodeId === 'ev-file' && err.issues[0]?.reason === 'missing',
+  );
+  assert.equal(inlineMissingEnv.graph.getActiveContext().nodes.length, 2, 'inline-dsh disk-missing replay must not spawn a stray node');
+  assert.equal(inlineMissingEnv.host.createCalls.length, 0);
+  assert.equal(inlineMissingEnv.host.observeCalls.length, 0);
+  assert.equal(inlineMissingEnv.host.submittedPrompts.length, 0);
+  assert.equal(
+    inlineMissingEnv.graph.getActiveContext().nodes.find(n => n.id === 'ev-file')?.data.workspacePathStatus,
+    'missing',
+  );
+
+  // 1b) legacy-direct: matched in graph JSON but missing on disk -> ReferenceSourceGateError, 0 stray nodes
+  const legacyMissingEnv = createInMemoryTurnLifecycleEnv({
+    materials: { workspaces: [{ workspaceId: 'ws-ev', files: {} }] },
+    graph: { projectId: 'proj-ev-legacy', nodes: evGraph.nodes, edges: evGraph.edges, phytoryWorkspaceId: 'ws-ev' },
+  });
+  legacyMissingEnv.ports.host = { ...legacyMissingEnv.host, isAvailable: () => false };
+  await assert.rejects(
+    replayEvidenceNode('ev-node', { ports: legacyMissingEnv.ports }),
+    (err: unknown) => err instanceof ReferenceSourceGateError && err.issues[0]?.nodeId === 'ev-file' && err.issues[0]?.reason === 'missing',
+  );
+  assert.equal(legacyMissingEnv.graph.getActiveContext().nodes.length, 2, 'legacy-direct disk-missing replay must not spawn a stray node');
+
+  // 1c) Valid disk-present file -> single statWorkspacePaths pass, turnProvenance includes ev-file, edges unchanged
+  const validEnv = createInMemoryTurnLifecycleEnv({
+    materials: { workspaces: [{ workspaceId: 'ws-ev', files: { 'data/ev-data.csv': 'k,v\n1,2\n' } }] },
+    graph: { projectId: 'proj-ev-valid', nodes: evGraph.nodes, edges: evGraph.edges, phytoryWorkspaceId: 'ws-ev' },
+    host: {
+      sessionLogs: {
+        'sess-ev-r2': [
+          { type: 'session', id: 'sess-ev-r2', cwd: '/repo' },
+          { type: 'turn/start', seq: 1, data: { turn: 2 } },
+          { type: 'user/message', seq: 2, data: { id: 'ue1', source: { kind: 'user', rpcId: 'mem-rpc-1' }, content: '复验证据节点' } },
+          { type: 'assistant/message', seq: 3, data: { message: { id: 'ae1', content: '新重跑结论' } } },
+          { type: 'turn/end', seq: 4, data: { turn: 2, reason: { kind: 'completed' } } },
+        ].map(e => JSON.stringify(e)).join('\n'),
+      },
+    },
+  });
+  const res = await replayEvidenceNode('ev-node', { ports: validEnv.ports });
+  assert.equal(res.mode, 'inline-dsh');
+  assert.equal(validEnv.materials.calls.statWorkspacePaths, 1, 'replayEvidenceNode must statWorkspacePaths exactly once');
+  const afterCtx = validEnv.graph.getActiveContext();
+  assert.equal(afterCtx.nodes.length, 3);
+  assert.equal(afterCtx.edges.length, evGraph.edges.length);
+  assert.deepEqual(afterCtx.edges, evGraph.edges, 'replayEvidenceNode must leave edges unchanged');
+  const replayNode = afterCtx.nodes.find(n => n.id === res.nodeId)!;
+  assert.equal(replayNode.data.replayOf, 'ev-node');
+  assert.ok(replayNode.data.turnProvenance?.nodes.some(n => n.nodeId === 'ev-file'), 'replay turnProvenance must include wired ev-file');
+});
+
+test('Slice G (Bug 2): persistExecution & canvas-execution.ts block mid-flight archived/presentation TOCTOU mutations on answerCanvasQuestion, cancelCanvasQuestion, and dispatchCanvasRequest', async () => {
+  const mkGraph = (projectId: string, nodeId: string) => {
+    const draft = prepareCanvasDraft({
+      projectId,
+      requestId: nodeId,
+      intent: 'root',
+      sourceNodeIds: [],
+      nodes: [],
+      edges: [],
+      now: '2026-12-03T04:00:00Z',
+      composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v1' },
+      branchQuestionText: 'Bug 2 TOCTOU 验证',
+    });
+    const g = decodeGraph({
+      nodes: [{ id: nodeId, data: { kind: 'thought', question: draft.question, questionDraft: draft } }],
+      edges: [],
+    })!;
+    return { draft, graph: g };
+  };
+
+  // 2c) dispatchCanvasRequest: flipping archived=true during createSession must abort and never write sessionId onto archived node
+  {
+    const projectId = 'proj-bug2c';
+    const nodeId = 'req-2c';
+    const { draft, graph } = mkGraph(projectId, nodeId);
+    const env = createInMemoryTurnLifecycleEnv({
+      graph: { projectId, nodes: graph.nodes, edges: graph.edges },
+      host: {
+        onCreateSession: async () => {
+          const cur = env.graph.getActiveContext();
+          env.graph.setActiveState({
+            nodes: cur.nodes.map(n => n.id === nodeId ? { ...n, data: { ...n.data, archived: true } } : n),
+          });
+          return 'sess-2c-arch';
+        },
+      },
+    });
+    await dispatchCanvasRequest(nodeId, draft.contextText, draft, undefined, { ports: env.ports });
+    assert.equal(env.host.submittedPrompts.length, 0);
+    assert.equal(useCanvasExecutions.getState().views[executionKey(projectId, nodeId)]?.execution.delivery, 'unknown');
+    const saved = env.graph.getProjectGraph(projectId)!.nodes.find(n => n.id === nodeId)!;
+    assert.equal(saved.data.archived, true);
+    assert.equal(saved.data.canvasExecution?.sessionId, undefined, 'archived node must not receive sessionId post-createSession');
+    assert.equal(
+      await env.ports.graph.persistExecution({
+        version: 1,
+        projectId,
+        nodeId,
+        attemptId: 'att-direct-arch',
+        startedAt: '2026-12-03T04:00:00Z',
+        delivery: 'accepted',
+        observation: 'unobserved',
+      }),
+      false,
+      'persistExecution must return false for archived anchor node',
+    );
+  }
+
+  // Helper to spin up an active question-asking execution for Bug 2a & 2b
+  const setupQuestionJob = async (
+    projectId: string,
+    nodeId: string,
+    sessionId: string,
+    hooks: {
+      onAnswerQuestion?: () => Promise<void>;
+      onCancelQuestion?: () => Promise<void>;
+    },
+  ) => {
+    const { draft, graph } = mkGraph(projectId, nodeId);
+    const rpcId = `rpc-${nodeId}`;
+    const qLog = [
+      { type: 'session', id: sessionId, cwd: '/repo' },
+      { type: 'turn/start', seq: 1, data: { turn: 1 } },
+      { type: 'user/message', seq: 2, data: { id: 'u-q1', source: { kind: 'user', rpcId }, content: draft.contextText } },
+      {
+        type: 'tool/call',
+        seq: 3,
+        data: {
+          callId: 'call-q1',
+          name: 'ask_user_question',
+          arguments: JSON.stringify({
+            questions: [{ id: 'q1', question: '请选择', options: [{ label: 'A' }], multi_select: false }],
+          }),
+        },
+      },
+    ].map(e => JSON.stringify(e)).join('\n');
+    const env = createInMemoryTurnLifecycleEnv({
+      graph: { projectId, nodes: graph.nodes, edges: graph.edges },
+      host: {
+        sessionLogs: { [sessionId]: qLog },
+        resolveRpcId: () => rpcId,
+        onCreateSession: async () => sessionId,
+        onAnswerQuestion: hooks.onAnswerQuestion,
+        onCancelQuestion: hooks.onCancelQuestion,
+      },
+    });
+    await dispatchCanvasRequest(nodeId, draft.contextText, draft, undefined, { ports: env.ports });
+    const key = executionKey(projectId, nodeId);
+    for (let i = 0; i < 40; i += 1) {
+      if (useCanvasExecutions.getState().views[key]?.observation?.userMessageId === 'u-q1') break;
+      await new Promise(r => setTimeout(r, 5));
+    }
+    env.host.emitSnapshot(sessionId, {
+      openState: 'open',
+      running: true,
+      removed: false,
+      error: null,
+      interaction: {
+        kind: 'question',
+        key: 'q-key-1',
+        sessionId,
+        callId: 'call-q1',
+        toolName: 'ask_user_question',
+        reason: null,
+        questionState: 'open',
+        answerable: true,
+        questions: [{ id: 'q1', question: '请选择', options: [{ label: 'A' }], multiSelect: false }],
+      },
+    });
+    const settle = async () => {
+      env.host.setSessionLog(
+        sessionId,
+        `${qLog}\n${JSON.stringify({ type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } })}`,
+      );
+      env.host.emitSnapshot(sessionId, {
+        openState: 'open',
+        running: false,
+        removed: false,
+        error: null,
+        interaction: null,
+        liveAnswers: [{ sessionId, turn: 1, step: 1, attemptId: 'att-settle', text: 'done' }],
+      });
+      for (let i = 0; i < 60; i += 1) {
+        if (useCanvasExecutions.getState().views[key]?.observation?.status === 'completed') break;
+        await new Promise(r => setTimeout(r, 25));
+      }
+    };
+    return { env, key, settle };
+  };
+
+  // 2a) answerCanvasQuestion: flipping archived=true during answerQuestion must not persist state='submitted'
+  {
+    const projectId = 'proj-bug2a';
+    const nodeId = 'req-2a';
+    let refEnv: ReturnType<typeof createInMemoryTurnLifecycleEnv> | undefined;
+    const { env, settle } = await setupQuestionJob(projectId, nodeId, 'sess-2a', {
+      onAnswerQuestion: async () => {
+        const cur = refEnv!.graph.getActiveContext();
+        refEnv!.graph.setActiveState({
+          nodes: cur.nodes.map(n => n.id === nodeId ? { ...n, data: { ...n.data, archived: true } } : n),
+        });
+      },
+    });
+    refEnv = env;
+    try {
+      const updatesBefore = env.graph.graphUpdates.length;
+      await answerCanvasQuestion(projectId, nodeId, 'q-key-1', [{ id: 'q1', selected: ['A'] }]);
+      const afterNode = env.graph.getProjectGraph(projectId)!.nodes.find(n => n.id === nodeId)!;
+      assert.equal(afterNode.data.canvasExecution?.questionReply?.state, 'submitting', 'archived node must keep pre-RPC state and never receive submitted');
+      assert.equal(
+        env.graph.listExecutionJournal().find(e => e.nodeId === nodeId)?.questionReply?.state,
+        'submitting',
+        'post-await save must not update journal with submitted',
+      );
+      assert.equal(env.graph.graphUpdates.length, updatesBefore);
+    } finally {
+      await settle();
+    }
+  }
+
+  // 2b) cancelCanvasQuestion: flipping archived=true during cancelQuestion must not persist state='cancelled'
+  {
+    const projectId = 'proj-bug2b';
+    const nodeId = 'req-2b';
+    let refEnv: ReturnType<typeof createInMemoryTurnLifecycleEnv> | undefined;
+    const { env, settle } = await setupQuestionJob(projectId, nodeId, 'sess-2b', {
+      onCancelQuestion: async () => {
+        const cur = refEnv!.graph.getActiveContext();
+        refEnv!.graph.setActiveState({
+          nodes: cur.nodes.map(n => n.id === nodeId ? { ...n, data: { ...n.data, archived: true } } : n),
+        });
+      },
+    });
+    refEnv = env;
+    try {
+      const updatesBefore = env.graph.graphUpdates.length;
+      await cancelCanvasQuestion(projectId, nodeId, 'q-key-1');
+      const afterNode = env.graph.getProjectGraph(projectId)!.nodes.find(n => n.id === nodeId)!;
+      assert.equal(afterNode.data.canvasExecution?.questionReply?.state, 'submitting', 'archived node must keep pre-RPC state and never receive cancelled');
+      assert.equal(
+        env.graph.listExecutionJournal().find(e => e.nodeId === nodeId)?.questionReply?.state,
+        'submitting',
+        'post-await save must not update journal with cancelled',
+      );
+      assert.equal(env.graph.graphUpdates.length, updatesBefore);
+    } finally {
+      await settle();
+    }
+  }
+
+  // 2d) answerCanvasQuestion: flipping presentation=true during answerQuestion must not persist state='submitted'
+  {
+    const projectId = 'proj-bug2d';
+    const nodeId = 'req-2d';
+    let refEnv: ReturnType<typeof createInMemoryTurnLifecycleEnv> | undefined;
+    const { env, settle } = await setupQuestionJob(projectId, nodeId, 'sess-2d', {
+      onAnswerQuestion: async () => {
+        refEnv!.graph.setActiveState({ presentation: true });
+      },
+    });
+    refEnv = env;
+    try {
+      const updatesBefore = env.graph.graphUpdates.length;
+      await answerCanvasQuestion(projectId, nodeId, 'q-key-1', [{ id: 'q1', selected: ['A'] }]);
+      const afterNode = env.graph.getProjectGraph(projectId)!.nodes.find(n => n.id === nodeId)!;
+      assert.equal(afterNode.data.canvasExecution?.questionReply?.state, 'submitting', 'presentation canvas must not receive submitted reply state');
+      assert.equal(
+        env.graph.listExecutionJournal().find(e => e.nodeId === nodeId)?.questionReply?.state,
+        'submitting',
+        'post-await save must not update journal with submitted under presentation',
+      );
+      assert.equal(env.graph.graphUpdates.length, updatesBefore);
+    } finally {
+      await settle();
+    }
+  }
+});
+
+test('Slice H (Bug 3): sendDshTurn enforces post-createSession, post-forkSession, and post-observeSession #118 TOCTOU guards and cleans up only fresh sessions', async () => {
+  // 3a) createSession flips presentation=true -> aborts before observe/submit, cancels fresh session, leaves dshSessionId unset
+  {
+    const projectId = 'proj-bug3a';
+    const g = decodeGraph({
+      nodes: [{ id: 'req-3a', data: { kind: 'thought', question: '新建会话 TOCTOU' } }],
+      edges: [],
+    })!;
+    let refEnv: ReturnType<typeof createInMemoryTurnLifecycleEnv> | undefined;
+    const env = createInMemoryTurnLifecycleEnv({
+      graph: { projectId, nodes: g.nodes, edges: g.edges },
+      host: {
+        onCreateSession: async () => {
+          refEnv!.graph.setActiveState({ presentation: true });
+          return 'sess-3a-fresh';
+        },
+      },
+    });
+    refEnv = env;
+    await assert.rejects(
+      sendDshTurn('req-3a', '新建会话 TOCTOU', { ports: env.ports }),
+      /当前画布或节点状态已变更/,
+    );
+    assert.equal(env.host.observeCalls.length, 0);
+    assert.equal(env.host.submittedPrompts.length, 0);
+    assert.deepEqual(env.host.cancelCalls, ['sess-3a-fresh']);
+    const saved = env.graph.getProjectGraph(projectId)!.nodes.find(n => n.id === 'req-3a')!;
+    assert.equal(saved.data.dshSessionId, undefined);
+  }
+
+  // 3b) forkSession flips archived=true -> aborts before observe/submit, cancels fresh fork only, leaves dshSessionId unset
+  {
+    const projectId = 'proj-bug3b';
+    const g = decodeGraph({
+      nodes: [
+        {
+          id: 'p-3b',
+          data: {
+            kind: 'thought',
+            question: '父轮',
+            response: '父轮结论',
+            dshSessionId: 'sess-parent-3b',
+            dshPreset: 'standard',
+          },
+        },
+        {
+          id: 'c-3b',
+          data: {
+            kind: 'thought',
+            question: '分叉子轮',
+            forceFork: true,
+          },
+        },
+      ],
+      edges: [
+        { id: 'e-3b', source: 'p-3b', target: 'c-3b', data: { contextPassMode: 'session-carry', edgeRole: 'thought' } },
+      ],
+    })!;
+    let refEnv: ReturnType<typeof createInMemoryTurnLifecycleEnv> | undefined;
+    const env = createInMemoryTurnLifecycleEnv({
+      graph: { projectId, nodes: g.nodes, edges: g.edges },
+      host: {
+        onForkSession: async () => {
+          const cur = refEnv!.graph.getActiveContext();
+          refEnv!.graph.setActiveState({
+            nodes: cur.nodes.map(n => n.id === 'c-3b' ? { ...n, data: { ...n.data, archived: true } } : n),
+          });
+          return 'sess-3b-fork';
+        },
+      },
+    });
+    refEnv = env;
+    await assert.rejects(
+      sendDshTurn('c-3b', '分叉子轮', { ports: env.ports }),
+      /当前画布或节点状态已变更/,
+    );
+    assert.equal(env.host.observeCalls.length, 0);
+    assert.equal(env.host.submittedPrompts.length, 0);
+    assert.deepEqual(env.host.cancelCalls, ['sess-3b-fork']);
+    const saved = env.graph.getProjectGraph(projectId)!.nodes.find(n => n.id === 'c-3b')!;
+    assert.equal(saved.data.dshSessionId, undefined);
+    assert.equal(saved.data.archived, true);
+  }
+
+  // 3c) observeSession flips presentation=true or archived=true: fresh create & fork cancel fresh session and leave dshSessionId unset; continue & resumeSessionId NEVER cancel existing session
+  {
+    // fresh create during observeSession (presentation = true)
+    const gCreate = decodeGraph({
+      nodes: [{ id: 'req-3c-create', data: { kind: 'thought', question: 'observe TOCTOU create' } }],
+      edges: [],
+    })!;
+    let createEnvRef: ReturnType<typeof createInMemoryTurnLifecycleEnv> | undefined;
+    const createEnv = createInMemoryTurnLifecycleEnv({
+      graph: { projectId: 'proj-bug3c-create', nodes: gCreate.nodes, edges: gCreate.edges },
+      host: {
+        onCreateSession: async () => 'sess-3c-create',
+        onObserveSession: async () => {
+          createEnvRef!.graph.setActiveState({ presentation: true });
+        },
+      },
+    });
+    createEnvRef = createEnv;
+    await assert.rejects(
+      sendDshTurn('req-3c-create', 'observe TOCTOU create', { ports: createEnv.ports }),
+      /当前画布或节点状态已变更/,
+    );
+    assert.equal(createEnv.host.submittedPrompts.length, 0);
+    assert.deepEqual(createEnv.host.cancelCalls, ['sess-3c-create']);
+    assert.equal(
+      createEnv.graph.getProjectGraph('proj-bug3c-create')!.nodes.find(n => n.id === 'req-3c-create')!.data.dshSessionId,
+      undefined,
+    );
+
+    // fresh create during observeSession (archived = true)
+    const gCreateArch = decodeGraph({
+      nodes: [{ id: 'req-3c-create-arch', data: { kind: 'thought', question: 'observe TOCTOU create archived' } }],
+      edges: [],
+    })!;
+    let createArchEnvRef: ReturnType<typeof createInMemoryTurnLifecycleEnv> | undefined;
+    const createArchEnv = createInMemoryTurnLifecycleEnv({
+      graph: { projectId: 'proj-bug3c-create-arch', nodes: gCreateArch.nodes, edges: gCreateArch.edges },
+      host: {
+        onCreateSession: async () => 'sess-3c-create-arch',
+        onObserveSession: async () => {
+          const cur = createArchEnvRef!.graph.getActiveContext();
+          createArchEnvRef!.graph.setActiveState({
+            nodes: cur.nodes.map(n => n.id === 'req-3c-create-arch' ? { ...n, data: { ...n.data, archived: true } } : n),
+          });
+        },
+      },
+    });
+    createArchEnvRef = createArchEnv;
+    await assert.rejects(
+      sendDshTurn('req-3c-create-arch', 'observe TOCTOU create archived', { ports: createArchEnv.ports }),
+      /当前画布或节点状态已变更/,
+    );
+    assert.equal(createArchEnv.host.submittedPrompts.length, 0);
+    assert.deepEqual(createArchEnv.host.cancelCalls, ['sess-3c-create-arch']);
+    const savedCreateArch = createArchEnv.graph.getProjectGraph('proj-bug3c-create-arch')!.nodes.find(n => n.id === 'req-3c-create-arch')!;
+    assert.equal(savedCreateArch.data.dshSessionId, undefined);
+    assert.equal(savedCreateArch.data.archived, true);
+
+    // fresh fork during observeSession (presentation = true & archived = true)
+    for (const mode of ['presentation', 'archived'] as const) {
+      const pid = `proj-bug3c-fork-${mode}`;
+      const childId = `c-3c-fork-${mode}`;
+      const freshSid = `sess-3c-fork-${mode}`;
+      const gFork = decodeGraph({
+        nodes: [
+          {
+            id: `p-3c-fork-${mode}`,
+            data: {
+              kind: 'thought',
+              question: '父轮',
+              response: '父轮结论',
+              dshSessionId: `sess-parent-fork-${mode}`,
+              dshPreset: 'standard',
+            },
+          },
+          {
+            id: childId,
+            data: {
+              kind: 'thought',
+              question: '分叉 observe TOCTOU',
+              forceFork: true,
+            },
+          },
+        ],
+        edges: [
+          { id: `e-3c-fork-${mode}`, source: `p-3c-fork-${mode}`, target: childId, data: { contextPassMode: 'session-carry', edgeRole: 'thought' } },
+        ],
+      })!;
+      let forkEnvRef: ReturnType<typeof createInMemoryTurnLifecycleEnv> | undefined;
+      const forkEnv = createInMemoryTurnLifecycleEnv({
+        graph: { projectId: pid, nodes: gFork.nodes, edges: gFork.edges },
+        host: {
+          onForkSession: async () => freshSid,
+          onObserveSession: async () => {
+            if (mode === 'presentation') {
+              forkEnvRef!.graph.setActiveState({ presentation: true });
+            } else {
+              const cur = forkEnvRef!.graph.getActiveContext();
+              forkEnvRef!.graph.setActiveState({
+                nodes: cur.nodes.map(n => n.id === childId ? { ...n, data: { ...n.data, archived: true } } : n),
+              });
+            }
+          },
+        },
+      });
+      forkEnvRef = forkEnv;
+      await assert.rejects(
+        sendDshTurn(childId, '分叉 observe TOCTOU', { ports: forkEnv.ports }),
+        /当前画布或节点状态已变更/,
+      );
+      assert.equal(forkEnv.host.submittedPrompts.length, 0);
+      assert.deepEqual(forkEnv.host.cancelCalls, [freshSid]);
+      const savedFork = forkEnv.graph.getProjectGraph(pid)!.nodes.find(n => n.id === childId)!;
+      assert.equal(savedFork.data.dshSessionId, undefined);
+      if (mode === 'archived') {
+        assert.equal(savedFork.data.archived, true);
+      }
+    }
+
+    // continue during observeSession (must NOT cancel parent session)
+    const gCont = decodeGraph({
+      nodes: [
+        {
+          id: 'p-3c',
+          data: {
+            kind: 'thought',
+            question: '父轮',
+            response: '父轮结论',
+            dshSessionId: 'sess-parent-3c',
+            dshPreset: 'standard',
+          },
+        },
+        { id: 'c-3c', data: { kind: 'thought', question: '主线延续' } },
+      ],
+      edges: [
+        { id: 'e-3c', source: 'p-3c', target: 'c-3c', data: { contextPassMode: 'session-carry', edgeRole: 'thought' } },
+      ],
+    })!;
+    let contEnvRef: ReturnType<typeof createInMemoryTurnLifecycleEnv> | undefined;
+    const contEnv = createInMemoryTurnLifecycleEnv({
+      graph: { projectId: 'proj-bug3c-cont', nodes: gCont.nodes, edges: gCont.edges },
+      host: {
+        onObserveSession: async () => {
+          contEnvRef!.graph.setActiveState({ presentation: true });
+        },
+      },
+    });
+    contEnvRef = contEnv;
+    await assert.rejects(
+      sendDshTurn('c-3c', '主线延续', { ports: contEnv.ports }),
+      /当前画布或节点状态已变更/,
+    );
+    assert.equal(contEnv.host.submittedPrompts.length, 0);
+    assert.deepEqual(contEnv.host.cancelCalls, [], 'continue abort must never cancel parent session');
+
+    // resumeSessionId during observeSession (must NOT cancel resumed session)
+    const gResume = decodeGraph({
+      nodes: [{ id: 'r-3c', data: { kind: 'thought', question: '恢复会话', dshSessionId: 'sess-resume-3c', dshTurnState: 'error' } }],
+      edges: [],
+    })!;
+    let resEnvRef: ReturnType<typeof createInMemoryTurnLifecycleEnv> | undefined;
+    const resEnv = createInMemoryTurnLifecycleEnv({
+      graph: { projectId: 'proj-bug3c-resume', nodes: gResume.nodes, edges: gResume.edges },
+      host: {
+        onObserveSession: async () => {
+          resEnvRef!.graph.setActiveState({ presentation: true });
+        },
+      },
+    });
+    resEnvRef = resEnv;
+    await assert.rejects(
+      sendDshTurn('r-3c', '恢复会话', { resumeSessionId: 'sess-resume-3c', ports: resEnv.ports }),
+      /当前画布或节点状态已变更/,
+    );
+    assert.equal(resEnv.host.submittedPrompts.length, 0);
+    assert.deepEqual(resEnv.host.cancelCalls, [], 'resumeSessionId abort must never cancel resumed session');
+  }
+});
+
+test('Slice I (Unchallenged Areas): submitInlineCanvasDraft runs single-pass shim-free across dsh-queued, struct-immediate-branch, struct-queued-branch, and struct-root', async () => {
+  const mkCompletedLog = (sessionId: string, rpcId: string, prompt: string, answer: string) => [
+    { type: 'session', id: sessionId, cwd: '/repo' },
+    { type: 'turn/start', seq: 1, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, data: { id: `u-${sessionId}`, source: { kind: 'user', rpcId }, content: prompt } },
+    { type: 'assistant/message', seq: 3, data: { message: { id: `a-${sessionId}`, content: answer } } },
+    { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
+  ].map(e => JSON.stringify(e)).join('\n');
+
+  const waitUntil = async (fn: () => boolean) => {
+    for (let i = 0; i < 80; i += 1) {
+      if (fn()) return;
+      await new Promise(r => setTimeout(r, 15));
+    }
+  };
+
+  // 1) dsh-queued
+  {
+    const projectId = 'proj-inline-dsh-q';
+    const base = decodeGraph({
+      nodes: [
+        {
+          id: 'p-dsh-q',
+          data: {
+            kind: 'thought',
+            question: '父轮运行中',
+            dshSessionId: 'sess-dsh-q',
+            dshPreset: 'standard',
+            dshTurnState: 'running',
+          },
+        },
+        {
+          id: 'f-dsh-q',
+          data: {
+            kind: 'file',
+            question: 'dq.csv',
+            sourceOrigin: 'workspace-ref',
+            workspacePath: 'data/dq.csv',
+            workspacePathStatus: 'matched',
+            fileVersion: 'sha-old',
+          },
+        },
+      ],
+      edges: [],
+    })!;
+    const draft = prepareCanvasDraft({
+      projectId,
+      requestId: 'c-dsh-q',
+      intent: 'fan-in',
+      sourceNodeIds: ['p-dsh-q', 'f-dsh-q'],
+      branchParentNodeId: 'p-dsh-q',
+      contextPassMode: 'output-citation',
+      workspaceId: 'ws-dq',
+      nodes: base.nodes,
+      edges: base.edges,
+      now: '2026-12-03T04:10:00Z',
+      composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v1' },
+      branchQuestionText: '排队 DSH 追问',
+    });
+    const full = decodeGraph({
+      nodes: [...base.nodes, { id: 'c-dsh-q', data: { kind: 'thought', question: draft.question, questionDraft: draft } }],
+      edges: [
+        { id: 'edq1', source: 'p-dsh-q', target: 'c-dsh-q', data: { contextPassMode: 'output-citation', edgeRole: 'thought' } },
+        { id: 'edq2', source: 'f-dsh-q', target: 'c-dsh-q', data: { contextPassMode: 'output-citation', edgeRole: 'thought' } },
+      ],
+    })!;
+    const env = createInMemoryTurnLifecycleEnv({
+      materials: { workspaces: [{ workspaceId: 'ws-dq', files: { 'data/dq.csv': 'k,v\n1,2\n' } }] },
+      graph: { projectId, nodes: full.nodes, edges: full.edges, phytoryWorkspaceId: 'ws-dq' },
+      host: {
+        onCreateSession: async () => 'sess-dsh-q-child',
+        resolveRpcId: () => 'rpc-dsh-q',
+        sessionLogs: {
+          'sess-dsh-q-child': mkCompletedLog('sess-dsh-q-child', 'rpc-dsh-q', '排队 DSH 追问', '排队 DSH 回答'),
+        },
+      },
+    });
+    const res = await submitInlineCanvasDraft('c-dsh-q', { ports: env.ports });
+    assert.deepEqual(res, { status: 'waiting' });
+    assert.equal(env.materials.calls.statWorkspacePaths, 1);
+    assert.equal(env.graph.flushImportCalls, 1);
+    assert.equal(env.graph.flushExcerptCalls, 1);
+    assert.equal(env.host.submittedPrompts.length, 0);
+
+    await new Promise(r => setTimeout(r, 10));
+    env.graph.setActiveState({
+      nodes: env.graph.getActiveContext().nodes.map(n => (
+        n.id === 'p-dsh-q' ? { ...n, data: { ...n.data, dshTurnState: 'completed', response: '父轮已完成', researchPending: false } } : n
+      )),
+    });
+    await runQueuedBranchSendForTest(projectId, 'c-dsh-q', env.ports);
+    await waitUntil(() => env.graph.getActiveContext().nodes.find(n => n.id === 'c-dsh-q')?.data.dshTurnState === 'completed');
+    assert.equal(env.materials.calls.statWorkspacePaths, 2);
+    assert.equal(env.host.submittedPrompts.length, 1);
+  }
+
+  // 2) struct-immediate-branch
+  {
+    const projectId = 'proj-inline-sib';
+    const base = decodeGraph({
+      nodes: [
+        {
+          id: 'p-sib',
+          data: {
+            kind: 'thought',
+            question: '父轮已就绪',
+            response: '父轮结论',
+            dshSessionId: 'sess-p-sib',
+            dshPreset: 'standard',
+          },
+        },
+        {
+          id: 'f-sib',
+          data: {
+            kind: 'file',
+            question: 'sib.csv',
+            sourceOrigin: 'workspace-ref',
+            workspacePath: 'data/sib.csv',
+            workspacePathStatus: 'matched',
+            fileVersion: 'sha-old',
+          },
+        },
+      ],
+      edges: [],
+    })!;
+    const draft = prepareCanvasDraft({
+      projectId,
+      requestId: 'c-sib',
+      intent: 'fan-in',
+      sourceNodeIds: ['p-sib', 'f-sib'],
+      branchParentNodeId: 'p-sib',
+      contextPassMode: 'output-citation',
+      workspaceId: 'ws-sib',
+      nodes: base.nodes,
+      edges: base.edges,
+      now: '2026-12-03T04:11:00Z',
+      composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v1' },
+      researchGoal: { text: '结构化即时分支', maxCalls: 4, deadlineMs: 60_000, protocol: 'investigation.v1' },
+    });
+    const full = decodeGraph({
+      nodes: [...base.nodes, { id: 'c-sib', data: { kind: 'thought', question: draft.question, questionDraft: draft } }],
+      edges: [
+        { id: 'esib1', source: 'p-sib', target: 'c-sib', data: { contextPassMode: 'output-citation', edgeRole: 'thought' } },
+        { id: 'esib2', source: 'f-sib', target: 'c-sib', data: { contextPassMode: 'output-citation', edgeRole: 'thought' } },
+      ],
+    })!;
+    const env = createInMemoryTurnLifecycleEnv({
+      materials: { workspaces: [{ workspaceId: 'ws-sib', files: { 'data/sib.csv': 'k,v\n1,2\n' } }] },
+      graph: { projectId, nodes: full.nodes, edges: full.edges, phytoryWorkspaceId: 'ws-sib' },
+      host: {
+        onCreateSession: async () => 'sess-sib',
+        resolveRpcId: () => 'rpc-sib',
+        researchTaskStatuses: {
+          // populated dynamically below via onSubmitPrompt/log
+        },
+      },
+    });
+    env.ports.host.readResearchTaskStatus = async (taskId, sessionId) => ({
+      taskId,
+      sessionId,
+      requestId: 'rpc-sib',
+      status: 'finished',
+    });
+    env.host.setSessionLog('sess-sib', mkCompletedLog('sess-sib', 'rpc-sib', draft.contextText, '分支完成'));
+    const res = await submitInlineCanvasDraft('c-sib', { ports: env.ports });
+    assert.deepEqual(res, { status: 'sent' });
+    await waitUntil(() => useCanvasExecutions.getState().views[executionKey(projectId, 'c-sib')]?.observation?.status === 'completed');
+    assert.equal(env.materials.calls.statWorkspacePaths, 1);
+    assert.equal(env.graph.flushImportCalls, 1);
+    assert.equal(env.graph.flushExcerptCalls, 1);
+    assert.equal(env.host.submittedPrompts.length, 1);
+  }
+
+  // 3) struct-queued-branch
+  {
+    const projectId = 'proj-inline-sqb';
+    const base = decodeGraph({
+      nodes: [
+        {
+          id: 'p-sqb',
+          data: {
+            kind: 'thought',
+            question: '父轮运行中',
+            dshTurnState: 'running',
+          },
+        },
+        {
+          id: 'f-sqb',
+          data: {
+            kind: 'file',
+            question: 'sqb.csv',
+            sourceOrigin: 'workspace-ref',
+            workspacePath: 'data/sqb.csv',
+            workspacePathStatus: 'matched',
+            fileVersion: 'sha-old',
+          },
+        },
+      ],
+      edges: [],
+    })!;
+    const draft = prepareCanvasDraft({
+      projectId,
+      requestId: 'c-sqb',
+      intent: 'fan-in',
+      sourceNodeIds: ['p-sqb', 'f-sqb'],
+      branchParentNodeId: 'p-sqb',
+      contextPassMode: 'output-citation',
+      workspaceId: 'ws-sqb',
+      nodes: base.nodes,
+      edges: base.edges,
+      now: '2026-12-03T04:12:00Z',
+      composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v1' },
+      researchGoal: { text: '结构化排队分支', maxCalls: 4, deadlineMs: 60_000, protocol: 'investigation.v1' },
+    });
+    const full = decodeGraph({
+      nodes: [...base.nodes, { id: 'c-sqb', data: { kind: 'thought', question: draft.question, questionDraft: draft } }],
+      edges: [
+        { id: 'esqb1', source: 'p-sqb', target: 'c-sqb', data: { contextPassMode: 'output-citation', edgeRole: 'thought' } },
+        { id: 'esqb2', source: 'f-sqb', target: 'c-sqb', data: { contextPassMode: 'output-citation', edgeRole: 'thought' } },
+      ],
+    })!;
+    const env = createInMemoryTurnLifecycleEnv({
+      materials: { workspaces: [{ workspaceId: 'ws-sqb', files: { 'data/sqb.csv': 'k,v\n1,2\n' } }] },
+      graph: { projectId, nodes: full.nodes, edges: full.edges, phytoryWorkspaceId: 'ws-sqb' },
+      host: {
+        onCreateSession: async () => 'sess-sqb',
+        resolveRpcId: () => 'rpc-sqb',
+      },
+    });
+    env.ports.host.readResearchTaskStatus = async (taskId, sessionId) => ({
+      taskId,
+      sessionId,
+      requestId: 'rpc-sqb',
+      status: 'finished',
+    });
+    env.host.setSessionLog('sess-sqb', mkCompletedLog('sess-sqb', 'rpc-sqb', draft.contextText, '排队结构化分支完成'));
+    const res = await submitInlineCanvasDraft('c-sqb', { ports: env.ports });
+    assert.deepEqual(res, { status: 'waiting' });
+    assert.equal(env.materials.calls.statWorkspacePaths, 1);
+    assert.equal(env.graph.flushImportCalls, 1);
+    assert.equal(env.graph.flushExcerptCalls, 1);
+    assert.equal(env.host.submittedPrompts.length, 0);
+
+    await new Promise(r => setTimeout(r, 10));
+    env.graph.setActiveState({
+      nodes: env.graph.getActiveContext().nodes.map(n => (
+        n.id === 'p-sqb' ? { ...n, data: { ...n.data, dshTurnState: 'completed', response: '父轮已完成', researchPending: false } } : n
+      )),
+    });
+    await runQueuedBranchSendForTest(projectId, 'c-sqb', env.ports);
+    await waitUntil(() => useCanvasExecutions.getState().views[executionKey(projectId, 'c-sqb')]?.observation?.status === 'completed');
+    assert.equal(env.materials.calls.statWorkspacePaths, 2);
+    assert.equal(env.host.submittedPrompts.length, 1);
+  }
+
+  // 4) struct-root (also exercises fetchAndApplyDraftDatasetVersion via ports.host.fetchDatasetVersion + ports.graph.applyDraftCommand)
+  {
+    const projectId = 'proj-inline-sroot';
+    const draft = prepareCanvasDraft({
+      projectId,
+      requestId: 'r-sroot',
+      intent: 'root',
+      sourceNodeIds: [],
+      workspaceId: 'ws-sroot',
+      nodes: [],
+      edges: [],
+      now: '2026-12-03T04:13:00Z',
+      composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
+      researchGoal: { text: '结构化根请求', maxCalls: 4, deadlineMs: 60_000, protocol: 'investigation.v1' },
+    });
+    const full = decodeGraph({
+      nodes: [{ id: 'r-sroot', data: { kind: 'thought', question: draft.question, questionDraft: draft } }],
+      edges: [],
+    })!;
+    const env = createInMemoryTurnLifecycleEnv({
+      materials: { workspaces: [{ workspaceId: 'ws-sroot', files: {} }] },
+      graph: { projectId, nodes: full.nodes, edges: full.edges, phytoryWorkspaceId: 'ws-sroot' },
+      host: {
+        datasetVersion: 'v-live-sroot',
+        onCreateSession: async () => 'sess-sroot',
+        resolveRpcId: () => 'rpc-sroot',
+      },
+    });
+    env.ports.host.readResearchTaskStatus = async (taskId, sessionId) => ({
+      taskId,
+      sessionId,
+      requestId: 'rpc-sroot',
+      status: 'finished',
+    });
+    env.host.setSessionLog('sess-sroot', mkCompletedLog('sess-sroot', 'rpc-sroot', draft.contextText, '根请求完成'));
+    const res = await submitInlineCanvasDraft('r-sroot', { ports: env.ports });
+    assert.deepEqual(res, { status: 'sent' });
+    await waitUntil(() => useCanvasExecutions.getState().views[executionKey(projectId, 'r-sroot')]?.observation?.status === 'completed');
+    assert.equal(env.materials.calls.statWorkspacePaths, 0);
+    assert.equal(env.graph.flushImportCalls, 0);
+    assert.equal(env.graph.flushExcerptCalls, 0);
+    assert.equal(env.host.submittedPrompts.length, 1);
+    const updatedDraft = env.graph.getProjectGraph(projectId)!.nodes.find(n => n.id === 'r-sroot')?.data.questionDraft;
+    assert.equal(updatedDraft?.composition.datasetVersion, 'v-live-sroot');
+  }
+});

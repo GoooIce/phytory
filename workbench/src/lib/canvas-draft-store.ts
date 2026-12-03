@@ -18,6 +18,7 @@ import { formatOrdinaryDeleteToastText } from './canvas-delete-protection.ts';
 import { clearSessionCarryBlock } from './dsh-canvas-session.ts';
 import { connectionProblem } from './graph.ts';
 import { datasetVersion } from './host-bridge.ts';
+import type { TurnLifecyclePorts } from './thought-turn-lifecycle.ts';
 
 export {
   hasAncestorContext,
@@ -225,9 +226,11 @@ export function syncCanvasDraftContext(nodeId: string): CanvasQuestionDraft | nu
 export async function fetchAndApplyDraftDatasetVersion(
   nodeId: string,
   fetchVersion: () => Promise<string | null> = datasetVersion,
+  options?: { ports?: TurnLifecyclePorts },
 ): Promise<{ ok: true; datasetVersion: string; draft: CanvasQuestionDraft } | { ok: false; error: string }> {
-  const initial = useWorkbench.getState();
-  if (initial.readOnly || initial.presentation || initial.switchingProject || initial.source !== 'project' || !initial.projectId) {
+  const graphPort = options?.ports?.graph;
+  const initial = graphPort ? graphPort.getActiveContext() : useWorkbench.getState();
+  if (initial.readOnly || initial.presentation || initial.switchingProject || initial.projectRecovery !== null || initial.source !== 'project' || !initial.projectId) {
     return { ok: false, error: '当前画布不可编辑，无法更新数据版本。' };
   }
   const initialProjectId = initial.projectId;
@@ -260,8 +263,8 @@ export async function fetchAndApplyDraftDatasetVersion(
     return { ok: false, error: '未能读取到当前数据版本，原草稿配置已保留，请重试。' };
   }
 
-  const latest = useWorkbench.getState();
-  if (latest.readOnly || latest.presentation || latest.switchingProject || latest.source !== 'project' || latest.projectId !== initialProjectId) {
+  const latest = graphPort ? graphPort.getActiveContext() : useWorkbench.getState();
+  if (latest.readOnly || latest.presentation || latest.switchingProject || latest.projectRecovery !== null || latest.source !== 'project' || latest.projectId !== initialProjectId) {
     return { ok: false, error: '画布已切换，未修改原草稿。' };
   }
   const node = latest.nodes.find(item => item.id === nodeId);
@@ -273,10 +276,11 @@ export async function fetchAndApplyDraftDatasetVersion(
     return { ok: false, error: '请先取消等待发送，再读取数据版本。' };
   }
 
-  const res = commitCanvasDraftCommand(
-    { type: 'apply-dataset-version', nodeId, datasetVersion: liveVersion },
-    { recordHistory: false, selectDraft: false, focusDraftInput: false },
-  );
+  const cmd = { type: 'apply-dataset-version' as const, nodeId, datasetVersion: liveVersion };
+  const cmdOptions = { recordHistory: false, selectDraft: false, focusDraftInput: false };
+  const res = graphPort
+    ? graphPort.applyDraftCommand(cmd, cmdOptions)
+    : commitCanvasDraftCommand(cmd, cmdOptions);
   const updated = res.graph.nodes.find(item => item.id === nodeId)?.data.questionDraft;
   if (!updated) {
     return { ok: false, error: '草稿状态已变化，请重新检查。' };

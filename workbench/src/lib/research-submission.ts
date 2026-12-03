@@ -12,7 +12,7 @@ import {
   needsWorkspaceSkeletonHydration,
 } from './materials/skeleton-hydration.ts';
 import { flushPendingImportedCopiesForProject } from './materials/workspace-reference.ts';
-import type { WorkbenchNode } from './model.ts';
+import type { WorkbenchEdge, WorkbenchNode } from './model.ts';
 import { flushPendingExcerptsForProject } from './pending-excerpts.ts';
 import { snapshotResearchMaterials, type ResearchMaterialSnapshot } from './research-material-snapshot.ts';
 import { readWorkspaceConvention, type WorkspaceConvention } from './workspace-conventions.ts';
@@ -32,6 +32,12 @@ export interface PrepareResearchSubmissionOptions {
   projectId?: string;
   includeConvention?: boolean;
   host?: MaterialsHost;
+  edges?: readonly WorkbenchEdge[];
+  requestId?: string;
+  skipFlushAndReconcile?: boolean;
+  skipGate?: boolean;
+  driftedNodeIds?: ReadonlySet<string>;
+  readConvention?: (workspaceId: string) => Promise<WorkspaceConvention | null>;
 }
 
 /** Freeze exactly what is handed to the native session, immediately before admission. */
@@ -51,11 +57,11 @@ export async function prepareResearchSubmission(
   let effectiveNodes = nodes;
   const targetIdSet = new Set(sourceIds);
 
-  const driftedNodeIds = new Set<string>();
+  const driftedNodeIds = new Set<string>(options?.driftedNodeIds ?? []);
 
   const host = options?.host ?? defaultMaterialsHost;
 
-  if (workspaceId && sourceIds.length > 0) {
+  if (workspaceId && sourceIds.length > 0 && !options?.skipFlushAndReconcile) {
     const projectId = options?.projectId ?? 'default-canvas';
     const flushedExcerpts = await flushPendingExcerptsForProject(projectId, workspaceId, {
       nodes: effectiveNodes,
@@ -125,9 +131,15 @@ export async function prepareResearchSubmission(
   }
 
   // Enforce fail-closed reference source gates programmatically (unbound local-preview & missing paths).
-  const gateReport = inspectReferenceSourcesForSubmission(effectiveNodes, sourceIds, { workspaceId });
-  if (gateReport.hasBlocking) {
-    throw new ReferenceSourceGateError(gateReport.blocking);
+  if (!options?.skipGate) {
+    const gateReport = inspectReferenceSourcesForSubmission(effectiveNodes, sourceIds, {
+      ...(options?.edges ? { edges: options.edges } : {}),
+      ...(options?.requestId ? { requestId: options.requestId } : {}),
+      workspaceId,
+    });
+    if (gateReport.hasBlocking) {
+      throw new ReferenceSourceGateError(gateReport.blocking);
+    }
   }
 
   // Lazily hydrate lightweight format skeletons & OOXML companion .md caches when missing or drifted on disk.
@@ -152,7 +164,8 @@ export async function prepareResearchSubmission(
 
   const materials = await snapshotResearchMaterials(effectiveNodes, sourceIds, { workspaceId });
   const includeConvention = options?.includeConvention !== false;
-  const convention = includeConvention && workspaceId ? await readWorkspaceConvention(workspaceId) : null;
+  const readConventionFn = options?.readConvention ?? readWorkspaceConvention;
+  const convention = includeConvention && workspaceId ? await readConventionFn(workspaceId) : null;
 
   for (const material of materials) {
     if (material.kind === 'excerpt') {
