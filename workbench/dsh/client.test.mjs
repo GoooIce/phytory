@@ -2802,3 +2802,60 @@ test('ADR-0014 Model Connection: Layout A launcher, Magpie discovery/fallback/tu
   assert.equal(h3.providers.magpie, undefined)
   assert.equal(h3.credentialUnsets.length, 0, 'must not unset MAGPIE_GATEWAY_KEY while sibling magpie-responses still uses it')
 })
+
+test('openWorkspacePreservingPanel keeps native-workbench active even when host uiWorkspace.openWorkspace reveals conversation', async (t) => {
+  let activePanelId = 'native-workbench'
+  const selectedPanels = []
+  let openWorkspaceCalls = 0
+  const cleanups = []
+  const ctx = {
+    slots: {
+      inject: () => {},
+      register: () => () => {},
+      entriesOfSlot: () => [],
+      subscribe: () => () => {},
+    },
+    locale: {
+      register: () => () => {},
+      bind: () => k => k,
+      subscribe: () => () => {},
+    },
+    layout: {
+      panelInfo: { getSnapshot: () => ({ activePanelId }) },
+      selectPanel: (id) => {
+        selectedPanels.push(id)
+        activePanelId = id
+      },
+      toggleSidebar: () => {},
+    },
+    sessions: { list: { getSnapshot: () => ({ byId: {} }) } },
+    uiSession: { sessionStatus: { getSnapshot: () => new Map(), subscribe: () => () => {} } },
+    workspaces: { list: { getSnapshot: () => ({ phase: 'ready', state: 'ready', items: [] }), subscribe: () => () => {} } },
+    uiWorkspace: {
+      openWorkspace: async () => {
+        openWorkspaceCalls += 1
+        // Simulate dsh ui-workspace calling replaceMain(..., 'reveal') -> selectPanel(null)
+        await Promise.resolve()
+        activePanelId = null
+        selectedPanels.push(null)
+      },
+    },
+    remote: { session: {} },
+    effect: (fn) => { cleanups.push(fn()) },
+  }
+  let plugin
+  const sandboxWindow = { __ModuleLoader__: { load(spec) { plugin = spec.factory(() => ({ createElement() {} })) } }, setTimeout() {} }
+  new Script(source, { filename: 'workbench/dsh/client.js', importModuleDynamically: () => new Promise(() => {}) }).runInNewContext({
+    window: sandboxWindow, console: { warn() {}, info() {}, error() {} }, performance: { now: () => 0 },
+    localStorage: { getItem: () => null }, location: { search: '?tdPanel=off' }, URLSearchParams, URL,
+    document: { title: 'Phytory 禾络', head: { querySelector: () => ({ textContent: '' }), querySelectorAll: () => [] } },
+    async fetch() { return { ok: true, status: 200, async json() { return { extensions: [] } } } },
+  })
+  plugin.apply(ctx)
+  t.after(() => { for (const cleanup of cleanups.reverse()) cleanup?.() })
+
+  await sandboxWindow.__dshThoughtDagHost.researchMaterials.openWorkspace('ws-perf')
+  assert.equal(openWorkspaceCalls, 1)
+  assert.equal(activePanelId, 'native-workbench', 'opening a workspace from inside workbench must keep native-workbench active')
+  assert.equal(selectedPanels.at(-1), 'native-workbench')
+})

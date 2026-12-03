@@ -9,6 +9,7 @@ import {
 
 const MUTATING_AND_HOST_CAPABILITIES: readonly (keyof NodeActionCapabilities)[] = [
   'canMutateNode',
+  'canContinueInSessionMode',
   'canToggleCollapse',
   'canDuplicate',
   'canResize',

@@ -51,6 +51,7 @@ import {
   type WorkspaceTreeEntry,
 } from '../lib/host-bridge.ts';
 import { sessionLabel } from '../lib/session-label.ts';
+import { findExistingTurnHandoffNode } from '../lib/session-canvas-handoff.ts';
 import {
   EMPTY_WORKSPACE_STAGE_SLICE,
   buildCitedReportsContextPrefix,
@@ -74,6 +75,7 @@ export interface SessionChatPaneProps {
   locale: WorkbenchLocale;
   onSelectSession: (sessionId: string | null) => void;
   onSendTurnToCanvas: (turn: SessionTurn, sessionId: string | null) => void;
+  onOpenCanvasNode?: (nodeId: string) => void;
   /** Optional initial JSONL log used by deterministic SSR / UI tests. */
   initialLogText?: string;
   /** Optional active inline Runtime Host Approval cards for live or SSR rendering. */
@@ -217,31 +219,60 @@ function InlineRuntimeApprovalCard({
 }) {
   const isEn = locale === 'en';
   const [busy, setBusy] = useState(false);
+  const [uncertain, setUncertain] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [picked, setPicked] = useState<Record<string, string[]>>({});
   const [custom, setCustom] = useState<Record<string, string>>({});
+  const lockedRef = useRef(false);
 
   const runDecision = async (fn: () => Promise<void>) => {
-    if (busy || disabled) return;
+    if (lockedRef.current || busy || uncertain || disabled) return;
+    lockedRef.current = true;
     setBusy(true);
     setError(null);
     try {
       await fn();
     } catch (caught) {
       const rejected = hostRejected(caught);
+      setUncertain(!rejected);
       const detail = caught instanceof Error ? caught.message : String(caught);
       setError(
         rejected
           ? (isEn ? `Host rejected approval decision: ${detail}` : `宿主拒绝了本次审批提交：${detail}`)
-          : (isEn ? `Approval status uncertain; check host session: ${detail}` : `审批结果未知，请在宿主会话核对：${detail}`),
+          : (isEn ? `Approval status uncertain; check host session (auto-retry disabled): ${detail}` : `审批结果未知，请在宿主会话核对（已禁止重复自动提交）：${detail}`),
       );
     } finally {
+      lockedRef.current = false;
       setBusy(false);
     }
   };
 
   const questions = approval.questions ?? [];
   const toolTitle = approval.toolName || approval.name || 'tool';
+  const supported = approval.kind === undefined || approval.kind === 'confirm' || (approval.kind === 'form' && questions.length > 0);
+  const controlsDisabled = busy || uncertain || disabled;
+
+  if (!supported || approval.auto === true) {
+    return (
+      <section
+        className="wb-session-approval-card"
+        data-session-approval-card={approval.id}
+        data-session-approval-kind={approval.kind ?? 'unknown'}
+        data-session-approval-readonly=""
+        aria-label={isEn ? 'Runtime Host Approval (read-only)' : '运行时宿主审批（只读）'}
+      >
+        <div className="wb-session-approval-head">
+          <span className="wb-session-approval-badge">
+            {approval.auto
+              ? (isEn ? 'Auto policy event (read-only)' : '自动策略事件 · 非人工许可')
+              : (isEn ? `Unsupported approval (${approval.kind ?? 'unknown'})` : `不支持的审批类型（${approval.kind ?? 'unknown'}）`)}
+          </span>
+          <code className="wb-session-approval-tool">{toolTitle}</code>
+        </div>
+        {approval.query ? <pre className="wb-session-approval-query">{approval.query}</pre> : null}
+      </section>
+    );
+  }
 
   if (approval.kind === 'form' && questions.length > 0 && onSubmitAnswers) {
     return (
@@ -268,7 +299,7 @@ function InlineRuntimeApprovalCard({
                     key={opt.label}
                     type="button"
                     className={`wb-toolbar-btn${active ? ' is-pressed' : ''}`}
-                    disabled={busy || disabled}
+                    disabled={controlsDisabled}
                     onClick={() => setPicked((prev) => {
                       const cur = prev[q.id] ?? [];
                       const next = q.multiSelect
@@ -288,7 +319,7 @@ function InlineRuntimeApprovalCard({
                 className="wb-report-filter-input"
                 value={custom[q.id] ?? ''}
                 placeholder={isEn ? 'Or enter custom answer…' : '也可输入自定义回答…'}
-                disabled={busy || disabled}
+                disabled={controlsDisabled}
                 onChange={(e) => setCustom((prev) => ({ ...prev, [q.id]: e.currentTarget.value }))}
               />
             ) : null}
@@ -300,7 +331,7 @@ function InlineRuntimeApprovalCard({
             type="button"
             className="wb-toolbar-btn wb-toolbar-btn--accent"
             data-session-approval-allow={approval.id}
-            disabled={busy || disabled}
+            disabled={controlsDisabled}
             onClick={() => {
               void runDecision(() => onSubmitAnswers(
                 approval,
@@ -318,7 +349,7 @@ function InlineRuntimeApprovalCard({
             type="button"
             className="wb-toolbar-btn"
             data-session-approval-reject={approval.id}
-            disabled={busy || disabled}
+            disabled={controlsDisabled}
             onClick={() => { void runDecision(() => onRejectOnce(approval)); }}
           >
             {isEn ? 'Reject once' : '拒绝本次'}
@@ -355,7 +386,7 @@ function InlineRuntimeApprovalCard({
           type="button"
           className="wb-toolbar-btn wb-toolbar-btn--accent"
           data-session-approval-allow={approval.id}
-          disabled={busy || disabled}
+          disabled={controlsDisabled}
           onClick={() => { void runDecision(() => onAllowOnce(approval)); }}
         >
           {isEn ? 'Allow once' : '仅允许本次'}
@@ -364,7 +395,7 @@ function InlineRuntimeApprovalCard({
           type="button"
           className="wb-toolbar-btn wb-toolbar-btn--danger"
           data-session-approval-reject={approval.id}
-          disabled={busy || disabled}
+          disabled={controlsDisabled}
           onClick={() => { void runDecision(() => onRejectOnce(approval)); }}
         >
           {isEn ? 'Reject once' : '拒绝本次'}
@@ -380,6 +411,7 @@ export function SessionChatPane({
   locale,
   onSelectSession,
   onSendTurnToCanvas,
+  onOpenCanvasNode,
   initialLogText = '',
   initialApprovals = [],
 }: SessionChatPaneProps) {
@@ -399,8 +431,12 @@ export function SessionChatPane({
   const setAgentModel = useWorkbench((state) => state.setAgentModel);
   const setAgentReasoningEffort = useWorkbench((state) => state.setAgentReasoningEffort);
   const readOnly = useWorkbench((state) => state.readOnly);
+  const presentation = useWorkbench((state) => state.presentation);
+  const switchingProject = useWorkbench((state) => state.switchingProject);
+  const canvasNodes = useWorkbench((state) => state.nodes);
   const notify = useWorkbench((state) => state.notify);
   const domainExtensions = useDomainExtensions();
+  const writeBlocked = readOnly || presentation || switchingProject;
 
   const [logText, setLogText] = useState(initialLogText);
   const [hostSessionMeta, setHostSessionMeta] = useState<HostSession | null>(null);
@@ -735,7 +771,7 @@ export function SessionChatPane({
 
   const handleSend = async () => {
     const trimmed = draft.trim();
-    if (!trimmed || sending || readOnly) return;
+    if (!trimmed || sending || writeBlocked) return;
 
     const skillErr = slashSkillInvocationError(trimmed);
     if (skillErr) {
@@ -998,7 +1034,11 @@ export function SessionChatPane({
     });
   };
 
+  const effectiveSessionId = sessionId ?? parsedSession.sessionId ?? null;
   const latestTurn = parsedSession.turns.at(-1) ?? null;
+  const latestTurnSentNodeId = latestTurn
+    ? (findExistingTurnHandoffNode(canvasNodes, effectiveSessionId, latestTurn)?.id ?? null)
+    : null;
   const normalizedModel = toCanvasModelId(agentModel);
 
   return (
@@ -1041,7 +1081,7 @@ export function SessionChatPane({
                   className="wb-session-chat-title-btn"
                   data-session-chat-active-id={sessionId ?? ''}
                   title={resolvedTitle}
-                  disabled={readOnly}
+                  disabled={writeBlocked}
                   onClick={() => {
                     setTitleDraft(resolvedTitle);
                     setEditingTitle(true);
@@ -1074,7 +1114,7 @@ export function SessionChatPane({
             type="button"
             className="wb-report-foot-btn"
             data-session-chat-new=""
-            disabled={readOnly}
+            disabled={writeBlocked}
             onClick={handleNewSession}
           >
             {isEn ? '+ New' : '+ 新会话'}
@@ -1083,21 +1123,29 @@ export function SessionChatPane({
             type="button"
             className="wb-report-foot-btn"
             data-session-chat-fork=""
-            disabled={readOnly || !sessionId || sending}
+            disabled={writeBlocked || !sessionId || sending}
             onClick={() => { void handleForkSession(); }}
           >
             {isEn ? 'Fork' : '分叉'}
           </button>
           <button
             type="button"
-            className="wb-report-foot-btn"
+            className={`wb-report-foot-btn${latestTurnSentNodeId ? ' is-active' : ''}`}
             data-session-chat-send-canvas=""
-            disabled={readOnly || !latestTurn}
+            data-session-chat-sent-node={latestTurnSentNodeId ?? undefined}
+            disabled={writeBlocked || !latestTurn}
             onClick={() => {
-              if (latestTurn) onSendTurnToCanvas(latestTurn, sessionId);
+              if (!latestTurn) return;
+              if (latestTurnSentNodeId && onOpenCanvasNode) {
+                onOpenCanvasNode(latestTurnSentNodeId);
+                return;
+              }
+              onSendTurnToCanvas(latestTurn, effectiveSessionId);
             }}
           >
-            {isEn ? 'To Canvas' : '发送到画布'}
+            {latestTurnSentNodeId
+              ? (isEn ? 'On Canvas · View' : '已在画布 · 查看')
+              : (isEn ? 'To Canvas' : '发送到画布')}
           </button>
           <div className="wb-session-chat-more-wrap">
             <button
@@ -1181,6 +1229,7 @@ export function SessionChatPane({
           const userParts = splitUserCitedPrefix(turn.question);
           const turnReceipt = receiptsByTurn.get(turn.index);
           const turnStageEvents = stageEventsByTurn.get(turn.index) ?? [];
+          const sentTurnNodeId = findExistingTurnHandoffNode(canvasNodes, effectiveSessionId, turn)?.id ?? null;
 
           return (
             <div
@@ -1266,12 +1315,21 @@ export function SessionChatPane({
                   <div className="wb-session-turn-foot">
                     <button
                       type="button"
-                      className="wb-report-foot-btn"
+                      className={`wb-report-foot-btn${sentTurnNodeId ? ' is-active' : ''}`}
                       data-chat-send-canvas={turn.index}
-                      disabled={readOnly}
-                      onClick={() => onSendTurnToCanvas(turn, sessionId)}
+                      data-chat-sent-node={sentTurnNodeId ?? undefined}
+                      disabled={writeBlocked}
+                      onClick={() => {
+                        if (sentTurnNodeId && onOpenCanvasNode) {
+                          onOpenCanvasNode(sentTurnNodeId);
+                          return;
+                        }
+                        onSendTurnToCanvas(turn, effectiveSessionId);
+                      }}
                     >
-                      {isEn ? 'Send to Canvas' : '发送到画布'}
+                      {sentTurnNodeId
+                        ? (isEn ? 'On Canvas · View' : '已在画布 · 查看')
+                        : (isEn ? 'Send to Canvas' : '发送到画布')}
                     </button>
                   </div>
                 </article>
@@ -1286,7 +1344,7 @@ export function SessionChatPane({
             key={approval.id}
             approval={approval}
             locale={locale}
-            disabled={readOnly}
+            disabled={writeBlocked}
             onAllowOnce={(item) => handleAnswerApproval(item, 'allowed-once')}
             onRejectOnce={(item) => handleAnswerApproval(item, 'rejected')}
             onSubmitAnswers={handleAnswerApprovalForm}
@@ -1407,7 +1465,7 @@ export function SessionChatPane({
             className="wb-session-composer-input"
             data-session-chat-input=""
             rows={3}
-            disabled={readOnly}
+            disabled={writeBlocked}
             value={draft}
             placeholder={
               isEn
@@ -1437,7 +1495,7 @@ export function SessionChatPane({
                 className="wb-session-trigger-btn"
                 data-session-trigger-slash=""
                 title={isEn ? 'Insert / Phytory Skill' : '插入 / 禾络技能'}
-                disabled={readOnly}
+                disabled={writeBlocked}
                 onClick={() => insertComposerTrigger('/')}
               >
                 /
@@ -1449,7 +1507,7 @@ export function SessionChatPane({
                 title={workspaceId
                   ? (isEn ? 'Reference @ workspace file' : '引用 @ 工作区文件')
                   : (isEn ? 'Bind a workspace to reference files' : '绑定工作区后可引用 @ 文件')}
-                disabled={readOnly || !workspaceId}
+                disabled={writeBlocked || !workspaceId}
                 onClick={() => insertComposerTrigger('@')}
               >
                 @
@@ -1460,7 +1518,7 @@ export function SessionChatPane({
                   className="wb-dsh-select wb-session-channel-select"
                   aria-label={isEn ? 'Execution mode' : '执行模式'}
                   data-session-preset-select=""
-                  disabled={readOnly}
+                  disabled={writeBlocked}
                   value={agentPreset}
                   onChange={(event) => setAgentPreset(event.currentTarget.value)}
                 >
@@ -1478,7 +1536,7 @@ export function SessionChatPane({
                 modelId={normalizedModel}
                 reasoningEffort={agentReasoningEffort}
                 locale={locale}
-                disabled={readOnly}
+                disabled={writeBlocked}
                 onSelectModel={(nextModel, nextEffort) => {
                   setAgentModel(toSettingsModelId(nextModel));
                   if (nextEffort !== agentReasoningEffort) {
@@ -1505,7 +1563,7 @@ export function SessionChatPane({
                 type="button"
                 className="wb-session-send-btn"
                 data-session-chat-send=""
-                disabled={readOnly || !draft.trim()}
+                disabled={writeBlocked || !draft.trim()}
                 onClick={() => { void handleSend(); }}
               >
                 {isEn ? 'Send' : '发送'}

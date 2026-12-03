@@ -20,6 +20,8 @@ export interface ReportFocusedViewProps {
   card: ReportStageCard;
   pinned: boolean;
   cited: boolean;
+  canSendToCanvas?: boolean;
+  sentCanvasNodeId?: string | null;
   loading?: boolean;
   error?: string | null;
   activeFilters: Record<string, string | number | boolean>;
@@ -31,6 +33,7 @@ export interface ReportFocusedViewProps {
   onTogglePin: () => void;
   onCite: () => void;
   onSendToCanvas: () => void;
+  onOpenCanvasNode?: (nodeId: string) => void;
   onRefresh: () => void;
   onApplyFilters: (nextFilters: Record<string, string | number | boolean>) => void;
   onToggleRow: (rowIndex: number) => void;
@@ -77,6 +80,8 @@ export function ReportFocusedView({
   card,
   pinned,
   cited,
+  canSendToCanvas = true,
+  sentCanvasNodeId = null,
   loading = false,
   error = null,
   activeFilters,
@@ -88,6 +93,7 @@ export function ReportFocusedView({
   onTogglePin,
   onCite,
   onSendToCanvas,
+  onOpenCanvasNode,
   onRefresh,
   onApplyFilters,
   onToggleRow,
@@ -199,11 +205,21 @@ export function ReportFocusedView({
             </button>
             <button
               type="button"
-              className="wb-toolbar-btn"
+              className={`wb-toolbar-btn${sentCanvasNodeId ? ' is-pressed' : ''}`}
               data-report-focused-send-canvas=""
-              onClick={onSendToCanvas}
+              data-report-focused-sent-node={sentCanvasNodeId ?? undefined}
+              disabled={!canSendToCanvas}
+              onClick={() => {
+                if (sentCanvasNodeId && onOpenCanvasNode) {
+                  onOpenCanvasNode(sentCanvasNodeId);
+                  return;
+                }
+                onSendToCanvas();
+              }}
             >
-              {isEn ? 'Send to Canvas' : '发送到画布'}
+              {sentCanvasNodeId
+                ? (isEn ? 'On Canvas · View' : '已在画布 · 查看')
+                : (isEn ? 'Send to Canvas' : '发送到画布')}
             </button>
             {queryable ? (
               <button

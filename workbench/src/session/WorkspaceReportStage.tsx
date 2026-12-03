@@ -1,10 +1,11 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import type { ReportStageCard as ReportStageCardModel } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { Icon } from '../canvas/icons.tsx';
 import {
   useDomainExtensions,
   useDomainReportPresets,
 } from '../lib/domain-extensions.ts';
+import { findExistingReportHandoffNode } from '../lib/session-canvas-handoff.ts';
 import {
   EMPTY_WORKSPACE_STAGE_SLICE,
   buildReportCitationChip,
@@ -15,13 +16,24 @@ import {
   type StageCategory,
 } from '../lib/session-stage-store.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
+import { useWorkbench } from '../store.ts';
 import { ReportFocusedView } from './ReportFocusedView.tsx';
 import { ReportStageCard, isQueryablePresetCard } from './ReportStageCard.tsx';
+
+export interface WorkspaceReportStageHandoffBanner {
+  kind: 'report' | 'turn';
+  title: string;
+  nodeId: string;
+}
 
 export interface WorkspaceReportStageProps {
   workspaceId: string | null;
   locale: WorkbenchLocale;
+  canSendToCanvas?: boolean;
+  handoffBanner?: WorkspaceReportStageHandoffBanner | null;
   onSendReportToCanvas: (card: ReportStageCardModel) => void;
+  onOpenCanvasNode?: (nodeId: string) => void;
+  onDismissHandoffBanner?: () => void;
   onEnterCanvasMode: () => void;
   onBindWorkspace: () => void;
 }
@@ -29,12 +41,17 @@ export interface WorkspaceReportStageProps {
 export function WorkspaceReportStage({
   workspaceId,
   locale,
+  canSendToCanvas = true,
+  handoffBanner = null,
   onSendReportToCanvas,
+  onOpenCanvasNode,
+  onDismissHandoffBanner,
   onEnterCanvasMode,
   onBindWorkspace,
 }: WorkspaceReportStageProps) {
   const isEn = locale === 'en';
   const wsKey = stageWorkspaceKey(workspaceId);
+  const canvasNodes = useWorkbench((state) => state.nodes);
   const slice = useSessionStageStore((state) => state.byWorkspace[wsKey] ?? EMPTY_WORKSPACE_STAGE_SLICE);
   const loadWorkspaceStage = useSessionStageStore((state) => state.loadWorkspaceStage);
   const queryReportCard = useSessionStageStore((state) => state.queryReportCard);
@@ -115,6 +132,36 @@ export function WorkspaceReportStage({
     () => (slice.focusedReportId ? allCards.find((card) => card.id === slice.focusedReportId) ?? null : null),
     [allCards, slice.focusedReportId],
   );
+
+  const autoQueriedRef = useRef<Set<string>>(new Set());
+
+  // Auto-load initial visible queryable presets once per workspace entry so the overview grid
+  // immediately renders live read-only data (never auto-rerunning stale background cards).
+  useEffect(() => {
+    if (!workspaceId || slice.loading) return;
+    let launched = 0;
+    for (const card of visibleCards) {
+      if (launched >= 4) break;
+      const key = `${wsKey}:${card.id}`;
+      if (autoQueriedRef.current.has(key)) continue;
+      const hasData = Boolean(
+        (card.blocks && card.blocks.length > 0)
+        || card.chart
+        || card.table,
+      );
+      if (
+        isQueryablePresetCard(card)
+        && !hasData
+        && card.status === 'ready'
+        && !card.stale
+        && !slice.queryLoadingByReportId[card.id]
+      ) {
+        autoQueriedRef.current.add(key);
+        launched += 1;
+        void queryReportCard(workspaceId, card.id);
+      }
+    }
+  }, [workspaceId, wsKey, slice.loading, visibleCards, slice.queryLoadingByReportId, queryReportCard]);
 
   // Lazy-load queryable preset data when focusing a card that hasn't been queried yet
   useEffect(() => {
@@ -277,6 +324,44 @@ export function WorkspaceReportStage({
         </div>
       </div>
 
+      {/* Explicit canvas handoff confirmation banner with direct jump-to-canvas button */}
+      {handoffBanner ? (
+        <div
+          className="wb-session-handoff-banner"
+          role="status"
+          data-session-handoff-banner=""
+        >
+          <span className="wb-session-handoff-text">
+            {isEn
+              ? `Sent ${handoffBanner.kind === 'report' ? 'report' : 'turn'} "${handoffBanner.title}" to the canvas.`
+              : `已将${handoffBanner.kind === 'report' ? '报表' : '本轮结论'}「${handoffBanner.title}」发送到画布。`}
+          </span>
+          <div className="wb-session-handoff-actions">
+            <button
+              type="button"
+              className="wb-toolbar-btn wb-toolbar-btn--accent"
+              data-handoff-open-canvas={handoffBanner.nodeId}
+              onClick={() => {
+                if (onOpenCanvasNode) onOpenCanvasNode(handoffBanner.nodeId);
+                else onEnterCanvasMode();
+              }}
+            >
+              {isEn ? 'View on Canvas' : '去画布查看'}
+            </button>
+            {onDismissHandoffBanner ? (
+              <button
+                type="button"
+                className="wb-report-foot-btn"
+                data-handoff-dismiss=""
+                onClick={onDismissHandoffBanner}
+              >
+                {isEn ? 'Dismiss' : '知道了'}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
       {/* Non-blocking fail-closed Stage Action notices */}
       {slice.fallbackNotices.length > 0 ? (
         <div className="wb-report-fallback-notices" role="status" data-stage-fallback-notices="">
@@ -336,65 +421,83 @@ export function WorkspaceReportStage({
       ) : null}
 
       {/* Dual state: Single-Card Focused View vs 2-column Overview Grid */}
-      {focusedCard ? (
-        <ReportFocusedView
-          card={focusedCard}
-          pinned={focusedCard.pinned}
-          cited={citedIdSet.has(focusedCard.id)}
-          loading={slice.queryLoadingByReportId[focusedCard.id] === true}
-          error={slice.queryErrorByReportId[focusedCard.id] ?? null}
-          activeFilters={
-            slice.filtersByReportId[focusedCard.id]
-            ?? (focusedCard.activeFilters as Record<string, string | number | boolean> | undefined)
-            ?? {}
-          }
-          updatedByAgent={slice.agentUpdatedFilterReportIds[focusedCard.id] === true}
-          selectedRows={slice.selectedRowsByReportId[focusedCard.id] ?? []}
-          packAction={
-            slice.packActionByReportId[focusedCard.id]
-            ?? (focusedCard.packId ? slice.packActionByPackId[focusedCard.packId] : null)
-            ?? null
-          }
-          locale={locale}
-          onBack={() => focusReport(workspaceId, null)}
-          onTogglePin={() => togglePinReport(workspaceId, focusedCard.id)}
-          onCite={() => handleCiteCard(focusedCard)}
-          onSendToCanvas={() => onSendReportToCanvas(focusedCard)}
-          onRefresh={() => handleRefreshSingleCard(focusedCard)}
-          onApplyFilters={(nextFilters) => {
-            void setReportFilters(workspaceId, focusedCard.id, nextFilters, {
-              byAgent: false,
-              refresh: true,
-            });
-          }}
-          onToggleRow={(rowIdx) => toggleSelectedRow(workspaceId, focusedCard.id, rowIdx)}
-          onClearRows={() => clearSelectedRows(workspaceId, focusedCard.id)}
-        />
-      ) : (
+      {focusedCard ? (() => {
+        const focusedFilters = slice.filtersByReportId[focusedCard.id]
+          ?? (focusedCard.activeFilters as Record<string, string | number | boolean> | undefined)
+          ?? {};
+        const focusedSentNodeId = findExistingReportHandoffNode(canvasNodes, focusedCard, {
+          workspaceId,
+          activeFilters: focusedFilters,
+        })?.id ?? null;
+        return (
+          <ReportFocusedView
+            card={focusedCard}
+            pinned={focusedCard.pinned}
+            cited={citedIdSet.has(focusedCard.id)}
+            canSendToCanvas={canSendToCanvas}
+            sentCanvasNodeId={focusedSentNodeId}
+            loading={slice.queryLoadingByReportId[focusedCard.id] === true}
+            error={slice.queryErrorByReportId[focusedCard.id] ?? null}
+            activeFilters={focusedFilters}
+            updatedByAgent={slice.agentUpdatedFilterReportIds[focusedCard.id] === true}
+            selectedRows={slice.selectedRowsByReportId[focusedCard.id] ?? []}
+            packAction={
+              slice.packActionByReportId[focusedCard.id]
+              ?? (focusedCard.packId ? slice.packActionByPackId[focusedCard.packId] : null)
+              ?? null
+            }
+            locale={locale}
+            onBack={() => focusReport(workspaceId, null)}
+            onTogglePin={() => togglePinReport(workspaceId, focusedCard.id)}
+            onCite={() => handleCiteCard(focusedCard)}
+            onSendToCanvas={() => onSendReportToCanvas(focusedCard)}
+            onOpenCanvasNode={onOpenCanvasNode}
+            onRefresh={() => handleRefreshSingleCard(focusedCard)}
+            onApplyFilters={(nextFilters) => {
+              void setReportFilters(workspaceId, focusedCard.id, nextFilters, {
+                byAgent: false,
+                refresh: true,
+              });
+            }}
+            onToggleRow={(rowIdx) => toggleSelectedRow(workspaceId, focusedCard.id, rowIdx)}
+            onClearRows={() => clearSelectedRows(workspaceId, focusedCard.id)}
+          />
+        );
+      })() : (
         <div className="wb-report-stage-grid" data-report-stage-grid="">
-          {visibleCards.map((card) => (
-            <ReportStageCard
-              key={card.id}
-              card={card}
-              pinned={card.pinned}
-              cited={citedIdSet.has(card.id)}
-              loading={slice.queryLoadingByReportId[card.id] === true}
-              error={slice.queryErrorByReportId[card.id] ?? null}
-              activeFilters={slice.filtersByReportId[card.id] ?? card.activeFilters}
-              packAction={
-                slice.packActionByReportId[card.id]
-                ?? (card.packId ? slice.packActionByPackId[card.packId] : null)
-                ?? null
-              }
-              locale={locale}
-              onFocus={handleFocusCard}
-              onCite={handleCiteCard}
-              onTogglePin={(target) => togglePinReport(workspaceId, target.id)}
-              onRefresh={handleRefreshSingleCard}
-              onSendToCanvas={onSendReportToCanvas}
-              onViewInCanvas={onEnterCanvasMode}
-            />
-          ))}
+          {visibleCards.map((card) => {
+            const cardFilters = slice.filtersByReportId[card.id] ?? card.activeFilters;
+            const sentNodeId = findExistingReportHandoffNode(canvasNodes, card, {
+              workspaceId,
+              activeFilters: cardFilters,
+            })?.id ?? null;
+            return (
+              <ReportStageCard
+                key={card.id}
+                card={card}
+                pinned={card.pinned}
+                cited={citedIdSet.has(card.id)}
+                canSendToCanvas={canSendToCanvas}
+                sentCanvasNodeId={sentNodeId}
+                loading={slice.queryLoadingByReportId[card.id] === true}
+                error={slice.queryErrorByReportId[card.id] ?? null}
+                activeFilters={cardFilters}
+                packAction={
+                  slice.packActionByReportId[card.id]
+                  ?? (card.packId ? slice.packActionByPackId[card.packId] : null)
+                  ?? null
+                }
+                locale={locale}
+                onFocus={handleFocusCard}
+                onCite={handleCiteCard}
+                onTogglePin={(target) => togglePinReport(workspaceId, target.id)}
+                onRefresh={handleRefreshSingleCard}
+                onSendToCanvas={onSendReportToCanvas}
+                onOpenCanvasNode={onOpenCanvasNode}
+                onViewInCanvas={onEnterCanvasMode}
+              />
+            );
+          })}
 
           {visibleCards.length === 0 ? (
             <article className="wb-report-stage-card wb-report-stage-card--empty" data-report-stage-placeholder="">

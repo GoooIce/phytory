@@ -28,6 +28,23 @@ interface DisplayControlReceipt extends ViewAdmission {
 export interface CanvasViewReceipt extends DisplayControlReceipt {
   declaration: CanvasViewDeclaration;
 }
+export interface SessionReportHandoffProvenance {
+  kind: 'workspace-report-stage';
+  reportId: string;
+  reportKind: string;
+  reportSource: string;
+  workspaceId?: string;
+  packId?: string;
+  sessionId?: string;
+  fingerprint?: string;
+  dedupeKey: string;
+  activeFilters?: Record<string, unknown>;
+  sourcePath?: string;
+  presetPath?: string;
+  endpoint?: string;
+  sentAt: string;
+}
+
 export interface SavedCanvasView {
   version: 1;
   mode?: 'static' | 'live';
@@ -38,6 +55,8 @@ export interface SavedCanvasView {
   humanOrder?: string[];
   hidden?: boolean;
   comparisons?: unknown;
+  sourceSessionId?: string;
+  handoffProvenance?: SessionReportHandoffProvenance;
 }
 
 function admission(execution: CanvasExecution): ViewAdmission | null {

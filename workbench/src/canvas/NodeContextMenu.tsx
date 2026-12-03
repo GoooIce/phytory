@@ -14,6 +14,7 @@ import {
 } from '../lib/canvas-draft-store.ts';
 import { openDshSession, type DshPresetOption, type HostModelCatalog } from '../lib/host-bridge.ts';
 import { resolveNodeActionCapabilities, resolveNodeSessionId } from '../lib/node-action-policy.ts';
+import { continueNodeInSessionMode } from '../lib/session-canvas-handoff.ts';
 import { nodeDisplayTitle } from '../lib/model.ts';
 import { resolveThoughtNodeSemanticTitle } from '../lib/title-actions.ts';
 import {
@@ -687,6 +688,19 @@ export function NodeContextMenu({
           })}
         >
           <Icon name="spark" /><span>重新决策卡面视图</span>
+        </button>
+      ) : null}
+      {capabilities.canContinueInSessionMode ? (
+        <button
+          type="button"
+          role="menuitem"
+          className="wb-menu-item"
+          data-context-continue-in-session=""
+          onClick={run(() => {
+            continueNodeInSessionMode(node.id);
+          }, false)}
+        >
+          <Icon name="thought" /><span>在会话模式继续</span>
         </button>
       ) : null}
       {capabilities.canOpenSession && typeof sessionId === 'string' ? (

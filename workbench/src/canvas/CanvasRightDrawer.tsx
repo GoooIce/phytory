@@ -37,6 +37,7 @@ import {
   setNodeRejectedExploration,
 } from '../lib/canvas-draft-store.ts';
 import { resolveNodeActionCapabilities, resolveNodeSessionId, type NodeActionCapabilities } from '../lib/node-action-policy.ts';
+import { continueNodeInSessionMode } from '../lib/session-canvas-handoff.ts';
 import { PhytoryRouterCard } from './PhytoryRouterCard.tsx';
 import { SessionQaDrawerHistory } from './InlineSessionQaCard.tsx';
 import { SmartZoneBadge } from './SmartZoneBadge.tsx';
@@ -303,7 +304,7 @@ export function CanvasRightDrawer({
           <strong>节点详情</strong>
           <SmartZoneBadge tokens={node.data.tokenCount} />
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
           {onToggleExpand ? (
             <button
               type="button"
@@ -314,6 +315,16 @@ export function CanvasRightDrawer({
               onClick={onToggleExpand}
             >
               {expanded ? '收窄' : '加宽'}
+            </button>
+          ) : null}
+          {capabilities.canContinueInSessionMode ? (
+            <button
+              type="button"
+              className="wb-toolbar-btn wb-toolbar-btn--primary"
+              data-drawer-continue-in-session=""
+              onClick={() => { continueNodeInSessionMode(node.id); }}
+            >
+              在会话模式继续
             </button>
           ) : null}
           {capabilities.canOpenSession && typeof sessionId === 'string' && sessionId ? (

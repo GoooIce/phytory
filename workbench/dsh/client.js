@@ -1187,6 +1187,29 @@ window.__ModuleLoader__.load({
         }
         return null
       }
+      const isWorkbenchPanelActive = () => {
+        try {
+          const panelInfo = ctx.layout?.panelInfo
+          const snap = typeof panelInfo?.getSnapshot === 'function' ? panelInfo.getSnapshot() : panelInfo
+          return snap?.activePanelId === WORKBENCH_PANEL_ID
+        } catch { return false }
+      }
+      const openWorkspacePreservingPanel = async (workspaceId) => {
+        if (typeof workspaceId !== 'string' || !workspaceId.trim()) return
+        const fn = ctx.uiWorkspace?.openWorkspace
+        if (typeof fn !== 'function') return
+        const keepWorkbench = isWorkbenchPanelActive()
+        const promise = Promise.resolve(fn.call(ctx.uiWorkspace, workspaceId.trim()))
+        if (keepWorkbench) {
+          // Abort ui-workspace's asynchronous "reveal" (which calls selectPanel(null))
+          // without cancelling underlying workspace session creation.
+          try { ctx.layout.selectPanel(WORKBENCH_PANEL_ID) } catch { /* host has no panel mode */ }
+        }
+        await promise
+        if (keepWorkbench && !isWorkbenchPanelActive()) {
+          try { ctx.layout.selectPanel(WORKBENCH_PANEL_ID) } catch { /* host has no panel mode */ }
+        }
+      }
       const researchMaterials = {
         listWorkspaces: () => {
           const snapshot = ctx.workspaces?.list?.getSnapshot?.()
@@ -1231,9 +1254,7 @@ window.__ModuleLoader__.load({
           const snap = ctx.workspaces?.list?.getSnapshot?.()
           const existing = (snap?.items ?? []).find(item => typeof item?.path === 'string' && item.path === rawPath)
           if (existing?.workspaceId) {
-            if (typeof ctx.uiWorkspace?.openWorkspace === 'function') {
-              await Promise.resolve(ctx.uiWorkspace.openWorkspace(existing.workspaceId)).catch(() => {})
-            }
+            await openWorkspacePreservingPanel(existing.workspaceId).catch(() => {})
             return { workspaceId: existing.workspaceId, path: existing.path, title: existing.title, existed: true }
           }
           if (typeof ctx.workspaces?.create !== 'function') throw new Error('当前宿主不支持创建工作区')
@@ -1245,16 +1266,11 @@ window.__ModuleLoader__.load({
           if (rawTitle && typeof ctx.workspaces?.rename === 'function' && created?.title !== rawTitle) {
             await Promise.resolve(ctx.workspaces.rename(workspaceId, rawTitle)).catch(() => {})
           }
-          if (typeof ctx.uiWorkspace?.openWorkspace === 'function') {
-            await Promise.resolve(ctx.uiWorkspace.openWorkspace(workspaceId)).catch(() => {})
-          }
+          await openWorkspacePreservingPanel(workspaceId).catch(() => {})
           return { workspaceId, path: rawPath, title: rawTitle || created?.title, existed: false }
         },
         openWorkspace: async (workspaceId) => {
-          if (typeof workspaceId !== 'string' || !workspaceId.trim()) return
-          if (typeof ctx.uiWorkspace?.openWorkspace === 'function') {
-            await Promise.resolve(ctx.uiWorkspace.openWorkspace(workspaceId.trim()))
-          }
+          await openWorkspacePreservingPanel(workspaceId)
         },
         listFileReferences: async (workspaceId, query = '') => {
           if (!remoteFileRefsSvc || typeof remoteFileRefsSvc.list !== 'function') {
@@ -1969,7 +1985,7 @@ window.__ModuleLoader__.load({
           setWorkspaceFilter(normalized)
           syncWorkspaceFilterToWorkbench(normalized, bridgeApi)
           if (openHost && normalized) {
-            void callWorkspace('openWorkspace', normalized)
+            void openWorkspacePreservingPanel(normalized)
               .catch((error) => setWsNote({ kind: 'error', text: `打开工作区失败：${describeError(error)}` }))
           }
         }
@@ -2134,7 +2150,7 @@ window.__ModuleLoader__.load({
             const created = await callWorkspaces('create', { path })
             const workspaceId = created?.workspaceId
             if (typeof workspaceId === 'string') {
-              await callWorkspace('openWorkspace', workspaceId)
+              await openWorkspacePreservingPanel(workspaceId)
               setWsNote({ kind: 'ok', text: '已添加并打开工作区。' })
             } else {
               setWsNote({ kind: 'error', text: '工作区已创建，但宿主没有返回标识。' })
@@ -2462,7 +2478,7 @@ window.__ModuleLoader__.load({
                 detail: { defaultWorkspaceId: workspace.workspaceId },
               }))
             }
-            await callWorkspace('openWorkspace', workspace.workspaceId).catch(() => {})
+            await openWorkspacePreservingPanel(workspace.workspaceId).catch(() => {})
             setWsNote({ kind: 'ok', text: `已将「${workspace.title || workspace.workspaceId}」设为默认工作区。` })
           } catch (error) {
             setWsNote({ kind: 'error', text: `设置默认工作区失败：${describeError(error)}` })

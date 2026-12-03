@@ -632,6 +632,8 @@ export interface ReportStageCardProps {
   card: ReportStageCard;
   pinned: boolean;
   cited: boolean;
+  canSendToCanvas?: boolean;
+  sentCanvasNodeId?: string | null;
   loading?: boolean;
   error?: string | null;
   activeFilters?: Record<string, unknown>;
@@ -642,6 +644,7 @@ export interface ReportStageCardProps {
   onTogglePin: (card: ReportStageCard) => void;
   onRefresh: (card: ReportStageCard) => void;
   onSendToCanvas: (card: ReportStageCard) => void;
+  onOpenCanvasNode?: (nodeId: string) => void;
   onViewInCanvas?: () => void;
 }
 
@@ -656,6 +659,8 @@ export function ReportStageCard({
   card,
   pinned,
   cited,
+  canSendToCanvas = true,
+  sentCanvasNodeId = null,
   loading = false,
   error = null,
   activeFilters,
@@ -666,6 +671,7 @@ export function ReportStageCard({
   onTogglePin,
   onRefresh,
   onSendToCanvas,
+  onOpenCanvasNode,
   onViewInCanvas,
 }: ReportStageCardProps) {
   const isEn = locale === 'en';
@@ -829,11 +835,21 @@ export function ReportStageCard({
         </button>
         <button
           type="button"
-          className="wb-report-foot-btn"
+          className={`wb-report-foot-btn${sentCanvasNodeId ? ' is-active' : ''}`}
           data-report-card-send-canvas={card.id}
-          onClick={() => onSendToCanvas(card)}
+          data-report-card-sent-node={sentCanvasNodeId ?? undefined}
+          disabled={!canSendToCanvas}
+          onClick={() => {
+            if (sentCanvasNodeId && onOpenCanvasNode) {
+              onOpenCanvasNode(sentCanvasNodeId);
+              return;
+            }
+            onSendToCanvas(card);
+          }}
         >
-          {isEn ? 'Send to Canvas' : '发送到画布'}
+          {sentCanvasNodeId
+            ? (isEn ? 'On Canvas · View' : '已在画布 · 查看')
+            : (isEn ? 'Send to Canvas' : '发送到画布')}
         </button>
         {card.kind === 'workspace_progress' && onViewInCanvas ? (
           <button

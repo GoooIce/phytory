@@ -39,6 +39,7 @@ export interface NodeActionCapabilities {
   readonly canOpenDetails: boolean;
   readonly canOpenComposedViewDrawer: boolean;
   readonly canOpenSession: boolean;
+  readonly canContinueInSessionMode: boolean;
   readonly canFocus: boolean;
   readonly canCopyContent: boolean;
   readonly canOpenSourceReader: boolean;
@@ -126,10 +127,36 @@ function isFolderNode(node: WorkbenchNode, sourceTarget?: NodeActionSourceTarget
  *   actions are blocked while read-only inspection and explicit unarchive/delete remain allowed.
  */
 export function resolveNodeSessionId(data: WorkbenchNode['data']): string | undefined {
-  return data.canvasExecution?.sessionId
+  const direct = data.canvasExecution?.sessionId
     ?? data.importSessionId
     ?? data.researchSessionId
     ?? data.dshSessionId;
+  if (typeof direct === 'string' && direct.trim().length > 0) return direct.trim();
+
+  const legacyCanvasView = (data as { canvasView?: { sourceSessionId?: unknown } }).canvasView;
+  if (typeof legacyCanvasView?.sourceSessionId === 'string' && legacyCanvasView.sourceSessionId.trim().length > 0) {
+    return legacyCanvasView.sourceSessionId.trim();
+  }
+
+  const composed = data.canvasResearchView ? savedCanvasView(data.canvasResearchView) : null;
+  if (composed) {
+    if (typeof composed.sourceSessionId === 'string' && composed.sourceSessionId.trim().length > 0) {
+      return composed.sourceSessionId.trim();
+    }
+    if (
+      typeof composed.handoffProvenance?.sessionId === 'string'
+      && composed.handoffProvenance.sessionId.trim().length > 0
+    ) {
+      return composed.handoffProvenance.sessionId.trim();
+    }
+    if (composed.mode !== 'static') {
+      const receiptSessionId = composed.declarations.at(-1)?.sessionId;
+      if (typeof receiptSessionId === 'string' && receiptSessionId.trim().length > 0) {
+        return receiptSessionId.trim();
+      }
+    }
+  }
+  return undefined;
 }
 
 export function resolveNodeActionCapabilities(
@@ -209,6 +236,7 @@ export function resolveNodeActionCapabilities(
     canOpenDetails: !isComposedView,
     canOpenComposedViewDrawer: isComposedView,
     canOpenSession: hasSessionId,
+    canContinueInSessionMode: canMutateNode && (isFreeThought || (isComposedView && hasSessionId)),
     canFocus: true,
     canCopyContent: true,
     canOpenSourceReader: isFile,

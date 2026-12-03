@@ -619,6 +619,8 @@ export interface SessionStageStoreState {
     workspaceId: string | null;
     id: string;
     title: string;
+    nodeId?: string;
+    deduplicated?: boolean;
     at: number;
   } | null;
 
@@ -672,7 +674,10 @@ export interface SessionStageStoreState {
     workspaceId: string | null;
     id: string;
     title: string;
+    nodeId?: string;
+    deduplicated?: boolean;
   }) => void;
+  clearCanvasHandoff: () => void;
   reset: () => void;
 }
 
@@ -1300,6 +1305,10 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
         at: Date.now(),
       },
     });
+  },
+
+  clearCanvasHandoff() {
+    set({ lastCanvasHandoff: null });
   },
 
   reset() {

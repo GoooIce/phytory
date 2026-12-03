@@ -22,6 +22,11 @@ import {
   useDomainReportPresets,
   type DomainLedgerRouteDescriptor,
 } from './lib/domain-extensions.ts';
+import {
+  EMPTY_WORKSPACE_STAGE_SLICE,
+  stageWorkspaceKey,
+  useSessionStageStore,
+} from './lib/session-stage-store.ts';
 import { IsolatedDomainPanel } from './evidence/IsolatedDomainPanel.tsx';
 import type { WorkbenchRoute } from './lib/ui-slice.ts';
 import { BRAND } from './lib/brand.ts';
@@ -188,6 +193,19 @@ export function WorkbenchApp() {
   const mainRef = useRef<HTMLElement>(null);
   const domainExtensions = useDomainExtensions();
   const domainReportPresets = useDomainReportPresets();
+  const sessionModeWorkspaceId = useWorkbench((state) => state.sessionModeWorkspaceId);
+  const sessionStageSlice = useSessionStageStore(
+    (state) => state.byWorkspace[stageWorkspaceKey(sessionModeWorkspaceId)] ?? EMPTY_WORKSPACE_STAGE_SLICE,
+  );
+  const sessionStageCounts = useMemo(() => {
+    const presetIds = new Set<string>(domainReportPresets.map((preset) => preset.id));
+    let artifacts = 0;
+    for (const card of sessionStageSlice.cards) {
+      if (card.kind === 'preset') presetIds.add(card.id);
+      if (card.kind === 'artifact') artifacts += 1;
+    }
+    return { presets: presetIds.size, artifacts };
+  }, [domainReportPresets, sessionStageSlice.cards]);
   const domainLedgerRoutes = useMemo(() => getDomainLedgerRoutes(domainExtensions), [domainExtensions]);
   const visibleLedgerRoutes = useMemo(
     () => domainLedgerRoutes.filter((item) => !readOnly || item.readOnlyAllowed === true),
@@ -398,8 +416,12 @@ export function WorkbenchApp() {
           <div className="wb-status wb-status--on-session" data-workbench-status="">
             <span>
               {locale === 'zh'
-                ? `${domainReportPresets.length} 预设报表`
-                : `${domainReportPresets.length} presets`}
+                ? (sessionStageCounts.artifacts > 0
+                  ? `${sessionStageCounts.presets} 预设 · ${sessionStageCounts.artifacts} 产物`
+                  : `${sessionStageCounts.presets} 预设报表`)
+                : (sessionStageCounts.artifacts > 0
+                  ? `${sessionStageCounts.presets} presets · ${sessionStageCounts.artifacts} artifacts`
+                  : `${sessionStageCounts.presets} presets`)}
             </span>
           </div>
         ) : (

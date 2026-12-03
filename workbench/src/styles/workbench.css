@@ -303,6 +303,18 @@
     @apply flex items-center justify-between gap-3 rounded-[var(--radius-control)] border border-status-warn/30 bg-status-warn-tint px-3 py-2 text-[12px] text-status-warn;
   }
 
+  .wb-session-handoff-banner {
+    @apply flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint px-3.5 py-2 text-[12px] text-botanical-hover;
+  }
+
+  .wb-session-handoff-text {
+    @apply min-w-0 flex-1 font-medium;
+  }
+
+  .wb-session-handoff-actions {
+    @apply flex shrink-0 items-center gap-1.5;
+  }
+
   .wb-report-stage-unbound {
     @apply rounded-[var(--radius-card)] border border-status-warn/30 bg-status-warn-tint px-4 py-3;
   }
@@ -2917,180 +2929,6 @@
     @apply flex shrink-0 items-center gap-2;
   }
 
-  /* ── Sessions View ──────────────────────────────────────────────────────── */
-  .wb-sessions {
-    @apply flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-paper;
-  }
-
-  .wb-sessions-grid {
-    @apply grid min-h-0 flex-1 grid-cols-[310px_minmax(0,1fr)] overflow-hidden;
-  }
-
-  .wb-sessions-list {
-    @apply flex min-h-0 flex-col overflow-y-auto border-r border-line bg-paper p-2;
-  }
-
-  .wb-session-row {
-    @apply flex w-full cursor-pointer flex-col gap-1 rounded-[var(--radius-control)] border border-transparent bg-transparent px-3 py-2.5 text-left transition-colors hover:bg-wash/80 disabled:opacity-50;
-  }
-
-  .wb-session-row.is-active {
-    @apply border-botanical-line bg-surface shadow-[0_1px_2px_rgba(24,24,27,0.04)];
-  }
-
-  .wb-session-title {
-    @apply truncate text-[13px] font-semibold text-ink;
-  }
-
-  .wb-session-meta {
-    @apply flex items-center gap-2 text-[11px] text-ink-muted;
-  }
-
-  .wb-session-cwd {
-    @apply truncate font-mono text-[10.5px] text-ink-faint;
-  }
-
-  .wb-trace {
-    @apply flex min-h-0 flex-col gap-3 overflow-y-auto bg-paper p-5;
-  }
-
-  .wb-trace-head {
-    @apply flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-card)] border border-line bg-surface px-4 py-3;
-  }
-
-  .wb-trace-title {
-    @apply flex min-w-0 flex-wrap items-center gap-2;
-  }
-
-  .wb-trace-kicker {
-    @apply rounded-[4px] bg-botanical-tint px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.05em] text-botanical;
-  }
-
-  .wb-trace-id {
-    @apply font-mono text-[11px] text-ink-faint;
-  }
-
-  .wb-trace-summary {
-    @apply flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums text-ink-muted;
-  }
-
-  .wb-trace-summary span {
-    @apply rounded-[5px] border border-line bg-surface px-2 py-0.5;
-  }
-
-  .wb-session-inject {
-    @apply flex items-center gap-2;
-  }
-
-  .wb-session-inject input {
-    @apply min-w-0 flex-1;
-  }
-
-  .wb-trace-rows {
-    @apply flex flex-col gap-2;
-  }
-
-  .wb-trace-row {
-    @apply flex flex-col gap-1.5 rounded-[var(--radius-card)] border border-line bg-surface px-3.5 py-2.5;
-  }
-
-  .wb-trace-row.is-error {
-    @apply border-status-danger/30 bg-status-danger-tint/40;
-  }
-
-  .wb-trace-row-head {
-    @apply flex flex-wrap items-center gap-2 text-[11.5px];
-  }
-
-  .wb-trace-role {
-    @apply rounded-[4px] bg-wash px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-ink;
-  }
-
-  .wb-trace-role.is-assistant {
-    @apply bg-botanical-tint text-botanical;
-  }
-
-  .wb-trace-role.is-tool {
-    @apply bg-status-warn-tint text-status-warn;
-  }
-
-  .wb-trace-type {
-    @apply font-medium text-ink;
-  }
-
-  .wb-trace-seq {
-    @apply font-mono text-[10.5px] text-ink-faint;
-  }
-
-  .wb-trace-handoff {
-    @apply ml-auto;
-  }
-
-  .wb-trace-text {
-    @apply m-0 max-h-[320px] overflow-auto whitespace-pre-wrap break-words rounded-[var(--radius-control)] border border-line bg-paper p-2.5 font-mono text-[11.5px] leading-relaxed text-ink;
-  }
-
-  .wb-chat {
-    @apply mt-auto flex flex-col gap-2.5 rounded-[var(--radius-card)] border border-line bg-surface p-4;
-  }
-
-  .wb-chat-head {
-    @apply flex flex-wrap items-center justify-between gap-2;
-  }
-
-  .wb-chat p {
-    @apply m-0 text-[12px] text-ink-muted;
-  }
-
-  .wb-chat-stream {
-    @apply flex flex-col gap-1 rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint/40 p-3;
-  }
-
-  .wb-chat-role {
-    @apply font-mono text-[10.5px] font-semibold uppercase tracking-[0.04em] text-botanical;
-  }
-
-  .wb-chat-composer {
-    @apply flex flex-col gap-2;
-  }
-
-  .wb-chat-composer textarea {
-    @apply w-full resize-y;
-  }
-
-  .wb-chat-actions {
-    @apply flex flex-wrap items-center gap-2;
-  }
-
-  .wb-chat-hint {
-    @apply ml-auto text-[11px] text-ink-faint;
-  }
-
-  .wb-approval {
-    @apply flex flex-col gap-2.5 rounded-[var(--radius-card)] border border-status-warn/35 bg-status-warn-tint p-4 text-[12.5px] text-ink;
-  }
-
-  .wb-approval-head {
-    @apply flex items-center justify-between gap-2;
-  }
-
-  .wb-approval-kicker {
-    @apply font-mono text-[11px] font-semibold uppercase tracking-[0.05em] text-status-warn;
-  }
-
-  .wb-approval-tool {
-    @apply font-mono text-[11.5px] font-semibold text-ink;
-  }
-
-  .wb-approval-question {
-    @apply flex flex-col gap-1.5 rounded-[var(--radius-control)] border border-line bg-surface p-3;
-  }
-
-  .wb-approval-options,
-  .wb-approval-actions {
-    @apply flex flex-wrap items-center gap-2;
-  }
-
   /* ── Settings View ──────────────────────────────────────────────────────── */
   .wb-settings {
     @apply flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-paper;
@@ -3670,8 +3508,7 @@
     @apply flex flex-col gap-2.5 rounded-[var(--radius-card)] border border-line bg-surface p-3.5 text-[12.5px] text-ink;
   }
 
-  .wb-specimen pre,
-  .wb-trace pre {
+  .wb-specimen pre {
     @apply overflow-x-auto rounded-[var(--radius-control)] border border-line bg-wash/80 p-3 font-mono text-[11.5px] leading-relaxed text-ink;
   }
 
