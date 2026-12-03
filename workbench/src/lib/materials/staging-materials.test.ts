@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { afterEach } from 'node:test';
+import { createInMemoryMaterialsHost } from './host.ts';
 import {
   STAGING_MATERIALS_API,
   deleteStagingMaterial,
@@ -119,4 +120,13 @@ test('staging-materials client degrades gracefully when host endpoint returns 40
   assert.deepEqual(await listStagingMaterials('proj-1'), []);
   assert.equal(await readStagingMaterial('stage-1'), null);
   assert.equal(await deleteStagingMaterial('stage-1'), false);
+});
+
+test('staging-materials helpers delegate cleanly to an injected MaterialsHost', async () => {
+  const host = createInMemoryMaterialsHost();
+  await saveStagingMaterial({ id: 'mem-1', projectId: 'p-mem', kind: 'text', content: 'via host' }, host);
+  assert.equal((await listStagingMaterials('p-mem', host)).length, 1);
+  assert.equal((await readStagingMaterial('mem-1', host))?.content, 'via host');
+  assert.equal(await deleteStagingMaterial('mem-1', host), true);
+  assert.equal(host.calls.saveStagingMaterial, 1);
 });

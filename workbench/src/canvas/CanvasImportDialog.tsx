@@ -433,7 +433,8 @@ export function CanvasImportDialog({
   const folderRef = useRef<HTMLInputElement>(null);
   const storeWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
   const workspaceId = propWorkspaceId !== undefined ? propWorkspaceId : storeWorkspaceId;
-  const projectId = useWorkbench(state => state.source === 'project' ? state.projectId : null);
+  const readOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const projectId = useWorkbench(state => (state.source === 'project' && !state.readOnly && !state.presentation && !state.switchingProject ? state.projectId : null));
 
   const [activeTab, setActiveTab] = useState<ImportDialogTab>(workspaceId ? 'workspace' : 'external');
   const [busy, setBusy] = useState(false);
@@ -473,7 +474,7 @@ export function CanvasImportDialog({
 
   // Load workspace directory tree or search results without requiring any active dsh session.
   useEffect(() => {
-    if (!open || activeTab !== 'workspace' || !workspaceId) return;
+    if (!open || readOnly || activeTab !== 'workspace' || !workspaceId) return;
     let cancelled = false;
     const trimmed = searchQuery.trim();
     const timer = setTimeout(() => {
@@ -510,7 +511,7 @@ export function CanvasImportDialog({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [open, activeTab, workspaceId, treePath, searchQuery]);
+  }, [open, readOnly, activeTab, workspaceId, treePath, searchQuery]);
 
   const requestBoundaryConfirm = useCallback((need: ExternalImportConfirmationNeed) => (
     new Promise<boolean>((resolve) => {
@@ -525,11 +526,11 @@ export function CanvasImportDialog({
     });
   }, []);
 
-  if (!open || !root) return null;
+  if (!open || !root || readOnly) return null;
   const target = root instanceof Document ? root.body : root;
 
   const runImport = async (batches: DropMaterialBatch[]) => {
-    if (busy) return;
+    if (busy || readOnly) return;
     if (batches.length === 0) {
       setError('没有读到可导入文件（已自动跳过 .git、node_modules、.venv 与 .DS_Store）。空文件夹可直接拖入。');
       setDragOver(false);
@@ -592,7 +593,7 @@ export function CanvasImportDialog({
   };
 
   const handleSubmitWorkspaceRefs = async () => {
-    if (busy || !workspaceId || selectedMap.size === 0) return;
+    if (busy || readOnly || !workspaceId || selectedMap.size === 0) return;
     if (!projectId) {
       setError('请先打开或新建一个画布，再添加引用资料。');
       return;
@@ -622,6 +623,7 @@ export function CanvasImportDialog({
   };
 
   const handleBindWorkspace = () => {
+    if (readOnly) return;
     onClose();
     useWorkbench.getState().openWorkspaceInitPrompt({
       mode: 'onboarding',

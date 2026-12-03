@@ -80,6 +80,9 @@ function buildFullThoughtPatch(): Partial<WorkbenchNodeData> {
   return {
     isCollapsed: true,
     archived: true,
+    displayTitle: '分析：队列批次效应校正',
+    titleSource: 'auto',
+    titleLocked: true,
     draftSkill: '/grilling',
     dshPreset: 'standard',
     dshModel: 'deepseek/deepseek-reasoner',
@@ -132,6 +135,9 @@ function buildFullFilePatch(): Partial<WorkbenchNodeData> {
 }
 
 const CLEARABLE_THOUGHT_KEYS: ReadonlyArray<keyof WorkbenchNodeData> = [
+  'displayTitle',
+  'titleSource',
+  'titleLocked',
   'draftSkill',
   'dshPreset',
   'dshModel',

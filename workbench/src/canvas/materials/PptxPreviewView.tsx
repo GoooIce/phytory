@@ -29,6 +29,7 @@ import type {
   SourceExcerptAnchor,
   SourceHighlightTarget,
 } from '../../lib/materials/types.ts';
+import { useWorkbench } from '../../store.ts';
 import { sha256Hex } from '../../lib/materials/workspace-reference.ts';
 import { SourceDegradationCard } from './SourceDegradationCard.tsx';
 
@@ -368,7 +369,8 @@ function resolvePptxAnchorFromSelection(container: HTMLElement, anchorNode: Node
 
 export function PptxPreviewView(props: MaterialPreviewProps) {
   const { nodeId, node, entry, readOnly: readOnlyProp, readerContext } = props;
-  const readOnly = Boolean(readOnlyProp || node.data.archived);
+  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const readOnly = Boolean(readOnlyProp || storeBlocked || node.data.archived);
   const workspaceId = props.workspaceId ?? readerContext?.workspaceId;
   const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;
   const desc = resolveSourceTargetDescriptor({ node, entry, workspaceId });

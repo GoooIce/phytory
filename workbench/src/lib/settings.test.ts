@@ -4,6 +4,8 @@ import {
   AGENT_MODEL_KEY,
   AGENT_PRESET_KEY,
   AGENT_REASONING_EFFORT_KEY,
+  AUTO_TITLE_ENABLED_KEY,
+  AUTO_TITLE_MODEL_KEY,
   EXECUTION_BUDGET_KEY,
   AGENT_ROLE_KEY,
   LOCALE_KEY,
@@ -13,12 +15,18 @@ import {
   DEFAULT_AGENT_MODEL,
   DEFAULT_AGENT_PRESET,
   DEFAULT_AGENT_REASONING_EFFORT,
+  DEFAULT_AUTO_TITLE_ENABLED,
+  DEFAULT_AUTO_TITLE_MODEL,
   DEFAULT_EXECUTION_BUDGET,
   loadSettings,
   normalizeAgentModel,
+  normalizeAutoTitleModel,
+  parseAutoTitleModelOverride,
   saveAgentModel,
   saveAgentPreset,
   saveAgentReasoningEffort,
+  saveAutoTitleEnabled,
+  saveAutoTitleModel,
   saveExecutionBudget,
   saveAgentRole,
   saveLocale,
@@ -42,7 +50,7 @@ function reset(): void {
   values.clear();
 }
 
-test('settings default to the harness agent, standard preset, empty reasoning effort, default budget, no role, plain paper', () => {
+test('settings default to the harness agent, standard preset, empty reasoning effort, default budget, no role, plain paper, and auto-titling enabled', () => {
   reset();
   assert.deepEqual(loadSettings(), {
     agentModel: DEFAULT_AGENT_MODEL,
@@ -54,10 +62,12 @@ test('settings default to the harness agent, standard preset, empty reasoning ef
     tutorialDone: false,
     paper: 'plain',
     locale: 'zh',
+    autoTitleEnabled: DEFAULT_AUTO_TITLE_ENABLED,
+    autoTitleModel: DEFAULT_AUTO_TITLE_MODEL,
   });
 });
 
-test('model, preset, reasoning effort, budget, role, paper, presentation and tutorial round-trip', () => {
+test('model, preset, reasoning effort, budget, role, paper, presentation, tutorial and auto-titling round-trip', () => {
   reset();
   saveAgentModel('harness/agent/test');
   saveAgentPreset('research');
@@ -69,6 +79,8 @@ test('model, preset, reasoning effort, budget, role, paper, presentation and tut
   savePresentation(true);
   saveTutorialDone(true);
   saveLocale('en');
+  saveAutoTitleEnabled(false);
+  saveAutoTitleModel('deepseek-account::deepseek-chat');
   assert.deepEqual(loadSettings(), {
     agentModel: 'harness/agent/test',
     agentPreset: 'research',
@@ -79,16 +91,47 @@ test('model, preset, reasoning effort, budget, role, paper, presentation and tut
     tutorialDone: true,
     paper: 'grid',
     locale: 'en',
+    autoTitleEnabled: false,
+    autoTitleModel: 'harness/agent/deepseek-account/deepseek-chat',
   });
   saveAgentReasoningEffort('');
   saveAgentRole(null);
   savePresentation(false);
   saveTutorialDone(false);
+  saveAutoTitleEnabled(true);
+  saveAutoTitleModel('');
   assert.equal(loadSettings().agentReasoningEffort, '');
   assert.equal(values.has(AGENT_REASONING_EFFORT_KEY), false);
   assert.equal(loadSettings().agentRole, null);
   assert.equal(loadSettings().presentation, false);
   assert.equal(loadSettings().tutorialDone, false);
+  assert.equal(loadSettings().autoTitleEnabled, true);
+  assert.equal(loadSettings().autoTitleModel, '');
+  assert.equal(values.has(AUTO_TITLE_MODEL_KEY), false);
+});
+
+test('auto-titling model normalization and override parsing handle catalog, harness, and provider/model formats', () => {
+  assert.equal(normalizeAutoTitleModel(''), '');
+  assert.equal(normalizeAutoTitleModel('harness/agent'), '');
+  assert.equal(normalizeAutoTitleModel('deepseek-account::deepseek-chat'), 'harness/agent/deepseek-account/deepseek-chat');
+  assert.equal(normalizeAutoTitleModel('magpie :: auto/deepseek-v4.1-flash'), 'harness/agent/magpie/auto/deepseek-v4.1-flash');
+  assert.equal(normalizeAutoTitleModel('openai/gpt-4o-mini'), 'harness/agent/openai/gpt-4o-mini');
+  assert.equal(normalizeAutoTitleModel('invalid-single-token'), '');
+
+  assert.equal(parseAutoTitleModelOverride(''), null);
+  assert.equal(parseAutoTitleModelOverride('harness/agent'), null);
+  assert.deepEqual(parseAutoTitleModelOverride('deepseek-account::deepseek-chat'), {
+    provider: 'deepseek-account',
+    model: 'deepseek-chat',
+  });
+  assert.deepEqual(parseAutoTitleModelOverride('harness/agent/magpie/auto/deepseek-v4.1-flash'), {
+    provider: 'magpie',
+    model: 'auto/deepseek-v4.1-flash',
+  });
+  assert.deepEqual(parseAutoTitleModelOverride('openai/gpt-4o-mini'), {
+    provider: 'openai',
+    model: 'gpt-4o-mini',
+  });
 });
 
 test('a corrupt role falls back to no role without touching the other facts', () => {
@@ -139,6 +182,8 @@ test('the settings keys stay namespaced and never hold credentials', () => {
     PRESENTATION_KEY,
     TUTORIAL_KEY,
     LOCALE_KEY,
+    AUTO_TITLE_ENABLED_KEY,
+    AUTO_TITLE_MODEL_KEY,
   ]) {
     assert.match(key, /^thoughtdag\.workbench\./);
   }

@@ -9,13 +9,16 @@ import {
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { defaultMaterialsHost } from '../lib/host-bridge.ts';
+import type { MaterialsHost } from '../lib/materials/host.ts';
 import {
-  classifyImportedFile,
-  readMaterialPreview,
-} from '../lib/canvas-material-import.ts';
-import { listWorkspaceTree, statWorkspacePaths } from '../lib/host-bridge.ts';
-import { isValidSha256Hex } from '../lib/materials/ooxml-cache.ts';
-import { readFolderEntries } from '../lib/materials/plugins/folder.ts';
+  applyFolderEntryPatch,
+  applyReferenceSourcePatch,
+  diffReferenceSourceNodePatch,
+  probeFolderEntryInWorkspace,
+  readReferenceSourceMetadata,
+  reconcileWorkspaceReferences,
+} from '../lib/materials/reference-lifecycle.ts';
 import { defaultMaterialRegistry } from '../lib/materials/registry.ts';
 import {
   detachFolderEntryToCard,
@@ -25,6 +28,7 @@ import {
 } from '../lib/materials/source-loader.ts';
 import type {
   MaterialEntry,
+  MaterialKind,
   MaterialPdfHighlight,
   MaterialReferenceMetadata,
   MaterialSourceOrigin,
@@ -38,13 +42,13 @@ import type {
 } from '../lib/materials/types.ts';
 import { formatByteSize } from '../lib/materials/workspace-match.ts';
 import type { WorkbenchNode } from '../lib/model.ts';
+import { resolveNodeActionCapabilities } from '../lib/node-action-policy.ts';
 import {
   excerptSourceText,
   formatSourceExcerptAnchorLabel,
 } from '../lib/research-excerpt.ts';
-import { readLocalPdfReference } from '../lib/research-pdf.ts';
 import { useWorkbench, type SourceReaderMode } from '../store.ts';
-import { ensureBuiltinMaterialViewsRegistered } from './materials/plugin-views.tsx';
+import { renderMaterialPreview } from './materials/plugin-views.tsx';
 import { SourceDegradationCard } from './materials/SourceDegradationCard.tsx';
 import { WorkspacePathRelocatePicker } from './WorkspacePathRelocateDialog.tsx';
 
@@ -125,6 +129,7 @@ export interface SourceReaderPanelProps {
   projectId?: string | null;
   readOnly?: boolean;
   workspaceId?: string | null;
+  host?: MaterialsHost;
   root?: ShadowRoot | Document | null;
   onWidthChange?: (width: number) => void;
   onToggleExpand?: () => void;
@@ -141,6 +146,7 @@ export function SourceReaderPanel({
   projectId: projectIdProp,
   readOnly: readOnlyProp,
   workspaceId,
+  host = defaultMaterialsHost,
   root,
   onWidthChange,
   onToggleExpand,
@@ -148,11 +154,10 @@ export function SourceReaderPanel({
   onClose,
   onClearHighlight,
 }: SourceReaderPanelProps) {
-  ensureBuiltinMaterialViewsRegistered();
-
-  const storeReadOnly = useWorkbench((state) => state.readOnly || state.presentation);
+  const storeReadOnly = useWorkbench((state) => state.readOnly);
+  const presentation = useWorkbench((state) => state.presentation);
+  const switchingProject = useWorkbench((state) => state.switchingProject);
   const storeProjectId = useWorkbench((state) => (state.source === 'project' && !state.readOnly ? state.projectId : null));
-  const readOnly = Boolean((readOnlyProp ?? storeReadOnly) || node.data.archived);
   const projectId = projectIdProp !== undefined ? projectIdProp : storeProjectId;
   const notify = useWorkbench((state) => state.notify);
   const updateNodeData = useWorkbench((state) => state.updateNodeData);
@@ -175,17 +180,9 @@ export function SourceReaderPanel({
   const prevModeRef = useRef<SourceReaderMode>(mode);
 
   const expanded = width >= 620;
-  const pdf = readLocalPdfReference(node.data.researchFile);
-  const materialPreview = readMaterialPreview(node.data.materialPreview);
-  const isFolder = Boolean(
-    materialPreview?.kind === 'folder'
-    || (node.data.researchFile as { kind?: unknown } | undefined)?.kind === 'local-folder'
-    || Array.isArray(node.data.entries),
-  );
-  const folderEntries = useMemo<MaterialEntry[]>(
-    () => (isFolder ? readFolderEntries(node) : []),
-    [isFolder, node],
-  );
+  const nodeMeta = useMemo(() => readReferenceSourceMetadata(node), [node]);
+  const isFolder = nodeMeta.isFolder;
+  const folderEntries = nodeMeta.entries;
 
   const activeEntryId = isFolder
     ? (storedMemory?.entryId !== undefined ? storedMemory.entryId : (node.data.reader?.entryId ?? null))
@@ -198,17 +195,59 @@ export function SourceReaderPanel({
     () => resolveSourceTargetDescriptor({ node, entry: activeEntry, workspaceId }),
     [node, activeEntry, workspaceId],
   );
+  const activeMeta = useMemo(
+    () => (activeEntry ? readReferenceSourceMetadata(node, activeEntry) : nodeMeta),
+    [node, activeEntry, nodeMeta],
+  );
+
+  const capabilities = useMemo(
+    () => resolveNodeActionCapabilities(node, {
+      readOnly: Boolean(readOnlyProp || storeReadOnly),
+      presentation,
+      switchingProject,
+      projectId,
+      workspaceId,
+      sourceTarget: {
+        isFolder,
+        hasActiveEntry: Boolean(activeEntry),
+        sourceOrigin: targetDescriptor.sourceOrigin,
+        hasWorkspacePath: targetDescriptor.hasWorkspacePath,
+        handleId: targetDescriptor.handleId,
+        degradationCode: degradation?.code ?? null,
+      },
+    }),
+    [
+      node,
+      readOnlyProp,
+      storeReadOnly,
+      presentation,
+      switchingProject,
+      projectId,
+      workspaceId,
+      isFolder,
+      activeEntry,
+      targetDescriptor.sourceOrigin,
+      targetDescriptor.hasWorkspacePath,
+      targetDescriptor.handleId,
+      degradation?.code,
+    ],
+  );
+  const readOnly = !capabilities.canMutateNode;
+  const canRefreshMetadataRef = useRef(capabilities.canRefreshSourceMetadata);
+  useEffect(() => {
+    canRefreshMetadataRef.current = capabilities.canRefreshSourceMetadata;
+  }, [capabilities.canRefreshSourceMetadata]);
 
   const resolvedPlugin = useMemo(
     () => defaultMaterialRegistry.resolve({
       name: targetDescriptor.name,
       mimeType: targetDescriptor.mimeType,
       isDirectory: isFolder && !activeEntry,
-      kindHint: isFolder && !activeEntry ? 'folder' : (activeEntry ? activeEntry.kind : pdf ? 'pdf' : undefined),
+      kindHint: isFolder && !activeEntry ? 'folder' : activeMeta.kind,
       node: activeEntry ? undefined : node,
       entry: activeEntry,
     }),
-    [targetDescriptor.name, targetDescriptor.mimeType, isFolder, activeEntry, pdf, node],
+    [targetDescriptor.name, targetDescriptor.mimeType, isFolder, activeEntry, activeMeta.kind, node],
   );
 
   const effectiveLiveVersion = liveFileVersion ?? targetDescriptor.fileVersion;
@@ -307,88 +346,47 @@ export function SourceReaderPanel({
 
     void (async () => {
       try {
-        const res = await statWorkspacePaths(workspaceId, [targetDescriptor.resolvedPath], { includeHash: true });
-        if (disposed || !res.ok) return;
-        const item = res.items[0];
-        if (!item) return;
-        if (!item.exists) {
-          setDegradation({
-            code: 'missing',
-            message: '工作区原文件已移动、重命名或删除，路径已失效。',
-          });
-          if (!readOnly && !activeEntry && node.data.workspacePathStatus !== 'missing') {
-            updateNodeData(node.id, { workspacePathStatus: 'missing' }, false);
+        if (activeEntry) {
+          const entryRes = await probeFolderEntryInWorkspace(node, activeEntry, workspaceId, host);
+          if (disposed || !entryRes.ok) return;
+          if (!entryRes.exists) {
+            setDegradation({
+              code: 'missing',
+              message: '工作区原文件已移动、重命名或删除，路径已失效。',
+            });
+            return;
+          }
+          if (entryRes.liveFileVersion) setLiveFileVersion(entryRes.liveFileVersion);
+          if (canRefreshMetadataRef.current && Object.keys(entryRes.patch).length > 0) {
+            updateNodeData(node.id, entryRes.patch, false);
           }
           return;
         }
 
-        const prevVersion = typeof node.data.fileVersion === 'string' ? node.data.fileVersion.trim() : undefined;
-        const prevIsSha256 = isValidSha256Hex(prevVersion);
-        const statSha = typeof item.sha256 === 'string' && item.sha256.trim() ? item.sha256.trim() : undefined;
-        const statFp = typeof item.fingerprint === 'string' && item.fingerprint.trim() ? item.fingerprint.trim() : undefined;
-        const nextVersion = statSha ?? (!prevIsSha256 ? statFp : undefined);
-        if (nextVersion) setLiveFileVersion(nextVersion);
-
-        if (!readOnly && !activeEntry) {
-          const patch: Partial<WorkbenchNode['data']> = {};
-          if (node.data.workspacePathStatus === 'missing') {
-            patch.workspacePathStatus = 'matched';
+        const report = await reconcileWorkspaceReferences({
+          nodes: [node],
+          workspaceId,
+          targetNodeIds: [node.id],
+          includeHash: true,
+          refreshFolders: true,
+          host,
+        });
+        if (disposed || !report.ok) return;
+        const result = report.results[0];
+        if (!result) return;
+        if (!result.exists) {
+          setDegradation({
+            code: 'missing',
+            message: '工作区原文件已移动、重命名或删除，路径已失效。',
+          });
+          if (canRefreshMetadataRef.current && Object.keys(result.patch).length > 0) {
+            updateNodeData(node.id, result.patch, false);
           }
-          const sizeChanged = typeof item.size === 'number'
-            && typeof materialPreview?.size === 'number'
-            && item.size !== materialPreview.size;
-          const versionChanged = Boolean(nextVersion && prevVersion && nextVersion !== prevVersion);
-          const existingCache = node.data.companionCachePath ?? materialPreview?.companionCachePath;
-          const cacheShaMismatch = Boolean(
-            statSha && isValidSha256Hex(statSha) && existingCache
-            && !existingCache.toLowerCase().includes(statSha.toLowerCase()),
-          );
-          const contentChanged = versionChanged || sizeChanged || cacheShaMismatch;
-
-          if (nextVersion && nextVersion !== prevVersion) {
-            patch.fileVersion = nextVersion;
-          }
-          if (contentChanged && node.data.companionCachePath !== undefined) {
-            patch.companionCachePath = undefined;
-          }
-          if (contentChanged && materialPreview && materialPreview.companionCachePath !== undefined) {
-            patch.materialPreview = {
-              ...materialPreview,
-              ...(typeof item.size === 'number' ? { size: item.size } : {}),
-              ...(nextVersion ? { fileVersion: nextVersion } : {}),
-              companionCachePath: undefined,
-            };
-          }
-          if (isFolder && item.kind === 'directory' && node.data.workspacePath) {
-            const tree = await listWorkspaceTree(workspaceId, { path: node.data.workspacePath, depth: 3, limit: 500 }).catch(() => null);
-            if (!disposed && tree?.ok) {
-              const folderName = materialPreview?.title || node.data.question || '文件夹';
-              const prefix = `${node.data.workspacePath.replace(/\/+$/, '')}/`;
-              const existingByPath = new Map(folderEntries.map((entry) => [entry.path, entry]));
-              const refreshedEntries: MaterialEntry[] = tree.entries
-                .filter((entry) => entry.kind === 'file')
-                .map((entry) => {
-                  const relInFolder = entry.path.startsWith(prefix) ? entry.path.slice(prefix.length) : entry.name;
-                  const displayPath = `${folderName}/${relInFolder}`;
-                  const prev = existingByPath.get(displayPath);
-                  return {
-                    ...(prev ?? {}),
-                    id: prev?.id ?? crypto.randomUUID(),
-                    name: entry.name,
-                    path: displayPath,
-                    kind: classifyImportedFile(entry.name, prev?.mimeType ?? ''),
-                    size: entry.size,
-                  };
-                });
-              patch.entries = refreshedEntries;
-              if (materialPreview) {
-                patch.materialPreview = { ...materialPreview, entries: refreshedEntries };
-              }
-            }
-          }
-          if (Object.keys(patch).length > 0) {
-            updateNodeData(node.id, patch, false);
-          }
+          return;
+        }
+        if (result.liveFileVersion) setLiveFileVersion(result.liveFileVersion);
+        if (canRefreshMetadataRef.current && Object.keys(result.patch).length > 0) {
+          updateNodeData(node.id, result.patch, false);
         }
       } catch {
         // Keep reader usable if stat endpoint is unavailable.
@@ -402,70 +400,48 @@ export function SourceReaderPanel({
     };
     // Only re-probe when node, activeEntry, workspaceId, workspacePath, or reloadNonce changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [node.id, activeEntry?.id, workspaceId, targetDescriptor.resolvedPath, targetDescriptor.hasWorkspacePath, reloadNonce]);
+  }, [node.id, activeEntry?.id, workspaceId, targetDescriptor.resolvedPath, targetDescriptor.hasWorkspacePath, reloadNonce, host]);
 
   const handleSelectEntry = useCallback((entryId: string | null) => {
-    rememberSourceReaderState(node.id, { entryId, scrollTop: 0 }, !readOnly);
-  }, [node.id, readOnly, rememberSourceReaderState]);
+    rememberSourceReaderState(node.id, { entryId, scrollTop: 0 }, capabilities.canPersistReaderMemory);
+  }, [node.id, capabilities.canPersistReaderMemory, rememberSourceReaderState]);
 
   const handleUpdateReaderMemory = useCallback((patch: Partial<SourceReaderCardMemory>, persistToNode = false) => {
-    rememberSourceReaderState(node.id, patch, persistToNode && !readOnly);
-  }, [node.id, readOnly, rememberSourceReaderState]);
+    rememberSourceReaderState(node.id, patch, persistToNode && capabilities.canPersistReaderMemory);
+  }, [node.id, capabilities.canPersistReaderMemory, rememberSourceReaderState]);
 
   const handleRefreshMetadata = useCallback((patch: Partial<MaterialReferenceMetadata>) => {
     if (patch.fileVersion) {
       setLiveFileVersion(patch.fileVersion);
     }
-    if (readOnly) return;
-    if (activeEntry && Array.isArray(node.data.entries)) {
-      const nextEntries = (node.data.entries as MaterialEntry[]).map((item) => (
-        item.id === activeEntry.id
-          ? {
-              ...item,
-              ...(patch.fileVersion ? { fileVersion: patch.fileVersion } : {}),
-              ...(patch.encoding !== undefined ? { encoding: patch.encoding } : {}),
-              ...(patch.companionCachePath !== undefined ? { companionCachePath: patch.companionCachePath } : {}),
-              ...(patch.outline !== undefined ? { outline: patch.outline } : {}),
-              ...(patch.lineCount !== undefined ? { lineCount: patch.lineCount } : {}),
-              ...(patch.pageCount !== undefined ? { pageCount: patch.pageCount } : {}),
-              ...(patch.slideCount !== undefined ? { slideCount: patch.slideCount } : {}),
-              ...(patch.staleColumns !== undefined ? { staleColumns: patch.staleColumns } : {}),
-            }
-          : item
-      ));
-      updateNodeData(node.id, { entries: nextEntries }, false);
+    if (!capabilities.canRefreshSourceMetadata) return;
+    if (activeEntry) {
+      const nextNode = applyFolderEntryPatch(node, activeEntry.id, patch);
+      const nodePatch = diffReferenceSourceNodePatch(node, nextNode);
+      if (Object.keys(nodePatch).length > 0) {
+        updateNodeData(node.id, nodePatch, false);
+      }
       return;
     }
-    const nextPreview = materialPreview
-      ? {
-          ...materialPreview,
-          ...(patch.fileVersion ? { fileVersion: patch.fileVersion } : {}),
-          ...(patch.encoding !== undefined ? { encoding: patch.encoding } : {}),
-          ...(patch.companionCachePath !== undefined ? { companionCachePath: patch.companionCachePath } : {}),
-          ...(patch.outline !== undefined ? { outline: patch.outline } : {}),
-          ...(patch.lineCount !== undefined ? { lineCount: patch.lineCount } : {}),
-          ...(patch.pageCount !== undefined ? { pageCount: patch.pageCount } : {}),
-          ...(patch.slideCount !== undefined ? { slideCount: patch.slideCount } : {}),
-        }
-      : undefined;
-    updateNodeData(node.id, {
-      ...patch,
-      ...(nextPreview ? { materialPreview: nextPreview } : {}),
-    }, false);
-  }, [readOnly, activeEntry, node.data.entries, node.id, materialPreview, updateNodeData]);
+    const nextNode = applyReferenceSourcePatch(node, patch);
+    const nodePatch = diffReferenceSourceNodePatch(node, nextNode);
+    if (Object.keys(nodePatch).length > 0) {
+      updateNodeData(node.id, nodePatch, false);
+    }
+  }, [capabilities.canRefreshSourceMetadata, activeEntry, node, updateNodeData]);
 
   const handleDetachFolderEntry = useCallback((entry: MaterialEntry) => {
-    if (!projectId || readOnly) return;
+    if (!projectId || !capabilities.canDetachFolderEntry) return;
     try {
       const res = detachFolderEntryToCard(projectId, node.id, entry.id);
       notify('success', `已拆出独立引用资料卡：${res.title}`);
     } catch (caught) {
       notify('error', caught instanceof Error ? caught.message : String(caught));
     }
-  }, [projectId, readOnly, node.id, notify]);
+  }, [projectId, capabilities.canDetachFolderEntry, node.id, notify]);
 
   const handleOpenSystemApp = useCallback(async (entryOverride?: MaterialEntry) => {
-    if (readOnly || node.data.archived) return;
+    if (!capabilities.canOpenSourceWithSystemApp) return;
     const res = await openSourceWithSystemApp({
       node,
       entry: entryOverride ?? activeEntry,
@@ -478,14 +454,14 @@ export function SourceReaderPanel({
     } else {
       notify('success', '已调用系统默认应用打开原文件');
     }
-  }, [readOnly, node, activeEntry, workspaceId, notify]);
+  }, [capabilities.canOpenSourceWithSystemApp, node, activeEntry, workspaceId, notify]);
 
   const handleCreateTextExcerpt = useCallback((capture: {
     sourceKind: SourceExcerptFormat;
     text: string;
     anchor: SourceExcerptAnchor;
   }): string | null => {
-    if (!projectId || readOnly) {
+    if (!projectId || !capabilities.canCreateSourceExcerpt) {
       notify('error', '当前画布为只读模式，无法创建资料摘录');
       return null;
     }
@@ -505,10 +481,10 @@ export function SourceReaderPanel({
       notify('error', caught instanceof Error ? caught.message : String(caught));
       return null;
     }
-  }, [projectId, readOnly, effectiveLiveVersion, node.id, targetDescriptor.name, activeEntry, notify]);
+  }, [projectId, capabilities.canCreateSourceExcerpt, effectiveLiveVersion, node.id, targetDescriptor.name, activeEntry, notify]);
 
   const handleReplaceFile = async (file: File) => {
-    if (!projectId || readOnly || replacing) return;
+    if (!projectId || !capabilities.canReplaceSourceCopy || replacing) return;
     setReplacing(true);
     try {
       const res = await replaceImportedCopySource(projectId, node.id, file, { workspaceId });
@@ -532,10 +508,10 @@ export function SourceReaderPanel({
     readerMemory: storedMemory,
     onUpdateReaderMemory: handleUpdateReaderMemory,
     onRefreshMetadata: handleRefreshMetadata,
-    onDetachFolderEntry: isFolder && !readOnly ? handleDetachFolderEntry : undefined,
-    onOpenSystemApp: !readOnly ? handleOpenSystemApp : undefined,
+    onDetachFolderEntry: capabilities.canDetachFolderEntry ? handleDetachFolderEntry : undefined,
+    onOpenSystemApp: capabilities.canOpenSourceWithSystemApp ? handleOpenSystemApp : undefined,
     onReportDegradation: (failure) => setDegradation(failure),
-    onCreateTextExcerpt: !readOnly ? handleCreateTextExcerpt : undefined,
+    onCreateTextExcerpt: capabilities.canCreateSourceExcerpt ? handleCreateTextExcerpt : undefined,
   }), [
     mode,
     workspaceId,
@@ -545,8 +521,9 @@ export function SourceReaderPanel({
     storedMemory,
     handleUpdateReaderMemory,
     handleRefreshMetadata,
-    isFolder,
-    readOnly,
+    capabilities.canDetachFolderEntry,
+    capabilities.canOpenSourceWithSystemApp,
+    capabilities.canCreateSourceExcerpt,
     handleDetachFolderEntry,
     handleOpenSystemApp,
     handleCreateTextExcerpt,
@@ -566,17 +543,15 @@ export function SourceReaderPanel({
 
   const viewMode: MaterialViewMode = mode === 'fullscreen' ? 'fullscreen' : 'expanded';
   const originLabel = resolveSourceOriginLabel(targetDescriptor.sourceOrigin, node.data.workspacePathStatus);
-  const canReplaceImportedCopy = !readOnly && !isFolder && Boolean(projectId) && targetDescriptor.sourceOrigin !== 'workspace-ref';
-  const canOpenSystemApp = !readOnly && Boolean((workspaceId && targetDescriptor.hasWorkspacePath) || targetDescriptor.handleId);
 
   const renderChildEntry = (entry: MaterialEntry, options?: { viewMode?: MaterialViewMode; paused?: boolean }) => {
-    const childPlugin = defaultMaterialRegistry.resolve({
+    const childKind = defaultMaterialRegistry.classify({
       name: entry.name,
       mimeType: entry.mimeType,
       kindHint: entry.kind,
       entry,
     });
-    return childPlugin.renderPreview({
+    return renderMaterialPreview(childKind, {
       nodeId: node.id,
       node,
       viewMode: options?.viewMode ?? viewMode,
@@ -652,14 +627,14 @@ export function SourceReaderPanel({
             reason={degradation.message}
             legacyFormat={degradation.legacyFormat}
             resolvedPath={targetDescriptor.hasWorkspacePath ? targetDescriptor.resolvedPath : undefined}
-            canOpenSystemApp={canOpenSystemApp && degradation.code !== 'missing'}
+            canOpenSystemApp={capabilities.canOpenSourceWithSystemApp}
             handleId={targetDescriptor.handleId}
-            onOpenSystemApp={!readOnly ? () => handleOpenSystemApp() : undefined}
+            onOpenSystemApp={capabilities.canOpenSourceWithSystemApp ? () => handleOpenSystemApp() : undefined}
             onRetry={() => {
               setDegradation(null);
               setReloadNonce((n) => n + 1);
             }}
-            onRelocatePath={!readOnly && degradation.code === 'missing' ? () => {
+            onRelocatePath={capabilities.canRelocateSourcePath && degradation.code === 'missing' ? () => {
               setRelocatingPath(true);
             } : undefined}
           />
@@ -669,7 +644,7 @@ export function SourceReaderPanel({
                 node={node}
                 workspaceId={workspaceId}
                 projectId={projectId}
-                readOnly={readOnly}
+                readOnly={!capabilities.canRelocateSourcePath}
                 compact
                 onSuccess={() => {
                   setRelocatingPath(false);
@@ -687,6 +662,16 @@ export function SourceReaderPanel({
     const activePlugin = isFolder && !activeEntry
       ? defaultMaterialRegistry.resolve({ name: targetDescriptor.name, isDirectory: true, kindHint: 'folder', node })
       : resolvedPlugin;
+    const activeKind: MaterialKind = isFolder && !activeEntry
+      ? 'folder'
+      : defaultMaterialRegistry.classify({
+          name: targetDescriptor.name,
+          mimeType: targetDescriptor.mimeType,
+          isDirectory: false,
+          kindHint: activeMeta.kind,
+          node: activeEntry ? undefined : node,
+          entry: activeEntry,
+        });
 
     return (
       <SourceReaderErrorBoundary
@@ -699,9 +684,9 @@ export function SourceReaderPanel({
             code="corrupted"
             reason={error.message || '解析该引用资料时发生异常，已安全降级。'}
             resolvedPath={targetDescriptor.hasWorkspacePath ? targetDescriptor.resolvedPath : undefined}
-            canOpenSystemApp={canOpenSystemApp}
+            canOpenSystemApp={capabilities.canOpenSourceWithSystemApp}
             handleId={targetDescriptor.handleId}
-            onOpenSystemApp={!readOnly ? () => handleOpenSystemApp() : undefined}
+            onOpenSystemApp={capabilities.canOpenSourceWithSystemApp ? () => handleOpenSystemApp() : undefined}
             onRetry={() => {
               reset();
               setReloadNonce((n) => n + 1);
@@ -710,7 +695,7 @@ export function SourceReaderPanel({
         )}
       >
         <div key={`${node.id}:${activeEntry?.id ?? 'root'}:${reloadNonce}`}>
-          {activePlugin.renderPreview({
+          {renderMaterialPreview(activeKind, {
             nodeId: node.id,
             node,
             viewMode,
@@ -776,7 +761,7 @@ export function SourceReaderPanel({
               >
                 返回目录
               </button>
-              {!readOnly ? (
+              {capabilities.canDetachFolderEntry ? (
                 <button
                   type="button"
                   className="wb-toolbar-btn"
@@ -788,7 +773,7 @@ export function SourceReaderPanel({
               ) : null}
             </>
           ) : null}
-          {canReplaceImportedCopy ? (
+          {capabilities.canReplaceSourceCopy ? (
             <label
               className="wb-toolbar-btn wb-reader-file-label"
               data-reader-replace-file=""
@@ -808,7 +793,7 @@ export function SourceReaderPanel({
               />
             </label>
           ) : null}
-          {canOpenSystemApp ? (
+          {capabilities.canOpenSourceWithSystemApp ? (
             <button
               type="button"
               className="wb-toolbar-btn"
@@ -855,7 +840,7 @@ export function SourceReaderPanel({
         <div className="wb-source-reader-subbar">
           <code className="wb-source-reader-path">@{targetDescriptor.resolvedPath}</code>
           <div className="wb-source-reader-actions">
-            {!readOnly && node.data.workspacePathStatus === 'missing' ? (
+            {capabilities.canRelocateSourcePath && node.data.workspacePathStatus === 'missing' ? (
               <button
                 type="button"
                 className="wb-toolbar-btn"

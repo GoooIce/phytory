@@ -1,14 +1,13 @@
 import type { WorkbenchNode } from '../../model.ts';
+import { resolveExtractSourceMetadata } from '../byte-source.ts';
 import { formatDshFileMention } from '../mention.ts';
 import type {
   MaterialCandidate,
   MaterialFormattedReference,
   MaterialPlugin,
-  MaterialPreviewProps,
   MaterialReferenceContext,
   MaterialSummaryResult,
 } from '../types.ts';
-import { renderRegisteredMaterialPreview } from '../view-registry.ts';
 import { formatByteSize, resolveNodeWorkspacePath } from '../workspace-match.ts';
 
 function readFileAsDataUrl(file: File): Promise<string> {
@@ -35,10 +34,20 @@ export const imageMaterialPlugin: MaterialPlugin = {
       || Boolean(candidate.mimeType?.startsWith('image/'));
   },
 
+  getSkeletonReadSpec() {
+    return { supportsSkeleton: false, maxBytes: 0 };
+  },
+
   async extractSummary(source): Promise<MaterialSummaryResult> {
     const file = source.file;
     if (!file) {
-      return { kind: 'image', title: source.entry?.name ?? '图片' };
+      const meta = resolveExtractSourceMetadata(source, '图片');
+      return {
+        kind: 'image',
+        title: meta.name,
+        ...(meta.mimeType ? { mimeType: meta.mimeType } : {}),
+        ...(typeof meta.size === 'number' ? { size: meta.size } : {}),
+      };
     }
     const imageDataUrl = file.size <= 2_500_000 && typeof FileReader !== 'undefined'
       ? await readFileAsDataUrl(file)
@@ -50,10 +59,6 @@ export const imageMaterialPlugin: MaterialPlugin = {
       size: file.size,
       ...(imageDataUrl ? { imageDataUrl } : {}),
     };
-  },
-
-  renderPreview(props: MaterialPreviewProps) {
-    return renderRegisteredMaterialPreview('image', props);
   },
 
   formatReference(node: WorkbenchNode, context: MaterialReferenceContext): MaterialFormattedReference {

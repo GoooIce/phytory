@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { nodeDisplayTitle, type WorkbenchNode } from '../lib/model.ts';
 import { useWorkbench } from '../store.ts';
 import { KIND_LABEL } from './node-meta.ts';
 
@@ -11,8 +12,64 @@ export interface CanvasQuickSearchProps {
   onImport: () => void;
 }
 
+export interface CanvasQuickSearchNodeItem {
+  id: string;
+  label: string;
+  meta: string;
+  haystack: string;
+  run: () => void;
+}
+
+export function buildCanvasQuickSearchNodeItems(
+  nodes: readonly WorkbenchNode[],
+  onSelectNode: (nodeId: string) => void,
+): CanvasQuickSearchNodeItem[] {
+  return nodes
+    .filter(node => !node.data.archived && node.data.sessionCopyRemoved !== true)
+    .map(node => {
+      const semanticTitle = nodeDisplayTitle(node.data);
+      const fallbackRaw = node.data.question || node.data.summary || node.data.response || node.id;
+      const label = (semanticTitle ?? fallbackRaw).split('\n')[0].slice(0, 72);
+      const kind = KIND_LABEL[node.data.kind] ?? node.data.kind;
+      const haystack = `${label} ${node.data.question} ${node.data.response} ${node.data.summary} ${node.id}`.toLowerCase();
+      return {
+        id: `node:${node.id}`,
+        label,
+        meta: kind,
+        haystack,
+        run: () => onSelectNode(node.id),
+      };
+    });
+}
+
+export function buildCanvasQuickSearchCommands({
+  readOnly,
+  onClose,
+  onNewNode,
+  onImport,
+  autoLayoutGraph,
+  requestFit,
+}: {
+  readOnly: boolean;
+  onClose: () => void;
+  onNewNode: () => void;
+  onImport: () => void;
+  autoLayoutGraph: () => void;
+  requestFit: () => void;
+}) {
+  return [
+    ...(!readOnly ? [
+      { id: 'cmd:new', label: '新建对话节点', meta: '命令', run: () => { onClose(); onNewNode(); } },
+      { id: 'cmd:import', label: '导入文件或文件夹', meta: '命令', run: () => { onClose(); onImport(); } },
+      { id: 'cmd:layout', label: '自动横向布局', meta: '命令', run: () => { onClose(); autoLayoutGraph(); } },
+    ] : []),
+    { id: 'cmd:fit', label: '适应视图', meta: '快捷键 F', run: () => { onClose(); requestFit(); } },
+  ];
+}
+
 export function CanvasQuickSearch({ open, root, onClose, onNewNode, onImport }: CanvasQuickSearchProps) {
   const nodes = useWorkbench(state => state.nodes);
+  const readOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
   const focusNode = useWorkbench(state => state.focusNode);
   const autoLayoutGraph = useWorkbench(state => state.autoLayoutGraph);
   const requestFit = useWorkbench(state => state.requestFit);
@@ -35,29 +92,18 @@ export function CanvasQuickSearch({ open, root, onClose, onNewNode, onImport }: 
 
   const items = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const commands = [
-      { id: 'cmd:new', label: '新建对话节点', meta: '命令', run: () => { onClose(); onNewNode(); } },
-      { id: 'cmd:import', label: '导入文件或文件夹', meta: '命令', run: () => { onClose(); onImport(); } },
-      { id: 'cmd:layout', label: '自动横向布局', meta: '命令', run: () => { onClose(); autoLayoutGraph(); } },
-      { id: 'cmd:fit', label: '适应视图', meta: '快捷键 F', run: () => { onClose(); requestFit(); } },
-    ];
-    const nodeItems = nodes
-      .filter(node => !node.data.archived && node.data.sessionCopyRemoved !== true)
-      .map(node => {
-        const label = (node.data.question || node.data.summary || node.data.response || node.id).split('\n')[0].slice(0, 72);
-        const kind = KIND_LABEL[node.data.kind] ?? node.data.kind;
-        const haystack = `${label} ${node.data.response} ${node.data.summary} ${node.id}`.toLowerCase();
-        return {
-          id: `node:${node.id}`,
-          label,
-          meta: kind,
-          haystack,
-          run: () => {
-            onClose();
-            focusNode(node.id);
-          },
-        };
-      });
+    const commands = buildCanvasQuickSearchCommands({
+      readOnly,
+      onClose,
+      onNewNode,
+      onImport,
+      autoLayoutGraph,
+      requestFit,
+    });
+    const nodeItems = buildCanvasQuickSearchNodeItems(nodes, (nodeId) => {
+      onClose();
+      focusNode(nodeId);
+    });
     const matchedNodes = q
       ? nodeItems.filter(item => item.haystack.includes(q))
       : nodeItems.slice(0, 12);
@@ -65,7 +111,7 @@ export function CanvasQuickSearch({ open, root, onClose, onNewNode, onImport }: 
       ? commands.filter(item => `${item.label} ${item.meta}`.toLowerCase().includes(q))
       : commands;
     return [...matchedNodes, ...matchedCommands];
-  }, [query, nodes, onClose, onNewNode, onImport, autoLayoutGraph, requestFit, focusNode]);
+  }, [query, nodes, readOnly, onClose, onNewNode, onImport, autoLayoutGraph, requestFit, focusNode]);
 
   if (!open || !root) return null;
   const target = root instanceof Document ? root.body : root;

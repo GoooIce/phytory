@@ -342,80 +342,7 @@ test('canvasExecution.listSkills prefers /thoughtdag/api/skills with workspaceId
   ])
 })
 
-test('researchMaterials.readWorkspaceText calls GET /thoughtdag/api/materials/workspace-read and normalizes responses', async t => {
-  const fetchCalls = []
-  let nextRes = {
-    ok: true,
-    status: 200,
-    async json() {
-      return {
-        path: 'research/literature-reviews/out.md',
-        name: 'out.md',
-        size: 12,
-        truncated: false,
-        content: '# Literature\n',
-      }
-    },
-  }
-  const cleanups = []
-  const ctx = {
-    sessions: { list: { getSnapshot: () => ({ byId: {} }) }, retain: () => ({ ready: Promise.resolve({}), release() {} }) },
-    uiSession: { sessionStatus: { getSnapshot: () => new Map(), subscribe: () => () => {} } },
-    slots: { inject() {}, register: () => () => {} },
-    layout: {},
-    locale: { register: () => () => {}, bind: () => key => key },
-    effect(fn) { cleanups.push(fn()) },
-  }
-  let plugin
-  const window = { __ModuleLoader__: { load(spec) { plugin = spec.factory(() => ({ createElement() {} })) } }, setTimeout() {} }
-  new Script(source, { filename: 'workbench/dsh/client.js', importModuleDynamically: () => new Promise(() => {}) }).runInNewContext({
-    window,
-    AbortSignal,
-    console: { warn() {}, info() {}, error() {} },
-    performance: { now: () => 0 },
-    localStorage: { getItem: () => null },
-    location: { search: '?tdPanel=off' },
-    URLSearchParams,
-    URL,
-    document: { head: { querySelector: () => ({ textContent: '' }), querySelectorAll: () => [] } },
-    async fetch(url, options) {
-      fetchCalls.push({ url, options })
-      return nextRes
-    },
-  })
-  plugin.apply(ctx)
-  t.after(() => { for (const cleanup of cleanups.reverse()) cleanup?.() })
-
-  const host = window.__dshThoughtDagHost
-  const ok = JSON.parse(JSON.stringify(await host.researchMaterials.readWorkspaceText({
-    workspaceId: 'ws-1',
-    path: 'research/literature-reviews/out.md',
-  })))
-  assert.equal(fetchCalls[0].url, '/thoughtdag/api/materials/workspace-read?workspaceId=ws-1&path=research%2Fliterature-reviews%2Fout.md')
-  assert.equal(fetchCalls[0].options.method, 'GET')
-  assert.equal(fetchCalls[0].options.credentials, 'same-origin')
-  assert.deepEqual(ok, {
-    ok: true,
-    path: 'research/literature-reviews/out.md',
-    name: 'out.md',
-    size: 12,
-    truncated: false,
-    content: '# Literature\n',
-  })
-
-  nextRes = { ok: false, status: 403, async json() { return { error: 'target escapes workspace' } } }
-  const err = JSON.parse(JSON.stringify(await host.researchMaterials.readWorkspaceText({
-    workspaceId: 'ws-1',
-    path: 'research/escape.md',
-  })))
-  assert.deepEqual(err, { ok: false, status: 403, error: 'target escapes workspace' })
-
-  const badInput = JSON.parse(JSON.stringify(await host.researchMaterials.readWorkspaceText({ workspaceId: '', path: 'a.md' })))
-  assert.equal(badInput.ok, false)
-  assert.equal(badInput.status, 400)
-})
-
-test('canvasExecution.create passes through custom cwd and bridges subagents, streamEvents, and openWorkspacePath', async t => {
+test('canvasExecution.create passes through custom cwd and bridges subagents and streamEvents without materials HTTP methods', async t => {
   const fetchCalls = []
   const sessionCreates = []
   const cleanups = []
@@ -451,9 +378,6 @@ test('canvasExecution.create passes through custom cwd and bridges subagents, st
       if (url === '/thoughtdag/api/subagents/dispatch') {
         return { ok: true, status: 202, async json() { return { job: { id: 'sub-1', status: 'queued' }, stats: { maxActive: 8 } } } }
       }
-      if (url === '/thoughtdag/api/materials/open-path') {
-        return { ok: true, status: 200, async json() { return { ok: true, workspaceId: 'ws-1', path: '.phytory/work/triage/01-item.md', resolvedPath: '/tmp/ws/.phytory/work/triage/01-item.md' } } }
-      }
       return { ok: true, status: 200, async json() { return { extensions: [] } } }
     },
   })
@@ -472,9 +396,8 @@ test('canvasExecution.create passes through custom cwd and bridges subagents, st
   const dispatched = await host.canvasExecution.subagents.dispatch({ lane: 'foreground', prompt: 'run slice', cwd: '/tmp/worktree-slice-1' })
   assert.equal(dispatched.job.id, 'sub-1')
 
-  const opened = await host.researchMaterials.openWorkspacePath({ workspaceId: 'ws-1', path: '.phytory/work/triage/01-item.md' })
-  assert.equal(opened.ok, true)
-  assert.equal(opened.path, '.phytory/work/triage/01-item.md')
+  assert.equal(host.researchMaterials.readWorkspaceText, undefined)
+  assert.equal(host.researchMaterials.openWorkspacePath, undefined)
 })
 
 test('observer supports unlimited multi-turn ask_user_question answers and cancelQuestion on one session', async t => {

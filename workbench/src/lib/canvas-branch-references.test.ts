@@ -5,7 +5,7 @@ import { prepareCanvasDraft, inspectCanvasDraft } from './canvas-drafts.ts';
 import { saveCanvasQuestionDraft } from './canvas-draft-store.ts';
 import { emptyHistory } from './history.ts';
 import { decodeGraph, encodeGraph } from './model.ts';
-import { addBranchReference, removeBranchReference, laterBranchAnswers, chooseLaterBranchAnswer, saveBranchQuestionText, submitsBranchKey, openBranchDraft, openThoughtDraft, isInlineThoughtDraft, hasAncestorContext, wireReferenceToFollowUp } from './canvas-branch-references.ts';
+import { addBranchReference, removeBranchReference, laterBranchAnswers, chooseLaterBranchAnswer, saveBranchQuestionText, submitsBranchKey, openBranchDraft, openThoughtDraft, isInlineThoughtDraft, hasAncestorContext, wireReferenceToFollowUp } from './canvas-draft-store.ts';
 import { snapshotResearchMaterials } from './research-material-snapshot.ts';
 
 beforeEach(() => {

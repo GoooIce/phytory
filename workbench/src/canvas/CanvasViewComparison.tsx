@@ -13,19 +13,22 @@ type State = ReturnType<typeof useWorkbench.getState>;
 const sameReference = (a: CanvasComparisonReference, b: CanvasComparisonReference) => canonicalJson(a) === canonicalJson(b);
 const activeHere = (state: State, view: SavedCanvasView) => state.source === 'project'
   && state.projectId === view.projectId && !state.switchingProject && state.projectRecovery === null;
-const editableHere = (state: State, view: SavedCanvasView) => activeHere(state, view) && !state.readOnly && !state.presentation;
+const isBlockedForNode = (state: State, nodeId: string, readOnlyProp = false) =>
+  Boolean(readOnlyProp || state.readOnly || state.presentation || state.switchingProject || state.nodes.find(node => node.id === nodeId)?.data.archived);
+const editableHere = (state: State, nodeId: string, view: SavedCanvasView, readOnlyProp = false) =>
+  activeHere(state, view) && !isBlockedForNode(state, nodeId, readOnlyProp);
 
 /** The renderer supplies this view's saved identity; no renderer or request
  * wiring is owned here. Local selection is scoped to that exact attempt. */
-export function CanvasViewComparison({ nodeId, view }: { nodeId: string; view: SavedCanvasView }) {
+export function CanvasViewComparison({ nodeId, view, readOnly = false }: { nodeId: string; view: SavedCanvasView; readOnly?: boolean }) {
   const receipt = view.declarations.at(-1);
   return <ComparisonPanel key={JSON.stringify([view.projectId, nodeId, view.ownerNodeId, view.viewId, receipt?.attemptId])}
-    nodeId={nodeId} view={view} />;
+    nodeId={nodeId} view={view} readOnly={readOnly} />;
 }
 
-function ComparisonPanel({ nodeId, view }: { nodeId: string; view: SavedCanvasView }) {
+function ComparisonPanel({ nodeId, view, readOnly: readOnlyProp = false }: { nodeId: string; view: SavedCanvasView; readOnly?: boolean }) {
   const nodes = useWorkbench(state => state.nodes);
-  const editable = useWorkbench(state => editableHere(state, view));
+  const editable = useWorkbench(state => editableHere(state, nodeId, view, readOnlyProp));
   const openComposer = useCanvasDraftComposer();
   const materials = useMemo(() => canvasViewComparisonMaterials(nodes, view), [nodes, view]);
   const [selected, setSelected] = useState<CanvasComparisonReference[]>([]);
@@ -41,15 +44,16 @@ function ComparisonPanel({ nodeId, view }: { nodeId: string; view: SavedCanvasVi
   }), [nodes, view.projectId, materials]);
 
   async function save(reference: CanvasComparisonReference, action: 'add' | 'remove') {
-    if (saveLock.current || !editableHere(useWorkbench.getState(), view)) return;
+    if (saveLock.current || !editableHere(useWorkbench.getState(), nodeId, view, readOnlyProp)) return;
     saveLock.current = true;
     setSaving(true);
     setError('');
     try {
       const written = await updateCanvasProject(view.projectId, graph => {
         // Recheck after the native persistence queue, never use captured nodes.
-        if (!editableHere(useWorkbench.getState(), view)) return null;
-        return changeCanvasViewComparisons(graph, nodeId, view, reference, action, useWorkbench.getState().readOnly);
+        const latest = useWorkbench.getState();
+        if (!editableHere(latest, nodeId, view, readOnlyProp)) return null;
+        return changeCanvasViewComparisons(graph, nodeId, view, reference, action, isBlockedForNode(latest, nodeId, readOnlyProp));
       });
       if (!written) throw new Error('对照未能保存，请核对当前画布和编辑权限。');
       if (action === 'remove') setSelected(previous => previous.filter(item => !sameReference(item, reference)));
@@ -68,11 +72,11 @@ function ComparisonPanel({ nodeId, view }: { nodeId: string; view: SavedCanvasVi
 
   function draft() {
     const state = useWorkbench.getState();
-    if (!editableHere(state, view) || saveLock.current) return;
+    if (!editableHere(state, nodeId, view, readOnlyProp) || saveLock.current) return;
     setError('');
     try {
       openComposer(prepareCanvasComparisonDraft({ source: 'project', projectId: view.projectId,
-        nodes: state.nodes, edges: state.edges }, nodeId, view, selected, state.readOnly));
+        nodes: state.nodes, edges: state.edges }, nodeId, view, selected, isBlockedForNode(state, nodeId, readOnlyProp)));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     }

@@ -1,17 +1,15 @@
-import {
-  parseDelimitedPreview,
-  parseDelimitedProfile,
-  type CanvasMaterialPreview,
-} from '../../canvas-material-import.ts';
+import type { CanvasMaterialPreview } from '../../canvas-material-import.ts';
 import type { WorkbenchNode } from '../../model.ts';
-import { readResearchFileReference } from '../../research-file.ts';
+import { readResearchFileReference } from '../reference-decoders.ts';
+import { resolveExtractByteSource, resolveExtractSourceMetadata } from '../byte-source.ts';
+import { parseDelimitedPreview, parseDelimitedProfile } from '../delimited-parser.ts';
 import { formatDshFileMention } from '../mention.ts';
 import type {
   FrozenTableCitation,
   MaterialCandidate,
+  MaterialEntry,
   MaterialFormattedReference,
   MaterialPlugin,
-  MaterialPreviewProps,
   MaterialReferenceContext,
   MaterialStaleColumnNotice,
   MaterialSummaryResult,
@@ -19,12 +17,12 @@ import type {
   TableColumnSelection,
   TableSheetProfile,
 } from '../types.ts';
-import { renderRegisteredMaterialPreview } from '../view-registry.ts';
 import { decodeTextBytes, formatEncodingDisplayLabel, isProbablyBinaryBytes } from '../text-encoding.ts';
 import { formatByteSize, resolveNodeWorkspacePath } from '../workspace-match.ts';
 import { parseXlsxSummary } from '../xlsx-parser.ts';
 
 export const MAX_TABLE_SAMPLE_BYTES = 256 * 1024;
+export const MAX_XLSX_SKELETON_BYTES = 16 * 1024 * 1024;
 
 export function classifyTableError(message: string): SourceReaderDegradationReport['code'] {
   if (/加密|密码|encrypted|password/i.test(message)) return 'encrypted';
@@ -339,6 +337,85 @@ export function resolvePreviewSheetProfile(
   return undefined;
 }
 
+function resolveEntrySheetProfile(entry: MaterialEntry, sheetKey: string): TableSheetProfile | undefined {
+  if (Array.isArray(entry.sheets)) {
+    const matched = entry.sheets.find(s => (s.sheetName ?? '') === sheetKey);
+    if (matched) return matched;
+  }
+  if (entry.profile && ((entry.profile.sheetName ?? '') === sheetKey || !Array.isArray(entry.sheets) || entry.sheets.length === 0)) {
+    return entry.profile;
+  }
+  return undefined;
+}
+
+function collectEntryFrozenTables(
+  nodeId: string,
+  entry: MaterialEntry,
+): FrozenTableCitation[] {
+  if (!Array.isArray(entry.columnSelections) || entry.columnSelections.length === 0) return [];
+  const out: FrozenTableCitation[] = [];
+  for (const sel of entry.columnSelections) {
+    if (!Array.isArray(sel?.indices) || sel.indices.length === 0) continue;
+    const sheetProfile = resolveEntrySheetProfile(entry, sel.sheet);
+    if (!sheetProfile) continue;
+    const validIndices = resolveSelectedIndices(sheetProfile, [sel], undefined);
+    if (validIndices.length === 0) continue;
+    const computed = freezeTableCitation(nodeId, entry.name, sheetProfile, validIndices, entry.id);
+    if (computed.header.length > 0) {
+      out.push(computed);
+    }
+  }
+  return out;
+}
+
+function formatEntryFrozenMeta(baseChildMeta: string, frozen: FrozenTableCitation, encoding?: string): string {
+  const citationLabels = formatFrozenColumnLabels(frozen);
+  const encodingLabel = formatEncodingDisplayLabel(encoding);
+  const tableParts = [
+    ...(encodingLabel ? [`编码：${encodingLabel}`] : []),
+    ...(frozen.sheetName ? [`工作表：${frozen.sheetName}`] : []),
+    ...(typeof frozen.rowCount === 'number' ? [`共 ${frozen.rowCount} 行`] : []),
+    `引用列名：${citationLabels.join('、') || '未选择'}`,
+    `选列：${frozen.header.join('、') || '未指定'}`,
+  ];
+  return `${baseChildMeta}；${tableParts.join('；')}`;
+}
+
+function formatEntrySelectionMetas(
+  nodeId: string,
+  entry: MaterialEntry,
+  excludeSheetName?: string,
+): string[] {
+  const baseChildMeta = `${entry.kind}，${formatByteSize(entry.size)}`;
+  const encodingLabel = formatEncodingDisplayLabel(entry.encoding);
+  const nonEmpty = (entry.columnSelections ?? []).filter(
+    sel => Array.isArray(sel?.indices)
+      && sel.indices.length > 0
+      && (excludeSheetName === undefined || (sel.sheet ?? '') !== excludeSheetName),
+  );
+  if (nonEmpty.length === 0) return [];
+  const out: string[] = [];
+  for (const sel of nonEmpty) {
+    const profile = resolveEntrySheetProfile(entry, sel.sheet);
+    if (profile) {
+      const validIndices = resolveSelectedIndices(profile, [sel], undefined);
+      if (validIndices.length === 0) continue;
+      const computed = freezeTableCitation(nodeId, entry.name, profile, validIndices, entry.id);
+      if (computed.header.length > 0) {
+        out.push(formatEntryFrozenMeta(baseChildMeta, computed, entry.encoding));
+      }
+    } else {
+      const cleanIndices = [...new Set(sel.indices.filter(i => Number.isInteger(i) && i >= 0))].sort((a, b) => a - b);
+      if (cleanIndices.length === 0) continue;
+      const encPart = encodingLabel ? `编码：${encodingLabel}；` : '';
+      const sheetPart = sel.sheet ? `工作表：${sel.sheet}；` : '';
+      const posLabels = cleanIndices.map(i => `第 ${i + 1} 列`).join('、');
+      out.push(`${baseChildMeta}；${encPart}${sheetPart}引用列：${posLabels}`);
+    }
+  }
+  return out;
+}
+
 export function collectStandaloneFrozenTables(
   nodeId: string,
   name: string,
@@ -382,38 +459,89 @@ export const tableMaterialPlugin: MaterialPlugin = {
       || candidate.mimeType === 'application/vnd.ms-excel';
   },
 
-  async extractSummary(source, context): Promise<MaterialSummaryResult> {
-    const file = source.file;
-    if (!file) {
-      return { kind: 'table', title: source.entry?.name ?? '表格' };
+  classifyKind(candidate: MaterialCandidate) {
+    if (
+      candidate.kindHint === 'excel'
+      || candidate.entry?.kind === 'excel'
+      || (candidate.node?.data.materialPreview as { kind?: unknown } | undefined)?.kind === 'excel'
+      || isXlsxFile(candidate.name, candidate.mimeType)
+      || isLegacyXlsFile(candidate.name, candidate.mimeType)
+    ) {
+      return 'excel';
     }
-    if (isLegacyXlsFile(file.name, file.type)) {
+    return 'table';
+  },
+
+  detectLegacyFormat(candidate) {
+    return isLegacyXlsFile(candidate.name, candidate.mimeType) ? 'xls' : undefined;
+  },
+
+  getSkeletonReadSpec(candidate) {
+    if (isLegacyXlsFile(candidate.name, candidate.mimeType)) {
+      return { supportsSkeleton: false, maxBytes: 0 };
+    }
+    if (
+      isXlsxFile(candidate.name, candidate.mimeType)
+      || candidate.kindHint === 'excel'
+      || candidate.entry?.kind === 'excel'
+    ) {
+      return { supportsSkeleton: true, maxBytes: MAX_XLSX_SKELETON_BYTES, requiresCompleteBytes: true };
+    }
+    return { supportsSkeleton: true, maxBytes: MAX_TABLE_SAMPLE_BYTES };
+  },
+
+  isSkeletonComplete(node: WorkbenchNode): boolean {
+    const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;
+    if (preview?.parseError) return true;
+    return Boolean(preview?.profile);
+  },
+
+  async extractSummary(source, context): Promise<MaterialSummaryResult> {
+    const meta = resolveExtractSourceMetadata(source, '表格');
+    const mime = meta.mimeType ?? '';
+    if (isLegacyXlsFile(meta.name, mime)) {
       return {
         kind: 'excel',
-        title: file.name,
-        ...(file.type ? { mimeType: file.type } : {}),
-        size: file.size,
+        title: meta.name,
+        ...(mime ? { mimeType: mime } : {}),
+        ...(typeof meta.size === 'number' ? { size: meta.size } : {}),
         legacyFormat: 'xls',
       };
     }
-    if (isXlsxFile(file.name, file.type)) {
-      try {
-        const { sheets, profile } = await parseXlsxSummary(await file.arrayBuffer());
+    if (isXlsxFile(meta.name, mime)) {
+      const maxBytes = context?.maxPreviewBytes ?? MAX_XLSX_SKELETON_BYTES;
+      const byteSource = await resolveExtractByteSource(source, maxBytes);
+      if (!byteSource) {
+        return { kind: 'excel', title: meta.name, ...(mime ? { mimeType: mime } : {}) };
+      }
+      if (byteSource.truncated) {
         return {
           kind: 'excel',
-          title: file.name,
-          ...(file.type ? { mimeType: file.type } : {}),
-          size: file.size,
-          profile,
-          sheets,
+          title: byteSource.name,
+          ...(byteSource.mimeType ? { mimeType: byteSource.mimeType } : {}),
+          size: byteSource.size,
+        };
+      }
+      try {
+        const copy = new Uint8Array(byteSource.bytes.byteLength);
+        copy.set(byteSource.bytes);
+        const { sheets, profile } = await parseXlsxSummary(copy.buffer);
+        return {
+          kind: 'excel',
+          title: byteSource.name,
+          ...(byteSource.mimeType ? { mimeType: byteSource.mimeType } : {}),
+          size: byteSource.size,
+          profile: { ...profile, rows: profile.rows.slice(0, 5) },
+          sheets: sheets.map(s => ({ ...s, rows: s.rows.slice(0, 5) })),
+          clearedParseError: true,
         };
       } catch (caught) {
         const message = caught instanceof Error && caught.message ? caught.message : '未能解析这份表格，请检查文件格式或密码。';
         return {
           kind: 'excel',
-          title: file.name,
-          ...(file.type ? { mimeType: file.type } : {}),
-          size: file.size,
+          title: byteSource.name,
+          ...(byteSource.mimeType ? { mimeType: byteSource.mimeType } : {}),
+          size: byteSource.size,
           parseError: message,
         };
       }
@@ -421,40 +549,41 @@ export const tableMaterialPlugin: MaterialPlugin = {
     const maxBytes = typeof context?.maxPreviewBytes === 'number' && Number.isFinite(context.maxPreviewBytes) && context.maxPreviewBytes > 0
       ? Math.floor(context.maxPreviewBytes)
       : MAX_TABLE_SAMPLE_BYTES;
-    const truncatedByCap = file.size > maxBytes;
-    const slice = file.slice(0, Math.min(file.size, maxBytes));
-    const bytes = new Uint8Array(await slice.arrayBuffer());
-    const decoded = decodeTextBytes(bytes, { sourceTruncated: truncatedByCap });
-    if (isProbablyBinaryBytes(bytes, decoded)) {
+    const byteSource = await resolveExtractByteSource(source, maxBytes);
+    if (!byteSource) {
+      return { kind: 'table', title: source.entry?.name ?? '表格' };
+    }
+    const decoded = decodeTextBytes(byteSource.bytes, { sourceTruncated: byteSource.truncated });
+    if (isProbablyBinaryBytes(byteSource.bytes, decoded)) {
       return {
         kind: 'table',
-        title: file.name,
-        ...(file.type ? { mimeType: file.type } : {}),
-        size: file.size,
+        title: byteSource.name,
+        ...(byteSource.mimeType ? { mimeType: byteSource.mimeType } : {}),
+        size: byteSource.size,
         parseError: '文件内容包含二进制字节，无法作为分隔符表格安全解析，请使用系统默认应用打开。',
       };
     }
     const parseOptions = {
       sourceTruncated: decoded.truncated,
-      totalBytes: file.size,
+      totalBytes: byteSource.size,
       bytesDecoded: decoded.bytesDecoded,
     };
-    const profile = parseDelimitedProfile(decoded.text, file.name, parseOptions);
-    const table = parseDelimitedPreview(decoded.text, file.name, 5, { sourceTruncated: decoded.truncated });
+    const rawProfile = parseDelimitedProfile(decoded.text, byteSource.name, parseOptions);
+    const profile = { ...rawProfile, rows: rawProfile.rows.slice(0, 5) };
+    const rawTable = parseDelimitedPreview(decoded.text, byteSource.name, 5, { sourceTruncated: decoded.truncated });
+    const table = { ...rawTable, rows: rawTable.rows.slice(0, 5) };
     return {
       kind: 'table',
-      title: file.name,
-      ...(file.type ? { mimeType: file.type } : {}),
-      size: file.size,
+      title: byteSource.name,
+      ...(byteSource.mimeType ? { mimeType: byteSource.mimeType } : {}),
+      size: byteSource.size,
       ...(!decoded.isUtf8 ? { encoding: decoded.encoding } : {}),
+      encodingResolved: true,
       table,
       profile,
       sheets: [profile],
+      clearedParseError: true,
     };
-  },
-
-  renderPreview(props: MaterialPreviewProps) {
-    return renderRegisteredMaterialPreview(props.node.data.materialPreview && (props.node.data.materialPreview as { kind?: unknown }).kind === 'excel' ? 'excel' : 'table', props);
   },
 
   formatReference(node: WorkbenchNode, context: MaterialReferenceContext): MaterialFormattedReference {
@@ -509,18 +638,48 @@ export const tableMaterialPlugin: MaterialPlugin = {
           extraFrozenTables = allSelected.slice(1);
         }
       }
+    } else if (frozen) {
+      const allSelected = collectEntryFrozenTables(node.id, entry);
+      extraFrozenTables = allSelected.filter(
+        ft => (ft.sheetName ?? '') !== (frozen.sheetName ?? ''),
+      );
+    } else {
+      const activeComputed = profile
+        ? freezeTableCitation(node.id, name, profile, resolveSelectedIndices(profile, columnSelections, legacyCols), entry.id)
+        : undefined;
+      const allSelected = collectEntryFrozenTables(node.id, entry);
+      if (activeComputed && (activeComputed.header.length > 0 || allSelected.length === 0)) {
+        primaryFrozen = activeComputed;
+        extraFrozenTables = allSelected.filter(
+          ft => (ft.sheetName ?? '') !== (activeComputed.sheetName ?? ''),
+        );
+      } else if (allSelected.length > 0) {
+        primaryFrozen = allSelected[0];
+        extraFrozenTables = allSelected.slice(1);
+      }
     }
 
     const activeSheetName = primaryFrozen?.sheetName ?? profile?.sheetName;
-    const matchedProfile = !entry && activeSheetName !== undefined
-      ? resolvePreviewSheetProfile(preview, activeSheetName)
+    const matchedProfile = activeSheetName !== undefined
+      ? (entry ? resolveEntrySheetProfile(entry, activeSheetName) : resolvePreviewSheetProfile(preview, activeSheetName))
       : undefined;
     const effectiveProfile = matchedProfile ?? profile;
-    const sheetName = activeSheetName;
+    const firstNonEmptyProfilelessSelection = (
+      !primaryFrozen
+      && !effectiveProfile
+      && legacyCols.length === 0
+      && entry
+      && Array.isArray(entry.columnSelections)
+    )
+      ? entry.columnSelections.find(sel => Array.isArray(sel?.indices) && sel.indices.some(i => Number.isInteger(i) && i >= 0))
+      : undefined;
+    const profilelessSheet = firstNonEmptyProfilelessSelection?.sheet;
+    const sheetName = activeSheetName ?? (profilelessSheet || undefined);
     const headers = effectiveProfile?.header ?? (!entry ? (preview?.table?.headers ?? []) : []);
     const totalRows = primaryFrozen?.rowCount ?? effectiveProfile?.rowCount ?? (!entry ? preview?.table?.totalRows : undefined);
     let citationLabels: string[] = [];
     let selectedNames: string[] = [];
+    let profilelessPosLabels: string[] = [];
 
     if (primaryFrozen) {
       citationLabels = formatFrozenColumnLabels(primaryFrozen);
@@ -541,6 +700,9 @@ export const tableMaterialPlugin: MaterialPlugin = {
         const idx = headers.indexOf(col);
         return idx >= 0 ? `${col}（第 ${idx + 1} 列）` : col;
       });
+    } else if (firstNonEmptyProfilelessSelection) {
+      const cleanIndices = [...new Set(firstNonEmptyProfilelessSelection.indices.filter(i => Number.isInteger(i) && i >= 0))].sort((a, b) => a - b);
+      profilelessPosLabels = cleanIndices.map(i => `第 ${i + 1} 列`);
     }
 
     const headerPreview = headers.filter(Boolean);
@@ -564,14 +726,22 @@ export const tableMaterialPlugin: MaterialPlugin = {
       titlePrefix,
       ...(typeof size === 'number' ? [formatByteSize(size)] : []),
       ...(encodingLabel ? [`编码：${encodingLabel}`] : []),
+      ...(entry && sheetName ? [`工作表：${sheetName}`] : []),
       ...(headerPreview.length > 0 ? [`表头：${headerPreview.slice(0, 24).join('、')}`] : []),
       ...(rowCountLabel ? [rowCountLabel] : []),
-      `引用列名：${citationLabels.join('、') || '未选择'}`,
-      `选列：${selectedNames.join('、') || '未指定'}`,
+      ...(profilelessPosLabels.length > 0
+        ? [`引用列：${profilelessPosLabels.join('、')}`]
+        : [
+            `引用列名：${citationLabels.join('、') || '未选择'}`,
+            `选列：${selectedNames.join('、') || '未指定'}`,
+          ]),
       ...(staleSummary ? [staleSummary] : []),
     ];
 
     const extraLines = extraFrozenTables.map(extra => {
+      if (entry) {
+        return `[${formatEntryFrozenMeta(`${entry.kind}，${formatByteSize(entry.size)}`, extra, entry.encoding)}]`;
+      }
       const extraLabels = formatFrozenColumnLabels(extra);
       const extraProfile = resolvePreviewSheetProfile(preview, extra.sheetName ?? '');
       const extraHeaderPreview = (extraProfile?.header ?? []).filter(Boolean);
@@ -585,6 +755,13 @@ export const tableMaterialPlugin: MaterialPlugin = {
       return `[${extraParts.join('；')}]`;
     });
 
+    if (entry && !effectiveProfile && Array.isArray(entry.columnSelections)) {
+      const extraNoProfMetas = formatEntrySelectionMetas(node.id, entry, profilelessSheet ?? sheetName ?? '');
+      for (const meta of extraNoProfMetas) {
+        extraLines.push(`[${meta}]`);
+      }
+    }
+
     return {
       mention: formatDshFileMention(resolvedPath, false),
       summary: [`[${parts.join('；')}]`, ...extraLines].join('\n'),
@@ -593,6 +770,15 @@ export const tableMaterialPlugin: MaterialPlugin = {
       status,
     };
   },
-};
 
-export const legacyTableMaterialPlugin = tableMaterialPlugin;
+  formatSelectedEntryLines(node: WorkbenchNode, entry: MaterialEntry): string[] {
+    if (entry.legacyFormat === 'xls' || isLegacyXlsFile(entry.name, entry.mimeType ?? '')) {
+      return [];
+    }
+    const metas = formatEntrySelectionMetas(node.id, entry);
+    if (metas.length === 0) return [];
+    const childPath = resolveNodeWorkspacePath(node, entry.path, entry);
+    const childMention = formatDshFileMention(childPath.resolvedPath, false);
+    return metas.map(meta => `已选子文件引用：${childMention}（${meta}）`);
+  },
+};

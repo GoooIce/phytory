@@ -25,11 +25,15 @@ const DECISION_TYPE_OPTIONS: ReadonlyArray<{ value: DecisionTicketType; label: s
 export function WayfinderOverviewHeader({
   region,
   tier,
+  readOnly: readOnlyProp,
 }: {
   region: PhytoryRegionFrameMeta;
   tier: 'work' | 'overview';
+  readOnly?: boolean;
 }) {
-  const readOnly = useWorkbench((state) => state.readOnly);
+  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const regionArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === region.regionId)?.data.archived));
+  const readOnly = Boolean(readOnlyProp || storeBlocked || regionArchived);
   const focusNode = useWorkbench((state) => state.focusNode);
   const [toSpecOpen, setToSpecOpen] = useState(false);
 
@@ -118,6 +122,7 @@ export function WayfinderOverviewHeader({
               data-wayfinder-to-spec-open={region.slug}
               onClick={(event) => {
                 event.stopPropagation();
+                if (readOnly) return;
                 setToSpecOpen((prev) => !prev);
               }}
             >
@@ -126,8 +131,8 @@ export function WayfinderOverviewHeader({
           ) : null}
         </div>
       </div>
-      {toSpecOpen ? (
-        <WayfinderToSpecInlinePanel region={region} onClose={() => setToSpecOpen(false)} />
+      {!readOnly && toSpecOpen ? (
+        <WayfinderToSpecInlinePanel region={region} readOnly={readOnly} onClose={() => setToSpecOpen(false)} />
       ) : null}
     </>
   );
@@ -135,11 +140,15 @@ export function WayfinderOverviewHeader({
 
 export function WayfinderBottomPanels({
   region,
+  readOnly: readOnlyProp,
 }: {
   region: PhytoryRegionFrameMeta;
+  readOnly?: boolean;
 }) {
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
-  const readOnly = useWorkbench((state) => state.readOnly);
+  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const regionArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === region.regionId)?.data.archived));
+  const readOnly = Boolean(readOnlyProp || storeBlocked || regionArchived);
   const applyPhytorySnapshot = useWorkbench((state) => state.applyPhytorySnapshot);
   const notify = useWorkbench((state) => state.notify);
 

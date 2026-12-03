@@ -36,6 +36,7 @@ export function WorkItemPromotionDialog() {
   const prompt = useWorkbench((state) => state.promotionPrompt);
   const nodes = useWorkbench((state) => state.nodes);
   const snapshot = useWorkbench((state) => state.phytorySnapshot);
+  const canvasBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
   const closePromotionPrompt = useWorkbench((state) => state.closePromotionPrompt);
   const promoteThoughtNode = useWorkbench((state) => state.promoteThoughtNode);
 
@@ -52,6 +53,7 @@ export function WorkItemPromotionDialog() {
     () => (prompt ? nodes.find((node) => node.id === prompt.sourceNodeId) ?? null : null),
     [nodes, prompt],
   );
+  const effectiveOpen = Boolean(prompt && sourceNode && !canvasBlocked && !sourceNode.data.archived);
   const efforts = useMemo(
     () => (snapshot?.workItems ?? []).filter((item) => item.kind === 'effort'),
     [snapshot?.workItems],
@@ -60,7 +62,7 @@ export function WorkItemPromotionDialog() {
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
-    if (prompt && sourceNode) {
+    if (effectiveOpen && sourceNode) {
       const draft = buildPromotionDraftFromNode(sourceNode);
       setTargetKind('triage');
       setTitle(draft.title);
@@ -72,13 +74,15 @@ export function WorkItemPromotionDialog() {
     } else if (dialog.open) {
       dialog.close();
     }
-  }, [prompt, sourceNode, efforts]);
+  }, [effectiveOpen, sourceNode, efforts]);
 
   const needsEffort = targetKind === 'decision' || targetKind === 'fog';
   const selectedEffort = efforts.find((item) => item.slug === effortSlug) ?? efforts[0] ?? null;
 
   const handleSubmit = async () => {
-    if (!prompt || !sourceNode) return;
+    const live = useWorkbench.getState();
+    const liveSource = prompt ? live.nodes.find((node) => node.id === prompt.sourceNodeId) ?? null : null;
+    if (!effectiveOpen || !prompt || !sourceNode || live.readOnly || live.presentation || live.switchingProject || liveSource?.data.archived) return;
     if (!title.trim()) {
       setError('请输入升格后的标题');
       return;
@@ -116,7 +120,7 @@ export function WorkItemPromotionDialog() {
         if (!busy) closePromotionPrompt();
       }}
     >
-      {prompt && sourceNode ? (
+      {effectiveOpen ? (
         <>
           <h1 id={titleId} className="wb-confirm-title">显式升格思维节点</h1>
           <p className="wb-work-init-note">

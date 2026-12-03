@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { WorkspaceBytesReadResult } from '../host-bridge.ts';
 import { decodeGraph } from '../model.ts';
+import { createInMemoryMaterialsHost } from './host.ts';
 import {
   loadChunksUntilLine,
   loadInitialTextChunk,
   loadNextTextChunk,
 } from './text-chunks.ts';
-import { sha256Hex } from './workspace-reference.ts';
 
 function makeWorkspaceTextNode(path = 'logs/large.log', name = 'large.log') {
   return decodeGraph({
@@ -26,42 +25,17 @@ function makeWorkspaceTextNode(path = 'logs/large.log', name = 'large.log') {
   })!.nodes[0];
 }
 
-function createSliceReader(bytes: Uint8Array) {
-  const digest = sha256Hex(bytes);
-  return async (input: {
-    workspaceId: string;
-    path: string;
-    offset?: number;
-    length?: number;
-  }): Promise<WorkspaceBytesReadResult> => {
-    const offset = input.offset ?? 0;
-    const length = input.length ?? bytes.byteLength;
-    const end = Math.min(bytes.byteLength, offset + length);
-    const slice = bytes.subarray(offset, end);
-    return {
-      ok: true,
-      path: input.path,
-      size: bytes.byteLength,
-      offset,
-      bytesRead: slice.byteLength,
-      truncated: end < bytes.byteLength,
-      sha256: digest,
-      fingerprint: digest,
-      bytes: slice,
-    };
-  };
-}
-
 test('loadInitialTextChunk and loadNextTextChunk stitch multibyte UTF-8 chunks without replacement chars or split lines', async () => {
   const fullText = Array.from({ length: 12 }, (_v, idx) => `第${idx + 1}行：玉米低氮响应记录`).join('\n');
-  const fullBytes = new TextEncoder().encode(fullText);
   const node = makeWorkspaceTextNode();
-  const readWorkspaceBytesFn = createSliceReader(fullBytes);
+  const host = createInMemoryMaterialsHost({
+    workspaces: [{ workspaceId: 'ws-1', files: { 'logs/large.log': fullText } }],
+  });
 
   // Choose chunkSize = 47 bytes so it cuts straight through a 3-byte UTF-8 Chinese character!
   const chunk1 = await loadInitialTextChunk(
     { node, workspaceId: 'ws-1' },
-    { chunkBytes: 47, readWorkspaceBytesFn },
+    { chunkBytes: 47, host },
   );
   assert.equal(chunk1.ok, true);
   if (!chunk1.ok) return;
@@ -75,7 +49,7 @@ test('loadInitialTextChunk and loadNextTextChunk stitch multibyte UTF-8 chunks w
     const next = await loadNextTextChunk(
       { node, workspaceId: 'ws-1' },
       current,
-      { chunkBytes: 47, readWorkspaceBytesFn },
+      { chunkBytes: 47, host },
     );
     assert.equal(next.ok, true);
     if (!next.ok) return;
@@ -89,13 +63,14 @@ test('loadInitialTextChunk and loadNextTextChunk stitch multibyte UTF-8 chunks w
 
 test('loadChunksUntilLine auto-advances bounded chunks until target line is loaded for jump-back', async () => {
   const lines = Array.from({ length: 40 }, (_v, idx) => `line-${idx + 1}: value=${idx * 3}`);
-  const fullBytes = new TextEncoder().encode(lines.join('\n'));
   const node = makeWorkspaceTextNode();
-  const readWorkspaceBytesFn = createSliceReader(fullBytes);
+  const host = createInMemoryMaterialsHost({
+    workspaces: [{ workspaceId: 'ws-1', files: { 'logs/large.log': lines.join('\n') } }],
+  });
 
   const initial = await loadInitialTextChunk(
     { node, workspaceId: 'ws-1' },
-    { chunkBytes: 80, readWorkspaceBytesFn },
+    { chunkBytes: 80, host },
   );
   assert.equal(initial.ok, true);
   if (!initial.ok) return;
@@ -105,7 +80,7 @@ test('loadChunksUntilLine auto-advances bounded chunks until target line is load
     { node, workspaceId: 'ws-1' },
     initial.state,
     30,
-    { chunkBytes: 80, maxAutoChunks: 12, readWorkspaceBytesFn },
+    { chunkBytes: 80, maxAutoChunks: 12, host },
   );
   assert.equal(reached.ok, true);
   if (!reached.ok) return;

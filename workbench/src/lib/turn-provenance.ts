@@ -1,10 +1,10 @@
-import type { CanvasMaterialPreview } from './canvas-material-import.ts';
 import {
   extractMentionedWorkspacePaths,
   findMountedWorkspacePathNode,
 } from './canvas-mention-autocomplete.ts';
+import { deriveNodeDisplayTitle } from './canvas-context-topology.ts';
 import type { TurnSessionStrategy } from './dsh-canvas-session.ts';
-import { extractNodeWorkspaceArtifactPaths, oneLineQuestionAnchor } from './execution-context.ts';
+import { extractNodeWorkspaceArtifactPaths } from './execution-context.ts';
 import { buildShortCodeIndex } from './inline-citations.ts';
 import type { ContextPassMode, WorkbenchNode } from './model.ts';
 import {
@@ -16,9 +16,7 @@ import {
   type TurnProvenanceSnapshot,
 } from './provenance-types.ts';
 import { readSourceExcerptProvenance } from './research-excerpt.ts';
-import { readResearchFileReference } from './research-file.ts';
 import type { ResearchMaterialSnapshot } from './research-material-snapshot.ts';
-import { readLocalPdfReference } from './research-pdf.ts';
 
 export {
   sanitizeMaterialSnapshotForProvenance,
@@ -41,29 +39,6 @@ export interface BuildTurnProvenanceInput {
   capturedAt?: string;
 }
 
-function deriveNodeSnapshotTitle(node: WorkbenchNode): string {
-  if (node.data.kind === 'file') {
-    const pdf = readLocalPdfReference(node.data.researchFile);
-    const rf = readResearchFileReference(node.data.researchFile);
-    const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;
-    const name = preview?.title
-      ?? pdf?.name
-      ?? rf?.name
-      ?? node.data.attachmentNames[0]
-      ?? oneLineQuestionAnchor(node.data.question)
-      ?? node.data.workspacePath?.split('/').pop();
-    if (name && name.trim()) return name.trim();
-  }
-  if (node.data.kind === 'link') {
-    const label = node.data.linkTitle?.trim() || node.data.linkUrl?.trim();
-    if (label) return label;
-  }
-  const anchor = oneLineQuestionAnchor(node.data.question);
-  if (anchor) return anchor;
-  if (node.data.summary?.trim()) return oneLineQuestionAnchor(node.data.summary);
-  return node.id;
-}
-
 function buildInputNodeSnapshot(
   node: WorkbenchNode,
   passMode: ContextPassMode,
@@ -82,7 +57,7 @@ function buildInputNodeSnapshot(
   return {
     nodeId: node.id,
     passMode,
-    title: deriveNodeSnapshotTitle(node),
+    title: deriveNodeDisplayTitle(node),
     kind: node.data.kind,
     ...(fileVersion ? { fileVersion } : {}),
     ...(artifactPaths.length > 0 ? { artifactPaths } : {}),

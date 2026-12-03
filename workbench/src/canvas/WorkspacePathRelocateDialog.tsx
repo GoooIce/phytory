@@ -42,6 +42,9 @@ export function WorkspacePathRelocatePicker({
 }: WorkspacePathRelocatePickerProps) {
   const notify = useWorkbench((state) => state.notify);
   const openWorkspaceInitPrompt = useWorkbench((state) => state.openWorkspaceInitPrompt);
+  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const storeNodeArchived = useWorkbench((state) => Boolean(state.nodes.find((item) => item.id === node.id)?.data.archived));
+  const effectiveReadOnly = Boolean(readOnly || storeBlocked || node.data.archived || storeNodeArchived);
   const desc = resolveSourceTargetDescriptor({ node, workspaceId });
   const initialQuery = node.data.workspacePath ?? desc.name ?? '';
 
@@ -102,7 +105,9 @@ export function WorkspacePathRelocatePicker({
   }, [workspaceId, pathDraft, desc.isFolder]);
 
   const commitPath = useCallback(async (targetPath: string) => {
-    if (readOnly || saving) return;
+    const live = useWorkbench.getState();
+    const liveArchived = Boolean(live.nodes.find((item) => item.id === node.id)?.data.archived);
+    if (effectiveReadOnly || live.readOnly || live.presentation || live.switchingProject || liveArchived || saving) return;
     setSaving(true);
     setError(null);
     try {
@@ -118,10 +123,13 @@ export function WorkspacePathRelocatePicker({
     } finally {
       setSaving(false);
     }
-  }, [readOnly, saving, node.id, workspaceId, notify, onSuccess]);
+  }, [effectiveReadOnly, saving, node.id, workspaceId, notify, onSuccess]);
 
   const handleRecheckOriginal = useCallback(async () => {
-    if (!projectId || !workspaceId || !node.data.workspacePath || checking) return;
+    const live = useWorkbench.getState();
+    const liveArchived = Boolean(live.nodes.find((item) => item.id === node.id)?.data.archived);
+    if (effectiveReadOnly || live.readOnly || live.presentation || live.switchingProject || liveArchived
+      || !projectId || !workspaceId || !node.data.workspacePath || checking) return;
     setChecking(true);
     setError(null);
     try {
@@ -140,10 +148,12 @@ export function WorkspacePathRelocatePicker({
     } finally {
       setChecking(false);
     }
-  }, [projectId, workspaceId, node.id, node.data.workspacePath, checking, notify, onSuccess]);
+  }, [effectiveReadOnly, projectId, workspaceId, node.id, node.data.workspacePath, checking, notify, onSuccess]);
 
   const handleReplaceFile = async (file: File) => {
-    if (!projectId || readOnly || replacing) return;
+    const live = useWorkbench.getState();
+    const liveArchived = Boolean(live.nodes.find((item) => item.id === node.id)?.data.archived);
+    if (!projectId || effectiveReadOnly || live.readOnly || live.presentation || live.switchingProject || liveArchived || replacing) return;
     setReplacing(true);
     setError(null);
     try {
@@ -157,7 +167,7 @@ export function WorkspacePathRelocatePicker({
     }
   };
 
-  const canReplaceImportedCopy = !readOnly && !desc.isFolder && Boolean(projectId) && desc.sourceOrigin !== 'workspace-ref';
+  const canReplaceImportedCopy = !effectiveReadOnly && !desc.isFolder && Boolean(projectId) && desc.sourceOrigin !== 'workspace-ref';
   const safeActiveIndex = searchResults.length > 0 ? Math.max(0, Math.min(activeIndex, searchResults.length - 1)) : -1;
 
   return (
@@ -173,7 +183,7 @@ export function WorkspacePathRelocatePicker({
             <button
               type="button"
               className="wb-toolbar-btn"
-              disabled={checking || saving}
+              disabled={effectiveReadOnly || checking || saving}
               data-relocate-recheck=""
               onClick={() => void handleRecheckOriginal()}
             >
@@ -190,7 +200,9 @@ export function WorkspacePathRelocatePicker({
             type="button"
             className="wb-toolbar-btn wb-toolbar-btn--primary"
             data-relocate-bind-workspace=""
+            disabled={effectiveReadOnly}
             onClick={() => {
+              if (effectiveReadOnly) return;
               onCancel?.();
               openWorkspaceInitPrompt({
                 mode: 'bind',
@@ -213,7 +225,7 @@ export function WorkspacePathRelocatePicker({
               type="text"
               autoFocus
               value={pathDraft}
-              disabled={readOnly || saving}
+              disabled={effectiveReadOnly || saving}
               placeholder={desc.isFolder ? '例如：experiments/run-02' : '例如：docs/updated-report.md'}
               data-relocate-input=""
               role="combobox"
@@ -274,8 +286,10 @@ export function WorkspacePathRelocatePicker({
                     aria-selected={safeActiveIndex === idx}
                     className={`wb-relocate-option${safeActiveIndex === idx ? ' is-active' : ''}`}
                     data-relocate-option={item.path}
+                    disabled={effectiveReadOnly || saving}
                     onMouseEnter={() => setActiveIndex(idx)}
                     onClick={() => {
+                      if (effectiveReadOnly) return;
                       setPathDraft(item.path);
                       void commitPath(item.path);
                     }}
@@ -297,7 +311,7 @@ export function WorkspacePathRelocatePicker({
             <button
               type="button"
               className="wb-toolbar-btn wb-toolbar-btn--primary"
-              disabled={readOnly || saving || !pathDraft.trim()}
+              disabled={effectiveReadOnly || saving || !pathDraft.trim()}
               data-relocate-confirm=""
               onClick={() => void commitPath(pathDraft)}
             >
@@ -308,7 +322,7 @@ export function WorkspacePathRelocatePicker({
                 {replacing ? '替换中…' : '重新导入替换文件'}
                 <input
                   type="file"
-                  disabled={replacing || saving}
+                  disabled={effectiveReadOnly || replacing || saving}
                   className="wb-sr-file-input"
                   aria-label="重新导入替换文件"
                   onChange={(event) => {
@@ -357,8 +371,12 @@ export function WorkspacePathRelocateDialog({
 }: WorkspacePathRelocateDialogProps) {
   const relocateNodeId = useWorkbench((state) => state.relocateSourceNodeId);
   const closeSourceRelocateDialog = useWorkbench((state) => state.closeSourceRelocateDialog);
-  const readOnly = useWorkbench((state) => state.readOnly || state.presentation);
-  const projectId = useWorkbench((state) => (state.source === 'project' && !state.readOnly ? state.projectId : null));
+  const readOnly = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const projectId = useWorkbench((state) => (
+    state.source === 'project' && !state.readOnly && !state.presentation && !state.switchingProject
+      ? state.projectId
+      : null
+  ));
   const node = useWorkbench((state) => (
     state.relocateSourceNodeId
       ? state.nodes.find((item) => item.id === state.relocateSourceNodeId && !item.data.archived && item.data.kind === 'file')

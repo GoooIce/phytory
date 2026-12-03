@@ -24,6 +24,7 @@ import {
 } from './graph.ts';
 import {
   isContentKind as isContent,
+  isContextEdge,
   isStructuralEdge,
   type WorkbenchEdge,
   type WorkbenchNode,
@@ -222,7 +223,7 @@ export function autoLayout(nodes: WorkbenchNode[], edges: WorkbenchEdge[]): Work
   const materialAnchors = new Map<string, { x: number; y: number }>();
   for (const root of roots) {
     const materials = edges
-      .filter((edge) => edge.target === root.id && !edge.data.isWatch && !edge.data.isEvidenceLineage && frozenIds.has(edge.source))
+      .filter((edge) => edge.target === root.id && isContextEdge(edge) && frozenIds.has(edge.source))
       .map((edge) => byId.get(edge.source))
       .filter((node): node is WorkbenchNode => node !== undefined && node.data.kind !== 'frame');
     if (materials.length === 0) continue;
@@ -441,7 +442,7 @@ function placementParents(byId: Map<string, WorkbenchNode>, edges: WorkbenchEdge
   const incoming = new Map<string, WorkbenchEdge[]>();
   for (const edge of edges) {
     if (edge.source === edge.target || !byId.has(edge.source) || !byId.has(edge.target)) continue;
-    if (edge.data.isWatch || edge.data.isEvidenceLineage || edge.data.isRelationOverlay) continue;
+    if (!isContextEdge(edge)) continue;
     const parents = incoming.get(edge.target);
     if (isStructuralEdge(edge)) {
       if (parents !== undefined && isStructuralEdge(parents[0])) parents.push(edge);

@@ -47,16 +47,19 @@ const DECISION_TYPE_LABELS: Record<DecisionTicketType, string> = {
 export function WayfinderDecisionControls({
   nodeId,
   item,
-  readOnly,
+  readOnly: readOnlyProp,
   domainDocReceipts,
   domainDocConflict,
 }: {
   nodeId: string;
   item: WorkItemRecord;
-  readOnly: boolean;
+  readOnly?: boolean;
   domainDocReceipts?: readonly DomainDocReceipt[];
   domainDocConflict?: DomainDocConflictBlockState | null;
 }) {
+  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const nodeArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === nodeId)?.data.archived));
+  const readOnly = Boolean(readOnlyProp || storeBlocked || nodeArchived);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const applyPhytorySnapshot = useWorkbench((state) => state.applyPhytorySnapshot);
   const updateNodeData = useWorkbench((state) => state.updateNodeData);
@@ -126,7 +129,7 @@ export function WayfinderDecisionControls({
   };
 
   const handleOpenResearch = async () => {
-    if (!phytoryWorkspaceId || !item.researchPath) return;
+    if (!phytoryWorkspaceId || !item.researchPath || readOnly) return;
     try {
       const res = await openPhytoryWorkspaceFile(phytoryWorkspaceId, item.researchPath);
       notify('info', res.opened ? `已请求打开调研报告：${res.relativePath}` : `调研报告路径：${res.absolutePath ?? res.relativePath}`);
@@ -140,6 +143,7 @@ export function WayfinderDecisionControls({
     callId: string,
     answers: ResearchQuestionAnswer[],
   ): Promise<boolean> => {
+    if (readOnly) return false;
     const round = liveQa?.rounds.find((r) => r.callId === callId);
     if (!round || !phytoryWorkspaceId) return true;
     const adopted = collectAdoptedDomainProposals(round.questions, answers);
@@ -181,13 +185,14 @@ export function WayfinderDecisionControls({
   };
 
   const handleSubmitQa = async (key: string, callId: string, answers: ResearchQuestionAnswer[]) => {
+    if (readOnly) return;
     const ok = await applyProposalsForRound(key, callId, answers);
     if (!ok) return;
     await answerLiveSessionQuestion(nodeId, key, callId, answers);
   };
 
   const handleAuthorizeConflict = async (mode: 'authorizeRevision' | 'authorizeSupersede') => {
-    if (!phytoryWorkspaceId || !domainDocConflict) return;
+    if (!phytoryWorkspaceId || !domainDocConflict || readOnly) return;
     const res = await applyDomainDocProposalApi(phytoryWorkspaceId, domainDocConflict.proposal, {
       ...(mode === 'authorizeRevision' ? { authorizeRevision: true } : { authorizeSupersede: true }),
       nodeId,
@@ -199,7 +204,7 @@ export function WayfinderDecisionControls({
   };
 
   const handleUndoReceipt = async (receiptId: string) => {
-    if (!phytoryWorkspaceId) return;
+    if (!phytoryWorkspaceId || readOnly) return;
     await undoDomainDocReceiptApi(phytoryWorkspaceId, receiptId);
     updateNodeData(nodeId, { domainDocReceipts: markDomainReceiptUndone(activeReceipts, receiptId) }, false);
     notify('info', '已一键撤回该次领域模型写入');
@@ -249,17 +254,19 @@ export function WayfinderDecisionControls({
       {item.researchPath ? (
         <div className="wb-wf-research-chip" data-decision-research-path={item.researchPath}>
           <span>调研报告：<code>{item.researchPath.replace(/^\.phytory\/work\//, '')}</code></span>
-          <button
-            type="button"
-            className="wb-work-pin-btn"
-            data-decision-open-research={item.id}
-            onClick={(event) => {
-              event.stopPropagation();
-              void handleOpenResearch();
-            }}
-          >
-            打开报告
-          </button>
+          {!readOnly ? (
+            <button
+              type="button"
+              className="wb-work-pin-btn"
+              data-decision-open-research={item.id}
+              onClick={(event) => {
+                event.stopPropagation();
+                void handleOpenResearch();
+              }}
+            >
+              打开报告
+            </button>
+          ) : null}
         </div>
       ) : null}
 
@@ -267,8 +274,9 @@ export function WayfinderDecisionControls({
         <InlineSessionQaCard
           nodeId={nodeId}
           rounds={liveQa.rounds}
+          readOnly={readOnly}
           onSubmitAnswer={handleSubmitQa}
-          onCancelQuestion={(key, callId) => cancelLiveSessionQuestion(nodeId, key, callId)}
+          onCancelQuestion={(key, callId) => (readOnly ? Promise.resolve() : cancelLiveSessionQuestion(nodeId, key, callId))}
         />
       ) : null}
 
@@ -277,9 +285,12 @@ export function WayfinderDecisionControls({
         workspaceId={phytoryWorkspaceId}
         receipts={activeReceipts}
         conflict={domainDocConflict}
+        readOnly={readOnly}
         onUndoReceipt={handleUndoReceipt}
         onAuthorizeConflict={handleAuthorizeConflict}
-        onDismissConflict={() => updateNodeData(nodeId, { domainDocConflict: null }, false)}
+        onDismissConflict={() => {
+          if (!readOnly) updateNodeData(nodeId, { domainDocConflict: null }, false);
+        }}
       />
     </div>
   );

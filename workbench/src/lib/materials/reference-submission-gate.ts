@@ -1,10 +1,8 @@
-import type { CanvasMaterialPreview } from '../canvas-material-import.ts';
-import { isContentKind, resolveEdgeContextPassMode, type WorkbenchEdge, type WorkbenchNode } from '../model.ts';
-import { readResearchFileReference } from '../research-file.ts';
-import { readLocalPdfReference } from '../research-pdf.ts';
+import { buildCanvasContextTopology } from '../canvas-context-topology.ts';
+import { type WorkbenchEdge, type WorkbenchNode } from '../model.ts';
 import { formatStaleColumnsSummary } from './plugins/table.ts';
+import { readReferenceSourceMetadata } from './reference-lifecycle.ts';
 import type {
-  MaterialEntry,
   MaterialSourceOrigin,
   MaterialStaleColumnNotice,
 } from './types.ts';
@@ -67,10 +65,6 @@ export function formatExcerptProvenance(provenance: unknown): string {
   return parts.join('，') || '摘录';
 }
 
-function isContextEdge(edge: WorkbenchEdge): boolean {
-  return edge.data.isWatch !== true && edge.data.isEvidenceLineage !== true && edge.data.isRelationOverlay !== true;
-}
-
 /**
  * Collect wired source node IDs that participate in submission pre-submit reference gates (ADR-0012):
  * - Always checks every directly selected source in `sourceIds`.
@@ -84,41 +78,7 @@ export function collectWiredReferenceNodeIds(
   edges?: readonly WorkbenchEdge[],
   requestId?: string,
 ): string[] {
-  const byId = new Map(nodes.map(node => [node.id, node]));
-  const contextEdges = edges ? edges.filter(isContextEdge) : [];
-  const ordered: string[] = [];
-  const seen = new Set<string>(requestId ? [requestId] : []);
-
-  const visit = (id: string, canTraverseUpstream: boolean) => {
-    if (!id || seen.has(id)) return;
-    seen.add(id);
-    const node = byId.get(id);
-    if (!node || node.data.archived || node.data.kind === 'frame' || node.data.canvasResearchView !== undefined) return;
-    ordered.push(id);
-    if (!canTraverseUpstream || contextEdges.length === 0) return;
-    for (const edge of contextEdges) {
-      if (edge.target !== id || seen.has(edge.source)) continue;
-      const mode = resolveEdgeContextPassMode(edge, nodes, contextEdges);
-      if (mode === 'session-carry') {
-        visit(edge.source, true);
-      }
-    }
-  };
-
-  for (const id of sourceIds) {
-    if (!id || seen.has(id)) continue;
-    const directEdge = requestId
-      ? contextEdges.find(edge => edge.source === id && edge.target === requestId)
-      : undefined;
-    const directNode = byId.get(id);
-    const directMode = directEdge
-      ? resolveEdgeContextPassMode(directEdge, nodes, contextEdges)
-      : (sourceIds.length === 1 && directNode && !isContentKind(directNode.data.kind) && !directNode.data.researchExcerpt
-        ? 'session-carry'
-        : 'output-citation');
-    visit(id, directMode === 'session-carry');
-  }
-  return ordered;
+  return buildCanvasContextTopology(nodes, edges ?? []).getWiredReferenceNodeIds(sourceIds, requestId);
 }
 
 function resolveFileNodeMeta(node: WorkbenchNode): {
@@ -128,43 +88,14 @@ function resolveFileNodeMeta(node: WorkbenchNode): {
   isMissing: boolean;
   staleColumns: MaterialStaleColumnNotice[];
 } {
-  const pdf = readLocalPdfReference(node.data.researchFile);
-  const rf = readResearchFileReference(node.data.researchFile);
-  const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;
-  const title = preview?.title
-    ?? pdf?.name
-    ?? rf?.name
-    ?? node.data.attachmentNames[0]
-    ?? node.data.question.split('\n')[0]
-    ?? '未命名引用资料';
-  const rawPath = typeof node.data.workspacePath === 'string' ? node.data.workspacePath.trim() : '';
-  const workspacePath = rawPath || undefined;
-  const handleId = pdf?.handleId ?? rf?.handleId;
-  const sourceOrigin: MaterialSourceOrigin = node.data.sourceOrigin
-    ?? (workspacePath && !handleId ? 'workspace-ref' : workspacePath ? 'imported-copy' : 'local-preview');
-  const isMissing = node.data.workspacePathStatus === 'missing';
-
-  const staleColumns: MaterialStaleColumnNotice[] = [];
-  if (Array.isArray(node.data.staleColumns)) {
-    for (const item of node.data.staleColumns) {
-      if (item && Array.isArray(item.missingColumns) && item.missingColumns.length > 0) {
-        staleColumns.push(item);
-      }
-    }
-  }
-  if (Array.isArray(node.data.entries)) {
-    for (const entry of node.data.entries as MaterialEntry[]) {
-      if (Array.isArray(entry.staleColumns)) {
-        for (const item of entry.staleColumns) {
-          if (item && Array.isArray(item.missingColumns) && item.missingColumns.length > 0) {
-            staleColumns.push(item);
-          }
-        }
-      }
-    }
-  }
-
-  return { title, workspacePath, sourceOrigin, isMissing, staleColumns };
+  const meta = readReferenceSourceMetadata(node);
+  return {
+    title: meta.title,
+    ...(meta.workspacePath ? { workspacePath: meta.workspacePath } : {}),
+    sourceOrigin: meta.sourceOrigin,
+    isMissing: meta.workspacePathStatus === 'missing',
+    staleColumns: meta.aggregatedStaleColumns,
+  };
 }
 
 /**

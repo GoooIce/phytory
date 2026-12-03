@@ -1,69 +1,26 @@
-import '../host-bridge.ts';
+import { defaultMaterialsHost } from '../host-bridge.ts';
 import type { WorkbenchNode } from '../model.ts';
+import {
+  matchFileReferenceCandidates,
+  type FileReferenceCandidateItem,
+  type MaterialsHost,
+  type WorkspaceMatchResult,
+} from './host.ts';
 import type { MaterialEntry, WorkspacePathStatus } from './types.ts';
 
-export interface WorkspaceMatchResult {
-  workspacePath?: string;
-  workspacePathStatus: WorkspacePathStatus;
-  workspacePathCandidates: string[];
-  reason?: string;
-}
-
-export interface FileReferenceCandidateItem {
-  path: string;
-  kind: 'file' | 'directory';
-}
-
-function basenameOf(rawPath: string): string {
-  const normalized = rawPath.replaceAll('\\', '/').replace(/\/+$/, '');
-  const idx = normalized.lastIndexOf('/');
-  return idx >= 0 ? normalized.slice(idx + 1) : normalized;
-}
-
-/** Deterministic workspace-path matching against host fileReferences.list results. */
-export function matchFileReferenceCandidates(
-  items: FileReferenceCandidateItem[],
-  name: string,
-  isDirectory = false,
-): WorkspaceMatchResult {
-  const targetKind = isDirectory ? 'directory' : 'file';
-  const targetName = basenameOf(name);
-  const exact = items.filter(item => item.kind === targetKind && basenameOf(item.path) === targetName);
-  if (exact.length === 1) {
-    return {
-      workspacePath: exact[0].path,
-      workspacePathStatus: 'matched',
-      workspacePathCandidates: [exact[0].path],
-    };
-  }
-  if (exact.length > 1) {
-    return {
-      workspacePath: undefined,
-      workspacePathStatus: 'ambiguous',
-      workspacePathCandidates: exact.map(item => item.path),
-    };
-  }
-  return {
-    workspacePath: undefined,
-    workspacePathStatus: 'unmatched',
-    workspacePathCandidates: items.slice(0, 5).map(item => item.path),
-  };
-}
+export { matchFileReferenceCandidates, type FileReferenceCandidateItem, type WorkspaceMatchResult };
 
 export async function resolveWorkspaceMatch(
   workspaceId: string | undefined,
   name: string,
   isDirectory = false,
+  host: MaterialsHost = defaultMaterialsHost,
 ): Promise<WorkspaceMatchResult> {
-  if (!workspaceId || typeof window === 'undefined') {
-    return { workspacePathStatus: 'unmatched', workspacePathCandidates: [] };
-  }
-  const materialsHost = window.__dshThoughtDagHost?.researchMaterials;
-  if (!materialsHost || typeof materialsHost.findWorkspaceMatches !== 'function') {
+  if (!workspaceId) {
     return { workspacePathStatus: 'unmatched', workspacePathCandidates: [] };
   }
   try {
-    const res = await materialsHost.findWorkspaceMatches(workspaceId, name, isDirectory);
+    const res = await host.findWorkspaceMatches(workspaceId, name, isDirectory);
     return {
       workspacePath: res.workspacePath,
       workspacePathStatus: res.status,

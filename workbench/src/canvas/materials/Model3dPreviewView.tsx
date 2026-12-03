@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import type { CanvasMaterialPreview } from '../../lib/canvas-material-import.ts';
 import { readStoredMaterialFile } from '../../lib/local-material-storage.ts';
 import {
   MODEL3D_MAX_TRIANGLES,
@@ -9,8 +8,8 @@ import {
   type Model3dSummaryMeta,
 } from '../../lib/materials/model3d-parser.ts';
 import type { MaterialPreviewProps } from '../../lib/materials/types.ts';
+import { readReferenceSourceMetadata } from '../../lib/materials/reference-lifecycle.ts';
 import { formatByteSize } from '../../lib/materials/workspace-match.ts';
-import { readResearchFileReference } from '../../lib/research-file.ts';
 import { RetrieveOriginalButton } from './RetrieveOriginalButton.tsx';
 
 type Model3dRuntimeModule = typeof import('./model3d-runtime.ts');
@@ -36,13 +35,12 @@ function formatBoundsLabel(meta: Model3dSummaryMeta): string | null {
 }
 
 export function Model3dPreviewView(props: MaterialPreviewProps) {
-  const preview = props.node.data.materialPreview as CanvasMaterialPreview | undefined;
-  const rf = readResearchFileReference(props.node.data.researchFile);
-  const title = props.entry?.name ?? preview?.title ?? rf?.name ?? props.node.data.attachmentNames[0] ?? '3D 模型';
-  const mimeType = props.entry?.mimeType ?? rf?.mimeType ?? preview?.mimeType;
-  const size = props.entry?.size ?? rf?.size ?? preview?.size;
-  const handleId = props.entry?.handleId ?? rf?.handleId;
-  const cachedMeta = props.entry ? props.entry.model3d : preview?.model3d;
+  const metaRead = readReferenceSourceMetadata(props.node, props.entry);
+  const title = metaRead.title || '3D 模型';
+  const mimeType = metaRead.mimeType;
+  const size = metaRead.size;
+  const handleId = metaRead.handleId;
+  const cachedMeta = metaRead.model3d;
   const format = cachedMeta?.format ?? detectModel3dFormat(title, mimeType);
 
   const [meta, setMeta] = useState<Model3dSummaryMeta | null>(cachedMeta ?? null);
@@ -224,7 +222,7 @@ export function Model3dPreviewView(props: MaterialPreviewProps) {
         </>
       ) : null}
 
-      {props.viewMode !== 'compact' || !rf || Boolean(blockedError) ? (
+      {props.viewMode !== 'compact' || !handleId || Boolean(blockedError) ? (
         <RetrieveOriginalButton handleId={handleId} filename={title} />
       ) : null}
     </div>

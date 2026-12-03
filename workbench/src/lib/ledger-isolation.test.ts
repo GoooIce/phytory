@@ -8,7 +8,7 @@ import {
   openFanInDraft,
   openThoughtDraft,
   saveBranchQuestionText,
-} from './canvas-branch-references.ts';
+} from './canvas-draft-store.ts';
 import { submitInlineCanvasDraft } from './research-canvas-send.ts';
 import { validateResearchGoal } from './research-task.ts';
 import { groupAndFilterSlashSkills } from './canvas-slash-skills.ts';

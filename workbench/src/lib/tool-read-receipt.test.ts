@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { decodeGraph, encodeGraph } from './model.ts';
+import { createSessionLogDecoder } from './session-turns.ts';
 import {
   commandEntryReferencesWorkspacePath,
   extractToolReadReceiptFromLog,
@@ -547,4 +548,65 @@ test('commandEntryReferencesWorkspacePath and hasVerifiedCommandFileRead recogni
     commandEntryReferencesWorkspacePath(receipt.entries[4], 'data/unlisted.csv', { workspaceRoot: '/work/project' }),
     false,
   );
+});
+
+test('extractToolReadReceiptFromLog projects directly from ParsedSession (first arg or options.parsed) with canonical callId and denied-approval exclusion', () => {
+  const decoder = createSessionLogDecoder();
+  decoder.appendEvents([
+    { type: 'session', id: 'sess-parsed-rcpt', cwd: '/repo/app' },
+    { type: 'turn/start', seq: 1, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, data: { id: 'u1', source: { kind: 'user', rpcId: 'rpc-parsed' }, content: '检查文件' } },
+    // toolCallId-only result with meta.lines
+    { type: 'tool/call', seq: 3, data: { callId: 'c-msg-id', name: 'read', arguments: JSON.stringify({ file_path: '/repo/app/src/index.ts' }) } },
+    { type: 'tool/result', seq: 4, data: { message: { toolCallId: 'c-msg-id', isError: false, content: [{ type: 'text', text: '1: export {}' }] }, meta: { path: '/repo/app/src/index.ts', lines: [{ number: 1, text: 'export {}' }, { number: 8, text: 'end' }], totalLines: 20 } } },
+    // data.callId-only result denied by approval/decided (outcome 'rejected')
+    { type: 'tool/call', seq: 5, data: { callId: 'c-denied-data', name: 'read', arguments: JSON.stringify({ file_path: '/repo/app/src/secret.ts' }) } },
+    { type: 'approval/asked', seq: 6, data: { id: 'apr-sec', toolName: 'read', callId: 'c-denied-data' } },
+    { type: 'approval/decided', seq: 7, data: { id: 'apr-sec', outcome: 'rejected' } },
+    { type: 'tool/result', seq: 8, data: { callId: 'c-denied-data', message: { source: { kind: 'tool' }, isError: false, content: [{ type: 'text', text: 'denied' }] } } },
+    // non-zero meta.exitCode without text marker
+    { type: 'tool/call', seq: 9, data: { callId: 'c-cmd-exit', name: 'bash', arguments: JSON.stringify({ command: 'npm test' }) } },
+    { type: 'tool/result', seq: 10, data: { message: { source: { kind: 'tool', callId: 'c-cmd-exit' }, isError: false, content: [{ type: 'text', text: 'failed' }] }, meta: { exitCode: 3 } } },
+    { type: 'turn/end', seq: 11, data: { turn: 1, reason: { kind: 'completed' } } },
+  ]);
+  const parsed = decoder.finish();
+
+  const fromFirstArg = extractToolReadReceiptFromLog(parsed, {
+    requestId: 'rpc-parsed',
+    extractedAt: '2026-12-03T00:00:00.000Z',
+  });
+  const fromOption = extractToolReadReceiptFromLog('', {
+    parsed,
+    turn: parsed.turns[0],
+    extractedAt: '2026-12-03T00:00:00.000Z',
+  });
+
+  assert.deepEqual(fromFirstArg, fromOption);
+  assert.equal(fromFirstArg.entries.length, 3);
+  assert.deepEqual(fromFirstArg.entries[0], {
+    id: 'c-msg-id',
+    kind: 'file-read',
+    tool: 'read',
+    status: 'ok',
+    path: 'src/index.ts',
+    lineRange: { start: 1, end: 8 },
+  });
+  assert.deepEqual(fromFirstArg.entries[1], {
+    id: 'c-denied-data',
+    kind: 'file-read',
+    tool: 'read',
+    status: 'error',
+    path: 'src/secret.ts',
+    errorDetail: '审批已拒绝',
+  });
+  assert.deepEqual(fromFirstArg.entries[2], {
+    id: 'c-cmd-exit',
+    kind: 'command',
+    tool: 'bash',
+    status: 'error',
+    summary: 'npm test',
+    errorDetail: 'exit code 3',
+  });
+  assert.equal(hasVerifiedFileRead(fromFirstArg, 'src/index.ts'), true);
+  assert.equal(hasVerifiedFileRead(fromFirstArg, 'src/secret.ts'), false);
 });

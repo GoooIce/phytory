@@ -1,8 +1,7 @@
 import { persistActiveCanvas, useWorkbench } from '../store.ts';
-import { supportsBranchFollowUp } from './canvas-branch-lifecycle.ts';
 import { requestBranchSend } from './canvas-branch-send.ts';
 import { fetchAndApplyDraftDatasetVersion, saveCanvasQuestionDraft } from './canvas-draft-store.ts';
-import { canvasDraftVersionIssue, inspectCanvasDraft, type CanvasQuestionDraft } from './canvas-drafts.ts';
+import { canvasDraftVersionIssue, inspectCanvasDraft, supportsBranchFollowUp, type CanvasQuestionDraft } from './canvas-drafts.ts';
 import { dispatchCanvasRequest } from './canvas-execution.ts';
 import { datasetVersion } from './host-bridge.ts';
 
@@ -36,7 +35,7 @@ export async function commitComposerDraft(options: CommitComposerDraftOptions): 
   const savedNode = current.nodes.find(node => node.id === candidate.requestId);
   let saved = savedNode?.data.questionDraft;
   if (hypothesisScope) {
-    if (current.source !== 'project' || current.readOnly || current.switchingProject || current.projectRecovery || current.dirty || !saved) {
+    if (current.source !== 'project' || current.readOnly || current.presentation || current.switchingProject || current.projectRecovery || current.dirty || !saved) {
       throw new Error('账本研究草稿尚未确认保存；未发送输入仍保留，请重试。');
     }
     const inspection = inspectCanvasDraft(saved, { ...current, projectId: candidate.projectId });

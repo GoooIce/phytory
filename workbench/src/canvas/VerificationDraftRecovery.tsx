@@ -11,10 +11,14 @@ import { useWorkbench } from '../store.ts';
 
 /** The original draft remains intact. Recovery prepares a new unsent branch,
  * keeping its goal, criterion and independent budget available for review. */
-export function VerificationDraftRecovery({ draft, nodes }: { draft: CanvasQuestionDraft; nodes: WorkbenchNode[] }) {
+export function VerificationDraftRecovery({ draft, nodes, readOnly: readOnlyProp }: { draft: CanvasQuestionDraft; nodes: WorkbenchNode[]; readOnly?: boolean }) {
+  const storeBlocked = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const draftArchived = Boolean(nodes.find(n => n.id === draft.requestId)?.data.archived);
+  const readOnly = Boolean(readOnlyProp || storeBlocked || draftArchived);
   const compose = useCanvasDraftComposer();
   const [open, setOpen] = useState(false);
   const [condition, setCondition] = useState(draft.composition.condition);
+  if (readOnly) return null;
   const revision = draft.researchRevision;
   if (!researchRevisionShape(revision) || !revision.verification) return null;
   const composition = { ...draft.composition, condition };

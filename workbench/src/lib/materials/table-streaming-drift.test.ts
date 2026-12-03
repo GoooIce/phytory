@@ -12,6 +12,7 @@ import {
   upsertSheetColumnSelection,
 } from './plugins/table.ts';
 import { loadAndAnalyzeTableSource, replaceImportedCopySource } from './source-loader.ts';
+import { createInMemoryMaterialsHost } from './host.ts';
 import { sha256Hex } from './workspace-reference.ts';
 import type { MaterialEntry, TableSheetProfile } from './types.ts';
 import { emptyHistory } from '../history.ts';
@@ -470,16 +471,10 @@ test('Slice 3: detectTableHeaderDrift catches renamed, removed, reordered column
   useWorkbench.setState({ nodes: [importedTbl] });
 
   const newCsv = new File(['sample,renamed_len\nS1,15\n'], 'traits.csv', { type: 'text/csv' });
+  const host = createInMemoryMaterialsHost({ workspaces: [{ workspaceId: 'ws-1' }] });
   await replaceImportedCopySource('p-104', 'imp-csv', newCsv, {
     workspaceId: 'ws-1',
-    importFile: async ({ filename, bytes }) => ({
-      ok: true,
-      workspaceId: 'ws-1',
-      relativePath: `.phytory/runtime/imports/${filename}`,
-      filename,
-      size: bytes.byteLength,
-      sha256: sha256Hex(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)),
-    }),
+    host,
   });
   const updatedImp = useWorkbench.getState().nodes.find(n => n.id === 'imp-csv')!;
   assert.equal(updatedImp.data.staleColumns?.length, 1);
@@ -518,26 +513,25 @@ test('Slice 4: loadAndAnalyzeTableSource handles live workspace-ref GBK streamin
     0xd1, 0xf9, 0xb1, 0xbe, 0x2c, 0xd6, 0xea, 0xb8, 0xdf, 0x0a,
     0xd3, 0xf1, 0xc3, 0xd7, 0x2c, 0x31, 0x32, 0x2e, 0x35,
   ]);
+  const rowGbk = new Uint8Array([0xd3, 0xf1, 0xc3, 0xd7, 0x2c, 0x31, 0x32, 0x2e, 0x35, 0x0a]);
+  const paddedGbkBytes = new Uint8Array(256);
+  paddedGbkBytes.set(liveGbkBytes, 0);
+  let pos = liveGbkBytes.byteLength;
+  paddedGbkBytes[pos++] = 0x0a;
+  while (pos + rowGbk.byteLength <= paddedGbkBytes.byteLength) {
+    paddedGbkBytes.set(rowGbk, pos);
+    pos += rowGbk.byteLength;
+  }
+  const gbkHost = createInMemoryMaterialsHost({
+    workspaces: [{ workspaceId: 'ws-1', files: { 'data/traits.csv': paddedGbkBytes } }],
+  });
   const gbkLoaded = await loadAndAnalyzeTableSource(
     { node: csvNode, workspaceId: 'ws-1' },
     {
       previousSheets: [prevProfile],
       columnSelections: csvNode.data.columnSelections,
       maxCsvBytes: 128,
-      readWorkspaceBytesFn: async ({ path, length }) => {
-        assert.equal(path, 'data/traits.csv');
-        assert.equal(length, 128);
-        return {
-          ok: true,
-          status: 200,
-          bytes: liveGbkBytes,
-          size: 4096,
-          offset: 0,
-          bytesRead: liveGbkBytes.byteLength,
-          truncated: true,
-          sha256: 'sha-gbk-v2',
-        };
-      },
+      host: gbkHost,
     },
   );
   assert.equal(gbkLoaded.ok, true);
@@ -566,40 +560,30 @@ test('Slice 4: loadAndAnalyzeTableSource handles live workspace-ref GBK streamin
     edges: [],
   })!.nodes[0];
 
+  const oleHost = createInMemoryMaterialsHost({
+    workspaces: [{
+      workspaceId: 'ws-1',
+      files: { 'data/locked.xlsx': new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0x00]) },
+    }],
+  });
   const ole2Encrypted = await loadAndAnalyzeTableSource(
     { node: xlsxNode, workspaceId: 'ws-1' },
-    {
-      readWorkspaceBytesFn: async () => ({
-        ok: true,
-        status: 200,
-        bytes: new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0x00]),
-        size: 9,
-        offset: 0,
-        bytesRead: 9,
-        truncated: false,
-        sha256: 'sha-ole2',
-      }),
-    },
+    { host: oleHost },
   );
   assert.equal(ole2Encrypted.ok, false);
   if (!ole2Encrypted.ok) {
     assert.equal(ole2Encrypted.errorCode, 'encrypted');
   }
 
+  const corruptHost = createInMemoryMaterialsHost({
+    workspaces: [{
+      workspaceId: 'ws-1',
+      files: { 'data/locked.xlsx': new Uint8Array([0x50, 0x4b, 0x00, 0x00]) },
+    }],
+  });
   const corruptXlsx = await loadAndAnalyzeTableSource(
     { node: xlsxNode, workspaceId: 'ws-1' },
-    {
-      readWorkspaceBytesFn: async () => ({
-        ok: true,
-        status: 200,
-        bytes: new Uint8Array([0x50, 0x4b, 0x00, 0x00]),
-        size: 4,
-        offset: 0,
-        bytesRead: 4,
-        truncated: false,
-        sha256: 'sha-badzip',
-      }),
-    },
+    { host: corruptHost },
   );
   assert.equal(corruptXlsx.ok, false);
   if (!corruptXlsx.ok) {

@@ -45,7 +45,10 @@ export type IconName =
   | 'lineage'
   | 'more'
   | 'search'
-  | 'sliders';
+  | 'sliders'
+  | 'lock'
+  | 'unlock'
+  | 'edit';
 
 const PATHS: Record<IconName, string[]> = {
   'chevron-up': ['M3.5 10l4.5-4.5L12.5 10'],
@@ -120,6 +123,18 @@ const PATHS: Record<IconName, string[]> = {
     'M2.5 12h3',
     'M8.5 12h5',
     'M7 10.5a1.5 1.5 0 100 3 1.5 1.5 0 000-3z',
+  ],
+  lock: [
+    'M4.5 7.5h7a1 1 0 011 1v4.5a1 1 0 01-1 1h-7a1 1 0 01-1-1V8.5a1 1 0 011-1z',
+    'M5.5 7.5V5.5a2.5 2.5 0 015 0v2',
+  ],
+  unlock: [
+    'M4.5 7.5h7a1 1 0 011 1v4.5a1 1 0 01-1 1h-7a1 1 0 01-1-1V8.5a1 1 0 011-1z',
+    'M5.5 7.5V5.5a2.5 2.5 0 014.6-1.3',
+  ],
+  edit: [
+    'M11.2 2.8l2 2-7.4 7.4-2.6.6.6-2.6 7.4-7.4z',
+    'M9.8 4.2l2 2',
   ],
 };
 

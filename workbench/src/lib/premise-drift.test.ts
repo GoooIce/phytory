@@ -257,8 +257,8 @@ test('computePremiseDriftMap detects drift through researchExcerpt derivation, f
 test('drifted nodes remain non-blocking for reading/branching and openComparativeReplayDraft({ useLatestPremises: true }) rewires to latest premises without mutating baseline', async () => {
   const { useWorkbench } = await import('../store.ts');
   const { emptyHistory } = await import('./history.ts');
-  const { openBranchDraft } = await import('./canvas-branch-references.ts');
-  const { openComparativeReplayDraft } = await import('./comparative-replay.ts');
+  const { openBranchDraft } = await import('./canvas-draft-store.ts');
+  const { openComparativeReplayDraft } = await import('./canvas-draft-store.ts');
   const { inspectReferenceSourcesForSubmission } = await import('./materials/reference-submission-gate.ts');
 
   const fileNode = buildFile('f-live', {
@@ -373,7 +373,7 @@ test('ThoughtNodeCard, CanvasRightDrawer, and ThoughtEdgeView render Premise Dri
       import { emptyHistory } from './history.ts';
       import { collectSemanticLineagePath } from './lineage-path.ts';
       import { computePremiseDriftMap } from './premise-drift.ts';
-      import { openComparativeReplayDraft } from './comparative-replay.ts';
+      import { openComparativeReplayDraft } from './canvas-draft-store.ts';
       import { CanvasSemanticContextsProvider } from '../canvas/CanvasSemanticContexts.tsx';
       import { ThoughtNodeCard } from '../canvas/nodes/ThoughtNodeCard.tsx';
       import { CanvasRightDrawer } from '../canvas/CanvasRightDrawer.tsx';
@@ -645,7 +645,7 @@ test('ThoughtNodeCard, CanvasRightDrawer, and ThoughtEdgeView render Premise Dri
 test('resolveLatestReplayReplacement and upstream-replayed drift ignore unsent drafts, errored/cancelled replays, and rejected replays', async () => {
   const { useWorkbench } = await import('../store.ts');
   const { emptyHistory } = await import('./history.ts');
-  const { openComparativeReplayDraft } = await import('./comparative-replay.ts');
+  const { openComparativeReplayDraft } = await import('./canvas-draft-store.ts');
 
   const upBase = buildThought('up-base', {
     question: '基线上游',

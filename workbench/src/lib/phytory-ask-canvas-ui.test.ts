@@ -123,7 +123,7 @@ const harnessPromise = loadTsxHarness<AskCanvasUiHarness>({
     import { ResearchCanvasDraftInput, focusDraftTextareaAtEnd, gateDraftSubmissionForWorkspace } from '../canvas/ResearchCanvasDraftInput.tsx';
     import { WorkspaceInitDialog } from '../canvas/WorkspaceInitDialog.tsx';
     import { useWorkbench } from '../store.ts';
-    import { openBranchDraft, openThoughtDraft, saveBranchQuestionText } from './canvas-branch-references.ts';
+    import { openBranchDraft, openThoughtDraft, saveBranchQuestionText } from './canvas-draft-store.ts';
     import { detectSlashQuery } from './canvas-slash-skills.ts';
     import { emptyHistory } from './history.ts';
 

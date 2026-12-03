@@ -1,0 +1,273 @@
+import { canvasViewOrder, savedCanvasView } from './canvas-composed-view.ts';
+import type { MaterialSourceOrigin, SourceReaderDegradationReport } from './materials/types.ts';
+import { isCompletedThoughtNode, type WorkbenchNode } from './model.ts';
+import { isWorkItemProjectionNode } from './phytory-projection.ts';
+
+export interface NodeActionSourceTarget {
+  isFolder?: boolean;
+  hasActiveEntry?: boolean;
+  sourceOrigin?: MaterialSourceOrigin;
+  hasWorkspacePath?: boolean;
+  handleId?: string;
+  degradationCode?: SourceReaderDegradationReport['code'] | null;
+}
+
+export interface NodeActionPolicyContext {
+  /** Canvas read-only flag (including Guided Tutorial Canvas and shared snapshots). */
+  readOnly: boolean;
+  /** Presentation mode enforces the same non-mutating boundary as readOnly. */
+  presentation?: boolean;
+  /** Project transition state blocks all canvas and host mutations. */
+  switchingProject?: boolean;
+  /** Writable project ID (`null` when read-only or not backed by a writable project). */
+  projectId?: string | null;
+  /** Bound local Phytory workspace ID (`null`/`undefined` when unbound). */
+  workspaceId?: string | null;
+  /** True when the node already has a linked chart-viewer node on the canvas. */
+  hasLinkedChartViewer?: boolean;
+  /** Reference Source target metadata when evaluating Source Reader / file-card actions. */
+  sourceTarget?: NodeActionSourceTarget;
+}
+
+export interface NodeActionCapabilities {
+  // Core gating state
+  readonly canvasReadOnly: boolean;
+  readonly isArchived: boolean;
+  readonly canMutateNode: boolean;
+
+  // Read-only inspection & navigation (permitted in readOnly / presentation / archived)
+  readonly canOpenDetails: boolean;
+  readonly canOpenComposedViewDrawer: boolean;
+  readonly canOpenSession: boolean;
+  readonly canFocus: boolean;
+  readonly canCopyContent: boolean;
+  readonly canOpenSourceReader: boolean;
+  readonly canOpenFullscreen: boolean;
+  readonly canLocateLinkedChartViewer: boolean;
+
+  // Archive lifecycle & deletion (permitted when !canvasReadOnly, including on archived nodes)
+  readonly canToggleArchive: boolean;
+  readonly canDelete: boolean;
+
+  // Graph, Thought, Composed View, and Card mutations (require canMutateNode)
+  readonly canToggleCollapse: boolean;
+  readonly canDuplicate: boolean;
+  readonly canResize: boolean;
+  readonly canBranchFollowUp: boolean;
+  readonly canComparativeReplay: boolean;
+  readonly canRerunFromPremiseDrift: boolean;
+  readonly canToggleRejectedExploration: boolean;
+  readonly canPromoteToWorkItem: boolean;
+  readonly canOverrideExecutionChannel: boolean;
+  readonly canEditComposedView: boolean;
+  readonly canReorderComposedViewBlocks: boolean;
+  readonly canRunThoughtTools: boolean;
+  readonly canTriggerSessionToSpec: boolean;
+  readonly canExtractCharts: boolean;
+  readonly canPopoutSingleChart: boolean;
+  readonly canSyncDshTurn: boolean;
+  readonly canCancelDshTurn: boolean;
+  readonly canEditStickyNote: boolean;
+
+  // Dual-layer semantic titling & display aliases (ADR-0013, require canMutateNode)
+  readonly canEditThoughtTitle: boolean;
+  readonly canRegenerateNodeTitle: boolean;
+  readonly canUnlockNodeTitle: boolean;
+  readonly canEditDisplayAlias: boolean;
+  readonly canEditFrameTitle: boolean;
+  readonly canSuggestFrameTitle: boolean;
+
+  // Work-Item mutations & host triggers (require canMutateNode)
+  readonly canEditWorkItem: boolean;
+  readonly canConvertTriageToDiagnostic: boolean;
+  readonly canOpenWorkItemWizard: boolean;
+
+  // Reference Source mutations & host triggers (require canMutateNode)
+  readonly canEditWorkspacePath: boolean;
+  readonly canRelocateSourcePath: boolean;
+  readonly canReplaceSourceCopy: boolean;
+  readonly canCreateSourceExcerpt: boolean;
+  readonly canDetachFolderEntry: boolean;
+  readonly canOpenSourceWithSystemApp: boolean;
+  readonly canRefreshSourceMetadata: boolean;
+  readonly canPersistReaderMemory: boolean;
+}
+
+function hasResearchExcerpt(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false;
+  const kind = (value as { kind?: unknown }).kind;
+  return typeof kind === 'string' && kind.length > 0;
+}
+
+function isAnswerChartExcerpt(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const raw = value as { kind?: unknown; sourceNodeId?: unknown };
+  return raw.kind === 'answer-chart' && typeof raw.sourceNodeId === 'string' && raw.sourceNodeId.trim().length > 0;
+}
+
+function isFolderNode(node: WorkbenchNode, sourceTarget?: NodeActionSourceTarget): boolean {
+  if (sourceTarget?.isFolder !== undefined) return sourceTarget.isFolder;
+  const preview = node.data.materialPreview;
+  const previewKind = preview && typeof preview === 'object' ? (preview as { kind?: unknown }).kind : undefined;
+  const researchFileKind = node.data.researchFile && typeof node.data.researchFile === 'object'
+    ? (node.data.researchFile as { kind?: unknown }).kind
+    : undefined;
+  return previewKind === 'folder' || researchFileKind === 'local-folder' || Array.isArray(node.data.entries);
+}
+
+/**
+ * Single pure policy mapping `(node, context)` to every allowed node action across
+ * `CanvasRightDrawer`, `NodeContextMenu`, `ContentNodeCard`, and `SourceReaderPanel`.
+ *
+ * Invariants (CODING_STANDARDS.md & ADR-0009/0011/0012):
+ * - When `readOnly`, `presentation`, or `switchingProject` is true, all graph-mutating,
+ *   work-item-mutating, lifecycle, and host-triggering actions are blocked.
+ * - When `node.data.archived` is true on a writable canvas, all mutating and host-triggering
+ *   actions are blocked while read-only inspection and explicit unarchive/delete remain allowed.
+ */
+export function resolveNodeSessionId(data: WorkbenchNode['data']): string | undefined {
+  return data.canvasExecution?.sessionId
+    ?? data.importSessionId
+    ?? data.researchSessionId
+    ?? data.dshSessionId;
+}
+
+export function resolveNodeActionCapabilities(
+  node: WorkbenchNode,
+  context: NodeActionPolicyContext,
+): NodeActionCapabilities {
+  const canvasReadOnly = Boolean(context.readOnly || context.presentation || context.switchingProject);
+  const isArchived = Boolean(node.data.archived);
+  const canMutateNode = !canvasReadOnly && !isArchived;
+
+  const { data } = node;
+  const isFrame = data.kind === 'frame';
+  const isThought = data.kind === 'thought';
+  const isFile = data.kind === 'file';
+  const isNote = data.kind === 'note';
+  const isLink = data.kind === 'link';
+  const isWorkItem = isWorkItemProjectionNode(node);
+  const isComposedView = data.canvasResearchView !== undefined;
+  const savedComposed = isComposedView ? savedCanvasView(data.canvasResearchView) : null;
+  const composedReceipt = savedComposed?.declarations.at(-1) ?? null;
+  const composedOrderedCount = savedComposed && composedReceipt ? canvasViewOrder(savedComposed, composedReceipt).length : 0;
+  const isFreeThought = isThought && !isWorkItem && !isComposedView;
+  const isPhytoryRegionFrame = isFrame && Boolean(data.phytoryRegion || data.phytoryRegionId);
+  const isFreeFrame = isFrame && !isPhytoryRegionFrame;
+  const isAliasableNode = !isWorkItem && !isFrame && (isFile || isLink || isNote || isComposedView);
+
+  const sessionId = resolveNodeSessionId(data);
+  const hasSessionId = typeof sessionId === 'string' && sessionId.length > 0;
+  const hasDshSessionId = typeof data.dshSessionId === 'string' && data.dshSessionId.length > 0;
+  const isDshActive = data.dshTurnState === 'running' || data.dshTurnState === 'waiting';
+  const isDshError = data.dshTurnState === 'error' && Boolean(data.dshTurnError);
+
+  const isExcerptCard = hasResearchExcerpt(data.researchExcerpt);
+  const isChartExcerpt = isAnswerChartExcerpt(data.researchExcerpt);
+  const isStickyNote = isNote && !isExcerptCard;
+  const chartCount = Array.isArray(data.analysisCharts) ? data.analysisCharts.length : 0;
+  const hasCharts = chartCount > 0;
+
+  const hasWritableProject = context.projectId === undefined ? true : Boolean(context.projectId);
+  const workspaceBound = Boolean(context.workspaceId);
+
+  const composedViewProjectMatch = savedComposed !== null && (
+    savedComposed.mode === 'static'
+    || context.projectId === undefined
+    || context.projectId === savedComposed.projectId
+  );
+
+  const canBranchSourceEligible = Boolean(
+    data.response
+    || data.canvasExecution
+    || data.canvasAnswer
+    || data.record
+    || isDshActive
+    || isNote
+    || isFile
+    || isLink,
+  );
+
+  const sourceTarget = context.sourceTarget;
+  const folder = isFile && isFolderNode(node, sourceTarget);
+  const degradationCode = sourceTarget?.degradationCode ?? null;
+  const sourceOrigin = sourceTarget?.sourceOrigin ?? data.sourceOrigin;
+  const hasWorkspacePath = sourceTarget?.hasWorkspacePath ?? Boolean(data.workspacePath);
+  const handleId = sourceTarget?.handleId;
+
+  const hasWorkItemRecord = Boolean(data.workItemProjection?.item);
+  const workItemKind = data.workItemProjection?.item.kind;
+
+  const canEditComposedView = canMutateNode && composedViewProjectMatch;
+
+  return {
+    canvasReadOnly,
+    isArchived,
+    canMutateNode,
+
+    // Read-only inspection & navigation
+    canOpenDetails: !isComposedView,
+    canOpenComposedViewDrawer: isComposedView,
+    canOpenSession: hasSessionId,
+    canFocus: true,
+    canCopyContent: true,
+    canOpenSourceReader: isFile,
+    canOpenFullscreen: !isFile && !isFrame,
+    canLocateLinkedChartViewer: hasCharts && !isChartExcerpt && Boolean(context.hasLinkedChartViewer),
+
+    // Archive lifecycle & deletion
+    canToggleArchive: !canvasReadOnly,
+    canDelete: !canvasReadOnly,
+
+    // Graph / Thought / Composed View / Card mutations
+    canToggleCollapse: canMutateNode && !isFrame,
+    canDuplicate: canMutateNode,
+    canResize: canMutateNode,
+    canBranchFollowUp: canMutateNode && !isFrame && !isComposedView && canBranchSourceEligible,
+    canComparativeReplay: canMutateNode && isFreeThought && isCompletedThoughtNode(node),
+    canRerunFromPremiseDrift: canMutateNode && isFreeThought,
+    canToggleRejectedExploration: canMutateNode && isFreeThought,
+    canPromoteToWorkItem: canMutateNode && !isFrame && !isWorkItem,
+    canOverrideExecutionChannel: canMutateNode && (isThought || isNote || Boolean(data.questionDraft)),
+    canEditComposedView,
+    canReorderComposedViewBlocks: canEditComposedView && composedOrderedCount > 1,
+    canRunThoughtTools: canMutateNode && isFreeThought,
+    canTriggerSessionToSpec: canMutateNode && isFreeThought && Boolean(
+      data.dshTurnState === 'completed'
+      || Boolean(data.response)
+      || Boolean(data.domainDocReceipts?.length),
+    ),
+    canExtractCharts: canMutateNode && hasCharts && !isChartExcerpt,
+    canPopoutSingleChart: canMutateNode && isChartExcerpt && chartCount > 1,
+    canSyncDshTurn: canMutateNode && hasDshSessionId && (isDshActive || isDshError),
+    canCancelDshTurn: canMutateNode && hasDshSessionId && isDshActive,
+    canEditStickyNote: canMutateNode && isStickyNote,
+
+    // Dual-layer semantic titling & display aliases (ADR-0013)
+    canEditThoughtTitle: canMutateNode && isFreeThought,
+    canRegenerateNodeTitle: canMutateNode && isFreeThought,
+    canUnlockNodeTitle: canMutateNode && isFreeThought && data.titleLocked === true,
+    canEditDisplayAlias: canMutateNode && isAliasableNode,
+    canEditFrameTitle: canMutateNode && isFreeFrame,
+    canSuggestFrameTitle: canMutateNode && isFreeFrame,
+
+    // Work-Item mutations & host triggers
+    canEditWorkItem: canMutateNode && hasWorkItemRecord,
+    canConvertTriageToDiagnostic: canMutateNode && hasWorkItemRecord && workItemKind === 'triage',
+    canOpenWorkItemWizard: canMutateNode && hasWorkItemRecord,
+
+    // Reference Source mutations & host triggers
+    canEditWorkspacePath: canMutateNode && isFile,
+    canRelocateSourcePath: canMutateNode && isFile && (
+      data.workspacePathStatus === 'missing' || degradationCode === 'missing'
+    ),
+    canReplaceSourceCopy: canMutateNode && isFile && !folder && hasWritableProject && sourceOrigin !== 'workspace-ref',
+    canCreateSourceExcerpt: canMutateNode && isFile && hasWritableProject,
+    canDetachFolderEntry: canMutateNode && isFile && folder && hasWritableProject,
+    canOpenSourceWithSystemApp: canMutateNode && isFile && degradationCode !== 'missing' && Boolean(
+      (workspaceBound && hasWorkspacePath) || handleId,
+    ),
+    canRefreshSourceMetadata: canMutateNode && isFile,
+    canPersistReaderMemory: canMutateNode && isFile,
+  };
+}

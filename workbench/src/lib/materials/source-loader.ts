@@ -1,14 +1,8 @@
 import type { UseStore } from 'idb-keyval';
 import { useWorkbench } from '../../store.ts';
-import {
-  classifyImportedFile,
-  parseDelimitedProfile,
-  type CanvasMaterialPreview,
-} from '../canvas-material-import.ts';
 import { inheritedCanvasWorkspace } from '../canvas-workspace-selection.ts';
 import {
-  importExternalFile,
-  readWorkspaceBytes,
+  defaultMaterialsHost,
   type WorkspaceBytesReadResult,
 } from '../host-bridge.ts';
 import {
@@ -18,38 +12,37 @@ import {
   retrieveOriginalFile,
   storeMaterialBatch,
 } from '../local-material-storage.ts';
-import { decodeGraph, type WorkbenchNode } from '../model.ts';
+import type { WorkbenchNode } from '../model.ts';
 import { openPhytoryWorkspaceFile } from '../phytory-work-client.ts';
-import { readResearchFileReference } from '../research-file.ts';
-import { readLocalPdfReference } from '../research-pdf.ts';
+import type { MaterialsHost } from './host.ts';
+import {
+  buildReferenceSourceNode,
+  prepareReplacedImportedCopyNode,
+  readReferenceSourceMetadata,
+  resolveReferenceCardPosition,
+} from './reference-lifecycle.ts';
 import { defaultMaterialRegistry } from './registry.ts';
 import {
   classifyTableError,
   detectTableHeaderDrift,
-  isLegacyXlsFile,
-  isXlsxFile,
-  MAX_TABLE_SAMPLE_BYTES,
-  mergeStaleColumnNotices,
   type TableHeaderDriftResult,
 } from './plugins/table.ts';
 import {
   decodeTextBytes,
-  isProbablyBinaryBytes,
   type DecodedTextResult,
   type DetectedTextEncoding,
 } from './text-encoding.ts';
 import type {
   MaterialEntry,
+  MaterialKind,
   MaterialSourceOrigin,
   TableColumnSelection,
   TableSheetProfile,
 } from './types.ts';
-import { resolveNodeWorkspacePath } from './workspace-match.ts';
 import {
   getBoundWorkspaceRootPath,
   sha256Hex,
 } from './workspace-reference.ts';
-import { parseXlsxSummary } from './xlsx-parser.ts';
 
 export type SourceLoadErrorCode =
   | 'missing'
@@ -75,8 +68,8 @@ export interface SourceLoadOptions {
   length?: number;
   /** Optional IndexedDB store override (primarily for tests). */
   idbStore?: UseStore;
-  /** Optional host workspace byte reader override (primarily for tests). */
-  readWorkspaceBytesFn?: typeof readWorkspaceBytes;
+  /** Optional MaterialsHost override (defaults to defaultMaterialsHost). */
+  host?: MaterialsHost;
 }
 
 export interface LoadedSourceBytes {
@@ -122,41 +115,17 @@ export interface SourceTargetDescriptor {
 }
 
 export function resolveSourceTargetDescriptor(target: SourceLoadTarget): SourceTargetDescriptor {
-  const { node, entry } = target;
-  const pdf = readLocalPdfReference(node.data.researchFile);
-  const rf = readResearchFileReference(node.data.researchFile);
-  const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;
-  const isFolder = !entry && (
-    preview?.kind === 'folder'
-    || (node.data.researchFile as { kind?: unknown } | undefined)?.kind === 'local-folder'
-    || Array.isArray(node.data.entries)
-  );
-  const name = entry?.name
-    ?? preview?.title
-    ?? pdf?.name
-    ?? rf?.name
-    ?? node.data.attachmentNames[0]
-    ?? node.data.question.split('\n')[0]
-    ?? '未命名引用资料';
-  const mimeType = entry?.mimeType ?? rf?.mimeType ?? preview?.mimeType ?? (pdf ? 'application/pdf' : undefined);
-  const size = entry?.size ?? pdf?.size ?? rf?.size ?? preview?.size;
-  const handleId = entry ? entry.handleId : (pdf?.handleId ?? rf?.handleId);
-  const hasWorkspacePath = typeof node.data.workspacePath === 'string' && node.data.workspacePath.trim().length > 0;
-  const { resolvedPath } = resolveNodeWorkspacePath(node, name, entry);
-  const sourceOrigin: MaterialSourceOrigin = node.data.sourceOrigin
-    ?? (hasWorkspacePath && !handleId ? 'workspace-ref' : hasWorkspacePath ? 'imported-copy' : 'local-preview');
-  const fileVersion = entry?.fileVersion ?? node.data.fileVersion ?? preview?.fileVersion;
-
+  const meta = readReferenceSourceMetadata(target.node, target.entry);
   return {
-    name,
-    ...(mimeType ? { mimeType } : {}),
-    ...(typeof size === 'number' ? { size } : {}),
-    resolvedPath,
-    hasWorkspacePath,
-    sourceOrigin,
-    ...(handleId ? { handleId } : {}),
-    isFolder,
-    ...(fileVersion ? { fileVersion } : {}),
+    name: meta.title,
+    ...(meta.mimeType ? { mimeType: meta.mimeType } : {}),
+    ...(typeof meta.size === 'number' ? { size: meta.size } : {}),
+    resolvedPath: meta.resolvedPath,
+    hasWorkspacePath: meta.hasWorkspacePath,
+    sourceOrigin: meta.sourceOrigin,
+    ...(meta.handleId ? { handleId: meta.handleId } : {}),
+    isFolder: meta.isFolder,
+    ...(meta.fileVersion ? { fileVersion: meta.fileVersion } : {}),
   };
 }
 
@@ -283,7 +252,7 @@ export async function loadSourceBytes(
   const workspaceId = typeof target.workspaceId === 'string' && target.workspaceId.trim()
     ? target.workspaceId.trim()
     : null;
-  const reader = options.readWorkspaceBytesFn ?? readWorkspaceBytes;
+  const host = options.host ?? defaultMaterialsHost;
 
   const shouldTryWorkspace = desc.hasWorkspacePath && (
     desc.sourceOrigin === 'workspace-ref'
@@ -307,7 +276,7 @@ export async function loadSourceBytes(
       return loadFromIndexedDb(desc, options);
     }
 
-    const res = await reader({
+    const res = await host.readWorkspaceBytes({
       workspaceId,
       path: desc.resolvedPath,
       ...(typeof options.offset === 'number' ? { offset: options.offset } : {}),
@@ -391,7 +360,8 @@ export async function loadAndAnalyzeTableSource(
 ): Promise<TableSourceLoadResult> {
   const desc = resolveSourceTargetDescriptor(target);
   const mime = desc.mimeType ?? '';
-  if (isLegacyXlsFile(desc.name, mime)) {
+  const initialPlugin = defaultMaterialRegistry.resolve({ name: desc.name, mimeType: mime });
+  if (initialPlugin.detectLegacyFormat?.({ name: desc.name, mimeType: mime }) === 'xls') {
     return {
       ok: false,
       legacyFormat: 'xls',
@@ -400,11 +370,18 @@ export async function loadAndAnalyzeTableSource(
     };
   }
 
-  const isWorkbook = isXlsxFile(desc.name, mime);
+  const initialKind = defaultMaterialRegistry.classify({ name: desc.name, mimeType: mime });
+  const isWorkbookInitial = initialKind === 'excel';
+  const initialSpec = initialPlugin.getSkeletonReadSpec?.({
+    name: desc.name,
+    mimeType: mime,
+    kindHint: initialKind,
+  });
+  const csvMaxBytes = options.maxCsvBytes ?? initialSpec?.maxBytes;
   const loaded = await loadSourceBytes(target, {
     ...(options.idbStore ? { idbStore: options.idbStore } : {}),
-    ...(options.readWorkspaceBytesFn ? { readWorkspaceBytesFn: options.readWorkspaceBytesFn } : {}),
-    ...(isWorkbook ? {} : { length: options.maxCsvBytes ?? MAX_TABLE_SAMPLE_BYTES }),
+    ...(options.host ? { host: options.host } : {}),
+    ...(isWorkbookInitial ? {} : typeof csvMaxBytes === 'number' && csvMaxBytes > 0 ? { length: csvMaxBytes } : {}),
   });
 
   if (!loaded.ok) {
@@ -415,7 +392,9 @@ export async function loadAndAnalyzeTableSource(
     };
   }
 
-  if (isLegacyXlsFile(loaded.name, loaded.mimeType ?? mime)) {
+  const loadedMime = loaded.mimeType ?? mime;
+  const plugin = defaultMaterialRegistry.resolve({ name: loaded.name, mimeType: loadedMime });
+  if (plugin.detectLegacyFormat?.({ name: loaded.name, mimeType: loadedMime }) === 'xls') {
     return {
       ok: false,
       legacyFormat: 'xls',
@@ -424,70 +403,58 @@ export async function loadAndAnalyzeTableSource(
     };
   }
 
-  if (isWorkbook) {
-    if (loaded.truncated) {
-      return {
-        ok: false,
-        errorCode: 'oversized',
-        message: '表格文件体积超出在线预览上限，请使用系统默认应用打开。',
-      };
-    }
-    try {
-      const copy = new Uint8Array(loaded.bytes.byteLength);
-      copy.set(loaded.bytes);
-      const parsed = await parseXlsxSummary(copy.buffer);
-      const drift = detectTableHeaderDrift({
-        previousSheets: options.previousSheets ?? [],
-        nextSheets: parsed.sheets,
-        columnSelections: options.columnSelections,
-        legacySelectedColumns: options.legacySelectedColumns,
-      });
-      return {
-        ok: true,
-        isWorkbook: true,
-        profile: parsed.profile,
-        sheets: parsed.sheets,
-        fileVersion: loaded.fileVersion,
-        drift,
-      };
-    } catch (caught) {
-      const msg = caught instanceof Error && caught.message
-        ? caught.message
-        : '未能解析这份表格，请检查文件格式或密码。';
-      return {
-        ok: false,
-        errorCode: classifyTableError(msg),
-        message: msg,
-      };
-    }
+  const isWorkbook = defaultMaterialRegistry.classify({ name: loaded.name, mimeType: loadedMime }) === 'excel';
+  if (isWorkbook && loaded.truncated) {
+    return {
+      ok: false,
+      errorCode: 'oversized',
+      message: '表格文件体积超出在线预览上限，请使用系统默认应用打开。',
+    };
   }
 
-  const decoded = decodeTextBytes(loaded.bytes, { sourceTruncated: loaded.truncated });
-  if (isProbablyBinaryBytes(loaded.bytes, decoded)) {
+  const summary = await plugin.extractSummary(
+    {
+      bytes: loaded.bytes,
+      fileName: loaded.name,
+      ...(loadedMime ? { mimeType: loadedMime } : {}),
+      size: loaded.size,
+      truncated: loaded.truncated,
+    },
+    isWorkbook ? undefined : { maxPreviewBytes: csvMaxBytes },
+  );
+
+  if (summary.parseError) {
+    return {
+      ok: false,
+      errorCode: isWorkbook ? classifyTableError(summary.parseError) : 'corrupted',
+      message: summary.parseError,
+    };
+  }
+
+  if (!summary.profile) {
     return {
       ok: false,
       errorCode: 'corrupted',
-      message: '文件内容包含二进制字节，无法作为分隔符表格安全解析，请使用系统默认应用打开。',
+      message: '未能解析这份表格，请检查文件格式或密码。',
     };
   }
-  const profile = parseDelimitedProfile(decoded.text, loaded.name, {
-    sourceTruncated: decoded.truncated,
-    totalBytes: loaded.size,
-    bytesDecoded: decoded.bytesDecoded,
-  });
-  const nextSheets = [profile];
+
+  const nextSheets = Array.isArray(summary.sheets) && summary.sheets.length > 0
+    ? summary.sheets
+    : [summary.profile];
   const drift = detectTableHeaderDrift({
     previousSheets: options.previousSheets ?? [],
     nextSheets,
     columnSelections: options.columnSelections,
     legacySelectedColumns: options.legacySelectedColumns,
   });
+
   return {
     ok: true,
-    isWorkbook: false,
-    profile,
+    isWorkbook,
+    profile: summary.profile,
     sheets: nextSheets,
-    ...(!decoded.isUtf8 ? { encoding: decoded.encoding } : {}),
+    ...(summary.encoding ? { encoding: summary.encoding } : {}),
     fileVersion: loaded.fileVersion,
     drift,
   };
@@ -525,7 +492,7 @@ export async function loadSourceTextSlice(
  */
 export async function openSourceWithSystemApp(
   target: SourceLoadTarget,
-  options: { workspaceRoot?: string; idbStore?: UseStore } = {},
+  options: { workspaceRoot?: string; idbStore?: UseStore; host?: MaterialsHost } = {},
 ): Promise<{ ok: boolean; error?: string; via?: 'desktop' | 'host' | 'download' }> {
   const desc = resolveSourceTargetDescriptor(target);
   const workspaceId = typeof target.workspaceId === 'string' && target.workspaceId.trim()
@@ -534,9 +501,10 @@ export async function openSourceWithSystemApp(
 
   if (workspaceId && desc.hasWorkspacePath) {
     try {
-      const root = options.workspaceRoot ?? getBoundWorkspaceRootPath(workspaceId);
+      const root = options.workspaceRoot ?? getBoundWorkspaceRootPath(workspaceId, options.host);
       const res = await openPhytoryWorkspaceFile(workspaceId, desc.resolvedPath, {
         ...(root ? { workspaceRoot: root } : {}),
+        ...(options.host ? { host: options.host } : {}),
       });
       if (res.ok && res.opened) {
         return { ok: true, via: res.via === 'desktop' ? 'desktop' : 'host' };
@@ -559,36 +527,6 @@ export async function openSourceWithSystemApp(
   return { ok: false, error: '当前引用资料没有可打开的本地路径或副本。' };
 }
 
-function resolveAdjacentDetachedPosition(
-  folderNode: WorkbenchNode,
-  occupied: readonly WorkbenchNode[],
-): { x: number; y: number } {
-  const cardW = 360;
-  const cardH = 220;
-  const gap = 36;
-  const startX = Math.round(folderNode.position.x + (folderNode.width ?? 408) + gap);
-  const startY = Math.round(folderNode.position.y);
-
-  const overlaps = (x: number, y: number) => occupied.some(existing => {
-    if (existing.data.archived) return false;
-    const ew = existing.width ?? 360;
-    const eh = existing.height ?? 220;
-    return x < existing.position.x + ew + 16
-      && x + cardW + 16 > existing.position.x
-      && y < existing.position.y + eh + 16
-      && y + cardH + 16 > existing.position.y;
-  });
-
-  for (let row = 0; row < 8; row += 1) {
-    for (let col = 0; col < 3; col += 1) {
-      const cx = startX + col * (cardW + 24);
-      const cy = startY + row * (cardH + 24);
-      if (!overlaps(cx, cy)) return { x: cx, y: cy };
-    }
-  }
-  return { x: startX, y: startY };
-}
-
 /**
  * Promote a child file inside a folder Reference Source card into its own independent
  * Reference Source card on the canvas ("拆出为独立引用资料卡"), preserving source origin & zero body text.
@@ -609,87 +547,58 @@ export function detachFolderEntryToCard(
     throw new Error('来源文件夹引用资料已不存在');
   }
 
-  const entries = Array.isArray(folderNode.data.entries) ? (folderNode.data.entries as MaterialEntry[]) : [];
-  const entry = entries.find(item => item.id === entryId);
+  const folderMeta = readReferenceSourceMetadata(folderNode);
+  const entry = folderMeta.entries.find(item => item.id === entryId);
   if (!entry) {
     throw new Error('未找到对应的子文件条目');
   }
 
-  const hasFolderWorkspacePath = typeof folderNode.data.workspacePath === 'string' && folderNode.data.workspacePath.trim().length > 0;
-  const resolved = resolveNodeWorkspacePath(folderNode, entry.path, entry);
-  const childWorkspacePath = hasFolderWorkspacePath ? resolved.resolvedPath : undefined;
-  const sourceOrigin: MaterialSourceOrigin = folderNode.data.sourceOrigin
-    ?? (childWorkspacePath && !entry.handleId ? 'workspace-ref' : childWorkspacePath ? 'imported-copy' : 'local-preview');
-  const classified = entry.kind || classifyImportedFile(entry.name, entry.mimeType ?? '');
-  const id = classified === 'pdf' ? `pdf-${crypto.randomUUID()}` : `file-${crypto.randomUUID()}`;
-  const pos = resolveAdjacentDetachedPosition(folderNode, state.nodes);
+  const entryMeta = readReferenceSourceMetadata(folderNode, entry);
+  const childWorkspacePath = entryMeta.hasWorkspacePath ? entryMeta.resolvedPath : undefined;
+  const pos = resolveReferenceCardPosition({
+    mode: 'adjacent-right',
+    anchor: folderNode,
+    occupied: state.nodes,
+  });
 
-  const researchFile: Record<string, unknown> = {
-    version: 1,
-    kind: classified === 'pdf' ? 'local-pdf' : 'local-file',
+  const newNode = buildReferenceSourceNode({
+    position: pos,
     name: entry.name,
-    mode: sourceOrigin === 'workspace-ref' ? 'reference' : 'copy',
+    kind: entryMeta.kind,
+    sourceOrigin: entryMeta.sourceOrigin,
+    ...(childWorkspacePath ? { workspacePath: childWorkspacePath } : {}),
+    workspacePathStatus: childWorkspacePath ? (folderNode.data.workspacePathStatus ?? 'matched') : 'unmatched',
+    ...(childWorkspacePath ? { workspacePathCandidates: [childWorkspacePath] } : {}),
     ...(entry.handleId ? { handleId: entry.handleId } : {}),
     ...(entry.mimeType ? { mimeType: entry.mimeType } : {}),
     size: entry.size,
-    ...(classified === 'pdf' ? {} : { selectedColumns: [] }),
-  };
-
-  const preview: CanvasMaterialPreview | undefined = classified === 'pdf'
-    ? undefined
-    : {
-        kind: classified,
-        title: entry.name,
-        size: entry.size,
-        ...(entry.mimeType ? { mimeType: entry.mimeType } : {}),
-        ...(entry.fileVersion ? { fileVersion: entry.fileVersion } : {}),
-        ...(entry.encoding ? { encoding: entry.encoding } : {}),
-        ...(entry.companionCachePath ? { companionCachePath: entry.companionCachePath } : {}),
-        ...(entry.outline ? { outline: entry.outline } : {}),
-        ...(typeof entry.lineCount === 'number' ? { lineCount: entry.lineCount } : {}),
-        ...(typeof entry.pageCount === 'number' ? { pageCount: entry.pageCount } : {}),
-        ...(typeof entry.slideCount === 'number' ? { slideCount: entry.slideCount } : {}),
-        ...(entry.profile ? { profile: { ...entry.profile, rows: entry.profile.rows.slice(0, 5) } } : {}),
-        ...(Array.isArray(entry.sheets)
-          ? { sheets: entry.sheets.map(s => ({ ...s, rows: s.rows.slice(0, 5) })) }
-          : {}),
-        ...(entry.legacyFormat ? { legacyFormat: entry.legacyFormat } : {}),
-        ...(entry.parseError ? { parseError: entry.parseError } : {}),
-        ...(entry.model3d ? { model3d: entry.model3d } : {}),
-        ...(entry.database ? { database: entry.database } : {}),
-      };
-
-  const newNode = decodeGraph({
-    nodes: [{
-      id,
-      position: pos,
-      width: classified === 'pdf' || classified === 'table' || classified === 'excel' ? 408 : 360,
-      data: {
-        kind: 'file',
-        question: entry.name,
-        attachments: [{ name: entry.name }],
-        sourceOrigin,
-        ...(childWorkspacePath ? { workspacePath: childWorkspacePath } : {}),
-        workspacePathStatus: childWorkspacePath ? (folderNode.data.workspacePathStatus ?? 'matched') : 'unmatched',
-        ...(childWorkspacePath ? { workspacePathCandidates: [childWorkspacePath] } : {}),
-        ...(entry.fileVersion ? { fileVersion: entry.fileVersion } : {}),
-        ...(entry.encoding ? { encoding: entry.encoding } : {}),
-        ...(entry.companionCachePath ? { companionCachePath: entry.companionCachePath } : {}),
-        ...(entry.outline ? { outline: entry.outline } : {}),
-        ...(typeof entry.lineCount === 'number' ? { lineCount: entry.lineCount } : {}),
-        ...(typeof entry.pageCount === 'number' ? { pageCount: entry.pageCount } : {}),
-        ...(typeof entry.slideCount === 'number' ? { slideCount: entry.slideCount } : {}),
-        ...(entry.columnSelections ? { columnSelections: entry.columnSelections } : {}),
-        ...(entry.dbSelections ? { dbSelections: entry.dbSelections } : {}),
-        researchFile,
-        ...(preview ? { materialPreview: preview } : {}),
-      },
-    }],
-  })?.nodes[0];
-
-  if (!newNode) {
-    throw new Error('创建独立引用资料卡失败');
-  }
+    ...(entry.fileVersion ? { fileVersion: entry.fileVersion } : {}),
+    ...(entry.legacyFormat ? { legacyFormat: entry.legacyFormat } : {}),
+    ...(entry.columnSelections ? { columnSelections: entry.columnSelections } : {}),
+    ...(entry.dbSelections ? { dbSelections: entry.dbSelections } : {}),
+    legacyMode: entryMeta.sourceOrigin === 'workspace-ref' ? 'reference' : 'copy',
+    skeleton: {
+      kind: entryMeta.kind,
+      title: entry.name,
+      size: entry.size,
+      ...(entry.mimeType ? { mimeType: entry.mimeType } : {}),
+      ...(entry.fileVersion ? { fileVersion: entry.fileVersion } : {}),
+      ...(entry.encoding ? { encoding: entry.encoding } : {}),
+      ...(entry.companionCachePath ? { companionCachePath: entry.companionCachePath } : {}),
+      ...(entry.outline ? { outline: entry.outline } : {}),
+      ...(typeof entry.lineCount === 'number' ? { lineCount: entry.lineCount } : {}),
+      ...(typeof entry.pageCount === 'number' ? { pageCount: entry.pageCount } : {}),
+      ...(typeof entry.slideCount === 'number' ? { slideCount: entry.slideCount } : {}),
+      ...(typeof entry.wordCount === 'number' ? { wordCount: entry.wordCount } : {}),
+      ...(typeof entry.tableCount === 'number' ? { tableCount: entry.tableCount } : {}),
+      ...(entry.profile ? { profile: entry.profile } : {}),
+      ...(entry.sheets ? { sheets: entry.sheets } : {}),
+      ...(entry.legacyFormat ? { legacyFormat: entry.legacyFormat } : {}),
+      ...(entry.parseError ? { parseError: entry.parseError } : {}),
+      ...(entry.model3d ? { model3d: entry.model3d } : {}),
+      ...(entry.database ? { database: entry.database } : {}),
+    },
+  });
 
   state.record();
   useWorkbench.setState({
@@ -728,7 +637,7 @@ export async function replaceImportedCopySource(
   options: {
     workspaceId?: string | null;
     idbStore?: UseStore;
-    importFile?: typeof importExternalFile;
+    host?: MaterialsHost;
   } = {},
 ): Promise<ReplaceImportedCopyResult> {
   const before = useWorkbench.getState();
@@ -750,24 +659,21 @@ export async function replaceImportedCopySource(
   const [newHandleId] = await storeMaterialBatch([file], store);
 
   try {
+    const host = options.host ?? defaultMaterialsHost;
     const workspaceId = options.workspaceId !== undefined
       ? (options.workspaceId || undefined)
       : (before.phytoryWorkspaceId ?? inheritedCanvasWorkspace(projectId, [], before.nodes));
     const canHostImport = Boolean(
       workspaceId
-      && (
-        typeof options.importFile === 'function'
-        || (typeof window !== 'undefined' && typeof window.__dshThoughtDagHost?.researchMaterials?.importExternalFile === 'function')
-      ),
+      && (options.host || (typeof window !== 'undefined' && typeof document !== 'undefined')),
     );
-    const doImport = options.importFile ?? importExternalFile;
 
     let sourceOrigin: MaterialSourceOrigin = 'local-preview';
     let workspacePath: string | undefined;
     let resolvedSha = fileVersion;
 
     if (canHostImport && workspaceId) {
-      const impRes = await doImport({
+      const impRes = await host.importExternalFile({
         workspaceId,
         filename: file.name,
         bytes,
@@ -780,118 +686,46 @@ export async function replaceImportedCopySource(
       resolvedSha = impRes.sha256 ?? fileVersion;
     }
 
-    const kind = classifyImportedFile(file.name, file.type);
+    const kind = defaultMaterialRegistry.classify({ name: file.name, mimeType: file.type }) as Exclude<MaterialKind, 'folder'>;
     const plugin = defaultMaterialRegistry.resolve({
       name: file.name,
       mimeType: file.type,
       kindHint: kind,
     });
-    const summary = await plugin.extractSummary({ file }, {
+    const summary = await plugin.extractSummary({
+      bytes,
+      ...(plugin.kind === 'image' ? { file } : {}),
+      fileName: file.name,
+      ...(file.type ? { mimeType: file.type } : {}),
+      size: file.size,
+      truncated: false,
+    }, {
       ...(workspaceId ? { workspaceId } : {}),
       ...(workspacePath ? { sourcePath: workspacePath } : {}),
       fileVersion: resolvedSha,
+      host,
     });
 
     const current = useWorkbench.getState();
-    if (current.projectId !== projectId || current.readOnly || current.switchingProject
+    if (current.projectId !== projectId || current.readOnly || current.presentation || current.switchingProject
       || !current.nodes.some(item => item.id === nodeId && !item.data.archived)) {
       throw new Error('画布状态已变化，请重试替换文件');
     }
 
-    const prevPreview = existing.data.materialPreview as CanvasMaterialPreview | undefined;
-    const prevSheets = Array.isArray(prevPreview?.sheets) && prevPreview.sheets.length > 0
-      ? prevPreview.sheets
-      : (prevPreview?.profile ? [prevPreview.profile] : []);
-    const nextSheets = Array.isArray(summary.sheets) && summary.sheets.length > 0
-      ? summary.sheets
-      : (summary.profile ? [summary.profile] : []);
-    const prevRf = readResearchFileReference(existing.data.researchFile);
-    const isTableReplacement = (summary.kind === 'table' || summary.kind === 'excel') && nextSheets.length > 0;
-    const drift = isTableReplacement
-      ? detectTableHeaderDrift({
-          previousSheets: prevSheets,
-          nextSheets,
-          columnSelections: existing.data.columnSelections,
-          legacySelectedColumns: prevRf?.selectedColumns,
-        })
-      : null;
-    const nextColumnSelections = drift
-      ? (drift.drifted ? drift.cleanedSelections : existing.data.columnSelections)
-      : undefined;
-    const nextStaleColumns = drift?.drifted
-      ? mergeStaleColumnNotices(existing.data.staleColumns, drift.staleColumns)
-      : undefined;
-    const nextSelectedCols = drift?.cleanedLegacyColumns ?? prevRf?.selectedColumns ?? [];
-
-    const researchFile: Record<string, unknown> = kind === 'pdf'
-      ? {
-          version: 1,
-          kind: 'local-pdf',
-          handleId: newHandleId,
-          name: file.name,
-          size: file.size,
-          mode: 'copy',
-        }
-      : {
-          version: 1,
-          kind: 'local-file',
-          handleId: newHandleId,
-          name: file.name,
-          ...(file.type ? { mimeType: file.type } : {}),
-          size: file.size,
-          mode: 'copy',
-          selectedColumns: isTableReplacement ? nextSelectedCols : [],
-        };
-
-    const preview: CanvasMaterialPreview | undefined = kind === 'pdf'
-      ? undefined
-      : {
-          kind: summary.kind === 'folder' || summary.kind === 'pdf'
-            ? 'file'
-            : (summary.kind as Exclude<CanvasMaterialPreview['kind'], 'folder'>),
-          title: summary.title || file.name,
-          size: typeof summary.size === 'number' ? summary.size : file.size,
-          ...(summary.mimeType ? { mimeType: summary.mimeType } : file.type ? { mimeType: file.type } : {}),
-          fileVersion: resolvedSha,
-          ...(summary.encoding ? { encoding: summary.encoding } : {}),
-          ...(summary.companionCachePath ? { companionCachePath: summary.companionCachePath } : {}),
-          ...(summary.outline ? { outline: summary.outline } : {}),
-          ...(typeof summary.lineCount === 'number' ? { lineCount: summary.lineCount } : {}),
-          ...(typeof summary.pageCount === 'number' ? { pageCount: summary.pageCount } : {}),
-          ...(typeof summary.slideCount === 'number' ? { slideCount: summary.slideCount } : {}),
-          ...(typeof summary.wordCount === 'number' ? { wordCount: summary.wordCount } : {}),
-          ...(typeof summary.tableCount === 'number' ? { tableCount: summary.tableCount } : {}),
-          ...(summary.table ? { table: { ...summary.table, rows: summary.table.rows.slice(0, 5) } } : {}),
-          ...(summary.profile ? { profile: { ...summary.profile, rows: summary.profile.rows.slice(0, 5) } } : {}),
-          ...(Array.isArray(summary.sheets)
-            ? { sheets: summary.sheets.map(s => ({ ...s, rows: s.rows.slice(0, 5) })) }
-            : {}),
-          ...(summary.legacyFormat ? { legacyFormat: summary.legacyFormat } : {}),
-          ...(summary.parseError ? { parseError: summary.parseError } : {}),
-          ...(summary.model3d ? { model3d: summary.model3d } : {}),
-          ...(summary.database ? { database: summary.database } : {}),
-          ...(summary.imageDataUrl ? { imageDataUrl: summary.imageDataUrl } : {}),
-        };
-
-    current.updateNodeData(nodeId, {
-      question: file.name,
-      attachmentNames: [file.name],
+    const { patch } = prepareReplacedImportedCopyNode({
+      existing,
+      fileName: file.name,
+      fileType: file.type,
+      fileSize: file.size,
+      handleId: newHandleId,
       sourceOrigin,
       workspacePath,
-      workspacePathStatus: workspacePath ? 'matched' : 'unmatched',
-      workspacePathCandidates: workspacePath ? [workspacePath] : [],
       fileVersion: resolvedSha,
-      encoding: summary.encoding,
-      companionCachePath: summary.companionCachePath,
-      outline: summary.outline,
-      lineCount: summary.lineCount,
-      pageCount: summary.pageCount,
-      slideCount: summary.slideCount,
-      columnSelections: nextColumnSelections,
-      staleColumns: nextStaleColumns,
-      researchFile,
-      materialPreview: preview,
+      kind,
+      summary,
     });
+
+    current.updateNodeData(nodeId, patch);
 
     return {
       nodeId,

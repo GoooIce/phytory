@@ -1,11 +1,11 @@
-import { oneLineQuestionAnchor } from './execution-context.ts';
+import { buildCanvasContextTopology, deriveNodeDisplayTitle, type CanvasContextTopology } from './canvas-context-topology.ts';
 import {
-  isCompletedThoughtNode,
   isContentKind,
-  resolveEdgeContextPassMode,
   type WorkbenchEdge,
   type WorkbenchNode,
 } from './model.ts';
+import { resolveLatestReplayReplacement } from './canvas-drafts.ts';
+export { resolveLatestReplayReplacement };
 import { readSourceExcerptProvenance } from './research-excerpt.ts';
 
 export type PremiseDriftReasonCode =
@@ -46,25 +46,6 @@ function nonEmpty(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined;
 }
 
-export function derivePremiseSourceTitle(node: Pick<WorkbenchNode, 'id' | 'data'>): string {
-  if (node.data.kind === 'file') {
-    const preview = node.data.materialPreview as { title?: unknown } | undefined;
-    const previewTitle = nonEmpty(preview?.title);
-    if (previewTitle) return previewTitle;
-    const attachment = nonEmpty(node.data.attachmentNames?.[0]);
-    if (attachment) return attachment;
-    const pathName = nonEmpty(node.data.workspacePath)?.split('/').pop();
-    if (pathName && nonEmpty(node.data.question) === undefined) return pathName;
-  }
-  if (node.data.kind === 'link') {
-    const linkLabel = nonEmpty(node.data.linkTitle) ?? nonEmpty(node.data.linkUrl);
-    if (linkLabel) return linkLabel;
-  }
-  return oneLineQuestionAnchor(node.data.question, 80)
-    || oneLineQuestionAnchor(node.data.summary, 80)
-    || node.id;
-}
-
 function hasActiveStaleColumns(node: Pick<WorkbenchNode, 'data'>): boolean {
   if (Array.isArray(node.data.staleColumns)) {
     for (const item of node.data.staleColumns) {
@@ -97,59 +78,6 @@ function liveFileVersionForNode(
     if (entryVersion) return entryVersion;
   }
   return nonEmpty(fileNode.data.fileVersion);
-}
-
-/**
- * Resolve the latest completed, non-archived, non-rejected Comparative Replay descendant
- * for `upstreamId`, traversing `replayOf` chains safely without cycles.
- */
-export function resolveLatestReplayReplacement(
-  upstreamId: string,
-  nodes: readonly WorkbenchNode[],
-): string | undefined {
-  const byReplayOf = new Map<string, Array<{ node: WorkbenchNode; index: number }>>();
-  nodes.forEach((node, index) => {
-    const parentReplay = nonEmpty(node.data.replayOf);
-    if (!parentReplay || node.id === parentReplay) return;
-    const list = byReplayOf.get(parentReplay) ?? [];
-    list.push({ node, index });
-    byReplayOf.set(parentReplay, list);
-  });
-
-  const visited = new Set<string>([upstreamId]);
-  const queue: Array<{ id: string; depth: number }> = [{ id: upstreamId, depth: 0 }];
-  let best: { node: WorkbenchNode; depth: number; index: number } | null = null;
-
-  while (queue.length > 0) {
-    const current = queue.shift()!;
-    const children = byReplayOf.get(current.id) ?? [];
-    for (const child of children) {
-      const nextDepth = current.depth + 1;
-      if (
-        isCompletedThoughtNode(child.node)
-        && !child.node.data.archived
-        && !child.node.data.rejectedExploration
-      ) {
-        const candidateStamp = nonEmpty(child.node.data.modifiedAt) ?? nonEmpty(child.node.data.createdAt) ?? '';
-        const bestStamp = best
-          ? (nonEmpty(best.node.data.modifiedAt) ?? nonEmpty(best.node.data.createdAt) ?? '')
-          : '';
-        const isBetter = !best
-          || nextDepth > best.depth
-          || (nextDepth === best.depth && candidateStamp > bestStamp)
-          || (nextDepth === best.depth && candidateStamp === bestStamp && child.index > best.index);
-        if (isBetter) {
-          best = { node: child.node, depth: nextDepth, index: child.index };
-        }
-      }
-      if (!visited.has(child.node.id)) {
-        visited.add(child.node.id);
-        queue.push({ id: child.node.id, depth: nextDepth });
-      }
-    }
-  }
-
-  return best?.node.id;
 }
 
 function isDriftEligibleThoughtNode(node: WorkbenchNode): boolean {
@@ -212,14 +140,12 @@ function collectFrozenFileVersions(
 
 function collectDirectUpstreamIds(
   node: WorkbenchNode,
-  nodes: readonly WorkbenchNode[],
-  edges: readonly WorkbenchEdge[],
+  topology: CanvasContextTopology,
 ): Set<string> {
   const upstream = new Set<string>();
 
-  for (const edge of edges) {
-    if (edge.target !== node.id) continue;
-    if (resolveEdgeContextPassMode(edge, nodes, edges) !== null) {
+  for (const edge of topology.getIncomingContextEdges(node.id)) {
+    if (topology.getEdgePassMode(edge) !== null) {
       upstream.add(edge.source);
     }
   }
@@ -269,8 +195,10 @@ function collectDirectUpstreamIds(
 export function computePremiseDriftMap(
   nodes: readonly WorkbenchNode[],
   edges: readonly WorkbenchEdge[],
+  topology?: CanvasContextTopology,
 ): Map<string, NodePremiseDriftReport> {
-  const byId = new Map(nodes.map(node => [node.id, node]));
+  const topo = topology ?? buildCanvasContextTopology(nodes, edges);
+  const byId = topo.nodeById;
   const replayReplacementCache = new Map<string, string | undefined>();
   const getReplayReplacement = (upstreamId: string): string | undefined => {
     if (!replayReplacementCache.has(upstreamId)) {
@@ -289,7 +217,7 @@ export function computePremiseDriftMap(
   };
 
   for (const edge of edges) {
-    if (resolveEdgeContextPassMode(edge, nodes, edges) !== null) {
+    if (topo.getEdgePassMode(edge) !== null) {
       addDownstream(edge.source, edge.target);
     }
   }
@@ -336,7 +264,7 @@ export function computePremiseDriftMap(
       continue;
     }
 
-    const directUpstreamIds = collectDirectUpstreamIds(node, nodes, edges);
+    const directUpstreamIds = collectDirectUpstreamIds(node, topo);
     const frozenVersions = collectFrozenFileVersions(node);
 
     // 1. Frozen fileVersion vs live fileVersion
@@ -347,7 +275,7 @@ export function computePremiseDriftMap(
       if (liveVersion && liveVersion !== frozen.expectedVersion) {
         const source: PremiseDriftSource = {
           sourceNodeId: fileNode.id,
-          sourceTitle: derivePremiseSourceTitle(fileNode),
+          sourceTitle: deriveNodeDisplayTitle(fileNode, { maxLength: 80 }),
           reasonCode: 'source-file-updated',
           reasonLabel: REASON_LABEL['source-file-updated'],
           hopDistance: 1,
@@ -364,7 +292,7 @@ export function computePremiseDriftMap(
     for (const upstreamId of directUpstreamIds) {
       const upstreamNode = byId.get(upstreamId);
       if (!upstreamNode || upstreamNode.data.kind === 'frame') continue;
-      const sourceTitle = derivePremiseSourceTitle(upstreamNode);
+      const sourceTitle = deriveNodeDisplayTitle(upstreamNode, { maxLength: 80 });
 
       if (upstreamNode.data.kind === 'file' && hasActiveStaleColumns(upstreamNode)) {
         const source: PremiseDriftSource = {
@@ -478,8 +406,9 @@ export function computeNodePremiseDrift(
   nodeId: string,
   nodes: readonly WorkbenchNode[],
   edges: readonly WorkbenchEdge[],
+  topology?: CanvasContextTopology,
 ): NodePremiseDriftReport {
-  return computePremiseDriftMap(nodes, edges).get(nodeId) ?? {
+  return computePremiseDriftMap(nodes, edges, topology).get(nodeId) ?? {
     nodeId,
     drifted: false,
     sources: [],

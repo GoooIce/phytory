@@ -12,7 +12,7 @@ import {
   findMountedWorkspacePathNode,
   pinWorkspaceMentionToCanvas,
 } from '../canvas-mention-autocomplete.ts';
-import { openBranchDraft } from '../canvas-branch-references.ts';
+import { openBranchDraft } from '../canvas-draft-store.ts';
 import { detectSlashQuery } from '../canvas-slash-skills.ts';
 import { compileExecutionContext } from '../execution-context.ts';
 import { emptyHistory } from '../history.ts';
@@ -21,6 +21,7 @@ import { submitInlineCanvasDraft } from '../research-canvas-send.ts';
 import { prepareResearchSubmission } from '../research-submission.ts';
 import { snapshotResearchMaterials } from '../research-material-snapshot.ts';
 import { loadTsxHarness } from '../test-tsx-ssr.ts';
+import { createInMemoryMaterialsHost } from './host.ts';
 import {
   inspectReferenceSourcesForSubmission,
   ReferenceSourceGateError,
@@ -217,13 +218,10 @@ test('Slice 1: prepareResearchSubmission fails closed on unbound local-preview, 
   );
 
   // 4. Live stat probe detects file deleted on disk right before dispatch and blocks submission
+  const missingHost = createInMemoryMaterialsHost({ workspaces: [{ workspaceId: 'ws-107' }] });
   await assert.rejects(
     prepareResearchSubmission('分析数据', graph.nodes, ['n-live-gone'], 'ws-107', undefined, {
-      statWorkspacePaths: async () => ({
-        ok: true,
-        workspaceId: 'ws-107',
-        items: [{ path: 'data/renamed-on-disk.csv', exists: false }],
-      }),
+      host: missingHost,
     }),
     (err: unknown) => {
       assert.ok(err instanceof ReferenceSourceGateError);
@@ -234,23 +232,13 @@ test('Slice 1: prepareResearchSubmission fails closed on unbound local-preview, 
   );
 
   // 5. Bound workspace auto-flushes pending local-preview imported copy to .phytory/runtime/imports/ and succeeds
+  const flushHost = createInMemoryMaterialsHost({ workspaces: [{ workspaceId: 'ws-107' }] });
   const flushedRes = await prepareResearchSubmission('请总结', graph.nodes, ['n-local-preview'], 'ws-107', undefined, {
     projectId: 'p-107',
-    importFile: async ({ filename }) => ({
-      ok: true,
-      workspaceId: 'ws-107',
-      relativePath: `.phytory/runtime/imports/abc123-${filename}`,
-      filename,
-      sha256: 'a'.repeat(64),
-    }),
-    statWorkspacePaths: async (_ws, paths) => ({
-      ok: true,
-      workspaceId: 'ws-107',
-      items: paths.map(path => ({ path, exists: true, kind: 'file' as const })),
-    }),
+    host: flushHost,
   });
   assert.deepEqual(flushedRes.attachments, []);
-  assert.match(flushedRes.text, /@\.phytory\/runtime\/imports\/abc123-unbound-report\.pdf/);
+  assert.match(flushedRes.text, /@\.phytory\/runtime\/imports\/unbound-report-[a-f0-9]{12}\.pdf/);
   assert.equal(
     flushedRes.updatedNodes.find(n => n.id === 'n-local-preview')?.data.sourceOrigin,
     'imported-copy',
@@ -723,19 +711,23 @@ test('Slice 2: probeWorkspaceReferencePaths marks missing paths, restores matche
   useWorkbench.setState({ nodes: graph.nodes, edges: graph.edges, projectId: 'p-107', phytoryWorkspaceId: 'ws-107' });
 
   const probedPaths: string[] = [];
+  const baseHost = createInMemoryMaterialsHost({ workspaces: [{ workspaceId: 'ws-107' }] });
   const probeRes = await probeWorkspaceReferencePaths('p-107', 'ws-107', {
     includeHash: true,
-    statFn: async (_ws, paths) => {
-      probedPaths.push(...paths);
-      return {
-        ok: true,
-        workspaceId: 'ws-107',
-        items: [
-          { path: 'papers/paper.pdf', exists: true, kind: 'file', size: 512, sha256: 'sha-new-pdf' },
-          { path: 'docs/notes.md', exists: false },
-          { path: 'data/data.csv', exists: true, kind: 'file', size: 640, sha256: 'sha-csv-live' },
-        ],
-      };
+    host: {
+      ...baseHost,
+      statWorkspacePaths: async (_ws, paths) => {
+        probedPaths.push(...paths);
+        return {
+          ok: true,
+          workspaceId: 'ws-107',
+          items: [
+            { path: 'papers/paper.pdf', exists: true, kind: 'file', size: 512, sha256: 'sha-new-pdf' },
+            { path: 'docs/notes.md', exists: false },
+            { path: 'data/data.csv', exists: true, kind: 'file', size: 640, sha256: 'sha-csv-live' },
+          ],
+        };
+      },
     },
   });
 
@@ -753,22 +745,25 @@ test('Slice 2: probeWorkspaceReferencePaths marks missing paths, restores matche
   assert.equal(afterProbe.find(n => n.id === 'imp-unbound')?.data.workspacePathStatus, 'unmatched');
 
   // Relocate rejects traversal / empty / nonexistent target paths
-  const badTraversal = await relocateWorkspaceReferencePath('ws-gone', '../outside.md', 'ws-107');
+  const badTraversal = await relocateWorkspaceReferencePath('ws-gone', '../outside.md', 'ws-107', { host: baseHost });
   assert.equal(badTraversal.ok, false);
 
   const notFound = await relocateWorkspaceReferencePath('ws-gone', 'docs/missing-still.md', 'ws-107', {
-    statFn: async () => ({ ok: true, workspaceId: 'ws-107', items: [{ path: 'docs/missing-still.md', exists: false }] }),
+    host: baseHost,
   });
   assert.equal(notFound.ok, false);
   if (!notFound.ok) assert.match(notFound.error, /未找到/);
 
   // Relocate succeeds on valid existing path: restores matched, updates workspacePath, title & fileVersion
   const recovered = await relocateWorkspaceReferencePath('ws-gone', 'docs/notes-v2.md', 'ws-107', {
-    statFn: async () => ({
-      ok: true,
-      workspaceId: 'ws-107',
-      items: [{ path: 'docs/notes-v2.md', exists: true, kind: 'file', size: 1024, sha256: 'sha-notes-v2' }],
-    }),
+    host: {
+      ...baseHost,
+      statWorkspacePaths: async () => ({
+        ok: true,
+        workspaceId: 'ws-107',
+        items: [{ path: 'docs/notes-v2.md', exists: true, kind: 'file', size: 1024, sha256: 'sha-notes-v2' }],
+      }),
+    },
   });
   assert.equal(recovered.ok, true);
   if (recovered.ok) {
@@ -882,45 +877,39 @@ test('Slice 3: dual-source @ autocomplete engine detects triggers without collid
   assert.deepEqual(unmounted.map(m => m.path), ['data/my counts.csv', 'raw/exp-1']);
 
   // Pin to canvas zero-copy via mountWorkspaceReferences + deduplicate on second pin
-  const origWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
-  Object.defineProperty(globalThis, 'window', {
-    configurable: true,
-    value: {
-      __dshThoughtDagHost: {
-        researchMaterials: {
-          statWorkspacePaths: async (_ws: string, paths: string[]) => ({
-            ok: true,
-            workspaceId: 'ws-107',
-            items: paths.map(p => ({ path: p, exists: true, kind: 'file' as const, size: 200, sha256: 'sha-csv-pin' })),
-          }),
-        },
-      },
-    },
-  });
-  try {
-    const firstPin = await pinWorkspaceMentionToCanvas('p-107', 'ws-107', {
-      path: 'data/my counts.csv',
-      kind: 'file',
-    });
-    assert.equal(firstPin.status, 'mounted');
-    assert.ok(firstPin.nodeId);
-    const pinnedNode = useWorkbench.getState().nodes.find(n => n.id === firstPin.nodeId)!;
-    assert.equal(pinnedNode.data.sourceOrigin, 'workspace-ref');
-    assert.equal(pinnedNode.data.workspacePath, 'data/my counts.csv');
-    assert.equal(idbData.size, 0, 'zero-copy pin must never write to IndexedDB');
+  const pinHost = {
+    ...createInMemoryMaterialsHost({ workspaces: [{ workspaceId: 'ws-107' }] }),
+    statWorkspacePaths: async (_ws: string, paths: string[]) => ({
+      ok: true,
+      workspaceId: 'ws-107',
+      items: paths.map(p => ({ path: p, exists: true, kind: 'file' as const, size: 200, sha256: 'sha-csv-pin' })),
+    }),
+  };
+  const firstPin = await pinWorkspaceMentionToCanvas(
+    'p-107',
+    'ws-107',
+    { path: 'data/my counts.csv', kind: 'file' },
+    undefined,
+    { host: pinHost },
+  );
+  assert.equal(firstPin.status, 'mounted');
+  assert.ok(firstPin.nodeId);
+  const pinnedNode = useWorkbench.getState().nodes.find(n => n.id === firstPin.nodeId)!;
+  assert.equal(pinnedNode.data.sourceOrigin, 'workspace-ref');
+  assert.equal(pinnedNode.data.workspacePath, 'data/my counts.csv');
+  assert.equal(idbData.size, 0, 'zero-copy pin must never write to IndexedDB');
 
-    const countAfterPin = useWorkbench.getState().nodes.length;
-    const secondPin = await pinWorkspaceMentionToCanvas('p-107', 'ws-107', {
-      path: 'data/my counts.csv',
-      kind: 'file',
-    });
-    assert.equal(secondPin.status, 'already-mounted');
-    assert.equal(secondPin.nodeId, firstPin.nodeId);
-    assert.equal(useWorkbench.getState().nodes.length, countAfterPin, 'pinning an already mounted path must deduplicate');
-  } finally {
-    if (origWindow) Object.defineProperty(globalThis, 'window', origWindow);
-    else Reflect.deleteProperty(globalThis, 'window');
-  }
+  const countAfterPin = useWorkbench.getState().nodes.length;
+  const secondPin = await pinWorkspaceMentionToCanvas(
+    'p-107',
+    'ws-107',
+    { path: 'data/my counts.csv', kind: 'file' },
+    undefined,
+    { host: pinHost },
+  );
+  assert.equal(secondPin.status, 'already-mounted');
+  assert.equal(secondPin.nodeId, firstPin.nodeId);
+  assert.equal(useWorkbench.getState().nodes.length, countAfterPin, 'pinning an already mounted path must deduplicate');
 });
 
 test('Slice 3: submitInlineCanvasDraft blocks unbound local-preview and live-probed missing paths before creating any dsh session', async () => {
@@ -986,14 +975,11 @@ test('Slice 3: submitInlineCanvasDraft blocks unbound local-preview and live-pro
     // Live stat probe catches deleted workspace file right before dispatch and marks card 'missing'
     useWorkbench.setState({ phytoryWorkspaceId: 'ws-107' });
     const missingDraftId = openBranchDraft('src-live-gone', { initialGoal: '请总结 moved.md' });
+    const missingHost = createInMemoryMaterialsHost({ workspaces: [{ workspaceId: 'ws-107' }] });
     await assert.rejects(
       submitInlineCanvasDraft(missingDraftId, {
         text: '请总结 moved.md',
-        statWorkspacePaths: async () => ({
-          ok: true,
-          workspaceId: 'ws-107',
-          items: [{ path: 'docs/moved.md', exists: false }],
-        }),
+        host: missingHost,
       }),
       (err: unknown) => {
         assert.ok(err instanceof ReferenceSourceGateError);
@@ -1034,7 +1020,7 @@ test('Slice 3: SSR UI contracts render @ dual-source menu, inline pin chip, pre-
       import { ReactFlowProvider } from '@xyflow/react';
       import { useWorkbench } from '../../store.ts';
       import { decodeGraph } from '../model.ts';
-      import { openBranchDraft, openThoughtDraft, addBranchReference } from '../canvas-branch-references.ts';
+      import { openBranchDraft, openThoughtDraft, addBranchReference } from '../canvas-draft-store.ts';
       import { ResearchCanvasDraftInput } from '../../canvas/ResearchCanvasDraftInput.tsx';
       import { ContentNodeCard } from '../../canvas/nodes/ContentNodeCard.tsx';
       import { WorkspacePathRelocateDialog } from '../../canvas/WorkspacePathRelocateDialog.tsx';

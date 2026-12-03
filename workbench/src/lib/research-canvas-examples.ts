@@ -293,7 +293,7 @@ export function saveResearchCanvasQuestionText(nodeId: string, text: string): vo
   const state = writableCanvas();
   const node = state.nodes.find((item) => item.id === nodeId);
   const draft = node?.data.questionDraft;
-  if (!draft || node.data.canvasExecution || node.data.researchDelivery || researchCanvasExample(node)?.completed) {
+  if (!draft || node.data.archived || node.data.canvasExecution || node.data.researchDelivery || researchCanvasExample(node)?.completed) {
     throw new Error('这张草稿已提交，请创建新的追问');
   }
   if (text.length > 24000) throw new Error('追问不能超过 24000 字');
@@ -337,7 +337,7 @@ export async function convertExampleToLive(
     initialProjectId = initial.projectId;
     const node = initial.nodes.find((item) => item.id === nodeId);
     const example = researchCanvasExample(node);
-    if (!node?.data.questionDraft || !example || example.completed || node.data.canvasExecution || node.data.researchDelivery) {
+    if (!node?.data.questionDraft || node.data.archived || !example || example.completed || node.data.canvasExecution || node.data.researchDelivery) {
       return { ok: false, error: '请从未发送的示例草稿转为实测。' };
     }
   } catch (caught) {
@@ -369,7 +369,7 @@ export async function convertExampleToLive(
   const node = latest.nodes.find((item) => item.id === nodeId);
   const example = researchCanvasExample(node);
   const previous = node?.data.questionDraft;
-  if (!node || !previous || !example || example.completed || node.data.canvasExecution || node.data.researchDelivery) {
+  if (!node || node.data.archived || !previous || !example || example.completed || node.data.canvasExecution || node.data.researchDelivery) {
     return { ok: false, error: '草稿状态已变化，请重新检查后再转为实测。' };
   }
 
@@ -411,7 +411,7 @@ export function prepareResearchCanvasNativeQuestion(nodeId: string): void {
   const state = writableCanvas();
   const node = state.nodes.find((item) => item.id === nodeId);
   const example = researchCanvasExample(node);
-  if (!node?.data.questionDraft || !example || example.completed || node.data.canvasExecution || node.data.researchDelivery) {
+  if (!node?.data.questionDraft || node.data.archived || !example || example.completed || node.data.canvasExecution || node.data.researchDelivery) {
     throw new Error('请从未发送的草稿准备实际研究');
   }
   if (example.native) return;

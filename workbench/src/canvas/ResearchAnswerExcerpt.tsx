@@ -3,15 +3,23 @@ import { excerptAnswer } from '../lib/research-excerpt.ts';
 import { useWorkbench } from '../store.ts';
 
 /** Select from the original answer, not its shortened card projection. */
-export function ResearchAnswerExcerpt({ sourceNodeId, response }: { sourceNodeId: string; response: string }) {
-  const projectId = useWorkbench(state => state.source === 'project' && !state.readOnly ? state.projectId : null);
+export function ResearchAnswerExcerpt({ sourceNodeId, response, readOnly: readOnlyProp }: { sourceNodeId: string; response: string; readOnly?: boolean }) {
+  const blocked = useWorkbench(state => Boolean(
+    readOnlyProp
+    || state.readOnly
+    || state.presentation
+    || state.switchingProject
+    || state.nodes.find(n => n.id === sourceNodeId)?.data.archived,
+  ));
+  const projectId = useWorkbench(state => state.source === 'project' ? state.projectId : null);
   const focusNode = useWorkbench(state => state.focusNode);
   const input = useRef<HTMLTextAreaElement>(null);
   const [open, setOpen] = useState(false);
   const [savedId, setSavedId] = useState<string | null>(null);
   const [error, setError] = useState('');
-  if (!projectId || !response) return null;
+  if (blocked || !projectId || !response) return null;
   const save = () => {
+    if (blocked) return;
     const element = input.current;
     if (!element) return;
     try {

@@ -1,5 +1,6 @@
 import type { WorkbenchNode } from './model.ts';
-import './host-bridge.ts';
+import { defaultMaterialsHost, hasMaterialsHostBridge } from './host-bridge.ts';
+import type { HostWorkspacesState, HostWorkspaceSummary } from './materials/host.ts';
 import {
   WORKBENCH_STATE_PATHS,
   WORKBENCH_STATE_SCHEMA_VERSION,
@@ -159,17 +160,7 @@ export function resolveAvailableDefaultWorkspaceId(
   return { workspaceId: null, fellBack: false, clearedStale: true };
 }
 
-export interface HostWorkspaceSummary {
-  workspaceId: string;
-  title?: string;
-  path?: string;
-  sessionIds: string[];
-}
-
-export interface HostWorkspacesState {
-  phase: 'loading' | 'ready' | 'error' | 'unavailable';
-  items: HostWorkspaceSummary[];
-}
+export type { HostWorkspaceSummary, HostWorkspacesState };
 
 export interface HostResearchMaterialsReader {
   listWorkspaces?: () => HostWorkspaceSummary[];
@@ -394,10 +385,10 @@ export function resolveCanvasWorkspaceBinding(
     return { workspaceId: snapshot.convention.workspaceId, source: 'node', explicitlyUnbound: false };
   }
   const sessionId = source?.data.canvasAnswer?.sessionId ?? source?.data.importSessionId ?? owner?.data.canvasExecution?.sessionId;
-  if (sessionId && typeof window !== 'undefined') {
+  if (sessionId && hasMaterialsHostBridge()) {
     try {
-      const matches = window.__dshThoughtDagHost?.researchMaterials?.listWorkspaces().filter(item => item.sessionIds.includes(sessionId));
-      if (matches?.length === 1) {
+      const matches = defaultMaterialsHost.listWorkspaces().filter(item => item.sessionIds.includes(sessionId));
+      if (matches.length === 1) {
         return { workspaceId: matches[0].workspaceId, source: 'node', explicitlyUnbound: false };
       }
     } catch { /* no authoritative source mapping; try the explicit canvas choice */ }
@@ -413,16 +404,16 @@ export function resolveCanvasWorkspaceBinding(
   if (!fallbackDefault) {
     return { workspaceId: undefined, source: 'none', explicitlyUnbound: false };
   }
-  if (typeof window !== 'undefined') {
+  if (hasMaterialsHostBridge()) {
     try {
-      const state = window.__dshThoughtDagHost?.researchMaterials?.getWorkspacesState?.();
+      const state = defaultMaterialsHost.getWorkspacesState();
       if (state?.phase === 'ready') {
         const available = state.items.some(item => item.workspaceId === fallbackDefault);
         return available
           ? { workspaceId: fallbackDefault, source: 'default', explicitlyUnbound: false }
           : { workspaceId: undefined, source: 'none', explicitlyUnbound: false };
       }
-      const listed = window.__dshThoughtDagHost?.researchMaterials?.listWorkspaces?.();
+      const listed = defaultMaterialsHost.listWorkspaces();
       if (Array.isArray(listed)) {
         const available = listed.some(item => item.workspaceId === fallbackDefault);
         return available

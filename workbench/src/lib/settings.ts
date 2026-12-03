@@ -10,8 +10,15 @@ export const PRESENTATION_KEY = 'thoughtdag.workbench.presentation';
 export const TUTORIAL_KEY = 'thoughtdag.workbench.tutorialDone';
 export const PAPER_KEY = 'thoughtdag.workbench.paper';
 export const LOCALE_KEY = 'thoughtdag.workbench.locale';
+export const AUTO_TITLE_ENABLED_KEY = 'thoughtdag.workbench.autoTitleEnabled';
+export const AUTO_TITLE_MODEL_KEY = 'thoughtdag.workbench.autoTitleModel';
 
 export type WorkbenchLocale = 'zh' | 'en';
+
+export interface AutoTitleModelOverrideSpec {
+  provider: string;
+  model: string;
+}
 
 export interface AgentRoleChoice {
   id: string;
@@ -34,12 +41,16 @@ export interface WorkbenchSettings {
   tutorialDone: boolean;
   paper: 'plain' | 'grid';
   locale: WorkbenchLocale;
+  autoTitleEnabled: boolean;
+  autoTitleModel: string;
 }
 
 export const DEFAULT_AGENT_MODEL = 'harness/agent';
 export const DEFAULT_AGENT_PRESET = 'standard';
 export const DEFAULT_AGENT_REASONING_EFFORT = '';
 export const DEFAULT_EXECUTION_BUDGET: ExecutionBudget = { maxCalls: 8, deadlineMs: 120_000 };
+export const DEFAULT_AUTO_TITLE_ENABLED = true;
+export const DEFAULT_AUTO_TITLE_MODEL = '';
 
 /** Native chat only runs dsh harness models; anything else falls back. */
 export function normalizeAgentModel(model: string): string {
@@ -55,6 +66,58 @@ export function normalizeAgentModel(model: string): string {
     }
   }
   return DEFAULT_AGENT_MODEL;
+}
+
+/**
+ * Normalize optional lightweight auto-titling model override.
+ * Empty string (or host default sentinel) means follow host default model with lowest reasoning effort.
+ * Accepts `provider::model` (catalog id), `harness/agent/provider/model` (settings id), or `provider/model`.
+ */
+export function normalizeAutoTitleModel(model: string): string {
+  const trimmed = typeof model === 'string' ? model.trim() : '';
+  if (!trimmed || trimmed === DEFAULT_AGENT_MODEL) return DEFAULT_AUTO_TITLE_MODEL;
+  if (trimmed.includes('::')) {
+    const sep = trimmed.indexOf('::');
+    const provider = trimmed.slice(0, sep).trim();
+    const modelName = trimmed.slice(sep + 2).trim();
+    if (provider && modelName) {
+      return `harness/agent/${provider}/${modelName}`;
+    }
+    return DEFAULT_AUTO_TITLE_MODEL;
+  }
+  if (trimmed.startsWith('harness/agent/')) {
+    const rest = trimmed.slice('harness/agent/'.length);
+    const slash = rest.indexOf('/');
+    if (slash > 0 && slash < rest.length - 1) {
+      const provider = rest.slice(0, slash).trim();
+      const modelName = rest.slice(slash + 1).trim();
+      if (provider && modelName) {
+        return `harness/agent/${provider}/${modelName}`;
+      }
+    }
+    return DEFAULT_AUTO_TITLE_MODEL;
+  }
+  const slash = trimmed.indexOf('/');
+  if (!trimmed.startsWith('harness/') && slash > 0 && slash < trimmed.length - 1) {
+    const provider = trimmed.slice(0, slash).trim();
+    const modelName = trimmed.slice(slash + 1).trim();
+    if (provider && modelName) {
+      return `harness/agent/${provider}/${modelName}`;
+    }
+  }
+  return DEFAULT_AUTO_TITLE_MODEL;
+}
+
+/** Parse persisted `autoTitleModel` into `{ provider, model }` for host `/api/workbench/titles/*` `modelOverride`. */
+export function parseAutoTitleModelOverride(raw: string | undefined | null): AutoTitleModelOverrideSpec | null {
+  const normalized = normalizeAutoTitleModel(typeof raw === 'string' ? raw : '');
+  if (!normalized || !normalized.startsWith('harness/agent/')) return null;
+  const rest = normalized.slice('harness/agent/'.length);
+  const slash = rest.indexOf('/');
+  if (slash <= 0 || slash >= rest.length - 1) return null;
+  const provider = rest.slice(0, slash).trim();
+  const model = rest.slice(slash + 1).trim();
+  return provider && model ? { provider, model } : null;
 }
 
 function read(key: string): string | null {
@@ -91,6 +154,10 @@ export function loadExecutionBudget(): ExecutionBudget {
 }
 
 export function loadSettings(): WorkbenchSettings {
+  const rawAutoTitleEnabled = read(AUTO_TITLE_ENABLED_KEY);
+  const autoTitleEnabled = rawAutoTitleEnabled === null
+    ? DEFAULT_AUTO_TITLE_ENABLED
+    : rawAutoTitleEnabled !== 'off' && rawAutoTitleEnabled !== '0' && rawAutoTitleEnabled !== 'false';
   return {
     agentModel: read(AGENT_MODEL_KEY) ?? DEFAULT_AGENT_MODEL,
     agentPreset: read(AGENT_PRESET_KEY) ?? DEFAULT_AGENT_PRESET,
@@ -101,6 +168,8 @@ export function loadSettings(): WorkbenchSettings {
     tutorialDone: read(TUTORIAL_KEY) === '1',
     paper: read(PAPER_KEY) === 'grid' ? 'grid' : 'plain',
     locale: read(LOCALE_KEY) === 'en' ? 'en' : 'zh',
+    autoTitleEnabled,
+    autoTitleModel: normalizeAutoTitleModel(read(AUTO_TITLE_MODEL_KEY) ?? DEFAULT_AUTO_TITLE_MODEL),
   };
 }
 
@@ -147,4 +216,17 @@ export function savePaper(paper: 'plain' | 'grid'): void {
 
 export function saveLocale(locale: WorkbenchLocale): void {
   write(LOCALE_KEY, locale);
+}
+
+export function saveAutoTitleEnabled(enabled: boolean): void {
+  write(AUTO_TITLE_ENABLED_KEY, enabled ? 'on' : 'off');
+}
+
+export function saveAutoTitleModel(model: string): void {
+  const normalized = normalizeAutoTitleModel(model);
+  if (normalized === '') {
+    try { window.localStorage.removeItem(AUTO_TITLE_MODEL_KEY); } catch { /* ignore */ }
+  } else {
+    write(AUTO_TITLE_MODEL_KEY, normalized);
+  }
 }

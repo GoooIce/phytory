@@ -8,6 +8,7 @@ import {
   findChartViewerNode,
   findSingleChartExcerptNode,
 } from '../lib/figures/chart-node-projection.ts';
+import { resolveNodeActionCapabilities } from '../lib/node-action-policy.ts';
 import { useWorkbench } from '../store.ts';
 
 const MAX_COLLAPSED_ROWS = 4;
@@ -15,16 +16,22 @@ const MAX_COLLAPSED_ROWS = 4;
 export function AnalysisChartSummaryBar({
   nodeId,
   charts,
+  readOnly: readOnlyProp,
   onOpenDrawer,
   onOpenFullscreen,
 }: {
   nodeId: string;
   charts: readonly unknown[];
+  readOnly?: boolean;
   onOpenDrawer?: () => void;
   onOpenFullscreen?: () => void;
 }) {
   const nodes = useWorkbench(state => state.nodes);
-  const readOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const storeReadOnly = useWorkbench(state => state.readOnly);
+  const presentation = useWorkbench(state => state.presentation);
+  const switchingProject = useWorkbench(state => state.switchingProject);
+  const projectId = useWorkbench(state => (state.source === 'project' ? state.projectId : null));
+  const phytoryWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
   const focusNode = useWorkbench(state => state.focusNode);
   const select = useWorkbench(state => state.select);
   const notify = useWorkbench(state => state.notify);
@@ -33,15 +40,32 @@ export function AnalysisChartSummaryBar({
   if (!Array.isArray(charts) || charts.length === 0) return null;
 
   const viewerNode = findChartViewerNode(nodes, nodeId);
+  const sourceNode = nodes.find(n => n.id === nodeId);
+  const capabilities = sourceNode
+    ? resolveNodeActionCapabilities(sourceNode, {
+        readOnly: Boolean(readOnlyProp || storeReadOnly),
+        presentation,
+        switchingProject,
+        projectId,
+        workspaceId: phytoryWorkspaceId,
+        hasLinkedChartViewer: Boolean(viewerNode),
+      })
+    : null;
+  const canExtract = capabilities
+    ? capabilities.canExtractCharts && !readOnlyProp
+    : !Boolean(readOnlyProp || storeReadOnly || presentation || switchingProject);
+  const canLocateViewer = Boolean(viewerNode) && (capabilities ? capabilities.canLocateLinkedChartViewer : true);
   const visibleCharts = showAll ? charts : charts.slice(0, MAX_COLLAPSED_ROWS);
   const hiddenCount = Math.max(0, charts.length - visibleCharts.length);
 
   const handleOpenOrExtractViewer = () => {
     if (viewerNode) {
+      if (!canLocateViewer) return;
       select(viewerNode.id);
       focusNode(viewerNode.id);
       return;
     }
+    if (!canExtract) return;
     const res = extractChartsToCanvasViewer(nodeId);
     if (res) {
       notify('success', res.created ? `已将 ${charts.length} 张图表引出为画布查看器` : '已定位画布图表查看器');
@@ -56,6 +80,7 @@ export function AnalysisChartSummaryBar({
       focusNode(existing.id);
       return;
     }
+    if (!canExtract) return;
     const res = extractSingleChartToCanvasNode(nodeId, index);
     if (res) {
       notify('success', res.created ? `已摘出图表节点：${title}` : `已定位图表节点：${title}`);
@@ -96,7 +121,19 @@ export function AnalysisChartSummaryBar({
             <div key={`${key}-${idx}`} className="wb-ac-summary-row" data-chart-summary-row={idx}>
               <span className="wb-ac-summary-row-title" title={title}>{title}</span>
               <span className="wb-ac-type-tag">{typeLabel}</span>
-              {!readOnly || extractedNode ? (
+              {extractedNode ? (
+                <button
+                  type="button"
+                  className="wb-toolbar-btn wb-ac-summary-row-btn"
+                  data-chart-locate-single-btn={idx}
+                  onClick={event => {
+                    event.stopPropagation();
+                    handleExtractSingle(idx, title);
+                  }}
+                >
+                  定位 ↗
+                </button>
+              ) : canExtract ? (
                 <button
                   type="button"
                   className="wb-toolbar-btn wb-ac-summary-row-btn"
@@ -106,7 +143,7 @@ export function AnalysisChartSummaryBar({
                     handleExtractSingle(idx, title);
                   }}
                 >
-                  {extractedNode ? '定位 ↗' : '摘出'}
+                  摘出
                 </button>
               ) : null}
             </div>
@@ -140,7 +177,19 @@ export function AnalysisChartSummaryBar({
       </div>
 
       <div className="wb-ac-summary-footer">
-        {!readOnly || viewerNode ? (
+        {viewerNode && canLocateViewer ? (
+          <button
+            type="button"
+            className="wb-toolbar-btn wb-toolbar-btn--primary"
+            data-chart-locate-viewer-btn=""
+            onClick={event => {
+              event.stopPropagation();
+              handleOpenOrExtractViewer();
+            }}
+          >
+            定位图表查看器 ↗
+          </button>
+        ) : !viewerNode && canExtract ? (
           <button
             type="button"
             className="wb-toolbar-btn wb-toolbar-btn--primary"
@@ -150,7 +199,7 @@ export function AnalysisChartSummaryBar({
               handleOpenOrExtractViewer();
             }}
           >
-            {viewerNode ? '定位图表查看器 ↗' : charts.length > 1 ? '引出为图表查看器' : '引出为图表节点'}
+            {charts.length > 1 ? '引出为图表查看器' : '引出为图表节点'}
           </button>
         ) : null}
         {onOpenDrawer ? (

@@ -62,9 +62,9 @@ const EXIT_LABELS: Record<TriageExitTarget, string> = {
 function spawnThoughtWithProvenance(sourceNodeId: string, draft: TriageThoughtDraftSpec): string | null {
   const state = useWorkbench.getState();
   const projectId = state.projectId;
-  if (!projectId || state.readOnly) return null;
+  if (!projectId || state.readOnly || state.presentation || state.switchingProject) return null;
   const source = state.nodes.find((n) => n.id === sourceNodeId);
-  if (!source) return null;
+  if (!source || source.data.archived) return null;
 
   const newId = `thought-triage-${crypto.randomUUID().slice(0, 8)}`;
   const now = new Date().toISOString();
@@ -155,7 +155,7 @@ function spawnThoughtWithProvenance(sourceNodeId: string, draft: TriageThoughtDr
 export interface TriageWorkPanelProps {
   nodeId: string;
   item: WorkItemRecord;
-  readOnly: boolean;
+  readOnly?: boolean;
   missingBriefHint: string | null;
   onDismissMissingBriefHint: () => void;
 }
@@ -163,10 +163,13 @@ export interface TriageWorkPanelProps {
 export function TriageWorkPanel({
   nodeId,
   item,
-  readOnly,
+  readOnly: readOnlyProp,
   missingBriefHint,
   onDismissMissingBriefHint,
 }: TriageWorkPanelProps) {
+  const storeBlocked = useWorkbench((s) => s.readOnly || s.presentation || s.switchingProject);
+  const nodeArchived = useWorkbench((s) => Boolean(s.nodes.find((n) => n.id === nodeId)?.data.archived));
+  const readOnly = Boolean(readOnlyProp || storeBlocked || nodeArchived);
   const phytoryWorkspaceId = useWorkbench((s) => s.phytoryWorkspaceId);
   const applyPhytorySnapshot = useWorkbench((s) => s.applyPhytorySnapshot);
   const addProvenanceEdge = useWorkbench((s) => s.addProvenanceEdge);
@@ -205,7 +208,7 @@ export function TriageWorkPanel({
   const userTouchedStateRef = useRef(false);
 
   const runAnalysis = async (applyRecommendations = true) => {
-    if (!phytoryWorkspaceId) return;
+    if (!phytoryWorkspaceId || readOnly) return;
     setAnalyzing(true);
     try {
       const res = await analyzeTriageApi(phytoryWorkspaceId, {
@@ -239,6 +242,7 @@ export function TriageWorkPanel({
   };
 
   const openWorkflow = () => {
+    if (readOnly) return;
     userTouchedCategoryRef.current = false;
     userTouchedStateRef.current = false;
     setNextState(item.state as TriageState);
@@ -435,24 +439,26 @@ export function TriageWorkPanel({
       {missingBriefHint ? (
         <div className="wb-triage-hint-bar" role="status" data-triage-missing-brief-hint={item.id}>
           <span>{missingBriefHint}</span>
-          <div className="wb-triage-hint-actions">
-            <button
-              type="button"
-              className="wb-triage-btn wb-triage-btn--amber"
-              data-triage-fill-brief={item.id}
-              onClick={openWorkflow}
-            >
-              补全 Brief
-            </button>
-            <button
-              type="button"
-              className="wb-triage-btn"
-              data-triage-dismiss-brief-hint={item.id}
-              onClick={onDismissMissingBriefHint}
-            >
-              暂不补全
-            </button>
-          </div>
+          {!readOnly ? (
+            <div className="wb-triage-hint-actions">
+              <button
+                type="button"
+                className="wb-triage-btn wb-triage-btn--amber"
+                data-triage-fill-brief={item.id}
+                onClick={openWorkflow}
+              >
+                补全 Brief
+              </button>
+              <button
+                type="button"
+                className="wb-triage-btn"
+                data-triage-dismiss-brief-hint={item.id}
+                onClick={onDismissMissingBriefHint}
+              >
+                暂不补全
+              </button>
+            </div>
+          ) : null}
         </div>
       ) : null}
 
@@ -550,7 +556,7 @@ export function TriageWorkPanel({
         </div>
       ) : null}
 
-      {workflowOpen ? (
+      {!readOnly && workflowOpen ? (
         <div className="wb-triage-workflow" data-triage-workflow={item.id}>
           {/* Step 1: Collect context & 4-source dedup */}
           <div className="wb-triage-step" data-triage-step="1">
@@ -713,6 +719,7 @@ export function TriageWorkPanel({
                 className="wb-triage-btn"
                 data-triage-inline-grill={item.id}
                 onClick={() => {
+                  if (readOnly) return;
                   const draft = buildTriageExitThoughtDraft({
                     skill: 'grill-with-docs',
                     triageItemId: item.id,

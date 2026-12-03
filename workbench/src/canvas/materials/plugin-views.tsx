@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { folderTitle, readFolderEntries } from '../../lib/materials/plugins/folder.ts';
 import { updateNodePageRanges } from '../../lib/materials/page-ranges.ts';
 import {
@@ -8,9 +8,9 @@ import {
 } from '../../lib/materials/source-loader.ts';
 import type {
   MaterialEntry,
+  MaterialKind,
   MaterialPreviewProps,
 } from '../../lib/materials/types.ts';
-import { registerMaterialPreviewRenderer } from '../../lib/materials/view-registry.ts';
 import { formatByteSize } from '../../lib/materials/workspace-match.ts';
 import { readLocalPdfReference, type ResearchLocalPdf } from '../../lib/research-pdf.ts';
 import { useWorkbench } from '../../store.ts';
@@ -29,6 +29,8 @@ import { TextReaderView } from './TextReaderView.tsx';
 export { RetrieveOriginalButton } from './RetrieveOriginalButton.tsx';
 
 function FolderPreviewView(props: MaterialPreviewProps) {
+  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const readOnly = Boolean(props.readOnly || storeBlocked || props.node.data.archived);
   const entries = props.entries ?? readFolderEntries(props.node);
   const activeEntry = props.entry;
   const onDetach = props.readerContext?.onDetachFolderEntry;
@@ -71,7 +73,7 @@ function FolderPreviewView(props: MaterialPreviewProps) {
                 <span className="wb-reader-folder-entry-path">{item.path}</span>
                 <span className="wb-source-meta-inline wb-tabular">{formatByteSize(item.size)}</span>
               </button>
-              {onDetach && !props.readOnly ? (
+              {onDetach && !readOnly ? (
                 <button
                   type="button"
                   className="wb-toolbar-btn wb-reader-detach-btn"
@@ -94,6 +96,8 @@ function FolderPreviewView(props: MaterialPreviewProps) {
 }
 
 function ImagePreviewBody(props: MaterialPreviewProps) {
+  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const readOnly = Boolean(props.readOnly || storeBlocked || props.node.data.archived);
   const preview = props.node.data.materialPreview as { title?: string; imageDataUrl?: string } | undefined;
   const desc = resolveSourceTargetDescriptor({
     node: props.node,
@@ -149,7 +153,7 @@ function ImagePreviewBody(props: MaterialPreviewProps) {
 
   const src = imageDataUrl || objectUrl;
   if (loadFailure && !src) {
-    const canOpenSystemApp = !props.readOnly && !props.node.data.archived && Boolean(props.readerContext?.onOpenSystemApp);
+    const canOpenSystemApp = !readOnly && Boolean(props.readerContext?.onOpenSystemApp);
     return (
       <SourceDegradationCard
         title={desc.name}
@@ -189,6 +193,8 @@ function MediaPreviewBody({
   kind: 'audio' | 'video';
   props: MaterialPreviewProps;
 }) {
+  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const readOnly = Boolean(props.readOnly || storeBlocked || props.node.data.archived);
   const workspaceId = props.workspaceId ?? props.readerContext?.workspaceId;
   const desc = resolveSourceTargetDescriptor({
     node: props.node,
@@ -237,7 +243,7 @@ function MediaPreviewBody({
   }, [kind, loadKey, workspaceId]);
 
   if (loadFailure) {
-    const canOpenSystemApp = !props.readOnly && !props.node.data.archived && Boolean(props.readerContext?.onOpenSystemApp);
+    const canOpenSystemApp = !readOnly && Boolean(props.readerContext?.onOpenSystemApp);
     return (
       <SourceDegradationCard
         title={desc.name}
@@ -388,6 +394,8 @@ function PdfCardBody({
 }
 
 function PdfPreviewView(props: MaterialPreviewProps) {
+  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const readOnly = Boolean(props.readOnly || storeBlocked || props.node.data.archived);
   const workspaceId = props.workspaceId ?? props.readerContext?.workspaceId;
   const desc = resolveSourceTargetDescriptor({
     node: props.node,
@@ -412,7 +420,7 @@ function PdfPreviewView(props: MaterialPreviewProps) {
         workspaceId={workspaceId}
         reference={entryRef}
         projectId={props.projectId}
-        readOnly={props.readOnly}
+        readOnly={readOnly}
         showReplace={false}
         pdfHighlight={props.pdfHighlight}
         readerContext={props.readerContext}
@@ -439,7 +447,7 @@ function PdfPreviewView(props: MaterialPreviewProps) {
         workspaceId={workspaceId}
         reference={effectiveRef}
         projectId={props.projectId}
-        readOnly={props.readOnly}
+        readOnly={readOnly}
         showReplace={false}
         pdfHighlight={props.pdfHighlight}
         readerContext={props.readerContext}
@@ -449,7 +457,7 @@ function PdfPreviewView(props: MaterialPreviewProps) {
     );
   }
 
-  const canOpenSystemApp = !props.readOnly && !props.node.data.archived && Boolean(props.readerContext?.onOpenSystemApp);
+  const canOpenSystemApp = !readOnly && Boolean(props.readerContext?.onOpenSystemApp);
   return (
     <SourceDegradationCard
       title={desc.name}
@@ -464,13 +472,15 @@ function PdfPreviewView(props: MaterialPreviewProps) {
 }
 
 function GenericFilePreviewView(props: MaterialPreviewProps) {
+  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const readOnly = Boolean(props.readOnly || storeBlocked || props.node.data.archived);
   const workspaceId = props.workspaceId ?? props.readerContext?.workspaceId;
   const desc = resolveSourceTargetDescriptor({
     node: props.node,
     entry: props.entry,
     workspaceId,
   });
-  const canOpenSystemApp = !props.readOnly && !props.node.data.archived && Boolean(props.readerContext?.onOpenSystemApp);
+  const canOpenSystemApp = !readOnly && Boolean(props.readerContext?.onOpenSystemApp);
 
   return (
     <SourceDegradationCard
@@ -486,26 +496,30 @@ function GenericFilePreviewView(props: MaterialPreviewProps) {
   );
 }
 
-let registered = false;
+export type MaterialPreviewRenderer = (props: MaterialPreviewProps) => ReactNode;
 
-export function ensureBuiltinMaterialViewsRegistered(): void {
-  if (registered) return;
-  registered = true;
-  registerMaterialPreviewRenderer('folder', (props) => <FolderPreviewView {...props} />);
-  registerMaterialPreviewRenderer('image', (props) => <ImagePreviewBody {...props} />);
-  const AudioView = createMediaPreviewView('audio');
-  const VideoView = createMediaPreviewView('video');
-  registerMaterialPreviewRenderer('audio', (props) => <AudioView {...props} />);
-  registerMaterialPreviewRenderer('video', (props) => <VideoView {...props} />);
-  registerMaterialPreviewRenderer('pdf', (props) => <PdfPreviewView {...props} />);
-  registerMaterialPreviewRenderer('table', (props) => <TablePreviewView {...props} />);
-  registerMaterialPreviewRenderer('excel', (props) => <TablePreviewView {...props} />);
-  registerMaterialPreviewRenderer('docx', (props) => <DocxPreviewView {...props} />);
-  registerMaterialPreviewRenderer('pptx', (props) => <PptxPreviewView {...props} />);
-  registerMaterialPreviewRenderer('html', (props) => <HtmlPreviewView {...props} />);
-  registerMaterialPreviewRenderer('markdown', (props) => <MarkdownReaderView {...props} />);
-  registerMaterialPreviewRenderer('text', (props) => <TextReaderView {...props} />);
-  registerMaterialPreviewRenderer('model3d', (props) => <Model3dPreviewView {...props} />);
-  registerMaterialPreviewRenderer('database', (props) => <DatabasePreviewView {...props} />);
-  registerMaterialPreviewRenderer('file', (props) => <GenericFilePreviewView {...props} />);
+const AudioPreviewView = createMediaPreviewView('audio');
+const VideoPreviewView = createMediaPreviewView('video');
+
+export const MATERIAL_PREVIEW_RENDERERS: Record<MaterialKind, MaterialPreviewRenderer> = {
+  folder: (props) => <FolderPreviewView {...props} />,
+  image: (props) => <ImagePreviewBody {...props} />,
+  audio: (props) => <AudioPreviewView {...props} />,
+  video: (props) => <VideoPreviewView {...props} />,
+  pdf: (props) => <PdfPreviewView {...props} />,
+  table: (props) => <TablePreviewView {...props} />,
+  excel: (props) => <TablePreviewView {...props} />,
+  docx: (props) => <DocxPreviewView {...props} />,
+  pptx: (props) => <PptxPreviewView {...props} />,
+  html: (props) => <HtmlPreviewView {...props} />,
+  markdown: (props) => <MarkdownReaderView {...props} />,
+  text: (props) => <TextReaderView {...props} />,
+  model3d: (props) => <Model3dPreviewView {...props} />,
+  database: (props) => <DatabasePreviewView {...props} />,
+  file: (props) => <GenericFilePreviewView {...props} />,
+};
+
+export function renderMaterialPreview(kind: MaterialKind, props: MaterialPreviewProps): ReactNode {
+  const renderer = MATERIAL_PREVIEW_RENDERERS[kind];
+  return renderer(props);
 }

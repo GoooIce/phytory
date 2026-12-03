@@ -71,7 +71,7 @@ export async function persistCanvasExecution(execution: CanvasExecution): Promis
   const { updateCanvasProject } = await import('../store.ts');
   return updateCanvasProject(owned.projectId, graph => {
     const anchor = graph.nodes.find(node => node.id === owned.nodeId);
-    if (!anchor) return null;
+    if (!anchor || anchor.data.archived) return null;
     if (owned.task) {
       const draft = anchor.data.questionDraft;
       const prior = anchor.data.canvasExecution;

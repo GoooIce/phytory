@@ -1,12 +1,14 @@
 import type { CanvasMaterialPreview } from '../../canvas-material-import.ts';
 import type { WorkbenchNode } from '../../model.ts';
-import { readResearchFileReference } from '../../research-file.ts';
+import { readResearchFileReference } from '../reference-decoders.ts';
+import { resolveExtractByteSource } from '../byte-source.ts';
 import { extractHtmlSkeleton } from '../html-sanitizer.ts';
 import { formatDshFileMention } from '../mention.ts';
 import {
   decodeTextBytes,
   detectTextEncoding,
   formatEncodingDisplayLabel,
+  isProbablyBinaryBytes,
   type DetectedTextEncoding,
 } from '../text-encoding.ts';
 import type {
@@ -14,14 +16,12 @@ import type {
   MaterialFormattedReference,
   MaterialOutlineItem,
   MaterialPlugin,
-  MaterialPreviewProps,
   MaterialReferenceContext,
   MaterialSummaryResult,
 } from '../types.ts';
-import { renderRegisteredMaterialPreview } from '../view-registry.ts';
 import { formatByteSize, resolveNodeWorkspacePath } from '../workspace-match.ts';
 
-const MAX_SKELETON_BYTES = 256 * 1024;
+export const MAX_HTML_SKELETON_BYTES = 256 * 1024;
 
 export function isHtmlFile(name: string, mime = ''): boolean {
   const lower = name.trim().toLowerCase();
@@ -103,29 +103,45 @@ export const htmlMaterialPlugin: MaterialPlugin = {
     return isHtmlFile(candidate.name, candidate.mimeType);
   },
 
+  getSkeletonReadSpec() {
+    return { supportsSkeleton: true, maxBytes: MAX_HTML_SKELETON_BYTES };
+  },
+
+  isSkeletonComplete(node: WorkbenchNode): boolean {
+    const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;
+    const hasLineCount = typeof (node.data.lineCount ?? preview?.lineCount) === 'number';
+    const hasOutline = (Array.isArray(node.data.outline) && node.data.outline.length > 0)
+      || (Array.isArray(preview?.outline) && preview.outline.length > 0);
+    return hasLineCount || hasOutline;
+  },
+
   async extractSummary(source, context): Promise<MaterialSummaryResult> {
-    const file = source.file;
-    if (!file) {
+    const maxBytes = context?.maxPreviewBytes ?? MAX_HTML_SKELETON_BYTES;
+    const byteSource = await resolveExtractByteSource(source, maxBytes);
+    if (!byteSource) {
       return { kind: 'html', title: source.entry?.name ?? '网页' };
     }
-    const maxBytes = context?.maxPreviewBytes ?? MAX_SKELETON_BYTES;
-    const slice = file.size > maxBytes ? file.slice(0, maxBytes) : file;
-    const bytes = new Uint8Array(await slice.arrayBuffer());
-    const decoded = decodeHtmlBytesWithHint(bytes, { sourceTruncated: file.size > maxBytes });
+    const decoded = decodeHtmlBytesWithHint(byteSource.bytes, { sourceTruncated: byteSource.truncated });
+    if (isProbablyBinaryBytes(byteSource.bytes, decoded)) {
+      return {
+        kind: 'html',
+        title: byteSource.name,
+        mimeType: byteSource.mimeType || 'text/html',
+        size: byteSource.size,
+        encodingResolved: false,
+      };
+    }
     const skeleton = extractHtmlSkeleton(decoded.text);
     return {
       kind: 'html',
-      title: file.name,
-      mimeType: file.type || 'text/html',
-      size: file.size,
+      title: byteSource.name,
+      mimeType: byteSource.mimeType || 'text/html',
+      size: byteSource.size,
       ...(!decoded.isUtf8 ? { encoding: decoded.encoding } : {}),
+      encodingResolved: true,
       ...(skeleton.outline.length > 0 ? { outline: skeleton.outline } : {}),
       lineCount: skeleton.lineCount,
     };
-  },
-
-  renderPreview(props: MaterialPreviewProps) {
-    return renderRegisteredMaterialPreview('html', props);
   },
 
   formatReference(node: WorkbenchNode, context: MaterialReferenceContext): MaterialFormattedReference {

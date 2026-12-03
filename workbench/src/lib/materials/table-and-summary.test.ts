@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 import { useWorkbench } from '../../store.ts';
-import { removeBranchReference, isBranchReferenceEdge, openBranchDraft, openThoughtDraft, addBranchReference } from '../canvas-branch-references.ts';
+import { removeBranchReference, isBranchReferenceEdge, openBranchDraft, openThoughtDraft, addBranchReference } from '../canvas-draft-store.ts';
 import { parseDelimitedProfile } from '../canvas-material-import.ts';
 import { describeCanvasWire } from '../canvas-wire-reading.ts';
 import { compileExecutionContext } from '../execution-context.ts';
@@ -10,7 +10,11 @@ import { decodeGraph, encodeGraph } from '../model.ts';
 import { snapshotResearchMaterials } from '../research-material-snapshot.ts';
 import { prepareResearchSubmission } from '../research-submission.ts';
 import { markUsedReferenceEdges, summarizeMaterialContext } from './context-summary.ts';
+import { sha256Hex } from './byte-source.ts';
+import { createInMemoryMaterialsHost } from './host.ts';
 import { importBatchToCanvas } from './import-batch.ts';
+import { buildTestZip } from './ooxml-test-zip.ts';
+import { replaceImportedCopySource } from './source-loader.ts';
 import {
   formatFrozenColumnLabels,
   freezeTableCitation,
@@ -21,7 +25,7 @@ import {
   upsertSheetColumnSelection,
 } from './plugins/table.ts';
 import { defaultMaterialRegistry } from './registry.ts';
-import type { MaterialPlugin } from './types.ts';
+import type { MaterialEntry, MaterialPlugin } from './types.ts';
 
 const idbData = new Map<string, unknown>();
 const origIndexedDB = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
@@ -283,7 +287,6 @@ test('importBatchToCanvas cleans up stored IndexedDB handles if plugin.extractSu
     extractSummary: () => {
       throw new Error('boom extract');
     },
-    renderPreview: () => null,
     formatReference: () => ({
       mention: '@boom.custom',
       summary: '[boom]',
@@ -307,6 +310,118 @@ test('importBatchToCanvas cleans up stored IndexedDB handles if plugin.extractSu
     defaultMaterialRegistry.register({ ...failingPlugin, priority: -999, match: () => false });
     defaultMaterialRegistry.register(origTable);
   }
+});
+
+test('importBatchToCanvas and replaceImportedCopySource extract folder/single skeletons via registry without double-reading File', async () => {
+  const host = createInMemoryMaterialsHost({ workspaces: [{ workspaceId: 'ws-single-read' }] });
+  let singleReads = 0;
+  let singleSlices = 0;
+  const csvFile = new File(['gene,val\nZm1,1.5\n'], 'single.csv', { type: 'text/csv' });
+  const origArrayBuffer = csvFile.arrayBuffer.bind(csvFile);
+  const origSlice = csvFile.slice.bind(csvFile);
+  Object.defineProperty(csvFile, 'arrayBuffer', {
+    value: () => {
+      singleReads += 1;
+      return origArrayBuffer();
+    },
+  });
+  Object.defineProperty(csvFile, 'slice', {
+    value: (...args: Parameters<File['slice']>) => {
+      singleSlices += 1;
+      return origSlice(...args);
+    },
+  });
+
+  const singleRes = await importBatchToCanvas([csvFile], 'p-m2', { x: 100, y: 100 }, { workspaceId: 'ws-single-read', host });
+  assert.equal(singleSlices, 0, 'importBatchToCanvas must pass pre-read bytes to extractSummary without re-slicing File');
+  assert.equal(singleReads, 2, 'importBatchToCanvas reads File only for IDB verification + host import, never a 3rd time in extractSummary');
+  const singleNode = useWorkbench.getState().nodes.find(n => n.id === singleRes.firstId)!;
+  assert.deepEqual((singleNode.data.materialPreview as { profile?: { header: string[] } })?.profile?.header, ['gene', 'val']);
+
+  // Replace with newer File -> also zero extra extractSummary reads
+  let replaceReads = 0;
+  let replaceSlices = 0;
+  const newCsvFile = new File(['gene,score\nZm1,2.5\n'], 'single.csv', { type: 'text/csv' });
+  const origRepAb = newCsvFile.arrayBuffer.bind(newCsvFile);
+  const origRepSlice = newCsvFile.slice.bind(newCsvFile);
+  Object.defineProperty(newCsvFile, 'arrayBuffer', {
+    value: () => {
+      replaceReads += 1;
+      return origRepAb();
+    },
+  });
+  Object.defineProperty(newCsvFile, 'slice', {
+    value: (...args: Parameters<File['slice']>) => {
+      replaceSlices += 1;
+      return origRepSlice(...args);
+    },
+  });
+  await replaceImportedCopySource('p-m2', singleNode.id, newCsvFile, { workspaceId: 'ws-single-read', host });
+  assert.equal(replaceSlices, 0, 'replaceImportedCopySource must pass pre-read bytes to extractSummary without re-slicing File');
+  assert.equal(replaceReads, 2, 'replaceImportedCopySource reads File only for IDB verification + host import');
+
+  // Folder batch extracts skeletons across all formats via registry (not just model3d/database)
+  const mdChild = new File(['# Folder Note\nBody line'], 'note.md', { type: 'text/markdown' });
+  Object.defineProperty(mdChild, 'webkitRelativePath', { value: 'bundle/note.md' });
+  const csvChild = new File(['a,b\n1,2\n'], 'data.csv', { type: 'text/csv' });
+  Object.defineProperty(csvChild, 'webkitRelativePath', { value: 'bundle/data.csv' });
+  const dbChild = new File([new Uint8Array([1, 2, 3])], 'lab.sqlite');
+  Object.defineProperty(dbChild, 'webkitRelativePath', { value: 'bundle/lab.sqlite' });
+
+  const folderRes = await importBatchToCanvas([mdChild, csvChild, dbChild], 'p-m2', { x: 200, y: 200 }, { workspaceId: 'ws-single-read', host });
+  const folderNode = useWorkbench.getState().nodes.find(n => n.id === folderRes.firstId)!;
+  const entries = (folderNode.data.entries ?? []) as MaterialEntry[];
+  const mdEntry = entries.find(e => e.name === 'note.md');
+  const csvEntry = entries.find(e => e.name === 'data.csv');
+  const dbEntry = entries.find(e => e.name === 'lab.sqlite');
+  assert.equal(mdEntry?.lineCount, 2);
+  assert.deepEqual(mdEntry?.outline?.map(o => o.title), ['Folder Note']);
+  assert.deepEqual(csvEntry?.profile?.header, ['a', 'b']);
+  assert.equal(dbEntry?.database?.engine, 'sqlite');
+});
+
+test('importBatchToCanvas syncs companion Markdown cache and sets companionCachePath on folder .docx children', async () => {
+  const host = createInMemoryMaterialsHost({ workspaces: [{ workspaceId: 'ws-folder-cache' }] });
+  const docxBuf = await buildTestZip({
+    'word/document.xml': `<?xml version="1.0" encoding="UTF-8"?>
+      <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:body>
+          <w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:r><w:t>目录章节</w:t></w:r></w:p>
+          <w:p><w:r><w:t>文件夹内伴生缓存正文</w:t></w:r></w:p>
+        </w:body>
+      </w:document>`,
+  });
+  const docxBytes = new Uint8Array(docxBuf);
+  const expectedSha = sha256Hex(docxBytes);
+  const docxChild = new File([docxBytes], 'report.docx', {
+    type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  });
+  Object.defineProperty(docxChild, 'webkitRelativePath', { value: 'ooxml-bundle/report.docx' });
+  const noteChild = new File(['readme\n'], 'readme.txt', { type: 'text/plain' });
+  Object.defineProperty(noteChild, 'webkitRelativePath', { value: 'ooxml-bundle/readme.txt' });
+
+  const folderRes = await importBatchToCanvas(
+    [docxChild, noteChild],
+    'p-m2',
+    { x: 240, y: 200 },
+    { workspaceId: 'ws-folder-cache', host },
+  );
+  const folderNode = useWorkbench.getState().nodes.find(n => n.id === folderRes.firstId)!;
+  const entries = (folderNode.data.entries ?? []) as MaterialEntry[];
+  const docEntry = entries.find(e => e.name === 'report.docx');
+  assert.ok(docEntry);
+  assert.equal(host.calls.writeSourceCache, 1);
+  assert.equal(docEntry.companionCachePath, `.phytory/runtime/source-cache/${expectedSha}.md`);
+
+  const cached = await host.readSourceCache({
+    workspaceId: 'ws-folder-cache',
+    sha256: expectedSha,
+    sourcePath: `${folderNode.data.workspacePath}/report.docx`,
+  });
+  assert.equal(cached.ok, true);
+  assert.equal(cached.hit, true);
+  assert.equal(cached.stale, false);
+  assert.match(cached.content ?? '', /文件夹内伴生缓存正文/);
 });
 
 test('prepareResearchSubmission includes frozenTable sheet and column citations for folder-nested table entry', async () => {

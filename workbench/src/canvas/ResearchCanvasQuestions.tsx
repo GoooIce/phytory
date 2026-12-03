@@ -2,10 +2,11 @@ import { useWorkbench } from '../store.ts';
 import { openResearchCanvasQuestion, researchCanvasQuestions, type ResearchCanvasFollowUp } from '../lib/research-canvas-examples.ts';
 
 /** Prototype floating open-questions bubble anchored below the card; opening never starts a request. */
-export function ResearchCanvasQuestions({ nodeId }: { nodeId: string }) {
+export function ResearchCanvasQuestions({ nodeId, readOnly: readOnlyProp }: { nodeId: string; readOnly?: boolean }) {
   const nodes = useWorkbench(state => state.nodes);
-  const readOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const storeBlocked = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
   const node = nodes.find(item => item.id === nodeId);
+  const readOnly = Boolean(readOnlyProp || storeBlocked || node?.data.archived);
   const questions = node ? researchCanvasQuestions(node, nodes) : [];
   if (!questions.length) return null;
   return (
@@ -41,6 +42,7 @@ export function ResearchCanvasQuestions({ nodeId }: { nodeId: string }) {
                 disabled={readOnly}
                 onClick={event => {
                   event.stopPropagation();
+                  if (readOnly) return;
                   try { openResearchCanvasQuestion(nodeId, item.key); }
                   catch (error) { useWorkbench.getState().notify('error', String(error)); }
                 }}

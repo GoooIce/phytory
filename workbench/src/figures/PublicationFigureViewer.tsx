@@ -16,6 +16,7 @@ import {
 import { ArtifactPathChips } from '../academic/ArtifactPathChips.tsx';
 import { resolveArtifactWorkspaceId } from '../lib/materials/mount-workspace-artifact.ts';
 import { readAnswerChartExcerpt } from '../lib/figures/chart-node-projection.ts';
+import { defaultMaterialsHost } from '../lib/host-bridge.ts';
 import { useWorkbench } from '../store.ts';
 
 const JOURNAL_PROFILE_LABELS: Record<string, string> = {
@@ -92,10 +93,7 @@ export function PublicationFigureViewer({
 
   useEffect(() => {
     setLoadedSvgText(null);
-    if (!workspaceSvgPath || typeof window === 'undefined') return;
-    const materials = window.__dshThoughtDagHost?.researchMaterials;
-    const readWorkspaceText = materials?.readWorkspaceText;
-    if (typeof readWorkspaceText !== 'function') return;
+    if (!workspaceSvgPath) return;
     let cancelled = false;
     const state = useWorkbench.getState();
     const ownerNode = nodeId ? state.nodes.find(item => item.id === nodeId) : undefined;
@@ -107,7 +105,7 @@ export function PublicationFigureViewer({
     const candidateWorkspaceIds: string[] = [];
     if (primaryWorkspaceId) candidateWorkspaceIds.push(primaryWorkspaceId);
     try {
-      const listed = materials?.listWorkspaces?.();
+      const listed = defaultMaterialsHost.listWorkspaces();
       if (Array.isArray(listed)) {
         for (const ws of listed) {
           if (ws?.workspaceId && !candidateWorkspaceIds.includes(ws.workspaceId)) {
@@ -124,7 +122,7 @@ export function PublicationFigureViewer({
       for (const workspaceId of candidateWorkspaceIds) {
         if (cancelled) return;
         try {
-          const res = await readWorkspaceText({ workspaceId, path: workspaceSvgPath });
+          const res = await defaultMaterialsHost.readWorkspaceText({ workspaceId, path: workspaceSvgPath });
           if (cancelled) return;
           if (res?.ok && typeof res.content === 'string' && res.content.includes('<svg')) {
             setLoadedSvgText(res.content);

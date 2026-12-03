@@ -86,7 +86,9 @@ export function CanvasQuestionComposer({ entry, onClose, onSaved, onGoalChange }
   const projectId = useWorkbench(state => state.projectId);
   const sourceLabels = useMemo(() => new Map(nodes.map(node => [node.id, researchNodeIdentity(node, nodes, projectId).sourceLabel])), [nodes, projectId]);
   const source = useWorkbench(state => state.source);
-  const readOnly = useWorkbench(state => state.readOnly);
+  const storeReadOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const targetDraftNode = entry.draftId ? nodes.find(node => node.id === entry.draftId) : undefined;
+  const readOnly = storeReadOnly || Boolean(targetDraftNode?.data.archived);
   const saveError = useWorkbench(state => state.saveError);
   const [original] = useState(() => nodes.find(node => node.id === entry.draftId)?.data.questionDraft);
   const [exampleNative] = useState(() => researchCanvasExample(nodes.find(node => node.id === entry.draftId))?.native === true);
@@ -239,7 +241,9 @@ export function CanvasQuestionComposer({ entry, onClose, onSaved, onGoalChange }
   }, [caretStart, caretEnd]);
 
   const save = async (mode: ComposerCommitMode) => {
-    if (saveDisabled || saveLock.current) return;
+    const latest = useWorkbench.getState();
+    const latestArchived = entry.draftId ? Boolean(latest.nodes.find(node => node.id === entry.draftId)?.data.archived) : false;
+    if (saveDisabled || saveLock.current || latest.readOnly || latest.presentation || latest.switchingProject || latestArchived) return;
     saveLock.current = true; setSavingMode(mode); setError(null);
     try {
       await commitComposerWithWorkspaceGate({
@@ -269,7 +273,7 @@ export function CanvasQuestionComposer({ entry, onClose, onSaved, onGoalChange }
     {!canSaveHere ? <div className="wb-index-warning" role="status">
       {locked ? '此请求已进入执行；请从原请求准备新分支。' : ownerProjectId && ownerProjectId !== projectId ? '画布已切换；请返回原画布编辑此草稿。' : '先新建或打开一个画布，才能保存问题。'}
       {!ownerProjectId && !readOnly ? <button type="button" className="wb-toolbar-btn" disabled={creating} data-canvas-draft-create-project=""
-        onClick={() => { setCreating(true); void useWorkbench.getState().createCanvas().then(id => {
+        onClick={() => { if (readOnly) return; setCreating(true); void useWorkbench.getState().createCanvas().then(id => {
           if (id) { setOwnerProjectId(id); setIntent('root'); setSourceNodeIds([]); }
         }).finally(() => setCreating(false)); }}>{creating ? '创建中…' : '新建画布以保存草稿'}</button> : null}
     </div> : null}
@@ -353,6 +357,7 @@ export function CanvasQuestionComposer({ entry, onClose, onSaved, onGoalChange }
       </>}
     </fieldset>}
     <ResearchWorkspaceSelector value={workspaceId} onChange={value => {
+      if (readOnly) return;
       try {
         if (ownerProjectId) {
           rememberCanvasWorkspace(ownerProjectId, value);
@@ -376,10 +381,12 @@ export function CanvasQuestionComposer({ entry, onClose, onSaved, onGoalChange }
           const origin = nodes.find(node => node.id === id);
           if (!origin?.data.importSessionId || !ownerProjectId) return;
           try {
-            writeGoalBuffer(localStorage, bufferKey, { version: 1, goal: { text: goal, ...limits,
-              ...(investigation
-                ? { protocol: 'investigation.v1' as const, ...(compareExplanations ? { compareExplanations: true } : {}) } : {}) },
-              intent, sourceNodeIds, entryMode });
+            if (!readOnly) {
+              writeGoalBuffer(localStorage, bufferKey, { version: 1, goal: { text: goal, ...limits,
+                ...(investigation
+                  ? { protocol: 'investigation.v1' as const, ...(compareExplanations ? { compareExplanations: true } : {}) } : {}) },
+                intent, sourceNodeIds, entryMode });
+            }
           } catch { setBufferError('未能保存草稿输入，请留在当前页面重试'); return; }
           const input = ref.current?.querySelector<HTMLTextAreaElement>('[data-research-goal]');
           beginSessionCopyVisit({ projectId: ownerProjectId, sessionId: origin.data.importSessionId, turn: origin.data.importTurn,

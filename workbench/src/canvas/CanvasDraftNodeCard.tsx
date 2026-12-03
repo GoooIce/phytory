@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { CanvasResearchSurface } from './CanvasResearchSurface.tsx';
 import { CanvasContextSources } from './CanvasContextSources.tsx';
 import { savedResearchGoal, hypothesisScopeKey } from '../lib/hypothesis-goal-scope.ts';
@@ -13,8 +13,7 @@ import { ResearchCanvasDraftInput } from './ResearchCanvasDraftInput.tsx';
 import { WaitWhatInlineBox } from './WaitWhatInlineBox.tsx';
 import { HandoffPanel } from './HandoffPanel.tsx';
 import { FrozenTableCitationsView, ResearchSubmissionSnapshotView } from './ResearchSubmissionSnapshot.tsx';
-import { isInlineThoughtDraft } from '../lib/canvas-branch-references.ts';
-import { inspectCanvasDraft, resolveDraftPassModeState } from '../lib/canvas-drafts.ts';
+import { inspectCanvasDraft, isInlineThoughtDraft, resolveDraftPassModeState } from '../lib/canvas-drafts.ts';
 import {
   getAvailableDshModelCatalog,
   getFallbackDshPresets,
@@ -38,19 +37,24 @@ import type { ResearchSubmissionSnapshot } from '../lib/research-submission.ts';
 import { useZoomTier } from '../lib/use-zoom-tier.ts';
 import { OverviewCardShell } from './nodes/OverviewCardShell.tsx';
 import { overviewCardSummary } from '../lib/canvas-card-layout.ts';
-import { useNodeLineageState } from './CanvasSemanticContexts.tsx';
+import { useCanvasTopology, useNodeLineageState } from './CanvasSemanticContexts.tsx';
 
 function DraftRetryChannelStrip({
   nodeId,
   dshPreset,
   dshModel,
   dshReasoningEffort,
+  readOnly: readOnlyProp,
 }: {
   nodeId: string;
   dshPreset?: string;
   dshModel?: string;
   dshReasoningEffort?: string;
+  readOnly?: boolean;
 }) {
+  const storeBlocked = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const archived = useWorkbench(state => Boolean(state.nodes.find(n => n.id === nodeId)?.data.archived));
+  const readOnly = Boolean(readOnlyProp || storeBlocked || archived);
   const agentPreset = useWorkbench(state => state.agentPreset);
   const agentModel = useWorkbench(state => state.agentModel);
   const agentReasoningEffort = useWorkbench(state => state.agentReasoningEffort);
@@ -73,6 +77,8 @@ function DraftRetryChannelStrip({
     });
     return () => { active = false; };
   }, [domainExtensions, locale]);
+
+  if (readOnly) return null;
 
   const currentPreset = dshPreset ?? agentPreset;
   const currentModel = dshModel ? toCanvasModelId(dshModel) : toCanvasModelId(agentModel);
@@ -184,9 +190,10 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
   const tier = useZoomTier();
 
   const nodes = useWorkbench(state => state.nodes);
-  const edges = useWorkbench(state => state.edges);
+  const topology = useCanvasTopology();
   const projectId = useWorkbench(state => state.projectId);
-  const readOnly = useWorkbench(state => state.readOnly);
+  const storeBlocked = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const readOnly = storeBlocked || Boolean(data.archived);
   const draft = data.questionDraft!;
   const sent = Boolean(data.researchDelivery || data.canvasExecution);
   const intentState = draft.branchSendIntent?.state;
@@ -213,12 +220,14 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
     locale,
   );
   const sendSnapshot = data.researchSendSnapshot as ResearchSubmissionSnapshot | undefined;
-  const usedSourceIds = sent
-    ? edges
-        .filter(edge => edge.target === id && !edge.data.isWatch && !edge.data.isEvidenceLineage
-          && (edge.data.isUsedReference === true || Boolean(edge.data.usedRefKind) || edge.data.isCrossLink === true))
+  const usedSourceIds = useMemo(
+    () => (sent
+      ? topology.getIncomingContextEdges(id)
+        .filter(edge => edge.data.isUsedReference === true || Boolean(edge.data.usedRefKind) || edge.data.isCrossLink === true)
         .map(edge => edge.source)
-    : [];
+      : []),
+    [sent, topology, id],
+  );
   const usedSummary = sent
     ? summarizeMaterialContext({
         scope: 'used',
@@ -244,7 +253,7 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
 
   const draftPreview = (draft.branchDraftText ?? '').trim() || title || '待发送草稿';
   const draftInspection = !sent && !identityMismatch && projectId
-    ? inspectCanvasDraft(draft, { projectId, requestId: id, nodes, edges })
+    ? inspectCanvasDraft(draft, { projectId, requestId: id, nodes, edges: [...topology.edges] })
     : null;
   const upstreamStale = Boolean(draftInspection?.upstreamUpdated && draftInspection.blockingIssues.length === 0);
   const overviewTitle = draftPreview;
@@ -336,6 +345,7 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
             title="移除未发送卡片"
             onClick={event => {
               event.stopPropagation();
+              if (readOnly) return;
               useWorkbench.getState().deleteNodes([id]);
             }}
           >
@@ -362,6 +372,7 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
             dshPreset={data.dshPreset}
             dshModel={data.dshModel}
             dshReasoningEffort={data.dshReasoningEffort}
+            readOnly={readOnly}
           />
         ) : null}
         <ResearchCanvasDraftInput nodeId={id} />
@@ -379,7 +390,10 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
             result={data.waitWhatResult}
             contextText={draft.branchDraftText ?? draft.question ?? ''}
             workspaceId={useWorkbench.getState().phytoryWorkspaceId}
-            onClose={() => useWorkbench.getState().updateNodeData(id, { waitWhatResult: undefined }, false)}
+            readOnly={readOnly}
+            onClose={() => {
+              if (!readOnly) useWorkbench.getState().updateNodeData(id, { waitWhatResult: undefined }, false);
+            }}
           />
         ) : null}
         {data.handoffPacket ? (
@@ -388,7 +402,10 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
             packet={data.handoffPacket}
             markdown={data.handoffMarkdown}
             workspaceId={useWorkbench.getState().phytoryWorkspaceId}
-            onClose={() => useWorkbench.getState().updateNodeData(id, { handoffPacket: undefined, handoffMarkdown: undefined }, false)}
+            readOnly={readOnly}
+            onClose={() => {
+              if (!readOnly) useWorkbench.getState().updateNodeData(id, { handoffPacket: undefined, handoffMarkdown: undefined }, false);
+            }}
           />
         ) : null}
         {usedSummary?.caption ? (

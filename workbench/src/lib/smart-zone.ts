@@ -7,6 +7,8 @@
  *   Continue -> Fresh (/clear) -> /handoff -> Subagent -> /compact
  */
 
+import { parseSessionJsonl, type ParsedSession } from './session-turns.ts';
+
 export const DEFAULT_MAX_SMART_ZONE = 170_000;
 export const SMART_ZONE_WARN_TOKENS = 120_000;
 export const SMART_ZONE_OVER_TOKENS = 150_000;
@@ -143,44 +145,18 @@ export function smartZoneHeaderLabel(
   };
 }
 
-/** Extract the latest token usage count from a dsh session JSONL log. */
-export function estimateSessionTokensFromLog(log: string | null | undefined): number {
-  if (typeof log !== 'string' || !log.trim()) return 0;
-  let latest = 0;
-  for (const line of log.split('\n')) {
-    if (!line.trim()) continue;
-    let ev: { data?: Record<string, unknown> };
-    try {
-      ev = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    const data = ev?.data;
-    if (!data || typeof data !== 'object') continue;
-    const msg = data.message as { usage?: Record<string, unknown> } | undefined;
-    const usage = (data.usage && typeof data.usage === 'object' ? data.usage : msg?.usage) as Record<string, unknown> | undefined;
-    if (usage) {
-      const total = typeof usage.total_tokens === 'number'
-        ? usage.total_tokens
-        : typeof usage.totalTokens === 'number'
-          ? usage.totalTokens
-          : null;
-      if (total !== null && Number.isFinite(total) && total > 0) {
-        latest = total;
-        continue;
-      }
-      const input = typeof usage.input_tokens === 'number'
-        ? usage.input_tokens
-        : (typeof usage.inputTokens === 'number' ? usage.inputTokens : 0);
-      const output = typeof usage.output_tokens === 'number'
-        ? usage.output_tokens
-        : (typeof usage.outputTokens === 'number' ? usage.outputTokens : 0);
-      const cacheRead = typeof usage.cache_read_input_tokens === 'number' ? usage.cache_read_input_tokens : 0;
-      const sum = input + output + cacheRead;
-      if (sum > 0) latest = sum;
-    } else if (typeof data.contextTokens === 'number' && Number.isFinite(data.contextTokens) && data.contextTokens > 0) {
-      latest = data.contextTokens;
-    }
+/** Project the latest token usage count from an already-decoded session. */
+export function estimateSessionTokensFromParsed(parsed: ParsedSession | null | undefined): number {
+  const tokens = parsed?.latestTokens;
+  return typeof tokens === 'number' && Number.isFinite(tokens) && tokens > 0 ? tokens : 0;
+}
+
+/** Extract the latest token usage count from a dsh session JSONL log or decoded session. */
+export function estimateSessionTokensFromLog(logOrParsed: string | ParsedSession | null | undefined): number {
+  if (!logOrParsed) return 0;
+  if (typeof logOrParsed !== 'string') {
+    return estimateSessionTokensFromParsed(logOrParsed);
   }
-  return latest;
+  if (!logOrParsed.trim()) return 0;
+  return estimateSessionTokensFromParsed(parseSessionJsonl(logOrParsed));
 }

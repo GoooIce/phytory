@@ -1,22 +1,23 @@
 import type { CanvasMaterialPreview } from '../../canvas-material-import.ts';
 import type { WorkbenchNode } from '../../model.ts';
-import { readResearchFileReference } from '../../research-file.ts';
+import { readResearchFileReference } from '../reference-decoders.ts';
+import { resolveExtractByteSource, resolveExtractSourceMetadata, sha256Hex } from '../byte-source.ts';
 import { formatDshFileMention } from '../mention.ts';
 import { syncCompanionMarkdownCache } from '../ooxml-cache.ts';
 import { classifyOoxmlError } from '../ooxml-zip.ts';
-import { formatPageRangesCompact } from '../page-ranges.ts';
+import { formatPageRangesCompact } from '../page-ranges-format.ts';
 import { parsePptx, renderPptxToMarkdown } from '../pptx-parser.ts';
 import type {
   MaterialCandidate,
+  MaterialEntry,
   MaterialFormattedReference,
   MaterialPlugin,
-  MaterialPreviewProps,
   MaterialReferenceContext,
   MaterialSummaryResult,
 } from '../types.ts';
-import { renderRegisteredMaterialPreview } from '../view-registry.ts';
 import { formatByteSize, resolveNodeWorkspacePath } from '../workspace-match.ts';
-import { sha256Hex } from '../workspace-reference.ts';
+
+export const MAX_PPTX_SKELETON_BYTES = 16 * 1024 * 1024;
 
 export function isLegacyPptFile(name: string, mime = ''): boolean {
   const lower = name.toLowerCase();
@@ -44,67 +45,97 @@ export const pptxMaterialPlugin: MaterialPlugin = {
     return isPptxFile(candidate.name, candidate.mimeType) || isLegacyPptFile(candidate.name, candidate.mimeType);
   },
 
-  async extractSummary(source, context): Promise<MaterialSummaryResult> {
-    const file = source.file;
-    if (!file) {
-      const name = source.entry?.name ?? 'PPT 演示文稿';
-      return {
-        kind: 'pptx',
-        title: name,
-        ...(isLegacyPptFile(name, source.entry?.mimeType) ? { legacyFormat: 'ppt' as const } : {}),
-      };
-    }
+  detectLegacyFormat(candidate) {
+    return isLegacyPptFile(candidate.name, candidate.mimeType) ? 'ppt' : undefined;
+  },
 
-    if (isLegacyPptFile(file.name, file.type)) {
+  getSkeletonReadSpec(candidate) {
+    if (isLegacyPptFile(candidate.name, candidate.mimeType)) {
+      return { supportsSkeleton: false, maxBytes: 0 };
+    }
+    return { supportsSkeleton: true, maxBytes: MAX_PPTX_SKELETON_BYTES, requiresCompleteBytes: true };
+  },
+
+  isSkeletonComplete(node: WorkbenchNode): boolean {
+    const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;
+    if (preview?.parseError) return true;
+    const hasCache = Boolean(node.data.companionCachePath ?? preview?.companionCachePath);
+    const hasSkeleton = typeof (node.data.slideCount ?? preview?.slideCount) === 'number'
+      || (Array.isArray(node.data.outline) && node.data.outline.length > 0)
+      || (Array.isArray(preview?.outline) && preview.outline.length > 0);
+    return hasCache && hasSkeleton;
+  },
+
+  async extractSummary(source, context): Promise<MaterialSummaryResult> {
+    const meta = resolveExtractSourceMetadata(source, 'PPT 演示文稿');
+    if (isLegacyPptFile(meta.name, meta.mimeType ?? '')) {
       return {
         kind: 'pptx',
-        title: file.name,
-        ...(file.type ? { mimeType: file.type } : {}),
-        size: file.size,
+        title: meta.name,
+        ...(meta.mimeType ? { mimeType: meta.mimeType } : {}),
+        ...(typeof meta.size === 'number' ? { size: meta.size } : {}),
         legacyFormat: 'ppt',
       };
     }
 
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const fileVersion = context?.fileVersion ?? sha256Hex(bytes);
+    const maxBytes = context?.maxPreviewBytes ?? MAX_PPTX_SKELETON_BYTES;
+    const byteSource = await resolveExtractByteSource(source, maxBytes);
+    if (!byteSource) {
+      return {
+        kind: 'pptx',
+        title: meta.name,
+        ...(meta.mimeType ? { mimeType: meta.mimeType } : {}),
+        ...(typeof meta.size === 'number' ? { size: meta.size } : {}),
+      };
+    }
+
+    if (byteSource.truncated) {
+      return {
+        kind: 'pptx',
+        title: byteSource.name,
+        ...(byteSource.mimeType ? { mimeType: byteSource.mimeType } : {}),
+        size: byteSource.size,
+        ...(context?.fileVersion ? { fileVersion: context.fileVersion } : {}),
+      };
+    }
+
+    const fileVersion = context?.fileVersion ?? sha256Hex(byteSource.bytes);
 
     try {
-      const parsed = await parsePptx(bytes);
+      const parsed = await parsePptx(byteSource.bytes);
       const cacheSync = context?.workspaceId
         ? await syncCompanionMarkdownCache({
             workspaceId: context.workspaceId,
             sourceSha256: fileVersion,
             sourcePath: context.sourcePath,
             format: 'pptx',
-            markdown: renderPptxToMarkdown(parsed, file.name),
+            markdown: renderPptxToMarkdown(parsed, byteSource.name),
+            ...(context.host ? { host: context.host } : {}),
           })
         : null;
       return {
         kind: 'pptx',
-        title: file.name,
-        ...(file.type ? { mimeType: file.type } : {}),
-        size: file.size,
+        title: byteSource.name,
+        ...(byteSource.mimeType ? { mimeType: byteSource.mimeType } : {}),
+        size: byteSource.size,
         fileVersion,
         ...(cacheSync?.synced && cacheSync.relativePath ? { companionCachePath: cacheSync.relativePath } : {}),
         slideCount: parsed.slideCount,
         ...(parsed.outline.length > 0 ? { outline: parsed.outline } : {}),
         ...(parsed.warnings.length > 0 ? { warnings: parsed.warnings } : {}),
+        clearedParseError: true,
       };
     } catch (caught) {
       const { message } = classifyOoxmlError(caught);
       return {
         kind: 'pptx',
-        title: file.name,
-        ...(file.type ? { mimeType: file.type } : {}),
-        size: file.size,
+        title: byteSource.name,
+        ...(byteSource.mimeType ? { mimeType: byteSource.mimeType } : {}),
+        size: byteSource.size,
         fileVersion,
         parseError: message,
       };
     }
-  },
-
-  renderPreview(props: MaterialPreviewProps) {
-    return renderRegisteredMaterialPreview('pptx', props);
   },
 
   formatReference(node: WorkbenchNode, context: MaterialReferenceContext): MaterialFormattedReference {
@@ -158,5 +189,22 @@ export const pptxMaterialPlugin: MaterialPlugin = {
       resolvedPath,
       status,
     };
+  },
+
+  formatSelectedEntryLines(node: WorkbenchNode, entry: MaterialEntry): string[] {
+    if (entry.legacyFormat === 'ppt' || !entry.structuralRange?.pageRanges?.length) {
+      return [];
+    }
+    const rangeCompact = formatPageRangesCompact(entry.structuralRange.pageRanges);
+    if (!rangeCompact) return [];
+    const childPath = resolveNodeWorkspacePath(node, entry.path, entry);
+    const childMention = formatDshFileMention(childPath.resolvedPath, false);
+    const pptParts = [
+      `PPT，${formatByteSize(entry.size)}`,
+      ...(typeof entry.slideCount === 'number' && entry.slideCount > 0 ? [`共 ${entry.slideCount} 页幻灯片`] : []),
+      `已选幻灯片：第 ${rangeCompact} 页`,
+      ...(entry.companionCachePath ? [`伴生文本缓存：${formatDshFileMention(entry.companionCachePath, false)}`] : []),
+    ];
+    return [`已选子文件引用：${childMention}（${pptParts.join('；')}）`];
   },
 };

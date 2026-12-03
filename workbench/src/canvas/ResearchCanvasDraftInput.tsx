@@ -1,19 +1,22 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useWorkbench } from '../store.ts';
-import { supportsBranchFollowUp } from '../lib/canvas-branch-lifecycle.ts';
-import { inspectCanvasDraft, resolveDraftPassModeState } from '../lib/canvas-drafts.ts';
+import {
+  inspectCanvasDraft,
+  isInlineThoughtDraft,
+  laterBranchAnswers,
+  resolveDraftPassModeState,
+  submitsBranchKey,
+  supportsBranchFollowUp,
+} from '../lib/canvas-drafts.ts';
 import { executionKey } from '../lib/canvas-execution.ts';
 import { cancelBranchSend, classifySourceStatus, useBranchSendState } from '../lib/canvas-branch-send.ts';
 import {
   addBranchReference,
   chooseLaterBranchAnswer,
   clearQueueRevertReason,
-  isInlineThoughtDraft,
-  laterBranchAnswers,
   removeBranchReference,
   setDraftContextPassMode,
-  submitsBranchKey,
-} from '../lib/canvas-branch-references.ts';
+} from '../lib/canvas-draft-store.ts';
 import {
   applyMentionSelection,
   buildWorkspaceMentionItems,
@@ -67,6 +70,7 @@ import {
   requestWaitWhat,
 } from '../lib/phytory-handoff-client.ts';
 import {
+  defaultMaterialsHost,
   searchWorkspaceFiles,
   type DshSkillOption,
   type WorkspaceTreeEntry,
@@ -83,10 +87,8 @@ const SKILL_CACHE_TTL_MS = 30_000;
 const skillCache = new Map<string, { skills: DshSkillOption[]; workspaceSignals: string[]; fetchedAt: number }>();
 
 function resolveFallbackWorkspaceSessionId(workspaceId?: string): string | undefined {
-  const listWorkspaces = window.__dshThoughtDagHost?.researchMaterials?.listWorkspaces;
-  if (typeof listWorkspaces !== 'function') return undefined;
   try {
-    const items = listWorkspaces();
+    const items = defaultMaterialsHost.listWorkspaces();
     if (!Array.isArray(items) || items.length === 0) return undefined;
     if (workspaceId) {
       const matched = items.find(item => item.workspaceId === workspaceId && Array.isArray(item.sessionIds) && item.sessionIds.length > 0);
@@ -1529,7 +1531,20 @@ export async function executeDraftSubmitWithGates(input: {
   }
   const wbState = useWorkbench.getState();
   const node = wbState.nodes.find((item) => item.id === nodeId);
-  const draft = node?.data.questionDraft;
+  if (
+    !wbState.ready
+    || wbState.source !== 'project'
+    || !wbState.projectId
+    || wbState.readOnly
+    || wbState.presentation
+    || wbState.switchingProject
+    || wbState.projectRecovery !== null
+    || !node
+    || node.data.archived
+  ) {
+    throw new Error('当前画布或节点不可编辑，无法执行发送');
+  }
+  const draft = node.data.questionDraft;
   const effectiveWsId = input.effectiveWorkspaceId
     ?? draft?.workspaceId
     ?? (wbState.projectId && draft ? inheritedCanvasWorkspace(wbState.projectId, draft.sourceNodeIds, wbState.nodes) : undefined)
@@ -1583,13 +1598,30 @@ export async function executeDraftSubmitWithGates(input: {
       query: directCmd.arg || targetNode?.data.question || contextText.slice(0, 120),
       contextText,
     });
-    if (parentId && targetNode && targetNode.id === parentId) {
-      wbState.updateNodeData(parentId, { waitWhatResult: result }, false);
-      wbState.deleteNodes([nodeId]);
-    } else {
-      wbState.updateNodeData(nodeId, { waitWhatResult: result }, false);
+    const latestWb = useWorkbench.getState();
+    const latestNode = latestWb.nodes.find((n) => n.id === nodeId);
+    const latestTarget = parentId ? latestWb.nodes.find((n) => n.id === parentId) : latestNode;
+    if (
+      !latestWb.ready
+      || latestWb.source !== 'project'
+      || latestWb.projectId !== wbState.projectId
+      || latestWb.readOnly
+      || latestWb.presentation
+      || latestWb.switchingProject
+      || latestWb.projectRecovery !== null
+      || !latestNode
+      || latestNode.data.archived
+      || latestTarget?.data.archived
+    ) {
+      throw new Error('当前画布或节点不可编辑，未写入结果');
     }
-    wbState.notify('success', '已在原会话生成白话解释（未新建节点，未写入 .phytory/）。');
+    if (parentId && latestTarget && latestTarget.id === parentId) {
+      latestWb.updateNodeData(parentId, { waitWhatResult: result }, false);
+      latestWb.deleteNodes([nodeId]);
+    } else {
+      latestWb.updateNodeData(nodeId, { waitWhatResult: result }, false);
+    }
+    latestWb.notify('success', '已在原会话生成白话解释（未新建节点，未写入 .phytory/）。');
     return { status: 'direct-wait-what' };
   }
 
@@ -1612,13 +1644,30 @@ export async function executeDraftSubmitWithGates(input: {
       ],
       suggestedSkills: [{ skill: 'ask-phytory', reason: '进入干净窗口后按上下文路由下一步' }],
     });
-    if (parentId && targetNode && targetNode.id === parentId) {
-      wbState.updateNodeData(parentId, { handoffPacket: created.packet, handoffMarkdown: created.markdown }, false);
-      wbState.deleteNodes([nodeId]);
-    } else {
-      wbState.updateNodeData(nodeId, { handoffPacket: created.packet, handoffMarkdown: created.markdown }, false);
+    const latestWb = useWorkbench.getState();
+    const latestNode = latestWb.nodes.find((n) => n.id === nodeId);
+    const latestTarget = parentId ? latestWb.nodes.find((n) => n.id === parentId) : latestNode;
+    if (
+      !latestWb.ready
+      || latestWb.source !== 'project'
+      || latestWb.projectId !== wbState.projectId
+      || latestWb.readOnly
+      || latestWb.presentation
+      || latestWb.switchingProject
+      || latestWb.projectRecovery !== null
+      || !latestNode
+      || latestNode.data.archived
+      || latestTarget?.data.archived
+    ) {
+      throw new Error('当前画布或节点不可编辑，未写入交接包');
     }
-    wbState.notify('success', `已生成脱敏便携交接包（${created.relativePath ?? created.exportPath}）。`);
+    if (parentId && latestTarget && latestTarget.id === parentId) {
+      latestWb.updateNodeData(parentId, { handoffPacket: created.packet, handoffMarkdown: created.markdown }, false);
+      latestWb.deleteNodes([nodeId]);
+    } else {
+      latestWb.updateNodeData(nodeId, { handoffPacket: created.packet, handoffMarkdown: created.markdown }, false);
+    }
+    latestWb.notify('success', `已生成脱敏便携交接包（${created.relativePath ?? created.exportPath}）。`);
     return { status: 'direct-handoff' };
   }
 

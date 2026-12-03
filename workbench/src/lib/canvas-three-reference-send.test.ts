@@ -6,7 +6,7 @@ import { emptyHistory } from './history.ts';
 import { useWorkbench } from '../store.ts';
 import { prepareCanvasDraft } from './canvas-drafts.ts';
 import { saveCanvasQuestionDraft } from './canvas-draft-store.ts';
-import { addBranchReference, saveBranchQuestionText } from './canvas-branch-references.ts';
+import { addBranchReference, saveBranchQuestionText } from './canvas-draft-store.ts';
 import { requestBranchSend } from './canvas-branch-send.ts';
 
 // Browser persistence and the native host are the only replaced boundaries;

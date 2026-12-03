@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { corpusGraph } from './corpus.ts';
 import { emptyHistory } from './history.ts';
 import { useWorkbench } from '../store.ts';
-import { openBranchDraft } from './canvas-branch-references.ts';
+import { openBranchDraft } from './canvas-draft-store.ts';
 import { rememberCanvasWorkspace } from './canvas-workspace-selection.ts';
 
 test('从已有回答新建分支时继承来源工作区，其他新分支继承画布已选工作区', () => {

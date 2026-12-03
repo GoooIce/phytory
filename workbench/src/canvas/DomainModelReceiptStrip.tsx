@@ -13,6 +13,7 @@ export function DomainModelReceiptStrip({
   workspaceId,
   receipts,
   conflict,
+  readOnly: readOnlyProp,
   onUndoReceipt,
   onAuthorizeConflict,
   onDismissConflict,
@@ -21,11 +22,15 @@ export function DomainModelReceiptStrip({
   workspaceId: string | null;
   receipts: readonly DomainDocReceipt[];
   conflict?: DomainDocConflictBlockState | null;
+  readOnly?: boolean;
   onUndoReceipt?: (receiptId: string) => Promise<void>;
   onAuthorizeConflict?: (mode: 'authorizeRevision' | 'authorizeSupersede') => Promise<void>;
   onDismissConflict?: () => void;
 }) {
   const notify = useWorkbench((state) => state.notify);
+  const storeReadOnly = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const archived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === nodeId)?.data.archived));
+  const readOnly = Boolean(readOnlyProp || storeReadOnly || archived);
   const [expandedDiffIds, setExpandedDiffIds] = useState<Record<string, boolean>>({});
   const [busyReceiptId, setBusyReceiptId] = useState<string | null>(null);
   const [authorizing, setAuthorizing] = useState(false);
@@ -37,6 +42,7 @@ export function DomainModelReceiptStrip({
   };
 
   const handleOpenFile = async (relativePath: string) => {
+    if (readOnly) return;
     if (!workspaceId) {
       notify('error', '未绑定本地工作区，无法打开文件');
       return;
@@ -55,7 +61,7 @@ export function DomainModelReceiptStrip({
   };
 
   const handleUndo = async (receiptId: string) => {
-    if (!onUndoReceipt || busyReceiptId) return;
+    if (readOnly || !onUndoReceipt || busyReceiptId) return;
     setBusyReceiptId(receiptId);
     try {
       await onUndoReceipt(receiptId);
@@ -65,7 +71,7 @@ export function DomainModelReceiptStrip({
   };
 
   const handleAuthorize = async () => {
-    if (!conflict || !onAuthorizeConflict || authorizing) return;
+    if (readOnly || !conflict || !onAuthorizeConflict || authorizing) return;
     setAuthorizing(true);
     try {
       await onAuthorizeConflict(conflict.requiresAuthorization);
@@ -116,7 +122,7 @@ export function DomainModelReceiptStrip({
               type="button"
               className="wb-toolbar-btn wb-domain-conflict-authorize-btn"
               data-domain-conflict-authorize={conflict.requiresAuthorization}
-              disabled={authorizing}
+              disabled={readOnly || authorizing}
               onClick={() => void handleAuthorize()}
             >
               {authorizing
@@ -125,12 +131,12 @@ export function DomainModelReceiptStrip({
                   ? '明确授权新建取代 ADR（同步标旧 ADR 为 superseded）'
                   : '明确授权修订已有术语并落盘'}
             </button>
-            {onDismissConflict ? (
+            {onDismissConflict && !readOnly ? (
               <button
                 type="button"
                 className="wb-toolbar-btn"
                 data-domain-conflict-dismiss={nodeId}
-                disabled={authorizing}
+                disabled={readOnly || authorizing}
                 onClick={onDismissConflict}
               >
                 暂不写入
@@ -168,25 +174,27 @@ export function DomainModelReceiptStrip({
               >
                 {diffOpen ? '收起 diff' : '查看 diff'}
               </button>
-              {!receipt.undone && onUndoReceipt ? (
+              {!receipt.undone && onUndoReceipt && !readOnly ? (
                 <button
                   type="button"
                   className="wb-work-mini-btn"
                   data-domain-receipt-undo-btn={receipt.receiptId}
-                  disabled={isUndoing}
+                  disabled={readOnly || isUndoing}
                   onClick={() => void handleUndo(receipt.receiptId)}
                 >
                   {isUndoing ? '撤回中…' : '一键撤回'}
                 </button>
               ) : null}
-              <button
-                type="button"
-                className="wb-work-mini-btn"
-                data-domain-receipt-open-btn={receipt.receiptId}
-                onClick={() => void handleOpenFile(receipt.relativePath)}
-              >
-                打开文件
-              </button>
+              {!readOnly ? (
+                <button
+                  type="button"
+                  className="wb-work-mini-btn"
+                  data-domain-receipt-open-btn={receipt.receiptId}
+                  onClick={() => void handleOpenFile(receipt.relativePath)}
+                >
+                  打开文件
+                </button>
+              ) : null}
             </div>
             {diffOpen ? (
               <div className="wb-domain-receipt-diff" data-domain-receipt-diff={receipt.receiptId}>

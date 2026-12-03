@@ -241,25 +241,13 @@ test('.phytory/materials/ 摘录路由落盘 .md 与 .png 并拒绝路径穿越�
   assert.equal(await readFile(join(outsideDir, 'target.md'), 'utf8'), 'outside')
 })
 
-test('host.researchMaterials.probeDatabase 请求 GET /thoughtdag/api/materials/db-probe 并规范化成功与失败响应', async t => {
+test('client.js researchMaterials 仅保留 ctx 能力并移除全部 /thoughtdag/api/materials/* HTTP 方法', async t => {
   const fetchCalls = []
-  let nextResponse = {
-    ok: true,
-    status: 200,
-    async json() {
-      return {
-        engine: 'sqlite',
-        tables: [{ name: 'samples', kind: 'table', rowCount: 2, columns: [{ name: 'gene', type: 'TEXT' }] }],
-        truncated: false,
-        warnings: [],
-      }
-    },
-  }
   const { host } = (() => {
     const cleanups = []
     const ctx = {
       sessions: { list: { getSnapshot: () => ({ byId: {} }) }, retain: () => ({ ready: Promise.resolve({}), release() {} }) },
-      workspaces: { list: { getSnapshot: () => ({ phase: 'ready', state: 'ready', items: [] }) } },
+      workspaces: { list: { getSnapshot: () => ({ phase: 'ready', state: 'ready', items: [{ workspaceId: 'ws-empty', title: '无会话工作区', path: '/ws/empty', sessionIds: [] }] }) } },
       uiSession: { sessionStatus: { getSnapshot: () => new Map(), subscribe: () => () => {} } },
       slots: { inject() {}, register: () => () => {} },
       layout: {},
@@ -280,9 +268,8 @@ test('host.researchMaterials.probeDatabase 请求 GET /thoughtdag/api/materials/
       URL,
       document: { head: { querySelector: () => ({ textContent: '' }), querySelectorAll: () => [] } },
       fetch: async (url, init) => {
-        fetchCalls.push({ url, init })
-        if (nextResponse instanceof Error) throw nextResponse
-        return nextResponse
+        fetchCalls.push({ url: String(url), init })
+        return { ok: true, status: 200, async json() { return {} } }
       },
     })
     plugin.apply(ctx)
@@ -290,33 +277,39 @@ test('host.researchMaterials.probeDatabase 请求 GET /thoughtdag/api/materials/
     return { host: window.__dshThoughtDagHost }
   })()
 
-  const okRes = JSON.parse(JSON.stringify(await host.researchMaterials.probeDatabase('ws-1', 'data/study.sqlite')))
-  assert.equal(fetchCalls[0].url, '/thoughtdag/api/materials/db-probe?workspaceId=ws-1&path=data%2Fstudy.sqlite')
-  assert.equal(fetchCalls[0].init.method, 'GET')
-  assert.equal(fetchCalls[0].init.credentials, 'same-origin')
-  assert.deepEqual(okRes, {
-    ok: true,
-    engine: 'sqlite',
-    tables: [{ name: 'samples', kind: 'table', rowCount: 2, columns: [{ name: 'gene', type: 'TEXT' }] }],
-    truncated: false,
-    warnings: [],
-  })
-
-  nextResponse = {
-    ok: false,
-    status: 422,
-    async json() { return { error: '数据库损坏' } },
+  const rm = host.researchMaterials
+  for (const removed of [
+    'listWorkspaceTree',
+    'searchWorkspaceFiles',
+    'readWorkspaceBytes',
+    'statWorkspacePaths',
+    'importExternalFile',
+    'readSourceCache',
+    'writeSourceCache',
+    'probeDatabase',
+    'readWorkspaceText',
+    'openWorkspacePath',
+  ]) {
+    assert.equal(rm[removed], undefined, `expected ${removed} to be removed from client.js`)
   }
-  const errRes = JSON.parse(JSON.stringify(await host.researchMaterials.probeDatabase('ws-1', 'bad.sqlite')))
-  assert.deepEqual(errRes, { ok: false, status: 422, error: '数据库损坏' })
+  for (const kept of [
+    'listWorkspaces',
+    'getWorkspacesState',
+    'subscribeWorkspaces',
+    'pickDirectory',
+    'createWorkspace',
+    'openWorkspace',
+    'listFileReferences',
+    'findWorkspaceMatches',
+  ]) {
+    assert.equal(typeof rm[kept], 'function', `expected ${kept} to remain on client.js`)
+  }
 
-  nextResponse = new Error('network down')
-  const netErr = JSON.parse(JSON.stringify(await host.researchMaterials.probeDatabase('ws-1', 'bad.sqlite')))
-  assert.deepEqual(netErr, { ok: false, status: 0, error: 'network down' })
-
-  const invalidRes = JSON.parse(JSON.stringify(await host.researchMaterials.probeDatabase('', 'data/study.sqlite')))
-  assert.equal(invalidRes.ok, false)
-  assert.equal(invalidRes.status, 400)
+  const noSessionRefs = JSON.parse(JSON.stringify(await rm.listFileReferences('ws-empty', 'counts.csv')))
+  assert.deepEqual(noSessionRefs, { available: false, reason: 'unavailable', items: [] })
+  const noSessionMatches = JSON.parse(JSON.stringify(await rm.findWorkspaceMatches('ws-empty', 'counts.csv', false)))
+  assert.deepEqual(noSessionMatches, { status: 'unmatched', candidates: [], reason: 'unavailable' })
+  assert.equal(fetchCalls.filter(call => call.url.includes('/thoughtdag/api/materials')).length, 0)
 })
 
 test('apply(ctx) 遵循 Cordis inject 声明且不提前读取未声明的 remote.fileReferences', async t => {
@@ -872,148 +865,22 @@ test('GET/PUT /source-cache manages sha256-keyed companion Markdown cache with s
   assert.equal((await callRoute('PUT', '/source-cache', { workspaceId: 'ws-1', sourceSha256: 'bad', content: 'x' })).status, 400)
 })
 
-test('client.js researchMaterials exposes session-independent workspace tree, search, bytes, stat, import, and source-cache methods', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'dsh-client-materials-'))
-  const wsDir = join(root, 'workspace')
-  await mkdir(join(wsDir, 'data'), { recursive: true })
-  await writeFile(join(wsDir, 'data', 'counts.csv'), 'gene,val\nA,1\n', 'utf8')
-  t.after(async () => { await rm(root, { recursive: true, force: true }) })
-
-  const handler = createMaterialsHandler({
-    workspaceRegistry: { get: id => (id === 'ws-empty' ? { id: 'ws-empty', path: wsDir } : undefined) },
-  })
-
-  const mockFetch = async (url, init = {}) => {
-    const method = (init.method || 'GET').toUpperCase()
-    const bodyBuf = init.body === undefined
-      ? null
-      : Buffer.isBuffer(init.body)
-        ? init.body
-        : init.body instanceof Uint8Array
-          ? Buffer.from(init.body)
-          : init.body instanceof ArrayBuffer
-            ? Buffer.from(init.body)
-            : Buffer.from(String(init.body), 'utf8')
-    const req = bodyBuf ? Readable.from([bodyBuf]) : {}
-    req.method = method
-    req.url = String(url)
-    req.headers = {
-      host: 'localhost:3080',
-      ...(method !== 'GET' ? { origin: 'http://localhost:3080' } : {}),
-      ...Object.fromEntries(Object.entries(init.headers || {}).map(([k, v]) => [k.toLowerCase(), v])),
-    }
-    const res = {
-      status: 0,
-      headers: {},
-      raw: Buffer.alloc(0),
-      writeHead(s, h) {
-        this.status = s
-        this.headers = Object.fromEntries(Object.entries(h || {}).map(([k, v]) => [k.toLowerCase(), String(v)]))
-      },
-      end(b) {
-        this.raw = b ? (Buffer.isBuffer(b) ? b : Buffer.from(b)) : Buffer.alloc(0)
-      },
-    }
-    await handler(req, res)
-    return {
-      ok: res.status >= 200 && res.status < 300,
-      status: res.status,
-      headers: { get: name => res.headers[String(name).toLowerCase()] ?? null },
-      async json() { return JSON.parse(res.raw.toString('utf8')) },
-      async arrayBuffer() { return res.raw.buffer.slice(res.raw.byteOffset, res.raw.byteOffset + res.raw.byteLength) },
-    }
-  }
-
-  const cleanups = []
-  const ctx = {
-    sessions: { list: { getSnapshot: () => ({ byId: {} }) }, retain: () => ({ ready: Promise.resolve({}), release() {} }) },
-    workspaces: {
-      list: {
-        getSnapshot: () => ({
-          phase: 'ready',
-          state: 'ready',
-          items: [{ workspaceId: 'ws-empty', title: '无会话工作区', path: wsDir, sessionIds: [] }],
-        }),
+test('client.js listFileReferences returns unavailable/no-session without falling back to /thoughtdag/api/materials/search', async t => {
+  const fetchCalls = []
+  const { host } = loadAdapter(t, {
+    remote: {
+      fileReferences: {
+        async list() {
+          return { ok: true, value: [] }
+        },
       },
     },
-    uiSession: { sessionStatus: { getSnapshot: () => new Map(), subscribe: () => () => {} } },
-    slots: { inject() {}, register: () => () => {} },
-    layout: {},
-    locale: { register: () => () => {}, bind: () => key => key },
-    effect(fn) { cleanups.push(fn()) },
-  }
-  let plugin
-  const window = { __ModuleLoader__: { load(spec) { plugin = spec.factory(() => ({ createElement() {} })) } }, setTimeout() {} }
-  new Script(source, { importModuleDynamically: () => new Promise(() => {}) }).runInNewContext({
-    window,
-    Uint8Array,
-    ArrayBuffer,
-    AbortSignal,
-    console: { warn() {}, info() {}, error() {} },
-    performance: { now: () => 0 },
-    localStorage: { getItem: () => null },
-    location: { search: '?tdPanel=off' },
-    URLSearchParams,
-    URL,
-    document: { head: { querySelector: () => ({ textContent: '' }), querySelectorAll: () => [] } },
-    fetch: mockFetch,
   })
-  plugin.apply(ctx)
-  t.after(() => { for (const cleanup of cleanups.reverse()) cleanup?.() })
-
-  const rmApi = window.__dshThoughtDagHost.researchMaterials
-
-  // Tree & search work with zero active dsh sessions
-  const tree = JSON.parse(JSON.stringify(await rmApi.listWorkspaceTree('ws-empty', { path: '' })))
-  assert.equal(tree.ok, true)
-  assert.deepEqual(tree.entries.map(e => e.path), ['data'])
-
-  const search = JSON.parse(JSON.stringify(await rmApi.searchWorkspaceFiles('ws-empty', 'counts')))
-  assert.equal(search.ok, true)
-  assert.deepEqual(search.items.map(i => i.path), ['data/counts.csv'])
-
-  // findWorkspaceMatches also succeeds without active session when fetch is available
-  const matched = JSON.parse(JSON.stringify(await rmApi.findWorkspaceMatches('ws-empty', 'counts.csv', false)))
-  assert.deepEqual(matched, { status: 'matched', workspacePath: 'data/counts.csv', candidates: ['data/counts.csv'] })
-
-  // Binary slice read
-  const bytesRes = await rmApi.readWorkspaceBytes({ workspaceId: 'ws-empty', path: 'data/counts.csv', offset: 0, length: 4 })
-  assert.equal(bytesRes.ok, true)
-  assert.equal(Buffer.from(bytesRes.bytes).toString('utf8'), 'gene')
-  assert.equal(bytesRes.truncated, true)
-  assert.match(bytesRes.sha256, /^[a-f0-9]{64}$/)
-
-  // Batch stat
-  const statRes = JSON.parse(JSON.stringify(await rmApi.statWorkspacePaths('ws-empty', ['data/counts.csv', 'missing.csv'])))
-  assert.equal(statRes.ok, true)
-  assert.equal(statRes.items[0].exists, true)
-  assert.equal(statRes.items[1].exists, false)
-
-  // External import
-  const impRes = JSON.parse(JSON.stringify(await rmApi.importExternalFile({
-    workspaceId: 'ws-empty',
-    filename: 'ext.txt',
-    bytes: new Uint8Array(Buffer.from('external content')),
-  })))
-  assert.equal(impRes.ok, true)
-  assert.match(impRes.relativePath, /^\.phytory\/runtime\/imports\/ext-[a-f0-9]{12}\.txt$/)
-
-  // Source cache round-trip
-  const putCache = JSON.parse(JSON.stringify(await rmApi.writeSourceCache({
-    workspaceId: 'ws-empty',
-    sourceSha256: bytesRes.sha256,
-    sourcePath: 'data/counts.csv',
-    content: '# Cache\n',
-  })))
-  assert.equal(putCache.ok, true)
-  const getCache = JSON.parse(JSON.stringify(await rmApi.readSourceCache({
-    workspaceId: 'ws-empty',
-    sha256: bytesRes.sha256,
-    sourcePath: 'data/counts.csv',
-  })))
-  assert.equal(getCache.ok, true)
-  assert.equal(getCache.hit, true)
-  assert.equal(getCache.content, '# Cache\n')
+  assert.equal(typeof fetchCalls.length, 'number')
+  const noSession = JSON.parse(JSON.stringify(await host.researchMaterials.listFileReferences('ws-empty', 'counts.csv')))
+  assert.deepEqual(noSession, { available: false, reason: 'no-session', items: [] })
+  const matchedNoSession = JSON.parse(JSON.stringify(await host.researchMaterials.findWorkspaceMatches('ws-empty', 'counts.csv', false)))
+  assert.deepEqual(matchedNoSession, { status: 'unmatched', candidates: [], reason: 'no-session' })
 })
 
 test('GET /source-cache treats >64 MB sourcePath files as stale/unverifiable instead of silently returning cached content', async t => {

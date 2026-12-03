@@ -5,7 +5,7 @@
  * (Spec #33, Ticket #40).
  */
 import type { WorkItemRecord } from '../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
-import { openThoughtDraft } from '../lib/canvas-branch-references.ts';
+import { openThoughtDraft } from '../lib/canvas-draft-store.ts';
 import { buildSingleSliceImplementPrompt } from '../lib/phytory-spec-tickets-flow.ts';
 import { useWorkbench } from '../store.ts';
 import { SliceExecutionStatus } from './PhytoryExecutionPanel.tsx';
@@ -23,14 +23,17 @@ export function PhytorySliceControls({
   item,
   isBlocked,
   isFrontier,
-  readOnly,
+  readOnly: readOnlyProp,
 }: {
   nodeId: string;
   item: WorkItemRecord;
   isBlocked: boolean;
   isFrontier: boolean;
-  readOnly: boolean;
+  readOnly?: boolean;
 }) {
+  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const nodeArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === nodeId)?.data.archived));
+  const readOnly = Boolean(readOnlyProp || storeBlocked || nodeArchived);
   const phytorySnapshot = useWorkbench((state) => state.phytorySnapshot);
   const nodes = useWorkbench((state) => state.nodes);
   const addProvenanceEdge = useWorkbench((state) => state.addProvenanceEdge);
@@ -44,6 +47,7 @@ export function PhytorySliceControls({
   const canLaunchImplement = !readOnly && item.state === 'open' && !isBlocked;
 
   const handleLaunchImplement = () => {
+    if (readOnly) return;
     const selfNode = nodes.find((n) => n.id === nodeId);
     const parentSpec = (phytorySnapshot?.workItems ?? []).find(
       (w) => w.kind === 'spec' && (w.id === item.parentId || w.slug === item.parentSlug),

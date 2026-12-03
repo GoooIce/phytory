@@ -5,8 +5,8 @@ import { researchEvidenceLocator, resolveCurrentResearchLocator, type ResearchEv
 import { isVerificationCondition, verificationPair } from './research-revision.ts';
 import { criterionPublicationTexts } from './verification-criterion.ts';
 import { CONDITION_LABEL, type ResearchCondition, type ResearchEntity } from './research.ts';
-import { compileExecutionContext, isExecutionContextEdge } from './execution-context.ts';
-import type { WorkbenchEdge } from './model.ts';
+import { compileExecutionContext } from './execution-context.ts';
+import { isContextEdge, type WorkbenchEdge } from './model.ts';
 import { canonicalJson } from './evidence/audit.ts';
 export { isVerificationCondition } from './research-revision.ts';
 
@@ -82,7 +82,7 @@ export function resolveVerificationPredictionSource(request: VerificationPredict
     return { ok: false as const, issue: '所选配对的成功发表步骤无法核对；请读取原调查后重新选择。' };
   }
   const hasOriginEdge = edges.some(
-    edge => isExecutionContextEdge(edge) && edge.source === investigation.origin.nodeId && edge.target === pair.nodeId,
+    edge => isContextEdge(edge) && edge.source === investigation.origin.nodeId && edge.target === pair.nodeId,
   );
   const compilation = compileExecutionContext({ projectId: investigation.origin.projectId,
     requestId: `supplement-preview:${request.source.locator.id}`, question: verificationPredictionGoal(request, request.gap),

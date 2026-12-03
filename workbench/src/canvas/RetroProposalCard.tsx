@@ -15,6 +15,7 @@ import {
   type RetroBrake1VerifyResponse,
   type RetroProposalCardData,
 } from '../lib/phytory-retro-client.ts';
+import { resolveNodeActionCapabilities } from '../lib/node-action-policy.ts';
 import { useZoomTier } from '../lib/use-zoom-tier.ts';
 import { useWorkbench } from '../store.ts';
 import { OverviewCardShell } from './nodes/OverviewCardShell.tsx';
@@ -57,8 +58,26 @@ function proposalStatusLabel(prop: RetroProposalItem): string {
 export function RetroProposalCard({ id, data, selected }: WorkbenchCardProps) {
   const tier = useZoomTier();
   const payload = data.retroProposal as RetroProposalCardData | undefined;
-  const readOnly = useWorkbench((s) => s.readOnly);
+  const storeReadOnly = useWorkbench((s) => s.readOnly);
+  const presentation = useWorkbench((s) => s.presentation);
+  const switchingProject = useWorkbench((s) => s.switchingProject);
+  const projectId = useWorkbench((s) => s.projectId);
+  const phytoryWorkspaceId = useWorkbench((s) => s.phytoryWorkspaceId);
   const notify = useWorkbench((s) => s.notify);
+  const capabilities = useMemo(
+    () => resolveNodeActionCapabilities(
+      { id, position: { x: 0, y: 0 }, data },
+      {
+        readOnly: storeReadOnly,
+        presentation,
+        switchingProject,
+        projectId,
+        workspaceId: phytoryWorkspaceId,
+      },
+    ),
+    [id, data, storeReadOnly, presentation, switchingProject, projectId, phytoryWorkspaceId],
+  );
+  const readOnly = !capabilities.canMutateNode;
 
   const [checkedMap, setCheckedMap] = useState<Record<string, boolean>>({});
   const [secondaryMap, setSecondaryMap] = useState<Record<string, boolean>>({});
@@ -83,14 +102,20 @@ export function RetroProposalCard({ id, data, selected }: WorkbenchCardProps) {
   const { workspaceId, report } = payload;
 
   const syncReport = (nextReport: RetroProposalCardData['report']) => {
-    useWorkbench.setState((state) => ({
-      nodes: upsertRetroCanvasNode(state.nodes, workspaceId, nextReport),
-      dirty: true,
-      revision: state.revision + 1,
-    }));
+    if (readOnly) return;
+    useWorkbench.setState((state) => {
+      if (state.readOnly || state.presentation || state.switchingProject) return state;
+      if (state.nodes.find((node) => node.id === id)?.data.archived) return state;
+      return {
+        nodes: upsertRetroCanvasNode(state.nodes, workspaceId, nextReport),
+        dirty: true,
+        revision: state.revision + 1,
+      };
+    });
   };
 
   const toggleChecked = (propId: string) => {
+    if (readOnly) return;
     setCheckedMap((prev) => {
       const next = !prev[propId];
       if (!next) {
@@ -101,15 +126,22 @@ export function RetroProposalCard({ id, data, selected }: WorkbenchCardProps) {
   };
 
   const toggleSecondary = (propId: string) => {
+    if (readOnly) return;
     setSecondaryMap((prev) => ({ ...prev, [propId]: !prev[propId] }));
   };
 
   const toggleGlossaryAuth = (propId: string) => {
+    if (readOnly) return;
     setGlossaryAuthMap((prev) => ({ ...prev, [propId]: !prev[propId] }));
   };
 
   const handleApplyChecked = async () => {
-    if (busyApply || readOnly) return;
+    const current = useWorkbench.getState();
+    const currentBlocked = current.readOnly
+      || current.presentation
+      || current.switchingProject
+      || Boolean(current.nodes.find((node) => node.id === id)?.data.archived);
+    if (busyApply || readOnly || currentBlocked) return;
     const reqPayload = buildRetroApplyPayload({
       workspaceId,
       proposals,
@@ -304,6 +336,7 @@ export function RetroProposalCard({ id, data, selected }: WorkbenchCardProps) {
                         <input
                           type="checkbox"
                           checked={Boolean(glossaryAuthMap[prop.id])}
+                          disabled={readOnly}
                           data-retro-glossary-auth={prop.id}
                           onChange={() => toggleGlossaryAuth(prop.id)}
                         />

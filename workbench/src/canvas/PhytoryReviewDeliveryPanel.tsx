@@ -176,11 +176,15 @@ function Brake3MergeBoundaryDialog({
 export function SpecReviewDeliveryPanel({
   region,
   activeRun,
+  readOnly: readOnlyProp,
 }: {
   region: PhytoryRegionFrameMeta;
   activeRun: ExecutionRunRecord | null;
+  readOnly?: boolean;
 }) {
-  const readOnly = useWorkbench((state) => state.readOnly);
+  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const regionArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === region.regionId)?.data.archived));
+  const readOnly = Boolean(readOnlyProp || storeBlocked || regionArchived);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const applyPhytorySnapshot = useWorkbench((state) => state.applyPhytorySnapshot);
   const pinArtifactToCanvas = useWorkbench((state) => state.pinArtifactToCanvas);
@@ -219,7 +223,7 @@ export function SpecReviewDeliveryPanel({
   );
 
   const handleRunBrake2 = async () => {
-    if (!phytoryWorkspaceId || busy) return;
+    if (readOnly || !phytoryWorkspaceId || busy) return;
     setBusy(true);
     try {
       const res = await runBrake2ReviewApi(phytoryWorkspaceId, {
@@ -246,7 +250,7 @@ export function SpecReviewDeliveryPanel({
   };
 
   const handleResumeBrake2 = async () => {
-    if (!phytoryWorkspaceId || busy) return;
+    if (readOnly || !phytoryWorkspaceId || busy) return;
     setBusy(true);
     try {
       const res = await resumeBrake2ReviewApi(phytoryWorkspaceId, {
@@ -269,7 +273,7 @@ export function SpecReviewDeliveryPanel({
   };
 
   const handlePinBriefToCanvas = () => {
-    if (!brief) return;
+    if (readOnly || !brief) return;
     pinArtifactToCanvas(
       {
         id: `art-delivery-${brief.slug}`,
@@ -293,14 +297,14 @@ export function SpecReviewDeliveryPanel({
     );
     if (existing) {
       select(existing.id);
-    } else {
+    } else if (!readOnly) {
       handlePinBriefToCanvas();
     }
     window.dispatchEvent(new CustomEvent('phytory:open-delivery-drawer', { detail: { slug: brief.slug } }));
   };
 
   const handleSignoff = async (action: 'keep_branch_copy_pr' | 'merge_to_base' | 'signoff_non_git', boundaryConfirmed = false) => {
-    if (!phytoryWorkspaceId || busy) return;
+    if (readOnly || !phytoryWorkspaceId || busy) return;
     setBusy(true);
     try {
       const res = await completeBrake3SignoffApi(phytoryWorkspaceId, {
@@ -447,7 +451,7 @@ export function SpecReviewDeliveryPanel({
             brief={brief}
             variant="compact"
             onOpenDrawer={handleOpenBriefInDrawer}
-            onPinToCanvas={handlePinBriefToCanvas}
+            {...(!readOnly ? { onPinToCanvas: handlePinBriefToCanvas } : {})}
           />
 
           <div className="wb-b3-signoff-bar" data-brake3-signoff-bar={region.slug}>
@@ -521,11 +525,14 @@ export function SpecReviewDeliveryPanel({
  */
 export function SliceReviewDeliveryPanel({
   item,
-  readOnly,
+  readOnly: readOnlyProp,
 }: {
   item: WorkItemRecord;
-  readOnly: boolean;
+  readOnly?: boolean;
 }) {
+  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const nodeArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === workItemNodeId(item.id))?.data.archived));
+  const readOnly = Boolean(readOnlyProp || storeBlocked || nodeArchived);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const applyPhytorySnapshot = useWorkbench((state) => state.applyPhytorySnapshot);
   const notify = useWorkbench((state) => state.notify);
@@ -545,7 +552,7 @@ export function SliceReviewDeliveryPanel({
   if (!isEarlyHumanGate && !review && !brief && !canRunSliceBrake2) return null;
 
   const handleRunSliceBrake2 = async () => {
-    if (!phytoryWorkspaceId || busy) return;
+    if (readOnly || !phytoryWorkspaceId || busy) return;
     setBusy(true);
     try {
       const res = await runBrake2ReviewApi(phytoryWorkspaceId, {
@@ -609,10 +616,14 @@ export function SliceReviewDeliveryPanel({
 export function DeliveryBriefDrawerPanel({
   node,
   workspaceId,
+  readOnly: readOnlyProp,
 }: {
   node: WorkbenchNode;
   workspaceId: string | null;
+  readOnly?: boolean;
 }) {
+  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const readOnly = Boolean(readOnlyProp || storeBlocked || node.data.archived);
   const briefsBySlug = usePhytoryReviewDeliveryStore((state) => state.briefsBySlug);
   const latestBriefSlugByTarget = usePhytoryReviewDeliveryStore((state) => state.latestBriefSlugByTarget);
   const loadBriefBySlug = usePhytoryReviewDeliveryStore((state) => state.loadBriefBySlug);
@@ -652,22 +663,24 @@ export function DeliveryBriefDrawerPanel({
         brief={brief}
         slug={resolvedSlug}
         variant="drawer"
-        onPinToCanvas={() => {
-          if (!brief) return;
-          pinArtifactToCanvas(
-            {
-              id: `art-delivery-${brief.slug}`,
-              category: 'deliveries',
-              packId: null,
-              title: brief.payload?.title ?? brief.slug,
-              relativePath: brief.relativePath,
-              workItemIds: [],
-              mtimeMs: Date.now(),
-            },
-            node.id,
-          );
-          notify('success', `已将交付证据摘要「${brief.slug}」钉到画布展开态`);
-        }}
+        {...(!readOnly ? {
+          onPinToCanvas: () => {
+            if (!brief || readOnly) return;
+            pinArtifactToCanvas(
+              {
+                id: `art-delivery-${brief.slug}`,
+                category: 'deliveries',
+                packId: null,
+                title: brief.payload?.title ?? brief.slug,
+                relativePath: brief.relativePath,
+                workItemIds: [],
+                mtimeMs: Date.now(),
+              },
+              node.id,
+            );
+            notify('success', `已将交付证据摘要「${brief.slug}」钉到画布展开态`);
+          },
+        } : {})}
       />
     </div>
   );

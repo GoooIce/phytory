@@ -344,6 +344,7 @@ test('workspace-ref PDF supports text/image excerpting, jump-back highlight & dr
       import { useWorkbench } from '../../store.ts';
       import { ContentNodeCard } from '../../canvas/nodes/ContentNodeCard.tsx';
       import { SourceReaderPanel, computeSourceVersionDrift } from '../../canvas/SourceReaderPanel.tsx';
+      import { createInMemoryMaterialsHost } from './host.ts';
       import {
         InlinePdfReader,
         PdfPageRangeBar,
@@ -424,60 +425,22 @@ test('workspace-ref PDF supports text/image excerpting, jump-back highlight & dr
         } as never));
 
         // Chunked full PDF read (>16 MB single HTTP slice)
-        const partA = new Uint8Array([1, 2, 3]);
-        const partB = new Uint8Array([4, 5, 6]);
-        let calls = 0;
+        const chunkedHost = createInMemoryMaterialsHost({
+          workspaces: [{
+            workspaceId: 'ws-1',
+            files: { 'papers/paper.pdf': new Uint8Array([1, 2, 3, 4, 5, 6]) },
+          }],
+          maxReadBytes: 3,
+        });
         const chunkedRes = await loadFullPdfBytes(
           { node: wsPdfNode as never, workspaceId: 'ws-1' },
-          {
-            loadSliceFn: async (_target, opts) => {
-              calls += 1;
-              if (!opts?.offset) {
-                return {
-                  ok: true,
-                  bytes: partA,
-                  size: 6,
-                  offset: 0,
-                  bytesRead: 3,
-                  truncated: true,
-                  fileVersion: 'sha-big',
-                  channel: 'workspace',
-                  resolvedPath: 'papers/paper.pdf',
-                  name: 'paper.pdf',
-                };
-              }
-              return {
-                ok: true,
-                bytes: partB,
-                size: 6,
-                offset: 3,
-                bytesRead: 3,
-                truncated: false,
-                fileVersion: 'sha-big',
-                channel: 'workspace',
-                resolvedPath: 'papers/paper.pdf',
-                name: 'paper.pdf',
-              };
-            },
-          },
+          { host: chunkedHost },
         );
+        const calls = chunkedHost.calls.readWorkspaceBytes;
 
         const oversizedRes = await loadFullPdfBytes(
           { node: wsPdfNode as never, workspaceId: 'ws-1' },
-          {
-            loadSliceFn: async () => ({
-              ok: true,
-              bytes: new Uint8Array([1]),
-              size: 80 * 1024 * 1024,
-              offset: 0,
-              bytesRead: 1,
-              truncated: true,
-              fileVersion: 'sha-huge',
-              channel: 'workspace',
-              resolvedPath: 'papers/paper.pdf',
-              name: 'paper.pdf',
-            }),
-          },
+          { host: chunkedHost, maxBytes: 4 },
         );
 
         const encErr = mapPdfLoadError(Object.assign(new Error('No password given'), { name: 'PasswordException' }));
@@ -534,7 +497,7 @@ test('workspace-ref PDF supports text/image excerpting, jump-back highlight & dr
     assert.equal(chunked.ok, true);
     assert.equal(res.calls, 2);
     assert.deepEqual([...(chunked.bytes ?? [])], [1, 2, 3, 4, 5, 6]);
-    assert.equal(chunked.fileVersion, 'sha-big');
+    assert.equal(chunked.fileVersion, '7192385c3c0605de55bb9476ce1d90748190ecb32a8eed7f5207b30cf6a1fe89');
 
     const oversized = res.oversizedRes as { ok: boolean; code?: string };
     assert.equal(oversized.ok, false);

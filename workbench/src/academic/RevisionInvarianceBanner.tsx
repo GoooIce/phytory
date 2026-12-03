@@ -17,13 +17,17 @@ export function RevisionInvarianceBanner({
   nodeId,
   check,
   variant = 'compact',
+  readOnly: readOnlyProp,
 }: {
   nodeId: string;
   check: unknown;
   variant?: AcademicCardVariant;
+  readOnly?: boolean;
 }) {
   const parsed = useMemo(() => parseRevisionInvarianceCheck(check), [check]);
-  const readOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const storeReadOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const archived = useWorkbench(state => Boolean(state.nodes.find(n => n.id === nodeId)?.data.archived));
+  const readOnly = Boolean(readOnlyProp || storeReadOnly || archived);
   const notify = useWorkbench(state => state.notify);
 
   if (!parsed) return null;

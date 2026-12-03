@@ -18,6 +18,8 @@ const CATEGORY_OPTIONS: ReadonlyArray<{ value: '' | TriageCategory; label: strin
 
 export function TriageCreateDialog() {
   const open = useWorkbench((s) => s.triageCreatePromptOpen);
+  const canvasBlocked = useWorkbench((s) => s.readOnly || s.presentation || s.switchingProject);
+  const effectiveOpen = open && !canvasBlocked;
   const closeTriageCreatePrompt = useWorkbench((s) => s.closeTriageCreatePrompt);
   const phytoryWorkspaceId = useWorkbench((s) => s.phytoryWorkspaceId);
   const applyPhytorySnapshot = useWorkbench((s) => s.applyPhytorySnapshot);
@@ -36,7 +38,7 @@ export function TriageCreateDialog() {
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
-    if (open) {
+    if (effectiveOpen) {
       setTitle('');
       setBody('');
       setCategory('');
@@ -46,9 +48,11 @@ export function TriageCreateDialog() {
     } else if (dialog.open) {
       dialog.close();
     }
-  }, [open]);
+  }, [effectiveOpen]);
 
   const submitIntake = async (launchInteractiveSkill: boolean) => {
+    const live = useWorkbench.getState();
+    if (canvasBlocked || live.readOnly || live.presentation || live.switchingProject) return;
     const cleanTitle = title.trim();
     if (!cleanTitle) {
       setError('请先填写接诊单标题');
@@ -74,6 +78,7 @@ export function TriageCreateDialog() {
 
       if (launchInteractiveSkill) {
         const wb = useWorkbench.getState();
+        if (wb.readOnly || wb.presentation || wb.switchingProject) return;
         const triageNode = wb.nodes.find((n) => n.id === targetNodeId);
         const draft = buildTriageIntakeThoughtDraft({
           triageItemId: res.item.id,
@@ -183,7 +188,7 @@ export function TriageCreateDialog() {
         if (!busy) closeTriageCreatePrompt();
       }}
     >
-      {open ? (
+      {effectiveOpen ? (
         <>
           <h1 id={titleId} className="wb-confirm-title">新建接诊单</h1>
           <p className="wb-work-init-note">

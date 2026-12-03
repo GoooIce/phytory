@@ -1,20 +1,15 @@
-import { persistActiveCanvas, useWorkbench } from '../store.ts';
-import { supportsBranchFollowUp } from './canvas-branch-lifecycle.ts';
-import { clearQueueRevertReason, saveBranchQuestionText } from './canvas-branch-references.ts';
+import { useWorkbench } from '../store.ts';
 import { classifySourceStatus, requestBranchSend } from './canvas-branch-send.ts';
-import { fetchAndApplyDraftDatasetVersion, syncCanvasDraftContext } from './canvas-draft-store.ts';
-import { canvasDraftVersionIssue, inspectCanvasDraft, type CanvasQuestionDraft } from './canvas-drafts.ts';
+import { fetchAndApplyDraftDatasetVersion, saveBranchQuestionText } from './canvas-draft-store.ts';
+import { canvasDraftVersionIssue, inspectCanvasDraft, supportsBranchFollowUp, type CanvasQuestionDraft } from './canvas-drafts.ts';
 import { dispatchCanvasRequest } from './canvas-execution.ts';
-import { inheritedCanvasWorkspace } from './canvas-workspace-selection.ts';
 import { sendDshTurn } from './dsh-canvas-session.ts';
-import { datasetVersion, type statWorkspacePaths } from './host-bridge.ts';
-import {
-  collectWiredReferenceNodeIds,
-  inspectReferenceSourcesForSubmission,
-  ReferenceSourceGateError,
-} from './materials/reference-submission-gate.ts';
-import { flushPendingImportedCopiesForProject } from './materials/workspace-reference.ts';
+import { datasetVersion } from './host-bridge.ts';
+import type { MaterialsHost } from './materials/host.ts';
+import type { WorkbenchNode } from './model.ts';
 import { convertExampleToLive, researchCanvasExample, sendResearchCanvasExample } from './research-canvas-examples.ts';
+import { createDefaultTurnLifecyclePorts } from './thought-turn-adapters.ts';
+import type { TurnLifecyclePorts } from './thought-turn-lifecycle.ts';
 
 export function confirmedExampleVersion(draft: CanvasQuestionDraft, liveVersion: string | null, previous?: string): string | undefined {
   const version = draft.composition.datasetVersion;
@@ -36,8 +31,11 @@ export function shouldUseStructuredDraftDispatch(draft: CanvasQuestionDraft | un
 }
 
 /** One card action chooses between explicit example playback and real dsh. */
-export function researchCanvasSubmitMode(nodeId: string): 'example' | 'prepare-native' | 'native' {
-  const node = useWorkbench.getState().nodes.find(item => item.id === nodeId);
+export function researchCanvasSubmitMode(
+  nodeId: string,
+  nodes: readonly WorkbenchNode[] = useWorkbench.getState().nodes,
+): 'example' | 'prepare-native' | 'native' {
+  const node = nodes.find(item => item.id === nodeId);
   const draft = node?.data.questionDraft;
   if (!draft) throw new Error('追问草稿已不存在');
   const example = researchCanvasExample(node);
@@ -61,7 +59,8 @@ export interface SubmitInlineCanvasDraftOptions {
   model?: string;
   reasoningEffort?: string;
   fetchVersion?: () => Promise<string | null>;
-  statWorkspacePaths?: typeof statWorkspacePaths;
+  host?: MaterialsHost;
+  ports?: TurnLifecyclePorts;
 }
 
 export type SubmitInlineCanvasDraftResult =
@@ -79,16 +78,36 @@ export async function submitInlineCanvasDraft(
   nodeId: string,
   options: SubmitInlineCanvasDraftOptions = {},
 ): Promise<SubmitInlineCanvasDraftResult> {
-  const initialState = useWorkbench.getState();
+  const basePorts = options.ports ?? createDefaultTurnLifecyclePorts();
+  const ports: TurnLifecyclePorts = options.host
+    ? { ...basePorts, materials: options.host }
+    : basePorts;
+  const initialState = ports.graph.getActiveContext();
   const initialNode = initialState.nodes.find(item => item.id === nodeId);
   const initialDraft = initialNode?.data.questionDraft;
-  if (!initialNode || !initialDraft) throw new Error('追问草稿已不存在');
-
-  if (initialDraft.queueRevertReason) {
-    clearQueueRevertReason(nodeId);
+  if (
+    !initialState.ready
+    || initialState.source !== 'project'
+    || !initialState.projectId
+    || initialState.readOnly
+    || initialState.presentation
+    || initialState.switchingProject
+    || initialState.projectRecovery !== null
+    || !initialNode
+    || initialNode.data.archived
+    || !initialDraft
+  ) {
+    throw new Error('当前画布或草稿不可发送');
   }
 
-  const mode = researchCanvasSubmitMode(nodeId);
+  if (initialDraft.queueRevertReason) {
+    ports.graph.applyDraftCommand(
+      { type: 'clear-queue-revert-reason', nodeId },
+      { recordHistory: false, selectDraft: false, focusDraftInput: false },
+    );
+  }
+
+  const mode = researchCanvasSubmitMode(nodeId, initialState.nodes);
   if (mode === 'example') {
     sendResearchCanvasExample(nodeId);
     return { status: 'example' };
@@ -101,73 +120,38 @@ export async function submitInlineCanvasDraft(
   }
 
   if (options.text !== undefined) {
-    const currentDraft = useWorkbench.getState().nodes.find(item => item.id === nodeId)?.data.questionDraft;
+    const currentDraft = ports.graph.getActiveContext().nodes.find(item => item.id === nodeId)?.data.questionDraft;
     if (currentDraft && (currentDraft.branchDraftText ?? currentDraft.question) !== options.text) {
-      saveBranchQuestionText(nodeId, options.text);
+      ports.graph.applyDraftCommand(
+        { type: 'update-text', nodeId, text: options.text },
+        { recordHistory: false, selectDraft: false, focusDraftInput: false },
+      );
     }
   }
 
-  const state = useWorkbench.getState();
+  const state = ports.graph.getActiveContext();
   const node = state.nodes.find(item => item.id === nodeId);
   const draft = node?.data.questionDraft;
-  if (!node || !draft || !state.projectId) throw new Error('追问草稿已不存在');
+  if (
+    !state.ready
+    || state.source !== 'project'
+    || !state.projectId
+    || state.projectId !== initialState.projectId
+    || state.readOnly
+    || state.presentation
+    || state.switchingProject
+    || state.projectRecovery !== null
+    || !node
+    || node.data.archived
+    || !draft
+  ) {
+    throw new Error('追问草稿已不存在');
+  }
 
   const effectiveText = (options.text ?? draft.branchDraftText ?? draft.question).trim();
   if (!effectiveText) throw new Error('请先填写追问');
 
-  // Enforce pre-submit reference source gates (auto-flush if bound, live stat probe if available, fail closed on unbound/missing).
-  const effectiveWorkspaceId = draft.workspaceId
-    ?? inheritedCanvasWorkspace(state.projectId, draft.sourceNodeIds, state.nodes)
-    ?? (state.phytoryWorkspaceId || undefined);
-  const wiredIds = collectWiredReferenceNodeIds(state.nodes, draft.sourceNodeIds, state.edges, nodeId);
-  if (effectiveWorkspaceId && wiredIds.length > 0) {
-    const hostMaterials = typeof window !== 'undefined' ? window.__dshThoughtDagHost?.researchMaterials : undefined;
-    if (typeof hostMaterials?.importExternalFile === 'function') {
-      const wiredNodes = useWorkbench.getState().nodes.filter(item => wiredIds.includes(item.id));
-      await flushPendingImportedCopiesForProject(state.projectId, effectiveWorkspaceId, {
-        nodes: wiredNodes,
-        importFile: hostMaterials.importExternalFile,
-      }).catch(() => {});
-    }
-    const statFn = options.statWorkspacePaths
-      ?? (typeof hostMaterials?.statWorkspacePaths === 'function' ? hostMaterials.statWorkspacePaths : undefined);
-    if (statFn) {
-      const currentNodes = useWorkbench.getState().nodes;
-      const wiredFiles = currentNodes.filter(
-        item => wiredIds.includes(item.id) && !item.data.archived && item.data.kind === 'file'
-          && typeof item.data.workspacePath === 'string' && item.data.workspacePath.trim().length > 0,
-      );
-      const uniquePaths = [...new Set(wiredFiles.map(item => item.data.workspacePath!.trim()))];
-      if (uniquePaths.length > 0) {
-        const statRes = await statFn(effectiveWorkspaceId, uniquePaths, { includeHash: false }).catch(() => null);
-        if (statRes?.ok && Array.isArray(statRes.items)) {
-          const existsByPath = new Map(statRes.items.map(entry => [entry.path, entry.exists]));
-          const wb = useWorkbench.getState();
-          for (const fileNode of wiredFiles) {
-            const p = fileNode.data.workspacePath!.trim();
-            if (!existsByPath.has(p)) continue;
-            const exists = existsByPath.get(p);
-            if (exists === false && fileNode.data.workspacePathStatus !== 'missing') {
-              wb.updateNodeData(fileNode.id, { workspacePathStatus: 'missing' }, false);
-            } else if (exists === true && fileNode.data.workspacePathStatus === 'missing') {
-              wb.updateNodeData(fileNode.id, { workspacePathStatus: 'matched' }, false);
-            }
-          }
-        }
-      }
-    }
-  }
-  const latestStateForGate = useWorkbench.getState();
-  const gateReport = inspectReferenceSourcesForSubmission(latestStateForGate.nodes, draft.sourceNodeIds, {
-    edges: latestStateForGate.edges,
-    requestId: nodeId,
-    workspaceId: effectiveWorkspaceId,
-  });
-  if (gateReport.hasBlocking) {
-    throw new ReferenceSourceGateError(gateReport.blocking);
-  }
-
-  const anySourceWaiting = draft.sourceNodeIds.some(id => classifySourceStatus(id, latestStateForGate.nodes) === 'waiting');
+  const anySourceWaiting = draft.sourceNodeIds.some(id => classifySourceStatus(id, state.nodes) === 'waiting');
   if (!anySourceWaiting) {
     const inspection = inspectCanvasDraft(draft, {
       projectId: state.projectId,
@@ -176,17 +160,22 @@ export async function submitInlineCanvasDraft(
       edges: state.edges,
     });
     if (inspection.upstreamUpdated && inspection.blockingIssues.length === 0) {
-      syncCanvasDraftContext(nodeId);
+      ports.graph.applyDraftCommand(
+        { type: 'sync-context', nodeId },
+        { recordHistory: false, selectDraft: false, focusDraftInput: false },
+      );
     }
   }
 
-  let latestDraft = useWorkbench.getState().nodes.find(item => item.id === nodeId)?.data.questionDraft;
+  let latestDraft = ports.graph.getActiveContext().nodes.find(item => item.id === nodeId)?.data.questionDraft;
   if (!latestDraft) throw new Error('追问草稿已不存在');
 
   if (shouldUseStructuredDraftDispatch(latestDraft)) {
     const hypothesisScope = Object.hasOwn(latestDraft.composition, 'hypothesisScope');
     if (canvasDraftVersionIssue(latestDraft) && !hypothesisScope && !latestDraft.researchRevision?.verification) {
-      const versionResult = await fetchAndApplyDraftDatasetVersion(nodeId, options.fetchVersion ?? datasetVersion);
+      const fetchVersionFn = options.fetchVersion
+        ?? (ports.host.fetchDatasetVersion ? () => ports.host.fetchDatasetVersion!() : datasetVersion);
+      const versionResult = await fetchAndApplyDraftDatasetVersion(nodeId, fetchVersionFn, { ports });
       if (!versionResult.ok) {
         throw new Error(versionResult.error);
       }
@@ -196,13 +185,16 @@ export async function submitInlineCanvasDraft(
     const canQueueOrBranch = supportsBranchFollowUp(latestDraft)
       && (latestDraft.sourceNodeIds.length > 0 || Boolean(latestDraft.branchParentNodeId));
     if (canQueueOrBranch) {
-      const branchStatus = await requestBranchSend(nodeId, { dispatchMode: 'branch' });
+      const branchStatus = await requestBranchSend(nodeId, {
+        dispatchMode: 'branch',
+        ports,
+      });
       return { status: branchStatus };
     }
 
-    await persistActiveCanvas();
-    const freshDraft = useWorkbench.getState().nodes.find(item => item.id === nodeId)?.data.questionDraft ?? latestDraft;
-    await dispatchCanvasRequest(nodeId, freshDraft.contextText, freshDraft);
+    await ports.graph.persistActiveCanvas();
+    const freshDraft = ports.graph.getActiveContext().nodes.find(item => item.id === nodeId)?.data.questionDraft ?? latestDraft;
+    await dispatchCanvasRequest(nodeId, freshDraft.contextText, freshDraft, undefined, { ports });
     return { status: 'sent' };
   }
 
@@ -212,6 +204,7 @@ export async function submitInlineCanvasDraft(
       preset: options.preset,
       model: options.model,
       reasoningEffort: options.reasoningEffort,
+      ports,
     });
     return { status };
   }
@@ -220,6 +213,7 @@ export async function submitInlineCanvasDraft(
     preset: options.preset,
     model: options.model,
     reasoningEffort: options.reasoningEffort,
+    ports,
   });
   return { status: 'sent' };
 }

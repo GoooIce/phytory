@@ -136,7 +136,7 @@ after(() => {
 
 import { cancelBranchSend, requestBranchSend, restoreBranchSendQueue, startBranchSendQueue, useBranchSendState } from './canvas-branch-send.ts';
 import { dispatchCanvasRequest, executionKey } from './canvas-execution.ts';
-import { addBranchReference, saveBranchQuestionText } from './canvas-branch-references.ts';
+import { addBranchReference, saveBranchQuestionText } from './canvas-draft-store.ts';
 
 test('首次执行回执写入被拒绝时不创建会话，恢复后可编辑并手动发送一次', async t => {
   const projectId = await createWorkbenchProject('回执存储失败');

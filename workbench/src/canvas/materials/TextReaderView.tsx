@@ -24,6 +24,7 @@ import {
   readShadowAwareSelection,
 } from './LinedTextView.tsx';
 import { SourceDegradationCard } from './SourceDegradationCard.tsx';
+import { useWorkbench } from '../../store.ts';
 
 export type TextReaderViewProps = MaterialPreviewProps & {
   initialChunkState?: TextChunkState;
@@ -31,7 +32,8 @@ export type TextReaderViewProps = MaterialPreviewProps & {
 
 export function TextReaderView(props: TextReaderViewProps) {
   const { node, entry, readOnly: readOnlyProp, readerContext, initialChunkState } = props;
-  const readOnly = Boolean(readOnlyProp || node.data.archived);
+  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const readOnly = Boolean(readOnlyProp || storeBlocked || node.data.archived);
   const workspaceId = props.workspaceId ?? readerContext?.workspaceId;
   const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;
   const desc = resolveSourceTargetDescriptor({ node, entry, workspaceId });
@@ -232,6 +234,7 @@ export function TextReaderView(props: TextReaderViewProps) {
       ref={containerRef}
       className="wb-material-preview wb-reader-text-container"
       data-material-preview="text"
+      data-reader-readonly={readOnly ? 'true' : undefined}
       onMouseUp={handleCaptureSelection}
       onKeyUp={handleCaptureSelection}
     >

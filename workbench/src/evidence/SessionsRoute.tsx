@@ -10,8 +10,8 @@ import {
   readSessionLog,
   type HostSession,
 } from '../lib/host-bridge.ts';
-import { traceRowsFromJsonl, traceSummary, type TraceRow } from '../lib/trace.ts';
-import { parseSessionJsonl, type SessionTurn } from '../lib/session-turns.ts';
+import { traceSummary, type TraceRow } from '../lib/trace.ts';
+import { parseSessionJsonl, type ParsedSession, type SessionTurn } from '../lib/session-turns.ts';
 import { Icon } from '../canvas/icons.tsx';
 import {
   answerApproval,
@@ -186,15 +186,26 @@ function ApprovalCard({ approval, onAnswer, connected, sessionId }: {
   );
 }
 
-export function SessionsRoute() {
-  const [sessions, setSessions] = useState<HostSession[]>([]);
+export function SessionsRoute({
+  initialSessions = [],
+  initialRows = [],
+  initialLogText = '',
+}: {
+  initialSessions?: HostSession[];
+  initialRows?: TraceRow[];
+  initialLogText?: string;
+} = {}) {
+  const [sessions, setSessions] = useState<HostSession[]>(initialSessions);
   const [selectedId, setSelectedId] = useState<string | null>(() => useWorkbench.getState().reading.sessions?.id ?? null);
   const rememberReading = useWorkbench((state) => state.rememberReading);
   const readingRestore = useWorkbench((state) => state.readingRestore);
   useEffect(() => { setSelectedId(useWorkbench.getState().reading.sessions?.id ?? null); }, [readingRestore]);
-  const [rows, setRows] = useState<TraceRow[]>([]);
+  const [rows, setRows] = useState<TraceRow[]>(initialRows);
   const traceRowsRef = useRef<HTMLDivElement>(null);
-  const [logText, setLogText] = useState('');
+  const [logText, setLogText] = useState(initialLogText);
+  const [parsedSession, setParsedSession] = useState<ParsedSession | null>(() => (
+    initialLogText ? parseSessionJsonl(initialLogText, { includeTrace: true }) : null
+  ));
   const [loading, setLoading] = useState(true);
   const [traceLoading, setTraceLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -203,6 +214,7 @@ export function SessionsRoute() {
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const projectId = useWorkbench(state => state.projectId);
   const projects = useWorkbench(state => state.projects);
+  const canvasBlocked = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
   const [copyProjectId, setCopyProjectId] = useState(() => currentSessionCopyVisit()?.projectId ?? '');
   const [copySelection, setCopySelection] = useState<number[]>([]);
   const [copySettingsVersion, setCopySettingsVersion] = useState(0);
@@ -269,7 +281,10 @@ export function SessionsRoute() {
     [sessions, selectedId],
   );
   const summary = useMemo(() => traceSummary(rows), [rows]);
-  const parsed = useMemo(() => parseSessionJsonl(logText), [logText]);
+  const parsed = useMemo(
+    () => parsedSession ?? parseSessionJsonl(logText, { includeTrace: true }),
+    [parsedSession, logText],
+  );
   const turns: SessionTurn[] = parsed.turns;
   useEffect(() => {
     const visit = currentSessionCopyVisit();
@@ -286,7 +301,7 @@ export function SessionsRoute() {
     if (!selected || !copyProjectId || !chosen.length || copyBusy) return;
     setCopyBusy(true);
     try {
-      const changed = await updateCanvasProject(copyProjectId, graph => copySessionTurns(graph, selected.id, chosen, { restore }) ?? (restore ? graph : null));
+      const changed = await updateCanvasProject(copyProjectId, graph => copySessionTurns(graph, selected.id, chosen, { restore, sessionTitle: selected.title }) ?? (restore ? graph : null));
       setImportStatus(changed ? '已将所选问答加入指定画布。' : '指定画布已有这些回合，或当前不可写。');
       if (restore && changed && currentSessionCopyVisit()?.projectId === copyProjectId) {
         const switched = await useWorkbench.getState().switchProject(copyProjectId);
@@ -313,6 +328,7 @@ export function SessionsRoute() {
 
   useEffect(() => {
     if (selected === null) {
+      setParsedSession(null);
       setRows([]);
       setLogText('');
       return;
@@ -320,15 +336,18 @@ export function SessionsRoute() {
     let active = true;
     setTraceLoading(true);
     setTraceError(null);
+    setParsedSession(null);
     setRows([]);
     setLogText('');
     void readSessionLog(selected)
       .then((text) => {
         if (active) {
+          const decoded = parseSessionJsonl(text, { includeTrace: true });
+          setParsedSession(decoded);
           setLogText(text);
-          setRows(traceRowsFromJsonl(text));
+          setRows(decoded.traceRows ?? []);
           setCopySelection(currentSessionCopyVisit()?.sessionId === selected.id ? []
-            : parseSessionJsonl(text).turns.filter(turn => turn.question.trim() && turn.response.trim()).map(turn => turn.index));
+            : decoded.turns.filter(turn => turn.question.trim() && turn.response.trim()).map(turn => turn.index));
         }
       })
       .catch((caught: unknown) => {
@@ -347,8 +366,10 @@ export function SessionsRoute() {
   };
 
   const applyLog = (text: string) => {
+    const decoded = parseSessionJsonl(text, { includeTrace: true });
+    setParsedSession(decoded);
     setLogText(text);
-    setRows(traceRowsFromJsonl(text));
+    setRows(decoded.traceRows ?? []);
   };
 
   const sendChat = async () => {
@@ -456,8 +477,9 @@ export function SessionsRoute() {
   };
 
   const importTurns = () => {
-    if (selected === null) return;
-    const result = importSessionTurns(selected.id, turns);
+    const live = useWorkbench.getState();
+    if (selected === null || live.readOnly || live.presentation || live.switchingProject) return;
+    const result = importSessionTurns(selected.id, turns, { sessionTitle: selected.title });
     if (turns.length === 0) {
       setImportStatus('没有可导入的 Q/A 回合（需要用户消息后跟一个助手回答）。');
       return;
@@ -590,7 +612,7 @@ export function SessionsRoute() {
                     type="button"
                     className="wb-toolbar-btn"
                     onClick={importTurns}
-                    disabled={turns.length === 0}
+                    disabled={canvasBlocked || turns.length === 0}
                     title="把会话回合导入画布；submit_answer 结果会投影为 EvidenceRecord"
                     data-session-import=""
                   >
@@ -695,6 +717,7 @@ export function SessionsRoute() {
                         <button
                           type="button"
                           className="wb-link-btn wb-trace-handoff"
+                          disabled={canvasBlocked}
                           onClick={() => {
                             if (selected === null) return;
                             importTurns();

@@ -1,13 +1,7 @@
-import type { CanvasMaterialPreview } from './canvas-material-import.ts';
-import {
-  type importExternalFile,
-  type readSourceCache,
-  type readWorkspaceBytes,
-  type statWorkspacePaths,
-  type writeSourceCache,
-} from './host-bridge.ts';
+import { defaultMaterialsHost } from './host-bridge.ts';
+import type { MaterialsHost } from './materials/host.ts';
 import { formatDshFileMention } from './materials/mention.ts';
-import { isValidSha256Hex } from './materials/ooxml-cache.ts';
+import { reconcileWorkspaceReferences } from './materials/reference-lifecycle.ts';
 import {
   formatExcerptProvenance,
   inspectReferenceSourcesForSubmission,
@@ -18,7 +12,7 @@ import {
   needsWorkspaceSkeletonHydration,
 } from './materials/skeleton-hydration.ts';
 import { flushPendingImportedCopiesForProject } from './materials/workspace-reference.ts';
-import type { WorkbenchNode } from './model.ts';
+import type { WorkbenchEdge, WorkbenchNode } from './model.ts';
 import { flushPendingExcerptsForProject } from './pending-excerpts.ts';
 import { snapshotResearchMaterials, type ResearchMaterialSnapshot } from './research-material-snapshot.ts';
 import { readWorkspaceConvention, type WorkspaceConvention } from './workspace-conventions.ts';
@@ -37,31 +31,13 @@ export type ResearchSubmissionAttachment = never;
 export interface PrepareResearchSubmissionOptions {
   projectId?: string;
   includeConvention?: boolean;
-  statWorkspacePaths?: typeof statWorkspacePaths;
-  importFile?: typeof importExternalFile;
-  readWorkspaceBytes?: typeof readWorkspaceBytes;
-  readSourceCache?: typeof readSourceCache;
-  writeSourceCache?: typeof writeSourceCache;
-}
-
-function resolveAvailableStatFn(
-  injected?: typeof statWorkspacePaths,
-): typeof statWorkspacePaths | undefined {
-  if (typeof injected === 'function') return injected;
-  if (typeof window !== 'undefined' && typeof window.__dshThoughtDagHost?.researchMaterials?.statWorkspacePaths === 'function') {
-    return window.__dshThoughtDagHost.researchMaterials.statWorkspacePaths;
-  }
-  return undefined;
-}
-
-function resolveAvailableImportFn(
-  injected?: typeof importExternalFile,
-): typeof importExternalFile | undefined {
-  if (typeof injected === 'function') return injected;
-  if (typeof window !== 'undefined' && typeof window.__dshThoughtDagHost?.researchMaterials?.importExternalFile === 'function') {
-    return window.__dshThoughtDagHost.researchMaterials.importExternalFile;
-  }
-  return undefined;
+  host?: MaterialsHost;
+  edges?: readonly WorkbenchEdge[];
+  requestId?: string;
+  skipFlushAndReconcile?: boolean;
+  skipGate?: boolean;
+  driftedNodeIds?: ReadonlySet<string>;
+  readConvention?: (workspaceId: string) => Promise<WorkspaceConvention | null>;
 }
 
 /** Freeze exactly what is handed to the native session, immediately before admission. */
@@ -81,11 +57,16 @@ export async function prepareResearchSubmission(
   let effectiveNodes = nodes;
   const targetIdSet = new Set(sourceIds);
 
-  const driftedNodeIds = new Set<string>();
+  const driftedNodeIds = new Set<string>(options?.driftedNodeIds ?? []);
 
-  if (workspaceId && sourceIds.length > 0) {
+  const host = options?.host ?? defaultMaterialsHost;
+
+  if (workspaceId && sourceIds.length > 0 && !options?.skipFlushAndReconcile) {
     const projectId = options?.projectId ?? 'default-canvas';
-    const flushedExcerpts = await flushPendingExcerptsForProject(projectId, workspaceId, { nodes: effectiveNodes });
+    const flushedExcerpts = await flushPendingExcerptsForProject(projectId, workspaceId, {
+      nodes: effectiveNodes,
+      host,
+    });
     if (flushedExcerpts.size > 0) {
       effectiveNodes = effectiveNodes.map(node => {
         const relativePath = flushedExcerpts.get(node.id);
@@ -105,117 +86,60 @@ export async function prepareResearchSubmission(
       });
     }
 
-    const importFn = resolveAvailableImportFn(options?.importFile);
-    if (importFn) {
-      const wiredNodes = effectiveNodes.filter(node => targetIdSet.has(node.id));
-      const flushedPatches = new Map<string, Partial<WorkbenchNode['data']>>();
-      const flushedImports = await flushPendingImportedCopiesForProject(projectId, workspaceId, {
-        nodes: wiredNodes,
-        importFile: importFn,
-        readCacheFn: options?.readSourceCache,
-        writeCacheFn: options?.writeSourceCache,
-        onNodeUpdated: (updatedId, patch) => {
-          flushedPatches.set(updatedId, patch);
-        },
-      }).catch(() => new Map<string, string>());
-      if (flushedImports.size > 0) {
-        effectiveNodes = effectiveNodes.map(node => {
-          const relativePath = flushedImports.get(node.id);
-          if (!relativePath) return node;
-          const fullPatch = flushedPatches.get(node.id);
-          return {
-            ...node,
-            data: {
-              ...node.data,
-              sourceOrigin: 'imported-copy',
-              workspacePath: relativePath,
-              workspacePathStatus: 'matched',
-              workspacePathCandidates: [relativePath],
-              ...(fullPatch ?? {}),
-            },
-          };
-        });
-      }
+    const wiredNodes = effectiveNodes.filter(node => targetIdSet.has(node.id));
+    const flushedPatches = new Map<string, Partial<WorkbenchNode['data']>>();
+    const flushedImports = await flushPendingImportedCopiesForProject(projectId, workspaceId, {
+      nodes: wiredNodes,
+      host,
+      onNodeUpdated: (updatedId, patch) => {
+        flushedPatches.set(updatedId, patch);
+      },
+    }).catch(() => new Map<string, string>());
+    if (flushedImports.size > 0) {
+      effectiveNodes = effectiveNodes.map(node => {
+        const relativePath = flushedImports.get(node.id);
+        if (!relativePath) return node;
+        const fullPatch = flushedPatches.get(node.id);
+        return {
+          ...node,
+          data: {
+            ...node.data,
+            sourceOrigin: 'imported-copy',
+            workspacePath: relativePath,
+            workspacePathStatus: 'matched',
+            workspacePathCandidates: [relativePath],
+            ...(fullPatch ?? {}),
+          },
+        };
+      });
     }
 
-    const statFn = resolveAvailableStatFn(options?.statWorkspacePaths);
-    if (statFn) {
-      const pathsToProbe = [...new Set(
-        effectiveNodes
-          .filter(node => targetIdSet.has(node.id) && !node.data.archived && node.data.kind === 'file')
-          .map(node => (typeof node.data.workspacePath === 'string' ? node.data.workspacePath.trim() : ''))
-          .filter(Boolean),
-      )];
-      if (pathsToProbe.length > 0) {
-        const statRes = await statFn(workspaceId, pathsToProbe, { includeHash: true }).catch(() => null);
-        if (statRes?.ok && Array.isArray(statRes.items)) {
-          const statByPath = new Map(statRes.items.map(item => [item.path, item]));
-          effectiveNodes = effectiveNodes.map(node => {
-            if (!targetIdSet.has(node.id) || node.data.archived || node.data.kind !== 'file') return node;
-            const wsPath = typeof node.data.workspacePath === 'string' ? node.data.workspacePath.trim() : '';
-            const stat = wsPath ? statByPath.get(wsPath) : undefined;
-            if (!stat) return node;
-            if (stat.exists === false) {
-              return node.data.workspacePathStatus === 'missing'
-                ? node
-                : { ...node, data: { ...node.data, workspacePathStatus: 'missing' } };
-            }
-            const prevVersion = typeof node.data.fileVersion === 'string' ? node.data.fileVersion.trim() : undefined;
-            const prevIsSha = isValidSha256Hex(prevVersion);
-            const statSha = typeof stat.sha256 === 'string' && stat.sha256.trim() ? stat.sha256.trim() : undefined;
-            const statFp = typeof stat.fingerprint === 'string' && stat.fingerprint.trim() ? stat.fingerprint.trim() : undefined;
-            const nextVersion = statSha ?? (!prevIsSha ? statFp : undefined);
-            const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;
-            const existingCache = node.data.companionCachePath ?? preview?.companionCachePath;
-            const versionDrifted = Boolean(
-              (nextVersion && prevVersion && nextVersion !== prevVersion)
-              || (typeof stat.size === 'number' && typeof preview?.size === 'number' && stat.size !== preview.size)
-              || (statSha && isValidSha256Hex(statSha) && existingCache && !existingCache.toLowerCase().includes(statSha.toLowerCase())),
-            );
-            if (versionDrifted) {
-              driftedNodeIds.add(node.id);
-            }
-            const nextData: WorkbenchNode['data'] = { ...node.data };
-            let changed = false;
-            if (node.data.workspacePathStatus === 'missing') {
-              nextData.workspacePathStatus = 'matched';
-              changed = true;
-            }
-            if (nextVersion && nextVersion !== prevVersion) {
-              nextData.fileVersion = nextVersion;
-              changed = true;
-            }
-            if (versionDrifted && nextData.companionCachePath !== undefined) {
-              nextData.companionCachePath = undefined;
-              changed = true;
-            }
-            if (
-              preview
-              && (
-                versionDrifted
-                || (nextVersion && nextVersion !== preview.fileVersion)
-                || (typeof stat.size === 'number' && stat.size !== preview.size)
-              )
-            ) {
-              nextData.materialPreview = {
-                ...preview,
-                ...(typeof stat.size === 'number' ? { size: stat.size } : {}),
-                ...(nextVersion ? { fileVersion: nextVersion } : {}),
-                ...(versionDrifted ? { companionCachePath: undefined } : {}),
-              };
-              changed = true;
-            }
-            return changed ? { ...node, data: nextData } : node;
-          });
-        }
+    const reconciled = await reconcileWorkspaceReferences({
+      nodes: effectiveNodes,
+      workspaceId,
+      targetNodeIds: sourceIds,
+      includeHash: true,
+      refreshFolders: false,
+      host,
+    });
+    if (reconciled.ok) {
+      effectiveNodes = reconciled.updatedNodes;
+      for (const driftedId of reconciled.driftedNodeIds) {
+        driftedNodeIds.add(driftedId);
       }
     }
   }
 
   // Enforce fail-closed reference source gates programmatically (unbound local-preview & missing paths).
-  const gateReport = inspectReferenceSourcesForSubmission(effectiveNodes, sourceIds, { workspaceId });
-  if (gateReport.hasBlocking) {
-    throw new ReferenceSourceGateError(gateReport.blocking);
+  if (!options?.skipGate) {
+    const gateReport = inspectReferenceSourcesForSubmission(effectiveNodes, sourceIds, {
+      ...(options?.edges ? { edges: options.edges } : {}),
+      ...(options?.requestId ? { requestId: options.requestId } : {}),
+      workspaceId,
+    });
+    if (gateReport.hasBlocking) {
+      throw new ReferenceSourceGateError(gateReport.blocking);
+    }
   }
 
   // Lazily hydrate lightweight format skeletons & OOXML companion .md caches when missing or drifted on disk.
@@ -228,9 +152,7 @@ export async function prepareResearchSubmission(
       ) {
         const hydrated = await hydrateNodeSkeletonForSubmission(node, workspaceId, {
           drifted: driftedNodeIds.has(node.id),
-          readWorkspaceBytesFn: options?.readWorkspaceBytes,
-          readCacheFn: options?.readSourceCache,
-          writeCacheFn: options?.writeSourceCache,
+          host,
         }).catch(() => node);
         hydratedList.push(hydrated);
       } else {
@@ -242,7 +164,8 @@ export async function prepareResearchSubmission(
 
   const materials = await snapshotResearchMaterials(effectiveNodes, sourceIds, { workspaceId });
   const includeConvention = options?.includeConvention !== false;
-  const convention = includeConvention && workspaceId ? await readWorkspaceConvention(workspaceId) : null;
+  const readConventionFn = options?.readConvention ?? readWorkspaceConvention;
+  const convention = includeConvention && workspaceId ? await readConventionFn(workspaceId) : null;
 
   for (const material of materials) {
     if (material.kind === 'excerpt') {

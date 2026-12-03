@@ -8,7 +8,7 @@ import { prepareCanvasDraft } from './canvas-drafts.ts';
 import { saveCanvasQuestionDraft } from './canvas-draft-store.ts';
 import { listCanvasExecutions } from './canvas-execution-store.ts';
 import { dispatchCanvasRequest } from './canvas-execution.ts';
-import { isBranchReferenceEdge, openFanInDraft, removeBranchReference } from './canvas-branch-references.ts';
+import { isBranchReferenceEdge, openFanInDraft, removeBranchReference } from './canvas-draft-store.ts';
 
 const database = new Map<IDBValidKey, unknown>();
 const local = new Map<string, string>();

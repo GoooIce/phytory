@@ -1,4 +1,4 @@
-import { isContentKind, type WorkbenchNode, type WorkbenchEdge } from './model.ts';
+import { isContentKind, nodeDisplayTitle, type WorkbenchNode, type WorkbenchEdge } from './model.ts';
 import { researchQuestionIdentityIssues } from './research-identity.ts';
 import { defaultMaterialRegistry } from './materials/registry.ts';
 import { formatDshFileMention } from './materials/mention.ts';
@@ -51,11 +51,6 @@ export interface ExecutionContextCompilation {
   text: string;
   sources: ExecutionContextSource[];
   issues: string[];
-}
-
-/** Only intentional context wiring participates in an execution prompt. */
-export function isExecutionContextEdge(edge: WorkbenchEdge): boolean {
-  return edge.data.isWatch !== true && edge.data.isEvidenceLineage !== true && edge.data.isRelationOverlay !== true;
 }
 
 /** 1-line question title anchor used by Output Citation so multi-line prompt walls never leak downstream. */
@@ -153,10 +148,12 @@ export function compileExecutionContext(input: ExecutionContextInput): Execution
         workspaceBound: Boolean(node.data.workspacePath),
         ...(activeEntry ? { activeEntry: activeEntry as Parameters<typeof plugin.formatReference>[1]['activeEntry'] } : {}),
       });
+      const alias = nodeDisplayTitle(node.data);
+      const summaryLine = alias ? `[${alias}] ${formatted.summary}` : formatted.summary;
       sources.push({
         nodeId: node.id,
         layer,
-        text: `${formatted.mention}\n${formatted.summary}`,
+        text: `${formatted.mention}\n${summaryLine}`,
         identity: canvasDraftSource(node),
       });
       return;
@@ -180,32 +177,39 @@ export function compileExecutionContext(input: ExecutionContextInput): Execution
         ].filter(Boolean);
         return `- ${title}${refs.length ? ` (${refs.join(' · ')})` : ''}`;
       });
-      const summary = `[图表摘录 · ${charts.length} 张]\n${lines.join('\n') || node.data.question}`;
+      const alias = nodeDisplayTitle(node.data);
+      const headerLine = alias ? `[${alias} · 图表摘录 · ${charts.length} 张]` : `[图表摘录 · ${charts.length} 张]`;
+      const summary = `${headerLine}\n${lines.join('\n') || node.data.question}`;
       sources.push({ nodeId: node.id, layer, text: summary, identity: canvasDraftSource(node) });
       return;
     }
     if (excerpt && typeof excerpt === 'object' && typeof excerpt.persistedPath === 'string' && excerpt.persistedPath.trim()) {
       const mention = formatDshFileMention(excerpt.persistedPath.trim(), false);
       const provenanceText = formatExcerptProvenance(excerpt);
+      const alias = nodeDisplayTitle(node.data);
+      const aliasPrefix = alias ? `${alias}；` : '';
       const snippet = node.data.question && excerpt.kind !== 'pdf-image' && excerpt.kind !== 'answer-image'
         ? `；内容摘要：${node.data.question.slice(0, 160)}`
         : '';
-      const summary = `${mention}\n[摘录出处：${provenanceText}${snippet}]`;
+      const summary = `${mention}\n[摘录出处：${aliasPrefix}${provenanceText}${snippet}]`;
       sources.push({ nodeId: node.id, layer, text: summary, identity: canvasDraftSource(node) });
       return;
     }
     if (excerpt && typeof excerpt === 'object' && typeof excerpt.kind === 'string'
       && ['pdf-text', 'source-text', 'md-text', 'txt-text', 'html-text', 'docx-text', 'pptx-text'].includes(excerpt.kind)) {
       const provenanceText = formatExcerptProvenance(excerpt);
-      const summary = `[资料摘录；${provenanceText}]\n${node.data.question}`;
+      const alias = nodeDisplayTitle(node.data);
+      const headerLine = alias ? `[资料摘录；${alias}；${provenanceText}]` : `[资料摘录；${provenanceText}]`;
+      const summary = `${headerLine}\n${node.data.question}`;
       sources.push({ nodeId: node.id, layer, text: summary, identity: canvasDraftSource(node) });
       return;
     }
     if (isContentKind(node.data.kind)) {
       // Plain sticky notes and link cards keep their full content text without 1-line truncation.
+      const alias = nodeDisplayTitle(node.data);
       const linkLine = node.data.kind === 'link'
-        ? [node.data.linkTitle, node.data.linkUrl].filter(Boolean).join(' ')
-        : '';
+        ? [alias ?? node.data.linkTitle, node.data.linkUrl].filter(Boolean).join(' ')
+        : (alias ? `标题: ${alias}` : '');
       const contentText = [
         linkLine,
         node.data.question ? `Q: ${node.data.question}` : '',
@@ -214,9 +218,10 @@ export function compileExecutionContext(input: ExecutionContextInput): Execution
       sources.push({ nodeId: node.id, layer, text: contentText, identity: canvasDraftSource(node) });
       return;
     }
-    // Thought Node Output Citation (ADR-0012 §2):
-    // 1-line question title anchor + own final output (or highlight filter) + persisted workspace artifact @path pointers.
-    const questionAnchor = oneLineQuestionAnchor(node.data.question);
+    // Thought Node Output Citation (ADR-0012 §2 + ADR-0013 §3):
+    // Prefer Node Semantic Title as 1-line anchor when present; fall back to 1-line question anchor.
+    const semanticTitle = nodeDisplayTitle(node.data);
+    const questionAnchor = oneLineQuestionAnchor(semanticTitle ?? node.data.question);
     const response = node.data.highlightMode === 'filter' && node.data.highlights.length > 0
       ? [...new Set(node.data.highlights.map(highlight => highlight.text))].join('\n\n')
       : node.data.response;

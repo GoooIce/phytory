@@ -6,12 +6,14 @@ import {
   readConventionDraft,
   writeConventionDraft,
 } from '../lib/workspace-convention-draft.ts';
+import { useWorkbench } from '../store.ts';
 
 export interface WorkspaceConventionDialogProps {
   open: boolean;
   workspaceId: string;
   workspaceTitle: string;
   projectId?: string | null;
+  readOnly?: boolean;
   portalTarget: ShadowRoot | HTMLElement | null;
   onClose: () => void;
   onSaved?: (version: number) => void;
@@ -50,10 +52,13 @@ export function WorkspaceConventionDialog({
   workspaceId,
   workspaceTitle,
   projectId,
+  readOnly = false,
   portalTarget,
   onClose,
   onSaved,
 }: WorkspaceConventionDialogProps) {
+  const canvasBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const blocked = Boolean(readOnly || canvasBlocked);
   const draftScope = projectId && projectId.trim() ? projectId : 'global';
   const displayTitle = workspaceTitle.trim() || workspaceId;
   const titleId = useId();
@@ -124,7 +129,8 @@ export function WorkspaceConventionDialog({
   }, [open, busy, onClose]);
 
   const save = useCallback(async () => {
-    if (!ready || busy || !workspaceId) return;
+    const live = useWorkbench.getState();
+    if (blocked || live.readOnly || live.presentation || live.switchingProject || !ready || busy || !workspaceId) return;
     const currentGeneration = generationRef.current;
     setBusy(true);
     try {
@@ -148,7 +154,7 @@ export function WorkspaceConventionDialog({
         setBusy(false);
       }
     }
-  }, [ready, busy, workspaceId, text, draftScope, onSaved]);
+  }, [blocked, ready, busy, workspaceId, text, draftScope, onSaved]);
 
   if (!open || !workspaceId) return null;
   const target = portalTarget ?? (typeof document !== 'undefined' ? document.body : null);
@@ -208,8 +214,10 @@ export function WorkspaceConventionDialog({
               placeholder="记录该工作区跨画布共享的数据口径、术语约定与输出要求…（Enter 保存，Shift+Enter 换行）"
               rows={7}
               value={text}
-              disabled={!ready || busy}
+              readOnly={blocked}
+              disabled={!ready || busy || blocked}
               onChange={(event) => {
+                if (blocked) return;
                 const next = event.currentTarget.value;
                 setText(next);
                 if (safeWriteDraft(draftScope, workspaceId, next)) {
@@ -255,7 +263,7 @@ export function WorkspaceConventionDialog({
               type="button"
               className="wb-toolbar-btn wb-toolbar-btn--primary"
               data-workspace-convention-save=""
-              disabled={!ready || busy}
+              disabled={!ready || busy || blocked}
               onClick={() => { void save(); }}
             >
               {busy ? '保存中…' : '保存约定'}

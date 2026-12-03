@@ -8,7 +8,7 @@ import {
 } from './empty-canvas-tips.ts';
 import { getPhytorySkillMetadata } from '../../../packages/workbench-protocols/src/phytory-skills-catalog.mjs';
 import { useWorkbench } from '../store.ts';
-import { isInlineThoughtDraft, launchInlineThoughtOnCanvas, openThoughtDraft } from './canvas-branch-references.ts';
+import { isInlineThoughtDraft, launchInlineThoughtOnCanvas, openThoughtDraft } from './canvas-draft-store.ts';
 import { detectSlashQuery } from './canvas-slash-skills.ts';
 import { emptyHistory } from './history.ts';
 

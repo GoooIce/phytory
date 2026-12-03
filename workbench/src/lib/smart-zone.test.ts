@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createSessionLogDecoder } from './session-turns.ts';
 import {
   DEFAULT_MAX_SMART_ZONE,
   PHASE_BOUNDARY_OPTIONS,
@@ -53,4 +54,10 @@ test('estimateSessionTokensFromLog extracts latest usage token total and formats
   assert.equal(estimateSessionTokensFromLog(log), 128_400);
   assert.equal(formatTokenCountCompact(128_400), '128k');
   assert.equal(formatTokenCountCompact(950), '950');
+
+  const decoder = createSessionLogDecoder();
+  decoder.appendChunk(log);
+  const parsed = decoder.finish();
+  assert.equal(parsed.turns.length, 0);
+  assert.equal(estimateSessionTokensFromLog(parsed), 128_400);
 });

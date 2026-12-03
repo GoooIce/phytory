@@ -11,7 +11,7 @@ import {
   openThoughtDraft,
   setDraftContextPassMode,
   wireReferenceToFollowUp,
-} from './canvas-branch-references.ts';
+} from './canvas-draft-store.ts';
 import { inspectCanvasDraft } from './canvas-drafts.ts';
 import {
   getSessionCarryBlock,
@@ -892,7 +892,7 @@ test('Slice 1D: SSR UI contracts render dual-track toggle, explicit blocked conf
       import { ReactFlowProvider } from '@xyflow/react';
       import { useWorkbench } from '../store.ts';
       import { decodeGraph } from './model.ts';
-      import { openBranchDraft, openFanInDraft, setDraftContextPassMode } from './canvas-branch-references.ts';
+      import { openBranchDraft, openFanInDraft, setDraftContextPassMode } from './canvas-draft-store.ts';
       import { ResearchCanvasDraftInput } from '../canvas/ResearchCanvasDraftInput.tsx';
       import { PhaseBoundaryBar } from '../canvas/PhaseBoundaryBar.tsx';
       import { ThoughtEdgeView } from '../canvas/ThoughtEdgeView.tsx';
@@ -1106,8 +1106,8 @@ test('Slice 1D: SSR UI contracts render dual-track toggle, explicit blocked conf
 });
 
 test('resolveDraftPassModeState derives canonical carryable-parent and effectivePassMode across all draft shapes', async () => {
-  const draftWireMod = await import('./draft-wire-sync.ts') as Record<string, unknown>;
-  assert.equal(typeof draftWireMod.resolveDraftPassModeState, 'function', 'resolveDraftPassModeState must be exported from draft-wire-sync.ts');
+  const draftWireMod = await import('./canvas-drafts.ts') as Record<string, unknown>;
+  assert.equal(typeof draftWireMod.resolveDraftPassModeState, 'function', 'resolveDraftPassModeState must be exported from canvas-drafts.ts');
   const resolveDraftPassModeState = draftWireMod.resolveDraftPassModeState as (
     draft: { intent: 'root' | 'continue' | 'branch' | 'fan-in'; sourceNodeIds: string[]; branchParentNodeId?: string; contextPassMode?: 'session-carry' | 'output-citation' },
     nodes: ReturnType<typeof decodeGraph> extends infer G ? G extends { nodes: infer N } ? N : never : never,
@@ -1204,7 +1204,7 @@ test('blocked-carry fallback send routes through standard slash, workspace, /han
     contents: `
       export { executeDraftSubmitWithGates } from '../canvas/ResearchCanvasDraftInput.tsx';
       export { useWorkbench } from '../store.ts';
-      export { openBranchDraft, addBranchReference, removeBranchReference } from './canvas-branch-references.ts';
+      export { openBranchDraft, addBranchReference, removeBranchReference } from './canvas-draft-store.ts';
       export { createWorkbenchProject, saveWorkbenchGraph } from './graph-storage.ts';
       export { decodeGraph } from './model.ts';
       export { emptyHistory } from './history.ts';

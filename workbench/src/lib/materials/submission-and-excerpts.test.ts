@@ -13,6 +13,7 @@ import {
 } from '../pending-excerpts.ts';
 import { snapshotResearchMaterials } from '../research-material-snapshot.ts';
 import { prepareResearchSubmission } from '../research-submission.ts';
+import { createInMemoryMaterialsHost } from './host.ts';
 
 function createMemoryUseStore(map = new Map<string, unknown>()): UseStore {
   const tx: {
@@ -334,14 +335,15 @@ test('unbound image excerpt fails closed while unbound text excerpt degrades cle
   assert.equal((await listPendingExcerpts('p-submit', pendingStore)).length, 1);
 
   useWorkbench.setState({ nodes: [textNode] });
+  const host = createInMemoryMaterialsHost({ workspaces: [{ workspaceId: 'ws-bound' }] });
   const flushed = await flushPendingExcerptsForProject('p-submit', 'ws-bound', {
     store: pendingStore,
-    persist: async (_wsId, rec) => ({ ok: true, relativePath: `.phytory/materials/${rec.excerptId}.md` }),
+    host,
   });
-  assert.equal(flushed.get('txt-unbound'), '.phytory/materials/txt-unbound.md');
+  assert.equal(flushed.get('txt-unbound'), '.phytory/materials/excerpt-txt-unbound.md');
   assert.equal((await listPendingExcerpts('p-submit', pendingStore)).length, 0);
   const patchedNode = useWorkbench.getState().nodes.find(n => n.id === 'txt-unbound')!;
-  assert.equal((patchedNode.data.researchExcerpt as Record<string, unknown>).persistedPath, '.phytory/materials/txt-unbound.md');
+  assert.equal((patchedNode.data.researchExcerpt as Record<string, unknown>).persistedPath, '.phytory/materials/excerpt-txt-unbound.md');
 
   // Unavailable handle produces unavailable snapshot
   const missingNode = decodeGraph({

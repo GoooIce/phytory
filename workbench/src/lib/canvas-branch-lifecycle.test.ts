@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { useWorkbench } from '../store.ts';
-import { prepareCanvasDraft } from './canvas-drafts.ts';
+import { prepareCanvasDraft, supportsBranchFollowUp } from './canvas-drafts.ts';
 import { dispatchCanvasRequest } from './canvas-execution.ts';
 import { requestBranchSend } from './canvas-branch-send.ts';
-import { supportsBranchFollowUp } from './canvas-branch-lifecycle.ts';
 import { decodeGraph } from './model.ts';
 
 test('已有研究修订只从执行详情授权，普通追问入口不会创建发送意图', async () => {

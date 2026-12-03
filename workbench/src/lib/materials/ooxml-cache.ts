@@ -1,4 +1,5 @@
-import { readSourceCache, writeSourceCache } from '../host-bridge.ts';
+import { defaultMaterialsHost } from '../host-bridge.ts';
+import type { MaterialsHost } from './host.ts';
 
 const SHA256_RE = /^[a-f0-9]{64}$/i;
 const MAX_COMPANION_MARKDOWN_BYTES = 8 * 1024 * 1024;
@@ -9,8 +10,7 @@ export interface SyncCompanionCacheInput {
   sourcePath?: string;
   format: 'docx' | 'pptx';
   markdown: string;
-  readCacheFn?: typeof readSourceCache;
-  writeCacheFn?: typeof writeSourceCache;
+  host?: MaterialsHost;
 }
 
 export interface SyncCompanionCacheResult {
@@ -52,11 +52,10 @@ export async function syncCompanionMarkdownCache(
     ? input.sourcePath.trim()
     : undefined;
 
-  const readFn = input.readCacheFn ?? readSourceCache;
-  const writeFn = input.writeCacheFn ?? writeSourceCache;
+  const host = input.host ?? defaultMaterialsHost;
 
   try {
-    const existing = await readFn({
+    const existing = await host.readSourceCache({
       workspaceId,
       sha256,
       ...(sourcePath ? { sourcePath } : {}),
@@ -72,7 +71,7 @@ export async function syncCompanionMarkdownCache(
     }
 
     const content = boundCompanionMarkdown(input.markdown);
-    let written = await writeFn({
+    let written = await host.writeSourceCache({
       workspaceId,
       sourceSha256: sha256,
       ...(sourcePath ? { sourcePath } : {}),
@@ -80,7 +79,7 @@ export async function syncCompanionMarkdownCache(
       format: input.format,
     });
     if (!written.ok && sourcePath && (written.status === 404 || written.status === 400)) {
-      written = await writeFn({
+      written = await host.writeSourceCache({
         workspaceId,
         sourceSha256: sha256,
         content,

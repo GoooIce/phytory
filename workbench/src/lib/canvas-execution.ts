@@ -1,34 +1,33 @@
 import { create } from 'zustand';
 import { placeCanvasNodes, updateCanvasProject, useWorkbench } from '../store.ts';
-import { attachCanvasAnswer } from './canvas-answer.ts';
-import { completedBranchAnswer, showBranchCompletion, type BranchAnswerNotice } from './branch-notification.ts';
-import { attachCanvasViews, readCanvasViewReceipts } from './canvas-composed-view.ts';
-import { attachCanvasPredictions, readCanvasPredictions } from './canvas-view-prediction.ts';
-import { canvasDraftVersionIssue, inspectCanvasDraft, type CanvasQuestionDraft } from './canvas-drafts.ts';
-import { loadProjectById, readProjectCatalog } from './graph-storage.ts';
+import { showBranchCompletion } from './branch-notification.ts';
+import { readCanvasViewReceipts } from './canvas-composed-view.ts';
+import { readCanvasPredictions } from './canvas-view-prediction.ts';
+import { canvasDraftVersionIssue, hasWaitingBranchSource, inspectCanvasDraft, type CanvasQuestionDraft } from './canvas-drafts.ts';
 import type { CanvasAssociationRepairIdentity, CanvasExecution } from './canvas-execution-state.ts';
-import { listCanvasExecutions, persistCanvasExecution } from './canvas-execution-store.ts';
+import { listCanvasExecutions } from './canvas-execution-store.ts';
 import { observeExecution, type ExecutionObservation } from './execution-observation.ts';
-import { hostJson, type ResearchTaskStatus, type CanvasHostObserver, type CanvasHostSnapshot } from './host-bridge.ts';
+import { type CanvasHostObserver, type CanvasHostSnapshot } from './host-bridge.ts';
 import { prepareApprovalDecision, reconcileApprovalDecision, type CanvasApprovalDecision } from './canvas-approval.ts';
 import { canvasQuestionCard, prepareQuestionAnswer, reconcileQuestionReplies, upsertExecutionQuestionReply, type ResearchQuestionAnswer } from './canvas-question.ts';
 import { projectResearchInvestigation, type ResearchInvestigationProjection } from './research-investigation.ts';
-import { attachInvestigationArtifacts } from './canvas-investigation.ts';
 import { researchRevisionIssue } from './research-revision.ts';
 import { publicCriterionReplayIssue } from './verification-criterion.ts';
 import { reconcileResearchTaskStatus } from './research-task-status.ts';
 import { recordCanvasSession, sameRepairIdentity } from './session-associations.ts';
-import { branchParentWaiting } from './canvas-branch-lifecycle.ts';
 import { assertExampleReadyForDispatch } from './canvas-example-guard.ts';
-import { markUsedReferenceEdges } from './materials/context-summary.ts';
-import { prepareResearchSubmission } from './research-submission.ts';
+import type { MaterialsHost } from './materials/host.ts';
+import { createDefaultTurnLifecyclePorts, readSessionExecutionLog } from './thought-turn-adapters.ts';
 import {
-  inspectReferenceSourcesForSubmission,
-  ReferenceSourceGateError,
-} from './materials/reference-submission-gate.ts';
-import { appendShortCodeLegendToPrompt } from './inline-citations.ts';
-import { extractToolReadReceiptFromLog } from './tool-read-receipt.ts';
-import { buildTurnProvenanceSnapshot, type DispatchableTurnStrategy } from './turn-provenance.ts';
+  applyPreparedMaterialPatches,
+  applyPreparedUsedEdgePlan,
+  finalizeStructuredTurnCompletion,
+  isTurnTargetWritable,
+  prepareThoughtTurnDispatch,
+  type PrepareThoughtTurnInput,
+  type PreparedThoughtTurn,
+  type TurnLifecyclePorts,
+} from './thought-turn-lifecycle.ts';
 
 export interface CanvasExecutionView {
   execution: CanvasExecution;
@@ -47,6 +46,7 @@ interface Job extends CanvasExecutionView {
   timer?: ReturnType<typeof setTimeout>;
   reading?: boolean;
   failures: number;
+  ports?: TurnLifecyclePorts;
 }
 export const executionKey = (projectId: string, nodeId: string) => JSON.stringify([projectId, nodeId]);
 const jobs = new Map<string, Job>();
@@ -63,15 +63,19 @@ function publish(job: Job) {
     [executionKey(execution.projectId, execution.nodeId)]: { execution: { ...execution }, host, observation, log, readError, orphaned, approval, investigation } } }));
 }
 
+function getJobPorts(job?: Pick<Job, 'ports'>): TurnLifecyclePorts {
+  return job?.ports ?? createDefaultTurnLifecyclePorts();
+}
+
 async function save(job: Job) {
-  job.orphaned = !(await persistCanvasExecution(job.execution));
+  job.orphaned = !(await getJobPorts(job).graph.persistExecution(job.execution));
   publish(job);
   return !job.orphaned;
 }
 
 function writableAssociationRecovery(): boolean {
   const state = useWorkbench.getState();
-  return state.ready && state.source === 'project' && !state.readOnly
+  return state.ready && state.source === 'project' && !state.readOnly && !state.presentation
     && state.projectRecovery === null && !state.switchingProject;
 }
 
@@ -102,25 +106,19 @@ export async function repairCanvasSessionAssociation(identity: CanvasAssociation
   }
 }
 
-export async function readCanvasExecutionLog(sessionId: string): Promise<string> {
-  for (const namespace of ['sessions', 'disksessions']) {
-    const response = await fetch(`/thoughtdag/api/${namespace}/${encodeURIComponent(sessionId)}/log`, { signal: AbortSignal.timeout(12_000) });
-    if (response.ok) return response.text();
-    if (response.status !== 404) throw new Error(`执行记录读取失败：HTTP ${response.status}`);
-  }
-  throw new Error('执行会话不存在或已不可读');
-}
+export const readCanvasExecutionLog = readSessionExecutionLog;
 
 async function read(job: Job) {
   if (job.reading || !job.execution.sessionId || !job.execution.requestId) return;
   if (job.timer) clearTimeout(job.timer);
   job.reading = true;
+  const ports = getJobPorts(job);
   try {
-    job.log = await readCanvasExecutionLog(job.execution.sessionId);
+    job.log = await ports.host.readSessionLog(job.execution.sessionId);
     job.observation = observeExecution(job.log, job.execution.requestId);
     let taskStatus = job.execution.taskStatus;
-    if (job.execution.task) {
-      const status = await hostJson<ResearchTaskStatus>(`/research-tasks/${encodeURIComponent(job.execution.task.taskId)}?sessionId=${encodeURIComponent(job.execution.sessionId)}`, { signal: AbortSignal.timeout(12000) });
+    if (job.execution.task && ports.host.readResearchTaskStatus) {
+      const status = await ports.host.readResearchTaskStatus(job.execution.task.taskId, job.execution.sessionId);
       if (status.taskId !== job.execution.task.taskId || status.sessionId !== job.execution.sessionId
         || (status.status !== 'unknown' && status.requestId !== job.execution.requestId)) throw new Error('研究任务回执身份不匹配');
       taskStatus = reconcileResearchTaskStatus(job.execution.taskStatus, status);
@@ -147,84 +145,27 @@ async function read(job: Job) {
     job.approval = reconcileApprovalDecision(job.approval, observed, job.host);
     if (job.execution.task?.protocol === 'investigation.v1') job.investigation = await projectResearchInvestigation(job);
     if (turn && !job.orphaned) {
-      let projectionConflict = false;
-      let notice: BranchAnswerNotice | null = null;
       const declarations = readCanvasViewReceipts(job.log, job.execution, observed);
       const predictions = readCanvasPredictions(job.log, job.execution, observed);
-      const completedReceipt = (observed.status === 'completed' || observed.status === 'ended') && job.log
-        ? extractToolReadReceiptFromLog(job.log, {
-            sessionId: job.execution.sessionId,
-            turn,
-            requestId: job.execution.requestId,
-            turnNumber: turn.turn,
-            endSeq: turn.endSeq,
-          })
-        : undefined;
-      await updateCanvasProject(job.execution.projectId, graph => {
-        let next = job.execution.task?.protocol === 'investigation.v1' && job.investigation
-          ? attachInvestigationArtifacts(graph, job.execution, job.investigation) : attachCanvasAnswer(graph, job.execution, observed, job.host?.liveAnswers, placeCanvasNodes);
-        if (next === null && job.investigation?.artifacts.length) projectionConflict = true;
-        if (job.execution.task?.protocol === 'investigation.v1' && next !== null) {
-          next = attachCanvasAnswer(next, job.execution, observed, job.host?.liveAnswers, placeCanvasNodes) ?? next;
-        }
-        const withPredictions = attachCanvasPredictions(next ?? graph, job.execution, predictions);
-        let projected = attachCanvasViews(withPredictions, job.execution, declarations);
-        if (completedReceipt) {
-          const requestAnchor = projected.nodes.find(
-            item => item.id === job.execution.nodeId
-              && item.data.canvasExecution?.attemptId === job.execution.attemptId,
-          );
-          if (requestAnchor) {
-            const answerNodeId = requestAnchor.data.answeredByNodeId;
-            const matchesCompletedReceipt = (existing: typeof completedReceipt | undefined) => (
-              existing?.sessionId === completedReceipt.sessionId
-              && existing?.turn === completedReceipt.turn
-              && JSON.stringify(existing.entries) === JSON.stringify(completedReceipt.entries)
-            );
-            let receiptChanged = false;
-            const nextNodes = projected.nodes.map(item => {
-              if (item.id === requestAnchor.id) {
-                if (matchesCompletedReceipt(item.data.toolReadReceipt)) return item;
-                receiptChanged = true;
-                return { ...item, data: { ...item.data, toolReadReceipt: completedReceipt } };
-              }
-              const isProjectedAnswer = Boolean(
-                answerNodeId
-                && item.id === answerNodeId
-                && item.data.canvasAnswer?.requestNodeId === requestAnchor.id
-                && item.data.canvasAnswer?.requestId === job.execution.requestId,
-              );
-              if (isProjectedAnswer) {
-                const needProv = Boolean(requestAnchor.data.turnProvenance && !item.data.turnProvenance);
-                const sameReceipt = matchesCompletedReceipt(item.data.toolReadReceipt);
-                if (!needProv && sameReceipt) return item;
-                receiptChanged = true;
-                return {
-                  ...item,
-                  data: {
-                    ...item.data,
-                    ...(needProv ? { turnProvenance: requestAnchor.data.turnProvenance } : {}),
-                    toolReadReceipt: completedReceipt,
-                  },
-                };
-              }
-              return item;
-            });
-            if (receiptChanged) {
-              projected = { ...projected, nodes: nextNodes };
-            }
-          }
-        }
-        if (!job.completionHandled && !projectionConflict && observed.status === 'completed') {
-          notice = completedBranchAnswer(projected, job.execution);
-        }
-        return projected === graph ? null : projected;
-      });
-      if (notice) {
+      const finalized = await finalizeStructuredTurnCompletion(
+        {
+          execution: job.execution,
+          observed,
+          log: job.log,
+          liveAnswers: job.host?.liveAnswers,
+          investigation: job.investigation,
+          declarations,
+          predictions,
+          completionHandled: job.completionHandled,
+          placeNodes: placeCanvasNodes,
+        },
+        ports,
+      );
+      if (finalized.notice) {
         job.completionHandled = true;
-        showBranchCompletion(notice);
+        showBranchCompletion(finalized.notice);
       }
-      if (projectionConflict) job.readError = '产物身份与原画布记录不一致；保留原记录，可读取原生执行轨迹核对。';
+      if (finalized.projectionConflict) job.readError = '产物身份与原画布记录不一致；保留原记录，可读取原生执行轨迹核对。';
     }
     publish(job);
     if (observed.status === 'completed' || observed.status === 'ended' || job.orphaned) {
@@ -244,10 +185,14 @@ async function read(job: Job) {
 
 async function connect(job: Job) {
   if (!job.execution.sessionId || job.observer) return;
-  const adapter = window.__dshThoughtDagHost?.canvasExecution;
-  if (!adapter) { job.readError = '原生执行观察不可用；可读取已记录的会话'; publish(job); return; }
+  const ports = getJobPorts(job);
+  if (ports.host.isAvailable && !ports.host.isAvailable()) {
+    job.readError = '原生执行观察不可用；可读取已记录的会话';
+    publish(job);
+    return;
+  }
   try {
-    const observer = await adapter.observe(job.execution.sessionId, snapshot => {
+    const observer = await ports.host.observeSession(job.execution.sessionId, snapshot => {
       const changed = JSON.stringify(job.host?.liveAnswers ?? []) !== JSON.stringify(snapshot.liveAnswers ?? []);
       job.host = snapshot;
       publish(job);
@@ -261,18 +206,40 @@ async function connect(job: Job) {
 }
 
 /** Confirmed intent only. No route switch, hidden history, retry, or provider call. */
-export async function dispatchCanvasRequest(nodeId: string, confirmedText: string, confirmedDraft?: CanvasQuestionDraft, ownerProjectId?: string): Promise<void> {
-  const active = useWorkbench.getState();
-  const otherProject = ownerProjectId && (active.source !== 'project' || active.projectId !== ownerProjectId);
-  const projectName = otherProject ? (await readProjectCatalog({ strict: true })).projects.find(project => project.id === ownerProjectId)?.name : undefined;
-  const offscreen = otherProject ? (await loadProjectById(ownerProjectId, projectName)).graph : undefined;
-  const state = offscreen ? { ...active, ...offscreen, projectName: offscreen.projectName ?? null, readOnly: false, switchingProject: false } : active;
+export async function dispatchCanvasRequest(
+  nodeId: string,
+  confirmedText: string,
+  confirmedDraft?: CanvasQuestionDraft,
+  ownerProjectId?: string,
+  options?: {
+    ports?: TurnLifecyclePorts;
+    materialsHost?: MaterialsHost;
+    preprepared?: PreparedThoughtTurn;
+    preReconciledReferences?: PrepareThoughtTurnInput['preReconciledReferences'];
+  },
+): Promise<void> {
+  const basePorts = options?.ports ?? createDefaultTurnLifecyclePorts();
+  const ports: TurnLifecyclePorts = options?.materialsHost
+    ? { ...basePorts, materials: options.materialsHost }
+    : basePorts;
+  const active = ports.graph.getActiveContext();
+  const otherProject = Boolean(ownerProjectId && (active.source !== 'project' || active.projectId !== ownerProjectId));
+  const projectName = otherProject
+    ? (await ports.graph.readProjectCatalog({ strict: true })).projects.find(project => project.id === ownerProjectId)?.name
+    : undefined;
+  const offscreen = otherProject ? (await ports.graph.loadProjectGraph(ownerProjectId!, projectName)).graph : undefined;
+  const state = offscreen
+    ? { ...active, ...offscreen, projectName: offscreen.projectName ?? null, readOnly: false, switchingProject: false, projectRecovery: null }
+    : active;
   const executionProjectName = state.projectName ?? '未命名画布';
   const node = state.nodes.find(item => item.id === nodeId);
   const draft = node?.data.questionDraft;
-  if (!draft || !state.projectId || state.source !== 'project' || state.readOnly || state.switchingProject) throw new Error('请在原画布中保存并选择问题草稿');
+  if (!draft || !state.projectId || state.source !== 'project' || state.readOnly || (!otherProject && state.presentation)
+    || state.switchingProject || state.projectRecovery !== null || node?.data.archived) {
+    throw new Error('请在原画布中保存并选择问题草稿');
+  }
   assertExampleReadyForDispatch(node!, draft);
-  if (branchParentWaiting(draft, state.nodes)) throw new Error('来源轮尚未完成，请等待完整回答后再发送追问');
+  if (hasWaitingBranchSource(draft, state.nodes)) throw new Error('来源轮尚未完成，请等待完整回答后再发送追问');
   if (draft.intent === 'branch' || draft.intent === 'continue') {
     const source = state.nodes.find(item => item.id === draft.sourceNodeIds[0]);
     const parentId = source?.data.canvasAnswer?.requestNodeId ?? source?.id;
@@ -307,17 +274,46 @@ export async function dispatchCanvasRequest(nodeId: string, confirmedText: strin
     const issue = researchRevisionIssue(r, prior) ?? publicCriterionReplayIssue(r, priorView);
     if (issue) throw new Error(issue);
   }
-  const preMaterialIds = checked.compilation.sources.filter(source => source.layer === 'material').map(source => source.nodeId);
-  const preGate = inspectReferenceSourcesForSubmission(state.nodes, preMaterialIds, { workspaceId: draft.workspaceId });
-  const preBlocking = preGate.blocking.filter(issue => !(issue.reason === 'local-preview' && Boolean(draft.workspaceId)));
-  if (preBlocking.length > 0) {
-    throw new ReferenceSourceGateError(preBlocking);
+
+  const materialIds = checked.compilation.sources.filter(source => source.layer === 'material').map(source => source.nodeId);
+  const materialNodes = state.nodes.filter(item => materialIds.includes(item.id));
+  const compiledSourceIds = checked.compilation.sources.map(src => src.nodeId);
+
+  const preparedTurn = options?.preprepared ?? await prepareThoughtTurnDispatch(
+    {
+      track: 'structured',
+      projectId: state.projectId,
+      nodeId,
+      rawQuestion: confirmedText,
+      sourceNodeIds: draft.sourceNodeIds,
+      nodes: state.nodes,
+      edges: state.edges,
+      otherProject,
+      draft,
+      workspaceId: draft.workspaceId,
+      compiledSourceIds,
+      initialMaterialSnapshot: materialNodes,
+      ...(options?.preReconciledReferences ? { preReconciledReferences: options.preReconciledReferences } : {}),
+    },
+    ports,
+  );
+
+  if (ports.host.isAvailable && !ports.host.isAvailable()) {
+    throw new Error('当前宿主不支持画布执行，请刷新已更新的工作台');
   }
-  const adapter = window.__dshThoughtDagHost?.canvasExecution;
-  if (!adapter) throw new Error('当前宿主不支持画布执行，请刷新已更新的工作台');
+
+  const normalizeExcerptForCompare = (value: unknown) => {
+    if (!value || typeof value !== 'object') return value;
+    const copy = { ...(value as Record<string, unknown>) };
+    delete copy.persistedPath;
+    delete copy.persistenceStatus;
+    delete copy.workspaceId;
+    return copy;
+  };
+
   const job: Job = { execution: { version: 1, projectId: state.projectId, nodeId,
     attemptId: crypto.randomUUID(), startedAt: new Date().toISOString(), delivery: 'preparing', observation: 'unobserved',
-    associationIntent: { version: 1, projectName: executionProjectName, state: 'pending' } }, failures: 0 };
+    associationIntent: { version: 1, projectName: executionProjectName, state: 'pending' } }, failures: 0, ports };
   jobs.set(key, job);
   publish(job);
   let hostStarted = false;
@@ -329,148 +325,72 @@ export async function dispatchCanvasRequest(nodeId: string, confirmedText: strin
         datasetVersion: draft.composition.datasetVersion!,
         ...(draft.researchGoal.compareExplanations ? { compareExplanations: true } : {}) } : {}) } };
     hostStarted = true;
-    job.execution = { ...job.execution, sessionId: await adapter.create({ researchTask: Boolean(draft.researchGoal), protocol: draft.researchGoal?.protocol,
-      ...(draft.workspaceId ? { workspaceId: draft.workspaceId } : {}),
-      ...(draft.researchGoal?.compareExplanations ? { compareExplanations: true } : {}) }) };
+    job.execution = {
+      ...job.execution,
+      sessionId: await ports.host.createSession({
+        track: 'structured',
+        researchTask: Boolean(draft.researchGoal),
+        ...(draft.researchGoal?.protocol ? { protocol: draft.researchGoal.protocol } : {}),
+        ...(draft.workspaceId ? { workspaceId: draft.workspaceId } : {}),
+        ...(draft.researchGoal?.compareExplanations ? { compareExplanations: true } : {}),
+      }),
+    };
     const owned = await save(job);
-    job.execution = recordCanvasSession(job.execution);
+    job.execution = ports.graph.recordCanvasSession(job.execution);
     if (!owned || !(await save(job))) throw new Error('原请求已删除；新会话未收到问题');
     await connect(job);
     if (!job.observer) throw new Error(job.readError ?? '无法建立执行观察；问题未发送');
-    const materialIds = checked.compilation.sources.filter(source => source.layer === 'material').map(source => source.nodeId);
-    const materialNodes = state.nodes.filter(item => materialIds.includes(item.id));
-    const prepared = await prepareResearchSubmission(confirmedText, materialNodes, materialIds, draft.workspaceId, draft.researchGoal?.protocol, {
-      projectId: job.execution.projectId,
-    });
-    const normalizeExcerptForCompare = (value: unknown) => {
-      if (!value || typeof value !== 'object') return value;
-      const copy = { ...(value as Record<string, unknown>) };
-      delete copy.persistedPath;
-      delete copy.persistenceStatus;
-      delete copy.workspaceId;
-      return copy;
-    };
-    const updatedById = new Map(prepared.updatedNodes.map(item => [item.id, item]));
-    const snapshotNodes = state.nodes.map(item => updatedById.get(item.id) ?? item);
-    const consumedSourceIds = checked.compilation.sources.map(src => src.nodeId);
-    const allSourceIds = [...new Set([...draft.sourceNodeIds, ...consumedSourceIds])];
-    const structuredStrategy: DispatchableTurnStrategy = {
-      kind: 'create',
-      preset: draft.researchGoal ? 'research' : 'standard',
-      compileContext: allSourceIds.length > 0,
-      passMode: allSourceIds.length > 0 ? 'output-citation' : 'root',
-    };
-    const turnProvenance = buildTurnProvenanceSnapshot({
-      requestNodeId: nodeId,
-      question: draft.question,
-      strategy: structuredStrategy,
-      sourceNodeIds: allSourceIds,
-      nodes: snapshotNodes,
-      materials: prepared.snapshot.materials,
-    });
-    // In structured dispatch, compiled output-citation blocks already include each node's question
-    // under `[输出引用 <nodeId>]`; reference compiled node entries by `nodeId` in the legend so
-    // the prompt never duplicates referenced question text while keeping full labels in turnProvenance.
-    const compiledNodeIds = new Set(checked.compilation.sources.map(src => src.nodeId));
-    const promptLegendIndex = turnProvenance.shortCodeIndex?.map(entry => (
-      entry.kind === 'node' && entry.nodeId && compiledNodeIds.has(entry.nodeId)
-        ? { ...entry, label: entry.nodeId }
-        : entry
-    ));
-    const submitText = promptLegendIndex && promptLegendIndex.length > 0
-      ? appendShortCodeLegendToPrompt(prepared.text, promptLegendIndex, turnProvenance.nodes)
-      : prepared.text;
 
-    if (prepared.snapshot.materials.length || prepared.snapshot.convention) {
-      const written = await updateCanvasProject(job.execution.projectId, graph => {
-        const anchor = graph.nodes.find(item => item.id === nodeId);
-        if (!anchor || anchor.data.canvasExecution?.attemptId !== job.execution.attemptId) return null;
+    const hasMaterialsOrConvention = Boolean(
+      preparedTurn.researchSendSnapshot?.materials.length || preparedTurn.researchSendSnapshot?.convention,
+    );
+    const snapshotById = new Map(preparedTurn.snapshotNodes.map(item => [item.id, item]));
+    const written = await ports.graph.updateProjectGraph(job.execution.projectId, graph => {
+      const anchor = graph.nodes.find(item => item.id === nodeId);
+      if (!anchor || anchor.data.archived || anchor.data.canvasExecution?.attemptId !== job.execution.attemptId) return null;
+      if (hasMaterialsOrConvention) {
         for (const original of materialNodes) {
+          const expected = otherProject ? original : (snapshotById.get(original.id) ?? original);
           const current = graph.nodes.find(item => item.id === original.id);
-          if (!current || JSON.stringify(current.data.researchFile) !== JSON.stringify(original.data.researchFile)
-            || JSON.stringify(normalizeExcerptForCompare(current.data.researchExcerpt)) !== JSON.stringify(normalizeExcerptForCompare(original.data.researchExcerpt))
-            || current.data.question !== original.data.question) throw new Error('引用资料选择已变化，请重新发送');
+          if (!current || JSON.stringify(current.data.researchFile) !== JSON.stringify(expected.data.researchFile)
+            || JSON.stringify(normalizeExcerptForCompare(current.data.researchExcerpt)) !== JSON.stringify(normalizeExcerptForCompare(expected.data.researchExcerpt))
+            || current.data.question !== expected.data.question) {
+            throw new Error('引用资料选择已变化，请重新发送');
+          }
         }
-        return {
-          ...graph,
-          nodes: graph.nodes.map(item => {
-            if (item.id === nodeId) {
-              return {
-                ...item,
-                data: {
-                  ...item.data,
-                  researchSendSnapshot: prepared.snapshot,
-                  turnProvenance,
-                  toolReadReceipt: undefined,
-                },
-              };
-            }
-            const flushed = updatedById.get(item.id);
-            if (flushed && flushed !== item) {
-              return {
-                ...item,
-                data: {
-                  ...item.data,
-                  ...(flushed.data.researchExcerpt !== item.data.researchExcerpt ? { researchExcerpt: flushed.data.researchExcerpt } : {}),
-                  ...(flushed.data.workspacePath !== item.data.workspacePath ? { workspacePath: flushed.data.workspacePath, workspacePathCandidates: flushed.data.workspacePathCandidates } : {}),
-                  ...(flushed.data.sourceOrigin !== item.data.sourceOrigin ? { sourceOrigin: flushed.data.sourceOrigin } : {}),
-                  ...(flushed.data.workspacePathStatus !== item.data.workspacePathStatus ? { workspacePathStatus: flushed.data.workspacePathStatus } : {}),
-                  ...(flushed.data.fileVersion !== item.data.fileVersion ? { fileVersion: flushed.data.fileVersion } : {}),
-                  ...(flushed.data.companionCachePath !== item.data.companionCachePath ? { companionCachePath: flushed.data.companionCachePath } : {}),
-                  ...(flushed.data.outline !== item.data.outline ? { outline: flushed.data.outline } : {}),
-                  ...(flushed.data.encoding !== item.data.encoding ? { encoding: flushed.data.encoding } : {}),
-                  ...(flushed.data.lineCount !== item.data.lineCount ? { lineCount: flushed.data.lineCount } : {}),
-                  ...(flushed.data.pageCount !== item.data.pageCount ? { pageCount: flushed.data.pageCount } : {}),
-                  ...(flushed.data.slideCount !== item.data.slideCount ? { slideCount: flushed.data.slideCount } : {}),
-                  ...(flushed.data.materialPreview !== item.data.materialPreview ? { materialPreview: flushed.data.materialPreview } : {}),
-                  ...(flushed.data.columnSelections !== item.data.columnSelections ? { columnSelections: flushed.data.columnSelections } : {}),
-                  ...(flushed.data.staleColumns !== item.data.staleColumns ? { staleColumns: flushed.data.staleColumns } : {}),
-                  ...(flushed.data.entries !== item.data.entries ? { entries: flushed.data.entries } : {}),
-                },
-              };
-            }
-            return item;
-          }),
-          edges: markUsedReferenceEdges(
-            graph.edges,
-            graph.nodes,
-            nodeId,
-            allSourceIds,
-            draft.contextPassMode === 'output-citation' ? undefined : (draft.branchParentNodeId ?? draft.sourceNodeIds[0]),
-          ),
-        };
-      });
-      if (!written) throw new Error('原请求不可用；引用资料未发送');
-    } else {
-      await updateCanvasProject(job.execution.projectId, graph => {
-        const anchor = graph.nodes.find(item => item.id === nodeId);
-        if (!anchor || anchor.data.canvasExecution?.attemptId !== job.execution.attemptId) return null;
-        return {
-          ...graph,
-          nodes: graph.nodes.map(item => (
-            item.id === nodeId
-              ? { ...item, data: { ...item.data, turnProvenance, toolReadReceipt: undefined } }
-              : item
-          )),
-          ...(draft.sourceNodeIds.length > 0 ? {
-            edges: markUsedReferenceEdges(
-              graph.edges,
-              graph.nodes,
-              nodeId,
-              allSourceIds,
-              draft.contextPassMode === 'output-citation' ? undefined : (draft.branchParentNodeId ?? draft.sourceNodeIds[0]),
-            ),
-          } : {}),
-        };
-      });
+      }
+      let nextNodes = applyPreparedMaterialPatches(graph.nodes, preparedTurn.materialNodePatches);
+      nextNodes = nextNodes.map(item => (
+        item.id === nodeId
+          ? {
+            ...item,
+            data: {
+              ...item.data,
+              ...(preparedTurn.researchSendSnapshot ? { researchSendSnapshot: preparedTurn.researchSendSnapshot } : {}),
+              turnProvenance: preparedTurn.turnProvenance,
+              toolReadReceipt: undefined,
+            },
+          }
+          : item
+      ));
+      const nextEdges = applyPreparedUsedEdgePlan(graph.edges, nextNodes, nodeId, preparedTurn.usedEdgePlan);
+      return {
+        ...graph,
+        nodes: nextNodes,
+        edges: nextEdges,
+      };
+    });
+    if (!written) {
+      throw new Error(hasMaterialsOrConvention ? '原请求不可用；引用资料未发送' : '原请求不可用；问题未发送');
     }
-    const result = await job.observer.submit(submitText, async requestId => {
+
+    const result = await job.observer.submit(preparedTurn.promptText, async requestId => {
       job.execution = { ...job.execution, requestId, delivery: 'submitting',
         associationIntent: { version: 1, projectName: executionProjectName, state: 'pending' } };
-      const owned = await save(job);
-      job.execution = recordCanvasSession(job.execution);
-      if (!owned || !(await save(job))) throw new Error('原请求已删除；问题未发送');
-    }, job.execution.task, prepared.attachments);
+      const ownedReq = await save(job);
+      job.execution = ports.graph.recordCanvasSession(job.execution);
+      if (!ownedReq || !(await save(job))) throw new Error('原请求已删除；问题未发送');
+    }, job.execution.task, preparedTurn.attachments);
     // An observed user/message outranks an ambiguous admission reply.
     job.execution = { ...job.execution, delivery: result.accepted ? 'accepted' : result.rejected ? 'rejected' : 'unknown', error: result.error };
     await save(job);
@@ -480,7 +400,7 @@ export async function dispatchCanvasRequest(nodeId: string, confirmedText: strin
     // reached the host or durable storage. Preserve all ambiguous attempts.
     let noReceipt = false;
     if (!hostStarted) {
-      try { noReceipt = !listCanvasExecutions().some(entry => entry.projectId === state.projectId && entry.nodeId === nodeId); }
+      try { noReceipt = !ports.graph.listExecutionJournal().some(entry => entry.projectId === state.projectId && entry.nodeId === nodeId); }
       catch { /* An unreadable journal cannot prove that no attempt exists. */ }
     }
     if (noReceipt && jobs.get(key) === job) {
@@ -497,8 +417,30 @@ export async function dispatchCanvasRequest(nodeId: string, confirmedText: strin
   }
 }
 
+function assertWritableCanvasExecutionTarget(
+  ports: TurnLifecyclePorts,
+  projectId: string,
+  nodeId: string,
+  options?: { allowArchived?: boolean; allowOffscreenProject?: boolean },
+): void {
+  const ctx = ports.graph.getActiveContext();
+  if (!ctx.ready || ctx.readOnly || (!options?.allowOffscreenProject && ctx.presentation)
+    || ctx.switchingProject || ctx.projectRecovery !== null || ctx.source !== 'project' || !ctx.projectId) {
+    throw new Error('当前画布为只读或正在切换，无法执行此操作');
+  }
+  if (ctx.projectId !== projectId) {
+    if (options?.allowOffscreenProject) return;
+    throw new Error('请先切回原画布后再操作');
+  }
+  if (!isTurnTargetWritable(ctx, projectId, nodeId, options)) {
+    throw new Error('当前节点不存在或已归档，无法执行此操作');
+  }
+}
+
 export async function answerCanvasApproval(projectId: string, nodeId: string, key: string, auditId: string, decision: 'allowed-once' | 'rejected') {
   const job = jobs.get(executionKey(projectId, nodeId));
+  const ports = getJobPorts(job);
+  assertWritableCanvasExecutionTarget(ports, projectId, nodeId);
   if (!job?.observer) throw new Error('无法确认该审批仍可回答，请重新读取');
   if (job.approval && job.approval.state !== 'failed') return;
   const submission = prepareApprovalDecision(job, key, auditId, decision);
@@ -506,8 +448,14 @@ export async function answerCanvasApproval(projectId: string, nodeId: string, ke
   publish(job);
   try {
     await job.observer.answerApproval(key, submission.callId, decision);
+    if (!isTurnTargetWritable(ports.graph.getActiveContext(), projectId, nodeId)) {
+      return;
+    }
     if (job.approval === submission) job.approval = { ...submission, state: 'waiting' };
   } catch (error) {
+    if (!isTurnTargetWritable(ports.graph.getActiveContext(), projectId, nodeId)) {
+      return;
+    }
     if (job.approval === submission) job.approval = { ...submission, state: 'failed', error: message(error) };
   }
   publish(job);
@@ -530,66 +478,127 @@ export async function refreshCanvasExecution(projectId: string, nodeId: string) 
 
 export async function answerCanvasQuestion(projectId: string, nodeId: string, key: string, answers: ResearchQuestionAnswer[]) {
   const job = jobs.get(executionKey(projectId, nodeId));
+  const ports = getJobPorts(job);
+  assertWritableCanvasExecutionTarget(ports, projectId, nodeId);
   if (!job?.observer?.answerQuestion) throw new Error('当前宿主不支持在此回复');
+  const previousExecution = job.execution;
   const submission = prepareQuestionAnswer(job, key, answers);
   job.execution = { ...job.execution, ...upsertExecutionQuestionReply(job.execution, submission) };
-  if (!(await save(job))) throw new Error('原请求已删除；回复未发送');
-  try {
-    if (job.execution.task) {
-      const status = await hostJson<ResearchTaskStatus>(`/research-tasks/${encodeURIComponent(job.execution.task.taskId)}?sessionId=${encodeURIComponent(submission.sessionId)}`);
-      if (reconcileResearchTaskStatus(job.execution.taskStatus, status).status !== 'active' || status.requestId !== submission.requestId) throw new Error('研究任务已结束或状态未知；未回复');
-    }
-    await job.observer.answerQuestion(key, submission.callId, submission.answers);
-    job.execution = { ...job.execution, ...upsertExecutionQuestionReply(job.execution, { ...submission, state: 'submitted' }) };
-  } catch (error) {
-    job.execution = { ...job.execution, ...upsertExecutionQuestionReply(job.execution, { ...submission, state: 'unknown', error: message(error) }) };
+  if (!(await save(job))) {
+    job.execution = previousExecution;
+    publish(job);
+    throw new Error('原请求已删除；回复未发送');
   }
+  if (job.execution.task && ports.host.readResearchTaskStatus) {
+    const status = await ports.host.readResearchTaskStatus(job.execution.task.taskId, submission.sessionId);
+    if (reconcileResearchTaskStatus(job.execution.taskStatus, status).status !== 'active' || status.requestId !== submission.requestId) {
+      throw new Error('研究任务已结束或状态未知；未回复');
+    }
+  }
+  assertWritableCanvasExecutionTarget(ports, projectId, nodeId);
+  let nextExecution: CanvasExecution;
+  try {
+    await job.observer.answerQuestion(key, submission.callId, submission.answers);
+    if (!isTurnTargetWritable(ports.graph.getActiveContext(), projectId, nodeId)) {
+      return;
+    }
+    nextExecution = { ...job.execution, ...upsertExecutionQuestionReply(job.execution, { ...submission, state: 'submitted' }) };
+  } catch (error) {
+    if (!isTurnTargetWritable(ports.graph.getActiveContext(), projectId, nodeId)) {
+      return;
+    }
+    nextExecution = { ...job.execution, ...upsertExecutionQuestionReply(job.execution, { ...submission, state: 'unknown', error: message(error) }) };
+  }
+  job.execution = nextExecution;
   await save(job);
   void read(job);
 }
 
 export async function cancelCanvasQuestion(projectId: string, nodeId: string, key: string) {
   const job = jobs.get(executionKey(projectId, nodeId));
+  const ports = getJobPorts(job);
+  assertWritableCanvasExecutionTarget(ports, projectId, nodeId);
   if (!job?.observer) throw new Error('当前宿主不支持取消提问');
   const card = canvasQuestionCard(job);
   if (!card?.answerable || card.key !== key || !job.execution.requestId) {
     throw new Error('此提问已失效或归属未确认；请重新读取');
   }
+  const previousExecution = job.execution;
   const cancellation = {
     key,
     sessionId: card.sessionId,
     requestId: job.execution.requestId,
     callId: card.callId,
     answers: card.questions.map(q => ({ id: q.id, selected: [] })),
-    state: 'cancelled' as const,
+    state: 'submitting' as const,
   };
   job.execution = { ...job.execution, ...upsertExecutionQuestionReply(job.execution, cancellation) };
-  if (!(await save(job))) throw new Error('原请求已删除；未取消');
+  if (!(await save(job))) {
+    job.execution = previousExecution;
+    publish(job);
+    throw new Error('原请求已删除；未取消');
+  }
+  assertWritableCanvasExecutionTarget(ports, projectId, nodeId);
+  let nextExecution: CanvasExecution;
   try {
     if (typeof job.observer.cancelQuestion === 'function') {
       await job.observer.cancelQuestion(key, card.callId);
     } else if (typeof job.observer.answerQuestion === 'function') {
       await job.observer.answerQuestion(key, card.callId, cancellation.answers);
     }
+    if (!isTurnTargetWritable(ports.graph.getActiveContext(), projectId, nodeId)) {
+      return;
+    }
+    nextExecution = { ...job.execution, ...upsertExecutionQuestionReply(job.execution, { ...cancellation, state: 'cancelled' }) };
   } catch (error) {
-    job.execution = { ...job.execution, ...upsertExecutionQuestionReply(job.execution, { ...cancellation, state: 'unknown', error: message(error) }) };
+    if (!isTurnTargetWritable(ports.graph.getActiveContext(), projectId, nodeId)) {
+      return;
+    }
+    nextExecution = { ...job.execution, ...upsertExecutionQuestionReply(job.execution, { ...cancellation, state: 'unknown', error: message(error) }) };
   }
+  job.execution = nextExecution;
   await save(job);
   void read(job);
 }
 
-export async function cancelCanvasTask(projectId: string, nodeId: string) {
+async function cancelCanvasTaskInternal(
+  projectId: string,
+  nodeId: string,
+  options?: { allowArchived?: boolean; allowOffscreenProject?: boolean },
+) {
   const job = jobs.get(executionKey(projectId, nodeId));
-  if (!job?.execution.task || !job.execution.sessionId || !job.execution.requestId) throw new Error('任务身份未确认；无法取消');
-  const status = await hostJson<ResearchTaskStatus>(`/research-tasks/${encodeURIComponent(job.execution.task.taskId)}/cancel`, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ sessionId: job.execution.sessionId, requestId: job.execution.requestId }),
+  const ports = getJobPorts(job);
+  assertWritableCanvasExecutionTarget(ports, projectId, nodeId, options);
+  if (!job?.execution.task || !job.execution.sessionId || !job.execution.requestId || !ports.host.cancelResearchTask) {
+    throw new Error('任务身份未确认；无法取消');
+  }
+  const status = await ports.host.cancelResearchTask(job.execution.task.taskId, {
+    sessionId: job.execution.sessionId,
+    requestId: job.execution.requestId,
   });
+  if (!isTurnTargetWritable(ports.graph.getActiveContext(), projectId, nodeId, options)) {
+    return;
+  }
   if (status.taskId !== job.execution.task.taskId || status.sessionId !== job.execution.sessionId
     || status.requestId !== job.execution.requestId) throw new Error('取消回执身份不匹配');
   job.execution = { ...job.execution, taskStatus: reconcileResearchTaskStatus(job.execution.taskStatus, status) };
-  await save(job);
+  const targetArchived = Boolean(
+    ports.graph.getActiveContext().nodes.find(item => item.id === nodeId)?.data.archived,
+  );
+  if (options?.allowArchived && targetArchived) {
+    publish(job);
+  } else {
+    await save(job);
+  }
   void read(job);
+}
+
+export async function cancelCanvasTask(projectId: string, nodeId: string) {
+  return cancelCanvasTaskInternal(projectId, nodeId);
+}
+
+export async function stopCanvasTaskForDeletion(projectId: string, nodeId: string) {
+  return cancelCanvasTaskInternal(projectId, nodeId, { allowArchived: true, allowOffscreenProject: true });
 }
 
 let started = false;

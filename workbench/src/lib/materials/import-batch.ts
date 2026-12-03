@@ -1,19 +1,26 @@
 import {
-  classifyImportedFile,
   groupImportedEntries,
   isIgnoredImportPath,
-  type CanvasMaterialPreview,
   type DropMaterialBatch,
 } from '../canvas-material-import.ts';
 import { inheritedCanvasWorkspace } from '../canvas-workspace-selection.ts';
-import { importExternalFile } from '../host-bridge.ts';
+import { defaultMaterialsHost } from '../host-bridge.ts';
 import { deleteStoredMaterialHandles, storeMaterialBatch } from '../local-material-storage.ts';
-import { decodeGraph, type WorkbenchNode } from '../model.ts';
+import type { WorkbenchNode } from '../model.ts';
 import { useWorkbench } from '../../store.ts';
-import { databaseMaterialPlugin } from './plugins/database.ts';
-import { model3dMaterialPlugin } from './plugins/model3d.ts';
+import type { MaterialsHost } from './host.ts';
+import {
+  buildReferenceSourceNode,
+  resolveReferenceCardPosition,
+} from './reference-lifecycle.ts';
 import { defaultMaterialRegistry } from './registry.ts';
-import type { MaterialEntry, MaterialSourceOrigin, WorkspacePathStatus } from './types.ts';
+import type {
+  MaterialEntry,
+  MaterialKind,
+  MaterialSourceOrigin,
+  MaterialSummaryResult,
+  WorkspacePathStatus,
+} from './types.ts';
 import { resolveWorkspaceMatch } from './workspace-match.ts';
 import {
   evaluateExternalImportThreshold,
@@ -33,7 +40,7 @@ export interface ImportBatchOptions {
   byteThreshold?: number;
   countThreshold?: number;
   onConfirmBoundary?: (need: ExternalImportConfirmationNeed) => Promise<boolean> | boolean;
-  importFile?: typeof importExternalFile;
+  host?: MaterialsHost;
 }
 
 export interface ImportBatchResult {
@@ -44,29 +51,6 @@ export interface ImportBatchResult {
   workspaceRefCount?: number;
   importedCopyCount?: number;
   localPreviewCount?: number;
-}
-
-function resolveNonOverlappingPosition(
-  desired: { x: number; y: number },
-  width: number,
-  occupied: readonly WorkbenchNode[],
-): { x: number; y: number } {
-  const height = 280;
-  const gap = 44;
-  const pos = { x: Math.round(desired.x), y: Math.round(desired.y) };
-  for (let attempt = 0; attempt < 16; attempt++) {
-    const collider = occupied.find(existing => {
-      const ew = existing.width ?? 408;
-      const eh = existing.height ?? 280;
-      return pos.x < existing.position.x + ew + gap
-        && pos.x + width + gap > existing.position.x
-        && pos.y < existing.position.y + eh + gap
-        && pos.y + height + gap > existing.position.y;
-    });
-    if (!collider) break;
-    pos.x = Math.round(collider.position.x + (collider.width ?? 408) + gap);
-  }
-  return pos;
 }
 
 function isDropBatchArray(input: File[] | DropMaterialBatch[]): input is DropMaterialBatch[] {
@@ -98,7 +82,7 @@ export function normalizeImportBatches(input: File[] | DropMaterialBatch[]): Dro
       file: item.file,
       name: item.name,
       relativePath: item.relativePath || item.name,
-      kind: classifyImportedFile(item.file.name, item.file.type),
+      kind: defaultMaterialRegistry.classify({ name: item.file.name, mimeType: item.file.type }) as Exclude<MaterialKind, 'folder'>,
     })),
     ...(batch.kind === 'single' && batch.items[0] ? { sourceFile: batch.items[0].file } : {}),
   }));
@@ -130,25 +114,43 @@ async function resolveFolderWorkspaceRootFromFirstItem(
   return null;
 }
 
+function isWritableProjectCanvas(
+  state: ReturnType<typeof useWorkbench.getState>,
+  projectId: string,
+): boolean {
+  return state.ready
+    && state.source === 'project'
+    && Boolean(state.projectId)
+    && state.projectId === projectId
+    && !state.readOnly
+    && !state.presentation
+    && !state.switchingProject
+    && state.projectRecovery === null;
+}
+
 export async function importBatchToCanvas(
   input: File[] | DropMaterialBatch[],
   projectId: string,
   origin: { x: number; y: number },
   options?: ImportBatchOptions,
 ): Promise<ImportBatchResult> {
+  const initialState = useWorkbench.getState();
+  if (!isWritableProjectCanvas(initialState, projectId)) {
+    throw new Error('请先打开可编辑的画布');
+  }
   const batches = normalizeImportBatches(input);
   if (batches.length === 0) {
     return { count: 0, firstId: null, label: '', workspaceRefCount: 0, importedCopyCount: 0, localPreviewCount: 0 };
   }
 
-  const initialState = useWorkbench.getState();
+  const host = options?.host ?? defaultMaterialsHost;
   const workspaceId = options?.workspaceId ?? inheritedCanvasWorkspace(projectId, [], initialState.nodes);
 
   // 1. Desktop auto-downgrade: files/folders already inside the bound workspace become zero-copy workspace references.
   const workspaceRefTargets: WorkspaceReferenceTarget[] = [];
   let externalBatches: DropMaterialBatch[] = [];
   if (workspaceId && hasDesktopDropPathBridge()) {
-    const workspaceRoot = getBoundWorkspaceRootPath(workspaceId);
+    const workspaceRoot = getBoundWorkspaceRootPath(workspaceId, host);
     for (const batch of batches) {
       if (batch.kind === 'folder') {
         const dirRel = await resolveFolderWorkspaceRootFromFirstItem(batch, workspaceId, workspaceRoot);
@@ -211,6 +213,7 @@ export async function importBatchToCanvas(
   if (workspaceId && workspaceRefTargets.length > 0) {
     const refRes = await mountWorkspaceReferences(projectId, workspaceId, workspaceRefTargets, origin, {
       layout: options?.layout,
+      host,
     });
     workspaceRefCount = refRes.count;
     if (refRes.firstId && !firstId) firstId = refRes.firstId;
@@ -229,6 +232,9 @@ export async function importBatchToCanvas(
   }
 
   // 4. Persist external files atomically to local IDB (rolled back on any failure).
+  if (!isWritableProjectCanvas(useWorkbench.getState(), projectId)) {
+    throw new Error('请先打开可编辑的画布');
+  }
   const allFiles: File[] = [];
   for (const batch of externalBatches) {
     for (const item of batch.items) {
@@ -240,68 +246,147 @@ export async function importBatchToCanvas(
 
   const canHostImport = Boolean(
     workspaceId
-    && (
-      typeof options?.importFile === 'function'
-      || (typeof window !== 'undefined' && typeof window.__dshThoughtDagHost?.researchMaterials?.importExternalFile === 'function')
-    ),
+    && (options?.host || (typeof window !== 'undefined' && typeof document !== 'undefined')),
   );
-  const doHostImport = options?.importFile ?? importExternalFile;
 
   try {
     const stateBeforeExternal = useWorkbench.getState();
     const spreadLayout = options?.layout === 'spread';
-    const baseOrigin = resolveNonOverlappingPosition(origin, 360, stateBeforeExternal.nodes);
+    const baseOrigin = resolveReferenceCardPosition({
+      mode: 'non-overlapping',
+      desired: origin,
+      width: 360,
+      occupied: stateBeforeExternal.nodes,
+    });
     let offset = 0;
     const createdNodes: WorkbenchNode[] = [];
 
     for (const batch of externalBatches) {
-      const pos = spreadLayout
-        ? resolveNonOverlappingPosition(
-          {
-            x: Math.round(baseOrigin.x + Math.floor(offset / 2) * 408),
-            y: Math.round(baseOrigin.y + (offset % 2) * 420),
-          },
-          360,
-          [...stateBeforeExternal.nodes, ...createdNodes],
-        )
-        : { x: Math.round(baseOrigin.x + offset * 36), y: Math.round(baseOrigin.y + offset * 28) };
+      const pos = resolveReferenceCardPosition({
+        mode: spreadLayout ? 'spread' : 'cascade',
+        origin: baseOrigin,
+        index: offset,
+        width: 360,
+        occupied: [...stateBeforeExternal.nodes, ...createdNodes],
+      });
       offset++;
 
       if (batch.kind === 'folder') {
-        const id = `folder-${crypto.randomUUID()}`;
         const folderEntries: MaterialEntry[] = [];
-        const loadedChildren: Array<{ relWithinFolder: string; name: string; bytes: Uint8Array; digest: string }> = [];
         const folderPrefix = `${batch.title.replaceAll('\\', '/').replace(/\/+$/, '')}/`;
+        const preparedChildren: Array<{
+          item: DropMaterialBatch['items'][number];
+          handleId: string;
+          relWithinFolder: string;
+          bytes?: Uint8Array;
+          digest?: string;
+          sourcePath?: string;
+        }> = [];
 
         for (const item of batch.items) {
           const handleId = handleIds[handleCursor++];
-          let model3dMeta: MaterialEntry['model3d'];
-          let databaseMeta: MaterialEntry['database'];
-          let parseError: string | undefined;
-          if (item.kind === 'model3d') {
-            try {
-              const summary = await model3dMaterialPlugin.extractSummary({ file: item.file });
-              model3dMeta = summary.model3d;
-              parseError = summary.parseError;
-            } catch {
-              // Keep folder import resilient if individual 3D inspection fails.
-            }
-          } else if (item.kind === 'database') {
-            try {
-              const summary = await databaseMaterialPlugin.extractSummary({ file: item.file });
-              databaseMeta = summary.database;
-            } catch {
-              // Keep folder import resilient if database metadata fails.
-            }
-          }
-
+          const rawRel = (item.relativePath || item.name).replaceAll('\\', '/').replace(/^\/+/, '');
+          const relWithinFolder = rawRel.startsWith(folderPrefix) ? rawRel.slice(folderPrefix.length) : rawRel;
+          let preloadedChildBytes: Uint8Array | undefined;
           let childDigest: string | undefined;
           if (canHostImport) {
-            const bytes = new Uint8Array(await item.file.arrayBuffer());
-            childDigest = sha256Hex(bytes);
-            const rawRel = (item.relativePath || item.name).replaceAll('\\', '/').replace(/^\/+/, '');
-            const relWithinFolder = rawRel.startsWith(folderPrefix) ? rawRel.slice(folderPrefix.length) : rawRel;
-            loadedChildren.push({ relWithinFolder, name: item.name, bytes, digest: childDigest });
+            preloadedChildBytes = new Uint8Array(await item.file.arrayBuffer());
+            childDigest = sha256Hex(preloadedChildBytes);
+          }
+          preparedChildren.push({
+            item,
+            handleId,
+            relWithinFolder,
+            bytes: preloadedChildBytes,
+            digest: childDigest,
+          });
+        }
+
+        let sourceOrigin: MaterialSourceOrigin = 'local-preview';
+        let workspacePath: string | undefined;
+        let workspacePathStatus: WorkspacePathStatus = 'unmatched';
+        let workspacePathCandidates: string[] = [];
+
+        if (canHostImport && workspaceId && preparedChildren.some(child => Boolean(child.bytes))) {
+          const manifestText = preparedChildren
+            .filter((child): child is typeof child & { bytes: Uint8Array; digest: string } => Boolean(child.bytes && child.digest))
+            .map(child => `${child.relWithinFolder}:${child.digest}`)
+            .sort()
+            .join('\n');
+          const bundleDir = sanitizeBundleDirSegment(batch.title, sha256Hex(new TextEncoder().encode(manifestText)));
+          for (const child of preparedChildren) {
+            if (!child.bytes) continue;
+            const res = await host.importExternalFile({
+              workspaceId,
+              filename: child.item.name,
+              bundleDir,
+              relativePath: child.relWithinFolder,
+              bytes: child.bytes,
+            });
+            if (!res.ok) {
+              throw new Error(res.error || `写入文件夹导入副本失败：${child.item.name}`);
+            }
+            child.sourcePath = res.relativePath ?? `.phytory/runtime/imports/${bundleDir}/${child.relWithinFolder}`;
+            if (res.sha256) {
+              child.digest = res.sha256;
+            }
+          }
+          sourceOrigin = 'imported-copy';
+          workspacePath = `.phytory/runtime/imports/${bundleDir}`;
+          workspacePathStatus = 'matched';
+          workspacePathCandidates = [workspacePath];
+          importedCopyCount += 1;
+        } else if (workspaceId && !canHostImport) {
+          const match = await resolveWorkspaceMatch(workspaceId, batch.title, true, host);
+          workspacePath = match.workspacePath;
+          workspacePathStatus = match.workspacePathStatus;
+          workspacePathCandidates = match.workspacePathCandidates;
+          sourceOrigin = workspacePath ? 'workspace-ref' : 'local-preview';
+          if (sourceOrigin === 'local-preview') localPreviewCount += 1;
+          if (workspacePath) {
+            for (const child of preparedChildren) {
+              child.sourcePath = `${workspacePath}/${child.relWithinFolder}`;
+            }
+          }
+        } else {
+          sourceOrigin = 'local-preview';
+          localPreviewCount += 1;
+        }
+
+        for (const prepared of preparedChildren) {
+          const { item, handleId, bytes: preloadedChildBytes, digest: childDigest, sourcePath: childSourcePath } = prepared;
+          let summary: MaterialSummaryResult | undefined;
+          const childPlugin = defaultMaterialRegistry.resolve({
+            name: item.name,
+            mimeType: item.file.type,
+            kindHint: item.kind,
+          });
+          const extractContext = {
+            ...(workspaceId ? { workspaceId } : {}),
+            ...(childSourcePath ? { sourcePath: childSourcePath } : {}),
+            ...(childDigest ? { fileVersion: childDigest } : {}),
+            host,
+          };
+          try {
+            if (preloadedChildBytes) {
+              summary = await childPlugin.extractSummary(
+                {
+                  bytes: preloadedChildBytes,
+                  fileName: item.name,
+                  ...(item.file.type ? { mimeType: item.file.type } : {}),
+                  size: item.file.size,
+                  truncated: false,
+                },
+                extractContext,
+              );
+            } else if (childPlugin.id !== 'image') {
+              summary = await defaultMaterialRegistry.extractSummaryFromFile(item.file, {
+                kindHint: item.kind,
+                ...extractContext,
+              });
+            }
+          } catch {
+            // Keep folder import resilient if individual child inspection fails.
           }
 
           folderEntries.push({
@@ -312,110 +397,61 @@ export async function importBatchToCanvas(
             size: item.file.size,
             ...(item.file.type ? { mimeType: item.file.type } : {}),
             handleId,
-            ...(childDigest ? { fileVersion: childDigest } : {}),
-            ...(model3dMeta ? { model3d: model3dMeta } : {}),
-            ...(databaseMeta ? { database: databaseMeta } : {}),
-            ...(parseError ? { parseError } : {}),
+            ...(childDigest ?? summary?.fileVersion ? { fileVersion: childDigest ?? summary?.fileVersion } : {}),
+            ...(summary?.encoding ? { encoding: summary.encoding } : {}),
+            ...(summary?.companionCachePath ? { companionCachePath: summary.companionCachePath } : {}),
+            ...(summary?.outline ? { outline: summary.outline } : {}),
+            ...(typeof summary?.lineCount === 'number' ? { lineCount: summary.lineCount } : {}),
+            ...(typeof summary?.pageCount === 'number' ? { pageCount: summary.pageCount } : {}),
+            ...(typeof summary?.slideCount === 'number' ? { slideCount: summary.slideCount } : {}),
+            ...(typeof summary?.wordCount === 'number' ? { wordCount: summary.wordCount } : {}),
+            ...(typeof summary?.tableCount === 'number' ? { tableCount: summary.tableCount } : {}),
+            ...(summary?.profile ? { profile: { ...summary.profile, rows: summary.profile.rows.slice(0, 5) } } : {}),
+            ...(Array.isArray(summary?.sheets)
+              ? { sheets: summary.sheets.map(s => ({ ...s, rows: s.rows.slice(0, 5) })) }
+              : {}),
+            ...(summary?.legacyFormat ? { legacyFormat: summary.legacyFormat } : {}),
+            ...(summary?.model3d ? { model3d: summary.model3d } : {}),
+            ...(summary?.database ? { database: summary.database } : {}),
+            ...(summary?.parseError ? { parseError: summary.parseError } : {}),
           });
         }
 
-        const preview: CanvasMaterialPreview = {
+        const node = buildReferenceSourceNode({
+          position: pos,
+          width: 408,
+          name: batch.title,
           kind: 'folder',
-          title: batch.title,
+          sourceOrigin,
+          ...(workspacePath ? { workspacePath } : {}),
+          workspacePathStatus,
+          workspacePathCandidates,
           entries: folderEntries,
-        };
-
-        let sourceOrigin: MaterialSourceOrigin = 'local-preview';
-        let workspacePath: string | undefined;
-        let workspacePathStatus: WorkspacePathStatus = 'unmatched';
-        let workspacePathCandidates: string[] = [];
-
-        if (canHostImport && workspaceId && loadedChildren.length > 0) {
-          const manifestText = loadedChildren
-            .map(child => `${child.relWithinFolder}:${child.digest}`)
-            .sort()
-            .join('\n');
-          const bundleDir = sanitizeBundleDirSegment(batch.title, sha256Hex(new TextEncoder().encode(manifestText)));
-          for (const child of loadedChildren) {
-            const res = await doHostImport({
-              workspaceId,
-              filename: child.name,
-              bundleDir,
-              relativePath: child.relWithinFolder,
-              bytes: child.bytes,
-            });
-            if (!res.ok) {
-              throw new Error(res.error || `写入文件夹导入副本失败：${child.name}`);
-            }
-          }
-          sourceOrigin = 'imported-copy';
-          workspacePath = `.phytory/runtime/imports/${bundleDir}`;
-          workspacePathStatus = 'matched';
-          workspacePathCandidates = [workspacePath];
-          importedCopyCount += 1;
-        } else if (workspaceId && !canHostImport) {
-          const match = await resolveWorkspaceMatch(workspaceId, batch.title, true);
-          workspacePath = match.workspacePath;
-          workspacePathStatus = match.workspacePathStatus;
-          workspacePathCandidates = match.workspacePathCandidates;
-          sourceOrigin = workspacePath ? 'workspace-ref' : 'local-preview';
-          if (sourceOrigin === 'local-preview') localPreviewCount += 1;
-        } else {
-          sourceOrigin = 'local-preview';
-          localPreviewCount += 1;
-        }
-
-        const node = decodeGraph({
-          nodes: [{
-            id,
-            position: pos,
-            width: 408,
-            data: {
-              kind: 'file',
-              question: batch.title,
-              attachments: folderEntries.map(entry => ({ name: entry.path })),
-              entries: folderEntries,
-              reader: { entryId: null, pages: {} },
-              materialPreview: preview,
-              sourceOrigin,
-              researchFile: {
-                version: 1,
-                kind: 'local-folder',
-                name: batch.title,
-                entries: folderEntries,
-                reader: { entryId: null, pages: {} },
-              },
-              ...(workspacePath ? { workspacePath } : {}),
-              workspacePathStatus,
-              ...(workspacePathCandidates.length ? { workspacePathCandidates } : {}),
-            },
-          }],
-        })?.nodes[0];
-        if (node) {
-          createdNodes.push(node);
-          if (!firstId) firstId = id;
-          lastLabel = batch.title;
-        }
+        });
+        createdNodes.push(node);
+        if (!firstId) firstId = node.id;
+        lastLabel = batch.title;
         continue;
       }
 
       const item = batch.items[0];
       const file = item.file;
       const storedHandleId = handleIds[handleCursor++];
-      const kind = classifyImportedFile(file.name, file.type);
+      const kind = defaultMaterialRegistry.classify({ name: file.name, mimeType: file.type }) as Exclude<MaterialKind, 'folder'>;
 
       let sourceOrigin: MaterialSourceOrigin = 'local-preview';
       let workspacePath: string | undefined;
       let workspacePathStatus: WorkspacePathStatus = 'unmatched';
       let workspacePathCandidates: string[] = [];
       let fileVersion: string | undefined;
+      let preloadedBytes: Uint8Array | undefined;
 
       if (canHostImport && workspaceId) {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        const impRes = await doHostImport({
+        preloadedBytes = new Uint8Array(await file.arrayBuffer());
+        const impRes = await host.importExternalFile({
           workspaceId,
           filename: file.name,
-          bytes,
+          bytes: preloadedBytes,
         });
         if (!impRes.ok || !impRes.relativePath) {
           throw new Error(impRes.error || `写入导入副本失败：${file.name}`);
@@ -424,10 +460,10 @@ export async function importBatchToCanvas(
         workspacePath = impRes.relativePath;
         workspacePathStatus = 'matched';
         workspacePathCandidates = [impRes.relativePath];
-        fileVersion = impRes.sha256 ?? sha256Hex(bytes);
+        fileVersion = impRes.sha256 ?? sha256Hex(preloadedBytes);
         importedCopyCount += 1;
       } else if (workspaceId && !canHostImport) {
-        const match = await resolveWorkspaceMatch(workspaceId, file.name, false);
+        const match = await resolveWorkspaceMatch(workspaceId, file.name, false, host);
         workspacePath = match.workspacePath;
         workspacePathStatus = match.workspacePathStatus;
         workspacePathCandidates = match.workspacePathCandidates;
@@ -435,43 +471,29 @@ export async function importBatchToCanvas(
         if (sourceOrigin === 'local-preview') localPreviewCount += 1;
       } else {
         sourceOrigin = 'local-preview';
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        fileVersion = sha256Hex(bytes);
+        preloadedBytes = new Uint8Array(await file.arrayBuffer());
+        fileVersion = sha256Hex(preloadedBytes);
         localPreviewCount += 1;
       }
 
       if (kind === 'pdf') {
-        const id = `pdf-${crypto.randomUUID()}`;
-        const node = decodeGraph({
-          nodes: [{
-            id,
-            position: pos,
-            width: 408,
-            data: {
-              kind: 'file',
-              question: file.name,
-              attachments: [{ name: file.name }],
-              sourceOrigin,
-              ...(fileVersion ? { fileVersion } : {}),
-              researchFile: {
-                version: 1,
-                kind: 'local-pdf',
-                handleId: storedHandleId,
-                name: file.name,
-                size: file.size,
-                mode: 'copy',
-              },
-              ...(workspacePath ? { workspacePath } : {}),
-              workspacePathStatus,
-              ...(workspacePathCandidates.length ? { workspacePathCandidates } : {}),
-            },
-          }],
-        })?.nodes[0];
-        if (node) {
-          createdNodes.push(node);
-          if (!firstId) firstId = id;
-          lastLabel = file.name;
-        }
+        const node = buildReferenceSourceNode({
+          position: pos,
+          width: 408,
+          name: file.name,
+          kind: 'pdf',
+          sourceOrigin,
+          ...(workspacePath ? { workspacePath } : {}),
+          workspacePathStatus,
+          workspacePathCandidates,
+          handleId: storedHandleId,
+          size: file.size,
+          ...(fileVersion ? { fileVersion } : {}),
+          legacyMode: 'copy',
+        });
+        createdNodes.push(node);
+        if (!firstId) firstId = node.id;
+        lastLabel = file.name;
         continue;
       }
 
@@ -480,81 +502,52 @@ export async function importBatchToCanvas(
         mimeType: file.type,
         kindHint: kind,
       });
-      const summary = await plugin.extractSummary({ file }, {
+      const extractContext = {
         ...(workspaceId ? { workspaceId } : {}),
         ...(workspacePath ? { sourcePath: workspacePath } : {}),
         ...(fileVersion ? { fileVersion } : {}),
-      });
-      const preview: CanvasMaterialPreview = {
-        kind: summary.kind === 'folder' || summary.kind === 'pdf'
-          ? 'file'
-          : (summary.kind as Exclude<CanvasMaterialPreview['kind'], 'folder'>),
-        title: summary.title || file.name,
-        ...(typeof summary.size === 'number' ? { size: summary.size } : { size: file.size }),
-        ...(summary.mimeType ? { mimeType: summary.mimeType } : file.type ? { mimeType: file.type } : {}),
-        ...(fileVersion ? { fileVersion } : {}),
-        ...(summary.encoding ? { encoding: summary.encoding } : {}),
-        ...(summary.companionCachePath ? { companionCachePath: summary.companionCachePath } : {}),
-        ...(summary.outline ? { outline: summary.outline } : {}),
-        ...(typeof summary.lineCount === 'number' ? { lineCount: summary.lineCount } : {}),
-        ...(typeof summary.pageCount === 'number' ? { pageCount: summary.pageCount } : {}),
-        ...(typeof summary.slideCount === 'number' ? { slideCount: summary.slideCount } : {}),
-        ...(typeof summary.wordCount === 'number' ? { wordCount: summary.wordCount } : {}),
-        ...(typeof summary.tableCount === 'number' ? { tableCount: summary.tableCount } : {}),
-        ...(summary.table ? { table: { ...summary.table, rows: summary.table.rows.slice(0, 5) } } : {}),
-        ...(summary.profile ? { profile: { ...summary.profile, rows: summary.profile.rows.slice(0, 5) } } : {}),
-        ...(summary.sheets ? { sheets: summary.sheets.map(s => ({ ...s, rows: s.rows.slice(0, 5) })) } : {}),
-        ...(summary.legacyFormat ? { legacyFormat: summary.legacyFormat } : {}),
-        ...(summary.parseError ? { parseError: summary.parseError } : {}),
-        ...(summary.model3d ? { model3d: summary.model3d } : {}),
-        ...(summary.database ? { database: summary.database } : {}),
-        ...(summary.imageDataUrl ? { imageDataUrl: summary.imageDataUrl } : {}),
+        host,
       };
+      const summary = preloadedBytes
+        ? await plugin.extractSummary({
+            bytes: preloadedBytes,
+            ...(plugin.kind === 'image' ? { file } : {}),
+            fileName: file.name,
+            ...(file.type ? { mimeType: file.type } : {}),
+            size: file.size,
+            truncated: false,
+          }, extractContext)
+        : await defaultMaterialRegistry.extractSummaryFromFile(file, {
+            kindHint: kind,
+            ...extractContext,
+          });
 
-      const id = `file-${crypto.randomUUID()}`;
-      const node = decodeGraph({
-        nodes: [{
-          id,
-          position: pos,
-          width: kind === 'table' || kind === 'excel' ? 408 : 360,
-          data: {
-            kind: 'file',
-            question: file.name,
-            attachments: [{ name: file.name }],
-            sourceOrigin,
-            ...(fileVersion ? { fileVersion } : {}),
-            ...(summary.encoding ? { encoding: summary.encoding } : {}),
-            ...(summary.companionCachePath ? { companionCachePath: summary.companionCachePath } : {}),
-            ...(summary.outline ? { outline: summary.outline } : {}),
-            ...(typeof summary.lineCount === 'number' ? { lineCount: summary.lineCount } : {}),
-            ...(typeof summary.pageCount === 'number' ? { pageCount: summary.pageCount } : {}),
-            ...(typeof summary.slideCount === 'number' ? { slideCount: summary.slideCount } : {}),
-            materialPreview: preview,
-            researchFile: {
-              version: 1,
-              kind: 'local-file',
-              handleId: storedHandleId,
-              name: file.name,
-              mimeType: file.type,
-              size: file.size,
-              mode: 'copy',
-              selectedColumns: [],
-            },
-            ...(workspacePath ? { workspacePath } : {}),
-            workspacePathStatus,
-            ...(workspacePathCandidates.length ? { workspacePathCandidates } : {}),
-          },
-        }],
-      })?.nodes[0];
-      if (node) {
-        createdNodes.push(node);
-        if (!firstId) firstId = id;
-        lastLabel = file.name;
-      }
+      const node = buildReferenceSourceNode({
+        position: pos,
+        width: kind === 'table' || kind === 'excel' ? 408 : 360,
+        name: file.name,
+        kind,
+        sourceOrigin,
+        ...(workspacePath ? { workspacePath } : {}),
+        workspacePathStatus,
+        workspacePathCandidates,
+        handleId: storedHandleId,
+        ...(file.type ? { mimeType: file.type } : {}),
+        size: file.size,
+        ...(fileVersion ? { fileVersion } : {}),
+        skeleton: summary,
+        legacyMode: 'copy',
+      });
+      createdNodes.push(node);
+      if (!firstId) firstId = node.id;
+      lastLabel = file.name;
     }
 
     if (createdNodes.length > 0) {
       const state = useWorkbench.getState();
+      if (!isWritableProjectCanvas(state, projectId)) {
+        throw new Error('请先打开可编辑的画布');
+      }
       const lastId = createdNodes[createdNodes.length - 1].id;
       state.record();
       useWorkbench.setState({

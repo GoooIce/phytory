@@ -1,10 +1,8 @@
 import { Fragment, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useWorkbench } from '../store.ts';
 import { scrollWithinCanvasReader } from './reading-scroll.ts';
-import { canvasDraftVersionIssue, inspectCanvasDraft } from '../lib/canvas-drafts.ts';
-import { fetchAndApplyDraftDatasetVersion, syncCanvasDraftContext } from '../lib/canvas-draft-store.ts';
-import { openBranchDraft, openPanelRevisionDraft } from '../lib/canvas-branch-references.ts';
-import { branchParentWaiting, supportsBranchFollowUp } from '../lib/canvas-branch-lifecycle.ts';
+import { canvasDraftVersionIssue, hasWaitingBranchSource, inspectCanvasDraft, supportsBranchFollowUp } from '../lib/canvas-drafts.ts';
+import { fetchAndApplyDraftDatasetVersion, openBranchDraft, openPanelRevisionDraft, syncCanvasDraftContext } from '../lib/canvas-draft-store.ts';
 import { cancelBranchSend, requestBranchSend } from '../lib/canvas-branch-send.ts';
 import { CONDITION_LABEL, entityText } from '../lib/research.ts';
 import { readHypothesisScope } from '../lib/hypothesis-goal-scope.ts';
@@ -34,30 +32,50 @@ import { previewInvestigation } from '../lib/research-preview.ts';
 import { investigationRecordTarget, matchesResearchLocatorOwner,
   resolveCurrentResearchLocator, resolveResearchRecord, resolveResearchRecordRequest, type ResearchEvidenceLocator,
   type SavedResearchRecord } from '../lib/research-evidence-locator.ts';
+import { resolveNodeActionCapabilities } from '../lib/node-action-policy.ts';
 import type { ResearchLocatorControls } from './ResearchEvidenceLocator.tsx';
 
 const LOOKUP_LABELS = { not_found: '未找到匹配实体', one_candidate: '检索返回一个候选', ambiguous: '存在多个候选，需要明确范围', truncated: '候选结果已截断，需要缩小检索', failed: '实体检索失败，可查看原生轨迹' };
 const TASK_LABELS = { active: '研究进行中', finished: '研究已结束', partial: '已有部分产物 · 本次已停止', no_result: '未产生科学产物', cancelled: '已请求取消',
   exhausted: '预算已耗尽', disposed: '执行会话已释放', unknown: '执行状态未知' };
 
-export function CanvasExecutionPanel() {
-  const owner = useWorkbench(state => JSON.stringify([state.source, state.projectId, state.selectedId, state.switchingProject, state.readOnly]));
+export function CanvasExecutionPanel({ readOnly: readOnlyProp }: { readOnly?: boolean } = {}) {
+  const owner = useWorkbench(state => JSON.stringify([state.source, state.projectId, state.selectedId, state.switchingProject, state.readOnly, state.presentation, Boolean(readOnlyProp)]));
   // A different request gets fresh UI state. Starting its first native attempt
   // must not remount the panel or cancel work that was already authorized.
-  return <OwnedCanvasExecutionPanel key={owner} panelOwner={owner} />;
+  return <OwnedCanvasExecutionPanel key={owner} panelOwner={owner} readOnly={readOnlyProp} />;
 }
 
-function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
+function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { panelOwner: string; readOnly?: boolean }) {
   const selectedId = useWorkbench(state => state.selectedId);
   const projectId = useWorkbench(state => state.projectId);
   const nodes = useWorkbench(state => state.nodes);
   const edges = useWorkbench(state => state.edges);
-  const readOnly = useWorkbench(state => state.readOnly);
+  const storeReadOnly = useWorkbench(state => state.readOnly);
+  const presentation = useWorkbench(state => state.presentation);
+  const switchingProject = useWorkbench(state => state.switchingProject);
+  const phytoryWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
   const selectedFocus = useWorkbench(state => state.focusRequest?.id === state.selectedId ? state.focusRequest : null);
   const locatorRestore = selectedFocus?.researchLocator;
   const views = useCanvasExecutions(state => state.views);
   const recoveryError = useCanvasExecutions(state => state.recoveryError);
   const node = nodes.find(item => item.id === selectedId);
+  const capabilities = useMemo(
+    () => (node
+      ? resolveNodeActionCapabilities(node, {
+          readOnly: Boolean(readOnlyProp || storeReadOnly),
+          presentation,
+          switchingProject,
+          projectId,
+          workspaceId: phytoryWorkspaceId,
+        })
+      : null),
+    [node, readOnlyProp, storeReadOnly, presentation, switchingProject, projectId, phytoryWorkspaceId],
+  );
+  const canMutate = capabilities
+    ? (capabilities.canMutateNode && !readOnlyProp)
+    : !Boolean(readOnlyProp || storeReadOnly || presentation || switchingProject);
+  const readOnly = !canMutate;
   const draft = node?.data.questionDraft;
   const researchIdentity = useMemo(() => draft && node ? researchNodeIdentity(node, nodes, projectId) : null,
     [draft, node, nodes, projectId]);
@@ -82,7 +100,7 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
   };
   const matchesLiveAttempt = (expected = attemptId) => {
     const canvas = useWorkbench.getState();
-    return panelOwner === JSON.stringify([canvas.source, canvas.projectId, canvas.selectedId, canvas.switchingProject, canvas.readOnly])
+    return panelOwner === JSON.stringify([canvas.source, canvas.projectId, canvas.selectedId, canvas.switchingProject, canvas.readOnly, canvas.presentation, Boolean(readOnlyProp)])
       && canvas.nodes.some(item => item.id === selectedId) && currentAttempt() === expected;
   };
   const ownsAttempt = (expected = attemptId) => mounted.current && matchesLiveAttempt(expected);
@@ -131,13 +149,13 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
   </aside> : null;
   const inspection = inspectCanvasDraft(draft, { projectId, requestId: node.id, nodes, edges });
   const upstreamStale = inspection.upstreamUpdated && inspection.blockingIssues.length === 0;
-  const parentWaiting = branchParentWaiting(draft, nodes);
+  const parentWaiting = hasWaitingBranchSource(draft, nodes);
   const branchSend = supportsBranchFollowUp(draft) && (draft.sourceNodeIds.length > 0 || Boolean(draft.branchParentNodeId));
   const queuedWaiting = !execution && draft.branchSendIntent?.state === 'waiting';
   const queuedDispatching = !execution && draft.branchSendIntent?.state === 'dispatching';
   const queueRevertReason = !execution && !queuedWaiting && !queuedDispatching ? draft.queueRevertReason : undefined;
   const versionIssue = canvasDraftVersionIssue(draft);
-  if (!execution && !draft.researchGoal && draft.branchDraftText !== undefined && (draft.intent === 'root' || node.id.startsWith('thought-'))) return null;
+  if (!execution && !draft.researchGoal && draft.branchDraftText !== undefined && (draft.intent === 'root' || draft.draftOrigin === 'thought')) return null;
   const pending = canvasApprovalCard(view);
   const question = canvasQuestionCard(view);
   const lookups = draft.researchGoal ? researchLookups(view) : [];
@@ -321,8 +339,9 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
     try {
       if (prediction) {
         const canvas = useWorkbench.getState();
-        if (canvas.source !== 'project' || canvas.readOnly || canvas.switchingProject
-          || canvas.projectId !== projectId || canvas.selectedId !== node.id) throw new Error('画布或当前调查已变化，请重新选择补写来源。');
+        if (canvas.source !== 'project' || canvas.readOnly || canvas.presentation || canvas.switchingProject
+          || canvas.projectId !== projectId || canvas.selectedId !== node.id || readOnly
+          || canvas.nodes.find(item => item.id === node.id)?.data.archived) throw new Error('画布或当前调查已变化，请重新选择补写来源。');
         const current = useCanvasExecutions.getState().views[executionKey(projectId, node.id)];
         const resolved = resolveVerificationPredictionSource(prediction, current, canvas, canvas.edges);
         const originalGoal = canvas.nodes.find(item => item.id === node.id)?.data.questionDraft?.researchGoal;
@@ -351,7 +370,8 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
   };
   const prepareVerificationRetry = async () => {
     const canvas = useWorkbench.getState();
-    if (verificationReadFlight.current || canvas.readOnly || canvas.switchingProject || canvas.projectId !== projectId
+    if (verificationReadFlight.current || readOnly || canvas.readOnly || canvas.presentation || canvas.switchingProject
+      || canvas.nodes.find(item => item.id === node.id)?.data.archived || canvas.projectId !== projectId
       || canvas.selectedId !== node.id || canvas.selectedIds.length !== 1 || !ownsAttempt()) return;
     const focusNonce = canvas.focusRequest?.nonce ?? null;
     const target = verificationRecoveryReadTarget(canvas, node.id);
@@ -492,8 +512,8 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
           data-research-prepare-revision="" disabled={readOnly} onClick={() => { void revise(); }}>
           {execution.taskStatus?.status === 'active' ? '停止并准备新修订' : '准备新修订'}</button> : null}
         {question ? question.questionState === 'recorded' ? <details data-research-question-history=""><summary>历史澄清与范围提问</summary>
-          <ResearchQuestionPanel key={question.key} card={question} projectId={projectId} nodeId={node.id} />
-        </details> : <ResearchQuestionPanel key={question.key} card={question} projectId={projectId} nodeId={node.id} /> : null}
+          <ResearchQuestionPanel key={question.key} card={question} projectId={projectId} nodeId={node.id} readOnly={!canMutate} />
+        </details> : <ResearchQuestionPanel key={question.key} card={question} projectId={projectId} nodeId={node.id} readOnly={!canMutate} /> : null}
         {verificationInterrupted ? <section aria-label="中断的核验" data-verification-interrupted="">
           <CanvasResearchSurface owner={JSON.stringify([projectId, node.id, execution.attemptId])} value={{ kind: 'verificationStop' }} />
           <button ref={verificationRetryButton} type="button" className="wb-toolbar-btn" data-verification-recovery=""
@@ -536,8 +556,8 @@ function OwnedCanvasExecutionPanel({ panelOwner }: { panelOwner: string }) {
           <p>范围：此会话中的本次工具调用 · {pending.callId ?? '调用标识未提供'}</p>
           <pre>{pending.arguments ?? '参数尚未读到；当前只读'}</pre>
           {pending.answerable || pending.decision ? <div className="wb-confirm-actions">
-            <button type="button" className="wb-toolbar-btn" disabled={!pending.answerable} onClick={() => void decide('rejected')}>拒绝本次</button>
-            <button type="button" className="wb-toolbar-btn wb-toolbar-btn--primary" disabled={!pending.answerable} onClick={() => void decide('allowed-once')}>仅允许本次</button>
+            <button type="button" className="wb-toolbar-btn" disabled={!canMutate || !pending.answerable} onClick={() => void decide('rejected')}>拒绝本次</button>
+            <button type="button" className="wb-toolbar-btn wb-toolbar-btn--primary" disabled={!canMutate || !pending.answerable} onClick={() => void decide('allowed-once')}>仅允许本次</button>
           </div> : <p>当前交互不可在此回答；可显式打开宿主核对。</p>}
         </section> : null}
         {pending?.decision ? <p role={pending.state === 'failed' ? 'alert' : 'status'} data-canvas-approval-status="">

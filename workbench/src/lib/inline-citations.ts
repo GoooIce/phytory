@@ -12,7 +12,8 @@ import {
 } from './materials/safe-markdown.ts';
 import type { MaterialEntry, MaterialKind, SourceExcerptAnchor, SourceExcerptFormat } from './materials/types.ts';
 import { validateWorkspacePathDraft } from './materials/workspace-match.ts';
-import { resolveEdgeContextPassMode, type WorkbenchEdge, type WorkbenchNode } from './model.ts';
+import { buildCanvasContextTopology, type CarriedSessionAncestors } from './canvas-context-topology.ts';
+import { nodeDisplayTitle, type WorkbenchEdge, type WorkbenchNode } from './model.ts';
 import type {
   ShortCodeEntry,
   ShortCodeStructuralBounds,
@@ -149,7 +150,8 @@ export function buildShortCodeIndex(input: BuildShortCodeIndexInput): BuildShort
       || Array.isArray(liveNode?.data.entries);
     const bounds = extractNodeBounds(liveNode, fileRef);
     const fileVersion = fileRef?.version ?? fallbackVersion ?? (typeof liveNode?.data.fileVersion === 'string' && liveNode.data.fileVersion.trim() ? liveNode.data.fileVersion.trim() : undefined);
-    const label = cleanShortLabel(mat?.name || fallbackTitle || workspacePath || nodeId);
+    const alias = nodeDisplayTitle(liveNode?.data);
+    const label = cleanShortLabel(alias || mat?.name || fallbackTitle || workspacePath || nodeId);
     const sourceKind = inferSourceFormat(fileRef?.materialKind ?? preview?.kind, label || workspacePath);
     const entryId = liveNode?.data.reader?.entryId || undefined;
 
@@ -193,11 +195,12 @@ export function buildShortCodeIndex(input: BuildShortCodeIndexInput): BuildShort
       : undefined;
     const anchorSummary = normalized ? formatSourceExcerptAnchorLabel(normalized) : '';
     const originNode = normalized?.sourceNodeId ? liveById.get(normalized.sourceNodeId) : undefined;
+    const alias = nodeDisplayTitle(liveNode?.data);
     const labelParts = [
       normalized?.filename || originNode?.data.question.split('\n')[0]?.trim() || '',
       anchorSummary,
     ].filter(Boolean);
-    const label = cleanShortLabel(labelParts.join(' · ') || mat?.text || fallbackTitle || nodeId);
+    const label = cleanShortLabel(alias || labelParts.join(' · ') || mat?.text || fallbackTitle || nodeId);
     const persistedPath = normalizeReceiptWorkspacePath(mat?.persistedPath ?? normalized?.persistedPath);
     const originPath = normalizeReceiptWorkspacePath(originNode?.data.workspacePath);
     const workspacePath = persistedPath ?? originPath;
@@ -455,10 +458,7 @@ export interface InlineCitationContext {
   isStreaming?: boolean;
 }
 
-export interface CarriedSessionAncestors {
-  receipts: TurnToolReadReceipt[];
-  provenances: TurnProvenanceSnapshot[];
-}
+export type { CarriedSessionAncestors };
 
 /**
  * Walk uninterrupted `session-carry` ancestors nearest-first from `nodeId`, strictly stopping
@@ -470,54 +470,9 @@ export function collectCarriedSessionAncestors(
   nodes: readonly WorkbenchNode[],
   edges: readonly WorkbenchEdge[],
 ): CarriedSessionAncestors {
-  const receipts: TurnToolReadReceipt[] = [];
-  const provenances: TurnProvenanceSnapshot[] = [];
-  if (!nodeId) return { receipts, provenances };
-
-  const byId = new Map(nodes.map(node => [node.id, node]));
-  const visited = new Set<string>([nodeId]);
-  const queue: string[] = [nodeId];
-
-  while (queue.length > 0) {
-    const currentId = queue.shift()!;
-    const incomingContextEdges = edges.filter(
-      edge => edge.target === currentId && resolveEdgeContextPassMode(edge, nodes, edges) !== null,
-    );
-
-    const nextParentIds: string[] = [];
-    if (incomingContextEdges.length > 0) {
-      for (const edge of incomingContextEdges) {
-        if (resolveEdgeContextPassMode(edge, nodes, edges) === 'session-carry') {
-          nextParentIds.push(edge.source);
-        }
-      }
-    } else {
-      const currentNode = byId.get(currentId);
-      const prov = currentNode?.data.turnProvenance;
-      if (
-        prov?.carryParentNodeId
-        && (prov.strategyKind === 'continue' || prov.strategyKind === 'fork')
-      ) {
-        nextParentIds.push(prov.carryParentNodeId);
-      }
-    }
-
-    for (const parentId of nextParentIds) {
-      if (!parentId || visited.has(parentId)) continue;
-      visited.add(parentId);
-      const parentNode = byId.get(parentId);
-      if (!parentNode) continue;
-      if (parentNode.data.toolReadReceipt) {
-        receipts.push(parentNode.data.toolReadReceipt);
-      }
-      if (parentNode.data.turnProvenance) {
-        provenances.push(parentNode.data.turnProvenance);
-      }
-      queue.push(parentId);
-    }
-  }
-
-  return { receipts, provenances };
+  if (!nodeId) return { receipts: [], provenances: [] };
+  const carried = buildCanvasContextTopology(nodes, edges).getCarriedSessionAncestors(nodeId);
+  return { receipts: carried.receipts, provenances: carried.provenances };
 }
 
 export type InlineCitationSegment =

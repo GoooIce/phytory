@@ -14,11 +14,11 @@ import {
 import { readWorkspaceConvention } from '../lib/workspace-conventions.ts';
 import { useWorkbench } from '../store.ts';
 import { WorkspaceConventionDialog } from './WorkspaceConventionDialog.tsx';
-import '../lib/host-bridge.ts';
+import { defaultMaterialsHost } from '../lib/host-bridge.ts';
 
 function readInitialWorkspaces(): HostWorkspaceSummary[] {
   if (typeof window === 'undefined') return [];
-  const state = readHostWorkspacesState(window.__dshThoughtDagHost?.researchMaterials);
+  const state = readHostWorkspacesState(defaultMaterialsHost);
   return state?.items ?? [];
 }
 
@@ -34,6 +34,8 @@ export function WorkspaceBindingChip() {
   const projectId = useWorkbench((state) => state.projectId);
   const source = useWorkbench((state) => state.source);
   const readOnly = useWorkbench((state) => state.readOnly);
+  const presentation = useWorkbench((state) => state.presentation);
+  const switchingProject = useWorkbench((state) => state.switchingProject);
   const locale = useWorkbench((state) => state.locale);
 
   const [open, setOpen] = useState(false);
@@ -48,12 +50,12 @@ export function WorkspaceBindingChip() {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
 
-  const editableProjectId = source === 'project' && !readOnly ? projectId : null;
+  const editableProjectId = source === 'project' && !readOnly && !presentation && !switchingProject ? projectId : null;
 
   const refreshWorkspaces = useCallback(() => {
     if (typeof window === 'undefined') return;
     try {
-      const state = readHostWorkspacesState(window.__dshThoughtDagHost?.researchMaterials);
+      const state = readHostWorkspacesState(defaultMaterialsHost);
       if (state) {
         setWorkspaces(state.items);
         setError('');
@@ -73,7 +75,7 @@ export function WorkspaceBindingChip() {
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
     refreshWorkspaces();
-    const unsubscribeHost = window.__dshThoughtDagHost?.researchMaterials?.subscribeWorkspaces?.(() => {
+    const unsubscribeHost = defaultMaterialsHost.subscribeWorkspaces(() => {
       refreshWorkspaces();
       setBindingTick((tick) => tick + 1);
     });

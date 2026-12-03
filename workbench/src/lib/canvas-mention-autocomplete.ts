@@ -1,5 +1,6 @@
 import { useWorkbench } from '../store.ts';
-import type { WorkspaceTreeEntry } from './host-bridge.ts';
+import { defaultMaterialsHost, type WorkspaceTreeEntry } from './host-bridge.ts';
+import type { MaterialsHost } from './materials/host.ts';
 import { formatDshFileMention } from './materials/mention.ts';
 import { formatByteSize, validateWorkspacePathDraft } from './materials/workspace-match.ts';
 import { mountWorkspaceReferences } from './materials/workspace-reference.ts';
@@ -322,11 +323,24 @@ export async function pinWorkspaceMentionToCanvas(
   workspaceId: string,
   target: { path: string; kind: 'file' | 'directory'; size?: number; name?: string },
   anchorPosition?: { x: number; y: number },
+  options?: { host?: MaterialsHost },
 ): Promise<PinWorkspaceMentionResult> {
   if (!projectId || !workspaceId || !target.path.trim()) {
     return { status: 'failed' };
   }
   const state = useWorkbench.getState();
+  if (
+    !state.ready
+    || state.source !== 'project'
+    || !state.projectId
+    || state.projectId !== projectId
+    || state.readOnly
+    || state.presentation
+    || state.switchingProject
+    || state.projectRecovery !== null
+  ) {
+    return { status: 'failed' };
+  }
   const existing = findMountedWorkspacePathNode(state.nodes, target.path);
   if (existing) {
     state.focusNode(existing.id);
@@ -344,6 +358,7 @@ export async function pinWorkspaceMentionToCanvas(
       ...(target.name ? { name: target.name } : {}),
     }],
     origin,
+    { host: options?.host ?? defaultMaterialsHost },
   );
   if (!mounted.firstId) {
     return { status: 'failed' };
