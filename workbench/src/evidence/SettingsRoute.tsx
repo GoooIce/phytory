@@ -7,11 +7,14 @@ import { useWorkbench } from '../store.ts';
 import { PROJECT_KEY_PREFIX, nodeLabel } from '../lib/model.ts';
 import {
   defaultMaterialsHost,
+  getHostModelConnectionSummary,
   hostVersion,
   listModels,
   listSessions,
+  openHostModelConnection,
   type HostModel,
   type HostModelCatalog,
+  type HostModelConnectionSummary,
   type HostModelDefault,
 } from '../lib/host-bridge.ts';
 import { getAvailableDshModelCatalog } from '../lib/dsh-canvas-session.ts';
@@ -896,6 +899,7 @@ export function SettingsRoute() {
   const [capabilities, setCapabilities] = useState<Record<string, unknown> | null>(null);
   const [modelError, setModelError] = useState<string | null>(null);
   const [modelsLoading, setModelsLoading] = useState(true);
+  const [connectionSummary, setConnectionSummary] = useState<HostModelConnectionSummary | null>(() => getHostModelConnectionSummary());
   const [version, setVersion] = useState<{ version: string | null; latest: string | null } | null>(null);
   const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null);
   const [sessionCount, setSessionCount] = useState<number | null>(null);
@@ -983,6 +987,14 @@ export function SettingsRoute() {
     clearLegacySecretStorage();
     loadModels();
     loadDiagnostics();
+    setConnectionSummary(getHostModelConnectionSummary());
+    const onModelConnectionChanged = () => {
+      setConnectionSummary(getHostModelConnectionSummary());
+      loadModels();
+    };
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('phytory-model-connection-changed', onModelConnectionChanged);
+    }
     if (typeof fetch === 'function') {
       void fetch(ROLE_LIB_STATE_API, { credentials: 'same-origin', cache: 'no-store' })
         .then(async (res) => {
@@ -1008,6 +1020,11 @@ export function SettingsRoute() {
         })
         .catch(() => {});
     }
+    return () => {
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('phytory-model-connection-changed', onModelConnectionChanged);
+      }
+    };
   }, [loadModels, loadDiagnostics]);
 
   const selectedModel = toCanvasModelId(agentModel);
@@ -1275,18 +1292,42 @@ ${rows}
         </section>
 
         <section className="wb-settings-card" data-settings-section="keys">
-          <h2>本机凭证保险库（只读状态）</h2>
+          <div className="wb-settings-card-head">
+            <h2>本机凭证保险库与模型接入</h2>
+            {typeof window !== 'undefined' && typeof window.__dshThoughtDagHost?.openModelConnection === 'function' ? (
+              <button
+                type="button"
+                className="wb-toolbar-btn wb-toolbar-btn--primary"
+                data-settings-open-model-connection=""
+                onClick={() => { openHostModelConnection({ tab: 'magpie' }); }}
+              >
+                管理模型接入
+              </button>
+            ) : null}
+          </div>
           <p className="wb-settings-note">
-            所有模型 API Key 与访问凭据仅保存在宿主受保护的本机凭证保险库（OS Keychain / DPAPI），绝不写入浏览器 localStorage 或暴露给渲染进程内存。
+            所有模型密钥与账号授权令牌均经宿主只写通道保存在本机凭证保险库（OS Keychain / DPAPI），绝不写入浏览器 localStorage，也不向渲染进程回读明文。
           </p>
           <dl className="wb-settings-kv" data-credential-vault-status="">
             <dt>存储位置</dt><dd>宿主本机凭证保险库（OS 加密）</dd>
-            <dt>浏览器存储</dt><dd>零明文密钥（已自动清理历史残留）</dd>
+            <dt>浏览器存储</dt><dd>零明文密钥（只写通道，已自动清理历史残留）</dd>
+            <dt>Magpie 网关</dt>
+            <dd data-credential-magpie-status="">
+              {connectionSummary?.magpie.connected
+                ? `${connectionSummary.magpie.baseURL}（${connectionSummary.magpie.modelCount} 个模型）`
+                : '未接入'}
+            </dd>
+            <dt>DeepSeek 账号</dt>
+            <dd data-credential-deepseek-status="">
+              {connectionSummary?.deepseek.signedIn
+                ? (connectionSummary.deepseek.label ? `已登录 · ${connectionSummary.deepseek.label}` : '已登录')
+                : '未登录'}
+            </dd>
             <dt>已注册模型</dt><dd>{totalModelCount > 0 ? `${totalModelCount} 个模型可用` : 'not_recorded'}</dd>
           </dl>
           <p className="wb-settings-note" data-search-exemption="">
             SearchToggles 豁免：原生对话运行本地 Agent 工具循环，web/scholar 搜索由引擎工具决定；
-            不提供渲染进程直连 API Key 表单（ADR 0039）。
+            模型网关与账号凭据统一经宿主只写接口托管（ADR-0014），人工向导工作区 .env 密钥边界继续遵循 ADR-0005。
           </p>
         </section>
 

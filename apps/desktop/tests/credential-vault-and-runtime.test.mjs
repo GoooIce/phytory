@@ -218,7 +218,7 @@ test('python-runtime strips secrets, caps BLAS, and tracks tasks', async () => {
   }
 });
 
-test('runtime overlay disables telemetry/sidebar/credentials-local and mounts thoughtdag', async () => {
+test('runtime overlay disables telemetry/sidebar/credentials-local, keeps deepseek-account enabled (ADR-0014), and mounts thoughtdag', async () => {
   const root = await mkdtemp(join(tmpdir(), 'phytory-overlay-'));
   try {
     const out = await generateDesktopRuntimeConfig({
@@ -234,12 +234,52 @@ test('runtime overlay disables telemetry/sidebar/credentials-local and mounts th
       'ui-sidebar',
       'desktop-product-telemetry',
       'product-analytics',
-      'deepseek-account',
       'credentials',
       'hmr',
     ]) {
       assert.ok(disabledIds.includes(id), `Expected ${id} to be disabled`);
     }
+    for (const id of ['deepseek-account', 'llm-deepseek-account', 'account-controller']) {
+      assert.ok(!disabledIds.includes(id), `Expected ${id} to remain enabled per ADR-0014`);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('CredentialVault persists deepseek-account-platform grant/device records and MAGPIE_API_KEY cleanly', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'phytory-vault-account-'));
+  try {
+    const secretsFile = join(root, 'secrets.enc');
+    const vault = new CredentialVault({
+      filePath: secretsFile,
+      cryptoAdapter: makeAesCryptoAdapter({ available: true }),
+    });
+    await vault.set('MAGPIE_API_KEY', 'sk-magpie-secret');
+    await vault.writeRecord('deepseek-account-platform/device', {
+      kind: 'grant',
+      payload: { id: 'dev-uuid-1' },
+    });
+    await vault.writeRecord('deepseek-account-platform/default', {
+      kind: 'grant',
+      payload: { token: 'ds-grant-secret', issuer: 'https://platform.deepseek.com' },
+    });
+    const reloaded = new CredentialVault({
+      filePath: secretsFile,
+      cryptoAdapter: makeAesCryptoAdapter({ available: true }),
+    });
+    assert.equal((await reloaded.resolve('MAGPIE_API_KEY'))?.value, 'sk-magpie-secret');
+    assert.deepEqual(await reloaded.readRecord('deepseek-account-platform/device'), {
+      kind: 'grant',
+      payload: { id: 'dev-uuid-1' },
+    });
+    assert.deepEqual(await reloaded.describeRecord('deepseek-account-platform/default'), {
+      configured: true,
+      kind: 'grant',
+      writable: true,
+    });
+    await reloaded.unset('MAGPIE_API_KEY');
+    assert.equal(await reloaded.resolve('MAGPIE_API_KEY'), undefined);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

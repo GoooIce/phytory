@@ -317,6 +317,39 @@ interface ThoughtDagHost {
   currentSession?: () => { id: string; title: string | null; cwd: string | null } | null;
   /** Optional draft hand-off; hosts without it degrade to a copied prompt. */
   startDraft?: (options: { preset: string; prompt: string }) => boolean | Promise<boolean>;
+  /** Open the unified host Model Connection modal (ADR-0014). */
+  openModelConnection?: (options?: { tab?: 'magpie' | 'deepseek' }) => boolean;
+  /** Read non-secret host Model Connection summary (ADR-0014). */
+  getModelConnectionSummary?: () => HostModelConnectionSummary;
+}
+
+export interface HostModelConnectionSummary {
+  loaded: boolean;
+  hasAnyAvailableModel: boolean;
+  magpie: {
+    connected: boolean;
+    baseURL: string;
+    api: string;
+    modelCount: number;
+    keyConfigured: boolean;
+  };
+  deepseek: {
+    available: boolean;
+    signedIn: boolean;
+    label: string | null;
+  };
+}
+
+export function openHostModelConnection(options?: { tab?: 'magpie' | 'deepseek' }): boolean {
+  if (typeof window === 'undefined') return false;
+  const open = window.__dshThoughtDagHost?.openModelConnection;
+  return typeof open === 'function' ? Boolean(open(options)) : false;
+}
+
+export function getHostModelConnectionSummary(): HostModelConnectionSummary | null {
+  if (typeof window === 'undefined') return null;
+  const read = window.__dshThoughtDagHost?.getModelConnectionSummary;
+  return typeof read === 'function' ? read() : null;
 }
 
 declare global {

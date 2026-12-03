@@ -654,7 +654,8 @@ function createTestReact() {
     inst.pendingEffects.push({ idx, fn, deps })
   }
 
-  const React = { createElement, Fragment, useState, useRef, useEffect }
+  const useCallback = (fn) => fn
+  const React = { createElement, Fragment, useState, useRef, useEffect, useCallback }
 
   const mount = (renderRoot) => {
     const instances = new Map()
@@ -2266,4 +2267,413 @@ test('getModelCatalog forwards reasoning metadata and submit passes reasoningEff
   assert.equal(selectCalls.length, countBefore)
 
   observer.release()
+})
+
+test('ADR-0014 Model Connection: Layout A launcher, Magpie discovery/fallback/tuning preservation, disconnect, Desktop loopback OAuth, and onboarding', async t => {
+  const flush = async (rounds = 4) => {
+    for (let i = 0; i < rounds; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  }
+  const collect = (node, pred, out = []) => {
+    if (!node || typeof node !== 'object') return out
+    if (Array.isArray(node)) {
+      for (const child of node) collect(child, pred, out)
+      return out
+    }
+    if (pred(node)) out.push(node)
+    if (node.children) collect(node.children, pred, out)
+    if (node.props?.children) collect(node.props.children, pred, out)
+    return out
+  }
+  const textOf = (node) => {
+    if (node === null || node === undefined || typeof node === 'boolean') return ''
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (Array.isArray(node)) return node.map(textOf).join('')
+    if (typeof node === 'object') return textOf(node.children) + textOf(node.props?.children)
+    return ''
+  }
+
+  function setupModelConnectionHarness(options = {}) {
+    const { React, mount } = createTestReact()
+    const cleanups = []
+    const registeredSlots = []
+    const localStorageWrites = []
+    const windowOpenCalls = []
+    const mutatedSettings = []
+    const credentialSets = []
+    const credentialUnsets = []
+    const discoverRequests = []
+    const accountCalls = []
+    let defaultInitCalls = 0
+    let settingsRevision = 1
+    let defaultRevision = 1
+    const providers = structuredClone(options.initialProviders ?? {})
+    const creds = new Map(Object.entries(options.initialCredentials ?? {}))
+    let discoverImpl = options.discoverImpl ?? (async (_ns, req) => ({
+      ok: true,
+      value: [
+        { id: 'group/never-stuck', name: 'Never Stuck', contextWindow: 262144, maxTokens: 65536, inputModalities: ['text', 'image'] },
+        { id: 'auto/glm-5.3', name: 'GLM 5.3' },
+      ],
+    }))
+    let accountView = structuredClone(options.initialAccountView ?? {
+      status: 'signed-out',
+      links: { usageUrl: 'https://platform.deepseek.com', topUpUrl: 'https://platform.deepseek.com/top_up' },
+      attempt: null,
+    })
+    let catalogGroups = structuredClone(options.initialCatalogGroups ?? [])
+
+    const remoteSettings = {
+      async describe() {
+        return {
+          ok: true,
+          value: {
+            writable: true,
+            hasDocument: true,
+            namespaces: [
+              { ns: 'llm-pi-ai', value: { providers: structuredClone(providers) }, revision: settingsRevision },
+              { ns: 'agent-default-model', value: { provider: 'deepseek-official', model: 'deepseek-flash' }, revision: defaultRevision },
+            ],
+          },
+        }
+      },
+      async mutate(ns, ops, expectedRevision) {
+        mutatedSettings.push({ ns, ops: structuredClone(ops), expectedRevision })
+        if (ns === 'llm-pi-ai') {
+          settingsRevision += 1
+          for (const op of ops) {
+            if (op.op === 'set' && op.path[0] === 'providers' && op.path[1]) {
+              providers[op.path[1]] = structuredClone(op.value)
+              catalogGroups = [{ id: op.path[1], name: op.value.displayName || op.path[1], models: op.value.models }]
+            } else if (op.op === 'unset' && op.path[0] === 'providers' && op.path[1]) {
+              delete providers[op.path[1]]
+              catalogGroups = catalogGroups.filter(g => g.id !== op.path[1])
+            }
+          }
+          return { ok: true, value: { ns, revision: settingsRevision } }
+        }
+        if (ns === 'agent-default-model') {
+          defaultRevision += 1
+          return { ok: true, value: { ns, revision: defaultRevision } }
+        }
+        return { ok: true, value: { ns, revision: 1 } }
+      },
+    }
+    const remoteCredentials = {
+      async describe(refs) {
+        const out = {}
+        for (const ref of refs) {
+          out[ref] = { configured: creds.has(ref), writable: true }
+        }
+        return { ok: true, value: out }
+      },
+      async set(ref, value) {
+        credentialSets.push({ ref, value })
+        creds.set(ref, value)
+        return { ok: true }
+      },
+      async unset(ref) {
+        credentialUnsets.push(ref)
+        creds.delete(ref)
+        return { ok: true }
+      },
+    }
+    const remoteLlm = {
+      async discoverModels(ns, req) {
+        discoverRequests.push({ ns, req: structuredClone(req) })
+        return discoverImpl(ns, req)
+      },
+    }
+    const remoteAccount = {
+      async getState() {
+        return { ok: true, value: structuredClone(accountView) }
+      },
+      async getProfile() {
+        return { ok: true, value: { status: 'ready', value: { id: 'u1', name: 'Dr. Lin', contact: '138****0000' } } }
+      },
+      async startSignIn(clientMeta, callbackOrigin, loginSource) {
+        accountCalls.push({ op: 'startSignIn', clientMeta, callbackOrigin, loginSource })
+        accountView = {
+          ...accountView,
+          attempt: {
+            id: 'att-1',
+            phase: 'waiting-browser',
+            authorizeUrl: 'https://platform.deepseek.com/dsh/authorize?state=abc',
+          },
+        }
+        return { ok: true, value: structuredClone(accountView) }
+      },
+      async cancelSignIn(id) {
+        accountCalls.push({ op: 'cancelSignIn', id })
+        accountView = { ...accountView, attempt: { id, phase: 'cancelled' } }
+        return { ok: true, value: structuredClone(accountView) }
+      },
+      async hasRunningAccountTasks() {
+        return { ok: true, value: false }
+      },
+      async signOut() {
+        accountCalls.push({ op: 'signOut' })
+        accountView = { ...accountView, status: 'signed-out', attempt: null }
+        return { ok: true, value: structuredClone(accountView) }
+      },
+    }
+    const remoteSession = {
+      async modelCatalog() {
+        return { ok: true, value: { groups: structuredClone(catalogGroups), default: null } }
+      },
+      async initializeDefaultModel() {
+        defaultInitCalls += 1
+        return { ok: true }
+      },
+    }
+
+    const ctx = {
+      sessions: { list: { getSnapshot: () => ({ byId: {} }) } },
+      uiSession: { sessionStatus: { getSnapshot: () => new Map(), subscribe: () => () => {} } },
+      slots: {
+        inject(name, factory) {
+          if (name === 'settings.launcher' || name === 'settings.onboarding') {
+            cleanups.push(factory())
+          }
+        },
+        register(opts, component) {
+          registeredSlots.push({ options: opts, component })
+          return () => {}
+        },
+      },
+      layout: {},
+      locale: {
+        getSnapshot: () => ({ active: 'zh-CN' }),
+        register: () => () => {},
+        bind: () => key => key,
+      },
+      theme: { getTheme: () => ({ active: { colorScheme: 'light' } }) },
+      remote: {
+        session: remoteSession,
+        settings: remoteSettings,
+        credentials: remoteCredentials,
+        llm: remoteLlm,
+        account: remoteAccount,
+        $on: () => () => {},
+      },
+      effect(fn) { cleanups.push(fn()) },
+    }
+
+    let plugin
+    const sandboxWindow = {
+      __ModuleLoader__: { load(spec) { plugin = spec.factory(() => React) } },
+      setTimeout() {},
+      open(url, target, features) {
+        windowOpenCalls.push({ url, target, features })
+        return null
+      },
+      dispatchEvent() {},
+    }
+    const sandboxGlobals = {
+      window: sandboxWindow,
+      phytoryDesktop: options.desktop ? {} : undefined,
+      __DSH_TRANSPORT__: options.streamBaseUrl ? { streamBaseUrl: options.streamBaseUrl } : undefined,
+      console: { warn() {}, info() {}, error() {} },
+      performance: { now: () => 0 },
+      localStorage: {
+        getItem: () => null,
+        setItem: (k, v) => { localStorageWrites.push({ k, v }) },
+      },
+      location: options.location ?? { protocol: 'http:', origin: 'http://127.0.0.1:3080', search: '?tdPanel=off' },
+      URLSearchParams,
+      URL,
+      CustomEvent: class CustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail } },
+      document: {
+        head: { querySelector: () => ({ textContent: '' }), querySelectorAll: () => [], append() {} },
+        createElement: () => ({ setAttribute() {}, textContent: '' }),
+        addEventListener() {},
+        removeEventListener() {},
+      },
+      async fetch() { return { ok: true, status: 200, async json() { return { extensions: [] } } } },
+    }
+    sandboxGlobals.globalThis = sandboxGlobals
+    new Script(source, { filename: 'workbench/dsh/client.js', importModuleDynamically: () => new Promise(() => {}) })
+      .runInNewContext(sandboxGlobals)
+    plugin.apply(ctx)
+    t.after(() => { for (const cleanup of cleanups.reverse()) cleanup?.() })
+
+    return {
+      React, mount, registeredSlots, sandboxWindow,
+      providers, creds, localStorageWrites, windowOpenCalls,
+      mutatedSettings, credentialSets, credentialUnsets, discoverRequests, accountCalls,
+      getDefaultInitCalls: () => defaultInitCalls,
+      setDiscoverImpl(fn) { discoverImpl = fn },
+    }
+  }
+
+  // Scenario 1: Fresh unconfigured Desktop instance -> Magpie connect + auto-default + write-only key + Desktop loopback OAuth
+  const h1 = setupModelConnectionHarness({
+    desktop: true,
+    streamBaseUrl: 'http://127.0.0.1:45678',
+    location: { protocol: 'phytory-app:', origin: 'phytory-app://app', search: '?tdPanel=off' },
+  })
+  const launcherSlot = h1.registeredSlots.find(s => s.options?.name === 'settings.launcher')
+  const onboardingSlot = h1.registeredSlots.find(s => s.options?.name === 'settings.onboarding' && s.options?.id === 'deepseek-official')
+  assert.ok(launcherSlot && launcherSlot.options.priority === -100, 'must shadow settings.launcher at priority -100')
+  assert.ok(onboardingSlot && onboardingSlot.options.priority === -100, 'must shadow settings.onboarding deepseek-official at priority -100')
+
+  const openSettingsCalls = []
+  const view = h1.mount(() => h1.React.createElement(launcherSlot.component, {
+    wide: true,
+    openSettings: () => openSettingsCalls.push(true),
+    t: k => k,
+  }))
+  await flush()
+
+  // Unconfigured bottom-left trigger opens modal directly on Magpie tab
+  const unconfiguredBtn = collect(view.tree(), n => n.props?.['data-phytory-mc-trigger'] === 'unconfigured')[0]
+  assert.ok(unconfiguredBtn, 'unconfigured state must render direct connect trigger')
+  unconfiguredBtn.props.onClick()
+  await flush()
+
+  const dialog = collect(view.tree(), n => 'data-phytory-model-connection-dialog' in (n.props ?? {}))[0]
+  assert.ok(dialog, 'clicking bottom-left trigger must open Layout A dialog directly')
+  assert.equal(dialog.props['data-phytory-mc-tab'], 'magpie')
+
+  // Fill Magpie URL + API key and submit
+  const urlInput = collect(view.tree(), n => 'data-phytory-mc-url' in (n.props ?? {}))[0]
+  const keyInput = collect(view.tree(), n => 'data-phytory-mc-key' in (n.props ?? {}))[0]
+  urlInput.props.onChange({ target: { value: 'http://127.0.0.1:3425/v1' } })
+  keyInput.props.onChange({ target: { value: 'sk-magpie-live-test' } })
+  await flush()
+
+  const form = collect(view.tree(), n => n.tag === 'form')[0]
+  await form.props.onSubmit({ preventDefault() {} })
+  await flush(12)
+
+  assert.equal(h1.discoverRequests.length, 1)
+  assert.equal(h1.discoverRequests[0].ns, 'llm-pi-ai')
+  assert.equal(h1.discoverRequests[0].req.baseURL, 'http://127.0.0.1:3425/v1')
+  assert.equal(h1.discoverRequests[0].req.api, 'openai-completions')
+  assert.equal(h1.credentialSets.length, 1)
+  assert.deepEqual(h1.credentialSets[0], { ref: 'MAGPIE_API_KEY', value: 'sk-magpie-live-test' })
+  assert.equal(h1.localStorageWrites.length, 0, 'API key must never touch localStorage')
+  assert.equal(h1.providers.magpie.apiKeyEnv, 'MAGPIE_API_KEY')
+  assert.equal(h1.providers.magpie.models.length, 2)
+
+  // First connect with zero previous models auto-sets agent-default-model
+  const defaultMutation = h1.mutatedSettings.find(m => m.ns === 'agent-default-model')
+  assert.ok(defaultMutation, 'first Magpie connect must set agent-default-model when host had zero models')
+  assert.deepEqual(defaultMutation.ops[0], { op: 'set', path: ['provider'], value: 'magpie' })
+  assert.deepEqual(defaultMutation.ops[1], { op: 'set', path: ['model'], value: 'group/never-stuck' })
+
+  // Bottom-left now shows connected status & menu without upstream contactUs
+  const connectedBtn = collect(view.tree(), n => n.props?.['data-phytory-mc-trigger'] === 'connected')[0]
+  assert.ok(connectedBtn, 'connected state must show connected status trigger')
+  connectedBtn.props.onClick()
+  await flush()
+  const menu = collect(view.tree(), n => 'data-phytory-mc-menu' in (n.props ?? {}))[0]
+  assert.ok(menu, 'connected click opens compact upward menu')
+  assert.equal(/contactUs|联系我们/i.test(textOf(menu)), false, 'must remove upstream contactUs entry')
+
+  // Open DeepSeek tab from connected menu and verify Desktop loopback callbackOrigin
+  const dsMenuItem = collect(view.tree(), n => 'data-phytory-mc-menu-deepseek' in (n.props ?? {}))[0]
+  dsMenuItem.props.onClick()
+  await flush()
+  const dsStartBtn = collect(view.tree(), n => 'data-phytory-mc-ds-start' in (n.props ?? {}))[0]
+  assert.ok(dsStartBtn, 'DeepSeek tab must expose browser sign-in button')
+  dsStartBtn.props.onClick()
+  await flush(10)
+
+  assert.equal(h1.accountCalls[0].op, 'startSignIn')
+  assert.equal(h1.accountCalls[0].callbackOrigin, 'http://127.0.0.1:45678', 'Desktop OAuth must use loopback streamBaseUrl origin, not phytory-app://app')
+  assert.equal(h1.accountCalls[0].loginSource, 'web')
+  assert.equal(h1.windowOpenCalls.length, 1)
+  assert.ok(h1.windowOpenCalls[0].url.startsWith('https://platform.deepseek.com/dsh/authorize'))
+  assert.ok(h1.windowOpenCalls[0].url.includes('theme=light'))
+
+  // Closing while waiting cancels the pending host attempt
+  const closeBtn = collect(view.tree(), n => 'data-phytory-mc-close' in (n.props ?? {}))[0]
+  closeBtn.props.onClick()
+  await flush()
+  assert.equal(h1.accountCalls.at(-1).op, 'cancelSignIn')
+  assert.equal(h1.accountCalls.at(-1).id, 'att-1')
+
+  // Scenario 2: Discovery failure auto-expands Advanced options + manual model ID fallback saves cleanly
+  const h2 = setupModelConnectionHarness({
+    discoverImpl: async () => ({ ok: false, error: { message: '401 Unauthorized' } }),
+  })
+  const launcher2 = h2.registeredSlots.find(s => s.options?.name === 'settings.launcher')
+  const view2 = h2.mount(() => h2.React.createElement(launcher2.component, { wide: true, t: k => k }))
+  await flush()
+  h2.sandboxWindow.__dshThoughtDagHost.openModelConnection({ tab: 'magpie' })
+  await flush()
+  collect(view2.tree(), n => 'data-phytory-mc-url' in (n.props ?? {}))[0].props.onChange({ target: { value: 'https://relay.example.com/v1' } })
+  collect(view2.tree(), n => 'data-phytory-mc-key' in (n.props ?? {}))[0].props.onChange({ target: { value: 'sk-manual-key' } })
+  await flush()
+  await collect(view2.tree(), n => n.tag === 'form')[0].props.onSubmit({ preventDefault() {} })
+  await flush(10)
+
+  assert.ok(collect(view2.tree(), n => 'data-phytory-mc-error' in (n.props ?? {}))[0], 'discovery failure must show inline error')
+  assert.ok(collect(view2.tree(), n => 'data-phytory-mc-adv-body' in (n.props ?? {}))[0], 'discovery failure must auto-expand Advanced options')
+  collect(view2.tree(), n => 'data-phytory-mc-manual-models' in (n.props ?? {}))[0].props.onChange({ target: { value: 'custom/model-a, custom/model-b' } })
+  await flush()
+  await collect(view2.tree(), n => n.tag === 'form')[0].props.onSubmit({ preventDefault() {} })
+  await flush(10)
+  assert.deepEqual(h2.providers.magpie.models.map(m => m.id), ['custom/model-a', 'custom/model-b'])
+
+  // Scenario 3: Updating existing Web-style Magpie preserves MAGPIE_GATEWAY_KEY, per-model reasoningEfforts, and sibling shared key on disconnect
+  const h3 = setupModelConnectionHarness({
+    initialProviders: {
+      magpie: {
+        displayName: 'Magpie',
+        apiKeyEnv: 'MAGPIE_GATEWAY_KEY',
+        api: 'openai-completions',
+        baseURL: 'http://127.0.0.1:3425/v1',
+        streamIdleTimeoutMs: 600000,
+        models: [
+          { id: 'group/never-stuck', name: '永不卡住', reasoningEfforts: { high: 'high', xhigh: 'xhigh' } },
+        ],
+      },
+      'magpie-responses': {
+        displayName: 'Magpie · Responses',
+        apiKeyEnv: 'MAGPIE_GATEWAY_KEY',
+        api: 'openai-responses',
+        baseURL: 'http://127.0.0.1:3425/v1',
+        models: [{ id: 'auto/gpt-6-luna' }],
+      },
+    },
+    initialCredentials: { MAGPIE_GATEWAY_KEY: 'existing-secret' },
+    initialCatalogGroups: [{ id: 'magpie', name: 'Magpie', models: [{ id: 'group/never-stuck' }] }],
+  })
+  const launcher3 = h3.registeredSlots.find(s => s.options?.name === 'settings.launcher')
+  const onboarding3 = h3.registeredSlots.find(s => s.options?.name === 'settings.onboarding' && s.options?.id === 'deepseek-official')
+  let onboardingCompleted = 0
+  const obView3 = h3.mount(() => h3.React.createElement(onboarding3.component, {
+    explicit: false,
+    complete: () => { onboardingCompleted += 1 },
+    t: k => k,
+  }))
+  await flush(8)
+  assert.equal(onboardingCompleted, 1, 'onboarding must auto-complete silently when models are already configured')
+  assert.equal(obView3.tree(), null)
+
+  const view3 = h3.mount(() => h3.React.createElement(launcher3.component, { wide: true, t: k => k }))
+  await flush()
+  h3.sandboxWindow.__dshThoughtDagHost.openModelConnection({ tab: 'magpie' })
+  await flush()
+  // Leave key blank -> reuses stored MAGPIE_GATEWAY_KEY and preserves per-model reasoningEfforts
+  await collect(view3.tree(), n => n.tag === 'form')[0].props.onSubmit({ preventDefault() {} })
+  await flush(10)
+  assert.equal(h3.credentialSets.length, 0, 'blank key on edit must not overwrite stored credential')
+  assert.equal(h3.providers.magpie.apiKeyEnv, 'MAGPIE_GATEWAY_KEY')
+  assert.equal(h3.providers.magpie.streamIdleTimeoutMs, 600000)
+  assert.deepEqual(h3.providers.magpie.models[0].reasoningEfforts, { high: 'high', xhigh: 'xhigh' })
+  assert.equal(h3.providers.magpie.models[1].id, 'auto/glm-5.3')
+
+  // Disconnect Magpie -> removes providers.magpie but keeps MAGPIE_GATEWAY_KEY shared by magpie-responses
+  h3.sandboxWindow.__dshThoughtDagHost.openModelConnection({ tab: 'magpie' })
+  await flush()
+  collect(view3.tree(), n => 'data-phytory-mc-disconnect' in (n.props ?? {}))[0].props.onClick()
+  await flush()
+  await collect(view3.tree(), n => 'data-phytory-mc-disconnect-proceed' in (n.props ?? {}))[0].props.onClick()
+  await flush(10)
+  assert.equal(h3.providers.magpie, undefined)
+  assert.equal(h3.credentialUnsets.length, 0, 'must not unset MAGPIE_GATEWAY_KEY while sibling magpie-responses still uses it')
 })
