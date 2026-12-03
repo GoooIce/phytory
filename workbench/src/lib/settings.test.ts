@@ -6,6 +6,11 @@ import {
   AGENT_REASONING_EFFORT_KEY,
   AUTO_TITLE_ENABLED_KEY,
   AUTO_TITLE_MODEL_KEY,
+  CARD_VIEW_CUSTOM_ENDPOINT_KEY,
+  CARD_VIEW_DECISION_MODEL_KEY,
+  CARD_VIEW_ENABLED_KEY,
+  CARD_VIEW_FALLBACK_MODEL_KEY,
+  CARD_VIEW_STRATEGY_KEY,
   EXECUTION_BUDGET_KEY,
   AGENT_ROLE_KEY,
   LOCALE_KEY,
@@ -17,16 +22,31 @@ import {
   DEFAULT_AGENT_REASONING_EFFORT,
   DEFAULT_AUTO_TITLE_ENABLED,
   DEFAULT_AUTO_TITLE_MODEL,
+  DEFAULT_CARD_VIEW_CUSTOM_ENDPOINT,
+  DEFAULT_CARD_VIEW_DECISION_MODEL,
+  DEFAULT_CARD_VIEW_ENABLED,
+  DEFAULT_CARD_VIEW_FALLBACK_MODEL,
+  DEFAULT_CARD_VIEW_STRATEGY,
   DEFAULT_EXECUTION_BUDGET,
   loadSettings,
   normalizeAgentModel,
   normalizeAutoTitleModel,
+  normalizeCardViewCustomEndpoint,
+  normalizeCardViewDecisionModel,
+  normalizeCardViewDecisionStrategy,
+  normalizeCardViewFallbackModel,
   parseAutoTitleModelOverride,
+  resolveCardViewFallbackModelOverride,
   saveAgentModel,
   saveAgentPreset,
   saveAgentReasoningEffort,
   saveAutoTitleEnabled,
   saveAutoTitleModel,
+  saveCardInteractiveViewEnabled,
+  saveCardViewCustomEndpoint,
+  saveCardViewDecisionModel,
+  saveCardViewDecisionStrategy,
+  saveCardViewFallbackModel,
   saveExecutionBudget,
   saveAgentRole,
   saveLocale,
@@ -50,7 +70,7 @@ function reset(): void {
   values.clear();
 }
 
-test('settings default to the harness agent, standard preset, empty reasoning effort, default budget, no role, plain paper, and auto-titling enabled', () => {
+test('settings default to the harness agent, standard preset, empty reasoning effort, default budget, no role, plain paper, auto-titling, and card interactive view defaults', () => {
   reset();
   assert.deepEqual(loadSettings(), {
     agentModel: DEFAULT_AGENT_MODEL,
@@ -64,10 +84,15 @@ test('settings default to the harness agent, standard preset, empty reasoning ef
     locale: 'zh',
     autoTitleEnabled: DEFAULT_AUTO_TITLE_ENABLED,
     autoTitleModel: DEFAULT_AUTO_TITLE_MODEL,
+    cardInteractiveViewEnabled: DEFAULT_CARD_VIEW_ENABLED,
+    cardViewDecisionStrategy: DEFAULT_CARD_VIEW_STRATEGY,
+    cardViewDecisionModel: DEFAULT_CARD_VIEW_DECISION_MODEL,
+    cardViewFallbackModel: DEFAULT_CARD_VIEW_FALLBACK_MODEL,
+    cardViewCustomEndpoint: DEFAULT_CARD_VIEW_CUSTOM_ENDPOINT,
   });
 });
 
-test('model, preset, reasoning effort, budget, role, paper, presentation, tutorial and auto-titling round-trip', () => {
+test('model, preset, reasoning effort, budget, role, paper, presentation, tutorial, auto-titling, and card view settings round-trip', () => {
   reset();
   saveAgentModel('harness/agent/test');
   saveAgentPreset('research');
@@ -81,6 +106,11 @@ test('model, preset, reasoning effort, budget, role, paper, presentation, tutori
   saveLocale('en');
   saveAutoTitleEnabled(false);
   saveAutoTitleModel('deepseek-account::deepseek-chat');
+  saveCardInteractiveViewEnabled(false);
+  saveCardViewDecisionStrategy('custom_systemone');
+  saveCardViewDecisionModel('clef-flash');
+  saveCardViewFallbackModel('magpie::auto/fast');
+  saveCardViewCustomEndpoint('http://127.0.0.1:8094/v1/systemone/');
   assert.deepEqual(loadSettings(), {
     agentModel: 'harness/agent/test',
     agentPreset: 'research',
@@ -93,6 +123,11 @@ test('model, preset, reasoning effort, budget, role, paper, presentation, tutori
     locale: 'en',
     autoTitleEnabled: false,
     autoTitleModel: 'harness/agent/deepseek-account/deepseek-chat',
+    cardInteractiveViewEnabled: false,
+    cardViewDecisionStrategy: 'custom_systemone',
+    cardViewDecisionModel: 'clef-flash',
+    cardViewFallbackModel: 'harness/agent/magpie/auto/fast',
+    cardViewCustomEndpoint: 'http://127.0.0.1:8094/v1/systemone',
   });
   saveAgentReasoningEffort('');
   saveAgentRole(null);
@@ -100,6 +135,11 @@ test('model, preset, reasoning effort, budget, role, paper, presentation, tutori
   saveTutorialDone(false);
   saveAutoTitleEnabled(true);
   saveAutoTitleModel('');
+  saveCardInteractiveViewEnabled(true);
+  saveCardViewDecisionStrategy('auto');
+  saveCardViewDecisionModel('');
+  saveCardViewFallbackModel('');
+  saveCardViewCustomEndpoint('');
   assert.equal(loadSettings().agentReasoningEffort, '');
   assert.equal(values.has(AGENT_REASONING_EFFORT_KEY), false);
   assert.equal(loadSettings().agentRole, null);
@@ -108,6 +148,70 @@ test('model, preset, reasoning effort, budget, role, paper, presentation, tutori
   assert.equal(loadSettings().autoTitleEnabled, true);
   assert.equal(loadSettings().autoTitleModel, '');
   assert.equal(values.has(AUTO_TITLE_MODEL_KEY), false);
+  assert.equal(loadSettings().cardInteractiveViewEnabled, true);
+  assert.equal(loadSettings().cardViewDecisionStrategy, 'auto');
+  assert.equal(loadSettings().cardViewDecisionModel, '');
+  assert.equal(values.has(CARD_VIEW_DECISION_MODEL_KEY), false);
+  assert.equal(loadSettings().cardViewFallbackModel, '');
+  assert.equal(values.has(CARD_VIEW_FALLBACK_MODEL_KEY), false);
+  assert.equal(loadSettings().cardViewCustomEndpoint, '');
+  assert.equal(values.has(CARD_VIEW_CUSTOM_ENDPOINT_KEY), false);
+});
+
+test('card view settings reject invalid strategy, credentials in custom endpoint URL, and non-http(s) protocols', () => {
+  reset();
+  assert.equal(normalizeCardViewDecisionStrategy('auto'), 'auto');
+  assert.equal(normalizeCardViewDecisionStrategy('magpie_only'), 'magpie_only');
+  assert.equal(normalizeCardViewDecisionStrategy('custom_systemone'), 'custom_systemone');
+  assert.equal(normalizeCardViewDecisionStrategy('bogus_mode'), 'auto');
+  assert.equal(normalizeCardViewDecisionStrategy(null), 'auto');
+
+  values.set(CARD_VIEW_STRATEGY_KEY, 'not-a-strategy');
+  assert.equal(loadSettings().cardViewDecisionStrategy, 'auto');
+
+  assert.equal(normalizeCardViewDecisionModel('  clef-flash  '), 'clef-flash');
+  assert.equal(normalizeCardViewDecisionModel('bad\nmodel'), '');
+  assert.equal(normalizeCardViewFallbackModel('deepseek-account::deepseek-chat'), 'harness/agent/deepseek-account/deepseek-chat');
+
+  // Safe http(s) URLs normalize trailing slashes cleanly
+  assert.equal(normalizeCardViewCustomEndpoint('http://127.0.0.1:8094/'), 'http://127.0.0.1:8094');
+  assert.equal(normalizeCardViewCustomEndpoint('https://clef.example.org/v1/systemone/'), 'https://clef.example.org/v1/systemone');
+
+  // Embedded credentials, non-http(s) protocols, and query/hash secrets are rejected completely
+  for (const unsafeUrl of [
+    'http://user:secret@127.0.0.1:8094',
+    'https://token-only@clef.example.org/v1/systemone',
+    'javascript:alert(1)',
+    'file:///etc/passwd',
+    'ftp://127.0.0.1:8094',
+    'http://127.0.0.1:8094?api_key=leak',
+    'http://127.0.0.1:8094#frag',
+    'not a url',
+  ]) {
+    assert.equal(normalizeCardViewCustomEndpoint(unsafeUrl), '', `must reject unsafe URL: ${unsafeUrl}`);
+    saveCardViewCustomEndpoint(unsafeUrl);
+    assert.equal(values.has(CARD_VIEW_CUSTOM_ENDPOINT_KEY), false, `must never store unsafe URL: ${unsafeUrl}`);
+  }
+
+  // Corrupt persisted endpoint with embedded credentials also sanitizes on read
+  values.set(CARD_VIEW_CUSTOM_ENDPOINT_KEY, 'http://admin:pass@127.0.0.1:8094');
+  assert.equal(loadSettings().cardViewCustomEndpoint, '');
+});
+
+test('resolveCardViewFallbackModelOverride prefers explicit cardViewFallbackModel, falls back to autoTitleModel, then null', () => {
+  assert.deepEqual(
+    resolveCardViewFallbackModelOverride(
+      'harness/agent/magpie/fast-fallback',
+      'harness/agent/deepseek-account/deepseek-chat',
+    ),
+    { provider: 'magpie', model: 'fast-fallback' },
+  );
+  assert.deepEqual(
+    resolveCardViewFallbackModelOverride('', 'harness/agent/deepseek-account/deepseek-chat'),
+    { provider: 'deepseek-account', model: 'deepseek-chat' },
+  );
+  assert.equal(resolveCardViewFallbackModelOverride('', ''), null);
+  assert.equal(resolveCardViewFallbackModelOverride('harness/agent', 'harness/agent'), null);
 });
 
 test('auto-titling model normalization and override parsing handle catalog, harness, and provider/model formats', () => {
@@ -184,6 +288,11 @@ test('the settings keys stay namespaced and never hold credentials', () => {
     LOCALE_KEY,
     AUTO_TITLE_ENABLED_KEY,
     AUTO_TITLE_MODEL_KEY,
+    CARD_VIEW_ENABLED_KEY,
+    CARD_VIEW_STRATEGY_KEY,
+    CARD_VIEW_DECISION_MODEL_KEY,
+    CARD_VIEW_FALLBACK_MODEL_KEY,
+    CARD_VIEW_CUSTOM_ENDPOINT_KEY,
   ]) {
     assert.match(key, /^thoughtdag\.workbench\./);
   }

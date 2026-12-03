@@ -90,11 +90,20 @@ import {
   loadSettings,
   normalizeAgentModel,
   normalizeAutoTitleModel,
+  normalizeCardViewCustomEndpoint,
+  normalizeCardViewDecisionModel,
+  normalizeCardViewDecisionStrategy,
+  normalizeCardViewFallbackModel,
   saveAgentModel,
   saveAgentPreset,
   saveAgentReasoningEffort,
   saveAutoTitleEnabled,
   saveAutoTitleModel,
+  saveCardInteractiveViewEnabled,
+  saveCardViewCustomEndpoint,
+  saveCardViewDecisionModel,
+  saveCardViewDecisionStrategy,
+  saveCardViewFallbackModel,
   saveExecutionBudget,
   saveAgentRole,
   saveLocale,
@@ -102,6 +111,7 @@ import {
   savePresentation,
   saveTutorialDone,
   type AgentRoleChoice,
+  type CardViewDecisionStrategy,
   type WorkbenchLocale,
   type ExecutionBudget,
 } from './lib/settings.ts';
@@ -322,6 +332,11 @@ export interface WorkbenchState {
   locale: WorkbenchLocale;
   autoTitleEnabled: boolean;
   autoTitleModel: string;
+  cardInteractiveViewEnabled: boolean;
+  cardViewDecisionStrategy: CardViewDecisionStrategy;
+  cardViewDecisionModel: string;
+  cardViewFallbackModel: string;
+  cardViewCustomEndpoint: string;
   /** Auxiliary handoffs retain their originating canvas/session destination. */
   chatPrompts: Record<string, string>;
   /** Unsent text scoped to canvas/session, kept only for this page lifetime. */
@@ -509,6 +524,11 @@ export interface WorkbenchState {
   setLocale: (locale: WorkbenchLocale) => void;
   setAutoTitleEnabled: (enabled: boolean) => void;
   setAutoTitleModel: (model: string) => void;
+  setCardInteractiveViewEnabled: (enabled: boolean) => void;
+  setCardViewDecisionStrategy: (strategy: CardViewDecisionStrategy) => void;
+  setCardViewDecisionModel: (model: string) => void;
+  setCardViewFallbackModel: (model: string) => void;
+  setCardViewCustomEndpoint: (endpoint: string) => void;
   queueChatPrompt: (text: string | null, draftKey?: string) => void;
   notify: (kind: ToastItem['kind'], text: string, options?: ToastOptions) => void;
   dismissToast: (id: string) => void;
@@ -707,6 +727,11 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
       locale: settings.locale,
       autoTitleEnabled: settings.autoTitleEnabled,
       autoTitleModel: settings.autoTitleModel,
+      cardInteractiveViewEnabled: settings.cardInteractiveViewEnabled,
+      cardViewDecisionStrategy: settings.cardViewDecisionStrategy,
+      cardViewDecisionModel: settings.cardViewDecisionModel,
+      cardViewFallbackModel: settings.cardViewFallbackModel,
+      cardViewCustomEndpoint: settings.cardViewCustomEndpoint,
       chatPrompts: {},
       chatDrafts: {},
       toasts: [],
@@ -2233,6 +2258,30 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     const normalized = normalizeAutoTitleModel(model);
     saveAutoTitleModel(normalized);
     set({ autoTitleModel: normalized });
+  },
+  setCardInteractiveViewEnabled: (cardInteractiveViewEnabled) => {
+    saveCardInteractiveViewEnabled(cardInteractiveViewEnabled);
+    set({ cardInteractiveViewEnabled });
+  },
+  setCardViewDecisionStrategy: (strategy) => {
+    const normalized = normalizeCardViewDecisionStrategy(strategy);
+    saveCardViewDecisionStrategy(normalized);
+    set({ cardViewDecisionStrategy: normalized });
+  },
+  setCardViewDecisionModel: (model) => {
+    const normalized = normalizeCardViewDecisionModel(model);
+    saveCardViewDecisionModel(normalized);
+    set({ cardViewDecisionModel: normalized });
+  },
+  setCardViewFallbackModel: (model) => {
+    const normalized = normalizeCardViewFallbackModel(model);
+    saveCardViewFallbackModel(normalized);
+    set({ cardViewFallbackModel: normalized });
+  },
+  setCardViewCustomEndpoint: (endpoint) => {
+    const normalized = normalizeCardViewCustomEndpoint(endpoint);
+    saveCardViewCustomEndpoint(normalized);
+    set({ cardViewCustomEndpoint: normalized });
   },
   queueChatPrompt: (text, draftKey) => set(state => {
     const key = draftKey ?? chatDraftKey(state.projectId, state.reading.sessions?.id ?? null);
