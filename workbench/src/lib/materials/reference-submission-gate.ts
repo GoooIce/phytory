@@ -1,9 +1,8 @@
-import { buildCanvasContextTopology, deriveNodeDisplayTitle } from '../canvas-context-topology.ts';
+import { buildCanvasContextTopology } from '../canvas-context-topology.ts';
 import { type WorkbenchEdge, type WorkbenchNode } from '../model.ts';
-import { readLocalPdfReference, readResearchFileReference } from './reference-decoders.ts';
 import { formatStaleColumnsSummary } from './plugins/table.ts';
+import { readReferenceSourceMetadata } from './reference-lifecycle.ts';
 import type {
-  MaterialEntry,
   MaterialSourceOrigin,
   MaterialStaleColumnNotice,
 } from './types.ts';
@@ -89,37 +88,14 @@ function resolveFileNodeMeta(node: WorkbenchNode): {
   isMissing: boolean;
   staleColumns: MaterialStaleColumnNotice[];
 } {
-  const pdf = readLocalPdfReference(node.data.researchFile);
-  const rf = readResearchFileReference(node.data.researchFile);
-  const title = deriveNodeDisplayTitle(node, { fallback: '未命名引用资料' });
-  const rawPath = typeof node.data.workspacePath === 'string' ? node.data.workspacePath.trim() : '';
-  const workspacePath = rawPath || undefined;
-  const handleId = pdf?.handleId ?? rf?.handleId;
-  const sourceOrigin: MaterialSourceOrigin = node.data.sourceOrigin
-    ?? (workspacePath && !handleId ? 'workspace-ref' : workspacePath ? 'imported-copy' : 'local-preview');
-  const isMissing = node.data.workspacePathStatus === 'missing';
-
-  const staleColumns: MaterialStaleColumnNotice[] = [];
-  if (Array.isArray(node.data.staleColumns)) {
-    for (const item of node.data.staleColumns) {
-      if (item && Array.isArray(item.missingColumns) && item.missingColumns.length > 0) {
-        staleColumns.push(item);
-      }
-    }
-  }
-  if (Array.isArray(node.data.entries)) {
-    for (const entry of node.data.entries as MaterialEntry[]) {
-      if (Array.isArray(entry.staleColumns)) {
-        for (const item of entry.staleColumns) {
-          if (item && Array.isArray(item.missingColumns) && item.missingColumns.length > 0) {
-            staleColumns.push(item);
-          }
-        }
-      }
-    }
-  }
-
-  return { title, workspacePath, sourceOrigin, isMissing, staleColumns };
+  const meta = readReferenceSourceMetadata(node);
+  return {
+    title: meta.title,
+    ...(meta.workspacePath ? { workspacePath: meta.workspacePath } : {}),
+    sourceOrigin: meta.sourceOrigin,
+    isMissing: meta.workspacePathStatus === 'missing',
+    staleColumns: meta.aggregatedStaleColumns,
+  };
 }
 
 /**

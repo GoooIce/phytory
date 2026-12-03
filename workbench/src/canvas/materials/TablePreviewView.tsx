@@ -14,6 +14,11 @@ import {
   resolveSourceTargetDescriptor,
   type SourceLoadErrorCode,
 } from '../../lib/materials/source-loader.ts';
+import {
+  applyFolderEntryPatch,
+  applyReferenceSourcePatch,
+  diffReferenceSourceNodePatch,
+} from '../../lib/materials/reference-lifecycle.ts';
 import { formatEncodingDisplayLabel } from '../../lib/materials/text-encoding.ts';
 import type {
   MaterialPreviewProps,
@@ -182,28 +187,26 @@ export function TablePreviewView(props: MaterialPreviewProps) {
 
         const live = useWorkbench.getState();
         const latestNode = live.nodes.find((item) => item.id === nodeId);
-        if (!readOnly && !live.readOnly && !live.presentation && !live.switchingProject && !latestNode?.data.archived) {
-          if (hasEntry && Array.isArray(latestNode?.data.entries)) {
-            const nextEntries = latestNode.data.entries.map((item) => {
-              if (item.id !== entryId) return item;
-              return {
-                ...item,
-                profile: res.profile,
-                sheets: res.sheets,
-                encoding: res.encoding,
-                parseError: undefined,
-                ...(res.drift.drifted
-                  ? {
-                      columnSelections: res.drift.cleanedSelections,
-                      staleColumns: nextStale && nextStale.length > 0 ? nextStale : undefined,
-                    }
-                  : {}),
-              };
+        if (!readOnly && !live.readOnly && !live.presentation && !live.switchingProject && latestNode && !latestNode.data.archived) {
+          if (hasEntry && entryId) {
+            const patchedNode = applyFolderEntryPatch(latestNode, entryId, {
+              profile: res.profile,
+              sheets: res.sheets,
+              encoding: res.encoding,
+              clearedParseError: true,
+              ...(res.drift.drifted
+                ? {
+                    columnSelections: res.drift.cleanedSelections,
+                    staleColumns: nextStale && nextStale.length > 0 ? nextStale : undefined,
+                  }
+                : {}),
             });
-            updateNodeData(nodeId, { entries: nextEntries }, false);
+            const patch = diffReferenceSourceNodePatch(latestNode, patchedNode);
+            if (Object.keys(patch).length > 0) {
+              updateNodeData(nodeId, patch, false);
+            }
           } else if (!hasEntry) {
-            const latestPreview = (latestNode?.data.materialPreview as CanvasMaterialPreview | undefined) ?? previewRef.current;
-            const latestRf = readResearchFileReference(latestNode?.data.researchFile ?? curNode.data.researchFile);
+            const latestRf = readResearchFileReference(latestNode.data.researchFile ?? curNode.data.researchFile);
             const activeSheetProfile = res.sheets[0] ?? res.profile;
             const nextLegacySelectedNames = res.drift.drifted
               ? (res.drift.cleanedLegacyColumns
@@ -211,25 +214,25 @@ export function TablePreviewView(props: MaterialPreviewProps) {
                     .map((idx) => columnLabel(activeSheetProfile, idx)))
               : latestRf?.selectedColumns;
 
-            updateNodeData(nodeId, {
+            const patchedNode = applyReferenceSourcePatch(latestNode, {
+              title,
+              nextKind: res.isWorkbook ? 'excel' : 'table',
               encoding: res.encoding,
+              profile: res.profile,
+              sheets: res.sheets,
+              clearedParseError: true,
               ...(res.drift.drifted
                 ? {
                     columnSelections: res.drift.cleanedSelections,
                     staleColumns: nextStale && nextStale.length > 0 ? nextStale : undefined,
-                    ...(latestRf ? { researchFile: { ...latestRf, selectedColumns: nextLegacySelectedNames ?? [] } } : {}),
+                    ...(latestRf ? { selectedColumnsLegacy: nextLegacySelectedNames ?? [] } : {}),
                   }
                 : {}),
-              materialPreview: {
-                ...(latestPreview ?? { kind: res.isWorkbook ? 'excel' : 'table', title }),
-                kind: res.isWorkbook ? 'excel' : 'table',
-                title,
-                encoding: res.encoding,
-                profile: res.profile,
-                sheets: res.sheets,
-                parseError: undefined,
-              },
-            }, false);
+            });
+            const patch = diffReferenceSourceNodePatch(latestNode, patchedNode);
+            if (Object.keys(patch).length > 0) {
+              updateNodeData(nodeId, patch, false);
+            }
           }
         }
       } catch (caught) {

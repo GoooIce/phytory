@@ -9,13 +9,16 @@ import {
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
-import {
-  classifyImportedFile,
-  readMaterialPreview,
-} from '../lib/canvas-material-import.ts';
 import { defaultMaterialsHost } from '../lib/host-bridge.ts';
-import { isValidSha256Hex } from '../lib/materials/ooxml-cache.ts';
-import { readFolderEntries } from '../lib/materials/plugins/folder.ts';
+import type { MaterialsHost } from '../lib/materials/host.ts';
+import {
+  applyFolderEntryPatch,
+  applyReferenceSourcePatch,
+  diffReferenceSourceNodePatch,
+  probeFolderEntryInWorkspace,
+  readReferenceSourceMetadata,
+  reconcileWorkspaceReferences,
+} from '../lib/materials/reference-lifecycle.ts';
 import { defaultMaterialRegistry } from '../lib/materials/registry.ts';
 import {
   detachFolderEntryToCard,
@@ -44,7 +47,6 @@ import {
   excerptSourceText,
   formatSourceExcerptAnchorLabel,
 } from '../lib/research-excerpt.ts';
-import { readLocalPdfReference } from '../lib/research-pdf.ts';
 import { useWorkbench, type SourceReaderMode } from '../store.ts';
 import { renderMaterialPreview } from './materials/plugin-views.tsx';
 import { SourceDegradationCard } from './materials/SourceDegradationCard.tsx';
@@ -127,6 +129,7 @@ export interface SourceReaderPanelProps {
   projectId?: string | null;
   readOnly?: boolean;
   workspaceId?: string | null;
+  host?: MaterialsHost;
   root?: ShadowRoot | Document | null;
   onWidthChange?: (width: number) => void;
   onToggleExpand?: () => void;
@@ -143,6 +146,7 @@ export function SourceReaderPanel({
   projectId: projectIdProp,
   readOnly: readOnlyProp,
   workspaceId,
+  host = defaultMaterialsHost,
   root,
   onWidthChange,
   onToggleExpand,
@@ -176,17 +180,9 @@ export function SourceReaderPanel({
   const prevModeRef = useRef<SourceReaderMode>(mode);
 
   const expanded = width >= 620;
-  const pdf = readLocalPdfReference(node.data.researchFile);
-  const materialPreview = readMaterialPreview(node.data.materialPreview);
-  const isFolder = Boolean(
-    materialPreview?.kind === 'folder'
-    || (node.data.researchFile as { kind?: unknown } | undefined)?.kind === 'local-folder'
-    || Array.isArray(node.data.entries),
-  );
-  const folderEntries = useMemo<MaterialEntry[]>(
-    () => (isFolder ? readFolderEntries(node) : []),
-    [isFolder, node],
-  );
+  const nodeMeta = useMemo(() => readReferenceSourceMetadata(node), [node]);
+  const isFolder = nodeMeta.isFolder;
+  const folderEntries = nodeMeta.entries;
 
   const activeEntryId = isFolder
     ? (storedMemory?.entryId !== undefined ? storedMemory.entryId : (node.data.reader?.entryId ?? null))
@@ -198,6 +194,10 @@ export function SourceReaderPanel({
   const targetDescriptor = useMemo(
     () => resolveSourceTargetDescriptor({ node, entry: activeEntry, workspaceId }),
     [node, activeEntry, workspaceId],
+  );
+  const activeMeta = useMemo(
+    () => (activeEntry ? readReferenceSourceMetadata(node, activeEntry) : nodeMeta),
+    [node, activeEntry, nodeMeta],
   );
 
   const capabilities = useMemo(
@@ -243,11 +243,11 @@ export function SourceReaderPanel({
       name: targetDescriptor.name,
       mimeType: targetDescriptor.mimeType,
       isDirectory: isFolder && !activeEntry,
-      kindHint: isFolder && !activeEntry ? 'folder' : (activeEntry ? activeEntry.kind : pdf ? 'pdf' : undefined),
+      kindHint: isFolder && !activeEntry ? 'folder' : activeMeta.kind,
       node: activeEntry ? undefined : node,
       entry: activeEntry,
     }),
-    [targetDescriptor.name, targetDescriptor.mimeType, isFolder, activeEntry, pdf, node],
+    [targetDescriptor.name, targetDescriptor.mimeType, isFolder, activeEntry, activeMeta.kind, node],
   );
 
   const effectiveLiveVersion = liveFileVersion ?? targetDescriptor.fileVersion;
@@ -346,88 +346,47 @@ export function SourceReaderPanel({
 
     void (async () => {
       try {
-        const res = await defaultMaterialsHost.statWorkspacePaths(workspaceId, [targetDescriptor.resolvedPath], { includeHash: true });
-        if (disposed || !res.ok) return;
-        const item = res.items[0];
-        if (!item) return;
-        if (!item.exists) {
-          setDegradation({
-            code: 'missing',
-            message: '工作区原文件已移动、重命名或删除，路径已失效。',
-          });
-          if (canRefreshMetadataRef.current && !activeEntry && node.data.workspacePathStatus !== 'missing') {
-            updateNodeData(node.id, { workspacePathStatus: 'missing' }, false);
+        if (activeEntry) {
+          const entryRes = await probeFolderEntryInWorkspace(node, activeEntry, workspaceId, host);
+          if (disposed || !entryRes.ok) return;
+          if (!entryRes.exists) {
+            setDegradation({
+              code: 'missing',
+              message: '工作区原文件已移动、重命名或删除，路径已失效。',
+            });
+            return;
+          }
+          if (entryRes.liveFileVersion) setLiveFileVersion(entryRes.liveFileVersion);
+          if (canRefreshMetadataRef.current && Object.keys(entryRes.patch).length > 0) {
+            updateNodeData(node.id, entryRes.patch, false);
           }
           return;
         }
 
-        const prevVersion = typeof node.data.fileVersion === 'string' ? node.data.fileVersion.trim() : undefined;
-        const prevIsSha256 = isValidSha256Hex(prevVersion);
-        const statSha = typeof item.sha256 === 'string' && item.sha256.trim() ? item.sha256.trim() : undefined;
-        const statFp = typeof item.fingerprint === 'string' && item.fingerprint.trim() ? item.fingerprint.trim() : undefined;
-        const nextVersion = statSha ?? (!prevIsSha256 ? statFp : undefined);
-        if (nextVersion) setLiveFileVersion(nextVersion);
-
-        if (canRefreshMetadataRef.current && !activeEntry) {
-          const patch: Partial<WorkbenchNode['data']> = {};
-          if (node.data.workspacePathStatus === 'missing') {
-            patch.workspacePathStatus = 'matched';
+        const report = await reconcileWorkspaceReferences({
+          nodes: [node],
+          workspaceId,
+          targetNodeIds: [node.id],
+          includeHash: true,
+          refreshFolders: true,
+          host,
+        });
+        if (disposed || !report.ok) return;
+        const result = report.results[0];
+        if (!result) return;
+        if (!result.exists) {
+          setDegradation({
+            code: 'missing',
+            message: '工作区原文件已移动、重命名或删除，路径已失效。',
+          });
+          if (canRefreshMetadataRef.current && Object.keys(result.patch).length > 0) {
+            updateNodeData(node.id, result.patch, false);
           }
-          const sizeChanged = typeof item.size === 'number'
-            && typeof materialPreview?.size === 'number'
-            && item.size !== materialPreview.size;
-          const versionChanged = Boolean(nextVersion && prevVersion && nextVersion !== prevVersion);
-          const existingCache = node.data.companionCachePath ?? materialPreview?.companionCachePath;
-          const cacheShaMismatch = Boolean(
-            statSha && isValidSha256Hex(statSha) && existingCache
-            && !existingCache.toLowerCase().includes(statSha.toLowerCase()),
-          );
-          const contentChanged = versionChanged || sizeChanged || cacheShaMismatch;
-
-          if (nextVersion && nextVersion !== prevVersion) {
-            patch.fileVersion = nextVersion;
-          }
-          if (contentChanged && node.data.companionCachePath !== undefined) {
-            patch.companionCachePath = undefined;
-          }
-          if (contentChanged && materialPreview && materialPreview.companionCachePath !== undefined) {
-            patch.materialPreview = {
-              ...materialPreview,
-              ...(typeof item.size === 'number' ? { size: item.size } : {}),
-              ...(nextVersion ? { fileVersion: nextVersion } : {}),
-              companionCachePath: undefined,
-            };
-          }
-          if (isFolder && item.kind === 'directory' && node.data.workspacePath) {
-            const tree = await defaultMaterialsHost.listWorkspaceTree(workspaceId, { path: node.data.workspacePath, depth: 3, limit: 500 }).catch(() => null);
-            if (!disposed && tree?.ok) {
-              const folderName = materialPreview?.title || node.data.question || '文件夹';
-              const prefix = `${node.data.workspacePath.replace(/\/+$/, '')}/`;
-              const existingByPath = new Map(folderEntries.map((entry) => [entry.path, entry]));
-              const refreshedEntries: MaterialEntry[] = tree.entries
-                .filter((entry) => entry.kind === 'file')
-                .map((entry) => {
-                  const relInFolder = entry.path.startsWith(prefix) ? entry.path.slice(prefix.length) : entry.name;
-                  const displayPath = `${folderName}/${relInFolder}`;
-                  const prev = existingByPath.get(displayPath);
-                  return {
-                    ...(prev ?? {}),
-                    id: prev?.id ?? crypto.randomUUID(),
-                    name: entry.name,
-                    path: displayPath,
-                    kind: classifyImportedFile(entry.name, prev?.mimeType ?? ''),
-                    size: entry.size,
-                  };
-                });
-              patch.entries = refreshedEntries;
-              if (materialPreview) {
-                patch.materialPreview = { ...materialPreview, entries: refreshedEntries };
-              }
-            }
-          }
-          if (Object.keys(patch).length > 0) {
-            updateNodeData(node.id, patch, false);
-          }
+          return;
+        }
+        if (result.liveFileVersion) setLiveFileVersion(result.liveFileVersion);
+        if (canRefreshMetadataRef.current && Object.keys(result.patch).length > 0) {
+          updateNodeData(node.id, result.patch, false);
         }
       } catch {
         // Keep reader usable if stat endpoint is unavailable.
@@ -441,7 +400,7 @@ export function SourceReaderPanel({
     };
     // Only re-probe when node, activeEntry, workspaceId, workspacePath, or reloadNonce changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [node.id, activeEntry?.id, workspaceId, targetDescriptor.resolvedPath, targetDescriptor.hasWorkspacePath, reloadNonce]);
+  }, [node.id, activeEntry?.id, workspaceId, targetDescriptor.resolvedPath, targetDescriptor.hasWorkspacePath, reloadNonce, host]);
 
   const handleSelectEntry = useCallback((entryId: string | null) => {
     rememberSourceReaderState(node.id, { entryId, scrollTop: 0 }, capabilities.canPersistReaderMemory);
@@ -456,42 +415,20 @@ export function SourceReaderPanel({
       setLiveFileVersion(patch.fileVersion);
     }
     if (!capabilities.canRefreshSourceMetadata) return;
-    if (activeEntry && Array.isArray(node.data.entries)) {
-      const nextEntries = (node.data.entries as MaterialEntry[]).map((item) => (
-        item.id === activeEntry.id
-          ? {
-              ...item,
-              ...(patch.fileVersion ? { fileVersion: patch.fileVersion } : {}),
-              ...(patch.encoding !== undefined ? { encoding: patch.encoding } : {}),
-              ...(patch.companionCachePath !== undefined ? { companionCachePath: patch.companionCachePath } : {}),
-              ...(patch.outline !== undefined ? { outline: patch.outline } : {}),
-              ...(patch.lineCount !== undefined ? { lineCount: patch.lineCount } : {}),
-              ...(patch.pageCount !== undefined ? { pageCount: patch.pageCount } : {}),
-              ...(patch.slideCount !== undefined ? { slideCount: patch.slideCount } : {}),
-              ...(patch.staleColumns !== undefined ? { staleColumns: patch.staleColumns } : {}),
-            }
-          : item
-      ));
-      updateNodeData(node.id, { entries: nextEntries }, false);
+    if (activeEntry) {
+      const nextNode = applyFolderEntryPatch(node, activeEntry.id, patch);
+      const nodePatch = diffReferenceSourceNodePatch(node, nextNode);
+      if (Object.keys(nodePatch).length > 0) {
+        updateNodeData(node.id, nodePatch, false);
+      }
       return;
     }
-    const nextPreview = materialPreview
-      ? {
-          ...materialPreview,
-          ...(patch.fileVersion ? { fileVersion: patch.fileVersion } : {}),
-          ...(patch.encoding !== undefined ? { encoding: patch.encoding } : {}),
-          ...(patch.companionCachePath !== undefined ? { companionCachePath: patch.companionCachePath } : {}),
-          ...(patch.outline !== undefined ? { outline: patch.outline } : {}),
-          ...(patch.lineCount !== undefined ? { lineCount: patch.lineCount } : {}),
-          ...(patch.pageCount !== undefined ? { pageCount: patch.pageCount } : {}),
-          ...(patch.slideCount !== undefined ? { slideCount: patch.slideCount } : {}),
-        }
-      : undefined;
-    updateNodeData(node.id, {
-      ...patch,
-      ...(nextPreview ? { materialPreview: nextPreview } : {}),
-    }, false);
-  }, [capabilities.canRefreshSourceMetadata, activeEntry, node.data.entries, node.id, materialPreview, updateNodeData]);
+    const nextNode = applyReferenceSourcePatch(node, patch);
+    const nodePatch = diffReferenceSourceNodePatch(node, nextNode);
+    if (Object.keys(nodePatch).length > 0) {
+      updateNodeData(node.id, nodePatch, false);
+    }
+  }, [capabilities.canRefreshSourceMetadata, activeEntry, node, updateNodeData]);
 
   const handleDetachFolderEntry = useCallback((entry: MaterialEntry) => {
     if (!projectId || !capabilities.canDetachFolderEntry) return;
@@ -731,7 +668,7 @@ export function SourceReaderPanel({
           name: targetDescriptor.name,
           mimeType: targetDescriptor.mimeType,
           isDirectory: false,
-          kindHint: activeEntry ? activeEntry.kind : (pdf ? 'pdf' : undefined),
+          kindHint: activeMeta.kind,
           node: activeEntry ? undefined : node,
           entry: activeEntry,
         });

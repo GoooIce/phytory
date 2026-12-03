@@ -1,6 +1,5 @@
 import type { UseStore } from 'idb-keyval';
 import { useWorkbench } from '../../store.ts';
-import type { CanvasMaterialPreview } from '../canvas-material-import.ts';
 import { inheritedCanvasWorkspace } from '../canvas-workspace-selection.ts';
 import {
   defaultMaterialsHost,
@@ -13,15 +12,19 @@ import {
   retrieveOriginalFile,
   storeMaterialBatch,
 } from '../local-material-storage.ts';
-import { decodeGraph, type WorkbenchNode } from '../model.ts';
+import type { WorkbenchNode } from '../model.ts';
 import { openPhytoryWorkspaceFile } from '../phytory-work-client.ts';
-import { readLocalPdfReference, readResearchFileReference } from './reference-decoders.ts';
 import type { MaterialsHost } from './host.ts';
+import {
+  buildReferenceSourceNode,
+  prepareReplacedImportedCopyNode,
+  readReferenceSourceMetadata,
+  resolveReferenceCardPosition,
+} from './reference-lifecycle.ts';
 import { defaultMaterialRegistry } from './registry.ts';
 import {
   classifyTableError,
   detectTableHeaderDrift,
-  mergeStaleColumnNotices,
   type TableHeaderDriftResult,
 } from './plugins/table.ts';
 import {
@@ -36,7 +39,6 @@ import type {
   TableColumnSelection,
   TableSheetProfile,
 } from './types.ts';
-import { resolveNodeWorkspacePath } from './workspace-match.ts';
 import {
   getBoundWorkspaceRootPath,
   sha256Hex,
@@ -113,41 +115,17 @@ export interface SourceTargetDescriptor {
 }
 
 export function resolveSourceTargetDescriptor(target: SourceLoadTarget): SourceTargetDescriptor {
-  const { node, entry } = target;
-  const pdf = readLocalPdfReference(node.data.researchFile);
-  const rf = readResearchFileReference(node.data.researchFile);
-  const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;
-  const isFolder = !entry && (
-    preview?.kind === 'folder'
-    || (node.data.researchFile as { kind?: unknown } | undefined)?.kind === 'local-folder'
-    || Array.isArray(node.data.entries)
-  );
-  const name = entry?.name
-    ?? preview?.title
-    ?? pdf?.name
-    ?? rf?.name
-    ?? node.data.attachmentNames[0]
-    ?? node.data.question.split('\n')[0]
-    ?? '未命名引用资料';
-  const mimeType = entry?.mimeType ?? rf?.mimeType ?? preview?.mimeType ?? (pdf ? 'application/pdf' : undefined);
-  const size = entry?.size ?? pdf?.size ?? rf?.size ?? preview?.size;
-  const handleId = entry ? entry.handleId : (pdf?.handleId ?? rf?.handleId);
-  const hasWorkspacePath = typeof node.data.workspacePath === 'string' && node.data.workspacePath.trim().length > 0;
-  const { resolvedPath } = resolveNodeWorkspacePath(node, name, entry);
-  const sourceOrigin: MaterialSourceOrigin = node.data.sourceOrigin
-    ?? (hasWorkspacePath && !handleId ? 'workspace-ref' : hasWorkspacePath ? 'imported-copy' : 'local-preview');
-  const fileVersion = entry?.fileVersion ?? node.data.fileVersion ?? preview?.fileVersion;
-
+  const meta = readReferenceSourceMetadata(target.node, target.entry);
   return {
-    name,
-    ...(mimeType ? { mimeType } : {}),
-    ...(typeof size === 'number' ? { size } : {}),
-    resolvedPath,
-    hasWorkspacePath,
-    sourceOrigin,
-    ...(handleId ? { handleId } : {}),
-    isFolder,
-    ...(fileVersion ? { fileVersion } : {}),
+    name: meta.title,
+    ...(meta.mimeType ? { mimeType: meta.mimeType } : {}),
+    ...(typeof meta.size === 'number' ? { size: meta.size } : {}),
+    resolvedPath: meta.resolvedPath,
+    hasWorkspacePath: meta.hasWorkspacePath,
+    sourceOrigin: meta.sourceOrigin,
+    ...(meta.handleId ? { handleId: meta.handleId } : {}),
+    isFolder: meta.isFolder,
+    ...(meta.fileVersion ? { fileVersion: meta.fileVersion } : {}),
   };
 }
 
@@ -549,36 +527,6 @@ export async function openSourceWithSystemApp(
   return { ok: false, error: '当前引用资料没有可打开的本地路径或副本。' };
 }
 
-function resolveAdjacentDetachedPosition(
-  folderNode: WorkbenchNode,
-  occupied: readonly WorkbenchNode[],
-): { x: number; y: number } {
-  const cardW = 360;
-  const cardH = 220;
-  const gap = 36;
-  const startX = Math.round(folderNode.position.x + (folderNode.width ?? 408) + gap);
-  const startY = Math.round(folderNode.position.y);
-
-  const overlaps = (x: number, y: number) => occupied.some(existing => {
-    if (existing.data.archived) return false;
-    const ew = existing.width ?? 360;
-    const eh = existing.height ?? 220;
-    return x < existing.position.x + ew + 16
-      && x + cardW + 16 > existing.position.x
-      && y < existing.position.y + eh + 16
-      && y + cardH + 16 > existing.position.y;
-  });
-
-  for (let row = 0; row < 8; row += 1) {
-    for (let col = 0; col < 3; col += 1) {
-      const cx = startX + col * (cardW + 24);
-      const cy = startY + row * (cardH + 24);
-      if (!overlaps(cx, cy)) return { x: cx, y: cy };
-    }
-  }
-  return { x: startX, y: startY };
-}
-
 /**
  * Promote a child file inside a folder Reference Source card into its own independent
  * Reference Source card on the canvas ("拆出为独立引用资料卡"), preserving source origin & zero body text.
@@ -599,90 +547,58 @@ export function detachFolderEntryToCard(
     throw new Error('来源文件夹引用资料已不存在');
   }
 
-  const entries = Array.isArray(folderNode.data.entries) ? (folderNode.data.entries as MaterialEntry[]) : [];
-  const entry = entries.find(item => item.id === entryId);
+  const folderMeta = readReferenceSourceMetadata(folderNode);
+  const entry = folderMeta.entries.find(item => item.id === entryId);
   if (!entry) {
     throw new Error('未找到对应的子文件条目');
   }
 
-  const hasFolderWorkspacePath = typeof folderNode.data.workspacePath === 'string' && folderNode.data.workspacePath.trim().length > 0;
-  const resolved = resolveNodeWorkspacePath(folderNode, entry.path, entry);
-  const childWorkspacePath = hasFolderWorkspacePath ? resolved.resolvedPath : undefined;
-  const sourceOrigin: MaterialSourceOrigin = folderNode.data.sourceOrigin
-    ?? (childWorkspacePath && !entry.handleId ? 'workspace-ref' : childWorkspacePath ? 'imported-copy' : 'local-preview');
-  const classified = entry.kind || (defaultMaterialRegistry.classify({
-    name: entry.name,
-    mimeType: entry.mimeType ?? '',
-  }) as Exclude<MaterialKind, 'folder'>);
-  const id = classified === 'pdf' ? `pdf-${crypto.randomUUID()}` : `file-${crypto.randomUUID()}`;
-  const pos = resolveAdjacentDetachedPosition(folderNode, state.nodes);
+  const entryMeta = readReferenceSourceMetadata(folderNode, entry);
+  const childWorkspacePath = entryMeta.hasWorkspacePath ? entryMeta.resolvedPath : undefined;
+  const pos = resolveReferenceCardPosition({
+    mode: 'adjacent-right',
+    anchor: folderNode,
+    occupied: state.nodes,
+  });
 
-  const researchFile: Record<string, unknown> = {
-    version: 1,
-    kind: classified === 'pdf' ? 'local-pdf' : 'local-file',
+  const newNode = buildReferenceSourceNode({
+    position: pos,
     name: entry.name,
-    mode: sourceOrigin === 'workspace-ref' ? 'reference' : 'copy',
+    kind: entryMeta.kind,
+    sourceOrigin: entryMeta.sourceOrigin,
+    ...(childWorkspacePath ? { workspacePath: childWorkspacePath } : {}),
+    workspacePathStatus: childWorkspacePath ? (folderNode.data.workspacePathStatus ?? 'matched') : 'unmatched',
+    ...(childWorkspacePath ? { workspacePathCandidates: [childWorkspacePath] } : {}),
     ...(entry.handleId ? { handleId: entry.handleId } : {}),
     ...(entry.mimeType ? { mimeType: entry.mimeType } : {}),
     size: entry.size,
-    ...(classified === 'pdf' ? {} : { selectedColumns: [] }),
-  };
-
-  const preview: CanvasMaterialPreview | undefined = classified === 'pdf'
-    ? undefined
-    : {
-        kind: classified,
-        title: entry.name,
-        size: entry.size,
-        ...(entry.mimeType ? { mimeType: entry.mimeType } : {}),
-        ...(entry.fileVersion ? { fileVersion: entry.fileVersion } : {}),
-        ...(entry.encoding ? { encoding: entry.encoding } : {}),
-        ...(entry.companionCachePath ? { companionCachePath: entry.companionCachePath } : {}),
-        ...(entry.outline ? { outline: entry.outline } : {}),
-        ...(typeof entry.lineCount === 'number' ? { lineCount: entry.lineCount } : {}),
-        ...(typeof entry.pageCount === 'number' ? { pageCount: entry.pageCount } : {}),
-        ...(typeof entry.slideCount === 'number' ? { slideCount: entry.slideCount } : {}),
-        ...(entry.profile ? { profile: { ...entry.profile, rows: entry.profile.rows.slice(0, 5) } } : {}),
-        ...(Array.isArray(entry.sheets)
-          ? { sheets: entry.sheets.map(s => ({ ...s, rows: s.rows.slice(0, 5) })) }
-          : {}),
-        ...(entry.legacyFormat ? { legacyFormat: entry.legacyFormat } : {}),
-        ...(entry.parseError ? { parseError: entry.parseError } : {}),
-        ...(entry.model3d ? { model3d: entry.model3d } : {}),
-        ...(entry.database ? { database: entry.database } : {}),
-      };
-
-  const newNode = decodeGraph({
-    nodes: [{
-      id,
-      position: pos,
-      width: classified === 'pdf' || classified === 'table' || classified === 'excel' ? 408 : 360,
-      data: {
-        kind: 'file',
-        question: entry.name,
-        attachments: [{ name: entry.name }],
-        sourceOrigin,
-        ...(childWorkspacePath ? { workspacePath: childWorkspacePath } : {}),
-        workspacePathStatus: childWorkspacePath ? (folderNode.data.workspacePathStatus ?? 'matched') : 'unmatched',
-        ...(childWorkspacePath ? { workspacePathCandidates: [childWorkspacePath] } : {}),
-        ...(entry.fileVersion ? { fileVersion: entry.fileVersion } : {}),
-        ...(entry.encoding ? { encoding: entry.encoding } : {}),
-        ...(entry.companionCachePath ? { companionCachePath: entry.companionCachePath } : {}),
-        ...(entry.outline ? { outline: entry.outline } : {}),
-        ...(typeof entry.lineCount === 'number' ? { lineCount: entry.lineCount } : {}),
-        ...(typeof entry.pageCount === 'number' ? { pageCount: entry.pageCount } : {}),
-        ...(typeof entry.slideCount === 'number' ? { slideCount: entry.slideCount } : {}),
-        ...(entry.columnSelections ? { columnSelections: entry.columnSelections } : {}),
-        ...(entry.dbSelections ? { dbSelections: entry.dbSelections } : {}),
-        researchFile,
-        ...(preview ? { materialPreview: preview } : {}),
-      },
-    }],
-  })?.nodes[0];
-
-  if (!newNode) {
-    throw new Error('创建独立引用资料卡失败');
-  }
+    ...(entry.fileVersion ? { fileVersion: entry.fileVersion } : {}),
+    ...(entry.legacyFormat ? { legacyFormat: entry.legacyFormat } : {}),
+    ...(entry.columnSelections ? { columnSelections: entry.columnSelections } : {}),
+    ...(entry.dbSelections ? { dbSelections: entry.dbSelections } : {}),
+    legacyMode: entryMeta.sourceOrigin === 'workspace-ref' ? 'reference' : 'copy',
+    skeleton: {
+      kind: entryMeta.kind,
+      title: entry.name,
+      size: entry.size,
+      ...(entry.mimeType ? { mimeType: entry.mimeType } : {}),
+      ...(entry.fileVersion ? { fileVersion: entry.fileVersion } : {}),
+      ...(entry.encoding ? { encoding: entry.encoding } : {}),
+      ...(entry.companionCachePath ? { companionCachePath: entry.companionCachePath } : {}),
+      ...(entry.outline ? { outline: entry.outline } : {}),
+      ...(typeof entry.lineCount === 'number' ? { lineCount: entry.lineCount } : {}),
+      ...(typeof entry.pageCount === 'number' ? { pageCount: entry.pageCount } : {}),
+      ...(typeof entry.slideCount === 'number' ? { slideCount: entry.slideCount } : {}),
+      ...(typeof entry.wordCount === 'number' ? { wordCount: entry.wordCount } : {}),
+      ...(typeof entry.tableCount === 'number' ? { tableCount: entry.tableCount } : {}),
+      ...(entry.profile ? { profile: entry.profile } : {}),
+      ...(entry.sheets ? { sheets: entry.sheets } : {}),
+      ...(entry.legacyFormat ? { legacyFormat: entry.legacyFormat } : {}),
+      ...(entry.parseError ? { parseError: entry.parseError } : {}),
+      ...(entry.model3d ? { model3d: entry.model3d } : {}),
+      ...(entry.database ? { database: entry.database } : {}),
+    },
+  });
 
   state.record();
   useWorkbench.setState({
@@ -796,100 +712,20 @@ export async function replaceImportedCopySource(
       throw new Error('画布状态已变化，请重试替换文件');
     }
 
-    const prevPreview = existing.data.materialPreview as CanvasMaterialPreview | undefined;
-    const prevSheets = Array.isArray(prevPreview?.sheets) && prevPreview.sheets.length > 0
-      ? prevPreview.sheets
-      : (prevPreview?.profile ? [prevPreview.profile] : []);
-    const nextSheets = Array.isArray(summary.sheets) && summary.sheets.length > 0
-      ? summary.sheets
-      : (summary.profile ? [summary.profile] : []);
-    const prevRf = readResearchFileReference(existing.data.researchFile);
-    const isTableReplacement = (summary.kind === 'table' || summary.kind === 'excel') && nextSheets.length > 0;
-    const drift = isTableReplacement
-      ? detectTableHeaderDrift({
-          previousSheets: prevSheets,
-          nextSheets,
-          columnSelections: existing.data.columnSelections,
-          legacySelectedColumns: prevRf?.selectedColumns,
-        })
-      : null;
-    const nextColumnSelections = drift
-      ? (drift.drifted ? drift.cleanedSelections : existing.data.columnSelections)
-      : undefined;
-    const nextStaleColumns = drift?.drifted
-      ? mergeStaleColumnNotices(existing.data.staleColumns, drift.staleColumns)
-      : undefined;
-    const nextSelectedCols = drift?.cleanedLegacyColumns ?? prevRf?.selectedColumns ?? [];
-
-    const researchFile: Record<string, unknown> = kind === 'pdf'
-      ? {
-          version: 1,
-          kind: 'local-pdf',
-          handleId: newHandleId,
-          name: file.name,
-          size: file.size,
-          mode: 'copy',
-        }
-      : {
-          version: 1,
-          kind: 'local-file',
-          handleId: newHandleId,
-          name: file.name,
-          ...(file.type ? { mimeType: file.type } : {}),
-          size: file.size,
-          mode: 'copy',
-          selectedColumns: isTableReplacement ? nextSelectedCols : [],
-        };
-
-    const preview: CanvasMaterialPreview | undefined = kind === 'pdf'
-      ? undefined
-      : {
-          kind: summary.kind === 'folder' || summary.kind === 'pdf'
-            ? 'file'
-            : (summary.kind as Exclude<CanvasMaterialPreview['kind'], 'folder'>),
-          title: summary.title || file.name,
-          size: typeof summary.size === 'number' ? summary.size : file.size,
-          ...(summary.mimeType ? { mimeType: summary.mimeType } : file.type ? { mimeType: file.type } : {}),
-          fileVersion: resolvedSha,
-          ...(summary.encoding ? { encoding: summary.encoding } : {}),
-          ...(summary.companionCachePath ? { companionCachePath: summary.companionCachePath } : {}),
-          ...(summary.outline ? { outline: summary.outline } : {}),
-          ...(typeof summary.lineCount === 'number' ? { lineCount: summary.lineCount } : {}),
-          ...(typeof summary.pageCount === 'number' ? { pageCount: summary.pageCount } : {}),
-          ...(typeof summary.slideCount === 'number' ? { slideCount: summary.slideCount } : {}),
-          ...(typeof summary.wordCount === 'number' ? { wordCount: summary.wordCount } : {}),
-          ...(typeof summary.tableCount === 'number' ? { tableCount: summary.tableCount } : {}),
-          ...(summary.table ? { table: { ...summary.table, rows: summary.table.rows.slice(0, 5) } } : {}),
-          ...(summary.profile ? { profile: { ...summary.profile, rows: summary.profile.rows.slice(0, 5) } } : {}),
-          ...(Array.isArray(summary.sheets)
-            ? { sheets: summary.sheets.map(s => ({ ...s, rows: s.rows.slice(0, 5) })) }
-            : {}),
-          ...(summary.legacyFormat ? { legacyFormat: summary.legacyFormat } : {}),
-          ...(summary.parseError ? { parseError: summary.parseError } : {}),
-          ...(summary.model3d ? { model3d: summary.model3d } : {}),
-          ...(summary.database ? { database: summary.database } : {}),
-          ...(summary.imageDataUrl ? { imageDataUrl: summary.imageDataUrl } : {}),
-        };
-
-    current.updateNodeData(nodeId, {
-      question: file.name,
-      attachmentNames: [file.name],
+    const { patch } = prepareReplacedImportedCopyNode({
+      existing,
+      fileName: file.name,
+      fileType: file.type,
+      fileSize: file.size,
+      handleId: newHandleId,
       sourceOrigin,
       workspacePath,
-      workspacePathStatus: workspacePath ? 'matched' : 'unmatched',
-      workspacePathCandidates: workspacePath ? [workspacePath] : [],
       fileVersion: resolvedSha,
-      encoding: summary.encoding,
-      companionCachePath: summary.companionCachePath,
-      outline: summary.outline,
-      lineCount: summary.lineCount,
-      pageCount: summary.pageCount,
-      slideCount: summary.slideCount,
-      columnSelections: nextColumnSelections,
-      staleColumns: nextStaleColumns,
-      researchFile,
-      materialPreview: preview,
+      kind,
+      summary,
     });
+
+    current.updateNodeData(nodeId, patch);
 
     return {
       nodeId,

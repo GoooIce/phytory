@@ -16,18 +16,14 @@ import { KIND_LABEL } from '../node-meta.ts';
 import { OverviewCardShell, type OverviewAccentTone } from './OverviewCardShell.tsx';
 import { FIXED_CARD_WIDTH, overviewCardSummary } from '../../lib/canvas-card-layout.ts';
 import type { WorkbenchCardProps } from '../types.ts';
-import { readLocalPdfReference } from '../../lib/research-pdf.ts';
-import { readResearchFileReference } from '../../lib/research-file.ts';
 import { CardFullscreenModal } from '../CardFullscreenModal.tsx';
 import { commitNoteEdit, readNoteVersion } from '../../lib/canvas-notes.ts';
-import { readMaterialPreview } from '../../lib/canvas-material-import.ts';
 import { submitsBranchKey } from '../../lib/canvas-drafts.ts';
 import { openBranchDraft } from '../../lib/canvas-draft-store.ts';
 import { defaultMaterialRegistry } from '../../lib/materials/registry.ts';
 import { formatPageRangesSummary } from '../../lib/materials/page-ranges.ts';
-import { readFolderEntries } from '../../lib/materials/plugins/folder.ts';
+import { readReferenceSourceMetadata } from '../../lib/materials/reference-lifecycle.ts';
 import { columnLabel, resolvePreviewSheetProfile, resolveSelectedIndices } from '../../lib/materials/plugins/table.ts';
-import { resolveSourceTargetDescriptor } from '../../lib/materials/source-loader.ts';
 import { formatEncodingDisplayLabel } from '../../lib/materials/text-encoding.ts';
 import type { MaterialPageRange } from '../../lib/materials/types.ts';
 import { formatByteSize, validateWorkspacePathDraft } from '../../lib/materials/workspace-match.ts';
@@ -137,13 +133,12 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
 
   if (kind === null) return null;
 
-  const pdf = readLocalPdfReference(data.researchFile);
-  const researchFile = readResearchFileReference(data.researchFile);
-  const materialPreview = readMaterialPreview(data.materialPreview);
+  const fileMeta = kind === 'file' ? readReferenceSourceMetadata(syntheticNode) : null;
+  const materialPreview = data.materialPreview as import('../../lib/canvas-material-import.ts').CanvasMaterialPreview | undefined;
 
   const firstLine = data.question.split('\n').map((line) => line.trim()).find((line) => line !== '') ?? '';
-  const title = kind === 'file'
-    ? (materialPreview?.title ?? pdf?.name ?? researchFile?.name ?? data.attachmentNames[0] ?? (firstLine || '未命名引用资料'))
+  const title = fileMeta
+    ? fileMeta.title
     : kind === 'link'
       ? (data.linkTitle || data.linkUrl || '未命名链接')
       : (firstLine.replace(/^#+\s*/, '') || '便签');
@@ -168,23 +163,15 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const isTextExcerpt = isSourceTextExcerpt || normalizedExcerpt?.kind === 'answer-text';
   const isSourceBackedExcerpt = isSourceTextExcerpt || normalizedExcerpt?.kind === 'pdf-image';
 
-  const isFolder = kind === 'file' && (
-    materialPreview?.kind === 'folder'
-    || (data.researchFile as { kind?: unknown } | undefined)?.kind === 'local-folder'
-    || Array.isArray(data.entries)
-  );
-  const folderEntries = isFolder ? readFolderEntries(syntheticNode) : [];
+  const isFolder = Boolean(fileMeta?.isFolder);
+  const folderEntries = fileMeta ? fileMeta.entries : [];
 
-  const sourceDesc = kind === 'file'
-    ? resolveSourceTargetDescriptor({ node: syntheticNode })
-    : null;
-
-  const resolvedPlugin = kind === 'file'
+  const resolvedPlugin = fileMeta
     ? defaultMaterialRegistry.resolve({
-        name: title,
-        mimeType: researchFile?.mimeType ?? materialPreview?.mimeType,
+        name: fileMeta.title,
+        mimeType: fileMeta.mimeType,
         isDirectory: isFolder,
-        kindHint: isFolder ? 'folder' : pdf ? 'pdf' : undefined,
+        kindHint: fileMeta.kind,
         node: syntheticNode,
       })
     : null;
@@ -307,8 +294,8 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
   };
 
   const renderFileLightSummaryBody = () => {
-    const workspaceStatus = data.workspacePathStatus ?? (data.workspacePath ? 'matched' : 'unmatched');
-    const sourceOrigin = sourceDesc?.sourceOrigin ?? 'local-preview';
+    const workspaceStatus = fileMeta?.workspacePathStatus ?? (data.workspacePathStatus ?? (data.workspacePath ? 'matched' : 'unmatched'));
+    const sourceOrigin = fileMeta?.sourceOrigin ?? 'local-preview';
     const originLabel = resolveSourceOriginLabel(sourceOrigin, workspaceStatus);
     const candidates = Array.isArray(data.workspacePathCandidates) ? data.workspacePathCandidates : [];
     const datalistId = `wb-ws-candidates-${id}`;
@@ -329,20 +316,20 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
     };
 
     const metaChips: string[] = [];
-    const size = sourceDesc?.size;
+    const size = fileMeta?.size;
     if (isFolder) {
       metaChips.push(`${folderEntries.length} 个文件`);
     } else if (typeof size === 'number') {
       metaChips.push(formatByteSize(size));
     }
 
-    const pageCount = data.pageCount ?? materialPreview?.pageCount;
-    const slideCount = data.slideCount ?? materialPreview?.slideCount;
-    const lineCount = data.lineCount ?? materialPreview?.lineCount;
-    const outlineCount = data.outline?.length ?? materialPreview?.outline?.length ?? 0;
-    const encodingLabel = formatEncodingDisplayLabel(data.encoding ?? materialPreview?.encoding);
-    const tableProfile = materialPreview?.profile;
-    const sheetsList = Array.isArray(materialPreview?.sheets) ? materialPreview.sheets : [];
+    const pageCount = fileMeta?.pageCount;
+    const slideCount = fileMeta?.slideCount;
+    const lineCount = fileMeta?.lineCount;
+    const outlineCount = fileMeta?.outline?.length ?? 0;
+    const encodingLabel = formatEncodingDisplayLabel(fileMeta?.encoding);
+    const tableProfile = fileMeta?.profile;
+    const sheetsList = Array.isArray(fileMeta?.sheets) ? fileMeta.sheets : [];
     const sheetsCount = sheetsList.length;
     const activeSheetName = data.structuralRange?.activeSheet?.trim()
       || tableProfile?.sheetName?.trim()
@@ -431,8 +418,8 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
             });
           }
         }
-      } else if (activeTableProfile && selections === undefined && researchFile?.selectedColumns?.length) {
-        const selIdx = resolveSelectedIndices(activeTableProfile, undefined, researchFile.selectedColumns);
+      } else if (activeTableProfile && selections === undefined && fileMeta?.legacySelectedColumns.length) {
+        const selIdx = resolveSelectedIndices(activeTableProfile, undefined, fileMeta.legacySelectedColumns);
         if (selIdx.length > 0) {
           const names = selIdx.slice(0, 3).map((i) => columnLabel(activeTableProfile, i)).join('、');
           rangeChips.push({
@@ -693,10 +680,10 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
             <span className="wb-node-kind">{badgeLabel}</span>
             {kind === 'file' ? (
               <span
-                className={`wb-source-origin-chip is-${data.workspacePathStatus === 'missing' ? 'missing' : (sourceDesc?.sourceOrigin ?? 'local-preview')}`}
-                data-source-origin-badge={sourceDesc?.sourceOrigin ?? 'local-preview'}
+                className={`wb-source-origin-chip is-${data.workspacePathStatus === 'missing' ? 'missing' : (fileMeta?.sourceOrigin ?? 'local-preview')}`}
+                data-source-origin-badge={fileMeta?.sourceOrigin ?? 'local-preview'}
               >
-                {resolveSourceOriginLabel(sourceDesc?.sourceOrigin, data.workspacePathStatus)}
+                {resolveSourceOriginLabel(fileMeta?.sourceOrigin, data.workspacePathStatus)}
               </span>
             ) : isChartExcerpt && excerptCharts.length > 1 ? (
               <span className="wb-node-token" data-chart-viewer-counter="">{safeChartIndex + 1} / {excerptCharts.length}</span>

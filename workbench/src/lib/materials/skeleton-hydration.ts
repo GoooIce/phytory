@@ -1,7 +1,8 @@
 import type { CanvasMaterialPreview } from '../canvas-material-import.ts';
 import { defaultMaterialsHost } from '../host-bridge.ts';
 import type { WorkbenchNode } from '../model.ts';
-import { readLocalPdfReference, readResearchFileReference } from './reference-decoders.ts';
+import { readResearchFileReference } from './reference-decoders.ts';
+import { readReferenceMetadataCore } from './reference-metadata.ts';
 import { sha256Hex } from './byte-source.ts';
 import type { MaterialsHost } from './host.ts';
 import { isValidSha256Hex } from './ooxml-cache.ts';
@@ -210,29 +211,25 @@ function resolveNodeFormatInfo(node: WorkbenchNode): {
   kind: MaterialKind;
   isLegacy: boolean;
 } {
-  const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;
-  const pdf = readLocalPdfReference(node.data.researchFile);
-  const rf = readResearchFileReference(node.data.researchFile);
-  const isFolder = Boolean(
-    preview?.kind === 'folder'
-    || (node.data.researchFile as { kind?: unknown } | undefined)?.kind === 'local-folder'
-    || Array.isArray(node.data.entries),
-  );
-  const name = preview?.title
-    ?? pdf?.name
-    ?? rf?.name
-    ?? node.data.attachmentNames[0]
-    ?? node.data.question.split('\n')[0]
-    ?? '';
-  const mimeType = rf?.mimeType ?? preview?.mimeType ?? (pdf ? 'application/pdf' : '');
-  const kindHint = isFolder
-    ? 'folder' as const
-    : ((preview?.kind as MaterialKind | undefined) ?? (pdf ? 'pdf' : undefined));
-  const candidate = { name, mimeType, isDirectory: isFolder, ...(kindHint ? { kindHint } : {}), node };
+  const core = readReferenceMetadataCore(node, undefined, (candidate) => defaultMaterialRegistry.classify(candidate));
+  const mimeType = core.mimeType ?? '';
+  const candidate = {
+    name: core.title,
+    mimeType,
+    isDirectory: core.isFolder,
+    kindHint: core.kind,
+    node,
+  };
   const plugin = defaultMaterialRegistry.resolve(candidate);
-  const kind = isFolder ? 'folder' : (kindHint ?? defaultMaterialRegistry.classify(candidate));
-  const isLegacy = Boolean(preview?.legacyFormat || plugin.detectLegacyFormat?.({ name, mimeType, node }));
-  return { plugin, isFolder, name, mimeType, kind, isLegacy };
+  const isLegacy = Boolean(core.legacyFormat || plugin.detectLegacyFormat?.({ name: core.title, mimeType, node }));
+  return {
+    plugin,
+    isFolder: core.isFolder,
+    name: core.title,
+    mimeType,
+    kind: core.kind,
+    isLegacy,
+  };
 }
 
 /** Determine whether a wired workspace-backed node needs lazy skeleton or OOXML companion-cache hydration. */

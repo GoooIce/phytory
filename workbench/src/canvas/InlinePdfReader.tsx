@@ -10,11 +10,14 @@ import {
 } from '../lib/materials/page-ranges.ts';
 import {
   loadSourceBytes,
+  replaceImportedCopySource,
   resolveSourceTargetDescriptor,
   type SourceLoadErrorCode,
   type SourceLoadTarget,
 } from '../lib/materials/source-loader.ts';
 import type { MaterialsHost } from '../lib/materials/host.ts';
+import type { ResearchLocalPdf } from '../lib/materials/reference-decoders.ts';
+import { synthesizePdfFallbackNode } from '../lib/materials/reference-lifecycle.ts';
 import type {
   MaterialEntry,
   MaterialPageRange,
@@ -23,7 +26,6 @@ import type {
 } from '../lib/materials/types.ts';
 import type { WorkbenchNode } from '../lib/model.ts';
 import { excerptPdfImage, excerptPdfText } from '../lib/research-excerpt.ts';
-import { readResearchPdf, replaceResearchPdf, type ResearchLocalPdf } from '../lib/research-pdf.ts';
 import { useWorkbench } from '../store.ts';
 import { RetrieveOriginalButton } from './materials/RetrieveOriginalButton.tsx';
 import { SourceDegradationCard } from './materials/SourceDegradationCard.tsx';
@@ -292,6 +294,7 @@ export interface InlinePdfReaderProps {
   onLoadedMetadata?: (meta: { pageCount: number; fileVersion: string }) => void;
   onOpenSystemApp?: () => Promise<void> | void;
   onReportDegradation?: (failure: SourceReaderDegradationReport) => void;
+  host?: MaterialsHost;
   /** Optional version seed for deterministic SSR/unit verification. */
   initialVersionForTest?: string;
 }
@@ -316,6 +319,7 @@ export function InlinePdfReader({
   onLoadedMetadata,
   onOpenSystemApp,
   onReportDegradation,
+  host,
   initialVersionForTest,
 }: InlinePdfReaderProps) {
   const focusNode = useWorkbench(state => state.focusNode);
@@ -413,35 +417,30 @@ export function InlinePdfReader({
     setRendered(null);
     void (async () => {
       try {
-        let bytes: Uint8Array;
-        let fileVersion: string;
-        if (nodeRef.current) {
-          const loadedRes = await loadFullPdfBytes({
-            node: nodeRef.current,
+        const targetNode = nodeRef.current ?? synthesizePdfFallbackNode(sourceId, referenceRef.current);
+        const loadedRes = await loadFullPdfBytes(
+          {
+            node: targetNode,
             entry: entryRef.current,
             workspaceId,
-          });
-          if (disposed) return;
-          if (!loadedRes.ok) {
-            if (loadedRes.code === 'missing' && onReportDegradationRef.current) {
-              onReportDegradationRef.current({ code: 'missing', message: loadedRes.message });
-            }
-            setLoadFailure({
-              code: loadedRes.code,
-              message: loadedRes.message,
-              size: loadedRes.size,
-              resolvedPath: loadedRes.resolvedPath,
-            });
-            return;
+          },
+          { ...(host ? { host } : {}) },
+        );
+        if (disposed) return;
+        if (!loadedRes.ok) {
+          if (loadedRes.code === 'missing' && onReportDegradationRef.current) {
+            onReportDegradationRef.current({ code: 'missing', message: loadedRes.message });
           }
-          bytes = loadedRes.bytes;
-          fileVersion = loadedRes.fileVersion;
-        } else {
-          const result = await readResearchPdf(referenceRef.current);
-          if (disposed) return;
-          bytes = result.bytes;
-          fileVersion = result.version;
+          setLoadFailure({
+            code: loadedRes.code,
+            message: loadedRes.message,
+            size: loadedRes.size,
+            resolvedPath: loadedRes.resolvedPath,
+          });
+          return;
         }
+        const bytes = loadedRes.bytes;
+        const fileVersion = loadedRes.fileVersion;
         setupWorker();
         loaded = await getDocument({
           data: new Uint8Array(bytes),
@@ -467,7 +466,7 @@ export function InlinePdfReader({
       disposed = true;
       if (loaded) void loaded.destroy();
     };
-  }, [sourceKey, workspaceId, initialVersionForTest]);
+  }, [sourceKey, workspaceId, initialVersionForTest, host, sourceId]);
 
   useEffect(() => {
     if (!doc || showingFallbackImage || !canvasRef.current || !textLayerRef.current || !surfaceRef.current) return;
@@ -960,7 +959,16 @@ export function InlinePdfReader({
                 const file = event.currentTarget.files?.[0];
                 event.currentTarget.value = '';
                 if (file) {
-                  void replaceResearchPdf(projectId, sourceId, file).catch(error => {
+                  void replaceImportedCopySource(projectId, sourceId, file, {
+                    workspaceId,
+                    ...(host ? { host } : {}),
+                  }).then((res) => {
+                    setVersion(res.fileVersion);
+                    setLoadFailure(null);
+                    setRetryNonce(n => n + 1);
+                    onNotify?.('success', `已替换为新版 PDF：${res.name}`);
+                    onAfterSave?.();
+                  }).catch(error => {
                     onNotify?.('error', error instanceof Error ? error.message : String(error));
                   });
                 }

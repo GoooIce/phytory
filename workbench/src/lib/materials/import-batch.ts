@@ -1,15 +1,18 @@
 import {
   groupImportedEntries,
   isIgnoredImportPath,
-  type CanvasMaterialPreview,
   type DropMaterialBatch,
 } from '../canvas-material-import.ts';
 import { inheritedCanvasWorkspace } from '../canvas-workspace-selection.ts';
 import { defaultMaterialsHost } from '../host-bridge.ts';
 import { deleteStoredMaterialHandles, storeMaterialBatch } from '../local-material-storage.ts';
-import { decodeGraph, type WorkbenchNode } from '../model.ts';
+import type { WorkbenchNode } from '../model.ts';
 import { useWorkbench } from '../../store.ts';
 import type { MaterialsHost } from './host.ts';
+import {
+  buildReferenceSourceNode,
+  resolveReferenceCardPosition,
+} from './reference-lifecycle.ts';
 import { defaultMaterialRegistry } from './registry.ts';
 import type {
   MaterialEntry,
@@ -48,29 +51,6 @@ export interface ImportBatchResult {
   workspaceRefCount?: number;
   importedCopyCount?: number;
   localPreviewCount?: number;
-}
-
-function resolveNonOverlappingPosition(
-  desired: { x: number; y: number },
-  width: number,
-  occupied: readonly WorkbenchNode[],
-): { x: number; y: number } {
-  const height = 280;
-  const gap = 44;
-  const pos = { x: Math.round(desired.x), y: Math.round(desired.y) };
-  for (let attempt = 0; attempt < 16; attempt++) {
-    const collider = occupied.find(existing => {
-      const ew = existing.width ?? 408;
-      const eh = existing.height ?? 280;
-      return pos.x < existing.position.x + ew + gap
-        && pos.x + width + gap > existing.position.x
-        && pos.y < existing.position.y + eh + gap
-        && pos.y + height + gap > existing.position.y;
-    });
-    if (!collider) break;
-    pos.x = Math.round(collider.position.x + (collider.width ?? 408) + gap);
-  }
-  return pos;
 }
 
 function isDropBatchArray(input: File[] | DropMaterialBatch[]): input is DropMaterialBatch[] {
@@ -272,25 +252,26 @@ export async function importBatchToCanvas(
   try {
     const stateBeforeExternal = useWorkbench.getState();
     const spreadLayout = options?.layout === 'spread';
-    const baseOrigin = resolveNonOverlappingPosition(origin, 360, stateBeforeExternal.nodes);
+    const baseOrigin = resolveReferenceCardPosition({
+      mode: 'non-overlapping',
+      desired: origin,
+      width: 360,
+      occupied: stateBeforeExternal.nodes,
+    });
     let offset = 0;
     const createdNodes: WorkbenchNode[] = [];
 
     for (const batch of externalBatches) {
-      const pos = spreadLayout
-        ? resolveNonOverlappingPosition(
-          {
-            x: Math.round(baseOrigin.x + Math.floor(offset / 2) * 408),
-            y: Math.round(baseOrigin.y + (offset % 2) * 420),
-          },
-          360,
-          [...stateBeforeExternal.nodes, ...createdNodes],
-        )
-        : { x: Math.round(baseOrigin.x + offset * 36), y: Math.round(baseOrigin.y + offset * 28) };
+      const pos = resolveReferenceCardPosition({
+        mode: spreadLayout ? 'spread' : 'cascade',
+        origin: baseOrigin,
+        index: offset,
+        width: 360,
+        occupied: [...stateBeforeExternal.nodes, ...createdNodes],
+      });
       offset++;
 
       if (batch.kind === 'folder') {
-        const id = `folder-${crypto.randomUUID()}`;
         const folderEntries: MaterialEntry[] = [];
         const folderPrefix = `${batch.title.replaceAll('\\', '/').replace(/\/+$/, '')}/`;
         const preparedChildren: Array<{
@@ -436,43 +417,20 @@ export async function importBatchToCanvas(
           });
         }
 
-        const preview: CanvasMaterialPreview = {
+        const node = buildReferenceSourceNode({
+          position: pos,
+          width: 408,
+          name: batch.title,
           kind: 'folder',
-          title: batch.title,
+          sourceOrigin,
+          ...(workspacePath ? { workspacePath } : {}),
+          workspacePathStatus,
+          workspacePathCandidates,
           entries: folderEntries,
-        };
-
-        const node = decodeGraph({
-          nodes: [{
-            id,
-            position: pos,
-            width: 408,
-            data: {
-              kind: 'file',
-              question: batch.title,
-              attachments: folderEntries.map(entry => ({ name: entry.path })),
-              entries: folderEntries,
-              reader: { entryId: null, pages: {} },
-              materialPreview: preview,
-              sourceOrigin,
-              researchFile: {
-                version: 1,
-                kind: 'local-folder',
-                name: batch.title,
-                entries: folderEntries,
-                reader: { entryId: null, pages: {} },
-              },
-              ...(workspacePath ? { workspacePath } : {}),
-              workspacePathStatus,
-              ...(workspacePathCandidates.length ? { workspacePathCandidates } : {}),
-            },
-          }],
-        })?.nodes[0];
-        if (node) {
-          createdNodes.push(node);
-          if (!firstId) firstId = id;
-          lastLabel = batch.title;
-        }
+        });
+        createdNodes.push(node);
+        if (!firstId) firstId = node.id;
+        lastLabel = batch.title;
         continue;
       }
 
@@ -519,37 +477,23 @@ export async function importBatchToCanvas(
       }
 
       if (kind === 'pdf') {
-        const id = `pdf-${crypto.randomUUID()}`;
-        const node = decodeGraph({
-          nodes: [{
-            id,
-            position: pos,
-            width: 408,
-            data: {
-              kind: 'file',
-              question: file.name,
-              attachments: [{ name: file.name }],
-              sourceOrigin,
-              ...(fileVersion ? { fileVersion } : {}),
-              researchFile: {
-                version: 1,
-                kind: 'local-pdf',
-                handleId: storedHandleId,
-                name: file.name,
-                size: file.size,
-                mode: 'copy',
-              },
-              ...(workspacePath ? { workspacePath } : {}),
-              workspacePathStatus,
-              ...(workspacePathCandidates.length ? { workspacePathCandidates } : {}),
-            },
-          }],
-        })?.nodes[0];
-        if (node) {
-          createdNodes.push(node);
-          if (!firstId) firstId = id;
-          lastLabel = file.name;
-        }
+        const node = buildReferenceSourceNode({
+          position: pos,
+          width: 408,
+          name: file.name,
+          kind: 'pdf',
+          sourceOrigin,
+          ...(workspacePath ? { workspacePath } : {}),
+          workspacePathStatus,
+          workspacePathCandidates,
+          handleId: storedHandleId,
+          size: file.size,
+          ...(fileVersion ? { fileVersion } : {}),
+          legacyMode: 'copy',
+        });
+        createdNodes.push(node);
+        if (!firstId) firstId = node.id;
+        lastLabel = file.name;
         continue;
       }
 
@@ -577,72 +521,26 @@ export async function importBatchToCanvas(
             kindHint: kind,
             ...extractContext,
           });
-      const preview: CanvasMaterialPreview = {
-        kind: summary.kind === 'folder' || summary.kind === 'pdf'
-          ? 'file'
-          : (summary.kind as Exclude<CanvasMaterialPreview['kind'], 'folder'>),
-        title: summary.title || file.name,
-        ...(typeof summary.size === 'number' ? { size: summary.size } : { size: file.size }),
-        ...(summary.mimeType ? { mimeType: summary.mimeType } : file.type ? { mimeType: file.type } : {}),
-        ...(fileVersion ? { fileVersion } : {}),
-        ...(summary.encoding ? { encoding: summary.encoding } : {}),
-        ...(summary.companionCachePath ? { companionCachePath: summary.companionCachePath } : {}),
-        ...(summary.outline ? { outline: summary.outline } : {}),
-        ...(typeof summary.lineCount === 'number' ? { lineCount: summary.lineCount } : {}),
-        ...(typeof summary.pageCount === 'number' ? { pageCount: summary.pageCount } : {}),
-        ...(typeof summary.slideCount === 'number' ? { slideCount: summary.slideCount } : {}),
-        ...(typeof summary.wordCount === 'number' ? { wordCount: summary.wordCount } : {}),
-        ...(typeof summary.tableCount === 'number' ? { tableCount: summary.tableCount } : {}),
-        ...(summary.table ? { table: { ...summary.table, rows: summary.table.rows.slice(0, 5) } } : {}),
-        ...(summary.profile ? { profile: { ...summary.profile, rows: summary.profile.rows.slice(0, 5) } } : {}),
-        ...(summary.sheets ? { sheets: summary.sheets.map(s => ({ ...s, rows: s.rows.slice(0, 5) })) } : {}),
-        ...(summary.legacyFormat ? { legacyFormat: summary.legacyFormat } : {}),
-        ...(summary.parseError ? { parseError: summary.parseError } : {}),
-        ...(summary.model3d ? { model3d: summary.model3d } : {}),
-        ...(summary.database ? { database: summary.database } : {}),
-        ...(summary.imageDataUrl ? { imageDataUrl: summary.imageDataUrl } : {}),
-      };
 
-      const id = `file-${crypto.randomUUID()}`;
-      const node = decodeGraph({
-        nodes: [{
-          id,
-          position: pos,
-          width: kind === 'table' || kind === 'excel' ? 408 : 360,
-          data: {
-            kind: 'file',
-            question: file.name,
-            attachments: [{ name: file.name }],
-            sourceOrigin,
-            ...(fileVersion ? { fileVersion } : {}),
-            ...(summary.encoding ? { encoding: summary.encoding } : {}),
-            ...(summary.companionCachePath ? { companionCachePath: summary.companionCachePath } : {}),
-            ...(summary.outline ? { outline: summary.outline } : {}),
-            ...(typeof summary.lineCount === 'number' ? { lineCount: summary.lineCount } : {}),
-            ...(typeof summary.pageCount === 'number' ? { pageCount: summary.pageCount } : {}),
-            ...(typeof summary.slideCount === 'number' ? { slideCount: summary.slideCount } : {}),
-            materialPreview: preview,
-            researchFile: {
-              version: 1,
-              kind: 'local-file',
-              handleId: storedHandleId,
-              name: file.name,
-              mimeType: file.type,
-              size: file.size,
-              mode: 'copy',
-              selectedColumns: [],
-            },
-            ...(workspacePath ? { workspacePath } : {}),
-            workspacePathStatus,
-            ...(workspacePathCandidates.length ? { workspacePathCandidates } : {}),
-          },
-        }],
-      })?.nodes[0];
-      if (node) {
-        createdNodes.push(node);
-        if (!firstId) firstId = id;
-        lastLabel = file.name;
-      }
+      const node = buildReferenceSourceNode({
+        position: pos,
+        width: kind === 'table' || kind === 'excel' ? 408 : 360,
+        name: file.name,
+        kind,
+        sourceOrigin,
+        ...(workspacePath ? { workspacePath } : {}),
+        workspacePathStatus,
+        workspacePathCandidates,
+        handleId: storedHandleId,
+        ...(file.type ? { mimeType: file.type } : {}),
+        size: file.size,
+        ...(fileVersion ? { fileVersion } : {}),
+        skeleton: summary,
+        legacyMode: 'copy',
+      });
+      createdNodes.push(node);
+      if (!firstId) firstId = node.id;
+      lastLabel = file.name;
     }
 
     if (createdNodes.length > 0) {

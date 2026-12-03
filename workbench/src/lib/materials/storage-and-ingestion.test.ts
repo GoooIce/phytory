@@ -10,8 +10,7 @@ import {
 } from '../canvas-material-import.ts';
 import { emptyHistory } from '../history.ts';
 import { mapMaterialStorageError, storeMaterialBatch } from '../local-material-storage.ts';
-import { readResearchFileReference } from '../research-file.ts';
-import { importResearchPdf, readLocalPdfReference } from '../research-pdf.ts';
+import { readLocalPdfReference, readResearchFileReference } from './reference-decoders.ts';
 
 function createMemoryUseStore(map = new Map<string, unknown>(), options: { failOnWriteCount?: number; errorToThrow?: unknown } = {}): UseStore {
   let writes = 0;
@@ -224,7 +223,7 @@ test('extractDropMaterialBatches recursively loops readEntries() and preserves e
   assert.equal(batches[1].items.length, 0);
 });
 
-test('importBatchToCanvas & importResearchPdf fix selectedColumns, drop coords, question dump, and folder child IDB persistence', async () => {
+test('importBatchToCanvas fixes selectedColumns, drop coords, question dump, and folder child IDB persistence', async () => {
   const csvBody = 'gene,val\n' + 'G1,10\n'.repeat(1000);
   const csvFile = new File([csvBody], 'counts.csv', { type: 'text/csv' });
   const pdfFile = new File(['%PDF-1.4\n'], 'paper.pdf', { type: 'application/pdf' });
@@ -246,10 +245,10 @@ test('importBatchToCanvas & importResearchPdf fix selectedColumns, drop coords, 
   assert.ok(pdfRef);
   assert.deepEqual(pdfNode.position, { x: 456, y: 338 }, 'PDF drop must use origin coordinates instead of (0,0)');
 
-  // Direct importResearchPdf with explicit position
-  const directPdfId = await importResearchPdf('p-materials', pdfFile, { position: { x: 700, y: 200 } });
-  const directPdfNode = useWorkbench.getState().nodes.find(n => n.id === directPdfId)!;
-  assert.deepEqual(directPdfNode.position, { x: 700, y: 200 });
+  // Direct PDF batch import with explicit origin
+  const directPdfRes = await importBatchToCanvas([pdfFile], 'p-materials', { x: 1100, y: 200 });
+  const directPdfNode = useWorkbench.getState().nodes.find(n => n.id === directPdfRes.firstId)!;
+  assert.deepEqual(directPdfNode.position, { x: 1100, y: 200 });
 
   // Folder batch persists all child files into IDB
   await importBatchToCanvas(

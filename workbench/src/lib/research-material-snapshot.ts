@@ -1,12 +1,11 @@
 import { sha256 } from '@noble/hashes/sha2.js';
-import type { CanvasMaterialPreview } from './canvas-material-import.ts';
 import { readStoredMaterialFile } from './local-material-storage.ts';
 import { formatDshFileMention } from './materials/mention.ts';
 import { collectStandaloneFrozenTables, freezeTableCitation, resolveSelectedIndices } from './materials/plugins/table.ts';
+import { readReferenceSourceMetadata } from './materials/reference-lifecycle.ts';
 import { defaultMaterialRegistry } from './materials/registry.ts';
 import type { FrozenTableCitation, MaterialEntry, MaterialKind, MaterialStructuralRange, TableSheetProfile, WorkspacePathStatus } from './materials/types.ts';
 import type { WorkbenchNode } from './model.ts';
-import { readLocalPdfReference, readResearchFileReference } from './materials/reference-decoders.ts';
 
 export type ResearchMaterialSnapshot =
   | {
@@ -115,31 +114,24 @@ export async function snapshotResearchMaterials(
 
     if (node.data.kind !== 'file') continue;
 
-    const pdf = readLocalPdfReference(node.data.researchFile);
-    const file = readResearchFileReference(node.data.researchFile);
-    const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;
-    const isFolder = preview?.kind === 'folder'
-      || (node.data.researchFile as { kind?: string } | undefined)?.kind === 'local-folder'
-      || Array.isArray(node.data.entries);
-    const name = pdf?.name ?? file?.name ?? preview?.title ?? node.data.attachmentNames[0] ?? 'material';
-    const legacySelectedColumns = file ? [...file.selectedColumns] : [];
+    const meta = readReferenceSourceMetadata(node);
+    const isFolder = meta.isFolder;
+    const name = meta.title;
+    const legacySelectedColumns = meta.legacySelectedColumns;
 
     const plugin = defaultMaterialRegistry.resolve({
       name,
-      mimeType: file?.mimeType ?? preview?.mimeType,
+      mimeType: meta.mimeType,
       isDirectory: isFolder,
-      kindHint: isFolder ? 'folder' : pdf ? 'pdf' : undefined,
+      kindHint: meta.kind,
       node,
     });
     const activeEntry = isFolder ? activeFolderEntry(node) : undefined;
-    const targetProfile: TableSheetProfile | undefined = activeEntry
-      ? activeEntry.profile
-      : preview?.profile;
-    const targetSelections = activeEntry
-      ? activeEntry.columnSelections
-      : node.data.columnSelections;
-    const isTableTarget = (activeEntry ? (activeEntry.kind === 'table' || activeEntry.kind === 'excel') : (plugin.kind === 'table' || preview?.kind === 'excel'));
-    const frozenTable = isTableTarget && targetProfile && !preview?.legacyFormat && activeEntry?.legacyFormat !== 'xls'
+    const entryMeta = activeEntry ? readReferenceSourceMetadata(node, activeEntry) : undefined;
+    const targetProfile: TableSheetProfile | undefined = entryMeta ? entryMeta.profile : meta.profile;
+    const targetSelections = entryMeta ? entryMeta.columnSelections : meta.columnSelections;
+    const isTableTarget = (entryMeta ? (entryMeta.kind === 'table' || entryMeta.kind === 'excel') : (meta.kind === 'table' || meta.kind === 'excel'));
+    const frozenTable = isTableTarget && targetProfile && meta.legacyFormat !== 'xls' && entryMeta?.legacyFormat !== 'xls'
       ? freezeTableCitation(
           node.id,
           activeEntry?.name ?? name,
@@ -148,8 +140,9 @@ export async function snapshotResearchMaterials(
           activeEntry?.id,
         )
       : undefined;
-    const standaloneFrozenTables = !isFolder && isTableTarget && !preview?.legacyFormat
-      ? collectStandaloneFrozenTables(node.id, name, preview, targetSelections)
+    const previewForCollect = node.data.materialPreview as Parameters<typeof collectStandaloneFrozenTables>[2];
+    const standaloneFrozenTables = !isFolder && isTableTarget && meta.legacyFormat !== 'xls'
+      ? collectStandaloneFrozenTables(node.id, name, previewForCollect, targetSelections)
       : [];
     const useActiveStandaloneFrozen = Boolean(
       frozenTable && (frozenTable.header.length > 0 || standaloneFrozenTables.length === 0),
@@ -181,9 +174,9 @@ export async function snapshotResearchMaterials(
       ...(effectiveStandaloneFrozenTables ? { frozenTables: effectiveStandaloneFrozenTables } : {}),
     });
 
-    const pageCount = activeEntry?.pageCount ?? (!isFolder ? (node.data.pageCount ?? preview?.pageCount) : undefined);
-    const structuralRange = activeEntry?.structuralRange ?? (!isFolder ? node.data.structuralRange : undefined);
-    const handleId = pdf?.handleId ?? file?.handleId;
+    const pageCount = entryMeta ? entryMeta.pageCount : (!isFolder ? meta.pageCount : undefined);
+    const structuralRange = entryMeta ? entryMeta.structuralRange : (!isFolder ? meta.structuralRange : undefined);
+    const handleId = meta.handleId;
     if (handleId) {
       try {
         const version = await hashHandleIfPresent(handleId);
@@ -197,7 +190,7 @@ export async function snapshotResearchMaterials(
           pathStatus: formatted.status,
           isDirectory: formatted.isDirectory,
           selectedColumns,
-          materialKind: preview?.kind ?? plugin.kind,
+          materialKind: meta.kind,
           ...(effectiveStandaloneFrozenTable ? { frozenTable: effectiveStandaloneFrozenTable } : {}),
           ...(effectiveStandaloneFrozenTables ? { frozenTables: effectiveStandaloneFrozenTables } : {}),
           ...(structuralRange ? { structuralRange } : {}),
@@ -218,7 +211,7 @@ export async function snapshotResearchMaterials(
     }
 
     if (isFolder) {
-      const entries = (Array.isArray(node.data.entries) ? node.data.entries : []) as MaterialEntry[];
+      const entries = meta.entries;
       const handleIds = entries.map(item => item.handleId).filter((id): id is string => typeof id === 'string' && id.length > 0);
       if (handleIds.length > 0) {
         let missing = false;
@@ -285,12 +278,12 @@ export async function snapshotResearchMaterials(
       pathStatus: formatted.status,
       isDirectory: formatted.isDirectory,
       selectedColumns,
-      materialKind: preview?.kind ?? plugin.kind,
+      materialKind: meta.kind,
       ...(effectiveStandaloneFrozenTable ? { frozenTable: effectiveStandaloneFrozenTable } : {}),
       ...(effectiveStandaloneFrozenTables ? { frozenTables: effectiveStandaloneFrozenTables } : {}),
       ...(structuralRange ? { structuralRange } : {}),
       ...(typeof pageCount === 'number' && pageCount > 0 ? { pageCount } : {}),
-      ...(node.data.fileVersion ? { version: node.data.fileVersion } : {}),
+      ...(meta.fileVersion ? { version: meta.fileVersion } : {}),
     });
   }
   return result;

@@ -1,6 +1,6 @@
-import type { CanvasMaterialPreview } from '../../canvas-material-import.ts';
 import type { WorkbenchNode } from '../../model.ts';
 import { formatDshFileMention } from '../mention.ts';
+import { readCanonicalFolderEntries, readReferenceMetadataCore } from '../reference-metadata.ts';
 import { defaultMaterialRegistry } from '../registry.ts';
 import type {
   MaterialCandidate,
@@ -14,34 +14,11 @@ import type {
 import { resolveNodeWorkspacePath } from '../workspace-match.ts';
 
 export function readFolderEntries(node: WorkbenchNode): MaterialEntry[] {
-  if (Array.isArray(node.data.entries)) {
-    return node.data.entries as MaterialEntry[];
-  }
-  const rf = node.data.researchFile as { kind?: string; entries?: unknown } | undefined;
-  if (rf?.kind === 'local-folder' && Array.isArray(rf.entries)) {
-    return rf.entries as MaterialEntry[];
-  }
-  const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;
-  if (preview?.kind === 'folder' && Array.isArray(preview.entries)) {
-    return preview.entries.map((item, idx) => ({
-      id: typeof item.id === 'string' && item.id ? item.id : `entry-${idx}`,
-      name: typeof item.name === 'string' && item.name ? item.name : (item.path.split('/').pop() ?? item.path),
-      path: item.path,
-      kind: (typeof item.kind === 'string' ? item.kind : 'file') as MaterialEntry['kind'],
-      size: typeof item.size === 'number' ? item.size : 0,
-      ...(typeof item.mimeType === 'string' ? { mimeType: item.mimeType } : {}),
-      ...(typeof item.handleId === 'string' ? { handleId: item.handleId } : {}),
-    }));
-  }
-  return [];
+  return readCanonicalFolderEntries(node);
 }
 
 export function folderTitle(node: WorkbenchNode): string {
-  const preview = node.data.materialPreview as { title?: unknown } | undefined;
-  if (typeof preview?.title === 'string' && preview.title) return preview.title;
-  const rf = node.data.researchFile as { name?: unknown } | undefined;
-  if (typeof rf?.name === 'string' && rf.name) return rf.name;
-  return node.data.attachmentNames[0] || node.data.question.split('\n')[0] || '文件夹';
+  return readReferenceMetadataCore(node).title || '文件夹';
 }
 
 function stripOuterBrackets(line: string): string {

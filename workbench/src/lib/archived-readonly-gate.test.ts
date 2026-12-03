@@ -3983,13 +3983,12 @@ test('remaining store.ts mutators, CanvasQuickSearch, and CanvasImportDialog enf
   }
 });
 
-test('SelectionToolbar, WorkspaceBindingChip, WorkspacePathRelocateDialog, ResearchFileControls, standalone DiagnosticLoopCard, and CanvasRoute/radial-wheel fail closed across modes', async () => {
+test('SelectionToolbar, WorkspaceBindingChip, WorkspacePathRelocateDialog, standalone DiagnosticLoopCard, and CanvasRoute/radial-wheel fail closed across modes', async () => {
   const harness = await loadTsxHarness<{
     runSiblingProbes: () => {
       selectionToolbar: Record<string, string>;
       workspaceChip: Record<string, string>;
       relocateDialog: Record<string, string>;
-      researchFileControls: Record<string, string>;
       diagnosticStandalone: Record<string, string>;
       radialWheelAllowed: Record<string, boolean>;
     };
@@ -4003,14 +4002,12 @@ test('SelectionToolbar, WorkspaceBindingChip, WorkspacePathRelocateDialog, Resea
       import { SelectionToolbar } from '../canvas/SelectionToolbar.tsx';
       import { WorkspaceBindingChip } from '../canvas/WorkspaceBindingChip.tsx';
       import { WorkspacePathRelocateDialog } from '../canvas/WorkspacePathRelocateDialog.tsx';
-      import { ResearchFileControls } from '../canvas/ResearchFileControls.tsx';
       import { DiagnosticLoopCard } from '../canvas/nodes/DiagnosticLoopCard.tsx';
 
       export function runSiblingProbes() {
         const selectionToolbar: Record<string, string> = {};
         const workspaceChip: Record<string, string> = {};
         const relocateDialog: Record<string, string> = {};
-        const researchFileControls: Record<string, string> = {};
         const diagnosticStandalone: Record<string, string> = {};
         const radialWheelAllowed: Record<string, boolean> = {};
 
@@ -4094,10 +4091,6 @@ test('SelectionToolbar, WorkspaceBindingChip, WorkspacePathRelocateDialog, Resea
               });
             }
             relocateDialog[c.key] = renderToString(React.createElement(WorkspacePathRelocateDialog, { workspaceId: 'ws-sib' }));
-            researchFileControls[c.key] = renderToString(React.createElement(ResearchFileControls, {
-              nodeId: 'n-reloc',
-              reference: { name: 'missing.csv', mode: 'copy', selectedColumns: [] },
-            }));
             diagnosticStandalone[c.key] = renderToString(React.createElement(DiagnosticLoopCard, {
               nodeId: 'n-diag',
               item: diagItem as never,
@@ -4112,7 +4105,6 @@ test('SelectionToolbar, WorkspaceBindingChip, WorkspacePathRelocateDialog, Resea
           selectionToolbar,
           workspaceChip,
           relocateDialog,
-          researchFileControls,
           diagnosticStandalone,
           radialWheelAllowed,
         };
@@ -4132,7 +4124,6 @@ test('SelectionToolbar, WorkspaceBindingChip, WorkspacePathRelocateDialog, Resea
     assert.match(out.relocateDialog.writable, /data-relocate-recheck=""/);
     assert.match(out.relocateDialog.writable, /data-relocate-replace-file=""/);
 
-    assert.match(out.researchFileControls.writable, /替换文件/);
     assert.match(out.diagnosticStandalone.writable, /data-diag-record-red=""/);
     assert.match(out.diagnosticStandalone.writable, /<button\b(?=[^>]*data-diag-phase-step="1")(?![^>]*\bdisabled\b)/);
 
@@ -4150,7 +4141,6 @@ test('SelectionToolbar, WorkspaceBindingChip, WorkspacePathRelocateDialog, Resea
         assert.doesNotMatch(out.relocateDialog[mode], /data-relocate-recheck=/, `${mode}: relocate recheck must be omitted`);
         assert.doesNotMatch(out.relocateDialog[mode], /data-relocate-replace-file=/, `${mode}: relocate replace-file must be omitted`);
       }
-      assert.doesNotMatch(out.researchFileControls[mode], /替换文件/, `${mode}: ResearchFileControls must omit replace-file`);
       assert.doesNotMatch(out.diagnosticStandalone[mode], /data-diag-record-red=/, `${mode}: standalone DiagnosticLoopCard must omit record-red`);
       assert.doesNotMatch(out.diagnosticStandalone[mode], /data-diag-advance-next=/, `${mode}: standalone DiagnosticLoopCard must omit advance-next`);
       assert.match(out.diagnosticStandalone[mode], /<button\b(?=[^>]*data-diag-phase-step="1")(?=[^>]*\bdisabled\b)/, `${mode}: standalone DiagnosticLoopCard phase step must be disabled`);
@@ -5437,21 +5427,23 @@ test('canvas-draft-store and canvas-branch-references fail closed under presenta
   }
 });
 
-test('research-file and research-pdf import/replace mutators fail closed before IndexedDB writes under presentation and archived nodes', async () => {
+test('unified Reference Source import/replace mutators fail closed before IndexedDB or host writes under presentation and archived nodes', async () => {
   const harness = await loadTsxHarness<{
     runFileAndPdfGateProbes: () => Promise<{
-      importFilePres: { rejected: boolean; idbPuts: number; nodeDelta: number; dirty: boolean };
-      importPdfPres: { rejected: boolean; idbPuts: number; nodeDelta: number; dirty: boolean };
-      replaceFile: Record<string, { rejected: boolean; idbPuts: number; dirty: boolean; handleUnchanged: boolean }>;
-      replacePdf: Record<string, { rejected: boolean; idbPuts: number; dirty: boolean; handleUnchanged: boolean }>;
+      importFilePres: { rejected: boolean; idbPuts: number; hostImports: number; nodeDelta: number; dirty: boolean };
+      importPdfPres: { rejected: boolean; idbPuts: number; hostImports: number; nodeDelta: number; dirty: boolean };
+      replaceFile: Record<string, { rejected: boolean; idbPuts: number; hostImports: number; dirty: boolean; handleUnchanged: boolean }>;
+      replacePdf: Record<string, { rejected: boolean; idbPuts: number; hostImports: number; dirty: boolean; handleUnchanged: boolean }>;
     }>;
   }>({
     contents: `
       import { useWorkbench } from '../store.ts';
       import { decodeGraph } from '../lib/model.ts';
       import { emptyHistory } from '../lib/history.ts';
-      import { importResearchFile, replaceResearchFile, readResearchFileReference } from '../lib/research-file.ts';
-      import { importResearchPdf, replaceResearchPdf, readLocalPdfReference } from '../lib/research-pdf.ts';
+      import { createInMemoryMaterialsHost } from '../lib/materials/host.ts';
+      import { importBatchToCanvas } from '../lib/materials/import-batch.ts';
+      import { replaceImportedCopySource } from '../lib/materials/source-loader.ts';
+      import { readLocalPdfReference, readResearchFileReference } from '../lib/materials/reference-decoders.ts';
 
       export async function runFileAndPdfGateProbes() {
         let idbPuts = 0;
@@ -5501,6 +5493,7 @@ test('research-file and research-pdf import/replace mutators fail closed before 
         });
 
         try {
+          const host = createInMemoryMaterialsHost({ workspaces: [{ workspaceId: 'ws-gate' }] });
           const baseGraph = (archived: boolean) => decodeGraph({
             nodes: [
               {
@@ -5510,6 +5503,7 @@ test('research-file and research-pdf import/replace mutators fail closed before 
                   kind: 'file',
                   question: 'notes.txt',
                   archived,
+                  sourceOrigin: 'local-preview',
                   researchFile: { version: 1, kind: 'local-file', handleId: 'h-file-orig', name: 'notes.txt', mode: 'copy', selectedColumns: [] },
                 },
               },
@@ -5520,6 +5514,7 @@ test('research-file and research-pdf import/replace mutators fail closed before 
                   kind: 'file',
                   question: 'paper.pdf',
                   archived,
+                  sourceOrigin: 'local-preview',
                   researchFile: { version: 1, kind: 'local-pdf', handleId: 'h-pdf-orig', name: 'paper.pdf', mode: 'copy' },
                 },
               },
@@ -5533,6 +5528,7 @@ test('research-file and research-pdf import/replace mutators fail closed before 
             ready: true,
             source: 'project',
             projectId: 'p-io',
+            phytoryWorkspaceId: 'ws-gate',
             projectRecovery: null,
             readOnly: false,
             presentation: true,
@@ -5545,32 +5541,48 @@ test('research-file and research-pdf import/replace mutators fail closed before 
           });
 
           idbPuts = 0;
+          const importsBeforeFile = host.calls.importExternalFile;
           let importFileRejected = false;
-          try { await importResearchFile('p-io', new File(['hello'], 'new.txt', { type: 'text/plain' })); }
-          catch { importFileRejected = true; }
+          try {
+            await importBatchToCanvas(
+              [new File(['hello'], 'new.txt', { type: 'text/plain' })],
+              'p-io',
+              { x: 0, y: 0 },
+              { workspaceId: 'ws-gate', host },
+            );
+          } catch { importFileRejected = true; }
           const afterImportFile = useWorkbench.getState();
           const importFilePres = {
             rejected: importFileRejected,
             idbPuts,
+            hostImports: host.calls.importExternalFile - importsBeforeFile,
             nodeDelta: afterImportFile.nodes.length - gPres.nodes.length,
             dirty: afterImportFile.dirty,
           };
 
           idbPuts = 0;
+          const importsBeforePdf = host.calls.importExternalFile;
           let importPdfRejected = false;
-          try { await importResearchPdf('p-io', new File(['%PDF-1.4\\n'], 'new.pdf', { type: 'application/pdf' })); }
-          catch { importPdfRejected = true; }
+          try {
+            await importBatchToCanvas(
+              [new File(['%PDF-1.4\\n'], 'new.pdf', { type: 'application/pdf' })],
+              'p-io',
+              { x: 0, y: 0 },
+              { workspaceId: 'ws-gate', host },
+            );
+          } catch { importPdfRejected = true; }
           const afterImportPdf = useWorkbench.getState();
           const importPdfPres = {
             rejected: importPdfRejected,
             idbPuts,
+            hostImports: host.calls.importExternalFile - importsBeforePdf,
             nodeDelta: afterImportPdf.nodes.length - gPres.nodes.length,
             dirty: afterImportPdf.dirty,
           };
 
           // 2) replace under presentation: true and archived: true
-          const replaceFile: Record<string, { rejected: boolean; idbPuts: number; dirty: boolean; handleUnchanged: boolean }> = {};
-          const replacePdf: Record<string, { rejected: boolean; idbPuts: number; dirty: boolean; handleUnchanged: boolean }> = {};
+          const replaceFile: Record<string, { rejected: boolean; idbPuts: number; hostImports: number; dirty: boolean; handleUnchanged: boolean }> = {};
+          const replacePdf: Record<string, { rejected: boolean; idbPuts: number; hostImports: number; dirty: boolean; handleUnchanged: boolean }> = {};
 
           for (const cfg of [
             { key: 'presentation', presentation: true, archived: false },
@@ -5581,6 +5593,7 @@ test('research-file and research-pdf import/replace mutators fail closed before 
               ready: true,
               source: 'project',
               projectId: 'p-io',
+              phytoryWorkspaceId: 'ws-gate',
               projectRecovery: null,
               readOnly: false,
               presentation: cfg.presentation,
@@ -5593,25 +5606,37 @@ test('research-file and research-pdf import/replace mutators fail closed before 
             });
 
             idbPuts = 0;
+            const repFileHostBefore = host.calls.importExternalFile;
             let rfRejected = false;
-            try { await replaceResearchFile('p-io', 'rf-1', new File(['updated'], 'notes2.txt', { type: 'text/plain' })); }
-            catch { rfRejected = true; }
+            try {
+              await replaceImportedCopySource('p-io', 'rf-1', new File(['updated'], 'notes2.txt', { type: 'text/plain' }), {
+                workspaceId: 'ws-gate',
+                host,
+              });
+            } catch { rfRejected = true; }
             const afterRf = useWorkbench.getState();
             replaceFile[cfg.key] = {
               rejected: rfRejected,
               idbPuts,
+              hostImports: host.calls.importExternalFile - repFileHostBefore,
               dirty: afterRf.dirty,
               handleUnchanged: readResearchFileReference(afterRf.nodes.find(n => n.id === 'rf-1')?.data.researchFile)?.handleId === 'h-file-orig',
             };
 
             idbPuts = 0;
+            const repPdfHostBefore = host.calls.importExternalFile;
             let pdfRejected = false;
-            try { await replaceResearchPdf('p-io', 'pdf-1', new File(['%PDF-1.5\\n'], 'paper2.pdf', { type: 'application/pdf' })); }
-            catch { pdfRejected = true; }
+            try {
+              await replaceImportedCopySource('p-io', 'pdf-1', new File(['%PDF-1.5\\n'], 'paper2.pdf', { type: 'application/pdf' }), {
+                workspaceId: 'ws-gate',
+                host,
+              });
+            } catch { pdfRejected = true; }
             const afterPdf = useWorkbench.getState();
             replacePdf[cfg.key] = {
               rejected: pdfRejected,
               idbPuts,
+              hostImports: host.calls.importExternalFile - repPdfHostBefore,
               dirty: afterPdf.dirty,
               handleUnchanged: readLocalPdfReference(afterPdf.nodes.find(n => n.id === 'pdf-1')?.data.researchFile)?.handleId === 'h-pdf-orig',
             };
@@ -5628,26 +5653,30 @@ test('research-file and research-pdf import/replace mutators fail closed before 
 
   try {
     const out = await harness.exports.runFileAndPdfGateProbes();
-    assert.equal(out.importFilePres.rejected, true, 'presentation: importResearchFile must reject');
-    assert.equal(out.importFilePres.idbPuts, 0, 'presentation: importResearchFile must not write IDB');
-    assert.equal(out.importFilePres.nodeDelta, 0, 'presentation: importResearchFile must not add node');
-    assert.equal(out.importFilePres.dirty, false, 'presentation: importResearchFile must not mark dirty');
+    assert.equal(out.importFilePres.rejected, true, 'presentation: importBatchToCanvas (file) must reject');
+    assert.equal(out.importFilePres.idbPuts, 0, 'presentation: importBatchToCanvas (file) must not write IDB');
+    assert.equal(out.importFilePres.hostImports, 0, 'presentation: importBatchToCanvas (file) must not write host');
+    assert.equal(out.importFilePres.nodeDelta, 0, 'presentation: importBatchToCanvas (file) must not add node');
+    assert.equal(out.importFilePres.dirty, false, 'presentation: importBatchToCanvas (file) must not mark dirty');
 
-    assert.equal(out.importPdfPres.rejected, true, 'presentation: importResearchPdf must reject');
-    assert.equal(out.importPdfPres.idbPuts, 0, 'presentation: importResearchPdf must not write IDB');
-    assert.equal(out.importPdfPres.nodeDelta, 0, 'presentation: importResearchPdf must not add node');
-    assert.equal(out.importPdfPres.dirty, false, 'presentation: importResearchPdf must not mark dirty');
+    assert.equal(out.importPdfPres.rejected, true, 'presentation: importBatchToCanvas (pdf) must reject');
+    assert.equal(out.importPdfPres.idbPuts, 0, 'presentation: importBatchToCanvas (pdf) must not write IDB');
+    assert.equal(out.importPdfPres.hostImports, 0, 'presentation: importBatchToCanvas (pdf) must not write host');
+    assert.equal(out.importPdfPres.nodeDelta, 0, 'presentation: importBatchToCanvas (pdf) must not add node');
+    assert.equal(out.importPdfPres.dirty, false, 'presentation: importBatchToCanvas (pdf) must not mark dirty');
 
     for (const mode of ['presentation', 'archived'] as const) {
-      assert.equal(out.replaceFile[mode].rejected, true, `${mode}: replaceResearchFile must reject`);
-      assert.equal(out.replaceFile[mode].idbPuts, 0, `${mode}: replaceResearchFile must not write IDB`);
-      assert.equal(out.replaceFile[mode].dirty, false, `${mode}: replaceResearchFile must not mark dirty`);
-      assert.equal(out.replaceFile[mode].handleUnchanged, true, `${mode}: replaceResearchFile must keep handleId`);
+      assert.equal(out.replaceFile[mode].rejected, true, `${mode}: replaceImportedCopySource (file) must reject`);
+      assert.equal(out.replaceFile[mode].idbPuts, 0, `${mode}: replaceImportedCopySource (file) must not write IDB`);
+      assert.equal(out.replaceFile[mode].hostImports, 0, `${mode}: replaceImportedCopySource (file) must not write host`);
+      assert.equal(out.replaceFile[mode].dirty, false, `${mode}: replaceImportedCopySource (file) must not mark dirty`);
+      assert.equal(out.replaceFile[mode].handleUnchanged, true, `${mode}: replaceImportedCopySource (file) must keep handleId`);
 
-      assert.equal(out.replacePdf[mode].rejected, true, `${mode}: replaceResearchPdf must reject`);
-      assert.equal(out.replacePdf[mode].idbPuts, 0, `${mode}: replaceResearchPdf must not write IDB`);
-      assert.equal(out.replacePdf[mode].dirty, false, `${mode}: replaceResearchPdf must not mark dirty`);
-      assert.equal(out.replacePdf[mode].handleUnchanged, true, `${mode}: replaceResearchPdf must keep handleId`);
+      assert.equal(out.replacePdf[mode].rejected, true, `${mode}: replaceImportedCopySource (pdf) must reject`);
+      assert.equal(out.replacePdf[mode].idbPuts, 0, `${mode}: replaceImportedCopySource (pdf) must not write IDB`);
+      assert.equal(out.replacePdf[mode].hostImports, 0, `${mode}: replaceImportedCopySource (pdf) must not write host`);
+      assert.equal(out.replacePdf[mode].dirty, false, `${mode}: replaceImportedCopySource (pdf) must not mark dirty`);
+      assert.equal(out.replacePdf[mode].handleUnchanged, true, `${mode}: replaceImportedCopySource (pdf) must keep handleId`);
     }
   } finally {
     await harness.dispose();

@@ -11,6 +11,7 @@ import { isCarryableThoughtNode } from './canvas-drafts.ts';
 import { openComparativeReplayDraft } from './canvas-draft-store.ts';
 import { compileExecutionContext } from './execution-context.ts';
 import { markUsedReferenceEdges } from './materials/context-summary.ts';
+import { diffReferenceSourceNodePatch } from './materials/reference-lifecycle.ts';
 import { prepareResearchSubmission, type ResearchSubmissionSnapshot } from './research-submission.ts';
 import { inheritedCanvasWorkspace } from './canvas-workspace-selection.ts';
 import { defaultMaterialsHost } from './host-bridge.ts';
@@ -1033,53 +1034,7 @@ export async function sendDshTurn(
       for (const updated of updatedNodes) {
         const orig = origById.get(updated.id);
         if (!orig) continue;
-        const patch: Partial<WorkbenchNode['data']> = {};
-        if (updated.data.researchExcerpt !== orig.data.researchExcerpt) {
-          patch.researchExcerpt = updated.data.researchExcerpt;
-        }
-        if (updated.data.workspacePath !== orig.data.workspacePath) {
-          patch.workspacePath = updated.data.workspacePath;
-          patch.workspacePathCandidates = updated.data.workspacePathCandidates;
-        }
-        if (updated.data.sourceOrigin !== orig.data.sourceOrigin) {
-          patch.sourceOrigin = updated.data.sourceOrigin;
-        }
-        if (updated.data.workspacePathStatus !== orig.data.workspacePathStatus) {
-          patch.workspacePathStatus = updated.data.workspacePathStatus;
-        }
-        if (updated.data.fileVersion !== orig.data.fileVersion) {
-          patch.fileVersion = updated.data.fileVersion;
-        }
-        if (updated.data.companionCachePath !== orig.data.companionCachePath) {
-          patch.companionCachePath = updated.data.companionCachePath;
-        }
-        if (updated.data.outline !== orig.data.outline) {
-          patch.outline = updated.data.outline;
-        }
-        if (updated.data.encoding !== orig.data.encoding) {
-          patch.encoding = updated.data.encoding;
-        }
-        if (updated.data.lineCount !== orig.data.lineCount) {
-          patch.lineCount = updated.data.lineCount;
-        }
-        if (updated.data.pageCount !== orig.data.pageCount) {
-          patch.pageCount = updated.data.pageCount;
-        }
-        if (updated.data.slideCount !== orig.data.slideCount) {
-          patch.slideCount = updated.data.slideCount;
-        }
-        if (updated.data.materialPreview !== orig.data.materialPreview) {
-          patch.materialPreview = updated.data.materialPreview;
-        }
-        if (updated.data.columnSelections !== orig.data.columnSelections) {
-          patch.columnSelections = updated.data.columnSelections;
-        }
-        if (updated.data.staleColumns !== orig.data.staleColumns) {
-          patch.staleColumns = updated.data.staleColumns;
-        }
-        if (updated.data.entries !== orig.data.entries) {
-          patch.entries = updated.data.entries;
-        }
+        const patch = diffReferenceSourceNodePatch(orig, updated);
         if (Object.keys(patch).length > 0) {
           wb.updateNodeData(updated.id, patch, false);
         }

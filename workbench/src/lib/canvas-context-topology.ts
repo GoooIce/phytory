@@ -1,3 +1,4 @@
+import { readLocalPdfReference, readResearchFileReference } from './materials/reference-decoders.ts';
 import {
   isContentKind,
   isContextEdge,
@@ -617,17 +618,13 @@ function oneLineDisplayAnchor(raw: unknown, maxLen: number): string | undefined 
 }
 
 function readResearchFileTitleName(researchFile: unknown): string | undefined {
-  if (!researchFile || typeof researchFile !== 'object') return undefined;
-  const r = researchFile as { version?: unknown; kind?: unknown; name?: unknown; handleId?: unknown; mode?: unknown };
-  if (r.version !== 1 || typeof r.name !== 'string') return undefined;
-  if (r.kind === 'local-pdf' && r.name !== '') return nonEmptyString(r.name);
-  if (
-    r.kind === 'local-file'
-    && typeof r.handleId === 'string' && r.handleId !== ''
-    && r.name !== ''
-    && (r.mode === 'copy' || r.mode === 'handle')
-  ) {
-    return nonEmptyString(r.name);
+  const pdf = readLocalPdfReference(researchFile);
+  if (pdf) return nonEmptyString(pdf.name);
+  const rf = readResearchFileReference(researchFile);
+  if (rf) return nonEmptyString(rf.name);
+  if (researchFile && typeof researchFile === 'object') {
+    const raw = researchFile as { version?: unknown; kind?: unknown; name?: unknown };
+    if (raw.version === 1 && raw.kind === 'local-folder') return nonEmptyString(raw.name);
   }
   return undefined;
 }

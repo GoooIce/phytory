@@ -1,8 +1,7 @@
-import type { CanvasMaterialPreview } from './canvas-material-import.ts';
 import { defaultMaterialsHost } from './host-bridge.ts';
 import type { MaterialsHost } from './materials/host.ts';
 import { formatDshFileMention } from './materials/mention.ts';
-import { isValidSha256Hex } from './materials/ooxml-cache.ts';
+import { reconcileWorkspaceReferences } from './materials/reference-lifecycle.ts';
 import {
   formatExcerptProvenance,
   inspectReferenceSourcesForSubmission,
@@ -109,73 +108,18 @@ export async function prepareResearchSubmission(
       });
     }
 
-    const pathsToProbe = [...new Set(
-      effectiveNodes
-        .filter(node => targetIdSet.has(node.id) && !node.data.archived && node.data.kind === 'file')
-        .map(node => (typeof node.data.workspacePath === 'string' ? node.data.workspacePath.trim() : ''))
-        .filter(Boolean),
-    )];
-    if (pathsToProbe.length > 0) {
-      const statRes = await host.statWorkspacePaths(workspaceId, pathsToProbe, { includeHash: true }).catch(() => null);
-      if (statRes?.ok && Array.isArray(statRes.items)) {
-          const statByPath = new Map(statRes.items.map(item => [item.path, item]));
-          effectiveNodes = effectiveNodes.map(node => {
-            if (!targetIdSet.has(node.id) || node.data.archived || node.data.kind !== 'file') return node;
-            const wsPath = typeof node.data.workspacePath === 'string' ? node.data.workspacePath.trim() : '';
-            const stat = wsPath ? statByPath.get(wsPath) : undefined;
-            if (!stat) return node;
-            if (stat.exists === false) {
-              return node.data.workspacePathStatus === 'missing'
-                ? node
-                : { ...node, data: { ...node.data, workspacePathStatus: 'missing' } };
-            }
-            const prevVersion = typeof node.data.fileVersion === 'string' ? node.data.fileVersion.trim() : undefined;
-            const prevIsSha = isValidSha256Hex(prevVersion);
-            const statSha = typeof stat.sha256 === 'string' && stat.sha256.trim() ? stat.sha256.trim() : undefined;
-            const statFp = typeof stat.fingerprint === 'string' && stat.fingerprint.trim() ? stat.fingerprint.trim() : undefined;
-            const nextVersion = statSha ?? (!prevIsSha ? statFp : undefined);
-            const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;
-            const existingCache = node.data.companionCachePath ?? preview?.companionCachePath;
-            const versionDrifted = Boolean(
-              (nextVersion && prevVersion && nextVersion !== prevVersion)
-              || (typeof stat.size === 'number' && typeof preview?.size === 'number' && stat.size !== preview.size)
-              || (statSha && isValidSha256Hex(statSha) && existingCache && !existingCache.toLowerCase().includes(statSha.toLowerCase())),
-            );
-            if (versionDrifted) {
-              driftedNodeIds.add(node.id);
-            }
-            const nextData: WorkbenchNode['data'] = { ...node.data };
-            let changed = false;
-            if (node.data.workspacePathStatus === 'missing') {
-              nextData.workspacePathStatus = 'matched';
-              changed = true;
-            }
-            if (nextVersion && nextVersion !== prevVersion) {
-              nextData.fileVersion = nextVersion;
-              changed = true;
-            }
-            if (versionDrifted && nextData.companionCachePath !== undefined) {
-              nextData.companionCachePath = undefined;
-              changed = true;
-            }
-            if (
-              preview
-              && (
-                versionDrifted
-                || (nextVersion && nextVersion !== preview.fileVersion)
-                || (typeof stat.size === 'number' && stat.size !== preview.size)
-              )
-            ) {
-              nextData.materialPreview = {
-                ...preview,
-                ...(typeof stat.size === 'number' ? { size: stat.size } : {}),
-                ...(nextVersion ? { fileVersion: nextVersion } : {}),
-                ...(versionDrifted ? { companionCachePath: undefined } : {}),
-              };
-              changed = true;
-            }
-            return changed ? { ...node, data: nextData } : node;
-          });
+    const reconciled = await reconcileWorkspaceReferences({
+      nodes: effectiveNodes,
+      workspaceId,
+      targetNodeIds: sourceIds,
+      includeHash: true,
+      refreshFolders: false,
+      host,
+    });
+    if (reconciled.ok) {
+      effectiveNodes = reconciled.updatedNodes;
+      for (const driftedId of reconciled.driftedNodeIds) {
+        driftedNodeIds.add(driftedId);
       }
     }
   }

@@ -17,8 +17,8 @@ import type {
   DatabaseTableSelection,
   MaterialPreviewProps,
 } from '../../lib/materials/types.ts';
+import { readReferenceSourceMetadata } from '../../lib/materials/reference-lifecycle.ts';
 import { formatByteSize, resolveNodeWorkspacePath } from '../../lib/materials/workspace-match.ts';
-import { readResearchFileReference } from '../../lib/research-file.ts';
 import { useWorkbench } from '../../store.ts';
 import { RetrieveOriginalButton } from './RetrieveOriginalButton.tsx';
 
@@ -46,16 +46,15 @@ function isWholeTableSelected(
 }
 
 export function DatabasePreviewView(props: MaterialPreviewProps) {
-  const preview = props.node.data.materialPreview as CanvasMaterialPreview | undefined;
-  const rf = readResearchFileReference(props.node.data.researchFile);
-  const title = props.entry?.name ?? preview?.title ?? rf?.name ?? props.node.data.attachmentNames[0] ?? '数据库';
-  const mimeType = props.entry?.mimeType ?? rf?.mimeType ?? preview?.mimeType;
-  const size = props.entry?.size ?? rf?.size ?? preview?.size;
-  const handleId = props.entry?.handleId ?? rf?.handleId;
-  const cachedMeta = props.entry ? props.entry.database : preview?.database;
+  const refMeta = readReferenceSourceMetadata(props.node, props.entry);
+  const title = refMeta.title || '数据库';
+  const mimeType = refMeta.mimeType;
+  const size = refMeta.size;
+  const handleId = refMeta.handleId;
+  const cachedMeta = refMeta.database;
   const selections = useMemo(
-    () => (props.entry ? props.entry.dbSelections : props.node.data.dbSelections) ?? [],
-    [props.entry, props.node.data.dbSelections],
+    () => refMeta.dbSelections ?? [],
+    [refMeta.dbSelections],
   );
   const format = cachedMeta?.format ?? detectDatabaseFormat(title, mimeType) ?? 'sqlite';
   const engine = cachedMeta?.engine ?? engineForDatabaseFormat(format);
