@@ -13,7 +13,7 @@ import {
 import type { MaterialEntry, MaterialKind, SourceExcerptAnchor, SourceExcerptFormat } from './materials/types.ts';
 import { validateWorkspacePathDraft } from './materials/workspace-match.ts';
 import { buildCanvasContextTopology, type CarriedSessionAncestors } from './canvas-context-topology.ts';
-import { type WorkbenchEdge, type WorkbenchNode } from './model.ts';
+import { nodeDisplayTitle, type WorkbenchEdge, type WorkbenchNode } from './model.ts';
 import type {
   ShortCodeEntry,
   ShortCodeStructuralBounds,
@@ -150,7 +150,8 @@ export function buildShortCodeIndex(input: BuildShortCodeIndexInput): BuildShort
       || Array.isArray(liveNode?.data.entries);
     const bounds = extractNodeBounds(liveNode, fileRef);
     const fileVersion = fileRef?.version ?? fallbackVersion ?? (typeof liveNode?.data.fileVersion === 'string' && liveNode.data.fileVersion.trim() ? liveNode.data.fileVersion.trim() : undefined);
-    const label = cleanShortLabel(mat?.name || fallbackTitle || workspacePath || nodeId);
+    const alias = nodeDisplayTitle(liveNode?.data);
+    const label = cleanShortLabel(alias || mat?.name || fallbackTitle || workspacePath || nodeId);
     const sourceKind = inferSourceFormat(fileRef?.materialKind ?? preview?.kind, label || workspacePath);
     const entryId = liveNode?.data.reader?.entryId || undefined;
 
@@ -194,11 +195,12 @@ export function buildShortCodeIndex(input: BuildShortCodeIndexInput): BuildShort
       : undefined;
     const anchorSummary = normalized ? formatSourceExcerptAnchorLabel(normalized) : '';
     const originNode = normalized?.sourceNodeId ? liveById.get(normalized.sourceNodeId) : undefined;
+    const alias = nodeDisplayTitle(liveNode?.data);
     const labelParts = [
       normalized?.filename || originNode?.data.question.split('\n')[0]?.trim() || '',
       anchorSummary,
     ].filter(Boolean);
-    const label = cleanShortLabel(labelParts.join(' · ') || mat?.text || fallbackTitle || nodeId);
+    const label = cleanShortLabel(alias || labelParts.join(' · ') || mat?.text || fallbackTitle || nodeId);
     const persistedPath = normalizeReceiptWorkspacePath(mat?.persistedPath ?? normalized?.persistedPath);
     const originPath = normalizeReceiptWorkspacePath(originNode?.data.workspacePath);
     const workspacePath = persistedPath ?? originPath;

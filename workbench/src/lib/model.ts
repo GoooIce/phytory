@@ -32,13 +32,20 @@ import type { DomainDocConflictBlockState } from './domain-model-session.ts';
 import type { SessionQaRound } from './session-qa-rounds.ts';
 import type { RetroProposalCardData } from './phytory-retro-client.ts';
 import {
+  DEFAULT_CANVAS_TITLE,
+  isValidTitleSource,
+  type CanvasTitleAutoState,
+  type TitleSource,
+} from '../../../packages/workbench-protocols/src/canvas-title-contract.mjs';
+import {
   sanitizeToolReadReceipt,
   sanitizeTurnProvenanceSnapshot,
   type TurnProvenanceSnapshot,
   type TurnToolReadReceipt,
 } from './provenance-types.ts';
 
-export type { TurnProvenanceSnapshot, TurnToolReadReceipt };
+export { DEFAULT_CANVAS_TITLE };
+export type { CanvasTitleAutoState, TitleSource, TurnProvenanceSnapshot, TurnToolReadReceipt };
 
 export interface WorkItemProjectionPayload {
   item: WorkItemRecord;
@@ -119,6 +126,10 @@ export interface WorkbenchNodeData {
   summary: string;
   /** Micro topic, when the judge wrote one. */
   topic: string;
+  /** ADR-0013 / Ticket #127: independent organization title metadata (never mutates question/response). */
+  displayTitle?: string;
+  titleSource?: TitleSource;
+  titleLocked?: boolean;
   summaryType?: string;
   isCollapsed: boolean;
   archived: boolean;
@@ -553,6 +564,59 @@ function revisionBaselineOf(value: unknown): WorkbenchNodeData['revisionBaseline
   };
 }
 
+function titleSourceOf(value: unknown): TitleSource | undefined {
+  return isValidTitleSource(value) ? value : undefined;
+}
+
+export function sanitizeCanvasTitleAutoState(value: unknown): CanvasTitleAutoState | undefined {
+  const raw = asRecord(value);
+  if (!raw) return undefined;
+  const out: CanvasTitleAutoState = {};
+  if (typeof raw.evaluatedNodeCount === 'number' && Number.isInteger(raw.evaluatedNodeCount) && raw.evaluatedNodeCount >= 0) {
+    out.evaluatedNodeCount = raw.evaluatedNodeCount;
+  }
+  const lastFingerprint = text(raw.lastFingerprint);
+  if (lastFingerprint !== null) {
+    out.lastFingerprint = lastFingerprint;
+  }
+  const evaluatedAt = text(raw.evaluatedAt);
+  if (evaluatedAt !== null) {
+    out.evaluatedAt = evaluatedAt;
+  }
+  if (typeof raw.confirmationSkips === 'number' && Number.isInteger(raw.confirmationSkips) && raw.confirmationSkips >= 0) {
+    out.confirmationSkips = raw.confirmationSkips;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function isTruthProjectedNodeData(
+  data: Pick<
+    WorkbenchNodeData,
+    'workItemId' | 'workItemProjection' | 'phytoryRegionId' | 'phytoryRegion' | 'phytoryPinnedArtifactPath' | 'phytoryPinnedArtifact'
+  > | undefined,
+): boolean {
+  if (!data) return false;
+  return Boolean(
+    data.workItemId
+    || data.workItemProjection
+    || data.phytoryRegionId
+    || data.phytoryRegion
+    || data.phytoryPinnedArtifactPath
+    || data.phytoryPinnedArtifact,
+  );
+}
+
+/** Return the node's independent semantic title / display alias, never overriding disk truth projections. */
+export function nodeDisplayTitle(
+  data: Pick<
+    WorkbenchNodeData,
+    'displayTitle' | 'workItemId' | 'workItemProjection' | 'phytoryRegionId' | 'phytoryRegion' | 'phytoryPinnedArtifactPath' | 'phytoryPinnedArtifact'
+  > | undefined,
+): string | null {
+  if (!data || isTruthProjectedNodeData(data)) return null;
+  return text(data.displayTitle);
+}
+
 function nodeData(data: RawRecord): WorkbenchNodeData {
   const kind = stepKindOf(data);
   const index = activeIndex(data);
@@ -564,12 +628,21 @@ function nodeData(data: RawRecord): WorkbenchNodeData {
   const topic = text(at(data.summaryTopics, index)) ?? '';
   const question = text(data.question) ?? text(data.label) ?? text(data.title) ?? '';
   const highlights = highlightsOf(data.highlights);
+  const isTruthProjected = text(data.workItemId) !== null
+    || text(data.phytoryRegionId) !== null
+    || text(data.phytoryPinnedArtifactPath) !== null;
+  const displayTitle = isTruthProjected ? null : text(data.displayTitle);
+  const titleSource = isTruthProjected ? undefined : titleSourceOf(data.titleSource);
+  const titleLocked = isTruthProjected ? undefined : (typeof data.titleLocked === 'boolean' ? data.titleLocked : undefined);
   return {
     kind,
     question,
     response,
     summary,
     topic,
+    ...(displayTitle === null ? {} : { displayTitle }),
+    ...(titleSource === undefined ? {} : { titleSource }),
+    ...(titleLocked === undefined ? {} : { titleLocked }),
     summaryType: text(at(data.summaryTypes, index)) ?? undefined,
     isCollapsed: data.isCollapsed === true,
     archived: data.archived === true,
@@ -838,6 +911,10 @@ export function nodeFinding(data: WorkbenchNodeData): string {
 /** Short label for a timeline entry or a picker. Markdown markers are
  *  presentation syntax, not the label the reader needs. */
 export function nodeLabel(data: WorkbenchNodeData): string {
+  const customTitle = nodeDisplayTitle(data);
+  if (customTitle !== null) {
+    return stripMarkdown(customTitle).slice(0, 120) || '未命名节点';
+  }
   // Historical publications often stored the old generated count as the
   // node title. Refresh that display projection while preserving custom titles.
   const record = data.record;
@@ -863,7 +940,8 @@ export function noteText(value: string): string {
 
 /** The @-mention title, matching the canvas's own 40-character convention. */
 export function mentionTitle(node: WorkbenchNode): string {
-  const value = node.data.question || nodeFinding(node.data);
+  const customTitle = nodeDisplayTitle(node.data);
+  const value = customTitle ?? (node.data.question || nodeFinding(node.data));
   return value.replace(/\s+/g, ' ').trim().slice(0, 40) || '—';
 }
 
@@ -1002,6 +1080,9 @@ export interface ProjectMeta {
   name?: string;
   archived: boolean;
   updatedAt: number;
+  titleSource?: TitleSource;
+  titleLocked?: boolean;
+  titleAutoState?: CanvasTitleAutoState;
 }
 
 export function projectListFromMeta(value: unknown): ProjectMeta[] {
@@ -1014,11 +1095,17 @@ export function projectListFromMeta(value: unknown): ProjectMeta[] {
     .filter((entry) => typeof entry.id === 'string' && entry.id !== '')
     .map((entry) => {
       const name = text(entry.name);
+      const titleSource = titleSourceOf(entry.titleSource);
+      const titleLocked = typeof entry.titleLocked === 'boolean' ? entry.titleLocked : undefined;
+      const titleAutoState = sanitizeCanvasTitleAutoState(entry.titleAutoState);
       return {
         id: entry.id as string,
         ...(name === null ? {} : { name }),
         archived: entry.archived === true,
         updatedAt: finite(entry.updatedAt) ?? 0,
+        ...(titleSource === undefined ? {} : { titleSource }),
+        ...(titleLocked === undefined ? {} : { titleLocked }),
+        ...(titleAutoState === undefined ? {} : { titleAutoState }),
       };
     });
 }
@@ -1339,6 +1426,23 @@ function encodeNode(node: WorkbenchNode, raw: RawRecord | undefined): RawRecord 
     data.rejectedExploration = rejectedExploration;
   } else {
     delete data.rejectedExploration;
+  }
+  const encodedDisplayTitle = text(node.data.displayTitle);
+  if (encodedDisplayTitle !== null) {
+    data.displayTitle = encodedDisplayTitle;
+  } else {
+    delete data.displayTitle;
+  }
+  const encodedTitleSource = titleSourceOf(node.data.titleSource);
+  if (encodedTitleSource !== undefined) {
+    data.titleSource = encodedTitleSource;
+  } else {
+    delete data.titleSource;
+  }
+  if (typeof node.data.titleLocked === 'boolean') {
+    data.titleLocked = node.data.titleLocked;
+  } else {
+    delete data.titleLocked;
   }
   if (node.data.researchSendSnapshot !== undefined) data.researchSendSnapshot = node.data.researchSendSnapshot;
   const sanitizedTurnProvenance = sanitizeTurnProvenanceSnapshot(node.data.turnProvenance);

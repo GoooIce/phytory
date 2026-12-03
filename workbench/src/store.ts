@@ -46,7 +46,9 @@ import {
   decodeGraph,
   isContentKind,
   isContextEdge,
+  isTruthProjectedNodeData,
   type DecodedGraph,
+  type TitleSource,
   type WorkbenchEdge,
   type WorkbenchGraph,
   type WorkbenchNode,
@@ -66,8 +68,12 @@ import {
   setActiveProject,
   setWorkbenchProjectArchived,
   updatePersistedProject,
+  updateWorkbenchProjectTitleMeta,
   encodeProjectMutation,
   encodeSharedProjectMutation,
+  type CreateWorkbenchProjectOptions,
+  type RenameWorkbenchProjectOptions,
+  type UpdateWorkbenchProjectTitleMetaPatch,
 } from './lib/graph-storage.ts';
 import {
   loadSettings,
@@ -429,6 +435,12 @@ export interface WorkbenchState {
   toggleCollapse: (id: string) => void;
   setArchived: (ids: string[], archived: boolean) => void;
   setNodeRejectedExploration: (id: string, rejected: boolean, reason?: string) => void;
+  setNodeDisplayTitle: (
+    id: string,
+    title: string | null,
+    options?: { source?: TitleSource; locked?: boolean; record?: boolean },
+  ) => void;
+  setNodeTitleLocked: (id: string, locked: boolean) => void;
   updateNodeData: (id: string, patch: Partial<WorkbenchNodeData>, record?: boolean) => void;
   setNodeKind: (id: string, kind: WorkbenchNodeData['kind']) => void;
   deleteNodes: (ids: string[]) => void;
@@ -452,8 +464,12 @@ export interface WorkbenchState {
   /** Import one session's turns by id, reading its log first. */
   importSessionById: (sessionId: string) => Promise<ImportedTurns | null>;
   /** Create an empty canvas, switch to it and return its id. */
-  createCanvas: (name?: string, options?: { skipWorkspaceInitPrompt?: boolean }) => Promise<string | null>;
-  renameCanvas: (projectId: string, name: string) => Promise<boolean>;
+  createCanvas: (
+    name?: string,
+    options?: { skipWorkspaceInitPrompt?: boolean } & CreateWorkbenchProjectOptions,
+  ) => Promise<string | null>;
+  renameCanvas: (projectId: string, name: string, options?: RenameWorkbenchProjectOptions) => Promise<boolean>;
+  setCanvasTitleMetadata: (projectId: string, patch: UpdateWorkbenchProjectTitleMetaPatch) => Promise<boolean>;
   /** Hide or restore a canvas; hiding the open one first leaves it. */
   archiveCanvas: (projectId: string, archived?: boolean) => Promise<boolean>;
   deleteCanvas: (projectId: string) => Promise<boolean>;
@@ -1538,13 +1554,82 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
       dirty: true,
     });
   },
+  setNodeDisplayTitle: (id, title, options = {}) => {
+    const state = get();
+    if (state.readOnly || state.presentation || state.switchingProject) return;
+    const target = state.nodes.find((node) => node.id === id);
+    if (!target || target.data.archived || isTruthProjectedNodeData(target.data)) return;
+
+    const trimmed = typeof title === 'string' ? title.trim() : '';
+    const source: TitleSource = options.source ?? 'user';
+    if (source === 'auto' && target.data.titleLocked === true) return;
+
+    const nextDisplayTitle = trimmed === '' ? undefined : trimmed;
+    const nextTitleSource = nextDisplayTitle === undefined
+      ? (options.source ?? undefined)
+      : source;
+    const nextTitleLocked = nextDisplayTitle === undefined
+      ? (typeof options.locked === 'boolean' ? options.locked : undefined)
+      : (typeof options.locked === 'boolean' ? options.locked : source === 'user');
+
+    if (
+      target.data.displayTitle === nextDisplayTitle
+      && target.data.titleSource === nextTitleSource
+      && target.data.titleLocked === nextTitleLocked
+    ) {
+      return;
+    }
+
+    const record = options.record ?? (source === 'user');
+    set({
+      ...(record
+        ? { history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }) }
+        : {}),
+      nodes: state.nodes.map((node) => {
+        if (node.id !== id) return node;
+        const nextData: WorkbenchNodeData = { ...node.data, modifiedAt: new Date().toISOString() };
+        if (nextDisplayTitle !== undefined) nextData.displayTitle = nextDisplayTitle;
+        else delete nextData.displayTitle;
+        if (nextTitleSource !== undefined) nextData.titleSource = nextTitleSource;
+        else delete nextData.titleSource;
+        if (nextTitleLocked !== undefined) nextData.titleLocked = nextTitleLocked;
+        else delete nextData.titleLocked;
+        return { ...node, data: nextData };
+      }),
+      revision: state.revision + 1,
+      dirty: true,
+    });
+  },
+  setNodeTitleLocked: (id, locked) => {
+    const state = get();
+    if (state.readOnly || state.presentation || state.switchingProject) return;
+    const target = state.nodes.find((node) => node.id === id);
+    if (!target || target.data.archived || isTruthProjectedNodeData(target.data)) return;
+    if (target.data.titleLocked === locked) return;
+    set({
+      history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
+      nodes: state.nodes.map((node) => (
+        node.id === id
+          ? { ...node, data: { ...node.data, titleLocked: locked, modifiedAt: new Date().toISOString() } }
+          : node
+      )),
+      revision: state.revision + 1,
+      dirty: true,
+    });
+  },
   updateNodeData: (id, patch, record = true) => {
     const state = get();
     if (state.readOnly || state.presentation || state.switchingProject) return;
     const target = state.nodes.find((node) => node.id === id);
     if (!target || target.data.archived) return;
+    const effectivePatch = isTruthProjectedNodeData(target.data)
+      && ('displayTitle' in patch || 'titleSource' in patch || 'titleLocked' in patch)
+      ? Object.fromEntries(
+          Object.entries(patch).filter(([key]) => key !== 'displayTitle' && key !== 'titleSource' && key !== 'titleLocked'),
+        ) as Partial<WorkbenchNodeData>
+      : patch;
     const nodes = state.nodes.map((node) => node.id === id
-      ? { ...node, data: { ...node.data, ...patch } }
+      ? { ...node, data: { ...node.data, ...effectivePatch } }
       : node);
     set({
       ...(record
@@ -2575,7 +2660,11 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
   createCanvas: async (name, options) => {
     set({ saveError: null });
     try {
-      const id = await createWorkbenchProject(name);
+      const id = await createWorkbenchProject(name, {
+        ...(options?.source !== undefined ? { source: options.source } : {}),
+        ...(options?.locked !== undefined ? { locked: options.locked } : {}),
+        ...(options?.titleAutoState !== undefined ? { titleAutoState: options.titleAutoState } : {}),
+      });
       const projects = await listPersistedProjects().catch(() => get().projects);
       set({ projects });
       const switched = await get().switchProject(id);
@@ -2658,14 +2747,17 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
       return null;
     }
   },
-  renameCanvas: async (projectId, name) => {
+  renameCanvas: async (projectId, name, options) => {
     try {
-      await renameWorkbenchProject(projectId, name);
+      await renameWorkbenchProject(projectId, name, options);
       const projects = await listPersistedProjects().catch(() => get().projects);
       const state = get();
+      const updatedProject = projects.find((entry) => entry.id === projectId);
       set({
         projects,
-        ...(state.source === 'project' && state.projectId === projectId ? { projectName: name.trim() } : {}),
+        ...(state.source === 'project' && state.projectId === projectId
+          ? { projectName: updatedProject?.name ?? name.trim() }
+          : {}),
         // A successful rename resolves its own failure, not a separate graph
         // save error that may still need attention.
         ...(state.saveError?.startsWith('重命名画布失败：') ? { saveError: null } : {}),
@@ -2673,6 +2765,17 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
       return true;
     } catch (error) {
       set({ saveError: `重命名画布失败：${error instanceof Error ? error.message : String(error)}` });
+      return false;
+    }
+  },
+  setCanvasTitleMetadata: async (projectId, patch) => {
+    try {
+      await updateWorkbenchProjectTitleMeta(projectId, patch);
+      const projects = await listPersistedProjects().catch(() => get().projects);
+      set({ projects });
+      return true;
+    } catch (error) {
+      set({ saveError: `更新画布标题状态失败：${error instanceof Error ? error.message : String(error)}` });
       return false;
     }
   },

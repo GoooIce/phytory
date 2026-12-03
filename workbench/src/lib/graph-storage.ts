@@ -1,6 +1,7 @@
 import { createStore, set } from 'idb-keyval';
 import {
   CORPUS_FLAG_KEY,
+  DEFAULT_CANVAS_TITLE,
   PROJECTS_KEY,
   PROJECT_KEY_PREFIX,
   STAGING_KEY,
@@ -10,11 +11,15 @@ import {
   encodeStagingGraph,
   lastProjectFromMeta,
   projectListFromMeta,
+  sanitizeCanvasTitleAutoState,
   stagingSource,
+  type CanvasTitleAutoState,
   type DecodedGraph,
   type ProjectMeta,
+  type TitleSource,
   type WorkbenchGraph,
 } from './model.ts';
+import { isValidTitleSource } from '../../../packages/workbench-protocols/src/canvas-title-contract.mjs';
 import { DEFAULT_CORPUS, corpusGraph, isCorpusId } from './corpus.ts';
 import { readCanvasStorage, sharedCanvasEnabled, setSharedActiveProject, transactSharedCanvases } from './shared-canvas-client.ts';
 import { mergeCanvasValues, SharedCanvasConflictError } from './shared-canvas-merge.ts';
@@ -167,6 +172,9 @@ export function encodeProjectMutation(next: WorkbenchGraph, decoded: DecodedGrap
     const result = { ...raw };
     for (const [key, value] of Object.entries(changed)) {
       if (JSON.stringify(previous[key]) !== JSON.stringify(value)) result[key] = value;
+    }
+    for (const key of Object.keys(previous)) {
+      if (!Object.hasOwn(changed, key)) delete result[key];
     }
     return result;
   };
@@ -391,15 +399,75 @@ async function mutateProjectCatalog(transform: (record: CatalogRecord, store: Pr
   if (written) publishCatalog();
 }
 
+export interface CreateWorkbenchProjectOptions {
+  source?: TitleSource;
+  locked?: boolean;
+  titleAutoState?: CanvasTitleAutoState;
+}
+
+export interface RenameWorkbenchProjectOptions {
+  source?: TitleSource;
+  locked?: boolean;
+  titleAutoState?: CanvasTitleAutoState | null;
+  force?: boolean;
+}
+
+export interface UpdateWorkbenchProjectTitleMetaPatch {
+  titleSource?: TitleSource;
+  titleLocked?: boolean;
+  titleAutoState?: CanvasTitleAutoState | null;
+}
+
 /** Create an empty canvas and make it the active one. Returns its id. */
-export async function createWorkbenchProject(name = '未命名画布'): Promise<string> {
+export async function createWorkbenchProject(
+  name: string = DEFAULT_CANVAS_TITLE,
+  options: CreateWorkbenchProjectOptions = {},
+): Promise<string> {
   const id = `project-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   const now = Date.now();
+  const trimmed = name.trim() === '' ? DEFAULT_CANVAS_TITLE : name.trim();
+  const isDefaultName = trimmed === DEFAULT_CANVAS_TITLE;
+  const sanitizedAutoState = sanitizeCanvasTitleAutoState(options.titleAutoState);
+
+  let titleSource: TitleSource | undefined;
+  let titleLocked: boolean | undefined;
+  if (isDefaultName) {
+    // ADR-0013 §5: default '未命名画布' must NEVER lock automatic naming.
+    if (options.source === 'fallback' || options.source === 'auto') {
+      titleSource = options.source;
+    }
+    if (options.locked === false) {
+      titleLocked = false;
+    }
+  } else if (options.source === 'user') {
+    titleSource = 'user';
+    titleLocked = options.locked ?? true;
+  } else if (options.locked === true) {
+    titleSource = isValidTitleSource(options.source) ? options.source : 'user';
+    titleLocked = true;
+  } else if (isValidTitleSource(options.source)) {
+    titleSource = options.source;
+    titleLocked = options.locked ?? false;
+  } else if (options.locked === false) {
+    titleLocked = false;
+  }
+
+  const projectEntry: Record<string, unknown> = {
+    id,
+    name: trimmed,
+    createdAt: now,
+    updatedAt: now,
+    archived: false,
+    ...(titleSource !== undefined ? { titleSource } : {}),
+    ...(titleLocked !== undefined ? { titleLocked } : {}),
+    ...(sanitizedAutoState !== undefined ? { titleAutoState: sanitizedAutoState } : {}),
+  };
+
   await mutateProjectCatalog((record, store) => {
     store.put({ version: 1, source: 'project', projectId: id, updatedAt: now,
       state: { nodes: [], edges: [] } }, PROJECT_KEY_PREFIX + id);
     return { ...record,
-      projects: [...record.projects, { id, name: name.trim() === '' ? '未命名画布' : name.trim(), createdAt: now, updatedAt: now, archived: false }],
+      projects: [...record.projects, projectEntry],
       activeId: id };
   });
   if (await sharedCanvasEnabled()) setSharedActiveProject(id);
@@ -416,7 +484,7 @@ async function mutateProjectLifecycle(projectId: string,
     const changed = transform(previous);
     const name = (changed ?? previous).name;
     const metadata: CanvasLifecycleMetadata = { projectId,
-      projectName: typeof name === 'string' && name.trim() !== '' ? name : '未命名画布',
+      projectName: typeof name === 'string' && name.trim() !== '' ? name : DEFAULT_CANVAS_TITLE,
       lifecycle: changed === null ? 'deleted' : changed.archived === true ? 'archived' : 'active' };
     const lifecycle = catalogLifecycle(record);
     const priorMetadata = lifecycle.find(entry => entry.projectId === projectId);
@@ -435,10 +503,60 @@ async function mutateProjectLifecycle(projectId: string,
 }
 
 /** Rename one canvas in the catalog; the graph envelope is untouched. */
-export async function renameWorkbenchProject(projectId: string, name: string): Promise<void> {
+export async function renameWorkbenchProject(
+  projectId: string,
+  name: string,
+  options: RenameWorkbenchProjectOptions = {},
+): Promise<void> {
   const trimmed = name.trim();
   if (trimmed === '') throw new Error('画布名不能为空');
-  await mutateProjectLifecycle(projectId, entry => ({ ...entry, name: trimmed, updatedAt: Date.now() }));
+  const source: TitleSource = isValidTitleSource(options.source) ? options.source : 'user';
+  const locked = typeof options.locked === 'boolean' ? options.locked : (source === 'user');
+  await mutateProjectLifecycle(projectId, entry => {
+    // Respect Title Lock against background automatic overwrites unless explicitly forced.
+    if (source === 'auto' && options.force !== true && entry.titleLocked === true) {
+      return entry;
+    }
+    const next: Record<string, unknown> = {
+      ...entry,
+      name: trimmed,
+      titleSource: source,
+      titleLocked: locked,
+      updatedAt: Date.now(),
+    };
+    if (options.titleAutoState === null) {
+      delete next.titleAutoState;
+    } else if (options.titleAutoState !== undefined) {
+      const sanitized = sanitizeCanvasTitleAutoState(options.titleAutoState);
+      if (sanitized !== undefined) next.titleAutoState = sanitized;
+      else delete next.titleAutoState;
+    }
+    return next;
+  });
+}
+
+/** Update canvas title metadata (lock state, source, debounce auto-state) without changing its name or graph. */
+export async function updateWorkbenchProjectTitleMeta(
+  projectId: string,
+  patch: UpdateWorkbenchProjectTitleMetaPatch,
+): Promise<void> {
+  await mutateProjectLifecycle(projectId, entry => {
+    const next: Record<string, unknown> = { ...entry, updatedAt: Date.now() };
+    if (isValidTitleSource(patch.titleSource)) {
+      next.titleSource = patch.titleSource;
+    }
+    if (typeof patch.titleLocked === 'boolean') {
+      next.titleLocked = patch.titleLocked;
+    }
+    if (patch.titleAutoState === null) {
+      delete next.titleAutoState;
+    } else if (patch.titleAutoState !== undefined) {
+      const sanitized = sanitizeCanvasTitleAutoState(patch.titleAutoState);
+      if (sanitized !== undefined) next.titleAutoState = sanitized;
+      else delete next.titleAutoState;
+    }
+    return next;
+  });
 }
 
 export async function setWorkbenchProjectArchived(projectId: string, archived: boolean): Promise<void> {

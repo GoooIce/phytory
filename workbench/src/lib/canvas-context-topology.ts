@@ -2,6 +2,7 @@ import { readLocalPdfReference, readResearchFileReference } from './materials/re
 import {
   isContentKind,
   isContextEdge,
+  nodeDisplayTitle,
   noteText,
   resolveEdgeContextPassMode,
   type ContextPassMode,
@@ -646,6 +647,11 @@ export function deriveNodeDisplayTitle(
   if (!node) return options.fallback ?? '';
   const maxLen = options.maxLength ?? 120;
   const fallback = options.fallback ?? node.id;
+
+  const semanticTitle = nodeDisplayTitle(node.data);
+  if (semanticTitle !== null) {
+    return oneLineDisplayAnchor(semanticTitle, maxLen) ?? fallback;
+  }
 
   if (node.data.kind === 'file') {
     const preview = node.data.materialPreview as { title?: unknown } | undefined;

@@ -1,4 +1,4 @@
-import { mentionTitle, type WorkbenchNode } from '../lib/model.ts';
+import { mentionTitle, nodeFinding, type WorkbenchNode } from '../lib/model.ts';
 import { useWorkbench } from '../store.ts';
 
 const MENTION = /@「([^」]{1,80})」/g;
@@ -18,9 +18,16 @@ function parts(value: string): Part[] {
   return out;
 }
 
+function legacyMentionTitle(node: WorkbenchNode): string {
+  const value = node.data.question || nodeFinding(node.data);
+  return value.replace(/\s+/g, ' ').trim().slice(0, 40) || '—';
+}
+
 function findMention(title: string, nodes: WorkbenchNode[]): WorkbenchNode | undefined {
   return nodes.find((node) => mentionTitle(node) === title)
-    ?? nodes.find((node) => mentionTitle(node).startsWith(title) || title.startsWith(mentionTitle(node)));
+    ?? nodes.find((node) => mentionTitle(node).startsWith(title) || title.startsWith(mentionTitle(node)))
+    ?? nodes.find((node) => legacyMentionTitle(node) === title)
+    ?? nodes.find((node) => legacyMentionTitle(node).startsWith(title) || title.startsWith(legacyMentionTitle(node)));
 }
 
 /** Renders @「node」 markers as real focus targets. A mention that no longer
