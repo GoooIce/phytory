@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { dirname } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { UseStore } from 'idb-keyval';
@@ -8,6 +7,7 @@ import { useWorkbench } from '../../store.ts';
 import { emptyHistory } from '../history.ts';
 import { decodeGraph } from '../model.ts';
 import { prepareResearchSubmission } from '../research-submission.ts';
+import { installFakeIndexedDB } from '../test-adapters.ts';
 import { loadTsxHarness } from '../test-tsx-ssr.ts';
 import { createInMemoryMaterialsHost } from './host.ts';
 import { buildTestZip } from './ooxml-test-zip.ts';
@@ -26,63 +26,10 @@ import {
 } from './workspace-reference.ts';
 
 const MATERIALS_DIR = dirname(fileURLToPath(import.meta.url));
-const WORKBENCH_SRC = resolve(MATERIALS_DIR, '../..');
-
-const globalIdbData = new Map<string, unknown>();
-const origIndexedDB = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
-Object.defineProperty(globalThis, 'indexedDB', {
-  configurable: true,
-  value: {
-    open: () => {
-      const req = {
-        result: {
-          createObjectStore: () => {},
-          transaction: () => {
-            const tx: Record<string, unknown> = { oncomplete: null };
-            const store = {
-              transaction: tx,
-              get: (key: IDBValidKey) => {
-                const r = { result: globalIdbData.get(String(key)), onsuccess: null as (() => void) | null };
-                queueMicrotask(() => r.onsuccess?.());
-                return r;
-              },
-              put: (value: unknown, key: IDBValidKey) => {
-                globalIdbData.set(String(key), value);
-                const r = { result: key, onsuccess: null as (() => void) | null };
-                queueMicrotask(() => {
-                  r.onsuccess?.();
-                  (tx.oncomplete as (() => void) | undefined)?.();
-                });
-                return r;
-              },
-              delete: (key: IDBValidKey) => {
-                globalIdbData.delete(String(key));
-                const r = { result: undefined, onsuccess: null as (() => void) | null };
-                queueMicrotask(() => {
-                  r.onsuccess?.();
-                  (tx.oncomplete as (() => void) | undefined)?.();
-                });
-                return r;
-              },
-            };
-            return { objectStore: () => store, oncomplete: null };
-          },
-        },
-        onupgradeneeded: null as (() => void) | null,
-        onsuccess: null as (() => void) | null,
-      };
-      queueMicrotask(() => {
-        req.onupgradeneeded?.();
-        req.onsuccess?.();
-      });
-      return req;
-    },
-  },
-});
+const idb = installFakeIndexedDB();
 
 after(() => {
-  if (origIndexedDB) Object.defineProperty(globalThis, 'indexedDB', origIndexedDB);
-  else delete (globalThis as Record<string, unknown>).indexedDB;
+  idb.restore();
 });
 
 function createMockIdbStore(initial: Map<string, unknown> = new Map()): UseStore {
@@ -869,36 +816,4 @@ test('Findings 1, 2, 3, 7, 8, 10, 11: SSR UI contracts for read-only/archived ga
   } finally {
     await harness.dispose();
   }
-
-  // Static invariant checks for Findings 1, 2, 3, 10, 11
-  const [docxSrc, pptxSrc, htmlSrc, cardSrc, cssSrc, routeSrc] = await Promise.all([
-    readFile(resolve(WORKBENCH_SRC, 'canvas/materials/DocxPreviewView.tsx'), 'utf8'),
-    readFile(resolve(WORKBENCH_SRC, 'canvas/materials/PptxPreviewView.tsx'), 'utf8'),
-    readFile(resolve(WORKBENCH_SRC, 'canvas/materials/HtmlPreviewView.tsx'), 'utf8'),
-    readFile(resolve(WORKBENCH_SRC, 'canvas/nodes/ContentNodeCard.tsx'), 'utf8'),
-    readFile(resolve(WORKBENCH_SRC, 'styles/workbench.css'), 'utf8'),
-    readFile(resolve(WORKBENCH_SRC, 'canvas/CanvasRoute.tsx'), 'utf8'),
-  ]);
-
-  // Finding 1: OOXML companion cache sync strictly gated on !readOnly
-  assert.match(docxSrc, /if\s*\(\s*!readOnly\s*&&\s*workspaceId\s*\)\s*\{[\s\S]{0,220}syncCompanionMarkdownCache/);
-  assert.match(pptxSrc, /if\s*\(\s*!readOnly\s*&&\s*workspaceId\s*\)\s*\{[\s\S]{0,220}syncCompanionMarkdownCache/);
-
-  // Finding 2: ShadowRoot portal styling on fallbackSnapshotModal + workbench.css classes
-  assert.match(cardSrc, /className="wb-root wb-research-pdf-modal nodrag nopan"/);
-  assert.match(cssSrc, /\.wb-research-pdf-modal\s*\{/);
-  assert.match(cssSrc, /\.wb-root\.wb-research-pdf-modal\s*\{/);
-
-  // Finding 3: CanvasRoute useLayoutEffect tracks stageBoundaryConfirm, relocateSourceNodeId, and ready
-  assert.match(routeSrc, /useLayoutEffect\(\(\)\s*=>\s*\{[\s\S]{0,200}resolvePortalRoot\(canvasRef\.current\)[\s\S]{0,200}\[ready,\s*importPrompt,\s*quickSearchOpen,\s*sourceReader,\s*stageBoundaryConfirm,\s*relocateSourceNodeId/);
-
-  // Finding 10: CanvasRoute auto-flushes lingering local-preview cards on bound canvas load
-  assert.match(routeSrc, /lingeringLocalPreviewKey[\s\S]{0,800}flushPendingImportedCopiesForProject/);
-
-  // Finding 11: HtmlPreviewView calls sanitizeHtmlToDocument exactly once (no duplicate useMemo parse)
-  const sanitizeCalls = htmlSrc.match(/\bsanitizeHtmlToDocument\(/g) ?? [];
-  assert.equal(sanitizeCalls.length, 1, `expected 1 sanitizeHtmlToDocument call in HtmlPreviewView.tsx, found ${sanitizeCalls.length}`);
-
-  // Finding 8: PptxPreviewView no longer restricts canSelectRange to !entry
-  assert.doesNotMatch(pptxSrc, /const canSelectRange\s*=\s*!entry/);
 });

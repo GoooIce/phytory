@@ -12,7 +12,7 @@ import type {
   MaterialPreviewProps,
 } from '../../lib/materials/types.ts';
 import { formatByteSize } from '../../lib/materials/workspace-match.ts';
-import { readLocalPdfReference, type ResearchLocalPdf } from '../../lib/research-pdf.ts';
+import { readLocalPdfReference, type ResearchLocalPdf } from '../../lib/materials/reference-decoders.ts';
 import { useWorkbench } from '../../store.ts';
 import { InlinePdfReader } from '../InlinePdfReader.tsx';
 import { DatabasePreviewView } from './DatabasePreviewView.tsx';

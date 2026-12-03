@@ -29,7 +29,7 @@ test('一会话读取一次，两个画布各复制一份；停用后延迟读�
 
 test('移除副本保留分支上下文并可撤销，自动复制不会复活，手动加入可恢复', async () => {
   const { useWorkbench } = await import('../store.ts');
-  const { removeSessionCopyTurn } = await import('./session-copy-actions.ts');
+  const { removeSessionCopyTurn } = await import('./session-copy-runtime.ts');
   const { copySessionTurns } = await import('./session-copies.ts');
   const initial = useWorkbench.getState();
   const copied = copySessionTurns(graph('a'), 's', [turn(1)])!;
@@ -69,7 +69,7 @@ test('停用后重新开启不会接收旧一代的延迟日志', async () => {
 });
 
 test('自动复制设置按画布和会话分别保存，默认关闭', async () => {
-  const { readSessionCopyTargets, setSessionCopyTarget } = await import('./session-copy-settings.ts');
+  const { readSessionCopyTargets, setSessionCopyTarget } = await import('./session-copies.ts');
   const values = new Map<string, string>();
   const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); } };
   assert.deepEqual(readSessionCopyTargets(storage), []);
@@ -133,7 +133,7 @@ test('无序列号的宿主结束事件仍标记完成，未结束回答不算�
 });
 
 test('移除后分支仍携带当时问答，其他画布不受影响，新轮继续加入', async () => {
-  const { removeSessionCopyTurn } = await import('./session-copy-actions.ts');
+  const { removeSessionCopyTurn } = await import('./session-copy-runtime.ts');
   const { useWorkbench } = await import('../store.ts');
   const { copySessionTurns } = await import('./session-copies.ts');
   const { compileExecutionContext } = await import('./execution-context.ts');
@@ -150,4 +150,34 @@ test('移除后分支仍携带当时问答，其他画布不受影响，新轮�
   const after = copySessionTurns({ ...a, nodes: removed.nodes, edges: removed.edges }, 's', [turn(1), turn(2), turn(3)])!;
   assert.equal(after.nodes.find(node => node.data.importTurnIndex === 1)?.data.sessionCopyRemoved, true);
   assert.deepEqual(after.nodes.map(node => node.data.importTurnIndex), [1, 2, 3]);
+});
+
+test('卡内草稿查原会话往返保留画布、草稿身份和选区', async () => {
+  const {
+    beginSessionCopyVisit,
+    returnFromSessionCopyVisit,
+    takeSessionCopyReturn,
+    queueCardDraftReturn,
+    takeCardDraftReturn,
+  } = await import('./session-copies.ts');
+  beginSessionCopyVisit({
+    projectId: '画布甲',
+    sessionId: '会话',
+    turn: 2,
+    draftId: '草稿甲',
+    caret: { start: 3, end: 7 },
+  });
+  returnFromSessionCopyVisit();
+  assert.deepEqual(takeSessionCopyReturn(), {
+    projectId: '画布甲',
+    sessionId: '会话',
+    turn: 2,
+    draftId: '草稿甲',
+    caret: { start: 3, end: 7 },
+  });
+  assert.equal(takeSessionCopyReturn(), null);
+  queueCardDraftReturn({ projectId: '画布甲', draftId: '草稿甲', caret: { start: 3, end: 7 } });
+  assert.equal(takeCardDraftReturn('画布乙', '草稿甲'), null);
+  assert.equal(takeCardDraftReturn('画布甲', '草稿乙'), null);
+  assert.deepEqual(takeCardDraftReturn('画布甲', '草稿甲'), { start: 3, end: 7 });
 });

@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { dirname, resolve } from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createWorkbenchStore } from '../store.ts';
+import { emptyHistory } from './history.ts';
 import {
   applyCanvasDraftCommand,
   classifySourceStatus,
@@ -397,17 +396,9 @@ test('Slice 3: canonical reconcile-sources, set-pass-mode, and prefix-free isBra
   assert.ok(wired.draftId);
 });
 
-test('Slice 3: fresh isolated import of store.ts reconciles branchParentNodeId, passModes, and unknown fields without pre-importing draft-store', () => {
-  const libDir = dirname(fileURLToPath(import.meta.url));
-  const storeUrl = pathToFileURL(resolve(libDir, '../store.ts')).href;
-  const modelUrl = pathToFileURL(resolve(libDir, './model.ts')).href;
-  const historyUrl = pathToFileURL(resolve(libDir, './history.ts')).href;
-  const script = `
-    import assert from 'node:assert/strict';
-    import { useWorkbench } from ${JSON.stringify(storeUrl)};
-    import { decodeGraph, encodeGraph } from ${JSON.stringify(modelUrl)};
-    import { emptyHistory } from ${JSON.stringify(historyUrl)};
-
+test('Slice 3: fresh isolated WorkbenchStore instance reconciles branchParentNodeId, passModes, and unknown fields without importing draft-store', () => {
+  const { store, dispose } = createWorkbenchStore();
+  try {
     const decoded = decodeGraph({
       version: 1,
       state: {
@@ -452,8 +443,9 @@ test('Slice 3: fresh isolated import of store.ts reconciles branchParentNodeId, 
         ],
       },
     });
+    assert.ok(decoded);
 
-    useWorkbench.setState({
+    store.setState({
       ready: true,
       source: 'project',
       projectId: 'iso-p',
@@ -467,30 +459,30 @@ test('Slice 3: fresh isolated import of store.ts reconciles branchParentNodeId, 
       revision: 0,
     });
 
-    assert.equal(useWorkbench.getState().connect({ source: 'extra-doc', target: 'd-branch' }), true);
-    const afterConnect = useWorkbench.getState();
-    const draftAfterConnect = afterConnect.nodes.find((n) => n.id === 'd-branch').data.questionDraft;
-    assert.equal(draftAfterConnect.branchParentNodeId, 'p-turn');
-    assert.equal(draftAfterConnect.contextPassMode, 'session-carry');
-    assert.equal(draftAfterConnect.branchDraftText, '子追问');
-    const encodedConnect = encodeGraph({ nodes: afterConnect.nodes, edges: afterConnect.edges }, decoded);
+    assert.equal(store.getState().connect({ source: 'extra-doc', target: 'd-branch' }), true);
+    const afterConnect = store.getState();
+    const draftAfterConnect = afterConnect.nodes.find((n) => n.id === 'd-branch')?.data.questionDraft;
+    assert.equal(draftAfterConnect?.branchParentNodeId, 'p-turn');
+    assert.equal(draftAfterConnect?.contextPassMode, 'session-carry');
+    assert.equal(draftAfterConnect?.branchDraftText, '子追问');
+    const encodedConnect = encodeGraph({ nodes: afterConnect.nodes, edges: afterConnect.edges }, decoded) as {
+      state: { edges: Array<Record<string, unknown>> };
+    };
     const rawCarryEdge = encodedConnect.state.edges.find((e) => e.id === 'legacy-carry-edge');
-    assert.equal(rawCarryEdge.customEdgeField, 'still-here');
-    assert.equal(rawCarryEdge.data.contextPassMode, 'session-carry');
+    assert.equal(rawCarryEdge?.customEdgeField, 'still-here');
+    assert.equal((rawCarryEdge?.data as Record<string, unknown> | undefined)?.contextPassMode, 'session-carry');
     const rawExtraEdge = encodedConnect.state.edges.find((e) => e.source === 'extra-doc' && e.target === 'd-branch');
-    assert.equal(rawExtraEdge.data.contextPassMode, 'output-citation');
+    assert.equal((rawExtraEdge?.data as Record<string, unknown> | undefined)?.contextPassMode, 'output-citation');
 
-    useWorkbench.getState().deleteEdges(['legacy-carry-edge']);
-    const afterDel = useWorkbench.getState();
-    const draftAfterDel = afterDel.nodes.find((n) => n.id === 'd-branch').data.questionDraft;
-    assert.equal(draftAfterDel.branchParentNodeId, undefined);
-    assert.equal(draftAfterDel.contextPassMode, 'output-citation');
-    assert.deepEqual(draftAfterDel.sourceNodeIds, ['extra-doc']);
-  `;
-  execFileSync(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', script], {
-    cwd: process.cwd(),
-    stdio: 'pipe',
-  });
+    store.getState().deleteEdges(['legacy-carry-edge']);
+    const afterDel = store.getState();
+    const draftAfterDel = afterDel.nodes.find((n) => n.id === 'd-branch')?.data.questionDraft;
+    assert.equal(draftAfterDel?.branchParentNodeId, undefined);
+    assert.equal(draftAfterDel?.contextPassMode, 'output-citation');
+    assert.deepEqual(draftAfterDel?.sourceNodeIds, ['extra-doc']);
+  } finally {
+    dispose();
+  }
 });
 
 test('Slice 4: revert-queued-draft and revertQueuedDraftsForDeletedSources recompile context, degrade passMode, and reconcile edges losslessly', () => {

@@ -1,41 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createElement } from 'react';
 import type { WorkbenchEdge, WorkbenchNode } from './model.ts';
 import { evaluateCanvasPaperDraftIsolation, isPaperDraftCanvasNode, checkPaperDraftGateApi } from './paper-draft-gate.ts';
+import { makeTestNode } from './test-adapters.ts';
+import { enableTsxSsrEnvironment, renderTsxToStaticMarkup } from './test-tsx-ssr.ts';
 
 function makeNode(id: string, x: number, y: number, overrides: Partial<WorkbenchNode['data']> = {}): WorkbenchNode {
-  return {
+  return makeTestNode(
     id,
-    position: { x, y },
-    width: 408,
-    height: 220,
-    data: {
-      kind: 'thought',
-      question: '',
-      response: '',
-      summary: '',
-      topic: '',
-      isCollapsed: false,
-      archived: false,
-      tokenCount: 0,
-      branchContext: '',
-      evidence: null,
-      evidenceSummary: '',
-      instruction: '',
-      linkUrl: '',
-      linkTitle: '',
-      attachmentNames: [],
-      frameColor: 'gray',
-      frameCarry: true,
-      highlights: [],
-      highlightCount: 0,
-      isRoot: false,
-      isBranch: false,
-      isEvaluator: false,
-      importSource: false,
-      ...overrides,
-    },
-  };
+    { frameColor: 'gray', frameCarry: true, isRoot: false, ...overrides },
+    { position: { x, y }, width: 408, height: 220 },
+  );
 }
 
 test('canvas academic gate requires authoritative evidence, even with ordinary upstream context', () => {
@@ -99,40 +75,36 @@ test('host gate client posts to the independent route and reports host errors', 
 });
 
 test('paper draft banner shows missing evidence without any upstream context and hides once allowed', async () => {
-  const { build } = await import('esbuild');
-  const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
-  const { tmpdir } = await import('node:os');
-  const { join } = await import('node:path');
-  const { createRequire } = await import('node:module');
-  const directory = await mkdtemp(join(tmpdir(), 'paper-gate-ui-'));
+  const restore = enableTsxSsrEnvironment();
   try {
-    const compiled = await build({
-      stdin: { contents: `
-        import React from 'react';
-        import { renderToStaticMarkup } from 'react-dom/server';
-        import { PaperDraftGateBanner } from '../canvas/PaperDraftGateBanner.tsx';
-        export const render = props => renderToStaticMarkup(<PaperDraftGateBanner {...props} />);
-      `, resolveDir: import.meta.dirname, loader: 'tsx' },
-      bundle: true, write: false, format: 'cjs', platform: 'node', logLevel: 'silent',
-    });
-    const entry = join(directory, 'render.cjs');
-    await writeFile(entry, compiled.outputFiles[0].text);
-    const { render } = createRequire(import.meta.url)(entry);
+    const { PaperDraftGateBanner } = await import('../canvas/PaperDraftGateBanner.tsx');
     const paper = makeNode('paper', 0, 0, { question: '/paper-draft Results' });
     const context = makeNode('context', 0, 0);
     const edge: WorkbenchEdge = { id: 'in', source: context.id, target: paper.id, data: {} };
     for (const edges of [[], [edge]]) {
-      const html = render({ nodeId: paper.id, data: paper.data, nodes: [paper, context], edges });
+      const html = await renderTsxToStaticMarkup(
+        createElement(PaperDraftGateBanner, { nodeId: paper.id, data: paper.data, nodes: [paper, context], edges }),
+      );
       assert.match(html, /缺少权威证据源/);
       assert.match(html, /data-paper-draft-gate-code="MISSING_AUTHORITATIVE_EVIDENCE"/);
       assert.equal((html.match(/data-paper-draft-gate-item=/g) ?? []).length, 4);
       assert.doesNotMatch(html, /已拦截/);
     }
     context.data.workspacePath = 'research/paper-audits/study-1.md';
-    assert.equal(render({ nodeId: paper.id, data: paper.data, nodes: [paper, context], edges: [edge] }), '');
-    assert.equal(render({ nodeId: context.id, data: context.data, nodes: [context], edges: [] }), '');
+    assert.equal(
+      await renderTsxToStaticMarkup(
+        createElement(PaperDraftGateBanner, { nodeId: paper.id, data: paper.data, nodes: [paper, context], edges: [edge] }),
+      ),
+      '',
+    );
+    assert.equal(
+      await renderTsxToStaticMarkup(
+        createElement(PaperDraftGateBanner, { nodeId: context.id, data: context.data, nodes: [context], edges: [] }),
+      ),
+      '',
+    );
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    restore();
   }
 });
 

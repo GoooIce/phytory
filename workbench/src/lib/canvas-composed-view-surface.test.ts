@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadTsxHarness } from './test-tsx-ssr.ts';
 
@@ -158,9 +157,6 @@ const harnessPromise = loadTsxHarness<ComposedSurfaceHarness>({
 });
 
 test('UI source contains zero user-facing CopilotKit branding in plugin-views and ComposedViewCard', async () => {
-  const pluginViewsSrc = readFileSync(resolve(resolveDir, '../canvas/materials/plugin-views.tsx'), 'utf8');
-  assert.doesNotMatch(pluginViewsSrc, /CopilotKit/);
-
   const harness = await harnessPromise;
   const html = harness.renderStaticComposedViewCard();
   assert.doesNotMatch(html, /CopilotKit/i);

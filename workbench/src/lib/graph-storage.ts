@@ -1,4 +1,5 @@
-import { createStore, set } from 'idb-keyval';
+import { set } from 'idb-keyval';
+import { defaultKeyvalStore } from './local-material-storage.ts';
 import {
   CORPUS_FLAG_KEY,
   DEFAULT_CANVAS_TITLE,
@@ -160,7 +161,7 @@ export async function loadWorkbenchGraph(): Promise<LoadedGraph> {
   }
 }
 
-const projectStore = createStore('keyval-store', 'keyval');
+const projectStore = defaultKeyvalStore;
 
 /** Project a mutation into the stored envelope without normalizing unrelated fields. */
 export function encodeProjectMutation(next: WorkbenchGraph, decoded: DecodedGraph): Record<string, unknown> {
@@ -306,7 +307,7 @@ export async function saveWorkbenchGraph(graph: WorkbenchGraph, _decoded: Decode
     if (!await updatePersistedProject(graph.projectId, () => graph, _decoded)) throw new Error('项目持久化记录已消失或无法读取，改动未写入');
     return;
   }
-  await set(STAGING_KEY, encodeStagingGraph(graph));
+  await set(STAGING_KEY, encodeStagingGraph(graph), projectStore);
 }
 
 /** Every persisted canvas (including archived; callers filter). */
@@ -597,7 +598,7 @@ export async function setActiveProject(projectId: string): Promise<void> {
 
 /** Test/dev helper: forget the staged example graph. */
 export async function clearStagingGraph(): Promise<void> {
-  await set(STAGING_KEY, undefined);
+  await set(STAGING_KEY, undefined, projectStore);
 }
 
 export { CORPUS_FLAG_KEY };

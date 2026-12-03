@@ -7,8 +7,22 @@ export interface LocalFileHandle {
 
 export type MaterialStorageItem = File | LocalFileHandle;
 
-export const handlesStore: UseStore = createStore('genieyumi-research-materials', 'file-handles');
-export const pendingExcerptsStore: UseStore = createStore('genieyumi-research-pending-excerpts', 'pending-excerpts');
+export function createAdaptiveIdbStore(dbName: string, storeName: string): UseStore {
+  let boundIdb: IDBFactory | undefined;
+  let inner: UseStore | null = null;
+  return (txMode, callback) => {
+    const currentIdb = globalThis.indexedDB;
+    if (inner === null || boundIdb !== currentIdb) {
+      boundIdb = currentIdb;
+      inner = createStore(dbName, storeName);
+    }
+    return inner(txMode, callback);
+  };
+}
+
+export const defaultKeyvalStore: UseStore = createAdaptiveIdbStore('keyval-store', 'keyval');
+export const handlesStore: UseStore = createAdaptiveIdbStore('genieyumi-research-materials', 'file-handles');
+export const pendingExcerptsStore: UseStore = createAdaptiveIdbStore('genieyumi-research-pending-excerpts', 'pending-excerpts');
 
 const ERROR_SUFFIX = ' 可以重新选择，或把文件拖到这里。';
 

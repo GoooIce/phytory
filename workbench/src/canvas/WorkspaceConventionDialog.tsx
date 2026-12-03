@@ -5,7 +5,7 @@ import {
   clearConventionDraft,
   readConventionDraft,
   writeConventionDraft,
-} from '../lib/workspace-convention-draft.ts';
+} from '../lib/workspace-conventions.ts';
 import { useWorkbench } from '../store.ts';
 
 export interface WorkspaceConventionDialogProps {

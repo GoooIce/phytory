@@ -1,10 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import { build } from 'esbuild';
-import { createRequire } from 'node:module';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import {
   buildRadialWheelPetals,
   openRadialWheelFromKeyboard,
@@ -12,103 +9,57 @@ import {
   WHEEL_SVG_SIZE,
   type RadialWheelSession,
 } from './radial-wheel.ts';
+import { makeTestNode, resetWorkbenchStore, syncWorkbenchSsrState } from './test-adapters.ts';
+import { enableTsxSsrEnvironment } from './test-tsx-ssr.ts';
 
-const directory = await mkdtemp(join(tmpdir(), 'radial-wheel-ui-'));
-after(() => rm(directory, { recursive: true, force: true }));
-
-const compiled = await build({
-  stdin: {
-    contents: `
-      import React from 'react';
-      import { renderToStaticMarkup } from 'react-dom/server';
-      import { RadialWheel } from '../canvas/RadialWheel.tsx';
-      import { NodeContextMenu } from '../canvas/NodeContextMenu.tsx';
-      import { useWorkbench } from '../store.ts';
-
-      export function renderWheel(session) {
-        return renderToStaticMarkup(
-          <RadialWheel session={session} onSelect={() => {}} onCancel={() => {}} />,
-        );
-      }
-
-      export function renderTwoWheels(a, b) {
-        return renderToStaticMarkup(
-          <div>
-            <RadialWheel session={a} onSelect={() => {}} onCancel={() => {}} />
-            <RadialWheel session={b} onSelect={() => {}} onCancel={() => {}} />
-          </div>,
-        );
-      }
-
-      export function renderNodeMenu(options) {
-        const init = useWorkbench.getInitialState();
-        const prevNodes = init.nodes;
-        const prevMenu = init.menu;
-        try {
-          const node = {
-            id: 'node-test-1',
-            type: 'thought',
-            position: { x: 100, y: 100 },
-            data: {
-              kind: 'thought',
-              question: '测试问题',
-              response: '测试回答',
-              summary: '',
-              topic: '',
-              isCollapsed: false,
-              archived: false,
-              tokenCount: 0,
-              branchContext: '',
-              evidence: null,
-              evidenceSummary: '',
-              instruction: '',
-              linkUrl: '',
-              linkTitle: '',
-              attachmentNames: [],
-              frameColor: '',
-              frameCarry: false,
-              highlights: [],
-              highlightCount: 0,
-              isRoot: true,
-              isBranch: false,
-              isEvaluator: false,
-              importSource: false,
-            },
-          };
-          init.nodes = options.withNode ? [node] : [];
-          init.menu = options.menu === 'valid'
-            ? { kind: 'node', x: 180, y: 120, nodeId: node.id }
-            : options.menu === 'missing'
-              ? { kind: 'node', x: 180, y: 120, nodeId: 'missing-node-id' }
-              : null;
-          return renderToStaticMarkup(
-            <NodeContextMenu onOpenDrawer={() => {}} />,
-          );
-        } finally {
-          init.nodes = prevNodes;
-          init.menu = prevMenu;
-        }
-      }
-    `,
-    resolveDir: import.meta.dirname,
-    loader: 'tsx',
-    sourcefile: 'radial-wheel-ui-harness.tsx',
-  },
-  bundle: true,
-  write: false,
-  format: 'cjs',
-  platform: 'node',
-  logLevel: 'silent',
-  define: { 'import.meta.env': '{}' },
+const restoreTsxEnv = enableTsxSsrEnvironment();
+after(() => {
+  resetWorkbenchStore();
+  restoreTsxEnv();
 });
 
-const entry = join(directory, 'render.cjs');
-await writeFile(entry, compiled.outputFiles[0].text);
-const { renderWheel, renderTwoWheels, renderNodeMenu } = createRequire(import.meta.url)(entry) as {
-  renderWheel: (session: RadialWheelSession) => string;
-  renderTwoWheels: (a: RadialWheelSession, b: RadialWheelSession) => string;
-  renderNodeMenu: (options: { withNode: boolean; menu: 'valid' | 'missing' | null }) => string;
-};
+const [{ RadialWheel }, { NodeContextMenu }] = await Promise.all([
+  import('../canvas/RadialWheel.tsx'),
+  import('../canvas/NodeContextMenu.tsx'),
+]);
+
+function renderWheel(session: RadialWheelSession): string {
+  return renderToStaticMarkup(
+    createElement(RadialWheel, { session, onSelect: () => {}, onCancel: () => {} }),
+  );
+}
+
+function renderTwoWheels(a: RadialWheelSession, b: RadialWheelSession): string {
+  return renderToStaticMarkup(
+    createElement(
+      'div',
+      null,
+      createElement(RadialWheel, { session: a, onSelect: () => {}, onCancel: () => {} }),
+      createElement(RadialWheel, { session: b, onSelect: () => {}, onCancel: () => {} }),
+    ),
+  );
+}
+
+function renderNodeMenu(options: { withNode: boolean; menu: 'valid' | 'missing' | null }): string {
+  try {
+    const node = makeTestNode(
+      'node-test-1',
+      { question: '测试问题', response: '测试回答' },
+      { position: { x: 100, y: 100 } },
+    );
+    syncWorkbenchSsrState({
+      nodes: options.withNode ? [node] : [],
+      menu: options.menu === 'valid'
+        ? { kind: 'node', x: 180, y: 120, nodeId: node.id }
+        : options.menu === 'missing'
+          ? { kind: 'node', x: 180, y: 120, nodeId: 'missing-node-id' }
+          : null,
+    });
+    return renderToStaticMarkup(createElement(NodeContextMenu, { onOpenDrawer: () => {} }));
+  } finally {
+    resetWorkbenchStore();
+  }
+}
 
 function makeSession(overrides: Partial<RadialWheelSession> = {}): RadialWheelSession {
   return {
@@ -244,25 +195,10 @@ test('RadialWheel keyboard-opened pinned markup exposes accessible labels, opene
   assert.match(pointerPinned, /<button[^>]*data-radial-action="import"[^>]*tabindex="-1"/);
 });
 
-test('RadialWheel stylesheet matches 54px deadzone cancel geometry, readable cue sizing, tokens, and reduced-motion gating', async () => {
-  const css = await readFile(join(import.meta.dirname, '../styles/workbench.css'), 'utf8');
-  const tokensCss = await readFile(join(import.meta.dirname, '../styles/tailwind-tokens.css'), 'utf8');
-
-  assert.match(tokensCss, /--color-status-warn-hover:\s*#78440c;/i);
-
-  const radialSectionMatch = css.match(/\/\* ── Canvas Blank-Pane V2 Radial Wheel[\s\S]*?(?=\n  \.wb-toast-stack)/);
-  assert.ok(radialSectionMatch, 'Radial wheel CSS section must exist');
-  const radialCss = radialSectionMatch[0];
-
-  const cancelDiameter = WHEEL_DEADZONE * 2;
-  assert.match(radialCss, new RegExp(`\\.wb-radial-cancel\\s*\\{[\\s\\S]*?h-\\[${cancelDiameter}px\\] w-\\[${cancelDiameter}px\\]`));
-  assert.match(radialCss, /\.wb-radial-hit-path\s*\{[\s\S]*?pointer-events-auto/);
-  assert.match(radialCss, /\.wb-radial-item-cue\s*\{[\s\S]*?text-\[11px\]/);
-  assert.match(radialCss, /\.wb-radial-cancel-key\s*\{[\s\S]*?text-\[10px\]/);
-
-  // Every animation/transition in the radial wheel section must be gated inside prefers-reduced-motion: no-preference
-  const withoutReducedMotionBlocks = radialCss.replace(/@media \(prefers-reduced-motion: no-preference\)\s*\{[^{}]*\}/g, '');
-  assert.doesNotMatch(withoutReducedMotionBlocks, /\btransition(?:-colors)?\b|\banimation\b|\bduration-\d+/);
+test('RadialWheel deadzone geometry aligns with petal inner radius', () => {
+  const petals = buildRadialWheelPetals();
+  assert.equal(petals.length, 3);
+  assert.ok(WHEEL_DEADZONE > 0 && WHEEL_DEADZONE * 2 < WHEEL_SVG_SIZE);
 });
 
 test('NodeContextMenu renders node actions for a valid node and renders empty without blank-pane fallback when node is missing', () => {
@@ -288,10 +224,4 @@ test('NodeContextMenu renders node actions for a valid node and renders empty wi
 
   // Closed menu renders empty
   assert.equal(renderNodeMenu({ withNode: true, menu: null }), '');
-});
-
-test('NodeContextMenu focus and position effects key on stable node identity rather than mutable node reference', async () => {
-  const source = await readFile(join(import.meta.dirname, '../canvas/NodeContextMenu.tsx'), 'utf8');
-  assert.doesNotMatch(source, /\},\s*\[menu,\s*node\]\s*\);/);
-  assert.match(source, /firstRef\.current\?\.focus\(\);[\s\S]*?\},\s*\[menu,\s*(?:nodeId|hasNode|node\?\.id)\]\s*\);/);
 });

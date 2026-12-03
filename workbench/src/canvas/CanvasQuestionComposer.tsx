@@ -18,7 +18,7 @@ import { researchRevisionShape } from '../lib/research-revision.ts';
 import { verificationCriterionIssue, verificationCriterionLabel } from '../lib/verification-criterion.ts';
 import { CanvasResearchSurface } from './CanvasResearchSurface.tsx';
 import { CanvasContextSources } from './CanvasContextSources.tsx';
-import { beginSessionCopyVisit } from '../lib/session-copy-navigation.ts';
+import { beginSessionCopyVisit } from '../lib/session-copies.ts';
 import { researchCanvasExample } from '../lib/research-canvas-examples.ts';
 import { confirmedExampleVersion } from '../lib/research-canvas-send.ts';
 import { detectWorkspaceInitGateTrigger } from '../lib/phytory-projection.ts';

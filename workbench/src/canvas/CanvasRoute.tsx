@@ -106,7 +106,7 @@ import {
   type ExternalImportConfirmationNeed,
 } from '../lib/materials/workspace-reference.ts';
 import { WorkspacePathRelocateDialog } from './WorkspacePathRelocateDialog.tsx';
-import { queueCardDraftReturn, takeCardDraftReturn, takeSessionCopyReturn } from '../lib/session-copy-navigation.ts';
+import { queueCardDraftReturn, takeCardDraftReturn, takeSessionCopyReturn } from '../lib/session-copies.ts';
 import { CanvasComposedViewCard } from './CanvasComposedViewCard.tsx';
 import { savedCanvasView } from '../lib/canvas-composed-view.ts';
 import { CanvasDraftNodeCard } from './CanvasDraftNodeCard.tsx';

@@ -1,4 +1,5 @@
 import { get } from 'idb-keyval';
+import { defaultKeyvalStore } from './local-material-storage.ts';
 import { mergeCanvasValues, SharedCanvasConflictError } from './shared-canvas-merge.ts';
 
 export const SHARED_CANVASES_PATH = '/api/workbench/canvases';
@@ -160,9 +161,9 @@ export function setSharedActiveProject(id: string | null): void {
   localStorage.setItem(ACTIVE_KEY, id ?? '');
 }
 export async function readCanvasStorage(key: string): Promise<unknown> {
-  if (key !== CATALOG && !key.startsWith('thoughtdag:project:')) return get(key);
+  if (key !== CATALOG && !key.startsWith('thoughtdag:project:')) return get(key, defaultKeyvalStore);
   const active = runtimeClient();
-  if (!active || !await active.initialize()) return get(key);
+  if (!active || !await active.initialize()) return get(key, defaultKeyvalStore);
   const value = active.current?.values[key];
   if (key !== CATALOG || !object(value)) return value;
   let id: string | null = null;

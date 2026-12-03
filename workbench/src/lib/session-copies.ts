@@ -1,7 +1,53 @@
+import type { CanvasComposerEntry } from '../canvas/canvas-draft-actions.tsx';
 import { decodeGraph, type WorkbenchGraph } from './model.ts';
 import { evidenceForTurn, identityForTurn, type SessionTurn } from './session-turns.ts';
 
 export type SessionCopyTarget = { projectId: string; sessionId: string; generation?: string; afterIndex?: number };
+
+const TARGETS_STORAGE_KEY = 'thoughtdag:workbench:session-copy-targets:v1';
+type StorageAdapter = Pick<Storage, 'getItem' | 'setItem'>;
+
+export function readSessionCopyTargets(storage: StorageAdapter): SessionCopyTarget[] {
+  const raw = storage.getItem(TARGETS_STORAGE_KEY);
+  if (raw === null) return [];
+  const value: unknown = JSON.parse(raw);
+  if (!Array.isArray(value) || !value.every(row => row && typeof row.projectId === 'string' && row.projectId
+    && typeof row.sessionId === 'string' && row.sessionId && typeof row.generation === 'string' && row.generation
+    && (row.afterIndex === undefined || Number.isInteger(row.afterIndex) && row.afterIndex >= -1))) {
+    throw new Error('自动复制设置无法读取');
+  }
+  const targets = value as SessionCopyTarget[];
+  if (new Set(targets.map(row => JSON.stringify([row.projectId, row.sessionId]))).size !== targets.length) throw new Error('自动复制目标重复');
+  return targets;
+}
+
+export function setSessionCopyTarget(storage: StorageAdapter, projectId: string, sessionId: string, enabled: boolean, afterIndex = -1): void {
+  if (!projectId || !sessionId) throw new Error('请明确选择画布和会话');
+  const targets = readSessionCopyTargets(storage).filter(row => row.projectId !== projectId || row.sessionId !== sessionId);
+  if (enabled) targets.push({ projectId, sessionId, generation: crypto.randomUUID(), afterIndex });
+  storage.setItem(TARGETS_STORAGE_KEY, JSON.stringify(targets));
+}
+
+export interface SessionCopyVisit {
+  projectId: string;
+  sessionId: string;
+  turn?: number;
+  composer?: CanvasComposerEntry;
+  draftId?: string;
+  caret?: { start: number; end: number };
+}
+let visit: SessionCopyVisit | null = null;
+let returning: SessionCopyVisit | null = null;
+let cardReturn: { projectId: string; draftId: string; caret: { start: number; end: number } } | null = null;
+export function beginSessionCopyVisit(value: SessionCopyVisit): void { visit = value; }
+export function currentSessionCopyVisit(): SessionCopyVisit | null { return visit; }
+export function returnFromSessionCopyVisit(): void { returning = visit; visit = null; }
+export function takeSessionCopyReturn(): SessionCopyVisit | null { const value = returning; returning = null; return value; }
+export function queueCardDraftReturn(value: NonNullable<typeof cardReturn>): void { cardReturn = value; }
+export function takeCardDraftReturn(projectId: string, draftId: string): { start: number; end: number } | null {
+  if (!cardReturn || cardReturn.projectId !== projectId || cardReturn.draftId !== draftId) return null;
+  const caret = cardReturn.caret; cardReturn = null; return caret;
+}
 
 /**
  * Weak-clue registry holding the originating external `dsh` session title when

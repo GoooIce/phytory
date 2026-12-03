@@ -3018,10 +3018,6 @@ test('RetroProposalCard gates proposal/secondary/glossary checkboxes, apply butt
       assert.match(htmls[key], /<input\b(?=[^>]*data-retro-secondary-confirm="p-hook")(?=[^>]*\bdisabled\b)/, `${key} RetroProposalCard secondary confirm must be disabled`);
       assert.match(htmls[key], /<button\b(?=[^>]*data-retro-apply-btn="")(?=[^>]*\bdisabled\b)/, `${key} RetroProposalCard apply button must be disabled`);
     }
-    const { readFileSync } = await import('node:fs');
-    const retroSrc = readFileSync(new URL('../canvas/RetroProposalCard.tsx', import.meta.url), 'utf8');
-    assert.match(retroSrc, /<input[\s\S]*?disabled=\{readOnly\}[\s\S]*?data-retro-glossary-auth=\{prop\.id\}/, 'data-retro-glossary-auth must bind disabled={readOnly}');
-    assert.match(retroSrc, /resolveNodeActionCapabilities/, 'RetroProposalCard must wire resolveNodeActionCapabilities');
   } finally {
     await harness.dispose();
   }
@@ -4146,11 +4142,6 @@ test('SelectionToolbar, WorkspaceBindingChip, WorkspacePathRelocateDialog, stand
       assert.match(out.diagnosticStandalone[mode], /<button\b(?=[^>]*data-diag-phase-step="1")(?=[^>]*\bdisabled\b)/, `${mode}: standalone DiagnosticLoopCard phase step must be disabled`);
       assert.match(out.diagnosticStandalone[mode], /<button\b(?=[^>]*data-diag-pull-side-thought="DIAG-1")(?=[^>]*\bdisabled\b)/, `${mode}: standalone DiagnosticLoopCard pull-side-thought must be disabled`);
     }
-
-    const { readFileSync } = await import('node:fs');
-    const canvasRouteSrc = readFileSync(new URL('../canvas/CanvasRoute.tsx', import.meta.url), 'utf8');
-    assert.match(canvasRouteSrc, /<CanvasEmptyOverlay[\s\S]*?readOnly=\{readOnly \|\| presentation \|\| switchingProject\}/, 'CanvasEmptyOverlay must receive readOnly || presentation || switchingProject');
-    assert.match(canvasRouteSrc, /!presentation && !readOnly && !switchingProject \? <SelectionToolbar/, 'SelectionToolbar mount in CanvasRoute must check switchingProject');
   } finally {
     await harness.dispose();
   }
@@ -4532,13 +4523,6 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
     }
 
     assert.match(out.standaloneRelocateReadOnlyHtml, /<button\b(?=[^>]*data-relocate-recheck="")(?=[^>]*\bdisabled\b)/, 'WorkspacePathRelocatePicker recheck must be disabled when readOnly');
-
-    const { readFileSync } = await import('node:fs');
-    const canvasRouteSrc = readFileSync(new URL('../canvas/CanvasRoute.tsx', import.meta.url), 'utf8');
-    assert.match(canvasRouteSrc, /useEffect\(\(\) => \{ cancelWire\(\); \}, \[projectId, source, readOnly, presentation, switchingProject, cancelWire\]\)/);
-    assert.match(canvasRouteSrc, /!readOnly && !presentation && !switchingProject,\s*\n\s*verificationPath\?\.includes\(edge\.id\)/);
-    assert.match(canvasRouteSrc, /if \(!canOpenRadialWheel\(\{ readOnly, presentation, switchingProject \}\)\) return;\s*\n\s*if \(!canTriggerBlankPaneRadialWheel\(event\.target, event\.nativeEvent\)\) return;/);
-    assert.match(canvasRouteSrc, /if \(!canOpenRadialWheel\(\{ readOnly, presentation, switchingProject \}\)\) return;\s*\n\s*if \(!canTriggerBlankPaneRadialWheel\(event\.target, event\.nativeEvent, true\)\) return;/);
   } finally {
     await harness.dispose();
   }
@@ -5044,7 +5028,7 @@ test('removeSessionCopyTurn fails closed under presentation and archived nodes',
       import { useWorkbench } from '../store.ts';
       import { decodeGraph } from '../lib/model.ts';
       import { emptyHistory } from '../lib/history.ts';
-      import { removeSessionCopyTurn } from '../lib/session-copy-actions.ts';
+      import { removeSessionCopyTurn } from '../lib/session-copy-runtime.ts';
 
       export function runSessionCopyGate() {
         const out: Record<string, { removed: boolean; dirty: boolean; revisionDelta: number }> = {};

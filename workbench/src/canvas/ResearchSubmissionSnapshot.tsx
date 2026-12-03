@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { inheritedCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
 import { formatFrozenColumnLabels } from '../lib/materials/plugins/table.ts';
 import type { FrozenTableCitation } from '../lib/materials/types.ts';
-import { readLocalPdfReference } from '../lib/research-pdf.ts';
+import { readLocalPdfReference } from '../lib/materials/reference-decoders.ts';
 import type { ResearchSubmissionSnapshot } from '../lib/research-submission.ts';
 import { useWorkbench } from '../store.ts';
 import { ResearchPdfViewer } from './ResearchPdfViewer.tsx';

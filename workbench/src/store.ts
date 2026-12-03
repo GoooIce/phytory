@@ -594,16 +594,32 @@ interface ToastTimerEntry {
   paused: boolean;
   onUndo?: () => void;
 }
-const toastTimers = new Map<string, ToastTimerEntry>();
 
-function clearToastEntry(id: string): void {
-  const entry = toastTimers.get(id);
-  if (entry?.timer !== null && entry?.timer !== undefined) globalThis.clearTimeout(entry.timer);
-  toastTimers.delete(id);
+function unrefTimer(timer: unknown): void {
+  if (
+    timer
+    && typeof timer === 'object'
+    && 'unref' in timer
+    && typeof (timer as { unref?: () => void }).unref === 'function'
+  ) {
+    (timer as { unref: () => void }).unref();
+  }
 }
 
-function clearAllToastEntries(): void {
-  for (const id of [...toastTimers.keys()]) clearToastEntry(id);
+function createToastTimerRegistry() {
+  const toastTimers = new Map<string, ToastTimerEntry>();
+
+  function clearToastEntry(id: string): void {
+    const entry = toastTimers.get(id);
+    if (entry?.timer !== null && entry?.timer !== undefined) globalThis.clearTimeout(entry.timer);
+    toastTimers.delete(id);
+  }
+
+  function clearAllToastEntries(): void {
+    for (const id of [...toastTimers.keys()]) clearToastEntry(id);
+  }
+
+  return { toastTimers, clearToastEntry, clearAllToastEntries };
 }
 
 function uniqueIds(nodes: WorkbenchNode[], ids: string[]): string[] {
@@ -694,7 +710,9 @@ function activeProjectTitleMeta(
   };
 }
 
-export const useWorkbench = create<WorkbenchState>()((set, get) => ({
+export function createWorkbenchStore() {
+  const { toastTimers, clearToastEntry, clearAllToastEntries } = createToastTimerRegistry();
+  const store = create<WorkbenchState>()((set, get) => ({
   ready: false,
   error: null,
   projectRecovery: null,
@@ -2311,6 +2329,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
       clearToastEntry(id);
       set((state) => ({ toasts: state.toasts.filter((toast) => toast.id !== id) }));
     }, durationMs);
+    unrefTimer(entry.timer);
     toastTimers.set(id, entry);
     set({
       toasts: [{
@@ -2348,6 +2367,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
       clearToastEntry(id);
       set((state) => ({ toasts: state.toasts.filter((toast) => toast.id !== id) }));
     }, entry.remainingMs);
+    unrefTimer(entry.timer);
   },
   triggerToastUndo: (id) => {
     const entry = toastTimers.get(id);
@@ -3146,7 +3166,30 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
       return false;
     }
   },
-}));
+  }));
+
+  const pristineInitialState: WorkbenchState = { ...store.getInitialState() };
+
+  return {
+    store,
+    reset: () => {
+      clearAllToastEntries();
+      const currentInitial = store.getInitialState() as unknown as Record<string, unknown>;
+      const pristineRecord = pristineInitialState as unknown as Record<string, unknown>;
+      for (const key of Object.keys(currentInitial)) {
+        if (!(key in pristineRecord)) delete currentInitial[key];
+      }
+      Object.assign(currentInitial, pristineInitialState);
+      store.setState(pristineInitialState, true);
+    },
+    dispose: () => {
+      clearAllToastEntries();
+    },
+  };
+}
+
+const defaultWorkbench = createWorkbenchStore();
+export const useWorkbench = defaultWorkbench.store;
 
 export function openCorpusSandbox(corpusId: string = DEFAULT_CORPUS): void {
   rememberCanvasView(useWorkbench.getState());
@@ -3356,7 +3399,9 @@ export async function retryWorkbenchProject(): Promise<boolean> {
 }
 
 let persistenceStarted = false;
+let persistenceDisposers: Array<() => void> = [];
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
+let sharedSyncInterval: ReturnType<typeof setInterval> | null = null;
 let browserReadingSnapshot: ReadingHistorySnapshot | null = null;
 let restoringBrowserReading = false;
 let graphWrite: Promise<unknown> = Promise.resolve();
@@ -3467,7 +3512,8 @@ function startSharedCanvasSynchronization(): void {
       }).catch(error => useWorkbench.setState({ syncError: String(error) }));
     });
     let polling = false;
-    setInterval(() => {
+    if (sharedSyncInterval !== null) clearInterval(sharedSyncInterval);
+    sharedSyncInterval = setInterval(() => {
       if (polling || !sharedReadCanApply()) return;
       polling = true;
       void refreshSharedCanvases(sharedReadCanApply)
@@ -3475,6 +3521,7 @@ function startSharedCanvasSynchronization(): void {
         .catch(error => useWorkbench.setState({ syncError: error instanceof Error ? error.message : String(error) }))
         .finally(() => { polling = false; });
     }, 1000);
+    unrefTimer(sharedSyncInterval);
   }).catch(error => useWorkbench.setState({ syncError: error instanceof Error ? error.message : String(error) }));
 }
 
@@ -3590,6 +3637,34 @@ function scheduleGraphSave(state: WorkbenchState): void {
   if (!state.ready || !state.dirty) return;
   if (saveTimer !== null) clearTimeout(saveTimer);
   saveTimer = setTimeout(flushGraphSave, GRAPH_SAVE_DELAY_MS);
+  unrefTimer(saveTimer);
+}
+
+/** Reset the default workbench singleton and dispose all timers/subscriptions. */
+export function resetWorkbenchStore(overrides?: Partial<WorkbenchState>): void {
+  defaultWorkbench.reset();
+  if (saveTimer !== null) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  if (sharedSyncInterval !== null) {
+    clearInterval(sharedSyncInterval);
+    sharedSyncInterval = null;
+  }
+  for (const dispose of persistenceDisposers) {
+    try { dispose(); } catch { /* ignore listener cleanup errors */ }
+  }
+  persistenceDisposers = [];
+  persistenceStarted = false;
+  loadedDecoded = null;
+  sessionIdsInFlight.clear();
+  browserReadingSnapshot = null;
+  restoringBrowserReading = false;
+  canvasProjectWriteListeners.clear();
+  graphWrite = Promise.resolve();
+  if (overrides) {
+    useWorkbench.setState(overrides);
+  }
 }
 
 /** One subscription per page, independent of panel mounts. */
@@ -3598,7 +3673,7 @@ export function startWorkbenchPersistence(): void {
   persistenceStarted = true;
   startSharedCanvasSynchronization();
   writeBrowserReading(useWorkbench.getState());
-  useWorkbench.subscribe((state, previous) => {
+  const unsubStore = useWorkbench.subscribe((state, previous) => {
     if (
       state.route !== previous.route ||
       state.selectedId !== previous.selectedId ||
@@ -3616,7 +3691,7 @@ export function startWorkbenchPersistence(): void {
       scheduleGraphSave(state);
     }
   });
-  window.addEventListener('popstate', (event) => {
+  const onPopstate = (event: PopStateEvent) => {
     const current = useWorkbench.getState();
     if (current.readOnly) return;
     const restored = restoreReadingHistory(event.state, current.readingRestore);
@@ -3628,11 +3703,19 @@ export function startWorkbenchPersistence(): void {
     } finally {
       restoringBrowserReading = false;
     }
-  });
-  window.addEventListener('pagehide', flushGraphSave);
-  document.addEventListener('visibilitychange', () => {
+  };
+  const onVisibilityChange = () => {
     if (document.visibilityState === 'hidden') flushGraphSave();
-  });
+  };
+  window.addEventListener('popstate', onPopstate);
+  window.addEventListener('pagehide', flushGraphSave);
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  persistenceDisposers.push(
+    unsubStore,
+    () => window.removeEventListener('popstate', onPopstate),
+    () => window.removeEventListener('pagehide', flushGraphSave),
+    () => document.removeEventListener('visibilitychange', onVisibilityChange),
+  );
 }
 
 export { canRedo, canUndo };

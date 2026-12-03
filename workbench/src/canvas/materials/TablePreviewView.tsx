@@ -26,7 +26,7 @@ import type {
   TableColumnSelection,
   TableSheetProfile,
 } from '../../lib/materials/types.ts';
-import { readResearchFileReference } from '../../lib/research-file.ts';
+import { readResearchFileReference } from '../../lib/materials/reference-decoders.ts';
 import { useWorkbench } from '../../store.ts';
 import { RetrieveOriginalButton } from './RetrieveOriginalButton.tsx';
 import { SourceDegradationCard } from './SourceDegradationCard.tsx';

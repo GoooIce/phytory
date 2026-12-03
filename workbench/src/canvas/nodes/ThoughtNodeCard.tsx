@@ -22,8 +22,8 @@ import { ResearchCanvasSourceReturns } from '../ResearchCanvasSourceReturns.tsx'
 import { researchCanvasExample } from '../../lib/research-canvas-examples.ts';
 import { getDomainCanvasExamples, useDomainExtensions } from '../../lib/domain-extensions.ts';
 import { ResearchCanvasExamplePanel } from '../ResearchCanvasExamplePanel.tsx';
-import { removeSessionCopyTurn } from '../../lib/session-copy-actions.ts';
-import { beginSessionCopyVisit } from '../../lib/session-copy-navigation.ts';
+import { removeSessionCopyTurn } from '../../lib/session-copy-runtime.ts';
+import { beginSessionCopyVisit } from '../../lib/session-copies.ts';
 import { ResearchAnswerExcerpt } from '../ResearchAnswerExcerpt.tsx';
 import { FrozenTableCitationsView, ResearchSubmissionSnapshotView } from '../ResearchSubmissionSnapshot.tsx';
 import { ResearchFigureExcerpt } from '../ResearchFigureExcerpt.tsx';
