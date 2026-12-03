@@ -1,27 +1,28 @@
 import { create } from 'zustand';
 import { persistActiveCanvas, subscribeCanvasProjectWrites, updateCanvasProject, useWorkbench } from '../store.ts';
 import {
+  applyCanvasDraftCommand,
   canvasDraftVersionIssue,
-  computeDraftEdgePassModes,
+  classifySourceStatus as classifySourceStatusPure,
   inspectCanvasDraft,
   prepareCanvasDraft,
-  reconcileDraftContextEdges,
+  supportsBranchFollowUp,
   type BranchDispatchMode,
   type BranchSendIntent,
   type CanvasQuestionDraft,
+  type SourceRunStatus,
 } from './canvas-drafts.ts';
 import { canvasExecutionReading, dispatchCanvasRequest, executionKey, useCanvasExecutions } from './canvas-execution.ts';
 import { listCanvasExecutions } from './canvas-execution-store.ts';
 import { loadProjectById, readProjectCatalog } from './graph-storage.ts';
-import { supportsBranchFollowUp } from './canvas-branch-lifecycle.ts';
 import { assertExampleReadyForDispatch } from './canvas-example-guard.ts';
 import { QUEUE_REVERT_REASONS } from './canvas-delete-protection.ts';
 import { sendDshTurn } from './dsh-canvas-session.ts';
-import { isContentKind, type WorkbenchNode } from './model.ts';
+import { type WorkbenchNode } from './model.ts';
 export { QUEUE_REVERT_REASONS } from './canvas-delete-protection.ts';
 
 type BranchDraft = CanvasQuestionDraft & { branchParentNodeId?: string; branchSendIntent?: BranchSendIntent };
-export type SourceRunStatus = 'ready' | 'waiting' | 'failed' | 'cancelled' | 'deleted';
+export type { SourceRunStatus } from './canvas-drafts.ts';
 export type BranchSendView = { state: 'waiting' | 'sending' | 'error'; error?: string };
 export const useBranchSendState = create<{ views: Record<string, BranchSendView> }>(() => ({ views: {} }));
 
@@ -54,36 +55,7 @@ function basisMatches(draft: BranchDraft, savedBasis: string): boolean {
 
 /** A projected answer inherits the exact execution status of its request. */
 export function classifySourceStatus(id: string, nodes: readonly WorkbenchNode[]): SourceRunStatus {
-  const source = nodes.find(node => node.id === id);
-  if (!source || source.data.archived) return 'deleted';
-  if (isContentKind(source.data.kind)) return 'ready';
-  const identity = source.data.canvasAnswer;
-  const owner = identity ? nodes.find(node => node.id === identity.requestNodeId) : source;
-  if (identity) {
-    if (!owner || owner.data.archived) return 'deleted';
-    if (!owner.data.canvasExecution || owner.data.canvasExecution.sessionId !== identity.sessionId
-      || owner.data.canvasExecution.requestId !== identity.requestId
-      || owner.data.canvasExecution.userMessageId !== identity.userMessageId) return 'failed';
-  }
-  const dshState = owner?.data.dshTurnState;
-  if (dshState === 'running' || dshState === 'waiting') return 'waiting';
-  if (dshState === 'cancelled') return 'cancelled';
-  if (dshState === 'error') {
-    const err = owner?.data.dshTurnError ?? '';
-    return err.includes('手动停止') || err.includes('已取消') ? 'cancelled' : 'failed';
-  }
-  if (dshState === 'completed') return 'ready';
-  const execution = owner?.data.canvasExecution;
-  if (!execution) return source.data.researchPending ? source.data.researchDelivery === 'sent' ? 'waiting' : 'failed' : 'ready';
-  if (execution.observation === 'completed') {
-    if (execution.taskStatus?.status === 'cancelled') return 'cancelled';
-    return canvasExecutionReading(execution.projectId, execution.nodeId) ? 'waiting' : 'ready';
-  }
-  if (execution.observation === 'ended') {
-    return execution.endReason === 'cancelled' || execution.taskStatus?.status === 'cancelled' ? 'cancelled' : 'failed';
-  }
-  if (execution.observation === 'ambiguous' || execution.delivery === 'rejected') return 'failed';
-  return 'waiting';
+  return classifySourceStatusPure(id, nodes, { isExecutionReading: canvasExecutionReading });
 }
 
 export interface QueueSourceEvaluation {
@@ -247,85 +219,23 @@ async function revertQueuedDraft(
   revertReason: string,
   deletedSourceIds: readonly string[],
 ): Promise<void> {
-  const deletedSet = new Set(deletedSourceIds);
   await updateCanvasProject(projectId, current => {
-    const anchor = current.nodes.find(item => item.id === nodeId);
-    const currentDraft = anchor?.data.questionDraft as BranchDraft | undefined;
-    if (!anchor || !currentDraft || anchor.data.canvasExecution || currentDraft.branchSendIntent?.id !== intentId
-      || currentDraft.branchSendIntent.state !== 'waiting') return null;
-    const preservedText = currentDraft.branchDraftText ?? currentDraft.question;
-    const clean = stripTransientQueueFields(currentDraft);
-    const remainingSources = deletedSet.size > 0
-      ? clean.sourceNodeIds.filter(sourceId => !deletedSet.has(sourceId) && current.nodes.some(n => n.id === sourceId && !n.data.archived))
-      : clean.sourceNodeIds;
-    let nextEdges = current.edges;
-    let nextDraft: CanvasQuestionDraft;
-    if (deletedSet.size > 0 && remainingSources.length !== clean.sourceNodeIds.length) {
-      const nextIntent = remainingSources.length === 0
-        ? 'root' as const
-        : remainingSources.length > 1
-          ? 'fan-in' as const
-          : clean.intent === 'continue' ? 'continue' as const : 'branch' as const;
-      const nextParent = clean.branchParentNodeId && remainingSources.includes(clean.branchParentNodeId)
-        ? clean.branchParentNodeId
-        : undefined;
-      const now = new Date().toISOString();
-      const nextPassMode = remainingSources.length === 0
-        ? undefined
-        : (nextParent ? clean.contextPassMode : 'output-citation');
-      const passModes = computeDraftEdgePassModes(
-        {
-          intent: nextIntent,
-          sourceNodeIds: remainingSources,
-          branchParentNodeId: nextParent,
-          contextPassMode: nextPassMode,
-        },
-        current.nodes,
-      );
-      nextEdges = reconcileDraftContextEdges(current.edges, clean.requestId, remainingSources, now, passModes);
-      const base = { ...clean };
-      if (!nextParent) delete base.branchParentNodeId;
-      if (!nextPassMode) delete base.contextPassMode;
-      const rebuilt = prepareCanvasDraft({
-        ...base,
-        baseDraft: base,
-        nodes: current.nodes,
-        edges: nextEdges,
-        intent: nextIntent,
-        sourceNodeIds: remainingSources,
-        branchParentNodeId: nextParent,
-        contextPassMode: nextPassMode,
-        now,
-      });
-      nextDraft = {
-        ...rebuilt,
-        ...(currentDraft.branchDraftText !== undefined ? { branchDraftText: preservedText } : {}),
-        queueRevertReason: revertReason,
-      };
-    } else {
-      nextDraft = {
-        ...clean,
-        ...(currentDraft.branchDraftText !== undefined ? { branchDraftText: preservedText } : {}),
-        queueRevertReason: revertReason,
-      };
-    }
-    delete nextDraft.branchSendIntent;
+    const result = applyCanvasDraftCommand(
+      { projectId, nodes: current.nodes, edges: current.edges },
+      {
+        type: 'revert-queued-draft',
+        nodeId,
+        revertReason,
+        deletedSourceIds,
+        expectedIntentId: intentId,
+      },
+      { now: new Date().toISOString() },
+    );
+    if (result.noOp) return null;
     return {
       ...current,
-      nodes: current.nodes.map(item => item.id === nodeId
-        ? {
-          ...item,
-          data: {
-            ...item.data,
-            question: nextDraft.question,
-            questionDraft: nextDraft,
-            isRoot: nextDraft.intent === 'root',
-            isBranch: nextDraft.intent === 'branch',
-            modifiedAt: new Date().toISOString(),
-          },
-        }
-        : item),
-      edges: nextEdges,
+      nodes: [...result.graph.nodes],
+      edges: [...result.graph.edges],
     };
   });
   pending.delete(executionKey(projectId, nodeId));

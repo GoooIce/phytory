@@ -491,6 +491,7 @@ function questionDraftOf(value: unknown): CanvasQuestionDraft | undefined {
   if (!['requestId', 'projectId', 'question', 'createdAt', 'updatedAt', 'contextText'].every(key => typeof draft[key] === 'string')) return undefined;
   if (draft.workspaceId !== undefined && (typeof draft.workspaceId !== 'string' || draft.workspaceId.trim() === '')) return undefined;
   if (draft.contextPassMode !== undefined && draft.contextPassMode !== 'session-carry' && draft.contextPassMode !== 'output-citation') return undefined;
+  if (draft.draftOrigin !== undefined && !['thought', 'branch', 'fan-in', 'panel-revision', 'replay'].includes(String(draft.draftOrigin))) return undefined;
   if (!['root', 'continue', 'branch', 'fan-in'].includes(String(draft.intent))) return undefined;
   if (!Array.isArray(draft.sourceNodeIds) || !draft.sourceNodeIds.every(id => typeof id === 'string')) return undefined;
   if (!Array.isArray(draft.sourceSnapshots) || !draft.sourceSnapshots.every(source => {

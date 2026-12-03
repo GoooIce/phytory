@@ -10,7 +10,7 @@ import {
   type SlicePattern,
   type SlicePlanMode,
 } from '../../../packages/workbench-protocols/src/phytory-spec-tickets-contract.mjs';
-import { openThoughtDraft } from '../lib/canvas-branch-references.ts';
+import { openThoughtDraft } from '../lib/canvas-draft-store.ts';
 import type { PhytoryRegionFrameMeta } from '../lib/model.ts';
 import {
   commitTicketsTwoPhaseApi,

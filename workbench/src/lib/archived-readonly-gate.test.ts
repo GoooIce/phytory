@@ -5175,7 +5175,7 @@ test('canvas-draft-store and canvas-branch-references fail closed under presenta
         saveBranchQuestionText,
         clearQueueRevertReason,
         saveDraftSkill,
-      } from '../lib/canvas-branch-references.ts';
+      } from '../lib/canvas-draft-store.ts';
 
       export async function runDraftStoreAndBranchRefProbes() {
         const draftStore: Record<string, {

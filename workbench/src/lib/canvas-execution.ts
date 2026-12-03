@@ -4,7 +4,7 @@ import { attachCanvasAnswer } from './canvas-answer.ts';
 import { completedBranchAnswer, showBranchCompletion, type BranchAnswerNotice } from './branch-notification.ts';
 import { attachCanvasViews, readCanvasViewReceipts } from './canvas-composed-view.ts';
 import { attachCanvasPredictions, readCanvasPredictions } from './canvas-view-prediction.ts';
-import { canvasDraftVersionIssue, inspectCanvasDraft, type CanvasQuestionDraft } from './canvas-drafts.ts';
+import { canvasDraftVersionIssue, hasWaitingBranchSource, inspectCanvasDraft, type CanvasQuestionDraft } from './canvas-drafts.ts';
 import { loadProjectById, readProjectCatalog } from './graph-storage.ts';
 import type { CanvasAssociationRepairIdentity, CanvasExecution } from './canvas-execution-state.ts';
 import { listCanvasExecutions, persistCanvasExecution } from './canvas-execution-store.ts';
@@ -18,7 +18,6 @@ import { researchRevisionIssue } from './research-revision.ts';
 import { publicCriterionReplayIssue } from './verification-criterion.ts';
 import { reconcileResearchTaskStatus } from './research-task-status.ts';
 import { recordCanvasSession, sameRepairIdentity } from './session-associations.ts';
-import { branchParentWaiting } from './canvas-branch-lifecycle.ts';
 import { assertExampleReadyForDispatch } from './canvas-example-guard.ts';
 import { markUsedReferenceEdges } from './materials/context-summary.ts';
 import { prepareResearchSubmission } from './research-submission.ts';
@@ -274,7 +273,7 @@ export async function dispatchCanvasRequest(nodeId: string, confirmedText: strin
   if (!draft || !state.projectId || state.source !== 'project' || state.readOnly || (!otherProject && state.presentation)
     || state.switchingProject || node?.data.archived) throw new Error('请在原画布中保存并选择问题草稿');
   assertExampleReadyForDispatch(node!, draft);
-  if (branchParentWaiting(draft, state.nodes)) throw new Error('来源轮尚未完成，请等待完整回答后再发送追问');
+  if (hasWaitingBranchSource(draft, state.nodes)) throw new Error('来源轮尚未完成，请等待完整回答后再发送追问');
   if (draft.intent === 'branch' || draft.intent === 'continue') {
     const source = state.nodes.find(item => item.id === draft.sourceNodeIds[0]);
     const parentId = source?.data.canvasAnswer?.requestNodeId ?? source?.id;

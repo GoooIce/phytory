@@ -14,7 +14,7 @@
  */
 import { useMemo, useState } from 'react';
 import { useWorkbench } from '../store.ts';
-import { openBranchDraft, saveBranchQuestionText } from '../lib/canvas-branch-references.ts';
+import { openBranchDraft, saveBranchQuestionText } from '../lib/canvas-draft-store.ts';
 import {
   ABSTRACT_ONLY_RISK_TAG,
   RETRACTED_RISK_TAG,

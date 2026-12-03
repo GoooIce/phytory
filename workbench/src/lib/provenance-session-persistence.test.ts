@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { updateCanvasProject, useWorkbench } from '../store.ts';
-import { addBranchReference, openBranchDraft, openFanInDraft } from './canvas-branch-references.ts';
+import { addBranchReference, openBranchDraft, openFanInDraft } from './canvas-draft-store.ts';
 import {
   sendDshTurn,
   SessionCarryBlockedError,

@@ -5,7 +5,7 @@ import { clearActiveProject, createWorkbenchProject, deleteWorkbenchProject, loa
 import { PROJECTS_KEY, PROJECT_KEY_PREFIX, decodeGraph } from './model.ts';
 import { readSessionAssociations, referenceCanvasSession, subscribeSessionAssociations } from './session-associations.ts';
 import { rememberCanvasCardSize, updateCanvasProject, useWorkbench } from '../store.ts';
-import { prepareCanvasDraft } from './canvas-drafts.ts';
+import { hasWaitingBranchSource, prepareCanvasDraft } from './canvas-drafts.ts';
 import { saveCanvasQuestionDraft } from './canvas-draft-store.ts';
 import { dispatchCanvasRequest, executionKey, refreshCanvasExecution, repairCanvasSessionAssociation,
   startCanvasExecutions, useCanvasExecutions } from './canvas-execution.ts';
@@ -13,7 +13,6 @@ import { journalCanvasExecution, listCanvasExecutions, persistCanvasExecution } 
 import { readSidebarSessionAssociations, subscribeSidebarSessionAssociations } from './sidebar-bridge.ts';
 import type { CanvasExecution } from './canvas-execution-state.ts';
 import type { CanvasHostSnapshot } from './host-bridge.ts';
-import { branchParentWaiting } from './canvas-branch-lifecycle.ts';
 
 // IndexedDB/localStorage are the persistence system boundary. Real storage,
 // graph codecs, store actions and the execution coordinator run above it.
@@ -196,13 +195,13 @@ test('原生增量按已归属回合投影，父轮结束前不可发送，最�
   assert.equal(answer.data.canvasAnswer?.userMessageId, 'live-user');
   const child = prepareCanvasDraft({ projectId: origin.projectId, requestId: 'live-child', intent: 'branch', sourceNodeIds: [answer.id],
     nodes: state.nodes, edges: state.edges, now: 'today', composition: origin.draft.composition });
-  assert.equal(branchParentWaiting(child, state.nodes), true);
+  assert.equal(hasWaitingBranchSource(child, state.nodes), true);
   events.push({ type: 'assistant/message', seq: 3, data: { turn: 3, step: 1, message: { id: 'native-final', content: '真实首段与最终段' } } },
     { type: 'turn/end', seq: 4, data: { turn: 3, reason: { kind: 'completed' } } });
   await refreshCanvasExecution(origin.projectId, origin.nodeId);
   await waitForCondition(() => useWorkbench.getState().nodes.find(node => node.id === answer.id)?.data.response === '真实首段与最终段', '日志定稿');
   state = useWorkbench.getState();
-  assert.equal(branchParentWaiting(child, state.nodes), false);
+  assert.equal(hasWaitingBranchSource(child, state.nodes), false);
   assert.equal(state.nodes.filter(node => node.data.canvasAnswer?.requestId === 'live-rpc').length, 1);
   await waitForCondition(() => releases > 0, '原生会话观察器完成释放');
   assert.equal(releases, 1, '确切会话观察器只释放一次');

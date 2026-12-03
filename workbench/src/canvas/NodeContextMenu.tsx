@@ -7,11 +7,11 @@ import {
   editCanvasView,
   savedCanvasView,
 } from '../lib/canvas-composed-view.ts';
-import { openBranchDraft } from '../lib/canvas-branch-references.ts';
 import {
+  openBranchDraft,
   openComparativeReplayDraft,
   setNodeRejectedExploration,
-} from '../lib/comparative-replay.ts';
+} from '../lib/canvas-draft-store.ts';
 import { openDshSession, type DshPresetOption, type HostModelCatalog } from '../lib/host-bridge.ts';
 import { resolveNodeActionCapabilities, resolveNodeSessionId } from '../lib/node-action-policy.ts';
 import {

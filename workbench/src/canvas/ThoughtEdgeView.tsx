@@ -8,7 +8,7 @@ import { clampZoom } from '../lib/zoom.ts';
 import { useWorkbench } from '../store.ts';
 import { Icon } from './icons.tsx';
 import type { WorkbenchFlowEdge } from './types.ts';
-import { removeBranchReference } from '../lib/canvas-branch-references.ts';
+import { removeBranchReference } from '../lib/canvas-draft-store.ts';
 import { describeCanvasWire } from '../lib/canvas-wire-reading.ts';
 import { useEdgeLineageState } from './CanvasSemanticContexts.tsx';
 

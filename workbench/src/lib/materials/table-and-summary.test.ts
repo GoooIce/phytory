@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 import { useWorkbench } from '../../store.ts';
-import { removeBranchReference, isBranchReferenceEdge, openBranchDraft, openThoughtDraft, addBranchReference } from '../canvas-branch-references.ts';
+import { removeBranchReference, isBranchReferenceEdge, openBranchDraft, openThoughtDraft, addBranchReference } from '../canvas-draft-store.ts';
 import { parseDelimitedProfile } from '../canvas-material-import.ts';
 import { describeCanvasWire } from '../canvas-wire-reading.ts';
 import { compileExecutionContext } from '../execution-context.ts';

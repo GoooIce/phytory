@@ -1,10 +1,11 @@
 import { buildCanvasContextTopology, deriveNodeDisplayTitle, type CanvasContextTopology } from './canvas-context-topology.ts';
 import {
-  isCompletedThoughtNode,
   isContentKind,
   type WorkbenchEdge,
   type WorkbenchNode,
 } from './model.ts';
+import { resolveLatestReplayReplacement } from './canvas-drafts.ts';
+export { resolveLatestReplayReplacement };
 import { readSourceExcerptProvenance } from './research-excerpt.ts';
 
 export type PremiseDriftReasonCode =
@@ -77,59 +78,6 @@ function liveFileVersionForNode(
     if (entryVersion) return entryVersion;
   }
   return nonEmpty(fileNode.data.fileVersion);
-}
-
-/**
- * Resolve the latest completed, non-archived, non-rejected Comparative Replay descendant
- * for `upstreamId`, traversing `replayOf` chains safely without cycles.
- */
-export function resolveLatestReplayReplacement(
-  upstreamId: string,
-  nodes: readonly WorkbenchNode[],
-): string | undefined {
-  const byReplayOf = new Map<string, Array<{ node: WorkbenchNode; index: number }>>();
-  nodes.forEach((node, index) => {
-    const parentReplay = nonEmpty(node.data.replayOf);
-    if (!parentReplay || node.id === parentReplay) return;
-    const list = byReplayOf.get(parentReplay) ?? [];
-    list.push({ node, index });
-    byReplayOf.set(parentReplay, list);
-  });
-
-  const visited = new Set<string>([upstreamId]);
-  const queue: Array<{ id: string; depth: number }> = [{ id: upstreamId, depth: 0 }];
-  let best: { node: WorkbenchNode; depth: number; index: number } | null = null;
-
-  while (queue.length > 0) {
-    const current = queue.shift()!;
-    const children = byReplayOf.get(current.id) ?? [];
-    for (const child of children) {
-      const nextDepth = current.depth + 1;
-      if (
-        isCompletedThoughtNode(child.node)
-        && !child.node.data.archived
-        && !child.node.data.rejectedExploration
-      ) {
-        const candidateStamp = nonEmpty(child.node.data.modifiedAt) ?? nonEmpty(child.node.data.createdAt) ?? '';
-        const bestStamp = best
-          ? (nonEmpty(best.node.data.modifiedAt) ?? nonEmpty(best.node.data.createdAt) ?? '')
-          : '';
-        const isBetter = !best
-          || nextDepth > best.depth
-          || (nextDepth === best.depth && candidateStamp > bestStamp)
-          || (nextDepth === best.depth && candidateStamp === bestStamp && child.index > best.index);
-        if (isBetter) {
-          best = { node: child.node, depth: nextDepth, index: child.index };
-        }
-      }
-      if (!visited.has(child.node.id)) {
-        visited.add(child.node.id);
-        queue.push({ id: child.node.id, depth: nextDepth });
-      }
-    }
-  }
-
-  return best?.node.id;
 }
 
 function isDriftEligibleThoughtNode(node: WorkbenchNode): boolean {

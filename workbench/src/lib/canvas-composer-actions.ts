@@ -1,8 +1,7 @@
 import { persistActiveCanvas, useWorkbench } from '../store.ts';
-import { supportsBranchFollowUp } from './canvas-branch-lifecycle.ts';
 import { requestBranchSend } from './canvas-branch-send.ts';
 import { fetchAndApplyDraftDatasetVersion, saveCanvasQuestionDraft } from './canvas-draft-store.ts';
-import { canvasDraftVersionIssue, inspectCanvasDraft, type CanvasQuestionDraft } from './canvas-drafts.ts';
+import { canvasDraftVersionIssue, inspectCanvasDraft, supportsBranchFollowUp, type CanvasQuestionDraft } from './canvas-drafts.ts';
 import { dispatchCanvasRequest } from './canvas-execution.ts';
 import { datasetVersion } from './host-bridge.ts';
 

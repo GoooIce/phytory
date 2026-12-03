@@ -7,7 +7,7 @@ import {
 } from './model.ts';
 import { deriveNodeDisplayTitle } from './canvas-context-topology.ts';
 import { isDerivationEdge } from './lineage-path.ts';
-import { isBranchReferenceEdge } from './canvas-branch-references.ts';
+import { isBranchReferenceEdge } from './canvas-drafts.ts';
 
 export interface CanvasWireReading {
   edgeId: string;

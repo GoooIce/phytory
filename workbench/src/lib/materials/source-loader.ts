@@ -15,8 +15,7 @@ import {
 } from '../local-material-storage.ts';
 import { decodeGraph, type WorkbenchNode } from '../model.ts';
 import { openPhytoryWorkspaceFile } from '../phytory-work-client.ts';
-import { readResearchFileReference } from '../research-file.ts';
-import { readLocalPdfReference } from '../research-pdf.ts';
+import { readLocalPdfReference, readResearchFileReference } from './reference-decoders.ts';
 import type { MaterialsHost } from './host.ts';
 import { defaultMaterialRegistry } from './registry.ts';
 import {

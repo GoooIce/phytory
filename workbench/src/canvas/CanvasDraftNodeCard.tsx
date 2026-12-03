@@ -13,8 +13,7 @@ import { ResearchCanvasDraftInput } from './ResearchCanvasDraftInput.tsx';
 import { WaitWhatInlineBox } from './WaitWhatInlineBox.tsx';
 import { HandoffPanel } from './HandoffPanel.tsx';
 import { FrozenTableCitationsView, ResearchSubmissionSnapshotView } from './ResearchSubmissionSnapshot.tsx';
-import { isInlineThoughtDraft } from '../lib/canvas-branch-references.ts';
-import { inspectCanvasDraft, resolveDraftPassModeState } from '../lib/canvas-drafts.ts';
+import { inspectCanvasDraft, isInlineThoughtDraft, resolveDraftPassModeState } from '../lib/canvas-drafts.ts';
 import {
   getAvailableDshModelCatalog,
   getFallbackDshPresets,

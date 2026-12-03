@@ -1,10 +1,8 @@
 import { Fragment, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useWorkbench } from '../store.ts';
 import { scrollWithinCanvasReader } from './reading-scroll.ts';
-import { canvasDraftVersionIssue, inspectCanvasDraft } from '../lib/canvas-drafts.ts';
-import { fetchAndApplyDraftDatasetVersion, syncCanvasDraftContext } from '../lib/canvas-draft-store.ts';
-import { openBranchDraft, openPanelRevisionDraft } from '../lib/canvas-branch-references.ts';
-import { branchParentWaiting, supportsBranchFollowUp } from '../lib/canvas-branch-lifecycle.ts';
+import { canvasDraftVersionIssue, hasWaitingBranchSource, inspectCanvasDraft, supportsBranchFollowUp } from '../lib/canvas-drafts.ts';
+import { fetchAndApplyDraftDatasetVersion, openBranchDraft, openPanelRevisionDraft, syncCanvasDraftContext } from '../lib/canvas-draft-store.ts';
 import { cancelBranchSend, requestBranchSend } from '../lib/canvas-branch-send.ts';
 import { CONDITION_LABEL, entityText } from '../lib/research.ts';
 import { readHypothesisScope } from '../lib/hypothesis-goal-scope.ts';
@@ -151,13 +149,13 @@ function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { pan
   </aside> : null;
   const inspection = inspectCanvasDraft(draft, { projectId, requestId: node.id, nodes, edges });
   const upstreamStale = inspection.upstreamUpdated && inspection.blockingIssues.length === 0;
-  const parentWaiting = branchParentWaiting(draft, nodes);
+  const parentWaiting = hasWaitingBranchSource(draft, nodes);
   const branchSend = supportsBranchFollowUp(draft) && (draft.sourceNodeIds.length > 0 || Boolean(draft.branchParentNodeId));
   const queuedWaiting = !execution && draft.branchSendIntent?.state === 'waiting';
   const queuedDispatching = !execution && draft.branchSendIntent?.state === 'dispatching';
   const queueRevertReason = !execution && !queuedWaiting && !queuedDispatching ? draft.queueRevertReason : undefined;
   const versionIssue = canvasDraftVersionIssue(draft);
-  if (!execution && !draft.researchGoal && draft.branchDraftText !== undefined && (draft.intent === 'root' || node.id.startsWith('thought-'))) return null;
+  if (!execution && !draft.researchGoal && draft.branchDraftText !== undefined && (draft.intent === 'root' || draft.draftOrigin === 'thought')) return null;
   const pending = canvasApprovalCard(view);
   const question = canvasQuestionCard(view);
   const lookups = draft.researchGoal ? researchLookups(view) : [];

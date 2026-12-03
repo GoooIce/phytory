@@ -6,8 +6,7 @@ import { collectStandaloneFrozenTables, freezeTableCitation, resolveSelectedIndi
 import { defaultMaterialRegistry } from './materials/registry.ts';
 import type { FrozenTableCitation, MaterialEntry, MaterialKind, MaterialStructuralRange, TableSheetProfile, WorkspacePathStatus } from './materials/types.ts';
 import type { WorkbenchNode } from './model.ts';
-import { readResearchFileReference } from './research-file.ts';
-import { readLocalPdfReference } from './research-pdf.ts';
+import { readLocalPdfReference, readResearchFileReference } from './materials/reference-decoders.ts';
 
 export type ResearchMaterialSnapshot =
   | {

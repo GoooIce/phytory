@@ -1,17 +1,8 @@
 import type { CanvasExecution } from './canvas-execution-state.ts';
 import type { Snapshot } from './history.ts';
 import type { WorkbenchEdge, WorkbenchNode } from './model.ts';
-import { reconcileDraftContextEdges } from './draft-wire-sync.ts';
-
-export const QUEUE_REVERT_REASONS = {
-  parentFailed: '父轮执行失败，排队发送已自动取消，草稿正文已保留为可编辑态。',
-  parentCancelled: '父轮已被手动取消，排队发送已自动取消，草稿正文已保留为可编辑态。',
-  parentDeleted: '父节点已被删除，排队发送已自动取消，草稿正文已保留为可编辑态。',
-  sourceFailed: '引用来源执行失败，排队发送已自动取消，草稿正文已保留为可编辑态。',
-  sourceCancelled: '引用来源已被手动取消，排队发送已自动取消，草稿正文已保留为可编辑态。',
-  sourceDeleted: '引用来源已被删除，排队发送已自动取消，草稿正文已保留为可编辑态。',
-  emptyDraft: '排队期间问题正文为空，已自动取消排队并退回草稿态。',
-} as const;
+import { QUEUE_REVERT_REASONS, revertQueuedDraftsForDeletedSources } from './canvas-drafts.ts';
+export { QUEUE_REVERT_REASONS };
 
 const TERMINAL_MANAGED_STATUSES = new Set([
   'finished',
@@ -103,52 +94,13 @@ export function revertQueuedNodesForDeletedParents(
   deletedIds: ReadonlySet<string>,
   now: string = new Date().toISOString(),
 ): WorkbenchNode[] {
-  if (deletedIds.size === 0) return [...remainingNodes];
-  const byId = new Map(allNodesBeforeDelete.map((node) => [node.id, node]));
-  return remainingNodes.map((node) => {
-    if (node.data.archived || node.data.canvasExecution || node.data.researchDelivery) return node;
-    const draft = node.data.questionDraft;
-    if (!draft || draft.branchSendIntent?.state !== 'waiting') return node;
-    const primaryParent = draft.branchParentNodeId ?? draft.sourceNodeIds[0];
-    const primaryHit = Boolean(primaryParent && sourceDependsOnTargets(primaryParent, byId, deletedIds));
-    const anySourceHit = primaryHit || draft.sourceNodeIds.some((id) => sourceDependsOnTargets(id, byId, deletedIds));
-    if (!anySourceHit) return node;
-
-    const preservedText = draft.branchDraftText ?? draft.question;
-    const remainingSources = draft.sourceNodeIds.filter((id) => !deletedIds.has(id));
-    const nextIntent = remainingSources.length === 0
-      ? 'root' as const
-      : remainingSources.length > 1
-        ? 'fan-in' as const
-        : draft.intent === 'continue' ? 'continue' as const : 'branch' as const;
-    const nextParent = draft.branchParentNodeId && remainingSources.includes(draft.branchParentNodeId)
-      ? draft.branchParentNodeId
-      : undefined;
-    const { branchSendIntent: _removedIntent, ...restDraft } = draft;
-    const nextDraft = {
-      ...restDraft,
-      intent: nextIntent,
-      sourceNodeIds: remainingSources,
-      sourceSnapshots: restDraft.sourceSnapshots.filter((snap) => !deletedIds.has(snap.nodeId)),
-      ...(draft.branchDraftText !== undefined ? { branchDraftText: preservedText } : {}),
-      queueRevertReason: primaryHit ? QUEUE_REVERT_REASONS.parentDeleted : QUEUE_REVERT_REASONS.sourceDeleted,
-      updatedAt: now,
-    };
-    if (nextParent) nextDraft.branchParentNodeId = nextParent;
-    else delete nextDraft.branchParentNodeId;
-
-    return {
-      ...node,
-      data: {
-        ...node.data,
-        question: nextDraft.question,
-        questionDraft: nextDraft,
-        isRoot: nextDraft.intent === 'root',
-        isBranch: nextDraft.intent === 'branch',
-        modifiedAt: now,
-      },
-    };
-  });
+  const result = revertQueuedDraftsForDeletedSources(
+    { projectId: '', nodes: remainingNodes, edges: [] },
+    allNodesBeforeDelete,
+    deletedIds,
+    { now },
+  );
+  return [...result.nodes];
 }
 
 /**
@@ -162,17 +114,13 @@ export function revertQueuedGraphForDeletedParents(
   deletedIds: ReadonlySet<string>,
   now: string = new Date().toISOString(),
 ): { nodes: WorkbenchNode[]; edges: WorkbenchEdge[] } {
-  const nodes = revertQueuedNodesForDeletedParents(remainingNodes, allNodesBeforeDelete, deletedIds, now);
-  let edges = [...remainingEdges];
-  for (let i = 0; i < nodes.length; i += 1) {
-    const before = remainingNodes[i];
-    const after = nodes[i];
-    if (before === after) continue;
-    const draft = after.data.questionDraft;
-    if (!draft) continue;
-    edges = reconcileDraftContextEdges(edges, draft.requestId, draft.sourceNodeIds, now);
-  }
-  return { nodes, edges };
+  const result = revertQueuedDraftsForDeletedSources(
+    { projectId: '', nodes: remainingNodes, edges: remainingEdges },
+    allNodesBeforeDelete,
+    deletedIds,
+    { now },
+  );
+  return { nodes: [...result.nodes], edges: [...result.edges] };
 }
 
 /**

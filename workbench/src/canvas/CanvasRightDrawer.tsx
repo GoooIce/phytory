@@ -35,7 +35,7 @@ import type { RejectedExplorationState, WorkbenchNode } from '../lib/model.ts';
 import {
   openComparativeReplayDraft,
   setNodeRejectedExploration,
-} from '../lib/comparative-replay.ts';
+} from '../lib/canvas-draft-store.ts';
 import { resolveNodeActionCapabilities, resolveNodeSessionId, type NodeActionCapabilities } from '../lib/node-action-policy.ts';
 import { PhytoryRouterCard } from './PhytoryRouterCard.tsx';
 import { SessionQaDrawerHistory } from './InlineSessionQaCard.tsx';

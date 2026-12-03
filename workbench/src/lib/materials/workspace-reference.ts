@@ -10,8 +10,7 @@ import {
 import { defaultMaterialsHost } from '../host-bridge.ts';
 import { handlesStore, readStoredMaterialFile } from '../local-material-storage.ts';
 import { decodeGraph, type WorkbenchNode } from '../model.ts';
-import { readResearchFileReference } from '../research-file.ts';
-import { readLocalPdfReference } from '../research-pdf.ts';
+import { readLocalPdfReference, readResearchFileReference } from './reference-decoders.ts';
 import { sha256Hex } from './byte-source.ts';
 import type { MaterialsHost } from './host.ts';
 import { isValidSha256Hex } from './ooxml-cache.ts';

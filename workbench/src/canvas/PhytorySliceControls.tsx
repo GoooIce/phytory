@@ -5,7 +5,7 @@
  * (Spec #33, Ticket #40).
  */
 import type { WorkItemRecord } from '../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
-import { openThoughtDraft } from '../lib/canvas-branch-references.ts';
+import { openThoughtDraft } from '../lib/canvas-draft-store.ts';
 import { buildSingleSliceImplementPrompt } from '../lib/phytory-spec-tickets-flow.ts';
 import { useWorkbench } from '../store.ts';
 import { SliceExecutionStatus } from './PhytoryExecutionPanel.tsx';

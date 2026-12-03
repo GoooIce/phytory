@@ -9,7 +9,7 @@ import { loadTsxHarness } from './test-tsx-ssr.ts';
 import { decodeGraph, encodeGraph, isContextEdge } from './model.ts';
 import { reopenFailedDshDraft } from './dsh-canvas-session.ts';
 import { retryThoughtNodeRequest } from './canvas-inline-retry.ts';
-import { isCompletedThoughtNode, openComparativeReplayDraft, setNodeRejectedExploration } from './comparative-replay.ts';
+import { isCompletedThoughtNode, openComparativeReplayDraft, setNodeRejectedExploration } from './canvas-draft-store.ts';
 import { compileExecutionContext } from './execution-context.ts';
 import { supersedingNodeIds } from './graph.ts';
 
@@ -445,7 +445,7 @@ test('ThoughtNodeCard, CanvasDraftNodeCard, NodeContextMenu, and CanvasRightDraw
       import { CanvasDraftNodeCard } from '../canvas/CanvasDraftNodeCard.tsx';
       import { NodeContextMenu } from '../canvas/NodeContextMenu.tsx';
       import { CanvasRightDrawer } from '../canvas/CanvasRightDrawer.tsx';
-      import { openComparativeReplayDraft } from './comparative-replay.ts';
+      import { openComparativeReplayDraft } from './canvas-draft-store.ts';
 
       export function runUiTests() {
         const graph = decodeGraph({

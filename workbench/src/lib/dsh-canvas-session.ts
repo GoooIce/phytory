@@ -7,8 +7,8 @@
 import { useWorkbench, updateCanvasProject } from '../store.ts';
 import type { ContextPassMode, WorkbenchEdge, WorkbenchNode } from './model.ts';
 import { isCompletedThoughtNode, isContextEdge, resolveEdgeContextPassMode } from './model.ts';
-import { isCarryableThoughtNode } from './draft-wire-sync.ts';
-import { openComparativeReplayDraft } from './comparative-replay.ts';
+import { isCarryableThoughtNode } from './canvas-drafts.ts';
+import { openComparativeReplayDraft } from './canvas-draft-store.ts';
 import { compileExecutionContext } from './execution-context.ts';
 import { markUsedReferenceEdges } from './materials/context-summary.ts';
 import { prepareResearchSubmission, type ResearchSubmissionSnapshot } from './research-submission.ts';

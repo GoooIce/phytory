@@ -576,7 +576,7 @@ test('Findings 1, 2, 3, 7, 8, 10, 11: SSR UI contracts for read-only/archived ga
       import { useWorkbench } from '../../store.ts';
       import { emptyHistory } from '../history.ts';
       import { decodeGraph } from '../model.ts';
-      import { openBranchDraft, addBranchReference } from '../canvas-branch-references.ts';
+      import { openBranchDraft, addBranchReference } from '../canvas-draft-store.ts';
       import { SourceReaderPanel } from '../../canvas/SourceReaderPanel.tsx';
       import { HtmlPreviewView } from '../../canvas/materials/HtmlPreviewView.tsx';
       import { DocxPreviewView } from '../../canvas/materials/DocxPreviewView.tsx';

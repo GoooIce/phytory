@@ -1,6 +1,6 @@
 import type { CanvasMaterialPreview } from '../../canvas-material-import.ts';
 import type { WorkbenchNode } from '../../model.ts';
-import { readResearchFileReference } from '../../research-file.ts';
+import { readResearchFileReference } from '../reference-decoders.ts';
 import { resolveExtractSourceMetadata } from '../byte-source.ts';
 import { formatDshFileMention } from '../mention.ts';
 import type {

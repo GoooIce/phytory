@@ -12,9 +12,14 @@ import type { MaterialsHost } from './materials/host.ts';
 import { resolveWorkspaceMatch } from './materials/workspace-match.ts';
 import type { WorkbenchNode } from './model.ts';
 import { sha256 } from '@noble/hashes/sha2.js';
-
-/** A browser-granted file handle or workspace reference, independent of a canvas or Agent session. */
-export interface ResearchLocalPdf { version: 1; kind: 'local-pdf'; handleId: string; name: string; size?: number; mode?: 'copy' | 'handle' | 'reference' }
+export {
+  readLocalPdfReference,
+  type ResearchLocalPdf,
+} from './materials/reference-decoders.ts';
+import {
+  readLocalPdfReference,
+  type ResearchLocalPdf,
+} from './materials/reference-decoders.ts';
 
 export async function storeLocalMaterialFile(file: File): Promise<string> {
   return storeLocalMaterialFileImpl(file);
@@ -22,28 +27,6 @@ export async function storeLocalMaterialFile(file: File): Promise<string> {
 
 export async function readStoredMaterialFile(handleId: string): Promise<File | null> {
   return readStoredMaterialFileImpl(handleId);
-}
-
-export function readLocalPdfReference(value: unknown): ResearchLocalPdf | null {
-  if (!value || typeof value !== 'object') return null;
-  const r = value as Partial<ResearchLocalPdf>;
-  if (r.version !== 1 || r.kind !== 'local-pdf' || typeof r.name !== 'string' || r.name === '') {
-    return null;
-  }
-  if (r.mode === 'reference') {
-    return {
-      version: 1,
-      kind: 'local-pdf',
-      handleId: typeof r.handleId === 'string' ? r.handleId : '',
-      name: r.name,
-      ...(typeof r.size === 'number' ? { size: r.size } : {}),
-      mode: 'reference',
-    };
-  }
-  if ((r.mode === undefined || r.mode === 'copy' || r.mode === 'handle') && typeof r.handleId === 'string' && r.handleId !== '') {
-    return r as ResearchLocalPdf;
-  }
-  return null;
 }
 
 /** Called directly from a user gesture; the browser owns file-read permission. */

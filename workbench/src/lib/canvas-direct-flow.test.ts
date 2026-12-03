@@ -17,7 +17,7 @@ import {
   openFanInDraft,
   openPanelRevisionDraft,
   removeBranchReference,
-} from './canvas-branch-references.ts';
+} from './canvas-draft-store.ts';
 
 function seedDirectFlowCanvas() {
   const graph = decodeGraph({

@@ -16,7 +16,7 @@
 import { useMemo, useState } from 'react';
 import { defaultMaterialsHost } from '../lib/host-bridge.ts';
 import { useWorkbench } from '../store.ts';
-import { openBranchDraft, saveBranchQuestionText } from '../lib/canvas-branch-references.ts';
+import { openBranchDraft, saveBranchQuestionText } from '../lib/canvas-draft-store.ts';
 import { resolveArtifactWorkspaceId } from '../lib/materials/mount-workspace-artifact.ts';
 import {
   validatePaperReview,

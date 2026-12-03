@@ -12,7 +12,7 @@ import {
   findMountedWorkspacePathNode,
   pinWorkspaceMentionToCanvas,
 } from '../canvas-mention-autocomplete.ts';
-import { openBranchDraft } from '../canvas-branch-references.ts';
+import { openBranchDraft } from '../canvas-draft-store.ts';
 import { detectSlashQuery } from '../canvas-slash-skills.ts';
 import { compileExecutionContext } from '../execution-context.ts';
 import { emptyHistory } from '../history.ts';
@@ -1020,7 +1020,7 @@ test('Slice 3: SSR UI contracts render @ dual-source menu, inline pin chip, pre-
       import { ReactFlowProvider } from '@xyflow/react';
       import { useWorkbench } from '../../store.ts';
       import { decodeGraph } from '../model.ts';
-      import { openBranchDraft, openThoughtDraft, addBranchReference } from '../canvas-branch-references.ts';
+      import { openBranchDraft, openThoughtDraft, addBranchReference } from '../canvas-draft-store.ts';
       import { ResearchCanvasDraftInput } from '../../canvas/ResearchCanvasDraftInput.tsx';
       import { ContentNodeCard } from '../../canvas/nodes/ContentNodeCard.tsx';
       import { WorkspacePathRelocateDialog } from '../../canvas/WorkspacePathRelocateDialog.tsx';

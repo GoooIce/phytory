@@ -1,11 +1,11 @@
 import type { CanvasMaterialPreview } from '../../canvas-material-import.ts';
 import type { WorkbenchNode } from '../../model.ts';
-import { readResearchFileReference } from '../../research-file.ts';
+import { readResearchFileReference } from '../reference-decoders.ts';
 import { resolveExtractByteSource, resolveExtractSourceMetadata, sha256Hex } from '../byte-source.ts';
 import { formatDshFileMention } from '../mention.ts';
 import { syncCompanionMarkdownCache } from '../ooxml-cache.ts';
 import { classifyOoxmlError } from '../ooxml-zip.ts';
-import { formatPageRangesCompact } from '../page-ranges.ts';
+import { formatPageRangesCompact } from '../page-ranges-format.ts';
 import { parsePptx, renderPptxToMarkdown } from '../pptx-parser.ts';
 import type {
   MaterialCandidate,

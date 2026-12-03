@@ -5,7 +5,7 @@ import {
   recommendPhaseBoundaryOption,
   type PhaseBoundaryOptionId,
 } from '../lib/smart-zone.ts';
-import { openBranchDraft, openThoughtDraft } from '../lib/canvas-branch-references.ts';
+import { openBranchDraft, openThoughtDraft } from '../lib/canvas-draft-store.ts';
 import { dispatchSubagent } from '../lib/host-bridge.ts';
 import { createHandoffPacketApi } from '../lib/phytory-handoff-client.ts';
 import { inheritedCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';

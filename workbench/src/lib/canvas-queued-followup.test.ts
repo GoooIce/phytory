@@ -4,11 +4,10 @@ import { createWorkbenchProject, saveWorkbenchGraph } from './graph-storage.ts';
 import { decodeGraph } from './model.ts';
 import { useWorkbench, updateCanvasProject } from '../store.ts';
 import { emptyHistory } from './history.ts';
-import { prepareCanvasDraft } from './canvas-drafts.ts';
+import { hasWaitingBranchSource, prepareCanvasDraft } from './canvas-drafts.ts';
 import { saveCanvasQuestionDraft } from './canvas-draft-store.ts';
-import { openBranchDraft, saveBranchQuestionText, setDraftContextPassMode } from './canvas-branch-references.ts';
+import { openBranchDraft, saveBranchQuestionText, setDraftContextPassMode } from './canvas-draft-store.ts';
 import { cancelBranchSend, requestBranchSend, startBranchSendQueue } from './canvas-branch-send.ts';
-import { branchParentWaiting } from './canvas-branch-lifecycle.ts';
 import { commitComposerDraft } from './canvas-composer-actions.ts';
 import { cancelDshTurn } from './dsh-canvas-session.ts';
 import { formatBoundaryDeleteDialogContent } from './canvas-delete-protection.ts';
@@ -881,11 +880,11 @@ test('Finding 4: fan-in draft with a running secondary source queues from Compos
     },
   });
 
-  // 1) branchParentWaiting must inspect ALL sourceNodeIds of a peer fan-in draft
+  // 1) hasWaitingBranchSource must inspect ALL sourceNodeIds of a peer fan-in draft
   assert.equal(
-    branchParentWaiting(fanInCandidate, useWorkbench.getState().nodes),
+    hasWaitingBranchSource(fanInCandidate, useWorkbench.getState().nodes),
     true,
-    'fan-in draft with sourceNodeIds[1] running must report branchParentWaiting === true',
+    'fan-in draft with sourceNodeIds[1] running must report hasWaitingBranchSource === true',
   );
 
   const submittedPrompts: string[] = [];

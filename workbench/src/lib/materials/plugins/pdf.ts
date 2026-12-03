@@ -1,9 +1,9 @@
 import type { CanvasMaterialPreview } from '../../canvas-material-import.ts';
 import type { WorkbenchNode } from '../../model.ts';
-import { readLocalPdfReference } from '../../research-pdf.ts';
+import { readLocalPdfReference } from '../reference-decoders.ts';
 import { resolveExtractByteSource, resolveExtractSourceMetadata } from '../byte-source.ts';
 import { formatDshFileMention } from '../mention.ts';
-import { formatPageRangesSummary } from '../page-ranges.ts';
+import { formatPageRangesSummary } from '../page-ranges-format.ts';
 import type {
   MaterialCandidate,
   MaterialEntry,

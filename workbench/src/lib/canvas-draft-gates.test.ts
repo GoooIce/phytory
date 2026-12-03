@@ -15,7 +15,7 @@ import {
   saveCanvasQuestionDraft,
   syncCanvasDraftContext,
 } from './canvas-draft-store.ts';
-import { addBranchReference, openBranchDraft, saveBranchQuestionText } from './canvas-branch-references.ts';
+import { addBranchReference, openBranchDraft, saveBranchQuestionText } from './canvas-draft-store.ts';
 import { dispatchCanvasRequest } from './canvas-execution.ts';
 import { convertExampleToLive } from './research-canvas-examples.ts';
 import { researchCanvasSubmitMode } from './research-canvas-send.ts';

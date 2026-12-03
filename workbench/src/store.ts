@@ -53,7 +53,7 @@ import {
   type ProjectMeta,
   type WorkbenchNodeData,
 } from './lib/model.ts';
-import { draftWireRejectionReason, runDraftWireSync } from './lib/draft-wire-sync.ts';
+import { applyCanvasDraftCommand, draftWireRejectionReason } from './lib/canvas-drafts.ts';
 import {
   clearActiveProject,
   createWorkbenchProject,
@@ -1754,7 +1754,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
       for (const draftId of affectedDraftIds) {
         const draftNode = nextNodes.find((node) => node.id === draftId);
         const draft = draftNode?.data.questionDraft;
-        if (!draftNode || !draft || draftNode.data.canvasExecution || draftNode.data.researchDelivery) continue;
+        if (!draftNode || draftNode.data.archived || !draft || draftNode.data.canvasExecution || draftNode.data.researchDelivery) continue;
         if (draftWireRejectionReason(draft)) continue;
         const removedSources = new Set(
           removedOrdinary
@@ -1763,29 +1763,20 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
         );
         const remainingSources = draft.sourceNodeIds.filter((sourceId) => !removedSources.has(sourceId));
         if (remainingSources.length === draft.sourceNodeIds.length) continue;
-        const synced = runDraftWireSync({
-          projectId: state.projectId,
-          node: draftNode,
-          sourceNodeIds: remainingSources,
-          nodes: nextNodes,
-          edges: nextEdges,
-          now,
-        });
-        if (synced) {
-          nextEdges = synced.edges;
-          nextNodes = nextNodes.map((node) => node.id === draftId
-            ? {
-              ...node,
-              data: {
-                ...node.data,
-                question: synced.draft.question,
-                questionDraft: synced.draft,
-                isRoot: synced.draft.intent === 'root',
-                isBranch: synced.draft.intent === 'branch',
-                modifiedAt: synced.draft.updatedAt,
-              },
-            }
-            : node);
+        const reconciled = applyCanvasDraftCommand(
+          { projectId: state.projectId, nodes: nextNodes, edges: nextEdges },
+          {
+            type: 'reconcile-sources',
+            nodeId: draftId,
+            sourceNodeIds: remainingSources,
+            allowRemovePinnedParent: true,
+            silentOnRejected: true,
+          },
+          { now },
+        );
+        if (!reconciled.noOp) {
+          nextNodes = [...reconciled.graph.nodes];
+          nextEdges = [...reconciled.graph.edges];
         }
       }
     }
@@ -1847,7 +1838,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
       && state.source === 'project'
       && state.projectId === targetDraft.projectId
     ) {
-      if (draftWireRejectionReason(targetDraft)) return false;
+      if (targetNode.data.archived || draftWireRejectionReason(targetDraft)) return false;
       let resolvedSource = rawSource;
       const sourceNode = state.nodes.find((node) => node.id === resolvedSource);
       if (sourceNode?.data.canvasExecution && !sourceNode.data.canvasAnswer && !isContentKind(sourceNode.data.kind)) {
@@ -1863,35 +1854,25 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
       const nextSources = targetDraft.sourceNodeIds.includes(resolvedSource)
         ? targetDraft.sourceNodeIds
         : [...targetDraft.sourceNodeIds, resolvedSource];
-      const now = new Date().toISOString();
-      const synced = runDraftWireSync({
-        projectId: state.projectId,
-        node: targetNode,
-        sourceNodeIds: nextSources,
-        nodes: state.nodes,
-        edges: state.edges,
-        now,
-      });
-      if (!synced) return false;
-      const addedEdgeId = synced.edges.find(
+      const reconciled = applyCanvasDraftCommand(
+        { projectId: state.projectId, nodes: state.nodes, edges: state.edges },
+        {
+          type: 'reconcile-sources',
+          nodeId: target,
+          sourceNodeIds: nextSources,
+          allowRemovePinnedParent: true,
+          silentOnRejected: true,
+        },
+        { now: new Date().toISOString() },
+      );
+      if (reconciled.noOp) return false;
+      const addedEdgeId = reconciled.graph.edges.find(
         (edge) => edge.target === targetDraft.requestId && edge.source === resolvedSource && isContextEdge(edge),
       )?.id ?? `${targetDraft.requestId}:context:${resolvedSource}`;
       set({
         history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
-        nodes: state.nodes.map((node) => node.id === target
-          ? {
-            ...node,
-            data: {
-              ...node.data,
-              question: synced.draft.question,
-              questionDraft: synced.draft,
-              isRoot: synced.draft.intent === 'root',
-              isBranch: synced.draft.intent === 'branch',
-              modifiedAt: synced.draft.updatedAt,
-            },
-          }
-          : node),
-        edges: synced.edges,
+        nodes: [...reconciled.graph.nodes],
+        edges: [...reconciled.graph.edges],
         selectedEdgeId: addedEdgeId,
         revision: state.revision + 1,
         dirty: true,

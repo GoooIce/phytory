@@ -1,19 +1,22 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useWorkbench } from '../store.ts';
-import { supportsBranchFollowUp } from '../lib/canvas-branch-lifecycle.ts';
-import { inspectCanvasDraft, resolveDraftPassModeState } from '../lib/canvas-drafts.ts';
+import {
+  inspectCanvasDraft,
+  isInlineThoughtDraft,
+  laterBranchAnswers,
+  resolveDraftPassModeState,
+  submitsBranchKey,
+  supportsBranchFollowUp,
+} from '../lib/canvas-drafts.ts';
 import { executionKey } from '../lib/canvas-execution.ts';
 import { cancelBranchSend, classifySourceStatus, useBranchSendState } from '../lib/canvas-branch-send.ts';
 import {
   addBranchReference,
   chooseLaterBranchAnswer,
   clearQueueRevertReason,
-  isInlineThoughtDraft,
-  laterBranchAnswers,
   removeBranchReference,
   setDraftContextPassMode,
-  submitsBranchKey,
-} from '../lib/canvas-branch-references.ts';
+} from '../lib/canvas-draft-store.ts';
 import {
   applyMentionSelection,
   buildWorkspaceMentionItems,

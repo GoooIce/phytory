@@ -11,32 +11,14 @@ import { inheritedCanvasWorkspace } from './canvas-workspace-selection.ts';
 import type { MaterialsHost } from './materials/host.ts';
 import { resolveWorkspaceMatch } from './materials/workspace-match.ts';
 import type { WorkbenchNode } from './model.ts';
-
-export interface ResearchLocalFile {
-  version: 1; kind: 'local-file'; handleId: string; name: string; mimeType?: string; size?: number; mode: 'copy' | 'handle'; selectedColumns: string[];
-}
-
-export function readResearchFileReference(value: unknown): ResearchLocalFile | null {
-  if (!value || typeof value !== 'object') return null;
-  const r = value as Partial<ResearchLocalFile>;
-  if (r.version !== 1 || r.kind !== 'local-file' || typeof r.handleId !== 'string' || !r.handleId
-    || typeof r.name !== 'string' || !r.name || (r.mode !== 'copy' && r.mode !== 'handle')) {
-    return null;
-  }
-  const selectedColumns = Array.isArray(r.selectedColumns)
-    ? r.selectedColumns.filter((column): column is string => typeof column === 'string')
-    : [];
-  return {
-    version: 1,
-    kind: 'local-file',
-    handleId: r.handleId,
-    name: r.name,
-    ...(typeof r.mimeType === 'string' ? { mimeType: r.mimeType } : {}),
-    ...(typeof r.size === 'number' ? { size: r.size } : {}),
-    mode: r.mode,
-    selectedColumns,
-  };
-}
+export {
+  readResearchFileReference,
+  type ResearchLocalFile,
+} from './materials/reference-decoders.ts';
+import {
+  readResearchFileReference,
+  type ResearchLocalFile,
+} from './materials/reference-decoders.ts';
 
 export async function importResearchFile(
   projectId: string,

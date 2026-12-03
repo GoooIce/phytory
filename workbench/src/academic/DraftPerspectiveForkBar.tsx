@@ -7,7 +7,7 @@
  * `compilePerspectiveForkPrompt({ draft_path }, dim)`.
  */
 import { useWorkbench } from '../store.ts';
-import { openBranchDraft, saveBranchQuestionText } from '../lib/canvas-branch-references.ts';
+import { openBranchDraft, saveBranchQuestionText } from '../lib/canvas-draft-store.ts';
 import type { ReviewDimension } from '../lib/academic/contracts.ts';
 import {
   ALL_REVIEW_DIMENSIONS,

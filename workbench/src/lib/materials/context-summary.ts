@@ -1,6 +1,6 @@
 import { isContentKind, isContextEdge, type ContextPassMode, type WorkbenchEdge, type WorkbenchEdgeData, type WorkbenchNode } from '../model.ts';
 import type { ResearchMaterialSnapshot } from '../research-material-snapshot.ts';
-import { readResearchFileReference } from '../research-file.ts';
+import { readResearchFileReference } from './reference-decoders.ts';
 
 export type MaterialContextCategory = 'textClip' | 'imageClip' | 'table' | 'note' | 'file' | 'turn';
 

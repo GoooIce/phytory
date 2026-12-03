@@ -1,9 +1,7 @@
 import { persistActiveCanvas, useWorkbench } from '../store.ts';
-import { supportsBranchFollowUp } from './canvas-branch-lifecycle.ts';
-import { clearQueueRevertReason, saveBranchQuestionText } from './canvas-branch-references.ts';
 import { classifySourceStatus, requestBranchSend } from './canvas-branch-send.ts';
-import { fetchAndApplyDraftDatasetVersion, syncCanvasDraftContext } from './canvas-draft-store.ts';
-import { canvasDraftVersionIssue, inspectCanvasDraft, type CanvasQuestionDraft } from './canvas-drafts.ts';
+import { clearQueueRevertReason, fetchAndApplyDraftDatasetVersion, saveBranchQuestionText, syncCanvasDraftContext } from './canvas-draft-store.ts';
+import { canvasDraftVersionIssue, inspectCanvasDraft, supportsBranchFollowUp, type CanvasQuestionDraft } from './canvas-drafts.ts';
 import { dispatchCanvasRequest } from './canvas-execution.ts';
 import { inheritedCanvasWorkspace } from './canvas-workspace-selection.ts';
 import { sendDshTurn } from './dsh-canvas-session.ts';

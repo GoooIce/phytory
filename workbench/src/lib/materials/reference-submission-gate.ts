@@ -1,7 +1,6 @@
 import { buildCanvasContextTopology, deriveNodeDisplayTitle } from '../canvas-context-topology.ts';
 import { type WorkbenchEdge, type WorkbenchNode } from '../model.ts';
-import { readResearchFileReference } from '../research-file.ts';
-import { readLocalPdfReference } from '../research-pdf.ts';
+import { readLocalPdfReference, readResearchFileReference } from './reference-decoders.ts';
 import { formatStaleColumnsSummary } from './plugins/table.ts';
 import type {
   MaterialEntry,

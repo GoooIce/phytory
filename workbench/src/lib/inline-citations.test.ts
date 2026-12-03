@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { openBranchDraft, addBranchReference, openFanInDraft } from './canvas-branch-references.ts';
+import { openBranchDraft, addBranchReference, openFanInDraft } from './canvas-draft-store.ts';
 import { sendDshTurn } from './dsh-canvas-session.ts';
 import { emptyHistory } from './history.ts';
 import { decodeGraph, encodeGraph, type WorkbenchNode } from './model.ts';
