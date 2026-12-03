@@ -71,7 +71,6 @@ export function CanvasContextSources({ owner, ...input }: ContextSourcesInput & 
         beginSessionCopyVisit({ projectId: input.projectId, sessionId, turn: node.data.importTurn,
           ...(input.draftId && field ? { draftId: input.draftId, caret: { start: field.selectionStart, end: field.selectionEnd } } : {}) });
         const state = useWorkbench.getState();
-        state.rememberReading({ sessions: { id: sessionId } });
-        state.setRoute('sessions');
+        state.enterSessionMode({ sessionId });
       }}>查看原会话 · 第 {node.data.importTurn ?? (node.data.importTurnIndex ?? 0) + 1} 轮</button>) : null}</>;
 }

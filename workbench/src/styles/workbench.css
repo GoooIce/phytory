@@ -202,19 +202,172 @@
   }
 
   .wb-tabs {
-    @apply mx-auto flex min-w-0 flex-initial items-center gap-0.5 overflow-x-auto rounded-[8px] border border-line bg-wash p-0.5;
+    @apply mx-auto flex min-w-0 flex-initial items-center gap-1 overflow-x-auto;
     scrollbar-width: none;
   }
   .wb-tabs::-webkit-scrollbar {
     display: none;
   }
 
+  .wb-mode-segment {
+    @apply inline-flex items-center gap-0.5 rounded-[8px] border border-line bg-wash p-0.5;
+  }
+
+  .wb-tabs-divider {
+    @apply mx-1 h-4 w-px shrink-0 bg-line;
+  }
+
   .wb-tab {
-    @apply h-7 shrink-0 cursor-pointer whitespace-nowrap rounded-[6px] border-0 bg-transparent px-3.5 text-[12.5px] font-medium text-ink-muted transition-colors duration-150 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+    @apply inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[6px] border border-transparent bg-transparent px-3 text-[12.5px] font-medium text-ink-muted transition-colors duration-150 hover:bg-wash/80 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
   }
 
   .wb-tab.is-active {
-    @apply bg-surface font-semibold text-ink shadow-[0_1px_2px_rgba(24,24,27,0.06)];
+    @apply border-line bg-surface font-semibold text-ink shadow-[0_1px_2px_rgba(24,24,27,0.06)];
+  }
+
+  .wb-mode-tab {
+    @apply px-3;
+  }
+
+  .wb-mode-tab.is-active {
+    @apply border-botanical-line bg-botanical-tint font-semibold text-botanical shadow-none;
+  }
+
+  .wb-tab-kbd {
+    @apply font-mono text-[10.5px] font-medium opacity-70;
+  }
+
+  .wb-mode-tab.is-active .wb-tab-kbd {
+    @apply text-botanical opacity-85;
+  }
+
+  .wb-session-identity {
+    @apply flex min-w-0 shrink-0 items-center gap-2;
+  }
+
+  .wb-session-workspace-chip {
+    @apply max-w-[230px];
+  }
+
+  .wb-session-pack-pill {
+    @apply inline-flex h-7 max-w-[230px] shrink-0 items-center truncate rounded-[var(--radius-control)] border border-line bg-wash px-2.5 font-mono text-[11px] font-medium text-ink-muted;
+  }
+
+  /* ── Session Mode Shell (ADR-0016) ──────────────────────────────────────── */
+  .wb-session-stage-shell {
+    @apply flex min-h-0 flex-1 overflow-hidden bg-paper;
+  }
+
+  .wb-report-stage {
+    @apply flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto px-6 py-4;
+  }
+
+  .wb-report-stage-bar {
+    @apply flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3;
+  }
+
+  .wb-report-stage-tabs {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-report-stage-kicker {
+    @apply mr-1 font-mono text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted;
+  }
+
+  .wb-report-stage-tab {
+    @apply inline-flex h-7 cursor-pointer items-center rounded-[var(--radius-control)] border border-transparent bg-wash px-2.5 text-[12px] font-medium text-ink-muted transition-colors duration-150 hover:bg-line/60 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
+  .wb-report-stage-tab.is-active {
+    @apply border-botanical-line bg-botanical-tint font-semibold text-botanical;
+  }
+
+  .wb-report-stage-actions {
+    @apply flex items-center gap-2;
+  }
+
+  .wb-report-stage-meta {
+    @apply font-mono text-[11px] tabular-nums text-ink-faint;
+  }
+
+  .wb-report-stage-unbound {
+    @apply rounded-[var(--radius-card)] border border-status-warn/25 bg-status-warn-tint px-4 py-3;
+  }
+
+  .wb-report-stage-unbound-title {
+    @apply text-[13px] font-semibold text-status-warn;
+  }
+
+  .wb-report-stage-unbound-desc {
+    @apply mt-1 mb-0 text-[12px] text-ink-muted;
+  }
+
+  .wb-report-stage-grid {
+    @apply grid grid-cols-1 gap-4 xl:grid-cols-2;
+  }
+
+  .wb-report-stage-card {
+    @apply flex flex-col gap-2 rounded-[var(--radius-card)] border border-line bg-surface p-4 shadow-[0_1px_2px_rgba(24,24,27,0.04)];
+  }
+
+  .wb-report-stage-card--empty {
+    @apply border-dashed bg-surface/80 xl:col-span-2;
+  }
+
+  .wb-report-stage-card-head {
+    @apply flex items-center justify-between gap-2;
+  }
+
+  .wb-report-stage-chip {
+    @apply inline-flex items-center rounded-[4px] border border-botanical-line bg-botanical-tint px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-botanical-hover;
+  }
+
+  .wb-report-stage-kind {
+    @apply font-mono text-[10.5px] text-ink-faint;
+  }
+
+  .wb-report-stage-card-title {
+    @apply m-0 text-[14px] font-semibold text-ink;
+  }
+
+  .wb-report-stage-card-desc {
+    @apply m-0 text-[12.5px] leading-relaxed text-ink-muted;
+  }
+
+  .wb-session-chat-pane {
+    @apply flex w-[380px] min-h-0 shrink-0 flex-col border-l border-line bg-surface;
+  }
+
+  .wb-session-chat-head {
+    @apply flex items-center justify-between gap-2 border-b border-line bg-wash/60 px-4 py-2.5;
+  }
+
+  .wb-session-chat-title-group {
+    @apply flex min-w-0 flex-col;
+  }
+
+  .wb-session-chat-kicker {
+    @apply font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-ink-faint;
+  }
+
+  .wb-session-chat-title {
+    @apply m-0 truncate text-[13.5px] font-semibold text-ink;
+  }
+
+  .wb-session-chat-body {
+    @apply flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-4;
+  }
+
+  .wb-session-chat-empty {
+    @apply m-0 rounded-[var(--radius-control)] border border-dashed border-line bg-paper px-3.5 py-3 text-[12.5px] leading-relaxed text-ink-muted;
+  }
+
+  .wb-session-chat-foot {
+    @apply border-t border-line bg-wash/50 px-4 py-3;
+  }
+
+  .wb-session-chat-composer-hint {
+    @apply rounded-[var(--radius-control)] border border-line bg-surface px-3 py-2 text-[12px] text-ink-faint;
   }
 
   .wb-subnav {

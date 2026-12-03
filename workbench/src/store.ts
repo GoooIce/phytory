@@ -132,13 +132,14 @@ import {
 import { listCanvasExecutions } from './lib/canvas-execution-store.ts';
 import { sharedCanvasActive, sharedCanvasEnabled, refreshSharedCanvases, subscribeSharedCanvases } from './lib/shared-canvas-client.ts';
 import { hydrateDomainExtensionsFromHost } from './lib/domain-extensions.ts';
-import { hydrateSessionAssociationsFromHost } from './lib/session-associations.ts';
+import { hydrateSessionAssociationsFromHost, readSessionAssociationViews } from './lib/session-associations.ts';
 import { defaultMaterialsHost } from './lib/host-bridge.ts';
 import {
   hydrateCanvasWorkspaceBindingsFromHost,
   hydrateWorkspaceOnboardingFromHost,
   inheritedCanvasWorkspace,
   readHostWorkspacesState,
+  resolveCanvasWorkspaceBinding,
   syncDefaultWorkspaceFromItems,
 } from './lib/canvas-workspace-selection.ts';
 import type {
@@ -350,6 +351,12 @@ export interface WorkbenchState {
   reading: WorkbenchReading;
   readingRestore: number;
   rememberReading: (reading: WorkbenchReading) => void;
+  /** Active workspace in Session Mode (null = explicitly unbound / no workspace). */
+  sessionModeWorkspaceId: string | null;
+  /** Active session ID in Session Mode. */
+  sessionModeSessionId: string | null;
+  /** Active workspace filter in the shared outer left sidebar ('' = all workspaces). */
+  sidebarWorkspaceFilter: string;
   nodes: WorkbenchNode[];
   edges: WorkbenchEdge[];
   selectedIds: string[];
@@ -434,6 +441,15 @@ export interface WorkbenchState {
   closeWorkspaceInitPrompt: () => void;
 
   setRoute: (route: WorkbenchRoute) => void;
+  enterSessionMode: (options?: {
+    sessionId?: string | null;
+    workspaceId?: string | null;
+    explicitUnbound?: boolean;
+  }) => void;
+  enterCanvasMode: () => void;
+  setSessionModeWorkspace: (workspaceId: string | null) => void;
+  setSessionModeSession: (sessionId: string | null) => void;
+  setSidebarWorkspaceFilter: (workspaceId: string) => void;
   select: (id: string | null, additive?: boolean) => void;
   setSelection: (ids: string[], primary?: string | null) => void;
   selectEdge: (id: string | null) => void;
@@ -698,6 +714,64 @@ function removeNodes(state: WorkbenchState, targets: Set<string>, snapshotOverri
   };
 }
 
+const SESSION_MODE_WORKSPACE_KEY = 'phytory.session-mode-workspace.v1';
+
+function normalizeOptionalId(value: string | null | undefined): string | null {
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : null;
+}
+
+function readPersistedSessionModeWorkspace(): string | null {
+  try {
+    return normalizeOptionalId(globalThis.localStorage?.getItem(SESSION_MODE_WORKSPACE_KEY));
+  } catch {
+    return null;
+  }
+}
+
+function persistSessionModeWorkspace(workspaceId: string | null): void {
+  try {
+    if (workspaceId) globalThis.localStorage?.setItem(SESSION_MODE_WORKSPACE_KEY, workspaceId);
+    else globalThis.localStorage?.removeItem(SESSION_MODE_WORKSPACE_KEY);
+  } catch {
+    /* ignore storage failures */
+  }
+}
+
+function latestAssociatedSessionIdForProject(projectId: string | null): string | null {
+  if (!projectId) return null;
+  try {
+    const views = readSessionAssociationViews().filter((item) => item.projectId === projectId);
+    if (views.length === 0) return null;
+    let best = views[views.length - 1];
+    let bestTime = best.source === 'execution' ? Date.parse(best.startedAt) : Number.NaN;
+    for (const item of views) {
+      if (item.source !== 'execution') continue;
+      const ts = Date.parse(item.startedAt);
+      if (!Number.isFinite(ts)) continue;
+      if (!Number.isFinite(bestTime) || ts >= bestTime) {
+        best = item;
+        bestTime = ts;
+      }
+    }
+    return best?.sessionId ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveActiveCanvasWorkspaceId(
+  state: Pick<WorkbenchState, 'source' | 'projectId' | 'nodes' | 'phytoryWorkspaceId'>,
+): string | null {
+  if (state.source === 'project' && state.projectId) {
+    const binding = resolveCanvasWorkspaceBinding(state.projectId, [], state.nodes);
+    if (binding.explicitlyUnbound) return null;
+    const live = normalizeOptionalId(state.phytoryWorkspaceId);
+    if (live !== null) return live;
+    return normalizeOptionalId(binding.workspaceId);
+  }
+  return normalizeOptionalId(state.phytoryWorkspaceId);
+}
+
 function activeProjectTitleMeta(
   projects: readonly ProjectMeta[],
   projectId: string | null,
@@ -761,9 +835,12 @@ export function createWorkbenchStore() {
   reading: {},
   readingRestore: 0,
   rememberReading: (reading) => set((state) => {
-    const next = parseReading({ ...state.reading, ...reading });
+    const next = parseReading({ ...state.reading, ...parseReading(reading) });
     return JSON.stringify(next) === JSON.stringify(state.reading) ? state : { reading: next };
   }),
+  sessionModeWorkspaceId: null,
+  sessionModeSessionId: null,
+  sidebarWorkspaceFilter: '',
   nodes: [],
   edges: [],
   selectedIds: [],
@@ -1291,7 +1368,77 @@ export function createWorkbenchStore() {
   }),
   closeWorkspaceInitPrompt: () => set({ workspaceInitPrompt: null }),
 
-  setRoute: (route) => set({ route }),
+  setRoute: (route) => {
+    const normalized = (route as string) === 'sessions' ? 'session' : route;
+    if (normalized === 'session') {
+      get().enterSessionMode();
+      return;
+    }
+    set({ route: normalized });
+  },
+  enterSessionMode: (options) => {
+    const state = get();
+    const hasExplicitWorkspace = options !== undefined && Object.prototype.hasOwnProperty.call(options, 'workspaceId');
+    let nextWorkspaceId: string | null;
+    if (options?.explicitUnbound === true) {
+      nextWorkspaceId = null;
+    } else if (hasExplicitWorkspace) {
+      nextWorkspaceId = normalizeOptionalId(options?.workspaceId);
+    } else if (state.route === 'canvas') {
+      nextWorkspaceId = resolveActiveCanvasWorkspaceId(state);
+    } else {
+      nextWorkspaceId = state.sessionModeWorkspaceId ?? resolveActiveCanvasWorkspaceId(state);
+    }
+
+    const hasExplicitSession = options !== undefined && Object.prototype.hasOwnProperty.call(options, 'sessionId');
+    let nextSessionId: string | null;
+    if (hasExplicitSession) {
+      nextSessionId = normalizeOptionalId(options?.sessionId);
+    } else if (state.route === 'canvas') {
+      nextSessionId = latestAssociatedSessionIdForProject(state.projectId)
+        ?? state.reading.session?.id
+        ?? state.sessionModeSessionId
+        ?? null;
+    } else {
+      nextSessionId = state.sessionModeSessionId
+        ?? state.reading.session?.id
+        ?? latestAssociatedSessionIdForProject(state.projectId)
+        ?? null;
+    }
+
+    persistSessionModeWorkspace(nextWorkspaceId);
+    const nextReading = nextSessionId !== null || hasExplicitSession
+      ? parseReading({ ...state.reading, session: { id: nextSessionId } })
+      : state.reading;
+    set({
+      route: 'session',
+      sessionModeWorkspaceId: nextWorkspaceId,
+      sessionModeSessionId: nextSessionId,
+      ...(JSON.stringify(nextReading) === JSON.stringify(state.reading) ? {} : { reading: nextReading }),
+    });
+  },
+  enterCanvasMode: () => set((state) => (state.route === 'canvas' ? state : { route: 'canvas' })),
+  setSessionModeWorkspace: (workspaceId) => {
+    const normalized = normalizeOptionalId(workspaceId);
+    persistSessionModeWorkspace(normalized);
+    set((state) => (state.sessionModeWorkspaceId === normalized ? state : { sessionModeWorkspaceId: normalized }));
+  },
+  setSessionModeSession: (sessionId) => {
+    const normalized = normalizeOptionalId(sessionId);
+    set((state) => {
+      const nextReading = parseReading({ ...state.reading, session: { id: normalized } });
+      const readingSame = JSON.stringify(nextReading) === JSON.stringify(state.reading);
+      if (state.sessionModeSessionId === normalized && readingSame) return state;
+      return {
+        sessionModeSessionId: normalized,
+        ...(readingSame ? {} : { reading: nextReading }),
+      };
+    });
+  },
+  setSidebarWorkspaceFilter: (workspaceId) => {
+    const normalized = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+    set((state) => (state.sidebarWorkspaceFilter === normalized ? state : { sidebarWorkspaceFilter: normalized }));
+  },
   select: (id, additive = false) => {
     const state = get();
     const current = state.focusRequest;
@@ -2302,7 +2449,7 @@ export function createWorkbenchStore() {
     set({ cardViewCustomEndpoint: normalized });
   },
   queueChatPrompt: (text, draftKey) => set(state => {
-    const key = draftKey ?? chatDraftKey(state.projectId, state.reading.sessions?.id ?? null);
+    const key = draftKey ?? chatDraftKey(state.projectId, state.sessionModeSessionId ?? state.reading.session?.id ?? state.reading.sessions?.id ?? null);
     return { chatPrompts: queueChatHandoff(state.chatPrompts, key, text) };
   }),
   assignUnassignedChatDraft: (projectId, sessionId) => set(state => state.projectId === projectId
@@ -3332,6 +3479,8 @@ export function hydrateWorkbench(): Promise<void> {
     const entry = initialReadingHistory(window.history.state, parsed.slice, navigation?.type ?? 'navigate');
     useWorkbench.setState({
       ...entry,
+      sessionModeSessionId: entry.reading.session?.id ?? null,
+      ...(entry.route === 'session' ? { sessionModeWorkspaceId: readPersistedSessionModeWorkspace() } : {}),
       selectedIds: [],
       selectedId: null,
       viewport: parsed.slice.viewport,
@@ -3699,7 +3848,10 @@ export function startWorkbenchPersistence(): void {
     restoringBrowserReading = true;
     browserReadingSnapshot = readingHistorySnapshot(restored);
     try {
-      useWorkbench.setState(restored);
+      useWorkbench.setState({
+        ...restored,
+        ...(restored.reading.session !== undefined ? { sessionModeSessionId: restored.reading.session.id } : {}),
+      });
     } finally {
       restoringBrowserReading = false;
     }

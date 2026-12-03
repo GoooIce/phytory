@@ -200,10 +200,16 @@ export function SessionsRoute({
   initialLogText?: string;
 } = {}) {
   const [sessions, setSessions] = useState<HostSession[]>(initialSessions);
-  const [selectedId, setSelectedId] = useState<string | null>(() => useWorkbench.getState().reading.sessions?.id ?? null);
+  const [selectedId, setSelectedId] = useState<string | null>(() => {
+    const reading = useWorkbench.getState().reading;
+    return reading.session?.id ?? reading.sessions?.id ?? null;
+  });
   const rememberReading = useWorkbench((state) => state.rememberReading);
   const readingRestore = useWorkbench((state) => state.readingRestore);
-  useEffect(() => { setSelectedId(useWorkbench.getState().reading.sessions?.id ?? null); }, [readingRestore]);
+  useEffect(() => {
+    const reading = useWorkbench.getState().reading;
+    setSelectedId(reading.session?.id ?? reading.sessions?.id ?? null);
+  }, [readingRestore]);
   const [rows, setRows] = useState<TraceRow[]>(initialRows);
   const traceRowsRef = useRef<HTMLDivElement>(null);
   const [logText, setLogText] = useState(initialLogText);
@@ -232,7 +238,7 @@ export function SessionsRoute({
     if (selectedId === null) useWorkbench.getState().assignUnassignedChatDraft(projectId, id);
     setSelectedId(id);
     setCopySelection([]);
-    rememberReading({ sessions: { id } });
+    rememberReading({ session: { id } });
   };
   const [sending, setSending] = useState(false);
   const chatLock = useRef(false);

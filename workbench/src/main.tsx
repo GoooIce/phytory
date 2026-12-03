@@ -70,4 +70,4 @@ export function unmountWorkbench(): void {
 /** Host-side sidebar bridge: projects only, no graph or evidence payloads. */
 export { sidebarBridge } from './lib/sidebar-bridge.ts';
 export { BRAND } from './lib/brand.ts';
-export type { SidebarProject, SidebarProjectsSnapshot } from './lib/sidebar-bridge.ts';
+export type { SidebarProject, SidebarProjectsSnapshot, WorkbenchModeSnapshot } from './lib/sidebar-bridge.ts';

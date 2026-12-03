@@ -27,14 +27,14 @@ test('corrupt JSON and unknown routes are tolerated', () => {
 
 test('a valid slice round-trips, including multi-selection and route', () => {
   const raw = serializeUiSlice({
-    route: 'sessions',
+    route: 'session',
     selectedId: 'node-2',
     selectedIds: ['node-1', 'node-2'],
     viewport: { x: -120, y: 34, zoom: 0.75 },
   });
   const parsed = parseUiSlice(raw);
   assert.deepEqual(parsed.slice, {
-    route: 'sessions',
+    route: 'session',
     selectedId: 'node-2',
     selectedIds: ['node-2', 'node-1'],
     viewport: { x: -120, y: 34, zoom: 0.75 },
@@ -44,12 +44,16 @@ test('a valid slice round-trips, including multi-selection and route', () => {
   assert.equal(parsed.restoredViewport, true);
 });
 
-test('retained internal routes restore their saved navigation', () => {
-  for (const route of ['canvas', 'sessions', 'aux']) {
+test('retained internal routes restore their saved navigation and migrate legacy sessions route', () => {
+  for (const route of ['canvas', 'session', 'aux']) {
     const parsed = parseUiSlice(JSON.stringify({ route }));
     assert.equal(parsed.slice.route, route);
     assert.equal(parsed.restoredRoute, true);
   }
+  const migrated = parseUiSlice(JSON.stringify({ route: 'sessions', reading: { sessions: { id: 'legacy-s1' } } }));
+  assert.equal(migrated.slice.route, 'session');
+  assert.equal(migrated.restoredRoute, true);
+  assert.deepEqual(migrated.slice.reading, { session: { id: 'legacy-s1' } });
 });
 
 test('retired routes fall back to canvas without losing selection or viewport', () => {
@@ -129,7 +133,8 @@ test('a corrupt camera does not mark the viewport as restored', () => {
     route: 'sessions',
     viewport: { x: 0, y: 0, zoom: -1 },
   }));
-  assert.equal(parsed.slice.route, 'sessions');
+  assert.equal(parsed.slice.route, 'session');
+  assert.equal(parsed.restoredRoute, true);
   assert.deepEqual(parsed.slice.viewport, DEFAULT_VIEWPORT);
   assert.equal(parsed.restoredViewport, false);
 });
@@ -144,7 +149,8 @@ test('reading session identity survives reload while retired ledger pointers and
       credentials: 'secret',
     },
   }));
-  assert.deepEqual(parsed.slice.reading, { sessions: { id: 'chosen-session' } });
+  assert.equal(parsed.slice.route, 'session');
+  assert.deepEqual(parsed.slice.reading, { session: { id: 'chosen-session' } });
   const saved = serializeUiSlice(parsed.slice);
   assert.equal(saved.includes('bearer-secret'), false);
   assert.equal(saved.includes('credentials'), false);
@@ -157,11 +163,11 @@ test('legacy reading.gwas localStorage entries are ignored safely without persis
   const parsed = parseUiSlice(JSON.stringify({
     route: 'canvas',
     reading: {
-      sessions: { id: 'sess-1' },
+      session: { id: 'sess-1' },
       gwas: { type: 'root_trait', id: 'TRL', condition: 'ln', bin: '100kb' },
     },
   }));
-  assert.equal(parsed.slice.reading?.sessions?.id, 'sess-1');
+  assert.equal(parsed.slice.reading?.session?.id, 'sess-1');
   assert.equal('gwas' in (parsed.slice.reading ?? {}), false);
   assert.equal(serializeUiSlice(parsed.slice).includes('root_trait'), false);
 });

@@ -7,7 +7,7 @@ import { ZOOM_MAX, ZOOM_MIN, normalizeLegacyZoomTier, type ZoomTier } from './zo
 
 export const UI_SLICE_KEY = 'thoughtdag.workbench.ui';
 
-export const ROUTES = ['canvas', 'sessions', 'aux'] as const;
+export const ROUTES = ['canvas', 'session', 'aux'] as const;
 export type WorkbenchRoute = (typeof ROUTES)[number];
 
 export interface WorkbenchViewport {
@@ -26,6 +26,8 @@ export interface WorkbenchUiSlice {
 }
 
 export interface WorkbenchReading {
+  session?: { id: string | null };
+  /** Legacy alias tolerated on input/migration; normalized to `session`. */
   sessions?: { id: string | null };
 }
 
@@ -36,7 +38,12 @@ const identity = (value: unknown): string | null => typeof value === 'string' &&
 export function parseReading(value: unknown): WorkbenchReading {
   const source = record(value);
   const result: WorkbenchReading = {};
-  if (source.sessions && typeof source.sessions === 'object') result.sessions = { id: identity(record(source.sessions).id) };
+  const sessionEntry = source.session && typeof source.session === 'object'
+    ? source.session
+    : source.sessions && typeof source.sessions === 'object'
+      ? source.sessions
+      : null;
+  if (sessionEntry !== null) result.session = { id: identity(record(sessionEntry).id) };
   return result;
 }
 
@@ -53,6 +60,12 @@ export const MAX_ZOOM = ZOOM_MAX;
 
 export function isWorkbenchRoute(value: unknown): value is WorkbenchRoute {
   return typeof value === 'string' && (ROUTES as readonly string[]).includes(value);
+}
+
+/** Normalize persisted or dynamic route names, migrating legacy `'sessions'` to `'session'`. */
+export function normalizeWorkbenchRoute(value: unknown): WorkbenchRoute | null {
+  if (value === 'sessions') return 'session';
+  return isWorkbenchRoute(value) ? value : null;
 }
 
 function finiteNumber(value: unknown): number | null {
@@ -90,7 +103,8 @@ export function parseUiSlice(raw: unknown): ParsedUiSlice {
     ? (value as Record<string, unknown>)
     : {};
   const viewport = parseViewport(source.viewport);
-  const route = isWorkbenchRoute(source.route) ? source.route : 'canvas';
+  const normalizedRoute = normalizeWorkbenchRoute(source.route);
+  const route = normalizedRoute ?? 'canvas';
   const rawIds = Array.isArray(source.selectedIds)
     ? source.selectedIds.filter((value): value is string => typeof value === 'string' && value !== '')
     : [];
@@ -111,7 +125,7 @@ export function parseUiSlice(raw: unknown): ParsedUiSlice {
       ...(zoomTier === undefined ? {} : { zoomTier }),
       ...(source.reading === undefined ? {} : { reading: parseReading(source.reading) }),
     },
-    restoredRoute: isWorkbenchRoute(source.route),
+    restoredRoute: normalizedRoute !== null,
     restoredSelection: selectedIds.length > 0,
     restoredViewport: viewport !== null,
   };
@@ -120,7 +134,7 @@ export function parseUiSlice(raw: unknown): ParsedUiSlice {
 export function serializeUiSlice(slice: WorkbenchUiSlice): string {
   return JSON.stringify({
     version: 4,
-    route: slice.route,
+    route: normalizeWorkbenchRoute(slice.route) ?? 'canvas',
     selectedId: slice.selectedId,
     selectedIds: slice.selectedIds,
     viewport: slice.viewport,

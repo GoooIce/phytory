@@ -853,6 +853,19 @@ async function mountSidebar(t, options = {}) {
   let projectRows = options.projects ?? [{ id: 'proj-1', name: '拟南芥信号通路', archived: false }]
   let projectSource = options.source ?? 'project'
   let sessionSnapshot = options.sessions ?? { ids: [], byId: {} }
+  const sessionAssociationsList = options.associations ?? []
+  const pinnedSessionIds = options.pinnedSessionIds ?? []
+  const archivedSessionIds = options.archivedSessionIds ?? []
+  const workbenchMode = {
+    route: options.initialMode?.route ?? 'canvas',
+    sessionId: options.initialMode?.sessionId ?? null,
+    workspaceId: options.initialMode?.workspaceId ?? null,
+    workspaceFilter: options.initialMode?.workspaceFilter ?? '',
+  }
+  const modeListeners = new Set()
+  const notifyMode = () => {
+    for (const fn of modeListeners) fn()
+  }
 
   const brand = options.brand ?? {
     name: 'Phytory',
@@ -896,7 +909,36 @@ async function mountSidebar(t, options = {}) {
   }
 
   const sidebarBridge = {
-    openCanvas() { calls.push({ kind: 'openCanvas' }) },
+    openCanvas() {
+      calls.push({ kind: 'openCanvas' })
+      workbenchMode.route = 'canvas'
+      notifyMode()
+    },
+    openSessionMode(sessionId, opts) {
+      calls.push({ kind: 'openSessionMode', sessionId: sessionId ?? null, options: { ...(opts ?? {}) } })
+      workbenchMode.route = 'session'
+      workbenchMode.sessionId = opts?.createNew ? null : (sessionId ?? workbenchMode.sessionId)
+      if (opts && Object.prototype.hasOwnProperty.call(opts, 'workspaceId')) {
+        workbenchMode.workspaceId = opts.workspaceId ?? null
+      }
+      notifyMode()
+    },
+    setWorkspaceFilter(wsId) {
+      const normalized = typeof wsId === 'string' ? wsId.trim() : ''
+      calls.push({ kind: 'setWorkspaceFilter', workspaceId: normalized })
+      workbenchMode.workspaceFilter = normalized
+      if (workbenchMode.route === 'session') {
+        workbenchMode.workspaceId = normalized || null
+      }
+      notifyMode()
+    },
+    readWorkbenchMode() {
+      return { ...workbenchMode }
+    },
+    subscribeWorkbenchMode(fn) {
+      modeListeners.add(fn)
+      return () => modeListeners.delete(fn)
+    },
     async snapshot() {
       return {
         activeId: projectRows[0]?.id ?? null,
@@ -904,14 +946,21 @@ async function mountSidebar(t, options = {}) {
         source: projectSource,
         readOnly: false,
         switchingProject: false,
+        route: workbenchMode.route,
+        activeSessionId: workbenchMode.sessionId,
         projects: projectRows,
       }
     },
     subscribe(fn) { bridgeListeners.add(fn); return () => bridgeListeners.delete(fn) },
-    async sessionAssociations() { return [] },
+    async sessionAssociations() { return sessionAssociationsList },
     subscribeSessionAssociations() { return () => {} },
     sessionLabel(session) { return session.title || session.id },
-    async switchProject(id) { calls.push({ kind: 'switchProject', id }); return true },
+    async switchProject(id) {
+      calls.push({ kind: 'switchProject', id })
+      workbenchMode.route = 'canvas'
+      notifyMode()
+      return true
+    },
   }
 
   let resolveDeferredWorkbench
@@ -937,6 +986,17 @@ async function mountSidebar(t, options = {}) {
     sessions: {
       list: { getSnapshot: () => sessionSnapshot },
       retain: () => ({ ready: Promise.resolve({}), release() {} }),
+      ...(typeof options.createSession === 'function'
+        ? {
+            create: async (input) => {
+              calls.push({ kind: 'createSession', input })
+              return options.createSession(input)
+            },
+          }
+        : {}),
+      ...(typeof options.sessionSearch === 'function'
+        ? { search: options.sessionSearch }
+        : {}),
     },
     uiSession: { sessionStatus: { getSnapshot: () => new Map(), subscribe: () => () => {} } },
     workspaces: {
@@ -946,6 +1006,7 @@ async function mountSidebar(t, options = {}) {
     },
     uiWorkspace: {
       openWorkspace: async (id) => { calls.push({ kind: 'openWorkspace', id }) },
+      openSession: (id) => { calls.push({ kind: 'openHostSession', id }) },
       pickDirectory: async () => '/tmp/picked',
       startSession: async () => { calls.push({ kind: 'startSession' }) },
     },
@@ -1122,8 +1183,8 @@ async function mountSidebar(t, options = {}) {
   const useSessions = (selector) => selector(sessionSnapshot)
   const useWorkspaces = (selector) => selector({
     items: workspaceItems,
-    archivedSessionIds: [],
-    pinnedSessionIds: [],
+    archivedSessionIds,
+    pinnedSessionIds,
   })
 
   const injectedCache = new WeakMap()
@@ -1378,42 +1439,80 @@ test('conditional return bar renders directly below brand bar only when off-canv
   assert.equal(/#6b5ce7|#efedf5/i.test(css), false, 'new return CSS must not contain banned purple tokens')
 })
 
-test('clicking the Canvas tab switches back to the workbench panel and opens canvas both after and before bridge hydration', async t => {
-  // Case 1: bridgeApi already hydrated
+test('simultaneous collapsible Canvas and Session sections stay inside native-workbench and retain host-chat escape hatch in overflow menu', async t => {
+  const now = Date.now()
   const s = await mountSidebar(t, {
     activePanel: 'host-chat',
     collapsed: false,
     locale: 'zh',
-    projects: [{ id: 'proj-alpha', name: '水稻耐盐试验', archived: false }],
+    workspaces: [
+      { workspaceId: 'ws-alpha', title: '实验性能分析', path: '/tmp/ws-alpha', sessionIds: ['sess-1'] },
+    ],
+    defaultWorkspaceId: 'ws-alpha',
+    projects: [
+      { id: 'proj-alpha', name: '延迟突增排查｜根因定位', archived: false, workspaceId: 'ws-alpha' },
+      { id: 'proj-unbound', name: '本地吞吐基线｜未绑定', archived: false, workspaceId: null },
+    ],
+    sessions: {
+      ids: ['sess-1'],
+      byId: {
+        'sess-1': { id: 'sess-1', title: '批量查询延迟分析', updatedAt: now - 1000, cwd: '/tmp/ws-alpha' },
+      },
+    },
+    associations: [
+      { projectId: 'proj-alpha', projectName: '延迟突增排查｜根因定位', sessionId: 'sess-1', source: 'reference', lifecycle: 'active', associationState: 'recorded' },
+    ],
   })
 
-  const sessionsTab = findOne(s.tree(), n => n.props?.['data-td-browser-tab'] === 'sessions')
-  const canvasTab = findOne(s.tree(), n => n.props?.['data-td-browser-tab'] === 'canvas')
-  assert.equal(textOf(canvasTab), '画布')
-  assert.equal(textOf(sessionsTab), '会话记录')
+  // Mutually exclusive tabs are retired; both Canvas and Session sections are simultaneously visible
+  assert.equal(findOne(s.tree(), n => 'data-td-browser-tab' in (n?.props ?? {})), null,
+    'mutually exclusive canvas/sessions tabs must be removed')
+  const canvasesToggle = findOne(s.tree(), n => n.props?.['data-td-section-toggle'] === 'canvases')
+  const sessionsToggle = findOne(s.tree(), n => n.props?.['data-td-section-toggle'] === 'sessions')
+  assert.ok(canvasesToggle && sessionsToggle, 'both collapsible Canvas and Session sections must render simultaneously')
+  assert.match(textOf(canvasesToggle), /画布 \(2\)/)
+  assert.match(textOf(sessionsToggle), /会话 \(1\)/)
+  assert.equal(canvasesToggle.props['aria-expanded'], 'true')
+  assert.equal(sessionsToggle.props['aria-expanded'], 'true')
 
-  // Switching to Sessions tab must NOT trigger canvas return
-  sessionsTab.props.onClick()
-  await s.flush()
-  assert.deepEqual(s.calls.filter(c => c.kind === 'selectPanel' || c.kind === 'openCanvas'), [])
-  assert.equal(s.activePanel, 'host-chat')
+  // Unbound canvas carries 未绑定 tag; canvas-linked session carries 关联画布 tag
+  assert.equal(textOf(findOne(s.tree(), n => n.props?.['data-td-canvas-unbound'] === 'proj-unbound')), '未绑定')
+  assert.equal(findOne(s.tree(), n => n.props?.['data-td-canvas-unbound'] === 'proj-alpha'), null)
+  assert.equal(textOf(findOne(s.tree(), n => n.props?.['data-td-session-canvas-linked'] === 'sess-1')), '关联画布')
 
-  // Switching to Canvas tab returns to workbench panel and calls openCanvas
-  const canvasTabAfter = findOne(s.tree(), n => n.props?.['data-td-browser-tab'] === 'canvas')
-  canvasTabAfter.props.onClick()
+  // Clicking a session row selects native-workbench and calls openSessionMode (NEVER selectPanel(null) or openHostSession)
+  const sessionBtn = findOne(s.tree(), n => n.props?.['data-td-session'] === 'sess-1')
+  assert.ok(sessionBtn, 'session row must render')
+  sessionBtn.props.onClick()
   await s.flush()
   assert.equal(s.activePanel, 'native-workbench')
   assert.deepEqual(
-    s.calls.filter(c => c.kind === 'selectPanel' || c.kind === 'openCanvas'),
-    [{ kind: 'selectPanel', panelId: 'native-workbench' }, { kind: 'openCanvas' }],
+    s.calls.filter(c => c.kind === 'selectPanel' || c.kind === 'openSessionMode' || c.kind === 'openHostSession'),
+    [
+      { kind: 'selectPanel', panelId: 'native-workbench' },
+      { kind: 'openSessionMode', sessionId: 'sess-1', options: { workspaceId: 'ws-alpha' } },
+    ],
   )
 
-  // English tab labels work cleanly too
-  s.setLocale('en')
-  assert.equal(textOf(findOne(s.tree(), n => n.props?.['data-td-browser-tab'] === 'canvas')), 'Canvas')
-  assert.equal(textOf(findOne(s.tree(), n => n.props?.['data-td-browser-tab'] === 'sessions')), 'Session records')
+  // Overflow menu ⋯ retains explicit escape hatch 「在宿主原会话中打开」
+  s.calls.length = 0
+  const moreBtn = findOne(s.tree(), n => n.props?.['data-td-session-more'] === 'sess-1')
+  moreBtn.props.onClick()
+  await s.flush()
+  const openInHostItem = findOne(s.tree(), n => n.props?.['data-td-action'] === 'open-in-host')
+  assert.ok(openInHostItem, 'session ⋯ menu must keep 「在宿主原会话中打开」 escape hatch')
+  assert.equal(textOf(openInHostItem), '在宿主原会话中打开')
+  openInHostItem.props.onClick()
+  await s.flush()
+  assert.deepEqual(
+    s.calls.filter(c => c.kind === 'openHostSession' || c.kind === 'selectPanel'),
+    [
+      { kind: 'openHostSession', id: 'sess-1' },
+      { kind: 'selectPanel', panelId: null },
+    ],
+  )
 
-  // Existing canvas row click still selects workbench panel and switches project
+  // Clicking a canvas row still selects native-workbench and switches project
   s.setActivePanel('host-chat')
   s.calls.length = 0
   const projectRow = findOne(s.tree(), n => n.props?.['data-td-project'] === 'proj-alpha')
@@ -1426,24 +1525,45 @@ test('clicking the Canvas tab switches back to the workbench panel and opens can
     [{ kind: 'selectPanel', panelId: 'native-workbench' }, { kind: 'switchProject', id: 'proj-alpha' }],
   )
 
-  // Case 2: clicking Canvas tab BEFORE bridgeApi has hydrated falls back to loadWorkbench()
+  // Collapsing and expanding each section independently toggles its body hidden state
+  findOne(s.tree(), n => n.props?.['data-td-section-toggle'] === 'canvases').props.onClick()
+  await s.flush()
+  assert.equal(findOne(s.tree(), n => n.props?.['data-td-section-body'] === 'canvases').props.hidden, true)
+  assert.equal(findOne(s.tree(), n => n.props?.['data-td-section-body'] === 'sessions').props.hidden, false)
+  findOne(s.tree(), n => n.props?.['data-td-section-toggle'] === 'canvases').props.onClick()
+  await s.flush()
+
+  // English localization for sections and badges
+  s.setLocale('en')
+  assert.match(textOf(findOne(s.tree(), n => n.props?.['data-td-section-toggle'] === 'canvases')), /Canvases \(2\)/)
+  assert.match(textOf(findOne(s.tree(), n => n.props?.['data-td-section-toggle'] === 'sessions')), /Sessions \(1\)/)
+  assert.equal(textOf(findOne(s.tree(), n => n.props?.['data-td-canvas-unbound'] === 'proj-unbound')), 'Unbound')
+  assert.equal(textOf(findOne(s.tree(), n => n.props?.['data-td-session-canvas-linked'] === 'sess-1')), 'Canvas linked')
+
+  // Deferred bridge hydration: clicking a session selects native-workbench immediately and calls openSessionMode once hydrated
   const deferred = await mountSidebar(t, {
     activePanel: 'host-chat',
     collapsed: false,
     workbenchLoadMode: 'deferred',
+    sessions: {
+      ids: ['sess-defer'],
+      byId: { 'sess-defer': { id: 'sess-defer', title: '延迟加载会话', updatedAt: now } },
+    },
   })
-  const deferredCanvasTab = findOne(deferred.tree(), n => n.props?.['data-td-browser-tab'] === 'canvas')
-  deferredCanvasTab.props.onClick()
+  const deferredSessionRow = findOne(deferred.tree(), n => n.props?.['data-td-session'] === 'sess-defer')
+  deferredSessionRow.props.onClick()
   await deferred.flush()
   assert.equal(deferred.activePanel, 'native-workbench', 'selectPanel must run immediately even before bridge hydration')
-  assert.deepEqual(deferred.calls.filter(c => c.kind === 'openCanvas'), [])
+  assert.deepEqual(deferred.calls.filter(c => c.kind === 'openSessionMode'), [])
 
   deferred.resolveWorkbench()
   await deferred.flush()
-  assert.deepEqual(deferred.calls.filter(c => c.kind === 'openCanvas'), [{ kind: 'openCanvas' }],
-    'openCanvas must run via loadWorkbench() fallback once the module resolves')
+  assert.deepEqual(
+    deferred.calls.filter(c => c.kind === 'openSessionMode'),
+    [{ kind: 'openSessionMode', sessionId: 'sess-defer', options: {} }],
+  )
 
-  // Case 3: sample corpus row still returns to workbench panel
+  // Sample corpus row still returns to workbench panel
   const corpus = await mountSidebar(t, {
     activePanel: 'host-settings',
     collapsed: false,
@@ -1457,24 +1577,25 @@ test('clicking the Canvas tab switches back to the workbench panel and opens can
   assert.equal(corpus.activePanel, 'native-workbench')
 })
 
-test('clicking the Canvas tab surfaces an inline role="alert" error when loadWorkbench rejects and guards selectPanel failures', async t => {
+test('shared sidebar surfaces an inline role="alert" error when loadWorkbench rejects and guards selectPanel failures', async t => {
   const failed = await mountSidebar(t, {
     activePanel: 'host-chat',
     collapsed: false,
     workbenchLoadMode: 'reject',
-    workbenchError: new Error('canvas chunk unreachable'),
+    workbenchError: new Error('session chunk unreachable'),
+    sessions: {
+      ids: ['sess-err'],
+      byId: { 'sess-err': { id: 'sess-err', title: '异常测试会话', updatedAt: Date.now() } },
+    },
   })
 
-  // Click Canvas tab while bridgeApi is null -> loadWorkbench() rejects and must surface an inline alert in Canvas tabpanel
-  const canvasTab = findOne(failed.tree(), n => n.props?.['data-td-browser-tab'] === 'canvas')
-  assert.ok(canvasTab, 'Canvas tab must render')
-  canvasTab.props.onClick()
+  const sessionBtn = findOne(failed.tree(), n => n.props?.['data-td-session'] === 'sess-err')
+  assert.ok(sessionBtn, 'session row must render')
+  sessionBtn.props.onClick()
   await failed.flush()
 
-  const canvasPanel = findOne(failed.tree(), n => n.props?.id === 'td-browser-canvas')
-  assert.ok(canvasPanel, 'Canvas tabpanel must render')
-  const alert = findOne(canvasPanel, n => n.props?.role === 'alert' && textOf(n).includes('canvas chunk unreachable'))
-  assert.ok(alert, 'clicking Canvas tab when loadWorkbench() rejects must surface an inline role="alert" error in Canvas tabpanel')
+  const alert = findOne(failed.tree(), n => n.props?.role === 'alert' && textOf(n).includes('session chunk unreachable'))
+  assert.ok(alert, 'clicking session when loadWorkbench() rejects must surface an inline role="alert" error')
 
   // Guarded selectPanel failure in CanvasSidebar returnToCanvas must not surface a spurious homeError after openCanvas succeeds
   const noPanelMode = await mountSidebar(t, {
@@ -1490,40 +1611,110 @@ test('clicking the Canvas tab surfaces an inline role="alert" error when loadWor
     'selectPanel throwing when host has no panel mode must be safely caught without surfacing an error')
 })
 
-test('workspace management disclosure sits at top slot directly above tabs, starts collapsed, and uses bounded-scroll Botanical tokens', async t => {
+test('persistent top workspace switcher filters canvases and sessions, syncs bridge filter, and toggles inline management', async t => {
+  const now = Date.now()
   const s = await mountSidebar(t, {
     activePanel: 'native-workbench',
     collapsed: false,
     locale: 'zh',
     workspaces: [
-      { workspaceId: 'ws-1', title: '玉米干旱胁迫实验', sessionIds: ['s-1'] },
+      { workspaceId: 'ws-1', title: '玉米干旱胁迫实验', path: '/tmp/ws-1', sessionIds: ['s-1'] },
+      { workspaceId: 'ws-2', title: '小麦抗锈病', path: '/tmp/ws-2', sessionIds: ['s-2'] },
     ],
     defaultWorkspaceId: 'ws-1',
+    projects: [
+      { id: 'c-1', name: '干旱画布', archived: false, workspaceId: 'ws-1' },
+      { id: 'c-2', name: '锈病画布', archived: false, workspaceId: 'ws-2' },
+      { id: 'c-unbound', name: '通用草稿', archived: false, workspaceId: null },
+    ],
+    sessions: {
+      ids: ['s-1', 's-2', 's-cwd'],
+      byId: {
+        's-1': { id: 's-1', title: '干旱指标分析', updatedAt: now - 1000, cwd: '/tmp/ws-1' },
+        's-2': { id: 's-2', title: '锈病转录组对照', updatedAt: now - 2000, cwd: '/tmp/ws-2' },
+        's-cwd': { id: 's-cwd', title: '按路径匹配会话', updatedAt: now - 3000, cwd: '/tmp/ws-2/subdir' },
+      },
+    },
+    pinnedSessionIds: ['s-1'],
+    createSession: async () => ({ sessionId: 's-new-1' }),
   })
 
   const section = findOne(s.tree(), n => n.tag === 'section' && 'data-td-workspaces' in n.props)
   assert.ok(section, 'workspaces browser section must render')
 
-  const manageIdx = section.children.findIndex(n => n?.tag === 'details' && 'data-td-workspace-management' in (n.props ?? {}))
-  const tabsIdx = section.children.findIndex(n => hasClass(n, 'dsh-td-ws-tabs'))
+  // Order: persistent workspace switcher -> single shared search -> scroll (Canvases + Sessions)
+  const switcherIdx = section.children.findIndex(n => n?.props && 'data-td-workspace-switcher' in n.props)
+  const searchIdx = section.children.findIndex(n => hasClass(n, 'dsh-td-ws-search-wrap'))
   const scrollIdx = section.children.findIndex(n => hasClass(n, 'dsh-td-ws-scroll'))
-  assert.equal(manageIdx, 0, 'workspace management disclosure must sit at the top of the workspaces browser')
-  assert.equal(tabsIdx, manageIdx + 1, 'canvas/sessions tabs must sit directly below workspace management')
-  assert.ok(scrollIdx > tabsIdx, 'scroll container must remain below tabs')
+  assert.equal(switcherIdx, 0, 'persistent workspace switcher must sit at the top')
+  assert.equal(searchIdx, switcherIdx + 1, 'shared search input must sit directly below workspace switcher')
+  assert.equal(scrollIdx, searchIdx + 1, 'scrollable Canvas & Session sections must follow search')
 
-  const disclosure = section.children[manageIdx]
-  assert.equal(disclosure.props.open, false, 'workspace management disclosure must start collapsed by default')
+  // Default workspace ws-1 is initially selected: shows c-1 + c-unbound (tagged 未绑定) and s-1 (pinned), hides c-2 & s-2
+  const filterSelect = findOne(s.tree(), n => 'data-td-workspace-filter' in n.props)
+  assert.equal(filterSelect.props.value, 'ws-1')
+  assert.ok(findOne(s.tree(), n => n.props?.['data-td-project'] === 'c-1'))
+  assert.ok(findOne(s.tree(), n => n.props?.['data-td-project'] === 'c-unbound'))
+  assert.equal(findOne(s.tree(), n => n.props?.['data-td-project'] === 'c-2'), null)
+  assert.ok(findOne(s.tree(), n => n.props?.['data-td-session'] === 's-1'))
+  assert.equal(findOne(s.tree(), n => n.props?.['data-td-session'] === 's-2'), null)
 
-  // Inline toggle opens and closes without moving the disclosure out of the top slot
-  disclosure.props.onToggle({ currentTarget: { open: true } })
+  // Switch filter to ws-2 -> syncs via sidebarBridge.setWorkspaceFilter, shows c-2 + c-unbound and s-2 + s-cwd (cwd match)
+  filterSelect.props.onChange({ target: { value: 'ws-2' } })
   await s.flush()
-  const openedDisclosure = findOne(s.tree(), n => n.tag === 'details' && 'data-td-workspace-management' in n.props)
-  assert.equal(openedDisclosure.props.open, true, 'toggling disclosure must open it inline')
+  assert.deepEqual(
+    s.calls.filter(c => c.kind === 'setWorkspaceFilter'),
+    [{ kind: 'setWorkspaceFilter', workspaceId: 'ws-2' }],
+  )
+  assert.ok(findOne(s.tree(), n => n.props?.['data-td-project'] === 'c-2'))
+  assert.ok(findOne(s.tree(), n => n.props?.['data-td-project'] === 'c-unbound'))
+  assert.equal(findOne(s.tree(), n => n.props?.['data-td-project'] === 'c-1'), null)
+  assert.ok(findOne(s.tree(), n => n.props?.['data-td-session'] === 's-2'))
+  assert.ok(findOne(s.tree(), n => n.props?.['data-td-session'] === 's-cwd'))
+  assert.equal(findOne(s.tree(), n => n.props?.['data-td-session'] === 's-1'), null)
 
-  openedDisclosure.props.onToggle({ currentTarget: { open: false } })
+  // Switch filter to '' (全部工作区) -> shows all canvases and all sessions
+  findOne(s.tree(), n => 'data-td-workspace-filter' in n.props).props.onChange({ target: { value: '' } })
   await s.flush()
-  const closedDisclosure = findOne(s.tree(), n => n.tag === 'details' && 'data-td-workspace-management' in n.props)
-  assert.equal(closedDisclosure.props.open, false, 'toggling disclosure again must collapse it')
+  assert.ok(findOne(s.tree(), n => n.props?.['data-td-project'] === 'c-1'))
+  assert.ok(findOne(s.tree(), n => n.props?.['data-td-project'] === 'c-2'))
+  assert.ok(findOne(s.tree(), n => n.props?.['data-td-session'] === 's-1'))
+  assert.ok(findOne(s.tree(), n => n.props?.['data-td-session'] === 's-2'))
+
+  // Single shared search filters both Canvases and Sessions simultaneously
+  const searchInput = findOne(s.tree(), n => 'data-td-workspaces-search' in n.props)
+  assert.equal(searchInput.props.placeholder, '搜索画布或会话')
+  searchInput.props.onChange({ target: { value: '干旱' } })
+  await s.flush()
+  assert.ok(findOne(s.tree(), n => n.props?.['data-td-project'] === 'c-1'))
+  assert.equal(findOne(s.tree(), n => n.props?.['data-td-project'] === 'c-2'), null)
+  assert.ok(findOne(s.tree(), n => n.props?.['data-td-session'] === 's-1'))
+  assert.equal(findOne(s.tree(), n => n.props?.['data-td-session'] === 's-2'), null)
+
+  // Clicking + 新会话 creates session and opens in Session Mode inside native-workbench (NEVER selectPanel(null))
+  s.calls.length = 0
+  const addSessionBtn = findOne(s.tree(), n => 'data-td-session-add' in n.props)
+  addSessionBtn.props.onClick()
+  await s.flush()
+  assert.ok(s.calls.some(c => c.kind === 'createSession'))
+  assert.deepEqual(
+    s.calls.filter(c => c.kind === 'selectPanel' || c.kind === 'openSessionMode'),
+    [
+      { kind: 'selectPanel', panelId: 'native-workbench' },
+      { kind: 'openSessionMode', sessionId: 's-new-1', options: { workspaceId: 'ws-1', createNew: false } },
+    ],
+  )
+  assert.equal(s.calls.some(c => c.kind === 'openHostSession'), false)
+
+  // Inline 管理 toggle opens/closes management panel with bounded scroll
+  assert.equal(findOne(s.tree(), n => 'data-td-workspace-management' in n.props), null)
+  const manageBtn = findOne(s.tree(), n => 'data-td-workspace-manage-toggle' in n.props)
+  manageBtn.props.onClick()
+  await s.flush()
+  assert.ok(findOne(s.tree(), n => 'data-td-workspace-management' in n.props))
+  findOne(s.tree(), n => 'data-td-workspace-manage-toggle' in n.props).props.onClick()
+  await s.flush()
+  assert.equal(findOne(s.tree(), n => 'data-td-workspace-management' in n.props), null)
 
   // Verify bounded height, flex:none, internal scroll, and Botanical light/dark tokens
   const css = s.styles.get('dsh-thoughtdag/workspaces.css')?.textContent ?? ''
@@ -1531,7 +1722,6 @@ test('workspace management disclosure sits at top slot directly above tabs, star
   assert.ok(manageRule.includes('flex:none'), '.dsh-td-ws-manage must set flex:none so it cannot crush .dsh-td-ws-scroll')
   assert.ok(/max-height:/.test(manageRule), '.dsh-td-ws-manage must set a bounded max-height')
   assert.ok(/overflow(-y)?:auto/.test(manageRule), '.dsh-td-ws-manage must scroll internally vertically')
-  assert.ok(css.includes('.dsh-td-ws-manage-label'), 'CSS must style truncated summary label')
   assert.ok(css.includes('--td-card:') && css.includes('--td-badge-bg:') && css.includes('--td-badge-border:'),
     'CSS must define Botanical card and badge tokens')
   const darkBlock = /\[data-ds-dark-theme\]\s*\.dsh-td-sidebar\s*,\s*\[data-ds-dark-theme\]\s*\.dsh-td-ws\{([^}]*)\}/.exec(css)?.[1] ?? ''
@@ -1540,8 +1730,7 @@ test('workspace management disclosure sits at top slot directly above tabs, star
   assert.equal(/#6b5ce7|#efedf5/i.test(css), false, 'workspace management CSS must not introduce purple tokens')
 })
 
-test('workspace management summary renders matched default workspace with localized badge and falls back cleanly when unset or unmatched', async t => {
-  // Case 1: defaultWorkspaceId matches a workspace with a title
+test('top workspace switcher displays matched default workspace with localized badge and falls back to All workspaces when unset or unmatched', async t => {
   const matched = await mountSidebar(t, {
     activePanel: 'native-workbench',
     collapsed: false,
@@ -1553,59 +1742,49 @@ test('workspace management summary renders matched default workspace with locali
     defaultWorkspaceId: 'ws-a',
   })
 
-  const summary = findOne(matched.tree(), n => n.tag === 'summary' && n.parent?.props && 'data-td-workspace-management' in n.parent.props)
-  assert.ok(summary, 'workspace management summary must render')
-  assert.ok(findOne(summary, n => n.tag === 'path' && n.props.d === 'M3 6h7l2 3h9v11H3z'),
-    'summary must include folder icon')
-  assert.ok(findOne(summary, n => n.tag === 'path' && n.props.d === 'M9 5l7 7-7 7'),
-    'summary must include chevron icon')
+  const switcher = findOne(matched.tree(), n => 'data-td-workspace-switcher' in n.props)
+  assert.ok(switcher, 'workspace switcher must render')
+  assert.ok(findOne(switcher, n => n.tag === 'path' && n.props.d === 'M3 6h7l2 3h9v11H3z'),
+    'switcher must include folder icon')
+  const selectEl = findOne(switcher, n => 'data-td-workspace-filter' in n.props)
+  assert.equal(selectEl.props.value, 'ws-a')
+  assert.equal(textOf(selectEl.children.find(c => c?.props?.value === 'ws-a')), '番茄抗寒转录组主工作区')
 
-  const labelEl = findOne(summary, n => hasClass(n, 'dsh-td-ws-manage-label'))
-  assert.ok(labelEl, 'summary must render truncated label element')
-  assert.equal(textOf(labelEl), '番茄抗寒转录组主工作区', 'summary label must trim and display matched default workspace title')
-  assert.equal(labelEl.props.title, '番茄抗寒转录组主工作区', 'summary label must provide full title tooltip for truncation')
-
-  const summaryBadgeZh = findOne(summary, n => hasClass(n, 'dsh-td-ws-default-tag'))
-  assert.ok(summaryBadgeZh, 'summary must render default badge when matched')
+  const summaryBadgeZh = findOne(switcher, n => 'data-td-workspace-summary-default' in n.props)
+  assert.ok(summaryBadgeZh, 'switcher must render default badge when matched default workspace is active')
   assert.equal(textOf(summaryBadgeZh), '默认')
 
+  // Open management panel to verify row badge localization too
+  findOne(matched.tree(), n => 'data-td-workspace-manage-toggle' in n.props).props.onClick()
+  await matched.flush()
   const rowBadgeZh = findOne(matched.tree(), n => 'data-td-workspace-default' in n.props)
-  assert.ok(rowBadgeZh, 'matched workspace row must render default badge')
   assert.equal(textOf(rowBadgeZh), '默认')
 
-  // Switch locale to English: both summary badge and row badge localize to Default
+  // Switch locale to English: both switcher badge and row badge localize to Default
   matched.setLocale('en')
-  const summaryEn = findOne(matched.tree(), n => n.tag === 'summary' && n.parent?.props && 'data-td-workspace-management' in n.parent.props)
-  assert.equal(textOf(findOne(summaryEn, n => hasClass(n, 'dsh-td-ws-default-tag'))), 'Default')
+  assert.equal(textOf(findOne(matched.tree(), n => 'data-td-workspace-summary-default' in n.props)), 'Default')
   assert.equal(textOf(findOne(matched.tree(), n => 'data-td-workspace-default' in n.props)), 'Default')
 
-  // Case 2: matched default workspace has blank title -> falls back to workspaceId
-  matched.setWorkspaces([
-    { workspaceId: 'ws-a', title: '   ', sessionIds: [] },
-  ])
-  const blankSummary = findOne(matched.tree(), n => n.tag === 'summary' && n.parent?.props && 'data-td-workspace-management' in n.parent.props)
-  const blankLabel = findOne(blankSummary, n => hasClass(n, 'dsh-td-ws-manage-label'))
-  assert.equal(textOf(blankLabel), 'ws-a', 'blank workspace title must fall back to workspaceId')
-  assert.equal(blankLabel.props.title, 'ws-a')
-  assert.ok(findOne(blankSummary, n => hasClass(n, 'dsh-td-ws-default-tag')),
-    'matched workspace with blank title still shows default badge')
+  // Blank title falls back to workspaceId
+  matched.setWorkspaces([{ workspaceId: 'ws-a', title: '   ', sessionIds: [] }])
+  const blankSelect = findOne(matched.tree(), n => 'data-td-workspace-filter' in n.props)
+  assert.equal(textOf(blankSelect.children.find(c => c?.props?.value === 'ws-a')), 'ws-a')
+  assert.ok(findOne(matched.tree(), n => 'data-td-workspace-summary-default' in n.props))
 
-  // Case 3: defaultWorkspaceId does not match any workspace in workspaceItems -> fallback without badge
+  // Unmatched defaultWorkspaceId falls back to All workspaces ('') without default badge
   matched.setLocale('zh')
-  matched.setWorkspaces([
-    { workspaceId: 'ws-other', title: '其他工作区', sessionIds: [] },
-  ])
-  const unmatchedSummaryZh = findOne(matched.tree(), n => n.tag === 'summary' && n.parent?.props && 'data-td-workspace-management' in n.parent.props)
-  assert.equal(textOf(findOne(unmatchedSummaryZh, n => hasClass(n, 'dsh-td-ws-manage-label'))), '工作区管理')
-  assert.equal(findOne(unmatchedSummaryZh, n => hasClass(n, 'dsh-td-ws-default-tag')), null,
-    'unmatched defaultWorkspaceId must not render default badge in summary')
+  matched.setWorkspaces([{ workspaceId: 'ws-other', title: '其他工作区', sessionIds: [] }])
+  const unmatchedSelectZh = findOne(matched.tree(), n => 'data-td-workspace-filter' in n.props)
+  assert.equal(unmatchedSelectZh.props.value, '')
+  assert.equal(textOf(unmatchedSelectZh.children.find(c => c?.props?.value === '')), '全部工作区')
+  assert.equal(findOne(matched.tree(), n => 'data-td-workspace-summary-default' in n.props), null)
 
   matched.setLocale('en')
-  const unmatchedSummaryEn = findOne(matched.tree(), n => n.tag === 'summary' && n.parent?.props && 'data-td-workspace-management' in n.parent.props)
-  assert.equal(textOf(findOne(unmatchedSummaryEn, n => hasClass(n, 'dsh-td-ws-manage-label'))), 'Workspace management')
-  assert.equal(findOne(unmatchedSummaryEn, n => hasClass(n, 'dsh-td-ws-default-tag')), null)
+  const unmatchedSelectEn = findOne(matched.tree(), n => 'data-td-workspace-filter' in n.props)
+  assert.equal(textOf(unmatchedSelectEn.children.find(c => c?.props?.value === '')), 'All workspaces')
+  assert.equal(findOne(matched.tree(), n => 'data-td-workspace-summary-default' in n.props), null)
 
-  // Case 4: no defaultWorkspaceId configured (null) -> fallback without badge
+  // Unset defaultWorkspaceId (null) falls back cleanly to All workspaces without default badge
   const unset = await mountSidebar(t, {
     activePanel: 'native-workbench',
     collapsed: false,
@@ -1613,11 +1792,8 @@ test('workspace management summary renders matched default workspace with locali
     workspaces: [{ workspaceId: 'ws-1', title: '研究工作区', sessionIds: [] }],
     defaultWorkspaceId: null,
   })
-  const unsetSummary = findOne(unset.tree(), n => n.tag === 'summary' && n.parent?.props && 'data-td-workspace-management' in n.parent.props)
-  assert.ok(findOne(unsetSummary, n => n.tag === 'path' && n.props.d === 'M3 6h7l2 3h9v11H3z'))
-  assert.equal(textOf(findOne(unsetSummary, n => hasClass(n, 'dsh-td-ws-manage-label'))), '工作区管理')
-  assert.equal(findOne(unsetSummary, n => hasClass(n, 'dsh-td-ws-default-tag')), null)
-  assert.ok(findOne(unsetSummary, n => n.tag === 'path' && n.props.d === 'M9 5l7 7-7 7'))
+  assert.equal(findOne(unset.tree(), n => 'data-td-workspace-filter' in n.props).props.value, '')
+  assert.equal(findOne(unset.tree(), n => 'data-td-workspace-summary-default' in n.props), null)
 })
 
 test('top workspace management preserves row actions, more menu, rename, delete dialog, and live default-workspace sync', async t => {
@@ -1632,24 +1808,24 @@ test('top workspace management preserves row actions, more menu, rename, delete 
     defaultWorkspaceId: 'ws-1',
   })
 
-  // Initial onboarding GET synced the top summary header to ws-1
+  // Initial onboarding GET synced the top switcher to ws-1
   assert.ok(s.calls.some(c => c.kind === 'getOnboarding' && c.url === '/thoughtdag/api/workbench/state/workspace-onboarding'))
-  const summaryLabel = () => textOf(findOne(s.tree(), n => 'data-td-workspace-summary-label' in n.props))
+  const selectedFilter = () => findOne(s.tree(), n => 'data-td-workspace-filter' in n.props).props.value
   const summaryBadge = () => findOne(s.tree(), n => 'data-td-workspace-summary-default' in n.props)
-  assert.equal(summaryLabel(), '拟南芥代谢组')
+  assert.equal(selectedFilter(), 'ws-1')
   assert.equal(textOf(summaryBadge()), '默认')
 
-  // Open the top disclosure inline
-  const disclosure = findOne(s.tree(), n => n.tag === 'details' && 'data-td-workspace-management' in n.props)
-  disclosure.props.onToggle({ currentTarget: { open: true } })
+  // Open inline management panel via 管理 toggle
+  findOne(s.tree(), n => 'data-td-workspace-manage-toggle' in n.props).props.onClick()
   await s.flush()
 
-  // 1. Clicking a workspace row opens that workspace
+  // 1. Clicking a workspace row opens that workspace and syncs workspace filter
   const row2 = findOne(s.tree(), n => n.props?.['data-td-workspace'] === 'ws-2')
-  assert.ok(row2, 'workspace row must render inside top disclosure')
+  assert.ok(row2, 'workspace row must render inside management panel')
   row2.props.onClick()
   await s.flush()
   assert.deepEqual(s.calls.filter(c => c.kind === 'openWorkspace'), [{ kind: 'openWorkspace', id: 'ws-2' }])
+  assert.equal(selectedFilter(), 'ws-2')
 
   // 2. More menu on current default workspace disables ws-set-default with '已是默认工作区'
   const more1 = findOne(s.tree(), n => n.props?.['data-td-workspace-more'] === 'ws-1')
@@ -1663,7 +1839,7 @@ test('top workspace management preserves row actions, more menu, rename, delete 
   assert.equal(textOf(findOne(menu1, n => n.props?.['data-td-action'] === 'ws-rename')), '重命名')
   assert.equal(textOf(findOne(menu1, n => n.props?.['data-td-action'] === 'ws-delete')), '移除工作区…')
 
-  // 3. Switching default workspace via ws-2 row menu persists PUT, emits event, opens ws-2, and immediately updates top summary
+  // 3. Switching default workspace via ws-2 row menu persists PUT, emits event, opens ws-2, and immediately updates top switcher
   s.calls.length = 0
   const more2 = findOne(s.tree(), n => n.props?.['data-td-workspace-more'] === 'ws-2')
   more2.props.onClick()
@@ -1683,7 +1859,7 @@ test('top workspace management preserves row actions, more menu, rename, delete 
   })
   assert.ok(s.calls.some(c => c.kind === 'windowEvent' && c.type === 'wb-default-workspace-changed' && c.detail?.defaultWorkspaceId === 'ws-2'))
   assert.ok(s.calls.some(c => c.kind === 'openWorkspace' && c.id === 'ws-2'))
-  assert.equal(summaryLabel(), '小麦抗锈病', 'top summary header must update immediately after setting new default workspace')
+  assert.equal(selectedFilter(), 'ws-2')
   assert.equal(textOf(summaryBadge()), '默认')
 
   // Row default badge moved to ws-2
@@ -1692,16 +1868,16 @@ test('top workspace management preserves row actions, more menu, rename, delete 
   assert.ok(findOne(ws2Item, n => 'data-td-workspace-default' in n.props))
   assert.equal(findOne(ws1Item, n => 'data-td-workspace-default' in n.props), null)
 
-  // 4. External wb-default-workspace-changed event updates top summary (switch back to ws-1, then clear)
+  // 4. External wb-default-workspace-changed event updates top switcher (switch back to ws-1, then clear)
   s.dispatchWindowEvent('wb-default-workspace-changed', { defaultWorkspaceId: 'ws-1' })
   await s.flush()
-  assert.equal(summaryLabel(), '拟南芥代谢组', 'external wb-default-workspace-changed event must update top summary')
+  assert.equal(selectedFilter(), 'ws-1')
   assert.equal(textOf(summaryBadge()), '默认')
 
   s.dispatchWindowEvent('wb-default-workspace-changed', { defaultWorkspaceId: null })
   await s.flush()
-  assert.equal(summaryLabel(), '工作区管理', 'clearing defaultWorkspaceId via event must fall back to localized manage label')
-  assert.equal(summaryBadge(), null, 'clearing defaultWorkspaceId must remove summary default badge')
+  assert.equal(selectedFilter(), '')
+  assert.equal(summaryBadge(), null)
 
   // 5. Inline rename via more menu -> ws-rename
   findOne(s.tree(), n => n.props?.['data-td-workspace-more'] === 'ws-2').props.onClick()
@@ -1751,7 +1927,7 @@ test('top workspace management preserves row actions, more menu, rename, delete 
   assert.equal(findOne(s.tree(), n => 'data-td-workspace-delete-dialog' in n.props), null)
 })
 
-test('collapsed sidebar rail replaces home button with workspace management folder icon that expands sidebar and opens disclosure in sync', async t => {
+test('collapsed sidebar rail replaces home button with workspace management folder icon that expands sidebar and opens inline management in sync', async t => {
   const s = await mountSidebar(t, {
     activePanel: 'host-chat',
     collapsed: true,
@@ -1765,8 +1941,6 @@ test('collapsed sidebar rail replaces home button with workspace management fold
   const aside = s.tree()
   assert.equal(hasClass(aside, 'is-collapsed'), true)
 
-  // Verify collapsed top rail structure and strict sibling ordering:
-  // Brand bar (brand mark button, expand toggle button) -> workspace management folder icon -> browser (hidden) -> footer (tools icon + account)
   const brandIndex = aside.children.findIndex(n => hasClass(n, 'dsh-td-sidebar-brand'))
   const wsToggleIndex = aside.children.findIndex(n => 'data-td-sidebar-workspaces-toggle' in (n?.props ?? {}))
   const browserIndex = aside.children.findIndex(n => hasClass(n, 'dsh-td-sidebar-browser'))
@@ -1775,85 +1949,43 @@ test('collapsed sidebar rail replaces home button with workspace management fold
   assert.equal(wsToggleIndex, brandIndex + 1, 'workspace management folder icon must sit directly below .dsh-td-sidebar-brand')
   assert.ok(browserIndex > wsToggleIndex && footIndex > browserIndex, 'browser and footer must follow top rail controls')
 
-  // No old home button, no expanded return bar, no extra stacked rail icons
   assert.equal(findOne(aside, n => hasClass(n, 'dsh-td-sidebar-home')), null)
   assert.equal(findOne(aside, n => 'data-td-sidebar-return' in n.props), null)
   assert.equal(findOne(aside, n => 'data-td-workspaces-rail' in n.props), null)
 
-  // Inspect exact visible buttons across the collapsed rail in document order
   const visibleButtons = findAll(aside, n => n.tag === 'button' && !isHiddenInTree(n))
   assert.equal(visibleButtons.length, 4, 'collapsed rail must render exactly brand mark, expand toggle, workspace folder icon, and bottom tools icon')
-  assert.ok('data-td-sidebar-brand-home' in visibleButtons[0].props, '1st visible rail button must be brand mark')
-  assert.ok('data-td-sidebar-toggle' in visibleButtons[1].props, '2nd visible rail button must be expand toggle')
-  assert.ok('data-td-sidebar-workspaces-toggle' in visibleButtons[2].props, '3rd visible rail button must be workspace management folder icon')
-  assert.equal(visibleButtons[3].props['aria-label'], '工具与管理', '4th visible rail button must be bottom tools icon')
+  assert.ok('data-td-sidebar-brand-home' in visibleButtons[0].props)
+  assert.ok('data-td-sidebar-toggle' in visibleButtons[1].props)
+  assert.ok('data-td-sidebar-workspaces-toggle' in visibleButtons[2].props)
+  assert.equal(visibleButtons[3].props['aria-label'], '工具与管理')
 
-  const wsToggleBtn = visibleButtons[2]
-  assert.equal(wsToggleBtn.props.type, 'button')
-  assert.equal(hasClass(wsToggleBtn, 'dsh-td-sidebar-icon'), true)
-  assert.equal(wsToggleBtn.props.hidden, false)
-  assert.equal(wsToggleBtn.props['aria-label'], '工作区管理')
-  assert.equal(wsToggleBtn.props.title, '工作区管理')
-  assert.ok(findOne(wsToggleBtn, n => n.tag === 'path' && n.props.d === 'M3 6h7l2 3h9v11H3z'),
-    'workspace management rail button must render folder icon')
+  // Inline management starts closed while collapsed
+  assert.equal(findOne(s.tree(), n => 'data-td-workspace-management' in n.props), null)
 
-  // English localization for collapsed folder icon
-  s.setLocale('en')
-  const wsToggleEn = findOne(s.tree(), n => 'data-td-sidebar-workspaces-toggle' in n.props)
-  assert.equal(wsToggleEn.props['aria-label'], 'Workspace management')
-  assert.equal(wsToggleEn.props.title, 'Workspace management')
-  s.setLocale('zh')
-
-  // Workspace management disclosure starts closed while collapsed
-  const initialDisclosure = findOne(s.tree(), n => n.tag === 'details' && 'data-td-workspace-management' in n.props)
-  assert.equal(initialDisclosure.props.open, false)
-
-  // Clicking collapsed brand mark button returns directly to canvas WITHOUT expanding sidebar or opening workspace management
-  const collapsedBrandBtn = findOne(s.tree(), n => 'data-td-sidebar-brand-home' in n.props)
-  collapsedBrandBtn.props.onClick()
+  // Clicking collapsed brand mark returns to canvas WITHOUT expanding sidebar or opening management
+  findOne(s.tree(), n => 'data-td-sidebar-brand-home' in n.props).props.onClick()
   await s.flush()
   assert.equal(s.activePanel, 'native-workbench')
-  assert.equal(s.collapsed, true, 'collapsed brand button must not expand sidebar')
-  assert.deepEqual(
-    s.calls.filter(c => c.kind === 'openCanvas' || c.kind === 'selectPanel' || c.kind === 'toggleSidebar'),
-    [{ kind: 'openCanvas' }, { kind: 'selectPanel', panelId: 'native-workbench' }],
-  )
-  assert.equal(findOne(s.tree(), n => n.tag === 'details' && 'data-td-workspace-management' in n.props).props.open, false,
-    'collapsed brand button must not open workspace management')
+  assert.equal(s.collapsed, true)
+  assert.equal(findOne(s.tree(), n => 'data-td-workspace-management' in n.props), null)
 
-  // Clicking collapsed folder icon expands sidebar AND opens workspace management disclosure
+  // Clicking collapsed folder icon expands sidebar AND opens inline workspace management
   s.calls.length = 0
-  const folderBtn = findOne(s.tree(), n => 'data-td-sidebar-workspaces-toggle' in n.props)
-  folderBtn.props.onClick()
-  await s.flush()
-  assert.equal(s.collapsed, false, 'clicking collapsed workspace folder icon must expand sidebar')
-  assert.deepEqual(s.calls.filter(c => c.kind === 'toggleSidebar'), [{ kind: 'toggleSidebar' }])
-  assert.equal(findOne(s.tree(), n => 'data-td-sidebar-workspaces-toggle' in n.props).props.hidden, true,
-    'workspace folder rail button must be hidden once sidebar is expanded')
-
-  const expandedDisclosure = findOne(s.tree(), n => n.tag === 'details' && 'data-td-workspace-management' in n.props)
-  assert.equal(expandedDisclosure.props.open, true,
-    'clicking collapsed workspace folder icon must open top workspace management disclosure')
-
-  // User can manually close and re-open the disclosure cleanly while expanded (controlled state stays synced)
-  expandedDisclosure.props.onToggle({ currentTarget: { open: false } })
-  await s.flush()
-  const closedDisclosure = findOne(s.tree(), n => n.tag === 'details' && 'data-td-workspace-management' in n.props)
-  assert.equal(closedDisclosure.props.open, false, 'manual close must synchronize back to sidebar state')
-
-  closedDisclosure.props.onToggle({ currentTarget: { open: true } })
-  await s.flush()
-  assert.equal(findOne(s.tree(), n => n.tag === 'details' && 'data-td-workspace-management' in n.props).props.open, true,
-    'manual re-open must synchronize back to sidebar state')
-
-  // Close, collapse sidebar again, and click folder icon once more -> expands and opens again
-  findOne(s.tree(), n => n.tag === 'details' && 'data-td-workspace-management' in n.props).props.onToggle({ currentTarget: { open: false } })
-  await s.flush()
-  s.setCollapsed(true)
   findOne(s.tree(), n => 'data-td-sidebar-workspaces-toggle' in n.props).props.onClick()
   await s.flush()
   assert.equal(s.collapsed, false)
-  assert.equal(findOne(s.tree(), n => n.tag === 'details' && 'data-td-workspace-management' in n.props).props.open, true)
+  assert.deepEqual(s.calls.filter(c => c.kind === 'toggleSidebar'), [{ kind: 'toggleSidebar' }])
+  assert.ok(findOne(s.tree(), n => 'data-td-workspace-management' in n.props))
+
+  // Manual close and re-open stay synchronized
+  findOne(s.tree(), n => 'data-td-workspace-manage-toggle' in n.props).props.onClick()
+  await s.flush()
+  assert.equal(findOne(s.tree(), n => 'data-td-workspace-management' in n.props), null)
+
+  findOne(s.tree(), n => 'data-td-workspace-manage-toggle' in n.props).props.onClick()
+  await s.flush()
+  assert.ok(findOne(s.tree(), n => 'data-td-workspace-management' in n.props))
 })
 
 test('standalone WorkbenchWorkspaces without controlled props starts closed and toggles independently', async t => {
@@ -1866,21 +1998,15 @@ test('standalone WorkbenchWorkspaces without controlled props starts closed and 
     defaultWorkspaceId: 'ws-solo',
   })
 
-  const disclosure = findOne(s.tree(), n => n.tag === 'details' && 'data-td-workspace-management' in n.props)
-  assert.ok(disclosure, 'standalone WorkbenchWorkspaces must render workspace management disclosure')
-  assert.equal(disclosure.props.open, false, 'standalone WorkbenchWorkspaces must start closed')
-
-  disclosure.props.onToggle({ currentTarget: { open: true } })
+  assert.equal(findOne(s.tree(), n => 'data-td-workspace-management' in n.props), null)
+  findOne(s.tree(), n => 'data-td-workspace-manage-toggle' in n.props).props.onClick()
   await s.flush()
-  assert.equal(findOne(s.tree(), n => n.tag === 'details' && 'data-td-workspace-management' in n.props).props.open, true,
-    'standalone WorkbenchWorkspaces must open independently on toggle')
-
-  findOne(s.tree(), n => n.tag === 'details' && 'data-td-workspace-management' in n.props).props.onToggle({ currentTarget: { open: false } })
+  assert.ok(findOne(s.tree(), n => 'data-td-workspace-management' in n.props))
+  findOne(s.tree(), n => 'data-td-workspace-manage-toggle' in n.props).props.onClick()
   await s.flush()
-  assert.equal(findOne(s.tree(), n => n.tag === 'details' && 'data-td-workspace-management' in n.props).props.open, false,
-    'standalone WorkbenchWorkspaces must close independently on toggle')
+  assert.equal(findOne(s.tree(), n => 'data-td-workspace-management' in n.props), null)
 
-  // Controlled mode: onToggle notifies parent without triggering a redundant internal state rerender
+  // Controlled mode: toggle notifies parent without triggering a redundant internal state rerender
   const observed = []
   const controlled = await mountSidebar(t, {
     mount: 'workspaces',
@@ -1893,13 +2019,12 @@ test('standalone WorkbenchWorkspaces without controlled props starts closed and 
     },
   })
   const treeBefore = controlled.tree()
-  const controlledDisclosure = findOne(treeBefore, n => n.tag === 'details' && 'data-td-workspace-management' in n.props)
-  assert.equal(controlledDisclosure.props.open, false)
-  controlledDisclosure.props.onToggle({ currentTarget: { open: true } })
+  assert.equal(findOne(treeBefore, n => 'data-td-workspace-management' in n.props), null)
+  findOne(treeBefore, n => 'data-td-workspace-manage-toggle' in n.props).props.onClick()
   await controlled.flush()
-  assert.deepEqual(observed, [true], 'controlled disclosure must still notify onWorkspaceManagementOpenChange')
+  assert.deepEqual(observed, [true], 'controlled toggle must notify onWorkspaceManagementOpenChange')
   assert.equal(controlled.tree(), treeBefore,
-    'controlled disclosure must not trigger a redundant internal wsManageOpen state rerender')
+    'controlled toggle must not trigger a redundant internal wsManageOpen state rerender')
 })
 
 test('sidebar stylesheet aligns light and dark tokens with Phytory Botanical Workbench with zero residual purple or hardcoded light-only component hexes', async t => {

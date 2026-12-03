@@ -9,9 +9,9 @@ test('fresh product entry opens canvas while retaining saved auxiliary reading p
     sessions: { id: 'session-saved' },
     runs: { token: 'run-old', root: 'added:2' },
   } })).slice;
-  const oldEntry = withReadingHistory({ host: 'preserved' }, { route: 'sessions', reading: { sessions: { id: 'session-old' } } });
+  const oldEntry = withReadingHistory({ host: 'preserved' }, { route: 'session', reading: { session: { id: 'session-old' } } });
   assert.deepEqual(initialReadingHistory(oldEntry, saved, 'navigate'), {
-    route: 'canvas', reading: { sessions: { id: 'session-saved' } },
+    route: 'canvas', reading: { session: { id: 'session-saved' } },
   });
 });
 
@@ -40,10 +40,10 @@ test('unreadable and retired legacy array catalogs fail explicitly while empty s
 });
 
 test('reload and document Back/Forward restore this browser entry, not another tab’s saved route', () => {
-  const entry = withReadingHistory({ host: 'preserved' }, { route: 'sessions', reading: { sessions: { id: 'session-old' } } });
+  const entry = withReadingHistory({ host: 'preserved' }, { route: 'session', reading: { session: { id: 'session-old' } } });
   for (const navigation of ['reload', 'back_forward']) {
     assert.deepEqual(initialReadingHistory(entry, { route: 'runs', reading: {} }, navigation), {
-      route: 'sessions', reading: { sessions: { id: 'session-old' } },
+      route: 'session', reading: { session: { id: 'session-old' } },
     });
     assert.equal(initialReadingHistory(null, { route: 'runs' }, navigation).route, 'canvas');
   }

@@ -808,8 +808,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                     const state = useWorkbench.getState();
                     if (!state.projectId || !data.importSessionId) return;
                     beginSessionCopyVisit({ projectId: state.projectId, sessionId: data.importSessionId, turn: data.importTurn });
-                    state.rememberReading({ sessions: { id: data.importSessionId } });
-                    state.setRoute('sessions');
+                    state.enterSessionMode({ sessionId: data.importSessionId });
                   }}>查看原会话 · 第 {data.importTurn ?? (data.importTurnIndex ?? 0) + 1} 轮</button>
                   <button type="button" className="wb-toolbar-btn nodrag" data-session-copy-remove="" disabled={!canMutate} onClick={event => {
                     event.stopPropagation();

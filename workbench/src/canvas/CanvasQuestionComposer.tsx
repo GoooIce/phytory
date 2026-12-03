@@ -392,8 +392,7 @@ export function CanvasQuestionComposer({ entry, onClose, onSaved, onGoalChange }
           beginSessionCopyVisit({ projectId: ownerProjectId, sessionId: origin.data.importSessionId, turn: origin.data.importTurn,
             composer: { ...entry, initialGoal: undefined, sessionCopyRequestId: requestId },
             ...(input ? { caret: { start: input.selectionStart, end: input.selectionEnd } } : {}) });
-          useWorkbench.getState().rememberReading({ sessions: { id: origin.data.importSessionId } });
-          useWorkbench.getState().setRoute('sessions');
+          useWorkbench.getState().enterSessionMode({ sessionId: origin.data.importSessionId });
         }}>查看原会话</button> : null}
       {!verification ? <button type="button" className="wb-toolbar-btn" data-canvas-remove-source={id} aria-label={`移除来源 ${id}`}
         onClick={() => { setInputChanged(true); setSourceNodeIds(current => current.filter(value => value !== id)); }}>移除</button> : null}</span>)}</div> : null}
