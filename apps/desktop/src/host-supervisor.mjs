@@ -36,6 +36,9 @@ export class DesktopHostSupervisor extends EventEmitter {
   #dataDir;
   #credentialVault;
   #readyTimeoutMs;
+  #spawnFn;
+  #existsSyncFn;
+  #env;
   #child = null;
   #nextRequestId = 1;
   #pendingRequests = new Map();
@@ -53,6 +56,9 @@ export class DesktopHostSupervisor extends EventEmitter {
     dataDir,
     credentialVault = null,
     readyTimeoutMs = DEFAULT_READY_TIMEOUT_MS,
+    spawnFn = spawn,
+    existsSyncFn = existsSync,
+    env = null,
   }) {
     super();
     this.#electronBin = electronBin;
@@ -64,6 +70,9 @@ export class DesktopHostSupervisor extends EventEmitter {
     this.#dataDir = dataDir;
     this.#credentialVault = credentialVault;
     this.#readyTimeoutMs = readyTimeoutMs;
+    this.#spawnFn = spawnFn;
+    this.#existsSyncFn = existsSyncFn;
+    this.#env = env;
   }
 
   get readyInfo() {
@@ -86,12 +95,12 @@ export class DesktopHostSupervisor extends EventEmitter {
     this.#readyInfo = null;
     this.#stderrTail = '';
 
-    if (!existsSync(this.#electronBin)) {
+    if (!this.#existsSyncFn(this.#electronBin)) {
       throw new Error(`Electron executable not found: ${this.#electronBin}`);
     }
 
     const childEnv = {
-      ...process.env,
+      ...(this.#env ?? process.env),
       ELECTRON_RUN_AS_NODE: '1',
       DSH_HOME: this.#dshHomeDir,
       PHYTORY_DSH_HOME: this.#dshHomeDir,
@@ -106,7 +115,7 @@ export class DesktopHostSupervisor extends EventEmitter {
     delete childEnv.MAGPIE_API_KEY;
     delete childEnv.MAGPIE_GATEWAY_KEY;
 
-    const child = spawn(
+    const child = this.#spawnFn(
       this.#electronBin,
       [
         '--expose-internals',
@@ -145,7 +154,6 @@ export class DesktopHostSupervisor extends EventEmitter {
           ),
         );
       }, this.#readyTimeoutMs);
-      timer.unref();
 
       const cleanupPending = (err) => {
         for (const [id, entry] of this.#pendingRequests.entries()) {
@@ -304,7 +312,6 @@ export class DesktopHostSupervisor extends EventEmitter {
         this.#pendingRequests.delete(requestId);
         rejectReq(new Error(`Host IPC timeout for ${payload.type}`));
       }, timeoutMs);
-      timer.unref();
       this.#pendingRequests.set(requestId, { resolve: resolveReq, reject: rejectReq, timer });
       try {
         child.send({ ...payload, requestId });
@@ -327,7 +334,7 @@ export class DesktopHostSupervisor extends EventEmitter {
     );
   }
 
-  async stop({ timeoutMs = DEFAULT_SHUTDOWN_TIMEOUT_MS } = {}) {
+  async stop({ timeoutMs = DEFAULT_SHUTDOWN_TIMEOUT_MS, killGraceMs = 1500 } = {}) {
     if (this.#stopping) return this.#stopping;
     const child = this.#child;
     if (!child || child.exitCode !== null) {
@@ -345,18 +352,34 @@ export class DesktopHostSupervisor extends EventEmitter {
       } catch {
         /* fallback below */
       }
-      const winner = await Promise.race([
-        exitPromise.then((info) => ({ exited: true, info })),
-        new Promise((r) => setTimeout(() => r({ exited: false }), timeoutMs)),
-      ]);
+      let shutdownTimer;
+      let winner;
+      try {
+        winner = await Promise.race([
+          exitPromise.then((info) => ({ exited: true, info })),
+          new Promise((r) => {
+            shutdownTimer = setTimeout(() => r({ exited: false }), timeoutMs);
+          }),
+        ]);
+      } finally {
+        clearTimeout(shutdownTimer);
+      }
       if (!winner.exited && child.exitCode === null) {
         try {
           child.kill('SIGTERM');
         } catch {}
-        const secondWait = await Promise.race([
-          exitPromise.then(() => true),
-          new Promise((r) => setTimeout(() => r(false), 1500)),
-        ]);
+        let termTimer;
+        let secondWait;
+        try {
+          secondWait = await Promise.race([
+            exitPromise.then(() => true),
+            new Promise((r) => {
+              termTimer = setTimeout(() => r(false), killGraceMs);
+            }),
+          ]);
+        } finally {
+          clearTimeout(termTimer);
+        }
         if (!secondWait && child.exitCode === null) {
           try {
             child.kill('SIGKILL');
@@ -378,25 +401,32 @@ export class DesktopHostSupervisor extends EventEmitter {
   }
 }
 
-export function locateDshNodeModules({ resourcesPath, homeDir = homedir(), isPackaged = false } = {}) {
+export function locateDshNodeModules({
+  resourcesPath,
+  homeDir = homedir(),
+  isPackaged = false,
+  env = process.env,
+  existsSyncFn = existsSync,
+  readdirSyncFn = readdirSync,
+} = {}) {
   if (isPackaged && resourcesPath) {
     const packaged = join(resolve(resourcesPath), 'dsh', 'node_modules');
-    if (existsSync(join(packaged, '@deepseek-ai', 'dsh', 'package.json'))) {
+    if (existsSyncFn(join(packaged, '@deepseek-ai', 'dsh', 'package.json'))) {
       return packaged;
     }
   }
-  if (typeof process.env.PHYTORY_DSH_NODE_MODULES === 'string' && process.env.PHYTORY_DSH_NODE_MODULES.trim()) {
-    const explicit = resolve(process.env.PHYTORY_DSH_NODE_MODULES.trim());
-    if (existsSync(join(explicit, '@deepseek-ai', 'dsh', 'package.json'))) {
+  if (typeof env?.PHYTORY_DSH_NODE_MODULES === 'string' && env.PHYTORY_DSH_NODE_MODULES.trim()) {
+    const explicit = resolve(env.PHYTORY_DSH_NODE_MODULES.trim());
+    if (existsSyncFn(join(explicit, '@deepseek-ai', 'dsh', 'package.json'))) {
       return explicit;
     }
   }
   if (homeDir) {
     const npxRoot = join(resolve(homeDir), '.npm', '_npx');
-    if (existsSync(npxRoot)) {
-      for (const hashDir of readdirSync(npxRoot)) {
+    if (existsSyncFn(npxRoot)) {
+      for (const hashDir of readdirSyncFn(npxRoot)) {
         const candidate = join(npxRoot, hashDir, 'node_modules');
-        if (existsSync(join(candidate, '@deepseek-ai', 'dsh', 'lib', 'profile-boot.js'))) {
+        if (existsSyncFn(join(candidate, '@deepseek-ai', 'dsh', 'lib', 'profile-boot.js'))) {
           return candidate;
         }
       }

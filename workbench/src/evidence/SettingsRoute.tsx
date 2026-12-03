@@ -60,7 +60,7 @@ import {
   clearConventionDraft,
   readConventionDraft,
   writeConventionDraft,
-} from '../lib/workspace-convention-draft.ts';
+} from '../lib/workspace-conventions.ts';
 import { EMPTY_ROLE_LIB, ROLE_TEMPLATES, effectiveRoles, parseRoleLib, removeCustomRole, setRoleHidden, upsertCustomRole, type RoleLib } from '../lib/roles.ts';
 import { buildReadOnlyLink } from '../lib/readonly-link.ts';
 import { Icon } from '../canvas/icons.tsx';

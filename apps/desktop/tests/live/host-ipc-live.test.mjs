@@ -1,18 +1,18 @@
 import assert from 'node:assert/strict';
-import { createCipheriv, randomBytes, scryptSync } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { CredentialVault } from '../src/credential-vault.mjs';
-import { DesktopHostSupervisor, locateDshNodeModules } from '../src/host-supervisor.mjs';
-import { authenticateHostSession } from '../src/protocol-proxy.mjs';
-import { generateDesktopRuntimeConfig } from '../src/runtime-overlay.mjs';
+import { CredentialVault } from '../../src/credential-vault.mjs';
+import { DesktopHostSupervisor, locateDshNodeModules } from '../../src/host-supervisor.mjs';
+import { authenticateHostSession } from '../../src/protocol-proxy.mjs';
+import { generateDesktopRuntimeConfig } from '../../src/runtime-overlay.mjs';
+import { makeAesCryptoAdapter } from '../test-helpers.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const APP_ROOT = resolve(__dirname, '..');
+const APP_ROOT = resolve(__dirname, '../..');
 const REPO_ROOT = resolve(APP_ROOT, '..', '..');
 
 function locateElectronBinary() {
@@ -26,22 +26,6 @@ function locateElectronBinary() {
   const linuxBin = join(APP_ROOT, 'node_modules/electron/dist/electron');
   if (existsSync(linuxBin)) return linuxBin;
   return null;
-}
-
-function makeTestCrypto() {
-  const key = scryptSync('live-ipc-test', 'phytory-salt', 32);
-  return {
-    isEncryptionAvailable: () => true,
-    encryptString: (plain) => {
-      const iv = randomBytes(12);
-      const cipher = createCipheriv('aes-256-gcm', key, iv);
-      const enc = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
-      return Buffer.concat([iv, cipher.getAuthTag(), enc]);
-    },
-    decryptString: () => {
-      throw new Error('unused');
-    },
-  };
 }
 
 const electronBin = locateElectronBinary();
@@ -65,7 +49,7 @@ test(
 
       const vault = new CredentialVault({
         filePath: join(tempRoot, 'secrets.enc'),
-        cryptoAdapter: makeTestCrypto(),
+        cryptoAdapter: makeAesCryptoAdapter({ passphrase: 'live-ipc-test' }),
       });
       await vault.set('DEEPSEEK_API_KEY', 'sk-live-ipc-verified');
 

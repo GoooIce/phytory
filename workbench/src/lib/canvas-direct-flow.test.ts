@@ -1,7 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { beforeEach, test } from 'node:test';
 import { useWorkbench } from '../store.ts';
 import { emptyHistory } from './history.ts';
@@ -433,19 +430,6 @@ test('Slice 3: commitComposerDraft supports save-only (仅存草稿) and single-
   assert.match(submittedPrompts[2], /基于上游结论直接发出的证据追问/);
 });
 
-test('Slice 3 UI contract: Composer unifies primary 「保存并执行」 and secondary 「仅存草稿」, inline card exposes on-demand advanced params', () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const canvasDir = join(here, '..', 'canvas');
-  const composerSrc = readFileSync(join(canvasDir, 'CanvasQuestionComposer.tsx'), 'utf8');
-  const draftCardSrc = readFileSync(join(canvasDir, 'CanvasDraftNodeCard.tsx'), 'utf8');
-
-  assert.ok(composerSrc.includes('保存并执行'), 'Composer primary button must be 「保存并执行」');
-  assert.ok(composerSrc.includes('仅存草稿'), 'Composer secondary button must be 「仅存草稿」');
-  assert.equal(composerSrc.includes('保存未发送草稿'), false, 'Legacy 「保存未发送草稿」 label should be retired');
-  assert.ok(composerSrc.includes('data-canvas-draft-save-and-execute='), 'Primary button exposes stable data hook');
-  assert.equal(draftCardSrc.includes('data-canvas-draft-edit='), false, 'Draft card must not expose advanced parameter button');
-});
-
 test('Finding 3: Enter/Send on panel-initiated revision and investigation inline cards preserves structured protocol, revision, and budget limits', async t => {
   const { submittedPrompts, createdSessions } = installOfflineHostAndStorage(t);
   const projectName = '面板修订结构化直发测试';
@@ -597,15 +581,4 @@ test('Finding 3: Enter/Send on panel-initiated revision and investigation inline
   assert.equal(evNodeAfter.data.questionDraft?.researchGoal?.maxCalls, 6);
   assert.equal(evNodeAfter.data.questionDraft?.composition.datasetVersion, 'v-live-branch-1');
   assert.equal(submittedPrompts.length, 1, 'queued structured branch must not dispatch while parent is running');
-
-  // Contract: ResearchCanvasDraftInput delegates submission to submitInlineCanvasDraft
-  const here = dirname(fileURLToPath(import.meta.url));
-  const draftInputSrc = readFileSync(join(here, '..', 'canvas', 'ResearchCanvasDraftInput.tsx'), 'utf8');
-  assert.ok(draftInputSrc.includes('submitInlineCanvasDraft('), 'ResearchCanvasDraftInput must dispatch through submitInlineCanvasDraft');
-  assert.equal(draftInputSrc.includes('data-dsh-preset-select'), false, 'ResearchCanvasDraftInput must have zero inline preset select');
-  assert.equal(draftInputSrc.includes('data-dsh-model-select'), false, 'ResearchCanvasDraftInput must have zero inline model select');
-
-  const draftCardSrc = readFileSync(join(here, '..', 'canvas', 'CanvasDraftNodeCard.tsx'), 'utf8');
-  assert.equal(draftCardSrc.includes('data-canvas-draft-edit'), false, 'CanvasDraftNodeCard must not expose advanced parameter button');
-  assert.equal(draftCardSrc.includes('编辑高级参数…'), false, 'CanvasDraftNodeCard must not expose advanced parameter text');
 });

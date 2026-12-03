@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { createServer } from 'node:http';
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,33 +8,20 @@ import test from 'node:test';
 import { CredentialVault } from '../../apps/desktop/src/credential-vault.mjs';
 import { initPhytoryWorkspace } from './phytory-store.mjs';
 import { createPhytoryWizardHandler } from './phytory-wizard.mjs';
+import {
+  buildCleanGitEnv,
+  createInMemoryHost,
+  createWorkspaceCtx,
+  initCleanGitRepo,
+  makeTestCrypto,
+} from './test-host.mjs';
 
 function makeAesCryptoAdapter() {
-  const key = scryptSync('wizard-test-passphrase', 'phytory-wizard-salt', 32);
-  return {
-    isEncryptionAvailable: () => true,
-    encryptString: (plain) => {
-      const iv = randomBytes(12);
-      const cipher = createCipheriv('aes-256-gcm', key, iv);
-      const encrypted = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
-      const tag = cipher.getAuthTag();
-      return Buffer.concat([iv, tag, encrypted]);
-    },
-    decryptString: (buf) => {
-      const iv = buf.subarray(0, 12);
-      const tag = buf.subarray(12, 28);
-      const data = buf.subarray(28);
-      const decipher = createDecipheriv('aes-256-gcm', key, iv);
-      decipher.setAuthTag(tag);
-      return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
-    },
-  };
+  return makeTestCrypto('wizard-test-passphrase', 'phytory-wizard-salt');
 }
 
 function initGitWorkspace(dir) {
-  execFileSync('git', ['init'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.name', 'Phytory Wizard Test'], { cwd: dir, stdio: 'ignore' });
+  initCleanGitRepo(dir, { branch: null });
 }
 
 async function collectAllFilesText(dirPath, out = []) {
@@ -55,19 +40,10 @@ async function collectAllFilesText(dirPath, out = []) {
 
 async function startWizardServer(wsDir, { vault, ghExec, sessionLog = [] } = {}) {
   const workspaceId = 'ws-wiz-test';
-  const ctx = {
-    get(name) {
-      if (name === 'workspaceRegistry') {
-        return {
-          get: (id) => (id === workspaceId ? { id: workspaceId, path: wsDir, title: 'Wizard Test WS' } : undefined),
-        };
-      }
-      if (name === 'credentials' && vault) {
-        return vault;
-      }
-      return undefined;
-    },
-  };
+  const ctx = createWorkspaceCtx(
+    [workspaceId, wsDir, 'Wizard Test WS'],
+    vault ? { credentials: vault } : {},
+  );
 
   const { handler, buildWizardTool } = createPhytoryWizardHandler(ctx, {
     mountPrefix: '/thoughtdag',
@@ -78,34 +54,22 @@ async function startWizardServer(wsDir, { vault, ghExec, sessionLog = [] } = {})
     },
   });
 
-  const server = createServer((req, res) => {
-    void handler(req, res);
-  });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address();
-  const baseUrl = `http://127.0.0.1:${port}/thoughtdag/api/phytory/wizards`;
+  const host = createInMemoryHost(handler, { prefix: '/thoughtdag/api/phytory/wizards' });
 
   const request = async (path, options = {}) => {
-    const res = await fetch(`${baseUrl}${path}`, {
-      ...options,
-      headers: {
-        origin: `http://127.0.0.1:${port}`,
-        ...(options.body ? { 'content-type': 'application/json' } : {}),
-        ...(options.headers ?? {}),
-      },
+    const res = await host.request(path || '/', {
+      method: options.method ?? 'GET',
+      body: options.body,
+      headers: options.headers,
     });
-    const text = await res.text();
-    return { status: res.status, text, json: JSON.parse(text) };
+    return { status: res.status, text: res.text, json: res.json };
   };
 
   return {
     workspaceId,
     request,
     buildWizardTool,
-    async close() {
-      server.closeAllConnections?.();
-      await new Promise((resolve) => server.close(resolve));
-    },
+    close: () => host.close(),
   };
 }
 
@@ -114,8 +78,9 @@ test('wizard enforces .env .gitignore hard gate, host-only direct writes, zero p
   const vaultDir = await mkdtemp(join(tmpdir(), 'phytory-wiz-vault-'));
   initGitWorkspace(wsDir);
   await writeFile(join(wsDir, 'README.md'), '# git repo\n', 'utf8');
-  execFileSync('git', ['add', 'README.md'], { cwd: wsDir, stdio: 'ignore' });
-  execFileSync('git', ['commit', '-m', 'init'], { cwd: wsDir, stdio: 'ignore' });
+  const gitEnv = buildCleanGitEnv();
+  execFileSync('git', ['add', 'README.md'], { cwd: wsDir, stdio: 'ignore', env: gitEnv });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: wsDir, stdio: 'ignore', env: gitEnv });
   await initPhytoryWorkspace(wsDir);
 
   const vault = new CredentialVault({

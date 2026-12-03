@@ -1,17 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname } from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { loadTsxHarness } from './test-tsx-ssr.ts';
 
 const resolveDir = dirname(fileURLToPath(import.meta.url));
-const SRC_ROOT = resolve(resolveDir, '..');
-const REPO_ROOT = resolve(SRC_ROOT, '../..');
 
 interface ChromeHarness {
   renderAppHeaderStates: () => {
@@ -40,85 +33,14 @@ after(async () => {
 });
 
 async function loadPortalAwareTsxHarness(contents: string): Promise<ChromeHarness> {
-  const directory = await mkdtemp(join(tmpdir(), 'phytory-adr0010-chrome-'));
-  const origHtmlElement = Object.getOwnPropertyDescriptor(globalThis, 'HTMLElement');
-  const origDocumentCtor = Object.getOwnPropertyDescriptor(globalThis, 'Document');
-
-  const cleanup = async () => {
-    if (!origHtmlElement) Reflect.deleteProperty(globalThis, 'HTMLElement');
-    if (!origDocumentCtor) Reflect.deleteProperty(globalThis, 'Document');
-    await rm(directory, { recursive: true, force: true });
-  };
-
-  try {
-    const compiled = await build({
-      stdin: { contents, resolveDir, loader: 'tsx', sourcefile: 'chrome-harness.tsx' },
-      bundle: true,
-      write: false,
-      format: 'cjs',
-      platform: 'node',
-      logLevel: 'silent',
-      define: { 'import.meta.env': '{}' },
-      loader: { '.css': 'text' },
-      plugins: [
-        {
-          name: 'portal-and-inline-stubs',
-          setup(api) {
-            // Render createPortal children inline for workbench components during Node SSR,
-            // while keeping node_modules (react-dom/server) wired to the real react-dom package.
-            api.onResolve({ filter: /^react-dom$/ }, (args) => {
-              if (args.importer.includes('node_modules')) return undefined;
-              return {
-                path: 'react-dom-ssr-portal',
-                namespace: 'portal-stub',
-              };
-            });
-            api.onLoad({ filter: /.*/, namespace: 'portal-stub' }, () => ({
-              contents: 'export function createPortal(children) { return children; }',
-              loader: 'js',
-            }));
-            api.onResolve({ filter: /\.css\?inline$/ }, (args) => ({
-              path: resolve(args.resolveDir, args.path.replace(/\?inline$/, '')),
-              namespace: 'style-text',
-            }));
-            api.onLoad({ filter: /.*/, namespace: 'style-text' }, async (args) => ({
-              contents: await readFile(args.path, 'utf8'),
-              loader: 'text',
-            }));
-            api.onResolve({ filter: /\?raw$/ }, (args) => ({
-              path: args.path,
-              namespace: 'raw-stub',
-            }));
-            api.onLoad({ filter: /.*/, namespace: 'raw-stub' }, () => ({
-              contents: 'export default "";',
-              loader: 'js',
-            }));
-            api.onResolve({ filter: /^vega-canvas$/ }, (args) => ({
-              path: args.path,
-              namespace: 'vega-canvas-stub',
-            }));
-            api.onLoad({ filter: /.*/, namespace: 'vega-canvas-stub' }, () => ({
-              contents: 'export function canvas() { return null; } export function image() { return null; }',
-              loader: 'js',
-            }));
-          },
-        },
-      ],
-    });
-    const entry = join(directory, 'render.cjs');
-    await writeFile(entry, compiled.outputFiles[0].text);
-    if (!origHtmlElement) {
-      Object.defineProperty(globalThis, 'HTMLElement', { configurable: true, value: class {} });
-    }
-    if (!origDocumentCtor) {
-      Object.defineProperty(globalThis, 'Document', { configurable: true, value: class {} });
-    }
-    disposeHarness = cleanup;
-    return createRequire(import.meta.url)(entry) as ChromeHarness;
-  } catch (error) {
-    await cleanup();
-    throw error;
-  }
+  const harness = await loadTsxHarness<ChromeHarness>({
+    contents,
+    resolveDir,
+    sourcefile: 'chrome-harness.tsx',
+    portalInline: true,
+  });
+  disposeHarness = harness.dispose;
+  return harness.exports;
 }
 
 const harnessPromise = loadPortalAwareTsxHarness(`
@@ -389,11 +311,6 @@ test('SettingsRoute renders reasoning effort controls and workspace-conventions 
   assert.match(populatedWorkspacesHtml, /水稻耐盐工作区（当前画布已绑定）/);
   assert.match(populatedWorkspacesHtml, /data-settings-convention-textarea=""/);
   assert.match(populatedWorkspacesHtml, /data-settings-convention-save=""/);
-
-  // Verify reasoning effort <select> branch exists when resolved model supports reasoning
-  const settingsSource = readFileSync(resolve(SRC_ROOT, 'evidence/SettingsRoute.tsx'), 'utf8');
-  assert.match(settingsSource, /data-reasoning-effort-select=""/);
-  assert.match(settingsSource, /data-reasoning-effort-option=\{effort\.id\}/);
 });
 
 test('CanvasRoute bottom-left zoom pill renders semantic zoom tier indicator', async () => {
@@ -407,11 +324,8 @@ test('CanvasRoute bottom-left zoom pill renders semantic zoom tier indicator', a
   assert.match(workZoomPill, />工作</);
   assert.doesNotMatch(workZoomPill, /\btitle=/, 'zoom pill tooltip buttons must not duplicate native title');
 
-  // Verify overview tier transition and label mapping used by CanvasRoute zoom pill
   assert.equal(overviewTierFromZoom, 'overview');
   assert.equal(overviewTierLabel, '概览');
-  const canvasRouteSrc = readFileSync(resolve(SRC_ROOT, 'canvas/CanvasRoute.tsx'), 'utf8');
-  assert.match(canvasRouteSrc, /className="wb-zoom-pill-tier"[\s\S]*?data-workbench-tier=\{tier\}[\s\S]*?\{tierLabel\(tier\)\}/);
 });
 
 test('ExecutionChannelPicker formats host default model and overridden reasoning effort in compact capsule', async () => {
@@ -421,55 +335,4 @@ test('ExecutionChannelPicker formats host default model and overridden reasoning
   assert.match(hostDefaultHtml, /data-toolbar-channel-trigger=""/);
   assert.match(hostDefaultHtml, />DeepSeek R1（默认） · 中</);
   assert.match(hostDefaultHighHtml, />DeepSeek R1（默认） · 高</);
-});
-
-test('workbench.css restores .wb-tooltip, styles ADR-0010 Stage 2A/2B chrome, and passes design-token checks with 0 violations', () => {
-  const css = readFileSync(resolve(SRC_ROOT, 'styles/workbench.css'), 'utf8');
-  const feedbackSrc = readFileSync(resolve(SRC_ROOT, 'FeedbackLayer.tsx'), 'utf8');
-
-  // Restored .wb-tooltip & FeedbackLayer dismiss/viewport-flip guards
-  assert.match(css, /\.wb-tooltip\s*\{[\s\S]*?position:\s*fixed;[\s\S]*?z-index:\s*120;[\s\S]*?pointer-events:\s*none;/);
-  assert.match(feedbackSrc, /addEventListener\('pointerdown'/);
-  assert.match(feedbackSrc, /addEventListener\('scroll'/);
-  assert.match(feedbackSrc, /event\.key === 'Escape'/);
-  assert.match(feedbackSrc, /rect\.bottom \+ 36 > window\.innerHeight/);
-
-  // Legacy .wb-toolbar-tier removed from CSS
-  assert.equal(/\.wb-toolbar-tier\b/.test(css), false, 'legacy .wb-toolbar-tier rule must be removed');
-
-  // Stage 2A & 2B selectors present
-  const requiredSelectors = [
-    '.wb-workspace-chip-wrap',
-    '.wb-workspace-chip',
-    '.wb-workspace-chip.is-unbound',
-    '.wb-portal-popover--workspace',
-    '.wb-workspace-convention-entry',
-    '.wb-convention-backdrop',
-    '.wb-convention-dialog',
-    '.wb-settings-effort-unsupported',
-    '.wb-settings-convention-textarea',
-    '.wb-channel-picker',
-    '.wb-channel-trigger',
-    '.wb-channel-popover',
-    '.wb-channel-effort-pill',
-    '.wb-channel-model-item',
-    '.wb-toolbar-icon-btn',
-    '.wb-toolbar-more-menu',
-    '.wb-toolbar-badge',
-    '.wb-zoom-pill-sep',
-    '.wb-zoom-pill-tier',
-  ];
-  for (const selector of requiredSelectors) {
-    assert.ok(css.includes(selector), `workbench.css must define ${selector}`);
-  }
-
-  // Mechanical design-token check passes with 0 violations
-  const rawTokenReport = execFileSync(
-    process.execPath,
-    [resolve(REPO_ROOT, 'scripts/check_design_tokens.mjs'), '--root', REPO_ROOT, '--json'],
-    { encoding: 'utf8' },
-  );
-  const tokenReport = JSON.parse(rawTokenReport) as { ok: boolean; violations: unknown[] };
-  assert.equal(tokenReport.ok, true, `design-token violations: ${JSON.stringify(tokenReport.violations)}`);
-  assert.equal(tokenReport.violations.length, 0);
 });

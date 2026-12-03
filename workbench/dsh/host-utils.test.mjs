@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { Readable } from 'node:stream'
 import test from 'node:test'
 import {
+  HostRouteError,
   buildSystemOpenCommand,
   openWithSystemDefault,
+  readJsonBody,
+  resolveWorkspace,
+  validateWorkspaceId,
 } from './host-utils.mjs'
 
 test('buildSystemOpenCommand never invokes cmd on win32 for URLs with shell metacharacters', () => {
@@ -76,4 +81,79 @@ test('openWithSystemDefault spawns direct non-shell executable on win32 and reje
     if (prevDisable === undefined) delete process.env.PHYTORY_DISABLE_SYSTEM_OPEN
     else process.env.PHYTORY_DISABLE_SYSTEM_OPEN = prevDisable
   }
+})
+
+function fakeReq(chunks, headers = {}) {
+  const req = Readable.from(chunks)
+  req.headers = headers
+  return req
+}
+
+test('readJsonBody parses valid objects, handles empty bodies, enforces size/schema/allowedFields', async () => {
+  assert.deepEqual(await readJsonBody(fakeReq(['{"a":1}'])), { a: 1 })
+  assert.deepEqual(await readJsonBody(fakeReq(['   '])), {})
+
+  await assert.rejects(
+    readJsonBody(fakeReq(['']), { allowEmpty: false, messages: { invalidJson: 'invalid JSON' } }),
+    err => err instanceof HostRouteError && err.status === 400 && err.message === 'invalid JSON',
+  )
+  await assert.rejects(
+    readJsonBody(fakeReq(['{bad'])),
+    err => err instanceof HostRouteError && err.status === 400,
+  )
+  await assert.rejects(
+    readJsonBody(fakeReq(['[1,2]'])),
+    err => err instanceof HostRouteError && err.status === 400,
+  )
+  await assert.rejects(
+    readJsonBody(fakeReq(['{"a":"123456"}']), 8),
+    err => err instanceof HostRouteError && err.status === 413,
+  )
+  await assert.rejects(
+    readJsonBody(fakeReq(['{"a":1}'], { 'content-length': '9999' }), 16),
+    err => err instanceof HostRouteError && err.status === 413,
+  )
+  await assert.rejects(
+    readJsonBody(fakeReq(['{"a":1,"b":2}']), { allowedFields: ['a'] }),
+    err => err instanceof HostRouteError && err.status === 400 && err.message === 'unknown field',
+  )
+  assert.deepEqual(await readJsonBody(fakeReq(['{"a":1}']), { allowedFields: ['a'] }), { a: 1 })
+})
+
+test('validateWorkspaceId trims valid IDs and rejects empty or traversal characters', () => {
+  assert.equal(validateWorkspaceId(' ws-demo '), 'ws-demo')
+  for (const bad of ['', '   ', null, 123, 'a/b', 'a\\b', 'a\0b']) {
+    assert.throws(
+      () => validateWorkspaceId(bad),
+      err => err instanceof HostRouteError && err.status === 400,
+    )
+  }
+  assert.throws(
+    () => validateWorkspaceId('', { message: 'invalid workspaceId' }),
+    err => err instanceof HostRouteError && err.status === 400 && err.message === 'invalid workspaceId',
+  )
+})
+
+test('resolveWorkspace resolves from ctx.get or ctx.workspaceRegistry and fails with 503/404', () => {
+  const ws = { id: 'ws-1', path: '/tmp/ws-1' }
+  const map = new Map([['ws-1', ws], ['ws-empty', { id: 'ws-empty', path: '   ' }]])
+  assert.equal(resolveWorkspace({ get: k => (k === 'workspaceRegistry' ? map : undefined) }, 'ws-1'), ws)
+  assert.equal(resolveWorkspace({ workspaceRegistry: map }, 'ws-1'), ws)
+
+  assert.throws(
+    () => resolveWorkspace({}, 'ws-1'),
+    err => err instanceof HostRouteError && err.status === 503 && err.message === '工作区注册表不可用',
+  )
+  assert.throws(
+    () => resolveWorkspace({}, 'ws-1', { registryUnavailableMessage: 'workspace registry unavailable' }),
+    err => err instanceof HostRouteError && err.status === 503 && err.message === 'workspace registry unavailable',
+  )
+  assert.throws(
+    () => resolveWorkspace({ workspaceRegistry: map }, 'missing'),
+    err => err instanceof HostRouteError && err.status === 404 && err.message === '未找到本地工作区：missing',
+  )
+  assert.throws(
+    () => resolveWorkspace({ workspaceRegistry: map }, 'ws-empty', { notFoundMessage: 'workspace not found' }),
+    err => err instanceof HostRouteError && err.status === 404 && err.message === 'workspace not found',
+  )
 })

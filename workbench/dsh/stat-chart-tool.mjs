@@ -41,6 +41,7 @@ export function buildStatChartTool(options = {}) {
   const pythonBin = resolvePythonBin(options)
   const pythonArgs = Array.isArray(options.pythonArgs) ? [...options.pythonArgs] : ['-E', '-s']
   const cwd = options.cwd ?? REPO_ROOT
+  const execFileFn = typeof options.execFileFn === 'function' ? options.execFileFn : execFileAsync
 
   return {
     name: 'run_statistical_chart',
@@ -95,7 +96,7 @@ export function buildStatChartTool(options = {}) {
       const taskId = `stat-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
       registry.begin({ id: taskId, kind: 'python_tool', label: `stat_charts:${args.chart_family}` })
       try {
-        const { stdout } = await execFileAsync(pythonBin, cliArgs, {
+        const { stdout } = await execFileFn(pythonBin, cliArgs, {
           cwd,
           shell: false,
           timeout: 60_000,

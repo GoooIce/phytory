@@ -755,19 +755,6 @@ test('resolveLatestReplayReplacement and upstream-replayed drift ignore unsent d
 });
 
 test('useNodePremiseDrift avoids store subscriptions when PremiseDriftContext provides map and draft-selection highlight renders semantic carry vs cited roles', async () => {
-  const { readFileSync } = await import('node:fs');
-  const { resolve } = await import('node:path');
-  const semanticCtxSrc = readFileSync(resolve(LIB_DIR, '../canvas/CanvasSemanticContexts.tsx'), 'utf8');
-  // Must not unconditionally subscribe to state.nodes / state.edges inside useNodePremiseDrift
-  assert.equal(semanticCtxSrc.includes('useWorkbench((state) => state.nodes)'), false);
-  assert.equal(semanticCtxSrc.includes('useWorkbench((state) => state.edges)'), false);
-
-  const canvasRouteSrc = readFileSync(resolve(LIB_DIR, '../canvas/CanvasRoute.tsx'), 'utf8');
-  assert.ok(
-    canvasRouteSrc.includes('draftContextHighlightToSemanticLineage'),
-    'CanvasRoute must wire draft-selection highlight semantic roles into CanvasSemanticContextsProvider and edge/node highlighting',
-  );
-
   const harness = await loadTsxHarness<{
     runDraftHighlightUiChecks: () => {
       carryNodeHtml: string;

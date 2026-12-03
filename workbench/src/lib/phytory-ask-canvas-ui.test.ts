@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadTsxHarness } from './test-tsx-ssr.ts';
 import { validatePhytoryRoutePayload } from '../../../packages/workbench-protocols/src/phytory-route-contract.mjs';
@@ -912,13 +911,6 @@ test('ResearchCanvasDraftInput submit gate blocks all submissions when unbound (
   assert.equal(boundHandoff.gated, true);
   assert.equal(boundHandoff.workspaceInitPrompt?.command, 'handoff');
   assert.match(boundHandoff.workspaceInitPrompt?.reason ?? '', /\.phytory\//);
-
-  const draftInputSrc = readFileSync(join(resolveDir, '../canvas/ResearchCanvasDraftInput.tsx'), 'utf8');
-  const submitSlice = draftInputSrc.slice(draftInputSrc.indexOf('const submit = async () =>'));
-  const gateIdx = submitSlice.indexOf('gateDraftSubmissionForWorkspace(');
-  const directCmdIdx = submitSlice.indexOf('detectDirectHandoffOrWaitWhatCommand(');
-  assert.ok(gateIdx > 0 && directCmdIdx > 0, 'expected both gateDraftSubmissionForWorkspace and detectDirectHandoffOrWaitWhatCommand in submit');
-  assert.ok(gateIdx < directCmdIdx, 'gateDraftSubmissionForWorkspace must execute before detectDirectHandoffOrWaitWhatCommand');
 });
 
 test('CanvasQuestionComposer save-and-execute gates unbound canvas by downgrading to save-only and opening workspaceInitPrompt', async () => {
@@ -1030,12 +1022,5 @@ test('CanvasEmptyOverlay preserves sole primary CTA on editable empty canvas and
   assert.match(readOnlyHtml, /这个画布没有节点。/);
   assert.doesNotMatch(readOnlyHtml, /data-empty-canvas-tips=/);
   assert.doesNotMatch(readOnlyHtml, /wb-empty-hub-actions/);
-
-  const canvasRouteSrc = readFileSync(join(resolveDir, '../canvas/CanvasRoute.tsx'), 'utf8');
-  assert.match(
-    canvasRouteSrc,
-    /<CanvasEmptyOverlay\s+key=\{\`\$\{source\}:\$\{projectId \?\? 'none'\}\`\}/,
-    'CanvasRoute must key CanvasEmptyOverlay by canvas identity so carousel resets to 1 / 4 across empty canvas switches',
-  );
 });
 

@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,35 +6,14 @@ import test from 'node:test';
 import { DESKTOP_PRELOAD_CHANNELS } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import { CredentialVault } from '../src/credential-vault.mjs';
 import { registerWizardSecretIpcHandlers } from '../src/wizard-secret-ipc.mjs';
-
-function makeAesCryptoAdapter() {
-  const key = scryptSync('desktop-wizard-test', 'phytory-salt', 32);
-  return {
-    isEncryptionAvailable: () => true,
-    encryptString: (plain) => {
-      const iv = randomBytes(12);
-      const cipher = createCipheriv('aes-256-gcm', key, iv);
-      const encrypted = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
-      const tag = cipher.getAuthTag();
-      return Buffer.concat([iv, tag, encrypted]);
-    },
-    decryptString: (buf) => {
-      const iv = buf.subarray(0, 12);
-      const tag = buf.subarray(12, 28);
-      const data = buf.subarray(28);
-      const decipher = createDecipheriv('aes-256-gcm', key, iv);
-      decipher.setAuthTag(tag);
-      return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
-    },
-  };
-}
+import { makeAesCryptoAdapter } from './test-helpers.mjs';
 
 test('desktop wizard IPC writes secrets directly to CredentialVault, returns redacted receipts, probes keys live, and gates external URLs', async () => {
   const root = await mkdtemp(join(tmpdir(), 'phytory-desktop-wiz-'));
   try {
     const vault = new CredentialVault({
       filePath: join(root, 'secrets.enc'),
-      cryptoAdapter: makeAesCryptoAdapter(),
+      cryptoAdapter: makeAesCryptoAdapter({ passphrase: 'desktop-wizard-test' }),
     });
     const handlers = new Map();
     const openedUrls = [];

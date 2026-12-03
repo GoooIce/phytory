@@ -7,6 +7,15 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { getSharedActiveTasksRegistry, buildSanitizedPythonEnv } from './active-tasks-registry.mjs';
+import {
+  HostRouteError,
+  failHostRoute as fail,
+  readJsonBody as readHostJsonBody,
+  resolveWorkspace as resolveHostWorkspace,
+  sendJson as send,
+  trustedHostSet,
+  validateWorkspaceId as validateHostWorkspaceId,
+} from './host-utils.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -21,27 +30,6 @@ const ALLOWED_FIELDS = ['workspaceId', 'path'];
 
 const projectRoot = fileURLToPath(new URL('../../', import.meta.url));
 const probeScriptPath = fileURLToPath(new URL('./db-probe.py', import.meta.url));
-
-class ProbeRouteError extends Error {
-  constructor(status, message, headers = {}) {
-    super(message);
-    this.status = status;
-    this.headers = headers;
-  }
-}
-
-function fail(status, message, headers = {}) {
-  throw new ProbeRouteError(status, message, headers);
-}
-
-function send(res, status, value, extraHeaders = {}) {
-  res.writeHead(status, {
-    'content-type': 'application/json; charset=utf-8',
-    'cache-control': 'no-store',
-    ...extraHeaders,
-  });
-  res.end(JSON.stringify(value));
-}
 
 function fence(req, trusted) {
   if (typeof req.headers?.host !== 'string' || !req.headers.host) {
@@ -92,28 +80,18 @@ function fence(req, trusted) {
   }
 }
 
-async function readJsonBody(req) {
-  let size = 0;
-  const chunks = [];
-  for await (const chunk of req) {
-    const bytes = Buffer.from(chunk);
-    size += bytes.length;
-    if (size > MAX_BODY) fail(413, 'request body too large');
-    chunks.push(bytes);
-  }
-  let body;
-  try {
-    body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  } catch {
-    fail(400, 'invalid JSON');
-  }
-  if (!body || typeof body !== 'object' || Array.isArray(body)) {
-    fail(400, 'JSON object required');
-  }
-  if (Object.keys(body).some(key => !ALLOWED_FIELDS.includes(key))) {
-    fail(400, 'unknown field');
-  }
-  return body;
+function readJsonBody(req) {
+  return readHostJsonBody(req, {
+    maxBytes: MAX_BODY,
+    allowEmpty: false,
+    allowedFields: ALLOWED_FIELDS,
+    messages: {
+      tooLarge: 'request body too large',
+      invalidJson: 'invalid JSON',
+      objectRequired: 'JSON object required',
+      unknownField: 'unknown field',
+    },
+  });
 }
 
 function readQueryInput(req) {
@@ -138,10 +116,7 @@ function readQueryInput(req) {
 }
 
 function validateWorkspaceId(value) {
-  if (typeof value !== 'string' || !value.trim() || /[\0/\\]/.test(value)) {
-    fail(400, 'invalid workspaceId');
-  }
-  return value.trim();
+  return validateHostWorkspaceId(value, { message: 'invalid workspaceId' });
 }
 
 function engineForExtension(filename) {
@@ -344,7 +319,7 @@ async function probeSqliteFile(targetReal) {
       db = new DatabaseSync(immutableUrl, { readOnly: true });
       return readSqliteSchema(db, warnings);
     } catch (error) {
-      if (error instanceof ProbeRouteError) throw error;
+      if (error instanceof HostRouteError) throw error;
       fail(422, error instanceof Error ? `SQLite 只读探测失败：${error.message}` : 'SQLite 文件损坏或不可读');
     } finally {
       if (db) {
@@ -365,7 +340,7 @@ async function probeSqliteFile(targetReal) {
       db = new DatabaseSync(snapDbPath, { readOnly: true });
       return readSqliteSchema(db, warnings);
     } catch (error) {
-      if (error instanceof ProbeRouteError) throw error;
+      if (error instanceof HostRouteError) throw error;
       if (isSqliteReadonlyError(error)) {
         warnings.push('检测到未合并 WAL 且无法生成只读副本，仅读取主库快照');
         let fallbackDb;
@@ -373,7 +348,7 @@ async function probeSqliteFile(targetReal) {
           fallbackDb = new DatabaseSync(immutableUrl, { readOnly: true });
           return readSqliteSchema(fallbackDb, warnings);
         } catch (fallbackError) {
-          if (fallbackError instanceof ProbeRouteError) throw fallbackError;
+          if (fallbackError instanceof HostRouteError) throw fallbackError;
           fail(422, fallbackError instanceof Error ? `SQLite 只读探测失败：${fallbackError.message}` : 'SQLite 文件损坏或不可读');
         } finally {
           if (fallbackDb) {
@@ -400,7 +375,7 @@ async function probeSqliteFile(targetReal) {
     fallbackDb = new DatabaseSync(immutableUrl, { readOnly: true });
     return readSqliteSchema(fallbackDb, warnings);
   } catch (fallbackError) {
-    if (fallbackError instanceof ProbeRouteError) throw fallbackError;
+    if (fallbackError instanceof HostRouteError) throw fallbackError;
     fail(422, fallbackError instanceof Error ? `SQLite 只读探测失败：${fallbackError.message}` : 'SQLite 文件损坏或不可读');
   } finally {
     if (fallbackDb) {
@@ -410,18 +385,19 @@ async function probeSqliteFile(targetReal) {
 }
 
 async function probePythonEngine(engine, targetReal, config = {}) {
+  const execFileFn = typeof config.execFileFn === 'function' ? config.execFileFn : execFileAsync;
   const pythonBin = config.python ?? join(projectRoot, '.venv', 'bin', 'python');
   const pythonFlags = Array.isArray(config.pythonArgs) && config.pythonArgs.length > 0
     ? config.pythonArgs
     : ['-E', '-s'];
-  if (!existsSync(pythonBin)) {
+  if (typeof config.execFileFn !== 'function' && !existsSync(pythonBin)) {
     fail(503, 'python probe runtime unavailable');
   }
   const registry = getSharedActiveTasksRegistry();
   const taskId = `dbprobe-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
   registry.begin({ id: taskId, kind: 'python_tool', label: `db-probe:${engine}` });
   try {
-    const { stdout } = await execFileAsync(
+    const { stdout } = await execFileFn(
       pythonBin,
       [
         ...pythonFlags,
@@ -456,7 +432,7 @@ async function probePythonEngine(engine, targetReal, config = {}) {
     };
   } catch (error) {
     registry.finish(taskId, 'failed');
-    if (error instanceof ProbeRouteError) throw error;
+    if (error instanceof HostRouteError) throw error;
     if (error?.code === 'ENOENT') {
       fail(503, 'python probe runtime unavailable');
     }
@@ -480,12 +456,7 @@ async function probePythonEngine(engine, targetReal, config = {}) {
 }
 
 export function createDbProbeHandler(ctx, config = {}) {
-  const trusted = new Set([
-    'localhost',
-    '127.0.0.1',
-    '[::1]',
-    ...(config.trustedHosts ?? []).map(item => String(item).toLowerCase()),
-  ]);
+  const trusted = trustedHostSet(config.trustedHosts);
 
   return async function handleDbProbe(req, res) {
     try {
@@ -494,20 +465,10 @@ export function createDbProbeHandler(ctx, config = {}) {
       const workspaceId = validateWorkspaceId(rawInput.workspaceId);
       const { segments, engine } = validateRelativeDbPath(rawInput.path);
 
-      const registry = ctx?.get?.('workspaceRegistry') ?? (() => {
-        try {
-          return ctx?.workspaceRegistry;
-        } catch {
-          return undefined;
-        }
-      })();
-      if (!registry || typeof registry.get !== 'function') {
-        fail(503, 'workspace registry unavailable');
-      }
-      const workspace = registry.get(workspaceId);
-      if (!workspace || typeof workspace.path !== 'string' || !workspace.path) {
-        fail(404, 'workspace not found');
-      }
+      const workspace = resolveHostWorkspace(ctx, workspaceId, {
+        registryUnavailableMessage: 'workspace registry unavailable',
+        notFoundMessage: 'workspace not found',
+      });
 
       const targetReal = await resolveSafeWorkspaceFile(workspace.path, segments);
       const result = engine === 'sqlite'
@@ -516,7 +477,7 @@ export function createDbProbeHandler(ctx, config = {}) {
 
       return send(res, 200, result);
     } catch (error) {
-      if (error instanceof ProbeRouteError) {
+      if (error instanceof HostRouteError) {
         return send(res, error.status, { error: error.message }, error.headers);
       }
       return send(res, 500, { error: 'database probe failed' });

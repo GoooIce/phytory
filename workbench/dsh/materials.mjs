@@ -10,9 +10,11 @@ import {
   failHostRoute as fail,
   fence,
   normalizeRelativeWorkspacePath,
+  readJsonBody as readHostJsonBody,
   resolveSafeWorkspaceFile,
-  safeService,
+  resolveWorkspace as resolveHostWorkspace,
   sendJson as send,
+  validateWorkspaceId as validateHostWorkspaceId,
 } from './host-utils.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -65,17 +67,20 @@ async function readRawBody(req, maxBytes = MAX_BODY) {
   return Buffer.concat(chunks);
 }
 
-async function readJsonBody(req, allowedFields = ALLOWED_FIELDS, maxBytes = MAX_BODY) {
-  const raw = await readRawBody(req, maxBytes);
-  let body;
-  try {
-    body = JSON.parse(raw.toString('utf8'));
-  } catch {
-    fail(400, 'invalid JSON');
-  }
-  if (!body || typeof body !== 'object' || Array.isArray(body)) fail(400, 'JSON object required');
-  if (Object.keys(body).some(key => !allowedFields.includes(key))) fail(400, 'unknown field');
-  return body;
+const MATERIALS_JSON_MESSAGES = {
+  tooLarge: 'request body too large',
+  invalidJson: 'invalid JSON',
+  objectRequired: 'JSON object required',
+  unknownField: 'unknown field',
+};
+
+function readJsonBody(req, allowedFields = ALLOWED_FIELDS, maxBytes = MAX_BODY) {
+  return readHostJsonBody(req, {
+    maxBytes,
+    allowEmpty: false,
+    allowedFields,
+    messages: MATERIALS_JSON_MESSAGES,
+  });
 }
 
 function validateQueryParams(searchParams, allowedKeys) {
@@ -505,10 +510,7 @@ async function resolveOptionalExistingSubdir(parentReal, childName) {
 }
 
 function validateWorkspaceId(value) {
-  if (typeof value !== 'string' || !value.trim() || /[\0/\\]/.test(value)) {
-    fail(400, 'invalid workspaceId');
-  }
-  return value.trim();
+  return validateHostWorkspaceId(value, { message: 'invalid workspaceId' });
 }
 
 function validateExcerptId(value) {
@@ -680,15 +682,10 @@ async function writeDeduplicatedImportBytes(targetDirReal, leafName, bytes, sha2
 }
 
 function resolveWorkspace(ctx, workspaceId) {
-  const registry = safeService(ctx, 'workspaceRegistry');
-  if (!registry || typeof registry.get !== 'function') {
-    fail(503, 'workspace registry unavailable');
-  }
-  const workspace = registry.get(workspaceId);
-  if (!workspace || typeof workspace.path !== 'string' || !workspace.path) {
-    fail(404, 'workspace not found');
-  }
-  return workspace;
+  return resolveHostWorkspace(ctx, workspaceId, {
+    registryUnavailableMessage: 'workspace registry unavailable',
+    notFoundMessage: 'workspace not found',
+  });
 }
 
 export function createMaterialsHandler(ctx, config = {}) {

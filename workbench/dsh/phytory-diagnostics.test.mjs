@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { createServer } from 'node:http'
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -9,6 +8,7 @@ import test from 'node:test'
 import { createPhytoryWorkHandler } from './phytory-work.mjs'
 import { initPhytoryWorkspace } from './phytory-store.mjs'
 import { buildPhytoryDiagnosticsTool } from './phytory-diagnostics.mjs'
+import { createInMemoryHost, createWorkspaceCtx } from './test-host.mjs'
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
@@ -16,36 +16,13 @@ async function createHostFixture() {
   const wsDir = await mkdtemp(join(tmpdir(), 'phytory-diag-host-'))
   await initPhytoryWorkspace(wsDir)
   const workspaceId = 'ws-diag-1'
-  const ctx = {
-    get(name) {
-      if (name === 'workspaceRegistry') {
-        return {
-          get: id => (id === workspaceId ? { id: workspaceId, path: wsDir, title: 'Diag Test WS' } : undefined),
-          list: () => [{ id: workspaceId, path: wsDir, title: 'Diag Test WS' }],
-        }
-      }
-      return undefined
-    },
-  }
+  const ctx = createWorkspaceCtx([workspaceId, wsDir, 'Diag Test WS'])
   const phytory = createPhytoryWorkHandler(ctx, { mountPrefix: '/thoughtdag', watcherDebounceMs: 30 })
-  const server = createServer((req, res) => {
-    void phytory.handler(req, res)
-  })
-  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen))
-  const { port } = server.address()
-  const baseUrl = `http://127.0.0.1:${port}`
+  const host = createInMemoryHost(phytory.handler, { dispose: () => phytory.dispose() })
 
   async function api(path, { method = 'GET', body } = {}) {
-    const res = await fetch(`${baseUrl}${path}`, {
-      method,
-      headers: {
-        origin: baseUrl,
-        ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
-      },
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    })
-    const json = await res.json().catch(() => null)
-    return { status: res.status, json }
+    const res = await host.request(path, { method, body })
+    return { status: res.status, json: res.json }
   }
 
   return {
@@ -54,9 +31,7 @@ async function createHostFixture() {
     ctx,
     api,
     async close() {
-      await phytory.dispose()
-      server.closeAllConnections?.()
-      await new Promise(resolveClose => server.close(resolveClose))
+      await host.close()
       await rm(wsDir, { recursive: true, force: true })
     },
   }

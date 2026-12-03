@@ -5,12 +5,15 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createDomainPackController } from '../src/domain-packs/controller.mjs';
 import {
-  buildIntegrityManifest,
   summarizePackCapabilities,
   validateAndVerifyPackEntries,
   validateManifestObject,
 } from '../src/domain-packs/manifest-validator.mjs';
-import { createZipArchive } from '../src/domain-packs/zip-archive.mjs';
+import {
+  buildDomainPackArchive,
+  buildDomainPackEntries,
+  makeTestPackDirs,
+} from './test-helpers.mjs';
 
 const WORKFLOW_PACK_MANIFEST = {
   packId: 'spectro-qc-pack',
@@ -124,13 +127,8 @@ test('validateManifestObject validates declarative workflowHooks and rejects non
 });
 
 test('validateAndVerifyPackEntries enforces integrity.sha256 over manifest.json containing workflowHooks', () => {
-  const manifestBuf = Buffer.from(`${JSON.stringify(WORKFLOW_PACK_MANIFEST, null, 2)}\n`, 'utf8');
-  const integrity = buildIntegrityManifest([{ path: 'manifest.json', content: manifestBuf }]);
-
-  const ok = validateAndVerifyPackEntries([
-    { path: 'manifest.json', content: manifestBuf },
-    { path: 'integrity.sha256', content: Buffer.from(integrity, 'utf8') },
-  ]);
+  const entries = buildDomainPackEntries(WORKFLOW_PACK_MANIFEST, { includeDefaultPlugin: false });
+  const ok = validateAndVerifyPackEntries(entries);
   assert.equal(ok.manifest.packId, 'spectro-qc-pack');
 
   // Tampering manifest.json after integrity.sha256 is built must fail
@@ -138,11 +136,9 @@ test('validateAndVerifyPackEntries enforces integrity.sha256 over manifest.json 
     `${JSON.stringify({ ...WORKFLOW_PACK_MANIFEST, name: 'Tampered' }, null, 2)}\n`,
     'utf8',
   );
+  const tampered = entries.map((e) => (e.path === 'manifest.json' ? { ...e, content: tamperedBuf } : e));
   assert.throws(
-    () => validateAndVerifyPackEntries([
-      { path: 'manifest.json', content: tamperedBuf },
-      { path: 'integrity.sha256', content: Buffer.from(integrity, 'utf8') },
-    ]),
+    () => validateAndVerifyPackEntries(tampered),
     (err) => err && err.code === 'ERR_INTEGRITY_MISMATCH',
   );
 });
@@ -150,21 +146,11 @@ test('validateAndVerifyPackEntries enforces integrity.sha256 over manifest.json 
 test('DomainPackController exposes validated workflowHooks via overlayContribution without silently activating anything', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'phytory-pack-hooks-'));
   try {
-    const manifestBuf = Buffer.from(`${JSON.stringify(WORKFLOW_PACK_MANIFEST, null, 2)}\n`, 'utf8');
-    const integrity = buildIntegrityManifest([{ path: 'manifest.json', content: manifestBuf }]);
-    const zipBytes = createZipArchive([
-      { path: 'manifest.json', content: manifestBuf },
-      { path: 'integrity.sha256', content: Buffer.from(integrity, 'utf8') },
-    ]);
+    const zipBytes = buildDomainPackArchive(WORKFLOW_PACK_MANIFEST, { includeDefaultPlugin: false });
     const zipPath = join(dir, 'spectro-qc-pack.zip');
     await writeFile(zipPath, zipBytes);
 
-    const dirs = {
-      packagesDir: join(dir, 'packages'),
-      cacheDir: join(dir, 'cache'),
-      dataDir: join(dir, 'data'),
-      logsDir: join(dir, 'logs'),
-    };
+    const dirs = makeTestPackDirs(dir);
     const controller = createDomainPackController({ dirs });
     await controller.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
 

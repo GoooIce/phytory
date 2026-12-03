@@ -55,8 +55,11 @@ export function createSidecarSupervisor({
   windowMs = DEFAULT_WINDOW_MS,
   baseBackoffMs = DEFAULT_BASE_BACKOFF_MS,
   healthPollIntervalMs = DEFAULT_HEALTH_POLL_INTERVAL_MS,
+  shutdownTimeoutMs = 1500,
   jobObject = createWindowsJobObject(),
   fetchFn = globalThis.fetch,
+  spawnPythonFn = spawnManagedPython,
+  allocatePortFn = allocateLoopbackPort,
 } = {}) {
   const emitter = new EventEmitter();
   const entries = new Map();
@@ -115,7 +118,7 @@ export function createSidecarSupervisor({
     }
   }
 
-  async function killChildGracefully(child, timeoutMs = 1500) {
+  async function killChildGracefully(child, timeoutMs = shutdownTimeoutMs) {
     if (!child || child.exitCode !== null) return;
     const exited = new Promise((resolveExit) => {
       child.once('exit', () => resolveExit(true));
@@ -127,31 +130,38 @@ export function createSidecarSupervisor({
       child.kill('SIGTERM');
     } catch {}
     let termTimer;
-    const winner = await Promise.race([
-      exited,
-      new Promise((resolveTimer) => {
-        termTimer = setTimeout(() => resolveTimer(false), timeoutMs);
-      }),
-    ]);
-    clearTimeout(termTimer);
+    let winner;
+    try {
+      winner = await Promise.race([
+        exited,
+        new Promise((resolveTimer) => {
+          termTimer = setTimeout(() => resolveTimer(false), timeoutMs);
+        }),
+      ]);
+    } finally {
+      clearTimeout(termTimer);
+    }
     if (!winner && child.exitCode === null) {
       try {
         child.kill('SIGKILL');
       } catch {}
       let killTimer;
-      await Promise.race([
-        exited,
-        new Promise((resolveTimer) => {
-          killTimer = setTimeout(() => resolveTimer(true), 500);
-        }),
-      ]);
-      clearTimeout(killTimer);
+      try {
+        await Promise.race([
+          exited,
+          new Promise((resolveTimer) => {
+            killTimer = setTimeout(() => resolveTimer(true), Math.min(500, timeoutMs));
+          }),
+        ]);
+      } finally {
+        clearTimeout(killTimer);
+      }
     }
   }
 
   async function launchAttempt(entry) {
     if (entry.stopping) return false;
-    const port = await allocateLoopbackPort(entry.port || 0);
+    const port = await allocatePortFn(entry.port || 0);
     const baseUrl = `http://127.0.0.1:${port}`;
     const healthPath = entry.spec.sidecar.healthPath || '/health';
     const startupTimeoutMs = entry.spec.sidecar.startupTimeoutMs || DEFAULT_STARTUP_TIMEOUT_MS;
@@ -160,7 +170,7 @@ export function createSidecarSupervisor({
       ? [join(entry.spec.versionDir, entry.spec.sidecar.entry), '--host', '127.0.0.1', '--port', String(port)]
       : ['-m', 'uvicorn', entry.spec.sidecar.module, '--host', '127.0.0.1', '--port', String(port)];
 
-    const child = spawnManagedPython({
+    const child = spawnPythonFn({
       pythonBin: entry.pythonRuntime.executable,
       flags: entry.pythonRuntime.flags,
       args,
@@ -203,14 +213,14 @@ export function createSidecarSupervisor({
         isCancelled: () => entry.stopping,
       });
     } catch (err) {
-      await killChildGracefully(child, 500);
+      await killChildGracefully(child, Math.min(500, shutdownTimeoutMs));
       if (entry.stopping) return false;
       handleUnexpectedExit();
       throw err;
     }
 
     if (entry.stopping) {
-      await killChildGracefully(child, 500);
+      await killChildGracefully(child, Math.min(500, shutdownTimeoutMs));
       return false;
     }
 
@@ -252,7 +262,6 @@ export function createSidecarSupervisor({
     await new Promise((resolveWait) => {
       entry.restartCancel = resolveWait;
       entry.restartTimer = setTimeout(resolveWait, backoffMs);
-      entry.restartTimer.unref?.();
     });
     entry.restartTimer = null;
     entry.restartCancel = null;

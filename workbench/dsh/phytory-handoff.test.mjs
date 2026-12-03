@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { initPhytoryWorkspace } from './phytory-store.mjs'
 import { createPhytoryHandoffHandler } from './phytory-handoff.mjs'
+import { createInMemoryHost, createWorkspaceCtx } from './test-host.mjs'
 
 async function snapshotDirTree(dir) {
   const out = []
@@ -32,58 +32,28 @@ async function snapshotDirTree(dir) {
 async function startHandoffTestServer(wsDir, extra = {}) {
   const createdSessions = []
   const promptedTurns = []
-  const ctx = {
-    get(name) {
-      if (name === 'workspaceRegistry') {
-        return {
-          get: (id) => (id === 'ws-handoff' ? { id: 'ws-handoff', path: wsDir, title: 'Handoff WS' } : undefined),
-          list: () => [{ id: 'ws-handoff', path: wsDir, title: 'Handoff WS' }],
-        }
-      }
-      if (name === 'sessionController') {
-        return {
-          async create(opts) {
-            const sessionId = `fresh-sess-${createdSessions.length + 1}`
-            createdSessions.push({ sessionId, ...opts })
-            return { sessionId }
-          },
-          async prompt(sessionId, blocks, mode) {
-            promptedTurns.push({ sessionId, blocks, mode })
-            return { accepted: true }
-          },
-        }
-      }
-      return undefined
+  const ctx = createWorkspaceCtx(['ws-handoff', wsDir, 'Handoff WS'], {
+    sessionController: {
+      async create(opts) {
+        const sessionId = `fresh-sess-${createdSessions.length + 1}`
+        createdSessions.push({ sessionId, ...opts })
+        return { sessionId }
+      },
+      async prompt(sessionId, blocks, mode) {
+        promptedTurns.push({ sessionId, blocks, mode })
+        return { accepted: true }
+      },
     },
-  }
+  })
 
   const { handler } = createPhytoryHandoffHandler(ctx, extra)
-  const server = createServer((req, res) => handler(req, res))
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-  const { port } = server.address()
-  const baseUrl = `http://127.0.0.1:${port}/thoughtdag/api/phytory-handoff`
-
-  async function reqJson(method, path, body) {
-    const res = await fetch(`${baseUrl}${path}`, {
-      method,
-      headers: {
-        origin: `http://127.0.0.1:${port}`,
-        ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
-      },
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    })
-    return { status: res.status, data: await res.json() }
-  }
+  const host = createInMemoryHost(handler, { prefix: '/thoughtdag/api/phytory-handoff' })
 
   return {
-    server,
-    reqJson,
+    reqJson: (method, path, body) => host.reqJson(method, path, body),
     createdSessions,
     promptedTurns,
-    async close() {
-      server.closeAllConnections?.()
-      await new Promise(resolve => server.close(resolve))
-    },
+    close: () => host.close(),
   }
 }
 

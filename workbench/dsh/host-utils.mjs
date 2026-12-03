@@ -7,6 +7,7 @@ import { lstat, realpath, stat } from 'node:fs/promises'
 import { extname, resolve, sep } from 'node:path'
 
 const DEFAULT_MAX_PATH_LENGTH = 1024
+export const DEFAULT_MAX_JSON_BODY = 2 * 1024 * 1024
 
 export class HostRouteError extends Error {
   constructor(status, message, headers = {}) {
@@ -42,6 +43,80 @@ export function safeService(ctx, name) {
   } catch {
     return undefined
   }
+}
+
+export async function readJsonBody(req, maxBytesOrOptions = DEFAULT_MAX_JSON_BODY) {
+  const opts = typeof maxBytesOrOptions === 'number'
+    ? { maxBytes: maxBytesOrOptions }
+    : (maxBytesOrOptions ?? {})
+  const {
+    maxBytes = DEFAULT_MAX_JSON_BODY,
+    allowEmpty = true,
+    allowedFields = null,
+    messages = {},
+  } = opts
+  const tooLargeMsg = messages.tooLarge ?? '请求体过大'
+  const invalidJsonMsg = messages.invalidJson ?? '请求体不是合法的 JSON'
+  const objectRequiredMsg = messages.objectRequired ?? '请求体必须是 JSON 对象'
+  const unknownFieldMsg = messages.unknownField ?? 'unknown field'
+
+  const contentLength = req?.headers?.['content-length']
+  if (contentLength && /^\d+$/.test(String(contentLength)) && Number(contentLength) > maxBytes) {
+    failHostRoute(413, tooLargeMsg)
+  }
+  let size = 0
+  const chunks = []
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    size += buf.length
+    if (size > maxBytes) failHostRoute(413, tooLargeMsg)
+    chunks.push(buf)
+  }
+  const raw = Buffer.concat(chunks, size).toString('utf8').trim()
+  if (!raw) {
+    if (allowEmpty) return {}
+    failHostRoute(400, invalidJsonMsg)
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    failHostRoute(400, invalidJsonMsg)
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    failHostRoute(400, objectRequiredMsg)
+  }
+  if (allowedFields) {
+    const allowed = Array.isArray(allowedFields) ? new Set(allowedFields) : allowedFields
+    if (Object.keys(parsed).some(key => !allowed.has(key))) {
+      failHostRoute(400, unknownFieldMsg)
+    }
+  }
+  return parsed
+}
+
+export function validateWorkspaceId(raw, options = {}) {
+  const message = typeof options === 'string' ? options : (options?.message ?? '无效的 workspaceId')
+  if (typeof raw !== 'string' || !raw.trim() || /[\0/\\]/.test(raw)) {
+    failHostRoute(400, message)
+  }
+  return raw.trim()
+}
+
+export function resolveWorkspace(ctx, workspaceId, options = {}) {
+  const {
+    registryUnavailableMessage = '工作区注册表不可用',
+    notFoundMessage = id => `未找到本地工作区：${id}`,
+  } = options
+  const registry = safeService(ctx, 'workspaceRegistry')
+  if (!registry || typeof registry.get !== 'function') {
+    failHostRoute(503, registryUnavailableMessage)
+  }
+  const workspace = registry.get(workspaceId)
+  if (!workspace || typeof workspace.path !== 'string' || !workspace.path.trim()) {
+    failHostRoute(404, typeof notFoundMessage === 'function' ? notFoundMessage(workspaceId) : notFoundMessage)
+  }
+  return workspace
 }
 
 export function fence(req, trusted, options = {}) {

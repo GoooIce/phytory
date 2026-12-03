@@ -22,6 +22,7 @@ import {
   failHostRoute as fail,
   fence,
   inferSkillSource,
+  readJsonBody as readHostJsonBody,
   safeService,
   sendJson as send,
 } from './host-utils.mjs'
@@ -159,28 +160,14 @@ async function listSkillsForContext(ctx, config, { cwd, sessionId }) {
   return normalizeRaw(await skillRegistry.list({ cwd }))
 }
 
-async function readJsonBody(req) {
-  let size = 0
-  const chunks = []
-  for await (const chunk of req) {
-    const buf = Buffer.from(chunk)
-    size += buf.length
-    if (size > MAX_JSON_BODY) fail(413, 'request body too large')
-    chunks.push(buf)
-  }
-  const raw = Buffer.concat(chunks).toString('utf8').trim()
-  if (!raw) return {}
-  try {
-    const parsed = JSON.parse(raw)
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      fail(400, 'request body must be a JSON object')
-    }
-    return parsed
-  } catch (err) {
-    if (err instanceof HostRouteError) throw err
-    fail(400, 'invalid JSON body')
-  }
-}
+const readJsonBody = req => readHostJsonBody(req, {
+  maxBytes: MAX_JSON_BODY,
+  messages: {
+    tooLarge: 'request body too large',
+    invalidJson: 'invalid JSON body',
+    objectRequired: 'request body must be a JSON object',
+  },
+})
 
 export function checkSkillInvocationPolicy({ targetSkill, callerSkill = null, invokedBy = 'user', domainSkills = [] }) {
   const catalog = buildEffectiveSkillsCatalog({

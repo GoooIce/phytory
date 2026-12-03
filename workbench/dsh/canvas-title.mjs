@@ -42,6 +42,7 @@ import {
   failHostRoute as fail,
   fence,
   normalizeMountPrefix,
+  readJsonBody as readHostJsonBody,
   safeService,
   sendJson as send,
   trustedHostSet,
@@ -2214,25 +2215,15 @@ export function createCanvasTitleService(ctx, config = {}) {
 }
 
 async function readNodeJsonBody(req, maxBytes = MAX_REQUEST_BODY_BYTES) {
-  const contentLength = req.headers?.['content-length']
-  if (contentLength && /^\d+$/.test(contentLength) && Number(contentLength) > maxBytes) {
-    fail(413, 'request body too large')
-  }
-  let size = 0
-  const chunks = []
-  for await (const chunk of req) {
-    const bytes = Buffer.from(chunk)
-    size += bytes.length
-    if (size > maxBytes) fail(413, 'request body too large')
-    chunks.push(bytes)
-  }
-  if (size === 0) return {}
-  let parsed
-  try {
-    parsed = JSON.parse(Buffer.concat(chunks, size).toString('utf8'))
-  } catch {
-    fail(400, 'invalid JSON')
-  }
+  const parsed = await readHostJsonBody(req, {
+    maxBytes,
+    allowEmpty: true,
+    messages: {
+      tooLarge: 'request body too large',
+      invalidJson: 'invalid JSON',
+      objectRequired: 'JSON object required',
+    },
+  })
   if (!isPlainObject(parsed) || !assertSafeTree(parsed)) {
     fail(400, 'JSON object required')
   }

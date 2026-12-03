@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { Readable } from 'node:stream'
 import test from 'node:test'
 import {
   CANVAS_TITLE_AUDIT_PATH,
@@ -15,150 +13,20 @@ import {
 } from './canvas-title.mjs'
 import { apply as applyWorkbenchHost } from './index.mjs'
 import {
+  callNodeHandler,
+  createMockLlm,
+  createPoisonSessionTitle,
+  makeFetchReq,
+  makeNodeReq,
+  withTempWorkspace,
+} from './test-host.mjs'
+import {
   DEFAULT_CANVAS_TITLE,
   validateCanvasTitle,
   validateNodeTitle,
 } from '../../packages/workbench-protocols/src/canvas-title-contract.mjs'
 
-function makeNodeReq(method, url, body, headers = {}) {
-  const payload = body === undefined
-    ? []
-    : [typeof body === 'string' ? Buffer.from(body) : Buffer.from(JSON.stringify(body))]
-  const req = Readable.from(payload)
-  req.method = method
-  req.url = url
-  req.headers = {
-    host: '127.0.0.1:3080',
-    ...(method !== 'GET' ? { origin: 'http://127.0.0.1:3080' } : {}),
-    ...headers,
-  }
-  return req
-}
-
-async function callNodeHandler(handler, req) {
-  const res = {
-    status: 0,
-    headers: {},
-    body: null,
-    writeHead(status, headers = {}) {
-      this.status = status
-      this.headers = headers
-    },
-    end(raw) {
-      this.body = raw ? JSON.parse(String(raw)) : null
-    },
-  }
-  await handler(req, res)
-  return res
-}
-
-function makeFetchReq(method, path, body, headers = {}) {
-  const init = {
-    method,
-    headers: {
-      ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
-      ...headers,
-    },
-  }
-  if (body !== undefined) {
-    init.body = typeof body === 'string' ? body : JSON.stringify(body)
-  }
-  return new Request(`http://127.0.0.1:3080${path}`, init)
-}
-
-function createMockLlm(responder, options = {}) {
-  const calls = []
-  const providers = options.providers ?? [{ id: 'deepseek', name: 'DeepSeek' }]
-  const modelsByProvider = options.modelsByProvider ?? {
-    deepseek: [{ provider: 'deepseek', id: 'deepseek-chat', name: 'DeepSeek Chat' }],
-    fast: [{ provider: 'fast', id: 'mini-1', name: 'Mini 1' }],
-  }
-  const modelInfoByKey = options.modelInfoByKey ?? {}
-
-  const llm = {
-    listProviders() {
-      return providers
-    },
-    async listModels(providerId) {
-      return modelsByProvider[providerId] ?? []
-    },
-    async prepareCall(config, signal, configure) {
-      const key = `${config.provider}/${config.model}`
-      const modelInfo = modelInfoByKey[key] ?? {
-        provider: config.provider,
-        id: config.model,
-        name: config.model,
-        reasoning: {
-          efforts: [
-            { id: 'minimal', name: 'Minimal' },
-            { id: 'low', name: 'Low' },
-            { id: 'high', name: 'High' },
-          ],
-          defaultEffort: 'high',
-        },
-      }
-      const { provider, model, ...controls } = config
-      const configured = typeof configure === 'function'
-        ? { ...configure({ ...controls }, modelInfo), provider, model }
-        : { ...config }
-      if (modelInfo.reasoning && configured.reasoningEffort === undefined && modelInfo.reasoning.defaultEffort) {
-        configured.reasoningEffort = modelInfo.reasoning.defaultEffort
-      }
-      const callRecord = {
-        prepareConfig: config,
-        resolvedConfig: configured,
-        modelInfo,
-        options: null,
-      }
-      calls.push(callRecord)
-
-      return {
-        config: Object.freeze({ ...configured }),
-        stream(streamOptions) {
-          callRecord.options = streamOptions
-          return (async function* () {
-            const scripted = await responder(callRecord, calls.length - 1, signal)
-            if (scripted && typeof scripted[Symbol.asyncIterator] === 'function') {
-              for await (const chunk of scripted) yield chunk
-              return
-            }
-            if (Array.isArray(scripted?.chunks)) {
-              for (const chunk of scripted.chunks) yield chunk
-              return
-            }
-            const text = typeof scripted === 'string' ? scripted : (scripted?.text ?? '')
-            if (scripted?.reasoning) {
-              yield { type: 'reasoning-delta', index: 0, text: scripted.reasoning }
-            }
-            if (text) {
-              yield { type: 'text-delta', index: 1, text }
-            }
-            if (scripted?.usage) {
-              yield { type: 'usage', usage: scripted.usage }
-            }
-            yield { type: 'finish', reason: scripted?.finish ?? { kind: 'stop' } }
-          })()
-        },
-      }
-    },
-  }
-
-  return { llm, calls }
-}
-
-function createPoisonSessionTitle() {
-  return new Proxy({}, {
-    get(_target, prop) {
-      throw new Error(`ctx.sessionTitle must never be touched (accessed "${String(prop)}")`)
-    },
-  })
-}
-
-async function makeTempDir(t) {
-  const dir = await mkdtemp(join(tmpdir(), 'canvas-title-test-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
-  return dir
-}
+const makeTempDir = (t) => withTempWorkspace(t, { prefix: 'canvas-title-test-' })
 
 test('all four routes execute via ctx.llm.prepareCall with lowest reasoningEffort, zero tools, maxOutputTokens, modelOverride, and zero sessionTitle touches', async (t) => {
   const dir = await makeTempDir(t)

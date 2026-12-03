@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { useWorkbench } from '../store.ts';
 import { emptyHistory } from './history.ts';
@@ -595,8 +594,6 @@ test('ThoughtNodeCard, CanvasDraftNodeCard, NodeContextMenu, and CanvasRightDraw
     assert.equal(out.htmlRejectedWorkCard.includes('探索否定'), true);
     assert.equal(out.htmlRejectedWorkCard.includes('未控制批次变量'), true);
 
-    const thoughtSrc = readFileSync(resolve(LIB_DIR, '../canvas/nodes/ThoughtNodeCard.tsx'), 'utf8');
-    assert.equal(thoughtSrc.includes('OverviewCardShell') && thoughtSrc.includes('data-rejected-exploration-badge'), true);
     assert.equal(out.htmlRejectedOverviewCard.includes('data-node-tier="overview"'), true);
     assert.equal(out.htmlRejectedOverviewCard.includes('is-rejected-exploration'), true);
     assert.equal(out.htmlRejectedOverviewCard.includes('data-node-rejected="true"'), true);

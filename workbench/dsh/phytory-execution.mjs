@@ -40,9 +40,12 @@ import {
   HostRouteError,
   failHostRoute as fail,
   fence,
+  readJsonBody as readHostJsonBody,
+  resolveWorkspace,
   safeService,
   sendJson as send,
   trustedHostSet,
+  validateWorkspaceId,
 } from './host-utils.mjs';
 import { runBrake1Guardrails } from './phytory-brake1.mjs';
 import { rebuildPhytoryIndex } from './phytory-index.mjs';
@@ -77,8 +80,12 @@ function toPosix(relPath) {
   return relPath.split(sep).join('/');
 }
 
-async function gitExec(cwd, args, { env } = {}) {
-  return execFileAsync('git', args, {
+async function gitExec(cwd, args, { env, gitExecFn, execFileFn } = {}) {
+  if (typeof gitExecFn === 'function') {
+    return gitExecFn(cwd, args, { env });
+  }
+  const runner = typeof execFileFn === 'function' ? execFileFn : execFileAsync;
+  return runner('git', args, {
     cwd,
     timeout: GIT_TIMEOUT_MS,
     env: env ? { ...process.env, ...env } : process.env,
@@ -177,48 +184,48 @@ export async function listExecutionRuns(workspaceRoot, { specIdOrSlug = null } =
   return runs;
 }
 
-async function getCurrentGitBranch(workspaceReal) {
+async function getCurrentGitBranch(workspaceReal, adapters = {}) {
   try {
-    const { stdout } = await gitExec(workspaceReal, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    const { stdout } = await gitExec(workspaceReal, ['rev-parse', '--abbrev-ref', 'HEAD'], adapters);
     return stdout.trim() || 'HEAD';
   } catch {
     return null;
   }
 }
 
-async function ensureGitBranch(workspaceReal, branchName, startPoint = 'HEAD') {
+async function ensureGitBranch(workspaceReal, branchName, startPoint = 'HEAD', adapters = {}) {
   try {
-    await gitExec(workspaceReal, ['rev-parse', '--verify', `refs/heads/${branchName}`]);
+    await gitExec(workspaceReal, ['rev-parse', '--verify', `refs/heads/${branchName}`], adapters);
     return { created: false, branchName };
   } catch {
-    await gitExec(workspaceReal, ['branch', branchName, startPoint]);
+    await gitExec(workspaceReal, ['branch', branchName, startPoint], adapters);
     return { created: true, branchName };
   }
 }
 
-async function createIsolatedGitWorktree(workspaceReal, runId, sliceId, baseBranch, branchName) {
+async function createIsolatedGitWorktree(workspaceReal, runId, sliceId, baseBranch, branchName, adapters = {}) {
   const worktreesRoot = join(workspaceReal, '.phytory', 'runtime', 'runs', runId, 'worktrees');
   await mkdir(worktreesRoot, { recursive: true, mode: 0o755 });
   const wtDir = join(worktreesRoot, sliceId);
   if (existsSync(wtDir)) {
-    await gitExec(workspaceReal, ['worktree', 'remove', '--force', wtDir]).catch(() => {});
+    await gitExec(workspaceReal, ['worktree', 'remove', '--force', wtDir], adapters).catch(() => {});
     await rm(wtDir, { recursive: true, force: true }).catch(() => {});
   }
   // Delete stale slice branch if reusing
-  await gitExec(workspaceReal, ['branch', '-D', branchName]).catch(() => {});
-  await gitExec(workspaceReal, ['worktree', 'add', '-b', branchName, wtDir, baseBranch]);
+  await gitExec(workspaceReal, ['branch', '-D', branchName], adapters).catch(() => {});
+  await gitExec(workspaceReal, ['worktree', 'add', '-b', branchName, wtDir, baseBranch], adapters);
   return { worktreePath: wtDir, branchName };
 }
 
-async function commitWorktreeChangesIfNeeded(worktreePath, message) {
-  const { stdout: status } = await gitExec(worktreePath, ['status', '--porcelain']);
+async function commitWorktreeChangesIfNeeded(worktreePath, message, adapters = {}) {
+  const { stdout: status } = await gitExec(worktreePath, ['status', '--porcelain'], adapters);
   if (!status.trim()) {
-    const { stdout: head } = await gitExec(worktreePath, ['rev-parse', 'HEAD']);
+    const { stdout: head } = await gitExec(worktreePath, ['rev-parse', 'HEAD'], adapters);
     return { committed: false, commitSha: head.trim() };
   }
-  await gitExec(worktreePath, ['add', '-A']);
-  await gitExec(worktreePath, ['commit', '-m', message], { env: GIT_COMMIT_ENV });
-  const { stdout: head } = await gitExec(worktreePath, ['rev-parse', 'HEAD']);
+  await gitExec(worktreePath, ['add', '-A'], adapters);
+  await gitExec(worktreePath, ['commit', '-m', message], { ...adapters, env: GIT_COMMIT_ENV });
+  const { stdout: head } = await gitExec(worktreePath, ['rev-parse', 'HEAD'], adapters);
   return { committed: true, commitSha: head.trim() };
 }
 
@@ -234,11 +241,15 @@ async function mergeGitSliceIntoIntegration({
   sliceWorktreePath,
   sliceBranch,
   integrationBranch,
+  gitExecFn,
+  execFileFn,
 }) {
+  const adapters = { gitExecFn, execFileFn };
   return withSerialLock(`git-merge:${workspaceReal}:${integrationBranch}`, async () => {
     await commitWorktreeChangesIfNeeded(
       sliceWorktreePath,
       `phytory(slice): ${slice.id} ${slice.title}`,
+      adapters,
     );
 
     const mergerDir = join(
@@ -252,23 +263,23 @@ async function mergeGitSliceIntoIntegration({
     await mkdir(dirname(mergerDir), { recursive: true, mode: 0o755 });
 
     try {
-      await gitExec(workspaceReal, ['worktree', 'add', mergerDir, integrationBranch]);
+      await gitExec(workspaceReal, ['worktree', 'add', mergerDir, integrationBranch], adapters);
       try {
         await gitExec(
           mergerDir,
           ['merge', '--no-ff', '--no-edit', sliceBranch, '-m', `phytory(merge): ${slice.id} -> ${integrationBranch}`],
-          { env: GIT_COMMIT_ENV },
+          { ...adapters, env: GIT_COMMIT_ENV },
         );
-        const { stdout: head } = await gitExec(mergerDir, ['rev-parse', 'HEAD']);
+        const { stdout: head } = await gitExec(mergerDir, ['rev-parse', 'HEAD'], adapters);
         return { merged: true, mergedCommit: head.trim(), conflictFiles: [] };
       } catch {
-        const { stdout: unmerged } = await gitExec(mergerDir, ['diff', '--name-only', '--diff-filter=U']).catch(() => ({ stdout: '' }));
+        const { stdout: unmerged } = await gitExec(mergerDir, ['diff', '--name-only', '--diff-filter=U'], adapters).catch(() => ({ stdout: '' }));
         const conflictFiles = unmerged
           .split(/\r?\n/)
           .map((l) => l.trim())
           .filter(Boolean)
           .sort();
-        await gitExec(mergerDir, ['merge', '--abort']).catch(() => {});
+        await gitExec(mergerDir, ['merge', '--abort'], adapters).catch(() => {});
         return {
           merged: false,
           mergedCommit: null,
@@ -276,7 +287,7 @@ async function mergeGitSliceIntoIntegration({
         };
       }
     } finally {
-      await gitExec(workspaceReal, ['worktree', 'remove', '--force', mergerDir]).catch(() => {});
+      await gitExec(workspaceReal, ['worktree', 'remove', '--force', mergerDir], adapters).catch(() => {});
       await rm(mergerDir, { recursive: true, force: true }).catch(() => {});
     }
   });
@@ -642,6 +653,8 @@ async function executePreparedSlice({
   domainValidators,
   workspaceChecksEnabled,
   branchMode,
+  execFileFn,
+  gitExecFn,
 }) {
   const leaseRunId = `${run.runId}-${slice.id}`;
   const sessionId = `sess-${slice.id}-${randomUUID().slice(0, 6)}`;
@@ -749,6 +762,7 @@ async function executePreparedSlice({
         researchChecks: finalExecResult.researchChecks ?? null,
         workspaceChecksEnabled: workspaceChecksEnabled !== false,
         domainValidators: domainValidators ?? [],
+        ...(typeof execFileFn === 'function' ? { execFileFn } : {}),
       });
 
       sliceState.brake1History.push(brake1);
@@ -789,6 +803,7 @@ async function executePreparedSlice({
           const committed = await commitWorktreeChangesIfNeeded(
             cwd,
             `phytory(slice): ${slice.id} ${slice.title}`,
+            { gitExecFn, execFileFn },
           );
           sliceState.mergedCommit = committed.commitSha;
         }
@@ -813,6 +828,8 @@ async function executePreparedSlice({
         sliceWorktreePath: cwd,
         sliceBranch,
         integrationBranch: run.integrationBranch,
+        gitExecFn,
+        execFileFn,
       });
 
       if (!mergeResult.merged) {
@@ -958,7 +975,10 @@ async function advanceSpecExecutionFrontier({
     let sliceBranch = null;
     if (run.track === 'git-worktree') {
       const branchName = 'phytory/run-' + run.runId.slice(-6) + '-' + slice.id;
-      const wt = await createIsolatedGitWorktree(workspaceReal, run.runId, slice.id, run.integrationBranch || run.baseBranch || 'HEAD', branchName);
+      const wt = await createIsolatedGitWorktree(workspaceReal, run.runId, slice.id, run.integrationBranch || run.baseBranch || 'HEAD', branchName, {
+        gitExecFn: options.gitExecFn,
+        execFileFn: options.execFileFn,
+      });
       cwd = wt.worktreePath;
       sliceBranch = wt.branchName;
       sliceState.worktreePath = toPosix(relative(workspaceReal, cwd));
@@ -973,6 +993,8 @@ async function advanceSpecExecutionFrontier({
       dispatchMode: 'top-level-fresh', sliceExecutor,
       domainValidators: options.domainValidators,
       workspaceChecksEnabled: options.workspaceChecksEnabled,
+      execFileFn: options.execFileFn,
+      gitExecFn: options.gitExecFn,
     });
     if (sliceState.status !== 'merged' || sliceState.pauseReason) break;
   }
@@ -1037,7 +1059,8 @@ export async function startSpecExecution(workspaceRoot, specIdOrSlug, options = 
     throw new HostRouteError(409, '切片依赖图存在循环依赖，已拒绝启动顺序执行。');
   }
 
-  const gitInfo = await getWorkspaceGitInfo(workspaceReal);
+  const gitAdapters = { gitExecFn: options.gitExecFn, execFileFn: options.execFileFn };
+  const gitInfo = await getWorkspaceGitInfo(workspaceReal, options.execFileFn ? { execFileFn: options.execFileFn } : undefined);
   const platform = options.platform ?? process.platform;
   let trackResolved;
   try {
@@ -1057,9 +1080,9 @@ export async function startSpecExecution(workspaceRoot, specIdOrSlug, options = 
   let baseBranch = null;
   let integrationBranch = null;
   if (trackResolved.track === 'git-worktree') {
-    baseBranch = await getCurrentGitBranch(workspaceReal);
+    baseBranch = await getCurrentGitBranch(workspaceReal, gitAdapters);
     integrationBranch = buildIntegrationBranchName(readiness.spec.slug);
-    await ensureGitBranch(workspaceReal, integrationBranch, 'HEAD');
+    await ensureGitBranch(workspaceReal, integrationBranch, 'HEAD', gitAdapters);
   }
 
   const sliceExecutor = typeof options.sliceExecutor === 'function'
@@ -1130,7 +1153,8 @@ export async function startSingleSliceExecution(workspaceRoot, sliceId, options 
     (w) => w.kind === 'spec' && (w.id === slice.parentId || w.slug === slice.parentSlug),
   ) ?? null;
 
-  const gitInfo = await getWorkspaceGitInfo(workspaceReal);
+  const gitAdapters = { gitExecFn: options.gitExecFn, execFileFn: options.execFileFn };
+  const gitInfo = await getWorkspaceGitInfo(workspaceReal, options.execFileFn ? { execFileFn: options.execFileFn } : undefined);
   const platform = options.platform ?? process.platform;
   const trackResolved = resolveExecutionTrack({
     isGitRepo: gitInfo.isGitRepo,
@@ -1143,7 +1167,7 @@ export async function startSingleSliceExecution(workspaceRoot, sliceId, options 
     ? options.runId.trim()
     : `run-${randomUUID().slice(0, 10)}`;
 
-  const baseBranch = trackResolved.track === 'git-worktree' ? await getCurrentGitBranch(workspaceReal) : null;
+  const baseBranch = trackResolved.track === 'git-worktree' ? await getCurrentGitBranch(workspaceReal, gitAdapters) : null;
   const nowIso = new Date().toISOString();
 
   const classification = classifySliceDispatchMode(slice, {
@@ -1194,7 +1218,7 @@ export async function startSingleSliceExecution(workspaceRoot, sliceId, options 
   if (trackResolved.track === 'git-worktree') {
     if (branchMode === 'slice-branch') {
       sliceBranch = buildSingleSliceBranchName(slice.id, slice.slug);
-      const wt = await createIsolatedGitWorktree(workspaceReal, runId, slice.id, baseBranch || 'HEAD', sliceBranch);
+      const wt = await createIsolatedGitWorktree(workspaceReal, runId, slice.id, baseBranch || 'HEAD', sliceBranch, gitAdapters);
       cwd = wt.worktreePath;
       sliceState.worktreePath = toPosix(relative(workspaceReal, wt.worktreePath));
       sliceState.branchName = sliceBranch;
@@ -1226,6 +1250,8 @@ export async function startSingleSliceExecution(workspaceRoot, sliceId, options 
     domainValidators: options.domainValidators,
     workspaceChecksEnabled: options.workspaceChecksEnabled,
     branchMode,
+    execFileFn: options.execFileFn,
+    gitExecFn: options.gitExecFn,
   });
 
   run.status = computeRunOverallStatus(run);
@@ -1260,12 +1286,13 @@ export async function triggerUserOnlySliceSkill(workspaceRoot, runId, sliceId, o
   sliceState.awaitingUserSkill = null;
   sliceState.pauseReason = null;
 
+  const gitAdapters = { gitExecFn: options.gitExecFn, execFileFn: options.execFileFn };
   let cwd;
   let sliceBranch = sliceState.branchName;
   if (run.track === 'git-worktree') {
     if (!sliceState.worktreePath) {
       const branchName = `phytory/run-${runId.slice(-6)}-${slice.id}`;
-      const wt = await createIsolatedGitWorktree(workspaceReal, runId, slice.id, run.integrationBranch || run.baseBranch || 'HEAD', branchName);
+      const wt = await createIsolatedGitWorktree(workspaceReal, runId, slice.id, run.integrationBranch || run.baseBranch || 'HEAD', branchName, gitAdapters);
       cwd = wt.worktreePath;
       sliceBranch = wt.branchName;
       sliceState.worktreePath = toPosix(relative(workspaceReal, wt.worktreePath));
@@ -1298,6 +1325,8 @@ export async function triggerUserOnlySliceSkill(workspaceRoot, runId, sliceId, o
     domainValidators: options.domainValidators,
     workspaceChecksEnabled: options.workspaceChecksEnabled,
     branchMode: run.branchMode,
+    execFileFn: options.execFileFn,
+    gitExecFn: options.gitExecFn,
   });
 
   if (run.entrypoint === 'implement-spec' && run.specId && sliceState.status === 'merged' && !sliceState.pauseReason) {
@@ -1396,6 +1425,8 @@ export async function resolveSliceConflict(workspaceRoot, runId, sliceId, option
       domainValidators: options.domainValidators,
       workspaceChecksEnabled: options.workspaceChecksEnabled,
       branchMode: run.branchMode,
+      execFileFn: options.execFileFn,
+      gitExecFn: options.gitExecFn,
     });
     if (run.entrypoint === 'implement-spec' && run.specId && sliceState.status === 'merged' && !sliceState.pauseReason) {
       const nextExecutor = typeof options.sliceExecutor === 'function'
@@ -1414,14 +1445,15 @@ export async function resolveSliceConflict(workspaceRoot, runId, sliceId, option
   }
 
   // `rerun`: reset isolated worktree / sandbox and run from scratch
+  const gitAdapters = { gitExecFn: options.gitExecFn, execFileFn: options.execFileFn };
   let cwd;
   let sliceBranch = null;
   if (run.track === 'git-worktree') {
     if (sliceState.worktreePath) {
-      await gitExec(workspaceReal, ['worktree', 'remove', '--force', join(workspaceReal, sliceState.worktreePath)]).catch(() => {});
+      await gitExec(workspaceReal, ['worktree', 'remove', '--force', join(workspaceReal, sliceState.worktreePath)], gitAdapters).catch(() => {});
     }
     const branchName = `phytory/run-${runId.slice(-6)}-${slice.id}-r${randomUUID().slice(0, 4)}`;
-    const wt = await createIsolatedGitWorktree(workspaceReal, runId, slice.id, run.integrationBranch || run.baseBranch || 'HEAD', branchName);
+    const wt = await createIsolatedGitWorktree(workspaceReal, runId, slice.id, run.integrationBranch || run.baseBranch || 'HEAD', branchName, gitAdapters);
     cwd = wt.worktreePath;
     sliceBranch = wt.branchName;
     sliceState.worktreePath = toPosix(relative(workspaceReal, wt.worktreePath));
@@ -1454,6 +1486,8 @@ export async function resolveSliceConflict(workspaceRoot, runId, sliceId, option
     domainValidators: options.domainValidators,
     workspaceChecksEnabled: options.workspaceChecksEnabled,
     branchMode: run.branchMode,
+    execFileFn: options.execFileFn,
+    gitExecFn: options.gitExecFn,
   });
 
   if (run.entrypoint === 'implement-spec' && run.specId && sliceState.status === 'merged' && !sliceState.pauseReason) {
@@ -1514,6 +1548,8 @@ export async function resumePausedSlice(workspaceRoot, runId, sliceId, options =
     domainValidators: options.domainValidators,
     workspaceChecksEnabled: options.workspaceChecksEnabled,
     branchMode: run.branchMode,
+    execFileFn: options.execFileFn,
+    gitExecFn: options.gitExecFn,
   });
 
   if (run.entrypoint === 'implement-spec' && run.specId && sliceState.status === 'merged' && !sliceState.pauseReason) {
@@ -1535,22 +1571,23 @@ export async function resumePausedSlice(workspaceRoot, runId, sliceId, options =
  * Preserves the Git integration branch `phytory/spec-<slug>` and `.phytory/work/` truth
  * for downstream Brake 2 / Brake 3 sign-off (Ticket #42).
  */
-export async function cleanupSpecExecutionRun(workspaceRoot, runId) {
+export async function cleanupSpecExecutionRun(workspaceRoot, runId, options = {}) {
   const { workspaceReal } = await assertSafeWorkspacePath(workspaceRoot);
   const run = await readRawRunState(workspaceReal, runId);
+  const gitAdapters = { gitExecFn: options.gitExecFn, execFileFn: options.execFileFn };
 
   if (run.track === 'git-worktree') {
     for (const sliceState of Object.values(run.slices ?? {})) {
       if (sliceState?.worktreePath) {
         const wtAbs = join(workspaceReal, sliceState.worktreePath);
-        await gitExec(workspaceReal, ['worktree', 'remove', '--force', wtAbs]).catch(() => {});
+        await gitExec(workspaceReal, ['worktree', 'remove', '--force', wtAbs], gitAdapters).catch(() => {});
         await rm(wtAbs, { recursive: true, force: true }).catch(() => {});
       }
       if (sliceState?.branchName && sliceState.branchName.startsWith('phytory/run-')) {
-        await gitExec(workspaceReal, ['branch', '-D', sliceState.branchName]).catch(() => {});
+        await gitExec(workspaceReal, ['branch', '-D', sliceState.branchName], gitAdapters).catch(() => {});
       }
     }
-    await gitExec(workspaceReal, ['worktree', 'prune']).catch(() => {});
+    await gitExec(workspaceReal, ['worktree', 'prune'], gitAdapters).catch(() => {});
   } else {
     const slicesDir = join(workspaceReal, '.phytory', 'runtime', 'runs', runId, 'slices');
     await rm(slicesDir, { recursive: true, force: true }).catch(() => {});
@@ -1560,47 +1597,7 @@ export async function cleanupSpecExecutionRun(workspaceRoot, runId) {
   return persistRunState(workspaceReal, run);
 }
 
-async function readJsonBody(req) {
-  let size = 0;
-  const chunks = [];
-  for await (const chunk of req) {
-    const buf = Buffer.from(chunk);
-    size += buf.length;
-    if (size > MAX_JSON_BODY) fail(413, '请求体过大');
-    chunks.push(buf);
-  }
-  const raw = Buffer.concat(chunks).toString('utf8').trim();
-  if (!raw) return {};
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    fail(400, '请求体不是合法的 JSON');
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    fail(400, '请求体必须是 JSON 对象');
-  }
-  return parsed;
-}
-
-function validateWorkspaceId(raw) {
-  if (typeof raw !== 'string' || !raw.trim() || /[\0/\\]/.test(raw)) {
-    fail(400, '无效的 workspaceId');
-  }
-  return raw.trim();
-}
-
-function resolveWorkspace(ctx, workspaceId) {
-  const registry = safeService(ctx, 'workspaceRegistry');
-  if (!registry || typeof registry.get !== 'function') {
-    fail(503, '工作区注册表不可用');
-  }
-  const workspace = registry.get(workspaceId);
-  if (!workspace || typeof workspace.path !== 'string' || !workspace.path.trim()) {
-    fail(404, `未找到本地工作区：${workspaceId}`);
-  }
-  return workspace;
-}
+const readJsonBody = req => readHostJsonBody(req, MAX_JSON_BODY);
 
 export function createPhytoryExecutionHandler(ctx, config = {}) {
   const mountPrefix = typeof config.mountPrefix === 'string' && config.mountPrefix.startsWith('/')
@@ -1611,6 +1608,8 @@ export function createPhytoryExecutionHandler(ctx, config = {}) {
   const platform = config.platform ?? process.platform;
   const defaultExecutor = typeof config.sliceExecutor === 'function' ? config.sliceExecutor : undefined;
   const domainValidators = Array.isArray(config.domainValidators) ? config.domainValidators : [];
+  const execFileFn = typeof config.execFileFn === 'function' ? config.execFileFn : undefined;
+  const gitExecFn = typeof config.gitExecFn === 'function' ? config.gitExecFn : undefined;
 
   const handler = async function handlePhytoryExecution(req, res) {
     try {
@@ -1624,7 +1623,7 @@ export function createPhytoryExecutionHandler(ctx, config = {}) {
         const workspace = resolveWorkspace(ctx, workspaceId);
         const specId = url.searchParams.get('specId') || null;
         const requestedTrack = url.searchParams.get('trackMode') || 'auto';
-        const gitInfo = await getWorkspaceGitInfo(workspace.path);
+        const gitInfo = await getWorkspaceGitInfo(workspace.path, execFileFn ? { execFileFn } : undefined);
         const trackInfo = resolveExecutionTrack({
           isGitRepo: gitInfo.isGitRepo,
           requestedTrack: requestedTrack === 'git-worktree' && !gitInfo.isGitRepo ? 'auto' : requestedTrack,
@@ -1662,6 +1661,8 @@ export function createPhytoryExecutionHandler(ctx, config = {}) {
           sliceIds: body.sliceIds,
           sliceExecutor: defaultExecutor,
           domainValidators,
+          execFileFn,
+          gitExecFn,
         });
         const snapshot = await rebuildPhytoryIndex(workspace.path, workspaceId);
         return send(res, 201, { run, summary: summarizeSpecExecutionRun(run), snapshot });
@@ -1684,6 +1685,8 @@ export function createPhytoryExecutionHandler(ctx, config = {}) {
           userConfirmed: body.userConfirmed === true,
           sliceExecutor: defaultExecutor,
           domainValidators,
+          execFileFn,
+          gitExecFn,
         });
         const snapshot = await rebuildPhytoryIndex(workspace.path, workspaceId);
         return send(res, 201, { run, summary: summarizeSpecExecutionRun(run), snapshot });
@@ -1702,6 +1705,8 @@ export function createPhytoryExecutionHandler(ctx, config = {}) {
           userConfirmed: body.userConfirmed === true,
           sliceExecutor: defaultExecutor,
           domainValidators,
+          execFileFn,
+          gitExecFn,
         });
         const snapshot = await rebuildPhytoryIndex(workspace.path, workspaceId);
         return send(res, 200, { run, summary: summarizeSpecExecutionRun(run), snapshot });
@@ -1723,6 +1728,8 @@ export function createPhytoryExecutionHandler(ctx, config = {}) {
           declaredOutputs: body.declaredOutputs,
           sliceExecutor: defaultExecutor,
           domainValidators,
+          execFileFn,
+          gitExecFn,
         });
         const snapshot = await rebuildPhytoryIndex(workspace.path, workspaceId);
         return send(res, 200, { run, summary: summarizeSpecExecutionRun(run), snapshot });
@@ -1740,6 +1747,8 @@ export function createPhytoryExecutionHandler(ctx, config = {}) {
           ctx,
           sliceExecutor: defaultExecutor,
           domainValidators,
+          execFileFn,
+          gitExecFn,
         });
         const snapshot = await rebuildPhytoryIndex(workspace.path, workspaceId);
         return send(res, 200, { run, summary: summarizeSpecExecutionRun(run), snapshot });
@@ -1765,7 +1774,7 @@ export function createPhytoryExecutionHandler(ctx, config = {}) {
         const body = await readJsonBody(req);
         const workspaceId = validateWorkspaceId(body.workspaceId);
         const workspace = resolveWorkspace(ctx, workspaceId);
-        const run = await cleanupSpecExecutionRun(workspace.path, runId);
+        const run = await cleanupSpecExecutionRun(workspace.path, runId, { execFileFn, gitExecFn });
         const snapshot = await rebuildPhytoryIndex(workspace.path, workspaceId);
         return send(res, 200, { run, snapshot });
       }

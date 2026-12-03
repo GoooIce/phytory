@@ -11,9 +11,11 @@
   "scripts": {
     "dev": "vite",
     "lint": "eslint --max-warnings=0 src dsh",
+    "typecheck": "tsc --noEmit",
+    "build:bundle": "vite build",
     "build": "tsc --noEmit && vite build",
     "build:shell-css": "tailwindcss -i src/styles/shell-tailwind.css -o ../apps/desktop/shell/shell.css --minify",
-    "test": "node --test --test-concurrency=4 --test-timeout=30000 \"src/**/*.test.ts\""
+    "test": "node --import ./src/lib/register-tsx-loader.mjs --test --test-timeout=30000 \"src/**/*.test.ts\""
   },
   "dependencies": {
     "@copilotkit/react-core": "^1.90.2",

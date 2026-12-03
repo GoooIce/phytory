@@ -3,7 +3,7 @@ import { canvasDraftSource, type ExecutionContextSource } from '../lib/execution
 import { canonicalJson } from '../lib/evidence/audit.ts';
 import { researchNodeIdentity, savedAnswerRequest } from '../lib/evidence/verification-reference.ts';
 import type { WorkbenchNode } from '../lib/model.ts';
-import { beginSessionCopyVisit } from '../lib/session-copy-navigation.ts';
+import { beginSessionCopyVisit } from '../lib/session-copies.ts';
 import { useWorkbench } from '../store.ts';
 
 interface ContextSourcesInput {

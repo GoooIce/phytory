@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, statSync } from 'node:fs'
-import { createServer } from 'node:http'
+import { createInMemoryHost } from './test-host.mjs'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -395,89 +395,67 @@ test('HTTP routes under /thoughtdag/api/phytory/spec-tickets/* serve full /to-sp
     },
   }
   const { handler } = createPhytorySpecTicketsHandler(ctx, {})
-  const server = createServer((req, res) => void handler(req, res))
-  await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen))
-  t.after(() => {
-    server.closeAllConnections?.()
-    return new Promise((resolveClose) => server.close(resolveClose))
-  })
-  const { port } = server.address()
-  const baseUrl = `http://127.0.0.1:${port}${SPEC_TICKETS_API_BASE}`
-  const headers = { 'content-type': 'application/json', origin: `http://127.0.0.1:${port}` }
+  const host = createInMemoryHost(handler, { prefix: SPEC_TICKETS_API_BASE })
+  t.after(() => host.close())
 
   // 1. Inspect effort -> 409 OPEN_DECISIONS_REMAIN
-  const inspectBlocked = await fetch(`${baseUrl}/inspect-effort`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ workspaceId: 'ws-http', effortIdOrSlug: effort.slug }),
+  const inspectBlocked = await host.post('/inspect-effort', {
+    workspaceId: 'ws-http',
+    effortIdOrSlug: effort.slug,
   })
   assert.equal(inspectBlocked.status, 409)
-  const blockedJson = await inspectBlocked.json()
-  assert.equal(blockedJson.code, 'OPEN_DECISIONS_REMAIN')
+  assert.equal(inspectBlocked.json.code, 'OPEN_DECISIONS_REMAIN')
 
   // 2. Create partial draft spec -> 201
-  const draftRes = await fetch(`${baseUrl}/specs/draft`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      workspaceId: 'ws-http',
-      sourceMode: 'map',
-      effortIdOrSlug: effort.slug,
-      allowPartial: true,
-      title: 'HTTP 批次校准规格',
-      slug: 'http-batch-spec',
-    }),
+  const draftRes = await host.post('/specs/draft', {
+    workspaceId: 'ws-http',
+    sourceMode: 'map',
+    effortIdOrSlug: effort.slug,
+    allowPartial: true,
+    title: 'HTTP 批次校准规格',
+    slug: 'http-batch-spec',
   })
   assert.equal(draftRes.status, 201)
-  const draftJson = await draftRes.json()
+  const draftJson = draftRes.json
   assert.equal(draftJson.spec.state, 'draft')
   assert.equal(draftJson.snapshot.initialized, true)
 
   // 3. Lock verification seam -> 200
-  const lockRes = await fetch(`${baseUrl}/specs/${encodeURIComponent(draftJson.spec.id)}/lock`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      workspaceId: 'ws-http',
-      verificationSeam: '通过宿主 HTTP 路由端到端验证。',
-    }),
+  const lockRes = await host.post(`/specs/${encodeURIComponent(draftJson.spec.id)}/lock`, {
+    workspaceId: 'ws-http',
+    verificationSeam: '通过宿主 HTTP 路由端到端验证。',
   })
   assert.equal(lockRes.status, 200)
-  const lockJson = await lockRes.json()
-  assert.equal(lockJson.spec.state, 'locked')
+  assert.equal(lockRes.json.spec.state, 'locked')
 
   // 4. Preview quiz (0 disk files) -> 200
   const slices = [
     { draftKey: 's1', title: '垂直切片 1', delivery: '端到端交付 1', slicePattern: 'vertical', blockedByDraftKeys: [] },
     { draftKey: 's2', title: '垂直切片 2', delivery: '端到端交付 2', slicePattern: 'vertical', blockedByDraftKeys: ['s1'] },
   ]
-  const previewRes = await fetch(`${baseUrl}/specs/${encodeURIComponent(draftJson.spec.id)}/tickets/preview`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ workspaceId: 'ws-http', planMode: 'vertical', slices }),
+  const previewRes = await host.post(`/specs/${encodeURIComponent(draftJson.spec.id)}/tickets/preview`, {
+    workspaceId: 'ws-http',
+    planMode: 'vertical',
+    slices,
   })
   assert.equal(previewRes.status, 200)
-  const previewJson = await previewRes.json()
-  assert.equal(previewJson.quiz.orderedSlices.length, 2)
+  assert.equal(previewRes.json.quiz.orderedSlices.length, 2)
 
   // 5. Commit with quizConfirmed: true -> 201
-  const commitRes = await fetch(`${baseUrl}/specs/${encodeURIComponent(draftJson.spec.id)}/tickets/commit`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ workspaceId: 'ws-http', quizConfirmed: true, planMode: 'vertical', slices }),
+  const commitRes = await host.post(`/specs/${encodeURIComponent(draftJson.spec.id)}/tickets/commit`, {
+    workspaceId: 'ws-http',
+    quizConfirmed: true,
+    planMode: 'vertical',
+    slices,
   })
   assert.equal(commitRes.status, 201)
-  const commitJson = await commitRes.json()
+  const commitJson = commitRes.json
   assert.equal(commitJson.slices.length, 2)
   assert.equal(commitJson.snapshot.frontierIds.includes(commitJson.slices[0].id), true)
 
   // 6. GET readiness -> 200
-  const readyRes = await fetch(
-    `${baseUrl}/specs/${encodeURIComponent(draftJson.spec.id)}/readiness?workspaceId=ws-http`,
-    { headers: { origin: `http://127.0.0.1:${port}` } },
-  )
+  const readyRes = await host.get(`/specs/${encodeURIComponent(draftJson.spec.id)}/readiness?workspaceId=ws-http`)
   assert.equal(readyRes.status, 200)
-  const readyJson = await readyRes.json()
-  assert.equal(readyJson.readyForExecution, true)
-  assert.deepEqual(readyJson.frontierIds, [commitJson.slices[0].id])
+  assert.equal(readyRes.json.readyForExecution, true)
+  assert.deepEqual(readyRes.json.frontierIds, [commitJson.slices[0].id])
 })

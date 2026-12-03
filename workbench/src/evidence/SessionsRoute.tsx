@@ -22,8 +22,12 @@ import {
 } from '../lib/agent-stream.ts';
 import { updateCanvasProject, useWorkbench } from '../store.ts';
 import { copySessionTurns } from '../lib/session-copies.ts';
-import { readSessionCopyTargets, setSessionCopyTarget } from '../lib/session-copy-settings.ts';
-import { currentSessionCopyVisit, returnFromSessionCopyVisit } from '../lib/session-copy-navigation.ts';
+import {
+  currentSessionCopyVisit,
+  readSessionCopyTargets,
+  returnFromSessionCopyVisit,
+  setSessionCopyTarget,
+} from '../lib/session-copies.ts';
 import { settleSessionCopies } from '../lib/session-copy-runtime.ts';
 import { takeQueuedChatPromptForEmptyDraft } from '../lib/chat-drafts.ts';
 

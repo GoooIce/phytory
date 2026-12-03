@@ -18,6 +18,64 @@ import {
 } from '../src/phytory-skills-catalog.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+const SKILLS_ROOT = join(REPO_ROOT, '.dsh', 'skills');
+const MAX_SKILL_BYTES = 5120;
+const MAX_DESCRIPTION_CHARS = 500;
+
+const ACADEMIC_SKILLS = ['ask-phytory', 'lit-review', 'paper-plot', 'paper-draft', 'paper-review'];
+const PHASE2_PAPER_SKILLS = ['paper-draft', 'paper-review'];
+const FORBIDDEN_ARS_DEPENDENCY_PATTERNS = [
+  /academic-research-skills/i,
+  /cc[\s-]*by[\s-]*nc/i,
+  /vendor\/.*ars/i,
+  /\.ars-skills/i,
+  /npm\s+install\s+.*ars/i,
+];
+
+const PLANNING_SKILL_CONTRACTS = [
+  { name: 'grill-with-docs', userOnly: true, mustMention: ['GLOSSARY.md', 'docs/adr/', 'apply_domain_doc_update'] },
+  { name: 'grilling', userOnly: false, mustMention: ['ask_user_question', '前沿'] },
+  { name: 'domain-modeling', userOnly: false, mustMention: ['GLOSSARY.md', '_Avoid_', 'superseded'] },
+  { name: 'wayfinder', userOnly: true, mustMention: ['map.md', 'Decisions so far', 'Not yet specified', 'claimed_by'] },
+  { name: 'prototype', userOnly: false, mustMention: ['Fresh', '原型'] },
+  { name: 'research', userOnly: false, mustMention: ['research/', '子代理'] },
+];
+
+const REVIEW_DELIVERY_SKILL_CONTRACTS = [
+  {
+    name: 'code-review',
+    mustContain: [
+      /Standards/,
+      /Spec/,
+      /禁止合并|分栏/,
+      /2\s*轮/,
+      /paper-review/,
+      /user-only|显式勾选/,
+    ],
+  },
+  {
+    name: 'pr',
+    mustContain: [
+      /emit_delivery_brief/,
+      /delivery-brief\/1/,
+      /\.phytory\/artifacts\/deliveries\//,
+      /CopilotSurface/,
+      /one-way|two-way/,
+      /EvidenceRecord|analysis-chart\/1/,
+      /基础分支/,
+    ],
+  },
+];
+
+function extractRelativePointers(markdown) {
+  const matches = markdown.matchAll(/(?:references|scripts)\/[A-Za-z0-9._/-]+/g);
+  const paths = new Set();
+  for (const match of matches) {
+    const cleaned = match[0].replace(/[),.;:`'"]+$/, '');
+    if (cleaned.length > 0) paths.add(cleaned);
+  }
+  return [...paths];
+}
 
 for (const name of ['chief-of-staff', 'loop-me', 'software-factory']) {
   test(`retired /${name} explains Wiki continuity for explicit users and agents`, () => {
@@ -163,23 +221,33 @@ test('buildEffectiveSkillsCatalog merges domain pack extensions with explicit ro
   assert.equal(blockedDomain.allowed, false);
 });
 
-test('every non-absorbed base catalog skill has a compliant .dsh/skills/<id>/SKILL.md matching invocationPolicy and < 5120B', () => {
-  const skillsDir = join(REPO_ROOT, '.dsh', 'skills');
+test('every non-absorbed base catalog skill has a compliant .dsh/skills/<id>/SKILL.md matching invocationPolicy, bilingual metadata, pointers, isolation, and < 5120B', () => {
   const missing = [];
   for (const skill of PHYTORY_SKILLS_CATALOG) {
     if (skill.absorbedInto) continue;
-    const skillPath = join(skillsDir, skill.name, 'SKILL.md');
+    const skillDir = join(SKILLS_ROOT, skill.name);
+    const skillPath = join(skillDir, 'SKILL.md');
     if (!existsSync(skillPath)) {
       missing.push(skill.name);
       continue;
     }
     const size = statSync(skillPath).size;
-    assert.ok(size < 5120, `.dsh/skills/${skill.name}/SKILL.md exceeds 5120B (${size}B)`);
+    assert.ok(size < MAX_SKILL_BYTES, `.dsh/skills/${skill.name}/SKILL.md exceeds ${MAX_SKILL_BYTES}B (${size}B)`);
 
     const raw = readFileSync(skillPath, 'utf8');
     const parsed = parseMarkdownFrontmatter(raw);
     assert.equal(parsed.ok, true, `.dsh/skills/${skill.name}/SKILL.md frontmatter must parse cleanly`);
     assert.equal(parsed.frontmatter.name, skill.name, `frontmatter.name mismatch for ${skill.name}`);
+    assert.notEqual(parsed.frontmatter['user-invocable'], false, `${skill.name} must remain user-invocable`);
+
+    const description = parsed.frontmatter.description;
+    assert.equal(typeof description, 'string', `${skill.name} description must be a string`);
+    assert.ok(
+      description.length > 10 && description.length <= MAX_DESCRIPTION_CHARS,
+      `${skill.name} description length ${description.length} must be within 11..${MAX_DESCRIPTION_CHARS}`,
+    );
+    assert.match(description, /[\u4e00-\u9fff]/, `${skill.name} description should include Chinese`);
+    assert.match(description, /[A-Za-z]/, `${skill.name} description should include English keywords`);
 
     const disableModel = parsed.frontmatter['disable-model-invocation'] === true;
     if (skill.invocationPolicy === 'user-only') {
@@ -195,8 +263,73 @@ test('every non-absorbed base catalog skill has a compliant .dsh/skills/<id>/SKI
         `composable skill ${skill.name} must not declare disable-model-invocation: true`,
       );
     }
+
+    assert.doesNotMatch(raw, /\/ask-hl\b|\bHL Skills\b/i, `${skill.name} must not mention retired HL terms`);
+    assert.doesNotMatch(raw, /propose_canvas_drafts/i, `${skill.name} must not mention retired propose_canvas_drafts`);
+
+    for (const relPath of extractRelativePointers(parsed.body)) {
+      assert.equal(
+        existsSync(join(skillDir, relPath)),
+        true,
+        `${skill.name} references missing file: ${relPath}`,
+      );
+    }
   }
   assert.deepEqual(missing, [], `missing .dsh/skills/<id>/SKILL.md for: ${missing.join(', ')}`);
+});
+
+test('planning skills document Ticket #39 contracts and strict invocation boundaries', () => {
+  for (const spec of PLANNING_SKILL_CONTRACTS) {
+    const meta = getPhytorySkillMetadata(spec.name);
+    assert.ok(meta, `missing catalog metadata for ${spec.name}`);
+    assert.equal(meta.invocationPolicy, spec.userOnly ? 'user-only' : 'composable');
+
+    const raw = readFileSync(join(SKILLS_ROOT, spec.name, 'SKILL.md'), 'utf8');
+    const parsed = parseMarkdownFrontmatter(raw);
+    assert.equal(parsed.ok, true, `${spec.name} frontmatter parse failed`);
+
+    for (const phrase of spec.mustMention) {
+      assert.ok(parsed.body.includes(phrase), `${spec.name} SKILL.md must document "${phrase}"`);
+    }
+  }
+});
+
+test('Brake 2 /code-review and Brake 3 /pr SKILL.md files satisfy explicit user-invocable and behavioral contracts', () => {
+  for (const spec of REVIEW_DELIVERY_SKILL_CONTRACTS) {
+    const raw = readFileSync(join(SKILLS_ROOT, spec.name, 'SKILL.md'), 'utf8');
+    const parsed = parseMarkdownFrontmatter(raw);
+    assert.equal(parsed.ok, true, `${spec.name} SKILL.md frontmatter must parse cleanly`);
+    assert.equal(parsed.frontmatter['user-invocable'], true, `${spec.name} must declare user-invocable: true`);
+
+    for (const pattern of spec.mustContain) {
+      assert.match(raw, pattern, `${spec.name} SKILL.md must document ${pattern}`);
+    }
+  }
+});
+
+test('base MIT academic skills disclose progressive references/scripts and remain free of CC BY-NC ARS dependencies', () => {
+  for (const name of ACADEMIC_SKILLS) {
+    const skillDir = join(SKILLS_ROOT, name);
+    const skillFile = join(skillDir, 'SKILL.md');
+    const raw = readFileSync(skillFile, 'utf8');
+    const parsed = parseMarkdownFrontmatter(raw);
+    const pointers = extractRelativePointers(parsed.body);
+    assert.ok(pointers.length > 0, `${name} should disclose progressive references/scripts`);
+
+    if (PHASE2_PAPER_SKILLS.includes(name)) {
+      const skillFiles = [skillFile, ...pointers.map((relPath) => join(skillDir, relPath))];
+      for (const filePath of skillFiles) {
+        const content = readFileSync(filePath, 'utf8');
+        for (const pattern of FORBIDDEN_ARS_DEPENDENCY_PATTERNS) {
+          assert.doesNotMatch(
+            content,
+            pattern,
+            `${filePath} must remain MIT self-contained with zero CC BY-NC ARS dependency (matched ${pattern})`,
+          );
+        }
+      }
+    }
+  }
 });
 
 for (const name of ['writing-fragments', 'writing-beats', 'writing-shape']) {

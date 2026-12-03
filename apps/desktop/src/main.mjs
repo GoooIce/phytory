@@ -21,7 +21,7 @@ import {
   toSafeCredentialInfo,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import { CredentialVault, CredentialVaultUnavailableError } from './credential-vault.mjs';
-import { createDomainPackController } from './domain-packs/index.mjs';
+import { createDomainPackController } from './domain-packs/controller.mjs';
 import { DesktopHostSupervisor, locateDshNodeModules } from './host-supervisor.mjs';
 import { buildDesktopMenuTemplate } from './menu.mjs';
 import { resolveDesktopPaths } from './paths.mjs';
@@ -89,9 +89,48 @@ export function isAllowedOriginSender(event, mainWindow) {
   }
 }
 
+export function resolveDesktopBootstrapOptions({
+  argv = process.argv,
+  env = process.env,
+  resourcesPath = process.resourcesPath,
+  isPackaged = false,
+  appPath,
+  dirs = null,
+} = {}) {
+  const safeModeFlag = argv.includes('--safe-mode') || env?.PHYTORY_SAFE_MODE === '1';
+  const startupEnvSnapshot = { ...env };
+  const workbenchDevOrigin = !isPackaged
+    ? normalizeLoopbackDevOrigin(
+      env?.PHYTORY_WORKBENCH_DEV_ORIGIN
+      || (env?.PHYTORY_DEV_HMR === '1' ? 'http://127.0.0.1:5173' : null),
+    )
+    : null;
+  const devHmrEnabled = !isPackaged && (env?.PHYTORY_DEV_HMR === '1' || Boolean(workbenchDevOrigin));
+  const resolvedDirs = dirs ?? resolveDesktopPaths({
+    env,
+    resourcesPath: isPackaged ? resourcesPath : undefined,
+    appPath,
+  });
+  return {
+    safeModeFlag,
+    startupEnvSnapshot,
+    workbenchDevOrigin,
+    devHmrEnabled,
+    dirs: resolvedDirs,
+  };
+}
+
 export function startDesktopApp({
   domainPackController = null,
   electron = require('electron'),
+  argv = process.argv,
+  env = process.env,
+  resourcesPath = process.resourcesPath,
+  isPackaged,
+  dirs: providedDirs = null,
+  createHostSupervisor = (opts) => new DesktopHostSupervisor(opts),
+  createCredentialVault = (opts) => new CredentialVault(opts),
+  fetchFn = globalThis.fetch,
 } = {}) {
   const {
     app,
@@ -114,18 +153,20 @@ export function startDesktopApp({
   }
   protocol.registerSchemesAsPrivileged(privilegedSchemeSpec());
 
-  const safeModeFlag = process.argv.includes('--safe-mode') || process.env.PHYTORY_SAFE_MODE === '1';
-  const startupEnvSnapshot = { ...process.env };
-  const workbenchDevOrigin = !app.isPackaged
-    ? normalizeLoopbackDevOrigin(
-      process.env.PHYTORY_WORKBENCH_DEV_ORIGIN
-      || (process.env.PHYTORY_DEV_HMR === '1' ? 'http://127.0.0.1:5173' : null),
-    )
-    : null;
-  const devHmrEnabled = !app.isPackaged && (process.env.PHYTORY_DEV_HMR === '1' || Boolean(workbenchDevOrigin));
-  const dirs = resolveDesktopPaths({
-    resourcesPath: app.isPackaged ? process.resourcesPath : undefined,
+  const packaged = typeof isPackaged === 'boolean' ? isPackaged : Boolean(app.isPackaged);
+  const {
+    safeModeFlag,
+    startupEnvSnapshot,
+    workbenchDevOrigin,
+    devHmrEnabled,
+    dirs,
+  } = resolveDesktopBootstrapOptions({
+    argv,
+    env,
+    resourcesPath,
+    isPackaged: packaged,
     appPath: app.getAppPath(),
+    dirs: providedDirs,
   });
 
   // Single instance lock: focus primary window on second launch
@@ -168,7 +209,7 @@ export function startDesktopApp({
       safeMode,
     });
 
-    credentialVault = new CredentialVault({
+    credentialVault = createCredentialVault({
       filePath: dirs.secretsFile,
       cryptoAdapter: safeStorage,
       envFallback: startupEnvSnapshot,
@@ -177,14 +218,16 @@ export function startDesktopApp({
 
     pythonRuntime = resolveManagedPythonRuntime({
       runtimeDir: dirs.runtimeDir,
-      repoRoot: app.isPackaged ? undefined : REPO_ROOT,
-      allowDevFallback: !app.isPackaged,
+      repoRoot: packaged ? undefined : REPO_ROOT,
+      allowDevFallback: !packaged,
+      env,
     });
 
     const dshNodeModulesDir = locateDshNodeModules({
-      resourcesPath: app.isPackaged ? process.resourcesPath : undefined,
+      resourcesPath: packaged ? resourcesPath : undefined,
       homeDir: homedir(),
-      isPackaged: app.isPackaged,
+      isPackaged: packaged,
+      env,
     });
     if (!dshNodeModulesDir) {
       throw new Error('Could not locate bundled or cached @deepseek-ai/dsh runtime');
@@ -192,14 +235,14 @@ export function startDesktopApp({
 
     const packContribution = domainPackController.getOverlayContribution?.() ?? { domainExtensions: [], extraPatches: [] };
     const stagedPluginPath = join(REPO_ROOT, 'workbench', 'dsh', 'index.mjs');
-    const useRepoRoot = !app.isPackaged || existsSync(stagedPluginPath);
-    const effectiveRepoRoot = useRepoRoot ? REPO_ROOT : process.resourcesPath;
+    const useRepoRoot = !packaged || existsSync(stagedPluginPath);
+    const effectiveRepoRoot = useRepoRoot ? REPO_ROOT : resourcesPath;
     const { profileDir, overlayFile } = await generateDesktopRuntimeConfig({
       dshHomeDir: dirs.dshHomeDir,
       repoRoot: effectiveRepoRoot,
       dshPluginPath: useRepoRoot
         ? stagedPluginPath
-        : join(process.resourcesPath, 'workbench', 'dsh', 'index.mjs'),
+        : join(resourcesPath, 'workbench', 'dsh', 'index.mjs'),
       credentialsPluginPath: join(__dirname, 'dsh-credentials-plugin.mjs'),
       dshNodeModulesDir,
       dataDir: dirs.dataDir,
@@ -210,7 +253,7 @@ export function startDesktopApp({
       extraPatches: packContribution.extraPatches,
     });
 
-    hostSupervisor = new DesktopHostSupervisor({
+    hostSupervisor = createHostSupervisor({
       electronBin: process.execPath,
       hostEntryPath: join(__dirname, 'host-entry.mjs'),
       dshNodeModulesDir,
@@ -219,10 +262,11 @@ export function startDesktopApp({
       dshHomeDir: dirs.dshHomeDir,
       dataDir: dirs.dataDir,
       credentialVault,
+      env,
     });
 
     const ready = await hostSupervisor.start();
-    const cookie = await authenticateHostSession(ready.url);
+    const cookie = await authenticateHostSession(ready.url, { fetchFn });
     hostSession = { baseUrl: ready.baseUrl, cookie };
 
     // Start enabled domain pack Python sidecars non-blockingly (failures circuit-break without blocking canvas)
@@ -337,7 +381,7 @@ export function startDesktopApp({
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RECOVERY_RESTART_SAFE_MODE, (event) => {
       if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
-      app.relaunch({ args: [...process.argv.slice(1).filter((a) => a !== '--safe-mode'), '--safe-mode'] });
+      app.relaunch({ args: [...argv.slice(1).filter((a) => a !== '--safe-mode'), '--safe-mode'] });
       skipQuitConfirmation = true;
       app.quit();
       return true;
@@ -352,7 +396,7 @@ export function startDesktopApp({
         try {
           const url = new URL('/thoughtdag/api/phytory/status', hostSession.baseUrl);
           url.searchParams.set('workspaceId', workspaceId);
-          const response = await fetch(url, {
+          const response = await fetchFn(url, {
             headers: hostSession.cookie ? { cookie: hostSession.cookie } : {},
           });
           if (!response.ok) return null;
@@ -441,7 +485,7 @@ export function startDesktopApp({
   async function createMainWindow() {
     const primaryDisplay = screen.getPrimaryDisplay();
     const initialBounds = await loadWindowState(dirs.windowStateFile, primaryDisplay.workArea);
-    const windowIconPath = resolveDesktopIconPath({ preferIco: process.platform === 'win32' });
+    const windowIconPath = resolveDesktopIconPath({ preferIco: process.platform === 'win32', resourcesPath });
 
     const win = new BrowserWindow({
       x: initialBounds.x,
@@ -597,6 +641,7 @@ export function startDesktopApp({
         getHostSession: () => hostSession,
         resolveDomainPackAsset: (packId, relPath) => domainPackController.resolvePanelAsset?.(packId, relPath) ?? null,
         workbenchDevOrigin,
+        fetchFn,
       }),
     );
 
@@ -625,7 +670,7 @@ export function startDesktopApp({
     Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate));
 
     if (process.platform === 'darwin' && typeof app.dock?.setIcon === 'function' && typeof nativeImage?.createFromPath === 'function') {
-      const dockIconPath = resolveDesktopIconPath({ preferIco: false });
+      const dockIconPath = resolveDesktopIconPath({ preferIco: false, resourcesPath });
       if (dockIconPath) {
         const dockImg = nativeImage.createFromPath(dockIconPath);
         if (dockImg && typeof dockImg.isEmpty === 'function' ? !dockImg.isEmpty() : Boolean(dockImg)) {
@@ -635,7 +680,7 @@ export function startDesktopApp({
     }
 
     if (process.platform === 'win32' && typeof Tray === 'function') {
-      const iconPath = resolveDesktopIconPath({ preferIco: true });
+      const iconPath = resolveDesktopIconPath({ preferIco: true, resourcesPath });
       tray = new Tray(iconPath ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty());
       tray.setToolTip(DESKTOP_APP_DISPLAY_NAME_ZH);
       tray.setContextMenu(

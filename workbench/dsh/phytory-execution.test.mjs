@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { describe } from 'node:test';
 import { promisify } from 'node:util';
 import { createDraftSpec, confirmSpecVerificationSeamAndLock, commitTicketsTwoPhase } from './phytory-spec-tickets.mjs';
 import { initPhytoryWorkspace, scanPhytoryTruth, updateWorkItem } from './phytory-store.mjs';
@@ -21,8 +21,21 @@ import {
   startSpecExecution,
   triggerUserOnlySliceSkill,
 } from './phytory-execution.mjs';
+import { buildCleanGitEnv, createInMemoryHost, createWorkspaceCtx } from './test-host.mjs';
 
 const execFileAsync = promisify(execFile);
+
+const mockCommandExecFile = async (cmd, args) => {
+  if (cmd === 'mock-check') {
+    const code = Number(args?.[0] ?? 0);
+    if (code === 0) return { stdout: 'ok\n', stderr: '' };
+    const err = new Error(`mock-check exited with ${code}`);
+    err.code = code;
+    err.stderr = `exit ${code}`;
+    throw err;
+  }
+  return execFileAsync(cmd, args);
+};
 
 // Models dsh's admission acknowledgement separately from the completed turn.
 function sessionHost({ report, reason = { kind: 'completed' }, failAt, defer = false } = {}) {
@@ -93,6 +106,12 @@ const commandReport = (exitCode = 0) => ({
   codeChecks: [{ id: 'seam', command: process.execPath, args: ['-e', `process.exit(${exitCode})`] }],
 });
 
+const mockCommandReport = (exitCode = 0) => ({
+  ok: true,
+  codeChecks: [{ id: 'seam', command: 'mock-check', args: [String(exitCode)] }],
+});
+
+describe('phytory-execution', { concurrency: 2 }, () => {
 test('F-C5: default executor creates an isolated cwd-only session and awaits its real turn and checks', async () => {
   await withTempWorkspace({}, async (wsDir) => {
     const { slices } = await createLockedSpecWithSlices(wsDir, {
@@ -136,19 +155,19 @@ test('F-C5: failed sessions, invalid reports and failing executable checks never
     { reason: { kind: 'aborted', reason: { kind: 'user' } } },
     { report: { ok: false, error: 'implementation failed' } },
     { report: { ok: true } },
-    { report: commandReport(1), expectedStatus: 'paused' },
+    { report: mockCommandReport(1), expectedStatus: 'paused' },
     { report: { ok: true, codeChecks: [{ id: 'seam', status: 'pass' }] } },
   ];
-  for (const [index, entry] of cases.entries()) await t.test(`failure ${index + 1}`, async () => {
-    await withTempWorkspace({}, async (wsDir) => {
-      const { slices } = await createLockedSpecWithSlices(wsDir, {
-        sliceDefs: [{ number: 1, title: '失败不能变绿', blockedByNumbers: [] }],
+  await withTempWorkspace({}, async (wsDir) => {
+    const { slices } = await createLockedSpecWithSlices(wsDir, {
+      sliceDefs: cases.map((_, index) => ({ number: index + 1, title: `失败不能变绿 ${index + 1}`, blockedByNumbers: [] })),
+    });
+    for (const [index, entry] of cases.entries()) await t.test(`failure ${index + 1}`, async () => {
+      const host = sessionHost({ report: mockCommandReport(), ...entry });
+      const run = await startSingleSliceExecution(wsDir, slices[index].id, {
+        ctx: host.ctx, workspaceChecksEnabled: false, execFileFn: mockCommandExecFile,
       });
-      const host = sessionHost({ report: commandReport(), ...entry });
-      const run = await startSingleSliceExecution(wsDir, slices[0].id, {
-        ctx: host.ctx, workspaceChecksEnabled: false,
-      });
-      const state = run.slices[slices[0].id];
+      const state = run.slices[slices[index].id];
       assert.equal(state.status, entry.expectedStatus ?? 'failed');
       assert.equal(state.latestBrake1.passed, false);
       assert.equal(host.listeners.size, 0);
@@ -157,7 +176,7 @@ test('F-C5: failed sessions, invalid reports and failing executable checks never
 });
 
 async function git(cwd, args) {
-  return execFileAsync('git', args, { cwd, timeout: 10_000 });
+  return execFileAsync('git', args, { cwd, timeout: 10_000, env: buildCleanGitEnv() });
 }
 
 async function withTempWorkspace({ initGit = false } = {}, fn) {
@@ -423,10 +442,7 @@ test('Git repo single-ticket /implement supports current branch default and opti
       sliceExecutor: async (ctx) => {
         assert.equal(ctx.dispatchMode, 'top-level-fresh');
         await writeFile(join(ctx.cwd, 'curr.txt'), 'on-main\n', 'utf8');
-        return {
-          ok: true,
-          codeChecks: [{ id: 'tdd-seam', name: 'TDD 测试', command: process.execPath, args: ['-e', 'process.exit(0)'] }],
-        };
+        return passSeam();
       },
     });
     assert.equal(runCurr.branchMode, 'current');
@@ -439,10 +455,7 @@ test('Git repo single-ticket /implement supports current branch default and opti
       branchMode: 'slice-branch',
       sliceExecutor: async (ctx) => {
         await writeFile(join(ctx.cwd, 'iso.txt'), 'on-slice-branch\n', 'utf8');
-        return {
-          ok: true,
-          codeChecks: [{ id: 'tdd-seam', name: 'TDD 测试', command: process.execPath, args: ['-e', 'process.exit(0)'] }],
-        };
+        return passSeam();
       },
     });
     assert.equal(runBranch.branchMode, 'slice-branch');
@@ -618,52 +631,26 @@ test('HTTP handler exposes /thoughtdag/api/phytory/execution/* with workspace tr
         { number: 1, title: 'HTTP 切片', deliverable: 'out.txt', blockedByNumbers: [], slicePattern: 'vertical' },
       ],
     });
-    const ctx = {
-      get(name) {
-        if (name === 'workspaceRegistry') {
-          return { get: (id) => (id === 'ws-http' ? { id: 'ws-http', path: wsDir } : undefined) };
-        }
-        return undefined;
-      },
-    };
+    const ctx = createWorkspaceCtx(['ws-http', wsDir]);
     const { handler, dispose } = createPhytoryExecutionHandler(ctx, {
       mountPrefix: '/thoughtdag',
       platform: 'win32',
     });
-
-    const invoke = async (method, path, body) => {
-      const chunks = body ? [Buffer.from(JSON.stringify(body), 'utf8')] : [];
-      const req = {
-        method,
-        url: path,
-        headers: { host: '127.0.0.1:3080', origin: 'http://127.0.0.1:3080' },
-        async *[Symbol.asyncIterator]() {
-          for (const c of chunks) yield c;
-        },
-      };
-      let statusCode = 200;
-      let raw = '';
-      const res = {
-        writeHead(code) { statusCode = code; },
-        end(data) { raw = data ? String(data) : ''; },
-      };
-      await handler(req, res);
-      return { statusCode, json: raw ? JSON.parse(raw) : null };
-    };
+    const host = createInMemoryHost(handler, { dispose });
 
     try {
-      const listRes = await invoke('GET', `/thoughtdag/api/phytory/execution/runs?workspaceId=ws-http&specId=${spec.id}`);
-      assert.equal(listRes.statusCode, 200);
+      const listRes = await host.get(`/thoughtdag/api/phytory/execution/runs?workspaceId=ws-http&specId=${spec.id}`);
+      assert.equal(listRes.status, 200);
       assert.equal(listRes.json.trackInfo.track, 'non-git-sandbox');
       assert.equal(listRes.json.trackInfo.windowsSandboxBoundary.showWarning, true);
     } finally {
-      dispose();
+      await host.close();
     }
   });
 });
 
 test('startSpecExecution automatically triggers Brake 2 dual-axis review once all spec slices merge cleanly', async () => {
-  await withTempWorkspace({ initGit: true }, async (wsDir) => {
+  await withTempWorkspace({ initGit: false }, async (wsDir) => {
     const { spec } = await createLockedSpecWithSlices(wsDir, {
       slug: 'auto-brake2-spec',
       sliceDefs: [
@@ -677,12 +664,7 @@ test('startSpecExecution automatically triggers Brake 2 dual-axis review once al
       sliceExecutor: async (ctx) => {
         const out = `${ctx.slice.id}.txt`;
         await writeFile(join(ctx.cwd, out), `verified ${ctx.slice.id}\n`, 'utf8');
-        return {
-          ok: true,
-          codeChecks: [
-            { id: 'seam-pass', name: '验证接缝测试', command: process.execPath, args: ['-e', 'process.exit(0)'] },
-          ],
-        };
+        return passSeam();
       },
     });
 
@@ -704,15 +686,16 @@ test('F-C5: defaultProductionSliceExecutor exits immediately on agent/disposed, 
     { name: 'session/disposed', trigger: (host) => host.emitDisposed('session/disposed', { id: 'real-session' }), pattern: /session\/disposed|销毁/ },
     { name: 'configurable timeout', trigger: null, timeoutMs: 40, pattern: /timeout/i },
   ];
-  for (const mode of modes) await t.test(mode.name, async () => {
-    await withTempWorkspace({}, async (wsDir) => {
-      const { slices } = await createLockedSpecWithSlices(wsDir, {
-        sliceDefs: [{ number: 1, title: '早退超时测试', blockedByNumbers: [] }],
-      });
-      const host = sessionHost({ report: commandReport(), defer: true });
-      const pending = startSingleSliceExecution(wsDir, slices[0].id, {
+  await withTempWorkspace({}, async (wsDir) => {
+    const { slices } = await createLockedSpecWithSlices(wsDir, {
+      sliceDefs: modes.map((_, index) => ({ number: index + 1, title: `早退超时测试 ${index + 1}`, blockedByNumbers: [] })),
+    });
+    for (const [index, mode] of modes.entries()) await t.test(mode.name, async () => {
+      const host = sessionHost({ report: mockCommandReport(), defer: true });
+      const pending = startSingleSliceExecution(wsDir, slices[index].id, {
         ctx: host.ctx,
         workspaceChecksEnabled: false,
+        execFileFn: mockCommandExecFile,
         sessionTimeoutMs: mode.timeoutMs ?? 5_000,
       });
       await host.admitted;
@@ -721,7 +704,7 @@ test('F-C5: defaultProductionSliceExecutor exits immediately on agent/disposed, 
       const run = await pending;
       const elapsed = Date.now() - startedAt;
       assert.ok(elapsed < 2_000, `expected early failure, took ${elapsed}ms`);
-      const state = run.slices[slices[0].id];
+      const state = run.slices[slices[index].id];
       assert.equal(state.status, 'failed');
       assert.match(state.latestBrake1.summary, mode.pattern);
       assert.equal(host.listeners.size, 0);
@@ -839,7 +822,8 @@ test('Sequential: resuming fused or resolving conflict on final slice merges rem
       const brake2Calls = [];
       const reverified = await resolveSliceConflict(wsDir, initial.runId, slices[1].id, {
         action: 'external-editor-reverify',
-        codeChecks: [{ id: 'real-check', command: process.execPath, args: ['-e', 'process.exit(0)'] }],
+        codeChecks: [{ id: 'real-check', command: 'mock-check', args: ['0'] }],
+        execFileFn: mockCommandExecFile,
         declaredOutputs: [{
           sandboxPath: 'shared.txt',
           targetPath: 'shared.txt',
@@ -857,4 +841,5 @@ test('Sequential: resuming fused or resolving conflict on final slice merges rem
       assert.equal(reverified.brakeStage, 'brake3');
     });
   });
+});
 });

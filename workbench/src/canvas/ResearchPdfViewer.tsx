@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { WorkbenchNode } from '../lib/model.ts';
-import type { ResearchLocalPdf } from '../lib/research-pdf.ts';
+import type { ResearchLocalPdf } from '../lib/materials/reference-decoders.ts';
 import { useWorkbench } from '../store.ts';
 import { InlinePdfReader } from './InlinePdfReader.tsx';
 

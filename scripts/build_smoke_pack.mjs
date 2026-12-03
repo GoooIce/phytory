@@ -8,9 +8,9 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   buildIntegrityManifest,
-  createZipArchive,
   validateAndVerifyPackEntries,
-} from '../apps/desktop/src/domain-packs/index.mjs';
+} from '../apps/desktop/src/domain-packs/manifest-validator.mjs';
+import { createZipArchive } from '../apps/desktop/src/domain-packs/zip-archive.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SOURCE_DIR = join(REPO_ROOT, 'fixtures', 'smoke-fixture-pack');

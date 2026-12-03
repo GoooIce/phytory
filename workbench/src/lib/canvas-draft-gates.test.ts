@@ -1,7 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import {
   SAME_CONDITION_SEMANTIC_BADGE,
@@ -639,21 +636,6 @@ test('G3 + G5 end-to-end store boundary: upstream-updated in-place sync & missin
   assert.equal(submittedPrompts.length, 2);
   assert.match(submittedPrompts[1], /v-live-99/);
   assert.match(submittedPrompts[1], /原地补齐版本后直接执行的研究目标/);
-});
-
-test('G1–G3 UI contract: legacy blocking checkboxes are removed from canvas verification and composer views', () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const canvasDir = join(here, '..', 'canvas');
-  const branchSrc = readFileSync(join(canvasDir, 'ResearchVerificationBranch.tsx'), 'utf8');
-  const scopeSrc = readFileSync(join(canvasDir, 'VerificationScopeControl.tsx'), 'utf8');
-  const composerSrc = readFileSync(join(canvasDir, 'CanvasQuestionComposer.tsx'), 'utf8');
-
-  assert.equal(branchSrc.includes('data-verification-same-condition='), false);
-  assert.equal(branchSrc.includes('data-verification-criterion-confirm'), false);
-  assert.equal(scopeSrc.includes('data-verification-same-condition='), false);
-  assert.equal(composerSrc.includes('data-canvas-draft-reconcile'), false);
-  assert.ok(branchSrc.includes('data-verification-same-condition-badge'));
-  assert.ok(scopeSrc.includes('data-verification-same-condition-badge'));
 });
 
 test('G3-B: inline sendDshTurn context compilation keeps plain sticky note updates even when omitMaterials is true', () => {

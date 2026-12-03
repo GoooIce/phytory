@@ -56,28 +56,5 @@ jobs:
           uv venv .venv --python 3.13
           uv pip install --python .venv/bin/python -r requirements.txt -r requirements-dev.txt
 
-      - name: Run OSS / IP / isolation & design-token compliance gate
-        run: |
-          node scripts/check_base_compliance.mjs
-          node scripts/check_design_tokens.mjs
-          node --test scripts/check_base_compliance.test.mjs scripts/check_design_tokens.test.mjs scripts/bootstrap_worktree.test.mjs scripts/build_python_runtime.test.mjs scripts/desktop_release_lib.test.mjs scripts/prepare_desktop_app.test.mjs
-
-      - name: Run Ruff Python checks
-        run: .venv/bin/python -m ruff check --select F --extend-exclude vendor .
-
-      - name: Run protocol and host adapter tests
-        run: |
-          node --test packages/workbench-protocols/tests/*.test.mjs
-          node --test --test-concurrency=4 --test-timeout=30000 workbench/dsh/*.test.mjs
-
-      - name: Lint, test, and build workbench
-        run: |
-          npm --prefix workbench run lint
-          npm --prefix workbench test
-          npm --prefix workbench run build
-
-      - name: Run Python unit tests
-        run: .venv/bin/python -m pytest tests/ -q
-
-      - name: Run desktop shell and domain-pack tests
-        run: PHYTORY_PYTHON_BIN="$PWD/.venv/bin/python" npm --prefix apps/desktop test
+      - name: Run unified full verification suite
+        run: PHYTORY_PYTHON_BIN="$PWD/.venv/bin/python" node scripts/verify.mjs full

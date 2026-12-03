@@ -32,86 +32,19 @@ import { describeCanvasWire } from './canvas-wire-reading.ts';
 import { collectCanvasMentionItems } from './canvas-mention-autocomplete.ts';
 import { formatShortCodeLegendPrompt } from './inline-citations.ts';
 import { useWorkbench } from '../store.ts';
+import { installFakeIndexedDB } from './test-adapters.ts';
 import { loadTsxHarness } from './test-tsx-ssr.ts';
 
 const LIB_DIR = dirname(fileURLToPath(import.meta.url));
-const originalIndexedDB = globalThis.indexedDB;
 const originalWindow = globalThis.window;
-
-const database = new Map<unknown, unknown>();
-
-function installMemoryIndexedDB(): void {
-  const open = () => {
-    const request: {
-      result?: unknown;
-      error?: unknown;
-      onupgradeneeded?: () => void;
-      onsuccess?: () => void;
-      onerror?: () => void;
-    } = {};
-    const db = {
-      objectStoreNames: { contains: () => true },
-      createObjectStore: () => ({}),
-      transaction: (_names: unknown, _mode?: IDBTransactionMode) => {
-        const tx: {
-          error?: unknown;
-          oncomplete?: () => void;
-          onabort?: () => void;
-          onerror?: () => void;
-          abort: () => void;
-          objectStore: () => unknown;
-        } = {
-          abort() {
-            queueMicrotask(() => tx.onabort?.());
-          },
-          objectStore() {
-            let pending = 0;
-            const settle = () => {
-              if (pending === 0) queueMicrotask(() => tx.oncomplete?.());
-            };
-            return {
-              transaction: tx,
-              get(key: IDBValidKey) {
-                pending += 1;
-                const req: { result?: unknown; onsuccess?: () => void; onerror?: () => void } = {};
-                queueMicrotask(() => {
-                  req.result = structuredClone(database.get(key));
-                  req.onsuccess?.();
-                  pending -= 1;
-                  settle();
-                });
-                return req;
-              },
-              put(value: unknown, key: IDBValidKey) {
-                database.set(key, structuredClone(value));
-                return {};
-              },
-              delete(key: IDBValidKey) {
-                database.delete(key);
-                return {};
-              },
-            };
-          },
-        };
-        return tx;
-      },
-    };
-    queueMicrotask(() => {
-      request.result = db;
-      request.onsuccess?.();
-    });
-    return request;
-  };
-  Object.defineProperty(globalThis, 'indexedDB', { value: { open }, configurable: true, writable: true });
-}
+const idb = installFakeIndexedDB();
 
 beforeEach(() => {
-  database.clear();
-  installMemoryIndexedDB();
+  idb.clear();
 });
 
 after(() => {
-  Object.defineProperty(globalThis, 'indexedDB', { value: originalIndexedDB, configurable: true, writable: true });
+  idb.restore();
   Object.defineProperty(globalThis, 'window', { value: originalWindow, configurable: true, writable: true });
 });
 

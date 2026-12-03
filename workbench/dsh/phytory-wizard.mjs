@@ -38,9 +38,12 @@ import {
   HostRouteError,
   failHostRoute as fail,
   fence,
+  readJsonBody as readHostJsonBody,
+  resolveWorkspace,
   safeService,
   sendJson as send,
   trustedHostSet,
+  validateWorkspaceId,
 } from './host-utils.mjs';
 import {
   assertSafeWorkspacePath,
@@ -56,35 +59,7 @@ const MAX_JSON_BODY = 1024 * 1024;
 const RUNTIME_WIZARDS_DIR = ['.phytory', 'runtime', 'wizards'];
 const ARTIFACT_WIZARDS_DIR = ['.phytory', 'artifacts', 'wizards'];
 
-async function readJsonBody(req) {
-  let size = 0;
-  const chunks = [];
-  for await (const chunk of req) {
-    const buf = Buffer.from(chunk);
-    size += buf.length;
-    if (size > MAX_JSON_BODY) fail(413, '请求体过大');
-    chunks.push(buf);
-  }
-  const raw = Buffer.concat(chunks).toString('utf8').trim();
-  if (!raw) return {};
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    fail(400, '请求体不是合法的 JSON');
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    fail(400, '请求体必须是 JSON 对象');
-  }
-  return parsed;
-}
-
-function validateWorkspaceId(raw) {
-  if (typeof raw !== 'string' || !raw.trim() || /[\0/\\]/.test(raw)) {
-    fail(400, '无效的 workspaceId');
-  }
-  return raw.trim();
-}
+const readJsonBody = req => readHostJsonBody(req, MAX_JSON_BODY);
 
 function validateSlug(raw) {
   const slug = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
@@ -92,18 +67,6 @@ function validateSlug(raw) {
     fail(400, '无效的人工向导标识');
   }
   return slug;
-}
-
-function resolveWorkspace(ctx, workspaceId) {
-  const registry = safeService(ctx, 'workspaceRegistry');
-  if (!registry || typeof registry.get !== 'function') {
-    fail(503, '工作区注册表不可用');
-  }
-  const workspace = registry.get(workspaceId);
-  if (!workspace || typeof workspace.path !== 'string' || !workspace.path.trim()) {
-    fail(404, `未找到本地工作区：${workspaceId}`);
-  }
-  return workspace;
 }
 
 async function atomicWriteSecretFile0600(workspaceReal, relParts, content) {
@@ -132,9 +95,10 @@ async function atomicWriteSecretFile0600(workspaceReal, relParts, content) {
 /**
  * Validate a generated Bash script with real `bash -n`.
  */
-export async function validateBashScriptSyntax(scriptPath) {
+export async function validateBashScriptSyntax(scriptPath, { execFileFn = execFileAsync } = {}) {
+  const runner = typeof execFileFn === 'function' ? execFileFn : execFileAsync;
   try {
-    await execFileAsync('bash', ['-n', scriptPath], { timeout: 5000 });
+    await runner('bash', ['-n', scriptPath], { timeout: 5000 });
     return { ok: true, checker: 'bash -n' };
   } catch (error) {
     const stderr = typeof error?.stderr === 'string' ? error.stderr.trim() : '';
@@ -147,17 +111,18 @@ export async function validateBashScriptSyntax(scriptPath) {
  * Check whether `envFile` (default `.env`) is ignored by Git in a Git workspace.
  * Non-Git workspaces return `{ isGitRepo: false, ignored: true }`.
  */
-export async function checkGitEnvIgnore(workspaceRoot, envFile = '.env') {
+export async function checkGitEnvIgnore(workspaceRoot, envFile = '.env', { execFileFn = null } = {}) {
   if (!isSafeEnvFilePath(envFile)) {
     fail(400, `不合法的环境文件路径：${String(envFile)}`);
   }
   const { workspaceReal } = await assertSafeWorkspacePath(workspaceRoot);
-  const gitInfo = await getWorkspaceGitInfo(workspaceReal);
+  const gitInfo = await getWorkspaceGitInfo(workspaceReal, execFileFn ? { execFileFn } : undefined);
   if (!gitInfo.isGitRepo) {
     return { isGitRepo: false, envFile, ignored: true };
   }
+  const runner = typeof execFileFn === 'function' ? execFileFn : execFileAsync;
   try {
-    await execFileAsync('git', ['check-ignore', '-q', envFile], {
+    await runner('git', ['check-ignore', '-q', envFile], {
       cwd: workspaceReal,
       timeout: 3000,
     });
@@ -170,7 +135,7 @@ export async function checkGitEnvIgnore(workspaceRoot, envFile = '.env') {
 /**
  * Atomically append `envFile` (e.g. `.env`) to root `.gitignore` and re-verify via `git check-ignore`.
  */
-export async function patchGitignoreForEnv(workspaceRoot, envFile = '.env') {
+export async function patchGitignoreForEnv(workspaceRoot, envFile = '.env', { execFileFn = null } = {}) {
   if (!isSafeEnvFilePath(envFile)) {
     fail(400, `不合法的环境文件路径：${String(envFile)}`);
   }
@@ -185,7 +150,7 @@ export async function patchGitignoreForEnv(workspaceRoot, envFile = '.env') {
       const next = `${prefix}${envFile}\n`;
       await atomicWriteText(workspaceReal, ['.gitignore'], next);
     }
-    const status = await checkGitEnvIgnore(workspaceReal, envFile);
+    const status = await checkGitEnvIgnore(workspaceReal, envFile, { execFileFn });
     return {
       ok: status.ignored,
       ...status,
@@ -220,10 +185,10 @@ async function readEnvFileKeyNames(workspaceReal, envFile) {
   return keys;
 }
 
-async function writeKeyToEnvFile(workspaceReal, envFile, key, secretValue) {
+async function writeKeyToEnvFile(workspaceReal, envFile, key, secretValue, { execFileFn = null } = {}) {
   const lockKey = `env:${workspaceReal}:${envFile}`;
   return withSerialLock(lockKey, async () => {
-    const ignoreStatus = await checkGitEnvIgnore(workspaceReal, envFile);
+    const ignoreStatus = await checkGitEnvIgnore(workspaceReal, envFile, { execFileFn });
     if (ignoreStatus.isGitRepo && !ignoreStatus.ignored) {
       const err = new HostRouteError(
         409,
@@ -420,7 +385,7 @@ export async function listWizards(workspaceRoot, { credentialVault = null } = {}
   return wizards;
 }
 
-export async function saveWizardDefinition(workspaceRoot, input, { credentialVault = null } = {}) {
+export async function saveWizardDefinition(workspaceRoot, input, { credentialVault = null, execFileFn = null } = {}) {
   const validated = validateWizardDefinition(input);
   if (!validated.ok) fail(400, validated.error);
 
@@ -440,7 +405,7 @@ export async function saveWizardDefinition(workspaceRoot, input, { credentialVau
     if (process.platform !== 'win32') {
       await chmod(scriptAbs, 0o755).catch(() => {});
     }
-    const scriptValidation = await validateBashScriptSyntax(scriptAbs);
+    const scriptValidation = await validateBashScriptSyntax(scriptAbs, { execFileFn });
     if (!scriptValidation.ok) {
       fail(500, `向导脚本语法校验失败（bash -n）：${scriptValidation.error}`);
     }
@@ -463,7 +428,7 @@ export async function saveWizardDefinition(workspaceRoot, input, { credentialVau
 
     let archivedScriptPath = state.archivedScriptPath;
     if (def.reusable && !archivedScriptPath) {
-      const archived = await archiveWizardScriptUnlocked(workspaceReal, def, state, templateSh);
+      const archived = await archiveWizardScriptUnlocked(workspaceReal, def, state, templateSh, { execFileFn });
       archivedScriptPath = archived.archivedScriptPath;
       state.archivedScriptPath = archivedScriptPath;
     }
@@ -476,7 +441,7 @@ export async function saveWizardDefinition(workspaceRoot, input, { credentialVau
     )];
     const gitEnvChecks = [];
     for (const envFile of envFiles) {
-      gitEnvChecks.push(await checkGitEnvIgnore(workspaceReal, envFile));
+      gitEnvChecks.push(await checkGitEnvIgnore(workspaceReal, envFile, { execFileFn }));
     }
 
     return {
@@ -493,13 +458,13 @@ export async function saveWizardDefinition(workspaceRoot, input, { credentialVau
   });
 }
 
-async function archiveWizardScriptUnlocked(workspaceReal, def, state, templateSh) {
+async function archiveWizardScriptUnlocked(workspaceReal, def, state, templateSh, { execFileFn = null } = {}) {
   const scriptParts = ['scripts', `${def.slug}.sh`];
   const scriptAbs = await atomicWriteText(workspaceReal, scriptParts, templateSh);
   if (process.platform !== 'win32') {
     await chmod(scriptAbs, 0o755).catch(() => {});
   }
-  const scriptValidation = await validateBashScriptSyntax(scriptAbs);
+  const scriptValidation = await validateBashScriptSyntax(scriptAbs, { execFileFn });
   if (!scriptValidation.ok) {
     fail(500, `归档脚本语法校验失败（bash -n）：${scriptValidation.error}`);
   }
@@ -557,14 +522,14 @@ async function archiveWizardScriptUnlocked(workspaceReal, def, state, templateSh
   };
 }
 
-export async function archiveWizardScript(workspaceRoot, rawSlug) {
+export async function archiveWizardScript(workspaceRoot, rawSlug, { execFileFn = null } = {}) {
   const slug = validateSlug(rawSlug);
   const { workspaceReal } = await assertSafeWorkspacePath(workspaceRoot);
   const lockKey = `wizard:${workspaceReal}:${slug}`;
   return withSerialLock(lockKey, async () => {
     const bundle = await readWizardBundle(workspaceReal, slug);
     const templateSh = renderWizardTemplateSh(bundle.definition);
-    return archiveWizardScriptUnlocked(workspaceReal, bundle.definition, bundle.state, templateSh);
+    return archiveWizardScriptUnlocked(workspaceReal, bundle.definition, bundle.state, templateSh, { execFileFn });
   });
 }
 
@@ -572,7 +537,7 @@ export async function writeWizardSecretDirect(
   workspaceRoot,
   rawSlug,
   { stepId, value },
-  { credentialVault = null, ghSecretWriter = defaultGhSecretWriter, onAgentReceipt = null } = {},
+  { credentialVault = null, ghSecretWriter = defaultGhSecretWriter, onAgentReceipt = null, execFileFn = null } = {},
 ) {
   const slug = validateSlug(rawSlug);
   if (typeof value !== 'string' || value.length === 0) {
@@ -593,7 +558,7 @@ export async function writeWizardSecretDirect(
     }
 
     if (target === 'env') {
-      await writeKeyToEnvFile(workspaceReal, envFile, key, value);
+      await writeKeyToEnvFile(workspaceReal, envFile, key, value, { execFileFn });
     } else if (target === 'credential-vault') {
       if (!credentialVault || typeof credentialVault.set !== 'function') {
         fail(503, '桌面端凭证保险库当前不可用，请确认在桌面应用内运行或改用 .env 目标');
@@ -698,6 +663,7 @@ export function createPhytoryWizardHandler(ctx, config = {}) {
   const ghSecretWriter = typeof config.ghSecretWriter === 'function'
     ? config.ghSecretWriter
     : defaultGhSecretWriter;
+  const execFileFn = typeof config.execFileFn === 'function' ? config.execFileFn : null;
   const onAgentReceipt = typeof config.onAgentReceipt === 'function' ? config.onAgentReceipt : null;
 
   const getVault = () => resolveCredentialVault(ctx, config);
@@ -722,7 +688,7 @@ export function createPhytoryWizardHandler(ctx, config = {}) {
         const body = await readJsonBody(req);
         const workspaceId = validateWorkspaceId(body.workspaceId);
         const workspace = resolveWorkspace(ctx, workspaceId);
-        const result = await saveWizardDefinition(workspace.path, body, { credentialVault: getVault() });
+        const result = await saveWizardDefinition(workspace.path, body, { credentialVault: getVault(), execFileFn });
         return send(res, 201, result);
       }
 
@@ -732,7 +698,7 @@ export function createPhytoryWizardHandler(ctx, config = {}) {
         const workspaceId = validateWorkspaceId(body.workspaceId);
         const workspace = resolveWorkspace(ctx, workspaceId);
         const envFile = typeof body.envFile === 'string' && body.envFile.trim() ? body.envFile.trim() : '.env';
-        const result = await patchGitignoreForEnv(workspace.path, envFile);
+        const result = await patchGitignoreForEnv(workspace.path, envFile, { execFileFn });
         return send(res, 200, result);
       }
 
@@ -741,7 +707,7 @@ export function createPhytoryWizardHandler(ctx, config = {}) {
         const workspaceId = validateWorkspaceId(url.searchParams.get('workspaceId'));
         const workspace = resolveWorkspace(ctx, workspaceId);
         const envFile = url.searchParams.get('envFile') || '.env';
-        const result = await checkGitEnvIgnore(workspace.path, envFile);
+        const result = await checkGitEnvIgnore(workspace.path, envFile, { execFileFn });
         return send(res, 200, result);
       }
 
@@ -766,7 +732,7 @@ export function createPhytoryWizardHandler(ctx, config = {}) {
           )];
           const gitEnvChecks = [];
           for (const envFile of envFiles) {
-            gitEnvChecks.push(await checkGitEnvIgnore(workspaceReal, envFile));
+            gitEnvChecks.push(await checkGitEnvIgnore(workspaceReal, envFile, { execFileFn }));
           }
           return send(res, 200, {
             definition: bundle.definition,
@@ -793,6 +759,7 @@ export function createPhytoryWizardHandler(ctx, config = {}) {
               credentialVault: getVault(),
               ghSecretWriter,
               onAgentReceipt,
+              execFileFn,
             },
           );
           return send(res, 200, result);
@@ -821,7 +788,7 @@ export function createPhytoryWizardHandler(ctx, config = {}) {
           const body = await readJsonBody(req);
           const workspaceId = validateWorkspaceId(body.workspaceId);
           const workspace = resolveWorkspace(ctx, workspaceId);
-          const result = await archiveWizardScript(workspace.path, slug);
+          const result = await archiveWizardScript(workspace.path, slug, { execFileFn });
           return send(res, 200, result);
         }
       }
