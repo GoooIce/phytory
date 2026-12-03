@@ -221,10 +221,12 @@ export interface MaterialSummaryResult {
   sheets?: TableSheetProfile[];
   legacyFormat?: 'xls' | 'doc' | 'ppt';
   parseError?: string;
+  clearedParseError?: boolean;
   text?: string;
   imageDataUrl?: string;
   fileVersion?: string;
   encoding?: string;
+  encodingResolved?: boolean;
   companionCachePath?: string;
   outline?: MaterialOutlineItem[];
   lineCount?: number;
@@ -395,10 +397,34 @@ export interface MaterialFormattedReference {
   status: WorkspacePathStatus;
 }
 
+export type LegacyBinaryFormat = 'xls' | 'doc' | 'ppt';
+
+export interface MaterialSkeletonReadSpec {
+  supportsSkeleton: boolean;
+  /** Max byte prefix/file size to read for skeleton extraction. */
+  maxBytes: number;
+  /** True for container formats (OOXML/XLSX) where truncated reads cannot parse ZIP central directory. */
+  requiresCompleteBytes?: boolean;
+}
+
 export interface MaterialExtractSource {
   file?: File;
+  /** Pre-read bounded bytes (from workspace host or caller buffer to avoid duplicate reads). */
+  bytes?: Uint8Array;
+  fileName?: string;
+  mimeType?: string;
+  size?: number;
+  truncated?: boolean;
   entry?: MaterialEntry;
   files?: Array<{ file: File; path: string; handleId: string }>;
+}
+
+export interface MaterialExtractContext {
+  maxPreviewBytes?: number;
+  workspaceId?: string;
+  sourcePath?: string;
+  fileVersion?: string;
+  host?: MaterialsHost;
 }
 
 export interface MaterialPlugin {
@@ -408,16 +434,19 @@ export interface MaterialPlugin {
   readonly priority: number;
   readonly label: string;
   match(candidate: MaterialCandidate): boolean;
+  /** Optional sub-kind refinement (e.g., table plugin returns 'excel' for .xlsx/.xls, 'table' for .csv/.tsv). */
+  classifyKind?(candidate: MaterialCandidate): MaterialKind;
+  /** Detect legacy binary sub-formats (.xls/.doc/.ppt) without parallel extension switches. */
+  detectLegacyFormat?(candidate: Pick<MaterialCandidate, 'name' | 'mimeType' | 'entry' | 'node'>): LegacyBinaryFormat | undefined;
+  /** Declare bounded read-cap & completeness requirement for workspace/File skeleton extraction. */
+  getSkeletonReadSpec?(candidate: Pick<MaterialCandidate, 'name' | 'mimeType' | 'kindHint' | 'entry' | 'node'>): MaterialSkeletonReadSpec;
+  /** Check whether an existing node still needs lazy skeleton / companion cache hydration. */
+  isSkeletonComplete?(node: WorkbenchNode, options?: { drifted?: boolean }): boolean;
   extractSummary(
     source: MaterialExtractSource,
-    context?: {
-      maxPreviewBytes?: number;
-      workspaceId?: string;
-      sourcePath?: string;
-      fileVersion?: string;
-      host?: MaterialsHost;
-    },
+    context?: MaterialExtractContext,
   ): Promise<MaterialSummaryResult> | MaterialSummaryResult;
-  renderPreview(props: MaterialPreviewProps): ReactNode;
   formatReference(node: WorkbenchNode, context: MaterialReferenceContext): MaterialFormattedReference;
+  /** Optional compact reference lines emitted by folderMaterialPlugin for non-active selected child entries. */
+  formatSelectedEntryLines?(node: WorkbenchNode, entry: MaterialEntry): string[];
 }

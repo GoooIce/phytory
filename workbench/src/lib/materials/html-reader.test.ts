@@ -339,11 +339,9 @@ test('SSR UI contracts: HtmlPreviewView renders ADR-0005 static sanitized view, 
       import { useWorkbench } from '../../store.ts';
       import { sanitizeHtmlToDocument } from './html-sanitizer.ts';
       import { HtmlPreviewView, SanitizedHtmlStaticView } from '../../canvas/materials/HtmlPreviewView.tsx';
-      import { ensureBuiltinMaterialViewsRegistered } from '../../canvas/materials/plugin-views.tsx';
       import { SourceReaderPanel } from '../../canvas/SourceReaderPanel.tsx';
 
       export function runHtmlUiChecks() {
-        ensureBuiltinMaterialViewsRegistered();
         useWorkbench.setState({
           ready: true,
           source: 'project',

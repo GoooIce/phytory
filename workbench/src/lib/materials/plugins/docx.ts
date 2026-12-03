@@ -1,6 +1,7 @@
 import type { CanvasMaterialPreview } from '../../canvas-material-import.ts';
 import type { WorkbenchNode } from '../../model.ts';
 import { readResearchFileReference } from '../../research-file.ts';
+import { resolveExtractByteSource, resolveExtractSourceMetadata, sha256Hex } from '../byte-source.ts';
 import { parseDocx, renderDocxToMarkdown } from '../docx-parser.ts';
 import { formatDshFileMention } from '../mention.ts';
 import { syncCompanionMarkdownCache } from '../ooxml-cache.ts';
@@ -9,13 +10,12 @@ import type {
   MaterialCandidate,
   MaterialFormattedReference,
   MaterialPlugin,
-  MaterialPreviewProps,
   MaterialReferenceContext,
   MaterialSummaryResult,
 } from '../types.ts';
-import { renderRegisteredMaterialPreview } from '../view-registry.ts';
 import { formatByteSize, resolveNodeWorkspacePath } from '../workspace-match.ts';
-import { sha256Hex } from '../workspace-reference.ts';
+
+export const MAX_DOCX_SKELETON_BYTES = 16 * 1024 * 1024;
 
 export function isLegacyDocFile(name: string, mime = ''): boolean {
   const lower = name.toLowerCase();
@@ -43,69 +43,98 @@ export const docxMaterialPlugin: MaterialPlugin = {
     return isDocxFile(candidate.name, candidate.mimeType) || isLegacyDocFile(candidate.name, candidate.mimeType);
   },
 
-  async extractSummary(source, context): Promise<MaterialSummaryResult> {
-    const file = source.file;
-    if (!file) {
-      const name = source.entry?.name ?? 'Word 文档';
-      return {
-        kind: 'docx',
-        title: name,
-        ...(isLegacyDocFile(name, source.entry?.mimeType) ? { legacyFormat: 'doc' as const } : {}),
-      };
-    }
+  detectLegacyFormat(candidate) {
+    return isLegacyDocFile(candidate.name, candidate.mimeType) ? 'doc' : undefined;
+  },
 
-    if (isLegacyDocFile(file.name, file.type)) {
+  getSkeletonReadSpec(candidate) {
+    if (isLegacyDocFile(candidate.name, candidate.mimeType)) {
+      return { supportsSkeleton: false, maxBytes: 0 };
+    }
+    return { supportsSkeleton: true, maxBytes: MAX_DOCX_SKELETON_BYTES, requiresCompleteBytes: true };
+  },
+
+  isSkeletonComplete(node: WorkbenchNode): boolean {
+    const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;
+    if (preview?.parseError) return true;
+    const hasCache = Boolean(node.data.companionCachePath ?? preview?.companionCachePath);
+    const hasSkeleton = typeof preview?.wordCount === 'number'
+      || (Array.isArray(node.data.outline) && node.data.outline.length > 0)
+      || (Array.isArray(preview?.outline) && preview.outline.length > 0);
+    return hasCache && hasSkeleton;
+  },
+
+  async extractSummary(source, context): Promise<MaterialSummaryResult> {
+    const meta = resolveExtractSourceMetadata(source, 'Word 文档');
+    if (isLegacyDocFile(meta.name, meta.mimeType ?? '')) {
       return {
         kind: 'docx',
-        title: file.name,
-        ...(file.type ? { mimeType: file.type } : {}),
-        size: file.size,
+        title: meta.name,
+        ...(meta.mimeType ? { mimeType: meta.mimeType } : {}),
+        ...(typeof meta.size === 'number' ? { size: meta.size } : {}),
         legacyFormat: 'doc',
       };
     }
 
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const fileVersion = context?.fileVersion ?? sha256Hex(bytes);
+    const maxBytes = context?.maxPreviewBytes ?? MAX_DOCX_SKELETON_BYTES;
+    const byteSource = await resolveExtractByteSource(source, maxBytes);
+    if (!byteSource) {
+      return {
+        kind: 'docx',
+        title: meta.name,
+        ...(meta.mimeType ? { mimeType: meta.mimeType } : {}),
+        ...(typeof meta.size === 'number' ? { size: meta.size } : {}),
+      };
+    }
+
+    if (byteSource.truncated) {
+      return {
+        kind: 'docx',
+        title: byteSource.name,
+        ...(byteSource.mimeType ? { mimeType: byteSource.mimeType } : {}),
+        size: byteSource.size,
+        ...(context?.fileVersion ? { fileVersion: context.fileVersion } : {}),
+      };
+    }
+
+    const fileVersion = context?.fileVersion ?? sha256Hex(byteSource.bytes);
 
     try {
-      const parsed = await parseDocx(bytes);
+      const parsed = await parseDocx(byteSource.bytes);
       const cacheSync = context?.workspaceId
         ? await syncCompanionMarkdownCache({
             workspaceId: context.workspaceId,
             sourceSha256: fileVersion,
             sourcePath: context.sourcePath,
             format: 'docx',
-            markdown: renderDocxToMarkdown(parsed, file.name),
+            markdown: renderDocxToMarkdown(parsed, byteSource.name),
             ...(context.host ? { host: context.host } : {}),
           })
         : null;
       return {
         kind: 'docx',
-        title: file.name,
-        ...(file.type ? { mimeType: file.type } : {}),
-        size: file.size,
+        title: byteSource.name,
+        ...(byteSource.mimeType ? { mimeType: byteSource.mimeType } : {}),
+        size: byteSource.size,
         fileVersion,
         ...(cacheSync?.synced && cacheSync.relativePath ? { companionCachePath: cacheSync.relativePath } : {}),
         ...(parsed.outline.length > 0 ? { outline: parsed.outline } : {}),
         wordCount: parsed.wordCount,
         tableCount: parsed.tableCount,
         ...(parsed.warnings.length > 0 ? { warnings: parsed.warnings } : {}),
+        clearedParseError: true,
       };
     } catch (caught) {
       const { message } = classifyOoxmlError(caught);
       return {
         kind: 'docx',
-        title: file.name,
-        ...(file.type ? { mimeType: file.type } : {}),
-        size: file.size,
+        title: byteSource.name,
+        ...(byteSource.mimeType ? { mimeType: byteSource.mimeType } : {}),
+        size: byteSource.size,
         fileVersion,
         parseError: message,
       };
     }
-  },
-
-  renderPreview(props: MaterialPreviewProps) {
-    return renderRegisteredMaterialPreview('docx', props);
   },
 
   formatReference(node: WorkbenchNode, context: MaterialReferenceContext): MaterialFormattedReference {

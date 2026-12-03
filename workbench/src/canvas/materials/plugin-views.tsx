@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { folderTitle, readFolderEntries } from '../../lib/materials/plugins/folder.ts';
 import { updateNodePageRanges } from '../../lib/materials/page-ranges.ts';
 import {
@@ -8,9 +8,9 @@ import {
 } from '../../lib/materials/source-loader.ts';
 import type {
   MaterialEntry,
+  MaterialKind,
   MaterialPreviewProps,
 } from '../../lib/materials/types.ts';
-import { registerMaterialPreviewRenderer } from '../../lib/materials/view-registry.ts';
 import { formatByteSize } from '../../lib/materials/workspace-match.ts';
 import { readLocalPdfReference, type ResearchLocalPdf } from '../../lib/research-pdf.ts';
 import { useWorkbench } from '../../store.ts';
@@ -496,26 +496,30 @@ function GenericFilePreviewView(props: MaterialPreviewProps) {
   );
 }
 
-let registered = false;
+export type MaterialPreviewRenderer = (props: MaterialPreviewProps) => ReactNode;
 
-export function ensureBuiltinMaterialViewsRegistered(): void {
-  if (registered) return;
-  registered = true;
-  registerMaterialPreviewRenderer('folder', (props) => <FolderPreviewView {...props} />);
-  registerMaterialPreviewRenderer('image', (props) => <ImagePreviewBody {...props} />);
-  const AudioView = createMediaPreviewView('audio');
-  const VideoView = createMediaPreviewView('video');
-  registerMaterialPreviewRenderer('audio', (props) => <AudioView {...props} />);
-  registerMaterialPreviewRenderer('video', (props) => <VideoView {...props} />);
-  registerMaterialPreviewRenderer('pdf', (props) => <PdfPreviewView {...props} />);
-  registerMaterialPreviewRenderer('table', (props) => <TablePreviewView {...props} />);
-  registerMaterialPreviewRenderer('excel', (props) => <TablePreviewView {...props} />);
-  registerMaterialPreviewRenderer('docx', (props) => <DocxPreviewView {...props} />);
-  registerMaterialPreviewRenderer('pptx', (props) => <PptxPreviewView {...props} />);
-  registerMaterialPreviewRenderer('html', (props) => <HtmlPreviewView {...props} />);
-  registerMaterialPreviewRenderer('markdown', (props) => <MarkdownReaderView {...props} />);
-  registerMaterialPreviewRenderer('text', (props) => <TextReaderView {...props} />);
-  registerMaterialPreviewRenderer('model3d', (props) => <Model3dPreviewView {...props} />);
-  registerMaterialPreviewRenderer('database', (props) => <DatabasePreviewView {...props} />);
-  registerMaterialPreviewRenderer('file', (props) => <GenericFilePreviewView {...props} />);
+const AudioPreviewView = createMediaPreviewView('audio');
+const VideoPreviewView = createMediaPreviewView('video');
+
+export const MATERIAL_PREVIEW_RENDERERS: Record<MaterialKind, MaterialPreviewRenderer> = {
+  folder: (props) => <FolderPreviewView {...props} />,
+  image: (props) => <ImagePreviewBody {...props} />,
+  audio: (props) => <AudioPreviewView {...props} />,
+  video: (props) => <VideoPreviewView {...props} />,
+  pdf: (props) => <PdfPreviewView {...props} />,
+  table: (props) => <TablePreviewView {...props} />,
+  excel: (props) => <TablePreviewView {...props} />,
+  docx: (props) => <DocxPreviewView {...props} />,
+  pptx: (props) => <PptxPreviewView {...props} />,
+  html: (props) => <HtmlPreviewView {...props} />,
+  markdown: (props) => <MarkdownReaderView {...props} />,
+  text: (props) => <TextReaderView {...props} />,
+  model3d: (props) => <Model3dPreviewView {...props} />,
+  database: (props) => <DatabasePreviewView {...props} />,
+  file: (props) => <GenericFilePreviewView {...props} />,
+};
+
+export function renderMaterialPreview(kind: MaterialKind, props: MaterialPreviewProps): ReactNode {
+  const renderer = MATERIAL_PREVIEW_RENDERERS[kind];
+  return renderer(props);
 }

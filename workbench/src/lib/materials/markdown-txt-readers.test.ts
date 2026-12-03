@@ -14,7 +14,7 @@ test('SafeMarkdownView, LinedTextView, MarkdownReaderView, and TextReaderView SS
       import { renderToString } from 'react-dom/server';
       import { decodeGraph } from '../model.ts';
       import { defaultMaterialRegistry } from './registry.ts';
-      import { ensureBuiltinMaterialViewsRegistered } from '../../canvas/materials/plugin-views.tsx';
+      import { MATERIAL_PREVIEW_RENDERERS, renderMaterialPreview } from '../../canvas/materials/plugin-views.tsx';
       import { SafeMarkdownView } from '../../canvas/materials/SafeMarkdownView.tsx';
       import { LinedTextView } from '../../canvas/materials/LinedTextView.tsx';
       import { MarkdownReaderView } from '../../canvas/materials/MarkdownReaderView.tsx';
@@ -38,7 +38,12 @@ test('SafeMarkdownView, LinedTextView, MarkdownReaderView, and TextReaderView SS
       }
 
       export function runReaderChecks() {
-        ensureBuiltinMaterialViewsRegistered();
+        const expectedKinds = ['folder', 'pdf', 'html', 'docx', 'pptx', 'table', 'excel', 'markdown', 'text', 'image', 'audio', 'video', 'model3d', 'database', 'file'] as const;
+        for (const k of expectedKinds) {
+          if (typeof MATERIAL_PREVIEW_RENDERERS[k] !== 'function') {
+            throw new Error('Missing preview renderer for ' + k);
+          }
+        }
 
         const mdRich = [
           '# 实验背景',
@@ -245,7 +250,7 @@ test('SafeMarkdownView, LinedTextView, MarkdownReaderView, and TextReaderView SS
           },
         }));
 
-        const mdPluginHtml = renderToString(React.createElement(() => defaultMaterialRegistry.resolve({ name: 'a.md' }).renderPreview({
+        const mdPluginHtml = renderToString(React.createElement(() => renderMaterialPreview(defaultMaterialRegistry.classify({ name: 'a.md' }), {
           nodeId: 'md-1',
           node: mdNode,
           viewMode: 'expanded',
@@ -253,7 +258,7 @@ test('SafeMarkdownView, LinedTextView, MarkdownReaderView, and TextReaderView SS
           projectId: 'p-1',
           workspaceId: 'ws-1',
         })));
-        const txtPluginHtml = renderToString(React.createElement(() => defaultMaterialRegistry.resolve({ name: 'a.txt' }).renderPreview({
+        const txtPluginHtml = renderToString(React.createElement(() => renderMaterialPreview(defaultMaterialRegistry.classify({ name: 'a.txt' }), {
           nodeId: 'txt-1',
           node: txtNode,
           viewMode: 'expanded',

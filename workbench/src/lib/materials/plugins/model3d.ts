@@ -1,9 +1,11 @@
 import type { CanvasMaterialPreview } from '../../canvas-material-import.ts';
 import type { WorkbenchNode } from '../../model.ts';
 import { readResearchFileReference } from '../../research-file.ts';
+import { resolveExtractSourceMetadata } from '../byte-source.ts';
 import { formatDshFileMention } from '../mention.ts';
 import {
   detectModel3dFormat,
+  inspectModel3dBytes,
   inspectModel3dFile,
   isModel3dFile,
 } from '../model3d-parser.ts';
@@ -11,12 +13,10 @@ import type {
   MaterialCandidate,
   MaterialFormattedReference,
   MaterialPlugin,
-  MaterialPreviewProps,
   MaterialReferenceContext,
   MaterialSummaryResult,
   Model3dSummaryMeta,
 } from '../types.ts';
-import { renderRegisteredMaterialPreview } from '../view-registry.ts';
 import { formatByteSize, resolveNodeWorkspacePath } from '../workspace-match.ts';
 
 function formatBoundsText(meta: Model3dSummaryMeta): string | null {
@@ -89,12 +89,33 @@ export const model3dMaterialPlugin: MaterialPlugin = {
     return isModel3dFile(candidate.name, candidate.mimeType);
   },
 
+  getSkeletonReadSpec() {
+    return { supportsSkeleton: false, maxBytes: 0 };
+  },
+
   async extractSummary(source): Promise<MaterialSummaryResult> {
-    const file = source.file;
-    if (!file) {
+    if (source.bytes) {
+      const meta = resolveExtractSourceMetadata(source, '3D 模型');
+      const size = meta.size ?? source.bytes.byteLength;
+      const model3d = inspectModel3dBytes(meta.name, meta.mimeType ?? '', size, source.bytes, Boolean(source.truncated));
       return {
         kind: 'model3d',
-        title: source.entry?.name ?? '3D 模型',
+        title: meta.name,
+        ...(meta.mimeType ? { mimeType: meta.mimeType } : {}),
+        size,
+        model3d,
+        ...(model3d.parseError ? { parseError: model3d.parseError } : {}),
+        ...(model3d.warning ? { warnings: [model3d.warning] } : {}),
+      };
+    }
+    const file = source.file;
+    if (!file) {
+      const meta = resolveExtractSourceMetadata(source, '3D 模型');
+      return {
+        kind: 'model3d',
+        title: meta.name,
+        ...(meta.mimeType ? { mimeType: meta.mimeType } : {}),
+        ...(typeof meta.size === 'number' ? { size: meta.size } : {}),
         ...(source.entry?.model3d ? { model3d: source.entry.model3d } : {}),
       };
     }
@@ -108,10 +129,6 @@ export const model3dMaterialPlugin: MaterialPlugin = {
       ...(model3d.parseError ? { parseError: model3d.parseError } : {}),
       ...(model3d.warning ? { warnings: [model3d.warning] } : {}),
     };
-  },
-
-  renderPreview(props: MaterialPreviewProps) {
-    return renderRegisteredMaterialPreview('model3d', props);
   },
 
   formatReference(node: WorkbenchNode, context: MaterialReferenceContext): MaterialFormattedReference {

@@ -1,94 +1,23 @@
-import { sha256 } from '@noble/hashes/sha2.js';
-import {
-  classifyImportedFile,
-  parseDelimitedPreview,
-  parseDelimitedProfile,
-  type CanvasMaterialPreview,
-} from '../canvas-material-import.ts';
+import type { CanvasMaterialPreview } from '../canvas-material-import.ts';
 import { defaultMaterialsHost } from '../host-bridge.ts';
-import type { MaterialsHost } from './host.ts';
 import type { WorkbenchNode } from '../model.ts';
 import { readResearchFileReference } from '../research-file.ts';
 import { readLocalPdfReference } from '../research-pdf.ts';
-import { parseDocx, renderDocxToMarkdown } from './docx-parser.ts';
-import { extractHtmlSkeleton } from './html-sanitizer.ts';
-import { isValidSha256Hex, syncCompanionMarkdownCache } from './ooxml-cache.ts';
-import { classifyOoxmlError } from './ooxml-zip.ts';
-import { decodeHtmlBytesWithHint } from './plugins/html.ts';
-import { extractMarkdownOutline } from './plugins/markdown.ts';
-import {
-  detectTableHeaderDrift,
-  isLegacyXlsFile,
-  isXlsxFile,
-  MAX_TABLE_SAMPLE_BYTES,
-  mergeStaleColumnNotices,
-} from './plugins/table.ts';
-import { parsePptx, renderPptxToMarkdown } from './pptx-parser.ts';
-import {
-  countLinesInText,
-  decodeTextBytes,
-  isProbablyBinaryBytes,
-} from './text-encoding.ts';
-import type { MaterialKind, MaterialOutlineItem, TableSheetProfile } from './types.ts';
-import { parseXlsxSummary } from './xlsx-parser.ts';
+import { sha256Hex } from './byte-source.ts';
+import type { MaterialsHost } from './host.ts';
+import { isValidSha256Hex } from './ooxml-cache.ts';
+import { extractLightweightPdfPageCount } from './plugins/pdf.ts';
+import { detectTableHeaderDrift, mergeStaleColumnNotices } from './plugins/table.ts';
+import { defaultMaterialRegistry } from './registry.ts';
+import type {
+  MaterialKind,
+  MaterialOutlineItem,
+  MaterialPlugin,
+  MaterialSummaryResult,
+  TableSheetProfile,
+} from './types.ts';
 
-const MAX_TEXT_SKELETON_BYTES = 256 * 1024;
-const MAX_PDF_SKELETON_BYTES = 512 * 1024;
-const MAX_OOXML_HYDRATION_BYTES = 16 * 1024 * 1024;
-
-function computeSha256Hex(bytes: Uint8Array): string {
-  return [...sha256(bytes)].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-function isLegacyDocName(name: string, mime = ''): boolean {
-  const lower = name.toLowerCase();
-  if (lower.endsWith('.docx')) return false;
-  return lower.endsWith('.doc') || mime === 'application/msword';
-}
-
-function isLegacyPptName(name: string, mime = ''): boolean {
-  const lower = name.toLowerCase();
-  if (lower.endsWith('.pptx')) return false;
-  return lower.endsWith('.ppt') || mime === 'application/vnd.ms-powerpoint';
-}
-
-function isDocxName(name: string, mime = ''): boolean {
-  const lower = name.toLowerCase();
-  return lower.endsWith('.docx')
-    || mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-}
-
-function isPptxName(name: string, mime = ''): boolean {
-  const lower = name.toLowerCase();
-  return lower.endsWith('.pptx')
-    || mime === 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
-}
-
-/**
- * Lightweight, zero-dependency PDF page-count reader for uncompressed `/Type /Pages` trees.
- * Returns `undefined` if encrypted, object-stream compressed, or not unambiguously present
- * (honoring "Missing is not zero" — never guesses or returns 0).
- */
-export function extractLightweightPdfPageCount(bytes: Uint8Array): number | undefined {
-  if (bytes.byteLength < 8) return undefined;
-  const header = new TextDecoder('latin1').decode(bytes.subarray(0, Math.min(bytes.byteLength, 32)));
-  if (!header.includes('%PDF-')) return undefined;
-  const text = new TextDecoder('latin1').decode(bytes);
-  const dictRe = /<<(?:(?!<<|>>).){1,600}>>/gs;
-  let maxCount = 0;
-  let match: RegExpExecArray | null;
-  while ((match = dictRe.exec(text)) !== null) {
-    const dict = match[0];
-    if (!/\/Type\s*\/Pages(?![A-Za-z0-9_])/.test(dict)) continue;
-    const countMatch = /\/Count\s+(\d+)(?!\d)/.exec(dict);
-    if (!countMatch) continue;
-    const parsed = Number.parseInt(countMatch[1], 10);
-    if (Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= 100_000 && parsed > maxCount) {
-      maxCount = parsed;
-    }
-  }
-  return maxCount > 0 ? maxCount : undefined;
-}
+export { extractLightweightPdfPageCount };
 
 export interface HydratedSkeletonPatch {
   fileVersion?: string;
@@ -119,6 +48,37 @@ export interface HydrateOoxmlBytesInput {
   host?: MaterialsHost;
 }
 
+function summaryToHydratedPatch(
+  summary: MaterialSummaryResult,
+  resolvedVersion: string | undefined,
+  totalSize: number,
+): HydratedSkeletonPatch {
+  const fileVersion = summary.fileVersion ?? resolvedVersion;
+  return {
+    ...(fileVersion ? { fileVersion } : {}),
+    size: typeof summary.size === 'number' ? summary.size : totalSize,
+    ...(summary.encodingResolved === true
+      ? { encoding: summary.encoding, encodingResolved: true }
+      : summary.encoding !== undefined
+        ? { encoding: summary.encoding }
+        : {}),
+    ...(summary.outline !== undefined ? { outline: summary.outline } : {}),
+    ...(typeof summary.lineCount === 'number' ? { lineCount: summary.lineCount } : {}),
+    ...(typeof summary.pageCount === 'number' ? { pageCount: summary.pageCount } : {}),
+    ...(typeof summary.slideCount === 'number' ? { slideCount: summary.slideCount } : {}),
+    ...(typeof summary.wordCount === 'number' ? { wordCount: summary.wordCount } : {}),
+    ...(typeof summary.tableCount === 'number' ? { tableCount: summary.tableCount } : {}),
+    ...(summary.companionCachePath !== undefined ? { companionCachePath: summary.companionCachePath } : {}),
+    ...(summary.profile ? { profile: { ...summary.profile, rows: summary.profile.rows.slice(0, 5) } } : {}),
+    ...(Array.isArray(summary.sheets)
+      ? { sheets: summary.sheets.map((s) => ({ ...s, rows: s.rows.slice(0, 5) })) }
+      : {}),
+    ...(summary.table ? { table: { ...summary.table, rows: summary.table.rows.slice(0, 5) } } : {}),
+    ...(summary.parseError ? { parseError: summary.parseError } : {}),
+    ...(summary.clearedParseError ? { clearedParseError: true } : {}),
+  };
+}
+
 /**
  * Parse in-memory `.docx`/`.pptx` bytes into a lightweight skeleton (zero body text) and
  * sync read-only companion Markdown to `.phytory/runtime/source-cache/<sha256>.md`.
@@ -127,66 +87,31 @@ export interface HydrateOoxmlBytesInput {
 export async function hydrateOoxmlCompanionFromBytes(
   input: HydrateOoxmlBytesInput,
 ): Promise<HydratedSkeletonPatch | null> {
-  const mime = input.mimeType ?? '';
-  const isDocx = isDocxName(input.name, mime);
-  const isPptx = isPptxName(input.name, mime);
-  if (!isDocx && !isPptx) return null;
+  const plugin = defaultMaterialRegistry.resolve({ name: input.name, mimeType: input.mimeType });
+  if ((plugin.kind !== 'docx' && plugin.kind !== 'pptx') || plugin.detectLegacyFormat?.({ name: input.name, mimeType: input.mimeType })) {
+    return null;
+  }
 
   const sha = isValidSha256Hex(input.fileVersion)
     ? input.fileVersion.trim().toLowerCase()
-    : computeSha256Hex(input.bytes);
+    : sha256Hex(input.bytes);
 
-  try {
-    if (isDocx) {
-      const parsed = await parseDocx(input.bytes);
-      const cacheRes = input.workspaceId
-        ? await syncCompanionMarkdownCache({
-            workspaceId: input.workspaceId,
-            sourceSha256: sha,
-            ...(input.sourcePath ? { sourcePath: input.sourcePath } : {}),
-            format: 'docx',
-            markdown: renderDocxToMarkdown(parsed, input.name),
-            ...(input.host ? { host: input.host } : {}),
-          })
-        : null;
-      return {
-        fileVersion: sha,
-        size: input.bytes.byteLength,
-        wordCount: parsed.wordCount,
-        tableCount: parsed.tableCount,
-        ...(parsed.outline.length > 0 ? { outline: parsed.outline } : {}),
-        ...(cacheRes?.synced && cacheRes.relativePath ? { companionCachePath: cacheRes.relativePath } : {}),
-        clearedParseError: true,
-      };
-    }
-
-    const parsed = await parsePptx(input.bytes);
-    const cacheRes = input.workspaceId
-      ? await syncCompanionMarkdownCache({
-          workspaceId: input.workspaceId,
-          sourceSha256: sha,
-          ...(input.sourcePath ? { sourcePath: input.sourcePath } : {}),
-          format: 'pptx',
-          markdown: renderPptxToMarkdown(parsed, input.name),
-          ...(input.host ? { host: input.host } : {}),
-        })
-      : null;
-    return {
-      fileVersion: sha,
+  const summary = await plugin.extractSummary(
+    {
+      bytes: input.bytes,
+      fileName: input.name,
+      ...(input.mimeType ? { mimeType: input.mimeType } : {}),
       size: input.bytes.byteLength,
-      slideCount: parsed.slideCount,
-      ...(parsed.outline.length > 0 ? { outline: parsed.outline } : {}),
-      ...(cacheRes?.synced && cacheRes.relativePath ? { companionCachePath: cacheRes.relativePath } : {}),
-      clearedParseError: true,
-    };
-  } catch (caught) {
-    const { message } = classifyOoxmlError(caught);
-    return {
+      truncated: false,
+    },
+    {
+      ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+      ...(input.sourcePath ? { sourcePath: input.sourcePath } : {}),
       fileVersion: sha,
-      size: input.bytes.byteLength,
-      parseError: message,
-    };
-  }
+      ...(input.host ? { host: input.host } : {}),
+    },
+  );
+  return summaryToHydratedPatch(summary, sha, input.bytes.byteLength);
 }
 
 export interface HydrateWorkspaceFileSkeletonOptions {
@@ -212,31 +137,30 @@ export async function hydrateWorkspaceFileSkeleton(
   const mime = options.mimeType ?? '';
   if (!workspaceId || !workspacePath) return null;
 
-  if (isLegacyXlsFile(name, mime) || isLegacyDocName(name, mime) || isLegacyPptName(name, mime)) {
+  const plugin = defaultMaterialRegistry.resolve({
+    name,
+    mimeType: mime,
+    ...(options.kind ? { kindHint: options.kind } : {}),
+  });
+  if (plugin.detectLegacyFormat?.({ name, mimeType: mime })) {
     return null;
   }
 
-  const kind = options.kind ?? classifyImportedFile(name, mime);
-  const supportedKinds = new Set<MaterialKind>(['table', 'excel', 'markdown', 'text', 'html', 'docx', 'pptx', 'pdf']);
-  if (!supportedKinds.has(kind)) return null;
+  const spec = plugin.getSkeletonReadSpec?.({
+    name,
+    mimeType: mime,
+    ...(options.kind ? { kindHint: options.kind } : {}),
+  });
+  if (!spec?.supportsSkeleton) return null;
 
   const host = options.host ?? defaultMaterialsHost;
-
-  const isOoxmlOrWorkbook = kind === 'docx' || kind === 'pptx' || kind === 'excel' || isXlsxFile(name, mime);
-  const maxLength = isOoxmlOrWorkbook
-    ? MAX_OOXML_HYDRATION_BYTES
-    : kind === 'pdf'
-      ? MAX_PDF_SKELETON_BYTES
-      : kind === 'table'
-        ? MAX_TABLE_SAMPLE_BYTES
-        : MAX_TEXT_SKELETON_BYTES;
 
   try {
     const loaded = await host.readWorkspaceBytes({
       workspaceId,
       path: workspacePath,
       offset: 0,
-      length: maxLength,
+      length: spec.maxBytes,
     });
     if (!loaded.ok || !loaded.bytes) return null;
 
@@ -245,151 +169,42 @@ export async function hydrateWorkspaceFileSkeleton(
     const truncated = loaded.truncated === true;
     const realSha = isValidSha256Hex(loaded.sha256)
       ? loaded.sha256.trim().toLowerCase()
-      : (!truncated ? computeSha256Hex(bytes) : undefined);
+      : (!truncated ? sha256Hex(bytes) : undefined);
     const resolvedVersion = realSha
       ?? (isValidSha256Hex(options.fileVersion) ? options.fileVersion.trim().toLowerCase() : undefined)
       ?? loaded.fingerprint;
 
-    if (kind === 'docx' || kind === 'pptx') {
-      if (truncated) {
-        return {
-          ...(resolvedVersion ? { fileVersion: resolvedVersion } : {}),
-          size: totalSize,
-        };
-      }
-      return hydrateOoxmlCompanionFromBytes({
+    if (truncated && spec.requiresCompleteBytes) {
+      return {
+        ...(resolvedVersion ? { fileVersion: resolvedVersion } : {}),
+        size: totalSize,
+      };
+    }
+
+    const summary = await plugin.extractSummary(
+      {
+        bytes,
+        fileName: name,
+        ...(mime ? { mimeType: mime } : {}),
+        size: totalSize,
+        truncated,
+      },
+      {
         workspaceId,
         sourcePath: workspacePath,
-        name,
-        mimeType: mime,
-        bytes,
-        fileVersion: realSha,
+        ...(resolvedVersion ? { fileVersion: resolvedVersion } : {}),
+        maxPreviewBytes: spec.maxBytes,
         host,
-      });
-    }
-
-    if (kind === 'excel' || isXlsxFile(name, mime)) {
-      if (truncated) {
-        return {
-          ...(resolvedVersion ? { fileVersion: resolvedVersion } : {}),
-          size: totalSize,
-        };
-      }
-      try {
-        const copy = new Uint8Array(bytes.byteLength);
-        copy.set(bytes);
-        const { sheets, profile } = await parseXlsxSummary(copy.buffer);
-        return {
-          ...(resolvedVersion ? { fileVersion: resolvedVersion } : {}),
-          size: totalSize,
-          profile: { ...profile, rows: profile.rows.slice(0, 5) },
-          sheets: sheets.map((s) => ({ ...s, rows: s.rows.slice(0, 5) })),
-          clearedParseError: true,
-        };
-      } catch (caught) {
-        const message = caught instanceof Error && caught.message
-          ? caught.message
-          : '未能解析这份表格，请检查文件格式或密码。';
-        return {
-          ...(resolvedVersion ? { fileVersion: resolvedVersion } : {}),
-          size: totalSize,
-          parseError: message,
-        };
-      }
-    }
-
-    if (kind === 'table') {
-      const decoded = decodeTextBytes(bytes, { sourceTruncated: truncated });
-      if (isProbablyBinaryBytes(bytes, decoded)) {
-        return {
-          ...(resolvedVersion ? { fileVersion: resolvedVersion } : {}),
-          size: totalSize,
-          parseError: '文件内容包含二进制字节，无法作为分隔符表格安全解析，请使用系统默认应用打开。',
-        };
-      }
-      const profile = parseDelimitedProfile(decoded.text, name, {
-        sourceTruncated: decoded.truncated,
-        totalBytes: totalSize,
-        bytesDecoded: decoded.bytesDecoded,
-      });
-      const table = parseDelimitedPreview(decoded.text, name, 5, { sourceTruncated: decoded.truncated });
-      const lightProfile = { ...profile, rows: profile.rows.slice(0, 5) };
-      return {
-        ...(resolvedVersion ? { fileVersion: resolvedVersion } : {}),
-        size: totalSize,
-        encoding: decoded.isUtf8 ? undefined : decoded.encoding,
-        encodingResolved: true,
-        profile: lightProfile,
-        sheets: [lightProfile],
-        table: { ...table, rows: table.rows.slice(0, 5) },
-        clearedParseError: true,
-      };
-    }
-
-    if (kind === 'markdown') {
-      const decoded = decodeTextBytes(bytes, { sourceTruncated: truncated });
-      if (isProbablyBinaryBytes(bytes, decoded)) {
-        return { ...(resolvedVersion ? { fileVersion: resolvedVersion } : {}), size: totalSize };
-      }
-      const outline = extractMarkdownOutline(decoded.text);
-      const lineCount = countLinesInText(decoded.text);
-      return {
-        ...(resolvedVersion ? { fileVersion: resolvedVersion } : {}),
-        size: totalSize,
-        encoding: decoded.isUtf8 ? undefined : decoded.encoding,
-        encodingResolved: true,
-        ...(outline.length > 0 ? { outline } : {}),
-        lineCount,
-      };
-    }
-
-    if (kind === 'html') {
-      const decoded = decodeHtmlBytesWithHint(bytes, { sourceTruncated: truncated });
-      if (isProbablyBinaryBytes(bytes, decoded)) {
-        return { ...(resolvedVersion ? { fileVersion: resolvedVersion } : {}), size: totalSize };
-      }
-      const skeleton = extractHtmlSkeleton(decoded.text);
-      return {
-        ...(resolvedVersion ? { fileVersion: resolvedVersion } : {}),
-        size: totalSize,
-        encoding: decoded.isUtf8 ? undefined : decoded.encoding,
-        encodingResolved: true,
-        ...(skeleton.outline.length > 0 ? { outline: skeleton.outline } : {}),
-        lineCount: skeleton.lineCount,
-      };
-    }
-
-    if (kind === 'text') {
-      const decoded = decodeTextBytes(bytes, { sourceTruncated: truncated });
-      if (isProbablyBinaryBytes(bytes, decoded)) {
-        return { ...(resolvedVersion ? { fileVersion: resolvedVersion } : {}), size: totalSize };
-      }
-      const lineCount = countLinesInText(decoded.text);
-      return {
-        ...(resolvedVersion ? { fileVersion: resolvedVersion } : {}),
-        size: totalSize,
-        encoding: decoded.isUtf8 ? undefined : decoded.encoding,
-        encodingResolved: true,
-        lineCount,
-      };
-    }
-
-    if (kind === 'pdf') {
-      const pageCount = extractLightweightPdfPageCount(bytes);
-      return {
-        ...(resolvedVersion ? { fileVersion: resolvedVersion } : {}),
-        size: totalSize,
-        ...(typeof pageCount === 'number' ? { pageCount } : {}),
-      };
-    }
-
-    return null;
+      },
+    );
+    return summaryToHydratedPatch(summary, resolvedVersion, totalSize);
   } catch {
     return null;
   }
 }
 
 function resolveNodeFormatInfo(node: WorkbenchNode): {
+  plugin: MaterialPlugin;
   isFolder: boolean;
   name: string;
   mimeType: string;
@@ -411,16 +226,14 @@ function resolveNodeFormatInfo(node: WorkbenchNode): {
     ?? node.data.question.split('\n')[0]
     ?? '';
   const mimeType = rf?.mimeType ?? preview?.mimeType ?? (pdf ? 'application/pdf' : '');
-  const kind: MaterialKind = isFolder
-    ? 'folder'
-    : (preview?.kind as MaterialKind | undefined) ?? (pdf ? 'pdf' : classifyImportedFile(name, mimeType));
-  const isLegacy = Boolean(
-    preview?.legacyFormat
-    || isLegacyXlsFile(name, mimeType)
-    || isLegacyDocName(name, mimeType)
-    || isLegacyPptName(name, mimeType),
-  );
-  return { isFolder, name, mimeType, kind, isLegacy };
+  const kindHint = isFolder
+    ? 'folder' as const
+    : ((preview?.kind as MaterialKind | undefined) ?? (pdf ? 'pdf' : undefined));
+  const candidate = { name, mimeType, isDirectory: isFolder, ...(kindHint ? { kindHint } : {}), node };
+  const plugin = defaultMaterialRegistry.resolve(candidate);
+  const kind = isFolder ? 'folder' : (kindHint ?? defaultMaterialRegistry.classify(candidate));
+  const isLegacy = Boolean(preview?.legacyFormat || plugin.detectLegacyFormat?.({ name, mimeType, node }));
+  return { plugin, isFolder, name, mimeType, kind, isLegacy };
 }
 
 /** Determine whether a wired workspace-backed node needs lazy skeleton or OOXML companion-cache hydration. */
@@ -432,60 +245,13 @@ export function needsWorkspaceSkeletonHydration(
   const wsPath = typeof node.data.workspacePath === 'string' ? node.data.workspacePath.trim() : '';
   if (!wsPath || node.data.workspacePathStatus === 'missing') return false;
 
-  const { isFolder, kind, isLegacy } = resolveNodeFormatInfo(node);
+  const { plugin, isFolder, name, mimeType, kind, isLegacy } = resolveNodeFormatInfo(node);
   if (isFolder || isLegacy) return false;
 
-  const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;
-  if (options.drifted) {
-    return kind === 'docx'
-      || kind === 'pptx'
-      || kind === 'table'
-      || kind === 'excel'
-      || kind === 'markdown'
-      || kind === 'html'
-      || kind === 'text'
-      || kind === 'pdf';
-  }
-
-  if (kind === 'docx') {
-    if (preview?.parseError) return false;
-    const hasCache = Boolean(node.data.companionCachePath ?? preview?.companionCachePath);
-    const hasSkeleton = typeof preview?.wordCount === 'number'
-      || (Array.isArray(node.data.outline) && node.data.outline.length > 0)
-      || (Array.isArray(preview?.outline) && preview.outline.length > 0);
-    return !hasCache || !hasSkeleton;
-  }
-
-  if (kind === 'pptx') {
-    if (preview?.parseError) return false;
-    const hasCache = Boolean(node.data.companionCachePath ?? preview?.companionCachePath);
-    const hasSkeleton = typeof (node.data.slideCount ?? preview?.slideCount) === 'number'
-      || (Array.isArray(node.data.outline) && node.data.outline.length > 0)
-      || (Array.isArray(preview?.outline) && preview.outline.length > 0);
-    return !hasCache || !hasSkeleton;
-  }
-
-  if (kind === 'table' || kind === 'excel') {
-    if (preview?.parseError) return false;
-    return !preview?.profile;
-  }
-
-  if (kind === 'markdown' || kind === 'html') {
-    const hasLineCount = typeof (node.data.lineCount ?? preview?.lineCount) === 'number';
-    const hasOutline = (Array.isArray(node.data.outline) && node.data.outline.length > 0)
-      || (Array.isArray(preview?.outline) && preview.outline.length > 0);
-    return !hasLineCount && !hasOutline;
-  }
-
-  if (kind === 'text') {
-    return typeof (node.data.lineCount ?? preview?.lineCount) !== 'number';
-  }
-
-  if (kind === 'pdf') {
-    return typeof (node.data.pageCount ?? preview?.pageCount) !== 'number';
-  }
-
-  return false;
+  const spec = plugin.getSkeletonReadSpec?.({ name, mimeType, kindHint: kind, node });
+  if (!spec?.supportsSkeleton) return false;
+  if (options.drifted) return true;
+  return !(plugin.isSkeletonComplete?.(node, options) ?? true);
 }
 
 /** Merge a hydrated lightweight skeleton patch into a node immutably without ever storing body text. */

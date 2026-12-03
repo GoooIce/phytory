@@ -1,3 +1,4 @@
+import { type MaterialByteSource, readBoundedFileBytes } from './byte-source.ts';
 import { audioMaterialPlugin, videoMaterialPlugin } from './plugins/audio-video.ts';
 import { databaseMaterialPlugin } from './plugins/database.ts';
 import { docxMaterialPlugin } from './plugins/docx.ts';
@@ -11,7 +12,13 @@ import { legacyPdfMaterialPlugin } from './plugins/pdf.ts';
 import { pptxMaterialPlugin } from './plugins/pptx.ts';
 import { tableMaterialPlugin } from './plugins/table.ts';
 import { textMaterialPlugin } from './plugins/text.ts';
-import type { MaterialCandidate, MaterialPlugin } from './types.ts';
+import type {
+  MaterialCandidate,
+  MaterialExtractContext,
+  MaterialKind,
+  MaterialPlugin,
+  MaterialSummaryResult,
+} from './types.ts';
 
 export class MaterialPluginRegistry {
   private plugins: MaterialPlugin[] = [];
@@ -45,10 +52,63 @@ export class MaterialPluginRegistry {
     }
     return fallback;
   }
+
+  classify(candidate: MaterialCandidate): MaterialKind {
+    const plugin = this.resolve(candidate);
+    return plugin.classifyKind?.(candidate) ?? plugin.kind;
+  }
+
+  async extractSummaryFromBytes(
+    source: MaterialByteSource,
+    context?: MaterialExtractContext & { kindHint?: MaterialKind },
+  ): Promise<MaterialSummaryResult> {
+    const plugin = this.resolve({
+      name: source.name,
+      mimeType: source.mimeType,
+      kindHint: context?.kindHint,
+    });
+    return await plugin.extractSummary({
+      bytes: source.bytes,
+      fileName: source.name,
+      ...(source.mimeType ? { mimeType: source.mimeType } : {}),
+      size: source.size,
+      truncated: source.truncated,
+    }, context);
+  }
+
+  async extractSummaryFromFile(
+    file: File,
+    context?: MaterialExtractContext & { kindHint?: MaterialKind },
+  ): Promise<MaterialSummaryResult> {
+    const plugin = this.resolve({
+      name: file.name,
+      mimeType: file.type,
+      kindHint: context?.kindHint,
+    });
+    const spec = plugin.getSkeletonReadSpec?.({
+      name: file.name,
+      mimeType: file.type,
+      kindHint: context?.kindHint,
+    });
+    const maxBytes = context?.maxPreviewBytes ?? (spec?.supportsSkeleton ? spec.maxBytes : undefined);
+    if (plugin.id === 'image' || plugin.id === 'model3d' || (spec && !spec.supportsSkeleton)) {
+      return await plugin.extractSummary({ file }, context);
+    }
+    if (maxBytes !== undefined) {
+      const byteSource = await readBoundedFileBytes(file, { maxBytes });
+      return await plugin.extractSummary({
+        bytes: byteSource.bytes,
+        fileName: byteSource.name,
+        ...(byteSource.mimeType ? { mimeType: byteSource.mimeType } : {}),
+        size: byteSource.size,
+        truncated: byteSource.truncated,
+      }, context);
+    }
+    return await plugin.extractSummary({ file }, context);
+  }
 }
 
-export function createDefaultMaterialPluginRegistry(): MaterialPluginRegistry {
-  const registry = new MaterialPluginRegistry();
+function registerBuiltinPlugins(registry: MaterialPluginRegistry): void {
   registry.register(folderMaterialPlugin);
   registry.register(imageMaterialPlugin);
   registry.register(audioMaterialPlugin);
@@ -63,7 +123,47 @@ export function createDefaultMaterialPluginRegistry(): MaterialPluginRegistry {
   registry.register(markdownMaterialPlugin);
   registry.register(textMaterialPlugin);
   registry.register(genericFileMaterialPlugin);
+}
+
+export function createDefaultMaterialPluginRegistry(): MaterialPluginRegistry {
+  const registry = new MaterialPluginRegistry();
+  registerBuiltinPlugins(registry);
   return registry;
 }
 
-export const defaultMaterialRegistry = createDefaultMaterialPluginRegistry();
+class LazyDefaultMaterialPluginRegistry extends MaterialPluginRegistry {
+  private initialized = false;
+
+  private ensureInitialized(): void {
+    if (this.initialized) return;
+    this.initialized = true;
+    registerBuiltinPlugins(this);
+  }
+
+  override register(plugin: MaterialPlugin): void {
+    this.ensureInitialized();
+    super.register(plugin);
+  }
+
+  override get(id: string): MaterialPlugin | undefined {
+    this.ensureInitialized();
+    return super.get(id);
+  }
+
+  override list(): readonly MaterialPlugin[] {
+    this.ensureInitialized();
+    return super.list();
+  }
+
+  override resolve(candidate: MaterialCandidate): MaterialPlugin {
+    this.ensureInitialized();
+    return super.resolve(candidate);
+  }
+
+  override classify(candidate: MaterialCandidate): MaterialKind {
+    this.ensureInitialized();
+    return super.classify(candidate);
+  }
+}
+
+export const defaultMaterialRegistry: MaterialPluginRegistry = new LazyDefaultMaterialPluginRegistry();

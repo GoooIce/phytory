@@ -1,17 +1,20 @@
 import { useWorkbench } from '../../store.ts';
-import {
-  classifyImportedFile,
-  parseDelimitedPreview,
-  parseDelimitedProfile,
-  type CanvasMaterialPreview,
-} from '../canvas-material-import.ts';
+import type { CanvasMaterialPreview } from '../canvas-material-import.ts';
 import { inheritedCanvasWorkspace } from '../canvas-workspace-selection.ts';
 import { recordHistory } from '../history.ts';
 import { defaultMaterialsHost } from '../host-bridge.ts';
 import type { WorkbenchNode } from '../model.ts';
+import { parseDelimitedPreview, parseDelimitedProfile } from './delimited-parser.ts';
 import type { MaterialsHost } from './host.ts';
+import { extractHtmlSkeleton } from './html-sanitizer.ts';
 import { extractMarkdownOutline } from './plugins/markdown.ts';
-import { countLinesInText } from './text-encoding.ts';
+import { defaultMaterialRegistry } from './registry.ts';
+import {
+  applyHydratedSkeletonToNode,
+  hydrateWorkspaceFileSkeleton,
+  type HydratedSkeletonPatch,
+} from './skeleton-hydration.ts';
+import { countLinesInText, decodeTextBytes } from './text-encoding.ts';
 import type { MaterialOutlineItem } from './types.ts';
 import { validateWorkspacePathDraft } from './workspace-match.ts';
 
@@ -25,6 +28,7 @@ export interface WorkspaceArtifactPreviewData {
   content?: string;
   size?: number;
   truncated?: boolean;
+  skeleton?: HydratedSkeletonPatch;
 }
 
 export type WorkspaceArtifactPreviewInput = string | WorkspaceArtifactPreviewData | undefined;
@@ -34,8 +38,7 @@ export interface MountWorkspaceArtifactResult {
   alreadyMounted: boolean;
 }
 
-const TEXT_READABLE_EXT_RE = /\.(md|markdown|txt|bib|bibtex|ris|nbib|tex|json|yaml|yml|csv|tsv|py|r|sh|sql|js|mjs|ts|tsx|svg|log)$/i;
-const TEXT_READABLE_KINDS = new Set(['markdown', 'bibtex', 'json', 'review_memo', 'text', 'table', 'script', 'svg']);
+const MAX_SVG_ARTIFACT_PREVIEW_BYTES = 256 * 1024;
 
 function basenameOf(normalizedPath: string): string {
   const idx = normalizedPath.lastIndexOf('/');
@@ -119,12 +122,14 @@ export function buildWorkspaceArtifactFileNode(
 ): WorkbenchNode {
   const normalizedPath = validateRequiredWorkspacePath(artifact.workspace_path);
   const basename = basenameOf(normalizedPath);
-  const classifiedKind = classifyImportedFile(basename, '');
+  const plugin = defaultMaterialRegistry.resolve({ name: basename });
+  const classifiedKind = (plugin.classifyKind?.({ name: basename }) ?? plugin.kind) as Exclude<CanvasMaterialPreview['kind'], 'folder'> | 'pdf';
+  const legacyFormat = plugin.detectLegacyFormat?.({ name: basename });
   const previewData = normalizePreviewInput(previewInput);
   const previewText = typeof previewData.content === 'string' ? previewData.content : undefined;
   const size = typeof previewData.size === 'number' && Number.isFinite(previewData.size)
     ? previewData.size
-    : undefined;
+    : previewData.skeleton?.size;
   const now = options?.now ?? new Date().toISOString();
   const id = options?.id ?? `artifact-file-${crypto.randomUUID()}`;
   const position = computeAdjacentPosition(sourceNode, options?.existingNodes ?? [sourceNode]);
@@ -149,22 +154,34 @@ export function buildWorkspaceArtifactFileNode(
       kind: previewKind,
       title: basename,
       ...(size !== undefined ? { size } : {}),
+      ...(legacyFormat ? { legacyFormat } : {}),
     };
-    if (previewText !== undefined) {
+    // Synchronous fallback strictly for direct buildWorkspaceArtifactFileNode({ content }) callers
+    // without a pre-hydrated skeleton (workspace-backed mountWorkspaceArtifactCard routes through
+    // hydrateWorkspaceFileSkeleton and populates previewData.skeleton before calling this helper).
+    if (!previewData.skeleton && previewText !== undefined) {
       if (previewKind === 'table') {
-        basePreview.table = parseDelimitedPreview(previewText, basename, 5, {
+        const rawTable = parseDelimitedPreview(previewText, basename, 5, {
           sourceTruncated: previewData.truncated,
         });
-        basePreview.profile = parseDelimitedProfile(previewText, basename, {
+        const rawProfile = parseDelimitedProfile(previewText, basename, {
           sourceTruncated: previewData.truncated,
           ...(typeof size === 'number' ? { totalBytes: size } : {}),
         });
+        basePreview.table = { ...rawTable, rows: rawTable.rows.slice(0, 5) };
+        basePreview.profile = { ...rawProfile, rows: rawProfile.rows.slice(0, 5) };
       } else if (previewKind === 'image' && basename.toLowerCase().endsWith('.svg') && previewText.includes('<svg')) {
         basePreview.imageDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(previewText)}`;
       } else if (previewKind === 'markdown') {
         lineCount = countLinesInText(previewText);
         const extractedOutline = extractMarkdownOutline(previewText);
         if (extractedOutline.length > 0) outline = extractedOutline;
+        basePreview.lineCount = lineCount;
+        if (outline) basePreview.outline = outline;
+      } else if (previewKind === 'html') {
+        const skeleton = extractHtmlSkeleton(previewText);
+        lineCount = skeleton.lineCount;
+        if (skeleton.outline.length > 0) outline = skeleton.outline;
         basePreview.lineCount = lineCount;
         if (outline) basePreview.outline = outline;
       } else if (previewKind === 'text') {
@@ -175,7 +192,7 @@ export function buildWorkspaceArtifactFileNode(
     materialPreview = basePreview;
   }
 
-  return {
+  const baseNode: WorkbenchNode = {
     id,
     position,
     width: 408,
@@ -217,10 +234,11 @@ export function buildWorkspaceArtifactFileNode(
       ...(materialPreview ? { materialPreview } : {}),
     },
   };
-}
 
-function shouldFetchTextPreview(artifact: WorkspaceArtifactRef, basename: string): boolean {
-  return TEXT_READABLE_EXT_RE.test(basename) || TEXT_READABLE_KINDS.has(artifact.kind.toLowerCase());
+  if (previewData.skeleton) {
+    return applyHydratedSkeletonToNode(baseNode, previewData.skeleton);
+  }
+  return baseNode;
 }
 
 export function resolveArtifactWorkspaceId(
@@ -269,22 +287,46 @@ export async function mountWorkspaceArtifactCard(
   }
 
   const basename = basenameOf(normalizedPath);
+  const plugin = defaultMaterialRegistry.resolve({ name: basename });
+  const spec = plugin.getSkeletonReadSpec?.({ name: basename });
+  const workspaceId = resolveArtifactWorkspaceId(projectId, sourceNodeId, initialState.nodes, host);
+
   let preview: WorkspaceArtifactPreviewData | undefined;
-  if (shouldFetchTextPreview(artifact, basename)) {
-    const workspaceId = resolveArtifactWorkspaceId(projectId, sourceNodeId, initialState.nodes, host);
-    if (workspaceId) {
-      try {
-        const res = await host.readWorkspaceText({ workspaceId, path: normalizedPath });
-        if (res?.ok && typeof res.content === 'string') {
-          preview = {
-            content: res.content,
-            ...(typeof res.size === 'number' ? { size: res.size } : {}),
-            ...(typeof res.truncated === 'boolean' ? { truncated: res.truncated } : {}),
-          };
-        }
-      } catch {
-        /* mounting stays available even if preview read fails */
+  if (workspaceId && spec?.supportsSkeleton) {
+    try {
+      const skeleton = await hydrateWorkspaceFileSkeleton({
+        workspaceId,
+        workspacePath: normalizedPath,
+        name: basename,
+        host,
+      });
+      if (skeleton) {
+        preview = {
+          skeleton,
+          ...(typeof skeleton.size === 'number' ? { size: skeleton.size } : {}),
+        };
       }
+    } catch {
+      /* mounting stays available even if skeleton hydration fails */
+    }
+  } else if (workspaceId && plugin.kind === 'image' && basename.toLowerCase().endsWith('.svg')) {
+    try {
+      const loaded = await host.readWorkspaceBytes({
+        workspaceId,
+        path: normalizedPath,
+        offset: 0,
+        length: MAX_SVG_ARTIFACT_PREVIEW_BYTES,
+      });
+      if (loaded.ok && loaded.bytes) {
+        const decoded = decodeTextBytes(loaded.bytes, { sourceTruncated: loaded.truncated });
+        preview = {
+          content: decoded.text,
+          size: typeof loaded.size === 'number' ? loaded.size : loaded.bytes.byteLength,
+          ...(typeof loaded.truncated === 'boolean' ? { truncated: loaded.truncated } : {}),
+        };
+      }
+    } catch {
+      /* mounting stays available even if svg preview read fails */
     }
   }
 

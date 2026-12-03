@@ -1,10 +1,6 @@
 import type { UseStore } from 'idb-keyval';
 import { useWorkbench } from '../../store.ts';
-import {
-  classifyImportedFile,
-  parseDelimitedProfile,
-  type CanvasMaterialPreview,
-} from '../canvas-material-import.ts';
+import type { CanvasMaterialPreview } from '../canvas-material-import.ts';
 import { inheritedCanvasWorkspace } from '../canvas-workspace-selection.ts';
 import {
   defaultMaterialsHost,
@@ -26,20 +22,17 @@ import { defaultMaterialRegistry } from './registry.ts';
 import {
   classifyTableError,
   detectTableHeaderDrift,
-  isLegacyXlsFile,
-  isXlsxFile,
-  MAX_TABLE_SAMPLE_BYTES,
   mergeStaleColumnNotices,
   type TableHeaderDriftResult,
 } from './plugins/table.ts';
 import {
   decodeTextBytes,
-  isProbablyBinaryBytes,
   type DecodedTextResult,
   type DetectedTextEncoding,
 } from './text-encoding.ts';
 import type {
   MaterialEntry,
+  MaterialKind,
   MaterialSourceOrigin,
   TableColumnSelection,
   TableSheetProfile,
@@ -49,7 +42,6 @@ import {
   getBoundWorkspaceRootPath,
   sha256Hex,
 } from './workspace-reference.ts';
-import { parseXlsxSummary } from './xlsx-parser.ts';
 
 export type SourceLoadErrorCode =
   | 'missing'
@@ -391,7 +383,8 @@ export async function loadAndAnalyzeTableSource(
 ): Promise<TableSourceLoadResult> {
   const desc = resolveSourceTargetDescriptor(target);
   const mime = desc.mimeType ?? '';
-  if (isLegacyXlsFile(desc.name, mime)) {
+  const initialPlugin = defaultMaterialRegistry.resolve({ name: desc.name, mimeType: mime });
+  if (initialPlugin.detectLegacyFormat?.({ name: desc.name, mimeType: mime }) === 'xls') {
     return {
       ok: false,
       legacyFormat: 'xls',
@@ -400,11 +393,18 @@ export async function loadAndAnalyzeTableSource(
     };
   }
 
-  const isWorkbook = isXlsxFile(desc.name, mime);
+  const initialKind = defaultMaterialRegistry.classify({ name: desc.name, mimeType: mime });
+  const isWorkbookInitial = initialKind === 'excel';
+  const initialSpec = initialPlugin.getSkeletonReadSpec?.({
+    name: desc.name,
+    mimeType: mime,
+    kindHint: initialKind,
+  });
+  const csvMaxBytes = options.maxCsvBytes ?? initialSpec?.maxBytes;
   const loaded = await loadSourceBytes(target, {
     ...(options.idbStore ? { idbStore: options.idbStore } : {}),
     ...(options.host ? { host: options.host } : {}),
-    ...(isWorkbook ? {} : { length: options.maxCsvBytes ?? MAX_TABLE_SAMPLE_BYTES }),
+    ...(isWorkbookInitial ? {} : typeof csvMaxBytes === 'number' && csvMaxBytes > 0 ? { length: csvMaxBytes } : {}),
   });
 
   if (!loaded.ok) {
@@ -415,7 +415,9 @@ export async function loadAndAnalyzeTableSource(
     };
   }
 
-  if (isLegacyXlsFile(loaded.name, loaded.mimeType ?? mime)) {
+  const loadedMime = loaded.mimeType ?? mime;
+  const plugin = defaultMaterialRegistry.resolve({ name: loaded.name, mimeType: loadedMime });
+  if (plugin.detectLegacyFormat?.({ name: loaded.name, mimeType: loadedMime }) === 'xls') {
     return {
       ok: false,
       legacyFormat: 'xls',
@@ -424,70 +426,58 @@ export async function loadAndAnalyzeTableSource(
     };
   }
 
-  if (isWorkbook) {
-    if (loaded.truncated) {
-      return {
-        ok: false,
-        errorCode: 'oversized',
-        message: '表格文件体积超出在线预览上限，请使用系统默认应用打开。',
-      };
-    }
-    try {
-      const copy = new Uint8Array(loaded.bytes.byteLength);
-      copy.set(loaded.bytes);
-      const parsed = await parseXlsxSummary(copy.buffer);
-      const drift = detectTableHeaderDrift({
-        previousSheets: options.previousSheets ?? [],
-        nextSheets: parsed.sheets,
-        columnSelections: options.columnSelections,
-        legacySelectedColumns: options.legacySelectedColumns,
-      });
-      return {
-        ok: true,
-        isWorkbook: true,
-        profile: parsed.profile,
-        sheets: parsed.sheets,
-        fileVersion: loaded.fileVersion,
-        drift,
-      };
-    } catch (caught) {
-      const msg = caught instanceof Error && caught.message
-        ? caught.message
-        : '未能解析这份表格，请检查文件格式或密码。';
-      return {
-        ok: false,
-        errorCode: classifyTableError(msg),
-        message: msg,
-      };
-    }
+  const isWorkbook = defaultMaterialRegistry.classify({ name: loaded.name, mimeType: loadedMime }) === 'excel';
+  if (isWorkbook && loaded.truncated) {
+    return {
+      ok: false,
+      errorCode: 'oversized',
+      message: '表格文件体积超出在线预览上限，请使用系统默认应用打开。',
+    };
   }
 
-  const decoded = decodeTextBytes(loaded.bytes, { sourceTruncated: loaded.truncated });
-  if (isProbablyBinaryBytes(loaded.bytes, decoded)) {
+  const summary = await plugin.extractSummary(
+    {
+      bytes: loaded.bytes,
+      fileName: loaded.name,
+      ...(loadedMime ? { mimeType: loadedMime } : {}),
+      size: loaded.size,
+      truncated: loaded.truncated,
+    },
+    isWorkbook ? undefined : { maxPreviewBytes: csvMaxBytes },
+  );
+
+  if (summary.parseError) {
+    return {
+      ok: false,
+      errorCode: isWorkbook ? classifyTableError(summary.parseError) : 'corrupted',
+      message: summary.parseError,
+    };
+  }
+
+  if (!summary.profile) {
     return {
       ok: false,
       errorCode: 'corrupted',
-      message: '文件内容包含二进制字节，无法作为分隔符表格安全解析，请使用系统默认应用打开。',
+      message: '未能解析这份表格，请检查文件格式或密码。',
     };
   }
-  const profile = parseDelimitedProfile(decoded.text, loaded.name, {
-    sourceTruncated: decoded.truncated,
-    totalBytes: loaded.size,
-    bytesDecoded: decoded.bytesDecoded,
-  });
-  const nextSheets = [profile];
+
+  const nextSheets = Array.isArray(summary.sheets) && summary.sheets.length > 0
+    ? summary.sheets
+    : [summary.profile];
   const drift = detectTableHeaderDrift({
     previousSheets: options.previousSheets ?? [],
     nextSheets,
     columnSelections: options.columnSelections,
     legacySelectedColumns: options.legacySelectedColumns,
   });
+
   return {
     ok: true,
-    isWorkbook: false,
-    profile,
+    isWorkbook,
+    profile: summary.profile,
     sheets: nextSheets,
-    ...(!decoded.isUtf8 ? { encoding: decoded.encoding } : {}),
+    ...(summary.encoding ? { encoding: summary.encoding } : {}),
     fileVersion: loaded.fileVersion,
     drift,
   };
@@ -621,7 +611,10 @@ export function detachFolderEntryToCard(
   const childWorkspacePath = hasFolderWorkspacePath ? resolved.resolvedPath : undefined;
   const sourceOrigin: MaterialSourceOrigin = folderNode.data.sourceOrigin
     ?? (childWorkspacePath && !entry.handleId ? 'workspace-ref' : childWorkspacePath ? 'imported-copy' : 'local-preview');
-  const classified = entry.kind || classifyImportedFile(entry.name, entry.mimeType ?? '');
+  const classified = entry.kind || (defaultMaterialRegistry.classify({
+    name: entry.name,
+    mimeType: entry.mimeType ?? '',
+  }) as Exclude<MaterialKind, 'folder'>);
   const id = classified === 'pdf' ? `pdf-${crypto.randomUUID()}` : `file-${crypto.randomUUID()}`;
   const pos = resolveAdjacentDetachedPosition(folderNode, state.nodes);
 
@@ -778,13 +771,20 @@ export async function replaceImportedCopySource(
       resolvedSha = impRes.sha256 ?? fileVersion;
     }
 
-    const kind = classifyImportedFile(file.name, file.type);
+    const kind = defaultMaterialRegistry.classify({ name: file.name, mimeType: file.type }) as Exclude<MaterialKind, 'folder'>;
     const plugin = defaultMaterialRegistry.resolve({
       name: file.name,
       mimeType: file.type,
       kindHint: kind,
     });
-    const summary = await plugin.extractSummary({ file }, {
+    const summary = await plugin.extractSummary({
+      bytes,
+      ...(plugin.kind === 'image' ? { file } : {}),
+      fileName: file.name,
+      ...(file.type ? { mimeType: file.type } : {}),
+      size: file.size,
+      truncated: false,
+    }, {
       ...(workspaceId ? { workspaceId } : {}),
       ...(workspacePath ? { sourcePath: workspacePath } : {}),
       fileVersion: resolvedSha,

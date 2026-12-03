@@ -1009,6 +1009,72 @@ export function parseCifSummary(text: string): Model3dSummaryMeta {
   };
 }
 
+export function inspectModel3dBytes(
+  name: string,
+  mimeType: string,
+  size: number,
+  bytes: Uint8Array,
+  truncated = false,
+): Model3dSummaryMeta {
+  const format = detectModel3dFormat(name, mimeType);
+  if (!format) {
+    return {
+      format: 'obj',
+      category: 'mesh',
+      title: name,
+      parseError: '不支持的 3D 模型文件格式。',
+    };
+  }
+  const category = model3dCategoryForFormat(format);
+
+  if (size > MODEL3D_MAX_FILE_BYTES) {
+    return {
+      format,
+      category,
+      title: name,
+      oversized: true,
+      parseError: '文件超过 50 MB 预览上限，请取回原文件查看。',
+    };
+  }
+
+  if ((format === 'gltf' || format === 'obj' || format === 'pdb' || format === 'cif') && size > MODEL3D_MAX_TEXT_PARSE_BYTES) {
+    return {
+      format,
+      category,
+      title: name,
+      oversized: true,
+      parseError: '文本模型超过 32 MB 解析上限，请取回原文件查看。',
+    };
+  }
+
+  if (truncated) {
+    return {
+      format,
+      category,
+      title: name,
+      truncated: true,
+      parseError: '模型文件超出读取上限，请取回原文件查看。',
+    };
+  }
+
+  try {
+    if (format === 'glb') return parseGlbSummary(bytes);
+    if (format === 'stl') return parseStlSummary(bytes);
+    const text = new TextDecoder('utf-8').decode(bytes);
+    if (format === 'gltf') return parseGltfSummary(text);
+    if (format === 'obj') return parseObjSummary(text);
+    if (format === 'pdb') return parsePdbSummary(text);
+    return parseCifSummary(text);
+  } catch (caught) {
+    return {
+      format,
+      category,
+      title: name,
+      parseError: caught instanceof Error && caught.message ? caught.message : '读取 3D 模型失败，请取回原文件查看。',
+    };
+  }
+}
+
 export async function inspectModel3dFile(file: File): Promise<Model3dSummaryMeta> {
   const format = detectModel3dFormat(file.name, file.type);
   if (!format) {
@@ -1043,14 +1109,7 @@ export async function inspectModel3dFile(file: File): Promise<Model3dSummaryMeta
 
   try {
     const buffer = await file.arrayBuffer();
-    const bytes = new Uint8Array(buffer);
-    if (format === 'glb') return parseGlbSummary(bytes);
-    if (format === 'stl') return parseStlSummary(bytes);
-    const text = new TextDecoder('utf-8').decode(bytes);
-    if (format === 'gltf') return parseGltfSummary(text);
-    if (format === 'obj') return parseObjSummary(text);
-    if (format === 'pdb') return parsePdbSummary(text);
-    return parseCifSummary(text);
+    return inspectModel3dBytes(file.name, file.type, file.size, new Uint8Array(buffer));
   } catch (caught) {
     return {
       format,

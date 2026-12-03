@@ -1,8 +1,6 @@
-import { sha256 } from '@noble/hashes/sha2.js';
 import type { UseStore } from 'idb-keyval';
 import { useWorkbench } from '../../store.ts';
 import {
-  classifyImportedFile,
   IMPORT_MAX_BYTES_THRESHOLD,
   IMPORT_MAX_FILE_COUNT_THRESHOLD,
   isIgnoredImportPath,
@@ -14,13 +12,15 @@ import { handlesStore, readStoredMaterialFile } from '../local-material-storage.
 import { decodeGraph, type WorkbenchNode } from '../model.ts';
 import { readResearchFileReference } from '../research-file.ts';
 import { readLocalPdfReference } from '../research-pdf.ts';
+import { sha256Hex } from './byte-source.ts';
 import type { MaterialsHost } from './host.ts';
 import { isValidSha256Hex } from './ooxml-cache.ts';
+import { defaultMaterialRegistry } from './registry.ts';
 import {
   hydrateOoxmlCompanionFromBytes,
   hydrateWorkspaceFileSkeleton,
 } from './skeleton-hydration.ts';
-import type { MaterialEntry } from './types.ts';
+import type { MaterialEntry, MaterialKind } from './types.ts';
 import { validateWorkspacePathDraft } from './workspace-match.ts';
 
 export interface ExternalImportConfirmationNeed {
@@ -85,13 +85,7 @@ function basenameOf(normalizedPath: string): string {
   return idx >= 0 ? normalizedPath.slice(idx + 1) : normalizedPath;
 }
 
-function toHex(bytes: Uint8Array): string {
-  return [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
-}
-
-export function sha256Hex(bytes: Uint8Array): string {
-  return toHex(sha256(bytes));
-}
+export { sha256Hex };
 
 export function sanitizeBundleDirSegment(title: string, digestHex: string): string {
   const cleaned = title
@@ -301,7 +295,7 @@ export async function mountWorkspaceReferences(
             id: crypto.randomUUID(),
             name: entry.name,
             path: `${target.name}/${relInFolder}`,
-            kind: classifyImportedFile(entry.name, ''),
+            kind: defaultMaterialRegistry.classify({ name: entry.name }) as Exclude<MaterialKind, 'folder'>,
             size: entry.size,
           };
         });
@@ -345,15 +339,9 @@ export async function mountWorkspaceReferences(
       continue;
     }
 
-    const classified = classifyImportedFile(target.name, '');
-    const lowerTargetName = target.name.toLowerCase();
-    const legacyFormat: 'xls' | 'doc' | 'ppt' | undefined = lowerTargetName.endsWith('.xls')
-      ? 'xls'
-      : lowerTargetName.endsWith('.doc')
-        ? 'doc'
-        : lowerTargetName.endsWith('.ppt')
-          ? 'ppt'
-          : undefined;
+    const targetPlugin = defaultMaterialRegistry.resolve({ name: target.name });
+    const classified = (targetPlugin.classifyKind?.({ name: target.name }) ?? targetPlugin.kind) as Exclude<MaterialKind, 'folder'>;
+    const legacyFormat = targetPlugin.detectLegacyFormat?.({ name: target.name });
     const baseSize = statInfo?.size ?? target.size;
     const baseFileVersion = statInfo?.sha256 ?? statInfo?.fingerprint;
 
@@ -917,7 +905,7 @@ export async function relocateWorkspaceReferencePath(
               id: crypto.randomUUID(),
               name: entry.name,
               path: `${folderName}/${relInFolder}`,
-              kind: classifyImportedFile(entry.name, ''),
+              kind: defaultMaterialRegistry.classify({ name: entry.name }) as Exclude<MaterialKind, 'folder'>,
               size: entry.size,
             };
           });
@@ -926,15 +914,11 @@ export async function relocateWorkspaceReferencePath(
   }
 
   const nextName = basenameOf(normalized);
-  const nextClassified = isDirectory ? 'folder' : classifyImportedFile(nextName, '');
-  const lowerName = nextName.toLowerCase();
-  const nextLegacyFormat: 'xls' | 'doc' | 'ppt' | undefined = lowerName.endsWith('.xls')
-    ? 'xls'
-    : lowerName.endsWith('.doc')
-      ? 'doc'
-      : lowerName.endsWith('.ppt')
-        ? 'ppt'
-        : undefined;
+  const nextPlugin = defaultMaterialRegistry.resolve({ name: nextName, isDirectory });
+  const nextClassified = isDirectory
+    ? 'folder'
+    : ((nextPlugin.classifyKind?.({ name: nextName }) ?? nextPlugin.kind) as Exclude<MaterialKind, 'folder'>);
+  const nextLegacyFormat = isDirectory ? undefined : nextPlugin.detectLegacyFormat?.({ name: nextName });
 
   const prevPreview = node.data.materialPreview as CanvasMaterialPreview | undefined;
   const prevRf = node.data.researchFile && typeof node.data.researchFile === 'object'

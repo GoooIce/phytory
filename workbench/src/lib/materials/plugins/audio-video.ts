@@ -1,14 +1,13 @@
 import type { WorkbenchNode } from '../../model.ts';
+import { resolveExtractSourceMetadata } from '../byte-source.ts';
 import { formatDshFileMention } from '../mention.ts';
 import type {
   MaterialCandidate,
   MaterialFormattedReference,
   MaterialPlugin,
-  MaterialPreviewProps,
   MaterialReferenceContext,
   MaterialSummaryResult,
 } from '../types.ts';
-import { renderRegisteredMaterialPreview } from '../view-registry.ts';
 import { formatByteSize, resolveNodeWorkspacePath } from '../workspace-match.ts';
 
 function createMediaPlugin(kind: 'audio' | 'video'): MaterialPlugin {
@@ -31,18 +30,18 @@ function createMediaPlugin(kind: 'audio' | 'video'): MaterialPlugin {
       return extRegex.test(candidate.name.toLowerCase()) || Boolean(candidate.mimeType?.startsWith(mimePrefix));
     },
 
-    extractSummary(source): MaterialSummaryResult {
-      const file = source.file;
-      return {
-        kind,
-        title: file?.name ?? source.entry?.name ?? label,
-        ...(file?.type || source.entry?.mimeType ? { mimeType: file?.type ?? source.entry?.mimeType } : {}),
-        ...(typeof (file?.size ?? source.entry?.size) === 'number' ? { size: file?.size ?? source.entry?.size } : {}),
-      };
+    getSkeletonReadSpec() {
+      return { supportsSkeleton: false, maxBytes: 0 };
     },
 
-    renderPreview(props: MaterialPreviewProps) {
-      return renderRegisteredMaterialPreview(kind, props);
+    extractSummary(source): MaterialSummaryResult {
+      const meta = resolveExtractSourceMetadata(source, label);
+      return {
+        kind,
+        title: meta.name,
+        ...(meta.mimeType ? { mimeType: meta.mimeType } : {}),
+        ...(typeof meta.size === 'number' ? { size: meta.size } : {}),
+      };
     },
 
     formatReference(node: WorkbenchNode, context: MaterialReferenceContext): MaterialFormattedReference {

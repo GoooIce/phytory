@@ -4575,8 +4575,7 @@ test('standalone Material preview/reader views (readOnly={false}) fail closed ac
       import { useWorkbench } from '../store.ts';
       import { decodeGraph } from '../lib/model.ts';
       import { rememberCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
-      import { renderRegisteredMaterialPreview } from '../lib/materials/view-registry.ts';
-      import { ensureBuiltinMaterialViewsRegistered } from '../canvas/materials/plugin-views.tsx';
+      import { renderMaterialPreview } from '../canvas/materials/plugin-views.tsx';
       import { DatabasePreviewView } from '../canvas/materials/DatabasePreviewView.tsx';
       import { TablePreviewView } from '../canvas/materials/TablePreviewView.tsx';
       import { PptxPreviewView } from '../canvas/materials/PptxPreviewView.tsx';
@@ -4584,8 +4583,6 @@ test('standalone Material preview/reader views (readOnly={false}) fail closed ac
       import { MarkdownReaderView } from '../canvas/materials/MarkdownReaderView.tsx';
       import { TextReaderView } from '../canvas/materials/TextReaderView.tsx';
       import { HtmlPreviewView } from '../canvas/materials/HtmlPreviewView.tsx';
-
-      ensureBuiltinMaterialViewsRegistered();
 
       export function runMaterialViewsMatrix() {
         const dbHtml: Record<string, string> = {};
@@ -4816,19 +4813,19 @@ test('standalone Material preview/reader views (readOnly={false}) fail closed ac
             folderHtml[c.key] = renderToString(React.createElement(
               React.Fragment,
               null,
-              renderRegisteredMaterialPreview('folder', mkProps(graph.nodes[7], {
+              renderMaterialPreview('folder', mkProps(graph.nodes[7], {
                 entries: [{ id: 'ent-1', name: 'a.csv', path: 'bundle/a.csv', kind: 'table', size: 120 }],
               }) as never),
             ));
             pdfHtml[c.key] = renderToString(React.createElement(
               React.Fragment,
               null,
-              renderRegisteredMaterialPreview('pdf', mkProps(graph.nodes[8]) as never),
+              renderMaterialPreview('pdf', mkProps(graph.nodes[8]) as never),
             ));
             genericHtml[c.key] = renderToString(React.createElement(
               React.Fragment,
               null,
-              renderRegisteredMaterialPreview('file', mkProps(graph.nodes[9]) as never),
+              renderMaterialPreview('file', mkProps(graph.nodes[9]) as never),
             ));
           } finally {
             Object.assign(init, prev);

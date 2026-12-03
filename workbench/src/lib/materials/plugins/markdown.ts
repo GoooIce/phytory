@@ -1,21 +1,20 @@
 import type { CanvasMaterialPreview } from '../../canvas-material-import.ts';
 import type { WorkbenchNode } from '../../model.ts';
 import { readResearchFileReference } from '../../research-file.ts';
+import { resolveExtractByteSource } from '../byte-source.ts';
 import { formatDshFileMention } from '../mention.ts';
-import { countLinesInText, decodeTextBytes, formatEncodingDisplayLabel } from '../text-encoding.ts';
+import { countLinesInText, decodeTextBytes, formatEncodingDisplayLabel, isProbablyBinaryBytes } from '../text-encoding.ts';
 import type {
   MaterialCandidate,
   MaterialFormattedReference,
   MaterialOutlineItem,
   MaterialPlugin,
-  MaterialPreviewProps,
   MaterialReferenceContext,
   MaterialSummaryResult,
 } from '../types.ts';
-import { renderRegisteredMaterialPreview } from '../view-registry.ts';
 import { formatByteSize, resolveNodeWorkspacePath } from '../workspace-match.ts';
 
-const MAX_SKELETON_BYTES = 256 * 1024;
+export const MAX_MARKDOWN_SKELETON_BYTES = 256 * 1024;
 const MAX_OUTLINE_ITEMS = 120;
 
 export function slugifyHeadingText(title: string, index: number): string {
@@ -99,30 +98,46 @@ export const markdownMaterialPlugin: MaterialPlugin = {
     return /\.(md|markdown)$/i.test(lower) || candidate.mimeType === 'text/markdown';
   },
 
+  getSkeletonReadSpec() {
+    return { supportsSkeleton: true, maxBytes: MAX_MARKDOWN_SKELETON_BYTES };
+  },
+
+  isSkeletonComplete(node: WorkbenchNode): boolean {
+    const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;
+    const hasLineCount = typeof (node.data.lineCount ?? preview?.lineCount) === 'number';
+    const hasOutline = (Array.isArray(node.data.outline) && node.data.outline.length > 0)
+      || (Array.isArray(preview?.outline) && preview.outline.length > 0);
+    return hasLineCount || hasOutline;
+  },
+
   async extractSummary(source, context): Promise<MaterialSummaryResult> {
-    const file = source.file;
-    if (!file) {
+    const maxBytes = context?.maxPreviewBytes ?? MAX_MARKDOWN_SKELETON_BYTES;
+    const byteSource = await resolveExtractByteSource(source, maxBytes);
+    if (!byteSource) {
       return { kind: 'markdown', title: source.entry?.name ?? '文档' };
     }
-    const maxBytes = context?.maxPreviewBytes ?? MAX_SKELETON_BYTES;
-    const slice = file.size > maxBytes ? file.slice(0, maxBytes) : file;
-    const bytes = new Uint8Array(await slice.arrayBuffer());
-    const decoded = decodeTextBytes(bytes, { sourceTruncated: file.size > maxBytes });
+    const decoded = decodeTextBytes(byteSource.bytes, { sourceTruncated: byteSource.truncated });
+    if (isProbablyBinaryBytes(byteSource.bytes, decoded)) {
+      return {
+        kind: 'markdown',
+        title: byteSource.name,
+        ...(byteSource.mimeType ? { mimeType: byteSource.mimeType } : {}),
+        size: byteSource.size,
+        encodingResolved: false,
+      };
+    }
     const outline = extractMarkdownOutline(decoded.text);
     const lineCount = countLinesInText(decoded.text);
     return {
       kind: 'markdown',
-      title: file.name,
-      ...(file.type ? { mimeType: file.type } : {}),
-      size: file.size,
+      title: byteSource.name,
+      ...(byteSource.mimeType ? { mimeType: byteSource.mimeType } : {}),
+      size: byteSource.size,
       ...(!decoded.isUtf8 ? { encoding: decoded.encoding } : {}),
+      encodingResolved: true,
       ...(outline.length > 0 ? { outline } : {}),
       lineCount,
     };
-  },
-
-  renderPreview(props: MaterialPreviewProps) {
-    return renderRegisteredMaterialPreview('markdown', props);
   },
 
   formatReference(node: WorkbenchNode, context: MaterialReferenceContext): MaterialFormattedReference {

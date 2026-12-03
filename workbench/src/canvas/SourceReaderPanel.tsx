@@ -25,6 +25,7 @@ import {
 } from '../lib/materials/source-loader.ts';
 import type {
   MaterialEntry,
+  MaterialKind,
   MaterialPdfHighlight,
   MaterialReferenceMetadata,
   MaterialSourceOrigin,
@@ -45,7 +46,7 @@ import {
 } from '../lib/research-excerpt.ts';
 import { readLocalPdfReference } from '../lib/research-pdf.ts';
 import { useWorkbench, type SourceReaderMode } from '../store.ts';
-import { ensureBuiltinMaterialViewsRegistered } from './materials/plugin-views.tsx';
+import { renderMaterialPreview } from './materials/plugin-views.tsx';
 import { SourceDegradationCard } from './materials/SourceDegradationCard.tsx';
 import { WorkspacePathRelocatePicker } from './WorkspacePathRelocateDialog.tsx';
 
@@ -149,8 +150,6 @@ export function SourceReaderPanel({
   onClose,
   onClearHighlight,
 }: SourceReaderPanelProps) {
-  ensureBuiltinMaterialViewsRegistered();
-
   const storeReadOnly = useWorkbench((state) => state.readOnly);
   const presentation = useWorkbench((state) => state.presentation);
   const switchingProject = useWorkbench((state) => state.switchingProject);
@@ -609,13 +608,13 @@ export function SourceReaderPanel({
   const originLabel = resolveSourceOriginLabel(targetDescriptor.sourceOrigin, node.data.workspacePathStatus);
 
   const renderChildEntry = (entry: MaterialEntry, options?: { viewMode?: MaterialViewMode; paused?: boolean }) => {
-    const childPlugin = defaultMaterialRegistry.resolve({
+    const childKind = defaultMaterialRegistry.classify({
       name: entry.name,
       mimeType: entry.mimeType,
       kindHint: entry.kind,
       entry,
     });
-    return childPlugin.renderPreview({
+    return renderMaterialPreview(childKind, {
       nodeId: node.id,
       node,
       viewMode: options?.viewMode ?? viewMode,
@@ -726,6 +725,16 @@ export function SourceReaderPanel({
     const activePlugin = isFolder && !activeEntry
       ? defaultMaterialRegistry.resolve({ name: targetDescriptor.name, isDirectory: true, kindHint: 'folder', node })
       : resolvedPlugin;
+    const activeKind: MaterialKind = isFolder && !activeEntry
+      ? 'folder'
+      : defaultMaterialRegistry.classify({
+          name: targetDescriptor.name,
+          mimeType: targetDescriptor.mimeType,
+          isDirectory: false,
+          kindHint: activeEntry ? activeEntry.kind : (pdf ? 'pdf' : undefined),
+          node: activeEntry ? undefined : node,
+          entry: activeEntry,
+        });
 
     return (
       <SourceReaderErrorBoundary
@@ -749,7 +758,7 @@ export function SourceReaderPanel({
         )}
       >
         <div key={`${node.id}:${activeEntry?.id ?? 'root'}:${reloadNonce}`}>
-          {activePlugin.renderPreview({
+          {renderMaterialPreview(activeKind, {
             nodeId: node.id,
             node,
             viewMode,

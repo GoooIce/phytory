@@ -1,6 +1,7 @@
 import type { CanvasMaterialPreview } from '../../canvas-material-import.ts';
 import type { WorkbenchNode } from '../../model.ts';
 import { readResearchFileReference } from '../../research-file.ts';
+import { resolveExtractSourceMetadata } from '../byte-source.ts';
 import { formatDshFileMention } from '../mention.ts';
 import type {
   DatabaseEngine,
@@ -8,13 +9,12 @@ import type {
   DatabaseSummaryMeta,
   DatabaseTableSelection,
   MaterialCandidate,
+  MaterialEntry,
   MaterialFormattedReference,
   MaterialPlugin,
-  MaterialPreviewProps,
   MaterialReferenceContext,
   MaterialSummaryResult,
 } from '../types.ts';
-import { renderRegisteredMaterialPreview } from '../view-registry.ts';
 import { formatByteSize, resolveNodeWorkspacePath } from '../workspace-match.ts';
 
 export const DATABASE_ISOLATION_NOTICE = '本地只读预览（与冻结科学证据库隔离）';
@@ -121,12 +121,13 @@ export const databaseMaterialPlugin: MaterialPlugin = {
     return isDatabaseFile(candidate.name, candidate.mimeType);
   },
 
+  getSkeletonReadSpec() {
+    return { supportsSkeleton: false, maxBytes: 0 };
+  },
+
   extractSummary(source): MaterialSummaryResult {
-    const file = source.file;
-    const name = file?.name ?? source.entry?.name ?? 'database.sqlite';
-    const mimeType = file?.type ?? source.entry?.mimeType;
-    const size = file?.size ?? source.entry?.size;
-    const format = source.entry?.database?.format ?? detectDatabaseFormat(name, mimeType) ?? 'sqlite';
+    const meta = resolveExtractSourceMetadata(source, 'database.sqlite');
+    const format = source.entry?.database?.format ?? detectDatabaseFormat(meta.name, meta.mimeType) ?? 'sqlite';
     const engine = source.entry?.database?.engine ?? engineForDatabaseFormat(format);
     const database: DatabaseSummaryMeta = source.entry?.database ?? {
       format,
@@ -135,15 +136,11 @@ export const databaseMaterialPlugin: MaterialPlugin = {
     };
     return {
       kind: 'database',
-      title: name,
-      ...(mimeType ? { mimeType } : {}),
-      ...(typeof size === 'number' ? { size } : {}),
+      title: meta.name,
+      ...(meta.mimeType ? { mimeType: meta.mimeType } : {}),
+      ...(typeof meta.size === 'number' ? { size: meta.size } : {}),
       database,
     };
-  },
-
-  renderPreview(props: MaterialPreviewProps) {
-    return renderRegisteredMaterialPreview('database', props);
   },
 
   formatReference(node: WorkbenchNode, context: MaterialReferenceContext): MaterialFormattedReference {
@@ -163,5 +160,21 @@ export const databaseMaterialPlugin: MaterialPlugin = {
       resolvedPath,
       status,
     };
+  },
+
+  formatSelectedEntryLines(node: WorkbenchNode, entry: MaterialEntry): string[] {
+    const hasDbSelection = Array.isArray(entry.dbSelections)
+      && entry.dbSelections.some(sel => typeof sel?.table === 'string' && sel.table.trim() !== '');
+    if (!hasDbSelection) return [];
+    const childPath = resolveNodeWorkspacePath(node, entry.path, entry);
+    const childMention = formatDshFileMention(childPath.resolvedPath, false);
+    const dbMeta = formatDatabaseReferenceSummary(
+      entry.name,
+      entry.size,
+      entry.database,
+      entry.dbSelections,
+      detectDatabaseFormat(entry.name, entry.mimeType),
+    );
+    return [`已选子文件引用：${childMention}（${dbMeta}）`];
   },
 };

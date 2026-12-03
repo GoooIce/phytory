@@ -1,16 +1,15 @@
 import type { CanvasMaterialPreview } from '../../canvas-material-import.ts';
 import type { WorkbenchNode } from '../../model.ts';
 import { readResearchFileReference } from '../../research-file.ts';
+import { resolveExtractSourceMetadata } from '../byte-source.ts';
 import { formatDshFileMention } from '../mention.ts';
 import type {
   MaterialCandidate,
   MaterialFormattedReference,
   MaterialPlugin,
-  MaterialPreviewProps,
   MaterialReferenceContext,
   MaterialSummaryResult,
 } from '../types.ts';
-import { renderRegisteredMaterialPreview } from '../view-registry.ts';
 import { formatByteSize, resolveNodeWorkspacePath } from '../workspace-match.ts';
 
 export const genericFileMaterialPlugin: MaterialPlugin = {
@@ -23,18 +22,18 @@ export const genericFileMaterialPlugin: MaterialPlugin = {
     return true;
   },
 
-  extractSummary(source): MaterialSummaryResult {
-    const file = source.file;
-    return {
-      kind: 'file',
-      title: file?.name ?? source.entry?.name ?? '文件',
-      ...(file?.type || source.entry?.mimeType ? { mimeType: file?.type ?? source.entry?.mimeType } : {}),
-      ...(typeof (file?.size ?? source.entry?.size) === 'number' ? { size: file?.size ?? source.entry?.size } : {}),
-    };
+  getSkeletonReadSpec() {
+    return { supportsSkeleton: false, maxBytes: 0 };
   },
 
-  renderPreview(props: MaterialPreviewProps) {
-    return renderRegisteredMaterialPreview('file', props);
+  extractSummary(source): MaterialSummaryResult {
+    const meta = resolveExtractSourceMetadata(source, '文件');
+    return {
+      kind: 'file',
+      title: meta.name,
+      ...(meta.mimeType ? { mimeType: meta.mimeType } : {}),
+      ...(typeof meta.size === 'number' ? { size: meta.size } : {}),
+    };
   },
 
   formatReference(node: WorkbenchNode, context: MaterialReferenceContext): MaterialFormattedReference {
