@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
-import { tmpdir } from 'node:os'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import { createPhytoryDomainDocsHandler } from './phytory-domain-docs.mjs'
+import { apiJson, createInMemoryHost, createWorkspaceCtx, withTempWorkspace } from './test-host.mjs'
 
 const INITIAL_GLOSSARY = `# Phytory Test Project
 
@@ -28,49 +27,18 @@ status: accepted
 `
 
 async function startDomainDocsHost(wsDir, workspaceId = 'ws-domain-1') {
-  const ctx = {
-    get(name) {
-      if (name === 'workspaceRegistry') {
-        return {
-          get: id => (id === workspaceId ? { id: workspaceId, path: wsDir, title: 'Domain WS' } : undefined),
-          list: () => [{ id: workspaceId, path: wsDir, title: 'Domain WS' }],
-        }
-      }
-      return undefined
-    },
-  }
+  const ctx = createWorkspaceCtx([workspaceId, wsDir, 'Domain WS'])
   const { handler } = createPhytoryDomainDocsHandler(ctx, { mountPrefix: '/thoughtdag' })
-  const server = createServer((req, res) => void handler(req, res))
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-  const { port } = server.address()
-  const baseUrl = `http://127.0.0.1:${port}`
+  const host = createInMemoryHost(handler)
   return {
-    baseUrl,
+    baseUrl: host,
     workspaceId,
-    async close() {
-      server.closeAllConnections?.()
-      await new Promise(resolve => server.close(resolve))
-    },
+    close: () => host.close(),
   }
-}
-
-async function apiJson(baseUrl, path, options = {}) {
-  const res = await fetch(`${baseUrl}${path}`, {
-    ...options,
-    headers: {
-      origin: baseUrl,
-      ...(options.body ? { 'content-type': 'application/json' } : {}),
-      ...(options.headers ?? {}),
-    },
-    body: options.body ? JSON.stringify(options.body) : undefined,
-  })
-  const data = await res.json().catch(() => null)
-  return { status: res.status, data }
 }
 
 test('atomically appends a new glossary term, returns receipt with diff, and supports one-click undo', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'phytory-domain-glossary-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await withTempWorkspace(t, { prefix: 'phytory-domain-glossary-' })
   await writeFile(join(dir, 'GLOSSARY.md'), INITIAL_GLOSSARY, 'utf8')
 
   const host = await startDomainDocsHost(dir)
@@ -119,8 +87,7 @@ test('atomically appends a new glossary term, returns receipt with diff, and sup
 })
 
 test('hard-blocks redefining an existing glossary term with 409 conflict until explicitly authorized', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'phytory-domain-conflict-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await withTempWorkspace(t, { prefix: 'phytory-domain-conflict-' })
   await writeFile(join(dir, 'GLOSSARY.md'), INITIAL_GLOSSARY, 'utf8')
 
   const host = await startDomainDocsHost(dir)
@@ -161,8 +128,7 @@ test('hard-blocks redefining an existing glossary term with 409 conflict until e
 })
 
 test('hard-blocks conflicting ADR until authorized supersede, creates new ADR, marks old ADR superseded, and undo reverts both', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'phytory-domain-adr-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await withTempWorkspace(t, { prefix: 'phytory-domain-adr-' })
   await mkdir(join(dir, 'docs', 'adr'), { recursive: true })
   const adr1Path = join(dir, 'docs', 'adr', '0001-dual-layer-canvas-truth-projection.md')
   await writeFile(adr1Path, INITIAL_ADR_0001, 'utf8')

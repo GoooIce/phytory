@@ -35,11 +35,17 @@ import {
   scanPhytoryTruth,
   updateWorkItem,
 } from './phytory-store.mjs';
+import { buildCleanGitEnv, createInMemoryHost, createWorkspaceCtx } from './test-host.mjs';
 
 const execFileAsync = promisify(execFile);
 
+const passSeam = () => ({
+  ok: true,
+  codeChecks: [{ id: 'tdd', name: 'TDD', run: async () => ({ status: 'pass', summary: 'tdd passed' }) }],
+});
+
 async function git(cwd, args) {
-  return execFileAsync('git', args, { cwd, timeout: 10_000 });
+  return execFileAsync('git', args, { cwd, timeout: 10_000, env: buildCleanGitEnv() });
 }
 
 async function withTempWorkspace({ initGit = true } = {}, fn) {
@@ -97,25 +103,34 @@ async function setupLockedSpec(wsDir, slug, sliceDefs) {
 }
 
 test('Brake 2 dispatches parallel Fresh independent dual-axis reviewers (Standards & Spec never merged) and auto-emits delivery-brief/1 on pass', async () => {
-  await withTempWorkspace({ initGit: true }, async (wsDir) => {
+  await withTempWorkspace({ initGit: false }, async (wsDir) => {
     const { spec, slices } = await setupLockedSpec(wsDir, 'dual-axis-pass', [
       { number: 1, title: '核心能力切片', blockedByNumbers: [], slicePattern: 'vertical' },
     ]);
 
     const run = await startSpecExecution(wsDir, spec.id, {
       workspaceId: 'ws-b2',
+      autoTriggerBrake2: false,
       sliceExecutor: async (ctx) => {
         await writeFile(join(ctx.cwd, 'feature.txt'), 'implemented\n', 'utf8');
-        return {
-          ok: true,
-          codeChecks: [{ id: 'tdd', name: 'TDD', command: process.execPath, args: ['-e', 'process.exit(0)'] }],
-        };
+        return passSeam();
       },
     });
 
     let activeReviewers = 0;
     let peakReviewers = 0;
+    const bothActive = Promise.withResolvers();
     const seenContexts = [];
+    const waitForParallelOverlap = async () => {
+      if (activeReviewers >= 2) {
+        bothActive.resolve();
+        return;
+      }
+      await Promise.race([
+        bothActive.promise,
+        new Promise((r) => setTimeout(r, 200)),
+      ]);
+    };
 
     const result = await runBrake2DualAxisReview(wsDir, {
       runId: run.runId,
@@ -125,7 +140,7 @@ test('Brake 2 dispatches parallel Fresh independent dual-axis reviewers (Standar
         activeReviewers += 1;
         peakReviewers = Math.max(peakReviewers, activeReviewers);
         seenContexts.push({ axis: ctx.axis, fresh: ctx.freshContext, inherited: ctx.inheritedImplementationContext, sessionId: ctx.sessionId });
-        await new Promise((r) => setTimeout(r, 30));
+        await waitForParallelOverlap();
         activeReviewers -= 1;
         return {
           status: 'pass',
@@ -137,7 +152,7 @@ test('Brake 2 dispatches parallel Fresh independent dual-axis reviewers (Standar
         activeReviewers += 1;
         peakReviewers = Math.max(peakReviewers, activeReviewers);
         seenContexts.push({ axis: ctx.axis, fresh: ctx.freshContext, inherited: ctx.inheritedImplementationContext, sessionId: ctx.sessionId });
-        await new Promise((r) => setTimeout(r, 30));
+        await waitForParallelOverlap();
         activeReviewers -= 1;
         return {
           status: 'pass',
@@ -172,19 +187,17 @@ test('Brake 2 dispatches parallel Fresh independent dual-axis reviewers (Standar
 });
 
 test('Brake 2 auto-repair uses a single Fresh agent with hard 2-round fuse, pauses for human intervention, and can resume to pass', async () => {
-  await withTempWorkspace({ initGit: true }, async (wsDir) => {
+  await withTempWorkspace({ initGit: false }, async (wsDir) => {
     const { spec } = await setupLockedSpec(wsDir, 'b2-fuse', [
       { number: 1, title: '需返修切片', blockedByNumbers: [], slicePattern: 'vertical' },
     ]);
 
     const run = await startSpecExecution(wsDir, spec.id, {
       workspaceId: 'ws-fuse',
+      autoTriggerBrake2: false,
       sliceExecutor: async (ctx) => {
         await writeFile(join(ctx.cwd, 'mod.js'), 'export const x = 1;\n', 'utf8');
-        return {
-          ok: true,
-          codeChecks: [{ id: 'tdd', name: 'TDD', command: process.execPath, args: ['-e', 'process.exit(0)'] }],
-        };
+        return passSeam();
       },
     });
 
@@ -323,19 +336,17 @@ test('Brake 2 optional /paper-review enforces user-only explicit opt-in and stri
 });
 
 test('High-risk slice with require_human_gate: true pauses early at Brake 3 awaiting human inspection', async () => {
-  await withTempWorkspace({ initGit: true }, async (wsDir) => {
+  await withTempWorkspace({ initGit: false }, async (wsDir) => {
     const { spec, slices } = await setupLockedSpec(wsDir, 'human-gate-spec', [
       { number: 1, title: '高风险迁移切片', blockedByNumbers: [], slicePattern: 'vertical', requireHumanGate: true },
     ]);
 
     const run = await startSpecExecution(wsDir, spec.id, {
       workspaceId: 'ws-gate',
+      autoTriggerBrake2: false,
       sliceExecutor: async (ctx) => {
         await writeFile(join(ctx.cwd, 'migration.sql'), 'ALTER TABLE demo ADD COLUMN v INT;\n', 'utf8');
-        return {
-          ok: true,
-          codeChecks: [{ id: 'tdd', name: 'TDD', command: process.execPath, args: ['-e', 'process.exit(0)'] }],
-        };
+        return passSeam();
       },
     });
 
@@ -449,13 +460,11 @@ test('Brake 3 human sign-off cleans temporary worktrees/runs, never silently mut
 
     const run = await startSpecExecution(wsDir, spec.id, {
       workspaceId: 'ws-signoff',
+      autoTriggerBrake2: false,
       explorationRunner: async () => '# 探索笔记\n',
       sliceExecutor: async (ctx) => {
         await writeFile(join(ctx.cwd, 'delivered.txt'), 'ready-for-signoff\n', 'utf8');
-        return {
-          ok: true,
-          codeChecks: [{ id: 'tdd', name: 'TDD', command: process.execPath, args: ['-e', 'process.exit(0)'] }],
-        };
+        return passSeam();
       },
     });
 
@@ -530,63 +539,34 @@ test('HTTP handler /thoughtdag/api/phytory/review-delivery/* serves status, brak
       workspaceId: 'ws-http-b23',
       sliceExecutor: async (ctx) => {
         await writeFile(join(ctx.cwd, 'result.txt'), 'ok\n', 'utf8');
-        return {
-          ok: true,
-          codeChecks: [{ id: 'tdd', name: 'TDD', command: process.execPath, args: ['-e', 'process.exit(0)'] }],
-        };
+        return passSeam();
       },
     });
 
-    const ctx = {
-      get(name) {
-        if (name === 'workspaceRegistry') {
-          return { get: (id) => (id === 'ws-http-b23' ? { id: 'ws-http-b23', path: wsDir } : undefined) };
-        }
-        return undefined;
-      },
-    };
+    const ctx = createWorkspaceCtx(['ws-http-b23', wsDir]);
     const { handler, dispose } = createPhytoryReviewDeliveryHandler(ctx, {
       mountPrefix: '/thoughtdag',
       standardsReviewer: async () => ({ status: 'pass', summary: '规范通过', findings: [] }),
       specReviewer: async () => ({ status: 'pass', summary: '规格通过', findings: [] }),
     });
-
-    const invoke = async (method, path, body) => {
-      const chunks = body ? [Buffer.from(JSON.stringify(body), 'utf8')] : [];
-      const req = {
-        method,
-        url: path,
-        headers: { host: '127.0.0.1:3080', origin: 'http://127.0.0.1:3080' },
-        async *[Symbol.asyncIterator]() {
-          for (const c of chunks) yield c;
-        },
-      };
-      let statusCode = 200;
-      let raw = '';
-      const res = {
-        writeHead(code) { statusCode = code; },
-        end(data) { raw = data ? String(data) : ''; },
-      };
-      await handler(req, res);
-      return { statusCode, json: raw ? JSON.parse(raw) : null };
-    };
+    const host = createInMemoryHost(handler, { dispose });
 
     try {
-      const b2Res = await invoke('POST', '/thoughtdag/api/phytory/review-delivery/brake2/run', {
+      const b2Res = await host.post('/thoughtdag/api/phytory/review-delivery/brake2/run', {
         workspaceId: 'ws-http-b23',
         runId: run.runId,
         targetKind: 'slice',
         targetId: slices[0].id,
       });
-      assert.equal(b2Res.statusCode, 200);
+      assert.equal(b2Res.status, 200);
       assert.equal(b2Res.json.review.status, 'pass');
       assert.ok(b2Res.json.brief);
 
-      const listRes = await invoke('GET', `/thoughtdag/api/phytory/review-delivery/briefs?workspaceId=ws-http-b23`);
-      assert.equal(listRes.statusCode, 200);
+      const listRes = await host.get('/thoughtdag/api/phytory/review-delivery/briefs?workspaceId=ws-http-b23');
+      assert.equal(listRes.status, 200);
       assert.equal(listRes.json.briefs.length, 1);
 
-      const signRes = await invoke('POST', '/thoughtdag/api/phytory/review-delivery/brake3/signoff', {
+      const signRes = await host.post('/thoughtdag/api/phytory/review-delivery/brake3/signoff', {
         workspaceId: 'ws-http-b23',
         slug: b2Res.json.brief.slug,
         runId: run.runId,
@@ -594,12 +574,12 @@ test('HTTP handler /thoughtdag/api/phytory/review-delivery/* serves status, brak
         targetId: slices[0].id,
         action: 'signoff_non_git',
       });
-      assert.equal(signRes.statusCode, 200);
+      assert.equal(signRes.status, 200);
       assert.equal(signRes.json.signedOff, true);
       assert.equal(signRes.json.cleanedUp, true);
       assert.ok(spec.id);
     } finally {
-      dispose();
+      await host.close();
     }
   });
 });

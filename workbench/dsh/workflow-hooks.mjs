@@ -199,7 +199,7 @@ async function executeDeclarativeCheck(validator, ctx) {
   )
 }
 
-async function executeCommandValidator(validator, ctx) {
+async function executeCommandValidator(validator, ctx, { execFileFn = execFileAsync } = {}) {
   const meta = {
     id: `${validator.packId}:${validator.id}`,
     name: validator.name,
@@ -209,7 +209,7 @@ async function executeCommandValidator(validator, ctx) {
   const timeoutMs = Number.isFinite(validator.timeoutMs) ? validator.timeoutMs : 15_000
 
   try {
-    const { stdout, stderr } = await execFileAsync(validator.command, validator.args ?? [], {
+    const { stdout, stderr } = await execFileFn(validator.command, validator.args ?? [], {
       cwd,
       timeout: timeoutMs,
       maxBuffer: MAX_OUTPUT_BYTES,
@@ -334,6 +334,7 @@ async function executeSidecarValidator(validator, ctx, { sidecarEndpoints, fetch
  */
 export function createWorkflowHooksRegistry(domainExtensions = [], options = {}) {
   const fetchFn = typeof options.fetchFn === 'function' ? options.fetchFn : globalThis.fetch
+  const execFileFn = typeof options.execFileFn === 'function' ? options.execFileFn : execFileAsync
   const sidecarEndpoints = options.sidecarEndpoints ?? null
   const byPack = new Map()
 
@@ -428,7 +429,7 @@ export function createWorkflowHooksRegistry(domainExtensions = [], options = {})
               if (validator.mode === 'declarative-check') {
                 result = await executeDeclarativeCheck(validator, ctx)
               } else if (validator.mode === 'command') {
-                result = await executeCommandValidator(validator, ctx)
+                result = await executeCommandValidator(validator, ctx, { execFileFn })
               } else if (validator.mode === 'sidecar') {
                 result = await executeSidecarValidator(validator, ctx, { sidecarEndpoints, fetchFn })
               } else {

@@ -70,7 +70,7 @@ function redactLog(text, workspaceRoot) {
   return redactSensitiveText(String(text), workspaceRoot ? { workspacePath: workspaceRoot } : {}).text.trim();
 }
 
-async function runSingleCommandCheck(check, { sliceCwd, workspaceRoot, timeoutMs }) {
+async function runSingleCommandCheck(check, { sliceCwd, workspaceRoot, timeoutMs, execFileFn = execFileAsync }) {
   const startedAt = Date.now();
   const id = typeof check.id === 'string' && check.id.trim() ? check.id.trim() : 'code-check';
   const name = typeof check.name === 'string' && check.name.trim() ? check.name.trim() : id;
@@ -117,7 +117,7 @@ async function runSingleCommandCheck(check, { sliceCwd, workspaceRoot, timeoutMs
     : timeoutMs;
 
   try {
-    const { stdout, stderr } = await execFileAsync(command, args, {
+    const { stdout, stderr } = await execFileFn(command, args, {
       cwd: sliceCwd,
       timeout: effectiveTimeout,
       maxBuffer: MAX_OUTPUT_BYTES,
@@ -419,7 +419,7 @@ export async function discoverWorkspaceChecks(workspaceRoot) {
   return discovered;
 }
 
-async function runWorkspaceDeclarativeCheck(checkDef, { sliceCwd, workspaceRoot, timeoutMs }) {
+async function runWorkspaceDeclarativeCheck(checkDef, { sliceCwd, workspaceRoot, timeoutMs, execFileFn = execFileAsync }) {
   if (checkDef.kind === 'command' && checkDef.command) {
     return runSingleCommandCheck(
       {
@@ -429,7 +429,7 @@ async function runWorkspaceDeclarativeCheck(checkDef, { sliceCwd, workspaceRoot,
         command: checkDef.command,
         args: checkDef.args ?? [],
       },
-      { sliceCwd, workspaceRoot, timeoutMs },
+      { sliceCwd, workspaceRoot, timeoutMs, execFileFn },
     );
   }
 
@@ -613,6 +613,7 @@ export async function runBrake1Guardrails({
   domainValidators = [],
   extraValidators = [],
   commandTimeoutMs = DEFAULT_COMMAND_TIMEOUT_MS,
+  execFileFn = execFileAsync,
 } = {}) {
   const effectiveProfile = profile === 'research' || profile === 'hybrid' ? profile : 'code';
   const checks = [];
@@ -627,6 +628,7 @@ export async function runBrake1Guardrails({
         sliceCwd,
         workspaceRoot,
         timeoutMs: commandTimeoutMs,
+        execFileFn,
       });
       checks.push(res.check);
       if (res.timedOut) timedOut = true;
@@ -666,6 +668,7 @@ export async function runBrake1Guardrails({
         sliceCwd,
         workspaceRoot,
         timeoutMs: commandTimeoutMs,
+        execFileFn,
       });
       checks.push(res.check);
       if (res.timedOut) timedOut = true;

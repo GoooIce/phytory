@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
-import { createServer } from 'node:http'
-import { tmpdir } from 'node:os'
+import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { Readable } from 'node:stream'
 import test from 'node:test'
 import {
   CARD_VIEW_AUDIT_PATH,
@@ -19,6 +16,16 @@ import {
   registerCardInteractiveView,
 } from './card-interactive-view.mjs'
 import { apply as applyWorkbenchHost } from './index.mjs'
+import {
+  callNodeHandler,
+  combineMockJsonFetches,
+  createMockJsonFetch,
+  createMockLlm,
+  createPoisonSessionTitle,
+  makeFetchReq,
+  makeNodeReq,
+  withTempWorkspace,
+} from './test-host.mjs'
 import { computeCardViewResponseFingerprint } from '../../packages/workbench-protocols/src/card-interactive-view-contract.mjs'
 
 const LONGITUDINAL_RESPONSE = [
@@ -43,167 +50,6 @@ const LONGITUDINAL_RESPONSE = [
   '',
   '你告诉我主要结局是什么、想比较或预测什么、是否关注随访变化，我就可以帮你进一步收敛具体的模型设定。',
 ].join('\n')
-
-function makeNodeReq(method, url, body, headers = {}) {
-  const payload = body === undefined
-    ? []
-    : [typeof body === 'string' ? Buffer.from(body) : Buffer.from(JSON.stringify(body))]
-  const req = Readable.from(payload)
-  req.method = method
-  req.url = url
-  req.headers = {
-    host: '127.0.0.1:3080',
-    ...(method !== 'GET' ? { origin: 'http://127.0.0.1:3080' } : {}),
-    ...headers,
-  }
-  return req
-}
-
-async function callNodeHandler(handler, req) {
-  const res = {
-    status: 0,
-    headers: {},
-    body: null,
-    writeHead(status, headers = {}) {
-      this.status = status
-      this.headers = headers
-    },
-    end(raw) {
-      this.body = raw ? JSON.parse(String(raw)) : null
-    },
-  }
-  await handler(req, res)
-  return res
-}
-
-function makeFetchReq(method, path, body, headers = {}) {
-  const init = {
-    method,
-    headers: {
-      ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
-      ...headers,
-    },
-  }
-  if (body !== undefined) {
-    init.body = typeof body === 'string' ? body : JSON.stringify(body)
-  }
-  return new Request(`http://127.0.0.1:3080${path}`, init)
-}
-
-async function startLocalJsonServer(t, routeHandler) {
-  const requests = []
-  const server = createServer(async (req, res) => {
-    const chunks = []
-    for await (const chunk of req) chunks.push(chunk)
-    const rawBody = Buffer.concat(chunks).toString('utf8')
-    let jsonBody = null
-    if (rawBody) {
-      try {
-        jsonBody = JSON.parse(rawBody)
-      } catch {
-        jsonBody = null
-      }
-    }
-    const record = {
-      method: req.method,
-      url: req.url,
-      headers: { ...req.headers },
-      rawBody,
-      jsonBody,
-    }
-    requests.push(record)
-    res.setHeader('connection', 'close')
-    await routeHandler(record, res)
-  })
-  await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen))
-  const address = server.address()
-  const baseOrigin = `http://127.0.0.1:${address.port}`
-  t.after(async () => {
-    server.closeAllConnections?.()
-    await new Promise((resolveClose) => server.close(() => resolveClose()))
-  })
-  return { server, baseOrigin, requests }
-}
-
-function createMockLlm(responder, options = {}) {
-  const calls = []
-  const providers = options.providers ?? [{ id: 'deepseek', name: 'DeepSeek' }]
-  const modelsByProvider = options.modelsByProvider ?? {
-    deepseek: [{ provider: 'deepseek', id: 'deepseek-chat', name: 'DeepSeek Chat' }],
-    fast: [{ provider: 'fast', id: 'mini-router', name: 'Mini Router' }],
-  }
-  const modelInfoByKey = options.modelInfoByKey ?? {}
-
-  const llm = {
-    listProviders() {
-      return providers
-    },
-    async listModels(providerId) {
-      return modelsByProvider[providerId] ?? []
-    },
-    async prepareCall(config, signal, configure) {
-      const key = `${config.provider}/${config.model}`
-      const modelInfo = modelInfoByKey[key] ?? {
-        provider: config.provider,
-        id: config.model,
-        name: config.model,
-        reasoning: {
-          efforts: [
-            { id: 'minimal', name: 'Minimal' },
-            { id: 'low', name: 'Low' },
-            { id: 'high', name: 'High' },
-          ],
-          defaultEffort: 'high',
-        },
-      }
-      const { provider, model, ...controls } = config
-      const configured = typeof configure === 'function'
-        ? { ...configure({ ...controls }, modelInfo), provider, model }
-        : { ...config }
-      if (modelInfo.reasoning && configured.reasoningEffort === undefined && modelInfo.reasoning.defaultEffort) {
-        configured.reasoningEffort = modelInfo.reasoning.defaultEffort
-      }
-      const callRecord = {
-        prepareConfig: config,
-        resolvedConfig: configured,
-        modelInfo,
-        options: null,
-      }
-      calls.push(callRecord)
-
-      return {
-        config: Object.freeze({ ...configured }),
-        stream(streamOptions) {
-          callRecord.options = streamOptions
-          return (async function* () {
-            const scripted = await responder(callRecord, calls.length - 1, signal)
-            if (scripted && typeof scripted[Symbol.asyncIterator] === 'function') {
-              for await (const chunk of scripted) yield chunk
-              return
-            }
-            if (Array.isArray(scripted?.chunks)) {
-              for (const chunk of scripted.chunks) yield chunk
-              return
-            }
-            const text = typeof scripted === 'string' ? scripted : (scripted?.text ?? '')
-            if (scripted?.reasoning) {
-              yield { type: 'reasoning-delta', index: 0, text: scripted.reasoning }
-            }
-            if (text) {
-              yield { type: 'text-delta', index: 1, text }
-            }
-            if (scripted?.usage) {
-              yield { type: 'usage', usage: scripted.usage }
-            }
-            yield { type: 'finish', reason: scripted?.finish ?? { kind: 'stop' } }
-          })()
-        },
-      }
-    },
-  }
-
-  return { llm, calls }
-}
 
 function createSettingsWithMagpie(magpieProfile) {
   return {
@@ -235,19 +81,7 @@ function createCredentialsMap(entries = {}) {
   }
 }
 
-function createPoisonSessionTitle() {
-  return new Proxy({}, {
-    get(_target, prop) {
-      throw new Error(`ctx.sessionTitle must never be touched (accessed "${String(prop)}")`)
-    },
-  })
-}
-
-async function makeTempDir(t) {
-  const dir = await mkdtemp(join(tmpdir(), 'card-view-test-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
-  return dir
-}
+const makeTempDir = (t) => withTempWorkspace(t, { prefix: 'card-view-test-' })
 
 test('URL normalizers and filterMagpieDecisionModels handle /v1 variants and reject unsafe URLs', () => {
   assert.equal(normalizeMagpieModelsUrl('http://127.0.0.1:3425/v1'), 'http://127.0.0.1:3425/v1/models')
@@ -314,7 +148,7 @@ test('GET /models sends X-Magpie-Deciders: 1 + host Authorization, filters decis
   const secretKey = 'sk-magpie-canary-94812'
   let modelListVersion = 1
 
-  const { baseOrigin, requests } = await startLocalJsonServer(t, (req, res) => {
+  const { baseOrigin, requests, fetch: mockFetch } = createMockJsonFetch((req, res) => {
     assert.equal(req.method, 'GET')
     assert.equal(req.url, '/v1/models')
     res.writeHead(200, { 'content-type': 'application/json' })
@@ -356,6 +190,7 @@ test('GET /models sends X-Magpie-Deciders: 1 + host Authorization, filters decis
   const handler = createCardInteractiveViewHandler(ctx, {
     stateDir: dir,
     discoveryCacheTtlMs: 30_000,
+    fetch: mockFetch,
   })
 
   const first = await callNodeHandler(handler, makeNodeReq('GET', CARD_VIEW_MODELS_PATH))
@@ -395,7 +230,7 @@ test('GET /models sends X-Magpie-Deciders: 1 + host Authorization, filters decis
       return undefined
     },
   }
-  const noKeyHandler = createCardInteractiveViewHandler(noKeyCtx, { stateDir: dir })
+  const noKeyHandler = createCardInteractiveViewHandler(noKeyCtx, { stateDir: dir, fetch: mockFetch })
   const localRes = await callNodeHandler(noKeyHandler, makeNodeReq('GET', CARD_VIEW_MODELS_PATH))
   assert.equal(localRes.status, 200)
   assert.equal(localRes.body.magpieConnected, true)
@@ -408,7 +243,7 @@ test('POST /decide (auto): upgrades via Magpie /v1/decisions, supports kept_comp
   const secretKey = 'sk-magpie-live-77123'
   let shouldUpgradeScore = 0.91
 
-  const { baseOrigin, requests } = await startLocalJsonServer(t, (req, res) => {
+  const { baseOrigin, requests, fetch: mockFetch } = createMockJsonFetch((req, res) => {
     if (req.url === '/v1/models') {
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({
@@ -446,7 +281,7 @@ test('POST /decide (auto): upgrades via Magpie /v1/decisions, supports kept_comp
     sessionTitle: createPoisonSessionTitle(),
   }
 
-  const handler = createCardInteractiveViewHandler(ctx, { stateDir: dir })
+  const handler = createCardInteractiveViewHandler(ctx, { stateDir: dir, fetch: mockFetch })
 
   // 1. Short plain text -> deterministic fast-path, zero HTTP or LLM calls
   const shortText = '检验结果支持原假设（p = 0.24），基线组间无显著差异 [S1]。'
@@ -516,7 +351,7 @@ test('POST /decide (auto) falls back to ctx.llm.prepareCall when Magpie is absen
   const dir = await makeTempDir(t)
   let serverMode = 'empty_models'
 
-  const { baseOrigin } = await startLocalJsonServer(t, (req, res) => {
+  const { baseOrigin, fetch: mockFetch } = createMockJsonFetch((req, res) => {
     if (req.url === '/v1/models') {
       res.writeHead(200, { 'content-type': 'application/json' })
       if (serverMode === 'empty_models') {
@@ -575,7 +410,7 @@ test('POST /decide (auto) falls back to ctx.llm.prepareCall when Magpie is absen
   const magpieHandler = createCardInteractiveViewHandler({
     settings: createSettingsWithMagpie({ baseURL: `${baseOrigin}/v1` }),
     llm,
-  }, { stateDir: dir, discoveryCacheTtlMs: 1 })
+  }, { stateDir: dir, discoveryCacheTtlMs: 1, fetch: mockFetch })
 
   const resB = await callNodeHandler(magpieHandler, makeNodeReq('POST', CARD_VIEW_DECIDE_PATH, {
     question: '纵向数据分析路线？',
@@ -603,7 +438,7 @@ test('POST /decide (auto) falls back to ctx.llm.prepareCall when Magpie is absen
 
 test('POST /decide (magpie_only) never falls back to ctx.llm when Magpie fails', async (t) => {
   const dir = await makeTempDir(t)
-  const { baseOrigin } = await startLocalJsonServer(t, (_req, res) => {
+  const { baseOrigin, fetch: mockFetch } = createMockJsonFetch((_req, res) => {
     res.writeHead(500, { 'content-type': 'application/json' })
     res.end(JSON.stringify({ error: 'magpie internal error' }))
   })
@@ -615,7 +450,7 @@ test('POST /decide (magpie_only) never falls back to ctx.llm when Magpie fails',
   const handler = createCardInteractiveViewHandler({
     settings: createSettingsWithMagpie({ baseURL: `${baseOrigin}/v1` }),
     llm,
-  }, { stateDir: dir })
+  }, { stateDir: dir, fetch: mockFetch })
 
   const res = await callNodeHandler(handler, makeNodeReq('POST', CARD_VIEW_DECIDE_PATH, {
     question: '纵向队列如何分析？',
@@ -636,7 +471,7 @@ test('POST /decide (magpie_only) never falls back to ctx.llm when Magpie fails',
 
 test('POST /decide (custom_systemone) calls /v1/systemone without API key, parses noul/choice, and rejects malformed or credentialed URLs', async (t) => {
   const dir = await makeTempDir(t)
-  const { baseOrigin, requests } = await startLocalJsonServer(t, (req, res) => {
+  const { baseOrigin, requests, fetch: mockFetch } = createMockJsonFetch((req, res) => {
     assert.equal(req.method, 'POST')
     assert.equal(req.url, '/v1/systemone')
     assert.equal(req.headers.authorization, undefined, 'must never send API key to custom System One endpoint')
@@ -661,7 +496,7 @@ test('POST /decide (custom_systemone) calls /v1/systemone without API key, parse
     credentials: createCredentialsMap({ MAGPIE_API_KEY: 'sk-must-not-leak-to-custom' }),
     llm,
   }
-  const handler = createCardInteractiveViewHandler(ctx, { stateDir: dir })
+  const handler = createCardInteractiveViewHandler(ctx, { stateDir: dir, fetch: mockFetch })
 
   const okRes = await callNodeHandler(handler, makeNodeReq('POST', CARD_VIEW_DECIDE_PATH, {
     question: '纵向队列有哪些关键方法与注意事项？',
@@ -817,7 +652,7 @@ test('audit ledger tracks counts, driverCounts, avgDurationMs, tokens, 0o600 mod
   const secretUpstreamErr = 'CANARY_UPSTREAM_ERR_66091'
 
   let magpieMode = 'upgrade'
-  const { baseOrigin: magpieOrigin } = await startLocalJsonServer(t, (req, res) => {
+  const magpieMock = createMockJsonFetch((req, res) => {
     if (req.url === '/v1/models') {
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ data: [{ id: 'clef-flash', kind: 'decision' }] }))
@@ -840,8 +675,9 @@ test('audit ledger tracks counts, driverCounts, avgDurationMs, tokens, 0o600 mod
       usage: { input_tokens: 100, output_tokens: 8 },
     }))
   })
+  const magpieOrigin = magpieMock.baseOrigin
 
-  const { baseOrigin: sysOneOrigin } = await startLocalJsonServer(t, (_req, res) => {
+  const sysOneMock = createMockJsonFetch((_req, res) => {
     res.writeHead(200, { 'content-type': 'application/json' })
     res.end(JSON.stringify({
       answers: {
@@ -854,6 +690,8 @@ test('audit ledger tracks counts, driverCounts, avgDurationMs, tokens, 0o600 mod
       usage: { input_tokens: 90, output_tokens: 6 },
     }))
   })
+  const sysOneOrigin = sysOneMock.baseOrigin
+  const mockFetch = combineMockJsonFetches(magpieMock, sysOneMock)
 
   let llmReplyIndex = 0
   const { llm } = createMockLlm(() => {
@@ -875,7 +713,7 @@ test('audit ledger tracks counts, driverCounts, avgDurationMs, tokens, 0o600 mod
     credentials: createCredentialsMap({ MAGPIE_API_KEY: secretApiKey }),
     llm,
   }
-  const handler = createCardInteractiveViewHandler(ctx, { stateDir: dir })
+  const handler = createCardInteractiveViewHandler(ctx, { stateDir: dir, fetch: mockFetch })
   const responseWithCanary = `${LONGITUDINAL_RESPONSE}\n\n备注：${secretAnswerCanary}`
 
   // 1. upgraded via decisions

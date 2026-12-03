@@ -1,26 +1,15 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
-import { createServer } from 'node:http'
-import { tmpdir } from 'node:os'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import { initPhytoryWorkspace, scanPhytoryTruth } from './phytory-store.mjs'
 import { createPhytoryWayfinderHandler } from './phytory-wayfinder.mjs'
 import { createSubagentQueueCoordinator } from './subagents.mjs'
+import { apiJson, createInMemoryHost, createWorkspaceCtx, withTempWorkspace } from './test-host.mjs'
 
 async function startWayfinderHost(wsDir, { workspaceId = 'ws-wf-1', runner } = {}) {
-  const ctx = {
-    get(name) {
-      if (name === 'workspaceRegistry') {
-        return {
-          get: id => (id === workspaceId ? { id: workspaceId, path: wsDir, title: 'Wayfinder WS' } : undefined),
-          list: () => [{ id: workspaceId, path: wsDir, title: 'Wayfinder WS' }],
-        }
-      }
-      return undefined
-    },
-  }
+  const ctx = createWorkspaceCtx([workspaceId, wsDir, 'Wayfinder WS'])
   const coordinator = createSubagentQueueCoordinator({
     foregroundLimit: 3,
     backgroundLimit: 2,
@@ -34,35 +23,18 @@ async function startWayfinderHost(wsDir, { workspaceId = 'ws-wf-1', runner } = {
     mountPrefix: '/thoughtdag',
     coordinator,
   })
-  const server = createServer((req, res) => void handler(req, res))
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-  const { port } = server.address()
-  const baseUrl = `http://127.0.0.1:${port}`
-  return {
-    baseUrl,
-    workspaceId,
-    coordinator,
-    async close() {
+  const host = createInMemoryHost(handler, {
+    dispose: () => {
       dispose()
       coordinator.dispose()
-      server.closeAllConnections?.()
-      await new Promise(resolve => server.close(resolve))
     },
-  }
-}
-
-async function apiJson(baseUrl, path, options = {}) {
-  const res = await fetch(`${baseUrl}${path}`, {
-    ...options,
-    headers: {
-      origin: baseUrl,
-      ...(options.body ? { 'content-type': 'application/json' } : {}),
-      ...(options.headers ?? {}),
-    },
-    body: options.body ? JSON.stringify(options.body) : undefined,
   })
-  const data = await res.json().catch(() => null)
-  return { status: res.status, data }
+  return {
+    baseUrl: host,
+    workspaceId,
+    coordinator,
+    close: () => host.close(),
+  }
 }
 
 async function waitFor(predicate, timeoutMs = 4000) {
@@ -76,8 +48,7 @@ async function waitFor(predicate, timeoutMs = 4000) {
 }
 
 test('atomically graduates a fog item into a numbered decision ticket and moves another fog item to out-of-scope', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'phytory-wf-fog-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await withTempWorkspace(t, { prefix: 'phytory-wf-fog-' })
   await initPhytoryWorkspace(dir)
 
   const host = await startWayfinderHost(dir)
@@ -140,8 +111,7 @@ test('atomically graduates a fog item into a numbered decision ticket and moves 
 })
 
 test('enforces single-ticket Fresh-session claim discipline for grilling/prototype/HITL task tickets', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'phytory-wf-claim-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await withTempWorkspace(t, { prefix: 'phytory-wf-claim-' })
   await initPhytoryWorkspace(dir)
 
   const host = await startWayfinderHost(dir)
@@ -197,8 +167,7 @@ test('enforces single-ticket Fresh-session claim discipline for grilling/prototy
 })
 
 test('concurrently dispatches research and AFK task tickets via host subagent queue, writes research report, resolves ticket, and backfills map Decisions so far', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'phytory-wf-research-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await withTempWorkspace(t, { prefix: 'phytory-wf-research-' })
   await initPhytoryWorkspace(dir)
 
   let active = 0

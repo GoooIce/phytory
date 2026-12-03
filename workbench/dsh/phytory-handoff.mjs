@@ -23,6 +23,7 @@ import {
   HostRouteError,
   failHostRoute as fail,
   fence,
+  readJsonBody as readHostJsonBody,
   safeService,
   sendJson as send,
   trustedHostSet,
@@ -38,28 +39,7 @@ import {
 const MAX_JSON_BODY = 1024 * 1024
 const SEQ_RE = /^(\d{2,})-(.+)\.md$/i
 
-async function readJsonBody(req) {
-  let size = 0
-  const chunks = []
-  for await (const chunk of req) {
-    const buf = Buffer.from(chunk)
-    size += buf.length
-    if (size > MAX_JSON_BODY) fail(413, '请求体过大')
-    chunks.push(buf)
-  }
-  const raw = Buffer.concat(chunks).toString('utf8').trim()
-  if (!raw) return {}
-  let parsed
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    fail(400, '请求体不是合法的 JSON')
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    fail(400, '请求体必须是 JSON 对象')
-  }
-  return parsed
-}
+const readJsonBody = req => readHostJsonBody(req, MAX_JSON_BODY)
 
 function resolveOptionalWorkspace(ctx, workspaceId) {
   if (typeof workspaceId !== 'string' || !workspaceId.trim()) return null

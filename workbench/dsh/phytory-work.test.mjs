@@ -2,72 +2,40 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
-import { tmpdir } from 'node:os'
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
+import { getWorkspaceGitInfo } from './phytory-store.mjs'
 import { createPhytoryWorkHandler } from './phytory-work.mjs'
+import {
+  apiJson,
+  buildCleanGitEnv,
+  createInMemoryHost,
+  createWorkspaceCtx,
+  initCleanGitRepo,
+  withTempWorkspace,
+} from './test-host.mjs'
 
 async function startHostServer(workspaceMap, extraConfig = {}) {
-  const ctx = {
-    get(name) {
-      if (name === 'workspaceRegistry') {
-        return {
-          get: id => workspaceMap.get(id),
-          list: () => [...workspaceMap.values()],
-        }
-      }
-      return undefined
-    },
-  }
+  const ctx = createWorkspaceCtx(workspaceMap)
   const { handler, dispose } = createPhytoryWorkHandler(ctx, {
     mountPrefix: '/thoughtdag',
     ...extraConfig,
   })
-  const server = createServer((req, res) => {
-    void handler(req, res)
-  })
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-  const { port } = server.address()
-  const baseUrl = `http://127.0.0.1:${port}`
+  const host = createInMemoryHost(handler, { dispose })
   return {
-    baseUrl,
-    async close() {
-      await dispose()
-      server.closeAllConnections?.()
-      await new Promise(resolve => server.close(resolve))
-    },
+    baseUrl: host,
+    openSse: (path, headers) => host.openSse(path, headers),
+    close: () => host.close(),
   }
-}
-
-async function apiJson(baseUrl, path, options = {}) {
-  const headers = {
-    origin: baseUrl,
-    ...(options.body ? { 'content-type': 'application/json' } : {}),
-    ...(options.headers ?? {}),
-  }
-  const res = await fetch(`${baseUrl}${path}`, {
-    ...options,
-    headers,
-    body: options.body ? JSON.stringify(options.body) : undefined,
-  })
-  const data = await res.json().catch(() => null)
-  return { status: res.status, data }
 }
 
 function initGitRepo(dir) {
-  execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'ignore' })
-  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir, stdio: 'ignore' })
-  execFileSync('git', ['config', 'user.name', 'Phytory Test'], { cwd: dir, stdio: 'ignore' })
-  execFileSync('git', ['add', '.'], { cwd: dir, stdio: 'ignore' })
-  execFileSync('git', ['commit', '-m', 'init'], { cwd: dir, stdio: 'ignore' })
-  return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8' }).trim()
+  return initCleanGitRepo(dir, { branch: 'main', commitMessage: 'init' })
 }
 
 test('init creates .phytory/ two-layer layout, .gitignore ignoring runtime/, and preserves root GLOSSARY.md & docs/adr/', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'phytory-git-ws-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await withTempWorkspace(t, { prefix: 'phytory-git-ws-' })
 
   await writeFile(join(dir, 'GLOSSARY.md'), '# Existing Glossary\n', 'utf8')
   await mkdir(join(dir, 'docs', 'adr'), { recursive: true })
@@ -109,13 +77,13 @@ test('init creates .phytory/ two-layer layout, .gitignore ignoring runtime/, and
   const gitStatus = execFileSync('git', ['status', '--short', '--untracked-files=all'], {
     cwd: dir,
     encoding: 'utf8',
+    env: buildCleanGitEnv(),
   })
   assert.doesNotMatch(gitStatus, /\.phytory\/runtime\//)
 })
 
 test('concurrent creation avoids sequence collisions, title edit keeps filename, extensions.<packId> passes through losslessly, and etag conflict is rejected', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'phytory-nongit-ws-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await withTempWorkspace(t, { prefix: 'phytory-nongit-ws-' })
 
   const workspaces = new Map([['ws-local', { id: 'ws-local', path: dir, title: 'Non-Git WS' }]])
   const host = await startHostServer(workspaces)
@@ -203,14 +171,12 @@ test('concurrent creation avoids sequence collisions, title edit keeps filename,
 
 test('deleting .phytory/runtime/index.sqlite rebuilds deterministically; Wiki anchors mark stale without blocking work items', async t => {
   // 1) Git workspace with Git commit anchor
-  const gitDir = await mkdtemp(join(tmpdir(), 'phytory-rebuild-git-'))
-  t.after(() => rm(gitDir, { recursive: true, force: true }))
+  const gitDir = await withTempWorkspace(t, { prefix: 'phytory-rebuild-git-' })
   await writeFile(join(gitDir, 'README.md'), 'v1\n', 'utf8')
   const firstCommit = initGitRepo(gitDir)
 
   // 2) Non-Git workspace with file hash + work item anchor
-  const nonGitDir = await mkdtemp(join(tmpdir(), 'phytory-rebuild-nongit-'))
-  t.after(() => rm(nonGitDir, { recursive: true, force: true }))
+  const nonGitDir = await withTempWorkspace(t, { prefix: 'phytory-rebuild-nongit-' })
   await mkdir(join(nonGitDir, 'data'), { recursive: true })
   const initialCsv = 'gene,value\nA,1\n'
   await writeFile(join(nonGitDir, 'data', 'metrics.csv'), initialCsv, 'utf8')
@@ -263,8 +229,9 @@ test('deleting .phytory/runtime/index.sqlite rebuilds deterministically; Wiki an
 
   // Advance git HEAD and delete entire .phytory/runtime/
   await writeFile(join(gitDir, 'README.md'), 'v2\n', 'utf8')
-  execFileSync('git', ['add', 'README.md'], { cwd: gitDir, stdio: 'ignore' })
-  execFileSync('git', ['commit', '-m', 'advance'], { cwd: gitDir, stdio: 'ignore' })
+  const gitEnv = buildCleanGitEnv()
+  execFileSync('git', ['add', 'README.md'], { cwd: gitDir, stdio: 'ignore', env: gitEnv })
+  execFileSync('git', ['commit', '-m', 'advance'], { cwd: gitDir, stdio: 'ignore', env: gitEnv })
   await rm(join(gitDir, '.phytory', 'runtime'), { recursive: true, force: true })
   assert.equal(existsSync(join(gitDir, '.phytory', 'runtime', 'index.sqlite')), false)
 
@@ -303,13 +270,14 @@ test('deleting .phytory/runtime/index.sqlite rebuilds deterministically; Wiki an
 })
 
 test('semantic claim is separated from runtime execution lease and expired locks are reclaimed cleanly', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'phytory-locks-ws-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await withTempWorkspace(t, { prefix: 'phytory-locks-ws-' })
 
+  let fakeNow = Date.now()
   let aliveSessions = new Set(['sess-live'])
   const workspaces = new Map([['ws-lock', { id: 'ws-lock', path: dir, title: 'Lock WS' }]])
   const host = await startHostServer(workspaces, {
     hostInstanceId: 'host-new',
+    now: () => fakeNow,
     isSessionAlive: lease => aliveSessions.has(lease.sessionId),
   })
   t.after(() => host.close())
@@ -356,7 +324,7 @@ test('semantic claim is separated from runtime execution lease and expired locks
 
   // Simulate session exit + timeout -> reclaim removes lock and marks recoverable without touching truth file
   aliveSessions = new Set()
-  await new Promise(resolve => setTimeout(resolve, 70))
+  fakeNow += 100
 
   const reclaimed = await apiJson(host.baseUrl, '/thoughtdag/api/phytory/locks/reclaim', {
     method: 'POST',
@@ -373,8 +341,7 @@ test('semantic claim is separated from runtime execution lease and expired locks
 })
 
 test('malformed YAML is preserved untouched and recursive watcher pushes deep subdir edits via SSE', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'phytory-watch-ws-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await withTempWorkspace(t, { prefix: 'phytory-watch-ws-' })
 
   const workspaces = new Map([['ws-watch', { id: 'ws-watch', path: dir, title: 'Watch WS' }]])
   const host = await startHostServer(workspaces, { watcherDebounceMs: 40 })
@@ -392,44 +359,13 @@ test('malformed YAML is preserved untouched and recursive watcher pushes deep su
   assert.equal(snapWithBroken.data.parseErrors[0].line, 3)
   assert.equal(await readFile(brokenPath, 'utf8'), brokenContent)
 
-  // Connect SSE listener and externally add a deep nested work item
-  const controller = new AbortController()
-  let reader
-  t.after(async () => {
-    await reader?.cancel().catch(() => {})
-    controller.abort()
-  })
-  const sseRes = await fetch(`${host.baseUrl}/thoughtdag/api/phytory/events?workspaceId=ws-watch`, {
-    signal: controller.signal,
-  })
-  assert.equal(sseRes.status, 200)
-  reader = sseRes.body.getReader()
-  const decoder = new TextDecoder()
-
-  let buffer = ''
-  const readNextEvent = async (timeoutMs = 4000) => {
-    const deadline = Date.now() + timeoutMs
-    while (Date.now() < deadline) {
-      const idx = buffer.indexOf('\n\n')
-      if (idx >= 0) {
-        const chunk = buffer.slice(0, idx)
-        buffer = buffer.slice(idx + 2)
-        const dataLine = chunk.split('\n').find(line => line.startsWith('data: '))
-        if (dataLine) return JSON.parse(dataLine.slice(6))
-        continue
-      }
-      const { value, done } = await Promise.race([
-        reader.read(),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('SSE timeout')), Math.max(50, deadline - Date.now()))),
-      ])
-      if (done) throw new Error('SSE stream closed early')
-      buffer += decoder.decode(value, { stream: true })
-    }
-    throw new Error('SSE event deadline exceeded')
-  }
+  // Connect in-memory SSE listener and externally add a deep nested work item
+  const sse = await host.openSse('/thoughtdag/api/phytory/events?workspaceId=ws-watch')
+  t.after(() => sse.close())
+  assert.equal(sse.status, 200)
 
   // Initial snapshot event
-  const firstEvent = await readNextEvent()
+  const firstEvent = await sse.readNextEvent()
   assert.equal(firstEvent.type, 'snapshot')
 
   // Externally create a deeply nested directory & file (3+ levels below .phytory/)
@@ -443,7 +379,7 @@ test('malformed YAML is preserved untouched and recursive watcher pushes deep su
 
   let observedDeep = false
   for (let attempt = 0; attempt < 6; attempt += 1) {
-    const ev = await readNextEvent()
+    const ev = await sse.readNextEvent()
     if (ev.type === 'snapshot' && ev.snapshot.workItems.some(item => item.id === 'dec-deep01')) {
       observedDeep = true
       break
@@ -453,8 +389,7 @@ test('malformed YAML is preserved untouched and recursive watcher pushes deep su
 })
 
 test('PATCH work-item rejects dependency cycles, supports legal re-parenting/detaching, rejects cross-type parent, and returns rich 409 diff details', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'phytory-writeback-ws-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await withTempWorkspace(t, { prefix: 'phytory-writeback-ws-' })
 
   const workspaces = new Map([['ws-wb', { id: 'ws-wb', path: dir, title: 'Writeback WS' }]])
   const host = await startHostServer(workspaces)
@@ -557,8 +492,7 @@ test('PATCH work-item rejects dependency cycles, supports legal re-parenting/det
 })
 
 test('open-file route validates workspace boundary and context-pointers route creates repeatable non-blocking pointer artifacts', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'phytory-open-ptr-ws-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await withTempWorkspace(t, { prefix: 'phytory-open-ptr-ws-' })
 
   const openedCalls = []
   const workspaces = new Map([['ws-op', { id: 'ws-op', path: dir, title: 'Open WS' }]])
@@ -619,4 +553,31 @@ test('open-file route validates workspace boundary and context-pointers route cr
   })
   assert.equal(ptr2.status, 201)
   assert.notEqual(ptr2.data.artifact.relativePath, ptr1.data.artifact.relativePath)
+})
+
+test('getWorkspaceGitInfo skips git subprocesses for non-git workspaces and supports execFileFn/gitInfo adapters', async t => {
+  const dir = await withTempWorkspace(t, { prefix: 'phytory-gitinfo-seam-' })
+
+  // Non-git temp dir returns isGitRepo: false via .git ancestor check without needing git
+  const nonGit = await getWorkspaceGitInfo(dir)
+  assert.equal(nonGit.isGitRepo, false)
+  assert.equal(nonGit.gitHead, null)
+
+  // Explicit gitInfo override
+  const overridden = await getWorkspaceGitInfo(dir, { gitInfo: { isGitRepo: true, gitHead: 'abc1234' } })
+  assert.equal(overridden.isGitRepo, true)
+  assert.equal(overridden.gitHead, 'abc1234')
+
+  // Injected execFileFn seam
+  const calls = []
+  const mocked = await getWorkspaceGitInfo(dir, {
+    execFileFn: async (cmd, args) => {
+      calls.push([cmd, ...args])
+      if (args.includes('--is-inside-work-tree')) return { stdout: 'true\n', stderr: '' }
+      return { stdout: 'deadbeef\n', stderr: '' }
+    },
+  })
+  assert.equal(mocked.isGitRepo, true)
+  assert.equal(mocked.gitHead, 'deadbeef')
+  assert.equal(calls.length, 2)
 })

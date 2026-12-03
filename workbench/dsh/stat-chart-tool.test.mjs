@@ -1,39 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { buildStatChartTool } from './stat-chart-tool.mjs'
 
-function makeFakePython(dir, name = 'fake-python.mjs') {
-  const script = join(dir, name)
-  writeFileSync(
-    script,
-    `#!${process.execPath}
-process.stdout.write(JSON.stringify({
-  argv: process.argv.slice(2),
-  env: {
-    PATH: process.env.PATH ?? null,
-    HOME: process.env.HOME ?? null,
-    LANG: process.env.LANG ?? null,
-    LC_ALL: process.env.LC_ALL ?? null,
-    TMPDIR: process.env.TMPDIR ?? null,
-    DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY ?? null,
-    OPENAI_API_KEY: process.env.OPENAI_API_KEY ?? null,
-    ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY ?? null,
-    CUSTOM_API_KEY: process.env.CUSTOM_API_KEY ?? null,
-    TEST_MARKER: process.env.TEST_MARKER ?? null,
-  },
-}))
-`,
-    'utf8',
-  )
-  chmodSync(script, 0o755)
-  return script
-}
-
 test('run_statistical_chart prioritizes options.pythonBin over PHYTORY_PYTHON_BIN and strips API key secrets', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'stat-tool-env-'))
   const prevEnv = {
     PHYTORY_PYTHON_BIN: process.env.PHYTORY_PYTHON_BIN,
     DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY,
@@ -41,9 +13,32 @@ test('run_statistical_chart prioritizes options.pythonBin over PHYTORY_PYTHON_BI
     ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
     CUSTOM_API_KEY: process.env.CUSTOM_API_KEY,
   }
+  const calls = []
+  const fakeExecFile = async (bin, argv, execOpts) => {
+    calls.push({ bin, argv, execOpts })
+    return {
+      stdout: JSON.stringify({
+        bin,
+        argv,
+        env: {
+          PATH: execOpts.env?.PATH ?? null,
+          HOME: execOpts.env?.HOME ?? null,
+          LANG: execOpts.env?.LANG ?? null,
+          LC_ALL: execOpts.env?.LC_ALL ?? null,
+          TMPDIR: execOpts.env?.TMPDIR ?? null,
+          DEEPSEEK_API_KEY: execOpts.env?.DEEPSEEK_API_KEY ?? null,
+          OPENAI_API_KEY: execOpts.env?.OPENAI_API_KEY ?? null,
+          ANTHROPIC_API_KEY: execOpts.env?.ANTHROPIC_API_KEY ?? null,
+          CUSTOM_API_KEY: execOpts.env?.CUSTOM_API_KEY ?? null,
+          TEST_MARKER: execOpts.env?.TEST_MARKER ?? null,
+        },
+      }),
+      stderr: '',
+    }
+  }
   try {
-    const optBin = makeFakePython(dir, 'opt-python.mjs')
-    const envBin = makeFakePython(dir, 'env-python.mjs')
+    const optBin = '/virtual/opt-python'
+    const envBin = '/virtual/env-python'
     process.env.PHYTORY_PYTHON_BIN = envBin
     process.env.DEEPSEEK_API_KEY = 'secret-deepseek'
     process.env.OPENAI_API_KEY = 'secret-openai'
@@ -54,24 +49,28 @@ test('run_statistical_chart prioritizes options.pythonBin over PHYTORY_PYTHON_BI
       pythonBin: optBin,
       pythonArgs: ['-I', '-B'],
       env: { TEST_MARKER: 'from-options', OPENAI_API_KEY: 'should-strip' },
+      execFileFn: fakeExecFile,
     })
     const optOut = await optTool.execute({
       chart_family: 'bland_altman',
-      data_path: join(dir, 'data.csv'),
+      data_path: '/virtual/data.csv',
     })
+    assert.equal(optOut.bin, optBin)
     assert.deepEqual(optOut.argv.slice(0, 4), ['-I', '-B', '-m', 'pipeline.stat_charts'])
+    assert.equal(calls[0].execOpts.shell, false)
     assert.equal(optOut.env.DEEPSEEK_API_KEY, null)
     assert.equal(optOut.env.OPENAI_API_KEY, null)
     assert.equal(optOut.env.ANTHROPIC_API_KEY, null)
     assert.equal(optOut.env.CUSTOM_API_KEY, null)
     assert.equal(optOut.env.TEST_MARKER, 'from-options')
 
-    const envTool = buildStatChartTool()
+    const envTool = buildStatChartTool({ execFileFn: fakeExecFile })
     const envOut = await envTool.execute({
       chart_family: 'roc_curve',
-      data_path: join(dir, 'data.csv'),
-      output_dir: join(dir, 'out'),
+      data_path: '/virtual/data.csv',
+      output_dir: '/virtual/out',
     })
+    assert.equal(envOut.bin, envBin)
     assert.deepEqual(envOut.argv.slice(0, 4), ['-E', '-s', '-m', 'pipeline.stat_charts'])
     assert.equal(envOut.argv.includes('--output-dir'), true)
     assert.equal(envOut.env.DEEPSEEK_API_KEY, null)
@@ -81,7 +80,6 @@ test('run_statistical_chart prioritizes options.pythonBin over PHYTORY_PYTHON_BI
       if (v === undefined) delete process.env[k]
       else process.env[k] = v
     }
-    rmSync(dir, { recursive: true, force: true })
   }
 })
 

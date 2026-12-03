@@ -19,6 +19,7 @@ import {
   HostRouteError,
   failHostRoute as fail,
   fence,
+  readJsonBody as readHostJsonBody,
   safeService,
   sendJson as send,
   trustedHostSet,
@@ -299,28 +300,10 @@ export function createSubagentQueueCoordinator(options = {}) {
   }
 }
 
-async function readJsonBody(req) {
-  let size = 0
-  const chunks = []
-  for await (const chunk of req) {
-    const bytes = Buffer.from(chunk)
-    size += bytes.length
-    if (size > MAX_BODY) fail(413, '请求体过大')
-    chunks.push(bytes)
-  }
-  const raw = Buffer.concat(chunks).toString('utf8').trim()
-  if (!raw) return {}
-  let parsed
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    fail(400, '请求体不是合法 JSON')
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    fail(400, '请求体必须是 JSON 对象')
-  }
-  return parsed
-}
+const readJsonBody = req => readHostJsonBody(req, {
+  maxBytes: MAX_BODY,
+  messages: { invalidJson: '请求体不是合法 JSON' },
+})
 
 const SHARED_COORDINATORS = new WeakMap()
 

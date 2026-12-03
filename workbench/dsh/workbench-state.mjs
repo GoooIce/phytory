@@ -7,6 +7,7 @@ import {
   HostRouteError,
   failHostRoute as fail,
   fence,
+  readJsonBody as readHostJsonBody,
   safeService,
   sendJson as send,
   trustedHostSet,
@@ -197,24 +198,15 @@ async function readVersionedJson(baseDir, relParts, defaultPayload) {
 }
 
 async function readJsonBody(req, maxBytes) {
-  const contentLength = req.headers?.['content-length']
-  if (contentLength && /^\d+$/.test(contentLength) && Number(contentLength) > maxBytes) {
-    fail(413, 'request body too large')
-  }
-  let size = 0
-  const chunks = []
-  for await (const chunk of req) {
-    const bytes = Buffer.from(chunk)
-    size += bytes.length
-    if (size > maxBytes) fail(413, 'request body too large')
-    chunks.push(bytes)
-  }
-  let parsed
-  try {
-    parsed = JSON.parse(Buffer.concat(chunks, size).toString('utf8'))
-  } catch {
-    fail(400, 'invalid JSON')
-  }
+  const parsed = await readHostJsonBody(req, {
+    maxBytes,
+    allowEmpty: false,
+    messages: {
+      tooLarge: 'request body too large',
+      invalidJson: 'invalid JSON',
+      objectRequired: 'JSON object required',
+    },
+  })
   if (!isPlainObject(parsed) || !assertSafeTree(parsed)) fail(400, 'JSON object required')
   if (parsed.schemaVersion !== undefined) {
     if (!Number.isInteger(parsed.schemaVersion) || parsed.schemaVersion < 1) fail(400, 'invalid schemaVersion')

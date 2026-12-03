@@ -32,9 +32,12 @@ import {
   HostRouteError,
   failHostRoute as fail,
   fence,
+  readJsonBody as readHostJsonBody,
+  resolveWorkspace,
   safeService,
   sendJson as send,
   trustedHostSet,
+  validateWorkspaceId,
 } from './host-utils.mjs'
 import {
   assertSafeWorkspacePath,
@@ -360,47 +363,7 @@ export async function undoDomainDocReceipt(workspaceRoot, receiptId) {
   })
 }
 
-async function readJsonBody(req) {
-  let size = 0
-  const chunks = []
-  for await (const chunk of req) {
-    const buf = Buffer.from(chunk)
-    size += buf.length
-    if (size > MAX_JSON_BODY) fail(413, '请求体过大')
-    chunks.push(buf)
-  }
-  const raw = Buffer.concat(chunks).toString('utf8').trim()
-  if (!raw) return {}
-  let parsed
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    fail(400, '请求体不是合法的 JSON')
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    fail(400, '请求体必须是 JSON 对象')
-  }
-  return parsed
-}
-
-function validateWorkspaceId(raw) {
-  if (typeof raw !== 'string' || !raw.trim() || /[\0/\\]/.test(raw)) {
-    fail(400, '无效的 workspaceId')
-  }
-  return raw.trim()
-}
-
-function resolveWorkspace(ctx, workspaceId) {
-  const registry = safeService(ctx, 'workspaceRegistry')
-  if (!registry || typeof registry.get !== 'function') {
-    fail(503, '工作区注册表不可用')
-  }
-  const workspace = registry.get(workspaceId)
-  if (!workspace || typeof workspace.path !== 'string' || !workspace.path.trim()) {
-    fail(404, `未找到本地工作区：${workspaceId}`)
-  }
-  return workspace
-}
+const readJsonBody = req => readHostJsonBody(req, MAX_JSON_BODY)
 
 export function createPhytoryDomainDocsHandler(ctx, config = {}) {
   const mountPrefix = typeof config.mountPrefix === 'string' && config.mountPrefix.startsWith('/')

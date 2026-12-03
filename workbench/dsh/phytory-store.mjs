@@ -12,7 +12,7 @@
  */
 import { execFile } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { lstat, mkdir, open, readdir, readFile, realpath, rename, stat, unlink } from 'node:fs/promises'
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
@@ -159,11 +159,39 @@ export async function atomicWriteText(workspaceRoot, relativeParts, content) {
   return targetPath
 }
 
-export async function getWorkspaceGitInfo(workspaceRoot) {
+function hasGitAncestor(startDir) {
+  let cur = resolve(startDir)
+  try {
+    cur = realpathSync(cur)
+  } catch {
+    // Fall back to resolved path if workspaceRoot does not yet exist.
+  }
+  for (;;) {
+    if (existsSync(join(cur, '.git'))) return true
+    const parent = dirname(cur)
+    if (parent === cur) return false
+    cur = parent
+  }
+}
+
+export async function getWorkspaceGitInfo(workspaceRoot, options = {}) {
   const hasGlossary = existsSync(join(workspaceRoot, 'GLOSSARY.md'))
   const hasAdrDir = existsSync(join(workspaceRoot, 'docs', 'adr'))
+  if (options?.gitInfo && typeof options.gitInfo === 'object') {
+    return {
+      isGitRepo: Boolean(options.gitInfo.isGitRepo),
+      gitHead: options.gitInfo.gitHead ?? null,
+      hasGlossary: options.gitInfo.hasGlossary ?? hasGlossary,
+      hasAdrDir: options.gitInfo.hasAdrDir ?? hasAdrDir,
+    }
+  }
+  const execFileFn = typeof options?.execFileFn === 'function' ? options.execFileFn : null
+  if (!execFileFn && !process.env.GIT_DIR && !hasGitAncestor(workspaceRoot)) {
+    return { isGitRepo: false, gitHead: null, hasGlossary, hasAdrDir }
+  }
+  const runner = execFileFn ?? execFileAsync
   try {
-    const { stdout: inside } = await execFileAsync('git', ['rev-parse', '--is-inside-work-tree'], {
+    const { stdout: inside } = await runner('git', ['rev-parse', '--is-inside-work-tree'], {
       cwd: workspaceRoot,
       timeout: 3000,
     })
@@ -171,7 +199,7 @@ export async function getWorkspaceGitInfo(workspaceRoot) {
       return { isGitRepo: false, gitHead: null, hasGlossary, hasAdrDir }
     }
     try {
-      const { stdout: head } = await execFileAsync('git', ['rev-parse', 'HEAD'], {
+      const { stdout: head } = await runner('git', ['rev-parse', 'HEAD'], {
         cwd: workspaceRoot,
         timeout: 3000,
       })
