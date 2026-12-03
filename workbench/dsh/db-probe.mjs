@@ -281,7 +281,7 @@ function readSqliteSchema(db, warnings) {
   };
 }
 
-async function probeSqliteFile(targetReal) {
+export async function probeSqliteFile(targetReal) {
   const fileStat = await stat(targetReal);
   const walPath = `${targetReal}-wal`;
   const shmPath = `${targetReal}-shm`;
@@ -384,7 +384,7 @@ async function probeSqliteFile(targetReal) {
   }
 }
 
-async function probePythonEngine(engine, targetReal, config = {}) {
+export async function probePythonEngine(engine, targetReal, config = {}) {
   const execFileFn = typeof config.execFileFn === 'function' ? config.execFileFn : execFileAsync;
   const pythonBin = config.python ?? join(projectRoot, '.venv', 'bin', 'python');
   const pythonFlags = Array.isArray(config.pythonArgs) && config.pythonArgs.length > 0

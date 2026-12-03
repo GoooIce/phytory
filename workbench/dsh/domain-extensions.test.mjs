@@ -3,7 +3,13 @@ import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { createDomainExtensionsHandlers, registerDomainExtensions } from './domain-extensions.mjs'
+import {
+  clearRegisteredDomainReportExtensions,
+  createDomainExtensionsHandlers,
+  getRegisteredDomainReportPresets,
+  getRegisteredDomainStageActions,
+  registerDomainExtensions,
+} from './domain-extensions.mjs'
 
 function mockReq(method, url, headers = {}) {
   return {
@@ -181,4 +187,74 @@ test('registerDomainExtensions mounts metadata and bundle routes on webServer', 
     ['exact', '/thoughtdag/api/workbench/extensions'],
     ['prefix', '/thoughtdag/domain-packs'],
   ])
+})
+
+test('extensions metadata exposes validated reportPresets and stageActions and registers shared lookup', async (t) => {
+  t.after(() => clearRegisteredDomainReportExtensions())
+  const packEntry = {
+    id: 'metrics-pack',
+    name: 'Metrics Pack',
+    reportPresets: [
+      {
+        id: 'metrics-overview',
+        title: '指标总览',
+        mode: 'sidecar',
+        endpoint: '/reports/metrics',
+        filters: [{ key: 'cohort', label: '队列', type: 'text' }],
+      },
+      {
+        id: 'unsafe-preset',
+        title: 'Unsafe',
+        mode: 'sidecar',
+        endpoint: '/reports/unsafe',
+        readOnly: false,
+      },
+    ],
+    stageActions: [
+      {
+        name: 'metrics-pack:focus_metric',
+        description: '聚焦指标',
+        readOnly: true,
+        parameters: {
+          type: 'object',
+          properties: { metric: { type: 'string', maxLength: 64 } },
+          required: ['metric'],
+          additionalProperties: false,
+        },
+      },
+      {
+        name: 'wrong-pack:bad_action',
+        description: 'Wrong namespace',
+        parameters: { type: 'object', properties: {}, additionalProperties: false },
+      },
+    ],
+    descriptor: {
+      id: 'metrics-pack',
+      name: 'Metrics Pack',
+    },
+  }
+
+  const { metadataHandler } = createDomainExtensionsHandlers({
+    mountPrefix: '/thoughtdag',
+    domainExtensions: [packEntry],
+  })
+  const res = await callHandler(metadataHandler, mockReq('GET', '/thoughtdag/api/workbench/extensions'))
+  assert.equal(res.status, 200)
+  const payload = JSON.parse(res.body.toString('utf8'))
+  assert.equal(payload.extensions.length, 1)
+  assert.equal(payload.extensions[0].reportPresets.length, 1)
+  assert.equal(payload.extensions[0].reportPresets[0].id, 'metrics-overview')
+  assert.equal(payload.extensions[0].stageActions.length, 1)
+  assert.equal(payload.extensions[0].stageActions[0].name, 'metrics-pack:focus_metric')
+  assert.equal(payload.extensions[0].descriptor.reportPresets.length, 1)
+  assert.equal(payload.extensions[0].descriptor.stageActions.length, 1)
+
+  const ctx = {
+    webServer: { register: () => () => {} },
+    effect: (fn) => fn(),
+  }
+  registerDomainExtensions(ctx, { mountPrefix: '/thoughtdag', domainExtensions: [packEntry] })
+  assert.equal(getRegisteredDomainReportPresets().length, 1)
+  assert.equal(getRegisteredDomainStageActions().length, 1)
+  assert.equal(getRegisteredDomainStageActions()[0].name, 'metrics-pack:focus_metric')
 })

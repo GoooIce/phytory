@@ -1,12 +1,20 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
+import { createDomainPackController } from '../src/domain-packs/controller.mjs';
 import {
   detectSymbolCollisions,
   summarizePackCapabilities,
   validateAndVerifyPackEntries,
 } from '../src/domain-packs/manifest-validator.mjs';
-import { buildDomainPackEntries } from './test-helpers.mjs';
+import {
+  buildDomainPackArchive,
+  buildDomainPackEntries,
+  makeTestPackDirs,
+} from './test-helpers.mjs';
 
 function sha256(buf) {
   return createHash('sha256').update(buf).digest('hex');
@@ -184,4 +192,200 @@ test('detectSymbolCollisions rejects dsh tool, preset, slash command, and nav sl
   });
   assert.equal(baseNavClash.ok, false);
   assert.equal(baseNavClash.collisions[0].kind, 'nav_slot');
+});
+
+test('validateManifestObject and detectSymbolCollisions validate reportPresets and stageActions (ADR-0016)', () => {
+  const reportPack = {
+    packId: 'analytics-pack',
+    name: 'Analytics Pack',
+    version: '1.0.0',
+    compatibleHostContract: '^1.0.0',
+    pythonMinor: '3.13',
+    sidecar: {
+      module: 'analytics_pack.server',
+      healthPath: '/health',
+    },
+    isolatedPanels: [{ id: 'mini-panel', entry: 'panel/index.html' }],
+    workbenchExtensions: {
+      reportPresets: [
+        {
+          id: 'analytics-overview',
+          title: '样本分布总览',
+          mode: 'sidecar',
+          endpoint: '/reports/overview',
+          method: 'POST',
+          filters: [{ key: 'group', label: '分组', type: 'select', options: ['ctrl', 'case'] }],
+        },
+        {
+          id: 'analytics-mini',
+          title: '隔离微面板',
+          mode: 'isolated-panel',
+          panelId: 'mini-panel',
+          isolatedPanelUrl: '/domain-packs/analytics-pack/index.html',
+        },
+      ],
+      stageActions: [
+        {
+          name: 'analytics-pack:highlight_group',
+          description: '高亮指定分组',
+          readOnly: true,
+          parameters: {
+            type: 'object',
+            properties: { group: { type: 'string', maxLength: 32 } },
+            required: ['group'],
+            additionalProperties: false,
+          },
+        },
+      ],
+    },
+  };
+
+  const entries = buildDomainPackEntries(reportPack, { includeDefaultPlugin: false, includeDefaultPanel: true });
+  const verified = validateAndVerifyPackEntries(entries);
+  const summary = summarizePackCapabilities(verified.manifest, verified.sha256Map);
+  assert.deepEqual(summary.reportPresets, ['analytics-overview', 'analytics-mini']);
+  assert.deepEqual(summary.stageActions, ['analytics-pack:highlight_group']);
+
+  // Rejects un-namespaced or wrong-pack stageAction
+  assert.throws(
+    () => validateAndVerifyPackEntries(buildDomainPackEntries({
+      ...reportPack,
+      workbenchExtensions: {
+        ...reportPack.workbenchExtensions,
+        stageActions: [{
+          name: 'other-pack:highlight_group',
+          description: 'Wrong namespace',
+          parameters: { type: 'object', properties: {}, additionalProperties: false },
+        }],
+      },
+    }, { includeDefaultPlugin: false, includeDefaultPanel: true })),
+    (err) => err && err.code === 'ERR_MANIFEST_INVALID',
+  );
+
+  // Rejects sidecar reportPreset when manifest has no sidecar
+  assert.throws(
+    () => validateAndVerifyPackEntries(buildDomainPackEntries({
+      ...reportPack,
+      sidecar: undefined,
+      workbenchExtensions: {
+        reportPresets: [reportPack.workbenchExtensions.reportPresets[0]],
+      },
+    }, { includeDefaultPlugin: false, includeDefaultPanel: true })),
+    (err) => err && err.code === 'ERR_MANIFEST_INVALID',
+  );
+
+  // Rejects readOnly: false stageAction
+  assert.throws(
+    () => validateAndVerifyPackEntries(buildDomainPackEntries({
+      ...reportPack,
+      workbenchExtensions: {
+        stageActions: [{
+          name: 'analytics-pack:mutate_db',
+          description: 'Bad mutation',
+          readOnly: false,
+          parameters: { type: 'object', properties: {}, additionalProperties: false },
+        }],
+      },
+    }, { includeDefaultPlugin: false, includeDefaultPanel: true })),
+    (err) => err && err.code === 'ERR_MANIFEST_INVALID',
+  );
+
+  // Detects cross-pack reportPreset collision and base stageAction/tool collision
+  const reportClash = detectSymbolCollisions({
+    candidateManifest: {
+      packId: 'rival-pack',
+      name: 'Rival',
+      version: '1.0.0',
+      compatibleHostContract: '^1.0.0',
+      pythonMinor: '3.13',
+      workbenchExtensions: {
+        reportPresets: [{ id: 'analytics-overview', title: 'Clash', mode: 'isolated-panel', isolatedPanelUrl: '/domain-packs/rival-pack/a.html' }],
+      },
+    },
+    enabledManifests: [reportPack],
+  });
+  assert.equal(reportClash.ok, false);
+  assert.equal(reportClash.collisions[0].kind, 'report_preset');
+  assert.equal(reportClash.collisions[0].owner, 'analytics-pack');
+
+  const baseActionClash = detectSymbolCollisions({
+    candidateManifest: {
+      packId: 'rival-pack',
+      name: 'Rival',
+      version: '1.0.0',
+      compatibleHostContract: '^1.0.0',
+      pythonMinor: '3.13',
+      dshPlugin: { entry: 'dsh/plugin.mjs', tools: ['emit_stage_action'] },
+      workbenchExtensions: {
+        stageActions: [{ name: 'focus_report' }],
+      },
+    },
+    enabledManifests: [],
+  });
+  assert.equal(baseActionClash.ok, false);
+  assert.ok(baseActionClash.collisions.some((c) => c.kind === 'dsh_tool' && c.symbol === 'emit_stage_action' && c.owner === 'base'));
+  assert.ok(baseActionClash.collisions.some((c) => c.kind === 'stage_action' && c.symbol === 'focus_report' && c.owner === 'base'));
+});
+
+test('DomainPackController exposes validated reportPresets and stageActions through overlayContribution', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'phytory-pack-reports-'));
+  try {
+    const manifest = {
+      packId: 'cohort-report-pack',
+      name: 'Cohort Report Pack',
+      version: '1.0.0',
+      compatibleHostContract: '^1.0.0',
+      pythonMinor: '3.13',
+      sidecar: { module: 'cohort_pack.server', healthPath: '/health' },
+      workbenchExtensions: {
+        reportPresets: [
+          {
+            id: 'cohort-overview',
+            title: '队列分布总览',
+            mode: 'sidecar',
+            endpoint: '/reports/cohort',
+            filters: [{ key: 'arm', label: '分组', type: 'select', options: ['A', 'B'] }],
+          },
+        ],
+        stageActions: [
+          {
+            name: 'cohort-report-pack:highlight_arm',
+            description: '高亮指定分组',
+            readOnly: true,
+            parameters: {
+              type: 'object',
+              properties: { arm: { type: 'string', enum: ['A', 'B'] } },
+              required: ['arm'],
+              additionalProperties: false,
+            },
+          },
+        ],
+      },
+    };
+    const zipBytes = buildDomainPackArchive(manifest, { includeDefaultPlugin: false });
+    const zipPath = join(dir, 'cohort-report-pack.zip');
+    await writeFile(zipPath, zipBytes);
+
+    const dirs = makeTestPackDirs(dir);
+    const controller = createDomainPackController({ dirs });
+    await controller.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
+
+    const imported = await controller.importArchive({ archivePath: zipPath, confirmed: true });
+    assert.equal(imported.ok, true);
+    assert.deepEqual(imported.summary.reportPresets, ['cohort-overview']);
+    assert.deepEqual(imported.summary.stageActions, ['cohort-report-pack:highlight_arm']);
+
+    await controller.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
+    const overlay = controller.getOverlayContribution();
+    assert.equal(overlay.domainExtensions.length, 1);
+    const ext = overlay.domainExtensions[0];
+    assert.equal(ext.reportPresets.length, 1);
+    assert.equal(ext.reportPresets[0].id, 'cohort-overview');
+    assert.equal(ext.stageActions.length, 1);
+    assert.equal(ext.stageActions[0].name, 'cohort-report-pack:highlight_arm');
+    assert.equal(ext.descriptor.reportPresets.length, 1);
+    assert.equal(ext.descriptor.stageActions.length, 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
