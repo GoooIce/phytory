@@ -29,6 +29,7 @@ import { registerPhytoryRouterTool } from './phytory-router-tool.mjs';
 import { registerPhytoryDiagnosticsTool } from './phytory-diagnostics.mjs';
 import { registerSubagentRoutes } from './subagents.mjs';
 import { registerSessionStreamRoutes } from './session-stream.mjs';
+import { registerCanvasTitle } from './canvas-title.mjs';
 export { name } from '../../vendor/thoughtdag/dsh/lib/index.js';
 export const inject = [...hostInject, 'sessionProjections', 'workspaceRegistry'];
 
@@ -82,6 +83,7 @@ export async function apply(ctx, config) {
   registerPhytoryRetro(ctx, config);
   registerSubagentRoutes(ctx, config);
   registerSessionStreamRoutes(ctx, config);
+  registerCanvasTitle(ctx, config);
   if (config?.taskControl === true) registerResearchTasks(ctx, config);
   await applyHost(ctx, config);
 }
