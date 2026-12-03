@@ -301,7 +301,7 @@ export function SessionsRoute({
     if (!selected || !copyProjectId || !chosen.length || copyBusy) return;
     setCopyBusy(true);
     try {
-      const changed = await updateCanvasProject(copyProjectId, graph => copySessionTurns(graph, selected.id, chosen, { restore }) ?? (restore ? graph : null));
+      const changed = await updateCanvasProject(copyProjectId, graph => copySessionTurns(graph, selected.id, chosen, { restore, sessionTitle: selected.title }) ?? (restore ? graph : null));
       setImportStatus(changed ? '已将所选问答加入指定画布。' : '指定画布已有这些回合，或当前不可写。');
       if (restore && changed && currentSessionCopyVisit()?.projectId === copyProjectId) {
         const switched = await useWorkbench.getState().switchProject(copyProjectId);
@@ -479,7 +479,7 @@ export function SessionsRoute({
   const importTurns = () => {
     const live = useWorkbench.getState();
     if (selected === null || live.readOnly || live.presentation || live.switchingProject) return;
-    const result = importSessionTurns(selected.id, turns);
+    const result = importSessionTurns(selected.id, turns, { sessionTitle: selected.title });
     if (turns.length === 0) {
       setImportStatus('没有可导入的 Q/A 回合（需要用户消息后跟一个助手回答）。');
       return;

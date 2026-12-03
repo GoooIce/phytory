@@ -3,8 +3,42 @@ import { evidenceForTurn, identityForTurn, type SessionTurn } from './session-tu
 
 export type SessionCopyTarget = { projectId: string; sessionId: string; generation?: string; afterIndex?: number };
 
+/**
+ * Weak-clue registry holding the originating external `dsh` session title when
+ * turns are imported into a newly created empty canvas (ADR-0013 §4, #130).
+ * Never mutates the underlying `dsh` session title; cleared after first canvas naming.
+ */
+const importedSessionTitleHints = new Map<string, string>();
+
+export function rememberImportedSessionTitleForProject(projectId: string, sessionTitle: string | null | undefined): void {
+  const pid = typeof projectId === 'string' ? projectId.trim() : '';
+  const title = typeof sessionTitle === 'string' ? sessionTitle.trim() : '';
+  if (!pid || !title) return;
+  importedSessionTitleHints.set(pid, title);
+}
+
+export function peekImportedSessionTitleForProject(projectId: string): string | undefined {
+  return importedSessionTitleHints.get(projectId);
+}
+
+export function consumeImportedSessionTitleForProject(projectId: string): string | undefined {
+  const value = importedSessionTitleHints.get(projectId);
+  if (value !== undefined) importedSessionTitleHints.delete(projectId);
+  return value;
+}
+
+export function clearImportedSessionTitleHints(): void {
+  importedSessionTitleHints.clear();
+}
+
 /** Adds only the explicitly supplied turns, without creating implicit context edges. */
-export function copySessionTurns(graph: WorkbenchGraph, sessionId: string, turns: SessionTurn[], options: { restore?: boolean } = {}): WorkbenchGraph | null {
+export function copySessionTurns(
+  graph: WorkbenchGraph,
+  sessionId: string,
+  turns: SessionTurn[],
+  options: { restore?: boolean; sessionTitle?: string | null } = {},
+): WorkbenchGraph | null {
+  const startedEmpty = graph.nodes.filter(node => !node.data.archived).length === 0;
   let nodes = graph.nodes;
   for (const turn of turns) {
     if (!turn.question.trim() || !turn.response.trim()) continue;
@@ -31,7 +65,11 @@ export function copySessionTurns(graph: WorkbenchGraph, sessionId: string, turns
         createdAt: turn.at ?? new Date().toISOString(), isBranch: true } }] })!.nodes[0];
     nodes = [...nodes, node];
   }
-  return nodes === graph.nodes ? null : { ...graph, nodes };
+  if (nodes === graph.nodes) return null;
+  if (startedEmpty && graph.projectId && options.sessionTitle) {
+    rememberImportedSessionTitleForProject(graph.projectId, options.sessionTitle);
+  }
+  return { ...graph, nodes };
 }
 
 export function createSessionCopyCoordinator(adapter: {

@@ -16,7 +16,18 @@ import {
 } from '../lib/host-bridge.ts';
 import { getAvailableDshModelCatalog } from '../lib/dsh-canvas-session.ts';
 import { toCanvasModelId, toSettingsModelId } from '../lib/dsh-model-id.ts';
-import { DEFAULT_AGENT_MODEL, type WorkbenchLocale } from '../lib/settings.ts';
+import {
+  DEFAULT_AGENT_MODEL,
+  DEFAULT_AUTO_TITLE_MODEL,
+  normalizeAutoTitleModel,
+  type WorkbenchLocale,
+} from '../lib/settings.ts';
+import {
+  defaultCanvasTitleClient,
+  type TitleAuditEvent,
+  type TitleAuditFetchResult,
+  type TitleCallStatus,
+} from '../lib/canvas-title-client.ts';
 import {
   localizeReasoningEffortLabel,
   localizeReasoningEffortOption,
@@ -587,6 +598,258 @@ function WorkspaceConventionsSettingsCard() {
   );
 }
 
+function formatAuditTimestamp(iso: string): string {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso.slice(0, 19);
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  const ss = String(date.getSeconds()).padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
+}
+
+function formatAuditTargetKind(kind: TitleAuditEvent['targetKind'], locale: WorkbenchLocale): string {
+  if (locale === 'en') {
+    if (kind === 'canvas') return 'Canvas';
+    if (kind === 'frame') return 'Frame';
+    return 'Node';
+  }
+  if (kind === 'canvas') return '画布';
+  if (kind === 'frame') return '区域框';
+  return '节点';
+}
+
+function formatAuditStatusLabel(status: TitleCallStatus, locale: WorkbenchLocale): string {
+  if (locale === 'en') {
+    switch (status) {
+      case 'renamed': return 'Renamed';
+      case 'kept': return 'Kept';
+      case 'locked': return 'Locked';
+      case 'fallback': return 'Fallback';
+      case 'error': return 'Error';
+    }
+  }
+  switch (status) {
+    case 'renamed': return '已命名';
+    case 'kept': return '保持';
+    case 'locked': return '已锁定';
+    case 'fallback': return '占位回退';
+    case 'error': return '异常';
+  }
+}
+
+export function AutoTitlingSettingsCard({
+  modelCatalog,
+  resolvedHostDefault,
+  modelsLoading,
+  locale,
+  initialAuditResult = null,
+}: {
+  modelCatalog: HostModelCatalog;
+  resolvedHostDefault: ResolvedModelCatalogEntry;
+  modelsLoading: boolean;
+  locale: WorkbenchLocale;
+  initialAuditResult?: TitleAuditFetchResult | null;
+}) {
+  const autoTitleEnabled = useWorkbench((state) => state.autoTitleEnabled);
+  const autoTitleModel = useWorkbench((state) => state.autoTitleModel);
+  const setAutoTitleEnabled = useWorkbench((state) => state.setAutoTitleEnabled);
+  const setAutoTitleModel = useWorkbench((state) => state.setAutoTitleModel);
+
+  const [auditResult, setAuditResult] = useState<TitleAuditFetchResult | null>(initialAuditResult);
+  const [auditLoading, setAuditLoading] = useState(initialAuditResult === null);
+
+  const loadAudit = useCallback(() => {
+    setAuditLoading(true);
+    void defaultCanvasTitleClient.fetchAuditSummary(16)
+      .then((result) => setAuditResult(result))
+      .finally(() => setAuditLoading(false));
+  }, []);
+
+  useEffect(() => {
+    if (initialAuditResult !== null) return undefined;
+    loadAudit();
+    return undefined;
+  }, [initialAuditResult, loadAudit]);
+
+  const overrideOptions = useMemo(
+    () => modelCatalog.models.filter((entry) => entry.id !== DEFAULT_AGENT_MODEL),
+    [modelCatalog.models],
+  );
+  const selectedCanvasModel = useMemo(() => {
+    const normalized = normalizeAutoTitleModel(autoTitleModel);
+    if (!normalized) return DEFAULT_AUTO_TITLE_MODEL;
+    const canvasId = toCanvasModelId(normalized);
+    return canvasId === DEFAULT_AGENT_MODEL ? DEFAULT_AUTO_TITLE_MODEL : canvasId;
+  }, [autoTitleModel]);
+  const hasSelectedInCatalog = selectedCanvasModel === DEFAULT_AUTO_TITLE_MODEL
+    || overrideOptions.some((entry) => entry.id === selectedCanvasModel);
+
+  const defaultShortName = resolvedHostDefault.model
+    ? shortModelDisplayName(resolvedHostDefault.model, locale)
+    : (modelCatalog.defaultSelection?.model ? shortModelDisplayName(modelCatalog.defaultSelection.model, locale) : null);
+  const defaultOptionLabel = locale === 'en'
+    ? (defaultShortName ? `Follow host default model (lowest effort · ${defaultShortName})` : 'Follow host default model (lowest effort)')
+    : (defaultShortName ? `跟随宿主默认模型（最低推理强度 · ${defaultShortName}）` : '跟随宿主默认模型（最低推理强度）');
+
+  const recentEvents = useMemo(() => {
+    if (!auditResult || !auditResult.ok) return [];
+    return [...auditResult.data.recentEvents].reverse().slice(0, 8);
+  }, [auditResult]);
+
+  return (
+    <section className="wb-settings-card" data-settings-section="auto-titling">
+      <div className="wb-settings-card-head">
+        <h2>{locale === 'en' ? 'Auto-Titling' : '自动命名'}</h2>
+        <button
+          type="button"
+          className="wb-toolbar-btn wb-settings-convention-refresh"
+          data-auto-title-audit-refresh=""
+          disabled={auditLoading}
+          onClick={loadAudit}
+        >
+          <Icon name="refresh" />{locale === 'en' ? 'Refresh usage' : '刷新用量'}
+        </button>
+      </div>
+
+      <label className="wb-settings-toggle-row" data-auto-title-toggle-row="">
+        <span className="wb-settings-toggle-copy">
+          <strong>{locale === 'en' ? 'Background semantic auto-titling' : '画布与思维节点后台自动命名'}</strong>
+          <span className="wb-settings-note">
+            {locale === 'en'
+              ? 'Synthesizes concise titles after a Thought Node completes or a canvas crosses its evolution threshold. Locked titles and historical canvases are never overwritten.'
+              : '新思维节点完成后与画布达到演化阈值时，通过宿主轻量模型自动生成语义标题；已手改锁定的标题与历史存量不受影响。'}
+          </span>
+        </span>
+        <span className="wb-settings-switch-wrap">
+          <input
+            type="checkbox"
+            role="switch"
+            className="wb-settings-switch-input"
+            checked={autoTitleEnabled}
+            onChange={(event) => setAutoTitleEnabled(event.currentTarget.checked)}
+            aria-label={locale === 'en' ? 'Enable background auto-titling' : '启用画布与思维节点后台自动命名'}
+            data-auto-title-toggle=""
+          />
+          <span className="wb-settings-switch-track" aria-hidden="true">
+            <span className="wb-settings-switch-thumb" />
+          </span>
+        </span>
+      </label>
+
+      {!autoTitleEnabled ? (
+        <div className="wb-auto-title-notice" role="status" data-auto-title-disabled-notice="">
+          {locale === 'en'
+            ? 'Background model naming is paused. New Thought Nodes and canvases use local deterministic fallback titles with zero LLM calls.'
+            : '已关闭后台模型命名调用；新建思维节点与画布仅启用本地确定性占位标题，零后台模型开销。'}
+        </div>
+      ) : null}
+
+      <label className="wb-settings-field">
+        <span>{locale === 'en' ? 'Lightweight model override' : '轻量命名模型覆写'}</span>
+        <select
+          value={selectedCanvasModel}
+          onChange={(event) => {
+            const val = event.currentTarget.value.trim();
+            setAutoTitleModel(val === '' ? DEFAULT_AUTO_TITLE_MODEL : toSettingsModelId(val));
+          }}
+          disabled={modelsLoading}
+          data-auto-title-model-select=""
+        >
+          <option value="" data-auto-title-model-option="">
+            {defaultOptionLabel}
+          </option>
+          {overrideOptions.map((model) => (
+            <option key={model.id} value={model.id} data-auto-title-model-option={model.id}>
+              {formatSettingsModelOptionLabel(model, resolvedHostDefault, modelCatalog, locale)}
+            </option>
+          ))}
+          {!hasSelectedInCatalog && selectedCanvasModel !== '' ? (
+            <option key={selectedCanvasModel} value={selectedCanvasModel} data-auto-title-model-option={selectedCanvasModel}>
+              {selectedCanvasModel}
+            </option>
+          ) : null}
+        </select>
+      </label>
+      <p className="wb-settings-note">
+        {locale === 'en'
+          ? 'Always runs with zero tools, lowest reasoning effort, and strict output limits; leave default to follow host default model.'
+          : '后台命名固定零工具调用、最低推理强度与严格输出上限；默认跟随宿主默认模型，可按需指定更轻快的模型。'}
+      </p>
+
+      <div className="wb-auto-title-audit" data-auto-title-audit="">
+        <div className="wb-auto-title-audit-head">
+          <span>{locale === 'en' ? 'Redacted usage & status ledger' : '脱敏状态与 token 用量汇总'}</span>
+          <span className="wb-auto-title-audit-tag">
+            {autoTitleEnabled ? (locale === 'en' ? 'Enabled' : '已开启') : (locale === 'en' ? 'Local fallback only' : '仅本地占位')}
+          </span>
+        </div>
+
+        {auditLoading && auditResult === null ? (
+          <div className="wb-auto-title-empty" data-auto-title-audit-loading="">
+            {locale === 'en' ? 'Loading redacted audit summary…' : '正在读取脱敏命名账本…'}
+          </div>
+        ) : !auditResult || !auditResult.ok ? (
+          <div className="wb-auto-title-offline" role="status" data-auto-title-audit-offline="">
+            {locale === 'en'
+              ? 'Host lightweight titling service is offline or unavailable; local deterministic fallback remains active.'
+              : '当前无法连接宿主轻命名服务（离线或路由未就绪）；自动命名将静默回退至本地确定性占位。'}
+          </div>
+        ) : (
+          <>
+            <dl className="wb-auto-title-stats" data-auto-title-audit-stats="">
+              <div className="wb-auto-title-stat" data-auto-title-stat="calls">
+                <dt>{locale === 'en' ? 'Total calls' : '累计调用'}</dt>
+                <dd>{auditResult.data.totalCalls.toLocaleString()}</dd>
+              </div>
+              <div className="wb-auto-title-stat" data-auto-title-stat="renamed-kept">
+                <dt>{locale === 'en' ? 'Renamed / Kept' : '重命名 / 保持'}</dt>
+                <dd>{auditResult.data.renamedCount.toLocaleString()} / {auditResult.data.keptCount.toLocaleString()}</dd>
+              </div>
+              <div className="wb-auto-title-stat" data-auto-title-stat="fallback-error">
+                <dt>{locale === 'en' ? 'Fallback / Error' : '占位 / 异常'}</dt>
+                <dd>{auditResult.data.fallbackCount.toLocaleString()} / {auditResult.data.errorCount.toLocaleString()}</dd>
+              </div>
+              <div className="wb-auto-title-stat" data-auto-title-stat="tokens">
+                <dt>{locale === 'en' ? 'Tokens (in / out)' : 'Token（入 / 出）'}</dt>
+                <dd>{auditResult.data.totalInputTokens.toLocaleString()} / {auditResult.data.totalOutputTokens.toLocaleString()}</dd>
+              </div>
+            </dl>
+
+            {recentEvents.length === 0 ? (
+              <div className="wb-auto-title-empty" data-auto-title-audit-empty="">
+                {locale === 'en'
+                  ? 'No recent naming calls recorded yet. Only redacted status, timing, and token counts are stored.'
+                  : '暂无近期命名调用记录（仅记录脱敏状态、耗时与 token 用量，不保存对话原文）。'}
+              </div>
+            ) : (
+              <ul className="wb-auto-title-events" data-auto-title-audit-events="">
+                {recentEvents.map((ev, index) => (
+                  <li key={`${ev.timestamp}-${ev.targetKind}-${index}`} className="wb-auto-title-event" data-auto-title-audit-row="">
+                    <span className="wb-auto-title-event-time">{formatAuditTimestamp(ev.timestamp)}</span>
+                    <span className="wb-auto-title-event-kind">{formatAuditTargetKind(ev.targetKind, locale)}</span>
+                    <span className={`wb-auto-title-badge is-${ev.status}`}>{formatAuditStatusLabel(ev.status, locale)}</span>
+                    <span className="wb-auto-title-event-model" title={ev.model ?? 'local'}>{ev.model ?? 'local'}</span>
+                    <span className="wb-auto-title-event-metrics">
+                      {ev.durationMs}ms · {ev.inputTokens}/{ev.outputTokens}
+                    </span>
+                    <span className="wb-auto-title-event-reason">{ev.reason}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="wb-settings-note wb-auto-title-privacy">
+              {locale === 'en'
+                ? 'Audit ledger stores only redacted status codes, model IDs, latency, and token counts — zero conversation text.'
+                : '账本仅记录脱敏状态码、模型、耗时与 token 计数，绝不保存或展示对话原文。'}
+            </p>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
 /**
  * Native aux/settings route. UI preferences live in localStorage and role
  * library persists via host state; credentials live strictly in the host
@@ -941,6 +1204,13 @@ ${rows}
             {capabilities?.vision === true ? <span>vision</span> : null}
           </div>
         </section>
+
+        <AutoTitlingSettingsCard
+          modelCatalog={modelCatalog}
+          resolvedHostDefault={resolvedHostDefault}
+          modelsLoading={modelsLoading}
+          locale={locale}
+        />
 
         <WorkspaceConventionsSettingsCard />
 

@@ -8,6 +8,7 @@ import { PresentationCard } from './evidence/PresentationCard.tsx';
 import { FeedbackLayer } from './FeedbackLayer.tsx';
 import { RouteBoundary } from './RouteBoundary.tsx';
 import { useWorkbench, hydrateWorkbench, retryWorkbenchProject, startWorkbenchPersistence, downloadDraftAndReadSharedCanvas } from './store.ts';
+import { startCanvasTitleOrchestrator } from './lib/canvas-title-orchestrator.ts';
 import { useCanvasExecutions } from './lib/canvas-execution.ts';
 import { sharedCanvasActive } from './lib/shared-canvas-client.ts';
 import { getCorpora } from './lib/corpus.ts';
@@ -208,6 +209,7 @@ export function WorkbenchApp() {
 
   useEffect(() => {
     startWorkbenchPersistence();
+    startCanvasTitleOrchestrator();
     void hydrateWorkbench();
     void hydrateDomainExtensionsFromHost();
   }, []);

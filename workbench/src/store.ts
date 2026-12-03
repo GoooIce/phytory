@@ -85,9 +85,12 @@ import {
 import {
   loadSettings,
   normalizeAgentModel,
+  normalizeAutoTitleModel,
   saveAgentModel,
   saveAgentPreset,
   saveAgentReasoningEffort,
+  saveAutoTitleEnabled,
+  saveAutoTitleModel,
   saveExecutionBudget,
   saveAgentRole,
   saveLocale,
@@ -98,6 +101,7 @@ import {
   type WorkbenchLocale,
   type ExecutionBudget,
 } from './lib/settings.ts';
+import { rememberImportedSessionTitleForProject } from './lib/session-copies.ts';
 import { DEFAULT_CORPUS, corpusGraph } from './lib/corpus.ts';
 import { readSessionLog, type HostSession } from './lib/host-bridge.ts';
 import { parseSessionJsonl } from './lib/session-turns.ts';
@@ -312,6 +316,8 @@ export interface WorkbenchState {
   exitGuidedTutorial: () => void;
   paper: 'plain' | 'grid';
   locale: WorkbenchLocale;
+  autoTitleEnabled: boolean;
+  autoTitleModel: string;
   /** Auxiliary handoffs retain their originating canvas/session destination. */
   chatPrompts: Record<string, string>;
   /** Unsent text scoped to canvas/session, kept only for this page lifetime. */
@@ -447,7 +453,7 @@ export interface WorkbenchState {
   setNodeDisplayTitle: (
     id: string,
     title: string | null,
-    options?: { source?: TitleSource; locked?: boolean; record?: boolean },
+    options?: { source?: TitleSource; locked?: boolean; record?: boolean; force?: boolean },
   ) => void;
   setNodeTitleLocked: (id: string, locked: boolean) => void;
   updateNodeData: (id: string, patch: Partial<WorkbenchNodeData>, record?: boolean) => void;
@@ -497,6 +503,8 @@ export interface WorkbenchState {
   setTutorialDone: (done: boolean) => void;
   setPaper: (paper: 'plain' | 'grid') => void;
   setLocale: (locale: WorkbenchLocale) => void;
+  setAutoTitleEnabled: (enabled: boolean) => void;
+  setAutoTitleModel: (model: string) => void;
   queueChatPrompt: (text: string | null, draftKey?: string) => void;
   notify: (kind: ToastItem['kind'], text: string, options?: ToastOptions) => void;
   dismissToast: (id: string) => void;
@@ -513,7 +521,7 @@ export interface WorkbenchState {
   createHypothesisRequests: (items: Array<{ hypothesisId: string; question: string }>) => string[];
   /** Record whether the composed question actually reached a dsh session. */
   markRequestDelivery: (nodeId: string, delivery: NonNullable<WorkbenchNodeData['researchDelivery']>, sessionId?: string | null) => void;
-  importSessionTurns: (sessionId: string, turns: SessionTurn[]) => ImportedTurns;
+  importSessionTurns: (sessionId: string, turns: SessionTurn[], options?: { sessionTitle?: string | null }) => ImportedTurns;
   syncSessionTurns: (sessionId: string, turns: SessionTurn[], options?: { select?: boolean }) => SyncResult;
 }
 
@@ -693,6 +701,8 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
       tutorialReturnSnapshot: null,
       paper: settings.paper,
       locale: settings.locale,
+      autoTitleEnabled: settings.autoTitleEnabled,
+      autoTitleModel: settings.autoTitleModel,
       chatPrompts: {},
       chatDrafts: {},
       toasts: [],
@@ -1589,7 +1599,7 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
 
     const trimmed = typeof title === 'string' ? title.trim() : '';
     const source: TitleSource = options.source ?? 'user';
-    if (source === 'auto' && target.data.titleLocked === true) return;
+    if (source === 'auto' && options.force !== true && target.data.titleLocked === true) return;
 
     const nextDisplayTitle = trimmed === '' ? undefined : trimmed;
     const nextTitleSource = nextDisplayTitle === undefined
@@ -2196,6 +2206,15 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     saveLocale(locale);
     set({ locale });
   },
+  setAutoTitleEnabled: (autoTitleEnabled) => {
+    saveAutoTitleEnabled(autoTitleEnabled);
+    set({ autoTitleEnabled });
+  },
+  setAutoTitleModel: (model) => {
+    const normalized = normalizeAutoTitleModel(model);
+    saveAutoTitleModel(normalized);
+    set({ autoTitleModel: normalized });
+  },
   queueChatPrompt: (text, draftKey) => set(state => {
     const key = draftKey ?? chatDraftKey(state.projectId, state.reading.sessions?.id ?? null);
     return { chatPrompts: queueChatHandoff(state.chatPrompts, key, text) };
@@ -2424,7 +2443,14 @@ export const useWorkbench = create<WorkbenchState>()((set, get) => ({
     revision: state.revision + 1,
     dirty: true,
   })),
-  importSessionTurns: (sessionId, turns) => {
+  importSessionTurns: (sessionId, turns, options) => {
+    const before = get();
+    const startedEmpty = before.source === 'project'
+      && before.projectId !== null
+      && before.nodes.filter((node) => !node.data.archived).length === 0;
+    if (startedEmpty && before.projectId && options?.sessionTitle) {
+      rememberImportedSessionTitleForProject(before.projectId, options.sessionTitle);
+    }
     const result = get().syncSessionTurns(sessionId, turns, { select: false });
     const touched = result.added + result.updated;
     return { ...result, already: Math.max(0, turns.length - touched) };

@@ -142,16 +142,15 @@ export function buildDeterministicCanvasTitleFallback(
 }
 
 /**
- * Find non-archived non-frame nodes contained inside a free Frame's bounding box
- * and synthesize a deterministic `短词：说明` region title suggestion.
+ * Collect concise titles/snippets from non-archived non-frame nodes located inside
+ * a free Frame's bounding box. Returns an empty array for `phytoryRegion` frames.
  */
-export function buildDeterministicFrameTitleSuggestion(
+export function collectContainedFrameNodeTitles(
   frameNode: WorkbenchNode,
   allNodes: readonly WorkbenchNode[],
-  redundantPrefixes: readonly string[] = [],
-): string | null {
+): string[] {
   if (frameNode.data.kind !== 'frame' || frameNode.data.phytoryRegion || frameNode.data.phytoryRegionId) {
-    return null;
+    return [];
   }
   const fx = frameNode.position.x;
   const fy = frameNode.position.y;
@@ -169,7 +168,7 @@ export function buildDeterministicFrameTitleSuggestion(
     return centerX >= fx && centerX <= fx + fw && centerY >= fy && centerY <= fy + fh;
   });
 
-  if (contained.length === 0) return null;
+  if (contained.length === 0) return [];
 
   const snippets: string[] = [];
   for (const item of contained) {
@@ -189,7 +188,19 @@ export function buildDeterministicFrameTitleSuggestion(
       snippets.push(item.data.linkTitle.trim());
     }
   }
+  return snippets;
+}
 
+/**
+ * Find non-archived non-frame nodes contained inside a free Frame's bounding box
+ * and synthesize a deterministic `短词：说明` region title suggestion.
+ */
+export function buildDeterministicFrameTitleSuggestion(
+  frameNode: WorkbenchNode,
+  allNodes: readonly WorkbenchNode[],
+  redundantPrefixes: readonly string[] = [],
+): string | null {
+  const snippets = collectContainedFrameNodeTitles(frameNode, allNodes);
   if (snippets.length === 0) return null;
   const combined = snippets.slice(0, 3).join('；');
   const suggestion = buildFallbackNodeTitle(combined, { redundantPrefixes });
