@@ -646,7 +646,6 @@ async function executeLightweightLlmCall({
   const timer = setTimeout(() => {
     controller.abort(createTimeoutError(timeoutMs))
   }, timeoutMs)
-  timer.unref?.()
 
   const onParentAbort = () => {
     const err = new Error('request aborted')
