@@ -1,8 +1,10 @@
 /**
- * ADR 0040 first-party desktop profile + dynamic runtime overlay generator.
+ * ADR 0040 / ADR-0014 first-party desktop profile + dynamic runtime overlay generator.
  * Always declares ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'] and
- * disables ui-sidebar, production hmr, telemetry, analytics, deepseek-account,
- * and plaintext dsh-credentials-local.
+ * disables ui-sidebar, production hmr, telemetry, analytics, and plaintext
+ * dsh-credentials-local (replaced by OS-encrypted phytory-credentials).
+ * Per ADR-0014, deepseek-account / llm-deepseek-account / account-controller
+ * remain enabled so optional DeepSeek browser OAuth works with OS CredentialVault.
  */
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -46,9 +48,6 @@ export async function generateDesktopRuntimeConfig({
     { id: 'ui-sidebar', disabled: true },
     { id: 'desktop-product-telemetry', disabled: true },
     { id: 'product-analytics', disabled: true },
-    { id: 'deepseek-account', disabled: true },
-    { id: 'llm-deepseek-account', disabled: true },
-    { id: 'account-controller', disabled: true },
     { id: 'credentials', disabled: true },
   ];
 

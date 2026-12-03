@@ -8,7 +8,7 @@
     "displayName": "Phytory Botanical Workbench",
     "sourceDesignMdScreen": "projects/6986398576035845283/screens/7123441482727132589"
   },
-  "lastSyncTime": "2026-12-01T09:50:00.000000+00:00",
+  "lastSyncTime": "2026-12-03T15:46:00.000000+08:00",
   "screens": {
     "shell-loading": {
       "id": "b3cb062fe2e04e5ea5ee605cd68131ac",
@@ -56,6 +56,20 @@
       "id": "e10a38133e8c40bca5191c9b2abf7a47",
       "name": "projects/6986398576035845283/screens/e10a38133e8c40bca5191c9b2abf7a47",
       "title": "Phytory 禾络 - 画布空白处右键径向轮盘 (V2 三瓣浮动弧形)",
+      "width": "2560",
+      "height": "2048"
+    },
+    "model-connection-layout-a": {
+      "id": "9f8bde6dbdff476cb890df9529898cd1",
+      "name": "projects/6986398576035845283/screens/9f8bde6dbdff476cb890df9529898cd1",
+      "title": "Phytory 禾络 - 接入模型弹窗 (Magpie 网关与 DeepSeek 账号 · Layout A)",
+      "width": "2560",
+      "height": "2048"
+    },
+    "model-connection-layout-b": {
+      "id": "75c7266e426645b5a85a9e7064bd41a9",
+      "name": "projects/6986398576035845283/screens/75c7266e426645b5a85a9e7064bd41a9",
+      "title": "Phytory 禾络 - 连接 Magpie 网关弹窗 (单流直连 · Layout B)",
       "width": "2560",
       "height": "2048"
     }

@@ -103,6 +103,8 @@ export class DesktopHostSupervisor extends EventEmitter {
     delete childEnv.DEEPSEEK_API_KEY;
     delete childEnv.OPENAI_API_KEY;
     delete childEnv.ANTHROPIC_API_KEY;
+    delete childEnv.MAGPIE_API_KEY;
+    delete childEnv.MAGPIE_GATEWAY_KEY;
 
     const child = spawn(
       this.#electronBin,
