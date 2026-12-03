@@ -74,17 +74,26 @@ function CodeBlockView({
   lang,
   code,
   highlighted = false,
+  cardAnchorId,
+  cardAnchorHighlighted = false,
 }: {
   lang: string;
   code: string;
   highlighted?: boolean;
+  cardAnchorId?: string;
+  cardAnchorHighlighted?: boolean;
 }) {
   const [copied, setCopied] = useState(false);
   return (
     <div
-      className={`wb-md-code-block${highlighted ? ' wb-source-highlight-match' : ''}`}
+      className={[
+        'wb-md-code-block',
+        highlighted ? 'wb-source-highlight-match' : '',
+        cardAnchorHighlighted ? 'is-card-anchor-highlighted' : '',
+      ].filter(Boolean).join(' ')}
       data-lang={lang || undefined}
       data-source-highlight-match={highlighted ? 'true' : undefined}
+      data-card-anchor={cardAnchorId}
     >
       <div className="wb-md-code-head">
         <span className="wb-md-code-lang">{lang || 'text'}</span>
@@ -179,6 +188,8 @@ function renderList(
   key: string,
   anchor?: SourceExcerptAnchor,
   citationContext?: MarkdownCitationContext,
+  cardAnchorId?: string,
+  cardAnchorHighlighted = false,
 ): ReactNode {
   const items = block.items.map((item, idx) => {
     const itemKey = `${key}-li-${idx}`;
@@ -205,10 +216,14 @@ function renderList(
       </li>
     );
   });
+  const listProps = {
+    ...(cardAnchorId ? { 'data-card-anchor': cardAnchorId } : {}),
+    ...(cardAnchorHighlighted ? { className: 'is-card-anchor-highlighted' } : {}),
+  };
   return block.ordered ? (
-    <ol key={key} start={block.start}>{items}</ol>
+    <ol key={key} start={block.start} {...listProps}>{items}</ol>
   ) : (
-    <ul key={key}>{items}</ul>
+    <ul key={key} {...listProps}>{items}</ul>
   );
 }
 
@@ -279,9 +294,15 @@ function renderBlocks(
   anchor?: SourceExcerptAnchor,
   headingCounter = { count: 0 },
   citationContext?: MarkdownCitationContext,
+  cardAnchors?: ReadonlyMap<number, string>,
+  highlightedAnchorId?: string | null,
 ): ReactNode[] {
   return blocks.map((block, index) => {
     const key = `${keyPrefix}-b-${index}`;
+    const cardAnchorId = cardAnchors?.get(index);
+    const cardAnchorHighlighted = Boolean(
+      cardAnchorId && highlightedAnchorId && cardAnchorId === highlightedAnchorId,
+    );
     switch (block.type) {
       case 'heading': {
         headingCounter.count += 1;
@@ -289,10 +310,16 @@ function renderBlocks(
         const headingId = slugifyHeadingText(plain, headingCounter.count);
         const highlighted = matchesHighlightBlock(plain, headingId, anchor);
         const children = renderInlines(block.children, key, citationContext);
+        const headingClass = [
+          highlighted ? 'wb-source-highlight-match' : '',
+          cardAnchorHighlighted ? 'is-card-anchor-highlighted' : '',
+        ].filter(Boolean).join(' ') || undefined;
         const headingProps = {
           'data-heading-id': headingId,
           'data-heading-text': plain,
-          ...(highlighted ? { 'data-source-highlight-match': 'true', className: 'wb-source-highlight-match' } : {}),
+          ...(cardAnchorId ? { 'data-card-anchor': cardAnchorId } : {}),
+          ...(highlighted ? { 'data-source-highlight-match': 'true' } : {}),
+          ...(headingClass ? { className: headingClass } : {}),
         };
         if (block.level === 1) return <h1 key={key} {...headingProps}>{children}</h1>;
         if (block.level === 2) return <h2 key={key} {...headingProps}>{children}</h2>;
@@ -304,11 +331,16 @@ function renderBlocks(
       case 'paragraph': {
         const plain = inlinePlainText(block.children);
         const highlighted = matchesHighlightBlock(plain, undefined, anchor);
+        const paraClass = [
+          highlighted ? 'wb-source-highlight-match' : '',
+          cardAnchorHighlighted ? 'is-card-anchor-highlighted' : '',
+        ].filter(Boolean).join(' ') || undefined;
         return (
           <p
             key={key}
-            className={highlighted ? 'wb-source-highlight-match' : undefined}
+            className={paraClass}
             data-source-highlight-match={highlighted ? 'true' : undefined}
+            data-card-anchor={cardAnchorId}
           >
             {renderInlines(block.children, key, citationContext)}
           </p>
@@ -316,11 +348,26 @@ function renderBlocks(
       }
       case 'code': {
         const highlighted = matchesHighlightBlock(block.code, undefined, anchor);
-        return <CodeBlockView key={key} lang={block.lang} code={block.code} highlighted={highlighted} />;
+        return (
+          <CodeBlockView
+            key={key}
+            lang={block.lang}
+            code={block.code}
+            highlighted={highlighted}
+            cardAnchorId={cardAnchorId}
+            cardAnchorHighlighted={cardAnchorHighlighted}
+          />
+        );
       }
       case 'math-block':
         return (
-          <div key={key} className="wb-md-math-block" data-md-math="block" title={block.tex}>
+          <div
+            key={key}
+            className={['wb-md-math-block', cardAnchorHighlighted ? 'is-card-anchor-highlighted' : ''].filter(Boolean).join(' ')}
+            data-md-math="block"
+            data-card-anchor={cardAnchorId}
+            title={block.tex}
+          >
             {renderMathNodes(parseSafeMath(block.tex), key)}
           </div>
         );
@@ -328,8 +375,12 @@ function renderBlocks(
         return (
           <blockquote
             key={key}
-            className={block.callout ? `wb-md-callout is-${block.callout}` : undefined}
+            className={[
+              block.callout ? `wb-md-callout is-${block.callout}` : '',
+              cardAnchorHighlighted ? 'is-card-anchor-highlighted' : '',
+            ].filter(Boolean).join(' ') || undefined}
             data-md-callout={block.callout || undefined}
+            data-card-anchor={cardAnchorId}
           >
             {block.callout ? (
               <div className="wb-md-callout-title">{CALLOUT_LABELS[block.callout]}</div>
@@ -340,7 +391,7 @@ function renderBlocks(
       case 'hr':
         return <hr key={key} />;
       case 'list':
-        return renderList(block, key, anchor, citationContext);
+        return renderList(block, key, anchor, citationContext, cardAnchorId, cardAnchorHighlighted);
       case 'footnotes':
         return (
           <section key={key} className="wb-md-footnotes" data-md-footnotes="" aria-label="脚注">
@@ -359,7 +410,11 @@ function renderBlocks(
         const headerPlain = block.headers.map(c => inlinePlainText(c)).join(' ');
         const headerHighlighted = matchesHighlightBlock(headerPlain, undefined, anchor);
         return (
-          <div key={key} className="wb-md-table-wrap">
+          <div
+            key={key}
+            className={['wb-md-table-wrap', cardAnchorHighlighted ? 'is-card-anchor-highlighted' : ''].filter(Boolean).join(' ')}
+            data-card-anchor={cardAnchorId}
+          >
             <table>
               <thead>
                 <tr
@@ -404,15 +459,19 @@ export function SafeMarkdownView({
   text,
   highlightAnchor,
   citationContext,
+  cardAnchors,
+  highlightedAnchorId,
 }: {
   text: string;
   highlightAnchor?: SourceExcerptAnchor;
   citationContext?: MarkdownCitationContext;
+  cardAnchors?: ReadonlyMap<number, string>;
+  highlightedAnchorId?: string | null;
 }) {
   const blocks = parseSafeMarkdown(text);
   return (
     <div className="markdownText wb-markdown-view" data-safe-markdown="">
-      {renderBlocks(blocks, 'md', highlightAnchor, { count: 0 }, citationContext)}
+      {renderBlocks(blocks, 'md', highlightAnchor, { count: 0 }, citationContext, cardAnchors, highlightedAnchorId)}
     </div>
   );
 }

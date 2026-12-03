@@ -1,0 +1,825 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  sliceMarkdownForCardView,
+  type CardInteractiveViewRecord,
+} from '../../../packages/workbench-protocols/src/card-interactive-view-contract.mjs';
+import { decodeGraph } from './model.ts';
+import { computeNodePremiseDrift } from './premise-drift.ts';
+import { buildCanvasContextTopology } from './canvas-context-topology.ts';
+import { openBranchDraft } from './canvas-draft-store.ts';
+import { useWorkbench } from '../store.ts';
+import { loadTsxHarness } from './test-tsx-ssr.ts';
+
+const LIB_DIR = dirname(fileURLToPath(import.meta.url));
+
+const STRUCTURED_ANSWER = [
+  '初步看这是一份典型的纵向随访队列数据（UDS，共 218,535 行 × 1,736 个变量），同一受试者在不同访视时间点存在多次重复测量。因此分析时应优先考虑纵向模型，避免将每一行记录直接当作独立样本处理 [S1]。',
+  '',
+  '### 研究问题与候选方法',
+  '',
+  '| 研究问题 | 可考虑的方法 |',
+  '| --- | --- |',
+  '| 描述样本特征或诊断组差异 | 描述统计 / 回归调混杂 |',
+  '| 认知评分等连续指标随访变化 | 线性混合效应模型 |',
+  '| 二分类结局在随访中的变化 | 广义线性混合模型 / GEE |',
+  '| 从基线到某事件时间（病情转归） | Cox 生存分析 |',
+  '',
+  '如果你现在还没有具体问题，我建议先从这条路线开始：',
+  '',
+  '1. 确认受试者唯一标识（NACCID）与随访时间变量（VISITYR / NACCVNUM），核查每人随访次数分布。',
+  '2. 明确基线诊断分组（如正常对照、MCI、痴呆）与核心认知评分结局变量。',
+  '3. 检查关键变量的缺失模式与异常编码（如 -4、99 等特殊缺失值）。',
+  '',
+  '有几点需要特别留意：UDS 数据存在版本迭代（V1–V3）导致的量表字段变更，跨版本合并前需统一变量映射；同时需留意失访偏倚对长期随访斜率估计的影响 [S1]。',
+  '',
+  '你告诉我主要结局是什么、想比较或预测什么、是否关注随访变化，我就可以帮你进一步收敛具体的模型设定与变量清单。',
+].join('\n');
+
+const BLOCKQUOTE_CALLOUT_ANSWER = [
+  '下面给出两组队列分析建议，请按实际情况挑选对应分析路径并补充基线假设。',
+  '',
+  '> [!WARNING]',
+  '> 队列跨中心合并前必须先统一缺失编码与批次校正，否则会引入系统性偏移。',
+].join('\n');
+
+const SHORT_DIRECT_ANSWER = '纵向重复测量数据优先使用线性混合效应模型，避免将同一受试者的多次访视当作独立样本。';
+
+const LONG_PLAIN_FALLBACK_ANSWER = [
+  '这是一段超过二百四十字符、但没有表格或步骤列表结构的长篇纯文本分析说明，用于验证确定性限高预览与右侧详情抽屉跳转入口。',
+  '在分析纵向队列数据时，除了关注基线特征的组间平衡之外，还需要仔细检查时间窗定义、访视间隔不均、截尾机制以及不同中心量表版本变化带来的系统误差。',
+  '为了保证统计推断稳健，建议先做完整的缺失机制诊断，再结合敏感性分析检验随机效应结构与协变量设定是否对核心斜率估计产生方向性影响。',
+  '在多中心临床队列研究里，若不提前核对随访失访机制与基线协变量分布，直接套用横断面回归往往会导致标准误偏小、置信区间过窄以及假阳性结论膨胀。',
+].join('\n\n');
+
+test('CardInteractiveSurface renders all 4 widgets via headless CopilotSurface, enforces max-2 and fail-closed, and leaks zero brand names', async () => {
+  const harness = await loadTsxHarness<{
+    runSurfaceTests: () => Record<string, unknown>;
+  }>({
+    resolveDir: LIB_DIR,
+    contents: `
+      import React from 'react';
+      import { renderToStaticMarkup } from 'react-dom/server';
+      import { sliceMarkdownForCardView } from '../../../packages/workbench-protocols/src/card-interactive-view-contract.mjs';
+      import {
+        CardInteractiveSurface,
+        buildChecklistStepFollowupPrompt,
+        buildOptionCompareFollowupPrompt,
+        buildOptionSingleFollowupPrompt,
+        toggleCheckedStepIndices,
+        toggleExpandedCalloutIds,
+        toggleSelectedOptionKeys,
+      } from '../canvas/CardInteractiveSurface.tsx';
+
+      export function runSurfaceTests() {
+        const sliced = sliceMarkdownForCardView(${JSON.stringify(STRUCTURED_ANSWER)});
+        const tableBlock = sliced.blocks.find(b => b.rawKind === 'table')!;
+        const checklistBlock = sliced.blocks.find(b => b.rawKind === 'checklist')!;
+        const calloutBlock = sliced.blocks.find(b => b.rawKind === 'callout')!;
+        const followupBlock = sliced.blocks.find(b => b.rawKind === 'followup_prompt')!;
+
+        const noop = () => {};
+
+        const htmlPair1 = renderToStaticMarkup(React.createElement(CardInteractiveSurface, {
+          nodeId: 'n-1',
+          sliced,
+          record: {
+            version: 1,
+            mode: 'interactive',
+            responseFingerprint: sliced.responseFingerprint,
+            driver: 'decisions',
+            selectedBlocks: [
+              { blockId: tableBlock.id, widgetKind: 'option_matrix' },
+              { blockId: followupBlock.id, widgetKind: 'followup_choices' },
+            ],
+            localState: {
+              selectedOptionKeys: ['row-1'],
+            },
+          },
+          onFollowupDraft: noop,
+          onJumpAnchor: noop,
+          onUpdateLocalState: noop,
+        }));
+
+        const htmlPair1TwoSelected = renderToStaticMarkup(React.createElement(CardInteractiveSurface, {
+          nodeId: 'n-1',
+          sliced,
+          record: {
+            version: 1,
+            mode: 'interactive',
+            responseFingerprint: sliced.responseFingerprint,
+            driver: 'decisions',
+            selectedBlocks: [
+              { blockId: tableBlock.id, widgetKind: 'option_matrix' },
+            ],
+            localState: {
+              selectedOptionKeys: ['row-1', 'row-3'],
+            },
+          },
+          onFollowupDraft: noop,
+          onJumpAnchor: noop,
+          onUpdateLocalState: noop,
+        }));
+
+        const htmlPair2Collapsed = renderToStaticMarkup(React.createElement(CardInteractiveSurface, {
+          nodeId: 'n-2',
+          sliced,
+          record: {
+            version: 1,
+            mode: 'interactive',
+            responseFingerprint: sliced.responseFingerprint,
+            driver: 'llm',
+            selectedBlocks: [
+              { blockId: checklistBlock.id, widgetKind: 'action_checklist' },
+              { blockId: calloutBlock.id, widgetKind: 'callout' },
+            ],
+            localState: {
+              checkedStepIndices: [0, 2],
+            },
+          },
+          onFollowupDraft: noop,
+          onJumpAnchor: noop,
+          onUpdateLocalState: noop,
+        }));
+
+        const htmlPair2Expanded = renderToStaticMarkup(React.createElement(CardInteractiveSurface, {
+          nodeId: 'n-2',
+          sliced,
+          record: {
+            version: 1,
+            mode: 'interactive',
+            responseFingerprint: sliced.responseFingerprint,
+            driver: 'llm',
+            selectedBlocks: [
+              { blockId: calloutBlock.id, widgetKind: 'callout' },
+            ],
+            localState: {
+              expandedCalloutIds: [calloutBlock.id],
+            },
+          },
+          onFollowupDraft: noop,
+          onJumpAnchor: noop,
+          onUpdateLocalState: noop,
+        }));
+
+        // Fail-closed cases:
+        // 1. > 2 blocks
+        const htmlOverLimit = renderToStaticMarkup(React.createElement(CardInteractiveSurface, {
+          nodeId: 'n-bad-1',
+          sliced,
+          record: {
+            version: 1,
+            mode: 'interactive',
+            responseFingerprint: sliced.responseFingerprint,
+            driver: 'decisions',
+            selectedBlocks: [
+              { blockId: tableBlock.id, widgetKind: 'option_matrix' },
+              { blockId: checklistBlock.id, widgetKind: 'action_checklist' },
+              { blockId: calloutBlock.id, widgetKind: 'callout' },
+            ],
+          },
+          onFollowupDraft: noop,
+          onJumpAnchor: noop,
+          onUpdateLocalState: noop,
+        }));
+
+        // 2. Incompatible widget kind (table -> action_checklist)
+        const htmlIncompatible = renderToStaticMarkup(React.createElement(CardInteractiveSurface, {
+          nodeId: 'n-bad-2',
+          sliced,
+          record: {
+            version: 1,
+            mode: 'interactive',
+            responseFingerprint: sliced.responseFingerprint,
+            driver: 'decisions',
+            selectedBlocks: [
+              { blockId: tableBlock.id, widgetKind: 'action_checklist' },
+            ],
+          },
+          onFollowupDraft: noop,
+          onJumpAnchor: noop,
+          onUpdateLocalState: noop,
+        }));
+
+        // 3. Stale responseFingerprint
+        const htmlStaleFp = renderToStaticMarkup(React.createElement(CardInteractiveSurface, {
+          nodeId: 'n-bad-3',
+          sliced,
+          record: {
+            version: 1,
+            mode: 'interactive',
+            responseFingerprint: 'v1:0:stale000000000000',
+            driver: 'decisions',
+            selectedBlocks: [
+              { blockId: tableBlock.id, widgetKind: 'option_matrix' },
+            ],
+          },
+          onFollowupDraft: noop,
+          onJumpAnchor: noop,
+          onUpdateLocalState: noop,
+        }));
+
+        // Pure interaction helper checks
+        const sel1 = toggleSelectedOptionKeys([], 'row-1');
+        const sel2 = toggleSelectedOptionKeys(sel1, 'row-2');
+        const selCap = toggleSelectedOptionKeys(sel2, 'row-3'); // capped at max 2, replaces oldest
+        const selUncheck = toggleSelectedOptionKeys(selCap, 'row-2');
+
+        const singlePrompt = buildOptionSingleFollowupPrompt(tableBlock.data.rows[1]);
+        const comparePrompt = buildOptionCompareFollowupPrompt([tableBlock.data.rows[1], tableBlock.data.rows[3]]);
+        const stepPrompt = buildChecklistStepFollowupPrompt(checklistBlock.data.items[0]);
+        const stepsChecked = toggleCheckedStepIndices([2], 0);
+        const calloutIds = toggleExpandedCalloutIds([], calloutBlock.id);
+
+        return {
+          htmlPair1,
+          htmlPair1TwoSelected,
+          htmlPair2Collapsed,
+          htmlPair2Expanded,
+          htmlOverLimit,
+          htmlIncompatible,
+          htmlStaleFp,
+          tableAnchorId: tableBlock.anchorId,
+          checklistAnchorId: checklistBlock.anchorId,
+          calloutAnchorId: calloutBlock.anchorId,
+          sel1,
+          sel2,
+          selCap,
+          selUncheck,
+          singlePrompt,
+          comparePrompt,
+          stepPrompt,
+          stepsChecked,
+          calloutIds,
+        };
+      }
+    `,
+  });
+
+  try {
+    const res = harness.exports.runSurfaceTests();
+
+    const htmlPair1 = String(res.htmlPair1);
+    assert.match(htmlPair1, /data-card-interactive-surface=""/);
+    assert.match(htmlPair1, /data-card-block-count="2"/);
+    assert.match(htmlPair1, /data-card-widget="option_matrix"/);
+    assert.match(htmlPair1, /data-card-widget="followup_choices"/);
+    assert.match(htmlPair1, /研究问题与候选方法/);
+    assert.match(htmlPair1, /单选追问 · 多选 2 项对比/);
+    assert.match(htmlPair1, /基于已选 1 项派生追问/);
+    assert.match(htmlPair1, /定位右侧对照表/);
+    assert.match(htmlPair1, new RegExp(`data-card-jump-anchor="${res.tableAnchorId}"`));
+    assert.match(htmlPair1, /data-card-option-row="row-1" data-selected="true"/);
+    assert.match(htmlPair1, /data-card-followup-chip="choice-0"/);
+    assert.match(htmlPair1, /快速明确研究前提/);
+
+    const htmlPair1TwoSelected = String(res.htmlPair1TwoSelected);
+    assert.match(htmlPair1TwoSelected, /对比已选 2 项派生追问/);
+    assert.match(htmlPair1TwoSelected, /data-selected-count="2"/);
+
+    const htmlPair2Collapsed = String(res.htmlPair2Collapsed);
+    assert.match(htmlPair2Collapsed, /data-card-widget="action_checklist"/);
+    assert.match(htmlPair2Collapsed, /已勾选 2 \/ 3/);
+    assert.match(htmlPair2Collapsed, /data-card-checklist-row="0" data-checked="true"/);
+    assert.match(htmlPair2Collapsed, /data-card-checklist-row="1" data-checked="false"/);
+    assert.match(htmlPair2Collapsed, /定位右侧步骤/);
+    assert.match(htmlPair2Collapsed, /data-card-widget="callout"/);
+    assert.match(htmlPair2Collapsed, /data-expanded="false"/);
+    assert.match(htmlPair2Collapsed, /定位右侧段落/);
+    assert.equal(htmlPair2Collapsed.includes('data-card-callout-body='), false);
+
+    const htmlPair2Expanded = String(res.htmlPair2Expanded);
+    assert.match(htmlPair2Expanded, /data-expanded="true"/);
+    assert.match(htmlPair2Expanded, /data-card-callout-body=/);
+    assert.match(htmlPair2Expanded, /跨版本合并前需统一变量映射/);
+
+    // Fail-closed renders empty output
+    assert.equal(res.htmlOverLimit, '');
+    assert.equal(res.htmlIncompatible, '');
+    assert.equal(res.htmlStaleFp, '');
+
+    // Zero CopilotKit / Jev brand strings in user-visible HTML
+    for (const html of [htmlPair1, htmlPair1TwoSelected, htmlPair2Collapsed, htmlPair2Expanded]) {
+      assert.equal(/copilotkit/i.test(html), false, 'Must not expose CopilotKit brand text');
+      assert.equal(/\bjev\b/i.test(html), false, 'Must not expose Jev brand text');
+    }
+
+    // Pure selection / prompt verification
+    assert.deepEqual(res.sel1, ['row-1']);
+    assert.deepEqual(res.sel2, ['row-1', 'row-2']);
+    assert.deepEqual(res.selCap, ['row-2', 'row-3']);
+    assert.deepEqual(res.selUncheck, ['row-3']);
+    assert.deepEqual(res.stepsChecked, [0, 2]);
+    assert.match(String(res.singlePrompt), /线性混合效应模型/);
+    assert.match(String(res.singlePrompt), /认知评分等连续指标随访变化/);
+    assert.match(String(res.comparePrompt), /对比/);
+    assert.match(String(res.comparePrompt), /线性混合效应模型/);
+    assert.match(String(res.comparePrompt), /Cox 生存分析/);
+    assert.match(String(res.stepPrompt), /第 1 步/);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test('local state updates never mutate response or trigger Premise Drift, and option follow-up prefills a child draft card', () => {
+  const sliced = sliceMarkdownForCardView(STRUCTURED_ANSWER);
+  const tableBlock = sliced.blocks.find((b) => b.rawKind === 'table')!;
+  const initialCardView: CardInteractiveViewRecord = {
+    version: 1,
+    mode: 'interactive',
+    responseFingerprint: sliced.responseFingerprint,
+    driver: 'decisions',
+    selectedBlocks: [{ blockId: tableBlock.id, widgetKind: 'option_matrix' }],
+  };
+
+  const graph = decodeGraph({
+    nodes: [
+      {
+        id: 'parent-thought',
+        position: { x: 0, y: 0 },
+        data: {
+          kind: 'thought',
+          question: '我用什么方法来分析这些数据比较合适？',
+          response: STRUCTURED_ANSWER,
+          dshTurnState: 'completed',
+          cardInteractiveView: initialCardView,
+        },
+      },
+      {
+        id: 'child-thought',
+        position: { x: 460, y: 0 },
+        data: {
+          kind: 'thought',
+          question: '后续子问题',
+          response: '已完成子回答',
+          dshTurnState: 'completed',
+          turnProvenance: {
+            version: 1,
+            capturedAt: '2026-12-03T00:00:00Z',
+            inputs: [
+              {
+                sourceNodeId: 'parent-thought',
+                sourceKind: 'thought',
+                sourceTitle: '方法选择',
+                passMode: 'output-citation',
+                contentVersion: 'initial-hash',
+              },
+            ],
+          },
+        },
+      },
+    ],
+    edges: [
+      {
+        id: 'e-parent-child',
+        source: 'parent-thought',
+        target: 'child-thought',
+        data: { edgeKind: 'reference', isUsedReference: true, contextPassMode: 'output-citation' },
+      },
+    ],
+  })!;
+
+  const prevState = useWorkbench.getState();
+  try {
+    useWorkbench.setState({
+      ready: true,
+      source: 'project',
+      projectId: 'proj-card-view-ui-test',
+      readOnly: false,
+      presentation: false,
+      switchingProject: false,
+      nodes: graph.nodes,
+      edges: graph.edges,
+    });
+
+    const topoBefore = buildCanvasContextTopology(useWorkbench.getState().nodes, useWorkbench.getState().edges);
+    const parentBefore = useWorkbench.getState().nodes.find((n) => n.id === 'parent-thought')!;
+    const versionBefore = parentBefore.data.response;
+
+    // 1. Update localState (select 2 options) & toggle mode locally -> response immutable, zero Premise Drift change
+    useWorkbench.getState().updateNodeData(
+      'parent-thought',
+      {
+        cardInteractiveView: {
+          ...initialCardView,
+          localState: { selectedOptionKeys: ['row-1', 'row-3'] },
+        },
+      },
+      false,
+    );
+    const parentAfterSelect = useWorkbench.getState().nodes.find((n) => n.id === 'parent-thought')!;
+    assert.equal(parentAfterSelect.data.response, versionBefore);
+    assert.deepEqual(parentAfterSelect.data.cardInteractiveView?.localState?.selectedOptionKeys, ['row-1', 'row-3']);
+
+    // Compare premise drift before vs after localState/mode mutation (same drift status because parent version hash is unchanged)
+    const topoAfter = buildCanvasContextTopology(useWorkbench.getState().nodes, useWorkbench.getState().edges);
+    const driftBefore = computeNodePremiseDrift('child-thought', graph.nodes, graph.edges, topoBefore);
+    const driftAfter = computeNodePremiseDrift(
+      'child-thought',
+      useWorkbench.getState().nodes,
+      useWorkbench.getState().edges,
+      topoAfter,
+    );
+    assert.deepEqual(driftAfter, driftBefore);
+
+    // 2. Trigger follow-up draft prefill via openBranchDraft
+    const expectedPrompt = '对比「认知评分等连续指标随访变化（线性混合效应模型）」与「从基线到某事件时间（病情转归）（Cox 生存分析）」：请说明两者的适用条件、核心差异与优先选择建议。';
+    const draftId = openBranchDraft('parent-thought', { initialGoal: expectedPrompt });
+    const draftNode = useWorkbench.getState().nodes.find((n) => n.id === draftId);
+    assert.ok(draftNode, 'Follow-up child draft card should be created');
+    assert.equal(draftNode.data.questionDraft?.branchParentNodeId, 'parent-thought');
+    assert.equal(draftNode.data.questionDraft?.branchDraftText, expectedPrompt);
+    // Parent response stays untouched
+    assert.equal(useWorkbench.getState().nodes.find((n) => n.id === 'parent-thought')?.data.response, STRUCTURED_ANSWER);
+  } finally {
+    useWorkbench.setState({
+      ready: prevState.ready,
+      source: prevState.source,
+      projectId: prevState.projectId,
+      readOnly: prevState.readOnly,
+      presentation: prevState.presentation,
+      switchingProject: prevState.switchingProject,
+      nodes: prevState.nodes,
+      edges: prevState.edges,
+      selectedId: prevState.selectedId,
+      selectedIds: prevState.selectedIds,
+      selectedEdgeId: prevState.selectedEdgeId,
+    });
+  }
+});
+
+test('ThoughtNodeCard renders direct, compact-clamped, streaming-clamped, interactive, and toggled compact_text layouts', async () => {
+  const harness = await loadTsxHarness<{
+    runThoughtCardTests: () => Record<string, string>;
+  }>({
+    resolveDir: LIB_DIR,
+    contents: `
+      import React from 'react';
+      import { renderToStaticMarkup } from 'react-dom/server';
+      import { ReactFlowProvider } from '@xyflow/react';
+      import { sliceMarkdownForCardView } from '../../../packages/workbench-protocols/src/card-interactive-view-contract.mjs';
+      import { ThoughtNodeCard } from '../canvas/nodes/ThoughtNodeCard.tsx';
+
+      export function runThoughtCardTests() {
+        const wrap = (el: React.ReactElement) => renderToStaticMarkup(React.createElement(ReactFlowProvider, null, el));
+        const base = {
+          kind: 'thought' as const,
+          attachmentNames: [],
+          branchContext: '',
+          evidence: null,
+          summary: '',
+          topic: '',
+          isCollapsed: false,
+          archived: false,
+          tokenCount: 0,
+          evidenceSummary: '',
+          instruction: '',
+          linkUrl: '',
+          linkTitle: '',
+          frameColor: '',
+          frameCarry: false,
+          highlights: [],
+          highlightCount: 0,
+          isRoot: false,
+          isBranch: false,
+          isEvaluator: false,
+          importSource: false,
+        };
+
+        // 1. Short direct text
+        const htmlDirect = wrap(React.createElement(ThoughtNodeCard, {
+          id: 't-direct',
+          data: {
+            ...base,
+            question: '该用什么模型？',
+            response: ${JSON.stringify(SHORT_DIRECT_ANSWER)},
+            dshTurnState: 'completed',
+          },
+          selected: false,
+        }));
+
+        // 2. Long/structured fallback (no cardInteractiveView)
+        const htmlFallback = wrap(React.createElement(ThoughtNodeCard, {
+          id: 't-fallback',
+          data: {
+            ...base,
+            question: '请详述纵向分析注意事项',
+            response: ${JSON.stringify(LONG_PLAIN_FALLBACK_ANSWER)},
+            dshTurnState: 'completed',
+          },
+          selected: false,
+        }));
+
+        // 3. Streaming clamped
+        const htmlStreaming = wrap(React.createElement(ThoughtNodeCard, {
+          id: 't-stream',
+          data: {
+            ...base,
+            question: '正在流式生成中',
+            response: ${JSON.stringify(STRUCTURED_ANSWER)},
+            dshTurnState: 'running',
+          },
+          selected: false,
+        }));
+
+        // 4. Active interactive mode
+        const sliced = sliceMarkdownForCardView(${JSON.stringify(STRUCTURED_ANSWER)});
+        const tableBlock = sliced.blocks.find(b => b.rawKind === 'table')!;
+        const followupBlock = sliced.blocks.find(b => b.rawKind === 'followup_prompt')!;
+        const htmlInteractive = wrap(React.createElement(ThoughtNodeCard, {
+          id: 't-interactive',
+          data: {
+            ...base,
+            question: '我用什么方法来分析这些数据比较合适？',
+            response: ${JSON.stringify(STRUCTURED_ANSWER)},
+            dshTurnState: 'completed',
+            cardInteractiveView: {
+              version: 1,
+              mode: 'interactive',
+              responseFingerprint: sliced.responseFingerprint,
+              driver: 'decisions',
+              selectedBlocks: [
+                { blockId: tableBlock.id, widgetKind: 'option_matrix' },
+                { blockId: followupBlock.id, widgetKind: 'followup_choices' },
+              ],
+            },
+          },
+          selected: false,
+        }));
+
+        // 5. Toggled to compact_text mode
+        const htmlCompactToggled = wrap(React.createElement(ThoughtNodeCard, {
+          id: 't-toggled',
+          data: {
+            ...base,
+            question: '我用什么方法来分析这些数据比较合适？',
+            response: ${JSON.stringify(STRUCTURED_ANSWER)},
+            dshTurnState: 'completed',
+            cardInteractiveView: {
+              version: 1,
+              mode: 'compact_text',
+              responseFingerprint: sliced.responseFingerprint,
+              driver: 'llm',
+              selectedBlocks: [
+                { blockId: tableBlock.id, widgetKind: 'option_matrix' },
+              ],
+            },
+          },
+          selected: false,
+        }));
+
+        return {
+          htmlDirect,
+          htmlFallback,
+          htmlStreaming,
+          htmlInteractive,
+          htmlCompactToggled,
+        };
+      }
+    `,
+  });
+
+  try {
+    const res = harness.exports.runThoughtCardTests();
+
+    // Direct short response: clean, no card-view chrome
+    assert.match(res.htmlDirect, /data-thought-response-layout="direct"/);
+    assert.equal(res.htmlDirect.includes('data-card-view-bar='), false);
+    assert.equal(res.htmlDirect.includes('data-card-view-open-full='), false);
+
+    // Long fallback: height-clamped + View Full Content link
+    assert.match(res.htmlFallback, /data-thought-response-layout="compact-clamped"/);
+    assert.match(res.htmlFallback, /wb-response--compact-clamped/);
+    assert.match(res.htmlFallback, /data-card-view-open-full="t-fallback"/);
+    assert.match(res.htmlFallback, /查看完整内容 →/);
+    assert.equal(res.htmlFallback.includes('data-card-view-bar='), false);
+
+    // Streaming: clamped live preview, never activates interactive view mid-stream
+    assert.match(res.htmlStreaming, /data-thought-response-layout="streaming-clamped"/);
+    assert.match(res.htmlStreaming, /wb-response--streaming-clamped/);
+    assert.equal(res.htmlStreaming.includes('data-card-interactive-surface='), false);
+
+    // Active interactive view
+    assert.match(res.htmlInteractive, /data-card-view-bar="t-interactive"/);
+    assert.match(res.htmlInteractive, /交互视图/);
+    assert.match(res.htmlInteractive, /精简原文/);
+    assert.match(res.htmlInteractive, /已选 2 块 · 完整内容见右侧/);
+    assert.match(res.htmlInteractive, /data-thought-response-layout="interactive"/);
+    assert.match(res.htmlInteractive, /data-card-view-lead=""/);
+    assert.match(res.htmlInteractive, /data-card-interactive-surface=""/);
+    assert.match(res.htmlInteractive, /原生决策/);
+    assert.match(res.htmlInteractive, /查看完整内容 →/);
+    assert.equal(/copilotkit/i.test(res.htmlInteractive), false);
+    assert.equal(/\bjev\b/i.test(res.htmlInteractive), false);
+
+    // Toggled to compact_text mode: keeps toggle bar, switches body to compact-clamped
+    assert.match(res.htmlCompactToggled, /data-card-view-bar="t-toggled"/);
+    assert.match(res.htmlCompactToggled, /data-card-view-mode-btn="compact_text" aria-pressed="true"/);
+    assert.match(res.htmlCompactToggled, /data-thought-response-layout="compact-clamped"/);
+    assert.equal(res.htmlCompactToggled.includes('data-card-interactive-surface='), false);
+    assert.match(res.htmlCompactToggled, /查看完整内容 →/);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test('SafeMarkdownView and CanvasRightDrawer attach data-card-anchor and is-card-anchor-highlighted matching sliceMarkdownForCardView block indices', async () => {
+  const harness = await loadTsxHarness<{
+    runAnchorTests: () => Record<string, unknown>;
+  }>({
+    resolveDir: LIB_DIR,
+    contents: `
+      import React from 'react';
+      import { renderToStaticMarkup } from 'react-dom/server';
+      import { ReactFlowProvider } from '@xyflow/react';
+      import { sliceMarkdownForCardView } from '../../../packages/workbench-protocols/src/card-interactive-view-contract.mjs';
+      import { SafeMarkdownView } from '../canvas/materials/SafeMarkdownView.tsx';
+      import { CanvasRightDrawer } from '../canvas/CanvasRightDrawer.tsx';
+      import { NodeContextMenu } from '../canvas/NodeContextMenu.tsx';
+      import { useWorkbench } from '../store.ts';
+      import { decodeGraph } from './model.ts';
+
+      export function runAnchorTests() {
+        const sliced = sliceMarkdownForCardView(${JSON.stringify(STRUCTURED_ANSWER)});
+        const anchorMap = new Map<number, string>();
+        for (const block of sliced.blocks) {
+          anchorMap.set(block.anchorMatch.blockIndex, block.anchorId);
+        }
+        const tableBlock = sliced.blocks.find(b => b.rawKind === 'table')!;
+        const listBlock = sliced.blocks.find(b => b.rawKind === 'checklist')!;
+        const calloutBlock = sliced.blocks.find(b => b.rawKind === 'callout')!;
+        const followupBlock = sliced.blocks.find(b => b.rawKind === 'followup_prompt')!;
+
+        const htmlMdTable = renderToStaticMarkup(React.createElement(SafeMarkdownView, {
+          text: ${JSON.stringify(STRUCTURED_ANSWER)},
+          cardAnchors: anchorMap,
+          highlightedAnchorId: tableBlock.anchorId,
+        }));
+
+        const htmlMdList = renderToStaticMarkup(React.createElement(SafeMarkdownView, {
+          text: ${JSON.stringify(STRUCTURED_ANSWER)},
+          cardAnchors: anchorMap,
+          highlightedAnchorId: listBlock.anchorId,
+        }));
+
+        const slicedQuote = sliceMarkdownForCardView(${JSON.stringify(BLOCKQUOTE_CALLOUT_ANSWER)});
+        const quoteAnchorMap = new Map<number, string>();
+        for (const block of slicedQuote.blocks) {
+          quoteAnchorMap.set(block.anchorMatch.blockIndex, block.anchorId);
+        }
+        const quoteBlock = slicedQuote.blocks[0]!;
+        const htmlMdQuote = renderToStaticMarkup(React.createElement(SafeMarkdownView, {
+          text: ${JSON.stringify(BLOCKQUOTE_CALLOUT_ANSWER)},
+          cardAnchors: quoteAnchorMap,
+          highlightedAnchorId: quoteBlock.anchorId,
+        }));
+
+        const htmlDrawer = renderToStaticMarkup(
+          React.createElement(ReactFlowProvider, null,
+            React.createElement(CanvasRightDrawer, {
+              node: {
+                id: 'drawer-thought-1',
+                position: { x: 0, y: 0 },
+                data: decodeGraph({
+                  nodes: [{
+                    id: 'drawer-thought-1',
+                    position: { x: 0, y: 0 },
+                    data: {
+                      kind: 'thought',
+                      question: '分析方法选择',
+                      response: ${JSON.stringify(STRUCTURED_ANSWER)},
+                      dshTurnState: 'completed',
+                    },
+                  }],
+                })!.nodes[0].data,
+              },
+              focusAnchorId: tableBlock.anchorId,
+              onClose: () => {},
+            }),
+          ),
+        );
+
+        // NodeContextMenu check for completed free thought node vs running node
+        const init = useWorkbench.getInitialState();
+        const prev = {
+          ready: init.ready,
+          source: init.source,
+          projectId: init.projectId,
+          readOnly: init.readOnly,
+          presentation: init.presentation,
+          switchingProject: init.switchingProject,
+          nodes: init.nodes,
+          edges: init.edges,
+          menu: init.menu,
+        };
+        let htmlMenuInteractive = '';
+        let htmlMenuRunning = '';
+        try {
+          const graph = decodeGraph({
+            nodes: [
+              {
+                id: 'menu-thought-done',
+                position: { x: 0, y: 0 },
+                data: {
+                  kind: 'thought',
+                  question: '方法选择',
+                  response: ${JSON.stringify(STRUCTURED_ANSWER)},
+                  dshTurnState: 'completed',
+                  cardInteractiveView: {
+                    version: 1,
+                    mode: 'interactive',
+                    responseFingerprint: sliced.responseFingerprint,
+                    driver: 'decisions',
+                    selectedBlocks: [{ blockId: tableBlock.id, widgetKind: 'option_matrix' }],
+                  },
+                },
+              },
+              {
+                id: 'menu-thought-running',
+                position: { x: 400, y: 0 },
+                data: {
+                  kind: 'thought',
+                  question: '运行中',
+                  response: '部分流式输出',
+                  dshTurnState: 'running',
+                },
+              },
+            ],
+          })!;
+          init.ready = true;
+          init.source = 'project';
+          init.projectId = 'proj-menu-test';
+          init.readOnly = false;
+          init.presentation = false;
+          init.switchingProject = false;
+          init.nodes = graph.nodes;
+          init.edges = [];
+          init.menu = { kind: 'node', nodeId: 'menu-thought-done', x: 100, y: 100 };
+          htmlMenuInteractive = renderToStaticMarkup(React.createElement(NodeContextMenu, {}));
+
+          init.menu = { kind: 'node', nodeId: 'menu-thought-running', x: 100, y: 100 };
+          htmlMenuRunning = renderToStaticMarkup(React.createElement(NodeContextMenu, {}));
+        } finally {
+          init.ready = prev.ready;
+          init.source = prev.source;
+          init.projectId = prev.projectId;
+          init.readOnly = prev.readOnly;
+          init.presentation = prev.presentation;
+          init.switchingProject = prev.switchingProject;
+          init.nodes = prev.nodes;
+          init.edges = prev.edges;
+          init.menu = prev.menu;
+        }
+
+        return {
+          htmlMdTable,
+          htmlMdList,
+          htmlMdQuote,
+          htmlDrawer,
+          htmlMenuInteractive,
+          htmlMenuRunning,
+          tableAnchorId: tableBlock.anchorId,
+          listAnchorId: listBlock.anchorId,
+          calloutAnchorId: calloutBlock.anchorId,
+          followupAnchorId: followupBlock.anchorId,
+          quoteAnchorId: quoteBlock.anchorId,
+        };
+      }
+    `,
+  });
+
+  try {
+    const res = harness.exports.runAnchorTests();
+
+    const htmlMdTable = String(res.htmlMdTable);
+    assert.match(htmlMdTable, new RegExp(`class="wb-md-table-wrap is-card-anchor-highlighted" data-card-anchor="${res.tableAnchorId}"`));
+    assert.match(htmlMdTable, new RegExp(`data-card-anchor="${res.listAnchorId}"`));
+    assert.match(htmlMdTable, new RegExp(`data-card-anchor="${res.calloutAnchorId}"`));
+    assert.match(htmlMdTable, new RegExp(`data-card-anchor="${res.followupAnchorId}"`));
+
+    const htmlMdList = String(res.htmlMdList);
+    assert.match(htmlMdList, new RegExp(`<ol start="1" data-card-anchor="${res.listAnchorId}" class="is-card-anchor-highlighted">`));
+    assert.equal(htmlMdList.includes(`class="wb-md-table-wrap is-card-anchor-highlighted"`), false);
+
+    const htmlMdQuote = String(res.htmlMdQuote);
+    assert.match(htmlMdQuote, new RegExp(`<blockquote class="wb-md-callout is-warning is-card-anchor-highlighted" data-md-callout="warning" data-card-anchor="${res.quoteAnchorId}">`));
+
+    const htmlDrawer = String(res.htmlDrawer);
+    assert.match(htmlDrawer, new RegExp(`class="wb-md-table-wrap is-card-anchor-highlighted" data-card-anchor="${res.tableAnchorId}"`));
+
+    // Context menu items
+    const htmlMenuInteractive = String(res.htmlMenuInteractive);
+    assert.match(htmlMenuInteractive, /data-workbench-menu-toggle-card-view=""/);
+    assert.match(htmlMenuInteractive, /切换为精简原文/);
+    assert.match(htmlMenuInteractive, /data-workbench-menu-regenerate-card-view=""/);
+    assert.match(htmlMenuInteractive, /重新决策卡面视图/);
+
+    const htmlMenuRunning = String(res.htmlMenuRunning);
+    assert.equal(htmlMenuRunning.includes('data-workbench-menu-toggle-card-view='), false);
+    assert.equal(htmlMenuRunning.includes('data-workbench-menu-regenerate-card-view='), false);
+  } finally {
+    await harness.dispose();
+  }
+});

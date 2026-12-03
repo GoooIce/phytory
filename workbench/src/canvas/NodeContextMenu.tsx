@@ -31,6 +31,12 @@ import {
 } from '../lib/execution-channel.ts';
 import { toCanvasModelId } from '../lib/dsh-model-id.ts';
 import { useDomainExtensions } from '../lib/domain-extensions.ts';
+import {
+  isCardInteractiveViewAllowedForNode,
+  normalizeCardInteractiveViewRecord,
+  sliceMarkdownForCardView,
+  validateCardViewDecision,
+} from '../../../packages/workbench-protocols/src/card-interactive-view-contract.mjs';
 
 const MENU_WIDTH = 220;
 const MENU_HEIGHT = 340;
@@ -195,6 +201,23 @@ export function NodeContextMenu({
   });
 
   const canOverrideChannel = capabilities.canOverrideExecutionChannel;
+  const canManageCardView = capabilities.canMutateNode
+    && isCardInteractiveViewAllowedForNode(node.data)
+    && node.data.response.trim() !== ''
+    && node.data.dshTurnState !== 'running'
+    && node.data.dshTurnState !== 'waiting';
+  const activeCardView = (() => {
+    if (!canManageCardView || !node.data.cardInteractiveView) return null;
+    const normalized = normalizeCardInteractiveViewRecord(node.data.cardInteractiveView);
+    if (!normalized || normalized.selectedBlocks.length === 0) return null;
+    const sliced = sliceMarkdownForCardView(node.data.response);
+    if (normalized.responseFingerprint !== sliced.responseFingerprint) return null;
+    const validated = validateCardViewDecision(
+      { shouldUpgrade: true, blocks: normalized.selectedBlocks },
+      sliced,
+    );
+    return validated?.shouldUpgrade ? normalized : null;
+  })();
   const existingDisplayTitle = nodeDisplayTitle(node.data);
   const thoughtResolvedTitle = capabilities.canEditThoughtTitle
     ? resolveThoughtNodeSemanticTitle(node.data)
@@ -629,6 +652,41 @@ export function NodeContextMenu({
           onClick={run(() => onOpenDrawer(node.id, node.data.record ? 'evidence' : 'content'), false)}
         >
           <Icon name="book" /><span>{node.data.kind === 'file' ? '在资料阅读器中打开' : '在右侧查看详情'}</span>
+        </button>
+      ) : null}
+      {activeCardView ? (
+        <button
+          type="button"
+          role="menuitem"
+          className="wb-menu-item"
+          data-workbench-menu-toggle-card-view=""
+          onClick={run(() => {
+            const nextMode = activeCardView.mode === 'interactive' ? 'compact_text' : 'interactive';
+            updateNodeData(node.id, {
+              cardInteractiveView: {
+                ...activeCardView,
+                mode: nextMode,
+              },
+            }, false);
+          })}
+        >
+          <Icon name="layout" />
+          <span>{activeCardView.mode === 'interactive' ? '切换为精简原文' : '切换为交互视图'}</span>
+        </button>
+      ) : null}
+      {canManageCardView ? (
+        <button
+          type="button"
+          role="menuitem"
+          className="wb-menu-item"
+          data-workbench-menu-regenerate-card-view=""
+          onClick={run(() => {
+            window.dispatchEvent(new CustomEvent('wb-regenerate-card-view', {
+              detail: { nodeId: node.id },
+            }));
+          })}
+        >
+          <Icon name="spark" /><span>重新决策卡面视图</span>
         </button>
       ) : null}
       {capabilities.canOpenSession && typeof sessionId === 'string' ? (
