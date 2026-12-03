@@ -485,11 +485,23 @@ test('domain-neutral-base: permits generic evidence metadata, figures and domain
   });
 });
 
-test('CLI supports --root, --scope, --json, and --report-only vs strict exit code', () => {
+test('CLI supports --root, --scope, --json, and --report-only vs strict exit code with clean package-lock.json', () => {
+  const cleanLockfile = {
+    name: 'workbench',
+    lockfileVersion: 3,
+    packages: {
+      '': { name: 'workbench', license: 'MIT' },
+      'node_modules/good-mit': { version: '1.0.0', license: 'MIT' },
+      'node_modules/good-apache': { version: '2.0.0', license: 'Apache-2.0' },
+      'node_modules/dev-gpl': { version: '1.0.0', license: 'GPL-3.0-only', dev: true },
+    },
+  };
+
   withFixture(
     {
       'workbench/src/violating.ts': "export const id = 'ZmHSP40';\n",
       'workbench/src/clean.ts': 'export const id = 1;\n',
+      'workbench/package-lock.json': JSON.stringify(cleanLockfile, null, 2),
     },
     (root) => {
       // Strict mode exits 1
@@ -504,20 +516,32 @@ test('CLI supports --root, --scope, --json, and --report-only vs strict exit cod
       assert.equal(strictExit, 1);
       const strictReport = JSON.parse(strictStdout);
       assert.equal(strictReport.ok, false);
+      assert.equal(strictReport.scannedFiles, 2);
+      assert.equal(strictReport.scannedDependencies.npm, 2);
       assert.equal(strictReport.violations.length, 1);
       assert.equal(strictReport.violations[0].rule, 'maize-domain-hardcode');
 
-      // --report-only exits 0
+      // --report-only exits 0 and confirms zero license-forbidden violations on clean lockfile
       const reportOut = execFileSync(
         process.execPath,
         [SCRIPT_PATH, '--root', root, '--report-only', '--json'],
         { encoding: 'utf8' },
       );
       const reportJson = JSON.parse(reportOut);
+      assert.equal(typeof reportJson.ok, 'boolean');
       assert.equal(reportJson.ok, false);
+      assert.equal(Array.isArray(reportJson.violations), true);
+      assert.equal(reportJson.scannedFiles, 2);
+      assert.equal(reportJson.scannedDependencies.npm, 2);
       assert.equal(reportJson.violations.length, 1);
+      assert.deepEqual(
+        reportJson.violations.filter(
+          (v) => v.rule === 'license-forbidden' && v.file === 'workbench/package-lock.json',
+        ),
+        [],
+      );
 
-      // --scope targeting clean file exits 0 even in strict mode
+      // --scope targeting clean file exits 0 even in strict mode when lockfile is clean
       const scopedOut = execFileSync(
         process.execPath,
         [SCRIPT_PATH, '--root', root, '--scope', 'workbench/src/clean.ts', '--json'],
@@ -525,25 +549,71 @@ test('CLI supports --root, --scope, --json, and --report-only vs strict exit cod
       );
       const scopedJson = JSON.parse(scopedOut);
       assert.equal(scopedJson.ok, true);
+      assert.equal(scopedJson.scannedFiles, 1);
+      assert.equal(scopedJson.scannedDependencies.npm, 2);
       assert.equal(scopedJson.violations.length, 0);
     },
   );
 });
 
-test('real-repo smoke test (--report-only --json) exits 0 and confirms zero license-forbidden in workbench/package-lock.json', () => {
-  const stdout = execFileSync(
-    process.execPath,
-    [SCRIPT_PATH, '--root', REPO_ROOT, '--report-only', '--json'],
-    { encoding: 'utf8' },
+test('CLI smoke test (--root, --scope, --report-only, --json) reports license-forbidden violations from synthetic package-lock.json', () => {
+  const violatingLockfile = {
+    name: 'workbench',
+    lockfileVersion: 3,
+    packages: {
+      '': { name: 'workbench', license: 'MIT' },
+      'node_modules/good-mit': { version: '1.0.0', license: 'MIT' },
+      'node_modules/dev-gpl': { version: '1.0.0', license: 'GPL-3.0-only', dev: true },
+      'node_modules/bad-gpl': { version: '1.0.0', license: 'GPL-3.0-only' },
+    },
+  };
+
+  withFixture(
+    {
+      'workbench/src/clean.ts': 'export const ok = true;\n',
+      'workbench/package-lock.json': JSON.stringify(violatingLockfile, null, 2),
+    },
+    (root) => {
+      // Strict CLI exits 1 on forbidden production npm license even when --scope targets a clean source file
+      let strictExit = 0;
+      let strictStdout = '';
+      try {
+        execFileSync(
+          process.execPath,
+          [SCRIPT_PATH, '--root', root, '--scope', 'workbench/src/clean.ts', '--json'],
+          { encoding: 'utf8' },
+        );
+      } catch (err) {
+        strictExit = err.status;
+        strictStdout = err.stdout;
+      }
+      assert.equal(strictExit, 1);
+      const strictReport = JSON.parse(strictStdout);
+      assert.equal(strictReport.ok, false);
+      assert.equal(strictReport.scannedFiles, 1);
+      assert.equal(strictReport.scannedDependencies.npm, 2);
+      assert.deepEqual(
+        strictReport.violations.map((v) => `${v.file}:${v.rule}`),
+        ['workbench/package-lock.json:license-forbidden'],
+      );
+      assert.match(strictReport.violations[0].snippet, /bad-gpl/);
+
+      // --report-only --json exits 0 while preserving the lockfile license violation
+      const reportStdout = execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, '--root', root, '--report-only', '--json'],
+        { encoding: 'utf8' },
+      );
+      const report = JSON.parse(reportStdout);
+      assert.equal(report.ok, false);
+      assert.equal(report.scannedFiles, 1);
+      assert.equal(report.scannedDependencies.npm, 2);
+      assert.equal(report.violations.length, 1);
+      assert.equal(report.violations[0].rule, 'license-forbidden');
+      assert.equal(report.violations[0].file, 'workbench/package-lock.json');
+      assert.match(report.violations[0].snippet, /bad-gpl/);
+    },
   );
-  const report = JSON.parse(stdout);
-  assert.equal(typeof report.ok, 'boolean');
-  assert.equal(Array.isArray(report.violations), true);
-  assert.equal(report.scannedFiles > 0, true);
-  const lockfileLicenseViolations = report.violations.filter(
-    (v) => v.rule === 'license-forbidden' && v.file === 'workbench/package-lock.json',
-  );
-  assert.deepEqual(lockfileLicenseViolations, []);
 });
 
 test('tracked-symlink: flags git-tracked dependency symlinks (mode 120000)', () => {

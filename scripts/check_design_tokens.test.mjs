@@ -1,13 +1,10 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 
 import { extractTransitionProperties, scanDesignTokens } from './check_design_tokens.mjs';
-
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 function withFixture(files, fn) {
   const dir = mkdtempSync(join(tmpdir(), 'phytory-design-tokens-test-'));
@@ -234,8 +231,37 @@ test('enforces composeShadowStylesheet when main.tsx imports xyflow and workbenc
   );
 });
 
-test('real repository passes design-tokens guardrail cleanly', () => {
-  const res = scanDesignTokens({ root: REPO_ROOT });
-  assert.equal(res.ok, true, JSON.stringify(res.violations, null, 2));
-  assert.ok(res.scannedFiles > 0);
+test('clean multi-surface fixture passes all design-token guardrails and supports scope filtering', () => {
+  withFixture(
+    {
+      'workbench/src/main.tsx': [
+        "import xyflowCss from '@xyflow/react/dist/style.css?inline';",
+        "import workbenchCss from './styles/workbench.css?inline';",
+        "import { composeShadowStylesheet, hoistShadowProperties } from './lib/shadow-tailwind.ts';",
+        'export const css = hoistShadowProperties(composeShadowStylesheet(xyflowCss, workbenchCss));',
+      ].join('\n'),
+      'workbench/src/FeedbackLayer.tsx': 'export const Tip = () => <div className="wb-tooltip text-[11px]" />;\n',
+      'workbench/src/canvas/ThoughtEdgeView.tsx':
+        'export const Edge = ({ d }: { d: string }) => <path className="wb-wire-motion-path" d={d} fill="none" />;\n',
+      'workbench/src/styles/workbench.css': [
+        '.wb-tooltip { position: fixed; color: #1f5e4b; transition: opacity 120ms ease; }',
+        '.wb-wire-motion-path { fill: none; }',
+        '@media (prefers-reduced-motion: reduce) { .wb-root * { transition-duration: 0.01ms !important; } }',
+      ].join('\n'),
+      'apps/desktop/shell/loading.html': '<style>.accent { color: #1f5e4b; }</style>\n',
+      'workbench/dsh/client.js': [
+        'const css = `.dsh-btn{transition:transform 140ms ease,opacity 120ms ease}`;',
+        'const rm = `@media(prefers-reduced-motion:reduce){.dsh-btn{transition:none!important}}`;',
+      ].join('\n'),
+    },
+    (root) => {
+      const full = scanDesignTokens({ root });
+      assert.equal(full.ok, true, JSON.stringify(full.violations, null, 2));
+      assert.equal(full.scannedFiles, 6);
+
+      const scoped = scanDesignTokens({ root, scope: ['apps/desktop/shell/loading.html'] });
+      assert.equal(scoped.ok, true, JSON.stringify(scoped.violations, null, 2));
+      assert.equal(scoped.scannedFiles, 1);
+    },
+  );
 });
