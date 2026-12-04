@@ -1,0 +1,471 @@
+import { useEffect, useMemo, useState } from 'react';
+import type {
+  ReportFilterDef,
+  ReportStageCard,
+} from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
+import { Icon } from '../canvas/icons.tsx';
+import { IsolatedDomainPanel } from '../evidence/IsolatedDomainPanel.tsx';
+import type { PackStageActionEnvelope } from '../lib/session-stage-store.ts';
+import type { WorkbenchLocale } from '../lib/settings.ts';
+import {
+  ReportStageBlocksSurface,
+  ReportStageDataTable,
+  badgeTextForCard,
+  isIsolatedPanelCard,
+  isQueryablePresetCard,
+  resolveCardBlocks,
+} from './ReportStageCard.tsx';
+
+export interface ReportFocusedViewProps {
+  card: ReportStageCard;
+  pinned: boolean;
+  cited: boolean;
+  canSendToCanvas?: boolean;
+  sentCanvasNodeId?: string | null;
+  loading?: boolean;
+  error?: string | null;
+  activeFilters: Record<string, string | number | boolean>;
+  updatedByAgent: boolean;
+  selectedRows: readonly number[];
+  packAction?: PackStageActionEnvelope | null;
+  locale: WorkbenchLocale;
+  onBack: () => void;
+  onTogglePin: () => void;
+  onCite: () => void;
+  onSendToCanvas: () => void;
+  onOpenCanvasNode?: (nodeId: string) => void;
+  onRefresh: () => void;
+  onApplyFilters: (nextFilters: Record<string, string | number | boolean>) => void;
+  onToggleRow: (rowIndex: number) => void;
+  onClearRows: () => void;
+}
+
+function resolveInitialFilterValues(
+  defs: readonly ReportFilterDef[],
+  active: Record<string, string | number | boolean>,
+): Record<string, string | number | boolean> {
+  const out: Record<string, string | number | boolean> = {};
+  for (const def of defs) {
+    if (Object.prototype.hasOwnProperty.call(active, def.key) && active[def.key] !== undefined) {
+      out[def.key] = active[def.key];
+    } else if (def.defaultValue !== undefined) {
+      out[def.key] = def.defaultValue;
+    } else if (def.type === 'boolean') {
+      out[def.key] = false;
+    } else if (def.type === 'select' && def.options && def.options.length > 0) {
+      out[def.key] = def.options[0].value;
+    } else {
+      out[def.key] = '';
+    }
+  }
+  return out;
+}
+
+function formatProvenanceText(card: ReportStageCard, locale: WorkbenchLocale): string {
+  const isEn = locale === 'en';
+  const prov = card.provenance ?? {};
+  const parts: string[] = [];
+  if (typeof prov.presetPath === 'string') parts.push(prov.presetPath);
+  if (typeof prov.sourcePath === 'string') parts.push(prov.sourcePath);
+  if (typeof prov.endpoint === 'string') parts.push(prov.endpoint);
+  if (typeof prov.engine === 'string') parts.push(prov.engine.toUpperCase());
+  if (typeof prov.sessionId === 'string') parts.push(`${isEn ? 'session' : '会话'} ${prov.sessionId}`);
+  if (parts.length === 0) {
+    parts.push(card.packId ? `${card.packId} (${card.source})` : card.source);
+  }
+  return parts.join(' · ');
+}
+
+export function ReportFocusedView({
+  card,
+  pinned,
+  cited,
+  canSendToCanvas = true,
+  sentCanvasNodeId = null,
+  loading = false,
+  error = null,
+  activeFilters,
+  updatedByAgent,
+  selectedRows,
+  packAction = null,
+  locale,
+  onBack,
+  onTogglePin,
+  onCite,
+  onSendToCanvas,
+  onOpenCanvasNode,
+  onRefresh,
+  onApplyFilters,
+  onToggleRow,
+  onClearRows,
+}: ReportFocusedViewProps) {
+  const isEn = locale === 'en';
+  const filterDefs = useMemo(() => card.filters ?? [], [card.filters]);
+  const [draftFilters, setDraftFilters] = useState<Record<string, string | number | boolean>>(() =>
+    resolveInitialFilterValues(filterDefs, activeFilters),
+  );
+
+  const activeFiltersKey = JSON.stringify(activeFilters);
+  useEffect(() => {
+    setDraftFilters(resolveInitialFilterValues(filterDefs, activeFilters));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [card.id, activeFiltersKey, filterDefs]);
+
+  const isolated = isIsolatedPanelCard(card);
+  const queryable = isQueryablePresetCard(card);
+  const isDegraded = card.status === 'degraded' || card.status === 'unavailable' || card.status === 'error';
+  const hasCompanionTable = Boolean(card.table && card.table.columns.length > 0);
+  const blocks = useMemo(
+    () => resolveCardBlocks(card, { omitTableBlock: hasCompanionTable }),
+    [card, hasCompanionTable],
+  );
+
+  const commitFilters = (next: Record<string, string | number | boolean>) => {
+    const cleaned: Record<string, string | number | boolean> = {};
+    for (const def of filterDefs) {
+      const val = next[def.key];
+      if (def.type === 'number') {
+        if (val === '' || val === undefined) continue;
+        const num = typeof val === 'number' ? val : Number(val);
+        if (Number.isFinite(num)) cleaned[def.key] = num;
+      } else if (def.type === 'boolean') {
+        cleaned[def.key] = Boolean(val);
+      } else if (typeof val === 'string') {
+        if (val.trim() !== '' || def.required) cleaned[def.key] = val.trim();
+      }
+    }
+    onApplyFilters(cleaned);
+  };
+
+  const badgeLabel = badgeTextForCard(card, locale);
+  const provenanceLabel = formatProvenanceText(card, locale);
+  const citeLabel = selectedRows.length > 0
+    ? (isEn ? `Cite in chat (${selectedRows.length} rows)` : `引用到右侧追问（含 ${selectedRows.length} 行）`)
+    : cited
+      ? (isEn ? 'Cited in chat' : '已引用到右侧')
+      : (isEn ? 'Cite in chat' : '引用到右侧追问');
+
+  return (
+    <section
+      className="wb-report-focused"
+      data-report-focused-view={card.id}
+      aria-label={card.title}
+    >
+      {/* Breadcrumb & title header */}
+      <header className="wb-report-focused-head">
+        <div className="wb-report-focused-nav">
+          <button
+            type="button"
+            className="wb-toolbar-btn wb-report-focused-back"
+            data-report-focused-back=""
+            onClick={onBack}
+          >
+            {isEn ? '← Back to overview grid' : '← 返回总览网格'}
+          </button>
+          <span className="wb-report-stage-chip">{badgeLabel}</span>
+          {card.stale ? (
+            <button
+              type="button"
+              className="wb-report-stale-pill"
+              data-report-focused-stale=""
+              disabled={loading}
+              onClick={onRefresh}
+            >
+              {isEn ? 'Data changed · Refresh' : '数据已变更 · 刷新'}
+            </button>
+          ) : null}
+        </div>
+
+        <div className="wb-report-focused-title-bar">
+          <div className="wb-report-focused-title-group">
+            <h2 className="wb-report-focused-title">{card.title}</h2>
+            {card.subtitle || card.description ? (
+              <p className="wb-report-focused-desc">{card.subtitle || card.description}</p>
+            ) : null}
+          </div>
+          <div className="wb-report-focused-actions">
+            <button
+              type="button"
+              className={`wb-toolbar-btn${pinned ? ' is-pressed' : ''}`}
+              data-report-focused-pin=""
+              aria-pressed={pinned}
+              onClick={onTogglePin}
+            >
+              {pinned
+                ? (isEn ? 'Unpin' : '取消置顶')
+                : (isEn ? 'Pin to compare' : '置顶对比')}
+            </button>
+            <button
+              type="button"
+              className={`wb-toolbar-btn wb-toolbar-btn--accent${cited ? ' is-pressed' : ''}`}
+              data-report-focused-cite=""
+              onClick={onCite}
+            >
+              {citeLabel}
+            </button>
+            <button
+              type="button"
+              className={`wb-toolbar-btn${sentCanvasNodeId ? ' is-pressed' : ''}`}
+              data-report-focused-send-canvas=""
+              data-report-focused-sent-node={sentCanvasNodeId ?? undefined}
+              disabled={!canSendToCanvas}
+              onClick={() => {
+                if (sentCanvasNodeId && onOpenCanvasNode) {
+                  onOpenCanvasNode(sentCanvasNodeId);
+                  return;
+                }
+                onSendToCanvas();
+              }}
+            >
+              {sentCanvasNodeId
+                ? (isEn ? 'On Canvas · View' : '已在画布 · 查看')
+                : (isEn ? 'Send to Canvas' : '发送到画布')}
+            </button>
+            {queryable ? (
+              <button
+                type="button"
+                className="wb-toolbar-btn"
+                data-report-focused-refresh=""
+                disabled={loading}
+                onClick={onRefresh}
+              >
+                <Icon name="refresh" size={13} />
+                <span>{isEn ? 'Refresh' : '刷新'}</span>
+              </button>
+            ) : null}
+          </div>
+        </div>
+      </header>
+
+      {/* Declarative read-only filter bar */}
+      {filterDefs.length > 0 ? (
+        <form
+          className="wb-report-filter-bar"
+          data-report-filter-bar=""
+          onSubmit={(event) => {
+            event.preventDefault();
+            commitFilters(draftFilters);
+          }}
+        >
+          <div className="wb-report-filter-controls">
+            {filterDefs.map((def) => {
+              const currentValue = draftFilters[def.key];
+              if (def.type === 'select') {
+                return (
+                  <label key={def.key} className="wb-report-filter-field">
+                    <span className="wb-report-filter-label">{def.label}</span>
+                    <select
+                      className="wb-report-filter-input"
+                      data-report-filter={def.key}
+                      value={typeof currentValue === 'string' ? currentValue : ''}
+                      disabled={loading}
+                      onChange={(event) => {
+                        const next = { ...draftFilters, [def.key]: event.currentTarget.value };
+                        setDraftFilters(next);
+                        commitFilters(next);
+                      }}
+                    >
+                      {!def.required ? (
+                        <option value="">{isEn ? 'All' : '全部'}</option>
+                      ) : null}
+                      {(def.options ?? []).map((opt) => (
+                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                      ))}
+                    </select>
+                  </label>
+                );
+              }
+              if (def.type === 'boolean') {
+                return (
+                  <label key={def.key} className="wb-report-filter-field wb-report-filter-field--check">
+                    <input
+                      type="checkbox"
+                      data-report-filter={def.key}
+                      checked={Boolean(currentValue)}
+                      disabled={loading}
+                      onChange={(event) => {
+                        const next = { ...draftFilters, [def.key]: event.currentTarget.checked };
+                        setDraftFilters(next);
+                        commitFilters(next);
+                      }}
+                    />
+                    <span className="wb-report-filter-label">{def.label}</span>
+                  </label>
+                );
+              }
+              if (def.type === 'number') {
+                return (
+                  <label key={def.key} className="wb-report-filter-field">
+                    <span className="wb-report-filter-label">{def.label}</span>
+                    <input
+                      type="number"
+                      className="wb-report-filter-input wb-report-filter-input--num"
+                      data-report-filter={def.key}
+                      min={def.min}
+                      max={def.max}
+                      step={def.step}
+                      disabled={loading}
+                      value={currentValue === '' || currentValue === undefined ? '' : String(currentValue)}
+                      onChange={(event) => {
+                        const raw = event.currentTarget.value;
+                        setDraftFilters((prev) => ({ ...prev, [def.key]: raw === '' ? '' : Number(raw) }));
+                      }}
+                    />
+                  </label>
+                );
+              }
+              return (
+                <label key={def.key} className="wb-report-filter-field">
+                  <span className="wb-report-filter-label">{def.label}</span>
+                  <input
+                    type="text"
+                    className="wb-report-filter-input"
+                    data-report-filter={def.key}
+                    maxLength={def.maxLength}
+                    placeholder={def.placeholder ?? ''}
+                    disabled={loading}
+                    value={typeof currentValue === 'string' ? currentValue : ''}
+                    onChange={(event) => {
+                      const raw = event.currentTarget.value;
+                      setDraftFilters((prev) => ({ ...prev, [def.key]: raw }));
+                    }}
+                  />
+                </label>
+              );
+            })}
+            {filterDefs.some((f) => f.type === 'text' || f.type === 'number') ? (
+              <button
+                type="submit"
+                className="wb-toolbar-btn"
+                data-report-filter-apply=""
+                disabled={loading}
+              >
+                {isEn ? 'Apply' : '应用筛选'}
+              </button>
+            ) : null}
+          </div>
+          {updatedByAgent ? (
+            <span className="wb-report-filter-agent-badge" data-report-filter-agent-badge="">
+              {isEn ? 'Updated by right-pane Stage Action' : '由右侧会话舞台动作更新'}
+            </span>
+          ) : null}
+        </form>
+      ) : null}
+
+      {/* Main expanded report body */}
+      <div className="wb-report-focused-body">
+        {loading ? (
+          <div className="wb-report-loading-well" role="status" data-report-focused-loading="">
+            <div className="wb-report-linear-bar" aria-hidden="true" />
+            <div className="wb-report-skeleton-line" />
+            <div className="wb-report-skeleton-line is-short" />
+          </div>
+        ) : isDegraded ? (
+          <div className="wb-report-degraded-well" role="status" data-report-focused-degraded="">
+            <div className="wb-report-degraded-title">
+              <Icon name="alert" size={14} />
+              <span>{isEn ? 'Read-only report unavailable' : '只读报表当前不可用（已隔离降级）'}</span>
+            </div>
+            <p className="wb-report-degraded-reason">
+              {card.statusReason || error || (isEn ? 'Sidecar or local data source unavailable.' : '数据文件或扩展服务暂不可用。')}
+            </p>
+            {queryable ? (
+              <button type="button" className="wb-toolbar-btn" onClick={onRefresh}>
+                {isEn ? 'Retry query' : '重试只读查询'}
+              </button>
+            ) : null}
+          </div>
+        ) : isolated && card.isolatedPanelUrl ? (
+          <IsolatedDomainPanel
+            panelId={card.id}
+            title={card.title}
+            url={card.isolatedPanelUrl}
+            payload={{
+              reportId: card.id,
+              filters: activeFilters,
+              readOnly: true,
+              focused: true,
+            }}
+            stageAction={packAction}
+            compact={false}
+          />
+        ) : (
+          <>
+            {blocks.length > 0 ? (
+              <ReportStageBlocksSurface
+                cardId={card.id}
+                blocks={blocks}
+                focused
+                locale={locale}
+                selectedRows={selectedRows}
+                onToggleRow={onToggleRow}
+                packAction={packAction}
+              />
+            ) : null}
+
+            {hasCompanionTable && card.table ? (
+              <section className="wb-report-focused-table-section" data-report-focused-table="">
+                <div className="wb-report-focused-table-head">
+                  <h3 className="wb-report-block-title">
+                    {isEn ? 'Read-only data rows' : '明细数据表（点击行可勾选用于追问）'}
+                  </h3>
+                  <div className="wb-report-focused-table-selection">
+                    <span
+                      className="wb-report-selected-count"
+                      data-report-selected-rows-count={selectedRows.length}
+                    >
+                      {isEn
+                        ? `${selectedRows.length} rows selected for follow-up`
+                        : `已选 ${selectedRows.length} 行用于追问`}
+                    </span>
+                    {selectedRows.length > 0 ? (
+                      <button
+                        type="button"
+                        className="wb-report-foot-btn"
+                        data-report-clear-rows=""
+                        onClick={onClearRows}
+                      >
+                        {isEn ? 'Clear' : '清空选择'}
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+                <ReportStageDataTable
+                  table={card.table}
+                  selectable
+                  selectedRows={selectedRows}
+                  onToggleRow={onToggleRow}
+                  locale={locale}
+                />
+              </section>
+            ) : null}
+
+            {blocks.length === 0 && !hasCompanionTable ? (
+              <div className="wb-report-preset-idle">
+                <p className="wb-report-stage-card-desc">
+                  {card.description || (isEn ? 'Click Refresh to execute the read-only preset query.' : '点击上方「刷新」执行只读预设查询并加载结果。')}
+                </p>
+              </div>
+            ) : null}
+          </>
+        )}
+
+        {error && !isDegraded ? (
+          <p className="wb-report-inline-error" role="alert">{error}</p>
+        ) : null}
+      </div>
+
+      {/* Read-only provenance footer */}
+      <footer className="wb-report-provenance-footer" data-report-provenance-footer="">
+        <span>
+          {isEn
+            ? `Source: ${provenanceLabel} · Read-only verified · Isolated from evidence ledgers`
+            : `来源：${provenanceLabel} · 只读校验通过 · 与存证账本隔离`}
+        </span>
+        {card.fingerprint ? (
+          <code className="wb-report-provenance-fp">fp:{card.fingerprint.slice(0, 18)}</code>
+        ) : null}
+      </footer>
+    </section>
+  );
+}

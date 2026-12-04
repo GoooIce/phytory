@@ -14,14 +14,18 @@ import {
   getDomainLedgerRoutes,
   getDomainPredictionPolicy,
   getDomainPresets,
+  getDomainReportPresets,
   getDomainResearchExample,
   getDomainSlashSkills,
+  getDomainStageActions,
   hydrateDomainExtensionsFromHost,
   isScientificPreset,
   registerDomainExtension,
   resolveDomainLegacyEntityAlias,
   resolveLedgerTabRoute,
   useDomainExtensions,
+  useDomainReportPresets,
+  useDomainStageActions,
 } from './domain-extensions.ts';
 
 const originalFetch = globalThis.fetch;
@@ -202,4 +206,53 @@ test('resolveLedgerTabRoute prefers active ledger route, remembers last visible 
   assert.equal(resolveLedgerTabRoute('canvas', [{ id: 'hypotheses' }], 'literature'), 'hypotheses');
   // Empty visible routes returns empty string.
   assert.equal(resolveLedgerTabRoute('canvas', [], 'literature'), '');
+});
+
+test('getDomainReportPresets and getDomainStageActions expose validated descriptors and hydrate from host', async () => {
+  assert.equal(typeof useDomainReportPresets, 'function');
+  assert.equal(typeof useDomainStageActions, 'function');
+  assert.deepEqual(getDomainReportPresets(), []);
+  assert.deepEqual(getDomainStageActions(), []);
+
+  globalThis.fetch = (async () => Response.json({
+    extensions: [
+      {
+        id: 'lab-pack',
+        name: 'Lab Pack',
+        reportPresets: [
+          {
+            id: 'lab-qc',
+            title: '实验质控',
+            mode: 'sidecar',
+            endpoint: '/reports/qc',
+            filters: [{ key: 'batch', label: '批次', type: 'text' }],
+            readOnly: true,
+          },
+        ],
+        stageActions: [
+          {
+            name: 'lab-pack:select_batch',
+            description: '切换批次高亮',
+            readOnly: true,
+            parameters: {
+              type: 'object',
+              properties: { batch: { type: 'string', maxLength: 32 } },
+              required: ['batch'],
+              additionalProperties: false,
+            },
+          },
+        ],
+        descriptor: { id: 'lab-pack', name: 'Lab Pack' },
+      },
+    ],
+  })) as typeof fetch;
+
+  await hydrateDomainExtensionsFromHost();
+  const presets = getDomainReportPresets();
+  const actions = getDomainStageActions();
+  assert.equal(presets.length, 1);
+  assert.equal(presets[0].id, 'lab-qc');
+  assert.equal(presets[0].packId, 'lab-pack');
+  assert.equal(actions.length, 1);
+  assert.equal(actions[0].name, 'lab-pack:select_batch');
 });

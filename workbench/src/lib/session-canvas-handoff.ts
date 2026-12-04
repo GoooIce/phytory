@@ -1,0 +1,1025 @@
+/**
+ * Bidirectional explicit handoff between 3-pane Session Mode and 2D Canvas Mode (ADR-0016, Slice 4).
+ *
+ * Guarantees:
+ * - Session Mode linear turns NEVER auto-write to the canvas.
+ * - Sending a Workspace Report Stage card creates a schema-compliant, deduplicated static
+ *   Composed View Node (`组合视图节点`) rendered via headless `<CopilotSurface>` with read-only
+ *   provenance metadata and zero third-party framework branding.
+ * - Sending a Session Mode turn creates a deduplicated completed Thought Node (`思维节点`)
+ *   carrying `dshSessionId` / `importSessionId` / `importTurn` provenance without importing
+ *   unchosen turns.
+ * - Continuing a Canvas node in Session Mode aligns workspace + session ID while leaving
+ *   canvas `projectId`, `selectedId`, `selectedIds`, and `viewport` untouched.
+ */
+import {
+  readCanvasViewDeclaration,
+  type CanvasViewComponent,
+  type CanvasViewDeclaration,
+} from '../../../packages/workbench-protocols/src/canvas-view-control.mjs';
+import {
+  canonicalizeReportFilters,
+  type ReportStageBlock,
+  type ReportStageCard,
+  type ReportStageTable,
+} from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
+import {
+  canvasViewNodeId,
+  savedCanvasView,
+  type SavedCanvasView,
+  type SessionReportHandoffProvenance,
+} from './canvas-composed-view.ts';
+import { decodeGraph, type AnalysisChartCandidate, type WorkbenchNode } from './model.ts';
+import { resolveNodeSessionId } from './node-action-policy.ts';
+import { referenceCanvasSession } from './session-associations.ts';
+import { rememberImportedSessionTitleForProject } from './session-copies.ts';
+import { useSessionStageStore } from './session-stage-store.ts';
+import { evidenceForTurn, identityForTurn, type SessionTurn } from './session-turns.ts';
+import { placeCanvasNodes, useWorkbench } from '../store.ts';
+
+export type CanvasHandoffFailureReason =
+  | 'read-only'
+  | 'presentation'
+  | 'switching-project'
+  | 'no-project'
+  | 'invalid-report'
+  | 'invalid-turn';
+
+export interface CanvasHandoffResult {
+  ok: boolean;
+  reason?: CanvasHandoffFailureReason;
+  message?: string;
+  nodeId?: string;
+  deduplicated?: boolean;
+  restored?: boolean;
+  kind?: 'composed-view' | 'thought';
+}
+
+export interface SendReportToCanvasOptions {
+  sessionId?: string | null;
+  workspaceId?: string | null;
+  projectId?: string | null;
+  activeFilters?: Record<string, unknown>;
+}
+
+export interface SendTurnToCanvasOptions {
+  sessionTitle?: string | null;
+  workspaceId?: string | null;
+  projectId?: string | null;
+}
+
+export type ContinueInSessionFailureReason =
+  | 'read-only'
+  | 'presentation'
+  | 'switching-project'
+  | 'not-found'
+  | 'archived'
+  | 'no-session';
+
+export interface ContinueInSessionResult {
+  ok: boolean;
+  reason?: ContinueInSessionFailureReason;
+  message?: string;
+  nodeId?: string;
+  sessionId: string | null;
+  workspaceId: string | null;
+}
+
+const MAX_COMPOSED_COMPONENTS = 64;
+const MAX_COMPONENT_MARKDOWN = 16_000;
+const MAX_COMPONENT_TITLE = 256;
+const MAX_TABLE_PREVIEW_ROWS = 40;
+const MAX_MD_TABLE_ROWS = 20;
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function normalizeNonEmpty(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function sanitizeIdSegment(raw: string, fallback = 'item', maxLen = 64): string {
+  const cleaned = raw.trim().replace(/[^a-zA-Z0-9._:-]+/g, '-').replace(/^-+|-+$/g, '');
+  const base = cleaned || fallback;
+  return base.slice(0, maxLen);
+}
+
+function shortStableHash(input: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+function cleanActiveFilters(filters: unknown): Record<string, unknown> | undefined {
+  const rec = asRecord(filters);
+  if (!rec) return undefined;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(rec).sort()) {
+    const val = rec[key];
+    if (val === undefined || val === null || val === '') continue;
+    out[key] = val;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function formatCell(value: unknown): string {
+  if (value === null || value === undefined) return '—';
+  if (typeof value === 'string') return value.replace(/[\r\n]+/g, ' ').trim();
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '—';
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function escapeMdCell(value: string): string {
+  return value.replace(/\|/g, '\\|');
+}
+
+function normalizeTablePayload(raw: unknown): {
+  columns: string[];
+  rows: string[][];
+  totalRows: number;
+  truncated: boolean;
+  markdown: string;
+} | null {
+  const rec = asRecord(raw);
+  if (!rec || !Array.isArray(rec.columns) || !Array.isArray(rec.rows)) return null;
+  const columns = rec.columns.map((col) => formatCell(col)).filter(Boolean);
+  if (columns.length === 0) return null;
+
+  const rawRows = rec.rows as ReportStageTable['rows'];
+  const normalizedRows: string[][] = [];
+  for (const row of rawRows.slice(0, MAX_TABLE_PREVIEW_ROWS)) {
+    if (Array.isArray(row)) {
+      normalizedRows.push(columns.map((_, idx) => formatCell(row[idx])));
+    } else if (row && typeof row === 'object') {
+      const rowRec = row as Record<string, unknown>;
+      normalizedRows.push(columns.map((col) => formatCell(rowRec[col])));
+    }
+  }
+  const totalRows = typeof rec.totalRows === 'number' && Number.isFinite(rec.totalRows)
+    ? Math.max(normalizedRows.length, rec.totalRows)
+    : rawRows.length;
+  const truncated = rec.truncated === true || rawRows.length > normalizedRows.length;
+
+  const mdRows = normalizedRows.slice(0, MAX_MD_TABLE_ROWS);
+  const headerLine = `| ${columns.map(escapeMdCell).join(' | ')} |`;
+  const sepLine = `| ${columns.map(() => '---').join(' | ')} |`;
+  const bodyLines = mdRows.map((row) => `| ${row.map(escapeMdCell).join(' | ')} |`);
+  const footer = totalRows > mdRows.length
+    ? `\n\n_已截取前 ${mdRows.length} 行（共 ${totalRows} 行）_`
+    : '';
+  const markdown = `${[headerLine, sepLine, ...bodyLines].join('\n')}${footer}`.slice(0, MAX_COMPONENT_MARKDOWN);
+
+  return {
+    columns,
+    rows: normalizedRows,
+    totalRows,
+    truncated,
+    markdown,
+  };
+}
+
+function summarizeChartPayload(payload: unknown, fallbackTitle: string): string {
+  const rec = asRecord(payload);
+  if (!rec) return fallbackTitle;
+  const flintSpec = asRecord(rec.flint_spec);
+  const chartSpec = asRecord(flintSpec?.chart_spec);
+  const dataObj = asRecord(flintSpec?.data);
+  const chartType = normalizeNonEmpty(chartSpec?.chartType) ?? 'chart';
+  const title = normalizeNonEmpty(rec.title) ?? fallbackTitle;
+  const subtitle = normalizeNonEmpty(rec.subtitle);
+  const points = Array.isArray(dataObj?.values) ? dataObj.values.length : 0;
+  const parts = [`**${title}**（${chartType}，${points} 条数据点）`];
+  if (subtitle) parts.push(subtitle);
+  return parts.join('\n\n').slice(0, MAX_COMPONENT_MARKDOWN);
+}
+
+function resolveBlocksForHandoff(card: ReportStageCard): ReportStageBlock[] {
+  const existing = Array.isArray(card.blocks) ? [...card.blocks] : [];
+  const hasChartBlock = existing.some((b) => b.kind === 'chart');
+  const hasTableBlock = existing.some((b) => b.kind === 'table');
+
+  if (card.chart && !hasChartBlock) {
+    existing.unshift({
+      id: 'chart-primary',
+      kind: 'chart',
+      title: card.title,
+      payload: card.chart,
+    });
+  }
+  if (card.table && !hasTableBlock) {
+    existing.push({
+      id: 'table-primary',
+      kind: 'table',
+      title: card.title,
+      payload: card.table as unknown as Record<string, unknown>,
+    });
+  }
+  return existing;
+}
+
+function uniqueComponentId(rawId: string, used: Set<string>, fallbackPrefix: string): string {
+  const base = sanitizeIdSegment(rawId, fallbackPrefix, 120);
+  if (!used.has(base)) {
+    used.add(base);
+    return base;
+  }
+  let suffix = 2;
+  while (used.has(`${base}-${suffix}`)) suffix += 1;
+  const candidate = `${base}-${suffix}`;
+  used.add(candidate);
+  return candidate;
+}
+
+function buildProvenanceMarkdown(
+  card: ReportStageCard,
+  provenance: SessionReportHandoffProvenance,
+): string {
+  const lines: string[] = [
+    `- 报表来源：${card.badge || card.source}（\`${card.id}\`）`,
+  ];
+  if (provenance.workspaceId) lines.push(`- 所属工作区：\`${provenance.workspaceId}\``);
+  if (provenance.packId) lines.push(`- 领域包：\`${provenance.packId}\``);
+  if (provenance.presetPath) lines.push(`- 预设配置：\`${provenance.presetPath}\``);
+  if (provenance.sourcePath) lines.push(`- 数据文件：\`${provenance.sourcePath}\``);
+  if (provenance.endpoint) lines.push(`- 只读端点：\`${provenance.endpoint}\``);
+  if (provenance.sessionId) lines.push(`- 来源会话：\`${provenance.sessionId}\``);
+  if (provenance.activeFilters && Object.keys(provenance.activeFilters).length > 0) {
+    const filterSummary = Object.entries(provenance.activeFilters)
+      .slice(0, 8)
+      .map(([k, v]) => `${k}=${formatCell(v)}`)
+      .join(' · ');
+    lines.push(`- 筛选条件：${filterSummary}`);
+  }
+  if (provenance.fingerprint) {
+    lines.push(`- 数据指纹：\`${provenance.fingerprint.slice(0, 32)}\``);
+  }
+  lines.push('- 投影边界：只读组合视图投影，不替代原始数据源或科研存证账本。');
+  return lines.join('\n').slice(0, MAX_COMPONENT_MARKDOWN);
+}
+
+/** Build a deterministic deduplication key for a Workspace Report Stage card handoff. */
+export function buildReportHandoffDedupeKey(
+  card: Pick<ReportStageCard, 'id' | 'fingerprint' | 'activeFilters'>,
+  options?: { workspaceId?: string | null; activeFilters?: Record<string, unknown> },
+): string {
+  const ws = normalizeNonEmpty(options?.workspaceId) ?? '';
+  const reportId = card.id.trim();
+  const fp = normalizeNonEmpty(card.fingerprint) ?? '';
+  const filters = cleanActiveFilters(options?.activeFilters ?? card.activeFilters);
+  const filtersKey = filters ? canonicalizeReportFilters(filters) : '';
+  return JSON.stringify([ws, reportId, fp, filtersKey]);
+}
+
+/** Find an active (non-archived, non-hidden) Composed View Node already created from this report card. */
+export function findExistingReportHandoffNode(
+  nodes: readonly WorkbenchNode[],
+  card: Pick<ReportStageCard, 'id' | 'fingerprint' | 'activeFilters'>,
+  options?: { workspaceId?: string | null; activeFilters?: Record<string, unknown> },
+): WorkbenchNode | undefined {
+  const dedupeKey = buildReportHandoffDedupeKey(card, options);
+  const reportId = card.id.trim();
+  const fp = normalizeNonEmpty(card.fingerprint);
+  const targetWs = normalizeNonEmpty(options?.workspaceId);
+
+  return nodes.find((node) => {
+    if (node.data.archived || node.data.canvasResearchView === undefined) return false;
+    const view = savedCanvasView(node.data.canvasResearchView);
+    if (!view || view.hidden === true) return false;
+    const prov = view.handoffProvenance;
+    if (!prov || prov.kind !== 'workspace-report-stage') return false;
+    if (prov.dedupeKey === dedupeKey) return true;
+    // Fallback match when both have no fingerprint/filters and match workspace + reportId
+    if (
+      !fp
+      && !prov.fingerprint
+      && !cleanActiveFilters(options?.activeFilters ?? card.activeFilters)
+      && !cleanActiveFilters(prov.activeFilters)
+      && prov.reportId === reportId
+      && (prov.workspaceId ?? undefined) === targetWs
+    ) {
+      return true;
+    }
+    return false;
+  });
+}
+
+/** Find an existing Thought Node on the canvas matching a given `dsh` session turn. */
+export function findExistingTurnHandoffNode(
+  nodes: readonly WorkbenchNode[],
+  sessionId: string | null | undefined,
+  turn: Pick<SessionTurn, 'index' | 'turn' | 'requestId' | 'userMessageId' | 'startSeq'>,
+  options?: { includeRemoved?: boolean },
+): WorkbenchNode | undefined {
+  const sid = normalizeNonEmpty(sessionId);
+  if (!sid) return undefined;
+  const identity = identityForTurn(turn, sid);
+  const expectedTurnNumber = turn.turn ?? turn.index;
+
+  return nodes.find((node) => {
+    if (node.data.archived || node.data.canvasResearchView !== undefined) return false;
+    if (!options?.includeRemoved && node.data.sessionCopyRemoved === true) return false;
+
+    if (identity) {
+      const existingIdentity = node.data.canvasAnswer ?? node.data.importIdentity;
+      if (existingIdentity?.sourceId === identity.sourceId) return true;
+    }
+
+    if (node.data.importSessionId === sid) {
+      if (node.data.importTurn !== undefined && node.data.importTurn === expectedTurnNumber) return true;
+      if (node.data.importTurnIndex !== undefined && node.data.importTurnIndex === turn.index) return true;
+    }
+
+    if (
+      node.data.dshSessionId === sid
+      && turn.startSeq !== undefined
+      && node.data.dshTurnSeq === turn.startSeq
+    ) {
+      return true;
+    }
+
+    return false;
+  });
+}
+
+/** Resolve the underlying `dsh` session ID of any canvas node for Canvas → Session Mode continuation. */
+export function resolveNodeSessionIdForHandoff(node: WorkbenchNode): string | null {
+  return resolveNodeSessionId(node.data) ?? null;
+}
+
+/** Build a validated static `SavedCanvasView` payload and node metadata from a `ReportStageCard`. */
+export function buildComposedViewFromReportCard(
+  card: ReportStageCard,
+  options: {
+    projectId: string;
+    existingNodes: readonly WorkbenchNode[];
+    workspaceId?: string | null;
+    sessionId?: string | null;
+    activeFilters?: Record<string, unknown>;
+  },
+): {
+  nodeId: string;
+  view: SavedCanvasView;
+  summary: string;
+  analysisCharts: AnalysisChartCandidate[];
+  sourceSessionId?: string;
+} | null {
+  const title = normalizeNonEmpty(card.title);
+  const reportId = normalizeNonEmpty(card.id);
+  const projectId = normalizeNonEmpty(options.projectId);
+  if (!title || !reportId || !projectId) return null;
+
+  const workspaceId = normalizeNonEmpty(options.workspaceId);
+  const cardProv = asRecord(card.provenance) ?? {};
+  const sourceSessionId = normalizeNonEmpty(cardProv.sessionId) ?? normalizeNonEmpty(options.sessionId);
+  const activeFilters = cleanActiveFilters(options.activeFilters ?? card.activeFilters);
+  const fingerprint = normalizeNonEmpty(card.fingerprint);
+  const dedupeKey = buildReportHandoffDedupeKey(card, { workspaceId, activeFilters });
+  const nowIso = new Date().toISOString();
+
+  const handoffProvenance: SessionReportHandoffProvenance = {
+    kind: 'workspace-report-stage',
+    reportId,
+    reportKind: card.kind,
+    reportSource: card.source,
+    ...(workspaceId ? { workspaceId } : {}),
+    ...(normalizeNonEmpty(card.packId) ? { packId: normalizeNonEmpty(card.packId) } : {}),
+    ...(sourceSessionId ? { sessionId: sourceSessionId } : {}),
+    ...(fingerprint ? { fingerprint } : {}),
+    dedupeKey,
+    ...(activeFilters ? { activeFilters } : {}),
+    ...(normalizeNonEmpty(cardProv.sourcePath) ? { sourcePath: normalizeNonEmpty(cardProv.sourcePath) } : {}),
+    ...(normalizeNonEmpty(cardProv.presetPath) ? { presetPath: normalizeNonEmpty(cardProv.presetPath) } : {}),
+    ...(normalizeNonEmpty(cardProv.endpoint) ? { endpoint: normalizeNonEmpty(cardProv.endpoint) } : {}),
+    sentAt: nowIso,
+  };
+
+  const rawBlocks = resolveBlocksForHandoff(card);
+  const usedIds = new Set<string>();
+  const components: CanvasViewComponent[] = [];
+  const analysisCharts: AnalysisChartCandidate[] = [];
+
+  for (const block of rawBlocks) {
+    if (components.length >= MAX_COMPOSED_COMPONENTS - 1) break;
+    const compId = uniqueComponentId(block.id || block.kind, usedIds, block.kind);
+    const blockTitle = normalizeNonEmpty(block.title)?.slice(0, MAX_COMPONENT_TITLE);
+    const blockMarkdown = typeof block.markdown === 'string' && block.markdown.trim().length > 0
+      ? block.markdown.slice(0, MAX_COMPONENT_MARKDOWN)
+      : undefined;
+
+    if (block.kind === 'table') {
+      const tableNorm = normalizeTablePayload(block.payload);
+      components.push({
+        id: compId,
+        kind: 'table',
+        source: { type: 'inline' },
+        ...(blockTitle ? { title: blockTitle } : {}),
+        ...(tableNorm
+          ? {
+              payload: {
+                columns: tableNorm.columns,
+                rows: tableNorm.rows,
+                totalRows: tableNorm.totalRows,
+                truncated: tableNorm.truncated,
+              },
+              markdown: blockMarkdown ?? tableNorm.markdown,
+            }
+          : blockMarkdown
+            ? { markdown: blockMarkdown }
+            : { markdown: '暂无可展示的表格数据。' }),
+      });
+      continue;
+    }
+
+    if (block.kind === 'chart') {
+      const payloadRec = asRecord(block.payload);
+      if (payloadRec?.schema_version === 'analysis-chart/1') {
+        analysisCharts.push(payloadRec);
+      }
+      components.push({
+        id: compId,
+        kind: 'chart',
+        source: { type: 'inline' },
+        ...(blockTitle ? { title: blockTitle } : {}),
+        ...(payloadRec ? { payload: payloadRec } : {}),
+        markdown: blockMarkdown ?? summarizeChartPayload(payloadRec, blockTitle ?? title),
+      });
+      continue;
+    }
+
+    if (block.kind === 'checklist') {
+      const payloadRec = asRecord(block.payload);
+      const rawItems = Array.isArray(payloadRec?.items) ? payloadRec.items : [];
+      const items = rawItems
+        .map((item) => asRecord(item))
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item.label === 'string' && item.label.trim()))
+        .map((item) => ({
+          label: String(item.label).trim(),
+          checked: item.checked === true,
+        }));
+      const synthesizedMd = items.length > 0
+        ? items.map((item) => `- [${item.checked ? 'x' : ' '}] ${item.label}`).join('\n').slice(0, MAX_COMPONENT_MARKDOWN)
+        : undefined;
+      components.push({
+        id: compId,
+        kind: 'checklist',
+        source: { type: 'inline' },
+        ...(blockTitle ? { title: blockTitle } : {}),
+        ...(items.length > 0 ? { payload: { items } } : {}),
+        ...(blockMarkdown || synthesizedMd ? { markdown: blockMarkdown ?? synthesizedMd } : {}),
+      });
+      continue;
+    }
+
+    if (block.kind === 'delivery_brief') {
+      const payloadRec = asRecord(block.payload);
+      const artifacts = Array.isArray(payloadRec?.artifacts)
+        ? payloadRec.artifacts
+            .map((art) => asRecord(art))
+            .filter((art): art is Record<string, unknown> => art !== null)
+        : [];
+      const synthesizedMd = !blockMarkdown && artifacts.length > 0
+        ? artifacts
+            .slice(0, 12)
+            .map((art, idx) => `- ${formatCell(art.title || art.relativePath || `产物 ${idx + 1}`)}${art.relativePath ? `（\`${formatCell(art.relativePath)}\`）` : ''}`)
+            .join('\n')
+            .slice(0, MAX_COMPONENT_MARKDOWN)
+        : undefined;
+      components.push({
+        id: compId,
+        kind: 'delivery_brief',
+        source: { type: 'inline' },
+        ...(blockTitle ? { title: blockTitle } : {}),
+        ...(payloadRec ? { payload: payloadRec } : {}),
+        ...(blockMarkdown || synthesizedMd ? { markdown: blockMarkdown ?? synthesizedMd } : {}),
+      });
+      continue;
+    }
+
+    if (block.kind === 'source') {
+      const srcRec = asRecord(block.source) ?? asRecord(block.payload);
+      const synthesizedMd = !blockMarkdown && srcRec
+        ? Object.entries(srcRec)
+            .slice(0, 8)
+            .map(([k, v]) => `- ${k}: ${formatCell(v)}`)
+            .join('\n')
+            .slice(0, MAX_COMPONENT_MARKDOWN)
+        : undefined;
+      components.push({
+        id: compId,
+        kind: 'source',
+        source: { type: 'inline' },
+        ...(blockTitle ? { title: blockTitle } : {}),
+        ...(srcRec ? { payload: srcRec } : {}),
+        ...(blockMarkdown || synthesizedMd ? { markdown: blockMarkdown ?? synthesizedMd } : {}),
+      });
+      continue;
+    }
+
+    if (block.kind === 'extension') {
+      const extType = normalizeNonEmpty(block.extensionType);
+      if (extType && /^\S+$/u.test(extType) && extType.length <= MAX_COMPONENT_TITLE) {
+        components.push({
+          id: compId,
+          kind: 'extension',
+          extension_type: extType,
+          source: { type: 'inline' },
+          ...(blockTitle ? { title: blockTitle } : {}),
+          ...(blockMarkdown ? { markdown: blockMarkdown } : {}),
+          ...(block.payload !== undefined && (asRecord(block.payload) !== null || Array.isArray(block.payload))
+            ? { payload: block.payload }
+            : {}),
+        });
+      } else {
+        components.push({
+          id: compId,
+          kind: 'summary',
+          source: { type: 'inline' },
+          ...(blockTitle ? { title: blockTitle } : {}),
+          markdown: blockMarkdown ?? '扩展区块已安全转为只读摘要。',
+        });
+      }
+      continue;
+    }
+
+    // Default: `summary`
+    components.push({
+      id: compId,
+      kind: 'summary',
+      source: { type: 'inline' },
+      ...(blockTitle ? { title: blockTitle } : {}),
+      markdown: blockMarkdown ?? (card.description || card.subtitle || title).slice(0, MAX_COMPONENT_MARKDOWN),
+    });
+  }
+
+  if (components.length === 0) {
+    const fallbackBody = [
+      normalizeNonEmpty(card.subtitle),
+      normalizeNonEmpty(card.description),
+      normalizeNonEmpty(card.isolatedPanelUrl)
+        ? `只读隔离微面板预设（可在会话模式中交互查看完整面板）。`
+        : undefined,
+    ]
+      .filter(Boolean)
+      .join('\n\n') || title;
+    components.push({
+      id: uniqueComponentId('summary-primary', usedIds, 'summary'),
+      kind: 'summary',
+      source: { type: 'inline' },
+      title: '报表摘要',
+      markdown: fallbackBody.slice(0, MAX_COMPONENT_MARKDOWN),
+    });
+  }
+
+  // Always append read-only provenance pointer back to preset or dsh session
+  components.push({
+    id: uniqueComponentId('report-provenance', usedIds, 'source'),
+    kind: 'source',
+    source: { type: 'inline' },
+    title: '只读来源与溯源',
+    markdown: buildProvenanceMarkdown(card, handoffProvenance),
+  });
+
+  const ownerNodeId = workspaceId
+    ? `session-stage:${sanitizeIdSegment(workspaceId, 'ws', 48)}`
+    : 'session-stage:unbound';
+  const baseViewId = `report-${sanitizeIdSegment(reportId, 'report', 80)}-${shortStableHash(dedupeKey)}`;
+  const existingIds = new Set(options.existingNodes.map((n) => n.id));
+  let viewId = baseViewId;
+  let suffix = 2;
+  while (existingIds.has(canvasViewNodeId(ownerNodeId, viewId))) {
+    viewId = `${baseViewId}-${suffix}`;
+    suffix += 1;
+  }
+  const nodeId = canvasViewNodeId(ownerNodeId, viewId);
+
+  const declaration: CanvasViewDeclaration = {
+    view_id: viewId,
+    layout: 'column',
+    components,
+  };
+  const validatedDeclaration = readCanvasViewDeclaration(declaration);
+  if (!validatedDeclaration) return null;
+
+  const receiptSessionId = sourceSessionId ?? 'session-report-stage';
+  const viewCandidate: SavedCanvasView = {
+    version: 1,
+    mode: 'static',
+    projectId,
+    ownerNodeId,
+    viewId,
+    declarations: [
+      {
+        nodeId: ownerNodeId,
+        attemptId: `handoff-${shortStableHash(`${dedupeKey}:${nowIso}`)}`,
+        sessionId: receiptSessionId,
+        requestId: ownerNodeId,
+        userMessageId: `report:${sanitizeIdSegment(reportId, 'r', 80)}`,
+        turn: 1,
+        turnSeq: 1,
+        callId: `handoff-call-${shortStableHash(nodeId)}`,
+        callSeq: 1,
+        resultSeq: 2,
+        declaration: validatedDeclaration,
+      },
+    ],
+    ...(sourceSessionId ? { sourceSessionId } : {}),
+    handoffProvenance,
+  };
+
+  const validatedView = savedCanvasView(viewCandidate);
+  if (!validatedView) return null;
+
+  const summary = normalizeNonEmpty(card.subtitle)
+    ?? normalizeNonEmpty(card.description)
+    ?? `${card.badge || '工作区报表'} · ${title}`;
+
+  return {
+    nodeId,
+    view: validatedView,
+    summary: summary.slice(0, 180),
+    analysisCharts,
+    ...(sourceSessionId ? { sourceSessionId } : {}),
+  };
+}
+
+/**
+ * Explicitly send a Workspace Report Stage card from Session Mode to the active canvas
+ * as a deduplicated, schema-compliant static **组合视图节点（Composed View Node）**.
+ */
+export function sendReportCardToCanvas(
+  card: ReportStageCard,
+  options: SendReportToCanvasOptions = {},
+): CanvasHandoffResult {
+  const state = useWorkbench.getState();
+  if (state.readOnly) {
+    return { ok: false, reason: 'read-only', message: '当前画布为只读模式，无法发送到画布。' };
+  }
+  if (state.presentation) {
+    return { ok: false, reason: 'presentation', message: '当前处于演示模式，无法发送到画布。' };
+  }
+  if (state.switchingProject) {
+    return { ok: false, reason: 'switching-project', message: '正在切换画布，请稍后再试。' };
+  }
+  const projectId = normalizeNonEmpty(options.projectId) ?? normalizeNonEmpty(state.projectId);
+  if (state.source !== 'project' || !projectId || (options.projectId && state.projectId !== projectId)) {
+    return { ok: false, reason: 'no-project', message: '当前没有可写入的目标画布，请先打开或新建本地画布。' };
+  }
+  if (!card || !normalizeNonEmpty(card.id) || !normalizeNonEmpty(card.title)) {
+    return { ok: false, reason: 'invalid-report', message: '报表卡片缺少必要信息，无法发送到画布。' };
+  }
+
+  const hasExplicitWorkspace = Object.prototype.hasOwnProperty.call(options, 'workspaceId');
+  const workspaceId = hasExplicitWorkspace
+    ? normalizeNonEmpty(options.workspaceId)
+    : (normalizeNonEmpty(state.sessionModeWorkspaceId) ?? normalizeNonEmpty(state.phytoryWorkspaceId));
+  const hasExplicitSession = Object.prototype.hasOwnProperty.call(options, 'sessionId');
+  const effectiveSessionId = hasExplicitSession ? options.sessionId : state.sessionModeSessionId;
+  const activeFilters = cleanActiveFilters(options.activeFilters ?? card.activeFilters);
+
+  const existing = findExistingReportHandoffNode(state.nodes, card, {
+    workspaceId,
+    activeFilters,
+  });
+  if (existing) {
+    return {
+      ok: true,
+      deduplicated: true,
+      nodeId: existing.id,
+      kind: 'composed-view',
+    };
+  }
+
+  const built = buildComposedViewFromReportCard(card, {
+    projectId,
+    existingNodes: state.nodes,
+    workspaceId,
+    sessionId: effectiveSessionId,
+    activeFilters,
+  });
+  if (!built) {
+    return { ok: false, reason: 'invalid-report', message: '报表载荷未通过组合视图契约校验，已阻止落地。' };
+  }
+
+  const nowIso = new Date().toISOString();
+  const decoded = decodeGraph({
+    nodes: [
+      {
+        id: built.nodeId,
+        position: { x: 0, y: 0 },
+        data: {
+          stepKind: 'thought',
+          question: card.title.trim(),
+          response: '',
+          summary: built.summary,
+          topic: card.badge || '工作区报表',
+          isBranch: true,
+          createdAt: nowIso,
+          modifiedAt: nowIso,
+          canvasResearchView: built.view,
+          ...(built.sourceSessionId ? { dshSessionId: built.sourceSessionId } : {}),
+          ...(built.analysisCharts.length > 0 ? { analysisCharts: built.analysisCharts } : {}),
+        },
+      },
+    ],
+    edges: [],
+  });
+  const created = decoded?.nodes[0];
+  if (!created) {
+    return { ok: false, reason: 'invalid-report', message: '组合视图节点构建失败。' };
+  }
+
+  const placedNodes = placeCanvasNodes([...state.nodes, created], state.edges, [created.id]);
+  state.record();
+  useWorkbench.setState({
+    nodes: placedNodes,
+    revision: state.revision + 1,
+    dirty: true,
+    menu: null,
+  });
+
+  if (built.sourceSessionId && state.projectName) {
+    try {
+      if (typeof globalThis.localStorage !== 'undefined') {
+        referenceCanvasSession(projectId, state.projectName, built.sourceSessionId);
+      }
+    } catch {
+      /* optional navigation reference */
+    }
+  }
+
+  return {
+    ok: true,
+    deduplicated: false,
+    nodeId: created.id,
+    kind: 'composed-view',
+  };
+}
+
+/**
+ * Explicitly send a single chosen Session Mode turn to the active canvas as a completed,
+ * deduplicated **思维节点（Thought Node）** carrying `dsh` session/turn provenance.
+ * Never pulls in other unchosen turns from the same session.
+ */
+export function sendSessionTurnToCanvas(
+  turn: SessionTurn,
+  sessionId: string | null | undefined,
+  options: SendTurnToCanvasOptions = {},
+): CanvasHandoffResult {
+  const state = useWorkbench.getState();
+  if (state.readOnly) {
+    return { ok: false, reason: 'read-only', message: '当前画布为只读模式，无法发送到画布。' };
+  }
+  if (state.presentation) {
+    return { ok: false, reason: 'presentation', message: '当前处于演示模式，无法发送到画布。' };
+  }
+  if (state.switchingProject) {
+    return { ok: false, reason: 'switching-project', message: '正在切换画布，请稍后再试。' };
+  }
+  const projectId = normalizeNonEmpty(options.projectId) ?? normalizeNonEmpty(state.projectId);
+  if (state.source !== 'project' || !projectId || (options.projectId && state.projectId !== projectId)) {
+    return { ok: false, reason: 'no-project', message: '当前没有可写入的目标画布，请先打开或新建本地画布。' };
+  }
+
+  const resolvedSessionId = normalizeNonEmpty(sessionId) ?? normalizeNonEmpty(state.sessionModeSessionId);
+  const question = typeof turn?.question === 'string' ? turn.question.trim() : '';
+  const response = typeof turn?.response === 'string' ? turn.response.trim() : '';
+  if (!resolvedSessionId || (!question && !response)) {
+    return { ok: false, reason: 'invalid-turn', message: '当前对话回合缺少会话标识或正文内容，无法发送到画布。' };
+  }
+
+  const activeExisting = findExistingTurnHandoffNode(state.nodes, resolvedSessionId, turn, {
+    includeRemoved: false,
+  });
+  if (activeExisting) {
+    return {
+      ok: true,
+      deduplicated: true,
+      nodeId: activeExisting.id,
+      kind: 'thought',
+    };
+  }
+
+  const removedExisting = findExistingTurnHandoffNode(state.nodes, resolvedSessionId, turn, {
+    includeRemoved: true,
+  });
+  if (removedExisting && removedExisting.data.sessionCopyRemoved === true) {
+    state.record();
+    useWorkbench.setState({
+      nodes: state.nodes.map((node) => (
+        node.id === removedExisting.id
+          ? {
+              ...node,
+              data: {
+                ...node.data,
+                sessionCopyRemoved: false,
+                dshSessionId: node.data.dshSessionId ?? resolvedSessionId,
+              },
+            }
+          : node
+      )),
+      revision: state.revision + 1,
+      dirty: true,
+      menu: null,
+    });
+    return {
+      ok: true,
+      deduplicated: false,
+      restored: true,
+      nodeId: removedExisting.id,
+      kind: 'thought',
+    };
+  }
+
+  const startedEmpty = state.nodes.filter((node) => !node.data.archived && node.data.sessionCopyRemoved !== true).length === 0;
+  const identity = identityForTurn(turn, resolvedSessionId);
+  const { record, validation } = evidenceForTurn(turn, resolvedSessionId);
+  const importTurnNumber = turn.turn ?? turn.index;
+  const existingIds = new Set(state.nodes.map((n) => n.id));
+  const baseId = identity?.sourceId
+    ?? `session-turn-${sanitizeIdSegment(resolvedSessionId, 'sess', 24)}-${importTurnNumber}`;
+  let nodeId = baseId;
+  let suffix = 2;
+  while (existingIds.has(nodeId)) {
+    nodeId = `${baseId}-${suffix}`;
+    suffix += 1;
+  }
+
+  const nowIso = turn.at ?? new Date().toISOString();
+  const summaryText = record?.summary
+    ?? (response || question).replace(/\s+/g, ' ').trim().slice(0, 140);
+
+  const decoded = decodeGraph({
+    nodes: [
+      {
+        id: nodeId,
+        position: { x: 0, y: 0 },
+        data: {
+          stepKind: 'thought',
+          question: question || `会话回合 #${importTurnNumber + 1}`,
+          response,
+          summary: summaryText,
+          tokenCount: Math.max(1, Math.ceil((question.length + response.length) / 4)),
+          isBranch: true,
+          importSource: true,
+          importSessionId: resolvedSessionId,
+          importTurn: importTurnNumber,
+          importTurnIndex: turn.index,
+          ...(identity ? { importIdentity: identity } : {}),
+          dshSessionId: resolvedSessionId,
+          dshTurnState: 'completed',
+          ...(turn.startSeq !== undefined ? { dshTurnSeq: turn.startSeq } : {}),
+          ...(record ? { evidence: record } : {}),
+          ...(validation ? { validation } : {}),
+          createdAt: nowIso,
+          modifiedAt: nowIso,
+        },
+      },
+    ],
+    edges: [],
+  });
+  const created = decoded?.nodes[0];
+  if (!created) {
+    return { ok: false, reason: 'invalid-turn', message: '思维节点构建失败。' };
+  }
+
+  const placedNodes = placeCanvasNodes([...state.nodes, created], state.edges, [created.id]);
+  if (startedEmpty && options.sessionTitle) {
+    rememberImportedSessionTitleForProject(projectId, options.sessionTitle);
+  }
+  state.record();
+  useWorkbench.setState({
+    nodes: placedNodes,
+    revision: state.revision + 1,
+    dirty: true,
+    menu: null,
+  });
+
+  if (state.projectName) {
+    try {
+      if (typeof globalThis.localStorage !== 'undefined') {
+        referenceCanvasSession(projectId, state.projectName, resolvedSessionId);
+      }
+    } catch {
+      /* optional navigation reference */
+    }
+  }
+
+  return {
+    ok: true,
+    deduplicated: false,
+    nodeId: created.id,
+    kind: 'thought',
+  };
+}
+
+/**
+ * Explicitly switch from a Canvas Thought Node (or Composed View Node with a source session)
+ * into 3-pane Session Mode aligned to the canvas's bound workspace & node's `dsh` session,
+ * preserving canvas `projectId`, `selectedId`, `selectedIds`, and `viewport` untouched.
+ */
+export function continueNodeInSessionMode(nodeOrId: string | WorkbenchNode): ContinueInSessionResult {
+  const state = useWorkbench.getState();
+  const targetWorkspaceId = state.phytoryWorkspaceId ?? null;
+
+  if (state.readOnly) {
+    return {
+      ok: false,
+      reason: 'read-only',
+      message: '只读画布无法进入会话模式继续对话。',
+      sessionId: null,
+      workspaceId: targetWorkspaceId,
+    };
+  }
+  if (state.presentation) {
+    return {
+      ok: false,
+      reason: 'presentation',
+      message: '演示模式下无法切换到会话模式。',
+      sessionId: null,
+      workspaceId: targetWorkspaceId,
+    };
+  }
+  if (state.switchingProject) {
+    return {
+      ok: false,
+      reason: 'switching-project',
+      message: '正在切换画布，请稍后再试。',
+      sessionId: null,
+      workspaceId: targetWorkspaceId,
+    };
+  }
+
+  const node = typeof nodeOrId === 'string'
+    ? state.nodes.find((candidate) => candidate.id === nodeOrId)
+    : nodeOrId;
+  if (!node) {
+    return {
+      ok: false,
+      reason: 'not-found',
+      message: '未找到目标画布节点。',
+      sessionId: null,
+      workspaceId: targetWorkspaceId,
+    };
+  }
+  if (node.data.archived) {
+    return {
+      ok: false,
+      reason: 'archived',
+      message: '已归档节点不可直接继续会话，请先取消归档。',
+      nodeId: node.id,
+      sessionId: null,
+      workspaceId: targetWorkspaceId,
+    };
+  }
+
+  const resolvedSessionId = resolveNodeSessionIdForHandoff(node);
+  const isComposedView = node.data.canvasResearchView !== undefined;
+  if (isComposedView && !resolvedSessionId) {
+    return {
+      ok: false,
+      reason: 'no-session',
+      message: '该组合视图节点未关联来源会话。',
+      nodeId: node.id,
+      sessionId: null,
+      workspaceId: targetWorkspaceId,
+    };
+  }
+
+  state.enterSessionMode({
+    ...(resolvedSessionId ? { sessionId: resolvedSessionId } : {}),
+    workspaceId: targetWorkspaceId,
+  });
+
+  if (isComposedView) {
+    const view = savedCanvasView(node.data.canvasResearchView);
+    const reportId = view?.handoffProvenance?.reportId;
+    if (reportId) {
+      const stage = useSessionStageStore.getState();
+      const slice = stage.getWorkspaceSlice(targetWorkspaceId);
+      if (slice.cards.some((card) => card.id === reportId)) {
+        stage.focusReport(targetWorkspaceId, reportId);
+      }
+    }
+  }
+
+  const after = useWorkbench.getState();
+  return {
+    ok: true,
+    nodeId: node.id,
+    sessionId: after.sessionModeSessionId,
+    workspaceId: after.sessionModeWorkspaceId,
+  };
+}

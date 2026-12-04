@@ -17,6 +17,8 @@ import { readSessionAssociationViews, referenceCanvasSession,
   subscribeSessionAssociations as subscribeIdentityAssociations, type SessionAssociationView } from './session-associations.ts';
 import { subscribeCanvasExecutionReceipts } from './canvas-execution-store.ts';
 import { repairCanvasSessionAssociation } from './canvas-execution.ts';
+import { resolveCanvasWorkspaceBinding } from './canvas-workspace-selection.ts';
+import type { WorkbenchRoute } from './ui-slice.ts';
 
 /** The host sidebar reads only this projection; it never touches the graph. */
 export interface SidebarProject {
@@ -26,6 +28,7 @@ export interface SidebarProject {
   updatedAt: number;
   titleSource?: TitleSource;
   titleLocked: boolean;
+  workspaceId?: string | null;
 }
 
 export interface SidebarProjectsSnapshot {
@@ -36,10 +39,32 @@ export interface SidebarProjectsSnapshot {
   source: 'project' | 'corpus' | 'share';
   readOnly: boolean;
   switchingProject: boolean;
+  route?: WorkbenchRoute;
+  activeSessionId?: string | null;
   projects: SidebarProject[];
 }
 
-function projectRow(project: ProjectMeta): SidebarProject {
+export interface WorkbenchModeSnapshot {
+  route: WorkbenchRoute;
+  sessionId: string | null;
+  workspaceId: string | null;
+  workspaceFilter: string;
+}
+
+function projectRow(
+  project: ProjectMeta,
+  activeContext?: { projectId: string | null; phytoryWorkspaceId: string | null },
+): SidebarProject {
+  const binding = resolveCanvasWorkspaceBinding(project.id, [], []);
+  let workspaceId: string | null = binding.explicitlyUnbound ? null : (binding.workspaceId ?? null);
+  if (
+    !binding.explicitlyUnbound
+    && activeContext?.projectId === project.id
+    && typeof activeContext.phytoryWorkspaceId === 'string'
+    && activeContext.phytoryWorkspaceId.trim() !== ''
+  ) {
+    workspaceId = activeContext.phytoryWorkspaceId.trim();
+  }
   return {
     id: project.id,
     name: project.name ?? DEFAULT_CANVAS_TITLE,
@@ -47,6 +72,7 @@ function projectRow(project: ProjectMeta): SidebarProject {
     updatedAt: project.updatedAt,
     ...(project.titleSource !== undefined ? { titleSource: project.titleSource } : {}),
     titleLocked: project.titleLocked === true,
+    workspaceId,
   };
 }
 
@@ -55,6 +81,7 @@ function projectRow(project: ProjectMeta): SidebarProject {
 export async function readSidebarProjects(): Promise<SidebarProjectsSnapshot> {
   const state = useWorkbench.getState();
   if (state.ready) {
+    const activeContext = { projectId: state.projectId, phytoryWorkspaceId: state.phytoryWorkspaceId };
     return {
       activeId: state.projectId,
       activeName: state.projectName,
@@ -63,7 +90,9 @@ export async function readSidebarProjects(): Promise<SidebarProjectsSnapshot> {
       source: state.source ?? 'corpus',
       readOnly: state.readOnly || state.projectRecovery !== null,
       switchingProject: state.switchingProject,
-      projects: state.projects.map(projectRow),
+      route: state.route,
+      activeSessionId: state.sessionModeSessionId ?? state.reading.session?.id ?? null,
+      projects: state.projects.map((project) => projectRow(project, activeContext)),
     };
   }
   const catalog = await readProjectCatalog();
@@ -76,7 +105,9 @@ export async function readSidebarProjects(): Promise<SidebarProjectsSnapshot> {
     source: catalog.activeId === null ? 'corpus' : 'project',
     readOnly: true,
     switchingProject: false,
-    projects: catalog.projects.map(projectRow),
+    route: state.route,
+    activeSessionId: state.sessionModeSessionId ?? state.reading.session?.id ?? null,
+    projects: catalog.projects.map((project) => projectRow(project)),
   };
 }
 
@@ -96,7 +127,65 @@ export async function switchSidebarProject(projectId: string): Promise<boolean> 
 
 /** An explicit canvas entry changes only the view, never the graph or camera. */
 export function openSidebarCanvas(): void {
-  useWorkbench.getState().setRoute('canvas');
+  useWorkbench.getState().enterCanvasMode();
+}
+
+/** Enter Session Mode inside native-workbench without leaving the panel. */
+export function openSidebarSessionMode(
+  sessionId?: string | null,
+  options?: { workspaceId?: string | null; createNew?: boolean },
+): void {
+  const state = useWorkbench.getState();
+  const hasWorkspace = options !== undefined && Object.prototype.hasOwnProperty.call(options, 'workspaceId');
+  const resolvedWorkspace = hasWorkspace ? (options?.workspaceId ?? null) : undefined;
+  const resolvedSession = options?.createNew ? null : sessionId;
+  state.enterSessionMode({
+    ...(resolvedSession !== undefined ? { sessionId: resolvedSession } : {}),
+    ...(hasWorkspace ? { workspaceId: resolvedWorkspace } : {}),
+    ...(hasWorkspace && !resolvedWorkspace ? { explicitUnbound: true } : {}),
+  });
+}
+
+/** Convenience entry point to start a fresh session directly in Session Mode. */
+export function createSessionInMode(workspaceId?: string | null): void {
+  openSidebarSessionMode(null, {
+    ...(workspaceId !== undefined ? { workspaceId } : {}),
+    createNew: true,
+  });
+}
+
+/** Synchronize the shared sidebar workspace filter and live Session Mode workspace. */
+export function setSidebarWorkspaceFilter(workspaceId: string): void {
+  const normalized = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+  const state = useWorkbench.getState();
+  state.setSidebarWorkspaceFilter(normalized);
+  if (state.route === 'session') {
+    state.setSessionModeWorkspace(normalized || null);
+  }
+}
+
+export function readWorkbenchMode(): WorkbenchModeSnapshot {
+  const state = useWorkbench.getState();
+  return {
+    route: state.route,
+    sessionId: state.sessionModeSessionId ?? state.reading.session?.id ?? null,
+    workspaceId: state.sessionModeWorkspaceId,
+    workspaceFilter: state.sidebarWorkspaceFilter,
+  };
+}
+
+export function subscribeWorkbenchMode(listener: () => void): () => void {
+  return useWorkbench.subscribe((state, previous) => {
+    if (
+      state.route !== previous.route
+      || state.sessionModeSessionId !== previous.sessionModeSessionId
+      || state.sessionModeWorkspaceId !== previous.sessionModeWorkspaceId
+      || state.sidebarWorkspaceFilter !== previous.sidebarWorkspaceFilter
+      || state.reading.session?.id !== previous.reading.session?.id
+    ) {
+      listener();
+    }
+  });
 }
 
 // Write verbs. The workbench panel may be unmounted while the sidebar is up,
@@ -156,7 +245,7 @@ export async function deleteSidebarCanvas(projectId: string): Promise<boolean> {
 }
 
 export function subscribeSidebarProjects(listener: () => void): () => void {
-  return useWorkbench.subscribe((state, previous) => {
+  const unsubStore = useWorkbench.subscribe((state, previous) => {
     if (
       state.ready !== previous.ready
       || state.source !== previous.source
@@ -167,8 +256,23 @@ export function subscribeSidebarProjects(listener: () => void): () => void {
       || state.projectTitleLocked !== previous.projectTitleLocked
       || state.readOnly !== previous.readOnly
       || state.switchingProject !== previous.switchingProject
+      || state.phytoryWorkspaceId !== previous.phytoryWorkspaceId
+      || state.route !== previous.route
+      || state.sessionModeSessionId !== previous.sessionModeSessionId
     ) listener();
   });
+  const onWorkspaceChanged = () => listener();
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('wb-workspace-bound', onWorkspaceChanged);
+    window.addEventListener('wb-default-workspace-changed', onWorkspaceChanged);
+  }
+  return () => {
+    unsubStore();
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('wb-workspace-bound', onWorkspaceChanged);
+      window.removeEventListener('wb-default-workspace-changed', onWorkspaceChanged);
+    }
+  };
 }
 
 export type SidebarSessionAssociation = SessionAssociationView & {
@@ -217,6 +321,11 @@ export const sidebarBridge = {
   snapshot: readSidebarProjects,
   switchProject: switchSidebarProject,
   openCanvas: openSidebarCanvas,
+  openSessionMode: openSidebarSessionMode,
+  createSessionInMode,
+  setWorkspaceFilter: setSidebarWorkspaceFilter,
+  readWorkbenchMode,
+  subscribeWorkbenchMode,
   subscribe: subscribeSidebarProjects,
   createProject: createSidebarCanvas,
   renameProject: renameSidebarCanvas,

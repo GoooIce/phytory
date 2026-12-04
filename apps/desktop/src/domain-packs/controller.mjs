@@ -12,6 +12,10 @@ import {
 } from '../../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import { validateWorkflowHooks } from '../../../../packages/workbench-protocols/src/workflow-hooks-contract.mjs';
 import {
+  validateDomainReportPreset,
+  validateDomainStageActionDef,
+} from '../../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
+import {
   BASE_RESERVED_SYMBOLS,
   detectSymbolCollisions,
   PACK_ID_RE,
@@ -101,6 +105,26 @@ function buildOverlayExtensionEntry(packId, manifest, versionDir) {
     : null;
   const workflowHooks = workflowHooksRes?.ok ? workflowHooksRes.hooks : undefined;
 
+  const reportPresets = [];
+  if (Array.isArray(ext.reportPresets)) {
+    for (const rawPreset of ext.reportPresets) {
+      const check = validateDomainReportPreset(rawPreset, {
+        packId,
+        hasSidecar: Boolean(manifest.sidecar),
+        requireDeclaredSidecar: false,
+      });
+      if (check.ok) reportPresets.push(check.preset);
+    }
+  }
+
+  const stageActions = [];
+  if (Array.isArray(ext.stageActions)) {
+    for (const rawAction of ext.stageActions) {
+      const check = validateDomainStageActionDef(rawAction, { packId });
+      if (check.ok) stageActions.push(check.actionDef);
+    }
+  }
+
   return {
     id: packId,
     name: manifest.name || packId,
@@ -112,6 +136,8 @@ function buildOverlayExtensionEntry(packId, manifest, versionDir) {
       : {}),
     ledgerRoutes,
     presets,
+    ...(reportPresets.length > 0 ? { reportPresets } : {}),
+    ...(stageActions.length > 0 ? { stageActions } : {}),
     ...(workflowHooks ? { workflowHooks } : {}),
     protocolPresets: ext.protocolPresets && typeof ext.protocolPresets === 'object'
       ? { ...ext.protocolPresets }
@@ -122,6 +148,8 @@ function buildOverlayExtensionEntry(packId, manifest, versionDir) {
       ledgerRoutes: ledgerRoutes.filter((r) => typeof r === 'object'),
       presets: presetDescriptors,
       slashSkills,
+      ...(reportPresets.length > 0 ? { reportPresets } : {}),
+      ...(stageActions.length > 0 ? { stageActions } : {}),
       ...(workflowHooks ? { workflowHooks } : {}),
     },
   };

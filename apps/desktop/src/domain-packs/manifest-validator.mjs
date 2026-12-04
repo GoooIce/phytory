@@ -5,6 +5,11 @@
 import { createHash } from 'node:crypto';
 import { BASE_PHYTORY_SLASH_COMMANDS } from '../../../../packages/workbench-protocols/src/phytory-skills-catalog.mjs';
 import { validateWorkflowHooks } from '../../../../packages/workbench-protocols/src/workflow-hooks-contract.mjs';
+import {
+  BASE_STAGE_ACTIONS,
+  validateDomainReportPreset,
+  validateDomainStageActionDef,
+} from '../../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { isValidSemverRange, parseSemver } from './semver-contract.mjs';
 import { validateArchiveEntryPath } from './zip-archive.mjs';
 
@@ -19,10 +24,13 @@ export const BASE_RESERVED_SYMBOLS = Object.freeze({
     'emit_publication_figure',
     'emit_paper_review',
     'emit_phytory_route',
+    'emit_stage_action',
   ]),
   presets: Object.freeze(['standard']),
   slashCommands: BASE_PHYTORY_SLASH_COMMANDS,
   navSlots: Object.freeze(['canvas', 'sessions', 'aux', 'settings']),
+  reportPresets: Object.freeze([]),
+  stageActions: BASE_STAGE_ACTIONS,
 });
 
 export class ManifestValidationError extends Error {
@@ -208,6 +216,73 @@ export function validateManifestObject(manifest, entryMap = null) {
         'workbenchExtensions.extensionModule',
       );
     }
+    if (
+      manifest.workbenchExtensions.reportPresets !== undefined
+      && manifest.workbenchExtensions.reportPresets !== null
+    ) {
+      if (!Array.isArray(manifest.workbenchExtensions.reportPresets)) {
+        throw new ManifestValidationError(
+          'ERR_MANIFEST_INVALID',
+          'workbenchExtensions.reportPresets must be an array',
+        );
+      }
+      const seenReportIds = new Set();
+      const declaredPanelIds = new Set(
+        Array.isArray(manifest.isolatedPanels)
+          ? manifest.isolatedPanels
+              .map((p) => (typeof p?.id === 'string' ? p.id.trim() : ''))
+              .filter(Boolean)
+          : [],
+      );
+      for (const preset of manifest.workbenchExtensions.reportPresets) {
+        const check = validateDomainReportPreset(preset, {
+          packId: manifest.packId,
+          hasSidecar: Boolean(manifest.sidecar),
+          requireDeclaredSidecar: true,
+        });
+        if (!check.ok) {
+          throw new ManifestValidationError('ERR_MANIFEST_INVALID', check.error);
+        }
+        if (seenReportIds.has(check.preset.id)) {
+          throw new ManifestValidationError(
+            'ERR_MANIFEST_INVALID',
+            `Duplicate workbenchExtensions.reportPresets id "${check.preset.id}"`,
+          );
+        }
+        seenReportIds.add(check.preset.id);
+        if (check.preset.panelId && declaredPanelIds.size > 0 && !declaredPanelIds.has(check.preset.panelId)) {
+          throw new ManifestValidationError(
+            'ERR_MANIFEST_INVALID',
+            `reportPreset "${check.preset.id}" references undeclared isolatedPanel "${check.preset.panelId}"`,
+          );
+        }
+      }
+    }
+    if (
+      manifest.workbenchExtensions.stageActions !== undefined
+      && manifest.workbenchExtensions.stageActions !== null
+    ) {
+      if (!Array.isArray(manifest.workbenchExtensions.stageActions)) {
+        throw new ManifestValidationError(
+          'ERR_MANIFEST_INVALID',
+          'workbenchExtensions.stageActions must be an array',
+        );
+      }
+      const seenActionNames = new Set();
+      for (const actionDef of manifest.workbenchExtensions.stageActions) {
+        const check = validateDomainStageActionDef(actionDef, { packId: manifest.packId });
+        if (!check.ok) {
+          throw new ManifestValidationError('ERR_MANIFEST_INVALID', check.error);
+        }
+        if (seenActionNames.has(check.actionDef.name)) {
+          throw new ManifestValidationError(
+            'ERR_MANIFEST_INVALID',
+            `Duplicate workbenchExtensions.stageActions name "${check.actionDef.name}"`,
+          );
+        }
+        seenActionNames.add(check.actionDef.name);
+      }
+    }
   }
 
   if (manifest.examples !== undefined && manifest.examples !== null) {
@@ -338,6 +413,8 @@ export function extractDeclaredSymbols(manifest) {
   const presets = new Set();
   const slashCommands = new Set();
   const navSlots = new Set();
+  const reportPresets = new Set();
+  const stageActions = new Set();
 
   if (Array.isArray(manifest?.dshPlugin?.tools)) {
     for (const t of manifest.dshPlugin.tools) {
@@ -387,6 +464,22 @@ export function extractDeclaredSymbols(manifest) {
         if (id) navSlots.add(id);
       }
     }
+    if (Array.isArray(ext.reportPresets)) {
+      for (const preset of ext.reportPresets) {
+        const id = typeof preset === 'string' ? preset.trim() : typeof preset?.id === 'string' ? preset.id.trim() : '';
+        if (id) reportPresets.add(id);
+      }
+    }
+    if (Array.isArray(ext.stageActions)) {
+      for (const actionDef of ext.stageActions) {
+        const name = typeof actionDef === 'string'
+          ? actionDef.trim()
+          : typeof actionDef?.name === 'string'
+            ? actionDef.name.trim()
+            : '';
+        if (name) stageActions.add(name);
+      }
+    }
   }
 
   if (Array.isArray(manifest?.skills)) {
@@ -418,6 +511,8 @@ export function extractDeclaredSymbols(manifest) {
     presets: [...presets],
     slashCommands: [...slashCommands],
     navSlots: [...navSlots],
+    reportPresets: [...reportPresets],
+    stageActions: [...stageActions],
   };
 }
 
@@ -434,6 +529,8 @@ export function detectSymbolCollisions({
     ['presets', 'preset'],
     ['slashCommands', 'slash_command'],
     ['navSlots', 'nav_slot'],
+    ['reportPresets', 'report_preset'],
+    ['stageActions', 'stage_action'],
   ];
 
   for (const [field, kind] of categories) {
@@ -474,6 +571,8 @@ export function summarizePackCapabilities(manifest, sha256Map = {}) {
     presets: symbols.presets,
     slashCommands: symbols.slashCommands,
     navSlots: symbols.navSlots,
+    reportPresets: symbols.reportPresets,
+    stageActions: symbols.stageActions,
     dataRequirements: Array.isArray(manifest.dataRequirements)
       ? manifest.dataRequirements.map((r) => ({ id: r.id, required: r.required !== false }))
       : [],

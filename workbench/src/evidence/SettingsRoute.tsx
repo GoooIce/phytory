@@ -1862,7 +1862,7 @@ ${rows}
 
   const queue = (text: string) => {
     queueChatPrompt(text);
-    setRoute('sessions');
+    setRoute('session');
   };
 
   return (
@@ -2225,7 +2225,7 @@ ${rows}
             <button type="button" className="wb-toolbar-btn" onClick={() => queue('请基于当前画布选中节点分叉出三个互补的研究方向，并说明每个方向需要的证据与风险。')} data-operation-fanout="">
               <Icon name="layout" />分叉到 chat
             </button>
-            <button type="button" className="wb-toolbar-btn" onClick={() => setRoute('sessions')} data-operation-import="">
+            <button type="button" className="wb-toolbar-btn" onClick={() => setRoute('session')} data-operation-import="">
               <Icon name="file" />导入会话
             </button>
           </div>

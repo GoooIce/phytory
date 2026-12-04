@@ -28,6 +28,7 @@ import { evidenceAnatomy } from '../lib/evidence/anatomy.ts';
 import type { EvidenceRecord } from '../lib/evidence/types.ts';
 import { useCurrentRelationReading } from '../evidence/CurrentRelationReading.tsx';
 import { EvidenceSpecimen } from '../evidence/EvidenceSpecimen.tsx';
+import { AnalysisChartList } from '../figures/AnalysisChartSurface.tsx';
 import { ForestPlot } from '../figures/ForestPlot.tsx';
 import { CanvasResearchSurface, CriterionExcerptAction } from './CanvasResearchSurface.tsx';
 import { CanvasViewComparison } from './CanvasViewComparison.tsx';
@@ -228,13 +229,34 @@ function PresetReading({ slot, ownerKey }: { slot: Slot; ownerKey: string }) {
     preset={preset === 'InvestigationPreview' ? undefined : preset} actions={component.actions} />;
 }
 
+function formatTableCell(value: unknown): string {
+  if (value === null || value === undefined) return '—';
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '—';
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
 function GenericTableBlock({ markdown, payload }: { markdown?: string; payload?: unknown }) {
   const tableData = payload && typeof payload === 'object' && !Array.isArray(payload)
     ? payload as { columns?: unknown; rows?: unknown }
     : null;
   const columns = Array.isArray(tableData?.columns) ? tableData.columns.map(String) : [];
   const rows = Array.isArray(tableData?.rows)
-    ? tableData.rows.filter(Array.isArray).map((row) => row.map(String))
+    ? tableData.rows.flatMap((row): string[][] => {
+        if (Array.isArray(row)) {
+          return [columns.map((_, idx) => formatTableCell(row[idx]))];
+        }
+        if (row && typeof row === 'object') {
+          const rec = row as Record<string, unknown>;
+          return [columns.map((col) => formatTableCell(rec[col]))];
+        }
+        return [];
+      })
     : [];
   if (columns.length > 0) {
     return (
@@ -254,6 +276,67 @@ function GenericTableBlock({ markdown, payload }: { markdown?: string; payload?:
   }
   if (markdown) return <SafeMarkdownView text={markdown} />;
   return <p role="status">暂无可展示的表格内容。</p>;
+}
+
+function GenericChartBlock({
+  ownerKey,
+  title,
+  markdown,
+  payload,
+}: {
+  ownerKey: string;
+  title?: string;
+  markdown?: string;
+  payload?: unknown;
+}) {
+  const [clientMounted, setClientMounted] = useState(false);
+  useEffect(() => {
+    setClientMounted(true);
+  }, []);
+
+  const rec = payload && typeof payload === 'object' && !Array.isArray(payload)
+    ? payload as Record<string, unknown>
+    : null;
+  if (rec?.schema_version === 'analysis-chart/1') {
+    const flintSpec = rec.flint_spec && typeof rec.flint_spec === 'object' && !Array.isArray(rec.flint_spec)
+      ? rec.flint_spec as Record<string, unknown>
+      : null;
+    const chartSpec = flintSpec?.chart_spec && typeof flintSpec.chart_spec === 'object' && !Array.isArray(flintSpec.chart_spec)
+      ? flintSpec.chart_spec as Record<string, unknown>
+      : null;
+    const dataObj = flintSpec?.data && typeof flintSpec.data === 'object' && !Array.isArray(flintSpec.data)
+      ? flintSpec.data as Record<string, unknown>
+      : null;
+    const chartType = typeof chartSpec?.chartType === 'string' ? chartSpec.chartType : 'chart';
+    const pointCount = Array.isArray(dataObj?.values) ? dataObj.values.length : 0;
+    const chartTitle = typeof rec.title === 'string' && rec.title.trim()
+      ? rec.title.trim()
+      : (title || '分析图表');
+
+    return (
+      <div data-composed-chart="" data-composed-chart-type={chartType}>
+        {clientMounted ? (
+          <AnalysisChartList
+            ownerId={`composed:${ownerKey}`}
+            charts={[rec]}
+            variant="compact"
+          />
+        ) : (
+          <div className="wb-report-chart-preview" data-composed-chart-preview="">
+            <div className="wb-report-chart-preview-head">
+              <span className="wb-report-chart-preview-kind">{chartType}</span>
+              <span className="wb-report-chart-preview-title">{chartTitle}</span>
+            </div>
+            <div className="wb-report-chart-preview-meta">
+              {pointCount} 条数据点 · 只读渲染
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+  if (markdown) return <SafeMarkdownView text={markdown} />;
+  return <p role="status">图表摘要已就绪，打开详情抽屉查看完整数据。</p>;
 }
 
 function GenericChecklistBlock({ markdown, payload }: { markdown?: string; payload?: unknown }) {
@@ -325,6 +408,18 @@ function MaterialReading({ slot }: { slot: Slot }) {
       if (material.record) {
         const figure = canvasViewFigure(material.record);
         if ('plot' in figure && figure.plot) return <ForestPlot rows={figure.plot.rows} title={figure.plot.title} />;
+      }
+      const chartPayload = component.payload ?? material.payload;
+      if (chartPayload && typeof chartPayload === 'object' && !Array.isArray(chartPayload)
+        && (chartPayload as { schema_version?: unknown }).schema_version === 'analysis-chart/1') {
+        return (
+          <GenericChartBlock
+            ownerKey={key}
+            title={component.title ?? material.title}
+            markdown={component.markdown ?? material.markdown}
+            payload={chartPayload}
+          />
+        );
       }
       if (component.markdown || material.markdown) {
         return <SafeMarkdownView text={component.markdown || material.markdown || ''} />;

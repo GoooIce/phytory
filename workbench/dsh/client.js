@@ -268,10 +268,13 @@ window.__ModuleLoader__.load({
           workspaces: '工作区',
           search: '搜索画布或会话',
           navigation: '研究导航', expand: '展开侧边栏', collapse: '收起侧边栏',
-          home: '返回画布工作台', tools: '工具与管理', manage: '工作区管理', defaultBadge: '默认',
+          home: '返回画布工作台', tools: '工具与管理', manage: '工作区管理', manageShort: '管理', defaultBadge: '默认',
+          allWorkspaces: '全部工作区', workspaceFilter: '按工作区筛选', quickAddWorkspace: '+ 新建',
+          unboundBadge: '未绑定', canvasLinkedBadge: '关联画布',
           objects: '研究对象', canvasTab: '画布', sessionTab: '会话记录',
           canvasSearch: '查找画布', sessionSearch: '搜索会话标题或内容',
-          newCanvas: '新建画布', noCanvasMatch: '没有匹配的画布', saved: '已保存',
+          newCanvas: '新建画布', newSession: '新会话', noCanvasMatch: '没有匹配的画布', saved: '已保存',
+          openInHostSession: '在宿主原会话中打开',
           canvases: '画布',
           corpus: '示例图集',
           sessions: '会话',
@@ -369,10 +372,13 @@ window.__ModuleLoader__.load({
           workspaces: 'Workspaces',
           search: 'Search canvases or sessions',
           navigation: 'Research navigation', expand: 'Expand sidebar', collapse: 'Collapse sidebar',
-          home: 'Back to canvas workbench', tools: 'Tools and management', manage: 'Workspace management', defaultBadge: 'Default',
+          home: 'Back to canvas workbench', tools: 'Tools and management', manage: 'Workspace management', manageShort: 'Manage', defaultBadge: 'Default',
+          allWorkspaces: 'All workspaces', workspaceFilter: 'Filter by workspace', quickAddWorkspace: '+ New',
+          unboundBadge: 'Unbound', canvasLinkedBadge: 'Canvas linked',
           objects: 'Research objects', canvasTab: 'Canvas', sessionTab: 'Session records',
           canvasSearch: 'Find a canvas', sessionSearch: 'Search session titles or content',
-          newCanvas: 'New canvas', noCanvasMatch: 'No matching canvas', saved: 'Saved',
+          newCanvas: 'New canvas', newSession: 'New session', noCanvasMatch: 'No matching canvas', saved: 'Saved',
+          openInHostSession: 'Open in host chat',
           canvases: 'Canvases',
           corpus: 'Sample corpus',
           sessions: 'Sessions',
@@ -1181,6 +1187,29 @@ window.__ModuleLoader__.load({
         }
         return null
       }
+      const isWorkbenchPanelActive = () => {
+        try {
+          const panelInfo = ctx.layout?.panelInfo
+          const snap = typeof panelInfo?.getSnapshot === 'function' ? panelInfo.getSnapshot() : panelInfo
+          return snap?.activePanelId === WORKBENCH_PANEL_ID
+        } catch { return false }
+      }
+      const openWorkspacePreservingPanel = async (workspaceId) => {
+        if (typeof workspaceId !== 'string' || !workspaceId.trim()) return
+        const fn = ctx.uiWorkspace?.openWorkspace
+        if (typeof fn !== 'function') return
+        const keepWorkbench = isWorkbenchPanelActive()
+        const promise = Promise.resolve(fn.call(ctx.uiWorkspace, workspaceId.trim()))
+        if (keepWorkbench) {
+          // Abort ui-workspace's asynchronous "reveal" (which calls selectPanel(null))
+          // without cancelling underlying workspace session creation.
+          try { ctx.layout.selectPanel(WORKBENCH_PANEL_ID) } catch { /* host has no panel mode */ }
+        }
+        await promise
+        if (keepWorkbench && !isWorkbenchPanelActive()) {
+          try { ctx.layout.selectPanel(WORKBENCH_PANEL_ID) } catch { /* host has no panel mode */ }
+        }
+      }
       const researchMaterials = {
         listWorkspaces: () => {
           const snapshot = ctx.workspaces?.list?.getSnapshot?.()
@@ -1225,9 +1254,7 @@ window.__ModuleLoader__.load({
           const snap = ctx.workspaces?.list?.getSnapshot?.()
           const existing = (snap?.items ?? []).find(item => typeof item?.path === 'string' && item.path === rawPath)
           if (existing?.workspaceId) {
-            if (typeof ctx.uiWorkspace?.openWorkspace === 'function') {
-              await Promise.resolve(ctx.uiWorkspace.openWorkspace(existing.workspaceId)).catch(() => {})
-            }
+            await openWorkspacePreservingPanel(existing.workspaceId).catch(() => {})
             return { workspaceId: existing.workspaceId, path: existing.path, title: existing.title, existed: true }
           }
           if (typeof ctx.workspaces?.create !== 'function') throw new Error('当前宿主不支持创建工作区')
@@ -1239,16 +1266,11 @@ window.__ModuleLoader__.load({
           if (rawTitle && typeof ctx.workspaces?.rename === 'function' && created?.title !== rawTitle) {
             await Promise.resolve(ctx.workspaces.rename(workspaceId, rawTitle)).catch(() => {})
           }
-          if (typeof ctx.uiWorkspace?.openWorkspace === 'function') {
-            await Promise.resolve(ctx.uiWorkspace.openWorkspace(workspaceId)).catch(() => {})
-          }
+          await openWorkspacePreservingPanel(workspaceId).catch(() => {})
           return { workspaceId, path: rawPath, title: rawTitle || created?.title, existed: false }
         },
         openWorkspace: async (workspaceId) => {
-          if (typeof workspaceId !== 'string' || !workspaceId.trim()) return
-          if (typeof ctx.uiWorkspace?.openWorkspace === 'function') {
-            await Promise.resolve(ctx.uiWorkspace.openWorkspace(workspaceId.trim()))
-          }
+          await openWorkspacePreservingPanel(workspaceId)
         },
         listFileReferences: async (workspaceId, query = '') => {
           if (!remoteFileRefsSvc || typeof remoteFileRefsSvc.list !== 'function') {
@@ -1357,55 +1379,60 @@ window.__ModuleLoader__.load({
 .dsh-td-sidebar.is-collapsed .dsh-td-sidebar-brand-btn{flex:none;justify-content:center;width:36px;height:36px;padding:4px;margin-left:0}
 .dsh-td-sidebar.is-collapsed .dsh-td-sidebar-foot{margin-top:auto;width:100%;border:0}
 .dsh-td-sidebar.is-collapsed .dsh-td-sidebar-icon{margin:4px auto}
-.dsh-td-ws{position:relative;display:flex;flex-direction:column;gap:10px;height:100%;min-height:0;color:var(--td-ink,inherit);font-size:13px;line-height:1.5}
+.dsh-td-ws{position:relative;display:flex;flex-direction:column;gap:8px;height:100%;min-height:0;color:var(--td-ink,inherit);font-size:13px;line-height:1.5}
+.dsh-td-ws-switcher{flex:none;display:flex;flex-direction:column;gap:6px}
+.dsh-td-ws-switcher-bar{display:flex;align-items:center;gap:4px;min-width:0}
+.dsh-td-ws-select-wrap{position:relative;flex:1;min-width:0;display:flex;align-items:center;gap:6px;min-height:34px;padding:0 8px;border:1px solid var(--td-line);border-radius:7px;background:var(--td-card);color:var(--td-ink);transition:background-color 140ms cubic-bezier(0.2,0,0,1),border-color 140ms cubic-bezier(0.2,0,0,1)}
+.dsh-td-ws-select-wrap:hover{background:var(--td-hover);border-color:var(--td-border-strong)}
+.dsh-td-ws-select-wrap>svg{flex:none;color:var(--td-muted)}
+.dsh-td-ws-switcher[data-has-default="true"] .dsh-td-ws-select-wrap>svg{color:var(--td-accent)}
+.dsh-td-ws-select{flex:1;min-width:0;height:32px;padding:0;border:0;background:transparent;color:var(--td-ink);font:inherit;font-size:12.5px;font-weight:600;cursor:pointer;text-overflow:ellipsis}
+.dsh-td-ws-select:focus-visible{outline:2px solid var(--td-accent);outline-offset:2px}
+.dsh-td-ws-switcher-actions{display:flex;align-items:center;gap:4px;flex:none}
+.dsh-td-ws-action-btn{display:inline-flex;align-items:center;justify-content:center;gap:3px;height:34px;padding:0 7px;border:1px solid var(--td-line);border-radius:7px;background:var(--td-card);color:var(--td-muted);font-size:11.5px;font-weight:500;white-space:nowrap;transition:background-color 140ms cubic-bezier(0.2,0,0,1),border-color 140ms cubic-bezier(0.2,0,0,1)}
+.dsh-td-ws-action-btn:hover,.dsh-td-ws-action-btn[aria-expanded="true"]{background:var(--td-selection);border-color:var(--td-badge-border);color:var(--td-badge-ink)}
 .dsh-td-ws-manage{flex:none;max-height:36vh;overflow-y:auto;scrollbar-width:thin;border:1px solid var(--td-line);border-radius:8px;background:var(--td-card)}
-.dsh-td-ws-manage>summary{position:sticky;top:0;z-index:1;gap:8px;min-height:36px;padding:6px 8px;border-radius:7px;background:var(--td-card);color:var(--td-ink);transition:background-color 140ms cubic-bezier(0.2,0,0,1)}
-.dsh-td-ws-manage>summary:hover{background:var(--td-hover)}
-.dsh-td-ws-manage>summary>svg{color:var(--td-muted)}
-.dsh-td-ws-manage[data-has-default="true"]>summary>svg{color:var(--td-accent)}
-.dsh-td-ws-manage[open]>summary{border-bottom-left-radius:0;border-bottom-right-radius:0;border-bottom:1px solid var(--td-line)}
-.dsh-td-ws-manage-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;font-weight:500}
-.dsh-td-ws-manage[data-has-default="false"] .dsh-td-ws-manage-label{color:var(--td-muted)}
-.dsh-td-ws-manage>summary .dsh-td-chevron{margin-left:0;color:var(--td-muted)}
 .dsh-td-ws-manage-body{display:flex;flex-direction:column;gap:2px;padding:6px}
 .dsh-td-ws-head{display:flex;align-items:center;justify-content:space-between;padding:0 4px}
 .dsh-td-ws-title{font-size:12px;font-weight:600}
-.dsh-td-ws-tabs{display:flex;gap:18px;padding:0 6px;border-bottom:1px solid var(--td-line)}
-.dsh-td-ws-tab{display:flex;align-items:center;gap:6px;min-height:36px;padding:0 0 8px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--td-muted);font:inherit;cursor:pointer}
-.dsh-td-ws-tab[aria-selected=true]{color:var(--td-ink);border-bottom-color:var(--td-accent);font-weight:600}
-.dsh-td-ws-search-wrap{position:relative;display:flex;align-items:center;color:var(--td-muted)}
+.dsh-td-ws-search-wrap{position:relative;display:flex;align-items:center;color:var(--td-muted);flex:none}
 .dsh-td-ws-search-wrap>svg{position:absolute;left:10px;pointer-events:none}
-.dsh-td-ws-search{width:100%;height:34px;padding:0 10px 0 34px;border:1px solid var(--td-line);border-radius:6px;background:var(--td-card);color:var(--td-ink);font:inherit}
+.dsh-td-ws-search{width:100%;height:34px;padding:0 10px 0 32px;border:1px solid var(--td-line);border-radius:7px;background:var(--td-card);color:var(--td-ink);font:inherit;font-size:12.5px}
 .dsh-td-ws-search:focus-visible{outline:2px solid var(--td-accent);outline-offset:1px;border-color:var(--td-border-strong)}
-.dsh-td-session-filter{display:flex;flex-direction:column;gap:4px;padding:6px 8px;color:var(--td-muted);font-size:11px}
-.dsh-td-session-filter select{width:100%;min-height:34px;padding:5px;border:1px solid var(--td-line);border-radius:6px;background:var(--td-card);color:var(--td-ink,inherit);font:inherit;font-size:12px}
+.dsh-td-ws-filter-chip{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:2px 2px 6px;padding:4px 8px;border:1px solid var(--td-badge-border);border-radius:6px;background:var(--td-selection);color:var(--td-badge-ink);font-size:11px}
+.dsh-td-ws-filter-chip button{padding:1px 6px;border:1px solid var(--td-badge-border);border-radius:4px;background:var(--td-card);color:var(--td-badge-ink);font-size:10.5px}
 .dsh-td-association-source{grid-column:1/-1;padding:0 8px 5px;color:var(--td-muted);font-size:11px;overflow-wrap:anywhere}
-.dsh-td-ws-scroll{flex:1;min-height:0;overflow:auto;padding:2px 2px 14px;scrollbar-width:thin}
-.dsh-td-ws-section{display:flex;align-items:center;gap:6px;min-height:32px;padding:0 6px;color:var(--td-muted);font-size:11px}
-.dsh-td-ws-section-toggle{display:inline-flex;align-items:center;gap:4px;padding:0;border:0;background:transparent;color:inherit;font:inherit;letter-spacing:inherit;cursor:pointer}
-.dsh-td-ws-section .dsh-td-ws-section-toggle[data-td-canvas-add],.dsh-td-ws-section [data-td-session-add]{margin-left:auto;padding:4px 6px;min-height:30px;color:var(--td-muted)}
-.dsh-td-ws-section .dsh-td-ws-section-toggle[data-td-canvas-add]:hover,.dsh-td-ws-section [data-td-session-add]:hover{color:var(--td-ink)}
-.dsh-td-ws-section [data-td-canvas-add]{display:flex;align-items:center;gap:4px;border:1px solid var(--td-line);border-radius:6px;font-size:12px}
-.dsh-td-ws-item{position:relative;display:grid;grid-template-columns:minmax(0,1fr) 28px;align-items:center;gap:2px;margin-bottom:4px;border-radius:7px}
-.dsh-td-ws-item:has(.is-active){background:var(--td-selection)}
-.dsh-td-ws-row{display:flex;align-items:flex-start;gap:10px;min-height:40px;min-width:0;padding:9px 8px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
-.dsh-td-ws-row>svg{margin-top:2px;flex:none;color:var(--td-muted)}
+.dsh-td-ws-scroll{flex:1;min-height:0;overflow:auto;padding:2px 2px 14px;scrollbar-width:thin;display:flex;flex-direction:column;gap:10px}
+.dsh-td-ws-group{display:flex;flex-direction:column;gap:2px}
+.dsh-td-ws-section{display:flex;align-items:center;gap:6px;min-height:30px;padding:0 4px;color:var(--td-muted);font-size:11px;font-weight:600;letter-spacing:.03em}
+.dsh-td-ws-section-toggle{display:inline-flex;align-items:center;gap:4px;padding:2px 4px;border:0;border-radius:5px;background:transparent;color:inherit;font:inherit;letter-spacing:inherit;cursor:pointer;transition:background-color 140ms cubic-bezier(0.2,0,0,1)}
+.dsh-td-ws-section-toggle:hover{background:var(--td-hover);color:var(--td-ink)}
+.dsh-td-ws-section-chevron{display:inline-flex;transition:transform 140ms cubic-bezier(0.2,0,0,1)}
+.dsh-td-ws-section-toggle[aria-expanded="true"] .dsh-td-ws-section-chevron{transform:rotate(90deg)}
+.dsh-td-ws-section .dsh-td-ws-section-add{margin-left:auto;display:inline-flex;align-items:center;gap:3px;min-height:26px;padding:2px 7px;border:1px solid var(--td-line);border-radius:6px;background:var(--td-card);color:var(--td-muted);font-size:11.5px;font-weight:500;letter-spacing:0;transition:background-color 140ms cubic-bezier(0.2,0,0,1),border-color 140ms cubic-bezier(0.2,0,0,1)}
+.dsh-td-ws-section .dsh-td-ws-section-add:hover{background:var(--td-selection);border-color:var(--td-badge-border);color:var(--td-badge-ink)}
+.dsh-td-ws-item{position:relative;display:grid;grid-template-columns:minmax(0,1fr) 28px;align-items:center;gap:2px;margin-bottom:2px;border-radius:7px;border:1px solid transparent}
+.dsh-td-ws-item:has(.is-active){background:var(--td-selection);border-color:var(--td-badge-border)}
+.dsh-td-ws-row{display:flex;align-items:center;gap:8px;min-height:36px;min-width:0;padding:7px 8px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;transition:background-color 140ms cubic-bezier(0.2,0,0,1)}
+.dsh-td-ws-row>svg{flex:none;color:var(--td-muted)}
 .dsh-td-ws-row:hover{background:var(--td-hover)}
 /* The active row carries weight and aria-current as well as a fill, so the state
    survives a dark palette and a colour-blind reader. */
 .dsh-td-ws-row.is-active{font-weight:600;color:var(--td-accent)}
 .dsh-td-ws-row.is-active>svg{color:inherit}
 .dsh-td-ws-default-tag{flex:none;padding:1px 6px;border-radius:999px;background:var(--td-badge-bg);color:var(--td-badge-ink);border:1px solid var(--td-badge-border);font-size:10.5px;font-weight:600;line-height:1.4}
+.dsh-td-ws-unbound-tag{flex:none;padding:0 5px;border-radius:4px;background:var(--td-hover);color:var(--td-muted);border:1px solid var(--td-line);font-size:10px;font-weight:500;line-height:1.6}
+.dsh-td-ws-linked-tag{flex:none;padding:0 5px;border-radius:4px;background:var(--td-card);color:var(--td-muted);border:1px solid var(--td-line);font-size:10px;font-weight:500;line-height:1.6}
 .dsh-td-ws-dot{flex:none;width:6px;height:6px;border-radius:50%;background:var(--td-border-strong)}
 .dsh-td-ws-row.is-active .dsh-td-ws-dot{background:var(--td-accent)}
-.dsh-td-ws-label{min-width:0;overflow:hidden;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.55}
+.dsh-td-ws-label{flex:1;min-width:0;overflow:hidden;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.45}
 .dsh-td-ws-row[data-td-session-untitled="true"] .dsh-td-ws-label{white-space:normal;overflow-wrap:anywhere;overflow:visible}
 .dsh-td-ws-row[data-td-session-untitled="true"] .dsh-td-ws-label{-webkit-line-clamp:unset;display:block;font-size:12px}
-.dsh-td-ws-session-meta{display:block;margin-top:3px;color:var(--td-muted);font-size:11px;font-weight:400;line-height:1.55}
-.dsh-td-ws-badge{flex:none;padding:0 4px;border:1px solid var(--td-line);border-radius:999px;color:var(--td-faint);font-size:9px;line-height:14px}
-.dsh-td-ws-lock{display:inline-flex;align-items:center;flex:none;margin-top:4px;color:var(--td-faint)}
+.dsh-td-ws-session-meta{display:block;margin-top:2px;color:var(--td-muted);font-size:11px;font-weight:400;line-height:1.45}
+.dsh-td-ws-badge{flex:none;padding:0 5px;border:1px solid var(--td-line);border-radius:999px;color:var(--td-faint);font-size:10px;line-height:15px}
+.dsh-td-ws-lock{display:inline-flex;align-items:center;flex:none;color:var(--td-faint)}
 .dsh-td-ws-menu-status{display:flex;align-items:center;gap:6px;padding:4px 8px 5px;color:var(--td-muted);font-size:11px;line-height:1.4}
-.dsh-td-ws-more{width:28px;height:32px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--td-muted);font:inherit;line-height:1;cursor:pointer}
+.dsh-td-ws-more{width:28px;height:30px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--td-muted);font:inherit;line-height:1;cursor:pointer}
 .dsh-td-ws-more:hover,.dsh-td-ws-more[aria-expanded="true"]{background:var(--td-hover);color:var(--td-ink)}
 .dsh-td-ws-menu{grid-column:1/-1;min-width:0;margin:0 2px 6px;padding:4px;border:1px solid var(--td-line);border-radius:7px;background:var(--td-card)}
 .dsh-td-ws-menu button{display:flex;width:100%;padding:6px 8px;border:0;border-radius:var(--dsw-radius-xs,5px);background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
@@ -1414,21 +1441,21 @@ window.__ModuleLoader__.load({
 .dsh-td-ws-sep{height:1px;margin:4px 2px;background:var(--td-line)}
 .dsh-td-ws-note{grid-column:1/-1;padding:6px 8px;color:var(--td-muted);font-size:12px;line-height:1.5;word-break:break-word}
 .dsh-td-ws-note.is-error{color:var(--td-danger)}
-.dsh-td-ws-empty{padding:14px 8px;color:var(--td-muted);font-size:12px}
-.dsh-td-ws-rename{min-width:0;width:100%;height:36px;padding:0 6px;border:1px solid var(--td-accent);border-radius:6px;background:var(--td-card);color:inherit;font:inherit}
+.dsh-td-ws-empty{padding:10px 8px;color:var(--td-muted);font-size:12px}
+.dsh-td-ws-rename{min-width:0;width:100%;height:34px;padding:0 6px;border:1px solid var(--td-accent);border-radius:6px;background:var(--td-card);color:inherit;font:inherit}
 .dsh-td-canvas-rename-form{grid-column:1/-1;display:flex;flex-direction:column;gap:6px;min-width:0;padding:4px}
 .dsh-td-canvas-rename-actions{display:flex;flex-wrap:wrap;gap:8px}
-.dsh-td-canvas-rename-actions button{min-height:32px;padding:4px 10px;border:1px solid var(--td-line);border-radius:5px;background:transparent;color:inherit;font:inherit;cursor:pointer}
+.dsh-td-canvas-rename-actions button{min-height:30px;padding:4px 10px;border:1px solid var(--td-line);border-radius:5px;background:transparent;color:inherit;font:inherit;cursor:pointer}
 .dsh-td-canvas-rename-actions button:first-child{border-color:var(--td-accent);color:var(--td-accent)}
 .dsh-td-canvas-rename-form small{font-size:11px;line-height:1.5;color:var(--td-muted)}
 .dsh-td-canvas-rename-form [role="alert"]{color:var(--td-danger)}
-.dsh-td-ws-watermark{padding:12px 8px 4px;color:var(--td-faint);font-size:11px}
-.dsh-td-ws-add{display:flex;align-items:center;gap:4px;width:100%;padding:4px 8px;border:1px dashed var(--td-border-strong);border-radius:var(--dsw-radius-sm,7px);background:transparent;color:var(--td-muted);font:inherit;font-size:11px;cursor:pointer}
+.dsh-td-ws-watermark{padding:8px 8px 2px;color:var(--td-faint);font-size:10.5px;font-weight:600;letter-spacing:.04em}
+.dsh-td-ws-add{display:flex;align-items:center;gap:4px;width:100%;padding:5px 8px;border:1px dashed var(--td-border-strong);border-radius:var(--dsw-radius-sm,7px);background:transparent;color:var(--td-muted);font:inherit;font-size:11.5px;cursor:pointer}
 .dsh-td-ws-add:hover{background:var(--td-hover);color:var(--td-ink)}
 .dsh-td-ws-hit{display:flex;flex-direction:column;gap:2px;width:100%;padding:5px 8px;border:0;border-radius:var(--dsw-radius-sm,7px);background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .dsh-td-ws-hit:hover{background:var(--td-hover)}
-.dsh-td-ws-hit-title{font-size:11px}
-.dsh-td-ws-hit-snippet{color:var(--td-faint);font-size:10px;line-height:1.5;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.dsh-td-ws-hit-title{font-size:11.5px}
+.dsh-td-ws-hit-snippet{color:var(--td-faint);font-size:10.5px;line-height:1.5;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .dsh-td-ws-rail{display:flex;align-items:center;justify-content:center;width:36px;height:36px;margin:6px auto;border:0;border-radius:8px;background:transparent;color:inherit;cursor:pointer}
 .dsh-td-ws-rail:hover{background:var(--td-hover)}
 .dsh-td-ws-dialog{position:absolute;left:8px;right:8px;top:8px;z-index:30;display:flex;flex-direction:column;gap:8px;max-height:calc(100% - 16px);overflow:auto;padding:12px;border:1px solid var(--td-line);border-radius:var(--dsw-radius-lg,10px);background:var(--td-card);box-shadow:var(--td-shadow)}
@@ -1440,7 +1467,7 @@ window.__ModuleLoader__.load({
 .dsh-td-ws-dialog-actions button.is-primary{border-color:var(--td-accent);background:var(--td-accent);color:var(--td-on-accent)}
 .dsh-td-ws-dialog-actions button.is-primary:hover{border-color:var(--td-accent-hover);background:var(--td-accent-hover)}
 .dsh-td-ws-dialog-actions button.is-danger{border-color:var(--td-danger);color:var(--td-danger)}
-@media(prefers-reduced-motion:reduce){.dsh-td-chevron,.dsh-td-sidebar-brand-btn,.dsh-td-sidebar-icon,.dsh-td-sidebar-return,.dsh-td-ws-manage>summary{transition:none!important}}
+@media(prefers-reduced-motion:reduce){.dsh-td-chevron,.dsh-td-sidebar-brand-btn,.dsh-td-sidebar-icon,.dsh-td-sidebar-return,.dsh-td-ws-select-wrap,.dsh-td-ws-action-btn,.dsh-td-ws-section-toggle,.dsh-td-ws-section-chevron,.dsh-td-ws-section .dsh-td-ws-section-add,.dsh-td-ws-row{transition:none!important}}
 `
 
       const describeError = (error) => {
@@ -1473,6 +1500,38 @@ window.__ModuleLoader__.load({
         }).catch((error) => {
           onError?.(describeError(error))
         })
+      }
+      const openSessionWorkbench = (sessionId, options = {}, { bridge = null, onSuccess, onError } = {}) => {
+        selectWorkbenchPanel()
+        if (typeof bridge?.openSessionMode === 'function') {
+          try {
+            bridge.openSessionMode(sessionId, options)
+            onSuccess?.()
+          } catch (error) {
+            onError?.(describeError(error))
+          }
+          return
+        }
+        void loadWorkbench().then(({ sidebarBridge }) => {
+          if (typeof sidebarBridge?.openSessionMode !== 'function') {
+            throw new Error('Workbench session mode bridge unavailable')
+          }
+          sidebarBridge.openSessionMode(sessionId, options)
+          onSuccess?.()
+        }).catch((error) => {
+          onError?.(describeError(error))
+        })
+      }
+      const syncWorkspaceFilterToWorkbench = (workspaceId, bridge = null) => {
+        if (typeof bridge?.setWorkspaceFilter === 'function') {
+          try { bridge.setWorkspaceFilter(workspaceId) } catch { /* ignore */ }
+          return
+        }
+        void loadWorkbench().then(({ sidebarBridge }) => {
+          if (typeof sidebarBridge?.setWorkspaceFilter === 'function') {
+            sidebarBridge.setWorkspaceFilter(workspaceId)
+          }
+        }).catch(() => {})
       }
 
       // Keep the host layout/account services, while owning the visible shell.
@@ -1586,9 +1645,18 @@ window.__ModuleLoader__.load({
         } = props
         const sessionState = useSessions((state) => state)
         const workspaceState = useWorkspaces((state) => state)
-        const [query, setQuery] = React.useState('')
-        const [browserView, setBrowserView] = React.useState('canvas')
-        const [sessionQuery, setSessionQuery] = React.useState('')
+        const [searchQuery, setSearchQuery] = React.useState('')
+        const [canvasesOpen, setCanvasesOpen] = React.useState(true)
+        const [sessionsOpen, setSessionsOpen] = React.useState(true)
+        const [workspaceFilter, setWorkspaceFilter] = React.useState('')
+        const userSelectedWorkspaceFilterRef = React.useRef(false)
+        const lastBridgeFilterRef = React.useRef('')
+        const [workbenchMode, setWorkbenchMode] = React.useState({
+          route: 'canvas',
+          sessionId: null,
+          workspaceId: null,
+          workspaceFilter: '',
+        })
         const [sessionError, setSessionError] = React.useState(null)
         const [sessionFilter, setSessionFilter] = React.useState('')
         const [associations, setAssociations] = React.useState({ status: 'loading', items: [], error: null })
@@ -1677,6 +1745,29 @@ window.__ModuleLoader__.load({
 
         React.useEffect(() => {
           if (!bridgeApi) return undefined
+          const syncMode = () => {
+            if (typeof bridgeApi.readWorkbenchMode !== 'function') return
+            try {
+              const next = bridgeApi.readWorkbenchMode()
+              if (!next || typeof next !== 'object') return
+              setWorkbenchMode(next)
+              const nextFilter = typeof next.workspaceFilter === 'string' ? next.workspaceFilter : ''
+              if (nextFilter !== lastBridgeFilterRef.current) {
+                lastBridgeFilterRef.current = nextFilter
+                userSelectedWorkspaceFilterRef.current = true
+                setWorkspaceFilter(nextFilter)
+              }
+            } catch { /* ignore */ }
+          }
+          syncMode()
+          const offMode = typeof bridgeApi.subscribeWorkbenchMode === 'function'
+            ? bridgeApi.subscribeWorkbenchMode(syncMode)
+            : () => {}
+          return () => { offMode?.() }
+        }, [bridgeApi])
+
+        React.useEffect(() => {
+          if (!bridgeApi) return undefined
           let alive = true
           let generation = 0
           const load = () => {
@@ -1718,7 +1809,7 @@ window.__ModuleLoader__.load({
         // Content search runs on the Host, so it can find a turn whose title
         // does not match. A failure is never rendered as "no match".
         React.useEffect(() => {
-          const trimmed = sessionQuery.trim()
+          const trimmed = searchQuery.trim()
           if (trimmed === '') {
             setContent({ status: 'idle', items: [], hasMore: false, error: null })
             return undefined
@@ -1752,7 +1843,7 @@ window.__ModuleLoader__.load({
             window.clearTimeout(timer)
             controller.abort()
           }
-        }, [sessionQuery])
+        }, [searchQuery])
 
         if (wide === false) {
           return h('button', {
@@ -1765,19 +1856,67 @@ window.__ModuleLoader__.load({
           }, h(WorkbenchIcon, { size: 18 }))
         }
 
-        const needle = query.trim().toLowerCase()
+        const normalizeFsPath = (value) => typeof value === 'string' ? value.replaceAll('\\', '/').replace(/\/+$/, '') : ''
+        const cwdMatchesWorkspace = (cwd, wsPath) => {
+          const normCwd = normalizeFsPath(cwd)
+          const normWs = normalizeFsPath(wsPath)
+          if (!normCwd || !normWs) return false
+          return normCwd === normWs || normCwd.startsWith(`${normWs}/`)
+        }
+
+        const workspaceItems = workspaceState?.items ?? []
+        const defaultWorkspace = defaultWorkspaceId
+          ? workspaceItems.find((workspace) => workspace.workspaceId === defaultWorkspaceId) ?? null
+          : null
+        const rawFilter = userSelectedWorkspaceFilterRef.current
+          ? workspaceFilter
+          : (defaultWorkspace ? defaultWorkspace.workspaceId : '')
+        const effectiveWorkspaceFilter = rawFilter && workspaceItems.some((ws) => ws.workspaceId === rawFilter)
+          ? rawFilter
+          : ''
+        const selectedWorkspace = effectiveWorkspaceFilter
+          ? workspaceItems.find((ws) => ws.workspaceId === effectiveWorkspaceFilter) ?? null
+          : null
+
+        const needle = searchQuery.trim().toLowerCase()
         const sessionLabel = (session) => bridgeApi?.sessionLabel?.(session) ?? (session.title || session.id)
+        const canvasMatchesWorkspace = (project) => (
+          !selectedWorkspace
+          || !project.workspaceId
+          || project.workspaceId === selectedWorkspace.workspaceId
+        )
         const projectRows = (projectState.projects ?? [])
           .filter((project) => project.archived !== true)
+          .filter(canvasMatchesWorkspace)
           .filter((project) => needle === '' || project.name.toLowerCase().includes(needle))
         const archivedCanvasRows = (projectState.projects ?? [])
           .filter((project) => project.archived === true)
+          .filter(canvasMatchesWorkspace)
           .filter((project) => needle === '' || project.name.toLowerCase().includes(needle))
         const archived = new Set(workspaceState?.archivedSessionIds ?? [])
+        const allAssociatedIds = new Set(associations.status === 'ready' ? associations.items.map(item => item.sessionId) : [])
         const scopedAssociations = associations.status === 'ready'
           ? associations.items.filter(item => sessionFilter === '' || item.projectId === sessionFilter) : []
         const associatedIds = new Set(scopedAssociations.map(item => item.sessionId))
-        const inScope = id => sessionFilter === '' || (associations.status === 'ready' && associatedIds.has(id))
+        const selectedWsSessionIds = new Set(selectedWorkspace?.sessionIds ?? [])
+        const selectedWsCanvasIds = new Set(
+          (projectState.projects ?? [])
+            .filter((project) => selectedWorkspace && project.workspaceId === selectedWorkspace.workspaceId)
+            .map((project) => project.id),
+        )
+        const sessionMatchesWorkspace = (id, row) => {
+          if (!selectedWorkspace) return true
+          if (selectedWsSessionIds.has(id)) return true
+          if (row && cwdMatchesWorkspace(row.cwd, selectedWorkspace.path)) return true
+          if (associations.status === 'ready' && associations.items.some((item) => item.sessionId === id && selectedWsCanvasIds.has(item.projectId))) {
+            return true
+          }
+          return false
+        }
+        const inScope = (id, row = sessionState?.byId?.[id]) => (
+          sessionMatchesWorkspace(id, row)
+          && (sessionFilter === '' || (associations.status === 'ready' && associatedIds.has(id)))
+        )
         const filterProjects = new Map((projectState.projects ?? []).map(project => [project.id, { ...project, lifecycle: project.archived ? 'archived' : 'active' }]))
         for (const association of associations.items) {
           if (!filterProjects.has(association.projectId)) filterProjects.set(association.projectId,
@@ -1790,6 +1929,9 @@ window.__ModuleLoader__.load({
         const pinned = new Set(pinnedOrder)
         let currentId = null
         try { currentId = readCurrentSession?.()?.id ?? null } catch { currentId = null }
+        const activeSessionModeId = workbenchMode.route === 'session'
+          ? (workbenchMode.sessionId ?? currentId)
+          : null
         const sessionRows = []
         const archivedRows = []
         const seen = new Set()
@@ -1797,29 +1939,84 @@ window.__ModuleLoader__.load({
           if (seen.has(id)) continue
           const row = sessionState?.byId?.[id]
           if (row === undefined || row === null || row.origin === 'subagent') continue
-          if (!inScope(id)) continue
-          // Blank rows are New Session placeholders; the host header already
-          // owns that action, so only the current one stays visible.
-          if (row.blank === true && row.id !== currentId && !associatedIds.has(id)) continue
+          if (!inScope(id, row)) continue
+          if (row.blank === true && row.id !== currentId && row.id !== activeSessionModeId && !associatedIds.has(id)) continue
           seen.add(id)
           if (archived.has(id)) archivedRows.push(row)
           else sessionRows.push(row)
         }
         sessionRows.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
-        const sessionNeedle = sessionQuery.trim().toLowerCase()
-        const matches = (row) => sessionNeedle === '' || sessionLabel(row).toLowerCase().includes(sessionNeedle)
+        const matches = (row) => needle === '' || sessionLabel(row).toLowerCase().includes(needle)
         const pinnedRows = pinnedOrder
           .map((id) => sessionRows.find((row) => row.id === id))
           .filter((row) => row !== undefined && matches(row))
         const restRows = sessionRows.filter((row) => !pinned.has(row.id) && matches(row))
         const visibleRest = restRows.slice(0, 40)
-        const workspaceItems = workspaceState?.items ?? []
         const visibleArchived = archivedRows.filter(matches).slice(0, 40)
         const contentItems = content.items.filter(item => inScope(item?.sessionId))
         const unavailableAssociations = sessionFilter === '' ? [] : scopedAssociations.filter(item => !sessionState?.byId?.[item.sessionId])
           .filter((item, index, items) => items.findIndex(other => other.sessionId === item.sessionId) === index)
         const canReference = bridgeError === null && projectState.source === 'project' && projectState.readOnly === false
           && !projectState.switchingProject && projectState.projects?.some(project => project.id === projectState.activeId && !project.archived)
+
+        const resolveWorkspaceForSession = (sessionId) => {
+          const row = sessionState?.byId?.[sessionId]
+          const matched = workspaceItems.find((ws) => (
+            (ws.sessionIds ?? []).includes(sessionId)
+            || (row && cwdMatchesWorkspace(row.cwd, ws.path))
+          ))
+          if (matched) return matched.workspaceId
+          if (selectedWorkspace) return selectedWorkspace.workspaceId
+          return undefined
+        }
+        const openSessionInMode = (sessionId) => {
+          setSessionError(null)
+          const wsId = resolveWorkspaceForSession(sessionId)
+          openSessionWorkbench(
+            sessionId,
+            wsId !== undefined ? { workspaceId: wsId } : {},
+            { bridge: bridgeApi, onError: setSessionError },
+          )
+        }
+        const selectWorkspaceFilter = (nextId, { openHost = false } = {}) => {
+          const normalized = typeof nextId === 'string' ? nextId.trim() : ''
+          userSelectedWorkspaceFilterRef.current = true
+          lastBridgeFilterRef.current = normalized
+          setWorkspaceFilter(normalized)
+          syncWorkspaceFilterToWorkbench(normalized, bridgeApi)
+          if (openHost && normalized) {
+            void openWorkspacePreservingPanel(normalized)
+              .catch((error) => setWsNote({ kind: 'error', text: `打开工作区失败：${describeError(error)}` }))
+          }
+        }
+        const createSessionAndOpenInMode = async () => {
+          setSessionError(null)
+          setSessionFilter('')
+          const targetWs = selectedWorkspace ?? defaultWorkspace ?? null
+          const targetWsId = targetWs ? targetWs.workspaceId : null
+          try {
+            let newSessionId = null
+            if (typeof ctx.sessions?.create === 'function') {
+              const created = await Promise.resolve(ctx.sessions.create({
+                ...(targetWsId ? { workspaceId: targetWsId } : {}),
+                ...(targetWs?.path ? { cwd: targetWs.path } : {}),
+              }))
+              newSessionId = typeof created === 'string'
+                ? created
+                : (typeof created?.sessionId === 'string' ? created.sessionId : (typeof created?.id === 'string' ? created.id : null))
+            }
+            openSessionWorkbench(
+              newSessionId,
+              {
+                ...(targetWsId ? { workspaceId: targetWsId } : {}),
+                createNew: !newSessionId,
+              },
+              { bridge: bridgeApi, onError: setSessionError },
+            )
+          } catch (error) {
+            setSessionError(describeError(error))
+          }
+        }
 
         const day = 24 * 60 * 60 * 1000
         const bucketOf = (row) => {
@@ -1891,7 +2088,7 @@ window.__ModuleLoader__.load({
         })
         const forkSession = (session) => withBusy(session.id, async () => {
           await callWorkspace('forkSession', session.id, (childId) => {
-            try { openHostSession?.(childId) } catch { /* host refused */ }
+            openSessionInMode(childId)
           })
           noteFor(session.id, 'ok', '已分叉，并打开子会话。')
         })
@@ -1953,7 +2150,7 @@ window.__ModuleLoader__.load({
             const created = await callWorkspaces('create', { path })
             const workspaceId = created?.workspaceId
             if (typeof workspaceId === 'string') {
-              await callWorkspace('openWorkspace', workspaceId)
+              await openWorkspacePreservingPanel(workspaceId)
               setWsNote({ kind: 'ok', text: '已添加并打开工作区。' })
             } else {
               setWsNote({ kind: 'error', text: '工作区已创建，但宿主没有返回标识。' })
@@ -2016,6 +2213,10 @@ window.__ModuleLoader__.load({
             setMenuId(null)
             void referenceSession(session, projectId)
           }, !canReference || associations.status !== 'ready' || busyId === session.id),
+          menuItem('open-in-host', tWorkbench('openInHostSession'), () => {
+            setMenuId(null)
+            try { openHostSession?.(session.id) } catch (error) { setSessionError(describeError(error)) }
+          }, busyId === session.id),
           isArchived ? null : h('div', { key: 'sep', className: 'dsh-td-ws-sep', role: 'separator' }),
           isArchived ? null : menuItem('archive', '归档', () => { setMenuId(null); void archiveSession(session) }, busyId === session.id),
           menuItem('copy', '复制会话 ID', () => { setMenuId(null); void copySessionId(session) }, false),
@@ -2127,12 +2328,15 @@ window.__ModuleLoader__.load({
             })
           }
           const isTitleLocked = canvas.titleLocked === true
+          const isCanvasActive = workbenchMode.route === 'canvas' && canvas.id === projectState.activeId
+          const isUnbound = canvas.workspaceId === null || (workspaceItems.length > 0 && !canvas.workspaceId)
           return h('div', {
             key: menuKey,
             className: 'dsh-td-ws-item',
             'data-td-canvas-item': canvas.id,
             'data-td-canvas-locked': isTitleLocked ? 'true' : 'false',
             'data-td-canvas-title-source': canvas.titleSource ?? '',
+            'data-td-canvas-workspace': canvas.workspaceId ?? '',
           },
             isRenaming
               ? h('div', { className: 'dsh-td-canvas-rename-form' }, h('input', {
@@ -2169,9 +2373,9 @@ window.__ModuleLoader__.load({
                 canvasRenaming.created ? h('small', {}, '画布已创建；取消命名会保留默认名称。') : null)
               : h('button', {
                 type: 'button',
-                className: 'dsh-td-ws-row' + (canvas.id === projectState.activeId ? ' is-active' : ''),
+                className: 'dsh-td-ws-row' + (isCanvasActive ? ' is-active' : ''),
                 title: isTitleLocked ? `${canvas.name}（已锁定自动命名，双击重命名）` : canvas.name,
-                'aria-current': canvas.id === projectState.activeId ? 'true' : undefined,
+                'aria-current': isCanvasActive ? 'true' : undefined,
                 'data-td-project': isArchived ? undefined : canvas.id,
                 'data-td-canvas-archived': isArchived ? canvas.id : undefined,
                 onClick: open,
@@ -2182,8 +2386,11 @@ window.__ModuleLoader__.load({
                   setCanvasRenaming({ id: canvas.id, draft: canvas.name ?? '', created: false })
                 },
               },
-                h(SidebarIcon, { name: 'canvas', size: 16 }),
+                h(SidebarIcon, { name: 'canvas', size: 15 }),
                 h('span', { className: 'dsh-td-ws-label' }, canvas.name),
+                !isArchived && isUnbound
+                  ? h('span', { className: 'dsh-td-ws-unbound-tag', 'data-td-canvas-unbound': canvas.id }, tWorkbench('unboundBadge'))
+                  : null,
                 !isArchived && isTitleLocked
                   ? h('span', {
                     className: 'dsh-td-ws-lock',
@@ -2218,10 +2425,8 @@ window.__ModuleLoader__.load({
               menuItem('canvas-sessions', '关联会话', () => {
                 setMenuId(null)
                 setSessionFilter(canvas.id)
-                setSessionQuery('')
+                setSessionsOpen(true)
                 setShowArchived(true)
-                setBrowserView('sessions')
-                requestAnimationFrame(() => document.querySelector('[data-td-session-filter]')?.focus())
               }),
               isArchived ? null : menuItem('canvas-rename', '重命名画布', () => {
                 setMenuId(null)
@@ -2263,13 +2468,17 @@ window.__ModuleLoader__.load({
             })
             if (!response.ok) throw new Error(`HTTP ${response.status}`)
             setDefaultWorkspaceId(workspace.workspaceId)
+            userSelectedWorkspaceFilterRef.current = false
+            lastBridgeFilterRef.current = workspace.workspaceId
+            setWorkspaceFilter(workspace.workspaceId)
+            syncWorkspaceFilterToWorkbench(workspace.workspaceId, bridgeApi)
             try { localStorage.setItem('phytory.default-workspace.v1', workspace.workspaceId) } catch { /* ignore */ }
             if (typeof window?.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
               window.dispatchEvent(new CustomEvent('wb-default-workspace-changed', {
                 detail: { defaultWorkspaceId: workspace.workspaceId },
               }))
             }
-            await callWorkspace('openWorkspace', workspace.workspaceId).catch(() => {})
+            await openWorkspacePreservingPanel(workspace.workspaceId).catch(() => {})
             setWsNote({ kind: 'ok', text: `已将「${workspace.title || workspace.workspaceId}」设为默认工作区。` })
           } catch (error) {
             setWsNote({ kind: 'error', text: `设置默认工作区失败：${describeError(error)}` })
@@ -2280,6 +2489,7 @@ window.__ModuleLoader__.load({
           const menuKey = `ws:${workspace.workspaceId}`
           const isRenaming = wsRenaming !== null && wsRenaming.workspaceId === workspace.workspaceId
           const isDefault = defaultWorkspaceId === workspace.workspaceId
+          const isSelectedWs = effectiveWorkspaceFilter === workspace.workspaceId
           return h('div', { key: menuKey, className: 'dsh-td-ws-item', 'data-td-workspace-item': workspace.workspaceId },
             isRenaming
               ? h('input', {
@@ -2301,14 +2511,11 @@ window.__ModuleLoader__.load({
               })
               : h('button', {
                 type: 'button',
-                className: 'dsh-td-ws-row',
+                className: 'dsh-td-ws-row' + (isSelectedWs ? ' is-active' : ''),
                 'data-td-workspace': workspace.workspaceId,
-                onClick: () => {
-                  void callWorkspace('openWorkspace', workspace.workspaceId)
-                    .catch((error) => setWsNote({ kind: 'error', text: `打开工作区失败：${describeError(error)}` }))
-                },
+                onClick: () => selectWorkspaceFilter(workspace.workspaceId, { openHost: true }),
               },
-                h(SidebarIcon, { name: 'folder', size: 16 }),
+                h(SidebarIcon, { name: 'folder', size: 15 }),
                 h('span', { className: 'dsh-td-ws-label' }, workspace.title),
                 isDefault ? h('span', { className: 'dsh-td-ws-default-tag', 'data-td-workspace-default': '' }, tWorkbench('defaultBadge')) : null,
                 h('span', { className: 'dsh-td-ws-badge', 'data-td-workspace-count': '' }, String((workspace.sessionIds ?? []).length))),
@@ -2345,7 +2552,7 @@ window.__ModuleLoader__.load({
         }
 
         const renderContentHits = () => {
-          if (sessionQuery.trim() === '' || (sessionFilter !== '' && associations.status !== 'ready')) return null
+          if (searchQuery.trim() === '' || (sessionFilter !== '' && associations.status !== 'ready')) return null
           const settled = content.status === 'ready' || content.status === 'error'
           return h('div', { 'data-td-content-section': '' },
             h('div', { className: 'dsh-td-ws-section', 'data-td-content-heading': '' },
@@ -2368,7 +2575,7 @@ window.__ModuleLoader__.load({
                       type: 'button',
                       className: 'dsh-td-ws-hit',
                       'data-td-content-hit': sessionId,
-                      onClick: () => { try { openHostSession?.(sessionId) } catch { /* host refused */ } },
+                      onClick: () => openSessionInMode(sessionId),
                     },
                       h('span', { className: 'dsh-td-ws-hit-title' }, title),
                       typeof item?.snippet === 'string' && item.snippet !== ''
@@ -2385,6 +2592,8 @@ window.__ModuleLoader__.load({
           const identityBreak = !session.title?.trim() ? label.indexOf(' · ') : -1
           const isRenaming = renaming !== null && renaming.id === session.id
           const note = rowNote !== null && rowNote.id === session.id ? rowNote : null
+          const isSessionActive = activeSessionModeId !== null && session.id === activeSessionModeId
+          const isCanvasLinked = allAssociatedIds.has(session.id)
           return h('div', { key: session.id, className: 'dsh-td-ws-item', 'data-td-session-item': session.id },
             isRenaming
               ? h('input', {
@@ -2407,20 +2616,24 @@ window.__ModuleLoader__.load({
               })
               : h('button', {
                 type: 'button',
-                className: 'dsh-td-ws-row' + (session.id === currentId ? ' is-active' : ''),
+                className: 'dsh-td-ws-row' + (isSessionActive ? ' is-active' : ''),
                 title: label,
-                'aria-current': session.id === currentId ? 'true' : undefined,
+                'aria-current': isSessionActive ? 'true' : undefined,
                 'data-td-session': session.id,
                 'data-td-session-untitled': session.title?.trim() ? 'false' : 'true',
                 'data-td-session-archived': isArchived ? 'true' : 'false',
                 'data-td-session-pinned': pinned.has(session.id) ? 'true' : 'false',
-                onClick: () => { try { openHostSession?.(session.id) } catch { /* host refused */ } },
+                'data-td-session-linked': isCanvasLinked ? 'true' : 'false',
+                onClick: () => openSessionInMode(session.id),
               },
-                h(SidebarIcon, { name: 'session', size: 16 }),
+                h(SidebarIcon, { name: 'session', size: 15 }),
                 h('span', { className: 'dsh-td-ws-label' }, identityBreak < 0 ? label : [
                   label.slice(0, identityBreak),
                   h('span', { key: 'identity', className: 'dsh-td-ws-session-meta' }, label.slice(identityBreak + 3)),
                 ]),
+                !isArchived && isCanvasLinked
+                  ? h('span', { className: 'dsh-td-ws-linked-tag', 'data-td-session-canvas-linked': session.id }, tWorkbench('canvasLinkedBadge'))
+                  : null,
                 isArchived ? h('span', { className: 'dsh-td-ws-badge', 'data-td-archived-badge': '' }, '已归档') : null),
             h('button', {
               type: 'button',
@@ -2433,7 +2646,7 @@ window.__ModuleLoader__.load({
               onClick: () => setMenuId(menuId === session.id ? null : session.id),
             }, '⋯'),
             menuId === session.id ? renderMenu(session, isArchived) : null,
-            associations.status !== 'ready' ? null : scopedAssociations.filter(item => item.sessionId === session.id).map(renderAssociationSource),
+            associations.status !== 'ready' || sessionFilter === '' ? null : scopedAssociations.filter(item => item.sessionId === session.id).map(renderAssociationSource),
             note === null ? null : h('div', {
               className: 'dsh-td-ws-note' + (note.kind === 'error' ? ' is-error' : ''),
               role: note.kind === 'error' ? 'alert' : 'status',
@@ -2442,200 +2655,239 @@ window.__ModuleLoader__.load({
           )
         }
 
-        const changeView = (view) => {
-          setBrowserView(view)
-          setMenuId(null)
-          if (view === 'canvas') {
-            openCanvasWorkbench({
-              bridge: bridgeApi,
-              selectBeforeLoad: true,
-              onSuccess: () => setBridgeError(null),
-              onError: setBridgeError,
-            })
-          }
-        }
-        const defaultWorkspace = defaultWorkspaceId
-          ? workspaceItems.find((workspace) => workspace.workspaceId === defaultWorkspaceId) ?? null
-          : null
-        const workspaceSummaryLabel = defaultWorkspace
-          ? (defaultWorkspace.title?.trim() || defaultWorkspace.workspaceId)
-          : tWorkbench('manage')
         const effectiveWsManageOpen = typeof workspaceManagementOpen === 'boolean' ? workspaceManagementOpen : wsManageOpen
-        return h('section', { className: 'dsh-td-ws', 'data-td-workspaces': '', 'data-td-browser-view': browserView },
-          h('details', {
-            className: 'dsh-td-sidebar-disclosure dsh-td-ws-manage',
-            'data-td-workspace-management': '',
-            'data-has-default': defaultWorkspace !== null ? 'true' : 'false',
-            open: effectiveWsManageOpen,
-            onToggle: (event) => {
-              const nextOpen = Boolean(event.currentTarget.open)
-              if (typeof workspaceManagementOpen !== 'boolean') setWsManageOpen(nextOpen)
-              onWorkspaceManagementOpenChange?.(nextOpen)
-            },
+        const toggleWsManage = () => {
+          const nextOpen = !effectiveWsManageOpen
+          if (typeof workspaceManagementOpen !== 'boolean') setWsManageOpen(nextOpen)
+          onWorkspaceManagementOpenChange?.(nextOpen)
+        }
+        const selectedWorkspaceIsDefault = selectedWorkspace !== null && defaultWorkspaceId === selectedWorkspace.workspaceId
+        const selectedWorkspaceDisplay = selectedWorkspace
+          ? (selectedWorkspace.title?.trim() || selectedWorkspace.workspaceId)
+          : tWorkbench('allWorkspaces')
+        return h('section', {
+          className: 'dsh-td-ws',
+          'data-td-workspaces': '',
+          'data-td-workspace-filter-active': effectiveWorkspaceFilter,
+          'data-td-workbench-route': workbenchMode.route,
+        },
+          h('div', {
+            className: 'dsh-td-ws-switcher',
+            'data-td-workspace-switcher': '',
+            'data-has-default': selectedWorkspaceIsDefault ? 'true' : 'false',
           },
-            h('summary', { title: workspaceSummaryLabel },
-              h(SidebarIcon, { name: 'folder', size: 16 }),
-              h('span', {
-                className: 'dsh-td-ws-manage-label',
-                'data-td-workspace-summary-label': '',
-                title: workspaceSummaryLabel,
-              }, workspaceSummaryLabel),
-              defaultWorkspace
-                ? h('span', { className: 'dsh-td-ws-default-tag', 'data-td-workspace-summary-default': '' }, tWorkbench('defaultBadge'))
-                : null,
-              h('span', { className: 'dsh-td-chevron' }, h(SidebarIcon, { name: 'chevron', size: 14 }))),
-            h('div', { className: 'dsh-td-ws-manage-body' },
-              h('button', {
-                type: 'button',
-                className: 'dsh-td-ws-add',
-                'data-td-workspace-add': '',
-                onClick: () => { void addWorkspace() },
-              }, '＋ 添加工作区…'),
-              workspaceItems.map((workspace) => renderWorkspace(workspace)),
-              wsNote === null ? null : h('div', {
-                className: 'dsh-td-ws-note' + (wsNote.kind === 'error' ? ' is-error' : ''),
-                role: wsNote.kind === 'error' ? 'alert' : 'status',
-                'data-td-workspace-note': '',
-              }, wsNote.text)),
+            h('div', { className: 'dsh-td-ws-switcher-bar' },
+              h('div', { className: 'dsh-td-ws-select-wrap', title: selectedWorkspaceDisplay },
+                h(SidebarIcon, { name: 'folder', size: 15 }),
+                h('select', {
+                  className: 'dsh-td-ws-select',
+                  value: effectiveWorkspaceFilter,
+                  'aria-label': tWorkbench('workspaceFilter'),
+                  'data-td-workspace-filter': '',
+                  onChange: (event) => selectWorkspaceFilter(event.target.value),
+                },
+                  h('option', { value: '' }, tWorkbench('allWorkspaces')),
+                  workspaceItems.map((workspace) => h('option', {
+                    key: workspace.workspaceId,
+                    value: workspace.workspaceId,
+                  }, workspace.title?.trim() || workspace.workspaceId)),
+                ),
+                selectedWorkspaceIsDefault
+                  ? h('span', { className: 'dsh-td-ws-default-tag', 'data-td-workspace-summary-default': '' }, tWorkbench('defaultBadge'))
+                  : null,
+              ),
+              h('div', { className: 'dsh-td-ws-switcher-actions' },
+                h('button', {
+                  type: 'button',
+                  className: 'dsh-td-ws-action-btn',
+                  'data-td-workspace-quick-add': '',
+                  title: tWorkbench('quickAddWorkspace'),
+                  onClick: () => { void addWorkspace() },
+                }, tWorkbench('quickAddWorkspace')),
+                h('button', {
+                  type: 'button',
+                  className: 'dsh-td-ws-action-btn',
+                  'data-td-workspace-manage-toggle': '',
+                  'aria-expanded': effectiveWsManageOpen ? 'true' : 'false',
+                  'aria-controls': 'td-ws-manage-panel',
+                  onClick: toggleWsManage,
+                }, tWorkbench('manageShort')),
+              ),
+            ),
+            effectiveWsManageOpen
+              ? h('div', {
+                id: 'td-ws-manage-panel',
+                className: 'dsh-td-ws-manage',
+                'data-td-workspace-management': '',
+                'data-open': 'true',
+              },
+                h('div', { className: 'dsh-td-ws-manage-body' },
+                  h('button', {
+                    type: 'button',
+                    className: 'dsh-td-ws-add',
+                    'data-td-workspace-add': '',
+                    onClick: () => { void addWorkspace() },
+                  }, '＋ 添加工作区…'),
+                  workspaceItems.map((workspace) => renderWorkspace(workspace)),
+                  wsNote === null ? null : h('div', {
+                    className: 'dsh-td-ws-note' + (wsNote.kind === 'error' ? ' is-error' : ''),
+                    role: wsNote.kind === 'error' ? 'alert' : 'status',
+                    'data-td-workspace-note': '',
+                  }, wsNote.text),
+                ),
+              )
+              : null,
           ),
-          h('div', { className: 'dsh-td-ws-tabs', role: 'tablist', 'aria-label': tWorkbench('objects'),
-            onKeyDown: (event) => {
-              if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
-              event.preventDefault()
-              const next = event.key === 'Home' ? 'canvas' : event.key === 'End' ? 'sessions'
-                : event.target.dataset.tdBrowserTab === 'canvas' ? 'sessions' : 'canvas'
-              event.currentTarget.querySelector(`[data-td-browser-tab="${next}"]`)?.focus()
-            } },
-            ['canvas', 'sessions'].map((view) => h('button', { key: view, type: 'button', role: 'tab',
-              className: 'dsh-td-ws-tab', id: `td-browser-tab-${view}`, 'aria-controls': `td-browser-${view}`,
-              'aria-selected': browserView === view, tabIndex: browserView === view ? 0 : -1,
-              'data-td-browser-tab': view, onClick: () => changeView(view) },
-              tWorkbench(view === 'canvas' ? 'canvasTab' : 'sessionTab')))),
           h('label', { className: 'dsh-td-ws-search-wrap' }, h(SidebarIcon, { name: 'search', size: 15 }),
             h('input', {
               className: 'dsh-td-ws-search', type: 'search',
-              value: browserView === 'canvas' ? query : sessionQuery,
-              placeholder: tWorkbench(browserView === 'canvas' ? 'canvasSearch' : 'sessionSearch'),
-              'aria-label': tWorkbench(browserView === 'canvas' ? 'canvasSearch' : 'sessionSearch'),
+              value: searchQuery,
+              placeholder: tWorkbench('search'),
+              'aria-label': tWorkbench('search'),
               'data-td-workspaces-search': '',
-              onChange: (event) => browserView === 'canvas' ? setQuery(event.target.value) : setSessionQuery(event.target.value),
+              onChange: (event) => setSearchQuery(event.target.value),
             })),
           h('div', { className: 'dsh-td-ws-scroll' },
-            h('div', { id: 'td-browser-canvas', role: 'tabpanel', 'aria-labelledby': 'td-browser-tab-canvas',
-              hidden: browserView !== 'canvas' },
-            h('div', { className: 'dsh-td-ws-section' },
-              tWorkbench('saved'), ' · ', projectRows.length,
-              h('button', {
-                type: 'button',
-                className: 'dsh-td-ws-section-toggle',
-                'data-td-canvas-add': '',
-                title: tWorkbench('newCanvas'),
-                onClick: () => { void addCanvas() },
-              }, h(SidebarIcon, { name: 'plus', size: 14 }), tWorkbench('newCanvas'))),
-            projectState.source === 'corpus'
-              ? h('div', { className: 'dsh-td-ws-item' },
+            h('div', { className: 'dsh-td-ws-group', id: 'td-browser-canvas', 'data-td-section': 'canvases' },
+              h('div', { className: 'dsh-td-ws-section' },
                 h('button', {
                   type: 'button',
-                  className: 'dsh-td-ws-row is-active',
-                  'data-td-corpus': '',
-                  'aria-current': 'true',
-                  onClick: () => { try { ctx.layout.selectPanel(WORKBENCH_PANEL_ID) } catch { /* host has no panel mode */ } },
-                }, h('span', { className: 'dsh-td-ws-dot' }), h('span', { className: 'dsh-td-ws-label' }, tWorkbench('corpus'))))
-              : null,
-            // No saved canvas is a state of its own even while the sample corpus
-            // is the open graph, so it names the action that fixes it.
-            projectRows.length === 0
-              ? h('div', { className: 'dsh-td-ws-empty', 'data-td-canvases-empty': '' },
-                tWorkbench(needle ? 'noCanvasMatch' : 'noCanvases'),
-                ' ',
-                needle ? null : h('button', {
+                  className: 'dsh-td-ws-section-toggle',
+                  'aria-expanded': canvasesOpen ? 'true' : 'false',
+                  'data-td-section-toggle': 'canvases',
+                  onClick: () => setCanvasesOpen((open) => !open),
+                },
+                  h('span', { className: 'dsh-td-ws-section-chevron' }, h(SidebarIcon, { name: 'chevron', size: 12 })),
+                  `${tWorkbench('canvases')} (${projectRows.length})`,
+                ),
+                h('button', {
+                  type: 'button',
+                  className: 'dsh-td-ws-section-add',
+                  'data-td-canvas-add': '',
+                  title: tWorkbench('newCanvas'),
+                  onClick: () => { void addCanvas() },
+                }, h(SidebarIcon, { name: 'plus', size: 13 }), tWorkbench('newCanvas')),
+              ),
+              h('div', { hidden: !canvasesOpen, 'data-td-section-body': 'canvases' },
+                projectState.source === 'corpus'
+                  ? h('div', { className: 'dsh-td-ws-item' },
+                    h('button', {
+                      type: 'button',
+                      className: 'dsh-td-ws-row' + (workbenchMode.route === 'canvas' ? ' is-active' : ''),
+                      'data-td-corpus': '',
+                      'aria-current': workbenchMode.route === 'canvas' ? 'true' : undefined,
+                      onClick: () => { openCanvasWorkbench({ bridge: bridgeApi, selectBeforeLoad: true, onError: setBridgeError }) },
+                    }, h('span', { className: 'dsh-td-ws-dot' }), h('span', { className: 'dsh-td-ws-label' }, tWorkbench('corpus'))))
+                  : null,
+                projectRows.length === 0
+                  ? h('div', { className: 'dsh-td-ws-empty', 'data-td-canvases-empty': '' },
+                    tWorkbench(needle ? 'noCanvasMatch' : 'noCanvases'),
+                    ' ',
+                    needle ? null : h('button', {
+                      type: 'button',
+                      className: 'dsh-td-ws-section-toggle',
+                      'data-td-canvases-empty-add': '',
+                      onClick: () => { void addCanvas() },
+                    }, tWorkbench('newCanvas')))
+                  : projectRows.map((project) => renderCanvas(project, false)),
+                archivedCanvasRows.length === 0 ? null : h('div', { className: 'dsh-td-ws-section' },
+                  h('button', {
+                    type: 'button',
+                    className: 'dsh-td-ws-section-toggle',
+                    'aria-expanded': showArchivedCanvases ? 'true' : 'false',
+                    'data-td-canvas-archived-toggle': '',
+                    onClick: () => setShowArchivedCanvases((value) => !value),
+                  }, showArchivedCanvases ? '▾' : '▸', `已归档画布 (${archivedCanvasRows.length})`)),
+                showArchivedCanvases ? archivedCanvasRows.map((canvas) => renderCanvas(canvas, true)) : null,
+                canvasNote === null ? null : h('div', {
+                  className: 'dsh-td-ws-note' + (canvasNote.kind === 'error' ? ' is-error' : ''),
+                  role: canvasNote.kind === 'error' ? 'alert' : 'status',
+                  'data-td-canvas-note': '',
+                }, canvasNote.text),
+                bridgeError === null ? null : h('div', { className: 'dsh-td-ws-note is-error', role: 'alert' }, bridgeError),
+              ),
+            ),
+            h('div', { className: 'dsh-td-ws-group', id: 'td-browser-sessions', 'data-td-section': 'sessions' },
+              h('div', { className: 'dsh-td-ws-section' },
+                h('button', {
                   type: 'button',
                   className: 'dsh-td-ws-section-toggle',
-                  'data-td-canvases-empty-add': '',
-                  onClick: () => { void addCanvas() },
-                }, '新建画布'))
-              : projectRows.map((project) => renderCanvas(project, false)),
-            archivedCanvasRows.length === 0 ? null : h('div', { className: 'dsh-td-ws-section' },
-              h('button', {
-                type: 'button',
-                className: 'dsh-td-ws-section-toggle',
-                'aria-expanded': showArchivedCanvases ? 'true' : 'false',
-                'data-td-canvas-archived-toggle': '',
-                onClick: () => setShowArchivedCanvases((value) => !value),
-              }, showArchivedCanvases ? '▾' : '▸', `已归档画布 (${archivedCanvasRows.length})`)),
-            showArchivedCanvases ? archivedCanvasRows.map((canvas) => renderCanvas(canvas, true)) : null,
-            canvasNote === null ? null : h('div', {
-              className: 'dsh-td-ws-note' + (canvasNote.kind === 'error' ? ' is-error' : ''),
-              role: canvasNote.kind === 'error' ? 'alert' : 'status',
-              'data-td-canvas-note': '',
-            }, canvasNote.text),
-              bridgeError === null ? null : h('div', { className: 'dsh-td-ws-note is-error', role: 'alert' }, bridgeError),
-            ),
-            h('div', { id: 'td-browser-sessions', role: 'tabpanel', 'aria-labelledby': 'td-browser-tab-sessions',
-              hidden: browserView !== 'sessions' },
-              h('label', { className: 'dsh-td-session-filter' }, '查看范围',
-                h('select', { value: sessionFilter, 'aria-label': '会话所属画布', 'data-td-session-filter': '',
-                  onChange: event => { setSessionFilter(event.target.value); setMenuId(null); setShowArchived(true) } },
-                h('option', { value: '' }, '全部会话'),
-                !sessionFilter || filterProjects.has(sessionFilter) ? null : h('option', { value: sessionFilter }, '原画布不可确认'),
-                [...filterProjects.values()].map(project => h('option', { key: project.id, value: project.id },
-                  `${project.name}${lifecycleLabel(project.lifecycle) ? ` · ${lifecycleLabel(project.lifecycle)}` : ''}`)))),
-              associations.status === 'error' || !bridgeApi ? h('div', { className: 'dsh-td-ws-note is-error', role: 'alert', 'data-td-association-error': '' },
-                `关联记录无法读取：${associations.error ?? '画布桥尚不可用'}。`,
-                h('button', { type: 'button', onClick: () => setAssociationReload(value => value + 1) }, '重新读取')) : null,
-              sessionFilter && associations.status === 'loading' ? h('div', { className: 'dsh-td-ws-note', role: 'status' }, '读取关联会话…') : null,
-              sessionFilter && associations.status === 'ready' && scopedAssociations.length === 0
-                ? h('div', { className: 'dsh-td-ws-empty', 'data-td-associations-empty': '' }, '此画布还没有关联会话。新研究执行会在这里出现；旧会话可在“全部会话”的菜单中明确关联。') : null,
-              sessionFilter && filterProject?.lifecycle === 'deleted' ? h('div', { className: 'dsh-td-ws-note' }, '原画布已删除；会话保留。停止运行中的任务仍需单独操作。') : null,
-              unavailableAssociations.map(item => h('div', { key: item.sessionId, className: 'dsh-td-ws-note',
-                'data-td-association-unavailable': item.sessionId },
-                renderAssociationSource(item), `会话 ${item.sessionId} 未在宿主列表中，可能已不可用。`,
-                h('button', { type: 'button', onClick: () => {
-                  try { openHostSession?.(item.sessionId) } catch (error) { setSessionError(describeError(error)) }
-                } }, '打开原会话'))),
-              h('div', { className: 'dsh-td-ws-section' }, tWorkbench('saved'), ' · ', restRows.length + pinnedRows.length,
-                h('button', { type: 'button', className: 'dsh-td-ws-section-toggle', 'data-td-session-add': '',
-                  'aria-label': '新建会话', onClick: () => {
-                    setSessionError(null)
-                    setSessionFilter('')
-                    void callWorkspace('startSession').catch((error) => setSessionError(describeError(error)))
-                  } }, h(SidebarIcon, { name: 'plus', size: 14 }), '新会话')),
-              sessionError === null ? null : h('div', { className: 'dsh-td-ws-note is-error', role: 'alert' }, sessionError),
-            pinnedRows.length === 0 ? null : h('div', { className: 'dsh-td-ws-section', 'data-td-pinned-section': '' }, '置顶'),
-            pinnedRows.map((session) => renderSession(session, false)),
-            sessionFilter === '' && visibleRest.length === 0 && pinnedRows.length === 0
-              ? (sessionQuery.trim() === '' ? h('div', { className: 'dsh-td-ws-empty', 'data-td-sessions-empty': '' }, tWorkbench('noSessions')) : null)
-              : (() => {
-                const nodes = []
-                let bucket = null
-                for (const session of visibleRest) {
-                  const next = bucketOf(session)
-                  if (next !== bucket) {
-                    nodes.push(h('div', { key: `wm-${next}`, className: 'dsh-td-ws-watermark', 'data-td-watermark': next }, next))
-                    bucket = next
-                  }
-                  nodes.push(renderSession(session, false))
-                }
-                return nodes
-              })(),
-            sessionQuery.trim() === '' || visibleRest.length > 0 || pinnedRows.length > 0 || visibleArchived.length > 0
-              ? null
-              : (content.status === 'ready' && contentItems.length === 0 && !content.hasMore && (sessionFilter === '' || associations.status === 'ready')
-                ? h('div', { className: 'dsh-td-ws-empty', 'data-td-no-match': '' }, '标题与内容都没有匹配。')
-                : null),
-            renderContentHits(),
-            visibleRest.length > 0 && restRows.length > visibleRest.length
-              ? h('div', { className: 'dsh-td-ws-note' }, `还有 ${restRows.length - visibleRest.length} 个会话；用搜索缩小范围。`)
-              : null,
-            archivedRows.length === 0 ? null : h('div', { className: 'dsh-td-ws-section' },
-              h('button', {
-                type: 'button',
-                className: 'dsh-td-ws-section-toggle',
-                'aria-expanded': showArchived ? 'true' : 'false',
-                'data-td-archived-toggle': '',
-                onClick: () => setShowArchived((value) => !value),
-              }, showArchived ? '▾' : '▸', `已归档 (${archivedRows.length})`)),
-            showArchived ? visibleArchived.map((session) => renderSession(session, true)) : null,
+                  'aria-expanded': sessionsOpen ? 'true' : 'false',
+                  'data-td-section-toggle': 'sessions',
+                  onClick: () => setSessionsOpen((open) => !open),
+                },
+                  h('span', { className: 'dsh-td-ws-section-chevron' }, h(SidebarIcon, { name: 'chevron', size: 12 })),
+                  `${tWorkbench('sessions')} (${restRows.length + pinnedRows.length})`,
+                ),
+                h('button', {
+                  type: 'button',
+                  className: 'dsh-td-ws-section-add',
+                  'data-td-session-add': '',
+                  'aria-label': '新建会话',
+                  onClick: () => { void createSessionAndOpenInMode() },
+                }, h(SidebarIcon, { name: 'plus', size: 13 }), tWorkbench('newSession')),
+              ),
+              h('div', { hidden: !sessionsOpen, 'data-td-section-body': 'sessions' },
+                sessionFilter !== ''
+                  ? h('div', { className: 'dsh-td-ws-filter-chip', 'data-td-session-filter-chip': sessionFilter },
+                    h('span', null, `仅看画布：${filterProject?.name ?? sessionFilter}${filterProject && lifecycleLabel(filterProject.lifecycle) ? ` · ${lifecycleLabel(filterProject.lifecycle)}` : ''}`),
+                    h('button', {
+                      type: 'button',
+                      'data-td-session-filter-clear': '',
+                      onClick: () => setSessionFilter(''),
+                    }, '清除'),
+                  )
+                  : null,
+                associations.status === 'error' ? h('div', { className: 'dsh-td-ws-note is-error', role: 'alert', 'data-td-association-error': '' },
+                  `关联记录无法读取：${associations.error ?? '画布桥尚不可用'}。`,
+                  h('button', { type: 'button', onClick: () => setAssociationReload(value => value + 1) }, '重新读取')) : null,
+                sessionFilter && associations.status === 'loading' ? h('div', { className: 'dsh-td-ws-note', role: 'status' }, '读取关联会话…') : null,
+                sessionFilter && associations.status === 'ready' && scopedAssociations.length === 0
+                  ? h('div', { className: 'dsh-td-ws-empty', 'data-td-associations-empty': '' }, '此画布还没有关联会话。新研究执行会在这里出现；旧会话可在会话菜单中明确关联。') : null,
+                sessionFilter && filterProject?.lifecycle === 'deleted' ? h('div', { className: 'dsh-td-ws-note' }, '原画布已删除；会话保留。停止运行中的任务仍需单独操作。') : null,
+                unavailableAssociations.map(item => h('div', { key: item.sessionId, className: 'dsh-td-ws-note',
+                  'data-td-association-unavailable': item.sessionId },
+                  renderAssociationSource(item), `会话 ${item.sessionId} 未在宿主列表中，可能已不可用。`,
+                  h('button', { type: 'button', onClick: () => {
+                    try { openHostSession?.(item.sessionId) } catch (error) { setSessionError(describeError(error)) }
+                  } }, tWorkbench('openInHostSession')))),
+                sessionError === null ? null : h('div', { className: 'dsh-td-ws-note is-error', role: 'alert', 'data-td-session-error': '' }, sessionError),
+                pinnedRows.length === 0 ? null : h('div', { className: 'dsh-td-ws-watermark', 'data-td-pinned-section': '' }, '置顶'),
+                pinnedRows.map((session) => renderSession(session, false)),
+                sessionFilter === '' && visibleRest.length === 0 && pinnedRows.length === 0
+                  ? (searchQuery.trim() === '' ? h('div', { className: 'dsh-td-ws-empty', 'data-td-sessions-empty': '' }, tWorkbench('noSessions')) : null)
+                  : (() => {
+                    const nodes = []
+                    let bucket = null
+                    for (const session of visibleRest) {
+                      const next = bucketOf(session)
+                      if (next !== bucket) {
+                        nodes.push(h('div', { key: `wm-${next}`, className: 'dsh-td-ws-watermark', 'data-td-watermark': next }, next))
+                        bucket = next
+                      }
+                      nodes.push(renderSession(session, false))
+                    }
+                    return nodes
+                  })(),
+                searchQuery.trim() === '' || visibleRest.length > 0 || pinnedRows.length > 0 || visibleArchived.length > 0
+                  ? null
+                  : (content.status === 'ready' && contentItems.length === 0 && !content.hasMore && (sessionFilter === '' || associations.status === 'ready')
+                    ? h('div', { className: 'dsh-td-ws-empty', 'data-td-no-match': '' }, '标题与内容都没有匹配。')
+                    : null),
+                renderContentHits(),
+                visibleRest.length > 0 && restRows.length > visibleRest.length
+                  ? h('div', { className: 'dsh-td-ws-note' }, `还有 ${restRows.length - visibleRest.length} 个会话；用搜索缩小范围。`)
+                  : null,
+                archivedRows.length === 0 ? null : h('div', { className: 'dsh-td-ws-section' },
+                  h('button', {
+                    type: 'button',
+                    className: 'dsh-td-ws-section-toggle',
+                    'aria-expanded': showArchived ? 'true' : 'false',
+                    'data-td-archived-toggle': '',
+                    onClick: () => setShowArchived((value) => !value),
+                  }, showArchived ? '▾' : '▸', `已归档 (${archivedRows.length})`)),
+                showArchived ? visibleArchived.map((session) => renderSession(session, true)) : null,
+              ),
             ),
           ),
           archiveAsk === null ? null : h('div', {

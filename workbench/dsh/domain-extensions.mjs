@@ -2,6 +2,10 @@
 import { lstat, readFile, stat } from 'node:fs/promises'
 import { validateWorkflowHooks } from '../../packages/workbench-protocols/src/workflow-hooks-contract.mjs'
 import {
+  validateDomainReportPreset,
+  validateDomainStageActionDef,
+} from '../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs'
+import {
   HostRouteError,
   failHostRoute as fail,
   fence,
@@ -14,6 +18,129 @@ import { registerDomainPackWorkflowHooks } from './workflow-hooks.mjs'
 
 const PACK_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/
 const SAFE_RELATIVE_URL_RE = /^\/(?!\/)/
+const SHARED_REPORT_EXTENSIONS_SYMBOL = Symbol.for('phytory.domainReportExtensions')
+
+function getSharedReportExtensionsMap() {
+  if (!globalThis[SHARED_REPORT_EXTENSIONS_SYMBOL]) {
+    globalThis[SHARED_REPORT_EXTENSIONS_SYMBOL] = new Map()
+  }
+  return globalThis[SHARED_REPORT_EXTENSIONS_SYMBOL]
+}
+
+function extractValidatedReportPresets(rawPresets, packId) {
+  const list = []
+  const seen = new Set()
+  if (!Array.isArray(rawPresets)) return list
+  for (const raw of rawPresets) {
+    const check = validateDomainReportPreset(raw, {
+      packId,
+      hasSidecar: true,
+      requireDeclaredSidecar: false,
+    })
+    if (!check.ok || seen.has(check.preset.id)) continue
+    seen.add(check.preset.id)
+    list.push(check.preset)
+  }
+  return list
+}
+
+function extractValidatedStageActions(rawActions, packId) {
+  const list = []
+  const seen = new Set()
+  if (!Array.isArray(rawActions)) return list
+  for (const raw of rawActions) {
+    const check = validateDomainStageActionDef(raw, { packId })
+    if (!check.ok || seen.has(check.actionDef.name)) continue
+    seen.add(check.actionDef.name)
+    list.push(check.actionDef)
+  }
+  return list
+}
+
+export function registerDomainPackReportExtensions(domainExtensions = []) {
+  const map = getSharedReportExtensionsMap()
+  if (!Array.isArray(domainExtensions)) return map
+  for (const item of domainExtensions) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    if (typeof item.id !== 'string' || !PACK_ID_RE.test(item.id)) continue
+    const descriptor = item.descriptor && typeof item.descriptor === 'object' && !Array.isArray(item.descriptor)
+      ? item.descriptor
+      : null
+    const reportPresets = extractValidatedReportPresets(
+      item.reportPresets ?? descriptor?.reportPresets,
+      item.id,
+    )
+    const stageActions = extractValidatedStageActions(
+      item.stageActions ?? descriptor?.stageActions,
+      item.id,
+    )
+    if (reportPresets.length === 0 && stageActions.length === 0) continue
+    map.set(item.id, {
+      packId: item.id,
+      packName: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : item.id,
+      reportPresets,
+      stageActions,
+    })
+  }
+  return map
+}
+
+export function clearRegisteredDomainReportExtensions() {
+  getSharedReportExtensionsMap().clear()
+}
+
+export function getRegisteredDomainReportPresets(extraDomainExtensions = []) {
+  const seen = new Set()
+  const out = []
+  const pushFrom = (packId, packName, presets) => {
+    for (const preset of presets) {
+      if (seen.has(preset.id)) continue
+      seen.add(preset.id)
+      out.push({
+        ...preset,
+        packId: preset.packId || packId,
+        ...(packName ? { packName } : {}),
+      })
+    }
+  }
+  if (Array.isArray(extraDomainExtensions)) {
+    for (const item of extraDomainExtensions) {
+      if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !PACK_ID_RE.test(item.id)) continue
+      const descriptor = item.descriptor && typeof item.descriptor === 'object' ? item.descriptor : null
+      const presets = extractValidatedReportPresets(item.reportPresets ?? descriptor?.reportPresets, item.id)
+      const packName = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : item.id
+      pushFrom(item.id, packName, presets)
+    }
+  }
+  for (const entry of getSharedReportExtensionsMap().values()) {
+    pushFrom(entry.packId, entry.packName, entry.reportPresets)
+  }
+  return out
+}
+
+export function getRegisteredDomainStageActions(extraDomainExtensions = []) {
+  const seen = new Set()
+  const out = []
+  const pushFrom = (actions) => {
+    for (const actionDef of actions) {
+      if (seen.has(actionDef.name)) continue
+      seen.add(actionDef.name)
+      out.push(actionDef)
+    }
+  }
+  if (Array.isArray(extraDomainExtensions)) {
+    for (const item of extraDomainExtensions) {
+      if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !PACK_ID_RE.test(item.id)) continue
+      const descriptor = item.descriptor && typeof item.descriptor === 'object' ? item.descriptor : null
+      const actions = extractValidatedStageActions(item.stageActions ?? descriptor?.stageActions, item.id)
+      pushFrom(actions)
+    }
+  }
+  for (const entry of getSharedReportExtensionsMap().values()) {
+    pushFrom(entry.stageActions)
+  }
+  return out
+}
 
 function normalizeExtensions(rawList, prefix) {
   const publicList = []
@@ -41,6 +168,22 @@ function normalizeExtensions(rawList, prefix) {
       ? validateWorkflowHooks(rawHooks, { packId: item.id, hasSidecar: true, requireDeclaredSidecar: false })
       : null
 
+    const reportPresets = extractValidatedReportPresets(
+      item.reportPresets ?? descriptor?.reportPresets,
+      item.id,
+    )
+    const stageActions = extractValidatedStageActions(
+      item.stageActions ?? descriptor?.stageActions,
+      item.id,
+    )
+
+    if (descriptor) {
+      if (reportPresets.length > 0) descriptor.reportPresets = reportPresets
+      else delete descriptor.reportPresets
+      if (stageActions.length > 0) descriptor.stageActions = stageActions
+      else delete descriptor.stageActions
+    }
+
     const publicMeta = {
       id: item.id,
       name: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : item.id,
@@ -56,6 +199,8 @@ function normalizeExtensions(rawList, prefix) {
       presets: Array.isArray(item.presets)
         ? item.presets.filter(preset => typeof preset === 'string' && preset.trim())
         : [],
+      ...(reportPresets.length > 0 ? { reportPresets } : {}),
+      ...(stageActions.length > 0 ? { stageActions } : {}),
       ...(validatedHooks?.ok ? { workflowHooks: validatedHooks.hooks } : {}),
       protocolPresets: item.protocolPresets && typeof item.protocolPresets === 'object' && !Array.isArray(item.protocolPresets)
         ? Object.fromEntries(
@@ -148,6 +293,7 @@ export function createDomainExtensionsHandlers(config = {}) {
 export function registerDomainExtensions(ctx, config = {}) {
   if (Array.isArray(config.domainExtensions) && config.domainExtensions.length > 0) {
     registerDomainPackWorkflowHooks(config.domainExtensions)
+    registerDomainPackReportExtensions(config.domainExtensions)
   }
   const webServer = safeService(ctx, 'webServer')
   if (!webServer || typeof webServer.register !== 'function') {

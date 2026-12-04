@@ -1,7 +1,18 @@
 import { useSyncExternalStore, type ComponentType } from 'react';
+import type {
+  DomainReportPresetDef,
+  DomainStageActionDef,
+} from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
+import {
+  validateDomainReportPreset,
+  validateDomainStageActionDef,
+} from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import type { WorkbenchGraph, WorkbenchNode } from './model.ts';
 import type { WorkbenchRoute } from './ui-slice.ts';
 import type { ResearchEntity } from './research.ts';
+
+export type DomainReportPresetDescriptor = DomainReportPresetDef & { packId: string };
+export type DomainStageActionDescriptor = DomainStageActionDef;
 
 export interface DomainLedgerRouteDescriptor {
   id: WorkbenchRoute | string;
@@ -153,6 +164,8 @@ export interface DomainExtensionDescriptor {
   cisProvenanceValidator?: DomainCisProvenanceValidator;
   composedViewBlocks?: readonly DomainComposedViewBlockDescriptor[];
   draftForms?: readonly DomainDraftFormDescriptor[];
+  reportPresets?: readonly DomainReportPresetDef[];
+  stageActions?: readonly DomainStageActionDef[];
 }
 
 export interface DomainExtensionRegistryApi {
@@ -173,6 +186,10 @@ export interface DomainExtensionRegistryApi {
   getDomainCisProvenanceValidator: () => DomainCisProvenanceValidator | null;
   getDomainComposedViewBlocks: () => readonly DomainComposedViewBlockDescriptor[];
   getDomainDraftForms: () => readonly DomainDraftFormDescriptor[];
+  getDomainReportPresets: () => readonly DomainReportPresetDescriptor[];
+  useDomainReportPresets: () => readonly DomainReportPresetDescriptor[];
+  getDomainStageActions: () => readonly DomainStageActionDescriptor[];
+  useDomainStageActions: () => readonly DomainStageActionDescriptor[];
   hydrateDomainExtensionsFromHost: () => Promise<readonly DomainExtensionDescriptor[]>;
 }
 
@@ -181,6 +198,8 @@ const EXTENSIONS_ENDPOINT = '/thoughtdag/api/workbench/extensions';
 let registeredExtensions: readonly DomainExtensionDescriptor[] = [];
 let cachedComposedViewBlocks: readonly DomainComposedViewBlockDescriptor[] = Object.freeze([]);
 let cachedDraftForms: readonly DomainDraftFormDescriptor[] = Object.freeze([]);
+let cachedReportPresets: readonly DomainReportPresetDescriptor[] = Object.freeze([]);
+let cachedStageActions: readonly DomainStageActionDescriptor[] = Object.freeze([]);
 const listeners = new Set<() => void>();
 const loadedModuleUrls = new Set<string>();
 let activeHydration: Promise<readonly DomainExtensionDescriptor[]> | null = null;
@@ -188,12 +207,38 @@ let activeHydration: Promise<readonly DomainExtensionDescriptor[]> | null = null
 function rebuildDerivedSnapshots(): void {
   const blocks: DomainComposedViewBlockDescriptor[] = [];
   const forms: DomainDraftFormDescriptor[] = [];
+  const reportPresets: DomainReportPresetDescriptor[] = [];
+  const seenPresetIds = new Set<string>();
+  const stageActions: DomainStageActionDescriptor[] = [];
+  const seenActionNames = new Set<string>();
   for (const ext of registeredExtensions) {
     if (Array.isArray(ext.composedViewBlocks)) blocks.push(...ext.composedViewBlocks);
     if (Array.isArray(ext.draftForms)) forms.push(...ext.draftForms);
+    if (Array.isArray(ext.reportPresets)) {
+      for (const rawPreset of ext.reportPresets) {
+        const checked = validateDomainReportPreset(rawPreset, {
+          packId: ext.id,
+          hasSidecar: true,
+          requireDeclaredSidecar: false,
+        });
+        if (!checked.ok || seenPresetIds.has(checked.preset.id)) continue;
+        seenPresetIds.add(checked.preset.id);
+        reportPresets.push({ ...checked.preset, packId: checked.preset.packId ?? ext.id });
+      }
+    }
+    if (Array.isArray(ext.stageActions)) {
+      for (const rawAction of ext.stageActions) {
+        const checked = validateDomainStageActionDef(rawAction, { packId: ext.id });
+        if (!checked.ok || seenActionNames.has(checked.actionDef.name)) continue;
+        seenActionNames.add(checked.actionDef.name);
+        stageActions.push(checked.actionDef);
+      }
+    }
   }
   cachedComposedViewBlocks = Object.freeze(blocks);
   cachedDraftForms = Object.freeze(forms);
+  cachedReportPresets = Object.freeze(reportPresets);
+  cachedStageActions = Object.freeze(stageActions);
 }
 
 function emitChange(): void {
@@ -414,6 +459,22 @@ export function useDomainDraftForms(): readonly DomainDraftFormDescriptor[] {
   return useSyncExternalStore(subscribe, getDomainDraftForms, getDomainDraftForms);
 }
 
+export function getDomainReportPresets(): readonly DomainReportPresetDescriptor[] {
+  return cachedReportPresets;
+}
+
+export function useDomainReportPresets(): readonly DomainReportPresetDescriptor[] {
+  return useSyncExternalStore(subscribe, getDomainReportPresets, getDomainReportPresets);
+}
+
+export function getDomainStageActions(): readonly DomainStageActionDescriptor[] {
+  return cachedStageActions;
+}
+
+export function useDomainStageActions(): readonly DomainStageActionDescriptor[] {
+  return useSyncExternalStore(subscribe, getDomainStageActions, getDomainStageActions);
+}
+
 export const domainExtensionRegistryApi: DomainExtensionRegistryApi = Object.freeze({
   registerDomainExtension,
   clearDomainExtensions,
@@ -432,13 +493,20 @@ export const domainExtensionRegistryApi: DomainExtensionRegistryApi = Object.fre
   getDomainCisProvenanceValidator,
   getDomainComposedViewBlocks,
   getDomainDraftForms,
+  getDomainReportPresets,
+  useDomainReportPresets,
+  getDomainStageActions,
+  useDomainStageActions,
   hydrateDomainExtensionsFromHost,
 });
 
 interface HostExtensionEntry {
   id?: unknown;
+  name?: unknown;
   extensionModuleUrl?: unknown;
   descriptor?: unknown;
+  reportPresets?: unknown;
+  stageActions?: unknown;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -489,7 +557,25 @@ async function runHostExtensionHydration(): Promise<readonly DomainExtensionDesc
     if (!isObject(rawEntry)) continue;
     const entry = rawEntry as HostExtensionEntry;
     if (isObject(entry.descriptor) && typeof entry.descriptor.id === 'string') {
-      registerDomainExtension(entry.descriptor as unknown as DomainExtensionDescriptor);
+      const mergedDescriptor: Record<string, unknown> = { ...entry.descriptor };
+      if (!Array.isArray(mergedDescriptor.reportPresets) && Array.isArray(entry.reportPresets)) {
+        mergedDescriptor.reportPresets = entry.reportPresets;
+      }
+      if (!Array.isArray(mergedDescriptor.stageActions) && Array.isArray(entry.stageActions)) {
+        mergedDescriptor.stageActions = entry.stageActions;
+      }
+      registerDomainExtension(mergedDescriptor as unknown as DomainExtensionDescriptor);
+    } else if (
+      typeof entry.id === 'string'
+      && entry.id.trim() !== ''
+      && (Array.isArray(entry.reportPresets) || Array.isArray(entry.stageActions))
+    ) {
+      registerDomainExtension({
+        id: entry.id.trim(),
+        ...(typeof entry.name === 'string' && entry.name.trim() ? { name: entry.name.trim() } : {}),
+        ...(Array.isArray(entry.reportPresets) ? { reportPresets: entry.reportPresets as DomainReportPresetDef[] } : {}),
+        ...(Array.isArray(entry.stageActions) ? { stageActions: entry.stageActions as DomainStageActionDef[] } : {}),
+      });
     }
     if (typeof entry.extensionModuleUrl === 'string' && entry.extensionModuleUrl.trim() !== '') {
       const url = entry.extensionModuleUrl.trim();

@@ -8,7 +8,7 @@
     "displayName": "Phytory Botanical Workbench",
     "sourceDesignMdScreen": "projects/6986398576035845283/screens/7123441482727132589"
   },
-  "lastSyncTime": "2026-12-03T15:46:00.000000+08:00",
+  "lastSyncTime": "2026-12-03T23:46:00.000000+08:00",
   "screens": {
     "shell-loading": {
       "id": "b3cb062fe2e04e5ea5ee605cd68131ac",
@@ -86,6 +86,20 @@
       "title": "Phytory 禾络 - 设置：卡面交互视图与决策模型",
       "width": "2560",
       "height": "2884"
+    },
+    "session-mode-overview": {
+      "id": "b452ce0903dc48eaa860fc8ea7dc73cf",
+      "name": "projects/6986398576035845283/screens/b452ce0903dc48eaa860fc8ea7dc73cf",
+      "title": "Phytory 禾络 - 会话模式（总览网格视图 V2）",
+      "width": "2560",
+      "height": "2048"
+    },
+    "session-mode-focused": {
+      "id": "6c745614de89412781098461f1825c61",
+      "name": "projects/6986398576035845283/screens/6c745614de89412781098461f1825c61",
+      "title": "Phytory 禾络 - 会话模式（单卡聚焦视图与宿主审批）",
+      "width": "2560",
+      "height": "2082"
     }
   }
 }

@@ -10,7 +10,7 @@ test('history restores route and session pointer while preserving the host state
   }, nodes: [{ payload: 'also not persisted' }], runHandoff: { secret: 'transient' } });
   const written = withReadingHistory(host, snapshot);
   assert.deepEqual(readReadingHistory(written), {
-    route: 'sessions', reading: { sessions: { id: 'session-7' } },
+    route: 'session', reading: { session: { id: 'session-7' } },
   });
   assert.equal(written?.hostSession, 'chat-17');
   assert.deepEqual(written?.navigation, { tab: 'chat', scroll: 240 });
@@ -23,7 +23,7 @@ test('reloading a retired route opens canvas while preserving saved pointers and
   const selected = { id: 'cohort-summary-session' };
   const snapshot = readingHistorySnapshot({ route: 'cohort_summary', reading: { sessions: { ...selected, results: [{ estimate: 0.01 }] } } });
   const history = withReadingHistory({ dshPanel: 'main' }, snapshot);
-  assert.deepEqual(initialReadingHistory(history, {}, 'reload'), { route: 'canvas', reading: { sessions: selected } });
+  assert.deepEqual(initialReadingHistory(history, {}, 'reload'), { route: 'canvas', reading: { session: selected } });
   assert.doesNotMatch(JSON.stringify(history), /estimate|results/);
 });
 
@@ -53,18 +53,18 @@ test('route and session selection get restorable steps without registering an em
     previous = next;
   };
   navigate({ route: 'canvas', reading: {} });
-  navigate({ route: 'sessions', reading: {} });
-  navigate({ route: 'sessions', reading: { sessions: { id: null } } });
+  navigate({ route: 'session', reading: {} });
+  navigate({ route: 'session', reading: { session: { id: null } } });
   assert.equal(history.entries.length, 2);
-  navigate({ route: 'sessions', reading: { sessions: { id: 'session-a' } } });
-  navigate({ route: 'sessions', reading: { sessions: { id: 'session-a' } } });
-  navigate({ route: 'sessions', reading: { sessions: { id: 'session-b' } } });
+  navigate({ route: 'session', reading: { session: { id: 'session-a' } } });
+  navigate({ route: 'session', reading: { session: { id: 'session-a' } } });
+  navigate({ route: 'session', reading: { session: { id: 'session-b' } } });
   assert.equal(history.entries.length, 4);
   assert.deepEqual(readReadingHistory(history.entries[2]), {
-    route: 'sessions', reading: { sessions: { id: 'session-a' } },
+    route: 'session', reading: { session: { id: 'session-a' } },
   });
   assert.deepEqual(readReadingHistory(history.entries[3]), {
-    route: 'sessions', reading: { sessions: { id: 'session-b' } },
+    route: 'session', reading: { session: { id: 'session-b' } },
   });
   assert.ok(history.entries.every((entry) => (entry as { hostSession: string }).hostSession === 'chat-17'));
   assert.deepEqual(history.urlArguments, [], 'history leaves the current URL, auth query and hash untouched');
@@ -75,11 +75,11 @@ test('back restores the snapshot and a fresh restore marker while discarding tra
     route: 'sessions', reading: { sessions: { id: 'session-missing-from-catalog' } },
   }));
   assert.deepEqual(restoreReadingHistory(entry, 7), {
-    route: 'sessions', reading: { sessions: { id: 'session-missing-from-catalog' } },
+    route: 'session', reading: { session: { id: 'session-missing-from-catalog' } },
     readingRestore: 8, focusRequest: null, menu: null,
   });
   assert.equal(restoreReadingHistory({ hostSession: 'chat-18' }, 7), null);
   assert.equal(restoreReadingHistory(null, 7), null);
-  assert.equal(withReadingHistory('host-owned-string', readingHistorySnapshot({ route: 'sessions' })), null,
+  assert.equal(withReadingHistory('host-owned-string', readingHistorySnapshot({ route: 'session' })), null,
     'non-object host state is left intact when it cannot safely hold a namespace');
 });

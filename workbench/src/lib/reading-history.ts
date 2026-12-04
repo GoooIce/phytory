@@ -1,6 +1,6 @@
 // Browser navigation only. Canvas undo history remains in history.ts.
 // This namespace contains reading pointers/filters, never evidence or auth.
-import { isWorkbenchRoute, parseReading, type WorkbenchReading, type WorkbenchRoute } from './ui-slice.ts';
+import { normalizeWorkbenchRoute, parseReading, type WorkbenchReading, type WorkbenchRoute } from './ui-slice.ts';
 
 const HISTORY_KEY = 'genieyumi.workbench.reading.v1';
 
@@ -18,14 +18,14 @@ function object(value: unknown): Record<string, unknown> | null {
 export function readingHistorySnapshot(value: unknown): ReadingHistorySnapshot {
   const source = object(value);
   return {
-    route: isWorkbenchRoute(source?.route) ? source.route : 'canvas',
+    route: normalizeWorkbenchRoute(source?.route) ?? 'canvas',
     reading: parseReading(source?.reading),
   };
 }
 
 export function readReadingHistory(value: unknown): ReadingHistorySnapshot | null {
   const entry = object(object(value)?.[HISTORY_KEY]);
-  return isWorkbenchRoute(entry?.route) ? readingHistorySnapshot(entry) : null;
+  return normalizeWorkbenchRoute(entry?.route) !== null ? readingHistorySnapshot(entry) : null;
 }
 
 /** Resolve a document entry independently of subsequent popstate navigation. */
@@ -53,7 +53,7 @@ export interface ReadingHistoryPort {
 }
 
 function activeReading(snapshot: ReadingHistorySnapshot) {
-  return snapshot.route === 'sessions' ? snapshot.reading.sessions : undefined;
+  return snapshot.route === 'session' ? snapshot.reading.session : undefined;
 }
 
 /** Route/object/filter changes are steps; view initialization replaces the

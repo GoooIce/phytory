@@ -4179,7 +4179,8 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
       import { PhytoryWizardDrawer } from '../canvas/PhytoryWizardDrawer.tsx';
       import { WorkspaceInitDialog } from '../canvas/WorkspaceInitDialog.tsx';
       import { WorkspaceConventionDialog } from '../canvas/WorkspaceConventionDialog.tsx';
-      import { SessionsRoute } from '../evidence/SessionsRoute.tsx';
+      import { SessionModeRoute } from '../session/SessionModeRoute.tsx';
+      import { useSessionStageStore } from '../lib/session-stage-store.ts';
       import { SettingsRoute } from '../evidence/SettingsRoute.tsx';
       import { ThoughtEdgeView } from '../canvas/ThoughtEdgeView.tsx';
       import { NodePorts } from '../canvas/NodePorts.tsx';
@@ -4362,8 +4363,28 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
             triageCreatePromptOpen: true,
             promotionPrompt: { sourceNodeId: 'n-prom' },
             workspaceInitPrompt: { command: 'init', reason: '需要绑定工作区' },
-            reading: { sessions: { id: 'sess-ssr' } },
+            reading: { session: { id: 'sess-ssr' } },
+            sessionModeWorkspaceId: 'ws-s2',
+            sessionModeSessionId: 'sess-ssr',
           });
+
+          const stageInit = useSessionStageStore.getInitialState();
+          const prevStageByWorkspace = stageInit.byWorkspace;
+          useSessionStageStore.getState().reset();
+          useSessionStageStore.getState().seedCards('ws-s2', [
+            {
+              id: 'rep-s2',
+              kind: 'preset',
+              title: 'S2 只读门禁测试报表',
+              badge: '本地预设 · 只读',
+              source: 'workspace_local',
+              status: 'ready',
+              pinned: false,
+              stale: false,
+              blocks: [{ id: 's1', kind: 'summary', markdown: '只读报表正文' }],
+            },
+          ]);
+          stageInit.byWorkspace = useSessionStageStore.getState().byWorkspace;
 
           const collabInit = usePhytoryCollabUi.getInitialState();
           const prevCollab = { ...collabInit };
@@ -4386,10 +4407,8 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
                 portalTarget: {} as HTMLElement,
                 onClose: () => {},
               }));
-              sessionsHtml[c.key] = renderToString(React.createElement(SessionsRoute, {
-                initialSessions: [{ id: 'sess-ssr', live: true, createdAt: 1, mtime: 1, title: 'S', cwd: null, parentSession: null }] as never,
-                initialRows: [{ index: 0, seq: 1, role: 'user', type: 'user', title: '用户', text: 'Q', turn: 1 }] as never,
-                initialLogText: sessionLogText,
+              sessionsHtml[c.key] = renderToString(React.createElement(SessionModeRoute, {
+                initialSessionLog: sessionLogText,
               }));
               settingsHtml[c.key] = renderToString(React.createElement(SettingsRoute));
               edgeHtml[c.key] = renderToString(React.createElement(
@@ -4442,6 +4461,8 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
           } finally {
             Object.assign(init, prev);
             Object.assign(collabInit, prevCollab);
+            stageInit.byWorkspace = prevStageByWorkspace;
+            useSessionStageStore.getState().reset();
           }
         }
 
@@ -4494,8 +4515,9 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
     assert.match(out.wizardHtml.writable, /data-wizard-drawer=""/);
     assert.match(out.initHtml.writable, /data-workspace-init-confirm=""/);
     assert.doesNotMatch(out.convHtml.writable, /\breadonly\b/i);
-    assert.match(out.sessionsHtml.writable, /<button\b(?=[^>]*data-session-import="")(?![^>]*\bdisabled\b)/);
-    assert.match(out.sessionsHtml.writable, /<button\b(?=[^>]*data-trace-import-view="")(?![^>]*\bdisabled\b)/);
+    assert.match(out.sessionsHtml.writable, /<button\b(?=[^>]*data-report-card-send-canvas="rep-s2")(?![^>]*\bdisabled\b)/);
+    assert.match(out.sessionsHtml.writable, /<button\b(?=[^>]*data-chat-send-canvas="0")(?![^>]*\bdisabled\b)/);
+    assert.match(out.sessionsHtml.writable, /<button\b(?=[^>]*data-session-chat-send-canvas="")(?![^>]*\bdisabled\b)/);
     assert.match(out.settingsHtml.writable, /<button\b(?=[^>]*data-settings-convention-create="")(?![^>]*\bdisabled\b)/);
     assert.match(out.edgeHtml.writable, /data-edge-editable="true"/);
     assert.match(out.portsHtml.writable, /aria-disabled="false"/);
@@ -4507,8 +4529,10 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
       assert.doesNotMatch(out.triageHtml[mode], /data-triage-create-interactive|data-triage-create-manual/, `${mode}: TriageCreateDialog leaked`);
       assert.doesNotMatch(out.initHtml[mode], /data-workspace-init-confirm|data-workspace-init-cancel/, `${mode}: WorkspaceInitDialog leaked`);
       assert.match(out.convHtml[mode], /<textarea\b(?=[^>]*data-workspace-convention-textarea="")(?=[^>]*\breadonly\b)/i, `${mode}: WorkspaceConventionDialog textarea must be readonly`);
-      assert.match(out.sessionsHtml[mode], /<button\b(?=[^>]*data-session-import="")(?=[^>]*\bdisabled\b)/, `${mode}: SessionsRoute data-session-import must be disabled`);
-      assert.match(out.sessionsHtml[mode], /<button\b(?=[^>]*data-trace-import-view="")(?=[^>]*\bdisabled\b)/, `${mode}: SessionsRoute data-trace-import-view must be disabled`);
+      assert.match(out.sessionsHtml[mode], /<button\b(?=[^>]*data-report-card-send-canvas="rep-s2")(?=[^>]*\bdisabled\b)/, `${mode}: SessionModeRoute data-report-card-send-canvas must be disabled`);
+      assert.match(out.sessionsHtml[mode], /<button\b(?=[^>]*data-chat-send-canvas="0")(?=[^>]*\bdisabled\b)/, `${mode}: SessionModeRoute data-chat-send-canvas must be disabled`);
+      assert.match(out.sessionsHtml[mode], /<button\b(?=[^>]*data-session-chat-send-canvas="")(?=[^>]*\bdisabled\b)/, `${mode}: SessionModeRoute data-session-chat-send-canvas must be disabled`);
+      assert.match(out.sessionsHtml[mode], /<button\b(?=[^>]*data-session-chat-new="")(?=[^>]*\bdisabled\b)/, `${mode}: SessionModeRoute data-session-chat-new must be disabled`);
       assert.match(out.settingsHtml[mode], /<button\b(?=[^>]*data-settings-convention-create="")(?=[^>]*\bdisabled\b)/, `${mode}: SettingsRoute convention-create must be disabled`);
       assert.doesNotMatch(out.edgeHtml[mode], /data-edge-editable="true"/, `${mode}: ThoughtEdgeView leaked editable state`);
       assert.doesNotMatch(out.portsHtml[mode], /aria-disabled="false"/, `${mode}: NodePorts leaked enabled handle`);

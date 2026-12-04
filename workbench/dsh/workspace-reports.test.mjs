@@ -1,0 +1,580 @@
+import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { Readable } from 'node:stream'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+import { clearRegisteredDomainReportExtensions } from './domain-extensions.mjs'
+import { createWorkItem, initPhytoryWorkspace } from './phytory-store.mjs'
+import { createWorkspaceReportsHandler, registerWorkspaceReports } from './workspace-reports.mjs'
+
+const execFileAsync = promisify(execFile)
+const pythonQueryScriptPath = fileURLToPath(new URL('./workspace-reports.py', import.meta.url))
+
+function mockReq(method, url, body = null, headers = {}) {
+  const chunks = body === null ? [] : [typeof body === 'string' ? body : JSON.stringify(body)]
+  const req = Readable.from(chunks)
+  req.method = method
+  req.url = url
+  req.headers = {
+    host: '127.0.0.1:3080',
+    ...(method === 'POST' ? { origin: 'http://127.0.0.1:3080', 'content-type': 'application/json' } : {}),
+    ...headers,
+  }
+  return req
+}
+
+async function callHandler(handler, req) {
+  const res = {
+    status: 0,
+    headers: {},
+    body: Buffer.alloc(0),
+    writeHead(status, headers = {}) {
+      this.status = status
+      this.headers = headers
+    },
+    end(chunk) {
+      if (chunk !== undefined) {
+        this.body = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))
+      }
+    },
+  }
+  await handler(req, res)
+  return {
+    status: res.status,
+    headers: res.headers,
+    json: res.body.length > 0 ? JSON.parse(res.body.toString('utf8')) : null,
+  }
+}
+
+function makeCtx({ workspaces = {}, sessions = [] } = {}) {
+  const wsMap = new Map(Object.entries(workspaces))
+  const sessionMap = new Map(sessions.map((s) => [s.id, s]))
+  return {
+    workspaceRegistry: {
+      get: (id) => wsMap.get(id),
+    },
+    sessions: {
+      list: () => [...sessionMap.values()],
+      get: (id) => sessionMap.get(id),
+    },
+  }
+}
+
+test('workspace reports routes enforce Host/Origin/method security fence', async () => {
+  const handler = createWorkspaceReportsHandler(makeCtx())
+
+  const badHost = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list', null, { host: 'evil.example' }))
+  assert.equal(badHost.status, 403)
+
+  const crossSite = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list', null, { 'sec-fetch-site': 'cross-site' }))
+  assert.equal(crossSite.status, 403)
+
+  const noOriginPost = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', { reportId: 'x' }, { origin: undefined }))
+  assert.equal(noOriginPost.status, 403)
+
+  const badMethod = await callHandler(
+    handler,
+    mockReq('DELETE', '/thoughtdag/api/workbench/reports/list', null, { origin: 'http://127.0.0.1:3080' }),
+  )
+  assert.equal(badMethod.status, 405)
+})
+
+test('SQLite save-preset, read-only parameterized query, 500-row cap, caching, and file fingerprint staleness', async (t) => {
+  t.after(() => clearRegisteredDomainReportExtensions())
+  const wsDir = await mkdtemp(join(tmpdir(), 'phytory-reports-sqlite-'))
+  t.after(() => rm(wsDir, { recursive: true, force: true }))
+
+  await mkdir(join(wsDir, 'data'), { recursive: true })
+  const dbPath = join(wsDir, 'data', 'metrics.sqlite')
+  const db = new DatabaseSync(dbPath)
+  db.exec('CREATE TABLE metrics (id INTEGER PRIMARY KEY, grp TEXT, score REAL, active INTEGER)')
+  const insert = db.prepare('INSERT INTO metrics (id, grp, score, active) VALUES (?, ?, ?, ?)')
+  for (let i = 1; i <= 550; i += 1) {
+    insert.run(i, i % 2 === 0 ? 'treated' : 'control', i * 0.5, i <= 520 ? 1 : 0)
+  }
+  db.close()
+
+  const ctx = makeCtx({ workspaces: { ws1: { id: 'ws1', path: wsDir } } })
+  const handler = createWorkspaceReportsHandler(ctx)
+
+  // Reject save-preset without explicit confirmed: true, with traversal slug, or with mutating SQL
+  const unconfirmed = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/save-preset', {
+    workspaceId: 'ws1',
+    slug: 'metrics-summary',
+    confirmed: false,
+    preset: { title: 'Test', sourcePath: 'data/metrics.sqlite', sql: 'SELECT * FROM metrics' },
+  }))
+  assert.equal(unconfirmed.status, 400)
+
+  const badSlug = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/save-preset', {
+    workspaceId: 'ws1',
+    slug: '../escape',
+    confirmed: true,
+    preset: { title: 'Test', sourcePath: 'data/metrics.sqlite', sql: 'SELECT * FROM metrics' },
+  }))
+  assert.equal(badSlug.status, 400)
+
+  const badSql = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/save-preset', {
+    workspaceId: 'ws1',
+    slug: 'evil-write',
+    confirmed: true,
+    preset: { title: 'Bad', sourcePath: 'data/metrics.sqlite', sql: 'DELETE FROM metrics' },
+  }))
+  assert.equal(badSql.status, 400)
+
+  // Save valid parameterized preset + chart mapping
+  const saved = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/save-preset', {
+    workspaceId: 'ws1',
+    slug: 'group-scores',
+    confirmed: true,
+    preset: {
+      title: '分组得分统计',
+      sourcePath: 'data/metrics.sqlite',
+      sql: 'SELECT id, grp, score FROM metrics WHERE grp = :grp AND score >= :min_score AND active = :only_active ORDER BY id',
+      filters: [
+        { key: 'grp', label: '分组', type: 'select', options: ['control', 'treated'], defaultValue: 'treated' },
+        { key: 'min_score', label: '最低分', type: 'number', min: 0, defaultValue: 200 },
+        { key: 'only_active', label: '仅有效', type: 'boolean', defaultValue: true },
+      ],
+      maxRows: 50,
+      view: 'table_and_chart',
+      chart: { chartType: 'Bar Chart', encodings: { x: 'id', y: 'score' } },
+    },
+  }))
+  assert.equal(saved.status, 201)
+  assert.equal(saved.json.relativePath, '.phytory/reports/group-scores.json')
+
+  // Save a second preset returning > 500 rows to verify hard 500-row cap
+  const savedAll = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/save-preset', {
+    workspaceId: 'ws1',
+    slug: 'all-metrics',
+    confirmed: true,
+    preset: {
+      title: '全量记录',
+      sourcePath: 'data/metrics.sqlite',
+      sql: 'SELECT id, grp, score FROM metrics ORDER BY id',
+      maxRows: 500,
+    },
+  }))
+  assert.equal(savedAll.status, 201)
+
+  // Reject unknown/invalid filter values on /query
+  const badFilter = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+    workspaceId: 'ws1',
+    reportId: 'group-scores',
+    filters: { grp: 'invalid_group' },
+  }))
+  assert.equal(badFilter.status, 400)
+
+  // Query parameterized SQLite preset
+  const q1 = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+    workspaceId: 'ws1',
+    reportId: 'group-scores',
+    filters: { grp: 'treated', min_score: 250, only_active: true },
+  }))
+  assert.equal(q1.status, 200)
+  assert.equal(q1.json.ok, true)
+  assert.equal(q1.json.cached, false)
+  assert.equal(q1.json.stale, false)
+  assert.equal(q1.json.table.rows.length, 11) // even ids 500..520 inclusive => 11 rows
+  assert.equal(q1.json.chart.schema_version, 'analysis-chart/1')
+  assert.equal(q1.json.chart.flint_spec.data.values.length, 11)
+
+  // Second identical query hits cache
+  const q1Cached = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+    workspaceId: 'ws1',
+    reportId: 'group-scores',
+    filters: { grp: 'treated', min_score: 250, only_active: true },
+  }))
+  assert.equal(q1Cached.status, 200)
+  assert.equal(q1Cached.json.cached, true)
+
+  // Hard 500-row cap verification
+  const qAll = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+    workspaceId: 'ws1',
+    reportId: 'all-metrics',
+  }))
+  assert.equal(qAll.status, 200)
+  assert.equal(qAll.json.table.rows.length, 500)
+  assert.equal(qAll.json.table.truncated, true)
+
+  // List before file change: stale === false
+  const listFresh = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=ws1'))
+  assert.equal(listFresh.status, 200)
+  const cardFresh = listFresh.json.cards.find((c) => c.id === 'group-scores')
+  assert.ok(cardFresh)
+  assert.equal(cardFresh.stale, false)
+
+  // Mutate underlying SQLite file and bump mtime -> /list reports stale: true without auto-rerunning
+  const dbWrite = new DatabaseSync(dbPath)
+  dbWrite.prepare('INSERT INTO metrics (id, grp, score, active) VALUES (?, ?, ?, ?)').run(552, 'treated', 276, 1)
+  dbWrite.close()
+  const future = new Date(Date.now() + 5000)
+  await utimes(dbPath, future, future)
+
+  const listStale = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=ws1'))
+  const cardStale = listStale.json.cards.find((c) => c.id === 'group-scores')
+  assert.equal(cardStale.stale, true)
+
+  // Re-running /query recomputes with new row and clears staleness
+  const qRefreshed = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+    workspaceId: 'ws1',
+    reportId: 'group-scores',
+    filters: { grp: 'treated', min_score: 250, only_active: true },
+  }))
+  assert.equal(qRefreshed.status, 200)
+  assert.equal(qRefreshed.json.cached, false)
+  assert.equal(qRefreshed.json.table.rows.length, 12)
+})
+
+test('CSV read-only parameterized query via sanitized Python helper and defense-in-depth SQL blocking', async (t) => {
+  const wsDir = await mkdtemp(join(tmpdir(), 'phytory-reports-csv-'))
+  t.after(() => rm(wsDir, { recursive: true, force: true }))
+
+  await mkdir(join(wsDir, 'data'), { recursive: true })
+  await mkdir(join(wsDir, '.phytory', 'reports'), { recursive: true })
+  await writeFile(
+    join(wsDir, 'data', 'cohort.csv'),
+    'sample,cohort,value\nS1,A,12.5\nS2,B,20.0\nS3,A,31.2\n',
+    'utf8',
+  )
+  await writeFile(
+    join(wsDir, '.phytory', 'reports', 'csv-cohort.json'),
+    JSON.stringify({
+      id: 'csv-cohort',
+      title: 'CSV 队列筛选',
+      sourcePath: 'data/cohort.csv',
+      sql: 'SELECT sample, cohort, value FROM data WHERE cohort = :cohort AND value >= :min_val ORDER BY sample',
+      filters: [
+        { key: 'cohort', label: '队列', type: 'select', options: ['A', 'B'], defaultValue: 'A' },
+        { key: 'min_val', label: '下限', type: 'number', defaultValue: 15 },
+      ],
+      maxRows: 100,
+    }),
+    'utf8',
+  )
+
+  const ctx = makeCtx({ workspaces: { wsCsv: { id: 'wsCsv', path: wsDir } } })
+  const handler = createWorkspaceReportsHandler(ctx)
+
+  const res = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+    workspaceId: 'wsCsv',
+    reportId: 'csv-cohort',
+    filters: { cohort: 'A', min_val: 15 },
+  }))
+  assert.equal(res.status, 200)
+  assert.equal(res.json.ok, true)
+  assert.equal(res.json.table.rows.length, 1)
+  assert.equal(res.json.table.rows[0].sample, 'S3')
+
+  // Defense-in-depth: workspace-reports.py itself rejects mutating SQL if invoked directly
+  const repoVenvPy = fileURLToPath(new URL('../../.venv/bin/python', import.meta.url))
+  const pyBin = process.env.PHYTORY_PYTHON_BIN || (existsSync(repoVenvPy) ? repoVenvPy : 'python3')
+  await assert.rejects(() => execFileAsync(
+    pyBin,
+    ['-E', '-s', pythonQueryScriptPath, '--engine', 'csv', '--path', join(wsDir, 'data', 'cohort.csv'), '--sql', 'DROP TABLE data'],
+    { shell: false, timeout: 10_000 },
+  ))
+
+  // Real DuckDB + Parquet read-only parameterized query via workspace-reports.py
+  const duckDbPath = join(wsDir, 'data', 'study.duckdb')
+  const parquetPath = join(wsDir, 'data', 'study.parquet')
+  await execFileAsync(
+    pyBin,
+    [
+      '-E', '-s', '-c',
+      `import duckdb; con = duckdb.connect(${JSON.stringify(duckDbPath)}); `
+      + "con.execute('CREATE TABLE obs (id INT, grp VARCHAR, val DOUBLE)'); "
+      + "con.execute(\"INSERT INTO obs VALUES (1, 'A', 10.5), (2, 'B', 25.0), (3, 'A', 30.0)\"); "
+      + `con.execute("COPY obs TO '${parquetPath.replaceAll("'", "''")}' (FORMAT PARQUET)"); con.close()`,
+    ],
+    { shell: false, timeout: 10_000 },
+  )
+  await writeFile(
+    join(wsDir, '.phytory', 'reports', 'duck-obs.json'),
+    JSON.stringify({
+      id: 'duck-obs',
+      title: 'DuckDB 观测表',
+      sourcePath: 'data/study.duckdb',
+      sql: 'SELECT id, grp, val FROM obs WHERE grp = :grp ORDER BY id',
+      filters: [{ key: 'grp', label: '分组', type: 'select', options: ['A', 'B'], defaultValue: 'A' }],
+    }),
+    'utf8',
+  )
+  await writeFile(
+    join(wsDir, '.phytory', 'reports', 'pq-obs.json'),
+    JSON.stringify({
+      id: 'pq-obs',
+      title: 'Parquet 观测表',
+      sourcePath: 'data/study.parquet',
+      sql: 'SELECT id, val FROM data WHERE val >= :min_val ORDER BY id',
+      filters: [{ key: 'min_val', label: '下限', type: 'number', defaultValue: 20 }],
+    }),
+    'utf8',
+  )
+
+  const duckRes = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+    workspaceId: 'wsCsv',
+    reportId: 'duck-obs',
+    filters: { grp: 'A' },
+  }))
+  assert.equal(duckRes.status, 200)
+  assert.equal(duckRes.json.table.rows.length, 2)
+
+  const pqRes = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+    workspaceId: 'wsCsv',
+    reportId: 'pq-obs',
+    filters: { min_val: 20 },
+  }))
+  assert.equal(pqRes.status, 200)
+  assert.equal(pqRes.json.table.rows.length, 2)
+})
+
+test('fallback db-probe, .phytory workspace progress summary, and historical session artifacts (bound & unbound)', async (t) => {
+  const wsDir = await mkdtemp(join(tmpdir(), 'phytory-reports-fallback-'))
+  t.after(() => rm(wsDir, { recursive: true, force: true }))
+
+  // Create a local SQLite database with NO .phytory/reports/*.json presets
+  const dbPath = join(wsDir, 'study.sqlite')
+  const db = new DatabaseSync(dbPath)
+  db.exec('CREATE TABLE trials (id INTEGER PRIMARY KEY, arm TEXT)')
+  db.exec("INSERT INTO trials VALUES (1, 'ctrl'), (2, 'exp')")
+  db.close()
+
+  // Initialize .phytory/ and add a spec + frontier slice work item
+  await initPhytoryWorkspace(wsDir)
+  await createWorkItem(wsDir, {
+    kind: 'spec',
+    title: '工作区报表台规格',
+    body: '规格说明。',
+  })
+  await createWorkItem(wsDir, {
+    kind: 'slice',
+    parentSlug: 'report-stage',
+    title: '实现报表台协议契约',
+    body: '完成切片 1 交付。',
+  })
+
+  const chartPayload = {
+    schema_version: 'analysis-chart/1',
+    id: 'hist-chart-1',
+    title: '历史散点图',
+    renderer: 'flint',
+    flint_spec: {
+      data: { values: [{ x: 1, y: 2 }] },
+      chart_spec: { chartType: 'Scatter Plot', encodings: { x: 'x', y: 'y' } },
+    },
+    provenance: { stat_engine: 'none', script_ref: 'inline', data_sha256: 'a'.repeat(64), dataset_source: 'workspace', packages: [] },
+  }
+  const stageReportPayload = {
+    schema_version: 'stage-action/1',
+    action: 'emit_composed_report',
+    read_only: true,
+    report: {
+      id: 'hist-composed-1',
+      title: '历史组合结论卡',
+      blocks: [{ id: 's1', kind: 'summary', markdown: '效应方向一致。' }],
+    },
+  }
+  const badStagePayload = {
+    schema_version: 'stage-action/1',
+    action: 'emit_composed_report',
+    read_only: true,
+    report: {
+      id: 'xss-bad',
+      title: 'XSS',
+      blocks: [{ id: 's1', kind: 'summary', markdown: '<script>alert(1)</script>' }],
+    },
+  }
+
+  const ctx = makeCtx({
+    workspaces: { ws1: { id: 'ws1', path: wsDir } },
+    sessions: [
+      {
+        id: 'sess-in-ws',
+        cwd: wsDir,
+        updatedAt: 2000,
+        events: [
+          { type: 'tool/call', seq: 1, data: { callId: 'c1', name: 'emit_analysis_chart' } },
+          {
+            type: 'tool/result',
+            seq: 2,
+            data: {
+              message: {
+                source: { callId: 'c1' },
+                content: [{ type: 'tool_result', content: [JSON.stringify(chartPayload)] }],
+              },
+            },
+          },
+          { type: 'tool_result', seq: 3, data: { name: 'emit_stage_action', output: JSON.stringify(stageReportPayload) } },
+          { type: 'tool_result', seq: 4, data: { name: 'emit_stage_action', output: JSON.stringify(badStagePayload) } },
+        ],
+      },
+      {
+        id: 'sess-other-ws',
+        cwd: '/tmp/other-workspace-not-ws1',
+        updatedAt: 1000,
+        events: [
+          { type: 'tool_result', seq: 1, data: { name: 'run_statistical_chart', output: JSON.stringify({ ...chartPayload, id: 'other-chart' }) } },
+        ],
+      },
+    ],
+  })
+
+  const handler = createWorkspaceReportsHandler(ctx)
+
+  // Bound workspace: gets db-probe card, workspace_progress card, and ws1's 2 safe artifacts (not other-ws, not xss)
+  const listBound = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=ws1'))
+  assert.equal(listBound.status, 200)
+  assert.equal(listBound.json.workspaceBound, true)
+  const kinds = listBound.json.cards.map((c) => c.kind)
+  assert.ok(kinds.includes('db_probe'))
+  assert.ok(kinds.includes('workspace_progress'))
+  const artifactIds = listBound.json.cards.filter((c) => c.kind === 'artifact').map((c) => c.id)
+  assert.deepEqual(artifactIds.sort(), ['artifact:hist-chart-1', 'artifact:hist-composed-1'])
+
+  // Unbound workspace: gracefully returns recent session artifacts across sessions
+  const listUnbound = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list'))
+  assert.equal(listUnbound.status, 200)
+  assert.equal(listUnbound.json.workspaceBound, false)
+  const unboundIds = listUnbound.json.cards.filter((c) => c.kind === 'artifact').map((c) => c.id)
+  assert.ok(unboundIds.includes('artifact:hist-chart-1'))
+  assert.ok(unboundIds.includes('artifact:other-chart'))
+})
+
+test('domain pack presets forward read-only sidecar queries and degrade cleanly when circuit-open or unsafe', async (t) => {
+  t.after(() => clearRegisteredDomainReportExtensions())
+
+  const domainExtensions = [
+    {
+      id: 'qc-pack',
+      name: 'QC Pack',
+      reportPresets: [
+        {
+          id: 'qc-summary',
+          title: '质控总览',
+          mode: 'sidecar',
+          endpoint: '/reports/qc',
+          method: 'POST',
+          filters: [{ key: 'batch', label: '批次', type: 'text', defaultValue: 'B1' }],
+        },
+        {
+          id: 'qc-panel',
+          title: '质控微面板',
+          mode: 'isolated-panel',
+          isolatedPanelUrl: '/domain-packs/qc-pack/mini.html',
+        },
+      ],
+    },
+  ]
+
+  // 1. Circuit-open sidecar degrades cleanly on both /list and /query
+  const circuitOpenMap = new Map([['qc-pack', { baseUrl: null, status: 'circuit_open' }]])
+  const degradedHandler = createWorkspaceReportsHandler(makeCtx(), {
+    domainExtensions,
+    sidecarEndpoints: circuitOpenMap,
+  })
+  const degradedList = await callHandler(degradedHandler, mockReq('GET', '/thoughtdag/api/workbench/reports/list'))
+  assert.equal(degradedList.status, 200)
+  const degradedCard = degradedList.json.cards.find((c) => c.id === 'qc-summary')
+  assert.equal(degradedCard.status, 'degraded')
+
+  const degradedQuery = await callHandler(degradedHandler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+    reportId: 'qc-summary',
+  }))
+  assert.equal(degradedQuery.status, 200)
+  assert.equal(degradedQuery.json.ok, false)
+  assert.equal(degradedQuery.json.degraded, true)
+  assert.equal(degradedQuery.json.status, 'degraded')
+
+  // Isolated panel preset still works cleanly
+  const panelQuery = await callHandler(degradedHandler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+    reportId: 'qc-panel',
+  }))
+  assert.equal(panelQuery.status, 200)
+  assert.equal(panelQuery.json.ok, true)
+  assert.equal(panelQuery.json.card.isolatedPanelUrl, '/domain-packs/qc-pack/mini.html')
+
+  // 2. Ready loopback sidecar forwards read-only POST and normalizes response
+  let seenHeaders = null
+  const readyMap = new Map([['qc-pack', { baseUrl: 'http://127.0.0.1:49152', status: 'ready' }]])
+  const readyHandler = createWorkspaceReportsHandler(makeCtx(), {
+    domainExtensions,
+    sidecarEndpoints: readyMap,
+    fetchFn: async (_url, init) => {
+      seenHeaders = init.headers
+      return new Response(JSON.stringify({
+        title: '质控总览（批次 B1）',
+        fingerprint: 'qc-v1',
+        blocks: [{ id: 'b1', kind: 'summary', markdown: '全部样本通过。' }],
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    },
+  })
+  const okQuery = await callHandler(readyHandler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+    reportId: 'qc-summary',
+    filters: { batch: 'B1' },
+  }))
+  assert.equal(okQuery.status, 200)
+  assert.equal(okQuery.json.ok, true)
+  assert.equal(seenHeaders['x-phytory-report-readonly'], '1')
+  assert.equal(okQuery.json.card.title, '质控总览（批次 B1）')
+
+  // 3. Sidecar returning unsafe raw HTML is rejected fail-closed
+  const unsafeHandler = createWorkspaceReportsHandler(makeCtx(), {
+    domainExtensions,
+    sidecarEndpoints: readyMap,
+    fetchFn: async () => new Response(JSON.stringify({
+      title: 'Bad',
+      blocks: [{ id: 'b1', kind: 'summary', markdown: '<iframe src="evil"></iframe>' }],
+    }), { status: 200, headers: { 'content-type': 'application/json' } }),
+  })
+  const unsafeRes = await callHandler(unsafeHandler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+    reportId: 'qc-summary',
+  }))
+  assert.equal(unsafeRes.status, 200)
+  assert.equal(unsafeRes.json.ok, false)
+  assert.equal(unsafeRes.json.degraded, true)
+  assert.equal(unsafeRes.json.status, 'error')
+})
+
+test('workspace local query rejects symlink targets escaping workspace', async (t) => {
+  const wsDir = await mkdtemp(join(tmpdir(), 'phytory-reports-sym-'))
+  const outsideDir = await mkdtemp(join(tmpdir(), 'phytory-reports-outside-'))
+  t.after(() => rm(wsDir, { recursive: true, force: true }))
+  t.after(() => rm(outsideDir, { recursive: true, force: true }))
+
+  const secretCsv = join(outsideDir, 'secret.csv')
+  await writeFile(secretCsv, 'k,v\na,1\n', 'utf8')
+  await mkdir(join(wsDir, 'data'), { recursive: true })
+  await mkdir(join(wsDir, '.phytory', 'reports'), { recursive: true })
+  await symlink(secretCsv, join(wsDir, 'data', 'link.csv'))
+  await writeFile(
+    join(wsDir, '.phytory', 'reports', 'sym.json'),
+    JSON.stringify({ id: 'sym', title: 'Symlink', sourcePath: 'data/link.csv', sql: 'SELECT * FROM data' }),
+    'utf8',
+  )
+
+  const handler = createWorkspaceReportsHandler(makeCtx({ workspaces: { ws1: { id: 'ws1', path: wsDir } } }))
+  const res = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+    workspaceId: 'ws1',
+    reportId: 'sym',
+  }))
+  assert.equal(res.status, 403)
+})
+
+test('registerWorkspaceReports mounts prefix route on webServer', () => {
+  const routes = []
+  const ctx = {
+    webServer: { register: (route) => { routes.push(route); return () => {} } },
+    effect: (fn) => fn(),
+  }
+  registerWorkspaceReports(ctx, { mountPrefix: '/thoughtdag' })
+  assert.equal(routes.length, 1)
+  assert.deepEqual([routes[0].kind, routes[0].path], ['prefix', '/thoughtdag/api/workbench/reports'])
+})

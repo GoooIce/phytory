@@ -31,6 +31,8 @@ import { registerSubagentRoutes } from './subagents.mjs';
 import { registerSessionStreamRoutes } from './session-stream.mjs';
 import { registerCanvasTitle } from './canvas-title.mjs';
 import { registerCardInteractiveView } from './card-interactive-view.mjs';
+import { registerWorkspaceReports } from './workspace-reports.mjs';
+import { registerStageActionTool } from './stage-action-tool.mjs';
 export { name } from '../../vendor/thoughtdag/dsh/lib/index.js';
 export const inject = [...hostInject, 'sessionProjections', 'workspaceRegistry'];
 
@@ -86,6 +88,8 @@ export async function apply(ctx, config) {
   registerSessionStreamRoutes(ctx, config);
   registerCanvasTitle(ctx, config);
   registerCardInteractiveView(ctx, config);
+  registerWorkspaceReports(ctx, config);
+  registerStageActionTool(ctx, config);
   if (config?.taskControl === true) registerResearchTasks(ctx, config);
   await applyHost(ctx, config);
 }

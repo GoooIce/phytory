@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { CanvasRoute } from './canvas/CanvasRoute.tsx';
 import { CanvasTitlePill } from './canvas/CanvasTitlePill.tsx';
 import { WorkspaceBindingChip } from './canvas/WorkspaceBindingChip.tsx';
-import { SessionsRoute } from './evidence/SessionsRoute.tsx';
+import { SessionHeaderIdentity } from './session/SessionHeaderIdentity.tsx';
+import { SessionModeRoute } from './session/SessionModeRoute.tsx';
 import { SettingsRoute } from './evidence/SettingsRoute.tsx';
 import { PresentationCard } from './evidence/PresentationCard.tsx';
 import { FeedbackLayer } from './FeedbackLayer.tsx';
@@ -18,19 +19,56 @@ import {
   hydrateDomainExtensionsFromHost,
   resolveLedgerTabRoute,
   useDomainExtensions,
+  useDomainReportPresets,
   type DomainLedgerRouteDescriptor,
 } from './lib/domain-extensions.ts';
+import {
+  EMPTY_WORKSPACE_STAGE_SLICE,
+  stageWorkspaceKey,
+  useSessionStageStore,
+} from './lib/session-stage-store.ts';
 import { IsolatedDomainPanel } from './evidence/IsolatedDomainPanel.tsx';
 import type { WorkbenchRoute } from './lib/ui-slice.ts';
 import { BRAND } from './lib/brand.ts';
 import { WorkbenchCopilotProvider } from './lib/copilotkit-bridge.tsx';
 
-type PrimaryTab = 'canvas' | 'ledger' | 'aux';
+export type PrimaryTab = 'canvas' | 'session' | 'ledger' | 'aux';
 
-function primaryOfRoute(route: WorkbenchRoute | string): PrimaryTab {
-  if (route === 'canvas' || route === 'sessions') return 'canvas';
+export function primaryOfRoute(route: WorkbenchRoute | string): PrimaryTab {
+  if (route === 'canvas') return 'canvas';
+  if (route === 'session' || route === 'sessions') return 'session';
   if (route === 'aux') return 'aux';
   return 'ledger';
+}
+
+export function handleWorkbenchGlobalShortcut(
+  event: Pick<globalThis.KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'preventDefault'>,
+): boolean {
+  if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return false;
+  const lower = event.key.toLowerCase();
+  if (lower === '1') {
+    event.preventDefault();
+    useWorkbench.getState().enterCanvasMode();
+    return true;
+  }
+  if (lower === '2') {
+    const current = useWorkbench.getState();
+    if (current.readOnly) return false;
+    event.preventDefault();
+    current.enterSessionMode();
+    return true;
+  }
+  if (lower !== 'k') return false;
+  event.preventDefault();
+  if (useWorkbench.getState().route === 'canvas') {
+    window.dispatchEvent(new CustomEvent('wb-open-quick-search'));
+    return true;
+  }
+  useWorkbench.getState().enterCanvasMode();
+  window.setTimeout(() => {
+    window.dispatchEvent(new CustomEvent('wb-open-quick-search'));
+  }, 0);
+  return true;
 }
 
 function renderLedgerDescriptor(descriptor: DomainLedgerRouteDescriptor, locale: 'zh' | 'en') {
@@ -55,8 +93,8 @@ const LABELS = {
     viewLabel: '工作台主视图',
     ledgerLabel: '领域扩展面板',
     skipNavigation: '跳至当前视图',
-    primary: { canvas: '画布', ledger: '扩展面板', aux: '设置' } as Record<PrimaryTab, string>,
-    routes: { canvas: '画布', sessions: '会话', aux: '设置' } as Record<WorkbenchRoute, string>,
+    primary: { canvas: '画布', session: '会话', ledger: '扩展面板', aux: '设置' } as Record<PrimaryTab, string>,
+    routes: { canvas: '画布', session: '会话', aux: '设置' } as Record<WorkbenchRoute, string>,
     project: '画布',
     untitled: '未命名画布',
     share: '只读快照',
@@ -69,8 +107,8 @@ const LABELS = {
     viewLabel: 'Workbench views',
     ledgerLabel: 'Domain extension panels',
     skipNavigation: 'Skip to current view',
-    primary: { canvas: 'Canvas', ledger: 'Extensions', aux: 'Settings' } as Record<PrimaryTab, string>,
-    routes: { canvas: 'Canvas', sessions: 'Sessions', aux: 'Settings' } as Record<WorkbenchRoute, string>,
+    primary: { canvas: 'Canvas', session: 'Session', ledger: 'Extensions', aux: 'Settings' } as Record<PrimaryTab, string>,
+    routes: { canvas: 'Canvas', session: 'Session', aux: 'Settings' } as Record<WorkbenchRoute, string>,
     project: 'Canvas',
     untitled: 'Untitled canvas',
     share: 'Read-only snapshot',
@@ -146,12 +184,28 @@ export function WorkbenchApp() {
   const readOnly = useWorkbench((state) => state.readOnly);
   const locale = useWorkbench((state) => state.locale);
   const setRoute = useWorkbench((state) => state.setRoute);
+  const enterCanvasMode = useWorkbench((state) => state.enterCanvasMode);
+  const enterSessionMode = useWorkbench((state) => state.enterSessionMode);
   const focusNode = useWorkbench((state) => state.focusNode);
   const switchProject = useWorkbench((state) => state.switchProject);
   const executionViews = useCanvasExecutions((state) => state.views);
   const labels = LABELS[locale];
   const mainRef = useRef<HTMLElement>(null);
   const domainExtensions = useDomainExtensions();
+  const domainReportPresets = useDomainReportPresets();
+  const sessionModeWorkspaceId = useWorkbench((state) => state.sessionModeWorkspaceId);
+  const sessionStageSlice = useSessionStageStore(
+    (state) => state.byWorkspace[stageWorkspaceKey(sessionModeWorkspaceId)] ?? EMPTY_WORKSPACE_STAGE_SLICE,
+  );
+  const sessionStageCounts = useMemo(() => {
+    const presetIds = new Set<string>(domainReportPresets.map((preset) => preset.id));
+    let artifacts = 0;
+    for (const card of sessionStageSlice.cards) {
+      if (card.kind === 'preset') presetIds.add(card.id);
+      if (card.kind === 'artifact') artifacts += 1;
+    }
+    return { presets: presetIds.size, artifacts };
+  }, [domainReportPresets, sessionStageSlice.cards]);
   const domainLedgerRoutes = useMemo(() => getDomainLedgerRoutes(domainExtensions), [domainExtensions]);
   const visibleLedgerRoutes = useMemo(
     () => domainLedgerRoutes.filter((item) => !readOnly || item.readOnlyAllowed === true),
@@ -165,12 +219,17 @@ export function WorkbenchApp() {
       setLastLedgerRoute(route);
     }
   }, [route, visibleLedgerRoutes]);
-  const visiblePrimaryTabs: PrimaryTab[] = useMemo(() => {
-    const tabs: PrimaryTab[] = ['canvas'];
+  const modeTabs: PrimaryTab[] = useMemo(() => (readOnly ? ['canvas'] : ['canvas', 'session']), [readOnly]);
+  const secondaryTabs: PrimaryTab[] = useMemo(() => {
+    const tabs: PrimaryTab[] = [];
     if (visibleLedgerRoutes.length > 0) tabs.push('ledger');
     if (!readOnly) tabs.push('aux');
     return tabs;
   }, [visibleLedgerRoutes.length, readOnly]);
+  const visiblePrimaryTabs: PrimaryTab[] = useMemo(
+    () => [...modeTabs, ...secondaryTabs],
+    [modeTabs, secondaryTabs],
+  );
   const activeLedgerDescriptor = visibleLedgerRoutes.find((item) => item.id === route) ?? null;
 
   const agentActivity = useMemo(() => {
@@ -225,20 +284,11 @@ export function WorkbenchApp() {
 
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k') return;
-      event.preventDefault();
-      if (useWorkbench.getState().route === 'canvas') {
-        window.dispatchEvent(new CustomEvent('wb-open-quick-search'));
-        return;
-      }
-      setRoute('canvas');
-      window.setTimeout(() => {
-        window.dispatchEvent(new CustomEvent('wb-open-quick-search'));
-      }, 0);
+      handleWorkbenchGlobalShortcut(event);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [setRoute]);
+  }, []);
 
   const tutorialActive = useWorkbench((state) => state.tutorialActive);
   const openGuidedTutorial = useWorkbench((state) => state.openGuidedTutorial);
@@ -280,16 +330,46 @@ export function WorkbenchApp() {
       </button>
       <header className="wb-header">
         {readOnly ? <span className="wb-badge">{locale === 'zh' ? '只读' : 'Read-only'}</span> : null}
-        <CanvasTitlePill currentTitle={currentTitle} />
-        {source === 'project' && !readOnly && !tutorialActive ? <WorkspaceBindingChip /> : null}
+        {route === 'session' ? (
+          <SessionHeaderIdentity />
+        ) : (
+          <>
+            <CanvasTitlePill currentTitle={currentTitle} />
+            {source === 'project' && !readOnly && !tutorialActive ? <WorkspaceBindingChip /> : null}
+          </>
+        )}
         <nav className="wb-tabs" role="tablist" aria-label={labels.viewLabel} onKeyDown={navigatePrimaryTabs}>
-          {visiblePrimaryTabs.map((item) => {
+          <div className="wb-mode-segment" data-workbench-mode-switch="">
+            {modeTabs.map((item) => {
+              const active = activePrimary === item;
+              const targetRoute: WorkbenchRoute = item === 'canvas' ? 'canvas' : 'session';
+              const shortcut = item === 'canvas' ? '⌘1' : '⌘2';
+              return (
+                <button
+                  key={item}
+                  id={`wb-route-${item}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  aria-controls="wb-route-panel"
+                  tabIndex={active ? 0 : -1}
+                  className={`wb-tab wb-mode-tab${active ? ' is-active' : ''}`}
+                  data-workbench-primary-tab={item}
+                  data-workbench-route-tab={targetRoute}
+                  onClick={() => (item === 'session' ? enterSessionMode() : enterCanvasMode())}
+                >
+                  <span>{labels.primary[item]}</span>
+                  <kbd className="wb-tab-kbd" aria-hidden="true">{shortcut}</kbd>
+                </button>
+              );
+            })}
+          </div>
+          {secondaryTabs.length > 0 ? <span className="wb-tabs-divider" aria-hidden="true" /> : null}
+          {secondaryTabs.map((item) => {
             const active = activePrimary === item;
-            const targetRoute: WorkbenchRoute = item === 'canvas'
-              ? 'canvas'
-              : item === 'aux'
-                ? 'aux'
-                : (targetLedgerRoute as WorkbenchRoute);
+            const targetRoute: WorkbenchRoute = item === 'aux'
+              ? 'aux'
+              : (targetLedgerRoute as WorkbenchRoute);
             return (
               <button
                 key={item}
@@ -332,6 +412,18 @@ export function WorkbenchApp() {
                 : `${agentActivity.runningCount} 个 Agent 运行中`}
             </span>
           </button>
+        ) : route === 'session' ? (
+          <div className="wb-status wb-status--on-session" data-workbench-status="">
+            <span>
+              {locale === 'zh'
+                ? (sessionStageCounts.artifacts > 0
+                  ? `${sessionStageCounts.presets} 预设 · ${sessionStageCounts.artifacts} 产物`
+                  : `${sessionStageCounts.presets} 预设报表`)
+                : (sessionStageCounts.artifacts > 0
+                  ? `${sessionStageCounts.presets} presets · ${sessionStageCounts.artifacts} artifacts`
+                  : `${sessionStageCounts.presets} presets`)}
+            </span>
+          </div>
         ) : (
           <div className="wb-status wb-status--on-canvas" data-workbench-status="">
             {sharedCanvasActive() && source === 'project' && !readOnly ? <span data-shared-canvas-status="">{locale === 'zh' ? '共享画布' : 'Shared'}</span> : null}
@@ -419,8 +511,8 @@ export function WorkbenchApp() {
           </section>
         ) : route === 'canvas' ? (
           <CanvasRoute />
-        ) : route === 'sessions' ? (
-          <SessionsRoute />
+        ) : route === 'session' ? (
+          <SessionModeRoute />
         ) : route === 'aux' ? (
           <SettingsRoute />
         ) : activeLedgerDescriptor ? (

@@ -339,6 +339,8 @@ function flowEdge(
   };
 }
 
+let lastActivatedDefaultWorkspaceId: string | null = null;
+
 function CanvasSurface() {
   const ready = useWorkbench((state) => state.ready);
   const projectId = useWorkbench((state) => state.projectId);
@@ -354,7 +356,6 @@ function CanvasSurface() {
   const handleNodeDragDrop = useWorkbench((state) => state.handleNodeDragDrop);
   const preDragPositionsRef = useRef<Map<string, { x: number; y: number }>>(new Map());
   const onboardingCheckedRef = useRef(false);
-  const activatedDefaultWsRef = useRef<string | null>(null);
   const selectedIds = useWorkbench((state) => state.selectedIds);
   const tutorialActive = useWorkbench((state) => state.tutorialActive);
   const tutorialStep = useWorkbench((state) => state.tutorialStep);
@@ -749,8 +750,8 @@ function CanvasSurface() {
 
       onboardingCheckedRef.current = true;
       const activeDefaultId = resolution.workspaceId ?? getDefaultWorkspaceId();
-      if (activeDefaultId && activatedDefaultWsRef.current !== activeDefaultId) {
-        activatedDefaultWsRef.current = activeDefaultId;
+      if (activeDefaultId && lastActivatedDefaultWorkspaceId !== activeDefaultId) {
+        lastActivatedDefaultWorkspaceId = activeDefaultId;
         void defaultMaterialsHost.openWorkspace(activeDefaultId).catch(() => {});
       }
       if (wb.source === 'project' && wb.projectId) {
