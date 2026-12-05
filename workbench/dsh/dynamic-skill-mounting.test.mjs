@@ -1335,3 +1335,167 @@ test(
     assert.equal(invalidateCount, 0, 'ctx.skills.invalidate() must NEVER be called across multi-turn dynamic mounting')
   },
 )
+
+test('Canvas & brand-new Session /mount followed by handleDynamicSkillPreStep with fresh rpcId consumes staged decision once (zero double-deciding)', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-dyn-skill-staging-e2e-'))
+  t.after(async () => {
+    setSharedDynamicSkillMountingService(null)
+    clearDomainModeRuntimeRegistry()
+    await rm(root, { recursive: true, force: true })
+  })
+
+  let decisionCalls = 0
+  const mock = await startMockDecisionServer(t, async (record, res) => {
+    if (record.method === 'GET' && record.url === '/v1/models') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ data: [{ id: 'mock-decider', kind: 'decision', native_endpoints: ['/v1/decisions'] }] }))
+      return
+    }
+    if (record.method === 'POST' && record.url === '/v1/decisions') {
+      decisionCalls += 1
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({
+        answers: { 'mount_neutral-skill-002': { probability: 0.91 } },
+        usage: { prompt_tokens: 40, completion_tokens: 10 },
+      }))
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+
+  const { extensionEntry } = await createSyntheticDomainPack(root, {
+    skillCount: 3,
+    quickTasks: [
+      {
+        id: 'qt-e2e',
+        group: 'subdomain-01',
+        groupLabel: '子域 1',
+        title: 'E2E 快捷任务',
+        displayPrompt: 'Run QC on dataset.',
+        inputMode: 'topic',
+        entrySkill: 'neutral-skill-001',
+        conditionalSkills: [
+          { skill: 'neutral-skill-002', when: 'When QC is requested' },
+          { skill: 'neutral-skill-003', when: 'When deep inspection is requested' },
+        ],
+        deliverables: ['QC summary report'],
+        stopConditions: ['Stop once QC summary is validated'],
+      },
+    ],
+  })
+  await loadAndRegisterDomainPackCatalog([extensionEntry])
+
+  const service = createDynamicSkillMountingService(
+    createMockCtx({ magpieBaseUrl: mock.baseOrigin }),
+    { auditFile: join(root, 'audit.jsonl') },
+  )
+  setSharedDynamicSkillMountingService(service)
+  const nodeHandler = createDynamicSkillMountingHandler(createMockCtx({ magpieBaseUrl: mock.baseOrigin }), {}, service)
+  const preStepHandler = service.createPreStepHandler({ presetId: 'neutral-mode' })
+
+  // 1) Canvas turn: POST /mount with sessionId (no turnKey) -> agent/pre-step with fresh rpcId
+  const canvasPrompt = 'Run canvas quick task QC on dataset alpha'
+  const canvasMountRes = await apiJson(nodeHandler, `/thoughtdag${DYNAMIC_SKILL_MOUNT_PATH}`, {
+    method: 'POST',
+    body: {
+      sessionId: 'sess-canvas-1',
+      agentPreset: 'neutral-mode',
+      prompt: canvasPrompt,
+      quickTaskId: 'qt-e2e',
+    },
+  })
+  assert.equal(canvasMountRes.status, 200)
+  assert.equal(canvasMountRes.json.phase, 'mounted')
+  assert.equal(canvasMountRes.json.routeKind, 'quick_task_narrow')
+  assert.equal(decisionCalls, 1)
+
+  const canvasUserMsg = Object.freeze({
+    id: 'u-canvas-1',
+    role: 'user',
+    source: Object.freeze({ kind: 'user', rpcId: 'rpc-canvas-fresh-99' }),
+    content: Object.freeze([Object.freeze({ type: 'text', text: canvasPrompt })]),
+  })
+  const canvasPreStep = await preStepHandler(
+    {
+      agent: { id: 'sess-canvas-1', session: { id: 'sess-canvas-1' } },
+      messages: [canvasUserMsg],
+      signal: new AbortController().signal,
+    },
+    async () => ({ kind: 'enter', messages: [canvasUserMsg] }),
+  )
+  assert.equal(decisionCalls, 1, 'Canvas turn must consume staged entry with ZERO re-deciding')
+  const canvasInjected = canvasPreStep.messages.slice(1)
+  assert.deepEqual(
+    canvasInjected.map((m) => m.source.name),
+    ['neutral-skill-001', 'neutral-skill-002', 'quick-task:qt-e2e'],
+  )
+  assert.ok(canvasInjected[2].content[0].text.includes('- QC summary report'))
+  assert.ok(canvasInjected[2].content[0].text.includes('- Stop once QC summary is validated'))
+
+  // 2) Brand-new Session turn: POST /mount BEFORE sessionId exists (no sessionId, no turnKey)
+  //    followed by agent/pre-step with newly created sessionId & fresh rpcId
+  const sessionPrompt = 'Run brand-new session quick task QC on dataset beta'
+  const sessionMountRes = await apiJson(nodeHandler, `/thoughtdag${DYNAMIC_SKILL_MOUNT_PATH}`, {
+    method: 'POST',
+    body: {
+      agentPreset: 'neutral-mode',
+      prompt: sessionPrompt,
+      quickTaskId: 'qt-e2e',
+    },
+  })
+  assert.equal(sessionMountRes.status, 200)
+  assert.equal(sessionMountRes.json.phase, 'mounted')
+  assert.equal(decisionCalls, 2)
+
+  const sessionUserMsg = Object.freeze({
+    id: 'u-session-1',
+    role: 'user',
+    source: Object.freeze({ kind: 'user', rpcId: 'rpc-session-fresh-42' }),
+    content: Object.freeze([Object.freeze({ type: 'text', text: sessionPrompt })]),
+  })
+  const sessionPreStep = await preStepHandler(
+    {
+      agent: { id: 'sess-brand-new-42', session: { id: 'sess-brand-new-42' } },
+      messages: [sessionUserMsg],
+      signal: new AbortController().signal,
+    },
+    async () => ({ kind: 'enter', messages: [sessionUserMsg] }),
+  )
+  assert.equal(decisionCalls, 2, 'Brand-new Session turn must consume staged entry with ZERO re-deciding')
+  const sessionInjected = sessionPreStep.messages.slice(1)
+  assert.deepEqual(
+    sessionInjected.map((m) => m.source.name),
+    ['neutral-skill-001', 'neutral-skill-002', 'quick-task:qt-e2e'],
+  )
+  assert.ok(sessionInjected[2].content[0].text.includes('- QC summary report'))
+  assert.ok(sessionInjected[2].content[0].text.includes('- Stop once QC summary is validated'))
+
+  // 3) Strict one-shot consumption: replaying the same prompt must NOT find a leftover staged entry
+  assert.equal(service.stagedCount(), 0)
+  const replay = service.consumeStagedInjection({
+    presetId: 'neutral-mode',
+    sessionId: 'sess-brand-new-42',
+    turnKey: 'rpc-session-fresh-42',
+    promptText: sessionPrompt,
+  })
+  assert.equal(replay, null)
+
+  // 4) Even if a caller staged with sessionId === null and a client turnKey before session creation,
+  //    exact turnKey matches first, and missing pre-step turnKey falls back by (presetId, promptHash).
+  await service.mountForTurn({
+    agentPreset: 'neutral-mode',
+    turnKey: 'client-pre-session-key',
+    prompt: 'Pre-session prompt with client turnKey',
+    quickTaskId: 'qt-e2e',
+  })
+  assert.equal(decisionCalls, 3)
+  const consumedWithoutPreStepTurnKey = service.consumeStagedInjection({
+    presetId: 'neutral-mode',
+    sessionId: 'sess-brand-new-99',
+    turnKey: null,
+    promptText: 'Pre-session prompt with client turnKey',
+  })
+  assert.ok(consumedWithoutPreStepTurnKey, 'rec.sessionId === null must match when pre-step has no turnKey')
+  assert.equal(consumedWithoutPreStepTurnKey.quickTaskGuidance?.quickTaskId, 'qt-e2e')
+})

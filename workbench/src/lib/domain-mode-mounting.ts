@@ -370,9 +370,26 @@ export function classifyLocalPreMount(input: {
     : 'standard';
   const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
   const isBuiltin = isBuiltinPresetId(preset);
+
+  // 1. Builtin general preset -> ALWAYS 0ms idle (zero domain mounting capsules, zero network)
+  if (isBuiltin) {
+    return {
+      immediate: true,
+      clearPendingQuickTask: true,
+      turn: {
+        phase: 'idle',
+        routeKind: 'none',
+        mountedSkills: [],
+        expandedSkillId: null,
+        decisionDurationMs: 0,
+        reasonCode: 'builtin_preset',
+      },
+    };
+  }
+
   const explicitNames = extractExplicitSlashSkillNames(prompt);
 
-  // 1. Explicit /<kebab-name> -> 0ms direct mounted (no shimmer, clears pendingQuickTaskId)
+  // 2. Explicit /<kebab-name> in Domain Mode -> 0ms optimistic mounted (no shimmer, clears pendingQuickTaskId)
   if (explicitNames.length > 0) {
     const skillByName = new Map<string, DshSkillOption>();
     for (const sk of input.knownSkills ?? []) {
@@ -384,8 +401,8 @@ export function classifyLocalPreMount(input: {
         const known = skillByName.get(name);
         return {
           id: name,
-          subdomain: known?.groupLabel || known?.group || (isBuiltin ? '通用底座' : '显式指令'),
-          packId: known?.domainPackId || (isBuiltin ? 'base' : (input.activePackId || preset)),
+          subdomain: known?.groupLabel || known?.group || '显式指令',
+          packId: known?.domainPackId || input.activePackId || preset,
           summary: known?.routeSummary || known?.description || '按显式 / 指令直接挂载，跳过自动技能匹配。',
           ...(known?.group ? { group: known.group } : {}),
           ...(known?.titleZh ? { titleZh: known.titleZh } : {}),
@@ -401,22 +418,6 @@ export function classifyLocalPreMount(input: {
         expandedSkillId: null,
         decisionDurationMs: 0,
         reasonCode: 'explicit_slash_direct',
-      },
-    };
-  }
-
-  // 2. Builtin general preset -> 0ms idle (zero mounting bar, zero network)
-  if (isBuiltin) {
-    return {
-      immediate: true,
-      clearPendingQuickTask: true,
-      turn: {
-        phase: 'idle',
-        routeKind: 'none',
-        mountedSkills: [],
-        expandedSkillId: null,
-        decisionDurationMs: 0,
-        reasonCode: 'builtin_preset',
       },
     };
   }
@@ -698,4 +699,78 @@ export function getPendingQuickTaskForDraft(draftNodeId: string): string | null 
 export function subscribePendingQuickTaskForDraft(listener: () => void): () => void {
   pendingQuickTaskListeners.add(listener);
   return () => { pendingQuickTaskListeners.delete(listener); };
+}
+
+/**
+ * Ensure a Session-mode host session matches `targetAgentPreset` before turn 1.
+ * - No session yet: creates one directly with `targetAgentPreset`.
+ * - Blank session (`turnsCount === 0`) whose recorded preset differs (or is unrecorded):
+ *   switches preset in-place via `hostExec.selectPreset`, falling back to a clean new
+ *   blank session if `selectPreset` is unavailable or fails.
+ * - Locked session (`turnsCount > 0`): never modifies or recreates the session.
+ */
+export async function ensureBlankSessionTargetPreset(args: {
+  sessionId: string | null;
+  turnsCount: number;
+  recordedAgentPreset?: string | null;
+  targetAgentPreset: string;
+  workspaceId?: string | null;
+  cwd?: string | null;
+  hostExec: {
+    create(options?: { agentPreset?: string; workspaceId?: string; cwd?: string }): Promise<string>;
+    selectPreset?(sessionId: string, agentPreset: string): Promise<{ ok: boolean; preset?: string; error?: string }>;
+  };
+  onSelectSession: (sessionId: string) => void;
+}): Promise<string> {
+  const {
+    sessionId,
+    turnsCount,
+    recordedAgentPreset,
+    targetAgentPreset,
+    workspaceId,
+    cwd,
+    hostExec,
+    onSelectSession,
+  } = args;
+
+  const createFresh = async (): Promise<string> => {
+    const nextId = await hostExec.create({
+      agentPreset: targetAgentPreset,
+      ...(workspaceId ? { workspaceId } : {}),
+      ...(cwd ? { cwd } : {}),
+    });
+    onSelectSession(nextId);
+    return nextId;
+  };
+
+  if (!sessionId) {
+    return createFresh();
+  }
+  if (turnsCount > 0) {
+    return sessionId;
+  }
+
+  const normalizedRecorded = typeof recordedAgentPreset === 'string' && recordedAgentPreset.trim()
+    ? recordedAgentPreset.trim()
+    : null;
+  if (normalizedRecorded === targetAgentPreset) {
+    return sessionId;
+  }
+
+  if (typeof hostExec.selectPreset === 'function') {
+    try {
+      const switched = await hostExec.selectPreset(sessionId, targetAgentPreset);
+      if (switched?.ok) {
+        return sessionId;
+      }
+    } catch {
+      // Fall through to recreating a clean blank session below.
+    }
+    return createFresh();
+  }
+
+  if (normalizedRecorded !== null || targetAgentPreset !== 'standard') {
+    return createFresh();
+  }
+  return sessionId;
 }

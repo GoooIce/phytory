@@ -2859,3 +2859,87 @@ test('openWorkspacePreservingPanel keeps native-workbench active even when host 
   assert.equal(activePanelId, 'native-workbench', 'opening a workspace from inside workbench must keep native-workbench active')
   assert.equal(selectedPanels.at(-1), 'native-workbench')
 })
+
+test('canvasExecution.selectPreset switches blank session preset via remote.agentPresets.select and unlocks matching submit', async t => {
+  const cleanups = []
+  const selectCalls = []
+  let projectedPreset = 'standard'
+  let allowSwitch = true
+  const sessionId = 'sess-blank-switch'
+  const session = {
+    projections: { faceOf: () => ({ getSnapshot: () => projectedPreset }) },
+    getSnapshot: () => ({ openState: 'ready', running: false, removed: false }),
+    subscribe: () => () => {},
+    beginSubmission: () => ({ requestId: 'req-switch-1', abandon() {} }),
+    prompt: async () => ({ ok: true }),
+  }
+  const remotePresets = {
+    async select(sid, presetId) {
+      selectCalls.push([sid, presetId])
+      if (!allowSwitch) return { ok: false, error: { code: 'agent-preset/locked', message: 'This session has already started' } }
+      return { ok: true, value: presetId }
+    },
+  }
+  const ctx = {
+    sessions: {
+      list: { getSnapshot: () => ({ byId: { [sessionId]: { id: sessionId } } }) },
+      create: () => sessionId,
+      retain: () => ({ ready: Promise.resolve({ session }), release() {} }),
+    },
+    uiSession: { sessionStatus: { getSnapshot: () => new Map(), subscribe: () => () => {} } },
+    slots: { inject() {}, register: () => () => {} },
+    layout: {},
+    locale: { register: () => () => {}, bind: () => k => k },
+    remote: { agentPresets: remotePresets, session: {} },
+    inject(deps, fn) {
+      if (Array.isArray(deps) && deps.includes('remote.agentPresets')) {
+        fn({ remote: { agentPresets: remotePresets } })
+      }
+    },
+    effect(fn) { cleanups.push(fn()) },
+  }
+  let plugin
+  const sandboxWindow = { __ModuleLoader__: { load(spec) { plugin = spec.factory(() => ({ createElement() {} })) } }, setTimeout() {} }
+  new Script(source, { filename: 'workbench/dsh/client.js', importModuleDynamically: () => new Promise(() => {}) }).runInNewContext({
+    window: sandboxWindow,
+    console: { warn() {}, info() {}, error() {} },
+    performance: { now: () => 0 },
+    localStorage: { getItem: () => null },
+    location: { search: '?tdPanel=off' },
+    URLSearchParams,
+    URL,
+    document: { head: { querySelector: () => ({ textContent: '' }), querySelectorAll: () => [] } },
+    async fetch() { return { ok: true, status: 200, async json() { return { extensions: [] } } } },
+  })
+  plugin.apply(ctx)
+  t.after(() => { for (const cleanup of cleanups.reverse()) cleanup?.() })
+
+  const hostExec = sandboxWindow.__dshThoughtDagHost.canvasExecution
+  assert.equal(typeof hostExec.selectPreset, 'function', 'canvasExecution must expose selectPreset')
+
+  const observer = await hostExec.observe(sessionId, () => {})
+  t.after(() => observer.release())
+
+  // Without calling selectPreset, submitting with a different preset still rejects
+  await assert.rejects(
+    () => observer.submit('hello', async () => {}, undefined, [], { agentPreset: 'neutral-lab-mode' }),
+    /无法确认目标 Agent preset/,
+  )
+
+  // Calling selectPreset on blank session succeeds and lets submit proceed even before projection syncs
+  const switched = JSON.parse(JSON.stringify(await hostExec.selectPreset(sessionId, 'neutral-lab-mode')))
+  assert.deepEqual(switched, { ok: true, preset: 'neutral-lab-mode' })
+  assert.deepEqual(selectCalls, [[sessionId, 'neutral-lab-mode']])
+
+  const accepted = await observer.submit('hello', async () => {}, undefined, [], { agentPreset: 'neutral-lab-mode' })
+  assert.equal(accepted.accepted, true)
+
+  // If selectPreset is rejected (e.g. locked session), submit still fails closed
+  allowSwitch = false
+  const denied = await hostExec.selectPreset(sessionId, 'other-mode')
+  assert.equal(denied.ok, false)
+  await assert.rejects(
+    () => observer.submit('hello again', async () => {}, undefined, [], { agentPreset: 'other-mode' }),
+    /无法确认目标 Agent preset/,
+  )
+})

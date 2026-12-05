@@ -67,10 +67,14 @@ export async function streamAgentTurn(options: {
   cwd?: string | null;
   /** A harness agent id; defaults to the bare entry (host runs its own loop). */
   model?: string;
+  agentPreset?: string | null;
   harness?: { permission?: 'auto' | 'allow'; extraContext?: string };
   handlers?: AgentRunHandlers;
 }): Promise<AgentRunResult> {
   const handlers = options.handlers ?? {};
+  const agentPreset = typeof options.agentPreset === 'string' && options.agentPreset.trim()
+    ? options.agentPreset.trim()
+    : undefined;
   const response = await fetch(`${API}/stream`, {
     method: 'POST',
     credentials: 'same-origin',
@@ -79,11 +83,13 @@ export async function streamAgentTurn(options: {
     body: JSON.stringify({
       messages: [{ role: 'user', content: options.question }],
       model: options.model ?? 'harness/agent',
-      ...(options.sessionId || options.cwd || options.harness
+      ...(agentPreset ? { agentPreset } : {}),
+      ...(options.sessionId || options.cwd || options.harness || agentPreset
         ? {
           harness: {
             ...(options.sessionId ? { session: options.sessionId } : {}),
             ...(options.cwd ? { cwd: options.cwd } : {}),
+            ...(agentPreset ? { agentPreset } : {}),
             ...(options.harness?.permission ? { permission: options.harness.permission } : {}),
             ...(options.harness?.extraContext ? { extraContext: options.harness.extraContext } : {}),
           },

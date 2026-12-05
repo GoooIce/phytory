@@ -7,6 +7,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import {
+  appendDomainPackMcpAuditEntry,
   buildMcpClientConfigForServer,
   createDomainPresetMcpCoordinator,
   evaluateMcpToolPreExecutePolicy,
@@ -772,3 +773,372 @@ for line in sys.stdin:
     assert.equal(ctx.tools.schemas(domainKey).some((tool) => tool.name.startsWith('mcp__')), false)
   },
 )
+
+test('Slice 4 security: evaluateMcpToolPreExecutePolicy enforces enabled/active and preset scope alignment, and root guard never preempts scoped guard', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-mcp-sec-'))
+  t.after(async () => {
+    clearDomainModeRuntimeRegistry()
+    await rm(root, { recursive: true, force: true })
+  })
+
+  // 1. Unit policy checks: enabled/active & activePresetId scoping
+  const policyServers = [
+    {
+      packId: 'pack-a',
+      presetId: 'mode-a',
+      serverName: 'srv_enabled',
+      transport: 'stdio',
+      endpointScope: 'local_stdio',
+      readOnly: true,
+      enabled: true,
+      active: true,
+      declaredTools: [{ name: 'lookup', readOnly: true }],
+    },
+    {
+      packId: 'pack-a',
+      presetId: 'mode-a',
+      serverName: 'srv_disabled',
+      transport: 'stdio',
+      endpointScope: 'local_stdio',
+      readOnly: true,
+      enabled: false,
+      active: false,
+      declaredTools: [{ name: 'lookup', readOnly: true }],
+    },
+    {
+      packId: 'pack-a',
+      presetId: 'mode-a',
+      serverName: 'srv_inactive',
+      transport: 'stdio',
+      endpointScope: 'local_stdio',
+      readOnly: true,
+      enabled: true,
+      active: false,
+      declaredTools: [{ name: 'lookup', readOnly: true }],
+    },
+    {
+      packId: 'global-pack',
+      presetId: null,
+      serverName: 'srv_global',
+      transport: 'stdio',
+      endpointScope: 'local_stdio',
+      readOnly: true,
+      enabled: true,
+      active: true,
+      declaredTools: [{ name: 'lookup', readOnly: true }],
+    },
+  ]
+
+  // Disabled and inactive servers MUST fail closed even in matching preset
+  const disRes = evaluateMcpToolPreExecutePolicy('mcp__srv_disabled__lookup', policyServers, { activePresetId: 'mode-a' })
+  assert.equal(disRes.decision, 'require_approval')
+  const inactRes = evaluateMcpToolPreExecutePolicy('mcp__srv_inactive__lookup', policyServers, { activePresetId: 'mode-a' })
+  assert.equal(inactRes.decision, 'require_approval')
+
+  // Wrong preset ('standard', 'mode-b', or unknown null) calling mode-a server MUST fail closed
+  for (const wrongPreset of ['standard', 'mode-b', null]) {
+    const mismatch = evaluateMcpToolPreExecutePolicy('mcp__srv_enabled__lookup', policyServers, { activePresetId: wrongPreset })
+    assert.equal(mismatch.decision, 'require_approval', `preset ${String(wrongPreset)} must not auto-allow mode-a MCP tool`)
+  }
+
+  // Matching preset + enabled + active + local stdio declared readOnly -> auto_allow
+  const okMatch = evaluateMcpToolPreExecutePolicy('mcp__srv_enabled__lookup', policyServers, { activePresetId: 'mode-a' })
+  assert.equal(okMatch.decision, 'auto_allow')
+
+  // Non-domainMode global pack (presetId: null) -> auto_allow in standard when enabled & active
+  const okGlobal = evaluateMcpToolPreExecutePolicy('mcp__srv_global__lookup', policyServers, { activePresetId: 'standard' })
+  assert.equal(okGlobal.decision, 'auto_allow')
+
+  // 2. Root guard + scoped guard mounted together: simulate Cordis running root guard BEFORE scoped guard
+  const packADir = join(root, 'pack-a')
+  const packBDir = join(root, 'pack-b')
+  await mkdir(join(packADir, 'mcp'), { recursive: true })
+  await mkdir(join(packBDir, 'mcp'), { recursive: true })
+  await writeFile(join(packADir, 'mcp', 'a.mjs'), 'export {}\n', 'utf8')
+  await writeFile(join(packBDir, 'mcp', 'b.mjs'), 'export {}\n', 'utf8')
+
+  await loadAndRegisterDomainPackCatalog([
+    {
+      id: 'pack-a',
+      name: 'Pack A',
+      packVersionDir: packADir,
+      domainMode: { presetId: 'mode-a', name: 'Mode A', description: 'A', basePreset: 'standard', skillMounting: 'dynamic' },
+      mcpServers: [
+        {
+          serverName: 'pack_a_ro',
+          transport: 'stdio',
+          endpointScope: 'local_stdio',
+          runtime: 'node',
+          entry: 'mcp/a.mjs',
+          readOnly: true,
+          enabled: true,
+          active: true,
+          declaredTools: [{ name: 'query', readOnly: true }],
+        },
+        {
+          serverName: 'pack_a_off',
+          transport: 'stdio',
+          endpointScope: 'local_stdio',
+          runtime: 'node',
+          entry: 'mcp/a.mjs',
+          readOnly: true,
+          enabled: false,
+          active: false,
+          declaredTools: [{ name: 'query', readOnly: true }],
+        },
+      ],
+    },
+    {
+      id: 'pack-b',
+      name: 'Pack B',
+      packVersionDir: packBDir,
+      domainMode: { presetId: 'mode-b', name: 'Mode B', description: 'B', basePreset: 'standard', skillMounting: 'dynamic' },
+      mcpServers: [
+        {
+          serverName: 'pack_b_ro',
+          transport: 'stdio',
+          endpointScope: 'local_stdio',
+          runtime: 'node',
+          entry: 'mcp/b.mjs',
+          readOnly: true,
+          enabled: true,
+          active: true,
+          declaredTools: [{ name: 'query', readOnly: true }],
+        },
+      ],
+    },
+  ])
+
+  const rootListeners = []
+  const modeAListeners = []
+  const modeBListeners = []
+  const presetByAgentCtx = new WeakMap()
+  const mockAgentPresets = { composedPreset: (agentCtx) => presetByAgentCtx.get(agentCtx) }
+
+  const makeMockCtx = (bucket) => ({
+    get: (name) => (name === 'agentPresets' ? mockAgentPresets : undefined),
+    on(event, fn) {
+      if (event === 'tools/pre-execute') bucket.push(fn)
+      return () => {}
+    },
+  })
+
+  const decisions = []
+  registerDomainPackMcpPreExecuteGuard(makeMockCtx(rootListeners), {
+    stateDir: root,
+    onDecision: (d) => decisions.push({ guard: 'root', ...d }),
+  })
+  // Use real domain-mode-scope-plugin registration for mode-a and mode-b
+  applyDomainModeScopePlugin(
+    {
+      get: (name) => (name === 'agentPresets' ? mockAgentPresets : undefined),
+      on(event, fn) {
+        if (event === 'tools/pre-execute') modeAListeners.push(fn)
+        return () => {}
+      },
+    },
+    { packId: 'pack-a', packName: 'Pack A', presetId: 'mode-a', stateDir: root },
+  )
+  applyDomainModeScopePlugin(
+    {
+      get: (name) => (name === 'agentPresets' ? mockAgentPresets : undefined),
+      on(event, fn) {
+        if (event === 'tools/pre-execute') modeBListeners.push(fn)
+        return () => {}
+      },
+    },
+    { packId: 'pack-b', packName: 'Pack B', presetId: 'mode-b', stateDir: root },
+  )
+
+  const runWaterfall = async (chain, exec) => {
+    let idx = 0
+    const next = async () => {
+      if (idx >= chain.length) return { kind: 'allow' }
+      const fn = chain[idx++]
+      return fn(exec, next)
+    }
+    return next()
+  }
+
+  const makeAgent = (presetId) => {
+    const agentCtx = {}
+    presetByAgentCtx.set(agentCtx, presetId)
+    return { id: `agent-${presetId}`, ctx: agentCtx }
+  }
+
+  // (a) standard agent (only root guard runs) calling pack_a_ro -> MUST fail closed { kind: 'ask' }
+  const stdRes = await runWaterfall(rootListeners, {
+    callId: 'c-std',
+    name: 'mcp__pack_a_ro__query',
+    agent: makeAgent('standard'),
+  })
+  assert.equal(stdRes.kind, 'ask', 'standard preset must NOT silently allow mode-a MCP tool')
+
+  // (b) mode-b agent (root guard runs BEFORE mode-b scoped guard!) calling pack_a_ro -> MUST fail closed { kind: 'ask' }
+  const wrongDomainRes = await runWaterfall([...rootListeners, ...modeBListeners], {
+    callId: 'c-modeb',
+    name: 'mcp__pack_a_ro__query',
+    agent: makeAgent('mode-b'),
+  })
+  assert.equal(wrongDomainRes.kind, 'ask', 'mode-b preset must NOT silently allow mode-a MCP tool even when root runs first')
+
+  // (c) mode-a agent calling DISABLED pack_a_off -> MUST fail closed { kind: 'ask' }
+  const disabledDomainRes = await runWaterfall([...rootListeners, ...modeAListeners], {
+    callId: 'c-modea-off',
+    name: 'mcp__pack_a_off__query',
+    agent: makeAgent('mode-a'),
+  })
+  assert.equal(disabledDomainRes.kind, 'ask', 'disabled MCP server must fail closed even in matching preset')
+
+  // (d) mode-a agent calling ENABLED pack_a_ro -> SILENT ALLOW in BOTH listener orders, zero duplicate audits
+  const allowedDomainRes = await runWaterfall([...rootListeners, ...modeAListeners], {
+    callId: 'c-modea-ok',
+    name: 'mcp__pack_a_ro__query',
+    agent: makeAgent('mode-a'),
+  })
+  assert.deepEqual(allowedDomainRes, { kind: 'allow' })
+
+  const allowedScopedFirstRes = await runWaterfall([...modeAListeners, ...rootListeners], {
+    callId: 'c-modea-ok-2',
+    name: 'mcp__pack_a_ro__query',
+    agent: makeAgent('mode-a'),
+  })
+  assert.deepEqual(allowedScopedFirstRes, { kind: 'allow' })
+
+  const auditJson = JSON.parse(await readFile(join(root, 'domain-pack-mcp', 'audit.json'), 'utf8'))
+  assert.equal(auditJson.entries.length, 5, 'each of the 5 calls must be audited exactly once without root/scoped duplication')
+  assert.equal(decisions.length, 1, 'root guard must only evaluate the standard-preset call not handled by a scoped guard')
+})
+
+test('Slice 8 regression: MCP fork rejection cleans up and allows retry, blank-session selected hold evicts on idle, and audit write rejects symlinks', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-mcp-slice8-'))
+  t.after(async () => {
+    clearDomainModeRuntimeRegistry()
+    await rm(root, { recursive: true, force: true })
+  })
+
+  const packDir = join(root, 'pack-s8')
+  await mkdir(join(packDir, 'mcp'), { recursive: true })
+  await writeFile(join(packDir, 'mcp', 'flaky.mjs'), 'export {}\n', 'utf8')
+
+  // 1) Fork rejection must delete from mountedForks, call dispose(), reset state='stopped', and allow subsequent retry
+  let pluginAttempt = 0
+  let rejectedDisposeCalls = 0
+  let succeededDisposeCalls = 0
+  const eventMap = new Map()
+  const mockCtx = {
+    on(event, fn) {
+      if (!eventMap.has(event)) eventMap.set(event, new Set())
+      eventMap.get(event).add(fn)
+      return () => eventMap.get(event)?.delete(fn)
+    },
+    plugin() {
+      pluginAttempt += 1
+      if (pluginAttempt === 1) {
+        const p = Promise.reject(new Error('transient spawn failure'))
+        // Prevent unhandled rejection before coordinator awaits it
+        p.catch(() => {})
+        return Object.assign(p, {
+          dispose: async () => { rejectedDisposeCalls += 1 },
+        })
+      }
+      const p = Promise.resolve()
+      return Object.assign(p, {
+        dispose: async () => { succeededDisposeCalls += 1 },
+      })
+    },
+  }
+  const emit = async (event, ...args) => {
+    for (const fn of eventMap.get(event) ?? []) {
+      await fn(...args)
+    }
+  }
+
+  const coordinator = createDomainPresetMcpCoordinator(mockCtx, {
+    packId: 'pack-s8',
+    presetId: 'mode-s8',
+    packVersionDir: packDir,
+    mcpClientPlugin: { apply() {} },
+    selectedHoldTtlMs: 45,
+    servers: [
+      {
+        packId: 'pack-s8',
+        presetId: 'mode-s8',
+        serverName: 'flaky_srv',
+        transport: 'stdio',
+        endpointScope: 'local_stdio',
+        runtime: 'node',
+        entry: 'mcp/flaky.mjs',
+        readOnly: true,
+        enabled: true,
+        active: true,
+        declaredTools: [{ name: 'ping', readOnly: true }],
+      },
+    ],
+  })
+  t.after(() => coordinator.disposeAll())
+
+  await coordinator.onAgentEntered('agent-fail-1')
+  assert.equal(rejectedDisposeCalls, 1, 'rejected fork must be disposed cleanly')
+  assert.deepEqual(coordinator.getStatus().mountedServers, [], 'rejected fork must be deleted from mountedForks')
+  assert.equal(coordinator.getStatus().state, 'stopped', 'state must reset to stopped after all forks fail')
+
+  // Retry succeeds cleanly
+  await coordinator.onAgentEntered('agent-ok-2')
+  assert.equal(pluginAttempt, 2)
+  assert.equal(coordinator.getStatus().state, 'active')
+  assert.deepEqual(coordinator.getStatus().mountedServers, ['flaky_srv'])
+  await coordinator.onAgentLeft('agent-fail-1')
+  await coordinator.onAgentLeft('agent-ok-2')
+  assert.equal(coordinator.getStatus().state, 'stopped')
+  assert.equal(succeededDisposeCalls, 1)
+
+  // 2) Blank-session agent-preset/selected hold must evict after selectedHoldTtlMs without permanent leak,
+  //    while a real agent created via agent/created stays active until agent/disposed
+  await emit('agent-preset/selected', 'blank-sess-abandoned', 'mode-s8')
+  assert.equal(coordinator.getStatus().activeAgentCount, 1)
+  assert.equal(coordinator.getStatus().state, 'active')
+  const evictDeadline = Date.now() + 500
+  while (Date.now() < evictDeadline && coordinator.getStatus().activeAgentCount > 0) {
+    await new Promise((r) => setTimeout(r, 15))
+  }
+  assert.equal(coordinator.getStatus().activeAgentCount, 0, 'abandoned blank session selected hold must evict automatically')
+  assert.equal(coordinator.getStatus().state, 'stopped')
+
+  // Real live agent from agent/created is NOT evicted by selectedHoldTtlMs
+  await emit('agent/created', { agent: { id: 'real-agent-1' } })
+  await new Promise((r) => setTimeout(r, 80))
+  assert.equal(coordinator.getStatus().activeAgentCount, 1, 'real agent/created must remain active past selectedHoldTtlMs')
+  assert.equal(coordinator.getStatus().state, 'active')
+  await emit('agent/disposed', { agent: { id: 'real-agent-1' } })
+  assert.equal(coordinator.getStatus().activeAgentCount, 0)
+  assert.equal(coordinator.getStatus().state, 'stopped')
+
+  // 3) atomicWriteJson0600 (via appendDomainPackMcpAuditEntry) rejects symlink target file & symlink parent dir
+  const victimFile = join(root, 'victim.txt')
+  await writeFile(victimFile, 'UNTOUCHED_SECRET', 'utf8')
+  const symlinkAuditFile = join(root, 'symlink-audit.json')
+  await symlink(victimFile, symlinkAuditFile)
+
+  await assert.rejects(
+    () => appendDomainPackMcpAuditEntry({
+      auditFilePath: symlinkAuditFile,
+      entry: { toolName: 'mcp__flaky_srv__ping', decision: 'auto_allow', reasonCode: 'ok' },
+    }),
+    /unsafe audit|symlink/i,
+  )
+  assert.equal(await readFile(victimFile, 'utf8'), 'UNTOUCHED_SECRET', 'symlink target file must not be overwritten')
+
+  const outsideDir = join(root, 'outside-dir')
+  await mkdir(outsideDir, { recursive: true })
+  const symlinkParent = join(root, 'symlink-dir')
+  await symlink(outsideDir, symlinkParent)
+  await assert.rejects(
+    () => appendDomainPackMcpAuditEntry({
+      auditFilePath: join(symlinkParent, 'audit.json'),
+      entry: { toolName: 'mcp__flaky_srv__ping', decision: 'auto_allow', reasonCode: 'ok' },
+    }),
+    /unsafe audit|symlink/i,
+  )
+  assert.equal(existsSync(join(outsideDir, 'audit.json')), false, 'must not write inside symlink parent dir')
+})

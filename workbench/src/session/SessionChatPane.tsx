@@ -15,6 +15,7 @@ import { DynamicSkillMountStrip } from '../components/DynamicSkillMountStrip.tsx
 import type { DomainQuickTaskDef } from '../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
 import {
   classifyLocalPreMount,
+  ensureBlankSessionTargetPreset,
   isBuiltinPresetId,
   reconcilePendingQuickTask,
   turnMountStateFromResult,
@@ -932,10 +933,14 @@ export function SessionChatPane({
             ...(workspaceId ? { workspaceId } : {}),
             ...(workspaceSignals.length > 0 ? { workspaceSignals } : {}),
           });
-          if (explicitRes.mountedSkills.length > 0) {
-            resolvedMount = turnMountStateFromResult(explicitRes);
-            setStreamingMount(resolvedMount);
-          }
+          // Always reconcile optimistic /cmd capsule with the host's authoritative outcome
+          // (so skipped/none/fail_open clears stale optimistic capsules cleanly).
+          resolvedMount = turnMountStateFromResult(explicitRes);
+          setStreamingMount(
+            resolvedMount.phase === 'idle' || resolvedMount.phase === 'skipped'
+              ? null
+              : resolvedMount,
+          );
         }
         return;
       }
@@ -957,17 +962,16 @@ export function SessionChatPane({
 
     try {
       if (hostExec && typeof hostExec.create === 'function' && typeof hostExec.observe === 'function') {
-        let targetSessionId = sessionId;
-        if (!targetSessionId) {
-          targetSessionId = await hostExec.create({
-            agentPreset: effectiveAgentPreset,
-            ...(workspaceId ? { workspaceId } : {}),
-            ...(cwd ? { cwd } : {}),
-          });
-          onSelectSession(targetSessionId);
-        }
-
-        const finalizedSessionId = targetSessionId;
+        const finalizedSessionId = await ensureBlankSessionTargetPreset({
+          sessionId,
+          turnsCount: parsedSession.turns.length,
+          recordedAgentPreset: parsedSession.agentPreset,
+          targetAgentPreset: effectiveAgentPreset,
+          workspaceId,
+          cwd,
+          hostExec,
+          onSelectSession,
+        });
         clearCitedReports(workspaceId);
         await resolveDynamicMountForTurn(finalizedSessionId);
 
@@ -1069,14 +1073,23 @@ export function SessionChatPane({
         const controller = new AbortController();
         abortRef.current = controller;
         clearCitedReports(workspaceId);
-        await resolveDynamicMountForTurn(sessionId);
+        const streamTargetSessionId = (
+          sessionId
+          && parsedSession.turns.length === 0
+          && parsedSession.agentPreset
+          && parsedSession.agentPreset !== effectiveAgentPreset
+        )
+          ? null
+          : sessionId;
+        await resolveDynamicMountForTurn(streamTargetSessionId);
 
-        let streamedSessionId = sessionId;
+        let streamedSessionId = streamTargetSessionId;
         const result = await streamAgentTurn({
           question: outgoingPrompt,
-          sessionId,
+          sessionId: streamTargetSessionId,
           cwd,
           model: normalizedModel,
+          agentPreset: effectiveAgentPreset,
           handlers: {
             signal: controller.signal,
             onText: (_chunk, full) => setStreamText(full),

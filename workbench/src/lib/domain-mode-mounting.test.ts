@@ -33,6 +33,7 @@ import {
   setPendingQuickTaskForDraft,
   type DomainModeSummary,
 } from './domain-mode-mounting.ts';
+import { streamAgentTurn } from './agent-stream.ts';
 import { fetchDomainModeExtensions } from './host-bridge.ts';
 
 const NEUTRAL_CAPS: DomainModeStaticCapabilities = {
@@ -992,4 +993,130 @@ test('Variant A UI SSR verifies grouped mode selector, quick-task popover, three
   assert.match(css, /wb-skill-strip-collapse 170ms cubic-bezier\(0\.2, 0, 0, 1\)/);
   assert.match(css, /@media \(prefers-reduced-motion: no-preference\)/);
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)/);
+});
+
+test('Slice 3 regression: streamAgentTurn forwards agentPreset in /stream payload', async (t) => {
+  const originalFetch = globalThis.fetch;
+  let capturedBody: Record<string, unknown> | null = null;
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"harnessSession":"sess-stream-1","continued":false}\n\n'));
+        controller.enqueue(encoder.encode('data: {"text":"ok"}\n\n'));
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+        controller.close();
+      },
+    });
+    return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const result = await streamAgentTurn({
+    question: 'Run quick QC',
+    sessionId: null,
+    cwd: '/repo',
+    model: 'harness/agent',
+    agentPreset: 'neutral-lab-mode',
+  });
+  assert.equal(result.sessionId, 'sess-stream-1');
+  assert.equal(result.text, 'ok');
+  assert.ok(capturedBody);
+  assert.equal((capturedBody as Record<string, unknown>).agentPreset, 'neutral-lab-mode');
+  assert.equal(((capturedBody as Record<string, unknown>).harness as Record<string, unknown>)?.agentPreset, 'neutral-lab-mode');
+});
+
+test('Slice 3 regression: ensureBlankSessionTargetPreset switches blank session preset cleanly before submit and guards locked sessions', async () => {
+  const mod = await import('./domain-mode-mounting.ts') as Record<string, unknown>;
+  assert.equal(typeof mod.ensureBlankSessionTargetPreset, 'function', 'ensureBlankSessionTargetPreset must be exported');
+  const ensureBlankSessionTargetPreset = mod.ensureBlankSessionTargetPreset as (args: {
+    sessionId: string | null;
+    turnsCount: number;
+    recordedAgentPreset?: string | null;
+    targetAgentPreset: string;
+    workspaceId?: string | null;
+    cwd?: string | null;
+    hostExec: {
+      create(opts?: { agentPreset?: string; workspaceId?: string; cwd?: string }): Promise<string>;
+      selectPreset?(sessionId: string, agentPreset: string): Promise<{ ok: boolean; preset?: string; error?: string }>;
+    };
+    onSelectSession: (sid: string) => void;
+  }) => Promise<string>;
+
+  // 1) Existing blank session switched to a different preset uses selectPreset in-place
+  const calls1: string[] = [];
+  const sid1 = await ensureBlankSessionTargetPreset({
+    sessionId: 'sess-blank-1',
+    turnsCount: 0,
+    recordedAgentPreset: 'standard',
+    targetAgentPreset: 'neutral-lab-mode',
+    workspaceId: 'ws-1',
+    cwd: '/repo',
+    hostExec: {
+      create: async () => { calls1.push('create'); return 'sess-recreated'; },
+      selectPreset: async (sid, preset) => { calls1.push(`select:${sid}:${preset}`); return { ok: true, preset }; },
+    },
+    onSelectSession: (sid) => { calls1.push(`onSelect:${sid}`); },
+  });
+  assert.equal(sid1, 'sess-blank-1');
+  assert.deepEqual(calls1, ['select:sess-blank-1:neutral-lab-mode']);
+
+  // 2) Existing blank session falls back to recreating a clean session if selectPreset fails
+  const calls2: string[] = [];
+  const sid2 = await ensureBlankSessionTargetPreset({
+    sessionId: 'sess-blank-2',
+    turnsCount: 0,
+    recordedAgentPreset: 'standard',
+    targetAgentPreset: 'neutral-lab-mode',
+    workspaceId: 'ws-1',
+    cwd: '/repo',
+    hostExec: {
+      create: async (opts) => { calls2.push(`create:${opts?.agentPreset}`); return 'sess-fresh-2'; },
+      selectPreset: async () => { calls2.push('select:fail'); return { ok: false, error: 'unsupported' }; },
+    },
+    onSelectSession: (sid) => { calls2.push(`onSelect:${sid}`); },
+  });
+  assert.equal(sid2, 'sess-fresh-2');
+  assert.deepEqual(calls2, ['select:fail', 'create:neutral-lab-mode', 'onSelect:sess-fresh-2']);
+
+  // 3) Locked session (turnsCount > 0) NEVER calls selectPreset or create
+  const calls3: string[] = [];
+  const sid3 = await ensureBlankSessionTargetPreset({
+    sessionId: 'sess-locked-3',
+    turnsCount: 2,
+    recordedAgentPreset: 'standard',
+    targetAgentPreset: 'neutral-lab-mode',
+    workspaceId: 'ws-1',
+    cwd: '/repo',
+    hostExec: {
+      create: async () => { calls3.push('create'); return 'never'; },
+      selectPreset: async () => { calls3.push('select'); return { ok: true }; },
+    },
+    onSelectSession: () => { calls3.push('onSelect'); },
+  });
+  assert.equal(sid3, 'sess-locked-3');
+  assert.deepEqual(calls3, []);
+});
+
+test('Slice 7 regression: builtin presets always return idle/none even on /cmd prompts, and explicit /cmd reconciles skipped/none host results', () => {
+  for (const builtinPreset of BUILTIN_GENERAL_PRESET_IDS) {
+    const res = classifyLocalPreMount({
+      agentPreset: builtinPreset,
+      prompt: '/batch-qc-audit check sample',
+      quickTaskId: 'qt-qc-baseline',
+      knownSkills: [{ name: 'batch-qc-audit', description: 'QC' }],
+    });
+    assert.equal(res.immediate, true, `${builtinPreset} must be immediate`);
+    assert.equal(res.turn.phase, 'idle', `${builtinPreset} with /cmd must stay phase=idle`);
+    assert.equal(res.turn.routeKind, 'none', `${builtinPreset} with /cmd must stay routeKind=none`);
+    assert.deepEqual(res.turn.mountedSkills, [], `${builtinPreset} with /cmd must mount zero domain capsules`);
+  }
+});
+
+test('Slice 8 regression: .wb-dm-popover explicitly resets gap-0 so it does not inherit .wb-portal-popover gap-2.5', () => {
+  const css = readFileSync(resolve(RESOLVE_DIR, '../styles/workbench.css'), 'utf8');
+  const dmPopoverMatch = /\.wb-dm-popover\s*\{([^}]*)\}/.exec(css);
+  assert.ok(dmPopoverMatch, 'expected .wb-dm-popover rule in workbench.css');
+  assert.match(dmPopoverMatch[1], /\bgap-0\b|gap\s*:\s*0\b/, '.wb-dm-popover must explicitly set gap-0 / gap: 0');
 });

@@ -571,7 +571,7 @@ export function createDecisionBudget(totalTimeoutMs, parentSignal = null) {
       if (controller.signal.aborted) return 0
       return Math.max(0, deadlineMs - Date.now())
     },
-    isTimedOut: () => timedOut,
+    isTimedOut: () => timedOut || (!aborted && !disposed && Date.now() >= deadlineMs),
     isAborted: () => aborted,
     dispose() {
       if (disposed) return
@@ -715,11 +715,14 @@ async function fetchBoundedJson({
   maxResponseBytes,
   parentSignal,
 }) {
-  const boundedTimeout = Math.max(1, Math.floor(timeoutMs))
+  const hasTimeout = typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+  const boundedTimeout = hasTimeout ? Math.max(1, Math.floor(timeoutMs)) : null
   const controller = new AbortController()
-  const timer = setTimeout(() => {
-    controller.abort(createTimeoutError(boundedTimeout))
-  }, boundedTimeout)
+  const timer = boundedTimeout !== null
+    ? setTimeout(() => {
+        controller.abort(createTimeoutError(boundedTimeout))
+      }, boundedTimeout)
+    : null
 
   const onParentAbort = () => {
     const reason = parentSignal?.reason
@@ -766,7 +769,7 @@ async function fetchBoundedJson({
     }
     throw error
   } finally {
-    clearTimeout(timer)
+    if (timer !== null) clearTimeout(timer)
     if (parentSignal) {
       parentSignal.removeEventListener('abort', onParentAbort)
     }
@@ -1079,11 +1082,14 @@ async function executeLightweightLlmCall({
   parentSignal,
 }) {
   const boundedUserPrompt = truncateUtf8(userPrompt, maxInputBytes)
-  const boundedTimeout = Math.max(1, Math.floor(timeoutMs))
+  const hasTimeout = typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+  const boundedTimeout = hasTimeout ? Math.max(1, Math.floor(timeoutMs)) : null
   const controller = new AbortController()
-  const timer = setTimeout(() => {
-    controller.abort(createTimeoutError(boundedTimeout))
-  }, boundedTimeout)
+  const timer = boundedTimeout !== null
+    ? setTimeout(() => {
+        controller.abort(createTimeoutError(boundedTimeout))
+      }, boundedTimeout)
+    : null
 
   const onParentAbort = () => {
     const reason = parentSignal?.reason
@@ -1166,7 +1172,7 @@ async function executeLightweightLlmCall({
     }
     throw error
   } finally {
-    clearTimeout(timer)
+    if (timer !== null) clearTimeout(timer)
     if (parentSignal) {
       parentSignal.removeEventListener('abort', onParentAbort)
     }
@@ -1707,7 +1713,7 @@ export function createDualDriverDecisionClient(ctx, config = {}) {
     const budget = createDecisionBudget(effectiveTotalTimeoutMs, request.signal ?? null)
 
     const budgetExhaustedFailure = (failedDriver = null, model = null, usage = zeroUsage) => {
-      const reason = budget.isTimedOut() ? 'timeout' : 'aborted'
+      const reason = budget.isAborted() ? 'aborted' : 'timeout'
       return makeFail({ failedDriver, model, usage, reason_code: reason, auditStatus: 'error' })
     }
 
@@ -1731,7 +1737,11 @@ export function createDualDriverDecisionClient(ctx, config = {}) {
       return makeFail({ reason_code: 'concurrency_limit', auditStatus: 'fallback' })
     }
 
-    const computeStepTimeout = (stepMaxMs) => Math.max(1, Math.min(stepMaxMs, budget.remainingMs()))
+    const computeStepTimeout = (stepMaxMs) => {
+      const remaining = budget.remainingMs()
+      if (remaining <= 0) return null
+      return stepMaxMs < remaining ? Math.max(1, Math.floor(stepMaxMs)) : null
+    }
 
     try {
       if (budget.signal.aborted || budget.remainingMs() <= 0) {
@@ -1779,15 +1789,19 @@ export function createDualDriverDecisionClient(ctx, config = {}) {
 
       let priorUsage = { inputTokens: 0, outputTokens: 0 }
       let magpieFailure = null
+      let magpieBoundedByBudget = false
 
       if (profile) {
+        const magpieCallTimeoutMs = computeStepTimeout(reqCallTimeoutMs)
+        const magpieDiscTimeoutMs = computeStepTimeout(Math.min(reqDiscoveryTimeoutMs, reqCallTimeoutMs))
+        magpieBoundedByBudget = magpieCallTimeoutMs === null
         const magpieRes = await tryMagpieDecisions({
           profile,
           request,
           explicitModel,
           reqMaxInputBytes,
-          callTimeoutMs: computeStepTimeout(reqCallTimeoutMs),
-          discTimeoutMs: computeStepTimeout(Math.min(reqDiscoveryTimeoutMs, reqCallTimeoutMs)),
+          callTimeoutMs: magpieCallTimeoutMs,
+          discTimeoutMs: magpieDiscTimeoutMs,
           signal: budget.signal,
           attempts,
         })
@@ -1826,7 +1840,11 @@ export function createDualDriverDecisionClient(ctx, config = {}) {
       }
 
       // Respect end-to-end timeout / external abort before launching fallback driver.
-      if (budget.signal.aborted || budget.remainingMs() <= 0) {
+      if (
+        budget.signal.aborted
+        || budget.remainingMs() <= 0
+        || (magpieBoundedByBudget && magpieFailure?.reason_code === 'timeout' && !budget.isAborted())
+      ) {
         return budgetExhaustedFailure('decisions', magpieFailure?.model ?? null, priorUsage)
       }
 
@@ -1946,7 +1964,7 @@ export function createDualDriverDecisionClient(ctx, config = {}) {
       value: null,
       usage: { inputTokens: 0, outputTokens: 0 },
       durationMs: 0,
-      reason_code: budget.isTimedOut() ? 'timeout' : 'aborted',
+      reason_code: budget.isAborted() ? 'aborted' : 'timeout',
       auditStatus: 'error',
       attempts: [],
     })
@@ -1962,9 +1980,10 @@ export function createDualDriverDecisionClient(ctx, config = {}) {
         if (needsDiscovery) {
           const profile = await resolveMagpieProfileInternal(ctx, config)
           if (profile && !budget.signal.aborted && budget.remainingMs() > 0) {
+            const prewarmRem = budget.remainingMs()
             await discoverMagpieModels(profile, {
               refresh: false,
-              customTimeoutMs: Math.max(1, Math.min(discoveryTimeoutMs, budget.remainingMs())),
+              customTimeoutMs: discoveryTimeoutMs < prewarmRem ? discoveryTimeoutMs : null,
               signal: budget.signal,
             })
           }
@@ -2000,13 +2019,12 @@ export function createDualDriverDecisionClient(ctx, config = {}) {
             continue
           }
 
-          const remaining = Math.max(1, budget.remainingMs())
           const itemTotalMs = item.totalTimeoutMs !== undefined
-            ? Math.min(resolveBudgetTimeoutMs(item.totalTimeoutMs, remaining, 120_000), remaining)
-            : remaining
+            ? resolveBudgetTimeoutMs(item.totalTimeoutMs, effectiveTotalTimeoutMs, 120_000)
+            : effectiveTotalTimeoutMs
           const itemCallMs = item.callTimeoutMs !== undefined
-            ? Math.min(toPositiveInt(item.callTimeoutMs, batchCallTimeoutMs, 120_000), remaining)
-            : Math.min(batchCallTimeoutMs, remaining)
+            ? toPositiveInt(item.callTimeoutMs, batchCallTimeoutMs, 120_000)
+            : batchCallTimeoutMs
           const itemSignal = (item.signal && typeof AbortSignal.any === 'function')
             ? AbortSignal.any([budget.signal, item.signal])
             : budget.signal

@@ -259,6 +259,7 @@ export async function loadAndRegisterDomainPackCatalog(domainExtensions = []) {
         return {
           ...srv,
           packId,
+          presetId: domainMode?.presetId ?? null,
           packVersionDir: realVersionDir,
           serverName: srv.serverName.trim(),
           transport,

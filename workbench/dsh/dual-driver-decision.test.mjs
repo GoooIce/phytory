@@ -857,3 +857,61 @@ test('returns bounded reason_code for HTTP 429/5xx, invalid JSON, oversized body
   assert.equal(zeroBudgetOut.ok, false)
   assert.equal(zeroBudgetOut.reason_code, 'timeout')
 })
+
+test('createDecisionBudget treats elapsed deadline before timer firing as timed out and decide never slips into fallback LLM on budget exhaustion', async () => {
+  // 1. Synchronous clock exhaustion before setTimeout callback runs must report isTimedOut() === true
+  const budget = createDecisionBudget(5)
+  try {
+    const waitUntil = budget.deadlineMs + 2
+    while (Date.now() < waitUntil) {
+      // keep event loop occupied so setTimeout cannot run yet
+    }
+    assert.equal(budget.remainingMs(), 0)
+    assert.equal(budget.isAborted(), false)
+    assert.equal(budget.isTimedOut(), true)
+  } finally {
+    budget.dispose()
+  }
+
+  // 2. Repeated tight-budget timeouts must deterministically return 'timeout' and never invoke fallback LLM
+  const { llm, calls } = createMockLlm(async () => ({
+    text: '{"picked":["fallback"]}',
+    usage: { inputTokens: 10, outputTokens: 2 },
+  }))
+  const client = createDualDriverDecisionClient(
+    {
+      settings: createSettingsWithMagpie({ baseURL: 'http://127.0.0.1:18080/v1' }),
+      llm,
+    },
+    {
+      fetch: (_url, init) => new Promise((_resolve, reject) => {
+        const sig = init?.signal
+        if (sig?.aborted) {
+          reject(sig.reason ?? new Error('aborted'))
+          return
+        }
+        sig?.addEventListener('abort', () => {
+          reject(sig.reason ?? new Error('aborted'))
+        }, { once: true })
+      }),
+    },
+  )
+
+  for (let i = 0; i < 8; i += 1) {
+    const res = await client.decide({
+      strategy: 'auto',
+      decisionModel: 'slow-decider',
+      callTimeoutMs: i % 2 === 0 ? 300 : 20,
+      totalTimeoutMs: 20,
+      decisions: { buildRequest: ({ model }) => ({ model, input: '{}', questions: [] }) },
+      llm: {
+        buildPrompt: () => ({ system: 's', userPrompt: 'u' }),
+        validate: (parsed) => ({ ok: true, value: parsed.picked }),
+      },
+    })
+    assert.equal(res.ok, false, `iteration ${i}: expected failure`)
+    assert.equal(res.reason_code, 'timeout', `iteration ${i}: expected timeout`)
+    assert.equal(res.auditStatus, 'error', `iteration ${i}: expected error auditStatus`)
+  }
+  assert.equal(calls.length, 0, 'fallback LLM must never be invoked after totalTimeoutMs expires')
+})
