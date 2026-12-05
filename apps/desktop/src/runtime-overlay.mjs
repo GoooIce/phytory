@@ -76,6 +76,7 @@ export async function generateDesktopRuntimeConfig({
           sharedCanvases: true,
           desktopPersistence: true,
           stateDir: dataDir,
+          dshNodeModulesDir: dshNodeModulesDir || '',
           python: pythonRuntime?.executable,
           pythonBin: pythonRuntime?.executable,
           pythonArgs: pythonRuntime?.flags || ['-s', '-B', '-E'],

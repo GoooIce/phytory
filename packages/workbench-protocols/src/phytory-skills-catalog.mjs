@@ -31,6 +31,8 @@ const RETIRED_SKILL_MESSAGES = new Map([
   ...['improve-codebase-architecture', 'setup-ts-deep-modules', 'codebase-design'].map(name => [name, '已移除，通用架构深化审计不再内置于科研画布底座。']),
 ]);
 
+export const RETIRED_SKILL_NAMES = Object.freeze([...RETIRED_SKILL_MESSAGES.keys()]);
+
 /**
  * The 24 canonical methodology skills; cross-tool handoff uses `handoff`.
  */
@@ -503,6 +505,12 @@ export function buildEffectiveSkillsCatalog({
     const requiresWorkspaceSignals = Array.isArray(raw.requiresWorkspaceSignals)
       ? Object.freeze(raw.requiresWorkspaceSignals.map((s) => String(s).trim()).filter(Boolean))
       : undefined;
+    const requiredDatasetSlots = Array.isArray(raw.requiredDatasetSlots)
+      ? Object.freeze(raw.requiredDatasetSlots.map((s) => String(s).trim()).filter(Boolean))
+      : undefined;
+    const missingDatasetSlots = Array.isArray(raw.missingDatasetSlots)
+      ? Object.freeze(raw.missingDatasetSlots.map((s) => String(s).trim()).filter(Boolean))
+      : undefined;
     combined.push(
       Object.freeze({
         name,
@@ -517,8 +525,30 @@ export function buildEffectiveSkillsCatalog({
         requiresInitializedWorkspace: raw.requiresInitializedWorkspace === true,
         workItemTargetKind: raw.workItemTargetKind ?? null,
         ...(requiresWorkspaceSignals?.length ? { requiresWorkspaceSignals } : {}),
+        ...(requiredDatasetSlots?.length ? { requiredDatasetSlots } : {}),
+        ...(typeof raw.datasetReady === 'boolean' ? { datasetReady: raw.datasetReady } : {}),
+        ...(typeof raw.disabled === 'boolean' ? { disabled: raw.disabled } : {}),
+        ...(missingDatasetSlots?.length ? { missingDatasetSlots } : {}),
+        ...(typeof raw.guidanceRoute === 'string' && raw.guidanceRoute.trim()
+          ? { guidanceRoute: raw.guidanceRoute.trim() }
+          : {}),
         ...(typeof raw.domainPackId === 'string' && raw.domainPackId.trim()
           ? { domainPackId: raw.domainPackId.trim() }
+          : {}),
+        ...(typeof raw.presetId === 'string' && raw.presetId.trim()
+          ? { presetId: raw.presetId.trim() }
+          : {}),
+        ...(typeof raw.skillMounting === 'string' && raw.skillMounting.trim()
+          ? { skillMounting: raw.skillMounting.trim() }
+          : {}),
+        ...(typeof raw.group === 'string' && raw.group.trim()
+          ? { group: raw.group.trim() }
+          : {}),
+        ...(typeof raw.groupLabel === 'string' && raw.groupLabel.trim()
+          ? { groupLabel: raw.groupLabel.trim() }
+          : {}),
+        ...(typeof raw.routeSummary === 'string' && raw.routeSummary.trim()
+          ? { routeSummary: raw.routeSummary.trim() }
           : {}),
         ...(typeof raw.insertAfter === 'string' && raw.insertAfter.trim()
           ? { insertAfter: raw.insertAfter.trim() }

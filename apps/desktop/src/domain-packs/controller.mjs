@@ -11,6 +11,7 @@ import {
   DESKTOP_HOST_CONTRACT_VERSION,
   DESKTOP_PYTHON_MINOR,
 } from '../../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
+import { computeDomainModeStaticCapabilities } from '../../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
 import { validateWorkflowHooks } from '../../../../packages/workbench-protocols/src/workflow-hooks-contract.mjs';
 import {
   validateDomainReportPreset,
@@ -23,7 +24,6 @@ import {
   sha256Hex,
   summarizePackCapabilities,
   validateAndVerifyPackEntries,
-  validateManifestObject,
 } from './manifest-validator.mjs';
 import {
   assertSafeDatasetDirectory,
@@ -32,6 +32,7 @@ import {
   loadPackBindings,
   loadPacksState,
   readInstalledManifest,
+  readInstalledPackMetadata,
   resolveSafePackAsset,
   savePackBindings,
   savePacksState,
@@ -49,7 +50,35 @@ function normalizeErrorResponse(err, fallbackCode = 'ERR_DOMAIN_PACK') {
   };
 }
 
-function buildOverlayExtensionEntry(packId, manifest, versionDir) {
+function summarizeStaticMcpServers(rawServers) {
+  if (!Array.isArray(rawServers)) return [];
+  return rawServers
+    .filter((srv) => srv && typeof srv === 'object' && typeof srv.serverName === 'string' && srv.serverName.trim())
+    .map((srv) => ({
+      serverName: srv.serverName.trim(),
+      ...(typeof srv.transport === 'string' ? { transport: srv.transport } : {}),
+      ...(typeof srv.runtime === 'string' ? { runtime: srv.runtime } : {}),
+      ...(typeof srv.readOnly === 'boolean' ? { readOnly: srv.readOnly } : {}),
+      ...(Array.isArray(srv.declaredTools)
+        ? {
+            declaredTools: srv.declaredTools
+              .filter((t) => t && typeof t === 'object' && typeof t.name === 'string' && t.name.trim())
+              .map((t) => ({
+                name: t.name.trim(),
+                readOnly: t.readOnly === true,
+                ...(typeof t.summary === 'string' && t.summary.trim() ? { summary: t.summary.trim() } : {}),
+              })),
+          }
+        : {}),
+    }));
+}
+
+function buildOverlayExtensionEntry(
+  packId,
+  manifest,
+  versionDir,
+  { resolvedSkills = [], resolvedQuickTasks = [] } = {},
+) {
   const ext = manifest.workbenchExtensions || {};
   const extensionModulePath = ext.extensionModule
     ? join(versionDir, ext.extensionModule)
@@ -97,6 +126,7 @@ function buildOverlayExtensionEntry(packId, manifest, versionDir) {
           id: domainMode.presetId,
           name: domainMode.name,
           description: domainMode.description,
+          ...(typeof domainMode.order === 'number' ? { order: domainMode.order } : {}),
           basePreset: domainMode.basePreset,
           skillMounting: domainMode.skillMounting,
         },
@@ -104,11 +134,42 @@ function buildOverlayExtensionEntry(packId, manifest, versionDir) {
     : [];
   const presets = presetDescriptors.map((p) => p.id);
 
-  const slashSkills = Array.isArray(ext.slashSkills)
-    ? ext.slashSkills
-    : Array.isArray(manifest.skills)
-      ? manifest.skills.map((s) => ({ name: s.name || s.id })).filter((s) => s.name)
+  const slashSkills = resolvedSkills.length > 0
+    ? resolvedSkills.map((s) => ({
+        name: s.name,
+        role: s.role,
+        invocationPolicy: s.invocationPolicy,
+        description: s.description,
+        ...(s.titleZh ? { titleZh: s.titleZh } : {}),
+        ...(s.group ? { group: s.group } : {}),
+        ...(s.groupLabel ? { groupLabel: s.groupLabel } : {}),
+        ...(s.routeSummary ? { routeSummary: s.routeSummary } : {}),
+        ...(Array.isArray(s.requiredDatasetSlots) && s.requiredDatasetSlots.length > 0
+          ? { requiredDatasetSlots: [...s.requiredDatasetSlots] }
+          : {}),
+        ...(Array.isArray(s.requiresWorkspaceSignals) && s.requiresWorkspaceSignals.length > 0
+          ? { requiresWorkspaceSignals: [...s.requiresWorkspaceSignals] }
+          : {}),
+        domainPackId: packId,
+      }))
+    : Array.isArray(ext.slashSkills)
+      ? ext.slashSkills
       : [];
+
+  const mcpServersSummary = summarizeStaticMcpServers(manifest.mcpServers);
+  const capabilities = computeDomainModeStaticCapabilities({
+    skillMounting: domainMode?.skillMounting || 'static',
+    skills: resolvedSkills,
+    quickTasks: resolvedQuickTasks,
+    mcpServers: mcpServersSummary,
+  });
+
+  const skillsIndexPath = typeof manifest.skillsIndex === 'string' && manifest.skillsIndex.trim()
+    ? manifest.skillsIndex.trim()
+    : undefined;
+  const quickTasksIndexPath = typeof manifest.quickTasksIndex === 'string' && manifest.quickTasksIndex.trim()
+    ? manifest.quickTasksIndex.trim()
+    : undefined;
 
   const workflowHooksRes = manifest.workflowHooks
     ? validateWorkflowHooks(manifest.workflowHooks, {
@@ -139,9 +200,21 @@ function buildOverlayExtensionEntry(packId, manifest, versionDir) {
     }
   }
 
+  const publicDomainMode = domainMode
+    ? {
+        presetId: domainMode.presetId,
+        name: domainMode.name,
+        description: domainMode.description,
+        ...(typeof domainMode.order === 'number' ? { order: domainMode.order } : {}),
+        basePreset: domainMode.basePreset,
+        skillMounting: domainMode.skillMounting,
+      }
+    : null;
+
   return {
     id: packId,
     name: manifest.name || packId,
+    packVersionDir: versionDir,
     ...(extensionModulePath
       ? {
           extensionModuleUrl: `/thoughtdag/domain-packs/${packId}/extension.mjs`,
@@ -151,6 +224,14 @@ function buildOverlayExtensionEntry(packId, manifest, versionDir) {
     ledgerRoutes,
     presets,
     ...(domainMode ? { domainMode } : {}),
+    ...(skillsIndexPath ? { skillsIndexPath } : {}),
+    ...(!skillsIndexPath && resolvedSkills.length > 0 ? { inlineSkills: resolvedSkills } : {}),
+    ...(quickTasksIndexPath ? { quickTasksIndexPath } : {}),
+    ...(!quickTasksIndexPath && resolvedQuickTasks.length > 0 ? { inlineQuickTasks: resolvedQuickTasks } : {}),
+    ...(mcpServersSummary.length > 0 ? { mcpServers: mcpServersSummary } : {}),
+    ...(domainMode || resolvedSkills.length > 0 || resolvedQuickTasks.length > 0 || mcpServersSummary.length > 0
+      ? { capabilities }
+      : {}),
     ...(reportPresets.length > 0 ? { reportPresets } : {}),
     ...(stageActions.length > 0 ? { stageActions } : {}),
     ...(workflowHooks ? { workflowHooks } : {}),
@@ -162,7 +243,11 @@ function buildOverlayExtensionEntry(packId, manifest, versionDir) {
       name: manifest.name || packId,
       ledgerRoutes: ledgerRoutes.filter((r) => typeof r === 'object'),
       presets: presetDescriptors,
-      ...(domainMode ? { domainMode } : {}),
+      ...(publicDomainMode ? { domainMode: publicDomainMode } : {}),
+      ...(domainMode || resolvedSkills.length > 0 || resolvedQuickTasks.length > 0 || mcpServersSummary.length > 0
+        ? { capabilities }
+        : {}),
+      ...(resolvedQuickTasks.length > 0 ? { quickTasks: resolvedQuickTasks } : {}),
       slashSkills,
       ...(reportPresets.length > 0 ? { reportPresets } : {}),
       ...(stageActions.length > 0 ? { stageActions } : {}),
@@ -274,10 +359,15 @@ export function createDomainPackController({
       if (otherId === excludePackId) continue;
       if (rec.enabled === false || !rec.activeVersion) continue;
       try {
-        const m = await readInstalledManifest(dirs.packagesDir, otherId, rec.activeVersion);
-        manifests.push(m);
+        const meta = await readInstalledPackMetadata(dirs.packagesDir, otherId, rec.activeVersion);
+        manifests.push({ manifest: meta.manifest, skills: meta.resolvedSkills });
       } catch {
-        /* ignore unreadable pack manifest during static scan */
+        try {
+          const m = await readInstalledManifest(dirs.packagesDir, otherId, rec.activeVersion);
+          manifests.push({ manifest: m, skills: Array.isArray(m.skills) ? m.skills : [] });
+        } catch {
+          /* ignore unreadable pack manifest during static scan */
+        }
       }
     }
     return manifests;
@@ -366,8 +456,15 @@ export function createDomainPackController({
 
       const versionDir = getPackVersionDir(currentDirs.packagesDir, packId, record.activeVersion);
       let manifest;
+      let resolvedSkills = [];
+      let resolvedQuickTasks = [];
+      let resolvedVersionDir = versionDir;
       try {
-        manifest = validateManifestObject(await readInstalledManifest(currentDirs.packagesDir, packId, record.activeVersion));
+        const installedMeta = await readInstalledPackMetadata(currentDirs.packagesDir, packId, record.activeVersion);
+        manifest = installedMeta.manifest;
+        resolvedSkills = installedMeta.resolvedSkills;
+        resolvedQuickTasks = installedMeta.resolvedQuickTasks;
+        resolvedVersionDir = installedMeta.versionDir;
       } catch (err) {
         const reason = `Failed to load manifest: ${err.message}`;
         runtimePacks.set(packId, {
@@ -395,7 +492,7 @@ export function createDomainPackController({
           status: 'incompatible_disabled',
           reason,
           manifest,
-          versionDir,
+          versionDir: resolvedVersionDir,
           skipSidecar: true,
         });
         bootBanners.push({
@@ -409,6 +506,7 @@ export function createDomainPackController({
 
       const collisionRes = detectSymbolCollisions({
         candidateManifest: manifest,
+        candidateSkills: resolvedSkills,
         enabledManifests: admittedManifests,
         baseSymbols,
       });
@@ -421,7 +519,7 @@ export function createDomainPackController({
           status: 'conflict_disabled',
           reason,
           manifest,
-          versionDir,
+          versionDir: resolvedVersionDir,
           skipSidecar: true,
         });
         bootBanners.push({
@@ -433,7 +531,7 @@ export function createDomainPackController({
         continue;
       }
 
-      admittedManifests.push(manifest);
+      admittedManifests.push({ manifest, skills: resolvedSkills });
 
       // Validate dataset requirements:
       // - required slots missing/mismatch skip sidecar without blocking canvas
@@ -507,7 +605,7 @@ export function createDomainPackController({
         status: dataStatus,
         reason: dataReason,
         manifest,
-        versionDir,
+        versionDir: resolvedVersionDir,
         bindings: packBindings,
         validatedBindings,
         optionalMismatches,
@@ -519,14 +617,22 @@ export function createDomainPackController({
         manifest.workbenchExtensions ||
         manifest.isolatedPanels ||
         manifest.skills ||
+        manifest.skillsIndex ||
+        manifest.quickTasks ||
+        manifest.quickTasksIndex ||
         manifest.examples ||
         manifest.recordValidators ||
         manifest.workflowHooks
       ) {
-        domainExtensions.push(buildOverlayExtensionEntry(packId, manifest, versionDir));
+        domainExtensions.push(
+          buildOverlayExtensionEntry(packId, manifest, resolvedVersionDir, {
+            resolvedSkills,
+            resolvedQuickTasks,
+          }),
+        );
       }
       if (manifest.dshPlugin?.entry) {
-        const pluginAbs = join(versionDir, manifest.dshPlugin.entry);
+        const pluginAbs = join(resolvedVersionDir, manifest.dshPlugin.entry);
         extraPatches.push({
           insert: [
             {
@@ -535,11 +641,11 @@ export function createDomainPackController({
               config: {
                 ...(manifest.dshPlugin.config || {}),
                 packId,
-                packDir: versionDir,
+                packDir: resolvedVersionDir,
                 bindings: validatedBindings,
                 dataReady: dataStatus === 'ready',
                 examples: manifest.examples || [],
-                skills: manifest.skills || [],
+                skills: resolvedSkills,
                 recordValidators: manifest.recordValidators || [],
               },
             },
@@ -607,17 +713,21 @@ export function createDomainPackController({
     const archiveSha256 = sha256Hex(archiveBytes);
     const entries = parseZipArchive(archiveBytes);
     const validated = validateAndVerifyPackEntries(entries);
-    const { manifest, sha256Map } = validated;
+    const { manifest, resolvedSkills, resolvedQuickTasks, sha256Map } = validated;
 
     const { dirs, state } = await readStateAndBindings();
     const enabledManifests = await collectEnabledManifests(dirs, state, manifest.packId);
     const compat = checkPackCompatibility({ manifest, hostContractVersion, pythonMinor });
     const collisionRes = detectSymbolCollisions({
       candidateManifest: manifest,
+      candidateSkills: resolvedSkills,
       enabledManifests,
       baseSymbols,
     });
-    const summary = summarizePackCapabilities(manifest, sha256Map);
+    const summary = summarizePackCapabilities(manifest, sha256Map, {
+      resolvedSkills,
+      resolvedQuickTasks,
+    });
 
     if (confirmed !== true) {
       return {
@@ -715,10 +825,19 @@ export function createDomainPackController({
       }
       const nextEnabled = Boolean(enabled);
       if (nextEnabled && record.activeVersion) {
-        const manifest = await readInstalledManifest(dirs.packagesDir, packId, record.activeVersion);
+        let candidateManifest;
+        let candidateSkills = null;
+        try {
+          const meta = await readInstalledPackMetadata(dirs.packagesDir, packId, record.activeVersion);
+          candidateManifest = meta.manifest;
+          candidateSkills = meta.resolvedSkills;
+        } catch {
+          candidateManifest = await readInstalledManifest(dirs.packagesDir, packId, record.activeVersion);
+        }
         const enabledManifests = await collectEnabledManifests(dirs, state, packId);
         const collisionRes = detectSymbolCollisions({
-          candidateManifest: manifest,
+          candidateManifest,
+          candidateSkills,
           enabledManifests,
           baseSymbols,
         });

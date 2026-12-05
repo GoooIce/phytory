@@ -67,6 +67,9 @@ export interface DshPresetOption {
   name: string;
   description?: string;
   isDefault?: boolean;
+  basePreset?: 'standard' | 'ptc';
+  skillMounting?: 'dynamic' | 'static';
+  packId?: string;
 }
 export interface DshSkillOption {
   name: string;
@@ -80,7 +83,17 @@ export interface DshSkillOption {
   titleZh?: string;
   workItemTargetKind?: string | null;
   requiresWorkspaceSignals?: readonly string[];
+  requiredDatasetSlots?: readonly string[];
+  datasetReady?: boolean;
+  disabled?: boolean;
+  missingDatasetSlots?: readonly string[];
+  guidanceRoute?: string;
   domainPackId?: string;
+  presetId?: string;
+  skillMounting?: 'dynamic' | 'static' | string;
+  group?: string;
+  groupLabel?: string;
+  routeSummary?: string;
 }
 export interface WorkspacePathOpenResult {
   ok: boolean;

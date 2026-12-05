@@ -3,6 +3,16 @@
  * capability summarization, and static multi-pack symbol collision checks (ADR 0041).
  */
 import { createHash } from 'node:crypto';
+import {
+  DOMAIN_INDEX_MAX_BYTES,
+  DOMAIN_MODE_PRESET_ID_RE,
+  computeDomainModeStaticCapabilities,
+  getReservedSkillNameReason,
+  validateDomainModeConfig,
+  validateDomainPackQuickTasksIndex,
+  validateDomainPackSkillsIndex,
+  validateSkillFrontmatterConsistency,
+} from '../../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
 import { BASE_PHYTORY_SLASH_COMMANDS } from '../../../../packages/workbench-protocols/src/phytory-skills-catalog.mjs';
 import { validateWorkflowHooks } from '../../../../packages/workbench-protocols/src/workflow-hooks-contract.mjs';
 import {
@@ -14,10 +24,7 @@ import { isValidSemverRange, manifestRequiresPython, parseSemver } from './semve
 import { validateArchiveEntryPath } from './zip-archive.mjs';
 
 export const PACK_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
-export const DOMAIN_MODE_PRESET_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const DOMAIN_MODE_BASE_PRESETS = new Set(['standard', 'ptc']);
-const DOMAIN_MODE_SKILL_MOUNTING = new Set(['dynamic', 'static']);
-const DOMAIN_MODE_MAX_ENVIRONMENT_NOTE_CHARS = 2000;
+export { DOMAIN_MODE_PRESET_ID_RE };
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 
 export const BASE_RESERVED_SYMBOLS = Object.freeze({
@@ -117,7 +124,36 @@ function assertDeclaredFileExists(entryMap, relPath, label) {
   return clean;
 }
 
-export function validateManifestObject(manifest, entryMap = null) {
+function readVerifiedIndexJsonFromEntryMap(entryMap, relPath, label) {
+  const clean = assertDeclaredFileExists(entryMap, relPath, label);
+  const entry = entryMap.get(clean);
+  if (entry.content.length > DOMAIN_INDEX_MAX_BYTES) {
+    throw new ManifestValidationError(
+      'ERR_MANIFEST_INVALID',
+      `${label} (${clean}) exceeds max size of ${DOMAIN_INDEX_MAX_BYTES} bytes`,
+    );
+  }
+  try {
+    return {
+      path: clean,
+      data: JSON.parse(entry.content.toString('utf8')),
+    };
+  } catch (err) {
+    throw new ManifestValidationError(
+      'ERR_MANIFEST_INVALID',
+      `${label} (${clean}) is not valid JSON: ${err.message}`,
+    );
+  }
+}
+
+export function validateManifestAndIndexes(
+  manifest,
+  entryMap = null,
+  {
+    rawSkillsIndex = undefined,
+    rawQuickTasksIndex = undefined,
+  } = {},
+) {
   if (!isPlainObject(manifest)) {
     throw new ManifestValidationError('ERR_MANIFEST_INVALID', 'manifest.json must be a JSON object');
   }
@@ -166,66 +202,9 @@ export function validateManifestObject(manifest, entryMap = null) {
   }
 
   if (manifest.domainMode !== undefined && manifest.domainMode !== null) {
-    if (!isPlainObject(manifest.domainMode)) {
-      throw new ManifestValidationError('ERR_MANIFEST_INVALID', 'manifest.domainMode must be a single object');
-    }
-    const dm = manifest.domainMode;
-    if (
-      typeof dm.presetId !== 'string' ||
-      dm.presetId.length > 64 ||
-      !DOMAIN_MODE_PRESET_ID_RE.test(dm.presetId)
-    ) {
-      throw new ManifestValidationError(
-        'ERR_MANIFEST_INVALID',
-        `Invalid domainMode.presetId "${String(dm.presetId)}": must be kebab-case matching ${DOMAIN_MODE_PRESET_ID_RE.source}`,
-      );
-    }
-    if (typeof dm.name !== 'string' || !dm.name.trim() || dm.name.trim().length > 120) {
-      throw new ManifestValidationError(
-        'ERR_MANIFEST_INVALID',
-        'domainMode.name must be a non-empty string (<= 120 chars)',
-      );
-    }
-    if (typeof dm.description !== 'string' || !dm.description.trim() || dm.description.trim().length > 500) {
-      throw new ManifestValidationError(
-        'ERR_MANIFEST_INVALID',
-        'domainMode.description must be a non-empty string (<= 500 chars)',
-      );
-    }
-    if (dm.order !== undefined && dm.order !== null) {
-      if (typeof dm.order !== 'number' || !Number.isFinite(dm.order)) {
-        throw new ManifestValidationError('ERR_MANIFEST_INVALID', 'domainMode.order must be a finite number');
-      }
-    }
-    if (dm.basePreset !== undefined && dm.basePreset !== null) {
-      if (typeof dm.basePreset !== 'string' || !DOMAIN_MODE_BASE_PRESETS.has(dm.basePreset)) {
-        throw new ManifestValidationError(
-          'ERR_MANIFEST_INVALID',
-          `Invalid domainMode.basePreset "${String(dm.basePreset)}": must be "standard" or "ptc"`,
-        );
-      }
-    }
-    if (dm.skillMounting !== undefined && dm.skillMounting !== null) {
-      if (typeof dm.skillMounting !== 'string' || !DOMAIN_MODE_SKILL_MOUNTING.has(dm.skillMounting)) {
-        throw new ManifestValidationError(
-          'ERR_MANIFEST_INVALID',
-          `Invalid domainMode.skillMounting "${String(dm.skillMounting)}": must be "dynamic" or "static"`,
-        );
-      }
-    }
-    if (dm.environmentNote !== undefined && dm.environmentNote !== null) {
-      if (typeof dm.environmentNote !== 'string' || dm.environmentNote.includes('\0')) {
-        throw new ManifestValidationError(
-          'ERR_MANIFEST_INVALID',
-          'domainMode.environmentNote must be a plain UTF-8 string',
-        );
-      }
-      if (dm.environmentNote.length > DOMAIN_MODE_MAX_ENVIRONMENT_NOTE_CHARS) {
-        throw new ManifestValidationError(
-          'ERR_MANIFEST_INVALID',
-          `domainMode.environmentNote exceeds max length of ${DOMAIN_MODE_MAX_ENVIRONMENT_NOTE_CHARS} characters`,
-        );
-      }
+    const dmCheck = validateDomainModeConfig(manifest.domainMode);
+    if (!dmCheck.ok) {
+      throw new ManifestValidationError('ERR_MANIFEST_INVALID', dmCheck.error);
     }
   }
 
@@ -384,21 +363,12 @@ export function validateManifestObject(manifest, entryMap = null) {
     }
   }
 
-  if (manifest.skills !== undefined && manifest.skills !== null) {
-    if (!Array.isArray(manifest.skills)) {
-      throw new ManifestValidationError('ERR_MANIFEST_INVALID', 'skills must be an array');
-    }
-    for (const skill of manifest.skills) {
-      if (isPlainObject(skill) && skill.path && entryMap) {
-        assertDeclaredFileExists(entryMap, skill.path, `skills[${String(skill.name)}].path`);
-      }
-    }
-  }
-
+  const declaredDatasetSlots = [];
   if (manifest.dataRequirements !== undefined && manifest.dataRequirements !== null) {
     if (!Array.isArray(manifest.dataRequirements)) {
       throw new ManifestValidationError('ERR_MANIFEST_INVALID', 'dataRequirements must be an array');
     }
+    const seenReqIds = new Set();
     for (const req of manifest.dataRequirements) {
       if (!isPlainObject(req) || typeof req.id !== 'string' || !req.id.trim()) {
         throw new ManifestValidationError(
@@ -406,7 +376,119 @@ export function validateManifestObject(manifest, entryMap = null) {
           'Each dataRequirement must declare a non-empty id',
         );
       }
+      const cleanReqId = req.id.trim();
+      if (seenReqIds.has(cleanReqId)) {
+        throw new ManifestValidationError(
+          'ERR_MANIFEST_INVALID',
+          `Duplicate dataRequirement id "${cleanReqId}"`,
+        );
+      }
+      seenReqIds.add(cleanReqId);
+      declaredDatasetSlots.push(cleanReqId);
     }
+  }
+
+  const hasSkillsIndex = manifest.skillsIndex !== undefined && manifest.skillsIndex !== null;
+  const hasInlineSkills = manifest.skills !== undefined && manifest.skills !== null;
+  if (hasSkillsIndex && hasInlineSkills) {
+    throw new ManifestValidationError(
+      'ERR_MANIFEST_INVALID',
+      'manifest cannot declare both skillsIndex and inline skills[]',
+    );
+  }
+
+  let resolvedSkills = [];
+  if (hasSkillsIndex) {
+    if (typeof manifest.skillsIndex !== 'string' || !manifest.skillsIndex.trim()) {
+      throw new ManifestValidationError('ERR_MANIFEST_INVALID', 'manifest.skillsIndex must be a non-empty relative path');
+    }
+    try {
+      validateArchiveEntryPath(manifest.skillsIndex.trim(), { allowDirectory: false });
+    } catch (err) {
+      throw new ManifestValidationError('ERR_MANIFEST_INVALID', `skillsIndex invalid path: ${err.message}`);
+    }
+    let indexPayload = rawSkillsIndex;
+    if (entryMap) {
+      indexPayload = readVerifiedIndexJsonFromEntryMap(entryMap, manifest.skillsIndex, 'skillsIndex').data;
+    }
+    if (indexPayload !== undefined) {
+      const idxCheck = validateDomainPackSkillsIndex(indexPayload, { declaredDatasetSlots });
+      if (!idxCheck.ok) {
+        throw new ManifestValidationError('ERR_MANIFEST_INVALID', idxCheck.error);
+      }
+      resolvedSkills = idxCheck.skills;
+    }
+  } else if (hasInlineSkills) {
+    if (!Array.isArray(manifest.skills)) {
+      throw new ManifestValidationError('ERR_MANIFEST_INVALID', 'skills must be an array');
+    }
+    const idxCheck = validateDomainPackSkillsIndex(manifest.skills, { declaredDatasetSlots });
+    if (!idxCheck.ok) {
+      throw new ManifestValidationError('ERR_MANIFEST_INVALID', idxCheck.error);
+    }
+    resolvedSkills = idxCheck.skills;
+  }
+
+  if (entryMap && resolvedSkills.length > 0) {
+    const verifiedSkills = [];
+    for (const skill of resolvedSkills) {
+      const cleanPath = assertDeclaredFileExists(entryMap, skill.path, `skills[${skill.name}].path`);
+      const skillEntry = entryMap.get(cleanPath);
+      const mdCheck = validateSkillFrontmatterConsistency(skill, skillEntry.content.toString('utf8'));
+      if (!mdCheck.ok) {
+        throw new ManifestValidationError('ERR_MANIFEST_INVALID', mdCheck.error);
+      }
+      verifiedSkills.push(mdCheck.skill);
+    }
+    resolvedSkills = verifiedSkills;
+  }
+
+  const hasQuickTasksIndex = manifest.quickTasksIndex !== undefined && manifest.quickTasksIndex !== null;
+  const hasInlineQuickTasks = manifest.quickTasks !== undefined && manifest.quickTasks !== null;
+  if (hasQuickTasksIndex && hasInlineQuickTasks) {
+    throw new ManifestValidationError(
+      'ERR_MANIFEST_INVALID',
+      'manifest cannot declare both quickTasksIndex and inline quickTasks[]',
+    );
+  }
+
+  let resolvedQuickTasks = [];
+  const declaredSkillNames = resolvedSkills.map((s) => s.name);
+  if (hasQuickTasksIndex) {
+    if (typeof manifest.quickTasksIndex !== 'string' || !manifest.quickTasksIndex.trim()) {
+      throw new ManifestValidationError('ERR_MANIFEST_INVALID', 'manifest.quickTasksIndex must be a non-empty relative path');
+    }
+    try {
+      validateArchiveEntryPath(manifest.quickTasksIndex.trim(), { allowDirectory: false });
+    } catch (err) {
+      throw new ManifestValidationError('ERR_MANIFEST_INVALID', `quickTasksIndex invalid path: ${err.message}`);
+    }
+    let qtPayload = rawQuickTasksIndex;
+    if (entryMap) {
+      qtPayload = readVerifiedIndexJsonFromEntryMap(entryMap, manifest.quickTasksIndex, 'quickTasksIndex').data;
+    }
+    if (qtPayload !== undefined) {
+      const qtCheck = validateDomainPackQuickTasksIndex(qtPayload, {
+        declaredSkillNames,
+        declaredDatasetSlots,
+      });
+      if (!qtCheck.ok) {
+        throw new ManifestValidationError('ERR_MANIFEST_INVALID', qtCheck.error);
+      }
+      resolvedQuickTasks = qtCheck.quickTasks;
+    }
+  } else if (hasInlineQuickTasks) {
+    if (!Array.isArray(manifest.quickTasks)) {
+      throw new ManifestValidationError('ERR_MANIFEST_INVALID', 'quickTasks must be an array');
+    }
+    const qtCheck = validateDomainPackQuickTasksIndex(manifest.quickTasks, {
+      declaredSkillNames,
+      declaredDatasetSlots,
+    });
+    if (!qtCheck.ok) {
+      throw new ManifestValidationError('ERR_MANIFEST_INVALID', qtCheck.error);
+    }
+    resolvedQuickTasks = qtCheck.quickTasks;
   }
 
   if (manifest.workflowHooks !== undefined && manifest.workflowHooks !== null) {
@@ -421,11 +503,21 @@ export function validateManifestObject(manifest, entryMap = null) {
   }
 
   const retiredFields = ['loopTemplates', 'factoryTemplates'].filter(key => Object.hasOwn(manifest, key));
-  if (retiredFields.length === 0) return manifest;
-  console.warn(`Domain pack "${manifest.packId}": ignored retired template fields: ${retiredFields.join(', ')}`);
-  const normalized = { ...manifest };
-  for (const key of retiredFields) delete normalized[key];
-  return normalized;
+  let normalizedManifest = manifest;
+  if (retiredFields.length > 0) {
+    console.warn(`Domain pack "${manifest.packId}": ignored retired template fields: ${retiredFields.join(', ')}`);
+    normalizedManifest = { ...manifest };
+    for (const key of retiredFields) delete normalizedManifest[key];
+  }
+  return {
+    manifest: normalizedManifest,
+    resolvedSkills,
+    resolvedQuickTasks,
+  };
+}
+
+export function validateManifestObject(manifest, entryMap = null) {
+  return validateManifestAndIndexes(manifest, entryMap).manifest;
 }
 
 export function validateAndVerifyPackEntries(entries) {
@@ -483,17 +575,19 @@ export function validateAndVerifyPackEntries(entries) {
     throw new ManifestValidationError('ERR_MANIFEST_INVALID', `Invalid JSON in manifest.json: ${err.message}`);
   }
 
-  manifest = validateManifestObject(manifest, entryMap);
+  const validated = validateManifestAndIndexes(manifest, entryMap);
 
   return {
-    manifest,
+    manifest: validated.manifest,
+    resolvedSkills: validated.resolvedSkills,
+    resolvedQuickTasks: validated.resolvedQuickTasks,
     sha256Map,
     verifiedFileCount: Object.keys(sha256Map).length,
     entryMap,
   };
 }
 
-export function extractDeclaredSymbols(manifest) {
+export function extractDeclaredSymbols(manifest, { skills = null } = {}) {
   const tools = new Set();
   const presets = new Set();
   const slashCommands = new Set();
@@ -572,16 +666,18 @@ export function extractDeclaredSymbols(manifest) {
     }
   }
 
-  if (Array.isArray(manifest?.skills)) {
-    for (const skill of manifest.skills) {
-      const name =
-        typeof skill === 'string'
-          ? skill.trim()
-          : typeof skill?.name === 'string'
-            ? skill.name.trim()
-            : '';
-      if (name) slashCommands.add(name);
-    }
+  const skillSources = [
+    ...(Array.isArray(manifest?.skills) ? manifest.skills : []),
+    ...(Array.isArray(skills) ? skills : []),
+  ];
+  for (const skill of skillSources) {
+    const name =
+      typeof skill === 'string'
+        ? skill.trim()
+        : typeof skill?.name === 'string'
+          ? skill.name.trim()
+          : '';
+    if (name) slashCommands.add(name);
   }
 
   if (Array.isArray(manifest?.isolatedPanels)) {
@@ -608,10 +704,11 @@ export function extractDeclaredSymbols(manifest) {
 
 export function detectSymbolCollisions({
   candidateManifest,
+  candidateSkills = null,
   enabledManifests = [],
   baseSymbols = BASE_RESERVED_SYMBOLS,
 }) {
-  const candidate = extractDeclaredSymbols(candidateManifest);
+  const candidate = extractDeclaredSymbols(candidateManifest, { skills: candidateSkills });
   const collisions = [];
 
   const categories = [
@@ -628,11 +725,15 @@ export function detectSymbolCollisions({
     for (const sym of candidate[field]) {
       if (baseSet.has(sym)) {
         collisions.push({ kind, symbol: sym, owner: 'base' });
+      } else if (field === 'slashCommands' && getReservedSkillNameReason(sym) !== null) {
+        collisions.push({ kind, symbol: sym, owner: 'base' });
       }
     }
-    for (const other of enabledManifests) {
+    for (const entry of enabledManifests) {
+      const other = isPlainObject(entry?.manifest) ? entry.manifest : entry;
+      const otherSkillList = isPlainObject(entry?.manifest) && Array.isArray(entry.skills) ? entry.skills : null;
       if (!other || other.packId === candidateManifest.packId) continue;
-      const otherSymbols = new Set(extractDeclaredSymbols(other)[field]);
+      const otherSymbols = new Set(extractDeclaredSymbols(other, { skills: otherSkillList })[field]);
       for (const sym of candidate[field]) {
         if (otherSymbols.has(sym)) {
           collisions.push({ kind, symbol: sym, owner: other.packId });
@@ -647,8 +748,31 @@ export function detectSymbolCollisions({
   };
 }
 
-export function summarizePackCapabilities(manifest, sha256Map = {}) {
-  const symbols = extractDeclaredSymbols(manifest);
+export function summarizePackCapabilities(
+  manifest,
+  sha256Map = {},
+  { resolvedSkills = null, resolvedQuickTasks = null } = {},
+) {
+  const effectiveSkills = Array.isArray(resolvedSkills)
+    ? resolvedSkills
+    : Array.isArray(manifest.skills)
+      ? manifest.skills
+      : [];
+  const effectiveQuickTasks = Array.isArray(resolvedQuickTasks)
+    ? resolvedQuickTasks
+    : Array.isArray(manifest.quickTasks)
+      ? manifest.quickTasks
+      : [];
+  const symbols = extractDeclaredSymbols(manifest, { skills: effectiveSkills });
+  const skillMounting = isPlainObject(manifest.domainMode)
+    ? (manifest.domainMode.skillMounting || 'dynamic')
+    : 'static';
+  const capabilities = computeDomainModeStaticCapabilities({
+    skillMounting,
+    skills: effectiveSkills,
+    quickTasks: effectiveQuickTasks,
+    mcpServers: manifest.mcpServers,
+  });
   return {
     packId: manifest.packId,
     name: manifest.name,
@@ -665,6 +789,9 @@ export function summarizePackCapabilities(manifest, sha256Map = {}) {
           skillMounting: manifest.domainMode.skillMounting || 'dynamic',
         }
       : null,
+    skillsIndex: typeof manifest.skillsIndex === 'string' ? manifest.skillsIndex : null,
+    quickTasksIndex: typeof manifest.quickTasksIndex === 'string' ? manifest.quickTasksIndex : null,
+    capabilities,
     hasDshPlugin: Boolean(manifest.dshPlugin?.entry),
     hasSidecar: Boolean(manifest.sidecar),
     tools: symbols.tools,

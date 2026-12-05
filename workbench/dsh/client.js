@@ -783,6 +783,16 @@ window.__ModuleLoader__.load({
             ...(typeof skill.titleZh === 'string' ? { titleZh: skill.titleZh } : {}),
             ...(typeof skill.workItemTargetKind === 'string' ? { workItemTargetKind: skill.workItemTargetKind } : {}),
             ...(typeof skill.domainPackId === 'string' ? { domainPackId: skill.domainPackId } : {}),
+            ...(typeof skill.presetId === 'string' ? { presetId: skill.presetId } : {}),
+            ...(typeof skill.skillMounting === 'string' ? { skillMounting: skill.skillMounting } : {}),
+            ...(typeof skill.group === 'string' ? { group: skill.group } : {}),
+            ...(typeof skill.groupLabel === 'string' ? { groupLabel: skill.groupLabel } : {}),
+            ...(typeof skill.routeSummary === 'string' ? { routeSummary: skill.routeSummary } : {}),
+            ...(Array.isArray(skill.requiredDatasetSlots) ? { requiredDatasetSlots: skill.requiredDatasetSlots } : {}),
+            ...(typeof skill.datasetReady === 'boolean' ? { datasetReady: skill.datasetReady } : {}),
+            ...(typeof skill.disabled === 'boolean' ? { disabled: skill.disabled } : {}),
+            ...(Array.isArray(skill.missingDatasetSlots) ? { missingDatasetSlots: skill.missingDatasetSlots } : {}),
+            ...(typeof skill.guidanceRoute === 'string' ? { guidanceRoute: skill.guidanceRoute } : {}),
           })
           const sessionId = typeof input === 'string'
             ? (input.trim() || undefined)
@@ -790,12 +800,16 @@ window.__ModuleLoader__.load({
           const workspaceId = typeof input === 'object' && input !== null && typeof input.workspaceId === 'string' && input.workspaceId.trim()
             ? input.workspaceId.trim()
             : undefined
+          const agentPreset = typeof input === 'object' && input !== null && typeof input.agentPreset === 'string' && input.agentPreset.trim()
+            ? input.agentPreset.trim()
+            : undefined
 
           if (typeof fetch === 'function') {
             try {
               const params = new URLSearchParams()
               if (workspaceId) params.set('workspaceId', workspaceId)
               if (sessionId) params.set('sessionId', sessionId)
+              if (agentPreset) params.set('agentPreset', agentPreset)
               const qs = params.toString()
               const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
                 ? AbortSignal.timeout(4000) : undefined

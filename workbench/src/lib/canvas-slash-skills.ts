@@ -43,6 +43,8 @@ export interface GroupSlashSkillsOptions {
   workspaceSignals?: readonly string[];
   /** Include full catalog entries even before individual `.dsh/skills/<name>/SKILL.md` files exist on disk. */
   includeCatalogDefaults?: boolean;
+  /** Active execution preset ID used to isolate domain-mode skills from builtin presets. */
+  agentPreset?: string | null;
 }
 
 /** Ordered base workflow command list derived strictly from the metadata catalog (no hardcoded 6-skill list). */
@@ -133,6 +135,8 @@ function matchesSearchNeedle(skill: DshSkillOption, meta: PhytorySkillMetadata |
   if (skill.name.toLowerCase().includes(needle)) return true;
   if ((skill.description ?? '').toLowerCase().includes(needle)) return true;
   if ((skill.titleZh ?? meta?.titleZh ?? '').toLowerCase().includes(needle)) return true;
+  if ((skill.groupLabel ?? meta?.groupLabel ?? '').toLowerCase().includes(needle)) return true;
+  if ((skill.routeSummary ?? meta?.routeSummary ?? '').toLowerCase().includes(needle)) return true;
   if (meta?.keywords?.some((kw) => kw.toLowerCase().includes(needle))) return true;
   return false;
 }
@@ -144,17 +148,34 @@ function enrichSkillWithMetadata(skill: DshSkillOption, meta: PhytorySkillMetada
       invocationPolicy: skill.invocationPolicy ?? (skill.modelInvocable === false ? 'user-only' : 'composable'),
     };
   }
+  const isDynamic = (skill.skillMounting ?? meta.skillMounting) === 'dynamic';
+  const datasetReady = skill.datasetReady ?? meta.datasetReady;
+  const disabled = skill.disabled ?? meta.disabled ?? (datasetReady === false ? true : undefined);
+  const missingDatasetSlots = skill.missingDatasetSlots ?? meta.missingDatasetSlots;
+  const guidanceRoute = skill.guidanceRoute ?? meta.guidanceRoute;
   return {
     ...skill,
     description: skill.description?.trim() ? skill.description : meta.description,
     role: skill.role ?? meta.role,
     invocationPolicy: skill.invocationPolicy ?? meta.invocationPolicy,
-    modelInvocable: meta.invocationPolicy === 'composable',
+    modelInvocable: isDynamic || datasetReady === false
+      ? false
+      : (typeof skill.modelInvocable === 'boolean' ? skill.modelInvocable : meta.invocationPolicy === 'composable'),
     category: skill.category ?? meta.category,
     titleZh: skill.titleZh ?? meta.titleZh,
     workItemTargetKind: skill.workItemTargetKind ?? meta.workItemTargetKind ?? null,
     ...(meta.domainPackId && !skill.domainPackId ? { domainPackId: meta.domainPackId } : {}),
-    ...(meta.requiresWorkspaceSignals ? { requiresWorkspaceSignals: meta.requiresWorkspaceSignals } : {}),
+    ...(meta.presetId && !skill.presetId ? { presetId: meta.presetId } : {}),
+    ...(meta.skillMounting && !skill.skillMounting ? { skillMounting: meta.skillMounting } : {}),
+    ...(meta.group && !skill.group ? { group: meta.group } : {}),
+    ...(meta.groupLabel && !skill.groupLabel ? { groupLabel: meta.groupLabel } : {}),
+    ...(meta.routeSummary && !skill.routeSummary ? { routeSummary: meta.routeSummary } : {}),
+    ...(meta.requiresWorkspaceSignals && !skill.requiresWorkspaceSignals ? { requiresWorkspaceSignals: meta.requiresWorkspaceSignals } : {}),
+    ...(meta.requiredDatasetSlots && !skill.requiredDatasetSlots ? { requiredDatasetSlots: meta.requiredDatasetSlots } : {}),
+    ...(typeof datasetReady === 'boolean' ? { datasetReady } : {}),
+    ...(typeof disabled === 'boolean' ? { disabled } : {}),
+    ...(missingDatasetSlots?.length ? { missingDatasetSlots } : {}),
+    ...(guidanceRoute ? { guidanceRoute } : {}),
   };
 }
 
@@ -174,17 +195,32 @@ export function groupAndFilterSlashSkills(
   const needle = query.trim().toLowerCase();
   const workspaceSignals = options.workspaceSignals ?? [];
   const signalSet = new Set(workspaceSignals.map((s) => s.trim().toLowerCase()).filter(Boolean));
+  const activePreset = typeof options.agentPreset === 'string' && options.agentPreset.trim()
+    ? options.agentPreset.trim()
+    : null;
 
-  const domainSkills = getDomainSlashSkills().map((s) => ({
-    name: s.name,
-    role: s.role ?? ('research-action' as const),
-    invocationPolicy: s.invocationPolicy ?? ('user-only' as const),
-    description: s.description,
-    titleZh: s.titleZh,
-    requiresWorkspaceSignals: s.requiresWorkspaceSignals,
-    domainPackId: s.domainPackId,
-    insertAfter: s.insertAfter,
-  }));
+  const domainSkills = getDomainSlashSkills()
+    .filter((s) => {
+      if (!s.presetId) return true;
+      if (!activePreset) return false;
+      return s.presetId === activePreset;
+    })
+    .map((s) => ({
+      name: s.name,
+      role: s.role ?? ('research-action' as const),
+      invocationPolicy: s.invocationPolicy ?? ('user-only' as const),
+      description: s.description,
+      titleZh: s.titleZh,
+      requiresWorkspaceSignals: s.requiresWorkspaceSignals,
+      requiredDatasetSlots: s.requiredDatasetSlots,
+      domainPackId: s.domainPackId,
+      presetId: s.presetId,
+      skillMounting: s.skillMounting,
+      group: s.group,
+      groupLabel: s.groupLabel,
+      routeSummary: s.routeSummary,
+      insertAfter: s.insertAfter,
+    }));
 
   const effectiveCatalog = buildEffectiveSkillsCatalog({
     workspaceSignals,
@@ -206,6 +242,9 @@ export function groupAndFilterSlashSkills(
     const visibleMeta = catalogByName.get(name);
     if (baseMeta && !visibleMeta) continue;
 
+    // Respect domain-mode preset isolation on discovered entries too
+    if (raw.presetId && activePreset && raw.presetId !== activePreset) continue;
+
     // Respect workspace signals declared directly on custom/domain skills
     const reqSignals = raw.requiresWorkspaceSignals ?? visibleMeta?.requiresWorkspaceSignals ?? [];
     if (reqSignals.some((sig) => !signalSet.has(sig.trim().toLowerCase()))) continue;
@@ -226,14 +265,26 @@ export function groupAndFilterSlashSkills(
         name: entry.name,
         description: entry.description,
         source: entry.domainPackId ? `domain-pack:${entry.domainPackId}` : 'project-dsh',
-        modelInvocable: entry.invocationPolicy === 'composable',
+        modelInvocable: entry.skillMounting === 'dynamic' || entry.datasetReady === false
+          ? false
+          : entry.invocationPolicy === 'composable',
         role: entry.role,
         invocationPolicy: entry.invocationPolicy,
         category: entry.category,
         titleZh: entry.titleZh,
         workItemTargetKind: entry.workItemTargetKind ?? null,
         ...(entry.domainPackId ? { domainPackId: entry.domainPackId } : {}),
+        ...(entry.presetId ? { presetId: entry.presetId } : {}),
+        ...(entry.skillMounting ? { skillMounting: entry.skillMounting } : {}),
+        ...(entry.group ? { group: entry.group } : {}),
+        ...(entry.groupLabel ? { groupLabel: entry.groupLabel } : {}),
+        ...(entry.routeSummary ? { routeSummary: entry.routeSummary } : {}),
         ...(entry.requiresWorkspaceSignals ? { requiresWorkspaceSignals: entry.requiresWorkspaceSignals } : {}),
+        ...(entry.requiredDatasetSlots ? { requiredDatasetSlots: entry.requiredDatasetSlots } : {}),
+        ...(typeof entry.datasetReady === 'boolean' ? { datasetReady: entry.datasetReady } : {}),
+        ...(typeof entry.disabled === 'boolean' ? { disabled: entry.disabled } : {}),
+        ...(entry.missingDatasetSlots?.length ? { missingDatasetSlots: entry.missingDatasetSlots } : {}),
+        ...(entry.guidanceRoute ? { guidanceRoute: entry.guidanceRoute } : {}),
       });
     }
   }
