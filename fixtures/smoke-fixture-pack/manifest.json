@@ -2,15 +2,17 @@
   "packId": "smoke-fixture-pack",
   "name": "Smoke Fixture Pack",
   "version": "1.0.0",
-  "description": "Neutral reference domain pack validating hostContractVersion 2.0.0, sidecar dataset bindings, phytorySidecars service, and isolated panel serving.",
+  "description": "Neutral reference domain pack validating hostContractVersion 2.0.0, Domain Mode preset isolation, zero-copy dynamic skills, verified indexes, quick tasks, sidecar dataset bindings, phytorySidecars service, and isolated panel serving.",
   "compatibleHostContract": "^2.0.0",
   "pythonMinor": "3.13",
   "domainMode": {
     "presetId": "smoke-neutral",
     "name": "中性冒烟模式",
     "description": "用于验证可插拔领域包契约的最小中性模式",
+    "order": 100,
     "basePreset": "standard",
-    "skillMounting": "dynamic"
+    "skillMounting": "dynamic",
+    "environmentNote": "Smoke Fixture Pack neutral environment note: run read-only diagnostic checklists and preserve literal {{evidence}} markers."
   },
   "dshPlugin": {
     "entry": "dsh/plugin.mjs",
@@ -34,11 +36,6 @@
     "protocolPresets": {
       "smoke.v1": "smoke-neutral"
     },
-    "slashSkills": [
-      {
-        "name": "smoke-check"
-      }
-    ],
     "ledgerRoutes": [
       {
         "id": "smoke-panel",
@@ -64,10 +61,6 @@
       "path": "examples/smoke-canvas.json"
     }
   ],
-  "skills": [
-    {
-      "name": "smoke-check",
-      "path": "skills/smoke-check/SKILL.md"
-    }
-  ]
+  "skillsIndex": "indexes/skills.json",
+  "quickTasksIndex": "indexes/quick-tasks.json"
 }

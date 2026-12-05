@@ -17,8 +17,14 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { extname, isAbsolute, join, resolve, sep } from 'node:path';
+import { DOMAIN_INDEX_MAX_BYTES } from '../../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
 import { parseMarkdownFrontmatter } from '../../../../packages/workbench-protocols/src/frontmatter.mjs';
-import { PACK_ID_RE } from './manifest-validator.mjs';
+import {
+  PACK_ID_RE,
+  parseIntegrityManifest,
+  sha256Hex,
+  validateManifestAndIndexes,
+} from './manifest-validator.mjs';
 import { atomicWriteJson } from '../fs-utils.mjs';
 import { validateArchiveEntryPath } from './zip-archive.mjs';
 
@@ -128,6 +134,105 @@ export async function readInstalledManifest(packagesDir, packId, version) {
     throw new PackManagerError('ERR_MANIFEST_INVALID', `Manifest is not a regular file: ${manifestPath}`);
   }
   return JSON.parse(await readFile(manifestPath, 'utf8'));
+}
+
+async function readVerifiedPackFileBuffer(versionDir, realVersionDir, relPath, integrityMap, { maxBytes = null } = {}) {
+  const cleanRel = validateArchiveEntryPath(relPath, { allowDirectory: false }).path;
+  const fullPath = resolve(versionDir, cleanRel);
+  if (!fullPath.startsWith(versionDir + sep)) {
+    throw new PackManagerError('ERR_MANIFEST_INVALID', `Pack file escapes version root: ${cleanRel}`);
+  }
+  const lst = await lstat(fullPath);
+  if (lst.isSymbolicLink() || !lst.isFile()) {
+    throw new PackManagerError('ERR_MANIFEST_INVALID', `Pack file is not a regular file: ${cleanRel}`);
+  }
+  const realFull = await realpath(fullPath);
+  if (!realFull.startsWith(realVersionDir + sep)) {
+    throw new PackManagerError('ERR_MANIFEST_INVALID', `Pack file escapes version root: ${cleanRel}`);
+  }
+  const buf = await readFile(fullPath);
+  if (maxBytes !== null && buf.length > maxBytes) {
+    throw new PackManagerError('ERR_MANIFEST_INVALID', `Pack file exceeds max bytes (${maxBytes}): ${cleanRel}`);
+  }
+  if (integrityMap) {
+    const expected = integrityMap.get(cleanRel);
+    if (!expected) {
+      throw new PackManagerError('ERR_INTEGRITY_UNLISTED_FILE', `Pack file missing from integrity.sha256: ${cleanRel}`);
+    }
+    const actual = sha256Hex(buf);
+    if (actual !== expected) {
+      throw new PackManagerError('ERR_INTEGRITY_MISMATCH', `SHA-256 mismatch on disk for ${cleanRel}`);
+    }
+  }
+  return { cleanRel, buf };
+}
+
+/**
+ * Load an installed pack's manifest plus verified lightweight indexes
+ * (`skillsIndex`, `quickTasksIndex`), checking `integrity.sha256` digests on disk
+ * when present so tampered index files fail closed at boot.
+ */
+export async function readInstalledPackMetadata(packagesDir, packId, version) {
+  const versionDir = getPackVersionDir(packagesDir, packId, version);
+  const realVersionDir = await realpath(versionDir);
+
+  let integrityMap = null;
+  const integrityPath = join(versionDir, 'integrity.sha256');
+  if (existsSync(integrityPath)) {
+    const lst = await lstat(integrityPath);
+    if (lst.isSymbolicLink() || !lst.isFile()) {
+      throw new PackManagerError('ERR_INTEGRITY_INVALID', `integrity.sha256 is not a regular file: ${integrityPath}`);
+    }
+    const realInt = await realpath(integrityPath);
+    if (!realInt.startsWith(realVersionDir + sep)) {
+      throw new PackManagerError('ERR_INTEGRITY_INVALID', 'integrity.sha256 escapes version root');
+    }
+    integrityMap = parseIntegrityManifest(await readFile(integrityPath, 'utf8'));
+  }
+
+  const { buf: manifestBuf } = await readVerifiedPackFileBuffer(
+    versionDir,
+    realVersionDir,
+    'manifest.json',
+    integrityMap,
+  );
+  const rawManifest = JSON.parse(manifestBuf.toString('utf8'));
+
+  let rawSkillsIndex;
+  if (typeof rawManifest?.skillsIndex === 'string' && rawManifest.skillsIndex.trim()) {
+    const { buf } = await readVerifiedPackFileBuffer(
+      versionDir,
+      realVersionDir,
+      rawManifest.skillsIndex.trim(),
+      integrityMap,
+      { maxBytes: DOMAIN_INDEX_MAX_BYTES },
+    );
+    rawSkillsIndex = JSON.parse(buf.toString('utf8'));
+  }
+
+  let rawQuickTasksIndex;
+  if (typeof rawManifest?.quickTasksIndex === 'string' && rawManifest.quickTasksIndex.trim()) {
+    const { buf } = await readVerifiedPackFileBuffer(
+      versionDir,
+      realVersionDir,
+      rawManifest.quickTasksIndex.trim(),
+      integrityMap,
+      { maxBytes: DOMAIN_INDEX_MAX_BYTES },
+    );
+    rawQuickTasksIndex = JSON.parse(buf.toString('utf8'));
+  }
+
+  const validated = validateManifestAndIndexes(rawManifest, null, {
+    rawSkillsIndex,
+    rawQuickTasksIndex,
+  });
+
+  return {
+    manifest: validated.manifest,
+    resolvedSkills: validated.resolvedSkills,
+    resolvedQuickTasks: validated.resolvedQuickTasks,
+    versionDir: realVersionDir,
+  };
 }
 
 /**

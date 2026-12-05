@@ -105,8 +105,9 @@ async function fetchHostSkillsWithStatus(
   sessionId?: string,
   workspaceId?: string,
   forceRefresh = false,
+  agentPreset?: string,
 ): Promise<SkillFetchResult> {
-  const cacheKey = `${sessionId ?? ''}|${workspaceId ?? ''}`;
+  const cacheKey = `${sessionId ?? ''}|${workspaceId ?? ''}|${agentPreset ?? ''}`;
   const cached = skillCache.get(cacheKey);
   if (!forceRefresh && cached && Date.now() - cached.fetchedAt < SKILL_CACHE_TTL_MS) {
     return { skills: cached.skills, workspaceSignals: cached.workspaceSignals, status: 'ok' };
@@ -119,6 +120,7 @@ async function fetchHostSkillsWithStatus(
       const params = new URLSearchParams();
       if (workspaceId) params.set('workspaceId', workspaceId);
       if (sessionId) params.set('sessionId', sessionId);
+      if (agentPreset) params.set('agentPreset', agentPreset);
       const qs = params.toString();
       const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
         ? AbortSignal.timeout(4000) : undefined;
@@ -304,8 +306,8 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
 
   const loadSkills = useCallback((forceRefresh = false) => {
     setSkillsStatus(prev => (prev === 'ok' && !forceRefresh ? prev : 'loading'));
-    return fetchHostSkillsWithStatus(parentSessionId, skillWorkspaceId, forceRefresh);
-  }, [parentSessionId, skillWorkspaceId]);
+    return fetchHostSkillsWithStatus(parentSessionId, skillWorkspaceId, forceRefresh, activePreset);
+  }, [parentSessionId, skillWorkspaceId, activePreset]);
 
   useEffect(() => {
     if (!eligible) return;
@@ -360,8 +362,9 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
     () => groupAndFilterSlashSkills(skills, slashMatch?.query ?? '', {
       workspaceSignals,
       includeCatalogDefaults: true,
+      agentPreset: activePreset,
     }),
-    [skills, slashMatch?.query, workspaceSignals],
+    [skills, slashMatch?.query, workspaceSignals, activePreset],
   );
   const globalExpanded = groupedSkills.globalGroup.defaultExpanded || globalExpandedOverride;
   const visibleSkillOptions = useMemo(
@@ -961,6 +964,8 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
               <div className="wb-skill-group-head">{groupedSkills.researchActionGroup.label}（{groupedSkills.researchActionGroup.items.length}）</div>
               {groupedSkills.researchActionGroup.items.map((skill, rIdx) => {
                 const optionIndex = groupedSkills.methodologyGroup.items.length + rIdx;
+                const isDatasetUnready = skill.datasetReady === false || skill.disabled === true;
+                const missingSlots = skill.missingDatasetSlots?.join('、') ?? '';
                 return (
                   <button
                     key={skill.name}
@@ -968,18 +973,30 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
                     type="button"
                     role="option"
                     aria-selected={safeActiveSkillIndex === optionIndex}
-                    className={`wb-skill-option${safeActiveSkillIndex === optionIndex ? ' is-active' : ''}`}
+                    aria-disabled={isDatasetUnready || undefined}
+                    disabled={isDatasetUnready}
+                    className={`wb-skill-option${safeActiveSkillIndex === optionIndex ? ' is-active' : ''}${isDatasetUnready ? ' is-disabled' : ''}`}
                     data-slash-option={skill.name}
                     data-slash-role="research-action"
                     data-slash-policy={skill.invocationPolicy ?? 'user-only'}
+                    data-slash-dataset-ready={isDatasetUnready ? 'false' : 'true'}
+                    title={isDatasetUnready
+                      ? `需先在设置页完成数据集绑定（缺失槽位：${missingSlots || '未绑定'}）`
+                      : skill.description}
                     onMouseDown={event => event.preventDefault()}
                     onMouseEnter={() => setActiveSkillIndex(optionIndex)}
-                    onClick={() => selectSlashSkill(skill.name)}
+                    onClick={() => {
+                      if (!isDatasetUnready) selectSlashSkill(skill.name);
+                    }}
                   >
                     <code>/{skill.name}</code>
-                    <span title={skill.description}>{skill.description || skill.titleZh || '科研专项技能'}</span>
-                    <small className={`wb-skill-policy-tag is-${skill.invocationPolicy ?? 'user-only'}`}>
-                      {skill.invocationPolicy === 'composable' ? '可组合' : '仅人工'}
+                    <span title={skill.description}>
+                      {isDatasetUnready
+                        ? `未就绪 · 请前往设置页绑定数据集${missingSlots ? `（${missingSlots}）` : ''}`
+                        : (skill.description || skill.titleZh || '科研专项技能')}
+                    </span>
+                    <small className={`wb-skill-policy-tag is-${isDatasetUnready ? 'unready' : (skill.invocationPolicy ?? 'user-only')}`}>
+                      {isDatasetUnready ? '需绑定数据' : (skill.invocationPolicy === 'composable' ? '可组合' : '仅人工')}
                     </small>
                   </button>
                 );

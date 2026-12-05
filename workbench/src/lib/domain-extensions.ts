@@ -1,5 +1,10 @@
 import { useSyncExternalStore, type ComponentType } from 'react';
 import type {
+  DomainModeConfig,
+  DomainModeStaticCapabilities,
+  DomainQuickTaskDef,
+} from '../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
+import type {
   DomainReportPresetDef,
   DomainStageActionDef,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
@@ -103,7 +108,13 @@ export interface DomainSlashSkillDescriptor {
   description?: string;
   titleZh?: string;
   requiresWorkspaceSignals?: readonly string[];
+  requiredDatasetSlots?: readonly string[];
   domainPackId?: string;
+  presetId?: string;
+  skillMounting?: 'dynamic' | 'static';
+  group?: string;
+  groupLabel?: string;
+  routeSummary?: string;
 }
 
 export interface DomainPredictionPolicyDescriptor {
@@ -164,6 +175,9 @@ export interface DomainExtensionDescriptor {
   cisProvenanceValidator?: DomainCisProvenanceValidator;
   composedViewBlocks?: readonly DomainComposedViewBlockDescriptor[];
   draftForms?: readonly DomainDraftFormDescriptor[];
+  domainMode?: DomainModeConfig;
+  capabilities?: DomainModeStaticCapabilities;
+  quickTasks?: readonly DomainQuickTaskDef[];
   reportPresets?: readonly DomainReportPresetDef[];
   stageActions?: readonly DomainStageActionDef[];
 }
@@ -368,6 +382,8 @@ export function getDomainSlashSkills(): readonly DomainSlashSkillDescriptor[] {
   const seen = new Set<string>();
   const skills: DomainSlashSkillDescriptor[] = [];
   for (const ext of registeredExtensions) {
+    const extPresetId = ext.domainMode?.presetId;
+    const extSkillMounting = ext.domainMode?.skillMounting;
     for (const item of ext.slashSkills ?? []) {
       const normalized = typeof item === 'string' ? { name: item } : item;
       const name = normalized.name.trim();
@@ -381,11 +397,45 @@ export function getDomainSlashSkills(): readonly DomainSlashSkillDescriptor[] {
         ...(normalized.description ? { description: normalized.description } : {}),
         ...(normalized.titleZh ? { titleZh: normalized.titleZh } : {}),
         ...(normalized.requiresWorkspaceSignals ? { requiresWorkspaceSignals: normalized.requiresWorkspaceSignals } : {}),
+        ...(normalized.requiredDatasetSlots ? { requiredDatasetSlots: normalized.requiredDatasetSlots } : {}),
         ...(normalized.domainPackId ? { domainPackId: normalized.domainPackId } : {}),
+        ...(normalized.presetId || extPresetId ? { presetId: normalized.presetId ?? extPresetId } : {}),
+        ...(normalized.skillMounting || extSkillMounting ? { skillMounting: normalized.skillMounting ?? extSkillMounting } : {}),
+        ...(normalized.group ? { group: normalized.group } : {}),
+        ...(normalized.groupLabel ? { groupLabel: normalized.groupLabel } : {}),
+        ...(normalized.routeSummary ? { routeSummary: normalized.routeSummary } : {}),
       });
     }
   }
   return skills;
+}
+
+const BUILTIN_PRESET_IDS = new Set(['standard', 'ptc', 'minimal', 'cordis']);
+
+export function getDomainModeForPreset(presetId: string | undefined | null): (DomainModeConfig & {
+  packId: string;
+  capabilities?: DomainModeStaticCapabilities;
+  quickTasks: readonly DomainQuickTaskDef[];
+}) | null {
+  if (typeof presetId !== 'string') return null;
+  const clean = presetId.trim();
+  if (!clean || BUILTIN_PRESET_IDS.has(clean)) return null;
+  for (const ext of registeredExtensions) {
+    if (ext.domainMode?.presetId === clean) {
+      return {
+        ...ext.domainMode,
+        packId: ext.id,
+        ...(ext.capabilities ? { capabilities: ext.capabilities } : {}),
+        quickTasks: Array.isArray(ext.quickTasks) ? ext.quickTasks : [],
+      };
+    }
+  }
+  return null;
+}
+
+export function getDomainQuickTasksForPreset(presetId: string | undefined | null): readonly DomainQuickTaskDef[] {
+  const mode = getDomainModeForPreset(presetId);
+  return mode ? mode.quickTasks : [];
 }
 
 export function getDomainApiBase(): string | null {
@@ -505,6 +555,9 @@ interface HostExtensionEntry {
   name?: unknown;
   extensionModuleUrl?: unknown;
   descriptor?: unknown;
+  domainMode?: unknown;
+  capabilities?: unknown;
+  quickTasks?: unknown;
   reportPresets?: unknown;
   stageActions?: unknown;
 }
@@ -558,6 +611,15 @@ async function runHostExtensionHydration(): Promise<readonly DomainExtensionDesc
     const entry = rawEntry as HostExtensionEntry;
     if (isObject(entry.descriptor) && typeof entry.descriptor.id === 'string') {
       const mergedDescriptor: Record<string, unknown> = { ...entry.descriptor };
+      if (!isObject(mergedDescriptor.domainMode) && isObject(entry.domainMode)) {
+        mergedDescriptor.domainMode = entry.domainMode;
+      }
+      if (!isObject(mergedDescriptor.capabilities) && isObject(entry.capabilities)) {
+        mergedDescriptor.capabilities = entry.capabilities;
+      }
+      if (!Array.isArray(mergedDescriptor.quickTasks) && Array.isArray(entry.quickTasks)) {
+        mergedDescriptor.quickTasks = entry.quickTasks;
+      }
       if (!Array.isArray(mergedDescriptor.reportPresets) && Array.isArray(entry.reportPresets)) {
         mergedDescriptor.reportPresets = entry.reportPresets;
       }
@@ -568,11 +630,14 @@ async function runHostExtensionHydration(): Promise<readonly DomainExtensionDesc
     } else if (
       typeof entry.id === 'string'
       && entry.id.trim() !== ''
-      && (Array.isArray(entry.reportPresets) || Array.isArray(entry.stageActions))
+      && (Array.isArray(entry.reportPresets) || Array.isArray(entry.stageActions) || isObject(entry.domainMode) || Array.isArray(entry.quickTasks))
     ) {
       registerDomainExtension({
         id: entry.id.trim(),
         ...(typeof entry.name === 'string' && entry.name.trim() ? { name: entry.name.trim() } : {}),
+        ...(isObject(entry.domainMode) ? { domainMode: entry.domainMode as unknown as DomainModeConfig } : {}),
+        ...(isObject(entry.capabilities) ? { capabilities: entry.capabilities as unknown as DomainModeStaticCapabilities } : {}),
+        ...(Array.isArray(entry.quickTasks) ? { quickTasks: entry.quickTasks as DomainQuickTaskDef[] } : {}),
         ...(Array.isArray(entry.reportPresets) ? { reportPresets: entry.reportPresets as DomainReportPresetDef[] } : {}),
         ...(Array.isArray(entry.stageActions) ? { stageActions: entry.stageActions as DomainStageActionDef[] } : {}),
       });

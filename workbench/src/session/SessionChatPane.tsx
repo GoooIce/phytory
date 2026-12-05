@@ -125,12 +125,14 @@ export interface SessionSkillsFetchResult {
 export async function fetchSessionSkills(
   sessionId: string | null,
   workspaceId: string | null,
+  agentPreset?: string | null,
 ): Promise<SessionSkillsFetchResult> {
   if (typeof fetch === 'function') {
     try {
       const params = new URLSearchParams();
       if (workspaceId) params.set('workspaceId', workspaceId);
       if (sessionId) params.set('sessionId', sessionId);
+      if (agentPreset) params.set('agentPreset', agentPreset);
       const qs = params.toString();
       const res = await fetch(`/thoughtdag/api/skills${qs ? `?${qs}` : ''}`, {
         method: 'GET',
@@ -518,23 +520,29 @@ export function SessionChatPane({
     return () => { active = false; };
   }, [domainExtensions, locale]);
 
-  // Load slash skills and workspace signals for current session / workspace
+  // Parse session log deterministically for turns, receipts, and stage events
+  const parsedSession = useMemo<ParsedSession>(
+    () => (logText ? parseSessionJsonl(logText) : { sessionId, cwd: null, title: null, turns: [] }),
+    [logText, sessionId],
+  );
+
+  // Follow dsh-agent-preset-registry semantics: lock preset after the first turn to protect KV Cache.
+  const isPresetLocked = Boolean(sessionId && parsedSession.turns.length > 0);
+  const effectiveAgentPreset = isPresetLocked && parsedSession.agentPreset
+    ? parsedSession.agentPreset
+    : agentPreset;
+
+  // Load slash skills and workspace signals for current session / workspace / preset
   useEffect(() => {
     let active = true;
-    void fetchSessionSkills(sessionId, workspaceId).then((result) => {
+    void fetchSessionSkills(sessionId, workspaceId, effectiveAgentPreset).then((result) => {
       if (active) {
         setHostSkills(result.skills);
         setWorkspaceSignals(result.workspaceSignals);
       }
     });
     return () => { active = false; };
-  }, [sessionId, workspaceId, domainExtensions]);
-
-  // Parse session log deterministically for turns, receipts, and stage events
-  const parsedSession = useMemo<ParsedSession>(
-    () => (logText ? parseSessionJsonl(logText) : { sessionId, cwd: null, title: null, turns: [] }),
-    [logText, sessionId],
-  );
+  }, [sessionId, workspaceId, effectiveAgentPreset, domainExtensions]);
 
   const extractedStageEvents = useMemo<ExtractedSessionStageEvent[]>(
     () => extractStageEventsFromSessionLog(logText),
@@ -624,8 +632,9 @@ export function SessionChatPane({
     return groupAndFilterSlashSkills(hostSkills, slashMatch.query, {
       workspaceSignals,
       includeCatalogDefaults: true,
+      agentPreset: effectiveAgentPreset,
     });
-  }, [hostSkills, slashMatch, workspaceSignals]);
+  }, [hostSkills, slashMatch, workspaceSignals, effectiveAgentPreset]);
 
   const slashFlatItems = useMemo<DshSkillOption[]>(() => {
     if (!slashSkillsGrouped) return [];
@@ -823,7 +832,7 @@ export function SessionChatPane({
         let targetSessionId = sessionId;
         if (!targetSessionId) {
           targetSessionId = await hostExec.create({
-            agentPreset,
+            agentPreset: effectiveAgentPreset,
             ...(workspaceId ? { workspaceId } : {}),
             ...(cwd ? { cwd } : {}),
           });
@@ -890,7 +899,7 @@ export function SessionChatPane({
           undefined,
           undefined,
           {
-            agentPreset,
+            agentPreset: effectiveAgentPreset,
             model: normalizedModel,
             ...(agentReasoningEffort ? { reasoningEffort: agentReasoningEffort } : {}),
           },
@@ -982,7 +991,7 @@ export function SessionChatPane({
   const applySelectedPopupItem = (idx: number) => {
     if (popupKind === 'slash' && slashMatch) {
       const item = slashFlatItems[idx];
-      if (!item) return;
+      if (!item || item.datasetReady === false || item.disabled === true) return;
       const { nextText, nextCursor } = applySlashSkillSelection(draft, slashMatch, item.name);
       setDraft(nextText);
       setCursorPos(nextCursor);
@@ -1439,24 +1448,41 @@ export function SessionChatPane({
             <div className="wb-session-popup-head">
               {isEn ? 'Phytory Skills (/)' : '禾络技能 (/)'}
             </div>
-            {slashFlatItems.map((skill, idx) => (
-              <button
-                key={skill.name}
-                type="button"
-                role="option"
-                aria-selected={idx === popupIndex}
-                className={`wb-session-popup-item${idx === popupIndex ? ' is-active' : ''}`}
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  applySelectedPopupItem(idx);
-                }}
-              >
-                <code className="wb-session-popup-code">/{skill.name}</code>
-                <span className="wb-session-popup-desc">
-                  {skill.titleZh || skill.description || ''}
-                </span>
-              </button>
-            ))}
+            {slashFlatItems.map((skill, idx) => {
+              const isDatasetUnready = skill.datasetReady === false || skill.disabled === true;
+              const missingSlots = skill.missingDatasetSlots?.join('、') ?? '';
+              return (
+                <button
+                  key={skill.name}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === popupIndex}
+                  aria-disabled={isDatasetUnready || undefined}
+                  disabled={isDatasetUnready}
+                  data-session-slash-option={skill.name}
+                  data-slash-dataset-ready={isDatasetUnready ? 'false' : 'true'}
+                  title={isDatasetUnready
+                    ? (isEn
+                        ? `Bind dataset in Settings first (missing: ${missingSlots || 'unbound'})`
+                        : `需先在设置页完成数据集绑定（缺失槽位：${missingSlots || '未绑定'}）`)
+                    : skill.description}
+                  className={`wb-session-popup-item${idx === popupIndex ? ' is-active' : ''}${isDatasetUnready ? ' is-disabled' : ''}`}
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    if (!isDatasetUnready) applySelectedPopupItem(idx);
+                  }}
+                >
+                  <code className="wb-session-popup-code">/{skill.name}</code>
+                  <span className="wb-session-popup-desc">
+                    {isDatasetUnready
+                      ? (isEn
+                          ? `Dataset required · bind in Settings${missingSlots ? ` (${missingSlots})` : ''}`
+                          : `未就绪 · 请前往设置页绑定数据集${missingSlots ? `（${missingSlots}）` : ''}`)
+                      : (skill.titleZh || skill.description || '')}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         ) : popupKind === 'mention' ? (
           <div className="wb-session-composer-popup" role="listbox" data-session-mention-popup="">
@@ -1541,15 +1567,21 @@ export function SessionChatPane({
                   className="wb-dsh-select wb-session-channel-select"
                   aria-label={isEn ? 'Execution mode' : '执行模式'}
                   data-session-preset-select=""
-                  disabled={writeBlocked}
-                  value={agentPreset}
+                  data-session-preset-locked={isPresetLocked ? 'true' : 'false'}
+                  disabled={writeBlocked || isPresetLocked}
+                  title={isPresetLocked
+                    ? (isEn
+                        ? 'Execution mode is locked after the first turn to preserve KV Cache; start a new session to switch modes.'
+                        : '首轮对话后已锁定执行模式以保护 KV Cache；请新建会话切换模式。')
+                    : undefined}
+                  value={effectiveAgentPreset}
                   onChange={(event) => setAgentPreset(event.currentTarget.value)}
                 >
                   {presets.map((item) => (
                     <option key={item.id} value={item.id}>{item.name}</option>
                   ))}
-                  {!presets.some((item) => item.id === agentPreset) ? (
-                    <option value={agentPreset}>{localizePresetLabel(agentPreset, undefined, locale)}</option>
+                  {!presets.some((item) => item.id === effectiveAgentPreset) ? (
+                    <option value={effectiveAgentPreset}>{localizePresetLabel(effectiveAgentPreset, undefined, locale)}</option>
                   ) : null}
                 </select>
               ) : null}

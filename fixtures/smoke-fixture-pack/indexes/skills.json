@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "skills": [
+    {
+      "name": "smoke-check",
+      "path": "skills/smoke-check/SKILL.md",
+      "role": "research-action",
+      "description": "Neutral slash skill fixture for validating domain pack skill registration.",
+      "invocationPolicy": "composable",
+      "disableModelInvocation": false,
+      "group": "diagnostics",
+      "groupLabel": "诊断核查",
+      "routeSummary": "运行中性冒烟基线检查清单，核对输入参数与基本结构完整性。",
+      "titleZh": "中性基线核查"
+    },
+    {
+      "name": "smoke-knowledge-audit",
+      "path": "skills/smoke-knowledge-audit/SKILL.md",
+      "role": "research-action",
+      "description": "Neutral read-only knowledge directory audit skill gated by the smoke-knowledge dataset slot.",
+      "invocationPolicy": "composable",
+      "disableModelInvocation": false,
+      "group": "diagnostics",
+      "groupLabel": "诊断核查",
+      "routeSummary": "基于已绑定的中性知识目录槽位执行只读条目与版本一致性核查。",
+      "titleZh": "中性知识目录审计",
+      "requiredDatasetSlots": ["smoke-knowledge"]
+    },
+    {
+      "name": "smoke-summary-brief",
+      "path": "skills/smoke-summary-brief/SKILL.md",
+      "role": "research-action",
+      "description": "Neutral synthesis brief skill that organizes observations with explicit evidence boundaries.",
+      "invocationPolicy": "composable",
+      "disableModelInvocation": false,
+      "group": "synthesis",
+      "groupLabel": "综合汇总",
+      "routeSummary": "将多条中性观测记录汇总为结构化简报，明确证据边界与待核查缺口。",
+      "titleZh": "中性观测综合简报"
+    },
+    {
+      "name": "smoke-release-gate",
+      "path": "skills/smoke-release-gate/SKILL.md",
+      "role": "research-action",
+      "description": "User-only neutral release readiness checklist skill that forbids silent model invocation.",
+      "invocationPolicy": "user-only",
+      "disableModelInvocation": true,
+      "group": "synthesis",
+      "groupLabel": "综合汇总",
+      "routeSummary": "仅人工触发的中性发布前门禁核查，禁止由其他技能或子代理静默调用。",
+      "titleZh": "中性发布门禁核查"
+    }
+  ]
+}

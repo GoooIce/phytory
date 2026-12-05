@@ -4,6 +4,12 @@ import { apply as applyHost, inject as hostInject } from '../../vendor/thoughtda
 import { safeService } from './host-utils.mjs';
 import { registerBrandAssets } from './brand-assets.mjs';
 import { registerDomainExtensions } from './domain-extensions.mjs';
+import {
+  registerDomainModePresets,
+  registerDomainModeRoutes,
+  registerGlobalDomainPackSkillProvider,
+} from './domain-presets.mjs';
+import { loadAndRegisterDomainPackCatalog } from './domain-skill-registry.mjs';
 import { registerResearchTasks } from './research-tasks.mjs';
 import { registerSharedCanvases } from './shared-canvases.mjs';
 import { registerWorkbenchState } from './workbench-state.mjs';
@@ -63,6 +69,10 @@ function registerChartTools(ctx, config = {}) {
 
 export async function apply(ctx, config) {
   registerPhytorySidecars(ctx, config);
+  await loadAndRegisterDomainPackCatalog(config?.domainExtensions);
+  registerDomainModePresets(ctx, config);
+  registerGlobalDomainPackSkillProvider(ctx, config);
+  registerDomainModeRoutes(ctx, config);
   registerSharedCanvases(ctx, config);
   registerBrandAssets(ctx, config);
   registerWorkbenchChunks(ctx, config);
