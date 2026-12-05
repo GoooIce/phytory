@@ -158,6 +158,21 @@ export function satisfiesSemverRange(versionStr, rangeStr) {
   return false;
 }
 
+/**
+ * Determine whether a domain pack manifest depends on the bundled Python runtime:
+ * true only when declaring a `sidecar` or a `runtime: "python"` MCP server (ADR-0017 / ADR-0019).
+ */
+export function manifestRequiresPython(manifest) {
+  if (!manifest || typeof manifest !== 'object') return false;
+  if (manifest.sidecar !== undefined && manifest.sidecar !== null) return true;
+  if (Array.isArray(manifest.mcpServers)) {
+    return manifest.mcpServers.some(
+      (srv) => srv && typeof srv === 'object' && srv.runtime === 'python',
+    );
+  }
+  return false;
+}
+
 export function checkPackCompatibility({
   manifest,
   hostContractVersion = DESKTOP_HOST_CONTRACT_VERSION,
@@ -180,7 +195,7 @@ export function checkPackCompatibility({
     );
   }
 
-  if (manifest.pythonMinor !== pythonMinor) {
+  if (manifestRequiresPython(manifest) && manifest.pythonMinor !== pythonMinor) {
     reasons.push(
       `pythonMinor mismatch: pack requires ${String(manifest.pythonMinor)}, host provides ${pythonMinor}`,
     );

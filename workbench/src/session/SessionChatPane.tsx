@@ -117,7 +117,15 @@ function resolveWorkspaceCwd(workspaceId: string | null): string | null {
   }
 }
 
-async function fetchSessionSkills(sessionId: string | null, workspaceId: string | null): Promise<DshSkillOption[]> {
+export interface SessionSkillsFetchResult {
+  skills: DshSkillOption[];
+  workspaceSignals: string[];
+}
+
+export async function fetchSessionSkills(
+  sessionId: string | null,
+  workspaceId: string | null,
+): Promise<SessionSkillsFetchResult> {
   if (typeof fetch === 'function') {
     try {
       const params = new URLSearchParams();
@@ -129,8 +137,16 @@ async function fetchSessionSkills(sessionId: string | null, workspaceId: string 
         credentials: 'same-origin',
       });
       if (res.ok) {
-        const payload = await res.json().catch(() => null) as { skills?: DshSkillOption[] } | null;
-        if (Array.isArray(payload?.skills)) return payload.skills;
+        const payload = await res.json().catch(() => null) as {
+          skills?: DshSkillOption[];
+          workspaceSignals?: string[];
+        } | null;
+        if (Array.isArray(payload?.skills)) {
+          return {
+            skills: payload.skills,
+            workspaceSignals: Array.isArray(payload.workspaceSignals) ? payload.workspaceSignals : [],
+          };
+        }
       }
     } catch {
       /* fallback to host bridge */
@@ -145,12 +161,12 @@ async function fetchSessionSkills(sessionId: string | null, workspaceId: string 
         ...(sessionId ? { sessionId } : {}),
         ...(workspaceId ? { workspaceId } : {}),
       });
-      return Array.isArray(list) ? list : [];
+      return { skills: Array.isArray(list) ? list : [], workspaceSignals: [] };
     } catch {
-      return [];
+      return { skills: [], workspaceSignals: [] };
     }
   }
-  return [];
+  return { skills: [], workspaceSignals: [] };
 }
 
 async function fetchSessionLogById(sessionId: string): Promise<{ logText: string; session: HostSession | null }> {
@@ -474,6 +490,7 @@ export function SessionChatPane({
   // Slash `/` & `@` file mention autocomplete state
   const [cursorPos, setCursorPos] = useState(0);
   const [hostSkills, setHostSkills] = useState<DshSkillOption[]>([]);
+  const [workspaceSignals, setWorkspaceSignals] = useState<string[]>([]);
   const [mentionEntries, setMentionEntries] = useState<WorkspaceTreeEntry[]>([]);
   const [popupIndex, setPopupIndex] = useState(0);
   const [popupDismissed, setPopupDismissed] = useState(false);
@@ -501,11 +518,14 @@ export function SessionChatPane({
     return () => { active = false; };
   }, [domainExtensions, locale]);
 
-  // Load slash skills for current session / workspace
+  // Load slash skills and workspace signals for current session / workspace
   useEffect(() => {
     let active = true;
-    void fetchSessionSkills(sessionId, workspaceId).then((skills) => {
-      if (active) setHostSkills(skills);
+    void fetchSessionSkills(sessionId, workspaceId).then((result) => {
+      if (active) {
+        setHostSkills(result.skills);
+        setWorkspaceSignals(result.workspaceSignals);
+      }
     });
     return () => { active = false; };
   }, [sessionId, workspaceId, domainExtensions]);
@@ -601,8 +621,11 @@ export function SessionChatPane({
 
   const slashSkillsGrouped = useMemo(() => {
     if (!slashMatch) return null;
-    return groupAndFilterSlashSkills(hostSkills, slashMatch.query, { includeCatalogDefaults: true });
-  }, [hostSkills, slashMatch]);
+    return groupAndFilterSlashSkills(hostSkills, slashMatch.query, {
+      workspaceSignals,
+      includeCatalogDefaults: true,
+    });
+  }, [hostSkills, slashMatch, workspaceSignals]);
 
   const slashFlatItems = useMemo<DshSkillOption[]>(() => {
     if (!slashSkillsGrouped) return [];

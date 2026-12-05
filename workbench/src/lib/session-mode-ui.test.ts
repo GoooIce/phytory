@@ -15,6 +15,7 @@ interface SessionModeUiHarness {
     chatWithReceiptsAndApprovalHtml: string;
     isolatedPanelUnsafeUrlHtml: string;
   };
+  testFetchSessionSkills: () => Promise<{ skills: Array<{ name: string }>; workspaceSignals: string[] }>;
 }
 
 let disposeHarness: (() => Promise<void>) | undefined;
@@ -31,6 +32,7 @@ const harnessPromise = (async () => {
       import React from 'react';
       import { renderToStaticMarkup } from 'react-dom/server';
       import { SessionModeRoute } from '../session/SessionModeRoute.tsx';
+      import { fetchSessionSkills } from '../session/SessionChatPane.tsx';
       import { IsolatedDomainPanel } from '../evidence/IsolatedDomainPanel.tsx';
       import { WorkbenchCopilotProvider } from './copilotkit-bridge.tsx';
       import { clearDomainExtensions, registerDomainExtension } from './domain-extensions.ts';
@@ -237,6 +239,24 @@ const harnessPromise = (async () => {
               pinned: false,
               stale: false,
             },
+            {
+              id: 'dataset-missing-pack-card',
+              kind: 'preset',
+              title: '需绑定数据集的预设报表',
+              badge: 'metrics-pack',
+              source: 'domain_pack',
+              packId: 'metrics-pack',
+              status: 'unavailable',
+              statusReason: '需先在设置页完成数据集绑定（缺失槽位：core-kb）',
+              provenance: {
+                mode: 'sidecar',
+                datasetRequirements: ['core-kb'],
+                missingDatasetRequirements: ['core-kb'],
+                guidanceRoute: 'settings',
+              },
+              pinned: false,
+              stale: false,
+            },
           ]);
           useSessionStageStore.getState().applyStageAction('ws-pack', {
             action: 'metrics-pack:highlight_window',
@@ -400,6 +420,18 @@ const harnessPromise = (async () => {
           };
         });
       }
+      export async function testFetchSessionSkills() {
+        const origFetch = globalThis.fetch;
+        globalThis.fetch = async () => new Response(JSON.stringify({
+          skills: [{ name: 'smoke-check', description: 'Smoke' }],
+          workspaceSignals: ['git'],
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+        try {
+          return await fetchSessionSkills('sess-1', 'ws-pack');
+        } finally {
+          globalThis.fetch = origFetch;
+        }
+      }
     `,
   });
   disposeHarness = harness.dispose;
@@ -429,6 +461,8 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   assert.match(boundWithPackGridHtml, /data-custom-ext-kpi="true"/);
   assert.match(boundWithPackGridHtml, /metrics-pack:highlight_window/);
   assert.match(boundWithPackGridHtml, /data-report-card-degraded="degraded-pack-card"/);
+  assert.match(boundWithPackGridHtml, /data-report-card-bind-dataset="dataset-missing-pack-card"/);
+  assert.match(boundWithPackGridHtml, /前往设置绑定数据集/);
   assert.match(boundWithPackGridHtml, /data-isolated-domain-panel="mini-panel-view"/);
   assert.match(boundWithPackGridHtml, /data-report-stage-tab="pack:metrics-pack"/);
   // Footer action buttons on cards (never jammed into Band 1)
@@ -503,4 +537,9 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   ]) {
     assert.doesNotMatch(html, /CopilotKit|A2UI/i, 'rendered UI must never expose CopilotKit or A2UI brand strings');
   }
+
+  // 8. SessionChatPane fetchSessionSkills preserves workspaceSignals for slash filtering
+  const sessionSkillsRes = await harness.testFetchSessionSkills();
+  assert.deepEqual(sessionSkillsRes.workspaceSignals, ['git']);
+  assert.equal(sessionSkillsRes.skills.length, 1);
 });

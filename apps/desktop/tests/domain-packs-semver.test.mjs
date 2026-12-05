@@ -55,16 +55,16 @@ test('satisfiesSemverRange evaluates caret, tilde, comparators, AND, and OR rang
   assert.equal(satisfiesSemverRange('1.0.0-rc.1', '^1.0.0'), false);
 });
 
-test('checkPackCompatibility gates on hostContractVersion and pythonMinor while treating minAppVersion as soft', () => {
+test('checkPackCompatibility gates on hostContractVersion 2.0.0 and conditional pythonMinor while treating minAppVersion as soft', () => {
   const ok = checkPackCompatibility({
     manifest: {
       packId: 'smoke-fixture-pack',
       version: '1.0.0',
-      compatibleHostContract: '^1.0.0',
+      compatibleHostContract: '^2.0.0',
       pythonMinor: '3.13',
+      sidecar: { entry: 'sidecar/app.py' },
       minAppVersion: '0.2.0',
     },
-    hostContractVersion: '1.0.0',
     pythonMinor: '3.13',
     appVersion: '0.1.0',
   });
@@ -72,29 +72,71 @@ test('checkPackCompatibility gates on hostContractVersion and pythonMinor while 
   assert.equal(ok.reasons.length, 0);
   assert.ok(ok.warnings.some((w) => w.includes('minAppVersion')));
 
+  // Default hostContractVersion 2.0.0 rejects legacy ^1.0.0 fail-closed
+  const legacyContract = checkPackCompatibility({
+    manifest: {
+      packId: 'legacy-pack',
+      version: '1.0.0',
+      compatibleHostContract: '^1.0.0',
+    },
+  });
+  assert.equal(legacyContract.compatible, false);
+  assert.ok(legacyContract.reasons.some((r) => r.includes('hostContract')));
+
   const badContract = checkPackCompatibility({
     manifest: {
       packId: 'smoke-fixture-pack',
       version: '1.0.0',
-      compatibleHostContract: '^2.0.0',
+      compatibleHostContract: '^3.0.0',
       pythonMinor: '3.13',
+      sidecar: { entry: 'sidecar/app.py' },
     },
-    hostContractVersion: '1.0.0',
+    hostContractVersion: '2.0.0',
     pythonMinor: '3.13',
   });
   assert.equal(badContract.compatible, false);
   assert.ok(badContract.reasons.some((r) => r.includes('hostContract')));
 
-  const badPython = checkPackCompatibility({
+  // Sidecar pack with wrong pythonMinor is rejected
+  const badPythonSidecar = checkPackCompatibility({
     manifest: {
       packId: 'smoke-fixture-pack',
       version: '1.0.0',
-      compatibleHostContract: '^1.0.0',
+      compatibleHostContract: '^2.0.0',
       pythonMinor: '3.12',
+      sidecar: { entry: 'sidecar/app.py' },
     },
-    hostContractVersion: '1.0.0',
+    hostContractVersion: '2.0.0',
     pythonMinor: '3.13',
   });
-  assert.equal(badPython.compatible, false);
-  assert.ok(badPython.reasons.some((r) => r.includes('pythonMinor')));
+  assert.equal(badPythonSidecar.compatible, false);
+  assert.ok(badPythonSidecar.reasons.some((r) => r.includes('pythonMinor')));
+
+  // Python-runtime MCP pack with missing or mismatched pythonMinor is rejected
+  const badPythonMcp = checkPackCompatibility({
+    manifest: {
+      packId: 'py-mcp-pack',
+      version: '1.0.0',
+      compatibleHostContract: '^2.0.0',
+      mcpServers: [{ serverName: 'py_srv', transport: 'stdio', runtime: 'python', entry: 'mcp/srv.py' }],
+    },
+    hostContractVersion: '2.0.0',
+    pythonMinor: '3.13',
+  });
+  assert.equal(badPythonMcp.compatible, false);
+  assert.ok(badPythonMcp.reasons.some((r) => r.includes('pythonMinor')));
+
+  // Pure-skill or Node-only MCP pack may omit pythonMinor and stays compatible across Python upgrades
+  const pureSkillOk = checkPackCompatibility({
+    manifest: {
+      packId: 'pure-skill-pack',
+      version: '1.0.0',
+      compatibleHostContract: '^2.0.0',
+      mcpServers: [{ serverName: 'node_srv', transport: 'stdio', runtime: 'node', entry: 'mcp/srv.mjs' }],
+    },
+    hostContractVersion: '2.0.0',
+    pythonMinor: '3.14',
+  });
+  assert.equal(pureSkillOk.compatible, true);
+  assert.equal(pureSkillOk.reasons.length, 0);
 });

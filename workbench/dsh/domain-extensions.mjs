@@ -199,6 +199,9 @@ function normalizeExtensions(rawList, prefix) {
       presets: Array.isArray(item.presets)
         ? item.presets.filter(preset => typeof preset === 'string' && preset.trim())
         : [],
+      ...(item.domainMode && typeof item.domainMode === 'object' && !Array.isArray(item.domainMode)
+        ? { domainMode: item.domainMode }
+        : {}),
       ...(reportPresets.length > 0 ? { reportPresets } : {}),
       ...(stageActions.length > 0 ? { stageActions } : {}),
       ...(validatedHooks?.ok ? { workflowHooks: validatedHooks.hooks } : {}),

@@ -33,6 +33,7 @@ import { registerCanvasTitle } from './canvas-title.mjs';
 import { registerCardInteractiveView } from './card-interactive-view.mjs';
 import { registerWorkspaceReports } from './workspace-reports.mjs';
 import { registerStageActionTool } from './stage-action-tool.mjs';
+import { registerPhytorySidecars } from './phytory-sidecars.mjs';
 export { name } from '../../vendor/thoughtdag/dsh/lib/index.js';
 export const inject = [...hostInject, 'sessionProjections', 'workspaceRegistry'];
 
@@ -61,6 +62,7 @@ function registerChartTools(ctx, config = {}) {
 }
 
 export async function apply(ctx, config) {
+  registerPhytorySidecars(ctx, config);
   registerSharedCanvases(ctx, config);
   registerBrandAssets(ctx, config);
   registerWorkbenchChunks(ctx, config);

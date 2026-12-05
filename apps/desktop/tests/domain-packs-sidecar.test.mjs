@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -64,11 +64,14 @@ test('sidecar supervisor skips launch when data_missing and starts on allocated 
         packId: 'smoke-fixture-pack',
         name: 'Smoke Fixture Pack',
         version: '1.0.0',
-        compatibleHostContract: '^1.0.0',
+        compatibleHostContract: '^2.0.0',
         pythonMinor: '3.13',
         dshPlugin: { entry: 'dsh/plugin.mjs', tools: ['smoke_echo'] },
         sidecar: { entry: 'sidecar/app.py', healthPath: '/health', startupTimeoutMs: 200 },
-        dataRequirements: [{ id: 'demo-data', required: true, requiredFiles: ['ready.txt'] }],
+        dataRequirements: [
+          { id: 'demo-data', required: true, requiredFiles: ['ready.txt'], expectedSchemaVersion: '1.0' },
+          { id: 'opt-data', required: false, versionFile: 'knowledge/index.md', expectedSchemaVersion: '2.0' },
+        ],
       },
       { extraFiles: { 'sidecar/app.py': 'print("fake")\n' } },
     ),
@@ -120,11 +123,13 @@ test('sidecar supervisor skips launch when data_missing and starts on allocated 
   assert.ok(startMissing.skipped.includes('smoke-fixture-pack'));
   assert.equal(spawned.length, 0);
 
-  // 2. Bind dataset -> sidecar spawns, polls /health, and publishes ready endpoint
+  // 2. Bind dataset -> sidecar spawns with PHYTORY_DATASET_BINDINGS + PHYTORY_DATASET_READONLY=1, polls /health, and publishes starting -> ready
   const dsDir = join(root, 'ds');
-  await mkdir(dsDir, { recursive: true });
+  await mkdir(join(dsDir, 'knowledge'), { recursive: true });
   await writeFile(join(dsDir, 'ready.txt'), 'ok');
-  await ctrl.bindDataset({ packId: 'smoke-fixture-pack', requirementId: 'demo-data', directoryPath: dsDir });
+  await writeFile(join(dsDir, 'knowledge', 'index.md'), '---\nschemaVersion: "1.0"\n---\n# Demo\n');
+  const bindRes = await ctrl.bindDataset({ packId: 'smoke-fixture-pack', requirementId: 'demo-data', directoryPath: dsDir });
+  assert.equal(bindRes.ok, true);
 
   const bootReady = await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
   assert.equal(bootReady.packs[0].status, 'ready');
@@ -132,9 +137,18 @@ test('sidecar supervisor skips launch when data_missing and starts on allocated 
   assert.deepEqual(startRes.started, ['smoke-fixture-pack']);
   assert.equal(spawned.length, 1);
   assert.equal(spawned[0].extraEnv.PHYTORY_PACK_ID, 'smoke-fixture-pack');
+  assert.equal(spawned[0].extraEnv.PHYTORY_DATASET_READONLY, '1');
+  const realDsDir = await realpath(dsDir);
+  assert.deepEqual(JSON.parse(spawned[0].extraEnv.PHYTORY_DATASET_BINDINGS), {
+    'demo-data': { path: realDsDir, schemaVersion: '1.0', required: true },
+  });
+  // Bootstrap wrapper injects versionDir into sys.path cleanly under -I -B
+  assert.equal(spawned[0].args[0], '-c');
+  assert.match(spawned[0].args[1], /sys\.path\.insert/);
   assert.equal(healthCalls, 2);
 
   assert.deepEqual(updates, [
+    { packId: 'smoke-fixture-pack', baseUrl: null, status: 'starting' },
     { packId: 'smoke-fixture-pack', baseUrl: 'http://127.0.0.1:45123', status: 'ready' },
   ]);
   assert.equal(supervisor.getStatus('smoke-fixture-pack'), 'ready');
@@ -145,7 +159,7 @@ test('sidecar supervisor skips launch when data_missing and starts on allocated 
   assert.equal(children[0].stdin.ended, true);
   assert.deepEqual(children[0].signals, ['SIGTERM']);
   assert.equal(jobClosed, closedBeforeStop + 1);
-  assert.deepEqual(updates[1], { packId: 'smoke-fixture-pack', baseUrl: null, status: 'stopped' });
+  assert.deepEqual(updates[2], { packId: 'smoke-fixture-pack', baseUrl: null, status: 'stopped' });
 });
 
 test('sidecar restarts with exponential backoff, prefers previous port, and trips 3-crash circuit breaker in-memory', async (t) => {
@@ -205,19 +219,23 @@ test('sidecar restarts with exponential backoff, prefers previous port, and trip
   assert.deepEqual(startRes.failed, ['crash-pack']);
 
   const deadline = Date.now() + 1000;
-  while (Date.now() < deadline && supervisor.getStatus('crash-pack') !== 'circuit_open') {
+  while (Date.now() < deadline && supervisor.getStatus('crash-pack') !== 'degraded') {
     await new Promise((r) => setTimeout(r, 10));
   }
 
-  assert.equal(supervisor.getStatus('crash-pack'), 'circuit_open');
+  assert.equal(supervisor.getStatus('crash-pack'), 'degraded');
   // Initial launch + 3 restarts = 4 total attempts; retries prefer previous port 46001
   assert.equal(spawnTimes.length, 4);
   assert.deepEqual(portRequests, [0, 46001, 46001, 46001]);
   // Exponential backoff delays: 10ms, 20ms, 40ms -> 3rd retry gap >= 2nd retry gap
   assert.ok(spawnTimes[3] - spawnTimes[2] >= 25, 'expected exponential backoff before 3rd restart');
   assert.deepEqual(circuitEvents, [{ packId: 'crash-pack', restartsInWindow: 3 }]);
-  assert.ok(updates.some((u) => u.packId === 'crash-pack' && u.status === 'degraded' && u.baseUrl === null));
-  assert.ok(statusEvents.some((ev) => ev.packId === 'crash-pack' && ev.status === 'circuit_open'));
+  // Must emit starting, restarting (with baseUrl: null), and final degraded (with baseUrl: null)
+  assert.deepEqual(updates[0], { packId: 'crash-pack', baseUrl: null, status: 'starting' });
+  assert.equal(updates.filter((u) => u.status === 'restarting' && u.baseUrl === null).length, 3);
+  assert.deepEqual(updates[updates.length - 1], { packId: 'crash-pack', baseUrl: null, status: 'degraded' });
+  assert.ok(statusEvents.some((ev) => ev.packId === 'crash-pack' && ev.status === 'degraded'));
+  assert.ok(!statusEvents.some((ev) => ev.status === 'circuit_open'));
 });
 
 test('sidecar health check timeout kills unresponsive process and mid-run crash recovers with port reuse', async (t) => {
@@ -257,6 +275,7 @@ test('sidecar health check timeout kills unresponsive process and mid-run crash 
   const spawnedChildren = [];
   const ports = [];
   const updates = [];
+  const spawnedOpts = [];
   const recoverSup = createSidecarSupervisor({
     maxRestarts: 3,
     baseBackoffMs: 10,
@@ -267,7 +286,8 @@ test('sidecar health check timeout kills unresponsive process and mid-run crash 
       ports.push(preferred);
       return preferred || 47002;
     },
-    spawnPythonFn: () => {
+    spawnPythonFn: (opts) => {
+      spawnedOpts.push(opts);
       const child = createFakeChildProcess({ pid: 9100 + spawnedChildren.length });
       spawnedChildren.push(child);
       return child;
@@ -296,8 +316,13 @@ test('sidecar health check timeout kills unresponsive process and mid-run crash 
   });
   assert.deepEqual(started.started, ['recover-pack']);
   assert.equal(spawnedChildren.length, 1);
+  // Empty bindings defaults to '{}' and module mode uses sys.path bootstrap wrapper
+  assert.equal(spawnedOpts[0].extraEnv.PHYTORY_DATASET_BINDINGS, '{}');
+  assert.equal(spawnedOpts[0].extraEnv.PHYTORY_DATASET_READONLY, '1');
+  assert.equal(spawnedOpts[0].args[0], '-c');
+  assert.match(spawnedOpts[0].args[1], /run_module\(['"]uvicorn['"]/);
 
-  // Crash the healthy process mid-run
+  // Crash the healthy process mid-run -> immediately notifies restarting with baseUrl: null before recovery
   spawnedChildren[0].emitExit(1, null);
   const deadline = Date.now() + 1000;
   while (Date.now() < deadline && spawnedChildren.length < 2) {
@@ -309,5 +334,10 @@ test('sidecar health check timeout kills unresponsive process and mid-run crash 
   assert.equal(spawnedChildren.length, 2);
   assert.equal(recoverSup.getStatus('recover-pack'), 'ready');
   assert.deepEqual(ports, [0, 47002]);
-  assert.equal(updates.filter((u) => u.status === 'ready').length, 2);
+  assert.deepEqual(updates, [
+    { packId: 'recover-pack', baseUrl: null, status: 'starting' },
+    { packId: 'recover-pack', baseUrl: 'http://127.0.0.1:47002', status: 'ready' },
+    { packId: 'recover-pack', baseUrl: null, status: 'restarting' },
+    { packId: 'recover-pack', baseUrl: 'http://127.0.0.1:47002', status: 'ready' },
+  ]);
 });

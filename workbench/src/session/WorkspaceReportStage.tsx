@@ -84,19 +84,21 @@ export function WorkspaceReportStage({
       });
     }
 
-    for (const preset of domainReportPresets) {
-      if (byId.has(preset.id)) continue;
-      const synth = synthesizeCardFromDomainPreset(preset);
-      if (synth) {
-        byId.set(synth.id, {
-          ...synth,
-          pinned: pinnedSet.has(synth.id),
-        });
+    if (!slice.loadedOnce) {
+      for (const preset of domainReportPresets) {
+        if (byId.has(preset.id)) continue;
+        const synth = synthesizeCardFromDomainPreset(preset);
+        if (synth) {
+          byId.set(synth.id, {
+            ...synth,
+            pinned: pinnedSet.has(synth.id),
+          });
+        }
       }
     }
 
     return [...byId.values()];
-  }, [slice.cards, slice.pinnedReportIds, domainReportPresets]);
+  }, [slice.cards, slice.loadedOnce, slice.pinnedReportIds, domainReportPresets]);
 
   const packFilterEntries = useMemo(() => {
     const seen = new Set<string>();

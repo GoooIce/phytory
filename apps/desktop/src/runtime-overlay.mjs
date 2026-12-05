@@ -22,6 +22,7 @@ export async function generateDesktopRuntimeConfig({
   safeMode = false,
   devHmr = false,
   domainExtensions = [],
+  domainPackBindings = {},
   extraPatches = [],
 }) {
   const profileDir = join(resolve(dshHomeDir), 'desktop-profile');
@@ -79,6 +80,7 @@ export async function generateDesktopRuntimeConfig({
           pythonBin: pythonRuntime?.executable,
           pythonArgs: pythonRuntime?.flags || ['-s', '-B', '-E'],
           domainExtensions: safeMode ? [] : domainExtensions,
+          domainPackBindings: safeMode ? {} : domainPackBindings,
         },
       },
     ],

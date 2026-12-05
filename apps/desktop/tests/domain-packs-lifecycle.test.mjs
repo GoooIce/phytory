@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createDomainPackController } from '../src/domain-packs/controller.mjs';
+import { validateDatasetRequirement } from '../src/domain-packs/pack-manager.mjs';
 import { buildDomainPackArchive, makeTestPackDirs } from './test-helpers.mjs';
 
 function buildPackBuffer(manifestObj, extraFiles = {}) {
@@ -24,11 +26,16 @@ test('importArchive dry-run vs confirmed install, overlay contribution, isolated
     packId: 'alpha-pack',
     name: 'Alpha Pack',
     version: '1.0.0',
-    compatibleHostContract: '^1.0.0',
-    pythonMinor: '3.13',
+    compatibleHostContract: '^2.0.0',
+    domainMode: {
+      presetId: 'alpha-preset',
+      name: 'Alpha',
+      description: 'Alpha domain mode',
+      basePreset: 'standard',
+      skillMounting: 'dynamic',
+    },
     dshPlugin: { entry: 'dsh/plugin.mjs', tools: ['alpha_tool'] },
     workbenchExtensions: {
-      presets: [{ id: 'alpha-preset', name: 'Alpha', scientific: false }],
       protocolPresets: { 'alpha.v1': 'alpha-preset' },
       slashSkills: [{ name: 'alpha-skill' }],
       ledgerRoutes: [
@@ -48,10 +55,12 @@ test('importArchive dry-run vs confirmed install, overlay contribution, isolated
   const ctrl = createDomainPackController({ dirs });
   await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
 
-  // Dry-run does not write to packages/
+  // Dry-run does not write to packages/ and returns packId + archivePath for confirmation
   const dryRun = await ctrl.importArchive({ archivePath, confirmed: false });
   assert.equal(dryRun.ok, true);
   assert.equal(dryRun.confirmed, false);
+  assert.equal(dryRun.packId, 'alpha-pack');
+  assert.equal(dryRun.archivePath, archivePath);
   assert.equal(dryRun.summary.packId, 'alpha-pack');
   assert.deepEqual(dryRun.summary.tools, ['alpha_tool']);
   assert.equal(existsSync(join(dirs.packagesDir, 'alpha-pack')), false);
@@ -60,6 +69,7 @@ test('importArchive dry-run vs confirmed install, overlay contribution, isolated
   const installed = await ctrl.importArchive({ archivePath, confirmed: true });
   assert.equal(installed.ok, true);
   assert.equal(installed.confirmed, true);
+  assert.equal(installed.packId, 'alpha-pack');
   assert.equal(installed.pendingRestart, true);
   assert.equal(
     existsSync(join(dirs.packagesDir, 'alpha-pack', 'versions', '1.0.0', 'manifest.json')),
@@ -67,13 +77,17 @@ test('importArchive dry-run vs confirmed install, overlay contribution, isolated
   );
 
   // Overlay is NOT mutated mid-flight until next boot
-  assert.deepEqual(ctrl.getOverlayContribution(), { domainExtensions: [], extraPatches: [] });
+  const beforeBootOverlay = ctrl.getOverlayContribution();
+  assert.deepEqual(beforeBootOverlay.domainExtensions, []);
+  assert.deepEqual(beforeBootOverlay.extraPatches, []);
 
-  // Boot picks up installed pack
+  // Boot picks up installed pack including top-level domainMode
   await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
   const overlay = ctrl.getOverlayContribution();
   assert.equal(overlay.domainExtensions.length, 1);
   assert.equal(overlay.domainExtensions[0].id, 'alpha-pack');
+  assert.deepEqual(overlay.domainExtensions[0].presets, ['alpha-preset']);
+  assert.equal(overlay.domainExtensions[0].domainMode.presetId, 'alpha-preset');
   assert.equal(overlay.extraPatches.length, 1);
 
   // Isolated panel asset serving + path traversal / symlink guards
@@ -108,7 +122,7 @@ test('local archive reimport upgrades and downgrades while preserving dataset bi
   const ctrl = createDomainPackController({ dirs });
   const manifest = {
     packId: 'beta-pack', name: 'Beta Pack', version: '1.0.0',
-    compatibleHostContract: '^1.0.0', pythonMinor: '3.13',
+    compatibleHostContract: '^2.0.0',
     isolatedPanels: [{ id: 'beta-panel', entry: 'panel/index.html' }],
     dataRequirements: [{ id: 'core-db', required: true, requiredFiles: ['data.txt'] }],
   };
@@ -142,10 +156,21 @@ test('local archive reimport upgrades and downgrades while preserving dataset bi
   }
 });
 
-test('boot precheck degrades incompatible packs, data_missing/data_mismatch packs, and safeMode cleanly', async (t) => {
+test('boot precheck degrades incompatible packs, Markdown frontmatter data_missing/data_mismatch, optional slots, and safeMode cleanly', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'd6-degrade-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const dirs = makeTestPackDirs(root);
+
+  const legacyPath = join(root, 'legacy-v1.phytorypack');
+  await writeFile(
+    legacyPath,
+    buildPackBuffer({
+      packId: 'legacy-v1-pack',
+      name: 'Legacy v1 Pack',
+      version: '1.0.0',
+      compatibleHostContract: '^1.0.0',
+    }),
+  );
 
   const incompatPath = join(root, 'incompat.phytorypack');
   await writeFile(
@@ -154,10 +179,12 @@ test('boot precheck degrades incompatible packs, data_missing/data_mismatch pack
       packId: 'incompat-pack',
       name: 'Incompat Pack',
       version: '1.0.0',
-      compatibleHostContract: '^2.0.0',
-      pythonMinor: '3.13',
+      compatibleHostContract: '^3.0.0',
     }),
   );
+
+  const payloadBytes = Buffer.from('streaming-checksum-sample-data\n', 'utf8');
+  const payloadSha = createHash('sha256').update(payloadBytes).digest('hex');
 
   const dataPackPath = join(root, 'datapack.phytorypack');
   await writeFile(
@@ -166,32 +193,44 @@ test('boot precheck degrades incompatible packs, data_missing/data_mismatch pack
       packId: 'data-pack',
       name: 'Data Pack',
       version: '1.0.0',
-      compatibleHostContract: '^1.0.0',
+      compatibleHostContract: '^2.0.0',
       pythonMinor: '3.13',
+      sidecar: { entry: 'sidecar/app.py', healthPath: '/health' },
       dataRequirements: [
         {
           id: 'main-data',
           required: true,
-          requiredFiles: ['meta.json'],
-          versionFile: 'meta.json',
-          expectedSchemaVersion: 2,
+          requiredFiles: ['payload.txt'],
+          expectedSchemaVersion: '2.0',
+          checksums: { 'payload.txt': payloadSha },
+        },
+        {
+          id: 'extra-data',
+          required: false,
+          versionFile: 'docs/catalog.md',
+          expectedSchemaVersion: '1.1',
         },
       ],
-    }),
+    }, { 'sidecar/app.py': 'print("ok")\n' }),
   );
 
-  const ctrl = createDomainPackController({ dirs, hostContractVersion: '1.0.0', pythonMinor: '3.13' });
+  const ctrl = createDomainPackController({ dirs, hostContractVersion: '2.0.0', pythonMinor: '3.13' });
   await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
 
-  // Importing incompatible pack with confirmed: true installs or rejects?Wait: if already installed from an older host version:
-  // Install while hostContract was ^2.0.0, then reboot on 1.0.0!
-  const oldHostCtrl = createDomainPackController({ dirs, hostContractVersion: '2.0.0', pythonMinor: '3.13' });
-  await oldHostCtrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
-  assert.equal((await oldHostCtrl.importArchive({ archivePath: incompatPath, confirmed: true })).ok, true);
+  // 1. Legacy ^1.0.0 archive is fail-closed rejected on confirmed import under 2.0.0
+  const legacyImport = await ctrl.importArchive({ archivePath: legacyPath, confirmed: true });
+  assert.equal(legacyImport.ok, false);
+  assert.equal(legacyImport.code, 'ERR_INCOMPATIBLE_PACK');
+  assert.equal(existsSync(join(dirs.packagesDir, 'legacy-v1-pack')), false);
+
+  // Install a ^3.0.0 pack via a 3.0.0 host controller, then reboot on 2.0.0 to test incompatible_disabled
+  const futureHostCtrl = createDomainPackController({ dirs, hostContractVersion: '3.0.0', pythonMinor: '3.13' });
+  await futureHostCtrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
+  assert.equal((await futureHostCtrl.importArchive({ archivePath: incompatPath, confirmed: true })).ok, true);
 
   assert.equal((await ctrl.importArchive({ archivePath: dataPackPath, confirmed: true })).ok, true);
 
-  // Boot on 1.0.0 with missing dataset:
+  // Boot on 2.0.0 with missing required dataset
   const boot1 = await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
   const incompatState = boot1.packs.find((p) => p.packId === 'incompat-pack');
   const dataState = boot1.packs.find((p) => p.packId === 'data-pack');
@@ -201,21 +240,77 @@ test('boot precheck degrades incompatible packs, data_missing/data_mismatch pack
   assert.ok(boot1.banners.some((b) => b.packId === 'data-pack' && b.code === 'data_missing'));
   assert.equal(existsSync(join(dirs.packagesDir, 'incompat-pack', 'versions', '1.0.0')), true);
 
-  // Bind dataset with mismatched schemaVersion -> data_mismatch
+  // 2. Reject undeclared requirementId without mutating bindings.json
   const dsDir = join(root, 'ds');
-  await mkdir(dsDir, { recursive: true });
-  await writeFile(join(dsDir, 'meta.json'), JSON.stringify({ schemaVersion: 1 }));
-  await ctrl.bindDataset({ packId: 'data-pack', requirementId: 'main-data', directoryPath: dsDir });
-  const boot2 = await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
-  assert.equal(boot2.packs.find((p) => p.packId === 'data-pack').status, 'data_mismatch');
+  await mkdir(join(dsDir, 'knowledge'), { recursive: true });
+  await writeFile(join(dsDir, 'payload.txt'), payloadBytes);
+  await writeFile(join(dsDir, 'knowledge', 'index.md'), '---\nschemaVersion: "2.0"\n---\n# Index\n');
+  const undeclared = await ctrl.bindDataset({ packId: 'data-pack', requirementId: 'ghost-slot', directoryPath: dsDir });
+  assert.equal(undeclared.ok, false);
+  assert.equal(undeclared.code, 'ERR_DATASET_REQUIREMENT_UNDECLARED');
 
-  // Fix schemaVersion -> ready
-  await writeFile(join(dsDir, 'meta.json'), JSON.stringify({ schemaVersion: 2 }));
-  const boot3 = await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
-  assert.equal(boot3.packs.find((p) => p.packId === 'data-pack').status, 'ready');
+  // 3. Reject binding with invalid schemaVersion without persisting to bindings.json
+  const badDsDir = join(root, 'bad-ds');
+  await mkdir(join(badDsDir, 'knowledge'), { recursive: true });
+  await writeFile(join(badDsDir, 'payload.txt'), payloadBytes);
+  // Exact string comparison: "2" must not match "2.0"
+  await writeFile(join(badDsDir, 'knowledge', 'index.md'), '---\nschemaVersion: "2"\n---\n# Wrong\n');
+  const rejectedBind = await ctrl.bindDataset({ packId: 'data-pack', requirementId: 'main-data', directoryPath: badDsDir });
+  assert.equal(rejectedBind.ok, false);
+  assert.equal(rejectedBind.validation.status, 'data_mismatch');
+  assert.equal(existsSync(join(dirs.packagesDir, 'bindings.json')), false);
+
+  // 4. Reject legacy .json versionFile completely
+  const jsonVerRes = await validateDatasetRequirement(
+    { id: 'legacy-json', versionFile: 'dataset.json', expectedSchemaVersion: '1.0' },
+    { directoryPath: dsDir },
+  );
+  assert.equal(jsonVerRes.ok, false);
+  assert.equal(jsonVerRes.status, 'data_mismatch');
+
+  // 5. Valid Markdown frontmatter (default knowledge/index.md) + streaming SHA-256 passes
+  const goodBind = await ctrl.bindDataset({ packId: 'data-pack', requirementId: 'main-data', directoryPath: dsDir });
+  assert.equal(goodBind.ok, true);
+  assert.equal(goodBind.pendingRestart, true);
+  assert.equal(goodBind.validation.schemaVersion, '2.0');
+
+  // Bind optional slot cleanly first, then corrupt it on disk to simulate post-bind drift
+  const optDir = join(root, 'opt-ds');
+  await mkdir(join(optDir, 'docs'), { recursive: true });
+  await writeFile(join(optDir, 'docs', 'catalog.md'), '---\nschemaVersion: "1.1"\n---\n# Opt\n');
+  const optBind = await ctrl.bindDataset({ packId: 'data-pack', requirementId: 'extra-data', directoryPath: optDir });
+  assert.equal(optBind.ok, true);
+
+  const bootValidOpt = await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
+  assert.equal(bootValidOpt.packs.find((p) => p.packId === 'data-pack').status, 'ready');
+  const realDsDir = await realpath(dsDir);
+  const realOptDir = await realpath(optDir);
+  assert.deepEqual(ctrl.getOverlayContribution().domainPackBindings['data-pack'], {
+    'main-data': { path: realDsDir, schemaVersion: '2.0', required: true },
+    'extra-data': { path: realOptDir, schemaVersion: '1.1', required: false },
+  });
+
+  // Drift optional slot schemaVersion -> boot stays ready (does NOT block sidecar), excludes invalid slot, emits optional_data_mismatch banner
+  await writeFile(join(optDir, 'docs', 'catalog.md'), '---\nschemaVersion: "9.9"\n---\n# Drifted\n');
+  const bootOptDrift = await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
+  assert.equal(bootOptDrift.packs.find((p) => p.packId === 'data-pack').status, 'ready');
+  assert.ok(bootOptDrift.banners.some((b) => b.packId === 'data-pack' && b.code === 'optional_data_mismatch'));
+  assert.deepEqual(ctrl.getOverlayContribution().domainPackBindings['data-pack'], {
+    'main-data': { path: realDsDir, schemaVersion: '2.0', required: true },
+  });
+
+  // 6. Explicit unbind via directoryPath: null removes slot and marks pendingRestart: true
+  const unbindRes = await ctrl.bindDataset({ packId: 'data-pack', requirementId: 'extra-data', directoryPath: null });
+  assert.equal(unbindRes.ok, true);
+  assert.equal(unbindRes.unbound, true);
+  assert.equal(unbindRes.pendingRestart, true);
+  const persistedBindings = JSON.parse(await readFile(join(dirs.packagesDir, 'bindings.json'), 'utf8'));
+  assert.equal(persistedBindings.bindings['data-pack']['extra-data'], undefined);
+  assert.equal(persistedBindings.bindings['data-pack']['main-data'].directoryPath, dsDir);
 
   // safeMode disables all packs cleanly without deleting state or bindings
   const bootSafe = await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: true });
   assert.equal(bootSafe.safeMode, true);
-  assert.deepEqual(ctrl.getOverlayContribution(), { domainExtensions: [], extraPatches: [] });
+  assert.deepEqual(ctrl.getOverlayContribution().domainExtensions, []);
+  assert.deepEqual(ctrl.getOverlayContribution().extraPatches, []);
 });

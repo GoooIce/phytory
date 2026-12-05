@@ -264,12 +264,27 @@ async function executeSidecarValidator(validator, ctx, { sidecarEndpoints, fetch
   const endpoints = sidecarEndpoints ?? getSharedSidecarEndpoints()
   const ep = endpoints?.get?.(validator.packId)
   const baseUrl = typeof ep === 'string' ? ep : ep?.baseUrl
-  if (!baseUrl || (typeof ep === 'object' && ep.status && ep.status !== 'ready')) {
+  const epStatus = typeof ep === 'object' && ep ? ep.status : (baseUrl ? 'ready' : 'stopped')
+  if (!baseUrl || epStatus !== 'ready') {
+    const summaryByStatus = {
+      starting: `受管 sidecar（${validator.packId}）正在启动中，本次跳过只读校验`,
+      restarting: `受管 sidecar（${validator.packId}）正在退避重启中，本次跳过只读校验`,
+      degraded: `受管 sidecar（${validator.packId}）已降级/熔断，本次跳过只读校验`,
+      circuit_open: `受管 sidecar（${validator.packId}）已降级/熔断，本次跳过只读校验`,
+      stopped: `受管 sidecar（${validator.packId}）未启动或已停止，本次跳过只读校验`,
+    }
+    const evidenceByStatus = {
+      starting: 'sidecar_starting',
+      restarting: 'sidecar_restarting',
+      degraded: 'sidecar_degraded',
+      circuit_open: 'sidecar_degraded',
+      stopped: 'sidecar_not_ready',
+    }
     return normalizeBrake1ValidatorOutput(
       {
         status: 'not_run',
-        summary: `受管 sidecar（${validator.packId}）未就绪，本次跳过只读校验`,
-        evidence: 'sidecar_not_ready',
+        summary: summaryByStatus[epStatus] || `受管 sidecar（${validator.packId}）未就绪，本次跳过只读校验`,
+        evidence: evidenceByStatus[epStatus] || 'sidecar_not_ready',
       },
       meta,
     )

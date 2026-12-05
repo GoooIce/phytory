@@ -144,20 +144,32 @@ test('brake1Validators execute declarative & managed sidecar checks (pass|fail|n
     await mkdir(join(wsDir, '.phytory', 'work', 'specs', 'demo'), { recursive: true })
     await writeFile(join(wsDir, '.phytory', 'work', 'specs', 'demo', 'spec.md'), '# Spec\n', 'utf8')
 
-    // 1. Sidecar not running -> sidecar validator returns `not_run` cleanly while declarative passes
-    const regNoSidecar = createWorkflowHooksRegistry([SAMPLE_EXTENSION], {
-      sidecarEndpoints: new Map(),
-    })
-    const resNoSidecar = await runBrake1Guardrails({
-      workspaceRoot: wsDir,
-      sliceCwd: wsDir,
-      profile: 'code',
-      codeChecks: [{ id: 'ok', name: 'OK', run: async () => ({ status: 'pass', summary: 'ok' }) }],
-      domainValidators: regNoSidecar.buildBrake1Validators(),
-    })
-    assert.equal(resNoSidecar.passed, true)
-    assert.ok(resNoSidecar.checks.some(c => c.id === 'spectro-qc-pack:qc-no-unverified' && c.status === 'pass'))
-    assert.ok(resNoSidecar.checks.some(c => c.id === 'spectro-qc-pack:sidecar-qc' && c.status === 'not_run'))
+    // 1. Sidecar not running / starting / restarting / degraded / stopped -> returns `not_run` with aligned evidence codes
+    for (const [epEntry, expectedEvidence] of [
+      [null, 'sidecar_not_ready'],
+      [{ baseUrl: null, status: 'starting' }, 'sidecar_starting'],
+      [{ baseUrl: null, status: 'restarting' }, 'sidecar_restarting'],
+      [{ baseUrl: null, status: 'degraded' }, 'sidecar_degraded'],
+      [{ baseUrl: null, status: 'stopped' }, 'sidecar_not_ready'],
+    ]) {
+      const epMap = new Map()
+      if (epEntry) epMap.set('spectro-qc-pack', epEntry)
+      const regState = createWorkflowHooksRegistry([SAMPLE_EXTENSION], {
+        sidecarEndpoints: epMap,
+      })
+      const resState = await runBrake1Guardrails({
+        workspaceRoot: wsDir,
+        sliceCwd: wsDir,
+        profile: 'code',
+        codeChecks: [{ id: 'ok', name: 'OK', run: async () => ({ status: 'pass', summary: 'ok' }) }],
+        domainValidators: regState.buildBrake1Validators(),
+      })
+      assert.equal(resState.passed, true)
+      assert.ok(resState.checks.some(c => c.id === 'spectro-qc-pack:qc-no-unverified' && c.status === 'pass'))
+      const scCheck = resState.checks.find(c => c.id === 'spectro-qc-pack:sidecar-qc')
+      assert.equal(scCheck?.status, 'not_run')
+      assert.equal(scCheck?.evidence, expectedEvidence)
+    }
 
     // 2. Managed sidecar running -> returns pass + evidence summary (in-memory fetch mock)
     const sidecarMock = createMockJsonFetch((_req, res) => {

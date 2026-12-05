@@ -19,7 +19,7 @@ const WORKFLOW_PACK_MANIFEST = {
   packId: 'spectro-qc-pack',
   name: 'Spectro QC Pack',
   version: '1.0.0',
-  compatibleHostContract: '^1.0.0',
+  compatibleHostContract: '^2.0.0',
   pythonMinor: '3.13',
   sidecar: {
     module: 'spectro_qc.server',

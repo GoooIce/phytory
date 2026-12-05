@@ -31,6 +31,7 @@ import {
 } from '../lib/research-preview-surface.ts';
 import type { PackStageActionEnvelope } from '../lib/session-stage-store.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
+import { useWorkbench } from '../store.ts';
 
 const STAGE_SURFACE_CATALOG_ID = 'urn:phytory:workspace-report-stage:1';
 
@@ -679,6 +680,11 @@ export function ReportStageCard({
   const isolated = isIsolatedPanelCard(card);
   const queryable = isQueryablePresetCard(card);
   const isDegraded = card.status === 'degraded' || card.status === 'unavailable' || card.status === 'error';
+  const missingDatasetSlots = Array.isArray(card.provenance?.missingDatasetRequirements)
+    ? (card.provenance.missingDatasetRequirements as unknown[]).filter(
+        (slot): slot is string => typeof slot === 'string' && slot.trim().length > 0,
+      )
+    : [];
   const blocks = useMemo(() => resolveCardBlocks(card), [card]);
   const hasContent = blocks.length > 0 || isolated;
 
@@ -734,15 +740,26 @@ export function ReportStageCard({
             <div className="wb-report-degraded-title">
               <Icon name="alert" size={13} />
               <span>
-                {card.status === 'error'
-                  ? (isEn ? 'Report validation failed' : '报表校验或查询异常')
-                  : (isEn ? 'Report temporarily degraded' : '当前报表已降级（不影响会话继续）')}
+                {missingDatasetSlots.length > 0
+                  ? (isEn ? 'Dataset binding required' : '需先绑定领域数据集')
+                  : card.status === 'error'
+                    ? (isEn ? 'Report validation failed' : '报表校验或查询异常')
+                    : (isEn ? 'Report temporarily degraded' : '当前报表已降级（不影响会话继续）')}
               </span>
             </div>
             <p className="wb-report-degraded-reason">
               {card.statusReason || error || (isEn ? 'Read-only data source unavailable.' : '只读数据源或扩展服务暂不可用。')}
             </p>
-            {queryable ? (
+            {missingDatasetSlots.length > 0 ? (
+              <button
+                type="button"
+                className="wb-toolbar-btn"
+                data-report-card-bind-dataset={card.id}
+                onClick={() => useWorkbench.getState().setRoute('aux')}
+              >
+                {isEn ? 'Open Settings to bind dataset' : '前往设置绑定数据集'}
+              </button>
+            ) : queryable ? (
               <button
                 type="button"
                 className="wb-toolbar-btn"
