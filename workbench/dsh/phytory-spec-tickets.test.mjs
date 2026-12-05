@@ -20,7 +20,6 @@ import {
   previewTicketsDraftQuiz,
 } from './phytory-spec-tickets.mjs'
 import {
-  createWorkItem,
   initPhytoryWorkspace,
   scanPhytoryTruth,
   updateWorkItem,

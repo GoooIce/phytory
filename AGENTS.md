@@ -3,8 +3,9 @@
 - **Source roots** (search these directly; `workbench/` and `apps/desktop/` contain `node_modules/`): `workbench/src`, `workbench/dsh`, `apps/desktop/src`, `packages/workbench-protocols/src`, `pipeline`, `scripts`, `tests`.
 - **dsh host runtime contracts**: local `dsh` packages live at `.build/dsh-runtime/node_modules/@deepseek-ai/` (gitignored; search with `rg --no-ignore -g '!*.map'`).
 - **Workbench lint & typecheck**: run `make workbench-lint` or `npm --prefix workbench run <script>` (or run from `workbench/`); `npm --prefix workbench exec` keeps repo-root CWD so relative `src/...` globs miss files.
+- **Verification tiers**: use `scripts/verify.mjs` (`make check-fast`, `make check`, `make check-live`, or `node scripts/verify.mjs --stage <name>`).
 - **Runtime vs. agent skills**: `.dsh/skills/` holds Phytory end-user runtime skills, not coding-agent workflow skills.
-- **Secondary worktrees**: run `make worktree-deps` once inside a fresh `git worktree` / `Workspace: "share"` checkout to symlink `workbench/node_modules`, `apps/desktop/node_modules`, and `.venv` from the main checkout when lockfiles match.
+- **Secondary worktrees**: run `make worktree-deps` once inside a fresh `git worktree` / `Workspace: "share"` checkout to symlink `workbench/node_modules`, `apps/desktop/node_modules`, `.venv`, and `.build/dsh-runtime` from the main checkout when lockfiles match.
 
 ### Issue tracker
 

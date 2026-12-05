@@ -491,7 +491,7 @@ test(
 
     const standardKey = {}
     const domainKey = {}
-    const standardScope = createScope(ctx, standardKey)
+    createScope(ctx, standardKey)
     const domainScope = createScope(ctx, domainKey)
 
     // Mount real scope plugin inside domainScope (simulating eager preset boot)

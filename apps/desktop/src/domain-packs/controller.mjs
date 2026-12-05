@@ -554,7 +554,7 @@ export function createDomainPackController({
           message: `Safe mode active: ${packCount} domain pack(s) disabled for this session.`,
         });
       }
-      for (const [packId, record] of Object.entries(state.packs)) {
+      for (const [packId] of Object.entries(state.packs)) {
         runtimePacks.set(packId, {
           packId,
           status: 'safe_mode_disabled',

@@ -143,7 +143,7 @@ export function getRegisteredDomainStageActions(extraDomainExtensions = []) {
   return out
 }
 
-function normalizeExtensions(rawList, prefix) {
+function normalizeExtensions(rawList, _prefix) {
   const publicList = []
   const byId = new Map()
   if (!Array.isArray(rawList)) return { publicList, byId }

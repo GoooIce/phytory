@@ -18,7 +18,7 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { constants, existsSync } from 'node:fs'
-import { access, copyFile, lstat, mkdtemp, open, readdir, readFile, realpath, rm, stat } from 'node:fs/promises'
+import { access, copyFile, lstat, mkdtemp, readdir, readFile, realpath, rm, stat } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'

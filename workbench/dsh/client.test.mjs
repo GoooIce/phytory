@@ -2435,7 +2435,7 @@ test('ADR-0014 Model Connection: Layout A launcher, Magpie discovery/fallback/tu
     let defaultRevision = 1
     const providers = structuredClone(options.initialProviders ?? {})
     const creds = new Map(Object.entries(options.initialCredentials ?? {}))
-    let discoverImpl = options.discoverImpl ?? (async (_ns, req) => ({
+    let discoverImpl = options.discoverImpl ?? (async (_ns, _req) => ({
       ok: true,
       value: [
         { id: 'group/never-stuck', name: 'Never Stuck', contextWindow: 262144, maxTokens: 65536, inputModalities: ['text', 'image'] },

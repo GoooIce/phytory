@@ -10,7 +10,7 @@
   },
   "scripts": {
     "dev": "vite",
-    "lint": "eslint --max-warnings=0 src dsh",
+    "lint": "eslint --max-warnings=0 src dsh && node ../scripts/lint_host_js.mjs",
     "typecheck": "tsc --noEmit",
     "build:bundle": "vite build",
     "build": "tsc --noEmit && vite build",

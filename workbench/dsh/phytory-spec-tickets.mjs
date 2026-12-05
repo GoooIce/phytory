@@ -77,7 +77,6 @@ async function readResearchFilesLosslessly(workspaceReal, effortSlug, explicitPa
       .map((p) => p.trim().replaceAll('\\', '/')),
   )
 
-  const researchDirRel = `.phytory/work/efforts/${effortSlug}/research`
   const researchDirFull = join(workspaceReal, '.phytory', 'work', 'efforts', effortSlug, 'research')
   if (existsSync(researchDirFull)) {
     const entries = await readdir(researchDirFull, { withFileTypes: true }).catch(() => [])

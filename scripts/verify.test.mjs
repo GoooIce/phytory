@@ -7,6 +7,7 @@ import {
   buildStagePlan,
   discoverTestFiles,
   parseVerifyArgs,
+  resolveDshNodeModules,
   resolvePythonBin,
   resolveStageParallelism,
   resolveTestConcurrency,
@@ -51,6 +52,39 @@ test('resolvePythonBin prefers PHYTORY_PYTHON_BIN, then local .venv, then shared
   );
 });
 
+test('resolveDshNodeModules prefers PHYTORY_DSH_NODE_MODULES, then local .build/dsh-runtime, then main-worktree shared copy', () => {
+  assert.equal(
+    resolveDshNodeModules({ repoRoot: '/repo', env: { PHYTORY_DSH_NODE_MODULES: '/custom/dsh/node_modules' } }),
+    '/custom/dsh/node_modules',
+  );
+  assert.equal(
+    resolveDshNodeModules({
+      repoRoot: '/repo',
+      env: {},
+      existsSyncFn: (p) => p === '/repo/.build/dsh-runtime/node_modules',
+    }),
+    '/repo/.build/dsh-runtime/node_modules',
+  );
+  assert.equal(
+    resolveDshNodeModules({
+      repoRoot: '/repo-wt',
+      env: {},
+      existsSyncFn: (p) => p === '/main-repo/.build/dsh-runtime/node_modules',
+      execGitFn: () => '/main-repo/.git',
+    }),
+    '/main-repo/.build/dsh-runtime/node_modules',
+  );
+  assert.equal(
+    resolveDshNodeModules({
+      repoRoot: '/repo',
+      env: {},
+      existsSyncFn: () => false,
+      execGitFn: () => { throw new Error('no git'); },
+    }),
+    null,
+  );
+});
+
 test('discoverTestFiles finds only sorted *.test.mjs entries directly under the target directory', () => {
   const dir = mkdtempSync(join(tmpdir(), 'phytory-verify-discover-'));
   try {
@@ -92,9 +126,16 @@ test('buildStagePlan wires fast, full, and live tiers with PHYTORY_PYTHON_BIN pr
 
   const livePlan = buildStagePlan({
     mode: 'live',
-    catalogOptions: { repoRoot: '/repo', env: {}, pythonBin: '/repo/.venv/bin/python', discoverFn: () => [] },
+    catalogOptions: {
+      repoRoot: '/repo',
+      env: {},
+      pythonBin: '/repo/.venv/bin/python',
+      dshNodeModules: '/main-repo/.build/dsh-runtime/node_modules',
+      discoverFn: () => [],
+    },
   });
   assert.deepEqual(livePlan.map((s) => s.name), VERIFY_TIERS.live);
+  assert.equal(livePlan[0].steps[0].env.PHYTORY_DSH_NODE_MODULES, '/main-repo/.build/dsh-runtime/node_modules');
 });
 
 test('runStagePlan runs stages in parallel, stops a failing stage early, and aggregates status cleanly', async () => {
