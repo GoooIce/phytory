@@ -1,0 +1,4339 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Phytory 原型（Throwaway）— 统一执行模式（生信模式）与技能动态挂载 UI 动效验证 (#156 V2)</title>
+  <!--
+    PROTOTYPE PLAN (GitHub Issue #156 V2 — Aligned to dsh agentPreset, DO NOT MERGE TO MAIN):
+    Domain Mode ("生信模式") is a first-class custom execution mode (dsh agentPreset) alongside
+    the 4 built-in modes ("标准模式", "PTC 模式", "极简模式", "创造模式") inside the existing
+    unified mode selector across CanvasToolbar, CanvasDraftNodeCard (per-node override), and
+    SessionChatPane (blank-session switchable, non-empty session locked for KV Cache).
+    Three structurally distinct UI variants (?variant=A|B|C) compare how the unified mode
+    selector, active capability overview (27 subdomains / 584 skills / 76 quick tasks / 10 read-only tools),
+    and grouped Domain Quick Tasks surface when "生信模式" is selected, paired with portable
+    zero-DOM state machine DomainModeSkillMountingLogic and three-state skill mount transitions.
+  -->
+  <style>
+    :root {
+      interpolate-size: allow-keywords;
+      --ph-paper: #FAF9F6;
+      --ph-surface: #FFFFFF;
+      --ph-surface-low: #F6F5F0;
+      --ph-wash: #F2F1EC;
+      --ph-wash-high: #E9E7E0;
+      --ph-line: #E4E2DA;
+      --ph-line-strong: #CBC8BC;
+
+      --ph-botanical: #1F5E4B;
+      --ph-botanical-hover: #17493A;
+      --ph-botanical-tint: #EEF5F2;
+      --ph-botanical-line: #C6DDD4;
+      --ph-moss: #1F6E50;
+
+      --ph-ink: #18181B;
+      --ph-ink-muted: #52525B;
+      --ph-ink-faint: #71717A;
+
+      --ph-amber: #9A5B13;
+      --ph-amber-tint: #FDF6EC;
+      --ph-amber-line: #EBD2AE;
+
+      --ph-danger: #A62626;
+      --ph-danger-tint: #FDF2F2;
+      --ph-danger-line: #F0C2C2;
+
+      --ph-font-ui: 'Geist', 'SF Pro Text', -apple-system, 'PingFang SC', 'Hiragino Sans GB', system-ui, sans-serif;
+      --ph-font-mono: 'Geist Mono', 'SF Mono', ui-monospace, Menlo, monospace;
+
+      --ph-radius-sm: 4px;
+      --ph-radius-control: 6px;
+      --ph-radius-md: 8px;
+      --ph-radius-card: 10px;
+      --ph-radius-pill: 9999px;
+
+      --ph-shadow-card: 0 1px 2px rgba(24, 24, 27, 0.04), 0 8px 24px rgba(24, 24, 27, 0.04);
+      --ph-shadow-pop: 0 4px 16px rgba(24, 24, 27, 0.08), 0 1px 3px rgba(24, 24, 27, 0.05);
+
+      --ph-dur-strip: 170ms;
+      --ph-dur-capsule: 160ms;
+      --ph-ease-out: cubic-bezier(0.2, 0, 0, 1);
+      --ph-stagger: 35ms;
+      --ph-rise: 5px;
+    }
+
+    [data-motion-preset="soft"] {
+      --ph-dur-strip: 260ms;
+      --ph-dur-capsule: 260ms;
+      --ph-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+      --ph-stagger: 55ms;
+      --ph-rise: 8px;
+    }
+
+    [data-motion-preset="snappy"] {
+      --ph-dur-strip: 110ms;
+      --ph-dur-capsule: 110ms;
+      --ph-ease-out: cubic-bezier(0.2, 0, 0, 1);
+      --ph-stagger: 0ms;
+      --ph-rise: 2px;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--ph-paper);
+      color: var(--ph-ink);
+      font-family: var(--ph-font-ui);
+      font-size: 13px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button, input, textarea, select {
+      font: inherit;
+      color: inherit;
+    }
+
+    .mono {
+      font-family: var(--ph-font-mono);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* =========================================================================
+       Top Prototype Frame
+       ========================================================================= */
+    .proto-root {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      min-height: 680px;
+      overflow: hidden;
+    }
+
+    .proto-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 6px 14px;
+      background: var(--ph-ink);
+      color: var(--ph-paper);
+      font-size: 12px;
+      flex: none;
+      border-bottom: 1px solid #27272A;
+    }
+
+    .proto-banner-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .proto-tag {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 7px;
+      border-radius: 4px;
+      background: #27272A;
+      border: 1px solid #3F3F46;
+      font-family: var(--ph-font-mono);
+      font-size: 10.5px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      color: #D4D4D8;
+      white-space: nowrap;
+    }
+
+    .proto-question {
+      color: #E4E4E7;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .proto-banner-actions {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex: none;
+    }
+
+    .proto-banner-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 24px;
+      padding: 0 9px;
+      border-radius: 5px;
+      border: 1px solid #3F3F46;
+      background: #27272A;
+      color: #F4F4F5;
+      font-size: 11.5px;
+      cursor: pointer;
+      transition: background-color 140ms ease, border-color 140ms ease;
+    }
+
+    .proto-banner-btn:hover { background: #3F3F46; }
+
+    .proto-banner-btn.is-active {
+      background: var(--ph-botanical);
+      border-color: #2E7D64;
+      color: #FFFFFF;
+    }
+
+    .proto-body {
+      display: flex;
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    /* =========================================================================
+       Evaluated Phytory Workbench Shell (Authentic Dual-Mode Chrome)
+       ========================================================================= */
+    .wb-shell {
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+      min-width: 0;
+      background: var(--ph-paper);
+      position: relative;
+      overflow: hidden;
+    }
+
+    /* Clean Domain-Neutral .wb-header (Zero parallel duplicate mode toggle!) */
+    .wb-header {
+      display: flex;
+      min-height: 46px;
+      flex: none;
+      align-items: center;
+      gap: 10px;
+      border-bottom: 1px solid var(--ph-line);
+      background: var(--ph-surface);
+      padding: 6px 14px;
+      position: relative;
+      z-index: 30;
+    }
+
+    .wb-header-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex-shrink: 1;
+    }
+
+    .wb-title-pill {
+      display: inline-flex;
+      align-items: center;
+      height: 28px;
+      max-width: 210px;
+      padding: 0 10px;
+      border-radius: var(--ph-radius-control);
+      border: 1px solid var(--ph-line);
+      background: var(--ph-paper);
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--ph-ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .wb-workspace-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 28px;
+      padding: 0 9px;
+      border-radius: var(--ph-radius-control);
+      border: 1px solid var(--ph-botanical-line);
+      background: rgba(238, 245, 242, 0.65);
+      color: var(--ph-botanical-hover);
+      font-size: 12px;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+
+    .wb-tabs {
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex: none;
+    }
+
+    .wb-mode-segment {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      border-radius: 8px;
+      border: 1px solid var(--ph-line);
+      background: var(--ph-wash);
+      padding: 2px;
+    }
+
+    .wb-tabs-divider {
+      width: 1px;
+      height: 16px;
+      background: var(--ph-line);
+      margin: 0 4px;
+    }
+
+    .wb-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 26px;
+      padding: 0 10px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: transparent;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--ph-ink-muted);
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+    }
+
+    .wb-tab:hover { background: rgba(242, 241, 236, 0.8); color: var(--ph-ink); }
+
+    .wb-tab.is-active {
+      border-color: var(--ph-botanical-line);
+      background: var(--ph-botanical-tint);
+      color: var(--ph-botanical);
+      font-weight: 600;
+    }
+
+    .wb-tab-kbd {
+      font-family: var(--ph-font-mono);
+      font-size: 10.5px;
+      opacity: 0.7;
+    }
+
+    .wb-header-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex: none;
+    }
+
+    .wb-status-meta {
+      font-family: var(--ph-font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 11.5px;
+      color: var(--ph-ink-faint);
+      white-space: nowrap;
+    }
+
+    .wb-btn-ghost {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 28px;
+      padding: 0 10px;
+      border-radius: var(--ph-radius-control);
+      border: 1px solid var(--ph-line);
+      background: var(--ph-surface);
+      color: var(--ph-ink-muted);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+    }
+
+    .wb-btn-ghost:hover {
+      background: var(--ph-wash);
+      border-color: var(--ph-line-strong);
+      color: var(--ph-ink);
+    }
+
+    button:focus-visible, select:focus-visible {
+      outline: 2px solid var(--ph-botanical);
+      outline-offset: 2px;
+    }
+
+    /* =========================================================================
+       Authentic CanvasToolbar (Houses Real Execution Mode & Model Channel!)
+       ========================================================================= */
+    .wb-canvas-toolbar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 40px;
+      padding: 5px 14px;
+      background: var(--ph-surface-low);
+      border-bottom: 1px solid var(--ph-line);
+      flex: none;
+      position: relative;
+      z-index: 28;
+    }
+
+    .wb-tb-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 28px;
+      padding: 0 9px;
+      border-radius: var(--ph-radius-control);
+      border: 1px solid var(--ph-line);
+      background: var(--ph-surface);
+      color: var(--ph-ink-muted);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+    }
+
+    .wb-tb-btn:hover { background: var(--ph-wash); color: var(--ph-ink); border-color: var(--ph-line-strong); }
+
+    .wb-tb-btn.is-accent {
+      background: var(--ph-botanical);
+      border-color: var(--ph-botanical);
+      color: #FFFFFF;
+    }
+
+    .wb-tb-btn.is-accent:hover { background: var(--ph-botanical-hover); }
+
+    .wb-tb-btn.is-domain-highlight {
+      border-color: var(--ph-botanical-line);
+      background: var(--ph-botanical-tint);
+      color: var(--ph-botanical-hover);
+      font-weight: 600;
+    }
+
+    .wb-tb-sep {
+      width: 1px;
+      height: 18px;
+      background: var(--ph-line);
+      margin: 0 2px;
+      flex: none;
+    }
+
+    .wb-tb-spacer { flex: 1; min-width: 8px; }
+
+    /* Unified Execution Channel Group (mirrors workbench/src/canvas/CanvasToolbar.tsx) */
+    .wb-channel-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      position: relative;
+    }
+
+    .wb-preset-select {
+      height: 28px;
+      padding: 0 24px 0 9px;
+      border-radius: var(--ph-radius-control);
+      border: 1px solid var(--ph-line-strong);
+      background: var(--ph-surface);
+      color: var(--ph-ink);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      appearance: none;
+      background-image: linear-gradient(45deg, transparent 50%, var(--ph-ink-muted) 50%),
+                        linear-gradient(135deg, var(--ph-ink-muted) 50%, transparent 50%);
+      background-position: calc(100% - 13px) 11px, calc(100% - 8px) 11px;
+      background-size: 5px 5px, 5px 5px;
+      background-repeat: no-repeat;
+      transition: background-color 140ms ease, border-color 140ms ease;
+    }
+
+    .wb-preset-select.is-domain-preset {
+      border-color: var(--ph-botanical);
+      background-color: var(--ph-botanical-tint);
+      color: var(--ph-botanical-hover);
+      font-weight: 600;
+    }
+
+    .wb-preset-select.is-compact {
+      height: 25px;
+      font-size: 11.5px;
+      background-position: calc(100% - 12px) 10px, calc(100% - 7px) 10px;
+    }
+
+    .wb-preset-select:disabled {
+      opacity: 0.72;
+      cursor: not-allowed;
+      background-color: var(--ph-wash);
+    }
+
+    .wb-model-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 28px;
+      padding: 0 9px;
+      border-radius: var(--ph-radius-control);
+      border: 1px solid var(--ph-line);
+      background: var(--ph-surface);
+      color: var(--ph-ink-muted);
+      font-size: 11.5px;
+      white-space: nowrap;
+    }
+
+    .wb-model-pill.is-compact { height: 25px; font-size: 11px; padding: 0 7px; }
+
+    .wb-session-lock-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 25px;
+      padding: 0 8px;
+      border-radius: var(--ph-radius-control);
+      border: 1px solid var(--ph-line);
+      background: var(--ph-wash);
+      color: var(--ph-ink-muted);
+      font-size: 11.5px;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+
+    .wb-session-lock-tag.is-domain {
+      border-color: var(--ph-botanical-line);
+      background: var(--ph-botanical-tint);
+      color: var(--ph-botanical-hover);
+      font-weight: 600;
+    }
+
+    /* =========================================================================
+       Variant A: Rich Execution Mode Selector Popover
+       ========================================================================= */
+    .mode-pop-anchor {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+    }
+
+    .mode-trigger-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 28px;
+      padding: 0 9px;
+      border-radius: var(--ph-radius-control);
+      border: 1px solid var(--ph-line-strong);
+      background: var(--ph-surface);
+      color: var(--ph-ink);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+    }
+
+    .mode-trigger-btn.is-compact { height: 25px; font-size: 11.5px; padding: 0 8px; }
+
+    .mode-trigger-btn:hover { background: var(--ph-wash); }
+
+    .mode-trigger-btn.is-domain {
+      border-color: var(--ph-botanical);
+      background: var(--ph-botanical-tint);
+      color: var(--ph-botanical-hover);
+      font-weight: 600;
+    }
+
+    .dm-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--ph-line-strong);
+      flex: none;
+    }
+
+    .dm-dot.is-on { background: var(--ph-moss); }
+
+    .dm-count-chip {
+      font-family: var(--ph-font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 10.5px;
+      padding: 0 5px;
+      border-radius: 4px;
+      background: rgba(31, 94, 75, 0.11);
+      color: var(--ph-botanical-hover);
+    }
+
+    /* Popover Panel with @starting-style & discrete exit fallback */
+    .dm-popover {
+      position: absolute;
+      top: calc(100% + 6px);
+      left: 0;
+      width: 392px;
+      max-width: calc(100vw - 32px);
+      background: var(--ph-surface);
+      border: 1px solid var(--ph-line-strong);
+      border-radius: var(--ph-radius-card);
+      box-shadow: var(--ph-shadow-pop);
+      z-index: 65;
+      overflow: hidden;
+      opacity: 1;
+      translate: 0 0;
+      transition:
+        opacity 160ms var(--ph-ease-out),
+        translate 160ms var(--ph-ease-out),
+        display 160ms;
+      transition-behavior: allow-discrete;
+    }
+
+    .dm-popover.open-up {
+      top: auto;
+      bottom: calc(100% + 6px);
+    }
+
+    .dm-popover.align-right {
+      left: auto;
+      right: 0;
+    }
+
+    @starting-style {
+      .dm-popover {
+        opacity: 0;
+        translate: 0 -4px;
+      }
+      .dm-popover.open-up {
+        translate: 0 4px;
+      }
+    }
+
+    .dm-popover:where([hidden], [data-closing]) {
+      opacity: 0;
+      translate: 0 -4px;
+    }
+
+    .dm-popover.open-up:where([hidden], [data-closing]) {
+      translate: 0 4px;
+    }
+
+    .dm-popover[hidden] { display: none; }
+
+    .dm-pop-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 13px;
+      border-bottom: 1px solid var(--ph-line);
+      background: var(--ph-surface-low);
+    }
+
+    .dm-pop-title { font-size: 12.5px; font-weight: 600; color: var(--ph-ink); }
+    .dm-pop-sub { font-size: 11px; color: var(--ph-ink-muted); margin-top: 2px; }
+
+    .mode-group-title {
+      padding: 7px 13px 3px;
+      font-family: var(--ph-font-mono);
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--ph-ink-faint);
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      background: var(--ph-surface);
+    }
+
+    .mode-option-btn {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 2px;
+      width: 100%;
+      padding: 8px 13px;
+      border: 0;
+      border-bottom: 1px solid var(--ph-wash);
+      background: var(--ph-surface);
+      text-align: left;
+      cursor: pointer;
+      transition: background-color 130ms ease;
+    }
+
+    .mode-option-btn:hover { background: var(--ph-surface-low); }
+
+    .mode-option-btn.is-selected {
+      background: var(--ph-botanical-tint);
+    }
+
+    .mode-option-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      gap: 8px;
+    }
+
+    .mode-option-name {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ph-ink);
+    }
+
+    .mode-option-btn.is-selected .mode-option-name { color: var(--ph-botanical-hover); }
+
+    .mode-option-desc {
+      font-size: 11.5px;
+      color: var(--ph-ink-muted);
+      line-height: 1.4;
+    }
+
+    .mode-pack-metrics {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-top: 4px;
+    }
+
+    .mode-metric-pill {
+      font-family: var(--ph-font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 10.5px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      border: 1px solid var(--ph-botanical-line);
+      background: rgba(255, 255, 255, 0.85);
+      color: var(--ph-botanical-hover);
+    }
+
+    /* =========================================================================
+       Variant B: Auto-Sliding Slim Domain Context Ribbon (under toolbar / chat head)
+       ========================================================================= */
+    .dm-ribbon-wrap {
+      overflow: visible;
+      flex: none;
+      position: relative;
+      z-index: 25;
+      block-size: auto;
+      opacity: 1;
+      transition: block-size 180ms var(--ph-ease-out), opacity 160ms var(--ph-ease-out);
+    }
+
+    .dm-ribbon-wrap.is-collapsed {
+      block-size: 0;
+      opacity: 0;
+      overflow: hidden;
+      pointer-events: none;
+    }
+
+    .dm-ribbon {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-height: 36px;
+      padding: 4px 14px;
+      background: var(--ph-botanical-tint);
+      border-bottom: 1px solid var(--ph-botanical-line);
+      font-size: 12px;
+    }
+
+    .dm-ribbon-id {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 600;
+      color: var(--ph-botanical-hover);
+      white-space: nowrap;
+      flex: none;
+    }
+
+    .dm-ribbon-stats {
+      font-family: var(--ph-font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 11px;
+      color: var(--ph-botanical);
+      white-space: nowrap;
+      flex: none;
+    }
+
+    .dm-ribbon-chips {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      overflow-x: auto;
+      min-width: 0;
+      flex: 1;
+      scrollbar-width: none;
+    }
+    .dm-ribbon-chips::-webkit-scrollbar { display: none; }
+
+    .dm-sub-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 24px;
+      padding: 0 8px;
+      border-radius: 5px;
+      border: 1px solid var(--ph-botanical-line);
+      background: rgba(255, 255, 255, 0.85);
+      color: var(--ph-botanical-hover);
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 140ms ease, border-color 140ms ease;
+    }
+
+    .dm-sub-chip:hover, .dm-sub-chip.is-open {
+      background: #FFFFFF;
+      border-color: var(--ph-botanical);
+    }
+
+    /* =========================================================================
+       Variant C: Collapsible Domain Quick-Task Side Drawer
+       ========================================================================= */
+    .wb-workspace-row {
+      display: flex;
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .dm-side-drawer {
+      width: 244px;
+      flex: none;
+      display: flex;
+      flex-direction: column;
+      background: var(--ph-surface);
+      border-right: 1px solid var(--ph-line);
+      overflow: hidden;
+    }
+
+    .dm-side-drawer[hidden] { display: none; }
+
+    .dm-drawer-head {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--ph-line);
+      background: var(--ph-surface-low);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .dm-drawer-foot {
+      padding: 8px 12px;
+      border-top: 1px solid var(--ph-line);
+      background: var(--ph-paper);
+      font-size: 11px;
+      color: var(--ph-ink-muted);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    /* Shared Quick-Tasks Browser */
+    .qt-browser {
+      display: flex;
+      flex-direction: column;
+      max-height: 295px;
+      overflow: hidden;
+    }
+
+    .dm-side-drawer .qt-browser {
+      max-height: none;
+      flex: 1;
+      min-height: 0;
+    }
+
+    .qt-search-row {
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--ph-line);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .qt-search-input {
+      width: 100%;
+      height: 28px;
+      padding: 0 9px;
+      border-radius: var(--ph-radius-control);
+      border: 1px solid var(--ph-line-strong);
+      background: var(--ph-surface);
+      font-size: 12px;
+      outline: none;
+    }
+
+    .qt-search-input:focus {
+      border-color: var(--ph-botanical);
+      box-shadow: 0 0 0 2px rgba(31, 94, 75, 0.14);
+    }
+
+    .qt-note {
+      font-size: 11px;
+      color: var(--ph-ink-faint);
+      line-height: 1.35;
+    }
+
+    .qt-list {
+      overflow-y: auto;
+      padding: 6px 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex: 1;
+      min-height: 0;
+    }
+
+    .qt-group-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 6px 2px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ph-ink-muted);
+    }
+
+    .qt-item-btn {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 2px;
+      width: 100%;
+      text-align: left;
+      padding: 7px 9px;
+      border-radius: var(--ph-radius-control);
+      border: 1px solid var(--ph-line);
+      background: var(--ph-paper);
+      cursor: pointer;
+      transition: background-color 140ms ease, border-color 140ms ease;
+    }
+
+    .qt-item-btn:hover {
+      background: var(--ph-botanical-tint);
+      border-color: var(--ph-botanical-line);
+    }
+
+    .qt-item-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      gap: 6px;
+    }
+
+    .qt-item-title { font-size: 12.5px; font-weight: 600; color: var(--ph-ink); }
+
+    .qt-mode-tag {
+      font-family: var(--ph-font-mono);
+      font-size: 10px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--ph-wash);
+      color: var(--ph-ink-muted);
+      border: 1px solid var(--ph-line);
+      flex: none;
+    }
+
+    .qt-item-prompt {
+      font-size: 11.5px;
+      color: var(--ph-ink-muted);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      line-height: 1.4;
+    }
+
+    /* =========================================================================
+       Canvas Mode Surface (408px ThoughtNodeCard + Draft Card w/ Per-Node Preset)
+       ========================================================================= */
+    .wb-main-surface {
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      display: flex;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .canvas-stage {
+      flex: 1;
+      min-width: 0;
+      background-color: var(--ph-paper);
+      background-image: radial-gradient(var(--ph-line) 1px, transparent 1px);
+      background-size: 20px 20px;
+      overflow: auto;
+      padding: 20px 24px 86px;
+      position: relative;
+    }
+
+    .canvas-stage-inner {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      min-width: 440px;
+      max-width: 920px;
+      margin: 0 auto;
+    }
+
+    .canvas-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 24px;
+      flex-wrap: wrap;
+    }
+
+    .canvas-col {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .card-caliper-wrap { width: 408px; flex: none; }
+
+    .card-caliper {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: var(--ph-font-mono);
+      font-size: 10.5px;
+      color: var(--ph-ink-faint);
+      margin-bottom: 4px;
+      padding: 0 2px;
+    }
+
+    .card-caliper-line {
+      flex: 1;
+      height: 1px;
+      background: var(--ph-line-strong);
+      margin: 0 8px;
+    }
+
+    .thought-card {
+      width: 408px;
+      background: var(--ph-surface);
+      border: 1px solid var(--ph-line);
+      border-radius: var(--ph-radius-card);
+      box-shadow: var(--ph-shadow-card);
+      position: relative;
+    }
+
+    .thought-card.is-selected {
+      border-color: var(--ph-botanical);
+      box-shadow: 0 0 0 1px rgba(31, 94, 75, 0.16), var(--ph-shadow-card);
+    }
+
+    .thought-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--ph-line);
+      background: var(--ph-surface-low);
+      border-radius: var(--ph-radius-card) var(--ph-radius-card) 0 0;
+    }
+
+    .thought-card-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ph-ink);
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .thought-card-badges {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex: none;
+    }
+
+    .wb-pill {
+      display: inline-flex;
+      align-items: center;
+      height: 20px;
+      padding: 0 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 500;
+      border: 1px solid var(--ph-line);
+      background: var(--ph-wash);
+      color: var(--ph-ink-muted);
+      white-space: nowrap;
+    }
+
+    .wb-pill.is-done {
+      border-color: var(--ph-botanical-line);
+      background: var(--ph-botanical-tint);
+      color: var(--ph-botanical-hover);
+    }
+
+    .wb-pill.is-running {
+      border-color: var(--ph-amber-line);
+      background: var(--ph-amber-tint);
+      color: var(--ph-amber);
+    }
+
+    .thought-card-body {
+      padding: 11px 12px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .thought-question {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ph-ink);
+      line-height: 1.45;
+      overflow-wrap: anywhere;
+    }
+
+    .thought-answer {
+      font-size: 12.5px;
+      line-height: 1.6;
+      color: var(--ph-ink);
+      overflow-wrap: anywhere;
+    }
+
+    .thought-answer p { margin: 0 0 6px; }
+    .thought-answer p:last-child { margin-bottom: 0; }
+
+    .cite-chip {
+      display: inline-flex;
+      align-items: center;
+      padding: 0 5px;
+      margin: 0 2px;
+      border-radius: 4px;
+      border: 1px solid var(--ph-botanical-line);
+      background: var(--ph-botanical-tint);
+      color: var(--ph-botanical-hover);
+      font-family: var(--ph-font-mono);
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .thought-card-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 12px;
+      border-top: 1px solid var(--ph-line);
+      background: var(--ph-paper);
+      border-radius: 0 0 var(--ph-radius-card) var(--ph-radius-card);
+      font-size: 11.5px;
+      color: var(--ph-ink-faint);
+    }
+
+    .ref-card {
+      width: 236px;
+      background: var(--ph-surface);
+      border: 1px solid var(--ph-line);
+      border-radius: var(--ph-radius-card);
+      padding: 10px 12px;
+      box-shadow: var(--ph-shadow-card);
+    }
+
+    .ref-card-kicker {
+      font-family: var(--ph-font-mono);
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--ph-ink-faint);
+      letter-spacing: 0.04em;
+    }
+
+    .ref-card-name {
+      font-family: var(--ph-font-mono);
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ph-ink);
+      margin-top: 4px;
+      word-break: break-all;
+    }
+
+    .ref-card-meta { font-size: 11.5px; color: var(--ph-ink-muted); margin-top: 4px; }
+
+    /* Draft Card Header showing Per-Node Preset Override */
+    .draft-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 11px;
+      border-bottom: 1px solid var(--ph-line);
+      background: var(--ph-surface-low);
+      border-radius: var(--ph-radius-card) var(--ph-radius-card) 0 0;
+      font-size: 11.5px;
+      color: var(--ph-ink-muted);
+    }
+
+    .draft-override-tag {
+      font-size: 10.5px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      border: 1px solid var(--ph-amber-line);
+      background: var(--ph-amber-tint);
+      color: var(--ph-amber);
+      font-weight: 500;
+    }
+
+    /* =========================================================================
+       Session Mode Surface (Workspace Report Stage + Right Chat Pane)
+       ========================================================================= */
+    .session-layout {
+      display: flex;
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .session-stage-pane {
+      flex: 1;
+      min-width: 240px;
+      padding: 18px 20px 80px;
+      overflow-y: auto;
+      background: var(--ph-paper);
+      border-right: 1px solid var(--ph-line);
+    }
+
+    .stage-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 4px 10px;
+      margin-bottom: 12px;
+    }
+
+    .stage-title { font-size: 14px; font-weight: 600; color: var(--ph-ink); white-space: nowrap; }
+    .stage-sub { font-size: 11.5px; color: var(--ph-ink-faint); }
+
+    .stage-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+    }
+
+    .stage-card {
+      background: var(--ph-surface);
+      border: 1px solid var(--ph-line);
+      border-radius: var(--ph-radius-card);
+      padding: 12px 14px;
+      box-shadow: var(--ph-shadow-card);
+    }
+
+    .stage-card-kicker {
+      font-family: var(--ph-font-mono);
+      font-size: 10.5px;
+      color: var(--ph-ink-faint);
+      letter-spacing: 0.04em;
+    }
+
+    .stage-card-title { font-size: 13px; font-weight: 600; color: var(--ph-ink); margin-top: 3px; }
+    .stage-card-body { margin-top: 8px; font-size: 12px; color: var(--ph-ink-muted); line-height: 1.5; }
+
+    .session-chat-pane {
+      width: min(var(--session-chat-width, 468px), 54%);
+      min-width: 372px;
+      flex: none;
+      display: flex;
+      flex-direction: column;
+      background: var(--ph-surface);
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .session-chat-head {
+      padding: 9px 14px;
+      border-bottom: 1px solid var(--ph-line);
+      background: var(--ph-surface-low);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex: none;
+    }
+
+    .session-chat-title { font-size: 13px; font-weight: 600; color: var(--ph-ink); }
+    .session-chat-kicker { font-size: 11px; color: var(--ph-ink-faint); }
+
+    .session-chat-head-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .session-chat-body {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      background: var(--ph-paper);
+    }
+
+    .session-empty-box {
+      padding: 16px 14px;
+      border-radius: var(--ph-radius-md);
+      border: 1px dashed var(--ph-line-strong);
+      background: var(--ph-surface);
+      color: var(--ph-ink-muted);
+      font-size: 12px;
+      line-height: 1.55;
+    }
+
+    .chat-msg {
+      border-radius: var(--ph-radius-md);
+      padding: 10px 12px;
+      font-size: 13px;
+      line-height: 1.55;
+      border: 1px solid var(--ph-line);
+    }
+
+    .chat-msg.is-user {
+      background: var(--ph-wash);
+      align-self: flex-end;
+      max-width: 92%;
+      color: var(--ph-ink);
+    }
+
+    .chat-msg.is-assistant {
+      background: var(--ph-surface);
+      box-shadow: 0 1px 2px rgba(24, 24, 27, 0.03);
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .session-chat-foot {
+      padding: 10px 12px 58px;
+      border-top: 1px solid var(--ph-line);
+      background: var(--ph-surface);
+      flex: none;
+      position: relative;
+    }
+
+    /* Split Dual-Mode View */
+    .split-stage {
+      display: grid;
+      grid-template-columns: 444px 1fr;
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .split-pane-canvas {
+      border-right: 1px solid var(--ph-line);
+      overflow: auto;
+      padding: 14px 18px 88px;
+      background-color: var(--ph-paper);
+      background-image: radial-gradient(var(--ph-line) 1px, transparent 1px);
+      background-size: 20px 20px;
+    }
+
+    .split-pane-canvas .canvas-stage-inner {
+      min-width: 0;
+      width: 408px;
+      margin: 0;
+    }
+
+    .split-pane-session {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      background: var(--ph-surface);
+    }
+
+    .split-pane-label {
+      font-family: var(--ph-font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ph-ink-faint);
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      margin-bottom: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    /* =========================================================================
+       THREE-STATE DYNAMIC SKILL MOUNTING STRIP
+       ========================================================================= */
+    .skill-strip-shell {
+      block-size: auto;
+      opacity: 1;
+      overflow: visible;
+      transition:
+        block-size var(--ph-dur-strip) var(--ph-ease-out),
+        opacity var(--ph-dur-strip) var(--ph-ease-out),
+        margin var(--ph-dur-strip) var(--ph-ease-out),
+        display var(--ph-dur-strip);
+      transition-behavior: allow-discrete;
+    }
+
+    @starting-style {
+      .skill-strip-shell.is-entering {
+        opacity: 0;
+        block-size: 0;
+      }
+    }
+
+    .skill-strip-shell.is-collapsing,
+    .skill-strip-shell:where([hidden], [data-closing]) {
+      block-size: 0;
+      opacity: 0;
+      margin-top: 0;
+      margin-bottom: 0;
+      overflow: hidden;
+      pointer-events: none;
+    }
+
+    .skill-strip-shell[hidden] { display: none; }
+
+    .skill-deciding-bar {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-height: 28px;
+      padding: 4px 10px;
+      border-radius: var(--ph-radius-control);
+      border: 1px solid var(--ph-botanical-line);
+      background: var(--ph-botanical-tint);
+      color: var(--ph-botanical-hover);
+      font-size: 11.5px;
+      font-weight: 500;
+      overflow: hidden;
+      isolation: isolate;
+    }
+
+    .skill-deciding-shimmer {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background: linear-gradient(
+        105deg,
+        transparent 0%,
+        rgba(31, 94, 75, 0.08) 42%,
+        rgba(255, 255, 255, 0.55) 50%,
+        rgba(31, 94, 75, 0.08) 58%,
+        transparent 100%
+      );
+      opacity: 0;
+      transform: translateX(-100%);
+    }
+
+    .skill-deciding-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+      position: relative;
+      z-index: 1;
+    }
+
+    .skill-pulse-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--ph-botanical);
+      flex: none;
+    }
+
+    .skill-deciding-meta {
+      font-family: var(--ph-font-mono);
+      font-size: 10.5px;
+      color: var(--ph-botanical);
+      opacity: 0.85;
+      position: relative;
+      z-index: 1;
+      white-space: nowrap;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .proto-root:not([data-reduced-motion="reduce"]) .skill-deciding-shimmer {
+        opacity: 1;
+        animation: ph-shimmer-sweep 1.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+      }
+
+      .proto-root:not([data-reduced-motion="reduce"]) .skill-pulse-dot {
+        animation: ph-dot-breathe 1.6s ease-in-out infinite;
+      }
+    }
+
+    @keyframes ph-shimmer-sweep {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(100%); }
+    }
+
+    @keyframes ph-dot-breathe {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.35; transform: scale(0.82); }
+    }
+
+    .skill-mounted-slot {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--ph-line);
+    }
+
+    .skill-mounted-row {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .skill-mounted-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--ph-ink-faint);
+      line-height: 1.3;
+    }
+
+    .skill-capsules {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .skill-capsules.is-single-row {
+      flex-wrap: nowrap;
+      overflow: hidden;
+    }
+
+    .skill-capsule {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      max-width: 100%;
+      min-width: 0;
+      height: 23px;
+      padding: 0 7px 0 8px;
+      border-radius: 5px;
+      border: 1px solid var(--ph-botanical-line);
+      background: var(--ph-botanical-tint);
+      color: var(--ph-botanical-hover);
+      font-size: 11.5px;
+      cursor: pointer;
+      opacity: 1;
+      translate: 0 0;
+      transition:
+        opacity var(--ph-dur-capsule) var(--ph-ease-out),
+        translate var(--ph-dur-capsule) var(--ph-ease-out),
+        background-color 140ms ease,
+        border-color 140ms ease;
+      transition-delay: calc(var(--capsule-idx, 0) * var(--ph-stagger));
+    }
+
+    .skill-capsule:hover,
+    .skill-capsule[aria-expanded="true"] {
+      background: #E2EFEA;
+      border-color: var(--ph-botanical);
+    }
+
+    .skill-capsule.is-explicit {
+      border-color: var(--ph-line-strong);
+      background: var(--ph-wash);
+      color: var(--ph-ink);
+    }
+
+    .skill-capsule.is-explicit:hover,
+    .skill-capsule.is-explicit[aria-expanded="true"] {
+      border-color: var(--ph-botanical);
+      background: var(--ph-botanical-tint);
+      color: var(--ph-botanical-hover);
+    }
+
+    @starting-style {
+      .skill-capsule.is-entering {
+        opacity: 0;
+        translate: 0 var(--ph-rise);
+      }
+    }
+
+    .skill-capsule-slug {
+      font-family: var(--ph-font-mono);
+      font-size: 11px;
+      font-weight: 500;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .skill-capsule-domain {
+      font-size: 10.5px;
+      padding: 0 5px;
+      height: 16px;
+      line-height: 16px;
+      border-radius: 3px;
+      background: rgba(255, 255, 255, 0.78);
+      border: 1px solid rgba(31, 94, 75, 0.16);
+      color: var(--ph-botanical);
+      white-space: nowrap;
+      flex: none;
+    }
+
+    .skill-capsule.is-explicit .skill-capsule-domain {
+      background: var(--ph-surface);
+      border-color: var(--ph-line);
+      color: var(--ph-ink-muted);
+    }
+
+    .skill-overflow-btn {
+      display: inline-flex;
+      align-items: center;
+      height: 23px;
+      padding: 0 7px;
+      border-radius: 5px;
+      border: 1px solid var(--ph-line-strong);
+      background: var(--ph-surface);
+      color: var(--ph-ink-muted);
+      font-family: var(--ph-font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      flex: none;
+    }
+
+    .skill-detail-card {
+      padding: 9px 11px;
+      border-radius: var(--ph-radius-control);
+      border: 1px solid var(--ph-botanical-line);
+      background: var(--ph-paper);
+      font-size: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      opacity: 1;
+      translate: 0 0;
+      transition: opacity 150ms var(--ph-ease-out), translate 150ms var(--ph-ease-out);
+    }
+
+    @starting-style {
+      .skill-detail-card.is-entering {
+        opacity: 0;
+        translate: 0 -3px;
+      }
+    }
+
+    .skill-detail-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .skill-detail-name {
+      font-family: var(--ph-font-mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--ph-botanical-hover);
+      word-break: break-all;
+    }
+
+    .skill-detail-close {
+      border: 0;
+      background: transparent;
+      color: var(--ph-ink-faint);
+      cursor: pointer;
+      padding: 0 4px;
+      line-height: 1;
+      font-size: 14px;
+    }
+
+    .skill-detail-close:hover { color: var(--ph-ink); }
+
+    .skill-detail-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--ph-ink-muted);
+    }
+
+    .skill-detail-summary { font-size: 12px; color: var(--ph-ink); line-height: 1.5; }
+
+    .skill-detail-guard {
+      font-size: 11px;
+      color: var(--ph-ink-faint);
+      padding-top: 4px;
+      border-top: 1px dashed var(--ph-line);
+    }
+
+    .receipt-strip {
+      border: 1px solid var(--ph-line);
+      border-radius: var(--ph-radius-control);
+      background: var(--ph-surface-low);
+      font-size: 11.5px;
+      overflow: hidden;
+    }
+
+    .receipt-strip summary {
+      padding: 5px 9px;
+      cursor: pointer;
+      color: var(--ph-ink-muted);
+      font-weight: 500;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .receipt-strip summary::-webkit-details-marker { display: none; }
+
+    .receipt-list {
+      margin: 0;
+      padding: 6px 9px 8px;
+      border-top: 1px solid var(--ph-line);
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .receipt-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--ph-ink-muted);
+    }
+
+    .receipt-ext-badge {
+      font-family: var(--ph-font-mono);
+      font-size: 10px;
+      padding: 0 5px;
+      border-radius: 3px;
+      background: var(--ph-amber-tint);
+      border: 1px solid var(--ph-amber-line);
+      color: var(--ph-amber);
+      white-space: nowrap;
+    }
+
+    /* Composer */
+    .composer-card {
+      width: 408px;
+      background: var(--ph-surface);
+      border: 1px solid var(--ph-line-strong);
+      border-radius: var(--ph-radius-card);
+      box-shadow: var(--ph-shadow-card);
+      position: relative;
+    }
+
+    .composer-box {
+      border: 1px solid var(--ph-line-strong);
+      border-radius: var(--ph-radius-md);
+      background: var(--ph-surface);
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      position: relative;
+    }
+
+    .composer-card .composer-box {
+      border: 0;
+      border-radius: 0 0 var(--ph-radius-card) var(--ph-radius-card);
+    }
+
+    .composer-box:focus-within {
+      border-color: var(--ph-botanical);
+      box-shadow: 0 0 0 2px rgba(31, 94, 75, 0.14);
+    }
+
+    .composer-card:focus-within {
+      border-color: var(--ph-botanical);
+      box-shadow: 0 0 0 2px rgba(31, 94, 75, 0.14), var(--ph-shadow-card);
+    }
+
+    .composer-card .composer-box:focus-within { box-shadow: none; }
+
+    .composer-input {
+      width: 100%;
+      border: 0;
+      outline: none;
+      resize: none;
+      background: transparent;
+      font-size: 13px;
+      line-height: 1.5;
+      color: var(--ph-ink);
+      min-height: 50px;
+    }
+
+    .composer-input::placeholder { color: var(--ph-ink-faint); }
+
+    .composer-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding-top: 6px;
+      border-top: 1px solid var(--ph-line);
+    }
+
+    .composer-tools {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+
+    .composer-tool-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 25px;
+      padding: 0 7px;
+      border-radius: 5px;
+      border: 1px solid var(--ph-line);
+      background: var(--ph-paper);
+      color: var(--ph-ink-muted);
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+    }
+
+    .composer-tool-btn:hover { background: var(--ph-wash); border-color: var(--ph-line-strong); color: var(--ph-ink); }
+
+    .composer-tool-btn.is-domain-on {
+      border-color: var(--ph-botanical-line);
+      background: var(--ph-botanical-tint);
+      color: var(--ph-botanical-hover);
+      font-weight: 600;
+    }
+
+    .composer-send-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 27px;
+      padding: 0 12px;
+      border-radius: var(--ph-radius-control);
+      border: 0;
+      background: var(--ph-botanical);
+      color: #FFFFFF;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      flex: none;
+      transition: background-color 140ms ease;
+    }
+
+    .composer-send-btn:hover { background: var(--ph-botanical-hover); }
+    .composer-send-btn:active { transform: translateY(1px); }
+    .composer-send-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    .slash-popup {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: calc(100% + 6px);
+      background: var(--ph-surface);
+      border: 1px solid var(--ph-line-strong);
+      border-radius: var(--ph-radius-md);
+      box-shadow: var(--ph-shadow-pop);
+      z-index: 60;
+      overflow: hidden;
+    }
+
+    .slash-popup-head {
+      padding: 6px 10px;
+      background: var(--ph-surface-low);
+      border-bottom: 1px solid var(--ph-line);
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ph-ink-muted);
+      display: flex;
+      justify-content: space-between;
+    }
+
+    .slash-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      width: 100%;
+      padding: 7px 10px;
+      border: 0;
+      border-bottom: 1px solid var(--ph-wash);
+      background: transparent;
+      text-align: left;
+      cursor: pointer;
+      font-size: 12px;
+    }
+
+    .slash-item:hover { background: var(--ph-botanical-tint); }
+
+    .slash-item code {
+      font-family: var(--ph-font-mono);
+      font-size: 11.5px;
+      color: var(--ph-botanical-hover);
+      font-weight: 600;
+    }
+
+    /* Reduced Motion */
+    @media (prefers-reduced-motion: reduce) {
+      .skill-strip-shell,
+      .skill-capsule,
+      .skill-detail-card,
+      .dm-popover,
+      .dm-ribbon-wrap {
+        transition: none !important;
+        translate: none !important;
+      }
+      .skill-deciding-shimmer,
+      .skill-pulse-dot { animation: none !important; }
+    }
+
+    .proto-root[data-reduced-motion="reduce"] .skill-strip-shell,
+    .proto-root[data-reduced-motion="reduce"] .skill-capsule,
+    .proto-root[data-reduced-motion="reduce"] .skill-detail-card,
+    .proto-root[data-reduced-motion="reduce"] .dm-popover,
+    .proto-root[data-reduced-motion="reduce"] .dm-ribbon-wrap {
+      transition: none !important;
+      translate: none !important;
+    }
+
+    .proto-root[data-reduced-motion="reduce"] .skill-deciding-shimmer {
+      animation: none !important;
+      opacity: 0;
+    }
+
+    .proto-root[data-reduced-motion="reduce"] .skill-pulse-dot {
+      animation: none !important;
+      opacity: 1;
+    }
+
+    /* =========================================================================
+       Prototype Inspector Dock
+       ========================================================================= */
+    .proto-inspector {
+      width: 368px;
+      flex: none;
+      display: flex;
+      flex-direction: column;
+      background: #F6F5F0;
+      border-left: 1px solid var(--ph-line-strong);
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .proto-inspector[hidden] { display: none; }
+
+    .insp-head {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--ph-line);
+      background: var(--ph-wash);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .insp-title { font-size: 12px; font-weight: 600; color: var(--ph-ink); }
+
+    .insp-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+    }
+
+    .insp-section {
+      background: var(--ph-surface);
+      border: 1px solid var(--ph-line);
+      border-radius: var(--ph-radius-md);
+      padding: 10px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .insp-section-title {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--ph-ink);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .insp-kv-grid {
+      display: grid;
+      grid-template-columns: 94px 1fr;
+      gap: 4px 8px;
+      font-size: 11.5px;
+    }
+
+    .insp-k { color: var(--ph-ink-faint); }
+    .insp-v { color: var(--ph-ink); font-weight: 500; min-width: 0; word-break: break-word; }
+
+    .insp-delta {
+      padding: 5px 8px;
+      border-radius: 5px;
+      background: var(--ph-botanical-tint);
+      border: 1px solid var(--ph-botanical-line);
+      color: var(--ph-botanical-hover);
+      font-size: 11.5px;
+      line-height: 1.4;
+    }
+
+    .insp-btn-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 5px;
+    }
+
+    .insp-btn {
+      padding: 6px 8px;
+      border-radius: 5px;
+      border: 1px solid var(--ph-line-strong);
+      background: var(--ph-paper);
+      color: var(--ph-ink);
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      text-align: left;
+      line-height: 1.3;
+      transition: background-color 130ms ease, border-color 130ms ease;
+    }
+
+    .insp-btn:hover { background: var(--ph-botanical-tint); border-color: var(--ph-botanical-line); }
+    .insp-btn.is-primary { background: var(--ph-botanical); border-color: var(--ph-botanical); color: #FFFFFF; }
+    .insp-btn.is-primary:hover { background: var(--ph-botanical-hover); }
+    .insp-btn.is-full { grid-column: 1 / -1; }
+
+    .insp-tabs { display: flex; gap: 3px; flex-wrap: wrap; }
+
+    .insp-tab {
+      padding: 3px 7px;
+      border-radius: 4px;
+      border: 1px solid var(--ph-line);
+      background: var(--ph-paper);
+      font-size: 11px;
+      color: var(--ph-ink-muted);
+      cursor: pointer;
+    }
+
+    .insp-tab.is-active {
+      background: var(--ph-botanical);
+      border-color: var(--ph-botanical);
+      color: #FFFFFF;
+      font-weight: 600;
+    }
+
+    .walk-desc {
+      font-size: 11.5px;
+      color: var(--ph-ink-muted);
+      line-height: 1.45;
+      background: var(--ph-paper);
+      padding: 7px 8px;
+      border-radius: 5px;
+      border: 1px solid var(--ph-line);
+    }
+
+    .walk-steps { display: flex; flex-direction: column; gap: 5px; }
+
+    .walk-step-btn {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      width: 100%;
+      padding: 6px 8px;
+      border-radius: 5px;
+      border: 1px solid var(--ph-line);
+      background: var(--ph-surface);
+      text-align: left;
+      font-size: 11.5px;
+      cursor: pointer;
+    }
+
+    .walk-step-btn:hover { border-color: var(--ph-botanical-line); background: var(--ph-botanical-tint); }
+    .walk-step-btn.is-current { border-color: var(--ph-botanical); background: var(--ph-botanical-tint); font-weight: 600; color: var(--ph-botanical-hover); }
+    .walk-step-btn.is-done { color: var(--ph-ink-faint); background: var(--ph-paper); }
+
+    .walk-step-num {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--ph-font-mono);
+      font-size: 10.5px;
+      background: var(--ph-wash);
+      color: var(--ph-ink-muted);
+      flex: none;
+    }
+
+    .walk-step-btn.is-current .walk-step-num { background: var(--ph-botanical); color: #FFFFFF; }
+    .walk-step-btn.is-done .walk-step-num { background: var(--ph-botanical-tint); color: var(--ph-moss); }
+
+    .insp-select-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11.5px;
+    }
+
+    .insp-select {
+      height: 26px;
+      padding: 0 7px;
+      border-radius: 5px;
+      border: 1px solid var(--ph-line-strong);
+      background: var(--ph-surface);
+      font-size: 11.5px;
+    }
+
+    .ph-switch {
+      display: inline-flex;
+      align-items: center;
+      cursor: pointer;
+      border: 0;
+      background: transparent;
+      padding: 0;
+    }
+
+    .ph-switch-track {
+      width: 34px;
+      height: 19px;
+      border-radius: 999px;
+      background: var(--ph-line-strong);
+      position: relative;
+      transition: background-color 150ms ease;
+    }
+
+    .ph-switch[aria-checked="true"] .ph-switch-track { background: var(--ph-botanical); }
+
+    .ph-switch-thumb {
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      background: #FFFFFF;
+      box-shadow: 0 1px 2px rgba(24, 24, 27, 0.2);
+      transition: translate 150ms var(--ph-ease-out);
+    }
+
+    .ph-switch[aria-checked="true"] .ph-switch-thumb { translate: 15px 0; }
+
+    .audit-list { display: flex; flex-direction: column; gap: 4px; max-height: 120px; overflow-y: auto; }
+
+    .audit-entry {
+      padding: 5px 7px;
+      border-radius: 4px;
+      background: var(--ph-paper);
+      border: 1px solid var(--ph-line);
+      font-family: var(--ph-font-mono);
+      font-size: 10.5px;
+      color: var(--ph-ink-muted);
+      line-height: 1.4;
+    }
+
+    .brand-scan-result {
+      padding: 6px 8px;
+      border-radius: 5px;
+      font-size: 11.5px;
+      border: 1px solid var(--ph-botanical-line);
+      background: var(--ph-botanical-tint);
+      color: var(--ph-botanical-hover);
+    }
+
+    .brand-scan-result.has-violation {
+      border-color: var(--ph-danger-line);
+      background: var(--ph-danger-tint);
+      color: var(--ph-danger);
+    }
+
+    /* Floating Bottom Variant Switcher */
+    .variant-switcher {
+      position: fixed;
+      left: 50%;
+      bottom: 14px;
+      transform: translateX(-50%);
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 8px;
+      border-radius: 999px;
+      background: var(--ph-ink);
+      color: var(--ph-paper);
+      border: 1px solid #3F3F46;
+      box-shadow: 0 8px 28px rgba(24, 24, 27, 0.28);
+      z-index: 90;
+      font-size: 12px;
+    }
+
+    .vs-arrow {
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      border: 1px solid #3F3F46;
+      background: #27272A;
+      color: #F4F4F5;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      font-size: 13px;
+    }
+
+    .vs-arrow:hover { background: #3F3F46; }
+
+    .vs-label { display: inline-flex; align-items: center; gap: 7px; padding: 0 4px; white-space: nowrap; }
+
+    .vs-badge {
+      font-family: var(--ph-font-mono);
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--ph-botanical);
+      color: #FFFFFF;
+    }
+
+    .vs-hint { font-family: var(--ph-font-mono); font-size: 10.5px; color: #A1A1AA; }
+  </style>
+</head>
+<body>
+  <div id="proto-root" class="proto-root" data-motion-preset="lab" data-reduced-motion="no-preference">
+    <!-- Top Prototype Bar -->
+    <div class="proto-banner" role="region" aria-label="原型说明条">
+      <div class="proto-banner-left">
+        <span class="proto-tag">PROTOTYPE V2 · #156</span>
+        <span class="proto-question">统一走原生执行模式选择器（标准/PTC/极简/创造/生信模式）：验证选中生信模式后的概览与快捷任务布局（A/B/C）、单卡覆盖、会话锁定与三态挂载动效</span>
+      </div>
+      <div class="proto-banner-actions">
+        <button id="btn-view-canvas" type="button" class="proto-banner-btn">画布模式</button>
+        <button id="btn-view-session" type="button" class="proto-banner-btn">会话模式</button>
+        <button id="btn-view-split" type="button" class="proto-banner-btn">双模式并排</button>
+        <button id="btn-toggle-inspector" type="button" class="proto-banner-btn is-active">收起调试栏</button>
+      </div>
+    </div>
+
+    <div class="proto-body">
+      <!-- Evaluated Phytory Workbench Shell -->
+      <div id="evaluated-workbench" class="wb-shell" data-workbench-shell="">
+        <!-- Authentic Domain-Neutral .wb-header -->
+        <header class="wb-header">
+          <div class="wb-header-left">
+            <span class="wb-title-pill" id="wb-title-pill">植物抗逆转录组探索画布</span>
+            <span class="wb-workspace-chip">工作区 · maize-rnaseq-lab</span>
+          </div>
+
+          <nav class="wb-tabs" role="tablist" aria-label="工作台主视图">
+            <div class="wb-mode-segment">
+              <button type="button" role="tab" class="wb-tab" id="wb-tab-canvas" aria-selected="true">
+                <span>画布</span><kbd class="wb-tab-kbd">⌘1</kbd>
+              </button>
+              <button type="button" role="tab" class="wb-tab" id="wb-tab-session" aria-selected="false">
+                <span>会话</span><kbd class="wb-tab-kbd">⌘2</kbd>
+              </button>
+            </div>
+            <span class="wb-tabs-divider" aria-hidden="true"></span>
+            <button type="button" role="tab" class="wb-tab" id="wb-tab-settings" aria-selected="false">设置</button>
+          </nav>
+
+          <div class="wb-header-right">
+            <span class="wb-status-meta" id="wb-status-meta">3 节点 · 2 边</span>
+            <button type="button" class="wb-btn-ghost" id="wb-tutorial-btn">教程</button>
+          </div>
+        </header>
+
+        <!-- Authentic CanvasToolbar (Rendered in Canvas & Split views; holds the unified execution mode selector!) -->
+        <div id="slot-canvas-toolbar"></div>
+
+        <!-- Variant B Auto-Sliding Slim Domain Context Ribbon -->
+        <div id="slot-ribbon" class="dm-ribbon-wrap is-collapsed"></div>
+
+        <!-- Main Workspace Row (Variant C optional collapsible left drawer + active surface) -->
+        <div class="wb-workspace-row">
+          <aside id="slot-side-drawer" class="dm-side-drawer" hidden aria-label="领域快捷任务抽屉"></aside>
+          <main id="wb-main-surface" class="wb-main-surface"></main>
+        </div>
+      </div>
+
+      <!-- Prototype Control & State Inspector -->
+      <aside id="proto-inspector" class="proto-inspector" aria-label="原型演练与状态面板">
+        <div class="insp-head">
+          <span class="insp-title">状态模型与引导演练（原型调试栏）</span>
+          <span class="mono" style="font-size: 11px; color: var(--ph-ink-faint);">Pure FSM</span>
+        </div>
+        <div class="insp-scroll">
+          <!-- 1. Guided Walkthroughs -->
+          <section class="insp-section">
+            <div class="insp-section-title">
+              <span>引导演练剧本（5 组核心验证）</span>
+              <button type="button" class="insp-tab" id="btn-reset-walkthrough">重置剧本</button>
+            </div>
+            <div class="insp-tabs" id="walkthrough-tabs" role="tablist"></div>
+            <div class="walk-desc" id="walkthrough-desc"></div>
+            <div class="walk-steps" id="walkthrough-steps"></div>
+          </section>
+
+          <!-- 2. Current Live State -->
+          <section class="insp-section">
+            <div class="insp-section-title">
+              <span>当前实时状态（Domain Language）</span>
+              <span class="mono" id="state-phase-badge" style="font-size: 11px; color: var(--ph-botanical);">idle</span>
+            </div>
+            <div class="insp-delta" id="state-last-change">就绪：直接操作画布工具栏或会话输入栏的统一「执行模式」选择器，对比 5 种模式切换。</div>
+            <div class="insp-kv-grid" id="state-kv-grid"></div>
+          </section>
+
+          <!-- 3. Free-Play Actions -->
+          <section class="insp-section">
+            <div class="insp-section-title">
+              <span>自由操作台</span>
+            </div>
+            <div class="insp-btn-grid">
+              <button type="button" class="insp-btn is-primary" data-act="preset-bio">切至生信模式</button>
+              <button type="button" class="insp-btn" data-act="preset-standard">切回标准模式</button>
+              <button type="button" class="insp-btn" data-act="preset-ptc">切至 PTC 模式</button>
+              <button type="button" class="insp-btn" data-act="override-draft-bio">草稿单卡覆盖生信</button>
+              <button type="button" class="insp-btn" data-act="fire-normal">自然语言 · 2 技能</button>
+              <button type="button" class="insp-btn" data-act="fire-long3">3 枚超长名压测</button>
+              <button type="button" class="insp-btn" data-act="fire-qt-fill">快捷任务填词</button>
+              <button type="button" class="insp-btn" data-act="fire-slash">显式 /name 直达</button>
+              <button type="button" class="insp-btn" data-act="fire-skip">寒暄 0ms 跳过</button>
+              <button type="button" class="insp-btn" data-act="fire-none">未命中 · 折叠</button>
+              <button type="button" class="insp-btn" data-act="fire-failopen">超时 Fail-Open</button>
+              <button type="button" class="insp-btn" data-act="new-session">+ 新空白会话</button>
+            </div>
+          </section>
+
+          <!-- 4. Motion, Layout & Accessibility -->
+          <section class="insp-section">
+            <div class="insp-section-title">
+              <span>动效曲线、窄卡换行与红线核验</span>
+            </div>
+            <div class="insp-select-row">
+              <label for="sel-motion">动效节奏曲线</label>
+              <select id="sel-motion" class="insp-select">
+                <option value="lab">实验室克制（160ms · 推荐）</option>
+                <option value="soft">柔和舒展（260ms）</option>
+                <option value="snappy">极速干脆（110ms）</option>
+              </select>
+            </div>
+            <div class="insp-select-row">
+              <label for="sel-wrap">408px 窄卡胶囊策略</label>
+              <select id="sel-wrap" class="insp-select">
+                <option value="wrap_ellipsis">自然换行 + 单枚截断</option>
+                <option value="single_row_overflow">单行收纳 +N 展开</option>
+              </select>
+            </div>
+            <div class="insp-select-row">
+              <span>模拟 prefers-reduced-motion</span>
+              <button type="button" class="ph-switch" id="btn-reduced-motion" role="switch" aria-checked="false" aria-label="模拟减少动态效果">
+                <span class="ph-switch-track"><span class="ph-switch-thumb"></span></span>
+              </button>
+            </div>
+            <button type="button" class="insp-btn is-full" id="btn-brand-scan">运行去品牌红线扫描（核验评估界面文本）</button>
+            <div id="brand-scan-output" hidden></div>
+          </section>
+
+          <!-- 5. Sanitized Audit Trail -->
+          <section class="insp-section">
+            <div class="insp-section-title">
+              <span>本地脱敏审计记录（零正文 / 零密钥）</span>
+              <span class="mono" id="audit-count" style="font-size: 11px; color: var(--ph-ink-faint);">0 条</span>
+            </div>
+            <div class="audit-list" id="audit-list">
+              <div class="audit-entry">暂无决策记录。发送后仅写入耗时、命中技能名与有界状态码（promptLogged: false）。</div>
+            </div>
+          </section>
+        </div>
+      </aside>
+    </div>
+
+    <!-- Floating Bottom Variant Switcher -->
+    <div class="variant-switcher" role="region" aria-label="布局变体切换条">
+      <button type="button" class="vs-arrow" id="vs-prev" aria-label="上一个方案">←</button>
+      <div class="vs-label">
+        <span class="vs-badge" id="vs-key">Variant A</span>
+        <span id="vs-name">增强执行模式浮层 + 快捷任务弹窗</span>
+        <span class="vs-hint">← / →</span>
+      </div>
+      <button type="button" class="vs-arrow" id="vs-next" aria-label="下一个方案">→</button>
+    </div>
+  </div>
+
+  <!-- =========================================================================
+       PORTABLE PURE STATE MACHINE MODULE (Zero DOM Dependencies)
+       Models unified dsh agentPreset (built-in + .phytorypack domain preset),
+       per-node canvas draft preset override, blank vs locked session semantics,
+       and ADR-0018/0019 three-state dynamic skill mounting.
+       ========================================================================= -->
+  <script id="domain-mode-skill-mounting-logic">
+    (function (root) {
+      'use strict';
+
+      // Built-in execution presets (mirroring workbench/src/lib/execution-channel.ts)
+      // + Domain Pack registered custom preset ("bioinformatics" / "生信模式")
+      const PRESET_CATALOG = Object.freeze([
+        Object.freeze({
+          id: 'standard',
+          name: '标准模式',
+          kind: 'builtin',
+          description: '处理代码、文件和资料，适合大多数任务。助手会按需使用检索、编辑和终端等工具。',
+          domainPack: null,
+        }),
+        Object.freeze({
+          id: 'ptc',
+          name: 'PTC 模式',
+          kind: 'builtin',
+          description: '包含标准模式全部能力，更适合批量调用工具并对结果筛选、整理、去重与汇总。',
+          domainPack: null,
+        }),
+        Object.freeze({
+          id: 'minimal',
+          name: '极简模式',
+          kind: 'builtin',
+          description: '仅保留基础终端与图片读取工具，并支持上下文压缩，适合轻量对比。',
+          domainPack: null,
+        }),
+        Object.freeze({
+          id: 'cordis',
+          name: '创造模式',
+          kind: 'builtin',
+          description: '用对话定制工作台：让助手编写插件、组合工具与提示词，创建自定义模式。',
+          domainPack: null,
+        }),
+        Object.freeze({
+          id: 'bioinformatics',
+          name: '生信模式',
+          kind: 'domain_pack',
+          packId: 'bioinformatics-mode',
+          basePreset: 'standard',
+          description: '基于标准模式隔离挂载生信领域包：按轮动态挂载 0–3 枚生信技能、76 条领域快捷任务与本地只读公开库工具。',
+          domainPack: Object.freeze({
+            packId: 'bioinformatics-mode',
+            displayName: '生信模式',
+            subdomainCount: 27,
+            skillCount: 584,
+            quickTaskCount: 76,
+            mcpServerCount: 1,
+            mcpToolCount: 10,
+            subdomains: Object.freeze([
+              '单细胞组学',
+              '转录组分析',
+              '表观遗传',
+              '基因组与变异',
+              '多组学整合',
+              '蛋白与结构',
+              '农业与食品',
+            ]),
+          }),
+        }),
+      ]);
+
+      const SKILL_CATALOG = Object.freeze({
+        'rna-seq-deseq2-normalization': Object.freeze({
+          id: 'rna-seq-deseq2-normalization',
+          subdomain: '转录组分析',
+          packId: 'bioinformatics-mode',
+          summary: '面向多因素实验设计的 RNA-seq 计数归一化、批次效应核查与差异表达检验规范。',
+          referencesCount: 3,
+        }),
+        'pathway-enrichment-gsea': Object.freeze({
+          id: 'pathway-enrichment-gsea',
+          subdomain: '转录组分析',
+          packId: 'bioinformatics-mode',
+          summary: '按排序基因列表执行 GO/KEGG/Reactome 通路富集与领先边缘基因归因，避免硬阈值截断偏差。',
+          referencesCount: 2,
+        }),
+        'single-cell-differential-expression-pathway-enrichment': Object.freeze({
+          id: 'single-cell-differential-expression-pathway-enrichment',
+          subdomain: '单细胞组学',
+          packId: 'bioinformatics-mode',
+          summary: '面向单细胞亚群的伪批量（pseudobulk）差异表达检验与细胞类型特异通路富集流程，防止细胞级假重复膨胀。',
+          referencesCount: 4,
+        }),
+        'spatial-transcriptomics-niche-deconvolution': Object.freeze({
+          id: 'spatial-transcriptomics-niche-deconvolution',
+          subdomain: '单细胞组学',
+          packId: 'bioinformatics-mode',
+          summary: '结合参考单细胞图谱对空间转录组微环境生态位进行细胞比例解卷积与空间邻域配体-受体分析。',
+          referencesCount: 3,
+        }),
+        'nf-core-epigenomesegmentation': Object.freeze({
+          id: 'nf-core-epigenomesegmentation',
+          subdomain: '表观遗传',
+          packId: 'bioinformatics-mode',
+          summary: '基于多组组蛋白修饰信号进行染色质状态分割与调控元件注释，输出可复现参数清单。',
+          referencesCount: 2,
+        }),
+        'nf-core-atacseq': Object.freeze({
+          id: 'nf-core-atacseq',
+          subdomain: '表观遗传',
+          packId: 'bioinformatics-mode',
+          summary: 'ATAC-seq 染色质开放性峰检测、TSS 富集质控与差异开放区域分析标准工作流。',
+          referencesCount: 2,
+        }),
+        'variant-effect-predictor-clinvar': Object.freeze({
+          id: 'variant-effect-predictor-clinvar',
+          subdomain: '基因组与变异',
+          packId: 'bioinformatics-mode',
+          summary: '结合变异功能后果注释与公开遗传变异库交叉核对候选位点致病性证据与人群频率。',
+          referencesCount: 3,
+        }),
+        'multi-omics-factor-analysis': Object.freeze({
+          id: 'multi-omics-factor-analysis',
+          subdomain: '多组学整合',
+          packId: 'bioinformatics-mode',
+          summary: '面向转录组、蛋白组与代谢组跨模态共变因子分解的潜变量建模与方差解释诊断。',
+          referencesCount: 3,
+        }),
+        'field-trial-mixed-models': Object.freeze({
+          id: 'field-trial-mixed-models',
+          subdomain: '农业与食品',
+          packId: 'bioinformatics-mode',
+          summary: '面向多点多年田间试验的线性混合模型（BLUP/BLUE）方差分解与基因型×环境互作评估。',
+          referencesCount: 2,
+        }),
+        'lit-review': Object.freeze({
+          id: 'lit-review',
+          subdomain: '通用科研底座',
+          packId: 'base',
+          summary: '禾络通用底座系统文献综述与撤稿核验流程（领域中立）。',
+          referencesCount: 1,
+        }),
+      });
+
+      const QUICK_TASKS = Object.freeze([
+        Object.freeze({
+          id: 'qt-scrna-de',
+          subdomain: '单细胞组学',
+          title: '单细胞亚群差异表达与通路归因',
+          inputMode: 'data',
+          displayPrompt: '基于工作区中的 @maize-root-scrna-counts.h5ad，比较干旱胁迫与对照组根尖表皮细胞的差异表达基因，按样本伪批量检验并输出富集通路与关键调控因子。',
+          entrySkill: 'single-cell-differential-expression-pathway-enrichment',
+          conditionalSkills: Object.freeze([
+            { id: 'pathway-enrichment-gsea', when: '需要按排序统计量做连续富集分析' },
+          ]),
+          deliverables: '差异基因汇总表 + 伪批量质控说明 + Top 通路归因列表',
+          stopConditions: '若生物学重复不足 3 组则停止推断并标注统计功效边界',
+        }),
+        Object.freeze({
+          id: 'qt-rnaseq-batch',
+          subdomain: '转录组分析',
+          title: 'RNA-seq 批次效应排查与差异表达',
+          inputMode: 'data',
+          displayPrompt: '检查当前 RNA-seq 计数矩阵是否存在测序批次混杂，给出归一化与差异表达检验方案，并核查核心差异基因的功能通路。',
+          entrySkill: 'rna-seq-deseq2-normalization',
+          conditionalSkills: Object.freeze([
+            { id: 'pathway-enrichment-gsea', when: '同时要求通路富集解释' },
+          ]),
+          deliverables: 'PCA/批次诊断建议 + 差异检验设计公式 + 通路摘要',
+          stopConditions: '发现完全混杂设计时先提示设计不可辨识再停机',
+        }),
+        Object.freeze({
+          id: 'qt-atac-peak',
+          subdomain: '表观遗传',
+          title: 'ATAC-seq 染色质开放峰与状态注释',
+          inputMode: 'data',
+          displayPrompt: '梳理 ATAC-seq 样本的峰质控指标（FRiP 与 TSS 富集），并结合染色质状态分割解释差异开放增强子区域。',
+          entrySkill: 'nf-core-atacseq',
+          conditionalSkills: Object.freeze([
+            { id: 'nf-core-epigenomesegmentation', when: '涉及多修饰染色质状态分割' },
+          ]),
+          deliverables: '质控阈值核对表 + 差异开放区候选列表',
+          stopConditions: '缺失对照峰或重复样本时标注置信降级',
+        }),
+        Object.freeze({
+          id: 'qt-variant-interp',
+          subdomain: '基因组与变异',
+          title: '候选变异位点功能注释与公开库核查',
+          inputMode: 'topic',
+          displayPrompt: '核查候选非同义变异位点的功能影响预测与公开遗传数据库注释，列出人群频率与文献佐证线索。',
+          entrySkill: 'variant-effect-predictor-clinvar',
+          conditionalSkills: Object.freeze([]),
+          deliverables: '位点注释核查表（外部查库标注 external / not_evidence）',
+          stopConditions: '仅输出公开数据库只读检索结果，不写入冻结证据账本',
+        }),
+        Object.freeze({
+          id: 'qt-multiomics-mofa',
+          subdomain: '多组学整合',
+          title: '转录组与代谢组跨模态因子整合',
+          inputMode: 'data',
+          displayPrompt: '对同一批样本的转录组与代谢组矩阵执行跨模态因子分解，识别共同驱动抗逆表型的关键潜在因子。',
+          entrySkill: 'multi-omics-factor-analysis',
+          conditionalSkills: Object.freeze([
+            { id: 'pathway-enrichment-gsea', when: '需要解释因子的通路载荷' },
+          ]),
+          deliverables: '各模态方差解释比例 + Top 载荷特征',
+          stopConditions: '样本交集不足 10 例时提示过拟合风险',
+        }),
+        Object.freeze({
+          id: 'qt-agri-blup',
+          subdomain: '农业与食品',
+          title: '多环境田间试验混合模型方差分解',
+          inputMode: 'data',
+          displayPrompt: '针对 3 个试点 × 2 个年份的玉米抗旱产量试验数据，构建线性混合模型估计基因型 BLUP 值并检验 G×E 互作显著性。',
+          entrySkill: 'field-trial-mixed-models',
+          conditionalSkills: Object.freeze([]),
+          deliverables: '混合模型公式 + 广义遗传力估算 + 互作诊断',
+          stopConditions: '区组或重复编码缺失时暂停拟合并要求核对试验设计',
+        }),
+      ]);
+
+      const VARIANTS = Object.freeze([
+        Object.freeze({ key: 'A', name: '增强执行模式浮层 + 快捷任务弹窗' }),
+        Object.freeze({ key: 'B', name: '原生下拉器 + 选中领域模式自动展开薄带' }),
+        Object.freeze({ key: 'C', name: '统一模式选择器 + 可收折任务侧抽屉' }),
+      ]);
+
+      const GREETING_RE = /^(好的|好|收到|继续|谢谢|行|明白|嗯|ok|okay|hi|hello|thanks)[!！。.~～\s]*$/i;
+      const EXPLICIT_SLASH_RE = /^\/([a-z0-9]+(?:-[a-z0-9]+)*)(?:\s+([\s\S]*))?$/;
+
+      function getPreset(presetId) {
+        return PRESET_CATALOG.find((p) => p.id === presetId) || PRESET_CATALOG[0];
+      }
+
+      function getQuickTaskById(id) {
+        return QUICK_TASKS.find((t) => t.id === id) || null;
+      }
+
+      function getEffectiveCanvasDraftPreset(state) {
+        return getPreset(state.draftPresetOverride || state.defaultPreset);
+      }
+
+      function getEffectiveSessionPreset(state) {
+        return getPreset(state.sessionLockedPreset || state.defaultPreset);
+      }
+
+      function getActiveDomainPack(state) {
+        const preset = state.viewMode === 'session'
+          ? getEffectiveSessionPreset(state)
+          : getEffectiveCanvasDraftPreset(state);
+        return preset.domainPack || null;
+      }
+
+      function createInitialState(initialVariant) {
+        const validVariant = VARIANTS.some((v) => v.key === initialVariant) ? initialVariant : 'A';
+        return {
+          variant: validVariant,
+          viewMode: 'canvas', // 'canvas' | 'session' | 'split'
+          motionPreset: 'lab',
+          capsuleWrapMode: 'wrap_ellipsis',
+          reducedMotionSim: false,
+          // Real unified execution-mode preset state:
+          defaultPreset: 'standard', // CanvasToolbar & new session default
+          draftPresetOverride: null, // Optional per-node CanvasDraftNodeCard override
+          sessionLockedPreset: null, // null = blank session (free to switch); string = locked after 1st turn
+          sessionHasTurns: false,
+          mcpLifecycle: 'stopped', // 'stopped' | 'scope_ready' | 'active'
+          drawerOpen: true,
+          openPopover: null, // null | 'toolbar-mode' | 'draft-mode' | 'session-mode' | 'toolbar-qt' | 'draft-qt' | 'session-qt'
+          ribbonSubdomainOpen: null,
+          quickTaskSearch: '',
+          composerText: '',
+          pendingQuickTaskId: null,
+          turnCounter: 1,
+          turn: {
+            id: 'turn-0',
+            presetId: 'standard',
+            question: '对比干旱胁迫下玉米根尖转录组与对照组的差异表达方案，应先做哪些质量控制？',
+            phase: 'idle',
+            routeKind: 'none',
+            mountedSkills: [],
+            expandedSkillId: null,
+            overflowExpanded: false,
+            answerParagraphs: [
+              '当前处于内置「标准模式」（零领域包工具、零学科提示词占用）。建议先核查原始计数矩阵的文库大小分布与样本间 PCA 聚类 [1]。',
+              '在画布工具栏、草稿卡或会话输入栏的「执行模式」选择器中切至「生信模式」后，即可在同一套模式体系下启用 584 项动态技能与 76 条领域快捷任务。',
+            ],
+            citations: [{ id: '1', label: 'maize-root-scrna-counts.h5ad · 元数据摘要' }],
+            receipts: [],
+            deliverablesNote: null,
+            decisionDurationMs: null,
+            reasonCode: null,
+            explicitMode: false,
+          },
+          auditLog: [],
+          lastChange: '初始选中内置「标准模式」（与 PTC / 极简 / 创造 / 生信模式共用同一执行模式选择器）。',
+        };
+      }
+
+      function parseExplicitSlash(text) {
+        const match = EXPLICIT_SLASH_RE.exec((text || '').trim());
+        if (!match) return null;
+        return { skillId: match[1], rest: (match[2] || '').trim() };
+      }
+
+      function classifySubmission(state, rawText, options) {
+        const opts = options || {};
+        const text = (rawText || '').trim();
+        const activePreset = state.viewMode === 'session'
+          ? getEffectiveSessionPreset(state)
+          : getEffectiveCanvasDraftPreset(state);
+        const isBioPreset = Boolean(activePreset.domainPack);
+        const explicit = parseExplicitSlash(text);
+
+        if (explicit) {
+          const knownSkill = SKILL_CATALOG[explicit.skillId] || {
+            id: explicit.skillId,
+            subdomain: isBioPreset ? '生信模式' : '通用底座',
+            packId: isBioPreset ? 'bioinformatics-mode' : 'base',
+            summary: '按用户显式 / 指令直接挂载该技能正文与附属资源，跳过自动技能匹配。',
+            referencesCount: 1,
+          };
+          return {
+            presetId: activePreset.id,
+            nextPhase: 'mounted',
+            routeKind: 'explicit_slash',
+            mountedSkills: [knownSkill],
+            explicitMode: true,
+            delayMs: 0,
+            reasonCode: 'explicit_slash_direct',
+            receipts: [],
+            deliverablesNote: null,
+            answerParagraphs: [
+              `已按显式指令 /${knownSkill.id} 直接挂载方法规范并跳过自动匹配。对 ATAC-seq 样本做峰检测前，建议先核验 FRiP ≥ 0.2 与 TSS 富集分值 [1]。`,
+              '本轮技能正文仅作执行期参考注入，不改写原始提问与输出引用真源。',
+            ],
+          };
+        }
+
+        if (!isBioPreset) {
+          return {
+            presetId: activePreset.id,
+            nextPhase: 'idle',
+            routeKind: 'none',
+            mountedSkills: [],
+            explicitMode: false,
+            delayMs: 0,
+            reasonCode: `builtin_preset_${activePreset.id}`,
+            receipts: [],
+            deliverablesNote: null,
+            answerParagraphs: [
+              `当前运行在内置「${activePreset.name}」隔离作用域下，未挂载生信领域技能与公开库工具，按通用研究助手直接回复 [1]。`,
+            ],
+          };
+        }
+
+        if (opts.forceOutcome === 'skipped' || GREETING_RE.test(text)) {
+          return {
+            presetId: activePreset.id,
+            nextPhase: 'skipped',
+            routeKind: 'local_skip',
+            mountedSkills: [],
+            explicitMode: false,
+            delayMs: 0,
+            reasonCode: 'local_greeting_skip',
+            receipts: [],
+            deliverablesNote: null,
+            answerParagraphs: ['好的，已沿用当前生信模式上下文继续推进下一步分析 [1]。'],
+          };
+        }
+
+        const boundQt = opts.quickTaskId
+          ? getQuickTaskById(opts.quickTaskId)
+          : (state.pendingQuickTaskId ? getQuickTaskById(state.pendingQuickTaskId) : null);
+
+        if (boundQt && !opts.forceOutcome) {
+          const skills = [SKILL_CATALOG[boundQt.entrySkill]];
+          if (boundQt.conditionalSkills.length > 0) {
+            const c = SKILL_CATALOG[boundQt.conditionalSkills[0].id];
+            if (c) skills.push(c);
+          }
+          return {
+            presetId: activePreset.id,
+            nextPhase: 'deciding',
+            resolvedPhase: 'mounted',
+            routeKind: 'quick_task_narrow',
+            mountedSkills: skills.slice(0, 3),
+            explicitMode: false,
+            delayMs: 420,
+            reasonCode: 'quick_task_narrow_matched',
+            receipts: [
+              { tool: 'bio_gene_lookup', detail: 'Ensembl Plants · Zm00001eb004120（只读）', status: 'OK' },
+              { tool: 'bio_pathway_query', detail: 'KEGG / QuickGO · drought-response（只读）', status: 'OK' },
+            ],
+            deliverablesNote: `预期交付：${boundQt.deliverables}｜止损条件：${boundQt.stopConditions}`,
+            answerParagraphs: [
+              '已完成伪批量聚合与差异表达建模：干旱处理组在根尖表皮亚群检出 312 个显著上调基因（FDR < 0.05），ABA 响应与渗透调节通路显著富集 [1]。',
+              '公开基因与通路只读检索均在生信模式隔离作用域内静默放行，结果标注为 external / not_evidence 并记入实读回执。',
+            ],
+          };
+        }
+
+        if (opts.forceOutcome === 'fail_open') {
+          return {
+            presetId: activePreset.id,
+            nextPhase: 'deciding',
+            resolvedPhase: 'fail_open',
+            routeKind: 'two_stage',
+            mountedSkills: [],
+            explicitMode: false,
+            delayMs: 900,
+            reasonCode: 'decision_timeout_fail_open',
+            receipts: [],
+            deliverablesNote: null,
+            answerParagraphs: [
+              '（技能匹配超时已静默降级，主对话未受阻断）建议先检查计数分布、样本相关性热图与设计矩阵共线性，再执行差异表达检验 [1]。',
+            ],
+          };
+        }
+
+        if (opts.forceOutcome === 'none' || /润色|翻译|英文摘要|改写标题/.test(text)) {
+          return {
+            presetId: activePreset.id,
+            nextPhase: 'deciding',
+            resolvedPhase: 'none',
+            routeKind: 'two_stage',
+            mountedSkills: [],
+            explicitMode: false,
+            delayMs: 560,
+            reasonCode: 'no_domain_skill_needed',
+            receipts: [],
+            deliverablesNote: null,
+            answerParagraphs: [
+              '已将段落润色为更紧凑的英文学术摘要风格，保留原实验指标与统计口径 [1]。',
+            ],
+          };
+        }
+
+        if (opts.forceOutcome === 'long3') {
+          return {
+            presetId: activePreset.id,
+            nextPhase: 'deciding',
+            resolvedPhase: 'mounted',
+            routeKind: 'two_stage',
+            mountedSkills: [
+              SKILL_CATALOG['single-cell-differential-expression-pathway-enrichment'],
+              SKILL_CATALOG['spatial-transcriptomics-niche-deconvolution'],
+              SKILL_CATALOG['nf-core-epigenomesegmentation'],
+            ],
+            explicitMode: false,
+            delayMs: 680,
+            reasonCode: 'two_stage_matched_3',
+            receipts: [
+              { tool: 'bio_expression_atlas', detail: 'EBI Expression Atlas · root-epidermis（只读）', status: 'OK' },
+            ],
+            deliverablesNote: null,
+            answerParagraphs: [
+              '已联合单细胞伪批量差异分析、空间微环境解卷积与染色质状态分割三项规范，输出跨尺度调控候选基因优先级列表 [1]。',
+              '核验点：顶部 3 枚超长技能名胶囊在 408px 窄卡与会话栏均无溢出，且不污染正文与 [1] 输出引用真源。',
+            ],
+          };
+        }
+
+        return {
+          presetId: activePreset.id,
+          nextPhase: 'deciding',
+          resolvedPhase: 'mounted',
+          routeKind: 'two_stage',
+          mountedSkills: [
+            SKILL_CATALOG['rna-seq-deseq2-normalization'],
+            SKILL_CATALOG['pathway-enrichment-gsea'],
+          ],
+          explicitMode: false,
+          delayMs: 680,
+          reasonCode: 'two_stage_matched_2',
+          receipts: [
+            { tool: 'bio_gene_lookup', detail: 'Ensembl Plants · Zm-DREB2A（只读）', status: 'OK' },
+          ],
+          deliverablesNote: null,
+          answerParagraphs: [
+            '已按样本测序深度执行中位数比值归一化，并采用排序基因集富集评估渗透胁迫相关通路，避免固定阈值截断丢失协同调控信号 [1]。',
+          ],
+        };
+      }
+
+      function computeMcpLifecycle(state) {
+        const activePack = getActiveDomainPack(state);
+        if (!activePack) return 'stopped';
+        return state.mcpLifecycle === 'active' ? 'active' : 'scope_ready';
+      }
+
+      function appendAudit(state, entry) {
+        return [entry].concat(state.auditLog).slice(0, 12);
+      }
+
+      function reduce(state, action) {
+        switch (action.type) {
+          case 'SET_VARIANT': {
+            if (!VARIANTS.some((v) => v.key === action.variant)) return state;
+            return Object.assign({}, state, {
+              variant: action.variant,
+              openPopover: null,
+              ribbonSubdomainOpen: null,
+              lastChange: `切换至布局方案 Variant ${action.variant}（${VARIANTS.find((v) => v.key === action.variant).name}）。`,
+            });
+          }
+
+          case 'CYCLE_VARIANT': {
+            const idx = VARIANTS.findIndex((v) => v.key === state.variant);
+            const nextIdx = (idx + action.delta + VARIANTS.length) % VARIANTS.length;
+            return reduce(state, { type: 'SET_VARIANT', variant: VARIANTS[nextIdx].key });
+          }
+
+          case 'SET_VIEW_MODE': {
+            const next = Object.assign({}, state, {
+              viewMode: action.viewMode,
+              openPopover: null,
+              ribbonSubdomainOpen: null,
+            });
+            next.mcpLifecycle = computeMcpLifecycle(next);
+            next.lastChange = `切换工作台视图：${action.viewMode === 'canvas' ? '画布模式' : action.viewMode === 'session' ? '会话模式' : '双模式并排对照'}。`;
+            return next;
+          }
+
+          case 'SET_DEFAULT_PRESET': {
+            const p = getPreset(action.presetId);
+            const next = Object.assign({}, state, {
+              defaultPreset: p.id,
+              draftPresetOverride: null,
+              openPopover: null,
+              ribbonSubdomainOpen: null,
+              pendingQuickTaskId: p.domainPack ? state.pendingQuickTaskId : null,
+              drawerOpen: p.domainPack ? true : false,
+            });
+            next.mcpLifecycle = computeMcpLifecycle(next);
+            next.lastChange = p.domainPack
+              ? `执行模式已切至「${p.name}」：隔离作用域激活 27 子域 / 584 项动态技能、76 条快捷任务与 10 项只读公开库工具。`
+              : `执行模式已切回内置「${p.name}」：生信领域包作用域立即隔离退出（零生信工具、零快捷任务残留）。`;
+            return next;
+          }
+
+          case 'SET_DRAFT_PRESET_OVERRIDE': {
+            const p = getPreset(action.presetId);
+            const override = p.id === state.defaultPreset ? null : p.id;
+            const next = Object.assign({}, state, {
+              draftPresetOverride: override,
+              openPopover: null,
+              ribbonSubdomainOpen: null,
+              pendingQuickTaskId: p.domainPack ? state.pendingQuickTaskId : null,
+              drawerOpen: p.domainPack ? true : state.drawerOpen,
+            });
+            next.mcpLifecycle = computeMcpLifecycle(next);
+            next.lastChange = override
+              ? `草稿卡已单独覆盖执行模式为「${p.name}」（画布全局仍保持「${getPreset(state.defaultPreset).name}」）。`
+              : `草稿卡已恢复跟随画布默认执行模式「${getPreset(state.defaultPreset).name}」。`;
+            return next;
+          }
+
+          case 'START_NEW_SESSION': {
+            const nextPreset = action.presetId ? getPreset(action.presetId).id : state.defaultPreset;
+            const next = Object.assign({}, state, {
+              defaultPreset: nextPreset,
+              sessionLockedPreset: null,
+              sessionHasTurns: false,
+              openPopover: null,
+              ribbonSubdomainOpen: null,
+              pendingQuickTaskId: null,
+              composerText: '',
+            });
+            next.mcpLifecycle = computeMcpLifecycle(next);
+            next.lastChange = `已新建空白会话：执行模式解锁，可自由在 5 种模式间切换（当前为「${getPreset(nextPreset).name}」）。`;
+            return next;
+          }
+
+          case 'SET_COMPOSER_TEXT': {
+            const text = action.text;
+            const keepQt = state.pendingQuickTaskId && text.trim().length > 0 && !EXPLICIT_SLASH_RE.test(text.trim());
+            return Object.assign({}, state, {
+              composerText: text,
+              pendingQuickTaskId: keepQt ? state.pendingQuickTaskId : null,
+            });
+          }
+
+          case 'PICK_QUICK_TASK': {
+            const qt = getQuickTaskById(action.taskId);
+            if (!qt) return state;
+            return Object.assign({}, state, {
+              composerText: qt.displayPrompt,
+              pendingQuickTaskId: qt.id,
+              openPopover: null,
+              ribbonSubdomainOpen: null,
+              lastChange: `已填入快捷任务「${qt.title}」模板文本至输入框（发送前不预显主技能标签；发送后跳过 Stage-1 走窄池精判）。`,
+            });
+          }
+
+          case 'SUBMIT_TURN': {
+            const text = (action.text !== undefined ? action.text : state.composerText).trim();
+            if (!text) return state;
+            const plan = classifySubmission(state, text, action.options);
+            const nextId = `turn-${state.turnCounter}`;
+            const nowLabel = action.timestamp || '刚刚';
+            const lockSession = state.viewMode === 'session' || state.viewMode === 'split';
+            const nextSessionLocked = lockSession ? (state.sessionLockedPreset || plan.presetId) : state.sessionLockedPreset;
+            const nextSessionHasTurns = lockSession ? true : state.sessionHasTurns;
+
+            if (plan.nextPhase !== 'deciding') {
+              const nextAudit = plan.routeKind !== 'none'
+                ? appendAudit(state, {
+                    ts: nowLabel,
+                    presetId: plan.presetId,
+                    routeKind: plan.routeKind,
+                    outcome: plan.nextPhase,
+                    durationMs: 0,
+                    skillIds: plan.mountedSkills.map((s) => s.id),
+                    reasonCode: plan.reasonCode,
+                    promptLogged: false,
+                  })
+                : state.auditLog;
+              return Object.assign({}, state, {
+                turnCounter: state.turnCounter + 1,
+                composerText: '',
+                pendingQuickTaskId: null,
+                openPopover: null,
+                ribbonSubdomainOpen: null,
+                sessionLockedPreset: nextSessionLocked,
+                sessionHasTurns: nextSessionHasTurns,
+                turn: {
+                  id: nextId,
+                  presetId: plan.presetId,
+                  question: text,
+                  phase: plan.nextPhase,
+                  routeKind: plan.routeKind,
+                  mountedSkills: plan.mountedSkills,
+                  expandedSkillId: null,
+                  overflowExpanded: false,
+                  answerParagraphs: plan.answerParagraphs,
+                  citations: state.turn.citations,
+                  receipts: plan.receipts,
+                  deliverablesNote: plan.deliverablesNote,
+                  decisionDurationMs: 0,
+                  reasonCode: plan.reasonCode,
+                  explicitMode: plan.explicitMode,
+                },
+                auditLog: nextAudit,
+                lastChange: plan.nextPhase === 'mounted'
+                  ? `显式指令直达：跳过决策动画，直接挂载 /${plan.mountedSkills[0].id}（0 ms）。`
+                  : plan.nextPhase === 'skipped'
+                    ? '本地 0 ms 跳过寒暄/短确认词：未触发技能决策条闪现。'
+                    : `在内置「${getPreset(plan.presetId).name}」下直接发送：零领域技能路由开销。`,
+              });
+            }
+
+            return Object.assign({}, state, {
+              turnCounter: state.turnCounter + 1,
+              composerText: '',
+              pendingQuickTaskId: null,
+              openPopover: null,
+              ribbonSubdomainOpen: null,
+              sessionLockedPreset: nextSessionLocked,
+              sessionHasTurns: nextSessionHasTurns,
+              mcpLifecycle: plan.receipts.length > 0 ? 'active' : computeMcpLifecycle(state),
+              turn: {
+                id: nextId,
+                presetId: plan.presetId,
+                question: text,
+                phase: 'deciding',
+                routeKind: plan.routeKind,
+                mountedSkills: [],
+                expandedSkillId: null,
+                overflowExpanded: false,
+                answerParagraphs: ['正在结合工作区上下文整理分析结论…'],
+                citations: state.turn.citations,
+                receipts: [],
+                deliverablesNote: null,
+                decisionDurationMs: null,
+                reasonCode: null,
+                explicitMode: false,
+                _pendingPlan: plan,
+              },
+              lastChange: plan.routeKind === 'quick_task_narrow'
+                ? '进入决策中（deciding · 快捷任务窄池精判）：跳过全量 Stage-1，正在极速判定条件候选技能…'
+                : '进入决策中（deciding · 生信模式动态筛选）：顶部展示紧凑微光条，不阻塞界面操作…',
+            });
+          }
+
+          case 'RESOLVE_DECIDING': {
+            if (state.turn.phase !== 'deciding' || state.turn.id !== action.turnId) return state;
+            const plan = state.turn._pendingPlan;
+            if (!plan) return state;
+            const resolvedPhase = plan.resolvedPhase;
+            return Object.assign({}, state, {
+              turn: {
+                id: state.turn.id,
+                presetId: state.turn.presetId,
+                question: state.turn.question,
+                phase: resolvedPhase,
+                routeKind: plan.routeKind,
+                mountedSkills: plan.mountedSkills,
+                expandedSkillId: null,
+                overflowExpanded: false,
+                answerParagraphs: plan.answerParagraphs,
+                citations: state.turn.citations,
+                receipts: plan.receipts,
+                deliverablesNote: plan.deliverablesNote,
+                decisionDurationMs: plan.delayMs,
+                reasonCode: plan.reasonCode,
+                explicitMode: false,
+              },
+              auditLog: appendAudit(state, {
+                ts: action.timestamp || '刚刚',
+                presetId: plan.presetId,
+                routeKind: plan.routeKind,
+                outcome: resolvedPhase,
+                durationMs: plan.delayMs,
+                skillIds: plan.mountedSkills.map((s) => s.id),
+                reasonCode: plan.reasonCode,
+                promptLogged: false,
+              }),
+              lastChange: resolvedPhase === 'mounted'
+                ? `决策完成（${plan.delayMs}ms）→ 已挂载 ${plan.mountedSkills.length} 枚技能胶囊；正文与输出引用真源未改动。`
+                : resolvedPhase === 'fail_open'
+                  ? `决策超时（${plan.delayMs}ms）→ 触发 fail-open 柔顺折叠消失（0px 残留），主回复照常输出。`
+                  : `决策完成（${plan.delayMs}ms）→ 判定无需领域技能（none），动效条柔顺折叠收起零占位。`,
+            });
+          }
+
+          case 'TOGGLE_SKILL_DETAIL': {
+            const nextExpanded = state.turn.expandedSkillId === action.skillId ? null : action.skillId;
+            return Object.assign({}, state, {
+              turn: Object.assign({}, state.turn, { expandedSkillId: nextExpanded }),
+              lastChange: nextExpanded ? `展开查看技能「${nextExpanded}」摘要与挂载溯源。` : '收起技能摘要卡。',
+            });
+          }
+
+          case 'TOGGLE_OVERFLOW_CAPSULES': {
+            return Object.assign({}, state, {
+              turn: Object.assign({}, state.turn, { overflowExpanded: !state.turn.overflowExpanded }),
+            });
+          }
+
+          case 'SET_MOTION_PRESET': {
+            return Object.assign({}, state, {
+              motionPreset: action.preset,
+              lastChange: `切换动效曲线预设：${action.preset === 'lab' ? '实验室克制 160ms' : action.preset === 'soft' ? '柔和舒展 260ms' : '极速干脆 110ms'}。`,
+            });
+          }
+
+          case 'SET_WRAP_MODE': {
+            return Object.assign({}, state, {
+              capsuleWrapMode: action.mode,
+              turn: Object.assign({}, state.turn, { overflowExpanded: false }),
+              lastChange: `切换 408px 窄卡胶囊策略：${action.mode === 'wrap_ellipsis' ? '自然换行 + 单枚截断' : '单行收纳 +N 展开'}。`,
+            });
+          }
+
+          case 'TOGGLE_REDUCED_MOTION': {
+            const next = typeof action.enabled === 'boolean' ? action.enabled : !state.reducedMotionSim;
+            return Object.assign({}, state, {
+              reducedMotionSim: next,
+              lastChange: next ? '已开启模拟 prefers-reduced-motion：停用微光与位移动画，改用静态态与即时折叠。' : '已恢复标准动态效果。',
+            });
+          }
+
+          case 'SET_POPOVER': {
+            return Object.assign({}, state, {
+              openPopover: state.openPopover === action.name ? null : action.name,
+              ribbonSubdomainOpen: null,
+            });
+          }
+
+          case 'SET_RIBBON_SUB': {
+            return Object.assign({}, state, {
+              openPopover: null,
+              ribbonSubdomainOpen: state.ribbonSubdomainOpen === action.subdomain ? null : action.subdomain,
+            });
+          }
+
+          case 'TOGGLE_DRAWER': {
+            return Object.assign({}, state, {
+              drawerOpen: typeof action.open === 'boolean' ? action.open : !state.drawerOpen,
+            });
+          }
+
+          case 'SET_QT_SEARCH': {
+            return Object.assign({}, state, { quickTaskSearch: action.query || '' });
+          }
+
+          default:
+            return state;
+        }
+      }
+
+      root.DomainModeSkillMountingLogic = Object.freeze({
+        PRESET_CATALOG,
+        SKILL_CATALOG,
+        QUICK_TASKS,
+        VARIANTS,
+        getPreset,
+        getQuickTaskById,
+        getEffectiveCanvasDraftPreset,
+        getEffectiveSessionPreset,
+        getActiveDomainPack,
+        createInitialState,
+        classifySubmission,
+        reduce,
+      });
+    })(typeof globalThis !== 'undefined' ? globalThis : window);
+  </script>
+
+  <!-- =========================================================================
+       THIN PROTOTYPE UI SHELL
+       ========================================================================= -->
+  <script>
+    (function () {
+      'use strict';
+
+      const Logic = window.DomainModeSkillMountingLogic;
+
+      let _supportsDisplayTransition;
+      function canTransitionDisplay() {
+        if (_supportsDisplayTransition !== undefined) return _supportsDisplayTransition;
+        if (!window.CSS || !window.CSS.supports || !window.CSS.supports('transition-behavior', 'allow-discrete') || !document.body) {
+          _supportsDisplayTransition = false;
+          return false;
+        }
+        const probe = document.createElement('div');
+        probe.style.cssText = 'transition: display 1s allow-discrete !important; display: block;';
+        document.body.appendChild(probe);
+        getComputedStyle(probe).display;
+        probe.style.display = 'none';
+        _supportsDisplayTransition = getComputedStyle(probe).display === 'block';
+        probe.remove();
+        return _supportsDisplayTransition;
+      }
+
+      function readInitialVariantFromUrl() {
+        try {
+          const p = new URLSearchParams(window.location.search).get('variant');
+          if (p) return p.toUpperCase();
+        } catch (_) {}
+        return 'A';
+      }
+
+      function syncVariantToUrl(variantKey) {
+        try {
+          const url = new URL(window.location.href);
+          url.searchParams.set('variant', variantKey);
+          window.history.replaceState(null, '', url.toString());
+        } catch (_) {}
+      }
+
+      function escapeHtml(str) {
+        return String(str || '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      function formatParagraphWithCitations(text) {
+        return escapeHtml(text).replace(/\[(\d+)\]/g, '<span class="cite-chip" title="输出引用真源（不受技能挂载改写）">[$1]</span>');
+      }
+
+      function timeStampNow() {
+        return new Date().toTimeString().slice(0, 8);
+      }
+
+      let state = Logic.createInitialState(readInitialVariantFromUrl());
+      let pendingTimer = null;
+      let activeWalkthroughIdx = 0;
+      let walkthroughStepDone = {};
+
+      const WALKTHROUGHS = [
+        {
+          id: 'w1',
+          short: '1. 统一模式切换',
+          desc: '在现有「执行模式」选择器中，从内置「标准模式」切至「生信模式」（与 PTC / 极简 / 创造模式同级），触发双阶段动态挂载，再切回「PTC 模式」核验生信工具与快捷任务零残留退出。',
+          reset: () => {
+            state = Logic.createInitialState(state.variant);
+            state = Logic.reduce(state, { type: 'SET_VIEW_MODE', viewMode: 'canvas' });
+          },
+          steps: [
+            { label: '在画布工具栏执行模式中选中「生信模式」', run: () => dispatch({ type: 'SET_DEFAULT_PRESET', presetId: 'bioinformatics' }) },
+            { label: '发送生信提问（deciding → 挂载 2 枚技能）', run: () => submitWithTimer('请对比干旱处理组玉米根尖 RNA-seq 计数矩阵的归一化方法，并执行通路富集分析。') },
+            { label: '展开第一枚胶囊核验摘要与引用隔离', run: () => {
+              const first = state.turn.mountedSkills[0];
+              if (first) dispatch({ type: 'TOGGLE_SKILL_DETAIL', skillId: first.id });
+            }},
+            { label: '切回内置「PTC 模式」（生信快捷任务与作用域自动退出）', run: () => dispatch({ type: 'SET_DEFAULT_PRESET', presetId: 'ptc' }) },
+          ],
+        },
+        {
+          id: 'w2',
+          short: '2. 单卡覆盖/锁定',
+          desc: '验证原生执行模式的两项真实能力：① 画布全局保持「标准模式」，仅对单张草稿卡覆盖为「生信模式」并点选快捷任务（无预显填词）；② 会话模式发送首轮后锁定模式护 KV Cache，点「+ 新会话」解锁切换。',
+          reset: () => {
+            state = Logic.createInitialState(state.variant);
+            state = Logic.reduce(state, { type: 'SET_VIEW_MODE', viewMode: 'canvas' });
+          },
+          steps: [
+            { label: '画布全局保持「标准模式」，草稿单卡覆盖为「生信模式」', run: () => dispatch({ type: 'SET_DRAFT_PRESET_OVERRIDE', presetId: 'bioinformatics' }) },
+            { label: '点选快捷任务「单细胞亚群差异表达」（仅填文本无预显芯片）', run: () => dispatch({ type: 'PICK_QUICK_TASK', taskId: 'qt-scrna-de' }) },
+            { label: '发送快捷任务（跳过 Stage-1 走窄池精判 + 只读实读回执）', run: () => submitWithTimer(state.composerText || Logic.QUICK_TASKS[0].displayPrompt) },
+            { label: '切到会话模式新建空白会话 → 发首轮核验模式锁定', run: () => {
+              dispatch({ type: 'SET_VIEW_MODE', viewMode: 'session' });
+              dispatch({ type: 'START_NEW_SESSION', presetId: 'bioinformatics' });
+              submitWithTimer('检查当前玉米抗旱单细胞数据的批次与差异表达。');
+            }},
+          ],
+        },
+        {
+          id: 'w3',
+          short: '3. 408px 压测',
+          desc: '并排对比 408px 画布思维节点窄卡与会话对话栏同时挂载 3 枚超长技能名时的换行、截断与单行 +N 收纳表现。',
+          reset: () => {
+            state = Logic.createInitialState(state.variant);
+            state = Logic.reduce(state, { type: 'SET_DEFAULT_PRESET', presetId: 'bioinformatics' });
+            state = Logic.reduce(state, { type: 'SET_VIEW_MODE', viewMode: 'split' });
+          },
+          steps: [
+            { label: '触发 3 枚超长技能名挂载（双模式并排观察）', run: () => submitWithTimer('整合玉米根尖单细胞、空间转录组与多修饰染色质分割数据。', { forceOutcome: 'long3' }) },
+            { label: '切为「单行收纳 +N 展开」对比密度', run: () => dispatch({ type: 'SET_WRAP_MODE', mode: 'single_row_overflow' }) },
+            { label: '切回「自然换行 + 单枚截断」对比可读性', run: () => dispatch({ type: 'SET_WRAP_MODE', mode: 'wrap_ellipsis' }) },
+          ],
+        },
+        {
+          id: 'w4',
+          short: '4. 直达与容错',
+          desc: '连续验证 4 条边界路径：显式 /name 直接跳过决策动画、寒暄 0ms 跳过、未命中 none 折叠零占位、超时 fail-open 容错折叠与脱敏审计。',
+          reset: () => {
+            state = Logic.createInitialState(state.variant);
+            state = Logic.reduce(state, { type: 'SET_DEFAULT_PRESET', presetId: 'bioinformatics' });
+            state = Logic.reduce(state, { type: 'SET_VIEW_MODE', viewMode: 'canvas' });
+          },
+          steps: [
+            { label: '输入显式 /nf-core-atacseq（0ms 跳过微光直出胶囊）', run: () => submitWithTimer('/nf-core-atacseq 检查当前 ATAC-seq 峰质控') },
+            { label: '发送「好的，继续」（本地 0ms 跳过，零闪现）', run: () => submitWithTimer('好的，继续', { forceOutcome: 'skipped' }) },
+            { label: '发送「把这段英文摘要润色一下」（deciding → none 折叠）', run: () => submitWithTimer('把这段英文摘要润色一下', { forceOutcome: 'none' }) },
+            { label: '模拟决策超时（deciding → fail_open 折叠零占位）', run: () => submitWithTimer('分析代谢组 LC-MS 峰对齐异常原因', { forceOutcome: 'fail_open' }) },
+          ],
+        },
+        {
+          id: 'w5',
+          short: '5. 无障碍/红线',
+          desc: '开启模拟 prefers-reduced-motion 核验动效静默退化，并扫描整个被评估工作台 DOM 文本确认零底层框架/协议品牌词泄露。',
+          reset: () => {
+            state = Logic.createInitialState(state.variant);
+            state = Logic.reduce(state, { type: 'SET_DEFAULT_PRESET', presetId: 'bioinformatics' });
+            state = Logic.reduce(state, { type: 'SET_VIEW_MODE', viewMode: 'split' });
+          },
+          steps: [
+            { label: '开启模拟 prefers-reduced-motion', run: () => dispatch({ type: 'TOGGLE_REDUCED_MOTION', enabled: true }) },
+            { label: '触发 deciding → mounted（核验无微光/无位移）', run: () => submitWithTimer('对比多组学因子分解的方差解释比例。') },
+            { label: '触发 deciding → fail_open（核验即时折叠零残留）', run: () => submitWithTimer('排查蛋白结构对接打分偏差。', { forceOutcome: 'fail_open' }) },
+            { label: '运行去品牌红线 DOM 扫描', run: () => runBrandLeakScan() },
+          ],
+        },
+      ];
+
+      function clearPendingTimer() {
+        if (pendingTimer) {
+          clearTimeout(pendingTimer);
+          pendingTimer = null;
+        }
+      }
+
+      function dispatch(action) {
+        const prevPhase = state.turn.phase;
+        const prevExpandedSkillId = state.turn.expandedSkillId;
+        state = Logic.reduce(state, action);
+        if (action.type === 'SET_VARIANT' || action.type === 'CYCLE_VARIANT') {
+          syncVariantToUrl(state.variant);
+        }
+        render(prevPhase, prevExpandedSkillId);
+      }
+
+      function submitWithTimer(text, options) {
+        clearPendingTimer();
+        dispatch({ type: 'SUBMIT_TURN', text, options, timestamp: timeStampNow() });
+        if (state.turn.phase === 'deciding' && state.turn._pendingPlan) {
+          const turnId = state.turn.id;
+          const delay = state.turn._pendingPlan.delayMs;
+          pendingTimer = setTimeout(() => {
+            pendingTimer = null;
+            dispatch({ type: 'RESOLVE_DECIDING', turnId, timestamp: timeStampNow() });
+          }, delay);
+        }
+      }
+
+      function collapseStripElements() {
+        const els = document.querySelectorAll('[data-skill-strip-collapsing="true"]');
+        els.forEach((el) => {
+          const reduced = state.reducedMotionSim || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+          if (reduced) {
+            el.classList.add('is-collapsing');
+            el.hidden = true;
+            return;
+          }
+          requestAnimationFrame(() => {
+            if (!canTransitionDisplay()) el.setAttribute('data-closing', '');
+            el.classList.add('is-collapsing');
+            const anims = typeof el.getAnimations === 'function'
+              ? el.getAnimations().filter((a) => a instanceof CSSTransition)
+              : [];
+            if (anims.length === 0) {
+              el.removeAttribute('data-closing');
+              el.hidden = true;
+              return;
+            }
+            Promise.race([
+              Promise.allSettled(anims.map((a) => a.finished)),
+              new Promise((r) => setTimeout(r, 400)),
+            ]).then(() => {
+              if (el.classList.contains('is-collapsing')) {
+                el.removeAttribute('data-closing');
+                el.hidden = true;
+              }
+            });
+          });
+        });
+      }
+
+      // Unified Execution Mode Selector (renders as Variant A Rich Popover OR Variant B/C Native <select>)
+      function renderExecutionModeControl({ scope, currentPresetId, locked, compact, openUp }) {
+        const current = Logic.getPreset(currentPresetId);
+        const isDomain = Boolean(current.domainPack);
+
+        if (locked) {
+          return `
+            <span
+              class="wb-session-lock-tag${isDomain ? ' is-domain' : ''}"
+              title="当前会话已有消息，执行模式锁定为「${escapeHtml(current.name)}」以保护上下文缓存；点「+ 新会话」可切换其他模式"
+              data-session-preset-locked="${escapeHtml(current.id)}"
+            >
+              ${isDomain ? '<span class="dm-dot is-on"></span>' : ''}
+              <span>${escapeHtml(current.name)} · 已锁定</span>
+            </span>
+          `;
+        }
+
+        if (state.variant === 'A') {
+          const popKey = `${scope}-mode`;
+          const isOpen = state.openPopover === popKey;
+          const builtIns = Logic.PRESET_CATALOG.filter((p) => p.kind === 'builtin');
+          const domains = Logic.PRESET_CATALOG.filter((p) => p.kind === 'domain_pack');
+          return `
+            <div class="mode-pop-anchor">
+              <button
+                type="button"
+                class="mode-trigger-btn${isDomain ? ' is-domain' : ''}${compact ? ' is-compact' : ''}"
+                data-toggle-pop="${popKey}"
+                data-preset-trigger="${scope}"
+                aria-expanded="${isOpen ? 'true' : 'false'}"
+                title="${escapeHtml(current.name)}：${escapeHtml(current.description)}"
+              >
+                ${isDomain ? '<span class="dm-dot is-on"></span>' : ''}
+                <span>${escapeHtml(current.name)}</span>
+                ${isDomain ? '<span class="dm-count-chip">584 技能</span>' : ''}
+                <span style="font-size:10px;opacity:0.7;">▾</span>
+              </button>
+              <div class="dm-popover${openUp ? ' open-up' : ''}" ${isOpen ? '' : 'hidden'} role="menu" aria-label="执行模式选择">
+                <div class="dm-pop-head">
+                  <div>
+                    <div class="dm-pop-title">执行模式（统一模式选择器）</div>
+                    <div class="dm-pop-sub">${scope === 'draft' ? '仅覆盖当前草稿卡，不影响画布默认模式' : scope === 'session' ? '空白会话可自由切换，首轮发送后锁定以护缓存' : '决定新对话节点与新会话的默认模式与工具作用域'}</div>
+                  </div>
+                  <button type="button" class="skill-detail-close" data-close-pop="" aria-label="关闭">×</button>
+                </div>
+                <div class="mode-group-title">内置通用模式</div>
+                ${builtIns.map((p) => `
+                  <button type="button" class="mode-option-btn${p.id === current.id ? ' is-selected' : ''}" data-select-preset="${p.id}" data-preset-scope="${scope}" role="menuitemradio" aria-checked="${p.id === current.id}">
+                    <div class="mode-option-top">
+                      <span class="mode-option-name">${escapeHtml(p.name)}</span>
+                      ${p.id === current.id ? '<span class="mono" style="font-size:11px;color:var(--ph-botanical);">当前</span>' : ''}
+                    </div>
+                    <div class="mode-option-desc">${escapeHtml(p.description)}</div>
+                  </button>
+                `).join('')}
+                <div class="mode-group-title">已安装领域包模式</div>
+                ${domains.map((p) => `
+                  <button type="button" class="mode-option-btn${p.id === current.id ? ' is-selected' : ''}" data-select-preset="${p.id}" data-preset-scope="${scope}" role="menuitemradio" aria-checked="${p.id === current.id}">
+                    <div class="mode-option-top">
+                      <span class="mode-option-name"><span class="dm-dot is-on"></span>${escapeHtml(p.name)}</span>
+                      ${p.id === current.id ? '<span class="mono" style="font-size:11px;color:var(--ph-botanical);">当前</span>' : '<span class="mono" style="font-size:10.5px;color:var(--ph-ink-faint);">基于标准模式</span>'}
+                    </div>
+                    <div class="mode-option-desc">${escapeHtml(p.description)}</div>
+                    <div class="mode-pack-metrics">
+                      <span class="mode-metric-pill">${p.domainPack.subdomainCount} 子域</span>
+                      <span class="mode-metric-pill">${p.domainPack.skillCount} 动态技能</span>
+                      <span class="mode-metric-pill">${p.domainPack.quickTaskCount} 快捷任务</span>
+                      <span class="mode-metric-pill">${p.domainPack.mcpToolCount} 只读工具</span>
+                    </div>
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+          `;
+        }
+
+        // Variant B & Variant C: authentic lightweight native <select> with grouped built-in + domain pack presets
+        const builtIns = Logic.PRESET_CATALOG.filter((p) => p.kind === 'builtin');
+        const domains = Logic.PRESET_CATALOG.filter((p) => p.kind === 'domain_pack');
+        return `
+          <select
+            class="wb-preset-select${isDomain ? ' is-domain-preset' : ''}${compact ? ' is-compact' : ''}"
+            data-native-preset-select="${scope}"
+            aria-label="执行模式"
+            title="${escapeHtml(current.name)}：${escapeHtml(current.description)}"
+          >
+            <optgroup label="内置模式">
+              ${builtIns.map((p) => `<option value="${p.id}"${p.id === current.id ? ' selected' : ''}>${escapeHtml(p.name)}</option>`).join('')}
+            </optgroup>
+            <optgroup label="已安装领域包模式">
+              ${domains.map((p) => `<option value="${p.id}"${p.id === current.id ? ' selected' : ''}>${escapeHtml(p.name)}（584 技能）</option>`).join('')}
+            </optgroup>
+          </select>
+        `;
+      }
+
+      function renderQuickTasksBrowser(filterSubdomain) {
+        const q = (state.quickTaskSearch || '').trim().toLowerCase();
+        const filtered = Logic.QUICK_TASKS.filter((item) => {
+          if (filterSubdomain && item.subdomain !== filterSubdomain) return false;
+          if (!q) return true;
+          return item.title.toLowerCase().includes(q)
+            || item.subdomain.toLowerCase().includes(q)
+            || item.displayPrompt.toLowerCase().includes(q);
+        });
+
+        const byGroup = new Map();
+        filtered.forEach((item) => {
+          if (!byGroup.has(item.subdomain)) byGroup.set(item.subdomain, []);
+          byGroup.get(item.subdomain).push(item);
+        });
+
+        let listHtml = '';
+        if (filtered.length === 0) {
+          listHtml = '<div style="padding:14px;text-align:center;font-size:12px;color:var(--ph-ink-faint);">未匹配到快捷任务</div>';
+        } else {
+          byGroup.forEach((items, groupName) => {
+            listHtml += `<div class="qt-group-label"><span>${escapeHtml(groupName)}</span><span class="mono">${items.length}</span></div>`;
+            items.forEach((item) => {
+              listHtml += `
+                <button type="button" class="qt-item-btn" data-pick-qt="${escapeHtml(item.id)}">
+                  <div class="qt-item-top">
+                    <span class="qt-item-title">${escapeHtml(item.title)}</span>
+                    <span class="qt-mode-tag">${item.inputMode === 'data' ? '数据任务' : '主题调研'}</span>
+                  </div>
+                  <div class="qt-item-prompt">${escapeHtml(item.displayPrompt)}</div>
+                </button>
+              `;
+            });
+          });
+        }
+
+        return `
+          <div class="qt-browser">
+            <div class="qt-search-row">
+              <input
+                type="search"
+                class="qt-search-input"
+                data-qt-search=""
+                placeholder="筛选 76 条领域快捷任务（演示收录 6 个子域代表项）…"
+                value="${escapeHtml(state.quickTaskSearch)}"
+                aria-label="筛选领域快捷任务"
+              />
+              <div class="qt-note">点击仅填入模板文本，发送前不预显主技能标签；发送后按窄池精判挂载。</div>
+            </div>
+            <div class="qt-list">${listHtml}</div>
+          </div>
+        `;
+      }
+
+      function renderCanvasToolbar() {
+        const slot = document.getElementById('slot-canvas-toolbar');
+        if (state.viewMode === 'session') {
+          slot.innerHTML = '';
+          return;
+        }
+        const activePack = Logic.getActiveDomainPack(state);
+        const toolbarQtOpen = state.openPopover === 'toolbar-qt';
+
+        slot.innerHTML = `
+          <div class="wb-canvas-toolbar" role="toolbar" aria-label="画布工具栏">
+            <button type="button" class="wb-tb-btn" title="撤销">撤销</button>
+            <button type="button" class="wb-tb-btn is-accent" title="新建对话">+ 新建对话</button>
+            <button type="button" class="wb-tb-btn" title="添加引用资料">引用资料</button>
+            <span class="wb-tb-sep" aria-hidden="true"></span>
+            <div class="wb-channel-group" role="group" aria-label="画布默认执行通道">
+              ${renderExecutionModeControl({
+                scope: 'toolbar',
+                currentPresetId: state.defaultPreset,
+                locked: false,
+                compact: false,
+                openUp: false,
+              })}
+              <span class="wb-model-pill" title="当前执行模型">DeepSeek-R1 · 高</span>
+              ${state.variant === 'A' && activePack ? `
+                <div class="mode-pop-anchor">
+                  <button
+                    type="button"
+                    class="wb-tb-btn is-domain-highlight"
+                    data-toggle-pop="toolbar-qt"
+                    aria-expanded="${toolbarQtOpen ? 'true' : 'false'}"
+                  >
+                    <span>快捷任务</span>
+                    <span class="dm-count-chip">76</span>
+                  </button>
+                  <div class="dm-popover" ${toolbarQtOpen ? '' : 'hidden'}>
+                    <div class="dm-pop-head">
+                      <div>
+                        <div class="dm-pop-title">生信模式 · 领域快捷任务</div>
+                        <div class="dm-pop-sub">27 子域 · 584 动态技能 · 本地只读数据服务（10 工具）</div>
+                      </div>
+                      <button type="button" class="skill-detail-close" data-close-pop="" aria-label="关闭">×</button>
+                    </div>
+                    ${renderQuickTasksBrowser(null)}
+                  </div>
+                </div>
+              ` : ''}
+              ${state.variant === 'C' && activePack ? `
+                <button type="button" class="wb-tb-btn is-domain-highlight" data-toggle-drawer="">
+                  <span>快捷任务 76 ${state.drawerOpen ? '◂' : '▸'}</span>
+                </button>
+              ` : ''}
+            </div>
+            <span class="wb-tb-spacer"></span>
+            <button type="button" class="wb-tb-btn">整理布局</button>
+            <button type="button" class="wb-tb-btn">前沿聚光</button>
+          </div>
+        `;
+      }
+
+      function renderVariantChrome() {
+        const pack = Logic.getActiveDomainPack(state);
+        const ribbonSlot = document.getElementById('slot-ribbon');
+        const drawerSlot = document.getElementById('slot-side-drawer');
+
+        ribbonSlot.innerHTML = '';
+        ribbonSlot.classList.add('is-collapsed');
+        drawerSlot.innerHTML = '';
+        drawerSlot.hidden = true;
+
+        if (state.variant === 'B' && pack) {
+          ribbonSlot.classList.remove('is-collapsed');
+          const openSub = state.ribbonSubdomainOpen;
+          const isOverride = state.viewMode !== 'session' && state.draftPresetOverride === 'bioinformatics';
+          ribbonSlot.innerHTML = `
+            <div class="dm-ribbon" role="region" aria-label="生信模式上下文带">
+              <span class="dm-ribbon-id">
+                <span class="dm-dot is-on"></span>
+                <span>生信模式${isOverride ? '（当前草稿卡覆盖）' : ''}</span>
+              </span>
+              <span class="dm-ribbon-stats">${pack.subdomainCount} 子域 · ${pack.skillCount} 技能 · ${pack.quickTaskCount} 任务 · 本地只读数据服务(${pack.mcpToolCount} 工具)</span>
+              <div class="dm-ribbon-chips">
+                ${pack.subdomains.map((sd) => `
+                  <button type="button" class="dm-sub-chip${openSub === sd ? ' is-open' : ''}" data-ribbon-sub="${escapeHtml(sd)}">
+                    <span>${escapeHtml(sd)}</span><span style="font-size:10px;opacity:0.7;">▾</span>
+                  </button>
+                `).join('')}
+                <button type="button" class="dm-sub-chip${openSub === '__ALL__' ? ' is-open' : ''}" data-ribbon-sub="__ALL__">
+                  <span>全部 76 任务 ▾</span>
+                </button>
+              </div>
+            </div>
+            ${openSub ? `
+              <div class="dm-popover" style="left:14px;width:410px;top:calc(100% + 4px);">
+                <div class="dm-pop-head" style="padding:8px 12px;">
+                  <div class="dm-pop-title">${openSub === '__ALL__' ? '全部领域快捷任务（76 条）' : `${escapeHtml(openSub)} · 快捷任务`}</div>
+                  <button type="button" class="skill-detail-close" data-close-pop="" aria-label="关闭">×</button>
+                </div>
+                ${renderQuickTasksBrowser(openSub === '__ALL__' ? null : openSub)}
+              </div>
+            ` : ''}
+          `;
+        } else if (state.variant === 'C' && pack && state.drawerOpen) {
+          drawerSlot.hidden = false;
+          drawerSlot.innerHTML = `
+            <div class="dm-drawer-head">
+              <div>
+                <div class="dm-pop-title">生信模式 · 快捷任务</div>
+                <div class="dm-pop-sub">27 子域 · 76 条起手模板</div>
+              </div>
+              <button type="button" class="skill-detail-close" data-toggle-drawer="" aria-label="收起抽屉">×</button>
+            </div>
+            ${renderQuickTasksBrowser(null)}
+            <div class="dm-drawer-foot">
+              <div class="mono" style="color:var(--ph-botanical-hover);font-weight:600;">584 动态技能 · 10 只读工具</div>
+              <div>隔离作用域：${state.mcpLifecycle === 'active' ? '运行中（已查库）' : '就绪（懒启动）'}</div>
+            </div>
+          `;
+        }
+      }
+
+      function renderSkillMountStrip(surfaceKey, prevPhase, prevExpandedSkillId) {
+        const t = state.turn;
+        const justCollapsed = (t.phase === 'none' || t.phase === 'fail_open') && prevPhase === 'deciding';
+        if (t.phase === 'idle' || t.phase === 'skipped') return '';
+
+        if (t.phase === 'none' || t.phase === 'fail_open') {
+          if (!justCollapsed) return '';
+          return `
+            <div class="skill-strip-shell" data-skill-strip-collapsing="true" role="status" aria-live="polite">
+              <div class="skill-deciding-bar">
+                <span class="skill-deciding-left">
+                  <span class="skill-pulse-dot" aria-hidden="true"></span>
+                  <span>正在匹配技能…</span>
+                </span>
+              </div>
+            </div>
+          `;
+        }
+
+        if (t.phase === 'deciding') {
+          const isFreshDeciding = prevPhase !== 'deciding';
+          const hint = t.routeKind === 'quick_task_narrow' ? '窄池精判' : '按轮匹配';
+          return `
+            <div class="skill-strip-shell${isFreshDeciding ? ' is-entering' : ''}" data-skill-strip="deciding" role="status" aria-live="polite">
+              <div class="skill-deciding-bar">
+                <div class="skill-deciding-shimmer" aria-hidden="true"></div>
+                <span class="skill-deciding-left">
+                  <span class="skill-pulse-dot" aria-hidden="true"></span>
+                  <span>正在匹配技能…</span>
+                </span>
+                <span class="skill-deciding-meta">${hint}</span>
+              </div>
+            </div>
+          `;
+        }
+
+        const skills = t.mountedSkills || [];
+        if (skills.length === 0) return '';
+
+        const isSingleRow = state.capsuleWrapMode === 'single_row_overflow' && !t.overflowExpanded && surfaceKey === 'canvas';
+        const visibleSkills = isSingleRow ? skills.slice(0, 1) : skills;
+        const hiddenCount = skills.length - visibleSkills.length;
+        const isFreshMount = prevPhase !== 'mounted';
+
+        const capsulesHtml = visibleSkills.map((sk, idx) => {
+          const expanded = t.expandedSkillId === sk.id;
+          return `
+            <button
+              type="button"
+              class="skill-capsule${t.explicitMode ? ' is-explicit' : ''}${isFreshMount ? ' is-entering' : ''}"
+              style="--capsule-idx: ${idx};"
+              data-skill-capsule="${escapeHtml(sk.id)}"
+              aria-expanded="${expanded ? 'true' : 'false'}"
+              title="${escapeHtml(sk.id)} · ${escapeHtml(sk.subdomain)}"
+            >
+              <span class="skill-capsule-slug">${t.explicitMode ? '/' : ''}${escapeHtml(sk.id)}</span>
+              <span class="skill-capsule-domain">${escapeHtml(sk.subdomain)}</span>
+            </button>
+          `;
+        }).join('');
+
+        const overflowBtn = hiddenCount > 0
+          ? `<button type="button" class="skill-overflow-btn" data-toggle-overflow="">+${hiddenCount}</button>`
+          : (state.capsuleWrapMode === 'single_row_overflow' && t.overflowExpanded && skills.length > 1 && surfaceKey === 'canvas'
+            ? `<button type="button" class="skill-overflow-btn" data-toggle-overflow="">收起</button>`
+            : '');
+
+        const activeSkill = t.expandedSkillId ? skills.find((s) => s.id === t.expandedSkillId) : null;
+        const isFreshDetail = activeSkill && prevExpandedSkillId !== activeSkill.id;
+        const triggerLabel = t.routeKind === 'explicit_slash'
+          ? '显式 / 指令直达'
+          : t.routeKind === 'quick_task_narrow'
+            ? '快捷任务窄池匹配'
+            : '本轮自动匹配';
+
+        const detailHtml = activeSkill ? `
+          <div class="skill-detail-card${isFreshDetail ? ' is-entering' : ''}" role="region" aria-label="技能摘要">
+            <div class="skill-detail-head">
+              <span class="skill-detail-name">${escapeHtml(activeSkill.id)}</span>
+              <button type="button" class="skill-detail-close" data-skill-capsule="${escapeHtml(activeSkill.id)}" aria-label="关闭技能摘要">×</button>
+            </div>
+            <div class="skill-detail-meta">
+              <span>子域：${escapeHtml(activeSkill.subdomain)}</span>
+              <span>·</span>
+              <span>来源：${escapeHtml(triggerLabel)}</span>
+              ${t.decisionDurationMs !== null ? `<span>·</span><span class="mono">${t.decisionDurationMs} ms</span>` : ''}
+            </div>
+            <div class="skill-detail-summary">${escapeHtml(activeSkill.summary)}</div>
+            ${t.deliverablesNote ? `<div class="skill-detail-summary" style="color:var(--ph-botanical-hover);">${escapeHtml(t.deliverablesNote)}</div>` : ''}
+            <div class="skill-detail-guard">仅作为本轮执行方法挂载（附属参考 ${activeSkill.referencesCount} 项），不改写原始提问与输出引用真源。</div>
+          </div>
+        ` : '';
+
+        return `
+          <div class="skill-strip-shell${isFreshMount ? ' is-entering' : ''}" data-skill-strip="mounted">
+            <div class="skill-mounted-slot">
+              <div class="skill-mounted-row">
+                <div class="skill-mounted-label">
+                  <span>${t.explicitMode ? '已指定技能' : '已挂载技能'} · ${skills.length} 枚</span>
+                  <span class="mono" style="font-size:10.5px;">${escapeHtml(triggerLabel)}${t.decisionDurationMs !== null ? ` · ${t.decisionDurationMs}ms` : ''}</span>
+                </div>
+                <div class="skill-capsules${isSingleRow ? ' is-single-row' : ''}">
+                  ${capsulesHtml}
+                  ${overflowBtn}
+                </div>
+              </div>
+              ${detailHtml}
+            </div>
+          </div>
+        `;
+      }
+
+      function renderReceiptsBlock() {
+        const receipts = state.turn.receipts || [];
+        if (receipts.length === 0) return '';
+        return `
+          <details class="receipt-strip">
+            <summary>
+              <span>实读回执 · ${receipts.length} 次公开库只读查询（静默放行）</span>
+              <span class="mono" style="font-size:10.5px;">展开 ▾</span>
+            </summary>
+            <ul class="receipt-list">
+              ${receipts.map((r) => `
+                <li class="receipt-item">
+                  <span><code class="mono" style="color:var(--ph-botanical-hover);">${escapeHtml(r.tool)}</code> · ${escapeHtml(r.detail)}</span>
+                  <span class="receipt-ext-badge">external / not_evidence</span>
+                </li>
+              `).join('')}
+            </ul>
+          </details>
+        `;
+      }
+
+      function renderComposer(surface) {
+        const isSession = surface === 'session';
+        const effectivePreset = isSession ? Logic.getEffectiveSessionPreset(state) : Logic.getEffectiveCanvasDraftPreset(state);
+        const pack = effectivePreset.domainPack;
+        const isSlashOpen = /^\/[a-z0-9-]*$/i.test(state.composerText.trim());
+        const slashQuery = isSlashOpen ? state.composerText.trim().slice(1).toLowerCase() : '';
+        const slashCandidates = Object.values(Logic.SKILL_CATALOG).filter((s) => {
+          if (!pack && s.packId !== 'base') return false;
+          return !slashQuery || s.id.includes(slashQuery);
+        }).slice(0, 5);
+
+        const slashHtml = isSlashOpen ? `
+          <div class="slash-popup" role="listbox" aria-label="技能直达菜单">
+            <div class="slash-popup-head">
+              <span>显式技能直达（/）</span>
+              <span>${pack ? '含生信模式 584 项' : '通用底座技能'}</span>
+            </div>
+            ${slashCandidates.map((sk) => `
+              <button type="button" class="slash-item" data-pick-slash="${escapeHtml(sk.id)}">
+                <code>/${escapeHtml(sk.id)}</code>
+                <span style="font-size:11px;color:var(--ph-ink-muted);">${escapeHtml(sk.subdomain)}</span>
+              </button>
+            `).join('')}
+          </div>
+        ` : '';
+
+        const qtPopKey = isSession ? 'session-qt' : 'draft-qt';
+        const isQtPopOpen = state.variant === 'A' && pack && state.openPopover === qtPopKey;
+
+        return `
+          <div class="composer-box">
+            ${slashHtml}
+            ${isQtPopOpen ? `
+              <div class="dm-popover open-up" style="width:380px;">
+                <div class="dm-pop-head" style="padding:9px 12px;">
+                  <div>
+                    <div class="dm-pop-title">生信模式 · 领域快捷任务</div>
+                    <div class="dm-pop-sub">27 子域 · 共 76 条起手模板</div>
+                  </div>
+                  <button type="button" class="skill-detail-close" data-close-pop="" aria-label="关闭">×</button>
+                </div>
+                ${renderQuickTasksBrowser(null)}
+              </div>
+            ` : ''}
+            <textarea
+              class="composer-input"
+              data-composer-input="${surface}"
+              rows="2"
+              placeholder="${pack ? '生信模式已就绪：直接提问自动挂载 0–3 枚技能，或输入 / 显式直达 584 项技能…' : `当前为「${effectivePreset.name}」：输入问题，支持 / 禾络技能与 @ 工作区文件…`}"
+            >${escapeHtml(state.composerText)}</textarea>
+            <div class="composer-bar">
+              <div class="composer-tools">
+                <button type="button" class="composer-tool-btn" data-insert-slash="" title="显式 / 技能直达">/</button>
+                <button type="button" class="composer-tool-btn" data-insert-mention="" title="引用工作区文件">@</button>
+                ${isSession ? renderExecutionModeControl({
+                  scope: 'session',
+                  currentPresetId: effectivePreset.id,
+                  locked: state.sessionHasTurns && Boolean(state.sessionLockedPreset),
+                  compact: true,
+                  openUp: true,
+                }) : renderExecutionModeControl({
+                  scope: 'draft',
+                  currentPresetId: effectivePreset.id,
+                  locked: false,
+                  compact: true,
+                  openUp: true,
+                })}
+                ${isSession ? '<span class="wb-model-pill is-compact">DeepSeek-R1 · 高</span>' : ''}
+                ${state.variant === 'A' && pack ? `
+                  <button type="button" class="composer-tool-btn is-domain-on" data-toggle-pop="${qtPopKey}" aria-expanded="${isQtPopOpen ? 'true' : 'false'}">
+                    <span>快捷任务</span>
+                  </button>
+                ` : ''}
+                ${state.variant === 'C' && pack && isSession ? `
+                  <button type="button" class="composer-tool-btn is-domain-on" data-toggle-drawer="">
+                    <span>快捷任务 ${state.drawerOpen ? '◂' : '▸'}</span>
+                  </button>
+                ` : ''}
+              </div>
+              <button type="button" class="composer-send-btn" data-composer-send="${surface}" ${state.composerText.trim() ? '' : 'disabled'}>发送</button>
+            </div>
+          </div>
+        `;
+      }
+
+      function renderCanvasPane(prevPhase, isSplit, prevExpandedSkillId) {
+        const t = state.turn;
+        const turnPreset = Logic.getPreset(t.presetId);
+        const draftPreset = Logic.getEffectiveCanvasDraftPreset(state);
+        const isDraftOverridden = Boolean(state.draftPresetOverride);
+        const statusPill = t.phase === 'deciding'
+          ? '<span class="wb-pill is-running">匹配中</span>'
+          : '<span class="wb-pill is-done">已完成</span>';
+
+        return `
+          <div class="canvas-stage-inner">
+            ${isSplit ? '<div class="split-pane-label"><span>画布模式 · 408px 思维节点窄卡</span><span class="mono">width: 408px</span></div>' : ''}
+            <div class="canvas-row">
+              ${!isSplit ? `
+                <div class="ref-card">
+                  <div class="ref-card-kicker">引用资料 · [1]</div>
+                  <div class="ref-card-name">maize-root-scrna-counts.h5ad</div>
+                  <div class="ref-card-meta">14,280 细胞 · 6 生物学重复（干旱 / 对照）</div>
+                </div>
+              ` : ''}
+
+              <div class="canvas-col">
+                <div class="card-caliper-wrap">
+                  <div class="card-caliper">
+                    <span>├ 思维节点卡宽</span>
+                    <span class="card-caliper-line"></span>
+                    <span>408px 实宽 ┤</span>
+                  </div>
+                  <article class="thought-card is-selected" data-thought-node-card="">
+                    <header class="thought-card-head">
+                      <span class="thought-card-title">思维节点 · 抗逆转录组分析</span>
+                      <div class="thought-card-badges">
+                        <span class="wb-pill${turnPreset.domainPack ? ' is-done' : ''}">${escapeHtml(turnPreset.name)}</span>
+                        ${statusPill}
+                      </div>
+                    </header>
+                    <div class="thought-card-body">
+                      <div class="thought-question">${escapeHtml(t.question)}</div>
+                      ${renderSkillMountStrip('canvas', prevPhase, prevExpandedSkillId)}
+                      <div class="thought-answer">
+                        ${t.answerParagraphs.map((p) => `<p>${formatParagraphWithCitations(p)}</p>`).join('')}
+                      </div>
+                      ${renderReceiptsBlock()}
+                    </div>
+                    <footer class="thought-card-foot">
+                      <span>输出引用：1 份来源（真源未改动）</span>
+                      <span class="mono">${escapeHtml(t.id)}</span>
+                    </footer>
+                  </article>
+                </div>
+
+                <div class="composer-card" data-canvas-draft-card="">
+                  <div class="draft-card-head">
+                    <span>新建追问草稿卡（支持单卡独立覆盖执行模式）</span>
+                    ${isDraftOverridden ? `<span class="draft-override-tag">单卡覆盖 · ${escapeHtml(draftPreset.name)}</span>` : `<span class="mono" style="font-size:10.5px;">跟随默认</span>`}
+                  </div>
+                  ${renderComposer('canvas')}
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      function renderSessionChatHtml(prevPhase, prevExpandedSkillId) {
+        const t = state.turn;
+        const sessionPreset = Logic.getEffectiveSessionPreset(state);
+        const isLocked = state.sessionHasTurns && Boolean(state.sessionLockedPreset);
+        return `
+          <header class="session-chat-head">
+            <div>
+              <div class="session-chat-kicker">当前会话 · ${escapeHtml(sessionPreset.name)}${isLocked ? '（已锁定）' : '（空白可切模式）'}</div>
+              <div class="session-chat-title">玉米根尖抗逆组学排查</div>
+            </div>
+            <div class="session-chat-head-right">
+              <button type="button" class="wb-btn-ghost" style="height:24px;padding:0 8px;font-size:11.5px;" data-new-session="">+ 新会话</button>
+            </div>
+          </header>
+          <div class="session-chat-body">
+            ${!state.sessionHasTurns && state.viewMode === 'session' ? `
+              <div class="session-empty-box">
+                <strong style="color:var(--ph-ink);">空白新会话就绪</strong><br/>
+                可在下方输入栏的统一「执行模式」选择器中自由切换 <code>标准模式 / PTC 模式 / 极简模式 / 创造模式 / 生信模式</code>；发送首条消息后该会话锁定对应模式以保护上下文缓存。
+              </div>
+            ` : `
+              <article class="chat-msg is-user">${escapeHtml(t.question)}</article>
+              <article class="chat-msg is-assistant" data-session-assistant-msg="">
+                ${renderSkillMountStrip('session', prevPhase, prevExpandedSkillId)}
+                <div class="thought-answer">
+                  ${t.answerParagraphs.map((p) => `<p>${formatParagraphWithCitations(p)}</p>`).join('')}
+                </div>
+                ${renderReceiptsBlock()}
+              </article>
+            `}
+          </div>
+          <div class="session-chat-foot">
+            ${renderComposer('session')}
+          </div>
+        `;
+      }
+
+      function renderMainWorkspace(prevPhase, prevExpandedSkillId) {
+        const main = document.getElementById('wb-main-surface');
+        if (state.viewMode === 'canvas') {
+          main.innerHTML = `<div class="canvas-stage">${renderCanvasPane(prevPhase, false, prevExpandedSkillId)}</div>`;
+        } else if (state.viewMode === 'session') {
+          const sp = Logic.getEffectiveSessionPreset(state);
+          main.innerHTML = `
+            <div class="session-layout">
+              <section class="session-stage-pane" aria-label="工作区报表台">
+                <div class="stage-header">
+                  <span class="stage-title">工作区报表台</span>
+                  <span class="stage-sub">当前会话模式：${escapeHtml(sp.name)} · 报表台保持只读</span>
+                </div>
+                <div class="stage-grid">
+                  <article class="stage-card">
+                    <div class="stage-card-kicker">工作区数据概览</div>
+                    <div class="stage-card-title">maize-root-scrna-counts.h5ad</div>
+                    <div class="stage-card-body">6 组生物学重复（干旱 3 / 对照 3），已完成基础过滤，保留 14,280 个高质量细胞与 24,110 个表达基因。</div>
+                  </article>
+                  <article class="stage-card">
+                    <div class="stage-card-kicker">实验记录摘要</div>
+                    <div class="stage-card-title">根尖表皮分群注释基线</div>
+                    <div class="stage-card-body">已标记 9 个主要细胞类型，表皮与皮层亚群在干旱处理下差异幅度最大，供右侧会话引用追问。</div>
+                  </article>
+                </div>
+              </section>
+              <aside class="session-chat-pane" aria-label="会话对话栏">
+                ${renderSessionChatHtml(prevPhase, prevExpandedSkillId)}
+              </aside>
+            </div>
+          `;
+        } else {
+          main.innerHTML = `
+            <div class="split-stage">
+              <div class="split-pane-canvas">
+                ${renderCanvasPane(prevPhase, true, prevExpandedSkillId)}
+              </div>
+              <div class="split-pane-session">
+                ${renderSessionChatHtml(prevPhase, prevExpandedSkillId)}
+              </div>
+            </div>
+          `;
+        }
+      }
+
+      function renderInspector() {
+        const root = document.getElementById('proto-root');
+        root.setAttribute('data-motion-preset', state.motionPreset);
+        root.setAttribute('data-reduced-motion', state.reducedMotionSim ? 'reduce' : 'no-preference');
+
+        document.getElementById('wb-tab-canvas').classList.toggle('is-active', state.viewMode !== 'session');
+        document.getElementById('wb-tab-session').classList.toggle('is-active', state.viewMode === 'session');
+        document.getElementById('btn-view-canvas').classList.toggle('is-active', state.viewMode === 'canvas');
+        document.getElementById('btn-view-session').classList.toggle('is-active', state.viewMode === 'session');
+        document.getElementById('btn-view-split').classList.toggle('is-active', state.viewMode === 'split');
+        document.getElementById('wb-status-meta').textContent = state.viewMode === 'session' ? '2 产物 · 只读舞台' : '3 节点 · 2 边';
+
+        const vObj = Logic.VARIANTS.find((v) => v.key === state.variant);
+        document.getElementById('vs-key').textContent = `Variant ${vObj.key}`;
+        document.getElementById('vs-name').textContent = vObj.name;
+
+        document.getElementById('sel-motion').value = state.motionPreset;
+        document.getElementById('sel-wrap').value = state.capsuleWrapMode;
+        document.getElementById('btn-reduced-motion').setAttribute('aria-checked', state.reducedMotionSim ? 'true' : 'false');
+
+        const defP = Logic.getPreset(state.defaultPreset);
+        const draftP = Logic.getEffectiveCanvasDraftPreset(state);
+        const sessP = Logic.getEffectiveSessionPreset(state);
+        const t = state.turn;
+
+        document.getElementById('state-phase-badge').textContent = t.phase;
+        document.getElementById('state-last-change').textContent = state.lastChange;
+
+        const kvRows = [
+          ['画布默认模式', `${defP.name}（${defP.kind === 'domain_pack' ? '领域包模式' : '内置模式'}）`],
+          ['草稿卡有效模式', state.draftPresetOverride ? `${draftP.name}（单卡覆盖）` : `${draftP.name}（跟随默认）`],
+          ['当前会话模式', state.sessionHasTurns && state.sessionLockedPreset ? `${sessP.name}（已锁定 · 护缓存）` : `${sessP.name}（空白可切换）`],
+          ['领域数据作用域', state.mcpLifecycle === 'stopped' ? '0 工具 · 未挂载（隔离）' : state.mcpLifecycle === 'active' ? '已激活（10 只读工具 · 计入回执）' : '隔离作用域就绪（10 只读工具）'],
+          ['快捷任务绑定', state.pendingQuickTaskId ? '窄池路由已绑定（输入区零预显标签）' : '无'],
+          ['动效条状态', `${t.phase}（${t.routeKind}）`],
+          ['已挂载技能', t.mountedSkills.length > 0 ? t.mountedSkills.map((s) => s.id).join('、') : '无（0 枚）'],
+        ];
+        document.getElementById('state-kv-grid').innerHTML = kvRows.map(([k, v]) => `
+          <div class="insp-k">${escapeHtml(k)}</div>
+          <div class="insp-v">${escapeHtml(v)}</div>
+        `).join('');
+
+        document.getElementById('audit-count').textContent = `${state.auditLog.length} 条`;
+        const auditList = document.getElementById('audit-list');
+        auditList.innerHTML = state.auditLog.length === 0
+          ? '<div class="audit-entry">暂无决策记录。仅写入耗时、命中技能名与有界状态码（promptLogged: false）。</div>'
+          : state.auditLog.map((e) => `
+              <div class="audit-entry">
+                [${escapeHtml(e.ts)}] preset=${escapeHtml(e.presetId)} · ${escapeHtml(e.outcome)} · ${e.durationMs}ms · ${escapeHtml(e.reasonCode)}<br/>
+                skills=[${escapeHtml(e.skillIds.join(', '))}] · promptLogged=false
+              </div>
+            `).join('');
+
+        const tabsEl = document.getElementById('walkthrough-tabs');
+        tabsEl.innerHTML = WALKTHROUGHS.map((w, idx) => `
+          <button type="button" role="tab" class="insp-tab${idx === activeWalkthroughIdx ? ' is-active' : ''}" data-wt-tab="${idx}">
+            ${escapeHtml(w.short)}
+          </button>
+        `).join('');
+
+        const wt = WALKTHROUGHS[activeWalkthroughIdx];
+        document.getElementById('walkthrough-desc').textContent = wt.desc;
+        const doneSet = walkthroughStepDone[wt.id] || {};
+        const nextIdx = wt.steps.findIndex((_, i) => !doneSet[i]);
+        document.getElementById('walkthrough-steps').innerHTML = wt.steps.map((st, idx) => {
+          const isDone = Boolean(doneSet[idx]);
+          const isCurrent = idx === nextIdx;
+          return `
+            <button type="button" class="walk-step-btn${isCurrent ? ' is-current' : ''}${isDone ? ' is-done' : ''}" data-wt-step="${idx}">
+              <span class="walk-step-num">${isDone ? '✓' : idx + 1}</span>
+              <span>${escapeHtml(st.label)}</span>
+            </button>
+          `;
+        }).join('');
+      }
+
+      function runBrandLeakScan() {
+        const banned = ['Magpie', 'SystemOne', 'dsh', 'Codar', 'SpeedClaw', 'Cordis', 'OpenAI', 'Claude'];
+        const wbEl = document.getElementById('evaluated-workbench');
+        const text = wbEl.innerText || '';
+        const hits = banned.filter((word) => new RegExp(`\\b${word}\\b`, 'i').test(text));
+        const out = document.getElementById('brand-scan-output');
+        out.hidden = false;
+        if (hits.length === 0) {
+          out.className = 'brand-scan-result';
+          out.textContent = '通过（0 违规）：被评估工作台可见文本未出现任何底层决策框架或外部协议品牌词。';
+        } else {
+          out.className = 'brand-scan-result has-violation';
+          out.textContent = `检出违规词：${hits.join(', ')}`;
+        }
+      }
+
+      function render(prevPhase, prevExpandedSkillId) {
+        const activeEl = document.activeElement;
+        const preserveAttr = activeEl && activeEl.dataset
+          ? (activeEl.dataset.composerInput || (activeEl.hasAttribute('data-qt-search') ? '__qt_search__' : null))
+          : null;
+        const selStart = activeEl && typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null;
+
+        renderCanvasToolbar();
+        renderVariantChrome();
+        renderMainWorkspace(prevPhase, prevExpandedSkillId);
+        renderInspector();
+        collapseStripElements();
+
+        if (preserveAttr) {
+          const target = preserveAttr === '__qt_search__'
+            ? document.querySelector('[data-qt-search]')
+            : document.querySelector(`[data-composer-input="${preserveAttr}"]`);
+          if (target) {
+            target.focus();
+            if (selStart !== null && typeof target.setSelectionRange === 'function') {
+              target.setSelectionRange(selStart, selStart);
+            }
+          }
+        }
+      }
+
+      document.addEventListener('click', (e) => {
+        const btn = e.target.closest('button');
+        if (!btn) return;
+
+        if (btn.id === 'wb-tab-canvas' || btn.id === 'btn-view-canvas') {
+          dispatch({ type: 'SET_VIEW_MODE', viewMode: 'canvas' });
+        } else if (btn.id === 'wb-tab-session' || btn.id === 'btn-view-session') {
+          dispatch({ type: 'SET_VIEW_MODE', viewMode: 'session' });
+        } else if (btn.id === 'btn-view-split') {
+          dispatch({ type: 'SET_VIEW_MODE', viewMode: 'split' });
+        } else if (btn.id === 'btn-toggle-inspector') {
+          const insp = document.getElementById('proto-inspector');
+          insp.hidden = !insp.hidden;
+          btn.classList.toggle('is-active', !insp.hidden);
+          btn.textContent = insp.hidden ? '展开调试栏' : '收起调试栏';
+        } else if (btn.id === 'vs-prev') {
+          dispatch({ type: 'CYCLE_VARIANT', delta: -1 });
+        } else if (btn.id === 'vs-next') {
+          dispatch({ type: 'CYCLE_VARIANT', delta: 1 });
+        } else if (btn.id === 'btn-reduced-motion') {
+          dispatch({ type: 'TOGGLE_REDUCED_MOTION' });
+        } else if (btn.id === 'btn-brand-scan') {
+          runBrandLeakScan();
+        } else if (btn.id === 'btn-reset-walkthrough') {
+          clearPendingTimer();
+          const wt = WALKTHROUGHS[activeWalkthroughIdx];
+          walkthroughStepDone[wt.id] = {};
+          wt.reset();
+          render('idle', null);
+        } else if (btn.hasAttribute('data-toggle-pop')) {
+          dispatch({ type: 'SET_POPOVER', name: btn.dataset.togglePop });
+        } else if (btn.hasAttribute('data-close-pop')) {
+          dispatch({ type: 'SET_POPOVER', name: null });
+        } else if (btn.hasAttribute('data-select-preset')) {
+          const presetId = btn.dataset.selectPreset;
+          const scope = btn.dataset.presetScope;
+          if (scope === 'draft') dispatch({ type: 'SET_DRAFT_PRESET_OVERRIDE', presetId });
+          else dispatch({ type: 'SET_DEFAULT_PRESET', presetId });
+        } else if (btn.hasAttribute('data-ribbon-sub')) {
+          dispatch({ type: 'SET_RIBBON_SUB', subdomain: btn.dataset.ribbonSub });
+        } else if (btn.hasAttribute('data-toggle-drawer')) {
+          dispatch({ type: 'TOGGLE_DRAWER' });
+        } else if (btn.hasAttribute('data-new-session')) {
+          dispatch({ type: 'START_NEW_SESSION' });
+        } else if (btn.hasAttribute('data-pick-qt')) {
+          dispatch({ type: 'PICK_QUICK_TASK', taskId: btn.dataset.pickQt });
+        } else if (btn.hasAttribute('data-pick-slash')) {
+          dispatch({ type: 'SET_COMPOSER_TEXT', text: `/${btn.dataset.pickSlash} ` });
+        } else if (btn.hasAttribute('data-insert-slash')) {
+          dispatch({ type: 'SET_COMPOSER_TEXT', text: '/' });
+        } else if (btn.hasAttribute('data-insert-mention')) {
+          const prefix = state.composerText ? `${state.composerText} ` : '';
+          dispatch({ type: 'SET_COMPOSER_TEXT', text: `${prefix}@maize-root-scrna-counts.h5ad ` });
+        } else if (btn.hasAttribute('data-composer-send')) {
+          submitWithTimer(state.composerText);
+        } else if (btn.hasAttribute('data-skill-capsule')) {
+          dispatch({ type: 'TOGGLE_SKILL_DETAIL', skillId: btn.dataset.skillCapsule });
+        } else if (btn.hasAttribute('data-toggle-overflow')) {
+          dispatch({ type: 'TOGGLE_OVERFLOW_CAPSULES' });
+        } else if (btn.hasAttribute('data-wt-tab')) {
+          clearPendingTimer();
+          activeWalkthroughIdx = Number(btn.dataset.wtTab);
+          const wt = WALKTHROUGHS[activeWalkthroughIdx];
+          walkthroughStepDone[wt.id] = {};
+          wt.reset();
+          render('idle', null);
+        } else if (btn.hasAttribute('data-wt-step')) {
+          const wt = WALKTHROUGHS[activeWalkthroughIdx];
+          const idx = Number(btn.dataset.wtStep);
+          walkthroughStepDone[wt.id] = walkthroughStepDone[wt.id] || {};
+          walkthroughStepDone[wt.id][idx] = true;
+          wt.steps[idx].run();
+          renderInspector();
+        } else if (btn.hasAttribute('data-act')) {
+          const act = btn.dataset.act;
+          if (act === 'preset-bio') dispatch({ type: 'SET_DEFAULT_PRESET', presetId: 'bioinformatics' });
+          else if (act === 'preset-standard') dispatch({ type: 'SET_DEFAULT_PRESET', presetId: 'standard' });
+          else if (act === 'preset-ptc') dispatch({ type: 'SET_DEFAULT_PRESET', presetId: 'ptc' });
+          else if (act === 'override-draft-bio') {
+            dispatch({ type: 'SET_VIEW_MODE', viewMode: 'canvas' });
+            dispatch({ type: 'SET_DEFAULT_PRESET', presetId: 'standard' });
+            dispatch({ type: 'SET_DRAFT_PRESET_OVERRIDE', presetId: 'bioinformatics' });
+          } else if (act === 'new-session') {
+            dispatch({ type: 'SET_VIEW_MODE', viewMode: 'session' });
+            dispatch({ type: 'START_NEW_SESSION' });
+          } else if (act === 'fire-normal') {
+            if (!Logic.getActiveDomainPack(state)) dispatch({ type: 'SET_DEFAULT_PRESET', presetId: 'bioinformatics' });
+            submitWithTimer('比较干旱处理组玉米根尖 RNA-seq 差异表达与通路富集结果。');
+          } else if (act === 'fire-long3') {
+            if (!Logic.getActiveDomainPack(state)) dispatch({ type: 'SET_DEFAULT_PRESET', presetId: 'bioinformatics' });
+            submitWithTimer('联合单细胞伪批量差异表达、空间微环境解卷积与染色质状态分割。', { forceOutcome: 'long3' });
+          } else if (act === 'fire-qt-fill') {
+            if (!Logic.getActiveDomainPack(state)) dispatch({ type: 'SET_DEFAULT_PRESET', presetId: 'bioinformatics' });
+            dispatch({ type: 'PICK_QUICK_TASK', taskId: 'qt-scrna-de' });
+          } else if (act === 'fire-slash') {
+            if (!Logic.getActiveDomainPack(state)) dispatch({ type: 'SET_DEFAULT_PRESET', presetId: 'bioinformatics' });
+            submitWithTimer('/nf-core-atacseq 核查开放染色质峰质控');
+          } else if (act === 'fire-skip') {
+            if (!Logic.getActiveDomainPack(state)) dispatch({ type: 'SET_DEFAULT_PRESET', presetId: 'bioinformatics' });
+            submitWithTimer('好的，继续', { forceOutcome: 'skipped' });
+          } else if (act === 'fire-none') {
+            if (!Logic.getActiveDomainPack(state)) dispatch({ type: 'SET_DEFAULT_PRESET', presetId: 'bioinformatics' });
+            submitWithTimer('把这段英文摘要润色一下', { forceOutcome: 'none' });
+          } else if (act === 'fire-failopen') {
+            if (!Logic.getActiveDomainPack(state)) dispatch({ type: 'SET_DEFAULT_PRESET', presetId: 'bioinformatics' });
+            submitWithTimer('排查代谢组峰对齐异常原因', { forceOutcome: 'fail_open' });
+          }
+        }
+      });
+
+      document.addEventListener('input', (e) => {
+        if (e.target.matches('[data-composer-input]')) {
+          dispatch({ type: 'SET_COMPOSER_TEXT', text: e.target.value });
+        } else if (e.target.matches('[data-qt-search]')) {
+          dispatch({ type: 'SET_QT_SEARCH', query: e.target.value });
+        }
+      });
+
+      document.addEventListener('change', (e) => {
+        if (e.target.matches('[data-native-preset-select]')) {
+          const scope = e.target.dataset.nativePresetSelect;
+          const presetId = e.target.value;
+          if (scope === 'draft') dispatch({ type: 'SET_DRAFT_PRESET_OVERRIDE', presetId });
+          else dispatch({ type: 'SET_DEFAULT_PRESET', presetId });
+        } else if (e.target.id === 'sel-motion') {
+          dispatch({ type: 'SET_MOTION_PRESET', preset: e.target.value });
+        } else if (e.target.id === 'sel-wrap') {
+          dispatch({ type: 'SET_WRAP_MODE', mode: e.target.value });
+        }
+      });
+
+      document.addEventListener('keydown', (e) => {
+        const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+        const isTyping = tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable);
+
+        if (isTyping && e.target.matches('[data-composer-input]') && e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          submitWithTimer(state.composerText);
+          return;
+        }
+
+        if (e.key === 'Escape') {
+          dispatch({ type: 'SET_POPOVER', name: null });
+          return;
+        }
+
+        if ((e.metaKey || e.ctrlKey) && e.key === '1') {
+          e.preventDefault();
+          dispatch({ type: 'SET_VIEW_MODE', viewMode: 'canvas' });
+          return;
+        }
+        if ((e.metaKey || e.ctrlKey) && e.key === '2') {
+          e.preventDefault();
+          dispatch({ type: 'SET_VIEW_MODE', viewMode: 'session' });
+          return;
+        }
+
+        if (!isTyping && e.key === 'ArrowLeft') {
+          e.preventDefault();
+          dispatch({ type: 'CYCLE_VARIANT', delta: -1 });
+        } else if (!isTyping && e.key === 'ArrowRight') {
+          e.preventDefault();
+          dispatch({ type: 'CYCLE_VARIANT', delta: 1 });
+        }
+      });
+
+      render('idle', null);
+    })();
+  </script>
+</body>
+</html>
