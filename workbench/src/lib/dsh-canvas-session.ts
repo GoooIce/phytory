@@ -20,12 +20,19 @@ import { toCanvasModelId } from './dsh-model-id.ts';
 import { classifyModelError, recordModelOutcome } from './dsh-model-health.ts';
 import {
   listModels,
+  mountDynamicDomainSkills,
   type CanvasHostObserver,
   type CanvasHostSnapshot,
   type DshPresetOption,
   type HostModel,
   type HostModelCatalog,
 } from './host-bridge.ts';
+import {
+  classifyLocalPreMount,
+  isBuiltinPresetId,
+  toDynamicSkillMountRecord,
+  turnMountStateFromResult,
+} from './domain-mode-mounting.ts';
 import {
   localizePresetLabel,
   localizePresetOption,
@@ -73,6 +80,21 @@ export const FALLBACK_DSH_PRESETS: ReadonlyArray<DshPresetOption> = [
     name: '标准模式',
     description: '处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。',
     isDefault: true,
+  },
+  {
+    id: 'ptc',
+    name: 'PTC 模式',
+    description: '包含标准模式的所有能力，更适合批量调用工具，并对结果进行筛选、整理、去重、统计或汇总的任务。',
+  },
+  {
+    id: 'minimal',
+    name: '极简模式',
+    description: 'Agent 使用终端和图片读取工具，并支持上下文压缩，适合测试和对比其基础表现。',
+  },
+  {
+    id: 'cordis',
+    name: '创造模式',
+    description: '用对话定制 DSH：让 Agent 编写插件，添加新功能或界面；也能组合工具和提示词，创建自己的模式。',
   },
 ];
 
@@ -135,11 +157,21 @@ export async function listAvailableDshPresets(locale: WorkbenchLocale = 'zh'): P
     try {
       const list = await host.listPresets();
       if (Array.isArray(list) && list.length > 0) {
-        // Put general dsh mode and registered scientific modes first for clear discovery.
-        const rank = (id: string) => id === 'standard' ? 0 : isScientificPreset(id) ? 1 : 2;
-        return [...list]
-          .map((preset) => localizePresetOption(preset, locale))
-          .sort((a, b) => rank(a.id) - rank(b.id));
+        const seen = new Set<string>();
+        const merged: DshPresetOption[] = [];
+        for (const preset of [...list, ...getDomainPresets()]) {
+          if (!preset || typeof preset.id !== 'string' || !preset.id.trim() || seen.has(preset.id)) continue;
+          seen.add(preset.id);
+          merged.push(localizePresetOption(preset, locale));
+        }
+        // Keep canonical built-in ordering, followed by domain modes.
+        const builtinOrder = ['standard', 'ptc', 'minimal', 'cordis'];
+        const rank = (id: string) => {
+          const idx = builtinOrder.indexOf(id);
+          if (idx >= 0) return idx;
+          return isScientificPreset(id) ? 10 : 20;
+        };
+        return merged.sort((a, b) => rank(a.id) - rank(b.id));
       }
     } catch { /* fallback below */ }
   }
@@ -556,6 +588,8 @@ export async function sendDshTurn(
     preset?: string;
     model?: string;
     reasoningEffort?: string;
+    quickTaskId?: string | null;
+    workspaceSignals?: readonly string[];
     resumeSessionId?: string;
     preserveQuestion?: boolean;
     cwd?: string;
@@ -683,6 +717,7 @@ export async function sendDshTurn(
       phaseBoundaryReady: false,
       turnProvenance,
       toolReadReceipt: undefined,
+      dynamicSkillMount: undefined,
       ...(researchSendSnapshot ? { researchSendSnapshot } : {}),
     }, false);
     if (!startedPatch) {
@@ -820,6 +855,48 @@ export async function sendDshTurn(
         throw new TurnTargetNotWritableError('当前画布或节点状态已变更，未发送');
       }
       updateLiveQaForNode(nodeId, { sessionId, observer });
+
+      // ADR-0018/0019: Per-turn Domain Mode dynamic skill mounting (strictly fail-open;
+      // builtin presets skip with 0ms and zero network calls).
+      const preMount = classifyLocalPreMount({
+        agentPreset: preset,
+        prompt: displayQuestion,
+        quickTaskId: options?.quickTaskId,
+      });
+      if (preMount.immediate) {
+        if (preMount.turn.phase !== 'idle') {
+          await patchNode({ dynamicSkillMount: toDynamicSkillMountRecord(preMount.turn) }, false);
+        }
+        if (preMount.turn.routeKind === 'explicit_slash' && !isBuiltinPresetId(preset)) {
+          const explicitRes = await mountDynamicDomainSkills({
+            agentPreset: preset,
+            prompt: promptText,
+            sessionId,
+            turnKey: nodeId,
+            workspaceId,
+            ...(options?.workspaceSignals?.length ? { workspaceSignals: options.workspaceSignals } : {}),
+          });
+          if (explicitRes.mountedSkills.length > 0) {
+            await patchNode({
+              dynamicSkillMount: toDynamicSkillMountRecord(turnMountStateFromResult(explicitRes)),
+            }, false);
+          }
+        }
+      } else {
+        patchNodeLive({ dynamicSkillMount: toDynamicSkillMountRecord(preMount.turn) });
+        const mountRes = await mountDynamicDomainSkills({
+          agentPreset: preset,
+          prompt: promptText,
+          sessionId,
+          turnKey: nodeId,
+          quickTaskId: preMount.turn.quickTaskId,
+          workspaceId,
+          ...(options?.workspaceSignals?.length ? { workspaceSignals: options.workspaceSignals } : {}),
+        });
+        await patchNode({
+          dynamicSkillMount: toDynamicSkillMountRecord(turnMountStateFromResult(mountRes)),
+        }, false);
+      }
 
       const result = await observer.submit(
         promptText,

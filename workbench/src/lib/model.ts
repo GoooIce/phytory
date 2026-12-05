@@ -48,11 +48,16 @@ import {
   type TurnProvenanceSnapshot,
   type TurnToolReadReceipt,
 } from './provenance-types.ts';
+import {
+  sanitizeDynamicSkillMountRecord,
+  type DynamicSkillMountRecord,
+} from './domain-mode-mounting.ts';
 
 export { DEFAULT_CANVAS_TITLE };
 export type {
   CanvasTitleAutoState,
   CardInteractiveViewRecord,
+  DynamicSkillMountRecord,
   TitleSource,
   TurnProvenanceSnapshot,
   TurnToolReadReceipt,
@@ -278,6 +283,8 @@ export interface WorkbenchNodeData {
   turnProvenance?: TurnProvenanceSnapshot;
   /** Spec #109 / Ticket #111: deterministic host JSONL tool-read receipt extracted for this turn. */
   toolReadReceipt?: TurnToolReadReceipt;
+  /** Spec #158 / Ticket #165: ADR-0018/0019 per-turn Domain Mode dynamic skill mounting metadata (read-only). */
+  dynamicSkillMount?: DynamicSkillMountRecord;
   /** Spec #33 / Ticket #37: structured `/ask-phytory` route action cards, multi-turn Q&A history, and Phase Boundary state. */
   phytoryRouteCards?: PhytoryRouteCardPayload[];
   sessionQaRounds?: SessionQaRound[];
@@ -762,6 +769,7 @@ function nodeData(data: RawRecord): WorkbenchNodeData {
     ...(Object.hasOwn(data, 'researchSendSnapshot') ? { researchSendSnapshot: data.researchSendSnapshot } : {}),
     ...(sanitizeTurnProvenanceSnapshot(data.turnProvenance) ? { turnProvenance: sanitizeTurnProvenanceSnapshot(data.turnProvenance) } : {}),
     ...(sanitizeToolReadReceipt(data.toolReadReceipt) ? { toolReadReceipt: sanitizeToolReadReceipt(data.toolReadReceipt) } : {}),
+    ...(sanitizeDynamicSkillMountRecord(data.dynamicSkillMount) ? { dynamicSkillMount: sanitizeDynamicSkillMountRecord(data.dynamicSkillMount) } : {}),
     ...(canvasAnswerOf(data.canvasAnswer) === undefined ? {} : { canvasAnswer: canvasAnswerOf(data.canvasAnswer) }),
     ...(data.canvasAnswerLive === true ? { canvasAnswerLive: true } : {}),
     // Opaque capture/deletion metadata is validated by its projection owner.
@@ -1485,6 +1493,9 @@ function encodeNode(node: WorkbenchNode, raw: RawRecord | undefined): RawRecord 
   const sanitizedToolReadReceipt = sanitizeToolReadReceipt(node.data.toolReadReceipt);
   if (sanitizedToolReadReceipt !== undefined) data.toolReadReceipt = sanitizedToolReadReceipt;
   else delete data.toolReadReceipt;
+  const sanitizedDynamicSkillMount = sanitizeDynamicSkillMountRecord(node.data.dynamicSkillMount);
+  if (sanitizedDynamicSkillMount !== undefined) data.dynamicSkillMount = sanitizedDynamicSkillMount;
+  else delete data.dynamicSkillMount;
   if (node.data.sessionCopyRemoved !== undefined) data.sessionCopyRemoved = node.data.sessionCopyRemoved;
   if (node.data.answeredByNodeId !== undefined) data.answeredByNodeId = node.data.answeredByNodeId;
   if (node.data.researchArtifactIds !== undefined) data.researchArtifactIds = node.data.researchArtifactIds;

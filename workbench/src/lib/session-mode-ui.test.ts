@@ -363,17 +363,19 @@ const harnessPromise = (async () => {
             }),
             JSON.stringify({ type: 'tool/call', seq: 3, data: { callId: 't-read-1', name: 'read_file', arguments: JSON.stringify({ path: 'data/metrics.csv', start_line: 1, end_line: 25 }) } }),
             JSON.stringify({ type: 'tool/result', seq: 4, data: { callId: 't-read-1', name: 'read_file', message: { source: { callId: 't-read-1' }, content: [{ type: 'text', text: '1: col1,col2\\n2: 10,20' }] } } }),
-            JSON.stringify({ type: 'tool/call', seq: 5, data: { callId: 't-act-1', name: 'emit_stage_action', arguments: '{}' } }),
+            JSON.stringify({ type: 'tool/call', seq: 5, data: { callId: 't-mcp-1', name: 'mcp__neutral_public__record_lookup', arguments: JSON.stringify({ query: 'batch-01' }) } }),
+            JSON.stringify({ type: 'tool/result', seq: 6, data: { callId: 't-mcp-1', name: 'mcp__neutral_public__record_lookup', message: { source: { callId: 't-mcp-1' }, content: [{ type: 'text', text: '{"hits":2}' }] } } }),
+            JSON.stringify({ type: 'tool/call', seq: 7, data: { callId: 't-act-1', name: 'emit_stage_action', arguments: '{}' } }),
             JSON.stringify({
               type: 'tool/result',
-              seq: 6,
+              seq: 8,
               data: {
                 callId: 't-act-1',
                 name: 'emit_stage_action',
                 output: { schema_version: 'stage-action/1', action: 'focus_report', reportId: 'local-sqlite-report', read_only: true },
               },
             }),
-            JSON.stringify({ type: 'assistant/message', seq: 7, data: { message: { id: 'a1', content: [{ type: 'text', text: '已核对 data/metrics.csv 并聚焦到左侧报表。' }] } } }),
+            JSON.stringify({ type: 'assistant/message', seq: 9, data: { message: { id: 'a1', content: [{ type: 'text', text: '已核对 data/metrics.csv 并聚焦到左侧报表。' }] } } }),
           ].join('\\n');
 
           const chatWithReceiptsAndApprovalHtml = renderRoute(
@@ -511,7 +513,11 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   assert.match(chatWithReceiptsAndApprovalHtml, /data-session-turn-receipt="0"/);
   assert.match(chatWithReceiptsAndApprovalHtml, /实读回执/);
   assert.match(chatWithReceiptsAndApprovalHtml, /data\/metrics\.csv/);
-  assert.match(chatWithReceiptsAndApprovalHtml, /data-session-stage-chip="sess-2:stage:6"/);
+  assert.match(chatWithReceiptsAndApprovalHtml, /external \/ not_evidence/);
+  assert.match(chatWithReceiptsAndApprovalHtml, /data-session-preset-locked="true"/);
+  assert.match(chatWithReceiptsAndApprovalHtml, /data-session-new-to-switch-mode=""/);
+  assert.match(chatWithReceiptsAndApprovalHtml, /新建会话切换模式/);
+  assert.match(chatWithReceiptsAndApprovalHtml, /data-session-stage-chip="sess-2:stage:8"/);
   assert.match(chatWithReceiptsAndApprovalHtml, /data-chat-send-canvas="0"/);
   assert.match(chatWithReceiptsAndApprovalHtml, /data-session-cited-chips=""/);
   assert.match(chatWithReceiptsAndApprovalHtml, /已引用报表：本地 SQLite 汇总报表/);

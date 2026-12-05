@@ -49,12 +49,26 @@ import {
 import { ResearchCanvasSourceReturns } from './ResearchCanvasSourceReturns.tsx';
 import {
   DEFAULT_DSH_PRESET,
+  getFallbackDshPresets,
   getSessionCarryBlock,
+  listAvailableDshPresets,
   resolveTurnSessionStrategy,
   SessionCarryBlockedError,
   subscribeSessionCarryBlock,
   type SessionCarryBlockedInfo,
 } from '../lib/dsh-canvas-session.ts';
+import { useDomainExtensions, useDomainModes } from '../lib/domain-extensions.ts';
+import {
+  clearPendingQuickTaskForDraft,
+  getPendingQuickTaskForDraft,
+  isBuiltinPresetId,
+  reconcilePendingQuickTask,
+  setPendingQuickTaskForDraft,
+  subscribePendingQuickTaskForDraft,
+} from '../lib/domain-mode-mounting.ts';
+import { DomainModePresetSelector } from '../components/DomainModePresetSelector.tsx';
+import { DomainQuickTasksPopover } from '../components/DomainQuickTasksPopover.tsx';
+import type { DomainQuickTaskDef } from '../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
 import { computeSmartZoneStatus, formatTokenCountCompact } from '../lib/smart-zone.ts';
 import { toCanvasModelId } from '../lib/dsh-model-id.ts';
 import {
@@ -72,6 +86,7 @@ import {
 import {
   defaultMaterialsHost,
   searchWorkspaceFiles,
+  type DshPresetOption,
   type DshSkillOption,
   type WorkspaceTreeEntry,
 } from '../lib/host-bridge.ts';
@@ -222,13 +237,28 @@ export function focusDraftTextareaAtEnd(el: HTMLTextAreaElement): number {
  *  - Dynamically consumes all dsh host presets & models (wired to Settings).
  *  - One-step Enter submission (no forced draft→execute→confirm 7-step maze).
  *  - Removes hardcoded 4 fake prompt-prefix skills; "/" forwards native dsh skills. */
-export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
+export function ResearchCanvasDraftInput({
+  nodeId,
+  initialSkills,
+}: {
+  nodeId: string;
+  initialSkills?: readonly DshSkillOption[];
+}) {
   const node = useWorkbench(state => state.nodes.find(item => item.id === nodeId));
   const nodes = useWorkbench(state => state.nodes);
   const edges = useWorkbench(state => state.edges);
   const projectId = useWorkbench(state => state.projectId);
   const agentPreset = useWorkbench(state => state.agentPreset);
   const agentModel = useWorkbench(state => state.agentModel);
+  const locale = useWorkbench(state => state.locale);
+  const domainExtensions = useDomainExtensions();
+  const domainModes = useDomainModes();
+  const [presets, setPresets] = useState<DshPresetOption[]>(() => getFallbackDshPresets(locale));
+  const pendingQuickTaskId = useSyncExternalStore(
+    subscribePendingQuickTaskForDraft,
+    () => getPendingQuickTaskForDraft(nodeId),
+    () => null,
+  );
   const selected = useWorkbench(state => state.selectedId === nodeId);
   const focusNonce = useWorkbench(state => state.focusRequest?.id === nodeId ? state.focusRequest.nonce : 0);
   const storeReadOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
@@ -241,9 +271,9 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
   const [convertingLive, setConvertingLive] = useState(false);
   const [liveVersionError, setLiveVersionError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [skills, setSkills] = useState<DshSkillOption[]>([]);
+  const [skills, setSkills] = useState<DshSkillOption[]>(() => (initialSkills ? [...initialSkills] : []));
   const [workspaceSignals, setWorkspaceSignals] = useState<string[]>([]);
-  const [skillsStatus, setSkillsStatus] = useState<SkillFetchStatus>('idle');
+  const [skillsStatus, setSkillsStatus] = useState<SkillFetchStatus>(() => (initialSkills ? 'ok' : 'idle'));
   const draft = node?.data.questionDraft;
   const rawDraftText = draft
     ? (draft.branchDraftText ?? (node?.data.researchCanvasFollowUp as { draftText?: string } | undefined)?.draftText ?? draft.question)
@@ -284,6 +314,31 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
   const parentId = passModeState?.primaryParentId;
   const parent = passModeState?.primaryParent;
   const activePreset = node?.data.dshPreset ?? agentPreset ?? DEFAULT_DSH_PRESET;
+  const activeDomainMode = useMemo(
+    () => domainModes.find((mode) => mode.presetId === activePreset) ?? null,
+    [domainModes, activePreset],
+  );
+  const activeQuickTasks = useMemo(
+    () => activeDomainMode?.quickTasks ?? [],
+    [activeDomainMode],
+  );
+
+  useEffect(() => {
+    let active = true;
+    setPresets(getFallbackDshPresets(locale));
+    void listAvailableDshPresets(locale).then((list) => {
+      if (active && list.length > 0) setPresets(list);
+    });
+    return () => { active = false; };
+  }, [domainExtensions, locale]);
+
+  // Immediately clear any pending quick task when switching back to builtin mode or leaving the domain pack.
+  useEffect(() => {
+    if (!pendingQuickTaskId) return;
+    if (isBuiltinPresetId(activePreset) || !activeQuickTasks.some((item) => item.id === pendingQuickTaskId)) {
+      clearPendingQuickTaskForDraft(nodeId);
+    }
+  }, [activePreset, activeQuickTasks, pendingQuickTaskId, nodeId]);
   const activeModel = toCanvasModelId(node?.data.dshModel ?? agentModel ?? 'harness/agent');
   const activeModelHealth = useSyncExternalStore(
     subscribeModelHealth,
@@ -602,11 +657,19 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
     setBusy(true);
     setError(null);
     try {
+      const effectiveQuickTaskId = reconcilePendingQuickTask(
+        pendingQuickTaskId,
+        text,
+        activePreset,
+        activeQuickTasks,
+      );
       const result = await executeDraftSubmitWithGates({
         nodeId,
         text,
         preset: activePreset,
         model: activeModel,
+        quickTaskId: effectiveQuickTaskId,
+        workspaceSignals,
         effectiveWorkspaceId: skillWorkspaceId || useWorkbench.getState().phytoryWorkspaceId || undefined,
         referenceGate,
         forceOutputCitation,
@@ -618,6 +681,7 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
       if (result.status === 'dispatched' && result.submitResult?.status === 'version-error') {
         setLiveVersionError(result.submitResult.error);
       } else if (result.status === 'dispatched') {
+        clearPendingQuickTaskForDraft(nodeId);
         setLiveVersionError(null);
       }
     } catch (caught) {
@@ -652,6 +716,7 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
   const selectSlashSkill = (skillName: string) => {
     if (!slashMatch) return;
     const { nextText, nextCursor } = applySlashSkillSelection(text, slashMatch, skillName);
+    clearPendingQuickTaskForDraft(nodeId);
     action(() => editResearchCanvasDraft(nodeId, nextText));
     setCursorPos(nextCursor);
     setActiveSkillIndex(0);
@@ -662,6 +727,27 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
       if (!el) return;
       el.focus({ preventScroll: true });
       el.setSelectionRange(nextCursor, nextCursor);
+    });
+  };
+
+  const handleSelectDraftPreset = (nextPresetId: string) => {
+    if (wireLocked) return;
+    const nextOverride = nextPresetId === agentPreset ? undefined : nextPresetId;
+    useWorkbench.getState().updateNodeData(nodeId, { dshPreset: nextOverride }, false);
+    if (isBuiltinPresetId(nextPresetId)) {
+      clearPendingQuickTaskForDraft(nodeId);
+    }
+  };
+
+  const handlePickDraftQuickTask = (task: DomainQuickTaskDef) => {
+    if (locked) return;
+    action(() => editResearchCanvasDraft(nodeId, task.displayPrompt));
+    setPendingQuickTaskForDraft(nodeId, task.id);
+    setCursorPos(task.displayPrompt.length);
+    setDismissedSlashStart(null);
+    setDismissedMentionStart(null);
+    requestAnimationFrame(() => {
+      if (input.current) focusDraftTextareaAtEnd(input.current);
     });
   };
 
@@ -820,6 +906,15 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
             setDismissedMentionStart(null);
             setActiveSkillIndex(0);
             setActiveMentionIndex(0);
+            const nextPending = reconcilePendingQuickTask(
+              pendingQuickTaskId,
+              nextVal,
+              activePreset,
+              activeQuickTasks,
+            );
+            if (nextPending !== pendingQuickTaskId) {
+              setPendingQuickTaskForDraft(nodeId, nextPending);
+            }
             action(() => editResearchCanvasDraft(nodeId, nextVal));
           }}
           onFocus={syncCursorFromTextarea}
@@ -868,7 +963,9 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
                   if (slashMatch) setDismissedSlashStart(slashMatch.start);
                 } else if (activeSkill) {
                   event.preventDefault();
-                  selectSlashSkill(activeSkill.name);
+                  if (activeSkill.datasetReady !== false && activeSkill.disabled !== true) {
+                    selectSlashSkill(activeSkill.name);
+                  }
                   return;
                 } else if (event.key === 'Tab') {
                   event.preventDefault();
@@ -966,6 +1063,46 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
                 const optionIndex = groupedSkills.methodologyGroup.items.length + rIdx;
                 const isDatasetUnready = skill.datasetReady === false || skill.disabled === true;
                 const missingSlots = skill.missingDatasetSlots?.join('、') ?? '';
+                if (isDatasetUnready) {
+                  return (
+                    <div
+                      key={skill.name}
+                      className="wb-skill-option-row is-unready"
+                      data-slash-unready-row={skill.name}
+                    >
+                      <button
+                        id={`${slashMenuId}-opt-${optionIndex}`}
+                        type="button"
+                        role="option"
+                        aria-selected={safeActiveSkillIndex === optionIndex}
+                        aria-disabled="true"
+                        disabled
+                        className={`wb-skill-option${safeActiveSkillIndex === optionIndex ? ' is-active' : ''} is-disabled`}
+                        data-slash-option={skill.name}
+                        data-slash-role="research-action"
+                        data-slash-policy={skill.invocationPolicy ?? 'user-only'}
+                        data-slash-dataset-ready="false"
+                        data-skill-unready="true"
+                        title={`需先在设置页完成数据集绑定（缺失槽位：${missingSlots || '未绑定'}）`}
+                      >
+                        <code>/{skill.name}</code>
+                        <span title={skill.description}>
+                          未就绪 · 请前往设置页绑定数据集{missingSlots ? `（${missingSlots}）` : ''}
+                        </span>
+                        <small className="wb-skill-policy-tag is-unready">需绑定数据</small>
+                      </button>
+                      <button
+                        type="button"
+                        className="wb-slash-bind-btn"
+                        data-slash-open-settings={skill.name}
+                        onMouseDown={event => event.preventDefault()}
+                        onClick={() => useWorkbench.getState().setRoute('aux')}
+                      >
+                        数据集绑定
+                      </button>
+                    </div>
+                  );
+                }
                 return (
                   <button
                     key={skill.name}
@@ -973,30 +1110,22 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
                     type="button"
                     role="option"
                     aria-selected={safeActiveSkillIndex === optionIndex}
-                    aria-disabled={isDatasetUnready || undefined}
-                    disabled={isDatasetUnready}
-                    className={`wb-skill-option${safeActiveSkillIndex === optionIndex ? ' is-active' : ''}${isDatasetUnready ? ' is-disabled' : ''}`}
+                    className={`wb-skill-option${safeActiveSkillIndex === optionIndex ? ' is-active' : ''}`}
                     data-slash-option={skill.name}
                     data-slash-role="research-action"
                     data-slash-policy={skill.invocationPolicy ?? 'user-only'}
-                    data-slash-dataset-ready={isDatasetUnready ? 'false' : 'true'}
-                    title={isDatasetUnready
-                      ? `需先在设置页完成数据集绑定（缺失槽位：${missingSlots || '未绑定'}）`
-                      : skill.description}
+                    data-slash-dataset-ready="true"
+                    title={skill.description}
                     onMouseDown={event => event.preventDefault()}
                     onMouseEnter={() => setActiveSkillIndex(optionIndex)}
-                    onClick={() => {
-                      if (!isDatasetUnready) selectSlashSkill(skill.name);
-                    }}
+                    onClick={() => selectSlashSkill(skill.name)}
                   >
                     <code>/{skill.name}</code>
                     <span title={skill.description}>
-                      {isDatasetUnready
-                        ? `未就绪 · 请前往设置页绑定数据集${missingSlots ? `（${missingSlots}）` : ''}`
-                        : (skill.description || skill.titleZh || '科研专项技能')}
+                      {skill.description || skill.titleZh || '科研专项技能'}
                     </span>
-                    <small className={`wb-skill-policy-tag is-${isDatasetUnready ? 'unready' : (skill.invocationPolicy ?? 'user-only')}`}>
-                      {isDatasetUnready ? '需绑定数据' : (skill.invocationPolicy === 'composable' ? '可组合' : '仅人工')}
+                    <small className={`wb-skill-policy-tag is-${skill.invocationPolicy ?? 'user-only'}`}>
+                      {skill.invocationPolicy === 'composable' ? '可组合' : '仅人工'}
                     </small>
                   </button>
                 );
@@ -1431,6 +1560,31 @@ export function ResearchCanvasDraftInput({ nodeId }: { nodeId: string }) {
       {(error || view?.error) ? <p role="alert" style={{ color: '#a62626', margin: '4px 0' }}>{error || view?.error}</p> : null}
 
       <div className="wb-dsh-capability-bar" data-dsh-capability-bar="">
+        <DomainModePresetSelector
+          scope="draft"
+          value={activePreset}
+          defaultPreset={agentPreset}
+          presets={presets}
+          domainModes={domainModes}
+          locale={locale}
+          disabled={wireLocked}
+          compact
+          openUp
+          onSelect={handleSelectDraftPreset}
+        />
+        {activeDomainMode && activeQuickTasks.length > 0 ? (
+          <DomainQuickTasksPopover
+            scope="draft"
+            modeName={activeDomainMode.name}
+            capabilities={activeDomainMode.capabilities}
+            quickTasks={activeQuickTasks}
+            locale={locale}
+            disabled={locked}
+            compact
+            openUp
+            onSelectQuickTask={handlePickDraftQuickTask}
+          />
+        ) : null}
         {canToggleContextPassMode ? (
           <div
             className="wb-context-pass-toggle"
@@ -1537,11 +1691,13 @@ export async function executeDraftSubmitWithGates(input: {
   text: string;
   preset?: string;
   model?: string;
+  quickTaskId?: string | null;
+  workspaceSignals?: readonly string[];
   effectiveWorkspaceId?: string;
   referenceGate?: ReferenceSourceGateReport;
   forceOutputCitation?: boolean;
 }): Promise<DraftSubmitExecutionResult> {
-  const { nodeId, text, preset, model, forceOutputCitation } = input;
+  const { nodeId, text, preset, model, quickTaskId, workspaceSignals, forceOutputCitation } = input;
   const invocationError = slashSkillInvocationError(text);
   if (invocationError) {
     return { status: 'blocked-slash', error: invocationError };
@@ -1696,6 +1852,8 @@ export async function executeDraftSubmitWithGates(input: {
     text,
     preset,
     model,
+    ...(quickTaskId ? { quickTaskId } : {}),
+    ...(workspaceSignals?.length ? { workspaceSignals } : {}),
   });
   return { status: 'dispatched', submitResult };
 }
