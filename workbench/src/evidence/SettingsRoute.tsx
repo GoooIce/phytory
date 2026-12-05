@@ -130,51 +130,269 @@ function evidenceCount(nodes: ReturnType<typeof useWorkbench.getState>['nodes'])
   return nodes.filter((node) => node.data.record !== null && node.data.record !== undefined).length;
 }
 
+interface DesktopPackDataRequirement {
+  id: string;
+  required?: boolean;
+  description?: string;
+  versionFile?: string;
+  expectedSchemaVersion?: string;
+}
+
+interface DesktopPackOptionalMismatch {
+  requirementId: string;
+  status: string;
+  reason: string;
+}
+
+interface DesktopPackBanner {
+  packId: string;
+  level?: string;
+  code: string;
+  requirementId?: string;
+  message: string;
+}
+
+export interface DesktopPackMcpServerSummary {
+  serverName: string;
+  transport: 'stdio' | 'streamable-http';
+  endpointScope: 'local_stdio' | 'loopback_http' | 'remote_https';
+  runtime?: 'node' | 'python';
+  url?: string;
+  description?: string;
+  readOnly?: boolean;
+  declaredToolCount?: number;
+  readOnlyToolCount?: number;
+  enabled?: boolean;
+  remoteAuthorized?: boolean;
+  requiresRemoteAuthorization?: boolean;
+}
+
+export interface DesktopPackOptionalCredentialSummary {
+  envVar: string;
+  label: string;
+  description?: string;
+  credentialRef: string;
+}
+
+export interface DesktopCredentialStatusInfo {
+  configured?: boolean;
+  source?: string;
+  writable?: boolean;
+}
+
 interface DesktopPackSummary {
   packId: string;
   name?: string;
   activeVersion?: string | null;
   enabled?: boolean;
   status?: string;
+  statusReason?: string | null;
+  sidecarStatus?: string | null;
   pendingRestart?: boolean;
+  bindings?: Record<string, { directoryPath?: string; boundAt?: string }>;
+  dataRequirements?: DesktopPackDataRequirement[];
+  mcpServers?: DesktopPackMcpServerSummary[];
+  optionalCredentials?: DesktopPackOptionalCredentialSummary[];
+  optionalDataMismatches?: DesktopPackOptionalMismatch[];
 }
 
 interface DesktopBridgeWindow extends Window {
   phytoryDesktop?: {
     domainPacks?: {
-      list?: () => Promise<{ ok?: boolean; packs?: DesktopPackSummary[] }>;
+      list?: () => Promise<{ ok?: boolean; packs?: DesktopPackSummary[]; banners?: DesktopPackBanner[] }>;
       importArchive?: (archivePath?: string, confirmed?: boolean) => Promise<Record<string, unknown>>;
       setEnabled?: (packId: string, enabled: boolean) => Promise<Record<string, unknown>>;
-      bindDataset?: (packId: string, requirementId: string, directoryPath?: string) => Promise<Record<string, unknown>>;
+      bindDataset?: (packId: string, requirementId: string, directoryPath?: string | null) => Promise<Record<string, unknown>>;
+      setMcpServerState?: (
+        packId: string,
+        serverName: string,
+        patch: { enabled?: boolean; remoteAuthorized?: boolean },
+      ) => Promise<Record<string, unknown>>;
       restartEngine?: () => Promise<{ ok?: boolean }>;
       onStatusChanged?: (cb: () => void) => () => void;
     };
+    credentials?: {
+      describe?: (ref: string) => Promise<DesktopCredentialStatusInfo>;
+      set?: (ref: string, value: string) => Promise<DesktopCredentialStatusInfo>;
+      unset?: (ref: string) => Promise<DesktopCredentialStatusInfo>;
+    };
     releaseInfo?: DesktopReleaseInfoBridge;
   };
+}
+
+export interface DesktopPackMcpAndCredentialsPanelProps {
+  pack: Pick<DesktopPackSummary, 'packId' | 'name' | 'mcpServers' | 'optionalCredentials'>;
+  credentialStatuses: Readonly<Record<string, DesktopCredentialStatusInfo>>;
+  credentialDrafts: Readonly<Record<string, string>>;
+  onDraftChange: (credentialRef: string, value: string) => void;
+  onToggleMcpEnabled: (packId: string, server: DesktopPackMcpServerSummary) => void;
+  onToggleRemoteAuth: (packId: string, server: DesktopPackMcpServerSummary) => void;
+  onSaveCredential: (packId: string, cred: DesktopPackOptionalCredentialSummary) => void;
+  onClearCredential: (packId: string, cred: DesktopPackOptionalCredentialSummary) => void;
+}
+
+export function DesktopPackMcpAndCredentialsPanel({
+  pack,
+  credentialStatuses,
+  credentialDrafts,
+  onDraftChange,
+  onToggleMcpEnabled,
+  onToggleRemoteAuth,
+  onSaveCredential,
+  onClearCredential,
+}: DesktopPackMcpAndCredentialsPanelProps) {
+  const mcpServers = Array.isArray(pack.mcpServers) ? pack.mcpServers : [];
+  const optionalCredentials = Array.isArray(pack.optionalCredentials) ? pack.optionalCredentials : [];
+  if (mcpServers.length === 0 && optionalCredentials.length === 0) return null;
+
+  return (
+    <div className="wb-settings-pack-mcp-wrap" data-desktop-pack-mcp-panel={pack.packId}>
+      {mcpServers.length > 0 ? (
+        <ul className="wb-runs-root-list" data-desktop-pack-mcp-servers={pack.packId}>
+          {mcpServers.map((srv) => {
+            const scopeLabel = srv.endpointScope === 'remote_https'
+              ? '远端 HTTPS'
+              : srv.endpointScope === 'loopback_http'
+                ? '本机回环 HTTP'
+                : `本地 stdio (${srv.runtime || 'managed'})`;
+            const isRemote = srv.requiresRemoteAuthorization === true || srv.endpointScope === 'remote_https';
+            const toggleDisabled = isRemote && !srv.remoteAuthorized;
+            return (
+              <li key={srv.serverName} data-desktop-pack-mcp-server={`${pack.packId}:${srv.serverName}`}>
+                <span>
+                  <strong>{srv.serverName}</strong>
+                  {` · ${scopeLabel}`}
+                  {srv.readOnly ? ` · 只读工具 ${srv.readOnlyToolCount ?? 0}` : ' · 需运行时审批'}
+                  {srv.url ? ` · ${srv.url}` : ''}
+                  {isRemote && !srv.remoteAuthorized ? ' · 未授权远端连接' : ''}
+                </span>
+                {isRemote ? (
+                  <button
+                    type="button"
+                    className="wb-link-btn"
+                    data-desktop-pack-mcp-remote-auth={`${pack.packId}:${srv.serverName}`}
+                    onClick={() => { onToggleRemoteAuth(pack.packId, srv); }}
+                  >
+                    {srv.remoteAuthorized ? '撤销远端授权' : '授权连接远端 HTTPS'}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="wb-link-btn"
+                  disabled={toggleDisabled}
+                  data-desktop-pack-mcp-toggle={`${pack.packId}:${srv.serverName}`}
+                  onClick={() => { onToggleMcpEnabled(pack.packId, srv); }}
+                >
+                  {srv.enabled ? '停用服务' : '启用服务'}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+
+      {optionalCredentials.length > 0 ? (
+        <ul className="wb-runs-root-list" data-desktop-pack-credentials={pack.packId}>
+          {optionalCredentials.map((cred) => {
+            const info = credentialStatuses[cred.credentialRef];
+            const configured = info?.configured === true;
+            const draft = credentialDrafts[cred.credentialRef] ?? '';
+            return (
+              <li key={cred.envVar} data-desktop-pack-credential={`${pack.packId}:${cred.envVar}`}>
+                <span>
+                  <strong>{cred.label}</strong>
+                  {` (${cred.envVar}) · `}
+                  {configured ? '已配置（写只写安全库，不回读明文）' : '未配置（零密钥公开限额运行）'}
+                </span>
+                <input
+                  type="password"
+                  autoComplete="off"
+                  placeholder="输入可选密钥（仅写入不回显）"
+                  value={draft}
+                  data-desktop-pack-cred-input={`${pack.packId}:${cred.envVar}`}
+                  onChange={(e) => { onDraftChange(cred.credentialRef, e.target.value); }}
+                />
+                <button
+                  type="button"
+                  className="wb-link-btn"
+                  data-desktop-pack-cred-save={`${pack.packId}:${cred.envVar}`}
+                  onClick={() => { onSaveCredential(pack.packId, cred); }}
+                >
+                  保存密钥
+                </button>
+                {configured ? (
+                  <button
+                    type="button"
+                    className="wb-link-btn"
+                    data-desktop-pack-cred-clear={`${pack.packId}:${cred.envVar}`}
+                    onClick={() => { onClearCredential(pack.packId, cred); }}
+                  >
+                    清除
+                  </button>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+    </div>
+  );
 }
 
 
 function DesktopPacksAndReleaseCard() {
   const bridge = typeof window !== 'undefined' ? (window as DesktopBridgeWindow).phytoryDesktop : undefined;
   const [packs, setPacks] = useState<DesktopPackSummary[]>([]);
+  const [banners, setBanners] = useState<DesktopPackBanner[]>([]);
   const [releaseInfo, setReleaseInfo] = useState<DesktopReleaseInfo | null>(null);
   const [releaseError, setReleaseError] = useState<string | null>(null);
   const [packMessage, setPackMessage] = useState<string | null>(null);
+  const [credentialStatuses, setCredentialStatuses] = useState<Record<string, DesktopCredentialStatusInfo>>({});
+  const [credentialDrafts, setCredentialDrafts] = useState<Record<string, string>>({});
+
+  const refreshCredentialStatuses = useCallback((packList: DesktopPackSummary[]) => {
+    const describe = bridge?.credentials?.describe;
+    if (!describe) return;
+    const refs = new Set<string>();
+    for (const p of packList) {
+      for (const c of p.optionalCredentials ?? []) {
+        if (c.credentialRef) refs.add(c.credentialRef);
+      }
+    }
+    if (refs.size === 0) return;
+    void Promise.all(
+      [...refs].map(async (ref) => {
+        try {
+          const info = await describe(ref);
+          return [ref, info] as const;
+        } catch {
+          return [ref, { configured: false, writable: false }] as const;
+        }
+      }),
+    ).then((entries) => {
+      setCredentialStatuses((prev) => ({ ...prev, ...Object.fromEntries(entries) }));
+    });
+  }, [bridge]);
+
+  const refreshPacks = useCallback(() => {
+    void bridge?.domainPacks?.list?.().then((res) => {
+      if (Array.isArray(res?.packs)) {
+        setPacks(res.packs);
+        refreshCredentialStatuses(res.packs);
+      }
+      if (Array.isArray(res?.banners)) setBanners(res.banners);
+    }).catch(() => {});
+  }, [bridge, refreshCredentialStatuses]);
 
   useEffect(() => {
     if (!bridge) return undefined;
-    const refreshPacks = () => {
-      void bridge.domainPacks?.list?.().then((res) => {
-        if (Array.isArray(res?.packs)) setPacks(res.packs);
-      }).catch(() => {});
-    };
     refreshPacks();
     void bridge.releaseInfo?.get().then(setReleaseInfo).catch(() => {
       setReleaseError('无法读取当前版本，请重新打开设置。');
     });
     const offPack = bridge.domainPacks?.onStatusChanged?.(refreshPacks);
     return () => { offPack?.(); };
-  }, [bridge]);
+  }, [bridge, refreshPacks]);
 
   if (!bridge?.domainPacks && !bridge?.releaseInfo) return null;
 
@@ -185,10 +403,104 @@ function DesktopPacksAndReleaseCard() {
       setPackMessage(String(preview.error || '导入校验失败'));
       return;
     }
-    const confirmed = await bridge.domainPacks?.importArchive?.(String(preview.archivePath || ''), true);
-    setPackMessage(confirmed?.ok ? `已安装 ${String(preview.packId)}（需重启后台引擎生效）` : String(confirmed?.error || '安装失败'));
-    const next = await bridge.domainPacks?.list?.();
-    if (Array.isArray(next?.packs)) setPacks(next.packs);
+    const compat = preview.compatibility as { compatible?: boolean; reasons?: string[] } | undefined;
+    if (compat?.compatible === false) {
+      const reasons = Array.isArray(compat.reasons) && compat.reasons.length > 0
+        ? compat.reasons.join('；')
+        : '领域包与当前宿主契约不兼容';
+      setPackMessage(`导入已拦截：${reasons}`);
+      return;
+    }
+    const archivePath = typeof preview.archivePath === 'string' ? preview.archivePath : '';
+    const previewSummary = preview.summary as { packId?: string } | undefined;
+    const previewPackId = typeof preview.packId === 'string'
+      ? preview.packId
+      : (typeof previewSummary?.packId === 'string' ? previewSummary.packId : '');
+    const confirmed = await bridge.domainPacks?.importArchive?.(archivePath, true);
+    const installedId = typeof confirmed?.packId === 'string' ? confirmed.packId : previewPackId;
+    setPackMessage(confirmed?.ok ? `已安装 ${installedId}（需重启后台引擎生效）` : String(confirmed?.error || '安装失败'));
+    refreshPacks();
+  };
+
+  const bindDatasetSlot = async (packId: string, requirementId: string) => {
+    const res = await bridge.domainPacks?.bindDataset?.(packId, requirementId, undefined);
+    if (!res || res.canceled) return;
+    if (res.ok) {
+      setPackMessage(`已绑定数据槽位 ${requirementId}（需重启后台引擎生效）`);
+    } else {
+      setPackMessage(`数据槽位 ${requirementId} 绑定失败：${String(res.error || '目录校验未通过')}`);
+    }
+    refreshPacks();
+  };
+
+  const unbindDatasetSlot = async (packId: string, requirementId: string) => {
+    const res = await bridge.domainPacks?.bindDataset?.(packId, requirementId, null);
+    if (!res) return;
+    if (res.ok) {
+      setPackMessage(`已解绑数据槽位 ${requirementId}（需重启后台引擎生效）`);
+    } else {
+      setPackMessage(`数据槽位 ${requirementId} 解绑失败：${String(res.error || '操作失败')}`);
+    }
+    refreshPacks();
+  };
+
+  const toggleMcpEnabled = async (packId: string, srv: DesktopPackMcpServerSummary) => {
+    const res = await bridge.domainPacks?.setMcpServerState?.(packId, srv.serverName, {
+      enabled: !srv.enabled,
+    });
+    if (!res) return;
+    setPackMessage(
+      res.ok
+        ? `已更新 MCP 服务 ${srv.serverName}（需重启后台引擎生效）`
+        : `更新 MCP 服务失败：${String(res.error || '操作被拒绝')}`,
+    );
+    refreshPacks();
+  };
+
+  const toggleRemoteAuth = async (packId: string, srv: DesktopPackMcpServerSummary) => {
+    const nextAuth = !srv.remoteAuthorized;
+    const res = await bridge.domainPacks?.setMcpServerState?.(packId, srv.serverName, {
+      remoteAuthorized: nextAuth,
+      enabled: nextAuth,
+    });
+    if (!res) return;
+    setPackMessage(
+      res.ok
+        ? `${nextAuth ? '已授权并启用' : '已撤销远端授权'} ${srv.serverName}（需重启后台引擎生效）`
+        : `远端授权更新失败：${String(res.error || '操作被拒绝')}`,
+    );
+    refreshPacks();
+  };
+
+  const savePackCredential = async (_packId: string, cred: DesktopPackOptionalCredentialSummary) => {
+    const value = (credentialDrafts[cred.credentialRef] ?? '').trim();
+    if (!value) {
+      setPackMessage(`请输入 ${cred.envVar} 密钥值后再保存`);
+      return;
+    }
+    try {
+      const info = await bridge.credentials?.set?.(cred.credentialRef, value);
+      setCredentialDrafts((prev) => ({ ...prev, [cred.credentialRef]: '' }));
+      if (info) {
+        setCredentialStatuses((prev) => ({ ...prev, [cred.credentialRef]: info }));
+      }
+      setPackMessage(`已将 ${cred.envVar} 写入宿主安全凭证库（不回读明文，重启引擎或新会话生效）`);
+    } catch (err) {
+      setPackMessage(`保存 ${cred.envVar} 失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const clearPackCredential = async (_packId: string, cred: DesktopPackOptionalCredentialSummary) => {
+    try {
+      const info = await bridge.credentials?.unset?.(cred.credentialRef);
+      setCredentialDrafts((prev) => ({ ...prev, [cred.credentialRef]: '' }));
+      if (info) {
+        setCredentialStatuses((prev) => ({ ...prev, [cred.credentialRef]: info }));
+      }
+      setPackMessage(`已清除 ${cred.envVar}，将降级为零密钥公开限额运行`);
+    } catch (err) {
+      setPackMessage(`清除 ${cred.envVar} 失败：${err instanceof Error ? err.message : String(err)}`);
+    }
   };
 
   return (
@@ -205,22 +517,101 @@ function DesktopPacksAndReleaseCard() {
               重启后台引擎
             </button>
           </div>
+          {banners.length > 0 ? (
+            <div className="wb-index-warning" role="status" data-desktop-pack-banners="">
+              {banners.map((banner, idx) => (
+                <div key={`${banner.packId}-${banner.code}-${banner.requirementId ?? idx}`} data-desktop-pack-banner={banner.code}>
+                  {banner.message}
+                </div>
+              ))}
+            </div>
+          ) : null}
           {packs.length === 0 ? (
             <div className="wb-index-state">当前未安装领域包</div>
           ) : (
             <ul className="wb-runs-root-list" data-desktop-packs-list="">
-              {packs.map((pack) => (
-                <li key={pack.packId}>
-                  <strong>{pack.name || pack.packId}</strong>
-                  <span>v{pack.activeVersion || '—'} · {pack.status || 'unknown'}{pack.pendingRestart ? '（待重启）' : ''}</span>
-                  <button type="button" className="wb-link-btn" onClick={() => { void bridge.domainPacks?.setEnabled?.(pack.packId, pack.enabled === false); }}>
-                    {pack.enabled === false ? '启用' : '禁用'}
-                  </button>
-                </li>
-              ))}
+              {packs.map((pack) => {
+                const reqs = Array.isArray(pack.dataRequirements) ? pack.dataRequirements : [];
+                const mismatchByReq = new Map(
+                  (pack.optionalDataMismatches ?? []).map((item) => [item.requirementId, item]),
+                );
+                return (
+                  <li key={pack.packId} data-desktop-pack-item={pack.packId}>
+                    <strong>{pack.name || pack.packId}</strong>
+                    <span>
+                      v{pack.activeVersion || '—'} · {pack.status || 'unknown'}
+                      {pack.sidecarStatus ? ` · sidecar:${pack.sidecarStatus}` : ''}
+                      {pack.pendingRestart ? '（待重启）' : ''}
+                    </span>
+                    <button
+                      type="button"
+                      className="wb-link-btn"
+                      onClick={() => {
+                        void bridge.domainPacks?.setEnabled?.(pack.packId, pack.enabled === false).then(() => {
+                          refreshPacks();
+                        });
+                      }}
+                    >
+                      {pack.enabled === false ? '启用' : '禁用'}
+                    </button>
+                    {reqs.length > 0 ? (
+                      <ul className="wb-runs-root-list" data-desktop-pack-datasets={pack.packId}>
+                        {reqs.map((req) => {
+                          const boundPath = pack.bindings?.[req.id]?.directoryPath;
+                          const mismatch = mismatchByReq.get(req.id);
+                          return (
+                            <li key={req.id} data-desktop-pack-dataset-slot={`${pack.packId}:${req.id}`}>
+                              <span>
+                                <strong>{req.id}</strong>
+                                {req.required === false ? '（可选）' : '（必需）'}
+                                {boundPath ? ` · ${boundPath}` : ' · 未绑定'}
+                              </span>
+                              <button
+                                type="button"
+                                className="wb-link-btn"
+                                data-desktop-pack-bind={`${pack.packId}:${req.id}`}
+                                onClick={() => { void bindDatasetSlot(pack.packId, req.id); }}
+                              >
+                                {boundPath ? '重新绑定' : '绑定目录'}
+                              </button>
+                              {boundPath ? (
+                                <button
+                                  type="button"
+                                  className="wb-link-btn"
+                                  data-desktop-pack-unbind={`${pack.packId}:${req.id}`}
+                                  onClick={() => { void unbindDatasetSlot(pack.packId, req.id); }}
+                                >
+                                  解绑
+                                </button>
+                              ) : null}
+                              {mismatch ? (
+                                <span className="wb-index-warning" role="status" data-desktop-pack-optional-mismatch={req.id}>
+                                  可选槽位校验降级：{mismatch.reason}
+                                </span>
+                              ) : null}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    ) : null}
+                    <DesktopPackMcpAndCredentialsPanel
+                      pack={pack}
+                      credentialStatuses={credentialStatuses}
+                      credentialDrafts={credentialDrafts}
+                      onDraftChange={(ref, val) => {
+                        setCredentialDrafts((prev) => ({ ...prev, [ref]: val }));
+                      }}
+                      onToggleMcpEnabled={(pid, srv) => { void toggleMcpEnabled(pid, srv); }}
+                      onToggleRemoteAuth={(pid, srv) => { void toggleRemoteAuth(pid, srv); }}
+                      onSaveCredential={(pid, cred) => { void savePackCredential(pid, cred); }}
+                      onClearCredential={(pid, cred) => { void clearPackCredential(pid, cred); }}
+                    />
+                  </li>
+                );
+              })}
             </ul>
           )}
-          {packMessage ? <div className="wb-index-note">{packMessage}</div> : null}
+          {packMessage ? <div className="wb-index-note" data-desktop-pack-message="">{packMessage}</div> : null}
         </section>
       ) : null}
       {bridge.releaseInfo ? (

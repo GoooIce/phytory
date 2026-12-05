@@ -2163,3 +2163,350 @@ test('Slice I (Unchallenged Areas): submitInlineCanvasDraft runs single-pass shi
     assert.equal(updatedDraft?.composition.datasetVersion, 'v-live-sroot');
   }
 });
+
+test('Slice 2 regression: Canvas sendDshTurn passes sessionId and omits turnKey when calling /domain-skills/mount', async (t) => {
+  const mkCompletedLog = (sessionId: string, rpcId: string, prompt: string, answer: string) => [
+    { type: 'session', id: sessionId, cwd: '/repo' },
+    { type: 'turn/start', seq: 1, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, data: { id: `u-${sessionId}`, source: { kind: 'user', rpcId }, content: prompt } },
+    { type: 'assistant/message', seq: 3, data: { message: { id: `a-${sessionId}`, content: answer } } },
+    { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
+  ].map(l => JSON.stringify(l)).join('\n');
+  const originalFetch = globalThis.fetch;
+  const capturedMountBodies: Array<Record<string, unknown>> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url.includes('/thoughtdag/api/domain-skills/mount')) {
+      capturedMountBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+      return new Response(JSON.stringify({
+        ok: true,
+        phase: 'mounted',
+        routeKind: 'quick_task_narrow',
+        agentPreset: 'neutral-mode',
+        mountedSkills: [{ id: 'neutral-skill-001', subdomain: 'QC', packId: 'neutral-pack', summary: 'QC' }],
+        decisionDurationMs: 12,
+        reasonCode: 'ok',
+        driver: 'decisions',
+        quickTaskId: 'qt-qc',
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({}), { status: 404 });
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const projectId = 'proj-canvas-mount-turnkey';
+  const graph = decodeGraph({
+    nodes: [
+      { id: 'n-qt', data: { kind: 'thought', question: 'Run QC on sample 1' } },
+      { id: 'n-cmd', data: { kind: 'thought', question: '/neutral-skill-001 inspect sample 2' } },
+    ],
+    edges: [],
+  })!;
+  let createdIdx = 0;
+  const env = createInMemoryTurnLifecycleEnv({
+    materials: { workspaces: [{ workspaceId: 'ws-dm', files: {} }] },
+    graph: { projectId, nodes: graph.nodes, edges: graph.edges, phytoryWorkspaceId: 'ws-dm' },
+    host: {
+      onCreateSession: async () => `sess-dm-${++createdIdx}`,
+      resolveRpcId: () => `rpc-fresh-${createdIdx}`,
+    },
+  });
+  env.host.setSessionLog('sess-dm-1', mkCompletedLog('sess-dm-1', 'rpc-fresh-1', 'Run QC on sample 1', 'QC done'));
+  env.host.setSessionLog('sess-dm-2', mkCompletedLog('sess-dm-2', 'rpc-fresh-2', '/neutral-skill-001 inspect sample 2', 'Inspect done'));
+
+  await sendDshTurn('n-qt', 'Run QC on sample 1', {
+    preset: 'neutral-mode',
+    quickTaskId: 'qt-qc',
+    ports: env.ports,
+  });
+  await sendDshTurn('n-cmd', '/neutral-skill-001 inspect sample 2', {
+    preset: 'neutral-mode',
+    ports: env.ports,
+  });
+
+  assert.equal(capturedMountBodies.length, 2);
+  assert.equal(capturedMountBodies[0].sessionId, 'sess-dm-1');
+  assert.equal(capturedMountBodies[0].quickTaskId, 'qt-qc');
+  assert.equal(capturedMountBodies[0].turnKey, undefined, 'Canvas must not pass nodeId as turnKey');
+  assert.equal(capturedMountBodies[1].sessionId, 'sess-dm-2');
+  assert.equal(capturedMountBodies[1].turnKey, undefined, 'Canvas explicit /cmd must not pass nodeId as turnKey');
+});
+
+test('Slice 5 regression: post-mount writability guard aborts on canvas switch/archive during async mount and resumeSessionId preserves existing dynamicSkillMount', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  // 1) Canvas switch during async mountDynamicDomainSkills aborts submission and cancels fresh session
+  {
+    const projectId = 'proj-mount-toctou-switch';
+    const graph = decodeGraph({
+      nodes: [{ id: 'n-switch', data: { kind: 'thought', question: 'Analyze dataset variance' } }],
+      edges: [],
+    })!;
+    const env = createInMemoryTurnLifecycleEnv({
+      materials: { workspaces: [{ workspaceId: 'ws-sw', files: {} }] },
+      graph: { projectId, nodes: graph.nodes, edges: graph.edges, phytoryWorkspaceId: 'ws-sw' },
+      host: { onCreateSession: async () => 'sess-sw-fresh' },
+    });
+
+    globalThis.fetch = (async () => {
+      // Simulate user switching to another canvas while async /mount is in flight
+      env.graph.setActiveState({ projectId: 'proj-other-canvas' });
+      return new Response(JSON.stringify({
+        ok: true,
+        phase: 'mounted',
+        routeKind: 'two_stage',
+        agentPreset: 'neutral-mode',
+        mountedSkills: [{ id: 'neutral-skill-001', subdomain: 'QC', packId: 'neutral-pack', summary: 'QC' }],
+        decisionDurationMs: 10,
+        reasonCode: 'ok',
+        driver: 'decisions',
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as typeof fetch;
+
+    await assert.rejects(
+      () => sendDshTurn('n-switch', 'Analyze dataset variance', { preset: 'neutral-mode', ports: env.ports }),
+      /状态已变更|不可编辑/,
+    );
+    assert.equal(env.host.submittedPrompts.length, 0, 'must abort before observer.submit when canvas switched during async mount');
+    assert.deepEqual(env.host.cancelCalls, ['sess-sw-fresh'], 'fresh session must be cancelled on post-mount abort');
+  }
+
+  // 2) Node archived during async mountDynamicDomainSkills aborts submission (patchNode returns false)
+  {
+    const projectId = 'proj-mount-toctou-archive';
+    const graph = decodeGraph({
+      nodes: [{ id: 'n-arch', data: { kind: 'thought', question: 'Analyze archived race' } }],
+      edges: [],
+    })!;
+    const env = createInMemoryTurnLifecycleEnv({
+      materials: { workspaces: [{ workspaceId: 'ws-ar', files: {} }] },
+      graph: { projectId, nodes: graph.nodes, edges: graph.edges, phytoryWorkspaceId: 'ws-ar' },
+      host: { onCreateSession: async () => 'sess-ar-fresh' },
+    });
+
+    globalThis.fetch = (async () => {
+      // Archive node mid-flight while /mount resolves
+      await env.ports.graph.updateProjectGraph(projectId, (g) => ({
+        ...g,
+        nodes: g.nodes.map((n) => (n.id === 'n-arch' ? { ...n, data: { ...n.data, archived: true } } : n)),
+      }));
+      return new Response(JSON.stringify({
+        ok: true,
+        phase: 'mounted',
+        routeKind: 'two_stage',
+        agentPreset: 'neutral-mode',
+        mountedSkills: [{ id: 'neutral-skill-001', subdomain: 'QC', packId: 'neutral-pack', summary: 'QC' }],
+        decisionDurationMs: 10,
+        reasonCode: 'ok',
+        driver: 'decisions',
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as typeof fetch;
+
+    await assert.rejects(
+      () => sendDshTurn('n-arch', 'Analyze archived race', { preset: 'neutral-mode', ports: env.ports }),
+      /状态已变更|不可编辑/,
+    );
+    assert.equal(env.host.submittedPrompts.length, 0, 'must abort before observer.submit when node archived during async mount');
+    assert.deepEqual(env.host.cancelCalls, ['sess-ar-fresh']);
+  }
+
+  // 3) resumeSessionId retry must NOT unconditionally wipe an existing dynamicSkillMount record
+  {
+    const projectId = 'proj-resume-keep-mount';
+    const priorMount = {
+      phase: 'mounted' as const,
+      routeKind: 'two_stage' as const,
+      mountedSkills: [{ id: 'neutral-skill-001', subdomain: 'QC', packId: 'neutral-pack', summary: 'QC' }],
+      decisionDurationMs: 18,
+      reasonCode: 'ok',
+    };
+    const graph = decodeGraph({
+      nodes: [{
+        id: 'n-resume',
+        data: {
+          kind: 'thought',
+          question: 'Resume prior turn',
+          dshSessionId: 'sess-existing-1',
+          dshPreset: 'standard',
+          dshTurnState: 'error',
+          dynamicSkillMount: priorMount,
+        },
+      }],
+      edges: [],
+    })!;
+    const env = createInMemoryTurnLifecycleEnv({
+      materials: { workspaces: [{ workspaceId: 'ws-res', files: {} }] },
+      graph: { projectId, nodes: graph.nodes, edges: graph.edges, phytoryWorkspaceId: 'ws-res' },
+      host: {
+        resolveRpcId: () => 'rpc-res-1',
+        sessionLogs: {
+          'sess-existing-1': [
+            { type: 'session', id: 'sess-existing-1', cwd: '/repo' },
+            { type: 'turn/start', seq: 1, data: { turn: 1 } },
+            { type: 'user/message', seq: 2, data: { id: 'u-1', source: { kind: 'user', rpcId: 'rpc-res-1' }, content: 'Resume prior turn' } },
+            { type: 'assistant/message', seq: 3, data: { message: { id: 'a-1', content: 'Resumed answer' } } },
+            { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
+          ].map((l) => JSON.stringify(l)).join('\n'),
+        },
+      },
+    });
+
+    await sendDshTurn('n-resume', 'Resume prior turn', {
+      preset: 'standard',
+      resumeSessionId: 'sess-existing-1',
+      ports: env.ports,
+    });
+    const updatedNode = env.graph.getProjectGraph(projectId)!.nodes.find((n) => n.id === 'n-resume')!;
+    assert.deepEqual(
+      updatedNode.data.dynamicSkillMount,
+      priorMount,
+      'resumeSessionId retry must not wipe existing dynamicSkillMount record',
+    );
+  }
+});
+
+test('Slice 6 regression: queued Canvas branch send retains quickTaskId and workspaceSignals through requestBranchSend dequeue -> sendDshTurn', async (t) => {
+  const originalFetch = globalThis.fetch;
+  const capturedMountBodies: Array<Record<string, unknown>> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url.includes('/thoughtdag/api/domain-skills/mount')) {
+      capturedMountBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+      return new Response(JSON.stringify({
+        ok: true,
+        phase: 'mounted',
+        routeKind: 'quick_task_narrow',
+        agentPreset: 'neutral-mode',
+        mountedSkills: [{ id: 'neutral-skill-001', subdomain: 'QC', packId: 'neutral-pack', summary: 'QC' }],
+        decisionDurationMs: 11,
+        reasonCode: 'ok',
+        driver: 'decisions',
+        quickTaskId: 'qt-queued-1',
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({}), { status: 404 });
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const projectId = 'proj-queued-qt-signals';
+  const base = decodeGraph({
+    nodes: [
+      { id: 'p-wait', data: { kind: 'thought', question: 'Parent running', dshTurnState: 'running', dshPreset: 'neutral-mode' } },
+    ],
+    edges: [],
+  })!;
+  const draft = prepareCanvasDraft({
+    projectId,
+    requestId: 'c-queued-qt',
+    intent: 'branch',
+    sourceNodeIds: ['p-wait'],
+    branchParentNodeId: 'p-wait',
+    contextPassMode: 'output-citation',
+    nodes: base.nodes,
+    edges: base.edges,
+    now: '2026-12-05T14:00:00Z',
+    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
+    branchQuestionText: 'Run queued quick task QC',
+  });
+  draft.branchDraftText = 'Run queued quick task QC';
+  const full = decodeGraph({
+    nodes: [
+      ...base.nodes,
+      { id: 'c-queued-qt', data: { kind: 'thought', question: draft.question, questionDraft: draft, dshPreset: 'neutral-mode' } },
+    ],
+    edges: [
+      { id: 'e-q-qt', source: 'p-wait', target: 'c-queued-qt', data: { contextPassMode: 'output-citation', edgeRole: 'thought' } },
+    ],
+  })!;
+  const env = createInMemoryTurnLifecycleEnv({
+    materials: { workspaces: [{ workspaceId: 'ws-qqt', files: {} }] },
+    graph: { projectId, nodes: full.nodes, edges: full.edges, phytoryWorkspaceId: 'ws-qqt' },
+    host: {
+      onCreateSession: async () => 'sess-qqt-child',
+      resolveRpcId: () => 'rpc-qqt-1',
+      sessionLogs: {
+        'sess-qqt-child': [
+          { type: 'session', id: 'sess-qqt-child', cwd: '/repo' },
+          { type: 'turn/start', seq: 1, data: { turn: 1 } },
+          { type: 'user/message', seq: 2, data: { id: 'u-qqt', source: { kind: 'user', rpcId: 'rpc-qqt-1' }, content: 'Run queued quick task QC' } },
+          { type: 'assistant/message', seq: 3, data: { message: { id: 'a-qqt', content: 'Queued QC finished' } } },
+          { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
+        ].map((l) => JSON.stringify(l)).join('\n'),
+      },
+    },
+  });
+
+  const queuedRes = await submitInlineCanvasDraft('c-queued-qt', {
+    preset: 'neutral-mode',
+    quickTaskId: 'qt-queued-1',
+    workspaceSignals: ['git', 'python'],
+    ports: env.ports,
+  });
+  assert.deepEqual(queuedRes, { status: 'waiting' });
+  assert.equal(capturedMountBodies.length, 0);
+
+  // Mark parent complete and dequeue queued branch send
+  env.graph.setActiveState({
+    nodes: env.graph.getActiveContext().nodes.map((n) => (
+      n.id === 'p-wait' ? { ...n, data: { ...n.data, dshTurnState: 'completed', response: 'Parent finished' } } : n
+    )),
+  });
+  await runQueuedBranchSendForTest(projectId, 'c-queued-qt', env.ports);
+
+  assert.equal(capturedMountBodies.length, 1);
+  assert.equal(capturedMountBodies[0].quickTaskId, 'qt-queued-1', 'queued branch send must forward quickTaskId');
+  assert.deepEqual(capturedMountBodies[0].workspaceSignals, ['git', 'python'], 'queued branch send must forward workspaceSignals');
+});
+
+test('Slice 7 regression: explicit /cmd updates node dynamicSkillMount when host returns skipped or none (no stale optimistic capsule)', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  for (const hostPhase of ['skipped', 'none'] as const) {
+    globalThis.fetch = (async () => new Response(JSON.stringify({
+      ok: true,
+      phase: hostPhase,
+      routeKind: 'explicit_slash',
+      agentPreset: 'neutral-mode',
+      mountedSkills: [],
+      decisionDurationMs: 4,
+      reasonCode: hostPhase === 'skipped' ? 'dataset_not_ready' : 'unknown_skill',
+      driver: 'none',
+    }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
+
+    const projectId = `proj-explicit-${hostPhase}`;
+    const nodeId = `n-explicit-${hostPhase}`;
+    const prompt = '/unready-skill run check';
+    const graph = decodeGraph({
+      nodes: [{ id: nodeId, data: { kind: 'thought', question: prompt } }],
+      edges: [],
+    })!;
+    const env = createInMemoryTurnLifecycleEnv({
+      materials: { workspaces: [{ workspaceId: 'ws-exp', files: {} }] },
+      graph: { projectId, nodes: graph.nodes, edges: graph.edges, phytoryWorkspaceId: 'ws-exp' },
+      host: {
+        onCreateSession: async () => `sess-exp-${hostPhase}`,
+        resolveRpcId: () => `rpc-exp-${hostPhase}`,
+        sessionLogs: {
+          [`sess-exp-${hostPhase}`]: [
+            { type: 'session', id: `sess-exp-${hostPhase}`, cwd: '/repo' },
+            { type: 'turn/start', seq: 1, data: { turn: 1 } },
+            { type: 'user/message', seq: 2, data: { id: 'u-exp', source: { kind: 'user', rpcId: `rpc-exp-${hostPhase}` }, content: prompt } },
+            { type: 'assistant/message', seq: 3, data: { message: { id: 'a-exp', content: 'done' } } },
+            { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
+          ].map((l) => JSON.stringify(l)).join('\n'),
+        },
+      },
+    });
+
+    await sendDshTurn(nodeId, prompt, { preset: 'neutral-mode', ports: env.ports });
+    const updated = env.graph.getProjectGraph(projectId)!.nodes.find((n) => n.id === nodeId)!;
+    assert.equal(
+      updated.data.dynamicSkillMount?.phase,
+      hostPhase,
+      `optimistic mounted capsule must be replaced by host phase=${hostPhase}`,
+    );
+    assert.deepEqual(updated.data.dynamicSkillMount?.mountedSkills, []);
+  }
+});

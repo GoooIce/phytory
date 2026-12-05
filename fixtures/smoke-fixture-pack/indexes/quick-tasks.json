@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "quickTasks": [
+    {
+      "id": "smoke-baseline-check",
+      "group": "diagnostics",
+      "groupLabel": "诊断核查",
+      "title": "基线完整性自检",
+      "displayPrompt": "请对当前工作区执行一次中性冒烟基线核查，梳理输入结构与潜在缺口。",
+      "inputMode": "topic",
+      "entrySkill": "smoke-check",
+      "conditionalSkills": [
+        {
+          "skill": "smoke-knowledge-audit",
+          "when": "当用户需要核对已绑定的中性知识目录内容与版本一致性时挂载"
+        }
+      ],
+      "deliverables": [
+        "结构化基线检查清单",
+        "缺口与风险摘要"
+      ],
+      "stopConditions": [
+        "完成基线核查且无未解阻塞项时停止"
+      ]
+    },
+    {
+      "id": "smoke-data-synthesis",
+      "group": "synthesis",
+      "groupLabel": "综合汇总",
+      "title": "知识目录与观测综合简报",
+      "displayPrompt": "请结合当前输入数据与中性知识目录，整理一份结构化的中性综合简报。",
+      "inputMode": "data",
+      "entrySkill": "smoke-summary-brief",
+      "conditionalSkills": [
+        {
+          "skill": "smoke-check",
+          "when": "当输入数据结构未经过基线校验时先挂载基线检查"
+        },
+        {
+          "skill": "smoke-knowledge-audit",
+          "when": "当需要交叉核对中性知识目录中的参考条目时挂载"
+        }
+      ],
+      "dataRequirements": ["smoke-knowledge"],
+      "deliverables": [
+        "中性综合简报",
+        "引用边界与缺失项说明"
+      ],
+      "stopConditions": [
+        "输出完整简报并标明待人工确认项后停止"
+      ]
+    }
+  ]
+}

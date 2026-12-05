@@ -10,6 +10,7 @@ import {
   DESKTOP_PRELOAD_CHANNELS,
   DESKTOP_PYTHON_MINOR,
   DESKTOP_SHELL_ORIGIN,
+  DESKTOP_SIDECAR_STATUSES,
   isValidActiveTaskSummary,
   isValidHostToMainMessage,
   isValidMainToHostMessage,
@@ -17,7 +18,8 @@ import {
 } from '../src/desktop-ipc-contract.mjs';
 
 test('locks desktop identity and manual release IPC contract constants', () => {
-  assert.equal(DESKTOP_HOST_CONTRACT_VERSION, '1.0.0');
+  assert.equal(DESKTOP_HOST_CONTRACT_VERSION, '2.0.0');
+  assert.deepEqual(DESKTOP_SIDECAR_STATUSES, ['starting', 'ready', 'restarting', 'degraded', 'stopped']);
   assert.equal(DESKTOP_PYTHON_MINOR, '3.13');
   assert.equal(DESKTOP_APP_NAME, 'Phytory');
   assert.equal(DESKTOP_BUNDLE_ID, 'org.phytory.desktop');
@@ -35,15 +37,28 @@ test('locks desktop identity and manual release IPC contract constants', () => {
 test('validates shared Main <-> Host IPC messages cleanly', () => {
   assert.equal(isValidMainToHostMessage({ type: 'quit-inspection', requestId: 1 }), true);
   assert.equal(isValidMainToHostMessage({ type: 'quit-inspection', requestId: 'bad' }), false);
+  for (const status of ['starting', 'ready', 'restarting', 'degraded', 'stopped']) {
+    assert.equal(
+      isValidMainToHostMessage({
+        type: 'sidecar-endpoint-update',
+        requestId: 2,
+        packId: 'smoke-fixture-pack',
+        baseUrl: status === 'ready' ? 'http://127.0.0.1:41234' : null,
+        status,
+      }),
+      true,
+      `expected 5-state sidecar status "${status}" to validate`,
+    );
+  }
   assert.equal(
     isValidMainToHostMessage({
       type: 'sidecar-endpoint-update',
       requestId: 2,
       packId: 'smoke-fixture-pack',
-      baseUrl: 'http://127.0.0.1:41234',
-      status: 'ready',
+      baseUrl: null,
+      status: 'circuit_open',
     }),
-    true,
+    false,
   );
   assert.equal(
     isValidHostToMainMessage({
@@ -78,6 +93,7 @@ test('domain pack IPC exposes only the local kernel operations and status events
       DOMAIN_PACKS_IMPORT: 'phytory:domain-packs:import',
       DOMAIN_PACKS_SET_ENABLED: 'phytory:domain-packs:set-enabled',
       DOMAIN_PACKS_BIND_DATASET: 'phytory:domain-packs:bind-dataset',
+      DOMAIN_PACKS_SET_MCP_SERVER_STATE: 'phytory:domain-packs:set-mcp-server-state',
       DOMAIN_PACKS_RESTART_ENGINE: 'phytory:domain-packs:restart-engine',
       DOMAIN_PACKS_STATUS_CHANGED: 'phytory:domain-packs:status-changed',
     },

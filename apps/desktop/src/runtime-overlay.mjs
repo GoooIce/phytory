@@ -22,6 +22,7 @@ export async function generateDesktopRuntimeConfig({
   safeMode = false,
   devHmr = false,
   domainExtensions = [],
+  domainPackBindings = {},
   extraPatches = [],
 }) {
   const profileDir = join(resolve(dshHomeDir), 'desktop-profile');
@@ -75,10 +76,12 @@ export async function generateDesktopRuntimeConfig({
           sharedCanvases: true,
           desktopPersistence: true,
           stateDir: dataDir,
+          dshNodeModulesDir: dshNodeModulesDir || '',
           python: pythonRuntime?.executable,
           pythonBin: pythonRuntime?.executable,
           pythonArgs: pythonRuntime?.flags || ['-s', '-B', '-E'],
           domainExtensions: safeMode ? [] : domainExtensions,
+          domainPackBindings: safeMode ? {} : domainPackBindings,
         },
       },
     ],

@@ -58,6 +58,8 @@ export interface SubmitInlineCanvasDraftOptions {
   preset?: string;
   model?: string;
   reasoningEffort?: string;
+  quickTaskId?: string | null;
+  workspaceSignals?: readonly string[];
   fetchVersion?: () => Promise<string | null>;
   host?: MaterialsHost;
   ports?: TurnLifecyclePorts;
@@ -204,6 +206,8 @@ export async function submitInlineCanvasDraft(
       preset: options.preset,
       model: options.model,
       reasoningEffort: options.reasoningEffort,
+      ...(options.quickTaskId ? { quickTaskId: options.quickTaskId } : {}),
+      ...(options.workspaceSignals?.length ? { workspaceSignals: options.workspaceSignals } : {}),
       ports,
     });
     return { status };
@@ -213,6 +217,8 @@ export async function submitInlineCanvasDraft(
     preset: options.preset,
     model: options.model,
     reasoningEffort: options.reasoningEffort,
+    ...(options.quickTaskId ? { quickTaskId: options.quickTaskId } : {}),
+    ...(options.workspaceSignals?.length ? { workspaceSignals: options.workspaceSignals } : {}),
     ports,
   });
   return { status: 'sent' };

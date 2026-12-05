@@ -1,6 +1,6 @@
 /** Host-local persistence routes for ADR 0039 quasi-core workbench state. */
 import { randomUUID } from 'node:crypto'
-import { lstat, mkdir, open, readFile, rename, stat, unlink } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, rename, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import {

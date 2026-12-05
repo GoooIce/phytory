@@ -1,4 +1,4 @@
-export declare const DESKTOP_HOST_CONTRACT_VERSION: '1.0.0';
+export declare const DESKTOP_HOST_CONTRACT_VERSION: '2.0.0';
 export declare const DESKTOP_PYTHON_MINOR: '3.13';
 export declare const DESKTOP_APP_NAME: 'Phytory';
 export declare const DESKTOP_APP_DISPLAY_NAME_ZH: '禾络（Phytory）';
@@ -9,7 +9,7 @@ export declare const DESKTOP_SHELL_ORIGIN: 'phytory-app://shell';
 export declare const DESKTOP_DATA_SCHEMA_VERSION: 1;
 
 export type DesktopTaskKind = 'research_turn' | 'queued_draft' | 'python_tool';
-export type DesktopSidecarStatus = 'ready' | 'degraded' | 'stopped';
+export type DesktopSidecarStatus = 'starting' | 'ready' | 'restarting' | 'degraded' | 'stopped';
 export type DesktopCredentialRpcOp =
   | 'resolve'
   | 'describe'
@@ -64,6 +64,7 @@ export declare const DESKTOP_PRELOAD_CHANNELS: Readonly<{
   DOMAIN_PACKS_IMPORT: 'phytory:domain-packs:import';
   DOMAIN_PACKS_SET_ENABLED: 'phytory:domain-packs:set-enabled';
   DOMAIN_PACKS_BIND_DATASET: 'phytory:domain-packs:bind-dataset';
+  DOMAIN_PACKS_SET_MCP_SERVER_STATE: 'phytory:domain-packs:set-mcp-server-state';
   DOMAIN_PACKS_RESTART_ENGINE: 'phytory:domain-packs:restart-engine';
   DOMAIN_PACKS_STATUS_CHANGED: 'phytory:domain-packs:status-changed';
   WORKSPACE_OPEN_PATH: 'phytory:workspace:open-path';

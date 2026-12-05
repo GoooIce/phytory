@@ -2,9 +2,18 @@
   "packId": "smoke-fixture-pack",
   "name": "Smoke Fixture Pack",
   "version": "1.0.0",
-  "description": "Neutral reference domain pack validating D6 contract, sidecar supervision, and isolated panel serving.",
-  "compatibleHostContract": "^1.0.0",
+  "description": "Neutral reference domain pack validating hostContractVersion 2.0.0, Domain Mode preset isolation, zero-copy dynamic skills, verified indexes, quick tasks, sidecar dataset bindings, phytorySidecars service, and isolated panel serving.",
+  "compatibleHostContract": "^2.0.0",
   "pythonMinor": "3.13",
+  "domainMode": {
+    "presetId": "smoke-neutral",
+    "name": "中性冒烟模式",
+    "description": "用于验证可插拔领域包契约的最小中性模式",
+    "order": 100,
+    "basePreset": "standard",
+    "skillMounting": "dynamic",
+    "environmentNote": "Smoke Fixture Pack neutral environment note: run read-only diagnostic checklists and preserve literal {{evidence}} markers."
+  },
   "dshPlugin": {
     "entry": "dsh/plugin.mjs",
     "tools": ["smoke_echo"]
@@ -14,23 +23,19 @@
     "healthPath": "/health",
     "startupTimeoutMs": 10000
   },
+  "dataRequirements": [
+    {
+      "id": "smoke-knowledge",
+      "required": false,
+      "description": "可选中性知识目录（Markdown YAML frontmatter 版本入口）",
+      "versionFile": "knowledge/index.md",
+      "expectedSchemaVersion": "1.0"
+    }
+  ],
   "workbenchExtensions": {
-    "presets": [
-      {
-        "id": "smoke-neutral",
-        "name": "中性冒烟模式",
-        "description": "用于验证可插拔领域包契约的最小中性模式",
-        "scientific": false
-      }
-    ],
     "protocolPresets": {
       "smoke.v1": "smoke-neutral"
     },
-    "slashSkills": [
-      {
-        "name": "smoke-check"
-      }
-    ],
     "ledgerRoutes": [
       {
         "id": "smoke-panel",
@@ -56,10 +61,31 @@
       "path": "examples/smoke-canvas.json"
     }
   ],
-  "skills": [
+  "skillsIndex": "indexes/skills.json",
+  "quickTasksIndex": "indexes/quick-tasks.json",
+  "mcpServers": [
     {
-      "name": "smoke-check",
-      "path": "skills/smoke-check/SKILL.md"
+      "serverName": "smoke_stub",
+      "transport": "stdio",
+      "runtime": "node",
+      "entry": "mcp/smoke_stub_mcp.mjs",
+      "readOnly": true,
+      "description": "Neutral bundled Node stdio stub MCP server verifying static read-only auto-allow vs undeclared fail-closed Runtime Host Approval.",
+      "declaredTools": [
+        {
+          "name": "smoke_lookup",
+          "readOnly": true,
+          "summary": "Read-only neutral lookup returning external/not_evidence metadata"
+        }
+      ],
+      "optionalCredentials": [
+        {
+          "envVar": "SMOKE_OPTIONAL_API_KEY",
+          "label": "Smoke Optional API Key",
+          "description": "Optional write-only key verifying scrubbed env injection and zero-key public quota degradation.",
+          "required": false
+        }
+      ]
     }
   ]
 }

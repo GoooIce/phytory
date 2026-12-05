@@ -639,3 +639,102 @@ test('tracked-symlink: flags git-tracked dependency symlinks (mode 120000)', () 
     assert.equal(symlinkHits[0].file, '.venv');
   });
 });
+
+test('bio-domain-hardcode: blocks bioinformatics mode, MCP tool, and bio pack identifiers across all MIT base surfaces', () => {
+  withFixture(
+    {
+      'workbench/src/bio-leak.ts': [
+        "export const preset = 'bioinformatics-mode';",
+        "export const pack = 'phytory-bio-pack';",
+        "export const clean = 'neutral-domain-mode';",
+      ].join('\n'),
+      'workbench/dsh/bio-mcp.mjs': "export const server = 'bio_public_data';\n",
+      'apps/desktop/src/bio-pack.mjs': "export const tool = 'bio_gene_lookup';\n",
+      'packages/workbench-protocols/src/bio-contract.mjs': "export const q = 'bio_literature_quick_lookup';\n",
+      'fixtures/smoke-fixture-pack/manifest.json': '{"id":"smoke-fixture-pack","mode":"bioinformatics-mode"}\n',
+      'pipeline/new_helper.py': "PACK_NAME = 'bio_domain_pack'\nMCP = 'bio_mcp_server'\n",
+    },
+    (root) => {
+      const res = scanBaseCompliance({ root });
+      assert.equal(res.ok, false);
+      const bio = res.violations.filter((v) => v.rule === 'bio-domain-hardcode');
+      assert.deepEqual(
+        bio.map((v) => `${v.file}:${v.line}`).sort(),
+        [
+          'apps/desktop/src/bio-pack.mjs:1',
+          'fixtures/smoke-fixture-pack/manifest.json:1',
+          'packages/workbench-protocols/src/bio-contract.mjs:1',
+          'pipeline/new_helper.py:1',
+          'pipeline/new_helper.py:2',
+          'workbench/dsh/bio-mcp.mjs:1',
+          'workbench/src/bio-leak.ts:1',
+          'workbench/src/bio-leak.ts:2',
+        ],
+      );
+    },
+  );
+});
+
+test('private-skill-source: blocks external private skill repository identifiers across MIT base surfaces', () => {
+  withFixture(
+    {
+      'workbench/src/private-skills.ts': [
+        "const a = 'codar';",
+        "const b = 'SpeedAI';",
+        "const c = 'diagram-to-pptx';",
+        "const d = 'claude-scientific-skills';",
+        "const e = 'k-dense-ai/scientific-skills';",
+        "const safe = 'domain-skill-catalog';",
+      ].join('\n'),
+      'fixtures/smoke-fixture-pack/skills/demo/SKILL.md': 'Imported from codar external skill pack.\n',
+      'workbench/dsh/private-ref.mjs': "export const repo = 'diagram-to-pptx';\n",
+    },
+    (root) => {
+      const res = scanBaseCompliance({ root });
+      assert.equal(res.ok, false);
+      const hits = res.violations.filter((v) => v.rule === 'private-skill-source');
+      assert.deepEqual(
+        hits.map((v) => `${v.file}:${v.line}`).sort(),
+        [
+          'fixtures/smoke-fixture-pack/skills/demo/SKILL.md:1',
+          'workbench/dsh/private-ref.mjs:1',
+          'workbench/src/private-skills.ts:1',
+          'workbench/src/private-skills.ts:2',
+          'workbench/src/private-skills.ts:3',
+          'workbench/src/private-skills.ts:4',
+          'workbench/src/private-skills.ts:5',
+        ],
+      );
+    },
+  );
+});
+
+test('network-private-host: blocks RFC1918 10/172, Tailscale CGNAT, link-local, and private remote endpoints without false positives on JS property access', () => {
+  withFixture(
+    {
+      'workbench/src/remote-endpoints.ts': [
+        "const lan10 = 'http://10.24.0.8:8080/mcp';",
+        "const lan172 = 'http://172.18.4.9:9000/api';",
+        "const tailscaleIp = 'http://100.88.12.34:4100/decide';",
+        "const linkLocal = 'http://169.254.169.254/latest/meta-data';",
+        "const tsDomain = 'https://lab-node.tail9a2b.ts.net/api';",
+        "const internalUrl = 'https://clef.internal/v1/decide';",
+        "const lanWs = 'wss://cluster.lan:8443/events';",
+        "const localUrl = 'http://lab-gateway.local:9000/mcp';",
+        "const internalHost = 'db.cluster.internal';",
+        "const safeLoopback = 'http://127.0.0.1:3080/thoughtdag/api/domain-extensions';",
+        "const safeJsProp = Boolean(ctx.get('loader')?.internal);",
+        "const safePublic = 'https://api.example.org/v1/health';",
+      ].join('\n'),
+    },
+    (root) => {
+      const res = scanBaseCompliance({ root });
+      assert.equal(res.ok, false);
+      const net = res.violations.filter((v) => v.rule === 'network-private-host');
+      assert.deepEqual(
+        net.map((v) => v.line),
+        [1, 2, 3, 4, 5, 6, 7, 8, 9],
+      );
+    },
+  );
+});

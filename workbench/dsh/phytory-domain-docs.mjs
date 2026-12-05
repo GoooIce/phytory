@@ -12,7 +12,6 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, readdir, readFile, unlink } from 'node:fs/promises'
-import { join } from 'node:path'
 import {
   DOMAIN_DOC_API_BASE,
   DOMAIN_DOC_RECEIPT_SCHEMA,

@@ -124,21 +124,39 @@ function DesktopStatusBanner() {
     ? (window as unknown as {
         phytoryDesktop?: {
           domainPacks?: {
-            list?: () => Promise<{ packs?: Array<{ packId: string; status?: string; reason?: string }> }>;
+            list?: () => Promise<{
+              packs?: Array<{ packId: string; status?: string; sidecarStatus?: string | null; reason?: string }>;
+              banners?: Array<{ packId: string; code: string; message: string }>;
+            }>;
             onStatusChanged?: (cb: () => void) => () => void;
           };
         };
       }).phytoryDesktop
     : undefined;
-  const [degradedPacks, setDegradedPacks] = useState<Array<{ packId: string; status?: string; reason?: string }>>([]);
+  const [degradedPacks, setDegradedPacks] = useState<Array<{ packId: string; label: string }>>([]);
 
   useEffect(() => {
     if (!desktop) return undefined;
     const refreshPacks = () => {
       void desktop.domainPacks?.list?.().then((res) => {
-        const flagged = (res?.packs ?? []).filter((p) =>
-          p.status === 'incompatible_disabled' || p.status === 'data_missing' || p.status === 'data_mismatch' || p.status === 'circuit_open',
-        );
+        const flagged: Array<{ packId: string; label: string }> = [];
+        for (const p of res?.packs ?? []) {
+          if (
+            p.status === 'incompatible_disabled' ||
+            p.status === 'data_missing' ||
+            p.status === 'data_mismatch' ||
+            p.status === 'circuit_open' ||
+            p.sidecarStatus === 'degraded'
+          ) {
+            const label = p.sidecarStatus === 'degraded' && p.status === 'ready' ? 'degraded' : (p.status || 'degraded');
+            flagged.push({ packId: p.packId, label });
+          }
+        }
+        for (const banner of res?.banners ?? []) {
+          if (banner.code === 'optional_data_mismatch' && !flagged.some((f) => f.packId === banner.packId && f.label === 'optional_data_mismatch')) {
+            flagged.push({ packId: banner.packId, label: 'optional_data_mismatch' });
+          }
+        }
         setDegradedPacks(flagged);
       }).catch(() => {});
     };
@@ -152,7 +170,7 @@ function DesktopStatusBanner() {
     <>
       {degradedPacks.length > 0 ? (
         <div className="wb-index-warning" role="status" data-desktop-pack-degraded="">
-          部分领域包已降级运行（通用画布不受影响）：{degradedPacks.map((p) => `${p.packId} (${p.status})`).join('、')}
+          部分领域包已降级运行（通用画布不受影响）：{degradedPacks.map((p) => `${p.packId} (${p.label})`).join('、')}
         </div>
       ) : null}
     </>

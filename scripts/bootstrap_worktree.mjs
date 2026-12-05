@@ -20,6 +20,7 @@ export const WORKTREE_DEP_SPECS = Object.freeze([
   { relPath: 'workbench/node_modules', lockRel: 'workbench/package-lock.json', label: 'workbench node_modules' },
   { relPath: 'apps/desktop/node_modules', lockRel: 'apps/desktop/package-lock.json', label: 'desktop node_modules' },
   { relPath: '.venv', lockRel: 'requirements.txt', label: 'Python .venv' },
+  { relPath: '.build/dsh-runtime', lockRel: 'packaging/dsh-runtime/package-lock.json', label: 'dsh runtime' },
 ]);
 
 function sha256File(absPath) {

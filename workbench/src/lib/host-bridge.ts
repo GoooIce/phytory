@@ -9,6 +9,28 @@ import {
   STAGING_MATERIAL_HOST_KINDS,
   WORKBENCH_STATE_PATHS,
 } from '../../../packages/workbench-protocols/src/workbench-state-contract.mjs';
+import type {
+  DomainModeBasePreset,
+  DomainModeSkillMounting,
+  DomainModeStaticCapabilities,
+  DomainQuickTaskDef,
+} from '../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
+import {
+  DYNAMIC_SKILL_AUDIT_PATH,
+  DYNAMIC_SKILL_MOUNT_PATH,
+  DYNAMIC_SKILL_TOTAL_TIMEOUT_MS,
+  isBuiltinGeneralPreset,
+  isValidDynamicSkillDriver,
+  isValidDynamicSkillMountPhase,
+  isValidDynamicSkillRouteKind,
+  sanitizeDynamicSkillAuditEntry,
+  type DynamicSkillAuditEntry,
+  type DynamicSkillDriver,
+  type DynamicSkillMountPhase,
+  type DynamicSkillMountResult,
+  type DynamicSkillRouteKind,
+  type MountedSkillSummary,
+} from '../../../packages/workbench-protocols/src/dynamic-skill-mounting-contract.mjs';
 import type { ResearchQuestion, ResearchQuestionAnswer } from './canvas-question.ts';
 import { getDomainApiBase } from './domain-extensions.ts';
 import {
@@ -67,6 +89,9 @@ export interface DshPresetOption {
   name: string;
   description?: string;
   isDefault?: boolean;
+  basePreset?: 'standard' | 'ptc';
+  skillMounting?: 'dynamic' | 'static';
+  packId?: string;
 }
 export interface DshSkillOption {
   name: string;
@@ -80,7 +105,17 @@ export interface DshSkillOption {
   titleZh?: string;
   workItemTargetKind?: string | null;
   requiresWorkspaceSignals?: readonly string[];
+  requiredDatasetSlots?: readonly string[];
+  datasetReady?: boolean;
+  disabled?: boolean;
+  missingDatasetSlots?: readonly string[];
+  guidanceRoute?: string;
   domainPackId?: string;
+  presetId?: string;
+  skillMounting?: 'dynamic' | 'static' | string;
+  group?: string;
+  groupLabel?: string;
+  routeSummary?: string;
 }
 export interface WorkspacePathOpenResult {
   ok: boolean;
@@ -291,6 +326,7 @@ interface ThoughtDagHost {
     getModelCatalog?(): Promise<HostModelCatalog>;
     listSkills?(input?: string | { sessionId?: string; workspaceId?: string }): Promise<DshSkillOption[]>;
     fork?(options: { sessionId: string; atSeq?: number }): Promise<string>;
+    selectPreset?(sessionId: string, agentPreset: string): Promise<{ ok: boolean; preset?: string; error?: string }>;
     cancel?(sessionId: string): Promise<{ ok: boolean; error?: string }>;
     create(options?: { agentPreset?: string; researchTask?: boolean; protocol?: 'investigation.v1'; compareExplanations?: boolean; workspaceId?: string; cwd?: string }): Promise<string>;
     observe(sessionId: string, listener: (snapshot: CanvasHostSnapshot) => void): Promise<CanvasHostObserver>;
@@ -1801,5 +1837,326 @@ export async function startResearchLabDraft(prompt: string): Promise<boolean> {
     return (await start({ preset: 'research', prompt })) !== false;
   } catch {
     return false;
+  }
+}
+
+export type {
+  DynamicSkillAuditEntry,
+  DynamicSkillDriver,
+  DynamicSkillMountPhase,
+  DynamicSkillMountResult,
+  DynamicSkillRouteKind,
+  MountedSkillSummary,
+};
+
+export interface DynamicSkillMountRequest {
+  agentPreset: string;
+  prompt: string;
+  sessionId?: string;
+  turnKey?: string;
+  quickTaskId?: string | null;
+  workspaceId?: string;
+  workspaceSignals?: readonly string[];
+  signal?: AbortSignal;
+}
+
+export interface DynamicSkillMountClientDeps {
+  apiBase?: string;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}
+
+function normalizeMountedSkillSummary(raw: unknown): MountedSkillSummary | null {
+  const rec = asRecord(raw);
+  const id = asText(rec?.id)?.trim();
+  const packId = asText(rec?.packId)?.trim();
+  if (!id || !packId) return null;
+  const subdomain = typeof rec?.subdomain === 'string' ? rec.subdomain.trim() : '';
+  const summary = typeof rec?.summary === 'string' ? rec.summary.trim() : '';
+  const group = asText(rec?.group)?.trim() || undefined;
+  const titleZh = asText(rec?.titleZh)?.trim() || undefined;
+  return {
+    id,
+    subdomain,
+    packId,
+    summary,
+    ...(group ? { group } : {}),
+    ...(titleZh ? { titleZh } : {}),
+  };
+}
+
+function normalizeStringList(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const list = raw
+    .filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+    .map((item) => item.trim());
+  return list.length > 0 ? list : undefined;
+}
+
+/**
+ * Request per-turn Domain Mode dynamic skill mounting from the host (`POST /thoughtdag/api/domain-skills/mount`).
+ * Builtin general presets return immediately in 0ms with zero network requests.
+ * Strictly fail-open on any network, timeout, HTTP, or payload error so message submission is never blocked.
+ */
+export async function mountDynamicDomainSkills(
+  request: DynamicSkillMountRequest,
+  deps: DynamicSkillMountClientDeps = {},
+): Promise<DynamicSkillMountResult> {
+  const startedAt = Date.now();
+  const agentPreset = typeof request.agentPreset === 'string' && request.agentPreset.trim()
+    ? request.agentPreset.trim()
+    : 'standard';
+  const quickTaskId = typeof request.quickTaskId === 'string' && request.quickTaskId.trim()
+    ? request.quickTaskId.trim()
+    : undefined;
+  const fallbackRouteKind: DynamicSkillRouteKind = quickTaskId ? 'quick_task_narrow' : 'two_stage';
+
+  if (isBuiltinGeneralPreset(agentPreset)) {
+    return {
+      ok: true,
+      phase: 'idle',
+      routeKind: 'none',
+      agentPreset,
+      mountedSkills: [],
+      decisionDurationMs: 0,
+      reasonCode: 'builtin_preset',
+      driver: 'local',
+    };
+  }
+
+  const fetchFn = deps.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
+  if (typeof fetchFn !== 'function') {
+    return {
+      ok: true,
+      phase: 'fail_open',
+      routeKind: fallbackRouteKind,
+      agentPreset,
+      mountedSkills: [],
+      decisionDurationMs: 0,
+      reasonCode: 'host_unavailable',
+      driver: 'fallback',
+      ...(quickTaskId ? { quickTaskId } : {}),
+    };
+  }
+
+  const apiBase = deps.apiBase ?? API;
+  const endpoint = `${apiBase}${DYNAMIC_SKILL_MOUNT_PATH.replace(/^\/api/, '')}`;
+  const clientTimeoutMs = typeof deps.timeoutMs === 'number' && Number.isFinite(deps.timeoutMs) && deps.timeoutMs > 0
+    ? Math.floor(deps.timeoutMs)
+    : DYNAMIC_SKILL_TOTAL_TIMEOUT_MS + 1000;
+  const signal = makeTimeoutSignal(clientTimeoutMs, request.signal);
+
+  try {
+    const response = await fetchFn(endpoint, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        agentPreset,
+        prompt: typeof request.prompt === 'string' ? request.prompt : '',
+        ...(request.sessionId ? { sessionId: request.sessionId } : {}),
+        ...(request.turnKey ? { turnKey: request.turnKey } : {}),
+        ...(quickTaskId ? { quickTaskId } : {}),
+        ...(request.workspaceId ? { workspaceId: request.workspaceId } : {}),
+        ...(Array.isArray(request.workspaceSignals) ? { workspaceSignals: [...request.workspaceSignals] } : {}),
+      }),
+      ...(signal ? { signal } : {}),
+    });
+
+    const raw = await response.json().catch(() => null);
+    const rec = asRecord(raw);
+    if (!response.ok || !rec || rec.ok !== true) {
+      return {
+        ok: true,
+        phase: 'fail_open',
+        routeKind: fallbackRouteKind,
+        agentPreset,
+        mountedSkills: [],
+        decisionDurationMs: Math.max(0, Date.now() - startedAt),
+        reasonCode: response.ok ? 'invalid_payload' : `host_http_${response.status}`,
+        driver: 'fallback',
+        ...(quickTaskId ? { quickTaskId } : {}),
+      };
+    }
+
+    const phase: DynamicSkillMountPhase = isValidDynamicSkillMountPhase(rec.phase) ? rec.phase : 'fail_open';
+    const routeKind: DynamicSkillRouteKind = isValidDynamicSkillRouteKind(rec.routeKind) ? rec.routeKind : fallbackRouteKind;
+    const driver: DynamicSkillDriver = isValidDynamicSkillDriver(rec.driver) ? rec.driver : 'fallback';
+    const mountedSkills = Array.isArray(rec.mountedSkills)
+      ? rec.mountedSkills
+        .map(normalizeMountedSkillSummary)
+        .filter((item): item is MountedSkillSummary => item !== null)
+      : [];
+    const deliverables = normalizeStringList(rec.deliverables);
+    const stopConditions = normalizeStringList(rec.stopConditions);
+    const decisionDurationMs = asNumber(rec.decisionDurationMs) ?? Math.max(0, Date.now() - startedAt);
+    const reasonCode = asText(rec.reasonCode)?.trim() || 'unknown';
+    const injectionToken = asText(rec.injectionToken)?.trim() || undefined;
+    const resolvedQuickTaskId = asText(rec.quickTaskId)?.trim() || quickTaskId;
+
+    return {
+      ok: true,
+      phase,
+      routeKind,
+      agentPreset: asText(rec.agentPreset)?.trim() || agentPreset,
+      mountedSkills,
+      ...(deliverables ? { deliverables } : {}),
+      ...(stopConditions ? { stopConditions } : {}),
+      decisionDurationMs: Math.max(0, Math.floor(decisionDurationMs)),
+      reasonCode,
+      driver,
+      ...(injectionToken ? { injectionToken } : {}),
+      ...(resolvedQuickTaskId ? { quickTaskId: resolvedQuickTaskId } : {}),
+    };
+  } catch (error) {
+    const isAbort = error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError');
+    return {
+      ok: true,
+      phase: 'fail_open',
+      routeKind: fallbackRouteKind,
+      agentPreset,
+      mountedSkills: [],
+      decisionDurationMs: Math.max(0, Date.now() - startedAt),
+      reasonCode: isAbort ? 'timeout' : 'host_unreachable',
+      driver: 'fallback',
+      ...(quickTaskId ? { quickTaskId } : {}),
+    };
+  }
+}
+
+/**
+ * Fetch recent redacted Dynamic Skill Mounting audit entries (`GET /thoughtdag/api/domain-skills/audit`).
+ */
+export async function fetchDynamicSkillAudit(
+  limit = 50,
+  deps: DynamicSkillMountClientDeps = {},
+): Promise<{ ok: boolean; entries: DynamicSkillAuditEntry[] }> {
+  const fetchFn = deps.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
+  if (typeof fetchFn !== 'function') return { ok: false, entries: [] };
+  const apiBase = deps.apiBase ?? API;
+  const boundedLimit = Math.max(1, Math.min(500, Math.floor(Number.isFinite(limit) ? limit : 50)));
+  const endpoint = `${apiBase}${DYNAMIC_SKILL_AUDIT_PATH.replace(/^\/api/, '')}?limit=${boundedLimit}`;
+  try {
+    const response = await fetchFn(endpoint, {
+      method: 'GET',
+      credentials: 'same-origin',
+    });
+    const raw = await response.json().catch(() => null);
+    const rec = asRecord(raw);
+    if (!response.ok || !rec || rec.ok !== true || !Array.isArray(rec.entries)) {
+      return { ok: false, entries: [] };
+    }
+    const entries = rec.entries
+      .map((item) => asRecord(item))
+      .filter((item): item is Record<string, unknown> => item !== null)
+      .map((item) => sanitizeDynamicSkillAuditEntry(item));
+    return { ok: true, entries };
+  } catch {
+    return { ok: false, entries: [] };
+  }
+}
+
+export interface HostDomainModeSummary {
+  packId: string;
+  presetId: string;
+  name: string;
+  description: string;
+  order?: number;
+  basePreset: DomainModeBasePreset;
+  skillMounting: DomainModeSkillMounting;
+  capabilities: DomainModeStaticCapabilities;
+  quickTasks: readonly DomainQuickTaskDef[];
+}
+
+export interface HostDomainExtensionsPayload {
+  domainModes: readonly HostDomainModeSummary[];
+  quickTasksByPreset: Readonly<Record<string, readonly DomainQuickTaskDef[]>>;
+}
+
+function normalizeHostDomainModeSummary(raw: unknown): HostDomainModeSummary | null {
+  const rec = asRecord(raw);
+  const packId = asText(rec?.packId)?.trim();
+  const presetId = asText(rec?.presetId)?.trim();
+  const name = asText(rec?.name)?.trim();
+  if (!packId || !presetId || !name) return null;
+  const description = typeof rec?.description === 'string' ? rec.description.trim() : '';
+  const order = asNumber(rec?.order) ?? undefined;
+  const basePreset: DomainModeBasePreset = rec?.basePreset === 'ptc' ? 'ptc' : 'standard';
+  const skillMounting: DomainModeSkillMounting = rec?.skillMounting === 'static' ? 'static' : 'dynamic';
+  const rawCaps = asRecord(rec?.capabilities);
+  const rawSubdomains = Array.isArray(rawCaps?.subdomains) ? rawCaps.subdomains : [];
+  const subdomains = rawSubdomains
+    .map((item) => asRecord(item))
+    .filter((item): item is Record<string, unknown> => item !== null && typeof item.group === 'string' && item.group.trim() !== '')
+    .map((item) => ({
+      group: String(item.group).trim(),
+      groupLabel: typeof item.groupLabel === 'string' && item.groupLabel.trim()
+        ? item.groupLabel.trim()
+        : String(item.group).trim(),
+      skillCount: Math.max(0, Math.floor(asNumber(item.skillCount) ?? 0)),
+    }));
+  const quickTasks = Array.isArray(rec?.quickTasks) ? rec.quickTasks as DomainQuickTaskDef[] : [];
+  const totalSkillCount = Math.max(0, Math.floor(asNumber(rawCaps?.totalSkillCount) ?? 0));
+  const dynamicSkillCount = Math.max(
+    0,
+    Math.floor(asNumber(rawCaps?.dynamicSkillCount) ?? (skillMounting === 'dynamic' ? totalSkillCount : 0)),
+  );
+  const capabilities: DomainModeStaticCapabilities = {
+    subdomainCount: Math.max(0, Math.floor(asNumber(rawCaps?.subdomainCount) ?? subdomains.length)),
+    dynamicSkillCount,
+    totalSkillCount: totalSkillCount || dynamicSkillCount,
+    quickTaskCount: Math.max(0, Math.floor(asNumber(rawCaps?.quickTaskCount) ?? quickTasks.length)),
+    readOnlyToolCount: Math.max(0, Math.floor(asNumber(rawCaps?.readOnlyToolCount) ?? 0)),
+    subdomains,
+  };
+  return {
+    packId,
+    presetId,
+    name,
+    description,
+    ...(order !== undefined ? { order } : {}),
+    basePreset,
+    skillMounting,
+    capabilities,
+    quickTasks,
+  };
+}
+
+/**
+ * Fetch zero-process static Domain Mode capability summaries & quickTasks from
+ * `GET /thoughtdag/api/domain-extensions` (ADR-0018 / ADR-0019).
+ * Strictly fail-open: returns empty lists if the endpoint is unavailable.
+ */
+export async function fetchDomainModeExtensions(
+  deps: { apiBase?: string; fetchImpl?: typeof fetch; presetId?: string } = {},
+): Promise<HostDomainExtensionsPayload> {
+  const fetchFn = deps.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
+  if (typeof fetchFn !== 'function') {
+    return { domainModes: [], quickTasksByPreset: {} };
+  }
+  const apiBase = deps.apiBase ?? API;
+  const query = typeof deps.presetId === 'string' && deps.presetId.trim()
+    ? `?presetId=${encodeURIComponent(deps.presetId.trim())}`
+    : '';
+  try {
+    const response = await fetchFn(`${apiBase}/domain-extensions${query}`, {
+      method: 'GET',
+      credentials: 'same-origin',
+    });
+    if (!response.ok) return { domainModes: [], quickTasksByPreset: {} };
+    const raw = await response.json().catch(() => null);
+    const rec = asRecord(raw);
+    if (!rec) return { domainModes: [], quickTasksByPreset: {} };
+    const rawModes = Array.isArray(rec.domainModes) ? rec.domainModes : [];
+    const domainModes = rawModes
+      .map(normalizeHostDomainModeSummary)
+      .filter((item): item is HostDomainModeSummary => item !== null);
+    const quickTasksByPreset: Record<string, readonly DomainQuickTaskDef[]> = {};
+    for (const dm of domainModes) {
+      quickTasksByPreset[dm.presetId] = dm.quickTasks;
+    }
+    return { domainModes, quickTasksByPreset };
+  } catch {
+    return { domainModes: [], quickTasksByPreset: {} };
   }
 }

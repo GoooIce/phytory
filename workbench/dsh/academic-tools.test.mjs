@@ -1,33 +1,17 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
-import { createRequire } from 'node:module'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import {
   buildLiteratureAuditTool,
   buildPaperReviewTool,
   buildPublicationFigureTool,
-  registerAcademicTools,
 } from './academic-tools.mjs'
-import { beginTask, finishTask } from '../../packages/workbench-protocols/src/task-control.mjs'
 
 function sha256(value) {
   return createHash('sha256').update(value).digest('hex')
-}
-
-function installedHarness() {
-  const npx = join(homedir(), '.npm', '_npx')
-  if (!existsSync(npx)) return null
-  for (const directory of readdirSync(npx)) {
-    const pkg = join(npx, directory, 'node_modules', '@deepseek-ai', 'dsh', 'package.json')
-    try {
-      if (JSON.parse(readFileSync(pkg, 'utf8')).version === '0.2.1-rc.2') return pkg
-    } catch { /* not this install */ }
-  }
-  return null
 }
 
 function validLiteraturePayload(overrides = {}) {

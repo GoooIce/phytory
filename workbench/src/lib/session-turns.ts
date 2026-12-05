@@ -159,6 +159,7 @@ export interface ParsedSession {
   sessionId: string | null;
   cwd: string | null;
   title: string | null;
+  agentPreset?: string | null;
   turns: SessionTurn[];
   latestTokens?: number;
   deniedCallIds?: string[];
@@ -188,6 +189,7 @@ interface Event {
   time?: number;
   id?: string;
   cwd?: string;
+  agentPreset?: string;
   data?: Record<string, any>;
 }
 
@@ -470,6 +472,7 @@ export function createSessionLogDecoder(options: SessionLogDecoderOptions = {}):
   let sessionId: string | null = null;
   let cwd: string | null = null;
   let title: string | null = null;
+  let agentPreset: string | null = null;
   let turns: SessionTurn[] = [];
   let current: SessionTurn | null = null;
   let currentScope: MutableActivityScope | null = null;
@@ -579,6 +582,13 @@ export function createSessionLogDecoder(options: SessionLogDecoderOptions = {}):
     if (event.type === 'session' && typeof event.id === 'string') {
       sessionId = sessionId ?? event.id;
       cwd = cwd ?? (typeof event.cwd === 'string' ? event.cwd : null);
+      if (typeof event.agentPreset === 'string' && event.agentPreset.trim()) {
+        agentPreset = event.agentPreset.trim();
+      }
+      return;
+    }
+    if (event.type === 'agent-preset/selected' && typeof data.agentPreset === 'string' && data.agentPreset.trim()) {
+      agentPreset = data.agentPreset.trim();
       return;
     }
     if (event.type === 'session/title' && typeof data.title === 'string') {
@@ -896,6 +906,7 @@ export function createSessionLogDecoder(options: SessionLogDecoderOptions = {}):
       sessionId,
       cwd,
       title,
+      ...(agentPreset !== null ? { agentPreset } : {}),
       turns: projectedTurns,
       latestTokens,
       deniedCallIds: Array.from(deniedCallIds),
@@ -950,6 +961,7 @@ export function createSessionLogDecoder(options: SessionLogDecoderOptions = {}):
       sessionId = null;
       cwd = null;
       title = null;
+      agentPreset = null;
       turns = [];
       current = null;
       currentScope = null;

@@ -14,6 +14,7 @@ import {
   sendJson as send,
   trustedHostSet,
 } from './host-utils.mjs'
+import { getRegisteredDomainPackEntry } from './domain-skill-registry.mjs'
 import { registerDomainPackWorkflowHooks } from './workflow-hooks.mjs'
 
 const PACK_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/
@@ -142,7 +143,7 @@ export function getRegisteredDomainStageActions(extraDomainExtensions = []) {
   return out
 }
 
-function normalizeExtensions(rawList, prefix) {
+function normalizeExtensions(rawList, _prefix) {
   const publicList = []
   const byId = new Map()
   if (!Array.isArray(rawList)) return { publicList, byId }
@@ -184,6 +185,40 @@ function normalizeExtensions(rawList, prefix) {
       else delete descriptor.stageActions
     }
 
+    const runtimePack = getRegisteredDomainPackEntry(item.id)
+    const rawDomainMode = item.domainMode && typeof item.domainMode === 'object' && !Array.isArray(item.domainMode)
+      ? item.domainMode
+      : null
+    const publicDomainMode = rawDomainMode
+      ? {
+          presetId: rawDomainMode.presetId,
+          name: rawDomainMode.name,
+          description: rawDomainMode.description,
+          ...(typeof rawDomainMode.order === 'number' ? { order: rawDomainMode.order } : {}),
+          basePreset: rawDomainMode.basePreset || 'standard',
+          skillMounting: rawDomainMode.skillMounting || 'dynamic',
+        }
+      : null
+    const capabilities = runtimePack?.capabilities
+      ?? (item.capabilities && typeof item.capabilities === 'object' && !Array.isArray(item.capabilities)
+        ? item.capabilities
+        : null)
+    const quickTasks = runtimePack?.quickTasks?.length
+      ? runtimePack.quickTasks
+      : Array.isArray(item.quickTasks)
+        ? item.quickTasks
+        : Array.isArray(item.inlineQuickTasks)
+          ? item.inlineQuickTasks
+          : Array.isArray(descriptor?.quickTasks)
+            ? descriptor.quickTasks
+            : null
+
+    if (descriptor) {
+      if (publicDomainMode) descriptor.domainMode = publicDomainMode
+      if (capabilities) descriptor.capabilities = capabilities
+      if (quickTasks && quickTasks.length > 0) descriptor.quickTasks = quickTasks
+    }
+
     const publicMeta = {
       id: item.id,
       name: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : item.id,
@@ -199,6 +234,9 @@ function normalizeExtensions(rawList, prefix) {
       presets: Array.isArray(item.presets)
         ? item.presets.filter(preset => typeof preset === 'string' && preset.trim())
         : [],
+      ...(publicDomainMode ? { domainMode: publicDomainMode } : {}),
+      ...(capabilities ? { capabilities } : {}),
+      ...(quickTasks && quickTasks.length > 0 ? { quickTasks } : {}),
       ...(reportPresets.length > 0 ? { reportPresets } : {}),
       ...(stageActions.length > 0 ? { stageActions } : {}),
       ...(validatedHooks?.ok ? { workflowHooks: validatedHooks.hooks } : {}),

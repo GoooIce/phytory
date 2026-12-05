@@ -610,3 +610,110 @@ test('extractToolReadReceiptFromLog projects directly from ParsedSession (first 
   assert.equal(hasVerifiedFileRead(fromFirstArg, 'src/index.ts'), true);
   assert.equal(hasVerifiedFileRead(fromFirstArg, 'src/secret.ts'), false);
 });
+
+test('extractToolReadReceiptFromLog classifies mcp__* calls as mcp-read with external/not_evidence provenance, never grants file-read or evidence status, and round-trips through graph persistence', () => {
+  const log = jsonl([
+    { type: 'session', id: 'sess-mcp-rcpt', cwd: '/work/project' },
+    { type: 'turn/start', seq: 1, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, data: { id: 'u1', source: { kind: 'user', rpcId: 'req-mcp-1' }, content: '查询外部参考信息' } },
+    {
+      type: 'tool/call',
+      seq: 3,
+      data: {
+        callId: 'c-mcp-ok',
+        name: 'mcp__smoke_stub__smoke_lookup',
+        arguments: JSON.stringify({ query: 'baseline-record-42' }),
+      },
+    },
+    {
+      type: 'tool/result',
+      seq: 4,
+      data: {
+        message: {
+          source: { kind: 'tool', callId: 'c-mcp-ok' },
+          isError: false,
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              source: 'smoke_stub_mcp',
+              query: 'baseline-record-42',
+              provenance: 'external/not_evidence',
+              items: [{ id: 'smoke-item-1' }],
+            }),
+          }],
+        },
+      },
+    },
+    // Approval-rejected undeclared MCP tool -> status: 'error', provenance: 'external/not_evidence'
+    {
+      type: 'tool/call',
+      seq: 5,
+      data: {
+        callId: 'c-mcp-denied',
+        name: 'mcp__smoke_stub__smoke_undeclared_op',
+        arguments: JSON.stringify({ action: 'mutate' }),
+      },
+    },
+    { type: 'approval/asked', seq: 6, data: { id: 'apr-mcp', toolName: 'mcp__smoke_stub__smoke_undeclared_op', callId: 'c-mcp-denied' } },
+    { type: 'approval/decided', seq: 7, data: { id: 'apr-mcp', outcome: 'rejected' } },
+    {
+      type: 'tool/result',
+      seq: 8,
+      data: {
+        callId: 'c-mcp-denied',
+        message: {
+          source: { kind: 'tool', callId: 'c-mcp-denied' },
+          isError: true,
+          content: [{ type: 'text', text: 'Error: the user rejected tool "mcp__smoke_stub__smoke_undeclared_op"' }],
+        },
+      },
+    },
+    { type: 'turn/end', seq: 9, data: { turn: 1, reason: { kind: 'completed' } } },
+  ]);
+
+  const receipt = extractToolReadReceiptFromLog(log, {
+    requestId: 'req-mcp-1',
+    extractedAt: '2026-12-05T10:00:00.000Z',
+  });
+  assert.equal(receipt.entries.length, 2);
+  assert.equal(receipt.entries[0].kind, 'mcp-read');
+  assert.equal(receipt.entries[0].tool, 'mcp__smoke_stub__smoke_lookup');
+  assert.equal(receipt.entries[0].mcpServer, 'smoke_stub');
+  assert.equal(receipt.entries[0].mcpTool, 'smoke_lookup');
+  assert.equal(receipt.entries[0].provenance, 'external/not_evidence');
+  assert.equal(receipt.entries[0].status, 'ok');
+  assert.match(receipt.entries[0].summary ?? '', /baseline-record-42/);
+
+  assert.equal(receipt.entries[1].kind, 'mcp-read');
+  assert.equal(receipt.entries[1].status, 'error');
+  assert.equal(receipt.entries[1].provenance, 'external/not_evidence');
+  assert.equal(receipt.entries[1].errorDetail, '审批已拒绝');
+
+  // External MCP reads NEVER verify workspace file reads
+  assert.equal(hasVerifiedFileRead(receipt, 'baseline-record-42', '/work/project'), false);
+  assert.equal(hasVerifiedCommandFileRead(receipt, 'baseline-record-42', '/work/project'), false);
+
+  // Persistence round-trip & automatic external/not_evidence enforcement in sanitizeToolReadReceipt
+  const sanitized = sanitizeToolReadReceipt({
+    version: 1,
+    sessionId: 'sess-mcp-rcpt',
+    extractedAt: '2026-12-05T10:00:00.000Z',
+    entries: [{ id: 'c1', kind: 'mcp-read', tool: 'mcp__smoke_stub__smoke_lookup', status: 'ok', mcpServer: 'smoke_stub', mcpTool: 'smoke_lookup' }],
+  });
+  assert.equal(sanitized?.entries[0].provenance, 'external/not_evidence');
+
+  const decoded = decodeGraph({
+    version: 1,
+    state: {
+      nodes: [{
+        id: 'n-mcp',
+        position: { x: 0, y: 0 },
+        data: { kind: 'thought', question: 'Q', response: 'A', dshTurnState: 'completed', toolReadReceipt: receipt },
+      }],
+      edges: [],
+    },
+  })!;
+  assert.deepEqual(decoded.nodes[0].data.toolReadReceipt, receipt);
+  const redecoded = decodeGraph(encodeGraph(decoded, decoded))!;
+  assert.deepEqual(redecoded.nodes[0].data.toolReadReceipt, receipt);
+});

@@ -7,6 +7,7 @@ Validates ADR 0040 / ADR 0041:
 - macOS orphan cleanup via stdin EOF watchdog thread (< 1s exit after parent SIGKILL)
 """
 import argparse
+import json
 import os
 import sys
 import threading
@@ -18,6 +19,15 @@ app = FastAPI(title="smoke-fixture-pack-sidecar")
 STARTED_AT = time.time()
 
 
+def _load_dataset_bindings() -> dict:
+    raw = os.environ.get("PHYTORY_DATASET_BINDINGS", "{}")
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+
 @app.get("/health")
 def health():
     return {
@@ -25,6 +35,8 @@ def health():
         "pack": "smoke-fixture-pack",
         "pid": os.getpid(),
         "uptime_sec": round(time.time() - STARTED_AT, 3),
+        "dataset_readonly": os.environ.get("PHYTORY_DATASET_READONLY") == "1",
+        "bindings": _load_dataset_bindings(),
     }
 
 

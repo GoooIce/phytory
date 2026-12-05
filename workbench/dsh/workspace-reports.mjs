@@ -18,7 +18,7 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { constants, existsSync } from 'node:fs'
-import { access, copyFile, lstat, mkdtemp, open, readdir, readFile, realpath, rm, stat } from 'node:fs/promises'
+import { access, copyFile, lstat, mkdtemp, readdir, readFile, realpath, rm, stat } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -41,10 +41,12 @@ import {
 import {
   buildSanitizedPythonEnv,
   getSharedActiveTasksRegistry,
+  getSharedPackBindingsForPack,
   getSharedSidecarEndpoints,
 } from './active-tasks-registry.mjs'
 import { probePythonEngine, probeSqliteFile } from './db-probe.mjs'
 import { getRegisteredDomainReportPresets } from './domain-extensions.mjs'
+import { detectWorkspaceSignals } from './skills.mjs'
 import {
   HostRouteError,
   failHostRoute as fail,
@@ -1188,7 +1190,7 @@ function isLoopbackBaseUrl(rawUrl) {
   }
 }
 
-function buildDegradedDomainCard(preset, status, statusReason) {
+function buildDegradedDomainCard(preset, status, statusReason, extraProvenance = null) {
   return normalizeReportStageCard({
     id: preset.id,
     kind: 'preset',
@@ -1202,19 +1204,72 @@ function buildDegradedDomainCard(preset, status, statusReason) {
     stale: false,
     filters: preset.filters,
     ...(preset.isolatedPanelUrl ? { isolatedPanelUrl: preset.isolatedPanelUrl } : {}),
+    ...(extraProvenance
+      ? {
+          provenance: {
+            mode: preset.mode,
+            ...(preset.endpoint ? { endpoint: preset.endpoint } : {}),
+            ...(preset.workspaceSignals ? { workspaceSignals: preset.workspaceSignals } : {}),
+            ...(preset.datasetRequirements ? { datasetRequirements: preset.datasetRequirements } : {}),
+            ...extraProvenance,
+          },
+        }
+      : {}),
   })
+}
+
+function describeNonReadySidecar(packId, epStatus) {
+  if (epStatus === 'degraded' || epStatus === 'circuit_open') {
+    return {
+      status: 'degraded',
+      reason: `领域包 sidecar（${packId}）已降级/熔断，当前报表暂不可用`,
+    }
+  }
+  if (epStatus === 'restarting') {
+    return {
+      status: 'degraded',
+      reason: `领域包 sidecar（${packId}）正在退避重启，请稍候重试`,
+    }
+  }
+  if (epStatus === 'starting') {
+    return {
+      status: 'unavailable',
+      reason: `领域包 sidecar（${packId}）正在启动中，请稍候`,
+    }
+  }
+  return {
+    status: 'unavailable',
+    reason: `领域包 sidecar（${packId}）未启动或已停止`,
+  }
+}
+
+function matchesPresetWorkspaceSignals(preset, workspaceSignals) {
+  if (!Array.isArray(preset.workspaceSignals) || preset.workspaceSignals.length === 0) {
+    return true
+  }
+  const available = new Set(
+    (Array.isArray(workspaceSignals) ? workspaceSignals : [])
+      .map((s) => String(s).trim().toLowerCase())
+      .filter(Boolean),
+  )
+  return preset.workspaceSignals.every((req) => available.has(String(req).trim().toLowerCase()))
+}
+
+function findMissingPresetDatasetRequirements(preset, packBindings) {
+  if (!Array.isArray(preset.datasetRequirements) || preset.datasetRequirements.length === 0) {
+    return []
+  }
+  const bindingsObj = isPlainObject(packBindings) ? packBindings : {}
+  return preset.datasetRequirements.filter((slotId) => !bindingsObj[slotId])
 }
 
 async function queryDomainSidecarPreset(preset, { workspaceId, workspacePath, filters, sidecarEndpoints, fetchFn }) {
   const ep = sidecarEndpoints?.get?.(preset.packId)
   const baseUrl = typeof ep === 'string' ? ep : ep?.baseUrl
-  const epStatus = typeof ep === 'object' && ep ? ep.status : (baseUrl ? 'ready' : 'unavailable')
+  const epStatus = typeof ep === 'object' && ep ? ep.status : (baseUrl ? 'ready' : 'stopped')
 
   if (!baseUrl || epStatus !== 'ready' || !isLoopbackBaseUrl(baseUrl)) {
-    const status = epStatus === 'circuit_open' || epStatus === 'degraded' ? 'degraded' : 'unavailable'
-    const reason = epStatus === 'circuit_open'
-      ? `领域包 sidecar（${preset.packId}）已熔断，当前报表暂不可用`
-      : `领域包 sidecar（${preset.packId}）未就绪`
+    const { status, reason } = describeNonReadySidecar(preset.packId, epStatus)
     return {
       ok: false,
       degraded: true,
@@ -1366,6 +1421,25 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
     return config.sidecarEndpoints ?? getSharedSidecarEndpoints()
   }
 
+  function getPackBindings(packId) {
+    if (!packId) return {}
+    if (isPlainObject(config.domainPackBindings) && Object.hasOwn(config.domainPackBindings, packId)) {
+      return isPlainObject(config.domainPackBindings[packId]) ? config.domainPackBindings[packId] : {}
+    }
+    const sidecarsSvc = safeService(ctx, 'phytorySidecars')
+    if (sidecarsSvc && typeof sidecarsSvc.getBindings === 'function') {
+      return sidecarsSvc.getBindings(packId)
+    }
+    return getSharedPackBindingsForPack(packId)
+  }
+
+  function detectSignalsForWorkspace(workspacePath) {
+    if (typeof config.detectWorkspaceSignals === 'function') {
+      return config.detectWorkspaceSignals(workspacePath) ?? []
+    }
+    return detectWorkspaceSignals(workspacePath)
+  }
+
   function getDomainPresets() {
     if (typeof config.getDomainReportPresets === 'function') {
       return config.getDomainReportPresets() ?? []
@@ -1417,21 +1491,30 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
     const warnings = []
     const cards = []
     const sidecarEndpoints = getSidecarEndpoints()
+    const workspaceSignals = detectSignalsForWorkspace(workspace?.path ?? null)
 
     // 1. Installed domain-pack reportPresets
     const domainPresets = getDomainPresets()
+    let visibleDomainPackCount = 0
     for (const preset of domainPresets) {
+      if (!matchesPresetWorkspaceSignals(preset, workspaceSignals)) {
+        continue
+      }
+      visibleDomainPackCount += 1
       let status = 'ready'
       let statusReason
-      if (preset.mode === 'sidecar') {
+      const missingSlots = findMissingPresetDatasetRequirements(preset, getPackBindings(preset.packId))
+      if (missingSlots.length > 0) {
+        status = 'unavailable'
+        statusReason = `需先在设置页完成数据集绑定（缺失槽位：${missingSlots.join('、')}）`
+      } else if (preset.mode === 'sidecar') {
         const ep = sidecarEndpoints?.get?.(preset.packId)
         const baseUrl = typeof ep === 'string' ? ep : ep?.baseUrl
-        const epStatus = typeof ep === 'object' && ep ? ep.status : (baseUrl ? 'ready' : 'unavailable')
+        const epStatus = typeof ep === 'object' && ep ? ep.status : (baseUrl ? 'ready' : 'stopped')
         if (!baseUrl || epStatus !== 'ready') {
-          status = epStatus === 'circuit_open' || epStatus === 'degraded' ? 'degraded' : 'unavailable'
-          statusReason = epStatus === 'circuit_open'
-            ? `领域包 sidecar（${preset.packId}）已熔断，已降级`
-            : `领域包 sidecar（${preset.packId}）暂未就绪`
+          const desc = describeNonReadySidecar(preset.packId, epStatus)
+          status = desc.status
+          statusReason = desc.reason
         }
       }
       const card = normalizeReportStageCard({
@@ -1451,6 +1534,10 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
           mode: preset.mode,
           ...(preset.endpoint ? { endpoint: preset.endpoint } : {}),
           ...(preset.workspaceSignals ? { workspaceSignals: preset.workspaceSignals } : {}),
+          ...(preset.datasetRequirements ? { datasetRequirements: preset.datasetRequirements } : {}),
+          ...(missingSlots.length > 0
+            ? { missingDatasetRequirements: missingSlots, guidanceRoute: 'settings' }
+            : {}),
         },
       })
       if (card) cards.push(card)
@@ -1524,9 +1611,10 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
       workspaceBound: Boolean(workspace),
       cards,
       presets: {
-        domainPackCount: domainPresets.length,
+        domainPackCount: visibleDomainPackCount,
         workspaceLocalCount: localPresetCount,
       },
+      workspaceSignals,
       warnings,
     })
   }
@@ -1661,6 +1749,33 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
     const filterCheck = validateReportFilterValues(domainPreset.filters, body.filters)
     if (!filterCheck.ok) {
       fail(400, filterCheck.error)
+    }
+
+    const queryWorkspaceSignals = detectSignalsForWorkspace(workspace?.path ?? null)
+    if (!matchesPresetWorkspaceSignals(domainPreset, queryWorkspaceSignals)) {
+      const reason = `当前工作区未满足该预设报表所需信号（${domainPreset.workspaceSignals.join('、')}）`
+      return send(res, 200, {
+        ok: false,
+        degraded: true,
+        status: 'unavailable',
+        error: reason,
+        card: buildDegradedDomainCard(domainPreset, 'unavailable', reason),
+      })
+    }
+
+    const missingSlots = findMissingPresetDatasetRequirements(domainPreset, getPackBindings(domainPreset.packId))
+    if (missingSlots.length > 0) {
+      const reason = `需先在设置页完成数据集绑定（缺失槽位：${missingSlots.join('、')}）`
+      return send(res, 200, {
+        ok: false,
+        degraded: true,
+        status: 'unavailable',
+        error: reason,
+        card: buildDegradedDomainCard(domainPreset, 'unavailable', reason, {
+          missingDatasetRequirements: missingSlots,
+          guidanceRoute: 'settings',
+        }),
+      })
     }
 
     if (domainPreset.mode === 'isolated-panel') {

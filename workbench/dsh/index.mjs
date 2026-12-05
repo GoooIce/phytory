@@ -4,6 +4,14 @@ import { apply as applyHost, inject as hostInject } from '../../vendor/thoughtda
 import { safeService } from './host-utils.mjs';
 import { registerBrandAssets } from './brand-assets.mjs';
 import { registerDomainExtensions } from './domain-extensions.mjs';
+import {
+  registerDomainModePresets,
+  registerDomainModeRoutes,
+  registerGlobalDomainPackSkillProvider,
+} from './domain-presets.mjs';
+import { loadAndRegisterDomainPackCatalog } from './domain-skill-registry.mjs';
+import { registerDomainPackMcpPreExecuteGuard } from './domain-pack-mcp.mjs';
+import { registerDynamicSkillMounting } from './dynamic-skill-mounting.mjs';
 import { registerResearchTasks } from './research-tasks.mjs';
 import { registerSharedCanvases } from './shared-canvases.mjs';
 import { registerWorkbenchState } from './workbench-state.mjs';
@@ -33,6 +41,7 @@ import { registerCanvasTitle } from './canvas-title.mjs';
 import { registerCardInteractiveView } from './card-interactive-view.mjs';
 import { registerWorkspaceReports } from './workspace-reports.mjs';
 import { registerStageActionTool } from './stage-action-tool.mjs';
+import { registerPhytorySidecars } from './phytory-sidecars.mjs';
 export { name } from '../../vendor/thoughtdag/dsh/lib/index.js';
 export const inject = [...hostInject, 'sessionProjections', 'workspaceRegistry'];
 
@@ -61,6 +70,13 @@ function registerChartTools(ctx, config = {}) {
 }
 
 export async function apply(ctx, config) {
+  registerPhytorySidecars(ctx, config);
+  await loadAndRegisterDomainPackCatalog(config?.domainExtensions);
+  registerDomainPackMcpPreExecuteGuard(ctx, { stateDir: config?.stateDir });
+  registerDomainModePresets(ctx, config);
+  registerGlobalDomainPackSkillProvider(ctx, config);
+  registerDomainModeRoutes(ctx, config);
+  registerDynamicSkillMounting(ctx, config);
   registerSharedCanvases(ctx, config);
   registerBrandAssets(ctx, config);
   registerWorkbenchChunks(ctx, config);

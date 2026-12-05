@@ -1,6 +1,6 @@
 /**
  * Host dual-driver decision service & HTTP routes for ADR-0015 Card Interactive View
- * (`卡面交互视图`, Ticket #135, Part of #133).
+ * (`卡面交互视图`, Ticket #135, Part of #133; shared dual-driver client extracted in #160).
  *
  * Mounts three authenticated / origin-fenced endpoints:
  *   - GET  /api/workbench/card-view/models
@@ -10,12 +10,9 @@
  * Strict invariants:
  *   - Deterministic AST slicing first (`sliceMarkdownForCardView`): short plain text or
  *     zero-candidate prose returns `kept_compact` with zero model calls.
- *   - Dual-driver routing with concurrency semaphore (`maxConcurrent = 2`):
- *       1. Primary: Magpie native `POST /v1/decisions` (or custom `POST /v1/systemone`),
- *          reusing host `llm-pi-ai` `providers.magpie` config & write-only `ctx.credentials`
- *          resolution (never serializes, logs, audits, or returns API keys).
- *       2. Fallback (`strategy === 'auto'` only): `ctx.llm.prepareCall` with zero tools,
- *          lowest `reasoningEffort`, `maxTokens: 256`, and strict timeout.
+ *   - Delegates dual-driver routing, Magpie discovery, write-only `ctx.credentials` resolution,
+ *     concurrency semaphore (`maxConcurrent = 2`, fail-fast `'reject'`), timeout budgets, and
+ *     lightweight `ctx.llm` fallback to `./dual-driver-decision.mjs`.
  *   - Fail-closed on any transport error, timeout, malformed payload, tool call, truncation,
  *     or prompt injection -> returns `status: 'fallback', mode: 'compact_text'`.
  *   - Strictly decoupled from `ctx.sessionTitle`; never touches or mutates `dsh` sessions.
@@ -42,6 +39,22 @@ import {
   sliceMarkdownForCardView,
 } from '../../packages/workbench-protocols/src/card-interactive-view-contract.mjs'
 import {
+  DEFAULT_DISCOVERY_CACHE_TTL_MS as SHARED_DEFAULT_DISCOVERY_CACHE_TTL_MS,
+  DEFAULT_DISCOVERY_TIMEOUT_MS as SHARED_DEFAULT_DISCOVERY_TIMEOUT_MS,
+  DEFAULT_MAX_OUTPUT_TOKENS as SHARED_DEFAULT_MAX_OUTPUT_TOKENS,
+  DEFAULT_MAX_RESPONSE_BYTES as SHARED_DEFAULT_MAX_RESPONSE_BYTES,
+  DEFAULT_TIMEOUT_MS as SHARED_DEFAULT_TIMEOUT_MS,
+  MAGPIE_DECIDERS_HEADER,
+  createDualDriverDecisionClient,
+  filterMagpieDecisionModels,
+  normalizeMagpieDecisionsUrl,
+  normalizeMagpieModelsUrl,
+  normalizeSystemOneUrl,
+  parseModelOverride,
+  sanitizeModelId,
+  sanitizeReasonCode,
+} from './dual-driver-decision.mjs'
+import {
   HostRouteError,
   failHostRoute as fail,
   fence,
@@ -52,47 +65,33 @@ import {
   trustedHostSet,
 } from './host-utils.mjs'
 
+export {
+  MAGPIE_DECIDERS_HEADER,
+  filterMagpieDecisionModels,
+  normalizeMagpieDecisionsUrl,
+  normalizeMagpieModelsUrl,
+  normalizeSystemOneUrl,
+}
+
 export const CARD_VIEW_BASE_PATH = '/api/workbench/card-view'
 export const CARD_VIEW_MODELS_PATH = '/api/workbench/card-view/models'
 export const CARD_VIEW_DECIDE_PATH = '/api/workbench/card-view/decide'
 export const CARD_VIEW_AUDIT_PATH = '/api/workbench/card-view/audit'
-export const MAGPIE_DECIDERS_HEADER = 'X-Magpie-Deciders'
 
 export const DEFAULT_MAX_INPUT_BYTES = CARD_VIEW_DEFAULT_MAX_INPUT_BYTES
-export const DEFAULT_MAX_OUTPUT_TOKENS = 256
-export const DEFAULT_TIMEOUT_MS = 15_000
-export const DEFAULT_DISCOVERY_TIMEOUT_MS = 8_000
-export const DEFAULT_DISCOVERY_CACHE_TTL_MS = 45_000
-export const DEFAULT_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+export const DEFAULT_MAX_OUTPUT_TOKENS = SHARED_DEFAULT_MAX_OUTPUT_TOKENS
+export const DEFAULT_TIMEOUT_MS = SHARED_DEFAULT_TIMEOUT_MS
+export const DEFAULT_DISCOVERY_TIMEOUT_MS = SHARED_DEFAULT_DISCOVERY_TIMEOUT_MS
+export const DEFAULT_DISCOVERY_CACHE_TTL_MS = SHARED_DEFAULT_DISCOVERY_CACHE_TTL_MS
+export const DEFAULT_MAX_RESPONSE_BYTES = SHARED_DEFAULT_MAX_RESPONSE_BYTES
 export const DEFAULT_MAX_CONCURRENT = 2
 export const DEFAULT_MAX_AUDIT_EVENTS = 200
 
 const MAX_REQUEST_BODY_BYTES = 512 * 1024
 const AUDIT_SCHEMA_VERSION = 1
-const MAGPIE_SETTINGS_NS = 'llm-pi-ai'
-const MAGPIE_PROVIDER_ID = 'magpie'
-const DEFAULT_MAGPIE_KEY_REF = 'MAGPIE_API_KEY'
-const LOCALHOST_MAGPIE_FALLBACK_KEY = 'magpie-phytory'
-const DEFAULT_SYSTEMONE_MODEL = 'clef-flash'
 
-const CREDENTIAL_REF_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
-const SAFE_MODEL_CHAR_RE = /[^A-Za-z0-9._:/-]/g
-const SAFE_REASON_CHAR_RE = /[^a-z0-9_:-]/g
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F-\u009F\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/
-// eslint-disable-next-line no-control-regex
-const CONTROL_CHAR_GLOBAL_RE = /[\u0000-\u001F\u007F-\u009F\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g
-const SAFE_HEADER_NAME_RE = /^[A-Za-z0-9-]+$/
-const FORBIDDEN_CUSTOM_HEADER_NAMES = new Set([
-  'authorization',
-  'host',
-  'content-length',
-  'content-type',
-  'accept',
-  'x-magpie-deciders',
-])
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
-const DECISION_ENDPOINTS = new Set(['/v1/decisions', '/v1/systemone'])
 
 const ledgerLocks = new Map()
 
@@ -129,354 +128,7 @@ function toNonNegativeInt(value) {
   return Math.floor(parsed)
 }
 
-function cleanShortLabel(value, maxLen = 160) {
-  if (typeof value !== 'string') return ''
-  return value.replace(CONTROL_CHAR_GLOBAL_RE, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLen)
-}
-
-function truncateUtf8(text, maxBytes) {
-  if (typeof text !== 'string' || maxBytes <= 0) return ''
-  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text
-  const cps = Array.from(text)
-  let low = 0
-  let high = cps.length
-  while (low < high) {
-    const mid = Math.ceil((low + high) / 2)
-    const slice = cps.slice(0, mid).join('')
-    if (Buffer.byteLength(slice, 'utf8') <= maxBytes) {
-      low = mid
-    } else {
-      high = mid - 1
-    }
-  }
-  return cps.slice(0, low).join('')
-}
-
-// --- Safe HTTP URL validation & normalization ---
-
-function parseSafeHttpUrl(rawUrl) {
-  if (typeof rawUrl !== 'string') return null
-  const trimmed = rawUrl.trim()
-  if (!trimmed || trimmed.length > 2048 || CONTROL_CHAR_RE.test(trimmed)) return null
-  let parsed
-  try {
-    parsed = new URL(trimmed)
-  } catch {
-    return null
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
-  if (parsed.username || parsed.password) return null
-  if (parsed.search || parsed.hash) return null
-  if (!parsed.hostname) return null
-  const cleanPath = parsed.pathname.replace(/\/+$/, '')
-  return {
-    origin: parsed.origin,
-    hostname: parsed.hostname.toLowerCase(),
-    cleanPath,
-    base: `${parsed.origin}${cleanPath}`,
-  }
-}
-
-function isLoopbackHost(hostname) {
-  return typeof hostname === 'string' && LOOPBACK_HOSTS.has(hostname.toLowerCase())
-}
-
-/**
- * Normalize a Magpie baseURL to its `/v1/models` discovery URL.
- * Examples:
- *   http://127.0.0.1:3425/v1  -> http://127.0.0.1:3425/v1/models
- *   http://127.0.0.1:3425     -> http://127.0.0.1:3425/v1/models
- */
-export function normalizeMagpieModelsUrl(rawBaseURL) {
-  const parsed = parseSafeHttpUrl(rawBaseURL)
-  if (!parsed) return null
-  if (/\/v1\/models$/i.test(parsed.cleanPath)) {
-    return parsed.base
-  }
-  if (/\/v1$/i.test(parsed.cleanPath)) {
-    return `${parsed.base}/models`
-  }
-  return `${parsed.base}/v1/models`
-}
-
-/**
- * Normalize a Magpie baseURL to its `/v1/decisions` endpoint URL.
- * Examples:
- *   http://127.0.0.1:3425/v1  -> http://127.0.0.1:3425/v1/decisions
- *   http://127.0.0.1:3425     -> http://127.0.0.1:3425/v1/decisions
- */
-export function normalizeMagpieDecisionsUrl(rawBaseURL) {
-  const parsed = parseSafeHttpUrl(rawBaseURL)
-  if (!parsed) return null
-  if (/\/v1\/decisions$/i.test(parsed.cleanPath)) {
-    return parsed.base
-  }
-  if (/\/v1$/i.test(parsed.cleanPath)) {
-    return `${parsed.base}/decisions`
-  }
-  return `${parsed.base}/v1/decisions`
-}
-
-/**
- * Normalize a custom System One / Clef endpoint URL to `/v1/systemone`.
- * Rejects non-http(s) URLs and URLs carrying embedded username/password credentials.
- */
-export function normalizeSystemOneUrl(rawEndpoint) {
-  const parsed = parseSafeHttpUrl(rawEndpoint)
-  if (!parsed) return null
-  if (/\/v1\/systemone$/i.test(parsed.cleanPath)) {
-    return parsed.base
-  }
-  if (/\/v1$/i.test(parsed.cleanPath)) {
-    return `${parsed.base}/systemone`
-  }
-  return `${parsed.base}/v1/systemone`
-}
-
-// --- Magpie model filtering ---
-
-/**
- * Filter Magpie `GET /v1/models` (with `X-Magpie-Deciders: 1`) response payload
- * to sanitized decision model descriptors only, omitting ordinary chat models.
- */
-export function filterMagpieDecisionModels(payload) {
-  const list = Array.isArray(payload?.data) ? payload.data : []
-  const seen = new Set()
-  const out = []
-
-  for (const entry of list) {
-    if (!entry || typeof entry !== 'object') continue
-    const rawEndpoints = Array.isArray(entry.native_endpoints)
-      ? entry.native_endpoints
-      : (Array.isArray(entry.nativeEndpoints) ? entry.nativeEndpoints : [])
-    const normalizedEndpoints = []
-    for (const ep of rawEndpoints) {
-      if (typeof ep !== 'string') continue
-      const cleanedEp = ep.trim()
-      if (!cleanedEp || cleanedEp.length > 64 || CONTROL_CHAR_RE.test(cleanedEp)) continue
-      if (!normalizedEndpoints.includes(cleanedEp)) {
-        normalizedEndpoints.push(cleanedEp)
-      }
-      if (normalizedEndpoints.length >= 8) break
-    }
-
-    const isDecision = (
-      entry.kind === 'decision'
-      || normalizedEndpoints.some(ep => DECISION_ENDPOINTS.has(ep))
-    )
-    if (!isDecision) continue
-
-    const rawId = typeof entry.id === 'string' ? entry.id.trim() : ''
-    if (!rawId || rawId.length > 160 || CONTROL_CHAR_RE.test(rawId)) continue
-    if (seen.has(rawId)) continue
-    seen.add(rawId)
-
-    const name = cleanShortLabel(entry.name ?? entry.display_name ?? entry.displayName ?? rawId, 160) || rawId
-    const provider = cleanShortLabel(entry.provider ?? entry.owned_by ?? entry.ownedBy ?? MAGPIE_PROVIDER_ID, 80) || MAGPIE_PROVIDER_ID
-    const isGroup = Boolean(entry.is_group ?? entry.isGroup ?? entry.type === 'group')
-    const endpoints = normalizedEndpoints.length > 0 ? normalizedEndpoints : ['/v1/decisions']
-
-    out.push({
-      id: rawId,
-      name,
-      provider,
-      isGroup,
-      endpoints,
-    })
-  }
-
-  return out
-}
-
-// --- Host-side Magpie config & write-only credential resolution ---
-
-function sanitizeCustomHeaders(rawHeaders) {
-  if (!isPlainObject(rawHeaders)) return {}
-  const out = {}
-  for (const [key, val] of Object.entries(rawHeaders)) {
-    if (typeof key !== 'string' || typeof val !== 'string') continue
-    const k = key.trim()
-    const v = val.trim()
-    if (!k || !v || k.length > 80 || v.length > 512) continue
-    if (!SAFE_HEADER_NAME_RE.test(k)) continue
-    if (FORBIDDEN_CUSTOM_HEADER_NAMES.has(k.toLowerCase())) continue
-    if (/[\r\n\0]/.test(v)) continue
-    out[k] = v
-  }
-  return out
-}
-
-function normalizeCredentialRef(rawRef) {
-  if (typeof rawRef === 'string') {
-    const trimmed = rawRef.trim()
-    if (CREDENTIAL_REF_RE.test(trimmed)) return trimmed
-  }
-  if (rawRef && typeof rawRef === 'object' && typeof rawRef.value === 'string') {
-    const trimmed = rawRef.value.trim()
-    if (CREDENTIAL_REF_RE.test(trimmed)) return trimmed
-  }
-  return DEFAULT_MAGPIE_KEY_REF
-}
-
-function extractPiAiNamespaceValue(described) {
-  if (!described) return null
-  if (Array.isArray(described)) {
-    const hit = described.find(entry => entry?.ns === MAGPIE_SETTINGS_NS)
-    return hit?.value ?? hit?.user ?? hit?.base ?? null
-  }
-  if (isPlainObject(described)) {
-    if (Array.isArray(described.namespaces)) {
-      const hit = described.namespaces.find(entry => entry?.ns === MAGPIE_SETTINGS_NS)
-      return hit?.value ?? hit?.user ?? hit?.base ?? null
-    }
-    if (isPlainObject(described.value) && Array.isArray(described.value.namespaces)) {
-      const hit = described.value.namespaces.find(entry => entry?.ns === MAGPIE_SETTINGS_NS)
-      return hit?.value ?? hit?.user ?? hit?.base ?? null
-    }
-    if (isPlainObject(described.providers)) {
-      return described
-    }
-  }
-  return null
-}
-
-function normalizeMagpieProfileRecord(rawProfile) {
-  if (!rawProfile || typeof rawProfile !== 'object') return null
-  const rawBase = typeof rawProfile.baseURL === 'string'
-    ? rawProfile.baseURL
-    : (typeof rawProfile.baseUrl === 'string' ? rawProfile.baseUrl : '')
-  const parsed = parseSafeHttpUrl(rawBase)
-  if (!parsed) return null
-  const modelsUrl = normalizeMagpieModelsUrl(rawBase)
-  const decisionsUrl = normalizeMagpieDecisionsUrl(rawBase)
-  if (!modelsUrl || !decisionsUrl) return null
-  return {
-    baseURL: parsed.base,
-    origin: parsed.origin,
-    hostname: parsed.hostname,
-    modelsUrl,
-    decisionsUrl,
-    apiKeyEnv: normalizeCredentialRef(rawProfile.apiKeyEnv),
-    headers: sanitizeCustomHeaders(rawProfile.headers),
-    ...(typeof rawProfile.resolveApiKey === 'function' ? { resolveApiKey: rawProfile.resolveApiKey } : {}),
-  }
-}
-
-async function resolveMagpieProfile(ctx, config) {
-  if (typeof config.resolveMagpieProfile === 'function') {
-    try {
-      const custom = await config.resolveMagpieProfile(ctx)
-      return normalizeMagpieProfileRecord(custom)
-    } catch {
-      return null
-    }
-  }
-
-  const settings = safeService(ctx, 'settings')
-  if (!settings) return null
-
-  let piAiValue = null
-  if (typeof settings.describe === 'function') {
-    try {
-      const described = await settings.describe({ redactSecrets: true })
-      piAiValue = extractPiAiNamespaceValue(described)
-    } catch {
-      piAiValue = null
-    }
-  }
-  if (!piAiValue && typeof settings.get === 'function') {
-    try {
-      const got = await settings.get(MAGPIE_SETTINGS_NS)
-      piAiValue = extractPiAiNamespaceValue(got) ?? (isPlainObject(got) ? got : null)
-    } catch {
-      piAiValue = null
-    }
-  }
-  if (!piAiValue && typeof settings.read === 'function') {
-    try {
-      const readVal = await settings.read(MAGPIE_SETTINGS_NS)
-      piAiValue = extractPiAiNamespaceValue(readVal) ?? (isPlainObject(readVal) ? readVal : null)
-    } catch {
-      piAiValue = null
-    }
-  }
-
-  const providers = isPlainObject(piAiValue?.providers) ? piAiValue.providers : null
-  const rawMagpie = providers ? providers[MAGPIE_PROVIDER_ID] : null
-  return normalizeMagpieProfileRecord(rawMagpie)
-}
-
-function sanitizeUsableApiKey(raw) {
-  if (typeof raw !== 'string') return null
-  const trimmed = raw.trim()
-  if (!trimmed || /[\r\n\0]/.test(trimmed)) return null
-  return trimmed
-}
-
-/**
- * Resolve the Magpie API key strictly on the host via `ctx.credentials.resolve(apiKeyEnv)`.
- * Never serializes, logs, audits, or returns the secret to HTTP callers.
- */
-async function resolveMagpieApiKey(ctx, profile) {
-  if (!profile) return null
-  const ref = profile.apiKeyEnv || DEFAULT_MAGPIE_KEY_REF
-
-  const credentials = safeService(ctx, 'credentials')
-  if (credentials && typeof credentials.resolve === 'function') {
-    try {
-      const hit = await credentials.resolve(ref)
-      const extracted = typeof hit === 'string'
-        ? hit
-        : (hit && typeof hit === 'object' ? hit.value : null)
-      const usable = sanitizeUsableApiKey(extracted)
-      if (usable) return usable
-    } catch {
-      // Fail safely to absent key; caller handles localhost fallback or unauthenticated probe.
-    }
-  }
-
-  if (typeof profile.resolveApiKey === 'function') {
-    try {
-      const hookKey = await profile.resolveApiKey(ref)
-      const extracted = typeof hookKey === 'string'
-        ? hookKey
-        : (hookKey && typeof hookKey === 'object' ? hookKey.value : null)
-      const usable = sanitizeUsableApiKey(extracted)
-      if (usable) return usable
-    } catch {
-      // Ignore resolver error
-    }
-  }
-
-  return null
-}
-
-function buildMagpieAuthHeaders(profile, apiKey, extraHeaders = {}) {
-  const headers = {
-    ...(profile.headers ?? {}),
-    ...extraHeaders,
-  }
-  if (apiKey) {
-    headers.authorization = `Bearer ${apiKey}`
-  } else if (isLoopbackHost(profile.hostname)) {
-    headers.authorization = `Bearer ${LOCALHOST_MAGPIE_FALLBACK_KEY}`
-  }
-  return headers
-}
-
 // --- Redacted atomic local audit ledger ---
-
-function sanitizeAuditModel(model) {
-  if (typeof model !== 'string') return null
-  const cleaned = model.trim().replace(SAFE_MODEL_CHAR_RE, '').slice(0, 120)
-  return cleaned || null
-}
-
-function sanitizeAuditReason(reason) {
-  if (typeof reason !== 'string') return 'unknown'
-  const cleaned = reason.trim().toLowerCase().replace(SAFE_REASON_CHAR_RE, '_').replace(/_+/g, '_').slice(0, 64)
-  return cleaned || 'unknown'
-}
 
 function sanitizeAuditWidgets(widgets) {
   if (!Array.isArray(widgets)) return []
@@ -519,12 +171,12 @@ function sanitizeAuditEvent(raw) {
     timestamp: typeof raw.timestamp === 'string' && raw.timestamp ? raw.timestamp : new Date().toISOString(),
     status,
     driver,
-    model: sanitizeAuditModel(raw.model),
+    model: sanitizeModelId(raw.model),
     durationMs: toNonNegativeInt(raw.durationMs),
     inputTokens: toNonNegativeInt(raw.inputTokens),
     outputTokens: toNonNegativeInt(raw.outputTokens),
     selectedWidgets: sanitizeAuditWidgets(raw.selectedWidgets),
-    reason: sanitizeAuditReason(raw.reason),
+    reason: sanitizeReasonCode(raw.reason, 'unknown'),
   }
 }
 
@@ -695,498 +347,6 @@ function defaultAuditFilePath(config = {}) {
   return join(baseDir, 'card-view', 'audit.json')
 }
 
-// --- Bounded HTTP JSON client (referenced timeout timers for Node 22 CI) ---
-
-function createTimeoutError(timeoutMs, code = 'CARD_VIEW_TIMEOUT') {
-  const err = new Error(`card-interactive-view: request timed out after ${timeoutMs}ms`)
-  err.code = code
-  return err
-}
-
-function createAbortedError(code = 'CARD_VIEW_ABORTED') {
-  const err = new Error('card-interactive-view: request aborted')
-  err.code = code
-  return err
-}
-
-async function readBoundedResponseText(response, maxBytes) {
-  const declared = Number(response.headers?.get?.('content-length') ?? NaN)
-  if (Number.isFinite(declared) && declared > maxBytes) {
-    await response.body?.cancel?.().catch(() => {})
-    const err = new Error('response exceeded byte limit')
-    err.code = 'CARD_VIEW_RESPONSE_TOO_LARGE'
-    throw err
-  }
-  if (!response.body || typeof response.body.getReader !== 'function') {
-    const text = await response.text()
-    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
-      const err = new Error('response exceeded byte limit')
-      err.code = 'CARD_VIEW_RESPONSE_TOO_LARGE'
-      throw err
-    }
-    return text
-  }
-  const reader = response.body.getReader()
-  const chunks = []
-  let total = 0
-  try {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      total += value.byteLength
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => {})
-        const err = new Error('response exceeded byte limit')
-        err.code = 'CARD_VIEW_RESPONSE_TOO_LARGE'
-        throw err
-      }
-      chunks.push(value)
-    }
-  } finally {
-    reader.releaseLock()
-  }
-  return Buffer.concat(chunks, total).toString('utf8')
-}
-
-function classifyHttpError(error) {
-  const code = typeof error?.code === 'string' ? error.code : ''
-  if (code === 'CARD_VIEW_TIMEOUT' || code === 'TIMEOUT' || error?.name === 'TimeoutError') {
-    return { status: 'error', reason: 'timeout' }
-  }
-  if (code === 'CARD_VIEW_ABORTED' || code === 'ABORTED' || error?.name === 'AbortError') {
-    return { status: 'error', reason: 'aborted' }
-  }
-  if (code === 'CARD_VIEW_RESPONSE_TOO_LARGE') {
-    return { status: 'error', reason: 'response_too_large' }
-  }
-  if (code === 'CARD_VIEW_INVALID_JSON') {
-    return { status: 'fallback', reason: 'invalid_json' }
-  }
-  if (code === 'CARD_VIEW_HTTP_ERROR') {
-    const httpStatus = Number.isInteger(error?.httpStatus) ? error.httpStatus : 0
-    return { status: 'error', reason: httpStatus > 0 ? `upstream_http_${httpStatus}` : 'upstream_http_error' }
-  }
-  return { status: 'error', reason: 'unreachable' }
-}
-
-async function fetchBoundedJson({
-  fetchFn,
-  url,
-  method = 'GET',
-  headers = {},
-  body = undefined,
-  timeoutMs,
-  maxResponseBytes,
-  parentSignal,
-}) {
-  const controller = new AbortController()
-  // Keep timer referenced for Node 22 CI; always cleared in finally.
-  const timer = setTimeout(() => {
-    controller.abort(createTimeoutError(timeoutMs))
-  }, timeoutMs)
-
-  const onParentAbort = () => {
-    controller.abort(createAbortedError())
-  }
-  if (parentSignal) {
-    if (parentSignal.aborted) onParentAbort()
-    else parentSignal.addEventListener('abort', onParentAbort, { once: true })
-  }
-
-  try {
-    controller.signal.throwIfAborted()
-    const response = await fetchFn(url, {
-      method,
-      headers,
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-      signal: controller.signal,
-    })
-    if (!response.ok) {
-      await response.body?.cancel?.().catch(() => {})
-      const err = new Error(`upstream HTTP ${response.status}`)
-      err.code = 'CARD_VIEW_HTTP_ERROR'
-      err.httpStatus = response.status
-      throw err
-    }
-    const rawText = await readBoundedResponseText(response, maxResponseBytes)
-    let parsed
-    try {
-      parsed = JSON.parse(rawText)
-    } catch {
-      const err = new Error('upstream returned invalid JSON')
-      err.code = 'CARD_VIEW_INVALID_JSON'
-      throw err
-    }
-    if (!parsed || typeof parsed !== 'object' || !assertSafeTree(parsed)) {
-      const err = new Error('upstream JSON payload rejected')
-      err.code = 'CARD_VIEW_INVALID_JSON'
-      throw err
-    }
-    return parsed
-  } catch (error) {
-    if (controller.signal.aborted && controller.signal.reason instanceof Error) {
-      throw controller.signal.reason
-    }
-    throw error
-  } finally {
-    clearTimeout(timer)
-    if (parentSignal) {
-      parentSignal.removeEventListener('abort', onParentAbort)
-    }
-  }
-}
-
-// --- Lightweight ctx.llm fallback driver (zero tools, lowest reasoningEffort) ---
-
-function parseModelOverride(raw) {
-  if (raw === undefined || raw === null) return { ok: true, route: null }
-  if (!isPlainObject(raw)) {
-    return { ok: false, error: 'fallbackModelOverride must be an object with provider and model' }
-  }
-  const keys = Object.keys(raw).filter(k => raw[k] !== undefined && raw[k] !== null && raw[k] !== '')
-  if (keys.length === 0) return { ok: true, route: null }
-  const provider = typeof raw.provider === 'string' ? raw.provider.trim() : ''
-  const model = typeof raw.model === 'string' ? raw.model.trim() : ''
-  if (!provider || !model || CONTROL_CHAR_RE.test(provider) || CONTROL_CHAR_RE.test(model) || provider.length > 80 || model.length > 160) {
-    return { ok: false, error: 'fallbackModelOverride requires non-empty provider and model strings' }
-  }
-  return { ok: true, route: { provider, model } }
-}
-
-function selectLowestReasoningEffort(modelInfo) {
-  const efforts = modelInfo?.reasoning?.efforts
-  if (!Array.isArray(efforts) || efforts.length === 0) return undefined
-  const first = efforts[0]
-  if (typeof first === 'string' && first.trim()) return first.trim()
-  if (first && typeof first === 'object' && typeof first.id === 'string' && first.id.trim()) {
-    return first.id.trim()
-  }
-  return undefined
-}
-
-async function resolveDefaultLlmRoute(ctx, llm, config) {
-  if (typeof config.provider === 'string' && config.provider.trim() && typeof config.model === 'string' && config.model.trim()) {
-    return { provider: config.provider.trim(), model: config.model.trim() }
-  }
-
-  let registeredProviders = null
-  if (typeof llm.listProviders === 'function') {
-    try {
-      const list = await llm.listProviders()
-      if (Array.isArray(list)) {
-        registeredProviders = list
-          .map(item => (typeof item === 'string' ? item : item?.id))
-          .filter(id => typeof id === 'string' && id.trim() !== '')
-      }
-    } catch {
-      registeredProviders = null
-    }
-  }
-
-  const providerAllowed = (providerId) => (
-    !registeredProviders || registeredProviders.length === 0 || registeredProviders.includes(providerId)
-  )
-
-  const defaultModelSvc = safeService(ctx, 'agentDefaultModel')
-  if (defaultModelSvc && typeof defaultModelSvc.currentSelection === 'function') {
-    try {
-      const sel = defaultModelSvc.currentSelection()
-      if (
-        sel
-        && typeof sel.provider === 'string' && sel.provider.trim()
-        && typeof sel.model === 'string' && sel.model.trim()
-        && providerAllowed(sel.provider.trim())
-      ) {
-        return { provider: sel.provider.trim(), model: sel.model.trim() }
-      }
-    } catch { /* fall through */ }
-  }
-
-  const sessionController = safeService(ctx, 'sessionController')
-  if (sessionController && typeof sessionController.modelCatalog === 'function') {
-    try {
-      const catalog = await sessionController.modelCatalog()
-      const catDef = catalog?.default
-      if (
-        catDef
-        && typeof catDef.provider === 'string' && catDef.provider.trim()
-        && typeof catDef.model === 'string' && catDef.model.trim()
-        && providerAllowed(catDef.provider.trim())
-      ) {
-        return { provider: catDef.provider.trim(), model: catDef.model.trim() }
-      }
-      for (const group of Array.isArray(catalog?.groups) ? catalog.groups : []) {
-        const providerId = typeof group?.id === 'string' ? group.id.trim() : ''
-        if (!providerId || !providerAllowed(providerId)) continue
-        const firstModel = Array.isArray(group.models) ? group.models.find(m => typeof m?.id === 'string' && m.id.trim()) : null
-        if (firstModel) return { provider: providerId, model: firstModel.id.trim() }
-      }
-    } catch { /* fall through */ }
-  }
-
-  if (Array.isArray(registeredProviders) && typeof llm.listModels === 'function') {
-    for (const providerId of registeredProviders) {
-      try {
-        const models = await llm.listModels(providerId)
-        const first = Array.isArray(models)
-          ? models.find(m => typeof m?.id === 'string' && m.id.trim() !== '')
-          : null
-        if (first) return { provider: providerId, model: first.id.trim() }
-      } catch { /* try next provider */ }
-    }
-  }
-
-  return null
-}
-
-function normalizeLlmUsage(raw) {
-  if (!raw || typeof raw !== 'object') return { inputTokens: 0, outputTokens: 0 }
-  const uncachedIn = toNonNegativeInt(raw.inputTokens ?? raw.input_tokens)
-  const cacheRead = toNonNegativeInt(raw.cacheReadTokens ?? raw.cache_read_tokens ?? raw.cache_read_input_tokens)
-  const cacheWrite = toNonNegativeInt(raw.cacheWriteTokens ?? raw.cache_write_tokens ?? raw.cache_creation_input_tokens)
-  const outputTokens = toNonNegativeInt(raw.outputTokens ?? raw.output_tokens)
-  return {
-    inputTokens: uncachedIn + cacheRead + cacheWrite,
-    outputTokens,
-  }
-}
-
-function raceWithSignal(promise, signal) {
-  if (!signal) return promise
-  if (signal.aborted) {
-    return Promise.reject(signal.reason instanceof Error ? signal.reason : createTimeoutError(0))
-  }
-  return new Promise((resolvePromise, rejectPromise) => {
-    const onAbort = () => {
-      rejectPromise(signal.reason instanceof Error ? signal.reason : createTimeoutError(0))
-    }
-    signal.addEventListener('abort', onAbort, { once: true })
-    Promise.resolve(promise).then(
-      (value) => {
-        signal.removeEventListener('abort', onAbort)
-        resolvePromise(value)
-      },
-      (err) => {
-        signal.removeEventListener('abort', onAbort)
-        rejectPromise(err)
-      },
-    )
-  })
-}
-
-async function consumeLlmStream(iterable, signal) {
-  const partials = new Map()
-  const order = []
-  let usage = { inputTokens: 0, outputTokens: 0 }
-  let finish = { kind: 'stop' }
-  let sawToolCall = false
-
-  const ensurePartial = (index, blockType) => {
-    let entry = partials.get(index)
-    if (!entry) {
-      entry = { blockType, text: '', block: null }
-      partials.set(index, entry)
-      order.push(index)
-    }
-    return entry
-  }
-
-  const iterator = iterable[Symbol.asyncIterator]()
-  let completed = false
-  try {
-    for (;;) {
-      signal?.throwIfAborted()
-      const step = await raceWithSignal(iterator.next(), signal)
-      if (step.done) {
-        completed = true
-        break
-      }
-      const chunk = step.value
-      if (!chunk || typeof chunk !== 'object') continue
-      const idx = Number.isInteger(chunk.index) ? chunk.index : 0
-      switch (chunk.type) {
-        case 'block-start':
-          ensurePartial(idx, chunk.blockType ?? 'text')
-          break
-        case 'text-delta': {
-          const entry = ensurePartial(idx, 'text')
-          if (!entry.block && typeof chunk.text === 'string') {
-            entry.text += chunk.text
-          }
-          break
-        }
-        case 'reasoning-delta':
-          ensurePartial(idx, 'reasoning')
-          break
-        case 'tool-call-delta':
-          sawToolCall = true
-          ensurePartial(idx, 'tool-call')
-          break
-        case 'block-end': {
-          const blockType = chunk.block?.type ?? 'text'
-          if (blockType === 'tool-call') sawToolCall = true
-          const entry = ensurePartial(idx, blockType)
-          if (!entry.block && chunk.block) entry.block = chunk.block
-          break
-        }
-        case 'usage':
-          usage = normalizeLlmUsage(chunk.usage)
-          break
-        case 'finish':
-          if (chunk.reason && typeof chunk.reason === 'object') {
-            finish = chunk.reason
-          }
-          break
-        default:
-          break
-      }
-    }
-  } finally {
-    if (!completed && typeof iterator.return === 'function') {
-      void Promise.resolve().then(() => iterator.return()).catch(() => {})
-    }
-  }
-
-  if (finish.kind === 'error' || finish.kind === 'aborted') {
-    const err = new Error(finish.failure?.message || `LLM stream finished with ${finish.kind}`)
-    err.code = finish.failure?.code || (finish.kind === 'aborted' ? 'CARD_VIEW_ABORTED' : 'CARD_VIEW_LLM_ERROR')
-    throw err
-  }
-
-  const textParts = []
-  for (const idx of order) {
-    const entry = partials.get(idx)
-    if (!entry) continue
-    if (entry.block) {
-      if (entry.block.type === 'tool-call') sawToolCall = true
-      if (entry.block.type === 'text' && typeof entry.block.text === 'string') {
-        textParts.push(entry.block.text)
-      }
-    } else if (entry.blockType === 'text' && entry.text) {
-      textParts.push(entry.text)
-    }
-  }
-
-  return {
-    text: textParts.join('\n'),
-    usage,
-    finish,
-    sawToolCall,
-  }
-}
-
-async function executeLightweightLlmCall({
-  llm,
-  route,
-  system,
-  userPrompt,
-  maxInputBytes,
-  maxOutputTokens,
-  timeoutMs,
-  parentSignal,
-}) {
-  const boundedUserPrompt = truncateUtf8(userPrompt, maxInputBytes)
-  const controller = new AbortController()
-  // Keep timer referenced for Node 22 CI; always cleared in finally.
-  const timer = setTimeout(() => {
-    controller.abort(createTimeoutError(timeoutMs))
-  }, timeoutMs)
-
-  const onParentAbort = () => {
-    controller.abort(createAbortedError())
-  }
-  if (parentSignal) {
-    if (parentSignal.aborted) onParentAbort()
-    else parentSignal.addEventListener('abort', onParentAbort, { once: true })
-  }
-
-  try {
-    const messages = [{
-      role: 'user',
-      content: [{ type: 'text', text: boundedUserPrompt }],
-    }]
-
-    if (typeof llm.prepareCall === 'function') {
-      const prepared = await raceWithSignal(
-        llm.prepareCall(
-          {
-            provider: route.provider,
-            model: route.model,
-            maxTokens: maxOutputTokens,
-          },
-          controller.signal,
-          (controls, modelInfo) => {
-            const lowestEffort = selectLowestReasoningEffort(modelInfo)
-            return lowestEffort !== undefined
-              ? { ...controls, reasoningEffort: lowestEffort }
-              : { ...controls }
-          },
-        ),
-        controller.signal,
-      )
-      controller.signal.throwIfAborted()
-      const resolvedConfig = isPlainObject(prepared?.config)
-        ? prepared.config
-        : { provider: route.provider, model: route.model, maxTokens: maxOutputTokens }
-      const options = {
-        ...resolvedConfig,
-        messages,
-        system,
-        signal: controller.signal,
-      }
-      if (typeof prepared?.stream !== 'function') {
-        throw new Error('prepared LLM call missing stream function')
-      }
-      const stream = prepared.stream(options)
-      const assembled = await consumeLlmStream(stream, controller.signal)
-      return {
-        ...assembled,
-        modelId: `${resolvedConfig.provider ?? route.provider}/${resolvedConfig.model ?? route.model}`,
-      }
-    }
-
-    if (typeof llm.stream === 'function') {
-      const options = {
-        provider: route.provider,
-        model: route.model,
-        maxTokens: maxOutputTokens,
-        messages,
-        system,
-        signal: controller.signal,
-      }
-      const stream = llm.stream(options)
-      const assembled = await consumeLlmStream(stream, controller.signal)
-      return {
-        ...assembled,
-        modelId: `${route.provider}/${route.model}`,
-      }
-    }
-
-    const noStreamErr = new Error('LLM service does not expose prepareCall or stream')
-    noStreamErr.code = 'CARD_VIEW_LLM_UNAVAILABLE'
-    throw noStreamErr
-  } finally {
-    clearTimeout(timer)
-    if (parentSignal) {
-      parentSignal.removeEventListener('abort', onParentAbort)
-    }
-  }
-}
-
-function classifyLlmFailure(error) {
-  const code = typeof error?.code === 'string' ? error.code : ''
-  if (code === 'CARD_VIEW_TIMEOUT' || code === 'TIMEOUT' || error?.name === 'TimeoutError') {
-    return { status: 'error', reason: 'timeout' }
-  }
-  if (code === 'CARD_VIEW_ABORTED' || code === 'ABORTED' || error?.name === 'AbortError') {
-    return { status: 'error', reason: 'llm_aborted' }
-  }
-  if (code === 'CARD_VIEW_LLM_UNAVAILABLE') {
-    return { status: 'fallback', reason: 'llm_unavailable' }
-  }
-  return { status: 'error', reason: 'llm_error' }
-}
-
 // --- Core service factory ---
 
 export function createCardInteractiveViewService(ctx, config = {}) {
@@ -1206,97 +366,29 @@ export function createCardInteractiveViewService(ctx, config = {}) {
   )
     ? config.upgradeThreshold
     : CARD_VIEW_DEFAULT_UPGRADE_THRESHOLD
-  const fetchFn = typeof config.fetch === 'function' ? config.fetch : globalThis.fetch
+
+  const decisionClient = createDualDriverDecisionClient(ctx, {
+    maxInputBytes,
+    maxOutputTokens,
+    timeoutMs,
+    discoveryTimeoutMs,
+    discoveryCacheTtlMs,
+    maxResponseBytes,
+    maxConcurrent,
+    concurrencyPolicy: 'reject',
+    fetch: config.fetch,
+    resolveMagpieProfile: config.resolveMagpieProfile,
+    provider: config.provider,
+    model: config.model,
+  })
 
   const ledger = createAuditLedgerStore({
     filePath: defaultAuditFilePath(config),
     maxEvents: maxAuditEvents,
   })
 
-  // In-memory short-TTL cache for discovered Magpie decision models.
-  // Keyed by `<modelsUrl>|<apiKeyEnv>` so settings changes invalidate automatically.
-  const discoveryCache = new Map()
-  let activeCalls = 0
-
-  function isLlmFallbackAvailable() {
-    const llm = safeService(ctx, 'llm')
-    return Boolean(llm && (typeof llm.prepareCall === 'function' || typeof llm.stream === 'function'))
-  }
-
-  async function discoverMagpieModels(profile, { refresh = false, customTimeoutMs = discoveryTimeoutMs, signal } = {}) {
-    const cacheKey = `${profile.modelsUrl}|${profile.apiKeyEnv}`
-    const now = Date.now()
-
-    if (!refresh) {
-      const cached = discoveryCache.get(cacheKey)
-      if (cached && now < cached.expiresAt) {
-        return {
-          magpieConnected: true,
-          decisionModels: cached.decisionModels.map(m => ({ ...m, endpoints: [...m.endpoints] })),
-          discoveryError: undefined,
-        }
-      }
-    }
-
-    const apiKey = await resolveMagpieApiKey(ctx, profile)
-    const headers = buildMagpieAuthHeaders(profile, apiKey, {
-      accept: 'application/json',
-      [MAGPIE_DECIDERS_HEADER]: '1',
-    })
-
-    try {
-      const payload = await fetchBoundedJson({
-        fetchFn,
-        url: profile.modelsUrl,
-        method: 'GET',
-        headers,
-        timeoutMs: customTimeoutMs,
-        maxResponseBytes,
-        parentSignal: signal,
-      })
-      const decisionModels = filterMagpieDecisionModels(payload)
-      discoveryCache.set(cacheKey, {
-        expiresAt: Date.now() + discoveryCacheTtlMs,
-        decisionModels: decisionModels.map(m => ({ ...m, endpoints: [...m.endpoints] })),
-      })
-      return {
-        magpieConnected: true,
-        decisionModels,
-        discoveryError: undefined,
-      }
-    } catch (error) {
-      if (refresh) discoveryCache.delete(cacheKey)
-      const classified = classifyHttpError(error)
-      return {
-        magpieConnected: false,
-        decisionModels: [],
-        discoveryError: classified.reason,
-      }
-    }
-  }
-
   async function getModels({ refresh = false } = {}, signal) {
-    const llmFallbackAvailable = isLlmFallbackAvailable()
-    const profile = await resolveMagpieProfile(ctx, config)
-    if (!profile) {
-      return {
-        ok: true,
-        magpieConnected: false,
-        magpieOrigin: null,
-        decisionModels: [],
-        llmFallbackAvailable,
-      }
-    }
-
-    const discovered = await discoverMagpieModels(profile, { refresh, signal })
-    return {
-      ok: true,
-      magpieConnected: discovered.magpieConnected,
-      magpieOrigin: profile.origin,
-      decisionModels: discovered.decisionModels,
-      llmFallbackAvailable,
-      ...(discovered.discoveryError ? { discoveryError: discovered.discoveryError } : {}),
-    }
+    return decisionClient.getModels({ refresh, signal })
   }
 
   function makeFailClosedResponse(sliced, reason, durationMs) {
@@ -1306,7 +398,7 @@ export function createCardInteractiveViewService(ctx, config = {}) {
       mode: 'compact_text',
       driver: 'fallback',
       model: null,
-      reason: sanitizeAuditReason(reason),
+      reason: sanitizeReasonCode(reason, 'unknown'),
       responseFingerprint: sliced.responseFingerprint,
       selectedBlocks: [],
       durationMs,
@@ -1377,239 +469,6 @@ export function createCardInteractiveViewService(ctx, config = {}) {
       ...(typeof upgradeProbability === 'number' ? { upgradeProbability } : {}),
       usage: normalizedUsage,
       durationMs,
-    }
-  }
-
-  async function tryMagpieDecisions({ profile, explicitModel, question, sliced, startedAt, signal }) {
-    let targetModel = explicitModel
-    if (!targetModel) {
-      const remainingDiscovery = Math.max(100, Math.min(discoveryTimeoutMs, timeoutMs - (Date.now() - startedAt)))
-      const discovered = await discoverMagpieModels(profile, {
-        refresh: false,
-        customTimeoutMs: remainingDiscovery,
-        signal,
-      })
-      if (!discovered.magpieConnected) {
-        return {
-          ok: false,
-          auditStatus: 'error',
-          reason: discovered.discoveryError || 'magpie_discovery_failed',
-          model: null,
-          usage: { inputTokens: 0, outputTokens: 0 },
-        }
-      }
-      if (discovered.decisionModels.length === 0) {
-        return {
-          ok: false,
-          auditStatus: 'fallback',
-          reason: 'no_decision_model',
-          model: null,
-          usage: { inputTokens: 0, outputTokens: 0 },
-        }
-      }
-      targetModel = discovered.decisionModels[0].id
-    }
-
-    const apiKey = await resolveMagpieApiKey(ctx, profile)
-    const headers = buildMagpieAuthHeaders(profile, apiKey, {
-      'content-type': 'application/json',
-      accept: 'application/json',
-    })
-    const reqBody = buildDecisionsApiRequest({
-      model: targetModel,
-      question,
-      sliced,
-      maxInputBytes,
-    })
-
-    const remainingTimeout = Math.max(100, timeoutMs - (Date.now() - startedAt))
-    try {
-      const json = await fetchBoundedJson({
-        fetchFn,
-        url: profile.decisionsUrl,
-        method: 'POST',
-        headers,
-        body: reqBody,
-        timeoutMs: remainingTimeout,
-        maxResponseBytes,
-        parentSignal: signal,
-      })
-      const parsed = parseDecisionsApiResponse(json, sliced, { upgradeThreshold })
-      if (!parsed.ok) {
-        return {
-          ok: false,
-          auditStatus: 'fallback',
-          reason: parsed.reason || 'invalid_payload',
-          model: targetModel,
-          usage: parsed.usage,
-        }
-      }
-      return {
-        ok: true,
-        decision: parsed.decision,
-        upgradeProbability: parsed.upgradeProbability,
-        model: targetModel,
-        usage: parsed.usage,
-      }
-    } catch (error) {
-      const classified = classifyHttpError(error)
-      return {
-        ok: false,
-        auditStatus: classified.status,
-        reason: classified.reason,
-        model: targetModel,
-        usage: { inputTokens: 0, outputTokens: 0 },
-      }
-    }
-  }
-
-  async function tryCustomSystemOne({ systemOneUrl, explicitModel, question, sliced, startedAt, signal }) {
-    const targetModel = explicitModel || DEFAULT_SYSTEMONE_MODEL
-    const reqBody = buildSystemOneRequest({
-      model: targetModel,
-      question,
-      sliced,
-      maxInputBytes,
-    })
-    const remainingTimeout = Math.max(100, timeoutMs - (Date.now() - startedAt))
-
-    try {
-      // Strictly no Authorization header or host credentials sent to custom endpoints.
-      const json = await fetchBoundedJson({
-        fetchFn,
-        url: systemOneUrl,
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          accept: 'application/json',
-        },
-        body: reqBody,
-        timeoutMs: remainingTimeout,
-        maxResponseBytes,
-        parentSignal: signal,
-      })
-      const parsed = parseSystemOneResponse(json, sliced, { upgradeThreshold })
-      if (!parsed.ok) {
-        return {
-          ok: false,
-          auditStatus: 'fallback',
-          reason: parsed.reason || 'invalid_payload',
-          model: targetModel,
-          usage: parsed.usage,
-        }
-      }
-      return {
-        ok: true,
-        decision: parsed.decision,
-        upgradeProbability: parsed.upgradeProbability,
-        model: targetModel,
-        usage: parsed.usage,
-      }
-    } catch (error) {
-      const classified = classifyHttpError(error)
-      return {
-        ok: false,
-        auditStatus: classified.status,
-        reason: classified.reason,
-        model: targetModel,
-        usage: { inputTokens: 0, outputTokens: 0 },
-      }
-    }
-  }
-
-  async function tryFallbackLlm({ question, sliced, overrideRoute, priorUsage, startedAt, signal }) {
-    const llm = safeService(ctx, 'llm')
-    if (!llm || (typeof llm.prepareCall !== 'function' && typeof llm.stream !== 'function')) {
-      return {
-        ok: false,
-        auditStatus: 'fallback',
-        reason: 'llm_unavailable',
-        model: null,
-        usage: priorUsage,
-      }
-    }
-
-    const route = overrideRoute ?? await resolveDefaultLlmRoute(ctx, llm, config)
-    if (!route) {
-      return {
-        ok: false,
-        auditStatus: 'fallback',
-        reason: 'no_model_available',
-        model: null,
-        usage: priorUsage,
-      }
-    }
-
-    const routeModelId = `${route.provider}/${route.model}`
-    const { system, userPrompt } = buildFallbackLlmDecisionPrompt({
-      question,
-      sliced,
-      maxInputBytes,
-    })
-    const remainingTimeout = Math.max(100, timeoutMs - (Date.now() - startedAt))
-
-    try {
-      const llmRes = await executeLightweightLlmCall({
-        llm,
-        route,
-        system,
-        userPrompt,
-        maxInputBytes,
-        maxOutputTokens,
-        timeoutMs: remainingTimeout,
-        parentSignal: signal,
-      })
-      const combinedUsage = {
-        inputTokens: priorUsage.inputTokens + llmRes.usage.inputTokens,
-        outputTokens: priorUsage.outputTokens + llmRes.usage.outputTokens,
-      }
-
-      if (llmRes.sawToolCall || llmRes.finish.kind === 'tool-calls') {
-        return {
-          ok: false,
-          auditStatus: 'fallback',
-          reason: 'tool_calls_rejected',
-          model: llmRes.modelId,
-          usage: combinedUsage,
-        }
-      }
-
-      if (llmRes.finish.kind === 'max-tokens') {
-        return {
-          ok: false,
-          auditStatus: 'fallback',
-          reason: 'max_tokens_truncated',
-          model: llmRes.modelId,
-          usage: combinedUsage,
-        }
-      }
-
-      const parsed = parseFallbackLlmDecisionText(llmRes.text, sliced)
-      if (!parsed.ok) {
-        return {
-          ok: false,
-          auditStatus: 'fallback',
-          reason: parsed.reason || 'invalid_json',
-          model: llmRes.modelId,
-          usage: combinedUsage,
-        }
-      }
-
-      return {
-        ok: true,
-        decision: parsed.decision,
-        model: llmRes.modelId,
-        usage: combinedUsage,
-      }
-    } catch (error) {
-      const failure = classifyLlmFailure(error)
-      return {
-        ok: false,
-        auditStatus: failure.status,
-        reason: failure.reason,
-        model: routeModelId,
-        usage: priorUsage,
-      }
     }
   }
 
@@ -1684,155 +543,93 @@ export function createCardInteractiveViewService(ctx, config = {}) {
       }
     }
 
-    // Step 2: Concurrency cap (`maxConcurrent = 2`).
-    if (activeCalls >= maxConcurrent) {
-      const durationMs = Date.now() - startedAt
-      await ledger.record({
-        status: 'fallback',
-        driver: 'fallback',
-        model: null,
-        durationMs,
-        inputTokens: 0,
-        outputTokens: 0,
-        selectedWidgets: [],
-        reason: 'concurrency_limit',
-      })
-      return makeFailClosedResponse(sliced, 'concurrency_limit', durationMs)
-    }
-
-    activeCalls += 1
-    try {
-      // Branch 1: Explicit custom System One endpoint (no LLM fallback).
-      if (strategy === 'custom_systemone') {
-        const result = await tryCustomSystemOne({
-          systemOneUrl,
-          explicitModel: explicitDecisionModel,
+    // Step 2: Shared dual-driver decision routing (semaphore + timeouts + fallback).
+    const outcome = await decisionClient.decide({
+      strategy,
+      decisionModel: explicitDecisionModel,
+      customEndpoint: systemOneUrl,
+      fallbackModelOverride: overrideCheck.route,
+      signal,
+      decisions: {
+        buildRequest: ({ model, maxInputBytes: bytes }) => buildDecisionsApiRequest({
+          model,
           question,
           sliced,
-          startedAt,
-          signal,
-        })
-        if (result.ok) {
-          return await recordAndBuildDecisionOutcome({
-            decision: result.decision,
-            driver: 'systemone',
-            model: result.model,
-            sliced,
-            upgradeProbability: result.upgradeProbability,
-            usage: result.usage,
-            startedAt,
-          })
-        }
-        const durationMs = Date.now() - startedAt
-        await ledger.record({
-          status: result.auditStatus,
-          driver: 'fallback',
-          model: result.model,
-          durationMs,
-          inputTokens: result.usage.inputTokens,
-          outputTokens: result.usage.outputTokens,
-          selectedWidgets: [],
-          reason: result.reason,
-        })
-        return makeFailClosedResponse(sliced, result.reason, durationMs)
-      }
-
-      // Branch 2: Magpie-only OR Auto (Magpie primary).
-      const profile = await resolveMagpieProfile(ctx, config)
-      let priorUsage = { inputTokens: 0, outputTokens: 0 }
-      let magpieFailure = null
-
-      if (profile) {
-        const magpieRes = await tryMagpieDecisions({
-          profile,
-          explicitModel: explicitDecisionModel,
+          maxInputBytes: bytes,
+        }),
+        validate: (json) => {
+          const parsed = parseDecisionsApiResponse(json, sliced, { upgradeThreshold })
+          if (!parsed.ok) {
+            return { ok: false, reason_code: parsed.reason || 'invalid_payload', usage: parsed.usage }
+          }
+          return {
+            ok: true,
+            value: parsed.decision,
+            meta: { upgradeProbability: parsed.upgradeProbability },
+            usage: parsed.usage,
+          }
+        },
+      },
+      systemone: {
+        buildRequest: ({ model, maxInputBytes: bytes }) => buildSystemOneRequest({
+          model,
           question,
           sliced,
-          startedAt,
-          signal,
-        })
-        if (magpieRes.ok) {
-          return await recordAndBuildDecisionOutcome({
-            decision: magpieRes.decision,
-            driver: 'decisions',
-            model: magpieRes.model,
-            sliced,
-            upgradeProbability: magpieRes.upgradeProbability,
-            usage: magpieRes.usage,
-            startedAt,
-          })
-        }
-        priorUsage = magpieRes.usage
-        magpieFailure = magpieRes
-      } else {
-        magpieFailure = {
-          auditStatus: 'fallback',
-          reason: 'magpie_not_configured',
-          model: null,
-          usage: priorUsage,
-        }
-      }
+          maxInputBytes: bytes,
+        }),
+        validate: (json) => {
+          const parsed = parseSystemOneResponse(json, sliced, { upgradeThreshold })
+          if (!parsed.ok) {
+            return { ok: false, reason_code: parsed.reason || 'invalid_payload', usage: parsed.usage }
+          }
+          return {
+            ok: true,
+            value: parsed.decision,
+            meta: { upgradeProbability: parsed.upgradeProbability },
+            usage: parsed.usage,
+          }
+        },
+      },
+      llm: {
+        buildPrompt: ({ maxInputBytes: bytes }) => buildFallbackLlmDecisionPrompt({
+          question,
+          sliced,
+          maxInputBytes: bytes,
+        }),
+        parseText: (rawText) => {
+          const parsed = parseFallbackLlmDecisionText(rawText, sliced)
+          if (!parsed.ok) {
+            return { ok: false, reason_code: parsed.reason || 'invalid_json' }
+          }
+          return { ok: true, value: parsed.decision }
+        },
+      },
+    })
 
-      // In `magpie_only` mode, NEVER fall back to `ctx.llm`.
-      if (strategy === 'magpie_only') {
-        const durationMs = Date.now() - startedAt
-        await ledger.record({
-          status: magpieFailure.auditStatus,
-          driver: 'fallback',
-          model: magpieFailure.model,
-          durationMs,
-          inputTokens: priorUsage.inputTokens,
-          outputTokens: priorUsage.outputTokens,
-          selectedWidgets: [],
-          reason: magpieFailure.reason,
-        })
-        return makeFailClosedResponse(sliced, magpieFailure.reason, durationMs)
-      }
-
-      // Branch 3 (`strategy === 'auto'`): Automatic fallback to lightweight `ctx.llm`.
-      const llmRes = await tryFallbackLlm({
-        question,
+    if (outcome.ok) {
+      return await recordAndBuildDecisionOutcome({
+        decision: outcome.value,
+        driver: outcome.driver,
+        model: outcome.model,
         sliced,
-        overrideRoute: overrideCheck.route,
-        priorUsage,
+        upgradeProbability: outcome.meta?.upgradeProbability,
+        usage: outcome.usage,
         startedAt,
-        signal,
       })
-      if (llmRes.ok) {
-        return await recordAndBuildDecisionOutcome({
-          decision: llmRes.decision,
-          driver: 'llm',
-          model: llmRes.model,
-          sliced,
-          usage: llmRes.usage,
-          startedAt,
-        })
-      }
-
-      const durationMs = Date.now() - startedAt
-      const finalAuditStatus = llmRes.auditStatus === 'error'
-        ? 'error'
-        : (llmRes.reason === 'llm_unavailable' && magpieFailure?.auditStatus === 'error'
-          ? 'error'
-          : llmRes.auditStatus)
-      const finalReason = (llmRes.reason === 'llm_unavailable' && profile && magpieFailure?.reason)
-        ? magpieFailure.reason
-        : llmRes.reason
-
-      await ledger.record({
-        status: finalAuditStatus,
-        driver: 'fallback',
-        model: llmRes.model ?? magpieFailure?.model ?? null,
-        durationMs,
-        inputTokens: llmRes.usage.inputTokens,
-        outputTokens: llmRes.usage.outputTokens,
-        selectedWidgets: [],
-        reason: finalReason,
-      })
-      return makeFailClosedResponse(sliced, finalReason, durationMs)
-    } finally {
-      activeCalls = Math.max(0, activeCalls - 1)
     }
+
+    const durationMs = Date.now() - startedAt
+    await ledger.record({
+      status: outcome.auditStatus,
+      driver: 'fallback',
+      model: outcome.model,
+      durationMs,
+      inputTokens: outcome.usage.inputTokens,
+      outputTokens: outcome.usage.outputTokens,
+      selectedWidgets: [],
+      reason: outcome.reason_code,
+    })
+    return makeFailClosedResponse(sliced, outcome.reason_code, durationMs)
   }
 
   async function getAudit(limit) {
@@ -1843,8 +640,8 @@ export function createCardInteractiveViewService(ctx, config = {}) {
     getModels,
     decide,
     getAudit,
-    clearDiscoveryCache: () => discoveryCache.clear(),
-    getActiveCallCount: () => activeCalls,
+    clearDiscoveryCache: () => decisionClient.clearDiscoveryCache(),
+    getActiveCallCount: () => decisionClient.getActiveCallCount(),
     auditFilePath: ledger.filePath,
     limits: Object.freeze({
       maxInputBytes,

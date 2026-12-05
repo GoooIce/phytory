@@ -4,7 +4,7 @@
  * Changes here require cross-slice coordination (ADR 0039–0042).
  */
 
-export const DESKTOP_HOST_CONTRACT_VERSION = '1.0.0';
+export const DESKTOP_HOST_CONTRACT_VERSION = '2.0.0';
 export const DESKTOP_PYTHON_MINOR = '3.13';
 
 export const DESKTOP_APP_NAME = 'Phytory';
@@ -18,7 +18,13 @@ export const DESKTOP_SHELL_ORIGIN = 'phytory-app://shell';
 export const DESKTOP_DATA_SCHEMA_VERSION = 1;
 
 export const DESKTOP_TASK_KINDS = Object.freeze(['research_turn', 'queued_draft', 'python_tool']);
-export const DESKTOP_SIDECAR_STATUSES = Object.freeze(['ready', 'degraded', 'stopped']);
+export const DESKTOP_SIDECAR_STATUSES = Object.freeze([
+  'starting',
+  'ready',
+  'restarting',
+  'degraded',
+  'stopped',
+]);
 export const DESKTOP_CREDENTIAL_RPC_OPS = Object.freeze([
   'resolve',
   'describe',
@@ -47,6 +53,7 @@ export const DESKTOP_PRELOAD_CHANNELS = Object.freeze({
   DOMAIN_PACKS_IMPORT: 'phytory:domain-packs:import',
   DOMAIN_PACKS_SET_ENABLED: 'phytory:domain-packs:set-enabled',
   DOMAIN_PACKS_BIND_DATASET: 'phytory:domain-packs:bind-dataset',
+  DOMAIN_PACKS_SET_MCP_SERVER_STATE: 'phytory:domain-packs:set-mcp-server-state',
   DOMAIN_PACKS_RESTART_ENGINE: 'phytory:domain-packs:restart-engine',
   DOMAIN_PACKS_STATUS_CHANGED: 'phytory:domain-packs:status-changed',
   WORKSPACE_OPEN_PATH: 'phytory:workspace:open-path',

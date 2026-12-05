@@ -79,6 +79,31 @@ export function resolvePythonBin({
   return 'python3';
 }
 
+export function resolveDshNodeModules({
+  repoRoot = DEFAULT_REPO_ROOT,
+  env = process.env,
+  existsSyncFn = existsSync,
+  execGitFn = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(),
+} = {}) {
+  if (typeof env.PHYTORY_DSH_NODE_MODULES === 'string' && env.PHYTORY_DSH_NODE_MODULES.trim() !== '') {
+    return resolve(env.PHYTORY_DSH_NODE_MODULES.trim());
+  }
+  const localDir = join(repoRoot, '.build', 'dsh-runtime', 'node_modules');
+  if (existsSyncFn(localDir)) return localDir;
+
+  try {
+    const commonDir = execGitFn(['rev-parse', '--git-common-dir'], repoRoot);
+    if (commonDir) {
+      const mainWorktree = resolve(repoRoot, commonDir, '..');
+      const sharedDir = join(mainWorktree, '.build', 'dsh-runtime', 'node_modules');
+      if (existsSyncFn(sharedDir)) return sharedDir;
+    }
+  } catch {
+    /* non-git directory or git unavailable */
+  }
+  return null;
+}
+
 export function discoverTestFiles(dirPath, { readdirSyncFn = readdirSync, existsSyncFn = existsSync } = {}) {
   if (!existsSyncFn(dirPath)) return [];
   return readdirSyncFn(dirPath)
@@ -92,6 +117,7 @@ export function buildStageCatalog({
   env = process.env,
   cpuCount = availableParallelism(),
   pythonBin = resolvePythonBin({ repoRoot, env }),
+  dshNodeModules = resolveDshNodeModules({ repoRoot, env }),
   nodeBin = process.execPath,
   discoverFn = discoverTestFiles,
   parallelStages = 1,
@@ -104,6 +130,7 @@ export function buildStageCatalog({
   const sharedEnv = {
     ...env,
     PHYTORY_PYTHON_BIN: pythonBin,
+    ...(dshNodeModules ? { PHYTORY_DSH_NODE_MODULES: dshNodeModules } : {}),
   };
 
   const scriptTests = discoverFn(join(repoRoot, 'scripts'));

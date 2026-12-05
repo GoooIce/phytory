@@ -3,7 +3,7 @@
  * with main-process-exclusive host authentication cookie and D6 isolated
  * domain panel static asset routing (`phytory-app://app/domain-packs/<packId>/*`).
  */
-import { extname, resolve } from 'node:path';
+import { extname } from 'node:path';
 import {
   DESKTOP_APP_ORIGIN,
   DESKTOP_APP_SCHEME,

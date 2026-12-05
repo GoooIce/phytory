@@ -1,5 +1,10 @@
 import { useSyncExternalStore, type ComponentType } from 'react';
 import type {
+  DomainModeConfig,
+  DomainModeStaticCapabilities,
+  DomainQuickTaskDef,
+} from '../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
+import type {
   DomainReportPresetDef,
   DomainStageActionDef,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
@@ -10,6 +15,13 @@ import {
 import type { WorkbenchGraph, WorkbenchNode } from './model.ts';
 import type { WorkbenchRoute } from './ui-slice.ts';
 import type { ResearchEntity } from './research.ts';
+import { fetchDomainModeExtensions } from './host-bridge.ts';
+import {
+  normalizeStaticCapabilities,
+  type DomainModeSummary,
+} from './domain-mode-mounting.ts';
+
+export type { DomainModeSummary };
 
 export type DomainReportPresetDescriptor = DomainReportPresetDef & { packId: string };
 export type DomainStageActionDescriptor = DomainStageActionDef;
@@ -103,7 +115,13 @@ export interface DomainSlashSkillDescriptor {
   description?: string;
   titleZh?: string;
   requiresWorkspaceSignals?: readonly string[];
+  requiredDatasetSlots?: readonly string[];
   domainPackId?: string;
+  presetId?: string;
+  skillMounting?: 'dynamic' | 'static';
+  group?: string;
+  groupLabel?: string;
+  routeSummary?: string;
 }
 
 export interface DomainPredictionPolicyDescriptor {
@@ -164,6 +182,9 @@ export interface DomainExtensionDescriptor {
   cisProvenanceValidator?: DomainCisProvenanceValidator;
   composedViewBlocks?: readonly DomainComposedViewBlockDescriptor[];
   draftForms?: readonly DomainDraftFormDescriptor[];
+  domainMode?: DomainModeConfig;
+  capabilities?: DomainModeStaticCapabilities;
+  quickTasks?: readonly DomainQuickTaskDef[];
   reportPresets?: readonly DomainReportPresetDef[];
   stageActions?: readonly DomainStageActionDef[];
 }
@@ -200,9 +221,11 @@ let cachedComposedViewBlocks: readonly DomainComposedViewBlockDescriptor[] = Obj
 let cachedDraftForms: readonly DomainDraftFormDescriptor[] = Object.freeze([]);
 let cachedReportPresets: readonly DomainReportPresetDescriptor[] = Object.freeze([]);
 let cachedStageActions: readonly DomainStageActionDescriptor[] = Object.freeze([]);
+let cachedDomainModes: readonly DomainModeSummary[] = Object.freeze([]);
 const listeners = new Set<() => void>();
 const loadedModuleUrls = new Set<string>();
 let activeHydration: Promise<readonly DomainExtensionDescriptor[]> | null = null;
+let activeDomainModesHydration: Promise<readonly DomainModeSummary[]> | null = null;
 
 function rebuildDerivedSnapshots(): void {
   const blocks: DomainComposedViewBlockDescriptor[] = [];
@@ -211,9 +234,29 @@ function rebuildDerivedSnapshots(): void {
   const seenPresetIds = new Set<string>();
   const stageActions: DomainStageActionDescriptor[] = [];
   const seenActionNames = new Set<string>();
+  const domainModes: DomainModeSummary[] = [];
+  const seenDomainModePresets = new Set<string>();
   for (const ext of registeredExtensions) {
     if (Array.isArray(ext.composedViewBlocks)) blocks.push(...ext.composedViewBlocks);
     if (Array.isArray(ext.draftForms)) forms.push(...ext.draftForms);
+    if (ext.domainMode && typeof ext.domainMode.presetId === 'string' && ext.domainMode.presetId.trim()) {
+      const presetId = ext.domainMode.presetId.trim();
+      if (!BUILTIN_PRESET_IDS.has(presetId) && !seenDomainModePresets.has(presetId)) {
+        seenDomainModePresets.add(presetId);
+        const quickTasks = Array.isArray(ext.quickTasks) ? ext.quickTasks : [];
+        domainModes.push({
+          packId: ext.id,
+          presetId,
+          name: ext.domainMode.name,
+          description: ext.domainMode.description,
+          ...(typeof ext.domainMode.order === 'number' ? { order: ext.domainMode.order } : {}),
+          basePreset: ext.domainMode.basePreset === 'ptc' ? 'ptc' : 'standard',
+          skillMounting: ext.domainMode.skillMounting === 'static' ? 'static' : 'dynamic',
+          capabilities: normalizeStaticCapabilities(ext.capabilities, quickTasks),
+          quickTasks,
+        });
+      }
+    }
     if (Array.isArray(ext.reportPresets)) {
       for (const rawPreset of ext.reportPresets) {
         const checked = validateDomainReportPreset(rawPreset, {
@@ -239,6 +282,7 @@ function rebuildDerivedSnapshots(): void {
   cachedDraftForms = Object.freeze(forms);
   cachedReportPresets = Object.freeze(reportPresets);
   cachedStageActions = Object.freeze(stageActions);
+  cachedDomainModes = Object.freeze(domainModes);
 }
 
 function emitChange(): void {
@@ -283,6 +327,7 @@ export function clearDomainExtensions(): void {
   rebuildDerivedSnapshots();
   loadedModuleUrls.clear();
   activeHydration = null;
+  activeDomainModesHydration = null;
   emitChange();
 }
 
@@ -360,6 +405,15 @@ export function getDomainPresets(): readonly DomainPresetDescriptor[] {
         presets.push(preset);
       }
     }
+    if (ext.domainMode?.presetId && !BUILTIN_PRESET_IDS.has(ext.domainMode.presetId) && !seen.has(ext.domainMode.presetId)) {
+      seen.add(ext.domainMode.presetId);
+      presets.push({
+        id: ext.domainMode.presetId,
+        name: ext.domainMode.name,
+        description: ext.domainMode.description,
+        scientific: true,
+      });
+    }
   }
   return presets;
 }
@@ -368,6 +422,8 @@ export function getDomainSlashSkills(): readonly DomainSlashSkillDescriptor[] {
   const seen = new Set<string>();
   const skills: DomainSlashSkillDescriptor[] = [];
   for (const ext of registeredExtensions) {
+    const extPresetId = ext.domainMode?.presetId;
+    const extSkillMounting = ext.domainMode?.skillMounting;
     for (const item of ext.slashSkills ?? []) {
       const normalized = typeof item === 'string' ? { name: item } : item;
       const name = normalized.name.trim();
@@ -381,11 +437,89 @@ export function getDomainSlashSkills(): readonly DomainSlashSkillDescriptor[] {
         ...(normalized.description ? { description: normalized.description } : {}),
         ...(normalized.titleZh ? { titleZh: normalized.titleZh } : {}),
         ...(normalized.requiresWorkspaceSignals ? { requiresWorkspaceSignals: normalized.requiresWorkspaceSignals } : {}),
+        ...(normalized.requiredDatasetSlots ? { requiredDatasetSlots: normalized.requiredDatasetSlots } : {}),
         ...(normalized.domainPackId ? { domainPackId: normalized.domainPackId } : {}),
+        ...(normalized.presetId || extPresetId ? { presetId: normalized.presetId ?? extPresetId } : {}),
+        ...(normalized.skillMounting || extSkillMounting ? { skillMounting: normalized.skillMounting ?? extSkillMounting } : {}),
+        ...(normalized.group ? { group: normalized.group } : {}),
+        ...(normalized.groupLabel ? { groupLabel: normalized.groupLabel } : {}),
+        ...(normalized.routeSummary ? { routeSummary: normalized.routeSummary } : {}),
       });
     }
   }
   return skills;
+}
+
+const BUILTIN_PRESET_IDS = new Set(['standard', 'ptc', 'minimal', 'cordis']);
+
+export function getDomainModeForPreset(presetId: string | undefined | null): (DomainModeConfig & {
+  packId: string;
+  capabilities?: DomainModeStaticCapabilities;
+  quickTasks: readonly DomainQuickTaskDef[];
+}) | null {
+  if (typeof presetId !== 'string') return null;
+  const clean = presetId.trim();
+  if (!clean || BUILTIN_PRESET_IDS.has(clean)) return null;
+  for (const ext of registeredExtensions) {
+    if (ext.domainMode?.presetId === clean) {
+      return {
+        ...ext.domainMode,
+        packId: ext.id,
+        ...(ext.capabilities ? { capabilities: ext.capabilities } : {}),
+        quickTasks: Array.isArray(ext.quickTasks) ? ext.quickTasks : [],
+      };
+    }
+  }
+  return null;
+}
+
+export function getDomainQuickTasksForPreset(presetId: string | undefined | null): readonly DomainQuickTaskDef[] {
+  const mode = getDomainModeForPreset(presetId);
+  return mode ? mode.quickTasks : [];
+}
+
+export function getDomainModes(): readonly DomainModeSummary[] {
+  return cachedDomainModes;
+}
+
+export function useDomainModes(): readonly DomainModeSummary[] {
+  return useSyncExternalStore(subscribe, getDomainModes, getDomainModes);
+}
+
+/**
+ * Hydrate zero-process static Domain Mode capability summaries & quickTasks
+ * directly from `GET /thoughtdag/api/domain-extensions` without clobbering
+ * existing registered extension descriptors.
+ */
+export function hydrateDomainModesFromHost(): Promise<readonly DomainModeSummary[]> {
+  if (activeDomainModesHydration !== null) return activeDomainModesHydration;
+  activeDomainModesHydration = fetchDomainModeExtensions()
+    .then(({ domainModes }) => {
+      for (const dm of domainModes) {
+        const existing = registeredExtensions.find((ext) => ext.id === dm.packId);
+        registerDomainExtension({
+          ...(existing ?? { id: dm.packId }),
+          id: dm.packId,
+          name: existing?.name ?? dm.name,
+          domainMode: {
+            presetId: dm.presetId,
+            name: dm.name,
+            description: dm.description,
+            ...(dm.order !== undefined ? { order: dm.order } : {}),
+            basePreset: dm.basePreset,
+            skillMounting: dm.skillMounting,
+          },
+          capabilities: dm.capabilities,
+          quickTasks: dm.quickTasks,
+        });
+      }
+      return cachedDomainModes;
+    })
+    .catch(() => cachedDomainModes)
+    .finally(() => {
+      activeDomainModesHydration = null;
+    });
+  return activeDomainModesHydration;
 }
 
 export function getDomainApiBase(): string | null {
@@ -505,6 +639,9 @@ interface HostExtensionEntry {
   name?: unknown;
   extensionModuleUrl?: unknown;
   descriptor?: unknown;
+  domainMode?: unknown;
+  capabilities?: unknown;
+  quickTasks?: unknown;
   reportPresets?: unknown;
   stageActions?: unknown;
 }
@@ -558,6 +695,15 @@ async function runHostExtensionHydration(): Promise<readonly DomainExtensionDesc
     const entry = rawEntry as HostExtensionEntry;
     if (isObject(entry.descriptor) && typeof entry.descriptor.id === 'string') {
       const mergedDescriptor: Record<string, unknown> = { ...entry.descriptor };
+      if (!isObject(mergedDescriptor.domainMode) && isObject(entry.domainMode)) {
+        mergedDescriptor.domainMode = entry.domainMode;
+      }
+      if (!isObject(mergedDescriptor.capabilities) && isObject(entry.capabilities)) {
+        mergedDescriptor.capabilities = entry.capabilities;
+      }
+      if (!Array.isArray(mergedDescriptor.quickTasks) && Array.isArray(entry.quickTasks)) {
+        mergedDescriptor.quickTasks = entry.quickTasks;
+      }
       if (!Array.isArray(mergedDescriptor.reportPresets) && Array.isArray(entry.reportPresets)) {
         mergedDescriptor.reportPresets = entry.reportPresets;
       }
@@ -568,11 +714,14 @@ async function runHostExtensionHydration(): Promise<readonly DomainExtensionDesc
     } else if (
       typeof entry.id === 'string'
       && entry.id.trim() !== ''
-      && (Array.isArray(entry.reportPresets) || Array.isArray(entry.stageActions))
+      && (Array.isArray(entry.reportPresets) || Array.isArray(entry.stageActions) || isObject(entry.domainMode) || Array.isArray(entry.quickTasks))
     ) {
       registerDomainExtension({
         id: entry.id.trim(),
         ...(typeof entry.name === 'string' && entry.name.trim() ? { name: entry.name.trim() } : {}),
+        ...(isObject(entry.domainMode) ? { domainMode: entry.domainMode as unknown as DomainModeConfig } : {}),
+        ...(isObject(entry.capabilities) ? { capabilities: entry.capabilities as unknown as DomainModeStaticCapabilities } : {}),
+        ...(Array.isArray(entry.quickTasks) ? { quickTasks: entry.quickTasks as DomainQuickTaskDef[] } : {}),
         ...(Array.isArray(entry.reportPresets) ? { reportPresets: entry.reportPresets as DomainReportPresetDef[] } : {}),
         ...(Array.isArray(entry.stageActions) ? { stageActions: entry.stageActions as DomainStageActionDef[] } : {}),
       });
