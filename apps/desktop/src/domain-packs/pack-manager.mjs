@@ -227,10 +227,26 @@ export async function readInstalledPackMetadata(packagesDir, packId, version) {
     rawQuickTasksIndex,
   });
 
+  if (Array.isArray(validated.resolvedMcpServers)) {
+    for (const srv of validated.resolvedMcpServers) {
+      if (srv.transport === 'stdio' && srv.entry) {
+        await readVerifiedPackFileBuffer(
+          versionDir,
+          realVersionDir,
+          srv.entry,
+          integrityMap,
+        );
+      }
+    }
+  }
+
   return {
     manifest: validated.manifest,
     resolvedSkills: validated.resolvedSkills,
     resolvedQuickTasks: validated.resolvedQuickTasks,
+    resolvedMcpServers: validated.resolvedMcpServers,
+    resolvedOptionalCredentials: validated.resolvedOptionalCredentials,
+    warnings: validated.warnings,
     versionDir: realVersionDir,
   };
 }

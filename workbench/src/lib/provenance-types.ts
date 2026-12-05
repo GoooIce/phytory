@@ -72,7 +72,9 @@ export interface TurnProvenanceSnapshot {
   shortCodeIndex?: ShortCodeEntry[];
 }
 
-export type ToolReadReceiptKind = 'file-read' | 'command' | 'evidence' | 'artifact-write';
+export type ToolReadReceiptKind = 'file-read' | 'command' | 'evidence' | 'artifact-write' | 'mcp-read';
+
+export type ToolReadReceiptProvenance = 'workspace' | 'external/not_evidence';
 
 export interface ToolReadReceiptRange {
   start: number;
@@ -90,10 +92,16 @@ export interface ToolReadReceiptEntry {
   lineRange?: ToolReadReceiptRange;
   /** Optional 1-based inclusive page/slide range read by tool */
   pageRange?: ToolReadReceiptRange;
-  /** Concise command/script/evidence summary */
+  /** Concise command/script/evidence/MCP summary */
   summary?: string;
   /** Evidence record ID when kind === 'evidence' */
   evidenceRecordId?: string;
+  /** Provenance classification; MCP external calls are strictly 'external/not_evidence' (ADR-0019). */
+  provenance?: ToolReadReceiptProvenance;
+  /** Parsed MCP serverName when kind === 'mcp-read' */
+  mcpServer?: string;
+  /** Parsed raw MCP tool name when kind === 'mcp-read' */
+  mcpTool?: string;
   /** Concise failure diagnostic when status === 'error' */
   errorDetail?: string;
 }
@@ -506,7 +514,8 @@ export function sanitizeShortCodeEntry(raw: unknown): ShortCodeEntry | undefined
   };
 }
 
-const VALID_RECEIPT_KINDS = new Set<string>(['file-read', 'command', 'evidence', 'artifact-write']);
+const VALID_RECEIPT_KINDS = new Set<string>(['file-read', 'command', 'evidence', 'artifact-write', 'mcp-read']);
+const VALID_RECEIPT_PROVENANCES = new Set<string>(['workspace', 'external/not_evidence']);
 
 function sanitizeReceiptRange(raw: unknown): ToolReadReceiptRange | undefined {
   const rec = asRecord(raw);
@@ -543,6 +552,14 @@ export function sanitizeToolReadReceipt(raw: unknown): TurnToolReadReceipt | und
     const pageRange = sanitizeReceiptRange(entry.pageRange);
     const summary = nonEmptyString(entry.summary);
     const evidenceRecordId = nonEmptyString(entry.evidenceRecordId);
+    const rawProvenance = typeof entry.provenance === 'string' && VALID_RECEIPT_PROVENANCES.has(entry.provenance)
+      ? (entry.provenance as ToolReadReceiptProvenance)
+      : undefined;
+    const provenance: ToolReadReceiptProvenance | undefined = kind === 'mcp-read'
+      ? 'external/not_evidence'
+      : rawProvenance;
+    const mcpServer = nonEmptyString(entry.mcpServer);
+    const mcpTool = nonEmptyString(entry.mcpTool);
     const errorDetail = nonEmptyString(entry.errorDetail);
     entries.push({
       id,
@@ -554,6 +571,9 @@ export function sanitizeToolReadReceipt(raw: unknown): TurnToolReadReceipt | und
       ...(pageRange ? { pageRange } : {}),
       ...(summary ? { summary } : {}),
       ...(evidenceRecordId ? { evidenceRecordId } : {}),
+      ...(provenance ? { provenance } : {}),
+      ...(mcpServer ? { mcpServer } : {}),
+      ...(mcpTool ? { mcpTool } : {}),
       ...(errorDetail ? { errorDetail } : {}),
     });
   }

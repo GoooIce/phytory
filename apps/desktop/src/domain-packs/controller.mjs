@@ -11,7 +11,12 @@ import {
   DESKTOP_HOST_CONTRACT_VERSION,
   DESKTOP_PYTHON_MINOR,
 } from '../../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
-import { computeDomainModeStaticCapabilities } from '../../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
+import {
+  buildDomainPackCredentialRef,
+  computeDomainModeStaticCapabilities,
+  validateDomainPackMcpServers,
+  validateDomainPackOptionalCredentials,
+} from '../../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
 import { validateWorkflowHooks } from '../../../../packages/workbench-protocols/src/workflow-hooks-contract.mjs';
 import {
   validateDomainReportPreset,
@@ -50,34 +55,149 @@ function normalizeErrorResponse(err, fallbackCode = 'ERR_DOMAIN_PACK') {
   };
 }
 
-function summarizeStaticMcpServers(rawServers) {
-  if (!Array.isArray(rawServers)) return [];
-  return rawServers
-    .filter((srv) => srv && typeof srv === 'object' && typeof srv.serverName === 'string' && srv.serverName.trim())
-    .map((srv) => ({
-      serverName: srv.serverName.trim(),
-      ...(typeof srv.transport === 'string' ? { transport: srv.transport } : {}),
-      ...(typeof srv.runtime === 'string' ? { runtime: srv.runtime } : {}),
-      ...(typeof srv.readOnly === 'boolean' ? { readOnly: srv.readOnly } : {}),
-      ...(Array.isArray(srv.declaredTools)
-        ? {
-            declaredTools: srv.declaredTools
-              .filter((t) => t && typeof t === 'object' && typeof t.name === 'string' && t.name.trim())
-              .map((t) => ({
-                name: t.name.trim(),
-                readOnly: t.readOnly === true,
-                ...(typeof t.summary === 'string' && t.summary.trim() ? { summary: t.summary.trim() } : {}),
-              })),
-          }
+function normalizePackOptionalCredentials(packId, manifest, validatedMcpServers) {
+  const byEnv = new Map();
+  const topRes = validateDomainPackOptionalCredentials(manifest?.optionalCredentials, 'manifest.optionalCredentials');
+  if (topRes.ok) {
+    for (const c of topRes.optionalCredentials) {
+      byEnv.set(c.envVar, { ...c, credentialRef: buildDomainPackCredentialRef(packId, c.envVar) });
+    }
+  }
+  for (const srv of validatedMcpServers) {
+    for (const c of srv.optionalCredentials || []) {
+      if (!byEnv.has(c.envVar)) {
+        byEnv.set(c.envVar, { ...c, credentialRef: buildDomainPackCredentialRef(packId, c.envVar) });
+      }
+    }
+  }
+  return [...byEnv.values()];
+}
+
+function resolvePersistedMcpServerState(srv, savedStateMap = {}) {
+  const saved = savedStateMap && typeof savedStateMap === 'object' ? savedStateMap[srv.serverName] : null;
+  if (srv.requiresRemoteAuthorization) {
+    const sameUrl = Boolean(
+      saved &&
+      saved.remoteAuthorized === true &&
+      typeof saved.authorizedUrl === 'string' &&
+      saved.authorizedUrl === srv.url,
+    );
+    const remoteAuthorized = sameUrl;
+    const enabled = remoteAuthorized && saved?.enabled === true;
+    return {
+      enabled,
+      remoteAuthorized,
+      authorizedUrl: remoteAuthorized ? srv.url : null,
+      active: remoteAuthorized && enabled,
+    };
+  }
+  const enabled = saved?.enabled !== false;
+  return {
+    enabled,
+    remoteAuthorized: false,
+    authorizedUrl: null,
+    active: enabled,
+  };
+}
+
+function buildNextMcpServerStateMap(validatedMcpServers, existingStateMap = {}) {
+  const now = new Date().toISOString();
+  const next = {};
+  for (const srv of validatedMcpServers) {
+    const resolved = resolvePersistedMcpServerState(srv, existingStateMap);
+    const prev = existingStateMap && typeof existingStateMap === 'object' ? existingStateMap[srv.serverName] : null;
+    next[srv.serverName] = {
+      enabled: resolved.enabled,
+      remoteAuthorized: resolved.remoteAuthorized,
+      authorizedUrl: resolved.authorizedUrl,
+      updatedAt: typeof prev?.updatedAt === 'string' && prev.authorizedUrl === resolved.authorizedUrl && prev.enabled === resolved.enabled
+        ? prev.updatedAt
+        : now,
+    };
+  }
+  return next;
+}
+
+function summarizeMcpServersForUi(packId, rawServers, savedStateMap = {}) {
+  const validated = validateDomainPackMcpServers(rawServers);
+  const servers = validated.ok ? validated.mcpServers : [];
+  return servers.map((srv) => {
+    const state = resolvePersistedMcpServerState(srv, savedStateMap);
+    const declaredTools = Array.isArray(srv.declaredTools) ? srv.declaredTools : [];
+    const readOnlyToolCount = declaredTools.filter((t) => t.readOnly === true).length;
+    return {
+      serverName: srv.serverName,
+      transport: srv.transport,
+      endpointScope: srv.endpointScope,
+      requiresRemoteAuthorization: srv.requiresRemoteAuthorization,
+      ...(srv.runtime ? { runtime: srv.runtime } : {}),
+      ...(srv.url ? { url: srv.url } : {}),
+      ...(srv.description ? { description: srv.description } : {}),
+      readOnly: srv.readOnly,
+      declaredToolCount: declaredTools.length,
+      readOnlyToolCount,
+      enabled: state.enabled,
+      remoteAuthorized: state.remoteAuthorized,
+      active: state.active,
+      optionalCredentials: (srv.optionalCredentials || []).map((c) => ({
+        envVar: c.envVar,
+        label: c.label,
+        ...(c.description ? { description: c.description } : {}),
+        required: false,
+        credentialRef: buildDomainPackCredentialRef(packId, c.envVar),
+      })),
+    };
+  });
+}
+
+function buildRuntimeMcpServersForOverlay(packId, manifest, savedStateMap = {}) {
+  const validated = validateDomainPackMcpServers(manifest?.mcpServers);
+  if (!validated.ok) return [];
+  const topCreds = validateDomainPackOptionalCredentials(manifest?.optionalCredentials, 'manifest.optionalCredentials');
+  const packLevelCreds = topCreds.ok ? topCreds.optionalCredentials : [];
+
+  return validated.mcpServers.map((srv) => {
+    const state = resolvePersistedMcpServerState(srv, savedStateMap);
+    const credMap = new Map();
+    for (const c of [...packLevelCreds, ...(srv.optionalCredentials || [])]) {
+      credMap.set(c.envVar, {
+        envVar: c.envVar,
+        label: c.label,
+        ...(c.description ? { description: c.description } : {}),
+        required: false,
+        credentialRef: buildDomainPackCredentialRef(packId, c.envVar),
+      });
+    }
+    return {
+      serverName: srv.serverName,
+      transport: srv.transport,
+      endpointScope: srv.endpointScope,
+      requiresRemoteAuthorization: srv.requiresRemoteAuthorization,
+      readOnly: srv.readOnly,
+      ...(srv.description ? { description: srv.description } : {}),
+      ...(srv.runtime ? { runtime: srv.runtime } : {}),
+      ...(srv.entry ? { entry: srv.entry } : {}),
+      ...(Array.isArray(srv.args) && srv.args.length > 0 ? { args: [...srv.args] } : {}),
+      ...(srv.url ? { url: srv.url } : {}),
+      ...(srv.headers ? { headers: { ...srv.headers } } : {}),
+      ...(Array.isArray(srv.declaredTools) && srv.declaredTools.length > 0
+        ? { declaredTools: srv.declaredTools.map((t) => ({ ...t })) }
         : {}),
-    }));
+      ...(credMap.size > 0 ? { optionalCredentials: [...credMap.values()] } : {}),
+      ...(srv.toolCallTimeoutMs !== undefined ? { toolCallTimeoutMs: srv.toolCallTimeoutMs } : {}),
+      ...(srv.maxInstructionBytes !== undefined ? { maxInstructionBytes: srv.maxInstructionBytes } : {}),
+      enabled: state.enabled,
+      remoteAuthorized: state.remoteAuthorized,
+      active: state.active,
+    };
+  });
 }
 
 function buildOverlayExtensionEntry(
   packId,
   manifest,
   versionDir,
-  { resolvedSkills = [], resolvedQuickTasks = [] } = {},
+  { resolvedSkills = [], resolvedQuickTasks = [], mcpServerState = {} } = {},
 ) {
   const ext = manifest.workbenchExtensions || {};
   const extensionModulePath = ext.extensionModule
@@ -156,12 +276,12 @@ function buildOverlayExtensionEntry(
       ? ext.slashSkills
       : [];
 
-  const mcpServersSummary = summarizeStaticMcpServers(manifest.mcpServers);
+  const mcpServersRuntime = buildRuntimeMcpServersForOverlay(packId, manifest, mcpServerState);
   const capabilities = computeDomainModeStaticCapabilities({
     skillMounting: domainMode?.skillMounting || 'static',
     skills: resolvedSkills,
     quickTasks: resolvedQuickTasks,
-    mcpServers: mcpServersSummary,
+    mcpServers: mcpServersRuntime,
   });
 
   const skillsIndexPath = typeof manifest.skillsIndex === 'string' && manifest.skillsIndex.trim()
@@ -228,8 +348,8 @@ function buildOverlayExtensionEntry(
     ...(!skillsIndexPath && resolvedSkills.length > 0 ? { inlineSkills: resolvedSkills } : {}),
     ...(quickTasksIndexPath ? { quickTasksIndexPath } : {}),
     ...(!quickTasksIndexPath && resolvedQuickTasks.length > 0 ? { inlineQuickTasks: resolvedQuickTasks } : {}),
-    ...(mcpServersSummary.length > 0 ? { mcpServers: mcpServersSummary } : {}),
-    ...(domainMode || resolvedSkills.length > 0 || resolvedQuickTasks.length > 0 || mcpServersSummary.length > 0
+    ...(mcpServersRuntime.length > 0 ? { mcpServers: mcpServersRuntime } : {}),
+    ...(domainMode || resolvedSkills.length > 0 || resolvedQuickTasks.length > 0 || mcpServersRuntime.length > 0
       ? { capabilities }
       : {}),
     ...(reportPresets.length > 0 ? { reportPresets } : {}),
@@ -244,7 +364,7 @@ function buildOverlayExtensionEntry(
       ledgerRoutes: ledgerRoutes.filter((r) => typeof r === 'object'),
       presets: presetDescriptors,
       ...(publicDomainMode ? { domainMode: publicDomainMode } : {}),
-      ...(domainMode || resolvedSkills.length > 0 || resolvedQuickTasks.length > 0 || mcpServersSummary.length > 0
+      ...(domainMode || resolvedSkills.length > 0 || resolvedQuickTasks.length > 0 || mcpServersRuntime.length > 0
         ? { capabilities }
         : {}),
       ...(resolvedQuickTasks.length > 0 ? { quickTasks: resolvedQuickTasks } : {}),
@@ -334,6 +454,31 @@ export function createDomainPackController({
       const domainMode = runtime?.manifest?.domainMode
         ? summarizeDomainMode(runtime.manifest.domainMode)
         : summarizeDomainMode(record.domainMode);
+      const mcpServerState = record.mcpServerState && typeof record.mcpServerState === 'object'
+        ? record.mcpServerState
+        : {};
+      const mcpServers = runtime?.manifest?.mcpServers
+        ? summarizeMcpServersForUi(packId, runtime.manifest.mcpServers, mcpServerState)
+        : Array.isArray(record.mcpServers)
+          ? record.mcpServers.map((srv) => {
+              const resolved = resolvePersistedMcpServerState(srv, mcpServerState);
+              return {
+                ...srv,
+                enabled: resolved.enabled,
+                remoteAuthorized: resolved.remoteAuthorized,
+                active: resolved.active,
+              };
+            })
+          : [];
+      const optionalCredentials = runtime?.manifest
+        ? normalizePackOptionalCredentials(
+            packId,
+            runtime.manifest,
+            validateDomainPackMcpServers(runtime.manifest.mcpServers).mcpServers || [],
+          )
+        : Array.isArray(record.optionalCredentials)
+          ? record.optionalCredentials
+          : [];
       list.push({
         packId,
         name: runtime?.manifest?.name || record.name || packId,
@@ -346,6 +491,8 @@ export function createDomainPackController({
         validatedBindings: runtime?.validatedBindings ? { ...runtime.validatedBindings } : {},
         dataRequirements,
         domainMode,
+        mcpServers,
+        optionalCredentials,
         optionalDataMismatches: runtime?.optionalMismatches ? [...runtime.optionalMismatches] : [],
         sidecarStatus: sidecarSupervisor?.getStatus?.(packId) || null,
       });
@@ -620,6 +767,7 @@ export function createDomainPackController({
         manifest.skillsIndex ||
         manifest.quickTasks ||
         manifest.quickTasksIndex ||
+        manifest.mcpServers ||
         manifest.examples ||
         manifest.recordValidators ||
         manifest.workflowHooks
@@ -628,6 +776,7 @@ export function createDomainPackController({
           buildOverlayExtensionEntry(packId, manifest, resolvedVersionDir, {
             resolvedSkills,
             resolvedQuickTasks,
+            mcpServerState: record.mcpServerState || {},
           }),
         );
       }
@@ -713,7 +862,14 @@ export function createDomainPackController({
     const archiveSha256 = sha256Hex(archiveBytes);
     const entries = parseZipArchive(archiveBytes);
     const validated = validateAndVerifyPackEntries(entries);
-    const { manifest, resolvedSkills, resolvedQuickTasks, sha256Map } = validated;
+    const {
+      manifest,
+      resolvedSkills,
+      resolvedQuickTasks,
+      resolvedMcpServers = [],
+      warnings: manifestWarnings = [],
+      sha256Map,
+    } = validated;
 
     const { dirs, state } = await readStateAndBindings();
     const enabledManifests = await collectEnabledManifests(dirs, state, manifest.packId);
@@ -727,6 +883,7 @@ export function createDomainPackController({
     const summary = summarizePackCapabilities(manifest, sha256Map, {
       resolvedSkills,
       resolvedQuickTasks,
+      warnings: manifestWarnings,
     });
 
     if (confirmed !== true) {
@@ -739,6 +896,7 @@ export function createDomainPackController({
         summary,
         compatibility: compat,
         collisions: collisionRes.collisions,
+        warnings: [...manifestWarnings],
       };
     }
 
@@ -776,6 +934,13 @@ export function createDomainPackController({
       previousVersionToKeep: nextPrevious,
     });
 
+    const nextMcpServerState = buildNextMcpServerStateMap(
+      resolvedMcpServers,
+      existing?.mcpServerState || {},
+    );
+    const mcpServersUi = summarizeMcpServersForUi(manifest.packId, resolvedMcpServers, nextMcpServerState);
+    const optionalCredentialsUi = normalizePackOptionalCredentials(manifest.packId, manifest, resolvedMcpServers);
+
     state.packs[manifest.packId] = {
       packId: manifest.packId,
       name: manifest.name,
@@ -786,6 +951,9 @@ export function createDomainPackController({
       installedAt: new Date().toISOString(),
       dataRequirements: summarizeDataRequirements(manifest.dataRequirements),
       domainMode: summarizeDomainMode(manifest.domainMode),
+      mcpServers: mcpServersUi,
+      mcpServerState: nextMcpServerState,
+      optionalCredentials: optionalCredentialsUi,
     };
     await savePacksState(dirs.packagesDir, state);
     emitStatusChanged({ source: 'import', packId: manifest.packId });
@@ -800,6 +968,7 @@ export function createDomainPackController({
       archiveSha256,
       summary,
       compatibility: compat,
+      warnings: [...manifestWarnings],
     };
   }
 
@@ -943,6 +1112,101 @@ export function createDomainPackController({
     }
   }
 
+  async function setMcpServerState({ packId, serverName, enabled, remoteAuthorized } = {}) {
+    try {
+      const { dirs, state } = await readStateAndBindings();
+      const record = state.packs[packId];
+      if (!record || !record.activeVersion) {
+        return { ok: false, code: 'ERR_PACK_NOT_FOUND', error: `Pack not installed: ${String(packId)}` };
+      }
+      if (typeof serverName !== 'string' || !serverName.trim()) {
+        return { ok: false, code: 'ERR_MCP_SERVER_INVALID', error: 'serverName is required' };
+      }
+      const cleanServerName = serverName.trim();
+      const manifest = await readInstalledManifest(dirs.packagesDir, packId, record.activeVersion);
+      const mcpCheck = validateDomainPackMcpServers(manifest.mcpServers);
+      const target = mcpCheck.ok
+        ? mcpCheck.mcpServers.find((srv) => srv.serverName === cleanServerName)
+        : null;
+      if (!target) {
+        return {
+          ok: false,
+          code: 'ERR_MCP_SERVER_UNDECLARED',
+          error: `MCP server "${cleanServerName}" is not declared by pack "${packId}"`,
+        };
+      }
+
+      const stateMap = record.mcpServerState && typeof record.mcpServerState === 'object'
+        ? { ...record.mcpServerState }
+        : {};
+      const current = resolvePersistedMcpServerState(target, stateMap);
+
+      let nextRemoteAuthorized = current.remoteAuthorized;
+      let nextAuthorizedUrl = current.authorizedUrl;
+      let nextEnabled = current.enabled;
+
+      if (target.requiresRemoteAuthorization) {
+        if (remoteAuthorized === true) {
+          nextRemoteAuthorized = true;
+          nextAuthorizedUrl = target.url;
+        } else if (remoteAuthorized === false) {
+          nextRemoteAuthorized = false;
+          nextAuthorizedUrl = null;
+          nextEnabled = false;
+        }
+        if (enabled !== undefined) {
+          const wantEnabled = Boolean(enabled);
+          if (wantEnabled && !nextRemoteAuthorized) {
+            return {
+              ok: false,
+              code: 'ERR_MCP_REMOTE_AUTHORIZATION_REQUIRED',
+              error: `Remote HTTPS MCP server "${cleanServerName}" requires explicit remote authorization before enabling`,
+            };
+          }
+          nextEnabled = wantEnabled;
+        }
+      } else {
+        nextRemoteAuthorized = false;
+        nextAuthorizedUrl = null;
+        if (enabled !== undefined) {
+          nextEnabled = Boolean(enabled);
+        }
+      }
+
+      const nextState = {
+        enabled: nextEnabled,
+        remoteAuthorized: nextRemoteAuthorized,
+        authorizedUrl: nextAuthorizedUrl,
+        updatedAt: new Date().toISOString(),
+      };
+      stateMap[cleanServerName] = nextState;
+      record.mcpServerState = stateMap;
+      record.mcpServers = summarizeMcpServersForUi(packId, mcpCheck.mcpServers, stateMap);
+      record.pendingRestart = true;
+      await savePacksState(dirs.packagesDir, state);
+      emitStatusChanged({
+        source: 'mcp-server-state',
+        packId,
+        serverName: cleanServerName,
+        enabled: nextEnabled,
+        remoteAuthorized: nextRemoteAuthorized,
+      });
+
+      return {
+        ok: true,
+        packId,
+        serverName: cleanServerName,
+        state: {
+          ...nextState,
+          active: target.requiresRemoteAuthorization ? (nextRemoteAuthorized && nextEnabled) : nextEnabled,
+        },
+        pendingRestart: true,
+      };
+    } catch (err) {
+      return normalizeErrorResponse(err, 'ERR_SET_MCP_SERVER_STATE_FAILED');
+    }
+  }
+
   async function startSidecars({ pythonRuntime, hostSupervisor } = {}) {
     if (safeModeActive || !sidecarSupervisor) {
       return { started: [], skipped: [...runtimePacks.keys()], failed: [] };
@@ -996,6 +1260,7 @@ export function createDomainPackController({
     importArchive,
     setEnabled,
     bindDataset,
+    setMcpServerState,
     onStatusChanged,
   };
 }

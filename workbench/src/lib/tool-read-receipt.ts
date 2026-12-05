@@ -6,6 +6,7 @@ import {
   sanitizeToolReadReceipt,
   type ToolReadReceiptEntry,
   type ToolReadReceiptKind,
+  type ToolReadReceiptProvenance,
   type ToolReadReceiptRange,
   type TurnToolReadReceipt,
 } from './provenance-types.ts';
@@ -21,6 +22,7 @@ export {
   sanitizeToolReadReceipt,
   type ToolReadReceiptEntry,
   type ToolReadReceiptKind,
+  type ToolReadReceiptProvenance,
   type ToolReadReceiptRange,
   type TurnToolReadReceipt,
 };
@@ -143,6 +145,15 @@ const EVIDENCE_TOOLS = new Set<string>([
   'submit_evidence',
   'record_evidence',
 ]);
+
+const MCP_TOOL_NAME_RE = /^mcp__([A-Za-z0-9_-]{1,32})__(.+)$/;
+
+function parseMcpToolIdentity(rawName: string): { mcpServer: string; mcpTool: string } | null {
+  const trimmed = rawName.trim().replace(/^tool:/i, '');
+  const match = MCP_TOOL_NAME_RE.exec(trimmed);
+  if (!match) return null;
+  return { mcpServer: match[1], mcpTool: match[2] };
+}
 
 const MAX_SUMMARY_CHARS = 160;
 const MAX_ERROR_CHARS = 120;
@@ -439,8 +450,11 @@ function classifyToolEntry(
   );
 
   // `str_replace_editor`: branch on `command` (`view` -> file-read, mutations -> artifact-write)
+  const mcpIdentity = parseMcpToolIdentity(tool.name);
   let kind: ToolReadReceiptKind | null = null;
-  if (canonical === 'str_replace_editor') {
+  if (mcpIdentity !== null) {
+    kind = 'mcp-read';
+  } else if (canonical === 'str_replace_editor') {
     const cmd = typeof args?.command === 'string' ? args.command.trim().toLowerCase() : '';
     if (cmd === 'view') kind = 'file-read';
     else if (cmd === 'create' || cmd === 'str_replace' || cmd === 'insert') kind = 'artifact-write';
@@ -455,6 +469,42 @@ function classifyToolEntry(
   }
 
   if (kind === null) return null;
+
+  if (kind === 'mcp-read' && mcpIdentity !== null) {
+    const isMcpError = Boolean(
+      baseError
+      || resultJson?.isError === true
+      || resultJson?.ok === false
+      || (typeof resultJson?.error === 'string' && resultJson.error.trim() !== ''),
+    );
+    const status: 'ok' | 'error' = isMcpError ? 'error' : 'ok';
+    const rawQuery = firstStringArg(args, ['query', 'term', 'q', 'id', 'accession', 'symbol', 'keyword', 'action', 'input'])
+      ?? firstStringArg(resultJson, ['query', 'source']);
+    const rawSource = firstStringArg(resultJson, ['source']);
+    const itemCount = Array.isArray(resultJson?.items) ? resultJson.items.length : undefined;
+    const summaryParts = [
+      rawSource && rawSource !== mcpIdentity.mcpServer ? rawSource : `${mcpIdentity.mcpServer}.${mcpIdentity.mcpTool}`,
+      rawQuery ? `"${collapseWhitespace(rawQuery, 80)}"` : '',
+      itemCount !== undefined ? `(${itemCount} items)` : '',
+    ].filter(Boolean);
+    const summary = collapseWhitespace(summaryParts.join(' '), MAX_SUMMARY_CHARS) || `${mcpIdentity.mcpServer}.${mcpIdentity.mcpTool}`;
+    const errorDetail = status === 'error'
+      ? (typeof resultJson?.error === 'string' && resultJson.error.trim()
+          ? collapseWhitespace(resultJson.error, MAX_ERROR_CHARS)
+          : extractErrorDetail(tool.result, supplement, denied))
+      : undefined;
+    return {
+      id,
+      kind: 'mcp-read',
+      tool: tool.name,
+      status,
+      provenance: 'external/not_evidence',
+      mcpServer: mcpIdentity.mcpServer,
+      mcpTool: mcpIdentity.mcpTool,
+      summary,
+      ...(errorDetail ? { errorDetail } : {}),
+    };
+  }
 
   if (kind === 'file-read') {
     const rawPath = firstStringArg(args, ['file_path', 'path', 'filepath', 'target_file', 'file', 'filename', 'AbsolutePath', 'Path'])

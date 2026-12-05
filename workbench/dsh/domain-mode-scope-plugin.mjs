@@ -21,7 +21,12 @@ import {
   DOMAIN_PACK_SKILL_RANK,
   createDomainPacksSkillProvider,
   getDomainModeEntryByPresetId,
+  getRegisteredDomainMcpServersForPreset,
 } from './domain-skill-registry.mjs'
+import {
+  createDomainPresetMcpCoordinator,
+  registerDomainPackMcpPreExecuteGuard,
+} from './domain-pack-mcp.mjs'
 import {
   createDynamicSkillMountingService,
   getSharedDynamicSkillMountingService,
@@ -103,6 +108,25 @@ export function apply(ctx, config = {}) {
         }),
       )
     }
+  }
+
+  // Scoped lazy MCP lifecycle & fail-closed pre-execute guard (ADR-0019):
+  // Zero child processes spawned at boot; mounts inside this preset scope only
+  // when an active agent enters `presetId` and reaps cleanly when idle.
+  if (presetId && typeof ctx?.on === 'function') {
+    const entry = getDomainModeEntryByPresetId(presetId)
+    registerDomainPackMcpPreExecuteGuard(ctx, {
+      getServers: () => getRegisteredDomainMcpServersForPreset(presetId),
+      stateDir: typeof config.stateDir === 'string' ? config.stateDir : null,
+    })
+    createDomainPresetMcpCoordinator(ctx, {
+      packId,
+      presetId,
+      packVersionDir: entry?.packVersionDir ?? null,
+      dshNodeModulesDir: typeof config.dshNodeModulesDir === 'string' ? config.dshNodeModulesDir : null,
+      nodeBin: typeof config.nodeBin === 'string' ? config.nodeBin : undefined,
+      pythonBin: typeof config.pythonBin === 'string' ? config.pythonBin : null,
+    })
   }
 
   // Per-turn dynamic `<skill_content>` injection strictly inside dynamic Domain Modes.

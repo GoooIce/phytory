@@ -7,8 +7,11 @@ import {
   DOMAIN_INDEX_MAX_BYTES,
   DOMAIN_MODE_PRESET_ID_RE,
   computeDomainModeStaticCapabilities,
+  formatMcpPublicToolName,
   getReservedSkillNameReason,
   validateDomainModeConfig,
+  validateDomainPackMcpServers,
+  validateDomainPackOptionalCredentials,
   validateDomainPackQuickTasksIndex,
   validateDomainPackSkillsIndex,
   validateSkillFrontmatterConsistency,
@@ -491,6 +494,36 @@ export function validateManifestAndIndexes(
     resolvedQuickTasks = qtCheck.quickTasks;
   }
 
+  const warnings = [];
+  let resolvedMcpServers = [];
+  if (manifest.mcpServers !== undefined && manifest.mcpServers !== null) {
+    const mcpCheck = validateDomainPackMcpServers(manifest.mcpServers);
+    if (!mcpCheck.ok) {
+      throw new ManifestValidationError('ERR_MANIFEST_INVALID', mcpCheck.error);
+    }
+    resolvedMcpServers = mcpCheck.mcpServers;
+    warnings.push(...mcpCheck.warnings);
+    if (entryMap) {
+      for (const srv of resolvedMcpServers) {
+        if (srv.transport === 'stdio' && srv.entry) {
+          assertDeclaredFileExists(entryMap, srv.entry, `mcpServers[${srv.serverName}].entry`);
+        }
+      }
+    }
+  }
+
+  let resolvedOptionalCredentials = [];
+  if (manifest.optionalCredentials !== undefined && manifest.optionalCredentials !== null) {
+    const credCheck = validateDomainPackOptionalCredentials(
+      manifest.optionalCredentials,
+      'manifest.optionalCredentials',
+    );
+    if (!credCheck.ok) {
+      throw new ManifestValidationError('ERR_MANIFEST_INVALID', credCheck.error);
+    }
+    resolvedOptionalCredentials = credCheck.optionalCredentials;
+  }
+
   if (manifest.workflowHooks !== undefined && manifest.workflowHooks !== null) {
     const hooksCheck = validateWorkflowHooks(manifest.workflowHooks, {
       packId: manifest.packId,
@@ -513,6 +546,9 @@ export function validateManifestAndIndexes(
     manifest: normalizedManifest,
     resolvedSkills,
     resolvedQuickTasks,
+    resolvedMcpServers,
+    resolvedOptionalCredentials,
+    warnings,
   };
 }
 
@@ -581,6 +617,9 @@ export function validateAndVerifyPackEntries(entries) {
     manifest: validated.manifest,
     resolvedSkills: validated.resolvedSkills,
     resolvedQuickTasks: validated.resolvedQuickTasks,
+    resolvedMcpServers: validated.resolvedMcpServers,
+    resolvedOptionalCredentials: validated.resolvedOptionalCredentials,
+    warnings: validated.warnings,
     sha256Map,
     verifiedFileCount: Object.keys(sha256Map).length,
     entryMap,
@@ -594,6 +633,7 @@ export function extractDeclaredSymbols(manifest, { skills = null } = {}) {
   const navSlots = new Set();
   const reportPresets = new Set();
   const stageActions = new Set();
+  const mcpServers = new Set();
 
   if (Array.isArray(manifest?.dshPlugin?.tools)) {
     for (const t of manifest.dshPlugin.tools) {
@@ -692,6 +732,21 @@ export function extractDeclaredSymbols(manifest, { skills = null } = {}) {
     }
   }
 
+  if (Array.isArray(manifest?.mcpServers)) {
+    for (const srv of manifest.mcpServers) {
+      if (!isPlainObject(srv) || typeof srv.serverName !== 'string' || !srv.serverName.trim()) continue;
+      const serverName = srv.serverName.trim();
+      mcpServers.add(serverName);
+      if (Array.isArray(srv.declaredTools)) {
+        for (const t of srv.declaredTools) {
+          if (isPlainObject(t) && typeof t.name === 'string' && t.name.trim()) {
+            tools.add(formatMcpPublicToolName(serverName, t.name.trim()));
+          }
+        }
+      }
+    }
+  }
+
   return {
     tools: [...tools],
     presets: [...presets],
@@ -699,6 +754,7 @@ export function extractDeclaredSymbols(manifest, { skills = null } = {}) {
     navSlots: [...navSlots],
     reportPresets: [...reportPresets],
     stageActions: [...stageActions],
+    mcpServers: [...mcpServers],
   };
 }
 
@@ -718,6 +774,7 @@ export function detectSymbolCollisions({
     ['navSlots', 'nav_slot'],
     ['reportPresets', 'report_preset'],
     ['stageActions', 'stage_action'],
+    ['mcpServers', 'mcp_server'],
   ];
 
   for (const [field, kind] of categories) {
@@ -733,11 +790,34 @@ export function detectSymbolCollisions({
       const other = isPlainObject(entry?.manifest) ? entry.manifest : entry;
       const otherSkillList = isPlainObject(entry?.manifest) && Array.isArray(entry.skills) ? entry.skills : null;
       if (!other || other.packId === candidateManifest.packId) continue;
-      const otherSymbols = new Set(extractDeclaredSymbols(other, { skills: otherSkillList })[field]);
+      const otherExtracted = extractDeclaredSymbols(other, { skills: otherSkillList });
+      const otherSymbols = new Set(otherExtracted[field]);
       for (const sym of candidate[field]) {
         if (otherSymbols.has(sym)) {
           collisions.push({ kind, symbol: sym, owner: other.packId });
         }
+      }
+    }
+  }
+
+  // Prevent cross-pack tool squatting on another pack's `mcp__<serverName>__*` namespace
+  for (const entry of enabledManifests) {
+    const other = isPlainObject(entry?.manifest) ? entry.manifest : entry;
+    const otherSkillList = isPlainObject(entry?.manifest) && Array.isArray(entry.skills) ? entry.skills : null;
+    if (!other || other.packId === candidateManifest.packId) continue;
+    const otherExtracted = extractDeclaredSymbols(other, { skills: otherSkillList });
+    const otherMcpSet = new Set(otherExtracted.mcpServers);
+    const candidateMcpSet = new Set(candidate.mcpServers);
+    for (const toolName of candidate.tools) {
+      const m = /^mcp__([A-Za-z0-9_-]{1,32})__/.exec(toolName);
+      if (m && otherMcpSet.has(m[1]) && !candidateMcpSet.has(m[1])) {
+        collisions.push({ kind: 'mcp_tool_namespace', symbol: toolName, owner: other.packId });
+      }
+    }
+    for (const otherTool of otherExtracted.tools) {
+      const m = /^mcp__([A-Za-z0-9_-]{1,32})__/.exec(otherTool);
+      if (m && candidateMcpSet.has(m[1]) && !otherMcpSet.has(m[1])) {
+        collisions.push({ kind: 'mcp_tool_namespace', symbol: otherTool, owner: other.packId });
       }
     }
   }
@@ -751,7 +831,7 @@ export function detectSymbolCollisions({
 export function summarizePackCapabilities(
   manifest,
   sha256Map = {},
-  { resolvedSkills = null, resolvedQuickTasks = null } = {},
+  { resolvedSkills = null, resolvedQuickTasks = null, warnings = null } = {},
 ) {
   const effectiveSkills = Array.isArray(resolvedSkills)
     ? resolvedSkills
@@ -800,6 +880,8 @@ export function summarizePackCapabilities(
     navSlots: symbols.navSlots,
     reportPresets: symbols.reportPresets,
     stageActions: symbols.stageActions,
+    mcpServers: symbols.mcpServers,
+    ...(Array.isArray(warnings) && warnings.length > 0 ? { warnings } : {}),
     dataRequirements: Array.isArray(manifest.dataRequirements)
       ? manifest.dataRequirements.map((r) => ({ id: r.id, required: r.required !== false }))
       : [],

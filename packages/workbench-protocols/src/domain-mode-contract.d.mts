@@ -1,6 +1,47 @@
 export type DomainModeBasePreset = 'standard' | 'ptc';
 export type DomainModeSkillMounting = 'dynamic' | 'static';
 export type DomainQuickTaskInputMode = 'topic' | 'data';
+export type DomainMcpTransport = 'stdio' | 'streamable-http';
+export type DomainMcpStdioRuntime = 'node' | 'python';
+export type DomainMcpEndpointScope = 'local_stdio' | 'loopback_http' | 'remote_https';
+
+export interface DomainPackOptionalCredentialDef {
+  readonly envVar: string;
+  readonly label: string;
+  readonly description?: string;
+  readonly required: false;
+}
+
+export interface DomainPackMcpDeclaredTool {
+  readonly name: string;
+  readonly readOnly: boolean;
+  readonly summary?: string;
+}
+
+export interface DomainPackMcpServerDef {
+  readonly serverName: string;
+  readonly transport: DomainMcpTransport;
+  readonly endpointScope: DomainMcpEndpointScope;
+  readonly requiresRemoteAuthorization: boolean;
+  readonly readOnly: boolean;
+  readonly description?: string;
+  readonly runtime?: DomainMcpStdioRuntime;
+  readonly entry?: string;
+  readonly args?: readonly string[];
+  readonly url?: string;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly declaredTools?: readonly DomainPackMcpDeclaredTool[];
+  readonly optionalCredentials?: readonly DomainPackOptionalCredentialDef[];
+  readonly toolCallTimeoutMs?: number;
+  readonly maxInstructionBytes?: number;
+}
+
+export interface DomainPackMcpBudgetWarning {
+  readonly code: 'mcp_tool_budget_exceeded';
+  readonly totalDeclaredTools: number;
+  readonly budget: number;
+  readonly message: string;
+}
 
 export interface DomainModeConfig {
   readonly presetId: string;
@@ -95,6 +136,52 @@ export declare const DOMAIN_SKILL_MAX_DESCRIPTION_CHARS: 4000;
 export declare const DOMAIN_QUICK_TASK_MAX_DISPLAY_PROMPT_CHARS: 4000;
 export declare const DOMAIN_QUICK_TASK_MAX_WHEN_CHARS: 300;
 export declare const DOMAIN_INDEX_MAX_BYTES: number;
+export declare const DOMAIN_MCP_SERVER_NAME_RE: RegExp;
+export declare const DOMAIN_MCP_TOOL_NAME_RE: RegExp;
+export declare const DOMAIN_MCP_PUBLIC_NAME_MAX_CHARS: 64;
+export declare const DOMAIN_MCP_TRANSPORTS: readonly DomainMcpTransport[];
+export declare const DOMAIN_MCP_STDIO_RUNTIMES: readonly DomainMcpStdioRuntime[];
+export declare const DOMAIN_MCP_ENDPOINT_SCOPES: readonly DomainMcpEndpointScope[];
+export declare const DOMAIN_MCP_TOOL_BUDGET_WARNING_THRESHOLD: 15;
+export declare const DOMAIN_OPTIONAL_CREDENTIAL_ENV_RE: RegExp;
+export declare const DOMAIN_MCP_PROVENANCE_TAG: 'external/not_evidence';
+
+export declare function formatMcpPublicToolName(serverName: string, toolName: string): string;
+export declare function isForbiddenOptionalCredentialEnvVar(rawEnvVar: string): boolean;
+export declare function buildDomainPackCredentialRef(packId: string, envVar: string): string;
+export declare function classifyMcpHttpUrl(
+  rawUrl: unknown,
+  label?: string,
+):
+  | {
+      ok: true;
+      url: string;
+      endpointScope: 'loopback_http' | 'remote_https';
+      requiresRemoteAuthorization: boolean;
+    }
+  | { ok: false; error: string };
+export declare function validateDomainPackOptionalCredentials(
+  rawCreds: unknown,
+  label?: string,
+):
+  | { ok: true; optionalCredentials: DomainPackOptionalCredentialDef[] }
+  | { ok: false; error: string };
+export declare function validateDomainPackMcpServerEntry(
+  raw: unknown,
+):
+  | { ok: true; server: DomainPackMcpServerDef }
+  | { ok: false; error: string };
+export declare function validateDomainPackMcpServers(
+  rawServers: unknown,
+):
+  | {
+      ok: true;
+      mcpServers: DomainPackMcpServerDef[];
+      totalDeclaredTools: number;
+      readOnlyToolCount: number;
+      warnings: DomainPackMcpBudgetWarning[];
+    }
+  | { ok: false; error: string };
 
 export declare function getReservedSkillNameReason(rawName: string): string | null;
 
