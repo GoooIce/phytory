@@ -11,6 +11,7 @@ import {
 } from './domain-presets.mjs';
 import { loadAndRegisterDomainPackCatalog } from './domain-skill-registry.mjs';
 import { registerDomainPackMcpPreExecuteGuard } from './domain-pack-mcp.mjs';
+import { registerDynamicSkillMounting } from './dynamic-skill-mounting.mjs';
 import { registerResearchTasks } from './research-tasks.mjs';
 import { registerSharedCanvases } from './shared-canvases.mjs';
 import { registerWorkbenchState } from './workbench-state.mjs';
@@ -75,6 +76,7 @@ export async function apply(ctx, config) {
   registerDomainModePresets(ctx, config);
   registerGlobalDomainPackSkillProvider(ctx, config);
   registerDomainModeRoutes(ctx, config);
+  registerDynamicSkillMounting(ctx, config);
   registerSharedCanvases(ctx, config);
   registerBrandAssets(ctx, config);
   registerWorkbenchChunks(ctx, config);

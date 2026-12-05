@@ -27,6 +27,10 @@ import {
   createDomainPresetMcpCoordinator,
   registerDomainPackMcpPreExecuteGuard,
 } from './domain-pack-mcp.mjs'
+import {
+  createDynamicSkillMountingService,
+  getSharedDynamicSkillMountingService,
+} from './dynamic-skill-mounting.mjs'
 import { safeService } from './host-utils.mjs'
 
 export const name = 'phytory-domain-mode-scope'
@@ -123,5 +127,36 @@ export function apply(ctx, config = {}) {
       nodeBin: typeof config.nodeBin === 'string' ? config.nodeBin : undefined,
       pythonBin: typeof config.pythonBin === 'string' ? config.pythonBin : null,
     })
+  }
+
+  // Per-turn dynamic `<skill_content>` injection strictly inside dynamic Domain Modes.
+  // Prepended so `@deepseek-ai/dsh-tool-skill` resolves explicit `/name` inside `next()`,
+  // allowing deduplication without touching user prompts or calling `ctx.skills.invalidate()`.
+  if (
+    presetId
+    && config.skillMounting === 'dynamic'
+    && config.enablePreStepMounting !== false
+    && typeof ctx?.on === 'function'
+  ) {
+    let fallbackService = null
+    const resolveService = () => {
+      if (config.dynamicSkillMountingService) return config.dynamicSkillMountingService
+      const shared = getSharedDynamicSkillMountingService()
+      if (shared) return shared
+      if (!fallbackService) {
+        fallbackService = createDynamicSkillMountingService(ctx, config)
+      }
+      return fallbackService
+    }
+
+    ctx.on(
+      'agent/pre-step',
+      async (payload, next) => {
+        const service = resolveService()
+        const handler = service.createPreStepHandler({ presetId })
+        return handler(payload, next)
+      },
+      { prepend: true },
+    )
   }
 }
