@@ -27,9 +27,9 @@ import {
 } from './domain-skill-registry.mjs'
 import { safeService } from './host-utils.mjs'
 
-const SENSITIVE_PARENT_ENV_RE = /KEY|PASSWORD|SECRET|TOKEN/i
 const MCP_PUBLIC_TOOL_RE = /^mcp__([A-Za-z0-9_-]{1,32})__(.+)$/
 const DEFAULT_AUDIT_MAX_ENTRIES = 500
+const DEFAULT_SELECTED_HOLD_TTL_MS = 60_000
 const DEFAULT_MCP_RECONNECT = Object.freeze({
   enabled: true,
   initialDelayMs: 500,
@@ -55,6 +55,7 @@ export const PYTHON_MCP_ENTRY_BOOTSTRAP = [
 ].join('\n')
 
 const evaluatedPreExecuteCalls = new WeakSet()
+const scopePresetByCtx = new WeakMap()
 const auditWriteQueues = new Map()
 const presetCoordinators = new Map()
 
@@ -80,23 +81,6 @@ function canEnableNodeUseEnvProxy(baseEnv = process.env) {
     }
   }
   return true
-}
-
-/**
- * Scrub credential-shaped variables, `DSH_*`, and external Python path overrides
- * from parent environment while preserving proxy routing variables.
- */
-export function scrubMcpParentEnv(baseEnv = process.env) {
-  const clean = {}
-  for (const [key, value] of Object.entries(baseEnv || {})) {
-    if (value === undefined) continue
-    const upper = key.toUpperCase()
-    if (SENSITIVE_PARENT_ENV_RE.test(key)) continue
-    if (upper.startsWith('DSH_')) continue
-    if (upper === 'PYTHONPATH' || upper === 'PYTHONHOME' || upper === 'PYTHONSTARTUP') continue
-    clean[key] = String(value)
-  }
-  return clean
 }
 
 /**
@@ -301,11 +285,13 @@ export async function buildMcpClientConfigForServer({
 /**
  * Fail-closed read/write pre-execute approval policy for all `mcp__*` tool calls
  * (ADR-0019). Silent allow ONLY when:
- *   (a) tool belongs to a registered bundled local `stdio` MCP server, AND
- *   (b) server declares `readOnly === true`, AND
- *   (c) exact tool name statically exists in `declaredTools` with `readOnly === true`.
+ *   (a) tool belongs to a registered, enabled & active bundled local `stdio` MCP server, AND
+ *   (b) when `activePresetId` is supplied, the server's `presetId` matches `activePresetId`
+ *       (or `server.presetId == null` for a non-domainMode global pack), AND
+ *   (c) server declares `readOnly === true`, AND
+ *   (d) exact tool name statically exists in `declaredTools` with `readOnly === true`.
  */
-export function evaluateMcpToolPreExecutePolicy(toolName, servers = []) {
+export function evaluateMcpToolPreExecutePolicy(toolName, servers = [], options = {}) {
   if (typeof toolName !== 'string' || !toolName.startsWith('mcp__')) {
     return { handled: false }
   }
@@ -333,7 +319,46 @@ export function evaluateMcpToolPreExecutePolicy(toolName, servers = []) {
 
   const [, serverName, rawToolName] = parsed
   const list = Array.isArray(servers) ? servers : []
-  const server = list.find((item) => isPlainObject(item) && item.serverName === serverName) ?? null
+  const hasPresetContext = isPlainObject(options) && Object.hasOwn(options, 'activePresetId') && options.activePresetId !== undefined
+  const activePresetId = hasPresetContext
+    ? (typeof options.activePresetId === 'string' && options.activePresetId.trim() ? options.activePresetId.trim() : null)
+    : undefined
+
+  const candidates = list.filter((item) => isPlainObject(item) && item.serverName === serverName)
+  let server = null
+  if (hasPresetContext) {
+    server = candidates.find((item) => {
+      const ownerPreset = typeof item.presetId === 'string' && item.presetId.trim() ? item.presetId.trim() : null
+      return ownerPreset === null || (activePresetId !== null && ownerPreset === activePresetId)
+    }) ?? null
+    if (!server && candidates.length > 0) {
+      const foreign = candidates[0]
+      const foreignPackId = typeof foreign.packId === 'string' ? foreign.packId : null
+      const foreignTransport = typeof foreign.transport === 'string' ? foreign.transport : null
+      const foreignEndpointScope = typeof foreign.endpointScope === 'string'
+        ? foreign.endpointScope
+        : (foreignTransport === 'stdio' ? 'local_stdio' : 'remote_https')
+      return {
+        handled: true,
+        decision: 'require_approval',
+        reasonCode: 'mcp_preset_scope_mismatch',
+        packId: foreignPackId,
+        serverName,
+        toolName,
+        rawToolName,
+        transport: foreignTransport,
+        endpointScope: foreignEndpointScope,
+        provenance: DOMAIN_MCP_PROVENANCE_TAG,
+        reason: `MCP server "${serverName}" is scoped to preset "${String(foreign.presetId)}", not active preset "${String(activePresetId ?? 'unknown')}"; approval required`,
+        displayReason: {
+          en: `MCP server "${serverName}" belongs to a different Domain Mode preset and requires approval in this session.`,
+          zh: `MCP 服务「${serverName}」属于其他领域模式预设，在当前会话中调用「${rawToolName}」需经审批。`,
+        },
+      }
+    }
+  } else {
+    server = candidates[0] ?? null
+  }
 
   if (!server) {
     return {
@@ -361,7 +386,28 @@ export function evaluateMcpToolPreExecutePolicy(toolName, servers = []) {
     ? server.endpointScope
     : (transport === 'stdio' ? 'local_stdio' : 'remote_https')
 
+  if (server.enabled === false || server.active === false) {
+    return {
+      handled: true,
+      decision: 'require_approval',
+      reasonCode: 'mcp_server_disabled',
+      packId,
+      serverName,
+      toolName,
+      rawToolName,
+      transport,
+      endpointScope,
+      provenance: DOMAIN_MCP_PROVENANCE_TAG,
+      reason: `MCP server "${serverName}" is disabled or inactive; approval required for "${rawToolName}"`,
+      displayReason: {
+        en: `MCP server "${serverName}" is disabled or inactive; approval required before executing "${rawToolName}".`,
+        zh: `MCP 服务「${serverName}」当前处于停用或未激活状态，调用「${rawToolName}」必须经审批。`,
+      },
+    }
+  }
+
   if (endpointScope === 'remote_https') {
+    const unauthorized = server.remoteAuthorized !== true
     return {
       handled: true,
       decision: 'require_approval',
@@ -373,7 +419,9 @@ export function evaluateMcpToolPreExecutePolicy(toolName, servers = []) {
       transport,
       endpointScope,
       provenance: DOMAIN_MCP_PROVENANCE_TAG,
-      reason: `Remote HTTPS MCP tool "${toolName}" always requires Runtime Host Approval`,
+      reason: unauthorized
+        ? `Remote HTTPS MCP tool "${toolName}" is not authorized and always requires Runtime Host Approval`
+        : `Remote HTTPS MCP tool "${toolName}" always requires Runtime Host Approval`,
       displayReason: {
         en: `Remote HTTPS MCP server "${serverName}" tool "${rawToolName}" sends data outside this machine and requires approval.`,
         zh: `远端 HTTPS MCP 服务「${serverName}」工具「${rawToolName}」涉及远端外连，必须经运行时宿主审批。`,
@@ -484,18 +532,36 @@ export function evaluateMcpToolPreExecutePolicy(toolName, servers = []) {
   }
 }
 
+async function assertNoSymlinkAuditPath(filePath) {
+  const resolved = resolve(filePath)
+  const parent = dirname(resolved)
+  const parentStat = await lstat(parent).catch((err) => (err?.code === 'ENOENT' ? null : Promise.reject(err)))
+  if (parentStat && (parentStat.isSymbolicLink() || !parentStat.isDirectory())) {
+    throw new Error('unsafe audit directory')
+  }
+  const fileStat = await lstat(resolved).catch((err) => (err?.code === 'ENOENT' ? null : Promise.reject(err)))
+  if (fileStat && (fileStat.isSymbolicLink() || !fileStat.isFile())) {
+    throw new Error('unsafe audit file')
+  }
+  return resolved
+}
+
 async function atomicWriteJson0600(filePath, payload) {
-  const parent = dirname(filePath)
+  const target = await assertNoSymlinkAuditPath(filePath)
+  const parent = dirname(target)
   await mkdir(parent, { recursive: true, mode: 0o700 })
+  await assertNoSymlinkAuditPath(target)
   const temp = join(parent, `.${randomUUID()}.tmp`)
   let handle
   try {
     handle = await open(temp, 'wx', 0o600)
+    await handle.chmod(0o600)
     await handle.writeFile(Buffer.from(`${JSON.stringify(payload, null, 2)}\n`, 'utf8'))
     await handle.sync()
     await handle.close()
     handle = undefined
-    await rename(temp, filePath)
+    await assertNoSymlinkAuditPath(target)
+    await rename(temp, target)
   } finally {
     if (handle) await handle.close().catch(() => {})
     await unlink(temp).catch(() => {})
@@ -530,14 +596,12 @@ export async function appendDomainPackMcpAuditEntry({
 
   const prev = auditWriteQueues.get(cleanPath) ?? Promise.resolve()
   const next = prev.then(async () => {
+    await assertNoSymlinkAuditPath(cleanPath)
     let entries = []
     if (existsSync(cleanPath)) {
       try {
-        const lst = await lstat(cleanPath)
-        if (!lst.isSymbolicLink() && lst.isFile()) {
-          const parsed = JSON.parse(await readFile(cleanPath, 'utf8'))
-          if (Array.isArray(parsed?.entries)) entries = parsed.entries
-        }
+        const parsed = JSON.parse(await readFile(cleanPath, 'utf8'))
+        if (Array.isArray(parsed?.entries)) entries = parsed.entries
       } catch {
         entries = []
       }
@@ -552,15 +616,40 @@ export async function appendDomainPackMcpAuditEntry({
   await next
 }
 
+function resolveActivePresetForExec(ctx, exec) {
+  const agent = exec?.agent
+  if (!agent || typeof agent !== 'object') return null
+  if (typeof agent.agentPreset === 'string' && agent.agentPreset.trim()) {
+    return agent.agentPreset.trim()
+  }
+  const agentPresets = safeService(ctx, 'agentPresets') ?? safeService(ctx?.root, 'agentPresets')
+  if (agentPresets && typeof agentPresets.composedPreset === 'function' && agent.ctx) {
+    const composed = agentPresets.composedPreset(agent.ctx)
+    if (typeof composed === 'string' && composed.trim()) return composed.trim()
+  }
+  const sessionProjections = safeService(ctx, 'sessionProjections') ?? safeService(ctx?.root, 'sessionProjections')
+  if (sessionProjections && typeof sessionProjections.stateOf === 'function' && agent.session) {
+    const projected = sessionProjections.stateOf(agent.session, 'agentPreset')
+    if (typeof projected === 'string' && projected.trim()) return projected.trim()
+  }
+  return null
+}
+
 /**
  * Register the unified fail-closed `tools/pre-execute` guard for all `mcp__*`
- * tool calls. Safe to mount on both root host and isolated preset scopes: each
- * `exec` object is evaluated and audited at most once.
+ * tool calls. Safe to mount on both root host and isolated preset scopes:
+ * - Scoped preset guards (`presetId` supplied or inferred from `ctx`) register
+ *   with `{ prepend: true }` and evaluate strictly against their preset scope.
+ * - Root catch-all guard delegates `await next()` first so scoped preset guards
+ *   always run with authoritative preset context, and only evaluates calls not
+ *   handled by any scoped guard using `resolveActivePresetForExec(ctx, exec)`
+ *   (failing closed whenever a domain-mode server does not match the active preset).
  */
 export function registerDomainPackMcpPreExecuteGuard(
   ctx,
   {
     getServers = getAllRegisteredDomainMcpServers,
+    presetId = null,
     stateDir = null,
     auditFilePath = null,
     onDecision = null,
@@ -573,19 +662,19 @@ export function registerDomainPackMcpPreExecuteGuard(
       ? join(resolve(stateDir.trim()), 'domain-pack-mcp', 'audit.json')
       : null)
 
-  return ctx.on('tools/pre-execute', async (exec, next) => {
-    if (!exec || typeof exec.name !== 'string' || !exec.name.startsWith('mcp__')) {
-      return next()
-    }
-    if (evaluatedPreExecuteCalls.has(exec)) {
-      return next()
-    }
-    evaluatedPreExecuteCalls.add(exec)
+  const explicitPresetId = typeof presetId === 'string' && presetId.trim() ? presetId.trim() : null
+  const inferredPresetId = explicitPresetId ?? (typeof ctx === 'object' && ctx !== null ? (scopePresetByCtx.get(ctx) ?? null) : null)
+  const isScopedGuard = inferredPresetId !== null
 
+  const evaluateAndAudit = async (exec) => {
+    evaluatedPreExecuteCalls.add(exec)
+    const activePresetId = isScopedGuard
+      ? inferredPresetId
+      : resolveActivePresetForExec(ctx, exec)
     const servers = typeof getServers === 'function' ? (getServers() ?? []) : []
-    const evaluation = evaluateMcpToolPreExecutePolicy(exec.name, servers)
+    const evaluation = evaluateMcpToolPreExecutePolicy(exec.name, servers, { activePresetId })
     if (!evaluation.handled) {
-      return next()
+      return null
     }
 
     if (resolvedAuditPath) {
@@ -611,17 +700,51 @@ export function registerDomainPackMcpPreExecuteGuard(
         onDecision(evaluation)
       } catch { /* ignore observer error */ }
     }
+    return evaluation
+  }
 
-    if (evaluation.decision === 'auto_allow') {
+  const handler = async (exec, next) => {
+    if (!exec || typeof exec.name !== 'string' || !exec.name.startsWith('mcp__')) {
       return next()
     }
+    if (isScopedGuard) {
+      if (evaluatedPreExecuteCalls.has(exec)) {
+        return next()
+      }
+      const evaluation = await evaluateAndAudit(exec)
+      if (!evaluation || evaluation.decision === 'auto_allow') {
+        return next()
+      }
+      return {
+        kind: 'ask',
+        reason: evaluation.reason,
+        displayReason: evaluation.displayReason,
+      }
+    }
 
+    // Root fallback guard: let any scoped preset guard run inside `next()` first so
+    // root never preempts preset-scoped policy or steals `evaluatedPreExecuteCalls`.
+    const downstream = await next()
+    if (evaluatedPreExecuteCalls.has(exec)) {
+      return downstream
+    }
+    const evaluation = await evaluateAndAudit(exec)
+    if (!evaluation || evaluation.decision === 'auto_allow') {
+      return downstream
+    }
+    if (downstream?.kind === 'deny') {
+      return downstream
+    }
     return {
       kind: 'ask',
       reason: evaluation.reason,
       displayReason: evaluation.displayReason,
     }
-  })
+  }
+
+  return isScopedGuard
+    ? ctx.on('tools/pre-execute', handler, { prepend: true })
+    : ctx.on('tools/pre-execute', handler)
 }
 
 async function resolveDshMcpClientPlugin({ mcpClientPlugin, dshNodeModulesDir, baseUrl } = {}) {
@@ -671,14 +794,37 @@ export function createDomainPresetMcpCoordinator(
     mcpClientPlugin = null,
     failOnStartupError = false,
     reconnect = DEFAULT_MCP_RECONNECT,
+    selectedHoldTtlMs = DEFAULT_SELECTED_HOLD_TTL_MS,
   } = {},
 ) {
   const activeAgentIds = new Set()
+  const realLiveAgentIds = new Set()
+  /** @type {Map<string, ReturnType<typeof setTimeout>>} */
+  const selectedPrewarmTimers = new Map()
   /** @type {Map<string, any>} */
   const mountedForks = new Map()
+  const boundedSelectedHoldTtlMs =
+    typeof selectedHoldTtlMs === 'number' && Number.isFinite(selectedHoldTtlMs) && selectedHoldTtlMs > 0
+      ? Math.floor(selectedHoldTtlMs)
+      : DEFAULT_SELECTED_HOLD_TTL_MS
   let state = 'stopped'
   let disposed = false
   let lifecycleChain = Promise.resolve()
+
+  function clearSelectedPrewarmTimer(id) {
+    const timer = selectedPrewarmTimers.get(id)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      selectedPrewarmTimers.delete(id)
+    }
+  }
+
+  function clearAllSelectedPrewarmTimers() {
+    for (const timer of selectedPrewarmTimers.values()) {
+      clearTimeout(timer)
+    }
+    selectedPrewarmTimers.clear()
+  }
 
   function getServers() {
     if (Array.isArray(servers)) return servers
@@ -730,6 +876,7 @@ export function createDomainPresetMcpCoordinator(
     for (const srv of candidateServers) {
       if (disposed || activeAgentIds.size === 0) break
       if (mountedForks.has(srv.serverName)) continue
+      let fork = null
       try {
         const optionalCredentialEnv = await resolveServerOptionalCredentials({
           packId: srv.packId || packId,
@@ -747,10 +894,18 @@ export function createDomainPresetMcpCoordinator(
           reconnect,
         })
         if (!mcpConfig) continue
-        const fork = ctx.plugin(pluginMod, mcpConfig)
+        fork = ctx.plugin(pluginMod, mcpConfig)
         mountedForks.set(srv.serverName, fork)
         await fork
       } catch (error) {
+        if (fork) {
+          if (mountedForks.get(srv.serverName) === fork) {
+            mountedForks.delete(srv.serverName)
+          }
+          if (typeof fork.dispose === 'function') {
+            await Promise.resolve(fork.dispose()).catch(() => {})
+          }
+        }
         const logger = safeService(ctx, 'logger')
         const msg = `domain-pack-mcp(${packId}/${srv.serverName}): startup failed: ${error instanceof Error ? error.message : String(error)}`
         if (typeof logger?.warn === 'function') logger.warn(msg)
@@ -786,7 +941,10 @@ export function createDomainPresetMcpCoordinator(
 
   async function onAgentLeft(agentId) {
     if (typeof agentId !== 'string' || !agentId.trim()) return
-    activeAgentIds.delete(agentId.trim())
+    const cleanId = agentId.trim()
+    clearSelectedPrewarmTimer(cleanId)
+    realLiveAgentIds.delete(cleanId)
+    activeAgentIds.delete(cleanId)
     if (activeAgentIds.size === 0) {
       await serialize(() => stopLocked())
     }
@@ -794,6 +952,8 @@ export function createDomainPresetMcpCoordinator(
 
   async function disposeAll() {
     disposed = true
+    clearAllSelectedPrewarmTimers()
+    realLiveAgentIds.clear()
     activeAgentIds.clear()
     await serialize(() => stopLocked())
   }
@@ -814,15 +974,20 @@ export function createDomainPresetMcpCoordinator(
       ctx.on('agent/created', async (payload) => {
         const agent = payload?.agent
         if (!agent?.id || !agentBelongsToPreset(agent)) return
-        await onAgentEntered(agent.id)
+        const cleanId = String(agent.id).trim()
+        if (!cleanId) return
+        clearSelectedPrewarmTimer(cleanId)
+        realLiveAgentIds.add(cleanId)
+        await onAgentEntered(cleanId)
       }),
     )
     listenerDisposers.push(
       ctx.on('agent/disposed', async (payload) => {
         const agent = payload?.agent
         if (!agent?.id) return
-        if (activeAgentIds.has(agent.id)) {
-          await onAgentLeft(agent.id)
+        const cleanId = String(agent.id).trim()
+        if (activeAgentIds.has(cleanId) || realLiveAgentIds.has(cleanId)) {
+          await onAgentLeft(cleanId)
         }
       }),
     )
@@ -830,13 +995,41 @@ export function createDomainPresetMcpCoordinator(
     listenerDisposers.push(
       rootEventBus.on('agent-preset/selected', async (sessionId, selectedPresetId) => {
         if (typeof sessionId !== 'string' || !sessionId.trim()) return
+        const cleanId = sessionId.trim()
         if (selectedPresetId === presetId) {
-          await onAgentEntered(sessionId)
-        } else if (activeAgentIds.has(sessionId)) {
-          await onAgentLeft(sessionId)
+          await onAgentEntered(cleanId)
+          // Blank-session preset selection pre-warms MCP with a bounded idle hold
+          // so abandoned blank sessions never retain `activeAgentIds` permanently.
+          if (!disposed && !realLiveAgentIds.has(cleanId)) {
+            clearSelectedPrewarmTimer(cleanId)
+            const timer = setTimeout(() => {
+              selectedPrewarmTimers.delete(cleanId)
+              if (!disposed && !realLiveAgentIds.has(cleanId) && activeAgentIds.has(cleanId)) {
+                void onAgentLeft(cleanId)
+              }
+            }, boundedSelectedHoldTtlMs)
+            timer.unref?.()
+            selectedPrewarmTimers.set(cleanId, timer)
+          }
+        } else if (activeAgentIds.has(cleanId)) {
+          await onAgentLeft(cleanId)
         }
       }),
     )
+    for (const closeEvent of ['session/closed', 'session/disposed']) {
+      listenerDisposers.push(
+        rootEventBus.on(closeEvent, async (payload) => {
+          const sid = typeof payload === 'string'
+            ? payload.trim()
+            : (typeof payload?.sessionId === 'string'
+              ? payload.sessionId.trim()
+              : (typeof payload?.session?.id === 'string' ? payload.session.id.trim() : ''))
+          if (sid && activeAgentIds.has(sid)) {
+            await onAgentLeft(sid)
+          }
+        }),
+      )
+    }
   }
 
   const coordinator = {
@@ -859,6 +1052,9 @@ export function createDomainPresetMcpCoordinator(
 
   if (presetId) {
     presetCoordinators.set(presetId, coordinator)
+    if (ctx && typeof ctx === 'object') {
+      scopePresetByCtx.set(ctx, presetId)
+    }
   }
 
   if (typeof ctx?.effect === 'function') {

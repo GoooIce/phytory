@@ -371,9 +371,16 @@ function createStagingStore({ ttlMs = DEFAULT_STAGING_TTL_MS, maxEntries = DEFAU
       if (all.length === 0) return null
 
       let matched = null
+      // 1. Exact (presetId, sessionId, turnKey) match when both sides share turnKey.
       if (sessionId && turnKey) {
         matched = all.find((rec) => rec.sessionId === sessionId && rec.turnKey === turnKey) ?? null
       }
+      // 2. Exact (presetId, turnKey) match when staged before sessionId existed.
+      if (!matched && turnKey) {
+        matched = all.find((rec) => rec.sessionId === null && rec.turnKey === turnKey) ?? null
+      }
+      // 3. Fallback by (presetId, sessionId, promptHash) when turnKey was omitted on /mount (rec.turnKey === null)
+      //    or absent in pre-step.
       if (!matched && sessionId) {
         matched = all.find((rec) => (
           rec.sessionId === sessionId
@@ -381,11 +388,14 @@ function createStagingStore({ ttlMs = DEFAULT_STAGING_TTL_MS, maxEntries = DEFAU
           && (rec.turnKey === null || !turnKey || rec.turnKey === turnKey)
         )) ?? null
       }
-      if (!matched && turnKey) {
-        matched = all.find((rec) => rec.sessionId === null && rec.turnKey === turnKey) ?? null
-      }
+      // 4. Fallback for brand-new sessions created immediately after /mount (rec.sessionId === null)
+      //    matching (presetId, promptHash) when rec.turnKey === null (or absent in pre-step).
       if (!matched) {
-        matched = all.find((rec) => rec.sessionId === null && rec.turnKey === null && rec.promptHash === promptHash) ?? null
+        matched = all.find((rec) => (
+          rec.sessionId === null
+          && rec.promptHash === promptHash
+          && (rec.turnKey === null || !turnKey || rec.turnKey === turnKey)
+        )) ?? null
       }
       if (!matched) return null
       entries.delete(matched.token)

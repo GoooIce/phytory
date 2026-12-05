@@ -696,6 +696,7 @@ window.__ModuleLoader__.load({
           })
         } catch { /* optional */ }
       }
+      const selectedPresetBySession = new Map()
       const canvasExecution = {
         getRegisteredPresets: async () => {
           const extState = await loadDomainExtensions()
@@ -841,6 +842,30 @@ window.__ModuleLoader__.load({
             }
           } catch { /* optional */ }
           return []
+        },
+        selectPreset: async (sessionId, agentPreset) => {
+          if (typeof sessionId !== 'string' || !sessionId.trim() || typeof agentPreset !== 'string' || !agentPreset.trim()) {
+            return { ok: false, error: '缺少会话 ID 或目标 Agent preset' }
+          }
+          const sid = sessionId.trim()
+          const targetPreset = agentPreset.trim()
+          const remotePresets = remotePresetsSvc
+          if (!remotePresets || typeof remotePresets.select !== 'function') {
+            return { ok: false, error: '当前宿主不支持切换空白会话 preset' }
+          }
+          try {
+            const res = await remotePresets.select(sid, targetPreset)
+            if (res?.ok) {
+              const resolved = typeof res.value === 'string' && res.value.trim() ? res.value.trim() : targetPreset
+              selectedPresetBySession.set(sid, resolved)
+              return { ok: true, preset: resolved }
+            }
+            selectedPresetBySession.delete(sid)
+            return { ok: false, error: res?.error?.message ?? '切换 Agent preset 失败' }
+          } catch (error) {
+            selectedPresetBySession.delete(sid)
+            return { ok: false, error: error instanceof Error ? error.message : String(error) }
+          }
         },
         fork: async (options) => {
           if (typeof ctx.sessions?.fork !== 'function') throw new Error('当前宿主不支持原生会话分叉')
@@ -1060,8 +1085,13 @@ window.__ModuleLoader__.load({
                       compareExplanations: task?.compareExplanations,
                       researchTask: Boolean(task),
                     }, extState?.protocolPresets)
-                  if (expectedPreset && session.projections.faceOf('agentPreset').getSnapshot() !== expectedPreset) {
+                  const projectedPreset = session.projections.faceOf('agentPreset').getSnapshot()
+                  const confirmedPreset = selectedPresetBySession.get(sessionId)
+                  if (expectedPreset && projectedPreset !== expectedPreset && confirmedPreset !== expectedPreset) {
                     throw new Error(`无法确认目标 Agent preset（期望 ${expectedPreset}）；问题未发送`)
+                  }
+                  if (confirmedPreset && projectedPreset === confirmedPreset) {
+                    selectedPresetBySession.delete(sessionId)
                   }
                 }
                 const requestedEffort = typeof options?.reasoningEffort === 'string' && options.reasoningEffort.trim()
@@ -1121,7 +1151,10 @@ window.__ModuleLoader__.load({
                   } catch (error) { submission.abandon(); throw error }
                 }
                 const result = await session.prompt([{ type: 'text', text }], 'queue', undefined, submission.requestId)
-                if (result.ok) return { accepted: true }
+                if (result.ok) {
+                  selectedPresetBySession.delete(sessionId)
+                  return { accepted: true }
+                }
                 const rejected = ['gateway/bad-request', 'session/not-found', 'session/agent-busy', 'session/model-unavailable', 'session/attachment-invalid'].includes(result.error.code)
                 return { accepted: false, rejected, error: result.error.message }
               },

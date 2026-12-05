@@ -116,6 +116,7 @@ export function apply(ctx, config = {}) {
   if (presetId && typeof ctx?.on === 'function') {
     const entry = getDomainModeEntryByPresetId(presetId)
     registerDomainPackMcpPreExecuteGuard(ctx, {
+      presetId,
       getServers: () => getRegisteredDomainMcpServersForPreset(presetId),
       stateDir: typeof config.stateDir === 'string' ? config.stateDir : null,
     })

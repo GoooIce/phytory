@@ -717,7 +717,7 @@ export async function sendDshTurn(
       phaseBoundaryReady: false,
       turnProvenance,
       toolReadReceipt: undefined,
-      dynamicSkillMount: undefined,
+      ...(isResumingSession ? {} : { dynamicSkillMount: undefined }),
       ...(researchSendSnapshot ? { researchSendSnapshot } : {}),
     }, false);
     if (!startedPatch) {
@@ -863,23 +863,33 @@ export async function sendDshTurn(
         prompt: displayQuestion,
         quickTaskId: options?.quickTaskId,
       });
+      const abortOnUnwritableMountPatch = async () => {
+        if (createdFreshSession) {
+          try { await ports.host.cancelSession?.(sessionId); } catch { /* best-effort */ }
+        }
+        throw new TurnTargetNotWritableError('当前画布或节点状态已变更，未发送');
+      };
       if (preMount.immediate) {
         if (preMount.turn.phase !== 'idle') {
-          await patchNode({ dynamicSkillMount: toDynamicSkillMountRecord(preMount.turn) }, false);
+          if (!(await patchNode({ dynamicSkillMount: toDynamicSkillMountRecord(preMount.turn) }, false))) {
+            await abortOnUnwritableMountPatch();
+          }
         }
         if (preMount.turn.routeKind === 'explicit_slash' && !isBuiltinPresetId(preset)) {
           const explicitRes = await mountDynamicDomainSkills({
             agentPreset: preset,
             prompt: promptText,
             sessionId,
-            turnKey: nodeId,
             workspaceId,
             ...(options?.workspaceSignals?.length ? { workspaceSignals: options.workspaceSignals } : {}),
           });
-          if (explicitRes.mountedSkills.length > 0) {
-            await patchNode({
-              dynamicSkillMount: toDynamicSkillMountRecord(turnMountStateFromResult(explicitRes)),
-            }, false);
+          await abortIfNotWritable();
+          // Always reconcile optimistic /cmd capsule with the host's authoritative outcome
+          // (so skipped/none/fail_open clears stale optimistic capsules cleanly).
+          if (!(await patchNode({
+            dynamicSkillMount: toDynamicSkillMountRecord(turnMountStateFromResult(explicitRes)),
+          }, false))) {
+            await abortOnUnwritableMountPatch();
           }
         }
       } else {
@@ -888,14 +898,19 @@ export async function sendDshTurn(
           agentPreset: preset,
           prompt: promptText,
           sessionId,
-          turnKey: nodeId,
           quickTaskId: preMount.turn.quickTaskId,
           workspaceId,
           ...(options?.workspaceSignals?.length ? { workspaceSignals: options.workspaceSignals } : {}),
         });
-        await patchNode({
-          dynamicSkillMount: toDynamicSkillMountRecord(turnMountStateFromResult(mountRes)),
-        }, false);
+        await abortIfNotWritable();
+        const nextMountRecord = (isResumingSession && mountRes.phase === 'fail_open' && node.data.dynamicSkillMount)
+          ? node.data.dynamicSkillMount
+          : toDynamicSkillMountRecord(turnMountStateFromResult(mountRes));
+        if (!(await patchNode({
+          dynamicSkillMount: nextMountRecord,
+        }, false))) {
+          await abortOnUnwritableMountPatch();
+        }
       }
 
       const result = await observer.submit(

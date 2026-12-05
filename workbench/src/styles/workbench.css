@@ -5197,7 +5197,7 @@
   .wb-dm-popover {
     width: 388px;
     max-width: calc(100vw - 24px);
-    @apply flex flex-col overflow-hidden rounded-[10px] border border-line-strong bg-surface p-0 text-ink shadow-lg;
+    @apply flex flex-col gap-0 overflow-hidden rounded-[10px] border border-line-strong bg-surface p-0 text-ink shadow-lg;
   }
 
   .wb-dm-pop-head {

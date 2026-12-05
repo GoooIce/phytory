@@ -40,6 +40,8 @@ export interface RequestBranchSendOptions {
   preset?: string;
   model?: string;
   reasoningEffort?: string;
+  quickTaskId?: string | null;
+  workspaceSignals?: readonly string[];
   materialsHost?: MaterialsHost;
   ports?: TurnLifecyclePorts;
 }
@@ -180,6 +182,12 @@ export async function requestBranchSend(
   }
   await ports.graph.persistActiveCanvas();
   const id = crypto.randomUUID();
+  const normalizedQuickTaskId = typeof options.quickTaskId === 'string' && options.quickTaskId.trim()
+    ? options.quickTaskId.trim()
+    : undefined;
+  const normalizedWorkspaceSignals = Array.isArray(options.workspaceSignals)
+    ? options.workspaceSignals.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+    : [];
   const dshOptions = dispatchMode === 'dsh'
     ? {
       ...(options.preset ? { preset: options.preset } : node?.data.dshPreset ? { preset: node.data.dshPreset } : {}),
@@ -189,6 +197,8 @@ export async function requestBranchSend(
         : node?.data.dshReasoningEffort
           ? { reasoningEffort: node.data.dshReasoningEffort }
           : {}),
+      ...(normalizedQuickTaskId ? { quickTaskId: normalizedQuickTaskId } : {}),
+      ...(normalizedWorkspaceSignals.length > 0 ? { workspaceSignals: normalizedWorkspaceSignals } : {}),
     }
     : undefined;
   let stored = false;
@@ -450,6 +460,8 @@ async function executeWaiting(
           ...(claimedPreset ? { preset: claimedPreset } : {}),
           ...(claimedModel ? { model: claimedModel } : {}),
           ...(claimedReasoningEffort ? { reasoningEffort: claimedReasoningEffort } : {}),
+          ...(intent.dshOptions?.quickTaskId ? { quickTaskId: intent.dshOptions.quickTaskId } : {}),
+          ...(intent.dshOptions?.workspaceSignals?.length ? { workspaceSignals: intent.dshOptions.workspaceSignals } : {}),
           ports,
           ...(claimedText === draftText
             ? { preprepared }

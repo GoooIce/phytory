@@ -206,6 +206,8 @@ export async function submitInlineCanvasDraft(
       preset: options.preset,
       model: options.model,
       reasoningEffort: options.reasoningEffort,
+      ...(options.quickTaskId ? { quickTaskId: options.quickTaskId } : {}),
+      ...(options.workspaceSignals?.length ? { workspaceSignals: options.workspaceSignals } : {}),
       ports,
     });
     return { status };
