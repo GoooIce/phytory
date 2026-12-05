@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { inspect } from 'node:util';
 import {
   getSharedActiveTasksRegistry,
-  getSharedSidecarEndpoints,
+  updateSharedSidecarEndpoint,
 } from '../../../workbench/dsh/active-tasks-registry.mjs';
 
 const MAX_FATAL_DIAGNOSTIC_CHARS = 64 * 1024;
@@ -72,7 +72,6 @@ async function main() {
   }
 
   const taskRegistry = getSharedActiveTasksRegistry();
-  const sidecarEndpoints = getSharedSidecarEndpoints();
   const dshPkgJson = join(dshNodeModulesDir, '@deepseek-ai', 'dsh', 'package.json');
   const profileBootUrl = pathToFileURL(
     join(dshNodeModulesDir, '@deepseek-ai', 'dsh', 'lib', 'profile-boot.js'),
@@ -130,25 +129,17 @@ async function main() {
       return;
     }
     if (msg.type === 'sidecar-endpoint-update') {
-      if (msg.baseUrl) {
-        sidecarEndpoints.set(msg.packId, {
-          baseUrl: msg.baseUrl,
-          status: msg.status || 'ready',
-          updatedAt: new Date().toISOString(),
-        });
-      } else {
-        sidecarEndpoints.delete(msg.packId);
-      }
-      bootedCtx?.emit?.('phytory/sidecar-endpoint-updated', {
+      const record = updateSharedSidecarEndpoint({
         packId: msg.packId,
         baseUrl: msg.baseUrl ?? null,
-        status: msg.status || 'stopped',
+        status: msg.status || (msg.baseUrl ? 'ready' : 'stopped'),
       });
+      bootedCtx?.emit?.('phytory/sidecar-endpoint-updated', record);
       void send({
         type: 'sidecar-endpoint-ack',
         requestId: msg.requestId,
-        packId: msg.packId,
-        baseUrl: msg.baseUrl ?? null,
+        packId: record.packId,
+        baseUrl: record.baseUrl,
         ok: true,
       });
     }

@@ -7,6 +7,7 @@ import { Icon } from '../canvas/icons.tsx';
 import { IsolatedDomainPanel } from '../evidence/IsolatedDomainPanel.tsx';
 import type { PackStageActionEnvelope } from '../lib/session-stage-store.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
+import { useWorkbench } from '../store.ts';
 import {
   ReportStageBlocksSurface,
   ReportStageDataTable,
@@ -364,12 +365,25 @@ export function ReportFocusedView({
           <div className="wb-report-degraded-well" role="status" data-report-focused-degraded="">
             <div className="wb-report-degraded-title">
               <Icon name="alert" size={14} />
-              <span>{isEn ? 'Read-only report unavailable' : '只读报表当前不可用（已隔离降级）'}</span>
+              <span>
+                {Array.isArray(card.provenance?.missingDatasetRequirements) && card.provenance.missingDatasetRequirements.length > 0
+                  ? (isEn ? 'Dataset binding required' : '需先绑定领域数据集')
+                  : (isEn ? 'Read-only report unavailable' : '只读报表当前不可用（已隔离降级）')}
+              </span>
             </div>
             <p className="wb-report-degraded-reason">
               {card.statusReason || error || (isEn ? 'Sidecar or local data source unavailable.' : '数据文件或扩展服务暂不可用。')}
             </p>
-            {queryable ? (
+            {Array.isArray(card.provenance?.missingDatasetRequirements) && card.provenance.missingDatasetRequirements.length > 0 ? (
+              <button
+                type="button"
+                className="wb-toolbar-btn"
+                data-report-focused-bind-dataset={card.id}
+                onClick={() => useWorkbench.getState().setRoute('aux')}
+              >
+                {isEn ? 'Open Settings to bind dataset' : '前往设置绑定数据集'}
+              </button>
+            ) : queryable ? (
               <button type="button" className="wb-toolbar-btn" onClick={onRefresh}>
                 {isEn ? 'Retry query' : '重试只读查询'}
               </button>

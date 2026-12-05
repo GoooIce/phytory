@@ -56,10 +56,10 @@ async function desktopFixture(
         packId: 'lifecycle-pack',
         name: 'Lifecycle fixture',
         version: '1.0.0',
-        compatibleHostContract: '^1.0.0',
-        pythonMinor: '3.13',
+        compatibleHostContract: '^2.0.0',
         dshPlugin: { entry: 'dsh/plugin.mjs', tools: ['lifecycle_tool'] },
         workbenchExtensions: { slashSkills: [{ name: 'lifecycle-skill' }] },
+        dataRequirements: [{ id: 'demo-slot', required: false }],
       }),
     );
     const installed = await domainPackController.importArchive({ archivePath, confirmed: true });
@@ -71,6 +71,8 @@ async function desktopFixture(
   const dockIcons = [];
   const windowOptions = [];
   const dialogCalls = [];
+  const openDialogCalls = [];
+  const sentEvents = [];
   const app = new EventEmitter();
   let boot;
   let window;
@@ -89,7 +91,12 @@ async function desktopFixture(
       super();
       window = this;
       windowOptions.push(opts);
-      this.webContents = { id: 1, mainFrame: { url: '' }, setWindowOpenHandler() {}, send() {} };
+      this.webContents = {
+        id: 1,
+        mainFrame: { url: '' },
+        setWindowOpenHandler() {},
+        send(channel, payload) { sentEvents.push({ channel, payload }); },
+      };
     }
     isDestroyed() { return false; }
     async loadURL(url) { this.webContents.mainFrame.url = url; }
@@ -112,6 +119,10 @@ async function desktopFixture(
     },
     shell: { openExternal(url) { externalUrls.push(url); }, openPath() {} },
     dialog: {
+      showOpenDialog: async (_win, opts) => {
+        openDialogCalls.push(opts);
+        return { canceled: true, filePaths: [] };
+      },
       showMessageBox: async (_win, opts) => {
         dialogCalls.push(opts);
         return { response: typeof dialogResponse === 'function' ? dialogResponse(opts) : dialogResponse };
@@ -119,7 +130,7 @@ async function desktopFixture(
     },
   };
   return {
-    root, dirs, domainPackController, externalUrls, dockIcons, windowOptions, dialogCalls,
+    root, dirs, domainPackController, externalUrls, dockIcons, windowOptions, dialogCalls, openDialogCalls, sentEvents,
     async start() {
       startDesktopApp({
         electron,
@@ -370,4 +381,61 @@ test('desktop happy-path boot via injected vault/host/fetch seams reaches phytor
   await fixture.quit();
   assert.equal(stopCalls, 1);
   assert.equal(fixture.quitCount, 1);
+});
+
+test('desktop main pushes DOMAIN_PACKS_STATUS_CHANGED on pack updates and distinguishes null unbind vs undefined picker', async (t) => {
+  const fixture = await desktopFixture(t, { withDomainPack: true });
+  await fixture.start();
+  fixture.sentEvents.length = 0;
+
+  // Bind dataset with explicit directory
+  const dsDir = join(fixture.root, 'slot-data');
+  await mkdir(dsDir, { recursive: true });
+  const bound = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_BIND_DATASET, {
+    packId: 'lifecycle-pack',
+    requirementId: 'demo-slot',
+    directoryPath: dsDir,
+  });
+  assert.equal(bound.ok, true);
+  assert.equal(fixture.openDialogCalls.length, 0);
+  assert.ok(
+    fixture.sentEvents.some((ev) => ev.channel === DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_STATUS_CHANGED),
+    'expected DOMAIN_PACKS_STATUS_CHANGED after bindDataset',
+  );
+
+  // Explicit unbind (directoryPath: null) must NOT open directory picker
+  fixture.sentEvents.length = 0;
+  const unbound = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_BIND_DATASET, {
+    packId: 'lifecycle-pack',
+    requirementId: 'demo-slot',
+    directoryPath: null,
+  });
+  assert.equal(unbound.ok, true);
+  assert.equal(unbound.unbound, true);
+  assert.equal(fixture.openDialogCalls.length, 0);
+  assert.ok(
+    fixture.sentEvents.some((ev) => ev.channel === DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_STATUS_CHANGED),
+    'expected DOMAIN_PACKS_STATUS_CHANGED after unbind',
+  );
+
+  // undefined directoryPath opens the OS directory picker
+  const picked = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_BIND_DATASET, {
+    packId: 'lifecycle-pack',
+    requirementId: 'demo-slot',
+    directoryPath: undefined,
+  });
+  assert.equal(picked.canceled, true);
+  assert.equal(fixture.openDialogCalls.length, 1);
+
+  // setEnabled pushes DOMAIN_PACKS_STATUS_CHANGED
+  fixture.sentEvents.length = 0;
+  const toggled = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_SET_ENABLED, {
+    packId: 'lifecycle-pack',
+    enabled: false,
+  });
+  assert.equal(toggled.ok, true);
+  assert.ok(
+    fixture.sentEvents.some((ev) => ev.channel === DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_STATUS_CHANGED),
+    'expected DOMAIN_PACKS_STATUS_CHANGED after setEnabled',
+  );
 });

@@ -8,7 +8,7 @@ import { createDomainPackController } from '../src/domain-packs/controller.mjs';
 import { createZipArchive } from '../src/domain-packs/zip-archive.mjs';
 import { buildDomainPackEntries, makeTestPackDirs } from './test-helpers.mjs';
 
-const base = { packId: 'legacy-pack', name: 'Legacy Pack', version: '1.0.0', compatibleHostContract: '^1.0.0', pythonMinor: '3.13' };
+const base = { packId: 'legacy-pack', name: 'Legacy Pack', version: '1.0.0', compatibleHostContract: '^2.0.0', pythonMinor: '3.13' };
 const legacy = { ...base, loopTemplates: [{ id: 'old-loop', autoActivate: true }], factoryTemplates: [{ id: 'old-factory', skipBrakes: true }] };
 
 function entriesFor(manifest) {

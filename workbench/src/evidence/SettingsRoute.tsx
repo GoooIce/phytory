@@ -130,22 +130,49 @@ function evidenceCount(nodes: ReturnType<typeof useWorkbench.getState>['nodes'])
   return nodes.filter((node) => node.data.record !== null && node.data.record !== undefined).length;
 }
 
+interface DesktopPackDataRequirement {
+  id: string;
+  required?: boolean;
+  description?: string;
+  versionFile?: string;
+  expectedSchemaVersion?: string;
+}
+
+interface DesktopPackOptionalMismatch {
+  requirementId: string;
+  status: string;
+  reason: string;
+}
+
+interface DesktopPackBanner {
+  packId: string;
+  level?: string;
+  code: string;
+  requirementId?: string;
+  message: string;
+}
+
 interface DesktopPackSummary {
   packId: string;
   name?: string;
   activeVersion?: string | null;
   enabled?: boolean;
   status?: string;
+  statusReason?: string | null;
+  sidecarStatus?: string | null;
   pendingRestart?: boolean;
+  bindings?: Record<string, { directoryPath?: string; boundAt?: string }>;
+  dataRequirements?: DesktopPackDataRequirement[];
+  optionalDataMismatches?: DesktopPackOptionalMismatch[];
 }
 
 interface DesktopBridgeWindow extends Window {
   phytoryDesktop?: {
     domainPacks?: {
-      list?: () => Promise<{ ok?: boolean; packs?: DesktopPackSummary[] }>;
+      list?: () => Promise<{ ok?: boolean; packs?: DesktopPackSummary[]; banners?: DesktopPackBanner[] }>;
       importArchive?: (archivePath?: string, confirmed?: boolean) => Promise<Record<string, unknown>>;
       setEnabled?: (packId: string, enabled: boolean) => Promise<Record<string, unknown>>;
-      bindDataset?: (packId: string, requirementId: string, directoryPath?: string) => Promise<Record<string, unknown>>;
+      bindDataset?: (packId: string, requirementId: string, directoryPath?: string | null) => Promise<Record<string, unknown>>;
       restartEngine?: () => Promise<{ ok?: boolean }>;
       onStatusChanged?: (cb: () => void) => () => void;
     };
@@ -157,24 +184,27 @@ interface DesktopBridgeWindow extends Window {
 function DesktopPacksAndReleaseCard() {
   const bridge = typeof window !== 'undefined' ? (window as DesktopBridgeWindow).phytoryDesktop : undefined;
   const [packs, setPacks] = useState<DesktopPackSummary[]>([]);
+  const [banners, setBanners] = useState<DesktopPackBanner[]>([]);
   const [releaseInfo, setReleaseInfo] = useState<DesktopReleaseInfo | null>(null);
   const [releaseError, setReleaseError] = useState<string | null>(null);
   const [packMessage, setPackMessage] = useState<string | null>(null);
 
+  const refreshPacks = useCallback(() => {
+    void bridge?.domainPacks?.list?.().then((res) => {
+      if (Array.isArray(res?.packs)) setPacks(res.packs);
+      if (Array.isArray(res?.banners)) setBanners(res.banners);
+    }).catch(() => {});
+  }, [bridge]);
+
   useEffect(() => {
     if (!bridge) return undefined;
-    const refreshPacks = () => {
-      void bridge.domainPacks?.list?.().then((res) => {
-        if (Array.isArray(res?.packs)) setPacks(res.packs);
-      }).catch(() => {});
-    };
     refreshPacks();
     void bridge.releaseInfo?.get().then(setReleaseInfo).catch(() => {
       setReleaseError('无法读取当前版本，请重新打开设置。');
     });
     const offPack = bridge.domainPacks?.onStatusChanged?.(refreshPacks);
     return () => { offPack?.(); };
-  }, [bridge]);
+  }, [bridge, refreshPacks]);
 
   if (!bridge?.domainPacks && !bridge?.releaseInfo) return null;
 
@@ -185,10 +215,45 @@ function DesktopPacksAndReleaseCard() {
       setPackMessage(String(preview.error || '导入校验失败'));
       return;
     }
-    const confirmed = await bridge.domainPacks?.importArchive?.(String(preview.archivePath || ''), true);
-    setPackMessage(confirmed?.ok ? `已安装 ${String(preview.packId)}（需重启后台引擎生效）` : String(confirmed?.error || '安装失败'));
-    const next = await bridge.domainPacks?.list?.();
-    if (Array.isArray(next?.packs)) setPacks(next.packs);
+    const compat = preview.compatibility as { compatible?: boolean; reasons?: string[] } | undefined;
+    if (compat?.compatible === false) {
+      const reasons = Array.isArray(compat.reasons) && compat.reasons.length > 0
+        ? compat.reasons.join('；')
+        : '领域包与当前宿主契约不兼容';
+      setPackMessage(`导入已拦截：${reasons}`);
+      return;
+    }
+    const archivePath = typeof preview.archivePath === 'string' ? preview.archivePath : '';
+    const previewSummary = preview.summary as { packId?: string } | undefined;
+    const previewPackId = typeof preview.packId === 'string'
+      ? preview.packId
+      : (typeof previewSummary?.packId === 'string' ? previewSummary.packId : '');
+    const confirmed = await bridge.domainPacks?.importArchive?.(archivePath, true);
+    const installedId = typeof confirmed?.packId === 'string' ? confirmed.packId : previewPackId;
+    setPackMessage(confirmed?.ok ? `已安装 ${installedId}（需重启后台引擎生效）` : String(confirmed?.error || '安装失败'));
+    refreshPacks();
+  };
+
+  const bindDatasetSlot = async (packId: string, requirementId: string) => {
+    const res = await bridge.domainPacks?.bindDataset?.(packId, requirementId, undefined);
+    if (!res || res.canceled) return;
+    if (res.ok) {
+      setPackMessage(`已绑定数据槽位 ${requirementId}（需重启后台引擎生效）`);
+    } else {
+      setPackMessage(`数据槽位 ${requirementId} 绑定失败：${String(res.error || '目录校验未通过')}`);
+    }
+    refreshPacks();
+  };
+
+  const unbindDatasetSlot = async (packId: string, requirementId: string) => {
+    const res = await bridge.domainPacks?.bindDataset?.(packId, requirementId, null);
+    if (!res) return;
+    if (res.ok) {
+      setPackMessage(`已解绑数据槽位 ${requirementId}（需重启后台引擎生效）`);
+    } else {
+      setPackMessage(`数据槽位 ${requirementId} 解绑失败：${String(res.error || '操作失败')}`);
+    }
+    refreshPacks();
   };
 
   return (
@@ -205,22 +270,89 @@ function DesktopPacksAndReleaseCard() {
               重启后台引擎
             </button>
           </div>
+          {banners.length > 0 ? (
+            <div className="wb-index-warning" role="status" data-desktop-pack-banners="">
+              {banners.map((banner, idx) => (
+                <div key={`${banner.packId}-${banner.code}-${banner.requirementId ?? idx}`} data-desktop-pack-banner={banner.code}>
+                  {banner.message}
+                </div>
+              ))}
+            </div>
+          ) : null}
           {packs.length === 0 ? (
             <div className="wb-index-state">当前未安装领域包</div>
           ) : (
             <ul className="wb-runs-root-list" data-desktop-packs-list="">
-              {packs.map((pack) => (
-                <li key={pack.packId}>
-                  <strong>{pack.name || pack.packId}</strong>
-                  <span>v{pack.activeVersion || '—'} · {pack.status || 'unknown'}{pack.pendingRestart ? '（待重启）' : ''}</span>
-                  <button type="button" className="wb-link-btn" onClick={() => { void bridge.domainPacks?.setEnabled?.(pack.packId, pack.enabled === false); }}>
-                    {pack.enabled === false ? '启用' : '禁用'}
-                  </button>
-                </li>
-              ))}
+              {packs.map((pack) => {
+                const reqs = Array.isArray(pack.dataRequirements) ? pack.dataRequirements : [];
+                const mismatchByReq = new Map(
+                  (pack.optionalDataMismatches ?? []).map((item) => [item.requirementId, item]),
+                );
+                return (
+                  <li key={pack.packId} data-desktop-pack-item={pack.packId}>
+                    <strong>{pack.name || pack.packId}</strong>
+                    <span>
+                      v{pack.activeVersion || '—'} · {pack.status || 'unknown'}
+                      {pack.sidecarStatus ? ` · sidecar:${pack.sidecarStatus}` : ''}
+                      {pack.pendingRestart ? '（待重启）' : ''}
+                    </span>
+                    <button
+                      type="button"
+                      className="wb-link-btn"
+                      onClick={() => {
+                        void bridge.domainPacks?.setEnabled?.(pack.packId, pack.enabled === false).then(() => {
+                          refreshPacks();
+                        });
+                      }}
+                    >
+                      {pack.enabled === false ? '启用' : '禁用'}
+                    </button>
+                    {reqs.length > 0 ? (
+                      <ul className="wb-runs-root-list" data-desktop-pack-datasets={pack.packId}>
+                        {reqs.map((req) => {
+                          const boundPath = pack.bindings?.[req.id]?.directoryPath;
+                          const mismatch = mismatchByReq.get(req.id);
+                          return (
+                            <li key={req.id} data-desktop-pack-dataset-slot={`${pack.packId}:${req.id}`}>
+                              <span>
+                                <strong>{req.id}</strong>
+                                {req.required === false ? '（可选）' : '（必需）'}
+                                {boundPath ? ` · ${boundPath}` : ' · 未绑定'}
+                              </span>
+                              <button
+                                type="button"
+                                className="wb-link-btn"
+                                data-desktop-pack-bind={`${pack.packId}:${req.id}`}
+                                onClick={() => { void bindDatasetSlot(pack.packId, req.id); }}
+                              >
+                                {boundPath ? '重新绑定' : '绑定目录'}
+                              </button>
+                              {boundPath ? (
+                                <button
+                                  type="button"
+                                  className="wb-link-btn"
+                                  data-desktop-pack-unbind={`${pack.packId}:${req.id}`}
+                                  onClick={() => { void unbindDatasetSlot(pack.packId, req.id); }}
+                                >
+                                  解绑
+                                </button>
+                              ) : null}
+                              {mismatch ? (
+                                <span className="wb-index-warning" role="status" data-desktop-pack-optional-mismatch={req.id}>
+                                  可选槽位校验降级：{mismatch.reason}
+                                </span>
+                              ) : null}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    ) : null}
+                  </li>
+                );
+              })}
             </ul>
           )}
-          {packMessage ? <div className="wb-index-note">{packMessage}</div> : null}
+          {packMessage ? <div className="wb-index-note" data-desktop-pack-message="">{packMessage}</div> : null}
         </section>
       ) : null}
       {bridge.releaseInfo ? (

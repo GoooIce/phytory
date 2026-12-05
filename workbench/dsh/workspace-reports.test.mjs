@@ -568,6 +568,130 @@ test('workspace local query rejects symlink targets escaping workspace', async (
   assert.equal(res.status, 403)
 })
 
+test('domain reportPresets honor 5-state sidecar statuses, workspaceSignals filtering, and datasetRequirements guidance state (ADR-0017)', async (t) => {
+  const plainWs = await mkdtemp(join(tmpdir(), 'phytory-reports-plain-'))
+  const gitWs = await mkdtemp(join(tmpdir(), 'phytory-reports-git-'))
+  t.after(() => rm(plainWs, { recursive: true, force: true }))
+  t.after(() => rm(gitWs, { recursive: true, force: true }))
+  await mkdir(join(gitWs, '.git'), { recursive: true })
+
+  const domainExtensions = [
+    {
+      id: 'gated-pack',
+      name: 'Gated Pack',
+      reportPresets: [
+        {
+          id: 'git-only-report',
+          title: 'Git 信号限定报表',
+          mode: 'isolated-panel',
+          isolatedPanelUrl: '/domain-packs/gated-pack/git.html',
+          workspaceSignals: ['git'],
+        },
+        {
+          id: 'dataset-gated-report',
+          title: '需绑定数据集的报表',
+          mode: 'sidecar',
+          endpoint: '/reports/dataset',
+          method: 'POST',
+          datasetRequirements: ['core-index'],
+        },
+      ],
+    },
+  ]
+
+  const ctx = makeCtx({
+    workspaces: {
+      plain: { id: 'plain', path: plainWs },
+      git: { id: 'git', path: gitWs },
+    },
+  })
+
+  // 1. workspaceSignals hides git-only-report on plain workspace, shows it on git workspace
+  let fetchCalled = 0
+  const readyEndpoints = new Map([['gated-pack', { baseUrl: 'http://127.0.0.1:49200', status: 'ready' }]])
+  const unreadyHandler = createWorkspaceReportsHandler(ctx, {
+    domainExtensions,
+    sidecarEndpoints: readyEndpoints,
+    domainPackBindings: { 'gated-pack': {} },
+    fetchFn: async () => {
+      fetchCalled += 1
+      return new Response(JSON.stringify({ title: 'OK', blocks: [] }), { status: 200 })
+    },
+  })
+
+  const plainList = await callHandler(unreadyHandler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=plain'))
+  assert.equal(plainList.status, 200)
+  assert.equal(plainList.json.cards.some((c) => c.id === 'git-only-report'), false)
+
+  // datasetRequirements missing -> card stays visible in unavailable guidance state with settings hint
+  const gatedCard = plainList.json.cards.find((c) => c.id === 'dataset-gated-report')
+  assert.ok(gatedCard, 'preset with missing datasetRequirements must stay visible with guidance')
+  assert.equal(gatedCard.status, 'unavailable')
+  assert.match(gatedCard.statusReason || '', /core-index|数据集|设置/)
+  assert.deepEqual(gatedCard.provenance?.missingDatasetRequirements, ['core-index'])
+  assert.equal(gatedCard.provenance?.guidanceRoute, 'settings')
+
+  // Querying a preset with missing datasetRequirements short-circuits before sidecar fetch
+  const gatedQuery = await callHandler(unreadyHandler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+    workspaceId: 'plain',
+    reportId: 'dataset-gated-report',
+  }))
+  assert.equal(gatedQuery.status, 200)
+  assert.equal(gatedQuery.json.ok, false)
+  assert.equal(gatedQuery.json.status, 'unavailable')
+  assert.equal(fetchCalled, 0)
+
+  // On git workspace with validated dataset binding, git-only-report is visible and dataset-gated-report is ready
+  const readyHandler = createWorkspaceReportsHandler(ctx, {
+    domainExtensions,
+    sidecarEndpoints: readyEndpoints,
+    domainPackBindings: {
+      'gated-pack': {
+        'core-index': { path: '/data/core', schemaVersion: '1.0', required: true },
+      },
+    },
+    fetchFn: async () => {
+      fetchCalled += 1
+      return new Response(JSON.stringify({
+        title: '数据集已就绪报表',
+        blocks: [{ id: 'b1', kind: 'summary', markdown: '就绪。' }],
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    },
+  })
+  const gitList = await callHandler(readyHandler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=git'))
+  assert.equal(gitList.json.cards.some((c) => c.id === 'git-only-report'), true)
+  assert.equal(gitList.json.cards.find((c) => c.id === 'dataset-gated-report')?.status, 'ready')
+
+  const okQuery = await callHandler(readyHandler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+    workspaceId: 'git',
+    reportId: 'dataset-gated-report',
+  }))
+  assert.equal(okQuery.json.ok, true)
+  assert.equal(fetchCalled, 1)
+
+  // 2. 5-state sidecar statuses align cleanly: starting / restarting / degraded / stopped
+  for (const [epStatus, expectedCardStatus, expectedPattern] of [
+    ['starting', 'unavailable', /启动/],
+    ['restarting', 'degraded', /重启/],
+    ['degraded', 'degraded', /降级|熔断/],
+    ['stopped', 'unavailable', /停止|未启动/],
+  ]) {
+    const stateHandler = createWorkspaceReportsHandler(ctx, {
+      domainExtensions,
+      sidecarEndpoints: new Map([['gated-pack', { baseUrl: null, status: epStatus }]]),
+      domainPackBindings: {
+        'gated-pack': {
+          'core-index': { path: '/data/core', schemaVersion: '1.0', required: true },
+        },
+      },
+    })
+    const stateList = await callHandler(stateHandler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=git'))
+    const card = stateList.json.cards.find((c) => c.id === 'dataset-gated-report')
+    assert.equal(card.status, expectedCardStatus, `status mismatch for sidecar state "${epStatus}"`)
+    assert.match(card.statusReason || '', expectedPattern)
+  }
+})
+
 test('registerWorkspaceReports mounts prefix route on webServer', () => {
   const routes = []
   const ctx = {

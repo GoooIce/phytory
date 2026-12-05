@@ -18,6 +18,30 @@ const DEFAULT_BASE_BACKOFF_MS = 250;
 const DEFAULT_HEALTH_POLL_INTERVAL_MS = 50;
 const DEFAULT_STARTUP_TIMEOUT_MS = 10_000;
 
+/**
+ * Under bundled CPython `-I -B`, Python strips CWD and script dir from `sys.path`
+ * while keeping external `PYTHONPATH` disabled. Inject `versionDir` explicitly so
+ * both `sidecar.entry` and `sidecar.module` behave identically in dev and packaged modes.
+ */
+const PYTHON_ENTRY_BOOTSTRAP = [
+  'import os, runpy, sys',
+  'pack_dir = sys.argv[1]',
+  'entry_path = sys.argv[2]',
+  'entry_dir = os.path.dirname(entry_path)',
+  'if entry_dir and entry_dir not in sys.path: sys.path.insert(0, entry_dir)',
+  'if pack_dir and pack_dir not in sys.path: sys.path.insert(0, pack_dir)',
+  'sys.argv = [entry_path, *sys.argv[3:]]',
+  "runpy.run_path(entry_path, run_name='__main__')",
+].join('\n');
+
+const PYTHON_MODULE_BOOTSTRAP = [
+  'import runpy, sys',
+  'pack_dir = sys.argv[1]',
+  'if pack_dir and pack_dir not in sys.path: sys.path.insert(0, pack_dir)',
+  "sys.argv = ['uvicorn', *sys.argv[2:]]",
+  "runpy.run_module('uvicorn', run_name='__main__', alter_sys=True)",
+].join('\n');
+
 function bindLoopbackPort(port = 0) {
   return new Promise((resolvePort, rejectPort) => {
     const server = createServer();
@@ -165,26 +189,52 @@ export function createSidecarSupervisor({
     const baseUrl = `http://127.0.0.1:${port}`;
     const healthPath = entry.spec.sidecar.healthPath || '/health';
     const startupTimeoutMs = entry.spec.sidecar.startupTimeoutMs || DEFAULT_STARTUP_TIMEOUT_MS;
+    const packDir = resolve(entry.spec.versionDir);
 
     const args = entry.spec.sidecar.entry
-      ? [join(entry.spec.versionDir, entry.spec.sidecar.entry), '--host', '127.0.0.1', '--port', String(port)]
-      : ['-m', 'uvicorn', entry.spec.sidecar.module, '--host', '127.0.0.1', '--port', String(port)];
+      ? [
+          '-c',
+          PYTHON_ENTRY_BOOTSTRAP,
+          packDir,
+          join(packDir, entry.spec.sidecar.entry),
+          '--host',
+          '127.0.0.1',
+          '--port',
+          String(port),
+        ]
+      : [
+          '-c',
+          PYTHON_MODULE_BOOTSTRAP,
+          packDir,
+          entry.spec.sidecar.module,
+          '--host',
+          '127.0.0.1',
+          '--port',
+          String(port),
+        ];
+
+    const bindingsPayload =
+      entry.spec.bindings && typeof entry.spec.bindings === 'object' && !Array.isArray(entry.spec.bindings)
+        ? entry.spec.bindings
+        : {};
 
     const child = spawnPythonFn({
       pythonBin: entry.pythonRuntime.executable,
       flags: entry.pythonRuntime.flags,
       args,
-      cwd: resolve(entry.spec.versionDir),
+      cwd: packDir,
       extraEnv: {
         PHYTORY_PACK_ID: entry.packId,
-        PHYTORY_PACK_DIR: entry.spec.versionDir,
+        PHYTORY_PACK_DIR: packDir,
+        PHYTORY_DATASET_BINDINGS: JSON.stringify(bindingsPayload),
+        PHYTORY_DATASET_READONLY: '1',
       },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 
     entry.child = child;
     entry.port = port;
-    entry.baseUrl = baseUrl;
+    entry.baseUrl = null;
     entry.pid = child.pid ?? null;
 
     child.stderr?.on('data', (chunk) => {
@@ -201,6 +251,7 @@ export function createSidecarSupervisor({
       unexpectedHandled = true;
       entry.child = null;
       entry.pid = null;
+      entry.baseUrl = null;
       void scheduleRestartOrTripCircuit(entry);
     };
 
@@ -225,6 +276,7 @@ export function createSidecarSupervisor({
     }
 
     entry.status = 'ready';
+    entry.baseUrl = baseUrl;
     entry.lastError = null;
     child.once('exit', handleUnexpectedExit);
     await notifyHost(entry.hostSupervisor, {
@@ -242,7 +294,7 @@ export function createSidecarSupervisor({
     entry.restartTimestamps = entry.restartTimestamps.filter((ts) => now - ts < windowMs);
 
     if (entry.restartTimestamps.length >= maxRestarts) {
-      entry.status = 'circuit_open';
+      entry.status = 'degraded';
       entry.baseUrl = null;
       await notifyHost(entry.hostSupervisor, {
         packId: entry.packId,
@@ -250,7 +302,7 @@ export function createSidecarSupervisor({
         status: 'degraded',
       });
       emitter.emit('circuit-open', { packId: entry.packId, restartsInWindow: entry.restartTimestamps.length });
-      emitter.emit('status-changed', { packId: entry.packId, status: 'circuit_open', baseUrl: null });
+      emitter.emit('status-changed', { packId: entry.packId, status: 'degraded', baseUrl: null });
       return;
     }
 
@@ -258,6 +310,13 @@ export function createSidecarSupervisor({
     const attemptIdx = entry.restartTimestamps.length - 1;
     const backoffMs = baseBackoffMs * (2 ** attemptIdx);
     entry.status = 'restarting';
+    entry.baseUrl = null;
+    await notifyHost(entry.hostSupervisor, {
+      packId: entry.packId,
+      baseUrl: null,
+      status: 'restarting',
+    });
+    emitter.emit('status-changed', { packId: entry.packId, status: 'restarting', baseUrl: null });
 
     await new Promise((resolveWait) => {
       entry.restartCancel = resolveWait;
@@ -291,12 +350,20 @@ export function createSidecarSupervisor({
         baseUrl: null,
         status: 'starting',
         stopping: false,
+        notifiedHost: false,
         restartTimestamps: [],
         restartTimer: null,
         lastError: null,
         stderrTail: '',
       };
       entries.set(spec.packId, entry);
+      entry.notifiedHost = true;
+      await notifyHost(entry.hostSupervisor, {
+        packId: entry.packId,
+        baseUrl: null,
+        status: 'starting',
+      });
+      emitter.emit('status-changed', { packId: entry.packId, status: 'starting', baseUrl: null });
       try {
         const ok = await launchAttempt(entry);
         if (ok) started.push(spec.packId);
@@ -326,16 +393,17 @@ export function createSidecarSupervisor({
         if (child) {
           await killChildGracefully(child);
         }
-        const wasPublished = Boolean(entry.baseUrl);
+        const shouldNotify = Boolean(entry.notifiedHost || entry.baseUrl);
         entry.status = 'stopped';
         entry.baseUrl = null;
         entry.pid = null;
-        if (wasPublished) {
+        if (shouldNotify) {
           await notifyHost(entry.hostSupervisor, {
             packId: entry.packId,
             baseUrl: null,
             status: 'stopped',
           });
+          emitter.emit('status-changed', { packId: entry.packId, status: 'stopped', baseUrl: null });
         }
       }),
     );

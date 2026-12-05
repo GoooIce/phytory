@@ -3,6 +3,7 @@
  * isolated panel asset serving, local archive import and dataset binding,
  * and sidecar supervision orchestration.
  */
+import { EventEmitter } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -77,16 +78,29 @@ function buildOverlayExtensionEntry(packId, manifest, versionDir) {
     }
   }
 
-  const presetDescriptors = Array.isArray(ext.presets)
-    ? ext.presets
-        .map((p) =>
-          typeof p === 'string'
-            ? { id: p, name: p }
-            : p && typeof p === 'object' && typeof p.id === 'string'
-              ? { id: p.id, name: p.name || p.id, scientific: Boolean(p.scientific) }
-              : null,
-        )
-        .filter(Boolean)
+  const domainMode = manifest.domainMode && typeof manifest.domainMode === 'object'
+    ? {
+        presetId: manifest.domainMode.presetId.trim(),
+        name: manifest.domainMode.name.trim(),
+        description: manifest.domainMode.description.trim(),
+        ...(typeof manifest.domainMode.order === 'number' ? { order: manifest.domainMode.order } : {}),
+        basePreset: manifest.domainMode.basePreset || 'standard',
+        skillMounting: manifest.domainMode.skillMounting || 'dynamic',
+        ...(typeof manifest.domainMode.environmentNote === 'string' && manifest.domainMode.environmentNote.trim()
+          ? { environmentNote: manifest.domainMode.environmentNote }
+          : {}),
+      }
+    : null;
+  const presetDescriptors = domainMode
+    ? [
+        {
+          id: domainMode.presetId,
+          name: domainMode.name,
+          description: domainMode.description,
+          basePreset: domainMode.basePreset,
+          skillMounting: domainMode.skillMounting,
+        },
+      ]
     : [];
   const presets = presetDescriptors.map((p) => p.id);
 
@@ -136,6 +150,7 @@ function buildOverlayExtensionEntry(packId, manifest, versionDir) {
       : {}),
     ledgerRoutes,
     presets,
+    ...(domainMode ? { domainMode } : {}),
     ...(reportPresets.length > 0 ? { reportPresets } : {}),
     ...(stageActions.length > 0 ? { stageActions } : {}),
     ...(workflowHooks ? { workflowHooks } : {}),
@@ -147,6 +162,7 @@ function buildOverlayExtensionEntry(packId, manifest, versionDir) {
       name: manifest.name || packId,
       ledgerRoutes: ledgerRoutes.filter((r) => typeof r === 'object'),
       presets: presetDescriptors,
+      ...(domainMode ? { domainMode } : {}),
       slashSkills,
       ...(reportPresets.length > 0 ? { reportPresets } : {}),
       ...(stageActions.length > 0 ? { stageActions } : {}),
@@ -166,7 +182,45 @@ export function createDomainPackController({
   let safeModeActive = false;
   let runtimePacks = new Map();
   let bootBanners = [];
-  let overlayContribution = { domainExtensions: [], extraPatches: [] };
+  let overlayContribution = { domainExtensions: [], extraPatches: [], domainPackBindings: {} };
+  const statusEmitter = new EventEmitter();
+
+  if (sidecarSupervisor && typeof sidecarSupervisor.on === 'function') {
+    sidecarSupervisor.on('status-changed', (ev) => {
+      statusEmitter.emit('status-changed', { source: 'sidecar', ...ev });
+    });
+  }
+
+  function emitStatusChanged(payload = {}) {
+    statusEmitter.emit('status-changed', payload);
+  }
+
+  function summarizeDataRequirements(rawReqs) {
+    if (!Array.isArray(rawReqs)) return [];
+    return rawReqs
+      .filter((r) => r && typeof r === 'object' && typeof r.id === 'string' && r.id.trim())
+      .map((r) => ({
+        id: r.id.trim(),
+        required: r.required !== false,
+        ...(typeof r.description === 'string' && r.description.trim() ? { description: r.description.trim() } : {}),
+        ...(typeof r.versionFile === 'string' && r.versionFile.trim() ? { versionFile: r.versionFile.trim() } : {}),
+        ...(r.expectedSchemaVersion !== undefined && r.expectedSchemaVersion !== null
+          ? { expectedSchemaVersion: String(r.expectedSchemaVersion) }
+          : {}),
+      }));
+  }
+
+  function summarizeDomainMode(rawDm) {
+    if (!rawDm || typeof rawDm !== 'object' || typeof rawDm.presetId !== 'string') return null;
+    return {
+      presetId: rawDm.presetId,
+      name: rawDm.name || rawDm.presetId,
+      description: rawDm.description || '',
+      ...(typeof rawDm.order === 'number' ? { order: rawDm.order } : {}),
+      basePreset: rawDm.basePreset || 'standard',
+      skillMounting: rawDm.skillMounting || 'dynamic',
+    };
+  }
 
   function requireDirs() {
     if (!activeDirs?.packagesDir) {
@@ -189,6 +243,12 @@ export function createDomainPackController({
     for (const [packId, record] of Object.entries(state.packs || {})) {
       const runtime = runtimePacks.get(packId);
       const packBindings = bindingsState.bindings?.[packId] || {};
+      const dataRequirements = runtime?.manifest?.dataRequirements
+        ? summarizeDataRequirements(runtime.manifest.dataRequirements)
+        : summarizeDataRequirements(record.dataRequirements);
+      const domainMode = runtime?.manifest?.domainMode
+        ? summarizeDomainMode(runtime.manifest.domainMode)
+        : summarizeDomainMode(record.domainMode);
       list.push({
         packId,
         name: runtime?.manifest?.name || record.name || packId,
@@ -198,6 +258,10 @@ export function createDomainPackController({
         status: runtime?.status || (record.enabled === false ? 'disabled' : 'pending_restart'),
         statusReason: runtime?.reason || null,
         bindings: packBindings,
+        validatedBindings: runtime?.validatedBindings ? { ...runtime.validatedBindings } : {},
+        dataRequirements,
+        domainMode,
+        optionalDataMismatches: runtime?.optionalMismatches ? [...runtime.optionalMismatches] : [],
         sidecarStatus: sidecarSupervisor?.getStatus?.(packId) || null,
       });
     }
@@ -225,7 +289,7 @@ export function createDomainPackController({
     safeModeActive = Boolean(safeMode);
     runtimePacks = new Map();
     bootBanners = [];
-    overlayContribution = { domainExtensions: [], extraPatches: [] };
+    overlayContribution = { domainExtensions: [], extraPatches: [], domainPackBindings: {} };
 
     const [state, bindingsState] = await Promise.all([
       loadPacksState(currentDirs.packagesDir),
@@ -273,6 +337,7 @@ export function createDomainPackController({
     const admittedManifests = [];
     const domainExtensions = [];
     const extraPatches = [];
+    const domainPackBindings = {};
 
     for (const [packId, record] of Object.entries(state.packs)) {
       if (record.enabled === false) {
@@ -370,18 +435,48 @@ export function createDomainPackController({
 
       admittedManifests.push(manifest);
 
-      // Validate dataset requirements (missing/mismatch skips sidecar without blocking canvas)
+      // Validate dataset requirements:
+      // - required slots missing/mismatch skip sidecar without blocking canvas
+      // - bound optional slots are validated; failures do not block sidecar, are excluded from active bindings,
+      //   and emit an `optional_data_mismatch` warning banner (ADR-0017)
       const packBindings = bindingsState.bindings?.[packId] || {};
+      const validatedBindings = {};
+      const optionalMismatches = [];
       let dataStatus = 'ready';
       let dataReason = null;
       if (Array.isArray(manifest.dataRequirements)) {
         for (const req of manifest.dataRequirements) {
-          if (req.required === false) continue;
-          const validation = await validateDatasetRequirement(req, packBindings[req.id]);
-          if (!validation.ok) {
-            dataStatus = validation.status;
-            dataReason = validation.reason;
-            if (validation.status === 'data_mismatch') break;
+          const isRequired = req.required !== false;
+          const rawBinding = packBindings[req.id];
+          if (isRequired) {
+            const validation = await validateDatasetRequirement(req, rawBinding);
+            if (validation.ok) {
+              validatedBindings[req.id] = {
+                path: validation.resolvedPath,
+                schemaVersion: validation.schemaVersion ?? null,
+                required: true,
+              };
+            } else {
+              if (dataStatus === 'ready' || validation.status === 'data_mismatch') {
+                dataStatus = validation.status;
+                dataReason = validation.reason;
+              }
+            }
+          } else if (rawBinding && typeof rawBinding.directoryPath === 'string' && rawBinding.directoryPath.trim()) {
+            const validation = await validateDatasetRequirement(req, rawBinding);
+            if (validation.ok) {
+              validatedBindings[req.id] = {
+                path: validation.resolvedPath,
+                schemaVersion: validation.schemaVersion ?? null,
+                required: false,
+              };
+            } else {
+              optionalMismatches.push({
+                requirementId: req.id,
+                status: validation.status,
+                reason: validation.reason,
+              });
+            }
           }
         }
       }
@@ -395,6 +490,17 @@ export function createDomainPackController({
           message: `Domain pack "${manifest.name || packId}" data check (${dataStatus}): ${dataReason}`,
         });
       }
+      for (const mismatch of optionalMismatches) {
+        bootBanners.push({
+          packId,
+          level: 'warning',
+          code: 'optional_data_mismatch',
+          requirementId: mismatch.requirementId,
+          message: `Domain pack "${manifest.name || packId}" optional dataset "${mismatch.requirementId}" failed validation and was excluded: ${mismatch.reason}`,
+        });
+      }
+
+      domainPackBindings[packId] = validatedBindings;
 
       runtimePacks.set(packId, {
         packId,
@@ -403,10 +509,13 @@ export function createDomainPackController({
         manifest,
         versionDir,
         bindings: packBindings,
+        validatedBindings,
+        optionalMismatches,
         skipSidecar,
       });
 
       if (
+        manifest.domainMode ||
         manifest.workbenchExtensions ||
         manifest.isolatedPanels ||
         manifest.skills ||
@@ -427,7 +536,7 @@ export function createDomainPackController({
                 ...(manifest.dshPlugin.config || {}),
                 packId,
                 packDir: versionDir,
-                bindings: packBindings,
+                bindings: validatedBindings,
                 dataReady: dataStatus === 'ready',
                 examples: manifest.examples || [],
                 skills: manifest.skills || [],
@@ -439,7 +548,8 @@ export function createDomainPackController({
       }
     }
 
-    overlayContribution = { domainExtensions, extraPatches };
+    overlayContribution = { domainExtensions, extraPatches, domainPackBindings };
+    emitStatusChanged({ source: 'boot' });
     return {
       safeMode: false,
       packs: buildSummariesFromState(state, bindingsState),
@@ -448,9 +558,16 @@ export function createDomainPackController({
   }
 
   function getOverlayContribution() {
+    const clonedBindings = {};
+    for (const [packId, slots] of Object.entries(overlayContribution.domainPackBindings || {})) {
+      clonedBindings[packId] = Object.fromEntries(
+        Object.entries(slots || {}).map(([slotId, slot]) => [slotId, { ...slot }]),
+      );
+    }
     return {
       domainExtensions: [...overlayContribution.domainExtensions],
       extraPatches: [...overlayContribution.extraPatches],
+      domainPackBindings: clonedBindings,
     };
   }
 
@@ -486,7 +603,7 @@ export function createDomainPackController({
     };
   }
 
-  async function installValidatedArchiveBuffer(archiveBytes, { confirmed = false } = {}) {
+  async function installValidatedArchiveBuffer(archiveBytes, { confirmed = false, archivePath = null } = {}) {
     const archiveSha256 = sha256Hex(archiveBytes);
     const entries = parseZipArchive(archiveBytes);
     const validated = validateAndVerifyPackEntries(entries);
@@ -506,10 +623,22 @@ export function createDomainPackController({
       return {
         ok: true,
         confirmed: false,
+        packId: manifest.packId,
+        ...(archivePath ? { archivePath } : {}),
         archiveSha256,
         summary,
         compatibility: compat,
         collisions: collisionRes.collisions,
+      };
+    }
+
+    if (!compat.compatible) {
+      return {
+        ok: false,
+        code: 'ERR_INCOMPATIBLE_PACK',
+        error: compat.reasons.join('; ') || `Pack "${manifest.packId}" is incompatible with host contract ${hostContractVersion}`,
+        packId: manifest.packId,
+        compatibility: compat,
       };
     }
 
@@ -545,13 +674,17 @@ export function createDomainPackController({
       previousVersion: nextPrevious,
       pendingRestart: true,
       installedAt: new Date().toISOString(),
+      dataRequirements: summarizeDataRequirements(manifest.dataRequirements),
+      domainMode: summarizeDomainMode(manifest.domainMode),
     };
     await savePacksState(dirs.packagesDir, state);
+    emitStatusChanged({ source: 'import', packId: manifest.packId });
 
     return {
       ok: true,
       confirmed: true,
       packId: manifest.packId,
+      ...(archivePath ? { archivePath } : {}),
       activeVersion: manifest.version,
       pendingRestart: true,
       archiveSha256,
@@ -565,8 +698,9 @@ export function createDomainPackController({
       if (typeof archivePath !== 'string' || !archivePath.trim()) {
         return { ok: false, code: 'ERR_ARCHIVE_PATH_INVALID', error: 'archivePath is required' };
       }
-      const bytes = await readFile(resolve(archivePath.trim()));
-      return await installValidatedArchiveBuffer(bytes, { confirmed });
+      const resolvedPath = resolve(archivePath.trim());
+      const bytes = await readFile(resolvedPath);
+      return await installValidatedArchiveBuffer(bytes, { confirmed, archivePath: resolvedPath });
     } catch (err) {
       return normalizeErrorResponse(err, 'ERR_IMPORT_FAILED');
     }
@@ -600,6 +734,7 @@ export function createDomainPackController({
       record.enabled = nextEnabled;
       record.pendingRestart = true;
       await savePacksState(dirs.packagesDir, state);
+      emitStatusChanged({ source: 'set-enabled', packId, enabled: nextEnabled });
       return { ok: true, packId, enabled: nextEnabled, pendingRestart: true };
     } catch (err) {
       return normalizeErrorResponse(err, 'ERR_SET_ENABLED_FAILED');
@@ -616,19 +751,55 @@ export function createDomainPackController({
       if (typeof requirementId !== 'string' || !requirementId.trim()) {
         return { ok: false, code: 'ERR_DATASET_REQUIREMENT_INVALID', error: 'requirementId is required' };
       }
-      const safeDir = await assertSafeDatasetDirectory(directoryPath);
       const manifest = await readInstalledManifest(dirs.packagesDir, packId, record.activeVersion);
       const req = Array.isArray(manifest.dataRequirements)
         ? manifest.dataRequirements.find((r) => r.id === requirementId)
         : null;
+      if (!req) {
+        return {
+          ok: false,
+          code: 'ERR_DATASET_REQUIREMENT_UNDECLARED',
+          error: `Dataset requirement "${requirementId}" is not declared by pack "${packId}"`,
+        };
+      }
 
+      if (directoryPath === null) {
+        if (bindingsState.bindings[packId]) {
+          delete bindingsState.bindings[packId][requirementId];
+          if (Object.keys(bindingsState.bindings[packId]).length === 0) {
+            delete bindingsState.bindings[packId];
+          }
+        }
+        await savePackBindings(dirs.packagesDir, bindingsState);
+        record.pendingRestart = true;
+        await savePacksState(dirs.packagesDir, state);
+        emitStatusChanged({ source: 'bind-dataset', packId, requirementId, unbound: true });
+        return {
+          ok: true,
+          packId,
+          requirementId,
+          unbound: true,
+          binding: null,
+          pendingRestart: true,
+        };
+      }
+
+      const safeDir = await assertSafeDatasetDirectory(directoryPath);
       const nextBinding = {
         directoryPath: safeDir,
         boundAt: new Date().toISOString(),
       };
-      const validation = req
-        ? await validateDatasetRequirement(req, nextBinding)
-        : { ok: true, status: 'ok' };
+      const validation = await validateDatasetRequirement(req, nextBinding);
+      if (!validation.ok) {
+        return {
+          ok: false,
+          code: validation.status === 'data_mismatch' ? 'ERR_DATASET_MISMATCH' : 'ERR_DATASET_MISSING',
+          error: validation.reason,
+          packId,
+          requirementId,
+          validation,
+        };
+      }
 
       if (!bindingsState.bindings[packId]) {
         bindingsState.bindings[packId] = {};
@@ -638,6 +809,7 @@ export function createDomainPackController({
 
       record.pendingRestart = true;
       await savePacksState(dirs.packagesDir, state);
+      emitStatusChanged({ source: 'bind-dataset', packId, requirementId });
 
       return {
         ok: true,
@@ -667,7 +839,7 @@ export function createDomainPackController({
         packId,
         versionDir: runtime.versionDir,
         sidecar: runtime.manifest.sidecar,
-        bindings: runtime.bindings || {},
+        bindings: runtime.validatedBindings || {},
       });
     }
     if (specs.length === 0) {
@@ -686,6 +858,14 @@ export function createDomainPackController({
     return [];
   }
 
+  function onStatusChanged(listener) {
+    if (typeof listener !== 'function') return () => {};
+    statusEmitter.on('status-changed', listener);
+    return () => {
+      statusEmitter.off('status-changed', listener);
+    };
+  }
+
   return {
     prepareForBoot,
     getOverlayContribution,
@@ -697,5 +877,6 @@ export function createDomainPackController({
     importArchive,
     setEnabled,
     bindDataset,
+    onStatusChanged,
   };
 }

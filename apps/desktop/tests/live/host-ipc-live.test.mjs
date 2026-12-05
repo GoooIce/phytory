@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { CredentialVault } from '../../src/credential-vault.mjs';
 import { DesktopHostSupervisor, locateDshNodeModules } from '../../src/host-supervisor.mjs';
@@ -53,11 +53,28 @@ test(
       });
       await vault.set('DEEPSEEK_API_KEY', 'sk-live-ipc-verified');
 
+      const smokePluginPath = join(REPO_ROOT, 'fixtures', 'smoke-fixture-pack', 'dsh', 'plugin.mjs');
       const { profileDir, overlayFile } = await generateDesktopRuntimeConfig({
         dshHomeDir,
         repoRoot: REPO_ROOT,
         dshNodeModulesDir,
         dataDir,
+        domainPackBindings: {
+          'smoke-fixture-pack': {
+            'smoke-knowledge': { path: tempRoot, schemaVersion: '1.0', required: false },
+          },
+        },
+        extraPatches: [
+          {
+            insert: [
+              {
+                id: 'domain-pack-smoke-fixture-pack',
+                name: pathToFileURL(smokePluginPath).href,
+                config: { packId: 'smoke-fixture-pack' },
+              },
+            ],
+          },
+        ],
       });
 
       supervisor = new DesktopHostSupervisor({
@@ -88,16 +105,24 @@ test(
       const wbRes = await fetch(`${ready.baseUrl}/thoughtdag/workbench.mjs`, { headers });
       assert.equal(wbRes.status, 200);
 
-      // Verify frozen control IPC round-trips
+      // Verify frozen control IPC round-trips across all 5 sidecar states
       const quitRes = await supervisor.quitInspection();
       assert.equal(quitRes.activeTasks, false);
-      const sidecarAck = await supervisor.updateSidecarEndpoint({
-        packId: 'smoke-fixture-pack',
-        baseUrl: 'http://127.0.0.1:49999',
-        status: 'ready',
-      });
-      assert.equal(sidecarAck.ok, true);
-      assert.equal(sidecarAck.baseUrl, 'http://127.0.0.1:49999');
+      for (const [status, baseUrl] of [
+        ['starting', null],
+        ['ready', 'http://127.0.0.1:49999'],
+        ['restarting', null],
+        ['degraded', null],
+        ['stopped', null],
+      ]) {
+        const sidecarAck = await supervisor.updateSidecarEndpoint({
+          packId: 'smoke-fixture-pack',
+          baseUrl,
+          status,
+        });
+        assert.equal(sidecarAck.ok, true);
+        assert.equal(sidecarAck.baseUrl, baseUrl);
+      }
 
       await supervisor.stop();
       supervisor = null;

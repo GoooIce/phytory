@@ -187,6 +187,20 @@ export function startDesktopApp({
   let recoveryContext = null;
 
   domainPackController ??= createDomainPackController({ dirs });
+
+  function pushDomainPacksStatusChanged(payload = {}) {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    try {
+      mainWindow.webContents.send(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_STATUS_CHANGED, payload);
+    } catch {
+      /* ignore destroyed webContents */
+    }
+  }
+
+  domainPackController.onStatusChanged?.((payload) => {
+    pushDomainPacksStatusChanged(payload);
+  });
+
   app.on('second-instance', () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (!mainWindow.isVisible()) mainWindow.show();
@@ -233,7 +247,11 @@ export function startDesktopApp({
       throw new Error('Could not locate bundled or cached @deepseek-ai/dsh runtime');
     }
 
-    const packContribution = domainPackController.getOverlayContribution?.() ?? { domainExtensions: [], extraPatches: [] };
+    const packContribution = domainPackController.getOverlayContribution?.() ?? {
+      domainExtensions: [],
+      extraPatches: [],
+      domainPackBindings: {},
+    };
     const stagedPluginPath = join(REPO_ROOT, 'workbench', 'dsh', 'index.mjs');
     const useRepoRoot = !packaged || existsSync(stagedPluginPath);
     const effectiveRepoRoot = useRepoRoot ? REPO_ROOT : resourcesPath;
@@ -250,6 +268,7 @@ export function startDesktopApp({
       safeMode,
       devHmr: devHmrEnabled,
       domainExtensions: packContribution.domainExtensions,
+      domainPackBindings: packContribution.domainPackBindings ?? {},
       extraPatches: packContribution.extraPatches,
     });
 
@@ -465,7 +484,11 @@ export function startDesktopApp({
       const ctrl = domainPackController;
       if (!ctrl) return { ok: false, error: 'Domain pack controller not attached' };
       let directoryPath = arg?.directoryPath;
-      if (!directoryPath) {
+      // Explicit `null` unbinds without opening a directory picker (ADR-0017)
+      if (directoryPath === null) {
+        return ctrl.bindDataset({ ...arg, directoryPath: null });
+      }
+      if (directoryPath === undefined || directoryPath === '') {
         const picked = await dialog.showOpenDialog(mainWindow ?? undefined, {
           title: '选择只读科研数据集目录',
           properties: ['openDirectory'],

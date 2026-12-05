@@ -6,9 +6,11 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createDomainPackController } from '../src/domain-packs/controller.mjs';
 import {
+  BASE_RESERVED_SYMBOLS,
   detectSymbolCollisions,
   summarizePackCapabilities,
   validateAndVerifyPackEntries,
+  validateManifestObject,
 } from '../src/domain-packs/manifest-validator.mjs';
 import {
   buildDomainPackArchive,
@@ -32,14 +34,20 @@ const VALID_MANIFEST = {
   packId: 'smoke-fixture-pack',
   name: 'Smoke Fixture Pack',
   version: '1.0.0',
-  compatibleHostContract: '^1.0.0',
+  compatibleHostContract: '^2.0.0',
   pythonMinor: '3.13',
+  domainMode: {
+    presetId: 'smoke-neutral',
+    name: 'Smoke Neutral',
+    description: 'Neutral smoke verification mode',
+    basePreset: 'standard',
+    skillMounting: 'dynamic',
+  },
   dshPlugin: {
     entry: 'dsh/plugin.mjs',
     tools: ['smoke_echo'],
   },
   workbenchExtensions: {
-    presets: [{ id: 'smoke-neutral', name: 'Smoke Neutral', scientific: false }],
     protocolPresets: { 'smoke.v1': 'smoke-neutral' },
     slashSkills: [{ name: 'smoke-check' }],
     ledgerRoutes: [{ id: 'smoke-panel', labelZh: '冒烟面板', labelEn: 'Smoke Panel', isolatedPanelUrl: '/domain-packs/smoke-fixture-pack/index.html' }],
@@ -134,20 +142,46 @@ test('detectSymbolCollisions rejects dsh tool, preset, slash command, and nav sl
   assert.equal(toolClash.collisions[0].kind, 'dsh_tool');
   assert.equal(toolClash.collisions[0].symbol, 'smoke_echo');
 
-  // Colliding preset with base
-  const basePresetClash = detectSymbolCollisions({
+  // Colliding preset with base (all 4 reserved presets: standard, ptc, minimal, cordis)
+  assert.deepEqual(BASE_RESERVED_SYMBOLS.presets, ['standard', 'ptc', 'minimal', 'cordis']);
+  for (const reservedPreset of ['standard', 'ptc', 'minimal', 'cordis']) {
+    const basePresetClash = detectSymbolCollisions({
+      candidateManifest: {
+        packId: 'other-pack',
+        name: 'Other',
+        version: '1.0.0',
+        compatibleHostContract: '^2.0.0',
+        domainMode: {
+          presetId: reservedPreset,
+          name: 'Other',
+          description: 'Collision check',
+        },
+      },
+      enabledManifests: [],
+    });
+    assert.equal(basePresetClash.ok, false, `expected reserved preset "${reservedPreset}" to collide`);
+    assert.equal(basePresetClash.collisions[0].kind, 'preset');
+    assert.equal(basePresetClash.collisions[0].owner, 'base');
+  }
+
+  // Colliding domainMode presetId with another enabled pack
+  const packPresetClash = detectSymbolCollisions({
     candidateManifest: {
       packId: 'other-pack',
       name: 'Other',
       version: '1.0.0',
-      compatibleHostContract: '^1.0.0',
-      pythonMinor: '3.13',
-      workbenchExtensions: { presets: ['standard'] },
+      compatibleHostContract: '^2.0.0',
+      domainMode: {
+        presetId: 'smoke-neutral',
+        name: 'Dup',
+        description: 'Duplicate mode',
+      },
     },
-    enabledManifests: [],
+    enabledManifests: [existingPack],
   });
-  assert.equal(basePresetClash.ok, false);
-  assert.equal(basePresetClash.collisions[0].kind, 'preset');
+  assert.equal(packPresetClash.ok, false);
+  assert.equal(packPresetClash.collisions[0].kind, 'preset');
+  assert.equal(packPresetClash.collisions[0].owner, 'existing-pack');
 
   // Colliding slash command with base
   const baseSkillClash = detectSymbolCollisions({
@@ -155,8 +189,7 @@ test('detectSymbolCollisions rejects dsh tool, preset, slash command, and nav sl
       packId: 'other-pack',
       name: 'Other',
       version: '1.0.0',
-      compatibleHostContract: '^1.0.0',
-      pythonMinor: '3.13',
+      compatibleHostContract: '^2.0.0',
       workbenchExtensions: { slashSkills: ['paper-plot'] },
     },
     enabledManifests: [],
@@ -170,8 +203,7 @@ test('detectSymbolCollisions rejects dsh tool, preset, slash command, and nav sl
       packId: 'other-pack',
       name: 'Other',
       version: '1.0.0',
-      compatibleHostContract: '^1.0.0',
-      pythonMinor: '3.13',
+      compatibleHostContract: '^2.0.0',
       workbenchExtensions: { ledgerRoutes: [{ id: 'smoke-panel', labelZh: 'X', labelEn: 'X' }] },
     },
     enabledManifests: [existingPack],
@@ -184,8 +216,7 @@ test('detectSymbolCollisions rejects dsh tool, preset, slash command, and nav sl
       packId: 'other-pack',
       name: 'Other',
       version: '1.0.0',
-      compatibleHostContract: '^1.0.0',
-      pythonMinor: '3.13',
+      compatibleHostContract: '^2.0.0',
       workbenchExtensions: { navSlots: ['canvas'] },
     },
     enabledManifests: [],
@@ -194,12 +225,94 @@ test('detectSymbolCollisions rejects dsh tool, preset, slash command, and nav sl
   assert.equal(baseNavClash.collisions[0].kind, 'nav_slot');
 });
 
+test('validateManifestObject enforces conditional pythonMinor, top-level domainMode, and rejects deprecated workbenchExtensions.presets', () => {
+  // Pure-skill / Node-only MCP pack may omit pythonMinor
+  const purePack = validateManifestObject({
+    packId: 'pure-skills-pack',
+    name: 'Pure Skills Pack',
+    version: '1.0.0',
+    compatibleHostContract: '^2.0.0',
+    domainMode: {
+      presetId: 'pure-mode',
+      name: '纯技能模式',
+      description: '不依赖 Python 的领域模式',
+      order: 20,
+      basePreset: 'ptc',
+      skillMounting: 'static',
+      environmentNote: 'a'.repeat(2000),
+    },
+    mcpServers: [{ serverName: 'local_node', transport: 'stdio', runtime: 'node', entry: 'mcp/server.mjs' }],
+  });
+  assert.equal(purePack.packId, 'pure-skills-pack');
+
+  // Sidecar pack without pythonMinor must fail
+  assert.throws(
+    () => validateManifestObject({
+      packId: 'py-sidecar-pack',
+      name: 'Py Sidecar',
+      version: '1.0.0',
+      compatibleHostContract: '^2.0.0',
+      sidecar: { entry: 'sidecar/app.py' },
+    }),
+    (err) => err && err.code === 'ERR_MANIFEST_INVALID' && /pythonMinor/i.test(err.message),
+  );
+
+  // Python MCP pack without pythonMinor must fail
+  assert.throws(
+    () => validateManifestObject({
+      packId: 'py-mcp-pack',
+      name: 'Py MCP',
+      version: '1.0.0',
+      compatibleHostContract: '^2.0.0',
+      mcpServers: [{ serverName: 'py_srv', transport: 'stdio', runtime: 'python', entry: 'mcp/srv.py' }],
+    }),
+    (err) => err && err.code === 'ERR_MANIFEST_INVALID' && /pythonMinor/i.test(err.message),
+  );
+
+  // Deprecated workbenchExtensions.presets is rejected under 2.0.0
+  assert.throws(
+    () => validateManifestObject({
+      packId: 'legacy-presets-pack',
+      name: 'Legacy Presets',
+      version: '1.0.0',
+      compatibleHostContract: '^2.0.0',
+      workbenchExtensions: { presets: [{ id: 'old-mode', name: 'Old' }] },
+    }),
+    (err) => err && err.code === 'ERR_MANIFEST_INVALID' && /domainMode/i.test(err.message),
+  );
+
+  // domainMode validation rejects non-kebab presetId, invalid basePreset/skillMounting, array, or >2000-char environmentNote
+  for (const badDomainMode of [
+    [{ presetId: 'ok-mode', name: 'A', description: 'B' }],
+    { presetId: 'Bad_Mode', name: 'A', description: 'B' },
+    { presetId: 'bad:mode', name: 'A', description: 'B' },
+    { presetId: 'ok-mode', name: '', description: 'B' },
+    { presetId: 'ok-mode', name: 'A', description: '' },
+    { presetId: 'ok-mode', name: 'A', description: 'B', basePreset: 'minimal' },
+    { presetId: 'ok-mode', name: 'A', description: 'B', skillMounting: 'hybrid' },
+    { presetId: 'ok-mode', name: 'A', description: 'B', order: 'first' },
+    { presetId: 'ok-mode', name: 'A', description: 'B', environmentNote: 'x'.repeat(2001) },
+  ]) {
+    assert.throws(
+      () => validateManifestObject({
+        packId: 'bad-dm-pack',
+        name: 'Bad DM',
+        version: '1.0.0',
+        compatibleHostContract: '^2.0.0',
+        domainMode: badDomainMode,
+      }),
+      (err) => err && err.code === 'ERR_MANIFEST_INVALID',
+      `expected invalid domainMode to throw: ${JSON.stringify(badDomainMode).slice(0, 80)}`,
+    );
+  }
+});
+
 test('validateManifestObject and detectSymbolCollisions validate reportPresets and stageActions (ADR-0016)', () => {
   const reportPack = {
     packId: 'analytics-pack',
     name: 'Analytics Pack',
     version: '1.0.0',
-    compatibleHostContract: '^1.0.0',
+    compatibleHostContract: '^2.0.0',
     pythonMinor: '3.13',
     sidecar: {
       module: 'analytics_pack.server',
@@ -296,7 +409,7 @@ test('validateManifestObject and detectSymbolCollisions validate reportPresets a
       packId: 'rival-pack',
       name: 'Rival',
       version: '1.0.0',
-      compatibleHostContract: '^1.0.0',
+      compatibleHostContract: '^2.0.0',
       pythonMinor: '3.13',
       workbenchExtensions: {
         reportPresets: [{ id: 'analytics-overview', title: 'Clash', mode: 'isolated-panel', isolatedPanelUrl: '/domain-packs/rival-pack/a.html' }],
@@ -313,7 +426,7 @@ test('validateManifestObject and detectSymbolCollisions validate reportPresets a
       packId: 'rival-pack',
       name: 'Rival',
       version: '1.0.0',
-      compatibleHostContract: '^1.0.0',
+      compatibleHostContract: '^2.0.0',
       pythonMinor: '3.13',
       dshPlugin: { entry: 'dsh/plugin.mjs', tools: ['emit_stage_action'] },
       workbenchExtensions: {
@@ -334,7 +447,7 @@ test('DomainPackController exposes validated reportPresets and stageActions thro
       packId: 'cohort-report-pack',
       name: 'Cohort Report Pack',
       version: '1.0.0',
-      compatibleHostContract: '^1.0.0',
+      compatibleHostContract: '^2.0.0',
       pythonMinor: '3.13',
       sidecar: { module: 'cohort_pack.server', healthPath: '/health' },
       workbenchExtensions: {

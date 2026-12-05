@@ -10,10 +10,14 @@ import {
   validateDomainReportPreset,
   validateDomainStageActionDef,
 } from '../../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
-import { isValidSemverRange, parseSemver } from './semver-contract.mjs';
+import { isValidSemverRange, manifestRequiresPython, parseSemver } from './semver-contract.mjs';
 import { validateArchiveEntryPath } from './zip-archive.mjs';
 
 export const PACK_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+export const DOMAIN_MODE_PRESET_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const DOMAIN_MODE_BASE_PRESETS = new Set(['standard', 'ptc']);
+const DOMAIN_MODE_SKILL_MOUNTING = new Set(['dynamic', 'static']);
+const DOMAIN_MODE_MAX_ENVIRONMENT_NOTE_CHARS = 2000;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 
 export const BASE_RESERVED_SYMBOLS = Object.freeze({
@@ -26,7 +30,7 @@ export const BASE_RESERVED_SYMBOLS = Object.freeze({
     'emit_phytory_route',
     'emit_stage_action',
   ]),
-  presets: Object.freeze(['standard']),
+  presets: Object.freeze(['standard', 'ptc', 'minimal', 'cordis']),
   slashCommands: BASE_PHYTORY_SLASH_COMMANDS,
   navSlots: Object.freeze(['canvas', 'sessions', 'aux', 'settings']),
   reportPresets: Object.freeze([]),
@@ -146,11 +150,83 @@ export function validateManifestObject(manifest, entryMap = null) {
     );
   }
 
-  if (typeof manifest.pythonMinor !== 'string' || !/^\d+\.\d+$/.test(manifest.pythonMinor.trim())) {
+  const requiresPython = manifestRequiresPython(manifest);
+  if (manifest.pythonMinor !== undefined && manifest.pythonMinor !== null) {
+    if (typeof manifest.pythonMinor !== 'string' || !/^\d+\.\d+$/.test(manifest.pythonMinor.trim())) {
+      throw new ManifestValidationError(
+        'ERR_MANIFEST_INVALID',
+        `Invalid pythonMinor "${String(manifest.pythonMinor)}"`,
+      );
+    }
+  } else if (requiresPython) {
     throw new ManifestValidationError(
       'ERR_MANIFEST_INVALID',
-      `Invalid pythonMinor "${String(manifest.pythonMinor)}"`,
+      'pythonMinor is required when manifest declares a sidecar or a runtime="python" MCP server',
     );
+  }
+
+  if (manifest.domainMode !== undefined && manifest.domainMode !== null) {
+    if (!isPlainObject(manifest.domainMode)) {
+      throw new ManifestValidationError('ERR_MANIFEST_INVALID', 'manifest.domainMode must be a single object');
+    }
+    const dm = manifest.domainMode;
+    if (
+      typeof dm.presetId !== 'string' ||
+      dm.presetId.length > 64 ||
+      !DOMAIN_MODE_PRESET_ID_RE.test(dm.presetId)
+    ) {
+      throw new ManifestValidationError(
+        'ERR_MANIFEST_INVALID',
+        `Invalid domainMode.presetId "${String(dm.presetId)}": must be kebab-case matching ${DOMAIN_MODE_PRESET_ID_RE.source}`,
+      );
+    }
+    if (typeof dm.name !== 'string' || !dm.name.trim() || dm.name.trim().length > 120) {
+      throw new ManifestValidationError(
+        'ERR_MANIFEST_INVALID',
+        'domainMode.name must be a non-empty string (<= 120 chars)',
+      );
+    }
+    if (typeof dm.description !== 'string' || !dm.description.trim() || dm.description.trim().length > 500) {
+      throw new ManifestValidationError(
+        'ERR_MANIFEST_INVALID',
+        'domainMode.description must be a non-empty string (<= 500 chars)',
+      );
+    }
+    if (dm.order !== undefined && dm.order !== null) {
+      if (typeof dm.order !== 'number' || !Number.isFinite(dm.order)) {
+        throw new ManifestValidationError('ERR_MANIFEST_INVALID', 'domainMode.order must be a finite number');
+      }
+    }
+    if (dm.basePreset !== undefined && dm.basePreset !== null) {
+      if (typeof dm.basePreset !== 'string' || !DOMAIN_MODE_BASE_PRESETS.has(dm.basePreset)) {
+        throw new ManifestValidationError(
+          'ERR_MANIFEST_INVALID',
+          `Invalid domainMode.basePreset "${String(dm.basePreset)}": must be "standard" or "ptc"`,
+        );
+      }
+    }
+    if (dm.skillMounting !== undefined && dm.skillMounting !== null) {
+      if (typeof dm.skillMounting !== 'string' || !DOMAIN_MODE_SKILL_MOUNTING.has(dm.skillMounting)) {
+        throw new ManifestValidationError(
+          'ERR_MANIFEST_INVALID',
+          `Invalid domainMode.skillMounting "${String(dm.skillMounting)}": must be "dynamic" or "static"`,
+        );
+      }
+    }
+    if (dm.environmentNote !== undefined && dm.environmentNote !== null) {
+      if (typeof dm.environmentNote !== 'string' || dm.environmentNote.includes('\0')) {
+        throw new ManifestValidationError(
+          'ERR_MANIFEST_INVALID',
+          'domainMode.environmentNote must be a plain UTF-8 string',
+        );
+      }
+      if (dm.environmentNote.length > DOMAIN_MODE_MAX_ENVIRONMENT_NOTE_CHARS) {
+        throw new ManifestValidationError(
+          'ERR_MANIFEST_INVALID',
+          `domainMode.environmentNote exceeds max length of ${DOMAIN_MODE_MAX_ENVIRONMENT_NOTE_CHARS} characters`,
+        );
+      }
+    }
   }
 
   if (manifest.minAppVersion !== undefined && manifest.minAppVersion !== null) {
@@ -208,6 +284,15 @@ export function validateManifestObject(manifest, entryMap = null) {
   if (manifest.workbenchExtensions !== undefined && manifest.workbenchExtensions !== null) {
     if (!isPlainObject(manifest.workbenchExtensions)) {
       throw new ManifestValidationError('ERR_MANIFEST_INVALID', 'workbenchExtensions must be an object');
+    }
+    if (
+      Object.hasOwn(manifest.workbenchExtensions, 'presets') &&
+      manifest.workbenchExtensions.presets !== undefined
+    ) {
+      throw new ManifestValidationError(
+        'ERR_MANIFEST_INVALID',
+        'workbenchExtensions.presets is removed in hostContractVersion 2.0.0; declare top-level manifest.domainMode instead',
+      );
     }
     if (manifest.workbenchExtensions.extensionModule && entryMap) {
       assertDeclaredFileExists(
@@ -427,6 +512,11 @@ export function extractDeclaredSymbols(manifest) {
     }
   }
 
+  if (isPlainObject(manifest?.domainMode)) {
+    const presetId = typeof manifest.domainMode.presetId === 'string' ? manifest.domainMode.presetId.trim() : '';
+    if (presetId) presets.add(presetId);
+  }
+
   const ext = manifest?.workbenchExtensions;
   if (isPlainObject(ext)) {
     if (Array.isArray(ext.presets)) {
@@ -564,7 +654,17 @@ export function summarizePackCapabilities(manifest, sha256Map = {}) {
     name: manifest.name,
     version: manifest.version,
     compatibleHostContract: manifest.compatibleHostContract,
-    pythonMinor: manifest.pythonMinor,
+    pythonMinor: manifest.pythonMinor ?? null,
+    domainMode: isPlainObject(manifest.domainMode)
+      ? {
+          presetId: manifest.domainMode.presetId,
+          name: manifest.domainMode.name,
+          description: manifest.domainMode.description,
+          ...(typeof manifest.domainMode.order === 'number' ? { order: manifest.domainMode.order } : {}),
+          basePreset: manifest.domainMode.basePreset || 'standard',
+          skillMounting: manifest.domainMode.skillMounting || 'dynamic',
+        }
+      : null,
     hasDshPlugin: Boolean(manifest.dshPlugin?.entry),
     hasSidecar: Boolean(manifest.sidecar),
     tools: symbols.tools,

@@ -4,7 +4,7 @@
  * Changes here require cross-slice coordination (ADR 0039–0042).
  */
 
-export const DESKTOP_HOST_CONTRACT_VERSION = '1.0.0';
+export const DESKTOP_HOST_CONTRACT_VERSION = '2.0.0';
 export const DESKTOP_PYTHON_MINOR = '3.13';
 
 export const DESKTOP_APP_NAME = 'Phytory';
@@ -18,7 +18,13 @@ export const DESKTOP_SHELL_ORIGIN = 'phytory-app://shell';
 export const DESKTOP_DATA_SCHEMA_VERSION = 1;
 
 export const DESKTOP_TASK_KINDS = Object.freeze(['research_turn', 'queued_draft', 'python_tool']);
-export const DESKTOP_SIDECAR_STATUSES = Object.freeze(['ready', 'degraded', 'stopped']);
+export const DESKTOP_SIDECAR_STATUSES = Object.freeze([
+  'starting',
+  'ready',
+  'restarting',
+  'degraded',
+  'stopped',
+]);
 export const DESKTOP_CREDENTIAL_RPC_OPS = Object.freeze([
   'resolve',
   'describe',

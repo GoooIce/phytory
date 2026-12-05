@@ -2,9 +2,16 @@
   "packId": "smoke-fixture-pack",
   "name": "Smoke Fixture Pack",
   "version": "1.0.0",
-  "description": "Neutral reference domain pack validating D6 contract, sidecar supervision, and isolated panel serving.",
-  "compatibleHostContract": "^1.0.0",
+  "description": "Neutral reference domain pack validating hostContractVersion 2.0.0, sidecar dataset bindings, phytorySidecars service, and isolated panel serving.",
+  "compatibleHostContract": "^2.0.0",
   "pythonMinor": "3.13",
+  "domainMode": {
+    "presetId": "smoke-neutral",
+    "name": "中性冒烟模式",
+    "description": "用于验证可插拔领域包契约的最小中性模式",
+    "basePreset": "standard",
+    "skillMounting": "dynamic"
+  },
   "dshPlugin": {
     "entry": "dsh/plugin.mjs",
     "tools": ["smoke_echo"]
@@ -14,15 +21,16 @@
     "healthPath": "/health",
     "startupTimeoutMs": 10000
   },
+  "dataRequirements": [
+    {
+      "id": "smoke-knowledge",
+      "required": false,
+      "description": "可选中性知识目录（Markdown YAML frontmatter 版本入口）",
+      "versionFile": "knowledge/index.md",
+      "expectedSchemaVersion": "1.0"
+    }
+  ],
   "workbenchExtensions": {
-    "presets": [
-      {
-        "id": "smoke-neutral",
-        "name": "中性冒烟模式",
-        "description": "用于验证可插拔领域包契约的最小中性模式",
-        "scientific": false
-      }
-    ],
     "protocolPresets": {
       "smoke.v1": "smoke-neutral"
     },
