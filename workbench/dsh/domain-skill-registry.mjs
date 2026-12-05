@@ -239,7 +239,39 @@ export async function loadAndRegisterDomainPackCatalog(domainExtensions = []) {
       if (qtCheck.ok) validatedQuickTasks = qtCheck.quickTasks
     }
 
-    const mcpServers = Array.isArray(item.mcpServers) ? item.mcpServers : []
+    const rawMcpServers = Array.isArray(item.mcpServers) ? item.mcpServers : []
+    const mcpServers = rawMcpServers
+      .filter((srv) => isPlainObject(srv) && typeof srv.serverName === 'string' && srv.serverName.trim())
+      .map((srv) => {
+        const transport = srv.transport === 'streamable-http' ? 'streamable-http' : 'stdio'
+        const endpointScope = typeof srv.endpointScope === 'string'
+          ? srv.endpointScope
+          : (transport === 'stdio' ? 'local_stdio' : 'remote_https')
+        const requiresRemoteAuthorization =
+          typeof srv.requiresRemoteAuthorization === 'boolean'
+            ? srv.requiresRemoteAuthorization
+            : endpointScope === 'remote_https'
+        const remoteAuthorized = requiresRemoteAuthorization ? srv.remoteAuthorized === true : false
+        const enabled = srv.enabled !== false
+        const active = typeof srv.active === 'boolean'
+          ? srv.active
+          : (requiresRemoteAuthorization ? (remoteAuthorized && enabled) : enabled)
+        return {
+          ...srv,
+          packId,
+          packVersionDir: realVersionDir,
+          serverName: srv.serverName.trim(),
+          transport,
+          endpointScope,
+          requiresRemoteAuthorization,
+          readOnly: srv.readOnly === true,
+          remoteAuthorized,
+          enabled,
+          active,
+          declaredTools: Array.isArray(srv.declaredTools) ? srv.declaredTools.map((t) => ({ ...t })) : [],
+          optionalCredentials: Array.isArray(srv.optionalCredentials) ? srv.optionalCredentials.map((c) => ({ ...c })) : [],
+        }
+      })
     const skillMounting = domainMode ? domainMode.skillMounting : 'static'
     const hostSkills = normalizeHostSkillEntries({
       packId,
@@ -302,6 +334,24 @@ export function getQuickTasksForPreset(presetId) {
   const entry = getDomainModeEntryByPresetId(presetId)
   if (!entry) return []
   return entry.quickTasks.map((qt) => ({ ...qt }))
+}
+
+export function getRegisteredDomainMcpServersForPreset(presetId) {
+  const entry = getDomainModeEntryByPresetId(presetId)
+  if (!entry || !Array.isArray(entry.mcpServers)) return []
+  return entry.mcpServers.map((srv) => ({ ...srv }))
+}
+
+export function getAllRegisteredDomainMcpServers() {
+  const store = getRegistryStore()
+  const out = []
+  for (const rec of store.byPackId.values()) {
+    if (!Array.isArray(rec.mcpServers)) continue
+    for (const srv of rec.mcpServers) {
+      out.push({ ...srv })
+    }
+  }
+  return out
 }
 
 function matchesWorkspaceSignals(entry, signalSet) {

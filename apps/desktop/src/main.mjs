@@ -446,6 +446,7 @@ export function startDesktopApp({
     const domainPackChannels = [
       [DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_LIST, 'list'],
       [DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_SET_ENABLED, 'setEnabled'],
+      [DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_SET_MCP_SERVER_STATE, 'setMcpServerState'],
     ];
     for (const [channel, method] of domainPackChannels) {
       ipcMain.handle(channel, async (event, arg) => {

@@ -202,17 +202,20 @@ function summarizeReceiptCounts(receipt: TurnToolReadReceipt, locale: WorkbenchL
   let reads = 0;
   let cmds = 0;
   let writes = 0;
+  let mcpReads = 0;
   let errors = 0;
   for (const entry of receipt.entries) {
     if (entry.status === 'error') errors += 1;
     if (entry.kind === 'file-read') reads += 1;
     else if (entry.kind === 'command') cmds += 1;
     else if (entry.kind === 'artifact-write') writes += 1;
+    else if (entry.kind === 'mcp-read') mcpReads += 1;
   }
   const parts: string[] = [];
   if (reads > 0) parts.push(isEn ? `${reads} read` : `${reads} 文件读取`);
   if (cmds > 0) parts.push(isEn ? `${cmds} cmd` : `${cmds} 命令`);
   if (writes > 0) parts.push(isEn ? `${writes} write` : `${writes} 写入`);
+  if (mcpReads > 0) parts.push(isEn ? `${mcpReads} external lookup` : `${mcpReads} 外部查库`);
   if (errors > 0) parts.push(isEn ? `${errors} failed` : `${errors} 失败`);
   if (parts.length === 0) {
     parts.push(isEn ? `${receipt.entries.length} receipts` : `${receipt.entries.length} 条记录`);
@@ -1328,8 +1331,12 @@ export function SessionChatPane({
                           <li
                             key={entry.id}
                             className={`wb-session-receipt-item${entry.status === 'error' ? ' is-error' : ''}`}
+                            data-receipt-provenance={entry.provenance ?? (entry.kind === 'mcp-read' ? 'external/not_evidence' : undefined)}
                           >
                             <code className="wb-session-receipt-tool">{entry.tool}</code>
+                            {entry.provenance === 'external/not_evidence' || entry.kind === 'mcp-read' ? (
+                              <code className="wb-session-receipt-provenance">external / not_evidence</code>
+                            ) : null}
                             <span className="wb-session-receipt-detail">
                               {entry.path ?? entry.summary ?? entry.evidenceRecordId ?? entry.kind}
                               {entry.lineRange ? ` (L${entry.lineRange.start}–${entry.lineRange.end})` : ''}

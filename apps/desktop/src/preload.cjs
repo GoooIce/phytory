@@ -22,6 +22,7 @@ const CHANNELS = {
   DOMAIN_PACKS_IMPORT: 'phytory:domain-packs:import',
   DOMAIN_PACKS_SET_ENABLED: 'phytory:domain-packs:set-enabled',
   DOMAIN_PACKS_BIND_DATASET: 'phytory:domain-packs:bind-dataset',
+  DOMAIN_PACKS_SET_MCP_SERVER_STATE: 'phytory:domain-packs:set-mcp-server-state',
   DOMAIN_PACKS_RESTART_ENGINE: 'phytory:domain-packs:restart-engine',
   DOMAIN_PACKS_STATUS_CHANGED: 'phytory:domain-packs:status-changed',
   WORKSPACE_OPEN_PATH: 'phytory:workspace:open-path',
@@ -65,6 +66,16 @@ contextBridge.exposeInMainWorld('phytoryDesktop', Object.freeze({
     setEnabled: (packId, enabled) => ipcRenderer.invoke(CHANNELS.DOMAIN_PACKS_SET_ENABLED, { packId, enabled }),
     bindDataset: (packId, requirementId, directoryPath) =>
       ipcRenderer.invoke(CHANNELS.DOMAIN_PACKS_BIND_DATASET, { packId, requirementId, directoryPath }),
+    setMcpServerState: (packIdOrPayload, serverName, patch) => {
+      if (packIdOrPayload && typeof packIdOrPayload === 'object' && !Array.isArray(packIdOrPayload)) {
+        return ipcRenderer.invoke(CHANNELS.DOMAIN_PACKS_SET_MCP_SERVER_STATE, packIdOrPayload);
+      }
+      return ipcRenderer.invoke(CHANNELS.DOMAIN_PACKS_SET_MCP_SERVER_STATE, {
+        packId: packIdOrPayload,
+        serverName,
+        ...(patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {}),
+      });
+    },
     restartEngine: () => ipcRenderer.invoke(CHANNELS.DOMAIN_PACKS_RESTART_ENGINE),
     onStatusChanged: (listener) => subscribe(CHANNELS.DOMAIN_PACKS_STATUS_CHANGED, listener),
   }),

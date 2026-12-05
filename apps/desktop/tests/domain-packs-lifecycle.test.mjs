@@ -314,3 +314,158 @@ test('boot precheck degrades incompatible packs, Markdown frontmatter data_missi
   assert.deepEqual(ctrl.getOverlayContribution().domainExtensions, []);
   assert.deepEqual(ctrl.getOverlayContribution().extraPatches, []);
 });
+
+test('controller defaults remote https MCP servers to inactive/unauthorized, persists per-server toggles, resets auth on URL change, and forwards overlay MCP metadata', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'd6-mcp-ctrl-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dirs = makeTestPackDirs(root);
+
+  const manifestV1 = {
+    packId: 'mcp-ctrl-pack',
+    name: 'MCP Ctrl Pack',
+    version: '1.0.0',
+    compatibleHostContract: '^2.0.0',
+    domainMode: {
+      presetId: 'mcp-ctrl-mode',
+      name: 'MCP Ctrl Mode',
+      description: 'Validates MCP state persistence',
+      basePreset: 'standard',
+      skillMounting: 'dynamic',
+    },
+    mcpServers: [
+      {
+        serverName: 'local_stub',
+        transport: 'stdio',
+        runtime: 'node',
+        entry: 'mcp/stub.mjs',
+        readOnly: true,
+        declaredTools: [{ name: 'lookup', readOnly: true, summary: 'Lookup' }],
+        optionalCredentials: [
+          { envVar: 'PUBLIC_DATA_API_KEY', label: 'Public Data API Key', required: false },
+        ],
+      },
+      {
+        serverName: 'remote_db',
+        transport: 'streamable-http',
+        url: 'https://mcp.example.org/v1',
+        readOnly: true,
+        declaredTools: [{ name: 'remote_search', readOnly: true, summary: 'Remote search' }],
+      },
+    ],
+  };
+
+  const archivePath = join(root, 'mcp-ctrl-1.0.0.phytorypack');
+  await writeFile(
+    archivePath,
+    buildDomainPackArchive(manifestV1, {
+      includeDefaultPlugin: false,
+      includeDefaultPanel: false,
+      extraFiles: { 'mcp/stub.mjs': 'process.stdin.resume();\n' },
+    }),
+  );
+
+  const ctrl = createDomainPackController({ dirs });
+  await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
+
+  const installed = await ctrl.importArchive({ archivePath, confirmed: true });
+  assert.equal(installed.ok, true);
+
+  // Immediately after import: local_stub enabled=true, remote_db enabled=false & remoteAuthorized=false
+  const listed1 = await ctrl.list();
+  const pack1 = listed1.packs.find((p) => p.packId === 'mcp-ctrl-pack');
+  assert.ok(pack1);
+  assert.equal(pack1.mcpServers.length, 2);
+  const local1 = pack1.mcpServers.find((s) => s.serverName === 'local_stub');
+  const remote1 = pack1.mcpServers.find((s) => s.serverName === 'remote_db');
+  assert.equal(local1.enabled, true);
+  assert.equal(local1.requiresRemoteAuthorization, false);
+  assert.equal(remote1.enabled, false);
+  assert.equal(remote1.remoteAuthorized, false);
+  assert.equal(remote1.requiresRemoteAuthorization, true);
+  assert.equal(pack1.optionalCredentials.length, 1);
+  assert.equal(pack1.optionalCredentials[0].envVar, 'PUBLIC_DATA_API_KEY');
+  assert.equal(pack1.optionalCredentials[0].credentialRef, 'DOMAIN_PACK_MCP_CTRL_PACK__PUBLIC_DATA_API_KEY');
+
+  // Trying to enable remote_db without remoteAuthorized must fail closed
+  const blockedEnable = await ctrl.setMcpServerState({
+    packId: 'mcp-ctrl-pack',
+    serverName: 'remote_db',
+    enabled: true,
+  });
+  assert.equal(blockedEnable.ok, false);
+  assert.equal(blockedEnable.code, 'ERR_MCP_REMOTE_AUTHORIZATION_REQUIRED');
+
+  // Undeclared serverName must fail closed
+  const undeclared = await ctrl.setMcpServerState({
+    packId: 'mcp-ctrl-pack',
+    serverName: 'ghost_srv',
+    enabled: true,
+  });
+  assert.equal(undeclared.ok, false);
+  assert.equal(undeclared.code, 'ERR_MCP_SERVER_UNDECLARED');
+
+  // Boot before remote authorization -> overlay marks local_stub active=true and remote_db active=false
+  await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
+  const overlay1 = ctrl.getOverlayContribution();
+  assert.equal(overlay1.domainExtensions.length, 1);
+  const ext1 = overlay1.domainExtensions[0];
+  assert.equal(ext1.mcpServers.find((s) => s.serverName === 'local_stub').active, true);
+  assert.equal(ext1.mcpServers.find((s) => s.serverName === 'remote_db').active, false);
+
+  // Explicit secondary authorization + enable for remote_db, and disable local_stub
+  const authRes = await ctrl.setMcpServerState({
+    packId: 'mcp-ctrl-pack',
+    serverName: 'remote_db',
+    remoteAuthorized: true,
+    enabled: true,
+  });
+  assert.equal(authRes.ok, true);
+  assert.equal(authRes.pendingRestart, true);
+  assert.equal(authRes.state.remoteAuthorized, true);
+  assert.equal(authRes.state.enabled, true);
+
+  const disableLocal = await ctrl.setMcpServerState({
+    packId: 'mcp-ctrl-pack',
+    serverName: 'local_stub',
+    enabled: false,
+  });
+  assert.equal(disableLocal.ok, true);
+
+  await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
+  const ext2 = ctrl.getOverlayContribution().domainExtensions[0];
+  assert.equal(ext2.mcpServers.find((s) => s.serverName === 'local_stub').active, false);
+  assert.equal(ext2.mcpServers.find((s) => s.serverName === 'remote_db').active, true);
+  assert.equal(ext2.mcpServers.find((s) => s.serverName === 'remote_db').remoteAuthorized, true);
+
+  // Upgrade with changed remote URL MUST reset remoteAuthorized & enabled back to false
+  const manifestV2 = {
+    ...manifestV1,
+    version: '1.1.0',
+    mcpServers: [
+      manifestV1.mcpServers[0],
+      { ...manifestV1.mcpServers[1], url: 'https://new-host.example.org/v2' },
+    ],
+  };
+  await writeFile(
+    archivePath,
+    buildDomainPackArchive(manifestV2, {
+      includeDefaultPlugin: false,
+      includeDefaultPanel: false,
+      extraFiles: { 'mcp/stub.mjs': 'process.stdin.resume();\n' },
+    }),
+  );
+  assert.equal((await ctrl.importArchive({ archivePath, confirmed: true })).ok, true);
+  await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
+  const ext3 = ctrl.getOverlayContribution().domainExtensions[0];
+  assert.equal(ext3.mcpServers.find((s) => s.serverName === 'remote_db').remoteAuthorized, false);
+  assert.equal(ext3.mcpServers.find((s) => s.serverName === 'remote_db').active, false);
+  // Preserved local_stub enabled=false across upgrade
+  assert.equal(ext3.mcpServers.find((s) => s.serverName === 'local_stub').active, false);
+
+  // Revoking remoteAuthorized forces enabled=false too
+  await ctrl.setMcpServerState({ packId: 'mcp-ctrl-pack', serverName: 'remote_db', remoteAuthorized: true, enabled: true });
+  const revokeRes = await ctrl.setMcpServerState({ packId: 'mcp-ctrl-pack', serverName: 'remote_db', remoteAuthorized: false });
+  assert.equal(revokeRes.ok, true);
+  assert.equal(revokeRes.state.remoteAuthorized, false);
+  assert.equal(revokeRes.state.enabled, false);
+});

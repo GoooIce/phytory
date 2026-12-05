@@ -1,14 +1,24 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  DOMAIN_MCP_ENDPOINT_SCOPES,
+  DOMAIN_MCP_PUBLIC_NAME_MAX_CHARS,
+  DOMAIN_MCP_SERVER_NAME_RE,
+  DOMAIN_MCP_STDIO_RUNTIMES,
+  DOMAIN_MCP_TOOL_BUDGET_WARNING_THRESHOLD,
+  DOMAIN_MCP_TRANSPORTS,
   DOMAIN_MODE_BASE_PRESETS,
   DOMAIN_MODE_MAX_ENVIRONMENT_NOTE_CHARS,
   DOMAIN_MODE_SKILL_MOUNTING,
   DOMAIN_QUICK_TASK_INPUT_MODES,
   DOMAIN_SKILL_MAX_ROUTE_SUMMARY_CHARS,
   DOMAIN_SKILL_NAME_RE,
+  buildDomainPackCredentialRef,
   computeDomainModeStaticCapabilities,
   evaluateSkillDatasetReadiness,
+  formatMcpPublicToolName,
+  validateDomainPackMcpServers,
+  validateDomainPackOptionalCredentials,
   validateDomainPackQuickTasksIndex,
   validateDomainPackSkillsIndex,
   validateSkillFrontmatterConsistency,
@@ -421,4 +431,130 @@ test('computeDomainModeStaticCapabilities aggregates zero-process counts and eva
   assert.equal(found.datasetReady, false);
   assert.deepEqual(found.missingDatasetSlots, ['smoke-knowledge']);
   assert.equal(found.guidanceRoute, 'settings');
+});
+
+test('validateDomainPackMcpServers enforces managed runtime allowlist, URL classification, declaredTools rules, budget warning (>15), and optionalCredentials guards', () => {
+  assert.deepEqual(DOMAIN_MCP_TRANSPORTS, ['stdio', 'streamable-http']);
+  assert.deepEqual(DOMAIN_MCP_STDIO_RUNTIMES, ['node', 'python']);
+  assert.deepEqual(DOMAIN_MCP_ENDPOINT_SCOPES, ['local_stdio', 'loopback_http', 'remote_https']);
+  assert.equal(DOMAIN_MCP_TOOL_BUDGET_WARNING_THRESHOLD, 15);
+  assert.equal(DOMAIN_MCP_PUBLIC_NAME_MAX_CHARS, 64);
+  assert.equal(DOMAIN_MCP_SERVER_NAME_RE.test('smoke_stub-1'), true);
+  assert.equal(DOMAIN_MCP_SERVER_NAME_RE.test('bad.server'), false);
+  assert.equal(formatMcpPublicToolName('smoke_stub', 'smoke_lookup'), 'mcp__smoke_stub__smoke_lookup');
+  assert.equal(
+    buildDomainPackCredentialRef('smoke-fixture-pack', 'SMOKE_OPTIONAL_API_KEY'),
+    'DOMAIN_PACK_SMOKE_FIXTURE_PACK__SMOKE_OPTIONAL_API_KEY',
+  );
+
+  // Valid bundle: local stdio node + loopback http + remote https
+  const ok = validateDomainPackMcpServers([
+    {
+      serverName: 'smoke_stub',
+      transport: 'stdio',
+      runtime: 'node',
+      entry: 'mcp/smoke_stub_mcp.mjs',
+      readOnly: true,
+      declaredTools: [
+        { name: 'smoke_lookup', readOnly: true, summary: 'Read-only lookup' },
+      ],
+      optionalCredentials: [
+        { envVar: 'SMOKE_OPTIONAL_API_KEY', label: 'Smoke API Key', required: false },
+      ],
+    },
+    {
+      serverName: 'local_loop',
+      transport: 'streamable-http',
+      url: 'http://127.0.0.1:9123/mcp',
+      readOnly: false,
+    },
+    {
+      serverName: 'local_loop_v6',
+      transport: 'streamable-http',
+      url: 'http://[::1]:9124/mcp',
+    },
+    {
+      serverName: 'remote_api',
+      transport: 'streamable-http',
+      url: 'https://mcp.example.org/v1',
+      readOnly: true,
+      declaredTools: [{ name: 'remote_fetch', readOnly: true, summary: 'Remote lookup' }],
+    },
+  ]);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.mcpServers.length, 4);
+  assert.equal(ok.mcpServers[0].endpointScope, 'local_stdio');
+  assert.equal(ok.mcpServers[0].requiresRemoteAuthorization, false);
+  assert.equal(ok.mcpServers[1].endpointScope, 'loopback_http');
+  assert.equal(ok.mcpServers[1].requiresRemoteAuthorization, false);
+  assert.equal(ok.mcpServers[2].endpointScope, 'loopback_http');
+  assert.equal(ok.mcpServers[3].endpointScope, 'remote_https');
+  assert.equal(ok.mcpServers[3].requiresRemoteAuthorization, true);
+  assert.equal(ok.readOnlyToolCount, 2);
+  assert.deepEqual(ok.warnings, []);
+
+  // Rejects arbitrary command on stdio
+  for (const cmd of ['bash', 'sh', 'npx', 'curl', 'node', 'python3']) {
+    const res = validateDomainPackMcpServers([
+      { serverName: 'evil_srv', transport: 'stdio', command: cmd, runtime: 'node', entry: 'mcp/a.mjs' },
+    ]);
+    assert.equal(res.ok, false, `expected command="${cmd}" to be rejected`);
+    assert.match(res.error, /command/i);
+  }
+
+  // Rejects invalid runtime, traversal/absolute entry, non-loopback http, invalid serverName
+  for (const badServer of [
+    { serverName: 'bad_rt', transport: 'stdio', runtime: 'bash', entry: 'mcp/a.sh' },
+    { serverName: 'bad_trav', transport: 'stdio', runtime: 'node', entry: '../escape.mjs' },
+    { serverName: 'bad_abs', transport: 'stdio', runtime: 'node', entry: '/etc/passwd' },
+    { serverName: 'bad_http', transport: 'streamable-http', url: 'http://api.example.org/mcp' },
+    { serverName: 'bad_proto', transport: 'streamable-http', url: 'file:///tmp/mcp' },
+    { serverName: 'bad_creds_url', transport: 'streamable-http', url: 'https://user:pass@api.example.org/mcp' },
+    { serverName: 'a'.repeat(33), transport: 'stdio', runtime: 'node', entry: 'mcp/a.mjs' },
+    { serverName: 'bad:name', transport: 'stdio', runtime: 'node', entry: 'mcp/a.mjs' },
+    // readOnly: true local stdio MUST declare non-empty declaredTools
+    { serverName: 'ro_empty', transport: 'stdio', runtime: 'node', entry: 'mcp/a.mjs', readOnly: true },
+    { serverName: 'ro_zero', transport: 'stdio', runtime: 'node', entry: 'mcp/a.mjs', readOnly: true, declaredTools: [] },
+    // Public tool name mcp__<serverName>__<name> > 64 chars rejected
+    {
+      serverName: 's'.repeat(32),
+      transport: 'stdio',
+      runtime: 'node',
+      entry: 'mcp/a.mjs',
+      readOnly: true,
+      declaredTools: [{ name: 't'.repeat(26), readOnly: true, summary: 'too long' }],
+    },
+  ]) {
+    const res = validateDomainPackMcpServers([badServer]);
+    assert.equal(res.ok, false, `expected invalid server to fail: ${JSON.stringify(badServer)}`);
+  }
+
+  // Tool budget warning when total declared tools > 15 (does not block)
+  const sixteenTools = Array.from({ length: 16 }, (_, i) => ({
+    name: `tool_${i + 1}`,
+    readOnly: true,
+    summary: `Tool ${i + 1}`,
+  }));
+  const overBudget = validateDomainPackMcpServers([
+    {
+      serverName: 'big_srv',
+      transport: 'stdio',
+      runtime: 'node',
+      entry: 'mcp/big.mjs',
+      readOnly: true,
+      declaredTools: sixteenTools,
+    },
+  ]);
+  assert.equal(overBudget.ok, true);
+  assert.equal(overBudget.totalDeclaredTools, 16);
+  assert.equal(overBudget.warnings.length, 1);
+  assert.equal(overBudget.warnings[0].code, 'mcp_tool_budget_exceeded');
+
+  // Optional credentials reject forbidden env vars and required: true
+  for (const badEnv of ['PATH', 'HOME', 'NODE_OPTIONS', 'PYTHONPATH', 'PYTHONHOME', 'DSH_HOME', 'PHYTORY_DATA_DIR', 'lowercase_key']) {
+    const res = validateDomainPackOptionalCredentials([{ envVar: badEnv, label: 'Bad' }]);
+    assert.equal(res.ok, false, `expected forbidden envVar "${badEnv}" to be rejected`);
+  }
+  const reqTrue = validateDomainPackOptionalCredentials([{ envVar: 'PUBLIC_DB_API_KEY', label: 'Key', required: true }]);
+  assert.equal(reqTrue.ok, false);
 });

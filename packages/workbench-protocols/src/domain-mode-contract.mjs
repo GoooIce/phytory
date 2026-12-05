@@ -27,6 +27,56 @@ export const DOMAIN_QUICK_TASK_MAX_DISPLAY_PROMPT_CHARS = 4000;
 export const DOMAIN_QUICK_TASK_MAX_WHEN_CHARS = 300;
 export const DOMAIN_INDEX_MAX_BYTES = 16 * 1024 * 1024;
 
+export const DOMAIN_MCP_SERVER_NAME_RE = /^[A-Za-z0-9_-]{1,32}$/;
+export const DOMAIN_MCP_TOOL_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
+export const DOMAIN_MCP_PUBLIC_NAME_MAX_CHARS = 64;
+export const DOMAIN_MCP_TRANSPORTS = Object.freeze(['stdio', 'streamable-http']);
+export const DOMAIN_MCP_STDIO_RUNTIMES = Object.freeze(['node', 'python']);
+export const DOMAIN_MCP_ENDPOINT_SCOPES = Object.freeze([
+  'local_stdio',
+  'loopback_http',
+  'remote_https',
+]);
+export const DOMAIN_MCP_TOOL_BUDGET_WARNING_THRESHOLD = 15;
+export const DOMAIN_OPTIONAL_CREDENTIAL_ENV_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
+export const DOMAIN_MCP_PROVENANCE_TAG = 'external/not_evidence';
+
+const MCP_TRANSPORT_SET = new Set(DOMAIN_MCP_TRANSPORTS);
+const MCP_STDIO_RUNTIME_SET = new Set(DOMAIN_MCP_STDIO_RUNTIMES);
+const MCP_LOOPBACK_HOSTS = new Set(['127.0.0.1', '[::1]', '::1']);
+const MCP_SAFE_HEADER_NAME_RE = /^[A-Za-z0-9-]+$/;
+const MCP_FORBIDDEN_HEADER_NAMES = new Set(['host', 'content-length']);
+const FORBIDDEN_CREDENTIAL_ENV_EXACT = new Set([
+  'PATH',
+  'HOME',
+  'USER',
+  'LOGNAME',
+  'SHELL',
+  'TMPDIR',
+  'TEMP',
+  'TMP',
+  'PWD',
+  'OLDPWD',
+  'LANG',
+  'TZ',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'NO_PROXY',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+]);
+const FORBIDDEN_CREDENTIAL_ENV_PREFIXES = Object.freeze([
+  'NODE_',
+  'PYTHON',
+  'DSH_',
+  'PHYTORY_',
+  'ELECTRON_',
+  'LD_',
+  'DYLD_',
+  'LC_',
+]);
+
 const BASE_PRESETS_SET = new Set(DOMAIN_MODE_BASE_PRESETS);
 const SKILL_MOUNTING_SET = new Set(DOMAIN_MODE_SKILL_MOUNTING);
 const QUICK_TASK_INPUT_MODE_SET = new Set(DOMAIN_QUICK_TASK_INPUT_MODES);
@@ -701,6 +751,451 @@ export function validateDomainPackQuickTasksIndex(
   }
 
   return { ok: true, schemaVersion, quickTasks };
+}
+
+/**
+ * Format the model-facing public tool name for an MCP server tool (`mcp__<serverName>__<toolName>`).
+ */
+export function formatMcpPublicToolName(serverName, toolName) {
+  return `mcp__${String(serverName).trim()}__${String(toolName).trim()}`;
+}
+
+/**
+ * Determine whether an optional credential env var name would overwrite a
+ * protected runtime, proxy, or host-owned environment variable.
+ */
+export function isForbiddenOptionalCredentialEnvVar(rawEnvVar) {
+  if (typeof rawEnvVar !== 'string') return true;
+  const upper = rawEnvVar.trim().toUpperCase();
+  if (!upper) return true;
+  if (FORBIDDEN_CREDENTIAL_ENV_EXACT.has(upper)) return true;
+  return FORBIDDEN_CREDENTIAL_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix));
+}
+
+/**
+ * Derive a deterministic CredentialVault-safe reference key for a domain pack's
+ * optional credential (`REF_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/`).
+ */
+export function buildDomainPackCredentialRef(packId, envVar) {
+  const cleanPack = String(packId || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  const cleanEnv = String(envVar || '').trim().toUpperCase();
+  return `DOMAIN_PACK_${cleanPack}__${cleanEnv}`;
+}
+
+/**
+ * Validate and classify a `streamable-http` MCP server URL into `loopback_http`
+ * (`http://127.0.0.1`, `http://[::1]`, or loopback `https://`) vs `remote_https`
+ * (non-loopback `https://`). Rejects non-loopback `http://`, embedded credentials,
+ * and non-HTTP(S) schemes.
+ */
+export function classifyMcpHttpUrl(rawUrl, label = 'mcpServer.url') {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim() || rawUrl.includes('\0')) {
+    return { ok: false, error: `${label} must be a non-empty URL string` };
+  }
+  let parsed;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return { ok: false, error: `${label} is not a valid URL: "${rawUrl.trim()}"` };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: `${label} must not embed username or password credentials` };
+  }
+  const protocol = parsed.protocol.toLowerCase();
+  if (protocol !== 'http:' && protocol !== 'https:') {
+    return {
+      ok: false,
+      error: `${label} protocol "${protocol}" is forbidden; use loopback http://127.0.0.1 / http://[::1] or remote https://`,
+    };
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isLoopback = MCP_LOOPBACK_HOSTS.has(host);
+  if (protocol === 'http:' && !isLoopback) {
+    return {
+      ok: false,
+      error: `${label} non-loopback http:// URL is forbidden; remote MCP servers must use https://`,
+    };
+  }
+  const endpointScope = isLoopback ? 'loopback_http' : 'remote_https';
+  return {
+    ok: true,
+    url: parsed.href,
+    endpointScope,
+    requiresRemoteAuthorization: endpointScope === 'remote_https',
+  };
+}
+
+/**
+ * Validate `optionalCredentials: [{ envVar, label, description?, required?: false }]`.
+ */
+export function validateDomainPackOptionalCredentials(rawCreds, label = 'optionalCredentials') {
+  if (rawCreds === undefined || rawCreds === null) {
+    return { ok: true, optionalCredentials: [] };
+  }
+  if (!Array.isArray(rawCreds)) {
+    return { ok: false, error: `${label} must be an array` };
+  }
+  if (rawCreds.length > 32) {
+    return { ok: false, error: `${label} exceeds max count (32)` };
+  }
+  const seen = new Set();
+  const out = [];
+  for (const raw of rawCreds) {
+    if (!isPlainObject(raw)) {
+      return { ok: false, error: `${label} entries must be objects { envVar, label, description?, required?: false }` };
+    }
+    if (typeof raw.envVar !== 'string' || !DOMAIN_OPTIONAL_CREDENTIAL_ENV_RE.test(raw.envVar.trim())) {
+      return {
+        ok: false,
+        error: `${label}.envVar "${String(raw.envVar)}" must be uppercase ASCII matching ${DOMAIN_OPTIONAL_CREDENTIAL_ENV_RE.source}`,
+      };
+    }
+    const envVar = raw.envVar.trim();
+    if (isForbiddenOptionalCredentialEnvVar(envVar)) {
+      return {
+        ok: false,
+        error: `${label}.envVar "${envVar}" is reserved/forbidden and cannot be overridden by a domain pack`,
+      };
+    }
+    if (seen.has(envVar)) {
+      return { ok: false, error: `${label} has duplicate envVar "${envVar}"` };
+    }
+    seen.add(envVar);
+
+    if (typeof raw.label !== 'string' || !raw.label.trim() || raw.label.includes('\0') || raw.label.trim().length > 120) {
+      return { ok: false, error: `${label}[${envVar}].label must be a non-empty plain string (<= 120 chars)` };
+    }
+    let description;
+    if (raw.description !== undefined && raw.description !== null) {
+      if (typeof raw.description !== 'string' || !raw.description.trim() || raw.description.includes('\0') || raw.description.trim().length > 300) {
+        return { ok: false, error: `${label}[${envVar}].description must be a non-empty plain string (<= 300 chars)` };
+      }
+      description = raw.description.trim();
+    }
+    if (raw.required !== undefined && raw.required !== null) {
+      if (raw.required !== false) {
+        return {
+          ok: false,
+          error: `${label}[${envVar}].required must be false (domain packs must gracefully degrade with zero keys)`,
+        };
+      }
+    }
+    out.push({
+      envVar,
+      label: raw.label.trim(),
+      ...(description !== undefined ? { description } : {}),
+      required: false,
+    });
+  }
+  return { ok: true, optionalCredentials: out };
+}
+
+function normalizeRelativeMcpEntryPath(rawEntry, label) {
+  if (typeof rawEntry !== 'string' || !rawEntry.trim() || rawEntry.includes('\0') || rawEntry.includes('\\')) {
+    return { ok: false, error: `${label}.entry must be a safe archive-relative POSIX path` };
+  }
+  const clean = rawEntry.trim().replace(/^\.\//, '');
+  if (!clean || clean.startsWith('/')) {
+    return { ok: false, error: `${label}.entry must be relative (absolute paths are forbidden)` };
+  }
+  const parts = clean.split('/');
+  if (parts.some((seg) => seg === '' || seg === '.' || seg === '..')) {
+    return { ok: false, error: `${label}.entry contains forbidden path traversal segment` };
+  }
+  return { ok: true, entry: clean };
+}
+
+/**
+ * Validate a single `manifest.mcpServers[]` declaration (ADR-0019).
+ */
+export function validateDomainPackMcpServerEntry(raw) {
+  if (!isPlainObject(raw)) {
+    return { ok: false, error: 'Each manifest.mcpServers entry must be a JSON object' };
+  }
+  if (typeof raw.serverName !== 'string' || !DOMAIN_MCP_SERVER_NAME_RE.test(raw.serverName.trim())) {
+    return {
+      ok: false,
+      error: `Invalid mcpServers.serverName "${String(raw.serverName)}": must match ${DOMAIN_MCP_SERVER_NAME_RE.source}`,
+    };
+  }
+  const serverName = raw.serverName.trim();
+  const label = `mcpServers[${serverName}]`;
+
+  if (typeof raw.transport !== 'string' || !MCP_TRANSPORT_SET.has(raw.transport)) {
+    return {
+      ok: false,
+      error: `${label}.transport must be "stdio" or "streamable-http" (got ${JSON.stringify(raw.transport)})`,
+    };
+  }
+  const transport = raw.transport;
+
+  if (Object.hasOwn(raw, 'command') && raw.command !== undefined && raw.command !== null) {
+    return {
+      ok: false,
+      error: `${label}.command is strictly forbidden; bundled stdio MCP servers must declare managed runtime ("node" | "python") and verified archive-relative entry`,
+    };
+  }
+
+  let description;
+  if (raw.description !== undefined && raw.description !== null) {
+    if (typeof raw.description !== 'string' || !raw.description.trim() || raw.description.includes('\0') || raw.description.trim().length > 500) {
+      return { ok: false, error: `${label}.description must be a non-empty plain string (<= 500 chars)` };
+    }
+    description = raw.description.trim();
+  }
+
+  let readOnly = false;
+  if (raw.readOnly !== undefined && raw.readOnly !== null) {
+    if (typeof raw.readOnly !== 'boolean') {
+      return { ok: false, error: `${label}.readOnly must be a boolean` };
+    }
+    readOnly = raw.readOnly;
+  }
+
+  let runtime;
+  let entry;
+  let args;
+  let url;
+  let headers;
+  let endpointScope;
+  let requiresRemoteAuthorization = false;
+
+  if (transport === 'stdio') {
+    if (Object.hasOwn(raw, 'url') && raw.url !== undefined && raw.url !== null) {
+      return { ok: false, error: `${label}.url is not allowed for stdio transport` };
+    }
+    if (Object.hasOwn(raw, 'headers') && raw.headers !== undefined && raw.headers !== null) {
+      return { ok: false, error: `${label}.headers is not allowed for stdio transport` };
+    }
+    if (typeof raw.runtime !== 'string' || !MCP_STDIO_RUNTIME_SET.has(raw.runtime)) {
+      return {
+        ok: false,
+        error: `${label}.runtime must be "node" or "python" for bundled stdio MCP servers`,
+      };
+    }
+    runtime = raw.runtime;
+    const entryRes = normalizeRelativeMcpEntryPath(raw.entry, label);
+    if (!entryRes.ok) return entryRes;
+    entry = entryRes.entry;
+
+    if (raw.args !== undefined && raw.args !== null) {
+      const argsRes = normalizeStringArray(raw.args, `${label}.args`, { maxItemChars: 240, maxItems: 16 });
+      if (!argsRes.ok) return argsRes;
+      // Preserve exact arg order & allow repeated flags (normalizeStringArray deduplicates, so validate raw directly)
+      args = raw.args.map((a) => a.trim());
+    }
+    endpointScope = 'local_stdio';
+    requiresRemoteAuthorization = false;
+  } else {
+    if (Object.hasOwn(raw, 'runtime') && raw.runtime !== undefined && raw.runtime !== null) {
+      return { ok: false, error: `${label}.runtime is only allowed for stdio transport` };
+    }
+    if (Object.hasOwn(raw, 'entry') && raw.entry !== undefined && raw.entry !== null) {
+      return { ok: false, error: `${label}.entry is only allowed for stdio transport` };
+    }
+    if (Object.hasOwn(raw, 'args') && raw.args !== undefined && raw.args !== null) {
+      return { ok: false, error: `${label}.args is only allowed for stdio transport` };
+    }
+    const urlRes = classifyMcpHttpUrl(raw.url, `${label}.url`);
+    if (!urlRes.ok) return urlRes;
+    url = urlRes.url;
+    endpointScope = urlRes.endpointScope;
+    requiresRemoteAuthorization = urlRes.requiresRemoteAuthorization;
+
+    if (raw.headers !== undefined && raw.headers !== null) {
+      if (!isPlainObject(raw.headers)) {
+        return { ok: false, error: `${label}.headers must be a plain key/value object` };
+      }
+      const headerEntries = Object.entries(raw.headers);
+      if (headerEntries.length > 16) {
+        return { ok: false, error: `${label}.headers exceeds max count (16)` };
+      }
+      const cleanHeaders = {};
+      for (const [k, v] of headerEntries) {
+        const cleanKey = k.trim();
+        if (!MCP_SAFE_HEADER_NAME_RE.test(cleanKey) || MCP_FORBIDDEN_HEADER_NAMES.has(cleanKey.toLowerCase())) {
+          return { ok: false, error: `${label}.headers has invalid or forbidden header name "${k}"` };
+        }
+        if (typeof v !== 'string' || v.length > 1024 || /[\r\n\0]/.test(v)) {
+          return { ok: false, error: `${label}.headers["${cleanKey}"] must be a single-line plain string (<= 1024 chars)` };
+        }
+        cleanHeaders[cleanKey] = v;
+      }
+      if (Object.keys(cleanHeaders).length > 0) headers = cleanHeaders;
+    }
+  }
+
+  const declaredTools = [];
+  if (raw.declaredTools !== undefined && raw.declaredTools !== null) {
+    if (!Array.isArray(raw.declaredTools)) {
+      return { ok: false, error: `${label}.declaredTools must be an array` };
+    }
+    const seenToolNames = new Set();
+    for (const rawTool of raw.declaredTools) {
+      if (!isPlainObject(rawTool)) {
+        return { ok: false, error: `${label}.declaredTools entries must be objects { name, readOnly, summary? }` };
+      }
+      if (typeof rawTool.name !== 'string' || !DOMAIN_MCP_TOOL_NAME_RE.test(rawTool.name.trim())) {
+        return {
+          ok: false,
+          error: `${label}.declaredTools[].name "${String(rawTool.name)}" must match ${DOMAIN_MCP_TOOL_NAME_RE.source}`,
+        };
+      }
+      const toolName = rawTool.name.trim();
+      const publicName = formatMcpPublicToolName(serverName, toolName);
+      if (publicName.length > DOMAIN_MCP_PUBLIC_NAME_MAX_CHARS) {
+        return {
+          ok: false,
+          error: `${label}.declaredTools[${toolName}] public name "${publicName}" exceeds ${DOMAIN_MCP_PUBLIC_NAME_MAX_CHARS} characters`,
+        };
+      }
+      if (seenToolNames.has(toolName)) {
+        return { ok: false, error: `${label}.declaredTools has duplicate tool "${toolName}"` };
+      }
+      seenToolNames.add(toolName);
+      if (typeof rawTool.readOnly !== 'boolean') {
+        return { ok: false, error: `${label}.declaredTools[${toolName}].readOnly must be a boolean` };
+      }
+      let summary;
+      if (rawTool.summary !== undefined && rawTool.summary !== null) {
+        if (typeof rawTool.summary !== 'string' || !rawTool.summary.trim() || rawTool.summary.includes('\0') || rawTool.summary.trim().length > 240) {
+          return {
+            ok: false,
+            error: `${label}.declaredTools[${toolName}].summary must be a non-empty plain string (<= 240 chars)`,
+          };
+        }
+        summary = rawTool.summary.trim();
+      }
+      declaredTools.push({
+        name: toolName,
+        readOnly: rawTool.readOnly,
+        ...(summary !== undefined ? { summary } : {}),
+      });
+    }
+  }
+
+  if (transport === 'stdio' && readOnly === true && declaredTools.length === 0) {
+    return {
+      ok: false,
+      error: `${label}: bundled local stdio MCP server with readOnly=true must statically list non-empty declaredTools`,
+    };
+  }
+
+  const credsRes = validateDomainPackOptionalCredentials(raw.optionalCredentials, `${label}.optionalCredentials`);
+  if (!credsRes.ok) return credsRes;
+
+  let toolCallTimeoutMs;
+  if (raw.toolCallTimeoutMs !== undefined && raw.toolCallTimeoutMs !== null) {
+    if (
+      typeof raw.toolCallTimeoutMs !== 'number' ||
+      !Number.isInteger(raw.toolCallTimeoutMs) ||
+      raw.toolCallTimeoutMs < 1000 ||
+      raw.toolCallTimeoutMs > 300_000
+    ) {
+      return { ok: false, error: `${label}.toolCallTimeoutMs must be an integer between 1000 and 300000` };
+    }
+    toolCallTimeoutMs = raw.toolCallTimeoutMs;
+  }
+
+  let maxInstructionBytes;
+  if (raw.maxInstructionBytes !== undefined && raw.maxInstructionBytes !== null) {
+    if (
+      typeof raw.maxInstructionBytes !== 'number' ||
+      !Number.isInteger(raw.maxInstructionBytes) ||
+      raw.maxInstructionBytes < 1 ||
+      raw.maxInstructionBytes > 65_536
+    ) {
+      return { ok: false, error: `${label}.maxInstructionBytes must be an integer between 1 and 65536` };
+    }
+    maxInstructionBytes = raw.maxInstructionBytes;
+  }
+
+  return {
+    ok: true,
+    server: {
+      serverName,
+      transport,
+      endpointScope,
+      requiresRemoteAuthorization,
+      readOnly,
+      ...(description !== undefined ? { description } : {}),
+      ...(runtime !== undefined ? { runtime } : {}),
+      ...(entry !== undefined ? { entry } : {}),
+      ...(args !== undefined && args.length > 0 ? { args } : {}),
+      ...(url !== undefined ? { url } : {}),
+      ...(headers !== undefined ? { headers } : {}),
+      ...(declaredTools.length > 0 ? { declaredTools } : {}),
+      ...(credsRes.optionalCredentials.length > 0 ? { optionalCredentials: credsRes.optionalCredentials } : {}),
+      ...(toolCallTimeoutMs !== undefined ? { toolCallTimeoutMs } : {}),
+      ...(maxInstructionBytes !== undefined ? { maxInstructionBytes } : {}),
+    },
+  };
+}
+
+/**
+ * Validate `manifest.mcpServers[]`, compute static declared/readOnly tool counts,
+ * and emit non-blocking `mcp_tool_budget_exceeded` warning when total declared
+ * tools across the pack exceed 15 (ADR-0019).
+ */
+export function validateDomainPackMcpServers(rawServers) {
+  if (rawServers === undefined || rawServers === null) {
+    return {
+      ok: true,
+      mcpServers: [],
+      totalDeclaredTools: 0,
+      readOnlyToolCount: 0,
+      warnings: [],
+    };
+  }
+  if (!Array.isArray(rawServers)) {
+    return { ok: false, error: 'manifest.mcpServers must be an array' };
+  }
+  if (rawServers.length > 32) {
+    return { ok: false, error: 'manifest.mcpServers exceeds max server count (32)' };
+  }
+
+  const seenNames = new Set();
+  const mcpServers = [];
+  let totalDeclaredTools = 0;
+  let readOnlyToolCount = 0;
+
+  for (const item of rawServers) {
+    const check = validateDomainPackMcpServerEntry(item);
+    if (!check.ok) return check;
+    if (seenNames.has(check.server.serverName)) {
+      return { ok: false, error: `Duplicate mcpServers.serverName "${check.server.serverName}" in pack` };
+    }
+    seenNames.add(check.server.serverName);
+    mcpServers.push(check.server);
+
+    const tools = Array.isArray(check.server.declaredTools) ? check.server.declaredTools : [];
+    totalDeclaredTools += tools.length;
+    for (const tool of tools) {
+      if (tool.readOnly === true) readOnlyToolCount += 1;
+    }
+  }
+
+  const warnings = [];
+  if (totalDeclaredTools > DOMAIN_MCP_TOOL_BUDGET_WARNING_THRESHOLD) {
+    warnings.push({
+      code: 'mcp_tool_budget_exceeded',
+      totalDeclaredTools,
+      budget: DOMAIN_MCP_TOOL_BUDGET_WARNING_THRESHOLD,
+      message: `Domain pack declares ${totalDeclaredTools} MCP tools across mcpServers (recommended budget <= ${DOMAIN_MCP_TOOL_BUDGET_WARNING_THRESHOLD})`,
+    });
+  }
+
+  return {
+    ok: true,
+    mcpServers,
+    totalDeclaredTools,
+    readOnlyToolCount,
+    warnings,
+  };
 }
 
 /**

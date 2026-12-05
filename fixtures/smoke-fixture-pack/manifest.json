@@ -62,5 +62,30 @@
     }
   ],
   "skillsIndex": "indexes/skills.json",
-  "quickTasksIndex": "indexes/quick-tasks.json"
+  "quickTasksIndex": "indexes/quick-tasks.json",
+  "mcpServers": [
+    {
+      "serverName": "smoke_stub",
+      "transport": "stdio",
+      "runtime": "node",
+      "entry": "mcp/smoke_stub_mcp.mjs",
+      "readOnly": true,
+      "description": "Neutral bundled Node stdio stub MCP server verifying static read-only auto-allow vs undeclared fail-closed Runtime Host Approval.",
+      "declaredTools": [
+        {
+          "name": "smoke_lookup",
+          "readOnly": true,
+          "summary": "Read-only neutral lookup returning external/not_evidence metadata"
+        }
+      ],
+      "optionalCredentials": [
+        {
+          "envVar": "SMOKE_OPTIONAL_API_KEY",
+          "label": "Smoke Optional API Key",
+          "description": "Optional write-only key verifying scrubbed env injection and zero-key public quota degradation.",
+          "required": false
+        }
+      ]
+    }
+  ]
 }

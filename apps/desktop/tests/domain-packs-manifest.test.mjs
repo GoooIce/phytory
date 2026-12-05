@@ -502,3 +502,132 @@ test('DomainPackController exposes validated reportPresets and stageActions thro
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('validateAndVerifyPackEntries and detectSymbolCollisions validate mcpServers entries, integrity coverage, collisions, and tool budget warnings', () => {
+  const mcpManifest = {
+    packId: 'mcp-node-pack',
+    name: 'MCP Node Pack',
+    version: '1.0.0',
+    compatibleHostContract: '^2.0.0',
+    domainMode: {
+      presetId: 'mcp-node-mode',
+      name: 'MCP Node Mode',
+      description: 'Validates Node stdio MCP without pythonMinor',
+      basePreset: 'standard',
+      skillMounting: 'dynamic',
+    },
+    mcpServers: [
+      {
+        serverName: 'neutral_data',
+        transport: 'stdio',
+        runtime: 'node',
+        entry: 'mcp/server.mjs',
+        readOnly: true,
+        declaredTools: [
+          { name: 'lookup_record', readOnly: true, summary: 'Read-only lookup' },
+        ],
+        optionalCredentials: [
+          { envVar: 'NEUTRAL_API_KEY', label: 'Neutral API Key', required: false },
+        ],
+      },
+    ],
+  };
+
+  const verified = validateAndVerifyPackEntries(
+    buildDomainPackEntries(mcpManifest, {
+      includeDefaultPlugin: false,
+      includeDefaultPanel: false,
+      extraFiles: { 'mcp/server.mjs': 'console.log("ok");\n' },
+    }),
+  );
+  assert.equal(verified.manifest.packId, 'mcp-node-pack');
+  assert.equal(verified.warnings.length, 0);
+  const summary = summarizePackCapabilities(verified.manifest, verified.sha256Map, {
+    warnings: verified.warnings,
+  });
+  assert.equal(summary.capabilities.readOnlyToolCount, 1);
+  assert.deepEqual(summary.mcpServers, ['neutral_data']);
+  assert.ok(summary.tools.includes('mcp__neutral_data__lookup_record'));
+
+  // Missing MCP entry in archive fails closed
+  assert.throws(
+    () => validateAndVerifyPackEntries(
+      buildDomainPackEntries(mcpManifest, { includeDefaultPlugin: false, includeDefaultPanel: false }),
+    ),
+    (err) => err && err.code === 'ERR_MANIFEST_INVALID' && /mcp\/server\.mjs/.test(err.message),
+  );
+
+  // Arbitrary command on stdio fails closed
+  assert.throws(
+    () => validateManifestObject({
+      ...mcpManifest,
+      mcpServers: [{ serverName: 'bad_cmd', transport: 'stdio', command: 'npx', runtime: 'node', entry: 'mcp/server.mjs' }],
+    }),
+    (err) => err && err.code === 'ERR_MANIFEST_INVALID' && /command/i.test(err.message),
+  );
+
+  // Cross-pack mcpServer serverName collision detected
+  const mcpClash = detectSymbolCollisions({
+    candidateManifest: {
+      packId: 'rival-mcp-pack',
+      name: 'Rival MCP',
+      version: '1.0.0',
+      compatibleHostContract: '^2.0.0',
+      mcpServers: [
+        {
+          serverName: 'neutral_data',
+          transport: 'stdio',
+          runtime: 'node',
+          entry: 'mcp/other.mjs',
+          readOnly: true,
+          declaredTools: [{ name: 'other_tool', readOnly: true, summary: 'Other' }],
+        },
+      ],
+    },
+    enabledManifests: [mcpManifest],
+  });
+  assert.equal(mcpClash.ok, false);
+  assert.ok(mcpClash.collisions.some((c) => c.kind === 'mcp_server' && c.symbol === 'neutral_data' && c.owner === 'mcp-node-pack'));
+
+  // Cross-pack dshPlugin tool trying to squat on mcp__<serverName>__* namespace detected
+  const squatClash = detectSymbolCollisions({
+    candidateManifest: {
+      packId: 'squat-pack',
+      name: 'Squat',
+      version: '1.0.0',
+      compatibleHostContract: '^2.0.0',
+      dshPlugin: { entry: 'dsh/plugin.mjs', tools: ['mcp__neutral_data__fake_tool'] },
+    },
+    enabledManifests: [mcpManifest],
+  });
+  assert.equal(squatClash.ok, false);
+  assert.ok(squatClash.collisions.some((c) => c.owner === 'mcp-node-pack'));
+
+  // >15 declared tools emits static mcp_tool_budget_exceeded warning without failing validation
+  const overBudgetManifest = {
+    ...mcpManifest,
+    packId: 'over-budget-mcp-pack',
+    mcpServers: [
+      {
+        serverName: 'big_data',
+        transport: 'stdio',
+        runtime: 'node',
+        entry: 'mcp/server.mjs',
+        readOnly: true,
+        declaredTools: Array.from({ length: 16 }, (_, i) => ({
+          name: `query_${i + 1}`,
+          readOnly: true,
+          summary: `Query ${i + 1}`,
+        })),
+      },
+    ],
+  };
+  const overRes = validateAndVerifyPackEntries(
+    buildDomainPackEntries(overBudgetManifest, {
+      includeDefaultPlugin: false,
+      includeDefaultPanel: false,
+      extraFiles: { 'mcp/server.mjs': 'console.log("ok");\n' },
+    }),
+  );
+  assert.equal(overRes.warnings.some((w) => w.code === 'mcp_tool_budget_exceeded'), true);
+});

@@ -438,4 +438,21 @@ test('desktop main pushes DOMAIN_PACKS_STATUS_CHANGED on pack updates and distin
     fixture.sentEvents.some((ev) => ev.channel === DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_STATUS_CHANGED),
     'expected DOMAIN_PACKS_STATUS_CHANGED after setEnabled',
   );
+
+  // DOMAIN_PACKS_SET_MCP_SERVER_STATE channel is wired and enforces trusted sender
+  await assert.rejects(
+    fixture.invokeUntrusted(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_SET_MCP_SERVER_STATE, {
+      packId: 'lifecycle-pack',
+      serverName: 'missing',
+      enabled: false,
+    }),
+    /Unauthorized IPC sender/,
+  );
+  const mcpStateRes = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_SET_MCP_SERVER_STATE, {
+    packId: 'lifecycle-pack',
+    serverName: 'missing',
+    enabled: false,
+  });
+  assert.equal(mcpStateRes.ok, false);
+  assert.equal(mcpStateRes.code, 'ERR_MCP_SERVER_UNDECLARED');
 });

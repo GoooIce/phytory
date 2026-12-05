@@ -10,6 +10,7 @@ import {
   registerGlobalDomainPackSkillProvider,
 } from './domain-presets.mjs';
 import { loadAndRegisterDomainPackCatalog } from './domain-skill-registry.mjs';
+import { registerDomainPackMcpPreExecuteGuard } from './domain-pack-mcp.mjs';
 import { registerResearchTasks } from './research-tasks.mjs';
 import { registerSharedCanvases } from './shared-canvases.mjs';
 import { registerWorkbenchState } from './workbench-state.mjs';
@@ -70,6 +71,7 @@ function registerChartTools(ctx, config = {}) {
 export async function apply(ctx, config) {
   registerPhytorySidecars(ctx, config);
   await loadAndRegisterDomainPackCatalog(config?.domainExtensions);
+  registerDomainPackMcpPreExecuteGuard(ctx, { stateDir: config?.stateDir });
   registerDomainModePresets(ctx, config);
   registerGlobalDomainPackSkillProvider(ctx, config);
   registerDomainModeRoutes(ctx, config);

@@ -240,6 +240,7 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
     const commands: ToolReadReceiptEntry[] = [];
     const writes: ToolReadReceiptEntry[] = [];
     const evidences: ToolReadReceiptEntry[] = [];
+    const mcpReads: ToolReadReceiptEntry[] = [];
     let okFileReads = 0;
     let errorCount = 0;
     for (const entry of receiptEntries) {
@@ -253,9 +254,11 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
         writes.push(entry);
       } else if (entry.kind === 'evidence') {
         evidences.push(entry);
+      } else if (entry.kind === 'mcp-read') {
+        mcpReads.push(entry);
       }
     }
-    return { fileReads, commands, writes, evidences, okFileReads, errorCount };
+    return { fileReads, commands, writes, evidences, mcpReads, okFileReads, errorCount };
   }, [receiptEntries]);
 
   const isRunning = node.data.dshTurnState === 'running' || node.data.dshTurnState === 'waiting';
@@ -570,6 +573,7 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
                 receiptGroups.commands.length > 0 ? `命令 ${receiptGroups.commands.length}` : '',
                 receiptGroups.writes.length > 0 ? `写入 ${receiptGroups.writes.length}` : '',
                 receiptGroups.evidences.length > 0 ? `证据 ${receiptGroups.evidences.length}` : '',
+                receiptGroups.mcpReads.length > 0 ? `外部查库 ${receiptGroups.mcpReads.length}` : '',
                 receiptGroups.errorCount > 0 ? `失败 ${receiptGroups.errorCount}` : '',
               ].filter(Boolean).join(' · ')}
             </span>
@@ -706,6 +710,36 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
                         {entry.evidenceRecordId ? (
                           <code className="wb-provenance-range wb-tabular">{entry.evidenceRecordId}</code>
                         ) : null}
+                      </div>
+                      {entry.summary ? (
+                        <div className="wb-provenance-meta-text">{entry.summary}</div>
+                      ) : null}
+                      {entry.status === 'error' && entry.errorDetail ? (
+                        <div className="wb-provenance-error-note">{entry.errorDetail}</div>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+
+            {receiptGroups.mcpReads.length > 0 ? (
+              <div className="wb-provenance-group" data-receipt-group="mcp-read">
+                <div className="wb-provenance-group-label">外部查库（非存证 · {receiptGroups.mcpReads.length}）</div>
+                <ul className="wb-provenance-list">
+                  {receiptGroups.mcpReads.map(entry => (
+                    <li
+                      key={entry.id}
+                      className="wb-provenance-receipt-row"
+                      data-receipt-status={entry.status}
+                      data-receipt-provenance={entry.provenance ?? 'external/not_evidence'}
+                    >
+                      <div className="wb-provenance-receipt-head">
+                        <code className="wb-provenance-tool-tag">{entry.tool}</code>
+                        <span className={`wb-provenance-status-pill is-${entry.status}`}>
+                          {entry.status === 'ok' ? '已查库' : '失败'}
+                        </span>
+                        <code className="wb-provenance-range">external / not_evidence</code>
                       </div>
                       {entry.summary ? (
                         <div className="wb-provenance-meta-text">{entry.summary}</div>

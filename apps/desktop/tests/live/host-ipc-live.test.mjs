@@ -77,6 +77,21 @@ test(
             },
             skillsIndexPath: 'indexes/skills.json',
             quickTasksIndexPath: 'indexes/quick-tasks.json',
+            mcpServers: [
+              {
+                serverName: 'smoke_stub',
+                transport: 'stdio',
+                endpointScope: 'local_stdio',
+                runtime: 'node',
+                entry: 'mcp/smoke_stub_mcp.mjs',
+                readOnly: true,
+                enabled: true,
+                active: true,
+                declaredTools: [
+                  { name: 'smoke_lookup', readOnly: true, summary: 'Read-only neutral lookup' },
+                ],
+              },
+            ],
           },
         ],
         domainPackBindings: {
@@ -160,7 +175,7 @@ test(
       assert.equal(domExtPayload.domainModes[0].subdomainCount, 2);
       assert.equal(domExtPayload.domainModes[0].dynamicSkillCount, 4);
       assert.equal(domExtPayload.domainModes[0].quickTaskCount, 2);
-      assert.equal(domExtPayload.domainModes[0].readOnlyToolCount, 0);
+      assert.equal(domExtPayload.domainModes[0].readOnlyToolCount, 1);
 
       const stdDomExtRes = await fetch(`${ready.baseUrl}/thoughtdag/api/domain-extensions?presetId=standard`, { headers });
       assert.equal(stdDomExtRes.status, 200);

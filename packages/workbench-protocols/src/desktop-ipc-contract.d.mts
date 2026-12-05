@@ -64,6 +64,7 @@ export declare const DESKTOP_PRELOAD_CHANNELS: Readonly<{
   DOMAIN_PACKS_IMPORT: 'phytory:domain-packs:import';
   DOMAIN_PACKS_SET_ENABLED: 'phytory:domain-packs:set-enabled';
   DOMAIN_PACKS_BIND_DATASET: 'phytory:domain-packs:bind-dataset';
+  DOMAIN_PACKS_SET_MCP_SERVER_STATE: 'phytory:domain-packs:set-mcp-server-state';
   DOMAIN_PACKS_RESTART_ENGINE: 'phytory:domain-packs:restart-engine';
   DOMAIN_PACKS_STATUS_CHANGED: 'phytory:domain-packs:status-changed';
   WORKSPACE_OPEN_PATH: 'phytory:workspace:open-path';

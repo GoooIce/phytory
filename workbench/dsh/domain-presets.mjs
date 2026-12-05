@@ -207,6 +207,18 @@ export function registerDomainModePresets(ctx, config = {}) {
             basePreset,
             skillMounting: dm.skillMounting,
             ...(dm.environmentNote ? { environmentNote: dm.environmentNote } : {}),
+            ...(typeof config?.dshNodeModulesDir === 'string' && config.dshNodeModulesDir.trim()
+              ? { dshNodeModulesDir: config.dshNodeModulesDir.trim() }
+              : {}),
+            ...(typeof config?.stateDir === 'string' && config.stateDir.trim()
+              ? { stateDir: config.stateDir.trim() }
+              : {}),
+            ...(typeof (config?.pythonBin ?? config?.python) === 'string' && String(config?.pythonBin ?? config?.python).trim()
+              ? { pythonBin: String(config?.pythonBin ?? config?.python).trim() }
+              : {}),
+            ...(typeof config?.nodeBin === 'string' && config.nodeBin.trim()
+              ? { nodeBin: config.nodeBin.trim() }
+              : {}),
           },
         },
       ]
