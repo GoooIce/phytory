@@ -12,7 +12,7 @@
  * Scans the universal Phytory base target surface for:
  *   1. license-forbidden           - Non-OSI / MIT-incompatible deps (GPL/LGPL/AGPL/CC-BY-NC/SSPL/BSL/etc.),
  *                                    plus CC BY-NC / ARS / copyleft headers in source, skills & vendor LICENSE
- *   2. network-private-host        - RFC1918 192.168.x.x, devnas.local, dev.local, personal home paths
+ *   2. network-private-host        - RFC1918 (192.168/10/172.16-31), Tailscale CGNAT (100.64-127), link-local (169.254), private remote endpoints (.local/.internal/.corp/.lan/.ts.net/.home.arpa), personal home paths
  *   3. cross-layer-relation-import - references or imports to relation-plugin/
  *   4. maize-domain-hardcode          - maize identifiers, dataset/figure-4f strings, relation presets, :8014, /relation-evidence/api
  *   5. secret-browser-storage         - localStorage reading/writing thoughtdag.providers or thoughtdag.judge
@@ -21,6 +21,8 @@
  *   8. license-attribution         - Upstream dsh identity, copyright and MIT terms remain in third-party notices
  *   9. domain-neutral-base         - Retired domain defaults, routes, projections and styles stay out of base UI/desktop source (ADR-0008)
  *  10. tracked-symlink             - Git-tracked symlinks (e.g. accidental `make worktree-deps` `.venv`/`node_modules` symlinks) are disallowed
+ *  11. bio-domain-hardcode         - Bioinformatics mode, MCP tool, and private bio pack identifiers stay out of MIT base code & neutral fixtures (#165)
+ *  12. private-skill-source        - External private skill repository identifiers (codar, speedai, diagram-to-pptx, scientific-skills) stay out of MIT base (#165)
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -36,6 +38,7 @@ export const BASE_TARGET_PATHS = Object.freeze({
   desktopSrcDir: 'apps/desktop/src',
   smokePackDir: 'fixtures/smoke-fixture-pack',
   packagingRuntimeDir: 'packaging/python-runtime',
+  pipelineDir: 'pipeline',
   pythonModules: Object.freeze([
     'pipeline/stat_charts.py',
     'pipeline/dsh_invocation.py',
@@ -182,10 +185,46 @@ const MAIZE_HARDCODE_PATTERNS = [
   { label: '/relation-evidence/api', re: /\/relation-evidence\/api/ },
 ];
 
+const BIO_HARDCODE_PATTERNS = [
+  { label: 'bioinformatics-mode', re: /\bbioinformatics[-_]mode\b/i },
+  { label: 'bio_public_data', re: /\bbio[-_]public[-_]data\b/i },
+  { label: 'bio_gene_lookup', re: /\bbio[-_]gene[-_]lookup\b/i },
+  { label: 'bio_literature_quick_lookup', re: /\bbio[-_]literature[-_]quick[-_]lookup\b/i },
+  { label: 'phytory-bio-pack', re: /\bphytory[-_]bio[-_]pack\b/i },
+  { label: 'bio_domain_pack', re: /\bbio[-_]domain[-_]pack\b/i },
+  { label: 'bio_mcp_server', re: /\bbio[-_]mcp[-_]server\b/i },
+  { label: 'bio_quick_tasks', re: /\bbio[-_]quick[-_]tasks\b/i },
+];
+
+const PRIVATE_SKILL_SOURCE_PATTERNS = [
+  { label: 'codar', re: /\bcodar\b/i },
+  { label: 'speedai', re: /\bspeedai\b/i },
+  { label: 'diagram-to-pptx', re: /\bdiagram[-_]to[-_]pptx\b/i },
+  { label: 'claude-scientific-skills', re: /\bclaude[-_]scientific[-_]skills\b/i },
+  { label: 'k-dense-ai', re: /\bk-dense-ai\b/i },
+  { label: 'scientific-skills', re: /\bscientific[-_]skills\b/i },
+];
+
 const NETWORK_HOST_PATTERNS = [
   { label: 'private IP 192.168.x.x', re: /192\.168\.\d+\.\d+/ },
+  { label: 'private IP 10.x.x.x', re: /(?<![0-9.])10\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/ },
+  { label: 'private IP 172.16-31.x.x', re: /(?<![0-9.])172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}\b/ },
+  { label: 'Tailscale / CGNAT IP 100.64-127.x.x', re: /(?<![0-9.])100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b/ },
+  { label: 'link-local IP 169.254.x.x', re: /(?<![0-9.])169\.254\.\d{1,3}\.\d{1,3}\b/ },
   { label: 'devnas.local', re: /\bdevnas\.local\b/i },
   { label: 'dev.local', re: /\bdev\.local\b/i },
+  {
+    label: 'private remote endpoint URL',
+    re: /\b(?:https?|wss?|ssh):\/\/(?:[^/\s:@"'`]+@)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:local|internal|corp|lan|ts\.net|home\.arpa)(?::\d+)?(?:\/|\b)/i,
+  },
+  {
+    label: 'private Tailscale/home.arpa host',
+    re: /\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:ts\.net|home\.arpa)\b/i,
+  },
+  {
+    label: 'private internal hostname',
+    re: /\b[a-z0-9-]+(?:\.[a-z0-9-]+)+\.(?:internal|corp|lan)\b/i,
+  },
   { label: '/Users/<user>/', re: /\/Users\/(?!example\b)[A-Za-z0-9._-]+\// },
   { label: '/home/<user>/', re: /\/home\/(?!example\b)[A-Za-z0-9._-]+\// },
   { label: 'Windows C:\\Users\\<user>\\', re: /C:\\{1,2}Users\\{1,2}(?!example(?:\\|$))[A-Za-z0-9._-]+\\{1,2}/i },
@@ -791,6 +830,34 @@ function scanSourceFile(root, absFile, violations) {
         });
       }
     }
+
+    // 11. bio-domain-hardcode (#165)
+    for (const pattern of BIO_HARDCODE_PATTERNS) {
+      if (pattern.re.test(line)) {
+        violations.push({
+          rule: 'bio-domain-hardcode',
+          file: relFile,
+          line: lineNo,
+          snippet,
+          message: `Bioinformatics domain hardcode detected in MIT base (${pattern.label})`,
+        });
+        break;
+      }
+    }
+
+    // 12. private-skill-source (#165)
+    for (const pattern of PRIVATE_SKILL_SOURCE_PATTERNS) {
+      if (pattern.re.test(line)) {
+        violations.push({
+          rule: 'private-skill-source',
+          file: relFile,
+          line: lineNo,
+          snippet,
+          message: `External private skill repository identifier detected in MIT base (${pattern.label})`,
+        });
+        break;
+      }
+    }
   }
 }
 
@@ -846,6 +913,7 @@ export function scanBaseCompliance({ root = SCRIPT_REPO_ROOT, scope } = {}) {
         BASE_TARGET_PATHS.desktopSrcDir,
         BASE_TARGET_PATHS.smokePackDir,
         BASE_TARGET_PATHS.packagingRuntimeDir,
+        BASE_TARGET_PATHS.pipelineDir,
         ...BASE_TARGET_PATHS.pythonModules,
         ...BASE_TARGET_PATHS.skillDirs,
       ];

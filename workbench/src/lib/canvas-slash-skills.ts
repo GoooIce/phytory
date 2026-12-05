@@ -119,6 +119,7 @@ function isProjectDshSkill(skill: DshSkillOption, catalogByName: Map<string, Phy
   if (catalogByName.has(skill.name)) return true;
   if (skill.role === 'methodology' || skill.role === 'research-action') return true;
   if (skill.source === 'project-dsh') return true;
+  if (skill.domainPackId || skill.source === 'domain-pack' || skill.source?.startsWith('domain-pack:')) return true;
   if (typeof skill.source === 'string' && skill.source !== '' && skill.source !== 'unknown') {
     return false;
   }

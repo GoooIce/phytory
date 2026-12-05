@@ -19,16 +19,22 @@ import {
 import { useWorkbench } from '../store.ts';
 import { openPhytoryWizardDrawer } from '../lib/phytory-collab-ui-store.ts';
 import { listPhytoryRetrosApi, runPhytoryRetroApi, upsertRetroCanvasNode } from '../lib/phytory-retro-client.ts';
-import { useDomainExtensions } from '../lib/domain-extensions.ts';
+import { useDomainExtensions, useDomainModes } from '../lib/domain-extensions.ts';
+import type { DomainQuickTaskDef } from '../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
+import {
+  clearPendingQuickTaskForDraft,
+  isBuiltinPresetId,
+} from '../lib/domain-mode-mounting.ts';
 import {
   getAvailableDshModelCatalog,
   getFallbackDshPresets,
   listAvailableDshPresets,
 } from '../lib/dsh-canvas-session.ts';
 import { toCanvasModelId, toSettingsModelId } from '../lib/dsh-model-id.ts';
-import { localizePresetLabel } from '../lib/execution-channel.ts';
 import type { DshPresetOption, HostModelCatalog } from '../lib/host-bridge.ts';
 import { DEFAULT_AGENT_MODEL } from '../lib/settings.ts';
+import { DomainModePresetSelector } from '../components/DomainModePresetSelector.tsx';
+import { DomainQuickTasksPopover } from '../components/DomainQuickTasksPopover.tsx';
 import { ExecutionChannelPicker } from './ExecutionChannelPicker.tsx';
 import { Icon } from './icons.tsx';
 
@@ -36,6 +42,7 @@ export interface CanvasToolbarProps {
   lineageActive?: boolean;
   onToggleLineage?: () => void;
   onNewQuestion?: () => void;
+  onPickQuickTask?: (task: DomainQuickTaskDef) => void;
   onImportMaterials?: () => void;
   onQuickSearch?: () => void;
   onFanIn?: () => void;
@@ -58,6 +65,7 @@ export function CanvasToolbar({
   lineageActive = false,
   onToggleLineage,
   onNewQuestion,
+  onPickQuickTask,
   onImportMaterials,
   onQuickSearch,
 }: CanvasToolbarProps) {
@@ -86,6 +94,7 @@ export function CanvasToolbar({
   const canvasBlocked = readOnly || presentation || switchingProject;
   const locale = useWorkbench((state) => state.locale);
   const domainExtensions = useDomainExtensions();
+  const domainModes = useDomainModes();
 
   const [presets, setPresets] = useState<DshPresetOption[]>(() => getFallbackDshPresets(locale));
   const normalizedModel = toCanvasModelId(agentModel);
@@ -266,11 +275,22 @@ export function CanvasToolbar({
     }
   };
 
-  const activePresetOption = presets.find((item) => item.id === agentPreset);
-  const presetTooltip = activePresetOption?.description
-    ? `${activePresetOption.name}：${activePresetOption.description}`
-    : `默认执行模式：${activePresetOption?.name ?? localizePresetLabel(agentPreset, undefined, locale)}`;
+  const activeDomainMode = domainModes.find((mode) => mode.presetId === agentPreset) ?? null;
   const morePortalTarget = morePortalRoot instanceof Document ? morePortalRoot.body : morePortalRoot;
+
+  const handleSelectToolbarPreset = (nextPresetId: string) => {
+    if (canvasBlocked) return;
+    setAgentPreset(nextPresetId);
+    if (isBuiltinPresetId(nextPresetId)) {
+      const wb = useWorkbench.getState();
+      if (wb.selectedId) {
+        const selectedNode = wb.nodes.find((item) => item.id === wb.selectedId);
+        if (selectedNode && !selectedNode.data.dshPreset) {
+          clearPendingQuickTaskForDraft(selectedNode.id);
+        }
+      }
+    }
+  };
 
   return (
     <div className="wb-canvas-toolbar wb-canvas-toolbar--proto" data-workbench-toolbar="" role="toolbar" aria-label="画布工具">
@@ -350,27 +370,30 @@ export function CanvasToolbar({
             role="group"
             aria-label="画布默认执行通道"
           >
-            {presets.length >= 2 ? (
-              <select
-                className="wb-dsh-select wb-toolbar-channel-select"
-                aria-label="默认执行模式"
-                data-toolbar-preset-select=""
-                data-tooltip={presetTooltip}
+            <DomainModePresetSelector
+              scope="toolbar"
+              value={agentPreset}
+              presets={presets}
+              domainModes={domainModes}
+              locale={locale}
+              disabled={canvasBlocked}
+              onSelect={handleSelectToolbarPreset}
+            />
+            {activeDomainMode && activeDomainMode.quickTasks.length > 0 ? (
+              <DomainQuickTasksPopover
+                scope="toolbar"
+                modeName={activeDomainMode.name}
+                capabilities={activeDomainMode.capabilities}
+                quickTasks={activeDomainMode.quickTasks}
+                locale={locale}
                 disabled={canvasBlocked}
-                value={agentPreset}
-                onChange={(event) => {
-                  if (!canvasBlocked) setAgentPreset(event.target.value);
+                onSelectQuickTask={(task) => {
+                  if (canvasBlocked) return;
+                  if (onPickQuickTask) {
+                    onPickQuickTask(task);
+                  }
                 }}
-              >
-                {presets.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name}
-                  </option>
-                ))}
-                {!presets.some((item) => item.id === agentPreset) ? (
-                  <option value={agentPreset}>{localizePresetLabel(agentPreset, undefined, locale)}</option>
-                ) : null}
-              </select>
+              />
             ) : null}
             <ExecutionChannelPicker
               catalog={catalog}

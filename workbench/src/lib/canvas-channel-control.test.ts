@@ -280,18 +280,22 @@ const harnessPromise = loadTsxHarness<ChannelHarness>({
   return loaded.exports;
 });
 
-test('CanvasToolbar hides preset select when only 1 mode exists and shows localized preset + ExecutionChannelPicker when >=2 modes exist', async () => {
+test('CanvasToolbar renders Variant A grouped mode selector with localized preset + ExecutionChannelPicker and hides quick tasks on builtin modes', async () => {
   const harness = await harnessPromise;
   const singleModeHtml = harness.renderToolbarSingleMode();
   assert.match(singleModeHtml, /data-canvas-default-channel-group=""/);
   assert.match(singleModeHtml, /data-toolbar-channel-trigger=""/);
   assert.match(singleModeHtml, /data-toolbar-model-trigger=""/);
-  assert.doesNotMatch(singleModeHtml, /data-toolbar-preset-select=""/);
+  assert.match(singleModeHtml, /data-toolbar-preset-select=""/);
+  assert.match(singleModeHtml, /data-domain-mode-trigger="toolbar"/);
+  assert.match(singleModeHtml, /标准模式/);
   assert.doesNotMatch(singleModeHtml, /data-toolbar-model-select=""/);
+  assert.doesNotMatch(singleModeHtml, /data-quick-tasks-trigger=/);
 
   const multiModeHtml = harness.renderToolbarMultiMode();
   assert.match(multiModeHtml, /data-toolbar-preset-select=""/);
-  assert.match(multiModeHtml, /<option value="standard"[^>]*>标准模式<\/option>/);
+  assert.match(multiModeHtml, /data-domain-mode-active="standard"/);
+  assert.match(multiModeHtml, /标准模式/);
   assert.doesNotMatch(multiModeHtml, /dsh 通用模式/);
   assert.match(multiModeHtml, /data-toolbar-channel-trigger=""/);
 });

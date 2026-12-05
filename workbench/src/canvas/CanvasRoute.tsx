@@ -116,6 +116,9 @@ import { isBranchReferenceEdge } from '../lib/canvas-drafts.ts';
 import { addBranchReference, launchInlineThoughtOnCanvas, openBranchDraft, openFanInDraft, removeBranchReference, wireReferenceToFollowUp } from '../lib/canvas-draft-store.ts';
 import { CanvasEmptyOverlay } from './EmptyCanvasTipsCarousel.tsx';
 import { focusDraftTextareaAtEnd } from './ResearchCanvasDraftInput.tsx';
+import { editResearchCanvasDraft } from '../lib/research-canvas-send.ts';
+import { setPendingQuickTaskForDraft } from '../lib/domain-mode-mounting.ts';
+import type { DomainQuickTaskDef } from '../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
 import { collectFoldableChains } from '../lib/canvas-fold-chains.ts';
 import { Handle, Position } from '@xyflow/react';
 import { OverviewCardShell } from './nodes/OverviewCardShell.tsx';
@@ -1300,12 +1303,17 @@ function CanvasSurface() {
     };
   };
 
-  const launchInlineNode = useCallback((options?: { position?: { x: number; y: number }; initialText?: string }) => {
+  const launchInlineNode = useCallback((options?: {
+    position?: { x: number; y: number };
+    initialText?: string;
+    onCreatedDraft?: (draftId: string) => void;
+  }) => {
     if (readOnly || presentation || switchingProject) return;
     void launchInlineThoughtOnCanvas({
       position: options?.position,
       initialText: options?.initialText,
       onCreatedDraft: (draftId) => {
+        options?.onCreatedDraft?.(draftId);
         window.setTimeout(() => {
           const field = canvasRef.current?.querySelector<HTMLTextAreaElement>(`[data-research-canvas-draft-input="${CSS.escape(draftId)}"]`);
           if (!field || field.disabled) return;
@@ -1319,6 +1327,37 @@ function CanvasSurface() {
       },
     });
   }, [openResearchComposer, presentation, readOnly, switchingProject]);
+
+  const handlePickToolbarQuickTask = useCallback((task: DomainQuickTaskDef) => {
+    if (readOnly || presentation || switchingProject) return;
+    const wb = useWorkbench.getState();
+    const selectedDraft = wb.selectedId
+      ? wb.nodes.find((item) => (
+          item.id === wb.selectedId
+          && !item.data.archived
+          && Boolean(item.data.questionDraft)
+          && !item.data.canvasExecution
+          && !item.data.researchDelivery
+        ))
+      : undefined;
+    if (selectedDraft) {
+      editResearchCanvasDraft(selectedDraft.id, task.displayPrompt);
+      setPendingQuickTaskForDraft(selectedDraft.id, task.id);
+      window.setTimeout(() => {
+        const field = canvasRef.current?.querySelector<HTMLTextAreaElement>(
+          `[data-research-canvas-draft-input="${CSS.escape(selectedDraft.id)}"]`,
+        );
+        if (field && !field.disabled) focusDraftTextareaAtEnd(field);
+      }, 40);
+      return;
+    }
+    launchInlineNode({
+      initialText: task.displayPrompt,
+      onCreatedDraft: (draftId) => {
+        setPendingQuickTaskForDraft(draftId, task.id);
+      },
+    });
+  }, [launchInlineNode, presentation, readOnly, switchingProject]);
 
   const launchFanInInlineNode = useCallback((sourceIds: string[]) => {
     if (readOnly || presentation || switchingProject) return;
@@ -1522,6 +1561,7 @@ function CanvasSurface() {
           lineageActive={lineageActive}
           onToggleLineage={() => setLineageActive(prev => !prev)}
           onNewQuestion={!presentation && !switchingProject ? () => launchInlineNode() : undefined}
+          onPickQuickTask={!presentation && !switchingProject ? handlePickToolbarQuickTask : undefined}
           onImportMaterials={!presentation && !switchingProject ? () => setImportPrompt({ position: { x: 160, y: 120 } }) : undefined}
           onQuickSearch={() => setQuickSearchOpen(true)}
           onFanIn={!presentation && !switchingProject ? () => launchFanInInlineNode(selectedIds) : undefined}

@@ -55,6 +55,7 @@ import { CompactCitationResponse, navigateInlineCitation } from '../InlineCitati
 import { PhytoryRouterCard } from '../PhytoryRouterCard.tsx';
 import { InlineSessionQaCard } from '../InlineSessionQaCard.tsx';
 import { DomainModelReceiptStrip } from '../DomainModelReceiptStrip.tsx';
+import { DynamicSkillMountStrip } from '../../components/DynamicSkillMountStrip.tsx';
 import { SmartZoneBadge } from '../SmartZoneBadge.tsx';
 import { smartZoneHeaderLabel } from '../../lib/smart-zone.ts';
 import { resolveThoughtNodeSemanticTitle } from '../../lib/title-actions.ts';
@@ -233,6 +234,11 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   );
   const effectiveProvenance = data.turnProvenance ?? requestAnchorNode?.data.turnProvenance;
   const effectiveToolReadReceipt = data.toolReadReceipt ?? requestAnchorNode?.data.toolReadReceipt;
+  const effectiveDynamicSkillMount = data.dynamicSkillMount ?? requestAnchorNode?.data.dynamicSkillMount;
+  const mcpReadReceipts = useMemo(
+    () => (effectiveToolReadReceipt?.entries ?? []).filter((entry) => entry.kind === 'mcp-read'),
+    [effectiveToolReadReceipt],
+  );
   const carriedAncestors = useCarriedSessionAncestors(id);
   const answerCitationContext = useMemo<MarkdownCitationContext>(() => ({
     provenance: effectiveProvenance,
@@ -905,6 +911,13 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   ) : null}
                 </>
               ) : null}
+              {effectiveDynamicSkillMount ? (
+                <DynamicSkillMountStrip
+                  state={effectiveDynamicSkillMount}
+                  surface="canvas"
+                  locale={locale}
+                />
+              ) : null}
               {response !== '' ? (() => {
                 const compactResponseContent = data.response.includes('[') || data.response.includes('@') ? (
                   <CompactCitationResponse
@@ -1039,6 +1052,39 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   </div>
                 );
               })() : null}
+              {mcpReadReceipts.length > 0 ? (
+                <details
+                  className="wb-card-receipt-strip nodrag nopan"
+                  data-thought-card-receipt={id}
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onMouseDown={(event) => event.stopPropagation()}
+                >
+                  <summary className="wb-card-receipt-summary">
+                    <span>
+                      {locale === 'en'
+                        ? `Tool-Read Receipt · ${mcpReadReceipts.length} external lookup(s) (non-evidence)`
+                        : `实读回执 · ${mcpReadReceipts.length} 次外部查库（非科研存证）`}
+                    </span>
+                    <span className="wb-receipt-external-badge">external / not_evidence</span>
+                  </summary>
+                  <ul className="wb-card-receipt-list">
+                    {mcpReadReceipts.map((entry) => (
+                      <li
+                        key={entry.id}
+                        className="wb-card-receipt-item"
+                        data-receipt-kind="mcp-read"
+                        data-receipt-provenance={entry.provenance ?? 'external/not_evidence'}
+                      >
+                        <span className="wb-card-receipt-main">
+                          <code className="wb-card-receipt-tool">{entry.tool}</code>
+                          {entry.summary ? ` · ${entry.summary}` : ''}
+                        </span>
+                        <span className="wb-receipt-external-badge">external / not_evidence</span>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              ) : null}
               {data.waitWhatResult ? (
                 <WaitWhatInlineBox
                   nodeId={id}
@@ -1532,6 +1578,13 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
             <RevisionInvarianceBanner nodeId={id} check={data.revisionInvarianceCheck} variant="fullscreen" readOnly={!canMutate} />
           ) : null}
           {question ? <div className="wb-question wb-question--lead">{question}</div> : null}
+          {effectiveDynamicSkillMount ? (
+            <DynamicSkillMountStrip
+              state={effectiveDynamicSkillMount}
+              surface="canvas"
+              locale={locale}
+            />
+          ) : null}
           {data.response ? (
             <div className="wb-drawer-markdown" data-fullscreen-markdown-response="">
               <SafeMarkdownView text={data.response} citationContext={answerCitationContext} />
