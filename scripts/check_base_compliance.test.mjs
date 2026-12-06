@@ -738,3 +738,40 @@ test('network-private-host: blocks RFC1918 10/172, Tailscale CGNAT, link-local, 
     },
   );
 });
+
+test('ADR-0020 report stage, isolated panel, and Python query surfaces enforce ledger isolation and domain neutrality', () => {
+  withFixture(
+    {
+      'workbench/src/session/stage-blocks.tsx': [
+        "export const badLedger = () => fetch('/api/human-decisions', { method: 'POST' });",
+        "export const clean = 'kpi_strip';",
+      ].join('\n'),
+      'workbench/src/evidence/IsolatedDomainPanel.tsx': [
+        "const forbidden = '/api/human-records';",
+      ].join('\n'),
+      'workbench/src/lib/session-stage-store.ts': [
+        "const badWrite = fetch('/api/human-records', { method: 'POST' });",
+      ].join('\n'),
+      'workbench/dsh/workspace-reports.py': [
+        "BAD_DOMAIN = 'Zm00001d000001'",
+        "BAD_HOST = 'http://192.168.1.99:9000/api'",
+      ].join('\n'),
+      'packages/workbench-protocols/src/workspace-report-stage-contract.mjs': [
+        "export const leaked = 'GwasRoute';",
+      ].join('\n'),
+    },
+    (root) => {
+      const res = scanBaseCompliance({ root });
+      assert.equal(res.ok, false);
+      const summary = res.violations.map((v) => `${v.file}:${v.line}:${v.rule}`).sort();
+      assert.deepEqual(summary, [
+        'packages/workbench-protocols/src/workspace-report-stage-contract.mjs:1:domain-neutral-base',
+        'workbench/dsh/workspace-reports.py:1:maize-domain-hardcode',
+        'workbench/dsh/workspace-reports.py:2:network-private-host',
+        'workbench/src/evidence/IsolatedDomainPanel.tsx:1:phytory-skills-ledger-isolation',
+        'workbench/src/lib/session-stage-store.ts:1:phytory-skills-ledger-isolation',
+        'workbench/src/session/stage-blocks.tsx:1:phytory-skills-ledger-isolation',
+      ]);
+    },
+  );
+});

@@ -304,11 +304,28 @@ function buildCanvasReplayContext(params: {
   const sharedFilters = sanitizeReplayFiltersMap(
     params.sharedFilters !== undefined ? params.sharedFilters : slice?.sharedFilters,
   );
-  const cardFilters = sanitizeReplayFiltersMap(
-    params.cardFilters !== undefined
-      ? params.cardFilters
-      : (reportId && slice?.filtersByReportId?.[reportId] ? slice.filtersByReportId[reportId] : card?.activeFilters),
+  const rawCardFilters = params.cardFilters !== undefined
+    ? params.cardFilters
+    : (reportId && slice?.filtersByReportId?.[reportId] ? slice.filtersByReportId[reportId] : card?.activeFilters);
+  const declaredCardFilterKeys = new Set(
+    Array.isArray(card?.filters) ? card.filters.map((f) => f.key) : [],
   );
+  const subscribedSharedKeys = new Set(card?.subscribesTo?.sharedFilters ?? []);
+  const filteredCardFilters = rawCardFilters
+    ? (() => {
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(rawCardFilters)) {
+          const isSharedOnly = !declaredCardFilterKeys.has(k)
+            && (
+              subscribedSharedKeys.has(k)
+              || Boolean(sharedFilters && Object.prototype.hasOwnProperty.call(sharedFilters, k))
+            );
+          if (!isSharedOnly) out[k] = v;
+        }
+        return out;
+      })()
+    : undefined;
+  const cardFilters = sanitizeReplayFiltersMap(filteredCardFilters);
 
   const focusedEntity = sanitizeFocusedEntity(
     params.focusedEntity !== undefined
@@ -732,6 +749,30 @@ export function buildComposedViewFromReportCard(
     ? options.stageSlice
     : resolveStageSliceForCapture(workspaceId);
 
+  const declaredCardFilterKeys = new Set(
+    Array.isArray(card.filters) ? card.filters.map((f) => f.key) : [],
+  );
+  const subscribedSharedKeys = new Set(card.subscribesTo?.sharedFilters ?? []);
+  const effectiveSharedForCapture = sanitizeReplayFiltersMap(
+    options.sharedFilters !== undefined ? options.sharedFilters : stageSlice?.sharedFilters,
+  );
+  const cardOnlyActiveFilters = activeFilters
+    ? (() => {
+        const filtered: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(activeFilters)) {
+          const isSharedOnly = !declaredCardFilterKeys.has(k)
+            && (
+              subscribedSharedKeys.has(k)
+              || Boolean(effectiveSharedForCapture && Object.prototype.hasOwnProperty.call(effectiveSharedForCapture, k))
+            );
+          if (!isSharedOnly) {
+            filtered[k] = v;
+          }
+        }
+        return Object.keys(filtered).length > 0 ? filtered : undefined;
+      })()
+    : undefined;
+
   const replayContext = buildCanvasReplayContext({
     workspaceId,
     stageSlice,
@@ -742,7 +783,7 @@ export function buildComposedViewFromReportCard(
     analysisIndexFingerprint: options.analysisIndexFingerprint,
     excludeSemanticMissing: options.excludeSemanticMissing,
     sharedFilters: options.sharedFilters,
-    cardFilters: activeFilters,
+    cardFilters: cardOnlyActiveFilters ?? {},
     focusedEntity: options.focusedEntity,
     sourceSessionId,
     capturedAt: nowIso,
