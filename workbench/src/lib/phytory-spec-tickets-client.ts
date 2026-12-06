@@ -16,6 +16,12 @@ import type {
   PhytoryWorkspaceSnapshot,
   WorkItemRecord,
 } from '../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
+import {
+  HostApiError,
+  hostRequestJson,
+  type HostJsonErrorMapper,
+  type HostTransportOption,
+} from './host-json-transport.ts';
 
 export interface OpenDecisionSummary {
   id: string;
@@ -24,9 +30,9 @@ export interface OpenDecisionSummary {
   claimedBy: string | null;
 }
 
-export class OpenDecisionsBlockError extends Error {
-  readonly status = 409;
-  readonly code = 'OPEN_DECISIONS_REMAIN';
+export class OpenDecisionsBlockError extends HostApiError {
+  override readonly status = 409;
+  override readonly code = 'OPEN_DECISIONS_REMAIN';
   readonly effortId: string;
   readonly effortSlug: string;
   readonly effortTitle: string;
@@ -44,8 +50,10 @@ export class OpenDecisionsBlockError extends Error {
       fogItems?: Array<{ id: string; text: string }>;
       resolvedCount?: number;
     },
+    details?: Record<string, unknown>,
   ) {
-    super(message);
+    super(409, message, 'OPEN_DECISIONS_REMAIN', details);
+    this.name = 'OpenDecisionsBlockError';
     this.effortId = payload.effortId ?? '';
     this.effortSlug = payload.effortSlug ?? '';
     this.effortTitle = payload.effortTitle ?? '';
@@ -55,47 +63,23 @@ export class OpenDecisionsBlockError extends Error {
   }
 }
 
-export class SpecTicketsApiError extends Error {
-  readonly status: number;
-  readonly code?: string;
-  readonly details?: Record<string, unknown>;
-
-  constructor(status: number, message: string, code?: string, details?: Record<string, unknown>) {
-    super(message);
-    this.status = status;
-    this.code = code;
-    this.details = details;
-  }
-}
-
-async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, {
-    credentials: 'same-origin',
-    cache: 'no-store',
-    ...init,
-    headers: {
-      ...(init?.body ? { 'content-type': 'application/json' } : {}),
-      ...(init?.headers ?? {}),
-    },
-  });
-  const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null;
-  if (!response.ok) {
-    const message = typeof payload?.error === 'string' ? payload.error : `请求失败（HTTP ${response.status}）`;
-    const code = typeof payload?.code === 'string' ? payload.code : undefined;
-    if (response.status === 409 && code === 'OPEN_DECISIONS_REMAIN') {
-      throw new OpenDecisionsBlockError(message, {
+const mapSpecTicketsError: HostJsonErrorMapper = ({ status, code, message, payload }) => {
+  if (status === 409 && code === 'OPEN_DECISIONS_REMAIN') {
+    return new OpenDecisionsBlockError(
+      message,
+      {
         effortId: typeof payload?.effortId === 'string' ? payload.effortId : '',
         effortSlug: typeof payload?.effortSlug === 'string' ? payload.effortSlug : '',
         effortTitle: typeof payload?.effortTitle === 'string' ? payload.effortTitle : '',
         openTickets: Array.isArray(payload?.openTickets) ? (payload.openTickets as OpenDecisionSummary[]) : [],
         fogItems: Array.isArray(payload?.fogItems) ? (payload.fogItems as Array<{ id: string; text: string }>) : [],
         resolvedCount: typeof payload?.resolvedCount === 'number' ? payload.resolvedCount : 0,
-      });
-    }
-    throw new SpecTicketsApiError(response.status, message, code, payload ?? undefined);
+      },
+      payload ?? undefined,
+    );
   }
-  return payload as T;
-}
+  return null;
+};
 
 export interface PreparedEffortSpecPayload {
   effort: WorkItemRecord;
@@ -126,10 +110,13 @@ export async function inspectEffortForSpecApi(
     allowPartial?: boolean;
     prototypeExcerpts?: Array<string | { title?: string; summary?: string; relativePath?: string }>;
   },
+  options?: HostTransportOption,
 ): Promise<PreparedEffortSpecPayload> {
-  return requestJson<PreparedEffortSpecPayload>(`${SPEC_TICKETS_API_BASE}/inspect-effort`, {
+  return hostRequestJson<PreparedEffortSpecPayload>(`${SPEC_TICKETS_API_BASE}/inspect-effort`, {
     method: 'POST',
-    body: JSON.stringify({ workspaceId, ...input }),
+    json: { workspaceId, ...input },
+    mapError: mapSpecTicketsError,
+    transport: options?.transport,
   });
 }
 
@@ -161,10 +148,13 @@ export interface CreateDraftSpecResponse {
 export async function createDraftSpecApi(
   workspaceId: string,
   input: CreateDraftSpecInput,
+  options?: HostTransportOption,
 ): Promise<CreateDraftSpecResponse> {
-  return requestJson<CreateDraftSpecResponse>(`${SPEC_TICKETS_API_BASE}/specs/draft`, {
+  return hostRequestJson<CreateDraftSpecResponse>(`${SPEC_TICKETS_API_BASE}/specs/draft`, {
     method: 'POST',
-    body: JSON.stringify({ workspaceId, ...input }),
+    json: { workspaceId, ...input },
+    mapError: mapSpecTicketsError,
+    transport: options?.transport,
   });
 }
 
@@ -176,14 +166,17 @@ export async function lockSpecVerificationSeamApi(
     verificationNotes?: string;
     expectedEtag?: string;
   },
+  options?: HostTransportOption,
 ): Promise<{
   spec: WorkItemRecord;
   sourceEffort: WorkItemRecord | null;
   snapshot: PhytoryWorkspaceSnapshot;
 }> {
-  return requestJson(`${SPEC_TICKETS_API_BASE}/specs/${encodeURIComponent(specIdOrSlug)}/lock`, {
+  return hostRequestJson(`${SPEC_TICKETS_API_BASE}/specs/${encodeURIComponent(specIdOrSlug)}/lock`, {
     method: 'POST',
-    body: JSON.stringify({ workspaceId, ...input }),
+    json: { workspaceId, ...input },
+    mapError: mapSpecTicketsError,
+    transport: options?.transport,
   });
 }
 
@@ -208,12 +201,15 @@ export async function previewTicketsQuizApi(
     planMode: SlicePlanMode;
     slices: SliceDraftInput[];
   },
+  options?: HostTransportOption,
 ): Promise<TicketsQuizPreviewResponse> {
-  return requestJson<TicketsQuizPreviewResponse>(
+  return hostRequestJson<TicketsQuizPreviewResponse>(
     `${SPEC_TICKETS_API_BASE}/specs/${encodeURIComponent(specIdOrSlug)}/tickets/preview`,
     {
       method: 'POST',
-      body: JSON.stringify({ workspaceId, ...input }),
+      json: { workspaceId, ...input },
+      mapError: mapSpecTicketsError,
+      transport: options?.transport,
     },
   );
 }
@@ -236,12 +232,15 @@ export async function commitTicketsTwoPhaseApi(
     planMode: SlicePlanMode;
     slices: SliceDraftInput[];
   },
+  options?: HostTransportOption,
 ): Promise<CommitTicketsTwoPhaseResponse> {
-  return requestJson<CommitTicketsTwoPhaseResponse>(
+  return hostRequestJson<CommitTicketsTwoPhaseResponse>(
     `${SPEC_TICKETS_API_BASE}/specs/${encodeURIComponent(specIdOrSlug)}/tickets/commit`,
     {
       method: 'POST',
-      body: JSON.stringify({ workspaceId, ...input }),
+      json: { workspaceId, ...input },
+      mapError: mapSpecTicketsError,
+      transport: options?.transport,
     },
   );
 }

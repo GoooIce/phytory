@@ -1531,7 +1531,7 @@ test('ThoughtNodeCard turnsAhead/excerpt/questions, FrameNodeCard effort/spec re
       import { computePremiseDriftMap } from '../lib/premise-drift.ts';
       import { registerDomainExtension, clearDomainExtensions } from '../lib/domain-extensions.ts';
       import { openPhytoryWizardDrawer, usePhytoryCollabUi } from '../lib/phytory-collab-ui-store.ts';
-      import { usePhytoryReviewDeliveryStore } from '../lib/phytory-review-delivery-store.ts';
+      import { usePhytoryReviewDeliveryStore } from '../lib/phytory-review-delivery.ts';
       import { useCanvasExecutions, executionKey } from '../lib/canvas-turn/index.ts';
 
       export function runIteration2Probes() {

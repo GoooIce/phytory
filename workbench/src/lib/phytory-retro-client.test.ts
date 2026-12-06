@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { HostApiError, createMemoryHostJsonTransport } from './host-json-transport.ts';
 import {
+  applyPhytoryRetroApi,
   buildRetroApplyPayload,
   computeRetroSelectionSummary,
   detectDirectRetroCommand,
+  fetchDiagnosticProbesApi,
+  runPhytoryRetroApi,
   upsertRetroCanvasNode,
 } from './phytory-retro-client.ts';
 import type { RetroReport } from '../../../packages/workbench-protocols/src/phytory-retro-contract.mjs';
@@ -99,4 +103,71 @@ test('upsertRetroCanvasNode projects a non-blocking Retro Proposal card onto can
   const updated = upsertRetroCanvasNode(first, 'ws-1', { ...SAMPLE_REPORT, appliedIds: ['p-crit'] });
   assert.equal(updated.length, 1);
   assert.deepEqual(updated[0].data.retroProposal?.report.appliedIds, ['p-crit']);
+});
+
+test('retro client preserves HostApiError status/code/details and routes diagnostic probes through shared transport', async () => {
+  let failProbes = false;
+  const transport = createMemoryHostJsonTransport({
+    'POST /thoughtdag/api/phytory-retro/run': {
+      status: 409,
+      body: {
+        error: '复盘任务冲突',
+        code: 'RETRO_ALREADY_RUNNING',
+        activeSlug: '2026-11-30-sprint',
+      },
+    },
+    'POST /thoughtdag/api/phytory-retro/2026-11-30-sprint/apply': {
+      status: 500,
+      rawText: 'internal error',
+    },
+    'GET /thoughtdag/api/phytory/diagnostics/probes': () => {
+      if (failProbes) {
+        return { status: 404, body: { error: 'no probes', code: 'PROBES_NOT_FOUND' } };
+      }
+      return {
+        body: {
+          probes: [
+            {
+              id: 'probe-1',
+              phase: 1,
+              title: '环境探针',
+              command: 'node -v',
+              packName: 'demo-pack',
+            },
+          ],
+        },
+      };
+    },
+  });
+
+  await assert.rejects(
+    () => runPhytoryRetroApi({ workspaceId: 'ws-1' }, { transport }),
+    (error: unknown) => {
+      assert.ok(error instanceof HostApiError);
+      assert.equal(error.status, 409);
+      assert.equal(error.code, 'RETRO_ALREADY_RUNNING');
+      assert.equal(error.details?.activeSlug, '2026-11-30-sprint');
+      return true;
+    },
+  );
+
+  await assert.rejects(
+    () => applyPhytoryRetroApi('2026-11-30-sprint', { workspaceId: 'ws-1', approvedIds: ['p-crit'] }, { transport }),
+    (error: unknown) => {
+      assert.ok(error instanceof HostApiError);
+      assert.equal(error.status, 500);
+      assert.equal(error.message, '复盘服务请求失败（HTTP 500）');
+      return true;
+    },
+  );
+
+  const probes = await fetchDiagnosticProbesApi(1, { transport });
+  assert.equal(probes.length, 1);
+  assert.equal(probes[0].id, 'probe-1');
+  assert.equal(transport.requests[2].url, '/thoughtdag/api/phytory/diagnostics/probes?phase=1');
+
+  // Non-2xx probes response gracefully falls back to []
+  failProbes = true;
+  const emptyProbes = await fetchDiagnosticProbesApi(4, { transport });
+  assert.deepEqual(emptyProbes, []);
 });

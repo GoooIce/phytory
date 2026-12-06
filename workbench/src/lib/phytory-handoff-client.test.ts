@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { HostApiError, createMemoryHostJsonTransport } from './host-json-transport.ts';
 import {
   buildFreshHandoffCanvasAddition,
+  createHandoffPacketApi,
   detectDirectHandoffOrWaitWhatCommand,
+  requestWaitWhat,
 } from './phytory-handoff-client.ts';
 import type { HandoffPacket } from '../../../packages/workbench-protocols/src/phytory-handoff-contract.mjs';
 import type { WorkbenchNode } from './model.ts';
@@ -100,4 +103,43 @@ test('buildFreshHandoffCanvasAddition spawns a Fresh top-level session node link
   assert.equal(added.provenanceEdge.target, 'handoff-fresh-1');
   assert.equal(added.provenanceEdge.data.edgeRole, 'provenance');
   assert.equal(added.provenanceEdge.data.isCrossLink, true);
+});
+
+test('handoff client routes through injected transport and throws HostApiError preserving status/code/details', async () => {
+  const transport = createMemoryHostJsonTransport({
+    'POST /thoughtdag/api/phytory-handoff/wait-what': {
+      body: {
+        zeroDiskWrite: true,
+        zeroNewNode: true,
+        matchedTerms: [],
+        explanation: '隔离外部验收与内部实现的高层测试边界',
+      },
+    },
+    'POST /thoughtdag/api/phytory-handoff/create': {
+      status: 422,
+      body: {
+        error: '缺少交接摘要上下文',
+        code: 'HANDOFF_CONTEXT_EMPTY',
+        missingFields: ['summary'],
+      },
+    },
+  });
+
+  const explanation = await requestWaitWhat({ workspaceId: 'ws-1', query: '验证接缝' }, { transport });
+  assert.equal(explanation.zeroDiskWrite, true);
+  assert.equal(explanation.zeroNewNode, true);
+  assert.equal(explanation.explanation, '隔离外部验收与内部实现的高层测试边界');
+  assert.equal(transport.requests[0].pathname, '/thoughtdag/api/phytory-handoff/wait-what');
+
+  await assert.rejects(
+    () => createHandoffPacketApi({ workspaceId: 'ws-1' }, { transport }),
+    (error: unknown) => {
+      assert.ok(error instanceof HostApiError);
+      assert.equal(error.status, 422);
+      assert.equal(error.code, 'HANDOFF_CONTEXT_EMPTY');
+      assert.equal(error.message, '缺少交接摘要上下文');
+      assert.deepEqual(error.details?.missingFields, ['summary']);
+      return true;
+    },
+  );
 });

@@ -14,7 +14,11 @@ import {
   type WizardSecretReceipt,
   type WizardStepDefinition,
 } from '../../../packages/workbench-protocols/src/phytory-wizard-contract.mjs';
-import { PhytoryApiError } from './phytory-work-client.ts';
+import {
+  HostApiError,
+  hostRequestJson,
+  type HostTransportOption,
+} from './host-json-transport.ts';
 
 export interface GitEnvIgnoreStatus {
   isGitRepo: boolean;
@@ -56,51 +60,47 @@ export function computeWizardStepStates(
   });
 }
 
-export function isEnvGitignoreBlockedError(error: unknown): error is PhytoryApiError {
-  return error instanceof PhytoryApiError && error.code === 'ENV_NOT_GITIGNORED';
+export function isEnvGitignoreBlockedError(error: unknown): error is HostApiError {
+  return error instanceof HostApiError && error.code === 'ENV_NOT_GITIGNORED';
 }
 
-export function isBoundaryConfirmError(error: unknown): error is PhytoryApiError {
-  return error instanceof PhytoryApiError && error.code === 'BOUNDARY_CONFIRMATION_REQUIRED';
+export function isBoundaryConfirmError(error: unknown): error is HostApiError {
+  return error instanceof HostApiError && error.code === 'BOUNDARY_CONFIRMATION_REQUIRED';
 }
 
-async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${WIZARD_API_BASE}${path}`, {
-    credentials: 'same-origin',
-    cache: 'no-store',
-    ...init,
-    headers: {
-      ...(init?.body ? { 'content-type': 'application/json' } : {}),
-      ...(init?.headers ?? {}),
-    },
-  });
-  const payload = await response.json().catch(() => null) as Record<string, unknown> | null;
-  if (!response.ok) {
-    const message = typeof payload?.error === 'string' ? payload.error : `请求失败（HTTP ${response.status}）`;
-    const code = typeof payload?.code === 'string' ? payload.code : undefined;
-    throw new PhytoryApiError(response.status, message, code, payload ?? undefined);
-  }
-  return payload as T;
-}
-
-export async function listPhytoryWizards(workspaceId: string): Promise<Array<Omit<WizardBundleResponse, 'templateSh'>>> {
+export async function listPhytoryWizards(
+  workspaceId: string,
+  options?: HostTransportOption,
+): Promise<Array<Omit<WizardBundleResponse, 'templateSh'>>> {
   const qs = new URLSearchParams({ workspaceId }).toString();
-  const res = await requestJson<{ wizards: Array<Omit<WizardBundleResponse, 'templateSh'>> }>(`?${qs}`);
+  const res = await hostRequestJson<{ wizards: Array<Omit<WizardBundleResponse, 'templateSh'>> }>(
+    `${WIZARD_API_BASE}?${qs}`,
+    { transport: options?.transport },
+  );
   return res.wizards ?? [];
 }
 
-export async function fetchPhytoryWizard(workspaceId: string, slug: string): Promise<WizardBundleResponse> {
+export async function fetchPhytoryWizard(
+  workspaceId: string,
+  slug: string,
+  options?: HostTransportOption,
+): Promise<WizardBundleResponse> {
   const qs = new URLSearchParams({ workspaceId }).toString();
-  return requestJson<WizardBundleResponse>(`/${encodeURIComponent(slug)}?${qs}`);
+  return hostRequestJson<WizardBundleResponse>(
+    `${WIZARD_API_BASE}/${encodeURIComponent(slug)}?${qs}`,
+    { transport: options?.transport },
+  );
 }
 
 export async function savePhytoryWizard(
   workspaceId: string,
   definition: WizardDefinitionInput,
+  options?: HostTransportOption,
 ): Promise<WizardBundleResponse> {
-  return requestJson<WizardBundleResponse>('', {
+  return hostRequestJson<WizardBundleResponse>(WIZARD_API_BASE, {
     method: 'POST',
-    body: JSON.stringify({ workspaceId, ...definition }),
+    json: { workspaceId, ...definition },
+    transport: options?.transport,
   });
 }
 
@@ -112,6 +112,7 @@ export async function submitPhytoryWizardSecret(
   workspaceId: string,
   slug: string,
   input: { stepId: string; key: string; target: 'env' | 'credential-vault' | 'gh-secret'; value: string },
+  options?: HostTransportOption,
 ): Promise<{ receipt: WizardSecretReceipt; state?: WizardResumeState; keyProbes?: WizardKeyProbeResult[] }> {
   const desktopWizard = typeof window !== 'undefined'
     ? (window as unknown as {
@@ -129,7 +130,7 @@ export async function submitPhytoryWizardSecret(
       key: input.key,
       value: input.value,
     });
-    const refreshed = await fetchPhytoryWizard(workspaceId, slug);
+    const refreshed = await fetchPhytoryWizard(workspaceId, slug, options);
     return {
       receipt,
       state: refreshed.state,
@@ -137,15 +138,16 @@ export async function submitPhytoryWizardSecret(
     };
   }
 
-  return requestJson<{ receipt: WizardSecretReceipt; state: WizardResumeState; keyProbes: WizardKeyProbeResult[] }>(
-    `/${encodeURIComponent(slug)}/secret`,
+  return hostRequestJson<{ receipt: WizardSecretReceipt; state: WizardResumeState; keyProbes: WizardKeyProbeResult[] }>(
+    `${WIZARD_API_BASE}/${encodeURIComponent(slug)}/secret`,
     {
       method: 'POST',
-      body: JSON.stringify({
+      json: {
         workspaceId,
         stepId: input.stepId,
         value: input.value,
-      }),
+      },
+      transport: options?.transport,
     },
   );
 }
@@ -154,12 +156,14 @@ export async function completePhytoryWizardStep(
   workspaceId: string,
   slug: string,
   input: { stepId: string; paramValue?: string; boundaryConfirmed?: boolean },
+  options?: HostTransportOption,
 ): Promise<{ state: WizardResumeState; keyProbes: WizardKeyProbeResult[] }> {
-  return requestJson<{ state: WizardResumeState; keyProbes: WizardKeyProbeResult[] }>(
-    `/${encodeURIComponent(slug)}/step`,
+  return hostRequestJson<{ state: WizardResumeState; keyProbes: WizardKeyProbeResult[] }>(
+    `${WIZARD_API_BASE}/${encodeURIComponent(slug)}/step`,
     {
       method: 'POST',
-      body: JSON.stringify({ workspaceId, ...input }),
+      json: { workspaceId, ...input },
+      transport: options?.transport,
     },
   );
 }
@@ -167,25 +171,29 @@ export async function completePhytoryWizardStep(
 export async function patchPhytoryWizardGitignore(
   workspaceId: string,
   envFile = '.env',
+  options?: HostTransportOption,
 ): Promise<{ ok: boolean; isGitRepo: boolean; envFile: string; ignored: boolean; gitignorePath: string }> {
-  return requestJson('/gitignore-patch', {
+  return hostRequestJson(`${WIZARD_API_BASE}/gitignore-patch`, {
     method: 'POST',
-    body: JSON.stringify({ workspaceId, envFile }),
+    json: { workspaceId, envFile },
+    transport: options?.transport,
   });
 }
 
 export async function archivePhytoryWizard(
   workspaceId: string,
   slug: string,
+  options?: HostTransportOption,
 ): Promise<{
   archivedScriptPath: string;
   artifactPath: string;
   scriptValidation: { ok: boolean; checker: string };
   state: WizardResumeState;
 }> {
-  return requestJson(`/${encodeURIComponent(slug)}/archive`, {
+  return hostRequestJson(`${WIZARD_API_BASE}/${encodeURIComponent(slug)}/archive`, {
     method: 'POST',
-    body: JSON.stringify({ workspaceId }),
+    json: { workspaceId },
+    transport: options?.transport,
   });
 }
 

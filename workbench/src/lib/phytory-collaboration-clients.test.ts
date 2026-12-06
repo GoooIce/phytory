@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { HostApiError, createMemoryHostJsonTransport } from './host-json-transport.ts';
 import {
+  completePhytoryWizardStep,
   computeWizardStepStates,
   isBoundaryConfirmError,
   isEnvGitignoreBlockedError,
+  submitPhytoryWizardSecret,
 } from './phytory-wizard-client.ts';
 import { PhytoryApiError } from './phytory-work-client.ts';
 import { openPhytoryWizardDrawer, usePhytoryCollabUi } from './phytory-collab-ui-store.ts';
@@ -54,4 +57,48 @@ test('wizard client computes auto-skipped steps from live probes and detects gat
   const boundaryBlocked = new PhytoryApiError(409, 'confirm', 'BOUNDARY_CONFIRMATION_REQUIRED');
   assert.equal(isBoundaryConfirmError(boundaryBlocked), true);
   assert.equal(isEnvGitignoreBlockedError(boundaryBlocked), false);
+});
+
+test('wizard client HTTP routes surface HostApiError gate errors via injected transport', async () => {
+  const transport = createMemoryHostJsonTransport({
+    'POST /thoughtdag/api/phytory/wizards/setup/secret': {
+      status: 409,
+      body: {
+        error: '.env 未写入 .gitignore',
+        code: 'ENV_NOT_GITIGNORED',
+        envFile: '.env',
+      },
+    },
+    'POST /thoughtdag/api/phytory/wizards/setup/step': {
+      status: 409,
+      body: {
+        error: '不可逆步骤需要边界确认',
+        code: 'BOUNDARY_CONFIRMATION_REQUIRED',
+      },
+    },
+  });
+
+  await assert.rejects(
+    () => submitPhytoryWizardSecret(
+      'ws-1',
+      'setup',
+      { stepId: 's2', key: 'API_KEY', target: 'env', value: 'demo-val' },
+      { transport },
+    ),
+    (error: unknown) => {
+      assert.ok(error instanceof HostApiError);
+      assert.equal(isEnvGitignoreBlockedError(error), true);
+      assert.equal(error.details?.envFile, '.env');
+      return true;
+    },
+  );
+
+  await assert.rejects(
+    () => completePhytoryWizardStep('ws-1', 'setup', { stepId: 's3' }, { transport }),
+    (error: unknown) => {
+      assert.ok(error instanceof HostApiError);
+      assert.equal(isBoundaryConfirmError(error), true);
+      return true;
+    },
+  );
 });

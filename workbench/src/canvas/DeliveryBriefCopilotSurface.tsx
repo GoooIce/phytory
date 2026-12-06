@@ -41,7 +41,11 @@ import {
 } from '../lib/phytory-delivery-brief-schema.ts';
 import { writeClipboardText } from '../lib/browser-compat.ts';
 import { openPhytoryWorkspaceFile } from '../lib/phytory-work-client.ts';
-import { usePhytoryReviewDeliveryStore } from '../lib/phytory-review-delivery-store.ts';
+import {
+  selectBriefBySlug,
+  selectBriefError,
+  usePhytoryReviewDeliveryStore,
+} from '../lib/phytory-review-delivery.ts';
 import { useZoomTier } from '../lib/use-zoom-tier.ts';
 import { useWorkbench } from '../store.ts';
 import { SafeMarkdownView } from './materials/SafeMarkdownView.tsx';
@@ -612,7 +616,6 @@ export function PinnedDeliveryBriefNodeCard({ id, data, selected }: WorkbenchCar
   const tier = useZoomTier();
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const select = useWorkbench((state) => state.select);
-  const briefsBySlug = usePhytoryReviewDeliveryStore((state) => state.briefsBySlug);
   const loadBriefBySlug = usePhytoryReviewDeliveryStore((state) => state.loadBriefBySlug);
 
   const relPath = data.phytoryPinnedArtifactPath ?? data.phytoryPinnedArtifact?.relativePath ?? '';
@@ -621,12 +624,13 @@ export function PinnedDeliveryBriefNodeCard({ id, data, selected }: WorkbenchCar
     return file.replace(/\.md$/i, '') || 'delivery';
   }, [relPath]);
 
-  const brief = briefsBySlug[slug] ?? null;
+  const brief = usePhytoryReviewDeliveryStore((state) => selectBriefBySlug(state, slug));
+  const briefError = usePhytoryReviewDeliveryStore((state) => selectBriefError(state, slug));
 
   useEffect(() => {
-    if (!phytoryWorkspaceId || !slug || brief) return;
+    if (!phytoryWorkspaceId || !slug || brief || briefError) return;
     void loadBriefBySlug(phytoryWorkspaceId, slug);
-  }, [phytoryWorkspaceId, slug, brief, loadBriefBySlug]);
+  }, [phytoryWorkspaceId, slug, brief, briefError, loadBriefBySlug]);
 
   const title = brief?.payload?.title ?? data.phytoryPinnedArtifact?.title ?? data.question ?? slug;
 

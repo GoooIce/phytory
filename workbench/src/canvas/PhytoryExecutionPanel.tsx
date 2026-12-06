@@ -12,19 +12,13 @@ import type {
 import type { WorkItemRecord } from '../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
 import type { PhytoryRegionFrameMeta } from '../lib/model.ts';
 import {
-  cleanupExecutionRunApi,
-  resolveSliceConflictApi,
-  resumePausedSliceApi,
-  rollbackNonGitSliceApi,
-  startSingleSliceExecutionApi,
-  startSpecExecutionApi,
-  triggerUserOnlySkillApi,
-} from '../lib/phytory-execution-client.ts';
-import {
   deriveSliceExecutionViewModel,
   deriveSpecExecutionBannerModel,
-} from '../lib/phytory-execution-flow.ts';
-import { usePhytoryExecutionStore } from '../lib/phytory-execution-store.ts';
+  selectSliceExecutionState,
+  selectSliceRun,
+  selectSpecLatestRun,
+  usePhytoryExecutionStore,
+} from '../lib/phytory-execution.ts';
 import { workItemNodeId } from '../lib/phytory-projection.ts';
 import { useWorkbench } from '../store.ts';
 import { SpecReviewDeliveryPanel } from './PhytoryReviewDeliveryPanel.tsx';
@@ -55,15 +49,13 @@ export function SpecExecutionBar({
   const applyPhytorySnapshot = useWorkbench((state) => state.applyPhytorySnapshot);
   const notify = useWorkbench((state) => state.notify);
 
-  const trackInfo = usePhytoryExecutionStore((state) => state.trackInfo);
-  const runsById = usePhytoryExecutionStore((state) => state.runsById);
-  const latestRunIdBySpec = usePhytoryExecutionStore((state) => state.latestRunIdBySpec);
-  const refreshWorkspaceRuns = usePhytoryExecutionStore((state) => state.refreshWorkspaceRuns);
-  const upsertRun = usePhytoryExecutionStore((state) => state.upsertRun);
-
   const specRef = region.workItemId || region.slug;
-  const latestRunId = latestRunIdBySpec[specRef] ?? latestRunIdBySpec[region.slug] ?? null;
-  const activeRun = latestRunId ? (runsById[latestRunId] ?? null) : null;
+  const trackInfo = usePhytoryExecutionStore((state) => state.trackInfo);
+  const activeRun = usePhytoryExecutionStore((state) => selectSpecLatestRun(state, specRef, region.slug));
+  const executionError = usePhytoryExecutionStore((state) => state.error);
+  const refreshWorkspaceRuns = usePhytoryExecutionStore((state) => state.refreshWorkspaceRuns);
+  const startSpecExecution = usePhytoryExecutionStore((state) => state.startSpecExecution);
+  const cleanupExecutionRun = usePhytoryExecutionStore((state) => state.cleanupExecutionRun);
 
   const [trackMode, setTrackMode] = useState<ExecutionTrackMode>('auto');
   const [busy, setBusy] = useState(false);
@@ -84,10 +76,9 @@ export function SpecExecutionBar({
     if (readOnly || !phytoryWorkspaceId || busy) return;
     setBusy(true);
     try {
-      const res = await startSpecExecutionApi(phytoryWorkspaceId, specRef, {
+      const res = await startSpecExecution(phytoryWorkspaceId, specRef, {
         trackMode,
       });
-      upsertRun(res.run);
       applyPhytorySnapshot(res.snapshot);
       notify(
         'success',
@@ -104,8 +95,7 @@ export function SpecExecutionBar({
     if (readOnly || !phytoryWorkspaceId || !banner.runId || busy) return;
     setBusy(true);
     try {
-      const res = await cleanupExecutionRunApi(phytoryWorkspaceId, banner.runId);
-      upsertRun(res.run);
+      const res = await cleanupExecutionRun(phytoryWorkspaceId, banner.runId);
       applyPhytorySnapshot(res.snapshot);
       notify('info', '已清理临时 worktree/沙箱目录');
     } catch (error) {
@@ -202,6 +192,12 @@ export function SpecExecutionBar({
         </div>
       ) : null}
 
+      {executionError ? (
+        <div className="wb-exec-gate-box wb-exec-gate-box--danger" data-exec-error={region.slug} role="alert">
+          {executionError}
+        </div>
+      ) : null}
+
       <SpecReviewDeliveryPanel region={region} activeRun={activeRun} readOnly={readOnly} />
     </div>
   );
@@ -223,13 +219,13 @@ export function SliceExecutionStatus({
   const applyPhytorySnapshot = useWorkbench((state) => state.applyPhytorySnapshot);
   const notify = useWorkbench((state) => state.notify);
 
-  const runsById = usePhytoryExecutionStore((state) => state.runsById);
-  const latestRunIdBySlice = usePhytoryExecutionStore((state) => state.latestRunIdBySlice);
-  const upsertRun = usePhytoryExecutionStore((state) => state.upsertRun);
-
-  const runId = latestRunIdBySlice[item.id] ?? null;
-  const run = runId ? (runsById[runId] ?? null) : null;
-  const sliceState = run?.slices?.[item.id] ?? null;
+  const run = usePhytoryExecutionStore((state) => selectSliceRun(state, item.id));
+  const sliceState = usePhytoryExecutionStore((state) => selectSliceExecutionState(state, item.id));
+  const startSingleSliceExecution = usePhytoryExecutionStore((state) => state.startSingleSliceExecution);
+  const triggerUserOnlySkill = usePhytoryExecutionStore((state) => state.triggerUserOnlySkill);
+  const resolveSliceConflict = usePhytoryExecutionStore((state) => state.resolveSliceConflict);
+  const resumePausedSlice = usePhytoryExecutionStore((state) => state.resumePausedSlice);
+  const rollbackNonGitSlice = usePhytoryExecutionStore((state) => state.rollbackNonGitSlice);
 
   const [useSliceBranch, setUseSliceBranch] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -244,10 +240,9 @@ export function SliceExecutionStatus({
     setBusy(true);
     try {
       const branchMode: SingleSliceBranchMode = useSliceBranch ? 'slice-branch' : 'current';
-      const res = await startSingleSliceExecutionApi(phytoryWorkspaceId, item.id, {
+      const res = await startSingleSliceExecution(phytoryWorkspaceId, item.id, {
         branchMode,
       });
-      upsertRun(res.run);
       applyPhytorySnapshot(res.snapshot);
       notify('success', `切片 ${item.id} 已完成单票 /implement 调度`);
     } catch (error) {
@@ -262,12 +257,11 @@ export function SliceExecutionStatus({
     setBusy(true);
     try {
       const res = vm.runId
-        ? await triggerUserOnlySkillApi(phytoryWorkspaceId, vm.runId, item.id)
-        : await startSingleSliceExecutionApi(phytoryWorkspaceId, item.id, {
+        ? await triggerUserOnlySkill(phytoryWorkspaceId, vm.runId, item.id)
+        : await startSingleSliceExecution(phytoryWorkspaceId, item.id, {
             userConfirmed: true,
             branchMode: useSliceBranch ? 'slice-branch' : 'current',
           });
-      upsertRun(res.run);
       applyPhytorySnapshot(res.snapshot);
       notify('success', `已按人工点击在顶层 Fresh 会话触发 /${vm.awaitingUserSkill ?? vm.boundSkill}`);
     } catch (error) {
@@ -281,8 +275,7 @@ export function SliceExecutionStatus({
     if (readOnly || !phytoryWorkspaceId || !vm.runId || busy) return;
     setBusy(true);
     try {
-      const res = await resolveSliceConflictApi(phytoryWorkspaceId, vm.runId, item.id, action);
-      upsertRun(res.run);
+      const res = await resolveSliceConflict(phytoryWorkspaceId, vm.runId, item.id, action);
       applyPhytorySnapshot(res.snapshot);
       notify('info', `切片 ${item.id} 已执行冲突处理：${CONFLICT_ACTION_LABELS[action]}`);
     } catch (error) {
@@ -296,8 +289,7 @@ export function SliceExecutionStatus({
     if (readOnly || !phytoryWorkspaceId || !vm.runId || busy) return;
     setBusy(true);
     try {
-      const res = await resumePausedSliceApi(phytoryWorkspaceId, vm.runId, item.id);
-      upsertRun(res.run);
+      const res = await resumePausedSlice(phytoryWorkspaceId, vm.runId, item.id);
       applyPhytorySnapshot(res.snapshot);
       notify('info', `切片 ${item.id} 已重新进入顶层验证流程`);
     } catch (error) {
@@ -311,7 +303,7 @@ export function SliceExecutionStatus({
     if (readOnly || !phytoryWorkspaceId || !vm.runId || busy) return;
     setBusy(true);
     try {
-      const res = await rollbackNonGitSliceApi(phytoryWorkspaceId, vm.runId, item.id);
+      const res = await rollbackNonGitSlice(phytoryWorkspaceId, vm.runId, item.id);
       applyPhytorySnapshot(res.snapshot);
       notify('info', `已从合入前备份回滚切片 ${item.id}（恢复 ${res.restoredCount} 项，清理 ${res.removedCount} 项）`);
     } catch (error) {
