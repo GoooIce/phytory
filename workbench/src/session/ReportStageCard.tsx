@@ -42,6 +42,9 @@ const BLOCK_COMPONENT_BY_KIND: Record<ReportStageBlock['kind'], string> = {
   checklist: 'StageChecklistBlock',
   source: 'StageSourceBlock',
   delivery_brief: 'StageDeliveryBriefBlock',
+  kpi_strip: 'StageKpiStripBlock',
+  ranked_candidates: 'StageRankedCandidatesBlock',
+  variable_dictionary: 'StageVariableDictionaryBlock',
   extension: 'StageExtensionBlock',
 };
 
@@ -466,6 +469,26 @@ const stageSurfaceCatalog = new SurfaceCatalog<CopilotCatalogComponent>(
             case 'delivery_brief':
               body = <StageDeliveryBriefBlockRenderer block={block} />;
               break;
+            case 'kpi_strip':
+            case 'ranked_candidates':
+            case 'variable_dictionary': {
+              const rec = asRecord(block.payload);
+              const count = Array.isArray(rec?.items)
+                ? rec.items.length
+                : Array.isArray(rec?.variables)
+                  ? rec.variables.length
+                  : 0;
+              body = block.markdown
+                ? <SafeMarkdownView text={block.markdown} />
+                : (
+                    <p className="wb-report-empty-note" role="status">
+                      {count > 0
+                        ? (surfaceCtx.locale === 'en' ? `${count} structured entries ready.` : `已载入 ${count} 条受控结构化条目。`)
+                        : (surfaceCtx.locale === 'en' ? 'Structured block ready.' : '受控结构化区块已就绪。')}
+                    </p>
+                  );
+              break;
+            }
             case 'extension':
               body = <StageExtensionBlockRenderer block={block} />;
               break;

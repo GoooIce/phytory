@@ -20,8 +20,10 @@ import { BASE_PHYTORY_SLASH_COMMANDS } from '../../../../packages/workbench-prot
 import { validateWorkflowHooks } from '../../../../packages/workbench-protocols/src/workflow-hooks-contract.mjs';
 import {
   BASE_STAGE_ACTIONS,
+  BASE_STAGE_VIEWS,
   validateDomainReportPreset,
   validateDomainStageActionDef,
+  validateStageViewDef,
 } from '../../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { isValidSemverRange, manifestRequiresPython, parseSemver } from './semver-contract.mjs';
 import { validateArchiveEntryPath } from './zip-archive.mjs';
@@ -45,6 +47,7 @@ export const BASE_RESERVED_SYMBOLS = Object.freeze({
   navSlots: Object.freeze(['canvas', 'sessions', 'aux', 'settings']),
   reportPresets: Object.freeze([]),
   stageActions: BASE_STAGE_ACTIONS,
+  stageViews: BASE_STAGE_VIEWS,
 });
 
 export class ManifestValidationError extends Error {
@@ -263,6 +266,32 @@ export function validateManifestAndIndexes(
     }
   }
 
+  const declaredDatasetSlots = [];
+  if (manifest.dataRequirements !== undefined && manifest.dataRequirements !== null) {
+    if (!Array.isArray(manifest.dataRequirements)) {
+      throw new ManifestValidationError('ERR_MANIFEST_INVALID', 'dataRequirements must be an array');
+    }
+    const seenReqIds = new Set();
+    for (const req of manifest.dataRequirements) {
+      if (!isPlainObject(req) || typeof req.id !== 'string' || !req.id.trim()) {
+        throw new ManifestValidationError(
+          'ERR_MANIFEST_INVALID',
+          'Each dataRequirement must declare a non-empty id',
+        );
+      }
+      const cleanReqId = req.id.trim();
+      if (seenReqIds.has(cleanReqId)) {
+        throw new ManifestValidationError(
+          'ERR_MANIFEST_INVALID',
+          `Duplicate dataRequirement id "${cleanReqId}"`,
+        );
+      }
+      seenReqIds.add(cleanReqId);
+      declaredDatasetSlots.push(cleanReqId);
+    }
+  }
+  const declaredDatasetSlotSet = new Set(declaredDatasetSlots);
+
   if (manifest.workbenchExtensions !== undefined && manifest.workbenchExtensions !== null) {
     if (!isPlainObject(manifest.workbenchExtensions)) {
       throw new ManifestValidationError('ERR_MANIFEST_INVALID', 'workbenchExtensions must be an object');
@@ -301,6 +330,7 @@ export function validateManifestAndIndexes(
               .filter(Boolean)
           : [],
       );
+      const packPanelPrefix = `/domain-packs/${manifest.packId}/`;
       for (const preset of manifest.workbenchExtensions.reportPresets) {
         const check = validateDomainReportPreset(preset, {
           packId: manifest.packId,
@@ -322,6 +352,41 @@ export function validateManifestAndIndexes(
             'ERR_MANIFEST_INVALID',
             `reportPreset "${check.preset.id}" references undeclared isolatedPanel "${check.preset.panelId}"`,
           );
+        }
+        if (Array.isArray(check.preset.datasetRequirements) && check.preset.datasetRequirements.length > 0) {
+          for (const slotId of check.preset.datasetRequirements) {
+            if (!declaredDatasetSlotSet.has(slotId)) {
+              throw new ManifestValidationError(
+                'ERR_MANIFEST_INVALID',
+                `reportPreset "${check.preset.id}" references undeclared dataRequirement slot "${slotId}"`,
+              );
+            }
+          }
+        }
+        if (entryMap && check.preset.mode === 'isolated-panel' && check.preset.isolatedPanelUrl) {
+          const cleanUrl = check.preset.isolatedPanelUrl.split(/[?#]/, 1)[0];
+          if (!cleanUrl.startsWith(packPanelPrefix)) {
+            throw new ManifestValidationError(
+              'ERR_MANIFEST_INVALID',
+              `reportPreset "${check.preset.id}".isolatedPanelUrl must stay under ${packPanelPrefix}`,
+            );
+          }
+          const relTarget = cleanUrl.slice(packPanelPrefix.length);
+          let cleanRel;
+          try {
+            cleanRel = validateArchiveEntryPath(relTarget, { allowDirectory: false }).path;
+          } catch (err) {
+            throw new ManifestValidationError(
+              'ERR_MANIFEST_INVALID',
+              `reportPreset "${check.preset.id}".isolatedPanelUrl invalid archive path: ${err.message}`,
+            );
+          }
+          if (!entryMap.has(cleanRel) && !entryMap.has(`panel/${cleanRel}`)) {
+            throw new ManifestValidationError(
+              'ERR_MANIFEST_INVALID',
+              `reportPreset "${check.preset.id}".isolatedPanelUrl references missing archive file: ${cleanRel}`,
+            );
+          }
         }
       }
     }
@@ -350,6 +415,31 @@ export function validateManifestAndIndexes(
         seenActionNames.add(check.actionDef.name);
       }
     }
+    if (
+      manifest.workbenchExtensions.stageViews !== undefined
+      && manifest.workbenchExtensions.stageViews !== null
+    ) {
+      if (!Array.isArray(manifest.workbenchExtensions.stageViews)) {
+        throw new ManifestValidationError(
+          'ERR_MANIFEST_INVALID',
+          'workbenchExtensions.stageViews must be an array',
+        );
+      }
+      const seenViewIds = new Set();
+      for (const viewDef of manifest.workbenchExtensions.stageViews) {
+        const check = validateStageViewDef(viewDef);
+        if (!check.ok) {
+          throw new ManifestValidationError('ERR_MANIFEST_INVALID', check.error);
+        }
+        if (seenViewIds.has(check.stageView.id)) {
+          throw new ManifestValidationError(
+            'ERR_MANIFEST_INVALID',
+            `Duplicate workbenchExtensions.stageViews id "${check.stageView.id}"`,
+          );
+        }
+        seenViewIds.add(check.stageView.id);
+      }
+    }
   }
 
   if (manifest.examples !== undefined && manifest.examples !== null) {
@@ -363,31 +453,6 @@ export function validateManifestAndIndexes(
       if (ex.path && entryMap) {
         assertDeclaredFileExists(entryMap, ex.path, `examples[${ex.id}].path`);
       }
-    }
-  }
-
-  const declaredDatasetSlots = [];
-  if (manifest.dataRequirements !== undefined && manifest.dataRequirements !== null) {
-    if (!Array.isArray(manifest.dataRequirements)) {
-      throw new ManifestValidationError('ERR_MANIFEST_INVALID', 'dataRequirements must be an array');
-    }
-    const seenReqIds = new Set();
-    for (const req of manifest.dataRequirements) {
-      if (!isPlainObject(req) || typeof req.id !== 'string' || !req.id.trim()) {
-        throw new ManifestValidationError(
-          'ERR_MANIFEST_INVALID',
-          'Each dataRequirement must declare a non-empty id',
-        );
-      }
-      const cleanReqId = req.id.trim();
-      if (seenReqIds.has(cleanReqId)) {
-        throw new ManifestValidationError(
-          'ERR_MANIFEST_INVALID',
-          `Duplicate dataRequirement id "${cleanReqId}"`,
-        );
-      }
-      seenReqIds.add(cleanReqId);
-      declaredDatasetSlots.push(cleanReqId);
     }
   }
 
@@ -633,6 +698,7 @@ export function extractDeclaredSymbols(manifest, { skills = null } = {}) {
   const navSlots = new Set();
   const reportPresets = new Set();
   const stageActions = new Set();
+  const stageViews = new Set();
   const mcpServers = new Set();
 
   if (Array.isArray(manifest?.dshPlugin?.tools)) {
@@ -704,6 +770,16 @@ export function extractDeclaredSymbols(manifest, { skills = null } = {}) {
         if (name) stageActions.add(name);
       }
     }
+    if (Array.isArray(ext.stageViews)) {
+      for (const viewDef of ext.stageViews) {
+        const id = typeof viewDef === 'string'
+          ? viewDef.trim()
+          : typeof viewDef?.id === 'string'
+            ? viewDef.id.trim()
+            : '';
+        if (id) stageViews.add(id);
+      }
+    }
   }
 
   const skillSources = [
@@ -754,6 +830,7 @@ export function extractDeclaredSymbols(manifest, { skills = null } = {}) {
     navSlots: [...navSlots],
     reportPresets: [...reportPresets],
     stageActions: [...stageActions],
+    stageViews: [...stageViews],
     mcpServers: [...mcpServers],
   };
 }
@@ -774,6 +851,7 @@ export function detectSymbolCollisions({
     ['navSlots', 'nav_slot'],
     ['reportPresets', 'report_preset'],
     ['stageActions', 'stage_action'],
+    ['stageViews', 'stage_view'],
     ['mcpServers', 'mcp_server'],
   ];
 
@@ -880,6 +958,7 @@ export function summarizePackCapabilities(
     navSlots: symbols.navSlots,
     reportPresets: symbols.reportPresets,
     stageActions: symbols.stageActions,
+    stageViews: symbols.stageViews,
     mcpServers: symbols.mcpServers,
     ...(Array.isArray(warnings) && warnings.length > 0 ? { warnings } : {}),
     dataRequirements: Array.isArray(manifest.dataRequirements)

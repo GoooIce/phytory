@@ -1196,6 +1196,84 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
       };
     }
 
+    if (validated.action === 'set_shared_filters') {
+      const logEntry: StageActionLogEntry = {
+        id: options.eventId ?? nextId('stage-shared-filters'),
+        action: validated.action,
+        applied: true,
+        summary: '已更新工作区共享舞台筛选口径',
+        ...(options.turnIndex !== undefined ? { turnIndex: options.turnIndex } : {}),
+        ...(options.seq !== undefined ? { seq: options.seq } : {}),
+        at: now,
+        params: {
+          ...validated.filters,
+          ...(validated.excludeSemanticMissing !== undefined
+            ? { excludeSemanticMissing: validated.excludeSemanticMissing }
+            : {}),
+        },
+      };
+      set((state) => updateSlice(state, workspaceId, (prev) => ({
+        ...prev,
+        actionLog: [...prev.actionLog, logEntry].slice(-MAX_ACTION_LOG),
+        ...(options.eventId ? { appliedEventIds: { ...prev.appliedEventIds, [options.eventId]: true } } : {}),
+      })));
+      return {
+        applied: true,
+        action: validated.action,
+        needsQueryRefresh: true,
+        logEntry,
+      };
+    }
+
+    if (validated.action === 'switch_stage_view') {
+      const logEntry: StageActionLogEntry = {
+        id: options.eventId ?? nextId('stage-view'),
+        action: validated.action,
+        applied: true,
+        summary: `已切换工作区报表视角：${validated.stageViewId}`,
+        ...(options.turnIndex !== undefined ? { turnIndex: options.turnIndex } : {}),
+        ...(options.seq !== undefined ? { seq: options.seq } : {}),
+        at: now,
+        params: { stageViewId: validated.stageViewId },
+      };
+      set((state) => updateSlice(state, workspaceId, (prev) => ({
+        ...prev,
+        actionLog: [...prev.actionLog, logEntry].slice(-MAX_ACTION_LOG),
+        ...(options.eventId ? { appliedEventIds: { ...prev.appliedEventIds, [options.eventId]: true } } : {}),
+      })));
+      return {
+        applied: true,
+        action: validated.action,
+        logEntry,
+      };
+    }
+
+    if (validated.action === 'focus_entity') {
+      const logEntry: StageActionLogEntry = {
+        id: options.eventId ?? nextId('stage-entity'),
+        action: validated.action,
+        applied: true,
+        summary: validated.entity
+          ? `已聚焦实体：${validated.entity.label ?? `${validated.entity.key}=${validated.entity.value}`}`
+          : '已清除当前聚焦实体',
+        ...(options.turnIndex !== undefined ? { turnIndex: options.turnIndex } : {}),
+        ...(options.seq !== undefined ? { seq: options.seq } : {}),
+        at: now,
+        ...(validated.entity ? { params: { key: validated.entity.key, value: validated.entity.value } } : {}),
+      };
+      set((state) => updateSlice(state, workspaceId, (prev) => ({
+        ...prev,
+        actionLog: [...prev.actionLog, logEntry].slice(-MAX_ACTION_LOG),
+        ...(options.eventId ? { appliedEventIds: { ...prev.appliedEventIds, [options.eventId]: true } } : {}),
+      })));
+      return {
+        applied: true,
+        action: validated.action,
+        needsQueryRefresh: true,
+        logEntry,
+      };
+    }
+
     // Remaining variant: `emit_composed_report`
     const report = validated.report;
     const reportId = report.id && REPORT_ID_RE.test(report.id)

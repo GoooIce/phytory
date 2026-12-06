@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -701,4 +702,425 @@ test('registerWorkspaceReports mounts prefix route on webServer', () => {
   registerWorkspaceReports(ctx, { mountPrefix: '/thoughtdag' })
   assert.equal(routes.length, 1)
   assert.deepEqual([routes[0].kind, routes[0].path], ['prefix', '/thoughtdag/api/workbench/reports'])
+})
+
+test('ADR-0020 /list loads Analysis Index, Variable Dictionary slicing, stageViews, non-blocking staleness, and never mutates raw data', async (t) => {
+  t.after(() => clearRegisteredDomainReportExtensions())
+  const wsDir = await mkdtemp(join(tmpdir(), 'phytory-reports-v2-list-'))
+  t.after(() => rm(wsDir, { recursive: true, force: true }))
+
+  await mkdir(join(wsDir, 'raw'), { recursive: true })
+  await mkdir(join(wsDir, '.phytory', 'index'), { recursive: true })
+  await mkdir(join(wsDir, '.phytory', 'reports'), { recursive: true })
+
+  const rawPath = join(wsDir, 'raw', 'visits_raw.csv')
+  const rawInitial = 'subject_id,cohort,age,score\nS1,A,60,20\nS2,A,70,30\nS4,A,65,-4\n'
+  await writeFile(rawPath, rawInitial, 'utf8')
+  const rawSha = createHash('sha256').update(rawInitial, 'utf8').digest('hex')
+  const rawStatBefore = await stat(rawPath)
+
+  const indexDbPath = join(wsDir, '.phytory', 'index', 'cohort.sqlite')
+  const db = new DatabaseSync(indexDbPath)
+  db.exec('CREATE TABLE visits (subject_id TEXT, cohort TEXT, age INTEGER, score REAL)')
+  db.exec("INSERT INTO visits VALUES ('S1','A',60,20.0),('S2','A',70,30.0),('S4','A',65,-4.0)")
+  db.close()
+
+  await writeFile(
+    join(wsDir, '.phytory', 'reports', 'analysis-index.json'),
+    JSON.stringify({
+      schemaVersion: 'workspace-report-stage/2',
+      id: 'cohort-idx',
+      title: '队列分析索引库',
+      indexPath: '.phytory/index/cohort.sqlite',
+      indexFingerprint: 'cohort-build-v1',
+      builtAt: '2026-12-06T00:00:00Z',
+      sourceFiles: [{ path: 'raw/visits_raw.csv', sha256: rawSha }],
+      tables: [{ name: 'visits', kind: 'table', rowCount: 3 }],
+    }),
+    'utf8',
+  )
+
+  await writeFile(
+    join(wsDir, '.phytory', 'reports', 'variable-dictionary.json'),
+    JSON.stringify({
+      schemaVersion: 'workspace-report-stage/2',
+      id: 'cohort-dict',
+      title: '队列变量字典',
+      defaultMissingCodes: [
+        { code: -4, label: '未收集' },
+        { code: 88, label: '不适用' },
+        { code: 99, label: '未知' },
+        { code: 8888, label: '未施测' },
+        { code: 9999, label: '缺失' },
+      ],
+      variables: [
+        { name: 'score', label: '认知总分', labelEn: 'Composite Score', group: '量表', dataType: 'number' },
+        { name: 'age', label: '访视年龄', labelEn: 'Visit Age', group: '人口学', dataType: 'integer', missingCodes: [-4, 999], useDefaultMissingCodes: false },
+        { name: 'cohort', label: '队列分组', labelEn: 'Cohort Arm', group: '分组', dataType: 'categorical', valueLabels: { A: '队列 A', B: '队列 B' } },
+      ],
+    }),
+    'utf8',
+  )
+
+  await writeFile(
+    join(wsDir, '.phytory', 'reports', 'stage.json'),
+    JSON.stringify({
+      schemaVersion: 'workspace-report-stage/2',
+      defaultViewId: 'cohort-overview',
+      focusEntityKey: 'subject_id',
+      focusEntityLabel: '受试者',
+      excludeSemanticMissingDefault: true,
+      sharedFilters: [
+        { key: 'cohort', label: '队列', type: 'multiselect', options: ['A', 'B'] },
+        { key: 'age', label: '年龄', type: 'range', min: 18, max: 110 },
+      ],
+      stageViews: [
+        {
+          id: 'cohort-overview',
+          title: '队列总览',
+          kpiStrip: { reportId: 'cohort-summary', items: [{ id: 'n', label: '有效观测', field: 'valid_n' }] },
+          cards: [{ reportId: 'cohort-summary', span: 'wide', order: 1 }],
+        },
+      ],
+    }),
+    'utf8',
+  )
+
+  await writeFile(
+    join(wsDir, '.phytory', 'reports', 'cohort-summary.json'),
+    JSON.stringify({
+      schemaVersion: 'workspace-report-stage/2',
+      id: 'cohort-summary',
+      title: '队列评分汇总',
+      span: 'wide',
+      stageViewId: 'cohort-overview',
+      analysisIndexId: 'cohort-idx',
+      sourcePath: '.phytory/index/cohort.sqlite',
+      sql: 'SELECT cohort, COUNT(score) AS valid_n, AVG(score) AS mean_score FROM visits GROUP BY cohort',
+      subscribesTo: {
+        sharedFilters: ['cohort', 'age'],
+        focusEntity: true,
+        focusEntityKey: 'subject_id',
+        respectsSemanticMissing: true,
+      },
+    }),
+    'utf8',
+  )
+
+  const handler = createWorkspaceReportsHandler(makeCtx({ workspaces: { ws2: { id: 'ws2', path: wsDir } } }))
+  const listRes = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=ws2'))
+  assert.equal(listRes.status, 200)
+  assert.equal(listRes.json.schemaVersion, 'workspace-report-stage/2')
+  assert.equal(typeof listRes.json.analysisIndexFingerprint, 'string')
+  assert.ok(listRes.json.analysisIndexFingerprint.length > 0)
+  assert.equal(listRes.json.analysisIndex.id, 'cohort-idx')
+  assert.equal(listRes.json.analysisIndex.stale, false)
+  assert.equal(listRes.json.defaultStageViewId, 'cohort-overview')
+  assert.equal(listRes.json.stageViews.length, 1)
+  assert.equal(listRes.json.sharedFilters.length, 2)
+  assert.equal(listRes.json.excludeSemanticMissingDefault, true)
+  assert.equal(listRes.json.variableDictionary.totalVariables, 3)
+  assert.equal(listRes.json.variableDictionary.defaultMissingCodes.length, 5)
+  assert.equal(listRes.json.warnings.length, 0) // stage.json / analysis-index.json / variable-dictionary.json are NOT misread as presets
+
+  // No auto db-probe when explicit presets/index exist, and raw file is untouched
+  assert.equal(listRes.json.cards.some((c) => c.kind === 'db_probe'), false)
+  const summaryCard = listRes.json.cards.find((c) => c.id === 'cohort-summary')
+  assert.ok(summaryCard)
+  assert.equal(summaryCard.span, 'wide')
+  assert.equal(summaryCard.stageViewId, 'cohort-overview')
+  assert.equal(summaryCard.analysisIndexId, 'cohort-idx')
+  assert.equal(summaryCard.stale, false)
+  const rawStatAfter = await stat(rawPath)
+  assert.equal(rawStatAfter.mtimeMs, rawStatBefore.mtimeMs)
+  assert.equal(await readFile(rawPath, 'utf8'), rawInitial)
+
+  // Dictionary search & slicing via query params
+  const slicedRes = await callHandler(
+    handler,
+    mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=ws2&dictQuery=Score&dictLimit=1'),
+  )
+  assert.equal(slicedRes.status, 200)
+  assert.equal(slicedRes.json.variableDictionary.variables.length, 1)
+  assert.equal(slicedRes.json.variableDictionary.variables[0].name, 'score')
+
+  // Mutate raw source file -> /list detects non-blocking staleness without touching index or auto-running ETL
+  const indexStatBefore = await stat(indexDbPath)
+  await writeFile(rawPath, `${rawInitial}S9,B,72,28\n`, 'utf8')
+  const staleList = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=ws2'))
+  assert.equal(staleList.status, 200)
+  assert.equal(staleList.json.analysisIndex.stale, true)
+  assert.ok(staleList.json.analysisIndex.staleReasons.length > 0)
+  const staleCard = staleList.json.cards.find((c) => c.id === 'cohort-summary')
+  assert.equal(staleCard.stale, true)
+  const indexStatAfter = await stat(indexDbPath)
+  assert.equal(indexStatAfter.mtimeMs, indexStatBefore.mtimeMs)
+})
+
+test('ADR-0020 /query executes parameterized sharedFilters, focusedEntity, and semantic missing code exclusion across SQLite, DuckDB, Parquet, and CSV', async (t) => {
+  t.after(() => clearRegisteredDomainReportExtensions())
+  const wsDir = await mkdtemp(join(tmpdir(), 'phytory-reports-v2-query-'))
+  t.after(() => rm(wsDir, { recursive: true, force: true }))
+
+  await mkdir(join(wsDir, '.phytory', 'index'), { recursive: true })
+  await mkdir(join(wsDir, '.phytory', 'reports'), { recursive: true })
+
+  // Shared dataset with valid observations + sentinel missing codes (-4, 88, 99, 8888, 9999)
+  const seedRows = [
+    ['S1', 'A', 60, 20.0],
+    ['S2', 'A', 70, 30.0],
+    ['S3', 'B', 55, 40.0],
+    ['S4', 'A', 65, -4.0],
+    ['S5', 'A', 62, 88.0],
+    ['S6', 'A', 64, 99.0],
+    ['S7', 'A', 66, 8888.0],
+    ['S8', 'A', 68, 9999.0],
+  ]
+
+  // 1. SQLite index
+  const sqlitePath = join(wsDir, '.phytory', 'index', 'cohort.sqlite')
+  const db = new DatabaseSync(sqlitePath)
+  db.exec('CREATE TABLE visits (subject_id TEXT, cohort TEXT, age INTEGER, score REAL)')
+  const ins = db.prepare('INSERT INTO visits (subject_id, cohort, age, score) VALUES (?, ?, ?, ?)')
+  for (const r of seedRows) ins.run(...r)
+  db.close()
+
+  // 2. CSV, DuckDB, and Parquet indexes
+  const csvPath = join(wsDir, '.phytory', 'index', 'cohort.csv')
+  await writeFile(
+    csvPath,
+    ['subject_id,cohort,age,score', ...seedRows.map((r) => r.join(','))].join('\n') + '\n',
+    'utf8',
+  )
+  const duckPath = join(wsDir, '.phytory', 'index', 'cohort.duckdb')
+  const parquetPath = join(wsDir, '.phytory', 'index', 'cohort.parquet')
+  const repoVenvPy = fileURLToPath(new URL('../../.venv/bin/python', import.meta.url))
+  const pyBin = process.env.PHYTORY_PYTHON_BIN || (existsSync(repoVenvPy) ? repoVenvPy : 'python3')
+  await execFileAsync(
+    pyBin,
+    [
+      '-E', '-s', '-c',
+      `import duckdb; con = duckdb.connect(${JSON.stringify(duckPath)}); `
+      + `con.execute("CREATE TABLE visits AS SELECT * FROM read_csv_auto('${csvPath.replaceAll("'", "''")}', header=true)"); `
+      + `con.execute("COPY visits TO '${parquetPath.replaceAll("'", "''")}' (FORMAT PARQUET)"); con.close()`,
+    ],
+    { shell: false, timeout: 10_000 },
+  )
+
+  await writeFile(
+    join(wsDir, '.phytory', 'reports', 'variable-dictionary.json'),
+    JSON.stringify({
+      schemaVersion: 'workspace-report-stage/2',
+      id: 'cohort-dict',
+      title: '变量字典',
+      defaultMissingCodes: [-4, 88, 99, 8888, 9999],
+      variables: [
+        { name: 'score', label: '评分', dataType: 'number' },
+        { name: 'age', label: '年龄', dataType: 'integer', missingCodes: [-4, 999], useDefaultMissingCodes: false },
+      ],
+    }),
+    'utf8',
+  )
+
+  await writeFile(
+    join(wsDir, '.phytory', 'reports', 'stage.json'),
+    JSON.stringify({
+      schemaVersion: 'workspace-report-stage/2',
+      defaultViewId: 'main',
+      excludeSemanticMissingDefault: true,
+      sharedFilters: [
+        { key: 'cohort', label: '队列', type: 'multiselect', options: ['A', 'B'] },
+        { key: 'age', label: '年龄', type: 'range', min: 18, max: 100 },
+      ],
+      stageViews: [{ id: 'main', title: '主视图' }],
+    }),
+    'utf8',
+  )
+
+  const commonSql = 'SELECT cohort, COUNT(score) AS valid_n, AVG(score) AS mean_score FROM visits WHERE (:cohort IS NULL OR cohort IN (:cohort)) AND (:age_min IS NULL OR age >= :age_min) AND (:age_max IS NULL OR age <= :age_max) AND (:subject_id IS NULL OR subject_id = :subject_id) GROUP BY cohort ORDER BY cohort'
+  const dataTableSql = commonSql.replace('FROM visits', 'FROM data')
+  const commonSub = { sharedFilters: ['cohort', 'age'], focusEntity: true, focusEntityKey: 'subject_id', respectsSemanticMissing: true }
+
+  await writeFile(
+    join(wsDir, '.phytory', 'reports', 'q-sqlite.json'),
+    JSON.stringify({ id: 'q-sqlite', title: 'SQLite 聚合', sourcePath: '.phytory/index/cohort.sqlite', sql: commonSql, subscribesTo: commonSub }),
+    'utf8',
+  )
+  await writeFile(
+    join(wsDir, '.phytory', 'reports', 'q-duckdb.json'),
+    JSON.stringify({ id: 'q-duckdb', title: 'DuckDB 聚合', sourcePath: '.phytory/index/cohort.duckdb', sql: commonSql, subscribesTo: commonSub }),
+    'utf8',
+  )
+  await writeFile(
+    join(wsDir, '.phytory', 'reports', 'q-parquet.json'),
+    JSON.stringify({ id: 'q-parquet', title: 'Parquet 聚合', sourcePath: '.phytory/index/cohort.parquet', sql: dataTableSql, subscribesTo: commonSub }),
+    'utf8',
+  )
+  await writeFile(
+    join(wsDir, '.phytory', 'reports', 'q-csv.json'),
+    JSON.stringify({ id: 'q-csv', title: 'CSV 聚合', sourcePath: '.phytory/index/cohort.csv', sql: dataTableSql, subscribesTo: commonSub }),
+    'utf8',
+  )
+
+  const handler = createWorkspaceReportsHandler(makeCtx({ workspaces: { wsQ: { id: 'wsQ', path: wsDir } } }))
+
+  // Verify default excludeSemanticMissing=true excludes -4, 88, 99, 8888, 9999 across ALL 4 engines
+  for (const reportId of ['q-sqlite', 'q-duckdb', 'q-parquet', 'q-csv']) {
+    const excluded = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+      workspaceId: 'wsQ',
+      reportId,
+      sharedFilters: { cohort: ['A'], age: { min: 55, max: 75 } },
+    }))
+    assert.equal(excluded.status, 200, `${reportId} failed: ${JSON.stringify(excluded.json)}`)
+    assert.equal(excluded.json.ok, true)
+    assert.equal(excluded.json.cached, false)
+    assert.equal(excluded.json.table.rows.length, 1)
+    assert.equal(excluded.json.table.rows[0].valid_n, 2, `${reportId} should exclude all 5 sentinel codes`)
+    assert.equal(excluded.json.table.rows[0].mean_score, 25, `${reportId} mean_score should be 25`)
+    assert.equal(excluded.json.card.excludeSemanticMissing, true)
+
+    // Repeat identical request -> cache HIT
+    const cachedHit = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+      workspaceId: 'wsQ',
+      reportId,
+      sharedFilters: { cohort: ['A'], age: { min: 55, max: 75 } },
+    }))
+    assert.equal(cachedHit.status, 200)
+    assert.equal(cachedHit.json.cached, true)
+
+    // Toggle excludeSemanticMissing=false -> cache MISS and sentinel codes included verbatim
+    const included = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+      workspaceId: 'wsQ',
+      reportId,
+      sharedFilters: { cohort: ['A'], age: { min: 55, max: 75 } },
+      excludeSemanticMissing: false,
+    }))
+    assert.equal(included.status, 200)
+    assert.equal(included.json.cached, false)
+    assert.equal(included.json.table.rows[0].valid_n, 7, `${reportId} should include all 5 sentinel codes when disabled`)
+    assert.ok(included.json.table.rows[0].mean_score > 2700, `${reportId} mean should include 8888/9999`)
+    assert.equal(included.json.card.excludeSemanticMissing, false)
+  }
+
+  // Focused entity filters down to S2 only and isolates cache key
+  const focused = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+    workspaceId: 'wsQ',
+    reportId: 'q-sqlite',
+    sharedFilters: { cohort: ['A'], age: { min: 55, max: 75 } },
+    focusedEntity: { key: 'subject_id', value: 'S2', label: 'S2' },
+  }))
+  assert.equal(focused.status, 200)
+  assert.equal(focused.json.cached, false)
+  assert.equal(focused.json.table.rows.length, 1)
+  assert.equal(focused.json.table.rows[0].valid_n, 1)
+  assert.equal(focused.json.table.rows[0].mean_score, 30)
+  assert.deepEqual(focused.json.card.focusedEntity, { key: 'subject_id', value: 'S2', label: 'S2' })
+
+  // Parameterization defense: SQL injection string in focusedEntity.value returns 0 rows safely
+  const injAttempt = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+    workspaceId: 'wsQ',
+    reportId: 'q-sqlite',
+    focusedEntity: { key: 'subject_id', value: "S1' OR '1'='1" },
+  }))
+  assert.equal(injAttempt.status, 200)
+  assert.equal(injAttempt.json.table.rows.length, 0)
+
+  // Invalid excludeSemanticMissing or unknown sharedFilter key fails closed with 400
+  const badToggle = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+    workspaceId: 'wsQ',
+    reportId: 'q-sqlite',
+    excludeSemanticMissing: 'yes',
+  }))
+  assert.equal(badToggle.status, 400)
+
+  const unknownShared = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+    workspaceId: 'wsQ',
+    reportId: 'q-sqlite',
+    sharedFilters: { unknown_key: 'x' },
+  }))
+  assert.equal(unknownShared.status, 400)
+
+  // WITH ... SELECT CTE query + semantic missing masking works cleanly on SQLite and DuckDB
+  await writeFile(
+    join(wsDir, '.phytory', 'reports', 'q-cte.json'),
+    JSON.stringify({
+      id: 'q-cte',
+      title: 'CTE 聚合',
+      sourcePath: '.phytory/index/cohort.duckdb',
+      sql: 'WITH subset AS (SELECT cohort, score FROM visits WHERE cohort = :cohort) SELECT cohort, COUNT(score) AS valid_n, AVG(score) AS mean_score FROM subset GROUP BY cohort',
+      filters: [{ key: 'cohort', label: '队列', type: 'select', options: ['A', 'B'], defaultValue: 'A' }],
+      subscribesTo: { respectsSemanticMissing: true },
+    }),
+    'utf8',
+  )
+  const cteRes = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+    workspaceId: 'wsQ',
+    reportId: 'q-cte',
+    filters: { cohort: 'A' },
+  }))
+  assert.equal(cteRes.status, 200)
+  assert.equal(cteRes.json.table.rows[0].valid_n, 2)
+  assert.equal(cteRes.json.table.rows[0].mean_score, 25)
+
+  // Reserved stage config slugs cannot be overwritten via /save-preset
+  for (const reservedSlug of ['stage', 'analysis-index', 'variable-dictionary']) {
+    const reservedRes = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/save-preset', {
+      workspaceId: 'wsQ',
+      slug: reservedSlug,
+      confirmed: true,
+      preset: { title: 'Overwrite Attempt', sourcePath: '.phytory/index/cohort.sqlite', sql: 'SELECT 1' },
+    }))
+    assert.equal(reservedRes.status, 400)
+  }
+
+  // Defense-in-depth: workspace-reports.py rejects malformed column identifier in --missing-codes-json
+  await assert.rejects(() => execFileAsync(
+    pyBin,
+    [
+      '-E', '-s', pythonQueryScriptPath,
+      '--engine', 'duckdb',
+      '--path', duckPath,
+      '--sql', 'SELECT COUNT(score) FROM visits',
+      '--missing-codes-json', JSON.stringify({ 'score; DROP TABLE visits': [-4] }),
+    ],
+    { shell: false, timeout: 10_000 },
+  ))
+})
+
+test('ADR-0020 /list loads indexes/ & dictionaries/ subdirectories and rejects symlinked stage manifests', async (t) => {
+  const wsDir = await mkdtemp(join(tmpdir(), 'phytory-reports-v2-sym-'))
+  const outsideDir = await mkdtemp(join(tmpdir(), 'phytory-reports-v2-out-'))
+  t.after(() => rm(wsDir, { recursive: true, force: true }))
+  t.after(() => rm(outsideDir, { recursive: true, force: true }))
+
+  await mkdir(join(wsDir, '.phytory', 'index'), { recursive: true })
+  await mkdir(join(wsDir, '.phytory', 'reports', 'indexes'), { recursive: true })
+  await mkdir(join(wsDir, '.phytory', 'reports', 'dictionaries'), { recursive: true })
+
+  const dbPath = join(wsDir, '.phytory', 'index', 'sub.sqlite')
+  const db = new DatabaseSync(dbPath)
+  db.exec('CREATE TABLE t (x INTEGER)')
+  db.close()
+
+  await writeFile(
+    join(wsDir, '.phytory', 'reports', 'indexes', 'main-idx.json'),
+    JSON.stringify({ id: 'sub-idx', indexPath: '.phytory/index/sub.sqlite', indexFingerprint: 'sub-fp-1' }),
+    'utf8',
+  )
+  await writeFile(
+    join(wsDir, '.phytory', 'reports', 'dictionaries', 'main-dict.json'),
+    JSON.stringify({ id: 'sub-dict', title: '子目录字典', defaultMissingCodes: [-4], variables: [{ name: 'x', label: '指标 X' }] }),
+    'utf8',
+  )
+  const evilStage = join(outsideDir, 'evil-stage.json')
+  await writeFile(evilStage, JSON.stringify({ defaultViewId: 'evil', stageViews: [{ id: 'evil', title: 'Evil' }] }), 'utf8')
+  await symlink(evilStage, join(wsDir, '.phytory', 'reports', 'stage.json'))
+
+  const handler = createWorkspaceReportsHandler(makeCtx({ workspaces: { wsSym: { id: 'wsSym', path: wsDir } } }))
+  const res = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=wsSym'))
+  assert.equal(res.status, 200)
+  assert.equal(res.json.analysisIndex.id, 'sub-idx')
+  assert.equal(res.json.variableDictionary.id, 'sub-dict')
+  assert.equal(res.json.stageViews.length, 0)
+  assert.ok(res.json.warnings.some((w) => w.includes('stage.json')))
 })
