@@ -1,5 +1,5 @@
 /**
- * Shared ESLint 10 flat config for Phytory Node ESM host/desktop/protocol modules.
+ * Shared ESLint 10 flat config for Phytory Node ESM host/desktop/protocol/script modules.
  * Enforces core safety rules plus deterministic `no-undef` and `no-unused-vars`.
  */
 const nodeHostGlobals = {
@@ -47,6 +47,7 @@ export default [
       'workbench/dsh/**/*.mjs',
       'apps/desktop/src/**/*.mjs',
       'packages/workbench-protocols/src/**/*.mjs',
+      'scripts/*.mjs',
     ],
     linterOptions: {
       reportUnusedDisableDirectives: 'off',
