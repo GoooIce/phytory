@@ -43,6 +43,10 @@ import {
   type CardInteractiveViewRecord,
 } from '../../../packages/workbench-protocols/src/card-interactive-view-contract.mjs';
 import {
+  validateCanvasReplayContext,
+  type CanvasReplayContext,
+} from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
+import {
   sanitizeToolReadReceipt,
   sanitizeTurnProvenanceSnapshot,
   type TurnProvenanceSnapshot,
@@ -148,6 +152,8 @@ export interface WorkbenchNodeData {
   titleLocked?: boolean;
   /** ADR-0015 / Ticket #134: node-local Card Interactive View projection & interaction state (free Thought Nodes only; never mutates response or triggers Premise Drift). */
   cardInteractiveView?: CardInteractiveViewRecord;
+  /** ADR-0020 / Ticket #173: immutable stage exploration snapshot for one-click View Replay (never auto-mutated). */
+  replayContext?: CanvasReplayContext;
   summaryType?: string;
   isCollapsed: boolean;
   archived: boolean;
@@ -637,6 +643,12 @@ export function nodeDisplayTitle(
   return text(data.displayTitle);
 }
 
+function sanitizeCanvasReplayContext(value: unknown): CanvasReplayContext | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const checked = validateCanvasReplayContext(value);
+  return checked.ok ? checked.context : undefined;
+}
+
 function nodeData(data: RawRecord): WorkbenchNodeData {
   const kind = stepKindOf(data);
   const index = activeIndex(data);
@@ -770,6 +782,7 @@ function nodeData(data: RawRecord): WorkbenchNodeData {
     ...(sanitizeTurnProvenanceSnapshot(data.turnProvenance) ? { turnProvenance: sanitizeTurnProvenanceSnapshot(data.turnProvenance) } : {}),
     ...(sanitizeToolReadReceipt(data.toolReadReceipt) ? { toolReadReceipt: sanitizeToolReadReceipt(data.toolReadReceipt) } : {}),
     ...(sanitizeDynamicSkillMountRecord(data.dynamicSkillMount) ? { dynamicSkillMount: sanitizeDynamicSkillMountRecord(data.dynamicSkillMount) } : {}),
+    ...(sanitizeCanvasReplayContext(data.replayContext) ? { replayContext: sanitizeCanvasReplayContext(data.replayContext) } : {}),
     ...(canvasAnswerOf(data.canvasAnswer) === undefined ? {} : { canvasAnswer: canvasAnswerOf(data.canvasAnswer) }),
     ...(data.canvasAnswerLive === true ? { canvasAnswerLive: true } : {}),
     // Opaque capture/deletion metadata is validated by its projection owner.
@@ -1496,6 +1509,9 @@ function encodeNode(node: WorkbenchNode, raw: RawRecord | undefined): RawRecord 
   const sanitizedDynamicSkillMount = sanitizeDynamicSkillMountRecord(node.data.dynamicSkillMount);
   if (sanitizedDynamicSkillMount !== undefined) data.dynamicSkillMount = sanitizedDynamicSkillMount;
   else delete data.dynamicSkillMount;
+  const sanitizedReplayContext = sanitizeCanvasReplayContext(node.data.replayContext);
+  if (sanitizedReplayContext !== undefined) data.replayContext = sanitizedReplayContext;
+  else delete data.replayContext;
   if (node.data.sessionCopyRemoved !== undefined) data.sessionCopyRemoved = node.data.sessionCopyRemoved;
   if (node.data.answeredByNodeId !== undefined) data.answeredByNodeId = node.data.answeredByNodeId;
   if (node.data.researchArtifactIds !== undefined) data.researchArtifactIds = node.data.researchArtifactIds;

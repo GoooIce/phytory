@@ -4,7 +4,7 @@
  * (.build/dsh-runtime), and verifies read-only CPython 3.13.x runtime (.build/runtime).
  */
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assemblePythonRuntime, REPO_ROOT, scanMachOBinaries } from './build_python_runtime.mjs';

@@ -14,6 +14,21 @@ interface SessionModeUiHarness {
     focusedViewHtml: string;
     chatWithReceiptsAndApprovalHtml: string;
     isolatedPanelUnsafeUrlHtml: string;
+    linkedNeutral12ColHtml: string;
+    linkedStaleIndexHtml: string;
+    composedViewStructuredBlocksHtml: string;
+    stageContextPreviewHtml: string;
+    stageContextDismissedHtml: string;
+    stageContextDisabledHtml: string;
+    extendedStageActionsHtml: string;
+    focusedIsolatedPanelHtml: string;
+    nonOverwritingPrefillHtml: string;
+  };
+  testSplitUserPrompt: () => {
+    stageContext: { view?: string; missingMode?: string; focusedEntity?: string; summaryLine: string } | null;
+    citedCount: number;
+    citedTitles: string[];
+    body: string;
   };
   testFetchSessionSkills: () => Promise<{ skills: Array<{ name: string }>; workspaceSignals: string[] }>;
 }
@@ -31,9 +46,14 @@ const harnessPromise = (async () => {
     contents: `
       import React from 'react';
       import { renderToStaticMarkup } from 'react-dom/server';
+      import { ReactFlowProvider } from '@xyflow/react';
       import { SessionModeRoute } from '../session/SessionModeRoute.tsx';
-      import { fetchSessionSkills } from '../session/SessionChatPane.tsx';
+      import { SessionHeaderIdentity } from '../session/SessionHeaderIdentity.tsx';
+      import { ReportStageBlocksSurface } from '../session/ReportStageCard.tsx';
+      import { fetchSessionSkills, splitUserCitedPrefix } from '../session/SessionChatPane.tsx';
       import { IsolatedDomainPanel } from '../evidence/IsolatedDomainPanel.tsx';
+      import { CanvasComposedViewCard } from '../canvas/CanvasComposedViewCard.tsx';
+      import { buildComposedViewFromReportCard } from './session-canvas-handoff.ts';
       import { WorkbenchCopilotProvider } from './copilotkit-bridge.tsx';
       import { clearDomainExtensions, registerDomainExtension } from './domain-extensions.ts';
       import { useSessionStageStore } from './session-stage-store.ts';
@@ -408,6 +428,542 @@ const harnessPromise = (async () => {
             }),
           );
 
+          // Scenario 7: Zero-domain-pack 12-col linked stage with StageView, Analysis Index, 6 shared filter types + overflow, KPI band, ranked_candidates, variable_dictionary, extended Flint charts, compact overflow footer, and fail-closed fallback
+          clearDomainExtensions();
+          useSessionStageStore.getState().reset();
+          const wsLinked = 'ws-neutral';
+          useSessionStageStore.getState().seedStageState(wsLinked, {
+            loadedOnce: true,
+            activeStageViewId: 'cohort-overview',
+            focusEntityKey: 'record_id',
+            focusedEntity: { key: 'record_id', value: 'SUBJ-104', label: '记录 SUBJ-104' },
+            excludeSemanticMissing: true,
+            excludeSemanticMissingDefault: true,
+            analysisIndexFingerprint: 'duckdb-fp-9988aabb',
+            analysisIndexes: [
+              {
+                id: 'idx-cohort',
+                title: '纵向队列索引库',
+                indexPath: '.phytory/index/cohort.duckdb',
+                engine: 'duckdb',
+                indexFingerprint: 'duckdb-fp-9988aabb',
+                diskFingerprint: '1000:4096',
+                effectiveFingerprint: 'duckdb-fp-9988aabb',
+                available: true,
+                stale: false,
+                staleReasons: [],
+                sourceChecks: [],
+              },
+            ],
+            stageViews: [
+              {
+                id: 'cohort-overview',
+                title: '纵向队列联动总览',
+                sharedFilters: [
+                  { key: 'site', label: '中心', type: 'select', required: false, options: [{ value: 'S1', label: '中心一' }, { value: 'S2', label: '中心二' }] },
+                  { key: 'arm', label: '分组', type: 'multiselect', required: false, options: [{ value: 'A', label: '对照' }, { value: 'B', label: '干预' }] },
+                  { key: 'age', label: '年龄', type: 'range', required: false, min: 18, max: 95, step: 1 },
+                  { key: 'only_complete', label: '仅看完整随访', type: 'boolean', required: false, defaultValue: false },
+                  { key: 'min_visits', label: '最少访视次数', type: 'number', required: false, min: 1, max: 20 },
+                  { key: 'note_kw', label: '备注检索', type: 'text', required: false, placeholder: '关键词' },
+                ],
+                focusEntityKey: 'record_id',
+                excludeSemanticMissingDefault: true,
+                kpiStrip: { reportId: 'kpi-card', title: '核心口径指标' },
+                cards: [
+                  { reportId: 'wide-charts', span: 'wide', order: 1 },
+                  { reportId: 'compact-candidates', span: 'compact', order: 2 },
+                  { reportId: 'half-dict', span: 'half', order: 3 },
+                  { reportId: 'full-trajectory', span: 'full', order: 4 },
+                ],
+                readOnly: true,
+              },
+            ],
+            sharedFilterDefs: [],
+            sharedFilters: { site: 'S1', arm: ['A'], age: { min: 40, max: 80 } },
+            variableDictionary: {
+              id: 'cohort-dict',
+              title: '队列变量字典',
+              totalVariables: 2,
+              matchedVariables: 2,
+              returnedVariables: 2,
+              offset: 0,
+              limit: 100,
+              truncated: false,
+              defaultMissingCodes: [{ code: -4, label: '不适用' }, { code: 99, label: '未知' }],
+              groups: ['随访评估', '人口学'],
+              variables: [
+                {
+                  name: 'SCORE_RAW',
+                  label: '原始量表总分',
+                  labelEn: 'Raw Scale Score',
+                  group: '随访评估',
+                  dataType: 'number',
+                  valueLabels: { '0': '无异常', '1': '轻度' },
+                  missingCodes: [{ code: 88, label: '未测' }],
+                  useDefaultMissingCodes: true,
+                },
+                {
+                  name: 'AGE_BASE',
+                  label: '基线年龄',
+                  labelEn: 'Baseline Age',
+                  group: '人口学',
+                  dataType: 'integer',
+                  unit: '岁',
+                },
+              ],
+            },
+          });
+
+          const structuredReportCard = {
+            id: 'kpi-card',
+            kind: 'preset',
+            title: '核心指标快照',
+            badge: 'DUCKDB 预设',
+            source: 'workspace_local',
+            stageViewId: 'cohort-overview',
+            span: 'full',
+            subscribesTo: { sharedFilters: ['site', 'arm', 'age'], respectsSemanticMissing: true },
+            status: 'ready',
+            pinned: false,
+            stale: false,
+            blocks: [
+              {
+                id: 'kpi-b1',
+                kind: 'kpi_strip',
+                title: '核心口径指标',
+                payload: {
+                  excludesSemanticMissing: true,
+                  items: [
+                    { id: 'n-obs', label: '纳入样本数', value: 8420, unit: '例', delta: '+3.1%', tone: 'ok' },
+                    { id: 'complete-rate', label: '有效完整率', value: '95.8%', tone: 'ok' },
+                  ],
+                },
+              },
+              {
+                id: 'ranked-b1',
+                kind: 'ranked_candidates',
+                title: '确定性候选排序',
+                payload: {
+                  entityKey: 'record_id',
+                  minThreshold: 0.2,
+                  maxThreshold: 1,
+                  metrics: [
+                    { key: 'effect', label: '效应值', weight: 60, direction: 'desc', min: 0, max: 1 },
+                    { key: 'stability', label: '稳定性', weight: 40, direction: 'desc', min: 0, max: 1 },
+                  ],
+                  items: [
+                    { id: 'CAND-A', label: '候选队列 A', scores: { effect: 0.88, stability: 0.72 }, badge: '稳定' },
+                    { id: 'CAND-B', label: '候选队列 B', scores: { effect: 0.62, stability: 0.91 }, badge: '复现' },
+                  ],
+                  deterministic: true,
+                },
+              },
+              {
+                id: 'dict-b1',
+                kind: 'variable_dictionary',
+                title: '变量字典检索',
+                payload: {
+                  id: 'cohort-dict',
+                  title: '队列变量字典',
+                  defaultMissingCodes: [{ code: -4, label: '不适用' }, { code: 99, label: '未知' }],
+                  groups: ['随访评估', '人口学'],
+                  totalCount: 2,
+                  variables: [
+                    {
+                      name: 'SCORE_RAW',
+                      label: '原始量表总分',
+                      labelEn: 'Raw Scale Score',
+                      group: '随访评估',
+                      dataType: 'number',
+                      valueLabels: { '0': '无异常', '1': '轻度' },
+                      missingCodes: [{ code: 88, label: '未测' }],
+                      useDefaultMissingCodes: true,
+                    },
+                    {
+                      name: 'AGE_BASE',
+                      label: '基线年龄',
+                      labelEn: 'Baseline Age',
+                      group: '人口学',
+                      dataType: 'integer',
+                      unit: '岁',
+                    },
+                  ],
+                },
+              },
+            ],
+          };
+
+          useSessionStageStore.getState().seedCards(wsLinked, [
+            structuredReportCard,
+            {
+              id: 'wide-charts',
+              kind: 'preset',
+              title: '热图与分桶散点联动视图',
+              badge: 'DUCKDB 预设',
+              source: 'workspace_local',
+              stageViewId: 'cohort-overview',
+              span: 'wide',
+              subscribesTo: { sharedFilters: ['site'], focusEntity: true, focusEntityKey: 'record_id', respectsSemanticMissing: true },
+              status: 'ready',
+              pinned: false,
+              stale: false,
+              blocks: [
+                {
+                  id: 'chart-heat',
+                  kind: 'chart',
+                  title: '变量相关热图',
+                  payload: {
+                    schema_version: 'analysis-chart/1',
+                    id: 'heat-1',
+                    title: '变量相关热图',
+                    renderer: 'flint',
+                    flint_spec: {
+                      data: { values: [{ x: 'V1', y: 'V2', r: 0.71 }] },
+                      chart_spec: { chartType: 'heatmap', encodings: { x: 'x', y: 'y', color: 'r' } },
+                    },
+                  },
+                },
+                {
+                  id: 'chart-bin',
+                  kind: 'chart',
+                  title: '分桶散点分布',
+                  payload: {
+                    schema_version: 'analysis-chart/1',
+                    id: 'bin-1',
+                    title: '分桶散点分布',
+                    renderer: 'flint',
+                    flint_spec: {
+                      data: { values: [{ xb: 10, yb: 20, count: 15 }] },
+                      chart_spec: { chartType: 'binned_scatter', encodings: { x: 'xb', y: 'yb', count: 'count' } },
+                    },
+                  },
+                },
+              ],
+            },
+            {
+              id: 'compact-candidates',
+              kind: 'preset',
+              title: '窄卡候选排序',
+              badge: 'DUCKDB 预设',
+              source: 'workspace_local',
+              stageViewId: 'cohort-overview',
+              span: 'compact',
+              subscribesTo: { sharedFilters: ['site'], focusEntity: true, focusEntityKey: 'record_id' },
+              status: 'ready',
+              pinned: false,
+              stale: false,
+              blocks: [structuredReportCard.blocks[1]],
+            },
+            {
+              id: 'half-dict',
+              kind: 'preset',
+              title: '变量字典检索器',
+              badge: '字典只读',
+              source: 'workspace_local',
+              stageViewId: 'cohort-overview',
+              span: 'half',
+              status: 'ready',
+              pinned: false,
+              stale: false,
+              blocks: [structuredReportCard.blocks[2]],
+            },
+            {
+              id: 'full-trajectory',
+              kind: 'preset',
+              title: '纵向轨迹全宽视图',
+              badge: 'DUCKDB 预设',
+              source: 'workspace_local',
+              stageViewId: 'cohort-overview',
+              span: 'full',
+              subscribesTo: { focusEntity: true, focusEntityKey: 'record_id' },
+              status: 'ready',
+              pinned: false,
+              stale: false,
+              blocks: [
+                {
+                  id: 'chart-traj',
+                  kind: 'chart',
+                  title: '纵向随访轨迹',
+                  payload: {
+                    schema_version: 'analysis-chart/1',
+                    id: 'traj-1',
+                    title: '纵向随访轨迹',
+                    renderer: 'flint',
+                    flint_spec: {
+                      data: { values: [{ visit: 0, score: 28, record_id: 'SUBJ-104' }, { visit: 12, score: 25, record_id: 'SUBJ-104' }] },
+                      chart_spec: { chartType: 'longitudinal_trajectory', encodings: { x: 'visit', y: 'score', subject: 'record_id' } },
+                    },
+                  },
+                },
+              ],
+            },
+          ]);
+
+          const malformedBlockFallbackHtml = renderToStaticMarkup(
+            React.createElement(
+              WorkbenchCopilotProvider,
+              null,
+              React.createElement(ReportStageBlocksSurface, {
+                cardId: 'malformed-card',
+                blocks: [
+                  { id: 'bad-kpi', kind: 'kpi_strip', title: '畸形指标块降级验证', payload: { items: [] } },
+                  { id: 'bad-rank', kind: 'ranked_candidates', title: '畸形排序块', payload: { items: [] } },
+                ],
+                locale: 'zh',
+              }),
+            ),
+          );
+
+          const linkedHeaderHtml = (() => {
+            resetWorkbenchStore({
+              ready: true,
+              source: 'project',
+              readOnly: false,
+              route: 'session',
+              locale: 'zh',
+              projectId: 'proj-1',
+              sessionModeWorkspaceId: wsLinked,
+              history: emptyHistory(),
+            });
+            const wbInit = useWorkbench.getInitialState();
+            const prevWs = wbInit.sessionModeWorkspaceId;
+            wbInit.sessionModeWorkspaceId = wsLinked;
+            const stageInit = useSessionStageStore.getInitialState();
+            const prevStage = stageInit.byWorkspace;
+            stageInit.byWorkspace = useSessionStageStore.getState().byWorkspace;
+            try {
+              return renderToStaticMarkup(React.createElement(SessionHeaderIdentity));
+            } finally {
+              wbInit.sessionModeWorkspaceId = prevWs;
+              stageInit.byWorkspace = prevStage;
+            }
+          })();
+
+          const linkedNeutral12ColHtml = linkedHeaderHtml + malformedBlockFallbackHtml + renderRoute(
+            {},
+            { sessionModeWorkspaceId: wsLinked, sessionModeSessionId: 'sess-2' },
+          );
+
+          // Scenario 8: Stale Analysis Index + raw missing codes included
+          useSessionStageStore.getState().seedStageState(wsLinked, {
+            excludeSemanticMissing: false,
+            analysisIndexes: [
+              {
+                id: 'idx-cohort',
+                title: '纵向队列索引库',
+                indexPath: '.phytory/index/cohort.duckdb',
+                engine: 'duckdb',
+                indexFingerprint: 'duckdb-fp-9988aabb',
+                diskFingerprint: '1000:4096',
+                effectiveFingerprint: 'duckdb-fp-9988aabb',
+                available: true,
+                stale: true,
+                staleReasons: ['原始文件体积已变更：raw/visits.csv'],
+                sourceChecks: [{ path: 'raw/visits.csv', available: true, stale: true, reason: '原始文件体积已变更：raw/visits.csv' }],
+              },
+            ],
+          });
+          const linkedStaleIndexHtml = renderRoute(
+            {},
+            { sessionModeWorkspaceId: wsLinked, sessionModeSessionId: 'sess-2' },
+          );
+
+          // Scenario 9: Static CanvasComposedViewCard rendering kpi_strip, ranked_candidates, variable_dictionary
+          const builtComposed = buildComposedViewFromReportCard(
+            structuredReportCard,
+            {
+              projectId: 'proj-1',
+              workspaceId: wsLinked,
+              existingNodes: [],
+            },
+          );
+          const composedViewStructuredBlocksHtml = (() => {
+            if (!builtComposed) return '';
+            const composedNode = {
+              id: builtComposed.nodeId,
+              position: { x: 0, y: 0 },
+              data: {
+                kind: 'thought',
+                question: structuredReportCard.title,
+                response: builtComposed.summary,
+                status: 'done',
+                canvasResearchView: builtComposed.view,
+                isCollapsed: false,
+              },
+            };
+            resetWorkbenchStore({
+              ready: true,
+              source: 'project',
+              readOnly: false,
+              route: 'canvas',
+              locale: 'zh',
+              projectId: 'proj-1',
+              nodes: [composedNode],
+              history: emptyHistory(),
+            });
+            const wbInit = useWorkbench.getInitialState();
+            const prevNodes = wbInit.nodes;
+            const prevPid = wbInit.projectId;
+            wbInit.nodes = [composedNode];
+            wbInit.projectId = 'proj-1';
+            try {
+              return renderToStaticMarkup(
+                React.createElement(
+                  ReactFlowProvider,
+                  null,
+                  React.createElement(
+                    WorkbenchCopilotProvider,
+                    null,
+                    React.createElement(CanvasComposedViewCard, {
+                      id: composedNode.id,
+                      data: composedNode.data,
+                      selected: false,
+                    }),
+                  ),
+                ),
+              );
+            } finally {
+              wbInit.nodes = prevNodes;
+              wbInit.projectId = prevPid;
+            }
+          })();
+
+          // Scenario 10: Stage Context chip preview, turn-dismissal, workspace-disable, extended Stage Actions + Agent badges, focused IsolatedDomainPanel return bridge, and non-overwriting draft prefill
+          clearDomainExtensions();
+          useSessionStageStore.getState().reset();
+          const wsT3 = 'ws-neutral';
+          useSessionStageStore.getState().seedCards(wsT3, [
+            {
+              id: 'mini-net-card',
+              kind: 'preset',
+              title: '关联拓扑微面板',
+              badge: 'metrics-pack',
+              source: 'domain_pack',
+              packId: 'metrics-pack',
+              stageViewId: 'cohort-overview',
+              status: 'ready',
+              pinned: false,
+              stale: false,
+              isolatedPanelUrl: '/domain-packs/metrics-pack/mini.html',
+              provenance: { mode: 'isolated-panel' },
+            },
+          ]);
+          useSessionStageStore.getState().seedStageState(wsT3, {
+            loadedOnce: true,
+            activeStageViewId: 'cohort-overview',
+            stageViews: [
+              {
+                id: 'cohort-overview',
+                title: '纵向队列联动总览',
+                sharedFilters: [
+                  {
+                    key: 'site',
+                    label: '中心',
+                    type: 'select',
+                    required: false,
+                    options: [{ value: 'S1', label: '中心一' }, { value: 'S2', label: '中心二' }],
+                  },
+                ],
+                readOnly: true,
+              },
+            ],
+            sharedFilters: { site: 'S1' },
+            excludeSemanticMissing: true,
+            focusedEntity: { key: 'record_id', value: 'SUBJ-104', label: '受试者 SUBJ-104' },
+            selectedVariable: { name: 'SCORE_RAW', label: '原始评分', group: '量表', missingCodes: [-4, 88, 99] },
+            analysisIndexFingerprint: 'duckdb-fp-9988aabb',
+          });
+
+          const stageContextPreviewHtml = renderRoute(
+            { initialStageContextPreviewOpen: true },
+            { sessionModeWorkspaceId: wsT3, sessionModeSessionId: 'sess-t3' },
+          );
+
+          useSessionStageStore.getState().dismissStageContextForTurn(wsT3);
+          const stageContextDismissedHtml = renderRoute(
+            {},
+            { sessionModeWorkspaceId: wsT3, sessionModeSessionId: 'sess-t3' },
+          );
+
+          useSessionStageStore.getState().setStageContextEnabled(wsT3, false);
+          const stageContextDisabledHtml = renderRoute(
+            {},
+            { sessionModeWorkspaceId: wsT3, sessionModeSessionId: 'sess-t3' },
+          );
+          useSessionStageStore.getState().restoreStageContextForTurn(wsT3);
+
+          const extendedLog = [
+            JSON.stringify({ type: 'session', id: 'sess-t3', cwd: '/tmp/ws-neutral' }),
+            JSON.stringify({
+              type: 'user/message',
+              seq: 1,
+              data: {
+                id: 'u-t3',
+                content: '[当前工作区舞台上下文]\\n- 视角：纵向队列联动总览 (cohort-overview)\\n- 语义缺失码：已排除\\n- 共享筛选：中心=S1\\n- 聚焦实体：受试者 SUBJ-104\\n[/当前工作区舞台上下文]\\n\\n[已引用工作区报表上下文]\\n- 报表「关联拓扑微面板」（ID: mini-net-card）\\n[/已引用工作区报表上下文]\\n\\n请切换到 S2 并聚焦 SUBJ-208',
+              },
+            }),
+            JSON.stringify({
+              type: 'tool/result',
+              seq: 2,
+              data: {
+                name: 'emit_stage_action',
+                output: { schema_version: 'stage-action/1', action: 'switch_stage_view', stageViewId: 'cohort-overview', read_only: true },
+              },
+            }),
+            JSON.stringify({
+              type: 'tool/result',
+              seq: 3,
+              data: {
+                name: 'emit_stage_action',
+                output: { schema_version: 'stage-action/1', action: 'set_shared_filters', filters: { site: 'S2' }, excludeSemanticMissing: false, read_only: true },
+              },
+            }),
+            JSON.stringify({
+              type: 'tool/result',
+              seq: 4,
+              data: {
+                name: 'emit_stage_action',
+                output: { schema_version: 'stage-action/1', action: 'focus_entity', entity: { key: 'record_id', value: 'SUBJ-208', label: '受试者 SUBJ-208' }, read_only: true },
+              },
+            }),
+            JSON.stringify({
+              type: 'tool/result',
+              seq: 5,
+              data: {
+                name: 'emit_stage_action',
+                output: { schema_version: 'stage-action/1', action: 'set_shared_filters', filters: { site: 'S1' }, writesTruth: true },
+              },
+            }),
+            JSON.stringify({
+              type: 'assistant/message',
+              seq: 6,
+              data: { message: { id: 'a-t3', content: [{ type: 'text', text: '已更新共享筛选并聚焦至 SUBJ-208。' }] } },
+            }),
+          ].join('\\n');
+          useSessionStageStore.getState().ingestSessionLogEvents(wsT3, extendedLog, { autoRefresh: false });
+
+          const extendedStageActionsHtml = renderRoute(
+            { initialSessionLog: extendedLog },
+            { sessionModeWorkspaceId: wsT3, sessionModeSessionId: 'sess-t3' },
+          );
+
+          useSessionStageStore.getState().focusReport(wsT3, 'mini-net-card');
+          const focusedIsolatedPanelHtml = renderRoute(
+            {},
+            { sessionModeWorkspaceId: wsT3, sessionModeSessionId: 'sess-t3' },
+          );
+          useSessionStageStore.getState().focusReport(wsT3, null);
+
+          useSessionStageStore.getState().setComposerPrefillDraft(wsT3, {
+            text: '来自微面板的建议追问草稿',
+            panelId: 'mini-net-card',
+          });
+          const nonOverwritingPrefillHtml = renderRoute(
+            { initialDraft: '用户正在编写的未发送草稿' },
+            { sessionModeWorkspaceId: wsT3, sessionModeSessionId: 'sess-t3' },
+          );
+
           clearDomainExtensions();
           useSessionStageStore.getState().reset();
           resetWorkbenchStore();
@@ -419,8 +975,22 @@ const harnessPromise = (async () => {
             focusedViewHtml,
             chatWithReceiptsAndApprovalHtml,
             isolatedPanelUnsafeUrlHtml,
+            linkedNeutral12ColHtml,
+            linkedStaleIndexHtml,
+            composedViewStructuredBlocksHtml,
+            stageContextPreviewHtml,
+            stageContextDismissedHtml,
+            stageContextDisabledHtml,
+            extendedStageActionsHtml,
+            focusedIsolatedPanelHtml,
+            nonOverwritingPrefillHtml,
           };
         });
+      }
+      export function testSplitUserPrompt() {
+        return splitUserCitedPrefix(
+          '[当前工作区舞台上下文]\\n- 视角：纵向队列总览 (cohort-overview)\\n- 语义缺失码：已排除\\n- 聚焦实体：受试者 SUBJ-104\\n[/当前工作区舞台上下文]\\n\\n[已引用工作区报表上下文]\\n- 报表「轨迹趋势」（ID: traj-1）\\n[/已引用工作区报表上下文]\\n\\n请解释该受试者拐点',
+        );
       }
       export async function testFetchSessionSkills() {
         const origFetch = globalThis.fetch;
@@ -449,6 +1019,15 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
     focusedViewHtml,
     chatWithReceiptsAndApprovalHtml,
     isolatedPanelUnsafeUrlHtml,
+    linkedNeutral12ColHtml,
+    linkedStaleIndexHtml,
+    composedViewStructuredBlocksHtml,
+    stageContextPreviewHtml,
+    stageContextDismissedHtml,
+    stageContextDisabledHtml,
+    extendedStageActionsHtml,
+    focusedIsolatedPanelHtml,
+    nonOverwritingPrefillHtml,
   } = harness.renderScenarios();
 
   // 1. Bound workspace WITH domain pack (grid state)
@@ -532,7 +1111,111 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   // 6. IsolatedDomainPanel rejects cross-origin URLs
   assert.match(isolatedPanelUnsafeUrlHtml, /无效或非同源的领域扩展面板地址/);
 
-  // 7. Strict zero CopilotKit / A2UI brand strings in any rendered output
+  // 7. Zero-domain-pack 12-col linked stage, Stage View Switcher, Analysis Index, Shared Filter Bar, KPI band, controlled blocks, extended Flint charts, and compact card overflow
+  assert.match(linkedNeutral12ColHtml, /data-session-header-index-pill=""/);
+  assert.match(linkedNeutral12ColHtml, /data-stage-grid-columns="12"/);
+  assert.match(linkedNeutral12ColHtml, /data-report-stage-view-tab="cohort-overview"/);
+  assert.match(linkedNeutral12ColHtml, /data-analysis-index-badge=""[^>]*data-analysis-index-state="ready"/);
+  assert.match(linkedNeutral12ColHtml, /data-report-shared-filter-bar=""/);
+  assert.match(linkedNeutral12ColHtml, /data-shared-filter="site"/);
+  assert.match(linkedNeutral12ColHtml, /data-shared-filter="arm"/);
+  assert.match(linkedNeutral12ColHtml, /data-shared-filter-min="age"/);
+  assert.match(linkedNeutral12ColHtml, /data-shared-filter-more-btn=""/);
+  assert.match(linkedNeutral12ColHtml, /更多筛选 \(3\)/);
+  assert.match(linkedNeutral12ColHtml, /data-shared-filter="only_complete"/);
+  assert.match(linkedNeutral12ColHtml, /data-shared-filter="min_visits"/);
+  assert.match(linkedNeutral12ColHtml, /data-shared-filter="note_kw"/);
+  assert.match(linkedNeutral12ColHtml, /data-exclude-semantic-missing-toggle=""/);
+  assert.match(linkedNeutral12ColHtml, /data-focused-entity-pill="SUBJ-104"/);
+  assert.match(linkedNeutral12ColHtml, /data-focused-entity-clear=""/);
+  assert.match(linkedNeutral12ColHtml, /data-shared-filter-reset=""/);
+  assert.match(linkedNeutral12ColHtml, /data-stage-kpi-band=""/);
+  assert.match(linkedNeutral12ColHtml, /data-kpi-missing-mode="excluded"/);
+  assert.match(linkedNeutral12ColHtml, /data-kpi-tile="n-obs"/);
+  assert.match(linkedNeutral12ColHtml, /8,420/);
+  assert.match(linkedNeutral12ColHtml, /data-card-span="wide"/);
+  assert.match(linkedNeutral12ColHtml, /data-card-span="compact"/);
+  assert.match(linkedNeutral12ColHtml, /data-card-span="half"/);
+  assert.match(linkedNeutral12ColHtml, /data-card-span="full"/);
+  assert.match(linkedNeutral12ColHtml, /data-report-card-more="compact-candidates"/);
+  assert.match(linkedNeutral12ColHtml, /data-report-ranked-candidates=""/);
+  assert.match(linkedNeutral12ColHtml, /data-ranked-threshold-slider=""/);
+  assert.match(linkedNeutral12ColHtml, /data-ranked-weight-slider="effect"/);
+  assert.match(linkedNeutral12ColHtml, /data-ranked-focus-btn="CAND-A"/);
+  assert.match(linkedNeutral12ColHtml, /data-report-variable-dictionary="cohort-dict"/);
+  assert.match(linkedNeutral12ColHtml, /data-dict-search-input=""/);
+  assert.match(linkedNeutral12ColHtml, /data-dict-missing-codes="SCORE_RAW"/);
+  assert.match(linkedNeutral12ColHtml, /data-report-chart-type="heatmap"/);
+  assert.match(linkedNeutral12ColHtml, /data-report-chart-type="binned_scatter"/);
+  assert.match(linkedNeutral12ColHtml, /data-report-chart-type="longitudinal_trajectory"/);
+  assert.match(linkedNeutral12ColHtml, /data-report-block-fallback="kpi_strip"/);
+
+  // 8. Stale Analysis Index non-blocking badge + raw missing-code mode indicator
+  assert.match(linkedStaleIndexHtml, /data-analysis-index-state="stale"/);
+  assert.match(linkedStaleIndexHtml, /源件已变 · 索引待更新/);
+  assert.match(linkedStaleIndexHtml, /data-kpi-missing-mode="included"/);
+  assert.match(linkedStaleIndexHtml, /含原始语义缺失码/);
+
+  // 9. Static CanvasComposedViewCard renders kpi_strip, ranked_candidates, variable_dictionary cleanly
+  assert.match(composedViewStructuredBlocksHtml, /data-composed-structured-block="kpi_strip"/);
+  assert.match(composedViewStructuredBlocksHtml, /data-composed-structured-block="ranked_candidates"/);
+  assert.match(composedViewStructuredBlocksHtml, /data-composed-structured-block="variable_dictionary"/);
+  assert.match(composedViewStructuredBlocksHtml, /8,420/);
+  assert.match(composedViewStructuredBlocksHtml, /SCORE_RAW/);
+
+  // 10. Default-mounted Stage Context chip, preview, turn/workspace dismissal, collapsed user bubble, extended Stage Action badges, focused IsolatedDomainPanel return bridge, and non-overwriting draft prefill (#172)
+  assert.match(linkedNeutral12ColHtml, /data-stage-context-chip=""/);
+  assert.match(linkedNeutral12ColHtml, /data-stage-context-state="attached"/);
+  assert.match(linkedNeutral12ColHtml, /当前舞台态/);
+  assert.match(linkedNeutral12ColHtml, /data-stage-context-dismiss=""/);
+  assert.match(stageContextPreviewHtml, /data-stage-context-preview=""/);
+  assert.match(stageContextPreviewHtml, /SCORE_RAW/);
+  assert.match(stageContextPreviewHtml, /duckdb-fp-9988aabb/);
+  assert.match(stageContextPreviewHtml, /\/ 1024 B/);
+  assert.match(stageContextPreviewHtml, /data-stage-context-disable=""/);
+  assert.match(stageContextDismissedHtml, /data-stage-context-state="dismissed-turn"/);
+  assert.match(stageContextDismissedHtml, /data-stage-context-restore=""/);
+  assert.match(stageContextDisabledHtml, /data-stage-context-state="disabled"/);
+  assert.match(stageContextDisabledHtml, /data-stage-context-restore=""/);
+
+  // User turn bubble collapses Stage Context + Cited Reports cleanly without leaking raw tags into body
+  assert.match(extendedStageActionsHtml, /data-session-msg-stage-context=""/);
+  assert.match(extendedStageActionsHtml, /请切换到 S2 并聚焦 SUBJ-208/);
+  assert.doesNotMatch(extendedStageActionsHtml, /\[当前工作区舞台上下文\]/);
+  assert.doesNotMatch(extendedStageActionsHtml, /\[已引用工作区报表上下文\]/);
+
+  // Extended Stage Action badges + Agent 已调参 badges on shared controls + blocked mutating action notice
+  assert.match(extendedStageActionsHtml, /data-session-stage-action="switch_stage_view"[^>]*data-session-stage-chip-status="applied"/);
+  assert.match(extendedStageActionsHtml, /data-session-stage-action="set_shared_filters"[^>]*data-session-stage-chip-status="applied"/);
+  assert.match(extendedStageActionsHtml, /data-session-stage-action="focus_entity"[^>]*data-session-stage-chip-status="applied"/);
+  assert.match(extendedStageActionsHtml, /data-session-stage-chip-status="blocked"/);
+  assert.match(extendedStageActionsHtml, /data-shared-filter-agent-badge="site"/);
+  assert.match(extendedStageActionsHtml, /data-missing-mode-agent-badge=""/);
+  assert.match(extendedStageActionsHtml, /data-focused-entity-agent-badge=""/);
+  assert.match(extendedStageActionsHtml, /data-stage-fallback-notices=""/);
+
+  // Both grid card and focused view wire IsolatedDomainPanel 3-event return bridge with sandbox="allow-scripts"
+  assert.match(boundWithPackGridHtml, /data-isolated-return-bridge="stage-select,stage-cite,stage-send-canvas"/);
+  assert.match(focusedIsolatedPanelHtml, /data-isolated-domain-panel="mini-net-card"/);
+  assert.match(focusedIsolatedPanelHtml, /data-isolated-return-bridge="stage-select,stage-cite,stage-send-canvas"/);
+  assert.match(focusedIsolatedPanelHtml, /sandbox="allow-scripts"/);
+
+  // Pending draftPrompt from phytory:stage-cite NEVER silently overwrites existing user draft
+  assert.match(nonOverwritingPrefillHtml, /用户正在编写的未发送草稿/);
+  assert.match(nonOverwritingPrefillHtml, /data-composer-prefill-pending=""/);
+  assert.match(nonOverwritingPrefillHtml, /data-composer-prefill-apply=""/);
+  assert.match(nonOverwritingPrefillHtml, /data-composer-prefill-dismiss=""/);
+  assert.match(nonOverwritingPrefillHtml, /来自微面板的建议追问草稿/);
+
+  // splitUserCitedPrefix pure seam test
+  const parsedPrompt = harness.testSplitUserPrompt();
+  assert.ok(parsedPrompt.stageContext);
+  assert.match(parsedPrompt.stageContext.view ?? '', /纵向队列总览/);
+  assert.equal(parsedPrompt.citedCount, 1);
+  assert.deepEqual(parsedPrompt.citedTitles, ['轨迹趋势']);
+  assert.equal(parsedPrompt.body, '请解释该受试者拐点');
+
+  // 11. Strict zero CopilotKit / A2UI / CopilotReadable brand strings in any rendered output
   for (const html of [
     boundWithPackGridHtml,
     boundNeutralGridHtml,
@@ -540,8 +1223,17 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
     focusedViewHtml,
     chatWithReceiptsAndApprovalHtml,
     isolatedPanelUnsafeUrlHtml,
+    linkedNeutral12ColHtml,
+    linkedStaleIndexHtml,
+    composedViewStructuredBlocksHtml,
+    stageContextPreviewHtml,
+    stageContextDismissedHtml,
+    stageContextDisabledHtml,
+    extendedStageActionsHtml,
+    focusedIsolatedPanelHtml,
+    nonOverwritingPrefillHtml,
   ]) {
-    assert.doesNotMatch(html, /CopilotKit|A2UI/i, 'rendered UI must never expose CopilotKit or A2UI brand strings');
+    assert.doesNotMatch(html, /CopilotKit|A2UI|CopilotReadable/i, 'rendered UI must never expose CopilotKit, A2UI, or CopilotReadable brand strings');
   }
 
   // 8. SessionChatPane fetchSessionSkills preserves workspaceSignals for slash filtering

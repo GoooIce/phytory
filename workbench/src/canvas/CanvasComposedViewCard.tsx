@@ -43,15 +43,23 @@ import { useZoomTier } from '../lib/use-zoom-tier.ts';
 import { Icon } from './icons.tsx';
 import { OverviewCardShell } from './nodes/OverviewCardShell.tsx';
 import { buildForestThumbModel, type ComposedViewOverviewThumbModel } from '../lib/composed-view-thumb.ts';
+import {
+  StageKpiStripBlockView,
+  StageRankedCandidatesBlockView,
+  StageVariableDictionaryBlockView,
+} from '../session/stage-blocks.tsx';
 
 const surfaceId = 'composed-view';
 const catalogId = 'urn:genieyumi:canvas-composed-view:1';
 const names = { criterion: 'ViewCriterion', quote: 'ViewQuote', reading: 'ViewReading', answer: 'ViewAnswer',
   source: 'ViewSource', figure: 'ViewFigure', status: 'ViewStatus', preset: 'ViewPreset',
-  summary: 'ViewSummary', table: 'ViewTable', chart: 'ViewChart', checklist: 'ViewChecklist', delivery_brief: 'ViewDeliveryBrief', extension: 'ViewExtension' } as Record<string, string>;
+  summary: 'ViewSummary', table: 'ViewTable', chart: 'ViewChart', checklist: 'ViewChecklist',
+  delivery_brief: 'ViewDeliveryBrief', kpi_strip: 'ViewKpiStrip', ranked_candidates: 'ViewRankedCandidates',
+  variable_dictionary: 'ViewVariableDictionary', extension: 'ViewExtension' } as Record<string, string>;
 const labels = { criterion: '判据原文', quote: '引用原文', reading: '配对读数', answer: '已接收回答',
   source: '引用出处', figure: '科学图形', status: '执行状态', preset: '完整研究组件',
-  summary: '摘要', table: '表格', chart: '图表', checklist: '清单', delivery_brief: '交付证据摘要', extension: '扩展块' } as Record<string, string>;
+  summary: '摘要', table: '表格', chart: '图表', checklist: '清单', delivery_brief: '交付证据摘要',
+  kpi_strip: '指标带', ranked_candidates: '候选排序', variable_dictionary: '变量字典', extension: '扩展块' } as Record<string, string>;
 const presetLabels = { ResearchScope: '研究范围', ResearchProgress: '研究进度', EvidenceLocator: '出处和产物',
   ResearchFigure: '科学图形', ResearchQuestions: '建议下一问', EvidenceSpecimen: '完整证据卡', InvestigationPreview: '完整调查详情' } as const;
 type Slot = { component: CanvasViewComponent; material: CanvasViewMaterial };
@@ -433,6 +441,32 @@ function MaterialReading({ slot }: { slot: Slot }) {
         {component.markdown || material.markdown
           ? <SafeMarkdownView text={component.markdown || material.markdown || ''} />
           : <p>{material.status ?? '交付证据摘要已关联，打开详情抽屉审阅完整内容。'}</p>}
+      </div>;
+    case 'kpi_strip':
+      return <div data-composed-structured-block="kpi_strip">
+        <StageKpiStripBlockView
+          payload={component.payload ?? material.payload}
+          markdown={component.markdown ?? material.markdown}
+          readOnly
+        />
+      </div>;
+    case 'ranked_candidates':
+      return <div data-composed-structured-block="ranked_candidates">
+        <StageRankedCandidatesBlockView
+          cardId={owner.view.viewId}
+          payload={component.payload ?? material.payload}
+          markdown={component.markdown ?? material.markdown}
+          readOnly
+        />
+      </div>;
+    case 'variable_dictionary':
+      return <div data-composed-structured-block="variable_dictionary">
+        <StageVariableDictionaryBlockView
+          cardId={owner.view.viewId}
+          payload={component.payload ?? material.payload}
+          markdown={component.markdown ?? material.markdown}
+          readOnly
+        />
       </div>;
     case 'extension':
       return <ExtensionBlock component={component} material={material} />;

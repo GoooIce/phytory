@@ -250,32 +250,42 @@
   }
 
   .wb-session-pack-pill {
-    @apply inline-flex h-7 max-w-[230px] shrink-0 items-center truncate rounded-[var(--radius-control)] border border-line bg-wash px-2.5 font-mono text-[11px] font-medium text-ink-muted;
+    @apply inline-flex h-7 max-w-[230px] shrink-0 items-center truncate whitespace-nowrap rounded-[var(--radius-control)] border border-line bg-wash px-2.5 font-mono text-[11px] font-medium text-ink-muted;
   }
 
-  /* ── Session Mode Shell, Workspace Report Stage & Linear Chat (ADR-0016) ─ */
+  .wb-session-index-pill {
+    @apply inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint px-2 font-mono text-[11px] font-medium tabular-nums text-botanical-hover;
+  }
+
+  .wb-session-index-pill.is-stale {
+    @apply border-status-warn/35 bg-status-warn-tint text-status-warn;
+  }
+
+  /* ── Session Mode Shell, Workspace Report Stage & Linear Chat (ADR-0016 / ADR-0020) ─ */
   .wb-session-stage-shell {
     @apply flex min-h-0 flex-1 overflow-hidden bg-paper;
   }
 
   .wb-report-stage {
-    @apply flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto px-6 py-4;
+    @apply flex min-h-0 min-w-0 flex-1 flex-col gap-3.5 overflow-y-auto overflow-x-hidden px-5 py-4;
+    container-type: inline-size;
+    container-name: report-stage;
   }
 
   .wb-report-stage-bar {
-    @apply flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3;
+    @apply flex min-w-0 flex-wrap items-center justify-between gap-2.5 border-b border-line pb-3;
   }
 
   .wb-report-stage-tabs {
-    @apply flex flex-wrap items-center gap-1.5;
+    @apply flex min-w-0 flex-wrap items-center gap-1.5;
   }
 
   .wb-report-stage-kicker {
-    @apply mr-1 font-mono text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted;
+    @apply mr-1 shrink-0 whitespace-nowrap font-mono text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted;
   }
 
   .wb-report-stage-tab {
-    @apply inline-flex h-7 cursor-pointer items-center whitespace-nowrap rounded-[var(--radius-control)] border border-transparent bg-wash px-2.5 text-[12px] font-medium text-ink-muted transition-colors duration-150 hover:bg-line/60 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+    @apply inline-flex h-7 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-[var(--radius-control)] border border-transparent bg-wash px-2.5 text-[12px] font-medium text-ink-muted transition-colors duration-150 hover:bg-line/60 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
   }
 
   .wb-report-stage-tab.is-active {
@@ -283,11 +293,171 @@
   }
 
   .wb-report-stage-actions {
-    @apply flex flex-wrap items-center gap-2;
+    @apply flex shrink-0 flex-nowrap items-center gap-2 whitespace-nowrap;
   }
 
   .wb-report-stage-meta {
-    @apply font-mono text-[11px] tabular-nums text-ink-faint;
+    @apply shrink-0 whitespace-nowrap font-mono text-[11px] tabular-nums text-ink-faint;
+  }
+
+  .wb-report-index-badge {
+    @apply inline-flex h-6 shrink-0 items-center whitespace-nowrap rounded-full border border-botanical-line bg-botanical-tint px-2.5 font-mono text-[11px] font-medium tabular-nums text-botanical-hover;
+  }
+
+  /* Compact Shared Stage Filter & Active Entity Bar (ADR-0020) */
+  .wb-report-shared-bar {
+    @apply flex flex-wrap items-center justify-between gap-2.5 rounded-[var(--radius-card)] border border-line bg-surface px-3.5 py-2.5 shadow-[0_1px_2px_rgba(24,24,27,0.03)];
+  }
+
+  .wb-report-shared-controls {
+    @apply flex min-w-0 flex-wrap items-center gap-2.5;
+  }
+
+  .wb-report-shared-meta {
+    @apply flex shrink-0 flex-wrap items-center gap-1.5;
+  }
+
+  .wb-report-shared-field {
+    @apply flex items-center gap-1.5 whitespace-nowrap;
+  }
+
+  .wb-report-shared-field--multi {
+    @apply flex-wrap;
+  }
+
+  .wb-report-shared-label {
+    @apply text-[11.5px] font-medium text-ink-muted;
+  }
+
+  .wb-report-shared-input {
+    @apply h-7 rounded-[var(--radius-control)] border border-line-strong bg-paper px-2 text-[12px] text-ink outline-none focus:border-botanical focus:bg-surface focus:ring-2 focus:ring-botanical/20;
+  }
+
+  .wb-report-shared-input--num {
+    @apply w-20 font-mono tabular-nums;
+  }
+
+  .wb-report-shared-input--range {
+    @apply w-16 font-mono tabular-nums;
+  }
+
+  .wb-report-shared-check {
+    @apply inline-flex h-7 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--radius-control)] border border-line bg-paper px-2.5 text-[11.5px] font-medium text-ink-muted hover:bg-wash;
+    accent-color: var(--color-botanical);
+  }
+
+  .wb-report-multiselect-pills {
+    @apply flex flex-wrap items-center gap-1;
+  }
+
+  .wb-report-range-inputs {
+    @apply inline-flex items-center gap-1;
+  }
+
+  .wb-report-range-sep {
+    @apply font-mono text-[11px] text-ink-faint;
+  }
+
+  .wb-report-more-filters {
+    @apply relative;
+  }
+
+  .wb-report-more-filters-btn {
+    @apply list-none whitespace-nowrap;
+  }
+
+  .wb-report-more-filters-btn::-webkit-details-marker {
+    display: none;
+  }
+
+  .wb-report-more-filters-panel {
+    @apply absolute left-0 top-[calc(100%+6px)] z-30 flex min-w-[260px] max-w-[360px] flex-col gap-2.5 rounded-[var(--radius-card)] border border-line-strong bg-surface p-3 shadow-[0_8px_24px_rgba(24,24,27,0.09)];
+  }
+
+  .wb-report-missing-toggle {
+    @apply inline-flex h-7 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint px-2.5 text-[11.5px] font-medium text-botanical-hover;
+    accent-color: var(--color-botanical);
+  }
+
+  .wb-report-missing-toggle.is-raw {
+    @apply border-status-warn/35 bg-status-warn-tint text-status-warn;
+  }
+
+  .wb-report-missing-pill {
+    @apply inline-flex shrink-0 items-center whitespace-nowrap rounded-[4px] border px-1.5 py-0.5 font-mono text-[10.5px] font-medium;
+  }
+
+  .wb-report-missing-pill.is-excluded {
+    @apply border-botanical-line bg-botanical-tint text-botanical-hover;
+  }
+
+  .wb-report-missing-pill.is-included {
+    @apply border-status-warn/35 bg-status-warn-tint text-status-warn;
+  }
+
+  .wb-report-entity-pill {
+    @apply inline-flex h-7 max-w-[260px] items-center gap-1.5 rounded-full border border-botanical-line bg-botanical-tint px-2.5 text-[11.5px] font-medium text-botanical-hover;
+  }
+
+  .wb-report-entity-pill-label {
+    @apply truncate font-mono text-[11px];
+  }
+
+  .wb-report-entity-pill-clear {
+    @apply inline-flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-botanical/10 p-0 text-[12px] leading-none text-botanical-hover hover:bg-botanical/20 focus-visible:outline-2 focus-visible:outline-botanical;
+  }
+
+  .wb-report-agent-mini-badge {
+    @apply inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-botanical-line bg-botanical-tint px-1.5 py-0.5 font-mono text-[10px] font-medium text-botanical-hover;
+  }
+
+  .wb-report-shared-field.is-agent-updated .wb-report-shared-input {
+    @apply border-botanical-line bg-botanical-tint/40;
+  }
+
+  .wb-report-missing-toggle.is-agent-updated,
+  .wb-report-entity-pill.is-agent-updated {
+    @apply ring-1 ring-botanical/25;
+  }
+
+  .wb-report-stage-dict-panel {
+    @apply flex flex-col gap-2 rounded-[var(--radius-card)] border border-line bg-surface p-3.5 shadow-[0_1px_2px_rgba(24,24,27,0.04)];
+  }
+
+  .wb-report-stage-dict-head {
+    @apply flex items-center justify-between gap-2 border-b border-line pb-2;
+  }
+
+  .wb-report-stage-kpi-band {
+    @apply flex flex-col gap-2 rounded-[var(--radius-card)] border border-line bg-surface p-3.5 shadow-[0_1px_2px_rgba(24,24,27,0.04)];
+  }
+
+  .wb-report-mini-btn {
+    @apply inline-flex h-6 cursor-pointer items-center gap-1 whitespace-nowrap rounded-[4px] border border-line bg-surface px-2 text-[11px] font-medium text-ink-muted transition-colors duration-150 hover:bg-wash hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .wb-report-mini-btn.is-active {
+    @apply border-botanical-line bg-botanical-tint font-semibold text-botanical;
+  }
+
+  .wb-report-micro-tag {
+    @apply inline-flex shrink-0 items-center whitespace-nowrap rounded-[4px] border border-line bg-wash px-1.5 py-0.5 text-[10.5px] font-medium text-ink-muted;
+  }
+
+  .wb-report-micro-tag.is-mono {
+    @apply font-mono;
+  }
+
+  .wb-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
   }
 
   /* Strict DESIGN.md contrast: Warm Parchment #FDF6EC fill + Amber Ochre #9A5B13 ink */
@@ -301,6 +471,31 @@
 
   .wb-report-fallback-notice {
     @apply flex items-center justify-between gap-3 rounded-[var(--radius-control)] border border-status-warn/30 bg-status-warn-tint px-3 py-2 text-[12px] text-status-warn;
+  }
+
+  /* ADR-0020: View Replay non-blocking top comparison / degraded-restore amber banner (#9A5B13 on #FDF6EC) */
+  .wb-report-replay-banner {
+    @apply flex flex-wrap items-start justify-between gap-3 rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn-tint px-3.5 py-2.5 text-[12px] text-status-warn;
+  }
+
+  .wb-report-replay-banner-body {
+    @apply flex min-w-0 flex-1 flex-col gap-1;
+  }
+
+  .wb-report-replay-banner-title {
+    @apply font-semibold text-status-warn;
+  }
+
+  .wb-report-replay-banner-text {
+    @apply m-0 text-[12px] leading-relaxed text-ink;
+  }
+
+  .wb-report-replay-banner-list {
+    @apply m-0 flex list-disc flex-col gap-0.5 pl-4 text-[11.5px] leading-relaxed text-ink;
+  }
+
+  .wb-report-replay-banner-actions {
+    @apply flex shrink-0 items-center gap-1.5;
   }
 
   .wb-session-handoff-banner {
@@ -331,12 +526,66 @@
     @apply mt-1 mb-0 text-[12px] text-ink-muted;
   }
 
+  /* Declarative 12-column linked stage grid (ADR-0020): smoothly degrades 12 -> 6 -> 1 via @container */
   .wb-report-stage-grid {
-    @apply grid grid-cols-1 gap-4 xl:grid-cols-2;
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: 1rem;
+    align-items: stretch;
+  }
+
+  .wb-report-span-full {
+    grid-column: span 12 / span 12;
+  }
+
+  .wb-report-span-wide {
+    grid-column: span 8 / span 8;
+  }
+
+  .wb-report-span-half {
+    grid-column: span 6 / span 6;
+  }
+
+  .wb-report-span-compact {
+    grid-column: span 4 / span 4;
+  }
+
+  @container report-stage (max-width: 959px) {
+    .wb-report-stage-grid {
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+    }
+
+    .wb-report-span-full,
+    .wb-report-span-wide {
+      grid-column: span 6 / span 6;
+    }
+
+    .wb-report-span-half,
+    .wb-report-span-compact {
+      grid-column: span 3 / span 3;
+    }
+
+    .wb-report-stage-bar {
+      flex-wrap: wrap;
+    }
+  }
+
+  @container report-stage (max-width: 639px) {
+    .wb-report-stage-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .wb-report-span-full,
+    .wb-report-span-wide,
+    .wb-report-span-half,
+    .wb-report-span-compact {
+      grid-column: span 1 / span 1;
+    }
   }
 
   .wb-report-stage-card {
     @apply flex min-w-0 flex-col gap-2.5 rounded-[var(--radius-card)] border border-line bg-surface p-4 shadow-[0_1px_2px_rgba(24,24,27,0.04)];
+    container-type: inline-size;
   }
 
   .wb-report-stage-card.is-pinned {
@@ -348,7 +597,7 @@
   }
 
   .wb-report-stage-card--empty {
-    @apply border-dashed bg-surface/80 xl:col-span-2;
+    @apply border-dashed bg-surface/80;
   }
 
   /* Band 1: single-line nowrap badge + subtle pin indicator + optional stale pill */
@@ -407,6 +656,34 @@
     @apply mt-auto flex flex-wrap items-center gap-1.5 border-t border-line pt-2.5;
   }
 
+  .wb-report-stage-card-foot.is-compact {
+    @apply flex-nowrap justify-between;
+  }
+
+  .wb-report-card-overflow {
+    @apply relative ml-auto;
+  }
+
+  .wb-report-foot-more {
+    @apply list-none px-2 font-mono;
+  }
+
+  .wb-report-foot-more::-webkit-details-marker {
+    display: none;
+  }
+
+  .wb-report-card-overflow-menu {
+    @apply absolute bottom-[calc(100%+4px)] right-0 z-30 flex min-w-[152px] flex-col gap-0.5 rounded-[var(--radius-control)] border border-line-strong bg-surface p-1 shadow-[0_8px_24px_rgba(24,24,27,0.09)];
+  }
+
+  .wb-report-overflow-item {
+    @apply flex w-full cursor-pointer items-center rounded-[4px] border-0 bg-transparent px-2.5 py-1.5 text-left text-[11.5px] font-medium text-ink-muted hover:bg-wash hover:text-ink disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .wb-report-overflow-item.is-active {
+    @apply bg-botanical-tint font-semibold text-botanical;
+  }
+
   .wb-report-foot-btn {
     @apply inline-flex h-7 cursor-pointer items-center gap-1 whitespace-nowrap rounded-[var(--radius-control)] border border-line bg-surface px-2.5 text-[11.5px] font-medium text-ink-muted transition-colors duration-150 hover:bg-wash hover:text-ink active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical disabled:cursor-not-allowed disabled:opacity-50;
   }
@@ -432,20 +709,24 @@
     @apply m-0 text-[12px] font-semibold text-ink-muted;
   }
 
-  .wb-report-table-wrap {
-    @apply min-w-0 overflow-x-auto rounded-[var(--radius-control)] border border-line bg-surface;
+  .wb-report-table-wrap,
+  .wb-table-preview-wrap {
+    @apply max-w-full min-w-0 overflow-x-auto rounded-[var(--radius-control)] border border-line bg-surface;
   }
 
-  .wb-report-table {
+  .wb-report-table,
+  .wb-table-preview-wrap table {
     @apply w-full border-collapse font-mono text-[11.5px] tabular-nums text-ink;
   }
 
-  .wb-report-table th {
-    @apply border-b border-line bg-wash px-2.5 py-1.5 text-left text-[11px] font-semibold text-ink-muted;
+  .wb-report-table th,
+  .wb-table-preview-wrap th {
+    @apply whitespace-nowrap border-b border-line bg-wash px-2.5 py-1.5 text-left text-[11px] font-semibold text-ink-muted;
   }
 
-  .wb-report-table td {
-    @apply border-b border-line/70 px-2.5 py-1.5 align-top text-ink;
+  .wb-report-table td,
+  .wb-table-preview-wrap td {
+    @apply whitespace-nowrap border-b border-line/70 px-2.5 py-1.5 align-top text-ink;
   }
 
   .wb-report-table tbody tr:last-child td {
@@ -454,6 +735,392 @@
 
   .wb-report-table tbody tr.is-selected {
     @apply bg-botanical-tint;
+  }
+
+  .wb-report-table tbody tr.is-entity-focused {
+    @apply bg-botanical-tint/75;
+  }
+
+  .wb-report-table tbody tr.is-focusable {
+    @apply cursor-pointer hover:bg-wash/70;
+  }
+
+  .wb-report-table-focus-pill {
+    @apply ml-2 inline-flex h-5 cursor-pointer items-center rounded-[4px] border border-line bg-surface px-1.5 text-[10.5px] font-medium text-ink-muted hover:border-botanical-line hover:bg-botanical-tint hover:text-botanical;
+  }
+
+  .wb-report-table-focus-pill.is-active {
+    @apply border-botanical-line bg-botanical-tint font-semibold text-botanical;
+  }
+
+  /* ── Controlled Headless Blocks: KPI Strip, Ranked Candidates, Variable Dictionary (ADR-0020) ── */
+  .wb-report-block-fallback {
+    @apply rounded-[var(--radius-control)] border border-dashed border-line-strong bg-paper px-3 py-2 text-[12px] text-ink-muted;
+  }
+
+  .wb-report-kpi-strip {
+    @apply flex min-w-0 flex-col gap-2;
+    container-type: inline-size;
+    container-name: kpi-strip;
+  }
+
+  .wb-report-kpi-meta-bar {
+    @apply flex flex-wrap items-center gap-2;
+  }
+
+  .wb-report-kpi-note {
+    @apply text-[11px] text-ink-faint;
+  }
+
+  .wb-report-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.625rem;
+  }
+
+  @container kpi-strip (max-width: 719px) {
+    .wb-report-kpi-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  @container kpi-strip (max-width: 399px) {
+    .wb-report-kpi-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  .wb-report-kpi-tile {
+    @apply flex min-w-0 flex-col gap-1 rounded-[var(--radius-control)] border border-line bg-paper px-3 py-2.5 text-left;
+  }
+
+  .wb-report-kpi-tile.is-clickable {
+    @apply cursor-pointer transition-colors duration-150 hover:border-botanical-line hover:bg-botanical-tint/45 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
+  .wb-report-kpi-tile.is-focused {
+    @apply border-botanical bg-botanical-tint;
+  }
+
+  .wb-report-kpi-tile-head {
+    @apply flex items-center justify-between gap-1.5;
+  }
+
+  .wb-report-kpi-label {
+    @apply truncate text-[11.5px] font-medium text-ink-muted;
+  }
+
+  .wb-report-kpi-badge {
+    @apply inline-flex shrink-0 items-center whitespace-nowrap rounded-[4px] border border-line bg-wash px-1.5 py-0.5 font-mono text-[10.5px] font-medium tabular-nums text-ink-muted;
+  }
+
+  .wb-report-kpi-badge.is-ok {
+    @apply border-botanical-line bg-botanical-tint text-status-ok;
+  }
+
+  .wb-report-kpi-badge.is-warn {
+    @apply border-status-warn/35 bg-status-warn-tint text-status-warn;
+  }
+
+  .wb-report-kpi-badge.is-danger {
+    @apply border-status-danger/35 bg-status-danger-tint text-status-danger;
+  }
+
+  .wb-report-kpi-dot {
+    @apply h-2 w-2 shrink-0 rounded-full bg-ink-faint;
+  }
+
+  .wb-report-kpi-dot.is-ok {
+    @apply bg-status-ok;
+  }
+
+  .wb-report-kpi-dot.is-warn {
+    @apply bg-status-warn;
+  }
+
+  .wb-report-kpi-dot.is-danger {
+    @apply bg-status-danger;
+  }
+
+  .wb-report-kpi-value-row {
+    @apply flex items-baseline gap-1;
+  }
+
+  .wb-report-kpi-value {
+    @apply font-mono text-[18px] font-semibold leading-tight tabular-nums text-ink;
+  }
+
+  .wb-report-kpi-unit {
+    @apply font-mono text-[11px] text-ink-faint;
+  }
+
+  .wb-report-kpi-tile-note {
+    @apply truncate text-[10.5px] text-ink-faint;
+  }
+
+  /* Deterministic Ranked Candidates Block */
+  .wb-report-ranked {
+    @apply flex min-w-0 flex-col gap-2.5;
+  }
+
+  .wb-report-ranked-controls {
+    @apply flex flex-col gap-2 rounded-[var(--radius-control)] border border-line bg-paper p-2.5;
+  }
+
+  .wb-report-ranked-weights {
+    @apply grid grid-cols-1 gap-2 sm:grid-cols-2;
+  }
+
+  .wb-report-ranked-slider-row {
+    @apply flex flex-col gap-1;
+  }
+
+  .wb-report-ranked-slider-label {
+    @apply flex items-center justify-between gap-2 text-[11px] font-medium text-ink-muted;
+  }
+
+  .wb-report-ranked-slider-val {
+    @apply font-mono text-[11px] font-semibold tabular-nums text-botanical;
+  }
+
+  .wb-report-range-slider {
+    --slider-track-size: 5px;
+    --slider-thumb-size: 14px;
+    --slider-track-color: var(--color-line-strong);
+    --slider-fill-color: var(--color-botanical);
+    --slider-thumb-color: var(--color-botanical);
+    accent-color: var(--color-botanical);
+    appearance: none;
+    inline-size: 100%;
+    block-size: 20px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  .wb-report-range-slider::-webkit-slider-runnable-track {
+    block-size: var(--slider-track-size);
+    border: 0;
+    border-radius: 999px;
+    background: linear-gradient(
+      to right,
+      var(--slider-fill-color) var(--slider-progress, 0%),
+      var(--slider-track-color) var(--slider-progress, 0%)
+    );
+  }
+
+  .wb-report-range-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    inline-size: var(--slider-thumb-size);
+    block-size: var(--slider-thumb-size);
+    margin-block-start: calc((var(--slider-track-size) - var(--slider-thumb-size)) / 2);
+    border: 2px solid var(--color-surface);
+    border-radius: 50%;
+    background: var(--slider-thumb-color);
+    box-shadow: 0 1px 2px rgba(24, 24, 27, 0.18);
+  }
+
+  .wb-report-range-slider::-moz-range-track {
+    block-size: var(--slider-track-size);
+    border: 0;
+    border-radius: 999px;
+    background: var(--slider-track-color);
+  }
+
+  .wb-report-range-slider::-moz-range-progress {
+    block-size: var(--slider-track-size);
+    border-radius: 999px;
+    background: var(--slider-fill-color);
+  }
+
+  .wb-report-range-slider::-moz-range-thumb {
+    inline-size: var(--slider-thumb-size);
+    block-size: var(--slider-thumb-size);
+    border: 2px solid var(--color-surface);
+    border-radius: 50%;
+    background: var(--slider-thumb-color);
+  }
+
+  .wb-report-range-slider:focus-visible {
+    outline: 2px solid var(--color-botanical);
+    outline-offset: 2px;
+  }
+
+  .wb-report-ranked-meta-row {
+    @apply flex flex-wrap items-center justify-between gap-2 pt-0.5;
+  }
+
+  .wb-report-ranked-summary {
+    @apply font-mono text-[10.5px] tabular-nums text-ink-faint;
+  }
+
+  .wb-report-ranked-list {
+    @apply m-0 flex list-none flex-col gap-1.5 p-0;
+  }
+
+  .wb-report-ranked-row {
+    @apply flex flex-col gap-1.5 rounded-[var(--radius-control)] border border-line bg-surface px-2.5 py-2;
+  }
+
+  .wb-report-ranked-row.is-focused {
+    @apply border-botanical-line bg-botanical-tint/55;
+  }
+
+  .wb-report-ranked-row-main {
+    @apply flex items-center gap-2;
+  }
+
+  .wb-report-ranked-rank {
+    @apply w-6 shrink-0 font-mono text-[11px] font-semibold tabular-nums text-ink-faint;
+  }
+
+  .wb-report-ranked-identity {
+    @apply flex min-w-0 flex-1 flex-col;
+  }
+
+  .wb-report-ranked-label {
+    @apply truncate text-[12.5px] font-semibold text-ink;
+  }
+
+  .wb-report-ranked-sub {
+    @apply truncate text-[11px] text-ink-muted;
+  }
+
+  .wb-report-ranked-score {
+    @apply shrink-0 font-mono text-[12px] font-semibold tabular-nums text-botanical;
+  }
+
+  .wb-report-ranked-bar-track {
+    @apply h-1.5 w-full overflow-hidden rounded-full bg-wash;
+  }
+
+  .wb-report-ranked-bar-fill {
+    @apply h-full rounded-full bg-botanical;
+  }
+
+  .wb-report-ranked-row-foot {
+    @apply flex flex-wrap items-center justify-between gap-1.5;
+  }
+
+  .wb-report-ranked-tags {
+    @apply flex min-w-0 flex-wrap items-center gap-1;
+  }
+
+  .wb-report-ranked-note {
+    @apply truncate text-[10.5px] text-ink-faint;
+  }
+
+  .wb-report-ranked-row-actions {
+    @apply flex shrink-0 items-center gap-1;
+  }
+
+  /* Variable Dictionary Block */
+  .wb-report-dict {
+    @apply flex min-w-0 flex-col gap-2;
+  }
+
+  .wb-report-dict-toolbar {
+    @apply flex flex-wrap items-center gap-2;
+  }
+
+  .wb-report-dict-search {
+    @apply h-8 min-w-[160px] flex-1 rounded-[var(--radius-control)] border border-line-strong bg-paper px-2.5 text-[12px] text-ink outline-none focus:border-botanical focus:bg-surface focus:ring-2 focus:ring-botanical/20;
+  }
+
+  .wb-report-dict-count {
+    @apply shrink-0 font-mono text-[11px] tabular-nums text-ink-faint;
+  }
+
+  .wb-report-dict-groups {
+    @apply flex flex-wrap items-center gap-1;
+  }
+
+  .wb-report-dict-list {
+    @apply m-0 flex list-none flex-col gap-1.5 p-0;
+  }
+
+  .wb-report-dict-item {
+    @apply flex flex-col gap-1.5 rounded-[var(--radius-control)] border border-line bg-paper/75 px-3 py-2;
+  }
+
+  .wb-report-dict-item.is-selected {
+    @apply border-botanical-line bg-botanical-tint/60;
+  }
+
+  .wb-report-dict-item-head {
+    @apply flex flex-wrap items-center justify-between gap-2;
+  }
+
+  .wb-report-dict-item-id {
+    @apply flex min-w-0 flex-wrap items-baseline gap-1.5;
+  }
+
+  .wb-report-dict-code {
+    @apply rounded bg-wash px-1.5 py-0.5 font-mono text-[11.5px] font-semibold text-ink;
+  }
+
+  .wb-report-dict-label {
+    @apply text-[12.5px] font-medium text-ink;
+  }
+
+  .wb-report-dict-label-en {
+    @apply text-[11.5px] text-ink-faint;
+  }
+
+  .wb-report-dict-item-meta {
+    @apply flex shrink-0 flex-wrap items-center gap-1.5;
+  }
+
+  .wb-report-dict-completeness {
+    @apply inline-flex items-center gap-1 font-mono text-[10.5px] tabular-nums text-ink-muted;
+  }
+
+  .wb-report-dict-completeness-bar {
+    @apply inline-flex h-1.5 w-10 overflow-hidden rounded-full bg-wash;
+  }
+
+  .wb-report-dict-completeness-bar > span {
+    @apply block h-full rounded-full bg-botanical;
+  }
+
+  .wb-report-dict-desc {
+    @apply m-0 text-[11.5px] leading-snug text-ink-muted;
+  }
+
+  .wb-report-dict-codes,
+  .wb-report-dict-missing {
+    @apply flex flex-wrap items-center gap-1 text-[11px];
+  }
+
+  .wb-report-dict-sublabel {
+    @apply text-[10.5px] font-medium text-ink-faint;
+  }
+
+  .wb-report-code-pill {
+    @apply inline-flex items-center gap-1 rounded-[4px] border border-line bg-surface px-1.5 py-0.5 text-[10.5px] text-ink-muted;
+  }
+
+  .wb-report-code-pill code {
+    @apply font-mono font-semibold text-ink;
+  }
+
+  .wb-report-missing-code-badge {
+    @apply inline-flex items-center gap-1 rounded-[4px] border border-status-warn/35 bg-status-warn-tint px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-status-warn;
+  }
+
+  .wb-report-dict-more {
+    @apply font-mono text-[10.5px] text-ink-faint;
+  }
+
+  .wb-report-dict-actions {
+    @apply flex flex-wrap items-center gap-1.5 pt-0.5;
+  }
+
+  .wb-report-filter-input--range {
+    @apply w-20 font-mono tabular-nums;
   }
 
   .wb-report-table-select-col {
@@ -747,6 +1414,18 @@
     @apply border-line bg-paper text-ink;
   }
 
+  .wb-session-msg-stage-pill {
+    @apply rounded-[var(--radius-control)] border border-line bg-surface px-2 py-1 text-[11px] text-ink-muted;
+  }
+
+  .wb-session-msg-stage-summary {
+    @apply cursor-pointer truncate font-mono text-[10.5px] font-medium text-botanical-hover;
+  }
+
+  .wb-session-msg-stage-list {
+    @apply mt-1 mb-0 flex list-none flex-col gap-0.5 border-t border-line/70 pt-1 p-0 font-mono text-[10.5px] text-ink-muted;
+  }
+
   .wb-session-msg-cited-note {
     @apply rounded-[4px] border border-botanical-line bg-surface px-2 py-0.5 font-mono text-[10.5px] text-botanical-hover;
   }
@@ -765,6 +1444,10 @@
 
   .wb-session-stage-chip {
     @apply inline-flex cursor-pointer items-center gap-1 rounded-full border border-botanical-line bg-botanical-tint px-2 py-0.5 text-[11px] font-medium text-botanical-hover transition-colors duration-150 hover:bg-botanical hover:text-white disabled:cursor-default disabled:opacity-70;
+  }
+
+  .wb-session-stage-chip.is-blocked {
+    @apply border-status-warn/45 bg-status-warn-tint text-status-warn hover:bg-status-warn-tint hover:text-status-warn;
   }
 
   .wb-session-receipt-strip {
@@ -856,6 +1539,79 @@
   /* Docked Composer */
   .wb-session-chat-foot {
     @apply relative flex flex-col gap-2 border-t border-line bg-wash/50 px-3.5 py-3;
+  }
+
+  /* Default-Mounted Removable Lightweight Stage Context Chip (ADR-0020) */
+  .wb-session-stage-ctx-wrap {
+    @apply flex flex-col gap-1.5 rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint/75 px-2.5 py-1.5 text-[11px] text-botanical-hover;
+  }
+
+  .wb-session-stage-ctx-wrap.is-dismissed {
+    @apply flex-row items-center justify-between gap-2 border-line bg-surface text-ink-faint;
+  }
+
+  .wb-session-stage-ctx-row {
+    @apply flex min-w-0 items-center justify-between gap-1.5;
+  }
+
+  .wb-session-stage-ctx-trigger {
+    @apply flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left text-[11px] text-botanical-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
+  .wb-session-stage-ctx-kicker {
+    @apply shrink-0 rounded-[4px] border border-botanical-line bg-surface px-1.5 py-0.5 font-mono text-[10px] font-semibold text-botanical;
+  }
+
+  .wb-session-stage-ctx-summary {
+    @apply min-w-0 flex-1 truncate font-mono text-[10.5px] font-medium tabular-nums text-botanical-hover;
+  }
+
+  .wb-session-stage-ctx-dismiss {
+    @apply inline-flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 text-[12px] leading-none text-botanical hover:bg-botanical/15 focus-visible:outline-2 focus-visible:outline-botanical;
+  }
+
+  .wb-session-stage-ctx-muted {
+    @apply min-w-0 truncate text-[11px] text-ink-faint;
+  }
+
+  .wb-session-stage-ctx-restore {
+    @apply shrink-0 cursor-pointer rounded-[4px] border border-line bg-paper px-2 py-0.5 text-[11px] font-medium text-botanical transition-colors duration-150 hover:border-botanical-line hover:bg-botanical-tint focus-visible:outline-2 focus-visible:outline-botanical;
+  }
+
+  .wb-session-stage-ctx-preview {
+    @apply flex flex-col gap-1 border-t border-botanical-line/70 pt-1.5 text-[11px] text-ink;
+  }
+
+  .wb-session-stage-ctx-preview-row {
+    @apply flex items-baseline justify-between gap-2 text-[11px];
+  }
+
+  .wb-session-stage-ctx-preview-key {
+    @apply shrink-0 font-mono text-[10.5px] text-ink-muted;
+  }
+
+  .wb-session-stage-ctx-preview-foot {
+    @apply mt-1 flex flex-wrap items-center justify-between gap-2 border-t border-botanical-line/50 pt-1 text-[10.5px] text-ink-faint;
+  }
+
+  .wb-session-stage-ctx-budget {
+    @apply font-mono text-[10px] tabular-nums text-ink-faint;
+  }
+
+  .wb-session-stage-ctx-disable {
+    @apply cursor-pointer border-0 bg-transparent p-0 text-[10.5px] font-medium text-ink-muted underline hover:text-ink;
+  }
+
+  .wb-session-prefill-bar {
+    @apply flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-status-warn/40 bg-status-warn-tint px-2.5 py-1.5 text-[11px] text-status-warn;
+  }
+
+  .wb-session-prefill-text {
+    @apply min-w-0 flex-1 truncate;
+  }
+
+  .wb-session-prefill-actions {
+    @apply flex shrink-0 items-center gap-1.5;
   }
 
   .wb-session-cited-chips {
@@ -1411,6 +2167,63 @@
 
   .wb-premise-drift-rerun-btn {
     @apply border-status-warn/45 bg-surface font-semibold text-status-warn hover:border-status-warn hover:bg-status-warn-tint;
+  }
+
+  /* ADR-0020: CanvasRightDrawer frozen snapshot provenance & index version diff callout */
+  .wb-drawer-replay-box {
+    @apply grid gap-2.5 rounded-[var(--radius-control)] border border-line bg-paper p-3;
+  }
+
+  .wb-drawer-replay-head {
+    @apply flex flex-wrap items-center justify-between gap-2;
+  }
+
+  .wb-pill--frozen-snapshot {
+    @apply border border-line-strong bg-wash font-mono text-[10.5px] font-medium text-ink-muted;
+  }
+
+  .wb-drawer-replay-meta {
+    @apply m-0 grid grid-cols-[76px_minmax(0,1fr)] gap-x-2.5 gap-y-1 text-[11.5px] leading-snug;
+  }
+
+  .wb-drawer-replay-meta dt {
+    @apply font-medium text-ink-muted;
+  }
+
+  .wb-drawer-replay-meta dd {
+    @apply m-0 min-w-0 break-words text-ink;
+  }
+
+  .wb-drawer-replay-meta code {
+    @apply rounded-[4px] bg-wash px-1 py-0.5 font-mono text-[11px] text-ink;
+  }
+
+  .wb-drawer-index-diff-callout {
+    @apply grid gap-1.5 rounded-[var(--radius-control)] border border-status-warn/35 border-l-[3px] border-l-status-warn bg-status-warn-tint px-2.5 py-2 text-[11.5px];
+  }
+
+  .wb-drawer-index-diff-head {
+    @apply flex flex-wrap items-center justify-between gap-1.5;
+  }
+
+  .wb-pill--index-diff {
+    @apply border border-status-warn/40 bg-surface font-semibold text-[10.5px] text-status-warn;
+  }
+
+  .wb-drawer-index-diff-versions {
+    @apply flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-status-warn;
+  }
+
+  .wb-drawer-index-diff-versions code {
+    @apply rounded-[4px] bg-surface px-1.5 py-0.5 text-ink;
+  }
+
+  .wb-drawer-index-diff-desc {
+    @apply m-0 text-[11.5px] leading-relaxed text-ink-muted;
+  }
+
+  .wb-drawer-replay-cta {
+    @apply w-full justify-center;
   }
 
   .wb-node-head {

@@ -20,6 +20,10 @@ export interface SessionModeRouteProps {
   initialSessionLog?: string;
   /** Optional initial inline Runtime Host Approval cards for SSR/UI testing. */
   initialApprovals?: readonly AgentApproval[];
+  /** Optional initial composer draft text for deterministic SSR/UI testing. */
+  initialDraft?: string;
+  /** Optional initial expanded state for the Stage Context preview popover (SSR/UI testing). */
+  initialStageContextPreviewOpen?: boolean;
 }
 
 export function SessionModeRoute({
@@ -27,11 +31,14 @@ export function SessionModeRoute({
   onSendTurnToCanvas,
   initialSessionLog,
   initialApprovals,
+  initialDraft,
+  initialStageContextPreviewOpen,
 }: SessionModeRouteProps = {}) {
   const sessionModeWorkspaceId = useWorkbench((state) => state.sessionModeWorkspaceId);
   const sessionModeSessionId = useWorkbench((state) => state.sessionModeSessionId);
   const enterCanvasMode = useWorkbench((state) => state.enterCanvasMode);
   const focusNode = useWorkbench((state) => state.focusNode);
+  const select = useWorkbench((state) => state.select);
   const setSessionModeSession = useWorkbench((state) => state.setSessionModeSession);
   const openWorkspaceInitPrompt = useWorkbench((state) => state.openWorkspaceInitPrompt);
   const notify = useWorkbench((state) => state.notify);
@@ -51,6 +58,15 @@ export function SessionModeRoute({
     enterCanvasMode();
     focusNode(nodeId);
   }, [enterCanvasMode, focusNode]);
+
+  const returnToSnapshotNode = useCallback((nodeId: string) => {
+    const wb = useWorkbench.getState();
+    enterCanvasMode();
+    if (wb.selectedId !== nodeId && wb.nodes.some((n) => n.id === nodeId && !n.data.archived)) {
+      select(nodeId);
+      focusNode(nodeId);
+    }
+  }, [enterCanvasMode, select, focusNode]);
 
   const handleSendReportToCanvas = useCallback((card: ReportStageCard) => {
     if (onSendReportToCanvas) {
@@ -197,6 +213,7 @@ export function SessionModeRoute({
         handoffBanner={activeHandoffBanner}
         onSendReportToCanvas={handleSendReportToCanvas}
         onOpenCanvasNode={openCanvasNode}
+        onReturnToSnapshotNode={returnToSnapshotNode}
         onDismissHandoffBanner={clearCanvasHandoff}
         onEnterCanvasMode={() => enterCanvasMode()}
         onBindWorkspace={handleBindWorkspace}
@@ -211,6 +228,8 @@ export function SessionModeRoute({
         onOpenCanvasNode={openCanvasNode}
         initialLogText={initialSessionLog}
         initialApprovals={initialApprovals}
+        initialDraft={initialDraft}
+        initialStageContextPreviewOpen={initialStageContextPreviewOpen}
       />
     </div>
   );

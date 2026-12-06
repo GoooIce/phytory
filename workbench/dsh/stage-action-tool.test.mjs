@@ -134,3 +134,61 @@ test('registerStageActionTool mounts emit_stage_action onto ctx.tools', () => {
   assert.equal(registered.length, 1)
   assert.equal(registered[0].name, 'emit_stage_action')
 })
+
+test('emit_stage_action exposes schema and validates 3 new ADR-0020 base read-only actions (set_shared_filters, switch_stage_view, focus_entity)', async () => {
+  const tool = buildStageActionTool({ getRegisteredPackActions: () => [PACK_ACTION_DEF] })
+  assert.equal(tool.parameters.additionalProperties, false)
+  for (const prop of ['sharedFilters', 'excludeSemanticMissing', 'replace', 'stageViewId', 'entity', 'clear']) {
+    assert.ok(Object.hasOwn(tool.parameters.properties, prop), `expected parameter property "${prop}"`)
+  }
+
+  const shared = await tool.execute({
+    action: 'set_shared_filters',
+    sharedFilters: { cohort: ['ctrl', 'treated'], age: { min: 45, max: 75 } },
+    excludeSemanticMissing: true,
+    reason: '统一队列口径并排除缺失码',
+  })
+  assert.equal(shared.schema_version, 'stage-action/1')
+  assert.equal(shared.action, 'set_shared_filters')
+  assert.equal(shared.read_only, true)
+  assert.deepEqual(shared.filters, { cohort: ['ctrl', 'treated'], age: { min: 45, max: 75 } })
+  assert.equal(shared.excludeSemanticMissing, true)
+
+  const switched = await tool.execute({
+    action: 'switch_stage_view',
+    stageViewId: 'cohort-overview',
+  })
+  assert.equal(switched.schema_version, 'stage-action/1')
+  assert.equal(switched.action, 'switch_stage_view')
+  assert.equal(switched.stageViewId, 'cohort-overview')
+  assert.equal(switched.read_only, true)
+
+  const focusedEntity = await tool.execute({
+    action: 'focus_entity',
+    entity: { key: 'subject_id', value: 'SUBJ-007', label: 'SUBJ-007' },
+  })
+  assert.equal(focusedEntity.schema_version, 'stage-action/1')
+  assert.equal(focusedEntity.action, 'focus_entity')
+  assert.deepEqual(focusedEntity.entity, { key: 'subject_id', value: 'SUBJ-007', label: 'SUBJ-007' })
+  assert.equal(focusedEntity.read_only, true)
+
+  const clearedEntity = await tool.execute({ action: 'focus_entity', clear: true })
+  assert.equal(clearedEntity.entity, null)
+  assert.equal(clearedEntity.read_only, true)
+
+  // Fail-closed rejections: write/ledger flags, HTML/script, unknown actions
+  await assert.rejects(() => tool.execute({
+    action: 'set_shared_filters',
+    filters: { cohort: 'ctrl' },
+    writesLedger: true,
+  }))
+  await assert.rejects(() => tool.execute({
+    action: 'switch_stage_view',
+    stageViewId: 'cohort-overview',
+    writesTruth: true,
+  }))
+  await assert.rejects(() => tool.execute({
+    action: 'focus_entity',
+    entity: { key: 'subject_id', value: '<script>alert(1)</script>' },
+  }))
+})

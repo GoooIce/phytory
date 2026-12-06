@@ -14,7 +14,10 @@ import { apply as applyCanvasView, name as canvasViewPluginName } from '../src/c
 
 test('readCanvasViewDeclaration preserves valid declarations and rejects malformed or scientific fields', () => {
   assert.ok(CANVAS_VIEW_PRESETS.includes('ResearchScope'))
-  assert.equal(COMPOSED_VIEW_BLOCK_KINDS.length, 7)
+  assert.equal(COMPOSED_VIEW_BLOCK_KINDS.length, 10)
+  assert.ok(COMPOSED_VIEW_BLOCK_KINDS.includes('kpi_strip'))
+  assert.ok(COMPOSED_VIEW_BLOCK_KINDS.includes('ranked_candidates'))
+  assert.ok(COMPOSED_VIEW_BLOCK_KINDS.includes('variable_dictionary'))
   const valid = {
     view_id: 'view-1',
     layout: 'row',
@@ -30,6 +33,9 @@ test('readCanvasViewDeclaration preserves valid declarations and rejects malform
       { id: 'b-checklist', kind: 'checklist', source: { type: 'inline' } },
       { id: 'b-source', kind: 'source', source: { type: 'inline' } },
       { id: 'b-brief', kind: 'delivery_brief', source: { type: 'inline' } },
+      { id: 'b-kpi', kind: 'kpi_strip', source: { type: 'inline' }, title: '核心指标', payload: { items: [{ label: '样本量', value: 120 }] } },
+      { id: 'b-ranked', kind: 'ranked_candidates', source: { type: 'inline' }, title: '候选排序', payload: { items: [{ id: 'E1', label: 'Entity 1', score: 0.92 }] } },
+      { id: 'b-dict', kind: 'variable_dictionary', source: { type: 'inline' }, title: '变量字典', payload: { variables: [{ name: 'score', label: '评分' }] } },
       { id: 'b-ext', kind: 'extension', source: { type: 'inline' }, extension_type: 'custom_widget', title: 'Custom Widget' },
     ],
   }

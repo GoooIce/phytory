@@ -738,3 +738,84 @@ test('network-private-host: blocks RFC1918 10/172, Tailscale CGNAT, link-local, 
     },
   );
 });
+
+test('ADR-0020 report stage, isolated panel, and Python query surfaces enforce ledger isolation and domain neutrality', () => {
+  withFixture(
+    {
+      'workbench/src/session/stage-blocks.tsx': [
+        "export const badLedger = () => fetch('/api/human-decisions', { method: 'POST' });",
+        "export const clean = 'kpi_strip';",
+      ].join('\n'),
+      'workbench/src/evidence/IsolatedDomainPanel.tsx': [
+        "const forbidden = '/api/human-records';",
+      ].join('\n'),
+      'workbench/src/lib/session-stage-store.ts': [
+        "const badWrite = fetch('/api/human-records', { method: 'POST' });",
+      ].join('\n'),
+      'workbench/dsh/workspace-reports.py': [
+        "BAD_DOMAIN = 'Zm00001d000001'",
+        "BAD_HOST = 'http://192.168.1.99:9000/api'",
+      ].join('\n'),
+      'packages/workbench-protocols/src/workspace-report-stage-contract.mjs': [
+        "export const leaked = 'GwasRoute';",
+      ].join('\n'),
+    },
+    (root) => {
+      const res = scanBaseCompliance({ root });
+      assert.equal(res.ok, false);
+      const summary = res.violations.map((v) => `${v.file}:${v.line}:${v.rule}`).sort();
+      assert.deepEqual(summary, [
+        'packages/workbench-protocols/src/workspace-report-stage-contract.mjs:1:domain-neutral-base',
+        'workbench/dsh/workspace-reports.py:1:maize-domain-hardcode',
+        'workbench/dsh/workspace-reports.py:2:network-private-host',
+        'workbench/src/evidence/IsolatedDomainPanel.tsx:1:phytory-skills-ledger-isolation',
+        'workbench/src/lib/session-stage-store.ts:1:phytory-skills-ledger-isolation',
+        'workbench/src/session/stage-blocks.tsx:1:phytory-skills-ledger-isolation',
+      ]);
+    },
+  );
+});
+
+test('duplicate-adr-prefix: passes when docs/adr/ uses unique 4-digit prefixes and ignores non-ADR markdown files', () => {
+  withFixture(
+    {
+      'docs/adr/0001-alpha.md': '# ADR-0001\n',
+      'docs/adr/0002-beta.md': '# ADR-0002\n',
+      'docs/adr/0017-gamma.md': '# ADR-0017\n',
+      'docs/adr/README.md': '# ADRs\n',
+    },
+    (root) => {
+      const res = scanBaseCompliance({ root });
+      assert.equal(res.ok, true);
+      assert.deepEqual(res.violations, []);
+    },
+  );
+});
+
+test('duplicate-adr-prefix: flags colliding 4-digit ADR prefixes deterministically', () => {
+  withFixture(
+    {
+      'docs/adr/0016-unique.md': '# ADR-0016\n',
+      'docs/adr/0017-foo.md': '# ADR-0017 foo\n',
+      'docs/adr/0017-bar.md': '# ADR-0017 bar\n',
+      'docs/adr/0018.md': '# ADR-0018\n',
+      'docs/adr/0018-extra.md': '# ADR-0018 extra\n',
+      'docs/adr/README.md': '# ADRs\n',
+    },
+    (root) => {
+      const res = scanBaseCompliance({ root });
+      assert.equal(res.ok, false);
+      const dupes = res.violations.filter((v) => v.rule === 'duplicate-adr-prefix');
+      assert.equal(dupes.length, 2, JSON.stringify(dupes));
+      assert.deepEqual(
+        dupes.map((v) => ({ file: v.file, line: v.line, snippet: v.snippet })),
+        [
+          { file: 'docs/adr', line: 1, snippet: '0017-bar.md, 0017-foo.md' },
+          { file: 'docs/adr', line: 1, snippet: '0018-extra.md, 0018.md' },
+        ],
+      );
+      assert.match(dupes[0].message, /0017/);
+      assert.match(dupes[1].message, /0018/);
+    },
+  );
+});

@@ -1,4 +1,5 @@
-import { canvasViewOrder, savedCanvasView } from './canvas-composed-view.ts';
+import { validateCanvasReplayContext } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
+import { canvasViewOrder, savedCanvasView, type SavedCanvasView } from './canvas-composed-view.ts';
 import type { MaterialSourceOrigin, SourceReaderDegradationReport } from './materials/types.ts';
 import { isCompletedThoughtNode, type WorkbenchNode } from './model.ts';
 import { isWorkItemProjectionNode } from './phytory-projection.ts';
@@ -40,6 +41,7 @@ export interface NodeActionCapabilities {
   readonly canOpenComposedViewDrawer: boolean;
   readonly canOpenSession: boolean;
   readonly canContinueInSessionMode: boolean;
+  readonly canReplayNodeViewInSessionMode: boolean;
   readonly canFocus: boolean;
   readonly canCopyContent: boolean;
   readonly canOpenSourceReader: boolean;
@@ -126,6 +128,27 @@ function isFolderNode(node: WorkbenchNode, sourceTarget?: NodeActionSourceTarget
  * - When `node.data.archived` is true on a writable canvas, all mutating and host-triggering
  *   actions are blocked while read-only inspection and explicit unarchive/delete remain allowed.
  */
+function hasNodeReplayProvenance(
+  data: WorkbenchNode['data'],
+  savedComposed: SavedCanvasView | null,
+  fallbackWorkspaceId?: string | null,
+): boolean {
+  const prov = savedComposed?.handoffProvenance;
+  if (prov?.replayContext && validateCanvasReplayContext(prov.replayContext).ok) {
+    return true;
+  }
+  if (data.replayContext && validateCanvasReplayContext(data.replayContext).ok) {
+    return true;
+  }
+  if (prov && prov.kind === 'workspace-report-stage') {
+    const ws = (typeof prov.workspaceId === 'string' && prov.workspaceId.trim().length > 0)
+      ? prov.workspaceId.trim()
+      : (typeof fallbackWorkspaceId === 'string' && fallbackWorkspaceId.trim().length > 0 ? fallbackWorkspaceId.trim() : '');
+    return ws.length > 0;
+  }
+  return false;
+}
+
 export function resolveNodeSessionId(data: WorkbenchNode['data']): string | undefined {
   const direct = data.canvasExecution?.sessionId
     ?? data.importSessionId
@@ -226,6 +249,7 @@ export function resolveNodeActionCapabilities(
   const workItemKind = data.workItemProjection?.item.kind;
 
   const canEditComposedView = canMutateNode && composedViewProjectMatch;
+  const hasReplayProvenance = hasNodeReplayProvenance(data, savedComposed, context.workspaceId);
 
   return {
     canvasReadOnly,
@@ -237,6 +261,7 @@ export function resolveNodeActionCapabilities(
     canOpenComposedViewDrawer: isComposedView,
     canOpenSession: hasSessionId,
     canContinueInSessionMode: canMutateNode && (isFreeThought || (isComposedView && hasSessionId)),
+    canReplayNodeViewInSessionMode: canMutateNode && (isComposedView || isFreeThought) && hasReplayProvenance,
     canFocus: true,
     canCopyContent: true,
     canOpenSourceReader: isFile,

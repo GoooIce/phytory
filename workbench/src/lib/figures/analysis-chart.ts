@@ -318,12 +318,124 @@ function extractPartialProvenance(input: unknown): { provenance?: AnalysisChartP
 const MAX_INLINE_DATA_ROWS = 100_000;
 const MAX_CANVAS_DIM = 4_000;
 
-function validateVegaLiteSpec(spec: Record<string, unknown>): {
+/**
+ * Canonical mapping from ADR-0020 extended/lowercase chartType aliases to
+ * `flint-chart/vegalite` built-in template names.
+ */
+const FLINT_CHART_TYPE_ALIASES: Readonly<Record<string, string>> = Object.freeze({
+  heatmap: 'Heatmap',
+  binned_scatter: 'Scatter Plot',
+  longitudinal_trajectory: 'Line Chart',
+  bar: 'Bar Chart',
+  line: 'Line Chart',
+  scatter: 'Scatter Plot',
+  histogram: 'Histogram',
+  boxplot: 'Boxplot',
+  area: 'Area Chart',
+  violin: 'Violin Plot',
+  density: 'Density Plot',
+});
+
+/**
+ * Deterministically normalize extended ADR-0020 chart type aliases (`heatmap`,
+ * `binned_scatter`, `longitudinal_trajectory`, etc.) and semantic channel aliases
+ * (`count` -> `size`, `density` -> `color`, `subject`/`series` -> `detail`)
+ * into canonical `flint-chart/vegalite` templates without mutating the input.
+ */
+export function normalizeFlintSpecAliases(spec: Record<string, unknown>): Record<string, unknown> {
+  const rawChartSpec = spec.chart_spec;
+  if (!rawChartSpec || typeof rawChartSpec !== 'object' || Array.isArray(rawChartSpec)) {
+    return spec;
+  }
+  const chartSpec = rawChartSpec as Record<string, unknown>;
+  const rawType = typeof chartSpec.chartType === 'string' ? chartSpec.chartType.trim() : '';
+  if (!rawType) return spec;
+
+  const lower = rawType.toLowerCase();
+  const mappedType = FLINT_CHART_TYPE_ALIASES[lower];
+  if (!mappedType) return spec;
+
+  const rawEncodings = chartSpec.encodings && typeof chartSpec.encodings === 'object' && !Array.isArray(chartSpec.encodings)
+    ? { ...(chartSpec.encodings as Record<string, unknown>) }
+    : {};
+
+  if (lower === 'binned_scatter') {
+    if (rawEncodings.count !== undefined && rawEncodings.size === undefined) {
+      rawEncodings.size = rawEncodings.count;
+      delete rawEncodings.count;
+    }
+    if (rawEncodings.density !== undefined && rawEncodings.color === undefined) {
+      rawEncodings.color = rawEncodings.density;
+      delete rawEncodings.density;
+    }
+  } else if (lower === 'longitudinal_trajectory') {
+    if (rawEncodings.subject !== undefined && rawEncodings.detail === undefined) {
+      rawEncodings.detail = rawEncodings.subject;
+      delete rawEncodings.subject;
+    }
+    if (rawEncodings.series !== undefined && rawEncodings.detail === undefined) {
+      rawEncodings.detail = rawEncodings.series;
+      delete rawEncodings.series;
+    }
+    if (rawEncodings.time !== undefined && rawEncodings.x === undefined) {
+      rawEncodings.x = rawEncodings.time;
+      delete rawEncodings.time;
+    }
+  } else if (lower === 'heatmap') {
+    if (rawEncodings.value !== undefined && rawEncodings.color === undefined) {
+      rawEncodings.color = rawEncodings.value;
+      delete rawEncodings.value;
+    }
+  }
+
+  return {
+    ...spec,
+    chart_spec: {
+      ...chartSpec,
+      chartType: mappedType,
+      encodings: rawEncodings,
+    },
+  };
+}
+
+/**
+ * Extract the clicked/committed data record from a `flint-chart` interaction event
+ * (`FlintInteractionEventDetail`), ignoring hover/preview gestures and empty hits.
+ */
+export function extractSelectedDatumFromFlintEvent(detail: unknown): Record<string, unknown> | null {
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return null;
+  const ev = (detail as { event?: unknown }).event;
+  if (!ev || typeof ev !== 'object' || Array.isArray(ev)) return null;
+  const eventRec = ev as {
+    phase?: unknown;
+    target?: {
+      elements?: ReadonlyArray<{
+        value?: unknown;
+        records?: readonly unknown[];
+      }>;
+    } | null;
+  };
+  if (eventRec.phase !== 'commit') return null;
+  const firstEl = eventRec.target?.elements?.[0];
+  if (!firstEl) return null;
+
+  const firstRecord = Array.isArray(firstEl.records) ? firstEl.records[0] : null;
+  if (firstRecord && typeof firstRecord === 'object' && !Array.isArray(firstRecord) && Object.keys(firstRecord).length > 0) {
+    return firstRecord as Record<string, unknown>;
+  }
+  if (firstEl.value && typeof firstEl.value === 'object' && !Array.isArray(firstEl.value) && Object.keys(firstEl.value).length > 0) {
+    return firstEl.value as Record<string, unknown>;
+  }
+  return null;
+}
+
+function validateVegaLiteSpec(rawSpec: Record<string, unknown>): {
   valid: boolean;
   errors: string[];
   warnings: string[];
   computedSize?: { width: number; height: number };
 } {
+  const spec = normalizeFlintSpecAliases(rawSpec);
   const errors: string[] = [];
   const dataObj = spec.data as { values?: unknown[]; url?: string } | undefined;
   const chartSpec = spec.chart_spec as {

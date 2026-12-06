@@ -48,8 +48,50 @@ export function buildStageActionTool({ getRegisteredPackActions } = {}) {
         },
         filters: {
           type: 'object',
-          description: 'Filter key-value map for set_report_filters.',
+          description: 'Filter key-value map for set_report_filters or set_shared_filters.',
           additionalProperties: true,
+        },
+        sharedFilters: {
+          type: 'object',
+          description: 'Workspace-level shared filter key-value map for set_shared_filters.',
+          additionalProperties: true,
+        },
+        excludeSemanticMissing: {
+          type: 'boolean',
+          description: 'Toggle whether semantic missing codes are excluded from read-only aggregations (set_shared_filters).',
+        },
+        replace: {
+          type: 'boolean',
+          description: 'When true, replaces existing sharedFilters instead of merging (set_shared_filters).',
+        },
+        stageViewId: {
+          type: 'string',
+          description: 'Target workspace stage view ID for switch_stage_view.',
+        },
+        viewId: {
+          type: 'string',
+          description: 'Alias for stageViewId in switch_stage_view.',
+        },
+        entity: {
+          type: ['object', 'null'],
+          description: 'Focused entity object ({ key, value, label? }) or null to clear (focus_entity).',
+          additionalProperties: true,
+        },
+        key: {
+          type: 'string',
+          description: 'Entity key shorthand for focus_entity.',
+        },
+        value: {
+          type: ['string', 'number'],
+          description: 'Entity value shorthand for focus_entity.',
+        },
+        label: {
+          type: 'string',
+          description: 'Optional display label shorthand for focus_entity.',
+        },
+        clear: {
+          type: 'boolean',
+          description: 'When true, clears the current focused entity (focus_entity).',
         },
         pinned: {
           type: 'boolean',
@@ -66,7 +108,7 @@ export function buildStageActionTool({ getRegisteredPackActions } = {}) {
         subtitle: { type: 'string', description: 'Optional subtitle when emitting a composed report.' },
         blocks: {
           type: 'array',
-          description: 'Controlled blocks (summary, table, chart, checklist, source, delivery_brief, extension).',
+          description: 'Controlled blocks (summary, table, chart, checklist, source, delivery_brief, kpi_strip, ranked_candidates, variable_dictionary, extension).',
           items: { type: 'object', additionalProperties: true },
         },
         chart: {

@@ -37,7 +37,17 @@ import {
   setNodeRejectedExploration,
 } from '../lib/canvas-draft-store.ts';
 import { resolveNodeActionCapabilities, resolveNodeSessionId, type NodeActionCapabilities } from '../lib/node-action-policy.ts';
-import { continueNodeInSessionMode } from '../lib/session-canvas-handoff.ts';
+import {
+  continueNodeInSessionMode,
+  replayNodeViewInSessionMode,
+  resolveNodeReplayContext,
+} from '../lib/session-canvas-handoff.ts';
+import {
+  EMPTY_WORKSPACE_STAGE_SLICE,
+  stageWorkspaceKey,
+  useSessionStageStore,
+} from '../lib/session-stage-store.ts';
+import type { CanvasReplayContext } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { PhytoryRouterCard } from './PhytoryRouterCard.tsx';
 import { SessionQaDrawerHistory } from './InlineSessionQaCard.tsx';
 import { SmartZoneBadge } from './SmartZoneBadge.tsx';
@@ -180,6 +190,36 @@ export function CanvasRightDrawer({
   const premiseDrift = useNodePremiseDrift(node.id);
   const view = projectId ? views[executionKey(projectId, node.id)] : undefined;
   const sessionId = resolveNodeSessionId(node.data);
+  const replayContext = useMemo(
+    () => resolveNodeReplayContext(node, effectiveWorkspaceId),
+    [node, effectiveWorkspaceId],
+  );
+  const replayWorkspaceId = replayContext?.workspaceId ?? null;
+  const replayWsKey = stageWorkspaceKey(replayWorkspaceId ?? effectiveWorkspaceId);
+  const replayStageSlice = useSessionStageStore((state) => state.byWorkspace[replayWsKey] ?? EMPTY_WORKSPACE_STAGE_SLICE);
+
+  // Lightweight read-only Analysis Index fingerprint probe on mount / workspace change
+  // so cold Canvas opens and post-rebuild opens reflect live index diffs without mutating state.
+  useEffect(() => {
+    if (typeof window === 'undefined' || readOnly || node.data.archived || !replayWorkspaceId) return;
+    void useSessionStageStore.getState().probeWorkspaceStageIndex(replayWorkspaceId, {
+      forceRefresh: true,
+    });
+  }, [readOnly, node.data.archived, node.id, replayWorkspaceId]);
+  const currentWorkspaceIndexFingerprint = useMemo(() => {
+    if (!replayContext) return null;
+    const cardMatch = replayContext.reportId
+      ? replayStageSlice.cards.find((card) => card.id === replayContext.reportId)
+      : undefined;
+    if (cardMatch?.analysisIndexId) {
+      const idxMatch = replayStageSlice.analysisIndexes.find((idx) => idx.id === cardMatch.analysisIndexId);
+      if (idxMatch?.effectiveFingerprint) return idxMatch.effectiveFingerprint;
+    }
+    return replayStageSlice.analysisIndexFingerprint
+      ?? replayStageSlice.analysisIndexes[0]?.effectiveFingerprint
+      ?? cardMatch?.analysisIndexFingerprint
+      ?? null;
+  }, [replayContext, replayStageSlice]);
   const capabilities = useMemo(
     () => resolveNodeActionCapabilities(node, {
       readOnly,
@@ -525,6 +565,15 @@ export function CanvasRightDrawer({
           <CanvasExecutionPanel readOnly={!capabilities.canMutateNode} />
         ) : (
           <div style={{ display: 'grid', gap: 12, minWidth: 0 }}>
+            {replayContext ? (
+              <SnapshotReplayDrawerSection
+                node={node}
+                replayContext={replayContext}
+                currentIndexFingerprint={currentWorkspaceIndexFingerprint}
+                canReplay={capabilities.canReplayNodeViewInSessionMode}
+                notify={notify}
+              />
+            ) : null}
             {(() => {
               const savedComposed = savedCanvasView(node.data.canvasResearchView);
               return savedComposed && capabilities.canEditComposedView
@@ -730,6 +779,153 @@ export function CanvasRightDrawer({
         )}
       </div>
     </aside>
+  );
+}
+
+function shortReplayFingerprint(fp: string | null | undefined): string {
+  if (!fp) return '';
+  return fp.length <= 16 ? fp : `${fp.slice(0, 14)}…`;
+}
+
+function formatReplayFilterValue(value: unknown): string {
+  if (value === null || value === undefined) return '—';
+  if (Array.isArray(value)) return value.join(', ');
+  if (typeof value === 'object') {
+    const rec = value as { min?: unknown; max?: unknown };
+    if (rec.min !== undefined || rec.max !== undefined) {
+      return `${rec.min ?? '−∞'}–${rec.max ?? '+∞'}`;
+    }
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return String(value);
+    }
+  }
+  return String(value);
+}
+
+function formatReplayFiltersLine(filters: Record<string, unknown> | undefined): string {
+  if (!filters) return '';
+  return Object.entries(filters)
+    .filter(([, val]) => val !== null && val !== undefined && val !== '')
+    .slice(0, 6)
+    .map(([key, val]) => `${key}=${formatReplayFilterValue(val)}`)
+    .join(' · ');
+}
+
+function SnapshotReplayDrawerSection({
+  node,
+  replayContext,
+  currentIndexFingerprint,
+  canReplay,
+  notify,
+}: {
+  node: WorkbenchNode;
+  replayContext: CanvasReplayContext;
+  currentIndexFingerprint: string | null;
+  canReplay: boolean;
+  notify: (tone: 'success' | 'info' | 'error', message: string) => void;
+}) {
+  const sharedSummary = formatReplayFiltersLine(replayContext.sharedFilters);
+  const cardSummary = formatReplayFiltersLine(replayContext.cardFilters);
+  const snapshotFp = replayContext.analysisIndexFingerprint ?? null;
+  const hasIndexDiff = Boolean(snapshotFp && currentIndexFingerprint && snapshotFp !== currentIndexFingerprint);
+
+  return (
+    <section
+      className="wb-drawer-section wb-drawer-replay-box"
+      data-drawer-replay-provenance={node.id}
+      aria-label="快照溯源与视角回放"
+    >
+      <div className="wb-drawer-replay-head">
+        <span className="wb-drawer-section-title" style={{ margin: 0 }}>快照溯源与视角回放</span>
+        <span className="wb-pill wb-pill--frozen-snapshot">冻结快照</span>
+      </div>
+
+      <dl className="wb-drawer-replay-meta">
+        <dt>工作区</dt>
+        <dd className="wb-tabular"><code>{replayContext.workspaceId}</code></dd>
+        {replayContext.stageViewId ? (
+          <>
+            <dt>激活视角</dt>
+            <dd className="wb-tabular"><code>{replayContext.stageViewId}</code></dd>
+          </>
+        ) : null}
+        {replayContext.reportId ? (
+          <>
+            <dt>来源报表</dt>
+            <dd className="wb-tabular"><code>{replayContext.reportId}</code></dd>
+          </>
+        ) : null}
+        <dt>共享筛选</dt>
+        <dd>{sharedSummary || '无共享筛选'}</dd>
+        {cardSummary ? (
+          <>
+            <dt>单卡筛选</dt>
+            <dd>{cardSummary}</dd>
+          </>
+        ) : null}
+        {replayContext.focusedEntity ? (
+          <>
+            <dt>聚焦实体</dt>
+            <dd>{replayContext.focusedEntity.label ?? `${replayContext.focusedEntity.key}=${replayContext.focusedEntity.value}`}</dd>
+          </>
+        ) : null}
+        {typeof replayContext.excludeSemanticMissing === 'boolean' ? (
+          <>
+            <dt>语义缺失码</dt>
+            <dd>{replayContext.excludeSemanticMissing ? '已排除语义缺失码' : '保留原始语义缺失码'}</dd>
+          </>
+        ) : null}
+        {snapshotFp ? (
+          <>
+            <dt>索引指纹</dt>
+            <dd className="wb-tabular" title={snapshotFp}><code>{shortReplayFingerprint(snapshotFp)}</code></dd>
+          </>
+        ) : null}
+        <dt>采集时间</dt>
+        <dd className="wb-tabular">{replayContext.capturedAt.slice(0, 16).replace('T', ' ')}</dd>
+      </dl>
+
+      {hasIndexDiff && snapshotFp && currentIndexFingerprint ? (
+        <div
+          className="wb-drawer-index-diff-callout"
+          role="status"
+          data-drawer-index-diff={node.id}
+        >
+          <div className="wb-drawer-index-diff-head">
+            <span className="wb-pill wb-pill--index-diff">分析索引库已更新</span>
+            <span className="wb-drawer-meta-muted">非阻断提示 · 画布基线不变</span>
+          </div>
+          <div className="wb-drawer-index-diff-versions wb-tabular">
+            <code title={snapshotFp}>{shortReplayFingerprint(snapshotFp)}</code>
+            <span>→</span>
+            <code title={currentIndexFingerprint}>{shortReplayFingerprint(currentIndexFingerprint)}</code>
+          </div>
+          <p className="wb-drawer-index-diff-desc">
+            视角回放将按工作区当前最新分析索引库只读重查，原画布冻结快照数值保持不变。
+          </p>
+        </div>
+      ) : null}
+
+      {canReplay ? (
+        <div className="wb-drawer-btn-row">
+          <button
+            type="button"
+            className="wb-toolbar-btn wb-toolbar-btn--primary wb-drawer-replay-cta"
+            data-drawer-replay-view=""
+            onClick={() => {
+              const res = replayNodeViewInSessionMode(node.id);
+              if (!res.ok && res.message) {
+                notify('error', res.message);
+              }
+            }}
+          >
+            在会话模式恢复此视角
+          </button>
+        </div>
+      ) : null}
+    </section>
   );
 }
 

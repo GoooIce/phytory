@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Runs ESLint against Node ESM host/desktop/protocol modules from the repo root
+ * Runs ESLint against Node ESM host/desktop/protocol/script modules from the repo root
  * so flat-config relative patterns work regardless of caller CWD (`make workbench-lint`,
  * `npm --prefix workbench run lint`, or `scripts/verify.mjs`).
  */
@@ -28,6 +28,7 @@ try {
       'workbench/dsh',
       'apps/desktop/src',
       'packages/workbench-protocols/src',
+      'scripts',
     ],
     { cwd: REPO_ROOT, stdio: 'inherit' },
   );

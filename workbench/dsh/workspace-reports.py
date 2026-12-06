@@ -210,8 +210,43 @@ def validate_and_bind_sql(sql: str, params_dict: dict) -> tuple[str, list]:
                 end += 1
             param_name = trimmed[i + 1 : end]
             tokens.append(("param", param_name, paren_depth))
-            out_chars.append("?")
-            bound_values.append(params_dict.get(param_name, None))
+            raw_val = params_dict.get(param_name, None)
+            # Detect `IN (:param)` pattern by inspecting the preceding two tokens and next non-space char
+            prev_is_in_lparen = (
+                len(tokens) >= 3
+                and tokens[-2][0] == "lparen"
+                and tokens[-3][0] == "word"
+                and tokens[-3][1] == "IN"
+            )
+            lookahead = end
+            while lookahead < n and trimmed[lookahead].isspace():
+                lookahead += 1
+            is_in_list_slot = prev_is_in_lparen and lookahead < n and trimmed[lookahead] == ")"
+
+            if isinstance(raw_val, list):
+                if len(raw_val) > 100:
+                    raise ValueError(f'Parameter "{param_name}" exceeds max 100 list values')
+                for elem in raw_val:
+                    if not isinstance(elem, (str, int, float, bool)) or (
+                        isinstance(elem, float) and not math.isfinite(elem)
+                    ):
+                        raise ValueError(f'Parameter "{param_name}" list contains invalid element type')
+                if is_in_list_slot:
+                    if len(raw_val) == 0:
+                        out_chars.append("?")
+                        bound_values.append(None)
+                    else:
+                        out_chars.append(", ".join(["?"] * len(raw_val)))
+                        bound_values.extend(raw_val)
+                else:
+                    out_chars.append("?")
+                    bound_values.append(json.dumps(raw_val, ensure_ascii=False) if len(raw_val) > 0 else None)
+            elif isinstance(raw_val, dict):
+                out_chars.append("?")
+                bound_values.append(json.dumps(raw_val, ensure_ascii=False))
+            else:
+                out_chars.append("?")
+                bound_values.append(raw_val)
             i = end
             continue
 
@@ -299,14 +334,114 @@ def safe_stem_alias(file_path: Path) -> str | None:
     stem = re.sub(r"[^A-Za-z0-9_]+", "_", file_path.stem).strip("_")
     if not stem or stem[0].isdigit():
         return None
-    if stem.lower() in ("data", "report_source"):
+    if stem.lower() in ("data", "report_source", "_phytory_raw_data"):
         return None
     if not SAFE_IDENT_RE.match(stem):
         return None
     return stem
 
 
-def run_duckdb_query(path: str, rewritten_sql: str, bound_values: list, max_rows: int) -> dict:
+def parse_missing_codes_map(raw_json: str) -> dict[str, list]:
+    if not raw_json or raw_json.strip() == "{}":
+        return {}
+    parsed = json.loads(raw_json)
+    if not isinstance(parsed, dict):
+        raise ValueError("missing-codes-json must be a JSON object")
+    if len(parsed) > 256:
+        raise ValueError("missing-codes-json exceeds max 256 column entries")
+    normalized: dict[str, list] = {}
+    for col, codes in parsed.items():
+        if not isinstance(col, str) or not SAFE_IDENT_RE.match(col):
+            raise ValueError(f'Invalid column identifier "{col}" in missing-codes-json')
+        if not isinstance(codes, list) or len(codes) > 64:
+            raise ValueError(f'Invalid missing codes list for column "{col}"')
+        clean_codes = []
+        for c in codes:
+            if isinstance(c, bool):
+                continue
+            if isinstance(c, (int, float)):
+                if not math.isfinite(c):
+                    raise ValueError(f'Non-finite missing code for column "{col}"')
+                clean_codes.append(c)
+            elif isinstance(c, str) and len(c) <= 64 and "\x00" not in c:
+                clean_codes.append(c)
+            else:
+                raise ValueError(f'Unsupported missing code value for column "{col}"')
+        if clean_codes:
+            normalized[col.lower()] = clean_codes
+    return normalized
+
+
+def filter_codes_for_col_type(codes: list, col_type: str, strict_typed: bool) -> list:
+    upper = (col_type or "").upper()
+    is_numeric = any(
+        tok in upper
+        for tok in ("INT", "DOUBLE", "FLOAT", "REAL", "DEC", "NUM", "HUGEINT")
+    )
+    is_text = any(tok in upper for tok in ("CHAR", "TEXT", "STRING", "CLOB"))
+    if is_numeric:
+        return [c for c in codes if isinstance(c, (int, float)) and not isinstance(c, bool)]
+    if is_text:
+        return [c for c in codes if isinstance(c, str)]
+    if strict_typed:
+        return []
+    return list(codes)
+
+
+def quote_ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def build_masked_select(
+    columns_with_types: list[tuple[str, str]],
+    missing_codes_map: dict[str, list],
+    strict_typed: bool,
+) -> tuple[str, list, bool]:
+    exprs: list[str] = []
+    extra_bounds: list = []
+    masked_any = False
+    for col_name, col_type in columns_with_types:
+        qcol = quote_ident(col_name)
+        raw_codes = missing_codes_map.get(col_name.lower())
+        effective_codes = (
+            filter_codes_for_col_type(raw_codes, col_type, strict_typed)
+            if raw_codes
+            else []
+        )
+        if effective_codes:
+            placeholders = ", ".join(["?"] * len(effective_codes))
+            exprs.append(f"CASE WHEN {qcol} IN ({placeholders}) THEN NULL ELSE {qcol} END AS {qcol}")
+            extra_bounds.extend(effective_codes)
+            masked_any = True
+        else:
+            exprs.append(qcol)
+    return ", ".join(exprs), extra_bounds, masked_any
+
+
+def prepend_ctes(rewritten_sql: str, ctes: list[str]) -> str:
+    if not ctes:
+        return rewritten_sql
+    joined = ", ".join(ctes)
+    m_rec = re.match(r"^(WITH\s+RECURSIVE\s+)", rewritten_sql, re.IGNORECASE)
+    if m_rec:
+        return f"{m_rec.group(1)}{joined}, {rewritten_sql[m_rec.end():]}"
+    m_with = re.match(r"^(WITH\s+)", rewritten_sql, re.IGNORECASE)
+    if m_with:
+        return f"{m_with.group(1)}{joined}, {rewritten_sql[m_with.end():]}"
+    return f"WITH {joined} {rewritten_sql}"
+
+
+def sql_references_ident(sql: str, ident: str) -> bool:
+    return re.search(rf"(?<![A-Za-z0-9_]){re.escape(ident)}(?![A-Za-z0-9_])", sql, re.IGNORECASE) is not None
+
+
+def run_duckdb_query(
+    path: str,
+    rewritten_sql: str,
+    bound_values: list,
+    max_rows: int,
+    missing_codes_map: dict[str, list],
+) -> dict:
     import duckdb
 
     file_path = Path(path)
@@ -316,8 +451,36 @@ def run_duckdb_query(path: str, rewritten_sql: str, bound_values: list, max_rows
     con = duckdb.connect(str(file_path), read_only=True)
     try:
         con.execute("SET enable_external_access = false")
-        wrapped = f"SELECT * FROM ({rewritten_sql}) AS _phytory_report_subq LIMIT ?"
-        cursor = con.execute(wrapped, bound_values + [max_rows + 1])
+        final_sql = rewritten_sql
+        final_bounds = list(bound_values)
+        if missing_codes_map:
+            schema_rows = con.execute(
+                "SELECT table_name, column_name, data_type FROM information_schema.columns "
+                "WHERE table_schema = 'main' ORDER BY table_name, ordinal_position"
+            ).fetchall()
+            cols_by_table: dict[str, list[tuple[str, str]]] = {}
+            for tbl, col, dtype in schema_rows:
+                tbl_s = str(tbl)
+                if not SAFE_IDENT_RE.match(tbl_s):
+                    continue
+                cols_by_table.setdefault(tbl_s, []).append((str(col), str(dtype or "")))
+            ctes: list[str] = []
+            cte_bounds: list = []
+            for tbl_name, col_defs in cols_by_table.items():
+                if not sql_references_ident(rewritten_sql, tbl_name):
+                    continue
+                select_sql, extra_bounds, masked_any = build_masked_select(
+                    col_defs, missing_codes_map, strict_typed=True
+                )
+                if masked_any:
+                    qtbl = quote_ident(tbl_name)
+                    ctes.append(f"{qtbl} AS (SELECT {select_sql} FROM main.{qtbl})")
+                    cte_bounds.extend(extra_bounds)
+            if ctes:
+                final_sql = prepend_ctes(rewritten_sql, ctes)
+                final_bounds = cte_bounds + final_bounds
+        wrapped = f"SELECT * FROM ({final_sql}) AS _phytory_report_subq LIMIT ?"
+        cursor = con.execute(wrapped, final_bounds + [max_rows + 1])
         raw_rows = cursor.fetchall()
         columns, rows, truncated = normalize_rows(cursor.description, raw_rows, max_rows)
     finally:
@@ -333,7 +496,50 @@ def run_duckdb_query(path: str, rewritten_sql: str, bound_values: list, max_rows
     }
 
 
-def run_parquet_query(path: str, rewritten_sql: str, bound_values: list, max_rows: int) -> dict:
+def prepare_duckdb_temp_source(
+    con,
+    alias: str | None,
+    rewritten_sql: str,
+    bound_values: list,
+    missing_codes_map: dict[str, list],
+) -> tuple[str, list]:
+    """Expose `_phytory_raw_data` as `data` / `report_source` / `<stem>` with optional semantic missing masking."""
+    final_sql = rewritten_sql
+    final_bounds = list(bound_values)
+    use_cte_mask = False
+    if missing_codes_map:
+        desc_rows = con.execute("DESCRIBE _phytory_raw_data").fetchall()
+        col_defs = [(str(r[0]), str(r[1] or "")) for r in desc_rows]
+        select_sql, extra_bounds, masked_any = build_masked_select(
+            col_defs, missing_codes_map, strict_typed=True
+        )
+        if masked_any:
+            use_cte_mask = True
+            ctes = [
+                f'"data" AS (SELECT {select_sql} FROM temp."_phytory_raw_data")',
+                '"report_source" AS (SELECT * FROM "data")',
+            ]
+            if alias:
+                ctes.append(f'{quote_ident(alias)} AS (SELECT * FROM "data")')
+            final_sql = prepend_ctes(rewritten_sql, ctes)
+            final_bounds = extra_bounds + final_bounds
+
+    if not use_cte_mask:
+        con.execute('CREATE TEMP VIEW data AS SELECT * FROM "_phytory_raw_data"')
+        con.execute('CREATE TEMP VIEW report_source AS SELECT * FROM data')
+        if alias:
+            con.execute(f'CREATE TEMP VIEW {quote_ident(alias)} AS SELECT * FROM data')
+
+    return final_sql, final_bounds
+
+
+def run_parquet_query(
+    path: str,
+    rewritten_sql: str,
+    bound_values: list,
+    max_rows: int,
+    missing_codes_map: dict[str, list],
+) -> dict:
     import duckdb
 
     file_path = Path(path)
@@ -342,14 +548,16 @@ def run_parquet_query(path: str, rewritten_sql: str, bound_values: list, max_row
 
     con = duckdb.connect(":memory:")
     try:
-        con.execute("CREATE TEMP TABLE data AS SELECT * FROM read_parquet(?)", [str(file_path)])
-        con.execute("CREATE TEMP VIEW report_source AS SELECT * FROM data")
+        con.execute("CREATE TEMP TABLE _phytory_raw_data AS SELECT * FROM read_parquet(?)", [str(file_path)])
         alias = safe_stem_alias(file_path)
-        if alias:
-            con.execute(f'CREATE TEMP VIEW "{alias}" AS SELECT * FROM data')
         con.execute("SET enable_external_access = false")
-        wrapped = f"SELECT * FROM ({rewritten_sql}) AS _phytory_report_subq LIMIT ?"
-        cursor = con.execute(wrapped, bound_values + [max_rows + 1])
+
+        final_sql, final_bounds = prepare_duckdb_temp_source(
+            con, alias, rewritten_sql, bound_values, missing_codes_map
+        )
+
+        wrapped = f"SELECT * FROM ({final_sql}) AS _phytory_report_subq LIMIT ?"
+        cursor = con.execute(wrapped, final_bounds + [max_rows + 1])
         raw_rows = cursor.fetchall()
         columns, rows, truncated = normalize_rows(cursor.description, raw_rows, max_rows)
     finally:
@@ -386,7 +594,13 @@ def parse_csv_cell(raw: str | None):
         return raw
 
 
-def run_csv_sqlite_fallback(file_path: Path, rewritten_sql: str, bound_values: list, max_rows: int) -> dict:
+def run_csv_sqlite_fallback(
+    file_path: Path,
+    rewritten_sql: str,
+    bound_values: list,
+    max_rows: int,
+    missing_codes_map: dict[str, list],
+) -> dict:
     with file_path.open("r", encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle)
         fieldnames = [name for name in (reader.fieldnames or []) if name is not None and name != ""]
@@ -403,21 +617,40 @@ def run_csv_sqlite_fallback(file_path: Path, rewritten_sql: str, bound_values: l
 
     con = sqlite3.connect(":memory:")
     try:
-        quoted_cols = [f'"{col.replace(chr(34), chr(34) * 2)}"' for col in fieldnames]
-        con.execute(f"CREATE TABLE data ({', '.join(quoted_cols)})")
+        quoted_cols = [quote_ident(col) for col in fieldnames]
+        con.execute(f'CREATE TABLE "_phytory_raw_data" ({", ".join(quoted_cols)})')
         placeholders = ", ".join(["?"] * len(fieldnames))
-        insert_sql = f"INSERT INTO data ({', '.join(quoted_cols)}) VALUES ({placeholders})"
+        insert_sql = f'INSERT INTO "_phytory_raw_data" ({", ".join(quoted_cols)}) VALUES ({placeholders})'
         con.executemany(
             insert_sql,
             [[parse_csv_cell(rec.get(col)) for col in fieldnames] for rec in raw_records],
         )
-        con.execute("CREATE VIEW report_source AS SELECT * FROM data")
         alias = safe_stem_alias(file_path)
+        con.execute('CREATE VIEW data AS SELECT * FROM "_phytory_raw_data"')
+        con.execute('CREATE VIEW report_source AS SELECT * FROM data')
         if alias:
-            con.execute(f'CREATE VIEW "{alias}" AS SELECT * FROM data')
+            con.execute(f'CREATE VIEW {quote_ident(alias)} AS SELECT * FROM data')
         con.execute("PRAGMA query_only = ON")
-        wrapped = f"SELECT * FROM ({rewritten_sql}) AS _phytory_report_subq LIMIT ?"
-        cursor = con.execute(wrapped, bound_values + [max_rows + 1])
+
+        final_sql = rewritten_sql
+        final_bounds = list(bound_values)
+        if missing_codes_map:
+            col_defs = [(col, "") for col in fieldnames]
+            select_sql, extra_bounds, masked_any = build_masked_select(
+                col_defs, missing_codes_map, strict_typed=False
+            )
+            if masked_any:
+                ctes = [
+                    f'"data" AS (SELECT {select_sql} FROM "main"."_phytory_raw_data")',
+                    '"report_source" AS (SELECT * FROM "data")',
+                ]
+                if alias:
+                    ctes.append(f'{quote_ident(alias)} AS (SELECT * FROM "data")')
+                final_sql = prepend_ctes(rewritten_sql, ctes)
+                final_bounds = extra_bounds + final_bounds
+
+        wrapped = f"SELECT * FROM ({final_sql}) AS _phytory_report_subq LIMIT ?"
+        cursor = con.execute(wrapped, final_bounds + [max_rows + 1])
         raw_rows = cursor.fetchall()
         columns, rows, truncated = normalize_rows(cursor.description, raw_rows, max_rows)
     finally:
@@ -433,7 +666,13 @@ def run_csv_sqlite_fallback(file_path: Path, rewritten_sql: str, bound_values: l
     }
 
 
-def run_csv_query(path: str, rewritten_sql: str, bound_values: list, max_rows: int) -> dict:
+def run_csv_query(
+    path: str,
+    rewritten_sql: str,
+    bound_values: list,
+    max_rows: int,
+    missing_codes_map: dict[str, list],
+) -> dict:
     file_path = Path(path)
     if not file_path.is_file():
         raise ValueError("missing CSV file")
@@ -450,18 +689,20 @@ def run_csv_query(path: str, rewritten_sql: str, bound_values: list, max_rows: i
     try:
         import duckdb
     except ImportError:
-        return run_csv_sqlite_fallback(file_path, rewritten_sql, bound_values, max_rows)
+        return run_csv_sqlite_fallback(file_path, rewritten_sql, bound_values, max_rows, missing_codes_map)
 
     con = duckdb.connect(":memory:")
     try:
-        con.execute("CREATE TEMP TABLE data AS SELECT * FROM read_csv_auto(?, header=true)", [str(file_path)])
-        con.execute("CREATE TEMP VIEW report_source AS SELECT * FROM data")
+        con.execute("CREATE TEMP TABLE _phytory_raw_data AS SELECT * FROM read_csv_auto(?, header=true)", [str(file_path)])
         alias = safe_stem_alias(file_path)
-        if alias:
-            con.execute(f'CREATE TEMP VIEW "{alias}" AS SELECT * FROM data')
         con.execute("SET enable_external_access = false")
-        wrapped = f"SELECT * FROM ({rewritten_sql}) AS _phytory_report_subq LIMIT ?"
-        cursor = con.execute(wrapped, bound_values + [max_rows + 1])
+
+        final_sql, final_bounds = prepare_duckdb_temp_source(
+            con, alias, rewritten_sql, bound_values, missing_codes_map
+        )
+
+        wrapped = f"SELECT * FROM ({final_sql}) AS _phytory_report_subq LIMIT ?"
+        cursor = con.execute(wrapped, final_bounds + [max_rows + 1])
         raw_rows = cursor.fetchall()
         columns, rows, truncated = normalize_rows(cursor.description, raw_rows, max_rows)
     finally:
@@ -483,6 +724,7 @@ def main() -> int:
     parser.add_argument("--path", required=True)
     parser.add_argument("--sql", required=True)
     parser.add_argument("--params-json", default="{}")
+    parser.add_argument("--missing-codes-json", default="{}")
     parser.add_argument("--max-rows", type=int, default=200)
     args = parser.parse_args()
 
@@ -492,14 +734,15 @@ def main() -> int:
         raw_params = json.loads(args.params_json or "{}")
         if not isinstance(raw_params, dict):
             raise ValueError("params-json must be a JSON object")
+        missing_codes_map = parse_missing_codes_map(args.missing_codes_json or "{}")
         rewritten_sql, bound_values = validate_and_bind_sql(args.sql, raw_params)
 
         if args.engine == "duckdb":
-            result = run_duckdb_query(args.path, rewritten_sql, bound_values, max_rows)
+            result = run_duckdb_query(args.path, rewritten_sql, bound_values, max_rows, missing_codes_map)
         elif args.engine == "parquet":
-            result = run_parquet_query(args.path, rewritten_sql, bound_values, max_rows)
+            result = run_parquet_query(args.path, rewritten_sql, bound_values, max_rows, missing_codes_map)
         else:
-            result = run_csv_query(args.path, rewritten_sql, bound_values, max_rows)
+            result = run_csv_query(args.path, rewritten_sql, bound_values, max_rows, missing_codes_map)
     except Exception as exc:
         return emit_error(str(exc) or "read-only report query failed")
 

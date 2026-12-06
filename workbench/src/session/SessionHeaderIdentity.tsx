@@ -9,6 +9,11 @@ import {
   useDomainReportPresets,
 } from '../lib/domain-extensions.ts';
 import { defaultMaterialsHost } from '../lib/host-bridge.ts';
+import {
+  EMPTY_WORKSPACE_STAGE_SLICE,
+  stageWorkspaceKey,
+  useSessionStageStore,
+} from '../lib/session-stage-store.ts';
 import { useWorkbench } from '../store.ts';
 
 function readInitialWorkspaces(): HostWorkspaceSummary[] {
@@ -32,6 +37,8 @@ export function SessionHeaderIdentity() {
   const locale = useWorkbench((state) => state.locale);
   const domainExtensions = useDomainExtensions();
   const domainReportPresets = useDomainReportPresets();
+  const wsKey = stageWorkspaceKey(sessionModeWorkspaceId);
+  const stageSlice = useSessionStageStore((state) => state.byWorkspace[wsKey] ?? EMPTY_WORKSPACE_STAGE_SLICE);
 
   const [open, setOpen] = useState(false);
   const [anchorRect, setAnchorRect] = useState<{ left: number; top: number } | null>(null);
@@ -272,6 +279,21 @@ export function SessionHeaderIdentity() {
       >
         {packSummaryLabel}
       </span>
+
+      {stageSlice.analysisIndexes.length > 0 ? (() => {
+        const staleCount = stageSlice.analysisIndexes.filter((idx) => idx.stale || !idx.available).length;
+        return (
+          <span
+            className={`wb-session-index-pill${staleCount > 0 ? ' is-stale' : ''}`}
+            data-session-header-index-pill=""
+            data-session-index-stale={staleCount > 0 ? 'true' : 'false'}
+          >
+            {staleCount > 0
+              ? (isEn ? 'Index stale' : '索引待更新')
+              : (isEn ? `${stageSlice.analysisIndexes.length} index` : `分析索引 (${stageSlice.analysisIndexes.length})`)}
+          </span>
+        );
+      })() : null}
     </div>
   );
 }

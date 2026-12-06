@@ -265,3 +265,32 @@ test('clean multi-surface fixture passes all design-token guardrails and support
     },
   );
 });
+
+test('covers ADR-0020 report stage blocks and isolated domain panel surfaces against token regressions', () => {
+  withFixture(
+    {
+      'workbench/src/session/stage-blocks.tsx': [
+        'export const KpiTile = () => <span className="text-[9px]" style={{ color: "#7c3aed" }} />;',
+      ].join('\n'),
+      'workbench/src/evidence/IsolatedDomainPanel.tsx': [
+        'export const Panel = () => <div className="text-[8.5px]" style={{ background: "#4f46e5" }} />;',
+      ].join('\n'),
+      'workbench/src/styles/workbench.css': [
+        '.wb-report-replay-banner { transition: all 140ms ease; }',
+        '@media (prefers-reduced-motion: reduce) { .wb-root * { transition: none; } }',
+      ].join('\n'),
+    },
+    (root) => {
+      const res = scanDesignTokens({ root });
+      assert.equal(res.ok, false);
+      const summary = res.violations.map((v) => `${v.file}:${v.line}:${v.rule}`).sort();
+      assert.deepEqual(summary, [
+        'workbench/src/evidence/IsolatedDomainPanel.tsx:1:design-forbidden-purple-neon',
+        'workbench/src/evidence/IsolatedDomainPanel.tsx:1:design-sub-10px-font',
+        'workbench/src/session/stage-blocks.tsx:1:design-forbidden-purple-neon',
+        'workbench/src/session/stage-blocks.tsx:1:design-sub-10px-font',
+        'workbench/src/styles/workbench.css:1:design-transition-allowlist',
+      ]);
+    },
+  );
+});

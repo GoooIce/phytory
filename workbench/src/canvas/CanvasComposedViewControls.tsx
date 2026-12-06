@@ -5,7 +5,8 @@ import type { WorkbenchNode } from '../lib/model.ts';
 import { resolveNodeActionCapabilities } from '../lib/node-action-policy.ts';
 
 const componentLabels: Record<string, string> = {
-  summary: '摘要', table: '表格', chart: '图表', checklist: '清单', source: '引用出处', delivery_brief: '交付证据摘要', extension: '扩展块',
+  summary: '摘要', table: '表格', chart: '图表', checklist: '清单', source: '引用出处', delivery_brief: '交付证据摘要',
+  kpi_strip: '指标带', ranked_candidates: '候选排序', variable_dictionary: '变量字典', extension: '扩展块',
   criterion: '判据', quote: '原文', reading: '读数', answer: '回答',
   figure: '图形', status: '状态', preset: '研究组件',
 };

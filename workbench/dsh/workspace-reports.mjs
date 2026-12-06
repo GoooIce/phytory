@@ -31,12 +31,20 @@ import {
   REPORT_ID_RE,
   STAGE_ACTION_SCHEMA_VERSION,
   WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
+  canonicalizeReportFilters,
   normalizeReportStageCard,
+  resolveVariableMissingCodes,
+  validateAnalysisIndexManifest,
+  validateFocusEntityObject,
   validateReadOnlyReportSql,
   validateReportFilterValues,
   validateReportSlug,
+  validateSharedFiltersMap,
   validateStageAction,
+  validateStageViewDef,
+  validateVariableDictionary,
   validateWorkspaceLocalReportPreset,
+  validateWorkspaceStageConfig,
 } from '../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs'
 import {
   buildSanitizedPythonEnv,
@@ -45,7 +53,7 @@ import {
   getSharedSidecarEndpoints,
 } from './active-tasks-registry.mjs'
 import { probePythonEngine, probeSqliteFile } from './db-probe.mjs'
-import { getRegisteredDomainReportPresets } from './domain-extensions.mjs'
+import { getRegisteredDomainReportPresets, getRegisteredDomainStageViews } from './domain-extensions.mjs'
 import { detectWorkspaceSignals } from './skills.mjs'
 import {
   HostRouteError,
@@ -70,7 +78,24 @@ const pythonQueryScriptPath = fileURLToPath(new URL('./workspace-reports.py', im
 const MAX_QUERY_BODY_BYTES = 64 * 1024
 const MAX_SAVE_BODY_BYTES = 128 * 1024
 const MAX_PRESET_FILE_BYTES = 128 * 1024
+const MAX_STAGE_CONFIG_BYTES = 256 * 1024
+const MAX_ANALYSIS_INDEX_BYTES = 512 * 1024
+const MAX_VARIABLE_DICTIONARY_BYTES = 8 * 1024 * 1024
+const MAX_SOURCE_HASH_BYTES = 32 * 1024 * 1024
 const MAX_LOCAL_PRESETS = 50
+const DEFAULT_DICT_SLICE_LIMIT = 200
+const MAX_DICT_SLICE_LIMIT = 500
+const SAFE_SQL_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
+const RESERVED_REPORT_CONFIG_FILES = new Set([
+  'stage.json',
+  'analysis-index.json',
+  'variable-dictionary.json',
+])
+const RESERVED_REPORT_SLUGS = new Set([
+  'stage',
+  'analysis-index',
+  'variable-dictionary',
+])
 const MAX_WAL_SNAPSHOT_BYTES = 128 * 1024 * 1024
 const DEFAULT_PYTHON_TIMEOUT_MS = 10_000
 const PYTHON_MAX_BUFFER = 4 * 1024 * 1024
@@ -190,17 +215,30 @@ async function computeDataFileFingerprint(targetReal, engine) {
 
 /**
  * Rewrite named `:key` / `$key` parameters (outside SQL string literals / identifiers)
- * into positional `?` placeholders for SQLite `DatabaseSync`.
+ * into positional `?` placeholders for SQLite `DatabaseSync`, safely expanding `IN (:key)`
+ * for validated multiselect arrays without interpolating values.
  */
 export function rewriteSqlNamedParamsForSqlite(sql, filterValues = {}) {
   let out = ''
   const boundValues = []
+  const recentTokens = []
   let i = 0
   const n = sql.length
+
+  const pushToken = (type, upper = '') => {
+    recentTokens.push({ type, upper })
+    if (recentTokens.length > 4) recentTokens.shift()
+  }
 
   while (i < n) {
     const ch = sql[i]
     const next = i + 1 < n ? sql[i + 1] : ''
+
+    if (/\s/.test(ch)) {
+      out += ch
+      i += 1
+      continue
+    }
 
     if (ch === '\'' || ch === '"' || ch === '`') {
       const quote = ch
@@ -217,6 +255,7 @@ export function rewriteSqlNamedParamsForSqlite(sql, filterValues = {}) {
         end += 1
       }
       out += sql.slice(i, end)
+      pushToken('lit')
       i = end
       continue
     }
@@ -225,6 +264,7 @@ export function rewriteSqlNamedParamsForSqlite(sql, filterValues = {}) {
       const close = sql.indexOf(']', i + 1)
       if (close !== -1) {
         out += sql.slice(i, close + 1)
+        pushToken('ident')
         i = close + 1
         continue
       }
@@ -232,6 +272,7 @@ export function rewriteSqlNamedParamsForSqlite(sql, filterValues = {}) {
 
     if (ch === ':' && next === ':') {
       out += '::'
+      pushToken('op')
       i += 2
       continue
     }
@@ -240,24 +281,165 @@ export function rewriteSqlNamedParamsForSqlite(sql, filterValues = {}) {
       let end = i + 2
       while (end < n && /[A-Za-z0-9_]/.test(sql[end])) end += 1
       const paramName = sql.slice(i + 1, end)
-      out += '?'
+      const prev1 = recentTokens[recentTokens.length - 1]
+      const prev2 = recentTokens[recentTokens.length - 2]
+      let lookahead = end
+      while (lookahead < n && /\s/.test(sql[lookahead])) lookahead += 1
+      const isInListSlot = (
+        prev1?.type === 'lparen'
+        && prev2?.type === 'word'
+        && prev2?.upper === 'IN'
+        && sql[lookahead] === ')'
+      )
+
       const rawVal = Object.hasOwn(filterValues, paramName) ? filterValues[paramName] : null
-      if (rawVal === undefined || rawVal === null) {
+      if (Array.isArray(rawVal)) {
+        if (isInListSlot) {
+          if (rawVal.length === 0) {
+            out += '?'
+            boundValues.push(null)
+          } else {
+            out += rawVal.map(() => '?').join(', ')
+            for (const elem of rawVal) {
+              boundValues.push(typeof elem === 'boolean' ? (elem ? 1 : 0) : elem)
+            }
+          }
+        } else {
+          out += '?'
+          boundValues.push(rawVal.length > 0 ? JSON.stringify(rawVal) : null)
+        }
+      } else if (isPlainObject(rawVal)) {
+        out += '?'
+        boundValues.push(JSON.stringify(rawVal))
+      } else if (rawVal === undefined || rawVal === null) {
+        out += '?'
         boundValues.push(null)
       } else if (typeof rawVal === 'boolean') {
+        out += '?'
         boundValues.push(rawVal ? 1 : 0)
       } else {
+        out += '?'
         boundValues.push(rawVal)
       }
+      pushToken('param')
+      i = end
+      continue
+    }
+
+    if (ch === '(') {
+      out += '('
+      pushToken('lparen')
+      i += 1
+      continue
+    }
+    if (ch === ')') {
+      out += ')'
+      pushToken('rparen')
+      i += 1
+      continue
+    }
+    if (/[A-Za-z_]/.test(ch)) {
+      let end = i + 1
+      while (end < n && /[A-Za-z0-9_]/.test(sql[end])) end += 1
+      const word = sql.slice(i, end)
+      out += word
+      pushToken('word', word.toUpperCase())
       i = end
       continue
     }
 
     out += ch
+    pushToken('punct')
     i += 1
   }
 
   return { sql: out, boundValues }
+}
+
+function quoteSqlIdent(name) {
+  return `"${String(name).replaceAll('"', '""')}"`
+}
+
+function filterSqliteMissingCodesForColType(codes, colType) {
+  const upper = String(colType || '').toUpperCase()
+  const isNumeric = /(?:INT|REAL|FLOA|DOUB|NUM|DEC)/.test(upper)
+  const isText = /(?:CHAR|CLOB|TEXT)/.test(upper)
+  if (isNumeric) return codes.filter((c) => typeof c === 'number' && Number.isFinite(c))
+  if (isText) return codes.filter((c) => typeof c === 'string')
+  return codes.filter((c) => (typeof c === 'number' && Number.isFinite(c)) || typeof c === 'string')
+}
+
+function sqlReferencesIdent(sql, ident) {
+  const escaped = ident.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`(?<![A-Za-z0-9_])${escaped}(?![A-Za-z0-9_])`, 'i').test(sql)
+}
+
+function prependSqlCtes(rewrittenSql, ctes) {
+  if (!Array.isArray(ctes) || ctes.length === 0) return rewrittenSql
+  const joined = ctes.join(', ')
+  const recMatch = /^(WITH\s+RECURSIVE\s+)/i.exec(rewrittenSql)
+  if (recMatch) {
+    return `${recMatch[1]}${joined}, ${rewrittenSql.slice(recMatch[0].length)}`
+  }
+  const withMatch = /^(WITH\s+)/i.exec(rewrittenSql)
+  if (withMatch) {
+    return `${withMatch[1]}${joined}, ${rewrittenSql.slice(withMatch[0].length)}`
+  }
+  return `WITH ${joined} ${rewrittenSql}`
+}
+
+function buildSqliteMissingCodeCteWrapper(db, rewrittenSql, missingCodesByCol) {
+  if (!missingCodesByCol || Object.keys(missingCodesByCol).length === 0) {
+    return { sql: rewrittenSql, extraBoundValues: [] }
+  }
+  const lowerMap = new Map(
+    Object.entries(missingCodesByCol)
+      .filter(([col, codes]) => SAFE_SQL_IDENT_RE.test(col) && Array.isArray(codes) && codes.length > 0)
+      .map(([col, codes]) => [col.toLowerCase(), codes]),
+  )
+  if (lowerMap.size === 0) {
+    return { sql: rewrittenSql, extraBoundValues: [] }
+  }
+  const tables = db
+    .prepare("SELECT name FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name")
+    .all()
+  const ctes = []
+  const extraBoundValues = []
+  for (const row of tables) {
+    const tblName = typeof row?.name === 'string' ? row.name : ''
+    if (!tblName || !SAFE_SQL_IDENT_RE.test(tblName)) continue
+    if (!sqlReferencesIdent(rewrittenSql, tblName)) continue
+    const cols = db.prepare('SELECT name, type FROM pragma_table_info(?) ORDER BY cid').all(tblName)
+    if (!Array.isArray(cols) || cols.length === 0) continue
+    const exprs = []
+    let maskedAny = false
+    for (const col of cols) {
+      const colName = typeof col?.name === 'string' ? col.name : ''
+      if (!colName) continue
+      const qcol = quoteSqlIdent(colName)
+      const rawCodes = lowerMap.get(colName.toLowerCase())
+      const effectiveCodes = rawCodes ? filterSqliteMissingCodesForColType(rawCodes, col.type) : []
+      if (effectiveCodes.length > 0) {
+        const placeholders = effectiveCodes.map(() => '?').join(', ')
+        exprs.push(`CASE WHEN ${qcol} IN (${placeholders}) THEN NULL ELSE ${qcol} END AS ${qcol}`)
+        extraBoundValues.push(...effectiveCodes)
+        maskedAny = true
+      } else {
+        exprs.push(qcol)
+      }
+    }
+    if (maskedAny) {
+      const qtbl = quoteSqlIdent(tblName)
+      ctes.push(`${qtbl} AS (SELECT ${exprs.join(', ')} FROM "main".${qtbl})`)
+    }
+  }
+  if (ctes.length === 0) {
+    return { sql: rewrittenSql, extraBoundValues: [] }
+  }
+  return {
+    sql: prependSqlCtes(rewrittenSql, ctes),
+    extraBoundValues,
+  }
 }
 
 function normalizeSqliteCell(value) {
@@ -284,12 +466,13 @@ function isSqliteReadonlyError(error) {
   )
 }
 
-function runSqlitePreparedQuery(db, sql, filterValues, maxRows, warnings) {
+function runSqlitePreparedQuery(db, sql, filterValues, maxRows, warnings, missingCodesByCol = null) {
   db.exec('PRAGMA query_only = ON')
   const { sql: rewrittenSql, boundValues } = rewriteSqlNamedParamsForSqlite(sql, filterValues)
-  const wrappedSql = `SELECT * FROM (${rewrittenSql}) AS _phytory_report_subq LIMIT ?`
+  const { sql: finalSql, extraBoundValues } = buildSqliteMissingCodeCteWrapper(db, rewrittenSql, missingCodesByCol)
+  const wrappedSql = `SELECT * FROM (${finalSql}) AS _phytory_report_subq LIMIT ?`
   const stmt = db.prepare(wrappedSql)
-  const rawRows = stmt.all(...boundValues, maxRows + 1)
+  const rawRows = stmt.all(...extraBoundValues, ...boundValues, maxRows + 1)
   const truncated = rawRows.length > maxRows
   const sliced = rawRows.slice(0, maxRows)
 
@@ -325,7 +508,7 @@ function runSqlitePreparedQuery(db, sql, filterValues, maxRows, warnings) {
   }
 }
 
-async function querySqliteFile(targetReal, sql, filterValues, maxRows) {
+async function querySqliteFile(targetReal, sql, filterValues, maxRows, missingCodesByCol = null) {
   const fileStat = await stat(targetReal)
   const walPath = `${targetReal}-wal`
   const shmPath = `${targetReal}-shm`
@@ -357,7 +540,7 @@ async function querySqliteFile(targetReal, sql, filterValues, maxRows) {
     let db
     try {
       db = new DatabaseSync(immutableUrl, { readOnly: true })
-      return runSqlitePreparedQuery(db, sql, filterValues, maxRows, warnings)
+      return runSqlitePreparedQuery(db, sql, filterValues, maxRows, warnings, missingCodesByCol)
     } catch (error) {
       if (error instanceof HostRouteError) throw error
       fail(422, error instanceof Error ? `SQLite 只读查询失败：${error.message}` : 'SQLite 只读查询失败')
@@ -377,7 +560,7 @@ async function querySqliteFile(targetReal, sql, filterValues, maxRows) {
       await copyFile(targetReal, snapDbPath)
       await copyFile(walPath, `${snapDbPath}-wal`)
       db = new DatabaseSync(snapDbPath, { readOnly: true })
-      return runSqlitePreparedQuery(db, sql, filterValues, maxRows, warnings)
+      return runSqlitePreparedQuery(db, sql, filterValues, maxRows, warnings, missingCodesByCol)
     } catch (error) {
       if (error instanceof HostRouteError) throw error
       if (isSqliteReadonlyError(error)) {
@@ -385,7 +568,7 @@ async function querySqliteFile(targetReal, sql, filterValues, maxRows) {
         let fallbackDb
         try {
           fallbackDb = new DatabaseSync(immutableUrl, { readOnly: true })
-          return runSqlitePreparedQuery(fallbackDb, sql, filterValues, maxRows, warnings)
+          return runSqlitePreparedQuery(fallbackDb, sql, filterValues, maxRows, warnings, missingCodesByCol)
         } catch (fallbackErr) {
           if (fallbackErr instanceof HostRouteError) throw fallbackErr
           fail(422, fallbackErr instanceof Error ? `SQLite 只读查询失败：${fallbackErr.message}` : 'SQLite 只读查询失败')
@@ -412,7 +595,7 @@ async function querySqliteFile(targetReal, sql, filterValues, maxRows) {
   let fallbackDb
   try {
     fallbackDb = new DatabaseSync(immutableUrl, { readOnly: true })
-    return runSqlitePreparedQuery(fallbackDb, sql, filterValues, maxRows, warnings)
+    return runSqlitePreparedQuery(fallbackDb, sql, filterValues, maxRows, warnings, missingCodesByCol)
   } catch (fallbackErr) {
     if (fallbackErr instanceof HostRouteError) throw fallbackErr
     fail(422, fallbackErr instanceof Error ? `SQLite 只读查询失败：${fallbackErr.message}` : 'SQLite 只读查询失败')
@@ -423,7 +606,7 @@ async function querySqliteFile(targetReal, sql, filterValues, maxRows) {
   }
 }
 
-async function queryPythonFile(engine, targetReal, sql, filterValues, maxRows, config = {}) {
+async function queryPythonFile(engine, targetReal, sql, filterValues, maxRows, config = {}, missingCodesByCol = null) {
   const execFileFn = typeof config.execFileFn === 'function' ? config.execFileFn : execFileAsync
   const pythonBin = resolvePythonBin(config)
   const pythonFlags = Array.isArray(config.pythonArgs) && config.pythonArgs.length > 0
@@ -444,22 +627,26 @@ async function queryPythonFile(engine, targetReal, sql, filterValues, maxRows, c
   const taskId = `report-query-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
   registry.begin({ id: taskId, kind: 'python_tool', label: `workspace-report:${engine}` })
   try {
+    const cliArgs = [
+      ...pythonFlags,
+      pythonQueryScriptPath,
+      '--engine',
+      engine,
+      '--path',
+      targetReal,
+      '--sql',
+      sql,
+      '--params-json',
+      JSON.stringify(filterValues ?? {}),
+      '--max-rows',
+      String(Math.min(maxRows, MAX_REPORT_QUERY_ROWS)),
+    ]
+    if (missingCodesByCol && Object.keys(missingCodesByCol).length > 0) {
+      cliArgs.push('--missing-codes-json', JSON.stringify(missingCodesByCol))
+    }
     const { stdout } = await execFileFn(
       pythonBin,
-      [
-        ...pythonFlags,
-        pythonQueryScriptPath,
-        '--engine',
-        engine,
-        '--path',
-        targetReal,
-        '--sql',
-        sql,
-        '--params-json',
-        JSON.stringify(filterValues ?? {}),
-        '--max-rows',
-        String(Math.min(maxRows, MAX_REPORT_QUERY_ROWS)),
-      ],
+      cliArgs,
       {
         cwd: projectRoot,
         shell: false,
@@ -531,7 +718,7 @@ async function loadWorkspaceLocalPresets(workspacePath) {
 
   const entries = await readdir(reportsDir, { withFileTypes: true }).catch(() => [])
   const jsonFiles = entries
-    .filter((e) => e.isFile() && !e.isSymbolicLink() && e.name.endsWith('.json'))
+    .filter((e) => e.isFile() && !e.isSymbolicLink() && e.name.endsWith('.json') && !RESERVED_REPORT_CONFIG_FILES.has(e.name))
     .map((e) => e.name)
     .sort()
     .slice(0, MAX_LOCAL_PRESETS)
@@ -573,6 +760,452 @@ async function loadWorkspaceLocalPresets(workspacePath) {
   }
 
   return { presets, warnings }
+}
+
+async function readStrictWorkspaceJsonFile(workspacePath, relPath, maxBytes, label) {
+  let resolved
+  try {
+    resolved = await resolveStrictWorkspaceFile(workspacePath, relPath)
+  } catch (error) {
+    if (error instanceof HostRouteError && error.status === 404) {
+      return { found: false }
+    }
+    return { found: true, error: `${label}（${relPath}）路径不安全或不可访问：${error instanceof Error ? error.message : String(error)}` }
+  }
+  if (resolved.fileStat.size > maxBytes) {
+    return { found: true, error: `${label}（${relPath}）超出大小上限（${maxBytes} bytes）` }
+  }
+  try {
+    const raw = JSON.parse(await readFile(resolved.targetReal, 'utf8'))
+    return { found: true, data: raw, relPath, stat: resolved.fileStat }
+  } catch {
+    return { found: true, error: `${label}（${relPath}）JSON 解析失败` }
+  }
+}
+
+async function listStrictReportSubdirJsonFiles(workspacePath, subdirName, maxFiles = 16) {
+  const wsReal = await realpath(workspacePath).catch(() => null)
+  if (!wsReal) return []
+  const phytoryDir = join(wsReal, '.phytory')
+  const phytoryLst = await lstat(phytoryDir).catch(() => null)
+  if (!phytoryLst || phytoryLst.isSymbolicLink() || !phytoryLst.isDirectory()) return []
+  const reportsDir = join(phytoryDir, 'reports')
+  const reportsLst = await lstat(reportsDir).catch(() => null)
+  if (!reportsLst || reportsLst.isSymbolicLink() || !reportsLst.isDirectory()) return []
+  const targetDir = join(reportsDir, subdirName)
+  const targetLst = await lstat(targetDir).catch(() => null)
+  if (!targetLst || targetLst.isSymbolicLink() || !targetLst.isDirectory()) return []
+  const entries = await readdir(targetDir, { withFileTypes: true }).catch(() => [])
+  return entries
+    .filter((e) => e.isFile() && !e.isSymbolicLink() && e.name.endsWith('.json'))
+    .map((e) => `.phytory/reports/${subdirName}/${e.name}`)
+    .sort()
+    .slice(0, maxFiles)
+}
+
+/**
+ * Load workspace `.phytory/reports/` stage config, views, Analysis Index manifests,
+ * and Variable Dictionaries strictly read-only (non-symlink, zero auto-ETL).
+ */
+async function loadWorkspaceStageAssets(workspacePath) {
+  const warnings = []
+  let stageConfig = null
+  const stageViews = []
+  const seenViewIds = new Set()
+  const analysisIndexes = []
+  const seenIndexIds = new Set()
+  const variableDictionaries = []
+  const seenDictIds = new Set()
+
+  const addView = (view, sourceLabel) => {
+    if (seenViewIds.has(view.id)) {
+      warnings.push(`重复的工作区舞台视角 ID（${sourceLabel}）：${view.id}`)
+      return
+    }
+    seenViewIds.add(view.id)
+    stageViews.push(view)
+  }
+
+  const addIndex = (idx, sourceLabel) => {
+    if (seenIndexIds.has(idx.id)) {
+      warnings.push(`重复的分析索引库 ID（${sourceLabel}）：${idx.id}`)
+      return
+    }
+    seenIndexIds.add(idx.id)
+    analysisIndexes.push(idx)
+  }
+
+  const addDict = (dict, sourceLabel) => {
+    if (seenDictIds.has(dict.id)) {
+      warnings.push(`重复的变量字典 ID（${sourceLabel}）：${dict.id}`)
+      return
+    }
+    seenDictIds.add(dict.id)
+    variableDictionaries.push(dict)
+  }
+
+  // 1. `.phytory/reports/stage.json`
+  const stageFile = await readStrictWorkspaceJsonFile(
+    workspacePath,
+    '.phytory/reports/stage.json',
+    MAX_STAGE_CONFIG_BYTES,
+    '舞台编排配置',
+  )
+  if (stageFile.found) {
+    if (stageFile.error) {
+      warnings.push(stageFile.error)
+    } else {
+      const check = validateWorkspaceStageConfig(stageFile.data)
+      if (!check.ok) {
+        warnings.push(`舞台编排配置未通过校验（.phytory/reports/stage.json）：${check.error}`)
+      } else {
+        stageConfig = check.config
+        for (const v of check.config.stageViews) addView(v, '.phytory/reports/stage.json')
+        for (const idx of check.config.analysisIndexes ?? []) addIndex(idx, '.phytory/reports/stage.json')
+        for (const dict of check.config.variableDictionaries ?? []) addDict(dict, '.phytory/reports/stage.json')
+      }
+    }
+  }
+
+  // 2. `.phytory/reports/views/*.json`
+  for (const relPath of await listStrictReportSubdirJsonFiles(workspacePath, 'views', 16)) {
+    const file = await readStrictWorkspaceJsonFile(workspacePath, relPath, MAX_PRESET_FILE_BYTES, '舞台视角配置')
+    if (!file.found) continue
+    if (file.error) {
+      warnings.push(file.error)
+      continue
+    }
+    const check = validateStageViewDef(file.data)
+    if (!check.ok) {
+      warnings.push(`舞台视角未通过校验（${relPath}）：${check.error}`)
+      continue
+    }
+    addView(check.stageView, relPath)
+  }
+
+  // 3. `.phytory/reports/analysis-index.json` + `.phytory/reports/indexes/*.json`
+  const indexCandidates = ['.phytory/reports/analysis-index.json', ...(await listStrictReportSubdirJsonFiles(workspacePath, 'indexes', 16))]
+  for (const relPath of indexCandidates) {
+    const file = await readStrictWorkspaceJsonFile(workspacePath, relPath, MAX_ANALYSIS_INDEX_BYTES, '分析索引库清单')
+    if (!file.found) continue
+    if (file.error) {
+      warnings.push(file.error)
+      continue
+    }
+    const rawList = isPlainObject(file.data) && Array.isArray(file.data.indexes) ? file.data.indexes : [file.data]
+    for (const rawItem of rawList.slice(0, 16)) {
+      const check = validateAnalysisIndexManifest(rawItem)
+      if (!check.ok) {
+        warnings.push(`分析索引库清单未通过校验（${relPath}）：${check.error}`)
+        continue
+      }
+      addIndex({ ...check.index, manifestPath: relPath }, relPath)
+    }
+  }
+
+  // 4. `.phytory/reports/variable-dictionary.json` + `.phytory/reports/dictionaries/*.json` + index references
+  const dictPaths = new Set([
+    '.phytory/reports/variable-dictionary.json',
+    ...(await listStrictReportSubdirJsonFiles(workspacePath, 'dictionaries', 16)),
+  ])
+  for (const idx of analysisIndexes) {
+    if (idx.variableDictionaryPath) dictPaths.add(idx.variableDictionaryPath)
+  }
+  for (const relPath of dictPaths) {
+    const file = await readStrictWorkspaceJsonFile(workspacePath, relPath, MAX_VARIABLE_DICTIONARY_BYTES, '变量字典')
+    if (!file.found) continue
+    if (file.error) {
+      warnings.push(file.error)
+      continue
+    }
+    const rawList = isPlainObject(file.data) && Array.isArray(file.data.dictionaries) ? file.data.dictionaries : [file.data]
+    for (const rawItem of rawList.slice(0, 16)) {
+      const check = validateVariableDictionary(rawItem)
+      if (!check.ok) {
+        warnings.push(`变量字典未通过校验（${relPath}）：${check.error}`)
+        continue
+      }
+      addDict({ ...check.dictionary, manifestPath: relPath }, relPath)
+    }
+  }
+
+  return {
+    stageConfig,
+    stageViews,
+    analysisIndexes,
+    variableDictionaries,
+    warnings,
+  }
+}
+
+/**
+ * Evaluate a single Analysis Index manifest strictly read-only without mutating files or running ETL.
+ */
+async function evaluateAnalysisIndex(workspacePath, indexDef) {
+  let available = true
+  let diskFingerprint = null
+  let stale = false
+  const staleReasons = []
+  const sourceChecks = []
+
+  try {
+    const { targetReal } = await resolveStrictWorkspaceFile(workspacePath, indexDef.indexPath)
+    diskFingerprint = await computeDataFileFingerprint(targetReal, indexDef.engine)
+  } catch (error) {
+    available = false
+    stale = true
+    staleReasons.push(`索引文件不可用（${indexDef.indexPath}）：${error instanceof HostRouteError ? error.message : '读取失败'}`)
+  }
+
+  for (const src of indexDef.sourceFiles ?? []) {
+    try {
+      const { targetReal, fileStat } = await resolveStrictWorkspaceFile(workspacePath, src.path)
+      const actualFp = `${Math.trunc(fileStat.mtimeMs)}:${fileStat.size}`
+      let srcStale = false
+      let reason = null
+
+      if (src.sizeBytes !== undefined && fileStat.size !== src.sizeBytes) {
+        srcStale = true
+        reason = `原始文件体积已变更：${src.path}`
+      } else if (src.fingerprint !== undefined && actualFp !== src.fingerprint) {
+        srcStale = true
+        reason = `原始文件指纹已变更：${src.path}`
+      } else if (src.mtimeMs !== undefined && Math.trunc(fileStat.mtimeMs) !== Math.trunc(src.mtimeMs)) {
+        srcStale = true
+        reason = `原始文件修改时间已变更：${src.path}`
+      } else if (src.sha256) {
+        if (fileStat.size <= MAX_SOURCE_HASH_BYTES) {
+          const actualSha = createHash('sha256').update(await readFile(targetReal)).digest('hex')
+          if (actualSha !== src.sha256.toLowerCase()) {
+            srcStale = true
+            reason = `原始文件 SHA-256 哈希已变更：${src.path}`
+          }
+        }
+      }
+
+      if (srcStale) {
+        stale = true
+        if (reason) staleReasons.push(reason)
+      }
+      sourceChecks.push({
+        path: src.path,
+        available: true,
+        stale: srcStale,
+        ...(reason ? { reason } : {}),
+        sizeBytes: fileStat.size,
+      })
+    } catch (error) {
+      stale = true
+      const reason = `原始数据文件不可访问（${src.path}）：${error instanceof HostRouteError ? error.message : '缺失'}`
+      staleReasons.push(reason)
+      sourceChecks.push({ path: src.path, available: false, stale: true, reason })
+    }
+  }
+
+  const rawCombined = diskFingerprint ? `${indexDef.indexFingerprint}|${diskFingerprint}` : indexDef.indexFingerprint
+  const effectiveFingerprint = rawCombined.length <= 120
+    ? rawCombined
+    : `sha256:${createHash('sha256').update(rawCombined, 'utf8').digest('hex').slice(0, 32)}`
+
+  return {
+    id: indexDef.id,
+    ...(indexDef.title ? { title: indexDef.title } : {}),
+    ...(indexDef.description ? { description: indexDef.description } : {}),
+    indexPath: indexDef.indexPath,
+    engine: indexDef.engine,
+    indexFingerprint: indexDef.indexFingerprint,
+    diskFingerprint,
+    effectiveFingerprint,
+    ...(indexDef.builtAt ? { builtAt: indexDef.builtAt } : {}),
+    ...(indexDef.builderScript ? { builderScript: indexDef.builderScript } : {}),
+    ...(indexDef.tables ? { tables: indexDef.tables } : {}),
+    available,
+    stale,
+    staleReasons,
+    sourceChecks,
+  }
+}
+
+function computeWorkspaceAnalysisIndexFingerprint(evaluatedIndexes) {
+  if (!Array.isArray(evaluatedIndexes) || evaluatedIndexes.length === 0) return null
+  if (evaluatedIndexes.length === 1) return evaluatedIndexes[0].effectiveFingerprint
+  const seed = [...evaluatedIndexes]
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .map((idx) => `${idx.id}=${idx.effectiveFingerprint}`)
+    .join('|')
+  return `ws-idx:${createHash('sha256').update(seed, 'utf8').digest('hex').slice(0, 24)}`
+}
+
+function sliceVariableDictionary(dict, { query = '', group = '', offset = 0, limit = DEFAULT_DICT_SLICE_LIMIT } = {}) {
+  if (!dict) return null
+  const q = typeof query === 'string' ? query.trim().toLowerCase() : ''
+  const grp = typeof group === 'string' ? group.trim().toLowerCase() : ''
+  const safeOffset = Number.isInteger(offset) && offset >= 0 ? offset : 0
+  const safeLimit = Number.isInteger(limit) && limit >= 1
+    ? Math.min(limit, MAX_DICT_SLICE_LIMIT)
+    : DEFAULT_DICT_SLICE_LIMIT
+
+  const allGroups = [...new Set(
+    dict.variables
+      .map((v) => v.group)
+      .filter((g) => typeof g === 'string' && g.length > 0),
+  )].sort()
+
+  const filtered = dict.variables.filter((v) => {
+    if (grp && (v.group || '').toLowerCase() !== grp) return false
+    if (!q) return true
+    if (v.name.toLowerCase().includes(q)) return true
+    if (v.label.toLowerCase().includes(q)) return true
+    if (v.labelEn && v.labelEn.toLowerCase().includes(q)) return true
+    if (v.group && v.group.toLowerCase().includes(q)) return true
+    if (v.form && v.form.toLowerCase().includes(q)) return true
+    if (v.description && v.description.toLowerCase().includes(q)) return true
+    if (v.valueLabels) {
+      for (const [k, val] of Object.entries(v.valueLabels)) {
+        if (k.toLowerCase().includes(q) || val.toLowerCase().includes(q)) return true
+      }
+    }
+    return false
+  })
+
+  const sliced = filtered.slice(safeOffset, safeOffset + safeLimit)
+  const hasMore = safeOffset + sliced.length < filtered.length
+  return {
+    id: dict.id,
+    title: dict.title,
+    ...(dict.description ? { description: dict.description } : {}),
+    ...(dict.version ? { version: dict.version } : {}),
+    totalVariables: dict.variables.length,
+    matchedVariables: filtered.length,
+    returnedVariables: sliced.length,
+    offset: safeOffset,
+    limit: safeLimit,
+    truncated: hasMore,
+    hasMore,
+    defaultMissingCodes: dict.defaultMissingCodes,
+    groups: allGroups,
+    variables: sliced,
+  }
+}
+
+function collectMissingCodesByColumn(dictionaries, preset) {
+  if (!Array.isArray(dictionaries) || dictionaries.length === 0) return {}
+  const allowedColumns = Array.isArray(preset?.subscribesTo?.missingCodeColumns) && preset.subscribesTo.missingCodeColumns.length > 0
+    ? new Set(preset.subscribesTo.missingCodeColumns.map((c) => c.toLowerCase()))
+    : null
+  const out = {}
+  for (const dict of dictionaries) {
+    for (const v of dict.variables ?? []) {
+      if (!v?.name || !SAFE_SQL_IDENT_RE.test(v.name)) continue
+      if (allowedColumns && !allowedColumns.has(v.name.toLowerCase())) continue
+      const codes = resolveVariableMissingCodes(dict, v.name)
+      if (codes.length === 0) continue
+      const existing = out[v.name] ?? []
+      const merged = [...existing]
+      const seen = new Set(existing.map((c) => `${typeof c}:${String(c)}`))
+      for (const code of codes) {
+        const key = `${typeof code}:${String(code)}`
+        if (!seen.has(key)) {
+          seen.add(key)
+          merged.push(code)
+        }
+      }
+      if (merged.length > 0) out[v.name] = merged
+    }
+  }
+  return out
+}
+
+function mergeStageViewsWithDomainViews(workspaceStageViews, domainStageViews, workspaceSignals) {
+  const merged = [...(workspaceStageViews ?? [])]
+  const seenIds = new Set(merged.map((v) => v.id))
+  for (const packView of domainStageViews ?? []) {
+    if (!matchesPresetWorkspaceSignals(packView, workspaceSignals)) continue
+    if (seenIds.has(packView.id)) continue
+    seenIds.add(packView.id)
+    merged.push(packView)
+  }
+  return merged
+}
+
+function collectAllSharedFilterDefs(stageConfig, stageViews) {
+  const byKey = new Map()
+  for (const f of stageConfig?.sharedFilters ?? []) {
+    byKey.set(f.key, f)
+  }
+  for (const view of stageViews ?? []) {
+    for (const f of view.sharedFilters ?? []) {
+      if (!byKey.has(f.key)) byKey.set(f.key, f)
+    }
+  }
+  return [...byKey.values()]
+}
+
+function validateQueryFocusedEntity(raw) {
+  if (raw === undefined) return { ok: true, entity: null }
+  return validateFocusEntityObject(raw, { label: 'focusedEntity', allowNull: true })
+}
+
+function validateQuerySharedFilters(rawSharedFilters, declaredDefs) {
+  if (rawSharedFilters === undefined || rawSharedFilters === null) {
+    return { ok: true, values: {} }
+  }
+  const check = validateSharedFiltersMap(rawSharedFilters, {
+    label: 'sharedFilters',
+    filterDefs: Array.isArray(declaredDefs) ? declaredDefs : null,
+    partial: true,
+  })
+  if (!check.ok) return { ok: false, error: check.error }
+  return { ok: true, values: check.filters }
+}
+
+function buildEffectiveQueryParams(preset, cardFilters, sharedFilters, focusedEntity, excludeSemanticMissing) {
+  const effective = {}
+  const subscribedShared = {}
+  const subscribedKeys = new Set(preset?.subscribesTo?.sharedFilters ?? [])
+
+  const assignFilterParam = (key, val) => {
+    if (isPlainObject(val) && (Object.hasOwn(val, 'min') || Object.hasOwn(val, 'max'))) {
+      effective[key] = val
+      effective[`${key}_min`] = typeof val.min === 'number' ? val.min : null
+      effective[`${key}_max`] = typeof val.max === 'number' ? val.max : null
+    } else {
+      effective[key] = val
+    }
+  }
+
+  for (const key of subscribedKeys) {
+    if (Object.hasOwn(sharedFilters, key) && sharedFilters[key] !== undefined && sharedFilters[key] !== null) {
+      subscribedShared[key] = sharedFilters[key]
+      assignFilterParam(key, sharedFilters[key])
+    } else {
+      effective[key] = null
+      effective[`${key}_min`] = null
+      effective[`${key}_max`] = null
+    }
+  }
+
+  for (const [k, v] of Object.entries(cardFilters ?? {})) {
+    assignFilterParam(k, v)
+  }
+
+  let effectiveFocusedEntity = null
+  if (preset?.subscribesTo?.focusEntity) {
+    const expectedKey = preset.subscribesTo.focusEntityKey
+    if (focusedEntity && (!expectedKey || focusedEntity.key === expectedKey)) {
+      effectiveFocusedEntity = focusedEntity
+      effective[focusedEntity.key] = focusedEntity.value
+      effective.focused_entity = focusedEntity.value
+      effective.focus_entity = focusedEntity.value
+    } else {
+      if (expectedKey && !Object.hasOwn(effective, expectedKey)) effective[expectedKey] = null
+      effective.focused_entity = null
+      effective.focus_entity = null
+    }
+  }
+
+  effective.exclude_semantic_missing = excludeSemanticMissing
+  return { effectiveParams: effective, subscribedSharedFilters: subscribedShared, effectiveFocusedEntity }
 }
 
 /**
@@ -1199,6 +1832,9 @@ function buildDegradedDomainCard(preset, status, statusReason, extraProvenance =
     badge: preset.badge || preset.packId || '领域包报表',
     source: 'domain_pack',
     ...(preset.packId ? { packId: preset.packId } : {}),
+    ...(preset.span ? { span: preset.span } : {}),
+    ...(preset.stageViewId ? { stageViewId: preset.stageViewId } : {}),
+    ...(preset.subscribesTo ? { subscribesTo: preset.subscribesTo } : {}),
     status,
     statusReason,
     stale: false,
@@ -1263,7 +1899,16 @@ function findMissingPresetDatasetRequirements(preset, packBindings) {
   return preset.datasetRequirements.filter((slotId) => !bindingsObj[slotId])
 }
 
-async function queryDomainSidecarPreset(preset, { workspaceId, workspacePath, filters, sidecarEndpoints, fetchFn }) {
+async function queryDomainSidecarPreset(preset, {
+  workspaceId,
+  workspacePath,
+  filters,
+  sharedFilters = {},
+  focusedEntity = null,
+  excludeSemanticMissing = true,
+  sidecarEndpoints,
+  fetchFn,
+}) {
   const ep = sidecarEndpoints?.get?.(preset.packId)
   const baseUrl = typeof ep === 'string' ? ep : ep?.baseUrl
   const epStatus = typeof ep === 'object' && ep ? ep.status : (baseUrl ? 'ready' : 'stopped')
@@ -1286,9 +1931,17 @@ async function queryDomainSidecarPreset(preset, { workspaceId, workspacePath, fi
     const u = new URL(targetUrl)
     u.searchParams.set('readOnly', '1')
     u.searchParams.set('reportId', preset.id)
+    u.searchParams.set('excludeSemanticMissing', excludeSemanticMissing ? '1' : '0')
     if (workspaceId) u.searchParams.set('workspaceId', workspaceId)
+    if (focusedEntity) {
+      u.searchParams.set('focusedEntityKey', focusedEntity.key)
+      u.searchParams.set('focusedEntityValue', focusedEntity.value)
+    }
     for (const [k, v] of Object.entries(filters)) {
-      u.searchParams.set(`filter_${k}`, String(v))
+      u.searchParams.set(`filter_${k}`, typeof v === 'object' ? JSON.stringify(v) : String(v))
+    }
+    for (const [k, v] of Object.entries(sharedFilters)) {
+      u.searchParams.set(`shared_${k}`, typeof v === 'object' ? JSON.stringify(v) : String(v))
     }
     targetUrl = u.toString()
   }
@@ -1313,6 +1966,9 @@ async function queryDomainSidecarPreset(preset, { workspaceId, workspacePath, fi
               workspaceId: workspaceId ?? null,
               workspacePath: workspacePath ?? null,
               filters,
+              sharedFilters,
+              focusedEntity,
+              excludeSemanticMissing,
             }),
           }
         : {}),
@@ -1350,6 +2006,11 @@ async function queryDomainSidecarPreset(preset, { workspaceId, workspacePath, fi
       badge: typeof rawBody.badge === 'string' ? rawBody.badge : (preset.badge || preset.packId || '领域包报表'),
       source: 'domain_pack',
       ...(preset.packId ? { packId: preset.packId } : {}),
+      ...(preset.span ? { span: preset.span } : {}),
+      ...(preset.stageViewId ? { stageViewId: preset.stageViewId } : {}),
+      ...(preset.subscribesTo ? { subscribesTo: preset.subscribesTo } : {}),
+      excludeSemanticMissing,
+      ...(focusedEntity !== undefined ? { focusedEntity } : {}),
       status: 'ready',
       stale: false,
       ...(rawBody.fingerprint !== undefined ? { fingerprint: rawBody.fingerprint } : {}),
@@ -1447,8 +2108,15 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
     return getRegisteredDomainReportPresets(config.domainExtensions)
   }
 
-  function cacheKey(workspaceId, reportId, canonicalFilters) {
-    return `${workspaceId || '__unbound__'}::${reportId}::${canonicalFilters}`
+  function getDomainStageViews() {
+    if (typeof config.getDomainStageViews === 'function') {
+      return config.getDomainStageViews() ?? []
+    }
+    return getRegisteredDomainStageViews(config.domainExtensions)
+  }
+
+  function cacheKey(workspaceId, reportId, canonicalScope) {
+    return `${workspaceId || '__unbound__'}::${reportId}::${canonicalScope}`
   }
 
   function reportScopeKey(workspaceId, reportId) {
@@ -1525,6 +2193,9 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
         badge: preset.badge || preset.packName || preset.packId || '领域包报表',
         source: 'domain_pack',
         ...(preset.packId ? { packId: preset.packId } : {}),
+        ...(preset.span ? { span: preset.span } : {}),
+        ...(preset.stageViewId ? { stageViewId: preset.stageViewId } : {}),
+        ...(preset.subscribesTo ? { subscribesTo: preset.subscribesTo } : {}),
         status,
         ...(statusReason ? { statusReason } : {}),
         stale: false,
@@ -1543,9 +2214,49 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
       if (card) cards.push(card)
     }
 
-    // 2. Workspace local `.phytory/reports/*.json` presets (or fallback db-probe)
+    // 2. Workspace stage orchestration, Analysis Index, Variable Dictionary, and local presets
     let localPresetCount = 0
+    let stageConfig = null
+    let workspaceStageViews = []
+    let evaluatedIndexes = []
+    let analysisIndexFingerprint = null
+    let variableDictionary = null
+    let variableDictionariesMeta = []
+
+    const dictQuery = url.searchParams.get('dictQuery') ?? ''
+    const dictGroup = url.searchParams.get('dictGroup') ?? ''
+    const dictOffsetRaw = Number.parseInt(url.searchParams.get('dictOffset') ?? '0', 10)
+    const dictLimitRaw = Number.parseInt(url.searchParams.get('dictLimit') ?? String(DEFAULT_DICT_SLICE_LIMIT), 10)
+
     if (workspace) {
+      const stageAssets = await loadWorkspaceStageAssets(workspace.path)
+      warnings.push(...stageAssets.warnings)
+      stageConfig = stageAssets.stageConfig
+      workspaceStageViews = stageAssets.stageViews
+
+      evaluatedIndexes = []
+      for (const idxDef of stageAssets.analysisIndexes) {
+        evaluatedIndexes.push(await evaluateAnalysisIndex(workspace.path, idxDef))
+      }
+      analysisIndexFingerprint = computeWorkspaceAnalysisIndexFingerprint(evaluatedIndexes)
+      const indexById = new Map(evaluatedIndexes.map((idx) => [idx.id, idx]))
+      const indexByPath = new Map(evaluatedIndexes.map((idx) => [idx.indexPath, idx]))
+
+      if (stageAssets.variableDictionaries.length > 0) {
+        variableDictionary = sliceVariableDictionary(stageAssets.variableDictionaries[0], {
+          query: dictQuery,
+          group: dictGroup,
+          offset: Number.isNaN(dictOffsetRaw) ? 0 : dictOffsetRaw,
+          limit: Number.isNaN(dictLimitRaw) ? DEFAULT_DICT_SLICE_LIMIT : dictLimitRaw,
+        })
+        variableDictionariesMeta = stageAssets.variableDictionaries.map((d) => ({
+          id: d.id,
+          title: d.title,
+          totalVariables: d.variables.length,
+          defaultMissingCodeCount: d.defaultMissingCodes.length,
+        }))
+      }
+
       const { presets: localPresets, warnings: localWarnings } = await loadWorkspaceLocalPresets(workspace.path)
       warnings.push(...localWarnings)
       localPresetCount = localPresets.length
@@ -1555,11 +2266,18 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
         let statusReason
         let fingerprint
         let stale = false
+        const linkedIndex = (preset.analysisIndexId ? indexById.get(preset.analysisIndexId) : null)
+          ?? indexByPath.get(preset.sourcePath)
+          ?? null
         try {
           const { targetReal } = await resolveStrictWorkspaceFile(workspace.path, preset.sourcePath)
           fingerprint = await computeDataFileFingerprint(targetReal, preset.engine)
+          const effectiveFp = linkedIndex?.effectiveFingerprint || fingerprint
           const lastQueried = lastQueriedByReport.get(reportScopeKey(workspaceId, preset.id))
-          if (lastQueried && lastQueried.fingerprint && lastQueried.fingerprint !== fingerprint) {
+          if (lastQueried && lastQueried.fingerprint && lastQueried.fingerprint !== effectiveFp && lastQueried.fingerprint !== fingerprint) {
+            stale = true
+          }
+          if (linkedIndex?.stale) {
             stale = true
           }
         } catch (error) {
@@ -1574,6 +2292,10 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
           ...(preset.description ? { description: preset.description } : {}),
           badge: preset.badge || `${preset.engine.toUpperCase()} 预设报表`,
           source: 'workspace_local',
+          ...(preset.span ? { span: preset.span } : {}),
+          ...(preset.stageViewId ? { stageViewId: preset.stageViewId } : {}),
+          ...(preset.subscribesTo ? { subscribesTo: preset.subscribesTo } : {}),
+          ...(linkedIndex ? { analysisIndexId: linkedIndex.id, analysisIndexFingerprint: linkedIndex.effectiveFingerprint } : {}),
           status,
           ...(statusReason ? { statusReason } : {}),
           stale,
@@ -1585,13 +2307,14 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
             engine: preset.engine,
             maxRows: preset.maxRows,
             view: preset.view,
+            ...(linkedIndex ? { analysisIndexId: linkedIndex.id, analysisIndexFingerprint: linkedIndex.effectiveFingerprint } : {}),
           },
         })
         if (card) cards.push(card)
       }
 
-      // 3. Auto-discovered read-only db-probe summary cards when no local presets exist
-      if (localPresetCount === 0) {
+      // 3. Auto-discovered read-only db-probe summary cards ONLY when no local presets and no Analysis Index exist
+      if (localPresetCount === 0 && evaluatedIndexes.length === 0) {
         const probeCards = await buildDbProbeCards(workspace.path, config, warnings)
         cards.push(...probeCards)
       }
@@ -1600,6 +2323,14 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
       const progressCard = await buildWorkspaceProgressCard(workspaceId, workspace.path)
       if (progressCard) cards.push(progressCard)
     }
+
+    // Merge workspace stageViews + signal-matched domain-pack stageViews
+    const mergedStageViews = mergeStageViewsWithDomainViews(
+      workspaceStageViews,
+      getDomainStageViews(),
+      workspaceSignals,
+    )
+    const sharedFilters = collectAllSharedFilterDefs(stageConfig, mergedStageViews)
 
     // 5. Historical session artifacts (workspace-scoped when bound, or recent sessions when unbound)
     const artifactCards = await extractHistoricalSessionArtifacts(ctx, workspace?.path ?? null, config)
@@ -1615,6 +2346,16 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
         workspaceLocalCount: localPresetCount,
       },
       workspaceSignals,
+      stageViews: mergedStageViews,
+      defaultStageViewId: stageConfig?.defaultViewId ?? mergedStageViews[0]?.id ?? null,
+      sharedFilters,
+      focusEntityKey: stageConfig?.focusEntityKey ?? null,
+      excludeSemanticMissingDefault: stageConfig?.excludeSemanticMissingDefault ?? true,
+      analysisIndexFingerprint,
+      analysisIndex: evaluatedIndexes[0] ?? null,
+      analysisIndexes: evaluatedIndexes,
+      variableDictionary,
+      variableDictionaries: variableDictionariesMeta,
       warnings,
     })
   }
@@ -1623,7 +2364,15 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
     const body = await readHostJsonBody(req, {
       maxBytes: MAX_QUERY_BODY_BYTES,
       allowEmpty: false,
-      allowedFields: ['workspaceId', 'reportId', 'filters', 'forceRefresh'],
+      allowedFields: [
+        'workspaceId',
+        'reportId',
+        'filters',
+        'sharedFilters',
+        'focusedEntity',
+        'excludeSemanticMissing',
+        'forceRefresh',
+      ],
       messages: {
         tooLarge: 'request body too large',
         invalidJson: 'invalid JSON',
@@ -1637,6 +2386,13 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
       fail(400, 'invalid reportId')
     }
     const forceRefresh = body.forceRefresh === true
+    if (body.excludeSemanticMissing !== undefined && typeof body.excludeSemanticMissing !== 'boolean') {
+      fail(400, 'excludeSemanticMissing must be a boolean')
+    }
+    const focusedEntityCheck = validateQueryFocusedEntity(body.focusedEntity)
+    if (!focusedEntityCheck.ok) {
+      fail(400, focusedEntityCheck.error)
+    }
 
     let workspaceId = null
     let workspace = null
@@ -1647,6 +2403,24 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
         notFoundMessage: 'workspace not found',
       })
     }
+
+    const workspaceSignals = workspace ? await detectWorkspaceSignals(workspace.path) : []
+    const stageAssets = workspace
+      ? await loadWorkspaceStageAssets(workspace.path)
+      : { stageConfig: null, stageViews: [], analysisIndexes: [], variableDictionaries: [], warnings: [] }
+    const mergedStageViews = mergeStageViewsWithDomainViews(
+      stageAssets.stageViews,
+      getDomainStageViews(),
+      workspaceSignals,
+    )
+    const allSharedFilterDefs = collectAllSharedFilterDefs(stageAssets.stageConfig, mergedStageViews)
+    const sharedFilterCheck = validateQuerySharedFilters(body.sharedFilters, allSharedFilterDefs)
+    if (!sharedFilterCheck.ok) {
+      fail(400, sharedFilterCheck.error)
+    }
+    const requestedExcludeMissing = body.excludeSemanticMissing !== undefined
+      ? body.excludeSemanticMissing
+      : (stageAssets.stageConfig?.excludeSemanticMissingDefault ?? true)
 
     // Locate preset: workspace local first (if bound), then installed domain pack presets
     let localPreset = null
@@ -1667,13 +2441,49 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
       }
 
       const { targetReal } = await resolveStrictWorkspaceFile(workspace.path, localPreset.sourcePath)
-      const fingerprint = await computeDataFileFingerprint(targetReal, localPreset.engine)
-      const cKey = cacheKey(workspaceId, reportId, filterCheck.canonicalJson)
+      const fileFingerprint = await computeDataFileFingerprint(targetReal, localPreset.engine)
+      const matchedIndexDef = (localPreset.analysisIndexId
+        ? stageAssets.analysisIndexes.find((i) => i.id === localPreset.analysisIndexId)
+        : null)
+        ?? stageAssets.analysisIndexes.find((i) => i.indexPath === localPreset.sourcePath)
+        ?? null
+      const evaluatedIndex = matchedIndexDef
+        ? await evaluateAnalysisIndex(workspace.path, matchedIndexDef)
+        : null
+      const effectiveIndexFingerprint = evaluatedIndex?.effectiveFingerprint ?? fileFingerprint
+
+      const effectiveExcludeMissing = localPreset.subscribesTo?.respectsSemanticMissing === false
+        ? false
+        : requestedExcludeMissing
+      const {
+        effectiveParams,
+        subscribedSharedFilters,
+        effectiveFocusedEntity,
+      } = buildEffectiveQueryParams(
+        localPreset,
+        filterCheck.values,
+        sharedFilterCheck.values,
+        focusedEntityCheck.entity,
+        effectiveExcludeMissing,
+      )
+
+      const missingCodesByCol = effectiveExcludeMissing
+        ? collectMissingCodesByColumn(stageAssets.variableDictionaries, localPreset)
+        : {}
+
+      const canonicalScope = canonicalizeReportFilters({
+        indexFingerprint: effectiveIndexFingerprint,
+        sharedFilters: subscribedSharedFilters,
+        focusedEntity: effectiveFocusedEntity,
+        excludeSemanticMissing: effectiveExcludeMissing,
+        cardFilters: filterCheck.values,
+      })
+      const cKey = cacheKey(workspaceId, reportId, canonicalScope)
       const sKey = reportScopeKey(workspaceId, reportId)
       const cached = queryCache.get(cKey)
       const now = nowFn()
 
-      if (!forceRefresh && cached && cached.fingerprint === fingerprint && (now - cached.cachedAt) <= cacheTtlMs) {
+      if (!forceRefresh && cached && cached.fingerprint === effectiveIndexFingerprint && (now - cached.cachedAt) <= cacheTtlMs) {
         return send(res, 200, {
           ...cached.response,
           cached: true,
@@ -1683,8 +2493,8 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
 
       const maxRows = Math.min(localPreset.maxRows ?? DEFAULT_REPORT_QUERY_ROWS, MAX_REPORT_QUERY_ROWS)
       const queryResult = localPreset.engine === 'sqlite'
-        ? await querySqliteFile(targetReal, sqlCheck.sql, filterCheck.values, maxRows)
-        : await queryPythonFile(localPreset.engine, targetReal, sqlCheck.sql, filterCheck.values, maxRows, config)
+        ? await querySqliteFile(targetReal, sqlCheck.sql, effectiveParams, maxRows, missingCodesByCol)
+        : await queryPythonFile(localPreset.engine, targetReal, sqlCheck.sql, effectiveParams, maxRows, config, missingCodesByCol)
 
       const table = {
         columns: queryResult.columns,
@@ -1708,11 +2518,17 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
         ...(localPreset.description ? { description: localPreset.description } : {}),
         badge: localPreset.badge || `${localPreset.engine.toUpperCase()} 预设报表`,
         source: 'workspace_local',
+        ...(localPreset.span ? { span: localPreset.span } : {}),
+        ...(localPreset.stageViewId ? { stageViewId: localPreset.stageViewId } : {}),
+        ...(localPreset.subscribesTo ? { subscribesTo: localPreset.subscribesTo } : {}),
+        ...(evaluatedIndex ? { analysisIndexId: evaluatedIndex.id, analysisIndexFingerprint: evaluatedIndex.effectiveFingerprint } : {}),
+        excludeSemanticMissing: effectiveExcludeMissing,
+        ...(effectiveFocusedEntity !== null ? { focusedEntity: effectiveFocusedEntity } : {}),
         status: 'ready',
         stale: false,
-        fingerprint,
+        fingerprint: fileFingerprint,
         filters: localPreset.filters,
-        activeFilters: filterCheck.values,
+        activeFilters: { ...subscribedSharedFilters, ...filterCheck.values },
         blocks,
         ...(chart ? { chart } : {}),
         table,
@@ -1722,6 +2538,8 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
           engine: queryResult.engine,
           rowCount: queryResult.rowCount,
           truncated: queryResult.truncated,
+          excludeSemanticMissing: effectiveExcludeMissing,
+          ...(evaluatedIndex ? { analysisIndexId: evaluatedIndex.id, analysisIndexFingerprint: evaluatedIndex.effectiveFingerprint } : {}),
         },
         updatedAt: now,
       })
@@ -1730,13 +2548,15 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
         ok: true,
         cached: false,
         stale: false,
-        fingerprint,
+        fingerprint: fileFingerprint,
+        analysisIndexFingerprint: effectiveIndexFingerprint,
+        excludeSemanticMissing: effectiveExcludeMissing,
         card,
         table,
         ...(chart ? { chart } : {}),
         warnings: queryResult.warnings,
       }
-      setCacheEntry(cKey, sKey, { fingerprint, cachedAt: now, response })
+      setCacheEntry(cKey, sKey, { fingerprint: effectiveIndexFingerprint, cachedAt: now, response })
       return send(res, 200, response)
     }
 
@@ -1778,6 +2598,20 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
       })
     }
 
+    const domainExcludeMissing = domainPreset.subscribesTo?.respectsSemanticMissing === false
+      ? false
+      : requestedExcludeMissing
+    const {
+      subscribedSharedFilters: domainSharedFilters,
+      effectiveFocusedEntity: domainFocusedEntity,
+    } = buildEffectiveQueryParams(
+      domainPreset,
+      filterCheck.values,
+      sharedFilterCheck.values,
+      focusedEntityCheck.entity,
+      domainExcludeMissing,
+    )
+
     if (domainPreset.mode === 'isolated-panel') {
       const card = normalizeReportStageCard({
         id: domainPreset.id,
@@ -1787,10 +2621,15 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
         badge: domainPreset.badge || domainPreset.packId || '领域包微面板',
         source: 'domain_pack',
         ...(domainPreset.packId ? { packId: domainPreset.packId } : {}),
+        ...(domainPreset.span ? { span: domainPreset.span } : {}),
+        ...(domainPreset.stageViewId ? { stageViewId: domainPreset.stageViewId } : {}),
+        ...(domainPreset.subscribesTo ? { subscribesTo: domainPreset.subscribesTo } : {}),
+        excludeSemanticMissing: domainExcludeMissing,
+        ...(domainFocusedEntity !== null ? { focusedEntity: domainFocusedEntity } : {}),
         status: 'ready',
         stale: false,
         filters: domainPreset.filters,
-        activeFilters: filterCheck.values,
+        activeFilters: { ...domainSharedFilters, ...filterCheck.values },
         isolatedPanelUrl: domainPreset.isolatedPanelUrl,
       })
       return send(res, 200, { ok: true, cached: false, stale: false, card, warnings: [] })
@@ -1800,6 +2639,9 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
       workspaceId,
       workspacePath: workspace?.path ?? null,
       filters: filterCheck.values,
+      sharedFilters: domainSharedFilters,
+      focusedEntity: domainFocusedEntity,
+      excludeSemanticMissing: domainExcludeMissing,
       sidecarEndpoints: getSidecarEndpoints(),
       fetchFn,
     })
@@ -1833,6 +2675,9 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
     if (!slugCheck.ok) {
       fail(400, slugCheck.error)
     }
+    if (RESERVED_REPORT_SLUGS.has(slugCheck.slug)) {
+      fail(400, `slug "${slugCheck.slug}" is reserved for workspace stage configuration`)
+    }
 
     if (!isPlainObject(body.preset)) {
       fail(400, 'preset must be a JSON object')
@@ -1848,10 +2693,15 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
     }
 
     const toPersist = {
+      ...(presetCheck.preset.schemaVersion ? { schemaVersion: presetCheck.preset.schemaVersion } : {}),
       id: presetCheck.preset.id,
       title: presetCheck.preset.title,
       ...(presetCheck.preset.description ? { description: presetCheck.preset.description } : {}),
       ...(presetCheck.preset.badge ? { badge: presetCheck.preset.badge } : {}),
+      ...(presetCheck.preset.span ? { span: presetCheck.preset.span } : {}),
+      ...(presetCheck.preset.stageViewId ? { stageViewId: presetCheck.preset.stageViewId } : {}),
+      ...(presetCheck.preset.subscribesTo ? { subscribesTo: presetCheck.preset.subscribesTo } : {}),
+      ...(presetCheck.preset.analysisIndexId ? { analysisIndexId: presetCheck.preset.analysisIndexId } : {}),
       sourcePath: presetCheck.preset.sourcePath,
       sql: presetCheck.preset.sql,
       filters: presetCheck.preset.filters,

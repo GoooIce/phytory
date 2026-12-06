@@ -2,19 +2,9 @@ name: CI
 
 on:
   pull_request:
-    paths-ignore:
-      - "*.md"
-      - "docs/**"
-      - ".stitch/**"
-      - ".agents/**"
   push:
     branches:
       - main
-    paths-ignore:
-      - "*.md"
-      - "docs/**"
-      - ".stitch/**"
-      - ".agents/**"
   workflow_dispatch:
 
 concurrency:
@@ -25,7 +15,75 @@ permissions:
   contents: read
 
 jobs:
+  compliance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run_full: ${{ steps.changes.outputs.run_full }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect doc-only changes
+        id: changes
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: |
+          run_full=false
+          changed_files=""
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            run_full=true
+          elif [ "$EVENT_NAME" = "pull_request" ]; then
+            if [ -n "$PR_BASE" ] && [ -n "$PR_HEAD" ] \
+              && git cat-file -e "${PR_BASE}^{commit}" 2>/dev/null \
+              && git cat-file -e "${PR_HEAD}^{commit}" 2>/dev/null; then
+              changed_files="$(git -c core.quotepath=false diff --no-renames --name-only "${PR_BASE}...${PR_HEAD}")"
+            else
+              run_full=true
+            fi
+          elif [ "$EVENT_NAME" = "push" ]; then
+            if [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ] \
+              && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+              changed_files="$(git -c core.quotepath=false diff --no-renames --name-only "$PUSH_BEFORE" "$PUSH_AFTER")"
+            else
+              run_full=true
+            fi
+          else
+            run_full=true
+          fi
+
+          if [ "$run_full" = "false" ]; then
+            while IFS= read -r file; do
+              [ -z "$file" ] && continue
+              case "$file" in
+                docs/*|.stitch/*|.agents/*) ;;
+                */*) run_full=true; break ;;
+                *.md) ;;
+                *) run_full=true; break ;;
+              esac
+            done <<< "$changed_files"
+          fi
+
+          echo "run_full=${run_full}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run lightweight compliance gate
+        run: node scripts/verify.mjs --stage check-compliance
+
   ci:
+    needs: compliance
+    if: needs.compliance.outputs.run_full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
