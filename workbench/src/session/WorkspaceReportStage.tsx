@@ -68,7 +68,10 @@ const INLINE_SHARED_FILTER_LIMIT = 3;
 
 function shortFingerprint(fp: string | null | undefined): string {
   if (!fp) return '';
-  return fp.length <= 14 ? fp : `${fp.slice(0, 12)}…`;
+  const pipeIdx = fp.indexOf('|');
+  const logical = pipeIdx > 0 ? fp.slice(0, pipeIdx) : fp;
+  if (logical.length <= 20) return logical;
+  return `${logical.slice(0, 18)}…`;
 }
 
 function resolveStageViewKpiPayload(

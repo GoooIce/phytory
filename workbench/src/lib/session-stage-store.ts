@@ -2372,10 +2372,18 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
       } else {
         restoredReportId = targetCard.id;
         const cardDefs = Array.isArray(targetCard.filters) ? targetCard.filters : [];
+        const subscribedSharedSet = new Set(targetCard.subscribesTo?.sharedFilters ?? []);
+        const replaySharedMap = replayContext.sharedFilters ?? {};
         for (const [key, val] of Object.entries(replayContext.cardFilters ?? {})) {
           if (val === null || val === undefined) continue;
           const def = cardDefs.find((item) => item.key === key);
           if (!def) {
+            if (
+              subscribedSharedSet.has(key)
+              && Object.prototype.hasOwnProperty.call(replaySharedMap, key)
+            ) {
+              continue;
+            }
             droppedCardFilterKeys.push(key);
             continue;
           }

@@ -256,9 +256,12 @@ function isLedgerIsolatedSurface(relFile) {
   return (
     relFile.startsWith('.dsh/skills/')
     || relFile.startsWith('workbench/src/canvas/')
+    || relFile.startsWith('workbench/src/session/')
+    || relFile.startsWith('workbench/src/evidence/')
     || relFile.startsWith('workbench/src/academic/')
     || relFile.startsWith('workbench/src/lib/academic/')
     || relFile.startsWith('workbench/src/lib/canvas-')
+    || relFile.startsWith('workbench/src/lib/session-')
     || relFile === 'workbench/src/store.ts'
     || relFile.startsWith('workbench/dsh/')
     || relFile.startsWith('apps/desktop/src/')
@@ -715,7 +718,9 @@ function scanSourceFile(root, absFile, violations) {
   const raw = readFileSync(absFile, 'utf8');
   const lines = raw.split(/\r?\n/);
   const domainNeutralBase = relFile.startsWith(`${BASE_TARGET_PATHS.workbenchSrcDir}/`)
-    || relFile.startsWith(`${BASE_TARGET_PATHS.desktopSrcDir}/`);
+    || relFile.startsWith(`${BASE_TARGET_PATHS.desktopSrcDir}/`)
+    || relFile.startsWith(`${BASE_TARGET_PATHS.protocolsDir}/`)
+    || relFile.startsWith(`${BASE_TARGET_PATHS.workbenchDshDir}/`);
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];

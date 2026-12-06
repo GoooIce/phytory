@@ -273,12 +273,11 @@
   }
 
   .wb-report-stage-bar {
-    @apply flex min-w-0 items-center justify-between gap-2.5 border-b border-line pb-3;
+    @apply flex min-w-0 flex-wrap items-center justify-between gap-2.5 border-b border-line pb-3;
   }
 
   .wb-report-stage-tabs {
-    @apply flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5;
-    scrollbar-width: thin;
+    @apply flex min-w-0 flex-wrap items-center gap-1.5;
   }
 
   .wb-report-stage-kicker {
@@ -710,20 +709,24 @@
     @apply m-0 text-[12px] font-semibold text-ink-muted;
   }
 
-  .wb-report-table-wrap {
-    @apply min-w-0 overflow-x-auto rounded-[var(--radius-control)] border border-line bg-surface;
+  .wb-report-table-wrap,
+  .wb-table-preview-wrap {
+    @apply max-w-full min-w-0 overflow-x-auto rounded-[var(--radius-control)] border border-line bg-surface;
   }
 
-  .wb-report-table {
+  .wb-report-table,
+  .wb-table-preview-wrap table {
     @apply w-full border-collapse font-mono text-[11.5px] tabular-nums text-ink;
   }
 
-  .wb-report-table th {
-    @apply border-b border-line bg-wash px-2.5 py-1.5 text-left text-[11px] font-semibold text-ink-muted;
+  .wb-report-table th,
+  .wb-table-preview-wrap th {
+    @apply whitespace-nowrap border-b border-line bg-wash px-2.5 py-1.5 text-left text-[11px] font-semibold text-ink-muted;
   }
 
-  .wb-report-table td {
-    @apply border-b border-line/70 px-2.5 py-1.5 align-top text-ink;
+  .wb-report-table td,
+  .wb-table-preview-wrap td {
+    @apply whitespace-nowrap border-b border-line/70 px-2.5 py-1.5 align-top text-ink;
   }
 
   .wb-report-table tbody tr:last-child td {
