@@ -13,7 +13,7 @@ import {
 } from './execution-channel.ts';
 import type { HostModelCatalog } from './host-bridge.ts';
 import { decodeGraph, encodeGraph } from './model.ts';
-import { getNodeChannelOverride } from './dsh-canvas-session.ts';
+import { getNodeChannelOverride } from './canvas-turn/index.ts';
 
 test('localizePresetOption localizes built-in dsh presets across zh/en and legacy names while preserving custom presets', () => {
   for (const id of ['standard', 'ptc', 'minimal', 'cordis'] as const) {

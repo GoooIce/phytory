@@ -3,7 +3,7 @@ import test from 'node:test';
 import {
   extractRunningTurnTrail,
   summarizeRunningTurnActivity,
-} from './dsh-canvas-session.ts';
+} from './canvas-turn/index.ts';
 import { createSessionLogDecoder } from './session-turns.ts';
 
 test('extractRunningTurnTrail resolves message.toolCallId-only tool/result and unmatched fallback across ParsedSession and raw log', () => {

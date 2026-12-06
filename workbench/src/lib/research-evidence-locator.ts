@@ -1,5 +1,5 @@
 import type { CanvasExecution } from './canvas-execution-state.ts';
-import type { CanvasExecutionView } from './canvas-execution.ts';
+import type { CanvasExecutionView } from './canvas-turn/index.ts';
 import { evidenceForInvestigation, investigationArtifactId } from './canvas-investigation.ts';
 import { evidenceAnatomy } from './evidence/anatomy.ts';
 import { canonicalJson } from './evidence/audit.ts';

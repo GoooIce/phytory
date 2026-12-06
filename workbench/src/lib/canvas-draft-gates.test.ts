@@ -13,9 +13,9 @@ import {
   syncCanvasDraftContext,
 } from './canvas-draft-store.ts';
 import { addBranchReference, openBranchDraft, saveBranchQuestionText } from './canvas-draft-store.ts';
-import { dispatchCanvasRequest } from './canvas-execution.ts';
+import { dispatchCanvasRequest } from './canvas-turn/index.ts';
 import { convertExampleToLive } from './research-canvas-examples.ts';
-import { researchCanvasSubmitMode } from './research-canvas-send.ts';
+import { researchCanvasSubmitMode } from './canvas-turn/index.ts';
 import { assertExampleReadyForDispatch } from './canvas-example-guard.ts';
 import { useWorkbench } from '../store.ts';
 import { createWorkbenchProject, saveWorkbenchGraph } from './graph-storage.ts';

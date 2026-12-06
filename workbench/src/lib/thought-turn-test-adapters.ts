@@ -5,7 +5,7 @@ import {
   type DraftTransitionResult,
 } from './canvas-drafts.ts';
 import type { CanvasExecution } from './canvas-execution-state.ts';
-import type { ResearchQuestionAnswer } from './canvas-question.ts';
+import type { ResearchQuestionAnswer } from './canvas-turn/index.ts';
 import type {
   CanvasHostObserver,
   CanvasHostSnapshot,
@@ -34,7 +34,7 @@ import type {
   TurnGraphContextSnapshot,
   TurnGraphPersistencePort,
   TurnLifecyclePorts,
-} from './thought-turn-lifecycle.ts';
+} from './canvas-turn/index.ts';
 import type { WorkspaceConvention } from './workspace-conventions.ts';
 
 export interface InMemoryTurnExecutionSeed {

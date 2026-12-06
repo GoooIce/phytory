@@ -4,29 +4,30 @@ import { useWorkbench } from '../store.ts';
 import { decodeGraph } from './model.ts';
 import { prepareCanvasDraft } from './canvas-drafts.ts';
 import { corpusGraph } from './corpus.ts';
-import { observeExecution } from './execution-observation.ts';
 import { emptyHistory } from './history.ts';
 import { ReferenceSourceGateError } from './materials/reference-submission-gate.ts';
 import {
-  answerTurnLiveQuestion,
-  applyPreparedUsedEdgePlan,
-  cancelTurnLiveQuestion,
-  finalizeDshTurnCompletion,
-  finalizeStructuredTurnCompletion,
-  prepareThoughtTurnDispatch,
-} from './thought-turn-lifecycle.ts';
-import { createInMemoryTurnLifecycleEnv } from './thought-turn-test-adapters.ts';
-import {
   answerCanvasQuestion,
+  answerLiveSessionQuestion,
+  cancelBranchSend,
   cancelCanvasQuestion,
+  cancelDshTurn,
+  cancelLiveSessionQuestion,
   dispatchCanvasRequest,
+  drainQueuedCanvasTurn,
   executionKey,
+  refreshCanvasExecution,
+  replayEvidenceNode,
+  requestBranchSend,
+  retryThoughtNodeRequest,
+  sendDshTurn,
+  startBranchSendQueue,
+  submitInlineCanvasDraft,
+  syncDshTurnFromSession,
+  useBranchSendState,
   useCanvasExecutions,
-} from './canvas-execution.ts';
-import { cancelBranchSend, requestBranchSend, runQueuedBranchSendForTest, startBranchSendQueue, useBranchSendState } from './canvas-branch-send.ts';
-import { cancelDshTurn, sendDshTurn, syncDshTurnFromSession } from './dsh-canvas-session.ts';
-import { replayEvidenceNode, retryThoughtNodeRequest } from './canvas-inline-retry.ts';
-import { submitInlineCanvasDraft } from './research-canvas-send.ts';
+} from './canvas-turn/index.ts';
+import { createInMemoryTurnLifecycleEnv } from './thought-turn-test-adapters.ts';
 import { hasVerifiedFileRead } from './tool-read-receipt.ts';
 
 test('Slice 1: structured dispatch freezes output-citation provenance and marks all consumed Thought Edges strictly output-citation (never session-carry)', async () => {
@@ -62,7 +63,7 @@ test('Slice 1: structured dispatch freezes output-citation provenance and marks 
   const draft = prepareCanvasDraft({
     projectId,
     requestId: 'structured-child',
-    intent: 'branch',
+    intent: 'fan-in',
     sourceNodeIds: ['parent-thought', 'ref-csv'],
     branchParentNodeId: 'parent-thought',
     contextPassMode: 'session-carry',
@@ -106,7 +107,20 @@ test('Slice 1: structured dispatch freezes output-citation provenance and marks 
     ],
   })!;
 
+  const completedLog = [
+    { type: 'session', seq: 1, id: 'sess-slice-1' },
+    { type: 'turn/start', seq: 2, data: { turn: 1 } },
+    { type: 'user/message', seq: 3, data: { id: 'u-s1', source: { kind: 'user', rpcId: 'rpc-s1' }, content: 'Q' } },
+    { type: 'assistant/message', seq: 4, data: { message: { id: 'a-s1', content: 'Done' } } },
+    { type: 'turn/end', seq: 5, data: { turn: 1, reason: { kind: 'completed' } } },
+  ].map(e => JSON.stringify(e)).join('\n');
+
   const env = createInMemoryTurnLifecycleEnv({
+    host: {
+      onCreateSession: async () => 'sess-slice-1',
+      resolveRpcId: () => 'rpc-s1',
+      sessionLogs: { 'sess-slice-1': completedLog },
+    },
     materials: {
       workspaces: [{
         workspaceId: 'ws-1',
@@ -121,41 +135,25 @@ test('Slice 1: structured dispatch freezes output-citation provenance and marks 
     },
   });
 
-  const prepared = await prepareThoughtTurnDispatch(
-    {
-      track: 'structured',
-      projectId,
-      nodeId: 'structured-child',
-      rawQuestion: draft.contextText,
-      sourceNodeIds: draft.sourceNodeIds,
-      draft,
-      compiledSourceIds: ['parent-thought', 'ref-csv'],
-    },
-    env.ports,
-  );
+  await dispatchCanvasRequest('structured-child', draft.contextText, draft, undefined, { ports: env.ports });
+  await refreshCanvasExecution(projectId, 'structured-child');
 
-  assert.equal(prepared.turnProvenance.strategyKind, 'create');
+  const afterGraph = env.graph.getProjectGraph(projectId)!;
+  const childAfter = afterGraph.nodes.find(item => item.id === 'structured-child')!;
+  assert.ok(childAfter.data.turnProvenance);
+  assert.equal(childAfter.data.turnProvenance.strategyKind, 'create');
   assert.ok(
-    prepared.turnProvenance.nodes.every(item => item.passMode === 'output-citation'),
+    childAfter.data.turnProvenance.nodes.every(item => item.passMode === 'output-citation'),
     'structured turnProvenance must freeze every input node as output-citation',
   );
-  assert.equal(prepared.usedEdgePlan.mainParentTurnId, undefined, 'structured dispatch must set mainParentTurnId = undefined');
-  assert.equal(prepared.usedEdgePlan.shouldMarkEdges, true);
-
-  const markedEdges = applyPreparedUsedEdgePlan(
-    graphWithDraft.edges,
-    prepared.snapshotNodes,
-    'structured-child',
-    prepared.usedEdgePlan,
-  );
-  const parentEdge = markedEdges.find(edge => edge.id === 'edge-parent-carry')!;
-  const fileEdge = markedEdges.find(edge => edge.id === 'edge-file-cite')!;
+  const parentEdge = afterGraph.edges.find(edge => edge.id === 'edge-parent-carry')!;
+  const fileEdge = afterGraph.edges.find(edge => edge.id === 'edge-file-cite')!;
   assert.equal(parentEdge.data.contextPassMode, 'output-citation', 'parent edge must be strictly marked output-citation');
   assert.equal(parentEdge.data.isUsedReference, true);
   assert.equal(fileEdge.data.contextPassMode, 'output-citation');
   assert.equal(fileEdge.data.isUsedReference, true);
   assert.equal(env.materials.calls.statWorkspacePaths, 1);
-  assert.equal(env.host.createCalls.length, 0, 'Phase 1 must not create any host session');
+  assert.equal(env.host.createCalls.length, 1);
 });
 
 test('Slice 2 & 3: dsh continue/fork with extraSourceIds=[] fails closed on missing session-carry ancestor, and resumeSessionId enforces gate while preserving frozen provenance & edge passModes', async () => {
@@ -249,7 +247,19 @@ test('Slice 2 & 3: dsh continue/fork with extraSourceIds=[] fails closed on miss
     ],
   })!;
 
+  const makeDoneLog = (sid: string, rpcId: string) => [
+    { type: 'session', seq: 1, id: sid },
+    { type: 'turn/start', seq: 2, data: { turn: 1 } },
+    { type: 'user/message', seq: 3, data: { id: `u-${rpcId}`, source: { kind: 'user', rpcId }, content: 'Q' } },
+    { type: 'assistant/message', seq: 4, data: { message: { id: `a-${rpcId}`, content: 'Done' } } },
+    { type: 'turn/end', seq: 5, data: { turn: 1, reason: { kind: 'completed' } } },
+  ].map(e => JSON.stringify(e)).join('\n');
+
   const envMissing = createInMemoryTurnLifecycleEnv({
+    host: {
+      resolveRpcId: () => 'rpc-resume-ok',
+      sessionLogs: { 'sess-errored-1': makeDoneLog('sess-errored-1', 'rpc-resume-ok') },
+    },
     materials: {
       workspaces: [{ workspaceId: 'ws-1', files: {} }],
     },
@@ -274,33 +284,31 @@ test('Slice 2 & 3: dsh continue/fork with extraSourceIds=[] fails closed on miss
     ],
   })!;
   const envCleanContinue = createInMemoryTurnLifecycleEnv({
+    host: {
+      resolveRpcId: () => 'rpc-clean-cont',
+      sessionLogs: { 'sess-parent-carry': makeDoneLog('sess-parent-carry', 'rpc-clean-cont') },
+    },
     materials: { workspaces: [{ workspaceId: 'ws-1', files: {} }] },
     graph: { projectId, nodes: cleanContinueGraph.nodes, edges: cleanContinueGraph.edges, phytoryWorkspaceId: 'ws-1' },
   });
-  const preparedNoExtra = await prepareThoughtTurnDispatch(
-    {
-      track: 'dsh',
-      projectId,
-      nodeId: 'child-continue-no-extra',
-      rawQuestion: '仅延续父节点（output-citation 截断不应误报）',
-      sourceNodeIds: ['parent-thought'],
-    },
-    envCleanContinue.ports,
+  await sendDshTurn('child-continue-no-extra', '仅延续父节点（output-citation 截断不应误报）', {
+    sourceNodeIds: ['parent-thought'],
+    ports: envCleanContinue.ports,
+  });
+  assert.equal(envCleanContinue.host.createCalls.length, 0);
+  assert.equal(envCleanContinue.host.forkCalls.length, 0);
+  assert.equal(envCleanContinue.host.submittedPrompts[0]?.sessionId, 'sess-parent-carry');
+  assert.equal(
+    envCleanContinue.graph.getProjectGraph(projectId)!.nodes.find(n => n.id === 'child-continue-no-extra')!.data.turnProvenance?.strategyKind,
+    'continue',
   );
-  assert.equal(preparedNoExtra.strategy?.kind, 'continue');
 
   // 1b) continue with wired missing file fails closed before any host create/fork
   await assert.rejects(
-    prepareThoughtTurnDispatch(
-      {
-        track: 'dsh',
-        projectId,
-        nodeId: 'child-continue-with-file',
-        rawQuestion: '延续并附加缺失资料',
-        sourceNodeIds: ['parent-thought', 'attached-file'],
-      },
-      envMissing.ports,
-    ),
+    sendDshTurn('child-continue-with-file', '延续并附加缺失资料', {
+      sourceNodeIds: ['parent-thought', 'attached-file'],
+      ports: envMissing.ports,
+    }),
     (err: unknown) => err instanceof ReferenceSourceGateError && err.issues[0]?.nodeId === 'attached-file' && err.issues[0]?.reason === 'missing',
   );
   assert.equal(envMissing.host.createCalls.length, 0);
@@ -308,44 +316,34 @@ test('Slice 2 & 3: dsh continue/fork with extraSourceIds=[] fails closed on miss
 
   // 2) resumeSessionId retry must ALSO fail closed when wired Reference Source is missing
   await assert.rejects(
-    prepareThoughtTurnDispatch(
-      {
-        track: 'dsh',
-        projectId,
-        nodeId: 'errored-resume',
-        rawQuestion: '请继续',
-        sourceNodeIds: ['parent-thought', 'attached-file'],
-        resumeSessionId: 'sess-errored-1',
-        preserveQuestion: true,
-      },
-      envMissing.ports,
-    ),
+    sendDshTurn('errored-resume', '请继续', {
+      sourceNodeIds: ['parent-thought', 'attached-file'],
+      resumeSessionId: 'sess-errored-1',
+      preserveQuestion: true,
+      ports: envMissing.ports,
+    }),
     (err: unknown) => err instanceof ReferenceSourceGateError && err.issues[0]?.nodeId === 'attached-file',
   );
 
   // 3) When attached file exists on disk, resumeSessionId preserves frozen turnProvenance & skips legend/edge re-marking
   envMissing.materials.seedFile('ws-1', 'data/attached-missing.csv', 'col\n1\n');
-  const resumed = await prepareThoughtTurnDispatch(
-    {
-      track: 'dsh',
-      projectId,
-      nodeId: 'errored-resume',
-      rawQuestion: '请基于当前会话继续',
-      sourceNodeIds: ['parent-thought', 'attached-file'],
-      resumeSessionId: 'sess-errored-1',
-      preserveQuestion: true,
-    },
-    envMissing.ports,
-  );
-  assert.equal(resumed.isResumingSession, true);
-  assert.deepEqual(resumed.turnProvenance, frozenProvenance, 'frozen turnProvenance must remain immutable on resumeSessionId');
-  assert.equal(resumed.promptText, '请基于当前会话继续', 'legend must not be re-injected on resumeSessionId');
-  assert.equal(resumed.usedEdgePlan.shouldMarkEdges, false, 'edges must not be re-marked on resumeSessionId');
-  const edgesAfter = applyPreparedUsedEdgePlan(baseGraph.edges, resumed.snapshotNodes, 'errored-resume', resumed.usedEdgePlan);
-  assert.equal(edgesAfter, baseGraph.edges);
+  await sendDshTurn('errored-resume', '请基于当前会话继续', {
+    sourceNodeIds: ['parent-thought', 'attached-file'],
+    resumeSessionId: 'sess-errored-1',
+    preserveQuestion: true,
+    ports: envMissing.ports,
+  });
+  const resumedGraph = envMissing.graph.getProjectGraph(projectId)!;
+  const resumedNode = resumedGraph.nodes.find(n => n.id === 'errored-resume')!;
+  assert.deepEqual(resumedNode.data.turnProvenance, frozenProvenance, 'frozen turnProvenance must remain immutable on resumeSessionId');
+  assert.equal(envMissing.host.submittedPrompts[0]?.prompt, '请基于当前会话继续', 'legend must not be re-injected on resumeSessionId');
+  const resumeParentEdge = resumedGraph.edges.find(e => e.id === 'e-parent-resume')!;
+  const resumeAttachedEdge = resumedGraph.edges.find(e => e.id === 'e-attached-resume')!;
+  assert.equal(resumeParentEdge.data.isUsedReference, undefined, 'edges must not be re-marked on resumeSessionId');
+  assert.equal(resumeAttachedEdge.data.isUsedReference, undefined, 'edges must not be re-marked on resumeSessionId');
 });
 
-test('Slice 6: Phase 2 finalizeDshTurnCompletion & Live Q&A extract turn-scoped toolReadReceipt (excluding prior turn & denied calls) and enforce #118 post-await TOCTOU', async () => {
+test('Slice 6: syncDshTurnFromSession & Live Q&A extract turn-scoped toolReadReceipt (excluding prior turn & denied calls) and enforce #118 post-await TOCTOU', async () => {
   const projectId = 'proj-phase-2';
   const log = [
     { type: 'session', id: 'sess-p2', cwd: '/repo/lab' },
@@ -366,36 +364,23 @@ test('Slice 6: Phase 2 finalizeDshTurnCompletion & Live Q&A extract turn-scoped 
     { type: 'turn/end', seq: 15, data: { turn: 2, reason: { kind: 'completed' } } },
   ].map(e => JSON.stringify(e)).join('\n');
 
-  const { parseSessionJsonl } = await import('./session-turns.ts');
-  const parsed = parseSessionJsonl(log);
-  const turn2 = parsed.turns[1]!;
   const graph = decodeGraph({
     nodes: [
-      { id: 'n-p2', data: { kind: 'thought', question: 'T2', dshSessionId: 'sess-p2', dshTurnState: 'running' } },
+      { id: 'n-p2', data: { kind: 'thought', question: 'T2', dshSessionId: 'sess-p2', dshTurnState: 'running', importTurn: 2 } },
     ],
     edges: [],
   })!;
 
   const env = createInMemoryTurnLifecycleEnv({
+    host: { sessionLogs: { 'sess-p2': log } },
     graph: { projectId, nodes: graph.nodes, edges: graph.edges },
   });
 
-  const committed = await finalizeDshTurnCompletion(
-    {
-      projectId,
-      nodeId: 'n-p2',
-      sessionId: 'sess-p2',
-      turn: turn2,
-      status: 'completed',
-      parsedSession: parsed,
-    },
-    env.ports,
-  );
-  assert.equal(committed, true);
+  const synced = await syncDshTurnFromSession('n-p2', { ports: env.ports });
+  assert.equal(synced, 'completed');
   const savedNode = env.graph.getProjectGraph(projectId)!.nodes.find(n => n.id === 'n-p2')!;
   assert.equal(savedNode.data.dshTurnState, 'completed');
   assert.equal(savedNode.data.response, 'Turn 2 done.');
-  const { hasVerifiedFileRead } = await import('./tool-read-receipt.ts');
   assert.ok(savedNode.data.toolReadReceipt);
   assert.deepEqual(
     savedNode.data.toolReadReceipt.entries.map(e => ({ path: e.path, status: e.status })),
@@ -409,12 +394,13 @@ test('Slice 6: Phase 2 finalizeDshTurnCompletion & Live Q&A extract turn-scoped 
     graph: {
       projectId,
       nodes: decodeGraph({
-        nodes: [{ id: 'n-qa', data: { kind: 'thought', question: 'QA', dshSessionId: 'sess-qa', dshTurnState: 'waiting' } }],
+        nodes: [{ id: 'n-qa', data: { kind: 'thought', question: 'QA' } }],
         edges: [],
       })!.nodes,
       edges: [],
     },
     host: {
+      onCreateSession: async () => 'sess-qa',
       onAnswerQuestion: async () => {
         const cur = envQa.graph.getActiveContext();
         envQa.graph.setActiveState({
@@ -426,22 +412,39 @@ test('Slice 6: Phase 2 finalizeDshTurnCompletion & Live Q&A extract turn-scoped 
       },
     },
   });
-  const observer = await envQa.host.observeSession('sess-qa', () => {});
-  await answerTurnLiveQuestion(
-    { projectId, nodeId: 'n-qa', sessionId: 'sess-qa', key: 'k-1', callId: 'call-1', observer },
-    [{ id: 'q1', selected: ['A'] }],
-    { graph: envQa.ports.graph },
-  );
-  assert.equal(envQa.graph.livePatches.length, 0, 'archived mid-flight must block post-await live patch');
+  await sendDshTurn('n-qa', 'QA', { ports: envQa.ports });
+  envQa.host.emitSnapshot('sess-qa', {
+    openState: 'open',
+    running: true,
+    removed: false,
+    error: null,
+    interaction: {
+      key: 'k-1',
+      kind: 'question',
+      sessionId: 'sess-qa',
+      callId: 'call-1',
+      toolName: 'ask_user_question',
+      reason: null,
+      answerable: true,
+      questionState: 'open',
+      questions: [{ id: 'q1', question: 'Q?', options: [{ label: 'A' }] }],
+    },
+  });
+  const patchesBeforeAnswer = envQa.graph.livePatches.length;
+  await answerLiveSessionQuestion('n-qa', 'k-1', 'call-1', [{ id: 'q1', selected: ['A'] }], { ports: envQa.ports });
+  assert.equal(envQa.graph.livePatches.length, patchesBeforeAnswer, 'archived mid-flight must block post-await live patch');
 
-  // Pre-await presentation block on cancelTurnLiveQuestion
+  // Pre-await presentation block on cancelLiveSessionQuestion
+  envQa.graph.setActiveState({ presentation: true });
   await assert.rejects(
-    cancelTurnLiveQuestion(
-      { projectId, nodeId: 'n-qa', sessionId: 'sess-qa', key: 'k-1', callId: 'call-2', observer },
-      [{ id: 'q1' }],
-      { graph: envQa.ports.graph },
-    ),
+    cancelLiveSessionQuestion('n-qa', 'k-1', 'call-2', { ports: envQa.ports }),
   );
+  // Stop polling timer cleanly so Node event loop exits immediately
+  envQa.graph.setActiveState({
+    presentation: false,
+    nodes: envQa.graph.getActiveContext().nodes.map(n => n.id === 'n-qa' ? { ...n, data: { ...n.data, archived: false } } : n),
+  });
+  await cancelDshTurn('n-qa', { ports: envQa.ports });
 });
 
 test('Slice A (Red->Green): dispatchCanvasRequest enforces fail-closed gate before createSession, marks all consumed Thought Edges output-citation, and avoids duplicate flush/stat', async () => {
@@ -730,9 +733,8 @@ test('Slice B (Red->Green): Queued Follow-ups (dsh & branch) fail closed on miss
     }),
   }));
 
-  const { runQueuedBranchSendForTest } = await import('./canvas-branch-send.ts');
-  await runQueuedBranchSendForTest(projectId, 'queued-dsh-child', env.ports);
-  await runQueuedBranchSendForTest(projectId, 'queued-branch-child', env.ports);
+  await drainQueuedCanvasTurn(projectId, 'queued-dsh-child', env.ports);
+  await drainQueuedCanvasTurn(projectId, 'queued-branch-child', env.ports);
 
   assert.equal(env.host.createCalls.length, 0, 'blocked queued follow-ups must NEVER call createSession');
   const afterGraph = env.graph.getProjectGraph(projectId)!;
@@ -975,39 +977,41 @@ test('Slice B/D: session-carry ancestor missing & unbound local-preview fail clo
   })!;
 
   const env = createInMemoryTurnLifecycleEnv({
+    host: {
+      onForkSession: async () => 'sess-fork-bd',
+      resolveRpcId: () => 'rpc-fork-bd',
+      sessionLogs: {
+        'sess-fork-bd': [
+          { type: 'session', seq: 1, id: 'sess-fork-bd' },
+          { type: 'turn/start', seq: 2, data: { turn: 1 } },
+          { type: 'user/message', seq: 3, data: { id: 'u-fbd', source: { kind: 'user', rpcId: 'rpc-fork-bd' }, content: 'Q' } },
+          { type: 'assistant/message', seq: 4, data: { message: { id: 'a-fbd', content: 'Done' } } },
+          { type: 'turn/end', seq: 5, data: { turn: 1, reason: { kind: 'completed' } } },
+        ].map(e => JSON.stringify(e)).join('\n'),
+      },
+    },
     materials: { workspaces: [{ workspaceId: 'ws-anc', files: {} }] },
     graph: { projectId, nodes: nodesWithQueued.nodes, edges: nodesWithQueued.edges, phytoryWorkspaceId: 'ws-anc' },
   });
 
-  // 1) ADR-0012 output-citation cut: file -> parent is output-citation, so continue with extraSourceIds: [] on parent-carry-missing does NOT false-block,
-  // while a directly wired missing file fails closed before any host create/fork.
-  const noExtraPrepared = await prepareThoughtTurnDispatch(
-    {
-      track: 'dsh',
-      projectId,
-      nodeId: 'child-extra-empty',
-      rawQuestion: '无额外来源的会话延续',
-      sourceNodeIds: ['parent-carry-missing'],
-    },
-    env.ports,
-  );
-  assert.equal(noExtraPrepared.strategy?.kind, 'fork');
+  // 1) ADR-0012 output-citation cut: a directly wired missing file fails closed before any host create/fork,
+  // while continue/fork with extraSourceIds: [] on parent-carry-missing does NOT false-block.
   await assert.rejects(
-    prepareThoughtTurnDispatch(
-      {
-        track: 'dsh',
-        projectId,
-        nodeId: 'child-extra-empty',
-        rawQuestion: '附带缺失文件的延续',
-        sourceNodeIds: ['parent-carry-missing', 'anc-missing'],
-      },
-      env.ports,
-    ),
+    sendDshTurn('child-extra-empty', '附带缺失文件的延续', {
+      sourceNodeIds: ['parent-carry-missing', 'anc-missing'],
+      ports: env.ports,
+    }),
     (err: unknown) => err instanceof ReferenceSourceGateError && err.issues[0]?.nodeId === 'anc-missing' && err.issues[0]?.reason === 'missing',
   );
+  assert.equal(env.host.forkCalls.length, 0);
+  await sendDshTurn('child-extra-empty', '无额外来源的会话延续', {
+    sourceNodeIds: ['parent-carry-missing'],
+    ports: env.ports,
+  });
+  assert.equal(env.host.forkCalls.length, 1);
 
   // 2) Queued follow-up with unbound local-preview session-carry ancestor aborts (0 host calls) and reverts with queueRevertReason
-  await runQueuedBranchSendForTest(projectId, 'queued-carry-local', env.ports);
+  await drainQueuedCanvasTurn(projectId, 'queued-carry-local', env.ports);
   assert.equal(env.host.createCalls.length, 0);
   const revertedQueued = env.graph.getProjectGraph(projectId)!.nodes.find(n => n.id === 'queued-carry-local')!;
   assert.equal(revertedQueued.data.questionDraft?.branchSendIntent, undefined);
@@ -1133,7 +1137,7 @@ test('Slice B/D: session-carry ancestor missing & unbound local-preview fail clo
   assert.ok(replaySaved.data.turnProvenance, 'replayEvidenceNode new node with undefined turnProvenance must freeze provenance cleanly');
 });
 
-test('Slice E: structured finalizeStructuredTurnCompletion persists turn-scoped toolReadReceipt on request & answer nodes, and post-await #118 TOCTOU guards block mid-flight mutations', async () => {
+test('Slice E: structured dispatch persists turn-scoped toolReadReceipt on request & answer nodes, and post-await #118 TOCTOU guards block mid-flight mutations', async () => {
   const projectId = 'proj-struct-receipt-toctou';
   const multiTurnLog = [
     { type: 'session', id: 'sess-st-p2', cwd: '/repo/lab' },
@@ -1153,27 +1157,6 @@ test('Slice E: structured finalizeStructuredTurnCompletion persists turn-scoped 
     { type: 'turn/end', seq: 14, data: { turn: 2, reason: { kind: 'completed' } } },
   ].map(e => JSON.stringify(e)).join('\n');
 
-  const observed = observeExecution(multiTurnLog, 'rpc-t2');
-  const execution = {
-    version: 1 as const,
-    projectId,
-    nodeId: 'req-st-1',
-    attemptId: 'att-st-1',
-    startedAt: '2026-12-03T02:00:00Z',
-    delivery: 'accepted' as const,
-    observation: 'completed' as const,
-    sessionId: 'sess-st-p2',
-    requestId: 'rpc-t2',
-    userMessageId: 'u2',
-  };
-  const frozenProv = {
-    version: 1 as const,
-    capturedAt: '2026-12-03T02:00:00Z',
-    strategyKind: 'create' as const,
-    nodes: [],
-    materials: [],
-    inlineWorkspaceMentions: [],
-  };
   const reqDraft = prepareCanvasDraft({
     projectId,
     requestId: 'req-st-1',
@@ -1193,8 +1176,6 @@ test('Slice E: structured finalizeStructuredTurnCompletion persists turn-scoped 
           kind: 'thought',
           question: 'T2',
           questionDraft: reqDraft,
-          turnProvenance: frozenProv,
-          canvasExecution: execution,
         },
       },
       {
@@ -1222,6 +1203,8 @@ test('Slice E: structured finalizeStructuredTurnCompletion persists turn-scoped 
 
   const env = createInMemoryTurnLifecycleEnv({
     host: {
+      onCreateSession: async () => 'sess-st-p2',
+      resolveRpcId: () => 'rpc-t2',
       sessionLogs: { 'sess-st-p2': multiTurnLog },
       onCancelSession: async () => {
         // Flip archived mid-flight during cancelSession
@@ -1235,18 +1218,8 @@ test('Slice E: structured finalizeStructuredTurnCompletion persists turn-scoped 
     graph: { projectId, nodes: graph.nodes, edges: graph.edges },
   });
 
-  const finalized = await finalizeStructuredTurnCompletion(
-    {
-      execution,
-      observed,
-      log: multiTurnLog,
-      declarations: [],
-      predictions: [],
-      placeNodes: nodes => nodes,
-    },
-    env.ports,
-  );
-  assert.equal(finalized.committed, true);
+  await dispatchCanvasRequest('req-st-1', reqDraft.contextText, reqDraft, undefined, { ports: env.ports });
+  await refreshCanvasExecution(projectId, 'req-st-1');
   const afterStruct = env.graph.getProjectGraph(projectId)!;
   const reqAfter = afterStruct.nodes.find(n => n.id === 'req-st-1')!;
   const ansAfter = afterStruct.nodes.find(n => n.id === reqAfter.data.answeredByNodeId)!;
@@ -1952,7 +1925,7 @@ test('Slice I (Unchallenged Areas): submitInlineCanvasDraft runs single-pass shi
         n.id === 'p-dsh-q' ? { ...n, data: { ...n.data, dshTurnState: 'completed', response: '父轮已完成', researchPending: false } } : n
       )),
     });
-    await runQueuedBranchSendForTest(projectId, 'c-dsh-q', env.ports);
+    await drainQueuedCanvasTurn(projectId, 'c-dsh-q', env.ports);
     await waitUntil(() => env.graph.getActiveContext().nodes.find(n => n.id === 'c-dsh-q')?.data.dshTurnState === 'completed');
     assert.equal(env.materials.calls.statWorkspacePaths, 2);
     assert.equal(env.host.submittedPrompts.length, 1);
@@ -2111,7 +2084,7 @@ test('Slice I (Unchallenged Areas): submitInlineCanvasDraft runs single-pass shi
         n.id === 'p-sqb' ? { ...n, data: { ...n.data, dshTurnState: 'completed', response: '父轮已完成', researchPending: false } } : n
       )),
     });
-    await runQueuedBranchSendForTest(projectId, 'c-sqb', env.ports);
+    await drainQueuedCanvasTurn(projectId, 'c-sqb', env.ports);
     await waitUntil(() => useCanvasExecutions.getState().views[executionKey(projectId, 'c-sqb')]?.observation?.status === 'completed');
     assert.equal(env.materials.calls.statWorkspacePaths, 2);
     assert.equal(env.host.submittedPrompts.length, 1);
@@ -2472,7 +2445,7 @@ test('Slice 6 regression: queued Canvas branch send retains quickTaskId and work
       n.id === 'p-wait' ? { ...n, data: { ...n.data, dshTurnState: 'completed', response: 'Parent finished' } } : n
     )),
   });
-  await runQueuedBranchSendForTest(projectId, 'c-queued-qt', env.ports);
+  await drainQueuedCanvasTurn(projectId, 'c-queued-qt', env.ports);
 
   assert.equal(env.host.mountSkillCalls.length, 1);
   assert.equal(env.host.mountSkillCalls[0].quickTaskId, 'qt-queued-1', 'queued branch send must forward quickTaskId');

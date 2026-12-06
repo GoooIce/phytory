@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { researchLookups } from './research-observation.ts';
 import { parseSessionJsonl } from './session-turns.ts';
-import type { CanvasExecutionView } from './canvas-execution.ts';
+import type { CanvasExecutionView } from './canvas-turn/index.ts';
 
 const view: CanvasExecutionView = { execution: { version: 1, projectId: 'p', nodeId: 'q', attemptId: 'a', startedAt: 'now',
   delivery: 'accepted', observation: 'running', sessionId: 's', requestId: 'rpc', userMessageId: 'u' },

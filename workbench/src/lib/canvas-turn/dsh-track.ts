@@ -1,30 +1,18 @@
-// ADR 0035: Native dsh session routing & single-card Q+A turn execution.
-// Canvas nodes can select any dsh host preset (with domain scientific presets
-// registered via domain-extensions). Same-mode mainline follow-ups continue
-// the parent dsh session; branches fork natively; mode switches or fan-in
-// merges create a fresh session with explicit wired context.
-
-import { useWorkbench } from '../store.ts';
-import type { WorkbenchNode } from './model.ts';
-import { isCompletedThoughtNode, isContextEdge } from './model.ts';
-import { openComparativeReplayDraft } from './canvas-draft-store.ts';
-import type { MaterialsHost } from './materials/host.ts';
-import {
-  parseSessionJsonl,
-  type ParsedSession,
-  type SessionActivitySummary,
-  type SessionTurn,
-} from './session-turns.ts';
-import { toCanvasModelId } from './dsh-model-id.ts';
-import { classifyModelError, recordModelOutcome } from './dsh-model-health.ts';
+import { useWorkbench } from '../../store.ts';
+import { openComparativeReplayDraft } from '../canvas-draft-store.ts';
+import type { ResearchQuestionAnswer, ResearchQuestionReply } from '../canvas-execution-state.ts';
+import { isScientificPreset } from '../domain-extensions.ts';
+import { toDynamicSkillMountRecord } from '../domain-mode-mounting.ts';
+import { classifyModelError, recordModelOutcome } from '../dsh-model-health.ts';
+import { toCanvasModelId } from '../dsh-model-id.ts';
+import { localizePresetLabel, localizeReasoningEffortLabel } from '../execution-channel.ts';
+import { observeExecution } from '../execution-observation.ts';
 import type {
   CanvasHostObserver,
-  CanvasHostSnapshot,
   DshPresetOption,
   HostModel,
   HostModelCatalog,
-} from './host-bridge.ts';
-import { toDynamicSkillMountRecord } from './domain-mode-mounting.ts';
+} from '../host-bridge.ts';
 import {
   createIncrementalSessionPoller,
   FALLBACK_DSH_PRESETS,
@@ -34,78 +22,45 @@ import {
   listAvailableHostPresets,
   nextTurnPollDelayMs,
   runDynamicSkillMountForTurn,
-} from './host-turn-runtime.ts';
+} from '../host-turn-runtime.ts';
+import { isCompletedThoughtNode, isContextEdge, type WorkbenchNode } from '../model.ts';
 import {
-  localizePresetLabel,
-  localizeReasoningEffortLabel,
-} from './execution-channel.ts';
-import type { WorkbenchLocale } from './settings.ts';
-import { isScientificPreset } from './domain-extensions.ts';
-import { extractSessionQaRounds, type SessionQaRound } from './session-qa-rounds.ts';
-import type { ResearchQuestionAnswer, ResearchQuestionReply } from './canvas-question.ts';
-import { estimateSessionTokensFromLog } from './smart-zone.ts';
-import { observeExecution } from './execution-observation.ts';
-import { createDefaultTurnLifecyclePorts } from './thought-turn-adapters.ts';
+  parseSessionJsonl,
+  type ParsedSession,
+  type SessionActivitySummary,
+  type SessionTurn,
+} from '../session-turns.ts';
+import type { WorkbenchLocale } from '../settings.ts';
+import { estimateSessionTokensFromLog } from '../smart-zone.ts';
+import { createDefaultTurnLifecyclePorts, snapshotWorkbenchContext } from './adapters.ts';
+import { finalizeDshTurnCompletion } from './finalize.ts';
+import { answerTurnLiveQuestion, cancelTurnLiveQuestion } from './interactions.ts';
 import {
-  answerTurnLiveQuestion,
   applyPreparedMaterialPatches,
   applyPreparedUsedEdgePlan,
-  cancelTurnLiveQuestion,
-  DEFAULT_DSH_PRESET,
-  finalizeDshTurnCompletion,
+  prepareThoughtTurnInternal,
+} from './prepare.ts';
+import {
+  clearSessionCarryBlock,
+  executionKey,
+  getLiveQaEntry,
+  parseExecutionKey,
+  setNodeTurnTrail,
+  setSessionCarryBlock,
+  updateLiveQaForNode,
+} from './state.ts';
+import {
   isTurnContextWritable,
   isTurnTargetWritable,
-  prepareThoughtTurnDispatch,
-  resolveTurnSessionStrategy,
   SessionCarryBlockedError,
-  type PrepareThoughtTurnInput,
   type PreparedThoughtTurn,
-  type SessionCarryBlockedInfo,
-  type SessionCarryBlockReasonCode,
+  type ReconciledReferencesSnapshot,
+  type RunningTurnTrailEntry,
+  type SendDshTurnOptions,
   type TurnLifecyclePorts,
-  type TurnSessionStrategy,
-} from './thought-turn-lifecycle.ts';
+} from './types.ts';
 
-export {
-  DEFAULT_DSH_PRESET,
-  FALLBACK_DSH_PRESETS,
-  getFallbackDshPresets,
-  isScientificPreset,
-  resolveTurnSessionStrategy,
-  SessionCarryBlockedError,
-  type SessionCarryBlockedInfo,
-  type SessionCarryBlockReasonCode,
-  type TurnSessionStrategy,
-};
-
-const carryBlockByNode = new Map<string, SessionCarryBlockedInfo>();
-const carryBlockListeners = new Set<() => void>();
-
-function emitCarryBlockChange(): void {
-  for (const listener of carryBlockListeners) {
-    try { listener(); } catch { /* ignore */ }
-  }
-}
-
-export function setSessionCarryBlock(nodeId: string, info: SessionCarryBlockedInfo): void {
-  carryBlockByNode.set(nodeId, info);
-  emitCarryBlockChange();
-}
-
-export function clearSessionCarryBlock(nodeId: string): void {
-  if (!carryBlockByNode.has(nodeId)) return;
-  carryBlockByNode.delete(nodeId);
-  emitCarryBlockChange();
-}
-
-export function getSessionCarryBlock(nodeId: string): SessionCarryBlockedInfo | null {
-  return carryBlockByNode.get(nodeId) ?? null;
-}
-
-export function subscribeSessionCarryBlock(listener: () => void): () => void {
-  carryBlockListeners.add(listener);
-  return () => { carryBlockListeners.delete(listener); };
-}
+export { FALLBACK_DSH_PRESETS, getFallbackDshPresets, isScientificPreset };
 
 export async function listAvailableDshPresets(locale: WorkbenchLocale = 'zh'): Promise<DshPresetOption[]> {
   return listAvailableHostPresets(locale);
@@ -124,68 +79,17 @@ const inFlightTurns = new Set<string>();
 const activeTurnControls = new Map<string, { cancel: () => Promise<{ ok: boolean; error?: string }>; stopPolling: () => void }>();
 const MAX_OBSERVE_WALL_MS = 20 * 60 * 1000; // 20 min ceiling for long scientific / ML runs
 
-export interface LiveSessionQaState {
-  sessionId: string;
-  interaction: CanvasHostSnapshot['interaction'];
-  rounds: SessionQaRound[];
-  replies: ResearchQuestionReply[];
-}
-
-const liveQaByNode = new Map<string, {
-  state: LiveSessionQaState;
-  observer?: CanvasHostObserver;
-  logText: string;
-  parsedSession?: ParsedSession | null;
-}>();
-const liveQaListeners = new Set<() => void>();
-
-function emitLiveQaChange(): void {
-  for (const listener of liveQaListeners) {
-    try { listener(); } catch { /* ignore */ }
+function findActiveTurnControl(projectId: string, nodeId: string): { key: string; control: { cancel: () => Promise<{ ok: boolean; error?: string }>; stopPolling: () => void } } | null {
+  const exactKey = executionKey(projectId, nodeId);
+  const exact = activeTurnControls.get(exactKey);
+  if (exact) return { key: exactKey, control: exact };
+  for (const [key, control] of activeTurnControls.entries()) {
+    const parsed = parseExecutionKey(key);
+    if (parsed && parsed[1] === nodeId && (projectId === '' || parsed[0] === projectId)) {
+      return { key, control };
+    }
   }
-}
-
-export function getLiveSessionQaState(nodeId: string): LiveSessionQaState | null {
-  return liveQaByNode.get(nodeId)?.state ?? null;
-}
-
-export function subscribeLiveSessionQaState(listener: () => void): () => void {
-  liveQaListeners.add(listener);
-  return () => { liveQaListeners.delete(listener); };
-}
-
-function updateLiveQaForNode(
-  nodeId: string,
-  patch: {
-    sessionId?: string;
-    observer?: CanvasHostObserver;
-    interaction?: CanvasHostSnapshot['interaction'];
-    logText?: string;
-    parsedSession?: ParsedSession | null;
-    replies?: ResearchQuestionReply[];
-  },
-): SessionQaRound[] {
-  const prev = liveQaByNode.get(nodeId);
-  const sessionId = patch.sessionId ?? prev?.state.sessionId ?? '';
-  const interaction = patch.interaction !== undefined ? patch.interaction : (prev?.state.interaction ?? null);
-  const logText = patch.logText !== undefined ? patch.logText : (prev?.logText ?? '');
-  const parsedSession = patch.parsedSession !== undefined ? patch.parsedSession : (prev?.parsedSession ?? null);
-  const replies = patch.replies ?? prev?.state.replies ?? [];
-  const rounds = extractSessionQaRounds({
-    parsed: parsedSession,
-    log: logText,
-    activeInteraction: interaction,
-    replies,
-    sessionId,
-  });
-  liveQaByNode.set(nodeId, {
-    observer: patch.observer ?? prev?.observer,
-    logText,
-    parsedSession,
-    state: { sessionId, interaction, rounds, replies },
-  });
-  emitLiveQaChange();
-  return rounds;
+  return null;
 }
 
 export async function answerLiveSessionQuestion(
@@ -200,7 +104,8 @@ export async function answerLiveSessionQuestion(
   if (!isTurnTargetWritable(ctx, ctx.projectId ?? '', nodeId)) {
     throw new Error('当前画布或节点不可编辑，无法提交提问回复。');
   }
-  const entry = liveQaByNode.get(nodeId);
+  const projectId = ctx.projectId!;
+  const entry = getLiveQaEntry(nodeId, projectId) ?? getLiveQaEntry(nodeId);
   if (!entry?.observer?.answerQuestion) {
     throw new Error('当前会话未连接实时提问通道，请先刷新或打开宿主会话。');
   }
@@ -213,11 +118,11 @@ export async function answerLiveSessionQuestion(
     state: 'submitting',
   };
   const nextReplies = [...entry.state.replies.filter(r => r.callId !== callId), reply];
-  updateLiveQaForNode(nodeId, { replies: nextReplies });
+  updateLiveQaForNode(nodeId, { projectId, replies: nextReplies });
   try {
     const res = await answerTurnLiveQuestion(
       {
-        projectId: ctx.projectId!,
+        projectId,
         nodeId,
         sessionId: entry.state.sessionId,
         key,
@@ -231,10 +136,10 @@ export async function answerLiveSessionQuestion(
       answers,
       { graph: ports.graph },
     );
-    updateLiveQaForNode(nodeId, { replies: res.replies, interaction: null });
+    updateLiveQaForNode(nodeId, { projectId, replies: res.replies, interaction: null });
   } catch (error) {
     const failedReplies = nextReplies.filter(r => r.callId !== callId);
-    updateLiveQaForNode(nodeId, { replies: failedReplies });
+    updateLiveQaForNode(nodeId, { projectId, replies: failedReplies });
     throw error;
   }
 }
@@ -250,7 +155,8 @@ export async function cancelLiveSessionQuestion(
   if (!isTurnTargetWritable(ctx, ctx.projectId ?? '', nodeId)) {
     throw new Error('当前画布或节点不可编辑，无法取消提问。');
   }
-  const entry = liveQaByNode.get(nodeId);
+  const projectId = ctx.projectId!;
+  const entry = getLiveQaEntry(nodeId, projectId) ?? getLiveQaEntry(nodeId);
   if (!entry?.observer) {
     throw new Error('当前会话未连接实时提问通道，无法取消提问。');
   }
@@ -263,12 +169,12 @@ export async function cancelLiveSessionQuestion(
     state: 'cancelled',
   };
   const nextReplies = [...entry.state.replies.filter(r => r.callId !== callId), reply];
-  updateLiveQaForNode(nodeId, { replies: nextReplies });
+  updateLiveQaForNode(nodeId, { projectId, replies: nextReplies });
   try {
     const qs = entry.state.interaction?.questions ?? [];
     const res = await cancelTurnLiveQuestion(
       {
-        projectId: ctx.projectId!,
+        projectId,
         nodeId,
         sessionId: entry.state.sessionId,
         key,
@@ -282,52 +188,12 @@ export async function cancelLiveSessionQuestion(
       qs,
       { graph: ports.graph },
     );
-    updateLiveQaForNode(nodeId, { replies: res.replies, interaction: null });
+    updateLiveQaForNode(nodeId, { projectId, replies: res.replies, interaction: null });
   } catch (error) {
     const revertedReplies = nextReplies.filter(r => r.callId !== callId);
-    updateLiveQaForNode(nodeId, { replies: revertedReplies });
+    updateLiveQaForNode(nodeId, { projectId, replies: revertedReplies });
     throw error;
   }
-}
-
-export interface RunningTurnTrailEntry {
-  seq: number;
-  step: number;
-  tool: string;
-  detail?: string;
-  status: 'running' | 'done';
-}
-
-const EMPTY_TRAIL: RunningTurnTrailEntry[] = [];
-const trailByNode = new Map<string, RunningTurnTrailEntry[]>();
-const trailListeners = new Set<() => void>();
-
-function setNodeTurnTrail(nodeId: string, entries: RunningTurnTrailEntry[]): void {
-  if (entries.length === 0) {
-    if (!trailByNode.has(nodeId)) return;
-    trailByNode.delete(nodeId);
-  } else {
-    const prev = trailByNode.get(nodeId);
-    const same = prev && prev.length === entries.length && prev.every((item, idx) =>
-      item.seq === entries[idx].seq
-      && item.status === entries[idx].status
-      && item.tool === entries[idx].tool
-      && item.detail === entries[idx].detail);
-    if (same) return;
-    trailByNode.set(nodeId, entries);
-  }
-  for (const listener of trailListeners) {
-    try { listener(); } catch { /* ignore */ }
-  }
-}
-
-export function getRunningTurnTrail(nodeId: string): RunningTurnTrailEntry[] {
-  return trailByNode.get(nodeId) ?? EMPTY_TRAIL;
-}
-
-export function subscribeRunningTurnTrail(listener: () => void): () => void {
-  trailListeners.add(listener);
-  return () => { trailListeners.delete(listener); };
 }
 
 function isParsedSessionInput(value: unknown): value is ParsedSession {
@@ -437,31 +303,20 @@ class TurnTargetNotWritableError extends Error {
   }
 }
 
-/** One-step native dsh turn execution directly on the card (Q+A unified). */
-export async function sendDshTurn(
+export interface InternalDshDispatchCache {
+  prepared?: PreparedThoughtTurn;
+  reconciledReferences?: ReconciledReferencesSnapshot;
+}
+
+/** Internal execution entry allowing sibling submodules (`queue.ts`, `gates.ts`) to reuse single-pass preparation. */
+export async function executeDshTurnInternal(
   nodeId: string,
   rawQuestion: string,
-  options?: {
-    preset?: string;
-    model?: string;
-    reasoningEffort?: string;
-    quickTaskId?: string | null;
-    workspaceSignals?: readonly string[];
-    resumeSessionId?: string;
-    preserveQuestion?: boolean;
-    cwd?: string;
-    materialsHost?: MaterialsHost;
-    ports?: TurnLifecyclePorts;
-    preprepared?: PreparedThoughtTurn;
-    sourceNodeIds?: string[];
-    preReconciledReferences?: PrepareThoughtTurnInput['preReconciledReferences'];
-  },
+  options?: SendDshTurnOptions,
+  internalCache?: InternalDshDispatchCache,
 ): Promise<void> {
   const question = rawQuestion.trim();
   if (!question) throw new Error('请输入问题内容');
-  if (inFlightTurns.has(nodeId)) {
-    throw new Error('该节点正在执行中，请勿重复提交');
-  }
 
   const basePorts = options?.ports ?? createDefaultTurnLifecyclePorts();
   const ports: TurnLifecyclePorts = options?.materialsHost
@@ -473,6 +328,10 @@ export async function sendDshTurn(
     throw new Error('请先打开可编辑画布');
   }
   const projectId = ctx.projectId!;
+  const turnKey = executionKey(projectId, nodeId);
+  if (inFlightTurns.has(turnKey)) {
+    throw new Error('该节点正在执行中，请勿重复提交');
+  }
   const node = ctx.nodes.find(item => item.id === nodeId);
   if (!node || node.data.archived) throw new Error(node?.data.archived ? '已归档节点不可继续运行' : '目标节点已不存在');
   if (node.data.dshTurnState === 'running' || node.data.dshTurnState === 'waiting') {
@@ -482,7 +341,7 @@ export async function sendDshTurn(
     throw new Error('已完成思维节点不可原地重跑，请使用「对照重跑」派生新节点');
   }
 
-  inFlightTurns.add(nodeId);
+  inFlightTurns.add(turnKey);
   try {
     const sourceNodeIds = options?.sourceNodeIds ?? (node.data.questionDraft?.sourceNodeIds ?? ctx.edges
       .filter(edge => edge.target === nodeId && isContextEdge(edge))
@@ -490,7 +349,7 @@ export async function sendDshTurn(
 
     let prepared: PreparedThoughtTurn;
     try {
-      prepared = options?.preprepared ?? await prepareThoughtTurnDispatch(
+      prepared = internalCache?.prepared ?? await prepareThoughtTurnInternal(
         {
           track: 'dsh',
           projectId,
@@ -503,13 +362,13 @@ export async function sendDshTurn(
           resumeSessionId: options?.resumeSessionId,
           preserveQuestion: options?.preserveQuestion,
           cwd: options?.cwd,
-          ...(options?.preReconciledReferences ? { preReconciledReferences: options.preReconciledReferences } : {}),
         },
         ports,
+        internalCache?.reconciledReferences,
       );
     } catch (prepErr) {
       if (prepErr instanceof SessionCarryBlockedError) {
-        setSessionCarryBlock(nodeId, prepErr.info);
+        setSessionCarryBlock(nodeId, prepErr.info, projectId);
       }
       throw prepErr;
     }
@@ -589,7 +448,7 @@ export async function sendDshTurn(
     let observer: CanvasHostObserver | undefined;
     const releaseObserver = () => {
       settled = true;
-      activeTurnControls.delete(nodeId);
+      activeTurnControls.delete(turnKey);
       if (pollTimer) {
         clearTimeout(pollTimer);
         pollTimer = undefined;
@@ -665,6 +524,7 @@ export async function sendDshTurn(
           const liveText = snapshot.liveAnswers?.at(-1)?.text ?? '';
           const qaRounds = snapshot.interaction?.kind === 'question'
             ? updateLiveQaForNode(nodeId, {
+              projectId,
               sessionId,
               observer,
               interaction: snapshot.interaction,
@@ -711,7 +571,7 @@ export async function sendDshTurn(
         }
         throw new TurnTargetNotWritableError('当前画布或节点状态已变更，未发送');
       }
-      updateLiveQaForNode(nodeId, { sessionId, observer });
+      updateLiveQaForNode(nodeId, { projectId, sessionId, observer });
 
       // ADR-0018/0019: Per-turn Domain Mode dynamic skill mounting (strictly fail-open;
       // builtin presets skip with 0ms and zero network calls).
@@ -772,13 +632,13 @@ export async function sendDshTurn(
       }
 
       accepted = true;
-      clearSessionCarryBlock(nodeId);
+      clearSessionCarryBlock(nodeId, projectId);
       await patchNode({
         questionDraft: undefined,
         researchPending: undefined,
         researchDelivery: undefined,
       }, true);
-      activeTurnControls.set(nodeId, {
+      activeTurnControls.set(turnKey, {
         cancel: async () => {
           if (observer?.cancel) return observer.cancel();
           if (ports.host.cancelSession) return ports.host.cancelSession(sessionId);
@@ -807,6 +667,7 @@ export async function sendDshTurn(
           if (logTokens > latestTokenCount) latestTokenCount = logTokens;
 
           const qaRounds = updateLiveQaForNode(nodeId, {
+            projectId,
             sessionId,
             parsedSession,
             ...(fallbackLogText !== undefined ? { logText: fallbackLogText } : {}),
@@ -815,8 +676,8 @@ export async function sendDshTurn(
           const turn = obs.turn;
           if (obs.status === 'completed' || obs.status === 'ended') {
             releaseObserver();
-            setNodeTurnTrail(nodeId, []);
-            const qaEntry = liveQaByNode.get(nodeId);
+            setNodeTurnTrail(nodeId, [], projectId);
+            const qaEntry = getLiveQaEntry(nodeId, projectId);
             await finalizeDshTurnCompletion(
               {
                 projectId,
@@ -839,7 +700,7 @@ export async function sendDshTurn(
           }
           const liveActivity = summarizeRunningTurnActivity(parsedSession, turn);
           const trail = extractRunningTurnTrail(parsedSession, turn, 6);
-          setNodeTurnTrail(nodeId, trail);
+          setNodeTurnTrail(nodeId, trail, projectId);
           if (liveActivity || latestTokenCount > 0 || qaRounds.length > 0) {
             if (liveActivity?.includes('HTTP 429')) {
               recordModelOutcome(model, { status: 'rate_limited', reason: '近期触发限流（HTTP 429）' });
@@ -879,11 +740,11 @@ export async function sendDshTurn(
       }
       const errText = caught instanceof Error ? caught.message : String(caught);
       if (caught instanceof SessionCarryBlockedError) {
-        setSessionCarryBlock(nodeId, caught.info);
+        setSessionCarryBlock(nodeId, caught.info, projectId);
       } else if (!(caught instanceof TurnTargetNotWritableError)) {
         recordModelOutcome(model, classifyModelError(errText));
       }
-      setNodeTurnTrail(nodeId, []);
+      setNodeTurnTrail(nodeId, [], projectId);
       if (isTurnTargetWritable(ports.graph.getActiveContext(), projectId, nodeId)) {
         await patchNode({
           dshTurnState: accepted || isResumingSession ? 'error' : 'draft',
@@ -895,8 +756,17 @@ export async function sendDshTurn(
       throw caught;
     }
   } finally {
-    inFlightTurns.delete(nodeId);
+    inFlightTurns.delete(turnKey);
   }
+}
+
+/** One-step native dsh turn execution directly on the card (Q+A unified). */
+export async function sendDshTurn(
+  nodeId: string,
+  rawQuestion: string,
+  options?: SendDshTurnOptions,
+): Promise<void> {
+  return executeDshTurnInternal(nodeId, rawQuestion, options);
 }
 
 export function getNodeChannelOverride(
@@ -952,8 +822,9 @@ export function reopenFailedDshDraft(
   nodeId: string,
   options: { openChannelOverride?: boolean } = {},
 ): string | null {
+  const ctx = snapshotWorkbenchContext();
+  if (!isTurnContextWritable(ctx)) return null;
   const state = useWorkbench.getState();
-  if (!state.ready || !state.projectId || state.source !== 'project' || state.readOnly || state.presentation || state.switchingProject || state.projectRecovery !== null) return null;
   const node = state.nodes.find(item => item.id === nodeId);
   if (!node || node.data.archived || node.data.dshTurnState === 'running' || node.data.dshTurnState === 'waiting') return null;
   if (isCompletedThoughtNode(node)) {
@@ -976,7 +847,7 @@ export function reopenFailedDshDraft(
     : {
       version: 1 as const,
       requestId: nodeId,
-      projectId: state.projectId,
+      projectId: state.projectId!,
       composition: { mode: 'entity' as const, condition: 'ln' as const, direction: 'both' as const, datasetVersion: null },
       question,
       branchDraftText: question,
@@ -1015,11 +886,11 @@ export async function syncDshTurnFromSession(
   nodeId: string,
   options?: { ports?: TurnLifecyclePorts },
 ): Promise<'completed' | 'running' | 'ended' | 'missing'> {
-  if (inFlightTurns.has(nodeId)) return 'running';
   const ports = options?.ports ?? createDefaultTurnLifecyclePorts();
   const ctx = ports.graph.getActiveContext();
   if (!isTurnContextWritable(ctx)) return 'missing';
   const projectId = ctx.projectId!;
+  if (inFlightTurns.has(executionKey(projectId, nodeId))) return 'running';
   const node = ctx.nodes.find(item => item.id === nodeId);
   const sessionId = node?.data.dshSessionId;
   if (!node || node.data.archived || !sessionId) return 'missing';
@@ -1044,7 +915,7 @@ export async function syncDshTurnFromSession(
   if (!targetTurn) return 'missing';
   if (targetTurn.endSeq !== undefined || targetTurn.finished === true) {
     const status = targetTurn.endReason === 'completed' ? 'completed' : 'ended';
-    setNodeTurnTrail(nodeId, []);
+    setNodeTurnTrail(nodeId, [], projectId);
     await finalizeDshTurnCompletion(
       {
         projectId,
@@ -1055,7 +926,7 @@ export async function syncDshTurnFromSession(
         logText: log,
         parsedSession: parsed,
         fallbackBaseline: node.data.revisionBaseline,
-        replies: liveQaByNode.get(nodeId)?.state.replies,
+        replies: getLiveQaEntry(nodeId, projectId)?.state.replies,
       },
       ports,
     );
@@ -1063,7 +934,7 @@ export async function syncDshTurnFromSession(
   }
 
   const liveActivity = summarizeRunningTurnActivity(parsed, targetTurn);
-  setNodeTurnTrail(nodeId, extractRunningTurnTrail(parsed, targetTurn, 6));
+  setNodeTurnTrail(nodeId, extractRunningTurnTrail(parsed, targetTurn, 6), projectId);
   if (liveActivity?.includes('HTTP 429')) {
     recordModelOutcome(node.data.dshModel, { status: 'rate_limited', reason: '近期触发限流（HTTP 429）' });
   }
@@ -1091,8 +962,9 @@ export async function syncDshTurnFromSession(
   return 'running';
 }
 
-export function canCancelDshTurn(nodeId: string): boolean {
-  if (activeTurnControls.has(nodeId)) return true;
+export function canCancelDshTurn(nodeId: string, projectId?: string): boolean {
+  const pid = projectId ?? useWorkbench.getState().projectId ?? '';
+  if (findActiveTurnControl(pid, nodeId)) return true;
   return getDefaultHostTurnPort().supportsCancel?.() === true;
 }
 
@@ -1100,28 +972,30 @@ export function canCancelDshTurn(nodeId: string): boolean {
 export async function stopDshTurnForDeletion(
   nodeId: string,
   fallbackSessionId?: string,
+  projectId?: string,
 ): Promise<{ ok: boolean; error?: string }> {
   const state = useWorkbench.getState();
-  const node = state.nodes.find((item) => item.id === nodeId);
+  const pid = projectId ?? state.projectId ?? '';
+  const node = state.nodes.find(item => item.id === nodeId);
   const sessionId = node?.data.dshSessionId ?? fallbackSessionId;
-  const active = activeTurnControls.get(nodeId);
+  const active = findActiveTurnControl(pid, nodeId);
   if (active) {
-    const res = await active.cancel();
+    const res = await active.control.cancel();
     if (!res.ok) return res;
-    active.stopPolling();
-    activeTurnControls.delete(nodeId);
-    setNodeTurnTrail(nodeId, []);
+    active.control.stopPolling();
+    activeTurnControls.delete(active.key);
+    setNodeTurnTrail(nodeId, [], pid);
     return { ok: true };
   }
   if (!sessionId) {
-    setNodeTurnTrail(nodeId, []);
+    setNodeTurnTrail(nodeId, [], pid);
     return { ok: true };
   }
   const hostPort = getDefaultHostTurnPort();
   if (hostPort.supportsCancel?.() && hostPort.cancelSession) {
     const res = await hostPort.cancelSession(sessionId);
     if (!res.ok) return res;
-    setNodeTurnTrail(nodeId, []);
+    setNodeTurnTrail(nodeId, [], pid);
     return { ok: true };
   }
   return { ok: false, error: '当前禾络引擎版本暂不支持画布直停，请先在对话会话停止后再删除' };
@@ -1143,19 +1017,21 @@ export async function cancelDshTurn(
   if (!node || node.data.archived || !sessionId) {
     return { ok: false, error: node?.data.archived ? '已归档节点不可停止生成' : '当前节点尚未绑定运行中的 dsh 会话' };
   }
-  const active = activeTurnControls.get(nodeId);
+  const active = findActiveTurnControl(projectId, nodeId);
   let res: { ok: boolean; error?: string };
   if (active) {
-    res = await active.cancel();
+    res = await active.control.cancel();
   } else if (ports.host.cancelSession) {
     res = await ports.host.cancelSession(sessionId);
   } else {
     return { ok: false, error: '当前禾络引擎版本暂不支持画布直停，请点击「在对话中打开」停止（重启应用后生效）' };
   }
   if (!res.ok) return res;
-  active?.stopPolling();
-  activeTurnControls.delete(nodeId);
-  setNodeTurnTrail(nodeId, []);
+  if (active) {
+    active.control.stopPolling();
+    activeTurnControls.delete(active.key);
+  }
+  setNodeTurnTrail(nodeId, [], projectId);
 
   // Post-await #118 TOCTOU check before graph mutation
   const latestCtx = ports.graph.getActiveContext();

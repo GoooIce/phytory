@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { attachCanvasAnswer } from './canvas-answer.ts';
+import { evidenceForTurn, identityForTurn } from './session-turns.ts';
 import type { CanvasViewReceipt, SavedCanvasView } from './canvas-composed-view.ts';
 import type { CanvasExecution } from './canvas-execution-state.ts';
 import { canvasViewFigure, resolveCanvasViewMaterial, resolveCanvasViewPair } from './canvas-view-material.ts';
 import { recordFromAnswer } from './evidence/record.ts';
 import { evidenceAnatomy } from './evidence/anatomy.ts';
 import { observeExecution } from './execution-observation.ts';
-import { decodeGraph, type WorkbenchGraph } from './model.ts';
+import { decodeGraph } from './model.ts';
 import { createVerificationScope, verificationContext, type ResearchRevision } from './research-revision.ts';
 import type { CanvasQuestionDraft } from './canvas-drafts.ts';
 
@@ -39,10 +39,37 @@ const receipt: CanvasViewReceipt = { nodeId: 'request', attemptId: 'attempt', se
   declaration: { view_id: 'v', layout: 'row', components: [figure, reading] } };
 const view: SavedCanvasView = { version: 1, projectId: 'canvas', ownerNodeId: 'request', viewId: 'v', declarations: [receipt] };
 function graph() {
-  const decoded = decodeGraph({ nodes: [{ id: 'request', position: { x: 0, y: 0 },
-    data: { canvasExecution: run, questionDraft: draft } }], edges: [] })!;
-  const g: WorkbenchGraph = { ...decoded, source: 'project', projectId: 'canvas' };
-  return attachCanvasAnswer(g, run, observeExecution(toLog(), 'rpc'))!;
+  const observed = observeExecution(toLog(), 'rpc');
+  const turn = observed.turn!;
+  const admission = identityForTurn(turn, 'session')!;
+  const projected = evidenceForTurn(turn, 'session');
+  const answerId = admission.sourceId;
+  const decoded = decodeGraph({
+    nodes: [
+      { id: 'request', position: { x: 0, y: 0 }, data: { canvasExecution: run, questionDraft: draft, answeredByNodeId: answerId } },
+      {
+        id: answerId,
+        position: { x: 504, y: 0 },
+        data: {
+          question: draft.question,
+          response: turn.response,
+          evidence: projected.record,
+          validation: projected.validation,
+          summary: projected.record?.summary ?? '',
+          importSource: true,
+          importIdentity: admission,
+          importSessionId: 'session',
+          importTurnIndex: turn.index,
+          importTurn: turn.turn,
+          canvasAnswer: { ...admission, requestNodeId: 'request' },
+          canvasAnswerLive: false,
+          isBranch: true,
+        },
+      },
+    ],
+    edges: [{ id: `${answerId}:anchor`, source: 'request', target: answerId, data: {} }],
+  })!;
+  return { ...decoded, source: 'project' as const, projectId: 'canvas' };
 }
 
 test('缺图只影响本组件，同一条已接收记录仍保留读数、样本量和此前驳回', () => {

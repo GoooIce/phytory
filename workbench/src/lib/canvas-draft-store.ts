@@ -15,10 +15,10 @@ import {
   type DraftTransitionResult,
 } from './canvas-drafts.ts';
 import { formatOrdinaryDeleteToastText } from './canvas-delete-protection.ts';
-import { clearSessionCarryBlock } from './dsh-canvas-session.ts';
+import { clearSessionCarryBlock } from './canvas-turn/index.ts';
 import { connectionProblem } from './graph.ts';
 import { datasetVersion } from './host-bridge.ts';
-import type { TurnLifecyclePorts } from './thought-turn-lifecycle.ts';
+import type { TurnLifecyclePorts } from './canvas-turn/index.ts';
 
 export {
   hasAncestorContext,

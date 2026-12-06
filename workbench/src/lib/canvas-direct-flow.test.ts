@@ -5,8 +5,8 @@ import { emptyHistory } from './history.ts';
 import { decodeGraph } from './model.ts';
 import { createWorkbenchProject, saveWorkbenchGraph } from './graph-storage.ts';
 import { inspectCanvasDraft, prepareCanvasDraft } from './canvas-drafts.ts';
-import { commitComposerDraft } from './canvas-composer-actions.ts';
-import { shouldUseStructuredDraftDispatch, submitInlineCanvasDraft } from './research-canvas-send.ts';
+import { commitComposerDraft } from './canvas-turn/index.ts';
+import { shouldUseStructuredDraftDispatch, submitInlineCanvasDraft } from './canvas-turn/index.ts';
 import {
   isBranchReferenceEdge,
   isInlineThoughtDraft,

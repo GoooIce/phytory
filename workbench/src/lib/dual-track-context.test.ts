@@ -9,16 +9,18 @@ import {
   openBranchDraft,
   openFanInDraft,
   openThoughtDraft,
+  removeBranchReference,
   setDraftContextPassMode,
   wireReferenceToFollowUp,
 } from './canvas-draft-store.ts';
 import { inspectCanvasDraft } from './canvas-drafts.ts';
 import {
+  executeDraftSubmitWithGates,
   getSessionCarryBlock,
   resolveTurnSessionStrategy,
   sendDshTurn,
   SessionCarryBlockedError,
-} from './dsh-canvas-session.ts';
+} from './canvas-turn/index.ts';
 import { createWorkbenchProject, saveWorkbenchGraph } from './graph-storage.ts';
 import { emptyHistory } from './history.ts';
 import {
@@ -1181,56 +1183,13 @@ test('resolveDraftPassModeState derives canonical carryable-parent and effective
 });
 
 test('blocked-carry fallback send routes through standard slash, workspace, /handoff, and reference gates before switching to output-citation', async t => {
-  const harness = await loadTsxHarness<{
-    executeDraftSubmitWithGates: (input: {
-      nodeId: string;
-      text: string;
-      preset?: string;
-      model?: string;
-      effectiveWorkspaceId?: string;
-      forceOutputCitation?: boolean;
-    }) => Promise<{ status: string; error?: string }>;
-    useWorkbench: typeof useWorkbench;
-    openBranchDraft: typeof openBranchDraft;
-    addBranchReference: typeof addBranchReference;
-    removeBranchReference: (nodeId: string, sourceId: string) => void;
-    createWorkbenchProject: typeof createWorkbenchProject;
-    saveWorkbenchGraph: typeof saveWorkbenchGraph;
-    decodeGraph: typeof decodeGraph;
-    emptyHistory: typeof emptyHistory;
-  }>({
-    resolveDir: LIB_DIR,
-    sourcefile: 'fallback-gate-parity-harness.tsx',
-    contents: `
-      export { executeDraftSubmitWithGates } from '../canvas/ResearchCanvasDraftInput.tsx';
-      export { useWorkbench } from '../store.ts';
-      export { openBranchDraft, addBranchReference, removeBranchReference } from './canvas-draft-store.ts';
-      export { createWorkbenchProject, saveWorkbenchGraph } from './graph-storage.ts';
-      export { decodeGraph } from './model.ts';
-      export { emptyHistory } from './history.ts';
-    `,
-  });
-  t.after(() => harness.dispose());
-
-  const {
-    executeDraftSubmitWithGates,
-    useWorkbench: harnessWb,
-    openBranchDraft: hOpenBranchDraft,
-    addBranchReference: hAddBranchReference,
-    removeBranchReference: hRemoveBranchReference,
-    createWorkbenchProject: hCreateProject,
-    saveWorkbenchGraph: hSaveGraph,
-    decodeGraph: hDecodeGraph,
-    emptyHistory: hEmptyHistory,
-  } = harness.exports;
-
   let createCalls = 0;
   installOfflineHostEnv(t, {
     onCreate: async () => { createCalls += 1; return `sess-fallback-${createCalls}`; },
   });
 
-  const projectId = await hCreateProject('Fallback Gate Parity');
-  const graph = hDecodeGraph({
+  const projectId = await createWorkbenchProject('Fallback Gate Parity');
+  const graph = decodeGraph({
     nodes: [
       { id: 'p-blocked', data: { kind: 'thought', question: '父节点', response: '父结论', dshSessionId: 'sess-p', dshPreset: 'standard', dshTurnSeq: 4 } },
       {
@@ -1248,8 +1207,8 @@ test('blocked-carry fallback send routes through standard slash, workspace, /han
     ],
     edges: [],
   })!;
-  await hSaveGraph({ source: 'project', projectId, projectName: 'Fallback Gate Parity', ...graph }, graph);
-  harnessWb.setState({
+  await saveWorkbenchGraph({ source: 'project', projectId, projectName: 'Fallback Gate Parity', ...graph }, graph);
+  useWorkbench.setState({
     ready: true,
     source: 'project',
     projectId,
@@ -1262,12 +1221,12 @@ test('blocked-carry fallback send routes through standard slash, workspace, /han
     workspaceInitPrompt: null,
     nodes: graph.nodes,
     edges: graph.edges,
-    history: hEmptyHistory(),
+    history: emptyHistory(),
     revision: 0,
   });
 
-  const draftId = hOpenBranchDraft('p-blocked', { initialGoal: '初稿' });
-  harnessWb.getState().updateNodeData(draftId, { dshPreset: 'science-review' }, false);
+  const draftId = openBranchDraft('p-blocked', { initialGoal: '初稿' });
+  useWorkbench.getState().updateNodeData(draftId, { dshPreset: 'science-review' }, false);
 
   // 1) Retired slash skill MUST block fallback send without switching mode or creating a session
   const slashRes = await executeDraftSubmitWithGates({
@@ -1278,7 +1237,7 @@ test('blocked-carry fallback send routes through standard slash, workspace, /han
   });
   assert.equal(slashRes.status, 'blocked-slash');
   assert.match(slashRes.error ?? '', /已移除/);
-  assert.equal(harnessWb.getState().nodes.find(n => n.id === draftId)?.data.questionDraft?.contextPassMode, 'session-carry');
+  assert.equal(useWorkbench.getState().nodes.find(n => n.id === draftId)?.data.questionDraft?.contextPassMode, 'session-carry');
   assert.equal(createCalls, 0);
 
   // 2) `/handoff` on unbound workspace MUST trigger workspace init gate without switching mode or dispatching
@@ -1289,14 +1248,14 @@ test('blocked-carry fallback send routes through standard slash, workspace, /han
     forceOutputCitation: true,
   });
   assert.equal(handoffRes.status, 'blocked-workspace');
-  assert.ok(harnessWb.getState().workspaceInitPrompt, 'workspace init prompt must open for /handoff on unbound workspace');
-  assert.equal(harnessWb.getState().nodes.find(n => n.id === draftId)?.data.questionDraft?.contextPassMode, 'session-carry');
+  assert.ok(useWorkbench.getState().workspaceInitPrompt, 'workspace init prompt must open for /handoff on unbound workspace');
+  assert.equal(useWorkbench.getState().nodes.find(n => n.id === draftId)?.data.questionDraft?.contextPassMode, 'session-carry');
   assert.equal(createCalls, 0);
-  harnessWb.setState({ workspaceInitPrompt: null });
+  useWorkbench.setState({ workspaceInitPrompt: null });
 
   // 3) Bound workspace + missing workspace-ref Reference Source MUST block at referenceGate without dispatching
-  harnessWb.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: 'ws-bound' });
-  hAddBranchReference(draftId, 'missing-ref-file');
+  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: 'ws-bound' });
+  addBranchReference(draftId, 'missing-ref-file');
   const refRes = await executeDraftSubmitWithGates({
     nodeId: draftId,
     text: '结合缺失引用资料重新分析',
@@ -1306,14 +1265,14 @@ test('blocked-carry fallback send routes through standard slash, workspace, /han
   });
   assert.equal(refRes.status, 'blocked-reference');
   assert.match(refRes.error ?? '', /不存在|缺失|定位/);
-  assert.equal(harnessWb.getState().nodes.find(n => n.id === draftId)?.data.questionDraft?.contextPassMode, 'session-carry');
+  assert.equal(useWorkbench.getState().nodes.find(n => n.id === draftId)?.data.questionDraft?.contextPassMode, 'session-carry');
   assert.equal(createCalls, 0);
 
   // 4) Once blocking source is removed and gates pass, forceOutputCitation switches to output-citation and dispatches cleanly!
-  harnessWb.setState({ workspaceInitPrompt: null });
-  hRemoveBranchReference(draftId, 'missing-ref-file');
-  const latest = harnessWb.getState();
-  await hSaveGraph({ source: 'project', projectId, projectName: 'Fallback Gate Parity', nodes: latest.nodes, edges: latest.edges }, graph);
+  useWorkbench.setState({ workspaceInitPrompt: null });
+  removeBranchReference(draftId, 'missing-ref-file');
+  const latest = useWorkbench.getState();
+  await saveWorkbenchGraph({ source: 'project', projectId, projectName: 'Fallback Gate Parity', nodes: latest.nodes, edges: latest.edges }, graph);
 
   const okRes = await executeDraftSubmitWithGates({
     nodeId: draftId,
@@ -1324,6 +1283,6 @@ test('blocked-carry fallback send routes through standard slash, workspace, /han
   });
   assert.equal(okRes.status, 'dispatched');
   assert.equal(createCalls, 1);
-  const edge = harnessWb.getState().edges.find(e => e.source === 'p-blocked' && e.target === draftId)!;
+  const edge = useWorkbench.getState().edges.find(e => e.source === 'p-blocked' && e.target === draftId)!;
   assert.equal(edge.data.contextPassMode, 'output-citation');
 });

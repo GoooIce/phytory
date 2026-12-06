@@ -1,32 +1,32 @@
-import { persistActiveCanvas, placeCanvasNodes, updateCanvasProject, useWorkbench } from '../store.ts';
+import { persistActiveCanvas, placeCanvasNodes, updateCanvasProject, useWorkbench } from '../../store.ts';
 import {
   applyCanvasDraftCommand,
   type CanvasDraftCommand,
   type DraftTransitionResult,
-} from './canvas-drafts.ts';
-import { listCanvasExecutions, persistCanvasExecution } from './canvas-execution-store.ts';
-import { getDomainApiBase } from './domain-extensions.ts';
-import { loadProjectById, readProjectCatalog } from './graph-storage.ts';
+} from '../canvas-drafts.ts';
+import { getDomainApiBase } from '../domain-extensions.ts';
+import { loadProjectById, readProjectCatalog } from '../graph-storage.ts';
 import {
   defaultMaterialsHost,
   hostJson,
   type ResearchTaskStatus,
-} from './host-bridge.ts';
+} from '../host-bridge.ts';
 import {
   createProductionHostTurnPort,
   readHostSessionLogText,
-} from './host-turn-runtime.ts';
-import { flushPendingImportedCopiesForProject } from './materials/workspace-reference.ts';
-import type { WorkbenchNode } from './model.ts';
-import { flushPendingExcerptsForProject } from './pending-excerpts.ts';
-import { recordCanvasSession } from './session-associations.ts';
+} from '../host-turn-runtime.ts';
+import { flushPendingImportedCopiesForProject } from '../materials/workspace-reference.ts';
+import type { WorkbenchNode } from '../model.ts';
+import { flushPendingExcerptsForProject } from '../pending-excerpts.ts';
+import { recordCanvasSession } from '../session-associations.ts';
+import { readWorkspaceConvention } from '../workspace-conventions.ts';
+import { listCanvasExecutions, persistCanvasExecution } from './state.ts';
 import type {
   TurnExecutionHostPort,
   TurnGraphContextSnapshot,
   TurnGraphPersistencePort,
   TurnLifecyclePorts,
-} from './thought-turn-lifecycle.ts';
-import { readWorkspaceConvention } from './workspace-conventions.ts';
+} from './types.ts';
 
 export async function readSessionExecutionLog(sessionId: string): Promise<string> {
   return readHostSessionLogText(sessionId);
@@ -78,7 +78,7 @@ export function createHostTurnExecutionPort(): TurnExecutionHostPort {
   };
 }
 
-function snapshotWorkbenchContext(): TurnGraphContextSnapshot {
+export function snapshotWorkbenchContext(): TurnGraphContextSnapshot {
   const state = useWorkbench.getState();
   return {
     ready: state.ready,

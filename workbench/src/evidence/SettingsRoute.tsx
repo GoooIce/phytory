@@ -17,7 +17,7 @@ import {
   type HostModelConnectionSummary,
   type HostModelDefault,
 } from '../lib/host-bridge.ts';
-import { getAvailableDshModelCatalog } from '../lib/dsh-canvas-session.ts';
+import { getAvailableDshModelCatalog } from '../lib/canvas-turn/index.ts';
 import { toCanvasModelId, toSettingsModelId } from '../lib/dsh-model-id.ts';
 import {
   DEFAULT_AGENT_MODEL,

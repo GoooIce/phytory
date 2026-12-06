@@ -15,8 +15,8 @@ import { useWorkbench } from '../store.ts';
 import { sessionLabel } from './session-label.ts';
 import { readSessionAssociationViews, referenceCanvasSession,
   subscribeSessionAssociations as subscribeIdentityAssociations, type SessionAssociationView } from './session-associations.ts';
-import { subscribeCanvasExecutionReceipts } from './canvas-execution-store.ts';
-import { repairCanvasSessionAssociation } from './canvas-execution.ts';
+import { subscribeCanvasExecutionReceipts } from './canvas-turn/index.ts';
+import { repairCanvasSessionAssociation } from './canvas-turn/index.ts';
 import { resolveCanvasWorkspaceBinding } from './canvas-workspace-selection.ts';
 import type { WorkbenchRoute } from './ui-slice.ts';
 

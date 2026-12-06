@@ -17,7 +17,7 @@ import { detectSlashQuery } from '../canvas-slash-skills.ts';
 import { compileExecutionContext } from '../execution-context.ts';
 import { emptyHistory } from '../history.ts';
 import { decodeGraph, encodeGraph } from '../model.ts';
-import { submitInlineCanvasDraft } from '../research-canvas-send.ts';
+import { submitInlineCanvasDraft } from '../canvas-turn/index.ts';
 import { prepareResearchSubmission } from '../research-submission.ts';
 import { snapshotResearchMaterials } from '../research-material-snapshot.ts';
 import { loadTsxHarness } from '../test-tsx-ssr.ts';

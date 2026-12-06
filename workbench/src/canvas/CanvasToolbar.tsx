@@ -29,7 +29,7 @@ import {
   getAvailableDshModelCatalog,
   getFallbackDshPresets,
   listAvailableDshPresets,
-} from '../lib/dsh-canvas-session.ts';
+} from '../lib/canvas-turn/index.ts';
 import { toCanvasModelId, toSettingsModelId } from '../lib/dsh-model-id.ts';
 import type { DshPresetOption, HostModelCatalog } from '../lib/host-bridge.ts';
 import { DEFAULT_AGENT_MODEL } from '../lib/settings.ts';

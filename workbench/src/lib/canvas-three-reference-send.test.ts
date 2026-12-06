@@ -7,7 +7,7 @@ import { useWorkbench } from '../store.ts';
 import { prepareCanvasDraft } from './canvas-drafts.ts';
 import { saveCanvasQuestionDraft } from './canvas-draft-store.ts';
 import { addBranchReference, saveBranchQuestionText } from './canvas-draft-store.ts';
-import { requestBranchSend } from './canvas-branch-send.ts';
+import { requestBranchSend } from './canvas-turn/index.ts';
 
 // Browser persistence and the native host are the only replaced boundaries;
 // the real graph codec, draft, reference and sending coordinators run above them.

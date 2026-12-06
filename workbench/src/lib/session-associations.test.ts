@@ -4,7 +4,7 @@ import { readSessionAssociationViews, readSessionAssociations, recordCanvasSessi
   hydrateSessionAssociationsFromHost,
   sameRepairIdentity, subscribeSessionAssociations, type SessionAssociation } from './session-associations.ts';
 import type { CanvasExecution } from './canvas-execution-state.ts';
-import { journalCanvasExecution, listCanvasExecutions } from './canvas-execution-store.ts';
+import { journalCanvasExecution, listCanvasExecutions } from './canvas-turn/index.ts';
 
 const pendingExecution: CanvasExecution = {
   version: 1, projectId: 'canvas', nodeId: 'question', attemptId: 'attempt', startedAt: '2026-11-23T00:00:00Z',

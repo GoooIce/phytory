@@ -330,7 +330,7 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
     import { ResearchCanvasDraftInput } from '../canvas/ResearchCanvasDraftInput.tsx';
     import { SessionChatPane } from '../session/SessionChatPane.tsx';
     import { clearDomainExtensions, registerDomainExtension } from './domain-extensions.ts';
-    import { getFallbackDshPresets } from './dsh-canvas-session.ts';
+    import { getFallbackDshPresets } from './canvas-turn/index.ts';
     import { emptyHistory } from './history.ts';
     import { resetWorkbenchStore, useWorkbench } from '../store.ts';
     import { useSessionStageStore } from './session-stage-store.ts';

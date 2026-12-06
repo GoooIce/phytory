@@ -16,7 +16,7 @@ import {
   cancelLiveSessionQuestion,
   getLiveSessionQaState,
   subscribeLiveSessionQaState,
-} from '../lib/dsh-canvas-session.ts';
+} from '../lib/canvas-turn/index.ts';
 import {
   collectAdoptedDomainProposals,
   markDomainReceiptUndone,
@@ -32,7 +32,7 @@ import {
   undoDomainDocReceiptApi,
 } from '../lib/phytory-planning-client.ts';
 import { fetchPhytorySnapshot, openPhytoryWorkspaceFile } from '../lib/phytory-work-client.ts';
-import type { ResearchQuestionAnswer } from '../lib/canvas-question.ts';
+import type { ResearchQuestionAnswer } from '../lib/canvas-turn/index.ts';
 import { useWorkbench } from '../store.ts';
 import { DomainModelReceiptStrip } from './DomainModelReceiptStrip.tsx';
 import { InlineSessionQaCard } from './InlineSessionQaCard.tsx';

@@ -8,8 +8,22 @@ import {
   submitsBranchKey,
   supportsBranchFollowUp,
 } from '../lib/canvas-drafts.ts';
-import { executionKey } from '../lib/canvas-execution.ts';
-import { cancelBranchSend, classifySourceStatus, useBranchSendState } from '../lib/canvas-branch-send.ts';
+import {
+  cancelBranchSend,
+  classifySourceStatus,
+  DEFAULT_DSH_PRESET,
+  editResearchCanvasDraft,
+  executeDraftSubmitWithGates,
+  executionKey,
+  getFallbackDshPresets,
+  getSessionCarryBlock,
+  listAvailableDshPresets,
+  resolveTurnSessionStrategy,
+  SessionCarryBlockedError,
+  subscribeSessionCarryBlock,
+  useBranchSendState,
+  type SessionCarryBlockedInfo,
+} from '../lib/canvas-turn/index.ts';
 import {
   addBranchReference,
   chooseLaterBranchAnswer,
@@ -28,11 +42,9 @@ import {
   type MentionAutocompleteOption,
 } from '../lib/canvas-mention-autocomplete.ts';
 import { convertExampleToLive, researchCanvasExample } from '../lib/research-canvas-examples.ts';
-import { editResearchCanvasDraft, submitInlineCanvasDraft, type SubmitInlineCanvasDraftResult } from '../lib/research-canvas-send.ts';
 import { summarizeMaterialContext } from '../lib/materials/context-summary.ts';
 import {
   inspectReferenceSourcesForSubmission,
-  type ReferenceSourceGateReport,
 } from '../lib/materials/reference-submission-gate.ts';
 import {
   flushPendingImportedCopiesForProject,
@@ -44,19 +56,8 @@ import {
   detectSlashQuery,
   groupAndFilterSlashSkills,
   shouldSubmitExactSlashOnEnter,
-  slashSkillInvocationError,
 } from '../lib/canvas-slash-skills.ts';
 import { ResearchCanvasSourceReturns } from './ResearchCanvasSourceReturns.tsx';
-import {
-  DEFAULT_DSH_PRESET,
-  getFallbackDshPresets,
-  getSessionCarryBlock,
-  listAvailableDshPresets,
-  resolveTurnSessionStrategy,
-  SessionCarryBlockedError,
-  subscribeSessionCarryBlock,
-  type SessionCarryBlockedInfo,
-} from '../lib/dsh-canvas-session.ts';
 import { useDomainExtensions, useDomainModes } from '../lib/domain-extensions.ts';
 import {
   clearPendingQuickTaskForDraft,
@@ -80,46 +81,12 @@ import {
   loadHostSkillsCatalog,
   type HostSkillsFetchStatus,
 } from '../lib/host-turn-runtime.ts';
-import { detectWorkspaceInitGateTrigger } from '../lib/phytory-projection.ts';
-import {
-  createHandoffPacketApi,
-  detectDirectHandoffOrWaitWhatCommand,
-  requestWaitWhat,
-} from '../lib/phytory-handoff-client.ts';
 import {
   searchWorkspaceFiles,
   type DshPresetOption,
   type DshSkillOption,
   type WorkspaceTreeEntry,
 } from '../lib/host-bridge.ts';
-
-/**
- * Pre-submit workspace gate for `ResearchCanvasDraftInput`.
- * Returns `true` when submission is blocked and the workspace binding/init dialog was opened.
- */
-export function gateDraftSubmissionForWorkspace(input: {
-  text: string;
-  nodeId: string;
-  effectiveWorkspaceId?: string;
-}): boolean {
-  const wbState = useWorkbench.getState();
-  const effectiveWsId = input.effectiveWorkspaceId || wbState.phytoryWorkspaceId || undefined;
-  const initGate = detectWorkspaceInitGateTrigger(
-    input.text,
-    effectiveWsId,
-    wbState.phytorySnapshot?.initialized === true && wbState.phytorySnapshot.workspaceId === effectiveWsId,
-  );
-  if (initGate.required && initGate.reason) {
-    wbState.openWorkspaceInitPrompt({
-      command: initGate.command ?? 'thought-send',
-      reason: initGate.reason,
-      pendingText: input.text,
-      sourceNodeId: input.nodeId,
-    });
-    return true;
-  }
-  return false;
-}
 
 /** Focus a draft textarea and place the caret at the end of its current value. */
 export function focusDraftTextareaAtEnd(el: HTMLTextAreaElement): number {
@@ -1578,187 +1545,4 @@ export function ResearchCanvasDraftInput({
       ) : null}
     </section>
   );
-}
-
-export interface DraftSubmitExecutionResult {
-  status: 'blocked-slash' | 'blocked-workspace' | 'blocked-reference' | 'direct-wait-what' | 'direct-handoff' | 'dispatched';
-  error?: string;
-  submitResult?: SubmitInlineCanvasDraftResult;
-}
-
-/**
- * Unified pre-submit gate and dispatch handler shared by both standard Send and blocked-carry
- * Output Citation fallback (`forceOutputCitation: true`), enforcing identical slash-skill,
- * workspace binding/init, reference source, `/wait-what`, and `/handoff` gates (ADR-0011 × ADR-0012).
- */
-export async function executeDraftSubmitWithGates(input: {
-  nodeId: string;
-  text: string;
-  preset?: string;
-  model?: string;
-  quickTaskId?: string | null;
-  workspaceSignals?: readonly string[];
-  effectiveWorkspaceId?: string;
-  referenceGate?: ReferenceSourceGateReport;
-  forceOutputCitation?: boolean;
-}): Promise<DraftSubmitExecutionResult> {
-  const { nodeId, text, preset, model, quickTaskId, workspaceSignals, forceOutputCitation } = input;
-  const invocationError = slashSkillInvocationError(text);
-  if (invocationError) {
-    return { status: 'blocked-slash', error: invocationError };
-  }
-  const wbState = useWorkbench.getState();
-  const node = wbState.nodes.find((item) => item.id === nodeId);
-  if (
-    !wbState.ready
-    || wbState.source !== 'project'
-    || !wbState.projectId
-    || wbState.readOnly
-    || wbState.presentation
-    || wbState.switchingProject
-    || wbState.projectRecovery !== null
-    || !node
-    || node.data.archived
-  ) {
-    throw new Error('当前画布或节点不可编辑，无法执行发送');
-  }
-  const draft = node.data.questionDraft;
-  const effectiveWsId = input.effectiveWorkspaceId
-    ?? draft?.workspaceId
-    ?? (wbState.projectId && draft ? inheritedCanvasWorkspace(wbState.projectId, draft.sourceNodeIds, wbState.nodes) : undefined)
-    ?? (wbState.phytoryWorkspaceId || undefined);
-
-  if (gateDraftSubmissionForWorkspace({
-    text,
-    nodeId,
-    effectiveWorkspaceId: effectiveWsId,
-  })) {
-    return { status: 'blocked-workspace' };
-  }
-
-  const referenceGate = input.referenceGate ?? (draft
-    ? inspectReferenceSourcesForSubmission(wbState.nodes, draft.sourceNodeIds, {
-        edges: wbState.edges,
-        requestId: nodeId,
-        workspaceId: effectiveWsId,
-      })
-    : { blocking: [], warnings: [], hasBlocking: false, hasWarnings: false });
-
-  if (referenceGate.hasBlocking) {
-    const localPreviewIssue = referenceGate.blocking.find(issue => issue.reason === 'local-preview');
-    if (localPreviewIssue && !effectiveWsId) {
-      wbState.openWorkspaceInitPrompt({
-        mode: 'bind',
-        command: 'reference-source-bind',
-        reason: localPreviewIssue.message,
-        pendingText: text,
-        sourceNodeId: nodeId,
-      });
-    }
-    return {
-      status: 'blocked-reference',
-      error: referenceGate.blocking.map(issue => issue.message).join(' '),
-    };
-  }
-
-  const directCmd = detectDirectHandoffOrWaitWhatCommand(text);
-
-  // Zero-side-effect `/wait-what`: explain in-place on parent/current node with zero disk writes & zero new nodes.
-  if (directCmd?.command === 'wait-what') {
-    const parentId = draft?.branchParentNodeId ?? draft?.sourceNodeIds[0] ?? null;
-    const targetNode = (parentId ? wbState.nodes.find((n) => n.id === parentId) : null)
-      ?? wbState.nodes.find((n) => n.id === nodeId);
-    const contextText = targetNode
-      ? `${targetNode.data.question ?? ''}\n${targetNode.data.response ?? ''}`.trim()
-      : text;
-    const result = await requestWaitWhat({
-      workspaceId: effectiveWsId ?? null,
-      query: directCmd.arg || targetNode?.data.question || contextText.slice(0, 120),
-      contextText,
-    });
-    const latestWb = useWorkbench.getState();
-    const latestNode = latestWb.nodes.find((n) => n.id === nodeId);
-    const latestTarget = parentId ? latestWb.nodes.find((n) => n.id === parentId) : latestNode;
-    if (
-      !latestWb.ready
-      || latestWb.source !== 'project'
-      || latestWb.projectId !== wbState.projectId
-      || latestWb.readOnly
-      || latestWb.presentation
-      || latestWb.switchingProject
-      || latestWb.projectRecovery !== null
-      || !latestNode
-      || latestNode.data.archived
-      || latestTarget?.data.archived
-    ) {
-      throw new Error('当前画布或节点不可编辑，未写入结果');
-    }
-    if (parentId && latestTarget && latestTarget.id === parentId) {
-      latestWb.updateNodeData(parentId, { waitWhatResult: result }, false);
-      latestWb.deleteNodes([nodeId]);
-    } else {
-      latestWb.updateNodeData(nodeId, { waitWhatResult: result }, false);
-    }
-    latestWb.notify('success', '已在原会话生成白话解释（未新建节点，未写入 .phytory/）。');
-    return { status: 'direct-wait-what' };
-  }
-
-  // `/handoff`: requires bound & initialized workspace (`.phytory/runtime/handoffs/`).
-  if (directCmd?.command === 'handoff') {
-    const parentId = draft?.branchParentNodeId ?? draft?.sourceNodeIds[0] ?? null;
-    const targetNode = (parentId ? wbState.nodes.find((n) => n.id === parentId) : null)
-      ?? wbState.nodes.find((n) => n.id === nodeId);
-    const created = await createHandoffPacketApi({
-      workspaceId: effectiveWsId ?? null,
-      sourceNodeId: targetNode?.id ?? nodeId,
-      sourceSessionId: targetNode?.data.dshSessionId ?? targetNode?.data.researchSessionId ?? null,
-      title: directCmd.arg ? `交接：${directCmd.arg.slice(0, 48)}` : `交接：${(targetNode?.data.question || '当前会话').slice(0, 48)}`,
-      summary: directCmd.arg || targetNode?.data.response?.slice(0, 600) || '跨会话便携交接包',
-      currentState: [targetNode?.data.summary || '已完成当前阶段讨论'],
-      nextSteps: ['在干净 Fresh 窗口依据上下文指针继续推进'],
-      pointers: [
-        ...(targetNode ? [{ label: '来源节点', ref: targetNode.id, kind: 'node' as const }] : []),
-        ...(effectiveWsId ? [{ label: '工作区百科索引', ref: '.phytory/wiki/index.md', kind: 'wiki' as const }] : []),
-      ],
-      suggestedSkills: [{ skill: 'ask-phytory', reason: '进入干净窗口后按上下文路由下一步' }],
-    });
-    const latestWb = useWorkbench.getState();
-    const latestNode = latestWb.nodes.find((n) => n.id === nodeId);
-    const latestTarget = parentId ? latestWb.nodes.find((n) => n.id === parentId) : latestNode;
-    if (
-      !latestWb.ready
-      || latestWb.source !== 'project'
-      || latestWb.projectId !== wbState.projectId
-      || latestWb.readOnly
-      || latestWb.presentation
-      || latestWb.switchingProject
-      || latestWb.projectRecovery !== null
-      || !latestNode
-      || latestNode.data.archived
-      || latestTarget?.data.archived
-    ) {
-      throw new Error('当前画布或节点不可编辑，未写入交接包');
-    }
-    if (parentId && latestTarget && latestTarget.id === parentId) {
-      latestWb.updateNodeData(parentId, { handoffPacket: created.packet, handoffMarkdown: created.markdown }, false);
-      latestWb.deleteNodes([nodeId]);
-    } else {
-      latestWb.updateNodeData(nodeId, { handoffPacket: created.packet, handoffMarkdown: created.markdown }, false);
-    }
-    latestWb.notify('success', `已生成脱敏便携交接包（${created.relativePath ?? created.exportPath}）。`);
-    return { status: 'direct-handoff' };
-  }
-
-  if (forceOutputCitation) {
-    setDraftContextPassMode(nodeId, 'output-citation');
-  }
-
-  const submitResult = await submitInlineCanvasDraft(nodeId, {
-    text,
-    preset,
-    model,
-    ...(quickTaskId ? { quickTaskId } : {}),
-    ...(workspaceSignals?.length ? { workspaceSignals } : {}),
-  });
-  return { status: 'dispatched', submitResult };
 }

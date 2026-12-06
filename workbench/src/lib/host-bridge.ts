@@ -25,7 +25,7 @@ import {
   type DynamicSkillRouteKind,
   type MountedSkillSummary,
 } from '../../../packages/workbench-protocols/src/dynamic-skill-mounting-contract.mjs';
-import type { ResearchQuestion, ResearchQuestionAnswer } from './canvas-question.ts';
+import type { ResearchQuestion, ResearchQuestionAnswer } from './canvas-execution-state.ts';
 import { getDomainApiBase } from './domain-extensions.ts';
 import {
   basenameOfWorkspacePath,

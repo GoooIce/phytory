@@ -29,8 +29,8 @@ import {
   subscribeLiveSessionQaState,
   subscribeRunningTurnTrail,
   syncDshTurnFromSession,
-} from '../lib/dsh-canvas-session.ts';
-import { useCanvasExecutions, executionKey } from '../lib/canvas-execution.ts';
+} from '../lib/canvas-turn/index.ts';
+import { useCanvasExecutions, executionKey } from '../lib/canvas-turn/index.ts';
 import type { RejectedExplorationState, WorkbenchNode } from '../lib/model.ts';
 import {
   openComparativeReplayDraft,

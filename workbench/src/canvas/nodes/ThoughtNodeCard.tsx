@@ -5,7 +5,7 @@ import { nodeFinding, stripMarkdown, type WorkbenchNode, type WorkbenchNodeData 
 import { resolveNodeActionCapabilities } from '../../lib/node-action-policy.ts';
 import { openBranchDraft, openComparativeReplayDraft } from '../../lib/canvas-draft-store.ts';
 import { openDshSession } from '../../lib/host-bridge.ts';
-import { retryThoughtNodeRequest } from '../../lib/canvas-inline-retry.ts';
+import { retryThoughtNodeRequest } from '../../lib/canvas-turn/index.ts';
 import { useZoomTier } from '../../lib/use-zoom-tier.ts';
 import { useWorkbench } from '../../store.ts';
 import { EvidenceChip } from '../EvidenceChip.tsx';
@@ -49,7 +49,7 @@ import {
   sendDshTurn,
   subscribeLiveSessionQaState,
   syncDshTurnFromSession,
-} from '../../lib/dsh-canvas-session.ts';
+} from '../../lib/canvas-turn/index.ts';
 import { SafeMarkdownView, type MarkdownCitationContext } from '../materials/SafeMarkdownView.tsx';
 import { CompactCitationResponse, navigateInlineCitation } from '../InlineCitationText.tsx';
 import { PhytoryRouterCard } from '../PhytoryRouterCard.tsx';
@@ -83,7 +83,7 @@ import {
   type CardViewMode,
 } from '../../../../packages/workbench-protocols/src/card-interactive-view-contract.mjs';
 import { CardInteractiveSurface } from '../CardInteractiveSurface.tsx';
-import type { ResearchQuestionAnswer } from '../../lib/canvas-question.ts';
+import type { ResearchQuestionAnswer } from '../../lib/canvas-turn/index.ts';
 
 function cardViewDriverLabel(driver: CardViewDriver): string {
   if (driver === 'decisions' || driver === 'systemone') return '原生决策';
