@@ -23,6 +23,7 @@
  *  10. tracked-symlink             - Git-tracked symlinks (e.g. accidental `make worktree-deps` `.venv`/`node_modules` symlinks) are disallowed
  *  11. bio-domain-hardcode         - Bioinformatics mode, MCP tool, and private bio pack identifiers stay out of MIT base code & neutral fixtures (#165)
  *  12. private-skill-source        - External private skill repository identifiers (codar, speedai, diagram-to-pptx, scientific-skills) stay out of MIT base (#165)
+ *  13. duplicate-adr-prefix        - Architecture decision records in docs/adr/ must have unique 4-digit numeric prefixes
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -38,6 +39,7 @@ export const BASE_TARGET_PATHS = Object.freeze({
   desktopSrcDir: 'apps/desktop/src',
   smokePackDir: 'fixtures/smoke-fixture-pack',
   packagingRuntimeDir: 'packaging/python-runtime',
+  adrDir: 'docs/adr',
   pipelineDir: 'pipeline',
   pythonModules: Object.freeze([
     'pipeline/stat_charts.py',
@@ -907,6 +909,46 @@ function scanTrackedSymlinks(root, violations) {
   }
 }
 
+const ADR_PREFIX_RE = /^(\d{4})(?=[-.])/;
+
+function scanDuplicateAdrPrefixes(root, violations) {
+  const adrDir = join(root, BASE_TARGET_PATHS.adrDir);
+  if (!existsSync(adrDir)) return 0;
+
+  let entries;
+  try {
+    entries = readdirSync(adrDir, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+
+  const byPrefix = new Map();
+  let checked = 0;
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
+    const match = ADR_PREFIX_RE.exec(entry.name);
+    if (!match) continue;
+    checked += 1;
+    const prefix = match[1];
+    const list = byPrefix.get(prefix) || [];
+    list.push(entry.name);
+    byPrefix.set(prefix, list);
+  }
+
+  for (const [prefix, files] of [...byPrefix.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    if (files.length <= 1) continue;
+    files.sort();
+    violations.push({
+      rule: 'duplicate-adr-prefix',
+      file: BASE_TARGET_PATHS.adrDir,
+      line: 1,
+      snippet: files.join(', '),
+      message: `Duplicate 4-digit ADR prefix "${prefix}" in ${BASE_TARGET_PATHS.adrDir}/; assign unique sequential ADR numbers`,
+    });
+  }
+  return checked;
+}
+
 export function scanBaseCompliance({ root = SCRIPT_REPO_ROOT, scope } = {}) {
   const resolvedRoot = resolve(root);
   const sourceTargets = Array.isArray(scope) && scope.length > 0
@@ -934,6 +976,14 @@ export function scanBaseCompliance({ root = SCRIPT_REPO_ROOT, scope } = {}) {
   }
   if (!Array.isArray(scope) || scope.length === 0) {
     scanTrackedSymlinks(resolvedRoot, violations);
+    scanDuplicateAdrPrefixes(resolvedRoot, violations);
+  } else if (
+    scope.some((item) => {
+      const normalized = toPosix(item);
+      return normalized === BASE_TARGET_PATHS.adrDir || normalized.startsWith(`${BASE_TARGET_PATHS.adrDir}/`);
+    })
+  ) {
+    scanDuplicateAdrPrefixes(resolvedRoot, violations);
   }
 
   const npmCount = scanNpmLockfile(resolvedRoot, violations) + scanDshLicense(resolvedRoot, violations);

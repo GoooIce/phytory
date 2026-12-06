@@ -4,8 +4,8 @@ All UI work in `phytory` uses **Google Stitch** as the primary upstream design w
 
 ## Scope (Domain-Neutral Base Workbench)
 
-- Base `workbench` 3 views: `canvas` (mind-map + agent branching canvas), `sessions` (session directory + read-only agent trace & approvals), `settings` (`aux` — models, role templates, local `.phytorypack` domain packs, backup & diagnostics).
-- Default top header tabs are strictly **`画布` + `设置`** (an optional `扩展面板` tab appears dynamically only when an installed `.phytorypack` registers an `isolatedPanelUrl` or custom component; no built-in domain ledger or human-attestation UI lives in the MIT base).
+- Base `workbench` primary views (ADR-0016 / ADR-0020): dual-mode top header switch **`画布`** (Canvas Mode — mind-map and agent branching canvas) | **`会话`** (Session Mode — shared outer sidebar, 12-column linked Workspace Report Stage, and right first-class Agent chat) + **`设置`** (Settings — models, role templates, local `.phytorypack` domain packs, backup & diagnostics).
+- Conditional **`扩展面板`** tab: appears dynamically only when an installed `.phytorypack` declares an isolated full-page panel (`isolatedPanelUrl` or custom full-page component); vertical-domain ledgers and human-attestation UI live strictly in local `.phytorypack` extensions.
 - Electron desktop shell 2 pages: `apps/desktop/shell/loading.html`, `apps/desktop/shell/recovery.html`.
 
 ## Source of Truth
@@ -17,7 +17,7 @@ All UI work in `phytory` uses **Google Stitch** as the primary upstream design w
 
 ## Engineering Rules
 
-1. **Design & prototype in Stitch when layout is open**: Always align with `.stitch/DESIGN.md` and `.stitch/metadata.json`. When visual layout or interaction alternatives are genuinely open (e.g. new views, visual redesigns, or `/grill-with-docs` spec trade-offs), explore domain-neutral prototypes in Stitch early, inspect downloaded screenshots before coding, and pair them with a `flash_lite` (or Gemini 4 Hydrogen) subagent-built interactive HTML (`generative_ui`) comparator so the user can choose a direction. When the layout direction is already converged (structural edits, behavior fixes, token/CSS refinements), move directly to implementation and live `ego-browser` verification. To decode large `stitch/download_file` JSON step outputs to `.stitch/designs/`, run `python3 scripts/stitch_unpack.py --in <step-output.txt> --out <dest> [--copy <artifact-dest>]`.
+1. **Design & prototype in Stitch when layout is open**: Always align with `.stitch/DESIGN.md` and `.stitch/metadata.json`. When visual layout or interaction alternatives are genuinely open (e.g. new views, visual redesigns, or `/grill-with-docs` spec trade-offs), explore domain-neutral prototypes in Stitch early, inspect downloaded screenshots before coding, and pair them with a `flash_lite` (or Gemini 4 Hydrogen) subagent-built interactive HTML (`generative_ui`) comparator so the user can choose a direction. Keep standalone interactive HTML comparators strictly offline with self-contained styles and scripts (zero external CDN `<script>`/`<link>` dependencies), and verify extracted inline `<script>` syntax with `node --check` before opening in `ego-browser`. When the layout direction is already converged (structural edits, behavior fixes, token/CSS refinements), move directly to implementation and live `ego-browser` verification. To decode large `stitch/download_file` JSON step outputs to `.stitch/designs/`, run `python3 scripts/stitch_unpack.py --in <step-output.txt> --out <dest> [--copy <artifact-dest>]`.
 2. **Pure Tailwind v4 (no `shadcn/ui`)**:
    - Design tokens live in `workbench/src/styles/tailwind-tokens.css` (`@theme`) and mirror `.stitch/DESIGN.md`.
    - `workbench` renders inside an open Shadow Root (`workbench/src/main.tsx`). Tailwind v4 stylesheets injected into the Shadow Root must hoist `@property` rules to `document.head` via `workbench/src/lib/shadow-tailwind.ts`.

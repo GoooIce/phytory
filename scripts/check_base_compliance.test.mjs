@@ -775,3 +775,47 @@ test('ADR-0020 report stage, isolated panel, and Python query surfaces enforce l
     },
   );
 });
+
+test('duplicate-adr-prefix: passes when docs/adr/ uses unique 4-digit prefixes and ignores non-ADR markdown files', () => {
+  withFixture(
+    {
+      'docs/adr/0001-alpha.md': '# ADR-0001\n',
+      'docs/adr/0002-beta.md': '# ADR-0002\n',
+      'docs/adr/0017-gamma.md': '# ADR-0017\n',
+      'docs/adr/README.md': '# ADRs\n',
+    },
+    (root) => {
+      const res = scanBaseCompliance({ root });
+      assert.equal(res.ok, true);
+      assert.deepEqual(res.violations, []);
+    },
+  );
+});
+
+test('duplicate-adr-prefix: flags colliding 4-digit ADR prefixes deterministically', () => {
+  withFixture(
+    {
+      'docs/adr/0016-unique.md': '# ADR-0016\n',
+      'docs/adr/0017-foo.md': '# ADR-0017 foo\n',
+      'docs/adr/0017-bar.md': '# ADR-0017 bar\n',
+      'docs/adr/0018.md': '# ADR-0018\n',
+      'docs/adr/0018-extra.md': '# ADR-0018 extra\n',
+      'docs/adr/README.md': '# ADRs\n',
+    },
+    (root) => {
+      const res = scanBaseCompliance({ root });
+      assert.equal(res.ok, false);
+      const dupes = res.violations.filter((v) => v.rule === 'duplicate-adr-prefix');
+      assert.equal(dupes.length, 2, JSON.stringify(dupes));
+      assert.deepEqual(
+        dupes.map((v) => ({ file: v.file, line: v.line, snippet: v.snippet })),
+        [
+          { file: 'docs/adr', line: 1, snippet: '0017-bar.md, 0017-foo.md' },
+          { file: 'docs/adr', line: 1, snippet: '0018-extra.md, 0018.md' },
+        ],
+      );
+      assert.match(dupes[0].message, /0017/);
+      assert.match(dupes[1].message, /0018/);
+    },
+  );
+});

@@ -72,6 +72,8 @@ const box = await page.evaluate(() => {
 // Guard finite coordinates before calling page.mouse.move / click / down / up.
 ```
 
+When interacting with repeated controls (such as identical row or toolbar buttons), target unique `data-*` selectors or a snapshot `ref` so `ego-browser` resolves a single element cleanly without `ElementResolutionError`.
+
 ## 4. Capture screenshots and clean up
 
 `page.screenshot({ path })` writes directly to an **absolute** path and returns that path string (it does not return a base64 buffer):
@@ -80,4 +82,4 @@ const box = await page.evaluate(() => {
 await page.screenshot({ path: '/absolute/path/to/01-state.png' });
 ```
 
-Inspect every captured screenshot with `read_file` before reporting done. During CSS polish iterations, run the fast gate (`npm --prefix workbench run build && node scripts/check_design_tokens.mjs && make workbench-lint`) between captures and save the full `make check` for once after visual verification passes. Close the temporary `ego-browser` task space (`await task.finish({ keep: [] })`), terminate the background server task, and delete the `/tmp/phytory-verify-*` directories.
+Inspect every captured screenshot with `read_file` before reporting done. During CSS polish iterations, run the fast gate (`npm --prefix workbench run build && node scripts/check_design_tokens.mjs && make workbench-lint`) between captures and save the full `make check` for once after visual verification passes. When cleaning up, finish only the temporary verification script's printed `taskSpaceId` (`keep: []`) so existing user-retained preview spaces remain untouched, terminate the background server task, and delete the `/tmp/phytory-verify-*` directories.

@@ -15,6 +15,9 @@ const coreSafetyRules = {
 
 export default [
   {
+    ignores: ['dsh/**/*.mjs'],
+  },
+  {
     files: ['src/**/*.{ts,tsx}'],
     linterOptions: {
       reportUnusedDisableDirectives: 'off',
@@ -38,7 +41,7 @@ export default [
     },
   },
   {
-    files: ['dsh/**/*.{js,mjs}'],
+    files: ['dsh/**/*.js'],
     linterOptions: {
       reportUnusedDisableDirectives: 'off',
     },
