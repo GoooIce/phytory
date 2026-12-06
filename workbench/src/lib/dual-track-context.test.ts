@@ -20,6 +20,7 @@ import {
   resolveTurnSessionStrategy,
   sendDshTurn,
   SessionCarryBlockedError,
+  stopCanvasTurnForDeletion,
 } from './canvas-turn/index.ts';
 import { createWorkbenchProject, saveWorkbenchGraph } from './graph-storage.ts';
 import { emptyHistory } from './history.ts';
@@ -1281,8 +1282,17 @@ test('blocked-carry fallback send routes through standard slash, workspace, /han
     effectiveWorkspaceId: 'ws-bound',
     forceOutputCitation: true,
   });
+  t.after(async () => {
+    await stopCanvasTurnForDeletion({ track: 'dsh', nodeId: draftId, projectId }).catch(() => {});
+  });
   assert.equal(okRes.status, 'dispatched');
   assert.equal(createCalls, 1);
   const edge = useWorkbench.getState().edges.find(e => e.source === 'p-blocked' && e.target === draftId)!;
   assert.equal(edge.data.contextPassMode, 'output-citation');
+
+  // Wait cleanly for background pollCompletion to settle before t.after() restores globalThis.fetch.
+  for (let i = 0; i < 100 && useWorkbench.getState().nodes.find(n => n.id === draftId)?.data.dshTurnState !== 'completed'; i++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.equal(useWorkbench.getState().nodes.find(n => n.id === draftId)?.data.dshTurnState, 'completed');
 });
