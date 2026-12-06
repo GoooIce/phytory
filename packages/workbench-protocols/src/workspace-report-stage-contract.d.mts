@@ -400,7 +400,7 @@ export type ValidatedStageAction =
   | {
       action: 'set_report_filters';
       reportId: string;
-      filters: Record<string, string | number | boolean | null>;
+      filters: Record<string, ReportFilterValue | null>;
       reason?: string;
       readOnly: true;
     }
@@ -549,11 +549,40 @@ export declare function validateReportFilterDefs(
   filters: unknown,
 ): { ok: true; filters: ReportFilterDef[] } | { ok: false; error: string };
 
+export declare function validateFocusEntityObject(
+  raw: unknown,
+  options?: { label?: string; allowNull?: boolean },
+): { ok: true; entity: FocusedEntityRef | null } | { ok: false; error: string };
+
+export declare function validateSharedFiltersMap(
+  rawFilters: unknown,
+  options?: {
+    label?: string;
+    filterDefs?: readonly ReportFilterDef[] | null;
+    partial?: boolean;
+  },
+): { ok: true; filters: Record<string, ReportFilterValue | null> } | { ok: false; error: string };
+
 export declare function validateReportFilterValues(
   filterDefs: unknown,
   rawValues: unknown,
+  options: { partial: true },
+):
+  | { ok: true; values: Record<string, ReportFilterValue | null>; canonicalJson: string }
+  | { ok: false; error: string };
+export declare function validateReportFilterValues(
+  filterDefs: unknown,
+  rawValues: unknown,
+  options?: { partial?: false },
 ):
   | { ok: true; values: Record<string, ReportFilterValue>; canonicalJson: string }
+  | { ok: false; error: string };
+export declare function validateReportFilterValues(
+  filterDefs: unknown,
+  rawValues: unknown,
+  options?: { partial?: boolean },
+):
+  | { ok: true; values: Record<string, ReportFilterValue | null>; canonicalJson: string }
   | { ok: false; error: string };
 
 export declare function validateStageViewDef(

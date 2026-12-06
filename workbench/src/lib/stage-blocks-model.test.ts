@@ -62,7 +62,8 @@ test('rankDeterministicCandidates applies threshold and linear weighted re-ranki
   });
   assert.deepEqual(defaultRank.ranked.map((r) => r.id), ['C-01', 'C-02']);
   assert.equal(defaultRank.filteredOutCount, 1);
-  assert.ok(Math.abs(defaultRank.ranked[0]!.computedScore - 0.75) < 1e-6);
+  assert.notEqual(defaultRank.ranked[0]!.computedScore, null);
+  assert.ok(Math.abs(defaultRank.ranked[0]!.computedScore! - 0.75) < 1e-6);
 
   // Flipping weights toward stability makes C-02 overtake C-01 deterministically
   const stabilityHeavy = rankDeterministicCandidates(parsed.model, {
@@ -80,7 +81,7 @@ test('rankDeterministicCandidates applies threshold and linear weighted re-ranki
     threshold: Number.NaN,
     weights: { effect: Number.POSITIVE_INFINITY, stability: -10 },
   });
-  assert.equal(clampedRank.ranked.every((r) => Number.isFinite(r.computedScore)), true);
+  assert.equal(clampedRank.ranked.every((r) => r.computedScore !== null && Number.isFinite(r.computedScore)), true);
   assert.equal(clampedRank.ranked[0]?.id, 'C-01');
 
   // Malformed payload fails closed
@@ -212,4 +213,130 @@ test('block parsers accept exact #170 protocol payload shapes (excludesSemanticM
   if (dict.ok) {
     assert.equal(dict.model.totalVariables, 50);
   }
+});
+
+test('rankDeterministicCandidates never imputes 0 for missing metrics and sorts missing-score candidates last (Finding 1)', () => {
+  const parsed = parseRankedCandidatesPayload({
+    entityKey: 'candidate_id',
+    threshold: { min: 0, max: 1, defaultValue: 0 },
+    metrics: [
+      { key: 'effect', label: '效应强度', weight: 0.7, min: 0, max: 1, higherIsBetter: true },
+      { key: 'stability', label: '复现稳定性', weight: 0.3, min: 0, max: 1, higherIsBetter: true },
+    ],
+    items: [
+      { id: 'C-partial', label: '部分观测', metrics: { effect: 0.8 } },
+      { id: 'C-full-low', label: '全量较低', metrics: { effect: 0.6, stability: 0.6 } },
+      { id: 'C-missing', label: '全缺失', metrics: {} },
+    ],
+  });
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  // Weighted average divides by observed weight (0.7), NOT full weight (1.0): 0.8 instead of 0.56
+  const weighted = rankDeterministicCandidates(parsed.model, {
+    threshold: 0,
+    weights: { effect: 0.7, stability: 0.3 },
+  });
+  assert.deepEqual(weighted.ranked.map((r) => r.id), ['C-partial', 'C-full-low', 'C-missing']);
+  assert.equal(weighted.ranked[0]?.computedScore, 0.8);
+  assert.equal(weighted.ranked[0]?.hasObservedMetrics, true);
+  assert.equal(weighted.ranked[1]?.computedScore, 0.6);
+  assert.equal(weighted.ranked[1]?.hasObservedMetrics, true);
+  assert.equal(weighted.ranked[2]?.computedScore, null);
+  assert.equal(weighted.ranked[2]?.hasObservedMetrics, false);
+
+  // Equal-weight fallback (all weights dragged to 0) divides by observedCount (1), NOT metrics.length (2)
+  const equalWeight = rankDeterministicCandidates(parsed.model, {
+    threshold: 0,
+    weights: { effect: 0, stability: 0 },
+  });
+  assert.deepEqual(equalWeight.ranked.map((r) => r.id), ['C-partial', 'C-full-low', 'C-missing']);
+  assert.equal(equalWeight.ranked[0]?.computedScore, 0.8);
+  assert.equal(equalWeight.ranked[2]?.computedScore, null);
+  assert.equal(equalWeight.ranked[2]?.hasObservedMetrics, false);
+
+  // When only a missing criterion has positive weight, C-partial also has 0 observed weighted metrics -> null score
+  const onlyMissingWeighted = rankDeterministicCandidates(parsed.model, {
+    threshold: 0,
+    weights: { effect: 0, stability: 1 },
+  });
+  assert.deepEqual(onlyMissingWeighted.ranked.map((r) => r.id), ['C-full-low', 'C-missing', 'C-partial']);
+  assert.equal(onlyMissingWeighted.ranked[0]?.computedScore, 0.6);
+  assert.equal(onlyMissingWeighted.ranked[1]?.computedScore, null);
+  assert.equal(onlyMissingWeighted.ranked[1]?.hasObservedMetrics, false);
+  assert.equal(onlyMissingWeighted.ranked[2]?.computedScore, null);
+  assert.equal(onlyMissingWeighted.ranked[2]?.hasObservedMetrics, false);
+
+  // With positive threshold (> 0) and no thresholdMetric, missing-score candidates do not pass
+  const cut = rankDeterministicCandidates(parsed.model, {
+    threshold: 0.5,
+    weights: { effect: 0.7, stability: 0.3 },
+  });
+  assert.deepEqual(cut.ranked.map((r) => r.id), ['C-partial', 'C-full-low']);
+  assert.equal(cut.filteredOutCount, 1);
+});
+
+test('rankDeterministicCandidates compares raw thresholdMetric scale respecting asc/desc direction and missing failure (Finding 2)', () => {
+  // Case A: descending raw scale > 1 (e.g. sample_size in 0..1000)
+  const descParsed = parseRankedCandidatesPayload({
+    entityKey: 'cohort_id',
+    thresholdMetric: 'sample_size',
+    minThreshold: 100,
+    maxThreshold: 1000,
+    metrics: [
+      { key: 'sample_size', label: '样本量', weight: 40, direction: 'desc', min: 100, max: 1000 },
+      { key: 'effect', label: '效应量', weight: 60, direction: 'desc', min: 0, max: 1 },
+    ],
+    items: [
+      { id: 'S-high', label: '大样本高效应', scores: { sample_size: 800, effect: 0.8 } },
+      { id: 'S-small', label: '小样本高效应', scores: { sample_size: 200, effect: 0.95 } },
+      { id: 'S-missing-tm', label: '缺失阈值指标', scores: { effect: 0.99 } },
+    ],
+  });
+  assert.equal(descParsed.ok, true);
+  if (!descParsed.ok) return;
+  assert.equal(descParsed.model.thresholdMetric, 'sample_size');
+  assert.equal(descParsed.model.thresholdDirection, 'desc');
+
+  // Threshold 500 must filter on raw sample_size >= 500 (NOT normalized 0..1 computedScore >= 500!)
+  const descRes = rankDeterministicCandidates(descParsed.model, { threshold: 500 });
+  assert.deepEqual(descRes.ranked.map((r) => r.id), ['S-high']);
+  assert.equal(descRes.filteredOutCount, 2);
+  // normalizedRatio stays on the 0..1 score scale rather than being squashed by thresholdMax=1000
+  assert.ok(descRes.ranked[0]!.normalizedRatio > 0.7);
+
+  // Case B: ascending raw scale (e.g. p_value in 0..0.1, lower is better -> keep <= threshold)
+  const ascParsed = parseRankedCandidatesPayload({
+    entityKey: 'gene_id',
+    thresholdMetric: 'p_value',
+    minThreshold: 0,
+    maxThreshold: 0.1,
+    metrics: [
+      { key: 'p_value', label: 'P 值', weight: 50, direction: 'asc', min: 0, max: 0.1 },
+      { key: 'log2fc', label: 'Log2FC', weight: 50, direction: 'desc', min: 0, max: 5 },
+    ],
+    items: [
+      { id: 'G-sig', label: '显著基因', scores: { p_value: 0.01, log2fc: 3.0 } },
+      { id: 'G-edge', label: '边界基因', scores: { p_value: 0.05, log2fc: 4.5 } },
+      { id: 'G-ns', label: '不显著基因', scores: { p_value: 0.08, log2fc: 5.0 } },
+      { id: 'G-no-p', label: '缺失 P 值', scores: { log2fc: 5.0 } },
+    ],
+  });
+  assert.equal(ascParsed.ok, true);
+  if (!ascParsed.ok) return;
+  assert.equal(ascParsed.model.thresholdMetric, 'p_value');
+  assert.equal(ascParsed.model.thresholdDirection, 'asc');
+  // Default threshold for asc defaults to maxThreshold (0.1), keeping all non-missing <= 0.1
+  assert.equal(ascParsed.model.defaultThreshold, 0.1);
+
+  const ascRes = rankDeterministicCandidates(ascParsed.model, { threshold: 0.05 });
+  assert.deepEqual(ascRes.ranked.map((r) => r.id), ['G-sig', 'G-edge']);
+  assert.equal(ascRes.filteredOutCount, 2);
+
+  // Passing thresholdMetric with 0 observed weighted metrics stays with null score sorted last
+  const ascUnweighted = rankDeterministicCandidates(ascParsed.model, {
+    threshold: 0.05,
+    weights: { p_value: 0, log2fc: 1 },
+  });
+  assert.deepEqual(ascUnweighted.ranked.map((r) => r.id), ['G-edge', 'G-sig']);
 });
