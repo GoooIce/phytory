@@ -8,7 +8,7 @@ import {
   downloadAuditBundle,
   summarizeFindings,
 } from '../lib/evidence/audit.ts';
-import { replayEvidenceNode } from '../lib/canvas-inline-retry.ts';
+import { replayEvidenceNode } from '../lib/canvas-turn/index.ts';
 import { resolveNodeActionCapabilities } from '../lib/node-action-policy.ts';
 import { useWorkbench } from '../store.ts';
 import { Icon } from '../canvas/icons.tsx';

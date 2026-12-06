@@ -52,7 +52,6 @@ import {
   isPhytoryInitialized,
   withSerialLock,
 } from './phytory-store.mjs'
-import { getSharedWorkflowHooksRegistry } from './workflow-hooks.mjs'
 
 const RETRO_SLUG_RE = /^[a-z0-9][a-z0-9-]{1,96}$/i
 
@@ -113,7 +112,7 @@ async function collectHostSessionLogsForRedaction(ctx, explicitLogs = []) {
 /**
  * List persisted `.phytory/artifacts/retros/*.md` reports and discovered `.phytory/checks/`.
  */
-export async function listRetroReports(workspaceRoot) {
+export async function listRetroReports(workspaceRoot, { workflowHooks = null } = {}) {
   const { workspaceReal } = await assertSafeWorkspacePath(workspaceRoot)
   const retrosDir = join(workspaceReal, '.phytory', 'artifacts', 'retros')
   const reports = []
@@ -135,7 +134,9 @@ export async function listRetroReports(workspaceRoot) {
     reports,
     checks,
     isGitRepo: Boolean(gitInfo?.isGitRepo),
-    workflowHooks: getSharedWorkflowHooksRegistry().summary(),
+    workflowHooks: workflowHooks && typeof workflowHooks.summary === 'function'
+      ? workflowHooks.summary()
+      : [],
   }
 }
 
@@ -347,7 +348,7 @@ export async function applyCheckedRetroProposals(workspaceRoot, slug, input = {}
  * Dry-run Brake 1 read-only sandbox checks (`.phytory/checks/` + domain pack `brake1Validators`)
  * so users can immediately verify newly persisted guardrails.
  */
-export async function verifyWorkspaceBrake1Guardrails(workspaceRoot) {
+export async function verifyWorkspaceBrake1Guardrails(workspaceRoot, { workflowHooks = null } = {}) {
   const { workspaceReal } = await assertSafeWorkspacePath(workspaceRoot)
   return runBrake1Guardrails({
     workspaceRoot: workspaceReal,
@@ -355,12 +356,14 @@ export async function verifyWorkspaceBrake1Guardrails(workspaceRoot) {
     profile: 'code',
     codeChecks: [],
     workspaceChecksEnabled: true,
+    workflowHooks,
   })
 }
 
 export function createPhytoryRetroHandler(ctx, config = {}) {
   const prefix = phytoryRetroBasePath(config.mountPrefix)
   const trusted = trustedHostSet(config.trustedHosts)
+  const workflowHooks = config.workflowHooks ?? config.domainRuntime?.workflowHooks ?? null
 
   const handler = async function handlePhytoryRetro(req, res) {
     try {
@@ -372,7 +375,7 @@ export function createPhytoryRetroHandler(ctx, config = {}) {
       if (req.method === 'GET' && (subpath === '/list' || subpath === '/' || subpath === '')) {
         const workspaceId = validateWorkspaceId(url.searchParams.get('workspaceId'))
         const workspace = resolveWorkspace(ctx, workspaceId)
-        const result = await listRetroReports(workspace.path)
+        const result = await listRetroReports(workspace.path, { workflowHooks })
         return send(res, 200, { workspaceId, ...result })
       }
 
@@ -390,7 +393,7 @@ export function createPhytoryRetroHandler(ctx, config = {}) {
         const body = await readJsonBody(req)
         const workspaceId = validateWorkspaceId(body.workspaceId)
         const workspace = resolveWorkspace(ctx, workspaceId)
-        const result = await verifyWorkspaceBrake1Guardrails(workspace.path)
+        const result = await verifyWorkspaceBrake1Guardrails(workspace.path, { workflowHooks })
         return send(res, 200, { workspaceId, ...result })
       }
 

@@ -12,6 +12,11 @@ import {
 } from '../../../packages/workbench-protocols/src/phytory-retro-contract.mjs';
 import type { DomainDiagnosticProbeHook } from '../../../packages/workbench-protocols/src/workflow-hooks-contract.mjs';
 import type { Brake1CheckResult } from '../../../packages/workbench-protocols/src/phytory-execution-contract.mjs';
+import {
+  HostApiError,
+  hostRequestJson,
+  type HostTransportOption,
+} from './host-json-transport.ts';
 import type { WorkbenchNode } from './model.ts';
 
 export interface RetroProposalCardData {
@@ -131,47 +136,40 @@ export function buildRetroApplyPayload({
   };
 }
 
-async function requestRetroJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${PHYTORY_RETRO_API_BASE}${path}`, {
-    credentials: 'same-origin',
-    cache: 'no-store',
-    ...init,
-    headers: {
-      ...(init?.body ? { 'content-type': 'application/json' } : {}),
-      ...(init?.headers ?? {}),
-    },
-  });
-  const payload = await response.json().catch(() => null) as Record<string, unknown> | null;
-  if (!response.ok) {
-    const message = typeof payload?.error === 'string'
-      ? payload.error
-      : `复盘服务请求失败（HTTP ${response.status}）`;
-    throw new Error(message);
-  }
-  return payload as T;
-}
+const RETRO_ERROR_PREFIX = '复盘服务请求失败';
 
-export async function runPhytoryRetroApi(input: {
-  workspaceId: string;
-  slug?: string;
-  title?: string;
-  sessionLogs?: string[];
-  customProposals?: Array<Record<string, unknown>>;
-}): Promise<RetroRunResponse> {
-  return requestRetroJson<RetroRunResponse>('/run', {
+export async function runPhytoryRetroApi(
+  input: {
+    workspaceId: string;
+    slug?: string;
+    title?: string;
+    sessionLogs?: string[];
+    customProposals?: Array<Record<string, unknown>>;
+  },
+  options?: HostTransportOption,
+): Promise<RetroRunResponse> {
+  return hostRequestJson<RetroRunResponse>(`${PHYTORY_RETRO_API_BASE}/run`, {
     method: 'POST',
-    body: JSON.stringify(input),
+    json: input,
+    fallbackErrorPrefix: RETRO_ERROR_PREFIX,
+    transport: options?.transport,
   });
 }
 
-export async function listPhytoryRetrosApi(workspaceId: string): Promise<{
+export async function listPhytoryRetrosApi(
+  workspaceId: string,
+  options?: HostTransportOption,
+): Promise<{
   workspaceId: string;
   reports: RetroReport[];
   checks: Array<{ id: string; name: string; kind: string; source: string }>;
   isGitRepo: boolean;
 }> {
   const qs = new URLSearchParams({ workspaceId }).toString();
-  return requestRetroJson(`/list?${qs}`);
+  return hostRequestJson(`${PHYTORY_RETRO_API_BASE}/list?${qs}`, {
+    fallbackErrorPrefix: RETRO_ERROR_PREFIX,
+    transport: options?.transport,
+  });
 }
 
 export async function applyPhytoryRetroApi(
@@ -182,29 +180,44 @@ export async function applyPhytoryRetroApi(
     secondaryConfirmedIds?: string[];
     authorizeGlossaryRevisionIds?: string[];
   },
+  options?: HostTransportOption,
 ): Promise<RetroApplyResponse> {
-  return requestRetroJson<RetroApplyResponse>(`/${encodeURIComponent(slug)}/apply`, {
+  return hostRequestJson<RetroApplyResponse>(`${PHYTORY_RETRO_API_BASE}/${encodeURIComponent(slug)}/apply`, {
     method: 'POST',
-    body: JSON.stringify(payload),
+    json: payload,
+    fallbackErrorPrefix: RETRO_ERROR_PREFIX,
+    transport: options?.transport,
   });
 }
 
-export async function verifyRetroBrake1Api(workspaceId: string): Promise<RetroBrake1VerifyResponse> {
-  return requestRetroJson<RetroBrake1VerifyResponse>('/verify-brake1', {
+export async function verifyRetroBrake1Api(
+  workspaceId: string,
+  options?: HostTransportOption,
+): Promise<RetroBrake1VerifyResponse> {
+  return hostRequestJson<RetroBrake1VerifyResponse>(`${PHYTORY_RETRO_API_BASE}/verify-brake1`, {
     method: 'POST',
-    body: JSON.stringify({ workspaceId }),
+    json: { workspaceId },
+    fallbackErrorPrefix: RETRO_ERROR_PREFIX,
+    transport: options?.transport,
   });
 }
 
-export async function fetchDiagnosticProbesApi(phase?: 1 | 4): Promise<Array<DomainDiagnosticProbeHook & { packName?: string }>> {
+export async function fetchDiagnosticProbesApi(
+  phase?: 1 | 4,
+  options?: HostTransportOption,
+): Promise<Array<DomainDiagnosticProbeHook & { packName?: string }>> {
   const qs = phase ? `?phase=${phase}` : '';
-  const res = await fetch(`/thoughtdag/api/phytory/diagnostics/probes${qs}`, {
-    credentials: 'same-origin',
-    cache: 'no-store',
-  });
-  if (!res.ok) return [];
-  const data = await res.json().catch(() => null) as { probes?: Array<DomainDiagnosticProbeHook & { packName?: string }> } | null;
-  return Array.isArray(data?.probes) ? data.probes : [];
+  try {
+    const data = await hostRequestJson<{
+      probes?: Array<DomainDiagnosticProbeHook & { packName?: string }>;
+    }>(`/thoughtdag/api/phytory/diagnostics/probes${qs}`, {
+      transport: options?.transport,
+    });
+    return Array.isArray(data?.probes) ? data.probes : [];
+  } catch (error) {
+    if (error instanceof HostApiError) return [];
+    throw error;
+  }
 }
 
 /**

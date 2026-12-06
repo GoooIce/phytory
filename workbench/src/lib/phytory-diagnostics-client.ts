@@ -20,7 +20,7 @@ import {
   redactSensitiveText,
   type RedactionMatch,
 } from '../../../packages/workbench-protocols/src/redaction.mjs';
-import { PhytoryApiError } from './phytory-work-client.ts';
+import { hostRequestJson, type HostTransportOption } from './host-json-transport.ts';
 
 export interface DiagnosticRedactionSummary {
   redactedCount: number;
@@ -121,30 +121,18 @@ export type DiagnosticActionInput =
       expectedEtag?: string;
     };
 
-async function requestDiagnosticJson<T>(path: string, body: Record<string, unknown>): Promise<T> {
-  const response = await fetch(`${PHYTORY_WORK_API_BASE}${path}`, {
-    method: 'POST',
-    credentials: 'same-origin',
-    cache: 'no-store',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  const payload = await response.json().catch(() => null) as Record<string, unknown> | null;
-  if (!response.ok) {
-    const message = typeof payload?.error === 'string' ? payload.error : `请求失败（HTTP ${response.status}）`;
-    const code = typeof payload?.code === 'string' ? payload.code : undefined;
-    throw new PhytoryApiError(response.status, message, code, payload ?? undefined);
-  }
-  return payload as T;
-}
-
 export async function createPhytoryDiagnosticLoop(
   workspaceId: string,
   input: CreateDiagnosticLoopInput,
+  options?: HostTransportOption,
 ): Promise<DiagnosticMutationResponse> {
-  return requestDiagnosticJson<DiagnosticMutationResponse>('/diagnostics', {
-    workspaceId,
-    ...input,
+  return hostRequestJson<DiagnosticMutationResponse>(`${PHYTORY_WORK_API_BASE}/diagnostics`, {
+    method: 'POST',
+    json: {
+      workspaceId,
+      ...input,
+    },
+    transport: options?.transport,
   });
 }
 
@@ -152,12 +140,17 @@ export async function performPhytoryDiagnosticAction(
   workspaceId: string,
   workItemId: string,
   action: DiagnosticActionInput,
+  options?: HostTransportOption,
 ): Promise<DiagnosticMutationResponse> {
-  return requestDiagnosticJson<DiagnosticMutationResponse>(
-    `/diagnostics/${encodeURIComponent(workItemId)}/actions`,
+  return hostRequestJson<DiagnosticMutationResponse>(
+    `${PHYTORY_WORK_API_BASE}/diagnostics/${encodeURIComponent(workItemId)}/actions`,
     {
-      workspaceId,
-      ...action,
+      method: 'POST',
+      json: {
+        workspaceId,
+        ...action,
+      },
+      transport: options?.transport,
     },
   );
 }

@@ -1,4 +1,4 @@
-import type { CanvasExecutionView } from '../canvas-execution.ts';
+import type { CanvasExecutionView } from '../canvas-turn/index.ts';
 import type { WorkbenchNode } from '../model.ts';
 import type { InvestigationArtifactCandidate, InvestigationTool } from '../research-investigation.ts';
 import type { EvidenceRecord, RelationCoverageReading } from './types.ts';

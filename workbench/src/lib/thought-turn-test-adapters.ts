@@ -1,16 +1,27 @@
+import { isBuiltinGeneralPreset } from '../../../packages/workbench-protocols/src/dynamic-skill-mounting-contract.mjs';
 import {
   applyCanvasDraftCommand,
   type CanvasDraftCommand,
   type DraftTransitionResult,
 } from './canvas-drafts.ts';
 import type { CanvasExecution } from './canvas-execution-state.ts';
-import type { ResearchQuestionAnswer } from './canvas-question.ts';
+import type { ResearchQuestionAnswer } from './canvas-turn/index.ts';
 import type {
   CanvasHostObserver,
   CanvasHostSnapshot,
+  DshPresetOption,
+  DynamicSkillMountRequest,
+  DynamicSkillMountResult,
+  HostModelCatalog,
+  HostSession,
   IncrementalSessionEventsResult,
   ResearchTaskStatus,
 } from './host-bridge.ts';
+import type {
+  AgentRunResult,
+  HostSkillsFetchResult,
+  HostStreamTurnRequest,
+} from './host-turn-runtime.ts';
 import {
   createInMemoryMaterialsHost,
   type InMemoryMaterialsHost,
@@ -23,38 +34,93 @@ import type {
   TurnGraphContextSnapshot,
   TurnGraphPersistencePort,
   TurnLifecyclePorts,
-} from './thought-turn-lifecycle.ts';
+} from './canvas-turn/index.ts';
 import type { WorkspaceConvention } from './workspace-conventions.ts';
 
 export interface InMemoryTurnExecutionSeed {
+  available?: boolean;
+  supportsFork?: boolean;
+  supportsCancel?: boolean;
   sessionLogs?: Record<string, string>;
   sessionEvents?: Record<string, Array<{ seq?: number; type?: string; data?: Record<string, unknown> }>>;
+  sessionHeaders?: Record<string, Record<string, unknown>>;
+  sessionMeta?: Record<string, HostSession>;
+  presets?: DshPresetOption[];
+  modelCatalog?: HostModelCatalog;
+  skills?: HostSkillsFetchResult | ((input?: {
+    sessionId?: string;
+    workspaceId?: string;
+    agentPreset?: string;
+  }) => Promise<HostSkillsFetchResult> | HostSkillsFetchResult);
   datasetVersion?: string | null;
   researchTaskStatuses?: Record<string, ResearchTaskStatus>;
   resolveRpcId?: (sessionId: string) => string;
   onReadSessionEventsSince?: (sessionId: string, sinceSeq: number) => Promise<IncrementalSessionEventsResult>;
   onCreateSession?: (input: Parameters<TurnExecutionHostPort['createSession']>[0]) => Promise<string>;
+  onSelectSessionPreset?: (sessionId: string, agentPreset: string) => Promise<{ ok: boolean; preset?: string; error?: string }>;
   onForkSession?: (input: { sessionId: string; atSeq?: number }) => Promise<string>;
+  onForkSessionFallback?: (sessionId: string, afterTurn?: number | null) => Promise<string>;
+  onRenameSession?: (sessionId: string, title: string) => Promise<void>;
+  onOpenNativeSession?: (sessionId: string) => boolean;
   onObserveSession?: (sessionId: string) => Promise<void> | void;
   onCancelSession?: (sessionId: string) => Promise<{ ok: boolean; error?: string }>;
+  onMountDynamicDomainSkills?: (request: DynamicSkillMountRequest) => Promise<DynamicSkillMountResult>;
+  onStreamTurnFallback?: (options: HostStreamTurnRequest) => Promise<AgentRunResult>;
   onSubmitPrompt?: (input: {
     sessionId: string;
     prompt: string;
     requestId: string;
     options?: { agentPreset?: string; model?: string; reasoningEffort?: string; skipPresetCheck?: boolean };
   }) => Promise<{ accepted: boolean; rejected?: boolean; error?: string }>;
+  onAnswerApproval?: (input: {
+    sessionId: string;
+    key: string;
+    callId: string;
+    decision: 'allowed-once' | 'rejected';
+  }) => Promise<void>;
+  onAnswerApprovalFallback?: (id: string, body: { outcome?: string; answers?: unknown[] }) => Promise<void>;
   onAnswerQuestion?: (input: { sessionId: string; key: string; callId: string; answers: ResearchQuestionAnswer[] }) => Promise<void>;
   onCancelQuestion?: (input: { sessionId: string; key: string; callId: string }) => Promise<void>;
 }
 
 export interface InMemoryTurnExecutionPort extends TurnExecutionHostPort {
   readonly createCalls: Array<Parameters<TurnExecutionHostPort['createSession']>[0]>;
+  readonly selectPresetCalls: Array<{ sessionId: string; agentPreset: string }>;
   readonly forkCalls: Array<{ sessionId: string; atSeq?: number }>;
+  readonly forkFallbackCalls: Array<{ sessionId: string; afterTurn?: number | null }>;
+  readonly renameCalls: Array<{ sessionId: string; title: string }>;
   readonly observeCalls: string[];
-  readonly submittedPrompts: Array<{ sessionId: string; prompt: string; requestId: string }>;
+  readonly submittedPrompts: Array<{
+    sessionId: string;
+    prompt: string;
+    requestId: string;
+    options?: { agentPreset?: string; model?: string; reasoningEffort?: string; skipPresetCheck?: boolean };
+  }>;
   readonly logReads: string[];
+  readonly eventsSinceCalls: Array<{ sessionId: string; sinceSeq: number }>;
   readonly cancelCalls: string[];
+  readonly mountSkillCalls: DynamicSkillMountRequest[];
+  readonly skillCatalogCalls: Array<{ sessionId?: string; workspaceId?: string; agentPreset?: string }>;
+  readonly streamFallbackCalls: HostStreamTurnRequest[];
+  readonly approvalCalls: Array<{
+    via: 'observer' | 'fallback';
+    id: string;
+    sessionId?: string;
+    callId?: string;
+    outcome?: string;
+    answers?: unknown[];
+  }>;
   setSessionLog(sessionId: string, log: string): void;
+  setSessionEvents(
+    sessionId: string,
+    events: Array<{ seq?: number; type?: string; data?: Record<string, unknown> }>,
+    header?: Record<string, unknown>,
+  ): void;
+  appendSessionEvents(
+    sessionId: string,
+    events: Array<{ seq?: number; type?: string; data?: Record<string, unknown> }>,
+  ): void;
+  setSessionMeta(sessionId: string, meta: HostSession): void;
   emitSnapshot(sessionId: string, snapshot: CanvasHostSnapshot): void;
 }
 
@@ -66,26 +132,70 @@ export function createInMemoryTurnExecutionPort(
   const sessionEvents = new Map<string, Array<{ seq?: number; type?: string; data?: Record<string, unknown> }>>(
     Object.entries(seed.sessionEvents ?? {}),
   );
+  const sessionHeaders = new Map<string, Record<string, unknown>>(Object.entries(seed.sessionHeaders ?? {}));
+  const sessionMeta = new Map<string, HostSession>(Object.entries(seed.sessionMeta ?? {}));
   const taskStatuses = new Map<string, ResearchTaskStatus>(Object.entries(seed.researchTaskStatuses ?? {}));
   const listenersBySession = new Map<string, Set<(snapshot: CanvasHostSnapshot) => void>>();
 
   const createCalls: Array<Parameters<TurnExecutionHostPort['createSession']>[0]> = [];
+  const selectPresetCalls: Array<{ sessionId: string; agentPreset: string }> = [];
   const forkCalls: Array<{ sessionId: string; atSeq?: number }> = [];
+  const forkFallbackCalls: Array<{ sessionId: string; afterTurn?: number | null }> = [];
+  const renameCalls: Array<{ sessionId: string; title: string }> = [];
   const observeCalls: string[] = [];
-  const submittedPrompts: Array<{ sessionId: string; prompt: string; requestId: string }> = [];
+  const submittedPrompts: InMemoryTurnExecutionPort['submittedPrompts'] = [];
   const logReads: string[] = [];
+  const eventsSinceCalls: Array<{ sessionId: string; sinceSeq: number }> = [];
   const cancelCalls: string[] = [];
+  const mountSkillCalls: DynamicSkillMountRequest[] = [];
+  const skillCatalogCalls: Array<{ sessionId?: string; workspaceId?: string; agentPreset?: string }> = [];
+  const streamFallbackCalls: HostStreamTurnRequest[] = [];
+  const approvalCalls: InMemoryTurnExecutionPort['approvalCalls'] = [];
 
   return {
     createCalls,
+    selectPresetCalls,
     forkCalls,
+    forkFallbackCalls,
+    renameCalls,
     observeCalls,
     submittedPrompts,
     logReads,
+    eventsSinceCalls,
     cancelCalls,
+    mountSkillCalls,
+    skillCatalogCalls,
+    streamFallbackCalls,
+    approvalCalls,
+
+    isAvailable() {
+      return seed.available ?? true;
+    },
+
+    supportsFork() {
+      return seed.supportsFork ?? true;
+    },
+
+    supportsCancel() {
+      return seed.supportsCancel ?? true;
+    },
 
     setSessionLog(sessionId: string, log: string) {
       sessionLogs.set(sessionId, log);
+    },
+
+    setSessionEvents(sessionId, events, header) {
+      sessionEvents.set(sessionId, [...events]);
+      if (header) sessionHeaders.set(sessionId, header);
+    },
+
+    appendSessionEvents(sessionId, events) {
+      const existing = sessionEvents.get(sessionId) ?? [];
+      sessionEvents.set(sessionId, [...existing, ...events]);
+    },
+
+    setSessionMeta(sessionId, meta) {
+      sessionMeta.set(sessionId, meta);
     },
 
     emitSnapshot(sessionId: string, snapshot: CanvasHostSnapshot) {
@@ -103,11 +213,33 @@ export function createInMemoryTurnExecutionPort(
       return `mem-session-${seqCounter}`;
     },
 
+    async selectSessionPreset(sessionId, agentPreset) {
+      selectPresetCalls.push({ sessionId, agentPreset });
+      if (seed.onSelectSessionPreset) return seed.onSelectSessionPreset(sessionId, agentPreset);
+      return { ok: true, preset: agentPreset };
+    },
+
     async forkSession(input) {
       forkCalls.push(input);
       if (seed.onForkSession) return seed.onForkSession(input);
       seqCounter += 1;
       return `mem-fork-${seqCounter}`;
+    },
+
+    async forkSessionFallback(sessionId, afterTurn) {
+      forkFallbackCalls.push({ sessionId, ...(afterTurn !== undefined ? { afterTurn } : {}) });
+      if (seed.onForkSessionFallback) return seed.onForkSessionFallback(sessionId, afterTurn);
+      seqCounter += 1;
+      return `mem-http-fork-${seqCounter}`;
+    },
+
+    async renameSession(sessionId, title) {
+      renameCalls.push({ sessionId, title });
+      if (seed.onRenameSession) await seed.onRenameSession(sessionId, title);
+    },
+
+    openNativeSession(sessionId) {
+      return seed.onOpenNativeSession ? seed.onOpenNativeSession(sessionId) : true;
     },
 
     async observeSession(sessionId, listener): Promise<CanvasHostObserver> {
@@ -133,14 +265,20 @@ export function createInMemoryTurnExecutionPort(
         async submit(text, beforePrompt, _task, _materials, options) {
           const requestId = seed.resolveRpcId ? seed.resolveRpcId(sessionId) : `mem-rpc-${++seqCounter}`;
           await beforePrompt(requestId);
-          submittedPrompts.push({ sessionId, prompt: text, requestId });
+          submittedPrompts.push({ sessionId, prompt: text, requestId, ...(options ? { options } : {}) });
           if (seed.onSubmitPrompt) {
             return seed.onSubmitPrompt({ sessionId, prompt: text, requestId, options });
           }
           return { accepted: true };
         },
-        async answerApproval() {},
+        async answerApproval(key, callId, decision) {
+          approvalCalls.push({ via: 'observer', id: key, sessionId, callId, outcome: decision });
+          if (seed.onAnswerApproval) {
+            await seed.onAnswerApproval({ sessionId, key, callId, decision });
+          }
+        },
         async answerQuestion(key, callId, answers) {
+          approvalCalls.push({ via: 'observer', id: key, sessionId, callId, answers });
           if (seed.onAnswerQuestion) {
             await seed.onAnswerQuestion({ sessionId, key, callId, answers });
           }
@@ -160,6 +298,7 @@ export function createInMemoryTurnExecutionPort(
     },
 
     async readSessionEventsSince(sessionId, sinceSeq): Promise<IncrementalSessionEventsResult> {
+      eventsSinceCalls.push({ sessionId, sinceSeq });
       if (seed.onReadSessionEventsSince) {
         return seed.onReadSessionEventsSince(sessionId, sinceSeq);
       }
@@ -177,9 +316,11 @@ export function createInMemoryTurnExecutionPort(
       const events = sessionEvents.get(sessionId) ?? [];
       const filtered = events.filter(ev => typeof ev.seq === 'number' && ev.seq > sinceSeq);
       const nextSeq = filtered.reduce((max, ev) => Math.max(max, ev.seq ?? 0), sinceSeq);
+      const header = sinceSeq === 0 ? sessionHeaders.get(sessionId) : undefined;
       return {
         ok: true,
         sessionId,
+        ...(header ? { header } : {}),
         events: filtered,
         nextSeq,
         totalTokens: 0,
@@ -190,6 +331,81 @@ export function createInMemoryTurnExecutionPort(
     async readSessionLog(sessionId) {
       logReads.push(sessionId);
       return sessionLogs.get(sessionId) ?? '';
+    },
+
+    async readSessionLogWithMeta(sessionId) {
+      logReads.push(sessionId);
+      return {
+        logText: sessionLogs.get(sessionId) ?? '',
+        session: sessionMeta.get(sessionId) ?? null,
+      };
+    },
+
+    async mountDynamicDomainSkills(request) {
+      mountSkillCalls.push(request);
+      const preset = request.agentPreset.trim() || 'standard';
+      if (isBuiltinGeneralPreset(preset)) {
+        return {
+          ok: true,
+          phase: 'idle',
+          routeKind: 'none',
+          agentPreset: preset,
+          mountedSkills: [],
+          decisionDurationMs: 0,
+          reasonCode: 'builtin_preset',
+          driver: 'local',
+        };
+      }
+      if (seed.onMountDynamicDomainSkills) {
+        return seed.onMountDynamicDomainSkills(request);
+      }
+      return {
+        ok: true,
+        phase: 'fail_open',
+        routeKind: request.quickTaskId ? 'quick_task_narrow' : 'two_stage',
+        agentPreset: preset,
+        mountedSkills: [],
+        decisionDurationMs: 0,
+        reasonCode: 'host_unavailable',
+        driver: 'fallback',
+        ...(request.quickTaskId ? { quickTaskId: request.quickTaskId } : {}),
+      };
+    },
+
+    async listSkills(input) {
+      skillCatalogCalls.push({ ...(input ?? {}) });
+      if (typeof seed.skills === 'function') {
+        return seed.skills(input);
+      }
+      if (seed.skills) {
+        return seed.skills;
+      }
+      return { skills: [], workspaceSignals: [], status: 'ok', cacheable: true };
+    },
+
+    async listPresets() {
+      return seed.presets ? [...seed.presets] : [];
+    },
+
+    async getModelCatalog() {
+      return seed.modelCatalog ?? { models: [], defaultSelection: null };
+    },
+
+    async streamTurnFallback(options) {
+      streamFallbackCalls.push(options);
+      if (seed.onStreamTurnFallback) {
+        return seed.onStreamTurnFallback(options);
+      }
+      const sid = options.sessionId ?? `mem-stream-${++seqCounter}`;
+      options.handlers?.onSession?.(sid, Boolean(options.sessionId));
+      return { text: '', sessionId: sid, turn: null };
+    },
+
+    async answerApprovalFallback(id, body) {
+      approvalCalls.push({ via: 'fallback', id, outcome: body.outcome, answers: body.answers });
+      if (seed.onAnswerApprovalFallback) {
+        await seed.onAnswerApprovalFallback(id, body);
+      }
     },
 
     async fetchDatasetVersion() {

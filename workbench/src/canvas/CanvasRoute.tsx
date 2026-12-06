@@ -122,7 +122,7 @@ import { isBranchReferenceEdge } from '../lib/canvas-drafts.ts';
 import { addBranchReference, launchInlineThoughtOnCanvas, openBranchDraft, openFanInDraft, removeBranchReference, wireReferenceToFollowUp } from '../lib/canvas-draft-store.ts';
 import { CanvasEmptyOverlay } from './EmptyCanvasTipsCarousel.tsx';
 import { focusDraftTextareaAtEnd } from './ResearchCanvasDraftInput.tsx';
-import { editResearchCanvasDraft } from '../lib/research-canvas-send.ts';
+import { editResearchCanvasDraft } from '../lib/canvas-turn/index.ts';
 import { setPendingQuickTaskForDraft } from '../lib/domain-mode-mounting.ts';
 import type { DomainQuickTaskDef } from '../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
 import { collectFoldableChains } from '../lib/canvas-fold-chains.ts';

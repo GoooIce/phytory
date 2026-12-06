@@ -14,19 +14,25 @@ import { DomainQuickTasksPopover } from '../components/DomainQuickTasksPopover.t
 import { DynamicSkillMountStrip } from '../components/DynamicSkillMountStrip.tsx';
 import type { DomainQuickTaskDef } from '../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
 import {
-  classifyLocalPreMount,
-  ensureBlankSessionTargetPreset,
   isBuiltinPresetId,
   reconcilePendingQuickTask,
-  turnMountStateFromResult,
   type DomainModeTurnMountState,
 } from '../lib/domain-mode-mounting.ts';
 import {
-  answerApproval,
-  forkSession,
-  streamAgentTurn,
+  answerRuntimeApproval,
+  forkRuntimeSession,
+  getAvailableHostModelCatalog,
+  getFallbackDshPresets,
+  listAvailableHostPresets,
+  loadHostSkillsCatalog,
+  loadSessionLogWithMeta,
+  openRuntimeNativeSession,
+  parseSessionEventsFromLogText,
+  renameRuntimeSession,
+  runSessionModeTurn,
   type AgentApproval,
-} from '../lib/agent-stream.ts';
+  type SessionTurnController,
+} from '../lib/host-turn-runtime.ts';
 import {
   applyMentionSelection,
   buildWorkspaceMentionItems,
@@ -39,23 +45,12 @@ import {
   groupAndFilterSlashSkills,
   slashSkillInvocationError,
 } from '../lib/canvas-slash-skills.ts';
-import {
-  getAvailableDshModelCatalog,
-  getFallbackDshPresets,
-  listAvailableDshPresets,
-} from '../lib/dsh-canvas-session.ts';
 import { toCanvasModelId, toSettingsModelId } from '../lib/dsh-model-id.ts';
 import { useDomainExtensions, useDomainModes } from '../lib/domain-extensions.ts';
 import {
   defaultMaterialsHost,
   hostRejected,
-  listSessions,
-  mountDynamicDomainSkills,
-  openDshSession,
-  readSessionLog,
   searchWorkspaceFiles,
-  type CanvasHostObserver,
-  type CanvasHostSnapshot,
   type DshPresetOption,
   type DshSkillOption,
   type HostModelCatalog,
@@ -70,16 +65,13 @@ import {
   buildStageContextSnapshot,
   composeSessionTurnPrompt,
   extractStageEventsFromSessionLog,
+  splitUserCitedPrefix,
   stageWorkspaceKey,
   useSessionStageStore,
   type ExtractedSessionStageEvent,
   type StageActionLogEntry,
 } from '../lib/session-stage-store.ts';
-import {
-  parseSessionJsonl,
-  type ParsedSession,
-  type SessionTurn,
-} from '../lib/session-turns.ts';
+import type { ParsedSession, SessionTurn } from '../lib/session-turns.ts';
 import { DEFAULT_AGENT_MODEL, type WorkbenchLocale } from '../lib/settings.ts';
 import { extractToolReadReceiptFromLog, type TurnToolReadReceipt } from '../lib/tool-read-receipt.ts';
 import { useWorkbench } from '../store.ts';
@@ -95,14 +87,8 @@ export interface SessionChatPaneProps {
   initialLogText?: string;
   /** Optional active inline Runtime Host Approval cards for live or SSR rendering. */
   initialApprovals?: readonly AgentApproval[];
-  /** Optional initial per-turn dynamic skill mount metadata for deterministic SSR / UI tests. */
-  initialTurnMounts?: Readonly<Record<number, DomainModeTurnMountState>>;
   /** Optional initial streaming dynamic skill mount state for deterministic SSR / UI tests. */
   initialStreamingMount?: DomainModeTurnMountState | null;
-  /** Optional initial open state for Variant A preset popover (SSR / UI tests). */
-  initialPresetPopoverOpen?: boolean;
-  /** Optional initial open state for Quick Tasks popover (SSR / UI tests). */
-  initialQuickTasksPopoverOpen?: boolean;
   /** Optional initial composer draft text (SSR / UI tests). */
   initialDraft?: string;
   /** Optional initial slash skill list (SSR / UI tests). */
@@ -111,93 +97,19 @@ export interface SessionChatPaneProps {
   initialStageContextPreviewOpen?: boolean;
 }
 
-export interface ParsedStageContextHeader {
-  view?: string;
-  sharedFilters?: string;
-  missingMode?: string;
-  focusedEntity?: string;
-  selectedVariable?: string;
-  activeReport?: string;
-  visibleCards?: string;
-  indexFingerprint?: string;
-  summaryLine: string;
-  rawLines: string[];
+interface SessionViewData {
+  parsed: ParsedSession;
+  stageEvents: ExtractedSessionStageEvent[];
+  rawEvents: ReadonlyArray<Record<string, unknown>>;
+  lastSeq: number;
 }
 
-export interface ParsedUserPromptParts {
-  stageContext: ParsedStageContextHeader | null;
-  citedCount: number;
-  citedTitles: string[];
-  body: string;
-}
-
-const STAGE_CONTEXT_PREFIX_RE = /^\[当前工作区舞台上下文\]\n([\s\S]*?)\n\[\/当前工作区舞台上下文\]\s*/;
-const CITED_PREFIX_RE = /^\[已引用工作区报表上下文\]\n([\s\S]*?)\n\[\/已引用工作区报表上下文\]\s*/;
-
-function parseStageContextBlock(block: string): ParsedStageContextHeader {
-  const header: ParsedStageContextHeader = {
-    summaryLine: '',
-    rawLines: [],
-  };
-  for (const rawLine of block.split('\n')) {
-    const trimmed = rawLine.trim();
-    if (!trimmed) continue;
-    const clean = trimmed.startsWith('- ') ? trimmed.slice(2).trim() : trimmed;
-    header.rawLines.push(clean);
-    if (clean.startsWith('视角：')) header.view = clean.slice(3).trim();
-    else if (clean.startsWith('共享筛选：')) header.sharedFilters = clean.slice(5).trim();
-    else if (clean.startsWith('语义缺失码：')) header.missingMode = clean.slice(6).trim();
-    else if (clean.startsWith('聚焦实体：')) header.focusedEntity = clean.slice(5).trim();
-    else if (clean.startsWith('当前变量：')) header.selectedVariable = clean.slice(5).trim();
-    else if (clean.startsWith('活跃卡片：')) header.activeReport = clean.slice(5).trim();
-    else if (clean.startsWith('可见卡片：')) header.visibleCards = clean.slice(5).trim();
-    else if (clean.startsWith('索引指纹：')) header.indexFingerprint = clean.slice(5).trim();
-  }
-  const summaryParts = [
-    header.view,
-    header.sharedFilters,
-    header.missingMode ? (header.missingMode.includes('排除') ? '排除缺失码' : '含缺失码') : undefined,
-    header.focusedEntity ? `聚焦 ${header.focusedEntity}` : undefined,
-  ].filter(Boolean);
-  header.summaryLine = summaryParts.join(' · ') || header.rawLines[0] || '舞台上下文';
-  return header;
-}
-
-export function splitUserCitedPrefix(rawQuestion: string): ParsedUserPromptParts {
-  let remaining = rawQuestion;
-  let stageContext: ParsedStageContextHeader | null = null;
-  const citedTitles: string[] = [];
-
-  for (let pass = 0; pass < 2; pass += 1) {
-    if (!stageContext) {
-      const stageMatch = STAGE_CONTEXT_PREFIX_RE.exec(remaining);
-      if (stageMatch) {
-        stageContext = parseStageContextBlock(stageMatch[1] ?? '');
-        remaining = remaining.slice(stageMatch[0].length);
-        continue;
-      }
-    }
-    if (citedTitles.length === 0) {
-      const citedMatch = CITED_PREFIX_RE.exec(remaining);
-      if (citedMatch) {
-        const block = citedMatch[1] ?? '';
-        for (const line of block.split('\n')) {
-          const titleMatch = /^- 报表「([^」]+)」/.exec(line.trim());
-          if (titleMatch?.[1]) citedTitles.push(titleMatch[1]);
-        }
-        remaining = remaining.slice(citedMatch[0].length);
-        continue;
-      }
-    }
-    break;
-  }
-
-  return {
-    stageContext,
-    citedCount: citedTitles.length,
-    citedTitles,
-    body: remaining.trim() || rawQuestion,
-  };
+function buildSessionViewData(logText: string, sessionId: string | null): SessionViewData {
+  const { events, parsed, lastSeq } = parseSessionEventsFromLogText(logText, sessionId);
+  const stageEvents = events.length > 0
+    ? extractStageEventsFromSessionLog(events, { sessionId: parsed.sessionId ?? sessionId })
+    : [];
+  return { parsed, stageEvents, rawEvents: events, lastSeq };
 }
 
 function hasUnsafeStageActionMutationFlag(raw: Record<string, unknown>): boolean {
@@ -219,86 +131,6 @@ function resolveWorkspaceCwd(workspaceId: string | null): string | null {
   } catch {
     return null;
   }
-}
-
-export interface SessionSkillsFetchResult {
-  skills: DshSkillOption[];
-  workspaceSignals: string[];
-}
-
-export async function fetchSessionSkills(
-  sessionId: string | null,
-  workspaceId: string | null,
-  agentPreset?: string | null,
-): Promise<SessionSkillsFetchResult> {
-  if (typeof fetch === 'function') {
-    try {
-      const params = new URLSearchParams();
-      if (workspaceId) params.set('workspaceId', workspaceId);
-      if (sessionId) params.set('sessionId', sessionId);
-      if (agentPreset) params.set('agentPreset', agentPreset);
-      const qs = params.toString();
-      const res = await fetch(`/thoughtdag/api/skills${qs ? `?${qs}` : ''}`, {
-        method: 'GET',
-        credentials: 'same-origin',
-      });
-      if (res.ok) {
-        const payload = await res.json().catch(() => null) as {
-          skills?: DshSkillOption[];
-          workspaceSignals?: string[];
-        } | null;
-        if (Array.isArray(payload?.skills)) {
-          return {
-            skills: payload.skills,
-            workspaceSignals: Array.isArray(payload.workspaceSignals) ? payload.workspaceSignals : [],
-          };
-        }
-      }
-    } catch {
-      /* fallback to host bridge */
-    }
-  }
-  const listSkills = typeof window !== 'undefined'
-    ? window.__dshThoughtDagHost?.canvasExecution?.listSkills
-    : undefined;
-  if (typeof listSkills === 'function') {
-    try {
-      const list = await listSkills({
-        ...(sessionId ? { sessionId } : {}),
-        ...(workspaceId ? { workspaceId } : {}),
-      });
-      return { skills: Array.isArray(list) ? list : [], workspaceSignals: [] };
-    } catch {
-      return { skills: [], workspaceSignals: [] };
-    }
-  }
-  return { skills: [], workspaceSignals: [] };
-}
-
-async function fetchSessionLogById(sessionId: string): Promise<{ logText: string; session: HostSession | null }> {
-  let matched: HostSession | null = null;
-  try {
-    const listed = await listSessions();
-    matched = listed.sessions.find((item) => item.id === sessionId) ?? null;
-  } catch {
-    matched = null;
-  }
-  if (matched) {
-    const text = await readSessionLog(matched);
-    return { logText: text, session: matched };
-  }
-  // Direct fallback against live then disk session log route
-  for (const prefix of ['/thoughtdag/api/sessions/', '/thoughtdag/api/disksessions/']) {
-    try {
-      const res = await fetch(`${prefix}${encodeURIComponent(sessionId)}/log`, { credentials: 'same-origin' });
-      if (res.ok) {
-        return { logText: await res.text(), session: null };
-      }
-    } catch {
-      /* try next */
-    }
-  }
-  return { logText: '', session: null };
 }
 
 function summarizeReceiptCounts(receipt: TurnToolReadReceipt, locale: WorkbenchLocale): string {
@@ -543,10 +375,7 @@ export function SessionChatPane({
   onOpenCanvasNode,
   initialLogText = '',
   initialApprovals = [],
-  initialTurnMounts,
   initialStreamingMount = null,
-  initialPresetPopoverOpen = false,
-  initialQuickTasksPopoverOpen = false,
   initialDraft = '',
   initialSkills,
   initialStageContextPreviewOpen = false,
@@ -581,7 +410,7 @@ export function SessionChatPane({
   const domainModes = useDomainModes();
   const writeBlocked = readOnly || presentation || switchingProject;
 
-  const [logText, setLogText] = useState(initialLogText);
+  const [sessionData, setSessionData] = useState<SessionViewData>(() => buildSessionViewData(initialLogText, sessionId));
   const [hostSessionMeta, setHostSessionMeta] = useState<HostSession | null>(null);
   const [loadingLog, setLoadingLog] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -602,9 +431,7 @@ export function SessionChatPane({
   const [activeToolHint, setActiveToolHint] = useState<string | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
   const [approvals, setApprovals] = useState<AgentApproval[]>([...initialApprovals]);
-  const [turnMountsByIndex, setTurnMountsByIndex] = useState<Record<number, DomainModeTurnMountState>>(
-    () => ({ ...(initialTurnMounts ?? {}) }),
-  );
+  const [turnMountsByIndex, setTurnMountsByIndex] = useState<Record<number, DomainModeTurnMountState>>({});
   const [streamingMount, setStreamingMount] = useState<DomainModeTurnMountState | null>(initialStreamingMount);
 
   // Execution channel state synced with host catalog
@@ -631,19 +458,16 @@ export function SessionChatPane({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const feedEndRef = useRef<HTMLDivElement>(null);
   const composingRef = useRef(false);
-  const abortRef = useRef<AbortController | null>(null);
-  const observerRef = useRef<CanvasHostObserver | null>(null);
-  const observerInteractionRef = useRef<CanvasHostSnapshot['interaction']>(null);
-  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeTurnRef = useRef<SessionTurnController | null>(null);
 
   // Load presets & model catalog (matching CanvasToolbar ADR-0010 channel sync)
   useEffect(() => {
     let active = true;
     setPresets(getFallbackDshPresets(locale));
-    void listAvailableDshPresets(locale).then((list) => {
+    void listAvailableHostPresets(locale).then((list) => {
       if (active && list.length > 0) setPresets(list);
     });
-    void getAvailableDshModelCatalog().then((nextCatalog) => {
+    void getAvailableHostModelCatalog().then((nextCatalog) => {
       if (active && (nextCatalog.models.length > 0 || nextCatalog.defaultSelection !== null)) {
         setCatalog(nextCatalog);
       }
@@ -651,11 +475,8 @@ export function SessionChatPane({
     return () => { active = false; };
   }, [domainExtensions, locale]);
 
-  // Parse session log deterministically for turns, receipts, and stage events
-  const parsedSession = useMemo<ParsedSession>(
-    () => (logText ? parseSessionJsonl(logText) : { sessionId, cwd: null, title: null, turns: [] }),
-    [logText, sessionId],
-  );
+  const parsedSession = sessionData.parsed;
+  const extractedStageEvents = sessionData.stageEvents;
 
   // Follow dsh-agent-preset-registry semantics: lock preset after the first turn to protect KV Cache.
   const isPresetLocked = Boolean(sessionId && parsedSession.turns.length > 0);
@@ -679,10 +500,14 @@ export function SessionChatPane({
     }
   }, [effectiveAgentPreset, activeQuickTasks, pendingQuickTaskId]);
 
-  // Load slash skills and workspace signals for current session / workspace / preset
+  // Load slash skills and workspace signals via shared 30s TTL cached loader
   useEffect(() => {
     let active = true;
-    void fetchSessionSkills(sessionId, workspaceId, effectiveAgentPreset).then((result) => {
+    void loadHostSkillsCatalog({
+      sessionId,
+      workspaceId,
+      agentPreset: effectiveAgentPreset,
+    }).then((result) => {
       if (active) {
         setHostSkills(result.skills);
         setWorkspaceSignals(result.workspaceSignals);
@@ -722,11 +547,6 @@ export function SessionChatPane({
     });
   }, [slice.composerPrefillDraft, draft, workspaceId, consumeComposerPrefillDraft]);
 
-  const extractedStageEvents = useMemo<ExtractedSessionStageEvent[]>(
-    () => extractStageEventsFromSessionLog(logText),
-    [logText],
-  );
-
   const stageEventsByTurn = useMemo(() => {
     const map = new Map<number, ExtractedSessionStageEvent[]>();
     for (const evt of extractedStageEvents) {
@@ -758,11 +578,15 @@ export function SessionChatPane({
     setLoadingLog(true);
     setLoadError(null);
     try {
-      const { logText: fetched, session } = await fetchSessionLogById(targetSessionId);
-      setLogText(fetched);
+      const { logText: fetched, session } = await loadSessionLogWithMeta(targetSessionId);
+      const nextData = buildSessionViewData(fetched, targetSessionId);
+      setSessionData(nextData);
       if (session) setHostSessionMeta(session);
-      if (fetched) {
-        ingestSessionLogEvents(workspaceId, fetched, { autoRefresh: false });
+      if (nextData.rawEvents.length > 0) {
+        ingestSessionLogEvents(workspaceId, nextData.rawEvents, {
+          autoRefresh: false,
+          sessionId: nextData.parsed.sessionId ?? targetSessionId,
+        });
       }
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : '读取会话记录失败');
@@ -776,23 +600,26 @@ export function SessionChatPane({
     setMoreOpen(false);
     setSendError(null);
     if (!sessionId) {
-      if (!initialLogText) setLogText('');
+      if (!initialLogText) setSessionData(buildSessionViewData('', null));
       setHostSessionMeta(null);
       return;
     }
     if (initialLogText) {
-      ingestSessionLogEvents(workspaceId, initialLogText, { autoRefresh: false });
+      const initialData = buildSessionViewData(initialLogText, sessionId);
+      setSessionData(initialData);
+      ingestSessionLogEvents(workspaceId, initialData.rawEvents, {
+        autoRefresh: false,
+        sessionId: initialData.parsed.sessionId ?? sessionId,
+      });
       return;
     }
     void refreshActiveSessionLog(sessionId);
   }, [sessionId, initialLogText, workspaceId, refreshActiveSessionLog, ingestSessionLogEvents]);
 
-  // Cleanup live observer/timers on unmount
+  // Cleanup active turn controller on unmount
   useEffect(() => () => {
-    abortRef.current?.abort();
-    observerRef.current?.release();
-    observerRef.current = null;
-    if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
+    void activeTurnRef.current?.cancel();
+    activeTurnRef.current = null;
   }, []);
 
   // Slash & mention popup calculations
@@ -893,21 +720,15 @@ export function SessionChatPane({
     setCustomTitleBySession((prev) => ({ ...prev, [activeSessionKey]: clean }));
     setLockedTitleBySession((prev) => ({ ...prev, [activeSessionKey]: true }));
     if (sessionId) {
-      const hostRename = (window as unknown as {
-        __dshThoughtDagHost?: { renameSession?: (id: string, title: string) => Promise<void> | void };
-      }).__dshThoughtDagHost?.renameSession;
-      if (typeof hostRename === 'function') {
-        try {
-          await hostRename(sessionId, clean);
-        } catch { /* keep local title */ }
-      }
+      try {
+        await renameRuntimeSession(sessionId, clean);
+      } catch { /* keep local title */ }
     }
   };
 
   const handleNewSession = () => {
-    abortRef.current?.abort();
-    observerRef.current?.release();
-    observerRef.current = null;
+    void activeTurnRef.current?.cancel();
+    activeTurnRef.current = null;
     setSending(false);
     setStreamText('');
     setActiveToolHint(null);
@@ -916,7 +737,7 @@ export function SessionChatPane({
     setPendingQuickTaskId(null);
     setStreamingMount(null);
     setTurnMountsByIndex({});
-    setLogText('');
+    setSessionData(buildSessionViewData('', null));
     setHostSessionMeta(null);
     onSelectSession(null);
   };
@@ -944,12 +765,7 @@ export function SessionChatPane({
   const handleForkSession = async () => {
     if (!sessionId || sending) return;
     try {
-      const hostFork = typeof window !== 'undefined'
-        ? window.__dshThoughtDagHost?.canvasExecution?.fork
-        : undefined;
-      const forkedId = typeof hostFork === 'function'
-        ? await hostFork({ sessionId })
-        : await forkSession(sessionId);
+      const forkedId = await forkRuntimeSession(sessionId);
       if (forkedId) {
         onSelectSession(forkedId);
         notify('success', isEn ? `Forked session ${forkedId}` : `已分叉新会话 ${forkedId}`);
@@ -960,14 +776,8 @@ export function SessionChatPane({
   };
 
   const handleStopStream = async () => {
-    abortRef.current?.abort();
-    if (observerRef.current?.cancel) {
-      try {
-        await observerRef.current.cancel();
-      } catch { /* ignore */ }
-    }
-    observerRef.current?.release();
-    observerRef.current = null;
+    await activeTurnRef.current?.cancel();
+    activeTurnRef.current = null;
     setSending(false);
     setActiveToolHint(null);
   };
@@ -976,14 +786,11 @@ export function SessionChatPane({
     approval: AgentApproval,
     decision: 'allowed-once' | 'rejected',
   ) => {
-    const observer = observerRef.current;
-    const interaction = observerInteractionRef.current;
-    if (observer && interaction && interaction.answerable && (interaction.key === approval.id || interaction.callId === approval.callId)) {
-      await observer.answerApproval(interaction.key, interaction.callId ?? approval.callId ?? approval.id, decision);
-      setApprovals((prev) => prev.filter((item) => item.id !== approval.id));
+    if (activeTurnRef.current) {
+      await activeTurnRef.current.answerApproval(approval, decision);
       return;
     }
-    await answerApproval(approval.id, { outcome: decision });
+    await answerRuntimeApproval({ approval, decision });
     setApprovals((prev) => prev.filter((item) => item.id !== approval.id));
   };
 
@@ -991,14 +798,11 @@ export function SessionChatPane({
     approval: AgentApproval,
     answers: Array<{ id: string; selected: string[]; custom?: string }>,
   ) => {
-    const observer = observerRef.current;
-    const interaction = observerInteractionRef.current;
-    if (observer?.answerQuestion && interaction && interaction.answerable) {
-      await observer.answerQuestion(interaction.key, interaction.callId ?? approval.callId ?? approval.id, answers);
-      setApprovals((prev) => prev.filter((item) => item.id !== approval.id));
+    if (activeTurnRef.current) {
+      await activeTurnRef.current.answerApprovalForm(approval, answers);
       return;
     }
-    await answerApproval(approval.id, { answers });
+    await answerRuntimeApproval({ approval, answers });
     setApprovals((prev) => prev.filter((item) => item.id !== approval.id));
   };
 
@@ -1017,7 +821,6 @@ export function SessionChatPane({
       workspaceId,
       slice,
     });
-    const normalizedModel = toCanvasModelId(agentModel);
     const cwd = resolveWorkspaceCwd(workspaceId);
     const activeQuickTaskId = reconcilePendingQuickTask(
       pendingQuickTaskId,
@@ -1027,15 +830,6 @@ export function SessionChatPane({
     );
     const expectedTurnIndex = parsedSession.turns.length;
 
-    const preMount = classifyLocalPreMount({
-      agentPreset: effectiveAgentPreset,
-      prompt: trimmed,
-      quickTaskId: activeQuickTaskId,
-      knownSkills: hostSkills,
-      activePackId: activeDomainMode?.packId,
-    });
-    let resolvedMount: DomainModeTurnMountState = preMount.turn;
-
     setSendError(null);
     setSending(true);
     setStreamText('');
@@ -1043,217 +837,74 @@ export function SessionChatPane({
     setDraft('');
     setPendingQuickTaskId(null);
     setPopupDismissed(false);
-    setStreamingMount(preMount.turn.phase === 'idle' || preMount.turn.phase === 'skipped' ? null : preMount.turn);
-
-    const resolveDynamicMountForTurn = async (targetSid?: string | null) => {
-      if (preMount.immediate) {
-        if (preMount.turn.routeKind === 'explicit_slash' && !isBuiltinPresetId(effectiveAgentPreset)) {
-          const explicitRes = await mountDynamicDomainSkills({
-            agentPreset: effectiveAgentPreset,
-            prompt: outgoingPrompt,
-            ...(targetSid ? { sessionId: targetSid } : {}),
-            ...(workspaceId ? { workspaceId } : {}),
-            ...(workspaceSignals.length > 0 ? { workspaceSignals } : {}),
-          });
-          // Always reconcile optimistic /cmd capsule with the host's authoritative outcome
-          // (so skipped/none/fail_open clears stale optimistic capsules cleanly).
-          resolvedMount = turnMountStateFromResult(explicitRes);
-          setStreamingMount(
-            resolvedMount.phase === 'idle' || resolvedMount.phase === 'skipped'
-              ? null
-              : resolvedMount,
-          );
-        }
-        return;
-      }
-      const mountRes = await mountDynamicDomainSkills({
-        agentPreset: effectiveAgentPreset,
-        prompt: outgoingPrompt,
-        ...(targetSid ? { sessionId: targetSid } : {}),
-        ...(activeQuickTaskId ? { quickTaskId: activeQuickTaskId } : {}),
-        ...(workspaceId ? { workspaceId } : {}),
-        ...(workspaceSignals.length > 0 ? { workspaceSignals } : {}),
-      });
-      resolvedMount = turnMountStateFromResult(mountRes);
-      setStreamingMount(resolvedMount);
-    };
-
-    const hostExec = typeof window !== 'undefined'
-      ? window.__dshThoughtDagHost?.canvasExecution
-      : undefined;
 
     try {
-      if (hostExec && typeof hostExec.create === 'function' && typeof hostExec.observe === 'function') {
-        const finalizedSessionId = await ensureBlankSessionTargetPreset({
-          sessionId,
-          turnsCount: parsedSession.turns.length,
-          recordedAgentPreset: parsedSession.agentPreset,
-          targetAgentPreset: effectiveAgentPreset,
-          workspaceId,
-          cwd,
-          hostExec,
-          onSelectSession,
-        });
-        clearCitedReports(workspaceId);
-        resetStageContextTurnDismissal(workspaceId);
-        await resolveDynamicMountForTurn(finalizedSessionId);
-
-        let resolveTurnDone!: () => void;
-        const turnDonePromise = new Promise<void>((resolve) => {
-          resolveTurnDone = resolve;
-        });
-
-        let sawRunning = false;
-        let settled = false;
-        const finishTurn = () => {
-          if (settled) return;
-          settled = true;
-          resolveTurnDone();
-        };
-
-        const observer = await hostExec.observe(finalizedSessionId, (snapshot) => {
-          observerInteractionRef.current = snapshot.interaction;
-          const latestLive = snapshot.liveAnswers?.at(-1)?.text;
-          if (typeof latestLive === 'string') {
-            setStreamText(latestLive);
+      const turnResult = await runSessionModeTurn({
+        sessionId,
+        turnsCount: parsedSession.turns.length,
+        recordedAgentPreset: parsedSession.agentPreset,
+        displayPrompt: trimmed,
+        outgoingPrompt,
+        agentPreset: effectiveAgentPreset,
+        model: agentModel,
+        reasoningEffort: agentReasoningEffort,
+        workspaceId,
+        cwd,
+        quickTaskId: activeQuickTaskId,
+        workspaceSignals,
+        knownSkills: hostSkills,
+        activePackId: activeDomainMode?.packId,
+        initialEvents: sessionData.rawEvents,
+        initialSeq: sessionData.lastSeq,
+        onControllerReady: (controller) => {
+          activeTurnRef.current = controller;
+        },
+        onSelectSession: (nextSid) => onSelectSession(nextSid),
+        onBeforeSubmit: () => {
+          clearCitedReports(workspaceId);
+          resetStageContextTurnDismissal(workspaceId);
+        },
+        onMountStateChange: (mountState) => {
+          setStreamingMount(mountState);
+        },
+        onStreamText: (fullText) => setStreamText(fullText),
+        onToolHint: (hint) => setActiveToolHint(hint),
+        onApprovalsChange: (updater) => setApprovals(updater),
+        onSessionSnapshot: (snap) => {
+          if (snap.sessionMeta) setHostSessionMeta(snap.sessionMeta);
+          const stageSource = snap.events ?? snap.logText ?? '';
+          const nextStageEvents = stageSource
+            ? extractStageEventsFromSessionLog(stageSource, {
+              sessionId: snap.parsedSession.sessionId ?? snap.sessionId,
+            })
+            : [];
+          setSessionData((prev) => ({
+            parsed: snap.parsedSession,
+            stageEvents: nextStageEvents,
+            rawEvents: snap.events ?? prev.rawEvents,
+            lastSeq: snap.nextSeq,
+          }));
+          if (stageSource) {
+            ingestSessionLogEvents(workspaceId, stageSource, {
+              autoRefresh: snap.autoRefresh,
+              sessionId: snap.parsedSession.sessionId ?? snap.sessionId,
+            });
           }
-          if (snapshot.interaction && snapshot.interaction.answerable) {
-            const inter = snapshot.interaction;
-            const mapped: AgentApproval = {
-              id: inter.key,
-              kind: inter.kind === 'question' ? 'form' : 'confirm',
-              toolName: inter.toolName ?? 'tool',
-              callId: inter.callId,
-              reason: inter.reason,
-              name: inter.toolName ?? 'tool',
-              query: inter.reason ?? inter.toolName ?? '',
-              arguments: null,
-              ...(inter.questions
-                ? {
-                    questions: inter.questions.map((q) => ({
-                      ...q,
-                      options: q.options ?? [],
-                    })),
-                  }
-                : {}),
-            };
-            setApprovals([mapped]);
-          } else {
-            setApprovals([]);
-          }
-          if (snapshot.running) {
-            sawRunning = true;
-          } else if (sawRunning || snapshot.removed || snapshot.error) {
-            finishTurn();
-          }
-        });
-        observerRef.current = observer;
+        },
+      });
 
-        const submitResult = await observer.submit(
-          outgoingPrompt,
-          async () => { /* session id already tracked */ },
-          undefined,
-          undefined,
-          {
-            agentPreset: effectiveAgentPreset,
-            model: normalizedModel,
-            ...(agentReasoningEffort ? { reasoningEffort: agentReasoningEffort } : {}),
-          },
-        );
-        if (!submitResult.accepted) {
-          throw new Error(submitResult.error || '宿主未接受本次会话输入');
-        }
-
-        // Poll session log periodically while running so Stage Actions & charts project in real time
-        const pollLoop = () => {
-          if (settled) return;
-          void fetchSessionLogById(finalizedSessionId).then(({ logText: fetched }) => {
-            if (fetched) {
-              setLogText(fetched);
-              ingestSessionLogEvents(workspaceId, fetched, { autoRefresh: true });
-            }
-          }).catch(() => {});
-          if (!settled) {
-            pollTimerRef.current = setTimeout(pollLoop, 900);
-          }
-        };
-        pollTimerRef.current = setTimeout(pollLoop, 600);
-
-        await turnDonePromise;
-        if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
-        observer.release();
-        observerRef.current = null;
-        observerInteractionRef.current = null;
-
-        await refreshActiveSessionLog(finalizedSessionId);
-        if (resolvedMount.phase !== 'idle' && resolvedMount.phase !== 'skipped') {
-          setTurnMountsByIndex((prev) => ({ ...prev, [expectedTurnIndex]: resolvedMount }));
+      if (!turnResult.cancelled) {
+        if (turnResult.resolvedMount.phase !== 'idle' && turnResult.resolvedMount.phase !== 'skipped') {
+          setTurnMountsByIndex((prev) => ({ ...prev, [expectedTurnIndex]: turnResult.resolvedMount }));
         }
         // Non-blocking stage metadata refresh (marks changed data files stale without auto-rerunning)
         void loadWorkspaceStage(workspaceId, { forceRefresh: true });
-      } else {
-        // Fallback: same-origin `/thoughtdag/api/stream`
-        const controller = new AbortController();
-        abortRef.current = controller;
-        clearCitedReports(workspaceId);
-        resetStageContextTurnDismissal(workspaceId);
-        const streamTargetSessionId = (
-          sessionId
-          && parsedSession.turns.length === 0
-          && parsedSession.agentPreset
-          && parsedSession.agentPreset !== effectiveAgentPreset
-        )
-          ? null
-          : sessionId;
-        await resolveDynamicMountForTurn(streamTargetSessionId);
-
-        let streamedSessionId = streamTargetSessionId;
-        const result = await streamAgentTurn({
-          question: outgoingPrompt,
-          sessionId: streamTargetSessionId,
-          cwd,
-          model: normalizedModel,
-          agentPreset: effectiveAgentPreset,
-          handlers: {
-            signal: controller.signal,
-            onText: (_chunk, full) => setStreamText(full),
-            onTool: (tool) => setActiveToolHint(`${tool.name}: ${tool.query}`),
-            onSession: (nextSid) => {
-              streamedSessionId = nextSid;
-              if (nextSid !== sessionId) onSelectSession(nextSid);
-            },
-            onApproval: (approval) => {
-              setApprovals((prev) => [...prev.filter((item) => item.id !== approval.id), approval]);
-            },
-            onApprovalDecided: ({ id }) => {
-              setApprovals((prev) => prev.filter((item) => item.id !== id));
-            },
-          },
-        });
-
-        const finalSid = result.sessionId ?? streamedSessionId;
-        if (finalSid) {
-          if (finalSid !== sessionId) onSelectSession(finalSid);
-          await refreshActiveSessionLog(finalSid);
-          // Re-ingest with autoRefresh enabled for newly emitted set_report_filters
-          const { logText: latest } = await fetchSessionLogById(finalSid);
-          if (latest) {
-            setLogText(latest);
-            ingestSessionLogEvents(workspaceId, latest, { autoRefresh: true });
-          }
-        }
-        if (resolvedMount.phase !== 'idle' && resolvedMount.phase !== 'skipped') {
-          setTurnMountsByIndex((prev) => ({ ...prev, [expectedTurnIndex]: resolvedMount }));
-        }
-        void loadWorkspaceStage(workspaceId, { forceRefresh: true });
       }
     } catch (error) {
-      if ((error as { name?: string })?.name !== 'AbortError') {
-        setSendError(error instanceof Error ? error.message : '发送消息失败');
-        setDraft((prev) => prev || trimmed);
-      }
+      setSendError(error instanceof Error ? error.message : '发送消息失败');
+      setDraft((prev) => prev || trimmed);
     } finally {
-      abortRef.current = null;
+      activeTurnRef.current = null;
       setSending(false);
       setStreamText('');
       setStreamingMount(null);
@@ -1476,7 +1127,7 @@ export function SessionChatPane({
                   disabled={!sessionId}
                   onClick={() => {
                     setMoreOpen(false);
-                    if (sessionId && !openDshSession(sessionId)) {
+                    if (sessionId && !openRuntimeNativeSession(sessionId)) {
                       notify('info', isEn ? 'Host session view unavailable in this runtime.' : '当前运行环境不支持直接打开宿主原会话。');
                     }
                   }}
@@ -2109,7 +1760,6 @@ export function SessionChatPane({
                 locked={isPresetLocked}
                 compact
                 openUp
-                defaultOpen={initialPresetPopoverOpen}
                 onSelect={handleSelectSessionPreset}
                 onStartNewSession={handleNewSession}
               />
@@ -2124,7 +1774,6 @@ export function SessionChatPane({
                   disabled={writeBlocked}
                   compact
                   openUp
-                  defaultOpen={initialQuickTasksPopoverOpen}
                   onSelectQuickTask={handlePickSessionQuickTask}
                 />
               ) : null}

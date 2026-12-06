@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { openBranchDraft, addBranchReference, openFanInDraft } from './canvas-draft-store.ts';
-import { sendDshTurn } from './dsh-canvas-session.ts';
+import { sendDshTurn } from './canvas-turn/index.ts';
 import { emptyHistory } from './history.ts';
 import { decodeGraph, encodeGraph, type WorkbenchNode } from './model.ts';
 import type { TurnToolReadReceipt } from './provenance-types.ts';

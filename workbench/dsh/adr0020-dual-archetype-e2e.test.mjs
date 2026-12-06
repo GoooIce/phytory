@@ -16,11 +16,7 @@ import {
   WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
   validateStageAction,
 } from '../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs'
-import {
-  clearRegisteredDomainReportExtensions,
-  getRegisteredDomainStageActions,
-  registerDomainPackReportExtensions,
-} from './domain-extensions.mjs'
+import { createDomainPackHostRuntime } from './domain-pack-runtime.mjs'
 import { buildStageActionTool } from './stage-action-tool.mjs'
 import { createWorkspaceReportsHandler } from './workspace-reports.mjs'
 
@@ -161,9 +157,6 @@ function seedSqliteCohortDb(dbPath, extraRows = []) {
 }
 
 test('Archetype A E2E (zero domain pack): coded longitudinal Analysis Index (SQLite + DuckDB), semantic missing codes, linked shared filters, staleness, and offline rebuild', async (t) => {
-  t.after(() => clearRegisteredDomainReportExtensions())
-  clearRegisteredDomainReportExtensions()
-
   const wsDir = await mkdtemp(join(tmpdir(), 'phytory-archetype-a-ws-'))
   const dshHome = await mkdtemp(join(tmpdir(), 'phytory-archetype-a-dsh-'))
   t.after(() => rm(wsDir, { recursive: true, force: true }))
@@ -763,9 +756,6 @@ test('Archetype A E2E (zero domain pack): coded longitudinal Analysis Index (SQL
 })
 
 test('Archetype B E2E (hybrid base presets + neutral smoke domain pack): manifest validation, loopback read-only sidecar, isolated panel, selective degradation, and pack Stage Action', async (t) => {
-  t.after(() => clearRegisteredDomainReportExtensions())
-  clearRegisteredDomainReportExtensions()
-
   const wsDir = await mkdtemp(join(tmpdir(), 'phytory-archetype-b-ws-'))
   t.after(() => rm(wsDir, { recursive: true, force: true }))
   await mkdir(join(wsDir, '.phytory', 'analysis-index'), { recursive: true })
@@ -949,15 +939,19 @@ test('Archetype B E2E (hybrid base presets + neutral smoke domain pack): manifes
   const validatedManifest = validateManifestObject(neutralPackManifest)
   assert.equal(validatedManifest.packId, 'neutral-hybrid-pack')
 
-  registerDomainPackReportExtensions([
-    {
-      id: neutralPackManifest.packId,
-      name: neutralPackManifest.name,
-      reportPresets: neutralPackManifest.workbenchExtensions.reportPresets,
-      stageActions: neutralPackManifest.workbenchExtensions.stageActions,
-      stageViews: neutralPackManifest.workbenchExtensions.stageViews,
-    },
-  ])
+  const domainRuntime = createDomainPackHostRuntime({
+    domainExtensions: [
+      {
+        id: neutralPackManifest.packId,
+        name: neutralPackManifest.name,
+        reportPresets: neutralPackManifest.workbenchExtensions.reportPresets,
+        stageActions: neutralPackManifest.workbenchExtensions.stageActions,
+        stageViews: neutralPackManifest.workbenchExtensions.stageViews,
+      },
+    ],
+  })
+  t.after(() => domainRuntime.dispose())
+  domainRuntime.loadCatalogSync()
 
   // 3. Spin up a real loopback HTTP read-only sidecar server
   let sidecarMode = 'ok'
@@ -1026,6 +1020,7 @@ test('Archetype B E2E (hybrid base presets + neutral smoke domain pack): manifes
 
   // Step B1: Unbound dataset requirement degrades ONLY the sidecar card; base preset & micro-panel stay ready
   const unboundHandler = createWorkspaceReportsHandler(ctx, {
+    domainRuntime,
     sidecarEndpoints: new Map([['neutral-hybrid-pack', { baseUrl: sidecarUrl, status: 'ready' }]]),
     domainPackBindings: { 'neutral-hybrid-pack': {} },
   })
@@ -1050,6 +1045,7 @@ test('Archetype B E2E (hybrid base presets + neutral smoke domain pack): manifes
 
   // Step B2: Bound dataset + ready sidecar -> full query with readonly header + sharedFilters + focusedEntity
   const readyHandler = createWorkspaceReportsHandler(ctx, {
+    domainRuntime,
     sidecarEndpoints: new Map([['neutral-hybrid-pack', { baseUrl: sidecarUrl, status: 'ready' }]]),
     domainPackBindings: { 'neutral-hybrid-pack': { 'reference-matrix': '/tmp/mock-matrix' } },
   })
@@ -1101,7 +1097,7 @@ test('Archetype B E2E (hybrid base presets + neutral smoke domain pack): manifes
   assert.equal(baseWhileDegraded.json.table.rows.length, 1)
 
   // Step B4: emit_stage_action tool accepts ADR-0020 base actions & registered pack action, rejects invalid actions
-  const registeredActions = getRegisteredDomainStageActions()
+  const registeredActions = domainRuntime.getStageActions()
   const tool = buildStageActionTool({ getRegisteredPackActions: () => registeredActions })
   const sharedAct = await tool.execute({
     action: 'set_shared_filters',

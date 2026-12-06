@@ -56,7 +56,7 @@ test('the actual draft save persists frozen scope and exact recompilation; share
   assert.equal(restored.nodes[0].data.canvasExecution, undefined);
   assert.equal(restored.nodes[0].data.record, null);
   assert.equal(stored.values[projectKey].untouched, 'KEEP');
-  const { dispatchCanvasRequest } = await import('./canvas-execution.ts');
+  const { dispatchCanvasRequest } = await import('./canvas-turn/index.ts');
   let hostAccess = 0;
   Object.defineProperty(window, '__dshThoughtDagHost', { configurable: true, get: () => { hostAccess++; throw new Error('must not reach host'); } });
   const currentGraph = useWorkbench.getState();

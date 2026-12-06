@@ -14,15 +14,7 @@ import {
 import {
   buildDomainPackCredentialRef,
   computeDomainModeStaticCapabilities,
-  validateDomainPackMcpServers,
-  validateDomainPackOptionalCredentials,
 } from '../../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
-import { validateWorkflowHooks } from '../../../../packages/workbench-protocols/src/workflow-hooks-contract.mjs';
-import {
-  validateDomainReportPreset,
-  validateDomainStageActionDef,
-  validateStageViewDef,
-} from '../../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import {
   BASE_RESERVED_SYMBOLS,
   detectSymbolCollisions,
@@ -37,7 +29,6 @@ import {
   installVerifiedPack,
   loadPackBindings,
   loadPacksState,
-  readInstalledManifest,
   readInstalledPackMetadata,
   resolveSafePackAsset,
   savePackBindings,
@@ -56,15 +47,12 @@ function normalizeErrorResponse(err, fallbackCode = 'ERR_DOMAIN_PACK') {
   };
 }
 
-function normalizePackOptionalCredentials(packId, manifest, validatedMcpServers) {
+function normalizePackOptionalCredentials(packId, resolvedOptionalCredentials = [], resolvedMcpServers = []) {
   const byEnv = new Map();
-  const topRes = validateDomainPackOptionalCredentials(manifest?.optionalCredentials, 'manifest.optionalCredentials');
-  if (topRes.ok) {
-    for (const c of topRes.optionalCredentials) {
-      byEnv.set(c.envVar, { ...c, credentialRef: buildDomainPackCredentialRef(packId, c.envVar) });
-    }
+  for (const c of resolvedOptionalCredentials || []) {
+    byEnv.set(c.envVar, { ...c, credentialRef: buildDomainPackCredentialRef(packId, c.envVar) });
   }
-  for (const srv of validatedMcpServers) {
+  for (const srv of resolvedMcpServers || []) {
     for (const c of srv.optionalCredentials || []) {
       if (!byEnv.has(c.envVar)) {
         byEnv.set(c.envVar, { ...c, credentialRef: buildDomainPackCredentialRef(packId, c.envVar) });
@@ -119,9 +107,8 @@ function buildNextMcpServerStateMap(validatedMcpServers, existingStateMap = {}) 
   return next;
 }
 
-function summarizeMcpServersForUi(packId, rawServers, savedStateMap = {}) {
-  const validated = validateDomainPackMcpServers(rawServers);
-  const servers = validated.ok ? validated.mcpServers : [];
+function summarizeMcpServersForUi(packId, resolvedMcpServers = [], savedStateMap = {}) {
+  const servers = Array.isArray(resolvedMcpServers) ? resolvedMcpServers : [];
   return servers.map((srv) => {
     const state = resolvePersistedMcpServerState(srv, savedStateMap);
     const declaredTools = Array.isArray(srv.declaredTools) ? srv.declaredTools : [];
@@ -151,13 +138,16 @@ function summarizeMcpServersForUi(packId, rawServers, savedStateMap = {}) {
   });
 }
 
-function buildRuntimeMcpServersForOverlay(packId, manifest, savedStateMap = {}) {
-  const validated = validateDomainPackMcpServers(manifest?.mcpServers);
-  if (!validated.ok) return [];
-  const topCreds = validateDomainPackOptionalCredentials(manifest?.optionalCredentials, 'manifest.optionalCredentials');
-  const packLevelCreds = topCreds.ok ? topCreds.optionalCredentials : [];
+function buildRuntimeMcpServersForOverlay(
+  packId,
+  resolvedMcpServers = [],
+  resolvedOptionalCredentials = [],
+  savedStateMap = {},
+) {
+  const servers = Array.isArray(resolvedMcpServers) ? resolvedMcpServers : [];
+  const packLevelCreds = Array.isArray(resolvedOptionalCredentials) ? resolvedOptionalCredentials : [];
 
-  return validated.mcpServers.map((srv) => {
+  return servers.map((srv) => {
     const state = resolvePersistedMcpServerState(srv, savedStateMap);
     const credMap = new Map();
     for (const c of [...packLevelCreds, ...(srv.optionalCredentials || [])]) {
@@ -196,9 +186,19 @@ function buildRuntimeMcpServersForOverlay(packId, manifest, savedStateMap = {}) 
 
 function buildOverlayExtensionEntry(
   packId,
-  manifest,
-  versionDir,
-  { resolvedSkills = [], resolvedQuickTasks = [], mcpServerState = {} } = {},
+  {
+    manifest,
+    versionDir,
+    resolvedSkills = [],
+    resolvedQuickTasks = [],
+    resolvedMcpServers = [],
+    resolvedOptionalCredentials = [],
+    resolvedReportPresets = [],
+    resolvedStageActions = [],
+    resolvedStageViews = [],
+    resolvedWorkflowHooks = null,
+  },
+  { mcpServerState = {} } = {},
 ) {
   const ext = manifest.workbenchExtensions || {};
   const extensionModulePath = ext.extensionModule
@@ -241,43 +241,14 @@ function buildOverlayExtensionEntry(
           : {}),
       }
     : null;
-  const presetDescriptors = domainMode
-    ? [
-        {
-          id: domainMode.presetId,
-          name: domainMode.name,
-          description: domainMode.description,
-          ...(typeof domainMode.order === 'number' ? { order: domainMode.order } : {}),
-          basePreset: domainMode.basePreset,
-          skillMounting: domainMode.skillMounting,
-        },
-      ]
-    : [];
-  const presets = presetDescriptors.map((p) => p.id);
+  const presets = domainMode ? [domainMode.presetId] : [];
 
-  const slashSkills = resolvedSkills.length > 0
-    ? resolvedSkills.map((s) => ({
-        name: s.name,
-        role: s.role,
-        invocationPolicy: s.invocationPolicy,
-        description: s.description,
-        ...(s.titleZh ? { titleZh: s.titleZh } : {}),
-        ...(s.group ? { group: s.group } : {}),
-        ...(s.groupLabel ? { groupLabel: s.groupLabel } : {}),
-        ...(s.routeSummary ? { routeSummary: s.routeSummary } : {}),
-        ...(Array.isArray(s.requiredDatasetSlots) && s.requiredDatasetSlots.length > 0
-          ? { requiredDatasetSlots: [...s.requiredDatasetSlots] }
-          : {}),
-        ...(Array.isArray(s.requiresWorkspaceSignals) && s.requiresWorkspaceSignals.length > 0
-          ? { requiresWorkspaceSignals: [...s.requiresWorkspaceSignals] }
-          : {}),
-        domainPackId: packId,
-      }))
-    : Array.isArray(ext.slashSkills)
-      ? ext.slashSkills
-      : [];
-
-  const mcpServersRuntime = buildRuntimeMcpServersForOverlay(packId, manifest, mcpServerState);
+  const mcpServersRuntime = buildRuntimeMcpServersForOverlay(
+    packId,
+    resolvedMcpServers,
+    resolvedOptionalCredentials,
+    mcpServerState,
+  );
   const capabilities = computeDomainModeStaticCapabilities({
     skillMounting: domainMode?.skillMounting || 'static',
     skills: resolvedSkills,
@@ -291,54 +262,10 @@ function buildOverlayExtensionEntry(
   const quickTasksIndexPath = typeof manifest.quickTasksIndex === 'string' && manifest.quickTasksIndex.trim()
     ? manifest.quickTasksIndex.trim()
     : undefined;
-
-  const workflowHooksRes = manifest.workflowHooks
-    ? validateWorkflowHooks(manifest.workflowHooks, {
-        packId,
-        hasSidecar: Boolean(manifest.sidecar),
-        requireDeclaredSidecar: false,
-      })
-    : null;
-  const workflowHooks = workflowHooksRes?.ok ? workflowHooksRes.hooks : undefined;
-
-  const reportPresets = [];
-  if (Array.isArray(ext.reportPresets)) {
-    for (const rawPreset of ext.reportPresets) {
-      const check = validateDomainReportPreset(rawPreset, {
-        packId,
-        hasSidecar: Boolean(manifest.sidecar),
-        requireDeclaredSidecar: false,
-      });
-      if (check.ok) reportPresets.push(check.preset);
-    }
-  }
-
-  const stageActions = [];
-  if (Array.isArray(ext.stageActions)) {
-    for (const rawAction of ext.stageActions) {
-      const check = validateDomainStageActionDef(rawAction, { packId });
-      if (check.ok) stageActions.push(check.actionDef);
-    }
-  }
-
-  const stageViews = [];
-  if (Array.isArray(ext.stageViews)) {
-    for (const rawView of ext.stageViews) {
-      const check = validateStageViewDef(rawView);
-      if (check.ok) stageViews.push(check.stageView);
-    }
-  }
-
-  const publicDomainMode = domainMode
-    ? {
-        presetId: domainMode.presetId,
-        name: domainMode.name,
-        description: domainMode.description,
-        ...(typeof domainMode.order === 'number' ? { order: domainMode.order } : {}),
-        basePreset: domainMode.basePreset,
-        skillMounting: domainMode.skillMounting,
-      }
-    : null;
+  const legacySlashSkills =
+    resolvedSkills.length === 0 && Array.isArray(ext.slashSkills) && ext.slashSkills.length > 0
+      ? ext.slashSkills
+      : [];
 
   return {
     id: packId,
@@ -355,35 +282,20 @@ function buildOverlayExtensionEntry(
     ...(domainMode ? { domainMode } : {}),
     ...(skillsIndexPath ? { skillsIndexPath } : {}),
     ...(!skillsIndexPath && resolvedSkills.length > 0 ? { inlineSkills: resolvedSkills } : {}),
+    ...(legacySlashSkills.length > 0 ? { slashSkills: legacySlashSkills } : {}),
     ...(quickTasksIndexPath ? { quickTasksIndexPath } : {}),
     ...(!quickTasksIndexPath && resolvedQuickTasks.length > 0 ? { inlineQuickTasks: resolvedQuickTasks } : {}),
     ...(mcpServersRuntime.length > 0 ? { mcpServers: mcpServersRuntime } : {}),
     ...(domainMode || resolvedSkills.length > 0 || resolvedQuickTasks.length > 0 || mcpServersRuntime.length > 0
       ? { capabilities }
       : {}),
-    ...(reportPresets.length > 0 ? { reportPresets } : {}),
-    ...(stageActions.length > 0 ? { stageActions } : {}),
-    ...(stageViews.length > 0 ? { stageViews } : {}),
-    ...(workflowHooks ? { workflowHooks } : {}),
+    ...(resolvedReportPresets.length > 0 ? { reportPresets: resolvedReportPresets } : {}),
+    ...(resolvedStageActions.length > 0 ? { stageActions: resolvedStageActions } : {}),
+    ...(resolvedStageViews.length > 0 ? { stageViews: resolvedStageViews } : {}),
+    ...(resolvedWorkflowHooks ? { workflowHooks: resolvedWorkflowHooks } : {}),
     protocolPresets: ext.protocolPresets && typeof ext.protocolPresets === 'object'
       ? { ...ext.protocolPresets }
       : {},
-    descriptor: {
-      id: packId,
-      name: manifest.name || packId,
-      ledgerRoutes: ledgerRoutes.filter((r) => typeof r === 'object'),
-      presets: presetDescriptors,
-      ...(publicDomainMode ? { domainMode: publicDomainMode } : {}),
-      ...(domainMode || resolvedSkills.length > 0 || resolvedQuickTasks.length > 0 || mcpServersRuntime.length > 0
-        ? { capabilities }
-        : {}),
-      ...(resolvedQuickTasks.length > 0 ? { quickTasks: resolvedQuickTasks } : {}),
-      slashSkills,
-      ...(reportPresets.length > 0 ? { reportPresets } : {}),
-      ...(stageActions.length > 0 ? { stageActions } : {}),
-      ...(stageViews.length > 0 ? { stageViews } : {}),
-      ...(workflowHooks ? { workflowHooks } : {}),
-    },
   };
 }
 
@@ -468,8 +380,8 @@ export function createDomainPackController({
       const mcpServerState = record.mcpServerState && typeof record.mcpServerState === 'object'
         ? record.mcpServerState
         : {};
-      const mcpServers = runtime?.manifest?.mcpServers
-        ? summarizeMcpServersForUi(packId, runtime.manifest.mcpServers, mcpServerState)
+      const mcpServers = runtime?.manifest
+        ? summarizeMcpServersForUi(packId, runtime.resolvedMcpServers, mcpServerState)
         : Array.isArray(record.mcpServers)
           ? record.mcpServers.map((srv) => {
               const resolved = resolvePersistedMcpServerState(srv, mcpServerState);
@@ -484,8 +396,8 @@ export function createDomainPackController({
       const optionalCredentials = runtime?.manifest
         ? normalizePackOptionalCredentials(
             packId,
-            runtime.manifest,
-            validateDomainPackMcpServers(runtime.manifest.mcpServers).mcpServers || [],
+            runtime.resolvedOptionalCredentials,
+            runtime.resolvedMcpServers,
           )
         : Array.isArray(record.optionalCredentials)
           ? record.optionalCredentials
@@ -520,12 +432,7 @@ export function createDomainPackController({
         const meta = await readInstalledPackMetadata(dirs.packagesDir, otherId, rec.activeVersion);
         manifests.push({ manifest: meta.manifest, skills: meta.resolvedSkills });
       } catch {
-        try {
-          const m = await readInstalledManifest(dirs.packagesDir, otherId, rec.activeVersion);
-          manifests.push({ manifest: m, skills: Array.isArray(m.skills) ? m.skills : [] });
-        } catch {
-          /* ignore unreadable pack manifest during static scan */
-        }
+        /* ignore unreadable or corrupt peer pack during static scan (boot also disables it) */
       }
     }
     return manifests;
@@ -613,16 +520,9 @@ export function createDomainPackController({
       }
 
       const versionDir = getPackVersionDir(currentDirs.packagesDir, packId, record.activeVersion);
-      let manifest;
-      let resolvedSkills = [];
-      let resolvedQuickTasks = [];
-      let resolvedVersionDir = versionDir;
+      let installedMeta;
       try {
-        const installedMeta = await readInstalledPackMetadata(currentDirs.packagesDir, packId, record.activeVersion);
-        manifest = installedMeta.manifest;
-        resolvedSkills = installedMeta.resolvedSkills;
-        resolvedQuickTasks = installedMeta.resolvedQuickTasks;
-        resolvedVersionDir = installedMeta.versionDir;
+        installedMeta = await readInstalledPackMetadata(currentDirs.packagesDir, packId, record.activeVersion);
       } catch (err) {
         const reason = `Failed to load manifest: ${err.message}`;
         runtimePacks.set(packId, {
@@ -637,6 +537,14 @@ export function createDomainPackController({
         continue;
       }
 
+      const {
+        manifest,
+        resolvedSkills,
+        resolvedMcpServers,
+        resolvedOptionalCredentials,
+        versionDir: resolvedVersionDir,
+      } = installedMeta;
+
       const compat = checkPackCompatibility({
         manifest,
         hostContractVersion,
@@ -650,6 +558,8 @@ export function createDomainPackController({
           status: 'incompatible_disabled',
           reason,
           manifest,
+          resolvedMcpServers,
+          resolvedOptionalCredentials,
           versionDir: resolvedVersionDir,
           skipSidecar: true,
         });
@@ -677,6 +587,8 @@ export function createDomainPackController({
           status: 'conflict_disabled',
           reason,
           manifest,
+          resolvedMcpServers,
+          resolvedOptionalCredentials,
           versionDir: resolvedVersionDir,
           skipSidecar: true,
         });
@@ -763,6 +675,8 @@ export function createDomainPackController({
         status: dataStatus,
         reason: dataReason,
         manifest,
+        resolvedMcpServers,
+        resolvedOptionalCredentials,
         versionDir: resolvedVersionDir,
         bindings: packBindings,
         validatedBindings,
@@ -784,9 +698,7 @@ export function createDomainPackController({
         manifest.workflowHooks
       ) {
         domainExtensions.push(
-          buildOverlayExtensionEntry(packId, manifest, resolvedVersionDir, {
-            resolvedSkills,
-            resolvedQuickTasks,
+          buildOverlayExtensionEntry(packId, installedMeta, {
             mcpServerState: record.mcpServerState || {},
           }),
         );
@@ -878,6 +790,7 @@ export function createDomainPackController({
       resolvedSkills,
       resolvedQuickTasks,
       resolvedMcpServers = [],
+      resolvedOptionalCredentials = [],
       warnings: manifestWarnings = [],
       sha256Map,
     } = validated;
@@ -950,7 +863,11 @@ export function createDomainPackController({
       existing?.mcpServerState || {},
     );
     const mcpServersUi = summarizeMcpServersForUi(manifest.packId, resolvedMcpServers, nextMcpServerState);
-    const optionalCredentialsUi = normalizePackOptionalCredentials(manifest.packId, manifest, resolvedMcpServers);
+    const optionalCredentialsUi = normalizePackOptionalCredentials(
+      manifest.packId,
+      resolvedOptionalCredentials,
+      resolvedMcpServers,
+    );
 
     state.packs[manifest.packId] = {
       packId: manifest.packId,
@@ -1005,19 +922,11 @@ export function createDomainPackController({
       }
       const nextEnabled = Boolean(enabled);
       if (nextEnabled && record.activeVersion) {
-        let candidateManifest;
-        let candidateSkills = null;
-        try {
-          const meta = await readInstalledPackMetadata(dirs.packagesDir, packId, record.activeVersion);
-          candidateManifest = meta.manifest;
-          candidateSkills = meta.resolvedSkills;
-        } catch {
-          candidateManifest = await readInstalledManifest(dirs.packagesDir, packId, record.activeVersion);
-        }
+        const meta = await readInstalledPackMetadata(dirs.packagesDir, packId, record.activeVersion);
         const enabledManifests = await collectEnabledManifests(dirs, state, packId);
         const collisionRes = detectSymbolCollisions({
-          candidateManifest,
-          candidateSkills,
+          candidateManifest: meta.manifest,
+          candidateSkills: meta.resolvedSkills,
           enabledManifests,
           baseSymbols,
         });
@@ -1050,7 +959,7 @@ export function createDomainPackController({
       if (typeof requirementId !== 'string' || !requirementId.trim()) {
         return { ok: false, code: 'ERR_DATASET_REQUIREMENT_INVALID', error: 'requirementId is required' };
       }
-      const manifest = await readInstalledManifest(dirs.packagesDir, packId, record.activeVersion);
+      const { manifest } = await readInstalledPackMetadata(dirs.packagesDir, packId, record.activeVersion);
       const req = Array.isArray(manifest.dataRequirements)
         ? manifest.dataRequirements.find((r) => r.id === requirementId)
         : null;
@@ -1134,11 +1043,12 @@ export function createDomainPackController({
         return { ok: false, code: 'ERR_MCP_SERVER_INVALID', error: 'serverName is required' };
       }
       const cleanServerName = serverName.trim();
-      const manifest = await readInstalledManifest(dirs.packagesDir, packId, record.activeVersion);
-      const mcpCheck = validateDomainPackMcpServers(manifest.mcpServers);
-      const target = mcpCheck.ok
-        ? mcpCheck.mcpServers.find((srv) => srv.serverName === cleanServerName)
-        : null;
+      const { resolvedMcpServers } = await readInstalledPackMetadata(
+        dirs.packagesDir,
+        packId,
+        record.activeVersion,
+      );
+      const target = resolvedMcpServers.find((srv) => srv.serverName === cleanServerName) || null;
       if (!target) {
         return {
           ok: false,
@@ -1192,7 +1102,7 @@ export function createDomainPackController({
       };
       stateMap[cleanServerName] = nextState;
       record.mcpServerState = stateMap;
-      record.mcpServers = summarizeMcpServersForUi(packId, mcpCheck.mcpServers, stateMap);
+      record.mcpServers = summarizeMcpServersForUi(packId, resolvedMcpServers, stateMap);
       record.pendingRestart = true;
       await savePacksState(dirs.packagesDir, state);
       emitStatusChanged({
@@ -1248,10 +1158,6 @@ export function createDomainPackController({
     }
   }
 
-  async function getActiveWorkSummary() {
-    return [];
-  }
-
   function onStatusChanged(listener) {
     if (typeof listener !== 'function') return () => {};
     statusEmitter.on('status-changed', listener);
@@ -1266,7 +1172,6 @@ export function createDomainPackController({
     resolvePanelAsset,
     startSidecars,
     stopAllSidecars,
-    getActiveWorkSummary,
     list,
     importArchive,
     setEnabled,

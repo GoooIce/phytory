@@ -7,7 +7,7 @@ import type {
   DomainDocProposal,
   DomainDocReceipt,
 } from '../../../packages/workbench-protocols/src/phytory-domain-docs.mjs';
-import type { ResearchQuestionAnswer } from './canvas-question.ts';
+import type { ResearchQuestionAnswer } from './canvas-execution-state.ts';
 import { parseSessionJsonl, type ParsedSession } from './session-turns.ts';
 
 export interface ScopedDomainDocProposal extends DomainDocProposal {

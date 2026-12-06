@@ -497,10 +497,6 @@ export function startDesktopApp({
         if (picked.canceled || !picked.filePaths[0]) return { ok: false, canceled: true };
         directoryPath = picked.filePaths[0];
       }
-      const st = await lstat(directoryPath);
-      if (st.isSymbolicLink() || !st.isDirectory()) {
-        return { ok: false, error: 'Dataset path must be a non-symlink directory' };
-      }
       return ctrl.bindDataset({ ...arg, directoryPath });
     });
 

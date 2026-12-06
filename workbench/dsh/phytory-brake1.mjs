@@ -30,7 +30,6 @@ import {
   validateBrake1ValidatorResult,
 } from '../../packages/workbench-protocols/src/phytory-execution-contract.mjs';
 import { redactSensitiveText } from '../../packages/workbench-protocols/src/redaction.mjs';
-import { getSharedWorkflowHooksRegistry } from './workflow-hooks.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -612,6 +611,7 @@ export async function runBrake1Guardrails({
   workspaceChecksEnabled = true,
   domainValidators = [],
   extraValidators = [],
+  workflowHooks = null,
   commandTimeoutMs = DEFAULT_COMMAND_TIMEOUT_MS,
   execFileFn = execFileAsync,
 } = {}) {
@@ -683,13 +683,13 @@ export async function runBrake1Guardrails({
       ...(Array.isArray(extraValidators) ? extraValidators : []),
     ].map((v) => v?.id).filter(Boolean),
   );
-  const sharedDomainValidators = getSharedWorkflowHooksRegistry()
-    .buildBrake1Validators()
-    .filter((v) => !explicitIds.has(v.id));
+  const runtimeDomainValidators = workflowHooks && typeof workflowHooks.buildBrake1Validators === 'function'
+    ? workflowHooks.buildBrake1Validators().filter((v) => !explicitIds.has(v.id))
+    : [];
 
   const allValidators = [
     ...listRegisteredBrake1Validators(),
-    ...sharedDomainValidators,
+    ...runtimeDomainValidators,
     ...(Array.isArray(domainValidators) ? domainValidators : []),
     ...(Array.isArray(extraValidators) ? extraValidators : []),
   ];

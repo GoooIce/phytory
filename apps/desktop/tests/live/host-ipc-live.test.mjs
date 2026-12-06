@@ -166,10 +166,11 @@ test(
       const checkGatePayload = await checkGateRes.json();
       assert.equal(checkGatePayload.code, 'USER_ONLY_SKILL_FORBIDDEN');
 
-      // Verify zero-process static domain capabilities & quick-tasks endpoint
-      const domExtRes = await fetch(`${ready.baseUrl}/thoughtdag/api/domain-extensions`, { headers });
+      // Verify zero-process static domain capabilities & quick-tasks via canonical /api/workbench/extensions endpoint
+      const domExtRes = await fetch(`${ready.baseUrl}/thoughtdag/api/workbench/extensions`, { headers });
       assert.equal(domExtRes.status, 200);
       const domExtPayload = await domExtRes.json();
+      assert.equal(domExtPayload.extensions.length, 1);
       assert.equal(domExtPayload.domainModes.length, 1);
       assert.equal(domExtPayload.domainModes[0].presetId, 'smoke-neutral');
       assert.equal(domExtPayload.domainModes[0].subdomainCount, 2);
@@ -177,7 +178,7 @@ test(
       assert.equal(domExtPayload.domainModes[0].quickTaskCount, 2);
       assert.equal(domExtPayload.domainModes[0].readOnlyToolCount, 1);
 
-      const stdDomExtRes = await fetch(`${ready.baseUrl}/thoughtdag/api/domain-extensions?presetId=standard`, { headers });
+      const stdDomExtRes = await fetch(`${ready.baseUrl}/thoughtdag/api/workbench/extensions?presetId=standard`, { headers });
       assert.equal(stdDomExtRes.status, 200);
       const stdDomExtPayload = await stdDomExtRes.json();
       assert.equal(stdDomExtPayload.isDomainMode, false);

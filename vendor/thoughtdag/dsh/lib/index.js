@@ -695,7 +695,16 @@ async function callOf(ctx, body, target) {
       }
     }
   }
-  return { provider: target.provider, model: target.model, messages, ...(system.length ? { system: system.join('\n\n') } : {}) }
+  const reasoningEffort = (typeof body?.reasoningEffort === 'string' && body.reasoningEffort.trim())
+    || (typeof body?.harness?.reasoningEffort === 'string' && body.harness.reasoningEffort.trim())
+    || undefined
+  return {
+    provider: target.provider,
+    model: target.model,
+    messages,
+    ...(system.length ? { system: system.join('\n\n') } : {}),
+    ...(reasoningEffort ? { reasoningEffort } : {}),
+  }
 }
 
 // ── web search for the harness's own models ────────────────────────────
@@ -1057,7 +1066,10 @@ async function runAgentTurn(ctx, body, emit, isClosed, { answerApprovals = true 
   }
   if (!sessionId) {
     const cwd = typeof body?.harness?.cwd === 'string' && body.harness.cwd ? { cwd: body.harness.cwd } : {}
-    sessionId = (await ctx.sessionController.create({ ...cwd })).sessionId
+    const agentPreset = (typeof body?.harness?.agentPreset === 'string' && body.harness.agentPreset.trim())
+      || (typeof body?.agentPreset === 'string' && body.agentPreset.trim())
+      || undefined
+    sessionId = (await ctx.sessionController.create({ ...cwd, ...(agentPreset ? { agentPreset } : {}) })).sessionId
   }
   emit({ harnessSession: sessionId, continued: sessionId === continueId, ...(forkedFrom ? { forkedFrom } : {}) })
   // a streaming caller can show and answer approvals; a one-shot caller
@@ -1071,10 +1083,29 @@ async function runAgentTurn(ctx, body, emit, isClosed, { answerApprovals = true 
     const vm = await visionModel(ctx).catch(() => null)
     if (vm) await ctx.sessionController.selectModel({ sessionId, provider: vm.provider, model: vm.model }).catch(() => {})
   }
-  // the model the canvas picked for this agent turn, unless images already
+  // the model and reasoningEffort the workbench picked for this agent turn, unless images already
   // moved the session to a vision model
+  const requestedEffort = (typeof body?.harness?.reasoningEffort === 'string' && body.harness.reasoningEffort.trim())
+    || (typeof body?.reasoningEffort === 'string' && body.reasoningEffort.trim())
+    || undefined
   const picked = agentTargetOf(body?.model)
-  if (picked && !hasImages) await ctx.sessionController.selectModel({ sessionId, provider: picked.provider, model: picked.model }).catch(() => {})
+  if (!hasImages) {
+    let targetModel = picked
+    if (!targetModel && requestedEffort && typeof ctx.sessionController?.modelCatalog === 'function') {
+      const cat = await ctx.sessionController.modelCatalog().catch(() => null)
+      if (cat?.default?.provider && cat?.default?.model) {
+        targetModel = { provider: cat.default.provider, model: cat.default.model }
+      }
+    }
+    if (targetModel) {
+      await ctx.sessionController.selectModel({
+        sessionId,
+        provider: targetModel.provider,
+        model: targetModel.model,
+        ...(requestedEffort ? { reasoningEffort: requestedEffort } : {}),
+      }).catch(() => {})
+    }
+  }
   const agent = await agentOf(ctx, sessionId)
   const restorePermission = canvasPermission(ctx, agent, body?.harness?.permission, emit)
   let sawChunk = false      // text deltas reached us live
@@ -1167,9 +1198,16 @@ async function runAgentTurn(ctx, body, emit, isClosed, { answerApprovals = true 
       if (img && typeof img.data === 'string' && IMAGE_MEDIA.has(img.mimeType)) promptContent.push({ type: 'image', mediaType: img.mimeType, data: img.data })
     }
     await ctx.sessionController.prompt({ requestId, sessionId, mode: 'queue', content: promptContent }, AbortSignal.timeout(30000))
-    const timeout = new Promise(resolve => setTimeout(resolve, 20 * 60 * 1000))
-    const closed = new Promise(resolve => { const t = setInterval(() => { if (isClosed()) { clearInterval(t); resolve() } }, 500); finished.then(() => clearInterval(t)) })
-    await Promise.race([finished, agent.whenIdle().then(() => finished), timeout, closed])
+    let timeoutId
+    let closedInterval
+    const timeout = new Promise(resolve => { timeoutId = setTimeout(resolve, 20 * 60 * 1000); timeoutId.unref?.() })
+    const closed = new Promise(resolve => { closedInterval = setInterval(() => { if (isClosed()) { clearInterval(closedInterval); resolve() } }, 500); closedInterval.unref?.() })
+    try {
+      await Promise.race([finished, agent.whenIdle().then(() => finished), timeout, closed])
+    } finally {
+      clearTimeout(timeoutId)
+      clearInterval(closedInterval)
+    }
     if (isClosed()) { try { agent.cancel({ kind: 'user' }) } catch { /* best effort */ } }
   } finally {
     if (typeof off === 'function') off()

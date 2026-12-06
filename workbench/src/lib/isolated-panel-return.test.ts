@@ -9,16 +9,18 @@ import {
   attachIsolatedPanelBridge,
   dispatchIsolatedPanelMessage,
   type IsolatedPanelMessageContext,
+  type IsolatedPanelStageReturnHandler,
 } from '../evidence/IsolatedDomainPanel.tsx';
 import { emptyHistory } from './history.ts';
 import { sendReportCardToCanvas } from './session-canvas-handoff.ts';
 import {
-  buildCardFromIsolatedPanelSendCanvas,
-  buildIsolatedPanelCitationChip,
   buildStageContextSnapshot,
-  useSessionStageStore,
+  createSessionStageStore,
 } from './session-stage-store.ts';
-import { createWorkspaceReportsClient } from './workspace-reports-client.ts';
+import {
+  createMemoryWorkspaceReportsTransport,
+  type WorkspaceReportQueryRequest,
+} from './workspace-reports-client.ts';
 import { resetWorkbenchStore, useWorkbench } from '../store.ts';
 
 const SHARED_FILTER_DEFS: ReportFilterDef[] = [
@@ -66,8 +68,7 @@ function makeFakeWindow(): Window {
   return { name: 'fake-iframe-window' } as unknown as Window;
 }
 
-test('IsolatedDomainPanel whitelist routes phytory:stage-select, phytory:stage-cite (draft-only), and phytory:stage-send-canvas end-to-end', async () => {
-  useSessionStageStore.getState().reset();
+test('IsolatedDomainPanel routes phytory:stage-select, phytory:stage-cite (draft-only), and phytory:stage-send-canvas end-to-end through production handleIsolatedPanelReturn', async () => {
   resetWorkbenchStore({
     ready: true,
     source: 'project',
@@ -86,24 +87,22 @@ test('IsolatedDomainPanel whitelist routes phytory:stage-select, phytory:stage-c
   });
 
   const wsId = 'ws-panel';
-  const queriedBodies: Array<Record<string, unknown>> = [];
-  const mockClient = createWorkspaceReportsClient({
-    fetchImpl: async (_input, init) => {
-      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
-      queriedBodies.push(body);
-      return new Response(JSON.stringify({
-        ok: true,
-        cached: false,
-        stale: false,
-        fingerprint: 'fp-panel-1',
-        card: SUBSCRIBED_CARD,
-        warnings: [],
-      }), { status: 200, headers: { 'content-type': 'application/json' } });
-    },
-  });
+  const queriedRequests: WorkspaceReportQueryRequest[] = [];
+  const stageStore = createSessionStageStore(
+    createMemoryWorkspaceReportsTransport({
+      fetchQuery: (request) => {
+        queriedRequests.push(request);
+        return {
+          ok: true,
+          fingerprint: 'fp-panel-1',
+          card: SUBSCRIBED_CARD,
+        };
+      },
+    }),
+  );
 
-  useSessionStageStore.getState().seedCards(wsId, [PANEL_CARD, SUBSCRIBED_CARD]);
-  useSessionStageStore.getState().seedStageState(wsId, {
+  stageStore.getState().seedCards(wsId, [PANEL_CARD, SUBSCRIBED_CARD]);
+  stageStore.getState().seedStageState(wsId, {
     loadedOnce: true,
     activeStageViewId: 'linked-view',
     stageViews: [
@@ -123,60 +122,33 @@ test('IsolatedDomainPanel whitelist routes phytory:stage-select, phytory:stage-c
   });
 
   const iframeWindow = makeFakeWindow();
-  const rejected: Array<{ type: string; error: string }> = [];
   const sentCanvasResults: Array<{ ok: boolean; nodeId?: string; deduplicated?: boolean }> = [];
-  let autoSubmitInvocations = 0;
+  const autoSubmitInvocations = 0;
 
+  // Wire directly to the production `handleIsolatedPanelReturn` orchestrator (zero duplicated glue)
   const ctx: IsolatedPanelMessageContext = {
     panelId: 'mini-topology',
     iframeWindow,
     expectedOrigin: 'http://localhost:3080',
-    sharedFilterDefs: SHARED_FILTER_DEFS,
     onReady: () => {},
     onNavigateRoute: () => {},
     onFocusNode: () => {},
-    onStageSelect: (evt) => {
-      if (evt.sharedFilters) {
-        void useSessionStageStore.getState().setSharedFilters(wsId, evt.sharedFilters, {
-          debounceMs: 0,
-          refresh: true,
-          client: mockClient,
-        });
-      }
-      if (evt.focusEntity !== undefined) {
-        void useSessionStageStore.getState().setFocusedEntity(wsId, evt.focusEntity, {
-          debounceMs: 0,
-          refresh: true,
-          client: mockClient,
-        });
-      }
-    },
-    onStageCite: (evt) => {
-      useSessionStageStore.getState().citeReport(wsId, buildIsolatedPanelCitationChip(PANEL_CARD, evt));
-      if (evt.draftPrompt) {
-        useSessionStageStore.getState().setComposerPrefillDraft(wsId, {
-          text: evt.draftPrompt,
-          panelId: evt.panelId,
-        });
-      }
-    },
-    onStageSendCanvas: (evt) => {
-      const slice = useSessionStageStore.getState().getWorkspaceSlice(wsId);
-      const snapshotCard = buildCardFromIsolatedPanelSendCanvas(PANEL_CARD, evt, slice);
-      assert.ok(snapshotCard, 'snapshot card should normalize cleanly');
-      const res = sendReportCardToCanvas(snapshotCard, {
-        workspaceId: wsId,
-        sessionId: 'sess-panel-1',
-        activeFilters: snapshotCard.activeFilters,
-      });
-      sentCanvasResults.push(res);
-    },
-    onReturnRejected: (info) => {
-      rejected.push({ type: info.type, error: info.error });
-    },
+    onStageReturn: (rawMessage, transportRejection) =>
+      stageStore.getState().handleIsolatedPanelReturn(wsId, PANEL_CARD, rawMessage, {
+        onSendReportToCanvas: (snapshotCard) => {
+          const res = sendReportCardToCanvas(snapshotCard, {
+            workspaceId: wsId,
+            sessionId: 'sess-panel-1',
+            activeFilters: snapshotCard.activeFilters,
+            stageStore,
+          });
+          sentCanvasResults.push(res);
+        },
+        transportRejection,
+      }),
   };
 
-  // 1. phytory:stage-select updates sharedFilters + focusedEntity, refreshes subscribed card, and updates Stage Context chip
+  // 1. phytory:stage-select updates sharedFilters + focusedEntity atomically, refreshes subscribed card once, and updates Stage Context chip
   const selectRes = dispatchIsolatedPanelMessage(
     {
       source: iframeWindow,
@@ -193,10 +165,13 @@ test('IsolatedDomainPanel whitelist routes phytory:stage-select, phytory:stage-c
   );
   assert.equal(selectRes.handled, true);
   await new Promise((resolve) => setTimeout(resolve, 20));
-  const afterSelect = useSessionStageStore.getState().getWorkspaceSlice(wsId);
+  const afterSelect = stageStore.getState().getWorkspaceSlice(wsId);
   assert.equal(afterSelect.sharedFilters.site, 'S2');
   assert.equal(afterSelect.focusedEntity?.value, 'NODE-88');
-  assert.ok(queriedBodies.some((b) => b.reportId === 'cohort-trend'));
+  assert.equal(queriedRequests.length, 1, 'Combined stage-select should trigger one consolidated refresh per subscribed card');
+  assert.equal(queriedRequests[0]?.reportId, 'cohort-trend');
+  assert.deepEqual(queriedRequests[0]?.sharedFilters, { site: 'S2' });
+  assert.equal(queriedRequests[0]?.focusedEntity?.value, 'NODE-88');
   const stageCtx = buildStageContextSnapshot(wsId, afterSelect);
   assert.ok(stageCtx);
   assert.match(stageCtx.prefix, /S2/);
@@ -225,7 +200,7 @@ test('IsolatedDomainPanel whitelist routes phytory:stage-select, phytory:stage-c
   );
   assert.equal(citeRes.handled, true);
   assert.equal(autoSubmitInvocations, 0);
-  const afterCite = useSessionStageStore.getState().getWorkspaceSlice(wsId);
+  const afterCite = stageStore.getState().getWorkspaceSlice(wsId);
   assert.equal(afterCite.citedReports.length, 1);
   assert.equal(afterCite.citedReports[0]?.title, '核心模块 NODE-88');
   assert.equal(afterCite.composerPrefillDraft?.text, '请结合当前筛选口径解释 NODE-88 显著升高的原因');
@@ -262,29 +237,36 @@ test('IsolatedDomainPanel whitelist routes phytory:stage-select, phytory:stage-c
   assert.equal(sentCanvasResults[1]?.deduplicated, true);
   assert.equal(sentCanvasResults[0]?.nodeId, sentCanvasResults[1]?.nodeId);
   assert.equal(useWorkbench.getState().nodes.length, 1);
-  assert.equal(rejected.length, 0);
+  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).fallbackNotices.length, 0);
 });
 
 test('IsolatedDomainPanel fails closed on phytory:send-prompt, source/origin mismatch, write/autoSend flags, HTML/JS, prototype pollution, and oversize payloads', () => {
+  const wsId = 'ws-panel-reject';
+  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  stageStore.getState().seedCards(wsId, [PANEL_CARD]);
+  stageStore.getState().seedStageState(wsId, {
+    loadedOnce: true,
+    sharedFilterDefs: SHARED_FILTER_DEFS,
+  });
+
   const iframeWindow = makeFakeWindow();
   const otherWindow = { name: 'other-window' } as unknown as Window;
-  let selectCalls = 0;
-  let citeCalls = 0;
   let canvasCalls = 0;
-  const rejected: Array<{ type: string; error: string }> = [];
 
   const ctx: IsolatedPanelMessageContext = {
     panelId: 'mini-topology',
     iframeWindow,
     expectedOrigin: 'http://localhost:3080',
-    sharedFilterDefs: SHARED_FILTER_DEFS,
     onReady: () => {},
     onNavigateRoute: () => {},
     onFocusNode: () => {},
-    onStageSelect: () => { selectCalls += 1; },
-    onStageCite: () => { citeCalls += 1; },
-    onStageSendCanvas: () => { canvasCalls += 1; },
-    onReturnRejected: (info) => { rejected.push({ type: info.type, error: info.error }); },
+    onStageReturn: (rawMessage, transportRejection) =>
+      stageStore.getState().handleIsolatedPanelReturn(wsId, PANEL_CARD, rawMessage, {
+        onSendReportToCanvas: () => {
+          canvasCalls += 1;
+        },
+        transportRejection,
+      }),
   };
 
   // 1. Source mismatch is silently ignored even if origin === 'null'
@@ -303,8 +285,9 @@ test('IsolatedDomainPanel fails closed on phytory:send-prompt, source/origin mis
   );
   assert.equal(wrongSrc.handled, false);
   assert.equal(wrongSrc.ignored, true);
+  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).fallbackNotices.length, 0);
 
-  // 2. Cross-origin rejected even if source matches
+  // 2. Cross-origin rejected even if source matches (records fallback notice)
   const crossOrigin = dispatchIsolatedPanelMessage(
     {
       source: iframeWindow,
@@ -320,6 +303,7 @@ test('IsolatedDomainPanel fails closed on phytory:send-prompt, source/origin mis
   );
   assert.equal(crossOrigin.handled, false);
   assert.equal(crossOrigin.rejected, true);
+  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).fallbackNotices.length, 1);
 
   // 3. Explicit forbidden phytory:send-prompt
   const sendPrompt = dispatchIsolatedPanelMessage(
@@ -337,10 +321,12 @@ test('IsolatedDomainPanel fails closed on phytory:send-prompt, source/origin mis
   assert.equal(sendPrompt.handled, false);
   assert.equal(sendPrompt.rejected, true);
 
-  // 4. Unregistered / mutating event types & write/autoSend flags
+  // 4. Unregistered / mutating event types, host-shell mutation flag attempts, HTML/JS, prototype pollution, oversize
   const mutatingCases: unknown[] = [
     { type: 'phytory:run-tool', panelId: 'mini-topology', tool: 'bash' },
     { type: 'phytory:open-hypothesis', panelId: 'mini-topology', hypothesisId: 'h1' },
+    { type: 'phytory:panel-ready', writesTruth: true },
+    { type: 'phytory:navigate-route', route: 'canvas', readOnly: false },
     {
       type: 'phytory:stage-cite',
       panelId: 'mini-topology',
@@ -407,46 +393,38 @@ test('IsolatedDomainPanel fails closed on phytory:send-prompt, source/origin mis
     assert.equal(res.rejected, true, `should flag rejected: ${JSON.stringify(payload).slice(0, 120)}`);
   }
 
-  assert.equal(selectCalls, 0);
-  assert.equal(citeCalls, 0);
+  const finalSlice = stageStore.getState().getWorkspaceSlice(wsId);
+  assert.deepEqual(finalSlice.sharedFilters, {});
+  assert.equal(finalSlice.focusedEntity, null);
+  assert.equal(finalSlice.citedReports.length, 0);
+  assert.equal(finalSlice.composerPrefillDraft, null);
   assert.equal(canvasCalls, 0);
-  assert.equal(rejected.length, 2 + mutatingCases.length);
+  assert.ok(finalSlice.fallbackNotices.length > 0, 'Rejected messages must record non-blocking fallback notices');
 });
 
 test('IsolatedDomainPanel fails closed on undeclared sharedFilters when workspace declares none (Finding 4)', () => {
-  useSessionStageStore.getState().reset();
   const wsId = 'ws-zero-shared-filters';
-  useSessionStageStore.getState().seedCards(wsId, [PANEL_CARD]);
-  useSessionStageStore.getState().seedStageState(wsId, {
+  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  stageStore.getState().seedCards(wsId, [PANEL_CARD]);
+  stageStore.getState().seedStageState(wsId, {
     loadedOnce: true,
     sharedFilterDefs: [],
     stageViews: [],
   });
 
   const iframeWindow = makeFakeWindow();
-  const rejected: Array<{ type: string; error: string }> = [];
-  let selectCalls = 0;
-
   const baseCtx: IsolatedPanelMessageContext = {
     panelId: 'mini-topology',
     iframeWindow,
     expectedOrigin: 'http://localhost:3080',
-    sharedFilterDefs: [],
     onReady: () => {},
     onNavigateRoute: () => {},
     onFocusNode: () => {},
-    onStageSelect: (evt) => {
-      selectCalls += 1;
-      if (evt.sharedFilters) {
-        void useSessionStageStore.getState().setSharedFilters(wsId, evt.sharedFilters, { debounceMs: 0, refresh: false });
-      }
-      if (evt.focusEntity !== undefined) {
-        void useSessionStageStore.getState().setFocusedEntity(wsId, evt.focusEntity, { debounceMs: 0, refresh: false });
-      }
-    },
-    onReturnRejected: (info) => {
-      rejected.push({ type: info.type, error: info.error });
-    },
+    onStageReturn: (rawMessage, transportRejection) =>
+      stageStore.getState().handleIsolatedPanelReturn(wsId, PANEL_CARD, rawMessage, {
+        refresh: false,
+        transportRejection,
+      }),
   };
 
   // Explicit empty sharedFilterDefs: [] MUST reject undeclared sharedFilters fail-closed
@@ -465,27 +443,23 @@ test('IsolatedDomainPanel fails closed on undeclared sharedFilters when workspac
   );
   assert.equal(resEmptyDefs.handled, false);
   assert.equal(resEmptyDefs.rejected, true);
-  assert.equal(selectCalls, 0);
-  assert.deepEqual(useSessionStageStore.getState().getWorkspaceSlice(wsId).sharedFilters, {});
+  assert.deepEqual(stageStore.getState().getWorkspaceSlice(wsId).sharedFilters, {});
+  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).fallbackNotices.length, 1);
 
-  // Omitted sharedFilterDefs (undefined) MUST also fail-closed on undeclared sharedFilters
-  const resUndefinedDefs = dispatchIsolatedPanelMessage(
+  // Direct store call without options.sharedFilterDefs MUST also fail-closed when slice declares none
+  const directRes = stageStore.getState().handleIsolatedPanelReturn(
+    wsId,
+    PANEL_CARD,
     {
-      source: iframeWindow,
-      origin: 'null',
-      data: {
-        type: 'phytory:stage-select',
-        panelId: 'mini-topology',
-        sharedFilters: { leaked_key_2: 'evil' },
-        readOnly: true,
-      },
+      type: 'phytory:stage-select',
+      panelId: 'mini-topology',
+      sharedFilters: { leaked_key_2: 'evil' },
+      readOnly: true,
     },
-    { ...baseCtx, sharedFilterDefs: undefined },
+    { refresh: false },
   );
-  assert.equal(resUndefinedDefs.handled, false);
-  assert.equal(resUndefinedDefs.rejected, true);
-  assert.equal(selectCalls, 0);
-  assert.equal(rejected.length, 2);
+  assert.equal(directRes.handled, false);
+  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).fallbackNotices.length, 2);
 
   // Focus-entity-only selection still works when sharedFilterDefs is []
   const focusOnly = dispatchIsolatedPanelMessage(
@@ -502,9 +476,8 @@ test('IsolatedDomainPanel fails closed on undeclared sharedFilters when workspac
     baseCtx,
   );
   assert.equal(focusOnly.handled, true);
-  assert.equal(selectCalls, 1);
-  assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).focusedEntity?.value, 'NODE-9');
-  assert.deepEqual(useSessionStageStore.getState().getWorkspaceSlice(wsId).sharedFilters, {});
+  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).focusedEntity?.value, 'NODE-9');
+  assert.deepEqual(stageStore.getState().getWorkspaceSlice(wsId).sharedFilters, {});
 });
 
 test('IsolatedDomainPanel bridge preserves ready state and pinned opaque origin across payload/callback updates (Finding 5)', () => {
@@ -553,6 +526,14 @@ test('IsolatedDomainPanel bridge preserves ready state and pinned opaque origin 
   (globalThis as Record<string, unknown>).Origin = FakeOrigin;
 
   try {
+    const wsId = 'ws-bridge-pin';
+    const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+    stageStore.getState().seedCards(wsId, [PANEL_CARD]);
+    stageStore.getState().seedStageState(wsId, {
+      loadedOnce: true,
+      sharedFilterDefs: SHARED_FILTER_DEFS,
+    });
+
     let readyFlag = false;
     const pinnedOpaqueOriginRef = { current: null as { readonly opaque: boolean; isSameOrigin(o: unknown): boolean } | null };
     let initCalls = 0;
@@ -563,18 +544,19 @@ test('IsolatedDomainPanel bridge preserves ready state and pinned opaque origin 
       },
     };
     const panelIdRef = { current: 'mini-topology' };
-    const sharedFilterDefsRef = { current: SHARED_FILTER_DEFS as readonly ReportFilterDef[] };
     const rejected: Array<{ type: string; error: string }> = [];
-    const onStageSelectRef = { current: (_evt: unknown) => {} };
-    const onStageCiteRef = { current: undefined as ((evt: unknown) => void) | undefined };
-    const onStageSendCanvasRef = { current: undefined as ((evt: unknown) => void) | undefined };
-    const onReturnRejectedRef = { current: (info: { type: string; error: string }) => rejected.push(info) };
+    const onStageReturnRef: { current?: IsolatedPanelStageReturnHandler } = {
+      current: (rawMessage, transportRejection) =>
+        stageStore.getState().handleIsolatedPanelReturn(wsId, PANEL_CARD, rawMessage, {
+          refresh: false,
+          transportRejection,
+        }),
+    };
 
     const dispose = attachIsolatedPanelBridge(fakeHostWindow, {
       expectedOrigin: 'http://localhost:3080',
       getIframeWindow: () => iframeWindow,
       panelIdRef,
-      sharedFilterDefsRef,
       pinnedOpaqueOriginRef: pinnedOpaqueOriginRef as never,
       onReady: () => {
         readyFlag = true;
@@ -582,10 +564,7 @@ test('IsolatedDomainPanel bridge preserves ready state and pinned opaque origin 
       },
       onNavigateRoute: () => {},
       onFocusNode: () => {},
-      onStageSelectRef: onStageSelectRef as never,
-      onStageCiteRef: onStageCiteRef as never,
-      onStageSendCanvasRef: onStageSendCanvasRef as never,
-      onReturnRejectedRef: onReturnRejectedRef as never,
+      onStageReturnRef,
     });
 
     assert.equal(addCount, 1);
@@ -603,11 +582,19 @@ test('IsolatedDomainPanel bridge preserves ready state and pinned opaque origin 
     assert.equal(initCalls, 1);
     assert.ok(pinnedOpaqueOriginRef.current !== null);
 
-    // 2. Simulate parent re-render swapping callback refs and initRef WITHOUT changing src/origin:
+    // 2. Simulate parent re-render swapping callback ref and initRef WITHOUT changing src/origin:
     //    ready stays true, pinnedOpaqueOriginRef stays pinned, listener is NOT torn down!
     let updatedCallbackHits = 0;
-    onStageSelectRef.current = () => {
-      updatedCallbackHits += 1;
+    onStageReturnRef.current = (rawMessage, transportRejection) => {
+      if (transportRejection) {
+        rejected.push({ type: transportRejection.type, error: transportRejection.error });
+      }
+      const res = stageStore.getState().handleIsolatedPanelReturn(wsId, PANEL_CARD, rawMessage, {
+        refresh: false,
+        transportRejection,
+      });
+      if (res.handled) updatedCallbackHits += 1;
+      return res;
     };
     initRef.current = () => {
       initCalls += 1;
@@ -631,6 +618,7 @@ test('IsolatedDomainPanel bridge preserves ready state and pinned opaque origin 
     } as unknown as MessageEvent<unknown>;
     for (const l of listeners) l(validEvent);
     assert.equal(updatedCallbackHits, 1);
+    assert.equal(stageStore.getState().getWorkspaceSlice(wsId).sharedFilters.site, 'S2');
 
     // Spoofed opaque origin B MUST still be rejected because pinnedOpaqueOriginRef was NOT reset!
     const spoofedEvent = {
@@ -647,6 +635,7 @@ test('IsolatedDomainPanel bridge preserves ready state and pinned opaque origin 
     for (const l of listeners) l(spoofedEvent);
     assert.equal(updatedCallbackHits, 1);
     assert.equal(rejected.length, 1);
+    assert.equal(stageStore.getState().getWorkspaceSlice(wsId).sharedFilters.site, 'S2');
 
     dispose();
     assert.equal(removeCount, 1);

@@ -21,7 +21,7 @@ import {
   getAvailableDshModelCatalog,
   getFallbackDshPresets,
   listAvailableDshPresets,
-} from '../lib/dsh-canvas-session.ts';
+} from '../lib/canvas-turn/index.ts';
 import {
   localizePresetLabel,
   localizeReasoningEffortLabel,
@@ -710,7 +710,7 @@ export function NodeContextMenu({
           className="wb-menu-item"
           data-context-replay-view=""
           onClick={run(() => {
-            replayNodeViewInSessionMode(node.id);
+            void replayNodeViewInSessionMode(node.id);
           }, false)}
         >
           <Icon name="refresh" /><span>在会话模式恢复此视角</span>

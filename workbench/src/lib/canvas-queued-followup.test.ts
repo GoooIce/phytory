@@ -7,9 +7,9 @@ import { emptyHistory } from './history.ts';
 import { hasWaitingBranchSource, prepareCanvasDraft } from './canvas-drafts.ts';
 import { saveCanvasQuestionDraft } from './canvas-draft-store.ts';
 import { openBranchDraft, saveBranchQuestionText, setDraftContextPassMode } from './canvas-draft-store.ts';
-import { cancelBranchSend, requestBranchSend, startBranchSendQueue } from './canvas-branch-send.ts';
-import { commitComposerDraft } from './canvas-composer-actions.ts';
-import { cancelDshTurn } from './dsh-canvas-session.ts';
+import { cancelBranchSend, requestBranchSend, startBranchSendQueue } from './canvas-turn/index.ts';
+import { commitComposerDraft } from './canvas-turn/index.ts';
+import { cancelDshTurn } from './canvas-turn/index.ts';
 import { formatBoundaryDeleteDialogContent } from './canvas-delete-protection.ts';
 import type { CanvasExecution } from './canvas-execution-state.ts';
 

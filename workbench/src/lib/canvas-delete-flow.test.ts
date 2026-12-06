@@ -6,8 +6,8 @@ import { useWorkbench } from '../store.ts';
 import { emptyHistory } from './history.ts';
 import { prepareCanvasDraft } from './canvas-drafts.ts';
 import { saveCanvasQuestionDraft } from './canvas-draft-store.ts';
-import { listCanvasExecutions } from './canvas-execution-store.ts';
-import { dispatchCanvasRequest } from './canvas-execution.ts';
+import { listCanvasExecutions } from './canvas-turn/index.ts';
+import { dispatchCanvasRequest } from './canvas-turn/index.ts';
 import { isBranchReferenceEdge, openFanInDraft, removeBranchReference } from './canvas-draft-store.ts';
 
 const database = new Map<IDBValidKey, unknown>();

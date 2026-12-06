@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import type { ResearchQuestionAnswer } from '../lib/canvas-question.ts';
+import type { ResearchQuestionAnswer } from '../lib/canvas-turn/index.ts';
 import {
   buildRecommendedRoundAnswers,
   hasAnyRoundRecommendation,

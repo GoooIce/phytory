@@ -1,39 +1,35 @@
-import { persistActiveCanvas, placeCanvasNodes, updateCanvasProject, useWorkbench } from '../store.ts';
+import { persistActiveCanvas, placeCanvasNodes, updateCanvasProject, useWorkbench } from '../../store.ts';
 import {
   applyCanvasDraftCommand,
   type CanvasDraftCommand,
   type DraftTransitionResult,
-} from './canvas-drafts.ts';
-import { listCanvasExecutions, persistCanvasExecution } from './canvas-execution-store.ts';
-import { getDomainApiBase } from './domain-extensions.ts';
-import { loadProjectById, readProjectCatalog } from './graph-storage.ts';
+} from '../canvas-drafts.ts';
+import { getDomainApiBase } from '../domain-extensions.ts';
+import { loadProjectById, readProjectCatalog } from '../graph-storage.ts';
 import {
   defaultMaterialsHost,
   hostJson,
-  readSessionEventsSince,
   type ResearchTaskStatus,
-} from './host-bridge.ts';
-import { flushPendingImportedCopiesForProject } from './materials/workspace-reference.ts';
-import type { WorkbenchNode } from './model.ts';
-import { flushPendingExcerptsForProject } from './pending-excerpts.ts';
-import { recordCanvasSession } from './session-associations.ts';
+} from '../host-bridge.ts';
+import {
+  createProductionHostTurnPort,
+  readHostSessionLogText,
+} from '../host-turn-runtime.ts';
+import { flushPendingImportedCopiesForProject } from '../materials/workspace-reference.ts';
+import type { WorkbenchNode } from '../model.ts';
+import { flushPendingExcerptsForProject } from '../pending-excerpts.ts';
+import { recordCanvasSession } from '../session-associations.ts';
+import { readWorkspaceConvention } from '../workspace-conventions.ts';
+import { listCanvasExecutions, persistCanvasExecution } from './state.ts';
 import type {
   TurnExecutionHostPort,
   TurnGraphContextSnapshot,
   TurnGraphPersistencePort,
   TurnLifecyclePorts,
-} from './thought-turn-lifecycle.ts';
-import { readWorkspaceConvention } from './workspace-conventions.ts';
+} from './types.ts';
 
 export async function readSessionExecutionLog(sessionId: string): Promise<string> {
-  for (const namespace of ['sessions', 'disksessions']) {
-    const response = await fetch(`/thoughtdag/api/${namespace}/${encodeURIComponent(sessionId)}/log`, {
-      signal: AbortSignal.timeout(12_000),
-    });
-    if (response.ok) return response.text();
-    if (response.status !== 404) throw new Error(`执行记录读取失败：HTTP ${response.status}`);
-  }
-  throw new Error('执行会话不存在或已不可读');
+  return readHostSessionLogText(sessionId);
 }
 
 export async function fetchActiveDatasetVersion(): Promise<string | null> {
@@ -54,78 +50,9 @@ export async function fetchActiveDatasetVersion(): Promise<string | null> {
   }
 }
 
-function getLiveHostCanvasExecution() {
-  return typeof window !== 'undefined' ? window.__dshThoughtDagHost?.canvasExecution : undefined;
-}
-
 export function createHostTurnExecutionPort(): TurnExecutionHostPort {
   return {
-    isAvailable() {
-      return Boolean(getLiveHostCanvasExecution());
-    },
-
-    supportsFork() {
-      return typeof getLiveHostCanvasExecution()?.fork === 'function';
-    },
-
-    async createSession(input) {
-      const adapter = getLiveHostCanvasExecution();
-      if (!adapter) {
-        throw new Error(
-          input.track === 'structured'
-            ? '当前宿主不支持画布执行，请刷新已更新的工作台'
-            : '当前宿主不支持原生画布执行',
-        );
-      }
-      if (input.track === 'structured') {
-        return adapter.create({
-          researchTask: Boolean(input.researchTask),
-          ...(input.protocol ? { protocol: input.protocol } : {}),
-          ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
-          ...(input.compareExplanations ? { compareExplanations: true } : {}),
-        });
-      }
-      return adapter.create({
-        agentPreset: input.agentPreset,
-        workspaceId: input.workspaceId,
-        ...(input.cwd ? { cwd: input.cwd } : {}),
-      });
-    },
-
-    async forkSession(input) {
-      const adapter = getLiveHostCanvasExecution();
-      if (!adapter?.fork) {
-        throw new Error('当前宿主不支持原生会话分叉（fork）');
-      }
-      return adapter.fork(input);
-    },
-
-    async observeSession(sessionId, listener) {
-      const adapter = getLiveHostCanvasExecution();
-      if (!adapter) {
-        throw new Error('当前宿主不支持原生画布执行');
-      }
-      return adapter.observe(sessionId, listener);
-    },
-
-    async cancelSession(sessionId) {
-      const adapter = getLiveHostCanvasExecution();
-      if (typeof adapter?.cancel === 'function') {
-        return adapter.cancel(sessionId);
-      }
-      return {
-        ok: false,
-        error: '当前禾络引擎版本暂不支持画布直停，请点击「在对话中打开」停止（重启应用后生效）',
-      };
-    },
-
-    readSessionEventsSince(sessionId, sinceSeq) {
-      return readSessionEventsSince(sessionId, sinceSeq);
-    },
-
-    readSessionLog(sessionId) {
-      return readSessionExecutionLog(sessionId);
-    },
+    ...createProductionHostTurnPort(),
 
     fetchDatasetVersion() {
       return fetchActiveDatasetVersion();
@@ -151,7 +78,7 @@ export function createHostTurnExecutionPort(): TurnExecutionHostPort {
   };
 }
 
-function snapshotWorkbenchContext(): TurnGraphContextSnapshot {
+export function snapshotWorkbenchContext(): TurnGraphContextSnapshot {
   const state = useWorkbench.getState();
   return {
     ready: state.ready,

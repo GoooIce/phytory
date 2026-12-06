@@ -6,6 +6,7 @@ import type {
   CanvasReplayContext,
   DomainStageActionDef,
   FocusedEntityRef,
+  IsolatedPanelReadOnlyReturnEvent,
   ReportFilterDef,
   ReportFilterValue,
   ReportStageCard,
@@ -16,7 +17,6 @@ import type {
   HydratedStageViewDef,
   VariableDictionarySlice,
   VariableDictionarySummary,
-  WorkspaceReportsClient,
   WorkspaceReportsListResult,
 } from '../workspace-reports-client.ts';
 
@@ -33,7 +33,13 @@ export type StageRefreshChange =
   | { kind: 'shared_filter'; keys: string[] }
   | { kind: 'semantic_missing' }
   | { kind: 'focus_entity'; key: string | null }
-  | { kind: 'reset'; keys: string[]; includeSemanticMissing: boolean; includeFocusEntity: boolean };
+  | {
+      kind: 'reset';
+      keys: string[];
+      includeSemanticMissing: boolean;
+      includeFocusEntity: boolean;
+      focusEntityKey?: string | null;
+    };
 
 export interface CitedReportChip {
   reportId: string;
@@ -78,14 +84,6 @@ export interface StageFallbackNotice {
 
 export type ViewReplayStatus = 'exact' | 'index_changed' | 'degraded';
 
-export interface PendingCanvasViewReplay {
-  sourceNodeId: string;
-  sourceNodeTitle?: string;
-  replayContext: CanvasReplayContext;
-  refresh?: boolean;
-  requestedAt: number;
-}
-
 export interface StageViewReplayBanner {
   id: string;
   status: 'index_changed' | 'degraded';
@@ -109,11 +107,10 @@ export interface ApplyCanvasViewReplayOptions {
   refresh?: boolean;
   /** Re-verify live Analysis Index fingerprint via `forceRefresh: true` `/list` even when `loadedOnce` is already true. */
   probeLiveIndex?: boolean;
-  client?: WorkspaceReportsClient;
 }
 
 export interface ApplyCanvasViewReplayResult {
-  status: ViewReplayStatus | 'pending';
+  status: ViewReplayStatus;
   banner: StageViewReplayBanner | null;
   restoredStageViewId: string | null;
   restoredCategory: StageCategory;
@@ -124,13 +121,13 @@ export interface ApplyCanvasViewReplayResult {
 
 export interface ApplyStageActionOptions {
   registeredPackActions?: readonly DomainStageActionDef[];
+  sessionId?: string | null;
   turnIndex?: number;
   seq?: number;
   eventId?: string;
   autoRefresh?: boolean;
   focusEmitted?: boolean;
   pinEmitted?: boolean;
-  client?: WorkspaceReportsClient;
 }
 
 export interface ApplyStageActionResult {
@@ -168,6 +165,7 @@ export interface ExtractedSessionStageEvent {
   id: string;
   kind: 'stage_action' | 'analysis_chart';
   action?: string;
+  sessionId?: string | null;
   turnIndex: number;
   seq: number;
   toolName: string;
@@ -184,8 +182,71 @@ export interface VariableDictionaryQueryOptions {
   dictOffset?: number;
   dictLimit?: number;
   append?: boolean;
-  client?: WorkspaceReportsClient;
 }
+
+export interface ParsedStageContextHeader {
+  view?: string;
+  sharedFilters?: string;
+  missingMode?: string;
+  focusedEntity?: string;
+  selectedVariable?: string;
+  activeReport?: string;
+  visibleCards?: string;
+  indexFingerprint?: string;
+  summaryLine: string;
+  rawLines: string[];
+}
+
+export interface ParsedUserPromptParts {
+  stageContext: ParsedStageContextHeader | null;
+  citedCount: number;
+  citedTitles: string[];
+  body: string;
+}
+
+export interface IsolatedPanelInitPayload {
+  reportId: string;
+  filters: Record<string, unknown>;
+  sharedFilters: Record<string, unknown>;
+  focusedEntity: FocusedEntityRef | null;
+  excludeSemanticMissing: boolean | undefined;
+  readOnly: true;
+  focused?: true;
+}
+
+export interface IsolatedPanelReturnRejectedInfo {
+  panelId: string;
+  type: string;
+  error: string;
+}
+
+export interface HandleIsolatedPanelReturnOptions {
+  /** Expected panelId for protocol verification (defaults to `card.id`). */
+  panelId?: string;
+  locale?: 'zh' | 'en';
+  /** Optional override for active shared filter definitions (defaults to live slice definitions). */
+  sharedFilterDefs?: readonly ReportFilterDef[];
+  /** Optional handoff callback invoked with the protocol-normalized card for `phytory:stage-send-canvas`. */
+  onSendReportToCanvas?: (card: ReportStageCard) => void;
+  /** Whether `phytory:stage-select` refreshes subscribed visible cards (defaults to `true`). */
+  refresh?: boolean;
+  /** Transport-level rejection reported by the iframe adapter (e.g., unauthorized origin). */
+  transportRejection?: IsolatedPanelReturnRejectedInfo;
+}
+
+export type HandleIsolatedPanelReturnResult =
+  | {
+      handled: true;
+      event: IsolatedPanelReadOnlyReturnEvent;
+      snapshotCard?: ReportStageCard;
+    }
+  | {
+      handled: false;
+      rejected: true;
+      type: string;
+      error: string;
+      notice: StageFallbackNotice;
+    };
 
 export interface WorkspaceStageSlice {
   cards: ReportStageCard[];
@@ -228,7 +289,6 @@ export interface WorkspaceStageSlice {
   actionLog: StageActionLogEntry[];
   fallbackNotices: StageFallbackNotice[];
   appliedEventIds: Record<string, boolean>;
-  pendingViewReplay: PendingCanvasViewReplay | null;
   viewReplayBanner: StageViewReplayBanner | null;
 }
 
@@ -247,11 +307,11 @@ export interface SessionStageStoreState {
   getWorkspaceSlice: (workspaceId: string | null) => WorkspaceStageSlice;
   loadWorkspaceStage: (
     workspaceId: string | null,
-    options?: { forceRefresh?: boolean; client?: WorkspaceReportsClient },
+    options?: { forceRefresh?: boolean },
   ) => Promise<void>;
   probeWorkspaceStageIndex: (
     workspaceId: string | null,
-    options?: { forceRefresh?: boolean; client?: WorkspaceReportsClient },
+    options?: { forceRefresh?: boolean },
   ) => Promise<WorkspaceReportsListResult>;
   queryVariableDictionary: (
     workspaceId: string | null,
@@ -264,7 +324,6 @@ export interface SessionStageStoreState {
       filters?: Record<string, unknown>;
       forceRefresh?: boolean;
       byAgent?: boolean;
-      client?: WorkspaceReportsClient;
     },
   ) => Promise<void>;
   setCategory: (workspaceId: string | null, category: StageCategory) => void;
@@ -282,27 +341,26 @@ export interface SessionStageStoreState {
       byAgent?: boolean;
       refresh?: boolean;
       debounceMs?: number;
-      client?: WorkspaceReportsClient;
     },
   ) => Promise<void>;
   setExcludeSemanticMissing: (
     workspaceId: string | null,
     exclude: boolean,
-    options?: { byAgent?: boolean; refresh?: boolean; debounceMs?: number; client?: WorkspaceReportsClient },
+    options?: { byAgent?: boolean; refresh?: boolean; debounceMs?: number },
   ) => Promise<void>;
   setFocusedEntity: (
     workspaceId: string | null,
     entity: FocusedEntityRef | null,
-    options?: { byAgent?: boolean; refresh?: boolean; debounceMs?: number; client?: WorkspaceReportsClient },
+    options?: { byAgent?: boolean; refresh?: boolean; debounceMs?: number },
   ) => Promise<void>;
   setSelectedVariable: (
     workspaceId: string | null,
     variable: SelectedVariableRef | null,
-    options?: { focusAsEntity?: boolean; refresh?: boolean; debounceMs?: number; client?: WorkspaceReportsClient },
+    options?: { focusAsEntity?: boolean; refresh?: boolean; debounceMs?: number },
   ) => Promise<void>;
   resetSharedFilters: (
     workspaceId: string | null,
-    options?: { refresh?: boolean; debounceMs?: number; client?: WorkspaceReportsClient },
+    options?: { refresh?: boolean; debounceMs?: number },
   ) => Promise<void>;
   setStageContextEnabled: (workspaceId: string | null, enabled: boolean) => void;
   dismissStageContextForTurn: (workspaceId: string | null) => void;
@@ -317,10 +375,16 @@ export interface SessionStageStoreState {
     workspaceId: string | null,
     notice: { message: string; action?: string },
   ) => StageFallbackNotice;
+  handleIsolatedPanelReturn: (
+    workspaceId: string | null,
+    card: ReportStageCard,
+    rawMessage: unknown,
+    options?: HandleIsolatedPanelReturnOptions,
+  ) => HandleIsolatedPanelReturnResult;
   refreshSubscribedVisibleCards: (
     workspaceId: string | null,
     change: StageRefreshChange,
-    options?: { debounceMs?: number; client?: WorkspaceReportsClient },
+    options?: { debounceMs?: number },
   ) => Promise<string[]>;
   focusReport: (workspaceId: string | null, reportId: string | null) => void;
   togglePinReport: (workspaceId: string | null, reportId: string, pinned?: boolean) => void;
@@ -328,7 +392,7 @@ export interface SessionStageStoreState {
     workspaceId: string | null,
     reportId: string,
     filters: Record<string, ReportFilterValue>,
-    options?: { byAgent?: boolean; refresh?: boolean; client?: WorkspaceReportsClient },
+    options?: { byAgent?: boolean; refresh?: boolean },
   ) => Promise<void>;
   toggleSelectedRow: (workspaceId: string | null, reportId: string, rowIndex: number) => void;
   clearSelectedRows: (workspaceId: string | null, reportId: string) => void;
@@ -340,7 +404,7 @@ export interface SessionStageStoreState {
     workspaceId: string | null,
     replayContext: CanvasReplayContext,
     options: ApplyCanvasViewReplayOptions,
-  ) => ApplyCanvasViewReplayResult;
+  ) => Promise<ApplyCanvasViewReplayResult>;
   dismissViewReplayBanner: (workspaceId: string | null) => void;
   seedCards: (workspaceId: string | null, cards: readonly ReportStageCard[]) => void;
   seedStageState: (
@@ -380,11 +444,11 @@ export interface SessionStageStoreState {
   ) => ApplyStageActionResult;
   ingestSessionLogEvents: (
     workspaceId: string | null,
-    logText: string,
+    eventsOrLogText: string | ReadonlyArray<Record<string, unknown>>,
     options?: {
       registeredPackActions?: readonly DomainStageActionDef[];
       autoRefresh?: boolean;
-      client?: WorkspaceReportsClient;
+      sessionId?: string | null;
     },
   ) => ExtractedSessionStageEvent[];
   recordCanvasHandoff: (handoff: {
@@ -478,7 +542,6 @@ export function createEmptyWorkspaceStageSlice(): WorkspaceStageSlice {
     actionLog: [],
     fallbackNotices: [],
     appliedEventIds: {},
-    pendingViewReplay: null,
     viewReplayBanner: null,
   };
 }

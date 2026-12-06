@@ -429,7 +429,7 @@ export function StageVariableDictionaryBlockView({
   markdown?: string;
   workspaceDictionary?: VariableDictionarySlice | null;
   dictionaryLoading?: boolean;
-  onQueryVariableDictionary?: (options: Omit<VariableDictionaryQueryOptions, 'client'>) => void;
+  onQueryVariableDictionary?: (options: VariableDictionaryQueryOptions) => void;
   focused?: boolean;
   locale?: WorkbenchLocale;
   selectedVariable?: SelectedVariableRef | null;

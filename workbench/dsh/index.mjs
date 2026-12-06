@@ -3,13 +3,7 @@
 import { apply as applyHost, inject as hostInject } from '../../vendor/thoughtdag/dsh/lib/index.js';
 import { safeService } from './host-utils.mjs';
 import { registerBrandAssets } from './brand-assets.mjs';
-import { registerDomainExtensions } from './domain-extensions.mjs';
-import {
-  registerDomainModePresets,
-  registerDomainModeRoutes,
-  registerGlobalDomainPackSkillProvider,
-} from './domain-presets.mjs';
-import { loadAndRegisterDomainPackCatalog } from './domain-skill-registry.mjs';
+import { createDomainPackHostRuntime } from './domain-pack-runtime.mjs';
 import { registerDomainPackMcpPreExecuteGuard } from './domain-pack-mcp.mjs';
 import { registerDynamicSkillMounting } from './dynamic-skill-mounting.mjs';
 import { registerResearchTasks } from './research-tasks.mjs';
@@ -41,7 +35,6 @@ import { registerCanvasTitle } from './canvas-title.mjs';
 import { registerCardInteractiveView } from './card-interactive-view.mjs';
 import { registerWorkspaceReports } from './workspace-reports.mjs';
 import { registerStageActionTool } from './stage-action-tool.mjs';
-import { registerPhytorySidecars } from './phytory-sidecars.mjs';
 export { name } from '../../vendor/thoughtdag/dsh/lib/index.js';
 export const inject = [...hostInject, 'sessionProjections', 'workspaceRegistry'];
 
@@ -70,13 +63,30 @@ function registerChartTools(ctx, config = {}) {
 }
 
 export async function apply(ctx, config) {
-  registerPhytorySidecars(ctx, config);
-  await loadAndRegisterDomainPackCatalog(config?.domainExtensions);
-  registerDomainPackMcpPreExecuteGuard(ctx, { stateDir: config?.stateDir });
-  registerDomainModePresets(ctx, config);
-  registerGlobalDomainPackSkillProvider(ctx, config);
-  registerDomainModeRoutes(ctx, config);
-  registerDynamicSkillMounting(ctx, config);
+  const domainRuntime = createDomainPackHostRuntime(config);
+  const detachSidecarBridge = domainRuntime.attachHostSidecarBridge();
+  const unbindCtx = domainRuntime.bindContext(ctx);
+  if (typeof ctx?.effect === 'function') {
+    ctx.effect(() => () => {
+      detachSidecarBridge();
+      unbindCtx();
+      domainRuntime.dispose();
+    }, 'workbench domain pack host runtime');
+  }
+
+  domainRuntime.registerPhytorySidecars(ctx);
+  await domainRuntime.loadCatalog();
+
+  const runtimeConfig = { ...config, domainRuntime };
+
+  registerDomainPackMcpPreExecuteGuard(ctx, {
+    domainRuntime,
+    stateDir: config?.stateDir,
+  });
+  domainRuntime.registerDomainModePresets(ctx);
+  domainRuntime.registerGlobalDomainPackSkillProvider(ctx);
+  domainRuntime.registerExtensionsRoutes(ctx);
+  registerDynamicSkillMounting(ctx, runtimeConfig);
   registerSharedCanvases(ctx, config);
   registerBrandAssets(ctx, config);
   registerWorkbenchChunks(ctx, config);
@@ -86,26 +96,25 @@ export async function apply(ctx, config) {
   registerPhytoryRouterTool(ctx, config);
   registerPhytoryDiagnosticsTool(ctx, config);
   registerChartTools(ctx, config);
-  registerSkillsRoutes(ctx, config);
-  registerDomainExtensions(ctx, config);
+  registerSkillsRoutes(ctx, runtimeConfig);
   registerWorkbenchState(ctx, config);
   registerPhytoryWizard(ctx, config);
   registerPhytoryDomainDocs(ctx, config);
   registerPhytoryWayfinder(ctx, config);
   registerPhytorySpecTickets(ctx, config);
-  registerPhytoryExecution(ctx, config);
+  registerPhytoryExecution(ctx, runtimeConfig);
   registerPhytoryReviewDelivery(ctx, config);
-  registerPhytoryWork(ctx, config);
+  registerPhytoryWork(ctx, runtimeConfig);
   registerPaperDraftGate(ctx, config);
   registerPhytoryHandoff(ctx, config);
-  registerPhytoryTriage(ctx, config);
-  registerPhytoryRetro(ctx, config);
+  registerPhytoryTriage(ctx, runtimeConfig);
+  registerPhytoryRetro(ctx, runtimeConfig);
   registerSubagentRoutes(ctx, config);
   registerSessionStreamRoutes(ctx, config);
   registerCanvasTitle(ctx, config);
   registerCardInteractiveView(ctx, config);
-  registerWorkspaceReports(ctx, config);
-  registerStageActionTool(ctx, config);
+  registerWorkspaceReports(ctx, runtimeConfig);
+  registerStageActionTool(ctx, runtimeConfig);
   if (config?.taskControl === true) registerResearchTasks(ctx, config);
   await applyHost(ctx, config);
 }

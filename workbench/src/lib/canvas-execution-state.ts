@@ -1,6 +1,33 @@
-/** Local execution receipt. Scientific validation remains on EvidenceRecord. */
-import type { ResearchQuestionReply } from './canvas-question.ts';
+/** Local execution receipt and leaf question schemas. Scientific validation remains on EvidenceRecord. */
 import type { ResearchTaskOptions, ResearchTaskStatus } from './host-bridge.ts';
+
+export interface ResearchQuestion {
+  id: string;
+  question: string;
+  header?: string;
+  detail?: string;
+  options?: { label: string; description?: string; recommended?: boolean }[];
+  multiSelect?: boolean;
+  recommendedOption?: string;
+  recommendedOptions?: string[];
+  recommendationRationale?: string;
+}
+
+export interface ResearchQuestionAnswer {
+  id: string;
+  selected: string[];
+  custom?: string;
+}
+
+export interface ResearchQuestionReply {
+  key: string;
+  sessionId: string;
+  requestId: string;
+  callId: string;
+  answers: ResearchQuestionAnswer[];
+  state: 'submitting' | 'submitted' | 'recorded' | 'cancelled' | 'unknown';
+  error?: string;
+}
 export interface CanvasAssociationIntent {
   version: 1;
   projectName: string;

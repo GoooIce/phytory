@@ -112,7 +112,7 @@ window.__ModuleLoader__.load({
         if (cachedDomainExtensions) return cachedDomainExtensions
         if (pendingDomainExtensions) return pendingDomainExtensions
         if (typeof fetch !== 'function') {
-          cachedDomainExtensions = { extensions: [], protocolPresets: {} }
+          cachedDomainExtensions = { extensions: [], domainModes: [], quickTasksByPreset: {}, protocolPresets: {} }
           return cachedDomainExtensions
         }
         pendingDomainExtensions = (async () => {
@@ -127,11 +127,20 @@ window.__ModuleLoader__.load({
             if (res?.ok) {
               const payload = await res.json().catch(() => null)
               const extensions = Array.isArray(payload?.extensions) ? payload.extensions : []
-              cachedDomainExtensions = { extensions, protocolPresets: collectProtocolPresets(extensions) }
+              const domainModes = Array.isArray(payload?.domainModes) ? payload.domainModes : []
+              const quickTasksByPreset = payload?.quickTasksByPreset && typeof payload.quickTasksByPreset === 'object'
+                ? payload.quickTasksByPreset
+                : {}
+              cachedDomainExtensions = {
+                extensions,
+                domainModes,
+                quickTasksByPreset,
+                protocolPresets: collectProtocolPresets(extensions),
+              }
               return cachedDomainExtensions
             }
           } catch { /* best-effort fallback */ }
-          cachedDomainExtensions = { extensions: [], protocolPresets: {} }
+          cachedDomainExtensions = { extensions: [], domainModes: [], quickTasksByPreset: {}, protocolPresets: {} }
           return cachedDomainExtensions
         })().finally(() => { pendingDomainExtensions = null })
         return pendingDomainExtensions

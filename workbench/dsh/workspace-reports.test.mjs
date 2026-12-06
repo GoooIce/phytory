@@ -10,7 +10,6 @@ import { Readable } from 'node:stream'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { clearRegisteredDomainReportExtensions } from './domain-extensions.mjs'
 import { createWorkItem, initPhytoryWorkspace } from './phytory-store.mjs'
 import { createWorkspaceReportsHandler, registerWorkspaceReports } from './workspace-reports.mjs'
 
@@ -87,7 +86,6 @@ test('workspace reports routes enforce Host/Origin/method security fence', async
 })
 
 test('SQLite save-preset, read-only parameterized query, 500-row cap, caching, and file fingerprint staleness', async (t) => {
-  t.after(() => clearRegisteredDomainReportExtensions())
   const wsDir = await mkdtemp(join(tmpdir(), 'phytory-reports-sqlite-'))
   t.after(() => rm(wsDir, { recursive: true, force: true }))
 
@@ -383,6 +381,26 @@ test('fallback db-probe, .phytory workspace progress summary, and historical ses
       blocks: [{ id: 's1', kind: 'summary', markdown: '效应方向一致。' }],
     },
   }
+  const prefixedStageReportPayload = {
+    schema_version: 'stage-action/1',
+    action: 'emit_composed_report',
+    read_only: true,
+    report: {
+      id: 'artifact:hist-prefixed-1',
+      title: '已带前缀组合卡',
+      blocks: [{ id: 's1', kind: 'summary', markdown: '无重复前缀。' }],
+    },
+  }
+  const mutatingStagePayload = {
+    schema_version: 'stage-action/1',
+    action: 'emit_composed_report',
+    read_only: false,
+    report: {
+      id: 'mutating-bad',
+      title: 'Mutating',
+      blocks: [{ id: 's1', kind: 'summary', markdown: 'must be blocked' }],
+    },
+  }
   const badStagePayload = {
     schema_version: 'stage-action/1',
     action: 'emit_composed_report',
@@ -415,6 +433,8 @@ test('fallback db-probe, .phytory workspace progress summary, and historical ses
           },
           { type: 'tool_result', seq: 3, data: { name: 'emit_stage_action', output: JSON.stringify(stageReportPayload) } },
           { type: 'tool_result', seq: 4, data: { name: 'emit_stage_action', output: JSON.stringify(badStagePayload) } },
+          { type: 'tool_result', seq: 5, data: { name: 'emit_stage_action', output: JSON.stringify(prefixedStageReportPayload) } },
+          { type: 'tool_result', seq: 6, data: { name: 'emit_stage_action', output: JSON.stringify(mutatingStagePayload) } },
         ],
       },
       {
@@ -430,7 +450,7 @@ test('fallback db-probe, .phytory workspace progress summary, and historical ses
 
   const handler = createWorkspaceReportsHandler(ctx)
 
-  // Bound workspace: gets db-probe card, workspace_progress card, and ws1's 2 safe artifacts (not other-ws, not xss)
+  // Bound workspace: gets db-probe card, workspace_progress card, and ws1's 3 safe artifacts (not other-ws, not xss, not mutating)
   const listBound = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=ws1'))
   assert.equal(listBound.status, 200)
   assert.equal(listBound.json.workspaceBound, true)
@@ -438,7 +458,7 @@ test('fallback db-probe, .phytory workspace progress summary, and historical ses
   assert.ok(kinds.includes('db_probe'))
   assert.ok(kinds.includes('workspace_progress'))
   const artifactIds = listBound.json.cards.filter((c) => c.kind === 'artifact').map((c) => c.id)
-  assert.deepEqual(artifactIds.sort(), ['artifact:hist-chart-1', 'artifact:hist-composed-1'])
+  assert.deepEqual(artifactIds.sort(), ['artifact:hist-chart-1', 'artifact:hist-composed-1', 'artifact:hist-prefixed-1'])
 
   // Unbound workspace: gracefully returns recent session artifacts across sessions
   const listUnbound = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list'))
@@ -449,9 +469,7 @@ test('fallback db-probe, .phytory workspace progress summary, and historical ses
   assert.ok(unboundIds.includes('artifact:other-chart'))
 })
 
-test('domain pack presets forward read-only sidecar queries and degrade cleanly when circuit-open or unsafe', async (t) => {
-  t.after(() => clearRegisteredDomainReportExtensions())
-
+test('domain pack presets forward read-only sidecar queries and degrade cleanly when circuit-open or unsafe', async () => {
   const domainExtensions = [
     {
       id: 'qc-pack',
@@ -705,7 +723,6 @@ test('registerWorkspaceReports mounts prefix route on webServer', () => {
 })
 
 test('ADR-0020 /list loads Analysis Index, Variable Dictionary slicing, stageViews, non-blocking staleness, and never mutates raw data', async (t) => {
-  t.after(() => clearRegisteredDomainReportExtensions())
   const wsDir = await mkdtemp(join(tmpdir(), 'phytory-reports-v2-list-'))
   t.after(() => rm(wsDir, { recursive: true, force: true }))
 
@@ -835,7 +852,7 @@ test('ADR-0020 /list loads Analysis Index, Variable Dictionary slicing, stageVie
   assert.equal(rawStatAfter.mtimeMs, rawStatBefore.mtimeMs)
   assert.equal(await readFile(rawPath, 'utf8'), rawInitial)
 
-  // Dictionary search & slicing via query params
+  // Dictionary search & slicing via query params (including resolvedMissingCodes code & label parity)
   const slicedRes = await callHandler(
     handler,
     mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=ws2&dictQuery=Score&dictLimit=1'),
@@ -843,6 +860,22 @@ test('ADR-0020 /list loads Analysis Index, Variable Dictionary slicing, stageVie
   assert.equal(slicedRes.status, 200)
   assert.equal(slicedRes.json.variableDictionary.variables.length, 1)
   assert.equal(slicedRes.json.variableDictionary.variables[0].name, 'score')
+
+  const byMissingCode = await callHandler(
+    handler,
+    mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=ws2&dictQuery=999'),
+  )
+  assert.equal(byMissingCode.status, 200)
+  // `age` has explicit 999, `score` and `cohort` inherit default 9999 -> all 3 match substring '999'
+  assert.deepEqual(byMissingCode.json.variableDictionary.variables.map((v) => v.name).sort(), ['age', 'cohort', 'score'])
+
+  const byDefaultMissingLabel = await callHandler(
+    handler,
+    mockReq('GET', `/thoughtdag/api/workbench/reports/list?workspaceId=ws2&dictQuery=${encodeURIComponent('未施测')}`),
+  )
+  assert.equal(byDefaultMissingLabel.status, 200)
+  // `age` opts out of defaults (`useDefaultMissingCodes: false`), so only `score` and `cohort` match default label `未施测` (8888)
+  assert.deepEqual(byDefaultMissingLabel.json.variableDictionary.variables.map((v) => v.name).sort(), ['cohort', 'score'])
 
   // Mutate raw source file -> /list detects non-blocking staleness without touching index or auto-running ETL
   const indexStatBefore = await stat(indexDbPath)
@@ -858,7 +891,6 @@ test('ADR-0020 /list loads Analysis Index, Variable Dictionary slicing, stageVie
 })
 
 test('ADR-0020 /query executes parameterized sharedFilters, focusedEntity, and semantic missing code exclusion across SQLite, DuckDB, Parquet, and CSV', async (t) => {
-  t.after(() => clearRegisteredDomainReportExtensions())
   const wsDir = await mkdtemp(join(tmpdir(), 'phytory-reports-v2-query-'))
   t.after(() => rm(wsDir, { recursive: true, force: true }))
 

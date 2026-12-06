@@ -3,7 +3,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useWorkbench } from '../store.ts';
 import { matchesVerificationVisit, verificationSources, type VerificationSource } from '../lib/verification-sources.ts';
 import { CanvasResearchSurface, VerificationSourceActions } from './CanvasResearchSurface.tsx';
-import { useCanvasExecutions } from '../lib/canvas-execution.ts';
+import { useCanvasExecutions } from '../lib/canvas-turn/index.ts';
 import { matchesVerificationRecovery, verificationRecovery } from '../lib/verification-recovery.ts';
 
 function useSourceCanvas() {

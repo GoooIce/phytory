@@ -17,7 +17,7 @@ import {
 } from '../lib/research-preview-surface.ts';
 import { useWorkbench } from '../store.ts';
 import { nodeDisplayTitle } from '../lib/model.ts';
-import { executionKey, useCanvasExecutions } from '../lib/canvas-execution.ts';
+import { executionKey, useCanvasExecutions } from '../lib/canvas-turn/index.ts';
 import { investigationVerification } from '../lib/research-verification.ts';
 import { executionLabel } from '../lib/canvas-execution-state.ts';
 import { investigationForObservation } from '../lib/research-explanations.ts';

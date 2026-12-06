@@ -10,17 +10,13 @@ import { fileURLToPath } from 'node:url'
 import {
   apply as applyDomainModeScopePlugin,
 } from './domain-mode-scope-plugin.mjs'
-import {
-  clearDomainModeRuntimeRegistry,
-  loadAndRegisterDomainPackCatalog,
-} from './domain-skill-registry.mjs'
+import { createDomainPackHostRuntime } from './domain-pack-runtime.mjs'
 import {
   DYNAMIC_SKILL_AUDIT_PATH,
   DYNAMIC_SKILL_MOUNT_PATH,
   createDynamicSkillMountingFetchHandler,
   createDynamicSkillMountingHandler,
   createDynamicSkillMountingService,
-  setSharedDynamicSkillMountingService,
 } from './dynamic-skill-mounting.mjs'
 import { apiJson, createMockLlm, makeFetchReq } from './test-host.mjs'
 
@@ -208,7 +204,6 @@ async function createSyntheticDomainPack(root, {
 test('Priority 1/2/3: explicit /<name>, builtin presets, and greetings/acks skip decision engine in 0ms', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-dyn-skill-p123-'))
   t.after(async () => {
-    clearDomainModeRuntimeRegistry()
     await rm(root, { recursive: true, force: true })
   })
 
@@ -260,12 +255,14 @@ test('Priority 1/2/3: explicit /<name>, builtin presets, and greetings/acks skip
     skillMounting: 'static',
     skillCount: 1,
   })
-  await loadAndRegisterDomainPackCatalog([extensionEntry, staticPack.extensionEntry])
+  const runtime = createDomainPackHostRuntime({ domainExtensions: [extensionEntry, staticPack.extensionEntry] })
+  t.after(() => runtime.dispose())
+  await runtime.loadCatalog()
 
   const auditFile = join(root, 'audit', 'dynamic-skills.jsonl')
   const service = createDynamicSkillMountingService(
     createMockCtx({ magpieBaseUrl: mock.baseOrigin, apiKey: 'sk-secret-do-not-log' }),
-    { auditFile, getBindingsForPack: () => ({}) },
+    { domainRuntime: runtime, auditFile, getBindingsForPack: () => ({}) },
   )
 
   // Priority 1: explicit /<name> mounts ready domain skill directly (even if quickTaskId was also passed)
@@ -330,7 +327,6 @@ test('Priority 1/2/3: explicit /<name>, builtin presets, and greetings/acks skip
 test('Priority 5: 584-skill catalog runs 5 parallel Stage-1 batches in 1 RTT, refines Top-5 in Stage-2 -> 1..3 mounted skills & 0o600 redacted JSONL audit', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-dyn-skill-584-'))
   t.after(async () => {
-    clearDomainModeRuntimeRegistry()
     await rm(root, { recursive: true, force: true })
   })
 
@@ -425,12 +421,14 @@ test('Priority 5: 584-skill catalog runs 5 parallel Stage-1 batches in 1 RTT, re
     skillCount: 584,
     writeSkillFilesFor: targetFiles,
   })
-  await loadAndRegisterDomainPackCatalog([extensionEntry])
+  const runtime = createDomainPackHostRuntime({ domainExtensions: [extensionEntry] })
+  t.after(() => runtime.dispose())
+  await runtime.loadCatalog()
 
   const auditFile = join(root, 'audit', 'dynamic-skills.jsonl')
   const service = createDynamicSkillMountingService(
     createMockCtx({ magpieBaseUrl: mock.baseOrigin, apiKey: secretKey }),
-    { auditFile },
+    { domainRuntime: runtime, auditFile },
   )
 
   const result = await service.mountForTurn({
@@ -494,7 +492,6 @@ test('Priority 5: 584-skill catalog runs 5 parallel Stage-1 batches in 1 RTT, re
 test('Priority 4: Quick Task skips Stage-1, guarantees entrySkill, narrows conditionalSkills <= 3, attaches deliverables/stopConditions, and retains entrySkill on 2,500ms timeout', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-dyn-skill-qt-'))
   t.after(async () => {
-    clearDomainModeRuntimeRegistry()
     await rm(root, { recursive: true, force: true })
   })
 
@@ -549,11 +546,14 @@ test('Priority 4: Quick Task skips Stage-1, guarantees entrySkill, narrows condi
       },
     ],
   })
-  await loadAndRegisterDomainPackCatalog([extensionEntry])
+  const runtime = createDomainPackHostRuntime({ domainExtensions: [extensionEntry] })
+  t.after(() => runtime.dispose())
+  await runtime.loadCatalog()
 
   const service = createDynamicSkillMountingService(
     createMockCtx({ magpieBaseUrl: mock.baseOrigin }),
     {
+      domainRuntime: runtime,
       auditFile: join(root, 'audit.jsonl'),
       quickTaskTimeoutMs: 120,
     },
@@ -596,7 +596,6 @@ test('Priority 4: Quick Task skips Stage-1, guarantees entrySkill, narrows condi
 test('Free-form no-match, timeout fail-open, HTTP 429/500, invalid JSON, and ctx.llm fallback all obey fail-open', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-dyn-skill-err-'))
   t.after(async () => {
-    clearDomainModeRuntimeRegistry()
     await rm(root, { recursive: true, force: true })
   })
 
@@ -647,11 +646,14 @@ test('Free-form no-match, timeout fail-open, HTTP 429/500, invalid JSON, and ctx
   })
 
   const { extensionEntry } = await createSyntheticDomainPack(root, { skillCount: 3 })
-  await loadAndRegisterDomainPackCatalog([extensionEntry])
+  const runtime = createDomainPackHostRuntime({ domainExtensions: [extensionEntry] })
+  t.after(() => runtime.dispose())
+  await runtime.loadCatalog()
 
   const service = createDynamicSkillMountingService(
     createMockCtx({ magpieBaseUrl: mock.baseOrigin }),
     {
+      domainRuntime: runtime,
       auditFile: join(root, 'audit.jsonl'),
       stage1TimeoutMs: 100,
       stage2TimeoutMs: 100,
@@ -712,7 +714,7 @@ test('Free-form no-match, timeout fail-open, HTTP 429/500, invalid JSON, and ctx
   })
   const llmService = createDynamicSkillMountingService(
     createMockCtx({ llm: mockLlm.llm }),
-    { auditFile: join(root, 'audit-llm.jsonl') },
+    { domainRuntime: runtime, auditFile: join(root, 'audit-llm.jsonl') },
   )
   const llmRes = await llmService.mountForTurn({
     agentPreset: 'neutral-mode',
@@ -727,8 +729,6 @@ test('Free-form no-match, timeout fail-open, HTTP 429/500, invalid JSON, and ctx
 test('HTTP routes POST /thoughtdag/api/domain-skills/mount & GET /audit enforce origin fence, redact paths, and support one-shot staging without double-deciding', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-dyn-skill-http-'))
   t.after(async () => {
-    setSharedDynamicSkillMountingService(null)
-    clearDomainModeRuntimeRegistry()
     await rm(root, { recursive: true, force: true })
   })
 
@@ -787,12 +787,14 @@ test('HTTP routes POST /thoughtdag/api/domain-skills/mount & GET /audit enforce 
     ],
   })
   const realPackDir = await realpath(packDir)
-  await loadAndRegisterDomainPackCatalog([extensionEntry])
+  const runtime = createDomainPackHostRuntime({ domainExtensions: [extensionEntry] })
+  t.after(() => runtime.dispose())
+  await runtime.loadCatalog()
 
   const auditFile = join(root, 'audit-http.jsonl')
   const ctx = createMockCtx({ magpieBaseUrl: mock.baseOrigin })
-  const service = createDynamicSkillMountingService(ctx, { auditFile })
-  setSharedDynamicSkillMountingService(service)
+  const service = createDynamicSkillMountingService(ctx, { domainRuntime: runtime, auditFile })
+  runtime.setDynamicSkillMountingService(service)
 
   const nodeHandler = createDynamicSkillMountingHandler(ctx, {}, service)
   const fetchHandler = createDynamicSkillMountingFetchHandler(ctx, {}, service)
@@ -815,6 +817,30 @@ test('HTTP routes POST /thoughtdag/api/domain-skills/mount & GET /audit enforce 
     }),
   )
   assert.equal(forbiddenFetch.status, 403)
+
+  // Fetch fence enforces Host, Origin, method allowlist, prototype-pollution rejection, and streaming 413 cancellation
+  assert.equal((await fetchHandler(makeFetchReq('POST', `http://evil.example${DYNAMIC_SKILL_MOUNT_PATH}`, { prompt: 'x' }))).status, 403)
+  assert.equal((await fetchHandler(makeFetchReq('POST', DYNAMIC_SKILL_MOUNT_PATH, { prompt: 'x' }, { origin: 'https://evil.example' }))).status, 403)
+  assert.equal((await fetchHandler(makeFetchReq('GET', DYNAMIC_SKILL_MOUNT_PATH))).status, 405)
+  assert.equal((await fetchHandler(makeFetchReq('POST', DYNAMIC_SKILL_MOUNT_PATH, '{"__proto__":{"polluted":true}}'))).status, 400)
+  assert.equal((await fetchHandler(makeFetchReq('POST', DYNAMIC_SKILL_MOUNT_PATH, '{"nested":{"constructor":{}}}'))).status, 400)
+
+  let streamCancelCalled = false
+  const oversizedFetchStream = new ReadableStream({
+    pull(controller) {
+      controller.enqueue(new TextEncoder().encode('x'.repeat(32 * 1024)))
+    },
+    cancel() {
+      streamCancelCalled = true
+    },
+  })
+  const oversizedFetchRes = await fetchHandler(new Request(`http://127.0.0.1:3080${DYNAMIC_SKILL_MOUNT_PATH}`, {
+    method: 'POST',
+    body: oversizedFetchStream,
+    duplex: 'half',
+  }))
+  assert.equal(oversizedFetchRes.status, 413)
+  assert.equal(streamCancelCalled, true, 'dynamic-skill-mounting Fetch route must cancel oversized streams')
 
   // Valid POST /thoughtdag/api/domain-skills/mount for quick task
   const originalPrompt = 'Check table structure and run QC on sample-42'
@@ -870,6 +896,7 @@ test('HTTP routes POST /thoughtdag/api/domain-skills/mount & GET /audit enforce 
   }
 
   applyDomainModeScopePlugin(scopeCtx, {
+    domainRuntime: runtime,
     packId: 'neutral-pack',
     packName: 'Pack neutral-pack',
     presetId: 'neutral-mode',
@@ -967,7 +994,6 @@ test('HTTP routes POST /thoughtdag/api/domain-skills/mount & GET /audit enforce 
 test('Hallucinated and dataset-unready skill IDs & HTTP 500 fail open without injecting invalid skills; custom SystemOne omits credentials', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-dyn-skill-edge-'))
   t.after(async () => {
-    clearDomainModeRuntimeRegistry()
     await rm(root, { recursive: true, force: true })
   })
 
@@ -1044,11 +1070,13 @@ test('Hallucinated and dataset-unready skill IDs & HTTP 500 fail open without in
       },
     ],
   })
-  await loadAndRegisterDomainPackCatalog([extensionEntry])
+  const runtime = createDomainPackHostRuntime({ domainExtensions: [extensionEntry] })
+  t.after(() => runtime.dispose())
+  await runtime.loadCatalog()
 
   const service = createDynamicSkillMountingService(
     createMockCtx({ magpieBaseUrl: mock.baseOrigin, apiKey: 'sk-do-not-send-to-systemone' }),
-    { auditFile: join(root, 'audit-edge.jsonl'), getBindingsForPack: () => ({}) },
+    { domainRuntime: runtime, auditFile: join(root, 'audit-edge.jsonl'), getBindingsForPack: () => ({}) },
   )
 
   const hallucinatedRes = await service.mountForTurn({
@@ -1134,19 +1162,19 @@ test(
     const ToolSkill = await import(require.resolve('@deepseek-ai/dsh-tool-skill'))
 
     const root = await mkdtemp(join(tmpdir(), 'dsh-real-dyn-skill-'))
+    const { packDir, extensionEntry } = await createSyntheticDomainPack(root, { skillCount: 3 })
+    const runtime = createDomainPackHostRuntime({ domainExtensions: [extensionEntry] })
     const ctx = new Context()
     t.after(async () => {
-      setSharedDynamicSkillMountingService(null)
-      clearDomainModeRuntimeRegistry()
+      runtime.dispose()
       await ctx.fiber.dispose()
       await rm(root, { recursive: true, force: true })
     })
 
-    const { packDir, extensionEntry } = await createSyntheticDomainPack(root, { skillCount: 3 })
     const realPackDir = await realpath(packDir)
     const wsDir = join(root, 'workspace')
     await mkdir(wsDir, { recursive: true })
-    await loadAndRegisterDomainPackCatalog([extensionEntry])
+    await runtime.loadCatalog()
 
     // Minimal services needed by dsh-tool-skill
     const registeredTools = new Map()
@@ -1211,11 +1239,12 @@ test(
 
     const mockHostCtx = createMockCtx({ magpieBaseUrl: mock.baseOrigin })
     const service = createDynamicSkillMountingService(mockHostCtx, {
+      domainRuntime: runtime,
       auditFile: join(root, 'audit-real.jsonl'),
       renderSkillContent,
       createUserMessage,
     })
-    setSharedDynamicSkillMountingService(service)
+    runtime.setDynamicSkillMountingService(service)
 
     const domainKey = {
       id: 'sess-real-1',
@@ -1228,9 +1257,10 @@ test(
     }
     const domainScope = createScope(ctx, domainKey)
 
-    // Mount real @deepseek-ai/dsh-tool-skill BEFORE our domain-mode-scope-plugin (same order as domain-presets.mjs!)
+    // Mount real @deepseek-ai/dsh-tool-skill BEFORE our domain-mode-scope-plugin (same order as domain-pack-runtime.mjs!)
     await domainScope.ctx.plugin(ToolSkill)
     applyDomainModeScopePlugin(domainScope.ctx, {
+      domainRuntime: runtime,
       packId: 'neutral-pack',
       packName: 'Pack neutral-pack',
       presetId: 'neutral-mode',
@@ -1339,8 +1369,6 @@ test(
 test('Canvas & brand-new Session /mount followed by handleDynamicSkillPreStep with fresh rpcId consumes staged decision once (zero double-deciding)', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-dyn-skill-staging-e2e-'))
   t.after(async () => {
-    setSharedDynamicSkillMountingService(null)
-    clearDomainModeRuntimeRegistry()
     await rm(root, { recursive: true, force: true })
   })
 
@@ -1384,14 +1412,16 @@ test('Canvas & brand-new Session /mount followed by handleDynamicSkillPreStep wi
       },
     ],
   })
-  await loadAndRegisterDomainPackCatalog([extensionEntry])
+  const runtime = createDomainPackHostRuntime({ domainExtensions: [extensionEntry] })
+  t.after(() => runtime.dispose())
+  await runtime.loadCatalog()
 
   const service = createDynamicSkillMountingService(
     createMockCtx({ magpieBaseUrl: mock.baseOrigin }),
-    { auditFile: join(root, 'audit.jsonl') },
+    { domainRuntime: runtime, auditFile: join(root, 'audit.jsonl') },
   )
-  setSharedDynamicSkillMountingService(service)
-  const nodeHandler = createDynamicSkillMountingHandler(createMockCtx({ magpieBaseUrl: mock.baseOrigin }), {}, service)
+  runtime.setDynamicSkillMountingService(service)
+  const nodeHandler = createDynamicSkillMountingHandler(createMockCtx({ magpieBaseUrl: mock.baseOrigin }), { domainRuntime: runtime }, service)
   const preStepHandler = service.createPreStepHandler({ presetId: 'neutral-mode' })
 
   // 1) Canvas turn: POST /mount with sessionId (no turnKey) -> agent/pre-step with fresh rpcId

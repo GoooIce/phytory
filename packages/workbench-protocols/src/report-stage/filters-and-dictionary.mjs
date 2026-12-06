@@ -7,6 +7,7 @@ import {
   FILTER_KEY_RE,
   FORBIDDEN_DYNAMIC_KEYS,
   MAX_REPORT_FILTERS,
+  MAX_REPORT_QUERY_ROWS,
   MAX_VARIABLE_DICTIONARY_ENTRIES,
   REPORT_FILTER_TYPES,
   REPORT_ID_RE,
@@ -21,6 +22,9 @@ import {
   validateSafeWorkspaceRelativePath,
   validateWorkspaceRelativeReportPath,
 } from './constants.mjs';
+
+export const DEFAULT_VARIABLE_DICTIONARY_SLICE_LIMIT = 200;
+export const MAX_VARIABLE_DICTIONARY_SLICE_LIMIT = MAX_REPORT_QUERY_ROWS;
 
 const FILTER_TYPE_SET = new Set(REPORT_FILTER_TYPES);
 const VARIABLE_DATA_TYPE_SET = new Set([
@@ -107,6 +111,30 @@ const VARIABLE_ENTRY_ALLOWED_KEYS = new Set([
   'missingCodes',
   'useDefaultMissingCodes',
   'table',
+  'completeness',
+]);
+
+const VARIABLE_DICT_SLICE_ALLOWED_KEYS = new Set([
+  'id',
+  'title',
+  'description',
+  'version',
+  'defaultMissingCodes',
+  'variables',
+  'totalCount',
+  'totalVariables',
+  'matchedVariables',
+  'returnedVariables',
+  'offset',
+  'limit',
+  'truncated',
+  'hasMore',
+  'groups',
+]);
+
+const VARIABLE_DICT_BLOCK_ALLOWED_KEYS = new Set([
+  ...VARIABLE_DICT_SLICE_ALLOWED_KEYS,
+  'useWorkspaceDictionary',
 ]);
 
 const MISSING_CODE_DEF_ALLOWED_KEYS = new Set([
@@ -490,6 +518,17 @@ export function validateVariableDictionaryEntry(raw, index) {
     }
     out.useDefaultMissingCodes = raw.useDefaultMissingCodes;
   }
+  if (raw.completeness !== undefined && raw.completeness !== null) {
+    if (
+      typeof raw.completeness !== 'number'
+      || !Number.isFinite(raw.completeness)
+      || raw.completeness < 0
+      || raw.completeness > 1
+    ) {
+      return { ok: false, error: `${labelPrefix} ("${name}").completeness must be a finite number between 0 and 1` };
+    }
+    out.completeness = raw.completeness;
+  }
   return { ok: true, entry: out };
 }
 
@@ -571,6 +610,38 @@ export function validateVariableDictionary(raw) {
 }
 
 /**
+ * Resolve effective SemanticMissingCodeDef objects (code + optional label/description/category)
+ * for a Variable Dictionary entry, placing variable-specific codes ahead of inherited defaults.
+ */
+export function resolveVariableMissingCodeDefs(entry, defaultMissingCodes = []) {
+  if (!isPlainObject(entry)) return [];
+  const defaults = Array.isArray(defaultMissingCodes) ? defaultMissingCodes : [];
+  const explicit = Array.isArray(entry.missingCodes) ? entry.missingCodes : [];
+  const includeDefaults = entry.useDefaultMissingCodes !== undefined
+    ? entry.useDefaultMissingCodes
+    : (
+        explicit.length === 0
+        && entry.dataType !== 'id'
+        && entry.dataType !== 'boolean'
+        && entry.dataType !== 'date'
+        && entry.dataType !== 'datetime'
+      );
+  const combined = [...explicit, ...(includeDefaults ? defaults : [])];
+  const out = [];
+  const seen = new Set();
+  for (const item of combined) {
+    const check = validateSemanticMissingCodeEntry(item, 'missingCode');
+    if (!check.ok) continue;
+    const key = `${typeof check.entry.code}:${String(check.entry.code)}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(check.entry);
+    }
+  }
+  return out;
+}
+
+/**
  * Resolve effective semantic missing code primitives for a given column name from a Variable Dictionary.
  */
 export function resolveVariableMissingCodes(dictionary, columnName) {
@@ -579,25 +650,330 @@ export function resolveVariableMissingCodes(dictionary, columnName) {
   const vars = Array.isArray(dictionary.variables) ? dictionary.variables : [];
   const found = vars.find((v) => typeof v?.name === 'string' && v.name.toLowerCase() === target);
   if (!found) return [];
-  const defaults = Array.isArray(dictionary.defaultMissingCodes) ? dictionary.defaultMissingCodes : [];
-  const explicit = Array.isArray(found.missingCodes) ? found.missingCodes : [];
-  const includeDefaults = found.useDefaultMissingCodes !== undefined
-    ? found.useDefaultMissingCodes
-    : (explicit.length === 0 && found.dataType !== 'id' && found.dataType !== 'boolean' && found.dataType !== 'date' && found.dataType !== 'datetime');
-  const combined = [...(includeDefaults ? defaults : []), ...explicit];
-  const out = [];
-  const seen = new Set();
-  for (const item of combined) {
-    const code = isPlainObject(item) ? item.code : item;
-    if (typeof code !== 'number' && typeof code !== 'string') continue;
-    if (typeof code === 'number' && !Number.isFinite(code)) continue;
-    const key = `${typeof code}:${String(code)}`;
-    if (!seen.has(key)) {
-      seen.add(key);
-      out.push(code);
+  return resolveVariableMissingCodeDefs(found, dictionary.defaultMissingCodes).map((def) => def.code);
+}
+
+/**
+ * Canonical Variable Dictionary entry predicate shared across host `/list` slicing and client search.
+ * Matches name, zh/en labels, group/form, description, valueLabels, and resolvedMissingCodes codes/labels.
+ */
+export function matchesVariableDictionaryQuery(
+  entry,
+  { query = '', group = '', defaultMissingCodes = [] } = {},
+) {
+  if (!isPlainObject(entry) || typeof entry.name !== 'string') return false;
+  const grp = typeof group === 'string' ? group.trim().toLowerCase() : '';
+  if (grp) {
+    const entryGroup = String(entry.group || entry.form || '').trim().toLowerCase();
+    if (entryGroup !== grp) return false;
+  }
+  const q = typeof query === 'string' ? query.trim().toLowerCase() : '';
+  if (!q) return true;
+  if (entry.name.toLowerCase().includes(q)) return true;
+  if (typeof entry.label === 'string' && entry.label.toLowerCase().includes(q)) return true;
+  if (typeof entry.labelEn === 'string' && entry.labelEn.toLowerCase().includes(q)) return true;
+  if (typeof entry.group === 'string' && entry.group.toLowerCase().includes(q)) return true;
+  if (typeof entry.form === 'string' && entry.form.toLowerCase().includes(q)) return true;
+  if (typeof entry.description === 'string' && entry.description.toLowerCase().includes(q)) return true;
+  if (isPlainObject(entry.valueLabels)) {
+    for (const [k, val] of Object.entries(entry.valueLabels)) {
+      if (k.toLowerCase().includes(q) || String(val).toLowerCase().includes(q)) return true;
     }
   }
-  return out;
+  const resolvedMissing = Array.isArray(entry.resolvedMissingCodes)
+    ? entry.resolvedMissingCodes
+    : resolveVariableMissingCodeDefs(entry, defaultMissingCodes);
+  for (const mc of resolvedMissing) {
+    if (!isPlainObject(mc)) continue;
+    if (String(mc.code).toLowerCase().includes(q)) return true;
+    if (typeof mc.label === 'string' && mc.label.toLowerCase().includes(q)) return true;
+  }
+  return false;
+}
+
+/**
+ * Filter Variable Dictionary entries using the canonical query & group matcher.
+ */
+export function filterVariableDictionaryEntries(
+  entries,
+  { query = '', group = '', defaultMissingCodes = [] } = {},
+) {
+  if (!Array.isArray(entries)) return [];
+  return entries.filter((entry) => matchesVariableDictionaryQuery(entry, { query, group, defaultMissingCodes }));
+}
+
+/**
+ * Canonical paginated search/slice over a Variable Dictionary (shared between host `/list` and tests).
+ */
+export function sliceVariableDictionary(
+  dict,
+  { query = '', group = '', offset = 0, limit = DEFAULT_VARIABLE_DICTIONARY_SLICE_LIMIT } = {},
+) {
+  if (!isPlainObject(dict) || !Array.isArray(dict.variables)) return null;
+  const safeOffset = Number.isInteger(offset) && offset >= 0 ? offset : 0;
+  const safeLimit = Number.isInteger(limit) && limit >= 1
+    ? Math.min(limit, MAX_VARIABLE_DICTIONARY_SLICE_LIMIT)
+    : DEFAULT_VARIABLE_DICTIONARY_SLICE_LIMIT;
+
+  const allGroups = [
+    ...new Set(
+      dict.variables
+        .map((v) => (typeof v?.group === 'string' && v.group.trim() ? v.group.trim() : (typeof v?.form === 'string' && v.form.trim() ? v.form.trim() : '')))
+        .filter((g) => g.length > 0),
+    ),
+  ].sort();
+
+  const defaultMissingCodes = Array.isArray(dict.defaultMissingCodes) ? dict.defaultMissingCodes : [];
+  const filtered = filterVariableDictionaryEntries(dict.variables, {
+    query,
+    group,
+    defaultMissingCodes,
+  });
+
+  const sliced = filtered.slice(safeOffset, safeOffset + safeLimit);
+  const hasMore = safeOffset + sliced.length < filtered.length;
+  return {
+    id: dict.id,
+    title: dict.title,
+    ...(dict.description ? { description: dict.description } : {}),
+    ...(dict.version ? { version: dict.version } : {}),
+    totalVariables: dict.variables.length,
+    matchedVariables: filtered.length,
+    returnedVariables: sliced.length,
+    offset: safeOffset,
+    limit: safeLimit,
+    truncated: hasMore,
+    hasMore,
+    defaultMissingCodes,
+    groups: allGroups,
+    variables: sliced,
+  };
+}
+
+/**
+ * Fail-closed validator/normalizer shared by Variable Dictionary `/list` slices and
+ * `variable_dictionary` stage blocks.
+ */
+export function validateVariableDictionarySlicePayload(
+  raw,
+  {
+    label = 'variableDictionary',
+    requireIdAndTitle = true,
+    allowUseWorkspaceDictionary = false,
+    maxVariables = MAX_VARIABLE_DICTIONARY_SLICE_LIMIT,
+  } = {},
+) {
+  if (!isPlainObject(raw) || hasUnsafeTree(raw, { forbidDynamicKeys: true })) {
+    return { ok: false, error: `${label} must be a safe plain object` };
+  }
+  if (containsUnsafeHtmlOrScript(raw)) {
+    return { ok: false, error: `${label} contains disallowed raw HTML or script content` };
+  }
+  const allowedKeys = allowUseWorkspaceDictionary
+    ? VARIABLE_DICT_BLOCK_ALLOWED_KEYS
+    : VARIABLE_DICT_SLICE_ALLOWED_KEYS;
+  for (const k of Object.keys(raw)) {
+    if (!allowedKeys.has(k)) {
+      return { ok: false, error: `${label} contains unsupported field "${k}"` };
+    }
+  }
+
+  let useWorkspaceDictionary;
+  if (raw.useWorkspaceDictionary !== undefined) {
+    if (typeof raw.useWorkspaceDictionary !== 'boolean') {
+      return { ok: false, error: `${label}.useWorkspaceDictionary must be a boolean` };
+    }
+    useWorkspaceDictionary = raw.useWorkspaceDictionary;
+  }
+
+  let id;
+  if (raw.id !== undefined) {
+    const cleanId = typeof raw.id === 'string' ? raw.id.trim() : '';
+    if (!cleanId || !REPORT_ID_RE.test(cleanId)) {
+      return { ok: false, error: `${label}.id "${String(raw.id)}" is invalid` };
+    }
+    id = cleanId;
+  } else if (requireIdAndTitle) {
+    return { ok: false, error: `${label}.id is required` };
+  }
+
+  let title;
+  if (raw.title !== undefined) {
+    title = cleanShortString(raw.title, 160);
+    if (!title) {
+      return { ok: false, error: `${label}.title is invalid` };
+    }
+  } else if (requireIdAndTitle) {
+    return { ok: false, error: `${label}.title is required` };
+  }
+
+  let description;
+  if (raw.description !== undefined) {
+    description = cleanShortString(raw.description, 500, { allowMultiline: true });
+    if (!description) {
+      return { ok: false, error: `${label}.description is invalid` };
+    }
+  }
+
+  let version;
+  if (raw.version !== undefined) {
+    if (typeof raw.version !== 'string' && !(typeof raw.version === 'number' && Number.isFinite(raw.version))) {
+      return { ok: false, error: `${label}.version must be a string or finite number` };
+    }
+    version = cleanShortString(String(raw.version), 64);
+    if (!version) {
+      return { ok: false, error: `${label}.version is invalid` };
+    }
+  }
+
+  const defaultMcCheck = validateMissingCodesList(raw.defaultMissingCodes, `${label}.defaultMissingCodes`);
+  if (!defaultMcCheck.ok) {
+    return { ok: false, error: defaultMcCheck.error };
+  }
+
+  const rawVariables = raw.variables === undefined && useWorkspaceDictionary === true ? [] : raw.variables;
+  const safeMaxVars = Number.isInteger(maxVariables) && maxVariables >= 1
+    ? Math.min(maxVariables, MAX_VARIABLE_DICTIONARY_ENTRIES)
+    : MAX_VARIABLE_DICTIONARY_SLICE_LIMIT;
+  if (!Array.isArray(rawVariables) || rawVariables.length > safeMaxVars) {
+    return { ok: false, error: `${label}.variables must be an array (<= ${safeMaxVars})` };
+  }
+  const variables = [];
+  for (let i = 0; i < rawVariables.length; i += 1) {
+    const check = validateVariableDictionaryEntry(rawVariables[i], i);
+    if (!check.ok) {
+      return { ok: false, error: `${label}: ${check.error}` };
+    }
+    variables.push(check.entry);
+  }
+
+  let totalCount;
+  if (raw.totalCount !== undefined) {
+    if (!Number.isInteger(raw.totalCount) || raw.totalCount < 0) {
+      return { ok: false, error: `${label}.totalCount must be a non-negative integer` };
+    }
+    totalCount = raw.totalCount;
+  }
+
+  let totalVariablesRaw;
+  if (raw.totalVariables !== undefined) {
+    if (!Number.isInteger(raw.totalVariables) || raw.totalVariables < 0) {
+      return { ok: false, error: `${label}.totalVariables must be a non-negative integer` };
+    }
+    totalVariablesRaw = raw.totalVariables;
+  }
+
+  if (totalCount !== undefined && totalVariablesRaw !== undefined && totalCount !== totalVariablesRaw) {
+    return { ok: false, error: `${label}.totalCount (${totalCount}) must match totalVariables (${totalVariablesRaw})` };
+  }
+
+  let matchedVariablesRaw;
+  if (raw.matchedVariables !== undefined) {
+    if (!Number.isInteger(raw.matchedVariables) || raw.matchedVariables < 0) {
+      return { ok: false, error: `${label}.matchedVariables must be a non-negative integer` };
+    }
+    matchedVariablesRaw = raw.matchedVariables;
+  }
+
+  let returnedVariablesRaw;
+  if (raw.returnedVariables !== undefined) {
+    if (!Number.isInteger(raw.returnedVariables) || raw.returnedVariables < 0) {
+      return { ok: false, error: `${label}.returnedVariables must be a non-negative integer` };
+    }
+    returnedVariablesRaw = raw.returnedVariables;
+  }
+
+  let offsetRaw;
+  if (raw.offset !== undefined) {
+    if (!Number.isInteger(raw.offset) || raw.offset < 0) {
+      return { ok: false, error: `${label}.offset must be a non-negative integer` };
+    }
+    offsetRaw = raw.offset;
+  }
+
+  let limitRaw;
+  if (raw.limit !== undefined) {
+    if (!Number.isInteger(raw.limit) || raw.limit < 1) {
+      return { ok: false, error: `${label}.limit must be a positive integer` };
+    }
+    limitRaw = raw.limit;
+  }
+
+  if (raw.truncated !== undefined && typeof raw.truncated !== 'boolean') {
+    return { ok: false, error: `${label}.truncated must be a boolean` };
+  }
+  if (raw.hasMore !== undefined && typeof raw.hasMore !== 'boolean') {
+    return { ok: false, error: `${label}.hasMore must be a boolean` };
+  }
+
+  let groups;
+  if (raw.groups !== undefined) {
+    if (!Array.isArray(raw.groups) || raw.groups.length > 128) {
+      return { ok: false, error: `${label}.groups must be an array (<= 128)` };
+    }
+    groups = [];
+    const seenGroups = new Set();
+    for (let i = 0; i < raw.groups.length; i += 1) {
+      const clean = cleanShortString(raw.groups[i], 120);
+      if (!clean) {
+        return { ok: false, error: `${label}.groups[${i}] is invalid` };
+      }
+      if (!seenGroups.has(clean)) {
+        seenGroups.add(clean);
+        groups.push(clean);
+      }
+    }
+  } else {
+    groups = [
+      ...new Set(
+        variables
+          .map((v) => v.group || v.form || '')
+          .filter((g) => g.length > 0),
+      ),
+    ].sort();
+  }
+
+  const totalVariables = totalVariablesRaw ?? totalCount ?? variables.length;
+  const matchedVariables = matchedVariablesRaw ?? variables.length;
+  const returnedVariables = returnedVariablesRaw ?? variables.length;
+  const offset = offsetRaw ?? 0;
+  const limit = limitRaw ?? Math.max(variables.length, DEFAULT_VARIABLE_DICTIONARY_SLICE_LIMIT);
+  const truncated = raw.truncated === true || offset + variables.length < matchedVariables;
+  const hasMore = raw.hasMore === true || truncated;
+
+  return {
+    ok: true,
+    slice: {
+      ...(id ? { id } : {}),
+      ...(title ? { title } : {}),
+      ...(description ? { description } : {}),
+      ...(version ? { version } : {}),
+      ...(useWorkspaceDictionary !== undefined ? { useWorkspaceDictionary } : {}),
+      totalVariables,
+      matchedVariables,
+      returnedVariables,
+      offset,
+      limit,
+      truncated,
+      hasMore,
+      defaultMissingCodes: defaultMcCheck.codes,
+      groups,
+      variables,
+    },
+  };
+}
+
+/**
+ * Fail-closed normalizer for host `/list` VariableDictionarySlice payloads.
+ */
+export function normalizeVariableDictionarySlice(raw, options = {}) {
+  const checked = validateVariableDictionarySlicePayload(raw, {
+    label: 'variableDictionary',
+    requireIdAndTitle: true,
+    allowUseWorkspaceDictionary: false,
+    maxVariables: options?.maxVariables ?? MAX_VARIABLE_DICTIONARY_SLICE_LIMIT,
+  });
+  return checked.ok ? checked.slice : null;
 }
 
 /**

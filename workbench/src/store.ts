@@ -129,9 +129,9 @@ import {
   revertQueuedGraphForDeletedParents,
   type DeleteBoundaryConfirm,
 } from './lib/canvas-delete-protection.ts';
-import { listCanvasExecutions } from './lib/canvas-execution-store.ts';
+import { listCanvasExecutions, stopCanvasTurnForDeletion } from './lib/canvas-turn/index.ts';
 import { sharedCanvasActive, sharedCanvasEnabled, refreshSharedCanvases, subscribeSharedCanvases } from './lib/shared-canvas-client.ts';
-import { hydrateDomainExtensionsFromHost, hydrateDomainModesFromHost } from './lib/domain-extensions.ts';
+import { hydrateDomainExtensionsFromHost } from './lib/domain-extensions.ts';
 import { hydrateSessionAssociationsFromHost, readSessionAssociationViews } from './lib/session-associations.ts';
 import { defaultMaterialsHost } from './lib/host-bridge.ts';
 import {
@@ -1977,24 +1977,26 @@ export function createWorkbenchStore() {
 
     try {
       if (pending.dshRunningIds.length > 0) {
-        const { stopDshTurnForDeletion } = await import('./lib/dsh-canvas-session.ts');
         for (const nodeId of pending.dshRunningIds) {
-          const res = await stopDshTurnForDeletion(nodeId, dshSessions.get(nodeId));
+          const res = await stopCanvasTurnForDeletion({
+            projectId: ownerProjectId,
+            nodeId,
+            track: 'dsh',
+            fallbackSessionId: dshSessions.get(nodeId),
+          });
           if (!res.ok) throw new Error(res.error ?? '停止运行中任务失败');
         }
       }
 
       if (pending.otherExecutionRunningIds.length > 0) {
-        const cancelHost = typeof window !== 'undefined' ? window.__dshThoughtDagHost?.canvasExecution?.cancel : undefined;
-        const { stopCanvasTaskForDeletion } = await import('./lib/canvas-execution.ts');
         for (const nodeId of pending.otherExecutionRunningIds) {
-          const exec = otherExecByNode.get(nodeId);
-          if (ownerProjectId && exec?.task && exec.sessionId && exec.requestId) {
-            await stopCanvasTaskForDeletion(ownerProjectId, nodeId);
-          } else if (exec?.sessionId && typeof cancelHost === 'function') {
-            const res = await cancelHost(exec.sessionId);
-            if (!res.ok) throw new Error(res.error ?? '停止运行中任务失败');
-          }
+          const res = await stopCanvasTurnForDeletion({
+            projectId: ownerProjectId,
+            nodeId,
+            track: 'structured',
+            execution: otherExecByNode.get(nodeId),
+          });
+          if (!res.ok) throw new Error(res.error ?? '停止运行中任务失败');
         }
       }
 
@@ -3489,7 +3491,6 @@ export function hydrateWorkbench(): Promise<void> {
     });
     await Promise.allSettled([
       hydrateDomainExtensionsFromHost(),
-      hydrateDomainModesFromHost(),
       hydrateSessionAssociationsFromHost(),
       hydrateCanvasWorkspaceBindingsFromHost(),
       hydrateWorkspaceOnboardingFromHost(),

@@ -1,6 +1,6 @@
 import { savedCanvasPredictions } from './canvas-view-prediction.ts';
 import { canvasViewRequest } from './canvas-composed-view.ts';
-import type { CanvasExecutionView } from './canvas-execution.ts';
+import type { CanvasExecutionView } from './canvas-turn/index.ts';
 import { researchEvidenceLocator, resolveCurrentResearchLocator, type ResearchEvidenceLocator, type ResearchRecordContext } from './research-evidence-locator.ts';
 import { isVerificationCondition, verificationPair } from './research-revision.ts';
 import { criterionPublicationTexts } from './verification-criterion.ts';

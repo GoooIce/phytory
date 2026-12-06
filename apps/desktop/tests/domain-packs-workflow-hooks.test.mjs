@@ -170,7 +170,8 @@ test('DomainPackController exposes validated workflowHooks via overlayContributi
     assert.equal(ext.workflowHooks.triageMatchers.length, 1);
     assert.equal(ext.workflowHooks.brake1Validators.length, 2);
     assert.equal(ext.workflowHooks.diagnosticProbes.length, 2);
-    assert.equal(ext.descriptor.workflowHooks.diagnosticProbes[1].probeTag, '[DEBUG-peak-window]');
+    assert.equal(ext.workflowHooks.diagnosticProbes[1].probeTag, '[DEBUG-peak-window]');
+    assert.equal(Object.hasOwn(ext, 'descriptor'), false);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

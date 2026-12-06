@@ -496,8 +496,7 @@ test('DomainPackController exposes validated reportPresets and stageActions thro
     assert.equal(ext.reportPresets[0].id, 'cohort-overview');
     assert.equal(ext.stageActions.length, 1);
     assert.equal(ext.stageActions[0].name, 'cohort-report-pack:highlight_arm');
-    assert.equal(ext.descriptor.reportPresets.length, 1);
-    assert.equal(ext.descriptor.stageActions.length, 1);
+    assert.equal(Object.hasOwn(ext, 'descriptor'), false);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -790,7 +789,7 @@ test('ADR-0020 manifest validation covers span, subscribesTo, stageViewId, stage
     const ext = controller.getOverlayContribution().domainExtensions[0];
     assert.equal(ext.stageViews.length, 1);
     assert.equal(ext.stageViews[0].id, 'linked-network-view');
-    assert.equal(ext.descriptor.stageViews.length, 1);
+    assert.equal(Object.hasOwn(ext, 'descriptor'), false);
     assert.equal(ext.reportPresets[0].span, 'wide');
     assert.equal(ext.reportPresets[0].stageViewId, 'linked-network-view');
     assert.deepEqual(ext.reportPresets[0].subscribesTo.sharedFilters, ['cohort']);

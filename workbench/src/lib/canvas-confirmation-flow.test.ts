@@ -7,7 +7,7 @@ import {
   replayEvidenceNode,
   resolveNodeOriginalSessionId,
   retryThoughtNodeRequest,
-} from './canvas-inline-retry.ts';
+} from './canvas-turn/index.ts';
 import { prepareCanvasDraft } from './canvas-drafts.ts';
 import { saveCanvasQuestionDraft } from './canvas-draft-store.ts';
 import {
@@ -16,10 +16,10 @@ import {
   dispatchCanvasRequest,
   executionKey,
   useCanvasExecutions,
-} from './canvas-execution.ts';
-import { listCanvasExecutions } from './canvas-execution-store.ts';
-import { canvasApprovalCard } from './canvas-approval.ts';
-import { canvasQuestionCard } from './canvas-question.ts';
+} from './canvas-turn/index.ts';
+import { listCanvasExecutions } from './canvas-turn/index.ts';
+import { canvasApprovalCard } from './canvas-turn/index.ts';
+import { canvasQuestionCard } from './canvas-turn/index.ts';
 import { corpusGraph } from './corpus.ts';
 import { assertAuditExportAllowed, buildAuditBundle, SensitiveAuditError } from './evidence/audit.ts';
 import type { EvidenceRecord } from './evidence/types.ts';

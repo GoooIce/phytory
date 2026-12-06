@@ -3,7 +3,7 @@ import { useWorkbench } from '../store.ts';
 import { VerificationScopeControl } from './VerificationScopeControl.tsx';
 import { ResearchComposer, useResearchComposer } from '../evidence/ResearchComposer.tsx';
 import { inspectCanvasDraft, prepareCanvasDraft, type CanvasQuestionDraft } from '../lib/canvas-drafts.ts';
-import { commitComposerDraft, type ComposerCommitMode } from '../lib/canvas-composer-actions.ts';
+import { commitComposerDraft, type ComposerCommitMode } from '../lib/canvas-turn/index.ts';
 import { ResearchWorkspaceSelector } from './ResearchWorkspaceSelector.tsx';
 import { inheritedCanvasWorkspace, rememberCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
 import { researchNodeIdentity } from '../lib/evidence/verification-reference.ts';
@@ -20,7 +20,7 @@ import { CanvasResearchSurface } from './CanvasResearchSurface.tsx';
 import { CanvasContextSources } from './CanvasContextSources.tsx';
 import { beginSessionCopyVisit } from '../lib/session-copies.ts';
 import { researchCanvasExample } from '../lib/research-canvas-examples.ts';
-import { confirmedExampleVersion } from '../lib/research-canvas-send.ts';
+import { confirmedExampleVersion } from '../lib/canvas-turn/index.ts';
 import { detectWorkspaceInitGateTrigger } from '../lib/phytory-projection.ts';
 
 const INTENTS: Record<ExecutionIntent, string> = { root: '独立问题', continue: '从一个来源继续', branch: '从一个来源新建分支', 'fan-in': '合并多个来源' };

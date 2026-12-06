@@ -9,7 +9,7 @@ import { useWorkbench } from '../store.ts';
 import { verificationReference, verificationNodeSummary } from '../lib/evidence/verification-reference.ts';
 import { CanvasResearchSurface } from '../canvas/CanvasResearchSurface.tsx';
 import { verificationCriterionLabel } from '../lib/verification-criterion.ts';
-import { useCanvasExecutions } from '../lib/canvas-execution.ts';
+import { useCanvasExecutions } from '../lib/canvas-turn/index.ts';
 import { relationCoverageForCard } from '../lib/evidence/relation-coverage.ts';
 import { useCurrentRelationReading } from './CurrentRelationReading.tsx';
 import { scrollWithinCanvasReader } from '../canvas/reading-scroll.ts';

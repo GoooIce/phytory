@@ -1,6 +1,6 @@
 /** Browser-local navigation references. Never a native workspace or evidence ledger. */
 import type { CanvasAssociationRepairIdentity, CanvasExecution } from './canvas-execution-state.ts';
-import { journalCanvasExecution, listCanvasExecutions } from './canvas-execution-store.ts';
+import { journalCanvasExecution, listCanvasExecutions } from './canvas-turn/index.ts';
 import {
   WORKBENCH_STATE_PATHS,
   WORKBENCH_STATE_SCHEMA_VERSION,

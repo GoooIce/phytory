@@ -5,7 +5,7 @@ import { PROJECTS_KEY, decodeGraph } from './model.ts';
 import { updateCanvasProject, useWorkbench } from '../store.ts';
 import { prepareCanvasDraft } from './canvas-drafts.ts';
 import { saveCanvasQuestionDraft } from './canvas-draft-store.ts';
-import { journalCanvasExecution, listCanvasExecutions } from './canvas-execution-store.ts';
+import { journalCanvasExecution, listCanvasExecutions } from './canvas-turn/index.ts';
 import type { CanvasExecution } from './canvas-execution-state.ts';
 
 // IndexedDB/localStorage are the persistence system boundary. Real storage,
@@ -134,8 +134,8 @@ after(() => {
   }
 });
 
-import { cancelBranchSend, requestBranchSend, restoreBranchSendQueue, startBranchSendQueue, useBranchSendState } from './canvas-branch-send.ts';
-import { dispatchCanvasRequest, executionKey } from './canvas-execution.ts';
+import { cancelBranchSend, requestBranchSend, restoreBranchSendQueue, startBranchSendQueue, useBranchSendState } from './canvas-turn/index.ts';
+import { dispatchCanvasRequest, executionKey } from './canvas-turn/index.ts';
 import { addBranchReference, saveBranchQuestionText } from './canvas-draft-store.ts';
 
 test('首次执行回执写入被拒绝时不创建会话，恢复后可编辑并手动发送一次', async t => {

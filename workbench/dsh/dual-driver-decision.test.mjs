@@ -5,11 +5,18 @@ import {
   MAGPIE_DECIDERS_HEADER,
   createDecisionBudget,
   createDualDriverDecisionClient,
+  createLightweightLlmRunner,
   filterMagpieDecisionModels,
+  guardLightweightLlmResponse,
   normalizeMagpieDecisionsUrl,
   normalizeMagpieModelsUrl,
   normalizeSystemOneUrl,
+  normalizeUsage,
+  parseModelOverride,
   parseStrictJsonObject,
+  selectLowestReasoningEffort,
+  tryParseJsonObjectFromOutput,
+  validateDecisionControlParams,
 } from './dual-driver-decision.mjs'
 import { createMockLlm } from './test-host.mjs'
 
@@ -98,6 +105,7 @@ function createCredentialsMap(entries = {}) {
 test('URL normalizers and filterMagpieDecisionModels handle safe /v1 variants and reject unsafe URLs', () => {
   assert.equal(normalizeMagpieModelsUrl('http://127.0.0.1:3425/v1'), 'http://127.0.0.1:3425/v1/models')
   assert.equal(normalizeMagpieModelsUrl('http://127.0.0.1:3425/'), 'http://127.0.0.1:3425/v1/models')
+  assert.equal(normalizeMagpieModelsUrl('http://127.0.0.1:3425/gw/v1'), 'http://127.0.0.1:3425/gw/v1/models')
   assert.equal(normalizeMagpieDecisionsUrl('http://127.0.0.1:3425/v1'), 'http://127.0.0.1:3425/v1/decisions')
   assert.equal(normalizeMagpieDecisionsUrl('http://127.0.0.1:3425'), 'http://127.0.0.1:3425/v1/decisions')
   assert.equal(normalizeSystemOneUrl('http://127.0.0.1:8787'), 'http://127.0.0.1:8787/v1/systemone')
@@ -120,6 +128,12 @@ test('URL normalizers and filterMagpieDecisionModels handle safe /v1 variants an
         native_endpoints: ['/v1/decisions'],
         internal_secret: 'drop-me',
       },
+      {
+        id: 'deciders-auto',
+        owned_by: 'magpie',
+        is_group: true,
+        native_endpoints: ['/v1/decisions'],
+      },
     ],
   })
   assert.deepEqual(filtered, [
@@ -128,6 +142,13 @@ test('URL normalizers and filterMagpieDecisionModels handle safe /v1 variants an
       name: 'Router Fast',
       provider: 'magpie',
       isGroup: false,
+      endpoints: ['/v1/decisions'],
+    },
+    {
+      id: 'deciders-auto',
+      name: 'deciders-auto',
+      provider: 'magpie',
+      isGroup: true,
       endpoints: ['/v1/decisions'],
     },
   ])
@@ -914,4 +935,45 @@ test('createDecisionBudget treats elapsed deadline before timer firing as timed 
     assert.equal(res.auditStatus, 'error', `iteration ${i}: expected error auditStatus`)
   }
   assert.equal(calls.length, 0, 'fallback LLM must never be invoked after totalTimeoutMs expires')
+})
+
+test('shared lightweight ctx.llm runner & control-parameter validator enforce guards, concurrency, and custom field names', async () => {
+  assert.equal(selectLowestReasoningEffort({ reasoning: { efforts: [{ id: 'minimal' }, { id: 'high' }] } }), 'minimal')
+  assert.equal(selectLowestReasoningEffort({ reasoning: { efforts: ['low', 'high'] } }), 'low')
+  assert.deepEqual(normalizeUsage({ inputTokens: 10, cacheReadTokens: 5, cacheWriteTokens: 2, outputTokens: 8 }), {
+    inputTokens: 17,
+    outputTokens: 8,
+  })
+  assert.deepEqual(tryParseJsonObjectFromOutput('```json\n{"ok":true}\n```'), { ok: true })
+  assert.equal(tryParseJsonObjectFromOutput('{"__proto__":{"polluted":true}}'), null)
+
+  const badOverride = parseModelOverride({ provider: 'deepseek' }, { fieldName: 'modelOverride' })
+  assert.equal(badOverride.ok, false)
+  assert.match(badOverride.error, /^modelOverride requires/)
+
+  assert.equal(validateDecisionControlParams({ strategy: 'bad' }).reason_code, 'invalid_strategy')
+  assert.equal(validateDecisionControlParams({ decisionModel: 42 }).reason_code, 'invalid_request')
+  assert.equal(
+    validateDecisionControlParams({ strategy: 'auto', customEndpoint: 'file:///etc/passwd' }, { validateOptionalEndpoint: true }).reason_code,
+    'invalid_endpoint',
+  )
+  assert.equal(guardLightweightLlmResponse({ sawToolCall: true, finish: { kind: 'stop' } }).reason_code, 'tool_calls_rejected')
+  assert.equal(guardLightweightLlmResponse({ sawToolCall: false, finish: { kind: 'max-tokens' } }).reason_code, 'max_tokens_truncated')
+
+  const { llm } = createMockLlm((_rec, idx) => {
+    if (idx === 0) return { text: '{"ok":true}', usage: { inputTokens: 20, outputTokens: 4 } }
+    return { text: '{"partial":', finish: { kind: 'max-tokens' }, usage: { inputTokens: 15, outputTokens: 256 } }
+  })
+  const runner = createLightweightLlmRunner({ llm }, { maxConcurrent: 1 })
+  const r1 = await runner.runWithSlot({}, async ({ call }) => call({ system: 's', userPrompt: 'u' }))
+  assert.equal(r1.ok, true)
+  assert.equal(r1.value.ok, true)
+  assert.equal(r1.value.text, '{"ok":true}')
+  assert.deepEqual(r1.usage, { inputTokens: 20, outputTokens: 4 })
+
+  const r2 = await runner.runWithSlot({}, async ({ call }) => call({ system: 's', userPrompt: 'u' }))
+  assert.equal(r2.ok, true)
+  assert.equal(r2.value.ok, false)
+  assert.equal(r2.value.reason, 'max_tokens_truncated')
+  assert.equal(runner.getActiveCallCount(), 0)
 })

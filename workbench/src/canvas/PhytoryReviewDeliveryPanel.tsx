@@ -17,15 +17,15 @@ import { writeClipboardText } from '../lib/browser-compat.ts';
 import type { PhytoryRegionFrameMeta, WorkbenchNode } from '../lib/model.ts';
 import { workItemNodeId } from '../lib/phytory-projection.ts';
 import {
-  completeBrake3SignoffApi,
-  resumeBrake2ReviewApi,
-  runBrake2ReviewApi,
-} from '../lib/phytory-review-delivery-client.ts';
-import {
   deriveBrake2DisplayModel,
   deriveBrake3SignoffOptions,
-} from '../lib/phytory-review-delivery-flow.ts';
-import { usePhytoryReviewDeliveryStore } from '../lib/phytory-review-delivery-store.ts';
+  selectBriefBySlug,
+  selectBriefError,
+  selectBriefForTarget,
+  selectReviewForTarget,
+  selectTargetError,
+  usePhytoryReviewDeliveryStore,
+} from '../lib/phytory-review-delivery.ts';
 import { useWorkbench } from '../store.ts';
 import { DeliveryBriefCopilotSurface } from './DeliveryBriefCopilotSurface.tsx';
 
@@ -192,14 +192,13 @@ export function SpecReviewDeliveryPanel({
   const notify = useWorkbench((state) => state.notify);
 
   const specRef = region.workItemId || region.slug;
-  const review = usePhytoryReviewDeliveryStore((state) => state.reviewsByTarget[specRef] ?? state.reviewsByTarget[region.slug] ?? null);
-  const latestBriefSlug = usePhytoryReviewDeliveryStore(
-    (state) => state.latestBriefSlugByTarget[specRef] ?? state.latestBriefSlugByTarget[region.slug] ?? null,
-  );
-  const brief = usePhytoryReviewDeliveryStore((state) => (latestBriefSlug ? state.briefsBySlug[latestBriefSlug] ?? null : null));
+  const review = usePhytoryReviewDeliveryStore((state) => selectReviewForTarget(state, specRef, region.slug));
+  const brief = usePhytoryReviewDeliveryStore((state) => selectBriefForTarget(state, specRef, region.slug));
+  const targetError = usePhytoryReviewDeliveryStore((state) => selectTargetError(state, specRef, region.slug));
   const refreshTarget = usePhytoryReviewDeliveryStore((state) => state.refreshTarget);
-  const upsertReview = usePhytoryReviewDeliveryStore((state) => state.upsertReview);
-  const upsertBrief = usePhytoryReviewDeliveryStore((state) => state.upsertBrief);
+  const runBrake2Review = usePhytoryReviewDeliveryStore((state) => state.runBrake2Review);
+  const resumeBrake2Review = usePhytoryReviewDeliveryStore((state) => state.resumeBrake2Review);
+  const completeBrake3Signoff = usePhytoryReviewDeliveryStore((state) => state.completeBrake3Signoff);
 
   const [enablePaperReview, setEnablePaperReview] = useState(false);
   const [paperReviewMode, setPaperReviewMode] = useState<Exclude<PaperReviewMode, 'off'>>('overlay');
@@ -226,7 +225,7 @@ export function SpecReviewDeliveryPanel({
     if (readOnly || !phytoryWorkspaceId || busy) return;
     setBusy(true);
     try {
-      const res = await runBrake2ReviewApi(phytoryWorkspaceId, {
+      const res = await runBrake2Review(phytoryWorkspaceId, {
         runId: activeRun?.runId ?? null,
         targetKind: 'spec',
         targetId: specRef,
@@ -234,8 +233,6 @@ export function SpecReviewDeliveryPanel({
         userConfirmedPaperReview: enablePaperReview,
         autoEmitBrief: true,
       });
-      upsertReview(res.review);
-      if (res.brief) upsertBrief(res.brief);
       applyPhytorySnapshot(res.snapshot);
       if (res.review.fused) {
         notify('error', '刹车 2 自动返修已达 2 轮熔断上限，停在「待人工介入」态');
@@ -253,7 +250,7 @@ export function SpecReviewDeliveryPanel({
     if (readOnly || !phytoryWorkspaceId || busy) return;
     setBusy(true);
     try {
-      const res = await resumeBrake2ReviewApi(phytoryWorkspaceId, {
+      const res = await resumeBrake2Review(phytoryWorkspaceId, {
         reviewId: b2.reviewId,
         runId: activeRun?.runId ?? null,
         targetKind: 'spec',
@@ -261,8 +258,6 @@ export function SpecReviewDeliveryPanel({
         paperReviewMode: enablePaperReview ? paperReviewMode : 'off',
         userConfirmedPaperReview: enablePaperReview,
       });
-      upsertReview(res.review);
-      if (res.brief) upsertBrief(res.brief);
       applyPhytorySnapshot(res.snapshot);
       notify(res.review.fused ? 'error' : 'success', res.review.fused ? '刹车 2 仍存在阻塞项' : '刹车 2 重跑通过，已进入刹车 3 签收');
     } catch (error) {
@@ -307,7 +302,7 @@ export function SpecReviewDeliveryPanel({
     if (readOnly || !phytoryWorkspaceId || busy) return;
     setBusy(true);
     try {
-      const res = await completeBrake3SignoffApi(phytoryWorkspaceId, {
+      const res = await completeBrake3Signoff(phytoryWorkspaceId, {
         slug: brief?.slug ?? null,
         runId: activeRun?.runId ?? null,
         targetKind: 'spec',
@@ -317,7 +312,6 @@ export function SpecReviewDeliveryPanel({
         baseBranch: signoffOpts.baseBranch,
         sourceBranch: signoffOpts.sourceBranch,
       });
-      if (res.brief) upsertBrief(res.brief);
       applyPhytorySnapshot(res.snapshot);
       setMergeDialogOpen(false);
       if (action === 'keep_branch_copy_pr') {
@@ -386,6 +380,12 @@ export function SpecReviewDeliveryPanel({
           </div>
         ) : null}
       </div>
+
+      {targetError ? (
+        <div className="wb-exec-gate-box wb-exec-gate-box--danger" data-review-delivery-error={region.slug} role="alert">
+          {targetError}
+        </div>
+      ) : null}
 
       {b2.standardsColumn && b2.specColumn ? (
         <div className="wb-b2-columns" data-brake2-dual-columns={region.slug}>
@@ -536,11 +536,9 @@ export function SliceReviewDeliveryPanel({
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const applyPhytorySnapshot = useWorkbench((state) => state.applyPhytorySnapshot);
   const notify = useWorkbench((state) => state.notify);
-  const upsertReview = usePhytoryReviewDeliveryStore((state) => state.upsertReview);
-  const upsertBrief = usePhytoryReviewDeliveryStore((state) => state.upsertBrief);
-  const review = usePhytoryReviewDeliveryStore((state) => state.reviewsByTarget[item.id] ?? null);
-  const briefSlug = usePhytoryReviewDeliveryStore((state) => state.latestBriefSlugByTarget[item.id] ?? null);
-  const brief = usePhytoryReviewDeliveryStore((state) => (briefSlug ? state.briefsBySlug[briefSlug] ?? null : null));
+  const runBrake2Review = usePhytoryReviewDeliveryStore((state) => state.runBrake2Review);
+  const review = usePhytoryReviewDeliveryStore((state) => selectReviewForTarget(state, item.id));
+  const brief = usePhytoryReviewDeliveryStore((state) => selectBriefForTarget(state, item.id));
 
   const [busy, setBusy] = useState(false);
 
@@ -555,13 +553,11 @@ export function SliceReviewDeliveryPanel({
     if (readOnly || !phytoryWorkspaceId || busy) return;
     setBusy(true);
     try {
-      const res = await runBrake2ReviewApi(phytoryWorkspaceId, {
+      const res = await runBrake2Review(phytoryWorkspaceId, {
         targetKind: 'slice',
         targetId: item.id,
         autoEmitBrief: true,
       });
-      upsertReview(res.review);
-      if (res.brief) upsertBrief(res.brief);
       applyPhytorySnapshot(res.snapshot);
       notify(res.review.fused ? 'error' : 'success', res.review.fused ? '单票刹车 2 触发 2 轮熔断' : '单票刹车 2 通过，已产出交付摘要');
     } catch (error) {
@@ -624,7 +620,6 @@ export function DeliveryBriefDrawerPanel({
 }) {
   const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
   const readOnly = Boolean(readOnlyProp || storeBlocked || node.data.archived);
-  const briefsBySlug = usePhytoryReviewDeliveryStore((state) => state.briefsBySlug);
   const latestBriefSlugByTarget = usePhytoryReviewDeliveryStore((state) => state.latestBriefSlugByTarget);
   const loadBriefBySlug = usePhytoryReviewDeliveryStore((state) => state.loadBriefBySlug);
   const pinArtifactToCanvas = useWorkbench((state) => state.pinArtifactToCanvas);
@@ -646,15 +641,26 @@ export function DeliveryBriefDrawerPanel({
     return null;
   }, [node, latestBriefSlugByTarget]);
 
-  const brief = resolvedSlug ? (briefsBySlug[resolvedSlug] ?? null) : null;
+  const brief = usePhytoryReviewDeliveryStore((state) => selectBriefBySlug(state, resolvedSlug));
+  const briefError = usePhytoryReviewDeliveryStore((state) => selectBriefError(state, resolvedSlug));
 
   useEffect(() => {
-    if (!workspaceId || !resolvedSlug || brief) return;
+    if (!workspaceId || !resolvedSlug || brief || briefError) return;
     void loadBriefBySlug(workspaceId, resolvedSlug);
-  }, [workspaceId, resolvedSlug, brief, loadBriefBySlug]);
+  }, [workspaceId, resolvedSlug, brief, briefError, loadBriefBySlug]);
 
   if (!resolvedSlug) {
     return <div className="wb-brief-muted">当前节点尚未关联交付证据摘要。</div>;
+  }
+
+  if (briefError && !brief) {
+    return (
+      <div className="wb-delivery-drawer-panel" data-delivery-drawer-panel={resolvedSlug} role="alert">
+        <div className="wb-exec-gate-box wb-exec-gate-box--danger" data-delivery-brief-error={resolvedSlug}>
+          {briefError}
+        </div>
+      </div>
+    );
   }
 
   return (

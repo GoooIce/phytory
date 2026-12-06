@@ -1,24 +1,31 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type {
-  DomainStageActionDef,
-  ReportStageCard,
+import {
+  extractSessionArtifactCards,
+  type DomainStageActionDef,
+  type ReportStageCard,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import {
   MAX_STAGE_CONTEXT_PREFIX_BYTES,
-  buildCardFromIsolatedPanelSendCanvas,
   buildCitedReportsContextPrefix,
-  buildIsolatedPanelCitationChip,
+  buildIsolatedPanelInitPayload,
   buildReportCitationChip,
   buildStageContextChipPayload,
   buildStageContextPrefix,
   buildStageContextSnapshot,
   composeSessionTurnPrompt,
+  createSessionStageStore,
   extractStageEventsFromSessionLog,
+  splitUserCitedPrefix,
   useSessionStageStore,
 } from './session-stage-store.ts';
 import { renderTsxToStaticMarkup } from './test-tsx-ssr.ts';
-import { createWorkspaceReportsClient, type VariableDictionarySlice } from './workspace-reports-client.ts';
+import {
+  createHttpWorkspaceReportsTransport,
+  createMemoryWorkspaceReportsTransport,
+  type VariableDictionarySlice,
+  type WorkspaceReportQueryRequest,
+} from './workspace-reports-client.ts';
 
 const PRESET_CARD: ReportStageCard = {
   id: 'throughput-trend',
@@ -82,41 +89,37 @@ const PACK_ACTION_DEF: DomainStageActionDef = {
 };
 
 test('applyStageAction handles all 4 base actions cleanly and triggers single-card refresh on set_report_filters', async () => {
-  useSessionStageStore.getState().reset();
   const wsId = 'ws-perf';
-  useSessionStageStore.getState().seedCards(wsId, [PRESET_CARD]);
+  const queriedIds: string[] = [];
+  const store = createSessionStageStore(
+    createMemoryWorkspaceReportsTransport({
+      fetchQuery: (request) => {
+        queriedIds.push(request.reportId);
+        return {
+          ok: true,
+          fingerprint: 'fp-1',
+          card: { ...PRESET_CARD, activeFilters: request.filters },
+        };
+      },
+    }),
+  );
+  store.getState().seedCards(wsId, [PRESET_CARD]);
 
   // Move to artifacts tab so preset card is currently hidden
-  useSessionStageStore.getState().setCategory(wsId, 'artifacts');
-  assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).category, 'artifacts');
+  store.getState().setCategory(wsId, 'artifacts');
+  assert.equal(store.getState().getWorkspaceSlice(wsId).category, 'artifacts');
 
   // 1. focus_report switches category back to overview and focuses target
-  const focusRes = useSessionStageStore.getState().applyStageAction(wsId, {
+  const focusRes = store.getState().applyStageAction(wsId, {
     action: 'focus_report',
     reportId: 'throughput-trend',
   });
   assert.equal(focusRes.applied, true);
-  assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).focusedReportId, 'throughput-trend');
-  assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).category, 'overview');
+  assert.equal(store.getState().getWorkspaceSlice(wsId).focusedReportId, 'throughput-trend');
+  assert.equal(store.getState().getWorkspaceSlice(wsId).category, 'overview');
 
   // 2. set_report_filters validates against declared filter schema and runs read-only query for target card only
-  const queriedIds: string[] = [];
-  const mockClient = createWorkspaceReportsClient({
-    fetchImpl: async (_input, init) => {
-      const parsed = JSON.parse(String(init?.body ?? '{}')) as { reportId: string; filters?: Record<string, unknown> };
-      queriedIds.push(parsed.reportId);
-      return new Response(JSON.stringify({
-        ok: true,
-        cached: false,
-        stale: false,
-        fingerprint: 'fp-1',
-        card: { ...PRESET_CARD, activeFilters: parsed.filters },
-        warnings: [],
-      }), { status: 200, headers: { 'content-type': 'application/json' } });
-    },
-  });
-
-  const filterRes = useSessionStageStore.getState().applyStageAction(
+  const filterRes = store.getState().applyStageAction(
     wsId,
     {
       schema_version: 'stage-action/1',
@@ -125,7 +128,7 @@ test('applyStageAction handles all 4 base actions cleanly and triggers single-ca
       reportId: 'throughput-trend',
       filters: { window: '30d', only_errors: true },
     },
-    { autoRefresh: true, client: mockClient },
+    { autoRefresh: true },
   );
   assert.equal(filterRes.applied, true);
   assert.equal(filterRes.needsQueryRefresh, true);
@@ -134,12 +137,12 @@ test('applyStageAction handles all 4 base actions cleanly and triggers single-ca
   // Wait one microtask tick for async queryReportCard
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.deepEqual(queriedIds, ['throughput-trend']);
-  const sliceAfterFilter = useSessionStageStore.getState().getWorkspaceSlice(wsId);
+  const sliceAfterFilter = store.getState().getWorkspaceSlice(wsId);
   assert.equal(sliceAfterFilter.agentUpdatedFilterReportIds['throughput-trend'], true);
   assert.deepEqual(sliceAfterFilter.filtersByReportId['throughput-trend'], { window: '30d', only_errors: true });
 
   // 3. emit_composed_report normalizes and prepends live artifact card
-  const emitRes = useSessionStageStore.getState().applyStageAction(wsId, {
+  const emitRes = store.getState().applyStageAction(wsId, {
     action: 'emit_composed_report',
     report: {
       id: 'artifact:batch-comparison',
@@ -152,28 +155,28 @@ test('applyStageAction handles all 4 base actions cleanly and triggers single-ca
   });
   assert.equal(emitRes.applied, true);
   assert.equal(emitRes.reportId, 'artifact:batch-comparison');
-  assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).cards[0]?.id, 'artifact:batch-comparison');
+  assert.equal(store.getState().getWorkspaceSlice(wsId).cards[0]?.id, 'artifact:batch-comparison');
 
   // 4. pin_report pins and unpins cleanly
-  const pinRes = useSessionStageStore.getState().applyStageAction(wsId, {
+  const pinRes = store.getState().applyStageAction(wsId, {
     action: 'pin_report',
     reportId: 'throughput-trend',
     pinned: true,
   });
   assert.equal(pinRes.applied, true);
-  assert.deepEqual(useSessionStageStore.getState().getWorkspaceSlice(wsId).pinnedReportIds, ['throughput-trend']);
+  assert.deepEqual(store.getState().getWorkspaceSlice(wsId).pinnedReportIds, ['throughput-trend']);
   assert.equal(
-    useSessionStageStore.getState().getWorkspaceSlice(wsId).cards.find((c) => c.id === 'throughput-trend')?.pinned,
+    store.getState().getWorkspaceSlice(wsId).cards.find((c) => c.id === 'throughput-trend')?.pinned,
     true,
   );
 
-  const unpinRes = useSessionStageStore.getState().applyStageAction(wsId, {
+  const unpinRes = store.getState().applyStageAction(wsId, {
     action: 'pin_report',
     reportId: 'throughput-trend',
     pinned: false,
   });
   assert.equal(unpinRes.applied, true);
-  assert.deepEqual(useSessionStageStore.getState().getWorkspaceSlice(wsId).pinnedReportIds, []);
+  assert.deepEqual(store.getState().getWorkspaceSlice(wsId).pinnedReportIds, []);
 });
 
 test('applyStageAction dispatches registered namespaced pack action and rejects unknown/unsafe payloads fail-closed', () => {
@@ -364,11 +367,10 @@ test('extractStageEventsFromSessionLog and ingestSessionLogEvents extract charts
 });
 
 test('selective cross-card subscription refresh queries ONLY visible ready non-stale subscribed cards', async () => {
-  useSessionStageStore.getState().reset();
   const wsId = 'ws-linked';
-  const queriedBodies: Array<Record<string, unknown>> = [];
+  const queriedBodies: WorkspaceReportQueryRequest[] = [];
 
-  const mockClient = createWorkspaceReportsClient({
+  const transport = createHttpWorkspaceReportsTransport({
     fetchImpl: async (input, init) => {
       const url = String(input);
       if (url.includes('/list')) {
@@ -556,9 +558,9 @@ test('selective cross-card subscription refresh queries ONLY visible ready non-s
         }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
       if (url.includes('/query')) {
-        const parsed = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as WorkspaceReportQueryRequest;
         queriedBodies.push(parsed);
-        const existing = useSessionStageStore.getState().getWorkspaceSlice(wsId).cards.find((c) => c.id === parsed.reportId);
+        const existing = store.getState().getWorkspaceSlice(wsId).cards.find((c) => c.id === parsed.reportId);
         return new Response(JSON.stringify({
           ok: true,
           cached: false,
@@ -583,74 +585,75 @@ test('selective cross-card subscription refresh queries ONLY visible ready non-s
     },
   });
 
-  await useSessionStageStore.getState().loadWorkspaceStage(wsId, { client: mockClient });
-  const initialSlice = useSessionStageStore.getState().getWorkspaceSlice(wsId);
+  const store = createSessionStageStore(transport);
+  await store.getState().loadWorkspaceStage(wsId);
+  const initialSlice = store.getState().getWorkspaceSlice(wsId);
   assert.equal(initialSlice.activeStageViewId, 'view-main');
   assert.equal(initialSlice.excludeSemanticMissing, true);
   assert.equal(initialSlice.analysisIndexFingerprint, 'idx-fp-1');
   assert.equal(initialSlice.variableDictionary?.id, 'dict-1');
 
   // 1. Changing shared filter `site` queries ONLY `card-sub-site` (NOT unsubscribed, NOT stale, NOT degraded, NOT hidden view)
-  await useSessionStageStore.getState().setSharedFilters(wsId, { site: 'S1' }, { client: mockClient, debounceMs: 0 });
+  await store.getState().setSharedFilters(wsId, { site: 'S1' }, { debounceMs: 0 });
   assert.deepEqual(queriedBodies.map((b) => b.reportId), ['card-sub-site']);
   assert.deepEqual(queriedBodies[0]?.sharedFilters, { site: 'S1' });
   assert.equal(queriedBodies[0]?.excludeSemanticMissing, true);
 
   // 2. Toggling `excludeSemanticMissing` queries ONLY `card-sub-site`
   queriedBodies.splice(0);
-  await useSessionStageStore.getState().setExcludeSemanticMissing(wsId, false, { client: mockClient, debounceMs: 0 });
-  assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).excludeSemanticMissing, false);
+  await store.getState().setExcludeSemanticMissing(wsId, false, { debounceMs: 0 });
+  assert.equal(store.getState().getWorkspaceSlice(wsId).excludeSemanticMissing, false);
   assert.deepEqual(queriedBodies.map((b) => b.reportId), ['card-sub-site']);
   assert.equal(queriedBodies[0]?.excludeSemanticMissing, false);
 
   // 3. Focusing an entity with matching key queries ONLY `card-sub-entity`
   queriedBodies.splice(0);
-  await useSessionStageStore.getState().setFocusedEntity(
+  await store.getState().setFocusedEntity(
     wsId,
     { key: 'record_id', value: 'R-42', label: '记录 R-42' },
-    { client: mockClient, debounceMs: 0 },
+    { debounceMs: 0 },
   );
   assert.deepEqual(queriedBodies.map((b) => b.reportId), ['card-sub-entity']);
   assert.deepEqual(queriedBodies[0]?.focusedEntity, { key: 'record_id', value: 'R-42', label: '记录 R-42' });
 
   // 4. Focusing an entity with an UNMATCHED key triggers ZERO queries
   queriedBodies.splice(0);
-  await useSessionStageStore.getState().setFocusedEntity(
+  await store.getState().setFocusedEntity(
     wsId,
     { key: 'other_key', value: 'X-1' },
-    { client: mockClient, debounceMs: 0 },
+    { debounceMs: 0 },
   );
   assert.equal(queriedBodies.length, 0);
 
   // 5. Stage actions `set_shared_filters`, `focus_entity`, `switch_stage_view` mutate store & trigger selective refresh
   queriedBodies.splice(0);
-  const actFilter = useSessionStageStore.getState().applyStageAction(
+  const actFilter = store.getState().applyStageAction(
     wsId,
     { action: 'set_shared_filters', filters: { site: 'S2' }, excludeSemanticMissing: true, readOnly: true },
-    { autoRefresh: true, client: mockClient },
+    { autoRefresh: true },
   );
   assert.equal(actFilter.applied, true);
   await new Promise((resolve) => setTimeout(resolve, 15));
-  assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).sharedFilters.site, 'S2');
-  assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).excludeSemanticMissing, true);
+  assert.equal(store.getState().getWorkspaceSlice(wsId).sharedFilters.site, 'S2');
+  assert.equal(store.getState().getWorkspaceSlice(wsId).excludeSemanticMissing, true);
   assert.deepEqual(queriedBodies.map((b) => b.reportId), ['card-sub-site']);
 
-  const actSwitch = useSessionStageStore.getState().applyStageAction(
+  const actSwitch = store.getState().applyStageAction(
     wsId,
     { action: 'switch_stage_view', stageViewId: 'view-hidden', readOnly: true },
   );
   assert.equal(actSwitch.applied, true);
-  assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).activeStageViewId, 'view-hidden');
+  assert.equal(store.getState().getWorkspaceSlice(wsId).activeStageViewId, 'view-hidden');
 
   // After switching to `view-hidden`, changing `site` now refreshes ONLY `card-bg-hidden`!
   queriedBodies.splice(0);
-  await useSessionStageStore.getState().setSharedFilters(wsId, { site: 'S1' }, { client: mockClient, debounceMs: 0 });
+  await store.getState().setSharedFilters(wsId, { site: 'S1' }, { debounceMs: 0 });
   assert.deepEqual(queriedBodies.map((b) => b.reportId), ['card-bg-hidden']);
 
   // Resetting shared filters restores defaults and clears focused entity
   queriedBodies.splice(0);
-  await useSessionStageStore.getState().resetSharedFilters(wsId, { client: mockClient, debounceMs: 0 });
-  const afterReset = useSessionStageStore.getState().getWorkspaceSlice(wsId);
+  await store.getState().resetSharedFilters(wsId, { debounceMs: 0 });
+  const afterReset = store.getState().getWorkspaceSlice(wsId);
   assert.equal(afterReset.focusedEntity, null);
   assert.equal(afterReset.excludeSemanticMissing, true);
   assert.equal(afterReset.sharedFilters.site, 'all');
@@ -754,6 +757,14 @@ test('Stage Context chip payload & prompt prefix stay <= 1 KiB, exclude raw tabl
     slice: useSessionStageStore.getState().getWorkspaceSlice(wsId),
   });
   assert.match(composedBoth, /^\[当前工作区舞台上下文\][\s\S]*\[\/当前工作区舞台上下文\]\n\n\[已引用工作区报表上下文\][\s\S]*\[\/已引用工作区报表上下文\]\n\n请对比异常受试者走势$/);
+
+  // Round-trip through shared Stage Context codec (`splitUserCitedPrefix` + `parseStageContextBlock`)
+  const decodedBoth = splitUserCitedPrefix(composedBoth);
+  assert.ok(decodedBoth.stageContext);
+  assert.match(decodedBoth.stageContext.view ?? '', /纵向队列总览/);
+  assert.equal(decodedBoth.citedCount, 1);
+  assert.deepEqual(decodedBoth.citedTitles, ['队列概览']);
+  assert.equal(decodedBoth.body, '请对比异常受试者走势');
 
   // One-click turn dismissal suppresses Stage Context only for current turn, then resets cleanly after send
   useSessionStageStore.getState().dismissStageContextForTurn(wsId);
@@ -901,50 +912,57 @@ test('extractStageEventsFromSessionLog and applyStageAction handle extended acti
   assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).agentUpdatedFocusedEntity, false);
 });
 
-test('composerPrefillDraft and isolated panel snapshot/citation builders preserve read-only contracts', () => {
-  useSessionStageStore.getState().reset();
+test('composerPrefillDraft, handleIsolatedPanelReturn, and buildIsolatedPanelInitPayload preserve read-only contracts', () => {
   const wsId = 'ws-panel-helpers';
-  useSessionStageStore.getState().setComposerPrefillDraft(wsId, {
+  const store = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  store.getState().setComposerPrefillDraft(wsId, {
     text: '请解释候选实体 G-42 的排序依据',
     panelId: 'mini-panel-1',
   });
-  const pending = useSessionStageStore.getState().getWorkspaceSlice(wsId).composerPrefillDraft;
+  const pending = store.getState().getWorkspaceSlice(wsId).composerPrefillDraft;
   assert.ok(pending);
   assert.equal(pending.text, '请解释候选实体 G-42 的排序依据');
-  useSessionStageStore.getState().consumeComposerPrefillDraft(wsId, pending.id);
-  assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).composerPrefillDraft, null);
+  store.getState().consumeComposerPrefillDraft(wsId, pending.id);
+  assert.equal(store.getState().getWorkspaceSlice(wsId).composerPrefillDraft, null);
 
-  const chip = buildIsolatedPanelCitationChip(
-    {
-      id: 'mini-panel-1',
-      title: '网络微面板',
-      badge: 'metrics-pack',
-    },
-    {
-      type: 'phytory:stage-cite',
-      panelId: 'mini-panel-1',
-      citation: {
-        title: '关键节点 G-42',
-        summary: '连通度 18，显著富集于模块 M3',
-        entityId: 'G-42',
-        entityLabel: '节点 G-42',
-        fields: { degree: 18, module: 'M3' },
-      },
-      draftPrompt: '请进一步分析 G-42',
-      readOnly: true,
-    },
-  );
-  assert.equal(chip.title, '关键节点 G-42');
-  assert.match(chip.filterSummary ?? '', /degree=18/);
-  assert.match(chip.snapshotSummary ?? '', /连通度 18/);
+  const panelCard: ReportStageCard = {
+    id: 'mini-panel-1',
+    kind: 'preset',
+    title: '网络微面板',
+    badge: 'metrics-pack',
+    source: 'domain_pack',
+    packId: 'metrics-pack',
+    status: 'ready',
+    pinned: false,
+    stale: false,
+    isolatedPanelUrl: '/domain-packs/metrics-pack/net.html',
+  };
 
-  const card = buildCardFromIsolatedPanelSendCanvas(
-    {
-      id: 'mini-panel-1',
-      badge: 'metrics-pack',
-      source: 'domain_pack',
-      packId: 'metrics-pack',
+  const citeResult = store.getState().handleIsolatedPanelReturn(wsId, panelCard, {
+    type: 'phytory:stage-cite',
+    panelId: 'mini-panel-1',
+    citation: {
+      title: '关键节点 G-42',
+      summary: '连通度 18，显著富集于模块 M3',
+      entityId: 'G-42',
+      entityLabel: '节点 G-42',
+      fields: { degree: 18, module: 'M3' },
     },
+    draftPrompt: '请进一步分析 G-42',
+    readOnly: true,
+  });
+  assert.equal(citeResult.handled, true);
+  const citedChip = store.getState().getWorkspaceSlice(wsId).citedReports[0];
+  assert.ok(citedChip);
+  assert.equal(citedChip.title, '关键节点 G-42');
+  assert.match(citedChip.filterSummary ?? '', /degree=18/);
+  assert.match(citedChip.snapshotSummary ?? '', /连通度 18/);
+  assert.equal(store.getState().getWorkspaceSlice(wsId).composerPrefillDraft?.text, '请进一步分析 G-42');
+
+  let handedOffCard: ReportStageCard | null = null;
+  const sendResult = store.getState().handleIsolatedPanelReturn(
+    wsId,
+    panelCard,
     {
       type: 'phytory:stage-send-canvas',
       panelId: 'mini-panel-1',
@@ -957,18 +975,35 @@ test('composerPrefillDraft and isolated panel snapshot/citation builders preserv
       },
       readOnly: true,
     },
-    useSessionStageStore.getState().getWorkspaceSlice(wsId),
+    {
+      onSendReportToCanvas: (card) => {
+        handedOffCard = card;
+      },
+    },
   );
-  assert.ok(card);
+  assert.equal(sendResult.handled, true);
+  assert.ok(handedOffCard);
+  const card = handedOffCard as ReportStageCard;
   assert.equal(card.id, 'panel-snapshot-1');
   assert.equal(card.title, '模块 M3 拓扑快照');
   assert.equal(card.blocks?.length, 1);
   assert.equal(card.provenance?.panelId, 'mini-panel-1');
   assert.ok(card.fingerprint);
+
+  const initPayload = buildIsolatedPanelInitPayload({
+    reportId: 'mini-panel-1',
+    filters: { window: '7d' },
+    sharedFilters: { site: 'S1' },
+    focusedEntity: { key: 'node', value: 'G-42' },
+    excludeSemanticMissing: true,
+    focused: true,
+  });
+  assert.equal(initPayload.readOnly, true);
+  assert.equal(initPayload.focused, true);
+  assert.equal(initPayload.reportId, 'mini-panel-1');
 });
 
 test('debounced selective refresh merges queued keys/flags, resolves all pending promises, and propagates rejections cleanly (Finding 7)', async () => {
-  useSessionStageStore.getState().reset();
   const wsId = 'ws-debounce-merge';
 
   const cardSite: ReportStageCard = {
@@ -1016,35 +1051,37 @@ test('debounced selective refresh merges queued keys/flags, resolves all pending
     stale: false,
   };
 
-  useSessionStageStore.getState().seedCards(wsId, [cardSite, cardAge, cardMissing, cardEntity]);
-  useSessionStageStore.getState().seedStageState(wsId, {
+  const queriedIds: string[] = [];
+  let shouldThrow = false;
+  const store = createSessionStageStore(
+    createMemoryWorkspaceReportsTransport({
+      fetchQuery: (request) => {
+        if (shouldThrow) {
+          throw new Error('simulated transport explosion');
+        }
+        queriedIds.push(request.reportId);
+        const matched = [cardSite, cardAge, cardMissing, cardEntity].find((c) => c.id === request.reportId) ?? cardSite;
+        return {
+          ok: true,
+          fingerprint: 'fp-debounce',
+          card: matched,
+        };
+      },
+    }),
+  );
+
+  store.getState().seedCards(wsId, [cardSite, cardAge, cardMissing, cardEntity]);
+  store.getState().seedStageState(wsId, {
     loadedOnce: true,
     excludeSemanticMissing: true,
   });
 
-  const queriedIds: string[] = [];
-  const mockClient = createWorkspaceReportsClient({
-    fetchImpl: async (_input, init) => {
-      const body = JSON.parse(String(init?.body ?? '{}')) as { reportId: string };
-      queriedIds.push(body.reportId);
-      const matched = [cardSite, cardAge, cardMissing, cardEntity].find((c) => c.id === body.reportId) ?? cardSite;
-      return new Response(JSON.stringify({
-        ok: true,
-        cached: false,
-        stale: false,
-        fingerprint: 'fp-debounce',
-        card: matched,
-        warnings: [],
-      }), { status: 200, headers: { 'content-type': 'application/json' } });
-    },
-  });
-
   // 1. Fire 4 rapid debounced updates before the 40ms window expires:
   //    site filter -> age filter -> semantic missing toggle -> focus entity
-  const p1 = useSessionStageStore.getState().setSharedFilters(wsId, { site: 'S2' }, { debounceMs: 40, client: mockClient });
-  const p2 = useSessionStageStore.getState().setSharedFilters(wsId, { age: { min: 50, max: 70 } }, { debounceMs: 40, client: mockClient });
-  const p3 = useSessionStageStore.getState().setExcludeSemanticMissing(wsId, false, { debounceMs: 40, client: mockClient });
-  const p4 = useSessionStageStore.getState().setFocusedEntity(wsId, { key: 'subject_id', value: 'SUBJ-1' }, { debounceMs: 40, client: mockClient });
+  const p1 = store.getState().setSharedFilters(wsId, { site: 'S2' }, { debounceMs: 40 });
+  const p2 = store.getState().setSharedFilters(wsId, { age: { min: 50, max: 70 } }, { debounceMs: 40 });
+  const p3 = store.getState().setExcludeSemanticMissing(wsId, false, { debounceMs: 40 });
+  const p4 = store.getState().setFocusedEntity(wsId, { key: 'subject_id', value: 'SUBJ-1' }, { debounceMs: 40 });
 
   // Every single promise MUST resolve (none leaked/hung) within timeout
   const settled = await Promise.race([
@@ -1056,8 +1093,8 @@ test('debounced selective refresh merges queued keys/flags, resolves all pending
 
   // 2. Debounced call followed immediately by debounceMs: 0 flushes merged keys and settles both promises
   queriedIds.length = 0;
-  const pDebounced = useSessionStageStore.getState().setSharedFilters(wsId, { site: 'S1' }, { debounceMs: 120, client: mockClient });
-  const pImmediate = useSessionStageStore.getState().setSharedFilters(wsId, { age: { min: 40, max: 60 } }, { debounceMs: 0, client: mockClient });
+  const pDebounced = store.getState().setSharedFilters(wsId, { site: 'S1' }, { debounceMs: 120 });
+  const pImmediate = store.getState().setSharedFilters(wsId, { age: { min: 40, max: 60 } }, { debounceMs: 0 });
   const immediateSettled = await Promise.race([
     Promise.all([pDebounced, pImmediate]).then(() => 'both-settled'),
     new Promise<string>((resolve) => setTimeout(() => resolve('timed-out'), 300)),
@@ -1065,22 +1102,18 @@ test('debounced selective refresh merges queued keys/flags, resolves all pending
   assert.equal(immediateSettled, 'both-settled');
   assert.deepEqual([...queriedIds].sort(), ['card-age', 'card-site']);
 
-  // 3. Rejection inside underlying client rejects ALL queued debounced promises cleanly (no unhandled rejections)
-  const failingClient = {
-    ...mockClient,
-    async queryReport() {
-      throw new Error('simulated transport explosion');
-    },
-  };
-  const r1 = useSessionStageStore.getState().refreshSubscribedVisibleCards(
+  // 3. Rejection inside underlying transport rejects ALL queued debounced promises cleanly (no unhandled rejections)
+  shouldThrow = true;
+  await store.getState().setSharedFilters(wsId, { site: 'S3', age: { min: 10, max: 20 } }, { refresh: false });
+  const r1 = store.getState().refreshSubscribedVisibleCards(
     wsId,
     { kind: 'shared_filter', keys: ['site'] },
-    { debounceMs: 25, client: failingClient },
+    { debounceMs: 25 },
   );
-  const r2 = useSessionStageStore.getState().refreshSubscribedVisibleCards(
+  const r2 = store.getState().refreshSubscribedVisibleCards(
     wsId,
     { kind: 'shared_filter', keys: ['age'] },
-    { debounceMs: 25, client: failingClient },
+    { debounceMs: 25 },
   );
   const results = await Promise.allSettled([r1, r2]);
   assert.equal(results[0]?.status, 'rejected');
@@ -1088,7 +1121,6 @@ test('debounced selective refresh merges queued keys/flags, resolves all pending
 });
 
 test('Variable Dictionary wires server-side search, group filtering, pagination append, and renders 加载更多 for >200 variables (Finding 9)', async () => {
-  useSessionStageStore.getState().reset();
   const wsId = 'ws-big-dict';
 
   // Build 1,050 variables across 2 groups so items beyond 200 are unreachable without server-side query/paging
@@ -1103,69 +1135,70 @@ test('Variable Dictionary wires server-side search, group filtering, pagination 
   });
 
   const requestedUrls: string[] = [];
-  const mockClient = createWorkspaceReportsClient({
-    fetchImpl: async (input) => {
-      const urlStr = String(input);
-      requestedUrls.push(urlStr);
-      const parsedUrl = new URL(urlStr, 'http://127.0.0.1');
-      const dictQuery = (parsedUrl.searchParams.get('dictQuery') ?? '').trim().toLowerCase();
-      const dictGroup = (parsedUrl.searchParams.get('dictGroup') ?? '').trim().toLowerCase();
-      const dictOffset = Number.parseInt(parsedUrl.searchParams.get('dictOffset') ?? '0', 10) || 0;
-      const dictLimit = Number.parseInt(parsedUrl.searchParams.get('dictLimit') ?? '200', 10) || 200;
+  const store = createSessionStageStore(
+    createHttpWorkspaceReportsTransport({
+      fetchImpl: async (input) => {
+        const urlStr = String(input);
+        requestedUrls.push(urlStr);
+        const parsedUrl = new URL(urlStr, 'http://127.0.0.1');
+        const dictQuery = (parsedUrl.searchParams.get('dictQuery') ?? '').trim().toLowerCase();
+        const dictGroup = (parsedUrl.searchParams.get('dictGroup') ?? '').trim().toLowerCase();
+        const dictOffset = Number.parseInt(parsedUrl.searchParams.get('dictOffset') ?? '0', 10) || 0;
+        const dictLimit = Number.parseInt(parsedUrl.searchParams.get('dictLimit') ?? '200', 10) || 200;
 
-      const matched = allVars.filter((v) => {
-        if (dictGroup && v.group.toLowerCase() !== dictGroup) return false;
-        if (!dictQuery) return true;
-        return v.name.toLowerCase().includes(dictQuery) || v.label.toLowerCase().includes(dictQuery);
-      });
-      const sliced = matched.slice(dictOffset, dictOffset + dictLimit);
-      const truncated = dictOffset + sliced.length < matched.length;
+        const matched = allVars.filter((v) => {
+          if (dictGroup && v.group.toLowerCase() !== dictGroup) return false;
+          if (!dictQuery) return true;
+          return v.name.toLowerCase().includes(dictQuery) || v.label.toLowerCase().includes(dictQuery);
+        });
+        const sliced = matched.slice(dictOffset, dictOffset + dictLimit);
+        const truncated = dictOffset + sliced.length < matched.length;
 
-      return new Response(JSON.stringify({
-        schemaVersion: 'workspace-report-stage/2',
-        workspaceId: wsId,
-        workspaceBound: true,
-        cards: [],
-        presets: { domainPackCount: 0, workspaceLocalCount: 0 },
-        stageViews: [],
-        defaultStageViewId: null,
-        sharedFilters: [],
-        excludeSemanticMissingDefault: true,
-        analysisIndexFingerprint: null,
-        analysisIndexes: [],
-        variableDictionary: {
-          id: 'big-cohort-dict',
-          title: '千变量研究字典',
-          totalVariables: allVars.length,
-          matchedVariables: matched.length,
-          returnedVariables: sliced.length,
-          offset: dictOffset,
-          limit: dictLimit,
-          truncated,
-          defaultMissingCodes: [{ code: -4, label: '未采集' }],
-          groups: ['Group_A', 'Group_B'],
-          variables: sliced,
-        },
-        variableDictionaries: [{ id: 'big-cohort-dict', title: '千变量研究字典', totalVariables: allVars.length, defaultMissingCodeCount: 1 }],
-        warnings: [],
-      }), { status: 200, headers: { 'content-type': 'application/json' } });
-    },
-  });
+        return new Response(JSON.stringify({
+          schemaVersion: 'workspace-report-stage/2',
+          workspaceId: wsId,
+          workspaceBound: true,
+          cards: [],
+          presets: { domainPackCount: 0, workspaceLocalCount: 0 },
+          stageViews: [],
+          defaultStageViewId: null,
+          sharedFilters: [],
+          excludeSemanticMissingDefault: true,
+          analysisIndexFingerprint: null,
+          analysisIndexes: [],
+          variableDictionary: {
+            id: 'big-cohort-dict',
+            title: '千变量研究字典',
+            totalVariables: allVars.length,
+            matchedVariables: matched.length,
+            returnedVariables: sliced.length,
+            offset: dictOffset,
+            limit: dictLimit,
+            truncated,
+            defaultMissingCodes: [{ code: -4, label: '未采集' }],
+            groups: ['Group_A', 'Group_B'],
+            variables: sliced,
+          },
+          variableDictionaries: [{ id: 'big-cohort-dict', title: '千变量研究字典', totalVariables: allVars.length, defaultMissingCodeCount: 1 }],
+          warnings: [],
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      },
+    }),
+  );
 
   // 1. Initial load gets first 200 of 1,050 variables with hasMore === true
-  await useSessionStageStore.getState().loadWorkspaceStage(wsId, { client: mockClient, forceRefresh: true });
-  const initialDict = useSessionStageStore.getState().getWorkspaceSlice(wsId).variableDictionary;
+  await store.getState().loadWorkspaceStage(wsId, { forceRefresh: true });
+  const initialDict = store.getState().getWorkspaceSlice(wsId).variableDictionary;
   assert.ok(initialDict);
   assert.equal(initialDict.totalVariables, 1050);
   assert.equal(initialDict.variables.length, 200);
   assert.equal(initialDict.hasMore, true);
 
   // 2. Load more (append page 2: offset 200, limit 200) -> 400 variables in store, still hasMore === true
-  const page2 = await useSessionStageStore.getState().queryVariableDictionary(wsId, {
+  const page2 = await store.getState().queryVariableDictionary(wsId, {
     dictOffset: 200,
     dictLimit: 200,
     append: true,
-    client: mockClient,
   });
   assert.ok(page2);
   assert.equal(page2.variables.length, 400);
@@ -1174,12 +1207,11 @@ test('Variable Dictionary wires server-side search, group filtering, pagination 
   assert.equal(page2.hasMore, true);
 
   // 3. Server-side search finds VAR_0950 beyond initial 200-item slice
-  const searchRes = await useSessionStageStore.getState().queryVariableDictionary(wsId, {
+  const searchRes = await store.getState().queryVariableDictionary(wsId, {
     dictQuery: 'VAR_0950',
     dictOffset: 0,
     dictLimit: 200,
     append: false,
-    client: mockClient,
   });
   assert.ok(searchRes);
   assert.equal(searchRes.matchedVariables, 1);
@@ -1188,12 +1220,11 @@ test('Variable Dictionary wires server-side search, group filtering, pagination 
   assert.ok(requestedUrls.some((u) => u.includes('dictQuery=VAR_0950')));
 
   // 4. Server-side search with 0 matches still preserves valid dictionary metadata (does not collapse to error fallback)
-  const emptyRes = await useSessionStageStore.getState().queryVariableDictionary(wsId, {
+  const emptyRes = await store.getState().queryVariableDictionary(wsId, {
     dictQuery: 'DOES_NOT_EXIST_9999',
     dictOffset: 0,
     dictLimit: 200,
     append: false,
-    client: mockClient,
   });
   assert.ok(emptyRes);
   assert.equal(emptyRes.matchedVariables, 0);
@@ -1230,4 +1261,70 @@ test('Variable Dictionary wires server-side search, group filtering, pagination 
   );
   assert.match(htmlZeroMatches, /data-dict-search-input=""/);
   assert.doesNotMatch(htmlZeroMatches, /data-report-block-fallback=/);
+});
+
+test('live emit_composed_report card IDs match host /list extracted artifact IDs without duplicating cards on refresh', async () => {
+  const wsId = 'ws-id-parity';
+
+  const logText = [
+    JSON.stringify({ type: 'session', id: 'sess-live-1', cwd: '/workspace/demo' }),
+    JSON.stringify({ type: 'user/message', seq: 1, data: { content: '输出组合结论' } }),
+    JSON.stringify({
+      type: 'tool/result',
+      seq: 2,
+      data: {
+        name: 'emit_stage_action',
+        output: {
+          schema_version: 'stage-action/1',
+          action: 'emit_composed_report',
+          read_only: true,
+          report: {
+            id: 'composed-1',
+            title: '显式 ID 组合报表',
+            blocks: [{ id: 's1', kind: 'summary', markdown: '结论一。' }],
+          },
+        },
+      },
+    }),
+    JSON.stringify({
+      type: 'tool/result',
+      seq: 3,
+      data: {
+        name: 'emit_stage_action',
+        output: {
+          schema_version: 'stage-action/1',
+          action: 'emit_composed_report',
+          read_only: true,
+          report: {
+            title: '匿名组合报表',
+            blocks: [{ id: 's2', kind: 'summary', markdown: '结论二。' }],
+          },
+        },
+      },
+    }),
+  ].join('\n');
+
+  const hostCards = extractSessionArtifactCards(logText, { updatedAt: 1700000000000 });
+  const store = createSessionStageStore(
+    createMemoryWorkspaceReportsTransport({
+      fetchList: () => ({
+        workspaceId: wsId,
+        cards: hostCards,
+      }),
+    }),
+  );
+
+  // 1. Live ingestion produces canonical `artifact:...` IDs
+  const events = store.getState().ingestSessionLogEvents(wsId, logText, { autoRefresh: false });
+  assert.deepEqual(events.map((e) => e.reportId), ['artifact:composed-1', 'artifact:sess-live-1-composed-3']);
+  const liveIds = store.getState().getWorkspaceSlice(wsId).cards.map((c) => c.id).sort();
+  assert.deepEqual(liveIds, ['artifact:composed-1', 'artifact:sess-live-1-composed-3']);
+
+  // 2. Host `/list` refresh returns artifacts extracted by the exact same protocol decoder -> zero duplicates
+  assert.deepEqual(hostCards.map((c) => c.id).sort(), liveIds);
+
+  await store.getState().loadWorkspaceStage(wsId, { forceRefresh: true });
+  const afterRefreshCards = store.getState().getWorkspaceSlice(wsId).cards;
+  assert.equal(afterRefreshCards.length, 2);
+  assert.deepEqual(afterRefreshCards.map((c) => c.id).sort(), ['artifact:composed-1', 'artifact:sess-live-1-composed-3']);
 });

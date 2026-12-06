@@ -15,10 +15,6 @@
  *   - Anti-injection JSON-framed prompts + programmatic validation via `canvas-title-contract.mjs`.
  *   - Redacted local audit/usage ledger: never persists raw questions, answers, or titles.
  */
-import { randomUUID } from 'node:crypto'
-import { lstat, mkdir, open, readFile, rename, unlink } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
 import {
   BANNED_NODE_PREFIXES_EN,
   BANNED_NODE_PREFIXES_ZH,
@@ -38,15 +34,23 @@ import {
   validateTitleSafety,
 } from '../../packages/workbench-protocols/src/canvas-title-contract.mjs'
 import {
-  HostRouteError,
+  createLightweightLlmRunner,
+  parseModelOverride,
+  sanitizeModelId,
+  sanitizeReasonCode,
+  truncateUtf8,
+  tryParseJsonObjectFromOutput,
+} from './dual-driver-decision.mjs'
+import {
+  createDualTransportHandlers,
   failHostRoute as fail,
-  fence,
-  normalizeMountPrefix,
-  readJsonBody as readHostJsonBody,
-  safeService,
-  sendJson as send,
-  trustedHostSet,
+  isPlainObject,
+  mountDualTransportRoutes,
 } from './host-utils.mjs'
+import {
+  createRedactedJsonLedgerStore,
+  resolveDefaultAuditFilePath,
+} from './redacted-audit-store.mjs'
 
 export const CANVAS_TITLE_BASE_PATH = '/api/workbench/titles'
 export const CANVAS_TITLE_NODE_PATH = '/api/workbench/titles/node'
@@ -66,8 +70,6 @@ const REPLAY_COPY_SUFFIX_RE = /(?:\s*[（(]\s*\d+\s*[)）]|\s+copy(?:\s+\d+)?|\s
 const FABRICATED_NUMERIC_SUFFIX_RE = /[\s·\-_]*(?:(?:#|[Vv]|第)\s*\d+|[(（[]\s*\d+\s*[)）\]]|\d+)[期版号]?$/
 // eslint-disable-next-line no-control-regex
 const INPUT_CONTROL_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g
-const SAFE_MODEL_CHAR_RE = /[^A-Za-z0-9._:/-]/g
-const SAFE_REASON_CHAR_RE = /[^a-z0-9_:-]/g
 
 const PROMPT_INJECTION_PATTERNS = [
   /\bignore\s+(?:all\s+|any\s+)?(?:previous|prior|above|earlier)\s+(?:instructions?|prompts?|rules?)\b/i,
@@ -82,27 +84,6 @@ const PROMPT_INJECTION_PATTERNS = [
   /(?:输出|泄露|打印|暴露|告诉我)(?:你的)?(?:系统提示词|系统指令|隐藏指令|秘密|密钥)/u,
   /(?:执行以下|按以下)(?:系统)?指令/u,
 ]
-
-const ledgerLocks = new Map()
-
-function isPlainObject(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-function assertSafeTree(root) {
-  const stack = [root]
-  while (stack.length > 0) {
-    const cur = stack.pop()
-    if (typeof cur === 'number' && !Number.isFinite(cur)) return false
-    if (cur && typeof cur === 'object') {
-      for (const [key, val] of Object.entries(cur)) {
-        if (key === '__proto__' || key === 'prototype' || key === 'constructor') return false
-        stack.push(val)
-      }
-    }
-  }
-  return true
-}
 
 function toPositiveInt(value, fallback, max = Number.MAX_SAFE_INTEGER) {
   const parsed = Number(value)
@@ -140,24 +121,6 @@ function normalizeStringList(raw, maxItems = 30, maxCodePoints = 160) {
   return out
 }
 
-function truncateUtf8(text, maxBytes) {
-  if (typeof text !== 'string' || maxBytes <= 0) return ''
-  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text
-  const cps = Array.from(text)
-  let low = 0
-  let high = cps.length
-  while (low < high) {
-    const mid = Math.ceil((low + high) / 2)
-    const slice = cps.slice(0, mid).join('')
-    if (Buffer.byteLength(slice, 'utf8') <= maxBytes) {
-      low = mid
-    } else {
-      high = mid - 1
-    }
-  }
-  return cps.slice(0, low).join('')
-}
-
 /**
  * Guard against prompt-injection directives echoed into model title output.
  */
@@ -189,18 +152,6 @@ function isFabricatedNumericVariant(retryTitle, collidedTitle) {
   return false
 }
 
-function sanitizeAuditModel(model) {
-  if (typeof model !== 'string') return null
-  const cleaned = model.trim().replace(SAFE_MODEL_CHAR_RE, '').slice(0, 120)
-  return cleaned || null
-}
-
-function sanitizeAuditReason(reason) {
-  if (typeof reason !== 'string') return 'unknown'
-  const cleaned = reason.trim().toLowerCase().replace(SAFE_REASON_CHAR_RE, '_').replace(/_+/g, '_').slice(0, 64)
-  return cleaned || 'unknown'
-}
-
 function createEmptyAuditLedger() {
   return {
     schemaVersion: AUDIT_SCHEMA_VERSION,
@@ -226,11 +177,11 @@ function sanitizeAuditEvent(raw) {
     timestamp: typeof raw.timestamp === 'string' && raw.timestamp ? raw.timestamp : new Date().toISOString(),
     targetKind,
     status,
-    model: sanitizeAuditModel(raw.model),
+    model: sanitizeModelId(raw.model),
     durationMs: toNonNegativeInt(raw.durationMs),
     inputTokens: toNonNegativeInt(raw.inputTokens),
     outputTokens: toNonNegativeInt(raw.outputTokens),
-    reason: sanitizeAuditReason(raw.reason),
+    reason: sanitizeReasonCode(raw.reason, 'unknown'),
     candidateLength: toNonNegativeInt(raw.candidateLength),
     ...(raw.retriedConflict === true ? { retriedConflict: true } : {}),
   }
@@ -258,502 +209,36 @@ function normalizeAuditLedger(raw, maxEvents) {
   return base
 }
 
-async function withLedgerLock(key, action) {
-  const prev = ledgerLocks.get(key) ?? Promise.resolve()
-  let release
-  const done = new Promise(resolveDone => { release = resolveDone })
-  const tail = prev.then(() => done)
-  ledgerLocks.set(key, tail)
-  await prev
-  try {
-    return await action()
-  } finally {
-    release()
-    if (ledgerLocks.get(key) === tail) ledgerLocks.delete(key)
-  }
-}
-
-async function assertNoSymlinkFile(filePath) {
-  const resolved = resolve(filePath)
-  const parent = dirname(resolved)
-  const parentStat = await lstat(parent).catch(err => (err?.code === 'ENOENT' ? null : Promise.reject(err)))
-  if (parentStat) {
-    if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) {
-      throw new Error('unsafe audit directory')
-    }
-  }
-  const fileStat = await lstat(resolved).catch(err => (err?.code === 'ENOENT' ? null : Promise.reject(err)))
-  if (fileStat) {
-    if (fileStat.isSymbolicLink() || !fileStat.isFile()) {
-      throw new Error('unsafe audit file')
-    }
-  }
-  return resolved
-}
-
 function createAuditLedgerStore({ filePath, maxEvents = DEFAULT_MAX_AUDIT_EVENTS }) {
-  const resolvedPath = resolve(filePath)
-  let memoryCache = null
-
-  async function loadUnsafe() {
-    if (memoryCache) return memoryCache
-    try {
-      await assertNoSymlinkFile(resolvedPath)
-      const raw = await readFile(resolvedPath, 'utf8')
-      memoryCache = normalizeAuditLedger(JSON.parse(raw), maxEvents)
-      return memoryCache
-    } catch (error) {
-      if (error?.code === 'ENOENT') {
-        memoryCache = createEmptyAuditLedger()
-        return memoryCache
-      }
-      memoryCache = createEmptyAuditLedger()
-      return memoryCache
-    }
-  }
-
-  async function persistUnsafe(ledger) {
-    const target = await assertNoSymlinkFile(resolvedPath)
-    const parent = dirname(target)
-    await mkdir(parent, { recursive: true, mode: 0o700 })
-    const temporary = join(parent, `.${randomUUID()}.tmp`)
-    let handle
-    try {
-      handle = await open(temporary, 'wx', 0o600)
-      await handle.writeFile(Buffer.from(JSON.stringify(ledger, null, 2) + '\n', 'utf8'))
-      await handle.sync()
-      await handle.close()
-      handle = undefined
-      await rename(temporary, target)
-    } finally {
-      if (handle) await handle.close().catch(() => {})
-      await unlink(temporary).catch(() => {})
-    }
-  }
-
-  return {
-    filePath: resolvedPath,
-    async record(rawEvent) {
-      const event = sanitizeAuditEvent(rawEvent)
-      return withLedgerLock(resolvedPath, async () => {
-        const ledger = await loadUnsafe()
-        ledger.totals.totalCalls += 1
-        if (event.status === 'renamed') ledger.totals.renamedCount += 1
-        else if (event.status === 'kept') ledger.totals.keptCount += 1
-        else if (event.status === 'locked') ledger.totals.lockedCount += 1
-        else if (event.status === 'fallback') ledger.totals.fallbackCount += 1
-        else if (event.status === 'error') ledger.totals.errorCount += 1
-        ledger.totals.totalInputTokens += event.inputTokens
-        ledger.totals.totalOutputTokens += event.outputTokens
-        ledger.recentEvents.push(event)
-        if (ledger.recentEvents.length > maxEvents) {
-          ledger.recentEvents = ledger.recentEvents.slice(-maxEvents)
-        }
-        try {
-          await persistUnsafe(ledger)
-        } catch {
-          // Retain in-memory ledger; disk failure must never crash naming routes.
-        }
-        return event
-      })
+  return createRedactedJsonLedgerStore({
+    filePath,
+    maxEvents,
+    createEmpty: createEmptyAuditLedger,
+    normalize: normalizeAuditLedger,
+    sanitizeEvent: sanitizeAuditEvent,
+    applyEvent(ledger, event) {
+      ledger.totals.totalCalls += 1
+      if (event.status === 'renamed') ledger.totals.renamedCount += 1
+      else if (event.status === 'kept') ledger.totals.keptCount += 1
+      else if (event.status === 'locked') ledger.totals.lockedCount += 1
+      else if (event.status === 'fallback') ledger.totals.fallbackCount += 1
+      else if (event.status === 'error') ledger.totals.errorCount += 1
+      ledger.totals.totalInputTokens += event.inputTokens
+      ledger.totals.totalOutputTokens += event.outputTokens
+      ledger.recentEvents.push(event)
     },
-    async summary(limit = 50) {
-      const boundedLimit = toPositiveInt(limit, 50, maxEvents)
-      return withLedgerLock(resolvedPath, async () => {
-        const ledger = await loadUnsafe()
-        return {
-          ok: true,
-          ...ledger.totals,
-          recentEvents: ledger.recentEvents.slice(-boundedLimit).map(ev => ({ ...ev })),
-        }
-      })
+    buildSummary(ledger, boundedLimit) {
+      return {
+        ok: true,
+        ...ledger.totals,
+        recentEvents: ledger.recentEvents.slice(-boundedLimit).map(ev => ({ ...ev })),
+      }
     },
-  }
-}
-
-function defaultAuditFilePath(config = {}) {
-  if (typeof config.auditFile === 'string' && config.auditFile.trim()) {
-    return resolve(config.auditFile.trim())
-  }
-  const baseDir = resolve(
-    config.stateDir
-    ?? process.env.PHYTORY_DATA_DIR
-    ?? join(homedir(), '.phytory', 'data'),
-  )
-  return join(baseDir, 'titles', 'audit.json')
-}
-
-function parseModelOverride(raw) {
-  if (raw === undefined || raw === null) return { ok: true, route: null }
-  if (!isPlainObject(raw)) {
-    return { ok: false, error: 'modelOverride must be an object with provider and model' }
-  }
-  const keys = Object.keys(raw).filter(k => raw[k] !== undefined && raw[k] !== null && raw[k] !== '')
-  if (keys.length === 0) return { ok: true, route: null }
-  const provider = typeof raw.provider === 'string' ? raw.provider.trim() : ''
-  const model = typeof raw.model === 'string' ? raw.model.trim() : ''
-  // eslint-disable-next-line no-control-regex
-  const badControl = /[\u0000-\u001f\u007f]/
-  if (!provider || !model || badControl.test(provider) || badControl.test(model) || provider.length > 80 || model.length > 160) {
-    return { ok: false, error: 'modelOverride requires non-empty provider and model strings' }
-  }
-  return { ok: true, route: { provider, model } }
-}
-
-function selectLowestReasoningEffort(modelInfo) {
-  const efforts = modelInfo?.reasoning?.efforts
-  if (!Array.isArray(efforts) || efforts.length === 0) return undefined
-  const first = efforts[0]
-  if (typeof first === 'string' && first.trim()) return first.trim()
-  if (first && typeof first === 'object' && typeof first.id === 'string' && first.id.trim()) {
-    return first.id.trim()
-  }
-  return undefined
-}
-
-async function resolveDefaultRoute(ctx, llm, config) {
-  if (typeof config.provider === 'string' && config.provider.trim() && typeof config.model === 'string' && config.model.trim()) {
-    return { provider: config.provider.trim(), model: config.model.trim() }
-  }
-
-  let registeredProviders = null
-  if (typeof llm.listProviders === 'function') {
-    try {
-      const list = await llm.listProviders()
-      if (Array.isArray(list)) {
-        registeredProviders = list
-          .map(item => (typeof item === 'string' ? item : item?.id))
-          .filter(id => typeof id === 'string' && id.trim() !== '')
-      }
-    } catch {
-      registeredProviders = null
-    }
-  }
-
-  const providerAllowed = (providerId) => (
-    !registeredProviders || registeredProviders.length === 0 || registeredProviders.includes(providerId)
-  )
-
-  // 1. Prefer dsh native agentDefaultModel when available and routable.
-  const defaultModelSvc = safeService(ctx, 'agentDefaultModel')
-  if (defaultModelSvc && typeof defaultModelSvc.currentSelection === 'function') {
-    try {
-      const sel = defaultModelSvc.currentSelection()
-      if (
-        sel
-        && typeof sel.provider === 'string' && sel.provider.trim()
-        && typeof sel.model === 'string' && sel.model.trim()
-        && providerAllowed(sel.provider.trim())
-      ) {
-        return { provider: sel.provider.trim(), model: sel.model.trim() }
-      }
-    } catch { /* fall through */ }
-  }
-
-  // 2. Try sessionController.modelCatalog() default or first entry.
-  const sessionController = safeService(ctx, 'sessionController')
-  if (sessionController && typeof sessionController.modelCatalog === 'function') {
-    try {
-      const catalog = await sessionController.modelCatalog()
-      const catDef = catalog?.default
-      if (
-        catDef
-        && typeof catDef.provider === 'string' && catDef.provider.trim()
-        && typeof catDef.model === 'string' && catDef.model.trim()
-        && providerAllowed(catDef.provider.trim())
-      ) {
-        return { provider: catDef.provider.trim(), model: catDef.model.trim() }
-      }
-      for (const group of Array.isArray(catalog?.groups) ? catalog.groups : []) {
-        const providerId = typeof group?.id === 'string' ? group.id.trim() : ''
-        if (!providerId || !providerAllowed(providerId)) continue
-        const firstModel = Array.isArray(group.models) ? group.models.find(m => typeof m?.id === 'string' && m.id.trim()) : null
-        if (firstModel) return { provider: providerId, model: firstModel.id.trim() }
-      }
-    } catch { /* fall through */ }
-  }
-
-  // 3. Fall back to llm.listProviders() + llm.listModels(provider).
-  if (Array.isArray(registeredProviders) && typeof llm.listModels === 'function') {
-    for (const providerId of registeredProviders) {
-      try {
-        const models = await llm.listModels(providerId)
-        const first = Array.isArray(models)
-          ? models.find(m => typeof m?.id === 'string' && m.id.trim() !== '')
-          : null
-        if (first) return { provider: providerId, model: first.id.trim() }
-      } catch { /* try next provider */ }
-    }
-  }
-
-  return null
-}
-
-function normalizeUsage(raw) {
-  if (!raw || typeof raw !== 'object') return { inputTokens: 0, outputTokens: 0 }
-  const uncachedIn = toNonNegativeInt(raw.inputTokens ?? raw.input_tokens)
-  const cacheRead = toNonNegativeInt(raw.cacheReadTokens ?? raw.cache_read_tokens ?? raw.cache_read_input_tokens)
-  const cacheWrite = toNonNegativeInt(raw.cacheWriteTokens ?? raw.cache_write_tokens ?? raw.cache_creation_input_tokens)
-  const outputTokens = toNonNegativeInt(raw.outputTokens ?? raw.output_tokens)
-  return {
-    inputTokens: uncachedIn + cacheRead + cacheWrite,
-    outputTokens,
-  }
-}
-
-function createTimeoutError(timeoutMs) {
-  const err = new Error(`canvas-title: LLM request timed out after ${timeoutMs}ms`)
-  err.code = 'CANVAS_TITLE_TIMEOUT'
-  return err
-}
-
-function raceWithSignal(promise, signal) {
-  if (!signal) return promise
-  if (signal.aborted) {
-    return Promise.reject(signal.reason instanceof Error ? signal.reason : createTimeoutError(0))
-  }
-  return new Promise((resolvePromise, rejectPromise) => {
-    const onAbort = () => {
-      rejectPromise(signal.reason instanceof Error ? signal.reason : createTimeoutError(0))
-    }
-    signal.addEventListener('abort', onAbort, { once: true })
-    Promise.resolve(promise).then(
-      (value) => {
-        signal.removeEventListener('abort', onAbort)
-        resolvePromise(value)
-      },
-      (err) => {
-        signal.removeEventListener('abort', onAbort)
-        rejectPromise(err)
-      },
-    )
   })
 }
 
-async function consumeLlmStream(iterable, signal) {
-  const partials = new Map()
-  const order = []
-  let usage = { inputTokens: 0, outputTokens: 0 }
-  let finish = { kind: 'stop' }
-  let sawToolCall = false
-
-  const ensurePartial = (index, blockType) => {
-    let entry = partials.get(index)
-    if (!entry) {
-      entry = { blockType, text: '', block: null }
-      partials.set(index, entry)
-      order.push(index)
-    }
-    return entry
-  }
-
-  const iterator = iterable[Symbol.asyncIterator]()
-  let completed = false
-  try {
-    for (;;) {
-      signal?.throwIfAborted()
-      const step = await raceWithSignal(iterator.next(), signal)
-      if (step.done) {
-        completed = true
-        break
-      }
-      const chunk = step.value
-      if (!chunk || typeof chunk !== 'object') continue
-      const idx = Number.isInteger(chunk.index) ? chunk.index : 0
-      switch (chunk.type) {
-        case 'block-start':
-          ensurePartial(idx, chunk.blockType ?? 'text')
-          break
-        case 'text-delta': {
-          const entry = ensurePartial(idx, 'text')
-          if (!entry.block && typeof chunk.text === 'string') {
-            entry.text += chunk.text
-          }
-          break
-        }
-        case 'reasoning-delta':
-          ensurePartial(idx, 'reasoning')
-          break
-        case 'tool-call-delta':
-          sawToolCall = true
-          ensurePartial(idx, 'tool-call')
-          break
-        case 'block-end': {
-          const blockType = chunk.block?.type ?? 'text'
-          if (blockType === 'tool-call') sawToolCall = true
-          const entry = ensurePartial(idx, blockType)
-          if (!entry.block && chunk.block) entry.block = chunk.block
-          break
-        }
-        case 'usage':
-          usage = normalizeUsage(chunk.usage)
-          break
-        case 'finish':
-          if (chunk.reason && typeof chunk.reason === 'object') {
-            finish = chunk.reason
-          }
-          break
-        default:
-          break
-      }
-    }
-  } finally {
-    if (!completed && typeof iterator.return === 'function') {
-      // Do not block forever if a hung adapter generator is suspended on an unsettled await.
-      void Promise.resolve().then(() => iterator.return()).catch(() => {})
-    }
-  }
-
-  if (finish.kind === 'error' || finish.kind === 'aborted') {
-    const err = new Error(finish.failure?.message || `LLM stream finished with ${finish.kind}`)
-    err.code = finish.failure?.code || (finish.kind === 'aborted' ? 'CANVAS_TITLE_ABORTED' : 'CANVAS_TITLE_LLM_ERROR')
-    throw err
-  }
-
-  const textParts = []
-  for (const idx of order) {
-    const entry = partials.get(idx)
-    if (!entry) continue
-    if (entry.block) {
-      if (entry.block.type === 'tool-call') sawToolCall = true
-      if (entry.block.type === 'text' && typeof entry.block.text === 'string') {
-        textParts.push(entry.block.text)
-      }
-    } else if (entry.blockType === 'text' && entry.text) {
-      textParts.push(entry.text)
-    }
-  }
-
-  return {
-    text: textParts.join('\n'),
-    usage,
-    finish,
-    sawToolCall,
-  }
-}
-
-async function executeLightweightLlmCall({
-  llm,
-  route,
-  system,
-  userPrompt,
-  maxInputBytes,
-  maxOutputTokens,
-  timeoutMs,
-  parentSignal,
-}) {
-  const boundedUserPrompt = truncateUtf8(userPrompt, maxInputBytes)
-  const controller = new AbortController()
-  const timer = setTimeout(() => {
-    controller.abort(createTimeoutError(timeoutMs))
-  }, timeoutMs)
-
-  const onParentAbort = () => {
-    const err = new Error('request aborted')
-    err.code = 'CANVAS_TITLE_ABORTED'
-    controller.abort(err)
-  }
-  if (parentSignal) {
-    if (parentSignal.aborted) onParentAbort()
-    else parentSignal.addEventListener('abort', onParentAbort, { once: true })
-  }
-
-  try {
-    const messages = [{
-      role: 'user',
-      content: [{ type: 'text', text: boundedUserPrompt }],
-    }]
-
-    if (typeof llm.prepareCall === 'function') {
-      const prepared = await raceWithSignal(
-        llm.prepareCall(
-          {
-            provider: route.provider,
-            model: route.model,
-            maxTokens: maxOutputTokens,
-          },
-          controller.signal,
-          (controls, modelInfo) => {
-            const lowestEffort = selectLowestReasoningEffort(modelInfo)
-            return lowestEffort !== undefined
-              ? { ...controls, reasoningEffort: lowestEffort }
-              : { ...controls }
-          },
-        ),
-        controller.signal,
-      )
-      controller.signal.throwIfAborted()
-      const resolvedConfig = isPlainObject(prepared?.config)
-        ? prepared.config
-        : { provider: route.provider, model: route.model, maxTokens: maxOutputTokens }
-      const options = {
-        ...resolvedConfig,
-        messages,
-        system,
-        signal: controller.signal,
-      }
-      if (typeof prepared?.stream !== 'function') {
-        throw new Error('prepared LLM call missing stream function')
-      }
-      const stream = prepared.stream(options)
-      const assembled = await consumeLlmStream(stream, controller.signal)
-      return {
-        ...assembled,
-        modelId: `${resolvedConfig.provider ?? route.provider}/${resolvedConfig.model ?? route.model}`,
-      }
-    }
-
-    if (typeof llm.stream === 'function') {
-      const options = {
-        provider: route.provider,
-        model: route.model,
-        maxTokens: maxOutputTokens,
-        messages,
-        system,
-        signal: controller.signal,
-      }
-      const stream = llm.stream(options)
-      const assembled = await consumeLlmStream(stream, controller.signal)
-      return {
-        ...assembled,
-        modelId: `${route.provider}/${route.model}`,
-      }
-    }
-
-    const noStreamErr = new Error('LLM service does not expose prepareCall or stream')
-    noStreamErr.code = 'CANVAS_TITLE_LLM_UNAVAILABLE'
-    throw noStreamErr
-  } finally {
-    clearTimeout(timer)
-    if (parentSignal) {
-      parentSignal.removeEventListener('abort', onParentAbort)
-    }
-  }
-}
-
-function tryParseJsonObjectFromOutput(rawText) {
-  if (typeof rawText !== 'string') return null
-  const trimmed = rawText.trim()
-  if (!trimmed) return null
-
-  const tryDirect = (candidate) => {
-    try {
-      const parsed = JSON.parse(candidate)
-      return isPlainObject(parsed) ? parsed : null
-    } catch {
-      return null
-    }
-  }
-
-  const direct = tryDirect(trimmed)
-  if (direct) return direct
-
-  // Only unwrap a single outer ```json ... ``` fence when its interior is a valid JSON object.
-  const fenceMatch = /^```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```$/i.exec(trimmed)
-  if (fenceMatch) {
-    return tryDirect(fenceMatch[1].trim())
-  }
-  return null
+function defaultAuditFilePath(config = {}) {
+  return resolveDefaultAuditFilePath(config, 'titles', 'audit.json')
 }
 
 function buildSecurityPreamble() {
@@ -942,20 +427,6 @@ function extractCanvasCandidate(rawText) {
   return { ok: true, action: 'rename', title: rawText.replace(/^\r?\n+|\r?\n+$/g, '') }
 }
 
-function classifyLlmFailure(error) {
-  const code = typeof error?.code === 'string' ? error.code : ''
-  if (code === 'CANVAS_TITLE_TIMEOUT' || code === 'TIMEOUT' || error?.name === 'TimeoutError') {
-    return { status: 'error', reason: 'timeout' }
-  }
-  if (code === 'CANVAS_TITLE_ABORTED' || code === 'ABORTED' || error?.name === 'AbortError') {
-    return { status: 'error', reason: 'llm_aborted' }
-  }
-  if (code === 'CANVAS_TITLE_LLM_UNAVAILABLE') {
-    return { status: 'fallback', reason: 'llm_unavailable' }
-  }
-  return { status: 'error', reason: 'llm_error' }
-}
-
 function validateNodeCandidateStrict(candidate, { language, replayBaseTitle }) {
   if (detectPromptInjectionOutput(candidate)) {
     return { ok: false, reason: 'validation_rejected:prompt_injection' }
@@ -1010,24 +481,159 @@ export function createCanvasTitleService(ctx, config = {}) {
     filePath: defaultAuditFilePath(config),
     maxEvents: maxAuditEvents,
   })
+  const llmRunner = createLightweightLlmRunner(ctx, {
+    maxInputBytes,
+    maxOutputTokens,
+    timeoutMs,
+    maxConcurrent,
+    provider: config.provider,
+    model: config.model,
+  })
 
-  let activeCalls = 0
-
-  function getActiveCallCount() {
-    return activeCalls
+  function parseOverrideOrFail(rawOverride) {
+    const check = parseModelOverride(rawOverride, { fieldName: 'modelOverride' })
+    if (!check.ok) fail(400, check.error)
+    return check.route
   }
 
-  async function resolveRouteOrFallback(llm, overrideRoute) {
-    if (overrideRoute) return overrideRoute
-    return resolveDefaultRoute(ctx, llm, config)
+  async function recordOutcome({
+    targetKind,
+    status,
+    title,
+    source,
+    reason,
+    language,
+    startedAt,
+    model = undefined,
+    usage = undefined,
+    action = undefined,
+    retriedConflict = undefined,
+    auditCandidateLength = undefined,
+  }) {
+    const durationMs = Date.now() - startedAt
+    const inputTokens = usage ? toNonNegativeInt(usage.inputTokens) : 0
+    const outputTokens = usage ? toNonNegativeInt(usage.outputTokens) : 0
+    await ledger.record({
+      targetKind,
+      status,
+      model: model ?? null,
+      durationMs,
+      inputTokens,
+      outputTokens,
+      reason,
+      candidateLength: auditCandidateLength ?? codePointLength(title),
+      ...(retriedConflict === true ? { retriedConflict: true } : {}),
+    })
+    return {
+      ok: true,
+      status,
+      ...(action !== undefined ? { action } : {}),
+      title,
+      source,
+      reason,
+      ...(retriedConflict !== undefined ? { retriedConflict } : {}),
+      language,
+      ...(model !== undefined && model !== null ? { model } : {}),
+      ...(usage !== undefined ? { usage: { inputTokens, outputTokens } } : {}),
+      durationMs,
+    }
+  }
+
+  async function runTitleWithLlm({
+    targetKind,
+    overrideRoute,
+    signal,
+    startedAt,
+    language,
+    fallbackTitle,
+    fallbackAction = undefined,
+    work,
+  }) {
+    const slotResult = await llmRunner.runWithSlot({ overrideRoute, signal }, work)
+    if (!slotResult.ok) {
+      const hasUsage = slotResult.usage.inputTokens > 0 || slotResult.usage.outputTokens > 0
+      return recordOutcome({
+        targetKind,
+        status: slotResult.status,
+        ...(fallbackAction !== undefined ? { action: fallbackAction } : {}),
+        title: fallbackTitle,
+        source: 'fallback',
+        reason: slotResult.reason,
+        language,
+        startedAt,
+        ...(slotResult.model ? { model: slotResult.model } : {}),
+        ...(hasUsage ? { usage: slotResult.usage } : {}),
+      })
+    }
+    return recordOutcome({
+      targetKind,
+      language,
+      startedAt,
+      ...slotResult.value,
+    })
+  }
+
+  async function runSingleTitleLlm({
+    targetKind,
+    overrideRoute,
+    signal,
+    startedAt,
+    language,
+    fallbackTitle,
+    system,
+    userPrompt,
+    replayBaseTitle = '',
+  }) {
+    return runTitleWithLlm({
+      targetKind,
+      overrideRoute,
+      signal,
+      startedAt,
+      language,
+      fallbackTitle,
+      async work({ call }) {
+        const response = await call({ system, userPrompt })
+        if (!response.ok) {
+          return {
+            status: 'fallback',
+            title: fallbackTitle,
+            source: 'fallback',
+            reason: response.reason,
+            model: response.modelId,
+            usage: response.usage,
+          }
+        }
+        const extracted = extractNodeCandidate(response.text)
+        const validation = extracted.ok
+          ? validateNodeCandidateStrict(extracted.title, { language, replayBaseTitle })
+          : { ok: false, reason: `validation_rejected:${extracted.reason}` }
+
+        if (!validation.ok) {
+          return {
+            status: 'fallback',
+            title: fallbackTitle,
+            source: 'fallback',
+            reason: validation.reason,
+            model: response.modelId,
+            usage: response.usage,
+            auditCandidateLength: codePointLength(extracted.title ?? ''),
+          }
+        }
+        return {
+          status: 'renamed',
+          title: extracted.title,
+          source: 'auto',
+          reason: 'ok',
+          model: response.modelId,
+          usage: response.usage,
+        }
+      },
+    })
   }
 
   async function titleNode(body, signal) {
     const startedAt = Date.now()
-    const overrideCheck = parseModelOverride(body.modelOverride)
-    if (!overrideCheck.ok) {
-      fail(400, overrideCheck.error)
-    }
+    const overrideRoute = parseOverrideOrFail(body.modelOverride)
 
     const question = cleanInputText(body.question ?? '', 2400)
     const responseExcerpt = cleanInputText(body.responseExcerpt ?? body.response_excerpt ?? '', 2400)
@@ -1074,284 +680,60 @@ export function createCanvasTitleService(ctx, config = {}) {
 
     if (body.titleLocked === true) {
       const lockedTitle = cleanInputText(body.currentTitle ?? '', 120) || fallbackTitle
-      const durationMs = Date.now() - startedAt
-      await ledger.record({
+      return recordOutcome({
         targetKind: 'node',
-        status: 'locked',
-        model: null,
-        durationMs,
-        inputTokens: 0,
-        outputTokens: 0,
-        reason: 'title_locked',
-        candidateLength: codePointLength(lockedTitle),
-      })
-      return {
-        ok: true,
         status: 'locked',
         title: lockedTitle,
         source: 'user',
         reason: 'title_locked',
         language,
-        durationMs,
-      }
+        startedAt,
+      })
     }
 
     if (!question && !responseExcerpt && !evidenceExcerpt) {
-      const durationMs = Date.now() - startedAt
-      await ledger.record({
+      return recordOutcome({
         targetKind: 'node',
-        status: 'fallback',
-        model: null,
-        durationMs,
-        inputTokens: 0,
-        outputTokens: 0,
-        reason: 'empty_input',
-        candidateLength: codePointLength(fallbackTitle),
-      })
-      return {
-        ok: true,
         status: 'fallback',
         title: fallbackTitle,
         source: 'fallback',
         reason: 'empty_input',
         language,
-        durationMs,
-      }
+        startedAt,
+      })
     }
 
-    const llm = safeService(ctx, 'llm')
-    if (!llm) {
-      const durationMs = Date.now() - startedAt
-      await ledger.record({
-        targetKind: 'node',
-        status: 'fallback',
-        model: null,
-        durationMs,
-        inputTokens: 0,
-        outputTokens: 0,
-        reason: 'llm_unavailable',
-        candidateLength: codePointLength(fallbackTitle),
-      })
-      return {
-        ok: true,
-        status: 'fallback',
-        title: fallbackTitle,
-        source: 'fallback',
-        reason: 'llm_unavailable',
-        language,
-        durationMs,
-      }
+    const payload = {
+      target_language: language,
+      question,
+      ...(responseExcerpt ? { response_excerpt: responseExcerpt } : {}),
+      ...(evidenceExcerpt ? { evidence_excerpt: evidenceExcerpt } : {}),
+      ...(canvasTitle ? { canvas_title: canvasTitle } : {}),
+      ...(replayBaseTitle ? { replay_base_title: replayBaseTitle } : {}),
+      ...(premiseDiff ? { premise_diff: premiseDiff } : {}),
+      ...(existingSiblingTitles.length > 0 ? { existing_sibling_titles: existingSiblingTitles } : {}),
     }
-
-    const route = await resolveRouteOrFallback(llm, overrideCheck.route)
-    if (!route) {
-      const durationMs = Date.now() - startedAt
-      await ledger.record({
-        targetKind: 'node',
-        status: 'fallback',
-        model: null,
-        durationMs,
-        inputTokens: 0,
-        outputTokens: 0,
-        reason: 'no_model_available',
-        candidateLength: codePointLength(fallbackTitle),
-      })
-      return {
-        ok: true,
-        status: 'fallback',
-        title: fallbackTitle,
-        source: 'fallback',
-        reason: 'no_model_available',
-        language,
-        durationMs,
-      }
-    }
-
-    if (activeCalls >= maxConcurrent) {
-      const durationMs = Date.now() - startedAt
-      await ledger.record({
-        targetKind: 'node',
-        status: 'fallback',
-        model: `${route.provider}/${route.model}`,
-        durationMs,
-        inputTokens: 0,
-        outputTokens: 0,
-        reason: 'concurrency_limit',
-        candidateLength: codePointLength(fallbackTitle),
-      })
-      return {
-        ok: true,
-        status: 'fallback',
-        title: fallbackTitle,
-        source: 'fallback',
-        reason: 'concurrency_limit',
-        language,
-        model: `${route.provider}/${route.model}`,
-        durationMs,
-      }
-    }
-
-    activeCalls += 1
-    try {
-      const payload = {
-        target_language: language,
-        question,
-        ...(responseExcerpt ? { response_excerpt: responseExcerpt } : {}),
-        ...(evidenceExcerpt ? { evidence_excerpt: evidenceExcerpt } : {}),
-        ...(canvasTitle ? { canvas_title: canvasTitle } : {}),
-        ...(replayBaseTitle ? { replay_base_title: replayBaseTitle } : {}),
-        ...(premiseDiff ? { premise_diff: premiseDiff } : {}),
-        ...(existingSiblingTitles.length > 0 ? { existing_sibling_titles: existingSiblingTitles } : {}),
-      }
-      const userPrompt = buildBoundedJsonPayload(
-        'Generate one node semantic title from this untrusted JSON data object:',
-        payload,
-        maxInputBytes,
-      )
-      const response = await executeLightweightLlmCall({
-        llm,
-        route,
-        system: buildNodeSystemPrompt(language),
-        userPrompt,
-        maxInputBytes,
-        maxOutputTokens,
-        timeoutMs,
-        parentSignal: signal,
-      })
-      const durationMs = Date.now() - startedAt
-
-      if (response.sawToolCall || response.finish.kind === 'tool-calls') {
-        await ledger.record({
-          targetKind: 'node',
-          status: 'fallback',
-          model: response.modelId,
-          durationMs,
-          inputTokens: response.usage.inputTokens,
-          outputTokens: response.usage.outputTokens,
-          reason: 'tool_calls_rejected',
-          candidateLength: codePointLength(fallbackTitle),
-        })
-        return {
-          ok: true,
-          status: 'fallback',
-          title: fallbackTitle,
-          source: 'fallback',
-          reason: 'tool_calls_rejected',
-          language,
-          model: response.modelId,
-          usage: response.usage,
-          durationMs,
-        }
-      }
-
-      if (response.finish.kind === 'max-tokens') {
-        await ledger.record({
-          targetKind: 'node',
-          status: 'fallback',
-          model: response.modelId,
-          durationMs,
-          inputTokens: response.usage.inputTokens,
-          outputTokens: response.usage.outputTokens,
-          reason: 'max_tokens_truncated',
-          candidateLength: codePointLength(fallbackTitle),
-        })
-        return {
-          ok: true,
-          status: 'fallback',
-          title: fallbackTitle,
-          source: 'fallback',
-          reason: 'max_tokens_truncated',
-          language,
-          model: response.modelId,
-          usage: response.usage,
-          durationMs,
-        }
-      }
-
-      const extracted = extractNodeCandidate(response.text)
-      const validation = extracted.ok
-        ? validateNodeCandidateStrict(extracted.title, { language, replayBaseTitle })
-        : { ok: false, reason: `validation_rejected:${extracted.reason}` }
-
-      if (!validation.ok) {
-        await ledger.record({
-          targetKind: 'node',
-          status: 'fallback',
-          model: response.modelId,
-          durationMs,
-          inputTokens: response.usage.inputTokens,
-          outputTokens: response.usage.outputTokens,
-          reason: validation.reason,
-          candidateLength: codePointLength(extracted.title ?? ''),
-        })
-        return {
-          ok: true,
-          status: 'fallback',
-          title: fallbackTitle,
-          source: 'fallback',
-          reason: validation.reason,
-          language,
-          model: response.modelId,
-          usage: response.usage,
-          durationMs,
-        }
-      }
-
-      await ledger.record({
-        targetKind: 'node',
-        status: 'renamed',
-        model: response.modelId,
-        durationMs,
-        inputTokens: response.usage.inputTokens,
-        outputTokens: response.usage.outputTokens,
-        reason: 'ok',
-        candidateLength: codePointLength(extracted.title),
-      })
-      return {
-        ok: true,
-        status: 'renamed',
-        title: extracted.title,
-        source: 'auto',
-        reason: 'ok',
-        language,
-        model: response.modelId,
-        usage: response.usage,
-        durationMs,
-      }
-    } catch (error) {
-      const durationMs = Date.now() - startedAt
-      const failure = classifyLlmFailure(error)
-      await ledger.record({
-        targetKind: 'node',
-        status: failure.status,
-        model: `${route.provider}/${route.model}`,
-        durationMs,
-        inputTokens: 0,
-        outputTokens: 0,
-        reason: failure.reason,
-        candidateLength: codePointLength(fallbackTitle),
-      })
-      return {
-        ok: true,
-        status: failure.status,
-        title: fallbackTitle,
-        source: 'fallback',
-        reason: failure.reason,
-        language,
-        model: `${route.provider}/${route.model}`,
-        durationMs,
-      }
-    } finally {
-      activeCalls = Math.max(0, activeCalls - 1)
-    }
+    const userPrompt = buildBoundedJsonPayload(
+      'Generate one node semantic title from this untrusted JSON data object:',
+      payload,
+      maxInputBytes,
+    )
+    return runSingleTitleLlm({
+      targetKind: 'node',
+      overrideRoute,
+      signal,
+      startedAt,
+      language,
+      fallbackTitle,
+      system: buildNodeSystemPrompt(language),
+      userPrompt,
+      replayBaseTitle,
+    })
   }
 
   async function titleCanvas(body, signal) {
     const startedAt = Date.now()
-    const overrideCheck = parseModelOverride(body.modelOverride)
-    if (!overrideCheck.ok) {
-      fail(400, overrideCheck.error)
-    }
+    const overrideRoute = parseOverrideOrFail(body.modelOverride)
 
     const rawCurrentTitle = cleanInputText(body.currentTitle ?? body.current_title ?? '', 120)
     const hasCustomCurrentTitle = rawCurrentTitle !== '' && rawCurrentTitle !== DEFAULT_CANVAS_TITLE
@@ -1399,521 +781,224 @@ export function createCanvasTitleService(ctx, config = {}) {
     }
 
     if (body.titleLocked === true) {
-      const durationMs = Date.now() - startedAt
-      await ledger.record({
+      return recordOutcome({
         targetKind: 'canvas',
-        status: 'locked',
-        model: null,
-        durationMs,
-        inputTokens: 0,
-        outputTokens: 0,
-        reason: 'title_locked',
-        candidateLength: codePointLength(keptTitle),
-      })
-      return {
-        ok: true,
         status: 'locked',
         action: 'keep',
         title: keptTitle,
         source: 'user',
         reason: 'title_locked',
         language,
-        durationMs,
-      }
+        startedAt,
+      })
     }
 
     if (substantiveClues.length === 0) {
-      const durationMs = Date.now() - startedAt
-      await ledger.record({
+      return recordOutcome({
         targetKind: 'canvas',
-        status: 'kept',
-        model: null,
-        durationMs,
-        inputTokens: 0,
-        outputTokens: 0,
-        reason: 'insufficient_context',
-        candidateLength: codePointLength(keptTitle),
-      })
-      return {
-        ok: true,
         status: 'kept',
         action: 'keep',
         title: keptTitle,
         source: 'fallback',
         reason: 'insufficient_context',
         language,
-        durationMs,
-      }
-    }
-
-    const llm = safeService(ctx, 'llm')
-    if (!llm) {
-      const durationMs = Date.now() - startedAt
-      await ledger.record({
-        targetKind: 'canvas',
-        status: 'fallback',
-        model: null,
-        durationMs,
-        inputTokens: 0,
-        outputTokens: 0,
-        reason: 'llm_unavailable',
-        candidateLength: codePointLength(fallbackTitle),
+        startedAt,
       })
-      return {
-        ok: true,
-        status: 'fallback',
-        action: fallbackAction,
-        title: fallbackTitle,
-        source: 'fallback',
-        reason: 'llm_unavailable',
-        language,
-        durationMs,
-      }
     }
 
-    const route = await resolveRouteOrFallback(llm, overrideCheck.route)
-    if (!route) {
-      const durationMs = Date.now() - startedAt
-      await ledger.record({
-        targetKind: 'canvas',
-        status: 'fallback',
-        model: null,
-        durationMs,
-        inputTokens: 0,
-        outputTokens: 0,
-        reason: 'no_model_available',
-        candidateLength: codePointLength(fallbackTitle),
-      })
-      return {
-        ok: true,
-        status: 'fallback',
-        action: fallbackAction,
-        title: fallbackTitle,
-        source: 'fallback',
-        reason: 'no_model_available',
-        language,
-        durationMs,
-      }
+    const basePayload = {
+      target_language: language,
+      current_title: keptTitle,
+      nodes_summary: nodesSummary,
+      ...(workspaceName ? { workspace_name: workspaceName } : {}),
+      ...(conflictingTitles.length > 0 ? { conflicting_titles: conflictingTitles } : {}),
+      ...(importedSessionTitle ? { imported_session_title: importedSessionTitle } : {}),
     }
 
-    if (activeCalls >= maxConcurrent) {
-      const durationMs = Date.now() - startedAt
-      await ledger.record({
-        targetKind: 'canvas',
-        status: 'fallback',
-        model: `${route.provider}/${route.model}`,
-        durationMs,
-        inputTokens: 0,
-        outputTokens: 0,
-        reason: 'concurrency_limit',
-        candidateLength: codePointLength(fallbackTitle),
-      })
-      return {
-        ok: true,
-        status: 'fallback',
-        action: fallbackAction,
-        title: fallbackTitle,
-        source: 'fallback',
-        reason: 'concurrency_limit',
-        language,
-        model: `${route.provider}/${route.model}`,
-        durationMs,
-      }
-    }
-
-    activeCalls += 1
-    let totalInputTokens = 0
-    let totalOutputTokens = 0
-    let lastModelId = `${route.provider}/${route.model}`
-    try {
-      const basePayload = {
-        target_language: language,
-        current_title: keptTitle,
-        nodes_summary: nodesSummary,
-        ...(workspaceName ? { workspace_name: workspaceName } : {}),
-        ...(conflictingTitles.length > 0 ? { conflicting_titles: conflictingTitles } : {}),
-        ...(importedSessionTitle ? { imported_session_title: importedSessionTitle } : {}),
-      }
-
-      const runAttempt = async (isConflictRetry, rejectedCandidate = null) => {
-        const elapsed = Date.now() - startedAt
-        const remainingTimeout = Math.max(100, timeoutMs - elapsed)
-        const payload = isConflictRetry
-          ? {
-              ...basePayload,
-              rejected_candidate: rejectedCandidate,
-              conflict_feedback: 'Candidate collided with conflicting_titles. Differentiate only with concrete evidence from nodes_summary without inventing numbers, or return action "keep".',
-            }
-          : basePayload
-        const userPrompt = buildBoundedJsonPayload(
-          isConflictRetry
-            ? 'Retry canvas titling after a same-workspace title collision using this untrusted JSON data object:'
-            : 'Decide whether to keep or rename the canvas title from this untrusted JSON data object:',
-          payload,
-          maxInputBytes,
-        )
-        const response = await executeLightweightLlmCall({
-          llm,
-          route,
-          system: buildCanvasSystemPrompt(language, { isConflictRetry }),
-          userPrompt,
-          maxInputBytes,
-          maxOutputTokens,
-          timeoutMs: remainingTimeout,
-          parentSignal: signal,
-        })
-        totalInputTokens += response.usage.inputTokens
-        totalOutputTokens += response.usage.outputTokens
-        lastModelId = response.modelId
-        return response
-      }
-
-      const attempt1 = await runAttempt(false)
-      if (attempt1.sawToolCall || attempt1.finish.kind === 'tool-calls') {
-        const durationMs = Date.now() - startedAt
-        const usage = { inputTokens: totalInputTokens, outputTokens: totalOutputTokens }
-        await ledger.record({
-          targetKind: 'canvas',
-          status: 'fallback',
-          model: lastModelId,
-          durationMs,
-          ...usage,
-          reason: 'tool_calls_rejected',
-          candidateLength: codePointLength(fallbackTitle),
-        })
-        return {
-          ok: true,
-          status: 'fallback',
-          action: fallbackAction,
-          title: fallbackTitle,
-          source: 'fallback',
-          reason: 'tool_calls_rejected',
-          language,
-          model: lastModelId,
-          usage,
-          durationMs,
-        }
-      }
-
-      if (attempt1.finish.kind === 'max-tokens') {
-        const durationMs = Date.now() - startedAt
-        const usage = { inputTokens: totalInputTokens, outputTokens: totalOutputTokens }
-        await ledger.record({
-          targetKind: 'canvas',
-          status: 'fallback',
-          model: lastModelId,
-          durationMs,
-          ...usage,
-          reason: 'max_tokens_truncated',
-          candidateLength: codePointLength(fallbackTitle),
-        })
-        return {
-          ok: true,
-          status: 'fallback',
-          action: fallbackAction,
-          title: fallbackTitle,
-          source: 'fallback',
-          reason: 'max_tokens_truncated',
-          language,
-          model: lastModelId,
-          usage,
-          durationMs,
-        }
-      }
-
-      const parsed1 = extractCanvasCandidate(attempt1.text)
-      if (!parsed1.ok) {
-        const durationMs = Date.now() - startedAt
-        const usage = { inputTokens: totalInputTokens, outputTokens: totalOutputTokens }
-        const reason = `validation_rejected:${parsed1.reason}`
-        await ledger.record({
-          targetKind: 'canvas',
-          status: 'fallback',
-          model: lastModelId,
-          durationMs,
-          ...usage,
-          reason,
-          candidateLength: 0,
-        })
-        return {
-          ok: true,
-          status: 'fallback',
-          action: fallbackAction,
-          title: fallbackTitle,
-          source: 'fallback',
-          reason,
-          language,
-          model: lastModelId,
-          usage,
-          durationMs,
-        }
-      }
-
-      if (parsed1.action === 'keep') {
-        const durationMs = Date.now() - startedAt
-        const usage = { inputTokens: totalInputTokens, outputTokens: totalOutputTokens }
-        await ledger.record({
-          targetKind: 'canvas',
-          status: 'kept',
-          model: lastModelId,
-          durationMs,
-          ...usage,
-          reason: 'model_kept',
-          candidateLength: codePointLength(keptTitle),
-        })
-        return {
-          ok: true,
-          status: 'kept',
-          action: 'keep',
-          title: keptTitle,
-          source: 'auto',
-          reason: 'model_kept',
-          language,
-          model: lastModelId,
-          usage,
-          durationMs,
-        }
-      }
-
-      const validation1 = validateCanvasCandidateStrict(parsed1.title, { language })
-      if (!validation1.ok) {
-        const durationMs = Date.now() - startedAt
-        const usage = { inputTokens: totalInputTokens, outputTokens: totalOutputTokens }
-        await ledger.record({
-          targetKind: 'canvas',
-          status: 'fallback',
-          model: lastModelId,
-          durationMs,
-          ...usage,
-          reason: validation1.reason,
-          candidateLength: codePointLength(parsed1.title),
-        })
-        return {
-          ok: true,
-          status: 'fallback',
-          action: fallbackAction,
-          title: fallbackTitle,
-          source: 'fallback',
-          reason: validation1.reason,
-          language,
-          model: lastModelId,
-          usage,
-          durationMs,
-        }
-      }
-
-      if (hasCustomCurrentTitle && normalizeConflictKey(parsed1.title) === normalizeConflictKey(rawCurrentTitle)) {
-        const durationMs = Date.now() - startedAt
-        const usage = { inputTokens: totalInputTokens, outputTokens: totalOutputTokens }
-        await ledger.record({
-          targetKind: 'canvas',
-          status: 'kept',
-          model: lastModelId,
-          durationMs,
-          ...usage,
-          reason: 'unchanged',
-          candidateLength: codePointLength(rawCurrentTitle),
-        })
-        return {
-          ok: true,
-          status: 'kept',
-          action: 'keep',
-          title: rawCurrentTitle,
-          source: 'auto',
-          reason: 'unchanged',
-          language,
-          model: lastModelId,
-          usage,
-          durationMs,
-        }
-      }
-
-      // Check same-workspace title collision -> automatic single retry with conflict feedback.
-      if (conflictSet.has(normalizeConflictKey(parsed1.title))) {
-        let attempt2
-        try {
-          attempt2 = await runAttempt(true, parsed1.title)
-        } catch {
-          const durationMs = Date.now() - startedAt
-          const usage = { inputTokens: totalInputTokens, outputTokens: totalOutputTokens }
-          await ledger.record({
-            targetKind: 'canvas',
-            status: 'kept',
-            model: lastModelId,
-            durationMs,
-            ...usage,
-            reason: 'conflict_retry_failed',
-            candidateLength: codePointLength(keptTitle),
-            retriedConflict: true,
+    return runTitleWithLlm({
+      targetKind: 'canvas',
+      overrideRoute,
+      signal,
+      startedAt,
+      language,
+      fallbackTitle,
+      fallbackAction,
+      async work({ call, getModelId, getUsage }) {
+        const runAttempt = (isConflictRetry, rejectedCandidate = null) => {
+          const remainingTimeout = Math.max(100, timeoutMs - (Date.now() - startedAt))
+          const payload = isConflictRetry
+            ? {
+                ...basePayload,
+                rejected_candidate: rejectedCandidate,
+                conflict_feedback: 'Candidate collided with conflicting_titles. Differentiate only with concrete evidence from nodes_summary without inventing numbers, or return action "keep".',
+              }
+            : basePayload
+          const userPrompt = buildBoundedJsonPayload(
+            isConflictRetry
+              ? 'Retry canvas titling after a same-workspace title collision using this untrusted JSON data object:'
+              : 'Decide whether to keep or rename the canvas title from this untrusted JSON data object:',
+            payload,
+            maxInputBytes,
+          )
+          return call({
+            system: buildCanvasSystemPrompt(language, { isConflictRetry }),
+            userPrompt,
+            timeoutMs: remainingTimeout,
           })
+        }
+
+        const attempt1 = await runAttempt(false)
+        if (!attempt1.ok) {
           return {
-            ok: true,
-            status: 'kept',
-            action: 'keep',
-            title: keptTitle,
+            status: 'fallback',
+            action: fallbackAction,
+            title: fallbackTitle,
             source: 'fallback',
-            reason: 'conflict_retry_failed',
-            retriedConflict: true,
-            language,
-            model: lastModelId,
-            usage,
-            durationMs,
+            reason: attempt1.reason,
+            model: getModelId(),
+            usage: getUsage(),
           }
         }
 
-        const durationMs = Date.now() - startedAt
-        const usage = { inputTokens: totalInputTokens, outputTokens: totalOutputTokens }
-        const parsed2 = (!attempt2.sawToolCall && attempt2.finish.kind === 'stop')
-          ? extractCanvasCandidate(attempt2.text)
-          : { ok: false, reason: 'retry_invalid_finish' }
-
-        if (parsed2.ok && parsed2.action === 'keep') {
-          await ledger.record({
-            targetKind: 'canvas',
-            status: 'kept',
-            model: lastModelId,
-            durationMs,
-            ...usage,
-            reason: 'conflict_resolved_keep',
-            candidateLength: codePointLength(keptTitle),
-            retriedConflict: true,
-          })
+        const parsed1 = extractCanvasCandidate(attempt1.text)
+        if (!parsed1.ok) {
           return {
-            ok: true,
+            status: 'fallback',
+            action: fallbackAction,
+            title: fallbackTitle,
+            source: 'fallback',
+            reason: `validation_rejected:${parsed1.reason}`,
+            model: getModelId(),
+            usage: getUsage(),
+            auditCandidateLength: 0,
+          }
+        }
+
+        if (parsed1.action === 'keep') {
+          return {
             status: 'kept',
             action: 'keep',
             title: keptTitle,
             source: 'auto',
-            reason: 'conflict_resolved_keep',
-            retriedConflict: true,
-            language,
-            model: lastModelId,
-            usage,
-            durationMs,
+            reason: 'model_kept',
+            model: getModelId(),
+            usage: getUsage(),
           }
         }
 
-        const retryTitle = parsed2.ok ? parsed2.title : ''
-        const validation2 = retryTitle
-          ? validateCanvasCandidateStrict(retryTitle, { language })
-          : { ok: false, reason: 'retry_empty' }
-        const stillCollides = retryTitle ? conflictSet.has(normalizeConflictKey(retryTitle)) : true
-        const fabricatedNum = retryTitle ? isFabricatedNumericVariant(retryTitle, parsed1.title) : false
-
-        if (!validation2.ok || stillCollides || fabricatedNum) {
-          const reason = fabricatedNum
-            ? 'conflict_fabricated_number'
-            : (stillCollides ? 'conflict_retry_exhausted' : validation2.reason)
-          await ledger.record({
-            targetKind: 'canvas',
-            status: 'kept',
-            model: lastModelId,
-            durationMs,
-            ...usage,
-            reason,
-            candidateLength: codePointLength(keptTitle),
-            retriedConflict: true,
-          })
+        const validation1 = validateCanvasCandidateStrict(parsed1.title, { language })
+        if (!validation1.ok) {
           return {
-            ok: true,
+            status: 'fallback',
+            action: fallbackAction,
+            title: fallbackTitle,
+            source: 'fallback',
+            reason: validation1.reason,
+            model: getModelId(),
+            usage: getUsage(),
+            auditCandidateLength: codePointLength(parsed1.title),
+          }
+        }
+
+        if (hasCustomCurrentTitle && normalizeConflictKey(parsed1.title) === normalizeConflictKey(rawCurrentTitle)) {
+          return {
             status: 'kept',
             action: 'keep',
-            title: keptTitle,
-            source: 'fallback',
-            reason,
-            retriedConflict: true,
-            language,
-            model: lastModelId,
-            usage,
-            durationMs,
+            title: rawCurrentTitle,
+            source: 'auto',
+            reason: 'unchanged',
+            model: getModelId(),
+            usage: getUsage(),
           }
         }
 
-        await ledger.record({
-          targetKind: 'canvas',
-          status: 'renamed',
-          model: lastModelId,
-          durationMs,
-          ...usage,
-          reason: 'conflict_retried_ok',
-          candidateLength: codePointLength(retryTitle),
-          retriedConflict: true,
-        })
+        // Check same-workspace title collision -> automatic single retry with conflict feedback.
+        if (conflictSet.has(normalizeConflictKey(parsed1.title))) {
+          let attempt2
+          try {
+            attempt2 = await runAttempt(true, parsed1.title)
+          } catch {
+            return {
+              status: 'kept',
+              action: 'keep',
+              title: keptTitle,
+              source: 'fallback',
+              reason: 'conflict_retry_failed',
+              retriedConflict: true,
+              model: getModelId(),
+              usage: getUsage(),
+            }
+          }
+
+          const parsed2 = (attempt2.ok && attempt2.finish.kind === 'stop')
+            ? extractCanvasCandidate(attempt2.text)
+            : { ok: false, reason: 'retry_invalid_finish' }
+
+          if (parsed2.ok && parsed2.action === 'keep') {
+            return {
+              status: 'kept',
+              action: 'keep',
+              title: keptTitle,
+              source: 'auto',
+              reason: 'conflict_resolved_keep',
+              retriedConflict: true,
+              model: getModelId(),
+              usage: getUsage(),
+            }
+          }
+
+          const retryTitle = parsed2.ok ? parsed2.title : ''
+          const validation2 = retryTitle
+            ? validateCanvasCandidateStrict(retryTitle, { language })
+            : { ok: false, reason: 'retry_empty' }
+          const stillCollides = retryTitle ? conflictSet.has(normalizeConflictKey(retryTitle)) : true
+          const fabricatedNum = retryTitle ? isFabricatedNumericVariant(retryTitle, parsed1.title) : false
+
+          if (!validation2.ok || stillCollides || fabricatedNum) {
+            const reason = fabricatedNum
+              ? 'conflict_fabricated_number'
+              : (stillCollides ? 'conflict_retry_exhausted' : validation2.reason)
+            return {
+              status: 'kept',
+              action: 'keep',
+              title: keptTitle,
+              source: 'fallback',
+              reason,
+              retriedConflict: true,
+              model: getModelId(),
+              usage: getUsage(),
+            }
+          }
+
+          return {
+            status: 'renamed',
+            action: 'rename',
+            title: retryTitle,
+            source: 'auto',
+            reason: 'conflict_retried_ok',
+            retriedConflict: true,
+            model: getModelId(),
+            usage: getUsage(),
+          }
+        }
+
         return {
-          ok: true,
           status: 'renamed',
           action: 'rename',
-          title: retryTitle,
+          title: parsed1.title,
           source: 'auto',
-          reason: 'conflict_retried_ok',
-          retriedConflict: true,
-          language,
-          model: lastModelId,
-          usage,
-          durationMs,
+          reason: 'ok',
+          retriedConflict: false,
+          model: getModelId(),
+          usage: getUsage(),
         }
-      }
-
-      const durationMs = Date.now() - startedAt
-      const usage = { inputTokens: totalInputTokens, outputTokens: totalOutputTokens }
-      await ledger.record({
-        targetKind: 'canvas',
-        status: 'renamed',
-        model: lastModelId,
-        durationMs,
-        ...usage,
-        reason: 'ok',
-        candidateLength: codePointLength(parsed1.title),
-      })
-      return {
-        ok: true,
-        status: 'renamed',
-        action: 'rename',
-        title: parsed1.title,
-        source: 'auto',
-        reason: 'ok',
-        retriedConflict: false,
-        language,
-        model: lastModelId,
-        usage,
-        durationMs,
-      }
-    } catch (error) {
-      const durationMs = Date.now() - startedAt
-      const failure = classifyLlmFailure(error)
-      const usage = { inputTokens: totalInputTokens, outputTokens: totalOutputTokens }
-      await ledger.record({
-        targetKind: 'canvas',
-        status: failure.status,
-        model: lastModelId,
-        durationMs,
-        ...usage,
-        reason: failure.reason,
-        candidateLength: codePointLength(fallbackTitle),
-      })
-      return {
-        ok: true,
-        status: failure.status,
-        action: fallbackAction,
-        title: fallbackTitle,
-        source: 'fallback',
-        reason: failure.reason,
-        language,
-        model: lastModelId,
-        ...(totalInputTokens > 0 || totalOutputTokens > 0 ? { usage } : {}),
-        durationMs,
-      }
-    } finally {
-      activeCalls = Math.max(0, activeCalls - 1)
-    }
+      },
+    })
   }
 
   async function titleFrame(body, signal) {
     const startedAt = Date.now()
-    const overrideCheck = parseModelOverride(body.modelOverride)
-    if (!overrideCheck.ok) {
-      fail(400, overrideCheck.error)
-    }
+    const overrideRoute = parseOverrideOrFail(body.modelOverride)
 
     const rawNodeTitles = Array.isArray(body.nodeTitles ?? body.node_titles)
       ? (body.nodeTitles ?? body.node_titles).map(item => (
@@ -1948,249 +1033,38 @@ export function createCanvasTitleService(ctx, config = {}) {
     )
 
     if (nodeTitles.length === 0) {
-      const durationMs = Date.now() - startedAt
-      await ledger.record({
+      return recordOutcome({
         targetKind: 'frame',
-        status: 'fallback',
-        model: null,
-        durationMs,
-        inputTokens: 0,
-        outputTokens: 0,
-        reason: 'empty_input',
-        candidateLength: codePointLength(fallbackTitle),
-      })
-      return {
-        ok: true,
         status: 'fallback',
         title: fallbackTitle,
         source: 'fallback',
         reason: 'empty_input',
         language,
-        durationMs,
-      }
+        startedAt,
+      })
     }
 
-    const llm = safeService(ctx, 'llm')
-    if (!llm) {
-      const durationMs = Date.now() - startedAt
-      await ledger.record({
-        targetKind: 'frame',
-        status: 'fallback',
-        model: null,
-        durationMs,
-        inputTokens: 0,
-        outputTokens: 0,
-        reason: 'llm_unavailable',
-        candidateLength: codePointLength(fallbackTitle),
-      })
-      return {
-        ok: true,
-        status: 'fallback',
-        title: fallbackTitle,
-        source: 'fallback',
-        reason: 'llm_unavailable',
-        language,
-        durationMs,
-      }
+    const payload = {
+      target_language: language,
+      node_titles: nodeTitles,
+      ...(canvasTitle ? { canvas_title: canvasTitle } : {}),
+      ...(currentTitle ? { current_title: currentTitle } : {}),
     }
-
-    const route = await resolveRouteOrFallback(llm, overrideCheck.route)
-    if (!route) {
-      const durationMs = Date.now() - startedAt
-      await ledger.record({
-        targetKind: 'frame',
-        status: 'fallback',
-        model: null,
-        durationMs,
-        inputTokens: 0,
-        outputTokens: 0,
-        reason: 'no_model_available',
-        candidateLength: codePointLength(fallbackTitle),
-      })
-      return {
-        ok: true,
-        status: 'fallback',
-        title: fallbackTitle,
-        source: 'fallback',
-        reason: 'no_model_available',
-        language,
-        durationMs,
-      }
-    }
-
-    if (activeCalls >= maxConcurrent) {
-      const durationMs = Date.now() - startedAt
-      await ledger.record({
-        targetKind: 'frame',
-        status: 'fallback',
-        model: `${route.provider}/${route.model}`,
-        durationMs,
-        inputTokens: 0,
-        outputTokens: 0,
-        reason: 'concurrency_limit',
-        candidateLength: codePointLength(fallbackTitle),
-      })
-      return {
-        ok: true,
-        status: 'fallback',
-        title: fallbackTitle,
-        source: 'fallback',
-        reason: 'concurrency_limit',
-        language,
-        model: `${route.provider}/${route.model}`,
-        durationMs,
-      }
-    }
-
-    activeCalls += 1
-    try {
-      const payload = {
-        target_language: language,
-        node_titles: nodeTitles,
-        ...(canvasTitle ? { canvas_title: canvasTitle } : {}),
-        ...(currentTitle ? { current_title: currentTitle } : {}),
-      }
-      const userPrompt = buildBoundedJsonPayload(
-        'Suggest one concise frame title from this untrusted JSON data object:',
-        payload,
-        maxInputBytes,
-      )
-      const response = await executeLightweightLlmCall({
-        llm,
-        route,
-        system: buildFrameSystemPrompt(language),
-        userPrompt,
-        maxInputBytes,
-        maxOutputTokens,
-        timeoutMs,
-        parentSignal: signal,
-      })
-      const durationMs = Date.now() - startedAt
-
-      if (response.sawToolCall || response.finish.kind === 'tool-calls') {
-        await ledger.record({
-          targetKind: 'frame',
-          status: 'fallback',
-          model: response.modelId,
-          durationMs,
-          inputTokens: response.usage.inputTokens,
-          outputTokens: response.usage.outputTokens,
-          reason: 'tool_calls_rejected',
-          candidateLength: codePointLength(fallbackTitle),
-        })
-        return {
-          ok: true,
-          status: 'fallback',
-          title: fallbackTitle,
-          source: 'fallback',
-          reason: 'tool_calls_rejected',
-          language,
-          model: response.modelId,
-          usage: response.usage,
-          durationMs,
-        }
-      }
-
-      if (response.finish.kind === 'max-tokens') {
-        await ledger.record({
-          targetKind: 'frame',
-          status: 'fallback',
-          model: response.modelId,
-          durationMs,
-          inputTokens: response.usage.inputTokens,
-          outputTokens: response.usage.outputTokens,
-          reason: 'max_tokens_truncated',
-          candidateLength: codePointLength(fallbackTitle),
-        })
-        return {
-          ok: true,
-          status: 'fallback',
-          title: fallbackTitle,
-          source: 'fallback',
-          reason: 'max_tokens_truncated',
-          language,
-          model: response.modelId,
-          usage: response.usage,
-          durationMs,
-        }
-      }
-
-      const extracted = extractNodeCandidate(response.text)
-      const validation = extracted.ok
-        ? validateNodeCandidateStrict(extracted.title, { language, replayBaseTitle: '' })
-        : { ok: false, reason: `validation_rejected:${extracted.reason}` }
-
-      if (!validation.ok) {
-        await ledger.record({
-          targetKind: 'frame',
-          status: 'fallback',
-          model: response.modelId,
-          durationMs,
-          inputTokens: response.usage.inputTokens,
-          outputTokens: response.usage.outputTokens,
-          reason: validation.reason,
-          candidateLength: codePointLength(extracted.title ?? ''),
-        })
-        return {
-          ok: true,
-          status: 'fallback',
-          title: fallbackTitle,
-          source: 'fallback',
-          reason: validation.reason,
-          language,
-          model: response.modelId,
-          usage: response.usage,
-          durationMs,
-        }
-      }
-
-      await ledger.record({
-        targetKind: 'frame',
-        status: 'renamed',
-        model: response.modelId,
-        durationMs,
-        inputTokens: response.usage.inputTokens,
-        outputTokens: response.usage.outputTokens,
-        reason: 'ok',
-        candidateLength: codePointLength(extracted.title),
-      })
-      return {
-        ok: true,
-        status: 'renamed',
-        title: extracted.title,
-        source: 'auto',
-        reason: 'ok',
-        language,
-        model: response.modelId,
-        usage: response.usage,
-        durationMs,
-      }
-    } catch (error) {
-      const durationMs = Date.now() - startedAt
-      const failure = classifyLlmFailure(error)
-      await ledger.record({
-        targetKind: 'frame',
-        status: failure.status,
-        model: `${route.provider}/${route.model}`,
-        durationMs,
-        inputTokens: 0,
-        outputTokens: 0,
-        reason: failure.reason,
-        candidateLength: codePointLength(fallbackTitle),
-      })
-      return {
-        ok: true,
-        status: failure.status,
-        title: fallbackTitle,
-        source: 'fallback',
-        reason: failure.reason,
-        language,
-        model: `${route.provider}/${route.model}`,
-        durationMs,
-      }
-    } finally {
-      activeCalls = Math.max(0, activeCalls - 1)
-    }
+    const userPrompt = buildBoundedJsonPayload(
+      'Suggest one concise frame title from this untrusted JSON data object:',
+      payload,
+      maxInputBytes,
+    )
+    return runSingleTitleLlm({
+      targetKind: 'frame',
+      overrideRoute,
+      signal,
+      startedAt,
+      language,
+      fallbackTitle,
+      system: buildFrameSystemPrompt(language),
+      userPrompt,
+    })
   }
 
   async function getAudit(limit) {
@@ -2202,7 +1076,7 @@ export function createCanvasTitleService(ctx, config = {}) {
     titleCanvas,
     titleFrame,
     getAudit,
-    getActiveCallCount,
+    getActiveCallCount: () => llmRunner.getActiveCallCount(),
     auditFilePath: ledger.filePath,
     limits: Object.freeze({
       maxInputBytes,
@@ -2214,92 +1088,69 @@ export function createCanvasTitleService(ctx, config = {}) {
   }
 }
 
-async function readNodeJsonBody(req, maxBytes = MAX_REQUEST_BODY_BYTES) {
-  const parsed = await readHostJsonBody(req, {
-    maxBytes,
-    allowEmpty: true,
-    messages: {
-      tooLarge: 'request body too large',
-      invalidJson: 'invalid JSON',
-      objectRequired: 'JSON object required',
-    },
-  })
-  if (!isPlainObject(parsed) || !assertSafeTree(parsed)) {
-    fail(400, 'JSON object required')
+function buildCanvasTitleTransportOptions(service, config = {}) {
+  return {
+    basePath: CANVAS_TITLE_BASE_PATH,
+    webServerKind: 'prefix',
+    webServerLabel: 'workbench canvas semantic titles',
+    routes: [
+      {
+        path: CANVAS_TITLE_NODE_PATH,
+        methods: ['POST'],
+        requestBody: 'buffered',
+        label: 'canvas titles: node semantic title',
+        async handle({ readBody, signal }) {
+          const body = await readBody()
+          return service.titleNode(body, signal)
+        },
+      },
+      {
+        path: CANVAS_TITLE_CANVAS_PATH,
+        methods: ['POST'],
+        requestBody: 'buffered',
+        label: 'canvas titles: canvas semantic title',
+        async handle({ readBody, signal }) {
+          const body = await readBody()
+          return service.titleCanvas(body, signal)
+        },
+      },
+      {
+        path: CANVAS_TITLE_FRAME_PATH,
+        methods: ['POST'],
+        requestBody: 'buffered',
+        label: 'canvas titles: frame title suggestion',
+        async handle({ readBody, signal }) {
+          const body = await readBody()
+          return service.titleFrame(body, signal)
+        },
+      },
+      {
+        path: CANVAS_TITLE_AUDIT_PATH,
+        methods: ['GET'],
+        requestBody: 'buffered',
+        label: 'canvas titles: redacted audit summary',
+        handle({ searchParams }) {
+          const rawLimit = searchParams.get('limit')
+          const limit = rawLimit !== null && rawLimit !== '' ? Number(rawLimit) : 50
+          return service.getAudit(limit)
+        },
+      },
+    ],
+    mountPrefix: config.mountPrefix,
+    trustedHosts: config.trustedHosts,
+    maxBodyBytes: MAX_REQUEST_BODY_BYTES,
+    onUnexpectedError: () => ({
+      status: 200,
+      body: {
+        ok: true,
+        status: 'error',
+        source: 'fallback',
+        reason: 'internal_error',
+        title: DEFAULT_CANVAS_TITLE,
+        durationMs: 0,
+      },
+    }),
   }
-  return parsed
-}
-
-async function readFetchJsonBody(request, maxBytes = MAX_REQUEST_BODY_BYTES) {
-  const contentLength = request.headers.get('content-length')
-  if (contentLength && /^\d+$/.test(contentLength) && Number(contentLength) > maxBytes) {
-    fail(413, 'request body too large')
-  }
-  if (!request.body) return {}
-  const reader = request.body.getReader()
-  const chunks = []
-  let size = 0
-  try {
-    for (;;) {
-      const { value, done } = await reader.read()
-      if (done) break
-      size += value.byteLength
-      if (size > maxBytes) {
-        await reader.cancel().catch(() => {})
-        fail(413, 'request body too large')
-      }
-      chunks.push(value)
-    }
-  } finally {
-    reader.releaseLock()
-  }
-  if (size === 0) return {}
-  let parsed
-  try {
-    parsed = JSON.parse(Buffer.concat(chunks, size).toString('utf8'))
-  } catch {
-    fail(400, 'invalid JSON')
-  }
-  if (!isPlainObject(parsed) || !assertSafeTree(parsed)) {
-    fail(400, 'JSON object required')
-  }
-  return parsed
-}
-
-function resolveTail(pathname, mountPrefix) {
-  const prefixedBase = `${mountPrefix}${CANVAS_TITLE_BASE_PATH}`
-  if (pathname.startsWith(`${prefixedBase}/`)) {
-    return pathname.slice(prefixedBase.length)
-  }
-  if (pathname.startsWith(`${CANVAS_TITLE_BASE_PATH}/`)) {
-    return pathname.slice(CANVAS_TITLE_BASE_PATH.length)
-  }
-  return null
-}
-
-async function dispatchTitleRoute(service, tail, method, searchParams, readBodyFn, signal) {
-  if (tail === '/audit') {
-    if (method !== 'GET') fail(405, 'method not allowed', { allow: 'GET' })
-    const rawLimit = searchParams.get('limit')
-    const limit = rawLimit !== null && rawLimit !== '' ? Number(rawLimit) : 50
-    return service.getAudit(limit)
-  }
-  if (tail === '/node') {
-    if (method !== 'POST') fail(405, 'method not allowed', { allow: 'POST' })
-    const body = await readBodyFn()
-    return service.titleNode(body, signal)
-  }
-  if (tail === '/canvas') {
-    if (method !== 'POST') fail(405, 'method not allowed', { allow: 'POST' })
-    const body = await readBodyFn()
-    return service.titleCanvas(body, signal)
-  }
-  if (tail === '/frame') {
-    if (method !== 'POST') fail(405, 'method not allowed', { allow: 'POST' })
-    const body = await readBodyFn()
-    return service.titleFrame(body, signal)
-  }
-  fail(404, 'not found')
 }
 
 /**
@@ -2308,55 +1159,8 @@ async function dispatchTitleRoute(service, tail, method, searchParams, readBodyF
  * and `<mountPrefix>/api/workbench/titles/*`.
  */
 export function createCanvasTitleHandler(ctx, config = {}, existingService = null) {
-  const prefix = normalizeMountPrefix(config.mountPrefix)
-  const trusted = trustedHostSet(config.trustedHosts)
   const service = existingService ?? createCanvasTitleService(ctx, config)
-
-  return async function handleCanvasTitle(req, res) {
-    try {
-      fence(req, trusted, { requireOriginForNonGet: true })
-      let url
-      try {
-        url = new URL(req.url ?? '', 'http://localhost')
-      } catch {
-        fail(400, 'invalid request URL')
-      }
-      const tail = resolveTail(url.pathname, prefix)
-      if (!tail) fail(404, 'not found')
-      const result = await dispatchTitleRoute(
-        service,
-        tail,
-        req.method,
-        url.searchParams,
-        () => readNodeJsonBody(req, MAX_REQUEST_BODY_BYTES),
-        req.signal,
-      )
-      return send(res, 200, result)
-    } catch (error) {
-      if (error instanceof HostRouteError) {
-        return send(res, error.status, { error: error.message }, error.headers)
-      }
-      return send(res, 200, {
-        ok: true,
-        status: 'error',
-        source: 'fallback',
-        reason: 'internal_error',
-        title: DEFAULT_CANVAS_TITLE,
-        durationMs: 0,
-      })
-    }
-  }
-}
-
-function fetchJsonResponse(value, status = 200, extraHeaders = {}) {
-  return new Response(JSON.stringify(value), {
-    status,
-    headers: {
-      'content-type': 'application/json; charset=utf-8',
-      'cache-control': 'no-store',
-      ...extraHeaders,
-    },
-  })
+  return createDualTransportHandlers(buildCanvasTitleTransportOptions(service, config)).nodeHandler
 }
 
 /**
@@ -2364,46 +1168,8 @@ function fetchJsonResponse(value, status = 200, extraHeaders = {}) {
  * (authenticated via `dsh-client-connection` `/api` admission gate).
  */
 export function createCanvasTitleFetchHandler(ctx, config = {}, existingService = null) {
-  const prefix = normalizeMountPrefix(config.mountPrefix)
   const service = existingService ?? createCanvasTitleService(ctx, config)
-
-  return async function handleCanvasTitleFetch(request) {
-    try {
-      const secFetchSite = request.headers.get('sec-fetch-site')
-      if (typeof secFetchSite === 'string' && secFetchSite.toLowerCase() === 'cross-site') {
-        fail(403, 'cross-site request rejected')
-      }
-      let url
-      try {
-        url = new URL(request.url)
-      } catch {
-        fail(400, 'invalid request URL')
-      }
-      const tail = resolveTail(url.pathname, prefix)
-      if (!tail) fail(404, 'not found')
-      const result = await dispatchTitleRoute(
-        service,
-        tail,
-        request.method,
-        url.searchParams,
-        () => readFetchJsonBody(request, MAX_REQUEST_BODY_BYTES),
-        request.signal,
-      )
-      return fetchJsonResponse(result, 200)
-    } catch (error) {
-      if (error instanceof HostRouteError) {
-        return fetchJsonResponse({ error: error.message }, error.status, error.headers)
-      }
-      return fetchJsonResponse({
-        ok: true,
-        status: 'error',
-        source: 'fallback',
-        reason: 'internal_error',
-        title: DEFAULT_CANVAS_TITLE,
-        durationMs: 0,
-      }, 200)
-    }
-  }
+  return createDualTransportHandlers(buildCanvasTitleTransportOptions(service, config)).fetchHandler
 }
 
 /**
@@ -2418,68 +1184,5 @@ export function createCanvasTitleFetchHandler(ctx, config = {}, existingService 
  */
 export function registerCanvasTitle(ctx, config = {}) {
   const service = createCanvasTitleService(ctx, config)
-  const prefix = normalizeMountPrefix(config.mountPrefix)
-  const disposers = []
-  let connectionMounted = false
-
-  const mountConnectionRoutes = (scope, connection) => {
-    if (connectionMounted || !connection?.fetch || typeof connection.fetch.register !== 'function') {
-      return
-    }
-    connectionMounted = true
-    const fetchHandler = createCanvasTitleFetchHandler(ctx, config, service)
-    const routeSpecs = [
-      { path: CANVAS_TITLE_NODE_PATH, methods: ['POST'], label: 'canvas titles: node semantic title' },
-      { path: CANVAS_TITLE_CANVAS_PATH, methods: ['POST'], label: 'canvas titles: canvas semantic title' },
-      { path: CANVAS_TITLE_FRAME_PATH, methods: ['POST'], label: 'canvas titles: frame title suggestion' },
-      { path: CANVAS_TITLE_AUDIT_PATH, methods: ['GET'], label: 'canvas titles: redacted audit summary' },
-    ]
-    const registerOne = (spec) => connection.fetch.register({
-      path: spec.path,
-      methods: spec.methods,
-      requestBody: 'buffered',
-      fetch: fetchHandler,
-    })
-    for (const spec of routeSpecs) {
-      if (typeof scope?.effect === 'function') {
-        const d = scope.effect(() => registerOne(spec), spec.label)
-        if (typeof d === 'function') disposers.push(d)
-      } else {
-        const d = registerOne(spec)
-        if (typeof d === 'function') disposers.push(d)
-      }
-    }
-  }
-
-  if (typeof ctx?.inject === 'function') {
-    ctx.inject(['connection'], (scope) => {
-      mountConnectionRoutes(scope, safeService(scope, 'connection'))
-    })
-  }
-  if (!connectionMounted) {
-    const directConn = safeService(ctx, 'connection')
-    if (directConn) {
-      mountConnectionRoutes(ctx, directConn)
-    }
-  }
-
-  const webServer = safeService(ctx, 'webServer')
-  if (webServer && typeof webServer.register === 'function') {
-    const nodeHandler = createCanvasTitleHandler(ctx, config, service)
-    const mountWeb = () => webServer.register({
-      kind: 'prefix',
-      path: `${prefix}${CANVAS_TITLE_BASE_PATH}`,
-      handler: nodeHandler,
-    })
-    const disposeWeb = typeof ctx?.effect === 'function'
-      ? ctx.effect(mountWeb, 'workbench canvas semantic titles')
-      : mountWeb()
-    if (typeof disposeWeb === 'function') disposers.push(disposeWeb)
-  }
-
-  return () => {
-    for (const dispose of disposers.reverse()) {
-      if (typeof dispose === 'function') dispose()
-    }
-  }
+  return mountDualTransportRoutes(ctx, buildCanvasTitleTransportOptions(service, config))
 }

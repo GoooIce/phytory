@@ -1,4 +1,4 @@
-import type { CanvasExecutionView } from './canvas-execution.ts';
+import type { CanvasExecutionView } from './canvas-turn/index.ts';
 
 export interface ResearchLookup {
   query: string;

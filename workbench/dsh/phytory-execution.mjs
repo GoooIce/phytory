@@ -1607,7 +1607,20 @@ export function createPhytoryExecutionHandler(ctx, config = {}) {
   const trusted = trustedHostSet(config.trustedHosts);
   const platform = config.platform ?? process.platform;
   const defaultExecutor = typeof config.sliceExecutor === 'function' ? config.sliceExecutor : undefined;
-  const domainValidators = Array.isArray(config.domainValidators) ? config.domainValidators : [];
+  const explicitDomainValidators = Array.isArray(config.domainValidators) ? config.domainValidators : [];
+  const workflowHooks = config.workflowHooks ?? config.domainRuntime?.workflowHooks ?? null;
+  const resolveDomainValidators = () => {
+    const runtimeValidators = workflowHooks && typeof workflowHooks.buildBrake1Validators === 'function'
+      ? workflowHooks.buildBrake1Validators()
+      : [];
+    if (runtimeValidators.length === 0) return explicitDomainValidators;
+    const explicitIds = new Set(explicitDomainValidators.map((v) => v?.id).filter(Boolean));
+    return [
+      ...runtimeValidators.filter((v) => !explicitIds.has(v.id)),
+      ...explicitDomainValidators,
+    ];
+  };
+  const domainValidators = resolveDomainValidators();
   const execFileFn = typeof config.execFileFn === 'function' ? config.execFileFn : undefined;
   const gitExecFn = typeof config.gitExecFn === 'function' ? config.gitExecFn : undefined;
 

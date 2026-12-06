@@ -50,13 +50,13 @@ const harnessPromise = (async () => {
       import { SessionModeRoute } from '../session/SessionModeRoute.tsx';
       import { SessionHeaderIdentity } from '../session/SessionHeaderIdentity.tsx';
       import { ReportStageBlocksSurface } from '../session/ReportStageCard.tsx';
-      import { fetchSessionSkills, splitUserCitedPrefix } from '../session/SessionChatPane.tsx';
+      import { clearSharedSkillCatalogCache, loadHostSkillsCatalog } from './host-turn-runtime.ts';
       import { IsolatedDomainPanel } from '../evidence/IsolatedDomainPanel.tsx';
       import { CanvasComposedViewCard } from '../canvas/CanvasComposedViewCard.tsx';
       import { buildComposedViewFromReportCard } from './session-canvas-handoff.ts';
       import { WorkbenchCopilotProvider } from './copilotkit-bridge.tsx';
       import { clearDomainExtensions, registerDomainExtension } from './domain-extensions.ts';
-      import { useSessionStageStore } from './session-stage-store.ts';
+      import { splitUserCitedPrefix, useSessionStageStore } from './session-stage-store.ts';
       import { resetWorkbenchStore, useWorkbench } from '../store.ts';
       import { emptyHistory } from './history.ts';
 
@@ -994,13 +994,15 @@ const harnessPromise = (async () => {
       }
       export async function testFetchSessionSkills() {
         const origFetch = globalThis.fetch;
+        clearSharedSkillCatalogCache();
         globalThis.fetch = async () => new Response(JSON.stringify({
           skills: [{ name: 'smoke-check', description: 'Smoke' }],
           workspaceSignals: ['git'],
         }), { status: 200, headers: { 'content-type': 'application/json' } });
         try {
-          return await fetchSessionSkills('sess-1', 'ws-pack');
+          return await loadHostSkillsCatalog({ sessionId: 'sess-1', workspaceId: 'ws-pack', forceRefresh: true });
         } finally {
+          clearSharedSkillCatalogCache();
           globalThis.fetch = origFetch;
         }
       }
@@ -1236,7 +1238,7 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
     assert.doesNotMatch(html, /CopilotKit|A2UI|CopilotReadable/i, 'rendered UI must never expose CopilotKit, A2UI, or CopilotReadable brand strings');
   }
 
-  // 8. SessionChatPane fetchSessionSkills preserves workspaceSignals for slash filtering
+  // 8. Shared loadHostSkillsCatalog preserves workspaceSignals for slash filtering
   const sessionSkillsRes = await harness.testFetchSessionSkills();
   assert.deepEqual(sessionSkillsRes.workspaceSignals, ['git']);
   assert.equal(sessionSkillsRes.skills.length, 1);

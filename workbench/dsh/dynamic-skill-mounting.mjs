@@ -20,10 +20,6 @@
  *   - Atomic `0o600` JSONL audit log strictly allowlisting 8 non-sensitive metadata fields.
  */
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
-import { lstat, mkdir, open, readFile, rename, unlink } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
 import {
   DYNAMIC_SKILL_AUDIT_PATH,
   DYNAMIC_SKILL_MAX_MOUNTED,
@@ -61,47 +57,39 @@ import {
   renderQuickTaskGuidance,
   sanitizeDynamicSkillAuditEntry,
 } from '../../packages/workbench-protocols/src/dynamic-skill-mounting-contract.mjs'
-import { getSharedPackBindingsForPack } from './active-tasks-registry.mjs'
 import {
   DOMAIN_PACK_SKILL_PROVIDER_NAME,
-  getDomainModeEntryByPresetId,
-  getDomainSkillIndexForPreset,
-  getQuickTasksForPreset,
+  detectGitWorkspaceSignals,
   readZeroCopyDomainSkill,
-} from './domain-skill-registry.mjs'
+  resolveDomainPackHostRuntime,
+  resolvePackBindingsGetter,
+  resolveWorkspaceCwd,
+} from './domain-pack-runtime.mjs'
 import {
   createDecisionBudget,
   createDualDriverDecisionClient,
   sanitizeReasonCode,
 } from './dual-driver-decision.mjs'
 import {
-  HostRouteError,
+  createDualTransportHandlers,
   failHostRoute as fail,
-  fence,
-  normalizeMountPrefix,
-  readJsonBody as readHostJsonBody,
+  isPlainObject,
+  mountDualTransportRoutes,
   safeService,
-  sendJson as send,
-  trustedHostSet,
 } from './host-utils.mjs'
+import {
+  createRedactedJsonlAuditStore,
+  resolveDefaultAuditFilePath,
+} from './redacted-audit-store.mjs'
 
 export { DYNAMIC_SKILL_AUDIT_PATH, DYNAMIC_SKILL_MOUNT_PATH }
 
-const SHARED_SERVICE_SYMBOL = Symbol.for('phytory.dynamicSkillMountingService')
 const MAX_REQUEST_BODY_BYTES = 64 * 1024
 const DEFAULT_MAX_AUDIT_EVENTS = 500
 const DEFAULT_STAGING_TTL_MS = 120_000
 const DEFAULT_MAX_STAGED_ENTRIES = 512
 const DEFAULT_MAX_CONCURRENT = 8
 const DEFAULT_MAX_OUTPUT_TOKENS = 384
-
-const auditLocks = new Map()
-
-function isPlainObject(value) {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
-  const proto = Object.getPrototypeOf(value)
-  return proto === Object.prototype || proto === null
-}
 
 function toPositiveInt(value, fallback, max = Number.MAX_SAFE_INTEGER) {
   const parsed = Number(value)
@@ -131,36 +119,6 @@ function defaultCreateUserMessage(input) {
 function hashPrompt(prompt) {
   const normalized = typeof prompt === 'string' ? prompt.trim() : ''
   return createHash('sha256').update(normalized, 'utf8').digest('hex')
-}
-
-function detectGitWorkspaceSignals(cwd) {
-  if (typeof cwd !== 'string' || !cwd.trim()) return []
-  const signals = []
-  try {
-    if (existsSync(join(cwd, '.git'))) signals.push('git')
-  } catch { /* ignore */ }
-  return signals
-}
-
-function resolveWorkspaceCwd(ctx, { sessionId, workspaceId }) {
-  if (sessionId) {
-    const sessions = safeService(ctx, 'sessions')
-    const live = typeof sessions?.get === 'function'
-      ? sessions.get(sessionId)
-      : (typeof sessions?.sessionOf === 'function' ? sessions.sessionOf(sessionId) : undefined)
-    const candidate = live?.cwd ?? live?.workingDirectory ?? live?.meta?.cwd
-    if (typeof candidate === 'string' && candidate.trim()) return candidate.trim()
-  }
-  if (workspaceId) {
-    const registry = safeService(ctx, 'workspaceRegistry')
-    const ws = typeof registry?.get === 'function' ? registry.get(workspaceId) : undefined
-    if (typeof ws?.path === 'string' && ws.path.trim()) return ws.path.trim()
-  }
-  const workingDir = safeService(ctx, 'workingDirectory')
-  if (typeof workingDir?.defaultDirectory === 'string' && workingDir.defaultDirectory.trim()) {
-    return workingDir.defaultDirectory.trim()
-  }
-  return null
 }
 
 function extractTextFromUserMessages(userMessages) {
@@ -199,131 +157,10 @@ function toMountedSkillSummary(skill) {
   }
 }
 
-// --- Shared host-scoped singleton accessors ---
-
-export function getSharedDynamicSkillMountingService() {
-  return globalThis[SHARED_SERVICE_SYMBOL] ?? null
-}
-
-export function setSharedDynamicSkillMountingService(service) {
-  if (service) {
-    globalThis[SHARED_SERVICE_SYMBOL] = service
-  } else {
-    delete globalThis[SHARED_SERVICE_SYMBOL]
-  }
-}
-
 // --- Atomic 0o600 redacted JSONL audit log ---
 
-async function withAuditLock(key, action) {
-  const prev = auditLocks.get(key) ?? Promise.resolve()
-  let release
-  const done = new Promise((resolveDone) => { release = resolveDone })
-  const tail = prev.then(() => done)
-  auditLocks.set(key, tail)
-  await prev
-  try {
-    return await action()
-  } finally {
-    release()
-    if (auditLocks.get(key) === tail) auditLocks.delete(key)
-  }
-}
-
-async function assertNoSymlinkFile(filePath) {
-  const resolved = resolve(filePath)
-  const parent = dirname(resolved)
-  const parentStat = await lstat(parent).catch((err) => (err?.code === 'ENOENT' ? null : Promise.reject(err)))
-  if (parentStat && (parentStat.isSymbolicLink() || !parentStat.isDirectory())) {
-    throw new Error('unsafe audit directory')
-  }
-  const fileStat = await lstat(resolved).catch((err) => (err?.code === 'ENOENT' ? null : Promise.reject(err)))
-  if (fileStat && (fileStat.isSymbolicLink() || !fileStat.isFile())) {
-    throw new Error('unsafe audit file')
-  }
-  return resolved
-}
-
 function defaultAuditFilePath(config = {}) {
-  if (typeof config.auditFile === 'string' && config.auditFile.trim()) {
-    return resolve(config.auditFile.trim())
-  }
-  const baseDir = resolve(
-    config.stateDir
-    ?? process.env.PHYTORY_DATA_DIR
-    ?? join(homedir(), '.phytory', 'data'),
-  )
-  return join(baseDir, 'dynamic-skills', 'audit.jsonl')
-}
-
-function createRedactedJsonlAuditStore({ filePath, maxEvents = DEFAULT_MAX_AUDIT_EVENTS }) {
-  const resolvedPath = resolve(filePath)
-
-  async function readLinesUnsafe() {
-    try {
-      await assertNoSymlinkFile(resolvedPath)
-      const raw = await readFile(resolvedPath, 'utf8')
-      const lines = raw.split('\n').filter((line) => line.trim() !== '')
-      const out = []
-      for (const line of lines) {
-        try {
-          const parsed = JSON.parse(line)
-          if (isPlainObject(parsed)) {
-            out.push(sanitizeDynamicSkillAuditEntry(parsed))
-          }
-        } catch { /* drop corrupt line */ }
-      }
-      return out.slice(-maxEvents)
-    } catch {
-      return []
-    }
-  }
-
-  async function writeLinesAtomicUnsafe(entries) {
-    const target = await assertNoSymlinkFile(resolvedPath)
-    const parent = dirname(target)
-    await mkdir(parent, { recursive: true, mode: 0o700 })
-    const temporary = join(parent, `.${randomUUID()}.tmp`)
-    const payload = entries.map((entry) => JSON.stringify(entry)).join('\n') + (entries.length > 0 ? '\n' : '')
-    let handle
-    try {
-      handle = await open(temporary, 'wx', 0o600)
-      await handle.chmod(0o600)
-      await handle.writeFile(Buffer.from(payload, 'utf8'))
-      await handle.sync()
-      await handle.close()
-      handle = undefined
-      await rename(temporary, target)
-    } finally {
-      if (handle) await handle.close().catch(() => {})
-      await unlink(temporary).catch(() => {})
-    }
-  }
-
-  return {
-    filePath: resolvedPath,
-    async append(rawEntry) {
-      const entry = sanitizeDynamicSkillAuditEntry(rawEntry)
-      return withAuditLock(resolvedPath, async () => {
-        try {
-          const existing = await readLinesUnsafe()
-          existing.push(entry)
-          const bounded = existing.slice(-maxEvents)
-          await writeLinesAtomicUnsafe(bounded)
-        } catch {
-          // Strict fail-open: audit disk error must never block or fail turn routing.
-        }
-        return entry
-      })
-    },
-    async readRecent(limit = 50) {
-      const boundedLimit = toPositiveInt(limit, 50, maxEvents)
-      return withAuditLock(resolvedPath, async () => {
-        const entries = await readLinesUnsafe()
-        return entries.slice(-boundedLimit)
-      })
-    },
-  }
+  return resolveDefaultAuditFilePath(config, 'dynamic-skills', 'audit.jsonl')
 }
 
 // --- One-shot bounded staging store for pre-mounted turns ---
@@ -445,6 +282,7 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
   const auditStore = createRedactedJsonlAuditStore({
     filePath: defaultAuditFilePath(config),
     maxEvents: maxAuditEvents,
+    sanitizeEntry: sanitizeDynamicSkillAuditEntry,
   })
 
   const stagingStore = createStagingStore({
@@ -452,21 +290,16 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
     maxEntries: DEFAULT_MAX_STAGED_ENTRIES,
   })
 
-  function resolveBindingsGetter() {
-    if (typeof config.getBindingsForPack === 'function') {
-      return config.getBindingsForPack
-    }
-    const sidecarsSvc = safeService(ctx, 'phytorySidecars')
-    return (packId) => {
-      if (config?.domainPackBindings && isPlainObject(config.domainPackBindings) && Object.hasOwn(config.domainPackBindings, packId)) {
-        return config.domainPackBindings[packId] || {}
-      }
-      if (sidecarsSvc && typeof sidecarsSvc.getBindings === 'function') {
-        return sidecarsSvc.getBindings(packId)
-      }
-      return getSharedPackBindingsForPack(packId)
-    }
-  }
+  const domainRuntime = resolveDomainPackHostRuntime({
+    domainRuntime: config.domainRuntime,
+    ctx,
+  })
+  const getBindingsForPack = resolvePackBindingsGetter({
+    domainRuntime,
+    ctx,
+    domainPackBindings: config.domainPackBindings,
+    getBindingsForPack: config.getBindingsForPack,
+  })
 
   async function loadZeroCopyRenderedSkills(selectedNames, domainRecord, readySkillMap, signal) {
     const renderedSkills = []
@@ -633,7 +466,7 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
     // or trigger external requests (even if prompt has /domain-skill or quickTaskId).
     const domainRecord = isBuiltinGeneralPreset(rawPreset)
       ? null
-      : getDomainModeEntryByPresetId(rawPreset)
+      : (domainRuntime ? domainRuntime.getDomainModeEntryByPresetId(rawPreset) : null)
     if (!domainRecord || domainRecord.domainMode?.skillMounting !== 'dynamic') {
       return finalizeOutcome({
         agentPreset: rawPreset,
@@ -652,13 +485,12 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
     }
 
     const workspaceSignals = resolveEffectiveSignals(request)
-    const getBindingsForPack = resolveBindingsGetter()
-    const readySkills = getDomainSkillIndexForPreset(rawPreset, {
+    const readySkills = domainRuntime.getDomainSkillIndexForPreset(rawPreset, {
       workspaceSignals,
       getBindingsForPack,
       includeUnreadyDatasets: false,
     })
-    const allPresetSkills = getDomainSkillIndexForPreset(rawPreset, {
+    const allPresetSkills = domainRuntime.getDomainSkillIndexForPreset(rawPreset, {
       workspaceSignals,
       getBindingsForPack,
       includeUnreadyDatasets: true,
@@ -734,7 +566,7 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
 
     // --- Priority 4: Active Domain Quick Task (`quickTaskId`) narrow-pool routing ---
     if (quickTaskId) {
-      const quickTasks = getQuickTasksForPreset(rawPreset)
+      const quickTasks = domainRuntime.getQuickTasksForPreset(rawPreset)
       const matchedTask = quickTasks.find((qt) => qt.id === quickTaskId) ?? null
       if (matchedTask) {
         const deliverables = Array.isArray(matchedTask.deliverables) ? matchedTask.deliverables : []
@@ -1362,38 +1194,6 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
 
 // --- HTTP Route Dispatchers (`ctx.webServer` & `ctx.connection.fetch`) ---
 
-function resolveRouteTail(pathname, prefix) {
-  if (pathname === DYNAMIC_SKILL_MOUNT_PATH || pathname === `${prefix}${DYNAMIC_SKILL_MOUNT_PATH}`) {
-    return 'mount'
-  }
-  if (pathname === DYNAMIC_SKILL_AUDIT_PATH || pathname === `${prefix}${DYNAMIC_SKILL_AUDIT_PATH}`) {
-    return 'audit'
-  }
-  return null
-}
-
-async function readFetchJsonBody(request, maxBytes) {
-  const contentLength = request.headers.get('content-length')
-  if (contentLength && /^\d+$/.test(contentLength) && Number(contentLength) > maxBytes) {
-    fail(413, 'request body too large')
-  }
-  const raw = await request.text()
-  if (Buffer.byteLength(raw, 'utf8') > maxBytes) {
-    fail(413, 'request body too large')
-  }
-  if (!raw.trim()) return {}
-  let parsed
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    fail(400, 'invalid JSON body')
-  }
-  if (!isPlainObject(parsed)) {
-    fail(400, 'request body must be a JSON object')
-  }
-  return parsed
-}
-
 function validateMountPayload(body) {
   if (!isPlainObject(body)) fail(400, 'request body must be a JSON object')
   if (body.prompt !== undefined && typeof body.prompt !== 'string') {
@@ -1432,210 +1232,92 @@ function validateMountPayload(body) {
   }
 }
 
-async function dispatchRoute(service, tail, method, searchParams, readBody, signal) {
-  if (tail === 'mount') {
-    if (method !== 'POST') fail(405, 'method not allowed', { allow: 'POST' })
-    const rawBody = await readBody()
-    const payload = validateMountPayload(rawBody)
-    return service.mountForTurn({ ...payload, signal })
+function buildDynamicSkillTransportOptions(service, config = {}) {
+  return {
+    webServerKind: 'exact',
+    webServerLabel: 'workbench dynamic skill mounting',
+    routes: [
+      {
+        path: DYNAMIC_SKILL_MOUNT_PATH,
+        methods: ['POST'],
+        requestBody: 'buffered',
+        label: 'domain skills: dynamic mount',
+        webServerLabel: 'workbench dynamic skill mounting',
+        async handle({ readBody, signal }) {
+          const rawBody = await readBody()
+          const payload = validateMountPayload(rawBody)
+          return service.mountForTurn({ ...payload, signal })
+        },
+      },
+      {
+        path: DYNAMIC_SKILL_AUDIT_PATH,
+        methods: ['GET'],
+        label: 'domain skills: redacted audit',
+        webServerLabel: 'workbench dynamic skill audit',
+        async handle({ searchParams }) {
+          const rawLimit = searchParams.get('limit')
+          const limit = rawLimit !== null ? Number(rawLimit) : 50
+          const entries = await service.readAuditEntries(limit)
+          return { ok: true, entries }
+        },
+      },
+    ],
+    mountPrefix: config.mountPrefix,
+    trustedHosts: config.trustedHosts,
+    maxBodyBytes: MAX_REQUEST_BODY_BYTES,
+    bodyMessages: {
+      tooLarge: 'request body too large',
+      invalidJson: 'invalid JSON body',
+      objectRequired: 'request body must be a JSON object',
+    },
+    onUnexpectedError: () => ({
+      status: 200,
+      body: {
+        ok: true,
+        phase: 'fail_open',
+        routeKind: 'two_stage',
+        agentPreset: 'standard',
+        mountedSkills: [],
+        decisionDurationMs: 0,
+        reasonCode: 'internal_error',
+        driver: 'fallback',
+      },
+    }),
   }
-  if (tail === 'audit') {
-    if (method !== 'GET') fail(405, 'method not allowed', { allow: 'GET' })
-    const rawLimit = searchParams.get('limit')
-    const limit = rawLimit !== null ? Number(rawLimit) : 50
-    const entries = await service.readAuditEntries(limit)
-    return { ok: true, entries }
-  }
-  fail(404, 'not found')
 }
 
 export function createDynamicSkillMountingHandler(ctx, config = {}, existingService = null) {
-  const prefix = normalizeMountPrefix(config.mountPrefix)
-  const trusted = trustedHostSet(config.trustedHosts)
   const service = existingService ?? createDynamicSkillMountingService(ctx, config)
-
-  return async function handleDynamicSkillMounting(req, res) {
-    try {
-      fence(req, trusted, { requireOriginForNonGet: true })
-      let url
-      try {
-        url = new URL(req.url ?? '', 'http://localhost')
-      } catch {
-        fail(400, 'invalid request URL')
-      }
-      const tail = resolveRouteTail(url.pathname, prefix)
-      if (!tail) fail(404, 'not found')
-      const result = await dispatchRoute(
-        service,
-        tail,
-        req.method,
-        url.searchParams,
-        () => readHostJsonBody(req, {
-          maxBytes: MAX_REQUEST_BODY_BYTES,
-          messages: {
-            tooLarge: 'request body too large',
-            invalidJson: 'invalid JSON body',
-            objectRequired: 'request body must be a JSON object',
-          },
-        }),
-        req.signal,
-      )
-      return send(res, 200, result)
-    } catch (error) {
-      if (error instanceof HostRouteError) {
-        return send(res, error.status, { error: error.message }, error.headers)
-      }
-      return send(res, 200, {
-        ok: true,
-        phase: 'fail_open',
-        routeKind: 'two_stage',
-        agentPreset: 'standard',
-        mountedSkills: [],
-        decisionDurationMs: 0,
-        reasonCode: 'internal_error',
-        driver: 'fallback',
-      })
-    }
-  }
-}
-
-function fetchJsonResponse(value, status = 200, extraHeaders = {}) {
-  return new Response(JSON.stringify(value), {
-    status,
-    headers: {
-      'content-type': 'application/json; charset=utf-8',
-      'cache-control': 'no-store',
-      ...extraHeaders,
-    },
-  })
+  return createDualTransportHandlers(buildDynamicSkillTransportOptions(service, config)).nodeHandler
 }
 
 export function createDynamicSkillMountingFetchHandler(ctx, config = {}, existingService = null) {
-  const prefix = normalizeMountPrefix(config.mountPrefix)
   const service = existingService ?? createDynamicSkillMountingService(ctx, config)
-
-  return async function handleDynamicSkillMountingFetch(request) {
-    try {
-      const secFetchSite = request.headers.get('sec-fetch-site')
-      if (typeof secFetchSite === 'string' && secFetchSite.toLowerCase() === 'cross-site') {
-        fail(403, 'cross-site request rejected')
-      }
-      let url
-      try {
-        url = new URL(request.url)
-      } catch {
-        fail(400, 'invalid request URL')
-      }
-      const tail = resolveRouteTail(url.pathname, prefix)
-      if (!tail) fail(404, 'not found')
-      const result = await dispatchRoute(
-        service,
-        tail,
-        request.method,
-        url.searchParams,
-        () => readFetchJsonBody(request, MAX_REQUEST_BODY_BYTES),
-        request.signal,
-      )
-      return fetchJsonResponse(result, 200)
-    } catch (error) {
-      if (error instanceof HostRouteError) {
-        return fetchJsonResponse({ error: error.message }, error.status, error.headers)
-      }
-      return fetchJsonResponse({
-        ok: true,
-        phase: 'fail_open',
-        routeKind: 'two_stage',
-        agentPreset: 'standard',
-        mountedSkills: [],
-        decisionDurationMs: 0,
-        reasonCode: 'internal_error',
-        driver: 'fallback',
-      }, 200)
-    }
-  }
+  return createDualTransportHandlers(buildDynamicSkillTransportOptions(service, config)).fetchHandler
 }
 
 /**
  * Register the host Dynamic Skill Mounting service & HTTP endpoints on `dsh`:
  *   - `POST /thoughtdag/api/domain-skills/mount` (and `/api/domain-skills/mount`)
  *   - `GET  /thoughtdag/api/domain-skills/audit` (and `/api/domain-skills/audit`)
- * Publishes the service via the shared host symbol so scoped `domain-mode-scope-plugin`
+ * Publishes the service on `domainRuntime` so scoped `domain-mode-scope-plugin`
  * `agent/pre-step` hooks share the exact staging store, decision client, and audit log.
  */
 export function registerDynamicSkillMounting(ctx, config = {}) {
-  const service = createDynamicSkillMountingService(ctx, config)
-  setSharedDynamicSkillMountingService(service)
-
-  const prefix = normalizeMountPrefix(config.mountPrefix)
-  const disposers = [
-    () => {
-      if (getSharedDynamicSkillMountingService() === service) {
-        setSharedDynamicSkillMountingService(null)
-      }
-    },
-  ]
-  let connectionMounted = false
-
-  const mountConnectionRoutes = (scope, connection) => {
-    if (connectionMounted || !connection?.fetch || typeof connection.fetch.register !== 'function') {
-      return
-    }
-    connectionMounted = true
-    const fetchHandler = createDynamicSkillMountingFetchHandler(ctx, config, service)
-    const routeSpecs = [
-      { path: DYNAMIC_SKILL_MOUNT_PATH, methods: ['POST'], label: 'domain skills: dynamic mount' },
-      { path: DYNAMIC_SKILL_AUDIT_PATH, methods: ['GET'], label: 'domain skills: redacted audit' },
-    ]
-    const registerOne = (spec) => connection.fetch.register({
-      path: spec.path,
-      methods: spec.methods,
-      requestBody: spec.methods.includes('POST') ? 'buffered' : undefined,
-      fetch: fetchHandler,
-    })
-    for (const spec of routeSpecs) {
-      const dispose = typeof scope?.effect === 'function'
-        ? scope.effect(() => registerOne(spec), spec.label)
-        : registerOne(spec)
-      if (typeof dispose === 'function') disposers.push(dispose)
-    }
-  }
-
-  if (typeof ctx?.inject === 'function') {
-    ctx.inject(['connection'], (scope) => {
-      mountConnectionRoutes(scope, safeService(scope, 'connection'))
-    })
-  }
-  if (!connectionMounted) {
-    const directConn = safeService(ctx, 'connection')
-    if (directConn) mountConnectionRoutes(ctx, directConn)
-  }
-
-  const webServer = safeService(ctx, 'webServer')
-  if (webServer && typeof webServer.register === 'function') {
-    const nodeHandler = createDynamicSkillMountingHandler(ctx, config, service)
-    const mountMount = () => webServer.register({
-      kind: 'exact',
-      path: `${prefix}${DYNAMIC_SKILL_MOUNT_PATH}`,
-      handler: nodeHandler,
-    })
-    const mountAudit = () => webServer.register({
-      kind: 'exact',
-      path: `${prefix}${DYNAMIC_SKILL_AUDIT_PATH}`,
-      handler: nodeHandler,
-    })
-    const d1 = typeof ctx?.effect === 'function'
-      ? ctx.effect(mountMount, 'workbench dynamic skill mounting')
-      : mountMount()
-    const d2 = typeof ctx?.effect === 'function'
-      ? ctx.effect(mountAudit, 'workbench dynamic skill audit')
-      : mountAudit()
-    if (typeof d1 === 'function') disposers.push(d1)
-    if (typeof d2 === 'function') disposers.push(d2)
-  }
-
-  return () => {
-    for (const dispose of disposers.reverse()) {
-      if (typeof dispose === 'function') dispose()
-    }
-  }
+  const domainRuntime = resolveDomainPackHostRuntime({
+    domainRuntime: config.domainRuntime,
+    ctx,
+  })
+  const service = createDynamicSkillMountingService(ctx, { ...config, domainRuntime })
+  domainRuntime?.setDynamicSkillMountingService(service)
+  return mountDualTransportRoutes(ctx, {
+    ...buildDynamicSkillTransportOptions(service, config),
+    extraDisposers: [
+      () => {
+        if (domainRuntime?.getDynamicSkillMountingService() === service) {
+          domainRuntime.setDynamicSkillMountingService(null)
+        }
+      },
+    ],
+  })
 }

@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useWorkbench } from '../store.ts';
-import { executionKey, useCanvasExecutions } from '../lib/canvas-execution.ts';
+import { executionKey, useCanvasExecutions } from '../lib/canvas-turn/index.ts';
 import { writeClipboardText } from '../lib/browser-compat.ts';
 import { evidenceAnatomy } from '../lib/evidence/anatomy.ts';
 import { resolveCurrentResearchLocator, resolveResearchLocatorOrigin, type ResearchEvidenceLocator, type ResearchLocatorNavigation,

@@ -82,11 +82,15 @@ export async function atomicWriteJson(filePath, value, { mode = 0o600 } = {}) {
 }
 
 /**
- * Safely read an asset beneath `rootDir` with segment-by-segment symlink rejection
- * and `realpath` confinement. Returns `{ status: 200, body, target }` or `{ status: 403|404 }`.
+ * Safely resolve a regular file beneath `rootDir` with segment-by-segment symlink
+ * rejection and `realpath` confinement. Returns `{ status: 200, target }` or
+ * `{ status: 403|404, reason }`.
  */
-export async function readConfinedAsset(rootDir, cleanRelPath) {
-  const resolvedRoot = await realpath(resolve(rootDir)).catch(() => resolve(rootDir));
+export async function resolveConfinedFile(rootDir, cleanRelPath, { resolvedRoot: preResolvedRoot = null } = {}) {
+  const resolvedRoot =
+    typeof preResolvedRoot === 'string' && preResolvedRoot
+      ? preResolvedRoot
+      : await realpath(resolve(rootDir)).catch(() => resolve(rootDir));
   const stripped = String(cleanRelPath || '').replace(/^\/+/, '');
   const segments = stripped ? stripped.split('/').filter(Boolean) : [];
   let cur = resolvedRoot;
@@ -94,36 +98,49 @@ export async function readConfinedAsset(rootDir, cleanRelPath) {
   for (let i = 0; i < segments.length; i += 1) {
     const seg = segments[i];
     if (seg === '.' || seg === '..' || seg.includes('\0') || seg.includes('\\')) {
-      return { status: 403 };
+      return { status: 403, reason: 'escape' };
     }
     const next = resolve(cur, seg);
     if (next !== cur + sep + seg) {
-      return { status: 403 };
+      return { status: 403, reason: 'escape' };
     }
     let st;
     try {
       st = await lstat(next);
     } catch (error) {
-      if (error?.code === 'ENOENT') return { status: 404 };
+      if (error?.code === 'ENOENT') return { status: 404, reason: 'not_found' };
       throw error;
     }
     if (st.isSymbolicLink()) {
-      return { status: 403 };
+      return { status: 403, reason: 'symlink' };
     }
     if (i < segments.length - 1 && !st.isDirectory()) {
-      return { status: 403 };
+      return { status: 403, reason: 'not_directory' };
     }
     cur = next;
   }
 
   const finalStat = await lstat(cur).catch((e) => (e?.code === 'ENOENT' ? null : Promise.reject(e)));
-  if (!finalStat) return { status: 404 };
-  if (finalStat.isSymbolicLink() || !finalStat.isFile()) return { status: 403 };
+  if (!finalStat) return { status: 404, reason: 'not_found' };
+  if (finalStat.isSymbolicLink()) return { status: 403, reason: 'symlink' };
+  if (!finalStat.isFile()) return { status: 403, reason: 'not_file' };
 
   const realTarget = await realpath(cur);
   if (realTarget !== resolvedRoot && !realTarget.startsWith(resolvedRoot + sep)) {
-    return { status: 403 };
+    return { status: 403, reason: 'escape' };
   }
-  const body = await readFile(realTarget);
-  return { status: 200, body, target: realTarget };
+  return { status: 200, target: realTarget };
+}
+
+/**
+ * Safely read an asset beneath `rootDir` with segment-by-segment symlink rejection
+ * and `realpath` confinement. Returns `{ status: 200, body, target }` or `{ status: 403|404 }`.
+ */
+export async function readConfinedAsset(rootDir, cleanRelPath, options = undefined) {
+  const confined = await resolveConfinedFile(rootDir, cleanRelPath, options);
+  if (confined.status !== 200) {
+    return { status: confined.status };
+  }
+  const body = await readFile(confined.target);
+  return { status: 200, body, target: confined.target };
 }

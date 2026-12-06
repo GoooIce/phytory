@@ -28,11 +28,20 @@ import {
   runTriageDeduplication,
   transitionTriageExit,
 } from './phytory-triage-store.mjs'
-import { getSharedWorkflowHooksRegistry } from './workflow-hooks.mjs'
+
+function mergeTriageMatchers(workflowHooks, extraMatchers) {
+  if (workflowHooks && typeof workflowHooks.getTriageMatchers === 'function') {
+    return workflowHooks.getTriageMatchers(extraMatchers)
+  }
+  return Array.isArray(extraMatchers)
+    ? extraMatchers.filter((item) => item && typeof item === 'object')
+    : []
+}
 
 export function createPhytoryTriageHandler(ctx, config = {}) {
   const prefix = phytoryTriageBasePath(config.mountPrefix)
   const trusted = trustedHostSet(config.trustedHosts)
+  const workflowHooks = config.workflowHooks ?? config.domainRuntime?.workflowHooks ?? null
 
   const handler = async function handlePhytoryTriage(req, res) {
     try {
@@ -46,7 +55,7 @@ export function createPhytoryTriageHandler(ctx, config = {}) {
         const body = await readJsonBody(req)
         const workspaceId = validateWorkspaceId(body.workspaceId)
         const workspace = resolveWorkspace(ctx, workspaceId)
-        const mergedMatchers = getSharedWorkflowHooksRegistry().getTriageMatchers(body.extraMatchers)
+        const mergedMatchers = mergeTriageMatchers(workflowHooks, body.extraMatchers)
         const result = await runTriageDeduplication(workspace.path, {
           ...body,
           extraMatchers: mergedMatchers,
@@ -116,7 +125,8 @@ export function createPhytoryTriageHandler(ctx, config = {}) {
  * Build host dsh tools so `/triage` sessions can invoke the exact same deterministic
  * dedup, classification, out-of-scope memory, and exit transition engine.
  */
-export function buildPhytoryTriageTools(ctx) {
+export function buildPhytoryTriageTools(ctx, config = {}) {
+  const workflowHooks = config.workflowHooks ?? config.domainRuntime?.workflowHooks ?? null
   const resolveWorkspacePath = (workspaceId, explicitCwd) => {
     if (typeof workspaceId === 'string' && workspaceId.trim()) {
       const registry = safeService(ctx, 'workspaceRegistry')
@@ -148,7 +158,7 @@ export function buildPhytoryTriageTools(ctx) {
       },
       async execute(args) {
         const wsPath = resolveWorkspacePath(args?.workspaceId, args?.workspacePath)
-        const mergedMatchers = getSharedWorkflowHooksRegistry().getTriageMatchers(args?.extraMatchers)
+        const mergedMatchers = mergeTriageMatchers(workflowHooks, args?.extraMatchers)
         return runTriageDeduplication(wsPath, { ...(args ?? {}), extraMatchers: mergedMatchers })
       },
     },
@@ -225,7 +235,7 @@ export function registerPhytoryTriage(ctx, config = {}) {
 
   const tools = safeService(ctx, 'tools')
   if (tools && typeof tools.register === 'function') {
-    const defs = buildPhytoryTriageTools(ctx)
+    const defs = buildPhytoryTriageTools(ctx, config)
     const mountTools = () => {
       const disposers = defs.map(def => tools.register(def))
       return () => {

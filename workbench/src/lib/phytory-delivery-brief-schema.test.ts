@@ -6,10 +6,6 @@ import {
   buildDeliveryBriefFallbackMarkdown,
   validateDeliveryBriefZod,
 } from './phytory-delivery-brief-schema.ts';
-import {
-  deriveBrake2DisplayModel,
-  deriveBrake3SignoffOptions,
-} from './phytory-review-delivery-flow.ts';
 
 function validBrief(overrides: Record<string, unknown> = {}) {
   return {
@@ -141,76 +137,4 @@ test('buildDeliveryBriefFallbackMarkdown preserves raw Markdown or safely serial
   const withoutMd = buildDeliveryBriefFallbackMarkdown({ bad: 'payload' }, '');
   assert.match(withoutMd, /```json/);
   assert.match(withoutMd, /"bad": "payload"/);
-});
-
-test('deriveBrake2DisplayModel keeps Standards and Spec columns strictly separate and surfaces 2-round fuse', () => {
-  const vm = deriveBrake2DisplayModel({
-    reviewId: 'b2-1',
-    runId: 'run-1',
-    targetKind: 'spec',
-    targetId: 'SP-01',
-    slug: 'demo',
-    status: 'fused_human_intervention',
-    round: 2,
-    maxRounds: 2,
-    fused: true,
-    pauseReason: 'retry_fuse',
-    paperReviewMode: 'off',
-    paperReview: null,
-    columns: {
-      columnOrder: ['standards', 'spec'],
-      merged: false,
-      standardsAxis: {
-        axis: 'standards',
-        freshContext: true,
-        inheritedImplementationContext: false,
-        status: 'fail',
-        summary: 'Standards 发现阻塞项',
-        findings: [{ id: 'STD-1', severity: 'blocking', location: 'a.ts:1', title: '空指针风险', detail: '需判空' }],
-      },
-      specAxis: {
-        axis: 'spec',
-        freshContext: true,
-        inheritedImplementationContext: false,
-        status: 'pass',
-        summary: 'Spec 契约符合',
-        findings: [],
-      },
-    },
-    rounds: [],
-    deliveryBriefSlug: null,
-    deliveryBriefPath: null,
-    createdAt: '2026-11-30T00:00:00Z',
-    updatedAt: '2026-11-30T00:00:00Z',
-  });
-
-  assert.equal(vm.isFused, true);
-  assert.equal(vm.roundLabel, '第 2/2 轮');
-  assert.equal(vm.standardsColumn?.axis, 'standards');
-  assert.equal(vm.specColumn?.axis, 'spec');
-  assert.equal(vm.standardsColumn?.findings.length, 1);
-  assert.equal(vm.specColumn?.findings.length, 0);
-});
-
-test('deriveBrake3SignoffOptions differentiates Git (boundary-confirmed merge vs keep branch) from non-Git sign-off', () => {
-  const gitOpts = deriveBrake3SignoffOptions({
-    isGitRepo: true,
-    baseBranch: 'main',
-    integrationBranch: 'phytory/spec-demo',
-    signedOff: false,
-  });
-  assert.equal(gitOpts.canMergeToBase, true);
-  assert.equal(gitOpts.mergeRequiresBoundaryConfirm, true);
-  assert.equal(gitOpts.canKeepBranchAndCopyPr, true);
-  assert.equal(gitOpts.canSignoffNonGit, false);
-
-  const nonGitOpts = deriveBrake3SignoffOptions({
-    isGitRepo: false,
-    baseBranch: null,
-    integrationBranch: null,
-    signedOff: false,
-  });
-  assert.equal(nonGitOpts.canMergeToBase, false);
-  assert.equal(nonGitOpts.canKeepBranchAndCopyPr, false);
-  assert.equal(nonGitOpts.canSignoffNonGit, true);
 });

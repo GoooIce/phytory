@@ -88,6 +88,7 @@ test('importArchive dry-run vs confirmed install, overlay contribution, isolated
   assert.equal(overlay.domainExtensions[0].id, 'alpha-pack');
   assert.deepEqual(overlay.domainExtensions[0].presets, ['alpha-preset']);
   assert.equal(overlay.domainExtensions[0].domainMode.presetId, 'alpha-preset');
+  assert.equal(Object.hasOwn(overlay.domainExtensions[0], 'descriptor'), false);
   assert.equal(overlay.extraPatches.length, 1);
 
   // Isolated panel asset serving + path traversal / symlink guards
@@ -468,4 +469,110 @@ test('controller defaults remote https MCP servers to inactive/unauthorized, per
   assert.equal(revokeRes.ok, true);
   assert.equal(revokeRes.state.remoteAuthorized, false);
   assert.equal(revokeRes.state.enabled, false);
+});
+
+test('bindDataset, setMcpServerState, and setEnabled fail closed when an installed pack with integrity.sha256 is tampered on disk', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'd6-tamper-failclosed-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dirs = makeTestPackDirs(root);
+
+  const manifest = {
+    packId: 'tamper-pack',
+    name: 'Tamper Guard Pack',
+    version: '1.0.0',
+    compatibleHostContract: '^2.0.0',
+    dataRequirements: [
+      { id: 'ref-data', required: false, requiredFiles: ['ready.txt'] },
+    ],
+    mcpServers: [
+      {
+        serverName: 'tamper_stub',
+        transport: 'stdio',
+        runtime: 'node',
+        entry: 'mcp/stub.mjs',
+        readOnly: true,
+        declaredTools: [{ name: 'lookup', readOnly: true, summary: 'Lookup' }],
+      },
+    ],
+  };
+
+  const archivePath = join(root, 'tamper-1.0.0.phytorypack');
+  await writeFile(
+    archivePath,
+    buildDomainPackArchive(manifest, {
+      includeDefaultPlugin: false,
+      includeDefaultPanel: false,
+      extraFiles: { 'mcp/stub.mjs': 'process.stdin.resume();\n' },
+    }),
+  );
+
+  const dsDir = join(root, 'valid-ds');
+  await mkdir(dsDir, { recursive: true });
+  await writeFile(join(dsDir, 'ready.txt'), 'ok\n', 'utf8');
+
+  const ctrl = createDomainPackController({ dirs });
+  await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
+  assert.equal((await ctrl.importArchive({ archivePath, confirmed: true })).ok, true);
+  // Disable pack cleanly first so we can verify re-enabling after tamper fails closed
+  assert.equal((await ctrl.setEnabled({ packId: 'tamper-pack', enabled: false })).ok, true);
+
+  const versionDir = join(dirs.packagesDir, 'tamper-pack', 'versions', '1.0.0');
+  const statePath = join(dirs.packagesDir, 'state.json');
+  const bindingsPath = join(dirs.packagesDir, 'bindings.json');
+  const stateBeforeTamper = await readFile(statePath, 'utf8');
+
+  // 1. Tamper with verified MCP entry file on disk -> all lifecycle mutations must fail closed
+  await writeFile(join(versionDir, 'mcp', 'stub.mjs'), 'console.error("tampered");\n', 'utf8');
+
+  const bindAfterEntryTamper = await ctrl.bindDataset({
+    packId: 'tamper-pack',
+    requirementId: 'ref-data',
+    directoryPath: dsDir,
+  });
+  assert.equal(bindAfterEntryTamper.ok, false);
+  assert.equal(bindAfterEntryTamper.code, 'ERR_INTEGRITY_MISMATCH');
+  assert.equal(existsSync(bindingsPath), false);
+
+  const mcpAfterEntryTamper = await ctrl.setMcpServerState({
+    packId: 'tamper-pack',
+    serverName: 'tamper_stub',
+    enabled: false,
+  });
+  assert.equal(mcpAfterEntryTamper.ok, false);
+  assert.equal(mcpAfterEntryTamper.code, 'ERR_INTEGRITY_MISMATCH');
+
+  const enableAfterEntryTamper = await ctrl.setEnabled({ packId: 'tamper-pack', enabled: true });
+  assert.equal(enableAfterEntryTamper.ok, false);
+  assert.equal(enableAfterEntryTamper.code, 'ERR_INTEGRITY_MISMATCH');
+  assert.equal(await readFile(statePath, 'utf8'), stateBeforeTamper);
+
+  // 2. Restore MCP entry and tamper manifest.json directly -> all three still fail closed
+  await writeFile(join(versionDir, 'mcp', 'stub.mjs'), 'process.stdin.resume();\n', 'utf8');
+  await writeFile(
+    join(versionDir, 'manifest.json'),
+    `${JSON.stringify({ ...manifest, name: 'Tampered Name' }, null, 2)}\n`,
+    'utf8',
+  );
+
+  const bindAfterManifestTamper = await ctrl.bindDataset({
+    packId: 'tamper-pack',
+    requirementId: 'ref-data',
+    directoryPath: dsDir,
+  });
+  assert.equal(bindAfterManifestTamper.ok, false);
+  assert.equal(bindAfterManifestTamper.code, 'ERR_INTEGRITY_MISMATCH');
+  assert.equal(existsSync(bindingsPath), false);
+
+  const mcpAfterManifestTamper = await ctrl.setMcpServerState({
+    packId: 'tamper-pack',
+    serverName: 'tamper_stub',
+    enabled: false,
+  });
+  assert.equal(mcpAfterManifestTamper.ok, false);
+  assert.equal(mcpAfterManifestTamper.code, 'ERR_INTEGRITY_MISMATCH');
+
+  const enableAfterManifestTamper = await ctrl.setEnabled({ packId: 'tamper-pack', enabled: true });
+  assert.equal(enableAfterManifestTamper.ok, false);
+  assert.equal(enableAfterManifestTamper.code, 'ERR_INTEGRITY_MISMATCH');
+  assert.equal(await readFile(statePath, 'utf8'), stateBeforeTamper);
 });

@@ -119,7 +119,8 @@ const harnessPromise = loadTsxHarness<AskCanvasUiHarness>({
     import { CanvasEmptyOverlay, EmptyCanvasTipsCarousel } from '../canvas/EmptyCanvasTipsCarousel.tsx';
     import { commitComposerWithWorkspaceGate } from '../canvas/CanvasQuestionComposer.tsx';
     import { PhytoryRouterCard, activatePhytoryRouteEntry } from '../canvas/PhytoryRouterCard.tsx';
-    import { ResearchCanvasDraftInput, focusDraftTextareaAtEnd, gateDraftSubmissionForWorkspace } from '../canvas/ResearchCanvasDraftInput.tsx';
+    import { ResearchCanvasDraftInput, focusDraftTextareaAtEnd } from '../canvas/ResearchCanvasDraftInput.tsx';
+    import { gateDraftSubmissionForWorkspace } from './canvas-turn/index.ts';
     import { WorkspaceInitDialog } from '../canvas/WorkspaceInitDialog.tsx';
     import { useWorkbench } from '../store.ts';
     import { openBranchDraft, openThoughtDraft, saveBranchQuestionText } from './canvas-draft-store.ts';

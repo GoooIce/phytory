@@ -754,7 +754,7 @@ test('Drawer sub-panels, ThoughtNodeCard, FrameNodeCard, and Guided Tutorial Can
       import { ContentNodeCard } from '../canvas/nodes/ContentNodeCard.tsx';
       import { CanvasSemanticContextsProvider } from '../canvas/CanvasSemanticContexts.tsx';
       import { computePremiseDriftMap } from '../lib/premise-drift.ts';
-      import { executionKey, useCanvasExecutions } from '../lib/canvas-execution.ts';
+      import { executionKey, useCanvasExecutions } from '../lib/canvas-turn/index.ts';
       import { savedCanvasView } from '../lib/canvas-composed-view.ts';
 
       export function renderSubPanelsAndCards() {
@@ -1372,7 +1372,7 @@ test('syncDshTurnFromSession, cancelDshTurn, and openWizardDrawer block readOnly
     contents: `
       import { useWorkbench } from '../store.ts';
       import { decodeGraph } from '../lib/model.ts';
-      import { cancelDshTurn, syncDshTurnFromSession } from '../lib/dsh-canvas-session.ts';
+      import { cancelDshTurn, syncDshTurnFromSession } from '../lib/canvas-turn/index.ts';
       import { openPhytoryWizardDrawer, usePhytoryCollabUi } from '../lib/phytory-collab-ui-store.ts';
 
       export async function verifyHelpers() {
@@ -1531,8 +1531,8 @@ test('ThoughtNodeCard turnsAhead/excerpt/questions, FrameNodeCard effort/spec re
       import { computePremiseDriftMap } from '../lib/premise-drift.ts';
       import { registerDomainExtension, clearDomainExtensions } from '../lib/domain-extensions.ts';
       import { openPhytoryWizardDrawer, usePhytoryCollabUi } from '../lib/phytory-collab-ui-store.ts';
-      import { usePhytoryReviewDeliveryStore } from '../lib/phytory-review-delivery-store.ts';
-      import { useCanvasExecutions, executionKey } from '../lib/canvas-execution.ts';
+      import { usePhytoryReviewDeliveryStore } from '../lib/phytory-review-delivery.ts';
+      import { useCanvasExecutions, executionKey } from '../lib/canvas-turn/index.ts';
 
       export function runIteration2Probes() {
         registerDomainExtension({
@@ -5882,10 +5882,15 @@ test('execution, branch-send, inline-retry, and page-range mutators fail closed 
       import { useWorkbench } from '../store.ts';
       import { decodeGraph } from '../lib/model.ts';
       import { emptyHistory } from '../lib/history.ts';
-      import { sendDshTurn, reopenFailedDshDraft } from '../lib/dsh-canvas-session.ts';
-      import { requestBranchSend, cancelBranchSend } from '../lib/canvas-branch-send.ts';
-      import { retryThoughtNodeRequest, replayEvidenceNode } from '../lib/canvas-inline-retry.ts';
-      import { dispatchCanvasRequest } from '../lib/canvas-execution.ts';
+      import {
+        cancelBranchSend,
+        dispatchCanvasRequest,
+        reopenFailedDshDraft,
+        replayEvidenceNode,
+        requestBranchSend,
+        retryThoughtNodeRequest,
+        sendDshTurn,
+      } from '../lib/canvas-turn/index.ts';
       import { updateNodePageRanges } from '../lib/materials/page-ranges.ts';
       import { corpusGraph } from '../lib/corpus.ts';
 
@@ -6464,7 +6469,7 @@ test('executeDraftSubmitWithGates fails closed before workspace init prompt, /wa
       import { useWorkbench } from '../store.ts';
       import { decodeGraph } from '../lib/model.ts';
       import { emptyHistory } from '../lib/history.ts';
-      import { executeDraftSubmitWithGates } from '../canvas/ResearchCanvasDraftInput.tsx';
+      import { executeDraftSubmitWithGates } from '../lib/canvas-turn/index.ts';
 
       export async function runDraftSubmitGateProbes() {
         const out: Record<string, {
@@ -6652,7 +6657,7 @@ test('research-canvas-examples and submitInlineCanvasDraft fail closed on archiv
         prepareResearchCanvasNativeQuestion,
       } from '../lib/research-canvas-examples.ts';
       import { createInMemoryMaterialsHost } from '../lib/materials/host.ts';
-      import { submitInlineCanvasDraft } from '../lib/research-canvas-send.ts';
+      import { submitInlineCanvasDraft } from '../lib/canvas-turn/index.ts';
 
       export async function runExamplesAndInlineSendProbes() {
         const makeGraph = (archived: boolean, native: boolean, datasetVersion: string | null) => decodeGraph({
@@ -7111,24 +7116,22 @@ test('execution observer mutators, live session Q&A, and offscreen branch queue 
       import { prepareCanvasDraft } from '../lib/canvas-drafts.ts';
       import { saveCanvasQuestionDraft } from '../lib/canvas-draft-store.ts';
       import {
-        dispatchCanvasRequest,
         answerCanvasApproval,
         answerCanvasQuestion,
+        answerLiveSessionQuestion,
         cancelCanvasQuestion,
         cancelCanvasTask,
-        stopCanvasTaskForDeletion,
-        executionKey,
-        useCanvasExecutions,
-      } from '../lib/canvas-execution.ts';
-      import { canvasApprovalCard } from '../lib/canvas-approval.ts';
-      import { canvasQuestionCard } from '../lib/canvas-question.ts';
-      import {
-        sendDshTurn,
-        answerLiveSessionQuestion,
         cancelLiveSessionQuestion,
+        canvasApprovalCard,
+        canvasQuestionCard,
+        dispatchCanvasRequest,
+        executionKey,
         getLiveSessionQaState,
-      } from '../lib/dsh-canvas-session.ts';
-      import { restoreBranchSendQueue } from '../lib/canvas-branch-send.ts';
+        restoreBranchSendQueue,
+        sendDshTurn,
+        stopCanvasTurnForDeletion,
+        useCanvasExecutions,
+      } from '../lib/canvas-turn/index.ts';
 
       async function waitFor(pred: () => boolean, label: string) {
         for (let i = 0; i < 100 && !pred(); i++) {
@@ -7444,7 +7447,13 @@ test('execution observer mutators, live session Q&A, and offscreen branch queue 
           fetchCancelCalls = 0;
           let deleteStopArchivedOk = false;
           try {
-            await stopCanvasTaskForDeletion(projectId, 'exec-node-1');
+            const currentExec = useCanvasExecutions.getState().views[executionKey(projectId, 'exec-node-1')]?.execution;
+            await stopCanvasTurnForDeletion({
+              projectId,
+              nodeId: 'exec-node-1',
+              track: 'structured',
+              execution: currentExec,
+            });
             deleteStopArchivedOk = true;
           } catch {
             deleteStopArchivedOk = false;

@@ -5,7 +5,7 @@ import {
   sendDshTurn,
   SessionCarryBlockedError,
   syncDshTurnFromSession,
-} from './dsh-canvas-session.ts';
+} from './canvas-turn/index.ts';
 import { decodeGraph } from './model.ts';
 import { createInMemoryTurnLifecycleEnv, type InMemoryTurnLifecycleEnv } from './thought-turn-test-adapters.ts';
 

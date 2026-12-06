@@ -20,7 +20,7 @@ import {
   getNodeChannelOverride,
   isScientificPreset,
   listAvailableDshPresets,
-} from '../lib/dsh-canvas-session.ts';
+} from '../lib/canvas-turn/index.ts';
 import {
   localizePresetLabel,
   localizeReasoningEffortLabel,

@@ -15,22 +15,18 @@
  * NEVER calls `ctx.provide(...)` -> zero `leakedServices` risk.
  */
 import { DOMAIN_MODE_MAX_ENVIRONMENT_NOTE_CHARS } from '../../packages/workbench-protocols/src/domain-mode-contract.mjs'
-import { getSharedPackBindingsForPack } from './active-tasks-registry.mjs'
 import {
   DOMAIN_PACK_SKILL_PROVIDER_NAME,
   DOMAIN_PACK_SKILL_RANK,
   createDomainPacksSkillProvider,
-  getDomainModeEntryByPresetId,
-  getRegisteredDomainMcpServersForPreset,
-} from './domain-skill-registry.mjs'
+  resolveDomainPackHostRuntime,
+  resolvePackBindingsGetter,
+} from './domain-pack-runtime.mjs'
 import {
   createDomainPresetMcpCoordinator,
   registerDomainPackMcpPreExecuteGuard,
 } from './domain-pack-mcp.mjs'
-import {
-  createDynamicSkillMountingService,
-  getSharedDynamicSkillMountingService,
-} from './dynamic-skill-mounting.mjs'
+import { createDynamicSkillMountingService } from './dynamic-skill-mounting.mjs'
 import { safeService } from './host-utils.mjs'
 
 export const name = 'phytory-domain-mode-scope'
@@ -63,6 +59,12 @@ export function apply(ctx, config = {}) {
   const packId = typeof config.packId === 'string' && config.packId.trim() ? config.packId.trim() : 'domain-pack'
   const packName = typeof config.packName === 'string' && config.packName.trim() ? config.packName.trim() : packId
   const presetId = typeof config.presetId === 'string' && config.presetId.trim() ? config.presetId.trim() : null
+  const domainRuntime = resolveDomainPackHostRuntime({
+    domainRuntime: config.domainRuntime,
+    runtimeId: config.runtimeId,
+    ctx,
+  })
+  const entry = presetId ? domainRuntime?.getDomainModeEntryByPresetId(presetId) ?? null : null
 
   const systemPrompt = safeService(ctx, 'systemPrompt')
   if (systemPrompt && typeof systemPrompt.section === 'function') {
@@ -89,16 +91,13 @@ export function apply(ctx, config = {}) {
 
   const skills = safeService(ctx, 'skills')
   if (skills && typeof skills.registerProvider === 'function' && presetId) {
-    const entry = getDomainModeEntryByPresetId(presetId)
     const skillEntries = entry?.skills ?? (Array.isArray(config.skills) ? config.skills : [])
     if (skillEntries.length > 0) {
-      const sidecarsSvc = safeService(ctx, 'phytorySidecars')
-      const getBindingsForPack = (targetPackId) => {
-        if (sidecarsSvc && typeof sidecarsSvc.getBindings === 'function') {
-          return sidecarsSvc.getBindings(targetPackId)
-        }
-        return getSharedPackBindingsForPack(targetPackId)
-      }
+      const getBindingsForPack = resolvePackBindingsGetter({
+        domainRuntime,
+        ctx,
+        domainPackBindings: config.domainPackBindings,
+      })
       skills.registerProvider(() =>
         createDomainPacksSkillProvider({
           entries: skillEntries,
@@ -114,15 +113,16 @@ export function apply(ctx, config = {}) {
   // Zero child processes spawned at boot; mounts inside this preset scope only
   // when an active agent enters `presetId` and reaps cleanly when idle.
   if (presetId && typeof ctx?.on === 'function') {
-    const entry = getDomainModeEntryByPresetId(presetId)
     registerDomainPackMcpPreExecuteGuard(ctx, {
       presetId,
-      getServers: () => getRegisteredDomainMcpServersForPreset(presetId),
+      domainRuntime,
+      getServers: () => (domainRuntime ? domainRuntime.getMcpServersForPreset(presetId) : []),
       stateDir: typeof config.stateDir === 'string' ? config.stateDir : null,
     })
     createDomainPresetMcpCoordinator(ctx, {
       packId,
       presetId,
+      domainRuntime,
       packVersionDir: entry?.packVersionDir ?? null,
       dshNodeModulesDir: typeof config.dshNodeModulesDir === 'string' ? config.dshNodeModulesDir : null,
       nodeBin: typeof config.nodeBin === 'string' ? config.nodeBin : undefined,
@@ -142,10 +142,10 @@ export function apply(ctx, config = {}) {
     let fallbackService = null
     const resolveService = () => {
       if (config.dynamicSkillMountingService) return config.dynamicSkillMountingService
-      const shared = getSharedDynamicSkillMountingService()
-      if (shared) return shared
+      const runtimeService = domainRuntime?.getDynamicSkillMountingService?.()
+      if (runtimeService) return runtimeService
       if (!fallbackService) {
-        fallbackService = createDynamicSkillMountingService(ctx, config)
+        fallbackService = createDynamicSkillMountingService(ctx, { ...config, domainRuntime })
       }
       return fallbackService
     }

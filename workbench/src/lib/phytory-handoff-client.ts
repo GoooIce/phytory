@@ -12,6 +12,7 @@ import {
   type HandoffSuggestedSkill,
   type WaitWhatExplanationResult,
 } from '../../../packages/workbench-protocols/src/phytory-handoff-contract.mjs';
+import { hostRequestJson, type HostTransportOption } from './host-json-transport.ts';
 import type { WorkbenchEdge, WorkbenchNode } from './model.ts';
 
 export interface WaitWhatRequestInput {
@@ -61,72 +62,73 @@ export interface HandoffContinueResponse {
   };
 }
 
-async function requestHandoffJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${PHYTORY_HANDOFF_API_BASE}${path}`, {
-    credentials: 'same-origin',
-    cache: 'no-store',
-    ...init,
-    headers: {
-      ...(init?.body ? { 'content-type': 'application/json' } : {}),
-      ...(init?.headers ?? {}),
-    },
-  });
-  const payload = await response.json().catch(() => null) as Record<string, unknown> | null;
-  if (!response.ok) {
-    const message = typeof payload?.error === 'string'
-      ? payload.error
-      : `请求失败（HTTP ${response.status}）`;
-    throw new Error(message);
-  }
-  return payload as T;
-}
-
 /** Zero-disk-write, zero-new-node plain Chinese glossary explanation. */
-export async function requestWaitWhat(input: WaitWhatRequestInput): Promise<WaitWhatExplanationResult> {
-  return requestHandoffJson<WaitWhatExplanationResult>('/wait-what', {
+export async function requestWaitWhat(
+  input: WaitWhatRequestInput,
+  options?: HostTransportOption,
+): Promise<WaitWhatExplanationResult> {
+  return hostRequestJson<WaitWhatExplanationResult>(`${PHYTORY_HANDOFF_API_BASE}/wait-what`, {
     method: 'POST',
-    body: JSON.stringify(input),
+    json: input,
+    transport: options?.transport,
   });
 }
 
-export async function createHandoffPacketApi(input: CreateHandoffInput): Promise<HandoffCreateResponse> {
-  return requestHandoffJson<HandoffCreateResponse>('/create', {
+export async function createHandoffPacketApi(
+  input: CreateHandoffInput,
+  options?: HostTransportOption,
+): Promise<HandoffCreateResponse> {
+  return hostRequestJson<HandoffCreateResponse>(`${PHYTORY_HANDOFF_API_BASE}/create`, {
     method: 'POST',
-    body: JSON.stringify(input),
+    json: input,
+    transport: options?.transport,
   });
 }
 
 export async function archiveHandoffPacketApi(
   workspaceId: string,
   relativePath: string,
+  options?: HostTransportOption,
 ): Promise<HandoffCreateResponse & { sourceRelativePath: string }> {
-  return requestHandoffJson<HandoffCreateResponse & { sourceRelativePath: string }>('/archive', {
+  return hostRequestJson<HandoffCreateResponse & { sourceRelativePath: string }>(
+    `${PHYTORY_HANDOFF_API_BASE}/archive`,
+    {
+      method: 'POST',
+      json: { workspaceId, relativePath },
+      transport: options?.transport,
+    },
+  );
+}
+
+export async function exportHandoffPacketApi(
+  input: {
+    workspaceId?: string | null;
+    relativePath?: string | null;
+    packet?: HandoffPacket | null;
+  },
+  options?: HostTransportOption,
+): Promise<HandoffExportResponse> {
+  return hostRequestJson<HandoffExportResponse>(`${PHYTORY_HANDOFF_API_BASE}/export`, {
     method: 'POST',
-    body: JSON.stringify({ workspaceId, relativePath }),
+    json: input,
+    transport: options?.transport,
   });
 }
 
-export async function exportHandoffPacketApi(input: {
-  workspaceId?: string | null;
-  relativePath?: string | null;
-  packet?: HandoffPacket | null;
-}): Promise<HandoffExportResponse> {
-  return requestHandoffJson<HandoffExportResponse>('/export', {
+export async function continueHandoffInAppApi(
+  input: {
+    workspaceId?: string | null;
+    relativePath?: string | null;
+    packet?: HandoffPacket | null;
+    sourceNodeId?: string | null;
+    agentPreset?: string;
+  },
+  options?: HostTransportOption,
+): Promise<HandoffContinueResponse> {
+  return hostRequestJson<HandoffContinueResponse>(`${PHYTORY_HANDOFF_API_BASE}/continue`, {
     method: 'POST',
-    body: JSON.stringify(input),
-  });
-}
-
-export async function continueHandoffInAppApi(input: {
-  workspaceId?: string | null;
-  relativePath?: string | null;
-  packet?: HandoffPacket | null;
-  sourceNodeId?: string | null;
-  agentPreset?: string;
-}): Promise<HandoffContinueResponse> {
-  return requestHandoffJson<HandoffContinueResponse>('/continue', {
-    method: 'POST',
-    body: JSON.stringify(input),
+    json: input,
+    transport: options?.transport,
   });
 }
 

@@ -20,10 +20,16 @@ import type {
   PhytoryWorkspaceSnapshot,
   WorkItemRecord,
 } from '../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
+import {
+  HostApiError,
+  hostRequestJson,
+  type HostJsonErrorMapper,
+  type HostTransportOption,
+} from './host-json-transport.ts';
 
-export class DomainDocConflictError extends Error {
-  readonly status = 409;
-  readonly code = 'DOMAIN_DOC_CONFLICT';
+export class DomainDocConflictError extends HostApiError {
+  override readonly status = 409;
+  override readonly code = 'DOMAIN_DOC_CONFLICT';
   readonly target: 'glossary' | 'adr';
   readonly conflicts: DomainDocConflict[];
   readonly requiresAuthorization: 'authorizeRevision' | 'authorizeSupersede';
@@ -33,51 +39,27 @@ export class DomainDocConflictError extends Error {
     target: 'glossary' | 'adr',
     conflicts: DomainDocConflict[],
     requiresAuthorization: 'authorizeRevision' | 'authorizeSupersede',
+    details?: Record<string, unknown>,
   ) {
-    super(message);
+    super(409, message, 'DOMAIN_DOC_CONFLICT', details);
+    this.name = 'DomainDocConflictError';
     this.target = target;
     this.conflicts = conflicts;
     this.requiresAuthorization = requiresAuthorization;
   }
 }
 
-export class WayfinderApiError extends Error {
-  readonly status: number;
-  readonly code?: string;
-  readonly details?: Record<string, unknown>;
-
-  constructor(status: number, message: string, code?: string, details?: Record<string, unknown>) {
-    super(message);
-    this.status = status;
-    this.code = code;
-    this.details = details;
+const mapDomainDocError: HostJsonErrorMapper = ({ status, code, message, payload }) => {
+  if (status === 409 && code === 'DOMAIN_DOC_CONFLICT') {
+    const target = payload?.target === 'adr' ? 'adr' : 'glossary';
+    const conflicts = Array.isArray(payload?.conflicts) ? (payload.conflicts as DomainDocConflict[]) : [];
+    const reqAuth = payload?.requiresAuthorization === 'authorizeSupersede'
+      ? 'authorizeSupersede'
+      : 'authorizeRevision';
+    return new DomainDocConflictError(message, target, conflicts, reqAuth, payload ?? undefined);
   }
-}
-
-async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, {
-    credentials: 'same-origin',
-    cache: 'no-store',
-    ...init,
-    headers: {
-      ...(init?.body ? { 'content-type': 'application/json' } : {}),
-      ...(init?.headers ?? {}),
-    },
-  });
-  const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null;
-  if (!response.ok) {
-    const message = typeof payload?.error === 'string' ? payload.error : `请求失败（HTTP ${response.status}）`;
-    const code = typeof payload?.code === 'string' ? payload.code : undefined;
-    if (response.status === 409 && code === 'DOMAIN_DOC_CONFLICT') {
-      const target = payload?.target === 'adr' ? 'adr' : 'glossary';
-      const conflicts = Array.isArray(payload?.conflicts) ? (payload.conflicts as DomainDocConflict[]) : [];
-      const reqAuth = payload?.requiresAuthorization === 'authorizeSupersede' ? 'authorizeSupersede' : 'authorizeRevision';
-      throw new DomainDocConflictError(message, target, conflicts, reqAuth);
-    }
-    throw new WayfinderApiError(response.status, message, code, payload ?? undefined);
-  }
-  return payload as T;
-}
+  return null;
+};
 
 // ── Domain Docs API (`/thoughtdag/api/phytory/domain-docs/*`) ─────────
 
@@ -89,28 +71,33 @@ export async function applyDomainDocProposalApi(
     authorizeSupersede?: boolean;
     nodeId?: string;
     sessionId?: string;
-  },
+  } & HostTransportOption,
 ): Promise<{ receipt: DomainDocReceipt }> {
-  return requestJson<{ receipt: DomainDocReceipt }>(`${DOMAIN_DOC_API_BASE}/apply`, {
+  return hostRequestJson<{ receipt: DomainDocReceipt }>(`${DOMAIN_DOC_API_BASE}/apply`, {
     method: 'POST',
-    body: JSON.stringify({
+    json: {
       workspaceId,
       proposal,
       ...(options?.authorizeRevision ? { authorizeRevision: true } : {}),
       ...(options?.authorizeSupersede ? { authorizeSupersede: true } : {}),
       ...(options?.nodeId ? { nodeId: options.nodeId } : {}),
       ...(options?.sessionId ? { sessionId: options.sessionId } : {}),
-    }),
+    },
+    mapError: mapDomainDocError,
+    transport: options?.transport,
   });
 }
 
 export async function undoDomainDocReceiptApi(
   workspaceId: string,
   receiptId: string,
+  options?: HostTransportOption,
 ): Promise<{ receipt: DomainDocReceipt; restoredPaths: string[] }> {
-  return requestJson<{ receipt: DomainDocReceipt; restoredPaths: string[] }>(`${DOMAIN_DOC_API_BASE}/undo`, {
+  return hostRequestJson<{ receipt: DomainDocReceipt; restoredPaths: string[] }>(`${DOMAIN_DOC_API_BASE}/undo`, {
     method: 'POST',
-    body: JSON.stringify({ workspaceId, receiptId }),
+    json: { workspaceId, receiptId },
+    mapError: mapDomainDocError,
+    transport: options?.transport,
   });
 }
 
@@ -129,28 +116,32 @@ export interface GraduateFogInput {
 export async function graduateFogItemApi(
   workspaceId: string,
   input: GraduateFogInput,
+  options?: HostTransportOption,
 ): Promise<{
   effort: WorkItemRecord;
   ticket: WorkItemRecord;
   dispatchedJob: { id: string; status: string } | null;
   snapshot: PhytoryWorkspaceSnapshot;
 }> {
-  return requestJson(`${WAYFINDER_API_BASE}/fog/graduate`, {
+  return hostRequestJson(`${WAYFINDER_API_BASE}/fog/graduate`, {
     method: 'POST',
-    body: JSON.stringify({ workspaceId, ...input }),
+    json: { workspaceId, ...input },
+    transport: options?.transport,
   });
 }
 
 export async function moveFogItemToOutOfScopeApi(
   workspaceId: string,
   input: { effortId: string; fogItemId: string; reason?: string },
+  options?: HostTransportOption,
 ): Promise<{
   effort: WorkItemRecord;
   snapshot: PhytoryWorkspaceSnapshot;
 }> {
-  return requestJson(`${WAYFINDER_API_BASE}/fog/out-of-scope`, {
+  return hostRequestJson(`${WAYFINDER_API_BASE}/fog/out-of-scope`, {
     method: 'POST',
-    body: JSON.stringify({ workspaceId, ...input }),
+    json: { workspaceId, ...input },
+    transport: options?.transport,
   });
 }
 
@@ -158,13 +149,15 @@ export async function claimWayfinderTicketApi(
   workspaceId: string,
   workItemId: string,
   sessionId: string,
+  options?: HostTransportOption,
 ): Promise<{
   ticket: WorkItemRecord;
   snapshot: PhytoryWorkspaceSnapshot;
 }> {
-  return requestJson(`${WAYFINDER_API_BASE}/tickets/${encodeURIComponent(workItemId)}/claim`, {
+  return hostRequestJson(`${WAYFINDER_API_BASE}/tickets/${encodeURIComponent(workItemId)}/claim`, {
     method: 'POST',
-    body: JSON.stringify({ workspaceId, sessionId }),
+    json: { workspaceId, sessionId },
+    transport: options?.transport,
   });
 }
 
@@ -172,13 +165,15 @@ export async function dispatchWayfinderResearchApi(
   workspaceId: string,
   workItemId: string,
   prompt?: string,
+  options?: HostTransportOption,
 ): Promise<{
   job: { id: string; status: string };
   ticketId: string;
   snapshot: PhytoryWorkspaceSnapshot;
 }> {
-  return requestJson(`${WAYFINDER_API_BASE}/tickets/${encodeURIComponent(workItemId)}/dispatch`, {
+  return hostRequestJson(`${WAYFINDER_API_BASE}/tickets/${encodeURIComponent(workItemId)}/dispatch`, {
     method: 'POST',
-    body: JSON.stringify({ workspaceId, ...(prompt ? { prompt } : {}) }),
+    json: { workspaceId, ...(prompt ? { prompt } : {}) },
+    transport: options?.transport,
   });
 }

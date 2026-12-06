@@ -12,7 +12,10 @@ import {
   STAGE_ACTION_TOOL_NAME,
   validateStageAction,
 } from '../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs'
-import { getRegisteredDomainStageActions } from './domain-extensions.mjs'
+import {
+  collectInlineDomainStageActions,
+  resolveDomainPackHostRuntime,
+} from './domain-pack-runtime.mjs'
 import { safeService } from './host-utils.mjs'
 
 export function buildStageActionTool({ getRegisteredPackActions } = {}) {
@@ -169,9 +172,15 @@ export function registerStageActionTool(ctx, config = {}) {
   if (!tools || typeof tools.register !== 'function') {
     return () => {}
   }
+  const domainRuntime = resolveDomainPackHostRuntime({
+    domainRuntime: config.domainRuntime,
+    ctx,
+  })
   const getRegisteredPackActions = typeof config.getRegisteredPackActions === 'function'
     ? config.getRegisteredPackActions
-    : () => getRegisteredDomainStageActions(config.domainExtensions)
+    : () => (domainRuntime
+      ? domainRuntime.getStageActions(config.domainExtensions)
+      : collectInlineDomainStageActions(config.domainExtensions))
   const def = buildStageActionTool({ getRegisteredPackActions })
   const mount = () => {
     const dispose = tools.register(def)

@@ -8,8 +8,8 @@ import { rememberCanvasCardSize, updateCanvasProject, useWorkbench } from '../st
 import { hasWaitingBranchSource, prepareCanvasDraft } from './canvas-drafts.ts';
 import { saveCanvasQuestionDraft } from './canvas-draft-store.ts';
 import { dispatchCanvasRequest, executionKey, refreshCanvasExecution, repairCanvasSessionAssociation,
-  startCanvasExecutions, useCanvasExecutions } from './canvas-execution.ts';
-import { journalCanvasExecution, listCanvasExecutions, persistCanvasExecution } from './canvas-execution-store.ts';
+  startCanvasExecutions, useCanvasExecutions } from './canvas-turn/index.ts';
+import { journalCanvasExecution, listCanvasExecutions, persistCanvasExecution } from './canvas-turn/index.ts';
 import { readSidebarSessionAssociations, subscribeSidebarSessionAssociations } from './sidebar-bridge.ts';
 import type { CanvasExecution } from './canvas-execution-state.ts';
 import type { CanvasHostSnapshot } from './host-bridge.ts';

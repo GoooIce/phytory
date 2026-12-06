@@ -13,54 +13,37 @@ import {
   type WorkItemState,
 } from '../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
 import { defaultMaterialsHost, hasMaterialsHostBridge } from './host-bridge.ts';
+import {
+  HostApiError,
+  hostRequestJson,
+  type HostJsonTransport,
+  type HostTransportOption,
+} from './host-json-transport.ts';
 import type { MaterialsHost } from './materials/host.ts';
 
-export class PhytoryApiError extends Error {
-  readonly status: number;
-  readonly code?: string;
-  readonly details?: Record<string, unknown>;
+export { HostApiError as PhytoryApiError };
 
-  constructor(status: number, message: string, code?: string, details?: Record<string, unknown>) {
-    super(message);
-    this.status = status;
-    this.code = code;
-    this.details = details;
-  }
-}
-
-async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${PHYTORY_WORK_API_BASE}${path}`, {
-    credentials: 'same-origin',
-    cache: 'no-store',
-    ...init,
-    headers: {
-      ...(init?.body ? { 'content-type': 'application/json' } : {}),
-      ...(init?.headers ?? {}),
-    },
-  });
-  const payload = await response.json().catch(() => null) as Record<string, unknown> | null;
-  if (!response.ok) {
-    const message = typeof payload?.error === 'string' ? payload.error : `请求失败（HTTP ${response.status}）`;
-    const code = typeof payload?.code === 'string' ? payload.code : undefined;
-    throw new PhytoryApiError(response.status, message, code, payload ?? undefined);
-  }
-  return payload as T;
-}
-
-export async function initPhytoryWorkspaceApi(workspaceId: string): Promise<PhytoryWorkspaceSnapshot> {
-  return requestJson<PhytoryWorkspaceSnapshot>('/init', {
+export async function initPhytoryWorkspaceApi(
+  workspaceId: string,
+  options?: HostTransportOption,
+): Promise<PhytoryWorkspaceSnapshot> {
+  return hostRequestJson<PhytoryWorkspaceSnapshot>(`${PHYTORY_WORK_API_BASE}/init`, {
     method: 'POST',
-    body: JSON.stringify({ workspaceId }),
+    json: { workspaceId },
+    transport: options?.transport,
   });
 }
 
 export async function fetchPhytorySnapshot(
   workspaceId: string,
-  options?: { rebuild?: boolean },
+  options?: { rebuild?: boolean } & HostTransportOption,
 ): Promise<PhytoryWorkspaceSnapshot> {
   const params = new URLSearchParams({ workspaceId });
   if (options?.rebuild) params.set('rebuild', '1');
-  return requestJson<PhytoryWorkspaceSnapshot>(`/snapshot?${params.toString()}`);
+  return hostRequestJson<PhytoryWorkspaceSnapshot>(
+    `${PHYTORY_WORK_API_BASE}/snapshot?${params.toString()}`,
+    { transport: options?.transport },
+  );
 }
 
 export interface CreateWorkItemInput {
@@ -81,11 +64,16 @@ export interface CreateWorkItemInput {
 export async function createPhytoryWorkItem(
   workspaceId: string,
   input: CreateWorkItemInput,
+  options?: HostTransportOption,
 ): Promise<{ item: WorkItemRecord; snapshot: PhytoryWorkspaceSnapshot }> {
-  return requestJson<{ item: WorkItemRecord; snapshot: PhytoryWorkspaceSnapshot }>('/work-items', {
-    method: 'POST',
-    body: JSON.stringify({ workspaceId, ...input }),
-  });
+  return hostRequestJson<{ item: WorkItemRecord; snapshot: PhytoryWorkspaceSnapshot }>(
+    `${PHYTORY_WORK_API_BASE}/work-items`,
+    {
+      method: 'POST',
+      json: { workspaceId, ...input },
+      transport: options?.transport,
+    },
+  );
 }
 
 export interface UpdateWorkItemInput {
@@ -113,11 +101,16 @@ export interface CreateContextPointerInput {
 export async function createPhytoryContextPointer(
   workspaceId: string,
   input: CreateContextPointerInput,
+  options?: HostTransportOption,
 ): Promise<{ artifact: CollaborationArtifactRecord; snapshot: PhytoryWorkspaceSnapshot }> {
-  return requestJson<{ artifact: CollaborationArtifactRecord; snapshot: PhytoryWorkspaceSnapshot }>('/context-pointers', {
-    method: 'POST',
-    body: JSON.stringify({ workspaceId, ...input }),
-  });
+  return hostRequestJson<{ artifact: CollaborationArtifactRecord; snapshot: PhytoryWorkspaceSnapshot }>(
+    `${PHYTORY_WORK_API_BASE}/context-pointers`,
+    {
+      method: 'POST',
+      json: { workspaceId, ...input },
+      transport: options?.transport,
+    },
+  );
 }
 
 export interface OpenWorkspaceFileResult {
@@ -131,6 +124,7 @@ export interface OpenWorkspaceFileResult {
 export interface OpenWorkspaceFileOptions {
   workspaceRoot?: string;
   host?: MaterialsHost;
+  transport?: HostJsonTransport;
 }
 
 /**
@@ -188,14 +182,15 @@ export async function openPhytoryWorkspaceFile(
     };
   }
 
-  const res = await requestJson<{
+  const res = await hostRequestJson<{
     ok: boolean;
     relativePath: string;
     absolutePath: string;
     opened: boolean;
-  }>('/open-file', {
+  }>(`${PHYTORY_WORK_API_BASE}/open-file`, {
     method: 'POST',
-    body: JSON.stringify({ workspaceId, relativePath }),
+    json: { workspaceId, relativePath },
+    transport: options?.transport,
   });
   return {
     ok: res.ok,
@@ -210,12 +205,14 @@ export async function updatePhytoryWorkItem(
   workspaceId: string,
   workItemId: string,
   patch: UpdateWorkItemInput,
+  options?: HostTransportOption,
 ): Promise<{ item: WorkItemRecord; snapshot: PhytoryWorkspaceSnapshot }> {
-  return requestJson<{ item: WorkItemRecord; snapshot: PhytoryWorkspaceSnapshot }>(
-    `/work-items/${encodeURIComponent(workItemId)}`,
+  return hostRequestJson<{ item: WorkItemRecord; snapshot: PhytoryWorkspaceSnapshot }>(
+    `${PHYTORY_WORK_API_BASE}/work-items/${encodeURIComponent(workItemId)}`,
     {
       method: 'PATCH',
-      body: JSON.stringify({ workspaceId, ...patch }),
+      json: { workspaceId, ...patch },
+      transport: options?.transport,
     },
   );
 }
@@ -224,12 +221,14 @@ export async function deletePhytoryWorkItem(
   workspaceId: string,
   workItemId: string,
   expectedEtag?: string,
+  options?: HostTransportOption,
 ): Promise<{ deletedId: string; relativePath: string; snapshot: PhytoryWorkspaceSnapshot }> {
-  return requestJson<{ deletedId: string; relativePath: string; snapshot: PhytoryWorkspaceSnapshot }>(
-    `/work-items/${encodeURIComponent(workItemId)}`,
+  return hostRequestJson<{ deletedId: string; relativePath: string; snapshot: PhytoryWorkspaceSnapshot }>(
+    `${PHYTORY_WORK_API_BASE}/work-items/${encodeURIComponent(workItemId)}`,
     {
       method: 'DELETE',
-      body: JSON.stringify({ workspaceId, ...(expectedEtag ? { expectedEtag } : {}) }),
+      json: { workspaceId, ...(expectedEtag ? { expectedEtag } : {}) },
+      transport: options?.transport,
     },
   );
 }

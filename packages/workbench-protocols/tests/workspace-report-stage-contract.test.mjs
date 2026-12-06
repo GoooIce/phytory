@@ -2,8 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   BASE_STAGE_ACTIONS,
+  CHART_TOOL_NAMES,
+  DEFAULT_VARIABLE_DICTIONARY_SLICE_LIMIT,
   ISOLATED_PANEL_RETURN_EVENT_TYPES,
   MAX_REPORT_QUERY_ROWS,
+  MAX_SQL_IN_LIST_ITEMS,
+  MAX_VARIABLE_DICTIONARY_SLICE_LIMIT,
   REPORT_CARD_SPANS,
   REPORT_CARD_SPAN_COLS,
   REPORT_FILTER_TYPES,
@@ -11,23 +15,44 @@ import {
   REPORT_STAGE_EXTENDED_CHART_TYPES,
   WORKSPACE_REPORT_STAGE_COMPAT_SCHEMA_VERSIONS,
   WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
+  bindReadOnlyReportSql,
+  buildChartArtifactCard,
+  buildComposedReportArtifactCard,
+  canonicalArtifactCardId,
+  extractSessionArtifactCards,
+  extractSessionStageOutputs,
+  extractSessionToolOutputs,
+  extractTextFromContent,
+  filterMissingCodesForSqlColType,
+  filterVariableDictionaryEntries,
+  matchesVariableDictionaryQuery,
+  normalizeChartToComposedReportAction,
   normalizeReportStageCard,
+  normalizeVariableDictionarySlice,
+  parseSessionLogJsonl,
+  resolveVariableMissingCodeDefs,
   resolveVariableMissingCodes,
+  sliceVariableDictionary,
+  tryParseJsonObject,
+  unwrapStageActionEnvelope,
   validateAnalysisIndexManifest,
   validateCanvasReplayContext,
   validateDomainReportPreset,
   validateDomainStageActionDef,
+  validateFocusEntityObject,
   validateIsolatedPanelReturnMessage,
+  validateKpiStripPayload,
+  validateRankedCandidatesPayload,
   validateReadOnlyReportSql,
   validateReportFilterDefs,
   validateReportFilterValues,
-  validateFocusEntityObject,
-  validateSharedFiltersMap,
   validateReportSlug,
+  validateSharedFiltersMap,
   validateStageAction,
   validateStageContextChipPayload,
   validateStageViewDef,
   validateVariableDictionary,
+  validateVariableDictionaryBlockPayload,
   validateWorkspaceLocalReportPreset,
   validateWorkspaceStageConfig,
 } from '../src/workspace-report-stage-contract.mjs';
@@ -128,6 +153,77 @@ test('validateReadOnlyReportSql rejects multi-statement semicolons, comments hid
     const res = validateReadOnlyReportSql(sql);
     assert.equal(res.ok, false, `Expected SQL to be rejected: ${sql}`);
   }
+});
+
+test('bindReadOnlyReportSql shares the single SQL lexer, rewrites :key/$key & IN (:key), enforces 100-item cap & element types, and dialect-coerces booleans', () => {
+  assert.equal(MAX_SQL_IN_LIST_ITEMS, 100);
+
+  // Positive: named :key & $key, IN (:list) with comment, NOT IN (:empty), string literals & :: cast preserved
+  const generic = bindReadOnlyReportSql(
+    "SELECT score::DOUBLE AS s, ':ignored' AS tag, \"col:x\" FROM obs WHERE cohort IN ( :cohorts /* allowed */ ) AND grp NOT IN (:empty_list) AND active = $active AND min_v >= :min_v AND missing_param = :unset;",
+    { cohorts: ['A', 'B'], empty_list: [], active: true, min_v: 12.5 },
+  );
+  assert.equal(generic.ok, true);
+  assert.equal(
+    generic.sql,
+    "SELECT score::DOUBLE AS s, ':ignored' AS tag, \"col:x\" FROM obs WHERE cohort IN ( ?, ?   ) AND grp NOT IN (?) AND active = ? AND min_v >= ? AND missing_param = ?",
+  );
+  assert.deepEqual(generic.boundValues, ['A', 'B', null, true, 12.5, null]);
+  assert.deepEqual(generic.params, ['cohorts', 'empty_list', 'active', 'min_v', 'unset']);
+
+  // Positive: sqlite dialect coerces booleans (scalar and IN list) to 1/0 and serializes range objects
+  const sqliteBound = bindReadOnlyReportSql(
+    'SELECT id FROM obs WHERE flag = :flag AND flags IN (:flags) AND meta = :meta',
+    { flag: false, flags: [true, false], meta: { min: 1, max: 5 } },
+    { dialect: 'sqlite' },
+  );
+  assert.equal(sqliteBound.ok, true);
+  assert.deepEqual(sqliteBound.boundValues, [0, 1, 0, '{"min":1,"max":5}']);
+
+  // Positive: exact 100-item list succeeds
+  const max100 = bindReadOnlyReportSql(
+    'SELECT id FROM obs WHERE id IN (:ids)',
+    { ids: Array.from({ length: 100 }, (_, i) => i) },
+  );
+  assert.equal(max100.ok, true);
+  assert.equal(max100.boundValues.length, 100);
+
+  // Negative / fail-closed: 101-item list, invalid element types, non-finite numbers, positional ?, mutating SQL, non-object params
+  const overCap = bindReadOnlyReportSql(
+    'SELECT id FROM obs WHERE id IN (:ids)',
+    { ids: Array.from({ length: 101 }, (_, i) => i) },
+  );
+  assert.equal(overCap.ok, false);
+  assert.match(overCap.error, /100/);
+
+  for (const badList of [[null], [undefined], [{ a: 1 }], [[1]], [Number.NaN], [Number.POSITIVE_INFINITY]]) {
+    const res = bindReadOnlyReportSql('SELECT id FROM obs WHERE id IN (:ids)', { ids: badList });
+    assert.equal(res.ok, false, `Expected bad list element to be rejected: ${JSON.stringify(badList)}`);
+  }
+
+  assert.equal(bindReadOnlyReportSql('SELECT id FROM obs WHERE x = ?', {}).ok, false);
+  assert.equal(bindReadOnlyReportSql('SELECT id FROM obs WHERE x = :x', { x: Number.NaN }).ok, false);
+  assert.equal(bindReadOnlyReportSql('SELECT id FROM obs WHERE x = :x', { x: Number.POSITIVE_INFINITY }).ok, false);
+  assert.equal(bindReadOnlyReportSql('SELECT id FROM obs WHERE x = :x', ['not-an-object']).ok, false);
+  assert.equal(bindReadOnlyReportSql('DELETE FROM obs WHERE id = :id', { id: 1 }).ok, false);
+  assert.equal(bindReadOnlyReportSql('SELECT 1 /* DROP TABLE x */ WHERE id = :id', { id: 1 }).ok, false);
+});
+
+test('filterMissingCodesForSqlColType reconciles numeric/text SQL type families (HUGEINT, STRING, DOUB, FLOA, INTERVAL) across JS and Python', () => {
+  const mixed = [-4, 9999, 'NA', 'UNK', Number.NaN, 'bad\0code'];
+
+  for (const numType of ['INTEGER', 'HUGEINT', 'BIGINT', 'DOUBLE', 'DOUB', 'FLOAT', 'FLOA', 'REAL', 'DECIMAL(10,2)', 'NUMERIC']) {
+    assert.deepEqual(filterMissingCodesForSqlColType(mixed, numType), [-4, 9999], `numeric mismatch for ${numType}`);
+  }
+  for (const txtType of ['VARCHAR', 'CHAR(8)', 'TEXT', 'STRING', 'CLOB']) {
+    assert.deepEqual(filterMissingCodesForSqlColType(mixed, txtType), ['NA', 'UNK'], `text mismatch for ${txtType}`);
+  }
+
+  // Non-numeric / non-text types (e.g., INTERVAL, DATE, BOOLEAN, untyped)
+  assert.deepEqual(filterMissingCodesForSqlColType(mixed, 'INTERVAL', { strictTyped: true }), []);
+  assert.deepEqual(filterMissingCodesForSqlColType(mixed, 'DATE', { strictTyped: true }), []);
+  assert.deepEqual(filterMissingCodesForSqlColType(mixed, '', { strictTyped: false }), [-4, 9999, 'NA', 'UNK']);
+  assert.deepEqual(filterMissingCodesForSqlColType(null, 'INTEGER'), []);
 });
 
 test('validateReportFilterDefs & validateReportFilterValues enforce typed fail-closed validation', () => {
@@ -1200,4 +1296,510 @@ test('protocol filter parity: set_report_filters supports multiselect/range, par
   assert.equal(focusOk.ok, true);
   assert.deepEqual(focusOk.entity, { key: 'subject_id', value: 'S-1', label: 'Subject 1' });
   assert.equal(validateFocusEntityObject({ key: 'subject_id', value: 'S-1', extra: 1 }).ok, false);
+});
+
+test('canonical Universal Stage Block validators accept reconciled .d.mts interactive fields and reject malformed/unknown keys fail-closed', () => {
+  // 1. kpi_strip positive (all interactive/display fields)
+  const kpiOk = validateKpiStripPayload({
+    subtitle: '基线队列统计',
+    note: '口径说明：已隔离缺失码',
+    excludesSemanticMissing: true,
+    items: [
+      {
+        id: 'n-total',
+        label: '纳入样本数',
+        value: 12480,
+        unit: '例',
+        delta: 120,
+        deltaLabel: '较基线',
+        trend: 'up',
+        tone: 'ok',
+        excludesSemanticMissing: true,
+        note: '有效观测',
+        entityKey: 'cohort_id',
+        entityValue: 42,
+      },
+      {
+        id: 'rate-1',
+        label: '完整率',
+        value: '96.4%',
+        delta: '-0.2%',
+        trend: 'down',
+        tone: 'warn',
+        entityKey: 'metric',
+        entityValue: 'completeness',
+      },
+    ],
+  });
+  assert.equal(kpiOk.ok, true, kpiOk.ok ? '' : kpiOk.error);
+  assert.equal(kpiOk.payload.excludesSemanticMissing, true);
+  assert.equal(kpiOk.payload.note, '口径说明：已隔离缺失码');
+  assert.equal(kpiOk.payload.items[0].trend, 'up');
+  assert.equal(kpiOk.payload.items[0].entityKey, 'cohort_id');
+  assert.equal(kpiOk.payload.items[0].entityValue, '42');
+  assert.equal(kpiOk.payload.items[1].entityValue, 'completeness');
+
+  // kpi_strip fail-closed cases
+  const kpiBadCases = [
+    { items: [{ label: 'A', value: 1 }], excludeSemanticMissing: true }, // singular dialect rejected
+    { items: [{ label: 'A', value: 1, status: 'ok' }] }, // status dialect rejected
+    { items: [{ label: 'A', value: 1, trend: 'sideways' }] },
+    { items: [{ label: 'A', value: 1, tone: 'good' }] },
+    { items: [{ label: 'A', value: 1, entityKey: 'metric' }] }, // missing entityValue
+    { items: [{ label: 'A', value: 1, entityValue: 'm1' }] }, // missing entityKey
+    { items: [{ label: 'A', value: 1, entityKey: 'bad key!', entityValue: 'm1' }] },
+    { items: [{ label: 'A', value: 1, entityKey: 'metric', entityValue: '<script>x</script>' }] },
+    { items: [{ label: 'A', value: 1 }], note: '<img src=x onerror=alert(1)>' },
+    { items: [{ label: 'A', value: 1 }], excludesSemanticMissing: 'yes' },
+    { items: [] },
+  ];
+  for (const bad of kpiBadCases) {
+    assert.equal(validateKpiStripPayload(bad).ok, false, `Expected bad kpi_strip rejected: ${JSON.stringify(bad)}`);
+  }
+
+  // 2. ranked_candidates positive (threshold, higherIsBetter, defaultWeight, tags, entityKey/entityValue, maxDisplay, note)
+  const rankedOk = validateRankedCandidatesPayload({
+    entityKey: 'candidate_id',
+    threshold: {
+      metric: 'effect',
+      label: '效应阈值',
+      direction: 'desc',
+      min: 0,
+      max: 1,
+      step: 0.05,
+      defaultValue: 0.3,
+    },
+    thresholdMetric: 'effect',
+    thresholdDirection: 'desc',
+    minThreshold: 0,
+    maxThreshold: 1,
+    maxDisplay: 20,
+    defaultWeights: { effect: 70, stability: 30 },
+    metrics: [
+      { key: 'effect', label: '效应强度', defaultWeight: 0.7, min: 0, max: 1, higherIsBetter: true, direction: 'desc', unit: 'sd' },
+      { key: 'p_val', label: 'P 值', weight: 0.3, min: 0, max: 1, higherIsBetter: false, direction: 'asc' },
+    ],
+    items: [
+      {
+        id: 'C-01',
+        label: '候选 Alpha',
+        subtitle: '队列一',
+        entityKey: 'feature_id',
+        entityValue: 101,
+        score: 0.88,
+        scores: { effect: 0.9, p_val: 0.01 },
+        badge: '优先',
+        tags: ['Tier-1', 'Verified'],
+        note: '稳定复现',
+        metadata: { cohort: 'A', valid: true, n: 42 },
+      },
+    ],
+    deterministic: true,
+  });
+  assert.equal(rankedOk.ok, true, rankedOk.ok ? '' : rankedOk.error);
+  assert.equal(rankedOk.payload.maxDisplay, 20);
+  assert.equal(rankedOk.payload.threshold.label, '效应阈值');
+  assert.equal(rankedOk.payload.metrics[0].defaultWeight, 0.7);
+  assert.equal(rankedOk.payload.metrics[1].higherIsBetter, false);
+  assert.equal(rankedOk.payload.items[0].entityKey, 'feature_id');
+  assert.equal(rankedOk.payload.items[0].entityValue, '101');
+  assert.deepEqual(rankedOk.payload.items[0].tags, ['Tier-1', 'Verified']);
+  assert.equal(rankedOk.payload.items[0].note, '稳定复现');
+  assert.equal(rankedOk.payload.deterministic, true);
+
+  // ranked_candidates fail-closed cases
+  const rankedBadCases = [
+    { items: [] }, // empty items rejected
+    { items: [{ id: 'C1', score: 0.5 }], deterministic: false },
+    { candidates: [{ id: 'C1', score: 0.5 }] }, // legacy dialect rejected
+    { items: [{ id: 'C1', metrics: { a: 0.5 } }] }, // item.metrics dialect rejected
+    { items: [{ id: 'C1', score: 0.5 }], threshold: { min: 1, max: 0 } },
+    { items: [{ id: 'C1', score: 0.5 }], threshold: { step: 0 } },
+    { items: [{ id: 'C1', score: 0.5 }], threshold: { direction: 'up' } },
+    { items: [{ id: 'C1', score: 0.5 }], threshold: { extra: 1 } },
+    { items: [{ id: 'C1', score: 0.5 }], minThreshold: 2, maxThreshold: 1 },
+    { items: [{ id: 'C1', score: 0.5 }], thresholdDirection: 'sideways' },
+    { items: [{ id: 'C1', score: 0.5 }], maxDisplay: 0 },
+    { items: [{ id: 'C1', score: 0.5 }], maxDisplay: MAX_REPORT_QUERY_ROWS + 1 },
+    { items: [{ id: 'C1', score: 0.5 }], metrics: [{ key: 'a', label: 'A', defaultWeight: -1 }] },
+    { items: [{ id: 'C1', score: 0.5 }], metrics: [{ key: 'a', label: 'A', direction: 'asc', higherIsBetter: true }] },
+    { items: [{ id: 'C1', score: 0.5 }], metrics: [{ key: 'a', label: 'A', min: 10, max: 2 }] },
+    { items: [{ id: 'C1', score: 0.5 }], metrics: [{ key: 'a', label: 'A' }, { key: 'a', label: 'Dup' }] },
+    { items: [{ id: 'C1', score: 0.5, tags: ['<script>x</script>'] }] },
+    { items: [{ id: 'C1', score: 0.5, entityKey: 'bad key!' }] },
+    { items: [{ id: 'C1', score: 0.5, entityValue: '' }] },
+    { items: [{ id: 'C1', score: 0.5, note: '' }] },
+    { items: [{ id: 'C1', score: 0.5, note: '<div onclick=alert(1)>html</div>' }] },
+  ];
+  for (const bad of rankedBadCases) {
+    assert.equal(validateRankedCandidatesPayload(bad).ok, false, `Expected bad ranked_candidates rejected: ${JSON.stringify(bad)}`);
+  }
+
+  // 3. variable_dictionary block payload + completeness + slice metadata parity
+  const dictBlockOk = validateVariableDictionaryBlockPayload({
+    id: 'cohort-dict',
+    title: '队列变量字典',
+    description: '标准纵向字段元数据',
+    version: '2.1.0',
+    useWorkspaceDictionary: true,
+    totalVariables: 120,
+    matchedVariables: 2,
+    returnedVariables: 1,
+    offset: 0,
+    limit: 1,
+    truncated: true,
+    hasMore: true,
+    defaultMissingCodes: [{ code: -4, label: '未收集' }],
+    groups: ['人口学'],
+    variables: [
+      {
+        name: 'VISIT_AGE',
+        label: '访视年龄',
+        group: '人口学',
+        dataType: 'integer',
+        completeness: 0.985,
+      },
+    ],
+  });
+  assert.equal(dictBlockOk.ok, true, dictBlockOk.ok ? '' : dictBlockOk.error);
+  assert.equal(dictBlockOk.payload.version, '2.1.0');
+  assert.equal(dictBlockOk.payload.useWorkspaceDictionary, true);
+  assert.equal(dictBlockOk.payload.totalVariables, 120);
+  assert.equal(dictBlockOk.payload.totalCount, 120);
+  assert.equal(dictBlockOk.payload.hasMore, true);
+  assert.equal(dictBlockOk.payload.variables[0].completeness, 0.985);
+
+  // useWorkspaceDictionary: true allows omitting variables array
+  const dictRefOnly = validateVariableDictionaryBlockPayload({ useWorkspaceDictionary: true });
+  assert.equal(dictRefOnly.ok, true, dictRefOnly.ok ? '' : dictRefOnly.error);
+  assert.deepEqual(dictRefOnly.payload.variables, []);
+
+  // variable_dictionary fail-closed cases
+  const dictBadCases = [
+    { variables: [{ name: 'A', label: 'A', completeness: 1.2 }] },
+    { variables: [{ name: 'A', label: 'A', completeness: -0.1 }] },
+    { variables: [{ name: 'A', label: 'A', completeness: Number.NaN }] },
+    { variables: [], totalCount: 10, totalVariables: 20 },
+    { variables: [], totalVariables: -1 },
+    { variables: [], matchedVariables: -1 },
+    { variables: [], returnedVariables: 1.5 },
+    { variables: [], offset: -1 },
+    { variables: [], limit: 0 },
+    { variables: [], hasMore: 'yes' },
+    { variables: [], useWorkspaceDictionary: 'true' },
+    { variables: [], version: { bad: true } },
+    { variables: [], description: '<script>alert(1)</script>' },
+    { variables: [], groups: ['<svg onload=1>'] },
+    { variables: [], unknownKey: 1 },
+  ];
+  for (const bad of dictBadCases) {
+    assert.equal(validateVariableDictionaryBlockPayload(bad).ok, false, `Expected bad variable_dictionary rejected: ${JSON.stringify(bad)}`);
+  }
+});
+
+test('canonical Variable Dictionary slicing, normalization, and missing-code search parity across host and client', () => {
+  assert.equal(DEFAULT_VARIABLE_DICTIONARY_SLICE_LIMIT, 200);
+  assert.equal(MAX_VARIABLE_DICTIONARY_SLICE_LIMIT, MAX_REPORT_QUERY_ROWS);
+
+  const dictRes = validateVariableDictionary({
+    id: 'parity-dict',
+    title: '一致性测试字典',
+    description: '用于验证宿主与前端检索口径一致',
+    version: '1.0',
+    defaultMissingCodes: [
+      { code: -4, label: '未收集' },
+      { code: 99, label: '未知' },
+    ],
+    variables: [
+      {
+        name: 'VISIT_AGE',
+        label: '访视年龄',
+        labelEn: 'Age at Visit',
+        group: '人口学',
+        dataType: 'integer',
+        completeness: 0.99,
+      },
+      {
+        name: 'STATUS_CODE',
+        label: '状态编码',
+        form: '随访表单',
+        dataType: 'categorical',
+        valueLabels: { '0': '基线稳定', '2': '显著进展' },
+        missingCodes: [{ code: 88, label: '未评估' }],
+        useDefaultMissingCodes: true,
+      },
+      {
+        name: 'RECORD_ID',
+        label: '记录编号',
+        group: '标识',
+        dataType: 'id',
+      },
+    ],
+  });
+  assert.equal(dictRes.ok, true, dictRes.ok ? '' : dictRes.error);
+
+  // Explicit missing code takes precedence ahead of inherited defaults; ID column omits defaults automatically
+  const statusDefs = resolveVariableMissingCodeDefs(dictRes.dictionary.variables[1], dictRes.dictionary.defaultMissingCodes);
+  assert.deepEqual(statusDefs.map((c) => c.code), [88, -4, 99]);
+  const idDefs = resolveVariableMissingCodeDefs(dictRes.dictionary.variables[2], dictRes.dictionary.defaultMissingCodes);
+  assert.deepEqual(idDefs, []);
+  assert.deepEqual(resolveVariableMissingCodes(dictRes.dictionary, 'STATUS_CODE'), [88, -4, 99]);
+  assert.deepEqual(resolveVariableMissingCodes(dictRes.dictionary, 'RECORD_ID'), []);
+
+  // Host sliceVariableDictionary & client filterVariableDictionaryEntries match resolvedMissingCodes codes and labels identically
+  const byMissingCodeHost = sliceVariableDictionary(dictRes.dictionary, { query: '88' });
+  const byMissingCodeClient = filterVariableDictionaryEntries(dictRes.dictionary.variables, {
+    query: '88',
+    defaultMissingCodes: dictRes.dictionary.defaultMissingCodes,
+  });
+  assert.deepEqual(byMissingCodeHost.variables.map((v) => v.name), ['STATUS_CODE']);
+  assert.deepEqual(byMissingCodeClient.map((v) => v.name), ['STATUS_CODE']);
+
+  const byDefaultLabelHost = sliceVariableDictionary(dictRes.dictionary, { query: '未收集' });
+  const byDefaultLabelClient = filterVariableDictionaryEntries(dictRes.dictionary.variables, {
+    query: '未收集',
+    defaultMissingCodes: dictRes.dictionary.defaultMissingCodes,
+  });
+  // RECORD_ID (dataType: 'id') does NOT inherit -4/未收集
+  assert.deepEqual(byDefaultLabelHost.variables.map((v) => v.name), ['VISIT_AGE', 'STATUS_CODE']);
+  assert.deepEqual(byDefaultLabelClient.map((v) => v.name), ['VISIT_AGE', 'STATUS_CODE']);
+
+  // Form-only grouping is included in groups[] and matched by group filter
+  assert.ok(byDefaultLabelHost.groups.includes('随访表单'));
+  const byFormGroup = sliceVariableDictionary(dictRes.dictionary, { group: '随访表单' });
+  assert.deepEqual(byFormGroup.variables.map((v) => v.name), ['STATUS_CODE']);
+  assert.equal(
+    matchesVariableDictionaryQuery(dictRes.dictionary.variables[1], {
+      query: '未评估',
+      group: '随访表单',
+      defaultMissingCodes: dictRes.dictionary.defaultMissingCodes,
+    }),
+    true,
+  );
+
+  // Slice pagination and fail-closed normalizeVariableDictionarySlice
+  const page1 = sliceVariableDictionary(dictRes.dictionary, { offset: 0, limit: 2 });
+  assert.equal(page1.totalVariables, 3);
+  assert.equal(page1.matchedVariables, 3);
+  assert.equal(page1.returnedVariables, 2);
+  assert.equal(page1.hasMore, true);
+  assert.equal(page1.truncated, true);
+
+  const normalized = normalizeVariableDictionarySlice(page1);
+  assert.ok(normalized);
+  assert.equal(normalized.id, 'parity-dict');
+  assert.equal(normalized.version, '1.0');
+  assert.equal(normalized.hasMore, true);
+  assert.equal(normalized.variables[0].completeness, 0.99);
+
+  // normalizeVariableDictionarySlice fails closed on missing id/title, unknown fields, useWorkspaceDictionary, or XSS
+  assert.equal(normalizeVariableDictionarySlice({ title: 'No ID', variables: [] }), null);
+  assert.equal(normalizeVariableDictionarySlice({ id: 'x', variables: [] }), null);
+  assert.equal(normalizeVariableDictionarySlice({ ...page1, useWorkspaceDictionary: true }), null);
+  assert.equal(normalizeVariableDictionarySlice({ ...page1, extraField: 1 }), null);
+  assert.equal(normalizeVariableDictionarySlice({ ...page1, title: '<script>x</script>' }), null);
+});
+
+test('canonical session-log decoder unifies host/live artifact card IDs and fails closed on errors/mutations', () => {
+  assert.equal(Object.isFrozen(CHART_TOOL_NAMES), true);
+  assert.ok(CHART_TOOL_NAMES.includes('emit_analysis_chart'));
+  assert.equal(extractTextFromContent([{ type: 'text', text: 'hello' }, { content: ['world'] }]), 'hello\nworld');
+  assert.deepEqual(tryParseJsonObject('{"a":1}'), { a: 1 });
+  assert.equal(tryParseJsonObject('[1,2]'), null);
+
+  // Canonical ID rule never double-prefixes `artifact:` and aligns bare vs anonymous IDs
+  assert.equal(canonicalArtifactCardId('composed-1', { sessionId: 'sess-1', kind: 'composed', seq: 4 }), 'artifact:composed-1');
+  assert.equal(canonicalArtifactCardId('artifact:composed-1', { sessionId: 'sess-1', kind: 'composed', seq: 4 }), 'artifact:composed-1');
+  assert.equal(canonicalArtifactCardId(undefined, { sessionId: 'sess-1', kind: 'composed', seq: 4 }), 'artifact:sess-1-composed-4');
+  assert.equal(canonicalArtifactCardId(undefined, { sessionId: 'sess-1', kind: 'chart', seq: 2 }), 'artifact:sess-1-chart-2');
+
+  // unwrapStageActionEnvelope strips schema_version/echoed pack fields while preserving mutating flags
+  const unwrappedSafe = unwrapStageActionEnvelope({
+    schema_version: 'stage-action/1',
+    action: 'metrics-pack:highlight_window',
+    packId: 'metrics-pack',
+    actionName: 'highlight_window',
+    params: { w: '1' },
+    read_only: true,
+  });
+  assert.equal(Object.hasOwn(unwrappedSafe, 'schema_version'), false);
+  assert.equal(Object.hasOwn(unwrappedSafe, 'packId'), false);
+  const unwrappedMut = unwrapStageActionEnvelope({
+    schema_version: 'stage-action/1',
+    action: 'focus_report',
+    reportId: 'r1',
+    writesTruth: true,
+  });
+  assert.equal(unwrappedMut.writesTruth, true);
+  assert.equal(validateStageAction(unwrappedMut).ok, false);
+
+  const chartPayload = {
+    schema_version: 'analysis-chart/1',
+    id: 'trend-chart-1',
+    title: '趋势图',
+    renderer: 'flint',
+    flint_spec: {
+      data: { values: [{ x: 1, y: 2 }] },
+      chart_spec: { chartType: 'line', encodings: { x: 'x', y: 'y' } },
+    },
+    provenance: { stat_engine: 'none', script_ref: 'session', data_sha256: 'abc', dataset_source: 'workspace' },
+  };
+  const composedAction = normalizeChartToComposedReportAction(chartPayload, {
+    sessionId: 'sess-parity',
+    toolName: 'run_statistical_chart',
+    seq: 3,
+  });
+  assert.equal(composedAction.report.id, 'artifact:trend-chart-1');
+  assert.equal(buildChartArtifactCard(chartPayload, { sessionId: 'sess-parity', seq: 3 }).id, 'artifact:trend-chart-1');
+
+  const logText = [
+    JSON.stringify({ type: 'session', id: 'sess-parity', cwd: '/workspace/demo' }),
+    JSON.stringify({ type: 'user/message', seq: 1, data: { content: '生成图表和组合结论' } }),
+    JSON.stringify({
+      type: 'assistant/message',
+      seq: 2,
+      data: { message: { content: [{ type: 'tool_use', id: 'call-chart', name: 'emit_analysis_chart' }] } },
+    }),
+    JSON.stringify({
+      type: 'tool/result',
+      seq: 3,
+      data: {
+        message: {
+          source: { callId: 'call-chart' },
+          content: [{ type: 'tool_result', content: JSON.stringify({ chart: chartPayload }) }],
+        },
+      },
+    }),
+    // Bare report.id ("composed-1") — previously mismatched between live ("composed-1") and host ("artifact:composed-1")
+    JSON.stringify({
+      type: 'tool/result',
+      seq: 4,
+      data: {
+        name: 'emit_stage_action',
+        output: {
+          schema_version: 'stage-action/1',
+          action: 'emit_composed_report',
+          read_only: true,
+          report: {
+            id: 'composed-1',
+            title: '组合结论一',
+            blocks: [{ id: 'b1', kind: 'summary', markdown: '结论 A。' }],
+          },
+        },
+      },
+    }),
+    // Anonymous emit_composed_report (no report.id, no explicit seq)
+    JSON.stringify({
+      type: 'tool/result',
+      data: {
+        name: 'emit_stage_action',
+        output: {
+          schema_version: 'stage-action/1',
+          action: 'emit_composed_report',
+          read_only: true,
+          report: {
+            title: '匿名组合结论',
+            blocks: [{ id: 'b1', kind: 'summary', markdown: '结论 B。' }],
+          },
+        },
+      },
+    }),
+    // Already-prefixed report.id must not be double-prefixed
+    JSON.stringify({
+      type: 'tool/result',
+      seq: 7,
+      data: {
+        name: 'emit_stage_action',
+        output: {
+          schema_version: 'stage-action/1',
+          action: 'emit_composed_report',
+          read_only: true,
+          report: {
+            id: 'artifact:prefixed-1',
+            title: '已带前缀结论',
+            blocks: [{ id: 'b1', kind: 'summary', markdown: '结论 C。' }],
+          },
+        },
+      },
+    }),
+    // Errored tool_result block alongside sibling text block must still be skipped
+    JSON.stringify({
+      type: 'tool/result',
+      seq: 8,
+      data: {
+        name: 'emit_stage_action',
+        message: {
+          content: [
+            { type: 'tool_result', is_error: true, content: 'failed' },
+            {
+              type: 'text',
+              text: JSON.stringify({
+                schema_version: 'stage-action/1',
+                action: 'emit_composed_report',
+                read_only: true,
+                report: { id: 'should-ignore-err', title: 'Should Ignore', blocks: [{ id: 'b1', kind: 'summary', markdown: 'x' }] },
+              }),
+            },
+          ],
+        },
+      },
+    }),
+    // Mutating emit_composed_report (read_only: false) must be rejected fail-closed
+    JSON.stringify({
+      type: 'tool/result',
+      seq: 9,
+      data: {
+        name: 'emit_stage_action',
+        output: {
+          schema_version: 'stage-action/1',
+          action: 'emit_composed_report',
+          read_only: false,
+          report: {
+            id: 'mutating-1',
+            title: '非法写入结论',
+            blocks: [{ id: 'b1', kind: 'summary', markdown: 'blocked' }],
+          },
+        },
+      },
+    }),
+  ].join('\n');
+
+  const parsedJsonl = parseSessionLogJsonl(logText);
+  assert.equal(parsedJsonl.sessionId, 'sess-parity');
+  assert.equal(parsedJsonl.cwd, '/workspace/demo');
+
+  const toolOutputs = extractSessionToolOutputs(logText);
+  assert.equal(toolOutputs.sessionId, 'sess-parity');
+  assert.equal(toolOutputs.outputs.length, 5); // seq 8 errored block excluded
+
+  // Host path: extractSessionArtifactCards on parsed events
+  const hostCards = extractSessionArtifactCards(parsedJsonl.events, { sessionId: parsedJsonl.sessionId });
+  // Live path: extractSessionStageOutputs on raw logText -> validate & build cards
+  const liveEvents = extractSessionStageOutputs(logText);
+  const liveCards = liveEvents.flatMap((evt) => {
+    const validated = validateStageAction(unwrapStageActionEnvelope(evt.rawAction));
+    if (!validated.ok || validated.action.action !== 'emit_composed_report') return [];
+    const card = buildComposedReportArtifactCard(validated.action.report, {
+      sessionId: evt.sessionId,
+      kind: evt.kind === 'analysis_chart' ? 'chart' : 'composed',
+      toolName: evt.toolName,
+      seq: evt.seq,
+    });
+    return card ? [card] : [];
+  });
+
+  // 100% identical canonical card IDs across host and live paths (mutating-1 rejected fail-closed)
+  assert.deepEqual(
+    hostCards.map((c) => c.id),
+    [
+      'artifact:trend-chart-1',
+      'artifact:composed-1',
+      'artifact:sess-parity-composed-5',
+      'artifact:prefixed-1',
+    ],
+  );
+  assert.deepEqual(
+    liveCards.map((c) => c.id),
+    hostCards.map((c) => c.id),
+  );
 });

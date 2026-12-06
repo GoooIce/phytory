@@ -292,6 +292,9 @@ export function validateManifestAndIndexes(
   }
   const declaredDatasetSlotSet = new Set(declaredDatasetSlots);
 
+  const resolvedReportPresets = [];
+  const resolvedStageActions = [];
+  const resolvedStageViews = [];
   if (manifest.workbenchExtensions !== undefined && manifest.workbenchExtensions !== null) {
     if (!isPlainObject(manifest.workbenchExtensions)) {
       throw new ManifestValidationError('ERR_MANIFEST_INVALID', 'workbenchExtensions must be an object');
@@ -388,6 +391,7 @@ export function validateManifestAndIndexes(
             );
           }
         }
+        resolvedReportPresets.push(check.preset);
       }
     }
     if (
@@ -413,6 +417,7 @@ export function validateManifestAndIndexes(
           );
         }
         seenActionNames.add(check.actionDef.name);
+        resolvedStageActions.push(check.actionDef);
       }
     }
     if (
@@ -438,6 +443,7 @@ export function validateManifestAndIndexes(
           );
         }
         seenViewIds.add(check.stageView.id);
+        resolvedStageViews.push(check.stageView);
       }
     }
   }
@@ -589,6 +595,7 @@ export function validateManifestAndIndexes(
     resolvedOptionalCredentials = credCheck.optionalCredentials;
   }
 
+  let resolvedWorkflowHooks = null;
   if (manifest.workflowHooks !== undefined && manifest.workflowHooks !== null) {
     const hooksCheck = validateWorkflowHooks(manifest.workflowHooks, {
       packId: manifest.packId,
@@ -598,6 +605,7 @@ export function validateManifestAndIndexes(
     if (!hooksCheck.ok) {
       throw new ManifestValidationError('ERR_MANIFEST_INVALID', hooksCheck.error);
     }
+    resolvedWorkflowHooks = hooksCheck.hooks;
   }
 
   const retiredFields = ['loopTemplates', 'factoryTemplates'].filter(key => Object.hasOwn(manifest, key));
@@ -613,6 +621,10 @@ export function validateManifestAndIndexes(
     resolvedQuickTasks,
     resolvedMcpServers,
     resolvedOptionalCredentials,
+    resolvedReportPresets,
+    resolvedStageActions,
+    resolvedStageViews,
+    resolvedWorkflowHooks,
     warnings,
   };
 }
@@ -684,6 +696,10 @@ export function validateAndVerifyPackEntries(entries) {
     resolvedQuickTasks: validated.resolvedQuickTasks,
     resolvedMcpServers: validated.resolvedMcpServers,
     resolvedOptionalCredentials: validated.resolvedOptionalCredentials,
+    resolvedReportPresets: validated.resolvedReportPresets,
+    resolvedStageActions: validated.resolvedStageActions,
+    resolvedStageViews: validated.resolvedStageViews,
+    resolvedWorkflowHooks: validated.resolvedWorkflowHooks,
     warnings: validated.warnings,
     sha256Map,
     verifiedFileCount: Object.keys(sha256Map).length,

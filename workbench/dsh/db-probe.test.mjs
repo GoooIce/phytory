@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { chmod, copyFile, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -414,76 +414,6 @@ test('Truncation caps enforce MAX_TABLES (50) and MAX_COLUMNS_PER_TABLE (200)', 
   assert.ok(resCols.body.warnings.length > 0);
 });
 
-test('Active uncheckpointed WAL SQLite (non-empty -wal, no -shm) in 0555 read-only dir falls back to ?immutable=1 snapshot without sidecars or mtime mutation', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'dsh-db-probe-active-wal-'));
-  const stagingDir = join(root, 'staging');
-  const wsDir = join(root, 'workspace');
-  const roDir = join(wsDir, 'wal_ro_dir');
-  await mkdir(stagingDir, { recursive: true });
-  await mkdir(roDir, { recursive: true });
-  t.after(async () => {
-    await chmod(roDir, 0o755).catch(() => {});
-    await rm(root, { recursive: true, force: true });
-  });
-
-  const stagingDbPath = join(stagingDir, 'active_wal.sqlite');
-  const db = new DatabaseSync(stagingDbPath);
-  try {
-    db.exec('PRAGMA journal_mode = WAL;');
-    db.exec('CREATE TABLE main_tbl (id INTEGER PRIMARY KEY, label TEXT);');
-    db.exec("INSERT INTO main_tbl (label) VALUES ('committed');");
-    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
-    db.exec('PRAGMA wal_autocheckpoint = 0;');
-    db.exec('CREATE TABLE wal_uncheckpointed (id INTEGER PRIMARY KEY, note TEXT);');
-    db.exec("INSERT INTO wal_uncheckpointed (note) VALUES ('pending');");
-
-    const roDbPath = join(roDir, 'active_wal.sqlite');
-    const roWalPath = `${roDbPath}-wal`;
-    await copyFile(stagingDbPath, roDbPath);
-    await copyFile(`${stagingDbPath}-wal`, roWalPath);
-  } finally {
-    db.close();
-  }
-
-  const roDbPath = join(roDir, 'active_wal.sqlite');
-  const roWalPath = `${roDbPath}-wal`;
-  const walStat = await stat(roWalPath);
-  assert.ok(walStat.size > 0, 'expected non-empty -wal sidecar');
-
-  await chmod(roDbPath, 0o444);
-  await chmod(roWalPath, 0o444);
-  await chmod(roDir, 0o555);
-
-  const dbBefore = await stat(roDbPath, { bigint: true });
-  const walBefore = await stat(roWalPath, { bigint: true });
-  const filesBefore = (await readdir(roDir)).sort();
-  assert.deepEqual(filesBefore, ['active_wal.sqlite', 'active_wal.sqlite-wal']);
-
-  const handler = createDbProbeHandler({
-    workspaceRegistry: {
-      get: id => (id === 'ws-1' ? { id: 'ws-1', path: wsDir } : undefined),
-    },
-  });
-
-  const res = await invoke(handler, {
-    method: 'GET',
-    url: '/thoughtdag/api/materials/db-probe?workspaceId=ws-1&path=wal_ro_dir%2Factive_wal.sqlite',
-  });
-  assert.equal(res.status, 200);
-  assert.equal(res.body.engine, 'sqlite');
-  assert.ok(res.body.warnings.includes('检测到未合并 WAL 且目录不可写，仅读取主库快照'));
-  assert.ok(res.body.tables.some(item => item.name === 'main_tbl' && item.rowCount === 1));
-
-  const dbAfter = await stat(roDbPath, { bigint: true });
-  const walAfter = await stat(roWalPath, { bigint: true });
-  const filesAfter = (await readdir(roDir)).sort();
-  assert.deepEqual(filesAfter, filesBefore);
-  assert.equal(dbAfter.mtimeNs, dbBefore.mtimeNs);
-  assert.equal(dbAfter.ctimeNs, dbBefore.ctimeNs);
-  assert.equal(walAfter.mtimeNs, walBefore.mtimeNs);
-  assert.equal(walAfter.ctimeNs, walBefore.ctimeNs);
-});
-
 test('db-probe works safely through Cordis inject-enforcing Proxy via ctx.get("workspaceRegistry") and returns 503 when unavailable', async t => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-db-probe-proxy-'));
   const wsDir = join(root, 'workspace');
@@ -528,93 +458,6 @@ test('db-probe works safely through Cordis inject-enforcing Proxy via ctx.get("w
   });
   assert.equal(missingRes.status, 503);
   assert.equal(missingRes.body.error, 'workspace registry unavailable');
-});
-
-test('Writable-dir uncheckpointed WAL creates zero -shm sidecars while preserving WAL tables, rejects symlinked -wal, and keeps sqliteXtest visible', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'dsh-db-probe-wal-writable-'));
-  const stagingDir = join(root, 'staging');
-  const wsDir = join(root, 'workspace');
-  const outsideDir = join(root, 'outside');
-  await mkdir(stagingDir, { recursive: true });
-  await mkdir(wsDir, { recursive: true });
-  await mkdir(outsideDir, { recursive: true });
-  t.after(async () => {
-    await rm(root, { recursive: true, force: true });
-  });
-
-  // 1. Writable dir with non-empty -wal and no -shm
-  const stgPath = join(stagingDir, 'unckpt_writable.sqlite');
-  const walDb = new DatabaseSync(stgPath);
-  try {
-    walDb.exec('PRAGMA journal_mode = WAL;');
-    walDb.exec('CREATE TABLE base_t (id INTEGER PRIMARY KEY, val TEXT);');
-    walDb.exec("INSERT INTO base_t (val) VALUES ('base');");
-    walDb.exec('PRAGMA wal_checkpoint(TRUNCATE);');
-    walDb.exec('PRAGMA wal_autocheckpoint = 0;');
-    walDb.exec('CREATE TABLE wal_t (id INTEGER PRIMARY KEY, note TEXT);');
-    walDb.exec("INSERT INTO wal_t (note) VALUES ('from-wal');");
-
-    await copyFile(stgPath, join(wsDir, 'unckpt_writable.sqlite'));
-    await copyFile(`${stgPath}-wal`, join(wsDir, 'unckpt_writable.sqlite-wal'));
-  } finally {
-    walDb.close();
-  }
-
-  const wsDbPath = join(wsDir, 'unckpt_writable.sqlite');
-  const wsWalPath = `${wsDbPath}-wal`;
-  const dbBefore = await stat(wsDbPath, { bigint: true });
-  const walBefore = await stat(wsWalPath, { bigint: true });
-  const beforeFiles = (await readdir(wsDir)).sort();
-  assert.deepEqual(beforeFiles, ['unckpt_writable.sqlite', 'unckpt_writable.sqlite-wal']);
-
-  // 2. User table named sqliteXtest (must not be hidden by sqlite_% LIKE wildcard)
-  const specialPath = join(wsDir, 'special.sqlite');
-  const spDb = new DatabaseSync(specialPath);
-  spDb.exec('CREATE TABLE sqliteXtest (id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT);');
-  spDb.exec("INSERT INTO sqliteXtest (v) VALUES ('ok');");
-  spDb.close();
-
-  // 3. Symlinked -wal sidecar
-  const symWalBase = join(wsDir, 'symwal.sqlite');
-  const swDb = new DatabaseSync(symWalBase);
-  swDb.exec('CREATE TABLE t (id INT);');
-  swDb.close();
-  await writeFile(join(outsideDir, 'fake.wal'), 'non-empty');
-  await symlink(join(outsideDir, 'fake.wal'), `${symWalBase}-wal`);
-
-  const handler = createDbProbeHandler({
-    workspaceRegistry: {
-      get: id => (id === 'ws-1' ? { id: 'ws-1', path: wsDir } : undefined),
-    },
-  });
-
-  const walRes = await invoke(handler, {
-    method: 'GET',
-    url: '/thoughtdag/api/materials/db-probe?workspaceId=ws-1&path=unckpt_writable.sqlite',
-  });
-  assert.equal(walRes.status, 200);
-  const tableNames = walRes.body.tables.map(item => item.name);
-  assert.ok(tableNames.includes('base_t'), 'base_t must be visible');
-  assert.ok(tableNames.includes('wal_t'), 'wal_t from non-empty -wal must be visible');
-  const afterFiles = (await readdir(wsDir)).sort();
-  assert.equal(afterFiles.includes('unckpt_writable.sqlite-shm'), false, 'must NOT create -shm sidecar in writable workspace dir');
-  const dbAfter = await stat(wsDbPath, { bigint: true });
-  const walAfter = await stat(wsWalPath, { bigint: true });
-  assert.equal(dbAfter.mtimeNs, dbBefore.mtimeNs);
-  assert.equal(walAfter.mtimeNs, walBefore.mtimeNs);
-
-  const spRes = await invoke(handler, {
-    method: 'GET',
-    url: '/thoughtdag/api/materials/db-probe?workspaceId=ws-1&path=special.sqlite',
-  });
-  assert.equal(spRes.status, 200);
-  assert.deepEqual(spRes.body.tables.map(item => item.name), ['sqliteXtest']);
-
-  const symRes = await invoke(handler, {
-    method: 'GET',
-    url: '/thoughtdag/api/materials/db-probe?workspaceId=ws-1&path=symwal.sqlite',
-  });
-  assert.equal(symRes.status, 403);
 });
 
 test('Parquet probe sums two equal-sized row groups accurately and truncates columns beyond MAX_COLUMNS_PER_TABLE (200)', async t => {

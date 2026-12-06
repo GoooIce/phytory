@@ -34,7 +34,6 @@ import {
 import { redactSensitiveText } from '../../packages/workbench-protocols/src/redaction.mjs'
 import { HostRouteError, safeService, sendJson as send } from './host-utils.mjs'
 import { createWorkItem, scanPhytoryTruth, updateWorkItem } from './phytory-store.mjs'
-import { getSharedWorkflowHooksRegistry } from './workflow-hooks.mjs'
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -340,13 +339,16 @@ export async function handlePhytoryDiagnosticRoute({
   validateWorkspaceId,
   resolveWorkspace,
   refreshAndBroadcast,
+  workflowHooks = null,
 }) {
   // GET /diagnostics/probes?phase=1|4 (declarative read-only domain-pack probes)
   if (req.method === 'GET' && subpath === '/diagnostics/probes') {
     const url = new URL(req.url ?? '', 'http://localhost')
     const rawPhase = url.searchParams.get('phase')
     const phase = rawPhase === '1' || rawPhase === '4' ? Number(rawPhase) : null
-    const probes = getSharedWorkflowHooksRegistry().getDiagnosticProbes({ phase })
+    const probes = workflowHooks && typeof workflowHooks.getDiagnosticProbes === 'function'
+      ? workflowHooks.getDiagnosticProbes({ phase })
+      : []
     return send(res, 200, { probes })
   }
 

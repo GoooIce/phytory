@@ -2,7 +2,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { scrollWithinCanvasReader } from './reading-scroll.ts';
 import { useShallow } from 'zustand/react/shallow';
 import { useWorkbench } from '../store.ts';
-import { executionKey, useCanvasExecutions, type CanvasExecutionView } from '../lib/canvas-execution.ts';
+import { executionKey, useCanvasExecutions, type CanvasExecutionView } from '../lib/canvas-turn/index.ts';
 import type { ResearchRecordContext } from '../lib/research-evidence-locator.ts';
 import { CONDITION_LABEL } from '../lib/research.ts';
 import { investigationVerification, isVerificationCondition, resolveVerificationPredictionSource,

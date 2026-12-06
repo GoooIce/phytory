@@ -8,7 +8,7 @@
  *   - Single-select, multi-select, and freeform custom note
  *   - Collapsing past completed rounds into a decided-points strip + full read in right drawer
  */
-import type { ResearchQuestion, ResearchQuestionAnswer, ResearchQuestionReply } from './canvas-question.ts';
+import type { ResearchQuestion, ResearchQuestionAnswer, ResearchQuestionReply } from './canvas-execution-state.ts';
 import { normalizeScopedDomainProposals, type ScopedDomainDocProposal } from './domain-model-session.ts';
 import type { CanvasHostSnapshot } from './host-bridge.ts';
 import { parseSessionJsonl, type ParsedSession } from './session-turns.ts';

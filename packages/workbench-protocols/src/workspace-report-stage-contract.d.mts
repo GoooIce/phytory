@@ -67,11 +67,22 @@ export declare const DEFAULT_REPORT_QUERY_ROWS: 200;
 export declare const MAX_REPORT_FILTERS: 16;
 export declare const MAX_STAGE_BLOCKS: 24;
 export declare const MAX_SQL_LENGTH: 16000;
+export declare const MAX_SQL_IN_LIST_ITEMS: 100;
 export declare const MAX_ISOLATED_PANEL_MESSAGE_BYTES: number;
 export declare const MAX_STAGE_CONTEXT_CHIP_BYTES: number;
 export declare const MAX_CANVAS_REPLAY_CONTEXT_BYTES: number;
 export declare const MAX_VARIABLE_DICTIONARY_ENTRIES: 10000;
+export declare const DEFAULT_VARIABLE_DICTIONARY_SLICE_LIMIT: 200;
+export declare const MAX_VARIABLE_DICTIONARY_SLICE_LIMIT: 500;
 export declare const MAX_STAGE_VIEWS: 32;
+export declare const CHART_TOOL_NAMES: readonly [
+  'emit_analysis_chart',
+  'emit_publication_figure',
+  'run_statistical_chart',
+  'render_analysis_chart',
+  'flint_chart',
+  'flint_render_chart',
+];
 
 export declare const PACK_ID_RE: RegExp;
 export declare const REPORT_ID_RE: RegExp;
@@ -198,6 +209,7 @@ export interface VariableDictionaryEntry {
   valueLabels?: Record<string, string>;
   missingCodes?: SemanticMissingCodeDef[];
   useDefaultMissingCodes?: boolean;
+  completeness?: number;
 }
 
 export interface VariableDictionaryDef {
@@ -209,6 +221,117 @@ export interface VariableDictionaryDef {
   defaultMissingCodes: SemanticMissingCodeDef[];
   variables: VariableDictionaryEntry[];
   readOnly: true;
+}
+
+export interface VariableDictionarySlice {
+  id: string;
+  title: string;
+  description?: string;
+  version?: string;
+  totalVariables: number;
+  matchedVariables: number;
+  returnedVariables: number;
+  offset: number;
+  limit: number;
+  truncated: boolean;
+  hasMore: boolean;
+  defaultMissingCodes: SemanticMissingCodeDef[];
+  groups: string[];
+  variables: VariableDictionaryEntry[];
+}
+
+export type KpiStripTone = 'neutral' | 'ok' | 'warn' | 'danger';
+export type KpiStripTrend = 'up' | 'down' | 'flat' | 'neutral';
+
+export interface KpiStripItemPayload {
+  id: string;
+  label: string;
+  value: number | string;
+  unit?: string;
+  delta?: number | string;
+  deltaLabel?: string;
+  trend?: KpiStripTrend;
+  tone?: KpiStripTone;
+  excludesSemanticMissing?: boolean;
+  note?: string;
+  entityKey?: string;
+  entityValue?: string;
+}
+
+export interface KpiStripBlockPayload {
+  items: KpiStripItemPayload[];
+  subtitle?: string;
+  note?: string;
+  excludesSemanticMissing?: boolean;
+}
+
+export interface RankedCandidateThresholdConfig {
+  metric?: string;
+  label?: string;
+  direction?: 'asc' | 'desc';
+  min?: number;
+  max?: number;
+  step?: number;
+  defaultValue?: number;
+}
+
+export interface RankedCandidateMetricDef {
+  key: string;
+  label: string;
+  weight?: number;
+  defaultWeight?: number;
+  direction?: 'asc' | 'desc';
+  higherIsBetter?: boolean;
+  min?: number;
+  max?: number;
+  unit?: string;
+}
+
+export interface RankedCandidateItemPayload {
+  id: string;
+  label: string;
+  subtitle?: string;
+  entityKey?: string;
+  entityValue?: string;
+  score?: number;
+  scores?: Record<string, number>;
+  badge?: string;
+  tags?: string[];
+  note?: string;
+  metadata?: Record<string, string | number | boolean>;
+}
+
+export interface RankedCandidatesBlockPayload {
+  entityKey?: string;
+  items: RankedCandidateItemPayload[];
+  metrics?: RankedCandidateMetricDef[];
+  defaultWeights?: Record<string, number>;
+  threshold?: RankedCandidateThresholdConfig;
+  thresholdMetric?: string;
+  thresholdDirection?: 'asc' | 'desc';
+  minThreshold?: number;
+  maxThreshold?: number;
+  maxDisplay?: number;
+  deterministic: true;
+}
+
+export interface VariableDictionaryBlockPayload {
+  id?: string;
+  title?: string;
+  description?: string;
+  version?: string;
+  useWorkspaceDictionary?: boolean;
+  defaultMissingCodes: SemanticMissingCodeDef[];
+  variables: VariableDictionaryEntry[];
+  totalCount: number;
+  totalVariables: number;
+  matchedVariables: number;
+  returnedVariables: number;
+  offset: number;
+  limit: number;
+  truncated: boolean;
+  hasMore: boolean;
+  groups: string[];
 }
 
 export interface AnalysisIndexSourceFileDef {
@@ -541,6 +664,22 @@ export declare function validateReadOnlyReportSql(
   | { ok: true; sql: string; params: string[]; hasPositionalParams: boolean }
   | { ok: false; error: string };
 
+export type SqlBoundScalar = string | number | boolean | null;
+
+export declare function bindReadOnlyReportSql(
+  sql: unknown,
+  params?: Record<string, unknown> | null,
+  options?: { dialect?: 'generic' | 'sqlite'; maxListItems?: number },
+):
+  | { ok: true; sql: string; boundValues: SqlBoundScalar[]; params: string[] }
+  | { ok: false; error: string };
+
+export declare function filterMissingCodesForSqlColType(
+  codes: readonly (string | number)[],
+  colType: string | null | undefined,
+  options?: { strictTyped?: boolean },
+): Array<string | number>;
+
 export declare function validateReportSubscribesTo(
   raw: unknown,
 ): { ok: true; subscribesTo: ReportSubscribesTo | undefined } | { ok: false; error: string };
@@ -601,10 +740,182 @@ export declare function validateVariableDictionary(
   raw: unknown,
 ): { ok: true; dictionary: VariableDictionaryDef } | { ok: false; error: string };
 
+export interface ParsedSessionLogJsonl {
+  sessionId: string | null;
+  cwd: string | null;
+  events: Record<string, unknown>[];
+}
+
+export interface ExtractedSessionToolOutput {
+  toolName: string;
+  payload: Record<string, unknown>;
+  seq: number;
+  turnIndex: number;
+}
+
+export interface DecodedSessionStageOutput {
+  id: string;
+  kind: 'stage_action' | 'analysis_chart';
+  action: string;
+  sessionId: string | null;
+  turnIndex: number;
+  seq: number;
+  toolName: string;
+  rawAction: Record<string, unknown>;
+  reportId?: string;
+  title?: string;
+  stageViewId?: string;
+  focusedEntity?: FocusedEntityRef | null;
+  chart?: Record<string, unknown>;
+}
+
+export declare function resolveVariableMissingCodeDefs(
+  entry: VariableDictionaryEntry | Record<string, unknown> | null | undefined,
+  defaultMissingCodes?: readonly (SemanticMissingCodeDef | string | number)[],
+): SemanticMissingCodeDef[];
+
 export declare function resolveVariableMissingCodes(
   dictionary: VariableDictionaryDef | null | undefined,
   columnName: string,
 ): Array<string | number>;
+
+export declare function matchesVariableDictionaryQuery(
+  entry: (VariableDictionaryEntry & { resolvedMissingCodes?: readonly SemanticMissingCodeDef[] }) | Record<string, unknown>,
+  options?: {
+    query?: string;
+    group?: string;
+    defaultMissingCodes?: readonly (SemanticMissingCodeDef | string | number)[];
+  },
+): boolean;
+
+export declare function filterVariableDictionaryEntries<T extends VariableDictionaryEntry>(
+  entries: readonly T[],
+  options?: {
+    query?: string;
+    group?: string;
+    defaultMissingCodes?: readonly (SemanticMissingCodeDef | string | number)[];
+  },
+): T[];
+
+export declare function sliceVariableDictionary(
+  dict: VariableDictionaryDef | VariableDictionarySlice | null | undefined,
+  options?: {
+    query?: string;
+    group?: string;
+    offset?: number;
+    limit?: number;
+  },
+): VariableDictionarySlice | null;
+
+export declare function validateVariableDictionarySlicePayload(
+  raw: unknown,
+  options?: {
+    label?: string;
+    requireIdAndTitle?: boolean;
+    allowUseWorkspaceDictionary?: boolean;
+    maxVariables?: number;
+  },
+):
+  | {
+      ok: true;
+      slice: Omit<VariableDictionarySlice, 'id' | 'title'> & {
+        id?: string;
+        title?: string;
+        useWorkspaceDictionary?: boolean;
+      };
+    }
+  | { ok: false; error: string };
+
+export declare function normalizeVariableDictionarySlice(
+  raw: unknown,
+  options?: { maxVariables?: number },
+): VariableDictionarySlice | null;
+
+export declare function validateKpiStripPayload(
+  rawPayload: unknown,
+  blockId?: string,
+): { ok: true; payload: KpiStripBlockPayload } | { ok: false; error: string };
+
+export declare function validateRankedCandidatesPayload(
+  rawPayload: unknown,
+  blockId?: string,
+): { ok: true; payload: RankedCandidatesBlockPayload } | { ok: false; error: string };
+
+export declare function validateVariableDictionaryBlockPayload(
+  rawPayload: unknown,
+  blockId?: string,
+  options?: { maxVariables?: number },
+): { ok: true; payload: VariableDictionaryBlockPayload } | { ok: false; error: string };
+
+export declare function validateStageBlock(
+  rawBlock: unknown,
+  index: number,
+): { ok: true; block: ReportStageBlock } | { ok: false; error: string };
+
+export declare function extractTextFromContent(content: unknown): string;
+
+export declare function tryParseJsonObject(raw: unknown): Record<string, unknown> | null;
+
+export declare function canonicalArtifactCardId(
+  rawId: string | undefined | null,
+  options?: { sessionId?: string | null; kind?: 'chart' | 'composed'; seq?: number | string },
+): string;
+
+export declare function unwrapStageActionEnvelope(raw: unknown): unknown;
+
+export declare function normalizeChartToComposedReportAction(
+  chartPayload: unknown,
+  meta?: { sessionId?: string | null; toolName?: string; seq?: number },
+): Record<string, unknown> | null;
+
+export declare function buildComposedReportArtifactCard(
+  report: {
+    id?: string;
+    title: string;
+    badge?: string;
+    subtitle?: string;
+    blocks?: ReportStageBlock[];
+    chart?: Record<string, unknown>;
+    table?: ReportStageTable;
+    provenance?: Record<string, unknown>;
+  },
+  meta?: {
+    sessionId?: string | null;
+    kind?: 'chart' | 'composed';
+    toolName?: string;
+    seq?: number;
+    pinned?: boolean;
+    updatedAt?: string | number;
+  },
+): ReportStageCard | null;
+
+export declare function buildChartArtifactCard(
+  chartPayload: unknown,
+  meta?: {
+    sessionId?: string | null;
+    toolName?: string;
+    seq?: number;
+    pinned?: boolean;
+    updatedAt?: string | number;
+  },
+): ReportStageCard | null;
+
+export declare function parseSessionLogJsonl(logText: string): ParsedSessionLogJsonl;
+
+export declare function extractSessionToolOutputs(
+  eventsOrLogText: string | readonly unknown[],
+  options?: { sessionId?: string | null },
+): { sessionId: string | null; outputs: ExtractedSessionToolOutput[] };
+
+export declare function extractSessionStageOutputs(
+  eventsOrLogText: string | readonly unknown[],
+  options?: { sessionId?: string | null },
+): DecodedSessionStageOutput[];
+
+export declare function extractSessionArtifactCards(
+  eventsOrLogText: string | readonly unknown[],
+  options?: { sessionId?: string | null; updatedAt?: string | number },
+): ReportStageCard[];
 
 export declare function validateDomainReportPreset(
   preset: unknown,

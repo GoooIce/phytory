@@ -374,18 +374,29 @@ def parse_missing_codes_map(raw_json: str) -> dict[str, list]:
 
 def filter_codes_for_col_type(codes: list, col_type: str, strict_typed: bool) -> list:
     upper = (col_type or "").upper()
-    is_numeric = any(
+    is_numeric = "INTERVAL" not in upper and any(
         tok in upper
-        for tok in ("INT", "DOUBLE", "FLOAT", "REAL", "DEC", "NUM", "HUGEINT")
+        for tok in ("HUGEINT", "INT", "DOUBLE", "DOUB", "FLOAT", "FLOA", "REAL", "DEC", "NUM")
     )
     is_text = any(tok in upper for tok in ("CHAR", "TEXT", "STRING", "CLOB"))
     if is_numeric:
-        return [c for c in codes if isinstance(c, (int, float)) and not isinstance(c, bool)]
+        return [
+            c
+            for c in codes
+            if isinstance(c, (int, float)) and not isinstance(c, bool) and math.isfinite(c)
+        ]
     if is_text:
-        return [c for c in codes if isinstance(c, str)]
+        return [c for c in codes if isinstance(c, str) and "\x00" not in c]
     if strict_typed:
         return []
-    return list(codes)
+    return [
+        c
+        for c in codes
+        if (
+            (isinstance(c, (int, float)) and not isinstance(c, bool) and math.isfinite(c))
+            or (isinstance(c, str) and "\x00" not in c)
+        )
+    ]
 
 
 def quote_ident(name: str) -> str:

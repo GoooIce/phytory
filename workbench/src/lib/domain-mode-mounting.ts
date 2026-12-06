@@ -26,7 +26,6 @@ import type { WorkbenchLocale } from './settings.ts';
 
 export type MountPhase = DynamicSkillMountPhase;
 export type RouteKind = DynamicSkillRouteKind;
-export type McpLifecycle = 'stopped' | 'scope_ready' | 'active';
 
 export const BUILTIN_GENERAL_PRESET_IDS: readonly string[] = DYNAMIC_SKILL_BUILTIN_PRESETS;
 
@@ -66,15 +65,6 @@ export interface DynamicSkillMountRecord {
   quickTaskId?: string;
 }
 
-export interface DomainModeMountingState {
-  defaultPreset: string;
-  draftPresetOverride: string | null;
-  sessionLockedPreset: string | null;
-  pendingQuickTaskId: string | null;
-  mcpLifecycle: McpLifecycle;
-  turn: DomainModeTurnMountState;
-}
-
 export interface GroupedPresetCatalog {
   builtinOptions: readonly DshPresetOption[];
   domainOptions: readonly DomainModeSummary[];
@@ -101,23 +91,6 @@ export interface LocalPreMountDecision {
   turn: DomainModeTurnMountState;
 }
 
-export type DomainModeMountingAction =
-  | { type: 'SET_DEFAULT_PRESET'; presetId: string }
-  | { type: 'SET_DRAFT_PRESET_OVERRIDE'; presetId: string | null }
-  | { type: 'LOCK_SESSION_PRESET'; presetId: string }
-  | { type: 'START_NEW_SESSION'; presetId?: string }
-  | { type: 'PICK_QUICK_TASK'; taskId: string }
-  | {
-      type: 'SET_COMPOSER_TEXT';
-      text: string;
-      activePreset: string;
-      quickTasks: readonly DomainQuickTaskDef[];
-    }
-  | { type: 'BEGIN_TURN_MOUNT'; turn: DomainModeTurnMountState }
-  | { type: 'RESOLVE_TURN_MOUNT'; result: DynamicSkillMountResult }
-  | { type: 'TOGGLE_EXPANDED_SKILL'; skillId: string | null }
-  | { type: 'SET_MCP_ACTIVE' };
-
 const EMPTY_CAPABILITIES: DomainModeStaticCapabilities = Object.freeze({
   subdomainCount: 0,
   dynamicSkillCount: 0,
@@ -129,55 +102,6 @@ const EMPTY_CAPABILITIES: DomainModeStaticCapabilities = Object.freeze({
 
 export function isBuiltinPresetId(presetId: string | undefined | null): boolean {
   return isBuiltinGeneralPreset(presetId ?? '');
-}
-
-export function resolveEffectiveCanvasPreset(
-  defaultPreset: string,
-  draftPresetOverride: string | null | undefined,
-): string {
-  const override = typeof draftPresetOverride === 'string' && draftPresetOverride.trim()
-    ? draftPresetOverride.trim()
-    : null;
-  if (override) return override;
-  return typeof defaultPreset === 'string' && defaultPreset.trim() ? defaultPreset.trim() : 'standard';
-}
-
-export function resolveEffectiveSessionPreset(
-  defaultPreset: string,
-  sessionLockedPreset: string | null | undefined,
-  hasTurns: boolean,
-): string {
-  if (hasTurns && typeof sessionLockedPreset === 'string' && sessionLockedPreset.trim()) {
-    return sessionLockedPreset.trim();
-  }
-  return typeof defaultPreset === 'string' && defaultPreset.trim() ? defaultPreset.trim() : 'standard';
-}
-
-export function createIdleTurnMountState(): DomainModeTurnMountState {
-  return {
-    phase: 'idle',
-    routeKind: 'none',
-    mountedSkills: [],
-    expandedSkillId: null,
-    decisionDurationMs: null,
-    reasonCode: null,
-  };
-}
-
-export function createInitialDomainModeMountingState(
-  defaultPreset = 'standard',
-): DomainModeMountingState {
-  const cleanDefault = typeof defaultPreset === 'string' && defaultPreset.trim()
-    ? defaultPreset.trim()
-    : 'standard';
-  return {
-    defaultPreset: cleanDefault,
-    draftPresetOverride: null,
-    sessionLockedPreset: null,
-    pendingQuickTaskId: null,
-    mcpLifecycle: isBuiltinPresetId(cleanDefault) ? 'stopped' : 'scope_ready',
-    turn: createIdleTurnMountState(),
-  };
 }
 
 export function partitionExecutionModePresets(
@@ -485,125 +409,6 @@ export function toDynamicSkillMountRecord(
     ...(turn.stopConditions?.length ? { stopConditions: [...turn.stopConditions] } : {}),
     ...(turn.quickTaskId ? { quickTaskId: turn.quickTaskId } : {}),
   };
-}
-
-export function reduceDomainModeMounting(
-  state: DomainModeMountingState,
-  action: DomainModeMountingAction,
-): DomainModeMountingState {
-  switch (action.type) {
-    case 'SET_DEFAULT_PRESET': {
-      const nextPreset = action.presetId.trim() || 'standard';
-      const isBuiltin = isBuiltinPresetId(nextPreset);
-      return {
-        ...state,
-        defaultPreset: nextPreset,
-        draftPresetOverride: null,
-        pendingQuickTaskId: isBuiltin ? null : state.pendingQuickTaskId,
-        mcpLifecycle: isBuiltin ? 'stopped' : (state.mcpLifecycle === 'active' ? 'active' : 'scope_ready'),
-      };
-    }
-
-    case 'SET_DRAFT_PRESET_OVERRIDE': {
-      const clean = typeof action.presetId === 'string' && action.presetId.trim()
-        ? action.presetId.trim()
-        : null;
-      const override = clean && clean !== state.defaultPreset ? clean : null;
-      const effective = resolveEffectiveCanvasPreset(state.defaultPreset, override);
-      const isBuiltin = isBuiltinPresetId(effective);
-      return {
-        ...state,
-        draftPresetOverride: override,
-        pendingQuickTaskId: isBuiltin ? null : state.pendingQuickTaskId,
-        mcpLifecycle: isBuiltin ? 'stopped' : (state.mcpLifecycle === 'active' ? 'active' : 'scope_ready'),
-      };
-    }
-
-    case 'LOCK_SESSION_PRESET': {
-      const locked = action.presetId.trim() || state.defaultPreset;
-      const isBuiltin = isBuiltinPresetId(locked);
-      return {
-        ...state,
-        sessionLockedPreset: locked,
-        mcpLifecycle: isBuiltin ? 'stopped' : (state.mcpLifecycle === 'active' ? 'active' : 'scope_ready'),
-      };
-    }
-
-    case 'START_NEW_SESSION': {
-      const nextDefault = typeof action.presetId === 'string' && action.presetId.trim()
-        ? action.presetId.trim()
-        : state.defaultPreset;
-      const isBuiltin = isBuiltinPresetId(nextDefault);
-      return {
-        ...state,
-        defaultPreset: nextDefault,
-        sessionLockedPreset: null,
-        pendingQuickTaskId: null,
-        mcpLifecycle: isBuiltin ? 'stopped' : 'scope_ready',
-        turn: createIdleTurnMountState(),
-      };
-    }
-
-    case 'PICK_QUICK_TASK': {
-      const taskId = action.taskId.trim();
-      if (!taskId) return state;
-      return {
-        ...state,
-        pendingQuickTaskId: taskId,
-      };
-    }
-
-    case 'SET_COMPOSER_TEXT': {
-      const nextPending = reconcilePendingQuickTask(
-        state.pendingQuickTaskId,
-        action.text,
-        action.activePreset,
-        action.quickTasks,
-      );
-      if (nextPending === state.pendingQuickTaskId) return state;
-      return {
-        ...state,
-        pendingQuickTaskId: nextPending,
-      };
-    }
-
-    case 'BEGIN_TURN_MOUNT': {
-      return {
-        ...state,
-        pendingQuickTaskId: null,
-        turn: action.turn,
-      };
-    }
-
-    case 'RESOLVE_TURN_MOUNT': {
-      return {
-        ...state,
-        turn: turnMountStateFromResult(action.result),
-      };
-    }
-
-    case 'TOGGLE_EXPANDED_SKILL': {
-      const nextExpanded = state.turn.expandedSkillId === action.skillId ? null : action.skillId;
-      return {
-        ...state,
-        turn: {
-          ...state.turn,
-          expandedSkillId: nextExpanded,
-        },
-      };
-    }
-
-    case 'SET_MCP_ACTIVE': {
-      if (state.mcpLifecycle === 'stopped') return state;
-      return {
-        ...state,
-        mcpLifecycle: 'active',
-      };
-    }
-
-    default:
-      return state;
-  }
 }
 
 function asPlainRecord(value: unknown): Record<string, unknown> | null {

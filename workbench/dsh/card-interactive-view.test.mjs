@@ -6,15 +6,11 @@ import {
   CARD_VIEW_AUDIT_PATH,
   CARD_VIEW_DECIDE_PATH,
   CARD_VIEW_MODELS_PATH,
-  MAGPIE_DECIDERS_HEADER,
   createCardInteractiveViewFetchHandler,
   createCardInteractiveViewHandler,
-  filterMagpieDecisionModels,
-  normalizeMagpieDecisionsUrl,
-  normalizeMagpieModelsUrl,
-  normalizeSystemOneUrl,
   registerCardInteractiveView,
 } from './card-interactive-view.mjs'
+import { MAGPIE_DECIDERS_HEADER } from './dual-driver-decision.mjs'
 import { apply as applyWorkbenchHost } from './index.mjs'
 import {
   callNodeHandler,
@@ -82,66 +78,6 @@ function createCredentialsMap(entries = {}) {
 }
 
 const makeTempDir = (t) => withTempWorkspace(t, { prefix: 'card-view-test-' })
-
-test('URL normalizers and filterMagpieDecisionModels handle /v1 variants and reject unsafe URLs', () => {
-  assert.equal(normalizeMagpieModelsUrl('http://127.0.0.1:3425/v1'), 'http://127.0.0.1:3425/v1/models')
-  assert.equal(normalizeMagpieModelsUrl('http://127.0.0.1:3425/v1/'), 'http://127.0.0.1:3425/v1/models')
-  assert.equal(normalizeMagpieModelsUrl('http://127.0.0.1:3425'), 'http://127.0.0.1:3425/v1/models')
-  assert.equal(normalizeMagpieModelsUrl('http://127.0.0.1:3425/gw/v1'), 'http://127.0.0.1:3425/gw/v1/models')
-
-  assert.equal(normalizeMagpieDecisionsUrl('http://127.0.0.1:3425/v1'), 'http://127.0.0.1:3425/v1/decisions')
-  assert.equal(normalizeMagpieDecisionsUrl('http://127.0.0.1:3425'), 'http://127.0.0.1:3425/v1/decisions')
-  assert.equal(normalizeMagpieDecisionsUrl('http://127.0.0.1:3425/v1/decisions'), 'http://127.0.0.1:3425/v1/decisions')
-
-  assert.equal(normalizeSystemOneUrl('http://127.0.0.1:8787'), 'http://127.0.0.1:8787/v1/systemone')
-  assert.equal(normalizeSystemOneUrl('http://127.0.0.1:8787/'), 'http://127.0.0.1:8787/v1/systemone')
-  assert.equal(normalizeSystemOneUrl('http://127.0.0.1:8787/v1'), 'http://127.0.0.1:8787/v1/systemone')
-  assert.equal(normalizeSystemOneUrl('http://127.0.0.1:8787/v1/systemone'), 'http://127.0.0.1:8787/v1/systemone')
-
-  assert.equal(normalizeSystemOneUrl('http://alice:secret@127.0.0.1:8787'), null)
-  assert.equal(normalizeSystemOneUrl('ftp://127.0.0.1:8787'), null)
-  assert.equal(normalizeSystemOneUrl('file:///etc/passwd'), null)
-  assert.equal(normalizeSystemOneUrl('http://127.0.0.1:8787?token=abc'), null)
-  assert.equal(normalizeMagpieModelsUrl('https://user:pass@127.0.0.1:3425/v1'), null)
-
-  const filtered = filterMagpieDecisionModels({
-    data: [
-      { id: 'gpt-5-chat', kind: 'chat', owned_by: 'openai' },
-      {
-        id: 'clef-flash',
-        kind: 'decision',
-        name: 'Clef Flash',
-        provider: 'clef',
-        is_group: false,
-        native_endpoints: ['/v1/systemone', '/v1/decisions'],
-        secret_internal: 'should-be-dropped',
-      },
-      {
-        id: 'deciders-auto',
-        owned_by: 'magpie',
-        is_group: true,
-        native_endpoints: ['/v1/decisions'],
-      },
-      { id: 'deepseek-chat', owned_by: 'deepseek' },
-    ],
-  })
-  assert.deepEqual(filtered, [
-    {
-      id: 'clef-flash',
-      name: 'Clef Flash',
-      provider: 'clef',
-      isGroup: false,
-      endpoints: ['/v1/systemone', '/v1/decisions'],
-    },
-    {
-      id: 'deciders-auto',
-      name: 'deciders-auto',
-      provider: 'magpie',
-      isGroup: true,
-      endpoints: ['/v1/decisions'],
-    },
-  ])
-})
 
 test('GET /models sends X-Magpie-Deciders: 1 + host Authorization, filters decision models, caches with ?refresh=1, and never leaks secrets', async (t) => {
   const dir = await makeTempDir(t)
@@ -835,6 +771,26 @@ test('enforces HTTP security fence, mounts cleanly via registerCardInteractiveVi
   const fetchHandler = createCardInteractiveViewFetchHandler({}, { stateDir: dir })
   const crossSite = await fetchHandler(makeFetchReq('GET', CARD_VIEW_MODELS_PATH, undefined, { 'sec-fetch-site': 'cross-site' }))
   assert.equal(crossSite.status, 403)
+  assert.equal((await fetchHandler(makeFetchReq('GET', `http://evil.example${CARD_VIEW_MODELS_PATH}`))).status, 403)
+  assert.equal((await fetchHandler(makeFetchReq('POST', CARD_VIEW_DECIDE_PATH, '{"__proto__":{"polluted":true}}'))).status, 400)
+  assert.equal((await fetchHandler(makeFetchReq('POST', CARD_VIEW_DECIDE_PATH, { decisionModel: 123, response: 'x' }))).status, 400)
+
+  let cardViewCancelCalled = false
+  const oversizedCardStream = new ReadableStream({
+    pull(controller) {
+      controller.enqueue(new TextEncoder().encode('x'.repeat(256 * 1024)))
+    },
+    cancel() {
+      cardViewCancelCalled = true
+    },
+  })
+  const oversizedCardRes = await fetchHandler(new Request(`http://127.0.0.1:3080${CARD_VIEW_DECIDE_PATH}`, {
+    method: 'POST',
+    body: oversizedCardStream,
+    duplex: 'half',
+  }))
+  assert.equal(oversizedCardRes.status, 413)
+  assert.equal(cardViewCancelCalled, true)
 
   const fetchModels = await fetchHandler(makeFetchReq('GET', CARD_VIEW_MODELS_PATH))
   assert.equal(fetchModels.status, 200)

@@ -6,10 +6,8 @@
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { inspect } from 'node:util';
-import {
-  getSharedActiveTasksRegistry,
-  updateSharedSidecarEndpoint,
-} from '../../../workbench/dsh/active-tasks-registry.mjs';
+import { getSharedActiveTasksRegistry } from '../../../workbench/dsh/active-tasks-registry.mjs';
+import { publishHostSidecarEndpointUpdate } from '../../../workbench/dsh/domain-pack-runtime.mjs';
 
 const MAX_FATAL_DIAGNOSTIC_CHARS = 64 * 1024;
 
@@ -129,7 +127,7 @@ async function main() {
       return;
     }
     if (msg.type === 'sidecar-endpoint-update') {
-      const record = updateSharedSidecarEndpoint({
+      const record = publishHostSidecarEndpointUpdate({
         packId: msg.packId,
         baseUrl: msg.baseUrl ?? null,
         status: msg.status || (msg.baseUrl ? 'ready' : 'stopped'),

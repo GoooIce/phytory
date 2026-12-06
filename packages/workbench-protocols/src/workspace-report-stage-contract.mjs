@@ -22,6 +22,7 @@ export {
   MAX_ISOLATED_PANEL_MESSAGE_BYTES,
   MAX_REPORT_FILTERS,
   MAX_REPORT_QUERY_ROWS,
+  MAX_SQL_IN_LIST_ITEMS,
   MAX_SQL_LENGTH,
   MAX_STAGE_BLOCKS,
   MAX_STAGE_CONTEXT_CHIP_BYTES,
@@ -50,10 +51,21 @@ export {
   validateWorkspaceRelativeReportPath,
 } from './report-stage/constants.mjs';
 
-export { validateReadOnlyReportSql } from './report-stage/sql.mjs';
+export {
+  bindReadOnlyReportSql,
+  filterMissingCodesForSqlColType,
+  validateReadOnlyReportSql,
+} from './report-stage/sql.mjs';
 
 export {
+  DEFAULT_VARIABLE_DICTIONARY_SLICE_LIMIT,
+  MAX_VARIABLE_DICTIONARY_SLICE_LIMIT,
+  filterVariableDictionaryEntries,
+  matchesVariableDictionaryQuery,
+  normalizeVariableDictionarySlice,
+  resolveVariableMissingCodeDefs,
   resolveVariableMissingCodes,
+  sliceVariableDictionary,
   validateAnalysisIndexManifest,
   validateFocusEntityObject,
   validateReportFilterDefs,
@@ -61,6 +73,7 @@ export {
   validateReportSubscribesTo,
   validateSharedFiltersMap,
   validateVariableDictionary,
+  validateVariableDictionarySlicePayload,
 } from './report-stage/filters-and-dictionary.mjs';
 
 export {
@@ -71,7 +84,13 @@ export {
   validateWorkspaceStageConfig,
 } from './report-stage/presets-and-views.mjs';
 
-export { normalizeReportStageCard } from './report-stage/blocks-and-cards.mjs';
+export {
+  normalizeReportStageCard,
+  validateKpiStripPayload,
+  validateRankedCandidatesPayload,
+  validateStageBlock,
+  validateVariableDictionaryBlockPayload,
+} from './report-stage/blocks-and-cards.mjs';
 
 export {
   validateCanvasReplayContext,
@@ -80,3 +99,18 @@ export {
   validateStageAction,
   validateStageContextChipPayload,
 } from './report-stage/actions-and-bridge.mjs';
+
+export {
+  CHART_TOOL_NAMES,
+  buildChartArtifactCard,
+  buildComposedReportArtifactCard,
+  canonicalArtifactCardId,
+  extractSessionArtifactCards,
+  extractSessionStageOutputs,
+  extractSessionToolOutputs,
+  extractTextFromContent,
+  normalizeChartToComposedReportAction,
+  parseSessionLogJsonl,
+  tryParseJsonObject,
+  unwrapStageActionEnvelope,
+} from './report-stage/session-log-decoder.mjs';

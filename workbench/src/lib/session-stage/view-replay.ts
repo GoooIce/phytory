@@ -15,7 +15,6 @@ import {
   nextStageId,
   type ApplyCanvasViewReplayOptions,
   type ApplyCanvasViewReplayResult,
-  type PendingCanvasViewReplay,
   type SelectedVariableRef,
   type StageCategory,
   type StageViewReplayBanner,
@@ -23,12 +22,6 @@ import {
   type WorkspaceStageSlice,
 } from './types.ts';
 import { resolveEffectiveSharedFilterDefs } from './stage-filtering.ts';
-
-export interface PendingCanvasViewReplayState {
-  optimisticShared: Record<string, ReportFilterValue>;
-  pendingViewReplay: PendingCanvasViewReplay;
-  result: ApplyCanvasViewReplayResult;
-}
 
 export interface EvaluatedCanvasViewReplay {
   status: ViewReplayStatus;
@@ -62,37 +55,6 @@ export function hasWorkspaceReplayMetadata(slice: WorkspaceStageSlice): boolean 
     || slice.analysisIndexFingerprint !== null
     || slice.analysisIndexes.length > 0,
   );
-}
-
-export function buildPendingCanvasViewReplayState(
-  replayContext: CanvasReplayContext,
-  options: ApplyCanvasViewReplayOptions,
-  now: number,
-): PendingCanvasViewReplayState {
-  const optimisticShared: Record<string, ReportFilterValue> = {};
-  for (const [k, v] of Object.entries(replayContext.sharedFilters ?? {})) {
-    if (v !== null && v !== undefined) optimisticShared[k] = v;
-  }
-  const pendingViewReplay: PendingCanvasViewReplay = {
-    sourceNodeId: options.sourceNodeId,
-    ...(options.sourceNodeTitle ? { sourceNodeTitle: options.sourceNodeTitle } : {}),
-    replayContext,
-    ...(options.refresh !== undefined ? { refresh: options.refresh } : {}),
-    requestedAt: now,
-  };
-  return {
-    optimisticShared,
-    pendingViewReplay,
-    result: {
-      status: 'pending',
-      banner: null,
-      restoredStageViewId: null,
-      restoredCategory: 'overview',
-      restoredReportId: null,
-      restoredSharedFilters: optimisticShared,
-      restoredCardFilters: {},
-    },
-  };
 }
 
 /**

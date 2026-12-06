@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
-import { answerCanvasQuestion, cancelCanvasQuestion } from '../lib/canvas-execution.ts';
-import type { canvasQuestionCard, ResearchQuestionAnswer } from '../lib/canvas-question.ts';
-import { researchQuestionReplyLimit } from '../lib/canvas-question.ts';
+import { answerCanvasQuestion, cancelCanvasQuestion } from '../lib/canvas-turn/index.ts';
+import type { canvasQuestionCard, ResearchQuestionAnswer } from '../lib/canvas-turn/index.ts';
+import { researchQuestionReplyLimit } from '../lib/canvas-turn/index.ts';
 import {
   buildRecommendedRoundAnswers,
   hasAnyRoundRecommendation,

@@ -3,7 +3,7 @@ import {
   findMountedWorkspacePathNode,
 } from './canvas-mention-autocomplete.ts';
 import { deriveNodeDisplayTitle } from './canvas-context-topology.ts';
-import type { TurnSessionStrategy } from './dsh-canvas-session.ts';
+import type { TurnSessionStrategy } from './canvas-turn/index.ts';
 import { extractNodeWorkspaceArtifactPaths } from './execution-context.ts';
 import { buildShortCodeIndex } from './inline-citations.ts';
 import type { ContextPassMode, WorkbenchNode } from './model.ts';

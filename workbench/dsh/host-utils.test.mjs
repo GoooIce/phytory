@@ -4,12 +4,17 @@ import { Readable } from 'node:stream'
 import test from 'node:test'
 import {
   HostRouteError,
+  assertSafeTree,
   buildSystemOpenCommand,
+  createDualTransportHandlers,
+  mountDualTransportRoutes,
   openWithSystemDefault,
+  readFetchJsonBody,
   readJsonBody,
   resolveWorkspace,
   validateWorkspaceId,
 } from './host-utils.mjs'
+import { callNodeHandler, makeFetchReq, makeNodeReq } from './test-host.mjs'
 
 test('buildSystemOpenCommand never invokes cmd on win32 for URLs with shell metacharacters', () => {
   const hostileUrls = [
@@ -156,4 +161,147 @@ test('resolveWorkspace resolves from ctx.get or ctx.workspaceRegistry and fails 
     () => resolveWorkspace({ workspaceRegistry: map }, 'ws-empty', { notFoundMessage: 'workspace not found' }),
     err => err instanceof HostRouteError && err.status === 404 && err.message === 'workspace not found',
   )
+})
+
+test('assertSafeTree & JSON body readers reject prototype-pollution keys and cancel oversized Fetch streams with 413', async () => {
+  assert.equal(assertSafeTree({ ok: true, nested: [{ a: 1 }] }), true)
+  assert.equal(assertSafeTree(JSON.parse('{"__proto__":{"polluted":true}}')), false)
+  assert.equal(assertSafeTree(JSON.parse('{"nested":{"constructor":{"x":1}}}')), false)
+  assert.equal(assertSafeTree(JSON.parse('{"prototype":1}')), false)
+  assert.equal(assertSafeTree({ bad: Number.NaN }), false)
+
+  await assert.rejects(
+    readJsonBody(fakeReq(['{"__proto__":{"polluted":true}}'])),
+    err => err instanceof HostRouteError && err.status === 400,
+  )
+
+  // Streaming Fetch body exceeding maxBytes with no content-length cancels reader immediately
+  let cancelCalled = false
+  let pulls = 0
+  const encoder = new TextEncoder()
+  const stream = new ReadableStream({
+    pull(controller) {
+      pulls += 1
+      controller.enqueue(encoder.encode('x'.repeat(128)))
+    },
+    cancel() {
+      cancelCalled = true
+    },
+  })
+  const bigReq = new Request('http://127.0.0.1:3080/api/test', {
+    method: 'POST',
+    body: stream,
+    duplex: 'half',
+  })
+  await assert.rejects(
+    readFetchJsonBody(bigReq, 200),
+    err => err instanceof HostRouteError && err.status === 413,
+  )
+  assert.equal(cancelCalled, true, 'oversized Fetch stream reader must be cancelled')
+  assert.ok(pulls <= 3, `reader must stop pulling immediately after cap (got ${pulls} pulls)`)
+
+  const protoReq = makeFetchReq('POST', '/api/test', '{"nested":{"__proto__":{"admin":true}}}')
+  await assert.rejects(
+    readFetchJsonBody(protoReq, 1024),
+    err => err instanceof HostRouteError && err.status === 400,
+  )
+})
+
+test('createDualTransportHandlers & mountDualTransportRoutes uniformly enforce fence, methods, streaming 413, safe JSON, and dual mounting', async () => {
+  const routes = [
+    {
+      path: '/api/demo/ping',
+      methods: ['GET'],
+      label: 'demo ping',
+      handle: ({ searchParams }) => ({ ok: true, echo: searchParams.get('q') ?? '' }),
+    },
+    {
+      path: '/api/demo/submit',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'demo submit',
+      handle: async ({ readBody }) => ({ ok: true, body: await readBody() }),
+    },
+  ]
+
+  const { nodeHandler, fetchHandler } = createDualTransportHandlers({
+    routes,
+    mountPrefix: '/thoughtdag',
+    maxBodyBytes: 128,
+  })
+
+  // Node transport checks
+  assert.equal((await callNodeHandler(nodeHandler, makeNodeReq('GET', '/thoughtdag/api/demo/ping?q=hi'))).status, 200)
+  assert.equal((await callNodeHandler(nodeHandler, makeNodeReq('GET', '/api/demo/ping', undefined, { host: 'evil.example' }))).status, 403)
+  assert.equal((await callNodeHandler(nodeHandler, makeNodeReq('POST', '/api/demo/submit', { a: 1 }, { origin: '' }))).status, 403)
+  assert.equal((await callNodeHandler(nodeHandler, makeNodeReq('POST', '/api/demo/ping', {}))).status, 405)
+  assert.equal((await callNodeHandler(nodeHandler, makeNodeReq('GET', '/api/demo/missing'))).status, 404)
+  assert.equal((await callNodeHandler(nodeHandler, makeNodeReq('POST', '/api/demo/submit', '{"constructor":{}}'))).status, 400)
+  assert.equal((await callNodeHandler(nodeHandler, makeNodeReq('POST', '/api/demo/submit', JSON.stringify({ big: 'a'.repeat(200) })))).status, 413)
+
+  // Fetch transport checks (Host, Sec-Fetch-Site, Origin, method allowlist, safe JSON, streaming 413)
+  const okFetch = await fetchHandler(makeFetchReq('GET', '/api/demo/ping?q=ok'))
+  assert.equal(okFetch.status, 200)
+  assert.equal(okFetch.headers.get('cache-control'), 'no-store')
+  assert.deepEqual(await okFetch.json(), { ok: true, echo: 'ok' })
+
+  assert.equal((await fetchHandler(makeFetchReq('GET', 'http://evil.example/api/demo/ping'))).status, 403)
+  assert.equal((await fetchHandler(makeFetchReq('GET', '/api/demo/ping', undefined, { 'sec-fetch-site': 'cross-site' }))).status, 403)
+  assert.equal((await fetchHandler(makeFetchReq('POST', '/api/demo/submit', { a: 1 }, { origin: 'http://evil.example' }))).status, 403)
+  const wrongMethod = await fetchHandler(makeFetchReq('POST', '/api/demo/ping', {}))
+  assert.equal(wrongMethod.status, 405)
+  assert.equal(wrongMethod.headers.get('allow'), 'GET')
+  assert.equal((await fetchHandler(makeFetchReq('POST', '/api/demo/submit', '{"__proto__":{"x":1}}'))).status, 400)
+  assert.equal((await fetchHandler(makeFetchReq('POST', '/api/demo/submit', JSON.stringify({ big: 'z'.repeat(200) })))).status, 413)
+
+  // mountDualTransportRoutes registers both connection.fetch and webServer and disposes in reverse
+  const fetchRegs = []
+  const webRegs = []
+  const disposed = []
+  const mockCtx = {
+    webServer: {
+      register(r) {
+        webRegs.push(r)
+        return () => disposed.push(`web:${r.path}`)
+      },
+    },
+    inject(deps, cb) {
+      if (deps.includes('connection')) {
+        cb({
+          connection: {
+            fetch: {
+              register(r) {
+                fetchRegs.push(r)
+                return () => disposed.push(`fetch:${r.path}`)
+              },
+            },
+          },
+          effect: fn => fn(),
+        })
+      }
+    },
+    effect: fn => fn(),
+  }
+  const dispose = mountDualTransportRoutes(mockCtx, {
+    webServerKind: 'exact',
+    routes,
+    mountPrefix: '/thoughtdag',
+    extraDisposers: [() => disposed.push('extra')],
+  })
+  assert.deepEqual(fetchRegs.map(r => [r.path, r.methods]), [
+    ['/api/demo/ping', ['GET']],
+    ['/api/demo/submit', ['POST']],
+  ])
+  assert.deepEqual(webRegs.map(r => [r.kind, r.path]), [
+    ['exact', '/thoughtdag/api/demo/ping'],
+    ['exact', '/thoughtdag/api/demo/submit'],
+  ])
+  dispose()
+  assert.deepEqual(disposed, [
+    'web:/thoughtdag/api/demo/submit',
+    'web:/thoughtdag/api/demo/ping',
+    'fetch:/api/demo/submit',
+    'fetch:/api/demo/ping',
+    'extra',
+  ])
 })

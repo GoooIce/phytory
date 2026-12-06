@@ -1,5 +1,5 @@
 import type { WorkbenchState } from '../store.ts';
-import { executionKey, type CanvasExecutionView } from './canvas-execution.ts';
+import { executionKey, type CanvasExecutionView } from './canvas-turn/index.ts';
 import { investigationVerification, isVerificationCondition } from './research-verification.ts';
 import { matchesVerificationPair, researchRevisionShape } from './research-revision.ts';
 import { validateResearchGoal } from './research-task.ts';

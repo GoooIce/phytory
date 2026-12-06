@@ -22,17 +22,89 @@ import {
 } from './constants.mjs';
 import {
   validateFocusEntityObject,
-  validateMissingCodesList,
   validateReportFilterDefs,
   validateReportSubscribesTo,
-  validateVariableDictionaryEntry,
+  validateVariableDictionarySlicePayload,
 } from './filters-and-dictionary.mjs';
 
 const CARD_KIND_SET = new Set(REPORT_CARD_KINDS);
 const CARD_STATUS_SET = new Set(REPORT_CARD_STATUSES);
 const BLOCK_KIND_SET = new Set(REPORT_STAGE_BLOCK_KINDS);
 const KPI_TONE_SET = new Set(['neutral', 'ok', 'warn', 'danger']);
+const KPI_TREND_SET = new Set(['up', 'down', 'flat', 'neutral']);
 const EXTENSION_TYPE_RE = /^[a-z0-9][a-z0-9._:-]{0,127}$/i;
+
+const KPI_PAYLOAD_ALLOWED_KEYS = new Set([
+  'items',
+  'subtitle',
+  'note',
+  'excludesSemanticMissing',
+]);
+
+const KPI_ITEM_ALLOWED_KEYS = new Set([
+  'id',
+  'label',
+  'value',
+  'unit',
+  'delta',
+  'deltaLabel',
+  'trend',
+  'tone',
+  'excludesSemanticMissing',
+  'note',
+  'entityKey',
+  'entityValue',
+]);
+
+const RANKED_PAYLOAD_ALLOWED_KEYS = new Set([
+  'entityKey',
+  'items',
+  'metrics',
+  'defaultWeights',
+  'threshold',
+  'thresholdMetric',
+  'thresholdDirection',
+  'minThreshold',
+  'maxThreshold',
+  'maxDisplay',
+  'deterministic',
+]);
+
+const RANKED_THRESHOLD_ALLOWED_KEYS = new Set([
+  'metric',
+  'label',
+  'direction',
+  'min',
+  'max',
+  'step',
+  'defaultValue',
+]);
+
+const RANKED_METRIC_ALLOWED_KEYS = new Set([
+  'key',
+  'label',
+  'weight',
+  'defaultWeight',
+  'direction',
+  'higherIsBetter',
+  'min',
+  'max',
+  'unit',
+]);
+
+const RANKED_ITEM_ALLOWED_KEYS = new Set([
+  'id',
+  'label',
+  'subtitle',
+  'entityKey',
+  'entityValue',
+  'score',
+  'scores',
+  'badge',
+  'tags',
+  'note',
+  'metadata',
+]);
 
 const BLOCK_ALLOWED_KEYS = new Set([
   'id',
@@ -52,16 +124,23 @@ const DEFAULT_BADGE_BY_KIND = Object.freeze({
   workspace_progress: '工作区进度',
 });
 
-function validateKpiStripPayload(rawPayload, blockId) {
+export function validateKpiStripPayload(rawPayload, blockId = 'kpi_strip') {
+  if (
+    (!Array.isArray(rawPayload) && !isPlainObject(rawPayload))
+    || hasUnsafeTree(rawPayload, { forbidDynamicKeys: true })
+    || containsUnsafeHtmlOrScript(rawPayload)
+  ) {
+    return { ok: false, error: `kpi_strip block "${blockId}".payload must be a safe plain object or array` };
+  }
   const rawItems = Array.isArray(rawPayload)
     ? rawPayload
-    : (isPlainObject(rawPayload) ? rawPayload.items : null);
+    : rawPayload.items;
   if (!Array.isArray(rawItems) || rawItems.length === 0 || rawItems.length > 12) {
     return { ok: false, error: `kpi_strip block "${blockId}" requires 1..12 items` };
   }
   if (isPlainObject(rawPayload)) {
     for (const k of Object.keys(rawPayload)) {
-      if (!['items', 'subtitle', 'excludesSemanticMissing'].includes(k)) {
+      if (!KPI_PAYLOAD_ALLOWED_KEYS.has(k)) {
         return { ok: false, error: `kpi_strip block "${blockId}" contains unsupported payload field "${k}"` };
       }
     }
@@ -73,7 +152,7 @@ function validateKpiStripPayload(rawPayload, blockId) {
       return { ok: false, error: `kpi_strip block "${blockId}" item #${i + 1} must be an object` };
     }
     for (const k of Object.keys(it)) {
-      if (!['id', 'label', 'value', 'unit', 'delta', 'deltaLabel', 'tone', 'excludesSemanticMissing', 'note'].includes(k)) {
+      if (!KPI_ITEM_ALLOWED_KEYS.has(k)) {
         return { ok: false, error: `kpi_strip block "${blockId}" item #${i + 1} has unsupported field "${k}"` };
       }
     }
@@ -119,6 +198,12 @@ function validateKpiStripPayload(rawPayload, blockId) {
       if (!dl) return { ok: false, error: `kpi_strip block "${blockId}" item #${i + 1} has invalid deltaLabel` };
       outItem.deltaLabel = dl;
     }
+    if (it.trend !== undefined) {
+      if (typeof it.trend !== 'string' || !KPI_TREND_SET.has(it.trend)) {
+        return { ok: false, error: `kpi_strip block "${blockId}" item #${i + 1} has invalid trend` };
+      }
+      outItem.trend = it.trend;
+    }
     if (it.tone !== undefined) {
       if (typeof it.tone !== 'string' || !KPI_TONE_SET.has(it.tone)) {
         return { ok: false, error: `kpi_strip block "${blockId}" item #${i + 1} has invalid tone` };
@@ -136,6 +221,26 @@ function validateKpiStripPayload(rawPayload, blockId) {
       if (!note) return { ok: false, error: `kpi_strip block "${blockId}" item #${i + 1} has invalid note` };
       outItem.note = note;
     }
+    if ((it.entityKey !== undefined) !== (it.entityValue !== undefined)) {
+      return { ok: false, error: `kpi_strip block "${blockId}" item #${i + 1} requires both entityKey and entityValue` };
+    }
+    if (it.entityKey !== undefined) {
+      const ek = typeof it.entityKey === 'string' ? it.entityKey.trim() : '';
+      if (!ek || !FILTER_KEY_RE.test(ek)) {
+        return { ok: false, error: `kpi_strip block "${blockId}" item #${i + 1} has invalid entityKey` };
+      }
+      let ev;
+      if (typeof it.entityValue === 'number' && Number.isFinite(it.entityValue)) {
+        ev = String(it.entityValue);
+      } else if (typeof it.entityValue === 'string') {
+        ev = cleanShortString(it.entityValue, 128);
+      }
+      if (!ev) {
+        return { ok: false, error: `kpi_strip block "${blockId}" item #${i + 1} has invalid entityValue` };
+      }
+      outItem.entityKey = ek;
+      outItem.entityValue = ev;
+    }
     items.push(outItem);
   }
   if (isPlainObject(rawPayload)) {
@@ -144,6 +249,11 @@ function validateKpiStripPayload(rawPayload, blockId) {
       const sub = cleanShortString(rawPayload.subtitle, 200);
       if (!sub) return { ok: false, error: `kpi_strip block "${blockId}" has invalid subtitle` };
       out.subtitle = sub;
+    }
+    if (rawPayload.note !== undefined) {
+      const note = cleanShortString(rawPayload.note, 200);
+      if (!note) return { ok: false, error: `kpi_strip block "${blockId}" has invalid note` };
+      out.note = note;
     }
     if (rawPayload.excludesSemanticMissing !== undefined) {
       if (typeof rawPayload.excludesSemanticMissing !== 'boolean') {
@@ -156,17 +266,24 @@ function validateKpiStripPayload(rawPayload, blockId) {
   return { ok: true, payload: { items } };
 }
 
-function validateRankedCandidatesPayload(rawPayload, blockId) {
-  if (!isPlainObject(rawPayload)) {
-    return { ok: false, error: `ranked_candidates block "${blockId}".payload must be a plain object` };
+export function validateRankedCandidatesPayload(rawPayload, blockId = 'ranked_candidates') {
+  if (
+    !isPlainObject(rawPayload)
+    || hasUnsafeTree(rawPayload, { forbidDynamicKeys: true })
+    || containsUnsafeHtmlOrScript(rawPayload)
+  ) {
+    return { ok: false, error: `ranked_candidates block "${blockId}".payload must be a safe plain object` };
   }
   for (const k of Object.keys(rawPayload)) {
-    if (!['entityKey', 'items', 'metrics', 'defaultWeights', 'thresholdMetric', 'minThreshold', 'maxThreshold', 'deterministic'].includes(k)) {
+    if (!RANKED_PAYLOAD_ALLOWED_KEYS.has(k)) {
       return { ok: false, error: `ranked_candidates block "${blockId}" contains unsupported payload field "${k}"` };
     }
   }
-  if (!Array.isArray(rawPayload.items) || rawPayload.items.length > MAX_REPORT_QUERY_ROWS) {
-    return { ok: false, error: `ranked_candidates block "${blockId}".items must be an array (<= ${MAX_REPORT_QUERY_ROWS})` };
+  if (rawPayload.deterministic !== undefined && rawPayload.deterministic !== true) {
+    return { ok: false, error: `ranked_candidates block "${blockId}".deterministic must be true` };
+  }
+  if (!Array.isArray(rawPayload.items) || rawPayload.items.length === 0 || rawPayload.items.length > MAX_REPORT_QUERY_ROWS) {
+    return { ok: false, error: `ranked_candidates block "${blockId}".items must be a non-empty array (1..${MAX_REPORT_QUERY_ROWS})` };
   }
   const out = {};
   if (rawPayload.entityKey !== undefined) {
@@ -181,13 +298,14 @@ function validateRankedCandidatesPayload(rawPayload, blockId) {
       return { ok: false, error: `ranked_candidates block "${blockId}".metrics must be an array (<= 16)` };
     }
     out.metrics = [];
+    const seenMetricKeys = new Set();
     for (let i = 0; i < rawPayload.metrics.length; i += 1) {
       const m = rawPayload.metrics[i];
       if (!isPlainObject(m)) {
         return { ok: false, error: `ranked_candidates block "${blockId}".metrics[${i}] must be a plain object` };
       }
       for (const mk of Object.keys(m)) {
-        if (!['key', 'label', 'weight', 'direction', 'min', 'max', 'unit'].includes(mk)) {
+        if (!RANKED_METRIC_ALLOWED_KEYS.has(mk)) {
           return { ok: false, error: `ranked_candidates block "${blockId}".metrics[${i}] has unsupported field "${mk}"` };
         }
       }
@@ -196,6 +314,10 @@ function validateRankedCandidatesPayload(rawPayload, blockId) {
       if (!mKey || !FILTER_KEY_RE.test(mKey) || !mLabel) {
         return { ok: false, error: `ranked_candidates block "${blockId}".metrics[${i}] has invalid key/label` };
       }
+      if (seenMetricKeys.has(mKey)) {
+        return { ok: false, error: `ranked_candidates block "${blockId}".metrics has duplicate key "${mKey}"` };
+      }
+      seenMetricKeys.add(mKey);
       const mOut = { key: mKey, label: mLabel };
       if (m.weight !== undefined) {
         if (typeof m.weight !== 'number' || !Number.isFinite(m.weight) || m.weight < 0 || m.weight > 100) {
@@ -203,11 +325,26 @@ function validateRankedCandidatesPayload(rawPayload, blockId) {
         }
         mOut.weight = m.weight;
       }
+      if (m.defaultWeight !== undefined) {
+        if (typeof m.defaultWeight !== 'number' || !Number.isFinite(m.defaultWeight) || m.defaultWeight < 0 || m.defaultWeight > 100) {
+          return { ok: false, error: `ranked_candidates block "${blockId}".metrics[${i}].defaultWeight must be 0..100` };
+        }
+        mOut.defaultWeight = m.defaultWeight;
+      }
       if (m.direction !== undefined) {
         if (m.direction !== 'asc' && m.direction !== 'desc') {
           return { ok: false, error: `ranked_candidates block "${blockId}".metrics[${i}].direction must be asc or desc` };
         }
         mOut.direction = m.direction;
+      }
+      if (m.higherIsBetter !== undefined) {
+        if (typeof m.higherIsBetter !== 'boolean') {
+          return { ok: false, error: `ranked_candidates block "${blockId}".metrics[${i}].higherIsBetter must be a boolean` };
+        }
+        if (mOut.direction !== undefined && (mOut.direction === 'desc') !== m.higherIsBetter) {
+          return { ok: false, error: `ranked_candidates block "${blockId}".metrics[${i}] direction contradicts higherIsBetter` };
+        }
+        mOut.higherIsBetter = m.higherIsBetter;
       }
       if (m.min !== undefined) {
         if (typeof m.min !== 'number' || !Number.isFinite(m.min)) {
@@ -220,6 +357,9 @@ function validateRankedCandidatesPayload(rawPayload, blockId) {
           return { ok: false, error: `ranked_candidates block "${blockId}".metrics[${i}].max must be finite` };
         }
         mOut.max = m.max;
+      }
+      if (mOut.min !== undefined && mOut.max !== undefined && mOut.min > mOut.max) {
+        return { ok: false, error: `ranked_candidates block "${blockId}".metrics[${i}] min cannot exceed max` };
       }
       if (m.unit !== undefined) {
         const unit = cleanShortString(m.unit, 32);
@@ -242,12 +382,77 @@ function validateRankedCandidatesPayload(rawPayload, blockId) {
     }
     out.defaultWeights = weights;
   }
+  if (rawPayload.threshold !== undefined) {
+    if (!isPlainObject(rawPayload.threshold)) {
+      return { ok: false, error: `ranked_candidates block "${blockId}".threshold must be a plain object` };
+    }
+    for (const tk of Object.keys(rawPayload.threshold)) {
+      if (!RANKED_THRESHOLD_ALLOWED_KEYS.has(tk)) {
+        return { ok: false, error: `ranked_candidates block "${blockId}".threshold has unsupported field "${tk}"` };
+      }
+    }
+    const thrOut = {};
+    if (rawPayload.threshold.metric !== undefined) {
+      const tm = typeof rawPayload.threshold.metric === 'string' ? rawPayload.threshold.metric.trim() : '';
+      if (!tm || !FILTER_KEY_RE.test(tm)) {
+        return { ok: false, error: `ranked_candidates block "${blockId}".threshold.metric is invalid` };
+      }
+      thrOut.metric = tm;
+    }
+    if (rawPayload.threshold.label !== undefined) {
+      const tl = cleanShortString(rawPayload.threshold.label, 80);
+      if (!tl) {
+        return { ok: false, error: `ranked_candidates block "${blockId}".threshold.label is invalid` };
+      }
+      thrOut.label = tl;
+    }
+    if (rawPayload.threshold.direction !== undefined) {
+      if (rawPayload.threshold.direction !== 'asc' && rawPayload.threshold.direction !== 'desc') {
+        return { ok: false, error: `ranked_candidates block "${blockId}".threshold.direction must be asc or desc` };
+      }
+      thrOut.direction = rawPayload.threshold.direction;
+    }
+    if (rawPayload.threshold.min !== undefined) {
+      if (typeof rawPayload.threshold.min !== 'number' || !Number.isFinite(rawPayload.threshold.min)) {
+        return { ok: false, error: `ranked_candidates block "${blockId}".threshold.min must be finite` };
+      }
+      thrOut.min = rawPayload.threshold.min;
+    }
+    if (rawPayload.threshold.max !== undefined) {
+      if (typeof rawPayload.threshold.max !== 'number' || !Number.isFinite(rawPayload.threshold.max)) {
+        return { ok: false, error: `ranked_candidates block "${blockId}".threshold.max must be finite` };
+      }
+      thrOut.max = rawPayload.threshold.max;
+    }
+    if (thrOut.min !== undefined && thrOut.max !== undefined && thrOut.min > thrOut.max) {
+      return { ok: false, error: `ranked_candidates block "${blockId}".threshold.min cannot exceed max` };
+    }
+    if (rawPayload.threshold.step !== undefined) {
+      if (typeof rawPayload.threshold.step !== 'number' || !Number.isFinite(rawPayload.threshold.step) || rawPayload.threshold.step <= 0) {
+        return { ok: false, error: `ranked_candidates block "${blockId}".threshold.step must be positive finite` };
+      }
+      thrOut.step = rawPayload.threshold.step;
+    }
+    if (rawPayload.threshold.defaultValue !== undefined) {
+      if (typeof rawPayload.threshold.defaultValue !== 'number' || !Number.isFinite(rawPayload.threshold.defaultValue)) {
+        return { ok: false, error: `ranked_candidates block "${blockId}".threshold.defaultValue must be finite` };
+      }
+      thrOut.defaultValue = rawPayload.threshold.defaultValue;
+    }
+    out.threshold = thrOut;
+  }
   if (rawPayload.thresholdMetric !== undefined) {
     const tm = typeof rawPayload.thresholdMetric === 'string' ? rawPayload.thresholdMetric.trim() : '';
     if (!tm || !FILTER_KEY_RE.test(tm)) {
       return { ok: false, error: `ranked_candidates block "${blockId}".thresholdMetric is invalid` };
     }
     out.thresholdMetric = tm;
+  }
+  if (rawPayload.thresholdDirection !== undefined) {
+    if (rawPayload.thresholdDirection !== 'asc' && rawPayload.thresholdDirection !== 'desc') {
+      return { ok: false, error: `ranked_candidates block "${blockId}".thresholdDirection must be asc or desc` };
+    }
+    out.thresholdDirection = rawPayload.thresholdDirection;
   }
   if (rawPayload.minThreshold !== undefined) {
     if (typeof rawPayload.minThreshold !== 'number' || !Number.isFinite(rawPayload.minThreshold)) {
@@ -261,6 +466,15 @@ function validateRankedCandidatesPayload(rawPayload, blockId) {
     }
     out.maxThreshold = rawPayload.maxThreshold;
   }
+  if (out.minThreshold !== undefined && out.maxThreshold !== undefined && out.minThreshold > out.maxThreshold) {
+    return { ok: false, error: `ranked_candidates block "${blockId}".minThreshold cannot exceed maxThreshold` };
+  }
+  if (rawPayload.maxDisplay !== undefined) {
+    if (!Number.isInteger(rawPayload.maxDisplay) || rawPayload.maxDisplay < 1 || rawPayload.maxDisplay > MAX_REPORT_QUERY_ROWS) {
+      return { ok: false, error: `ranked_candidates block "${blockId}".maxDisplay must be an integer between 1 and ${MAX_REPORT_QUERY_ROWS}` };
+    }
+    out.maxDisplay = rawPayload.maxDisplay;
+  }
   const items = [];
   for (let i = 0; i < rawPayload.items.length; i += 1) {
     const it = rawPayload.items[i];
@@ -268,7 +482,7 @@ function validateRankedCandidatesPayload(rawPayload, blockId) {
       return { ok: false, error: `ranked_candidates block "${blockId}".items[${i}] must be a plain object` };
     }
     for (const ik of Object.keys(it)) {
-      if (!['id', 'label', 'subtitle', 'score', 'scores', 'badge', 'metadata'].includes(ik)) {
+      if (!RANKED_ITEM_ALLOWED_KEYS.has(ik)) {
         return { ok: false, error: `ranked_candidates block "${blockId}".items[${i}] has unsupported field "${ik}"` };
       }
     }
@@ -286,10 +500,45 @@ function validateRankedCandidatesPayload(rawPayload, blockId) {
       if (!sub) return { ok: false, error: `ranked_candidates block "${blockId}".items[${i}].subtitle is invalid` };
       outItem.subtitle = sub;
     }
+    if (it.entityKey !== undefined) {
+      const ek = typeof it.entityKey === 'string' ? it.entityKey.trim() : '';
+      if (!ek || !FILTER_KEY_RE.test(ek)) {
+        return { ok: false, error: `ranked_candidates block "${blockId}".items[${i}].entityKey is invalid` };
+      }
+      outItem.entityKey = ek;
+    }
+    if (it.entityValue !== undefined) {
+      const ev = typeof it.entityValue === 'number' && Number.isFinite(it.entityValue)
+        ? String(it.entityValue)
+        : cleanShortString(it.entityValue, 128);
+      if (!ev) {
+        return { ok: false, error: `ranked_candidates block "${blockId}".items[${i}].entityValue is invalid` };
+      }
+      outItem.entityValue = ev;
+    }
     if (it.badge !== undefined) {
       const badge = cleanShortString(it.badge, 64);
       if (!badge) return { ok: false, error: `ranked_candidates block "${blockId}".items[${i}].badge is invalid` };
       outItem.badge = badge;
+    }
+    if (it.tags !== undefined) {
+      if (!Array.isArray(it.tags) || it.tags.length > 16) {
+        return { ok: false, error: `ranked_candidates block "${blockId}".items[${i}].tags must be an array (<= 16)` };
+      }
+      const tags = [];
+      for (let ti = 0; ti < it.tags.length; ti += 1) {
+        const cleanTag = cleanShortString(it.tags[ti], 48);
+        if (!cleanTag) {
+          return { ok: false, error: `ranked_candidates block "${blockId}".items[${i}].tags[${ti}] is invalid` };
+        }
+        tags.push(cleanTag);
+      }
+      outItem.tags = tags;
+    }
+    if (it.note !== undefined) {
+      const note = cleanShortString(it.note, 160);
+      if (!note) return { ok: false, error: `ranked_candidates block "${blockId}".items[${i}].note is invalid` };
+      outItem.note = note;
     }
     if (it.score !== undefined) {
       if (typeof it.score !== 'number' || !Number.isFinite(it.score)) {
@@ -341,45 +590,23 @@ function validateRankedCandidatesPayload(rawPayload, blockId) {
   return { ok: true, payload: out };
 }
 
-function validateVariableDictionaryBlockPayload(rawPayload, blockId) {
-  if (!isPlainObject(rawPayload)) {
-    return { ok: false, error: `variable_dictionary block "${blockId}".payload must be a plain object` };
+export function validateVariableDictionaryBlockPayload(rawPayload, blockId = 'variable_dictionary', options = {}) {
+  const checked = validateVariableDictionarySlicePayload(rawPayload, {
+    label: `variable_dictionary block "${blockId}"`,
+    requireIdAndTitle: false,
+    allowUseWorkspaceDictionary: true,
+    maxVariables: options?.maxVariables ?? MAX_REPORT_QUERY_ROWS,
+  });
+  if (!checked.ok) {
+    return { ok: false, error: checked.error };
   }
-  for (const k of Object.keys(rawPayload)) {
-    if (!['id', 'title', 'defaultMissingCodes', 'variables', 'totalCount', 'offset', 'limit', 'truncated', 'groups'].includes(k)) {
-      return { ok: false, error: `variable_dictionary block "${blockId}" contains unsupported payload field "${k}"` };
-    }
-  }
-  const defaultMcCheck = validateMissingCodesList(rawPayload.defaultMissingCodes, `variable_dictionary "${blockId}".defaultMissingCodes`);
-  if (!defaultMcCheck.ok) return { ok: false, error: defaultMcCheck.error };
-  if (!Array.isArray(rawPayload.variables) || rawPayload.variables.length > MAX_REPORT_QUERY_ROWS) {
-    return { ok: false, error: `variable_dictionary block "${blockId}".variables must be an array (<= ${MAX_REPORT_QUERY_ROWS})` };
-  }
-  const variables = [];
-  for (let i = 0; i < rawPayload.variables.length; i += 1) {
-    const check = validateVariableDictionaryEntry(rawPayload.variables[i], i);
-    if (!check.ok) return { ok: false, error: `variable_dictionary block "${blockId}": ${check.error}` };
-    variables.push(check.entry);
-  }
-  const out = {
-    ...(typeof rawPayload.id === 'string' && REPORT_ID_RE.test(rawPayload.id.trim()) ? { id: rawPayload.id.trim() } : {}),
-    ...(rawPayload.title !== undefined && cleanShortString(rawPayload.title, 160) ? { title: cleanShortString(rawPayload.title, 160) } : {}),
-    defaultMissingCodes: defaultMcCheck.codes,
-    variables,
-    ...(Number.isInteger(rawPayload.totalCount) && rawPayload.totalCount >= 0 ? { totalCount: rawPayload.totalCount } : { totalCount: variables.length }),
-    ...(Number.isInteger(rawPayload.offset) && rawPayload.offset >= 0 ? { offset: rawPayload.offset } : {}),
-    ...(Number.isInteger(rawPayload.limit) && rawPayload.limit >= 1 ? { limit: rawPayload.limit } : {}),
-    ...(typeof rawPayload.truncated === 'boolean' ? { truncated: rawPayload.truncated } : {}),
+  return {
+    ok: true,
+    payload: {
+      ...checked.slice,
+      totalCount: checked.slice.totalVariables,
+    },
   };
-  if (Array.isArray(rawPayload.groups)) {
-    const groups = [];
-    for (const g of rawPayload.groups.slice(0, 128)) {
-      const clean = cleanShortString(g, 120);
-      if (clean) groups.push(clean);
-    }
-    out.groups = groups;
-  }
-  return { ok: true, payload: out };
 }
 
 export function validateStageBlock(rawBlock, index) {

@@ -22,9 +22,12 @@ import {
   sendReportCardToCanvas,
   sendSessionTurnToCanvas,
 } from './session-canvas-handoff.ts';
-import { useSessionStageStore } from './session-stage-store.ts';
+import { createSessionStageStore, useSessionStageStore } from './session-stage-store.ts';
 import type { SessionTurn } from './session-turns.ts';
-import { createWorkspaceReportsClient } from './workspace-reports-client.ts';
+import {
+  createMemoryWorkspaceReportsTransport,
+  type WorkspaceReportQueryRequest,
+} from './workspace-reports-client.ts';
 import { useWorkbench } from '../store.ts';
 
 function resetStores(): void {
@@ -481,9 +484,8 @@ test('Slice 2: node-action-policy exposes canReplayNodeViewInSessionMode indepen
   resetStores();
 });
 
-test('Slice 2: replayNodeViewInSessionMode restores all 3 states (exact, index_changed, degraded), prefers replayContext.workspaceId, preserves canvas state, and resolves pending replay after loadWorkspaceStage', async () => {
+test('Slice 2: replayNodeViewInSessionMode restores all 3 states (exact, index_changed, degraded), prefers replayContext.workspaceId, preserves canvas state, and resolves cold-start replay in one async transition', async () => {
   resetStores();
-  const stage = useSessionStageStore.getState();
 
   const sharedFilterDefs = [
     {
@@ -514,6 +516,54 @@ test('Slice 2: replayNodeViewInSessionMode restores all 3 states (exact, index_c
     readOnly: true as const,
   };
 
+  const queryCalls: Array<{ reportId: string; body: WorkspaceReportQueryRequest }> = [];
+  const stageStore = createSessionStageStore(
+    createMemoryWorkspaceReportsTransport({
+      fetchList: (workspaceId) => {
+        if (workspaceId === 'ws-unloaded') {
+          return {
+            workspaceId: 'ws-unloaded',
+            cards: [sampleLinkedReportCard({ analysisIndexFingerprint: 'idx-fp-v2-remote' })],
+            presets: { domainPackCount: 0, workspaceLocalCount: 1 },
+            stageViews: [stageViewDef],
+            defaultStageViewId: 'cohort-overview',
+            sharedFilters: sharedFilterDefs,
+            excludeSemanticMissingDefault: true,
+            analysisIndexFingerprint: 'idx-fp-v2-remote',
+          };
+        }
+        return {
+          workspaceId: 'ws-cohort-alpha',
+          cards: [
+            sampleLinkedReportCard({
+              analysisIndexFingerprint: 'idx-fp-v2-e5f6g7h8',
+              subscribesTo: { sharedFilters: ['site', 'age_band'], focusEntity: true, respectsSemanticMissing: true },
+            }),
+          ],
+          presets: { domainPackCount: 0, workspaceLocalCount: 1 },
+          stageViews: [stageViewDef],
+          defaultStageViewId: 'cohort-overview',
+          sharedFilters: sharedFilterDefs,
+          excludeSemanticMissingDefault: true,
+          analysisIndexFingerprint: 'idx-fp-v2-e5f6g7h8',
+        };
+      },
+      fetchQuery: (request) => {
+        queryCalls.push({ reportId: request.reportId, body: request });
+        return {
+          ok: true,
+          fingerprint: 'file-fp-v2',
+          analysisIndexFingerprint: request.analysisIndexFingerprint ?? 'idx-fp-v2-e5f6g7h8',
+          card: sampleLinkedReportCard({
+            analysisIndexFingerprint: String(request.analysisIndexFingerprint ?? 'idx-fp-v2-e5f6g7h8'),
+            activeFilters: (request.filters as Record<string, unknown>) ?? { visit_window: 'baseline' },
+          }),
+        };
+      },
+    }),
+  );
+
+  const stage = stageStore.getState();
   stage.seedStageState('ws-cohort-alpha', {
     loadedOnce: true,
     stageViews: [stageViewDef],
@@ -538,6 +588,7 @@ test('Slice 2: replayNodeViewInSessionMode restores all 3 states (exact, index_c
       workspaceId: 'ws-cohort-alpha',
       sessionId: null,
       activeFilters: { visit_window: 'baseline' },
+      stageStore,
     },
   );
   assert.equal(sent.ok, true);
@@ -563,50 +614,7 @@ test('Slice 2: replayNodeViewInSessionMode restores all 3 states (exact, index_c
   });
 
   // --- STATE 1: Exact fingerprint & valid view/card/filters ---
-  const queryCalls: Array<{ reportId: string; body: Record<string, unknown> }> = [];
-  const mockClient = createWorkspaceReportsClient({
-    fetchImpl: async (input, init) => {
-      const url = String(input);
-      if (url.includes('/query')) {
-        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
-        queryCalls.push({ reportId: String(body.reportId), body });
-        return new Response(
-          JSON.stringify({
-            ok: true,
-            cached: false,
-            stale: false,
-            fingerprint: 'file-fp-v2',
-            analysisIndexFingerprint: body.analysisIndexFingerprint ?? 'idx-fp-v2-e5f6g7h8',
-            card: sampleLinkedReportCard({
-              analysisIndexFingerprint: String(body.analysisIndexFingerprint ?? 'idx-fp-v2-e5f6g7h8'),
-              activeFilters: (body.filters as Record<string, unknown>) ?? { visit_window: 'baseline' },
-            }),
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
-      }
-      return new Response(
-        JSON.stringify({
-          schemaVersion: 'workspace-report-stage/2',
-          workspaceId: 'ws-unloaded',
-          workspaceBound: true,
-          cards: [sampleLinkedReportCard({ analysisIndexFingerprint: 'idx-fp-v2-remote' })],
-          presets: { domainPackCount: 0, workspaceLocalCount: 1 },
-          stageViews: [stageViewDef],
-          defaultStageViewId: 'cohort-overview',
-          sharedFilters: sharedFilterDefs,
-          excludeSemanticMissingDefault: true,
-          analysisIndexFingerprint: 'idx-fp-v2-remote',
-          analysisIndexes: [],
-          variableDictionaries: [],
-          warnings: [],
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      );
-    },
-  });
-
-  const exactRes = replayNodeViewInSessionMode(nodeId, { refresh: false });
+  const exactRes = await replayNodeViewInSessionMode(nodeId, { refresh: false, stageStore });
   assert.equal(exactRes.ok, true);
   assert.equal(exactRes.status, 'exact', `unexpected banner: ${JSON.stringify(exactRes.banner)}`);
   assert.equal(exactRes.banner, null);
@@ -619,7 +627,7 @@ test('Slice 2: replayNodeViewInSessionMode restores all 3 states (exact, index_c
   assert.deepEqual(useWorkbench.getState().selectedIds, [nodeId]);
   assert.deepEqual(useWorkbench.getState().viewport, { x: 240, y: -96, zoom: 0.92 });
 
-  const sliceExact = useSessionStageStore.getState().getWorkspaceSlice('ws-cohort-alpha');
+  const sliceExact = stageStore.getState().getWorkspaceSlice('ws-cohort-alpha');
   assert.equal(sliceExact.activeStageViewId, 'cohort-overview');
   assert.deepEqual(sliceExact.sharedFilters, { site: 'SITE-01', age_band: ['60-69'] });
   assert.equal(sliceExact.excludeSemanticMissing, true);
@@ -630,18 +638,8 @@ test('Slice 2: replayNodeViewInSessionMode restores all 3 states (exact, index_c
 
   // --- STATE 2: Underlying Analysis Index fingerprint changed ---
   useWorkbench.getState().enterCanvasMode();
-  stage.seedStageState('ws-cohort-alpha', {
-    analysisIndexFingerprint: 'idx-fp-v2-e5f6g7h8',
-  });
-  stage.seedCards('ws-cohort-alpha', [
-    sampleLinkedReportCard({
-      analysisIndexFingerprint: 'idx-fp-v2-e5f6g7h8',
-      subscribesTo: { sharedFilters: ['site', 'age_band'], focusEntity: true, respectsSemanticMissing: true },
-    }),
-  ]);
-
   queryCalls.length = 0;
-  const idxChangedRes = replayNodeViewInSessionMode(nodeId, { refresh: true, client: mockClient });
+  const idxChangedRes = await replayNodeViewInSessionMode(nodeId, { refresh: true, stageStore });
   assert.equal(idxChangedRes.ok, true);
   assert.equal(idxChangedRes.status, 'index_changed');
   assert.ok(idxChangedRes.banner);
@@ -650,14 +648,12 @@ test('Slice 2: replayNodeViewInSessionMode restores all 3 states (exact, index_c
   assert.equal(idxChangedRes.banner.currentIndexFingerprint, 'idx-fp-v2-e5f6g7h8');
   assert.equal(idxChangedRes.banner.sourceNodeId, nodeId);
 
-  // Allow microtask queue to flush async queryReportCard call
-  await new Promise((resolve) => setTimeout(resolve, 15));
   assert.ok(queryCalls.length >= 1, 'Index change must trigger read-only re-query against latest index');
   assert.equal(queryCalls[0].reportId, 'cohort-trajectory-summary');
   assert.equal(queryCalls[0].body.forceRefresh, true);
   assert.deepEqual(queryCalls[0].body.sharedFilters, { site: 'SITE-01', age_band: ['60-69'] });
   assert.equal(
-    useSessionStageStore.getState().getWorkspaceSlice('ws-cohort-alpha').cards.find((c) => c.id === 'cohort-trajectory-summary')?.analysisIndexFingerprint,
+    stageStore.getState().getWorkspaceSlice('ws-cohort-alpha').cards.find((c) => c.id === 'cohort-trajectory-summary')?.analysisIndexFingerprint,
     'idx-fp-v2-e5f6g7h8',
   );
 
@@ -669,8 +665,8 @@ test('Slice 2: replayNodeViewInSessionMode restores all 3 states (exact, index_c
   );
 
   // Dismissing the banner clears it cleanly
-  useSessionStageStore.getState().dismissViewReplayBanner('ws-cohort-alpha');
-  assert.equal(useSessionStageStore.getState().getWorkspaceSlice('ws-cohort-alpha').viewReplayBanner, null);
+  stageStore.getState().dismissViewReplayBanner('ws-cohort-alpha');
+  assert.equal(stageStore.getState().getWorkspaceSlice('ws-cohort-alpha').viewReplayBanner, null);
 
   // --- STATE 3: Degraded restore (removed stageView, removed preset card, removed shared filter key) ---
   useWorkbench.getState().enterCanvasMode();
@@ -682,7 +678,7 @@ test('Slice 2: replayNodeViewInSessionMode restores all 3 states (exact, index_c
     sharedFilters: {},
     analysisIndexFingerprint: 'idx-fp-v1-a1b2c3d4',
   });
-  useSessionStageStore.setState((prev) => ({
+  stageStore.setState((prev) => ({
     ...prev,
     byWorkspace: {
       ...prev.byWorkspace,
@@ -693,7 +689,7 @@ test('Slice 2: replayNodeViewInSessionMode restores all 3 states (exact, index_c
     },
   }));
 
-  const degradedRes = replayNodeViewInSessionMode(nodeId, { refresh: false });
+  const degradedRes = await replayNodeViewInSessionMode(nodeId, { refresh: false, stageStore });
   assert.equal(degradedRes.ok, true);
   assert.equal(degradedRes.status, 'degraded');
   assert.ok(degradedRes.banner);
@@ -702,14 +698,14 @@ test('Slice 2: replayNodeViewInSessionMode restores all 3 states (exact, index_c
   assert.equal(degradedRes.banner.missingReportId, 'cohort-trajectory-summary');
   assert.deepEqual(degradedRes.banner.droppedSharedFilterKeys, ['age_band']);
 
-  const sliceDegraded = useSessionStageStore.getState().getWorkspaceSlice('ws-cohort-alpha');
+  const sliceDegraded = stageStore.getState().getWorkspaceSlice('ws-cohort-alpha');
   assert.equal(sliceDegraded.activeStageViewId, null);
   assert.equal(sliceDegraded.category, 'overview');
   assert.equal(sliceDegraded.focusedReportId, null);
   assert.deepEqual(sliceDegraded.sharedFilters, { site: 'SITE-01' }, 'Compatible shared filter must still be restored best-effort');
   assert.deepEqual(sliceDegraded.focusedEntity, { key: 'subject_id', value: 'SUBJ-0042', label: 'SUBJ-0042' });
 
-  // --- Deferred replay on unloaded workspace resolves automatically when loadWorkspaceStage completes ---
+  // --- Cold-start replay on unloaded workspace ensures metadata & evaluates in ONE async transition ---
   const unloadedNode = decodeGraph({
     nodes: [
       {
@@ -740,14 +736,13 @@ test('Slice 2: replayNodeViewInSessionMode restores all 3 states (exact, index_c
     nodes: [...prev.nodes, unloadedNode],
   }));
 
-  const pendingRes = replayNodeViewInSessionMode('t-unloaded', { refresh: false });
-  assert.equal(pendingRes.ok, true);
-  assert.equal(pendingRes.status, 'pending');
+  const coldRes = await replayNodeViewInSessionMode('t-unloaded', { refresh: false, stageStore });
+  assert.equal(coldRes.ok, true);
+  assert.equal(coldRes.status, 'index_changed');
   assert.equal(useWorkbench.getState().sessionModeWorkspaceId, 'ws-unloaded');
 
-  await useSessionStageStore.getState().loadWorkspaceStage('ws-unloaded', { client: mockClient });
-  const loadedSlice = useSessionStageStore.getState().getWorkspaceSlice('ws-unloaded');
-  assert.equal(loadedSlice.pendingViewReplay, null);
+  const loadedSlice = stageStore.getState().getWorkspaceSlice('ws-unloaded');
+  assert.equal(loadedSlice.loadedOnce, true);
   assert.equal(loadedSlice.activeStageViewId, 'cohort-overview');
   assert.equal(loadedSlice.focusedReportId, 'cohort-trajectory-summary');
   assert.deepEqual(loadedSlice.sharedFilters, { site: 'SITE-01' });
@@ -758,15 +753,15 @@ test('Slice 2: replayNodeViewInSessionMode restores all 3 states (exact, index_c
 
   // --- Guards block replay cleanly without switching routes ---
   useWorkbench.setState({ route: 'canvas', readOnly: true });
-  assert.equal(replayNodeViewInSessionMode(nodeId).reason, 'read-only');
+  assert.equal((await replayNodeViewInSessionMode(nodeId, { stageStore })).reason, 'read-only');
   assert.equal(useWorkbench.getState().route, 'canvas');
 
   useWorkbench.setState({ route: 'canvas', readOnly: false, presentation: true });
-  assert.equal(replayNodeViewInSessionMode(nodeId).reason, 'presentation');
+  assert.equal((await replayNodeViewInSessionMode(nodeId, { stageStore })).reason, 'presentation');
   assert.equal(useWorkbench.getState().route, 'canvas');
 
   useWorkbench.setState({ route: 'canvas', presentation: false, switchingProject: true });
-  assert.equal(replayNodeViewInSessionMode(nodeId).reason, 'switching-project');
+  assert.equal((await replayNodeViewInSessionMode(nodeId, { stageStore })).reason, 'switching-project');
   assert.equal(useWorkbench.getState().route, 'canvas');
 
   resetStores();
@@ -861,7 +856,6 @@ test('Slice 4: open-drawer safeRect, fitAll, focusOnNode, and drawer reveal pan 
 });
 
 test('Finding 8: probeWorkspaceStageIndex refreshes live fingerprint on cold/post-rebuild opens and post-load applyCanvasViewReplay detects offline rebuilds', async () => {
-  resetStores();
   const wsId = 'ws-live-probe';
   let currentServerFp = 'idx-fp-v1-a1b2c3d4';
   let includeStageView = true;
@@ -884,62 +878,59 @@ test('Finding 8: probeWorkspaceStageIndex refreshes live fingerprint on cold/pos
     readOnly: true as const,
   };
 
-  const mockClient = createWorkspaceReportsClient({
-    fetchImpl: async (input, init) => {
-      const url = String(input);
-      if (url.includes('/query')) {
-        const body = JSON.parse(String(init?.body ?? '{}')) as { reportId: string; forceRefresh?: boolean };
-        queryCalls.push({ reportId: body.reportId, forceRefresh: body.forceRefresh });
-        return new Response(JSON.stringify({
+  const stageStore = createSessionStageStore(
+    createMemoryWorkspaceReportsTransport({
+      fetchList: () => {
+        listCalls += 1;
+        return {
+          workspaceId: wsId,
+          cards: [sampleLinkedReportCard({ analysisIndexFingerprint: currentServerFp })],
+          presets: { domainPackCount: 0, workspaceLocalCount: 1 },
+          stageViews: includeStageView ? [stageViewDef] : [],
+          defaultStageViewId: includeStageView ? 'cohort-overview' : null,
+          sharedFilters: sharedFilterDefs,
+          excludeSemanticMissingDefault: true,
+          analysisIndexFingerprint: currentServerFp,
+          analysisIndexes: [
+            {
+              id: 'cohort-idx',
+              indexPath: '.phytory/analysis-index/cohort.duckdb',
+              engine: 'duckdb',
+              indexFingerprint: currentServerFp,
+              diskFingerprint: null,
+              effectiveFingerprint: currentServerFp,
+              available: true,
+              stale: false,
+              staleReasons: [],
+              sourceChecks: [],
+            },
+          ],
+        };
+      },
+      fetchQuery: (request) => {
+        queryCalls.push({ reportId: request.reportId, forceRefresh: request.forceRefresh });
+        return {
           ok: true,
-          cached: false,
-          stale: false,
           fingerprint: 'file-fp-live',
           analysisIndexFingerprint: currentServerFp,
           card: sampleLinkedReportCard({ analysisIndexFingerprint: currentServerFp }),
-        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-      }
-      listCalls += 1;
-      return new Response(JSON.stringify({
-        schemaVersion: 'workspace-report-stage/2',
-        workspaceId: wsId,
-        workspaceBound: true,
-        cards: [sampleLinkedReportCard({ analysisIndexFingerprint: currentServerFp })],
-        presets: { domainPackCount: 0, workspaceLocalCount: 1 },
-        stageViews: includeStageView ? [stageViewDef] : [],
-        defaultStageViewId: includeStageView ? 'cohort-overview' : null,
-        sharedFilters: sharedFilterDefs,
-        excludeSemanticMissingDefault: true,
-        analysisIndexFingerprint: currentServerFp,
-        analysisIndexes: [
-          {
-            id: 'cohort-idx',
-            indexPath: '.phytory/analysis-index/cohort.duckdb',
-            engine: 'duckdb',
-            declaredFingerprint: currentServerFp,
-            effectiveFingerprint: currentServerFp,
-            stale: false,
-            exists: true,
-          },
-        ],
-        variableDictionaries: [],
-        warnings: [],
-      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-    },
-  });
+        };
+      },
+    }),
+  );
 
   // 1. Cold Canvas open: workspace has NOT been loaded yet; probeWorkspaceStageIndex populates live fingerprint without setting loading
-  assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).analysisIndexFingerprint, null);
-  const coldProbe = await useSessionStageStore.getState().probeWorkspaceStageIndex(wsId, { client: mockClient });
+  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).analysisIndexFingerprint, null);
+  const coldProbe = await stageStore.getState().probeWorkspaceStageIndex(wsId);
   assert.equal(coldProbe.ok, true);
   assert.equal(listCalls, 1);
-  const afterCold = useSessionStageStore.getState().getWorkspaceSlice(wsId);
+  const afterCold = stageStore.getState().getWorkspaceSlice(wsId);
   assert.equal(afterCold.loading, false);
   assert.equal(afterCold.loadedOnce, true);
   assert.equal(afterCold.analysisIndexFingerprint, 'idx-fp-v1-a1b2c3d4');
 
   // Seed user state so we verify probe preserves user filters/focus while updating index fingerprint
-  useSessionStageStore.getState().seedStageState(wsId, {
+  stageStore.getState().seedStageState(wsId, {
     sharedFilters: { site: 'SITE-01' },
     focusedEntity: { key: 'subject_id', value: 'SUBJ-0042', label: 'SUBJ-0042' },
   });
@@ -960,17 +951,15 @@ test('Finding 8: probeWorkspaceStageIndex refreshes live fingerprint on cold/pos
   };
 
   // Trigger applyCanvasViewReplay on already-loaded workspace (stale cache still holds v1)
-  useSessionStageStore.getState().applyCanvasViewReplay(wsId, replayContext, {
+  const replayRes = await stageStore.getState().applyCanvasViewReplay(wsId, replayContext, {
     sourceNodeId: 'node-snap-1',
     sourceNodeTitle: '基线冻结快照',
     refresh: true,
-    client: mockClient,
   });
 
-  // Wait for async forceRefresh /list probe + re-evaluation + card query
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(replayRes.status, 'index_changed');
   assert.equal(listCalls, 2, 'Post-load applyCanvasViewReplay must trigger a fresh forceRefresh /list check');
-  const afterReplay = useSessionStageStore.getState().getWorkspaceSlice(wsId);
+  const afterReplay = stageStore.getState().getWorkspaceSlice(wsId);
   assert.equal(afterReplay.analysisIndexFingerprint, 'idx-fp-v2-rebuilt');
   assert.ok(afterReplay.viewReplayBanner, 'Offline index rebuild must display non-blocking comparison banner');
   assert.equal(afterReplay.viewReplayBanner.status, 'index_changed');
@@ -980,31 +969,28 @@ test('Finding 8: probeWorkspaceStageIndex refreshes live fingerprint on cold/pos
 
   // 3. Post-rebuild probe directly from CanvasRightDrawer updates fingerprint even after prior load (bypassing cache)
   currentServerFp = 'idx-fp-v3-drawer';
-  const drawerProbe = await useSessionStageStore.getState().probeWorkspaceStageIndex(wsId, { client: mockClient });
+  const drawerProbe = await stageStore.getState().probeWorkspaceStageIndex(wsId);
   assert.equal(drawerProbe.ok, true);
   assert.equal(listCalls, 3);
-  const afterDrawerProbe = useSessionStageStore.getState().getWorkspaceSlice(wsId);
+  const afterDrawerProbe = stageStore.getState().getWorkspaceSlice(wsId);
   assert.equal(afterDrawerProbe.analysisIndexFingerprint, 'idx-fp-v3-drawer');
   assert.deepEqual(afterDrawerProbe.sharedFilters, { site: 'SITE-01' });
 
   // 4. Offline stageView removal detected by post-load applyCanvasViewReplay -> degraded banner
   includeStageView = false;
   currentServerFp = 'idx-fp-v1-a1b2c3d4';
-  useSessionStageStore.getState().seedStageState(wsId, {
+  stageStore.getState().seedStageState(wsId, {
     loadedOnce: true,
     analysisIndexFingerprint: 'idx-fp-v1-a1b2c3d4',
     stageViews: [stageViewDef],
   });
-  useSessionStageStore.getState().applyCanvasViewReplay(wsId, replayContext, {
+  const degradedReplay = await stageStore.getState().applyCanvasViewReplay(wsId, replayContext, {
     sourceNodeId: 'node-snap-2',
     refresh: true,
-    client: mockClient,
   });
-  await new Promise((resolve) => setTimeout(resolve, 30));
-  const afterDegrade = useSessionStageStore.getState().getWorkspaceSlice(wsId);
+  assert.equal(degradedReplay.status, 'degraded');
+  const afterDegrade = stageStore.getState().getWorkspaceSlice(wsId);
   assert.ok(afterDegrade.viewReplayBanner);
   assert.equal(afterDegrade.viewReplayBanner.status, 'degraded');
   assert.equal(afterDegrade.viewReplayBanner.missingStageViewId, 'cohort-overview');
-
-  resetStores();
 });

@@ -11,7 +11,7 @@ import { RouteBoundary } from './RouteBoundary.tsx';
 import { useWorkbench, hydrateWorkbench, retryWorkbenchProject, startWorkbenchPersistence, downloadDraftAndReadSharedCanvas } from './store.ts';
 import { startCanvasTitleOrchestrator } from './lib/canvas-title-orchestrator.ts';
 import { startCardInteractiveViewOrchestrator } from './lib/card-interactive-view-orchestrator.ts';
-import { useCanvasExecutions } from './lib/canvas-execution.ts';
+import { useCanvasExecutions } from './lib/canvas-turn/index.ts';
 import { sharedCanvasActive } from './lib/shared-canvas-client.ts';
 import { getCorpora } from './lib/corpus.ts';
 import {

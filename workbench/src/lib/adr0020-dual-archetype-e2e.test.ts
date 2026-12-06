@@ -28,9 +28,8 @@ import {
   sendReportCardToCanvas,
 } from './session-canvas-handoff.ts';
 import {
-  buildCardFromIsolatedPanelSendCanvas,
-  buildIsolatedPanelCitationChip,
   buildStageContextSnapshot,
+  createSessionStageStore,
   useSessionStageStore,
 } from './session-stage-store.ts';
 import {
@@ -40,7 +39,7 @@ import {
   rankDeterministicCandidates,
 } from './stage-blocks-model.ts';
 import { loadTsxHarness } from './test-tsx-ssr.ts';
-import { createWorkspaceReportsClient } from './workspace-reports-client.ts';
+import { createHttpWorkspaceReportsTransport } from './workspace-reports-client.ts';
 
 const resolveDir = dirname(fileURLToPath(import.meta.url));
 
@@ -54,10 +53,14 @@ interface MockHostRes {
 
 type HostRouteHandler = (req: Readable & { method: string; url: string; headers: Record<string, string> }, res: MockHostRes) => Promise<void>;
 
+interface HostDomainPackRuntime {
+  loadCatalogSync: (exts?: unknown[]) => unknown[];
+  dispose: () => void;
+}
+
 interface HostModules {
   createWorkspaceReportsHandler: (ctx: unknown, config?: Record<string, unknown>) => HostRouteHandler;
-  registerDomainPackReportExtensions: (exts: unknown[]) => void;
-  clearRegisteredDomainReportExtensions: () => void;
+  createDomainPackHostRuntime: (config?: Record<string, unknown>) => HostDomainPackRuntime;
 }
 
 let hostModulesPromise: Promise<HostModules> | null = null;
@@ -67,14 +70,12 @@ async function loadHostModules(): Promise<HostModules> {
       const reportsMod = (await import(new URL('../../dsh/workspace-reports.mjs', import.meta.url).href)) as {
         createWorkspaceReportsHandler: HostModules['createWorkspaceReportsHandler'];
       };
-      const extMod = (await import(new URL('../../dsh/domain-extensions.mjs', import.meta.url).href)) as {
-        registerDomainPackReportExtensions: HostModules['registerDomainPackReportExtensions'];
-        clearRegisteredDomainReportExtensions: HostModules['clearRegisteredDomainReportExtensions'];
+      const runtimeMod = (await import(new URL('../../dsh/domain-pack-runtime.mjs', import.meta.url).href)) as {
+        createDomainPackHostRuntime: HostModules['createDomainPackHostRuntime'];
       };
       return {
         createWorkspaceReportsHandler: reportsMod.createWorkspaceReportsHandler,
-        registerDomainPackReportExtensions: extMod.registerDomainPackReportExtensions,
-        clearRegisteredDomainReportExtensions: extMod.clearRegisteredDomainReportExtensions,
+        createDomainPackHostRuntime: runtimeMod.createDomainPackHostRuntime,
       };
     })();
   }
@@ -191,14 +192,14 @@ interface DualArchetypeSsrHarness {
     archetypeBCardList: ReportStageCard[];
     archetypeBStageViews: unknown[];
     archetypeBSharedFilters: ReportFilterDef[];
-  }) => {
+  }) => Promise<{
     archetypeASessionHtml: string;
     archetypeACanvasCardHtml: string;
     archetypeACanvasDrawerDiffHtml: string;
     archetypeAReplayIndexChangedHtml: string;
     archetypeAReplayDegradedHtml: string;
     archetypeBSessionHtml: string;
-  };
+  }>;
 }
 
 let disposeSsrHarness: (() => Promise<void>) | undefined;
@@ -224,7 +225,7 @@ const ssrHarnessPromise = (async () => {
       import { useSessionStageStore } from './session-stage-store.ts';
       import { resetWorkbenchStore, useWorkbench } from '../store.ts';
 
-      function withSsrEnv<T>(workspaceId: string, run: () => T): T {
+      async function withSsrEnv<T>(workspaceId: string, run: () => Promise<T>): Promise<T> {
         const g = globalThis as Record<string, unknown>;
         const prevWindow = g.window;
         const prevDocument = g.document;
@@ -246,7 +247,7 @@ const ssrHarnessPromise = (async () => {
           },
         };
         try {
-          return run();
+          return await run();
         } finally {
           if (prevWindow === undefined) delete g.window; else g.window = prevWindow;
           if (prevDocument === undefined) delete g.document; else g.document = prevDocument;
@@ -270,8 +271,8 @@ const ssrHarnessPromise = (async () => {
         }
       }
 
-      export function renderDualArchetypes(input: any) {
-        return withSsrEnv(input.workspaceId, () => {
+      export async function renderDualArchetypes(input: any) {
+        return withSsrEnv(input.workspaceId, async () => {
           useSessionStageStore.getState().reset();
           resetWorkbenchStore({
             ready: true,
@@ -371,7 +372,7 @@ const ssrHarnessPromise = (async () => {
           );
 
           // View Replay -> index_changed non-blocking banner
-          replayNodeViewInSessionMode(input.archetypeACanvasNode.id, { refresh: false });
+          await replayNodeViewInSessionMode(input.archetypeACanvasNode.id, { refresh: false });
           const archetypeAReplayIndexChangedHtml = withStoreSync(() =>
             renderToStaticMarkup(
               React.createElement(
@@ -390,7 +391,7 @@ const ssrHarnessPromise = (async () => {
             analysisIndexFingerprint: input.archetypeAIndexFingerprint,
           });
           useWorkbench.setState({ route: 'canvas' });
-          replayNodeViewInSessionMode(input.archetypeACanvasNode.id, { refresh: false });
+          await replayNodeViewInSessionMode(input.archetypeACanvasNode.id, { refresh: false });
           const archetypeAReplayDegradedHtml = withStoreSync(() =>
             renderToStaticMarkup(
               React.createElement(
@@ -440,9 +441,7 @@ const ssrHarnessPromise = (async () => {
 })();
 
 test('Archetype A full-stack E2E (zero domain pack): real SQLite Analysis Index -> client -> store -> semantic missing toggle -> Stage Context -> Canvas handoff -> index mutation -> View Replay & degraded recovery -> SSR', async (t) => {
-  const { createWorkspaceReportsHandler, clearRegisteredDomainReportExtensions } = await loadHostModules();
-  t.after(() => clearRegisteredDomainReportExtensions());
-  clearRegisteredDomainReportExtensions();
+  const { createWorkspaceReportsHandler } = await loadHostModules();
 
   const wsId = 'ws-archetype-a-fullstack';
   resetStores(wsId);
@@ -626,41 +625,41 @@ test('Archetype A full-stack E2E (zero domain pack): real SQLite Analysis Index 
 
   const handler = createWorkspaceReportsHandler(makeHostCtx({ [wsId]: { id: wsId, path: wsDir } }));
   const bridge = createHostBridgeFetch(handler);
-  const client = createWorkspaceReportsClient({ fetchImpl: bridge.fetchImpl });
+  const stageStore = createSessionStageStore(createHttpWorkspaceReportsTransport({ fetchImpl: bridge.fetchImpl }));
 
   // 1. Load stage through real host /list and query both presets
-  const stage = useSessionStageStore.getState();
-  await stage.loadWorkspaceStage(wsId, { client, forceRefresh: true });
-  const initialSlice = useSessionStageStore.getState().getWorkspaceSlice(wsId);
+  const stage = stageStore.getState();
+  await stage.loadWorkspaceStage(wsId, { forceRefresh: true });
+  const initialSlice = stageStore.getState().getWorkspaceSlice(wsId);
   assert.equal(initialSlice.loadedOnce, true);
   assert.equal(initialSlice.cards.filter((c) => c.source === 'domain_pack').length, 0);
   assert.equal(initialSlice.cards.filter((c) => c.source === 'workspace_local').length, 2);
   const initialIndexFp = initialSlice.analysisIndexFingerprint;
   assert.ok(initialIndexFp);
 
-  await stage.queryReportCard(wsId, 'cohort-kpi', { client });
-  const kpiExcludedCard = useSessionStageStore.getState().getWorkspaceSlice(wsId).cards.find((c) => c.id === 'cohort-kpi');
+  await stage.queryReportCard(wsId, 'cohort-kpi');
+  const kpiExcludedCard = stageStore.getState().getWorkspaceSlice(wsId).cards.find((c) => c.id === 'cohort-kpi');
   assert.ok(kpiExcludedCard?.table);
   assert.equal((kpiExcludedCard.table.rows[0] as Record<string, unknown>).valid_obs, 3);
   assert.equal((kpiExcludedCard.table.rows[0] as Record<string, unknown>).mean_index, 25.33);
 
   // 2. Toggle semantic missing OFF -> real SQLite recomputes raw values including -4/8888/9999
-  await stage.setExcludeSemanticMissing(wsId, false, { debounceMs: 0, refresh: true, client });
-  const afterIncludeSlice = useSessionStageStore.getState().getWorkspaceSlice(wsId);
+  await stage.setExcludeSemanticMissing(wsId, false, { debounceMs: 0, refresh: true });
+  const afterIncludeSlice = stageStore.getState().getWorkspaceSlice(wsId);
   const kpiIncludedCard = afterIncludeSlice.cards.find((c) => c.id === 'cohort-kpi');
   assert.equal((kpiIncludedCard?.table?.rows[0] as Record<string, unknown>).valid_obs, 6);
   assert.ok(Number((kpiIncludedCard?.table?.rows[0] as Record<string, unknown>).mean_index) > 3000);
 
   // Toggle semantic missing back ON + apply shared filter stratum='S1' + focus SUBJ-001
-  await stage.setExcludeSemanticMissing(wsId, true, { debounceMs: 0, refresh: true, client });
-  await stage.setSharedFilters(wsId, { stratum: 'S1' }, { debounceMs: 0, refresh: true, client });
-  await stage.setFocusedEntity(wsId, { key: 'subject_id', value: 'SUBJ-001', label: 'SUBJ-001' }, { debounceMs: 0, refresh: true, client });
-  await stage.queryReportCard(wsId, 'cohort-trajectory', { client, forceRefresh: true });
-  const trajCardQueried = useSessionStageStore.getState().getWorkspaceSlice(wsId).cards.find((c) => c.id === 'cohort-trajectory');
+  await stage.setExcludeSemanticMissing(wsId, true, { debounceMs: 0, refresh: true });
+  await stage.setSharedFilters(wsId, { stratum: 'S1' }, { debounceMs: 0, refresh: true });
+  await stage.setFocusedEntity(wsId, { key: 'subject_id', value: 'SUBJ-001', label: 'SUBJ-001' }, { debounceMs: 0, refresh: true });
+  await stage.queryReportCard(wsId, 'cohort-trajectory', { forceRefresh: true });
+  const trajCardQueried = stageStore.getState().getWorkspaceSlice(wsId).cards.find((c) => c.id === 'cohort-trajectory');
   assert.equal(trajCardQueried?.table?.rows.length, 2);
 
   // 3. Variable Dictionary local search + Stage Context lightweight chip (dismiss for turn & restore)
-  const dictModel = parseVariableDictionaryPayload(useSessionStageStore.getState().getWorkspaceSlice(wsId).variableDictionary);
+  const dictModel = parseVariableDictionaryPayload(stageStore.getState().getWorkspaceSlice(wsId).variableDictionary);
   assert.equal(dictModel.ok, true);
   if (dictModel.ok) {
     const matched = filterVariableDictionaryEntries(dictModel.model.entries, { query: 'composite', group: '纵向评分' });
@@ -677,24 +676,25 @@ test('Archetype A full-stack E2E (zero domain pack): real SQLite Analysis Index 
     },
     { focusAsEntity: false, refresh: false },
   );
-  const ctxSnap = buildStageContextSnapshot(wsId, useSessionStageStore.getState().getWorkspaceSlice(wsId));
+  const ctxSnap = buildStageContextSnapshot(wsId, stageStore.getState().getWorkspaceSlice(wsId));
   assert.ok(ctxSnap);
   assert.match(ctxSnap.prefix, /SUBJ-001/);
   assert.match(ctxSnap.prefix, /composite_index/);
   assert.doesNotMatch(ctxSnap.prefix, /9999\.0/); // never dumps raw data table rows
   stage.dismissStageContextForTurn(wsId);
-  assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).stageContextDismissedForTurn, true);
+  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).stageContextDismissedForTurn, true);
   stage.restoreStageContextForTurn(wsId);
-  assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).stageContextDismissedForTurn, false);
+  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).stageContextDismissedForTurn, false);
 
   // 4. Send trajectory card snapshot to Canvas -> frozen Composed View Node with CanvasReplayContext
-  const sliceBeforeSend = useSessionStageStore.getState().getWorkspaceSlice(wsId);
+  const sliceBeforeSend = stageStore.getState().getWorkspaceSlice(wsId);
   const trajCard = sliceBeforeSend.cards.find((c) => c.id === 'cohort-trajectory');
   assert.ok(trajCard);
   const sendRes = sendReportCardToCanvas(trajCard, {
     workspaceId: wsId,
     sessionId: null,
     activeFilters: trajCard.activeFilters,
+    stageStore,
   });
   assert.equal(sendRes.ok, true);
   assert.ok(sendRes.nodeId);
@@ -726,8 +726,8 @@ test('Archetype A full-stack E2E (zero domain pack): real SQLite Analysis Index 
   idxManifest.indexFingerprint = 'cohort-idx-v2';
   await writeFile(join(wsDir, '.phytory', 'reports', 'analysis-index.json'), JSON.stringify(idxManifest, null, 2), 'utf8');
 
-  await stage.loadWorkspaceStage(wsId, { client, forceRefresh: true });
-  const updatedSlice = useSessionStageStore.getState().getWorkspaceSlice(wsId);
+  await stage.loadWorkspaceStage(wsId, { forceRefresh: true });
+  const updatedSlice = stageStore.getState().getWorkspaceSlice(wsId);
   assert.notEqual(updatedSlice.analysisIndexFingerprint, initialIndexFp);
 
   const canvasNodeAfterIndexChange = useWorkbench.getState().nodes.find((n) => n.id === sendRes.nodeId);
@@ -740,12 +740,12 @@ test('Archetype A full-stack E2E (zero domain pack): real SQLite Analysis Index 
   // 6. Trigger View Replay from Canvas -> index_changed non-blocking banner + Canvas viewport untouched
   const viewportBeforeReplay = { ...useWorkbench.getState().viewport };
   useWorkbench.setState({ route: 'canvas' });
-  const replayIndexChanged = replayNodeViewInSessionMode(canvasNode.id, { refresh: true, client });
+  const replayIndexChanged = await replayNodeViewInSessionMode(canvasNode.id, { refresh: true, stageStore });
   assert.equal(replayIndexChanged.ok, true);
   assert.equal(replayIndexChanged.status, 'index_changed');
   assert.equal(useWorkbench.getState().route, 'session');
   assert.deepEqual(useWorkbench.getState().viewport, viewportBeforeReplay);
-  const replayBanner1 = useSessionStageStore.getState().getWorkspaceSlice(wsId).viewReplayBanner;
+  const replayBanner1 = stageStore.getState().getWorkspaceSlice(wsId).viewReplayBanner;
   assert.equal(replayBanner1?.status, 'index_changed');
   assert.equal(replayBanner1?.indexChanged, true);
 
@@ -753,20 +753,20 @@ test('Archetype A full-stack E2E (zero domain pack): real SQLite Analysis Index 
   stageJson.sharedFilters = [];
   await writeFile(join(wsDir, '.phytory', 'reports', 'stage.json'), JSON.stringify(stageJson, null, 2), 'utf8');
   await unlink(join(wsDir, '.phytory', 'reports', 'cohort-trajectory.json'));
-  await stage.loadWorkspaceStage(wsId, { client, forceRefresh: true });
+  await stage.loadWorkspaceStage(wsId, { forceRefresh: true });
 
   useWorkbench.setState({ route: 'canvas' });
-  const replayDegraded = replayNodeViewInSessionMode(canvasNode.id, { refresh: false });
+  const replayDegraded = await replayNodeViewInSessionMode(canvasNode.id, { refresh: false, stageStore });
   assert.equal(replayDegraded.ok, true);
   assert.equal(replayDegraded.status, 'degraded');
-  const degradedBanner = useSessionStageStore.getState().getWorkspaceSlice(wsId).viewReplayBanner;
+  const degradedBanner = stageStore.getState().getWorkspaceSlice(wsId).viewReplayBanner;
   assert.equal(degradedBanner?.status, 'degraded');
   assert.equal(degradedBanner?.missingReportId, 'cohort-trajectory');
   assert.deepEqual(degradedBanner?.droppedSharedFilterKeys, ['stratum']);
 
   // 8. SSR verification of Archetype A & B views (zero brand leaks, exact DOM markers)
   const ssr = await ssrHarnessPromise;
-  const rendered = ssr.renderDualArchetypes({
+  const rendered = await ssr.renderDualArchetypes({
     workspaceId: wsId,
     archetypeACards: sliceBeforeSend.cards,
     archetypeAStageViews: sliceBeforeSend.stageViews,
@@ -854,11 +854,8 @@ test('Archetype A full-stack E2E (zero domain pack): real SQLite Analysis Index 
 test('Archetype B full-stack E2E (hybrid base presets + isolated micro-panel & read-only sidecar): zero-network slider ranking, 3 allowed return events -> replay, and fail-closed rejection', async (t) => {
   const {
     createWorkspaceReportsHandler,
-    registerDomainPackReportExtensions,
-    clearRegisteredDomainReportExtensions,
+    createDomainPackHostRuntime,
   } = await loadHostModules();
-  t.after(() => clearRegisteredDomainReportExtensions());
-  clearRegisteredDomainReportExtensions();
 
   const wsId = 'ws-archetype-b-fullstack';
   resetStores(wsId);
@@ -913,53 +910,57 @@ test('Archetype B full-stack E2E (hybrid base presets + isolated micro-panel & r
     },
   ];
 
-  registerDomainPackReportExtensions([
-    {
-      id: 'neutral-hybrid-pack',
-      name: 'Neutral Hybrid Smoke Pack',
-      stageViews: [
-        {
-          id: 'hybrid-linked-view',
-          title: '混合联动探索视角',
-          order: 1,
-          focusEntityKey: 'feature_id',
-          sharedFilters: sharedFilterDefs,
-          cards: [
-            { reportId: 'hybrid-ranked-candidates', span: 'wide', order: 1 },
-            { reportId: 'hybrid-topology-panel', span: 'compact', order: 2 },
-            { reportId: 'feature-binned-scatter', span: 'half', order: 3 },
-          ],
-          readOnly: true,
-        },
-      ],
-      reportPresets: [
-        {
-          id: 'hybrid-ranked-candidates',
-          title: '多表关联候选排序',
-          mode: 'sidecar',
-          endpoint: '/api/reports/ranked',
-          method: 'POST',
-          span: 'wide',
-          stageViewId: 'hybrid-linked-view',
-          subscribesTo: { sharedFilters: ['tier'], focusEntity: true, focusEntityKey: 'feature_id' },
-          filters: [],
-          readOnly: true,
-        },
-        {
-          id: 'hybrid-topology-panel',
-          title: '关联拓扑微面板',
-          mode: 'isolated-panel',
-          panelId: 'hybrid-topology',
-          isolatedPanelUrl: '/domain-packs/neutral-hybrid-pack/panel/index.html',
-          span: 'compact',
-          stageViewId: 'hybrid-linked-view',
-          subscribesTo: { sharedFilters: ['tier'], focusEntity: true, focusEntityKey: 'feature_id' },
-          filters: [],
-          readOnly: true,
-        },
-      ],
-    },
-  ]);
+  const domainRuntime = createDomainPackHostRuntime({
+    domainExtensions: [
+      {
+        id: 'neutral-hybrid-pack',
+        name: 'Neutral Hybrid Smoke Pack',
+        stageViews: [
+          {
+            id: 'hybrid-linked-view',
+            title: '混合联动探索视角',
+            order: 1,
+            focusEntityKey: 'feature_id',
+            sharedFilters: sharedFilterDefs,
+            cards: [
+              { reportId: 'hybrid-ranked-candidates', span: 'wide', order: 1 },
+              { reportId: 'hybrid-topology-panel', span: 'compact', order: 2 },
+              { reportId: 'feature-binned-scatter', span: 'half', order: 3 },
+            ],
+            readOnly: true,
+          },
+        ],
+        reportPresets: [
+          {
+            id: 'hybrid-ranked-candidates',
+            title: '多表关联候选排序',
+            mode: 'sidecar',
+            endpoint: '/api/reports/ranked',
+            method: 'POST',
+            span: 'wide',
+            stageViewId: 'hybrid-linked-view',
+            subscribesTo: { sharedFilters: ['tier'], focusEntity: true, focusEntityKey: 'feature_id' },
+            filters: [],
+            readOnly: true,
+          },
+          {
+            id: 'hybrid-topology-panel',
+            title: '关联拓扑微面板',
+            mode: 'isolated-panel',
+            panelId: 'hybrid-topology',
+            isolatedPanelUrl: '/domain-packs/neutral-hybrid-pack/panel/index.html',
+            span: 'compact',
+            stageViewId: 'hybrid-linked-view',
+            subscribesTo: { sharedFilters: ['tier'], focusEntity: true, focusEntityKey: 'feature_id' },
+            filters: [],
+            readOnly: true,
+          },
+        ],
+      },
+    ],
+  });
+  t.after(() => domainRuntime.dispose());
+  domainRuntime.loadCatalogSync();
 
   const sidecarServer = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
@@ -1002,19 +1003,20 @@ test('Archetype B full-stack E2E (hybrid base presets + isolated micro-panel & r
   const sidecarUrl = `http://127.0.0.1:${addr.port}`;
 
   const handler = createWorkspaceReportsHandler(makeHostCtx({ [wsId]: { id: wsId, path: wsDir } }), {
+    domainRuntime,
     sidecarEndpoints: new Map([['neutral-hybrid-pack', { baseUrl: sidecarUrl, status: 'ready' }]]),
   });
   const bridge = createHostBridgeFetch(handler);
-  const client = createWorkspaceReportsClient({ fetchImpl: bridge.fetchImpl });
+  const stageStore = createSessionStageStore(createHttpWorkspaceReportsTransport({ fetchImpl: bridge.fetchImpl }));
 
-  const stage = useSessionStageStore.getState();
-  await stage.loadWorkspaceStage(wsId, { client, forceRefresh: true });
-  const loadedSliceB = useSessionStageStore.getState().getWorkspaceSlice(wsId);
+  const stage = stageStore.getState();
+  await stage.loadWorkspaceStage(wsId, { forceRefresh: true });
+  const loadedSliceB = stageStore.getState().getWorkspaceSlice(wsId);
   assert.equal(loadedSliceB.cards.filter((c) => c.source === 'domain_pack').length, 2);
   assert.equal(loadedSliceB.cards.filter((c) => c.source === 'workspace_local').length, 1);
 
-  await stage.queryReportCard(wsId, 'hybrid-ranked-candidates', { client });
-  const rankedCard = useSessionStageStore.getState().getWorkspaceSlice(wsId).cards.find((c) => c.id === 'hybrid-ranked-candidates');
+  await stage.queryReportCard(wsId, 'hybrid-ranked-candidates');
+  const rankedCard = stageStore.getState().getWorkspaceSlice(wsId).cards.find((c) => c.id === 'hybrid-ranked-candidates');
   const rankedBlock = rankedCard?.blocks?.find((b) => b.kind === 'ranked_candidates');
   assert.ok(rankedBlock);
 
@@ -1049,63 +1051,36 @@ test('Archetype B full-stack E2E (hybrid base presets + isolated micro-panel & r
     'Deterministic ranked_candidates threshold/weight dragging must trigger zero network requests',
   );
 
-  // 2. Wire IsolatedDomainPanel return dispatcher directly into real store + real host client
-  const panelCard = useSessionStageStore.getState().getWorkspaceSlice(wsId).cards.find((c) => c.id === 'hybrid-topology-panel');
+  // 2. Wire IsolatedDomainPanel return dispatcher directly into the production `handleIsolatedPanelReturn` orchestrator
+  const panelCard = stageStore.getState().getWorkspaceSlice(wsId).cards.find((c) => c.id === 'hybrid-topology-panel');
   assert.ok(panelCard);
 
   const iframeWindow = { name: 'archetype-b-panel' } as unknown as Window;
-  const rejected: Array<{ type: string; error: string }> = [];
-  let autoSubmitCount = 0;
+  const autoSubmitCount = 0;
   let canvasNodeIdFromPanel: string | undefined;
 
   const panelCtx: IsolatedPanelMessageContext = {
     panelId: 'hybrid-topology',
     iframeWindow,
     expectedOrigin: 'http://127.0.0.1:3080',
-    sharedFilterDefs,
     onReady: () => {},
     onNavigateRoute: () => {},
     onFocusNode: () => {},
-    onStageSelect: (evt) => {
-      if (evt.sharedFilters) {
-        void useSessionStageStore.getState().setSharedFilters(wsId, evt.sharedFilters, {
-          debounceMs: 0,
-          refresh: true,
-          client,
-        });
-      }
-      if (evt.focusEntity !== undefined) {
-        void useSessionStageStore.getState().setFocusedEntity(wsId, evt.focusEntity, {
-          debounceMs: 0,
-          refresh: true,
-          client,
-        });
-      }
-    },
-    onStageCite: (evt) => {
-      useSessionStageStore.getState().citeReport(wsId, buildIsolatedPanelCitationChip(panelCard, evt));
-      if (evt.draftPrompt) {
-        useSessionStageStore.getState().setComposerPrefillDraft(wsId, {
-          text: evt.draftPrompt,
-          panelId: evt.panelId,
-        });
-      }
-    },
-    onStageSendCanvas: (evt) => {
-      const slice = useSessionStageStore.getState().getWorkspaceSlice(wsId);
-      const snapCard = buildCardFromIsolatedPanelSendCanvas(panelCard, evt, slice);
-      assert.ok(snapCard);
-      const res = sendReportCardToCanvas(snapCard, {
-        workspaceId: wsId,
-        sessionId: null,
-        activeFilters: snapCard.activeFilters,
-      });
-      assert.equal(res.ok, true);
-      canvasNodeIdFromPanel = res.nodeId;
-    },
-    onReturnRejected: (info) => {
-      rejected.push({ type: info.type, error: info.error });
-    },
+    onStageReturn: (rawMessage, transportRejection) =>
+      stageStore.getState().handleIsolatedPanelReturn(wsId, panelCard, rawMessage, {
+        panelId: 'hybrid-topology',
+        onSendReportToCanvas: (snapCard) => {
+          const res = sendReportCardToCanvas(snapCard, {
+            workspaceId: wsId,
+            sessionId: null,
+            activeFilters: snapCard.activeFilters,
+            stageStore,
+          });
+          assert.equal(res.ok, true);
+          canvasNodeIdFromPanel = res.nodeId;
+        },
+        transportRejection,
+      }),
   };
 
   // Event 1: phytory:stage-select -> updates sharedFilters & focusedEntity, re-queries real host subscribed cards, updates Stage Context
@@ -1127,7 +1102,7 @@ test('Archetype B full-stack E2E (hybrid base presets + isolated micro-panel & r
   assert.equal(sel.handled, true);
   await new Promise((r) => setTimeout(r, 40));
   assert.ok(bridge.getCallCount() > callsBeforeSelect, 'phytory:stage-select must refresh subscribed host cards');
-  const afterSelect = useSessionStageStore.getState().getWorkspaceSlice(wsId);
+  const afterSelect = stageStore.getState().getWorkspaceSlice(wsId);
   assert.equal(afterSelect.sharedFilters.tier, 'T1');
   assert.equal(afterSelect.focusedEntity?.value, 'FEAT-101');
   const stageCtx = buildStageContextSnapshot(wsId, afterSelect);
@@ -1157,7 +1132,7 @@ test('Archetype B full-stack E2E (hybrid base presets + isolated micro-panel & r
   );
   assert.equal(cite.handled, true);
   assert.equal(autoSubmitCount, 0);
-  const afterCite = useSessionStageStore.getState().getWorkspaceSlice(wsId);
+  const afterCite = stageStore.getState().getWorkspaceSlice(wsId);
   assert.equal(afterCite.citedReports.length, 1);
   assert.equal(afterCite.composerPrefillDraft?.text, '请复核 FEAT-101 在 T1 中的多表关联证据');
 
@@ -1194,10 +1169,10 @@ test('Archetype B full-stack E2E (hybrid base presets + isolated micro-panel & r
   // Mutate stage filters then replay the micro-panel snapshot back into Session Mode
   await stage.setSharedFilters(wsId, { tier: 'T2' }, { debounceMs: 0, refresh: false });
   useWorkbench.setState({ route: 'canvas' });
-  const replayFromPanel = replayNodeViewInSessionMode(panelCanvasNode.id, { refresh: false });
+  const replayFromPanel = await replayNodeViewInSessionMode(panelCanvasNode.id, { refresh: false, stageStore });
   assert.equal(replayFromPanel.ok, true);
-  assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).sharedFilters.tier, 'T1');
-  assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).focusedEntity?.value, 'FEAT-101');
+  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).sharedFilters.tier, 'T1');
+  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).focusedEntity?.value, 'FEAT-101');
 
   // 3. Fail-closed rejections: phytory:send-prompt, raw HTML/script, prototype pollution, mismatched panelId, foreign origin
   const badPayloads: Array<{ label: string; origin?: string; data: unknown }> = [
@@ -1259,6 +1234,6 @@ test('Archetype B full-stack E2E (hybrid base presets + isolated micro-panel & r
     );
     assert.equal(res.handled, false, `Unsafe message "${tc.label}" must be rejected fail-closed`);
   }
-  assert.ok(rejected.length >= 4, 'rejected return events must be recorded for diagnostics');
+  assert.ok(stageStore.getState().getWorkspaceSlice(wsId).fallbackNotices.length >= 4, 'rejected return events must record stage fallback notices');
   assert.equal(({} as Record<string, unknown>).polluted, undefined, 'Object.prototype must not be polluted');
 });

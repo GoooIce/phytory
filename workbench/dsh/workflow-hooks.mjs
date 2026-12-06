@@ -23,11 +23,10 @@ import {
   normalizeBrake1ValidatorOutput,
   validateWorkflowHooks,
 } from '../../packages/workbench-protocols/src/workflow-hooks-contract.mjs'
-import { buildSanitizedPythonEnv, getSharedSidecarEndpoints } from './active-tasks-registry.mjs'
+import { buildSanitizedPythonEnv } from './active-tasks-registry.mjs'
 
 const execFileAsync = promisify(execFile)
 const MAX_OUTPUT_BYTES = 512 * 1024
-const SHARED_HOOKS_SYMBOL = Symbol.for('phytory.domainWorkflowHooks')
 
 function toPosix(relPath) {
   return relPath.split(sep).join('/')
@@ -255,14 +254,15 @@ async function executeCommandValidator(validator, ctx, { execFileFn = execFileAs
   }
 }
 
-async function executeSidecarValidator(validator, ctx, { sidecarEndpoints, fetchFn }) {
+async function executeSidecarValidator(validator, ctx, { sidecarEndpoints, getSidecarEndpoint, fetchFn }) {
   const meta = {
     id: `${validator.packId}:${validator.id}`,
     name: validator.name,
     source: `pack:${validator.packId}:sidecar`,
   }
-  const endpoints = sidecarEndpoints ?? getSharedSidecarEndpoints()
-  const ep = endpoints?.get?.(validator.packId)
+  const ep = typeof getSidecarEndpoint === 'function'
+    ? getSidecarEndpoint(validator.packId)
+    : sidecarEndpoints?.get?.(validator.packId)
   const baseUrl = typeof ep === 'string' ? ep : ep?.baseUrl
   const epStatus = typeof ep === 'object' && ep ? ep.status : (baseUrl ? 'ready' : 'stopped')
   if (!baseUrl || epStatus !== 'ready') {
@@ -351,11 +351,22 @@ export function createWorkflowHooksRegistry(domainExtensions = [], options = {})
   const fetchFn = typeof options.fetchFn === 'function' ? options.fetchFn : globalThis.fetch
   const execFileFn = typeof options.execFileFn === 'function' ? options.execFileFn : execFileAsync
   const sidecarEndpoints = options.sidecarEndpoints ?? null
+  const getSidecarEndpoint = typeof options.getSidecarEndpoint === 'function' ? options.getSidecarEndpoint : null
   const byPack = new Map()
+
+  const registerValidatedHooks = (packId, packName, hooks) => {
+    if (typeof packId !== 'string' || !packId.trim() || !hooks) return
+    const cleanId = packId.trim()
+    byPack.set(cleanId, {
+      packId: cleanId,
+      packName: typeof packName === 'string' && packName.trim() ? packName.trim() : cleanId,
+      hooks,
+    })
+  }
 
   const ingestExtension = (ext) => {
     if (!ext || typeof ext !== 'object' || typeof ext.id !== 'string' || !ext.id.trim()) return
-    const rawHooks = ext.workflowHooks ?? ext.descriptor?.workflowHooks
+    const rawHooks = ext.workflowHooks
     if (!rawHooks) return
     const validated = validateWorkflowHooks(rawHooks, {
       packId: ext.id.trim(),
@@ -363,11 +374,7 @@ export function createWorkflowHooksRegistry(domainExtensions = [], options = {})
       requireDeclaredSidecar: false,
     })
     if (!validated.ok) return
-    byPack.set(ext.id.trim(), {
-      packId: ext.id.trim(),
-      packName: typeof ext.name === 'string' && ext.name.trim() ? ext.name.trim() : ext.id.trim(),
-      hooks: validated.hooks,
-    })
+    registerValidatedHooks(ext.id.trim(), ext.name, validated.hooks)
   }
 
   for (const ext of Array.isArray(domainExtensions) ? domainExtensions : []) {
@@ -375,6 +382,8 @@ export function createWorkflowHooksRegistry(domainExtensions = [], options = {})
   }
 
   return {
+    registerValidatedHooks,
+
     registerExtensions(extensions = []) {
       for (const ext of Array.isArray(extensions) ? extensions : []) {
         ingestExtension(ext)
@@ -446,7 +455,7 @@ export function createWorkflowHooksRegistry(domainExtensions = [], options = {})
               } else if (validator.mode === 'command') {
                 result = await executeCommandValidator(validator, ctx, { execFileFn })
               } else if (validator.mode === 'sidecar') {
-                result = await executeSidecarValidator(validator, ctx, { sidecarEndpoints, fetchFn })
+                result = await executeSidecarValidator(validator, ctx, { sidecarEndpoints, getSidecarEndpoint, fetchFn })
               } else {
                 result = normalizeBrake1ValidatorOutput(
                   { status: 'not_run', summary: `未识别的校验模式：${validator.mode}` },
@@ -495,22 +504,4 @@ export function createWorkflowHooksRegistry(domainExtensions = [], options = {})
       return out
     },
   }
-}
-
-export function getSharedWorkflowHooksRegistry() {
-  if (!globalThis[SHARED_HOOKS_SYMBOL]) {
-    globalThis[SHARED_HOOKS_SYMBOL] = createWorkflowHooksRegistry([])
-  }
-  return globalThis[SHARED_HOOKS_SYMBOL]
-}
-
-export function registerDomainPackWorkflowHooks(domainExtensions = []) {
-  const registry = getSharedWorkflowHooksRegistry()
-  registry.registerExtensions(domainExtensions)
-  return registry
-}
-
-export function clearSharedWorkflowHooks() {
-  const registry = getSharedWorkflowHooksRegistry()
-  registry.clear()
 }

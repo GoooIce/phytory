@@ -1,6 +1,6 @@
 import type { WorkbenchNode } from './model.ts';
 import type { ResearchRevision } from './research-revision.ts';
-import type { CanvasExecutionView } from './canvas-execution.ts';
+import type { CanvasExecutionView } from './canvas-turn/index.ts';
 import { canvasPredictionLocation, readCanvasPredictions, savedCanvasPredictions } from './canvas-view-prediction.ts';
 import { canvasViewRequest } from './canvas-composed-view.ts';
 import { evidenceAnatomy } from './evidence/anatomy.ts';

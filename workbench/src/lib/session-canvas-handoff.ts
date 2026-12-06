@@ -24,7 +24,6 @@ import {
   validateCanvasReplayContext,
   type CanvasReplayContext,
   type FocusedEntityRef,
-  type ReportFilterRangeValue,
   type ReportFilterValue,
   type ReportStageBlock,
   type ReportStageCard,
@@ -40,15 +39,21 @@ import { decodeGraph, type AnalysisChartCandidate, type WorkbenchNode } from './
 import { resolveNodeSessionId } from './node-action-policy.ts';
 import { referenceCanvasSession } from './session-associations.ts';
 import { rememberImportedSessionTitleForProject } from './session-copies.ts';
+import { sanitizeSharedFilterPatchValue } from './session-stage/stage-filtering.ts';
 import {
   useSessionStageStore,
+  type SessionStageStoreApi,
   type StageViewReplayBanner,
   type ViewReplayStatus,
   type WorkspaceStageSlice,
 } from './session-stage-store.ts';
-import type { WorkspaceReportsClient } from './workspace-reports-client.ts';
 import { evidenceForTurn, identityForTurn, type SessionTurn } from './session-turns.ts';
 import { placeCanvasNodes, useWorkbench } from '../store.ts';
+
+export interface SessionCanvasHandoffPorts {
+  workbenchStore?: Pick<typeof useWorkbench, 'getState' | 'setState'>;
+  stageStore?: Pick<SessionStageStoreApi, 'getState'>;
+}
 
 export type CanvasHandoffFailureReason =
   | 'read-only'
@@ -68,7 +73,7 @@ export interface CanvasHandoffResult {
   kind?: 'composed-view' | 'thought';
 }
 
-export interface SendReportToCanvasOptions {
+export interface SendReportToCanvasOptions extends SessionCanvasHandoffPorts {
   sessionId?: string | null;
   workspaceId?: string | null;
   projectId?: string | null;
@@ -80,7 +85,7 @@ export interface SendReportToCanvasOptions {
   analysisIndexFingerprint?: string | null;
 }
 
-export interface SendTurnToCanvasOptions {
+export interface SendTurnToCanvasOptions extends SessionCanvasHandoffPorts {
   sessionTitle?: string | null;
   workspaceId?: string | null;
   projectId?: string | null;
@@ -128,9 +133,9 @@ export type ReplayNodeViewFailureReason =
   | 'archived'
   | 'no-replay-context';
 
-export interface ReplayNodeViewOptions {
+export interface ReplayNodeViewOptions extends SessionCanvasHandoffPorts {
   refresh?: boolean;
-  client?: WorkspaceReportsClient;
+  probeLiveIndex?: boolean;
 }
 
 export interface ReplayNodeViewResult {
@@ -141,7 +146,7 @@ export interface ReplayNodeViewResult {
   workspaceId: string | null;
   sessionId: string | null;
   replayContext?: CanvasReplayContext;
-  status?: ViewReplayStatus | 'pending';
+  status?: ViewReplayStatus;
   banner?: StageViewReplayBanner | null;
 }
 
@@ -190,35 +195,39 @@ function cleanActiveFilters(filters: unknown): Record<string, unknown> | undefin
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-function sanitizeReplayFilterValue(value: unknown): ReportFilterValue | undefined {
-  if (typeof value === 'string') return value.trim().length > 0 ? value : undefined;
-  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
-  if (typeof value === 'boolean') return value;
-  if (Array.isArray(value)) {
-    const items = value
-      .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-      .map((item) => item.trim());
-    return items.length > 0 ? items : undefined;
-  }
-  const rec = asRecord(value);
-  if (rec) {
-    const range: ReportFilterRangeValue = {};
-    if (typeof rec.min === 'number' && Number.isFinite(rec.min)) range.min = rec.min;
-    if (typeof rec.max === 'number' && Number.isFinite(rec.max)) range.max = rec.max;
-    if (range.min !== undefined || range.max !== undefined) return range;
-  }
-  return undefined;
-}
-
 function sanitizeReplayFiltersMap(raw: unknown): Record<string, ReportFilterValue> | undefined {
   const rec = asRecord(raw);
   if (!rec) return undefined;
   const out: Record<string, ReportFilterValue> = {};
   for (const key of Object.keys(rec).sort()) {
-    const cleaned = sanitizeReplayFilterValue(rec[key]);
-    if (cleaned !== undefined) out[key] = cleaned;
+    const cleaned = sanitizeSharedFilterPatchValue(rec[key]);
+    if (cleaned !== null) out[key] = cleaned;
   }
   return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function stripSharedOnlyCardFilters(
+  rawCardFilters: Record<string, unknown> | undefined,
+  card: Pick<ReportStageCard, 'filters' | 'subscribesTo'> | undefined,
+  sharedFilters: Record<string, ReportFilterValue> | undefined,
+): Record<string, unknown> | undefined {
+  if (!rawCardFilters) return undefined;
+  const declaredCardFilterKeys = new Set(
+    Array.isArray(card?.filters) ? card.filters.map((f) => f.key) : [],
+  );
+  const subscribedSharedKeys = new Set(card?.subscribesTo?.sharedFilters ?? []);
+  const filtered: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(rawCardFilters)) {
+    const isSharedOnly = !declaredCardFilterKeys.has(key)
+      && (
+        subscribedSharedKeys.has(key)
+        || Boolean(sharedFilters && Object.prototype.hasOwnProperty.call(sharedFilters, key))
+      );
+    if (!isSharedOnly) {
+      filtered[key] = value;
+    }
+  }
+  return Object.keys(filtered).length > 0 ? filtered : undefined;
 }
 
 function sanitizeFocusedEntity(raw: unknown): FocusedEntityRef | null | undefined {
@@ -232,9 +241,12 @@ function sanitizeFocusedEntity(raw: unknown): FocusedEntityRef | null | undefine
   return { key, value, ...(label ? { label } : {}) };
 }
 
-function resolveStageSliceForCapture(workspaceId: string | undefined): WorkspaceStageSlice | null {
+function resolveStageSliceForCapture(
+  workspaceId: string | undefined,
+  stageStore: Pick<SessionStageStoreApi, 'getState'> = useSessionStageStore,
+): WorkspaceStageSlice | null {
   if (!workspaceId) return null;
-  const store = useSessionStageStore.getState();
+  const store = stageStore.getState();
   const slice = store.getWorkspaceSlice(workspaceId);
   const hasState = Boolean(
     slice.loadedOnce
@@ -307,25 +319,9 @@ function buildCanvasReplayContext(params: {
   const rawCardFilters = params.cardFilters !== undefined
     ? params.cardFilters
     : (reportId && slice?.filtersByReportId?.[reportId] ? slice.filtersByReportId[reportId] : card?.activeFilters);
-  const declaredCardFilterKeys = new Set(
-    Array.isArray(card?.filters) ? card.filters.map((f) => f.key) : [],
+  const cardFilters = sanitizeReplayFiltersMap(
+    stripSharedOnlyCardFilters(rawCardFilters, card, sharedFilters),
   );
-  const subscribedSharedKeys = new Set(card?.subscribesTo?.sharedFilters ?? []);
-  const filteredCardFilters = rawCardFilters
-    ? (() => {
-        const out: Record<string, unknown> = {};
-        for (const [k, v] of Object.entries(rawCardFilters)) {
-          const isSharedOnly = !declaredCardFilterKeys.has(k)
-            && (
-              subscribedSharedKeys.has(k)
-              || Boolean(sharedFilters && Object.prototype.hasOwnProperty.call(sharedFilters, k))
-            );
-          if (!isSharedOnly) out[k] = v;
-        }
-        return out;
-      })()
-    : undefined;
-  const cardFilters = sanitizeReplayFiltersMap(filteredCardFilters);
 
   const focusedEntity = sanitizeFocusedEntity(
     params.focusedEntity !== undefined
@@ -725,6 +721,7 @@ export function buildComposedViewFromReportCard(
     excludeSemanticMissing?: boolean;
     analysisIndexFingerprint?: string | null;
     stageSlice?: WorkspaceStageSlice | null;
+    stageStore?: Pick<SessionStageStoreApi, 'getState'>;
   },
 ): {
   nodeId: string;
@@ -747,31 +744,12 @@ export function buildComposedViewFromReportCard(
   const nowIso = new Date().toISOString();
   const stageSlice = options.stageSlice !== undefined
     ? options.stageSlice
-    : resolveStageSliceForCapture(workspaceId);
+    : resolveStageSliceForCapture(workspaceId, options.stageStore);
 
-  const declaredCardFilterKeys = new Set(
-    Array.isArray(card.filters) ? card.filters.map((f) => f.key) : [],
-  );
-  const subscribedSharedKeys = new Set(card.subscribesTo?.sharedFilters ?? []);
   const effectiveSharedForCapture = sanitizeReplayFiltersMap(
     options.sharedFilters !== undefined ? options.sharedFilters : stageSlice?.sharedFilters,
   );
-  const cardOnlyActiveFilters = activeFilters
-    ? (() => {
-        const filtered: Record<string, unknown> = {};
-        for (const [k, v] of Object.entries(activeFilters)) {
-          const isSharedOnly = !declaredCardFilterKeys.has(k)
-            && (
-              subscribedSharedKeys.has(k)
-              || Boolean(effectiveSharedForCapture && Object.prototype.hasOwnProperty.call(effectiveSharedForCapture, k))
-            );
-          if (!isSharedOnly) {
-            filtered[k] = v;
-          }
-        }
-        return Object.keys(filtered).length > 0 ? filtered : undefined;
-      })()
-    : undefined;
+  const cardOnlyActiveFilters = stripSharedOnlyCardFilters(activeFilters, card, effectiveSharedForCapture);
 
   const replayContext = buildCanvasReplayContext({
     workspaceId,
@@ -1093,7 +1071,9 @@ export function sendReportCardToCanvas(
   card: ReportStageCard,
   options: SendReportToCanvasOptions = {},
 ): CanvasHandoffResult {
-  const state = useWorkbench.getState();
+  const workbenchStore = options.workbenchStore ?? useWorkbench;
+  const stageStore = options.stageStore ?? useSessionStageStore;
+  const state = workbenchStore.getState();
   if (state.readOnly) {
     return { ok: false, reason: 'read-only', message: '当前画布为只读模式，无法发送到画布。' };
   }
@@ -1118,7 +1098,7 @@ export function sendReportCardToCanvas(
   const hasExplicitSession = Object.prototype.hasOwnProperty.call(options, 'sessionId');
   const effectiveSessionId = hasExplicitSession ? options.sessionId : state.sessionModeSessionId;
   const activeFilters = cleanActiveFilters(options.activeFilters ?? card.activeFilters);
-  const stageSlice = resolveStageSliceForCapture(workspaceId);
+  const stageSlice = resolveStageSliceForCapture(workspaceId, stageStore);
 
   const dedupeOptions: ReportHandoffDedupeOptions = {
     workspaceId,
@@ -1194,7 +1174,7 @@ export function sendReportCardToCanvas(
 
   const placedNodes = placeCanvasNodes([...state.nodes, created], state.edges, [created.id]);
   state.record();
-  useWorkbench.setState({
+  workbenchStore.setState({
     nodes: placedNodes,
     revision: state.revision + 1,
     dirty: true,
@@ -1229,7 +1209,9 @@ export function sendSessionTurnToCanvas(
   sessionId: string | null | undefined,
   options: SendTurnToCanvasOptions = {},
 ): CanvasHandoffResult {
-  const state = useWorkbench.getState();
+  const workbenchStore = options.workbenchStore ?? useWorkbench;
+  const stageStore = options.stageStore ?? useSessionStageStore;
+  const state = workbenchStore.getState();
   if (state.readOnly) {
     return { ok: false, reason: 'read-only', message: '当前画布为只读模式，无法发送到画布。' };
   }
@@ -1268,7 +1250,7 @@ export function sendSessionTurnToCanvas(
   });
   if (removedExisting && removedExisting.data.sessionCopyRemoved === true) {
     state.record();
-    useWorkbench.setState({
+    workbenchStore.setState({
       nodes: state.nodes.map((node) => (
         node.id === removedExisting.id
           ? {
@@ -1313,7 +1295,7 @@ export function sendSessionTurnToCanvas(
   const workspaceId = hasExplicitWorkspace
     ? normalizeNonEmpty(options.workspaceId)
     : (normalizeNonEmpty(state.sessionModeWorkspaceId) ?? normalizeNonEmpty(state.phytoryWorkspaceId));
-  const stageSlice = resolveStageSliceForCapture(workspaceId);
+  const stageSlice = resolveStageSliceForCapture(workspaceId, stageStore);
   const replayContext = buildCanvasReplayContext({
     workspaceId,
     stageSlice,
@@ -1370,7 +1352,7 @@ export function sendSessionTurnToCanvas(
     rememberImportedSessionTitleForProject(projectId, options.sessionTitle);
   }
   state.record();
-  useWorkbench.setState({
+  workbenchStore.setState({
     nodes: placedNodes,
     revision: state.revision + 1,
     dirty: true,
@@ -1400,8 +1382,13 @@ export function sendSessionTurnToCanvas(
  * into 3-pane Session Mode aligned to the canvas's bound workspace & node's `dsh` session,
  * preserving canvas `projectId`, `selectedId`, `selectedIds`, and `viewport` untouched.
  */
-export function continueNodeInSessionMode(nodeOrId: string | WorkbenchNode): ContinueInSessionResult {
-  const state = useWorkbench.getState();
+export function continueNodeInSessionMode(
+  nodeOrId: string | WorkbenchNode,
+  options: SessionCanvasHandoffPorts = {},
+): ContinueInSessionResult {
+  const workbenchStore = options.workbenchStore ?? useWorkbench;
+  const stageStore = options.stageStore ?? useSessionStageStore;
+  const state = workbenchStore.getState();
   const targetWorkspaceId = state.phytoryWorkspaceId ?? null;
 
   if (state.readOnly) {
@@ -1477,7 +1464,7 @@ export function continueNodeInSessionMode(nodeOrId: string | WorkbenchNode): Con
     const view = savedCanvasView(node.data.canvasResearchView);
     const reportId = view?.handoffProvenance?.reportId;
     if (reportId) {
-      const stage = useSessionStageStore.getState();
+      const stage = stageStore.getState();
       const slice = stage.getWorkspaceSlice(targetWorkspaceId);
       if (slice.cards.some((card) => card.id === reportId)) {
         stage.focusReport(targetWorkspaceId, reportId);
@@ -1485,7 +1472,7 @@ export function continueNodeInSessionMode(nodeOrId: string | WorkbenchNode): Con
     }
   }
 
-  const after = useWorkbench.getState();
+  const after = workbenchStore.getState();
   return {
     ok: true,
     nodeId: node.id,
@@ -1501,11 +1488,13 @@ export function continueNodeInSessionMode(nodeOrId: string | WorkbenchNode): Con
  * and report card, while leaving Canvas `projectId`, `selectedId`, `selectedIds`, `viewport`,
  * and frozen node payloads strictly untouched.
  */
-export function replayNodeViewInSessionMode(
+export async function replayNodeViewInSessionMode(
   nodeOrId: string | WorkbenchNode,
   options: ReplayNodeViewOptions = {},
-): ReplayNodeViewResult {
-  const state = useWorkbench.getState();
+): Promise<ReplayNodeViewResult> {
+  const workbenchStore = options.workbenchStore ?? useWorkbench;
+  const stageStore = options.stageStore ?? useSessionStageStore;
+  const state = workbenchStore.getState();
   const fallbackWorkspaceId = state.phytoryWorkspaceId ?? null;
 
   if (state.readOnly) {
@@ -1584,18 +1573,18 @@ export function replayNodeViewInSessionMode(
     ?? normalizeNonEmpty(node.data.question?.split('\n')[0])
     ?? normalizeNonEmpty(node.data.summary);
 
-  const replayResult = useSessionStageStore.getState().applyCanvasViewReplay(
+  const replayResult = await stageStore.getState().applyCanvasViewReplay(
     targetWorkspaceId,
     replayContext,
     {
       sourceNodeId: node.id,
       ...(sourceNodeTitle ? { sourceNodeTitle } : {}),
       refresh: options.refresh,
-      client: options.client,
+      probeLiveIndex: options.probeLiveIndex,
     },
   );
 
-  const after = useWorkbench.getState();
+  const after = workbenchStore.getState();
   return {
     ok: true,
     nodeId: node.id,

@@ -17,24 +17,9 @@ import type {
   TriageState,
   WorkItemRecord,
 } from '../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
-import { PhytoryApiError } from './phytory-work-client.ts';
+import { hostRequestJson, type HostTransportOption } from './host-json-transport.ts';
 
-async function postTriageJson<T>(path: string, body: Record<string, unknown>): Promise<T> {
-  const response = await fetch(`${PHYTORY_TRIAGE_API_BASE}${path}`, {
-    method: 'POST',
-    credentials: 'same-origin',
-    cache: 'no-store',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  const payload = await response.json().catch(() => null) as Record<string, unknown> | null;
-  if (!response.ok) {
-    const message = typeof payload?.error === 'string' ? payload.error : `接诊请求失败（HTTP ${response.status}）`;
-    const code = typeof payload?.code === 'string' ? payload.code : undefined;
-    throw new PhytoryApiError(response.status, message, code, payload ?? undefined);
-  }
-  return payload as T;
-}
+const TRIAGE_ERROR_PREFIX = '接诊请求失败';
 
 export interface TriageAnalysisResponse {
   query: { title: string; tokens: string[] };
@@ -45,8 +30,14 @@ export interface TriageAnalysisResponse {
 export async function analyzeTriageApi(
   workspaceId: string,
   input: { workItemId?: string; title?: string; body?: string },
+  options?: HostTransportOption,
 ): Promise<TriageAnalysisResponse> {
-  return postTriageJson<TriageAnalysisResponse>('/analyze', { workspaceId, ...input });
+  return hostRequestJson<TriageAnalysisResponse>(`${PHYTORY_TRIAGE_API_BASE}/analyze`, {
+    method: 'POST',
+    json: { workspaceId, ...input },
+    fallbackErrorPrefix: TRIAGE_ERROR_PREFIX,
+    transport: options?.transport,
+  });
 }
 
 export interface TriageIntakeResponse {
@@ -64,8 +55,14 @@ export async function intakeTriageApi(
     state?: TriageState;
     runAnalysis?: boolean;
   },
+  options?: HostTransportOption,
 ): Promise<TriageIntakeResponse> {
-  return postTriageJson<TriageIntakeResponse>('/intake', { workspaceId, ...input });
+  return hostRequestJson<TriageIntakeResponse>(`${PHYTORY_TRIAGE_API_BASE}/intake`, {
+    method: 'POST',
+    json: { workspaceId, ...input },
+    fallbackErrorPrefix: TRIAGE_ERROR_PREFIX,
+    transport: options?.transport,
+  });
 }
 
 export interface TriageFinalizeInput {
@@ -104,8 +101,14 @@ export interface TriageFinalizeResponse {
 export async function finalizeTriageApi(
   workspaceId: string,
   input: TriageFinalizeInput,
+  options?: HostTransportOption,
 ): Promise<TriageFinalizeResponse> {
-  return postTriageJson<TriageFinalizeResponse>('/finalize', { workspaceId, ...input });
+  return hostRequestJson<TriageFinalizeResponse>(`${PHYTORY_TRIAGE_API_BASE}/finalize`, {
+    method: 'POST',
+    json: { workspaceId, ...input },
+    fallbackErrorPrefix: TRIAGE_ERROR_PREFIX,
+    transport: options?.transport,
+  });
 }
 
 export interface TriageTransitionResponse {
@@ -127,6 +130,12 @@ export async function transitionTriageExitApi(
     destination?: string;
     initialFogItems?: string[];
   },
+  options?: HostTransportOption,
 ): Promise<TriageTransitionResponse> {
-  return postTriageJson<TriageTransitionResponse>('/transition', { workspaceId, ...input });
+  return hostRequestJson<TriageTransitionResponse>(`${PHYTORY_TRIAGE_API_BASE}/transition`, {
+    method: 'POST',
+    json: { workspaceId, ...input },
+    fallbackErrorPrefix: TRIAGE_ERROR_PREFIX,
+    transport: options?.transport,
+  });
 }

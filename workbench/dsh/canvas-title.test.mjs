@@ -521,6 +521,27 @@ test('enforces HTTP security fence, method validation, JSON safety, and mounts c
   const fetchHandler = createCanvasTitleFetchHandler({}, { stateDir: dir })
   const crossSite = await fetchHandler(makeFetchReq('GET', CANVAS_TITLE_AUDIT_PATH, undefined, { 'sec-fetch-site': 'cross-site' }))
   assert.equal(crossSite.status, 403)
+  assert.equal((await fetchHandler(makeFetchReq('GET', `http://evil.example${CANVAS_TITLE_AUDIT_PATH}`))).status, 403)
+  assert.equal((await fetchHandler(makeFetchReq('POST', CANVAS_TITLE_NODE_PATH, '{"__proto__":{"polluted":true}}'))).status, 400)
+  assert.equal((await fetchHandler(makeFetchReq('POST', CANVAS_TITLE_NODE_PATH, { question: 'x', modelOverride: { provider: 'deepseek' } }))).status, 400)
+
+  let titleStreamCancelled = false
+  const oversizedTitleStream = new ReadableStream({
+    pull(controller) {
+      controller.enqueue(new TextEncoder().encode('x'.repeat(128 * 1024)))
+    },
+    cancel() {
+      titleStreamCancelled = true
+    },
+  })
+  const oversizedTitleRes = await fetchHandler(new Request(`http://127.0.0.1:3080${CANVAS_TITLE_NODE_PATH}`, {
+    method: 'POST',
+    body: oversizedTitleStream,
+    duplex: 'half',
+  }))
+  assert.equal(oversizedTitleRes.status, 413)
+  assert.equal(titleStreamCancelled, true)
+
   const fetchNode = await fetchHandler(makeFetchReq('POST', CANVAS_TITLE_NODE_PATH, { question: '梳理实验步骤' }))
   assert.equal(fetchNode.status, 200)
   const fetchNodeBody = await fetchNode.json()

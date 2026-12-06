@@ -9,6 +9,7 @@
 import { EventEmitter } from 'node:events';
 import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
+import { DOMAIN_PACK_PYTHON_ENTRY_BOOTSTRAP } from '../../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
 import { spawnManagedPython } from '../python-runtime.mjs';
 import { createWindowsJobObject } from './win-job-object.mjs';
 
@@ -17,22 +18,6 @@ const DEFAULT_WINDOW_MS = 60_000;
 const DEFAULT_BASE_BACKOFF_MS = 250;
 const DEFAULT_HEALTH_POLL_INTERVAL_MS = 50;
 const DEFAULT_STARTUP_TIMEOUT_MS = 10_000;
-
-/**
- * Under bundled CPython `-I -B`, Python strips CWD and script dir from `sys.path`
- * while keeping external `PYTHONPATH` disabled. Inject `versionDir` explicitly so
- * both `sidecar.entry` and `sidecar.module` behave identically in dev and packaged modes.
- */
-const PYTHON_ENTRY_BOOTSTRAP = [
-  'import os, runpy, sys',
-  'pack_dir = sys.argv[1]',
-  'entry_path = sys.argv[2]',
-  'entry_dir = os.path.dirname(entry_path)',
-  'if entry_dir and entry_dir not in sys.path: sys.path.insert(0, entry_dir)',
-  'if pack_dir and pack_dir not in sys.path: sys.path.insert(0, pack_dir)',
-  'sys.argv = [entry_path, *sys.argv[3:]]',
-  "runpy.run_path(entry_path, run_name='__main__')",
-].join('\n');
 
 const PYTHON_MODULE_BOOTSTRAP = [
   'import runpy, sys',
@@ -194,7 +179,7 @@ export function createSidecarSupervisor({
     const args = entry.spec.sidecar.entry
       ? [
           '-c',
-          PYTHON_ENTRY_BOOTSTRAP,
+          DOMAIN_PACK_PYTHON_ENTRY_BOOTSTRAP,
           packDir,
           join(packDir, entry.spec.sidecar.entry),
           '--host',
