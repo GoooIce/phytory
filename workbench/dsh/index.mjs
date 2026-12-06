@@ -20,6 +20,7 @@ import { registerDbProbe } from './db-probe.mjs';
 import { registerWorkbenchChunks } from './workbench-chunks.mjs';
 import { registerAcademicTools } from './academic-tools.mjs';
 import { buildAnalysisChartTool } from './analysis-chart-tool.mjs';
+import { registerFormaTool } from './forma-tool.mjs';
 import { buildStatChartTool } from './stat-chart-tool.mjs';
 import { registerSkillsRoutes } from './skills.mjs';
 import { registerPhytoryWizard } from './phytory-wizard.mjs';
@@ -86,6 +87,7 @@ export async function apply(ctx, config) {
   registerPhytoryRouterTool(ctx, config);
   registerPhytoryDiagnosticsTool(ctx, config);
   registerChartTools(ctx, config);
+  registerFormaTool(ctx, config);
   registerSkillsRoutes(ctx, config);
   registerDomainExtensions(ctx, config);
   registerWorkbenchState(ctx, config);
