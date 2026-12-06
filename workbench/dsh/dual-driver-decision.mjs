@@ -1,18 +1,24 @@
 /**
- * Shared domain-neutral host dual-driver decision client (ADR-0015 / ADR-0018, Ticket #160).
+ * Shared domain-neutral host dual-driver decision client & lightweight `ctx.llm`
+ * background-AI execution engine (ADR-0013 / ADR-0015 / ADR-0018, Ticket #160).
  *
- * Shared by Card Interactive View (`card-interactive-view.mjs`) and Dynamic Skill Mounting
- * (`#163`). Encapsulates:
+ * Shared by Card Interactive View (`card-interactive-view.mjs`), Canvas & Node
+ * Semantic Titling (`canvas-title.mjs`), and Dynamic Skill Mounting
+ * (`dynamic-skill-mounting.mjs`). Encapsulates:
  *   1. Primary driver: Magpie native `POST /v1/decisions` (with `GET /v1/models` +
  *      `X-Magpie-Deciders: 1` discovery, write-only `ctx.credentials` resolution, and loopback
  *      default key semantics) or custom `POST /v1/systemone` (strictly without host credentials).
- *   2. Fallback driver (`strategy === 'auto'`): `ctx.llm` lightweight JSON call (zero tools,
- *      lowest `reasoningEffort`, strict `maxOutputTokens` & `maxInputBytes` caps).
+ *   2. Shared lightweight `ctx.llm` runner & primitives (`createLightweightLlmRunner`,
+ *      `executeLightweightLlmCall`, `consumeLlmStream`, `resolveDefaultRoute`,
+ *      `selectLowestReasoningEffort`, `guardLightweightLlmResponse`, `classifyLlmFailure`,
+ *      `createConcurrencySemaphore`): zero tools, lowest `reasoningEffort`, strict
+ *      `maxOutputTokens` & `maxInputBytes` caps, and fail-closed tool-call/truncation guards.
  *   3. Caller-configurable single-call and end-to-end timeout budgets, concurrency limits,
- *      bounded parallel batching (`decideBatch`), strict payload validation, and structured
+ *      bounded parallel batching (`decideBatch`), shared control-parameter validation
+ *      (`validateDecisionControlParams`), strict payload validation, and structured
  *      bounded `reason_code` failures with zero secret/prompt/answer leakage.
  */
-import { safeService } from './host-utils.mjs'
+import { assertSafeTree, isPlainObject, safeService } from './host-utils.mjs'
 
 export const MAGPIE_DECIDERS_HEADER = 'X-Magpie-Deciders'
 
@@ -64,27 +70,6 @@ const FORBIDDEN_CUSTOM_HEADER_NAMES = new Set([
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
 const DECISION_ENDPOINTS = new Set(['/v1/decisions', '/v1/systemone'])
 
-function isPlainObject(value) {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
-  const proto = Object.getPrototypeOf(value)
-  return proto === Object.prototype || proto === null
-}
-
-function assertSafeTree(root) {
-  const stack = [root]
-  while (stack.length > 0) {
-    const cur = stack.pop()
-    if (typeof cur === 'number' && !Number.isFinite(cur)) return false
-    if (cur && typeof cur === 'object') {
-      for (const [key, val] of Object.entries(cur)) {
-        if (key === '__proto__' || key === 'prototype' || key === 'constructor') return false
-        stack.push(val)
-      }
-    }
-  }
-  return true
-}
-
 function toPositiveInt(value, fallback, max = Number.MAX_SAFE_INTEGER) {
   const parsed = Number(value)
   if (!Number.isInteger(parsed) || parsed <= 0) return fallback
@@ -110,7 +95,7 @@ function cleanShortLabel(value, maxLen = 160) {
   return value.replace(CONTROL_CHAR_GLOBAL_RE, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLen)
 }
 
-function truncateUtf8(text, maxBytes) {
+export function truncateUtf8(text, maxBytes) {
   if (typeof text !== 'string' || maxBytes <= 0) return ''
   if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text
   const cps = Array.from(text)
@@ -156,19 +141,114 @@ export function parseStrictJsonObject(rawText) {
   return null
 }
 
-export function parseModelOverride(raw) {
+export function tryParseJsonObjectFromOutput(rawText) {
+  return parseStrictJsonObject(rawText)
+}
+
+export function parseModelOverride(raw, { fieldName = 'fallbackModelOverride' } = {}) {
   if (raw === undefined || raw === null) return { ok: true, route: null }
   if (!isPlainObject(raw)) {
-    return { ok: false, error: 'fallbackModelOverride must be an object with provider and model' }
+    return { ok: false, error: `${fieldName} must be an object with provider and model` }
   }
   const keys = Object.keys(raw).filter(k => raw[k] !== undefined && raw[k] !== null && raw[k] !== '')
   if (keys.length === 0) return { ok: true, route: null }
   const provider = typeof raw.provider === 'string' ? raw.provider.trim() : ''
   const model = typeof raw.model === 'string' ? raw.model.trim() : ''
   if (!provider || !model || CONTROL_CHAR_RE.test(provider) || CONTROL_CHAR_RE.test(model) || provider.length > 80 || model.length > 160) {
-    return { ok: false, error: 'fallbackModelOverride requires non-empty provider and model strings' }
+    return { ok: false, error: `${fieldName} requires non-empty provider and model strings` }
   }
   return { ok: true, route: { provider, model } }
+}
+
+/**
+ * Validate dual-driver decision control parameters (`strategy`, `fallbackModelOverride`,
+ * `decisionModel`, `customEndpoint`) once for both HTTP route handlers (which return HTTP 400
+ * on invalid input) and direct `decide()` callers (which fail closed with `reason_code`).
+ */
+export function validateDecisionControlParams(input, { validateOptionalEndpoint = false } = {}) {
+  if (!isPlainObject(input)) {
+    return { ok: false, reason_code: 'invalid_request', failedDriver: null, error: 'request must be a JSON object' }
+  }
+
+  const rawStrategy = input.strategy === undefined || input.strategy === null || input.strategy === ''
+    ? 'auto'
+    : input.strategy
+  if (!isValidDecisionStrategy(rawStrategy)) {
+    return {
+      ok: false,
+      reason_code: 'invalid_strategy',
+      failedDriver: null,
+      error: 'strategy must be auto, magpie_only, or custom_systemone',
+    }
+  }
+  const strategy = rawStrategy
+
+  const overrideCheck = parseModelOverride(input.fallbackModelOverride)
+  if (!overrideCheck.ok) {
+    return {
+      ok: false,
+      reason_code: 'invalid_override',
+      failedDriver: null,
+      error: overrideCheck.error,
+    }
+  }
+
+  let decisionModel = null
+  if (input.decisionModel !== undefined && input.decisionModel !== null && input.decisionModel !== '') {
+    if (typeof input.decisionModel !== 'string') {
+      return {
+        ok: false,
+        reason_code: 'invalid_request',
+        failedDriver: null,
+        error: 'decisionModel must be a string',
+      }
+    }
+    const trimmed = input.decisionModel.trim()
+    if (trimmed.length > 160 || CONTROL_CHAR_RE.test(trimmed)) {
+      return {
+        ok: false,
+        reason_code: 'invalid_request',
+        failedDriver: null,
+        error: 'decisionModel contains invalid characters or exceeds length limit',
+      }
+    }
+    decisionModel = trimmed || null
+  }
+
+  let customEndpoint = null
+  if (strategy === 'custom_systemone') {
+    customEndpoint = normalizeSystemOneUrl(input.customEndpoint)
+    if (!customEndpoint) {
+      return {
+        ok: false,
+        reason_code: 'invalid_endpoint',
+        failedDriver: 'systemone',
+        error: 'customEndpoint must be a valid http(s) URL without embedded credentials',
+      }
+    }
+  } else if (
+    validateOptionalEndpoint
+    && input.customEndpoint !== undefined
+    && input.customEndpoint !== null
+    && input.customEndpoint !== ''
+  ) {
+    if (!normalizeSystemOneUrl(input.customEndpoint)) {
+      return {
+        ok: false,
+        reason_code: 'invalid_endpoint',
+        failedDriver: 'systemone',
+        error: 'customEndpoint must be a valid http(s) URL without embedded credentials',
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    strategy,
+    fallbackModelOverride: overrideCheck.route,
+    decisionModel,
+    customEndpoint,
+  }
 }
 
 export function isValidDecisionStrategy(value) {
@@ -584,7 +664,7 @@ export function createDecisionBudget(totalTimeoutMs, parentSignal = null) {
   }
 }
 
-function createConcurrencySemaphore(maxConcurrent) {
+export function createConcurrencySemaphore(maxConcurrent) {
   let active = 0
   const waiters = []
 
@@ -847,9 +927,9 @@ function invokeSafeValidator(validator, payload, context, defaultUsage) {
   }
 }
 
-// --- Lightweight ctx.llm fallback driver (zero tools, lowest reasoningEffort) ---
+// --- Lightweight ctx.llm execution primitives & runner (zero tools, lowest reasoningEffort) ---
 
-function selectLowestReasoningEffort(modelInfo) {
+export function selectLowestReasoningEffort(modelInfo) {
   const efforts = modelInfo?.reasoning?.efforts
   if (!Array.isArray(efforts) || efforts.length === 0) return undefined
   const first = efforts[0]
@@ -860,7 +940,7 @@ function selectLowestReasoningEffort(modelInfo) {
   return undefined
 }
 
-async function resolveDefaultLlmRoute(ctx, llm, config) {
+export async function resolveDefaultRoute(ctx, llm, config = {}) {
   if (typeof config.provider === 'string' && config.provider.trim() && typeof config.model === 'string' && config.model.trim()) {
     return { provider: config.provider.trim(), model: config.model.trim() }
   }
@@ -935,7 +1015,7 @@ async function resolveDefaultLlmRoute(ctx, llm, config) {
   return null
 }
 
-function normalizeLlmUsage(raw) {
+export function normalizeUsage(raw) {
   if (!raw || typeof raw !== 'object') return { inputTokens: 0, outputTokens: 0 }
   const uncachedIn = toNonNegativeInt(raw.inputTokens ?? raw.input_tokens)
   const cacheRead = toNonNegativeInt(raw.cacheReadTokens ?? raw.cache_read_tokens ?? raw.cache_read_input_tokens)
@@ -947,7 +1027,7 @@ function normalizeLlmUsage(raw) {
   }
 }
 
-function raceWithSignal(promise, signal) {
+export function raceWithSignal(promise, signal) {
   if (!signal) return promise
   if (signal.aborted) {
     return Promise.reject(signal.reason instanceof Error ? signal.reason : createTimeoutError(0))
@@ -970,7 +1050,7 @@ function raceWithSignal(promise, signal) {
   })
 }
 
-async function consumeLlmStream(iterable, signal) {
+export async function consumeLlmStream(iterable, signal) {
   const partials = new Map()
   const order = []
   let usage = { inputTokens: 0, outputTokens: 0 }
@@ -1026,7 +1106,7 @@ async function consumeLlmStream(iterable, signal) {
           break
         }
         case 'usage':
-          usage = normalizeLlmUsage(chunk.usage)
+          usage = normalizeUsage(chunk.usage)
           break
         case 'finish':
           if (chunk.reason && typeof chunk.reason === 'object') {
@@ -1071,7 +1151,7 @@ async function consumeLlmStream(iterable, signal) {
   }
 }
 
-async function executeLightweightLlmCall({
+export async function executeLightweightLlmCall({
   llm,
   route,
   system,
@@ -1179,7 +1259,17 @@ async function executeLightweightLlmCall({
   }
 }
 
-function classifyLlmFailure(error) {
+export function guardLightweightLlmResponse(llmRes) {
+  if (llmRes?.sawToolCall || llmRes?.finish?.kind === 'tool-calls') {
+    return { ok: false, reason_code: 'tool_calls_rejected' }
+  }
+  if (llmRes?.finish?.kind === 'max-tokens') {
+    return { ok: false, reason_code: 'max_tokens_truncated' }
+  }
+  return { ok: true }
+}
+
+export function classifyLlmFailure(error) {
   const code = typeof error?.code === 'string' ? error.code : ''
   if (isTimeoutError(error)) {
     return { status: 'error', reason: 'timeout' }
@@ -1191,6 +1281,137 @@ function classifyLlmFailure(error) {
     return { status: 'fallback', reason: 'llm_unavailable' }
   }
   return { status: 'error', reason: 'llm_error' }
+}
+
+/**
+ * Shared lightweight `ctx.llm` background-AI runner (zero tools, lowest reasoningEffort,
+ * bounded input/output/timeout, fail-fast concurrency semaphore, and fail-closed
+ * `sawToolCall` / `max-tokens` guards). Used by background services such as `canvas-title.mjs`.
+ */
+export function createLightweightLlmRunner(ctx, config = {}) {
+  const maxInputBytes = toPositiveInt(config.maxInputBytes, DEFAULT_MAX_INPUT_BYTES, 128 * 1024)
+  const maxOutputTokens = toPositiveInt(config.maxOutputTokens, DEFAULT_MAX_OUTPUT_TOKENS, 2048)
+  const defaultTimeoutMs = toPositiveInt(config.timeoutMs, DEFAULT_TIMEOUT_MS, 120_000)
+  const maxConcurrent = toPositiveInt(config.maxConcurrent, 2, 32)
+  const semaphore = createConcurrencySemaphore(maxConcurrent)
+
+  async function runWithSlot({ overrideRoute = null, signal = null } = {}, work) {
+    const llm = safeService(ctx, 'llm')
+    if (!llm || (typeof llm.prepareCall !== 'function' && typeof llm.stream !== 'function')) {
+      return {
+        ok: false,
+        phase: 'preflight',
+        status: 'fallback',
+        reason: 'llm_unavailable',
+        model: null,
+        usage: { inputTokens: 0, outputTokens: 0 },
+      }
+    }
+
+    const route = overrideRoute ?? await resolveDefaultRoute(ctx, llm, config)
+    if (!route) {
+      return {
+        ok: false,
+        phase: 'preflight',
+        status: 'fallback',
+        reason: 'no_model_available',
+        model: null,
+        usage: { inputTokens: 0, outputTokens: 0 },
+      }
+    }
+
+    const routeModelId = `${route.provider}/${route.model}`
+    if (!semaphore.tryAcquire()) {
+      return {
+        ok: false,
+        phase: 'preflight',
+        status: 'fallback',
+        reason: 'concurrency_limit',
+        model: routeModelId,
+        usage: { inputTokens: 0, outputTokens: 0 },
+      }
+    }
+
+    let lastModelId = routeModelId
+    const totalUsage = { inputTokens: 0, outputTokens: 0 }
+
+    const call = async ({
+      system,
+      userPrompt,
+      timeoutMs: reqTimeoutMs = defaultTimeoutMs,
+      maxInputBytes: reqMaxInputBytes = maxInputBytes,
+      maxOutputTokens: reqMaxOutputTokens = maxOutputTokens,
+    }) => {
+      const response = await executeLightweightLlmCall({
+        llm,
+        route,
+        system,
+        userPrompt,
+        maxInputBytes: reqMaxInputBytes,
+        maxOutputTokens: reqMaxOutputTokens,
+        timeoutMs: reqTimeoutMs,
+        parentSignal: signal,
+      })
+      totalUsage.inputTokens += response.usage.inputTokens
+      totalUsage.outputTokens += response.usage.outputTokens
+      if (response.modelId) lastModelId = response.modelId
+
+      const guard = guardLightweightLlmResponse(response)
+      if (!guard.ok) {
+        return {
+          ok: false,
+          reason: guard.reason_code,
+          modelId: response.modelId,
+          usage: response.usage,
+          finish: response.finish,
+          sawToolCall: response.sawToolCall,
+          text: response.text,
+        }
+      }
+      return {
+        ok: true,
+        text: response.text,
+        modelId: response.modelId,
+        usage: response.usage,
+        finish: response.finish,
+        sawToolCall: response.sawToolCall,
+      }
+    }
+
+    try {
+      const value = await work({
+        call,
+        route,
+        routeModelId,
+        getModelId: () => lastModelId,
+        getUsage: () => ({ ...totalUsage }),
+      })
+      return { ok: true, value, model: lastModelId, usage: { ...totalUsage } }
+    } catch (error) {
+      const failure = classifyLlmFailure(error)
+      return {
+        ok: false,
+        phase: 'runtime',
+        status: failure.status,
+        reason: failure.reason,
+        model: lastModelId,
+        usage: { ...totalUsage },
+      }
+    } finally {
+      semaphore.release()
+    }
+  }
+
+  return {
+    runWithSlot,
+    getActiveCallCount: () => semaphore.activeCount(),
+    limits: Object.freeze({
+      maxInputBytes,
+      maxOutputTokens,
+      timeoutMs: defaultTimeoutMs,
+      maxConcurrent,
+    }),
+  }
 }
 
 // --- Core client factory ---
@@ -1518,7 +1739,7 @@ export function createDualDriverDecisionClient(ctx, config = {}) {
       }
     }
 
-    const route = overrideRoute ?? await resolveDefaultLlmRoute(ctx, llm, config)
+    const route = overrideRoute ?? await resolveDefaultRoute(ctx, llm, config)
     if (!route) {
       attempts.push({ driver: 'llm', model: null, ok: false, reason_code: 'no_model_available', durationMs: 0 })
       return {
@@ -1562,23 +1783,13 @@ export function createDualDriverDecisionClient(ctx, config = {}) {
       }
       const attemptDuration = Date.now() - attemptStart
 
-      if (llmRes.sawToolCall || llmRes.finish.kind === 'tool-calls') {
-        attempts.push({ driver: 'llm', model: cleanModel, ok: false, reason_code: 'tool_calls_rejected', durationMs: attemptDuration })
+      const guard = guardLightweightLlmResponse(llmRes)
+      if (!guard.ok) {
+        attempts.push({ driver: 'llm', model: cleanModel, ok: false, reason_code: guard.reason_code, durationMs: attemptDuration })
         return {
           ok: false,
           auditStatus: 'fallback',
-          reason_code: 'tool_calls_rejected',
-          model: cleanModel,
-          usage: combinedUsage,
-        }
-      }
-
-      if (llmRes.finish.kind === 'max-tokens') {
-        attempts.push({ driver: 'llm', model: cleanModel, ok: false, reason_code: 'max_tokens_truncated', durationMs: attemptDuration })
-        return {
-          ok: false,
-          auditStatus: 'fallback',
-          reason_code: 'max_tokens_truncated',
+          reason_code: guard.reason_code,
           model: cleanModel,
           usage: combinedUsage,
         }
@@ -1661,42 +1872,19 @@ export function createDualDriverDecisionClient(ctx, config = {}) {
       attempts,
     })
 
-    if (!isPlainObject(request)) {
-      return makeFail({ reason_code: 'invalid_request' })
+    const validatedParams = validateDecisionControlParams(request)
+    if (!validatedParams.ok) {
+      return makeFail({
+        failedDriver: validatedParams.failedDriver,
+        reason_code: validatedParams.reason_code,
+      })
     }
-
-    const rawStrategy = request.strategy === undefined || request.strategy === null || request.strategy === ''
-      ? 'auto'
-      : request.strategy
-    if (!isValidDecisionStrategy(rawStrategy)) {
-      return makeFail({ reason_code: 'invalid_strategy' })
-    }
-    const strategy = rawStrategy
-
-    const overrideCheck = parseModelOverride(request.fallbackModelOverride)
-    if (!overrideCheck.ok) {
-      return makeFail({ reason_code: 'invalid_override' })
-    }
-
-    let explicitModel = null
-    if (request.decisionModel !== undefined && request.decisionModel !== null && request.decisionModel !== '') {
-      if (typeof request.decisionModel !== 'string') {
-        return makeFail({ reason_code: 'invalid_request' })
-      }
-      const trimmed = request.decisionModel.trim()
-      if (trimmed.length > 160 || CONTROL_CHAR_RE.test(trimmed)) {
-        return makeFail({ reason_code: 'invalid_request' })
-      }
-      explicitModel = trimmed || null
-    }
-
-    let systemOneUrl = null
-    if (strategy === 'custom_systemone') {
-      systemOneUrl = normalizeSystemOneUrl(request.customEndpoint)
-      if (!systemOneUrl) {
-        return makeFail({ failedDriver: 'systemone', reason_code: 'invalid_endpoint' })
-      }
-    }
+    const {
+      strategy,
+      fallbackModelOverride: overrideRoute,
+      decisionModel: explicitModel,
+      customEndpoint: systemOneUrl,
+    } = validatedParams
 
     const reqMaxInputBytes = toPositiveInt(request.maxInputBytes, maxInputBytes, 128 * 1024)
     const reqMaxOutputTokens = toPositiveInt(request.maxOutputTokens, maxOutputTokens, 2048)
@@ -1851,7 +2039,7 @@ export function createDualDriverDecisionClient(ctx, config = {}) {
       // Branch 3 (`strategy === 'auto'`): Automatic fallback to lightweight `ctx.llm`.
       const llmRes = await tryFallbackLlm({
         request,
-        overrideRoute: overrideCheck.route,
+        overrideRoute,
         priorUsage,
         reqMaxInputBytes,
         reqMaxOutputTokens,

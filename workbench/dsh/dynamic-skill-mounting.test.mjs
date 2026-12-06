@@ -816,6 +816,30 @@ test('HTTP routes POST /thoughtdag/api/domain-skills/mount & GET /audit enforce 
   )
   assert.equal(forbiddenFetch.status, 403)
 
+  // Fetch fence enforces Host, Origin, method allowlist, prototype-pollution rejection, and streaming 413 cancellation
+  assert.equal((await fetchHandler(makeFetchReq('POST', `http://evil.example${DYNAMIC_SKILL_MOUNT_PATH}`, { prompt: 'x' }))).status, 403)
+  assert.equal((await fetchHandler(makeFetchReq('POST', DYNAMIC_SKILL_MOUNT_PATH, { prompt: 'x' }, { origin: 'https://evil.example' }))).status, 403)
+  assert.equal((await fetchHandler(makeFetchReq('GET', DYNAMIC_SKILL_MOUNT_PATH))).status, 405)
+  assert.equal((await fetchHandler(makeFetchReq('POST', DYNAMIC_SKILL_MOUNT_PATH, '{"__proto__":{"polluted":true}}'))).status, 400)
+  assert.equal((await fetchHandler(makeFetchReq('POST', DYNAMIC_SKILL_MOUNT_PATH, '{"nested":{"constructor":{}}}'))).status, 400)
+
+  let streamCancelCalled = false
+  const oversizedFetchStream = new ReadableStream({
+    pull(controller) {
+      controller.enqueue(new TextEncoder().encode('x'.repeat(32 * 1024)))
+    },
+    cancel() {
+      streamCancelCalled = true
+    },
+  })
+  const oversizedFetchRes = await fetchHandler(new Request(`http://127.0.0.1:3080${DYNAMIC_SKILL_MOUNT_PATH}`, {
+    method: 'POST',
+    body: oversizedFetchStream,
+    duplex: 'half',
+  }))
+  assert.equal(oversizedFetchRes.status, 413)
+  assert.equal(streamCancelCalled, true, 'dynamic-skill-mounting Fetch route must cancel oversized streams')
+
   // Valid POST /thoughtdag/api/domain-skills/mount for quick task
   const originalPrompt = 'Check table structure and run QC on sample-42'
   const mountRes = await apiJson(

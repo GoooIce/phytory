@@ -9,6 +9,27 @@ import { extname, resolve, sep } from 'node:path'
 const DEFAULT_MAX_PATH_LENGTH = 1024
 export const DEFAULT_MAX_JSON_BODY = 2 * 1024 * 1024
 
+export function isPlainObject(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+export function assertSafeTree(root) {
+  const stack = [root]
+  while (stack.length > 0) {
+    const cur = stack.pop()
+    if (typeof cur === 'number' && !Number.isFinite(cur)) return false
+    if (cur && typeof cur === 'object') {
+      for (const [key, val] of Object.entries(cur)) {
+        if (key === '__proto__' || key === 'prototype' || key === 'constructor') return false
+        stack.push(val)
+      }
+    }
+  }
+  return true
+}
+
 export class HostRouteError extends Error {
   constructor(status, message, headers = {}) {
     super(message)
@@ -30,6 +51,17 @@ export function sendJson(res, status, value, extraHeaders = {}) {
   res.end(JSON.stringify(value))
 }
 
+export function fetchJsonResponse(value, status = 200, extraHeaders = {}) {
+  return new Response(JSON.stringify(value), {
+    status,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      ...extraHeaders,
+    },
+  })
+}
+
 export function safeService(ctx, name) {
   if (!ctx) return undefined
   if (typeof ctx.get === 'function') {
@@ -43,6 +75,36 @@ export function safeService(ctx, name) {
   } catch {
     return undefined
   }
+}
+
+function parseValidatedJsonObject(raw, {
+  allowEmpty = true,
+  allowedFields = null,
+  invalidJsonMsg = '请求体不是合法的 JSON',
+  objectRequiredMsg = '请求体必须是 JSON 对象',
+  unknownFieldMsg = 'unknown field',
+} = {}) {
+  const trimmed = raw.trim()
+  if (!trimmed) {
+    if (allowEmpty) return {}
+    failHostRoute(400, invalidJsonMsg)
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(trimmed)
+  } catch {
+    failHostRoute(400, invalidJsonMsg)
+  }
+  if (!isPlainObject(parsed) || !assertSafeTree(parsed)) {
+    failHostRoute(400, objectRequiredMsg)
+  }
+  if (allowedFields) {
+    const allowed = Array.isArray(allowedFields) ? new Set(allowedFields) : allowedFields
+    if (Object.keys(parsed).some(key => !allowed.has(key))) {
+      failHostRoute(400, unknownFieldMsg)
+    }
+  }
+  return parsed
 }
 
 export async function readJsonBody(req, maxBytesOrOptions = DEFAULT_MAX_JSON_BODY) {
@@ -72,27 +134,73 @@ export async function readJsonBody(req, maxBytesOrOptions = DEFAULT_MAX_JSON_BOD
     if (size > maxBytes) failHostRoute(413, tooLargeMsg)
     chunks.push(buf)
   }
-  const raw = Buffer.concat(chunks, size).toString('utf8').trim()
-  if (!raw) {
+  return parseValidatedJsonObject(Buffer.concat(chunks, size).toString('utf8'), {
+    allowEmpty,
+    allowedFields,
+    invalidJsonMsg,
+    objectRequiredMsg,
+    unknownFieldMsg,
+  })
+}
+
+/**
+ * Streaming byte-capped Fetch `Request` JSON object reader.
+ * Cancels the underlying `ReadableStream` reader immediately when exceeding `maxBytes`
+ * (-> HTTP 413) and enforces `isPlainObject` + `assertSafeTree` (-> HTTP 400).
+ */
+export async function readFetchJsonBody(request, maxBytesOrOptions = DEFAULT_MAX_JSON_BODY) {
+  const opts = typeof maxBytesOrOptions === 'number'
+    ? { maxBytes: maxBytesOrOptions }
+    : (maxBytesOrOptions ?? {})
+  const {
+    maxBytes = DEFAULT_MAX_JSON_BODY,
+    allowEmpty = true,
+    allowedFields = null,
+    messages = {},
+  } = opts
+  const tooLargeMsg = messages.tooLarge ?? 'request body too large'
+  const invalidJsonMsg = messages.invalidJson ?? 'invalid JSON'
+  const objectRequiredMsg = messages.objectRequired ?? 'JSON object required'
+  const unknownFieldMsg = messages.unknownField ?? 'unknown field'
+
+  const contentLength = request?.headers?.get?.('content-length')
+  if (contentLength && /^\d+$/.test(contentLength) && Number(contentLength) > maxBytes) {
+    await request.body?.cancel?.().catch(() => {})
+    failHostRoute(413, tooLargeMsg)
+  }
+  if (!request?.body) {
     if (allowEmpty) return {}
     failHostRoute(400, invalidJsonMsg)
   }
-  let parsed
+  const reader = request.body.getReader()
+  const chunks = []
+  let size = 0
   try {
-    parsed = JSON.parse(raw)
-  } catch {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      const byteLength = value?.byteLength ?? 0
+      size += byteLength
+      if (size > maxBytes) {
+        await reader.cancel().catch(() => {})
+        failHostRoute(413, tooLargeMsg)
+      }
+      if (byteLength > 0) chunks.push(value)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  if (size === 0) {
+    if (allowEmpty) return {}
     failHostRoute(400, invalidJsonMsg)
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    failHostRoute(400, objectRequiredMsg)
-  }
-  if (allowedFields) {
-    const allowed = Array.isArray(allowedFields) ? new Set(allowedFields) : allowedFields
-    if (Object.keys(parsed).some(key => !allowed.has(key))) {
-      failHostRoute(400, unknownFieldMsg)
-    }
-  }
-  return parsed
+  return parseValidatedJsonObject(Buffer.concat(chunks, size).toString('utf8'), {
+    allowEmpty,
+    allowedFields,
+    invalidJsonMsg,
+    objectRequiredMsg,
+    unknownFieldMsg,
+  })
 }
 
 export function validateWorkspaceId(raw, options = {}) {
@@ -166,6 +274,253 @@ export function fence(req, trusted, options = {}) {
 
   if (requireOriginForNonGet && !origin && req.method !== 'GET') {
     failHostRoute(403, 'Origin required')
+  }
+}
+
+/**
+ * Apply the exact same `fence()` security checks (Host, `Sec-Fetch-Site: cross-site`,
+ * `Origin`, and optional method allowlist) to a Web Fetch `Request`.
+ */
+export function fenceFetchRequest(request, url, trusted, options = {}) {
+  const hostHeader = request?.headers?.get?.('host')
+  const originHeader = request?.headers?.get?.('origin')
+  const secFetchSite = request?.headers?.get?.('sec-fetch-site')
+  const headers = {
+    host: hostHeader || url?.host || '',
+    ...(originHeader !== null && originHeader !== undefined ? { origin: originHeader } : {}),
+    ...(secFetchSite !== null && secFetchSite !== undefined ? { 'sec-fetch-site': secFetchSite } : {}),
+  }
+  fence(
+    {
+      method: request?.method,
+      headers,
+      socket: { encrypted: url?.protocol === 'https:' },
+    },
+    trusted,
+    options,
+  )
+}
+
+/**
+ * Build paired Node `(req, res)` and Fetch `(request) => Response` handlers from a single
+ * declarative route specification, uniformly enforcing `fence`, method allowlists,
+ * streaming byte-capped JSON parsing + `assertSafeTree`, and fail-closed error handling.
+ */
+export function createDualTransportHandlers({
+  routes,
+  mountPrefix,
+  trustedHosts,
+  maxBodyBytes = DEFAULT_MAX_JSON_BODY,
+  bodyMessages = {
+    tooLarge: 'request body too large',
+    invalidJson: 'invalid JSON',
+    objectRequired: 'JSON object required',
+  },
+  requireOriginForNonGetOnNode = true,
+  requireOriginForNonGetOnFetch = false,
+  onUnexpectedError = null,
+}) {
+  const prefix = normalizeMountPrefix(mountPrefix)
+  const trusted = trustedHostSet(trustedHosts)
+  const routeByPath = new Map()
+  for (const spec of Array.isArray(routes) ? routes : []) {
+    if (!spec || typeof spec.path !== 'string' || typeof spec.handle !== 'function') continue
+    routeByPath.set(spec.path, spec)
+    routeByPath.set(`${prefix}${spec.path}`, spec)
+  }
+
+  const bodyOpts = {
+    maxBytes: maxBodyBytes,
+    allowEmpty: true,
+    messages: bodyMessages,
+  }
+
+  const formatUnexpectedError = (error) => {
+    if (typeof onUnexpectedError === 'function') {
+      const custom = onUnexpectedError(error)
+      return {
+        status: Number.isInteger(custom?.status) ? custom.status : 200,
+        body: custom?.body ?? { error: 'internal error' },
+        headers: custom?.headers ?? {},
+      }
+    }
+    return { status: 500, body: { error: 'internal error' }, headers: {} }
+  }
+
+  async function dispatchMatched(url, method, readBody, signal, extra) {
+    const route = routeByPath.get(url.pathname)
+    if (!route) failHostRoute(404, 'not found')
+    if (Array.isArray(route.methods) && route.methods.length > 0 && !route.methods.includes(method)) {
+      failHostRoute(405, 'method not allowed', { allow: route.methods.join(', ') })
+    }
+    return route.handle({
+      method,
+      pathname: url.pathname,
+      searchParams: url.searchParams,
+      readBody,
+      signal,
+      ...extra,
+    })
+  }
+
+  async function nodeHandler(req, res) {
+    try {
+      fence(req, trusted, { requireOriginForNonGet: requireOriginForNonGetOnNode })
+      let url
+      try {
+        url = new URL(req.url ?? '', 'http://localhost')
+      } catch {
+        failHostRoute(400, 'invalid request URL')
+      }
+      const result = await dispatchMatched(
+        url,
+        req.method,
+        () => readJsonBody(req, bodyOpts),
+        req.signal,
+        { req },
+      )
+      return sendJson(res, 200, result)
+    } catch (error) {
+      if (error instanceof HostRouteError) {
+        return sendJson(res, error.status, { error: error.message }, error.headers)
+      }
+      const fallback = formatUnexpectedError(error)
+      return sendJson(res, fallback.status, fallback.body, fallback.headers)
+    }
+  }
+
+  async function fetchHandler(request) {
+    try {
+      let url
+      try {
+        url = new URL(request.url)
+      } catch {
+        failHostRoute(400, 'invalid request URL')
+      }
+      fenceFetchRequest(request, url, trusted, { requireOriginForNonGet: requireOriginForNonGetOnFetch })
+      const result = await dispatchMatched(
+        url,
+        request.method,
+        () => readFetchJsonBody(request, bodyOpts),
+        request.signal,
+        { request },
+      )
+      return fetchJsonResponse(result, 200)
+    } catch (error) {
+      if (error instanceof HostRouteError) {
+        return fetchJsonResponse({ error: error.message }, error.status, error.headers)
+      }
+      const fallback = formatUnexpectedError(error)
+      return fetchJsonResponse(fallback.body, fallback.status, fallback.headers)
+    }
+  }
+
+  return { nodeHandler, fetchHandler }
+}
+
+/**
+ * Mount a declarative dual-transport route table on both `ctx.connection.fetch`
+ * (via `ctx.inject(['connection'], ...)` with direct fallback) and `ctx.webServer`
+ * (either a single `prefix` route at `${prefix}${basePath}` or `exact` per-route
+ * registrations), returning a unified cleanup disposer.
+ */
+export function mountDualTransportRoutes(ctx, {
+  basePath = null,
+  webServerKind = 'prefix',
+  webServerLabel = 'workbench host routes',
+  routes = [],
+  mountPrefix,
+  trustedHosts,
+  maxBodyBytes = DEFAULT_MAX_JSON_BODY,
+  bodyMessages,
+  requireOriginForNonGetOnNode = true,
+  requireOriginForNonGetOnFetch = false,
+  onUnexpectedError = null,
+  nodeHandler: existingNodeHandler = null,
+  fetchHandler: existingFetchHandler = null,
+  extraDisposers = [],
+} = {}) {
+  const prefix = normalizeMountPrefix(mountPrefix)
+  const built = (existingNodeHandler && existingFetchHandler)
+    ? { nodeHandler: existingNodeHandler, fetchHandler: existingFetchHandler }
+    : createDualTransportHandlers({
+        routes,
+        mountPrefix,
+        trustedHosts,
+        maxBodyBytes,
+        ...(bodyMessages ? { bodyMessages } : {}),
+        requireOriginForNonGetOnNode,
+        requireOriginForNonGetOnFetch,
+        onUnexpectedError,
+      })
+  const nodeHandler = existingNodeHandler ?? built.nodeHandler
+  const fetchHandler = existingFetchHandler ?? built.fetchHandler
+
+  const disposers = Array.isArray(extraDisposers) ? [...extraDisposers] : []
+  let connectionMounted = false
+
+  const mountConnectionRoutes = (scope, connection) => {
+    if (connectionMounted || !connection?.fetch || typeof connection.fetch.register !== 'function') {
+      return
+    }
+    connectionMounted = true
+    for (const spec of routes) {
+      const registerOne = () => connection.fetch.register({
+        path: spec.path,
+        methods: spec.methods,
+        ...(spec.requestBody !== undefined ? { requestBody: spec.requestBody } : {}),
+        fetch: fetchHandler,
+      })
+      const dispose = typeof scope?.effect === 'function'
+        ? scope.effect(registerOne, spec.label ?? webServerLabel)
+        : registerOne()
+      if (typeof dispose === 'function') disposers.push(dispose)
+    }
+  }
+
+  if (typeof ctx?.inject === 'function') {
+    ctx.inject(['connection'], (scope) => {
+      mountConnectionRoutes(scope, safeService(scope, 'connection'))
+    })
+  }
+  if (!connectionMounted) {
+    const directConn = safeService(ctx, 'connection')
+    if (directConn) {
+      mountConnectionRoutes(ctx, directConn)
+    }
+  }
+
+  const webServer = safeService(ctx, 'webServer')
+  if (webServer && typeof webServer.register === 'function') {
+    if (webServerKind === 'exact') {
+      for (const spec of routes) {
+        const mountOne = () => webServer.register({
+          kind: 'exact',
+          path: `${prefix}${spec.path}`,
+          handler: nodeHandler,
+        })
+        const dispose = typeof ctx?.effect === 'function'
+          ? ctx.effect(mountOne, spec.webServerLabel ?? spec.label ?? webServerLabel)
+          : mountOne()
+        if (typeof dispose === 'function') disposers.push(dispose)
+      }
+    } else if (basePath) {
+      const mountWeb = () => webServer.register({
+        kind: 'prefix',
+        path: `${prefix}${basePath}`,
+        handler: nodeHandler,
+      })
+      const disposeWeb = typeof ctx?.effect === 'function'
+        ? ctx.effect(mountWeb, webServerLabel)
+        : mountWeb()
+      if (typeof disposeWeb === 'function') disposers.push(disposeWeb)
+    }
+  }
+
+  return () => {
+    for (const dispose of disposers.reverse()) {
+      if (typeof dispose === 'function') dispose()
+    }
   }
 }
 

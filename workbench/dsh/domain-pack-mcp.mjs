@@ -8,11 +8,10 @@
  * ZERO `ctx.provide(...)` calls inside preset scopes (no `leakedServices`),
  * and ZERO secrets/arguments/outputs persisted to audit logs.
  */
-import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { lstat, mkdir, open, readFile, realpath, rename, unlink } from 'node:fs/promises'
+import { lstat, realpath } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { dirname, join, resolve, sep } from 'node:path'
+import { join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
   DOMAIN_MCP_PROVENANCE_TAG,
@@ -25,7 +24,8 @@ import {
   getAllRegisteredDomainMcpServers,
   getRegisteredDomainMcpServersForPreset,
 } from './domain-skill-registry.mjs'
-import { safeService } from './host-utils.mjs'
+import { isPlainObject, safeService } from './host-utils.mjs'
+import { appendBoundedRedactedJsonAuditEntry } from './redacted-audit-store.mjs'
 
 const MCP_PUBLIC_TOOL_RE = /^mcp__([A-Za-z0-9_-]{1,32})__(.+)$/
 const DEFAULT_AUDIT_MAX_ENTRIES = 500
@@ -56,12 +56,7 @@ export const PYTHON_MCP_ENTRY_BOOTSTRAP = [
 
 const evaluatedPreExecuteCalls = new WeakSet()
 const scopePresetByCtx = new WeakMap()
-const auditWriteQueues = new Map()
 const presetCoordinators = new Map()
-
-function isPlainObject(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
 
 function isSupportedNodeProxyUrl(raw) {
   if (typeof raw !== 'string' || !raw.trim()) return true
@@ -532,42 +527,6 @@ export function evaluateMcpToolPreExecutePolicy(toolName, servers = [], options 
   }
 }
 
-async function assertNoSymlinkAuditPath(filePath) {
-  const resolved = resolve(filePath)
-  const parent = dirname(resolved)
-  const parentStat = await lstat(parent).catch((err) => (err?.code === 'ENOENT' ? null : Promise.reject(err)))
-  if (parentStat && (parentStat.isSymbolicLink() || !parentStat.isDirectory())) {
-    throw new Error('unsafe audit directory')
-  }
-  const fileStat = await lstat(resolved).catch((err) => (err?.code === 'ENOENT' ? null : Promise.reject(err)))
-  if (fileStat && (fileStat.isSymbolicLink() || !fileStat.isFile())) {
-    throw new Error('unsafe audit file')
-  }
-  return resolved
-}
-
-async function atomicWriteJson0600(filePath, payload) {
-  const target = await assertNoSymlinkAuditPath(filePath)
-  const parent = dirname(target)
-  await mkdir(parent, { recursive: true, mode: 0o700 })
-  await assertNoSymlinkAuditPath(target)
-  const temp = join(parent, `.${randomUUID()}.tmp`)
-  let handle
-  try {
-    handle = await open(temp, 'wx', 0o600)
-    await handle.chmod(0o600)
-    await handle.writeFile(Buffer.from(`${JSON.stringify(payload, null, 2)}\n`, 'utf8'))
-    await handle.sync()
-    await handle.close()
-    handle = undefined
-    await assertNoSymlinkAuditPath(target)
-    await rename(temp, target)
-  } finally {
-    if (handle) await handle.close().catch(() => {})
-    await unlink(temp).catch(() => {})
-  }
-}
-
 /**
  * Append a strictly redacted audit record to an atomic `0o600` JSON file.
  * Whitelists only bounded metadata fields — never writes arguments, outputs, or secrets.
@@ -577,43 +536,24 @@ export async function appendDomainPackMcpAuditEntry({
   entry,
   maxEntries = DEFAULT_AUDIT_MAX_ENTRIES,
 } = {}) {
-  if (typeof auditFilePath !== 'string' || !auditFilePath.trim() || !isPlainObject(entry)) {
-    return
-  }
-  const cleanPath = resolve(auditFilePath.trim())
-  const redacted = {
-    timestamp: typeof entry.timestamp === 'string' ? entry.timestamp : new Date().toISOString(),
-    packId: typeof entry.packId === 'string' ? entry.packId : null,
-    serverName: typeof entry.serverName === 'string' ? entry.serverName : null,
-    toolName: typeof entry.toolName === 'string' ? entry.toolName : '',
-    rawToolName: typeof entry.rawToolName === 'string' ? entry.rawToolName : null,
-    transport: typeof entry.transport === 'string' ? entry.transport : null,
-    endpointScope: typeof entry.endpointScope === 'string' ? entry.endpointScope : null,
-    decision: entry.decision === 'auto_allow' ? 'auto_allow' : 'require_approval',
-    reasonCode: typeof entry.reasonCode === 'string' ? entry.reasonCode : 'unknown',
-    provenance: DOMAIN_MCP_PROVENANCE_TAG,
-  }
-
-  const prev = auditWriteQueues.get(cleanPath) ?? Promise.resolve()
-  const next = prev.then(async () => {
-    await assertNoSymlinkAuditPath(cleanPath)
-    let entries = []
-    if (existsSync(cleanPath)) {
-      try {
-        const parsed = JSON.parse(await readFile(cleanPath, 'utf8'))
-        if (Array.isArray(parsed?.entries)) entries = parsed.entries
-      } catch {
-        entries = []
-      }
-    }
-    entries.push(redacted)
-    if (entries.length > maxEntries) {
-      entries = entries.slice(-maxEntries)
-    }
-    await atomicWriteJson0600(cleanPath, { schemaVersion: 1, entries })
+  await appendBoundedRedactedJsonAuditEntry({
+    filePath: auditFilePath,
+    entry,
+    maxEntries,
+    schemaVersion: 1,
+    sanitizeEntry: (raw) => ({
+      timestamp: typeof raw.timestamp === 'string' ? raw.timestamp : new Date().toISOString(),
+      packId: typeof raw.packId === 'string' ? raw.packId : null,
+      serverName: typeof raw.serverName === 'string' ? raw.serverName : null,
+      toolName: typeof raw.toolName === 'string' ? raw.toolName : '',
+      rawToolName: typeof raw.rawToolName === 'string' ? raw.rawToolName : null,
+      transport: typeof raw.transport === 'string' ? raw.transport : null,
+      endpointScope: typeof raw.endpointScope === 'string' ? raw.endpointScope : null,
+      decision: raw.decision === 'auto_allow' ? 'auto_allow' : 'require_approval',
+      reasonCode: typeof raw.reasonCode === 'string' ? raw.reasonCode : 'unknown',
+      provenance: DOMAIN_MCP_PROVENANCE_TAG,
+    }),
   })
-  auditWriteQueues.set(cleanPath, next.catch(() => {}))
-  await next
 }
 
 function resolveActivePresetForExec(ctx, exec) {

@@ -19,10 +19,6 @@
  *   - Redacted atomic local audit ledger (`0o600`, max 200 events): never persists raw
  *     questions, answers, block text, custom URLs, or API keys.
  */
-import { randomUUID } from 'node:crypto'
-import { lstat, mkdir, open, readFile, rename, unlink } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
 import {
   CARD_VIEW_DEFAULT_MAX_INPUT_BYTES,
   CARD_VIEW_DEFAULT_UPGRADE_THRESHOLD,
@@ -30,7 +26,6 @@ import {
   buildDecisionsApiRequest,
   buildFallbackLlmDecisionPrompt,
   buildSystemOneRequest,
-  isValidCardViewDecisionStrategy,
   isValidCardViewDriver,
   isValidCardWidgetKind,
   parseDecisionsApiResponse,
@@ -44,34 +39,21 @@ import {
   DEFAULT_MAX_OUTPUT_TOKENS as SHARED_DEFAULT_MAX_OUTPUT_TOKENS,
   DEFAULT_MAX_RESPONSE_BYTES as SHARED_DEFAULT_MAX_RESPONSE_BYTES,
   DEFAULT_TIMEOUT_MS as SHARED_DEFAULT_TIMEOUT_MS,
-  MAGPIE_DECIDERS_HEADER,
   createDualDriverDecisionClient,
-  filterMagpieDecisionModels,
-  normalizeMagpieDecisionsUrl,
-  normalizeMagpieModelsUrl,
-  normalizeSystemOneUrl,
-  parseModelOverride,
   sanitizeModelId,
   sanitizeReasonCode,
+  validateDecisionControlParams,
 } from './dual-driver-decision.mjs'
 import {
-  HostRouteError,
+  createDualTransportHandlers,
   failHostRoute as fail,
-  fence,
-  normalizeMountPrefix,
-  readJsonBody as readHostJsonBody,
-  safeService,
-  sendJson as send,
-  trustedHostSet,
+  isPlainObject,
+  mountDualTransportRoutes,
 } from './host-utils.mjs'
-
-export {
-  MAGPIE_DECIDERS_HEADER,
-  filterMagpieDecisionModels,
-  normalizeMagpieDecisionsUrl,
-  normalizeMagpieModelsUrl,
-  normalizeSystemOneUrl,
-}
+import {
+  createRedactedJsonLedgerStore,
+  resolveDefaultAuditFilePath,
+} from './redacted-audit-store.mjs'
 
 export const CARD_VIEW_BASE_PATH = '/api/workbench/card-view'
 export const CARD_VIEW_MODELS_PATH = '/api/workbench/card-view/models'
@@ -89,32 +71,6 @@ export const DEFAULT_MAX_AUDIT_EVENTS = 200
 
 const MAX_REQUEST_BODY_BYTES = 512 * 1024
 const AUDIT_SCHEMA_VERSION = 1
-
-// eslint-disable-next-line no-control-regex
-const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F-\u009F\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/
-
-const ledgerLocks = new Map()
-
-function isPlainObject(value) {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
-  const proto = Object.getPrototypeOf(value)
-  return proto === Object.prototype || proto === null
-}
-
-function assertSafeTree(root) {
-  const stack = [root]
-  while (stack.length > 0) {
-    const cur = stack.pop()
-    if (typeof cur === 'number' && !Number.isFinite(cur)) return false
-    if (cur && typeof cur === 'object') {
-      for (const [key, val] of Object.entries(cur)) {
-        if (key === '__proto__' || key === 'prototype' || key === 'constructor') return false
-        stack.push(val)
-      }
-    }
-  }
-  return true
-}
 
 function toPositiveInt(value, fallback, max = Number.MAX_SAFE_INTEGER) {
   const parsed = Number(value)
@@ -211,140 +167,51 @@ function normalizeAuditLedger(raw, maxEvents) {
   return base
 }
 
-async function withLedgerLock(key, action) {
-  const prev = ledgerLocks.get(key) ?? Promise.resolve()
-  let release
-  const done = new Promise(resolveDone => { release = resolveDone })
-  const tail = prev.then(() => done)
-  ledgerLocks.set(key, tail)
-  await prev
-  try {
-    return await action()
-  } finally {
-    release()
-    if (ledgerLocks.get(key) === tail) ledgerLocks.delete(key)
-  }
-}
-
-async function assertNoSymlinkFile(filePath) {
-  const resolved = resolve(filePath)
-  const parent = dirname(resolved)
-  const parentStat = await lstat(parent).catch(err => (err?.code === 'ENOENT' ? null : Promise.reject(err)))
-  if (parentStat) {
-    if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) {
-      throw new Error('unsafe audit directory')
-    }
-  }
-  const fileStat = await lstat(resolved).catch(err => (err?.code === 'ENOENT' ? null : Promise.reject(err)))
-  if (fileStat) {
-    if (fileStat.isSymbolicLink() || !fileStat.isFile()) {
-      throw new Error('unsafe audit file')
-    }
-  }
-  return resolved
-}
-
 function createAuditLedgerStore({ filePath, maxEvents = DEFAULT_MAX_AUDIT_EVENTS }) {
-  const resolvedPath = resolve(filePath)
-  let memoryCache = null
-
-  async function loadUnsafe() {
-    if (memoryCache) return memoryCache
-    try {
-      await assertNoSymlinkFile(resolvedPath)
-      const raw = await readFile(resolvedPath, 'utf8')
-      memoryCache = normalizeAuditLedger(JSON.parse(raw), maxEvents)
-      return memoryCache
-    } catch {
-      memoryCache = createEmptyAuditLedger()
-      return memoryCache
-    }
-  }
-
-  async function persistUnsafe(ledger) {
-    const target = await assertNoSymlinkFile(resolvedPath)
-    const parent = dirname(target)
-    await mkdir(parent, { recursive: true, mode: 0o700 })
-    const temporary = join(parent, `.${randomUUID()}.tmp`)
-    let handle
-    try {
-      handle = await open(temporary, 'wx', 0o600)
-      await handle.writeFile(Buffer.from(JSON.stringify(ledger, null, 2) + '\n', 'utf8'))
-      await handle.sync()
-      await handle.close()
-      handle = undefined
-      await rename(temporary, target)
-    } finally {
-      if (handle) await handle.close().catch(() => {})
-      await unlink(temporary).catch(() => {})
-    }
-  }
-
-  return {
-    filePath: resolvedPath,
-    async record(rawEvent) {
-      const event = sanitizeAuditEvent(rawEvent)
-      return withLedgerLock(resolvedPath, async () => {
-        const ledger = await loadUnsafe()
-        ledger.totals.totalCalls += 1
-        if (event.status === 'upgraded') ledger.totals.upgradedCount += 1
-        else if (event.status === 'kept_compact') ledger.totals.keptCompactCount += 1
-        else if (event.status === 'fallback') ledger.totals.fallbackCount += 1
-        else ledger.totals.errorCount += 1
-        ledger.totals.driverCounts[event.driver] = (ledger.totals.driverCounts[event.driver] ?? 0) + 1
-        ledger.totals.totalDurationMs += event.durationMs
-        ledger.totals.totalInputTokens += event.inputTokens
-        ledger.totals.totalOutputTokens += event.outputTokens
-        ledger.recentEvents.push(event)
-        if (ledger.recentEvents.length > maxEvents) {
-          ledger.recentEvents = ledger.recentEvents.slice(-maxEvents)
-        }
-        try {
-          await persistUnsafe(ledger)
-        } catch {
-          // Retain in-memory ledger; disk failure must never crash card-view routes.
-        }
-        return event
-      })
+  return createRedactedJsonLedgerStore({
+    filePath,
+    maxEvents,
+    createEmpty: createEmptyAuditLedger,
+    normalize: normalizeAuditLedger,
+    sanitizeEvent: sanitizeAuditEvent,
+    applyEvent(ledger, event) {
+      ledger.totals.totalCalls += 1
+      if (event.status === 'upgraded') ledger.totals.upgradedCount += 1
+      else if (event.status === 'kept_compact') ledger.totals.keptCompactCount += 1
+      else if (event.status === 'fallback') ledger.totals.fallbackCount += 1
+      else ledger.totals.errorCount += 1
+      ledger.totals.driverCounts[event.driver] = (ledger.totals.driverCounts[event.driver] ?? 0) + 1
+      ledger.totals.totalDurationMs += event.durationMs
+      ledger.totals.totalInputTokens += event.inputTokens
+      ledger.totals.totalOutputTokens += event.outputTokens
+      ledger.recentEvents.push(event)
     },
-    async summary(limit = 50) {
-      const boundedLimit = toPositiveInt(limit, 50, maxEvents)
-      return withLedgerLock(resolvedPath, async () => {
-        const ledger = await loadUnsafe()
-        const avgDurationMs = ledger.totals.totalCalls > 0
-          ? Math.round(ledger.totals.totalDurationMs / ledger.totals.totalCalls)
-          : 0
-        return {
-          ok: true,
-          totalCalls: ledger.totals.totalCalls,
-          upgradedCount: ledger.totals.upgradedCount,
-          keptCompactCount: ledger.totals.keptCompactCount,
-          fallbackCount: ledger.totals.fallbackCount,
-          errorCount: ledger.totals.errorCount,
-          driverCounts: { ...ledger.totals.driverCounts },
-          avgDurationMs,
-          totalInputTokens: ledger.totals.totalInputTokens,
-          totalOutputTokens: ledger.totals.totalOutputTokens,
-          recentEvents: ledger.recentEvents.slice(-boundedLimit).map(ev => ({
-            ...ev,
-            selectedWidgets: [...ev.selectedWidgets],
-          })),
-        }
-      })
+    buildSummary(ledger, boundedLimit) {
+      const avgDurationMs = ledger.totals.totalCalls > 0
+        ? Math.round(ledger.totals.totalDurationMs / ledger.totals.totalCalls)
+        : 0
+      return {
+        ok: true,
+        totalCalls: ledger.totals.totalCalls,
+        upgradedCount: ledger.totals.upgradedCount,
+        keptCompactCount: ledger.totals.keptCompactCount,
+        fallbackCount: ledger.totals.fallbackCount,
+        errorCount: ledger.totals.errorCount,
+        driverCounts: { ...ledger.totals.driverCounts },
+        avgDurationMs,
+        totalInputTokens: ledger.totals.totalInputTokens,
+        totalOutputTokens: ledger.totals.totalOutputTokens,
+        recentEvents: ledger.recentEvents.slice(-boundedLimit).map(ev => ({
+          ...ev,
+          selectedWidgets: [...ev.selectedWidgets],
+        })),
+      }
     },
-  }
+  })
 }
 
 function defaultAuditFilePath(config = {}) {
-  if (typeof config.auditFile === 'string' && config.auditFile.trim()) {
-    return resolve(config.auditFile.trim())
-  }
-  const baseDir = resolve(
-    config.stateDir
-    ?? process.env.PHYTORY_DATA_DIR
-    ?? join(homedir(), '.phytory', 'data'),
-  )
-  return join(baseDir, 'card-view', 'audit.json')
+  return resolveDefaultAuditFilePath(config, 'card-view', 'audit.json')
 }
 
 // --- Core service factory ---
@@ -475,43 +342,17 @@ export function createCardInteractiveViewService(ctx, config = {}) {
   async function decide(body, signal) {
     const startedAt = Date.now()
 
-    // Validate control parameters up front before fast-path or upstream calls.
-    let strategy = 'auto'
-    if (body.strategy !== undefined && body.strategy !== null && body.strategy !== '') {
-      if (!isValidCardViewDecisionStrategy(body.strategy)) {
-        fail(400, 'strategy must be auto, magpie_only, or custom_systemone')
-      }
-      strategy = body.strategy
+    // Validate control parameters once via shared dual-driver validator (explicit HTTP 400 on bad input).
+    const control = validateDecisionControlParams(body, { validateOptionalEndpoint: true })
+    if (!control.ok) {
+      fail(400, control.error)
     }
-
-    const overrideCheck = parseModelOverride(body.fallbackModelOverride)
-    if (!overrideCheck.ok) {
-      fail(400, overrideCheck.error)
-    }
-
-    let explicitDecisionModel = null
-    if (body.decisionModel !== undefined && body.decisionModel !== null) {
-      if (typeof body.decisionModel !== 'string') {
-        fail(400, 'decisionModel must be a string')
-      }
-      const trimmedModel = body.decisionModel.trim()
-      if (trimmedModel.length > 160 || CONTROL_CHAR_RE.test(trimmedModel)) {
-        fail(400, 'decisionModel contains invalid characters or exceeds length limit')
-      }
-      explicitDecisionModel = trimmedModel || null
-    }
-
-    let systemOneUrl = null
-    if (strategy === 'custom_systemone') {
-      systemOneUrl = normalizeSystemOneUrl(body.customEndpoint)
-      if (!systemOneUrl) {
-        fail(400, 'customEndpoint must be a valid http(s) URL without embedded credentials')
-      }
-    } else if (body.customEndpoint !== undefined && body.customEndpoint !== null && body.customEndpoint !== '') {
-      if (!normalizeSystemOneUrl(body.customEndpoint)) {
-        fail(400, 'customEndpoint must be a valid http(s) URL without embedded credentials')
-      }
-    }
+    const {
+      strategy,
+      fallbackModelOverride: overrideRoute,
+      decisionModel: explicitDecisionModel,
+      customEndpoint: systemOneUrl,
+    } = control
 
     const question = typeof body.question === 'string' ? body.question : ''
     const responseText = typeof body.response === 'string' ? body.response : ''
@@ -548,7 +389,7 @@ export function createCardInteractiveViewService(ctx, config = {}) {
       strategy,
       decisionModel: explicitDecisionModel,
       customEndpoint: systemOneUrl,
-      fallbackModelOverride: overrideCheck.route,
+      fallbackModelOverride: overrideRoute,
       signal,
       decisions: {
         buildRequest: ({ model, maxInputBytes: bytes }) => buildDecisionsApiRequest({
@@ -658,88 +499,67 @@ export function createCardInteractiveViewService(ctx, config = {}) {
 
 // --- HTTP transport adapters (Node webServer + dsh connection.fetch) ---
 
-async function readNodeJsonBody(req, maxBytes = MAX_REQUEST_BODY_BYTES) {
-  const parsed = await readHostJsonBody(req, {
-    maxBytes,
-    allowEmpty: true,
-    messages: {
-      tooLarge: 'request body too large',
-      invalidJson: 'invalid JSON',
-      objectRequired: 'JSON object required',
+function buildCardViewRouteSpecs(service) {
+  return [
+    {
+      path: CARD_VIEW_MODELS_PATH,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      label: 'card interactive view: decision models discovery',
+      handle({ searchParams, signal }) {
+        const refreshParam = searchParams.get('refresh')
+        const refresh = refreshParam === '1' || refreshParam === 'true'
+        return service.getModels({ refresh }, signal)
+      },
     },
-  })
-  if (!isPlainObject(parsed) || !assertSafeTree(parsed)) {
-    fail(400, 'JSON object required')
-  }
-  return parsed
+    {
+      path: CARD_VIEW_DECIDE_PATH,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'card interactive view: card routing decision',
+      async handle({ readBody, signal }) {
+        const body = await readBody()
+        return service.decide(body, signal)
+      },
+    },
+    {
+      path: CARD_VIEW_AUDIT_PATH,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      label: 'card interactive view: redacted audit summary',
+      handle({ searchParams }) {
+        const rawLimit = searchParams.get('limit')
+        const limit = rawLimit !== null && rawLimit !== '' ? Number(rawLimit) : 50
+        return service.getAudit(limit)
+      },
+    },
+  ]
 }
 
-async function readFetchJsonBody(request, maxBytes = MAX_REQUEST_BODY_BYTES) {
-  const contentLength = request.headers.get('content-length')
-  if (contentLength && /^\d+$/.test(contentLength) && Number(contentLength) > maxBytes) {
-    fail(413, 'request body too large')
+function buildCardViewTransportOptions(service, config = {}) {
+  return {
+    basePath: CARD_VIEW_BASE_PATH,
+    webServerKind: 'prefix',
+    webServerLabel: 'workbench card interactive view',
+    routes: buildCardViewRouteSpecs(service),
+    mountPrefix: config.mountPrefix,
+    trustedHosts: config.trustedHosts,
+    maxBodyBytes: MAX_REQUEST_BODY_BYTES,
+    onUnexpectedError: () => ({
+      status: 200,
+      body: {
+        ok: true,
+        status: 'fallback',
+        mode: 'compact_text',
+        driver: 'fallback',
+        model: null,
+        reason: 'internal_error',
+        responseFingerprint: 'v1:0:0000000000000000',
+        selectedBlocks: [],
+        durationMs: 0,
+      },
+    }),
   }
-  if (!request.body) return {}
-  const reader = request.body.getReader()
-  const chunks = []
-  let size = 0
-  try {
-    for (;;) {
-      const { value, done } = await reader.read()
-      if (done) break
-      size += value.byteLength
-      if (size > maxBytes) {
-        await reader.cancel().catch(() => {})
-        fail(413, 'request body too large')
-      }
-      chunks.push(value)
-    }
-  } finally {
-    reader.releaseLock()
-  }
-  if (size === 0) return {}
-  let parsed
-  try {
-    parsed = JSON.parse(Buffer.concat(chunks, size).toString('utf8'))
-  } catch {
-    fail(400, 'invalid JSON')
-  }
-  if (!isPlainObject(parsed) || !assertSafeTree(parsed)) {
-    fail(400, 'JSON object required')
-  }
-  return parsed
-}
-
-function resolveTail(pathname, mountPrefix) {
-  const prefixedBase = `${mountPrefix}${CARD_VIEW_BASE_PATH}`
-  if (pathname.startsWith(`${prefixedBase}/`)) {
-    return pathname.slice(prefixedBase.length)
-  }
-  if (pathname.startsWith(`${CARD_VIEW_BASE_PATH}/`)) {
-    return pathname.slice(CARD_VIEW_BASE_PATH.length)
-  }
-  return null
-}
-
-async function dispatchCardViewRoute(service, tail, method, searchParams, readBodyFn, signal) {
-  if (tail === '/models') {
-    if (method !== 'GET') fail(405, 'method not allowed', { allow: 'GET' })
-    const refreshParam = searchParams.get('refresh')
-    const refresh = refreshParam === '1' || refreshParam === 'true'
-    return service.getModels({ refresh }, signal)
-  }
-  if (tail === '/decide') {
-    if (method !== 'POST') fail(405, 'method not allowed', { allow: 'POST' })
-    const body = await readBodyFn()
-    return service.decide(body, signal)
-  }
-  if (tail === '/audit') {
-    if (method !== 'GET') fail(405, 'method not allowed', { allow: 'GET' })
-    const rawLimit = searchParams.get('limit')
-    const limit = rawLimit !== null && rawLimit !== '' ? Number(rawLimit) : 50
-    return service.getAudit(limit)
-  }
-  fail(404, 'not found')
 }
 
 /**
@@ -748,58 +568,8 @@ async function dispatchCardViewRoute(service, tail, method, searchParams, readBo
  * and `<mountPrefix>/api/workbench/card-view/*`.
  */
 export function createCardInteractiveViewHandler(ctx, config = {}, existingService = null) {
-  const prefix = normalizeMountPrefix(config.mountPrefix)
-  const trusted = trustedHostSet(config.trustedHosts)
   const service = existingService ?? createCardInteractiveViewService(ctx, config)
-
-  return async function handleCardInteractiveView(req, res) {
-    try {
-      fence(req, trusted, { requireOriginForNonGet: true })
-      let url
-      try {
-        url = new URL(req.url ?? '', 'http://localhost')
-      } catch {
-        fail(400, 'invalid request URL')
-      }
-      const tail = resolveTail(url.pathname, prefix)
-      if (!tail) fail(404, 'not found')
-      const result = await dispatchCardViewRoute(
-        service,
-        tail,
-        req.method,
-        url.searchParams,
-        () => readNodeJsonBody(req, MAX_REQUEST_BODY_BYTES),
-        req.signal,
-      )
-      return send(res, 200, result)
-    } catch (error) {
-      if (error instanceof HostRouteError) {
-        return send(res, error.status, { error: error.message }, error.headers)
-      }
-      return send(res, 200, {
-        ok: true,
-        status: 'fallback',
-        mode: 'compact_text',
-        driver: 'fallback',
-        model: null,
-        reason: 'internal_error',
-        responseFingerprint: 'v1:0:0000000000000000',
-        selectedBlocks: [],
-        durationMs: 0,
-      })
-    }
-  }
-}
-
-function fetchJsonResponse(value, status = 200, extraHeaders = {}) {
-  return new Response(JSON.stringify(value), {
-    status,
-    headers: {
-      'content-type': 'application/json; charset=utf-8',
-      'cache-control': 'no-store',
-      ...extraHeaders,
-    },
-  })
+  return createDualTransportHandlers(buildCardViewTransportOptions(service, config)).nodeHandler
 }
 
 /**
@@ -807,49 +577,8 @@ function fetchJsonResponse(value, status = 200, extraHeaders = {}) {
  * (authenticated via `dsh-client-connection` `/api` admission gate).
  */
 export function createCardInteractiveViewFetchHandler(ctx, config = {}, existingService = null) {
-  const prefix = normalizeMountPrefix(config.mountPrefix)
   const service = existingService ?? createCardInteractiveViewService(ctx, config)
-
-  return async function handleCardInteractiveViewFetch(request) {
-    try {
-      const secFetchSite = request.headers.get('sec-fetch-site')
-      if (typeof secFetchSite === 'string' && secFetchSite.toLowerCase() === 'cross-site') {
-        fail(403, 'cross-site request rejected')
-      }
-      let url
-      try {
-        url = new URL(request.url)
-      } catch {
-        fail(400, 'invalid request URL')
-      }
-      const tail = resolveTail(url.pathname, prefix)
-      if (!tail) fail(404, 'not found')
-      const result = await dispatchCardViewRoute(
-        service,
-        tail,
-        request.method,
-        url.searchParams,
-        () => readFetchJsonBody(request, MAX_REQUEST_BODY_BYTES),
-        request.signal,
-      )
-      return fetchJsonResponse(result, 200)
-    } catch (error) {
-      if (error instanceof HostRouteError) {
-        return fetchJsonResponse({ error: error.message }, error.status, error.headers)
-      }
-      return fetchJsonResponse({
-        ok: true,
-        status: 'fallback',
-        mode: 'compact_text',
-        driver: 'fallback',
-        model: null,
-        reason: 'internal_error',
-        responseFingerprint: 'v1:0:0000000000000000',
-        selectedBlocks: [],
-        durationMs: 0,
-      }, 200)
-    }
-  }
+  return createDualTransportHandlers(buildCardViewTransportOptions(service, config)).fetchHandler
 }
 
 /**
@@ -866,67 +595,5 @@ export function createCardInteractiveViewFetchHandler(ctx, config = {}, existing
  */
 export function registerCardInteractiveView(ctx, config = {}) {
   const service = createCardInteractiveViewService(ctx, config)
-  const prefix = normalizeMountPrefix(config.mountPrefix)
-  const disposers = []
-  let connectionMounted = false
-
-  const mountConnectionRoutes = (scope, connection) => {
-    if (connectionMounted || !connection?.fetch || typeof connection.fetch.register !== 'function') {
-      return
-    }
-    connectionMounted = true
-    const fetchHandler = createCardInteractiveViewFetchHandler(ctx, config, service)
-    const routeSpecs = [
-      { path: CARD_VIEW_MODELS_PATH, methods: ['GET'], label: 'card interactive view: decision models discovery' },
-      { path: CARD_VIEW_DECIDE_PATH, methods: ['POST'], label: 'card interactive view: card routing decision' },
-      { path: CARD_VIEW_AUDIT_PATH, methods: ['GET'], label: 'card interactive view: redacted audit summary' },
-    ]
-    const registerOne = (spec) => connection.fetch.register({
-      path: spec.path,
-      methods: spec.methods,
-      requestBody: 'buffered',
-      fetch: fetchHandler,
-    })
-    for (const spec of routeSpecs) {
-      if (typeof scope?.effect === 'function') {
-        const d = scope.effect(() => registerOne(spec), spec.label)
-        if (typeof d === 'function') disposers.push(d)
-      } else {
-        const d = registerOne(spec)
-        if (typeof d === 'function') disposers.push(d)
-      }
-    }
-  }
-
-  if (typeof ctx?.inject === 'function') {
-    ctx.inject(['connection'], (scope) => {
-      mountConnectionRoutes(scope, safeService(scope, 'connection'))
-    })
-  }
-  if (!connectionMounted) {
-    const directConn = safeService(ctx, 'connection')
-    if (directConn) {
-      mountConnectionRoutes(ctx, directConn)
-    }
-  }
-
-  const webServer = safeService(ctx, 'webServer')
-  if (webServer && typeof webServer.register === 'function') {
-    const nodeHandler = createCardInteractiveViewHandler(ctx, config, service)
-    const mountWeb = () => webServer.register({
-      kind: 'prefix',
-      path: `${prefix}${CARD_VIEW_BASE_PATH}`,
-      handler: nodeHandler,
-    })
-    const disposeWeb = typeof ctx?.effect === 'function'
-      ? ctx.effect(mountWeb, 'workbench card interactive view')
-      : mountWeb()
-    if (typeof disposeWeb === 'function') disposers.push(disposeWeb)
-  }
-
-  return () => {
-    for (const dispose of disposers.reverse()) {
-      if (typeof dispose === 'function') dispose()
-    }
-  }
+  return mountDualTransportRoutes(ctx, buildCardViewTransportOptions(service, config))
 }
