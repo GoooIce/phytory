@@ -15,15 +15,10 @@
  *   - Non-blocking staleness detection via data file fingerprint (`mtimeMs:size`) without auto-rerunning queries.
  *   - Isolated from append-only ledgers (ADR-0002) and strictly domain-neutral (ADR-0008).
  */
-import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { constants, existsSync } from 'node:fs'
-import { access, copyFile, lstat, mkdtemp, readdir, readFile, realpath, rm, stat } from 'node:fs/promises'
-import { homedir, tmpdir } from 'node:os'
-import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { promisify } from 'node:util'
+import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { basename, extname, join, relative, resolve, sep } from 'node:path'
 import { zstdDecompressSync } from 'node:zlib'
 import {
   DEFAULT_REPORT_QUERY_ROWS,
@@ -49,12 +44,9 @@ import {
   validateWorkspaceStageConfig,
 } from '../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs'
 import {
-  buildSanitizedPythonEnv,
-  getSharedActiveTasksRegistry,
   getSharedPackBindingsForPack,
   getSharedSidecarEndpoints,
 } from './active-tasks-registry.mjs'
-import { probePythonEngine, probeSqliteFile } from './db-probe.mjs'
 import { getRegisteredDomainReportPresets, getRegisteredDomainStageViews } from './domain-extensions.mjs'
 import { detectWorkspaceSignals } from './skills.mjs'
 import {
@@ -71,11 +63,14 @@ import {
 } from './host-utils.mjs'
 import { deriveSnapshotFromTruth } from './phytory-index.mjs'
 import { atomicWriteText, scanPhytoryTruth } from './phytory-store.mjs'
-
-const execFileAsync = promisify(execFile)
-
-const projectRoot = fileURLToPath(new URL('../../', import.meta.url))
-const pythonQueryScriptPath = fileURLToPath(new URL('./workspace-reports.py', import.meta.url))
+import {
+  DB_PROBE_EXTENSIONS,
+  REPORT_DATA_EXTENSIONS,
+  computeDataFileFingerprint,
+  probeLocalDataFile,
+  queryLocalDataFile,
+  resolveStrictWorkspaceFile,
+} from './readonly-data-engine.mjs'
 
 const MAX_QUERY_BODY_BYTES = 64 * 1024
 const MAX_SAVE_BODY_BYTES = 128 * 1024
@@ -96,9 +91,6 @@ const RESERVED_REPORT_SLUGS = new Set([
   'analysis-index',
   'variable-dictionary',
 ])
-const MAX_WAL_SNAPSHOT_BYTES = 128 * 1024 * 1024
-const DEFAULT_PYTHON_TIMEOUT_MS = 10_000
-const PYTHON_MAX_BUFFER = 4 * 1024 * 1024
 const DEFAULT_CACHE_TTL_MS = 5 * 60 * 1000
 const MAX_CACHE_ENTRIES = 128
 const MAX_DISCOVERED_DBS = 6
@@ -120,7 +112,7 @@ const DISCOVERY_SKIP_DIRS = new Set([
   '.next',
 ])
 
-const PROBE_EXTENSIONS = new Set(['.sqlite', '.sqlite3', '.db', '.duckdb', '.parquet'])
+const PROBE_EXTENSIONS = new Set(DB_PROBE_EXTENSIONS)
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1'])
 const SESSION_LOG_RE = /^session(?:\.v(\d+))?\.jsonl(?:\.zstd?)?$/
 const ZSTD_MAGIC = 4247762216 // 0xFD2FB528 LE
@@ -131,560 +123,6 @@ function toPosix(relPath) {
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-function resolvePythonBin(config = {}) {
-  if (typeof config.python === 'string' && config.python.trim()) return config.python.trim()
-  if (typeof config.pythonBin === 'string' && config.pythonBin.trim()) return config.pythonBin.trim()
-  if (typeof process.env.PHYTORY_PYTHON_BIN === 'string' && process.env.PHYTORY_PYTHON_BIN.trim()) {
-    return process.env.PHYTORY_PYTHON_BIN.trim()
-  }
-  const venvPy = join(projectRoot, '.venv', 'bin', 'python')
-  return existsSync(venvPy) ? venvPy : 'python3'
-}
-
-/**
- * Strict workspace file resolution rejecting symlinks and path traversal (matching db-probe.mjs).
- */
-async function resolveStrictWorkspaceFile(workspacePath, relPath) {
-  const wsStat = await stat(workspacePath).catch(() => null)
-  if (!wsStat?.isDirectory()) {
-    fail(404, 'workspace directory unavailable')
-  }
-  const workspaceReal = await realpath(workspacePath)
-  const segments = relPath.split('/')
-  let cur = workspaceReal
-  for (let i = 0; i < segments.length; i += 1) {
-    const seg = segments[i]
-    if (!seg || seg === '.' || seg === '..' || seg.includes('\0') || seg.includes('\\')) {
-      fail(400, 'invalid relative data path')
-    }
-    const next = resolve(cur, seg)
-    if (next !== cur + sep + seg) {
-      fail(403, 'invalid path segment')
-    }
-    let st
-    try {
-      st = await lstat(next)
-    } catch (error) {
-      if (error?.code === 'ENOENT') {
-        fail(404, `data file not found: ${relPath}`)
-      }
-      throw error
-    }
-    if (st.isSymbolicLink()) {
-      fail(403, 'symlink targets are not permitted')
-    }
-    if (i < segments.length - 1) {
-      if (!st.isDirectory()) fail(400, 'parent path is not a directory')
-    } else if (!st.isFile()) {
-      fail(400, 'target is not a regular file')
-    }
-    cur = next
-  }
-  const targetReal = await realpath(cur)
-  if (!targetReal.startsWith(workspaceReal + sep)) {
-    fail(403, 'target escapes workspace')
-  }
-  const fileStat = await stat(targetReal)
-  return { targetReal, workspaceReal, fileStat }
-}
-
-/**
- * Compute deterministic fingerprint (`mtimeMs:size`, plus SQLite `-wal` if present).
- */
-async function computeDataFileFingerprint(targetReal, engine) {
-  const mainStat = await stat(targetReal)
-  let fp = `${Math.trunc(mainStat.mtimeMs)}:${mainStat.size}`
-  if (engine === 'sqlite') {
-    const walStat = await lstat(`${targetReal}-wal`).catch(() => null)
-    if (walStat && walStat.isFile() && !walStat.isSymbolicLink() && walStat.size > 0) {
-      fp += `|wal:${Math.trunc(walStat.mtimeMs)}:${walStat.size}`
-    }
-  }
-  return fp
-}
-
-/**
- * Rewrite named `:key` / `$key` parameters (outside SQL string literals / identifiers)
- * into positional `?` placeholders for SQLite `DatabaseSync`, safely expanding `IN (:key)`
- * for validated multiselect arrays without interpolating values.
- */
-export function rewriteSqlNamedParamsForSqlite(sql, filterValues = {}) {
-  let out = ''
-  const boundValues = []
-  const recentTokens = []
-  let i = 0
-  const n = sql.length
-
-  const pushToken = (type, upper = '') => {
-    recentTokens.push({ type, upper })
-    if (recentTokens.length > 4) recentTokens.shift()
-  }
-
-  while (i < n) {
-    const ch = sql[i]
-    const next = i + 1 < n ? sql[i + 1] : ''
-
-    if (/\s/.test(ch)) {
-      out += ch
-      i += 1
-      continue
-    }
-
-    if (ch === '\'' || ch === '"' || ch === '`') {
-      const quote = ch
-      let end = i + 1
-      while (end < n) {
-        if (sql[end] === quote) {
-          if (sql[end + 1] === quote) {
-            end += 2
-            continue
-          }
-          end += 1
-          break
-        }
-        end += 1
-      }
-      out += sql.slice(i, end)
-      pushToken('lit')
-      i = end
-      continue
-    }
-
-    if (ch === '[') {
-      const close = sql.indexOf(']', i + 1)
-      if (close !== -1) {
-        out += sql.slice(i, close + 1)
-        pushToken('ident')
-        i = close + 1
-        continue
-      }
-    }
-
-    if (ch === ':' && next === ':') {
-      out += '::'
-      pushToken('op')
-      i += 2
-      continue
-    }
-
-    if ((ch === ':' || ch === '$') && /[A-Za-z_]/.test(next)) {
-      let end = i + 2
-      while (end < n && /[A-Za-z0-9_]/.test(sql[end])) end += 1
-      const paramName = sql.slice(i + 1, end)
-      const prev1 = recentTokens[recentTokens.length - 1]
-      const prev2 = recentTokens[recentTokens.length - 2]
-      let lookahead = end
-      while (lookahead < n && /\s/.test(sql[lookahead])) lookahead += 1
-      const isInListSlot = (
-        prev1?.type === 'lparen'
-        && prev2?.type === 'word'
-        && prev2?.upper === 'IN'
-        && sql[lookahead] === ')'
-      )
-
-      const rawVal = Object.hasOwn(filterValues, paramName) ? filterValues[paramName] : null
-      if (Array.isArray(rawVal)) {
-        if (isInListSlot) {
-          if (rawVal.length === 0) {
-            out += '?'
-            boundValues.push(null)
-          } else {
-            out += rawVal.map(() => '?').join(', ')
-            for (const elem of rawVal) {
-              boundValues.push(typeof elem === 'boolean' ? (elem ? 1 : 0) : elem)
-            }
-          }
-        } else {
-          out += '?'
-          boundValues.push(rawVal.length > 0 ? JSON.stringify(rawVal) : null)
-        }
-      } else if (isPlainObject(rawVal)) {
-        out += '?'
-        boundValues.push(JSON.stringify(rawVal))
-      } else if (rawVal === undefined || rawVal === null) {
-        out += '?'
-        boundValues.push(null)
-      } else if (typeof rawVal === 'boolean') {
-        out += '?'
-        boundValues.push(rawVal ? 1 : 0)
-      } else {
-        out += '?'
-        boundValues.push(rawVal)
-      }
-      pushToken('param')
-      i = end
-      continue
-    }
-
-    if (ch === '(') {
-      out += '('
-      pushToken('lparen')
-      i += 1
-      continue
-    }
-    if (ch === ')') {
-      out += ')'
-      pushToken('rparen')
-      i += 1
-      continue
-    }
-    if (/[A-Za-z_]/.test(ch)) {
-      let end = i + 1
-      while (end < n && /[A-Za-z0-9_]/.test(sql[end])) end += 1
-      const word = sql.slice(i, end)
-      out += word
-      pushToken('word', word.toUpperCase())
-      i = end
-      continue
-    }
-
-    out += ch
-    pushToken('punct')
-    i += 1
-  }
-
-  return { sql: out, boundValues }
-}
-
-function quoteSqlIdent(name) {
-  return `"${String(name).replaceAll('"', '""')}"`
-}
-
-function filterSqliteMissingCodesForColType(codes, colType) {
-  const upper = String(colType || '').toUpperCase()
-  const isNumeric = /(?:INT|REAL|FLOA|DOUB|NUM|DEC)/.test(upper)
-  const isText = /(?:CHAR|CLOB|TEXT)/.test(upper)
-  if (isNumeric) return codes.filter((c) => typeof c === 'number' && Number.isFinite(c))
-  if (isText) return codes.filter((c) => typeof c === 'string')
-  return codes.filter((c) => (typeof c === 'number' && Number.isFinite(c)) || typeof c === 'string')
-}
-
-function sqlReferencesIdent(sql, ident) {
-  const escaped = ident.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  return new RegExp(`(?<![A-Za-z0-9_])${escaped}(?![A-Za-z0-9_])`, 'i').test(sql)
-}
-
-function prependSqlCtes(rewrittenSql, ctes) {
-  if (!Array.isArray(ctes) || ctes.length === 0) return rewrittenSql
-  const joined = ctes.join(', ')
-  const recMatch = /^(WITH\s+RECURSIVE\s+)/i.exec(rewrittenSql)
-  if (recMatch) {
-    return `${recMatch[1]}${joined}, ${rewrittenSql.slice(recMatch[0].length)}`
-  }
-  const withMatch = /^(WITH\s+)/i.exec(rewrittenSql)
-  if (withMatch) {
-    return `${withMatch[1]}${joined}, ${rewrittenSql.slice(withMatch[0].length)}`
-  }
-  return `WITH ${joined} ${rewrittenSql}`
-}
-
-function buildSqliteMissingCodeCteWrapper(db, rewrittenSql, missingCodesByCol) {
-  if (!missingCodesByCol || Object.keys(missingCodesByCol).length === 0) {
-    return { sql: rewrittenSql, extraBoundValues: [] }
-  }
-  const lowerMap = new Map(
-    Object.entries(missingCodesByCol)
-      .filter(([col, codes]) => SAFE_SQL_IDENT_RE.test(col) && Array.isArray(codes) && codes.length > 0)
-      .map(([col, codes]) => [col.toLowerCase(), codes]),
-  )
-  if (lowerMap.size === 0) {
-    return { sql: rewrittenSql, extraBoundValues: [] }
-  }
-  const tables = db
-    .prepare("SELECT name FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name")
-    .all()
-  const ctes = []
-  const extraBoundValues = []
-  for (const row of tables) {
-    const tblName = typeof row?.name === 'string' ? row.name : ''
-    if (!tblName || !SAFE_SQL_IDENT_RE.test(tblName)) continue
-    if (!sqlReferencesIdent(rewrittenSql, tblName)) continue
-    const cols = db.prepare('SELECT name, type FROM pragma_table_info(?) ORDER BY cid').all(tblName)
-    if (!Array.isArray(cols) || cols.length === 0) continue
-    const exprs = []
-    let maskedAny = false
-    for (const col of cols) {
-      const colName = typeof col?.name === 'string' ? col.name : ''
-      if (!colName) continue
-      const qcol = quoteSqlIdent(colName)
-      const rawCodes = lowerMap.get(colName.toLowerCase())
-      const effectiveCodes = rawCodes ? filterSqliteMissingCodesForColType(rawCodes, col.type) : []
-      if (effectiveCodes.length > 0) {
-        const placeholders = effectiveCodes.map(() => '?').join(', ')
-        exprs.push(`CASE WHEN ${qcol} IN (${placeholders}) THEN NULL ELSE ${qcol} END AS ${qcol}`)
-        extraBoundValues.push(...effectiveCodes)
-        maskedAny = true
-      } else {
-        exprs.push(qcol)
-      }
-    }
-    if (maskedAny) {
-      const qtbl = quoteSqlIdent(tblName)
-      ctes.push(`${qtbl} AS (SELECT ${exprs.join(', ')} FROM "main".${qtbl})`)
-    }
-  }
-  if (ctes.length === 0) {
-    return { sql: rewrittenSql, extraBoundValues: [] }
-  }
-  return {
-    sql: prependSqlCtes(rewrittenSql, ctes),
-    extraBoundValues,
-  }
-}
-
-function normalizeSqliteCell(value) {
-  if (value === null || value === undefined) return null
-  if (typeof value === 'bigint') {
-    const num = Number(value)
-    return Number.isSafeInteger(num) ? num : value.toString()
-  }
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null
-  if (typeof value === 'boolean' || typeof value === 'string') return value
-  if (value instanceof Uint8Array) return Buffer.from(value).toString('hex')
-  return String(value)
-}
-
-function isSqliteReadonlyError(error) {
-  const errcode = typeof error?.errcode === 'number' ? error.errcode : null
-  if (errcode === 8 || errcode === 14) return true
-  const msg = String(error?.message ?? error ?? '').toLowerCase()
-  return (
-    msg.includes('readonly')
-    || msg.includes('attempt to write a readonly database')
-    || msg.includes('unable to open database file')
-    || msg.includes('cantopen')
-  )
-}
-
-function runSqlitePreparedQuery(db, sql, filterValues, maxRows, warnings, missingCodesByCol = null) {
-  db.exec('PRAGMA query_only = ON')
-  const { sql: rewrittenSql, boundValues } = rewriteSqlNamedParamsForSqlite(sql, filterValues)
-  const { sql: finalSql, extraBoundValues } = buildSqliteMissingCodeCteWrapper(db, rewrittenSql, missingCodesByCol)
-  const wrappedSql = `SELECT * FROM (${finalSql}) AS _phytory_report_subq LIMIT ?`
-  const stmt = db.prepare(wrappedSql)
-  const rawRows = stmt.all(...extraBoundValues, ...boundValues, maxRows + 1)
-  const truncated = rawRows.length > maxRows
-  const sliced = rawRows.slice(0, maxRows)
-
-  let columns = []
-  if (typeof stmt.columns === 'function') {
-    try {
-      columns = stmt.columns().map((c) => String(c.name))
-    } catch {
-      columns = []
-    }
-  }
-  if (columns.length === 0 && sliced.length > 0 && isPlainObject(sliced[0])) {
-    columns = Object.keys(sliced[0])
-  }
-
-  const rows = sliced.map((raw) => {
-    const rowObj = {}
-    for (const col of columns) {
-      rowObj[col] = normalizeSqliteCell(raw[col])
-    }
-    return rowObj
-  })
-  if (truncated) {
-    warnings.push(`结果超过 ${maxRows} 行上限，已截断`)
-  }
-  return {
-    engine: 'sqlite',
-    columns,
-    rows,
-    rowCount: rows.length,
-    truncated,
-    warnings,
-  }
-}
-
-async function querySqliteFile(targetReal, sql, filterValues, maxRows, missingCodesByCol = null) {
-  const fileStat = await stat(targetReal)
-  const walPath = `${targetReal}-wal`
-  const shmPath = `${targetReal}-shm`
-  const walLstat = await lstat(walPath).catch((err) => (err?.code === 'ENOENT' ? null : Promise.reject(err)))
-  if (walLstat && (walLstat.isSymbolicLink() || !walLstat.isFile())) {
-    fail(403, 'symlink targets are not permitted')
-  }
-  const shmLstat = await lstat(shmPath).catch((err) => (err?.code === 'ENOENT' ? null : Promise.reject(err)))
-  if (shmLstat && (shmLstat.isSymbolicLink() || !shmLstat.isFile())) {
-    fail(403, 'symlink targets are not permitted')
-  }
-
-  if (fileStat.size === 0) {
-    return {
-      engine: 'sqlite',
-      columns: [],
-      rows: [],
-      rowCount: 0,
-      truncated: false,
-      warnings: ['数据库文件为空（0 字节）'],
-    }
-  }
-
-  const hasNonEmptyWal = Boolean(walLstat && walLstat.size > 0)
-  const immutableUrl = `${pathToFileURL(targetReal).href}?immutable=1`
-  const warnings = []
-
-  if (!hasNonEmptyWal) {
-    let db
-    try {
-      db = new DatabaseSync(immutableUrl, { readOnly: true })
-      return runSqlitePreparedQuery(db, sql, filterValues, maxRows, warnings, missingCodesByCol)
-    } catch (error) {
-      if (error instanceof HostRouteError) throw error
-      fail(422, error instanceof Error ? `SQLite 只读查询失败：${error.message}` : 'SQLite 只读查询失败')
-    } finally {
-      if (db) {
-        try { db.close() } catch { /* ignore */ }
-      }
-    }
-  }
-
-  const dirWritable = await access(dirname(targetReal), constants.W_OK).then(() => true, () => false)
-  if (dirWritable && fileStat.size + walLstat.size <= MAX_WAL_SNAPSHOT_BYTES) {
-    const snapDir = await mkdtemp(join(tmpdir(), 'dsh-report-wal-'))
-    const snapDbPath = join(snapDir, basename(targetReal))
-    let db
-    try {
-      await copyFile(targetReal, snapDbPath)
-      await copyFile(walPath, `${snapDbPath}-wal`)
-      db = new DatabaseSync(snapDbPath, { readOnly: true })
-      return runSqlitePreparedQuery(db, sql, filterValues, maxRows, warnings, missingCodesByCol)
-    } catch (error) {
-      if (error instanceof HostRouteError) throw error
-      if (isSqliteReadonlyError(error)) {
-        warnings.push('检测到未合并 WAL 且无法生成只读副本，仅读取主库快照')
-        let fallbackDb
-        try {
-          fallbackDb = new DatabaseSync(immutableUrl, { readOnly: true })
-          return runSqlitePreparedQuery(fallbackDb, sql, filterValues, maxRows, warnings, missingCodesByCol)
-        } catch (fallbackErr) {
-          if (fallbackErr instanceof HostRouteError) throw fallbackErr
-          fail(422, fallbackErr instanceof Error ? `SQLite 只读查询失败：${fallbackErr.message}` : 'SQLite 只读查询失败')
-        } finally {
-          if (fallbackDb) {
-            try { fallbackDb.close() } catch { /* ignore */ }
-          }
-        }
-      }
-      fail(422, error instanceof Error ? `SQLite 只读查询失败：${error.message}` : 'SQLite 只读查询失败')
-    } finally {
-      if (db) {
-        try { db.close() } catch { /* ignore */ }
-      }
-      await rm(snapDir, { recursive: true, force: true }).catch(() => {})
-    }
-  }
-
-  warnings.push(
-    dirWritable
-      ? '检测到未合并 WAL 且体积超过只读快照上限，仅读取主库快照'
-      : '检测到未合并 WAL 且目录不可写，仅读取主库快照',
-  )
-  let fallbackDb
-  try {
-    fallbackDb = new DatabaseSync(immutableUrl, { readOnly: true })
-    return runSqlitePreparedQuery(fallbackDb, sql, filterValues, maxRows, warnings, missingCodesByCol)
-  } catch (fallbackErr) {
-    if (fallbackErr instanceof HostRouteError) throw fallbackErr
-    fail(422, fallbackErr instanceof Error ? `SQLite 只读查询失败：${fallbackErr.message}` : 'SQLite 只读查询失败')
-  } finally {
-    if (fallbackDb) {
-      try { fallbackDb.close() } catch { /* ignore */ }
-    }
-  }
-}
-
-async function queryPythonFile(engine, targetReal, sql, filterValues, maxRows, config = {}, missingCodesByCol = null) {
-  const execFileFn = typeof config.execFileFn === 'function' ? config.execFileFn : execFileAsync
-  const pythonBin = resolvePythonBin(config)
-  const pythonFlags = Array.isArray(config.pythonArgs) && config.pythonArgs.length > 0
-    ? config.pythonArgs
-    : ['-E', '-s']
-  const timeoutMs = Math.min(
-    DEFAULT_PYTHON_TIMEOUT_MS,
-    Number.isFinite(config.pythonTimeoutMs) && config.pythonTimeoutMs > 0
-      ? Math.floor(config.pythonTimeoutMs)
-      : DEFAULT_PYTHON_TIMEOUT_MS,
-  )
-
-  if (typeof config.execFileFn !== 'function' && pythonBin !== 'python3' && !existsSync(pythonBin)) {
-    fail(503, 'python report query runtime unavailable')
-  }
-
-  const registry = getSharedActiveTasksRegistry()
-  const taskId = `report-query-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
-  registry.begin({ id: taskId, kind: 'python_tool', label: `workspace-report:${engine}` })
-  try {
-    const cliArgs = [
-      ...pythonFlags,
-      pythonQueryScriptPath,
-      '--engine',
-      engine,
-      '--path',
-      targetReal,
-      '--sql',
-      sql,
-      '--params-json',
-      JSON.stringify(filterValues ?? {}),
-      '--max-rows',
-      String(Math.min(maxRows, MAX_REPORT_QUERY_ROWS)),
-    ]
-    if (missingCodesByCol && Object.keys(missingCodesByCol).length > 0) {
-      cliArgs.push('--missing-codes-json', JSON.stringify(missingCodesByCol))
-    }
-    const { stdout } = await execFileFn(
-      pythonBin,
-      cliArgs,
-      {
-        cwd: projectRoot,
-        shell: false,
-        timeout: timeoutMs,
-        maxBuffer: PYTHON_MAX_BUFFER,
-        env: buildSanitizedPythonEnv(config.pythonEnv),
-      },
-    )
-    const parsed = JSON.parse(stdout)
-    if (!parsed || !Array.isArray(parsed.columns) || !Array.isArray(parsed.rows)) {
-      fail(422, 'report query helper returned invalid payload')
-    }
-    const cappedRows = parsed.rows.slice(0, Math.min(maxRows, MAX_REPORT_QUERY_ROWS))
-    const truncated = parsed.truncated === true || parsed.rows.length > cappedRows.length
-    registry.finish(taskId, 'completed')
-    return {
-      engine: parsed.engine || engine,
-      columns: parsed.columns.map(String),
-      rows: cappedRows,
-      rowCount: cappedRows.length,
-      truncated,
-      warnings: Array.isArray(parsed.warnings) ? parsed.warnings.map(String) : [],
-    }
-  } catch (error) {
-    registry.finish(taskId, 'failed')
-    if (error instanceof HostRouteError) throw error
-    if (error?.code === 'ENOENT') {
-      fail(503, 'python report query runtime unavailable')
-    }
-    if (error?.killed || error?.signal === 'SIGTERM' || error?.code === 'ETIMEDOUT') {
-      fail(422, 'report query timed out')
-    }
-    let detail = ''
-    if (typeof error?.stdout === 'string' && error.stdout.trim()) {
-      try {
-        const parsedErr = JSON.parse(error.stdout)
-        if (typeof parsedErr?.error === 'string') detail = parsedErr.error
-      } catch {
-        detail = error.stdout.trim()
-      }
-    }
-    if (!detail && typeof error?.stderr === 'string' && error.stderr.trim()) {
-      detail = error.stderr.trim()
-    }
-    fail(422, detail ? `只读报表查询失败：${detail}` : '只读报表查询执行失败')
-  }
 }
 
 /**
@@ -941,7 +379,9 @@ async function evaluateAnalysisIndex(workspacePath, indexDef) {
   const sourceChecks = []
 
   try {
-    const { targetReal } = await resolveStrictWorkspaceFile(workspacePath, indexDef.indexPath)
+    const { targetReal } = await resolveStrictWorkspaceFile(workspacePath, indexDef.indexPath, {
+      allowedExtensions: REPORT_DATA_EXTENSIONS,
+    })
     diskFingerprint = await computeDataFileFingerprint(targetReal, indexDef.engine)
   } catch (error) {
     available = false
@@ -1194,9 +634,7 @@ async function buildDbProbeCards(workspacePath, config, warnings) {
   for (const item of files) {
     try {
       const fingerprint = await computeDataFileFingerprint(item.absPath, item.engine)
-      const probe = item.engine === 'sqlite'
-        ? await probeSqliteFile(item.absPath)
-        : await probePythonEngine(item.engine, item.absPath, config)
+      const probe = await probeLocalDataFile(item.engine, item.absPath, config)
       const tableRows = (probe.tables || []).slice(0, 50).map((t) => ({
         table: t.name,
         kind: t.kind,
@@ -2020,7 +1458,9 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
           ?? indexByPath.get(preset.sourcePath)
           ?? null
         try {
-          const { targetReal } = await resolveStrictWorkspaceFile(workspace.path, preset.sourcePath)
+          const { targetReal } = await resolveStrictWorkspaceFile(workspace.path, preset.sourcePath, {
+            allowedExtensions: REPORT_DATA_EXTENSIONS,
+          })
           fingerprint = await computeDataFileFingerprint(targetReal, preset.engine)
           const effectiveFp = linkedIndex?.effectiveFingerprint || fingerprint
           const lastQueried = lastQueriedByReport.get(reportScopeKey(workspaceId, preset.id))
@@ -2190,7 +1630,9 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
         fail(400, sqlCheck.error)
       }
 
-      const { targetReal } = await resolveStrictWorkspaceFile(workspace.path, localPreset.sourcePath)
+      const { targetReal } = await resolveStrictWorkspaceFile(workspace.path, localPreset.sourcePath, {
+        allowedExtensions: REPORT_DATA_EXTENSIONS,
+      })
       const fileFingerprint = await computeDataFileFingerprint(targetReal, localPreset.engine)
       const matchedIndexDef = (localPreset.analysisIndexId
         ? stageAssets.analysisIndexes.find((i) => i.id === localPreset.analysisIndexId)
@@ -2242,9 +1684,15 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
       }
 
       const maxRows = Math.min(localPreset.maxRows ?? DEFAULT_REPORT_QUERY_ROWS, MAX_REPORT_QUERY_ROWS)
-      const queryResult = localPreset.engine === 'sqlite'
-        ? await querySqliteFile(targetReal, sqlCheck.sql, effectiveParams, maxRows, missingCodesByCol)
-        : await queryPythonFile(localPreset.engine, targetReal, sqlCheck.sql, effectiveParams, maxRows, config, missingCodesByCol)
+      const queryResult = await queryLocalDataFile(
+        localPreset.engine,
+        targetReal,
+        sqlCheck.sql,
+        effectiveParams,
+        maxRows,
+        config,
+        missingCodesByCol,
+      )
 
       const table = {
         columns: queryResult.columns,

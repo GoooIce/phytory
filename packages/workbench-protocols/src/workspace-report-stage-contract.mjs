@@ -22,6 +22,7 @@ export {
   MAX_ISOLATED_PANEL_MESSAGE_BYTES,
   MAX_REPORT_FILTERS,
   MAX_REPORT_QUERY_ROWS,
+  MAX_SQL_IN_LIST_ITEMS,
   MAX_SQL_LENGTH,
   MAX_STAGE_BLOCKS,
   MAX_STAGE_CONTEXT_CHIP_BYTES,
@@ -50,7 +51,11 @@ export {
   validateWorkspaceRelativeReportPath,
 } from './report-stage/constants.mjs';
 
-export { validateReadOnlyReportSql } from './report-stage/sql.mjs';
+export {
+  bindReadOnlyReportSql,
+  filterMissingCodesForSqlColType,
+  validateReadOnlyReportSql,
+} from './report-stage/sql.mjs';
 
 export {
   DEFAULT_VARIABLE_DICTIONARY_SLICE_LIMIT,

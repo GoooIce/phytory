@@ -147,9 +147,6 @@ export function fence(req, trusted, options = {}) {
   }
 
   const origin = req.headers.origin
-  if (requireOriginForNonGet && !origin && req.method !== 'GET') {
-    failHostRoute(403, 'Origin required')
-  }
   if (origin) {
     let parsed
     try {
@@ -165,6 +162,10 @@ export function fence(req, trusted, options = {}) {
 
   if (Array.isArray(allowedMethods) && allowedMethods.length > 0 && !allowedMethods.includes(req.method)) {
     failHostRoute(405, 'method not allowed', { allow: allowedMethods.join(', ') })
+  }
+
+  if (requireOriginForNonGet && !origin && req.method !== 'GET') {
+    failHostRoute(403, 'Origin required')
   }
 }
 

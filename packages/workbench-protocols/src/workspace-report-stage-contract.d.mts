@@ -67,6 +67,7 @@ export declare const DEFAULT_REPORT_QUERY_ROWS: 200;
 export declare const MAX_REPORT_FILTERS: 16;
 export declare const MAX_STAGE_BLOCKS: 24;
 export declare const MAX_SQL_LENGTH: 16000;
+export declare const MAX_SQL_IN_LIST_ITEMS: 100;
 export declare const MAX_ISOLATED_PANEL_MESSAGE_BYTES: number;
 export declare const MAX_STAGE_CONTEXT_CHIP_BYTES: number;
 export declare const MAX_CANVAS_REPLAY_CONTEXT_BYTES: number;
@@ -662,6 +663,22 @@ export declare function validateReadOnlyReportSql(
 ):
   | { ok: true; sql: string; params: string[]; hasPositionalParams: boolean }
   | { ok: false; error: string };
+
+export type SqlBoundScalar = string | number | boolean | null;
+
+export declare function bindReadOnlyReportSql(
+  sql: unknown,
+  params?: Record<string, unknown> | null,
+  options?: { dialect?: 'generic' | 'sqlite'; maxListItems?: number },
+):
+  | { ok: true; sql: string; boundValues: SqlBoundScalar[]; params: string[] }
+  | { ok: false; error: string };
+
+export declare function filterMissingCodesForSqlColType(
+  codes: readonly (string | number)[],
+  colType: string | null | undefined,
+  options?: { strictTyped?: boolean },
+): Array<string | number>;
 
 export declare function validateReportSubscribesTo(
   raw: unknown,

@@ -6,6 +6,7 @@ import {
   DEFAULT_VARIABLE_DICTIONARY_SLICE_LIMIT,
   ISOLATED_PANEL_RETURN_EVENT_TYPES,
   MAX_REPORT_QUERY_ROWS,
+  MAX_SQL_IN_LIST_ITEMS,
   MAX_VARIABLE_DICTIONARY_SLICE_LIMIT,
   REPORT_CARD_SPANS,
   REPORT_CARD_SPAN_COLS,
@@ -14,6 +15,7 @@ import {
   REPORT_STAGE_EXTENDED_CHART_TYPES,
   WORKSPACE_REPORT_STAGE_COMPAT_SCHEMA_VERSIONS,
   WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
+  bindReadOnlyReportSql,
   buildChartArtifactCard,
   buildComposedReportArtifactCard,
   canonicalArtifactCardId,
@@ -21,6 +23,7 @@ import {
   extractSessionStageOutputs,
   extractSessionToolOutputs,
   extractTextFromContent,
+  filterMissingCodesForSqlColType,
   filterVariableDictionaryEntries,
   matchesVariableDictionaryQuery,
   normalizeChartToComposedReportAction,
@@ -150,6 +153,77 @@ test('validateReadOnlyReportSql rejects multi-statement semicolons, comments hid
     const res = validateReadOnlyReportSql(sql);
     assert.equal(res.ok, false, `Expected SQL to be rejected: ${sql}`);
   }
+});
+
+test('bindReadOnlyReportSql shares the single SQL lexer, rewrites :key/$key & IN (:key), enforces 100-item cap & element types, and dialect-coerces booleans', () => {
+  assert.equal(MAX_SQL_IN_LIST_ITEMS, 100);
+
+  // Positive: named :key & $key, IN (:list) with comment, NOT IN (:empty), string literals & :: cast preserved
+  const generic = bindReadOnlyReportSql(
+    "SELECT score::DOUBLE AS s, ':ignored' AS tag, \"col:x\" FROM obs WHERE cohort IN ( :cohorts /* allowed */ ) AND grp NOT IN (:empty_list) AND active = $active AND min_v >= :min_v AND missing_param = :unset;",
+    { cohorts: ['A', 'B'], empty_list: [], active: true, min_v: 12.5 },
+  );
+  assert.equal(generic.ok, true);
+  assert.equal(
+    generic.sql,
+    "SELECT score::DOUBLE AS s, ':ignored' AS tag, \"col:x\" FROM obs WHERE cohort IN ( ?, ?   ) AND grp NOT IN (?) AND active = ? AND min_v >= ? AND missing_param = ?",
+  );
+  assert.deepEqual(generic.boundValues, ['A', 'B', null, true, 12.5, null]);
+  assert.deepEqual(generic.params, ['cohorts', 'empty_list', 'active', 'min_v', 'unset']);
+
+  // Positive: sqlite dialect coerces booleans (scalar and IN list) to 1/0 and serializes range objects
+  const sqliteBound = bindReadOnlyReportSql(
+    'SELECT id FROM obs WHERE flag = :flag AND flags IN (:flags) AND meta = :meta',
+    { flag: false, flags: [true, false], meta: { min: 1, max: 5 } },
+    { dialect: 'sqlite' },
+  );
+  assert.equal(sqliteBound.ok, true);
+  assert.deepEqual(sqliteBound.boundValues, [0, 1, 0, '{"min":1,"max":5}']);
+
+  // Positive: exact 100-item list succeeds
+  const max100 = bindReadOnlyReportSql(
+    'SELECT id FROM obs WHERE id IN (:ids)',
+    { ids: Array.from({ length: 100 }, (_, i) => i) },
+  );
+  assert.equal(max100.ok, true);
+  assert.equal(max100.boundValues.length, 100);
+
+  // Negative / fail-closed: 101-item list, invalid element types, non-finite numbers, positional ?, mutating SQL, non-object params
+  const overCap = bindReadOnlyReportSql(
+    'SELECT id FROM obs WHERE id IN (:ids)',
+    { ids: Array.from({ length: 101 }, (_, i) => i) },
+  );
+  assert.equal(overCap.ok, false);
+  assert.match(overCap.error, /100/);
+
+  for (const badList of [[null], [undefined], [{ a: 1 }], [[1]], [Number.NaN], [Number.POSITIVE_INFINITY]]) {
+    const res = bindReadOnlyReportSql('SELECT id FROM obs WHERE id IN (:ids)', { ids: badList });
+    assert.equal(res.ok, false, `Expected bad list element to be rejected: ${JSON.stringify(badList)}`);
+  }
+
+  assert.equal(bindReadOnlyReportSql('SELECT id FROM obs WHERE x = ?', {}).ok, false);
+  assert.equal(bindReadOnlyReportSql('SELECT id FROM obs WHERE x = :x', { x: Number.NaN }).ok, false);
+  assert.equal(bindReadOnlyReportSql('SELECT id FROM obs WHERE x = :x', { x: Number.POSITIVE_INFINITY }).ok, false);
+  assert.equal(bindReadOnlyReportSql('SELECT id FROM obs WHERE x = :x', ['not-an-object']).ok, false);
+  assert.equal(bindReadOnlyReportSql('DELETE FROM obs WHERE id = :id', { id: 1 }).ok, false);
+  assert.equal(bindReadOnlyReportSql('SELECT 1 /* DROP TABLE x */ WHERE id = :id', { id: 1 }).ok, false);
+});
+
+test('filterMissingCodesForSqlColType reconciles numeric/text SQL type families (HUGEINT, STRING, DOUB, FLOA, INTERVAL) across JS and Python', () => {
+  const mixed = [-4, 9999, 'NA', 'UNK', Number.NaN, 'bad\0code'];
+
+  for (const numType of ['INTEGER', 'HUGEINT', 'BIGINT', 'DOUBLE', 'DOUB', 'FLOAT', 'FLOA', 'REAL', 'DECIMAL(10,2)', 'NUMERIC']) {
+    assert.deepEqual(filterMissingCodesForSqlColType(mixed, numType), [-4, 9999], `numeric mismatch for ${numType}`);
+  }
+  for (const txtType of ['VARCHAR', 'CHAR(8)', 'TEXT', 'STRING', 'CLOB']) {
+    assert.deepEqual(filterMissingCodesForSqlColType(mixed, txtType), ['NA', 'UNK'], `text mismatch for ${txtType}`);
+  }
+
+  // Non-numeric / non-text types (e.g., INTERVAL, DATE, BOOLEAN, untyped)
+  assert.deepEqual(filterMissingCodesForSqlColType(mixed, 'INTERVAL', { strictTyped: true }), []);
+  assert.deepEqual(filterMissingCodesForSqlColType(mixed, 'DATE', { strictTyped: true }), []);
+  assert.deepEqual(filterMissingCodesForSqlColType(mixed, '', { strictTyped: false }), [-4, 9999, 'NA', 'UNK']);
+  assert.deepEqual(filterMissingCodesForSqlColType(null, 'INTEGER'), []);
 });
 
 test('validateReportFilterDefs & validateReportFilterValues enforce typed fail-closed validation', () => {
