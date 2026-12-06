@@ -1,0 +1,732 @@
+/**
+ * Controlled stage block payload validators (kpi_strip, ranked_candidates, variable_dictionary),
+ * table/chart payload guards, and Report Stage card normalization.
+ */
+import {
+  BLOCK_ID_RE,
+  CARD_SPAN_SET,
+  CONTROL_CHAR_RE,
+  FILTER_KEY_RE,
+  MAX_REPORT_QUERY_ROWS,
+  MAX_STAGE_BLOCKS,
+  PACK_ID_RE,
+  REPORT_CARD_KINDS,
+  REPORT_CARD_STATUSES,
+  REPORT_ID_RE,
+  REPORT_STAGE_BLOCK_KINDS,
+  cleanShortString,
+  containsUnsafeHtmlOrScript,
+  hasUnsafeTree,
+  isPlainObject,
+  validateSafeRelativeUrl,
+} from './constants.mjs';
+import {
+  validateFocusEntityObject,
+  validateMissingCodesList,
+  validateReportFilterDefs,
+  validateReportSubscribesTo,
+  validateVariableDictionaryEntry,
+} from './filters-and-dictionary.mjs';
+
+const CARD_KIND_SET = new Set(REPORT_CARD_KINDS);
+const CARD_STATUS_SET = new Set(REPORT_CARD_STATUSES);
+const BLOCK_KIND_SET = new Set(REPORT_STAGE_BLOCK_KINDS);
+const KPI_TONE_SET = new Set(['neutral', 'ok', 'warn', 'danger']);
+const EXTENSION_TYPE_RE = /^[a-z0-9][a-z0-9._:-]{0,127}$/i;
+
+const BLOCK_ALLOWED_KEYS = new Set([
+  'id',
+  'kind',
+  'title',
+  'markdown',
+  'payload',
+  'source',
+  'extensionType',
+  'extension_type',
+]);
+
+const DEFAULT_BADGE_BY_KIND = Object.freeze({
+  preset: '预设报表',
+  artifact: '会话产物',
+  db_probe: '数据概览',
+  workspace_progress: '工作区进度',
+});
+
+function validateKpiStripPayload(rawPayload, blockId) {
+  const rawItems = Array.isArray(rawPayload)
+    ? rawPayload
+    : (isPlainObject(rawPayload) ? rawPayload.items : null);
+  if (!Array.isArray(rawItems) || rawItems.length === 0 || rawItems.length > 12) {
+    return { ok: false, error: `kpi_strip block "${blockId}" requires 1..12 items` };
+  }
+  if (isPlainObject(rawPayload)) {
+    for (const k of Object.keys(rawPayload)) {
+      if (!['items', 'subtitle', 'excludesSemanticMissing'].includes(k)) {
+        return { ok: false, error: `kpi_strip block "${blockId}" contains unsupported payload field "${k}"` };
+      }
+    }
+  }
+  const items = [];
+  for (let i = 0; i < rawItems.length; i += 1) {
+    const it = rawItems[i];
+    if (!isPlainObject(it)) {
+      return { ok: false, error: `kpi_strip block "${blockId}" item #${i + 1} must be an object` };
+    }
+    for (const k of Object.keys(it)) {
+      if (!['id', 'label', 'value', 'unit', 'delta', 'deltaLabel', 'tone', 'excludesSemanticMissing', 'note'].includes(k)) {
+        return { ok: false, error: `kpi_strip block "${blockId}" item #${i + 1} has unsupported field "${k}"` };
+      }
+    }
+    const label = cleanShortString(it.label, 120);
+    if (!label) {
+      return { ok: false, error: `kpi_strip block "${blockId}" item #${i + 1} requires a safe label` };
+    }
+    let value;
+    if (typeof it.value === 'number' && Number.isFinite(it.value)) {
+      value = it.value;
+    } else if (typeof it.value === 'string') {
+      value = cleanShortString(it.value, 64);
+    }
+    if (value === undefined || value === null) {
+      return { ok: false, error: `kpi_strip block "${blockId}" item #${i + 1} requires a finite number or safe string value` };
+    }
+    const outItem = {
+      ...(it.id !== undefined ? { id: String(it.id).trim() } : { id: `kpi-${i + 1}` }),
+      label,
+      value,
+    };
+    if (!BLOCK_ID_RE.test(outItem.id)) {
+      return { ok: false, error: `kpi_strip block "${blockId}" item #${i + 1} has invalid id` };
+    }
+    if (it.unit !== undefined) {
+      const unit = cleanShortString(it.unit, 32);
+      if (!unit) return { ok: false, error: `kpi_strip block "${blockId}" item #${i + 1} has invalid unit` };
+      outItem.unit = unit;
+    }
+    if (it.delta !== undefined) {
+      if (typeof it.delta === 'number' && Number.isFinite(it.delta)) {
+        outItem.delta = it.delta;
+      } else if (typeof it.delta === 'string') {
+        const delta = cleanShortString(it.delta, 64);
+        if (!delta) return { ok: false, error: `kpi_strip block "${blockId}" item #${i + 1} has invalid delta` };
+        outItem.delta = delta;
+      } else {
+        return { ok: false, error: `kpi_strip block "${blockId}" item #${i + 1} has invalid delta` };
+      }
+    }
+    if (it.deltaLabel !== undefined) {
+      const dl = cleanShortString(it.deltaLabel, 80);
+      if (!dl) return { ok: false, error: `kpi_strip block "${blockId}" item #${i + 1} has invalid deltaLabel` };
+      outItem.deltaLabel = dl;
+    }
+    if (it.tone !== undefined) {
+      if (typeof it.tone !== 'string' || !KPI_TONE_SET.has(it.tone)) {
+        return { ok: false, error: `kpi_strip block "${blockId}" item #${i + 1} has invalid tone` };
+      }
+      outItem.tone = it.tone;
+    }
+    if (it.excludesSemanticMissing !== undefined) {
+      if (typeof it.excludesSemanticMissing !== 'boolean') {
+        return { ok: false, error: `kpi_strip block "${blockId}" item #${i + 1}.excludesSemanticMissing must be a boolean` };
+      }
+      outItem.excludesSemanticMissing = it.excludesSemanticMissing;
+    }
+    if (it.note !== undefined) {
+      const note = cleanShortString(it.note, 160);
+      if (!note) return { ok: false, error: `kpi_strip block "${blockId}" item #${i + 1} has invalid note` };
+      outItem.note = note;
+    }
+    items.push(outItem);
+  }
+  if (isPlainObject(rawPayload)) {
+    const out = { items };
+    if (rawPayload.subtitle !== undefined) {
+      const sub = cleanShortString(rawPayload.subtitle, 200);
+      if (!sub) return { ok: false, error: `kpi_strip block "${blockId}" has invalid subtitle` };
+      out.subtitle = sub;
+    }
+    if (rawPayload.excludesSemanticMissing !== undefined) {
+      if (typeof rawPayload.excludesSemanticMissing !== 'boolean') {
+        return { ok: false, error: `kpi_strip block "${blockId}".excludesSemanticMissing must be a boolean` };
+      }
+      out.excludesSemanticMissing = rawPayload.excludesSemanticMissing;
+    }
+    return { ok: true, payload: out };
+  }
+  return { ok: true, payload: { items } };
+}
+
+function validateRankedCandidatesPayload(rawPayload, blockId) {
+  if (!isPlainObject(rawPayload)) {
+    return { ok: false, error: `ranked_candidates block "${blockId}".payload must be a plain object` };
+  }
+  for (const k of Object.keys(rawPayload)) {
+    if (!['entityKey', 'items', 'metrics', 'defaultWeights', 'thresholdMetric', 'minThreshold', 'maxThreshold', 'deterministic'].includes(k)) {
+      return { ok: false, error: `ranked_candidates block "${blockId}" contains unsupported payload field "${k}"` };
+    }
+  }
+  if (!Array.isArray(rawPayload.items) || rawPayload.items.length > MAX_REPORT_QUERY_ROWS) {
+    return { ok: false, error: `ranked_candidates block "${blockId}".items must be an array (<= ${MAX_REPORT_QUERY_ROWS})` };
+  }
+  const out = {};
+  if (rawPayload.entityKey !== undefined) {
+    const ek = typeof rawPayload.entityKey === 'string' ? rawPayload.entityKey.trim() : '';
+    if (!ek || !FILTER_KEY_RE.test(ek)) {
+      return { ok: false, error: `ranked_candidates block "${blockId}".entityKey is invalid` };
+    }
+    out.entityKey = ek;
+  }
+  if (rawPayload.metrics !== undefined) {
+    if (!Array.isArray(rawPayload.metrics) || rawPayload.metrics.length > 16) {
+      return { ok: false, error: `ranked_candidates block "${blockId}".metrics must be an array (<= 16)` };
+    }
+    out.metrics = [];
+    for (let i = 0; i < rawPayload.metrics.length; i += 1) {
+      const m = rawPayload.metrics[i];
+      if (!isPlainObject(m)) {
+        return { ok: false, error: `ranked_candidates block "${blockId}".metrics[${i}] must be a plain object` };
+      }
+      for (const mk of Object.keys(m)) {
+        if (!['key', 'label', 'weight', 'direction', 'min', 'max', 'unit'].includes(mk)) {
+          return { ok: false, error: `ranked_candidates block "${blockId}".metrics[${i}] has unsupported field "${mk}"` };
+        }
+      }
+      const mKey = typeof m.key === 'string' ? m.key.trim() : '';
+      const mLabel = cleanShortString(m.label ?? mKey, 120);
+      if (!mKey || !FILTER_KEY_RE.test(mKey) || !mLabel) {
+        return { ok: false, error: `ranked_candidates block "${blockId}".metrics[${i}] has invalid key/label` };
+      }
+      const mOut = { key: mKey, label: mLabel };
+      if (m.weight !== undefined) {
+        if (typeof m.weight !== 'number' || !Number.isFinite(m.weight) || m.weight < 0 || m.weight > 100) {
+          return { ok: false, error: `ranked_candidates block "${blockId}".metrics[${i}].weight must be 0..100` };
+        }
+        mOut.weight = m.weight;
+      }
+      if (m.direction !== undefined) {
+        if (m.direction !== 'asc' && m.direction !== 'desc') {
+          return { ok: false, error: `ranked_candidates block "${blockId}".metrics[${i}].direction must be asc or desc` };
+        }
+        mOut.direction = m.direction;
+      }
+      if (m.min !== undefined) {
+        if (typeof m.min !== 'number' || !Number.isFinite(m.min)) {
+          return { ok: false, error: `ranked_candidates block "${blockId}".metrics[${i}].min must be finite` };
+        }
+        mOut.min = m.min;
+      }
+      if (m.max !== undefined) {
+        if (typeof m.max !== 'number' || !Number.isFinite(m.max)) {
+          return { ok: false, error: `ranked_candidates block "${blockId}".metrics[${i}].max must be finite` };
+        }
+        mOut.max = m.max;
+      }
+      if (m.unit !== undefined) {
+        const unit = cleanShortString(m.unit, 32);
+        if (!unit) return { ok: false, error: `ranked_candidates block "${blockId}".metrics[${i}].unit is invalid` };
+        mOut.unit = unit;
+      }
+      out.metrics.push(mOut);
+    }
+  }
+  if (rawPayload.defaultWeights !== undefined) {
+    if (!isPlainObject(rawPayload.defaultWeights)) {
+      return { ok: false, error: `ranked_candidates block "${blockId}".defaultWeights must be a plain object` };
+    }
+    const weights = {};
+    for (const [wk, wv] of Object.entries(rawPayload.defaultWeights)) {
+      if (!FILTER_KEY_RE.test(wk) || typeof wv !== 'number' || !Number.isFinite(wv) || wv < 0 || wv > 100) {
+        return { ok: false, error: `ranked_candidates block "${blockId}".defaultWeights["${wk}"] is invalid` };
+      }
+      weights[wk] = wv;
+    }
+    out.defaultWeights = weights;
+  }
+  if (rawPayload.thresholdMetric !== undefined) {
+    const tm = typeof rawPayload.thresholdMetric === 'string' ? rawPayload.thresholdMetric.trim() : '';
+    if (!tm || !FILTER_KEY_RE.test(tm)) {
+      return { ok: false, error: `ranked_candidates block "${blockId}".thresholdMetric is invalid` };
+    }
+    out.thresholdMetric = tm;
+  }
+  if (rawPayload.minThreshold !== undefined) {
+    if (typeof rawPayload.minThreshold !== 'number' || !Number.isFinite(rawPayload.minThreshold)) {
+      return { ok: false, error: `ranked_candidates block "${blockId}".minThreshold must be finite` };
+    }
+    out.minThreshold = rawPayload.minThreshold;
+  }
+  if (rawPayload.maxThreshold !== undefined) {
+    if (typeof rawPayload.maxThreshold !== 'number' || !Number.isFinite(rawPayload.maxThreshold)) {
+      return { ok: false, error: `ranked_candidates block "${blockId}".maxThreshold must be finite` };
+    }
+    out.maxThreshold = rawPayload.maxThreshold;
+  }
+  const items = [];
+  for (let i = 0; i < rawPayload.items.length; i += 1) {
+    const it = rawPayload.items[i];
+    if (!isPlainObject(it)) {
+      return { ok: false, error: `ranked_candidates block "${blockId}".items[${i}] must be a plain object` };
+    }
+    for (const ik of Object.keys(it)) {
+      if (!['id', 'label', 'subtitle', 'score', 'scores', 'badge', 'metadata'].includes(ik)) {
+        return { ok: false, error: `ranked_candidates block "${blockId}".items[${i}] has unsupported field "${ik}"` };
+      }
+    }
+    const id = cleanShortString(typeof it.id === 'number' && Number.isFinite(it.id) ? String(it.id) : it.id, 128);
+    if (!id) {
+      return { ok: false, error: `ranked_candidates block "${blockId}".items[${i}].id is invalid` };
+    }
+    const label = cleanShortString(it.label ?? id, 160);
+    if (!label) {
+      return { ok: false, error: `ranked_candidates block "${blockId}".items[${i}].label is invalid` };
+    }
+    const outItem = { id, label };
+    if (it.subtitle !== undefined) {
+      const sub = cleanShortString(it.subtitle, 200);
+      if (!sub) return { ok: false, error: `ranked_candidates block "${blockId}".items[${i}].subtitle is invalid` };
+      outItem.subtitle = sub;
+    }
+    if (it.badge !== undefined) {
+      const badge = cleanShortString(it.badge, 64);
+      if (!badge) return { ok: false, error: `ranked_candidates block "${blockId}".items[${i}].badge is invalid` };
+      outItem.badge = badge;
+    }
+    if (it.score !== undefined) {
+      if (typeof it.score !== 'number' || !Number.isFinite(it.score)) {
+        return { ok: false, error: `ranked_candidates block "${blockId}".items[${i}].score must be finite` };
+      }
+      outItem.score = it.score;
+    }
+    if (it.scores !== undefined) {
+      if (!isPlainObject(it.scores)) {
+        return { ok: false, error: `ranked_candidates block "${blockId}".items[${i}].scores must be a plain object` };
+      }
+      const scores = {};
+      for (const [sk, sv] of Object.entries(it.scores)) {
+        if (!FILTER_KEY_RE.test(sk) || typeof sv !== 'number' || !Number.isFinite(sv)) {
+          return { ok: false, error: `ranked_candidates block "${blockId}".items[${i}].scores["${sk}"] must be finite` };
+        }
+        scores[sk] = sv;
+      }
+      outItem.scores = scores;
+    }
+    if (it.metadata !== undefined) {
+      if (!isPlainObject(it.metadata)) {
+        return { ok: false, error: `ranked_candidates block "${blockId}".items[${i}].metadata must be a plain object` };
+      }
+      const metaEntries = Object.entries(it.metadata);
+      if (metaEntries.length > 16) {
+        return { ok: false, error: `ranked_candidates block "${blockId}".items[${i}].metadata exceeds max 16 entries` };
+      }
+      const meta = {};
+      for (const [mk, mv] of metaEntries) {
+        const cleanKey = cleanShortString(mk, 64);
+        if (!cleanKey) return { ok: false, error: `ranked_candidates block "${blockId}".items[${i}].metadata key is invalid` };
+        if (typeof mv === 'boolean' || (typeof mv === 'number' && Number.isFinite(mv))) {
+          meta[cleanKey] = mv;
+        } else if (typeof mv === 'string') {
+          const cleanVal = cleanShortString(mv, 160);
+          if (!cleanVal) return { ok: false, error: `ranked_candidates block "${blockId}".items[${i}].metadata["${mk}"] is invalid` };
+          meta[cleanKey] = cleanVal;
+        } else {
+          return { ok: false, error: `ranked_candidates block "${blockId}".items[${i}].metadata["${mk}"] must be primitive` };
+        }
+      }
+      outItem.metadata = meta;
+    }
+    items.push(outItem);
+  }
+  out.items = items;
+  out.deterministic = true;
+  return { ok: true, payload: out };
+}
+
+function validateVariableDictionaryBlockPayload(rawPayload, blockId) {
+  if (!isPlainObject(rawPayload)) {
+    return { ok: false, error: `variable_dictionary block "${blockId}".payload must be a plain object` };
+  }
+  for (const k of Object.keys(rawPayload)) {
+    if (!['id', 'title', 'defaultMissingCodes', 'variables', 'totalCount', 'offset', 'limit', 'truncated', 'groups'].includes(k)) {
+      return { ok: false, error: `variable_dictionary block "${blockId}" contains unsupported payload field "${k}"` };
+    }
+  }
+  const defaultMcCheck = validateMissingCodesList(rawPayload.defaultMissingCodes, `variable_dictionary "${blockId}".defaultMissingCodes`);
+  if (!defaultMcCheck.ok) return { ok: false, error: defaultMcCheck.error };
+  if (!Array.isArray(rawPayload.variables) || rawPayload.variables.length > MAX_REPORT_QUERY_ROWS) {
+    return { ok: false, error: `variable_dictionary block "${blockId}".variables must be an array (<= ${MAX_REPORT_QUERY_ROWS})` };
+  }
+  const variables = [];
+  for (let i = 0; i < rawPayload.variables.length; i += 1) {
+    const check = validateVariableDictionaryEntry(rawPayload.variables[i], i);
+    if (!check.ok) return { ok: false, error: `variable_dictionary block "${blockId}": ${check.error}` };
+    variables.push(check.entry);
+  }
+  const out = {
+    ...(typeof rawPayload.id === 'string' && REPORT_ID_RE.test(rawPayload.id.trim()) ? { id: rawPayload.id.trim() } : {}),
+    ...(rawPayload.title !== undefined && cleanShortString(rawPayload.title, 160) ? { title: cleanShortString(rawPayload.title, 160) } : {}),
+    defaultMissingCodes: defaultMcCheck.codes,
+    variables,
+    ...(Number.isInteger(rawPayload.totalCount) && rawPayload.totalCount >= 0 ? { totalCount: rawPayload.totalCount } : { totalCount: variables.length }),
+    ...(Number.isInteger(rawPayload.offset) && rawPayload.offset >= 0 ? { offset: rawPayload.offset } : {}),
+    ...(Number.isInteger(rawPayload.limit) && rawPayload.limit >= 1 ? { limit: rawPayload.limit } : {}),
+    ...(typeof rawPayload.truncated === 'boolean' ? { truncated: rawPayload.truncated } : {}),
+  };
+  if (Array.isArray(rawPayload.groups)) {
+    const groups = [];
+    for (const g of rawPayload.groups.slice(0, 128)) {
+      const clean = cleanShortString(g, 120);
+      if (clean) groups.push(clean);
+    }
+    out.groups = groups;
+  }
+  return { ok: true, payload: out };
+}
+
+export function validateStageBlock(rawBlock, index) {
+  if (!isPlainObject(rawBlock) || hasUnsafeTree(rawBlock, { forbidDynamicKeys: true })) {
+    return { ok: false, error: `Block #${index + 1} must be a safe plain object` };
+  }
+  for (const key of Object.keys(rawBlock)) {
+    if (!BLOCK_ALLOWED_KEYS.has(key)) {
+      return { ok: false, error: `Block #${index + 1} contains unsupported field "${key}"` };
+    }
+  }
+  if (containsUnsafeHtmlOrScript(rawBlock)) {
+    return { ok: false, error: `Block #${index + 1} contains disallowed raw HTML or script content` };
+  }
+
+  const kind = typeof rawBlock.kind === 'string' ? rawBlock.kind.trim() : '';
+  if (!BLOCK_KIND_SET.has(kind)) {
+    return {
+      ok: false,
+      error: `Block #${index + 1} has unsupported kind "${String(rawBlock.kind)}"; allowed: ${REPORT_STAGE_BLOCK_KINDS.join(', ')}`,
+    };
+  }
+
+  const rawId = rawBlock.id !== undefined ? String(rawBlock.id).trim() : `block-${index + 1}`;
+  if (!BLOCK_ID_RE.test(rawId)) {
+    return { ok: false, error: `Block #${index + 1} has invalid id "${rawId}"` };
+  }
+
+  let extensionType;
+  if (kind === 'extension') {
+    const rawExtType = rawBlock.extensionType ?? rawBlock.extension_type;
+    if (typeof rawExtType !== 'string' || !EXTENSION_TYPE_RE.test(rawExtType.trim())) {
+      return { ok: false, error: `Extension block "${rawId}" requires a valid extensionType` };
+    }
+    extensionType = rawExtType.trim();
+  } else if (rawBlock.extensionType !== undefined || rawBlock.extension_type !== undefined) {
+    return { ok: false, error: `Non-extension block "${rawId}" cannot set extensionType` };
+  }
+
+  let title;
+  if (rawBlock.title !== undefined) {
+    title = cleanShortString(rawBlock.title, 160);
+    if (!title) return { ok: false, error: `Block "${rawId}" has an invalid title` };
+  }
+
+  let markdown;
+  if (rawBlock.markdown !== undefined) {
+    if (typeof rawBlock.markdown !== 'string' || rawBlock.markdown.length > 16_000 || CONTROL_CHAR_RE.test(rawBlock.markdown)) {
+      return { ok: false, error: `Block "${rawId}" has invalid markdown` };
+    }
+    markdown = rawBlock.markdown;
+  }
+
+  let payload;
+  if (rawBlock.payload !== undefined) {
+    if (!isPlainObject(rawBlock.payload) && !Array.isArray(rawBlock.payload)) {
+      return { ok: false, error: `Block "${rawId}".payload must be an object or array` };
+    }
+    if (kind === 'kpi_strip') {
+      const kpiCheck = validateKpiStripPayload(rawBlock.payload, rawId);
+      if (!kpiCheck.ok) return { ok: false, error: kpiCheck.error };
+      payload = kpiCheck.payload;
+    } else if (kind === 'ranked_candidates') {
+      const rankCheck = validateRankedCandidatesPayload(rawBlock.payload, rawId);
+      if (!rankCheck.ok) return { ok: false, error: rankCheck.error };
+      payload = rankCheck.payload;
+    } else if (kind === 'variable_dictionary') {
+      const dictCheck = validateVariableDictionaryBlockPayload(rawBlock.payload, rawId);
+      if (!dictCheck.ok) return { ok: false, error: dictCheck.error };
+      payload = dictCheck.payload;
+    } else {
+      payload = rawBlock.payload;
+    }
+  }
+
+  let source;
+  if (rawBlock.source !== undefined) {
+    if (!isPlainObject(rawBlock.source)) {
+      return { ok: false, error: `Block "${rawId}".source must be a plain object` };
+    }
+    source = rawBlock.source;
+  }
+
+  return {
+    ok: true,
+    block: {
+      id: rawId,
+      kind,
+      ...(extensionType ? { extensionType } : {}),
+      ...(title ? { title } : {}),
+      ...(markdown !== undefined ? { markdown } : {}),
+      ...(payload !== undefined ? { payload } : {}),
+      ...(source ? { source } : {}),
+    },
+  };
+}
+
+export function validateSafeTablePayload(rawTable) {
+  if (rawTable === undefined || rawTable === null) return { ok: true, table: undefined };
+  if (!isPlainObject(rawTable) || hasUnsafeTree(rawTable, { forbidDynamicKeys: true }) || containsUnsafeHtmlOrScript(rawTable)) {
+    return { ok: false, error: 'table must be a safe plain object' };
+  }
+  if (!Array.isArray(rawTable.columns) || rawTable.columns.length > 100) {
+    return { ok: false, error: 'table.columns must be an array (<= 100)' };
+  }
+  const columns = [];
+  for (const col of rawTable.columns) {
+    const clean = cleanShortString(col, 128);
+    if (!clean) return { ok: false, error: 'table.columns contains invalid column name' };
+    columns.push(clean);
+  }
+  if (!Array.isArray(rawTable.rows)) {
+    return { ok: false, error: 'table.rows must be an array' };
+  }
+  if (rawTable.rows.length > MAX_REPORT_QUERY_ROWS) {
+    return { ok: false, error: `table.rows exceeds maximum of ${MAX_REPORT_QUERY_ROWS} rows` };
+  }
+  return {
+    ok: true,
+    table: {
+      columns,
+      rows: rawTable.rows,
+      ...(typeof rawTable.totalRows === 'number' && Number.isInteger(rawTable.totalRows) && rawTable.totalRows >= 0
+        ? { totalRows: rawTable.totalRows }
+        : { totalRows: rawTable.rows.length }),
+      ...(typeof rawTable.truncated === 'boolean' ? { truncated: rawTable.truncated } : { truncated: false }),
+    },
+  };
+}
+
+export function validateSafeChartPayload(rawChart) {
+  if (rawChart === undefined || rawChart === null) return { ok: true, chart: undefined };
+  if (!isPlainObject(rawChart) || hasUnsafeTree(rawChart, { forbidDynamicKeys: true }) || containsUnsafeHtmlOrScript(rawChart)) {
+    return { ok: false, error: 'chart payload must be a safe plain object without HTML/script' };
+  }
+  const spec = rawChart.flint_spec;
+  if (!isPlainObject(spec) || !isPlainObject(spec.data) || !Array.isArray(spec.data.values)) {
+    return { ok: false, error: 'chart.flint_spec.data.values must be an array' };
+  }
+  if (!isPlainObject(spec.chart_spec) || typeof spec.chart_spec.chartType !== 'string' || !spec.chart_spec.chartType.trim()) {
+    return { ok: false, error: 'chart.flint_spec.chart_spec.chartType must be a non-empty string' };
+  }
+  return { ok: true, chart: rawChart };
+}
+
+/**
+ * Fail-closed normalization for Workspace Report Stage cards.
+ * Returns normalized card object or `null` if malformed or unsafe.
+ */
+export function normalizeReportStageCard(raw) {
+  if (!isPlainObject(raw) || hasUnsafeTree(raw, { forbidDynamicKeys: true })) {
+    return null;
+  }
+  if (containsUnsafeHtmlOrScript(raw)) {
+    return null;
+  }
+
+  const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+  if (!id || !REPORT_ID_RE.test(id)) return null;
+
+  const kind = typeof raw.kind === 'string' ? raw.kind.trim() : '';
+  if (!CARD_KIND_SET.has(kind)) return null;
+
+  const title = cleanShortString(raw.title, 160);
+  if (!title) return null;
+
+  const badge = raw.badge !== undefined && raw.badge !== null
+    ? cleanShortString(raw.badge, 64)
+    : DEFAULT_BADGE_BY_KIND[kind];
+  if (!badge) return null;
+
+  const source = cleanShortString(raw.source, 128);
+  if (!source) return null;
+
+  let packId;
+  if (raw.packId !== undefined && raw.packId !== null) {
+    const cleanPack = typeof raw.packId === 'string' ? raw.packId.trim() : '';
+    if (!PACK_ID_RE.test(cleanPack)) return null;
+    packId = cleanPack;
+  }
+
+  let subtitle;
+  if (raw.subtitle !== undefined && raw.subtitle !== null) {
+    subtitle = cleanShortString(raw.subtitle, 240);
+    if (!subtitle) return null;
+  }
+
+  let description;
+  if (raw.description !== undefined && raw.description !== null) {
+    description = cleanShortString(raw.description, 500, { allowMultiline: true });
+    if (!description) return null;
+  }
+
+  let status = 'ready';
+  if (raw.status !== undefined && raw.status !== null) {
+    const cleanStatus = typeof raw.status === 'string' ? raw.status.trim() : '';
+    if (!CARD_STATUS_SET.has(cleanStatus)) return null;
+    status = cleanStatus;
+  }
+
+  let statusReason;
+  if (raw.statusReason !== undefined && raw.statusReason !== null) {
+    statusReason = cleanShortString(raw.statusReason, 240);
+    if (!statusReason) return null;
+  }
+
+  const pinned = raw.pinned === true;
+  const stale = raw.stale === true;
+
+  let fingerprint;
+  if (raw.fingerprint !== undefined && raw.fingerprint !== null) {
+    fingerprint = cleanShortString(String(raw.fingerprint), 160);
+    if (!fingerprint) return null;
+  }
+
+  let filters;
+  if (raw.filters !== undefined && raw.filters !== null) {
+    const filterCheck = validateReportFilterDefs(raw.filters);
+    if (!filterCheck.ok) return null;
+    filters = filterCheck.filters;
+  }
+
+  let activeFilters;
+  if (raw.activeFilters !== undefined && raw.activeFilters !== null) {
+    if (!isPlainObject(raw.activeFilters)) return null;
+    activeFilters = raw.activeFilters;
+  }
+
+  let blocks;
+  if (raw.blocks !== undefined && raw.blocks !== null) {
+    if (!Array.isArray(raw.blocks) || raw.blocks.length > MAX_STAGE_BLOCKS) return null;
+    blocks = [];
+    for (let idx = 0; idx < raw.blocks.length; idx += 1) {
+      const check = validateStageBlock(raw.blocks[idx], idx);
+      if (!check.ok) return null;
+      blocks.push(check.block);
+    }
+  }
+
+  let chart;
+  if (raw.chart !== undefined && raw.chart !== null) {
+    const chartCheck = validateSafeChartPayload(raw.chart);
+    if (!chartCheck.ok) return null;
+    chart = chartCheck.chart;
+  }
+
+  let table;
+  if (raw.table !== undefined && raw.table !== null) {
+    const tableCheck = validateSafeTablePayload(raw.table);
+    if (!tableCheck.ok) return null;
+    table = tableCheck.table;
+  }
+
+  let isolatedPanelUrl;
+  if (raw.isolatedPanelUrl !== undefined && raw.isolatedPanelUrl !== null) {
+    isolatedPanelUrl = validateSafeRelativeUrl(raw.isolatedPanelUrl);
+    if (!isolatedPanelUrl) return null;
+  }
+
+  let provenance;
+  if (raw.provenance !== undefined && raw.provenance !== null) {
+    if (!isPlainObject(raw.provenance)) return null;
+    provenance = raw.provenance;
+  }
+
+  let updatedAt;
+  if (typeof raw.updatedAt === 'string' && raw.updatedAt.trim()) {
+    updatedAt = raw.updatedAt.trim().slice(0, 64);
+  } else if (typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt)) {
+    updatedAt = raw.updatedAt;
+  }
+
+  let span;
+  if (raw.span !== undefined && raw.span !== null) {
+    const cleanSpan = typeof raw.span === 'string' ? raw.span.trim() : '';
+    if (!CARD_SPAN_SET.has(cleanSpan)) return null;
+    span = cleanSpan;
+  }
+
+  let stageViewId;
+  if (raw.stageViewId !== undefined && raw.stageViewId !== null) {
+    const cleanView = typeof raw.stageViewId === 'string' ? raw.stageViewId.trim() : '';
+    if (!cleanView || !REPORT_ID_RE.test(cleanView)) return null;
+    stageViewId = cleanView;
+  }
+
+  let subscribesTo;
+  if (raw.subscribesTo !== undefined && raw.subscribesTo !== null) {
+    const subCheck = validateReportSubscribesTo(raw.subscribesTo);
+    if (!subCheck.ok) return null;
+    subscribesTo = subCheck.subscribesTo;
+  }
+
+  let analysisIndexId;
+  if (raw.analysisIndexId !== undefined && raw.analysisIndexId !== null) {
+    const cleanIdx = typeof raw.analysisIndexId === 'string' ? raw.analysisIndexId.trim() : '';
+    if (!cleanIdx || !REPORT_ID_RE.test(cleanIdx)) return null;
+    analysisIndexId = cleanIdx;
+  }
+
+  let analysisIndexFingerprint;
+  if (raw.analysisIndexFingerprint !== undefined && raw.analysisIndexFingerprint !== null) {
+    analysisIndexFingerprint = cleanShortString(String(raw.analysisIndexFingerprint), 160);
+    if (!analysisIndexFingerprint) return null;
+  }
+
+  let excludeSemanticMissing;
+  if (raw.excludeSemanticMissing !== undefined && raw.excludeSemanticMissing !== null) {
+    if (typeof raw.excludeSemanticMissing !== 'boolean') return null;
+    excludeSemanticMissing = raw.excludeSemanticMissing;
+  }
+
+  let focusedEntity;
+  if (raw.focusedEntity !== undefined) {
+    const entCheck = validateFocusEntityObject(raw.focusedEntity, { label: 'focusedEntity', allowNull: true });
+    if (!entCheck.ok) return null;
+    focusedEntity = entCheck.entity;
+  }
+
+  return {
+    id,
+    kind,
+    title,
+    badge,
+    source,
+    ...(packId ? { packId } : {}),
+    ...(subtitle ? { subtitle } : {}),
+    ...(description ? { description } : {}),
+    ...(span ? { span } : {}),
+    ...(stageViewId ? { stageViewId } : {}),
+    ...(subscribesTo ? { subscribesTo } : {}),
+    ...(analysisIndexId ? { analysisIndexId } : {}),
+    ...(analysisIndexFingerprint ? { analysisIndexFingerprint } : {}),
+    ...(excludeSemanticMissing !== undefined ? { excludeSemanticMissing } : {}),
+    ...(focusedEntity !== undefined ? { focusedEntity } : {}),
+    status,
+    ...(statusReason ? { statusReason } : {}),
+    pinned,
+    stale,
+    ...(fingerprint ? { fingerprint } : {}),
+    ...(filters ? { filters } : {}),
+    ...(activeFilters ? { activeFilters } : {}),
+    ...(blocks ? { blocks } : {}),
+    ...(chart ? { chart } : {}),
+    ...(table ? { table } : {}),
+    ...(isolatedPanelUrl ? { isolatedPanelUrl } : {}),
+    ...(provenance ? { provenance } : {}),
+    ...(updatedAt !== undefined ? { updatedAt } : {}),
+  };
+}
