@@ -207,6 +207,29 @@ test('runtime overlay disables telemetry/sidebar/credentials-local, keeps deepse
     for (const id of ['deepseek-account', 'llm-deepseek-account', 'account-controller']) {
       assert.ok(!disabledIds.includes(id), `Expected ${id} to remain enabled per ADR-0014`);
     }
+
+    // Absent formaRuntime omits formaBin and records unavailable mode
+    const diskOverlayAbsent = JSON.parse(await readFile(out.overlayFile, 'utf8'));
+    const thoughtdagAbsent = diskOverlayAbsent
+      .find((row) => Array.isArray(row.insert))
+      .insert.find((entry) => entry.id === 'thoughtdag');
+    assert.equal(Object.hasOwn(thoughtdagAbsent.config, 'formaBin'), false);
+    assert.equal(thoughtdagAbsent.config.formaRuntimeMode, 'unavailable');
+
+    // Resolved formaRuntime threads formaBin and formaRuntimeMode into thoughtdag config
+    const withForma = await generateDesktopRuntimeConfig({
+      dshHomeDir: join(root, 'with-forma'),
+      repoRoot: REPO_ROOT,
+      dataDir: join(root, 'data'),
+      pythonRuntime: { executable: '/usr/bin/python3', flags: ['-s', '-B', '-E'] },
+      formaRuntime: { available: true, mode: 'bundled', executable: '/app/runtime/forma/forma' },
+    });
+    const diskOverlayWithForma = JSON.parse(await readFile(withForma.overlayFile, 'utf8'));
+    const thoughtdagWithForma = diskOverlayWithForma
+      .find((row) => Array.isArray(row.insert))
+      .insert.find((entry) => entry.id === 'thoughtdag');
+    assert.equal(thoughtdagWithForma.config.formaBin, '/app/runtime/forma/forma');
+    assert.equal(thoughtdagWithForma.config.formaRuntimeMode, 'bundled');
   } finally {
     await rm(root, { recursive: true, force: true });
   }

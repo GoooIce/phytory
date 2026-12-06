@@ -22,6 +22,7 @@ import {
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import { CredentialVault, CredentialVaultUnavailableError } from './credential-vault.mjs';
 import { createDomainPackController } from './domain-packs/controller.mjs';
+import { resolveManagedFormaRuntime } from './forma-runtime.mjs';
 import { DesktopHostSupervisor, locateDshNodeModules } from './host-supervisor.mjs';
 import { buildDesktopMenuTemplate } from './menu.mjs';
 import { resolveDesktopPaths } from './paths.mjs';
@@ -127,6 +128,7 @@ export function startDesktopApp({
   env = process.env,
   resourcesPath = process.resourcesPath,
   isPackaged,
+  repoRoot = REPO_ROOT,
   dirs: providedDirs = null,
   createHostSupervisor = (opts) => new DesktopHostSupervisor(opts),
   createCredentialVault = (opts) => new CredentialVault(opts),
@@ -232,8 +234,16 @@ export function startDesktopApp({
 
     pythonRuntime = resolveManagedPythonRuntime({
       runtimeDir: dirs.runtimeDir,
-      repoRoot: packaged ? undefined : REPO_ROOT,
+      repoRoot: packaged ? undefined : repoRoot,
       allowDevFallback: !packaged,
+      env,
+    });
+
+    const formaRuntime = resolveManagedFormaRuntime({
+      runtimeDir: dirs.runtimeDir,
+      repoRoot: packaged ? undefined : repoRoot,
+      allowDevFallback: !packaged,
+      verifyChecksums: packaged,
       env,
     });
 
@@ -265,6 +275,7 @@ export function startDesktopApp({
       dshNodeModulesDir,
       dataDir: dirs.dataDir,
       pythonRuntime,
+      formaRuntime,
       safeMode,
       devHmr: devHmrEnabled,
       domainExtensions: packContribution.domainExtensions,
@@ -281,6 +292,7 @@ export function startDesktopApp({
       dshHomeDir: dirs.dshHomeDir,
       dataDir: dirs.dataDir,
       credentialVault,
+      formaBin: formaRuntime?.executable || null,
       env,
     });
 

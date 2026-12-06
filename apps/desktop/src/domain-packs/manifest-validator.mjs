@@ -36,6 +36,7 @@ export const BASE_RESERVED_SYMBOLS = Object.freeze({
   tools: Object.freeze([
     'emit_analysis_chart',
     'run_statistical_chart',
+    'run_forma',
     'emit_literature_audit',
     'emit_publication_figure',
     'emit_paper_review',

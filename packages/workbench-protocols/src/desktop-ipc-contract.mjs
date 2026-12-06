@@ -17,7 +17,7 @@ export const DESKTOP_SHELL_ORIGIN = 'phytory-app://shell';
 
 export const DESKTOP_DATA_SCHEMA_VERSION = 1;
 
-export const DESKTOP_TASK_KINDS = Object.freeze(['research_turn', 'queued_draft', 'python_tool']);
+export const DESKTOP_TASK_KINDS = Object.freeze(['research_turn', 'queued_draft', 'python_tool', 'forma_tool']);
 export const DESKTOP_SIDECAR_STATUSES = Object.freeze([
   'starting',
   'ready',

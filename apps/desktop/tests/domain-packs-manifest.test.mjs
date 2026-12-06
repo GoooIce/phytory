@@ -142,6 +142,23 @@ test('detectSymbolCollisions rejects dsh tool, preset, slash command, and nav sl
   assert.equal(toolClash.collisions[0].kind, 'dsh_tool');
   assert.equal(toolClash.collisions[0].symbol, 'smoke_echo');
 
+  // Colliding tool with base reserved symbol (run_forma)
+  assert.ok(BASE_RESERVED_SYMBOLS.tools.includes('run_forma'));
+  const baseFormaToolClash = detectSymbolCollisions({
+    candidateManifest: {
+      packId: 'forma-shadow-pack',
+      name: 'Forma Shadow Pack',
+      version: '1.0.0',
+      compatibleHostContract: '^2.0.0',
+      dshPlugin: { entry: 'dsh/plugin.mjs', tools: ['run_forma'] },
+    },
+    enabledManifests: [],
+  });
+  assert.equal(baseFormaToolClash.ok, false);
+  assert.deepEqual(baseFormaToolClash.collisions, [
+    { kind: 'dsh_tool', symbol: 'run_forma', owner: 'base' },
+  ]);
+
   // Colliding preset with base (all 4 reserved presets: standard, ptc, minimal, cordis)
   assert.deepEqual(BASE_RESERVED_SYMBOLS.presets, ['standard', 'ptc', 'minimal', 'cordis']);
   for (const reservedPreset of ['standard', 'ptc', 'minimal', 'cordis']) {
