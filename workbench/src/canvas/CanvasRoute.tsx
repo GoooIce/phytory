@@ -18,6 +18,12 @@ import {
 import { computeArrowMarkerSize } from '../lib/edge-path.ts';
 import { FRAME_DEFAULT_HEIGHT, FRAME_DEFAULT_WIDTH, NODE_WIDTH, canConnect, canReconnectEdge, connectionProblem, nodeRect } from '../lib/graph.ts';
 import { cardRenderWidth } from '../lib/canvas-card-layout.ts';
+import {
+  computeCanvasSafeRect,
+  computeDrawerRevealPan,
+  computeFitAllViewport,
+  computeFocusNodeViewport,
+} from '../lib/canvas-viewport-inset.ts';
 import { decodeGraph, edgeKind, isContentKind, type WorkbenchEdge, type WorkbenchNode } from '../lib/model.ts';
 import { buildCanvasContextTopology, type CanvasContextTopology } from '../lib/canvas-context-topology.ts';
 import {
@@ -678,20 +684,34 @@ function CanvasSurface() {
   const drawerOpen = drawerNode !== undefined && !sourceReaderOpen && !presentation;
   const inspectorMode: 'docked' = 'docked';
   const inspectorWidth = (drawerOpen || (sourceReaderOpen && sourceReader?.mode === 'drawer')) ? drawerWidth : 0;
+  const inspectorWidthRef = useRef(inspectorWidth);
+  useLayoutEffect(() => {
+    inspectorWidthRef.current = inspectorWidth;
+  }, [inspectorWidth]);
 
-  const safeRect = useCallback(() => {
-    const rect = wrapperRef.current?.getBoundingClientRect();
-    if (rect === undefined) return null;
-    const pad = 24;
+  const safeRect = useCallback((executionPanelLeft?: number | null) => {
+    const wrapperRect = wrapperRef.current?.getBoundingClientRect();
+    if (wrapperRect === undefined) return null;
+    const bodyRect = bodyRef.current?.getBoundingClientRect() ?? null;
+    const drawerEl = bodyRef.current?.querySelector<HTMLElement>('[data-canvas-right-drawer], [data-source-reader-drawer]');
+    const drawerDomRect = drawerEl?.getBoundingClientRect() ?? null;
+    const domInspectorWidth = Number(bodyRef.current?.dataset.workbenchInspectorWidth ?? 0);
+    const effectiveInspectorWidth = Math.max(
+      inspectorWidthRef.current,
+      Number.isFinite(domInspectorWidth) ? domInspectorWidth : 0,
+    );
     const state = useWorkbench.getState();
-    const toastOpen = state.toasts.length > 0;
-    const topPad = state.tutorialActive ? 156 : 24;
-    return {
-      left: pad,
-      top: topPad,
-      right: Math.max(pad + 120, rect.width - pad),
-      bottom: Math.max(topPad + 120, rect.height - (toastOpen ? 96 : 24)),
-    };
+    return computeCanvasSafeRect({
+      wrapperRect,
+      bodyRect,
+      drawerRect: drawerDomRect && drawerDomRect.width > 0
+        ? { left: drawerDomRect.left, width: drawerDomRect.width }
+        : null,
+      inspectorWidth: effectiveInspectorWidth,
+      tutorialActive: state.tutorialActive,
+      toastOpen: state.toasts.length > 0,
+      executionPanelLeft,
+    });
   }, []);
 
   const topology = useMemo(
@@ -1014,26 +1034,13 @@ function CanvasSurface() {
     const safe = safeRect();
     if (safe === null) return;
     const rects = current.map(nodeRect);
-    const minX = Math.min(...rects.map((rect) => rect.x));
-    const minY = Math.min(...rects.map((rect) => rect.y));
-    const maxX = Math.max(...rects.map((rect) => rect.x + rect.width));
-    const maxY = Math.max(...rects.map((rect) => rect.y + rect.height));
-    const width = Math.max(1, maxX - minX);
-    const height = Math.max(1, maxY - minY);
-    const availableWidth = Math.max(1, safe.right - safe.left);
-    const availableHeight = Math.max(1, safe.bottom - safe.top);
-    // 0.9 matches the old fitView padding without letting a node touch the
-    // safe-area edge.
-    const zoom = Math.min(1, Math.max(ZOOM_MIN, Math.min(availableWidth / width, availableHeight / height) * 0.9));
-    const centerX = minX + width / 2;
-    const centerY = minY + height / 2;
-    const next = {
-      x: safe.left + availableWidth / 2 - centerX * zoom,
-      y: safe.top + availableHeight / 2 - centerY * zoom,
-      zoom,
-    };
+    const next = computeFitAllViewport(rects, safe, {
+      minZoom: ZOOM_MIN,
+      maxZoom: 1,
+      paddingFactor: 0.9,
+    });
     await instance.setViewport(next, { duration: 0 });
-    syncCssZoom(zoom);
+    syncCssZoom(next.zoom);
     setViewport(next);
     setCameraReady(true);
   }, [safeRect, setViewport, syncCssZoom]);
@@ -1044,53 +1051,62 @@ function CanvasSurface() {
     reserveExecutionPanel: boolean,
     targetZoom?: number,
   ) => {
-    const safe = safeRect();
-    if (safe === null) return;
+    let executionPanelLeft: number | null = null;
     if (reserveExecutionPanel && node.data.questionDraft && wrapperRef.current) {
       const panel = canvasRef.current?.querySelector<HTMLElement>('[data-canvas-execution-panel]');
       if (panel?.dataset.canvasExecutionPanel === node.id) {
-        const freeRight = panel.getBoundingClientRect().left - wrapperRef.current.getBoundingClientRect().left - 16;
-        if (freeRight > safe.left + 120) safe.right = Math.min(safe.right, freeRight);
+        executionPanelLeft = panel.getBoundingClientRect().left;
       }
     }
+    const safe = safeRect(executionPanelLeft);
+    if (safe === null) return;
     const rect = nodeRect(node);
-    const availableWidth = Math.max(1, safe.right - safe.left);
-    const availableHeight = Math.max(1, safe.bottom - safe.top);
-    if (node.data.kind === 'frame') {
-      const internal = flowStore.getState().nodeLookup.get(node.id);
-      const width = Math.max(1, internal?.measured?.width ?? rect.width);
-      const height = Math.max(1, internal?.measured?.height ?? rect.height);
-      const computedZoom = clampZoom(Math.min(1.2, Math.min(availableWidth / width, availableHeight / height) * 0.92));
-      const zoom = typeof targetZoom === 'number' && Number.isFinite(targetZoom) ? clampZoom(targetZoom) : computedZoom;
-      const next = {
-        x: safe.left + availableWidth / 2 - (rect.x + width / 2) * zoom,
-        y: safe.top + availableHeight / 2 - (rect.y + height / 2) * zoom,
-        zoom,
-      };
-      await instance.setViewport(next, { duration: 250 });
-      syncCssZoom(zoom);
-      setViewport(next);
-      setCameraReady(true);
-      return;
-    }
-    const fitZoom = Math.min(availableWidth / rect.width, availableHeight / rect.height);
-    const composed = node.data.canvasResearchView !== undefined;
-    // Focus smoothly zooms back to work tier (>= 0.85, normally 1.0) unless caller requests an explicit zoom (e.g., tutorial overview step).
-    let zoom = typeof targetZoom === 'number' && Number.isFinite(targetZoom)
-      ? clampZoom(targetZoom)
-      : Math.max(1, Math.min(instance.getZoom(), ZOOM_MAX, fitZoom));
-    if (composed && typeof targetZoom !== 'number') zoom = Math.max(EXIT_OVERVIEW_ZOOM, Math.min(1, availableWidth / rect.width));
-    const next = {
-      x: safe.left + availableWidth / 2 - (rect.x + rect.width / 2) * zoom,
-      // 展示视图内部可滚动，定位时让标题与滚动区域从画布顶部可达。
-      y: composed ? safe.top - rect.y * zoom : safe.top + availableHeight / 2 - (rect.y + rect.height / 2) * zoom,
-      zoom,
-    };
+    const isFrame = node.data.kind === 'frame';
+    const internal = isFrame ? flowStore.getState().nodeLookup.get(node.id) : undefined;
+    const effectiveRect = isFrame
+      ? {
+          x: rect.x,
+          y: rect.y,
+          width: Math.max(1, internal?.measured?.width ?? rect.width),
+          height: Math.max(1, internal?.measured?.height ?? rect.height),
+        }
+      : rect;
+    const next = computeFocusNodeViewport(effectiveRect, safe, {
+      currentZoom: instance.getZoom(),
+      minZoom: ZOOM_MIN,
+      maxZoom: ZOOM_MAX,
+      exitOverviewZoom: EXIT_OVERVIEW_ZOOM,
+      composed: node.data.canvasResearchView !== undefined,
+      isFrame,
+      targetZoom,
+    });
     await instance.setViewport(next, { duration: 250 });
-    syncCssZoom(zoom);
+    syncCssZoom(next.zoom);
     setViewport(next);
     setCameraReady(true);
   }, [flowStore, safeRect, setViewport, syncCssZoom]);
+
+  const prevDrawerRevealRef = useRef<{ nodeId: string | null; width: number }>({ nodeId: null, width: 0 });
+  useEffect(() => {
+    const activeDrawerNodeId = drawerOpen && drawerNode ? drawerNode.id : null;
+    const prev = prevDrawerRevealRef.current;
+    prevDrawerRevealRef.current = { nodeId: activeDrawerNodeId, width: inspectorWidth };
+    if (!flowReady || !activeDrawerNodeId || inspectorWidth <= 0) return;
+    const openedOrWidened = prev.nodeId !== activeDrawerNodeId || inspectorWidth > prev.width;
+    if (!openedOrWidened) return;
+    const instance = instanceRef.current;
+    if (!instance || !drawerNode) return;
+    const frameId = requestAnimationFrame(() => {
+      const safe = safeRect();
+      if (!safe) return;
+      const next = computeDrawerRevealPan(instance.getViewport(), nodeRect(drawerNode), safe);
+      if (!next) return;
+      void instance.setViewport(next, { duration: 180 });
+      syncCssZoom(next.zoom);
+      setViewport(next);
+    });
+    return () => cancelAnimationFrame(frameId);
+  }, [drawerOpen, drawerNode, inspectorWidth, flowReady, safeRect, setViewport, syncCssZoom]);
 
   const onNodesChange = useCallback((changes: NodeChange<WorkbenchFlowNode>[]) => {
     const selectChanges = changes.filter((change) => change.type === 'select');

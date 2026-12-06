@@ -18,7 +18,10 @@ import {
   STAGE_ACTION_TOOL_NAME,
   canonicalizeReportFilters,
   normalizeReportStageCard,
+  validateCanvasReplayContext,
+  validateReportFilterValues,
   validateStageAction,
+  type CanvasReplayContext,
   type DomainReportPresetDef,
   type DomainStageActionDef,
   type FocusedEntityRef,
@@ -95,6 +98,50 @@ export interface StageFallbackNotice {
   at: number;
 }
 
+export type ViewReplayStatus = 'exact' | 'index_changed' | 'degraded';
+
+export interface PendingCanvasViewReplay {
+  sourceNodeId: string;
+  sourceNodeTitle?: string;
+  replayContext: CanvasReplayContext;
+  refresh?: boolean;
+  requestedAt: number;
+}
+
+export interface StageViewReplayBanner {
+  id: string;
+  status: 'index_changed' | 'degraded';
+  sourceNodeId: string;
+  sourceNodeTitle?: string;
+  snapshotIndexFingerprint?: string;
+  currentIndexFingerprint?: string | null;
+  indexChanged: boolean;
+  missingStageViewId?: string;
+  missingReportId?: string;
+  droppedSharedFilterKeys: string[];
+  droppedCardFilterKeys: string[];
+  invalidFilterReasons: string[];
+  restoredSummary: string[];
+  appliedAt: number;
+}
+
+export interface ApplyCanvasViewReplayOptions {
+  sourceNodeId: string;
+  sourceNodeTitle?: string;
+  refresh?: boolean;
+  client?: WorkspaceReportsClient;
+}
+
+export interface ApplyCanvasViewReplayResult {
+  status: ViewReplayStatus | 'pending';
+  banner: StageViewReplayBanner | null;
+  restoredStageViewId: string | null;
+  restoredCategory: StageCategory;
+  restoredReportId: string | null;
+  restoredSharedFilters: Record<string, ReportFilterValue>;
+  restoredCardFilters: Record<string, ReportFilterValue>;
+}
+
 export interface ApplyStageActionOptions {
   registeredPackActions?: readonly DomainStageActionDef[];
   turnIndex?: number;
@@ -164,6 +211,8 @@ export interface WorkspaceStageSlice {
   actionLog: StageActionLogEntry[];
   fallbackNotices: StageFallbackNotice[];
   appliedEventIds: Record<string, boolean>;
+  pendingViewReplay: PendingCanvasViewReplay | null;
+  viewReplayBanner: StageViewReplayBanner | null;
 }
 
 const UNBOUND_KEY = '__unbound__';
@@ -234,6 +283,8 @@ export function createEmptyWorkspaceStageSlice(): WorkspaceStageSlice {
     actionLog: [],
     fallbackNotices: [],
     appliedEventIds: {},
+    pendingViewReplay: null,
+    viewReplayBanner: null,
   };
 }
 
@@ -953,6 +1004,12 @@ export interface SessionStageStoreState {
   removeCitedReport: (workspaceId: string | null, reportId: string) => void;
   clearCitedReports: (workspaceId: string | null) => void;
   dismissFallbackNotice: (workspaceId: string | null, id: string) => void;
+  applyCanvasViewReplay: (
+    workspaceId: string | null,
+    replayContext: CanvasReplayContext,
+    options: ApplyCanvasViewReplayOptions,
+  ) => ApplyCanvasViewReplayResult;
+  dismissViewReplayBanner: (workspaceId: string | null) => void;
   seedCards: (workspaceId: string | null, cards: readonly ReportStageCard[]) => void;
   seedStageState: (
     workspaceId: string | null,
@@ -1135,6 +1192,18 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
         variableDictionaries: result.variableDictionaries ?? [],
       };
     }));
+
+    if (result.ok) {
+      const pending = get().getWorkspaceSlice(workspaceId).pendingViewReplay;
+      if (pending) {
+        get().applyCanvasViewReplay(workspaceId, pending.replayContext, {
+          sourceNodeId: pending.sourceNodeId,
+          sourceNodeTitle: pending.sourceNodeTitle,
+          refresh: pending.refresh,
+          client,
+        });
+      }
+    }
   },
 
   async queryReportCard(workspaceId, reportId, options = {}) {
@@ -1582,6 +1651,309 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
     set((state) => updateSlice(state, workspaceId, (prev) => ({
       ...prev,
       fallbackNotices: prev.fallbackNotices.filter((n) => n.id !== id),
+    })));
+  },
+
+  applyCanvasViewReplay(workspaceId, rawReplayContext, options): ApplyCanvasViewReplayResult {
+    const validated = validateCanvasReplayContext(rawReplayContext);
+    const replayContext = validated.ok ? validated.context : rawReplayContext;
+    const prevSlice = get().getWorkspaceSlice(workspaceId);
+    const now = Date.now();
+
+    const workspaceHasMetadata = Boolean(
+      prevSlice.loadedOnce
+      || prevSlice.cards.length > 0
+      || prevSlice.stageViews.length > 0
+      || prevSlice.sharedFilterDefs.length > 0
+      || prevSlice.analysisIndexFingerprint !== null
+      || prevSlice.analysisIndexes.length > 0,
+    );
+
+    if (!workspaceHasMetadata) {
+      const optimisticShared: Record<string, ReportFilterValue> = {};
+      for (const [k, v] of Object.entries(replayContext.sharedFilters ?? {})) {
+        if (v !== null && v !== undefined) optimisticShared[k] = v;
+      }
+      set((state) => updateSlice(state, workspaceId, (prev) => ({
+        ...prev,
+        ...(typeof replayContext.excludeSemanticMissing === 'boolean'
+          ? { excludeSemanticMissing: replayContext.excludeSemanticMissing }
+          : {}),
+        ...(replayContext.focusedEntity !== undefined ? { focusedEntity: replayContext.focusedEntity } : {}),
+        sharedFilters: optimisticShared,
+        pendingViewReplay: {
+          sourceNodeId: options.sourceNodeId,
+          ...(options.sourceNodeTitle ? { sourceNodeTitle: options.sourceNodeTitle } : {}),
+          replayContext,
+          ...(options.refresh !== undefined ? { refresh: options.refresh } : {}),
+          requestedAt: now,
+        },
+        viewReplayBanner: null,
+      })));
+      return {
+        status: 'pending',
+        banner: null,
+        restoredStageViewId: null,
+        restoredCategory: 'overview',
+        restoredReportId: null,
+        restoredSharedFilters: optimisticShared,
+        restoredCardFilters: {},
+      };
+    }
+
+    // 1. Resolve stage view or category tab
+    let resolvedViewId: string | null = null;
+    let resolvedCategory: StageCategory = 'overview';
+    let missingStageViewId: string | undefined;
+
+    if (replayContext.stageViewId) {
+      const requestedView = replayContext.stageViewId;
+      if ((BASE_STAGE_VIEWS as readonly string[]).includes(requestedView)) {
+        resolvedViewId = null;
+        resolvedCategory = requestedView as StageCategory;
+      } else if (requestedView.startsWith('pack:')) {
+        const packId = requestedView.slice(5);
+        if (prevSlice.cards.some((card) => card.packId === packId)) {
+          resolvedViewId = null;
+          resolvedCategory = requestedView as StageCategory;
+        } else {
+          missingStageViewId = requestedView;
+          resolvedViewId = null;
+          resolvedCategory = 'overview';
+        }
+      } else {
+        const matchedView = prevSlice.stageViews.find((view) => view.id === requestedView);
+        if (matchedView) {
+          resolvedViewId = matchedView.id;
+          resolvedCategory = 'overview';
+        } else {
+          missingStageViewId = requestedView;
+          resolvedViewId = null;
+          resolvedCategory = 'overview';
+        }
+      }
+    }
+
+    // 2. Validate and restore shared filters against active definitions
+    const effectiveSharedDefs = resolveEffectiveSharedFilterDefs({
+      ...prevSlice,
+      activeStageViewId: resolvedViewId,
+    });
+    const restoredSharedFilters: Record<string, ReportFilterValue> = {};
+    const droppedSharedFilterKeys: string[] = [];
+    const invalidFilterReasons: string[] = [];
+
+    for (const [key, val] of Object.entries(replayContext.sharedFilters ?? {})) {
+      if (val === null || val === undefined) continue;
+      const def = effectiveSharedDefs.find((item) => item.key === key);
+      if (!def) {
+        droppedSharedFilterKeys.push(key);
+        continue;
+      }
+      const checked = validateReportFilterValues([def], { [key]: val });
+      if (checked.ok && Object.prototype.hasOwnProperty.call(checked.values, key)) {
+        restoredSharedFilters[key] = checked.values[key];
+      } else {
+        droppedSharedFilterKeys.push(key);
+        invalidFilterReasons.push(
+          `${def.label || key} (${key}): ${checked.ok ? '取值已不在当前可选范围内' : checked.error}`,
+        );
+      }
+    }
+
+    // 3. Restore semantic missing code toggle & focused entity / variable
+    const nextExcludeSemanticMissing = typeof replayContext.excludeSemanticMissing === 'boolean'
+      ? replayContext.excludeSemanticMissing
+      : prevSlice.excludeSemanticMissingDefault;
+    const nextFocusedEntity = replayContext.focusedEntity !== undefined
+      ? replayContext.focusedEntity
+      : null;
+    let nextSelectedVariable: SelectedVariableRef | null = null;
+    if (nextFocusedEntity?.key === 'variable' && prevSlice.variableDictionary) {
+      const matchedVar = prevSlice.variableDictionary.variables.find(
+        (entry) => entry.name === nextFocusedEntity.value,
+      );
+      if (matchedVar) {
+        nextSelectedVariable = {
+          name: matchedVar.name,
+          label: matchedVar.label,
+          ...(matchedVar.group ? { group: matchedVar.group } : {}),
+          ...(matchedVar.missingCodes
+            ? { missingCodes: matchedVar.missingCodes.map((code) => code.code) }
+            : {}),
+        };
+      }
+    }
+
+    // 4. Validate and restore target report card & card-level filters
+    let targetCard: ReportStageCard | null = null;
+    let missingReportId: string | undefined;
+    let restoredReportId: string | null = null;
+    const restoredCardFilters: Record<string, ReportFilterValue> = {};
+    const droppedCardFilterKeys: string[] = [];
+
+    if (replayContext.reportId) {
+      targetCard = prevSlice.cards.find((card) => card.id === replayContext.reportId) ?? null;
+      if (!targetCard) {
+        missingReportId = replayContext.reportId;
+        restoredReportId = null;
+      } else {
+        restoredReportId = targetCard.id;
+        const cardDefs = Array.isArray(targetCard.filters) ? targetCard.filters : [];
+        for (const [key, val] of Object.entries(replayContext.cardFilters ?? {})) {
+          if (val === null || val === undefined) continue;
+          const def = cardDefs.find((item) => item.key === key);
+          if (!def) {
+            droppedCardFilterKeys.push(key);
+            continue;
+          }
+          const checked = validateReportFilterValues([def], { [key]: val });
+          if (checked.ok && Object.prototype.hasOwnProperty.call(checked.values, key)) {
+            restoredCardFilters[key] = checked.values[key];
+          } else {
+            droppedCardFilterKeys.push(key);
+            invalidFilterReasons.push(
+              `${targetCard.title} · ${def.label || key} (${key}): ${checked.ok ? '取值已失效' : checked.error}`,
+            );
+          }
+        }
+      }
+    }
+
+    // 5. Compare Analysis Index fingerprint
+    const snapshotIndexFingerprint = replayContext.analysisIndexFingerprint ?? undefined;
+    const currentIndexFingerprint = (
+      (targetCard?.analysisIndexId
+        ? prevSlice.analysisIndexes.find((idx) => idx.id === targetCard!.analysisIndexId)?.effectiveFingerprint
+        : undefined)
+      ?? prevSlice.analysisIndexFingerprint
+      ?? prevSlice.analysisIndexes[0]?.effectiveFingerprint
+      ?? targetCard?.analysisIndexFingerprint
+      ?? null
+    );
+    const indexChanged = Boolean(
+      snapshotIndexFingerprint
+      && (
+        (currentIndexFingerprint !== null && snapshotIndexFingerprint !== currentIndexFingerprint)
+        || (currentIndexFingerprint === null && prevSlice.loadedOnce)
+      ),
+    );
+
+    const hasDegradation = Boolean(
+      missingStageViewId
+      || missingReportId
+      || droppedSharedFilterKeys.length > 0
+      || droppedCardFilterKeys.length > 0
+      || invalidFilterReasons.length > 0,
+    );
+
+    const restoredSummary: string[] = [];
+    if (resolvedViewId) {
+      const viewTitle = prevSlice.stageViews.find((v) => v.id === resolvedViewId)?.title ?? resolvedViewId;
+      restoredSummary.push(`视角：${viewTitle}`);
+    } else {
+      restoredSummary.push(`分类：${resolvedCategory}`);
+    }
+    if (Object.keys(restoredSharedFilters).length > 0) {
+      restoredSummary.push(`已恢复 ${Object.keys(restoredSharedFilters).length} 项共享筛选`);
+    }
+    if (nextFocusedEntity) {
+      restoredSummary.push(`聚焦实体：${nextFocusedEntity.label ?? `${nextFocusedEntity.key}=${nextFocusedEntity.value}`}`);
+    }
+    if (restoredReportId && targetCard) {
+      restoredSummary.push(`聚焦报表：${targetCard.title}`);
+    }
+
+    const status: ViewReplayStatus = hasDegradation
+      ? 'degraded'
+      : indexChanged
+        ? 'index_changed'
+        : 'exact';
+
+    const banner: StageViewReplayBanner | null = status === 'exact'
+      ? null
+      : {
+          id: nextId('view-replay'),
+          status,
+          sourceNodeId: options.sourceNodeId,
+          ...(options.sourceNodeTitle ? { sourceNodeTitle: options.sourceNodeTitle } : {}),
+          ...(snapshotIndexFingerprint ? { snapshotIndexFingerprint } : {}),
+          currentIndexFingerprint,
+          indexChanged,
+          ...(missingStageViewId ? { missingStageViewId } : {}),
+          ...(missingReportId ? { missingReportId } : {}),
+          droppedSharedFilterKeys,
+          droppedCardFilterKeys,
+          invalidFilterReasons,
+          restoredSummary,
+          appliedAt: now,
+        };
+
+    const hasRestoredCardFilters = Object.keys(restoredCardFilters).length > 0;
+    set((state) => updateSlice(state, workspaceId, (prev) => ({
+      ...prev,
+      activeStageViewId: resolvedViewId,
+      category: resolvedCategory,
+      sharedFilters: restoredSharedFilters,
+      excludeSemanticMissing: nextExcludeSemanticMissing,
+      focusedEntity: nextFocusedEntity,
+      selectedVariable: nextSelectedVariable,
+      focusedReportId: restoredReportId,
+      ...(restoredReportId && hasRestoredCardFilters
+        ? {
+            filtersByReportId: {
+              ...prev.filtersByReportId,
+              [restoredReportId]: restoredCardFilters,
+            },
+            cards: prev.cards.map((card) => (
+              card.id === restoredReportId ? { ...card, activeFilters: restoredCardFilters } : card
+            )),
+          }
+        : {}),
+      pendingViewReplay: null,
+      viewReplayBanner: banner,
+    })));
+
+    if (options.refresh !== false) {
+      const updatedSlice = get().getWorkspaceSlice(workspaceId);
+      const queried = new Set<string>();
+      if (restoredReportId && targetCard && isQueryableCardInternal(targetCard)) {
+        queried.add(restoredReportId);
+        void get().queryReportCard(workspaceId, restoredReportId, {
+          ...(hasRestoredCardFilters ? { filters: restoredCardFilters } : {}),
+          forceRefresh: indexChanged,
+          client: options.client,
+        });
+      }
+      const visible = resolveVisibleStageCards(updatedSlice);
+      for (const card of visible) {
+        if (queried.size >= 6) break;
+        if (queried.has(card.id) || !isQueryableCardInternal(card) || card.status !== 'ready') continue;
+        if (indexChanged || card.subscribesTo) {
+          queried.add(card.id);
+          void get().queryReportCard(workspaceId, card.id, {
+            forceRefresh: indexChanged,
+            client: options.client,
+          });
+        }
+      }
+    }
+
+    return {
+      status,
+      banner,
+      restoredStageViewId: resolvedViewId,
+      restoredCategory: resolvedCategory,
+      restoredReportId,
+      restoredSharedFilters,
+      restoredCardFilters,
+    };
+  },
+
+  dismissViewReplayBanner(workspaceId) {
+    set((state) => updateSlice(state, workspaceId, (prev) => ({
+      ...prev,
+      viewReplayBanner: null,
     })));
   },
 
