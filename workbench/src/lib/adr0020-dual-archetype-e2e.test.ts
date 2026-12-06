@@ -53,10 +53,14 @@ interface MockHostRes {
 
 type HostRouteHandler = (req: Readable & { method: string; url: string; headers: Record<string, string> }, res: MockHostRes) => Promise<void>;
 
+interface HostDomainPackRuntime {
+  loadCatalogSync: (exts?: unknown[]) => unknown[];
+  dispose: () => void;
+}
+
 interface HostModules {
   createWorkspaceReportsHandler: (ctx: unknown, config?: Record<string, unknown>) => HostRouteHandler;
-  registerDomainPackReportExtensions: (exts: unknown[]) => void;
-  clearRegisteredDomainReportExtensions: () => void;
+  createDomainPackHostRuntime: (config?: Record<string, unknown>) => HostDomainPackRuntime;
 }
 
 let hostModulesPromise: Promise<HostModules> | null = null;
@@ -66,14 +70,12 @@ async function loadHostModules(): Promise<HostModules> {
       const reportsMod = (await import(new URL('../../dsh/workspace-reports.mjs', import.meta.url).href)) as {
         createWorkspaceReportsHandler: HostModules['createWorkspaceReportsHandler'];
       };
-      const extMod = (await import(new URL('../../dsh/domain-extensions.mjs', import.meta.url).href)) as {
-        registerDomainPackReportExtensions: HostModules['registerDomainPackReportExtensions'];
-        clearRegisteredDomainReportExtensions: HostModules['clearRegisteredDomainReportExtensions'];
+      const runtimeMod = (await import(new URL('../../dsh/domain-pack-runtime.mjs', import.meta.url).href)) as {
+        createDomainPackHostRuntime: HostModules['createDomainPackHostRuntime'];
       };
       return {
         createWorkspaceReportsHandler: reportsMod.createWorkspaceReportsHandler,
-        registerDomainPackReportExtensions: extMod.registerDomainPackReportExtensions,
-        clearRegisteredDomainReportExtensions: extMod.clearRegisteredDomainReportExtensions,
+        createDomainPackHostRuntime: runtimeMod.createDomainPackHostRuntime,
       };
     })();
   }
@@ -439,9 +441,7 @@ const ssrHarnessPromise = (async () => {
 })();
 
 test('Archetype A full-stack E2E (zero domain pack): real SQLite Analysis Index -> client -> store -> semantic missing toggle -> Stage Context -> Canvas handoff -> index mutation -> View Replay & degraded recovery -> SSR', async (t) => {
-  const { createWorkspaceReportsHandler, clearRegisteredDomainReportExtensions } = await loadHostModules();
-  t.after(() => clearRegisteredDomainReportExtensions());
-  clearRegisteredDomainReportExtensions();
+  const { createWorkspaceReportsHandler } = await loadHostModules();
 
   const wsId = 'ws-archetype-a-fullstack';
   resetStores(wsId);
@@ -854,11 +854,8 @@ test('Archetype A full-stack E2E (zero domain pack): real SQLite Analysis Index 
 test('Archetype B full-stack E2E (hybrid base presets + isolated micro-panel & read-only sidecar): zero-network slider ranking, 3 allowed return events -> replay, and fail-closed rejection', async (t) => {
   const {
     createWorkspaceReportsHandler,
-    registerDomainPackReportExtensions,
-    clearRegisteredDomainReportExtensions,
+    createDomainPackHostRuntime,
   } = await loadHostModules();
-  t.after(() => clearRegisteredDomainReportExtensions());
-  clearRegisteredDomainReportExtensions();
 
   const wsId = 'ws-archetype-b-fullstack';
   resetStores(wsId);
@@ -913,53 +910,57 @@ test('Archetype B full-stack E2E (hybrid base presets + isolated micro-panel & r
     },
   ];
 
-  registerDomainPackReportExtensions([
-    {
-      id: 'neutral-hybrid-pack',
-      name: 'Neutral Hybrid Smoke Pack',
-      stageViews: [
-        {
-          id: 'hybrid-linked-view',
-          title: '混合联动探索视角',
-          order: 1,
-          focusEntityKey: 'feature_id',
-          sharedFilters: sharedFilterDefs,
-          cards: [
-            { reportId: 'hybrid-ranked-candidates', span: 'wide', order: 1 },
-            { reportId: 'hybrid-topology-panel', span: 'compact', order: 2 },
-            { reportId: 'feature-binned-scatter', span: 'half', order: 3 },
-          ],
-          readOnly: true,
-        },
-      ],
-      reportPresets: [
-        {
-          id: 'hybrid-ranked-candidates',
-          title: '多表关联候选排序',
-          mode: 'sidecar',
-          endpoint: '/api/reports/ranked',
-          method: 'POST',
-          span: 'wide',
-          stageViewId: 'hybrid-linked-view',
-          subscribesTo: { sharedFilters: ['tier'], focusEntity: true, focusEntityKey: 'feature_id' },
-          filters: [],
-          readOnly: true,
-        },
-        {
-          id: 'hybrid-topology-panel',
-          title: '关联拓扑微面板',
-          mode: 'isolated-panel',
-          panelId: 'hybrid-topology',
-          isolatedPanelUrl: '/domain-packs/neutral-hybrid-pack/panel/index.html',
-          span: 'compact',
-          stageViewId: 'hybrid-linked-view',
-          subscribesTo: { sharedFilters: ['tier'], focusEntity: true, focusEntityKey: 'feature_id' },
-          filters: [],
-          readOnly: true,
-        },
-      ],
-    },
-  ]);
+  const domainRuntime = createDomainPackHostRuntime({
+    domainExtensions: [
+      {
+        id: 'neutral-hybrid-pack',
+        name: 'Neutral Hybrid Smoke Pack',
+        stageViews: [
+          {
+            id: 'hybrid-linked-view',
+            title: '混合联动探索视角',
+            order: 1,
+            focusEntityKey: 'feature_id',
+            sharedFilters: sharedFilterDefs,
+            cards: [
+              { reportId: 'hybrid-ranked-candidates', span: 'wide', order: 1 },
+              { reportId: 'hybrid-topology-panel', span: 'compact', order: 2 },
+              { reportId: 'feature-binned-scatter', span: 'half', order: 3 },
+            ],
+            readOnly: true,
+          },
+        ],
+        reportPresets: [
+          {
+            id: 'hybrid-ranked-candidates',
+            title: '多表关联候选排序',
+            mode: 'sidecar',
+            endpoint: '/api/reports/ranked',
+            method: 'POST',
+            span: 'wide',
+            stageViewId: 'hybrid-linked-view',
+            subscribesTo: { sharedFilters: ['tier'], focusEntity: true, focusEntityKey: 'feature_id' },
+            filters: [],
+            readOnly: true,
+          },
+          {
+            id: 'hybrid-topology-panel',
+            title: '关联拓扑微面板',
+            mode: 'isolated-panel',
+            panelId: 'hybrid-topology',
+            isolatedPanelUrl: '/domain-packs/neutral-hybrid-pack/panel/index.html',
+            span: 'compact',
+            stageViewId: 'hybrid-linked-view',
+            subscribesTo: { sharedFilters: ['tier'], focusEntity: true, focusEntityKey: 'feature_id' },
+            filters: [],
+            readOnly: true,
+          },
+        ],
+      },
+    ],
+  });
+  t.after(() => domainRuntime.dispose());
+  domainRuntime.loadCatalogSync();
 
   const sidecarServer = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
@@ -1002,6 +1003,7 @@ test('Archetype B full-stack E2E (hybrid base presets + isolated micro-panel & r
   const sidecarUrl = `http://127.0.0.1:${addr.port}`;
 
   const handler = createWorkspaceReportsHandler(makeHostCtx({ [wsId]: { id: wsId, path: wsDir } }), {
+    domainRuntime,
     sidecarEndpoints: new Map([['neutral-hybrid-pack', { baseUrl: sidecarUrl, status: 'ready' }]]),
   });
   const bridge = createHostBridgeFetch(handler);

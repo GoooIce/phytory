@@ -7,23 +7,15 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import {
-  clearDomainModeRuntimeRegistry,
+  createDomainPackHostRuntime,
   createDomainPacksSkillProvider,
-  getDomainModeEntryByPresetId,
-  getDomainSkillIndexForPreset,
-  loadAndRegisterDomainPackCatalog,
-} from './domain-skill-registry.mjs'
+} from './domain-pack-runtime.mjs'
 import {
   DOMAIN_MODE_BASE_REDLINES_ORDER,
   DOMAIN_MODE_ENVIRONMENT_NOTE_ORDER,
   apply as applyDomainModeScopePlugin,
 } from './domain-mode-scope-plugin.mjs'
-import {
-  createDomainModeCapabilitiesHandler,
-  registerDomainModePresets,
-} from './domain-presets.mjs'
 import { createSkillsHandler } from './skills.mjs'
-import { createDomainExtensionsHandlers } from './domain-extensions.mjs'
 
 function makeRes() {
   return {
@@ -158,17 +150,18 @@ async function createTempPackDir(root) {
 
 test('zero-copy domain-packs SkillProvider reads from pack dir with resourceBase, hides unready dataset slots and unmet signals, and exposes dynamic skills as modelInvocable:false / userInvocable:true', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-domain-skills-'))
+  const { packDir, wsDir, extensionEntry } = await createTempPackDir(root)
+  const runtime = createDomainPackHostRuntime({ domainExtensions: [extensionEntry] })
   t.after(async () => {
-    clearDomainModeRuntimeRegistry()
+    runtime.dispose()
     await rm(root, { recursive: true, force: true })
   })
 
-  const { packDir, wsDir, extensionEntry } = await createTempPackDir(root)
   const realPackDir = await realpath(packDir)
-  await loadAndRegisterDomainPackCatalog([extensionEntry])
+  await runtime.loadCatalog()
 
   let bindings = {}
-  const entry = getDomainModeEntryByPresetId('neutral-mode')
+  const entry = runtime.getDomainModeEntryByPresetId('neutral-mode')
   assert.ok(entry)
   assert.equal(entry.skills.length, 4)
 
@@ -206,7 +199,7 @@ test('zero-copy domain-packs SkillProvider reads from pack dir with resourceBase
   assert.deepEqual(listBound.map((c) => c.name).sort(), ['neutral-check', 'neutral-gate', 'neutral-kb-audit'])
 
   // #163 router index exposes rich metadata + excludes unready dataset slots by default
-  const routerPool = getDomainSkillIndexForPreset('neutral-mode', {
+  const routerPool = runtime.getDomainSkillIndexForPreset('neutral-mode', {
     workspaceSignals: ['git'],
     getBindingsForPack: () => ({}),
     includeUnreadyDatasets: false,
@@ -219,13 +212,17 @@ test('zero-copy domain-packs SkillProvider reads from pack dir with resourceBase
 
 test('domain-mode preset registration inherits basePreset (standard/ptc), scopes environmentNote after base redlines with interpolate:false, and leaves builtin presets clean', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-domain-preset-'))
+  const { extensionEntry } = await createTempPackDir(root)
+  const runtime = createDomainPackHostRuntime({
+    domainExtensions: [extensionEntry],
+    dshNodeModulesDir: '/opt/dsh/node_modules',
+  })
   t.after(async () => {
-    clearDomainModeRuntimeRegistry()
+    runtime.dispose()
     await rm(root, { recursive: true, force: true })
   })
 
-  const { extensionEntry } = await createTempPackDir(root)
-  await loadAndRegisterDomainPackCatalog([extensionEntry])
+  await runtime.loadCatalog()
 
   const registeredPresets = []
   const basePtcPlugins = [
@@ -266,10 +263,7 @@ test('domain-mode preset registration inherits basePreset (standard/ptc), scopes
     effect(cb) { return cb() },
   }
 
-  await registerDomainModePresets(fakeCtx, {
-    domainExtensions: [extensionEntry],
-    dshNodeModulesDir: '/opt/dsh/node_modules',
-  })
+  await runtime.registerDomainModePresets(fakeCtx)
 
   assert.equal(registeredPresets.length, 1)
   assert.equal(usedBaseUrl, 'file:///dsh-anchor/package.json')
@@ -279,6 +273,7 @@ test('domain-mode preset registration inherits basePreset (standard/ptc), scopes
   assert.ok(preset.plugins.some((p) => p.name === '@deepseek-ai/dsh-agent-tool-presentation'))
   const scopeRow = preset.plugins.find((p) => p.id === 'phytory-domain-mode-neutral-pack')
   assert.ok(scopeRow)
+  assert.equal(scopeRow.config.runtimeId, runtime.runtimeId)
 
   // Execute the scope plugin directly and verify prompt ordering & SkillProvider registration
   const sections = []
@@ -309,17 +304,18 @@ test('domain-mode preset registration inherits basePreset (standard/ptc), scopes
 
 test('GET /thoughtdag/api/skills enforces dual-tier dataset gating, preset isolation, workspace signals, and user-only check-invocation under local override', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-skills-dual-tier-'))
+  const { wsDir, extensionEntry } = await createTempPackDir(root)
+  const runtime = createDomainPackHostRuntime({ domainExtensions: [extensionEntry] })
   t.after(async () => {
-    clearDomainModeRuntimeRegistry()
+    runtime.dispose()
     await rm(root, { recursive: true, force: true })
   })
 
-  const { wsDir, extensionEntry } = await createTempPackDir(root)
-  await loadAndRegisterDomainPackCatalog([extensionEntry])
+  await runtime.loadCatalog()
 
   const neutralScope = Symbol('neutral-mode-scope')
   const standardScope = Symbol('standard-scope')
-  const entry = getDomainModeEntryByPresetId('neutral-mode')
+  const entry = runtime.getDomainModeEntryByPresetId('neutral-mode')
   const provider = createDomainPacksSkillProvider({
     entries: entry.skills,
     getBindingsForPack: () => ({}),
@@ -366,7 +362,7 @@ test('GET /thoughtdag/api/skills enforces dual-tier dataset gating, preset isola
 
   const handler = createSkillsHandler(fakeCtx, {
     defaultCwd: wsDir,
-    domainExtensions: [extensionEntry],
+    domainRuntime: runtime,
     domainPackBindings: {},
     detectWorkspaceSignals: () => [],
   })
@@ -412,19 +408,20 @@ test('GET /thoughtdag/api/skills enforces dual-tier dataset gating, preset isola
   assert.equal(checkRes.body.code, 'USER_ONLY_SKILL_FORBIDDEN')
 })
 
-test('GET /thoughtdag/api/domain-extensions and /api/workbench/extensions return zero-process static capabilities and pack-isolated quickTasks without leaking internal paths', async (t) => {
+test('GET /thoughtdag/api/workbench/extensions returns zero-process static capabilities, derived domainModes, and pack-isolated quickTasks without leaking internal paths', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-domain-caps-'))
+  const { packDir, extensionEntry } = await createTempPackDir(root)
+  const runtime = createDomainPackHostRuntime({ domainExtensions: [extensionEntry] })
   t.after(async () => {
-    clearDomainModeRuntimeRegistry()
+    runtime.dispose()
     await rm(root, { recursive: true, force: true })
   })
 
-  const { packDir, extensionEntry } = await createTempPackDir(root)
-  await loadAndRegisterDomainPackCatalog([extensionEntry])
+  await runtime.loadCatalog()
 
-  const capsHandler = createDomainModeCapabilitiesHandler({})
+  const { metadataHandler } = runtime.createExtensionsHandlers()
   const allRes = makeRes()
-  await capsHandler({ method: 'GET', url: '/thoughtdag/api/domain-extensions', headers: { host: '127.0.0.1:3080' } }, allRes)
+  await metadataHandler({ method: 'GET', url: '/thoughtdag/api/workbench/extensions', headers: { host: '127.0.0.1:3080' } }, allRes)
   assert.equal(allRes.status, 200)
   assert.equal(allRes.body.domainModes.length, 1)
   const dm = allRes.body.domainModes[0]
@@ -438,27 +435,32 @@ test('GET /thoughtdag/api/domain-extensions and /api/workbench/extensions return
   assert.equal(dm.readOnlyToolCount, 1)
   assert.equal(dm.quickTasks.length, 1)
   assert.equal(dm.quickTasks[0].id, 'qt-baseline')
-  assert.equal(JSON.stringify(allRes.body).includes(packDir), false)
+  assert.equal(allRes.body.quickTasksByPreset['neutral-mode'].length, 1)
 
-  // Querying builtin preset returns zero quickTasks & isDomainMode: false
-  const stdRes = makeRes()
-  await capsHandler({ method: 'GET', url: '/thoughtdag/api/domain-extensions?presetId=standard', headers: { host: '127.0.0.1:3080' } }, stdRes)
-  assert.equal(stdRes.status, 200)
-  assert.equal(stdRes.body.isDomainMode, false)
-  assert.deepEqual(stdRes.body.quickTasks, [])
-
-  // Querying /api/workbench/extensions also exposes sanitized capabilities & quickTasks without leaking packVersionDir or environmentNote
-  const { metadataHandler } = createDomainExtensionsHandlers({ domainExtensions: [extensionEntry] })
-  const extRes = makeRes()
-  await metadataHandler({ method: 'GET', url: '/thoughtdag/api/workbench/extensions', headers: { host: '127.0.0.1:3080' } }, extRes)
-  assert.equal(extRes.status, 200)
-  const extJson = extRes.body.extensions[0]
+  const extJson = allRes.body.extensions[0]
   assert.equal(extJson.capabilities.dynamicSkillCount, 4)
   assert.equal(extJson.capabilities.readOnlyToolCount, 1)
   assert.equal(extJson.quickTasks.length, 1)
   assert.equal(Object.hasOwn(extJson, 'packVersionDir'), false)
   assert.equal(Object.hasOwn(extJson.domainMode, 'environmentNote'), false)
-  assert.equal(JSON.stringify(extRes.body).includes(packDir), false)
+  assert.equal(JSON.stringify(allRes.body).includes(packDir), false)
+
+  // Querying builtin preset via ?presetId=standard returns zero quickTasks & isDomainMode: false
+  const stdRes = makeRes()
+  await metadataHandler({ method: 'GET', url: '/thoughtdag/api/workbench/extensions?presetId=standard', headers: { host: '127.0.0.1:3080' } }, stdRes)
+  assert.equal(stdRes.status, 200)
+  assert.equal(stdRes.body.isDomainMode, false)
+  assert.deepEqual(stdRes.body.quickTasks, [])
+  assert.deepEqual(stdRes.body.extensions, [])
+
+  // Querying matching domain preset via ?presetId=neutral-mode returns filtered extension & capabilities
+  const matchedRes = makeRes()
+  await metadataHandler({ method: 'GET', url: '/thoughtdag/api/workbench/extensions?presetId=neutral-mode', headers: { host: '127.0.0.1:3080' } }, matchedRes)
+  assert.equal(matchedRes.status, 200)
+  assert.equal(matchedRes.body.isDomainMode, true)
+  assert.equal(matchedRes.body.capabilities.readOnlyToolCount, 1)
+  assert.equal(matchedRes.body.quickTasks.length, 1)
+  assert.equal(matchedRes.body.extensions.length, 1)
 })
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -503,16 +505,17 @@ test(
     const { default: SystemPrompt, renderPrompt } = await import(require.resolve('@deepseek-ai/dsh-system-prompt'))
 
     const root = await mkdtemp(join(tmpdir(), 'dsh-real-domain-mode-'))
+    const { packDir, wsDir, extensionEntry } = await createTempPackDir(root)
+    const runtime = createDomainPackHostRuntime({ domainExtensions: [extensionEntry] })
     const ctx = new Context()
     t.after(async () => {
-      clearDomainModeRuntimeRegistry()
+      runtime.dispose()
       await ctx.fiber.dispose()
       await rm(root, { recursive: true, force: true })
     })
 
-    const { packDir, wsDir, extensionEntry } = await createTempPackDir(root)
     const realPackDir = await realpath(packDir)
-    await loadAndRegisterDomainPackCatalog([extensionEntry])
+    await runtime.loadCatalog()
 
     await ctx.plugin(SkillRegistry)
     await ctx.plugin(SystemPrompt)
@@ -538,6 +541,7 @@ test(
 
     // Mount our real scope plugin inside domainScope ONLY
     applyDomainModeScopePlugin(domainScope.ctx, {
+      domainRuntime: runtime,
       packId: 'neutral-pack',
       packName: 'Neutral Pack',
       presetId: 'neutral-mode',

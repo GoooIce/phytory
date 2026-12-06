@@ -10,9 +10,10 @@ import type {
 import { loadTsxHarness } from './test-tsx-ssr.ts';
 import {
   clearDomainExtensions,
+  getDomainApiBase,
   getDomainModes,
   getDomainPresets,
-  hydrateDomainModesFromHost,
+  hydrateDomainExtensionsFromHost,
   registerDomainExtension,
 } from './domain-extensions.ts';
 import {
@@ -34,7 +35,6 @@ import {
   type DomainModeSummary,
 } from './domain-mode-mounting.ts';
 import { streamAgentTurn } from './agent-stream.ts';
-import { fetchDomainModeExtensions } from './host-bridge.ts';
 
 const NEUTRAL_CAPS: DomainModeStaticCapabilities = {
   subdomainCount: 3,
@@ -309,11 +309,26 @@ test('classifyLocalPreMount enforces exact ADR-0018/0019 routing precedence', ()
   assert.equal(freeForm.turn.routeKind, 'two_stage');
 });
 
-test('fetchDomainModeExtensions and hydrateDomainModesFromHost populate static capabilities from GET /thoughtdag/api/domain-extensions', async () => {
+test('hydrateDomainExtensionsFromHost populates static capabilities and quickTasks from canonical GET /thoughtdag/api/workbench/extensions without clobbering existing fields', async () => {
   const seenUrls: string[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     seenUrls.push(String(input));
     return Response.json({
+      extensions: [
+        {
+          id: 'neutral-lab-pack',
+          name: '中性实验分析包',
+          domainMode: {
+            presetId: NEUTRAL_DOMAIN_MODE.presetId,
+            name: NEUTRAL_DOMAIN_MODE.name,
+            description: NEUTRAL_DOMAIN_MODE.description,
+            basePreset: NEUTRAL_DOMAIN_MODE.basePreset,
+            skillMounting: NEUTRAL_DOMAIN_MODE.skillMounting,
+          },
+          capabilities: NEUTRAL_CAPS,
+          quickTasks: NEUTRAL_QUICK_TASKS,
+        },
+      ],
       domainModes: [NEUTRAL_DOMAIN_MODE],
       quickTasksByPreset: {
         'neutral-lab-mode': NEUTRAL_QUICK_TASKS,
@@ -321,19 +336,16 @@ test('fetchDomainModeExtensions and hydrateDomainModesFromHost populate static c
     });
   }) as typeof fetch;
 
-  const raw = await fetchDomainModeExtensions();
-  assert.deepEqual(seenUrls, ['/thoughtdag/api/domain-extensions']);
-  assert.equal(raw.domainModes.length, 1);
-  assert.equal(raw.domainModes[0]?.capabilities.readOnlyToolCount, 7);
-
   // Hydrate into domain-extensions registry without clobbering existing fields
   registerDomainExtension({
     id: 'neutral-lab-pack',
     name: '中性实验分析包',
     apiBase: '/neutral-lab/api',
   });
-  const hydrated = await hydrateDomainModesFromHost();
+  const hydrated = await hydrateDomainExtensionsFromHost();
+  assert.deepEqual(seenUrls, ['/thoughtdag/api/workbench/extensions']);
   assert.equal(hydrated.length, 1);
+  assert.equal(getDomainApiBase(), '/neutral-lab/api');
   assert.equal(getDomainModes().length, 1);
   assert.equal(getDomainModes()[0]?.capabilities.readOnlyToolCount, 7);
   assert.equal(getDomainModes()[0]?.quickTasks.length, 3);

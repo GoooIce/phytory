@@ -17,7 +17,6 @@ import {
 import type { WorkbenchGraph, WorkbenchNode } from './model.ts';
 import type { WorkbenchRoute } from './ui-slice.ts';
 import type { ResearchEntity } from './research.ts';
-import { fetchDomainModeExtensions } from './host-bridge.ts';
 import {
   normalizeStaticCapabilities,
   type DomainModeSummary,
@@ -232,7 +231,6 @@ let cachedDomainModes: readonly DomainModeSummary[] = Object.freeze([]);
 const listeners = new Set<() => void>();
 const loadedModuleUrls = new Set<string>();
 let activeHydration: Promise<readonly DomainExtensionDescriptor[]> | null = null;
-let activeDomainModesHydration: Promise<readonly DomainModeSummary[]> | null = null;
 
 function rebuildDerivedSnapshots(): void {
   const blocks: DomainComposedViewBlockDescriptor[] = [];
@@ -299,6 +297,7 @@ function rebuildDerivedSnapshots(): void {
       }
     }
   }
+  domainModes.sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity) || a.presetId.localeCompare(b.presetId));
   cachedComposedViewBlocks = Object.freeze(blocks);
   cachedDraftForms = Object.freeze(forms);
   cachedReportPresets = Object.freeze(reportPresets);
@@ -349,7 +348,6 @@ export function clearDomainExtensions(): void {
   rebuildDerivedSnapshots();
   loadedModuleUrls.clear();
   activeHydration = null;
-  activeDomainModesHydration = null;
   emitChange();
 }
 
@@ -508,42 +506,6 @@ export function useDomainModes(): readonly DomainModeSummary[] {
   return useSyncExternalStore(subscribe, getDomainModes, getDomainModes);
 }
 
-/**
- * Hydrate zero-process static Domain Mode capability summaries & quickTasks
- * directly from `GET /thoughtdag/api/domain-extensions` without clobbering
- * existing registered extension descriptors.
- */
-export function hydrateDomainModesFromHost(): Promise<readonly DomainModeSummary[]> {
-  if (activeDomainModesHydration !== null) return activeDomainModesHydration;
-  activeDomainModesHydration = fetchDomainModeExtensions()
-    .then(({ domainModes }) => {
-      for (const dm of domainModes) {
-        const existing = registeredExtensions.find((ext) => ext.id === dm.packId);
-        registerDomainExtension({
-          ...(existing ?? { id: dm.packId }),
-          id: dm.packId,
-          name: existing?.name ?? dm.name,
-          domainMode: {
-            presetId: dm.presetId,
-            name: dm.name,
-            description: dm.description,
-            ...(dm.order !== undefined ? { order: dm.order } : {}),
-            basePreset: dm.basePreset,
-            skillMounting: dm.skillMounting,
-          },
-          capabilities: dm.capabilities,
-          quickTasks: dm.quickTasks,
-        });
-      }
-      return cachedDomainModes;
-    })
-    .catch(() => cachedDomainModes)
-    .finally(() => {
-      activeDomainModesHydration = null;
-    });
-  return activeDomainModesHydration;
-}
-
 export function getDomainApiBase(): string | null {
   for (const ext of registeredExtensions) {
     if (typeof ext.apiBase === 'string' && ext.apiBase.trim() !== '') {
@@ -700,6 +662,17 @@ function isSafeSameOriginModuleUrl(rawUrl: string): boolean {
   }
 }
 
+function mergeHostExtensionDescriptor(incoming: DomainExtensionDescriptor): void {
+  const id = typeof incoming.id === 'string' ? incoming.id.trim() : '';
+  if (!id) return;
+  const existing = registeredExtensions.find((ext) => ext.id === id);
+  registerDomainExtension({
+    ...(existing ?? {}),
+    ...incoming,
+    id,
+  });
+}
+
 async function runHostExtensionHydration(): Promise<readonly DomainExtensionDescriptor[]> {
   if (typeof fetch !== 'function') return registeredExtensions;
   let response: Response;
@@ -723,9 +696,12 @@ async function runHostExtensionHydration(): Promise<readonly DomainExtensionDesc
       ? payload.extensions
       : [];
 
+  const hydratedDomainModePackIds = new Set<string>();
+
   for (const rawEntry of entries) {
     if (!isObject(rawEntry)) continue;
     const entry = rawEntry as HostExtensionEntry;
+    let hostMetadataPatch: Partial<DomainExtensionDescriptor> | null = null;
     if (isObject(entry.descriptor) && typeof entry.descriptor.id === 'string') {
       const mergedDescriptor: Record<string, unknown> = { ...entry.descriptor };
       if (!isObject(mergedDescriptor.domainMode) && isObject(entry.domainMode)) {
@@ -746,13 +722,16 @@ async function runHostExtensionHydration(): Promise<readonly DomainExtensionDesc
       if (!Array.isArray(mergedDescriptor.stageViews) && Array.isArray(entry.stageViews)) {
         mergedDescriptor.stageViews = entry.stageViews;
       }
-      registerDomainExtension(mergedDescriptor as unknown as DomainExtensionDescriptor);
+      const typed = mergedDescriptor as unknown as DomainExtensionDescriptor;
+      hostMetadataPatch = typed;
+      mergeHostExtensionDescriptor(typed);
+      if (typed.domainMode?.presetId) hydratedDomainModePackIds.add(typed.id.trim());
     } else if (
       typeof entry.id === 'string'
       && entry.id.trim() !== ''
       && (Array.isArray(entry.reportPresets) || Array.isArray(entry.stageActions) || Array.isArray(entry.stageViews) || isObject(entry.domainMode) || Array.isArray(entry.quickTasks))
     ) {
-      registerDomainExtension({
+      const typed: DomainExtensionDescriptor = {
         id: entry.id.trim(),
         ...(typeof entry.name === 'string' && entry.name.trim() ? { name: entry.name.trim() } : {}),
         ...(isObject(entry.domainMode) ? { domainMode: entry.domainMode as unknown as DomainModeConfig } : {}),
@@ -761,7 +740,10 @@ async function runHostExtensionHydration(): Promise<readonly DomainExtensionDesc
         ...(Array.isArray(entry.reportPresets) ? { reportPresets: entry.reportPresets as DomainReportPresetDef[] } : {}),
         ...(Array.isArray(entry.stageActions) ? { stageActions: entry.stageActions as DomainStageActionDef[] } : {}),
         ...(Array.isArray(entry.stageViews) ? { stageViews: entry.stageViews as StageViewDef[] } : {}),
-      });
+      };
+      hostMetadataPatch = typed;
+      mergeHostExtensionDescriptor(typed);
+      if (typed.domainMode?.presetId) hydratedDomainModePackIds.add(typed.id);
     }
     if (typeof entry.extensionModuleUrl === 'string' && entry.extensionModuleUrl.trim() !== '') {
       const url = entry.extensionModuleUrl.trim();
@@ -780,12 +762,57 @@ async function runHostExtensionHydration(): Promise<readonly DomainExtensionDesc
             : null;
         if (registerFn) {
           await registerFn(domainExtensionRegistryApi);
+          if (hostMetadataPatch && typeof hostMetadataPatch.id === 'string') {
+            const after = registeredExtensions.find((ext) => ext.id === hostMetadataPatch?.id);
+            if (after) {
+              registerDomainExtension({
+                ...hostMetadataPatch,
+                ...after,
+                id: after.id,
+              });
+            }
+          }
         }
       } catch {
         loadedModuleUrls.delete(url);
       }
     }
   }
+
+  // Fold any top-level `domainModes` entries not already hydrated from `extensions[]`
+  // (all normalized through the single canonical `normalizeStaticCapabilities` in `rebuildDerivedSnapshots`).
+  const rawModes = isObject(payload) && Array.isArray(payload.domainModes) ? payload.domainModes : [];
+  for (const rawMode of rawModes) {
+    if (!isObject(rawMode)) continue;
+    const packId = typeof rawMode.packId === 'string' ? rawMode.packId.trim() : '';
+    const presetId = typeof rawMode.presetId === 'string' ? rawMode.presetId.trim() : '';
+    const name = typeof rawMode.name === 'string' ? rawMode.name.trim() : '';
+    if (!packId || !presetId || !name || hydratedDomainModePackIds.has(packId)) continue;
+    const description = typeof rawMode.description === 'string' ? rawMode.description.trim() : '';
+    const order = typeof rawMode.order === 'number' && Number.isFinite(rawMode.order) ? rawMode.order : undefined;
+    const basePreset = rawMode.basePreset === 'ptc' ? 'ptc' : 'standard';
+    const skillMounting = rawMode.skillMounting === 'static' ? 'static' : 'dynamic';
+    const quickTasks = Array.isArray(rawMode.quickTasks) ? rawMode.quickTasks as DomainQuickTaskDef[] : [];
+    const existing = registeredExtensions.find((ext) => ext.id === packId);
+    mergeHostExtensionDescriptor({
+      id: packId,
+      name: existing?.name ?? (typeof rawMode.packName === 'string' && rawMode.packName.trim() ? rawMode.packName.trim() : name),
+      domainMode: {
+        presetId,
+        name,
+        description,
+        ...(order !== undefined ? { order } : {}),
+        basePreset,
+        skillMounting,
+      },
+      ...(isObject(rawMode.capabilities)
+        ? { capabilities: rawMode.capabilities as unknown as DomainModeStaticCapabilities }
+        : {}),
+      quickTasks,
+    });
+    hydratedDomainModePackIds.add(packId);
+  }
+
   return registeredExtensions;
 }
 

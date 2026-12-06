@@ -8,7 +8,7 @@ Engineering standards enforced in review and CI for the Phytory base workbench.
 - **No browser-persisted secrets.** Provider API keys and sensitive runtime credentials stay host-local. `localStorage` and `IndexedDB` store transient UI state only (`scripts/check_base_compliance.mjs` fails on `thoughtdag.providers` / `thoughtdag.judge` browser reads or writes).
 - **One native runtime.** Keep the workbench mounted as a single first-party Shadow DOM application served from `/thoughtdag/workbench.mjs`. Do not reintroduce iframes, `dist-app` bundles, or `postMessage` canvas bridges.
 - **Read-only local inspection.** Raw workspace files and tabular/Parquet files inspected by `workbench/dsh/db-probe.py` must be opened read-only without mutating source files.
-- **Pluggable domain isolation.** Keep domain-specific schemas, datasets, presets, and validators out of base code. Extend via `@phytory/workbench-protocols` and declarative domain-extension registries (`workbench/dsh/domain-extensions.mjs`).
+- **Pluggable domain isolation.** Keep domain-specific schemas, datasets, presets, and validators out of base code. Extend via `@phytory/workbench-protocols` and the declarative host domain-pack runtime (`workbench/dsh/domain-pack-runtime.mjs`).
 
 ## Evidence & Chart Contracts
 

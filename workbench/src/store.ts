@@ -131,7 +131,7 @@ import {
 } from './lib/canvas-delete-protection.ts';
 import { listCanvasExecutions } from './lib/canvas-execution-store.ts';
 import { sharedCanvasActive, sharedCanvasEnabled, refreshSharedCanvases, subscribeSharedCanvases } from './lib/shared-canvas-client.ts';
-import { hydrateDomainExtensionsFromHost, hydrateDomainModesFromHost } from './lib/domain-extensions.ts';
+import { hydrateDomainExtensionsFromHost } from './lib/domain-extensions.ts';
 import { hydrateSessionAssociationsFromHost, readSessionAssociationViews } from './lib/session-associations.ts';
 import { defaultMaterialsHost } from './lib/host-bridge.ts';
 import {
@@ -3489,7 +3489,6 @@ export function hydrateWorkbench(): Promise<void> {
     });
     await Promise.allSettled([
       hydrateDomainExtensionsFromHost(),
-      hydrateDomainModesFromHost(),
       hydrateSessionAssociationsFromHost(),
       hydrateCanvasWorkspaceBindingsFromHost(),
       hydrateWorkspaceOnboardingFromHost(),

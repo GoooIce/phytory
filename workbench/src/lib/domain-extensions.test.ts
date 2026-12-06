@@ -12,6 +12,7 @@ import {
   getDomainCorpora,
   getDomainExtensions,
   getDomainLedgerRoutes,
+  getDomainModes,
   getDomainPredictionPolicy,
   getDomainPresets,
   getDomainReportPresets,
@@ -270,4 +271,80 @@ test('getDomainReportPresets and getDomainStageActions expose validated descript
   assert.equal(views.length, 1);
   assert.equal(views[0].id, 'lab-qc-view');
   assert.equal(views[0].packId, 'lab-pack');
+});
+
+test('hydrateDomainExtensionsFromHost hydrates domainModes and capabilities in one fetch without clobbering existing fields or module registrations', async () => {
+  const seenUrls: string[] = [];
+  registerDomainExtension({
+    id: 'pack-b',
+    name: 'Pack B',
+    apiBase: '/pack-b/api',
+  });
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    seenUrls.push(String(input));
+    return Response.json({
+      extensions: [
+        {
+          id: 'pack-b',
+          name: 'Pack B',
+          domainMode: {
+            presetId: 'mode-b',
+            name: 'Mode B',
+            description: 'Ordered second',
+            order: 20,
+            basePreset: 'standard',
+            skillMounting: 'dynamic',
+          },
+          capabilities: {
+            subdomainCount: 1,
+            dynamicSkillCount: 4,
+            totalSkillCount: 4,
+            quickTaskCount: 1,
+            readOnlyToolCount: 2,
+            subdomains: [{ group: 'g1', groupLabel: 'G1', skillCount: 4 }],
+          },
+          quickTasks: [
+            {
+              id: 'qt-b',
+              group: 'g1',
+              groupLabel: 'G1',
+              title: 'Task B',
+              displayPrompt: 'Run B',
+              inputMode: 'topic',
+            },
+          ],
+        },
+      ],
+      domainModes: [
+        {
+          packId: 'pack-a',
+          presetId: 'mode-a',
+          name: 'Mode A',
+          description: 'Ordered first',
+          order: 10,
+          basePreset: 'ptc',
+          skillMounting: 'dynamic',
+          capabilities: {
+            subdomainCount: 2,
+            dynamicSkillCount: 6,
+            totalSkillCount: 6,
+            quickTaskCount: 0,
+            readOnlyToolCount: 3,
+            subdomains: [],
+          },
+          quickTasks: [],
+        },
+      ],
+      quickTasksByPreset: {},
+    });
+  }) as typeof fetch;
+
+  await hydrateDomainExtensionsFromHost();
+  assert.deepEqual(seenUrls, ['/thoughtdag/api/workbench/extensions']);
+  assert.equal(getDomainApiBase(), '/pack-b/api');
+  const modes = getDomainModes();
+  assert.deepEqual(modes.map((m) => m.presetId), ['mode-a', 'mode-b']);
+  assert.equal(modes[0].capabilities.readOnlyToolCount, 3);
+  assert.equal(modes[1].capabilities.readOnlyToolCount, 2);
+  assert.equal(modes[1].quickTasks.length, 1);
 });

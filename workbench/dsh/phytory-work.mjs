@@ -46,6 +46,7 @@ export function createPhytoryWorkHandler(ctx, config = {}) {
   const hostInstanceId = config.hostInstanceId ?? `host-${process.pid}-${randomUUID().slice(0, 8)}`
   const watcherDebounceMs = typeof config.watcherDebounceMs === 'number' ? config.watcherDebounceMs : 80
   const now = typeof config.now === 'function' ? config.now : () => Date.now()
+  const workflowHooks = config.workflowHooks ?? config.domainRuntime?.workflowHooks ?? null
 
   const defaultIsSessionAlive = lease => {
     const sessions = safeService(ctx, 'sessions')
@@ -262,6 +263,7 @@ export function createPhytoryWorkHandler(ctx, config = {}) {
           validateWorkspaceId,
           resolveWorkspace: wsId => resolveWorkspace(ctx, wsId),
           refreshAndBroadcast,
+          workflowHooks,
         })
         if (handled !== false) return handled
       }

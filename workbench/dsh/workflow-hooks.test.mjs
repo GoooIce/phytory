@@ -3,16 +3,12 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { createDomainExtensionsHandlers } from './domain-extensions.mjs'
+import { createDomainPackHostRuntime } from './domain-pack-runtime.mjs'
 import { runBrake1Guardrails } from './phytory-brake1.mjs'
 import { createPhytoryTriageHandler } from './phytory-triage.mjs'
 import { createPhytoryWorkHandler } from './phytory-work.mjs'
 import { initPhytoryWorkspace } from './phytory-store.mjs'
-import {
-  clearSharedWorkflowHooks,
-  createWorkflowHooksRegistry,
-  registerDomainPackWorkflowHooks,
-} from './workflow-hooks.mjs'
+import { createWorkflowHooksRegistry } from './workflow-hooks.mjs'
 import { createInMemoryHost, createMockJsonFetch } from './test-host.mjs'
 
 function startRouteServer(handler, prefix = '') {
@@ -71,15 +67,16 @@ const SAMPLE_EXTENSION = {
   },
 }
 
-test('domain-extensions preserves workflowHooks and wires triageMatchers into /triage without overriding out-of-scope memory', async () => {
+test('domain-pack-runtime preserves workflowHooks and wires triageMatchers into /triage without overriding out-of-scope memory', async (t) => {
   const wsDir = await mkdtemp(join(tmpdir(), 'phytory-hooks-triage-'))
+  const runtime = createDomainPackHostRuntime({ domainExtensions: [SAMPLE_EXTENSION] })
+  t.after(() => runtime.dispose())
   try {
     await initPhytoryWorkspace(wsDir)
-    clearSharedWorkflowHooks()
-    registerDomainPackWorkflowHooks([SAMPLE_EXTENSION])
+    await runtime.loadCatalog()
 
-    // Verify domain-extensions metadata route exposes workflowHooks
-    const extHandlers = createDomainExtensionsHandlers({ domainExtensions: [SAMPLE_EXTENSION] })
+    // Verify canonical extensions metadata route exposes workflowHooks
+    const extHandlers = runtime.createExtensionsHandlers()
     const extSrv = await startRouteServer(extHandlers.metadataHandler)
     try {
       const metaRes = await extSrv.reqJson('GET', '/')
@@ -99,7 +96,7 @@ test('domain-extensions preserves workflowHooks and wires triageMatchers into /t
         return undefined
       },
     }
-    const triage = createPhytoryTriageHandler(ctx, { mountPrefix: '/thoughtdag' })
+    const triage = createPhytoryTriageHandler(ctx, { mountPrefix: '/thoughtdag', domainRuntime: runtime })
     const srv = await startRouteServer(triage.handler, '/thoughtdag/api/phytory-triage')
     try {
       // Domain matcher hints research-lead on spectral baseline keyword
@@ -130,7 +127,6 @@ test('domain-extensions preserves workflowHooks and wires triageMatchers into /t
       await srv.close()
     }
   } finally {
-    clearSharedWorkflowHooks()
     await rm(wsDir, { recursive: true, force: true })
   }
 })
@@ -240,17 +236,17 @@ test('brake1Validators execute declarative & managed sidecar checks (pass|fail|n
     const restoredSpec = await readFile(join(wsDir, '.phytory', 'work', 'specs', 'demo', 'spec.md'), 'utf8')
     assert.equal(restoredSpec, '# Spec\n')
   } finally {
-    clearSharedWorkflowHooks()
     await rm(wsDir, { recursive: true, force: true })
   }
 })
 
-test('diagnosticProbes are exposed via /thoughtdag/api/phytory/diagnostics/probes filtered by Phase 1 and Phase 4', async () => {
+test('diagnosticProbes are exposed via /thoughtdag/api/phytory/diagnostics/probes filtered by Phase 1 and Phase 4', async (t) => {
   const wsDir = await mkdtemp(join(tmpdir(), 'phytory-hooks-diag-'))
+  const runtime = createDomainPackHostRuntime({ domainExtensions: [SAMPLE_EXTENSION] })
+  t.after(() => runtime.dispose())
   try {
     await initPhytoryWorkspace(wsDir)
-    clearSharedWorkflowHooks()
-    registerDomainPackWorkflowHooks([SAMPLE_EXTENSION])
+    await runtime.loadCatalog()
 
     const ctx = {
       get(name) {
@@ -260,7 +256,7 @@ test('diagnosticProbes are exposed via /thoughtdag/api/phytory/diagnostics/probe
         return undefined
       },
     }
-    const work = createPhytoryWorkHandler(ctx, { mountPrefix: '/thoughtdag' })
+    const work = createPhytoryWorkHandler(ctx, { mountPrefix: '/thoughtdag', domainRuntime: runtime })
     const srv = await startRouteServer(work.handler, '/thoughtdag/api/phytory')
     try {
       const allRes = await srv.reqJson('GET', '/diagnostics/probes')
@@ -281,7 +277,6 @@ test('diagnosticProbes are exposed via /thoughtdag/api/phytory/diagnostics/probe
       await work.dispose()
     }
   } finally {
-    clearSharedWorkflowHooks()
     await rm(wsDir, { recursive: true, force: true })
   }
 })

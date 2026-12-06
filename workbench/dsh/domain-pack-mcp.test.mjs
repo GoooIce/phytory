@@ -14,10 +14,7 @@ import {
   registerDomainPackMcpPreExecuteGuard,
   resolveServerOptionalCredentials,
 } from './domain-pack-mcp.mjs'
-import {
-  clearDomainModeRuntimeRegistry,
-  loadAndRegisterDomainPackCatalog,
-} from './domain-skill-registry.mjs'
+import { createDomainPackHostRuntime } from './domain-pack-runtime.mjs'
 import { apply as applyDomainModeScopePlugin } from './domain-mode-scope-plugin.mjs'
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -418,12 +415,51 @@ test(
     process.env.HTTPS_PROXY = 'http://127.0.0.1:8899'
 
     const ctx = new Context()
+    const runtime = createDomainPackHostRuntime({
+      domainExtensions: [
+        {
+          id: 'stub-pack',
+          name: 'Stub Pack',
+          packVersionDir: packDir,
+          domainMode: {
+            presetId: 'stub-mode',
+            name: 'Stub Mode',
+            description: 'Live MCP test mode',
+            basePreset: 'standard',
+            skillMounting: 'dynamic',
+          },
+          mcpServers: [
+            {
+              serverName: 'stub_srv',
+              transport: 'stdio',
+              endpointScope: 'local_stdio',
+              runtime: 'node',
+              entry: 'mcp/stub.mjs',
+              readOnly: true,
+              enabled: true,
+              active: true,
+              declaredTools: [
+                { name: 'stub_lookup', readOnly: true, summary: 'Statically declared read-only lookup' },
+              ],
+              optionalCredentials: [
+                {
+                  envVar: 'TEST_OPTIONAL_KEY',
+                  label: 'Test Optional Key',
+                  required: false,
+                  credentialRef: 'DOMAIN_PACK_STUB_PACK__TEST_OPTIONAL_KEY',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    })
     t.after(async () => {
       for (const [k, v] of Object.entries(savedEnv)) {
         if (v === undefined) delete process.env[k]
         else process.env[k] = v
       }
-      clearDomainModeRuntimeRegistry()
+      runtime.dispose()
       await ctx.fiber.dispose()
       await rm(root, { recursive: true, force: true })
     })
@@ -451,43 +487,7 @@ test(
       },
     })
 
-    await loadAndRegisterDomainPackCatalog([
-      {
-        id: 'stub-pack',
-        name: 'Stub Pack',
-        packVersionDir: packDir,
-        domainMode: {
-          presetId: 'stub-mode',
-          name: 'Stub Mode',
-          description: 'Live MCP test mode',
-          basePreset: 'standard',
-          skillMounting: 'dynamic',
-        },
-        mcpServers: [
-          {
-            serverName: 'stub_srv',
-            transport: 'stdio',
-            endpointScope: 'local_stdio',
-            runtime: 'node',
-            entry: 'mcp/stub.mjs',
-            readOnly: true,
-            enabled: true,
-            active: true,
-            declaredTools: [
-              { name: 'stub_lookup', readOnly: true, summary: 'Statically declared read-only lookup' },
-            ],
-            optionalCredentials: [
-              {
-                envVar: 'TEST_OPTIONAL_KEY',
-                label: 'Test Optional Key',
-                required: false,
-                credentialRef: 'DOMAIN_PACK_STUB_PACK__TEST_OPTIONAL_KEY',
-              },
-            ],
-          },
-        ],
-      },
-    ])
+    await runtime.loadCatalog()
 
     const standardKey = {}
     const domainKey = {}
@@ -496,12 +496,14 @@ test(
 
     // Mount real scope plugin inside domainScope (simulating eager preset boot)
     const coordinator = createDomainPresetMcpCoordinator(domainScope.ctx, {
+      domainRuntime: runtime,
       packId: 'stub-pack',
       presetId: 'stub-mode',
       stateDir: root,
       mcpClientPlugin: McpClientPlugin,
     })
     registerDomainPackMcpPreExecuteGuard(domainScope.ctx, {
+      domainRuntime: runtime,
       getServers: () => coordinator.getServers(),
       stateDir: root,
     })
@@ -675,54 +677,58 @@ for line in sys.stdin:
     process.env.PYTHONPATH = join(root, 'evil_external_py_mcp')
 
     const ctx = new Context()
+    const runtime = createDomainPackHostRuntime({
+      domainExtensions: [
+        {
+          id: 'py-mcp-pack',
+          name: 'Python MCP Pack',
+          packVersionDir: packDir,
+          domainMode: {
+            presetId: 'py-mcp-mode',
+            name: 'Python MCP Mode',
+            description: 'Python -I -B MCP test',
+            basePreset: 'standard',
+            skillMounting: 'dynamic',
+          },
+          mcpServers: [
+            {
+              serverName: 'py_stub',
+              transport: 'stdio',
+              endpointScope: 'local_stdio',
+              runtime: 'python',
+              entry: 'mcp/py_stub.py',
+              readOnly: true,
+              enabled: true,
+              active: true,
+              declaredTools: [{ name: 'py_probe', readOnly: true, summary: 'Python runtime probe' }],
+            },
+          ],
+        },
+      ],
+    })
     t.after(async () => {
       if (prevPythonPath === undefined) delete process.env.PYTHONPATH
       else process.env.PYTHONPATH = prevPythonPath
-      clearDomainModeRuntimeRegistry()
+      runtime.dispose()
       await ctx.fiber.dispose()
       await rm(root, { recursive: true, force: true })
     })
 
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
-
-    await loadAndRegisterDomainPackCatalog([
-      {
-        id: 'py-mcp-pack',
-        name: 'Python MCP Pack',
-        packVersionDir: packDir,
-        domainMode: {
-          presetId: 'py-mcp-mode',
-          name: 'Python MCP Mode',
-          description: 'Python -I -B MCP test',
-          basePreset: 'standard',
-          skillMounting: 'dynamic',
-        },
-        mcpServers: [
-          {
-            serverName: 'py_stub',
-            transport: 'stdio',
-            endpointScope: 'local_stdio',
-            runtime: 'python',
-            entry: 'mcp/py_stub.py',
-            readOnly: true,
-            enabled: true,
-            active: true,
-            declaredTools: [{ name: 'py_probe', readOnly: true, summary: 'Python runtime probe' }],
-          },
-        ],
-      },
-    ])
+    await runtime.loadCatalog()
 
     const domainKey = {}
     const domainScope = createScope(ctx, domainKey)
     const coordinator = createDomainPresetMcpCoordinator(domainScope.ctx, {
+      domainRuntime: runtime,
       packId: 'py-mcp-pack',
       presetId: 'py-mcp-mode',
       pythonBin,
       mcpClientPlugin: McpClientPlugin,
     })
     registerDomainPackMcpPreExecuteGuard(domainScope.ctx, {
+      domainRuntime: runtime,
       getServers: () => coordinator.getServers(),
       stateDir: root,
     })
@@ -777,7 +783,6 @@ for line in sys.stdin:
 test('Slice 4 security: evaluateMcpToolPreExecutePolicy enforces enabled/active and preset scope alignment, and root guard never preempts scoped guard', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-mcp-sec-'))
   t.after(async () => {
-    clearDomainModeRuntimeRegistry()
     await rm(root, { recursive: true, force: true })
   })
 
@@ -857,57 +862,61 @@ test('Slice 4 security: evaluateMcpToolPreExecutePolicy enforces enabled/active 
   await writeFile(join(packADir, 'mcp', 'a.mjs'), 'export {}\n', 'utf8')
   await writeFile(join(packBDir, 'mcp', 'b.mjs'), 'export {}\n', 'utf8')
 
-  await loadAndRegisterDomainPackCatalog([
-    {
-      id: 'pack-a',
-      name: 'Pack A',
-      packVersionDir: packADir,
-      domainMode: { presetId: 'mode-a', name: 'Mode A', description: 'A', basePreset: 'standard', skillMounting: 'dynamic' },
-      mcpServers: [
-        {
-          serverName: 'pack_a_ro',
-          transport: 'stdio',
-          endpointScope: 'local_stdio',
-          runtime: 'node',
-          entry: 'mcp/a.mjs',
-          readOnly: true,
-          enabled: true,
-          active: true,
-          declaredTools: [{ name: 'query', readOnly: true }],
-        },
-        {
-          serverName: 'pack_a_off',
-          transport: 'stdio',
-          endpointScope: 'local_stdio',
-          runtime: 'node',
-          entry: 'mcp/a.mjs',
-          readOnly: true,
-          enabled: false,
-          active: false,
-          declaredTools: [{ name: 'query', readOnly: true }],
-        },
-      ],
-    },
-    {
-      id: 'pack-b',
-      name: 'Pack B',
-      packVersionDir: packBDir,
-      domainMode: { presetId: 'mode-b', name: 'Mode B', description: 'B', basePreset: 'standard', skillMounting: 'dynamic' },
-      mcpServers: [
-        {
-          serverName: 'pack_b_ro',
-          transport: 'stdio',
-          endpointScope: 'local_stdio',
-          runtime: 'node',
-          entry: 'mcp/b.mjs',
-          readOnly: true,
-          enabled: true,
-          active: true,
-          declaredTools: [{ name: 'query', readOnly: true }],
-        },
-      ],
-    },
-  ])
+  const runtime = createDomainPackHostRuntime({
+    domainExtensions: [
+      {
+        id: 'pack-a',
+        name: 'Pack A',
+        packVersionDir: packADir,
+        domainMode: { presetId: 'mode-a', name: 'Mode A', description: 'A', basePreset: 'standard', skillMounting: 'dynamic' },
+        mcpServers: [
+          {
+            serverName: 'pack_a_ro',
+            transport: 'stdio',
+            endpointScope: 'local_stdio',
+            runtime: 'node',
+            entry: 'mcp/a.mjs',
+            readOnly: true,
+            enabled: true,
+            active: true,
+            declaredTools: [{ name: 'query', readOnly: true }],
+          },
+          {
+            serverName: 'pack_a_off',
+            transport: 'stdio',
+            endpointScope: 'local_stdio',
+            runtime: 'node',
+            entry: 'mcp/a.mjs',
+            readOnly: true,
+            enabled: false,
+            active: false,
+            declaredTools: [{ name: 'query', readOnly: true }],
+          },
+        ],
+      },
+      {
+        id: 'pack-b',
+        name: 'Pack B',
+        packVersionDir: packBDir,
+        domainMode: { presetId: 'mode-b', name: 'Mode B', description: 'B', basePreset: 'standard', skillMounting: 'dynamic' },
+        mcpServers: [
+          {
+            serverName: 'pack_b_ro',
+            transport: 'stdio',
+            endpointScope: 'local_stdio',
+            runtime: 'node',
+            entry: 'mcp/b.mjs',
+            readOnly: true,
+            enabled: true,
+            active: true,
+            declaredTools: [{ name: 'query', readOnly: true }],
+          },
+        ],
+      },
+    ],
+  })
+  t.after(() => runtime.dispose())
+  await runtime.loadCatalog()
 
   const rootListeners = []
   const modeAListeners = []
@@ -925,6 +934,7 @@ test('Slice 4 security: evaluateMcpToolPreExecutePolicy enforces enabled/active 
 
   const decisions = []
   registerDomainPackMcpPreExecuteGuard(makeMockCtx(rootListeners), {
+    domainRuntime: runtime,
     stateDir: root,
     onDecision: (d) => decisions.push({ guard: 'root', ...d }),
   })
@@ -937,7 +947,7 @@ test('Slice 4 security: evaluateMcpToolPreExecutePolicy enforces enabled/active 
         return () => {}
       },
     },
-    { packId: 'pack-a', packName: 'Pack A', presetId: 'mode-a', stateDir: root },
+    { domainRuntime: runtime, packId: 'pack-a', packName: 'Pack A', presetId: 'mode-a', stateDir: root },
   )
   applyDomainModeScopePlugin(
     {
@@ -947,7 +957,7 @@ test('Slice 4 security: evaluateMcpToolPreExecutePolicy enforces enabled/active 
         return () => {}
       },
     },
-    { packId: 'pack-b', packName: 'Pack B', presetId: 'mode-b', stateDir: root },
+    { domainRuntime: runtime, packId: 'pack-b', packName: 'Pack B', presetId: 'mode-b', stateDir: root },
   )
 
   const runWaterfall = async (chain, exec) => {
@@ -1013,7 +1023,6 @@ test('Slice 4 security: evaluateMcpToolPreExecutePolicy enforces enabled/active 
 test('Slice 8 regression: MCP fork rejection cleans up and allows retry, blank-session selected hold evicts on idle, and audit write rejects symlinks', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-mcp-slice8-'))
   t.after(async () => {
-    clearDomainModeRuntimeRegistry()
     await rm(root, { recursive: true, force: true })
   })
 

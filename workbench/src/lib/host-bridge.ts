@@ -9,12 +9,6 @@ import {
   STAGING_MATERIAL_HOST_KINDS,
   WORKBENCH_STATE_PATHS,
 } from '../../../packages/workbench-protocols/src/workbench-state-contract.mjs';
-import type {
-  DomainModeBasePreset,
-  DomainModeSkillMounting,
-  DomainModeStaticCapabilities,
-  DomainQuickTaskDef,
-} from '../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
 import {
   DYNAMIC_SKILL_AUDIT_PATH,
   DYNAMIC_SKILL_MOUNT_PATH,
@@ -2053,110 +2047,5 @@ export async function fetchDynamicSkillAudit(
     return { ok: true, entries };
   } catch {
     return { ok: false, entries: [] };
-  }
-}
-
-export interface HostDomainModeSummary {
-  packId: string;
-  presetId: string;
-  name: string;
-  description: string;
-  order?: number;
-  basePreset: DomainModeBasePreset;
-  skillMounting: DomainModeSkillMounting;
-  capabilities: DomainModeStaticCapabilities;
-  quickTasks: readonly DomainQuickTaskDef[];
-}
-
-export interface HostDomainExtensionsPayload {
-  domainModes: readonly HostDomainModeSummary[];
-  quickTasksByPreset: Readonly<Record<string, readonly DomainQuickTaskDef[]>>;
-}
-
-function normalizeHostDomainModeSummary(raw: unknown): HostDomainModeSummary | null {
-  const rec = asRecord(raw);
-  const packId = asText(rec?.packId)?.trim();
-  const presetId = asText(rec?.presetId)?.trim();
-  const name = asText(rec?.name)?.trim();
-  if (!packId || !presetId || !name) return null;
-  const description = typeof rec?.description === 'string' ? rec.description.trim() : '';
-  const order = asNumber(rec?.order) ?? undefined;
-  const basePreset: DomainModeBasePreset = rec?.basePreset === 'ptc' ? 'ptc' : 'standard';
-  const skillMounting: DomainModeSkillMounting = rec?.skillMounting === 'static' ? 'static' : 'dynamic';
-  const rawCaps = asRecord(rec?.capabilities);
-  const rawSubdomains = Array.isArray(rawCaps?.subdomains) ? rawCaps.subdomains : [];
-  const subdomains = rawSubdomains
-    .map((item) => asRecord(item))
-    .filter((item): item is Record<string, unknown> => item !== null && typeof item.group === 'string' && item.group.trim() !== '')
-    .map((item) => ({
-      group: String(item.group).trim(),
-      groupLabel: typeof item.groupLabel === 'string' && item.groupLabel.trim()
-        ? item.groupLabel.trim()
-        : String(item.group).trim(),
-      skillCount: Math.max(0, Math.floor(asNumber(item.skillCount) ?? 0)),
-    }));
-  const quickTasks = Array.isArray(rec?.quickTasks) ? rec.quickTasks as DomainQuickTaskDef[] : [];
-  const totalSkillCount = Math.max(0, Math.floor(asNumber(rawCaps?.totalSkillCount) ?? 0));
-  const dynamicSkillCount = Math.max(
-    0,
-    Math.floor(asNumber(rawCaps?.dynamicSkillCount) ?? (skillMounting === 'dynamic' ? totalSkillCount : 0)),
-  );
-  const capabilities: DomainModeStaticCapabilities = {
-    subdomainCount: Math.max(0, Math.floor(asNumber(rawCaps?.subdomainCount) ?? subdomains.length)),
-    dynamicSkillCount,
-    totalSkillCount: totalSkillCount || dynamicSkillCount,
-    quickTaskCount: Math.max(0, Math.floor(asNumber(rawCaps?.quickTaskCount) ?? quickTasks.length)),
-    readOnlyToolCount: Math.max(0, Math.floor(asNumber(rawCaps?.readOnlyToolCount) ?? 0)),
-    subdomains,
-  };
-  return {
-    packId,
-    presetId,
-    name,
-    description,
-    ...(order !== undefined ? { order } : {}),
-    basePreset,
-    skillMounting,
-    capabilities,
-    quickTasks,
-  };
-}
-
-/**
- * Fetch zero-process static Domain Mode capability summaries & quickTasks from
- * `GET /thoughtdag/api/domain-extensions` (ADR-0018 / ADR-0019).
- * Strictly fail-open: returns empty lists if the endpoint is unavailable.
- */
-export async function fetchDomainModeExtensions(
-  deps: { apiBase?: string; fetchImpl?: typeof fetch; presetId?: string } = {},
-): Promise<HostDomainExtensionsPayload> {
-  const fetchFn = deps.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
-  if (typeof fetchFn !== 'function') {
-    return { domainModes: [], quickTasksByPreset: {} };
-  }
-  const apiBase = deps.apiBase ?? API;
-  const query = typeof deps.presetId === 'string' && deps.presetId.trim()
-    ? `?presetId=${encodeURIComponent(deps.presetId.trim())}`
-    : '';
-  try {
-    const response = await fetchFn(`${apiBase}/domain-extensions${query}`, {
-      method: 'GET',
-      credentials: 'same-origin',
-    });
-    if (!response.ok) return { domainModes: [], quickTasksByPreset: {} };
-    const raw = await response.json().catch(() => null);
-    const rec = asRecord(raw);
-    if (!rec) return { domainModes: [], quickTasksByPreset: {} };
-    const rawModes = Array.isArray(rec.domainModes) ? rec.domainModes : [];
-    const domainModes = rawModes
-      .map(normalizeHostDomainModeSummary)
-      .filter((item): item is HostDomainModeSummary => item !== null);
-    const quickTasksByPreset: Record<string, readonly DomainQuickTaskDef[]> = {};
-    for (const dm of domainModes) {
-      quickTasksByPreset[dm.presetId] = dm.quickTasks;
-    }
-    return { domainModes, quickTasksByPreset };
-  } catch {
-    return { domainModes: [], quickTasksByPreset: {} };
   }
 }

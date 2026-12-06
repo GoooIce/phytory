@@ -10,7 +10,6 @@ import { Readable } from 'node:stream'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { clearRegisteredDomainReportExtensions } from './domain-extensions.mjs'
 import { createWorkItem, initPhytoryWorkspace } from './phytory-store.mjs'
 import { createWorkspaceReportsHandler, registerWorkspaceReports } from './workspace-reports.mjs'
 
@@ -87,7 +86,6 @@ test('workspace reports routes enforce Host/Origin/method security fence', async
 })
 
 test('SQLite save-preset, read-only parameterized query, 500-row cap, caching, and file fingerprint staleness', async (t) => {
-  t.after(() => clearRegisteredDomainReportExtensions())
   const wsDir = await mkdtemp(join(tmpdir(), 'phytory-reports-sqlite-'))
   t.after(() => rm(wsDir, { recursive: true, force: true }))
 
@@ -471,9 +469,7 @@ test('fallback db-probe, .phytory workspace progress summary, and historical ses
   assert.ok(unboundIds.includes('artifact:other-chart'))
 })
 
-test('domain pack presets forward read-only sidecar queries and degrade cleanly when circuit-open or unsafe', async (t) => {
-  t.after(() => clearRegisteredDomainReportExtensions())
-
+test('domain pack presets forward read-only sidecar queries and degrade cleanly when circuit-open or unsafe', async () => {
   const domainExtensions = [
     {
       id: 'qc-pack',
@@ -727,7 +723,6 @@ test('registerWorkspaceReports mounts prefix route on webServer', () => {
 })
 
 test('ADR-0020 /list loads Analysis Index, Variable Dictionary slicing, stageViews, non-blocking staleness, and never mutates raw data', async (t) => {
-  t.after(() => clearRegisteredDomainReportExtensions())
   const wsDir = await mkdtemp(join(tmpdir(), 'phytory-reports-v2-list-'))
   t.after(() => rm(wsDir, { recursive: true, force: true }))
 
@@ -896,7 +891,6 @@ test('ADR-0020 /list loads Analysis Index, Variable Dictionary slicing, stageVie
 })
 
 test('ADR-0020 /query executes parameterized sharedFilters, focusedEntity, and semantic missing code exclusion across SQLite, DuckDB, Parquet, and CSV', async (t) => {
-  t.after(() => clearRegisteredDomainReportExtensions())
   const wsDir = await mkdtemp(join(tmpdir(), 'phytory-reports-v2-query-'))
   t.after(() => rm(wsDir, { recursive: true, force: true }))
 

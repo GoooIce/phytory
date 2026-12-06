@@ -20,8 +20,6 @@
  *   - Atomic `0o600` JSONL audit log strictly allowlisting 8 non-sensitive metadata fields.
  */
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
 import {
   DYNAMIC_SKILL_AUDIT_PATH,
   DYNAMIC_SKILL_MAX_MOUNTED,
@@ -59,14 +57,14 @@ import {
   renderQuickTaskGuidance,
   sanitizeDynamicSkillAuditEntry,
 } from '../../packages/workbench-protocols/src/dynamic-skill-mounting-contract.mjs'
-import { getSharedPackBindingsForPack } from './active-tasks-registry.mjs'
 import {
   DOMAIN_PACK_SKILL_PROVIDER_NAME,
-  getDomainModeEntryByPresetId,
-  getDomainSkillIndexForPreset,
-  getQuickTasksForPreset,
+  detectGitWorkspaceSignals,
   readZeroCopyDomainSkill,
-} from './domain-skill-registry.mjs'
+  resolveDomainPackHostRuntime,
+  resolvePackBindingsGetter,
+  resolveWorkspaceCwd,
+} from './domain-pack-runtime.mjs'
 import {
   createDecisionBudget,
   createDualDriverDecisionClient,
@@ -86,7 +84,6 @@ import {
 
 export { DYNAMIC_SKILL_AUDIT_PATH, DYNAMIC_SKILL_MOUNT_PATH }
 
-const SHARED_SERVICE_SYMBOL = Symbol.for('phytory.dynamicSkillMountingService')
 const MAX_REQUEST_BODY_BYTES = 64 * 1024
 const DEFAULT_MAX_AUDIT_EVENTS = 500
 const DEFAULT_STAGING_TTL_MS = 120_000
@@ -124,36 +121,6 @@ function hashPrompt(prompt) {
   return createHash('sha256').update(normalized, 'utf8').digest('hex')
 }
 
-function detectGitWorkspaceSignals(cwd) {
-  if (typeof cwd !== 'string' || !cwd.trim()) return []
-  const signals = []
-  try {
-    if (existsSync(join(cwd, '.git'))) signals.push('git')
-  } catch { /* ignore */ }
-  return signals
-}
-
-function resolveWorkspaceCwd(ctx, { sessionId, workspaceId }) {
-  if (sessionId) {
-    const sessions = safeService(ctx, 'sessions')
-    const live = typeof sessions?.get === 'function'
-      ? sessions.get(sessionId)
-      : (typeof sessions?.sessionOf === 'function' ? sessions.sessionOf(sessionId) : undefined)
-    const candidate = live?.cwd ?? live?.workingDirectory ?? live?.meta?.cwd
-    if (typeof candidate === 'string' && candidate.trim()) return candidate.trim()
-  }
-  if (workspaceId) {
-    const registry = safeService(ctx, 'workspaceRegistry')
-    const ws = typeof registry?.get === 'function' ? registry.get(workspaceId) : undefined
-    if (typeof ws?.path === 'string' && ws.path.trim()) return ws.path.trim()
-  }
-  const workingDir = safeService(ctx, 'workingDirectory')
-  if (typeof workingDir?.defaultDirectory === 'string' && workingDir.defaultDirectory.trim()) {
-    return workingDir.defaultDirectory.trim()
-  }
-  return null
-}
-
 function extractTextFromUserMessages(userMessages) {
   const parts = []
   for (const msg of userMessages) {
@@ -187,20 +154,6 @@ function toMountedSkillSummary(skill) {
     summary,
     ...(typeof skill.group === 'string' && skill.group.trim() ? { group: skill.group.trim() } : {}),
     ...(typeof skill.titleZh === 'string' && skill.titleZh.trim() ? { titleZh: skill.titleZh.trim() } : {}),
-  }
-}
-
-// --- Shared host-scoped singleton accessors ---
-
-export function getSharedDynamicSkillMountingService() {
-  return globalThis[SHARED_SERVICE_SYMBOL] ?? null
-}
-
-export function setSharedDynamicSkillMountingService(service) {
-  if (service) {
-    globalThis[SHARED_SERVICE_SYMBOL] = service
-  } else {
-    delete globalThis[SHARED_SERVICE_SYMBOL]
   }
 }
 
@@ -337,21 +290,16 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
     maxEntries: DEFAULT_MAX_STAGED_ENTRIES,
   })
 
-  function resolveBindingsGetter() {
-    if (typeof config.getBindingsForPack === 'function') {
-      return config.getBindingsForPack
-    }
-    const sidecarsSvc = safeService(ctx, 'phytorySidecars')
-    return (packId) => {
-      if (config?.domainPackBindings && isPlainObject(config.domainPackBindings) && Object.hasOwn(config.domainPackBindings, packId)) {
-        return config.domainPackBindings[packId] || {}
-      }
-      if (sidecarsSvc && typeof sidecarsSvc.getBindings === 'function') {
-        return sidecarsSvc.getBindings(packId)
-      }
-      return getSharedPackBindingsForPack(packId)
-    }
-  }
+  const domainRuntime = resolveDomainPackHostRuntime({
+    domainRuntime: config.domainRuntime,
+    ctx,
+  })
+  const getBindingsForPack = resolvePackBindingsGetter({
+    domainRuntime,
+    ctx,
+    domainPackBindings: config.domainPackBindings,
+    getBindingsForPack: config.getBindingsForPack,
+  })
 
   async function loadZeroCopyRenderedSkills(selectedNames, domainRecord, readySkillMap, signal) {
     const renderedSkills = []
@@ -518,7 +466,7 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
     // or trigger external requests (even if prompt has /domain-skill or quickTaskId).
     const domainRecord = isBuiltinGeneralPreset(rawPreset)
       ? null
-      : getDomainModeEntryByPresetId(rawPreset)
+      : (domainRuntime ? domainRuntime.getDomainModeEntryByPresetId(rawPreset) : null)
     if (!domainRecord || domainRecord.domainMode?.skillMounting !== 'dynamic') {
       return finalizeOutcome({
         agentPreset: rawPreset,
@@ -537,13 +485,12 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
     }
 
     const workspaceSignals = resolveEffectiveSignals(request)
-    const getBindingsForPack = resolveBindingsGetter()
-    const readySkills = getDomainSkillIndexForPreset(rawPreset, {
+    const readySkills = domainRuntime.getDomainSkillIndexForPreset(rawPreset, {
       workspaceSignals,
       getBindingsForPack,
       includeUnreadyDatasets: false,
     })
-    const allPresetSkills = getDomainSkillIndexForPreset(rawPreset, {
+    const allPresetSkills = domainRuntime.getDomainSkillIndexForPreset(rawPreset, {
       workspaceSignals,
       getBindingsForPack,
       includeUnreadyDatasets: true,
@@ -619,7 +566,7 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
 
     // --- Priority 4: Active Domain Quick Task (`quickTaskId`) narrow-pool routing ---
     if (quickTaskId) {
-      const quickTasks = getQuickTasksForPreset(rawPreset)
+      const quickTasks = domainRuntime.getQuickTasksForPreset(rawPreset)
       const matchedTask = quickTasks.find((qt) => qt.id === quickTaskId) ?? null
       if (matchedTask) {
         const deliverables = Array.isArray(matchedTask.deliverables) ? matchedTask.deliverables : []
@@ -1353,18 +1300,22 @@ export function createDynamicSkillMountingFetchHandler(ctx, config = {}, existin
  * Register the host Dynamic Skill Mounting service & HTTP endpoints on `dsh`:
  *   - `POST /thoughtdag/api/domain-skills/mount` (and `/api/domain-skills/mount`)
  *   - `GET  /thoughtdag/api/domain-skills/audit` (and `/api/domain-skills/audit`)
- * Publishes the service via the shared host symbol so scoped `domain-mode-scope-plugin`
+ * Publishes the service on `domainRuntime` so scoped `domain-mode-scope-plugin`
  * `agent/pre-step` hooks share the exact staging store, decision client, and audit log.
  */
 export function registerDynamicSkillMounting(ctx, config = {}) {
-  const service = createDynamicSkillMountingService(ctx, config)
-  setSharedDynamicSkillMountingService(service)
+  const domainRuntime = resolveDomainPackHostRuntime({
+    domainRuntime: config.domainRuntime,
+    ctx,
+  })
+  const service = createDynamicSkillMountingService(ctx, { ...config, domainRuntime })
+  domainRuntime?.setDynamicSkillMountingService(service)
   return mountDualTransportRoutes(ctx, {
     ...buildDynamicSkillTransportOptions(service, config),
     extraDisposers: [
       () => {
-        if (getSharedDynamicSkillMountingService() === service) {
-          setSharedDynamicSkillMountingService(null)
+        if (domainRuntime?.getDynamicSkillMountingService() === service) {
+          domainRuntime.setDynamicSkillMountingService(null)
         }
       },
     ],

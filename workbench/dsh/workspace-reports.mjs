@@ -44,11 +44,12 @@ import {
   validateWorkspaceStageConfig,
 } from '../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs'
 import {
-  getSharedPackBindingsForPack,
-  getSharedSidecarEndpoints,
-} from './active-tasks-registry.mjs'
-import { getRegisteredDomainReportPresets, getRegisteredDomainStageViews } from './domain-extensions.mjs'
-import { detectWorkspaceSignals } from './skills.mjs'
+  collectInlineDomainReportPresets,
+  collectInlineDomainStageViews,
+  detectGitWorkspaceSignals,
+  resolveDomainPackHostRuntime,
+  resolvePackBindingsGetter,
+} from './domain-pack-runtime.mjs'
 import {
   HostRouteError,
   failHostRoute as fail,
@@ -1266,41 +1267,53 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
   // Latest queried fingerprint per `(workspaceId, reportId)` for non-blocking `stale: true` detection on `/list`
   const lastQueriedByReport = new Map()
 
+  const domainRuntime = resolveDomainPackHostRuntime({
+    domainRuntime: config.domainRuntime,
+    ctx,
+  })
+  const packBindingsGetter = resolvePackBindingsGetter({
+    domainRuntime,
+    ctx,
+    domainPackBindings: config.domainPackBindings,
+    getBindingsForPack: config.getBindingsForPack,
+  })
+
   function getSidecarEndpoints() {
-    return config.sidecarEndpoints ?? getSharedSidecarEndpoints()
+    if (config.sidecarEndpoints) return config.sidecarEndpoints
+    if (domainRuntime) return domainRuntime.getSidecarEndpointsView()
+    const sidecarsSvc = safeService(ctx, 'phytorySidecars')
+    if (sidecarsSvc && typeof sidecarsSvc.getEndpoint === 'function') {
+      return { get: (packId) => sidecarsSvc.getEndpoint(packId) }
+    }
+    return null
   }
 
   function getPackBindings(packId) {
     if (!packId) return {}
-    if (isPlainObject(config.domainPackBindings) && Object.hasOwn(config.domainPackBindings, packId)) {
-      return isPlainObject(config.domainPackBindings[packId]) ? config.domainPackBindings[packId] : {}
-    }
-    const sidecarsSvc = safeService(ctx, 'phytorySidecars')
-    if (sidecarsSvc && typeof sidecarsSvc.getBindings === 'function') {
-      return sidecarsSvc.getBindings(packId)
-    }
-    return getSharedPackBindingsForPack(packId)
+    return packBindingsGetter(packId)
   }
 
   function detectSignalsForWorkspace(workspacePath) {
     if (typeof config.detectWorkspaceSignals === 'function') {
       return config.detectWorkspaceSignals(workspacePath) ?? []
     }
-    return detectWorkspaceSignals(workspacePath)
+    return detectGitWorkspaceSignals(workspacePath)
   }
 
   function getDomainPresets() {
     if (typeof config.getDomainReportPresets === 'function') {
       return config.getDomainReportPresets() ?? []
     }
-    return getRegisteredDomainReportPresets(config.domainExtensions)
+    if (domainRuntime) return domainRuntime.getReportPresets(config.domainExtensions)
+    return collectInlineDomainReportPresets(config.domainExtensions)
   }
 
   function getDomainStageViews() {
     if (typeof config.getDomainStageViews === 'function') {
       return config.getDomainStageViews() ?? []
     }
-    return getRegisteredDomainStageViews(config.domainExtensions)
+    if (domainRuntime) return domainRuntime.getStageViews(config.domainExtensions)
+    return collectInlineDomainStageViews(config.domainExtensions)
   }
 
   function cacheKey(workspaceId, reportId, canonicalScope) {
@@ -1594,7 +1607,7 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
       })
     }
 
-    const workspaceSignals = workspace ? await detectWorkspaceSignals(workspace.path) : []
+    const workspaceSignals = workspace ? await detectSignalsForWorkspace(workspace.path) : []
     const stageAssets = workspace
       ? await loadWorkspaceStageAssets(workspace.path)
       : { stageConfig: null, stageViews: [], analysisIndexes: [], variableDictionaries: [], warnings: [] }

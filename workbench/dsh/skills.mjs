@@ -9,8 +9,6 @@
  *       Enforces the `user-only` redline so other skills or subagents cannot silently invoke
  *       user-only skills.
  */
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
 import {
   assertSkillInvocationAllowed,
   buildEffectiveSkillsCatalog,
@@ -26,29 +24,17 @@ import {
   safeService,
   sendJson as send,
 } from './host-utils.mjs'
-import { getSharedPackBindingsForPack } from './active-tasks-registry.mjs'
 import {
-  getAllRegisteredDomainSkills,
-  getDomainSkillIndexForPreset,
-  getGlobalNonDomainModeSkills,
-} from './domain-skill-registry.mjs'
+  detectGitWorkspaceSignals,
+  resolveDomainPackHostRuntime,
+  resolvePackBindingsGetter,
+  resolveWorkspaceCwd,
+} from './domain-pack-runtime.mjs'
+
+export { detectGitWorkspaceSignals as detectWorkspaceSignals }
 
 const ALLOWED_QUERY_KEYS = new Set(['workspaceId', 'sessionId', 'agentPreset'])
 const MAX_JSON_BODY = 64 * 1024
-
-/**
- * Detect whether the workspace is backed by Git.
- */
-export function detectWorkspaceSignals(cwd) {
-  if (typeof cwd !== 'string' || !cwd.trim()) return []
-  const signals = []
-  try {
-    if (existsSync(join(cwd, '.git'))) {
-      signals.push('git')
-    }
-  } catch { /* non-existent or unreadable cwd */ }
-  return signals
-}
 
 function validateOptionalId(value, name) {
   if (value === null || value === undefined || value === '') return undefined
@@ -57,60 +43,6 @@ function validateOptionalId(value, name) {
     fail(400, `invalid ${name}`)
   }
   return trimmed
-}
-
-function resolveSessionCwd(ctx, sessionId) {
-  if (!sessionId) return undefined
-  const sessions = safeService(ctx, 'sessions')
-  if (!sessions) return undefined
-
-  const live = typeof sessions.get === 'function'
-    ? sessions.get(sessionId)
-    : typeof sessions.sessionOf === 'function'
-      ? sessions.sessionOf(sessionId)
-      : undefined
-  const candidate = live?.cwd ?? live?.workingDirectory ?? live?.meta?.cwd
-  if (typeof candidate === 'string' && candidate.trim()) {
-    return candidate.trim()
-  }
-
-  if (typeof sessions.list === 'function') {
-    const listed = sessions.list()
-    if (Array.isArray(listed)) {
-      const match = listed.find(item => item && item.id === sessionId)
-      const listCwd = match?.cwd ?? match?.workingDirectory ?? match?.meta?.cwd
-      if (typeof listCwd === 'string' && listCwd.trim()) return listCwd.trim()
-    }
-  }
-  return undefined
-}
-
-function resolveWorkspaceCwd(ctx, workspaceId) {
-  if (!workspaceId) return undefined
-  const registry = safeService(ctx, 'workspaceRegistry')
-  if (!registry || typeof registry.get !== 'function') return undefined
-  const workspace = registry.get(workspaceId)
-  if (typeof workspace?.path === 'string' && workspace.path.trim()) {
-    return workspace.path.trim()
-  }
-  return undefined
-}
-
-function resolveCwd(ctx, config, { sessionId, workspaceId }) {
-  const fromSession = resolveSessionCwd(ctx, sessionId)
-  if (fromSession) return fromSession
-
-  const fromWorkspace = resolveWorkspaceCwd(ctx, workspaceId)
-  if (fromWorkspace) return fromWorkspace
-
-  const workingDir = safeService(ctx, 'workingDirectory')
-  if (typeof workingDir?.defaultDirectory === 'string' && workingDir.defaultDirectory.trim()) {
-    return workingDir.defaultDirectory.trim()
-  }
-  if (typeof config?.defaultCwd === 'string' && config.defaultCwd.trim()) {
-    return config.defaultCwd.trim()
-  }
-  return process.cwd()
 }
 
 async function disposeLease(lease) {
@@ -213,17 +145,17 @@ export function createSkillsHandler(ctx, config = {}) {
   ])
   const signalDetector = typeof config.detectWorkspaceSignals === 'function'
     ? config.detectWorkspaceSignals
-    : detectWorkspaceSignals
-  const getBindingsForPack = (packId) => {
-    if (config.domainPackBindings && typeof config.domainPackBindings === 'object' && Object.hasOwn(config.domainPackBindings, packId)) {
-      return config.domainPackBindings[packId] || {}
-    }
-    const sidecarsSvc = safeService(ctx, 'phytorySidecars')
-    if (sidecarsSvc && typeof sidecarsSvc.getBindings === 'function') {
-      return sidecarsSvc.getBindings(packId)
-    }
-    return getSharedPackBindingsForPack(packId)
-  }
+    : detectGitWorkspaceSignals
+  const domainRuntime = resolveDomainPackHostRuntime({
+    domainRuntime: config.domainRuntime,
+    ctx,
+  })
+  const getBindingsForPack = resolvePackBindingsGetter({
+    domainRuntime,
+    ctx,
+    domainPackBindings: config.domainPackBindings,
+    getBindingsForPack: config.getBindingsForPack,
+  })
 
   const getCustomDomainSkills = typeof config.getDomainSkills === 'function'
     ? config.getDomainSkills
@@ -232,7 +164,8 @@ export function createSkillsHandler(ctx, config = {}) {
   const getCheckInvocationDomainSkills = () => {
     const seen = new Set()
     const out = []
-    for (const item of [...getCustomDomainSkills(), ...getAllRegisteredDomainSkills()]) {
+    const runtimeAll = domainRuntime ? domainRuntime.getAllRegisteredDomainSkills() : []
+    for (const item of [...getCustomDomainSkills(), ...runtimeAll]) {
       if (!item || typeof item.name !== 'string' || seen.has(item.name)) continue
       seen.add(item.name)
       out.push(item)
@@ -243,16 +176,20 @@ export function createSkillsHandler(ctx, config = {}) {
   const getScopedDomainSkills = ({ workspaceSignals, effectivePreset }) => {
     const seen = new Set()
     const out = []
-    const runtimePresetSkills = getDomainSkillIndexForPreset(effectivePreset, {
-      workspaceSignals,
-      getBindingsForPack,
-      includeUnreadyDatasets: true,
-    })
-    const runtimeGlobalSkills = getGlobalNonDomainModeSkills({
-      workspaceSignals,
-      getBindingsForPack,
-      includeUnreadyDatasets: true,
-    })
+    const runtimePresetSkills = domainRuntime
+      ? domainRuntime.getDomainSkillIndexForPreset(effectivePreset, {
+          workspaceSignals,
+          getBindingsForPack,
+          includeUnreadyDatasets: true,
+        })
+      : []
+    const runtimeGlobalSkills = domainRuntime
+      ? domainRuntime.getGlobalNonDomainModeSkills({
+          workspaceSignals,
+          getBindingsForPack,
+          includeUnreadyDatasets: true,
+        })
+      : []
     for (const raw of [...getCustomDomainSkills(), ...runtimeGlobalSkills, ...runtimePresetSkills]) {
       if (!raw || typeof raw.name !== 'string' || seen.has(raw.name)) continue
       seen.add(raw.name)
@@ -303,7 +240,12 @@ export function createSkillsHandler(ctx, config = {}) {
       const workspaceId = validateOptionalId(url.searchParams.get('workspaceId'), 'workspaceId')
       const sessionId = validateOptionalId(url.searchParams.get('sessionId'), 'sessionId')
       const agentPreset = validateOptionalId(url.searchParams.get('agentPreset'), 'agentPreset')
-      const cwd = resolveCwd(ctx, config, { sessionId, workspaceId })
+      const cwd = resolveWorkspaceCwd(ctx, {
+        sessionId,
+        workspaceId,
+        defaultCwd: config?.defaultCwd,
+        fallbackToProcessCwd: true,
+      })
       const workspaceSignals = signalDetector(cwd)
       const effectivePreset = resolveEffectivePreset(ctx, { sessionId, agentPreset })
       const domainSkills = getScopedDomainSkills({ workspaceSignals, effectivePreset })

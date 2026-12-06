@@ -8,11 +8,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { createDomainPackController } from '../../src/domain-packs/controller.mjs';
 import { makeTestPackDirs } from '../test-helpers.mjs';
-import {
-  clearDomainModeRuntimeRegistry,
-  loadAndRegisterDomainPackCatalog,
-} from '../../../../workbench/dsh/domain-skill-registry.mjs';
-import { createDomainModeCapabilitiesHandler } from '../../../../workbench/dsh/domain-presets.mjs';
+import { createDomainPackHostRuntime } from '../../../../workbench/dsh/domain-pack-runtime.mjs';
 import { apply as applyDomainModeScopePlugin } from '../../../../workbench/dsh/domain-mode-scope-plugin.mjs';
 import { getDomainPresetMcpLifecycleStatus } from '../../../../workbench/dsh/domain-pack-mcp.mjs';
 
@@ -72,12 +68,13 @@ test(
     const { default: SystemPrompt } = await import(require.resolve('@deepseek-ai/dsh-system-prompt'));
 
     const ctx = new Context();
+    let domainRuntime = null;
     t.after(async () => {
       for (const [k, v] of Object.entries(savedEnv)) {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;
       }
-      clearDomainModeRuntimeRegistry();
+      domainRuntime?.dispose();
       await ctx.fiber.dispose();
       await rm(root, { recursive: true, force: true });
     });
@@ -92,14 +89,15 @@ test(
 
     await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
     const overlay = ctrl.getOverlayContribution();
-    await loadAndRegisterDomainPackCatalog(overlay.domainExtensions);
+    domainRuntime = createDomainPackHostRuntime({ domainExtensions: overlay.domainExtensions });
+    await domainRuntime.loadCatalog();
 
-    // 2. GET /thoughtdag/api/domain-extensions computes static readOnlyToolCount === 1 with ZERO processes spawned
-    const capsHandler = createDomainModeCapabilitiesHandler({});
+    // 2. GET /thoughtdag/api/workbench/extensions computes static readOnlyToolCount === 1 with ZERO processes spawned
+    const { metadataHandler } = domainRuntime.createExtensionsHandlers();
     let capsStatus = 0;
     let capsBody = null;
-    await capsHandler(
-      { method: 'GET', url: '/thoughtdag/api/domain-extensions?presetId=smoke-neutral', headers: { host: '127.0.0.1:3080' } },
+    await metadataHandler(
+      { method: 'GET', url: '/thoughtdag/api/workbench/extensions?presetId=smoke-neutral', headers: { host: '127.0.0.1:3080' } },
       {
         writeHead(s) { capsStatus = s; },
         end(raw) { capsBody = JSON.parse(String(raw)); },
@@ -139,6 +137,7 @@ test(
     const domainScope = createScope(ctx, domainKey);
 
     applyDomainModeScopePlugin(domainScope.ctx, {
+      domainRuntime,
       packId: 'smoke-fixture-pack',
       packName: 'Smoke Fixture Pack',
       presetId: 'smoke-neutral',

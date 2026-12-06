@@ -20,10 +20,7 @@ import {
   formatMcpPublicToolName,
   isForbiddenOptionalCredentialEnvVar,
 } from '../../packages/workbench-protocols/src/domain-mode-contract.mjs'
-import {
-  getAllRegisteredDomainMcpServers,
-  getRegisteredDomainMcpServersForPreset,
-} from './domain-skill-registry.mjs'
+import { resolveDomainPackHostRuntime } from './domain-pack-runtime.mjs'
 import { isPlainObject, safeService } from './host-utils.mjs'
 import { appendBoundedRedactedJsonAuditEntry } from './redacted-audit-store.mjs'
 
@@ -588,7 +585,8 @@ function resolveActivePresetForExec(ctx, exec) {
 export function registerDomainPackMcpPreExecuteGuard(
   ctx,
   {
-    getServers = getAllRegisteredDomainMcpServers,
+    domainRuntime = null,
+    getServers = null,
     presetId = null,
     stateDir = null,
     auditFilePath = null,
@@ -596,6 +594,7 @@ export function registerDomainPackMcpPreExecuteGuard(
   } = {},
 ) {
   if (!ctx || typeof ctx.on !== 'function') return () => {}
+  const runtime = resolveDomainPackHostRuntime({ domainRuntime, ctx })
   const resolvedAuditPath =
     (typeof auditFilePath === 'string' && auditFilePath.trim())
     || (typeof stateDir === 'string' && stateDir.trim()
@@ -605,13 +604,21 @@ export function registerDomainPackMcpPreExecuteGuard(
   const explicitPresetId = typeof presetId === 'string' && presetId.trim() ? presetId.trim() : null
   const inferredPresetId = explicitPresetId ?? (typeof ctx === 'object' && ctx !== null ? (scopePresetByCtx.get(ctx) ?? null) : null)
   const isScopedGuard = inferredPresetId !== null
+  const resolveServers = typeof getServers === 'function'
+    ? getServers
+    : () => {
+        if (!runtime) return []
+        return isScopedGuard
+          ? runtime.getMcpServersForPreset(inferredPresetId)
+          : runtime.getAllMcpServers()
+      }
 
   const evaluateAndAudit = async (exec) => {
     evaluatedPreExecuteCalls.add(exec)
     const activePresetId = isScopedGuard
       ? inferredPresetId
       : resolveActivePresetForExec(ctx, exec)
-    const servers = typeof getServers === 'function' ? (getServers() ?? []) : []
+    const servers = resolveServers() ?? []
     const evaluation = evaluateMcpToolPreExecutePolicy(exec.name, servers, { activePresetId })
     if (!evaluation.handled) {
       return null
@@ -726,6 +733,7 @@ export function createDomainPresetMcpCoordinator(
   {
     packId,
     presetId,
+    domainRuntime = null,
     packVersionDir = null,
     servers = null,
     dshNodeModulesDir = null,
@@ -737,6 +745,7 @@ export function createDomainPresetMcpCoordinator(
     selectedHoldTtlMs = DEFAULT_SELECTED_HOLD_TTL_MS,
   } = {},
 ) {
+  const runtime = resolveDomainPackHostRuntime({ domainRuntime, ctx })
   const activeAgentIds = new Set()
   const realLiveAgentIds = new Set()
   /** @type {Map<string, ReturnType<typeof setTimeout>>} */
@@ -768,7 +777,7 @@ export function createDomainPresetMcpCoordinator(
 
   function getServers() {
     if (Array.isArray(servers)) return servers
-    if (presetId) return getRegisteredDomainMcpServersForPreset(presetId)
+    if (presetId && runtime) return runtime.getMcpServersForPreset(presetId)
     return []
   }
 

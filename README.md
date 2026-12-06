@@ -37,7 +37,7 @@ Key base capabilities implemented in this repository:
 
 1. **`dsh` owns the agent loop.** Turn execution, approvals, and tool admission live in `@deepseek-ai/dsh`. The browser workbench never creates a parallel model-calling loop.
 2. **No browser-stored API secrets.** `localStorage` and `IndexedDB` store transient UI preferences only. `scripts/check_base_compliance.mjs` fails if base code reads or writes provider or judge credentials in `localStorage`.
-3. **Host-controlled extension slots.** Domain packs register presets, ledger views, and isolated panels via `@phytory/workbench-protocols` and `workbench/dsh/domain-extensions.mjs` without altering base UI internals.
+3. **Host-controlled extension slots.** Domain packs register presets, ledger views, and isolated panels via `@phytory/workbench-protocols` and `workbench/dsh/domain-pack-runtime.mjs` without altering base UI internals.
 4. **Zero telemetry.** No analytics, crash reporters, or outbound tracking run during builds or execution.
 
 ## Quick Start
