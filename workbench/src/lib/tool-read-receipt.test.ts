@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { extractNodeWorkspaceArtifactPaths } from './execution-context.ts';
 import { decodeGraph, encodeGraph } from './model.ts';
 import { createSessionLogDecoder } from './session-turns.ts';
 import {
@@ -714,6 +715,260 @@ test('extractToolReadReceiptFromLog classifies mcp__* calls as mcp-read with ext
     },
   })!;
   assert.deepEqual(decoded.nodes[0].data.toolReadReceipt, receipt);
+  const redecoded = decodeGraph(encodeGraph(decoded, decoded))!;
+  assert.deepEqual(redecoded.nodes[0].data.toolReadReceipt, receipt);
+});
+
+test('extractToolReadReceiptFromLog extracts command, file-read, and artifact-write entries from ok run_forma calls and feeds Output Citation while rejecting failed, denied, or escaping paths', () => {
+  const log = jsonl([
+    { type: 'session', id: 'sess-forma-rcpt', cwd: '/work/lab' },
+    { type: 'turn/start', seq: 1, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, data: { id: 'u1', source: { kind: 'user', rpcId: 'req-forma-1' }, content: '建一个实验支架并检查旧模型' } },
+    // 1. Successful run_forma eval reading script + exporting glb/png/svg (also contains out-of-workspace trap to verify filtering)
+    {
+      type: 'tool/call',
+      seq: 3,
+      data: {
+        callId: 'c-forma-eval',
+        name: 'run_forma',
+        arguments: JSON.stringify({
+          action: 'eval',
+          file: 'models/bracket.forma',
+          out: 'models/bracket.glb',
+          render: 'models/bracket_iso.png',
+          draw: 'models/bracket.svg',
+        }),
+      },
+    },
+    {
+      type: 'tool/result',
+      seq: 4,
+      data: {
+        message: {
+          source: { kind: 'tool', callId: 'c-forma-eval' },
+          isError: false,
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              ok: true,
+              action: 'eval',
+              command: 'forma eval --out models/bracket.glb --render models/bracket_iso.png --draw models/bracket.svg --json models/bracket.forma',
+              workspaceBound: true,
+              exitCode: 0,
+              artifacts: [
+                { path: 'models/bracket.glb', kind: 'mesh', format: 'glb' },
+                { path: 'models/bracket_iso.png', kind: 'render', format: 'png' },
+                { path: 'models/bracket.svg', kind: 'drawing', format: 'svg' },
+                { path: '../outside/escape.glb', kind: 'mesh', format: 'glb' },
+              ],
+              exportedPaths: ['models/bracket.glb', '/etc/passwd'],
+              readFiles: ['models/bracket.forma', '../secret.forma'],
+              provenance: { engine: 'forma', binaryMode: 'configured' },
+            }),
+          }],
+        },
+      },
+    },
+    // 2. Successful run_forma inspect (inspectedPath + readFiles deduplicated)
+    {
+      type: 'tool/call',
+      seq: 5,
+      data: {
+        callId: 'c-forma-inspect',
+        name: 'run_forma',
+        arguments: JSON.stringify({ action: 'inspect', file: 'models/existing.stl' }),
+      },
+    },
+    {
+      type: 'tool/result',
+      seq: 6,
+      data: {
+        message: {
+          source: { kind: 'tool', callId: 'c-forma-inspect' },
+          isError: false,
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              ok: true,
+              action: 'inspect',
+              command: 'forma inspect --json models/existing.stl',
+              workspaceBound: true,
+              exitCode: 0,
+              inspectedPath: 'models/existing.stl',
+              readFiles: ['models/existing.stl'],
+              artifacts: [],
+              exportedPaths: [],
+              provenance: { engine: 'forma', binaryMode: 'configured' },
+            }),
+          }],
+        },
+      },
+    },
+    // 3. Failed run_forma (ok: false, exitCode: 1) MUST emit ONLY error command entry, zero writes/reads
+    {
+      type: 'tool/call',
+      seq: 7,
+      data: {
+        callId: 'c-forma-fail',
+        name: 'run_forma',
+        arguments: JSON.stringify({ action: 'eval', file: 'models/broken.forma', out: 'models/broken.glb' }),
+      },
+    },
+    {
+      type: 'tool/result',
+      seq: 8,
+      data: {
+        message: {
+          source: { kind: 'tool', callId: 'c-forma-fail' },
+          isError: false,
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              ok: false,
+              code: 'FORMA_NONZERO_EXIT',
+              action: 'eval',
+              command: 'forma eval --out models/broken.glb --json models/broken.forma',
+              workspaceBound: true,
+              exitCode: 1,
+              error: 'syntax error at line 3',
+              artifacts: [{ path: 'models/broken.glb', kind: 'mesh', format: 'glb' }],
+              exportedPaths: ['models/broken.glb'],
+              readFiles: ['models/broken.forma'],
+            }),
+          }],
+        },
+      },
+    },
+    // 4. Approval-denied run_forma MUST emit ONLY error command entry, zero writes/reads
+    {
+      type: 'tool/call',
+      seq: 9,
+      data: {
+        callId: 'c-forma-denied',
+        name: 'run_forma',
+        arguments: JSON.stringify({ action: 'render', code: 'box(1,1,1)', out: 'models/denied.png' }),
+      },
+    },
+    { type: 'approval/asked', seq: 10, data: { id: 'apr-forma', toolName: 'run_forma', callId: 'c-forma-denied' } },
+    { type: 'approval/decided', seq: 11, data: { id: 'apr-forma', outcome: 'deny' } },
+    {
+      type: 'tool/result',
+      seq: 12,
+      data: {
+        message: {
+          source: { kind: 'tool', callId: 'c-forma-denied' },
+          isError: true,
+          content: [{ type: 'text', text: 'denied by user' }],
+        },
+      },
+    },
+    // 5. Thrown confinement error (isError: true, plain text)
+    {
+      type: 'tool/call',
+      seq: 13,
+      data: {
+        callId: 'c-forma-throw',
+        name: 'run_forma',
+        arguments: JSON.stringify({ action: 'eval', code: 'box(1,1,1)', out: '../evil.glb' }),
+      },
+    },
+    {
+      type: 'tool/result',
+      seq: 14,
+      data: {
+        message: {
+          source: { kind: 'tool', callId: 'c-forma-throw' },
+          isError: true,
+          content: [{ type: 'text', text: 'out escapes workspace root' }],
+        },
+      },
+    },
+    { type: 'turn/end', seq: 15, data: { turn: 1, reason: { kind: 'completed' } } },
+  ]);
+
+  const receipt = extractToolReadReceiptFromLog(log, {
+    requestId: 'req-forma-1',
+    extractedAt: '2026-12-06T14:50:00.000Z',
+  });
+
+  // Expected entries:
+  // eval: 1 command + 1 file-read + 3 artifact-write = 5
+  // inspect: 1 command + 1 file-read = 2
+  // fail: 1 command (error)
+  // denied: 1 command (error)
+  // throw: 1 command (error)
+  // total = 10
+  assert.equal(receipt.entries.length, 10);
+
+  assert.deepEqual(receipt.entries[0], {
+    id: 'c-forma-eval',
+    kind: 'command',
+    tool: 'run_forma',
+    status: 'ok',
+    summary: 'forma eval --out models/bracket.glb --render models/bracket_iso.png --draw models/bracket.svg --json models/bracket.forma',
+  });
+  assert.deepEqual(receipt.entries[1], {
+    id: 'c-forma-eval:read:1',
+    kind: 'file-read',
+    tool: 'run_forma',
+    status: 'ok',
+    path: 'models/bracket.forma',
+  });
+  assert.deepEqual(receipt.entries.slice(2, 5), [
+    { id: 'c-forma-eval:artifact:1', kind: 'artifact-write', tool: 'run_forma', status: 'ok', path: 'models/bracket.glb' },
+    { id: 'c-forma-eval:artifact:2', kind: 'artifact-write', tool: 'run_forma', status: 'ok', path: 'models/bracket_iso.png' },
+    { id: 'c-forma-eval:artifact:3', kind: 'artifact-write', tool: 'run_forma', status: 'ok', path: 'models/bracket.svg' },
+  ]);
+
+  assert.deepEqual(receipt.entries[5], {
+    id: 'c-forma-inspect',
+    kind: 'command',
+    tool: 'run_forma',
+    status: 'ok',
+    summary: 'forma inspect --json models/existing.stl',
+  });
+  assert.deepEqual(receipt.entries[6], {
+    id: 'c-forma-inspect:read:1',
+    kind: 'file-read',
+    tool: 'run_forma',
+    status: 'ok',
+    path: 'models/existing.stl',
+  });
+
+  assert.equal(receipt.entries[7].kind, 'command');
+  assert.equal(receipt.entries[7].status, 'error');
+  assert.equal(receipt.entries[7].errorDetail, 'syntax error at line 3');
+
+  assert.equal(receipt.entries[8].kind, 'command');
+  assert.equal(receipt.entries[8].status, 'error');
+  assert.equal(receipt.entries[8].errorDetail, '审批已拒绝');
+
+  assert.equal(receipt.entries[9].kind, 'command');
+  assert.equal(receipt.entries[9].status, 'error');
+  assert.equal(receipt.entries[9].errorDetail, 'out escapes workspace root');
+
+  // Verified file-reads & Output Citation workspace artifact extraction
+  assert.equal(hasVerifiedFileRead(receipt, 'models/bracket.forma'), true);
+  assert.equal(hasVerifiedFileRead(receipt, 'models/existing.stl'), true);
+  assert.equal(hasVerifiedFileRead(receipt, 'models/broken.forma'), false);
+  assert.equal(hasVerifiedFileRead(receipt, '../secret.forma'), false);
+
+  const decoded = decodeGraph({
+    version: 1,
+    state: {
+      nodes: [{
+        id: 'n-forma',
+        position: { x: 0, y: 0 },
+        data: { kind: 'thought', question: 'Q', response: 'A', dshTurnState: 'completed', toolReadReceipt: receipt },
+      }],
+      edges: [],
+    },
+  })!;
+  assert.deepEqual(extractNodeWorkspaceArtifactPaths(decoded.nodes[0]), [
+    'models/bracket.glb',
+    'models/bracket_iso.png',
+    'models/bracket.svg',
+  ]);
   const redecoded = decodeGraph(encodeGraph(decoded, decoded))!;
   assert.deepEqual(redecoded.nodes[0].data.toolReadReceipt, receipt);
 });

@@ -395,6 +395,18 @@ export const PHYTORY_RESEARCH_ACTION_SKILLS = Object.freeze([
     keywords: ['chart', 'plot', 'stats', 'statistics', '图表', '统计', '可视化'],
   }),
   Object.freeze({
+    name: 'forma',
+    role: 'research-action',
+    invocationPolicy: 'composable',
+    category: 'research-action',
+    titleZh: '无头 3D 参数化建模',
+    description: '调用受管工具 run_forma 编写 Forma-Pipe 脚本生成 3D 网格（.glb/.stl/.obj）、多视角渲染与工程三视图 (Headless parametric 3D modeling via run_forma)',
+    order: 325,
+    requiresInitializedWorkspace: false,
+    workItemTargetKind: null,
+    keywords: ['forma', '3d', 'cad', 'mesh', 'glb', 'stl', 'obj', 'svg', 'modeling', '建模', '零件', '装置', '三视图', '几何'],
+  }),
+  Object.freeze({
     name: 'paper-plot',
     role: 'research-action',
     invocationPolicy: 'user-only',
@@ -481,7 +493,7 @@ export function filterVisibleCatalogSkills(
 }
 
 /**
- * Build the effective skills catalog combining base 24 methodology + 5 research-action
+ * Build the effective skills catalog combining base 24 methodology + 6 research-action
  * skills with domain pack registered extensions, enforcing base symbol protection and
  * workspace visibility signals.
  */

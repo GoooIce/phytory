@@ -429,6 +429,151 @@ function extractErrorDetail(
   return firstLine ? collapseWhitespace(firstLine, MAX_ERROR_CHARS) : undefined;
 }
 
+function isSafeWorkspaceRelativeReceiptPath(normalized: string | undefined): normalized is string {
+  if (!normalized) return false;
+  if (normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) return false;
+  const segments = normalized.split('/');
+  return !segments.some(seg => !seg || seg === '.' || seg === '..');
+}
+
+function synthesizeFormaCommandSummary(
+  args: Record<string, unknown> | null,
+  resultJson: Record<string, unknown> | null,
+): string | undefined {
+  const fromResult = firstStringArg(resultJson, ['command']);
+  if (fromResult) return collapseWhitespace(fromResult, MAX_SUMMARY_CHARS);
+  const action = firstStringArg(resultJson, ['action', 'subcommand']) ?? firstStringArg(args, ['action']);
+  if (!action) return undefined;
+  const parts = ['forma', action];
+  const file = firstStringArg(args, ['file']);
+  const out = firstStringArg(args, ['out']);
+  const render = firstStringArg(args, ['render']);
+  const draw = firstStringArg(args, ['draw']);
+  if (out) parts.push('--out', out);
+  if (render) parts.push('--render', render);
+  if (draw) parts.push('--draw', draw);
+  if (file) parts.push(file);
+  return collapseWhitespace(parts.join(' '), MAX_SUMMARY_CHARS);
+}
+
+function classifyFormaToolEntries(
+  tool: SessionTool,
+  id: string,
+  args: Record<string, unknown> | null,
+  meta: Record<string, unknown> | null,
+  resultJson: Record<string, unknown> | null,
+  workspaceRoot: string | null,
+  supplement: RawToolResultSupplement | undefined,
+  denied: boolean,
+  baseError: boolean,
+): ToolReadReceiptEntry[] {
+  const exitCodeMeta = typeof meta?.exitCode === 'number' ? meta.exitCode : undefined;
+  const exitCodeResult = typeof resultJson?.exitCode === 'number' ? resultJson.exitCode : undefined;
+  const isFormaError = Boolean(
+    baseError
+    || resultJson?.ok === false
+    || (exitCodeMeta !== undefined && exitCodeMeta !== 0)
+    || (exitCodeResult !== undefined && exitCodeResult !== 0)
+    || (typeof resultJson?.error === 'string' && resultJson.error.trim() !== ''),
+  );
+  const status: 'ok' | 'error' = isFormaError ? 'error' : 'ok';
+  const summary = synthesizeFormaCommandSummary(args, resultJson);
+  const errorDetail = status === 'error'
+    ? (denied
+        ? '审批已拒绝'
+        : (typeof resultJson?.error === 'string' && resultJson.error.trim()
+            ? collapseWhitespace(resultJson.error, MAX_ERROR_CHARS)
+            : extractErrorDetail(tool.result, supplement, denied)))
+    : undefined;
+
+  const entries: ToolReadReceiptEntry[] = [
+    {
+      id,
+      kind: 'command',
+      tool: tool.name,
+      status,
+      ...(summary ? { summary } : {}),
+      ...(errorDetail ? { errorDetail } : {}),
+    },
+  ];
+
+  if (status !== 'ok' || !resultJson) {
+    return entries;
+  }
+
+  const seenReads = new Set<string>();
+  const addRead = (rawPath: unknown) => {
+    if (typeof rawPath !== 'string') return;
+    const normalized = normalizeReceiptWorkspacePath(rawPath, workspaceRoot);
+    if (!isSafeWorkspaceRelativeReceiptPath(normalized) || seenReads.has(normalized)) return;
+    seenReads.add(normalized);
+    entries.push({
+      id: `${id}:read:${seenReads.size}`,
+      kind: 'file-read',
+      tool: tool.name,
+      status: 'ok',
+      path: normalized,
+    });
+  };
+
+  if (Array.isArray(resultJson.readFiles)) {
+    for (const item of resultJson.readFiles) addRead(item);
+  }
+  addRead(resultJson.inspectedPath);
+
+  const seenArtifacts = new Set<string>();
+  const addArtifact = (rawPath: unknown) => {
+    if (typeof rawPath !== 'string') return;
+    const normalized = normalizeReceiptWorkspacePath(rawPath, workspaceRoot);
+    if (!isSafeWorkspaceRelativeReceiptPath(normalized) || seenArtifacts.has(normalized)) return;
+    seenArtifacts.add(normalized);
+    entries.push({
+      id: `${id}:artifact:${seenArtifacts.size}`,
+      kind: 'artifact-write',
+      tool: tool.name,
+      status: 'ok',
+      path: normalized,
+    });
+  };
+
+  if (Array.isArray(resultJson.artifacts)) {
+    for (const item of resultJson.artifacts) {
+      if (typeof item === 'string') addArtifact(item);
+      else addArtifact(asRecord(item)?.path);
+    }
+  }
+  if (Array.isArray(resultJson.exportedPaths)) {
+    for (const item of resultJson.exportedPaths) addArtifact(item);
+  }
+
+  return entries;
+}
+
+function classifyToolEntries(
+  tool: SessionTool,
+  index: number,
+  workspaceRoot: string | null,
+  supplement: RawToolResultSupplement | undefined,
+  denied: boolean,
+): ToolReadReceiptEntry[] {
+  const canonical = canonicalToolName(tool.name);
+  if (canonical === 'run_forma') {
+    const args = parseJsonObject(tool.call);
+    const meta = supplement?.meta ?? null;
+    const resultJson = parseJsonObject(tool.result);
+    const id = tool.callId || `tool-${index + 1}-${canonical}`;
+    const baseError = Boolean(
+      denied
+      || tool.resultMessage?.isError === true
+      || (tool.resultMessage as Record<string, unknown> | undefined)?.is_error === true
+      || supplement?.isError === true,
+    );
+    return classifyFormaToolEntries(tool, id, args, meta, resultJson, workspaceRoot, supplement, denied, baseError);
+  }
+  const single = classifyToolEntry(tool, index, workspaceRoot, supplement, denied);
+  return single ? [single] : [];
+}
+
 function classifyToolEntry(
   tool: SessionTool,
   index: number,
@@ -672,8 +817,8 @@ export function extractToolReadReceiptFromLog(
   targetTurn.tools.forEach((tool, idx) => {
     const supplement = supplementForTool(tool, parsed);
     const denied = Boolean(tool.denied || (tool.callId && deniedCallIds.has(tool.callId)));
-    const entry = classifyToolEntry(tool, idx, workspaceRoot, supplement, denied);
-    if (entry) entries.push(entry);
+    const classified = classifyToolEntries(tool, idx, workspaceRoot, supplement, denied);
+    if (classified.length > 0) entries.push(...classified);
   });
 
   const turnNumber = typeof targetTurn.turn === 'number'

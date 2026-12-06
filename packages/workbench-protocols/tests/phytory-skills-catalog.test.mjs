@@ -91,14 +91,14 @@ for (const name of ['chief-of-staff', 'loop-me', 'software-factory']) {
   });
 }
 
-test('catalog includes 24 methodology skills plus 5 base research-action skills with zero HL/ask-hl/misc leakage', () => {
+test('catalog includes 24 methodology skills plus 6 base research-action skills with zero HL/ask-hl/misc leakage', () => {
   assert.equal(PHYTORY_METHODOLOGY_SKILLS.length, 24);
-  assert.equal(PHYTORY_RESEARCH_ACTION_SKILLS.length, 5);
-  assert.equal(PHYTORY_SKILLS_CATALOG.length, 29);
+  assert.equal(PHYTORY_RESEARCH_ACTION_SKILLS.length, 6);
+  assert.equal(PHYTORY_SKILLS_CATALOG.length, 30);
 
   const directories = readdirSync(join(REPO_ROOT, '.dsh', 'skills'), { withFileTypes: true })
     .filter(entry => entry.isDirectory()).map(entry => entry.name).sort();
-  assert.equal(directories.length, 29);
+  assert.equal(directories.length, 30);
   assert.deepEqual(directories, PHYTORY_SKILLS_CATALOG.map(skill => skill.name).sort());
 
   const names = new Set();
@@ -119,8 +119,10 @@ test('catalog includes 24 methodology skills plus 5 base research-action skills 
   assert.equal(buildEffectiveSkillsCatalog({ includeHidden: true })
     .some((skill) => skill.name === 'claude-handoff'), false);
 
-  // Core research-action invocation policies match Spec #33
+  // Core research-action invocation policies match Spec #33 & ADR-0021
   assert.equal(getPhytorySkillMetadata('flint-charts')?.invocationPolicy, 'composable');
+  assert.equal(getPhytorySkillMetadata('forma')?.role, 'research-action');
+  assert.equal(getPhytorySkillMetadata('forma')?.invocationPolicy, 'composable');
   for (const userOnlyResearch of ['lit-review', 'paper-plot', 'paper-draft', 'paper-review']) {
     const meta = getPhytorySkillMetadata(userOnlyResearch);
     assert.equal(meta?.role, 'research-action');
@@ -137,7 +139,7 @@ test('catalog includes 24 methodology skills plus 5 base research-action skills 
 
 test('the Markdown questionnaire prompt is visible without an initialized workspace', () => {
   assert.equal(getPhytorySkillMetadata('to-questionnaire').requiresInitializedWorkspace, false);
-  assert.equal(filterVisibleCatalogSkills(PHYTORY_SKILLS_CATALOG).length, 29);
+  assert.equal(filterVisibleCatalogSkills(PHYTORY_SKILLS_CATALOG).length, 30);
 });
 
 test('user-only guard blocks silent invocation by another skill or subagent while allowing explicit user and composable calls', () => {
@@ -171,6 +173,10 @@ test('user-only guard blocks silent invocation by another skill or subagent whil
   // Composable skills can be invoked by another skill or subagent
   assert.equal(
     assertSkillInvocationAllowed({ targetSkill: 'flint-charts', callerSkill: 'implement-spec', invokedBy: 'subagent' }).allowed,
+    true,
+  );
+  assert.equal(
+    assertSkillInvocationAllowed({ targetSkill: 'forma', callerSkill: 'implement-spec', invokedBy: 'subagent' }).allowed,
     true,
   );
   assert.equal(
@@ -353,6 +359,28 @@ test('writing-for-agents remains a composable methodology skill', () => {
   assert.equal(skill?.role, 'methodology');
   assert.equal(skill?.invocationPolicy, 'composable');
   assert.equal(assertSkillInvocationAllowed({ targetSkill: skill.name, invokedBy: 'skill' }).allowed, true);
+});
+
+test('MIT-original /forma research-action skill documents run_forma workflow, confinement, preview reuse, and stays copyleft-free', () => {
+  const skill = getPhytorySkillMetadata('forma');
+  assert.equal(skill?.role, 'research-action');
+  assert.equal(skill?.invocationPolicy, 'composable');
+  assert.equal(skill?.category, 'research-action');
+
+  const raw = readFileSync(join(SKILLS_ROOT, 'forma', 'SKILL.md'), 'utf8');
+  const parsed = parseMarkdownFrontmatter(raw);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.frontmatter.name, 'forma');
+  assert.equal(parsed.frontmatter['user-invocable'], true);
+  assert.notEqual(parsed.frontmatter['disable-model-invocation'], true);
+  assert.match(raw, /run_forma/);
+  assert.match(raw, /--no-fs/);
+  assert.match(raw, /Model3dPreviewView/);
+  assert.doesNotMatch(raw, /\b(?:A?GPL|LGPL|SSPL|BSL)-[0-9.]+\b|GNU\s+(?:Lesser\s+|Affero\s+)?General\s+Public\s+License/i);
+  assert.doesNotMatch(raw, /\/api\/human-(?:records|decisions)/);
+
+  const routingRef = readFileSync(join(SKILLS_ROOT, 'ask-phytory', 'references', 'catalog-routing.md'), 'utf8');
+  assert.match(routingRef, /\/forma/);
 });
 
 for (const name of ['teach', 'improve-codebase-architecture', 'setup-ts-deep-modules', 'codebase-design']) {
