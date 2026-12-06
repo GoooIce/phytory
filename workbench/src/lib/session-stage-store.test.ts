@@ -354,3 +354,297 @@ test('extractStageEventsFromSessionLog and ingestSessionLogEvents extract charts
   useSessionStageStore.getState().ingestSessionLogEvents(wsId, lines, { autoRefresh: false });
   assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).actionLog.length, 2);
 });
+
+test('selective cross-card subscription refresh queries ONLY visible ready non-stale subscribed cards', async () => {
+  useSessionStageStore.getState().reset();
+  const wsId = 'ws-linked';
+  const queriedBodies: Array<Record<string, unknown>> = [];
+
+  const mockClient = createWorkspaceReportsClient({
+    fetchImpl: async (input, init) => {
+      const url = String(input);
+      if (url.includes('/list')) {
+        return new Response(JSON.stringify({
+          schemaVersion: 'workspace-report-stage/2',
+          workspaceId: wsId,
+          workspaceBound: true,
+          stageViews: [
+            {
+              id: 'view-main',
+              title: '主视角',
+              sharedFilters: [
+                {
+                  key: 'site',
+                  label: '中心',
+                  type: 'select',
+                  required: false,
+                  defaultValue: 'all',
+                  options: [
+                    { value: 'all', label: '全部' },
+                    { value: 'S1', label: 'S1' },
+                    { value: 'S2', label: 'S2' },
+                  ],
+                },
+                {
+                  key: 'min_score',
+                  label: '最低分',
+                  type: 'number',
+                  required: false,
+                  min: 0,
+                  max: 100,
+                },
+              ],
+              focusEntityKey: 'record_id',
+              excludeSemanticMissingDefault: true,
+              cards: [
+                { reportId: 'card-sub-site', span: 'wide', order: 1 },
+                { reportId: 'card-sub-entity', span: 'compact', order: 2 },
+                { reportId: 'card-unsubscribed', span: 'half', order: 3 },
+                { reportId: 'card-stale', span: 'half', order: 4 },
+                { reportId: 'card-degraded', span: 'half', order: 5 },
+              ],
+              readOnly: true,
+            },
+            {
+              id: 'view-hidden',
+              title: '后台视角',
+              sharedFilters: [],
+              cards: [{ reportId: 'card-bg-hidden', span: 'full', order: 1 }],
+              readOnly: true,
+            },
+          ],
+          defaultStageViewId: 'view-main',
+          sharedFilters: [
+            {
+              key: 'site',
+              label: '中心',
+              type: 'select',
+              required: false,
+              defaultValue: 'all',
+              options: [
+                { value: 'all', label: '全部' },
+                { value: 'S1', label: 'S1' },
+                { value: 'S2', label: 'S2' },
+              ],
+            },
+            {
+              key: 'min_score',
+              label: '最低分',
+              type: 'number',
+              required: false,
+              min: 0,
+              max: 100,
+            },
+          ],
+          focusEntityKey: 'record_id',
+          excludeSemanticMissingDefault: true,
+          analysisIndexFingerprint: 'idx-fp-1',
+          analysisIndexes: [
+            {
+              id: 'main-idx',
+              title: '主分析索引',
+              indexPath: '.phytory/index/main.duckdb',
+              engine: 'duckdb',
+              indexFingerprint: 'idx-fp-1',
+              effectiveFingerprint: 'idx-fp-1',
+              available: true,
+              stale: false,
+              staleReasons: [],
+              sourceChecks: [],
+            },
+          ],
+          variableDictionary: {
+            id: 'dict-1',
+            title: '变量字典',
+            totalVariables: 1,
+            matchedVariables: 1,
+            returnedVariables: 1,
+            offset: 0,
+            limit: 100,
+            truncated: false,
+            defaultMissingCodes: [{ code: -4, label: '不适用' }],
+            groups: ['基础'],
+            variables: [{ name: 'SITE', label: '中心', group: '基础' }],
+          },
+          cards: [
+            {
+              id: 'card-sub-site',
+              kind: 'preset',
+              title: '订阅中心与缺失码卡片',
+              badge: 'DUCKDB',
+              source: 'workspace_local',
+              stageViewId: 'view-main',
+              span: 'wide',
+              subscribesTo: { sharedFilters: ['site'], respectsSemanticMissing: true },
+              status: 'ready',
+              pinned: false,
+              stale: false,
+            },
+            {
+              id: 'card-sub-entity',
+              kind: 'preset',
+              title: '订阅实体卡片',
+              badge: 'DUCKDB',
+              source: 'workspace_local',
+              stageViewId: 'view-main',
+              span: 'compact',
+              subscribesTo: { focusEntity: true, focusEntityKey: 'record_id', respectsSemanticMissing: false },
+              status: 'ready',
+              pinned: false,
+              stale: false,
+            },
+            {
+              id: 'card-unsubscribed',
+              kind: 'preset',
+              title: '未订阅卡片',
+              badge: 'SQLITE',
+              source: 'workspace_local',
+              stageViewId: 'view-main',
+              span: 'half',
+              status: 'ready',
+              pinned: false,
+              stale: false,
+            },
+            {
+              id: 'card-stale',
+              kind: 'preset',
+              title: '陈旧卡片',
+              badge: 'DUCKDB',
+              source: 'workspace_local',
+              stageViewId: 'view-main',
+              subscribesTo: { sharedFilters: ['site'], respectsSemanticMissing: true, focusEntity: true },
+              status: 'ready',
+              pinned: false,
+              stale: true,
+            },
+            {
+              id: 'card-degraded',
+              kind: 'preset',
+              title: '降级卡片',
+              badge: 'pack-x',
+              source: 'domain_pack',
+              packId: 'pack-x',
+              stageViewId: 'view-main',
+              subscribesTo: { sharedFilters: ['site'] },
+              status: 'degraded',
+              pinned: false,
+              stale: false,
+            },
+            {
+              id: 'card-bg-hidden',
+              kind: 'preset',
+              title: '隐藏视角订阅卡片',
+              badge: 'DUCKDB',
+              source: 'workspace_local',
+              stageViewId: 'view-hidden',
+              subscribesTo: { sharedFilters: ['site'], respectsSemanticMissing: true, focusEntity: true },
+              status: 'ready',
+              pinned: false,
+              stale: false,
+            },
+          ],
+          presets: { domainPackCount: 1, workspaceLocalCount: 5 },
+          warnings: [],
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url.includes('/query')) {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        queriedBodies.push(parsed);
+        const existing = useSessionStageStore.getState().getWorkspaceSlice(wsId).cards.find((c) => c.id === parsed.reportId);
+        return new Response(JSON.stringify({
+          ok: true,
+          cached: false,
+          stale: false,
+          fingerprint: 'fp-1',
+          analysisIndexFingerprint: 'idx-fp-1',
+          excludeSemanticMissing: parsed.excludeSemanticMissing !== false,
+          card: existing ?? {
+            id: String(parsed.reportId),
+            kind: 'preset',
+            title: String(parsed.reportId),
+            badge: 'DUCKDB',
+            source: 'workspace_local',
+            status: 'ready',
+            pinned: false,
+            stale: false,
+          },
+          warnings: [],
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response('{}', { status: 404 });
+    },
+  });
+
+  await useSessionStageStore.getState().loadWorkspaceStage(wsId, { client: mockClient });
+  const initialSlice = useSessionStageStore.getState().getWorkspaceSlice(wsId);
+  assert.equal(initialSlice.activeStageViewId, 'view-main');
+  assert.equal(initialSlice.excludeSemanticMissing, true);
+  assert.equal(initialSlice.analysisIndexFingerprint, 'idx-fp-1');
+  assert.equal(initialSlice.variableDictionary?.id, 'dict-1');
+
+  // 1. Changing shared filter `site` queries ONLY `card-sub-site` (NOT unsubscribed, NOT stale, NOT degraded, NOT hidden view)
+  await useSessionStageStore.getState().setSharedFilters(wsId, { site: 'S1' }, { client: mockClient, debounceMs: 0 });
+  assert.deepEqual(queriedBodies.map((b) => b.reportId), ['card-sub-site']);
+  assert.deepEqual(queriedBodies[0]?.sharedFilters, { site: 'S1' });
+  assert.equal(queriedBodies[0]?.excludeSemanticMissing, true);
+
+  // 2. Toggling `excludeSemanticMissing` queries ONLY `card-sub-site`
+  queriedBodies.splice(0);
+  await useSessionStageStore.getState().setExcludeSemanticMissing(wsId, false, { client: mockClient, debounceMs: 0 });
+  assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).excludeSemanticMissing, false);
+  assert.deepEqual(queriedBodies.map((b) => b.reportId), ['card-sub-site']);
+  assert.equal(queriedBodies[0]?.excludeSemanticMissing, false);
+
+  // 3. Focusing an entity with matching key queries ONLY `card-sub-entity`
+  queriedBodies.splice(0);
+  await useSessionStageStore.getState().setFocusedEntity(
+    wsId,
+    { key: 'record_id', value: 'R-42', label: '记录 R-42' },
+    { client: mockClient, debounceMs: 0 },
+  );
+  assert.deepEqual(queriedBodies.map((b) => b.reportId), ['card-sub-entity']);
+  assert.deepEqual(queriedBodies[0]?.focusedEntity, { key: 'record_id', value: 'R-42', label: '记录 R-42' });
+
+  // 4. Focusing an entity with an UNMATCHED key triggers ZERO queries
+  queriedBodies.splice(0);
+  await useSessionStageStore.getState().setFocusedEntity(
+    wsId,
+    { key: 'other_key', value: 'X-1' },
+    { client: mockClient, debounceMs: 0 },
+  );
+  assert.equal(queriedBodies.length, 0);
+
+  // 5. Stage actions `set_shared_filters`, `focus_entity`, `switch_stage_view` mutate store & trigger selective refresh
+  queriedBodies.splice(0);
+  const actFilter = useSessionStageStore.getState().applyStageAction(
+    wsId,
+    { action: 'set_shared_filters', filters: { site: 'S2' }, excludeSemanticMissing: true, readOnly: true },
+    { autoRefresh: true, client: mockClient },
+  );
+  assert.equal(actFilter.applied, true);
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).sharedFilters.site, 'S2');
+  assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).excludeSemanticMissing, true);
+  assert.deepEqual(queriedBodies.map((b) => b.reportId), ['card-sub-site']);
+
+  const actSwitch = useSessionStageStore.getState().applyStageAction(
+    wsId,
+    { action: 'switch_stage_view', stageViewId: 'view-hidden', readOnly: true },
+  );
+  assert.equal(actSwitch.applied, true);
+  assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).activeStageViewId, 'view-hidden');
+
+  // After switching to `view-hidden`, changing `site` now refreshes ONLY `card-bg-hidden`!
+  queriedBodies.splice(0);
+  await useSessionStageStore.getState().setSharedFilters(wsId, { site: 'S1' }, { client: mockClient, debounceMs: 0 });
+  assert.deepEqual(queriedBodies.map((b) => b.reportId), ['card-bg-hidden']);
+
+  // Resetting shared filters restores defaults and clears focused entity
+  queriedBodies.splice(0);
+  await useSessionStageStore.getState().resetSharedFilters(wsId, { client: mockClient, debounceMs: 0 });
+  const afterReset = useSessionStageStore.getState().getWorkspaceSlice(wsId);
+  assert.equal(afterReset.focusedEntity, null);
+  assert.equal(afterReset.excludeSemanticMissing, true);
+  assert.equal(afterReset.sharedFilters.site, 'all');
+  assert.deepEqual(queriedBodies.map((b) => b.reportId), ['card-bg-hidden']);
+});

@@ -11,15 +11,19 @@
  */
 import { create } from 'zustand';
 import {
+  BASE_STAGE_VIEWS,
   PACK_STAGE_ACTION_NAME_RE,
   REPORT_ID_RE,
   STAGE_ACTION_SCHEMA_VERSION,
   STAGE_ACTION_TOOL_NAME,
+  canonicalizeReportFilters,
   normalizeReportStageCard,
   validateStageAction,
   type DomainReportPresetDef,
   type DomainStageActionDef,
+  type FocusedEntityRef,
   type ReportFilterDef,
+  type ReportFilterValue,
   type ReportStageCard,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import {
@@ -28,10 +32,27 @@ import {
 } from './domain-extensions.ts';
 import {
   workspaceReportsClient,
+  type EvaluatedAnalysisIndex,
+  type HydratedStageViewDef,
+  type VariableDictionarySlice,
+  type VariableDictionarySummary,
   type WorkspaceReportsClient,
 } from './workspace-reports-client.ts';
 
 export type StageCategory = 'overview' | 'presets' | 'artifacts' | `pack:${string}`;
+
+export interface SelectedVariableRef {
+  name: string;
+  label: string;
+  group?: string;
+  missingCodes?: Array<string | number>;
+}
+
+export type StageRefreshChange =
+  | { kind: 'shared_filter'; keys: string[] }
+  | { kind: 'semantic_missing' }
+  | { kind: 'focus_entity'; key: string | null }
+  | { kind: 'reset'; keys: string[]; includeSemanticMissing: boolean; includeFocusEntity: boolean };
 
 export interface CitedReportChip {
   reportId: string;
@@ -115,9 +136,24 @@ export interface WorkspaceStageSlice {
   error: string | null;
   warnings: string[];
   category: StageCategory;
+  stageViews: HydratedStageViewDef[];
+  activeStageViewId: string | null;
+  sharedFilterDefs: ReportFilterDef[];
+  sharedFilters: Record<string, ReportFilterValue>;
+  focusEntityKey: string | null;
+  focusedEntity: FocusedEntityRef | null;
+  selectedVariable: SelectedVariableRef | null;
+  excludeSemanticMissing: boolean;
+  excludeSemanticMissingDefault: boolean;
+  analysisIndexFingerprint: string | null;
+  analysisIndexes: EvaluatedAnalysisIndex[];
+  variableDictionary: VariableDictionarySlice | null;
+  variableDictionaries: VariableDictionarySummary[];
+  stageContextEnabled: boolean;
+  stageContextDismissedForTurn: boolean;
   focusedReportId: string | null;
   pinnedReportIds: string[];
-  filtersByReportId: Record<string, Record<string, string | number | boolean>>;
+  filtersByReportId: Record<string, Record<string, ReportFilterValue>>;
   agentUpdatedFilterReportIds: Record<string, boolean>;
   selectedRowsByReportId: Record<string, number[]>;
   queryLoadingByReportId: Record<string, boolean>;
@@ -170,6 +206,21 @@ export function createEmptyWorkspaceStageSlice(): WorkspaceStageSlice {
     error: null,
     warnings: [],
     category: 'overview',
+    stageViews: [],
+    activeStageViewId: null,
+    sharedFilterDefs: [],
+    sharedFilters: {},
+    focusEntityKey: null,
+    focusedEntity: null,
+    selectedVariable: null,
+    excludeSemanticMissing: true,
+    excludeSemanticMissingDefault: true,
+    analysisIndexFingerprint: null,
+    analysisIndexes: [],
+    variableDictionary: null,
+    variableDictionaries: [],
+    stageContextEnabled: true,
+    stageContextDismissedForTurn: false,
     focusedReportId: null,
     pinnedReportIds: [],
     filtersByReportId: {},
@@ -200,6 +251,9 @@ export function synthesizeCardFromDomainPreset(
     badge: preset.badge || (preset.packId ? `预设报表 · ${preset.packId}` : '预设报表'),
     source: 'domain_pack',
     ...(preset.packId ? { packId: preset.packId } : {}),
+    ...(preset.span ? { span: preset.span } : {}),
+    ...(preset.stageViewId ? { stageViewId: preset.stageViewId } : {}),
+    ...(preset.subscribesTo ? { subscribesTo: preset.subscribesTo } : {}),
     status: 'ready',
     stale: false,
     filters: preset.filters,
@@ -210,6 +264,18 @@ export function synthesizeCardFromDomainPreset(
       ...(preset.workspaceSignals ? { workspaceSignals: preset.workspaceSignals } : {}),
     },
   });
+}
+
+function isIsolatedCardInternal(card: ReportStageCard): boolean {
+  if (typeof card.isolatedPanelUrl === 'string' && card.isolatedPanelUrl.trim() !== '') {
+    return true;
+  }
+  const mode = card.provenance?.mode;
+  return mode === 'isolated-panel' || mode === 'isolated_panel';
+}
+
+function isQueryableCardInternal(card: ReportStageCard): boolean {
+  return card.kind === 'preset' && !isIsolatedCardInternal(card);
 }
 
 /** Check whether a card belongs to the selected stage category tab. */
@@ -226,6 +292,179 @@ export function cardMatchesStageCategory(card: ReportStageCard, category: StageC
     return card.packId === packId;
   }
   return true;
+}
+
+/** Resolve the active declared `StageViewDef`, or `null` when browsing a base category tab. */
+export function resolveActiveStageView(slice: WorkspaceStageSlice): HydratedStageViewDef | null {
+  if (!slice.activeStageViewId) return null;
+  return slice.stageViews.find((view) => view.id === slice.activeStageViewId) ?? null;
+}
+
+/** Resolve active shared filter definitions (merging active view filters first, then workspace-level defs). */
+export function resolveEffectiveSharedFilterDefs(slice: WorkspaceStageSlice): ReportFilterDef[] {
+  const byKey = new Map<string, ReportFilterDef>();
+  const activeView = resolveActiveStageView(slice);
+  if (activeView) {
+    for (const def of activeView.sharedFilters ?? []) {
+      byKey.set(def.key, def);
+    }
+  }
+  for (const def of slice.sharedFilterDefs ?? []) {
+    if (!byKey.has(def.key)) byKey.set(def.key, def);
+  }
+  return [...byKey.values()];
+}
+
+/** Compute default shared filter values from a list of filter definitions. */
+export function defaultSharedFilterValues(
+  defs: readonly ReportFilterDef[],
+): Record<string, ReportFilterValue> {
+  const out: Record<string, ReportFilterValue> = {};
+  for (const def of defs) {
+    if (def.defaultValue !== undefined) {
+      out[def.key] = def.defaultValue;
+    }
+  }
+  return out;
+}
+
+/**
+ * Resolve ordered visible cards for the active `StageViewDef` (if any) or base `StageCategory`,
+ * applying per-view placement `span`/`order`/`hidden` overrides and always keeping pinned cards first.
+ */
+export function resolveVisibleStageCards(
+  slice: WorkspaceStageSlice,
+  cardsOverride?: readonly ReportStageCard[],
+): ReportStageCard[] {
+  const sourceCards = cardsOverride ?? slice.cards;
+  const activeView = resolveActiveStageView(slice);
+  const pinnedOrder = new Map(slice.pinnedReportIds.map((id, idx) => [id, idx]));
+
+  if (!activeView) {
+    const filtered = sourceCards.filter((card) => cardMatchesStageCategory(card, slice.category));
+    return [...filtered].sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      if (a.pinned && b.pinned) {
+        const ai = pinnedOrder.get(a.id) ?? 999;
+        const bi = pinnedOrder.get(b.id) ?? 999;
+        if (ai !== bi) return ai - bi;
+      }
+      return 0;
+    });
+  }
+
+  const placements = activeView.cards ?? [];
+  const placementById = new Map(placements.map((p, idx) => [p.reportId, { ...p, idx }]));
+  const hasExplicitPlacements = placements.length > 0;
+  const hasTaggedCardsForView = sourceCards.some((c) => c.stageViewId === activeView.id);
+
+  const visibleWithOrder: Array<{ card: ReportStageCard; order: number; origIdx: number }> = [];
+  sourceCards.forEach((card, origIdx) => {
+    const placement = placementById.get(card.id);
+    if (placement?.hidden === true) return;
+    const matchesByPlacement = Boolean(placement);
+    const matchesByTag = card.stageViewId === activeView.id;
+    const fallbackMatch = !hasExplicitPlacements && !hasTaggedCardsForView && (!card.stageViewId || card.stageViewId === activeView.id);
+    if (!matchesByPlacement && !matchesByTag && !fallbackMatch) return;
+
+    const effectiveCard: ReportStageCard = placement?.span
+      ? { ...card, span: placement.span }
+      : card;
+    const order = placement?.order !== undefined
+      ? placement.order
+      : (placement ? placement.idx : 1000 + origIdx);
+    visibleWithOrder.push({ card: effectiveCard, order, origIdx });
+  });
+
+  visibleWithOrder.sort((a, b) => {
+    if (a.card.pinned !== b.card.pinned) return a.card.pinned ? -1 : 1;
+    if (a.card.pinned && b.card.pinned) {
+      const ai = pinnedOrder.get(a.card.id) ?? 999;
+      const bi = pinnedOrder.get(b.card.id) ?? 999;
+      if (ai !== bi) return ai - bi;
+    }
+    if (a.order !== b.order) return a.order - b.order;
+    return a.origIdx - b.origIdx;
+  });
+
+  return visibleWithOrder.map((item) => item.card);
+}
+
+/**
+ * Determine whether a visible card explicitly subscribes to a stage parameter change
+ * and is eligible for automatic read-only linked refresh (ready, queryable, non-stale).
+ */
+export function cardSubscribesToChange(
+  card: ReportStageCard,
+  change: StageRefreshChange,
+): boolean {
+  if (!isQueryableCardInternal(card) || card.status !== 'ready' || card.stale) {
+    return false;
+  }
+  const sub = card.subscribesTo;
+  if (!sub) return false;
+
+  if (change.kind === 'shared_filter') {
+    const subKeys = sub.sharedFilters ?? [];
+    if (subKeys.length === 0 || change.keys.length === 0) return false;
+    return change.keys.some((k) => subKeys.includes(k));
+  }
+  if (change.kind === 'semantic_missing') {
+    if (sub.respectsSemanticMissing === false) return false;
+    return sub.respectsSemanticMissing === true
+      || (Array.isArray(sub.missingCodeColumns) && sub.missingCodeColumns.length > 0);
+  }
+  if (change.kind === 'focus_entity') {
+    if (sub.focusEntity !== true) return false;
+    if (!sub.focusEntityKey || !change.key) return true;
+    return sub.focusEntityKey === change.key;
+  }
+  if (change.kind === 'reset') {
+    const subKeys = sub.sharedFilters ?? [];
+    if (change.keys.some((k) => subKeys.includes(k))) return true;
+    if (
+      change.includeSemanticMissing
+      && sub.respectsSemanticMissing !== false
+      && (sub.respectsSemanticMissing === true || (Array.isArray(sub.missingCodeColumns) && sub.missingCodeColumns.length > 0))
+    ) {
+      return true;
+    }
+    if (change.includeFocusEntity && sub.focusEntity === true) return true;
+    return false;
+  }
+  return false;
+}
+
+function areFilterValuesEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  return canonicalizeReportFilters({ v: a ?? null }) === canonicalizeReportFilters({ v: b ?? null });
+}
+
+function sanitizeSharedFilterPatchValue(val: unknown): ReportFilterValue | null {
+  if (val === null || val === undefined) return null;
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'number') return Number.isFinite(val) ? val : null;
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    return trimmed === '' ? null : trimmed;
+  }
+  if (Array.isArray(val)) {
+    const clean = val
+      .filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+      .map((item) => item.trim());
+    return clean.length > 0 ? clean : null;
+  }
+  const rec = asRecord(val);
+  if (rec) {
+    const hasMin = typeof rec.min === 'number' && Number.isFinite(rec.min);
+    const hasMax = typeof rec.max === 'number' && Number.isFinite(rec.max);
+    if (!hasMin && !hasMax) return null;
+    return {
+      ...(hasMin ? { min: rec.min as number } : {}),
+      ...(hasMax ? { max: rec.max as number } : {}),
+    };
+  }
+  return null;
 }
 
 /**
@@ -553,12 +792,24 @@ export function buildCitedReportsContextPrefix(
   return lines.join('\n');
 }
 
+function formatFilterDisplayValue(v: unknown): string {
+  if (Array.isArray(v)) return v.map(String).join(',');
+  const rec = asRecord(v);
+  if (rec && (rec.min !== undefined || rec.max !== undefined)) {
+    return `${rec.min ?? ''}..${rec.max ?? ''}`;
+  }
+  return String(v);
+}
+
 /** Build a concise `CitedReportChip` from a `ReportStageCard`, active filters, and optional selected rows. */
 export function buildReportCitationChip(
   card: ReportStageCard,
   options?: {
     activeFilters?: Record<string, unknown>;
     selectedRowIndices?: readonly number[];
+    sharedFilters?: Record<string, unknown>;
+    focusedEntity?: FocusedEntityRef | null;
+    excludeSemanticMissing?: boolean;
   },
 ): Omit<CitedReportChip, 'citedAt'> {
   const filters = options?.activeFilters ?? card.activeFilters ?? {};
@@ -568,8 +819,20 @@ export function buildReportCitationChip(
     .map(([k, v]) => {
       const def = card.filters?.find((f) => f.key === k);
       const label = def?.label || k;
-      return `${label}=${String(v)}`;
+      return `${label}=${formatFilterDisplayValue(v)}`;
     });
+  if (options?.sharedFilters) {
+    for (const [k, v] of Object.entries(options.sharedFilters).slice(0, 4)) {
+      if (v === undefined || v === null || v === '' || Object.prototype.hasOwnProperty.call(filters, k)) continue;
+      filterParts.push(`${k}=${formatFilterDisplayValue(v)}`);
+    }
+  }
+  if (options?.focusedEntity) {
+    filterParts.push(`聚焦=${options.focusedEntity.label || `${options.focusedEntity.key}:${options.focusedEntity.value}`}`);
+  }
+  if (typeof options?.excludeSemanticMissing === 'boolean') {
+    filterParts.push(options.excludeSemanticMissing ? '排除语义缺失码' : '含语义缺失码');
+  }
   const filterSummary = filterParts.length > 0 ? filterParts.join(' · ') : undefined;
 
   let selectedRowSummary: string | undefined;
@@ -640,12 +903,48 @@ export interface SessionStageStoreState {
     },
   ) => Promise<void>;
   setCategory: (workspaceId: string | null, category: StageCategory) => void;
+  setActiveStageView: (workspaceId: string | null, stageViewId: string | null) => void;
+  setSharedFilters: (
+    workspaceId: string | null,
+    patch: Record<string, ReportFilterValue | null | undefined>,
+    options?: {
+      replace?: boolean;
+      excludeSemanticMissing?: boolean;
+      refresh?: boolean;
+      debounceMs?: number;
+      client?: WorkspaceReportsClient;
+    },
+  ) => Promise<void>;
+  setExcludeSemanticMissing: (
+    workspaceId: string | null,
+    exclude: boolean,
+    options?: { refresh?: boolean; debounceMs?: number; client?: WorkspaceReportsClient },
+  ) => Promise<void>;
+  setFocusedEntity: (
+    workspaceId: string | null,
+    entity: FocusedEntityRef | null,
+    options?: { refresh?: boolean; debounceMs?: number; client?: WorkspaceReportsClient },
+  ) => Promise<void>;
+  setSelectedVariable: (
+    workspaceId: string | null,
+    variable: SelectedVariableRef | null,
+    options?: { focusAsEntity?: boolean; refresh?: boolean; debounceMs?: number; client?: WorkspaceReportsClient },
+  ) => Promise<void>;
+  resetSharedFilters: (
+    workspaceId: string | null,
+    options?: { refresh?: boolean; debounceMs?: number; client?: WorkspaceReportsClient },
+  ) => Promise<void>;
+  refreshSubscribedVisibleCards: (
+    workspaceId: string | null,
+    change: StageRefreshChange,
+    options?: { debounceMs?: number; client?: WorkspaceReportsClient },
+  ) => Promise<string[]>;
   focusReport: (workspaceId: string | null, reportId: string | null) => void;
   togglePinReport: (workspaceId: string | null, reportId: string, pinned?: boolean) => void;
   setReportFilters: (
     workspaceId: string | null,
     reportId: string,
-    filters: Record<string, string | number | boolean>,
+    filters: Record<string, ReportFilterValue>,
     options?: { byAgent?: boolean; refresh?: boolean; client?: WorkspaceReportsClient },
   ) => Promise<void>;
   toggleSelectedRow: (workspaceId: string | null, reportId: string, rowIndex: number) => void;
@@ -655,6 +954,31 @@ export interface SessionStageStoreState {
   clearCitedReports: (workspaceId: string | null) => void;
   dismissFallbackNotice: (workspaceId: string | null, id: string) => void;
   seedCards: (workspaceId: string | null, cards: readonly ReportStageCard[]) => void;
+  seedStageState: (
+    workspaceId: string | null,
+    patch: Partial<
+      Pick<
+        WorkspaceStageSlice,
+        | 'stageViews'
+        | 'activeStageViewId'
+        | 'sharedFilterDefs'
+        | 'sharedFilters'
+        | 'focusEntityKey'
+        | 'focusedEntity'
+        | 'selectedVariable'
+        | 'excludeSemanticMissing'
+        | 'excludeSemanticMissingDefault'
+        | 'analysisIndexFingerprint'
+        | 'analysisIndexes'
+        | 'variableDictionary'
+        | 'variableDictionaries'
+        | 'stageContextEnabled'
+        | 'stageContextDismissedForTurn'
+        | 'category'
+        | 'loadedOnce'
+      >
+    >,
+  ) => void;
   applyStageAction: (
     workspaceId: string | null,
     rawAction: unknown,
@@ -729,6 +1053,16 @@ function resolveFilterDefsForReport(
   return undefined;
 }
 
+const pendingRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function clearPendingRefreshTimer(wsKey: string): void {
+  const existing = pendingRefreshTimers.get(wsKey);
+  if (existing !== undefined) {
+    clearTimeout(existing);
+    pendingRefreshTimers.delete(wsKey);
+  }
+}
+
 export const useSessionStageStore = create<SessionStageStoreState>((set, get) => ({
   byWorkspace: {},
   lastCanvasHandoff: null,
@@ -756,6 +1090,31 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
           warnings: result.warnings,
         };
       }
+      const nextStageViews = result.stageViews ?? [];
+      const currentViewStillExists = Boolean(
+        prev.activeStageViewId && nextStageViews.some((view) => view.id === prev.activeStageViewId),
+      );
+      const nextActiveViewId = prev.loadedOnce
+        ? (currentViewStillExists ? prev.activeStageViewId : (prev.activeStageViewId ? (result.defaultStageViewId ?? null) : null))
+        : (prev.activeStageViewId ?? result.defaultStageViewId ?? null);
+
+      const nextSharedFilterDefs = result.sharedFilters ?? [];
+      const activeViewForDefaults = nextActiveViewId
+        ? nextStageViews.find((v) => v.id === nextActiveViewId) ?? null
+        : null;
+      const defaultFilters = defaultSharedFilterValues([
+        ...(activeViewForDefaults?.sharedFilters ?? []),
+        ...nextSharedFilterDefs,
+      ]);
+      const nextSharedFilters = prev.loadedOnce
+        ? prev.sharedFilters
+        : { ...defaultFilters, ...prev.sharedFilters };
+
+      const nextDefaultExclude = typeof result.excludeSemanticMissingDefault === 'boolean'
+        ? result.excludeSemanticMissingDefault
+        : true;
+      const nextExclude = prev.loadedOnce ? prev.excludeSemanticMissing : nextDefaultExclude;
+
       return {
         ...prev,
         loading: false,
@@ -763,6 +1122,17 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
         error: null,
         warnings: result.warnings,
         cards: mergeCardsPreservingState(result.cards, prev),
+        stageViews: nextStageViews,
+        activeStageViewId: nextActiveViewId,
+        sharedFilterDefs: nextSharedFilterDefs,
+        sharedFilters: nextSharedFilters,
+        focusEntityKey: result.focusEntityKey ?? prev.focusEntityKey,
+        excludeSemanticMissing: nextExclude,
+        excludeSemanticMissingDefault: nextDefaultExclude,
+        analysisIndexFingerprint: result.analysisIndexFingerprint ?? null,
+        analysisIndexes: result.analysisIndexes ?? [],
+        variableDictionary: result.variableDictionary ?? null,
+        variableDictionaries: result.variableDictionaries ?? [],
       };
     }));
   },
@@ -770,7 +1140,50 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
   async queryReportCard(workspaceId, reportId, options = {}) {
     const client = options.client ?? workspaceReportsClient;
     const prevSlice = get().getWorkspaceSlice(workspaceId);
+    const targetCard = prevSlice.cards.find((c) => c.id === reportId);
     const effectiveFilters = options.filters ?? prevSlice.filtersByReportId[reportId];
+
+    const sub = targetCard?.subscribesTo;
+    const hasLinkedContext = Boolean(
+      sub
+      || prevSlice.stageViews.length > 0
+      || prevSlice.sharedFilterDefs.length > 0
+      || prevSlice.variableDictionary !== null
+      || prevSlice.analysisIndexFingerprint !== null,
+    );
+
+    let querySharedFilters: Record<string, ReportFilterValue | null> | undefined;
+    if (sub?.sharedFilters && sub.sharedFilters.length > 0) {
+      const picked: Record<string, ReportFilterValue | null> = {};
+      for (const key of sub.sharedFilters) {
+        if (Object.prototype.hasOwnProperty.call(prevSlice.sharedFilters, key)) {
+          picked[key] = prevSlice.sharedFilters[key];
+        }
+      }
+      if (Object.keys(picked).length > 0) {
+        querySharedFilters = picked;
+      }
+    }
+
+    let queryFocusedEntity: FocusedEntityRef | null | undefined;
+    if (sub?.focusEntity === true) {
+      const expectedKey = sub.focusEntityKey;
+      if (prevSlice.focusedEntity && (!expectedKey || prevSlice.focusedEntity.key === expectedKey)) {
+        queryFocusedEntity = prevSlice.focusedEntity;
+      } else {
+        queryFocusedEntity = null;
+      }
+    }
+
+    const queryExcludeSemanticMissing = sub?.respectsSemanticMissing === false
+      ? false
+      : hasLinkedContext
+        ? prevSlice.excludeSemanticMissing
+        : undefined;
+
+    const queryIndexFingerprint = targetCard?.analysisIndexFingerprint
+      ?? prevSlice.analysisIndexFingerprint
+      ?? undefined;
 
     set((state) => updateSlice(state, workspaceId, (prev) => ({
       ...prev,
@@ -782,6 +1195,10 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
       workspaceId,
       reportId,
       ...(effectiveFilters !== undefined ? { filters: effectiveFilters } : {}),
+      ...(querySharedFilters !== undefined ? { sharedFilters: querySharedFilters } : {}),
+      ...(queryFocusedEntity !== undefined ? { focusedEntity: queryFocusedEntity } : {}),
+      ...(queryExcludeSemanticMissing !== undefined ? { excludeSemanticMissing: queryExcludeSemanticMissing } : {}),
+      ...(queryIndexFingerprint ? { analysisIndexFingerprint: queryIndexFingerprint } : {}),
       forceRefresh: options.forceRefresh === true,
     });
 
@@ -814,7 +1231,7 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
       const nextFiltersByReportId = updatedCard.activeFilters
         ? {
             ...prev.filtersByReportId,
-            [reportId]: updatedCard.activeFilters as Record<string, string | number | boolean>,
+            [reportId]: updatedCard.activeFilters as Record<string, ReportFilterValue>,
           }
         : prev.filtersByReportId;
 
@@ -837,8 +1254,230 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
     set((state) => updateSlice(state, workspaceId, (prev) => ({
       ...prev,
       category,
+      activeStageViewId: null,
       focusedReportId: null,
     })));
+  },
+
+  setActiveStageView(workspaceId, stageViewId) {
+    set((state) => updateSlice(state, workspaceId, (prev) => {
+      if (stageViewId === null) {
+        return { ...prev, activeStageViewId: null, focusedReportId: null };
+      }
+      if ((BASE_STAGE_VIEWS as readonly string[]).includes(stageViewId) || stageViewId.startsWith('pack:')) {
+        return {
+          ...prev,
+          category: stageViewId as StageCategory,
+          activeStageViewId: null,
+          focusedReportId: null,
+        };
+      }
+      const matched = prev.stageViews.find((v) => v.id === stageViewId);
+      const viewDefaults = matched ? defaultSharedFilterValues(matched.sharedFilters ?? []) : {};
+      const mergedShared = { ...viewDefaults, ...prev.sharedFilters };
+      return {
+        ...prev,
+        activeStageViewId: stageViewId,
+        focusedReportId: null,
+        sharedFilters: mergedShared,
+      };
+    }));
+  },
+
+  async refreshSubscribedVisibleCards(workspaceId, change, options = {}) {
+    const wsKey = stageWorkspaceKey(workspaceId);
+    const debounceMs = typeof options.debounceMs === 'number' && options.debounceMs > 0
+      ? options.debounceMs
+      : 0;
+
+    const executeRefresh = async (): Promise<string[]> => {
+      const slice = get().getWorkspaceSlice(workspaceId);
+      const visible = resolveVisibleStageCards(slice);
+      const targets = visible.filter((card) => cardSubscribesToChange(card, change));
+      if (targets.length === 0) return [];
+      await Promise.all(
+        targets.map((card) => get().queryReportCard(workspaceId, card.id, {
+          forceRefresh: false,
+          client: options.client,
+        })),
+      );
+      return targets.map((card) => card.id);
+    };
+
+    clearPendingRefreshTimer(wsKey);
+    if (debounceMs === 0) {
+      return executeRefresh();
+    }
+
+    return new Promise<string[]>((resolve) => {
+      const timer = setTimeout(() => {
+        pendingRefreshTimers.delete(wsKey);
+        void executeRefresh().then(resolve);
+      }, debounceMs);
+      pendingRefreshTimers.set(wsKey, timer);
+    });
+  },
+
+  async setSharedFilters(workspaceId, patch, options = {}) {
+    const prevSlice = get().getWorkspaceSlice(workspaceId);
+    const nextFilters: Record<string, ReportFilterValue> = options.replace === true
+      ? {}
+      : { ...prevSlice.sharedFilters };
+    const changedKeys = new Set<string>();
+
+    if (options.replace === true) {
+      for (const oldKey of Object.keys(prevSlice.sharedFilters)) {
+        changedKeys.add(oldKey);
+      }
+    }
+
+    for (const [key, rawVal] of Object.entries(patch)) {
+      const cleaned = sanitizeSharedFilterPatchValue(rawVal);
+      const prevVal = prevSlice.sharedFilters[key];
+      if (cleaned === null) {
+        if (Object.prototype.hasOwnProperty.call(nextFilters, key)) {
+          delete nextFilters[key];
+          changedKeys.add(key);
+        }
+      } else {
+        nextFilters[key] = cleaned;
+        if (!areFilterValuesEqual(prevVal, cleaned)) {
+          changedKeys.add(key);
+        }
+      }
+    }
+
+    const nextExclude = typeof options.excludeSemanticMissing === 'boolean'
+      ? options.excludeSemanticMissing
+      : prevSlice.excludeSemanticMissing;
+    const semanticMissingChanged = nextExclude !== prevSlice.excludeSemanticMissing;
+
+    set((state) => updateSlice(state, workspaceId, (prev) => ({
+      ...prev,
+      sharedFilters: nextFilters,
+      excludeSemanticMissing: nextExclude,
+    })));
+
+    if (options.refresh !== false) {
+      const keys = [...changedKeys];
+      if (keys.length > 0 && semanticMissingChanged) {
+        await get().refreshSubscribedVisibleCards(
+          workspaceId,
+          { kind: 'reset', keys, includeSemanticMissing: true, includeFocusEntity: false },
+          { debounceMs: options.debounceMs ?? 0, client: options.client },
+        );
+      } else if (keys.length > 0) {
+        await get().refreshSubscribedVisibleCards(
+          workspaceId,
+          { kind: 'shared_filter', keys },
+          { debounceMs: options.debounceMs ?? 0, client: options.client },
+        );
+      } else if (semanticMissingChanged) {
+        await get().refreshSubscribedVisibleCards(
+          workspaceId,
+          { kind: 'semantic_missing' },
+          { debounceMs: options.debounceMs ?? 0, client: options.client },
+        );
+      }
+    }
+  },
+
+  async setExcludeSemanticMissing(workspaceId, exclude, options = {}) {
+    const prevSlice = get().getWorkspaceSlice(workspaceId);
+    const changed = prevSlice.excludeSemanticMissing !== exclude;
+    set((state) => updateSlice(state, workspaceId, (prev) => ({
+      ...prev,
+      excludeSemanticMissing: exclude,
+    })));
+    if (changed && options.refresh !== false) {
+      await get().refreshSubscribedVisibleCards(
+        workspaceId,
+        { kind: 'semantic_missing' },
+        { debounceMs: options.debounceMs ?? 0, client: options.client },
+      );
+    }
+  },
+
+  async setFocusedEntity(workspaceId, entity, options = {}) {
+    const prevSlice = get().getWorkspaceSlice(workspaceId);
+    const normalized: FocusedEntityRef | null = entity && entity.key.trim() && String(entity.value).trim()
+      ? {
+          key: entity.key.trim(),
+          value: String(entity.value).trim(),
+          ...(entity.label?.trim() ? { label: entity.label.trim() } : {}),
+        }
+      : null;
+
+    const same = prevSlice.focusedEntity?.key === normalized?.key
+      && prevSlice.focusedEntity?.value === normalized?.value;
+
+    set((state) => updateSlice(state, workspaceId, (prev) => ({
+      ...prev,
+      focusedEntity: normalized,
+      ...(normalized === null ? { selectedVariable: null } : {}),
+    })));
+
+    if (!same && options.refresh !== false) {
+      const affectedKey = normalized?.key ?? prevSlice.focusedEntity?.key ?? null;
+      await get().refreshSubscribedVisibleCards(
+        workspaceId,
+        { kind: 'focus_entity', key: affectedKey },
+        { debounceMs: options.debounceMs ?? 0, client: options.client },
+      );
+    }
+  },
+
+  async setSelectedVariable(workspaceId, variable, options = {}) {
+    set((state) => updateSlice(state, workspaceId, (prev) => ({
+      ...prev,
+      selectedVariable: variable,
+    })));
+    if (options.focusAsEntity !== false) {
+      await get().setFocusedEntity(
+        workspaceId,
+        variable
+          ? { key: 'variable', value: variable.name, label: `${variable.name} · ${variable.label}` }
+          : null,
+        { refresh: options.refresh, debounceMs: options.debounceMs, client: options.client },
+      );
+    }
+  },
+
+  async resetSharedFilters(workspaceId, options = {}) {
+    const prevSlice = get().getWorkspaceSlice(workspaceId);
+    const effectiveDefs = resolveEffectiveSharedFilterDefs(prevSlice);
+    const nextFilters = defaultSharedFilterValues(effectiveDefs);
+    const nextExclude = prevSlice.excludeSemanticMissingDefault;
+    const affectedKeys = new Set<string>([
+      ...Object.keys(prevSlice.sharedFilters),
+      ...Object.keys(nextFilters),
+    ]);
+    const changedKeys = [...affectedKeys].filter(
+      (k) => !areFilterValuesEqual(prevSlice.sharedFilters[k], nextFilters[k]),
+    );
+    const includeSemanticMissing = prevSlice.excludeSemanticMissing !== nextExclude;
+    const includeFocusEntity = prevSlice.focusedEntity !== null;
+
+    set((state) => updateSlice(state, workspaceId, (prev) => ({
+      ...prev,
+      sharedFilters: nextFilters,
+      focusedEntity: null,
+      selectedVariable: null,
+      excludeSemanticMissing: nextExclude,
+    })));
+
+    if (options.refresh !== false && (changedKeys.length > 0 || includeSemanticMissing || includeFocusEntity)) {
+      await get().refreshSubscribedVisibleCards(
+        workspaceId,
+        {
+          kind: 'reset',
+          keys: changedKeys,
+          includeSemanticMissing,
+          includeFocusEntity,
+        },
+        { debounceMs: options.debounceMs ?? 0, client: options.client },
+      );
+    }
   },
 
   focusReport(workspaceId, reportId) {
@@ -956,6 +1595,13 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
     })));
   },
 
+  seedStageState(workspaceId, patch) {
+    set((state) => updateSlice(state, workspaceId, (prev) => ({
+      ...prev,
+      ...patch,
+    })));
+  },
+
   applyStageAction(workspaceId, rawAction, options = {}): ApplyStageActionResult {
     const now = Date.now();
     const slice = get().getWorkspaceSlice(workspaceId);
@@ -991,10 +1637,14 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
     const filterDefs = targetReportIdForFilter
       ? resolveFilterDefsForReport(slice, targetReportIdForFilter)
       : undefined;
+    const sharedFilterDefs = candRec?.action === 'set_shared_filters'
+      ? resolveEffectiveSharedFilterDefs(slice)
+      : undefined;
 
     const checked = validateStageAction(candidate, {
       registeredPackActions,
       ...(filterDefs ? { filterDefs } : {}),
+      ...(sharedFilterDefs && sharedFilterDefs.length > 0 ? { sharedFilterDefs } : {}),
     });
 
     if (!checked.ok) {
@@ -1217,6 +1867,15 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
         actionLog: [...prev.actionLog, logEntry].slice(-MAX_ACTION_LOG),
         ...(options.eventId ? { appliedEventIds: { ...prev.appliedEventIds, [options.eventId]: true } } : {}),
       })));
+      void get().setSharedFilters(workspaceId, validated.filters, {
+        replace: validated.replace === true,
+        ...(validated.excludeSemanticMissing !== undefined
+          ? { excludeSemanticMissing: validated.excludeSemanticMissing }
+          : {}),
+        refresh: options.autoRefresh !== false,
+        debounceMs: 0,
+        client: options.client,
+      });
       return {
         applied: true,
         action: validated.action,
@@ -1236,6 +1895,7 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
         at: now,
         params: { stageViewId: validated.stageViewId },
       };
+      get().setActiveStageView(workspaceId, validated.stageViewId);
       set((state) => updateSlice(state, workspaceId, (prev) => ({
         ...prev,
         actionLog: [...prev.actionLog, logEntry].slice(-MAX_ACTION_LOG),
@@ -1266,6 +1926,11 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
         actionLog: [...prev.actionLog, logEntry].slice(-MAX_ACTION_LOG),
         ...(options.eventId ? { appliedEventIds: { ...prev.appliedEventIds, [options.eventId]: true } } : {}),
       })));
+      void get().setFocusedEntity(workspaceId, validated.entity, {
+        refresh: options.autoRefresh !== false,
+        debounceMs: 0,
+        client: options.client,
+      });
       return {
         applied: true,
         action: validated.action,
@@ -1390,6 +2055,10 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
   },
 
   reset() {
+    for (const timer of pendingRefreshTimers.values()) {
+      clearTimeout(timer);
+    }
+    pendingRefreshTimers.clear();
     set({ byWorkspace: {}, lastCanvasHandoff: null });
   },
 }));

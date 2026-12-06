@@ -8,6 +8,8 @@ import {
 } from 'react';
 import { z } from 'zod';
 import type {
+  FocusedEntityRef,
+  ReportCardSpan,
   ReportStageBlock,
   ReportStageCard,
   ReportStageTable,
@@ -29,9 +31,19 @@ import {
   createResearchPreviewProcessor,
   researchPreviewVersion,
 } from '../lib/research-preview-surface.ts';
-import type { PackStageActionEnvelope } from '../lib/session-stage-store.ts';
+import type {
+  PackStageActionEnvelope,
+  SelectedVariableRef,
+} from '../lib/session-stage-store.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
+import type { VariableDictionarySlice } from '../lib/workspace-reports-client.ts';
 import { useWorkbench } from '../store.ts';
+import {
+  StageKpiStripBlockView,
+  StageRankedCandidatesBlockView,
+  StageVariableDictionaryBlockView,
+  type StageEntityCitePayload,
+} from './stage-blocks.tsx';
 
 const STAGE_SURFACE_CATALOG_ID = 'urn:phytory:workspace-report-stage:1';
 
@@ -55,6 +67,14 @@ interface StageSurfaceContextValue {
   selectedRows: readonly number[];
   onToggleRow?: (rowIndex: number) => void;
   packAction?: PackStageActionEnvelope | null;
+  focusedEntity?: FocusedEntityRef | null;
+  onFocusEntity?: (entity: FocusedEntityRef) => void;
+  selectedVariable?: SelectedVariableRef | null;
+  onSelectVariable?: (variable: SelectedVariableRef) => void;
+  onCiteEntity?: (chip: StageEntityCitePayload) => void;
+  excludeSemanticMissing?: boolean;
+  workspaceDictionary?: VariableDictionarySlice | null;
+  entityKeyHint?: string | null;
 }
 
 const StageSurfaceContext = createContext<StageSurfaceContextValue>({
@@ -63,6 +83,45 @@ const StageSurfaceContext = createContext<StageSurfaceContextValue>({
   locale: 'zh',
   selectedRows: [],
 });
+
+export function resolveCardSpan(card: Pick<ReportStageCard, 'span'>): ReportCardSpan {
+  if (card.span === 'full' || card.span === 'wide' || card.span === 'half' || card.span === 'compact') {
+    return card.span;
+  }
+  return 'half';
+}
+
+function resolveEntityFromDatum(
+  datum: Record<string, unknown>,
+  entityKeyHint?: string | null,
+): FocusedEntityRef | null {
+  const keys = Object.keys(datum);
+  if (keys.length === 0) return null;
+  const preferred = entityKeyHint
+    ? keys.find((k) => k === entityKeyHint || k.toLowerCase() === entityKeyHint.toLowerCase())
+    : undefined;
+  const targetKey = preferred
+    ?? keys.find((k) => {
+      const val = datum[k];
+      return typeof val === 'string' && val.trim().length > 0 && val.trim().length <= 128;
+    })
+    ?? keys[0];
+  if (!targetKey) return null;
+  const rawVal = datum[targetKey];
+  if (rawVal === null || rawVal === undefined) return null;
+  const strVal = typeof rawVal === 'string'
+    ? rawVal.trim()
+    : typeof rawVal === 'number' && Number.isFinite(rawVal)
+      ? String(rawVal)
+      : '';
+  if (!strVal || strVal.length > 128) return null;
+  const keyClean = preferred ? (entityKeyHint ?? targetKey) : targetKey;
+  return {
+    key: keyClean,
+    value: strVal,
+    label: `${targetKey}: ${strVal}`,
+  };
+}
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -101,6 +160,9 @@ export function ReportStageDataTable({
   selectable = false,
   selectedRows = [],
   onToggleRow,
+  entityKeyHint,
+  focusedEntity,
+  onFocusEntity,
   locale = 'zh',
 }: {
   table: ReportStageTable;
@@ -108,6 +170,9 @@ export function ReportStageDataTable({
   selectable?: boolean;
   selectedRows?: readonly number[];
   onToggleRow?: (rowIndex: number) => void;
+  entityKeyHint?: string | null;
+  focusedEntity?: FocusedEntityRef | null;
+  onFocusEntity?: (entity: FocusedEntityRef) => void;
   locale?: WorkbenchLocale;
 }) {
   const isEn = locale === 'en';
@@ -117,6 +182,21 @@ export function ReportStageDataTable({
     : table.rows;
   const hiddenCount = Math.max(0, table.totalRows - visibleRows.length);
   const selectedSet = useMemo(() => new Set(selectedRows), [selectedRows]);
+
+  const entityColIdx = useMemo(() => {
+    if (!onFocusEntity || columns.length === 0) return -1;
+    if (entityKeyHint) {
+      const exact = columns.findIndex((c) => c === entityKeyHint || c.toLowerCase() === entityKeyHint.toLowerCase());
+      if (exact >= 0) return exact;
+    }
+    return 0;
+  }, [columns, entityKeyHint, onFocusEntity]);
+
+  const resolvedEntityKey = entityColIdx >= 0
+    ? (entityKeyHint && columns[entityColIdx]?.toLowerCase() === entityKeyHint.toLowerCase()
+      ? entityKeyHint
+      : columns[entityColIdx])
+    : null;
 
   if (columns.length === 0) {
     return (
@@ -151,13 +231,44 @@ export function ReportStageDataTable({
           ) : (
             visibleRows.map((row, rIdx) => {
               const isSelected = selectable && selectedSet.has(rIdx);
+              const entityRaw = entityColIdx >= 0
+                ? (Array.isArray(row) ? row[entityColIdx] : (row as Record<string, unknown>)[columns[entityColIdx]!])
+                : undefined;
+              const entityStr = typeof entityRaw === 'string'
+                ? entityRaw.trim()
+                : typeof entityRaw === 'number' && Number.isFinite(entityRaw)
+                  ? String(entityRaw)
+                  : '';
+              const canFocusRow = Boolean(onFocusEntity && resolvedEntityKey && entityStr && entityStr.length <= 128);
+              const isRowFocused = Boolean(
+                canFocusRow
+                && focusedEntity
+                && focusedEntity.key === resolvedEntityKey
+                && focusedEntity.value === entityStr,
+              );
+              const handleRowFocus = () => {
+                if (!canFocusRow || !resolvedEntityKey) return;
+                onFocusEntity?.({
+                  key: resolvedEntityKey,
+                  value: entityStr,
+                  label: `${resolvedEntityKey}: ${entityStr}`,
+                });
+              };
+
               return (
                 <tr
                   key={rIdx}
-                  className={isSelected ? 'is-selected' : undefined}
+                  className={[
+                    isSelected ? 'is-selected' : '',
+                    isRowFocused ? 'is-entity-focused' : '',
+                    !selectable && canFocusRow ? 'is-focusable' : '',
+                  ].filter(Boolean).join(' ') || undefined}
                   data-report-table-row={rIdx}
                   data-report-row-selected={isSelected ? 'true' : 'false'}
-                  onClick={selectable && onToggleRow ? () => onToggleRow(rIdx) : undefined}
+                  data-report-row-entity={canFocusRow ? entityStr : undefined}
+                  onClick={selectable && onToggleRow
+                    ? () => onToggleRow(rIdx)
+                    : (!selectable && canFocusRow ? handleRowFocus : undefined)}
                 >
                   {selectable ? (
                     <td className="wb-report-table-select-col">
@@ -174,7 +285,24 @@ export function ReportStageDataTable({
                     const rawVal = Array.isArray(row)
                       ? row[cIdx]
                       : (row as Record<string, unknown>)[col];
-                    return <td key={col}>{formatCellValue(rawVal)}</td>;
+                    return (
+                      <td key={col}>
+                        <span>{formatCellValue(rawVal)}</span>
+                        {selectable && canFocusRow && cIdx === entityColIdx ? (
+                          <button
+                            type="button"
+                            className={`wb-report-table-focus-pill${isRowFocused ? ' is-active' : ''}`}
+                            data-report-row-focus-btn={entityStr}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              handleRowFocus();
+                            }}
+                          >
+                            {isRowFocused ? (isEn ? 'Focused' : '已聚焦') : (isEn ? 'Focus' : '聚焦')}
+                          </button>
+                        ) : null}
+                      </td>
+                    );
                   })}
                 </tr>
               );
@@ -198,11 +326,15 @@ function StageChartRenderer({
   cardId,
   focused,
   locale,
+  entityKeyHint,
+  onFocusEntity,
 }: {
   block: ReportStageBlock;
   cardId: string;
   focused: boolean;
   locale: WorkbenchLocale;
+  entityKeyHint?: string | null;
+  onFocusEntity?: (entity: FocusedEntityRef) => void;
 }) {
   const [clientMounted, setClientMounted] = useState(false);
   useEffect(() => {
@@ -233,6 +365,12 @@ function StageChartRenderer({
             ownerId={`stage:${cardId}:${block.id}`}
             charts={[payloadRec]}
             variant={focused ? 'drawer' : 'compact'}
+            onSelectDatum={onFocusEntity
+              ? (datum) => {
+                  const entity = resolveEntityFromDatum(datum, entityKeyHint);
+                  if (entity) onFocusEntity(entity);
+                }
+              : undefined}
           />
         ) : (
           <div className="wb-report-chart-preview" data-report-chart-preview="">
@@ -277,6 +415,9 @@ function StageTableBlockRenderer({ block }: { block: ReportStageBlock }) {
         selectable={ctx.focused && Boolean(ctx.onToggleRow)}
         selectedRows={ctx.selectedRows}
         onToggleRow={ctx.onToggleRow}
+        entityKeyHint={ctx.entityKeyHint}
+        focusedEntity={ctx.focusedEntity}
+        onFocusEntity={ctx.onFocusEntity}
         locale={ctx.locale}
       />
     );
@@ -457,6 +598,8 @@ const stageSurfaceCatalog = new SurfaceCatalog<CopilotCatalogComponent>(
                   cardId={surfaceCtx.cardId}
                   focused={surfaceCtx.focused}
                   locale={surfaceCtx.locale}
+                  entityKeyHint={surfaceCtx.entityKeyHint}
+                  onFocusEntity={surfaceCtx.onFocusEntity}
                 />
               );
               break;
@@ -470,25 +613,48 @@ const stageSurfaceCatalog = new SurfaceCatalog<CopilotCatalogComponent>(
               body = <StageDeliveryBriefBlockRenderer block={block} />;
               break;
             case 'kpi_strip':
-            case 'ranked_candidates':
-            case 'variable_dictionary': {
-              const rec = asRecord(block.payload);
-              const count = Array.isArray(rec?.items)
-                ? rec.items.length
-                : Array.isArray(rec?.variables)
-                  ? rec.variables.length
-                  : 0;
-              body = block.markdown
-                ? <SafeMarkdownView text={block.markdown} />
-                : (
-                    <p className="wb-report-empty-note" role="status">
-                      {count > 0
-                        ? (surfaceCtx.locale === 'en' ? `${count} structured entries ready.` : `已载入 ${count} 条受控结构化条目。`)
-                        : (surfaceCtx.locale === 'en' ? 'Structured block ready.' : '受控结构化区块已就绪。')}
-                    </p>
-                  );
+              body = (
+                <StageKpiStripBlockView
+                  payload={block.payload}
+                  markdown={block.markdown}
+                  locale={surfaceCtx.locale}
+                  excludeSemanticMissing={surfaceCtx.excludeSemanticMissing}
+                  focusedEntity={surfaceCtx.focusedEntity}
+                  onFocusEntity={surfaceCtx.onFocusEntity}
+                />
+              );
               break;
-            }
+            case 'ranked_candidates':
+              body = (
+                <StageRankedCandidatesBlockView
+                  cardId={surfaceCtx.cardId}
+                  payload={block.payload}
+                  markdown={block.markdown}
+                  focused={surfaceCtx.focused}
+                  locale={surfaceCtx.locale}
+                  focusedEntity={surfaceCtx.focusedEntity}
+                  onFocusEntity={surfaceCtx.onFocusEntity}
+                  onCiteEntity={surfaceCtx.onCiteEntity}
+                />
+              );
+              break;
+            case 'variable_dictionary':
+              body = (
+                <StageVariableDictionaryBlockView
+                  cardId={surfaceCtx.cardId}
+                  payload={block.payload}
+                  markdown={block.markdown}
+                  workspaceDictionary={surfaceCtx.workspaceDictionary}
+                  focused={surfaceCtx.focused}
+                  locale={surfaceCtx.locale}
+                  selectedVariable={surfaceCtx.selectedVariable}
+                  focusedEntity={surfaceCtx.focusedEntity}
+                  onSelectVariable={surfaceCtx.onSelectVariable}
+                  onFocusEntity={surfaceCtx.onFocusEntity}
+                  onCiteEntity={surfaceCtx.onCiteEntity}
+                />
+              );
+              break;
             case 'extension':
               body = <StageExtensionBlockRenderer block={block} />;
               break;
@@ -525,6 +691,14 @@ export function ReportStageBlocksSurface({
   selectedRows = [],
   onToggleRow,
   packAction = null,
+  focusedEntity = null,
+  onFocusEntity,
+  selectedVariable = null,
+  onSelectVariable,
+  onCiteEntity,
+  excludeSemanticMissing,
+  workspaceDictionary = null,
+  entityKeyHint = null,
 }: {
   cardId: string;
   blocks: readonly ReportStageBlock[];
@@ -533,6 +707,14 @@ export function ReportStageBlocksSurface({
   selectedRows?: readonly number[];
   onToggleRow?: (rowIndex: number) => void;
   packAction?: PackStageActionEnvelope | null;
+  focusedEntity?: FocusedEntityRef | null;
+  onFocusEntity?: (entity: FocusedEntityRef) => void;
+  selectedVariable?: SelectedVariableRef | null;
+  onSelectVariable?: (variable: SelectedVariableRef) => void;
+  onCiteEntity?: (chip: StageEntityCitePayload) => void;
+  excludeSemanticMissing?: boolean;
+  workspaceDictionary?: VariableDictionarySlice | null;
+  entityKeyHint?: string | null;
 }) {
   const surfaceKey = `${cardId}:${blocks.map((b) => `${b.id}:${b.kind}`).join(',')}`;
   const { processor, surface, issue } = useMemo(() => {
@@ -593,8 +775,38 @@ export function ReportStageBlocksSurface({
   }, [processor]);
 
   const ctxValue = useMemo<StageSurfaceContextValue>(
-    () => ({ cardId, focused, locale, selectedRows, onToggleRow, packAction }),
-    [cardId, focused, locale, selectedRows, onToggleRow, packAction],
+    () => ({
+      cardId,
+      focused,
+      locale,
+      selectedRows,
+      onToggleRow,
+      packAction,
+      focusedEntity,
+      onFocusEntity,
+      selectedVariable,
+      onSelectVariable,
+      onCiteEntity,
+      excludeSemanticMissing,
+      workspaceDictionary,
+      entityKeyHint,
+    }),
+    [
+      cardId,
+      focused,
+      locale,
+      selectedRows,
+      onToggleRow,
+      packAction,
+      focusedEntity,
+      onFocusEntity,
+      selectedVariable,
+      onSelectVariable,
+      onCiteEntity,
+      excludeSemanticMissing,
+      workspaceDictionary,
+      entityKeyHint,
+    ],
   );
 
   if (blocks.length === 0) return null;
@@ -662,6 +874,11 @@ export interface ReportStageCardProps {
   error?: string | null;
   activeFilters?: Record<string, unknown>;
   packAction?: PackStageActionEnvelope | null;
+  focusedEntity?: FocusedEntityRef | null;
+  selectedVariable?: SelectedVariableRef | null;
+  excludeSemanticMissing?: boolean;
+  workspaceDictionary?: VariableDictionarySlice | null;
+  entityKeyHint?: string | null;
   locale: WorkbenchLocale;
   onFocus: (card: ReportStageCard) => void;
   onCite: (card: ReportStageCard) => void;
@@ -670,6 +887,9 @@ export interface ReportStageCardProps {
   onSendToCanvas: (card: ReportStageCard) => void;
   onOpenCanvasNode?: (nodeId: string) => void;
   onViewInCanvas?: () => void;
+  onFocusEntity?: (entity: FocusedEntityRef) => void;
+  onSelectVariable?: (variable: SelectedVariableRef) => void;
+  onCiteEntity?: (chip: StageEntityCitePayload) => void;
 }
 
 /**
@@ -689,6 +909,11 @@ export function ReportStageCard({
   error = null,
   activeFilters,
   packAction = null,
+  focusedEntity = null,
+  selectedVariable = null,
+  excludeSemanticMissing,
+  workspaceDictionary = null,
+  entityKeyHint = null,
   locale,
   onFocus,
   onCite,
@@ -697,12 +922,17 @@ export function ReportStageCard({
   onSendToCanvas,
   onOpenCanvasNode,
   onViewInCanvas,
+  onFocusEntity,
+  onSelectVariable,
+  onCiteEntity,
 }: ReportStageCardProps) {
   const isEn = locale === 'en';
   const badgeLabel = badgeTextForCard(card, locale);
   const isolated = isIsolatedPanelCard(card);
   const queryable = isQueryablePresetCard(card);
   const isDegraded = card.status === 'degraded' || card.status === 'unavailable' || card.status === 'error';
+  const resolvedSpan = resolveCardSpan(card);
+  const isCompactSpan = resolvedSpan === 'compact';
   const missingDatasetSlots = Array.isArray(card.provenance?.missingDatasetRequirements)
     ? (card.provenance.missingDatasetRequirements as unknown[]).filter(
         (slot): slot is string => typeof slot === 'string' && slot.trim().length > 0,
@@ -710,13 +940,22 @@ export function ReportStageCard({
     : [];
   const blocks = useMemo(() => resolveCardBlocks(card), [card]);
   const hasContent = blocks.length > 0 || isolated;
+  const resolvedCardEntityKey = card.subscribesTo?.focusEntityKey ?? entityKeyHint ?? null;
+  const cardShowsMissingPill = Boolean(
+    (card.subscribesTo && card.subscribesTo.respectsSemanticMissing !== false)
+    || typeof card.excludeSemanticMissing === 'boolean',
+  );
+  const effectiveCardExcludeMissing = typeof card.excludeSemanticMissing === 'boolean'
+    ? card.excludeSemanticMissing
+    : excludeSemanticMissing;
 
   return (
     <article
-      className={`wb-report-stage-card${pinned ? ' is-pinned' : ''}${card.stale ? ' is-stale' : ''}${isDegraded ? ' is-degraded' : ''}`}
+      className={`wb-report-stage-card wb-report-span-${resolvedSpan}${pinned ? ' is-pinned' : ''}${card.stale ? ' is-stale' : ''}${isDegraded ? ' is-degraded' : ''}`}
       data-report-stage-card={card.id}
       data-report-preset-card={card.kind === 'preset' ? card.id : undefined}
       data-report-card-kind={card.kind}
+      data-card-span={resolvedSpan}
       data-report-card-pinned={pinned ? 'true' : 'false'}
       data-report-card-stale={card.stale ? 'true' : 'false'}
       data-report-card-status={card.status}
@@ -728,6 +967,16 @@ export function ReportStageCard({
           {pinned ? (
             <span className="wb-report-pin-pill" data-report-pin-indicator="">
               {isEn ? 'Pinned' : '已置顶'}
+            </span>
+          ) : null}
+          {cardShowsMissingPill && effectiveCardExcludeMissing !== undefined ? (
+            <span
+              className={`wb-report-missing-pill${effectiveCardExcludeMissing ? ' is-excluded' : ' is-included'}`}
+              data-report-card-missing-mode={effectiveCardExcludeMissing ? 'excluded' : 'included'}
+            >
+              {effectiveCardExcludeMissing
+                ? (isEn ? 'Missing excl.' : '排除缺失码')
+                : (isEn ? 'Raw missing' : '含缺失码')}
             </span>
           ) : null}
         </div>
@@ -813,6 +1062,14 @@ export function ReportStageCard({
             focused={false}
             locale={locale}
             packAction={packAction}
+            focusedEntity={focusedEntity}
+            onFocusEntity={onFocusEntity}
+            selectedVariable={selectedVariable}
+            onSelectVariable={onSelectVariable}
+            onCiteEntity={onCiteEntity}
+            excludeSemanticMissing={effectiveCardExcludeMissing}
+            workspaceDictionary={workspaceDictionary}
+            entityKeyHint={resolvedCardEntityKey}
           />
         ) : (
           <div className="wb-report-preset-idle">
@@ -841,15 +1098,15 @@ export function ReportStageCard({
         ) : null}
       </div>
 
-      {/* Band 4: hairline-separated quiet footer action strip */}
-      <div className="wb-report-stage-card-foot">
+      {/* Band 4: hairline-separated quiet footer action strip (compact 4-col cards fold secondary actions into overflow menu) */}
+      <footer className={`wb-report-stage-card-foot${isCompactSpan ? ' is-compact' : ''}`}>
         <button
           type="button"
           className="wb-report-foot-btn"
           data-report-card-focus={card.id}
           onClick={() => onFocus(card)}
         >
-          {isEn ? 'Focus' : '聚焦展开'}
+          {isCompactSpan ? (isEn ? 'Focus' : '聚焦') : (isEn ? 'Focus' : '聚焦展开')}
         </button>
         <button
           type="button"
@@ -860,48 +1117,105 @@ export function ReportStageCard({
         >
           {cited
             ? (isEn ? 'Cited' : '已引用')
-            : (isEn ? 'Cite in chat' : '引用到右侧')}
+            : isCompactSpan
+              ? (isEn ? 'Cite' : '引用')
+              : (isEn ? 'Cite in chat' : '引用到右侧')}
         </button>
-        <button
-          type="button"
-          className={`wb-report-foot-btn${pinned ? ' is-active' : ''}`}
-          data-report-card-pin={card.id}
-          aria-pressed={pinned}
-          onClick={() => onTogglePin(card)}
-        >
-          {pinned
-            ? (isEn ? 'Unpin' : '取消置顶')
-            : (isEn ? 'Pin' : '置顶')}
-        </button>
-        <button
-          type="button"
-          className={`wb-report-foot-btn${sentCanvasNodeId ? ' is-active' : ''}`}
-          data-report-card-send-canvas={card.id}
-          data-report-card-sent-node={sentCanvasNodeId ?? undefined}
-          disabled={!canSendToCanvas}
-          onClick={() => {
-            if (sentCanvasNodeId && onOpenCanvasNode) {
-              onOpenCanvasNode(sentCanvasNodeId);
-              return;
-            }
-            onSendToCanvas(card);
-          }}
-        >
-          {sentCanvasNodeId
-            ? (isEn ? 'On Canvas · View' : '已在画布 · 查看')
-            : (isEn ? 'Send to Canvas' : '发送到画布')}
-        </button>
-        {card.kind === 'workspace_progress' && onViewInCanvas ? (
-          <button
-            type="button"
-            className="wb-report-foot-btn wb-report-foot-btn--accent"
-            data-report-card-view-canvas={card.id}
-            onClick={onViewInCanvas}
-          >
-            {isEn ? 'View on Canvas' : '在画布查看'}
-          </button>
-        ) : null}
-      </div>
+        {isCompactSpan ? (
+          <details className="wb-report-card-overflow" data-report-card-more={card.id}>
+            <summary
+              className="wb-report-foot-btn wb-report-foot-more"
+              aria-label={isEn ? 'More card actions' : '更多卡片操作'}
+            >
+              ⋯
+            </summary>
+            <div className="wb-report-card-overflow-menu" role="menu">
+              <button
+                type="button"
+                role="menuitem"
+                className={`wb-report-overflow-item${pinned ? ' is-active' : ''}`}
+                data-report-card-pin={card.id}
+                aria-pressed={pinned}
+                onClick={() => onTogglePin(card)}
+              >
+                {pinned ? (isEn ? 'Unpin' : '取消置顶') : (isEn ? 'Pin' : '置顶')}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className={`wb-report-overflow-item${sentCanvasNodeId ? ' is-active' : ''}`}
+                data-report-card-send-canvas={card.id}
+                data-report-card-sent-node={sentCanvasNodeId ?? undefined}
+                disabled={!canSendToCanvas}
+                onClick={() => {
+                  if (sentCanvasNodeId && onOpenCanvasNode) {
+                    onOpenCanvasNode(sentCanvasNodeId);
+                    return;
+                  }
+                  onSendToCanvas(card);
+                }}
+              >
+                {sentCanvasNodeId
+                  ? (isEn ? 'On Canvas · View' : '已在画布 · 查看')
+                  : (isEn ? 'Send to Canvas' : '发送到画布')}
+              </button>
+              {card.kind === 'workspace_progress' && onViewInCanvas ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="wb-report-overflow-item"
+                  data-report-card-view-canvas={card.id}
+                  onClick={onViewInCanvas}
+                >
+                  {isEn ? 'View on Canvas' : '在画布查看'}
+                </button>
+              ) : null}
+            </div>
+          </details>
+        ) : (
+          <>
+            <button
+              type="button"
+              className={`wb-report-foot-btn${pinned ? ' is-active' : ''}`}
+              data-report-card-pin={card.id}
+              aria-pressed={pinned}
+              onClick={() => onTogglePin(card)}
+            >
+              {pinned
+                ? (isEn ? 'Unpin' : '取消置顶')
+                : (isEn ? 'Pin' : '置顶')}
+            </button>
+            <button
+              type="button"
+              className={`wb-report-foot-btn${sentCanvasNodeId ? ' is-active' : ''}`}
+              data-report-card-send-canvas={card.id}
+              data-report-card-sent-node={sentCanvasNodeId ?? undefined}
+              disabled={!canSendToCanvas}
+              onClick={() => {
+                if (sentCanvasNodeId && onOpenCanvasNode) {
+                  onOpenCanvasNode(sentCanvasNodeId);
+                  return;
+                }
+                onSendToCanvas(card);
+              }}
+            >
+              {sentCanvasNodeId
+                ? (isEn ? 'On Canvas · View' : '已在画布 · 查看')
+                : (isEn ? 'Send to Canvas' : '发送到画布')}
+            </button>
+            {card.kind === 'workspace_progress' && onViewInCanvas ? (
+              <button
+                type="button"
+                className="wb-report-foot-btn wb-report-foot-btn--accent"
+                data-report-card-view-canvas={card.id}
+                onClick={onViewInCanvas}
+              >
+                {isEn ? 'View on Canvas' : '在画布查看'}
+              </button>
+            ) : null}
+          </>
+        )}
+      </footer>
     </article>
   );
 }

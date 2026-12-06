@@ -528,6 +528,19 @@ export function buildComposedViewFromReportCard(
       continue;
     }
 
+    if (block.kind === 'kpi_strip' || block.kind === 'ranked_candidates' || block.kind === 'variable_dictionary') {
+      const payloadRec = asRecord(block.payload);
+      components.push({
+        id: compId,
+        kind: block.kind,
+        source: { type: 'inline' },
+        ...(blockTitle ? { title: blockTitle } : {}),
+        ...(payloadRec ? { payload: payloadRec } : {}),
+        ...(blockMarkdown ? { markdown: blockMarkdown } : {}),
+      });
+      continue;
+    }
+
     if (block.kind === 'extension') {
       const extType = normalizeNonEmpty(block.extensionType);
       if (extType && /^\S+$/u.test(extType) && extType.length <= MAX_COMPONENT_TITLE) {
