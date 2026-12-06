@@ -1,6 +1,7 @@
 import {
   Fragment,
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -10,7 +11,6 @@ import { z } from 'zod';
 import type {
   FocusedEntityRef,
   ReportCardSpan,
-  ReportFilterDef,
   ReportFilterValue,
   ReportStageBlock,
   ReportStageCard,
@@ -20,10 +20,7 @@ import { Icon } from '../canvas/icons.tsx';
 import { SafeMarkdownView } from '../canvas/materials/SafeMarkdownView.tsx';
 import {
   IsolatedDomainPanel,
-  type IsolatedPanelReturnRejectedInfo,
-  type IsolatedPanelStageCiteEvent,
-  type IsolatedPanelStageSelectEvent,
-  type IsolatedPanelStageSendCanvasEvent,
+  type IsolatedPanelStageReturnHandler,
 } from '../evidence/IsolatedDomainPanel.tsx';
 import { AnalysisChartList } from '../figures/AnalysisChartSurface.tsx';
 import {
@@ -39,10 +36,15 @@ import {
   createResearchPreviewProcessor,
   researchPreviewVersion,
 } from '../lib/research-preview-surface.ts';
-import type {
-  PackStageActionEnvelope,
-  SelectedVariableRef,
-  VariableDictionaryQueryOptions,
+import {
+  buildIsolatedPanelInitPayload,
+  isIsolatedPanelCard,
+  isQueryablePresetCard,
+  type HandleIsolatedPanelReturnResult,
+  type IsolatedPanelReturnRejectedInfo,
+  type PackStageActionEnvelope,
+  type SelectedVariableRef,
+  type VariableDictionaryQueryOptions,
 } from '../lib/session-stage-store.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
 import type { VariableDictionarySlice } from '../lib/workspace-reports-client.ts';
@@ -84,7 +86,7 @@ interface StageSurfaceContextValue {
   excludeSemanticMissing?: boolean;
   workspaceDictionary?: VariableDictionarySlice | null;
   dictionaryLoading?: boolean;
-  onQueryVariableDictionary?: (options: Omit<VariableDictionaryQueryOptions, 'client'>) => void;
+  onQueryVariableDictionary?: (options: VariableDictionaryQueryOptions) => void;
   entityKeyHint?: string | null;
 }
 
@@ -150,18 +152,6 @@ function formatCellValue(value: unknown): string {
   } catch {
     return String(value);
   }
-}
-
-export function isIsolatedPanelCard(card: ReportStageCard): boolean {
-  if (typeof card.isolatedPanelUrl === 'string' && card.isolatedPanelUrl.trim() !== '') {
-    return true;
-  }
-  const mode = card.provenance?.mode;
-  return mode === 'isolated-panel' || mode === 'isolated_panel';
-}
-
-export function isQueryablePresetCard(card: ReportStageCard): boolean {
-  return card.kind === 'preset' && !isIsolatedPanelCard(card);
 }
 
 /** Tabular monospace read-only data table with optional row selection for right-pane citation. */
@@ -730,7 +720,7 @@ export function ReportStageBlocksSurface({
   excludeSemanticMissing?: boolean;
   workspaceDictionary?: VariableDictionarySlice | null;
   dictionaryLoading?: boolean;
-  onQueryVariableDictionary?: (options: Omit<VariableDictionaryQueryOptions, 'client'>) => void;
+  onQueryVariableDictionary?: (options: VariableDictionaryQueryOptions) => void;
   entityKeyHint?: string | null;
 }) {
   const surfaceKey = `${cardId}:${blocks.map((b) => `${b.id}:${b.kind}`).join(',')}`;
@@ -895,14 +885,13 @@ export interface ReportStageCardProps {
   error?: string | null;
   activeFilters?: Record<string, unknown>;
   sharedFilters?: Record<string, ReportFilterValue>;
-  sharedFilterDefs?: readonly ReportFilterDef[];
   packAction?: PackStageActionEnvelope | null;
   focusedEntity?: FocusedEntityRef | null;
   selectedVariable?: SelectedVariableRef | null;
   excludeSemanticMissing?: boolean;
   workspaceDictionary?: VariableDictionarySlice | null;
   dictionaryLoading?: boolean;
-  onQueryVariableDictionary?: (options: Omit<VariableDictionaryQueryOptions, 'client'>) => void;
+  onQueryVariableDictionary?: (options: VariableDictionaryQueryOptions) => void;
   entityKeyHint?: string | null;
   locale: WorkbenchLocale;
   onFocus: (card: ReportStageCard) => void;
@@ -915,10 +904,11 @@ export interface ReportStageCardProps {
   onFocusEntity?: (entity: FocusedEntityRef) => void;
   onSelectVariable?: (variable: SelectedVariableRef) => void;
   onCiteEntity?: (chip: StageEntityCitePayload) => void;
-  onIsolatedStageSelect?: (event: IsolatedPanelStageSelectEvent) => void;
-  onIsolatedStageCite?: (card: ReportStageCard, event: IsolatedPanelStageCiteEvent) => void;
-  onIsolatedStageSendCanvas?: (card: ReportStageCard, event: IsolatedPanelStageSendCanvasEvent) => void;
-  onIsolatedReturnRejected?: (info: IsolatedPanelReturnRejectedInfo) => void;
+  onIsolatedPanelReturn?: (
+    card: ReportStageCard,
+    rawMessage: unknown,
+    transportRejection?: IsolatedPanelReturnRejectedInfo,
+  ) => HandleIsolatedPanelReturnResult | void;
 }
 
 /**
@@ -929,7 +919,6 @@ export interface ReportStageCardProps {
  * - Band 4: quiet footer action bar (`聚焦展开`, `引用到右侧`, `置顶`, `发送到画布`, `在画布查看`)
  */
 const EMPTY_STAGE_FILTER_MAP: Record<string, unknown> = Object.freeze({});
-const EMPTY_STAGE_SHARED_FILTER_DEFS: readonly ReportFilterDef[] = Object.freeze([]);
 
 export function ReportStageCard({
   card,
@@ -941,7 +930,6 @@ export function ReportStageCard({
   error = null,
   activeFilters,
   sharedFilters,
-  sharedFilterDefs,
   packAction = null,
   focusedEntity = null,
   selectedVariable = null,
@@ -961,10 +949,7 @@ export function ReportStageCard({
   onFocusEntity,
   onSelectVariable,
   onCiteEntity,
-  onIsolatedStageSelect,
-  onIsolatedStageCite,
-  onIsolatedStageSendCanvas,
-  onIsolatedReturnRejected,
+  onIsolatedPanelReturn,
 }: ReportStageCardProps) {
   const isEn = locale === 'en';
   const badgeLabel = badgeTextForCard(card, locale);
@@ -991,15 +976,18 @@ export function ReportStageCard({
   const resolvedCardActiveFilters = activeFilters ?? card.activeFilters ?? EMPTY_STAGE_FILTER_MAP;
   const resolvedCardSharedFilters = sharedFilters ?? EMPTY_STAGE_FILTER_MAP;
   const isolatedPanelPayload = useMemo(
-    () => ({
+    () => buildIsolatedPanelInitPayload({
       reportId: card.id,
       filters: resolvedCardActiveFilters,
       sharedFilters: resolvedCardSharedFilters,
-      focusedEntity: focusedEntity ?? null,
+      focusedEntity,
       excludeSemanticMissing: effectiveCardExcludeMissing,
-      readOnly: true as const,
     }),
     [card.id, resolvedCardActiveFilters, resolvedCardSharedFilters, focusedEntity, effectiveCardExcludeMissing],
+  );
+  const handlePanelReturn = useCallback<IsolatedPanelStageReturnHandler>(
+    (rawMessage, transportRejection) => onIsolatedPanelReturn?.(card, rawMessage, transportRejection),
+    [onIsolatedPanelReturn, card],
   );
 
   return (
@@ -1102,11 +1090,7 @@ export function ReportStageCard({
             url={card.isolatedPanelUrl}
             payload={isolatedPanelPayload}
             stageAction={packAction}
-            sharedFilterDefs={sharedFilterDefs ?? EMPTY_STAGE_SHARED_FILTER_DEFS}
-            onStageSelect={onIsolatedStageSelect}
-            onStageCite={onIsolatedStageCite ? (evt) => onIsolatedStageCite(card, evt) : undefined}
-            onStageSendCanvas={onIsolatedStageSendCanvas ? (evt) => onIsolatedStageSendCanvas(card, evt) : undefined}
-            onReturnRejected={onIsolatedReturnRejected}
+            onStageReturn={onIsolatedPanelReturn ? handlePanelReturn : undefined}
             compact
           />
         ) : hasContent ? (

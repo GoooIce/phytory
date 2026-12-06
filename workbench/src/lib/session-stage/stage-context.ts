@@ -18,6 +18,9 @@ import {
   MAX_STAGE_CONTEXT_PREFIX_BYTES,
   formatFilterDisplayValue,
   type CitedReportChip,
+  type IsolatedPanelInitPayload,
+  type ParsedStageContextHeader,
+  type ParsedUserPromptParts,
   type StageCategory,
   type SynthesizedStageContext,
   type WorkspaceStageSlice,
@@ -48,6 +51,14 @@ function truncateUtf8(text: string, maxBytes: number): string {
   return out;
 }
 
+const STAGE_CONTEXT_OPEN_TAG = '[当前工作区舞台上下文]';
+const STAGE_CONTEXT_CLOSE_TAG = '[/当前工作区舞台上下文]';
+const CITED_REPORTS_OPEN_TAG = '[已引用工作区报表上下文]';
+const CITED_REPORTS_CLOSE_TAG = '[/已引用工作区报表上下文]';
+const STAGE_CONTEXT_PREFIX_RE = /^\[当前工作区舞台上下文\]\n([\s\S]*?)\n\[\/当前工作区舞台上下文\]\s*/;
+const CITED_PREFIX_RE = /^\[已引用工作区报表上下文\]\n([\s\S]*?)\n\[\/已引用工作区报表上下文\]\s*/;
+const EMPTY_PANEL_FILTER_MAP: Record<string, unknown> = Object.freeze({});
+
 /**
  * Format explicitly attached report citation chips into a concise, deterministic
  * incremental context prefix injected into the user's outgoing prompt.
@@ -61,7 +72,7 @@ export function buildCitedReportsContextPrefix(
 ): string {
   if (!Array.isArray(citedReports) || citedReports.length === 0) return '';
 
-  const lines: string[] = ['[已引用工作区报表上下文]'];
+  const lines: string[] = [CITED_REPORTS_OPEN_TAG];
   for (const chip of citedReports.slice(0, MAX_CITED_REPORTS)) {
     const cleanTitle = chip.title.replace(/\s+/g, ' ').trim();
     const cleanId = chip.reportId.trim();
@@ -78,7 +89,7 @@ export function buildCitedReportsContextPrefix(
     }
   }
   if (lines.length <= 1) return '';
-  lines.push('[/已引用工作区报表上下文]');
+  lines.push(CITED_REPORTS_CLOSE_TAG);
   return lines.join('\n');
 }
 
@@ -293,9 +304,6 @@ export function buildStageContextChipPayload(
   return null;
 }
 
-const STAGE_CONTEXT_OPEN_TAG = '[当前工作区舞台上下文]';
-const STAGE_CONTEXT_CLOSE_TAG = '[/当前工作区舞台上下文]';
-
 /**
  * Synthesize both the validated lightweight `StageContextChipPayload` and the concise
  * bounded (`<= 1 KiB`) structured prompt prefix + display summary fields.
@@ -436,6 +444,97 @@ export function composeSessionTurnPrompt(options: {
   const stagePrefix = buildStageContextPrefix(options.workspaceId, options.slice);
   const citedPrefix = buildCitedReportsContextPrefix(options.slice.citedReports);
   return [stagePrefix, citedPrefix, trimmed].filter(Boolean).join('\n\n');
+}
+
+/** Parse a serialized `[当前工作区舞台上下文]` block back into structured header fields. */
+export function parseStageContextBlock(block: string): ParsedStageContextHeader {
+  const header: ParsedStageContextHeader = {
+    summaryLine: '',
+    rawLines: [],
+  };
+  for (const rawLine of block.split('\n')) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    const clean = trimmed.startsWith('- ') ? trimmed.slice(2).trim() : trimmed;
+    header.rawLines.push(clean);
+    if (clean.startsWith('视角：')) header.view = clean.slice(3).trim();
+    else if (clean.startsWith('共享筛选：')) header.sharedFilters = clean.slice(5).trim();
+    else if (clean.startsWith('语义缺失码：')) header.missingMode = clean.slice(6).trim();
+    else if (clean.startsWith('聚焦实体：')) header.focusedEntity = clean.slice(5).trim();
+    else if (clean.startsWith('当前变量：')) header.selectedVariable = clean.slice(5).trim();
+    else if (clean.startsWith('活跃卡片：')) header.activeReport = clean.slice(5).trim();
+    else if (clean.startsWith('可见卡片：')) header.visibleCards = clean.slice(5).trim();
+    else if (clean.startsWith('索引指纹：')) header.indexFingerprint = clean.slice(5).trim();
+  }
+  const summaryParts = [
+    header.view,
+    header.sharedFilters,
+    header.missingMode ? (header.missingMode.includes('排除') ? '排除缺失码' : '含缺失码') : undefined,
+    header.focusedEntity ? `聚焦 ${header.focusedEntity}` : undefined,
+  ].filter(Boolean);
+  header.summaryLine = summaryParts.join(' · ') || header.rawLines[0] || '舞台上下文';
+  return header;
+}
+
+/**
+ * Split serialized Stage Context and Cited Reports prefixes emitted by `composeSessionTurnPrompt`
+ * back into structured metadata + the clean user prompt body.
+ */
+export function splitUserCitedPrefix(rawQuestion: string): ParsedUserPromptParts {
+  let remaining = rawQuestion;
+  let stageContext: ParsedStageContextHeader | null = null;
+  const citedTitles: string[] = [];
+
+  for (let pass = 0; pass < 2; pass += 1) {
+    if (!stageContext) {
+      const stageMatch = STAGE_CONTEXT_PREFIX_RE.exec(remaining);
+      if (stageMatch) {
+        stageContext = parseStageContextBlock(stageMatch[1] ?? '');
+        remaining = remaining.slice(stageMatch[0].length);
+        continue;
+      }
+    }
+    if (citedTitles.length === 0) {
+      const citedMatch = CITED_PREFIX_RE.exec(remaining);
+      if (citedMatch) {
+        const block = citedMatch[1] ?? '';
+        for (const line of block.split('\n')) {
+          const titleMatch = /^- 报表「([^」]+)」/.exec(line.trim());
+          if (titleMatch?.[1]) citedTitles.push(titleMatch[1]);
+        }
+        remaining = remaining.slice(citedMatch[0].length);
+        continue;
+      }
+    }
+    break;
+  }
+
+  return {
+    stageContext,
+    citedCount: citedTitles.length,
+    citedTitles,
+    body: remaining.trim() || rawQuestion,
+  };
+}
+
+/** Build a strictly read-only, memoizable `phytory:panel-init` payload for `IsolatedDomainPanel`. */
+export function buildIsolatedPanelInitPayload(params: {
+  reportId: string;
+  filters?: Record<string, unknown>;
+  sharedFilters?: Record<string, unknown>;
+  focusedEntity?: FocusedEntityRef | null;
+  excludeSemanticMissing?: boolean;
+  focused?: boolean;
+}): IsolatedPanelInitPayload {
+  return {
+    reportId: params.reportId,
+    filters: params.filters ?? EMPTY_PANEL_FILTER_MAP,
+    sharedFilters: params.sharedFilters ?? EMPTY_PANEL_FILTER_MAP,
+    focusedEntity: params.focusedEntity ?? null,
+    excludeSemanticMissing: params.excludeSemanticMissing,
+    readOnly: true as const,
+    ...(params.focused ? { focused: true as const } : {}),
+  };
 }
 
 /** Build a `CitedReportChip` from a validated `phytory:stage-cite` isolated panel return event. */

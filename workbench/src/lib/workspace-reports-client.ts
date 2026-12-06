@@ -1,16 +1,15 @@
 /**
- * Typed HTTP client and short-lived per-workspace memory cache for the
- * Workspace Report Stage host routes (`/thoughtdag/api/workbench/reports/*`, ADR-0016).
+ * Narrow stateless transport port (`WorkspaceReportsTransport`) and production HTTP `fetch`
+ * adapter for the Workspace Report Stage host routes (`/thoughtdag/api/workbench/reports/*`,
+ * ADR-0016 / ADR-0020).
  *
  * Guarantees:
- * - Strictly read-only query path; fail-closed card normalization via shared protocol contract.
- * - Non-blocking staleness detection: when `/list` reports a changed fingerprint vs. cached snapshot,
- *   the cached card content stays visible with `stale: true` and is never auto-rerun in the background.
- * - Single-card refresh occurs only on explicit user action or explicit Stage Action (`set_report_filters`).
+ * - Strictly read-only query path; fail-closed HTTP status, JSON, and protocol normalization.
+ * - Zero transport-level state or caching: TTL caching, non-blocking staleness detection, and
+ *   in-flight deduplication live solely inside `createSessionStageStore`.
  */
 import {
   WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
-  canonicalizeReportFilters,
   containsUnsafeHtmlOrScript,
   normalizeReportStageCard,
   normalizeVariableDictionarySlice,
@@ -33,7 +32,6 @@ export type { VariableDictionarySlice };
 
 const REPORTS_API_BASE = '/thoughtdag/api/workbench/reports';
 export const DEFAULT_REPORTS_CACHE_TTL_MS = 5 * 60 * 1000;
-const UNBOUND_WORKSPACE_KEY = '__unbound__';
 
 export interface WorkspaceReportsPresetCounts {
   domainPackCount: number;
@@ -145,45 +143,7 @@ export interface WorkspaceReportSavePresetResult {
   error?: string;
 }
 
-export interface CachedReportSnapshot {
-  card: ReportStageCard;
-  fingerprint: string | null;
-  filtersKey: string;
-  fetchedAt: number;
-  stale: boolean;
-  latestFingerprint?: string | null;
-}
-
-export interface CachedWorkspaceReportsState {
-  schemaVersion: string;
-  workspaceId: string | null;
-  workspaceBound: boolean;
-  cards: ReportStageCard[];
-  presets: WorkspaceReportsPresetCounts;
-  stageViews: HydratedStageViewDef[];
-  defaultStageViewId: string | null;
-  sharedFilters: ReportFilterDef[];
-  focusEntityKey: string | null;
-  excludeSemanticMissingDefault: boolean;
-  analysisIndexFingerprint: string | null;
-  analysisIndex: EvaluatedAnalysisIndex | null;
-  analysisIndexes: EvaluatedAnalysisIndex[];
-  variableDictionary: VariableDictionarySlice | null;
-  variableDictionaries: VariableDictionarySummary[];
-  warnings: string[];
-  listFetchedAt: number;
-  snapshotsByReportId: Map<string, CachedReportSnapshot>;
-}
-
-export interface WorkspaceReportsClientOptions {
-  apiBase?: string;
-  fetchImpl?: typeof fetch;
-  cacheTtlMs?: number;
-  now?: () => number;
-}
-
 export interface WorkspaceReportsListOptions {
-  forceRefresh?: boolean;
   signal?: AbortSignal;
   dictQuery?: string;
   dictGroup?: string;
@@ -191,34 +151,45 @@ export interface WorkspaceReportsListOptions {
   dictLimit?: number;
 }
 
-export interface WorkspaceReportsClient {
-  listReports(
+export interface WorkspaceReportsTransport {
+  fetchList(
     workspaceId: string | null,
     options?: WorkspaceReportsListOptions,
   ): Promise<WorkspaceReportsListResult>;
-  queryReport(
+  fetchQuery(
     request: WorkspaceReportQueryRequest,
     options?: { signal?: AbortSignal },
   ): Promise<WorkspaceReportQueryResult>;
-  saveReportPreset(
+  savePreset(
     request: WorkspaceReportSavePresetRequest,
     options?: { signal?: AbortSignal },
   ): Promise<WorkspaceReportSavePresetResult>;
-  getCachedWorkspace(workspaceId: string | null): CachedWorkspaceReportsState | null;
-  markReportStale(workspaceId: string | null, reportId: string, nextFingerprint?: string | null): void;
-  invalidateWorkspace(workspaceId?: string | null): void;
-  clearCache(): void;
+}
+
+export interface HttpWorkspaceReportsTransportOptions {
+  apiBase?: string;
+  fetchImpl?: typeof fetch;
+}
+
+export interface MemoryWorkspaceReportsTransportHandlers {
+  fetchList?: (
+    workspaceId: string | null,
+    options: WorkspaceReportsListOptions,
+  ) => Partial<WorkspaceReportsListResult> | Promise<Partial<WorkspaceReportsListResult>>;
+  fetchQuery?: (
+    request: WorkspaceReportQueryRequest,
+    options: { signal?: AbortSignal },
+  ) => Partial<WorkspaceReportQueryResult> | Promise<Partial<WorkspaceReportQueryResult>>;
+  savePreset?: (
+    request: WorkspaceReportSavePresetRequest,
+    options: { signal?: AbortSignal },
+  ) => Partial<WorkspaceReportSavePresetResult> | Promise<Partial<WorkspaceReportSavePresetResult>>;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
-}
-
-function workspaceKeyOf(workspaceId: string | null | undefined): string {
-  const trimmed = typeof workspaceId === 'string' ? workspaceId.trim() : '';
-  return trimmed || UNBOUND_WORKSPACE_KEY;
 }
 
 function normalizeWorkspaceId(workspaceId: string | null | undefined): string | null {
@@ -337,181 +308,52 @@ function normalizeVariableDictionarySummaries(raw: unknown): VariableDictionaryS
   return out;
 }
 
-function buildQueryCacheScopeKey(request: WorkspaceReportQueryRequest): string {
-  const hasLinkedScope = request.sharedFilters !== undefined
-    || request.focusedEntity !== undefined
-    || request.excludeSemanticMissing !== undefined
-    || request.analysisIndexFingerprint !== undefined;
-  if (!hasLinkedScope) {
-    return canonicalizeReportFilters(request.filters ?? {});
-  }
-  return canonicalizeReportFilters({
-    cardFilters: request.filters ?? {},
-    sharedFilters: request.sharedFilters ?? {},
-    focusedEntity: request.focusedEntity ?? null,
-    excludeSemanticMissing: request.excludeSemanticMissing ?? null,
-    analysisIndexFingerprint: request.analysisIndexFingerprint ?? null,
-  });
+export function createEmptyWorkspaceReportsListResult(
+  workspaceId: string | null,
+  overrides: Partial<WorkspaceReportsListResult> = {},
+): WorkspaceReportsListResult {
+  const normalizedWsId = normalizeWorkspaceId(workspaceId);
+  return {
+    ok: true,
+    schemaVersion: WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
+    workspaceId: normalizedWsId,
+    workspaceBound: normalizedWsId !== null,
+    cards: [],
+    presets: { domainPackCount: 0, workspaceLocalCount: 0 },
+    stageViews: [],
+    defaultStageViewId: null,
+    sharedFilters: [],
+    focusEntityKey: null,
+    excludeSemanticMissingDefault: true,
+    analysisIndexFingerprint: null,
+    analysisIndex: null,
+    analysisIndexes: [],
+    variableDictionary: null,
+    variableDictionaries: [],
+    warnings: [],
+    cached: false,
+    ...overrides,
+  };
 }
 
-function hasRenderedPayload(card: ReportStageCard): boolean {
-  return Boolean(
-    (Array.isArray(card.blocks) && card.blocks.length > 0)
-    || card.chart
-    || card.table,
-  );
-}
-
-function mergeListCardWithSnapshot(
-  serverCard: ReportStageCard,
-  snapshot: CachedReportSnapshot | undefined,
-): ReportStageCard {
-  if (!snapshot) return serverCard;
-
-  const prevFp = snapshot.fingerprint;
-  const nextFp = serverCard.fingerprint ?? null;
-  const fingerprintChanged = Boolean(prevFp && nextFp && prevFp !== nextFp);
-  const stale = serverCard.stale === true || snapshot.stale === true || fingerprintChanged;
-
-  if (stale) {
-    snapshot.stale = true;
-    if (nextFp) snapshot.latestFingerprint = nextFp;
-  }
-
-  // Preserve previously queried blocks/chart/table when `/list` returns metadata-only preset card
-  if (!hasRenderedPayload(serverCard) && hasRenderedPayload(snapshot.card)) {
-    return {
-      ...serverCard,
-      stale,
-      ...(snapshot.card.blocks ? { blocks: snapshot.card.blocks } : {}),
-      ...(snapshot.card.chart ? { chart: snapshot.card.chart } : {}),
-      ...(snapshot.card.table ? { table: snapshot.card.table } : {}),
-      ...(snapshot.card.activeFilters ? { activeFilters: snapshot.card.activeFilters } : {}),
-      ...(snapshot.card.updatedAt !== undefined ? { updatedAt: snapshot.card.updatedAt } : {}),
-    };
-  }
-
-  return stale && !serverCard.stale ? { ...serverCard, stale: true } : serverCard;
-}
-
-export function createWorkspaceReportsClient(
-  options: WorkspaceReportsClientOptions = {},
-): WorkspaceReportsClient {
+export function createHttpWorkspaceReportsTransport(
+  options: HttpWorkspaceReportsTransportOptions = {},
+): WorkspaceReportsTransport {
   const apiBase = (options.apiBase ?? REPORTS_API_BASE).replace(/\/+$/, '');
-  const cacheTtlMs = typeof options.cacheTtlMs === 'number' && Number.isFinite(options.cacheTtlMs) && options.cacheTtlMs >= 0
-    ? options.cacheTtlMs
-    : DEFAULT_REPORTS_CACHE_TTL_MS;
-  const nowFn = options.now ?? (() => Date.now());
   const resolveFetch = (): typeof fetch | undefined => (
     options.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined)
   );
 
-  const cacheByWorkspace = new Map<string, CachedWorkspaceReportsState>();
-
-  function ensureWorkspaceBucket(workspaceId: string | null): CachedWorkspaceReportsState {
-    const key = workspaceKeyOf(workspaceId);
-    let bucket = cacheByWorkspace.get(key);
-    if (!bucket) {
-      bucket = {
-        schemaVersion: WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
-        workspaceId,
-        workspaceBound: workspaceId !== null,
-        cards: [],
-        presets: { domainPackCount: 0, workspaceLocalCount: 0 },
-        stageViews: [],
-        defaultStageViewId: null,
-        sharedFilters: [],
-        focusEntityKey: null,
-        excludeSemanticMissingDefault: true,
-        analysisIndexFingerprint: null,
-        analysisIndex: null,
-        analysisIndexes: [],
-        variableDictionary: null,
-        variableDictionaries: [],
-        warnings: [],
-        listFetchedAt: 0,
-        snapshotsByReportId: new Map(),
-      };
-      cacheByWorkspace.set(key, bucket);
-    }
-    return bucket;
-  }
-
-  function makeFallbackListResult(
-    normalizedWsId: string | null,
-    existing: CachedWorkspaceReportsState | undefined,
-    status: number,
-    error: string,
-  ): WorkspaceReportsListResult {
-    return {
-      ok: false,
-      status,
-      schemaVersion: existing?.schemaVersion ?? WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
-      workspaceId: normalizedWsId,
-      workspaceBound: normalizedWsId !== null,
-      cards: existing?.cards ?? [],
-      presets: existing?.presets ?? { domainPackCount: 0, workspaceLocalCount: 0 },
-      stageViews: existing?.stageViews ?? [],
-      defaultStageViewId: existing?.defaultStageViewId ?? null,
-      sharedFilters: existing?.sharedFilters ?? [],
-      focusEntityKey: existing?.focusEntityKey ?? null,
-      excludeSemanticMissingDefault: existing?.excludeSemanticMissingDefault ?? true,
-      analysisIndexFingerprint: existing?.analysisIndexFingerprint ?? null,
-      analysisIndex: existing?.analysisIndex ?? null,
-      analysisIndexes: existing?.analysisIndexes ?? [],
-      variableDictionary: existing?.variableDictionary ?? null,
-      variableDictionaries: existing?.variableDictionaries ?? [],
-      warnings: existing?.warnings ?? [],
-      cached: false,
-      error,
-    };
-  }
-
   return {
-    async listReports(workspaceId, listOptions = {}): Promise<WorkspaceReportsListResult> {
+    async fetchList(workspaceId, listOptions = {}): Promise<WorkspaceReportsListResult> {
       const normalizedWsId = normalizeWorkspaceId(workspaceId);
-      const key = workspaceKeyOf(normalizedWsId);
-      const existing = cacheByWorkspace.get(key);
-      const now = nowFn();
-      const hasDictQueryParams = Boolean(
-        listOptions.dictQuery
-        || listOptions.dictGroup
-        || listOptions.dictOffset !== undefined
-        || listOptions.dictLimit !== undefined,
-      );
-
-      if (
-        !listOptions.forceRefresh
-        && !hasDictQueryParams
-        && existing
-        && existing.listFetchedAt > 0
-        && now - existing.listFetchedAt <= cacheTtlMs
-      ) {
-        return {
-          ok: true,
-          schemaVersion: existing.schemaVersion,
-          workspaceId: existing.workspaceId,
-          workspaceBound: existing.workspaceBound,
-          cards: existing.cards,
-          presets: existing.presets,
-          stageViews: existing.stageViews,
-          defaultStageViewId: existing.defaultStageViewId,
-          sharedFilters: existing.sharedFilters,
-          focusEntityKey: existing.focusEntityKey,
-          excludeSemanticMissingDefault: existing.excludeSemanticMissingDefault,
-          analysisIndexFingerprint: existing.analysisIndexFingerprint,
-          analysisIndex: existing.analysisIndex,
-          analysisIndexes: existing.analysisIndexes,
-          variableDictionary: existing.variableDictionary,
-          variableDictionaries: existing.variableDictionaries,
-          warnings: existing.warnings,
-          cached: true,
-        };
-      }
-
       const fetchFn = resolveFetch();
       if (typeof fetchFn !== 'function') {
-        return makeFallbackListResult(normalizedWsId, existing, 0, '当前运行环境不可访问工作区报表服务');
+        return createEmptyWorkspaceReportsListResult(normalizedWsId, {
+          ok: false,
+          status: 0,
+          error: '当前运行环境不可访问工作区报表服务',
+        });
       }
 
       const params = new URLSearchParams();
@@ -526,6 +368,7 @@ export function createWorkspaceReportsClient(
       }
       const queryStr = params.toString();
       const query = queryStr ? `?${queryStr}` : '';
+
       let response: Response;
       try {
         response = await fetchFn(`${apiBase}/list${query}`, {
@@ -534,12 +377,11 @@ export function createWorkspaceReportsClient(
           ...(listOptions.signal ? { signal: listOptions.signal } : {}),
         });
       } catch (error) {
-        return makeFallbackListResult(
-          normalizedWsId,
-          existing,
-          0,
-          error instanceof Error && error.message ? error.message : '加载工作区报表列表失败',
-        );
+        return createEmptyWorkspaceReportsListResult(normalizedWsId, {
+          ok: false,
+          status: 0,
+          error: error instanceof Error && error.message ? error.message : '加载工作区报表列表失败',
+        });
       }
 
       const rawPayload = await response.json().catch(() => null);
@@ -548,10 +390,13 @@ export function createWorkspaceReportsClient(
         const msg = typeof payload?.error === 'string' && payload.error
           ? payload.error
           : `加载工作区报表列表失败（HTTP ${response.status}）`;
-        return makeFallbackListResult(normalizedWsId, existing, response.status, msg);
+        return createEmptyWorkspaceReportsListResult(normalizedWsId, {
+          ok: false,
+          status: response.status,
+          error: msg,
+        });
       }
 
-      const bucket = ensureWorkspaceBucket(normalizedWsId);
       const rawCards = Array.isArray(payload.cards) ? payload.cards : [];
       const normalizedCards: ReportStageCard[] = [];
       const warnings: string[] = Array.isArray(payload.warnings)
@@ -564,18 +409,7 @@ export function createWorkspaceReportsClient(
           warnings.push('已跳过未通过只读安全校验的报表卡片');
           continue;
         }
-        const snapshot = bucket.snapshotsByReportId.get(card.id);
-        const merged = mergeListCardWithSnapshot(card, snapshot);
-        if (!snapshot && hasRenderedPayload(card) && card.fingerprint) {
-          bucket.snapshotsByReportId.set(card.id, {
-            card: merged,
-            fingerprint: card.fingerprint,
-            filtersKey: canonicalizeReportFilters(card.activeFilters ?? {}),
-            fetchedAt: now,
-            stale: card.stale,
-          });
-        }
-        normalizedCards.push(merged);
+        normalizedCards.push(card);
       }
 
       const rawPresets = asRecord(payload.presets);
@@ -615,31 +449,9 @@ export function createWorkspaceReportsClient(
         : (analysisIndex?.effectiveFingerprint ?? null);
       const variableDictionary = normalizeVariableDictionarySlice(payload.variableDictionary);
       const variableDictionaries = normalizeVariableDictionarySummaries(payload.variableDictionaries);
-
       const responseWorkspaceId = typeof payload.workspaceId === 'string' && payload.workspaceId.trim()
         ? payload.workspaceId.trim()
         : normalizedWsId;
-      const workspaceMatches = !normalizedWsId || !responseWorkspaceId || responseWorkspaceId === normalizedWsId;
-
-      if (workspaceMatches && !hasDictQueryParams) {
-        bucket.schemaVersion = schemaVersion;
-        bucket.workspaceId = responseWorkspaceId;
-        bucket.workspaceBound = workspaceBound;
-        bucket.cards = normalizedCards;
-        bucket.presets = presets;
-        bucket.stageViews = stageViews;
-        bucket.defaultStageViewId = defaultStageViewId;
-        bucket.sharedFilters = sharedFilters;
-        bucket.focusEntityKey = focusEntityKey;
-        bucket.excludeSemanticMissingDefault = excludeSemanticMissingDefault;
-        bucket.analysisIndexFingerprint = analysisIndexFingerprint;
-        bucket.analysisIndex = analysisIndex;
-        bucket.analysisIndexes = analysisIndexes;
-        bucket.variableDictionary = variableDictionary;
-        bucket.variableDictionaries = variableDictionaries;
-        bucket.warnings = warnings;
-        bucket.listFetchedAt = now;
-      }
 
       return {
         ok: true,
@@ -664,7 +476,7 @@ export function createWorkspaceReportsClient(
       };
     },
 
-    async queryReport(request, queryOptions = {}): Promise<WorkspaceReportQueryResult> {
+    async fetchQuery(request, queryOptions = {}): Promise<WorkspaceReportQueryResult> {
       const normalizedWsId = normalizeWorkspaceId(request.workspaceId);
       const reportId = typeof request.reportId === 'string' ? request.reportId.trim() : '';
       if (!reportId) {
@@ -679,39 +491,6 @@ export function createWorkspaceReportsClient(
           card: null,
           warnings: [],
           error: '缺少有效的 reportId',
-        };
-      }
-
-      const filtersKey = buildQueryCacheScopeKey(request);
-      const bucket = ensureWorkspaceBucket(normalizedWsId);
-      const existingSnapshot = bucket.snapshotsByReportId.get(reportId);
-      const now = nowFn();
-
-      if (
-        !request.forceRefresh
-        && existingSnapshot
-        && !existingSnapshot.stale
-        && existingSnapshot.filtersKey === filtersKey
-        && now - existingSnapshot.fetchedAt <= cacheTtlMs
-      ) {
-        return {
-          ok: true,
-          status: 200,
-          degraded: false,
-          cardStatus: existingSnapshot.card.status,
-          cached: true,
-          stale: false,
-          fingerprint: existingSnapshot.fingerprint,
-          ...(existingSnapshot.card.analysisIndexFingerprint
-            ? { analysisIndexFingerprint: existingSnapshot.card.analysisIndexFingerprint }
-            : {}),
-          ...(typeof existingSnapshot.card.excludeSemanticMissing === 'boolean'
-            ? { excludeSemanticMissing: existingSnapshot.card.excludeSemanticMissing }
-            : {}),
-          card: existingSnapshot.card,
-          ...(existingSnapshot.card.table ? { table: existingSnapshot.card.table } : {}),
-          ...(existingSnapshot.card.chart ? { chart: existingSnapshot.card.chart } : {}),
-          warnings: [],
         };
       }
 
@@ -796,9 +575,6 @@ export function createWorkspaceReportsClient(
         const reason = typeof payload.error === 'string' && payload.error
           ? payload.error
           : (normalizedCard?.statusReason ?? '报表查询已降级');
-        if (normalizedCard) {
-          bucket.cards = upsertCardInList(bucket.cards, normalizedCard);
-        }
         return {
           ok: false,
           status: response.status,
@@ -848,16 +624,6 @@ export function createWorkspaceReportsClient(
           : {}),
       };
 
-      bucket.snapshotsByReportId.set(reportId, {
-        card: cleanCard,
-        fingerprint: resolvedFingerprint,
-        filtersKey,
-        fetchedAt: now,
-        stale: false,
-        latestFingerprint: resolvedFingerprint,
-      });
-      bucket.cards = upsertCardInList(bucket.cards, cleanCard);
-
       return {
         ok: true,
         status: response.status,
@@ -877,7 +643,7 @@ export function createWorkspaceReportsClient(
       };
     },
 
-    async saveReportPreset(request, saveOptions = {}): Promise<WorkspaceReportSavePresetResult> {
+    async savePreset(request, saveOptions = {}): Promise<WorkspaceReportSavePresetResult> {
       if (request.confirmed !== true) {
         return {
           ok: false,
@@ -936,16 +702,6 @@ export function createWorkspaceReportsClient(
         };
       }
 
-      // Invalidate workspace list cache so next list reflects newly saved preset
-      const bucket = cacheByWorkspace.get(workspaceKeyOf(normalizedWsId));
-      if (bucket) {
-        bucket.listFetchedAt = 0;
-        const presetId = typeof asRecord(payload.preset)?.id === 'string'
-          ? (asRecord(payload.preset)!.id as string)
-          : request.slug;
-        bucket.snapshotsByReportId.delete(presetId);
-      }
-
       return {
         ok: true,
         status: response.status,
@@ -954,71 +710,97 @@ export function createWorkspaceReportsClient(
         ...(asRecord(payload.preset) ? { preset: payload.preset as unknown as WorkspaceLocalReportPresetDef } : {}),
       };
     },
+  };
+}
 
-    getCachedWorkspace(workspaceId): CachedWorkspaceReportsState | null {
-      return cacheByWorkspace.get(workspaceKeyOf(workspaceId)) ?? null;
+export function createMemoryWorkspaceReportsTransport(
+  handlers: MemoryWorkspaceReportsTransportHandlers = {},
+): WorkspaceReportsTransport {
+  return {
+    async fetchList(workspaceId, listOptions = {}): Promise<WorkspaceReportsListResult> {
+      const partial = handlers.fetchList ? await handlers.fetchList(workspaceId, listOptions) : {};
+      return createEmptyWorkspaceReportsListResult(workspaceId, partial);
     },
 
-    markReportStale(workspaceId, reportId, nextFingerprint): void {
-      const bucket = cacheByWorkspace.get(workspaceKeyOf(workspaceId));
-      if (!bucket) return;
-      const snapshot = bucket.snapshotsByReportId.get(reportId);
-      if (snapshot) {
-        snapshot.stale = true;
-        if (nextFingerprint !== undefined) snapshot.latestFingerprint = nextFingerprint;
+    async fetchQuery(request, queryOptions = {}): Promise<WorkspaceReportQueryResult> {
+      if (!handlers.fetchQuery) {
+        return {
+          ok: false,
+          status: 404,
+          degraded: false,
+          cardStatus: 'error',
+          cached: false,
+          stale: false,
+          fingerprint: null,
+          card: null,
+          warnings: [],
+          error: `No in-memory query handler for "${request.reportId}"`,
+        };
       }
-      bucket.cards = bucket.cards.map((card) => (
-        card.id === reportId
-          ? { ...card, stale: true, ...(nextFingerprint ? { fingerprint: nextFingerprint } : {}) }
-          : card
-      ));
+      const partial = await handlers.fetchQuery(request, queryOptions);
+      const card = partial.card ?? null;
+      const ok = partial.ok ?? Boolean(card);
+      return {
+        ok,
+        status: partial.status ?? (ok ? 200 : 500),
+        degraded: partial.degraded ?? false,
+        cardStatus: partial.cardStatus ?? card?.status ?? (ok ? 'ready' : 'error'),
+        cached: partial.cached ?? false,
+        stale: partial.stale ?? false,
+        fingerprint: partial.fingerprint !== undefined ? partial.fingerprint : (card?.fingerprint ?? null),
+        ...(partial.analysisIndexFingerprint !== undefined
+          ? { analysisIndexFingerprint: partial.analysisIndexFingerprint }
+          : card?.analysisIndexFingerprint
+            ? { analysisIndexFingerprint: card.analysisIndexFingerprint }
+            : {}),
+        ...(partial.excludeSemanticMissing !== undefined
+          ? { excludeSemanticMissing: partial.excludeSemanticMissing }
+          : typeof card?.excludeSemanticMissing === 'boolean'
+            ? { excludeSemanticMissing: card.excludeSemanticMissing }
+            : {}),
+        card,
+        ...(partial.table ? { table: partial.table } : card?.table ? { table: card.table } : {}),
+        ...(partial.chart ? { chart: partial.chart } : card?.chart ? { chart: card.chart } : {}),
+        warnings: partial.warnings ?? [],
+        ...(partial.error ? { error: partial.error } : {}),
+      };
     },
 
-    invalidateWorkspace(workspaceId): void {
-      if (workspaceId === undefined) {
-        cacheByWorkspace.clear();
-        return;
+    async savePreset(request, saveOptions = {}): Promise<WorkspaceReportSavePresetResult> {
+      if (handlers.savePreset) {
+        const partial = await handlers.savePreset(request, saveOptions);
+        return {
+          ok: partial.ok ?? true,
+          status: partial.status ?? (partial.ok === false ? 400 : 201),
+          ...(partial.slug ? { slug: partial.slug } : {}),
+          ...(partial.relativePath ? { relativePath: partial.relativePath } : {}),
+          ...(partial.preset ? { preset: partial.preset } : {}),
+          ...(partial.error ? { error: partial.error } : {}),
+        };
       }
-      cacheByWorkspace.delete(workspaceKeyOf(workspaceId));
-    },
-
-    clearCache(): void {
-      cacheByWorkspace.clear();
+      if (request.confirmed !== true) {
+        return {
+          ok: false,
+          status: 400,
+          error: '保存工作区预设报表需要人工显式确认（confirmed: true）',
+        };
+      }
+      const normalizedWsId = normalizeWorkspaceId(request.workspaceId);
+      if (!normalizedWsId) {
+        return {
+          ok: false,
+          status: 400,
+          error: '保存预设报表需要已绑定的工作区',
+        };
+      }
+      return {
+        ok: true,
+        status: 201,
+        slug: request.slug,
+        relativePath: `.phytory/reports/${request.slug}.json`,
+      };
     },
   };
 }
 
-function upsertCardInList(cards: readonly ReportStageCard[], nextCard: ReportStageCard): ReportStageCard[] {
-  const idx = cards.findIndex((item) => item.id === nextCard.id);
-  if (idx < 0) return [...cards, nextCard];
-  const copy = [...cards];
-  copy[idx] = nextCard;
-  return copy;
-}
-
-export const workspaceReportsClient: WorkspaceReportsClient = createWorkspaceReportsClient();
-
-export function listWorkspaceReports(
-  workspaceId: string | null,
-  options?: WorkspaceReportsListOptions,
-): Promise<WorkspaceReportsListResult> {
-  return workspaceReportsClient.listReports(workspaceId, options);
-}
-
-export function queryWorkspaceReport(
-  request: WorkspaceReportQueryRequest,
-  options?: { signal?: AbortSignal },
-): Promise<WorkspaceReportQueryResult> {
-  return workspaceReportsClient.queryReport(request, options);
-}
-
-export function saveWorkspaceReportPreset(
-  request: WorkspaceReportSavePresetRequest,
-  options?: { signal?: AbortSignal },
-): Promise<WorkspaceReportSavePresetResult> {
-  return workspaceReportsClient.saveReportPreset(request, options);
-}
-
-export function clearWorkspaceReportsCache(): void {
-  workspaceReportsClient.clearCache();
-}
+export const httpWorkspaceReportsTransport: WorkspaceReportsTransport = createHttpWorkspaceReportsTransport();

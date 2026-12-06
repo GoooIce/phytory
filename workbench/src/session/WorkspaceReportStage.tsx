@@ -7,12 +7,6 @@ import type {
   ReportStageCard as ReportStageCardModel,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { Icon } from '../canvas/icons.tsx';
-import type {
-  IsolatedPanelReturnRejectedInfo,
-  IsolatedPanelStageCiteEvent,
-  IsolatedPanelStageSelectEvent,
-  IsolatedPanelStageSendCanvasEvent,
-} from '../evidence/IsolatedDomainPanel.tsx';
 import {
   useDomainExtensions,
   useDomainReportPresets,
@@ -21,16 +15,17 @@ import {
 import { findExistingReportHandoffNode } from '../lib/session-canvas-handoff.ts';
 import {
   EMPTY_WORKSPACE_STAGE_SLICE,
-  buildCardFromIsolatedPanelSendCanvas,
-  buildIsolatedPanelCitationChip,
   buildReportCitationChip,
   defaultSharedFilterValues,
+  hasRenderedPayload,
+  isQueryablePresetCard,
   resolveActiveStageView,
   resolveEffectiveSharedFilterDefs,
   resolveVisibleStageCards,
   stageWorkspaceKey,
   synthesizeCardFromDomainPreset,
   useSessionStageStore,
+  type IsolatedPanelReturnRejectedInfo,
   type SelectedVariableRef,
   type StageCategory,
   type VariableDictionaryQueryOptions,
@@ -39,7 +34,7 @@ import type { WorkbenchLocale } from '../lib/settings.ts';
 import type { HydratedStageViewDef } from '../lib/workspace-reports-client.ts';
 import { useWorkbench } from '../store.ts';
 import { ReportFocusedView } from './ReportFocusedView.tsx';
-import { ReportStageCard, isQueryablePresetCard } from './ReportStageCard.tsx';
+import { ReportStageCard } from './ReportStageCard.tsx';
 import {
   StageKpiStripBlockView,
   StageVariableDictionaryBlockView,
@@ -363,8 +358,7 @@ export function WorkspaceReportStage({
   const setCategory = useSessionStageStore((state) => state.setCategory);
   const setActiveStageView = useSessionStageStore((state) => state.setActiveStageView);
   const setSharedFilters = useSessionStageStore((state) => state.setSharedFilters);
-  const setComposerPrefillDraft = useSessionStageStore((state) => state.setComposerPrefillDraft);
-  const recordFallbackNotice = useSessionStageStore((state) => state.recordFallbackNotice);
+  const handleStageIsolatedPanelReturn = useSessionStageStore((state) => state.handleIsolatedPanelReturn);
   const setExcludeSemanticMissing = useSessionStageStore((state) => state.setExcludeSemanticMissing);
   const setFocusedEntity = useSessionStageStore((state) => state.setFocusedEntity);
   const setSelectedVariable = useSessionStageStore((state) => state.setSelectedVariable);
@@ -384,10 +378,7 @@ export function WorkspaceReportStage({
   const [dictDrawerOpen, setDictDrawerOpen] = useState(false);
 
   useEffect(() => {
-    const hasPendingReplay = Boolean(
-      useSessionStageStore.getState().getWorkspaceSlice(workspaceId).pendingViewReplay,
-    );
-    void loadWorkspaceStage(workspaceId, { forceRefresh: hasPendingReplay });
+    void loadWorkspaceStage(workspaceId);
   }, [workspaceId, loadWorkspaceStage]);
 
   // Merge hydrated stageViews with registered domain stageViews before `/list` settles
@@ -486,14 +477,9 @@ export function WorkspaceReportStage({
       if (launched >= 6) break;
       const key = `${wsKey}:${viewScope}:${card.id}`;
       if (autoQueriedRef.current.has(key)) continue;
-      const hasData = Boolean(
-        (card.blocks && card.blocks.length > 0)
-        || card.chart
-        || card.table,
-      );
       if (
         isQueryablePresetCard(card)
-        && !hasData
+        && !hasRenderedPayload(card)
         && card.status === 'ready'
         && !card.stale
         && !slice.queryLoadingByReportId[card.id]
@@ -508,14 +494,9 @@ export function WorkspaceReportStage({
   // Lazy-load queryable preset data when focusing a card that hasn't been queried yet
   useEffect(() => {
     if (!focusedCard) return;
-    const hasData = Boolean(
-      (focusedCard.blocks && focusedCard.blocks.length > 0)
-      || focusedCard.chart
-      || focusedCard.table,
-    );
     if (
       isQueryablePresetCard(focusedCard)
-      && !hasData
+      && !hasRenderedPayload(focusedCard)
       && focusedCard.status === 'ready'
       && !slice.queryLoadingByReportId[focusedCard.id]
     ) {
@@ -624,67 +605,25 @@ export function WorkspaceReportStage({
   };
 
   const handleQueryVariableDictionary = useCallback(
-    (options: Omit<VariableDictionaryQueryOptions, 'client'>) => {
+    (options: VariableDictionaryQueryOptions) => {
       void queryVariableDictionary(workspaceId, options);
     },
     [queryVariableDictionary, workspaceId],
   );
 
-  const handleIsolatedStageSelect = (event: IsolatedPanelStageSelectEvent) => {
-    if (event.sharedFilters !== undefined) {
-      const declaredKeys = new Set(effectiveSharedFilterDefs.map((def) => def.key));
-      const undeclaredKeys = Object.keys(event.sharedFilters).filter((key) => !declaredKeys.has(key));
-      if (undeclaredKeys.length > 0) {
-        handleIsolatedReturnRejected({
-          panelId: event.panelId,
-          type: event.type,
-          error: `Unknown filter key "${undeclaredKeys[0]}"`,
-        });
-      } else {
-        void setSharedFilters(workspaceId, event.sharedFilters, { debounceMs: 0, refresh: true });
-      }
-    }
-    if (event.focusEntity !== undefined) {
-      void setFocusedEntity(workspaceId, event.focusEntity, { debounceMs: 0, refresh: true });
-    }
-  };
-
-  const handleIsolatedStageCite = (card: ReportStageCardModel, event: IsolatedPanelStageCiteEvent) => {
-    citeReport(workspaceId, buildIsolatedPanelCitationChip(card, event));
-    if (event.draftPrompt) {
-      // Strictly draft-only prefill (NEVER auto-submits or triggers agent turns)
-      setComposerPrefillDraft(workspaceId, {
-        text: event.draftPrompt,
-        panelId: event.panelId,
-      });
-    }
-  };
-
-  const handleIsolatedStageSendCanvas = (
-    card: ReportStageCardModel,
-    event: IsolatedPanelStageSendCanvasEvent,
-  ) => {
-    const snapshotCard = buildCardFromIsolatedPanelSendCanvas(card, event, slice);
-    if (!snapshotCard) {
-      recordFallbackNotice(workspaceId, {
-        action: event.type,
-        message: isEn
-          ? `Blocked invalid canvas snapshot from isolated panel "${event.panelId}".`
-          : `隔离微面板「${event.panelId}」提交的画布快照未通过只读契约校验，已拦截。`,
-      });
-      return;
-    }
-    onSendReportToCanvas(snapshotCard);
-  };
-
-  const handleIsolatedReturnRejected = (info: IsolatedPanelReturnRejectedInfo) => {
-    recordFallbackNotice(workspaceId, {
-      action: info.type,
-      message: isEn
-        ? `Blocked unsafe isolated panel message (${info.type}): ${info.error}`
-        : `已按 fail-closed 拦截隔离微面板非法回传（${info.type}）：${info.error}`,
-    });
-  };
+  const handleIsolatedPanelReturn = useCallback(
+    (
+      card: ReportStageCardModel,
+      rawMessage: unknown,
+      transportRejection?: IsolatedPanelReturnRejectedInfo,
+    ) => handleStageIsolatedPanelReturn(workspaceId, card, rawMessage, {
+      locale,
+      sharedFilterDefs: effectiveSharedFilterDefs,
+      onSendReportToCanvas,
+      transportRejection,
+    }),
+    [handleStageIsolatedPanelReturn, workspaceId, locale, effectiveSharedFilterDefs, onSendReportToCanvas],
+  );
 
   const handleFocusCard = (card: ReportStageCardModel) => {
     focusReport(workspaceId, card.id);
@@ -1254,7 +1193,6 @@ export function WorkspaceReportStage({
             error={slice.queryErrorByReportId[focusedCard.id] ?? null}
             activeFilters={focusedFilters}
             sharedFilters={slice.sharedFilters}
-            sharedFilterDefs={effectiveSharedFilterDefs}
             updatedByAgent={slice.agentUpdatedFilterReportIds[focusedCard.id] === true}
             selectedRows={slice.selectedRowsByReportId[focusedCard.id] ?? []}
             packAction={
@@ -1287,10 +1225,7 @@ export function WorkspaceReportStage({
             onFocusEntity={handleFocusEntity}
             onSelectVariable={handleSelectVariable}
             onCiteEntity={handleCiteEntity}
-            onIsolatedStageSelect={handleIsolatedStageSelect}
-            onIsolatedStageCite={handleIsolatedStageCite}
-            onIsolatedStageSendCanvas={handleIsolatedStageSendCanvas}
-            onIsolatedReturnRejected={handleIsolatedReturnRejected}
+            onIsolatedPanelReturn={handleIsolatedPanelReturn}
           />
         );
       })() : (
@@ -1322,7 +1257,6 @@ export function WorkspaceReportStage({
                 error={slice.queryErrorByReportId[card.id] ?? null}
                 activeFilters={cardFilters}
                 sharedFilters={slice.sharedFilters}
-                sharedFilterDefs={effectiveSharedFilterDefs}
                 packAction={
                   slice.packActionByReportId[card.id]
                   ?? (card.packId ? slice.packActionByPackId[card.packId] : null)
@@ -1346,10 +1280,7 @@ export function WorkspaceReportStage({
                 onFocusEntity={handleFocusEntity}
                 onSelectVariable={handleSelectVariable}
                 onCiteEntity={handleCiteEntity}
-                onIsolatedStageSelect={handleIsolatedStageSelect}
-                onIsolatedStageCite={handleIsolatedStageCite}
-                onIsolatedStageSendCanvas={handleIsolatedStageSendCanvas}
-                onIsolatedReturnRejected={handleIsolatedReturnRejected}
+                onIsolatedPanelReturn={handleIsolatedPanelReturn}
               />
             );
           })}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   FocusedEntityRef,
   ReportFilterDef,
@@ -9,15 +9,17 @@ import type {
 import { Icon } from '../canvas/icons.tsx';
 import {
   IsolatedDomainPanel,
-  type IsolatedPanelReturnRejectedInfo,
-  type IsolatedPanelStageCiteEvent,
-  type IsolatedPanelStageSelectEvent,
-  type IsolatedPanelStageSendCanvasEvent,
+  type IsolatedPanelStageReturnHandler,
 } from '../evidence/IsolatedDomainPanel.tsx';
-import type {
-  PackStageActionEnvelope,
-  SelectedVariableRef,
-  VariableDictionaryQueryOptions,
+import {
+  buildIsolatedPanelInitPayload,
+  isIsolatedPanelCard,
+  isQueryablePresetCard,
+  type HandleIsolatedPanelReturnResult,
+  type IsolatedPanelReturnRejectedInfo,
+  type PackStageActionEnvelope,
+  type SelectedVariableRef,
+  type VariableDictionaryQueryOptions,
 } from '../lib/session-stage-store.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
 import type { VariableDictionarySlice } from '../lib/workspace-reports-client.ts';
@@ -27,8 +29,6 @@ import {
   ReportStageBlocksSurface,
   ReportStageDataTable,
   badgeTextForCard,
-  isIsolatedPanelCard,
-  isQueryablePresetCard,
   resolveCardBlocks,
 } from './ReportStageCard.tsx';
 
@@ -42,7 +42,6 @@ export interface ReportFocusedViewProps {
   error?: string | null;
   activeFilters: Record<string, ReportFilterValue>;
   sharedFilters?: Record<string, ReportFilterValue>;
-  sharedFilterDefs?: readonly ReportFilterDef[];
   updatedByAgent: boolean;
   selectedRows: readonly number[];
   packAction?: PackStageActionEnvelope | null;
@@ -51,7 +50,7 @@ export interface ReportFocusedViewProps {
   excludeSemanticMissing?: boolean;
   workspaceDictionary?: VariableDictionarySlice | null;
   dictionaryLoading?: boolean;
-  onQueryVariableDictionary?: (options: Omit<VariableDictionaryQueryOptions, 'client'>) => void;
+  onQueryVariableDictionary?: (options: VariableDictionaryQueryOptions) => void;
   entityKeyHint?: string | null;
   locale: WorkbenchLocale;
   onBack: () => void;
@@ -66,10 +65,11 @@ export interface ReportFocusedViewProps {
   onFocusEntity?: (entity: FocusedEntityRef) => void;
   onSelectVariable?: (variable: SelectedVariableRef) => void;
   onCiteEntity?: (chip: StageEntityCitePayload) => void;
-  onIsolatedStageSelect?: (event: IsolatedPanelStageSelectEvent) => void;
-  onIsolatedStageCite?: (card: ReportStageCard, event: IsolatedPanelStageCiteEvent) => void;
-  onIsolatedStageSendCanvas?: (card: ReportStageCard, event: IsolatedPanelStageSendCanvasEvent) => void;
-  onIsolatedReturnRejected?: (info: IsolatedPanelReturnRejectedInfo) => void;
+  onIsolatedPanelReturn?: (
+    card: ReportStageCard,
+    rawMessage: unknown,
+    transportRejection?: IsolatedPanelReturnRejectedInfo,
+  ) => HandleIsolatedPanelReturnResult | void;
 }
 
 function resolveInitialFilterValues(
@@ -113,7 +113,6 @@ function formatProvenanceText(card: ReportStageCard, locale: WorkbenchLocale): s
 }
 
 const EMPTY_FOCUSED_SHARED_FILTERS: Record<string, ReportFilterValue> = Object.freeze({});
-const EMPTY_FOCUSED_SHARED_FILTER_DEFS: readonly ReportFilterDef[] = Object.freeze([]);
 
 export function ReportFocusedView({
   card,
@@ -125,7 +124,6 @@ export function ReportFocusedView({
   error = null,
   activeFilters,
   sharedFilters,
-  sharedFilterDefs,
   updatedByAgent,
   selectedRows,
   packAction = null,
@@ -149,10 +147,7 @@ export function ReportFocusedView({
   onFocusEntity,
   onSelectVariable,
   onCiteEntity,
-  onIsolatedStageSelect,
-  onIsolatedStageCite,
-  onIsolatedStageSendCanvas,
-  onIsolatedReturnRejected,
+  onIsolatedPanelReturn,
 }: ReportFocusedViewProps) {
   const isEn = locale === 'en';
   const filterDefs = useMemo(() => card.filters ?? [], [card.filters]);
@@ -176,16 +171,19 @@ export function ReportFocusedView({
     : excludeSemanticMissing;
   const resolvedSharedFilters = sharedFilters ?? EMPTY_FOCUSED_SHARED_FILTERS;
   const isolatedPanelPayload = useMemo(
-    () => ({
+    () => buildIsolatedPanelInitPayload({
       reportId: card.id,
       filters: activeFilters,
       sharedFilters: resolvedSharedFilters,
-      focusedEntity: focusedEntity ?? null,
+      focusedEntity,
       excludeSemanticMissing: effectiveExcludeMissing,
-      readOnly: true as const,
-      focused: true as const,
+      focused: true,
     }),
     [card.id, activeFilters, resolvedSharedFilters, focusedEntity, effectiveExcludeMissing],
+  );
+  const handlePanelReturn = useCallback<IsolatedPanelStageReturnHandler>(
+    (rawMessage, transportRejection) => onIsolatedPanelReturn?.(card, rawMessage, transportRejection),
+    [onIsolatedPanelReturn, card],
   );
   const blocks = useMemo(
     () => resolveCardBlocks(card, { omitTableBlock: hasCompanionTable }),
@@ -575,11 +573,7 @@ export function ReportFocusedView({
             url={card.isolatedPanelUrl}
             payload={isolatedPanelPayload}
             stageAction={packAction}
-            sharedFilterDefs={sharedFilterDefs ?? EMPTY_FOCUSED_SHARED_FILTER_DEFS}
-            onStageSelect={onIsolatedStageSelect}
-            onStageCite={onIsolatedStageCite ? (evt) => onIsolatedStageCite(card, evt) : undefined}
-            onStageSendCanvas={onIsolatedStageSendCanvas ? (evt) => onIsolatedStageSendCanvas(card, evt) : undefined}
-            onReturnRejected={onIsolatedReturnRejected}
+            onStageReturn={onIsolatedPanelReturn ? handlePanelReturn : undefined}
             compact={false}
           />
         ) : (

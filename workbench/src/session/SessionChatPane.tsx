@@ -70,6 +70,7 @@ import {
   buildStageContextSnapshot,
   composeSessionTurnPrompt,
   extractStageEventsFromSessionLog,
+  splitUserCitedPrefix,
   stageWorkspaceKey,
   useSessionStageStore,
   type ExtractedSessionStageEvent,
@@ -109,95 +110,6 @@ export interface SessionChatPaneProps {
   initialSkills?: readonly DshSkillOption[];
   /** Optional initial expanded state for the Stage Context preview panel (SSR / UI tests). */
   initialStageContextPreviewOpen?: boolean;
-}
-
-export interface ParsedStageContextHeader {
-  view?: string;
-  sharedFilters?: string;
-  missingMode?: string;
-  focusedEntity?: string;
-  selectedVariable?: string;
-  activeReport?: string;
-  visibleCards?: string;
-  indexFingerprint?: string;
-  summaryLine: string;
-  rawLines: string[];
-}
-
-export interface ParsedUserPromptParts {
-  stageContext: ParsedStageContextHeader | null;
-  citedCount: number;
-  citedTitles: string[];
-  body: string;
-}
-
-const STAGE_CONTEXT_PREFIX_RE = /^\[当前工作区舞台上下文\]\n([\s\S]*?)\n\[\/当前工作区舞台上下文\]\s*/;
-const CITED_PREFIX_RE = /^\[已引用工作区报表上下文\]\n([\s\S]*?)\n\[\/已引用工作区报表上下文\]\s*/;
-
-function parseStageContextBlock(block: string): ParsedStageContextHeader {
-  const header: ParsedStageContextHeader = {
-    summaryLine: '',
-    rawLines: [],
-  };
-  for (const rawLine of block.split('\n')) {
-    const trimmed = rawLine.trim();
-    if (!trimmed) continue;
-    const clean = trimmed.startsWith('- ') ? trimmed.slice(2).trim() : trimmed;
-    header.rawLines.push(clean);
-    if (clean.startsWith('视角：')) header.view = clean.slice(3).trim();
-    else if (clean.startsWith('共享筛选：')) header.sharedFilters = clean.slice(5).trim();
-    else if (clean.startsWith('语义缺失码：')) header.missingMode = clean.slice(6).trim();
-    else if (clean.startsWith('聚焦实体：')) header.focusedEntity = clean.slice(5).trim();
-    else if (clean.startsWith('当前变量：')) header.selectedVariable = clean.slice(5).trim();
-    else if (clean.startsWith('活跃卡片：')) header.activeReport = clean.slice(5).trim();
-    else if (clean.startsWith('可见卡片：')) header.visibleCards = clean.slice(5).trim();
-    else if (clean.startsWith('索引指纹：')) header.indexFingerprint = clean.slice(5).trim();
-  }
-  const summaryParts = [
-    header.view,
-    header.sharedFilters,
-    header.missingMode ? (header.missingMode.includes('排除') ? '排除缺失码' : '含缺失码') : undefined,
-    header.focusedEntity ? `聚焦 ${header.focusedEntity}` : undefined,
-  ].filter(Boolean);
-  header.summaryLine = summaryParts.join(' · ') || header.rawLines[0] || '舞台上下文';
-  return header;
-}
-
-export function splitUserCitedPrefix(rawQuestion: string): ParsedUserPromptParts {
-  let remaining = rawQuestion;
-  let stageContext: ParsedStageContextHeader | null = null;
-  const citedTitles: string[] = [];
-
-  for (let pass = 0; pass < 2; pass += 1) {
-    if (!stageContext) {
-      const stageMatch = STAGE_CONTEXT_PREFIX_RE.exec(remaining);
-      if (stageMatch) {
-        stageContext = parseStageContextBlock(stageMatch[1] ?? '');
-        remaining = remaining.slice(stageMatch[0].length);
-        continue;
-      }
-    }
-    if (citedTitles.length === 0) {
-      const citedMatch = CITED_PREFIX_RE.exec(remaining);
-      if (citedMatch) {
-        const block = citedMatch[1] ?? '';
-        for (const line of block.split('\n')) {
-          const titleMatch = /^- 报表「([^」]+)」/.exec(line.trim());
-          if (titleMatch?.[1]) citedTitles.push(titleMatch[1]);
-        }
-        remaining = remaining.slice(citedMatch[0].length);
-        continue;
-      }
-    }
-    break;
-  }
-
-  return {
-    stageContext,
-    citedCount: citedTitles.length,
-    citedTitles,
-    body: remaining.trim() || rawQuestion,
-  };
 }
 
 function hasUnsafeStageActionMutationFlag(raw: Record<string, unknown>): boolean {

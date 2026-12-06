@@ -11,7 +11,7 @@ import {
   type ReportStageCard,
 } from '../../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { getDomainReportPresets } from '../domain-extensions.ts';
-import type { HydratedStageViewDef, WorkspaceReportsClient } from '../workspace-reports-client.ts';
+import type { HydratedStageViewDef } from '../workspace-reports-client.ts';
 import {
   asRecord,
   type StageCategory,
@@ -46,7 +46,7 @@ export function synthesizeCardFromDomainPreset(
   });
 }
 
-export function isIsolatedCard(card: ReportStageCard): boolean {
+export function isIsolatedPanelCard(card: ReportStageCard): boolean {
   if (typeof card.isolatedPanelUrl === 'string' && card.isolatedPanelUrl.trim() !== '') {
     return true;
   }
@@ -54,8 +54,16 @@ export function isIsolatedCard(card: ReportStageCard): boolean {
   return mode === 'isolated-panel' || mode === 'isolated_panel';
 }
 
-export function isQueryableCard(card: ReportStageCard): boolean {
-  return card.kind === 'preset' && !isIsolatedCard(card);
+export function isQueryablePresetCard(card: ReportStageCard): boolean {
+  return card.kind === 'preset' && !isIsolatedPanelCard(card);
+}
+
+export function hasRenderedPayload(card: ReportStageCard): boolean {
+  return Boolean(
+    (Array.isArray(card.blocks) && card.blocks.length > 0)
+    || card.chart
+    || card.table,
+  );
 }
 
 /** Check whether a card belongs to the selected stage category tab. */
@@ -178,7 +186,7 @@ export function cardSubscribesToChange(
   card: ReportStageCard,
   change: StageRefreshChange,
 ): boolean {
-  if (!isQueryableCard(card) || card.status !== 'ready' || card.stale) {
+  if (!isQueryablePresetCard(card) || card.status !== 'ready' || card.stale) {
     return false;
   }
   const sub = card.subscribesTo;
@@ -209,7 +217,10 @@ export function cardSubscribesToChange(
     ) {
       return true;
     }
-    if (change.includeFocusEntity && sub.focusEntity === true) return true;
+    if (change.includeFocusEntity && sub.focusEntity === true) {
+      if (!sub.focusEntityKey || !change.focusEntityKey) return true;
+      return sub.focusEntityKey === change.focusEntityKey;
+    }
     return false;
   }
   return false;
@@ -287,14 +298,13 @@ export interface PendingRefreshBatch {
   focusedEntityChanged: boolean;
   focusEntityKeys: Set<string>;
   anyFocusEntityKey: boolean;
-  client?: WorkspaceReportsClient;
   waiters: Array<{
     resolve: (ids: string[]) => void;
     reject: (err: unknown) => void;
   }>;
 }
 
-export function createPendingRefreshBatch(client?: WorkspaceReportsClient): PendingRefreshBatch {
+export function createPendingRefreshBatch(): PendingRefreshBatch {
   return {
     timer: null,
     keys: new Set<string>(),
@@ -302,7 +312,6 @@ export function createPendingRefreshBatch(client?: WorkspaceReportsClient): Pend
     focusedEntityChanged: false,
     focusEntityKeys: new Set<string>(),
     anyFocusEntityKey: false,
-    ...(client ? { client } : {}),
     waiters: [],
   };
 }
@@ -324,7 +333,11 @@ export function mergeStageRefreshChange(batch: PendingRefreshBatch, change: Stag
     if (change.includeSemanticMissing) batch.semanticMissingChanged = true;
     if (change.includeFocusEntity) {
       batch.focusedEntityChanged = true;
-      batch.anyFocusEntityKey = true;
+      if (change.focusEntityKey) {
+        batch.focusEntityKeys.add(change.focusEntityKey);
+      } else {
+        batch.anyFocusEntityKey = true;
+      }
     }
   }
 }

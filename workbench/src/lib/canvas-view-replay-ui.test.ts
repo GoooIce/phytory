@@ -7,7 +7,7 @@ import { loadTsxHarness } from './test-tsx-ssr.ts';
 const resolveDir = dirname(fileURLToPath(import.meta.url));
 
 interface ViewReplayUiHarness {
-  runUiSuite: () => {
+  runUiSuite: () => Promise<{
     composedCardHtml: string;
     drawerMatchHtml: string;
     drawerIndexDiffHtml: string;
@@ -22,7 +22,7 @@ interface ViewReplayUiHarness {
     stageIndexChangedHtml: string;
     stageDegradedHtml: string;
     composedNodeId: string;
-  };
+  }>;
 }
 
 let disposeHarness: (() => Promise<void>) | undefined;
@@ -53,7 +53,7 @@ const harnessPromise = (async () => {
       } from './session-canvas-handoff.ts';
       import { useSessionStageStore } from './session-stage-store.ts';
 
-      function withSsrEnv<T>(run: () => T): T {
+      async function withSsrEnv<T>(run: () => Promise<T>): Promise<T> {
         const g = globalThis as Record<string, unknown>;
         const prevWindow = g.window;
         const prevDocument = g.document;
@@ -77,7 +77,7 @@ const harnessPromise = (async () => {
           stream: () => Promise.resolve(new Response('', { status: 200 })),
         };
         try {
-          return run();
+          return await run();
         } finally {
           if (prevWindow === undefined) delete g.window; else g.window = prevWindow;
           if (prevDocument === undefined) delete g.document; else g.document = prevDocument;
@@ -168,8 +168,8 @@ const harnessPromise = (async () => {
         };
       }
 
-      export function runUiSuite() {
-        return withSsrEnv(() => {
+      export async function runUiSuite() {
+        return withSsrEnv(async () => {
           resetWorkbenchStore();
           useSessionStageStore.getState().reset();
 
@@ -326,14 +326,14 @@ const harnessPromise = (async () => {
           // Exact
           stage.seedStageState('ws-cohort-alpha', { analysisIndexFingerprint: 'idx-fp-v1-a1b2c3d4' });
           stage.seedCards('ws-cohort-alpha', [sampleCard({ analysisIndexFingerprint: 'idx-fp-v1-a1b2c3d4' })]);
-          replayNodeViewInSessionMode(composedNode.id, { refresh: false });
+          await replayNodeViewInSessionMode(composedNode.id, { refresh: false });
           const stageExactHtml = withStoreSsrSync(() => renderToStaticMarkup(React.createElement(SessionModeRoute)));
 
           // Index changed
           useWorkbench.getState().enterCanvasMode();
           stage.seedStageState('ws-cohort-alpha', { analysisIndexFingerprint: 'idx-fp-v2-e5f6g7h8' });
           stage.seedCards('ws-cohort-alpha', [sampleCard({ analysisIndexFingerprint: 'idx-fp-v2-e5f6g7h8' })]);
-          replayNodeViewInSessionMode(composedNode.id, { refresh: false });
+          await replayNodeViewInSessionMode(composedNode.id, { refresh: false });
           const stageIndexChangedHtml = withStoreSsrSync(() => renderToStaticMarkup(React.createElement(SessionModeRoute)));
 
           // Degraded
@@ -350,7 +350,7 @@ const harnessPromise = (async () => {
               'ws-cohort-alpha': { ...prev.byWorkspace['ws-cohort-alpha'], cards: [] },
             },
           }));
-          replayNodeViewInSessionMode(composedNode.id, { refresh: false });
+          await replayNodeViewInSessionMode(composedNode.id, { refresh: false });
           const stageDegradedHtml = withStoreSsrSync(() => renderToStaticMarkup(React.createElement(SessionModeRoute)));
 
           useSessionStageStore.getState().reset();
@@ -382,7 +382,7 @@ const harnessPromise = (async () => {
 
 test('Slice 3: ComposedViewCard, CanvasRightDrawer, NodeContextMenu, and WorkspaceReportStage render replay provenance, index diff callout, CTA, and 3-state banners cleanly', async () => {
   const harness = await harnessPromise;
-  const out = harness.runUiSuite();
+  const out = await harness.runUiSuite();
 
   // 1) ComposedViewCard: static rendering of kpi_strip / ranked_candidates / variable_dictionary, zero brand, clean ADR-0009 header
   for (const kind of ['kpi_strip', 'ranked_candidates', 'variable_dictionary']) {

@@ -2,7 +2,15 @@ import assert from 'node:assert/strict';
 import { dirname } from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import {
+  continueNodeInSessionMode,
+  replayNodeViewInSessionMode,
+  sendReportCardToCanvas,
+} from './session-canvas-handoff.ts';
+import { createSessionStageStore, useSessionStageStore } from './session-stage-store.ts';
 import { loadTsxHarness } from './test-tsx-ssr.ts';
+import { createMemoryWorkspaceReportsTransport } from './workspace-reports-client.ts';
+import { useWorkbench, type WorkbenchState } from '../store.ts';
 
 const resolveDir = dirname(fileURLToPath(import.meta.url));
 
@@ -984,4 +992,102 @@ test('SessionModeRoute, NodeContextMenu, and CanvasRightDrawer expose explicit b
   assert.match(out.composedWithSessionDrawerHtml, /data-drawer-continue-in-session=""[^>]*>在会话模式继续<\/button>/);
   assert.doesNotMatch(out.composedWithoutSessionDrawerHtml, /data-drawer-continue-in-session/);
   assert.doesNotMatch(out.thoughtDrawerReadOnlyHtml, /data-drawer-continue-in-session/);
+});
+
+test('session-canvas-handoff supports injected workbenchStore and stageStore ports without mutating global singletons', async () => {
+  const globalNodesBefore = useWorkbench.getState().nodes;
+  const globalByWsBefore = useSessionStageStore.getState().byWorkspace;
+
+  const injectedStageStore = createSessionStageStore(
+    createMemoryWorkspaceReportsTransport({
+      fetchList: () => ({
+        workspaceId: 'ws-injected',
+        stageViews: [{ id: 'v-main', title: '主视角', sharedFilters: [{ key: 'env', label: '环境', type: 'select', required: false, options: [{ value: 'prod', label: '生产' }] }], readOnly: true }],
+        defaultStageViewId: 'v-main',
+        sharedFilters: [{ key: 'env', label: '环境', type: 'select', required: false, options: [{ value: 'prod', label: '生产' }] }],
+        analysisIndexFingerprint: 'idx-injected-v1',
+        cards: [
+          {
+            id: 'rep-injected',
+            kind: 'preset',
+            title: '注入测试报表',
+            badge: '预设报表',
+            source: 'workspace_local',
+            stageViewId: 'v-main',
+            status: 'ready',
+            pinned: false,
+            stale: false,
+            provenance: { sessionId: 'sess-injected' },
+          },
+        ],
+      }),
+    }),
+  );
+  await injectedStageStore.getState().loadWorkspaceStage('ws-injected');
+  await injectedStageStore.getState().setSharedFilters('ws-injected', { env: 'prod' }, { refresh: false });
+
+  let fakeState = {
+    readOnly: false,
+    presentation: false,
+    switchingProject: false,
+    source: 'project' as const,
+    projectId: 'proj-injected',
+    projectName: '注入画布',
+    phytoryWorkspaceId: 'ws-injected',
+    sessionModeWorkspaceId: 'ws-injected',
+    sessionModeSessionId: 'sess-injected',
+    route: 'canvas' as const,
+    nodes: [] as WorkbenchState['nodes'],
+    edges: [] as WorkbenchState['edges'],
+    revision: 0,
+    dirty: false,
+    menu: null,
+    record: () => {},
+    enterSessionMode: (opts?: { workspaceId?: string | null; sessionId?: string | null }) => {
+      fakeState = {
+        ...fakeState,
+        route: 'session' as unknown as 'canvas',
+        sessionModeWorkspaceId: opts?.workspaceId ?? fakeState.sessionModeWorkspaceId,
+        sessionModeSessionId: opts?.sessionId ?? fakeState.sessionModeSessionId,
+      };
+    },
+  };
+  const fakeWorkbenchStore = {
+    getState: () => fakeState as unknown as WorkbenchState,
+    setState: (partial: Partial<WorkbenchState> | ((s: WorkbenchState) => Partial<WorkbenchState>)) => {
+      const next = typeof partial === 'function' ? partial(fakeState as unknown as WorkbenchState) : partial;
+      fakeState = { ...fakeState, ...(next as Partial<typeof fakeState>) };
+    },
+  };
+
+  const sent = sendReportCardToCanvas(
+    injectedStageStore.getState().getWorkspaceSlice('ws-injected').cards[0]!,
+    {
+      workspaceId: 'ws-injected',
+      sessionId: 'sess-injected',
+      workbenchStore: fakeWorkbenchStore,
+      stageStore: injectedStageStore,
+    },
+  );
+  assert.equal(sent.ok, true);
+  assert.equal(fakeState.nodes.length, 1);
+
+  const cont = continueNodeInSessionMode(sent.nodeId!, {
+    workbenchStore: fakeWorkbenchStore,
+    stageStore: injectedStageStore,
+  });
+  assert.equal(cont.ok, true);
+  assert.equal(injectedStageStore.getState().getWorkspaceSlice('ws-injected').focusedReportId, 'rep-injected');
+
+  const replayed = await replayNodeViewInSessionMode(sent.nodeId!, {
+    refresh: false,
+    workbenchStore: fakeWorkbenchStore,
+    stageStore: injectedStageStore,
+  });
+  assert.equal(replayed.ok, true);
+  assert.equal(replayed.status, 'exact');
+
+  // Live singletons remained completely untouched
+  assert.equal(useWorkbench.getState().nodes, globalNodesBefore);
+  assert.equal(useSessionStageStore.getState().byWorkspace, globalByWsBefore);
 });

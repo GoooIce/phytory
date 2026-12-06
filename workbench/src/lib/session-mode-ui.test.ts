@@ -50,13 +50,13 @@ const harnessPromise = (async () => {
       import { SessionModeRoute } from '../session/SessionModeRoute.tsx';
       import { SessionHeaderIdentity } from '../session/SessionHeaderIdentity.tsx';
       import { ReportStageBlocksSurface } from '../session/ReportStageCard.tsx';
-      import { fetchSessionSkills, splitUserCitedPrefix } from '../session/SessionChatPane.tsx';
+      import { fetchSessionSkills } from '../session/SessionChatPane.tsx';
       import { IsolatedDomainPanel } from '../evidence/IsolatedDomainPanel.tsx';
       import { CanvasComposedViewCard } from '../canvas/CanvasComposedViewCard.tsx';
       import { buildComposedViewFromReportCard } from './session-canvas-handoff.ts';
       import { WorkbenchCopilotProvider } from './copilotkit-bridge.tsx';
       import { clearDomainExtensions, registerDomainExtension } from './domain-extensions.ts';
-      import { useSessionStageStore } from './session-stage-store.ts';
+      import { splitUserCitedPrefix, useSessionStageStore } from './session-stage-store.ts';
       import { resetWorkbenchStore, useWorkbench } from '../store.ts';
       import { emptyHistory } from './history.ts';
 

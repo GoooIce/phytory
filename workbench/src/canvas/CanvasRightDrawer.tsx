@@ -915,10 +915,11 @@ function SnapshotReplayDrawerSection({
             className="wb-toolbar-btn wb-toolbar-btn--primary wb-drawer-replay-cta"
             data-drawer-replay-view=""
             onClick={() => {
-              const res = replayNodeViewInSessionMode(node.id);
-              if (!res.ok && res.message) {
-                notify('error', res.message);
-              }
+              void replayNodeViewInSessionMode(node.id).then((res) => {
+                if (!res.ok && res.message) {
+                  notify('error', res.message);
+                }
+              });
             }}
           >
             在会话模式恢复此视角

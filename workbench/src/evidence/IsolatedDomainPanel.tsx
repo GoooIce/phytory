@@ -3,10 +3,12 @@ import {
   BASE_STAGE_ACTIONS,
   PACK_STAGE_ACTION_NAME_RE,
   containsUnsafeHtmlOrScript,
-  validateIsolatedPanelReturnMessage,
   type IsolatedPanelReadOnlyReturnEvent,
-  type ReportFilterDef,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
+import type {
+  HandleIsolatedPanelReturnResult,
+  IsolatedPanelReturnRejectedInfo,
+} from '../lib/session-stage/types.ts';
 import { useWorkbench } from '../store.ts';
 import { isWorkbenchRoute, type WorkbenchRoute } from '../lib/ui-slice.ts';
 
@@ -22,18 +24,26 @@ export type IsolatedPanelStageSendCanvasEvent = Extract<
   IsolatedPanelReadOnlyReturnEvent,
   { type: 'phytory:stage-send-canvas' }
 >;
-
-export interface IsolatedPanelReturnRejectedInfo {
-  panelId: string;
-  type: string;
-  error: string;
-}
+export type { IsolatedPanelReturnRejectedInfo };
 
 export interface IsolatedPanelStageAction {
   id: string;
   action: string;
   params?: Record<string, unknown>;
 }
+
+/**
+ * Single stage-return sink wired by the Workspace Report Stage.
+ * Receives raw iframe postMessage payloads (for protocol validation + store orchestration)
+ * or a host-generated `transportRejection` when origin/envelope checks fail closed.
+ */
+export type IsolatedPanelStageReturnHandler = (
+  rawMessage: unknown,
+  transportRejection?: IsolatedPanelReturnRejectedInfo,
+) => Pick<HandleIsolatedPanelReturnResult, 'handled'> & {
+  event?: IsolatedPanelReadOnlyReturnEvent;
+  error?: string;
+} | void;
 
 export interface IsolatedDomainPanelProps {
   panelId: string;
@@ -42,16 +52,8 @@ export interface IsolatedDomainPanelProps {
   payload?: unknown;
   /** Optional strictly read-only Stage Action forwarded over the typed postMessage whitelist (ADR-0016). */
   stageAction?: IsolatedPanelStageAction | null;
-  /** Active workspace shared filter definitions for fail-closed `phytory:stage-select` validation (ADR-0020). */
-  sharedFilterDefs?: readonly ReportFilterDef[];
-  /** Validated `phytory:stage-select` callback (updates shared filters / focused entity). */
-  onStageSelect?: (event: IsolatedPanelStageSelectEvent) => void;
-  /** Validated `phytory:stage-cite` callback (attaches citation chip + optional draft-only prefill, never auto-submits). */
-  onStageCite?: (event: IsolatedPanelStageCiteEvent) => void;
-  /** Validated `phytory:stage-send-canvas` callback (submits controlled read-only blocks to canvas). */
-  onStageSendCanvas?: (event: IsolatedPanelStageSendCanvasEvent) => void;
-  /** Fail-closed rejection observer (for non-blocking stage notice; never executes rejected payloads). */
-  onReturnRejected?: (info: IsolatedPanelReturnRejectedInfo) => void;
+  /** Optional stage-return handler for ADR-0020 read-only return messages and transport rejections. */
+  onStageReturn?: IsolatedPanelStageReturnHandler;
   /** Compact height variant for inline Workspace Report Stage mini-panels. */
   compact?: boolean;
 }
@@ -84,15 +86,11 @@ export interface IsolatedPanelMessageContext {
   panelId: string;
   iframeWindow: Window | null;
   expectedOrigin: string;
-  sharedFilterDefs?: readonly ReportFilterDef[];
   pinnedOpaqueOriginRef?: { current: RuntimeOrigin | null };
   onReady: () => void;
   onNavigateRoute: (route: WorkbenchRoute) => void;
   onFocusNode: (nodeId: string) => void;
-  onStageSelect?: (event: IsolatedPanelStageSelectEvent) => void;
-  onStageCite?: (event: IsolatedPanelStageCiteEvent) => void;
-  onStageSendCanvas?: (event: IsolatedPanelStageSendCanvasEvent) => void;
-  onReturnRejected?: (info: IsolatedPanelReturnRejectedInfo) => void;
+  onStageReturn?: IsolatedPanelStageReturnHandler;
 }
 
 export type IsolatedPanelDispatchResult =
@@ -101,7 +99,21 @@ export type IsolatedPanelDispatchResult =
   | { handled: false; ignored?: false; rejected: true; error: string };
 
 const ALLOWED_BASE_STAGE_ACTION_SET = new Set<string>(BASE_STAGE_ACTIONS);
-const EMPTY_SHARED_FILTER_DEFS: readonly ReportFilterDef[] = Object.freeze([]);
+const HOST_SHELL_ALLOWED_KEYS: Record<string, ReadonlySet<string>> = {
+  'phytory:panel-ready': new Set(['type', 'panelId', 'readOnly']),
+  'phytory:navigate-route': new Set(['type', 'route', 'panelId', 'readOnly']),
+  'phytory:focus-node': new Set(['type', 'nodeId', 'panelId', 'readOnly']),
+};
+
+function isSafeHostShellMessage(msg: Record<string, unknown>, type: string): boolean {
+  const allowedKeys = HOST_SHELL_ALLOWED_KEYS[type];
+  if (!allowedKeys) return false;
+  if (msg.readOnly !== undefined && msg.readOnly !== true) return false;
+  for (const key of Object.keys(msg)) {
+    if (!allowedKeys.has(key)) return false;
+  }
+  return !containsUnsafeHtmlOrScript(msg);
+}
 
 function isValidReadOnlyStageAction(
   candidate: IsolatedPanelStageAction | null | undefined,
@@ -173,23 +185,11 @@ function isAllowedSandboxedPanelOrigin(
   }
 }
 
-function hasForbiddenMutationFlags(rec: Record<string, unknown>): boolean {
-  return (
-    rec.readOnly === false
-    || rec.read_only === false
-    || rec.writesTruth === true
-    || rec.writesLedger === true
-    || rec.mutatesWorkspace === true
-    || rec.autoSend === true
-    || rec.autoSubmit === true
-    || rec.submit === true
-  );
-}
-
 /**
- * Fail-closed postMessage dispatcher for `IsolatedDomainPanel` (ADR-0016 / ADR-0020).
- * Enforces `event.source === iframeWindow`, opaque-or-same-origin verification, and protocol
- * `validateIsolatedPanelReturnMessage` for the 3-event read-only return whitelist.
+ * Fail-closed sandboxed iframe postMessage adapter for `IsolatedDomainPanel` (ADR-0016 / ADR-0020).
+ * Enforces `event.source === iframeWindow` and opaque-or-same-origin pinning, handles host-shell
+ * lifecycle messages (`panel-ready`, `navigate-route`, `focus-node`), and delegates all stage-return
+ * protocol validation + store orchestration to `onStageReturn`.
  */
 export function dispatchIsolatedPanelMessage(
   event: IsolatedPanelMessageEventLike,
@@ -206,63 +206,46 @@ export function dispatchIsolatedPanelMessage(
 
   if (!isAllowedSandboxedPanelOrigin(event, context.expectedOrigin, context.pinnedOpaqueOriginRef)) {
     const error = `Blocked isolated panel message from unauthorized origin "${String(event.origin)}"`;
-    context.onReturnRejected?.({ panelId: context.panelId, type: rawType, error });
+    context.onStageReturn?.(rawData, { panelId: context.panelId, type: rawType, error });
     return { handled: false, rejected: true, error };
   }
 
-  if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData)) {
-    const error = 'Isolated panel message must be a plain object';
-    context.onReturnRejected?.({ panelId: context.panelId, type: rawType, error });
+  if (rawData && typeof rawData === 'object' && !Array.isArray(rawData)) {
+    const msg = rawData as Record<string, unknown>;
+    const type = typeof msg.type === 'string' ? msg.type.trim() : '';
+
+    if (isSafeHostShellMessage(msg, type)) {
+      if (type === 'phytory:panel-ready') {
+        context.onReady();
+        return { handled: true, event: { type: 'phytory:panel-ready' } };
+      }
+      if (type === 'phytory:navigate-route' && isWorkbenchRoute(msg.route)) {
+        context.onNavigateRoute(msg.route);
+        return { handled: true, event: { type: 'phytory:navigate-route' } };
+      }
+      if (type === 'phytory:focus-node' && typeof msg.nodeId === 'string' && msg.nodeId.trim()) {
+        context.onFocusNode(msg.nodeId.trim());
+        return { handled: true, event: { type: 'phytory:focus-node' } };
+      }
+    }
+  }
+
+  if (!context.onStageReturn) {
+    const error = `Stage return channel is unavailable for isolated panel "${context.panelId}" (${rawType})`;
     return { handled: false, rejected: true, error };
   }
 
-  const msg = rawData as Record<string, unknown>;
-  const type = typeof msg.type === 'string' ? msg.type.trim() : '';
-
-  if (
-    (type === 'phytory:panel-ready' || type === 'phytory:navigate-route' || type === 'phytory:focus-node')
-    && !hasForbiddenMutationFlags(msg)
-    && !containsUnsafeHtmlOrScript(msg)
-  ) {
-    if (type === 'phytory:panel-ready') {
-      context.onReady();
-      return { handled: true, event: { type: 'phytory:panel-ready' } };
-    }
-    if (type === 'phytory:navigate-route' && isWorkbenchRoute(msg.route)) {
-      context.onNavigateRoute(msg.route);
-      return { handled: true, event: { type: 'phytory:navigate-route' } };
-    }
-    if (type === 'phytory:focus-node' && typeof msg.nodeId === 'string' && msg.nodeId.trim()) {
-      context.onFocusNode(msg.nodeId.trim());
-      return { handled: true, event: { type: 'phytory:focus-node' } };
-    }
+  const outcome = context.onStageReturn(rawData);
+  if (outcome && outcome.handled && outcome.event) {
+    return { handled: true, event: outcome.event };
   }
-
-  // All ADR-0020 return events (and any unknown/mutating/send-prompt events) MUST pass fail-closed protocol validation.
-  // Always pass `sharedFilterDefs` (including `[]`) so undeclared `sharedFilters` keys fail closed instead of leaking.
-  const checked = validateIsolatedPanelReturnMessage(rawData, {
-    expectedPanelId: context.panelId,
-    sharedFilterDefs: context.sharedFilterDefs ?? EMPTY_SHARED_FILTER_DEFS,
-  });
-
-  if (!checked.ok) {
-    context.onReturnRejected?.({
-      panelId: context.panelId,
-      type: type || 'unknown',
-      error: checked.error,
-    });
-    return { handled: false, rejected: true, error: checked.error };
-  }
-
-  const verified = checked.event;
-  if (verified.type === 'phytory:stage-select') {
-    context.onStageSelect?.(verified);
-  } else if (verified.type === 'phytory:stage-cite') {
-    context.onStageCite?.(verified);
-  } else if (verified.type === 'phytory:stage-send-canvas') {
-    context.onStageSendCanvas?.(verified);
-  }
-  return { handled: true, event: verified };
+  return {
+    handled: false,
+    rejected: true,
+    error: outcome && !outcome.handled && outcome.error
+      ? outcome.error
+      : `Isolated panel return message "${rawType}" was rejected`,
+  };
 }
 
 export interface IsolatedPanelBridgeWindow {
@@ -274,20 +257,16 @@ export interface IsolatedPanelBridgeOptions {
   expectedOrigin: string;
   getIframeWindow: () => Window | null;
   panelIdRef: { current: string };
-  sharedFilterDefsRef: { current: readonly ReportFilterDef[] };
   pinnedOpaqueOriginRef: { current: RuntimeOrigin | null };
   onReady: () => void;
   onNavigateRoute: (route: WorkbenchRoute) => void;
   onFocusNode: (nodeId: string) => void;
-  onStageSelectRef: { current?: (event: IsolatedPanelStageSelectEvent) => void };
-  onStageCiteRef: { current?: (event: IsolatedPanelStageCiteEvent) => void };
-  onStageSendCanvasRef: { current?: (event: IsolatedPanelStageSendCanvasEvent) => void };
-  onReturnRejectedRef: { current?: (info: IsolatedPanelReturnRejectedInfo) => void };
+  onStageReturnRef: { current?: IsolatedPanelStageReturnHandler };
 }
 
 /**
  * Attach a single window `message` bridge anchored to an iframe origin.
- * Reads changing callbacks, `panelId`, and `sharedFilterDefs` from refs so parent re-renders
+ * Reads changing `panelId` and `onStageReturn` from refs so parent re-renders
  * never tear down the listener, reset `ready`, or drop `pinnedOpaqueOriginRef`.
  */
 export function attachIsolatedPanelBridge(
@@ -299,23 +278,11 @@ export function attachIsolatedPanelBridge(
       panelId: options.panelIdRef.current,
       iframeWindow: options.getIframeWindow(),
       expectedOrigin: options.expectedOrigin,
-      sharedFilterDefs: options.sharedFilterDefsRef.current,
       pinnedOpaqueOriginRef: options.pinnedOpaqueOriginRef,
       onReady: options.onReady,
       onNavigateRoute: options.onNavigateRoute,
       onFocusNode: options.onFocusNode,
-      onStageSelect: (evt) => {
-        options.onStageSelectRef.current?.(evt);
-      },
-      onStageCite: (evt) => {
-        options.onStageCiteRef.current?.(evt);
-      },
-      onStageSendCanvas: (evt) => {
-        options.onStageSendCanvasRef.current?.(evt);
-      },
-      onReturnRejected: (info) => {
-        options.onReturnRejectedRef.current?.(info);
-      },
+      onStageReturn: options.onStageReturnRef.current,
     });
   };
   hostWindow.addEventListener('message', onMessage);
@@ -333,34 +300,22 @@ export function IsolatedDomainPanel({
   url,
   payload,
   stageAction = null,
-  sharedFilterDefs = EMPTY_SHARED_FILTER_DEFS,
-  onStageSelect,
-  onStageCite,
-  onStageSendCanvas,
-  onReturnRejected,
+  onStageReturn,
   compact = false,
 }: IsolatedDomainPanelProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const lastForwardedActionIdRef = useRef<string | null>(null);
   const pinnedOpaqueOriginRef = useRef<RuntimeOrigin | null>(null);
   const panelIdRef = useRef(panelId);
-  const sharedFilterDefsRef = useRef<readonly ReportFilterDef[]>(sharedFilterDefs);
-  const onStageSelectRef = useRef(onStageSelect);
-  const onStageCiteRef = useRef(onStageCite);
-  const onStageSendCanvasRef = useRef(onStageSendCanvas);
-  const onReturnRejectedRef = useRef(onReturnRejected);
+  const onStageReturnRef = useRef(onStageReturn);
   const [ready, setReady] = useState(false);
   const locale = useWorkbench((state) => state.locale);
   const projectId = useWorkbench((state) => state.projectId);
 
   useEffect(() => {
     panelIdRef.current = panelId;
-    sharedFilterDefsRef.current = sharedFilterDefs;
-    onStageSelectRef.current = onStageSelect;
-    onStageCiteRef.current = onStageCite;
-    onStageSendCanvasRef.current = onStageSendCanvas;
-    onReturnRejectedRef.current = onReturnRejected;
-  }, [panelId, sharedFilterDefs, onStageSelect, onStageCite, onStageSendCanvas, onReturnRejected]);
+    onStageReturnRef.current = onStageReturn;
+  }, [panelId, onStageReturn]);
 
   const safePanel = useMemo(() => {
     const trimmed = typeof url === 'string' ? url.trim() : '';
@@ -433,7 +388,6 @@ export function IsolatedDomainPanel({
       expectedOrigin: safePanel.origin,
       getIframeWindow: () => iframeRef.current?.contentWindow ?? null,
       panelIdRef,
-      sharedFilterDefsRef,
       pinnedOpaqueOriginRef,
       onReady: () => {
         setReady(true);
@@ -448,10 +402,7 @@ export function IsolatedDomainPanel({
         useWorkbench.getState().setRoute('canvas');
         useWorkbench.getState().focusNode(nodeId);
       },
-      onStageSelectRef,
-      onStageCiteRef,
-      onStageSendCanvasRef,
-      onReturnRejectedRef,
+      onStageReturnRef,
     });
   }, [safePanel.src, safePanel.origin]);
 
@@ -469,7 +420,7 @@ export function IsolatedDomainPanel({
   }
 
   const minHeight = compact ? '260px' : '640px';
-  const hasReturnBridge = Boolean(onStageSelect || onStageCite || onStageSendCanvas);
+  const hasReturnBridge = Boolean(onStageReturn);
 
   return (
     <section
