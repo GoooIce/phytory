@@ -190,8 +190,22 @@ test('ensureManagedRuntimes honors --skip-runtime-assembly and fails closed on m
   assert.equal(ok.formaManifest.target, 'darwin-arm64');
   assert.equal(assemblerCalls, 0);
 
-  // Tampered Forma binary fails closed even with skipRuntimeAssembly=true
+  // Stray forma-mcp inside pre-assembled Forma runtime fails closed via canonical resolver
   setTreeWritable(join(runtimeDir, 'forma'));
+  writeFileSync(join(runtimeDir, 'forma', 'forma-mcp'), 'forbidden', 'utf8');
+  await assert.rejects(
+    () => ensureManagedRuntimes({
+      target: 'darwin-arm64',
+      runtimeDir,
+      skipRuntimeAssembly: true,
+      assemblePythonFn: failIfCalled,
+      assembleFormaFn: failIfCalled,
+    }),
+    /forma-mcp/i,
+  );
+  rmSync(join(runtimeDir, 'forma', 'forma-mcp'));
+
+  // Tampered Forma binary fails closed even with skipRuntimeAssembly=true
   writeFileSync(join(runtimeDir, 'forma', 'forma'), 'tampered-bytes', 'utf8');
   await assert.rejects(
     () => ensureManagedRuntimes({

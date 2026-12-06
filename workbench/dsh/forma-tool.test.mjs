@@ -15,10 +15,13 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { getSharedActiveTasksRegistry } from './active-tasks-registry.mjs'
 import {
-  FORMA_ACTIONS,
+  FORMA_SUBCOMMANDS,
   FORMA_TOOL_NAME,
+  assertDirectChildSegment,
   buildFormaTool,
   buildSanitizedFormaEnv,
+  execFormaSubprocess,
+  isPathInsideRoot,
   registerFormaTool,
   resolveFormaBinary,
 } from './forma-tool.mjs'
@@ -50,52 +53,181 @@ function makeFakeExecFile({
     }
     const resolvedStdout = stdout !== null
       ? stdout
-      : JSON.stringify({ ok: exitCode === 0, action: argv[0], triangles: 12 })
+      : JSON.stringify({ ok: exitCode === 0, subcommand: argv[0], triangles: 12 })
     return { exitCode, stdout: resolvedStdout, stderr, timedOut: false, signal: null }
   }
   return { fn, calls }
 }
 
-test('resolveFormaBinary follows configured -> PHYTORY_FORMA_BIN -> .build/runtime/forma -> PATH -> unavailable priority', () => {
+function writeExecutableStub(filePath, content = '#!/bin/sh\necho stub\n') {
+  writeFileSync(filePath, content, 'utf8')
+  if (process.platform !== 'win32') {
+    chmodSync(filePath, 0o755)
+  }
+}
+
+test('resolveFormaBinary follows ADR-0021 priority (configured -> .build/runtime/forma -> PHYTORY_FORMA_BIN -> PATH -> unavailable) and rejects forma-mcp, symlinks, non-files, non-exec, and Windows .cmd/.bat', () => {
   const root = makeTempDir('forma-resolve-')
   try {
-    const devRuntimeBin = join(root, '.build', 'runtime', 'forma', process.platform === 'win32' ? 'forma.exe' : 'forma')
+    const devRuntimeDir = join(root, '.build', 'runtime', 'forma')
+    const devRuntimeBin = join(devRuntimeDir, process.platform === 'win32' ? 'forma.exe' : 'forma')
+    const envDir = join(root, 'env-bin')
+    const envBin = join(envDir, process.platform === 'win32' ? 'forma.exe' : 'forma')
     const pathDir = join(root, 'fake-bin')
     const pathBin = join(pathDir, process.platform === 'win32' ? 'forma.exe' : 'forma')
-    mkdirSync(join(root, '.build', 'runtime', 'forma'), { recursive: true })
+    mkdirSync(devRuntimeDir, { recursive: true })
+    mkdirSync(envDir, { recursive: true })
     mkdirSync(pathDir, { recursive: true })
-    writeFileSync(devRuntimeBin, 'stub', 'utf8')
-    writeFileSync(pathBin, 'stub', 'utf8')
+    writeExecutableStub(devRuntimeBin)
+    writeExecutableStub(envBin)
+    writeExecutableStub(pathBin)
 
     // 1. options.formaBin wins over everything
     const r1 = resolveFormaBinary({
       formaBin: '/configured/forma',
       repoRoot: root,
-      env: { PHYTORY_FORMA_BIN: '/env/forma', PATH: pathDir },
+      env: { PHYTORY_FORMA_BIN: envBin, PATH: pathDir },
     })
     assert.deepEqual(r1, { executable: '/configured/forma', binaryMode: 'configured' })
 
-    // 2. PHYTORY_FORMA_BIN wins over .build/runtime/forma and PATH
+    // 1b. options.formaBin pointing to forma-mcp / forma-mcp.exe is rejected fail-closed
+    assert.deepEqual(
+      resolveFormaBinary({
+        formaBin: '/configured/forma-mcp',
+        repoRoot: root,
+        env: { PHYTORY_FORMA_BIN: envBin, PATH: pathDir },
+      }),
+      { executable: null, binaryMode: 'unavailable' },
+    )
+    assert.deepEqual(
+      resolveFormaBinary({
+        formaBin: 'C:\\tools\\forma-mcp.exe',
+        platform: 'win32',
+        repoRoot: root,
+        env: { PHYTORY_FORMA_BIN: envBin, PATH: pathDir },
+      }),
+      { executable: null, binaryMode: 'unavailable' },
+    )
+
+    // 2. .build/runtime/forma/<exe> wins over PHYTORY_FORMA_BIN and PATH (ADR-0021 §4)
     const r2 = resolveFormaBinary({
       repoRoot: root,
-      env: { PHYTORY_FORMA_BIN: '/env/forma', PATH: pathDir },
+      env: { PHYTORY_FORMA_BIN: envBin, PATH: pathDir },
     })
-    assert.deepEqual(r2, { executable: '/env/forma', binaryMode: 'env' })
+    assert.deepEqual(r2, { executable: devRuntimeBin, binaryMode: 'dev-runtime' })
 
-    // 3. .build/runtime/forma/<exe> wins over PATH
+    // 2b. .build/runtime/forma/ rejects stray forma-mcp and symlinked executable
+    const strayMcp = join(devRuntimeDir, 'forma-mcp')
+    writeExecutableStub(strayMcp)
+    assert.deepEqual(
+      resolveFormaBinary({
+        repoRoot: root,
+        env: { PHYTORY_FORMA_BIN: envBin, PATH: pathDir },
+      }),
+      { executable: envBin, binaryMode: 'env' },
+    )
+    rmSync(strayMcp, { force: true })
+
+    rmSync(devRuntimeBin, { force: true })
+    symlinkSync(envBin, devRuntimeBin)
+    assert.deepEqual(
+      resolveFormaBinary({
+        repoRoot: root,
+        env: { PHYTORY_FORMA_BIN: envBin, PATH: pathDir },
+      }),
+      { executable: envBin, binaryMode: 'env' },
+    )
+    rmSync(devRuntimeBin, { force: true })
+
+    // 3. PHYTORY_FORMA_BIN wins over PATH when .build/runtime/forma is absent
     const r3 = resolveFormaBinary({
       repoRoot: root,
-      env: { PATH: pathDir },
+      env: { PHYTORY_FORMA_BIN: envBin, PATH: pathDir },
     })
-    assert.deepEqual(r3, { executable: devRuntimeBin, binaryMode: 'dev-runtime' })
+    assert.deepEqual(r3, { executable: envBin, binaryMode: 'env' })
 
-    // 4. system PATH fallback when .build/runtime/forma is absent
-    rmSync(devRuntimeBin, { force: true })
-    const r4 = resolveFormaBinary({
-      repoRoot: root,
-      env: { PATH: pathDir },
-    })
-    assert.deepEqual(r4, { executable: pathBin, binaryMode: 'system-path' })
+    // 3b. PHYTORY_FORMA_BIN rejects forma-mcp, missing paths, and directories (falls through to PATH)
+    const mcpEnvBin = join(envDir, 'forma-mcp')
+    writeExecutableStub(mcpEnvBin)
+    for (const badEnvBin of [mcpEnvBin, join(root, 'missing', 'forma'), envDir]) {
+      assert.deepEqual(
+        resolveFormaBinary({
+          repoRoot: root,
+          env: { PHYTORY_FORMA_BIN: badEnvBin, PATH: pathDir },
+        }),
+        { executable: pathBin, binaryMode: 'system-path' },
+      )
+    }
+
+    // 4. system PATH fallback rejects directories and non-executable POSIX files named `forma`
+    const dirNamedFormaRoot = join(root, 'dir-named-forma')
+    mkdirSync(join(dirNamedFormaRoot, process.platform === 'win32' ? 'forma.exe' : 'forma'), { recursive: true })
+    const nonExecDir = join(root, 'non-exec-bin')
+    mkdirSync(nonExecDir, { recursive: true })
+    if (process.platform !== 'win32') {
+      const nonExecForma = join(nonExecDir, 'forma')
+      writeFileSync(nonExecForma, '#!/bin/sh\necho noexec\n', 'utf8')
+      chmodSync(nonExecForma, 0o644)
+    }
+    const pathSep = process.platform === 'win32' ? ';' : ':'
+    assert.deepEqual(
+      resolveFormaBinary({
+        repoRoot: root,
+        env: { PATH: [dirNamedFormaRoot, nonExecDir, pathDir].join(pathSep) },
+      }),
+      { executable: pathBin, binaryMode: 'system-path' },
+    )
+    assert.deepEqual(
+      resolveFormaBinary({
+        repoRoot: root,
+        env: { PATH: [dirNamedFormaRoot, nonExecDir].join(pathSep) },
+      }),
+      { executable: null, binaryMode: 'unavailable' },
+    )
+
+    // 4b. Windows PATH searches strictly `forma.exe` (never `.cmd`/`.bat`) and rejects `forma-mcp.exe`
+    const winBadDir = join(root, 'win-bad')
+    const winGoodDir = join(root, 'win-good')
+    mkdirSync(winBadDir, { recursive: true })
+    mkdirSync(winGoodDir, { recursive: true })
+    writeFileSync(join(winBadDir, 'forma.cmd'), '@echo off\r\n', 'utf8')
+    writeFileSync(join(winBadDir, 'forma.bat'), '@echo off\r\n', 'utf8')
+    writeFileSync(join(winBadDir, 'forma-mcp.exe'), 'MZ-mcp', 'utf8')
+    assert.deepEqual(
+      resolveFormaBinary({
+        platform: 'win32',
+        repoRoot: root,
+        env: { PATH: winBadDir },
+      }),
+      { executable: null, binaryMode: 'unavailable' },
+    )
+    const winExe = join(winGoodDir, 'forma.exe')
+    writeFileSync(winExe, 'MZ-forma', 'utf8')
+    assert.deepEqual(
+      resolveFormaBinary({
+        platform: 'win32',
+        repoRoot: root,
+        env: { PATH: `${winBadDir};${winGoodDir}` },
+      }),
+      { executable: winExe, binaryMode: 'system-path' },
+    )
+
+    // 4c. whichFn returning forma-mcp or Windows .cmd/.bat is rejected
+    assert.deepEqual(
+      resolveFormaBinary({
+        repoRoot: root,
+        whichFn: () => '/usr/local/bin/forma-mcp',
+      }),
+      { executable: null, binaryMode: 'unavailable' },
+    )
+    assert.deepEqual(
+      resolveFormaBinary({
+        platform: 'win32',
+        repoRoot: root,
+        whichFn: () => 'C:\\tools\\forma.cmd',
+      }),
+      { executable: null, binaryMode: 'unavailable' },
+    )
 
     // 5. unavailable when nothing exists
     const r5 = resolveFormaBinary({
@@ -108,7 +240,7 @@ test('resolveFormaBinary follows configured -> PHYTORY_FORMA_BIN -> .build/runti
   }
 })
 
-test('run_forma returns actionable remediation payload when binary is unavailable or ENOENT without crashing', async () => {
+test('run_forma exposes canonical subcommand schema (without action or workspace_id) and returns actionable unavailable payload', async () => {
   const root = makeTempDir('forma-unavail-')
   try {
     const tool = buildFormaTool({
@@ -116,11 +248,20 @@ test('run_forma returns actionable remediation payload when binary is unavailabl
       env: { PATH: join(root, 'nonexistent') },
     })
     assert.equal(tool.name, FORMA_TOOL_NAME)
-    assert.deepEqual(FORMA_ACTIONS, ['eval', 'render', 'draw', 'inspect', 'lint', 'spec'])
+    assert.deepEqual(FORMA_SUBCOMMANDS, ['eval', 'render', 'draw', 'inspect', 'lint', 'spec'])
+    assert.deepEqual(tool.parameters.required, ['subcommand'])
+    assert.deepEqual(tool.parameters.properties.subcommand.enum, ['eval', 'render', 'draw', 'inspect', 'lint', 'spec'])
+    assert.equal(Object.hasOwn(tool.parameters.properties, 'action'), false)
+    assert.equal(Object.hasOwn(tool.parameters.properties, 'workspace_id'), false)
 
-    const res = await tool.execute({ action: 'spec', dialect: 'pipe' })
+    // Missing subcommand or legacy action-only args fail closed
+    await assert.rejects(() => tool.execute({}), /subcommand/i)
+    await assert.rejects(() => tool.execute({ action: 'spec' }), /subcommand/i)
+
+    const res = await tool.execute({ subcommand: 'spec', dialect: 'pipe' })
     assert.equal(res.ok, false)
     assert.equal(res.code, 'FORMA_BINARY_UNAVAILABLE')
+    assert.equal(res.subcommand, 'spec')
     assert.equal(res.exitCode, null)
     assert.match(res.error, /node scripts\/build_forma_runtime\.mjs/)
     assert.match(res.error, /PHYTORY_FORMA_BIN/)
@@ -136,7 +277,7 @@ test('run_forma returns actionable remediation payload when binary is unavailabl
       formaBin: '/missing/forma',
       execFileFn: async () => { throw enoentErr },
     })
-    const res2 = await enoentTool.execute({ action: 'spec' })
+    const res2 = await enoentTool.execute({ subcommand: 'spec' })
     assert.equal(res2.ok, false)
     assert.equal(res2.code, 'FORMA_BINARY_UNAVAILABLE')
     assert.match(res2.error, /node scripts\/build_forma_runtime\.mjs/)
@@ -145,7 +286,7 @@ test('run_forma returns actionable remediation payload when binary is unavailabl
   }
 })
 
-test('run_forma builds exact v0.4.6 argv for eval, lint, render, draw, inspect, and spec with stdin piping and structured artifacts', async () => {
+test('run_forma builds exact v0.4.6 argv for eval, lint, render, draw (with unit/strict/dialect), inspect, and spec, and preserves eval --no-strict exports', async () => {
   const ws = makeTempDir('forma-ws-actions-')
   try {
     const scriptRel = 'models/支架 1.forma'
@@ -163,7 +304,7 @@ test('run_forma builds exact v0.4.6 argv for eval, lint, render, draw, inspect, 
     })
     const inlineCode = '// 中文注释 "quotes" & $(shell)\ncube = box(10, 10, 10)\n'
     const evalRes = await tool.execute({
-      action: 'eval',
+      subcommand: 'eval',
       code: inlineCode,
       scene: true,
       out: 'outputs/bracket.glb',
@@ -178,7 +319,8 @@ test('run_forma builds exact v0.4.6 argv for eval, lint, render, draw, inspect, 
       dialect: 'pipe',
     })
     assert.equal(evalRes.ok, true)
-    assert.equal(evalRes.action, 'eval')
+    assert.equal(evalRes.subcommand, 'eval')
+    assert.equal(evalRes.manifoldOk, true)
     assert.equal(evalRes.workspaceBound, true)
     assert.equal(evalRes.noFs, false)
     assert.equal(evalRes.exitCode, 0)
@@ -220,9 +362,38 @@ test('run_forma builds exact v0.4.6 argv for eval, lint, render, draw, inspect, 
       '-',
     ])
 
+    // 1b. eval --no-strict with exitCode === 0 and report.ok === false keeps ok:true & exports intact
+    const nonStrictExec = makeFakeExecFile({
+      exitCode: 0,
+      stdout: JSON.stringify({ ok: false, non_manifold_edges: 4, triangles: 24 }),
+    })
+    const nonStrictTool = buildFormaTool({
+      formaBin: '/virtual/forma',
+      workspaceDir: ws,
+      execFileFn: nonStrictExec.fn,
+    })
+    const nonStrictRes = await nonStrictTool.execute({
+      subcommand: 'eval',
+      file: scriptRel,
+      strict: false,
+      out: 'outputs/nonstrict.glb',
+      render: 'outputs/nonstrict.png',
+    })
+    assert.equal(nonStrictRes.ok, true)
+    assert.equal(nonStrictRes.manifoldOk, false)
+    assert.equal(nonStrictRes.exitCode, 0)
+    assert.equal(nonStrictRes.error, undefined)
+    assert.deepEqual(nonStrictRes.report, { ok: false, non_manifold_edges: 4, triangles: 24 })
+    assert.deepEqual(nonStrictRes.exportedPaths, ['outputs/nonstrict.glb', 'outputs/nonstrict.png'])
+    assert.deepEqual(nonStrictRes.artifacts, [
+      { path: 'outputs/nonstrict.glb', kind: 'mesh', format: 'glb' },
+      { path: 'outputs/nonstrict.png', kind: 'render', format: 'png' },
+    ])
+    assert.deepEqual(nonStrictRes.readFiles, [scriptRel])
+
     // 2. lint reading workspace file with CJK + space
     const lintRes = await tool.execute({
-      action: 'lint',
+      subcommand: 'lint',
       file: scriptRel,
       unit: 'mm',
       strict: true,
@@ -241,11 +412,14 @@ test('run_forma builds exact v0.4.6 argv for eval, lint, render, draw, inspect, 
       join(ws, scriptRel),
     ])
 
-    // 3. render action
+    // 3. render subcommand forwards unit, strict (--no-strict), and dialect on v0.4.6
     const renderRes = await tool.execute({
-      action: 'render',
+      subcommand: 'render',
       code: 'box(1,1,1)',
       scene: true,
+      unit: 'mm',
+      strict: false,
+      dialect: 'compact',
       view: 'quad',
       size: 256,
       out: 'previews/quad.png',
@@ -255,17 +429,23 @@ test('run_forma builds exact v0.4.6 argv for eval, lint, render, draw, inspect, 
     assert.deepEqual(evalExec.calls[2].argv, [
       'render',
       '--scene',
+      '--unit', 'mm',
+      '--no-strict',
       '--allow-import-dir', ws,
       '--size', '256',
       '--view', 'quad',
       '--out', join(ws, 'previews', 'quad.png'),
+      '--dialect', 'compact',
       '-',
     ])
 
-    // 4. draw action
+    // 4. draw subcommand forwards unit, strict (--strict), and dialect on v0.4.6
     const drawRes = await tool.execute({
-      action: 'draw',
+      subcommand: 'draw',
       file: scriptRel,
+      unit: 'cm',
+      strict: true,
+      dialect: 'pipe',
       out: 'previews/sheet.svg',
     })
     assert.equal(drawRes.ok, true)
@@ -273,14 +453,17 @@ test('run_forma builds exact v0.4.6 argv for eval, lint, render, draw, inspect, 
     assert.deepEqual(drawRes.readFiles, [scriptRel])
     assert.deepEqual(evalExec.calls[3].argv, [
       'draw',
+      '--unit', 'cm',
+      '--strict',
       '--allow-import-dir', ws,
       '--out', join(ws, 'previews', 'sheet.svg'),
+      '--dialect', 'pipe',
       join(ws, scriptRel),
     ])
 
-    // 5. inspect action
+    // 5. inspect subcommand
     const inspectRes = await tool.execute({
-      action: 'inspect',
+      subcommand: 'inspect',
       file: meshRel,
       unit: 'mm',
       yup: false,
@@ -297,14 +480,14 @@ test('run_forma builds exact v0.4.6 argv for eval, lint, render, draw, inspect, 
       join(ws, meshRel),
     ])
 
-    // 6. spec action
+    // 6. spec subcommand
     const specExec = makeFakeExecFile({ stdout: 'Forma-Pipe grammar reference', writeOutputs: false })
     const specTool = buildFormaTool({
       formaBin: '/virtual/forma',
       execFileFn: specExec.fn,
     })
     const specRes = await specTool.execute({
-      action: 'spec',
+      subcommand: 'spec',
       dialect: 'pipe',
       topic: 'deform',
       gbnf: true,
@@ -370,7 +553,7 @@ test('run_forma strips model API secrets, sets PHYTORY_FORMA_BIN without mutatin
       },
     })
 
-    const res = await tool.execute({ action: 'lint', code: 'box(1,1,1)' })
+    const res = await tool.execute({ subcommand: 'lint', code: 'box(1,1,1)' })
     assert.equal(res.ok, true)
     assert.equal(observedDuringRun.length, 1)
     assert.equal(observedDuringRun[0].tasks.length, 1)
@@ -393,7 +576,7 @@ test('run_forma strips model API secrets, sets PHYTORY_FORMA_BIN without mutatin
         signal: null,
       }),
     })
-    const failRes = await failTool.execute({ action: 'eval', code: 'broken(' })
+    const failRes = await failTool.execute({ subcommand: 'eval', code: 'broken(' })
     assert.equal(failRes.ok, false)
     assert.equal(failRes.exitCode, 1)
     assert.deepEqual(failRes.exportedPaths, [])
@@ -430,25 +613,25 @@ test('run_forma enforces strict bound workspace path confinement and blocks trav
     })
 
     const badCalls = [
-      { action: 'eval', code: 'box(1,1,1)', out: '../escape.glb' },
-      { action: 'eval', code: 'box(1,1,1)', out: 'models/../../escape.glb' },
-      { action: 'eval', code: 'box(1,1,1)', out: join(outside, 'abs.glb') },
-      { action: 'eval', code: 'box(1,1,1)', out: 'C:\\outside\\part.glb' },
-      { action: 'eval', code: 'box(1,1,1)', out: 'models\\part.glb' },
-      { action: 'eval', code: 'box(1,1,1)', out: 'models/bad\nname.glb' },
-      { action: 'eval', code: 'box(1,1,1)', out: 'models/escape-dir/out.glb' },
-      { action: 'eval', code: 'box(1,1,1)', out: 'models/escape-dir/nested/new/out.glb' },
-      { action: 'eval', code: 'box(1,1,1)', out: 'models/dangling-out.glb' },
-      { action: 'eval', code: 'box(1,1,1)', out: 'models/bad.sh' },
-      { action: 'eval', code: 'box(1,1,1)', render: '../escape.png' },
-      { action: 'eval', code: 'box(1,1,1)', render: 'models/bad.glb' },
-      { action: 'eval', code: 'box(1,1,1)', draw: 'models/bad.png' },
-      { action: 'eval', code: 'box(1,1,1)', allow_import_dir: '../outside' },
-      { action: 'eval', code: 'box(1,1,1)', allow_import_dir: 'models/escape-dir' },
-      { action: 'eval', code: 'box(1,1,1)', no_fs: true, allow_import_dir: 'models' },
-      { action: 'eval', file: 'models/escape-script.forma' },
-      { action: 'inspect', file: 'models/escape-mesh.glb' },
-      { action: 'inspect', file: 'models/not-a-mesh.txt' },
+      { subcommand: 'eval', code: 'box(1,1,1)', out: '../escape.glb' },
+      { subcommand: 'eval', code: 'box(1,1,1)', out: 'models/../../escape.glb' },
+      { subcommand: 'eval', code: 'box(1,1,1)', out: join(outside, 'abs.glb') },
+      { subcommand: 'eval', code: 'box(1,1,1)', out: 'C:\\outside\\part.glb' },
+      { subcommand: 'eval', code: 'box(1,1,1)', out: 'models\\part.glb' },
+      { subcommand: 'eval', code: 'box(1,1,1)', out: 'models/bad\nname.glb' },
+      { subcommand: 'eval', code: 'box(1,1,1)', out: 'models/escape-dir/out.glb' },
+      { subcommand: 'eval', code: 'box(1,1,1)', out: 'models/escape-dir/nested/new/out.glb' },
+      { subcommand: 'eval', code: 'box(1,1,1)', out: 'models/dangling-out.glb' },
+      { subcommand: 'eval', code: 'box(1,1,1)', out: 'models/bad.sh' },
+      { subcommand: 'eval', code: 'box(1,1,1)', render: '../escape.png' },
+      { subcommand: 'eval', code: 'box(1,1,1)', render: 'models/bad.glb' },
+      { subcommand: 'eval', code: 'box(1,1,1)', draw: 'models/bad.png' },
+      { subcommand: 'eval', code: 'box(1,1,1)', allow_import_dir: '../outside' },
+      { subcommand: 'eval', code: 'box(1,1,1)', allow_import_dir: 'models/escape-dir' },
+      { subcommand: 'eval', code: 'box(1,1,1)', no_fs: true, allow_import_dir: 'models' },
+      { subcommand: 'eval', file: 'models/escape-script.forma' },
+      { subcommand: 'inspect', file: 'models/escape-mesh.glb' },
+      { subcommand: 'inspect', file: 'models/not-a-mesh.txt' },
     ]
 
     for (const payload of badCalls) {
@@ -462,7 +645,7 @@ test('run_forma enforces strict bound workspace path confinement and blocks trav
     assert.equal(execTracker.calls.length, 0, 'subprocess must never be spawned for rejected paths')
 
     // Valid bound call with no_fs: true passes --no-fs and omits --allow-import-dir
-    const noFsRes = await tool.execute({ action: 'eval', code: 'box(1,1,1)', no_fs: true })
+    const noFsRes = await tool.execute({ subcommand: 'eval', code: 'box(1,1,1)', no_fs: true })
     assert.equal(noFsRes.ok, true)
     assert.equal(noFsRes.noFs, true)
     assert.equal(execTracker.calls[0].argv.includes('--no-fs'), true)
@@ -473,20 +656,25 @@ test('run_forma enforces strict bound workspace path confinement and blocks trav
   }
 })
 
-test('run_forma distinguishes truly bound workspaces from unbound/host-default directories and forces --no-fs when unbound', async () => {
+test('run_forma distinguishes truly bound workspaces from unbound/host-default directories, forces --no-fs when unbound, and rejects LLM workspace_id override', async () => {
   const ws = makeTempDir('forma-ws-bound-')
+  const wsOther = makeTempDir('forma-ws-other-')
   const stateDir = makeTempDir('forma-state-dir-')
   const dshHome = makeTempDir('forma-dsh-home-')
   const profileDir = join(dshHome, 'desktop-profile')
   mkdirSync(profileDir, { recursive: true })
   try {
     const execTracker = makeFakeExecFile()
+    const wsEntries = [
+      { id: 'ws-1', path: ws, sessionIds: ['sess-bound'] },
+      { id: 'ws-2', path: wsOther, sessionIds: ['sess-other'] },
+    ]
     const ctx = {
       get(name) {
         if (name === 'workspaceRegistry') {
           return {
-            get: id => (id === 'ws-1' ? { id: 'ws-1', path: ws, sessionIds: ['sess-bound'] } : undefined),
-            list: () => [{ id: 'ws-1', path: ws, sessionIds: ['sess-bound'] }],
+            get: id => wsEntries.find(entry => entry.id === id),
+            list: () => wsEntries,
           }
         }
         if (name === 'workingDirectory') {
@@ -512,7 +700,7 @@ test('run_forma distinguishes truly bound workspaces from unbound/host-default d
       { agent: { id: 'sess-unbound', session: { header: { cwd: profileDir } } } },
     ]
     for (const execCtx of unboundContexts) {
-      const memEval = await tool.execute({ action: 'eval', code: 'box(1,1,1)' }, execCtx)
+      const memEval = await tool.execute({ subcommand: 'eval', code: 'box(1,1,1)' }, execCtx)
       assert.equal(memEval.ok, true)
       assert.equal(memEval.workspaceBound, false)
       assert.equal(memEval.noFs, true)
@@ -522,55 +710,87 @@ test('run_forma distinguishes truly bound workspaces from unbound/host-default d
 
       // Disk export / read / inspect / import dir MUST be rejected fail-closed
       const callCountBefore = execTracker.calls.length
-      await assert.rejects(() => tool.execute({ action: 'eval', code: 'box(1,1,1)', out: 'part.glb' }, execCtx), /workspace/i)
-      await assert.rejects(() => tool.execute({ action: 'eval', code: 'box(1,1,1)', render: 'p.png' }, execCtx), /workspace/i)
-      await assert.rejects(() => tool.execute({ action: 'eval', code: 'box(1,1,1)', draw: 'b.svg' }, execCtx), /workspace/i)
-      await assert.rejects(() => tool.execute({ action: 'eval', file: 'part.forma' }, execCtx), /workspace/i)
-      await assert.rejects(() => tool.execute({ action: 'eval', code: 'box(1,1,1)', allow_import_dir: '.' }, execCtx), /workspace/i)
-      await assert.rejects(() => tool.execute({ action: 'render', code: 'box(1,1,1)', out: 'p.png' }, execCtx), /workspace/i)
-      await assert.rejects(() => tool.execute({ action: 'draw', code: 'box(1,1,1)', out: 'b.svg' }, execCtx), /workspace/i)
-      await assert.rejects(() => tool.execute({ action: 'inspect', file: 'part.glb' }, execCtx), /workspace/i)
-      assert.equal(execTracker.calls.length, callCountBefore, 'unbound fs attempts must never spawn forma')
+      await assert.rejects(() => tool.execute({ subcommand: 'eval', code: 'box(1,1,1)', out: 'part.glb' }, execCtx), /workspace/i)
+      await assert.rejects(() => tool.execute({ subcommand: 'eval', code: 'box(1,1,1)', render: 'p.png' }, execCtx), /workspace/i)
+      await assert.rejects(() => tool.execute({ subcommand: 'eval', code: 'box(1,1,1)', draw: 'b.svg' }, execCtx), /workspace/i)
+      await assert.rejects(() => tool.execute({ subcommand: 'eval', file: 'part.forma' }, execCtx), /workspace/i)
+      await assert.rejects(() => tool.execute({ subcommand: 'eval', code: 'box(1,1,1)', allow_import_dir: '.' }, execCtx), /workspace/i)
+      await assert.rejects(() => tool.execute({ subcommand: 'render', code: 'box(1,1,1)', out: 'p.png' }, execCtx), /workspace/i)
+      await assert.rejects(() => tool.execute({ subcommand: 'draw', code: 'box(1,1,1)', out: 'b.svg' }, execCtx), /workspace/i)
+      await assert.rejects(() => tool.execute({ subcommand: 'inspect', file: 'part.glb' }, execCtx), /workspace/i)
+
+      // LLM passing `workspace_id` in tool args MUST be rejected and NEVER escape unbound mode
+      await assert.rejects(
+        () => tool.execute({ subcommand: 'eval', code: 'box(1,1,1)', workspace_id: 'ws-1', out: 'escape.glb' }, execCtx),
+        /workspace_id/i,
+      )
+      await assert.rejects(
+        () => tool.execute({ subcommand: 'eval', code: 'box(1,1,1)', workspace_id: 'ws-1' }, execCtx),
+        /workspace_id/i,
+      )
+      assert.equal(execTracker.calls.length, callCountBefore, 'unbound fs or workspace_id attempts must never spawn forma')
     }
 
     // Bound session via dsh ToolRunContext (`exec.agent`) resolves registered workspace
     const boundRes = await tool.execute(
-      { action: 'eval', code: 'box(1,1,1)', out: 'models/from-agent.glb' },
+      { subcommand: 'eval', code: 'box(1,1,1)', out: 'models/from-agent.glb' },
       { agent: { id: 'sess-bound', session: { header: { cwd: ws } } } },
     )
     assert.equal(boundRes.ok, true)
     assert.equal(boundRes.workspaceBound, true)
     assert.deepEqual(boundRes.exportedPaths, ['models/from-agent.glb'])
 
-    // Explicit unknown workspace_id rejects fail-closed
+    // Bound session on ws-1 passing workspace_id: 'ws-2' MUST be rejected and NEVER switch workspaces
+    const beforeSwitch = execTracker.calls.length
     await assert.rejects(
-      () => tool.execute({ action: 'eval', code: 'box(1,1,1)', workspace_id: 'ws-unknown' }),
+      () => tool.execute(
+        { subcommand: 'eval', code: 'box(1,1,1)', workspace_id: 'ws-2', out: 'models/stolen.glb' },
+        { agent: { id: 'sess-bound', session: { header: { cwd: ws } } } },
+      ),
+      /workspace_id/i,
+    )
+    assert.equal(execTracker.calls.length, beforeSwitch)
+    assert.equal(existsSync(join(wsOther, 'models', 'stolen.glb')), false)
+
+    // Trusted host context `exec.workspaceId` still resolves registered workspace, and unknown fails closed
+    const trustedWsRes = await tool.execute(
+      { subcommand: 'eval', code: 'box(1,1,1)', out: 'models/from-exec-id.glb' },
+      { workspaceId: 'ws-1' },
+    )
+    assert.equal(trustedWsRes.ok, true)
+    assert.equal(trustedWsRes.workspaceBound, true)
+    assert.deepEqual(trustedWsRes.exportedPaths, ['models/from-exec-id.glb'])
+
+    await assert.rejects(
+      () => tool.execute({ subcommand: 'eval', code: 'box(1,1,1)' }, { workspaceId: 'ws-unknown' }),
       /workspace/i,
     )
   } finally {
     rmSync(ws, { recursive: true, force: true })
+    rmSync(wsOther, { recursive: true, force: true })
     rmSync(stateDir, { recursive: true, force: true })
     rmSync(dshHome, { recursive: true, force: true })
   }
 })
 
-test('run_forma executes real subprocess with shell:false stdin piping, secret stripping, and timeout cleanup (offline stub)', async () => {
+test('run_forma executes real subprocess with shell:false stdin piping, secret stripping, timeout cleanup, and MAXBUFFER classification (cross-platform offline stub)', async () => {
   const ws = makeTempDir('forma-real-proc-')
   const binDir = makeTempDir('forma-stub-bin-')
   const prevSecret = process.env.DEEPSEEK_API_KEY
   try {
     process.env.DEEPSEEK_API_KEY = 'sk-must-not-reach-child'
 
-    // Executable Node stub simulating forma CLI reading stdin, checking env, and writing --out
+    // Node stub simulating forma CLI reading stdin, checking env, writing --out, sleeping, or flooding stdout
     const stubScript = join(binDir, 'fake-forma.mjs')
     writeFileSync(
       stubScript,
       [
-        '#!/usr/bin/env node',
+        ...(process.platform === 'win32' ? [] : [`#!${process.execPath}`]),
         'import { readFileSync, writeFileSync } from "node:fs";',
         'const argv = process.argv.slice(2);',
         'const stdin = argv.at(-1) === "-" ? readFileSync(0, "utf8") : "";',
         'if (stdin.includes("__SLEEP__")) { setTimeout(() => process.exit(0), 5000); }',
+        'else if (stdin.includes("__FLOOD__")) { process.stdout.write("A".repeat(2048)); }',
         'else {',
         '  const outIdx = argv.indexOf("--out");',
         '  if (outIdx >= 0 && argv[outIdx + 1]) writeFileSync(argv[outIdx + 1], "glTF-real-stub", "utf8");',
@@ -585,36 +805,76 @@ test('run_forma executes real subprocess with shell:false stdin piping, secret s
       ].join('\n'),
       'utf8',
     )
-    chmodSync(stubScript, 0o755)
+    if (process.platform !== 'win32') chmodSync(stubScript, 0o755)
 
+    // On POSIX, execute stubScript directly via default execFormaSubprocess; on Windows (where Node 22
+    // rejects .cmd and POSIX shebangs under shell:false), invoke process.execPath directly via execFormaSubprocess.
+    const formaBin = process.platform === 'win32' ? join(binDir, 'forma.exe') : stubScript
     const tool = buildFormaTool({
-      formaBin: stubScript,
+      formaBin,
       workspaceDir: ws,
+      ...(process.platform === 'win32'
+        ? { execFileFn: (_bin, argv, opts) => execFormaSubprocess(process.execPath, [stubScript, ...argv], opts) }
+        : {}),
     })
 
     const code = '/* $(echo pwned) `id` "quoted" 中文 */\ncube = box(2, 2, 2)\n'
     const res = await tool.execute({
-      action: 'eval',
+      subcommand: 'eval',
       code,
       out: 'real/cube.glb',
     })
     assert.equal(res.ok, true)
     assert.equal(res.exitCode, 0)
+    assert.equal(res.timedOut, false)
     assert.equal(res.report.hasShellChars, true)
     assert.equal(res.report.leakedSecret, false)
-    assert.equal(res.report.formaBinEnv, stubScript)
+    assert.equal(res.report.formaBinEnv, formaBin)
     assert.deepEqual(res.exportedPaths, ['real/cube.glb'])
     assert.equal(readFileSync(join(ws, 'real', 'cube.glb'), 'utf8'), 'glTF-real-stub')
 
     // Timeout cleans up active tasks registry cleanly
     const timeoutRes = await tool.execute({
-      action: 'eval',
+      subcommand: 'eval',
       code: '__SLEEP__',
       timeout_ms: 1000,
     })
     assert.equal(timeoutRes.ok, false)
     assert.equal(timeoutRes.code, 'FORMA_TIMEOUT')
+    assert.equal(timeoutRes.timedOut, true)
     assert.deepEqual(timeoutRes.exportedPaths, [])
+    assert.equal(getSharedActiveTasksRegistry().list().filter(t => t.kind === 'forma_tool').length, 0)
+
+    // ERR_CHILD_PROCESS_STDIO_MAXBUFFER MUST be classified as FORMA_OUTPUT_TOO_LARGE with timedOut: false
+    const overflowProc = await execFormaSubprocess(process.execPath, [stubScript, 'eval', '-'], {
+      cwd: ws,
+      env: buildSanitizedFormaEnv(null, { formaBin }),
+      timeout: 5000,
+      maxBuffer: 64,
+      input: '__FLOOD__',
+    })
+    assert.equal(overflowProc.timedOut, false)
+    assert.equal(overflowProc.maxBufferExceeded, true)
+    assert.equal(overflowProc.exitCode, null)
+
+    const overflowTool = buildFormaTool({
+      formaBin,
+      workspaceDir: ws,
+      execFileFn: (_bin, argv, opts) => execFormaSubprocess(
+        process.execPath,
+        [stubScript, ...argv],
+        { ...opts, maxBuffer: 64 },
+      ),
+    })
+    const overflowRes = await overflowTool.execute({
+      subcommand: 'eval',
+      code: '__FLOOD__',
+    })
+    assert.equal(overflowRes.ok, false)
+    assert.equal(overflowRes.code, 'FORMA_OUTPUT_TOO_LARGE')
+    assert.equal(overflowRes.timedOut, false)
+    assert.deepEqual(overflowRes.exportedPaths, [])
+    assert.deepEqual(overflowRes.artifacts, [])
     assert.equal(getSharedActiveTasksRegistry().list().filter(t => t.kind === 'forma_tool').length, 0)
   } finally {
     if (prevSecret === undefined) delete process.env.DEEPSEEK_API_KEY
@@ -622,6 +882,28 @@ test('run_forma executes real subprocess with shell:false stdin piping, secret s
     rmSync(ws, { recursive: true, force: true })
     rmSync(binDir, { recursive: true, force: true })
   }
+})
+
+test('Windows path confinement handles drive-root trailing separator (C:\\) and drive-letter case normalization', () => {
+  assert.equal(isPathInsideRoot('C:\\models\\part.glb', 'C:\\', { allowSame: false, platform: 'win32' }), true)
+  assert.equal(isPathInsideRoot('C:\\', 'C:\\', { allowSame: true, platform: 'win32' }), true)
+  assert.equal(isPathInsideRoot('C:\\', 'C:\\', { allowSame: false, platform: 'win32' }), false)
+  assert.equal(isPathInsideRoot('c:\\Work\\models\\part.glb', 'C:\\Work', { allowSame: false, platform: 'win32' }), true)
+  assert.equal(isPathInsideRoot('C:\\Work\\models\\part.glb', 'c:\\Work', { allowSame: false, platform: 'win32' }), true)
+  assert.equal(isPathInsideRoot('C:\\Work-Other\\part.glb', 'C:\\Work', { allowSame: true, platform: 'win32' }), false)
+  assert.equal(isPathInsideRoot('D:\\models\\part.glb', 'C:\\', { allowSame: true, platform: 'win32' }), false)
+
+  // Direct child segment resolution works from Windows drive root C:\ and drive-case variations without double backslash
+  assert.equal(assertDirectChildSegment('C:\\', 'models', { fieldName: 'out', normalizedPath: 'models/part.glb', platform: 'win32' }), 'C:\\models')
+  assert.equal(assertDirectChildSegment('C:\\models', 'part.glb', { fieldName: 'out', normalizedPath: 'models/part.glb', platform: 'win32' }), 'C:\\models\\part.glb')
+  assert.equal(assertDirectChildSegment('c:\\work', 'models', { fieldName: 'out', normalizedPath: 'models/part.glb', platform: 'win32' }), 'c:\\work\\models')
+  assert.throws(
+    () => assertDirectChildSegment('C:\\work', '../escape', { fieldName: 'out', normalizedPath: '../escape', platform: 'win32' }),
+    /escapes workspace root/i,
+  )
+  // POSIX root / also works cleanly without double slash
+  assert.equal(isPathInsideRoot('/models/part.glb', '/', { allowSame: false, platform: 'darwin' }), true)
+  assert.equal(assertDirectChildSegment('/', 'models', { fieldName: 'out', normalizedPath: 'models/part.glb', platform: 'darwin' }), '/models')
 })
 
 test('registerFormaTool works safely under strict Cordis inject-enforcing Proxy and disposes cleanly', () => {

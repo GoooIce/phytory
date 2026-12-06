@@ -9,14 +9,14 @@
  *   inside canonical workspace root (blocking `..`, external absolute paths, control chars, and symlink escapes);
  *   unbound turns force `--no-fs` and fail-closed on any disk export, file read, or import dir
  * - Active task registry tracking (`kind: 'forma_tool'`) with guaranteed cleanup on error/timeout
- * - Structured JSON return payload (`ok`, `action`, `command`, `artifacts`, `exportedPaths`, `readFiles`,
- *   `inspectedPath`, `provenance`) feeding deterministic Tool-Read Receipts and Output Citations
+ * - Structured JSON return payload (`ok`, `subcommand`, `command`, `artifacts`, `exportedPaths`, `readFiles`,
+ *   `inspectedPath`, `manifoldOk`, `timedOut`, `provenance`) feeding deterministic Tool-Read Receipts and Output Citations
  */
 import { execFile } from 'node:child_process'
-import { existsSync, realpathSync } from 'node:fs'
+import { accessSync, constants as fsConstants, existsSync, lstatSync, realpathSync, statSync } from 'node:fs'
 import { lstat, mkdir, realpath, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, extname, join, resolve, sep } from 'node:path'
+import { dirname, extname, join, posix as posixPath, resolve, sep, win32 as win32Path } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getSharedActiveTasksRegistry, isSecretEnvKey } from './active-tasks-registry.mjs'
 import {
@@ -29,10 +29,12 @@ import {
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
 export const FORMA_TOOL_NAME = 'run_forma'
-export const FORMA_ACTIONS = Object.freeze(['eval', 'render', 'draw', 'inspect', 'lint', 'spec'])
-export const FORMA_SUBCOMMANDS = FORMA_ACTIONS
+export const FORMA_SUBCOMMANDS = Object.freeze(['eval', 'render', 'draw', 'inspect', 'lint', 'spec'])
+export const FORMA_ACTIONS = FORMA_SUBCOMMANDS
 
-const FORMA_ACTION_SET = new Set(FORMA_ACTIONS)
+const FORMA_SUBCOMMAND_SET = new Set(FORMA_SUBCOMMANDS)
+const FORBIDDEN_FORMA_MCP_RE = /forma-mcp/i
+const WIN_SCRIPT_EXT_RE = /\.(?:cmd|bat)$/i
 const FORMA_VIEWS = Object.freeze(['quad', 'front', 'back', 'right', 'left', 'top', 'iso'])
 const FORMA_VIEW_SET = new Set(FORMA_VIEWS)
 const FORMA_UNITS = Object.freeze(['m', 'cm', 'mm', 'um', 'in', 'ft'])
@@ -71,54 +73,116 @@ function formaExecutableName(platform = process.platform) {
   return platform === 'win32' ? 'forma.exe' : 'forma'
 }
 
-function searchPathForBinary(exeName, pathValue, { existsSyncFn = existsSync, platform = process.platform } = {}) {
+function basenameForPlatform(rawPath, platform = process.platform) {
+  return (platform === 'win32' ? win32Path : posixPath).basename(String(rawPath))
+}
+
+function isForbiddenFormaCandidate(rawPath, platform = process.platform) {
+  const base = basenameForPlatform(rawPath, platform)
+  if (FORBIDDEN_FORMA_MCP_RE.test(base)) return true
+  if (platform === 'win32' && WIN_SCRIPT_EXT_RE.test(base)) return true
+  return false
+}
+
+function isUsableBinaryFile(candidate, { platform = process.platform, rejectSymlink = false, requireExec = platform !== 'win32' } = {}) {
+  try {
+    const st = rejectSymlink ? lstatSync(candidate) : statSync(candidate)
+    if (rejectSymlink && st.isSymbolicLink()) return false
+    if (!st.isFile()) return false
+    if (requireExec && platform !== 'win32') {
+      accessSync(candidate, fsConstants.X_OK)
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+function searchPathForBinary(exeName, pathValue, { existsSyncFn = null, platform = process.platform } = {}) {
   if (typeof pathValue !== 'string' || !pathValue.trim()) return null
   const pathSep = platform === 'win32' ? ';' : ':'
+  const candidateNames = platform === 'win32' ? ['forma.exe'] : [exeName]
   for (const rawDir of pathValue.split(pathSep)) {
     const dir = rawDir.trim().replace(/^"+|"+$/g, '')
     if (!dir) continue
-    const candidate = join(dir, exeName)
-    try {
-      if (existsSyncFn(candidate)) return candidate
-    } catch {
-      /* ignore inaccessible PATH entries */
+    for (const name of candidateNames) {
+      const candidate = join(dir, name)
+      if (isForbiddenFormaCandidate(candidate, platform)) continue
+      try {
+        if (existsSyncFn) {
+          if (existsSyncFn(candidate)) return candidate
+        } else if (isUsableBinaryFile(candidate, { platform, rejectSymlink: false, requireExec: platform !== 'win32' })) {
+          return candidate
+        }
+      } catch {
+        /* ignore inaccessible PATH entries */
+      }
     }
   }
   return null
 }
 
 /**
- * Resolve the Forma CLI executable following ADR-0021 priority:
+ * Resolve the Forma CLI executable following ADR-0021 §4 priority:
  * 1. Explicit `options.formaBin` (e.g. from `runtime-overlay.json`)
- * 2. `env.PHYTORY_FORMA_BIN`
- * 3. Dev-assembled `.build/runtime/forma/<exe>`
- * 4. System `PATH` lookup for `forma` / `forma.exe`
+ * 2. Dev-assembled `.build/runtime/forma/<exe>` (rejecting `forma-mcp` and symlinks)
+ * 3. `env.PHYTORY_FORMA_BIN` (rejecting `forma-mcp`, missing, non-file, or non-executable)
+ * 4. System `PATH` lookup for `forma` (POSIX) or `forma.exe` (Windows; never `.cmd`/`.bat`)
  * 5. `{ executable: null, binaryMode: 'unavailable' }` (never throws on startup)
  */
 export function resolveFormaBinary(options = {}) {
   const env = options.env ?? process.env
   const platform = options.platform ?? process.platform
   const repoRoot = options.repoRoot ?? REPO_ROOT
-  const existsSyncFn = typeof options.existsSyncFn === 'function' ? options.existsSyncFn : existsSync
+  const customExistsSyncFn = typeof options.existsSyncFn === 'function' ? options.existsSyncFn : null
   const exeName = formaExecutableName(platform)
 
   if (typeof options.formaBin === 'string' && options.formaBin.trim()) {
-    return { executable: options.formaBin.trim(), binaryMode: 'configured' }
+    const configured = options.formaBin.trim()
+    if (isForbiddenFormaCandidate(configured, platform)) {
+      return { executable: null, binaryMode: 'unavailable' }
+    }
+    return { executable: configured, binaryMode: 'configured' }
   }
+
+  const devRuntimeDir = join(resolve(repoRoot), '.build', 'runtime', 'forma')
+  const devCandidate = join(devRuntimeDir, exeName)
+  const hasStrayMcp = !customExistsSyncFn
+    && (existsSync(join(devRuntimeDir, 'forma-mcp')) || existsSync(join(devRuntimeDir, 'forma-mcp.exe')))
+  if (!hasStrayMcp && !isForbiddenFormaCandidate(devCandidate, platform)) {
+    const devOk = customExistsSyncFn
+      ? customExistsSyncFn(devCandidate)
+      : isUsableBinaryFile(devCandidate, { platform, rejectSymlink: true, requireExec: platform !== 'win32' })
+    if (devOk) {
+      return { executable: devCandidate, binaryMode: 'dev-runtime' }
+    }
+  }
+
   if (typeof env?.PHYTORY_FORMA_BIN === 'string' && env.PHYTORY_FORMA_BIN.trim()) {
-    return { executable: env.PHYTORY_FORMA_BIN.trim(), binaryMode: 'env' }
+    const envCandidate = env.PHYTORY_FORMA_BIN.trim()
+    if (!isForbiddenFormaCandidate(envCandidate, platform)) {
+      const envOk = customExistsSyncFn
+        ? customExistsSyncFn(envCandidate)
+        : isUsableBinaryFile(envCandidate, { platform, rejectSymlink: false, requireExec: platform !== 'win32' })
+      if (envOk) {
+        return { executable: envCandidate, binaryMode: 'env' }
+      }
+    }
   }
-  const devCandidate = join(resolve(repoRoot), '.build', 'runtime', 'forma', exeName)
-  if (existsSyncFn(devCandidate)) {
-    return { executable: devCandidate, binaryMode: 'dev-runtime' }
-  }
+
   if (typeof options.whichFn === 'function') {
     const found = options.whichFn(exeName)
     if (typeof found === 'string' && found.trim()) {
-      return { executable: found.trim(), binaryMode: 'system-path' }
+      const trimmedFound = found.trim()
+      if (!isForbiddenFormaCandidate(trimmedFound, platform)) {
+        return { executable: trimmedFound, binaryMode: 'system-path' }
+      }
     }
   } else {
-    const fromPath = searchPathForBinary(exeName, env?.PATH ?? env?.Path ?? '', { existsSyncFn, platform })
+    const fromPath = searchPathForBinary(exeName, env?.PATH ?? env?.Path ?? '', {
+      existsSyncFn: customExistsSyncFn,
+      platform,
+    })
     if (fromPath) {
       return { executable: fromPath, binaryMode: 'system-path' }
     }
@@ -193,9 +257,39 @@ async function tryCanonicalDir(rawPath) {
   return realpath(resolved).catch(() => null)
 }
 
-function isSameOrChildPath(candidateReal, rootReal) {
-  if (!candidateReal || !rootReal) return false
-  return candidateReal === rootReal || candidateReal.startsWith(rootReal + sep)
+function normalizeWindowsDriveCase(rawPath, platform = process.platform) {
+  if (platform !== 'win32' || typeof rawPath !== 'string') return rawPath
+  return rawPath.replace(/^([A-Za-z]):/, (_, drive) => `${drive.toUpperCase()}:`)
+}
+
+function joinDirectChild(parentDir, segment, pathSep = sep) {
+  return parentDir.endsWith(pathSep) ? `${parentDir}${segment}` : `${parentDir}${pathSep}${segment}`
+}
+
+export function isPathInsideRoot(candidatePath, rootPath, { allowSame = true, platform = process.platform } = {}) {
+  if (typeof candidatePath !== 'string' || !candidatePath || typeof rootPath !== 'string' || !rootPath) {
+    return false
+  }
+  const pathSep = platform === 'win32' ? '\\' : '/'
+  const normCandidate = normalizeWindowsDriveCase(candidatePath, platform)
+  const normRoot = normalizeWindowsDriveCase(rootPath, platform)
+  if (normCandidate === normRoot) return allowSame
+  const prefix = normRoot.endsWith(pathSep) ? normRoot : `${normRoot}${pathSep}`
+  return normCandidate.startsWith(prefix)
+}
+
+export function assertDirectChildSegment(cur, seg, { fieldName = 'path', normalizedPath = seg, platform = process.platform } = {}) {
+  const pathMod = platform === 'win32' ? win32Path : posixPath
+  const next = pathMod.resolve(cur, seg)
+  const expected = joinDirectChild(cur, seg, pathMod.sep)
+  if (normalizeWindowsDriveCase(next, platform) !== normalizeWindowsDriveCase(expected, platform)) {
+    throw new FormaToolError('FORMA_PATH_VIOLATION', `${fieldName} escapes workspace root: ${normalizedPath}`)
+  }
+  return next
+}
+
+function isSameOrChildPath(candidateReal, rootReal, platform = process.platform) {
+  return isPathInsideRoot(candidateReal, rootReal, { allowSame: true, platform })
 }
 
 function collectInternalDirSets(ctx, options) {
@@ -203,11 +297,11 @@ function collectInternalDirSets(ctx, options) {
   const internalExact = new Set()
   const addTree = (raw) => {
     const canon = tryCanonicalPathSync(raw)
-    if (canon) internalTrees.add(canon)
+    if (canon) internalTrees.add(normalizeWindowsDriveCase(canon))
   }
   const addExact = (raw) => {
     const canon = tryCanonicalPathSync(raw)
-    if (canon) internalExact.add(canon)
+    if (canon) internalExact.add(normalizeWindowsDriveCase(canon))
   }
 
   addTree(options.stateDir ?? options.config?.stateDir)
@@ -226,26 +320,26 @@ function isInternalOrHostDefault(candidateReal, { internalTrees, internalExact }
   for (const tree of internalTrees) {
     if (isSameOrChildPath(candidateReal, tree)) return true
   }
-  return internalExact.has(candidateReal)
+  return internalExact.has(normalizeWindowsDriveCase(candidateReal))
 }
 
-async function resolveBoundWorkspace({ ctx, options, args, exec }) {
+async function resolveBoundWorkspace({ ctx, options, exec }) {
   const registry = options.workspaceRegistry ?? safeService(ctx, 'workspaceRegistry')
   const internalSets = collectInternalDirSets(ctx, options)
 
-  // 1. Explicit workspace_id from args or exec context (strict lookup in workspaceRegistry)
-  const explicitWsId = typeof args?.workspace_id === 'string' && args.workspace_id.trim()
-    ? args.workspace_id.trim()
-    : (typeof exec?.workspaceId === 'string' && exec.workspaceId.trim() ? exec.workspaceId.trim() : null)
+  // 1. Trusted host/harness `exec.workspaceId` ONLY (never LLM tool arguments)
+  const explicitWsId = typeof exec?.workspaceId === 'string' && exec.workspaceId.trim()
+    ? exec.workspaceId.trim()
+    : null
   if (explicitWsId) {
     let validId
     try {
       validId = validateWorkspaceId(explicitWsId)
     } catch {
-      throw new FormaToolError('FORMA_INVALID_WORKSPACE', `Invalid workspace_id: ${explicitWsId}`)
+      throw new FormaToolError('FORMA_INVALID_WORKSPACE', `Invalid workspaceId: ${explicitWsId}`)
     }
     if (!registry || typeof registry.get !== 'function') {
-      throw new FormaToolError('FORMA_WORKSPACE_UNAVAILABLE', 'Workspace registry is unavailable to resolve workspace_id')
+      throw new FormaToolError('FORMA_WORKSPACE_UNAVAILABLE', 'Workspace registry is unavailable to resolve workspaceId')
     }
     const ws = registry.get(validId)
     const wsReal = await tryCanonicalDir(ws?.path)
@@ -335,10 +429,7 @@ async function resolveSafeWorkspaceOutputPath(workspaceReal, rawPath, { fieldNam
   let missingReached = false
   for (let i = 0; i < segments.length; i += 1) {
     const seg = segments[i]
-    const next = resolve(cur, seg)
-    if (next !== cur + sep + seg) {
-      throw new FormaToolError('FORMA_PATH_VIOLATION', `${fieldName} escapes workspace root: ${normalizedPath}`)
-    }
+    const next = assertDirectChildSegment(cur, seg, { fieldName, normalizedPath })
     if (!missingReached) {
       const st = await lstat(next).catch(err => (err?.code === 'ENOENT' ? null : Promise.reject(err)))
       if (!st) {
@@ -358,7 +449,7 @@ async function resolveSafeWorkspaceOutputPath(workspaceReal, rawPath, { fieldNam
     cur = next
   }
 
-  if (!cur.startsWith(workspaceReal + sep)) {
+  if (!isPathInsideRoot(cur, workspaceReal, { allowSame: false })) {
     throw new FormaToolError('FORMA_PATH_VIOLATION', `${fieldName} escapes workspace root: ${normalizedPath}`)
   }
 
@@ -403,10 +494,10 @@ async function resolveSafeWorkspaceImportDir(workspaceReal, rawDir) {
   }
   let cur = workspaceReal
   for (const seg of parsed.segments) {
-    const next = resolve(cur, seg)
-    if (next !== cur + sep + seg) {
-      throw new FormaToolError('FORMA_PATH_VIOLATION', `allow_import_dir escapes workspace root: ${parsed.normalizedPath}`)
-    }
+    const next = assertDirectChildSegment(cur, seg, {
+      fieldName: 'allow_import_dir',
+      normalizedPath: parsed.normalizedPath,
+    })
     const st = await lstat(next).catch(() => null)
     if (!st) {
       throw new FormaToolError('FORMA_PATH_VIOLATION', `allow_import_dir not found inside workspace: ${parsed.normalizedPath}`)
@@ -441,7 +532,7 @@ function tryParseJson(text) {
   }
 }
 
-function defaultExecForma(bin, argv, { cwd, env, timeout, maxBuffer, input, signal }) {
+export function execFormaSubprocess(bin, argv, { cwd, env, timeout, maxBuffer, input, signal }) {
   return new Promise((resolveRun, rejectRun) => {
     const child = execFile(
       bin,
@@ -460,23 +551,56 @@ function defaultExecForma(bin, argv, { cwd, env, timeout, maxBuffer, input, sign
         const outStr = typeof stdout === 'string' ? stdout : String(stdout ?? '')
         const errStr = typeof stderr === 'string' ? stderr : String(stderr ?? '')
         if (!err) {
-          resolveRun({ exitCode: 0, stdout: outStr, stderr: errStr, timedOut: false, signal: null })
+          resolveRun({ exitCode: 0, stdout: outStr, stderr: errStr, timedOut: false, maxBufferExceeded: false, signal: null })
           return
         }
         if (err.code === 'ENOENT') {
           rejectRun(err)
           return
         }
+        if (err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+          resolveRun({
+            exitCode: null,
+            stdout: outStr,
+            stderr: errStr,
+            timedOut: false,
+            maxBufferExceeded: true,
+            signal: err.signal ?? null,
+          })
+          return
+        }
         if (err.name === 'AbortError' || signal?.aborted) {
-          resolveRun({ exitCode: null, stdout: outStr, stderr: errStr, timedOut: false, aborted: true, signal: err.signal ?? null })
+          resolveRun({
+            exitCode: null,
+            stdout: outStr,
+            stderr: errStr,
+            timedOut: false,
+            maxBufferExceeded: false,
+            aborted: true,
+            signal: err.signal ?? null,
+          })
           return
         }
         if (err.killed && (err.signal === 'SIGTERM' || err.signal === 'SIGKILL' || err.code === null || err.code === undefined)) {
-          resolveRun({ exitCode: null, stdout: outStr, stderr: errStr, timedOut: true, signal: err.signal ?? 'SIGTERM' })
+          resolveRun({
+            exitCode: null,
+            stdout: outStr,
+            stderr: errStr,
+            timedOut: true,
+            maxBufferExceeded: false,
+            signal: err.signal ?? 'SIGTERM',
+          })
           return
         }
         if (typeof err.code === 'number') {
-          resolveRun({ exitCode: err.code, stdout: outStr, stderr: errStr, timedOut: false, signal: err.signal ?? null })
+          resolveRun({
+            exitCode: err.code,
+            stdout: outStr,
+            stderr: errStr,
+            timedOut: false,
+            maxBufferExceeded: false,
+            signal: err.signal ?? null,
+          })
           return
         }
         resolveRun({
@@ -484,6 +608,7 @@ function defaultExecForma(bin, argv, { cwd, env, timeout, maxBuffer, input, sign
           stdout: outStr,
           stderr: errStr || err.message,
           timedOut: false,
+          maxBufferExceeded: false,
           signal: err.signal ?? null,
         })
       },
@@ -530,15 +655,15 @@ function formatSummaryArg(token) {
   return /\s/.test(token) ? JSON.stringify(token) : token
 }
 
-function buildUnavailablePayload({ action, command, workspaceBound, noFs, detail = null }) {
+function buildUnavailablePayload({ subcommand, command, workspaceBound, noFs, detail = null }) {
   return {
     ok: false,
     code: 'FORMA_BINARY_UNAVAILABLE',
-    action,
-    subcommand: action,
+    subcommand,
     command,
     workspaceBound,
     noFs,
+    timedOut: false,
     exitCode: null,
     stdout: '',
     stderr: '',
@@ -562,7 +687,7 @@ function buildUnavailablePayload({ action, command, workspaceBound, noFs, detail
 
 export function buildFormaTool(options = {}) {
   const ctx = options.ctx ?? null
-  const execFileFn = typeof options.execFileFn === 'function' ? options.execFileFn : defaultExecForma
+  const execFileFn = typeof options.execFileFn === 'function' ? options.execFileFn : execFormaSubprocess
   const activeTasksRegistry = options.activeTasksRegistry ?? null
 
   return {
@@ -577,9 +702,9 @@ export function buildFormaTool(options = {}) {
     parameters: {
       type: 'object',
       properties: {
-        action: {
+        subcommand: {
           type: 'string',
-          enum: [...FORMA_ACTIONS],
+          enum: [...FORMA_SUBCOMMANDS],
           description: 'Forma CLI subcommand: eval, render, draw, inspect, lint, or spec.',
         },
         code: {
@@ -620,11 +745,11 @@ export function buildFormaTool(options = {}) {
         unit: {
           type: 'string',
           enum: [...FORMA_UNITS],
-          description: 'Physical length unit for eval, lint, or inspect (m, cm, mm, um, in, ft).',
+          description: 'Physical length unit for eval, lint, render, draw, or inspect (m, cm, mm, um, in, ft).',
         },
         strict: {
           type: 'boolean',
-          description: 'Pass `--strict` (true) or `--no-strict` (false) for eval or lint.',
+          description: 'Pass `--strict` (true) or `--no-strict` (false) for eval, lint, render, or draw.',
         },
         critique: {
           type: 'boolean',
@@ -641,7 +766,7 @@ export function buildFormaTool(options = {}) {
         dialect: {
           type: 'string',
           enum: [...FORMA_DIALECTS],
-          description: 'Script dialect (`pipe` or `compact`) for eval, lint, or spec.',
+          description: 'Script dialect (`pipe` or `compact`) for eval, lint, render, draw, or spec.',
         },
         topic: {
           type: 'string',
@@ -660,10 +785,6 @@ export function buildFormaTool(options = {}) {
           type: 'string',
           description: 'Optional workspace-relative subdirectory for `--allow-import-dir` (defaults to bound workspace root when bound).',
         },
-        workspace_id: {
-          type: 'string',
-          description: 'Optional registered workspace ID resolved via host workspaceRegistry.',
-        },
         timeout_ms: {
           type: 'integer',
           minimum: MIN_TIMEOUT_MS,
@@ -671,7 +792,7 @@ export function buildFormaTool(options = {}) {
           description: 'Execution timeout in milliseconds (default 60000).',
         },
       },
-      required: ['action'],
+      required: ['subcommand'],
       additionalProperties: false,
     },
     output: {
@@ -682,7 +803,19 @@ export function buildFormaTool(options = {}) {
       if (!args || typeof args !== 'object' || Array.isArray(args)) {
         throw new FormaToolError('FORMA_INVALID_ARGS', 'run_forma requires an arguments object')
       }
-      const action = validateEnumOption(args.action, FORMA_ACTION_SET, 'action')
+      if (Object.hasOwn(args, 'workspace_id')) {
+        throw new FormaToolError(
+          'FORMA_INVALID_ARGS',
+          'workspace_id is not an accepted run_forma argument; workspace binding is determined solely by host context.',
+        )
+      }
+      if (args.subcommand === undefined) {
+        throw new FormaToolError(
+          'FORMA_INVALID_ARGS',
+          `subcommand is required and must be one of: ${FORMA_SUBCOMMANDS.join(', ')}`,
+        )
+      }
+      const subcommand = validateEnumOption(args.subcommand, FORMA_SUBCOMMAND_SET, 'subcommand')
       const timeoutMs = clampTimeoutMs(args.timeout_ms)
       const view = validateEnumOption(args.view, FORMA_VIEW_SET, 'view')
       const size = validateRenderSize(args.size)
@@ -690,7 +823,7 @@ export function buildFormaTool(options = {}) {
       const dialect = validateEnumOption(args.dialect, FORMA_DIALECT_SET, 'dialect')
       const topic = validateEnumOption(args.topic, FORMA_SPEC_TOPIC_SET, 'topic')
 
-      const wsState = await resolveBoundWorkspace({ ctx, options, args, exec })
+      const wsState = await resolveBoundWorkspace({ ctx, options, exec })
       const workspaceBound = wsState.bound
       const workspaceReal = wsState.workspaceReal
 
@@ -703,13 +836,13 @@ export function buildFormaTool(options = {}) {
 
       // Validate unbound restrictions fail-closed BEFORE any binary check or spawn
       if (!workspaceBound) {
-        if (hasOut || hasRender || hasDraw || action === 'render' || action === 'draw') {
+        if (hasOut || hasRender || hasDraw || subcommand === 'render' || subcommand === 'draw') {
           throw new FormaToolError(
             'FORMA_UNBOUND_FS_DENIED',
             'Unbound canvas enforces `--no-fs`: exporting files (`out`/`render`/`draw`) requires a bound local workspace.',
           )
         }
-        if (hasFile || action === 'inspect') {
+        if (hasFile || subcommand === 'inspect') {
           throw new FormaToolError(
             'FORMA_UNBOUND_FS_DENIED',
             'Unbound canvas enforces `--no-fs`: reading or inspecting workspace files requires a bound local workspace.',
@@ -731,9 +864,9 @@ export function buildFormaTool(options = {}) {
         )
       }
 
-      // Action-specific argument validation & path confinement
-      const argv = [action]
-      const summaryParts = ['forma', action]
+      // Subcommand-specific argument validation & path confinement
+      const argv = [subcommand]
+      const summaryParts = ['forma', subcommand]
       const plannedOutputs = []
       const readFiles = []
       let inspectedRelPath = null
@@ -748,14 +881,14 @@ export function buildFormaTool(options = {}) {
         }
       }
 
-      if (action === 'spec') {
+      if (subcommand === 'spec') {
         if (hasCode || hasFile || hasOut || hasRender || hasDraw || hasAllowImportDir) {
           throw new FormaToolError('FORMA_INVALID_ARGS', '`spec` does not accept `code`, `file`, `out`, `render`, `draw`, or `allow_import_dir`.')
         }
         if (dialect) pushFlag('--dialect', dialect)
         if (topic) pushFlag('--topic', topic)
         if (args.gbnf === true) pushFlag('--gbnf')
-      } else if (action === 'inspect') {
+      } else if (subcommand === 'inspect') {
         if (hasCode || hasOut || hasRender || hasDraw || hasAllowImportDir) {
           throw new FormaToolError('FORMA_INVALID_ARGS', '`inspect` accepts only workspace-relative `file` (.glb/.obj/.stl), `unit`, and `yup`.')
         }
@@ -780,7 +913,7 @@ export function buildFormaTool(options = {}) {
           throw new FormaToolError('FORMA_INVALID_ARGS', 'Provide either inline `code` or workspace-relative `file`, not both.')
         }
         if (!hasCode && !hasFile) {
-          throw new FormaToolError('FORMA_INVALID_ARGS', `\`${action}\` requires either inline \`code\` or workspace-relative \`file\`.`)
+          throw new FormaToolError('FORMA_INVALID_ARGS', `\`${subcommand}\` requires either inline \`code\` or workspace-relative \`file\`.`)
         }
         let resolvedInputFile = null
         if (hasFile) {
@@ -797,7 +930,7 @@ export function buildFormaTool(options = {}) {
           resolvedImportDir = await resolveSafeWorkspaceImportDir(workspaceReal, args.allow_import_dir)
         }
 
-        if (action === 'eval') {
+        if (subcommand === 'eval') {
           if (args.scene === true) pushFlag('--scene')
           if (hasOut) {
             const outTarget = await resolveSafeWorkspaceOutputPath(workspaceReal, args.out, {
@@ -837,7 +970,7 @@ export function buildFormaTool(options = {}) {
           if (args.raw_box === true) pushFlag('--raw-box')
           pushFlag('--json')
           if (dialect) pushFlag('--dialect', dialect)
-        } else if (action === 'lint') {
+        } else if (subcommand === 'lint') {
           if (hasOut || hasRender || hasDraw) {
             throw new FormaToolError('FORMA_INVALID_ARGS', '`lint` does not accept `out`, `render`, or `draw`.')
           }
@@ -852,7 +985,7 @@ export function buildFormaTool(options = {}) {
           if (args.raw_box === true) pushFlag('--raw-box')
           pushFlag('--json')
           if (dialect) pushFlag('--dialect', dialect)
-        } else if (action === 'render') {
+        } else if (subcommand === 'render') {
           if (!hasOut) {
             throw new FormaToolError('FORMA_INVALID_ARGS', '`render` requires workspace-relative `out` (`.png`).')
           }
@@ -865,6 +998,9 @@ export function buildFormaTool(options = {}) {
           })
           plannedOutputs.push({ ...outTarget, kind: 'render' })
           if (args.scene === true) pushFlag('--scene')
+          if (unit) pushFlag('--unit', unit)
+          if (args.strict === true) pushFlag('--strict')
+          else if (args.strict === false) pushFlag('--no-strict')
           if (effectiveNoFs) {
             pushFlag('--no-fs')
           } else {
@@ -873,7 +1009,8 @@ export function buildFormaTool(options = {}) {
           if (size !== undefined) pushFlag('--size', String(size))
           if (view) pushFlag('--view', view)
           pushFlag('--out', outTarget.absPath, outTarget.normalizedPath)
-        } else if (action === 'draw') {
+          if (dialect) pushFlag('--dialect', dialect)
+        } else if (subcommand === 'draw') {
           if (!hasOut) {
             throw new FormaToolError('FORMA_INVALID_ARGS', '`draw` requires workspace-relative `out` (`.svg`).')
           }
@@ -886,12 +1023,16 @@ export function buildFormaTool(options = {}) {
           })
           plannedOutputs.push({ ...outTarget, kind: 'drawing' })
           if (args.scene === true) pushFlag('--scene')
+          if (unit) pushFlag('--unit', unit)
+          if (args.strict === true) pushFlag('--strict')
+          else if (args.strict === false) pushFlag('--no-strict')
           if (effectiveNoFs) {
             pushFlag('--no-fs')
           } else {
             pushFlag('--allow-import-dir', resolvedImportDir.absPath, resolvedImportDir.normalizedPath)
           }
           pushFlag('--out', outTarget.absPath, outTarget.normalizedPath)
+          if (dialect) pushFlag('--dialect', dialect)
         }
 
         if (resolvedInputFile) {
@@ -909,7 +1050,7 @@ export function buildFormaTool(options = {}) {
       const resolvedBin = resolveFormaBinary(options)
       if (!resolvedBin.executable) {
         return buildUnavailablePayload({
-          action,
+          subcommand,
           command: commandSummary,
           workspaceBound,
           noFs: effectiveNoFs,
@@ -933,7 +1074,7 @@ export function buildFormaTool(options = {}) {
 
       const registry = activeTasksRegistry ?? getSharedActiveTasksRegistry()
       const taskId = `forma-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
-      registry.begin({ id: taskId, kind: 'forma_tool', label: `forma:${action}` })
+      registry.begin({ id: taskId, kind: 'forma_tool', label: `forma:${subcommand}` })
 
       let runResult
       try {
@@ -949,7 +1090,7 @@ export function buildFormaTool(options = {}) {
       } catch (err) {
         if (err?.code === 'ENOENT') {
           return buildUnavailablePayload({
-            action,
+            subcommand,
             command: commandSummary,
             workspaceBound,
             noFs: effectiveNoFs,
@@ -959,11 +1100,11 @@ export function buildFormaTool(options = {}) {
         return {
           ok: false,
           code: 'FORMA_EXEC_ERROR',
-          action,
-          subcommand: action,
+          subcommand,
           command: commandSummary,
           workspaceBound,
           noFs: effectiveNoFs,
+          timedOut: false,
           exitCode: null,
           stdout: '',
           stderr: '',
@@ -983,11 +1124,16 @@ export function buildFormaTool(options = {}) {
 
       const rawStdout = typeof runResult?.stdout === 'string' ? runResult.stdout : ''
       const rawStderr = typeof runResult?.stderr === 'string' ? runResult.stderr : ''
-      const exitCode = typeof runResult?.exitCode === 'number' ? runResult.exitCode : (runResult?.timedOut || runResult?.aborted ? null : 0)
-      const report = tryParseJson(rawStdout)
       const timedOut = runResult?.timedOut === true
       const aborted = runResult?.aborted === true
-      const ok = !timedOut && !aborted && exitCode === 0 && report?.ok !== false
+      const maxBufferExceeded = runResult?.maxBufferExceeded === true
+      const exitCode = typeof runResult?.exitCode === 'number'
+        ? runResult.exitCode
+        : (timedOut || aborted || maxBufferExceeded ? null : 0)
+      const report = tryParseJson(rawStdout)
+      // Preserve valid exports when CLI exits 0 (e.g. `eval --no-strict` with `report.ok === false`)
+      const ok = !timedOut && !aborted && !maxBufferExceeded && exitCode === 0
+      const manifoldOk = report !== null ? report.ok !== false : undefined
 
       const verifiedArtifacts = []
       if (ok && plannedOutputs.length > 0) {
@@ -1008,31 +1154,35 @@ export function buildFormaTool(options = {}) {
 
       let error
       let code
-      if (timedOut) {
+      if (maxBufferExceeded) {
+        code = 'FORMA_OUTPUT_TOO_LARGE'
+        error = `Forma ${subcommand} output exceeded maximum buffer size (${MAX_BUFFER_BYTES} bytes)`
+      } else if (timedOut) {
         code = 'FORMA_TIMEOUT'
-        error = `Forma ${action} timed out after ${timeoutMs}ms`
+        error = `Forma ${subcommand} timed out after ${timeoutMs}ms`
       } else if (aborted) {
         code = 'FORMA_ABORTED'
-        error = `Forma ${action} was cancelled`
+        error = `Forma ${subcommand} was cancelled`
       } else if (!ok) {
         code = 'FORMA_NONZERO_EXIT'
         error = (typeof report?.error === 'string' && report.error.trim())
           || clipText(rawStderr.trim(), 400)
-          || `Forma ${action} failed with exit code ${String(exitCode)}`
+          || `Forma ${subcommand} failed with exit code ${String(exitCode)}`
       }
 
       return {
         ok,
         ...(code ? { code } : {}),
-        action,
-        subcommand: action,
+        subcommand,
         command: commandSummary,
         workspaceBound,
         noFs: effectiveNoFs,
+        timedOut,
         exitCode,
         stdout: clipText(rawStdout, MAX_STDOUT_CHARS),
         stderr: clipText(rawStderr, MAX_STDERR_CHARS),
         report,
+        ...(manifoldOk !== undefined ? { manifoldOk } : {}),
         artifacts: verifiedArtifacts,
         exportedPaths,
         readFiles: verifiedReadFiles,

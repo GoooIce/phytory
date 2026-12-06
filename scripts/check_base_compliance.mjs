@@ -632,6 +632,13 @@ function shouldExcludeFile(relFile) {
   const ext = extname(posix).toLowerCase();
   if (BINARY_EXTENSIONS.has(ext)) return true;
 
+  // Pinned standalone Forma manifest is validated exclusively by `scanFormaRuntimeCompliance`
+  // (allowlist, schema, network hosts, and THIRD_PARTY_NOTICES.md), avoiding false positives on
+  // its declared GPL-3.0-or-later field while still scanning any unexpected files in the directory.
+  if (posix === BASE_TARGET_PATHS.formaStandaloneManifest) {
+    return true;
+  }
+
   const inWorkbenchSrc = posix === BASE_TARGET_PATHS.workbenchSrcDir || posix.startsWith(`${BASE_TARGET_PATHS.workbenchSrcDir}/`);
   if (inWorkbenchSrc && (posix.endsWith('.test.ts') || posix.endsWith('.test.tsx'))) {
     return true;

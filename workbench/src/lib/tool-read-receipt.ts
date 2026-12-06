@@ -442,9 +442,10 @@ function synthesizeFormaCommandSummary(
 ): string | undefined {
   const fromResult = firstStringArg(resultJson, ['command']);
   if (fromResult) return collapseWhitespace(fromResult, MAX_SUMMARY_CHARS);
-  const action = firstStringArg(resultJson, ['action', 'subcommand']) ?? firstStringArg(args, ['action']);
-  if (!action) return undefined;
-  const parts = ['forma', action];
+  const subcommand = firstStringArg(resultJson, ['subcommand', 'action'])
+    ?? firstStringArg(args, ['subcommand', 'action']);
+  if (!subcommand) return undefined;
+  const parts = ['forma', subcommand];
   const file = firstStringArg(args, ['file']);
   const out = firstStringArg(args, ['out']);
   const render = firstStringArg(args, ['render']);
@@ -456,25 +457,58 @@ function synthesizeFormaCommandSummary(
   return collapseWhitespace(parts.join(' '), MAX_SUMMARY_CHARS);
 }
 
-function classifyFormaToolEntries(
+interface ClassifiedToolContext {
+  tool: SessionTool;
+  canonical: string;
+  id: string;
+  args: Record<string, unknown> | null;
+  meta: Record<string, unknown> | null;
+  resultJson: Record<string, unknown> | null;
+  workspaceRoot: string | null;
+  supplement: RawToolResultSupplement | undefined;
+  denied: boolean;
+  baseError: boolean;
+}
+
+function buildClassifiedToolContext(
   tool: SessionTool,
-  id: string,
-  args: Record<string, unknown> | null,
-  meta: Record<string, unknown> | null,
-  resultJson: Record<string, unknown> | null,
+  index: number,
   workspaceRoot: string | null,
   supplement: RawToolResultSupplement | undefined,
   denied: boolean,
-  baseError: boolean,
-): ToolReadReceiptEntry[] {
+): ClassifiedToolContext {
+  const canonical = canonicalToolName(tool.name);
+  return {
+    tool,
+    canonical,
+    id: tool.callId || `tool-${index + 1}-${canonical}`,
+    args: parseJsonObject(tool.call),
+    meta: supplement?.meta ?? null,
+    resultJson: parseJsonObject(tool.result),
+    workspaceRoot,
+    supplement,
+    denied,
+    baseError: Boolean(
+      denied
+      || tool.resultMessage?.isError === true
+      || (tool.resultMessage as Record<string, unknown> | undefined)?.is_error === true
+      || supplement?.isError === true,
+    ),
+  };
+}
+
+function classifyFormaToolEntries(ctx: ClassifiedToolContext): ToolReadReceiptEntry[] {
+  const { tool, id, args, meta, resultJson, workspaceRoot, supplement, denied, baseError } = ctx;
   const exitCodeMeta = typeof meta?.exitCode === 'number' ? meta.exitCode : undefined;
   const exitCodeResult = typeof resultJson?.exitCode === 'number' ? resultJson.exitCode : undefined;
+  // Fail closed when output is non-JSON/malformed or does not explicitly confirm `ok: true`
   const isFormaError = Boolean(
     baseError
-    || resultJson?.ok === false
+    || resultJson === null
+    || resultJson.ok !== true
     || (exitCodeMeta !== undefined && exitCodeMeta !== 0)
     || (exitCodeResult !== undefined && exitCodeResult !== 0)
-    || (typeof resultJson?.error === 'string' && resultJson.error.trim() !== ''),
+    || (typeof resultJson.error === 'string' && resultJson.error.trim() !== ''),
   );
   const status: 'ok' | 'error' = isFormaError ? 'error' : 'ok';
   const summary = synthesizeFormaCommandSummary(args, resultJson);
@@ -483,7 +517,7 @@ function classifyFormaToolEntries(
         ? '审批已拒绝'
         : (typeof resultJson?.error === 'string' && resultJson.error.trim()
             ? collapseWhitespace(resultJson.error, MAX_ERROR_CHARS)
-            : extractErrorDetail(tool.result, supplement, denied)))
+            : extractErrorDetail(tool.result, supplement, denied) ?? 'Invalid run_forma result'))
     : undefined;
 
   const entries: ToolReadReceiptEntry[] = [
@@ -556,43 +590,16 @@ function classifyToolEntries(
   supplement: RawToolResultSupplement | undefined,
   denied: boolean,
 ): ToolReadReceiptEntry[] {
-  const canonical = canonicalToolName(tool.name);
-  if (canonical === 'run_forma') {
-    const args = parseJsonObject(tool.call);
-    const meta = supplement?.meta ?? null;
-    const resultJson = parseJsonObject(tool.result);
-    const id = tool.callId || `tool-${index + 1}-${canonical}`;
-    const baseError = Boolean(
-      denied
-      || tool.resultMessage?.isError === true
-      || (tool.resultMessage as Record<string, unknown> | undefined)?.is_error === true
-      || supplement?.isError === true,
-    );
-    return classifyFormaToolEntries(tool, id, args, meta, resultJson, workspaceRoot, supplement, denied, baseError);
+  const ctx = buildClassifiedToolContext(tool, index, workspaceRoot, supplement, denied);
+  if (ctx.canonical === 'run_forma') {
+    return classifyFormaToolEntries(ctx);
   }
-  const single = classifyToolEntry(tool, index, workspaceRoot, supplement, denied);
+  const single = classifyToolEntry(ctx);
   return single ? [single] : [];
 }
 
-function classifyToolEntry(
-  tool: SessionTool,
-  index: number,
-  workspaceRoot: string | null,
-  supplement: RawToolResultSupplement | undefined,
-  denied: boolean,
-): ToolReadReceiptEntry | null {
-  const canonical = canonicalToolName(tool.name);
-  const args = parseJsonObject(tool.call);
-  const meta = supplement?.meta ?? null;
-  const resultJson = parseJsonObject(tool.result);
-  const id = tool.callId || `tool-${index + 1}-${canonical}`;
-
-  const baseError = Boolean(
-    denied
-    || tool.resultMessage?.isError === true
-    || (tool.resultMessage as Record<string, unknown> | undefined)?.is_error === true
-    || supplement?.isError === true,
-  );
+function classifyToolEntry(ctx: ClassifiedToolContext): ToolReadReceiptEntry | null {
+  const { tool, canonical, id, args, meta, resultJson, workspaceRoot, supplement, denied, baseError } = ctx;
 
   // `str_replace_editor`: branch on `command` (`view` -> file-read, mutations -> artifact-write)
   const mcpIdentity = parseMcpToolIdentity(tool.name);
@@ -946,12 +953,18 @@ export function commandEntryReferencesWorkspacePath(
   if (entry.kind !== 'command' || typeof entry.summary !== 'string' || !entry.summary.trim()) {
     return false;
   }
+  const canonical = canonicalToolName(entry.tool);
+  // `run_forma` emits explicit `file-read` entries for inspected/read workspace inputs;
+  // its `command.summary` contains `--out`/`--render`/`--draw` write paths and must never grant read credit.
+  if (canonical === 'run_forma') {
+    return false;
+  }
   const workspaceRoot = options?.workspaceRoot;
   const isDirectory = options?.isDirectory === true;
   const normalizedTarget = normalizeReceiptWorkspacePath(targetPath, workspaceRoot);
   if (!normalizedTarget) return false;
 
-  const isDirectScriptTool = SCRIPT_CODE_TOOLS.has(canonicalToolName(entry.tool));
+  const isDirectScriptTool = SCRIPT_CODE_TOOLS.has(canonical);
   const segments = isDirectScriptTool ? [entry.summary] : splitShellCommandSegments(entry.summary);
 
   for (const segment of segments) {

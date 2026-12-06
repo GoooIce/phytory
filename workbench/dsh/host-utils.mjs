@@ -202,6 +202,19 @@ export function normalizeRelativeWorkspacePath(rawPath, options = {}) {
   return { normalizedPath: trimmed, segments }
 }
 
+function normalizeHostDriveCase(rawPath) {
+  if (process.platform !== 'win32' || typeof rawPath !== 'string') return rawPath
+  return rawPath.replace(/^([A-Za-z]):/, (_, drive) => `${drive.toUpperCase()}:`)
+}
+
+function isStrictChildPath(candidatePath, rootPath) {
+  const normCand = normalizeHostDriveCase(candidatePath)
+  const normRoot = normalizeHostDriveCase(rootPath)
+  if (normCand === normRoot) return false
+  const prefix = normRoot.endsWith(sep) ? normRoot : `${normRoot}${sep}`
+  return normCand.startsWith(prefix)
+}
+
 export async function resolveSafeWorkspaceFile(workspaceRoot, relativePath, options = {}) {
   const {
     fieldName = 'workspace path',
@@ -223,7 +236,8 @@ export async function resolveSafeWorkspaceFile(workspaceRoot, relativePath, opti
   for (let i = 0; i < segments.length; i += 1) {
     const seg = segments[i]
     const next = resolve(cur, seg)
-    if (next !== cur + sep + seg) {
+    const expected = cur.endsWith(sep) ? `${cur}${seg}` : `${cur}${sep}${seg}`
+    if (normalizeHostDriveCase(next) !== normalizeHostDriveCase(expected)) {
       failHostRoute(403, `${fieldName} contains invalid path segment`)
     }
     let st
@@ -237,7 +251,7 @@ export async function resolveSafeWorkspaceFile(workspaceRoot, relativePath, opti
     }
     if (st.isSymbolicLink()) {
       const linkReal = await realpath(next).catch(() => null)
-      if (!linkReal || !linkReal.startsWith(workspaceReal + sep)) {
+      if (!linkReal || !isStrictChildPath(linkReal, workspaceReal)) {
         failHostRoute(403, `${fieldName} symlink escapes workspace root: ${normalizedPath}`)
       }
     }
@@ -250,7 +264,7 @@ export async function resolveSafeWorkspaceFile(workspaceRoot, relativePath, opti
     }
     throw error
   })
-  if (!targetReal.startsWith(workspaceReal + sep)) {
+  if (!isStrictChildPath(targetReal, workspaceReal)) {
     failHostRoute(403, `${fieldName} escapes workspace root: ${normalizedPath}`)
   }
   const fileStat = await stat(targetReal)

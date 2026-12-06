@@ -82,7 +82,6 @@ export async function generateDesktopRuntimeConfig({
           pythonBin: pythonRuntime?.executable,
           pythonArgs: pythonRuntime?.flags || ['-s', '-B', '-E'],
           formaBin: formaRuntime?.executable || undefined,
-          formaRuntimeMode: formaRuntime?.mode || 'unavailable',
           domainExtensions: safeMode ? [] : domainExtensions,
           domainPackBindings: safeMode ? {} : domainPackBindings,
         },

@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { execFormaSubprocess } from '../workbench/dsh/forma-tool.mjs';
 import { REPO_ROOT } from './build_python_runtime.mjs';
 import { GLB_MAGIC, PNG_MAGIC } from './smoke_forma_runtime.mjs';
 import {
@@ -55,53 +56,36 @@ test('verifyPackagedRunForma exercises packaged forma-tool.mjs with configured b
   const workDir = mkdtempSync(join(tmpdir(), 'phytory-smoke-run-forma-'));
   t.after(() => rmSync(workDir, { recursive: true, force: true }));
 
-  const fakeForma = join(workDir, process.platform === 'win32' ? 'fake-forma.cmd' : 'fake-forma');
-  if (process.platform === 'win32') {
-    const jsHelper = join(workDir, 'fake-forma.mjs');
-    writeFileSync(
-      jsHelper,
-      `import { writeFileSync } from 'node:fs';
-const args = process.argv.slice(2);
-const outIdx = args.indexOf('--out');
-const renderIdx = args.indexOf('--render');
-const glb = Buffer.alloc(24, 0);
-Buffer.from('glTF', 'ascii').copy(glb, 0);
-glb.writeUInt32LE(2, 4);
-glb.writeUInt32LE(24, 8);
-const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(8, 0)]);
-writeFileSync(args[outIdx + 1], glb);
-writeFileSync(args[renderIdx + 1], png);
-process.stdout.write(JSON.stringify({ ok: true, parts: ['cube'] }));
-`,
-      'utf8',
-    );
-    writeFileSync(fakeForma, `@echo off\r\n"${process.execPath}" "${jsHelper}" %*\r\n`, 'utf8');
-  } else {
-    writeFileSync(
-      fakeForma,
-      `#!${process.execPath}
-import { writeFileSync } from 'node:fs';
-const args = process.argv.slice(2);
-const outIdx = args.indexOf('--out');
-const renderIdx = args.indexOf('--render');
-const glb = Buffer.alloc(24, 0);
-Buffer.from(${JSON.stringify(GLB_MAGIC.toString('ascii'))}, 'ascii').copy(glb, 0);
-glb.writeUInt32LE(2, 4);
-glb.writeUInt32LE(24, 8);
-const png = Buffer.concat([Buffer.from(${JSON.stringify([...PNG_MAGIC])}), Buffer.alloc(8, 0)]);
-writeFileSync(args[outIdx + 1], glb);
-writeFileSync(args[renderIdx + 1], png);
-process.stdout.write(JSON.stringify({ ok: true, parts: ['cube'] }));
-`,
-      'utf8',
-    );
-    chmodSync(fakeForma, 0o755);
+  const jsHelper = join(workDir, 'fake-forma.mjs');
+  const stubBody = [
+    ...(process.platform === 'win32' ? [] : [`#!${process.execPath}`]),
+    `import { writeFileSync } from 'node:fs';`,
+    `const args = process.argv.slice(2);`,
+    `const outIdx = args.indexOf('--out');`,
+    `const renderIdx = args.indexOf('--render');`,
+    `const glb = Buffer.alloc(24, 0);`,
+    `Buffer.from(${JSON.stringify(GLB_MAGIC.toString('ascii'))}, 'ascii').copy(glb, 0);`,
+    `glb.writeUInt32LE(2, 4);`,
+    `glb.writeUInt32LE(24, 8);`,
+    `const png = Buffer.concat([Buffer.from(${JSON.stringify([...PNG_MAGIC])}), Buffer.alloc(8, 0)]);`,
+    `writeFileSync(args[outIdx + 1], glb);`,
+    `writeFileSync(args[renderIdx + 1], png);`,
+    `process.stdout.write(JSON.stringify({ ok: true, parts: ['cube'] }));`,
+  ].join('\n');
+  writeFileSync(jsHelper, `${stubBody}\n`, 'utf8');
+  if (process.platform !== 'win32') {
+    chmodSync(jsHelper, 0o755);
   }
 
+  // On Windows, never spawn `.cmd`/shebang scripts with shell:false; inject execFileFn invoking process.execPath.
+  const formaBin = process.platform === 'win32' ? join(workDir, 'forma.exe') : jsHelper;
   const res = await verifyPackagedRunForma({
     appDir: REPO_ROOT,
-    formaBin: fakeForma,
+    formaBin,
     tempDir: workDir,
+    ...(process.platform === 'win32'
+      ? { execFileFn: (_bin, argv, opts) => execFormaSubprocess(process.execPath, [jsHelper, ...argv], opts) }
+      : {}),
   });
 
   assert.equal(res.ok, true);
@@ -112,7 +96,7 @@ process.stdout.write(JSON.stringify({ ok: true, parts: ['cube'] }));
 
 test('smoke_packaged_app.mjs wires Forma read-only smoke, fail-closed resolver, runtime overlay, and DesktopHostSupervisor', () => {
   const src = readFileSync(join(REPO_ROOT, 'scripts', 'smoke_packaged_app.mjs'), 'utf8');
-  assert.match(src, /runFormaRuntimeSmoke\(\{[\s\S]*restoreWritable:\s*false/);
+  assert.match(src, /runFormaRuntimeSmoke\(\{[\s\S]*restoreWritable:\s*true/);
   assert.match(src, /resolveManagedFormaRuntime\(\{[\s\S]*allowDevFallback:\s*false[\s\S]*verifyChecksums:\s*true/);
   assert.match(src, /generateDesktopRuntimeConfig\(\{[\s\S]*formaRuntime/);
   assert.match(src, /new DesktopHostSupervisor\(\{[\s\S]*formaBin:\s*formaRuntime\.executable/);

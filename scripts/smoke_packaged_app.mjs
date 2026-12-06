@@ -56,7 +56,7 @@ export function assertPackagedSkillsIncludeForma(skillsPayload, { appDir } = {})
   return formaEntry;
 }
 
-export async function verifyPackagedRunForma({ appDir, formaBin, tempDir }) {
+export async function verifyPackagedRunForma({ appDir, formaBin, tempDir, execFileFn } = {}) {
   const formaToolUrl = pathToFileURL(join(resolve(appDir), 'workbench', 'dsh', 'forma-tool.mjs')).href;
   const { buildFormaTool } = await import(formaToolUrl);
   const smokeWsDir = join(resolve(tempDir), 'forma-smoke-ws');
@@ -65,9 +65,10 @@ export async function verifyPackagedRunForma({ appDir, formaBin, tempDir }) {
   const tool = buildFormaTool({
     formaBin,
     workspaceDir: smokeWsDir,
+    ...(typeof execFileFn === 'function' ? { execFileFn } : {}),
   });
   const result = await tool.execute({
-    action: 'eval',
+    subcommand: 'eval',
     code: SMOKE_FORMA_SCRIPT,
     out: 'out/cube.glb',
     render: 'out/cube.png',
@@ -152,7 +153,7 @@ export async function runPackagedAppSmoke({
   });
   const formaSmoke = runFormaRuntimeSmoke({
     runtimeDir: join(layout.resourcesPath, 'runtime'),
-    restoreWritable: false,
+    restoreWritable: true,
   });
 
   const tempDataDir = await mkdtemp(join(tmpdir(), 'phytory-packaged-smoke-'));

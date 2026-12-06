@@ -208,15 +208,15 @@ test('runtime overlay disables telemetry/sidebar/credentials-local, keeps deepse
       assert.ok(!disabledIds.includes(id), `Expected ${id} to remain enabled per ADR-0014`);
     }
 
-    // Absent formaRuntime omits formaBin and records unavailable mode
+    // Absent formaRuntime omits formaBin and does not emit dead formaRuntimeMode
     const diskOverlayAbsent = JSON.parse(await readFile(out.overlayFile, 'utf8'));
     const thoughtdagAbsent = diskOverlayAbsent
       .find((row) => Array.isArray(row.insert))
       .insert.find((entry) => entry.id === 'thoughtdag');
     assert.equal(Object.hasOwn(thoughtdagAbsent.config, 'formaBin'), false);
-    assert.equal(thoughtdagAbsent.config.formaRuntimeMode, 'unavailable');
+    assert.equal(Object.hasOwn(thoughtdagAbsent.config, 'formaRuntimeMode'), false);
 
-    // Resolved formaRuntime threads formaBin and formaRuntimeMode into thoughtdag config
+    // Resolved formaRuntime threads formaBin into thoughtdag config without dead formaRuntimeMode
     const withForma = await generateDesktopRuntimeConfig({
       dshHomeDir: join(root, 'with-forma'),
       repoRoot: REPO_ROOT,
@@ -229,7 +229,7 @@ test('runtime overlay disables telemetry/sidebar/credentials-local, keeps deepse
       .find((row) => Array.isArray(row.insert))
       .insert.find((entry) => entry.id === 'thoughtdag');
     assert.equal(thoughtdagWithForma.config.formaBin, '/app/runtime/forma/forma');
-    assert.equal(thoughtdagWithForma.config.formaRuntimeMode, 'bundled');
+    assert.equal(Object.hasOwn(thoughtdagWithForma.config, 'formaRuntimeMode'), false);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

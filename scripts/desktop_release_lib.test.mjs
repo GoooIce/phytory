@@ -12,6 +12,7 @@ import {
   computeFileHashes,
   normalizeBuildVersion,
   rehashRuntimeManifests,
+  rehashSingleRuntimeManifest,
   renderSha256Sums,
   getArtifactNames,
   parseReleaseTag,
@@ -207,4 +208,7 @@ test('rehashRuntimeManifests updates both python and read-only forma runtime.jso
   });
   assert.equal(verified.available, true);
   assert.equal(verified.mode, 'bundled');
+
+  // Direct rehashSingleRuntimeManifest returns null when manifest is absent
+  assert.equal(rehashSingleRuntimeManifest(join(root, 'missing-runtime')), null);
 });

@@ -14,11 +14,11 @@ user-invocable: true
 
 推荐按以下闭环执行：
 
-1. **查语法（`action: "spec"`）**：不确定原语、变形器、曲线、UV、网格重划或多部件场景写法时，先查规范（可传 `dialect: "pipe"` 与 `topic: "deform" | "curves" | "uv" | "remesh" | "scene"`）。
-2. **静态校验（`action: "lint"`）**：在导出前用 `code`（stdin）或工作区相对路径 `file` 快速检查语法、单位（`unit: "mm"`）与严格模式（`strict: true`）。
-3. **建模与一站式导出（`action: "eval"`）**：一次调用即可完成求解并同时导出网格（`out`）、多视角预览（`render` + `view` + `size`）和工程蓝图（`draw`）；需要多部件装配时设 `scene: true`，需要几何检查意见时设 `critique: true`。
-4. **独立出图（`action: "render"` / `action: "draw"`）**：对既有 `code` 或工作区 `file` 单独生成 PNG（`view`: `quad | iso | front | back | right | left | top`）或 SVG 工程三视图。
-5. **网格体检（`action: "inspect"`）**：对工作区已有 `.glb` / `.obj` / `.stl` 网格检查包围盒尺寸、面片数与水密性（可设 `unit` 与 `yup`）。
+1. **查语法（`subcommand: "spec"`）**：不确定原语、变形器、曲线、UV、网格重划或多部件场景写法时，先查规范（可传 `dialect: "pipe"` 与 `topic: "deform" | "curves" | "uv" | "remesh" | "scene"`）。
+2. **静态校验（`subcommand: "lint"`）**：在导出前用 `code`（stdin）或工作区相对路径 `file` 快速检查语法、单位（`unit: "mm"`）与严格模式（`strict: true`）。
+3. **建模与一站式导出（`subcommand: "eval"`）**：一次调用即可完成求解并同时导出网格（`out`）、多视角预览（`render` + `view` + `size`）和工程蓝图（`draw`）；需要多部件装配时设 `scene: true`，需要几何检查意见时设 `critique: true`。
+4. **独立出图（`subcommand: "render"` / `subcommand: "draw"`）**：对既有 `code` 或工作区 `file` 单独生成 PNG（`view`: `quad | iso | front | back | right | left | top`）或 SVG 工程三视图（可传 `unit`、`strict` 与 `dialect`）。
+5. **网格体检（`subcommand: "inspect"`）**：对工作区已有 `.glb` / `.obj` / `.stl` 网格检查包围盒尺寸、面片数与水密性（可设 `unit` 与 `yup`）。
 
 ## 二、`Forma-Pipe` 编写要点
 

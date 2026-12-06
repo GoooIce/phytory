@@ -13,8 +13,8 @@ import {
   scanMachOBinaries,
   setTreeReadOnly,
   setTreeWritable,
-  sha256File,
 } from './build_python_runtime.mjs';
+import { rehashSingleRuntimeManifest } from './desktop_release_lib.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -147,19 +147,7 @@ export async function signMacOSRuntimeTrees({
         await execFileFn('codesign', ['--verify', '--strict', entry.full]);
       });
 
-      if (existsSync(manifestPath)) {
-        const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-        if (manifest.files && typeof manifest.files === 'object') {
-          for (const rel of Object.keys(manifest.files)) {
-            const targetFile = resolve(tree, rel);
-            if (existsSync(targetFile) && statSync(targetFile).isFile()) {
-              manifest.files[rel] = sha256File(targetFile);
-            }
-          }
-          manifest.codesignedAt = new Date().toISOString();
-          writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
-        }
-      }
+      rehashSingleRuntimeManifest(tree, { manageReadOnly: false });
     } finally {
       if (startedReadOnly) {
         setTreeReadOnly(tree);

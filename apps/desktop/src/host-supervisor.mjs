@@ -112,6 +112,8 @@ export class DesktopHostSupervisor extends EventEmitter {
     };
     if (this.#formaBin) {
       childEnv.PHYTORY_FORMA_BIN = this.#formaBin;
+    } else {
+      delete childEnv.PHYTORY_FORMA_BIN;
     }
     // Prevent ambient model key leak into spawned host env; host reads via credentials-rpc.
     // Startup env fallback remains captured cleanly in CredentialVault inside main process.

@@ -7,7 +7,8 @@ import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assembleFormaRuntime, readAndVerifyFormaRuntime } from './build_forma_runtime.mjs';
+import { resolveManagedFormaRuntime } from '../apps/desktop/src/forma-runtime.mjs';
+import { assembleFormaRuntime } from './build_forma_runtime.mjs';
 import { assemblePythonRuntime, REPO_ROOT, scanMachOBinaries } from './build_python_runtime.mjs';
 import { normalizeBuildVersion } from './desktop_release_lib.mjs';
 
@@ -88,7 +89,7 @@ export async function ensureManagedRuntimes({
   skipRuntimeAssembly = false,
   assemblePythonFn = assemblePythonRuntime,
   assembleFormaFn = assembleFormaRuntime,
-  verifyFormaFn = readAndVerifyFormaRuntime,
+  verifyFormaFn = resolveManagedFormaRuntime,
 } = {}) {
   const pythonManifestPath = join(runtimeDir, 'python', 'runtime.json');
   const formaManifestPath = join(runtimeDir, 'forma', 'runtime.json');
@@ -127,7 +128,11 @@ export async function ensureManagedRuntimes({
     formaAssembled = true;
   }
 
-  const verifiedForma = verifyFormaFn({ runtimeDir, verifyChecksums: true });
+  const verifiedForma = verifyFormaFn({
+    runtimeDir,
+    allowDevFallback: false,
+    verifyChecksums: true,
+  });
   if (verifiedForma?.manifest?.target && verifiedForma.manifest.target !== target) {
     throw new Error(
       `Pre-assembled Forma runtime target mismatch: expected ${target}, found ${verifiedForma.manifest.target}`,

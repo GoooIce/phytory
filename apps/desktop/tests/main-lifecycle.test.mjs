@@ -578,7 +578,7 @@ test('desktop main boot resolves Forma runtime in dev (soft fallback & env) and 
   const devMissingOverlay = JSON.parse(await readFile(devMissingOpts[0].overlayFile, 'utf8'));
   const devMissingTd = devMissingOverlay.find((r) => Array.isArray(r.insert)).insert.find((e) => e.id === 'thoughtdag');
   assert.equal(Object.hasOwn(devMissingTd.config, 'formaBin'), false);
-  assert.equal(devMissingTd.config.formaRuntimeMode, 'unavailable');
+  assert.equal(Object.hasOwn(devMissingTd.config, 'formaRuntimeMode'), false);
 
   // 2. Dev mode with PHYTORY_FORMA_BIN forwards formaBin to overlay and host supervisor
   const fakeForma = join(workDir, 'dev-forma');
@@ -597,7 +597,7 @@ test('desktop main boot resolves Forma runtime in dev (soft fallback & env) and 
   const devEnvOverlay = JSON.parse(await readFile(devEnvOpts[0].overlayFile, 'utf8'));
   const devEnvTd = devEnvOverlay.find((r) => Array.isArray(r.insert)).insert.find((e) => e.id === 'thoughtdag');
   assert.equal(devEnvTd.config.formaBin, fakeForma);
-  assert.equal(devEnvTd.config.formaRuntimeMode, 'dev-env');
+  assert.equal(Object.hasOwn(devEnvTd.config, 'formaRuntimeMode'), false);
 
   // 3. Packaged mode with valid runtime/forma verifies checksums and boots cleanly
   const pkgValidResources = join(workDir, 'pkg-valid-resources');
@@ -616,7 +616,7 @@ test('desktop main boot resolves Forma runtime in dev (soft fallback & env) and 
   const pkgOverlay = JSON.parse(await readFile(pkgValidOpts[0].overlayFile, 'utf8'));
   const pkgTd = pkgOverlay.find((r) => Array.isArray(r.insert)).insert.find((e) => e.id === 'thoughtdag');
   assert.equal(pkgTd.config.formaBin, bundledForma);
-  assert.equal(pkgTd.config.formaRuntimeMode, 'bundled');
+  assert.equal(Object.hasOwn(pkgTd.config, 'formaRuntimeMode'), false);
 
   // 4. Packaged mode with tampered runtime/forma fails closed into recovery before spawning host
   const pkgTamperedResources = join(workDir, 'pkg-tampered-resources');

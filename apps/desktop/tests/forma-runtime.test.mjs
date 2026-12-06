@@ -10,7 +10,6 @@ import {
 import { createActiveTasksRegistry } from '../../../workbench/dsh/active-tasks-registry.mjs';
 import { buildFormaTool } from '../../../workbench/dsh/forma-tool.mjs';
 import {
-  buildManagedFormaEnv,
   FORMA_ASSEMBLY_HINT,
   FORMA_DISTRIBUTION_BOUNDARY,
   FORMA_RUNTIME_SUBDIR,
@@ -342,7 +341,20 @@ test('resolveManagedFormaRuntime follows 4-tier dev fallback and returns unavail
   assert.equal(tier3.mode, 'system-path');
   assert.equal(tier3.executable, resolve(pathBin));
 
-  // Tier 3 cross-platform win32 PATH resolution and injectable whichFn
+  // Tier 3 cross-platform win32 PATH resolution ignores .cmd/.bat (Node 22 EINVAL under shell:false) and picks forma.exe
+  const winBatchDir = join(root, 'win-batch-path');
+  await mkdir(winBatchDir, { recursive: true });
+  await writeFile(join(winBatchDir, 'forma.cmd'), '@echo off\r\n');
+  await writeFile(join(winBatchDir, 'forma.bat'), '@echo off\r\n');
+  const tier3WinBatchOnly = resolveManagedFormaRuntime({
+    repoRoot: emptyRepo,
+    allowDevFallback: true,
+    platform: 'win32',
+    env: { PATH: winBatchDir },
+  });
+  assert.equal(tier3WinBatchOnly.available, false);
+  assert.equal(tier3WinBatchOnly.mode, 'unavailable');
+
   const winPathDir = join(root, 'win-path');
   await mkdir(winPathDir, { recursive: true });
   const winExe = join(winPathDir, 'forma.exe');
@@ -351,11 +363,21 @@ test('resolveManagedFormaRuntime follows 4-tier dev fallback and returns unavail
     repoRoot: emptyRepo,
     allowDevFallback: true,
     platform: 'win32',
-    env: { PATH: `${join(root, 'other')};${winPathDir}` },
+    env: { PATH: `${winBatchDir};${winPathDir}` },
   });
   assert.equal(tier3Win.available, true);
   assert.equal(tier3Win.mode, 'system-path');
   assert.equal(tier3Win.executable, resolve(winExe));
+
+  const tier3WhichWinBatch = resolveManagedFormaRuntime({
+    repoRoot: emptyRepo,
+    allowDevFallback: true,
+    platform: 'win32',
+    env: {},
+    whichFn: () => join(winBatchDir, 'forma.cmd'),
+  });
+  assert.equal(tier3WhichWinBatch.available, false);
+  assert.equal(tier3WhichWinBatch.mode, 'unavailable');
 
   const tier3Which = resolveManagedFormaRuntime({
     repoRoot: emptyRepo,
@@ -390,42 +412,6 @@ test('resolveManagedFormaRuntime follows 4-tier dev fallback and returns unavail
   assert.ok(tier4.hint.includes('PHYTORY_FORMA_BIN'));
 });
 
-test('buildManagedFormaEnv strips model secrets and sets PHYTORY_FORMA_BIN without modifying PATH', () => {
-  const env = buildManagedFormaEnv({
-    baseEnv: {
-      PATH: '/usr/bin:/bin',
-      HOME: '/tmp/home',
-      DEEPSEEK_API_KEY: 'sk-ds',
-      OPENAI_API_KEY: 'sk-oa',
-      ANTHROPIC_API_KEY: 'sk-an',
-      MAGPIE_API_KEY: 'sk-mp',
-      MAGPIE_GATEWAY_KEY: 'sk-mg',
-      CUSTOM_ACCESS_TOKEN: 'tok-secret',
-    },
-    extraEnv: {
-      EXTRA_SECRET_KEY: 'must-strip',
-      LANG: 'en_US.UTF-8',
-    },
-    formaBin: '/opt/phytory/runtime/forma/forma',
-  });
-
-  assert.equal(env.PATH, '/usr/bin:/bin');
-  assert.equal(env.HOME, '/tmp/home');
-  assert.equal(env.LANG, 'en_US.UTF-8');
-  assert.equal(env.PHYTORY_FORMA_BIN, '/opt/phytory/runtime/forma/forma');
-  for (const secretKey of [
-    'DEEPSEEK_API_KEY',
-    'OPENAI_API_KEY',
-    'ANTHROPIC_API_KEY',
-    'MAGPIE_API_KEY',
-    'MAGPIE_GATEWAY_KEY',
-    'CUSTOM_ACCESS_TOKEN',
-    'EXTRA_SECRET_KEY',
-  ]) {
-    assert.equal(env[secretKey], undefined, `Expected ${secretKey} to be stripped`);
-  }
-});
-
 test('run_forma active task flows through active-tasks-registry into valid quit-inspection IPC message and clears on exit', async (t) => {
   const wsDir = await mkdtemp(join(tmpdir(), 'phytory-forma-ipc-ws-'));
   t.after(() => rm(wsDir, { recursive: true, force: true }));
@@ -450,7 +436,7 @@ test('run_forma active task flows through active-tasks-registry into valid quit-
     },
   });
 
-  const out = await tool.execute({ action: 'eval', code: 'cube = box(1, 1, 1)\n' });
+  const out = await tool.execute({ subcommand: 'eval', code: 'cube = box(1, 1, 1)\n' });
   assert.equal(out.ok, true);
   assert.ok(capturedIpcMessage, 'expected quit-inspection snapshot while run_forma was in flight');
   assert.equal(capturedIpcMessage.activeTasks, true);

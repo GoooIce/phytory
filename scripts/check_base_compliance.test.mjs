@@ -1015,3 +1015,54 @@ test('forma-runtime exemption never relaxes MIT source, skill, or npm copyleft b
     },
   );
 });
+
+test('scoped compliance check on packaging/forma-runtime routes manifest through scanFormaRuntimeCompliance without false positives while still scanning unexpected files', () => {
+  const notices = readFileSync(join(REPO_ROOT, 'THIRD_PARTY_NOTICES.md'), 'utf8');
+
+  // 1. Clean scoped check on directory and exact manifest path exits with zero violations
+  withFixture(
+    {
+      'packaging/forma-runtime/forma-standalone.json': `${JSON.stringify(VALID_FORMA_MANIFEST, null, 2)}\n`,
+      'THIRD_PARTY_NOTICES.md': notices,
+    },
+    (root) => {
+      const dirReport = scanBaseCompliance({ root, scope: ['packaging/forma-runtime'] });
+      assert.equal(dirReport.ok, true, JSON.stringify(dirReport.violations));
+      assert.deepEqual(dirReport.violations, []);
+      assert.equal(dirReport.scannedDependencies.forma, 1);
+
+      const fileReport = scanBaseCompliance({ root, scope: ['packaging/forma-runtime/forma-standalone.json'] });
+      assert.equal(fileReport.ok, true, JSON.stringify(fileReport.violations));
+      assert.deepEqual(fileReport.violations, []);
+      assert.equal(fileReport.scannedDependencies.forma, 1);
+    },
+  );
+
+  // 2. Tampered manifest under scoped check still fails closed via scanFormaRuntimeCompliance
+  withFixture(
+    {
+      'packaging/forma-runtime/forma-standalone.json': JSON.stringify({ ...VALID_FORMA_MANIFEST, license: 'GPL-3.0-only' }, null, 2),
+      'THIRD_PARTY_NOTICES.md': notices,
+    },
+    (root) => {
+      const report = scanBaseCompliance({ root, scope: ['packaging/forma-runtime'] });
+      assert.equal(report.ok, false);
+      assert.ok(report.violations.some((v) => v.rule === 'license-forbidden' && v.file === 'packaging/forma-runtime/forma-standalone.json'));
+    },
+  );
+
+  // 3. Unexpected non-manifest file inside packaging/forma-runtime/ still gets scanned by BOTH scanSourceFile and scanFormaRuntimeCompliance
+  withFixture(
+    {
+      'packaging/forma-runtime/forma-standalone.json': `${JSON.stringify(VALID_FORMA_MANIFEST, null, 2)}\n`,
+      'packaging/forma-runtime/unexpected.mjs': "const leaked = 'http://192.168.1.99:8000';\n",
+      'THIRD_PARTY_NOTICES.md': notices,
+    },
+    (root) => {
+      const report = scanBaseCompliance({ root, scope: ['packaging/forma-runtime'] });
+      assert.equal(report.ok, false);
+      assert.ok(report.violations.some((v) => v.rule === 'license-forbidden' && v.file === 'packaging/forma-runtime/unexpected.mjs'));
+      assert.ok(report.violations.some((v) => v.rule === 'network-private-host' && v.file === 'packaging/forma-runtime/unexpected.mjs'));
+    },
+  );
+});

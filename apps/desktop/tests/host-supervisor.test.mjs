@@ -549,7 +549,7 @@ test('DesktopHostSupervisor injects PHYTORY_FORMA_BIN without mutating PATH and 
   ]);
   await supWithForma.stop({ timeoutMs: 30, killGraceMs: 30 });
 
-  // When formaBin is null/unavailable, PHYTORY_FORMA_BIN is not injected and PATH stays untouched
+  // When formaBin is null/unavailable, ambient PHYTORY_FORMA_BIN is scrubbed and PATH stays untouched
   const childWithoutForma = createFakeChildProcess({
     onSend(msg, c) {
       if (msg.type === 'shutdown') c.emitExit(0, null);
@@ -557,7 +557,10 @@ test('DesktopHostSupervisor injects PHYTORY_FORMA_BIN without mutating PATH and 
   });
   const supWithoutForma = new DesktopHostSupervisor(makeSupervisorConfig({
     formaBin: null,
-    env: { PATH: '/usr/bin:/bin' },
+    env: {
+      PATH: '/usr/bin:/bin',
+      PHYTORY_FORMA_BIN: '/forbidden/forma-mcp',
+    },
     spawnFn(bin, args, opts) {
       spawns.push({ bin, args, opts });
       queueMicrotask(() => childWithoutForma.emitMessage(makeReadyMessage()));
@@ -565,6 +568,7 @@ test('DesktopHostSupervisor injects PHYTORY_FORMA_BIN without mutating PATH and 
     },
   }));
   await supWithoutForma.start();
+  assert.equal(Object.hasOwn(spawns[1].opts.env, 'PHYTORY_FORMA_BIN'), false);
   assert.equal(spawns[1].opts.env.PHYTORY_FORMA_BIN, undefined);
   assert.equal(spawns[1].opts.env.PATH, '/usr/bin:/bin');
   await supWithoutForma.stop({ timeoutMs: 30, killGraceMs: 30 });

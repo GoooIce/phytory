@@ -19,11 +19,12 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync, inflateRawSync } from 'node:zlib';
+import { resolveManagedFormaRuntime } from '../apps/desktop/src/forma-runtime.mjs';
 import {
   REPO_ROOT,
   scanMachOBinaries,
@@ -485,84 +486,22 @@ export function buildFormaRuntimeManifest({
   };
 }
 
-function assertSafeRuntimeRelPath(rootAbs, relPath, label) {
-  if (typeof relPath !== 'string' || !relPath.trim()) {
-    throw new Error(`Forma runtime.json missing ${label} relative path`);
-  }
-  if (relPath.includes('\0') || relPath.includes('\\') || relPath.startsWith('/') || /^[A-Za-z]:/.test(relPath)) {
-    throw new Error(`Forma runtime.json ${label} is invalid: ${relPath}`);
-  }
-  const abs = resolve(rootAbs, relPath);
-  if (!abs.startsWith(rootAbs + sep)) {
-    throw new Error(`Forma runtime.json ${label} escapes runtime root: ${relPath}`);
-  }
-  return abs;
-}
-
 /**
- * Strictly reads and verifies an assembled `runtime/forma/runtime.json` bundle.
- * Rejects path escapes, missing files, `forma-mcp`, missing `LICENSE`, and SHA-256 mismatches.
+ * Strictly reads and verifies an assembled `runtime/forma/runtime.json` bundle by
+ * delegating to the single canonical fail-closed verifier in `apps/desktop/src/forma-runtime.mjs`.
  */
 export function readAndVerifyFormaRuntime({
   runtimeDir,
   verifyChecksums = true,
 } = {}) {
-  if (!runtimeDir) {
-    throw new Error('runtimeDir is required to verify bundled Forma runtime');
-  }
-  const formaRoot = join(resolve(runtimeDir), FORMA_RUNTIME_SUBDIR);
-  const manifestPath = join(formaRoot, 'runtime.json');
-  if (!existsSync(manifestPath)) {
-    throw new Error(`Bundled Forma runtime.json missing at ${manifestPath}`);
-  }
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-  if (manifest.schemaVersion !== 1) {
-    throw new Error(`Unsupported Forma runtime.json schemaVersion: ${String(manifest.schemaVersion)}`);
-  }
-  if (/forma-mcp/i.test(String(manifest.executable || ''))) {
-    throw new Error(`Forbidden executable in Forma runtime.json: ${manifest.executable}`);
-  }
-
-  const exePath = assertSafeRuntimeRelPath(formaRoot, manifest.executable, 'executable');
-  if (!existsSync(exePath) || !statSync(exePath).isFile()) {
-    throw new Error(`Managed Forma executable missing: ${exePath}`);
-  }
-
-  if (!manifest.files || typeof manifest.files !== 'object' || Array.isArray(manifest.files)) {
-    throw new Error('Forma runtime.json missing files integrity map');
-  }
-  if (!manifest.files[manifest.executable]) {
-    throw new Error(`Forma runtime.json files map missing executable digest: ${manifest.executable}`);
-  }
-  if (!manifest.files.LICENSE) {
-    throw new Error('Forma runtime.json files map missing LICENSE digest');
-  }
-
-  for (const [relFile, expectedSha] of Object.entries(manifest.files)) {
-    const absTarget = assertSafeRuntimeRelPath(formaRoot, relFile, `files[${relFile}]`);
-    if (!existsSync(absTarget) || !statSync(absTarget).isFile()) {
-      throw new Error(`Missing Forma runtime file for integrity check: ${relFile}`);
-    }
-    if (verifyChecksums) {
-      if (typeof expectedSha !== 'string' || !SHA256_HEX_RE.test(expectedSha)) {
-        throw new Error(`Invalid SHA-256 digest in Forma runtime.json for ${relFile}`);
-      }
-      const actualSha = sha256File(absTarget);
-      if (actualSha !== expectedSha) {
-        throw new Error(`Forma runtime integrity mismatch for ${relFile}`);
-      }
-    }
-  }
-
+  const resolved = resolveManagedFormaRuntime({
+    runtimeDir,
+    allowDevFallback: false,
+    verifyChecksums,
+  });
   return {
-    mode: 'bundled',
-    runtimeRoot: formaRoot,
-    manifestPath,
-    executable: exePath,
-    licensePath: join(formaRoot, 'LICENSE'),
-    version: manifest.version,
-    commit: manifest.commit,
-    manifest,
+    ...resolved,
+    manifestPath: join(resolved.runtimeRoot, 'runtime.json'),
   };
 }
 

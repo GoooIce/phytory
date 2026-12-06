@@ -719,7 +719,7 @@ test('extractToolReadReceiptFromLog classifies mcp__* calls as mcp-read with ext
   assert.deepEqual(redecoded.nodes[0].data.toolReadReceipt, receipt);
 });
 
-test('extractToolReadReceiptFromLog extracts command, file-read, and artifact-write entries from ok run_forma calls and feeds Output Citation while rejecting failed, denied, or escaping paths', () => {
+test('extractToolReadReceiptFromLog extracts command, file-read, and artifact-write entries from ok run_forma calls and feeds Output Citation while rejecting failed, denied, non-JSON, or escaping paths', () => {
   const log = jsonl([
     { type: 'session', id: 'sess-forma-rcpt', cwd: '/work/lab' },
     { type: 'turn/start', seq: 1, data: { turn: 1 } },
@@ -732,7 +732,7 @@ test('extractToolReadReceiptFromLog extracts command, file-read, and artifact-wr
         callId: 'c-forma-eval',
         name: 'run_forma',
         arguments: JSON.stringify({
-          action: 'eval',
+          subcommand: 'eval',
           file: 'models/bracket.forma',
           out: 'models/bracket.glb',
           render: 'models/bracket_iso.png',
@@ -751,7 +751,7 @@ test('extractToolReadReceiptFromLog extracts command, file-read, and artifact-wr
             type: 'text',
             text: JSON.stringify({
               ok: true,
-              action: 'eval',
+              subcommand: 'eval',
               command: 'forma eval --out models/bracket.glb --render models/bracket_iso.png --draw models/bracket.svg --json models/bracket.forma',
               workspaceBound: true,
               exitCode: 0,
@@ -776,7 +776,7 @@ test('extractToolReadReceiptFromLog extracts command, file-read, and artifact-wr
       data: {
         callId: 'c-forma-inspect',
         name: 'run_forma',
-        arguments: JSON.stringify({ action: 'inspect', file: 'models/existing.stl' }),
+        arguments: JSON.stringify({ subcommand: 'inspect', file: 'models/existing.stl' }),
       },
     },
     {
@@ -790,7 +790,7 @@ test('extractToolReadReceiptFromLog extracts command, file-read, and artifact-wr
             type: 'text',
             text: JSON.stringify({
               ok: true,
-              action: 'inspect',
+              subcommand: 'inspect',
               command: 'forma inspect --json models/existing.stl',
               workspaceBound: true,
               exitCode: 0,
@@ -811,7 +811,7 @@ test('extractToolReadReceiptFromLog extracts command, file-read, and artifact-wr
       data: {
         callId: 'c-forma-fail',
         name: 'run_forma',
-        arguments: JSON.stringify({ action: 'eval', file: 'models/broken.forma', out: 'models/broken.glb' }),
+        arguments: JSON.stringify({ subcommand: 'eval', file: 'models/broken.forma', out: 'models/broken.glb' }),
       },
     },
     {
@@ -826,7 +826,7 @@ test('extractToolReadReceiptFromLog extracts command, file-read, and artifact-wr
             text: JSON.stringify({
               ok: false,
               code: 'FORMA_NONZERO_EXIT',
-              action: 'eval',
+              subcommand: 'eval',
               command: 'forma eval --out models/broken.glb --json models/broken.forma',
               workspaceBound: true,
               exitCode: 1,
@@ -846,7 +846,7 @@ test('extractToolReadReceiptFromLog extracts command, file-read, and artifact-wr
       data: {
         callId: 'c-forma-denied',
         name: 'run_forma',
-        arguments: JSON.stringify({ action: 'render', code: 'box(1,1,1)', out: 'models/denied.png' }),
+        arguments: JSON.stringify({ subcommand: 'render', code: 'box(1,1,1)', out: 'models/denied.png' }),
       },
     },
     { type: 'approval/asked', seq: 10, data: { id: 'apr-forma', toolName: 'run_forma', callId: 'c-forma-denied' } },
@@ -869,7 +869,7 @@ test('extractToolReadReceiptFromLog extracts command, file-read, and artifact-wr
       data: {
         callId: 'c-forma-throw',
         name: 'run_forma',
-        arguments: JSON.stringify({ action: 'eval', code: 'box(1,1,1)', out: '../evil.glb' }),
+        arguments: JSON.stringify({ subcommand: 'eval', code: 'box(1,1,1)', out: '../evil.glb' }),
       },
     },
     {
@@ -883,7 +883,28 @@ test('extractToolReadReceiptFromLog extracts command, file-read, and artifact-wr
         },
       },
     },
-    { type: 'turn/end', seq: 15, data: { turn: 1, reason: { kind: 'completed' } } },
+    // 6. Malformed / non-JSON output with isError: false MUST fail closed to status: 'error'
+    {
+      type: 'tool/call',
+      seq: 15,
+      data: {
+        callId: 'c-forma-nonjson',
+        name: 'run_forma',
+        arguments: JSON.stringify({ subcommand: 'eval', file: 'models/corrupt.forma', out: 'models/corrupt.glb' }),
+      },
+    },
+    {
+      type: 'tool/result',
+      seq: 16,
+      data: {
+        message: {
+          source: { kind: 'tool', callId: 'c-forma-nonjson' },
+          isError: false,
+          content: [{ type: 'text', text: 'unexpected non-json crash output' }],
+        },
+      },
+    },
+    { type: 'turn/end', seq: 17, data: { turn: 1, reason: { kind: 'completed' } } },
   ]);
 
   const receipt = extractToolReadReceiptFromLog(log, {
@@ -897,8 +918,9 @@ test('extractToolReadReceiptFromLog extracts command, file-read, and artifact-wr
   // fail: 1 command (error)
   // denied: 1 command (error)
   // throw: 1 command (error)
-  // total = 10
-  assert.equal(receipt.entries.length, 10);
+  // nonjson: 1 command (error)
+  // total = 11
+  assert.equal(receipt.entries.length, 11);
 
   assert.deepEqual(receipt.entries[0], {
     id: 'c-forma-eval',
@@ -947,10 +969,26 @@ test('extractToolReadReceiptFromLog extracts command, file-read, and artifact-wr
   assert.equal(receipt.entries[9].status, 'error');
   assert.equal(receipt.entries[9].errorDetail, 'out escapes workspace root');
 
-  // Verified file-reads & Output Citation workspace artifact extraction
+  assert.equal(receipt.entries[10].id, 'c-forma-nonjson');
+  assert.equal(receipt.entries[10].kind, 'command');
+  assert.equal(receipt.entries[10].status, 'error');
+  assert.equal(receipt.entries[10].summary, 'forma eval --out models/corrupt.glb models/corrupt.forma');
+  assert.equal(receipt.entries[10].errorDetail, 'unexpected non-json crash output');
+
+  // run_forma command summary write paths (--out/--render/--draw) MUST NOT grant command-read credit
+  assert.equal(commandEntryReferencesWorkspacePath(receipt.entries[0], 'models/bracket.glb'), false);
+  assert.equal(commandEntryReferencesWorkspacePath(receipt.entries[0], 'models/bracket_iso.png'), false);
+  assert.equal(commandEntryReferencesWorkspacePath(receipt.entries[0], 'models/bracket.svg'), false);
+  assert.equal(hasVerifiedCommandFileRead(receipt, 'models/bracket.glb'), false);
+  assert.equal(hasVerifiedCommandFileRead(receipt, 'models/bracket_iso.png'), false);
+  assert.equal(hasVerifiedCommandFileRead(receipt, 'models/bracket.svg'), false);
+  assert.equal(hasVerifiedFileRead(receipt, 'models/bracket.glb'), false);
+
+  // Verified file-reads come strictly from explicit `file-read` entries
   assert.equal(hasVerifiedFileRead(receipt, 'models/bracket.forma'), true);
   assert.equal(hasVerifiedFileRead(receipt, 'models/existing.stl'), true);
   assert.equal(hasVerifiedFileRead(receipt, 'models/broken.forma'), false);
+  assert.equal(hasVerifiedFileRead(receipt, 'models/corrupt.forma'), false);
   assert.equal(hasVerifiedFileRead(receipt, '../secret.forma'), false);
 
   const decoded = decodeGraph({

@@ -1093,3 +1093,73 @@ test('Fix #9: carried-session ancestor reads (stopping at output-citation cuts),
   };
   assert.equal(resolveInlineCitation('[S1:p3]', cutFollowUpCtx)?.tier, 'self-annotated');
 });
+
+test('run_forma command summary write paths (--out/--render/--draw) do not grant false okCommandReads credit in inline citations', () => {
+  const nodes = makeFixtureNodes();
+  const formaReceipt: TurnToolReadReceipt = {
+    version: 1,
+    sessionId: 'sess-forma-cite',
+    turn: 1,
+    extractedAt: '2026-12-06T15:00:00.000Z',
+    entries: [
+      {
+        id: 'c-forma-eval',
+        kind: 'command',
+        tool: 'run_forma',
+        status: 'ok',
+        summary: 'forma eval --out models/bracket.glb --render models/bracket_iso.png --draw models/bracket.svg --json models/bracket.forma',
+      },
+      {
+        id: 'c-forma-eval:read:1',
+        kind: 'file-read',
+        tool: 'run_forma',
+        status: 'ok',
+        path: 'models/bracket.forma',
+      },
+      {
+        id: 'c-forma-eval:artifact:1',
+        kind: 'artifact-write',
+        tool: 'run_forma',
+        status: 'ok',
+        path: 'models/bracket.glb',
+      },
+      {
+        id: 'c-forma-eval:artifact:2',
+        kind: 'artifact-write',
+        tool: 'run_forma',
+        status: 'ok',
+        path: 'models/bracket_iso.png',
+      },
+      {
+        id: 'c-forma-eval:artifact:3',
+        kind: 'artifact-write',
+        tool: 'run_forma',
+        status: 'ok',
+        path: 'models/bracket.svg',
+      },
+    ],
+  };
+
+  const provenance = buildTurnProvenanceSnapshot({
+    question: '检查 @models/bracket.forma 并引用 @models/bracket.glb @models/bracket_iso.png @models/bracket.svg',
+    strategy: { kind: 'create', preset: 'standard', compileContext: false, passMode: 'output-citation' },
+    sourceNodeIds: [],
+    nodes,
+    materials: [],
+    capturedAt: '2026-12-06T15:00:00.000Z',
+  });
+
+  const ctx: InlineCitationContext = {
+    provenance,
+    toolReadReceipt: formaReceipt,
+    nodes,
+  };
+
+  // Explicit `file-read` entry verifies the input script
+  assert.equal(resolveInlineCitation('@models/bracket.forma', ctx)?.tier, 'verified');
+
+  // Output write paths appearing in `run_forma` command summary MUST NOT verify as read
+  assert.equal(resolveInlineCitation('@models/bracket.glb', ctx)?.tier, 'self-annotated');
+  assert.equal(resolveInlineCitation('@models/bracket_iso.png', ctx)?.tier, 'self-annotated');
+  assert.equal(resolveInlineCitation('@models/bracket.svg', ctx)?.tier, 'self-annotated');
+});

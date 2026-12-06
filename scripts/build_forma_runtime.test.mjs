@@ -475,6 +475,28 @@ test('readAndVerifyFormaRuntime fails closed on tampered binary, tampered LICENS
       () => readAndVerifyFormaRuntime({ runtimeDir: workDir, verifyChecksums: true }),
       /escape|invalid/i,
     );
+
+    // Delegates to canonical resolveManagedFormaRuntime: rejects bad distributionBoundary, stray forma-mcp, and symlinks
+    const badBoundary = { ...manifest, distributionBoundary: 'linked-library' };
+    writeFileSync(join(formaRoot, 'runtime.json'), JSON.stringify(badBoundary, null, 2), 'utf8');
+    assert.throws(
+      () => readAndVerifyFormaRuntime({ runtimeDir: workDir, verifyChecksums: true }),
+      /distributionBoundary/i,
+    );
+
+    writeFileSync(join(formaRoot, 'runtime.json'), JSON.stringify(manifest, null, 2), 'utf8');
+    writeFileSync(join(formaRoot, 'forma-mcp'), 'forbidden', 'utf8');
+    assert.throws(
+      () => readAndVerifyFormaRuntime({ runtimeDir: workDir, verifyChecksums: true }),
+      /forma-mcp/i,
+    );
+    rmSync(join(formaRoot, 'forma-mcp'));
+
+    symlinkSync('forma', join(formaRoot, 'sneaky-link'));
+    assert.throws(
+      () => readAndVerifyFormaRuntime({ runtimeDir: workDir, verifyChecksums: true }),
+      /symbolic link|symlink/i,
+    );
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }

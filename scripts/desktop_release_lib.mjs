@@ -90,48 +90,60 @@ export function classifyReleaseArtifactPlatform(fileName) {
 }
 
 /**
+ * Recompute SHA-256 `files` digests and `codesignedAt` in `<subRoot>/runtime.json`.
+ * Returns `{ manifestPath, updatedFiles }` if `runtime.json` exists, or `null` otherwise.
+ */
+export function rehashSingleRuntimeManifest(subRoot, { manageReadOnly = true } = {}) {
+  const resolvedRoot = resolve(subRoot);
+  const manifestPath = join(resolvedRoot, 'runtime.json');
+  if (!existsSync(manifestPath)) return null;
+
+  const startedReadOnly =
+    manageReadOnly
+    && process.platform !== 'win32'
+    && ((statSync(resolvedRoot).mode & 0o200) === 0 || (statSync(manifestPath).mode & 0o200) === 0);
+  if (startedReadOnly) {
+    setTreeWritable(resolvedRoot);
+  } else {
+    try {
+      chmodSync(manifestPath, (statSync(manifestPath).mode & 0o777) | 0o200);
+    } catch {
+      /* best effort */
+    }
+  }
+
+  try {
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    const updatedFiles = [];
+    if (manifest.files && typeof manifest.files === 'object') {
+      for (const rel of Object.keys(manifest.files)) {
+        const targetFile = resolve(resolvedRoot, rel);
+        if (existsSync(targetFile) && statSync(targetFile).isFile()) {
+          manifest.files[rel] = sha256File(targetFile);
+          updatedFiles.push(rel);
+        }
+      }
+      manifest.codesignedAt = new Date().toISOString();
+      writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+    }
+    return { manifestPath, updatedFiles };
+  } finally {
+    if (startedReadOnly) {
+      setTreeReadOnly(resolvedRoot);
+    }
+  }
+}
+
+/**
  * Recompute SHA-256 `files` digests and `codesignedAt` in `python/runtime.json` and
  * `forma/runtime.json` after Windows SignPath overlays signed core PEs.
  */
 export function rehashRuntimeManifests(runtimeDir, { subdirs = ['python', 'forma'] } = {}) {
   const updated = [];
   for (const subdir of subdirs) {
-    const subRoot = resolve(runtimeDir, subdir);
-    const manifestPath = join(subRoot, 'runtime.json');
-    if (!existsSync(manifestPath)) continue;
-
-    const startedReadOnly =
-      process.platform !== 'win32'
-      && ((statSync(subRoot).mode & 0o200) === 0 || (statSync(manifestPath).mode & 0o200) === 0);
-    if (startedReadOnly) {
-      setTreeWritable(subRoot);
-    } else {
-      try {
-        chmodSync(manifestPath, (statSync(manifestPath).mode & 0o777) | 0o200);
-      } catch {
-        /* best effort */
-      }
-    }
-
-    try {
-      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-      const updatedFiles = [];
-      if (manifest.files && typeof manifest.files === 'object') {
-        for (const rel of Object.keys(manifest.files)) {
-          const targetFile = resolve(subRoot, rel);
-          if (existsSync(targetFile) && statSync(targetFile).isFile()) {
-            manifest.files[rel] = sha256File(targetFile);
-            updatedFiles.push(rel);
-          }
-        }
-        manifest.codesignedAt = new Date().toISOString();
-        writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
-      }
-      updated.push({ subdir, manifestPath, updatedFiles });
-    } finally {
-      if (startedReadOnly) {
-        setTreeReadOnly(subRoot);
-      }
+    const result = rehashSingleRuntimeManifest(resolve(runtimeDir, subdir));
+    if (result) {
+      updated.push({ subdir, ...result });
     }
   }
   return updated;

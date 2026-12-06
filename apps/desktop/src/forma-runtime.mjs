@@ -1,5 +1,5 @@
 /**
- * ADR-0021 standalone Forma CLI Base Managed Runtime resolver & environment sanitizer.
+ * ADR-0021 standalone Forma CLI Base Managed Runtime resolver.
  *
  * Packaged mode (`allowDevFallback: false`, `verifyChecksums: true`) fails closed on
  * `runtime/forma/runtime.json`, verifying schema, aggregate distribution boundary
@@ -24,7 +24,6 @@ import {
   statSync,
 } from 'node:fs';
 import { basename, join, resolve, sep } from 'node:path';
-import { isSecretEnvVariable } from './python-runtime.mjs';
 
 export const FORMA_RUNTIME_SUBDIR = 'forma';
 export const FORMA_DISTRIBUTION_BOUNDARY = 'aggregate-standalone-binary';
@@ -229,7 +228,8 @@ function findFormaOnPath({ env = process.env, platform = process.platform, which
     const found = whichFn(defaultExeName, { env, platform });
     if (typeof found === 'string' && found.trim()) {
       const resolved = resolve(found.trim());
-      if (!FORBIDDEN_MCP_RE.test(basename(resolved))) {
+      const base = basename(resolved);
+      if (!FORBIDDEN_MCP_RE.test(base) && !(platform === 'win32' && /\.(?:cmd|bat)$/i.test(base))) {
         return resolved;
       }
     }
@@ -240,9 +240,8 @@ function findFormaOnPath({ env = process.env, platform = process.platform, which
   if (typeof rawPath !== 'string' || !rawPath.trim()) return null;
 
   const pathDelimiter = platform === 'win32' ? ';' : ':';
-  const candidateNames = platform === 'win32'
-    ? ['forma.exe', 'forma.cmd', 'forma.bat']
-    : ['forma'];
+  // On Windows, Node 22 `execFile(..., { shell: false })` rejects `.cmd`/`.bat` with EINVAL (CVE-2024-27980).
+  const candidateNames = platform === 'win32' ? ['forma.exe'] : ['forma'];
 
   for (const rawDir of rawPath.split(pathDelimiter)) {
     const trimmed = platform === 'win32'
@@ -257,31 +256,6 @@ function findFormaOnPath({ env = process.env, platform = process.platform, which
     }
   }
   return null;
-}
-
-/**
- * Strip model/provider secrets from a Forma subprocess environment and optionally
- * inject `PHYTORY_FORMA_BIN` without mutating or prepending `PATH`.
- */
-export function buildManagedFormaEnv({
-  baseEnv = process.env,
-  extraEnv = {},
-  formaBin = null,
-} = {}) {
-  const clean = {};
-  for (const [key, val] of Object.entries(baseEnv)) {
-    if (val === undefined || isSecretEnvVariable(key)) continue;
-    clean[key] = String(val);
-  }
-  for (const [key, val] of Object.entries(extraEnv)) {
-    if (isSecretEnvVariable(key)) continue;
-    if (val === undefined) delete clean[key];
-    else clean[key] = String(val);
-  }
-  if (typeof formaBin === 'string' && formaBin.trim()) {
-    clean.PHYTORY_FORMA_BIN = formaBin.trim();
-  }
-  return clean;
 }
 
 /**
