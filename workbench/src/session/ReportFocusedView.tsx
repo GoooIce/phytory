@@ -7,7 +7,13 @@ import type {
   ReportStageCard,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { Icon } from '../canvas/icons.tsx';
-import { IsolatedDomainPanel } from '../evidence/IsolatedDomainPanel.tsx';
+import {
+  IsolatedDomainPanel,
+  type IsolatedPanelReturnRejectedInfo,
+  type IsolatedPanelStageCiteEvent,
+  type IsolatedPanelStageSelectEvent,
+  type IsolatedPanelStageSendCanvasEvent,
+} from '../evidence/IsolatedDomainPanel.tsx';
 import type {
   PackStageActionEnvelope,
   SelectedVariableRef,
@@ -34,6 +40,8 @@ export interface ReportFocusedViewProps {
   loading?: boolean;
   error?: string | null;
   activeFilters: Record<string, ReportFilterValue>;
+  sharedFilters?: Record<string, ReportFilterValue>;
+  sharedFilterDefs?: readonly ReportFilterDef[];
   updatedByAgent: boolean;
   selectedRows: readonly number[];
   packAction?: PackStageActionEnvelope | null;
@@ -55,6 +63,10 @@ export interface ReportFocusedViewProps {
   onFocusEntity?: (entity: FocusedEntityRef) => void;
   onSelectVariable?: (variable: SelectedVariableRef) => void;
   onCiteEntity?: (chip: StageEntityCitePayload) => void;
+  onIsolatedStageSelect?: (event: IsolatedPanelStageSelectEvent) => void;
+  onIsolatedStageCite?: (card: ReportStageCard, event: IsolatedPanelStageCiteEvent) => void;
+  onIsolatedStageSendCanvas?: (card: ReportStageCard, event: IsolatedPanelStageSendCanvasEvent) => void;
+  onIsolatedReturnRejected?: (info: IsolatedPanelReturnRejectedInfo) => void;
 }
 
 function resolveInitialFilterValues(
@@ -106,6 +118,8 @@ export function ReportFocusedView({
   loading = false,
   error = null,
   activeFilters,
+  sharedFilters,
+  sharedFilterDefs,
   updatedByAgent,
   selectedRows,
   packAction = null,
@@ -127,6 +141,10 @@ export function ReportFocusedView({
   onFocusEntity,
   onSelectVariable,
   onCiteEntity,
+  onIsolatedStageSelect,
+  onIsolatedStageCite,
+  onIsolatedStageSendCanvas,
+  onIsolatedReturnRejected,
 }: ReportFocusedViewProps) {
   const isEn = locale === 'en';
   const filterDefs = useMemo(() => card.filters ?? [], [card.filters]);
@@ -537,10 +555,18 @@ export function ReportFocusedView({
             payload={{
               reportId: card.id,
               filters: activeFilters,
+              sharedFilters: sharedFilters ?? {},
+              focusedEntity: focusedEntity ?? null,
+              excludeSemanticMissing: effectiveExcludeMissing,
               readOnly: true,
               focused: true,
             }}
             stageAction={packAction}
+            sharedFilterDefs={sharedFilterDefs}
+            onStageSelect={onIsolatedStageSelect}
+            onStageCite={onIsolatedStageCite ? (evt) => onIsolatedStageCite(card, evt) : undefined}
+            onStageSendCanvas={onIsolatedStageSendCanvas ? (evt) => onIsolatedStageSendCanvas(card, evt) : undefined}
+            onReturnRejected={onIsolatedReturnRejected}
             compact={false}
           />
         ) : (

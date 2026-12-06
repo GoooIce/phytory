@@ -5,8 +5,15 @@ import type {
   ReportStageCard,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import {
+  MAX_STAGE_CONTEXT_PREFIX_BYTES,
+  buildCardFromIsolatedPanelSendCanvas,
   buildCitedReportsContextPrefix,
+  buildIsolatedPanelCitationChip,
   buildReportCitationChip,
+  buildStageContextChipPayload,
+  buildStageContextPrefix,
+  buildStageContextSnapshot,
+  composeSessionTurnPrompt,
   extractStageEventsFromSessionLog,
   useSessionStageStore,
 } from './session-stage-store.ts';
@@ -647,4 +654,314 @@ test('selective cross-card subscription refresh queries ONLY visible ready non-s
   assert.equal(afterReset.excludeSemanticMissing, true);
   assert.equal(afterReset.sharedFilters.site, 'all');
   assert.deepEqual(queriedBodies.map((b) => b.reportId), ['card-bg-hidden']);
+});
+
+test('Stage Context chip payload & prompt prefix stay <= 1 KiB, exclude raw table rows, and honor turn/workspace dismissal', () => {
+  useSessionStageStore.getState().reset();
+  const wsId = 'ws-ctx';
+  const hugeRows = Array.from({ length: 120 }, (_, idx) => ({
+    row_id: `ROW-${idx}`,
+    secret_raw_cell: `RAW_TABLE_VALUE_SHOULD_NEVER_APPEAR_${idx}`,
+  }));
+  useSessionStageStore.getState().seedCards(wsId, [
+    {
+      id: 'cohort-summary',
+      kind: 'preset',
+      title: '队列概览',
+      badge: 'DUCKDB',
+      source: 'workspace_local',
+      stageViewId: 'cohort-overview',
+      status: 'ready',
+      pinned: false,
+      stale: false,
+      table: { columns: ['row_id', 'secret_raw_cell'], rows: hugeRows, totalRows: 120, truncated: false },
+    },
+    {
+      id: 'trajectory-trend',
+      kind: 'preset',
+      title: '纵向趋势',
+      badge: 'DUCKDB',
+      source: 'workspace_local',
+      stageViewId: 'cohort-overview',
+      status: 'ready',
+      pinned: false,
+      stale: false,
+    },
+  ]);
+  useSessionStageStore.getState().seedStageState(wsId, {
+    loadedOnce: true,
+    activeStageViewId: 'cohort-overview',
+    stageViews: [
+      {
+        id: 'cohort-overview',
+        title: '纵向队列总览',
+        sharedFilters: [
+          {
+            key: 'site',
+            label: '中心',
+            type: 'select',
+            required: false,
+            options: [{ value: 'S1', label: '中心一' }],
+          },
+        ],
+        readOnly: true,
+      },
+    ],
+    sharedFilters: { site: 'S1', note_kw: 'x'.repeat(240) },
+    excludeSemanticMissing: true,
+    focusedEntity: { key: 'subject_id', value: 'SUBJ-104', label: '受试者 SUBJ-104' },
+    selectedVariable: { name: 'SCORE_RAW', label: '原始评分', group: '量表', missingCodes: [-4, 88, 99, 8888, 9999] },
+    analysisIndexFingerprint: 'duckdb-fp-9988aabb',
+  });
+  useSessionStageStore.getState().focusReport(wsId, 'trajectory-trend');
+
+  const slice = useSessionStageStore.getState().getWorkspaceSlice(wsId);
+  const payload = buildStageContextChipPayload(wsId, slice);
+  assert.ok(payload);
+  assert.equal(payload.workspaceId, wsId);
+  assert.equal(payload.stageViewId, 'cohort-overview');
+  assert.equal(payload.stageViewTitle, '纵向队列总览');
+  assert.equal(payload.excludeSemanticMissing, true);
+  assert.equal(payload.activeReportId, 'trajectory-trend');
+  assert.equal(payload.focusedEntity?.value, 'SUBJ-104');
+  assert.equal(payload.selectedVariable?.name, 'SCORE_RAW');
+  assert.ok(Buffer.byteLength(JSON.stringify(payload), 'utf8') <= MAX_STAGE_CONTEXT_PREFIX_BYTES);
+
+  const snapshot = buildStageContextSnapshot(wsId, slice);
+  assert.ok(snapshot);
+  assert.deepEqual(snapshot.visibleCardIds, ['cohort-summary', 'trajectory-trend']);
+  assert.ok(snapshot.byteLength <= MAX_STAGE_CONTEXT_PREFIX_BYTES, `expected <= 1024 bytes, got ${snapshot.byteLength}`);
+  assert.equal(Buffer.byteLength(snapshot.prefix, 'utf8'), snapshot.byteLength);
+  assert.match(snapshot.prefix, /^\[当前工作区舞台上下文\]\n/);
+  assert.match(snapshot.prefix, /\n\[\/当前工作区舞台上下文\]$/);
+  assert.match(snapshot.prefix, /纵向队列总览/);
+  assert.match(snapshot.prefix, /SUBJ-104/);
+  assert.match(snapshot.prefix, /SCORE_RAW/);
+  assert.match(snapshot.prefix, /trajectory-trend/);
+  assert.match(snapshot.prefix, /duckdb-fp-9988aabb/);
+  assert.doesNotMatch(snapshot.prefix, /RAW_TABLE_VALUE_SHOULD_NEVER_APPEAR/);
+
+  // Composes cleanly alongside explicit cited reports
+  useSessionStageStore.getState().citeReport(wsId, {
+    reportId: 'cohort-summary',
+    title: '队列概览',
+    snapshotSummary: '共 120 行',
+  });
+  const composedBoth = composeSessionTurnPrompt({
+    userText: '请对比异常受试者走势',
+    workspaceId: wsId,
+    slice: useSessionStageStore.getState().getWorkspaceSlice(wsId),
+  });
+  assert.match(composedBoth, /^\[当前工作区舞台上下文\][\s\S]*\[\/当前工作区舞台上下文\]\n\n\[已引用工作区报表上下文\][\s\S]*\[\/已引用工作区报表上下文\]\n\n请对比异常受试者走势$/);
+
+  // One-click turn dismissal suppresses Stage Context only for current turn, then resets cleanly after send
+  useSessionStageStore.getState().dismissStageContextForTurn(wsId);
+  const dismissedSlice = useSessionStageStore.getState().getWorkspaceSlice(wsId);
+  assert.equal(dismissedSlice.stageContextDismissedForTurn, true);
+  assert.equal(buildStageContextPrefix(wsId, dismissedSlice), '');
+  const composedTurnDismissed = composeSessionTurnPrompt({
+    userText: '本轮不附带舞台态',
+    workspaceId: wsId,
+    slice: dismissedSlice,
+  });
+  assert.doesNotMatch(composedTurnDismissed, /\[当前工作区舞台上下文\]/);
+  assert.match(composedTurnDismissed, /\[已引用工作区报表上下文\]/);
+
+  // Resetting turn dismissal restores default attachment when workspace toggle is enabled
+  useSessionStageStore.getState().resetStageContextTurnDismissal(wsId);
+  assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).stageContextDismissedForTurn, false);
+  assert.ok(buildStageContextPrefix(wsId, useSessionStageStore.getState().getWorkspaceSlice(wsId)).length > 0);
+
+  // Explicit workspace-level disable stays disabled even after resetStageContextTurnDismissal
+  useSessionStageStore.getState().setStageContextEnabled(wsId, false);
+  useSessionStageStore.getState().resetStageContextTurnDismissal(wsId);
+  assert.equal(buildStageContextPrefix(wsId, useSessionStageStore.getState().getWorkspaceSlice(wsId)), '');
+
+  // Explicit restore re-enables both workspace and turn state
+  useSessionStageStore.getState().restoreStageContextForTurn(wsId);
+  assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).stageContextEnabled, true);
+  assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).stageContextDismissedForTurn, false);
+  assert.ok(buildStageContextPrefix(wsId, useSessionStageStore.getState().getWorkspaceSlice(wsId)).length > 0);
+
+  // Unbound workspace returns null / empty prefix
+  assert.equal(buildStageContextChipPayload(null, useSessionStageStore.getState().getWorkspaceSlice(null)), null);
+  assert.equal(buildStageContextPrefix(null, useSessionStageStore.getState().getWorkspaceSlice(null)), '');
+});
+
+test('extractStageEventsFromSessionLog and applyStageAction handle extended actions with agent-updated badges and fail-closed rejection', async () => {
+  useSessionStageStore.getState().reset();
+  const wsId = 'ws-ext-actions';
+  useSessionStageStore.getState().seedStageState(wsId, {
+    loadedOnce: true,
+    activeStageViewId: 'overview-v1',
+    stageViews: [
+      {
+        id: 'overview-v1',
+        title: '基线总览',
+        sharedFilters: [{ key: 'site', label: '中心', type: 'select', required: false, options: [{ value: 'S1', label: 'S1' }, { value: 'S2', label: 'S2' }] }],
+        readOnly: true,
+      },
+      {
+        id: 'detail-v2',
+        title: '亚组细查',
+        sharedFilters: [{ key: 'site', label: '中心', type: 'select', required: false, options: [{ value: 'S1', label: 'S1' }, { value: 'S2', label: 'S2' }] }],
+        readOnly: true,
+      },
+    ],
+  });
+
+  const log = [
+    JSON.stringify({ type: 'session', id: 'sess-ext' }),
+    JSON.stringify({ type: 'user/message', seq: 1, data: { content: '切换到亚组细查并筛选 S2，聚焦 SUBJ-77' } }),
+    JSON.stringify({
+      type: 'tool/result',
+      seq: 2,
+      data: {
+        name: 'emit_stage_action',
+        output: {
+          schema_version: 'stage-action/1',
+          action: 'switch_stage_view',
+          stageViewId: 'detail-v2',
+          read_only: true,
+        },
+      },
+    }),
+    JSON.stringify({
+      type: 'tool/result',
+      seq: 3,
+      data: {
+        name: 'emit_stage_action',
+        output: {
+          schema_version: 'stage-action/1',
+          action: 'set_shared_filters',
+          filters: { site: 'S2' },
+          excludeSemanticMissing: false,
+          read_only: true,
+        },
+      },
+    }),
+    JSON.stringify({
+      type: 'tool/result',
+      seq: 4,
+      data: {
+        name: 'emit_stage_action',
+        output: {
+          schema_version: 'stage-action/1',
+          action: 'focus_entity',
+          entity: { key: 'subject_id', value: 'SUBJ-77', label: '受试者 SUBJ-77' },
+          read_only: true,
+        },
+      },
+    }),
+    JSON.stringify({
+      type: 'tool/result',
+      seq: 5,
+      data: {
+        name: 'emit_stage_action',
+        output: {
+          schema_version: 'stage-action/1',
+          action: 'set_shared_filters',
+          filters: { site: 'S1' },
+          writesTruth: true,
+        },
+      },
+    }),
+  ].join('\n');
+
+  const extracted = extractStageEventsFromSessionLog(log);
+  assert.equal(extracted.length, 4);
+  assert.equal(extracted[0]?.action, 'switch_stage_view');
+  assert.equal(extracted[0]?.stageViewId, 'detail-v2');
+  assert.match(extracted[0]?.summary ?? '', /切换视角/);
+  assert.equal(extracted[1]?.action, 'set_shared_filters');
+  assert.match(extracted[1]?.summary ?? '', /共享筛选/);
+  assert.equal(extracted[2]?.action, 'focus_entity');
+  assert.match(extracted[2]?.summary ?? '', /SUBJ-77/);
+
+  useSessionStageStore.getState().ingestSessionLogEvents(wsId, log, { autoRefresh: false });
+  const sliceAfter = useSessionStageStore.getState().getWorkspaceSlice(wsId);
+  assert.equal(sliceAfter.activeStageViewId, 'detail-v2');
+  assert.equal(sliceAfter.sharedFilters.site, 'S2');
+  assert.equal(sliceAfter.excludeSemanticMissing, false);
+  assert.equal(sliceAfter.focusedEntity?.value, 'SUBJ-77');
+  assert.equal(sliceAfter.agentUpdatedSharedFilterKeys.site, true);
+  assert.equal(sliceAfter.agentUpdatedSemanticMissing, true);
+  assert.equal(sliceAfter.agentUpdatedFocusedEntity, true);
+  // Malformed/mutating action (#5) was rejected fail-closed with a non-blocking notice and did NOT overwrite site=S2
+  assert.equal(sliceAfter.fallbackNotices.length, 1);
+  assert.equal(sliceAfter.actionLog.find((entry) => entry.id === 'sess-ext:stage:5')?.applied, false);
+
+  // Manual user interactions clear corresponding agent-updated markers
+  await useSessionStageStore.getState().setSharedFilters(wsId, { site: 'S1' }, { refresh: false });
+  assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).agentUpdatedSharedFilterKeys.site, false);
+  await useSessionStageStore.getState().setExcludeSemanticMissing(wsId, true, { refresh: false });
+  assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).agentUpdatedSemanticMissing, false);
+  await useSessionStageStore.getState().setFocusedEntity(wsId, null, { refresh: false });
+  assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).agentUpdatedFocusedEntity, false);
+});
+
+test('composerPrefillDraft and isolated panel snapshot/citation builders preserve read-only contracts', () => {
+  useSessionStageStore.getState().reset();
+  const wsId = 'ws-panel-helpers';
+  useSessionStageStore.getState().setComposerPrefillDraft(wsId, {
+    text: '请解释候选实体 G-42 的排序依据',
+    panelId: 'mini-panel-1',
+  });
+  const pending = useSessionStageStore.getState().getWorkspaceSlice(wsId).composerPrefillDraft;
+  assert.ok(pending);
+  assert.equal(pending.text, '请解释候选实体 G-42 的排序依据');
+  useSessionStageStore.getState().consumeComposerPrefillDraft(wsId, pending.id);
+  assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).composerPrefillDraft, null);
+
+  const chip = buildIsolatedPanelCitationChip(
+    {
+      id: 'mini-panel-1',
+      title: '网络微面板',
+      badge: 'metrics-pack',
+    },
+    {
+      type: 'phytory:stage-cite',
+      panelId: 'mini-panel-1',
+      citation: {
+        title: '关键节点 G-42',
+        summary: '连通度 18，显著富集于模块 M3',
+        entityId: 'G-42',
+        entityLabel: '节点 G-42',
+        fields: { degree: 18, module: 'M3' },
+      },
+      draftPrompt: '请进一步分析 G-42',
+      readOnly: true,
+    },
+  );
+  assert.equal(chip.title, '关键节点 G-42');
+  assert.match(chip.filterSummary ?? '', /degree=18/);
+  assert.match(chip.snapshotSummary ?? '', /连通度 18/);
+
+  const card = buildCardFromIsolatedPanelSendCanvas(
+    {
+      id: 'mini-panel-1',
+      badge: 'metrics-pack',
+      source: 'domain_pack',
+      packId: 'metrics-pack',
+    },
+    {
+      type: 'phytory:stage-send-canvas',
+      panelId: 'mini-panel-1',
+      report: {
+        id: 'panel-snapshot-1',
+        title: '模块 M3 拓扑快照',
+        subtitle: '只读微面板投影',
+        blocks: [{ id: 's1', kind: 'summary', title: '摘要', markdown: '共 12 个节点。' }],
+        provenance: { module: 'M3' },
+      },
+      readOnly: true,
+    },
+    useSessionStageStore.getState().getWorkspaceSlice(wsId),
+  );
+  assert.ok(card);
+  assert.equal(card.id, 'panel-snapshot-1');
+  assert.equal(card.title, '模块 M3 拓扑快照');
+  assert.equal(card.blocks?.length, 1);
+  assert.equal(card.provenance?.panelId, 'mini-panel-1');
+  assert.ok(card.fingerprint);
 });

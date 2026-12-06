@@ -10,13 +10,21 @@ import { z } from 'zod';
 import type {
   FocusedEntityRef,
   ReportCardSpan,
+  ReportFilterDef,
+  ReportFilterValue,
   ReportStageBlock,
   ReportStageCard,
   ReportStageTable,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { Icon } from '../canvas/icons.tsx';
 import { SafeMarkdownView } from '../canvas/materials/SafeMarkdownView.tsx';
-import { IsolatedDomainPanel } from '../evidence/IsolatedDomainPanel.tsx';
+import {
+  IsolatedDomainPanel,
+  type IsolatedPanelReturnRejectedInfo,
+  type IsolatedPanelStageCiteEvent,
+  type IsolatedPanelStageSelectEvent,
+  type IsolatedPanelStageSendCanvasEvent,
+} from '../evidence/IsolatedDomainPanel.tsx';
 import { AnalysisChartList } from '../figures/AnalysisChartSurface.tsx';
 import {
   CopilotSurface,
@@ -873,6 +881,8 @@ export interface ReportStageCardProps {
   loading?: boolean;
   error?: string | null;
   activeFilters?: Record<string, unknown>;
+  sharedFilters?: Record<string, ReportFilterValue>;
+  sharedFilterDefs?: readonly ReportFilterDef[];
   packAction?: PackStageActionEnvelope | null;
   focusedEntity?: FocusedEntityRef | null;
   selectedVariable?: SelectedVariableRef | null;
@@ -890,6 +900,10 @@ export interface ReportStageCardProps {
   onFocusEntity?: (entity: FocusedEntityRef) => void;
   onSelectVariable?: (variable: SelectedVariableRef) => void;
   onCiteEntity?: (chip: StageEntityCitePayload) => void;
+  onIsolatedStageSelect?: (event: IsolatedPanelStageSelectEvent) => void;
+  onIsolatedStageCite?: (card: ReportStageCard, event: IsolatedPanelStageCiteEvent) => void;
+  onIsolatedStageSendCanvas?: (card: ReportStageCard, event: IsolatedPanelStageSendCanvasEvent) => void;
+  onIsolatedReturnRejected?: (info: IsolatedPanelReturnRejectedInfo) => void;
 }
 
 /**
@@ -908,6 +922,8 @@ export function ReportStageCard({
   loading = false,
   error = null,
   activeFilters,
+  sharedFilters,
+  sharedFilterDefs,
   packAction = null,
   focusedEntity = null,
   selectedVariable = null,
@@ -925,6 +941,10 @@ export function ReportStageCard({
   onFocusEntity,
   onSelectVariable,
   onCiteEntity,
+  onIsolatedStageSelect,
+  onIsolatedStageCite,
+  onIsolatedStageSendCanvas,
+  onIsolatedReturnRejected,
 }: ReportStageCardProps) {
   const isEn = locale === 'en';
   const badgeLabel = badgeTextForCard(card, locale);
@@ -1050,9 +1070,17 @@ export function ReportStageCard({
             payload={{
               reportId: card.id,
               filters: activeFilters ?? card.activeFilters ?? {},
+              sharedFilters: sharedFilters ?? {},
+              focusedEntity: focusedEntity ?? null,
+              excludeSemanticMissing: effectiveCardExcludeMissing,
               readOnly: true,
             }}
             stageAction={packAction}
+            sharedFilterDefs={sharedFilterDefs}
+            onStageSelect={onIsolatedStageSelect}
+            onStageCite={onIsolatedStageCite ? (evt) => onIsolatedStageCite(card, evt) : undefined}
+            onStageSendCanvas={onIsolatedStageSendCanvas ? (evt) => onIsolatedStageSendCanvas(card, evt) : undefined}
+            onReturnRejected={onIsolatedReturnRejected}
             compact
           />
         ) : hasContent ? (

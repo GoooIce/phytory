@@ -19,12 +19,15 @@ import {
   canonicalizeReportFilters,
   normalizeReportStageCard,
   validateStageAction,
+  validateStageContextChipPayload,
   type DomainReportPresetDef,
   type DomainStageActionDef,
   type FocusedEntityRef,
+  type IsolatedPanelReadOnlyReturnEvent,
   type ReportFilterDef,
   type ReportFilterValue,
   type ReportStageCard,
+  type StageContextChipPayload,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import {
   getDomainReportPresets,
@@ -118,15 +121,37 @@ export interface ApplyStageActionResult {
   logEntry: StageActionLogEntry;
 }
 
+export interface ComposerPrefillDraft {
+  id: string;
+  text: string;
+  panelId?: string;
+  createdAt: number;
+}
+
+export interface SynthesizedStageContext {
+  payload: StageContextChipPayload;
+  visibleCardIds: string[];
+  activeViewLabel: string;
+  sharedFilterSummary: string;
+  missingModeLabel: string;
+  focusedEntityLabel: string | null;
+  selectedVariableLabel: string | null;
+  prefix: string;
+  byteLength: number;
+}
+
 export interface ExtractedSessionStageEvent {
   id: string;
   kind: 'stage_action' | 'analysis_chart';
+  action?: string;
   turnIndex: number;
   seq: number;
   toolName: string;
   rawAction: Record<string, unknown>;
   summary: string;
   reportId?: string;
+  stageViewId?: string;
+  focusedEntity?: FocusedEntityRef | null;
 }
 
 export interface WorkspaceStageSlice {
@@ -151,10 +176,15 @@ export interface WorkspaceStageSlice {
   variableDictionaries: VariableDictionarySummary[];
   stageContextEnabled: boolean;
   stageContextDismissedForTurn: boolean;
+  composerPrefillDraft: ComposerPrefillDraft | null;
   focusedReportId: string | null;
   pinnedReportIds: string[];
   filtersByReportId: Record<string, Record<string, ReportFilterValue>>;
   agentUpdatedFilterReportIds: Record<string, boolean>;
+  agentUpdatedSharedFilterKeys: Record<string, boolean>;
+  agentUpdatedSemanticMissing: boolean;
+  agentUpdatedFocusedEntity: boolean;
+  agentUpdatedStageView: boolean;
   selectedRowsByReportId: Record<string, number[]>;
   queryLoadingByReportId: Record<string, boolean>;
   queryErrorByReportId: Record<string, string | null>;
@@ -170,6 +200,27 @@ const UNBOUND_KEY = '__unbound__';
 const MAX_ACTION_LOG = 60;
 const MAX_FALLBACK_NOTICES = 6;
 const MAX_CITED_REPORTS = 8;
+export const MAX_STAGE_CONTEXT_PREFIX_BYTES = 1024;
+
+const utf8Encoder = new TextEncoder();
+
+function utf8ByteLength(text: string): number {
+  return utf8Encoder.encode(text).length;
+}
+
+function truncateUtf8(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return '';
+  if (utf8ByteLength(text) <= maxBytes) return text;
+  let out = '';
+  let used = 0;
+  for (const ch of text) {
+    const len = utf8ByteLength(ch);
+    if (used + len > maxBytes) break;
+    out += ch;
+    used += len;
+  }
+  return out;
+}
 
 const CHART_TOOL_NAMES = new Set([
   'emit_analysis_chart',
@@ -221,10 +272,15 @@ export function createEmptyWorkspaceStageSlice(): WorkspaceStageSlice {
     variableDictionaries: [],
     stageContextEnabled: true,
     stageContextDismissedForTurn: false,
+    composerPrefillDraft: null,
     focusedReportId: null,
     pinnedReportIds: [],
     filtersByReportId: {},
     agentUpdatedFilterReportIds: {},
+    agentUpdatedSharedFilterKeys: {},
+    agentUpdatedSemanticMissing: false,
+    agentUpdatedFocusedEntity: false,
+    agentUpdatedStageView: false,
     selectedRowsByReportId: {},
     queryLoadingByReportId: {},
     queryErrorByReportId: {},
@@ -539,7 +595,16 @@ export function normalizeChartToComposedReportAction(
 
 function summarizeStageAction(
   actionName: string,
-  details: { reportId?: string; title?: string; pinned?: boolean; filters?: Record<string, unknown> },
+  details: {
+    reportId?: string;
+    title?: string;
+    pinned?: boolean;
+    filters?: Record<string, unknown>;
+    stageViewId?: string;
+    stageViewTitle?: string;
+    entity?: FocusedEntityRef | null;
+    excludeSemanticMissing?: boolean;
+  },
 ): string {
   switch (actionName) {
     case 'focus_report':
@@ -549,10 +614,25 @@ function summarizeStageAction(
     case 'set_report_filters': {
       const pairs = Object.entries(details.filters ?? {})
         .slice(0, 3)
-        .map(([k, v]) => `${k}=${String(v)}`)
+        .map(([k, v]) => `${k}=${formatFilterDisplayValue(v)}`)
         .join(', ');
       return `更新报表「${details.title || details.reportId || ''}」筛选${pairs ? `（${pairs}）` : ''}`;
     }
+    case 'set_shared_filters': {
+      const parts = Object.entries(details.filters ?? {})
+        .slice(0, 3)
+        .map(([k, v]) => `${k}=${v === null ? '重置' : formatFilterDisplayValue(v)}`);
+      if (typeof details.excludeSemanticMissing === 'boolean') {
+        parts.push(details.excludeSemanticMissing ? '排除语义缺失码' : '含原始缺失码');
+      }
+      return `更新共享筛选${parts.length > 0 ? `（${parts.join(' · ')}）` : ''}`;
+    }
+    case 'switch_stage_view':
+      return `切换视角「${details.stageViewTitle || details.stageViewId || ''}」`;
+    case 'focus_entity':
+      return details.entity
+        ? `聚焦实体「${details.entity.label || `${details.entity.key}=${details.entity.value}`}」`
+        : '清除当前聚焦实体';
     case 'emit_composed_report':
       return `推送会话产物「${details.title || details.reportId || '组合报表'}」`;
     default:
@@ -737,9 +817,25 @@ export function extractStageEventsFromSessionLog(logText: string): ExtractedSess
         ? parsed.reportId.trim()
         : (typeof reportObj?.id === 'string' ? reportObj.id.trim() : undefined);
       const title = typeof reportObj?.title === 'string' ? reportObj.title.trim() : undefined;
+      const stageViewId = typeof parsed.stageViewId === 'string' && parsed.stageViewId.trim()
+        ? parsed.stageViewId.trim()
+        : undefined;
+      const rawEntity = parsed.entity === null ? null : asRecord(parsed.entity);
+      const focusedEntity: FocusedEntityRef | null | undefined = rawEntity === null
+        ? null
+        : (rawEntity && typeof rawEntity.key === 'string' && rawEntity.value !== undefined
+            ? {
+                key: rawEntity.key.trim(),
+                value: String(rawEntity.value).trim(),
+                ...(typeof rawEntity.label === 'string' && rawEntity.label.trim()
+                  ? { label: rawEntity.label.trim() }
+                  : {}),
+              }
+            : undefined);
       events.push({
         id: `${sessionId || 'log'}:stage:${seq}`,
         kind: 'stage_action',
+        action: actionName,
         turnIndex,
         seq,
         toolName: toolName || STAGE_ACTION_TOOL_NAME,
@@ -749,8 +845,15 @@ export function extractStageEventsFromSessionLog(logText: string): ExtractedSess
           title,
           pinned: typeof parsed.pinned === 'boolean' ? parsed.pinned : undefined,
           filters: asRecord(parsed.filters) ?? undefined,
+          stageViewId,
+          entity: focusedEntity,
+          excludeSemanticMissing: typeof parsed.excludeSemanticMissing === 'boolean'
+            ? parsed.excludeSemanticMissing
+            : undefined,
         }),
         ...(reportId ? { reportId } : {}),
+        ...(stageViewId ? { stageViewId } : {}),
+        ...(focusedEntity !== undefined ? { focusedEntity } : {}),
       });
     }
   }
@@ -875,6 +978,360 @@ export function buildReportCitationChip(
   };
 }
 
+function stageCategoryDisplayTitle(category: StageCategory, locale: 'zh' | 'en' = 'zh'): string {
+  if (category === 'overview') return locale === 'en' ? 'Overview' : '总览';
+  if (category === 'presets') return locale === 'en' ? 'Preset Reports' : '预设报表';
+  if (category === 'artifacts') return locale === 'en' ? 'Session Artifacts' : '会话产物';
+  if (category.startsWith('pack:')) {
+    return locale === 'en' ? `Pack · ${category.slice(5)}` : `领域包 · ${category.slice(5)}`;
+  }
+  return category;
+}
+
+/** Determine whether active workspace stage metadata exists to mount the lightweight Stage Context chip. */
+export function hasActiveStageContextMetadata(
+  workspaceId: string | null | undefined,
+  slice: WorkspaceStageSlice,
+): boolean {
+  if (typeof workspaceId !== 'string' || !workspaceId.trim()) return false;
+  return (
+    slice.cards.length > 0
+    || slice.stageViews.length > 0
+    || slice.activeStageViewId !== null
+    || slice.sharedFilterDefs.length > 0
+    || Object.keys(slice.sharedFilters).length > 0
+    || slice.focusedEntity !== null
+    || slice.selectedVariable !== null
+    || slice.analysisIndexFingerprint !== null
+    || slice.variableDictionary !== null
+    || slice.focusedReportId !== null
+  );
+}
+
+function compactSharedFiltersForChip(
+  sharedFilters: Record<string, ReportFilterValue>,
+  maxEntries: number,
+  maxStringLen: number,
+): Record<string, ReportFilterValue> {
+  const out: Record<string, ReportFilterValue> = {};
+  let count = 0;
+  for (const [key, value] of Object.entries(sharedFilters)) {
+    if (count >= maxEntries) break;
+    if (typeof value === 'string') {
+      const trimmed = value.replace(/\s+/g, ' ').trim();
+      if (!trimmed) continue;
+      out[key] = trimmed.length > maxStringLen ? `${trimmed.slice(0, Math.max(1, maxStringLen - 1))}…` : trimmed;
+      count += 1;
+    } else if (Array.isArray(value)) {
+      const clean = value
+        .slice(0, 6)
+        .map((item) => item.replace(/\s+/g, ' ').trim().slice(0, maxStringLen))
+        .filter(Boolean);
+      if (clean.length === 0) continue;
+      out[key] = clean;
+      count += 1;
+    } else {
+      out[key] = value;
+      count += 1;
+    }
+  }
+  return out;
+}
+
+/**
+ * Synthesize a strictly protocol-validated, lightweight `StageContextChipPayload` (`<= 1 KiB`).
+ * Contains ONLY view, shared filter state, semantic missing-code mode, focused entity / selected
+ * variable definition, active card ID, and index fingerprint — NEVER raw tables or full rows.
+ */
+export function buildStageContextChipPayload(
+  workspaceId: string | null | undefined,
+  slice: WorkspaceStageSlice,
+): StageContextChipPayload | null {
+  if (!hasActiveStageContextMetadata(workspaceId, slice)) return null;
+  const cleanWorkspaceId = workspaceId!.trim();
+  const activeView = resolveActiveStageView(slice);
+  const visibleCards = resolveVisibleStageCards(slice);
+  const rawViewId = activeView?.id ?? slice.activeStageViewId ?? slice.category;
+  const safeViewId = typeof rawViewId === 'string' && REPORT_ID_RE.test(rawViewId) ? rawViewId : undefined;
+  const rawViewTitle = activeView?.title ?? stageCategoryDisplayTitle(slice.category, 'zh');
+  const safeActiveReportId = (
+    slice.focusedReportId && REPORT_ID_RE.test(slice.focusedReportId)
+      ? slice.focusedReportId
+      : (visibleCards[0]?.id && REPORT_ID_RE.test(visibleCards[0].id) ? visibleCards[0].id : null)
+  );
+  const safeFingerprint = typeof slice.analysisIndexFingerprint === 'string' && slice.analysisIndexFingerprint.trim()
+    ? slice.analysisIndexFingerprint.trim().slice(0, 96)
+    : undefined;
+
+  const tiers: Array<{
+    maxFilters: number;
+    maxFilterStrLen: number;
+    includeSelectedVar: boolean;
+    maxMissingCodes: number;
+    includeFingerprint: boolean;
+  }> = [
+    { maxFilters: 8, maxFilterStrLen: 48, includeSelectedVar: true, maxMissingCodes: 8, includeFingerprint: true },
+    { maxFilters: 5, maxFilterStrLen: 24, includeSelectedVar: true, maxMissingCodes: 4, includeFingerprint: true },
+    { maxFilters: 3, maxFilterStrLen: 16, includeSelectedVar: false, maxMissingCodes: 0, includeFingerprint: true },
+    { maxFilters: 0, maxFilterStrLen: 0, includeSelectedVar: false, maxMissingCodes: 0, includeFingerprint: false },
+  ];
+
+  for (const tier of tiers) {
+    const candidate: Record<string, unknown> = {
+      workspaceId: cleanWorkspaceId,
+      ...(safeViewId ? { stageViewId: safeViewId } : {}),
+      ...(rawViewTitle ? { stageViewTitle: rawViewTitle.slice(0, 80) } : {}),
+      ...(tier.includeFingerprint && safeFingerprint ? { analysisIndexFingerprint: safeFingerprint } : {}),
+      excludeSemanticMissing: slice.excludeSemanticMissing,
+      sharedFilters: tier.maxFilters > 0
+        ? compactSharedFiltersForChip(slice.sharedFilters, tier.maxFilters, tier.maxFilterStrLen)
+        : {},
+      focusedEntity: slice.focusedEntity
+        ? {
+            key: slice.focusedEntity.key,
+            value: slice.focusedEntity.value.slice(0, 80),
+            ...(slice.focusedEntity.label ? { label: slice.focusedEntity.label.slice(0, 80) } : {}),
+          }
+        : null,
+      selectedVariable: tier.includeSelectedVar && slice.selectedVariable
+        ? {
+            name: slice.selectedVariable.name,
+            label: slice.selectedVariable.label.slice(0, 80),
+            ...(slice.selectedVariable.group ? { group: slice.selectedVariable.group.slice(0, 48) } : {}),
+            ...(slice.selectedVariable.missingCodes && slice.selectedVariable.missingCodes.length > 0 && tier.maxMissingCodes > 0
+              ? { missingCodes: slice.selectedVariable.missingCodes.slice(0, tier.maxMissingCodes) }
+              : {}),
+          }
+        : null,
+      activeReportId: safeActiveReportId,
+    };
+
+    const checked = validateStageContextChipPayload(candidate);
+    if (checked.ok && utf8ByteLength(JSON.stringify(checked.payload)) <= MAX_STAGE_CONTEXT_PREFIX_BYTES) {
+      return checked.payload;
+    }
+  }
+
+  return null;
+}
+
+const STAGE_CONTEXT_OPEN_TAG = '[当前工作区舞台上下文]';
+const STAGE_CONTEXT_CLOSE_TAG = '[/当前工作区舞台上下文]';
+
+/**
+ * Synthesize both the validated lightweight `StageContextChipPayload` and the concise
+ * bounded (`<= 1 KiB`) structured prompt prefix + display summary fields.
+ */
+export function buildStageContextSnapshot(
+  workspaceId: string | null | undefined,
+  slice: WorkspaceStageSlice,
+  locale: 'zh' | 'en' = 'zh',
+): SynthesizedStageContext | null {
+  const payload = buildStageContextChipPayload(workspaceId, slice);
+  if (!payload) return null;
+
+  const isEn = locale === 'en';
+  const activeView = resolveActiveStageView(slice);
+  const activeViewLabel = activeView?.title
+    ?? (slice.activeStageViewId ? slice.activeStageViewId : stageCategoryDisplayTitle(slice.category, locale));
+  const filterDefs = resolveEffectiveSharedFilterDefs(slice);
+
+  const filterParts = Object.entries(payload.sharedFilters)
+    .filter(([, v]) => v !== null && v !== undefined && v !== '')
+    .map(([k, v]) => {
+      const label = filterDefs.find((d) => d.key === k)?.label || k;
+      return `${label}=${formatFilterDisplayValue(v)}`;
+    });
+  const sharedFilterSummary = filterParts.join(' · ');
+
+  const missingModeLabel = payload.excludeSemanticMissing
+    ? (isEn ? 'Semantic missing excluded' : '已排除语义缺失码')
+    : (isEn ? 'Raw missing included' : '含原始语义缺失码');
+
+  const focusedEntityLabel = payload.focusedEntity
+    ? (payload.focusedEntity.label || `${payload.focusedEntity.key}=${payload.focusedEntity.value}`)
+    : null;
+
+  const selectedVariableLabel = payload.selectedVariable
+    ? `${payload.selectedVariable.name}（${payload.selectedVariable.label}${
+        payload.selectedVariable.missingCodes && payload.selectedVariable.missingCodes.length > 0
+          ? `；缺失码：${payload.selectedVariable.missingCodes.slice(0, 6).join(', ')}`
+          : ''
+      }）`
+    : null;
+
+  const visibleCardIds = resolveVisibleStageCards(slice)
+    .map((c) => c.id)
+    .filter((id) => REPORT_ID_RE.test(id))
+    .slice(0, 8);
+
+  const viewPrefixText = payload.stageViewTitle
+    ? `${payload.stageViewTitle}${payload.stageViewId && payload.stageViewId !== payload.stageViewTitle ? ` (${payload.stageViewId})` : ''}`
+    : (payload.stageViewId ?? stageCategoryDisplayTitle(slice.category, 'zh'));
+
+  const candidateLines: string[] = [
+    `- 视角：${viewPrefixText}`,
+    `- 语义缺失码：${payload.excludeSemanticMissing ? '已排除' : '含原始语义缺失码'}`,
+  ];
+  if (sharedFilterSummary) {
+    candidateLines.push(`- 共享筛选：${sharedFilterSummary}`);
+  }
+  if (focusedEntityLabel) {
+    candidateLines.push(`- 聚焦实体：${focusedEntityLabel}`);
+  }
+  if (selectedVariableLabel) {
+    candidateLines.push(`- 当前变量：${selectedVariableLabel}`);
+  }
+  if (payload.activeReportId) {
+    candidateLines.push(`- 活跃卡片：${payload.activeReportId}`);
+  }
+  if (visibleCardIds.length > 0) {
+    candidateLines.push(`- 可见卡片：${visibleCardIds.join(', ')}`);
+  }
+  if (payload.analysisIndexFingerprint) {
+    candidateLines.push(`- 索引指纹：${payload.analysisIndexFingerprint}`);
+  }
+
+  // Strictly enforce `<= MAX_STAGE_CONTEXT_PREFIX_BYTES` (1 KiB) while keeping closing tag intact
+  const frameOverhead = utf8ByteLength(`${STAGE_CONTEXT_OPEN_TAG}\n\n${STAGE_CONTEXT_CLOSE_TAG}`);
+  const maxBodyBytes = Math.max(0, MAX_STAGE_CONTEXT_PREFIX_BYTES - frameOverhead);
+  const keptLines: string[] = [];
+  let usedBytes = 0;
+
+  for (const rawLine of candidateLines) {
+    const cleanLine = rawLine.replace(/[\r\n]+/g, ' ').trim();
+    const separatorBytes = keptLines.length > 0 ? 1 : 0;
+    const remaining = maxBodyBytes - usedBytes - separatorBytes;
+    if (remaining <= 0) break;
+    const lineBytes = utf8ByteLength(cleanLine);
+    if (lineBytes <= remaining) {
+      keptLines.push(cleanLine);
+      usedBytes += separatorBytes + lineBytes;
+    } else if (remaining >= 16) {
+      const clamped = `${truncateUtf8(cleanLine, remaining - 3)}…`;
+      keptLines.push(clamped);
+      usedBytes += separatorBytes + utf8ByteLength(clamped);
+      break;
+    } else {
+      break;
+    }
+  }
+
+  const prefix = `${STAGE_CONTEXT_OPEN_TAG}\n${keptLines.join('\n')}\n${STAGE_CONTEXT_CLOSE_TAG}`;
+  const byteLength = utf8ByteLength(prefix);
+
+  return {
+    payload,
+    visibleCardIds,
+    activeViewLabel,
+    sharedFilterSummary,
+    missingModeLabel,
+    focusedEntityLabel,
+    selectedVariableLabel,
+    prefix,
+    byteLength,
+  };
+}
+
+/**
+ * Format active lightweight Stage Context metadata into a bounded (`<= 1 KiB`) prompt prefix.
+ * Returns `''` when disabled at workspace level, dismissed for the current turn, or unbound.
+ */
+export function buildStageContextPrefix(
+  workspaceId: string | null | undefined,
+  slice: WorkspaceStageSlice,
+): string {
+  if (!slice.stageContextEnabled || slice.stageContextDismissedForTurn) return '';
+  return buildStageContextSnapshot(workspaceId, slice)?.prefix ?? '';
+}
+
+/**
+ * Compose an outgoing user turn prompt with optional lightweight Stage Context prefix
+ * and optional explicit cited-report context prefix cleanly separated above the user text.
+ */
+export function composeSessionTurnPrompt(options: {
+  userText: string;
+  workspaceId: string | null | undefined;
+  slice: WorkspaceStageSlice;
+}): string {
+  const trimmed = options.userText.trim();
+  const stagePrefix = buildStageContextPrefix(options.workspaceId, options.slice);
+  const citedPrefix = buildCitedReportsContextPrefix(options.slice.citedReports);
+  return [stagePrefix, citedPrefix, trimmed].filter(Boolean).join('\n\n');
+}
+
+/** Build a `CitedReportChip` from a validated `phytory:stage-cite` isolated panel return event. */
+export function buildIsolatedPanelCitationChip(
+  sourceCard: Pick<ReportStageCard, 'id' | 'title' | 'badge'>,
+  event: Extract<IsolatedPanelReadOnlyReturnEvent, { type: 'phytory:stage-cite' }>,
+): Omit<CitedReportChip, 'citedAt'> {
+  const cit = event.citation;
+  const chipId = cit.entityId
+    ? `panel:${event.panelId}:${cit.entityId}`.slice(0, 128)
+    : `panel:${event.panelId}`;
+  const filterParts: string[] = [];
+  if (cit.entityLabel) {
+    filterParts.push(`实体=${cit.entityLabel}`);
+  } else if (cit.entityId) {
+    filterParts.push(`实体=${cit.entityId}`);
+  }
+  if (cit.fields) {
+    for (const [k, v] of Object.entries(cit.fields).slice(0, 6)) {
+      filterParts.push(`${k}=${String(v)}`);
+    }
+  }
+  return {
+    reportId: chipId,
+    title: cit.title || sourceCard.title,
+    badge: sourceCard.badge,
+    ...(filterParts.length > 0 ? { filterSummary: filterParts.join(' · ') } : {}),
+    snapshotSummary: cit.summary,
+  };
+}
+
+/**
+ * Construct a protocol-normalized read-only `ReportStageCard` snapshot from a validated
+ * `phytory:stage-send-canvas` isolated panel return event for handoff via `onSendReportToCanvas`.
+ */
+export function buildCardFromIsolatedPanelSendCanvas(
+  sourceCard: Pick<ReportStageCard, 'id' | 'badge' | 'source' | 'packId' | 'fingerprint' | 'activeFilters'>,
+  event: Extract<IsolatedPanelReadOnlyReturnEvent, { type: 'phytory:stage-send-canvas' }>,
+  slice: WorkspaceStageSlice,
+): ReportStageCard | null {
+  const rep = event.report;
+  const provKey = canonicalizeReportFilters(rep.provenance ?? {});
+  const blocksSig = rep.blocks.map((b) => `${b.id}:${b.kind}`).join(',');
+  const fingerprint = sourceCard.fingerprint
+    ? `${sourceCard.fingerprint}:${event.panelId}:${rep.id}`
+    : `panel:${event.panelId}:${rep.id}:${blocksSig}:${provKey}`.slice(0, 160);
+  const effectiveActiveFilters = Object.keys(slice.sharedFilters).length > 0
+    ? { ...slice.sharedFilters }
+    : sourceCard.activeFilters;
+
+  return normalizeReportStageCard({
+    id: rep.id,
+    kind: 'preset',
+    title: rep.title,
+    ...(rep.subtitle ? { subtitle: rep.subtitle } : {}),
+    badge: rep.badge || sourceCard.badge || '领域微面板快照',
+    source: sourceCard.source || 'domain_pack',
+    ...(sourceCard.packId ? { packId: sourceCard.packId } : {}),
+    status: 'ready',
+    pinned: false,
+    stale: false,
+    fingerprint,
+    ...(effectiveActiveFilters ? { activeFilters: effectiveActiveFilters } : {}),
+    blocks: rep.blocks,
+    provenance: {
+      ...(rep.provenance ?? {}),
+      panelId: event.panelId,
+      sourceCardId: sourceCard.id,
+      mode: 'isolated-panel',
+    },
+    updatedAt: Date.now(),
+  });
+}
+
 export interface SessionStageStoreState {
   byWorkspace: Record<string, WorkspaceStageSlice>;
   lastCanvasHandoff: {
@@ -903,13 +1360,18 @@ export interface SessionStageStoreState {
     },
   ) => Promise<void>;
   setCategory: (workspaceId: string | null, category: StageCategory) => void;
-  setActiveStageView: (workspaceId: string | null, stageViewId: string | null) => void;
+  setActiveStageView: (
+    workspaceId: string | null,
+    stageViewId: string | null,
+    options?: { byAgent?: boolean },
+  ) => void;
   setSharedFilters: (
     workspaceId: string | null,
     patch: Record<string, ReportFilterValue | null | undefined>,
     options?: {
       replace?: boolean;
       excludeSemanticMissing?: boolean;
+      byAgent?: boolean;
       refresh?: boolean;
       debounceMs?: number;
       client?: WorkspaceReportsClient;
@@ -918,12 +1380,12 @@ export interface SessionStageStoreState {
   setExcludeSemanticMissing: (
     workspaceId: string | null,
     exclude: boolean,
-    options?: { refresh?: boolean; debounceMs?: number; client?: WorkspaceReportsClient },
+    options?: { byAgent?: boolean; refresh?: boolean; debounceMs?: number; client?: WorkspaceReportsClient },
   ) => Promise<void>;
   setFocusedEntity: (
     workspaceId: string | null,
     entity: FocusedEntityRef | null,
-    options?: { refresh?: boolean; debounceMs?: number; client?: WorkspaceReportsClient },
+    options?: { byAgent?: boolean; refresh?: boolean; debounceMs?: number; client?: WorkspaceReportsClient },
   ) => Promise<void>;
   setSelectedVariable: (
     workspaceId: string | null,
@@ -934,6 +1396,19 @@ export interface SessionStageStoreState {
     workspaceId: string | null,
     options?: { refresh?: boolean; debounceMs?: number; client?: WorkspaceReportsClient },
   ) => Promise<void>;
+  setStageContextEnabled: (workspaceId: string | null, enabled: boolean) => void;
+  dismissStageContextForTurn: (workspaceId: string | null) => void;
+  restoreStageContextForTurn: (workspaceId: string | null) => void;
+  resetStageContextTurnDismissal: (workspaceId: string | null) => void;
+  setComposerPrefillDraft: (
+    workspaceId: string | null,
+    draft: { text: string; panelId?: string } | null,
+  ) => void;
+  consumeComposerPrefillDraft: (workspaceId: string | null, id?: string) => void;
+  recordFallbackNotice: (
+    workspaceId: string | null,
+    notice: { message: string; action?: string },
+  ) => StageFallbackNotice;
   refreshSubscribedVisibleCards: (
     workspaceId: string | null,
     change: StageRefreshChange,
@@ -974,6 +1449,11 @@ export interface SessionStageStoreState {
         | 'variableDictionaries'
         | 'stageContextEnabled'
         | 'stageContextDismissedForTurn'
+        | 'composerPrefillDraft'
+        | 'agentUpdatedSharedFilterKeys'
+        | 'agentUpdatedSemanticMissing'
+        | 'agentUpdatedFocusedEntity'
+        | 'agentUpdatedStageView'
         | 'category'
         | 'loadedOnce'
       >
@@ -1256,13 +1736,15 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
       category,
       activeStageViewId: null,
       focusedReportId: null,
+      agentUpdatedStageView: false,
     })));
   },
 
-  setActiveStageView(workspaceId, stageViewId) {
+  setActiveStageView(workspaceId, stageViewId, options = {}) {
+    const byAgent = options.byAgent === true;
     set((state) => updateSlice(state, workspaceId, (prev) => {
       if (stageViewId === null) {
-        return { ...prev, activeStageViewId: null, focusedReportId: null };
+        return { ...prev, activeStageViewId: null, focusedReportId: null, agentUpdatedStageView: byAgent };
       }
       if ((BASE_STAGE_VIEWS as readonly string[]).includes(stageViewId) || stageViewId.startsWith('pack:')) {
         return {
@@ -1270,6 +1752,7 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
           category: stageViewId as StageCategory,
           activeStageViewId: null,
           focusedReportId: null,
+          agentUpdatedStageView: byAgent,
         };
       }
       const matched = prev.stageViews.find((v) => v.id === stageViewId);
@@ -1280,6 +1763,7 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
         activeStageViewId: stageViewId,
         focusedReportId: null,
         sharedFilters: mergedShared,
+        agentUpdatedStageView: byAgent,
       };
     }));
   },
@@ -1351,12 +1835,25 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
       ? options.excludeSemanticMissing
       : prevSlice.excludeSemanticMissing;
     const semanticMissingChanged = nextExclude !== prevSlice.excludeSemanticMissing;
+    const byAgent = options.byAgent === true;
 
-    set((state) => updateSlice(state, workspaceId, (prev) => ({
-      ...prev,
-      sharedFilters: nextFilters,
-      excludeSemanticMissing: nextExclude,
-    })));
+    set((state) => updateSlice(state, workspaceId, (prev) => {
+      const nextAgentKeys: Record<string, boolean> = options.replace === true
+        ? {}
+        : { ...prev.agentUpdatedSharedFilterKeys };
+      for (const key of Object.keys(patch)) {
+        nextAgentKeys[key] = byAgent;
+      }
+      return {
+        ...prev,
+        sharedFilters: nextFilters,
+        excludeSemanticMissing: nextExclude,
+        agentUpdatedSharedFilterKeys: nextAgentKeys,
+        ...(typeof options.excludeSemanticMissing === 'boolean'
+          ? { agentUpdatedSemanticMissing: byAgent }
+          : {}),
+      };
+    }));
 
     if (options.refresh !== false) {
       const keys = [...changedKeys];
@@ -1388,6 +1885,7 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
     set((state) => updateSlice(state, workspaceId, (prev) => ({
       ...prev,
       excludeSemanticMissing: exclude,
+      agentUpdatedSemanticMissing: options.byAgent === true,
     })));
     if (changed && options.refresh !== false) {
       await get().refreshSubscribedVisibleCards(
@@ -1414,6 +1912,7 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
     set((state) => updateSlice(state, workspaceId, (prev) => ({
       ...prev,
       focusedEntity: normalized,
+      agentUpdatedFocusedEntity: options.byAgent === true && normalized !== null,
       ...(normalized === null ? { selectedVariable: null } : {}),
     })));
 
@@ -1464,6 +1963,9 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
       focusedEntity: null,
       selectedVariable: null,
       excludeSemanticMissing: nextExclude,
+      agentUpdatedSharedFilterKeys: {},
+      agentUpdatedSemanticMissing: false,
+      agentUpdatedFocusedEntity: false,
     })));
 
     if (options.refresh !== false && (changedKeys.length > 0 || includeSemanticMissing || includeFocusEntity)) {
@@ -1478,6 +1980,76 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
         { debounceMs: options.debounceMs ?? 0, client: options.client },
       );
     }
+  },
+
+  setStageContextEnabled(workspaceId, enabled) {
+    set((state) => updateSlice(state, workspaceId, (prev) => ({
+      ...prev,
+      stageContextEnabled: enabled,
+      ...(enabled ? { stageContextDismissedForTurn: false } : {}),
+    })));
+  },
+
+  dismissStageContextForTurn(workspaceId) {
+    set((state) => updateSlice(state, workspaceId, (prev) => ({
+      ...prev,
+      stageContextDismissedForTurn: true,
+    })));
+  },
+
+  restoreStageContextForTurn(workspaceId) {
+    set((state) => updateSlice(state, workspaceId, (prev) => ({
+      ...prev,
+      stageContextEnabled: true,
+      stageContextDismissedForTurn: false,
+    })));
+  },
+
+  resetStageContextTurnDismissal(workspaceId) {
+    set((state) => updateSlice(state, workspaceId, (prev) => ({
+      ...prev,
+      stageContextDismissedForTurn: false,
+    })));
+  },
+
+  setComposerPrefillDraft(workspaceId, draft) {
+    const cleanText = draft && typeof draft.text === 'string' ? draft.text.trim() : '';
+    set((state) => updateSlice(state, workspaceId, (prev) => ({
+      ...prev,
+      composerPrefillDraft: cleanText
+        ? {
+            id: nextId('prefill'),
+            text: cleanText,
+            ...(draft?.panelId ? { panelId: draft.panelId } : {}),
+            createdAt: Date.now(),
+          }
+        : null,
+    })));
+  },
+
+  consumeComposerPrefillDraft(workspaceId, id) {
+    set((state) => updateSlice(state, workspaceId, (prev) => {
+      if (!prev.composerPrefillDraft) return prev;
+      if (id && prev.composerPrefillDraft.id !== id) return prev;
+      return {
+        ...prev,
+        composerPrefillDraft: null,
+      };
+    }));
+  },
+
+  recordFallbackNotice(workspaceId, notice) {
+    const entry: StageFallbackNotice = {
+      id: nextId('stage-notice'),
+      message: notice.message,
+      ...(notice.action ? { action: notice.action } : {}),
+      at: Date.now(),
+    };
+    set((state) => updateSlice(state, workspaceId, (prev) => ({
+      ...prev,
+      fallbackNotices: [...prev.fallbackNotices, entry].slice(-MAX_FALLBACK_NOTICES),
+    })));
+    return entry;
   },
 
   focusReport(workspaceId, reportId) {
@@ -1851,7 +2423,10 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
         id: options.eventId ?? nextId('stage-shared-filters'),
         action: validated.action,
         applied: true,
-        summary: '已更新工作区共享舞台筛选口径',
+        summary: summarizeStageAction(validated.action, {
+          filters: validated.filters,
+          excludeSemanticMissing: validated.excludeSemanticMissing,
+        }),
         ...(options.turnIndex !== undefined ? { turnIndex: options.turnIndex } : {}),
         ...(options.seq !== undefined ? { seq: options.seq } : {}),
         at: now,
@@ -1869,6 +2444,7 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
       })));
       void get().setSharedFilters(workspaceId, validated.filters, {
         replace: validated.replace === true,
+        byAgent: true,
         ...(validated.excludeSemanticMissing !== undefined
           ? { excludeSemanticMissing: validated.excludeSemanticMissing }
           : {}),
@@ -1885,17 +2461,47 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
     }
 
     if (validated.action === 'switch_stage_view') {
+      const isBaseCategory = (BASE_STAGE_VIEWS as readonly string[]).includes(validated.stageViewId)
+        || validated.stageViewId.startsWith('pack:');
+      const matchedView = slice.stageViews.find((v) => v.id === validated.stageViewId);
+      if (slice.loadedOnce && slice.stageViews.length > 0 && !isBaseCategory && !matchedView) {
+        const fallbackNotice = `未找到声明的工作区视角「${validated.stageViewId}」，已忽略视角切换。`;
+        const logEntry: StageActionLogEntry = {
+          id: options.eventId ?? nextId('stage-view-miss'),
+          action: validated.action,
+          applied: false,
+          summary: `未找到视角「${validated.stageViewId}」`,
+          fallbackNotice,
+          ...(options.turnIndex !== undefined ? { turnIndex: options.turnIndex } : {}),
+          ...(options.seq !== undefined ? { seq: options.seq } : {}),
+          at: now,
+        };
+        set((state) => updateSlice(state, workspaceId, (prev) => ({
+          ...prev,
+          actionLog: [...prev.actionLog, logEntry].slice(-MAX_ACTION_LOG),
+          fallbackNotices: [
+            ...prev.fallbackNotices,
+            { id: logEntry.id, message: fallbackNotice, action: validated.action, at: now },
+          ].slice(-MAX_FALLBACK_NOTICES),
+          ...(options.eventId ? { appliedEventIds: { ...prev.appliedEventIds, [options.eventId]: true } } : {}),
+        })));
+        return { applied: false, action: validated.action, fallbackNotice, logEntry };
+      }
+
       const logEntry: StageActionLogEntry = {
         id: options.eventId ?? nextId('stage-view'),
         action: validated.action,
         applied: true,
-        summary: `已切换工作区报表视角：${validated.stageViewId}`,
+        summary: summarizeStageAction(validated.action, {
+          stageViewId: validated.stageViewId,
+          stageViewTitle: matchedView?.title,
+        }),
         ...(options.turnIndex !== undefined ? { turnIndex: options.turnIndex } : {}),
         ...(options.seq !== undefined ? { seq: options.seq } : {}),
         at: now,
         params: { stageViewId: validated.stageViewId },
       };
-      get().setActiveStageView(workspaceId, validated.stageViewId);
+      get().setActiveStageView(workspaceId, validated.stageViewId, { byAgent: true });
       set((state) => updateSlice(state, workspaceId, (prev) => ({
         ...prev,
         actionLog: [...prev.actionLog, logEntry].slice(-MAX_ACTION_LOG),
@@ -1913,9 +2519,7 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
         id: options.eventId ?? nextId('stage-entity'),
         action: validated.action,
         applied: true,
-        summary: validated.entity
-          ? `已聚焦实体：${validated.entity.label ?? `${validated.entity.key}=${validated.entity.value}`}`
-          : '已清除当前聚焦实体',
+        summary: summarizeStageAction(validated.action, { entity: validated.entity }),
         ...(options.turnIndex !== undefined ? { turnIndex: options.turnIndex } : {}),
         ...(options.seq !== undefined ? { seq: options.seq } : {}),
         at: now,
@@ -1927,6 +2531,7 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
         ...(options.eventId ? { appliedEventIds: { ...prev.appliedEventIds, [options.eventId]: true } } : {}),
       })));
       void get().setFocusedEntity(workspaceId, validated.entity, {
+        byAgent: true,
         refresh: options.autoRefresh !== false,
         debounceMs: 0,
         client: options.client,
