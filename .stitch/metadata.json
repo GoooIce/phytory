@@ -8,7 +8,7 @@
     "displayName": "Phytory Botanical Workbench",
     "sourceDesignMdScreen": "projects/6986398576035845283/screens/7123441482727132589"
   },
-  "lastSyncTime": "2026-12-03T23:46:00.000000+08:00",
+  "lastSyncTime": "2026-12-06T00:56:00.000000+08:00",
   "screens": {
     "shell-loading": {
       "id": "b3cb062fe2e04e5ea5ee605cd68131ac",
@@ -100,6 +100,20 @@
       "title": "Phytory 禾络 - 会话模式（单卡聚焦视图与宿主审批）",
       "width": "2560",
       "height": "2082"
+    },
+    "session-mode-linked-stage": {
+      "id": "887df8433ac64c08bce1d282132b924a",
+      "name": "projects/6986398576035845283/screens/887df8433ac64c08bce1d282132b924a",
+      "title": "Phytory 禾络 - 联动型工作区报表台（12列编排与舞台上下文）",
+      "width": "2560",
+      "height": "2048"
+    },
+    "canvas-view-replay": {
+      "id": "cc0e2d0aecf64fd094aa9da05e122b7b",
+      "name": "projects/6986398576035845283/screens/cc0e2d0aecf64fd094aa9da05e122b7b",
+      "title": "Phytory 禾络 - 画布快照与视角回放闭环",
+      "width": "2560",
+      "height": "2048"
     }
   }
 }
