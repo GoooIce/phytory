@@ -2164,7 +2164,7 @@ test('Slice I (Unchallenged Areas): submitInlineCanvasDraft runs single-pass shi
   }
 });
 
-test('Slice 2 regression: Canvas sendDshTurn passes sessionId and omits turnKey when calling /domain-skills/mount', async (t) => {
+test('Slice 2 regression: Canvas sendDshTurn passes sessionId and omits turnKey when calling host.mountDynamicDomainSkills', async () => {
   const mkCompletedLog = (sessionId: string, rpcId: string, prompt: string, answer: string) => [
     { type: 'session', id: sessionId, cwd: '/repo' },
     { type: 'turn/start', seq: 1, data: { turn: 1 } },
@@ -2172,27 +2172,6 @@ test('Slice 2 regression: Canvas sendDshTurn passes sessionId and omits turnKey 
     { type: 'assistant/message', seq: 3, data: { message: { id: `a-${sessionId}`, content: answer } } },
     { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
   ].map(l => JSON.stringify(l)).join('\n');
-  const originalFetch = globalThis.fetch;
-  const capturedMountBodies: Array<Record<string, unknown>> = [];
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    if (url.includes('/thoughtdag/api/domain-skills/mount')) {
-      capturedMountBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
-      return new Response(JSON.stringify({
-        ok: true,
-        phase: 'mounted',
-        routeKind: 'quick_task_narrow',
-        agentPreset: 'neutral-mode',
-        mountedSkills: [{ id: 'neutral-skill-001', subdomain: 'QC', packId: 'neutral-pack', summary: 'QC' }],
-        decisionDurationMs: 12,
-        reasonCode: 'ok',
-        driver: 'decisions',
-        quickTaskId: 'qt-qc',
-      }), { status: 200, headers: { 'content-type': 'application/json' } });
-    }
-    return new Response(JSON.stringify({}), { status: 404 });
-  }) as typeof fetch;
-  t.after(() => { globalThis.fetch = originalFetch; });
 
   const projectId = 'proj-canvas-mount-turnkey';
   const graph = decodeGraph({
@@ -2209,6 +2188,17 @@ test('Slice 2 regression: Canvas sendDshTurn passes sessionId and omits turnKey 
     host: {
       onCreateSession: async () => `sess-dm-${++createdIdx}`,
       resolveRpcId: () => `rpc-fresh-${createdIdx}`,
+      onMountDynamicDomainSkills: async (req) => ({
+        ok: true,
+        phase: 'mounted',
+        routeKind: req.quickTaskId ? 'quick_task_narrow' : 'explicit_slash',
+        agentPreset: req.agentPreset,
+        mountedSkills: [{ id: 'neutral-skill-001', subdomain: 'QC', packId: 'neutral-pack', summary: 'QC' }],
+        decisionDurationMs: 12,
+        reasonCode: 'ok',
+        driver: 'decisions',
+        ...(req.quickTaskId ? { quickTaskId: req.quickTaskId } : {}),
+      }),
     },
   });
   env.host.setSessionLog('sess-dm-1', mkCompletedLog('sess-dm-1', 'rpc-fresh-1', 'Run QC on sample 1', 'QC done'));
@@ -2224,19 +2214,16 @@ test('Slice 2 regression: Canvas sendDshTurn passes sessionId and omits turnKey 
     ports: env.ports,
   });
 
-  assert.equal(capturedMountBodies.length, 2);
-  assert.equal(capturedMountBodies[0].sessionId, 'sess-dm-1');
-  assert.equal(capturedMountBodies[0].quickTaskId, 'qt-qc');
-  assert.equal(capturedMountBodies[0].turnKey, undefined, 'Canvas must not pass nodeId as turnKey');
-  assert.equal(capturedMountBodies[1].sessionId, 'sess-dm-2');
-  assert.equal(capturedMountBodies[1].turnKey, undefined, 'Canvas explicit /cmd must not pass nodeId as turnKey');
+  assert.equal(env.host.mountSkillCalls.length, 2);
+  assert.equal(env.host.mountSkillCalls[0].sessionId, 'sess-dm-1');
+  assert.equal(env.host.mountSkillCalls[0].quickTaskId, 'qt-qc');
+  assert.equal(env.host.mountSkillCalls[0].turnKey, undefined, 'Canvas must not pass nodeId as turnKey');
+  assert.equal(env.host.mountSkillCalls[1].sessionId, 'sess-dm-2');
+  assert.equal(env.host.mountSkillCalls[1].turnKey, undefined, 'Canvas explicit /cmd must not pass nodeId as turnKey');
 });
 
-test('Slice 5 regression: post-mount writability guard aborts on canvas switch/archive during async mount and resumeSessionId preserves existing dynamicSkillMount', async (t) => {
-  const originalFetch = globalThis.fetch;
-  t.after(() => { globalThis.fetch = originalFetch; });
-
-  // 1) Canvas switch during async mountDynamicDomainSkills aborts submission and cancels fresh session
+test('Slice 5 regression: post-mount writability guard aborts on canvas switch/archive during async mount and resumeSessionId preserves existing dynamicSkillMount', async () => {
+  // 1) Canvas switch during async host.mountDynamicDomainSkills aborts submission and cancels fresh session
   {
     const projectId = 'proj-mount-toctou-switch';
     const graph = decodeGraph({
@@ -2246,23 +2233,24 @@ test('Slice 5 regression: post-mount writability guard aborts on canvas switch/a
     const env = createInMemoryTurnLifecycleEnv({
       materials: { workspaces: [{ workspaceId: 'ws-sw', files: {} }] },
       graph: { projectId, nodes: graph.nodes, edges: graph.edges, phytoryWorkspaceId: 'ws-sw' },
-      host: { onCreateSession: async () => 'sess-sw-fresh' },
+      host: {
+        onCreateSession: async () => 'sess-sw-fresh',
+        onMountDynamicDomainSkills: async (req) => {
+          // Simulate user switching to another canvas while async /mount is in flight
+          env.graph.setActiveState({ projectId: 'proj-other-canvas' });
+          return {
+            ok: true,
+            phase: 'mounted',
+            routeKind: 'two_stage',
+            agentPreset: req.agentPreset,
+            mountedSkills: [{ id: 'neutral-skill-001', subdomain: 'QC', packId: 'neutral-pack', summary: 'QC' }],
+            decisionDurationMs: 10,
+            reasonCode: 'ok',
+            driver: 'decisions',
+          };
+        },
+      },
     });
-
-    globalThis.fetch = (async () => {
-      // Simulate user switching to another canvas while async /mount is in flight
-      env.graph.setActiveState({ projectId: 'proj-other-canvas' });
-      return new Response(JSON.stringify({
-        ok: true,
-        phase: 'mounted',
-        routeKind: 'two_stage',
-        agentPreset: 'neutral-mode',
-        mountedSkills: [{ id: 'neutral-skill-001', subdomain: 'QC', packId: 'neutral-pack', summary: 'QC' }],
-        decisionDurationMs: 10,
-        reasonCode: 'ok',
-        driver: 'decisions',
-      }), { status: 200, headers: { 'content-type': 'application/json' } });
-    }) as typeof fetch;
 
     await assert.rejects(
       () => sendDshTurn('n-switch', 'Analyze dataset variance', { preset: 'neutral-mode', ports: env.ports }),
@@ -2272,7 +2260,7 @@ test('Slice 5 regression: post-mount writability guard aborts on canvas switch/a
     assert.deepEqual(env.host.cancelCalls, ['sess-sw-fresh'], 'fresh session must be cancelled on post-mount abort');
   }
 
-  // 2) Node archived during async mountDynamicDomainSkills aborts submission (patchNode returns false)
+  // 2) Node archived during async host.mountDynamicDomainSkills aborts submission (patchNode returns false)
   {
     const projectId = 'proj-mount-toctou-archive';
     const graph = decodeGraph({
@@ -2282,26 +2270,27 @@ test('Slice 5 regression: post-mount writability guard aborts on canvas switch/a
     const env = createInMemoryTurnLifecycleEnv({
       materials: { workspaces: [{ workspaceId: 'ws-ar', files: {} }] },
       graph: { projectId, nodes: graph.nodes, edges: graph.edges, phytoryWorkspaceId: 'ws-ar' },
-      host: { onCreateSession: async () => 'sess-ar-fresh' },
+      host: {
+        onCreateSession: async () => 'sess-ar-fresh',
+        onMountDynamicDomainSkills: async (req) => {
+          // Archive node mid-flight while /mount resolves
+          await env.ports.graph.updateProjectGraph(projectId, (g) => ({
+            ...g,
+            nodes: g.nodes.map((n) => (n.id === 'n-arch' ? { ...n, data: { ...n.data, archived: true } } : n)),
+          }));
+          return {
+            ok: true,
+            phase: 'mounted',
+            routeKind: 'two_stage',
+            agentPreset: req.agentPreset,
+            mountedSkills: [{ id: 'neutral-skill-001', subdomain: 'QC', packId: 'neutral-pack', summary: 'QC' }],
+            decisionDurationMs: 10,
+            reasonCode: 'ok',
+            driver: 'decisions',
+          };
+        },
+      },
     });
-
-    globalThis.fetch = (async () => {
-      // Archive node mid-flight while /mount resolves
-      await env.ports.graph.updateProjectGraph(projectId, (g) => ({
-        ...g,
-        nodes: g.nodes.map((n) => (n.id === 'n-arch' ? { ...n, data: { ...n.data, archived: true } } : n)),
-      }));
-      return new Response(JSON.stringify({
-        ok: true,
-        phase: 'mounted',
-        routeKind: 'two_stage',
-        agentPreset: 'neutral-mode',
-        mountedSkills: [{ id: 'neutral-skill-001', subdomain: 'QC', packId: 'neutral-pack', summary: 'QC' }],
-        decisionDurationMs: 10,
-        reasonCode: 'ok',
-        driver: 'decisions',
-      }), { status: 200, headers: { 'content-type': 'application/json' } });
-    }) as typeof fetch;
 
     await assert.rejects(
       () => sendDshTurn('n-arch', 'Analyze archived race', { preset: 'neutral-mode', ports: env.ports }),
@@ -2311,7 +2300,7 @@ test('Slice 5 regression: post-mount writability guard aborts on canvas switch/a
     assert.deepEqual(env.host.cancelCalls, ['sess-ar-fresh']);
   }
 
-  // 3) resumeSessionId retry must NOT unconditionally wipe an existing dynamicSkillMount record
+  // 3) resumeSessionId retry must NOT unconditionally wipe an existing dynamicSkillMount record (builtin or domain fail-open)
   {
     const projectId = 'proj-resume-keep-mount';
     const priorMount = {
@@ -2322,30 +2311,60 @@ test('Slice 5 regression: post-mount writability guard aborts on canvas switch/a
       reasonCode: 'ok',
     };
     const graph = decodeGraph({
-      nodes: [{
-        id: 'n-resume',
-        data: {
-          kind: 'thought',
-          question: 'Resume prior turn',
-          dshSessionId: 'sess-existing-1',
-          dshPreset: 'standard',
-          dshTurnState: 'error',
-          dynamicSkillMount: priorMount,
+      nodes: [
+        {
+          id: 'n-resume',
+          data: {
+            kind: 'thought',
+            question: 'Resume prior turn',
+            dshSessionId: 'sess-existing-1',
+            dshPreset: 'standard',
+            dshTurnState: 'error',
+            dynamicSkillMount: priorMount,
+          },
         },
-      }],
+        {
+          id: 'n-resume-domain',
+          data: {
+            kind: 'thought',
+            question: 'Resume prior domain turn',
+            dshSessionId: 'sess-existing-2',
+            dshPreset: 'neutral-mode',
+            dshTurnState: 'error',
+            dynamicSkillMount: priorMount,
+          },
+        },
+      ],
       edges: [],
     })!;
     const env = createInMemoryTurnLifecycleEnv({
       materials: { workspaces: [{ workspaceId: 'ws-res', files: {} }] },
       graph: { projectId, nodes: graph.nodes, edges: graph.edges, phytoryWorkspaceId: 'ws-res' },
       host: {
-        resolveRpcId: () => 'rpc-res-1',
+        resolveRpcId: (sid) => (sid === 'sess-existing-1' ? 'rpc-res-1' : 'rpc-res-2'),
+        onMountDynamicDomainSkills: async (req) => ({
+          ok: true,
+          phase: 'fail_open',
+          routeKind: 'two_stage',
+          agentPreset: req.agentPreset,
+          mountedSkills: [],
+          decisionDurationMs: 5,
+          reasonCode: 'offline',
+          driver: 'fallback',
+        }),
         sessionLogs: {
           'sess-existing-1': [
             { type: 'session', id: 'sess-existing-1', cwd: '/repo' },
             { type: 'turn/start', seq: 1, data: { turn: 1 } },
             { type: 'user/message', seq: 2, data: { id: 'u-1', source: { kind: 'user', rpcId: 'rpc-res-1' }, content: 'Resume prior turn' } },
             { type: 'assistant/message', seq: 3, data: { message: { id: 'a-1', content: 'Resumed answer' } } },
+            { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
+          ].map((l) => JSON.stringify(l)).join('\n'),
+          'sess-existing-2': [
+            { type: 'session', id: 'sess-existing-2', cwd: '/repo' },
+            { type: 'turn/start', seq: 1, data: { turn: 1 } },
+            { type: 'user/message', seq: 2, data: { id: 'u-2', source: { kind: 'user', rpcId: 'rpc-res-2' }, content: 'Resume prior domain turn' } },
+            { type: 'assistant/message', seq: 3, data: { message: { id: 'a-2', content: 'Resumed domain answer' } } },
             { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
           ].map((l) => JSON.stringify(l)).join('\n'),
         },
@@ -2363,32 +2382,22 @@ test('Slice 5 regression: post-mount writability guard aborts on canvas switch/a
       priorMount,
       'resumeSessionId retry must not wipe existing dynamicSkillMount record',
     );
+
+    await sendDshTurn('n-resume-domain', 'Resume prior domain turn', {
+      preset: 'neutral-mode',
+      resumeSessionId: 'sess-existing-2',
+      ports: env.ports,
+    });
+    const updatedDomainNode = env.graph.getProjectGraph(projectId)!.nodes.find((n) => n.id === 'n-resume-domain')!;
+    assert.deepEqual(
+      updatedDomainNode.data.dynamicSkillMount,
+      priorMount,
+      'resumeSessionId domain fail_open must preserve existing dynamicSkillMount record',
+    );
   }
 });
 
-test('Slice 6 regression: queued Canvas branch send retains quickTaskId and workspaceSignals through requestBranchSend dequeue -> sendDshTurn', async (t) => {
-  const originalFetch = globalThis.fetch;
-  const capturedMountBodies: Array<Record<string, unknown>> = [];
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    if (url.includes('/thoughtdag/api/domain-skills/mount')) {
-      capturedMountBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
-      return new Response(JSON.stringify({
-        ok: true,
-        phase: 'mounted',
-        routeKind: 'quick_task_narrow',
-        agentPreset: 'neutral-mode',
-        mountedSkills: [{ id: 'neutral-skill-001', subdomain: 'QC', packId: 'neutral-pack', summary: 'QC' }],
-        decisionDurationMs: 11,
-        reasonCode: 'ok',
-        driver: 'decisions',
-        quickTaskId: 'qt-queued-1',
-      }), { status: 200, headers: { 'content-type': 'application/json' } });
-    }
-    return new Response(JSON.stringify({}), { status: 404 });
-  }) as typeof fetch;
-  t.after(() => { globalThis.fetch = originalFetch; });
-
+test('Slice 6 regression: queued Canvas branch send retains quickTaskId and workspaceSignals through requestBranchSend dequeue -> sendDshTurn', async () => {
   const projectId = 'proj-queued-qt-signals';
   const base = decodeGraph({
     nodes: [
@@ -2425,6 +2434,17 @@ test('Slice 6 regression: queued Canvas branch send retains quickTaskId and work
     host: {
       onCreateSession: async () => 'sess-qqt-child',
       resolveRpcId: () => 'rpc-qqt-1',
+      onMountDynamicDomainSkills: async (req) => ({
+        ok: true,
+        phase: 'mounted',
+        routeKind: 'quick_task_narrow',
+        agentPreset: req.agentPreset,
+        mountedSkills: [{ id: 'neutral-skill-001', subdomain: 'QC', packId: 'neutral-pack', summary: 'QC' }],
+        decisionDurationMs: 11,
+        reasonCode: 'ok',
+        driver: 'decisions',
+        ...(req.quickTaskId ? { quickTaskId: req.quickTaskId } : {}),
+      }),
       sessionLogs: {
         'sess-qqt-child': [
           { type: 'session', id: 'sess-qqt-child', cwd: '/repo' },
@@ -2444,7 +2464,7 @@ test('Slice 6 regression: queued Canvas branch send retains quickTaskId and work
     ports: env.ports,
   });
   assert.deepEqual(queuedRes, { status: 'waiting' });
-  assert.equal(capturedMountBodies.length, 0);
+  assert.equal(env.host.mountSkillCalls.length, 0);
 
   // Mark parent complete and dequeue queued branch send
   env.graph.setActiveState({
@@ -2454,27 +2474,13 @@ test('Slice 6 regression: queued Canvas branch send retains quickTaskId and work
   });
   await runQueuedBranchSendForTest(projectId, 'c-queued-qt', env.ports);
 
-  assert.equal(capturedMountBodies.length, 1);
-  assert.equal(capturedMountBodies[0].quickTaskId, 'qt-queued-1', 'queued branch send must forward quickTaskId');
-  assert.deepEqual(capturedMountBodies[0].workspaceSignals, ['git', 'python'], 'queued branch send must forward workspaceSignals');
+  assert.equal(env.host.mountSkillCalls.length, 1);
+  assert.equal(env.host.mountSkillCalls[0].quickTaskId, 'qt-queued-1', 'queued branch send must forward quickTaskId');
+  assert.deepEqual(env.host.mountSkillCalls[0].workspaceSignals, ['git', 'python'], 'queued branch send must forward workspaceSignals');
 });
 
-test('Slice 7 regression: explicit /cmd updates node dynamicSkillMount when host returns skipped or none (no stale optimistic capsule)', async (t) => {
-  const originalFetch = globalThis.fetch;
-  t.after(() => { globalThis.fetch = originalFetch; });
-
+test('Slice 7 regression: explicit /cmd updates node dynamicSkillMount when host returns skipped or none (no stale optimistic capsule)', async () => {
   for (const hostPhase of ['skipped', 'none'] as const) {
-    globalThis.fetch = (async () => new Response(JSON.stringify({
-      ok: true,
-      phase: hostPhase,
-      routeKind: 'explicit_slash',
-      agentPreset: 'neutral-mode',
-      mountedSkills: [],
-      decisionDurationMs: 4,
-      reasonCode: hostPhase === 'skipped' ? 'dataset_not_ready' : 'unknown_skill',
-      driver: 'none',
-    }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
-
     const projectId = `proj-explicit-${hostPhase}`;
     const nodeId = `n-explicit-${hostPhase}`;
     const prompt = '/unready-skill run check';
@@ -2488,6 +2494,16 @@ test('Slice 7 regression: explicit /cmd updates node dynamicSkillMount when host
       host: {
         onCreateSession: async () => `sess-exp-${hostPhase}`,
         resolveRpcId: () => `rpc-exp-${hostPhase}`,
+        onMountDynamicDomainSkills: async (req) => ({
+          ok: true,
+          phase: hostPhase,
+          routeKind: 'explicit_slash',
+          agentPreset: req.agentPreset,
+          mountedSkills: [],
+          decisionDurationMs: 4,
+          reasonCode: hostPhase === 'skipped' ? 'dataset_not_ready' : 'unknown_skill',
+          driver: 'local',
+        }),
         sessionLogs: {
           [`sess-exp-${hostPhase}`]: [
             { type: 'session', id: `sess-exp-${hostPhase}`, cwd: '/repo' },

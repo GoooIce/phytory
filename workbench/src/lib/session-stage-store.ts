@@ -1492,8 +1492,10 @@ export function createSessionStageStore(
       return evaluated.result;
     },
 
-    ingestSessionLogEvents(workspaceId, logText, options = {}) {
-      const events = extractStageEventsFromSessionLog(logText);
+    ingestSessionLogEvents(workspaceId, eventsOrLogText, options = {}) {
+      const events = extractStageEventsFromSessionLog(eventsOrLogText, {
+        ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+      });
       for (const evt of events) {
         get().applyStageAction(workspaceId, evt.rawAction, {
           registeredPackActions: options.registeredPackActions,

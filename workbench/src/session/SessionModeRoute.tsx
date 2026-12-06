@@ -1,6 +1,6 @@
 import { useCallback } from 'react';
 import type { ReportStageCard } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
-import type { AgentApproval } from '../lib/agent-stream.ts';
+import type { AgentApproval } from '../lib/host-turn-runtime.ts';
 import {
   sendReportCardToCanvas,
   sendSessionTurnToCanvas,

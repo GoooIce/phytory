@@ -76,7 +76,10 @@ import {
   getModelHealth,
   subscribeModelHealth,
 } from '../lib/dsh-model-health.ts';
-import { clearHostRouteDrift, reportHostRouteDrift } from '../lib/dsh-host-drift.ts';
+import {
+  loadHostSkillsCatalog,
+  type HostSkillsFetchStatus,
+} from '../lib/host-turn-runtime.ts';
 import { detectWorkspaceInitGateTrigger } from '../lib/phytory-projection.ts';
 import {
   createHandoffPacketApi,
@@ -84,114 +87,11 @@ import {
   requestWaitWhat,
 } from '../lib/phytory-handoff-client.ts';
 import {
-  defaultMaterialsHost,
   searchWorkspaceFiles,
   type DshPresetOption,
   type DshSkillOption,
   type WorkspaceTreeEntry,
 } from '../lib/host-bridge.ts';
-
-type SkillFetchStatus = 'idle' | 'loading' | 'ok' | 'unavailable';
-interface SkillFetchResult {
-  skills: DshSkillOption[];
-  workspaceSignals: string[];
-  status: 'ok' | 'unavailable';
-}
-
-const SKILL_CACHE_TTL_MS = 30_000;
-const skillCache = new Map<string, { skills: DshSkillOption[]; workspaceSignals: string[]; fetchedAt: number }>();
-
-function resolveFallbackWorkspaceSessionId(workspaceId?: string): string | undefined {
-  try {
-    const items = defaultMaterialsHost.listWorkspaces();
-    if (!Array.isArray(items) || items.length === 0) return undefined;
-    if (workspaceId) {
-      const matched = items.find(item => item.workspaceId === workspaceId && Array.isArray(item.sessionIds) && item.sessionIds.length > 0);
-      if (matched?.sessionIds?.[0]) return matched.sessionIds[0];
-    }
-    const anyWithSession = items.find(item => Array.isArray(item.sessionIds) && item.sessionIds.length > 0);
-    return anyWithSession?.sessionIds?.[0];
-  } catch {
-    return undefined;
-  }
-}
-
-async function fetchHostSkillsWithStatus(
-  sessionId?: string,
-  workspaceId?: string,
-  forceRefresh = false,
-  agentPreset?: string,
-): Promise<SkillFetchResult> {
-  const cacheKey = `${sessionId ?? ''}|${workspaceId ?? ''}|${agentPreset ?? ''}`;
-  const cached = skillCache.get(cacheKey);
-  if (!forceRefresh && cached && Date.now() - cached.fetchedAt < SKILL_CACHE_TTL_MS) {
-    return { skills: cached.skills, workspaceSignals: cached.workspaceSignals, status: 'ok' };
-  }
-
-  // 1. Prefer the new host route directly (works on blank root nodes & preserves source/path/metadata/workspaceSignals).
-  let routeMissing = false;
-  if (typeof fetch === 'function') {
-    try {
-      const params = new URLSearchParams();
-      if (workspaceId) params.set('workspaceId', workspaceId);
-      if (sessionId) params.set('sessionId', sessionId);
-      if (agentPreset) params.set('agentPreset', agentPreset);
-      const qs = params.toString();
-      const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-        ? AbortSignal.timeout(4000) : undefined;
-      const res = await fetch(`/thoughtdag/api/skills${qs ? `?${qs}` : ''}`, {
-        method: 'GET',
-        credentials: 'same-origin',
-        ...(signal ? { signal } : {}),
-      });
-      if (res.ok) {
-        clearHostRouteDrift('/thoughtdag/api/skills');
-        const payload = await res.json().catch(() => null) as {
-          skills?: DshSkillOption[];
-          workspaceSignals?: string[];
-        } | null;
-        if (Array.isArray(payload?.skills)) {
-          const signals = Array.isArray(payload.workspaceSignals) ? payload.workspaceSignals : [];
-          skillCache.set(cacheKey, { skills: payload.skills, workspaceSignals: signals, fetchedAt: Date.now() });
-          return { skills: payload.skills, workspaceSignals: signals, status: 'ok' };
-        }
-      } else if (res.status === 404) {
-        routeMissing = true;
-        reportHostRouteDrift('/thoughtdag/api/skills');
-      }
-    } catch {
-      /* fall back to host bridge */
-    }
-  }
-
-  // 2. Fallback via host bridge; pass a plain sessionId string when route is missing
-  // so older unrestarted dsh client.js instances still return workspace skills.
-  const listSkills = window.__dshThoughtDagHost?.canvasExecution?.listSkills;
-  if (typeof listSkills === 'function') {
-    try {
-      const effectiveSessionId = sessionId || resolveFallbackWorkspaceSessionId(workspaceId);
-      const raw = routeMissing
-        ? (effectiveSessionId ? await listSkills(effectiveSessionId) : [])
-        : await listSkills({
-          ...(effectiveSessionId ? { sessionId: effectiveSessionId } : {}),
-          ...(workspaceId ? { workspaceId } : {}),
-        });
-      const normalized = Array.isArray(raw) ? raw : [];
-      if (normalized.length > 0 || !routeMissing) {
-        if (normalized.length > 0) {
-          skillCache.set(cacheKey, { skills: normalized, workspaceSignals: [], fetchedAt: Date.now() });
-        }
-        return { skills: normalized, workspaceSignals: [], status: 'ok' };
-      }
-    } catch {
-      /* fall through to unavailable */
-    }
-  }
-
-  return cached
-    ? { skills: cached.skills, workspaceSignals: cached.workspaceSignals, status: 'ok' }
-    : { skills: [], workspaceSignals: [], status: 'unavailable' };
-}
 
 /**
  * Pre-submit workspace gate for `ResearchCanvasDraftInput`.
@@ -273,7 +173,7 @@ export function ResearchCanvasDraftInput({
   const [error, setError] = useState<string | null>(null);
   const [skills, setSkills] = useState<DshSkillOption[]>(() => (initialSkills ? [...initialSkills] : []));
   const [workspaceSignals, setWorkspaceSignals] = useState<string[]>([]);
-  const [skillsStatus, setSkillsStatus] = useState<SkillFetchStatus>(() => (initialSkills ? 'ok' : 'idle'));
+  const [skillsStatus, setSkillsStatus] = useState<HostSkillsFetchStatus>(() => (initialSkills ? 'ok' : 'idle'));
   const draft = node?.data.questionDraft;
   const rawDraftText = draft
     ? (draft.branchDraftText ?? (node?.data.researchCanvasFollowUp as { draftText?: string } | undefined)?.draftText ?? draft.question)
@@ -361,7 +261,12 @@ export function ResearchCanvasDraftInput({
 
   const loadSkills = useCallback((forceRefresh = false) => {
     setSkillsStatus(prev => (prev === 'ok' && !forceRefresh ? prev : 'loading'));
-    return fetchHostSkillsWithStatus(parentSessionId, skillWorkspaceId, forceRefresh, activePreset);
+    return loadHostSkillsCatalog({
+      sessionId: parentSessionId,
+      workspaceId: skillWorkspaceId,
+      agentPreset: activePreset,
+      forceRefresh,
+    });
   }, [parentSessionId, skillWorkspaceId, activePreset]);
 
   useEffect(() => {

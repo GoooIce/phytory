@@ -10,7 +10,6 @@ import { isCompletedThoughtNode, isContextEdge } from './model.ts';
 import { openComparativeReplayDraft } from './canvas-draft-store.ts';
 import type { MaterialsHost } from './materials/host.ts';
 import {
-  createSessionLogDecoder,
   parseSessionJsonl,
   type ParsedSession,
   type SessionActivitySummary,
@@ -18,28 +17,30 @@ import {
 } from './session-turns.ts';
 import { toCanvasModelId } from './dsh-model-id.ts';
 import { classifyModelError, recordModelOutcome } from './dsh-model-health.ts';
-import {
-  listModels,
-  mountDynamicDomainSkills,
-  type CanvasHostObserver,
-  type CanvasHostSnapshot,
-  type DshPresetOption,
-  type HostModel,
-  type HostModelCatalog,
+import type {
+  CanvasHostObserver,
+  CanvasHostSnapshot,
+  DshPresetOption,
+  HostModel,
+  HostModelCatalog,
 } from './host-bridge.ts';
+import { toDynamicSkillMountRecord } from './domain-mode-mounting.ts';
 import {
-  classifyLocalPreMount,
-  isBuiltinPresetId,
-  toDynamicSkillMountRecord,
-  turnMountStateFromResult,
-} from './domain-mode-mounting.ts';
+  createIncrementalSessionPoller,
+  FALLBACK_DSH_PRESETS,
+  getAvailableHostModelCatalog,
+  getDefaultHostTurnPort,
+  getFallbackDshPresets,
+  listAvailableHostPresets,
+  nextTurnPollDelayMs,
+  runDynamicSkillMountForTurn,
+} from './host-turn-runtime.ts';
 import {
   localizePresetLabel,
-  localizePresetOption,
   localizeReasoningEffortLabel,
 } from './execution-channel.ts';
 import type { WorkbenchLocale } from './settings.ts';
-import { getDomainPresets, isScientificPreset } from './domain-extensions.ts';
+import { isScientificPreset } from './domain-extensions.ts';
 import { extractSessionQaRounds, type SessionQaRound } from './session-qa-rounds.ts';
 import type { ResearchQuestionAnswer, ResearchQuestionReply } from './canvas-question.ts';
 import { estimateSessionTokensFromLog } from './smart-zone.ts';
@@ -67,49 +68,15 @@ import {
 
 export {
   DEFAULT_DSH_PRESET,
+  FALLBACK_DSH_PRESETS,
+  getFallbackDshPresets,
+  isScientificPreset,
   resolveTurnSessionStrategy,
   SessionCarryBlockedError,
   type SessionCarryBlockedInfo,
   type SessionCarryBlockReasonCode,
   type TurnSessionStrategy,
 };
-
-export const FALLBACK_DSH_PRESETS: ReadonlyArray<DshPresetOption> = [
-  {
-    id: 'standard',
-    name: '标准模式',
-    description: '处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。',
-    isDefault: true,
-  },
-  {
-    id: 'ptc',
-    name: 'PTC 模式',
-    description: '包含标准模式的所有能力，更适合批量调用工具，并对结果进行筛选、整理、去重、统计或汇总的任务。',
-  },
-  {
-    id: 'minimal',
-    name: '极简模式',
-    description: 'Agent 使用终端和图片读取工具，并支持上下文压缩，适合测试和对比其基础表现。',
-  },
-  {
-    id: 'cordis',
-    name: '创造模式',
-    description: '用对话定制 DSH：让 Agent 编写插件，添加新功能或界面；也能组合工具和提示词，创建自己的模式。',
-  },
-];
-
-export function getFallbackDshPresets(locale: WorkbenchLocale = 'zh'): DshPresetOption[] {
-  const seen = new Set<string>();
-  const merged: DshPresetOption[] = [];
-  for (const preset of [...FALLBACK_DSH_PRESETS, ...getDomainPresets()]) {
-    if (seen.has(preset.id)) continue;
-    seen.add(preset.id);
-    merged.push(localizePresetOption(preset, locale));
-  }
-  return merged;
-}
-
-export { isScientificPreset };
 
 const carryBlockByNode = new Map<string, SessionCarryBlockedInfo>();
 const carryBlockListeners = new Set<() => void>();
@@ -140,88 +107,16 @@ export function subscribeSessionCarryBlock(listener: () => void): () => void {
   return () => { carryBlockListeners.delete(listener); };
 }
 
-const HOST_DEFAULT_MODEL_OPTION: HostModel = {
-  id: 'harness/agent',
-  name: '宿主默认模型',
-  provider: 'dsh',
-};
-
-function withHostDefaultModel(models: readonly HostModel[]): HostModel[] {
-  const filtered = models.filter((entry) => entry && entry.id !== HOST_DEFAULT_MODEL_OPTION.id);
-  return [HOST_DEFAULT_MODEL_OPTION, ...filtered];
-}
-
 export async function listAvailableDshPresets(locale: WorkbenchLocale = 'zh'): Promise<DshPresetOption[]> {
-  const host = typeof window !== 'undefined' ? window.__dshThoughtDagHost?.canvasExecution : undefined;
-  if (host?.listPresets) {
-    try {
-      const list = await host.listPresets();
-      if (Array.isArray(list) && list.length > 0) {
-        const seen = new Set<string>();
-        const merged: DshPresetOption[] = [];
-        for (const preset of [...list, ...getDomainPresets()]) {
-          if (!preset || typeof preset.id !== 'string' || !preset.id.trim() || seen.has(preset.id)) continue;
-          seen.add(preset.id);
-          merged.push(localizePresetOption(preset, locale));
-        }
-        // Keep canonical built-in ordering, followed by domain modes.
-        const builtinOrder = ['standard', 'ptc', 'minimal', 'cordis'];
-        const rank = (id: string) => {
-          const idx = builtinOrder.indexOf(id);
-          if (idx >= 0) return idx;
-          return isScientificPreset(id) ? 10 : 20;
-        };
-        return merged.sort((a, b) => rank(a.id) - rank(b.id));
-      }
-    } catch { /* fallback below */ }
-  }
-  return getFallbackDshPresets(locale);
+  return listAvailableHostPresets(locale);
 }
 
 export async function getAvailableDshModelCatalog(): Promise<HostModelCatalog> {
-  const host = typeof window !== 'undefined' ? window.__dshThoughtDagHost?.canvasExecution : undefined;
-  if (host?.getModelCatalog) {
-    try {
-      const catalog = await host.getModelCatalog();
-      if (catalog && Array.isArray(catalog.models)) {
-        const defaultSelection = catalog.defaultSelection ?? catalog.default ?? null;
-        if (catalog.models.length > 0 || defaultSelection !== null) {
-          return {
-            models: withHostDefaultModel(catalog.models),
-            defaultSelection,
-          };
-        }
-      }
-    } catch { /* fallback below */ }
-  }
-  if (host?.listModels) {
-    try {
-      const catalog = await host.listModels();
-      if (Array.isArray(catalog) && catalog.length > 0) {
-        return {
-          models: withHostDefaultModel(catalog),
-          defaultSelection: null,
-        };
-      }
-    } catch { /* fallback below */ }
-  }
-  try {
-    const result = await listModels();
-    if (result.models.length > 0 || result.defaultSelection !== null) {
-      return {
-        models: withHostDefaultModel(result.models),
-        defaultSelection: result.defaultSelection ?? null,
-      };
-    }
-  } catch { /* fallback */ }
-  return {
-    models: [HOST_DEFAULT_MODEL_OPTION],
-    defaultSelection: null,
-  };
+  return getAvailableHostModelCatalog();
 }
 
 export async function listAvailableDshModels(): Promise<HostModel[]> {
-  const catalog = await getAvailableDshModelCatalog();
+  const catalog = await getAvailableHostModelCatalog();
   return catalog.models;
 }
 
@@ -505,38 +400,6 @@ export function extractRunningTurnTrail(
     }));
 }
 
-/** Summarize the latest live tool/step activity from an already-decoded turn or session. */
-export function summarizeRunningTurnActivityFromTurn(
-  turnOrParsed: SessionTurn | ParsedSession | null | undefined,
-): string | null {
-  if (!turnOrParsed) return null;
-  const source: SessionTurn | SessionActivitySummary | null = isParsedSessionInput(turnOrParsed)
-    ? (turnOrParsed.sessionActivity ?? null)
-    : turnOrParsed;
-  if (!source) return null;
-  const step = source.stepCount ?? 0;
-  const completedTools = source.completedToolCount ?? 0;
-  const lastTool = source.lastTool ?? null;
-  const lastToolDetail = source.lastToolDetail ?? null;
-  const pendingTool = source.pendingTool ?? null;
-  const pendingToolDetail = source.pendingToolDetail ?? null;
-  const activeRetry = source.activeRetry ?? null;
-  if (activeRetry !== null) {
-    const hint = activeRetry.hint ? `（${activeRetry.hint}）` : '';
-    return `第 ${Math.max(1, step)} 步 · 模型请求波动${hint}，正在第 ${activeRetry.attempt} 次自动重试…`;
-  }
-  if (pendingTool) {
-    const detail = pendingToolDetail ? `：${pendingToolDetail}` : '';
-    return `第 ${Math.max(1, step)} 步 · 正在执行工具 ${pendingTool}${detail}（已完成 ${completedTools} 次工具调用）`;
-  }
-  if (lastTool) {
-    const detail = lastToolDetail ? `（${lastToolDetail}）` : '';
-    return `第 ${Math.max(1, step)} 步 · 模型正在综合 ${lastTool}${detail} 结果（已完成 ${completedTools} 次工具调用）`;
-  }
-  if (step > 0) return `第 ${step} 步 · 模型正在推理…`;
-  return null;
-}
-
 /** Summarize the latest live tool/step activity from a running dsh JSONL log or decoded session. */
 export function summarizeRunningTurnActivity(
   logOrParsed: string | ParsedSession | null | undefined,
@@ -565,12 +428,6 @@ export function summarizeRunningTurnActivity(
   }
   if (step > 0) return `第 ${step} 步 · 模型正在推理…`;
   return null;
-}
-
-function nextPollDelayMs(elapsedMs: number): number {
-  if (elapsedMs < 20_000) return 600;
-  if (elapsedMs < 120_000) return 1500;
-  return 2500;
 }
 
 class TurnTargetNotWritableError extends Error {
@@ -858,60 +715,34 @@ export async function sendDshTurn(
 
       // ADR-0018/0019: Per-turn Domain Mode dynamic skill mounting (strictly fail-open;
       // builtin presets skip with 0ms and zero network calls).
-      const preMount = classifyLocalPreMount({
-        agentPreset: preset,
-        prompt: displayQuestion,
-        quickTaskId: options?.quickTaskId,
-      });
       const abortOnUnwritableMountPatch = async () => {
         if (createdFreshSession) {
           try { await ports.host.cancelSession?.(sessionId); } catch { /* best-effort */ }
         }
         throw new TurnTargetNotWritableError('当前画布或节点状态已变更，未发送');
       };
-      if (preMount.immediate) {
-        if (preMount.turn.phase !== 'idle') {
-          if (!(await patchNode({ dynamicSkillMount: toDynamicSkillMountRecord(preMount.turn) }, false))) {
+      await runDynamicSkillMountForTurn({
+        agentPreset: preset,
+        displayPrompt: displayQuestion,
+        mountPrompt: promptText,
+        sessionId,
+        quickTaskId: options?.quickTaskId,
+        workspaceId,
+        workspaceSignals: options?.workspaceSignals,
+        preserveOnFailOpen: isResumingSession ? node.data.dynamicSkillMount : undefined,
+        host: ports.host,
+        checkAbort: abortIfNotWritable,
+        onStateChange: async (state, { stage }) => {
+          const record = toDynamicSkillMountRecord(state);
+          if (stage === 'deciding') {
+            patchNodeLive({ dynamicSkillMount: record });
+            return;
+          }
+          if (!(await patchNode({ dynamicSkillMount: record }, false))) {
             await abortOnUnwritableMountPatch();
           }
-        }
-        if (preMount.turn.routeKind === 'explicit_slash' && !isBuiltinPresetId(preset)) {
-          const explicitRes = await mountDynamicDomainSkills({
-            agentPreset: preset,
-            prompt: promptText,
-            sessionId,
-            workspaceId,
-            ...(options?.workspaceSignals?.length ? { workspaceSignals: options.workspaceSignals } : {}),
-          });
-          await abortIfNotWritable();
-          // Always reconcile optimistic /cmd capsule with the host's authoritative outcome
-          // (so skipped/none/fail_open clears stale optimistic capsules cleanly).
-          if (!(await patchNode({
-            dynamicSkillMount: toDynamicSkillMountRecord(turnMountStateFromResult(explicitRes)),
-          }, false))) {
-            await abortOnUnwritableMountPatch();
-          }
-        }
-      } else {
-        patchNodeLive({ dynamicSkillMount: toDynamicSkillMountRecord(preMount.turn) });
-        const mountRes = await mountDynamicDomainSkills({
-          agentPreset: preset,
-          prompt: promptText,
-          sessionId,
-          quickTaskId: preMount.turn.quickTaskId,
-          workspaceId,
-          ...(options?.workspaceSignals?.length ? { workspaceSignals: options.workspaceSignals } : {}),
-        });
-        await abortIfNotWritable();
-        const nextMountRecord = (isResumingSession && mountRes.phase === 'fail_open' && node.data.dynamicSkillMount)
-          ? node.data.dynamicSkillMount
-          : toDynamicSkillMountRecord(turnMountStateFromResult(mountRes));
-        if (!(await patchNode({
-          dynamicSkillMount: nextMountRecord,
-        }, false))) {
-          await abortOnUnwritableMountPatch();
-        }
-      }
+        },
+      });
 
       const result = await observer.submit(
         promptText,
@@ -957,58 +788,19 @@ export async function sendDshTurn(
       });
 
       const startedAt = Date.now();
-      let lastLogLen = 0;
-      let lastActivityAt = startedAt;
-      let incrementalSeq = 0;
-      let headerFed = false;
-      let incrementalSupported = Boolean(ports.host.readSessionEventsSince);
-      const decoder = createSessionLogDecoder();
+      const poller = createIncrementalSessionPoller({
+        sessionId,
+        host: ports.host,
+        initialTokenCount: latestTokenCount,
+      });
       const pollCompletion = async () => {
         if (settled) return;
         try {
-          let parsedSession: ParsedSession;
-          let fallbackLogText: string | undefined;
-          if (incrementalSupported && ports.host.readSessionEventsSince) {
-            const delta = await ports.host.readSessionEventsSince(sessionId, incrementalSeq).catch(() => null);
-            if (delta?.ok) {
-              let gotNewEvents = false;
-              if (!headerFed && delta.header) {
-                decoder.appendEvent(delta.header as Record<string, unknown>);
-                headerFed = true;
-                gotNewEvents = true;
-              }
-              if (delta.events.length > 0) {
-                decoder.appendEvents(delta.events as Array<Record<string, unknown>>);
-                gotNewEvents = true;
-              }
-              incrementalSeq = Math.max(incrementalSeq, delta.nextSeq);
-              if (delta.totalTokens > latestTokenCount) {
-                latestTokenCount = delta.totalTokens;
-              }
-              if (gotNewEvents) {
-                lastActivityAt = Date.now();
-              }
-              parsedSession = decoder.snapshot();
-            } else {
-              incrementalSupported = false;
-              headerFed = false;
-              decoder.reset();
-              const fullLog = await ports.host.readSessionLog(sessionId);
-              if (fullLog.length !== lastLogLen) {
-                lastLogLen = fullLog.length;
-                lastActivityAt = Date.now();
-              }
-              fallbackLogText = fullLog;
-              parsedSession = parseSessionJsonl(fullLog);
-            }
-          } else {
-            const fullLog = await ports.host.readSessionLog(sessionId);
-            if (fullLog.length !== lastLogLen) {
-              lastLogLen = fullLog.length;
-              lastActivityAt = Date.now();
-            }
-            fallbackLogText = fullLog;
-            parsedSession = parseSessionJsonl(fullLog);
+          poller.observeTokenCount(latestTokenCount);
+          const update = await poller.pollOnce();
+          const { parsedSession, fallbackLogText } = update;
+          if (update.latestTokenCount > latestTokenCount) {
+            latestTokenCount = update.latestTokenCount;
           }
 
           const logTokens = estimateSessionTokensFromLog(parsedSession);
@@ -1060,9 +852,9 @@ export async function sendDshTurn(
           }
         } catch { /* retry transiently */ }
         const elapsedMs = Date.now() - startedAt;
-        const idleMs = Date.now() - lastActivityAt;
+        const idleMs = Date.now() - poller.getLastActivityAt();
         if (elapsedMs < MAX_OBSERVE_WALL_MS && idleMs < 8 * 60 * 1000) {
-          pollTimer = setTimeout(() => void pollCompletion(), nextPollDelayMs(elapsedMs));
+          pollTimer = setTimeout(() => void pollCompletion(), nextTurnPollDelayMs(elapsedMs));
         } else {
           releaseObserver();
           if (isTurnTargetWritable(ports.graph.getActiveContext(), projectId, nodeId)) {
@@ -1301,7 +1093,7 @@ export async function syncDshTurnFromSession(
 
 export function canCancelDshTurn(nodeId: string): boolean {
   if (activeTurnControls.has(nodeId)) return true;
-  return typeof window !== 'undefined' && typeof window.__dshThoughtDagHost?.canvasExecution?.cancel === 'function';
+  return getDefaultHostTurnPort().supportsCancel?.() === true;
 }
 
 /** Stop an in-flight dsh turn during boundary-confirmed node deletion without writing an error state first. */
@@ -1325,8 +1117,9 @@ export async function stopDshTurnForDeletion(
     setNodeTurnTrail(nodeId, []);
     return { ok: true };
   }
-  if (typeof window !== 'undefined' && typeof window.__dshThoughtDagHost?.canvasExecution?.cancel === 'function') {
-    const res = await window.__dshThoughtDagHost.canvasExecution.cancel(sessionId);
+  const hostPort = getDefaultHostTurnPort();
+  if (hostPort.supportsCancel?.() && hostPort.cancelSession) {
+    const res = await hostPort.cancelSession(sessionId);
     if (!res.ok) return res;
     setNodeTurnTrail(nodeId, []);
     return { ok: true };

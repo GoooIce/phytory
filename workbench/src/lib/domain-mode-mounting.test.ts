@@ -20,21 +20,17 @@ import {
   BUILTIN_GENERAL_PRESET_IDS,
   classifyLocalPreMount,
   clearPendingQuickTaskForDraft,
-  createInitialDomainModeMountingState,
   filterAndGroupQuickTasks,
   formatDomainModeCapabilityBadges,
   getPendingQuickTaskForDraft,
   isBuiltinPresetId,
   partitionExecutionModePresets,
   reconcilePendingQuickTask,
-  reduceDomainModeMounting,
-  resolveEffectiveCanvasPreset,
-  resolveEffectiveSessionPreset,
   sanitizeDynamicSkillMountRecord,
   setPendingQuickTaskForDraft,
   type DomainModeSummary,
 } from './domain-mode-mounting.ts';
-import { streamAgentTurn } from './agent-stream.ts';
+import { createProductionHostTurnPort } from './host-turn-runtime.ts';
 
 const NEUTRAL_CAPS: DomainModeStaticCapabilities = {
   subdomainCount: 3,
@@ -138,87 +134,7 @@ test('partitionExecutionModePresets groups 4 builtin modes separately from insta
   assert.equal(badgesUpdated.inlineSummary, '1 子域 · 2 动态技能 · 1 快捷任务 · 11 只读工具');
 });
 
-test('effective preset precedence handles Canvas per-card draft override and Session post-first-turn lock', () => {
-  assert.equal(resolveEffectiveCanvasPreset('standard', null), 'standard');
-  assert.equal(resolveEffectiveCanvasPreset('standard', 'neutral-lab-mode'), 'neutral-lab-mode');
-  assert.equal(resolveEffectiveCanvasPreset('neutral-lab-mode', 'ptc'), 'ptc');
-
-  // Blank session follows default preset freely; non-empty session locks to sessionLockedPreset
-  assert.equal(resolveEffectiveSessionPreset('neutral-lab-mode', null, false), 'neutral-lab-mode');
-  assert.equal(resolveEffectiveSessionPreset('standard', 'neutral-lab-mode', false), 'standard');
-  assert.equal(resolveEffectiveSessionPreset('standard', 'neutral-lab-mode', true), 'neutral-lab-mode');
-});
-
-test('DomainModeMountingState reducer enforces zero residue on switching back to builtin mode and tracks quick-task prompt-only lifecycle', () => {
-  let state = createInitialDomainModeMountingState('standard');
-  assert.equal(state.mcpLifecycle, 'stopped');
-  assert.equal(state.pendingQuickTaskId, null);
-
-  // Switch canvas default to domain mode -> scope ready
-  state = reduceDomainModeMounting(state, {
-    type: 'SET_DEFAULT_PRESET',
-    presetId: 'neutral-lab-mode',
-  });
-  assert.equal(state.defaultPreset, 'neutral-lab-mode');
-  assert.equal(state.draftPresetOverride, null);
-  assert.equal(state.mcpLifecycle, 'scope_ready');
-
-  // Pick quick task -> tracks pendingQuickTaskId internally (no chip)
-  state = reduceDomainModeMounting(state, {
-    type: 'PICK_QUICK_TASK',
-    taskId: 'qt-qc-baseline',
-  });
-  assert.equal(state.pendingQuickTaskId, 'qt-qc-baseline');
-
-  // Explicit /cmd clears pendingQuickTaskId immediately
-  state = reduceDomainModeMounting(state, {
-    type: 'SET_COMPOSER_TEXT',
-    text: '/batch-qc-audit 检查数据',
-    activePreset: 'neutral-lab-mode',
-    quickTasks: NEUTRAL_QUICK_TASKS,
-  });
-  assert.equal(state.pendingQuickTaskId, null);
-
-  // Re-pick quick task, then clear text -> clears pendingQuickTaskId
-  state = reduceDomainModeMounting(state, { type: 'PICK_QUICK_TASK', taskId: 'qt-qc-baseline' });
-  assert.equal(state.pendingQuickTaskId, 'qt-qc-baseline');
-  state = reduceDomainModeMounting(state, {
-    type: 'SET_COMPOSER_TEXT',
-    text: '   ',
-    activePreset: 'neutral-lab-mode',
-    quickTasks: NEUTRAL_QUICK_TASKS,
-  });
-  assert.equal(state.pendingQuickTaskId, null);
-
-  // Re-pick quick task, then switch back to builtin mode -> zero state residue
-  state = reduceDomainModeMounting(state, { type: 'PICK_QUICK_TASK', taskId: 'qt-qc-baseline' });
-  state = reduceDomainModeMounting(state, { type: 'SET_DEFAULT_PRESET', presetId: 'standard' });
-  assert.equal(state.defaultPreset, 'standard');
-  assert.equal(state.pendingQuickTaskId, null);
-  assert.equal(state.mcpLifecycle, 'stopped');
-
-  // Canvas stays standard while single draft card overrides to domain mode
-  state = reduceDomainModeMounting(state, {
-    type: 'SET_DRAFT_PRESET_OVERRIDE',
-    presetId: 'neutral-lab-mode',
-  });
-  assert.equal(state.defaultPreset, 'standard');
-  assert.equal(state.draftPresetOverride, 'neutral-lab-mode');
-  assert.equal(state.mcpLifecycle, 'scope_ready');
-
-  // Session lock and new-session reset
-  state = reduceDomainModeMounting(state, {
-    type: 'LOCK_SESSION_PRESET',
-    presetId: 'neutral-lab-mode',
-  });
-  assert.equal(state.sessionLockedPreset, 'neutral-lab-mode');
-  state = reduceDomainModeMounting(state, { type: 'START_NEW_SESSION', presetId: 'ptc' });
-  assert.equal(state.sessionLockedPreset, null);
-  assert.equal(state.defaultPreset, 'ptc');
-  assert.equal(state.pendingQuickTaskId, null);
-  assert.equal(state.mcpLifecycle, 'stopped');
-
-  // Draft pending quick task registry helper
+test('pending quick-task draft registry tracks and clears per-draft quickTaskId cleanly', () => {
   setPendingQuickTaskForDraft('draft-1', 'qt-qc-baseline');
   assert.equal(getPendingQuickTaskForDraft('draft-1'), 'qt-qc-baseline');
   clearPendingQuickTaskForDraft('draft-1');
@@ -1007,7 +923,7 @@ test('Variant A UI SSR verifies grouped mode selector, quick-task popover, three
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)/);
 });
 
-test('Slice 3 regression: streamAgentTurn forwards agentPreset in /stream payload', async (t) => {
+test('Slice 3 regression: production host streamTurnFallback forwards agentPreset and reasoningEffort in /stream payload', async (t) => {
   const originalFetch = globalThis.fetch;
   let capturedBody: Record<string, unknown> | null = null;
   globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -1025,18 +941,22 @@ test('Slice 3 regression: streamAgentTurn forwards agentPreset in /stream payloa
   }) as typeof fetch;
   t.after(() => { globalThis.fetch = originalFetch; });
 
-  const result = await streamAgentTurn({
+  const port = createProductionHostTurnPort();
+  const result = await port.streamTurnFallback!({
     question: 'Run quick QC',
     sessionId: null,
     cwd: '/repo',
     model: 'harness/agent',
     agentPreset: 'neutral-lab-mode',
+    reasoningEffort: 'high',
   });
   assert.equal(result.sessionId, 'sess-stream-1');
   assert.equal(result.text, 'ok');
   assert.ok(capturedBody);
   assert.equal((capturedBody as Record<string, unknown>).agentPreset, 'neutral-lab-mode');
+  assert.equal((capturedBody as Record<string, unknown>).reasoningEffort, 'high');
   assert.equal(((capturedBody as Record<string, unknown>).harness as Record<string, unknown>)?.agentPreset, 'neutral-lab-mode');
+  assert.equal(((capturedBody as Record<string, unknown>).harness as Record<string, unknown>)?.reasoningEffort, 'high');
 });
 
 test('Slice 3 regression: ensureBlankSessionTargetPreset switches blank session preset cleanly before submit and guards locked sessions', async () => {

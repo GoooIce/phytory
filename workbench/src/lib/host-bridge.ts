@@ -318,7 +318,7 @@ interface ThoughtDagHost {
     listPresets?(): Promise<DshPresetOption[]>;
     listModels?(): Promise<HostModel[]>;
     getModelCatalog?(): Promise<HostModelCatalog>;
-    listSkills?(input?: string | { sessionId?: string; workspaceId?: string }): Promise<DshSkillOption[]>;
+    listSkills?(input?: string | { sessionId?: string; workspaceId?: string; agentPreset?: string }): Promise<DshSkillOption[]>;
     fork?(options: { sessionId: string; atSeq?: number }): Promise<string>;
     selectPreset?(sessionId: string, agentPreset: string): Promise<{ ok: boolean; preset?: string; error?: string }>;
     cancel?(sessionId: string): Promise<{ ok: boolean; error?: string }>;

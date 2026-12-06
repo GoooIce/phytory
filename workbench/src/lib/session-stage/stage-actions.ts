@@ -88,8 +88,11 @@ export function summarizeStageAction(
  * Deterministically parse a `dsh` JSONL session log via the shared protocol decoder to extract
  * both `analysis-chart/1` artifacts and `stage-action/1` tool results with per-turn attribution.
  */
-export function extractStageEventsFromSessionLog(logText: string): ExtractedSessionStageEvent[] {
-  const decoded = extractSessionStageOutputs(logText);
+export function extractStageEventsFromSessionLog(
+  eventsOrLogText: string | ReadonlyArray<Record<string, unknown>>,
+  options?: { sessionId?: string | null },
+): ExtractedSessionStageEvent[] {
+  const decoded = extractSessionStageOutputs(eventsOrLogText, options);
   return decoded.map((evt) => {
     if (evt.kind === 'analysis_chart') {
       return {

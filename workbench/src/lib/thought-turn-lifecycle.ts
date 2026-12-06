@@ -28,9 +28,9 @@ import { detectChartExtractionIntent, projectAnswerChartsToGraph } from './figur
 import type {
   CanvasHostObserver,
   CanvasHostSnapshot,
-  IncrementalSessionEventsResult,
   ResearchTaskStatus,
 } from './host-bridge.ts';
+import type { HostTurnRuntimePort } from './host-turn-runtime.ts';
 import { appendShortCodeLegendToPrompt } from './inline-citations.ts';
 import { markUsedReferenceEdges } from './materials/context-summary.ts';
 import type { MaterialsHost } from './materials/host.ts';
@@ -133,23 +133,7 @@ export type TurnSessionStrategy =
       canFallbackToOutputCitation: true;
     };
 
-export interface TurnExecutionHostPort {
-  isAvailable?(): boolean;
-  supportsFork?(): boolean;
-  createSession(input: {
-    track: 'dsh' | 'structured';
-    agentPreset?: string;
-    workspaceId?: string;
-    cwd?: string;
-    researchTask?: boolean;
-    protocol?: 'investigation.v1';
-    compareExplanations?: boolean;
-  }): Promise<string>;
-  forkSession?(input: { sessionId: string; atSeq?: number }): Promise<string>;
-  observeSession(sessionId: string, listener: (snapshot: CanvasHostSnapshot) => void): Promise<CanvasHostObserver>;
-  cancelSession?(sessionId: string): Promise<{ ok: boolean; error?: string }>;
-  readSessionEventsSince?(sessionId: string, sinceSeq: number): Promise<IncrementalSessionEventsResult>;
-  readSessionLog(sessionId: string): Promise<string>;
+export interface TurnExecutionHostPort extends HostTurnRuntimePort {
   fetchDatasetVersion?(): Promise<string | null>;
   readResearchTaskStatus?(taskId: string, sessionId: string): Promise<ResearchTaskStatus>;
   cancelResearchTask?(taskId: string, body: { sessionId: string; requestId: string }): Promise<ResearchTaskStatus>;

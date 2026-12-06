@@ -444,10 +444,11 @@ export interface SessionStageStoreState {
   ) => ApplyStageActionResult;
   ingestSessionLogEvents: (
     workspaceId: string | null,
-    logText: string,
+    eventsOrLogText: string | ReadonlyArray<Record<string, unknown>>,
     options?: {
       registeredPackActions?: readonly DomainStageActionDef[];
       autoRefresh?: boolean;
+      sessionId?: string | null;
     },
   ) => ExtractedSessionStageEvent[];
   recordCanvasHandoff: (handoff: {
