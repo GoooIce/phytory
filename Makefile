@@ -4,7 +4,7 @@ DEFAULT_PYTHON := $(if $(wildcard .venv/bin/python),.venv/bin/python,$(if $(wild
 PYTHON ?= $(DEFAULT_PYTHON)
 PORT ?= 3080
 
-.PHONY: setup worktree-deps install-hooks workbench-install desktop-install desktop-dev workbench-build workbench-typecheck workbench-lint workbench-test check-compliance check-python check-protocols check-dsh check-desktop check-fast check-live python-runtime smoke-python-runtime check web web-isolated
+.PHONY: setup worktree-deps install-hooks workbench-install desktop-install desktop-dev workbench-build workbench-typecheck workbench-lint workbench-test check-compliance check-python check-protocols check-dsh check-desktop check-fast check-live python-runtime smoke-python-runtime forma-runtime smoke-forma-runtime check web web-isolated
 
 setup:
 	python3 -m venv .venv
@@ -51,6 +51,12 @@ python-runtime:
 
 smoke-python-runtime:
 	node scripts/smoke_python_runtime.mjs --runtime-dir .build/runtime --restore-writable
+
+forma-runtime:
+	node scripts/build_forma_runtime.mjs --out-dir .build/runtime
+
+smoke-forma-runtime:
+	node scripts/smoke_forma_runtime.mjs --runtime-dir .build/runtime --restore-writable
 
 check-protocols:
 	@echo '==> check-protocols'

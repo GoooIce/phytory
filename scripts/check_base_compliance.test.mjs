@@ -819,3 +819,199 @@ test('duplicate-adr-prefix: flags colliding 4-digit ADR prefixes deterministical
     },
   );
 });
+
+const VALID_FORMA_MANIFEST = {
+  schemaVersion: 1,
+  upstreamRepo: 'wrong-nebula/forma',
+  distributionRepo: 'GoooIce/forma',
+  version: '0.4.6',
+  tag: 'v0.4.6',
+  commit: '8d9642ae39773206580db5689ce049fe3597339b',
+  license: 'GPL-3.0-or-later',
+  distributionBoundary: 'aggregate-standalone-binary',
+  source: {
+    url: 'https://github.com/GoooIce/forma/archive/8d9642ae39773206580db5689ce049fe3597339b.tar.gz',
+    sha256: '30a4965a023214efc23f0b95497d6bcf5dcf02f41d74efc0b64fe62e69bf39ad',
+    filename: 'forma-v0.4.6-source.tar.gz',
+    licenseEntry: 'LICENSE',
+  },
+  targets: {
+    'darwin-arm64': {
+      url: 'https://github.com/GoooIce/forma/releases/download/v0.4.6/forma-macos-arm64.tar.gz',
+      sha256: 'e0d304d4601eae3ce17e19274fa3f19cf72788a3aae3ff6c37576dab7e6737c0',
+      archiveFormat: 'tar.gz',
+      extractOnly: ['forma'],
+      executable: 'forma',
+      coreIntegrityFiles: ['forma', 'LICENSE'],
+    },
+    'win32-x64': {
+      url: 'https://github.com/GoooIce/forma/releases/download/v0.4.6/forma-windows-x86_64.zip',
+      sha256: 'ce534dac92dc9df3cc2b4bd629e0807f55abdecd44de162d87c325776ed00709',
+      archiveFormat: 'zip',
+      extractOnly: ['forma.exe'],
+      executable: 'forma.exe',
+      coreIntegrityFiles: ['forma.exe', 'LICENSE'],
+    },
+  },
+};
+
+test('forma-runtime allowlist: accepts exact pinned manifest with complete THIRD_PARTY_NOTICES disclosure', () => {
+  assert.equal(BASE_TARGET_PATHS.packagingFormaRuntimeDir, 'packaging/forma-runtime');
+  assert.equal(BASE_TARGET_PATHS.formaStandaloneManifest, 'packaging/forma-runtime/forma-standalone.json');
+
+  const notices = readFileSync(join(REPO_ROOT, 'THIRD_PARTY_NOTICES.md'), 'utf8');
+  withFixture(
+    {
+      'packaging/forma-runtime/forma-standalone.json': `${JSON.stringify(VALID_FORMA_MANIFEST, null, 2)}\n`,
+      'THIRD_PARTY_NOTICES.md': notices,
+    },
+    (root) => {
+      const report = scanBaseCompliance({ root });
+      assert.equal(report.ok, true, JSON.stringify(report.violations));
+      assert.equal(report.scannedDependencies.forma, 1);
+    },
+  );
+});
+
+test('forma-runtime allowlist: fails closed on any tampered manifest field, forma-mcp entry, or extra directory file', () => {
+  const notices = readFileSync(join(REPO_ROOT, 'THIRD_PARTY_NOTICES.md'), 'utf8');
+  const clone = () => JSON.parse(JSON.stringify(VALID_FORMA_MANIFEST));
+
+  const tamperedManifests = [
+    ['wrong license', () => { const m = clone(); m.license = 'GPL-3.0-only'; return m; }],
+    ['wrong distributionRepo', () => { const m = clone(); m.distributionRepo = 'evil/forma'; return m; }],
+    ['wrong upstreamRepo', () => { const m = clone(); m.upstreamRepo = 'other/forma'; return m; }],
+    ['wrong version', () => { const m = clone(); m.version = '0.4.7'; return m; }],
+    ['wrong commit', () => { const m = clone(); m.commit = '0'.repeat(40); return m; }],
+    ['wrong boundary', () => { const m = clone(); m.distributionBoundary = 'linked-library'; return m; }],
+    ['unexpected top-level field', () => { const m = clone(); m.extra = true; return m; }],
+    ['forma-mcp in extractOnly', () => { const m = clone(); m.targets['darwin-arm64'].extractOnly = ['forma', 'forma-mcp']; return m; }],
+    ['missing LICENSE in coreIntegrityFiles', () => { const m = clone(); m.targets['win32-x64'].coreIntegrityFiles = ['forma.exe']; return m; }],
+    ['tampered target sha256', () => { const m = clone(); m.targets['darwin-arm64'].sha256 = 'a'.repeat(64); return m; }],
+    ['tampered source sha256', () => { const m = clone(); m.source.sha256 = 'not-a-sha256'; return m; }],
+    ['unexpected target platform', () => {
+      const m = clone();
+      m.targets['linux-x64'] = { ...m.targets['darwin-arm64'] };
+      return m;
+    }],
+  ];
+
+  for (const [label, makeManifest] of tamperedManifests) {
+    withFixture(
+      {
+        'packaging/forma-runtime/forma-standalone.json': JSON.stringify(makeManifest(), null, 2),
+        'THIRD_PARTY_NOTICES.md': notices,
+      },
+      (root) => {
+        const report = scanBaseCompliance({ root });
+        assert.equal(report.ok, false, `expected failure for tampered manifest: ${label}`);
+        const lic = report.violations.filter((v) => v.rule === 'license-forbidden');
+        assert.ok(lic.length >= 1, `expected license-forbidden violation for ${label}: ${JSON.stringify(report.violations)}`);
+        assert.ok(lic.every((v) => v.file === 'packaging/forma-runtime/forma-standalone.json'));
+      },
+    );
+  }
+
+  // Malformed JSON fails closed
+  withFixture(
+    {
+      'packaging/forma-runtime/forma-standalone.json': '{not-valid-json',
+      'THIRD_PARTY_NOTICES.md': notices,
+    },
+    (root) => {
+      const report = scanBaseCompliance({ root });
+      assert.equal(report.ok, false);
+      assert.ok(report.violations.some((v) => v.rule === 'license-forbidden' && v.file === 'packaging/forma-runtime/forma-standalone.json'));
+    },
+  );
+
+  // Any extra or source file inside packaging/forma-runtime/ fails closed
+  withFixture(
+    {
+      'packaging/forma-runtime/forma-standalone.json': JSON.stringify(VALID_FORMA_MANIFEST, null, 2),
+      'packaging/forma-runtime/unexpected-helper.mjs': 'export const x = 1;\n',
+      'THIRD_PARTY_NOTICES.md': notices,
+    },
+    (root) => {
+      const report = scanBaseCompliance({ root });
+      assert.equal(report.ok, false);
+      assert.ok(
+        report.violations.some(
+          (v) => v.rule === 'license-forbidden' && v.file === 'packaging/forma-runtime/unexpected-helper.mjs',
+        ),
+        JSON.stringify(report.violations),
+      );
+    },
+  );
+});
+
+test('forma-runtime attribution: requires complete Forma GPL-3.0-or-later disclosure and full text in THIRD_PARTY_NOTICES.md', () => {
+  const notices = readFileSync(join(REPO_ROOT, 'THIRD_PARTY_NOTICES.md'), 'utf8');
+  const baseFiles = {
+    'packaging/forma-runtime/forma-standalone.json': `${JSON.stringify(VALID_FORMA_MANIFEST, null, 2)}\n`,
+  };
+
+  const brokenNotices = [
+    undefined,
+    '',
+    ...[
+      /https:\/\/github\.com\/wrong-nebula\/forma/g,
+      /https:\/\/github\.com\/GoooIce\/forma/g,
+      /8d9642ae39773206580db5689ce049fe3597339b/g,
+      /GPL-3\.0-or-later/g,
+      /forma-v0\.4\.6-source\.tar\.gz/g,
+      /GNU GENERAL PUBLIC LICENSE/g,
+      /Version 3, 29 June 2007/g,
+      /END OF TERMS AND CONDITIONS/g,
+    ].map((pattern) => notices.replace(pattern, 'REMOVED')),
+  ];
+
+  for (const broken of brokenNotices) {
+    withFixture(
+      { ...baseFiles, ...(broken === undefined ? {} : { 'THIRD_PARTY_NOTICES.md': broken }) },
+      (root) => {
+        const report = scanBaseCompliance({ root });
+        assert.equal(report.ok, false);
+        assert.deepEqual(
+          report.violations.map((v) => [v.rule, v.file]),
+          [['license-attribution', 'THIRD_PARTY_NOTICES.md']],
+        );
+      },
+    );
+  }
+});
+
+test('forma-runtime exemption never relaxes MIT source, skill, or npm copyleft bans', () => {
+  const notices = readFileSync(join(REPO_ROOT, 'THIRD_PARTY_NOTICES.md'), 'utf8');
+  withFixture(
+    {
+      'packaging/forma-runtime/forma-standalone.json': `${JSON.stringify(VALID_FORMA_MANIFEST, null, 2)}\n`,
+      'THIRD_PARTY_NOTICES.md': notices,
+      'apps/desktop/src/forma-leak.mjs': '// Licensed under GPL-3.0-or-later\nexport const x = 1;\n',
+      'workbench/dsh/forma-leak.mjs': '// GNU General Public License v3\nexport const y = 2;\n',
+      '.dsh/skills/forma/SKILL.md': 'Copied from upstream GPL-3.0-or-later skill.\n',
+      'workbench/package-lock.json': JSON.stringify({
+        name: 'workbench',
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'workbench', license: 'MIT' },
+          'node_modules/forma-gpl-dep': { version: '1.0.0', license: 'GPL-3.0-or-later' },
+        },
+      }),
+    },
+    (root) => {
+      const report = scanBaseCompliance({ root });
+      assert.equal(report.ok, false);
+      const licFiles = report.violations
+        .filter((v) => v.rule === 'license-forbidden')
+        .map((v) => v.file)
+        .sort();
+      assert.deepEqual(licFiles, [
+        '.dsh/skills/forma/SKILL.md',
+        'apps/desktop/src/forma-leak.mjs',
+        'workbench/dsh/forma-leak.mjs',
+        'workbench/package-lock.json',
+      ]);
+    },
+  );
+});

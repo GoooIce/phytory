@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "upstreamRepo": "wrong-nebula/forma",
+  "distributionRepo": "GoooIce/forma",
+  "version": "0.4.6",
+  "tag": "v0.4.6",
+  "commit": "8d9642ae39773206580db5689ce049fe3597339b",
+  "license": "GPL-3.0-or-later",
+  "distributionBoundary": "aggregate-standalone-binary",
+  "source": {
+    "url": "https://github.com/GoooIce/forma/archive/8d9642ae39773206580db5689ce049fe3597339b.tar.gz",
+    "sha256": "30a4965a023214efc23f0b95497d6bcf5dcf02f41d74efc0b64fe62e69bf39ad",
+    "filename": "forma-v0.4.6-source.tar.gz",
+    "licenseEntry": "LICENSE"
+  },
+  "targets": {
+    "darwin-arm64": {
+      "url": "https://github.com/GoooIce/forma/releases/download/v0.4.6/forma-macos-arm64.tar.gz",
+      "sha256": "e0d304d4601eae3ce17e19274fa3f19cf72788a3aae3ff6c37576dab7e6737c0",
+      "archiveFormat": "tar.gz",
+      "extractOnly": [
+        "forma"
+      ],
+      "executable": "forma",
+      "coreIntegrityFiles": [
+        "forma",
+        "LICENSE"
+      ]
+    },
+    "win32-x64": {
+      "url": "https://github.com/GoooIce/forma/releases/download/v0.4.6/forma-windows-x86_64.zip",
+      "sha256": "ce534dac92dc9df3cc2b4bd629e0807f55abdecd44de162d87c325776ed00709",
+      "archiveFormat": "zip",
+      "extractOnly": [
+        "forma.exe"
+      ],
+      "executable": "forma.exe",
+      "coreIntegrityFiles": [
+        "forma.exe",
+        "LICENSE"
+      ]
+    }
+  }
+}

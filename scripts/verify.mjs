@@ -104,6 +104,33 @@ export function resolveDshNodeModules({
   return null;
 }
 
+export function resolveFormaBin({
+  repoRoot = DEFAULT_REPO_ROOT,
+  env = process.env,
+  platform = process.platform,
+  existsSyncFn = existsSync,
+  execGitFn = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(),
+} = {}) {
+  if (typeof env.PHYTORY_FORMA_BIN === 'string' && env.PHYTORY_FORMA_BIN.trim() !== '') {
+    return resolve(env.PHYTORY_FORMA_BIN.trim());
+  }
+  const exeName = platform === 'win32' ? 'forma.exe' : 'forma';
+  const localBin = join(repoRoot, '.build', 'runtime', 'forma', exeName);
+  if (existsSyncFn(localBin)) return localBin;
+
+  try {
+    const commonDir = execGitFn(['rev-parse', '--git-common-dir'], repoRoot);
+    if (commonDir) {
+      const mainWorktree = resolve(repoRoot, commonDir, '..');
+      const sharedBin = join(mainWorktree, '.build', 'runtime', 'forma', exeName);
+      if (existsSyncFn(sharedBin)) return sharedBin;
+    }
+  } catch {
+    /* non-git directory or git unavailable */
+  }
+  return null;
+}
+
 export function discoverTestFiles(dirPath, { readdirSyncFn = readdirSync, existsSyncFn = existsSync } = {}) {
   if (!existsSyncFn(dirPath)) return [];
   return readdirSyncFn(dirPath)
@@ -118,6 +145,7 @@ export function buildStageCatalog({
   cpuCount = availableParallelism(),
   pythonBin = resolvePythonBin({ repoRoot, env }),
   dshNodeModules = resolveDshNodeModules({ repoRoot, env }),
+  formaBin = resolveFormaBin({ repoRoot, env }),
   nodeBin = process.execPath,
   discoverFn = discoverTestFiles,
   parallelStages = 1,
@@ -131,6 +159,7 @@ export function buildStageCatalog({
     ...env,
     PHYTORY_PYTHON_BIN: pythonBin,
     ...(dshNodeModules ? { PHYTORY_DSH_NODE_MODULES: dshNodeModules } : {}),
+    ...(formaBin ? { PHYTORY_FORMA_BIN: formaBin } : {}),
   };
 
   const scriptTests = discoverFn(join(repoRoot, 'scripts'));
