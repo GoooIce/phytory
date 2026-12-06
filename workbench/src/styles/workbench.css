@@ -474,6 +474,31 @@
     @apply flex items-center justify-between gap-3 rounded-[var(--radius-control)] border border-status-warn/30 bg-status-warn-tint px-3 py-2 text-[12px] text-status-warn;
   }
 
+  /* ADR-0020: View Replay non-blocking top comparison / degraded-restore amber banner (#9A5B13 on #FDF6EC) */
+  .wb-report-replay-banner {
+    @apply flex flex-wrap items-start justify-between gap-3 rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn-tint px-3.5 py-2.5 text-[12px] text-status-warn;
+  }
+
+  .wb-report-replay-banner-body {
+    @apply flex min-w-0 flex-1 flex-col gap-1;
+  }
+
+  .wb-report-replay-banner-title {
+    @apply font-semibold text-status-warn;
+  }
+
+  .wb-report-replay-banner-text {
+    @apply m-0 text-[12px] leading-relaxed text-ink;
+  }
+
+  .wb-report-replay-banner-list {
+    @apply m-0 flex list-disc flex-col gap-0.5 pl-4 text-[11.5px] leading-relaxed text-ink;
+  }
+
+  .wb-report-replay-banner-actions {
+    @apply flex shrink-0 items-center gap-1.5;
+  }
+
   .wb-session-handoff-banner {
     @apply flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint px-3.5 py-2 text-[12px] text-botanical-hover;
   }
@@ -2139,6 +2164,63 @@
 
   .wb-premise-drift-rerun-btn {
     @apply border-status-warn/45 bg-surface font-semibold text-status-warn hover:border-status-warn hover:bg-status-warn-tint;
+  }
+
+  /* ADR-0020: CanvasRightDrawer frozen snapshot provenance & index version diff callout */
+  .wb-drawer-replay-box {
+    @apply grid gap-2.5 rounded-[var(--radius-control)] border border-line bg-paper p-3;
+  }
+
+  .wb-drawer-replay-head {
+    @apply flex flex-wrap items-center justify-between gap-2;
+  }
+
+  .wb-pill--frozen-snapshot {
+    @apply border border-line-strong bg-wash font-mono text-[10.5px] font-medium text-ink-muted;
+  }
+
+  .wb-drawer-replay-meta {
+    @apply m-0 grid grid-cols-[76px_minmax(0,1fr)] gap-x-2.5 gap-y-1 text-[11.5px] leading-snug;
+  }
+
+  .wb-drawer-replay-meta dt {
+    @apply font-medium text-ink-muted;
+  }
+
+  .wb-drawer-replay-meta dd {
+    @apply m-0 min-w-0 break-words text-ink;
+  }
+
+  .wb-drawer-replay-meta code {
+    @apply rounded-[4px] bg-wash px-1 py-0.5 font-mono text-[11px] text-ink;
+  }
+
+  .wb-drawer-index-diff-callout {
+    @apply grid gap-1.5 rounded-[var(--radius-control)] border border-status-warn/35 border-l-[3px] border-l-status-warn bg-status-warn-tint px-2.5 py-2 text-[11.5px];
+  }
+
+  .wb-drawer-index-diff-head {
+    @apply flex flex-wrap items-center justify-between gap-1.5;
+  }
+
+  .wb-pill--index-diff {
+    @apply border border-status-warn/40 bg-surface font-semibold text-[10.5px] text-status-warn;
+  }
+
+  .wb-drawer-index-diff-versions {
+    @apply flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-status-warn;
+  }
+
+  .wb-drawer-index-diff-versions code {
+    @apply rounded-[4px] bg-surface px-1.5 py-0.5 text-ink;
+  }
+
+  .wb-drawer-index-diff-desc {
+    @apply m-0 text-[11.5px] leading-relaxed text-ink-muted;
+  }
+
+  .wb-drawer-replay-cta {
+    @apply w-full justify-center;
   }
 
   .wb-node-head {

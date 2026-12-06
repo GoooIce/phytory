@@ -58,6 +58,7 @@ export interface WorkspaceReportStageProps {
   handoffBanner?: WorkspaceReportStageHandoffBanner | null;
   onSendReportToCanvas: (card: ReportStageCardModel) => void;
   onOpenCanvasNode?: (nodeId: string) => void;
+  onReturnToSnapshotNode?: (nodeId: string) => void;
   onDismissHandoffBanner?: () => void;
   onEnterCanvasMode: () => void;
   onBindWorkspace: () => void;
@@ -344,6 +345,7 @@ export function WorkspaceReportStage({
   handoffBanner = null,
   onSendReportToCanvas,
   onOpenCanvasNode,
+  onReturnToSnapshotNode,
   onDismissHandoffBanner,
   onEnterCanvasMode,
   onBindWorkspace,
@@ -370,6 +372,7 @@ export function WorkspaceReportStage({
   const clearSelectedRows = useSessionStageStore((state) => state.clearSelectedRows);
   const citeReport = useSessionStageStore((state) => state.citeReport);
   const dismissFallbackNotice = useSessionStageStore((state) => state.dismissFallbackNotice);
+  const dismissViewReplayBanner = useSessionStageStore((state) => state.dismissViewReplayBanner);
 
   const domainExtensions = useDomainExtensions();
   const domainReportPresets = useDomainReportPresets();
@@ -977,6 +980,117 @@ export function WorkspaceReportStage({
         </section>
       ) : null}
 
+      {/* Non-blocking View Replay comparison / degraded-restore top amber banner (ADR-0020) */}
+      {slice.viewReplayBanner ? (() => {
+        const banner = slice.viewReplayBanner;
+        const snapFp = shortFingerprint(banner.snapshotIndexFingerprint);
+        const currFp = shortFingerprint(banner.currentIndexFingerprint);
+        const degradedItems: string[] = [];
+        if (banner.missingStageViewId) {
+          degradedItems.push(
+            isEn
+              ? `Stage view "${banner.missingStageViewId}" was removed or renamed; restored to available view.`
+              : `原视角「${banner.missingStageViewId}」已不存在，已回退至可用视角`,
+          );
+        }
+        if (banner.missingReportId) {
+          degradedItems.push(
+            isEn
+              ? `Preset card "${banner.missingReportId}" is no longer present; showing overview.`
+              : `原预设卡片「${banner.missingReportId}」已不存在，已保持当前视角总览`,
+          );
+        }
+        if (banner.droppedSharedFilterKeys.length > 0) {
+          degradedItems.push(
+            isEn
+              ? `Ignored unavailable shared filter keys: ${banner.droppedSharedFilterKeys.join(', ')}`
+              : `已忽略失效共享筛选键：${banner.droppedSharedFilterKeys.join('、')}`,
+          );
+        }
+        if (banner.droppedCardFilterKeys.length > 0) {
+          degradedItems.push(
+            isEn
+              ? `Ignored unavailable card filter keys: ${banner.droppedCardFilterKeys.join(', ')}`
+              : `已忽略失效单卡筛选键：${banner.droppedCardFilterKeys.join('、')}`,
+          );
+        }
+        for (const reason of banner.invalidFilterReasons) {
+          degradedItems.push(reason);
+        }
+        return (
+          <div
+            className="wb-report-replay-banner"
+            role="status"
+            data-stage-view-replay-banner={banner.status}
+            data-replay-source-node={banner.sourceNodeId}
+            data-replay-index-changed={banner.indexChanged ? 'true' : 'false'}
+          >
+            <div className="wb-report-replay-banner-body">
+              <div className="wb-report-replay-banner-title">
+                {banner.status === 'index_changed'
+                  ? (isEn
+                      ? 'View Replay · Analysis Index Updated'
+                      : '视角回放对照提示 · 底层分析索引库已更新')
+                  : (isEn
+                      ? 'View Replay · Partial Restore Notice'
+                      : '视角回放降级提示 · 部分原配置已变更或移除')}
+              </div>
+              {banner.indexChanged ? (
+                <p className="wb-report-replay-banner-text">
+                  {isEn ? (
+                    <>
+                      Queried latest read-only index (
+                      <code title={banner.snapshotIndexFingerprint ?? ''}>{snapFp || 'snapshot'}</code>
+                      {' → '}
+                      <code title={banner.currentIndexFingerprint ?? ''}>{currFp || 'unavailable'}</code>
+                      ). Original Canvas frozen snapshot remains untouched.
+                    </>
+                  ) : (
+                    <>
+                      已按当前最新只读分析索引库重查（快照指纹{' '}
+                      <code title={banner.snapshotIndexFingerprint ?? ''}>{snapFp || '未记录'}</code>
+                      {' → '}
+                      当前最新索引{' '}
+                      <code title={banner.currentIndexFingerprint ?? ''}>{currFp || '不可用'}</code>
+                      ），原画布冻结快照基线保持不变。
+                    </>
+                  )}
+                </p>
+              ) : null}
+              {degradedItems.length > 0 ? (
+                <ul className="wb-report-replay-banner-list">
+                  {degradedItems.map((item, idx) => (
+                    <li key={`${banner.id}-deg-${idx}`}>{item}</li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+            <div className="wb-report-replay-banner-actions">
+              <button
+                type="button"
+                className="wb-toolbar-btn"
+                data-replay-return-canvas={banner.sourceNodeId}
+                onClick={() => {
+                  if (onReturnToSnapshotNode) onReturnToSnapshotNode(banner.sourceNodeId);
+                  else if (onOpenCanvasNode) onOpenCanvasNode(banner.sourceNodeId);
+                  else onEnterCanvasMode();
+                }}
+              >
+                {isEn ? 'Return to Canvas Snapshot' : '返回原画布快照对照'}
+              </button>
+              <button
+                type="button"
+                className="wb-report-foot-btn"
+                data-replay-banner-dismiss=""
+                onClick={() => dismissViewReplayBanner(workspaceId)}
+              >
+                {isEn ? 'Dismiss' : '知道了'}
+              </button>
+            </div>
+          </div>
+        );
+      })() : null}
+
       {/* Explicit canvas handoff confirmation banner with direct jump-to-canvas button */}
       {handoffBanner ? (
         <div
@@ -1097,6 +1211,11 @@ export function WorkspaceReportStage({
         const focusedSentNodeId = findExistingReportHandoffNode(canvasNodes, focusedCard, {
           workspaceId,
           activeFilters: focusedFilters,
+          stageViewId: slice.activeStageViewId ?? focusedCard.stageViewId,
+          sharedFilters: slice.sharedFilters,
+          focusedEntity: slice.focusedEntity ?? focusedCard.focusedEntity,
+          excludeSemanticMissing: hasSemanticMissingControl ? slice.excludeSemanticMissing : focusedCard.excludeSemanticMissing,
+          analysisIndexFingerprint: focusedCard.analysisIndexFingerprint ?? slice.analysisIndexFingerprint,
         })?.id ?? null;
         return (
           <ReportFocusedView
@@ -1157,6 +1276,11 @@ export function WorkspaceReportStage({
             const sentNodeId = findExistingReportHandoffNode(canvasNodes, card, {
               workspaceId,
               activeFilters: cardFilters,
+              stageViewId: slice.activeStageViewId ?? card.stageViewId,
+              sharedFilters: slice.sharedFilters,
+              focusedEntity: slice.focusedEntity ?? card.focusedEntity,
+              excludeSemanticMissing: hasSemanticMissingControl ? slice.excludeSemanticMissing : card.excludeSemanticMissing,
+              analysisIndexFingerprint: card.analysisIndexFingerprint ?? slice.analysisIndexFingerprint,
             })?.id ?? null;
             return (
               <ReportStageCard

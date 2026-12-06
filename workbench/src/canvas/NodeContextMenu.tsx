@@ -14,7 +14,7 @@ import {
 } from '../lib/canvas-draft-store.ts';
 import { openDshSession, type DshPresetOption, type HostModelCatalog } from '../lib/host-bridge.ts';
 import { resolveNodeActionCapabilities, resolveNodeSessionId } from '../lib/node-action-policy.ts';
-import { continueNodeInSessionMode } from '../lib/session-canvas-handoff.ts';
+import { continueNodeInSessionMode, replayNodeViewInSessionMode } from '../lib/session-canvas-handoff.ts';
 import { nodeDisplayTitle } from '../lib/model.ts';
 import { resolveThoughtNodeSemanticTitle } from '../lib/title-actions.ts';
 import {
@@ -701,6 +701,19 @@ export function NodeContextMenu({
           }, false)}
         >
           <Icon name="thought" /><span>在会话模式继续</span>
+        </button>
+      ) : null}
+      {capabilities.canReplayNodeViewInSessionMode ? (
+        <button
+          type="button"
+          role="menuitem"
+          className="wb-menu-item"
+          data-context-replay-view=""
+          onClick={run(() => {
+            replayNodeViewInSessionMode(node.id);
+          }, false)}
+        >
+          <Icon name="refresh" /><span>在会话模式恢复此视角</span>
         </button>
       ) : null}
       {capabilities.canOpenSession && typeof sessionId === 'string' ? (

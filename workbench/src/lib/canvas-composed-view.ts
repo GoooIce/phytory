@@ -1,4 +1,9 @@
 import { readCanvasViewDeclaration, type CanvasViewDeclaration } from '../../../packages/workbench-protocols/src/canvas-view-control.mjs';
+import type {
+  CanvasReplayContext,
+  FocusedEntityRef,
+  ReportFilterValue,
+} from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import type { CanvasExecution } from './canvas-execution-state.ts';
 import type { ExecutionObservation } from './execution-observation.ts';
 import { canonicalJson } from './evidence/audit.ts';
@@ -43,6 +48,13 @@ export interface SessionReportHandoffProvenance {
   presetPath?: string;
   endpoint?: string;
   sentAt: string;
+  /** ADR-0020: validated immutable stage exploration snapshot for one-click View Replay. */
+  replayContext?: CanvasReplayContext;
+  stageViewId?: string;
+  analysisIndexFingerprint?: string;
+  excludeSemanticMissing?: boolean;
+  sharedFilters?: Record<string, ReportFilterValue | null>;
+  focusedEntity?: FocusedEntityRef | null;
 }
 
 export interface SavedCanvasView {
