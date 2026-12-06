@@ -90,13 +90,14 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@v5
 
-      - name: Cache Astral standalone & macOS codesign cache
+      - name: Cache Astral standalone, Forma runtime & macOS codesign cache
         uses: actions/cache@v4
         with:
           path: |
             .cache/python-runtime
+            .cache/forma-runtime
             .cache/macos-codesign
-          key: macos-release-cache-${{ hashFiles('packaging/python-runtime/python-standalone.json', 'packaging/python-runtime/requirements-darwin-arm64.lock', 'packaging/macos/python-entitlements.plist') }}
+          key: macos-release-cache-${{ hashFiles('packaging/python-runtime/python-standalone.json', 'packaging/python-runtime/requirements-darwin-arm64.lock', 'packaging/forma-runtime/forma-standalone.json', 'packaging/macos/python-entitlements.plist') }}
 
       - name: Install Node dependencies & build workbench
         run: |
@@ -104,11 +105,12 @@ jobs:
           npm --prefix apps/desktop ci
           npm --prefix workbench run build
 
-      - name: Assemble read-only CPython 3.13 & stage desktop app
+      - name: Assemble read-only CPython 3.13 & Forma runtimes and stage desktop app
         env:
           PHYTORY_BUILD_VERSION: ${{ needs.prepare-meta.outputs.version }}
         run: |
           node scripts/build_python_runtime.mjs --target darwin-arm64 --out-dir .build/runtime
+          node scripts/build_forma_runtime.mjs --target darwin-arm64 --out-dir .build/runtime
           node scripts/prepare_desktop_app.mjs --target darwin-arm64 --version "${PHYTORY_BUILD_VERSION}" --skip-runtime-assembly
 
       - name: Import Apple Developer ID certificate & ASC API key
@@ -150,7 +152,7 @@ jobs:
           echo "p8_path=${P8_PATH}" >> "${GITHUB_OUTPUT}"
           rm -f "${P12_PATH}" "${RUNNER_TEMP}/DeveloperIDG2CA.cer"
 
-      - name: Pre-sign Python & dsh Mach-O binaries, package, notarize & staple
+      - name: Pre-sign Python, Forma & dsh Mach-O binaries, package, notarize & staple
         env:
           PHYTORY_BUILD_VERSION: ${{ needs.prepare-meta.outputs.version }}
           MACOS_SIGN_IDENTITY: ${{ steps.apple_signing.outputs.identity }}
@@ -205,11 +207,13 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@v5
 
-      - name: Cache Astral standalone archive
+      - name: Cache Astral standalone & Forma runtime archives
         uses: actions/cache@v4
         with:
-          path: .cache/python-runtime
-          key: win-release-cache-${{ hashFiles('packaging/python-runtime/python-standalone.json') }}
+          path: |
+            .cache/python-runtime
+            .cache/forma-runtime
+          key: win-release-cache-${{ hashFiles('packaging/python-runtime/python-standalone.json', 'packaging/forma-runtime/forma-standalone.json') }}
 
       - name: Install Node dependencies & build workbench
         run: |
@@ -217,12 +221,13 @@ jobs:
           npm --prefix apps/desktop ci
           npm --prefix workbench run build
 
-      - name: Assemble read-only CPython 3.13 & stage Windows dir build
+      - name: Assemble CPython 3.13 & Forma runtimes and stage Windows dir build
         env:
           PHYTORY_BUILD_VERSION: ${{ needs.prepare-meta.outputs.version }}
           SIGNPATH_ENABLED: ${{ needs.prepare-meta.outputs.signpath_enabled }}
         run: |
           node scripts/build_python_runtime.mjs --target win32-x64 --out-dir .build/runtime
+          node scripts/build_forma_runtime.mjs --target win32-x64 --out-dir .build/runtime --writable
           node scripts/prepare_desktop_app.mjs --target win32-x64 --version "$env:PHYTORY_BUILD_VERSION" --skip-runtime-assembly
           node scripts/package_desktop.mjs --mode win-dir --version "$env:PHYTORY_BUILD_VERSION"
 
@@ -329,23 +334,11 @@ jobs:
         run: |
           tar -C .build/dist -xzf .build/dist/win-unpacked.tar.gz
           if ($env:SIGNPATH_ENABLED -eq 'true') {
+            if (Test-Path ".build/dist/win-unpacked/resources/runtime/forma") {
+              Get-ChildItem -LiteralPath ".build/dist/win-unpacked/resources/runtime/forma" -Recurse -Force | ForEach-Object { $_.Attributes = $_.Attributes -band (-bnot [System.IO.FileAttributes]::ReadOnly) }
+            }
             Expand-Archive -LiteralPath .build/dist/win-core-pe-signed.zip -DestinationPath .build/dist/win-unpacked -Force
-            node -e '
-              const fs = require("node:fs");
-              const path = require("node:path");
-              const { createHash } = require("node:crypto");
-              const pyRoot = path.resolve(".build/dist/win-unpacked/resources/runtime/python");
-              const manifestPath = path.join(pyRoot, "runtime.json");
-              if (fs.existsSync(manifestPath)) {
-                const m = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-                for (const rel of Object.keys(m.files || {})) {
-                  const f = path.join(pyRoot, rel);
-                  if (fs.existsSync(f)) m.files[rel] = createHash("sha256").update(fs.readFileSync(f)).digest("hex");
-                }
-                m.codesignedAt = new Date().toISOString();
-                fs.writeFileSync(manifestPath, JSON.stringify(m, null, 2) + "\n", "utf8");
-              }
-            '
+            node -e 'import("./scripts/desktop_release_lib.mjs").then(({ rehashRuntimeManifests }) => { console.log(JSON.stringify(rehashRuntimeManifests(".build/dist/win-unpacked/resources/runtime"))); });'
           }
 
       - name: Package NSIS installer from prepackaged directory
@@ -443,23 +436,11 @@ jobs:
         run: |
           tar -C .build/dist -xzf .build/dist/win-unpacked.tar.gz
           if ($env:SIGNPATH_ENABLED -eq 'true') {
+            if (Test-Path ".build/dist/win-unpacked/resources/runtime/forma") {
+              Get-ChildItem -LiteralPath ".build/dist/win-unpacked/resources/runtime/forma" -Recurse -Force | ForEach-Object { $_.Attributes = $_.Attributes -band (-bnot [System.IO.FileAttributes]::ReadOnly) }
+            }
             Expand-Archive -LiteralPath .build/dist/win-core-pe-signed.zip -DestinationPath .build/dist/win-unpacked -Force
-            node -e '
-              const fs = require("node:fs");
-              const path = require("node:path");
-              const { createHash } = require("node:crypto");
-              const pyRoot = path.resolve(".build/dist/win-unpacked/resources/runtime/python");
-              const manifestPath = path.join(pyRoot, "runtime.json");
-              if (fs.existsSync(manifestPath)) {
-                const m = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-                for (const rel of Object.keys(m.files || {})) {
-                  const f = path.join(pyRoot, rel);
-                  if (fs.existsSync(f)) m.files[rel] = createHash("sha256").update(fs.readFileSync(f)).digest("hex");
-                }
-                m.codesignedAt = new Date().toISOString();
-                fs.writeFileSync(manifestPath, JSON.stringify(m, null, 2) + "\n", "utf8");
-              }
-            '
+            node -e 'import("./scripts/desktop_release_lib.mjs").then(({ rehashRuntimeManifests }) => { console.log(JSON.stringify(rehashRuntimeManifests(".build/dist/win-unpacked/resources/runtime"))); });'
           }
 
       - name: Run pre-release packaged smoke and signature verification (Windows)
@@ -525,6 +506,15 @@ jobs:
           name: release-win-x64
           path: .build/release-assets
 
+      - name: Fetch and SHA-256 verify pinned Forma corresponding source archive (GPLv3 §6)
+        run: |
+          node -e '
+            import("./scripts/build_forma_runtime.mjs").then(async ({ downloadFormaSourceArchive }) => {
+              const res = await downloadFormaSourceArchive({ destDir: ".build/release-assets" });
+              console.log(`[draft-release] verified Forma source archive: ${res.destPath} sha256=${res.sha256}`);
+            });
+          '
+
       - name: Generate build-manifest.json and SHA256SUMS.txt from final release artifacts
         env:
           REL_TAG: ${{ needs.prepare-meta.outputs.tag }}
@@ -534,16 +524,17 @@ jobs:
           WIN_SIGN: ${{ needs.prepare-meta.outputs.signpath_enabled }}
         run: |
           node -e '
-            import("./scripts/desktop_release_lib.mjs").then(({ computeFileHashes, buildReleaseManifest, renderSha256Sums }) => {
+            import("./scripts/desktop_release_lib.mjs").then(({ classifyReleaseArtifactPlatform, computeFileHashes, buildReleaseManifest, renderSha256Sums }) => {
               const fs = require("node:fs");
               const path = require("node:path");
               const standalone = JSON.parse(fs.readFileSync("packaging/python-runtime/python-standalone.json", "utf8"));
+              const formaStandalone = JSON.parse(fs.readFileSync("packaging/forma-runtime/forma-standalone.json", "utf8"));
               const dir = ".build/release-assets";
               const names = fs.readdirSync(dir).sort();
               const entries = names.map((name) => {
                 const full = path.join(dir, name);
                 const h = computeFileHashes(full);
-                const platform = name.includes("-mac") ? "darwin-arm64" : "win32-x64";
+                const platform = classifyReleaseArtifactPlatform(name);
                 return { fileName: name, path: full, platform, ...h };
               });
               fs.writeFileSync(path.join(dir, "SHA256SUMS.txt"), renderSha256Sums(entries), "utf8");
@@ -557,13 +548,18 @@ jobs:
                 artifacts: entries,
                 standaloneTag: standalone.tag,
                 pythonVersion: standalone.pythonVersion,
+                formaVersion: formaStandalone.version,
+                formaTag: formaStandalone.tag,
+                formaCommit: formaStandalone.commit,
+                formaLicense: formaStandalone.license,
+                formaSourceArchive: formaStandalone.source.filename,
               });
               fs.writeFileSync(path.join(dir, "build-manifest.json"), JSON.stringify(manifest, null, 2) + "\n", "utf8");
             });
           '
           ls -lh .build/release-assets
 
-      - name: Attest final installers, hashes, and build manifest
+      - name: Attest final installers, source archive, hashes, and build manifest
         id: provenance
         uses: actions/attest-build-provenance@v3
         with:
@@ -588,13 +584,17 @@ jobs:
           else
             WINDOWS_SIGNING="UNSIGNED (SignPath disabled; win-unsigned)"
           fi
+          FORMA_VERSION=$(node -p 'JSON.parse(require("node:fs").readFileSync("packaging/forma-runtime/forma-standalone.json","utf8")).version')
+          FORMA_COMMIT=$(node -p 'JSON.parse(require("node:fs").readFileSync("packaging/forma-runtime/forma-standalone.json","utf8")).commit')
+          FORMA_SOURCE_ARCHIVE=$(node -p 'JSON.parse(require("node:fs").readFileSync("packaging/forma-runtime/forma-standalone.json","utf8")).source.filename')
           NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
           cat > "${NOTES_FILE}" <<EOF
           ## Phytory ${REL_TAG} (${REL_CHAN})
 
           - macOS arm64: Developer ID signed & Apple notarized (\`.dmg\` + \`.zip\`)
           - Windows x64: NSIS installer — ${WINDOWS_SIGNING}
-          - Standalone Runtime: CPython 3.13.18 read-only bundle
+          - Standalone Runtimes: CPython 3.13.18 read-only bundle & Forma CLI v${FORMA_VERSION} (\`${FORMA_COMMIT:0:12}\`, standalone aggregate binary under GPL-3.0-or-later)
+          - Corresponding Source (GPLv3 §6): \`${FORMA_SOURCE_ARCHIVE}\` attached to this release and verified in \`SHA256SUMS.txt\`
           - Platform gate: allow_single_platform=${ALLOW_SINGLE}
 
           Download manually from https://github.com/GoooIce/phytory/releases and verify \`SHA256SUMS.txt\` before installing. Signing modes and final hashes are recorded in \`build-manifest.json\`; \`build-provenance.json\` contains the provenance attestation. The desktop app performs no background update checks.

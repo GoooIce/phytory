@@ -13,8 +13,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveManagedFormaRuntime } from '../apps/desktop/src/forma-runtime.mjs';
 import {
-  readAndVerifyFormaRuntime,
   REPO_ROOT,
   verifyAssembledFormaRuntime,
 } from './build_forma_runtime.mjs';
@@ -95,8 +95,9 @@ export function runFormaRuntimeSmoke({
   execFileSyncFn = execFileSync,
 } = {}) {
   const resolvedRuntimeDir = resolve(runtimeDir);
-  const resolved = readAndVerifyFormaRuntime({
+  const resolved = resolveManagedFormaRuntime({
     runtimeDir: resolvedRuntimeDir,
+    allowDevFallback: false,
     verifyChecksums: true,
   });
 

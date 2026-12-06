@@ -1,0 +1,64 @@
+name: Forma Runtime Smoke
+
+on:
+  pull_request:
+    paths:
+      - "packaging/forma-runtime/**"
+      - "scripts/build_forma_runtime.mjs"
+      - "scripts/smoke_forma_runtime.mjs"
+      - "apps/desktop/src/forma-runtime.mjs"
+      - "workbench/dsh/forma-tool.mjs"
+      - ".dsh/skills/forma/**"
+      - ".github/workflows/forma-runtime.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "packaging/forma-runtime/**"
+      - "scripts/build_forma_runtime.mjs"
+      - "scripts/smoke_forma_runtime.mjs"
+      - "apps/desktop/src/forma-runtime.mjs"
+      - "workbench/dsh/forma-tool.mjs"
+      - ".dsh/skills/forma/**"
+      - ".github/workflows/forma-runtime.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: forma-runtime-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  forma-runtime:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: darwin-arm64
+          - os: windows-latest
+            target: win32-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Cache pinned Forma runtime archives
+        uses: actions/cache@v4
+        with:
+          path: .cache/forma-runtime
+          key: forma-runtime-${{ runner.os }}-${{ hashFiles('packaging/forma-runtime/forma-standalone.json') }}
+
+      - name: Assemble read-only Forma CLI runtime
+        run: node scripts/build_forma_runtime.mjs --target ${{ matrix.target }} --out-dir .build/runtime
+
+      - name: Verify read-only Forma CLI runtime smoke
+        run: node scripts/smoke_forma_runtime.mjs --runtime-dir .build/runtime --restore-writable

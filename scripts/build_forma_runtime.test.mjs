@@ -19,6 +19,7 @@ import {
   assembleFormaRuntime,
   buildFormaRuntimeManifest,
   DEFAULT_FORMA_MANIFEST,
+  downloadFormaSourceArchive,
   readAndVerifyFormaRuntime,
   verifyAssembledFormaRuntime,
 } from './build_forma_runtime.mjs';
@@ -474,6 +475,66 @@ test('readAndVerifyFormaRuntime fails closed on tampered binary, tampered LICENS
       () => readAndVerifyFormaRuntime({ runtimeDir: workDir, verifyChecksums: true }),
       /escape|invalid/i,
     );
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('downloadFormaSourceArchive downloads and SHA-256 verifies pinned corresponding source archive and fails closed on hash mismatch', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'phytory-forma-src-dl-'));
+  try {
+    const srcTarGz = makeTarGzBuffer([
+      { name: 'forma-8d9642ae/LICENSE', content: SAMPLE_LICENSE, mode: 0o644 },
+      { name: 'forma-8d9642ae/Cargo.toml', content: '[package]\nname = "forma"\n', mode: 0o644 },
+    ]);
+    const srcSha = sha256Buf(srcTarGz);
+    const manifestPath = join(workDir, 'forma-standalone.json');
+    const manifest = {
+      schemaVersion: 1,
+      version: '0.4.6',
+      tag: 'v0.4.6',
+      commit: '8d9642ae39773206580db5689ce049fe3597339b',
+      license: 'GPL-3.0-or-later',
+      source: {
+        url: 'https://example.test/forma-source.tar.gz',
+        sha256: srcSha,
+        filename: 'forma-v0.4.6-source.tar.gz',
+        licenseEntry: 'LICENSE',
+      },
+      targets: {},
+    };
+    writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+
+    const outDir = join(workDir, 'release-assets');
+    const result = await downloadFormaSourceArchive({
+      destDir: outDir,
+      standaloneManifestPath: manifestPath,
+      fetchFn: async (url) => {
+        assert.equal(url, 'https://example.test/forma-source.tar.gz');
+        return { ok: true, status: 200, statusText: 'OK', arrayBuffer: async () => srcTarGz };
+      },
+    });
+    assert.equal(result.filename, 'forma-v0.4.6-source.tar.gz');
+    assert.equal(result.destPath, join(outDir, 'forma-v0.4.6-source.tar.gz'));
+    assert.equal(result.sha256, srcSha);
+    assert.equal(existsSync(result.destPath), true);
+
+    // Corrupted archive fails closed on SHA-256 mismatch
+    const badDir = join(workDir, 'release-assets-bad');
+    await assert.rejects(
+      () => downloadFormaSourceArchive({
+        destDir: badDir,
+        standaloneManifestPath: manifestPath,
+        fetchFn: async () => ({
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          arrayBuffer: async () => Buffer.from('corrupted-source-bytes'),
+        }),
+      }),
+      /SHA-256 mismatch/i,
+    );
+    assert.equal(existsSync(join(badDir, 'forma-v0.4.6-source.tar.gz')), false);
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }

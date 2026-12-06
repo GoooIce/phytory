@@ -5,6 +5,11 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import {
+  isValidHostToMainMessage,
+} from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
+import { createActiveTasksRegistry } from '../../../workbench/dsh/active-tasks-registry.mjs';
+import { buildFormaTool } from '../../../workbench/dsh/forma-tool.mjs';
+import {
   buildManagedFormaEnv,
   FORMA_ASSEMBLY_HINT,
   FORMA_DISTRIBUTION_BOUNDARY,
@@ -419,4 +424,41 @@ test('buildManagedFormaEnv strips model secrets and sets PHYTORY_FORMA_BIN witho
   ]) {
     assert.equal(env[secretKey], undefined, `Expected ${secretKey} to be stripped`);
   }
+});
+
+test('run_forma active task flows through active-tasks-registry into valid quit-inspection IPC message and clears on exit', async (t) => {
+  const wsDir = await mkdtemp(join(tmpdir(), 'phytory-forma-ipc-ws-'));
+  t.after(() => rm(wsDir, { recursive: true, force: true }));
+
+  const registry = createActiveTasksRegistry();
+  let capturedIpcMessage = null;
+
+  const tool = buildFormaTool({
+    formaBin: '/virtual/forma',
+    workspaceDir: wsDir,
+    activeTasksRegistry: registry,
+    execFileFn: async () => {
+      const snap = registry.snapshot();
+      capturedIpcMessage = {
+        type: 'quit-inspection',
+        requestId: 7,
+        activeTasks: snap.tasks.length > 0,
+        scheduledTasks: false,
+        tasks: snap.tasks,
+      };
+      return { exitCode: 0, stdout: JSON.stringify({ ok: true }), stderr: '', timedOut: false, signal: null };
+    },
+  });
+
+  const out = await tool.execute({ action: 'eval', code: 'cube = box(1, 1, 1)\n' });
+  assert.equal(out.ok, true);
+  assert.ok(capturedIpcMessage, 'expected quit-inspection snapshot while run_forma was in flight');
+  assert.equal(capturedIpcMessage.activeTasks, true);
+  assert.equal(capturedIpcMessage.tasks.length, 1);
+  assert.equal(capturedIpcMessage.tasks[0].kind, 'forma_tool');
+  assert.equal(capturedIpcMessage.tasks[0].status, 'running');
+  assert.equal(isValidHostToMainMessage(capturedIpcMessage), true);
+
+  // Registry clears cleanly after completion
+  assert.deepEqual(registry.snapshot(), { active: false, tasks: [] });
 });

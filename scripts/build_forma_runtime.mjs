@@ -695,6 +695,39 @@ export async function assembleFormaRuntime({
   }
 }
 
+/**
+ * Download and SHA-256 verify the pinned Forma corresponding source archive (GPLv3 §6)
+ * into `destDir/<source.filename>` for GitHub Release distribution.
+ */
+export async function downloadFormaSourceArchive({
+  destDir,
+  standaloneManifestPath = DEFAULT_FORMA_MANIFEST,
+  fetchFn = fetch,
+} = {}) {
+  if (!destDir) {
+    throw new Error('destDir is required to download Forma corresponding source archive');
+  }
+  const standaloneManifest = JSON.parse(readFileSync(standaloneManifestPath, 'utf8'));
+  const sourceSpec = standaloneManifest.source;
+  if (!sourceSpec?.url || !sourceSpec?.sha256) {
+    throw new Error('Forma standalone manifest missing corresponding source url/sha256');
+  }
+  const filename = sourceSpec.filename || `forma-${standaloneManifest.tag}-source.tar.gz`;
+  const destPath = join(resolve(destDir), filename);
+  const dl = await downloadFileVerified(sourceSpec.url, destPath, sourceSpec.sha256, fetchFn);
+  return {
+    ok: true,
+    filename,
+    destPath,
+    sha256: dl.sha256,
+    cached: dl.cached,
+    version: standaloneManifest.version,
+    tag: standaloneManifest.tag,
+    commit: standaloneManifest.commit,
+    license: standaloneManifest.license,
+  };
+}
+
 function parseCliArgs(argv) {
   const opts = {
     target: `${process.platform}-${process.arch}`,

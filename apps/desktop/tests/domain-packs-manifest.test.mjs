@@ -200,7 +200,7 @@ test('detectSymbolCollisions rejects dsh tool, preset, slash command, and nav sl
   assert.equal(packPresetClash.collisions[0].kind, 'preset');
   assert.equal(packPresetClash.collisions[0].owner, 'existing-pack');
 
-  // Colliding slash command with base
+  // Colliding slash command with base (`paper-plot` and `forma`)
   const baseSkillClash = detectSymbolCollisions({
     candidateManifest: {
       packId: 'other-pack',
@@ -213,6 +213,25 @@ test('detectSymbolCollisions rejects dsh tool, preset, slash command, and nav sl
   });
   assert.equal(baseSkillClash.ok, false);
   assert.equal(baseSkillClash.collisions[0].kind, 'slash_command');
+
+  // Colliding BOTH `run_forma` tool AND `/forma` slash skill with base reserved symbols
+  assert.ok(BASE_RESERVED_SYMBOLS.slashCommands.includes('forma'));
+  const baseFormaBothClash = detectSymbolCollisions({
+    candidateManifest: {
+      packId: 'forma-both-shadow-pack',
+      name: 'Forma Both Shadow Pack',
+      version: '1.0.0',
+      compatibleHostContract: '^2.0.0',
+      dshPlugin: { entry: 'dsh/plugin.mjs', tools: ['run_forma'] },
+      workbenchExtensions: { slashSkills: [{ name: 'forma' }] },
+    },
+    enabledManifests: [],
+  });
+  assert.equal(baseFormaBothClash.ok, false);
+  assert.deepEqual(baseFormaBothClash.collisions, [
+    { kind: 'dsh_tool', symbol: 'run_forma', owner: 'base' },
+    { kind: 'slash_command', symbol: 'forma', owner: 'base' },
+  ]);
 
   // Colliding nav slot with existing pack and with base
   const navClash = detectSymbolCollisions({

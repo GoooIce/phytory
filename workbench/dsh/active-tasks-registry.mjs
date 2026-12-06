@@ -224,6 +224,9 @@ export function buildSanitizedPythonEnv(envOverride = null) {
   if (typeof process.env.TMPDIR === 'string' && process.env.TMPDIR) {
     env.TMPDIR = process.env.TMPDIR;
   }
+  if (typeof process.env.PHYTORY_FORMA_BIN === 'string' && process.env.PHYTORY_FORMA_BIN.trim()) {
+    env.PHYTORY_FORMA_BIN = process.env.PHYTORY_FORMA_BIN.trim();
+  }
   if (envOverride && typeof envOverride === 'object') {
     for (const [key, value] of Object.entries(envOverride)) {
       if (value === undefined) delete env[key];
