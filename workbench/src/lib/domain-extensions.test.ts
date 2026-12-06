@@ -348,3 +348,39 @@ test('hydrateDomainExtensionsFromHost hydrates domainModes and capabilities in o
   assert.equal(modes[1].capabilities.readOnlyToolCount, 2);
   assert.equal(modes[1].quickTasks.length, 1);
 });
+
+test('hydrateDomainExtensionsFromHost hydrates flat canonical ledgerRoutes and slashSkills without a descriptor mirror', async () => {
+  globalThis.fetch = (async () => Response.json({
+    extensions: [
+      {
+        id: 'flat-panel-pack',
+        name: 'Flat Panel Pack',
+        ledgerRoutes: [
+          'ignored-string-route',
+          {
+            id: 'flat-panel',
+            labelZh: '扁平面板',
+            labelEn: 'Flat Panel',
+            isolatedPanelUrl: '/domain-packs/flat-panel-pack/index.html',
+          },
+        ],
+        slashSkills: [
+          {
+            name: 'flat-check',
+            role: 'research-action',
+            invocationPolicy: 'composable',
+            description: 'Flat check skill',
+            domainPackId: 'flat-panel-pack',
+          },
+        ],
+      },
+    ],
+    domainModes: [],
+    quickTasksByPreset: {},
+  })) as typeof fetch;
+
+  const hydrated = await hydrateDomainExtensionsFromHost();
+  assert.equal(hydrated.length, 1);
+  assert.deepEqual(getDomainLedgerRoutes().map((r) => r.id), ['flat-panel']);
+  assert.deepEqual(getDomainSlashSkills().map((s) => s.name), ['flat-check']);
+});

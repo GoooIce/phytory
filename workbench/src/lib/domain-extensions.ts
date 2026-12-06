@@ -633,6 +633,8 @@ interface HostExtensionEntry {
   name?: unknown;
   extensionModuleUrl?: unknown;
   descriptor?: unknown;
+  ledgerRoutes?: unknown;
+  slashSkills?: unknown;
   domainMode?: unknown;
   capabilities?: unknown;
   quickTasks?: unknown;
@@ -726,24 +728,41 @@ async function runHostExtensionHydration(): Promise<readonly DomainExtensionDesc
       hostMetadataPatch = typed;
       mergeHostExtensionDescriptor(typed);
       if (typed.domainMode?.presetId) hydratedDomainModePackIds.add(typed.id.trim());
-    } else if (
-      typeof entry.id === 'string'
-      && entry.id.trim() !== ''
-      && (Array.isArray(entry.reportPresets) || Array.isArray(entry.stageActions) || Array.isArray(entry.stageViews) || isObject(entry.domainMode) || Array.isArray(entry.quickTasks))
-    ) {
-      const typed: DomainExtensionDescriptor = {
-        id: entry.id.trim(),
-        ...(typeof entry.name === 'string' && entry.name.trim() ? { name: entry.name.trim() } : {}),
-        ...(isObject(entry.domainMode) ? { domainMode: entry.domainMode as unknown as DomainModeConfig } : {}),
-        ...(isObject(entry.capabilities) ? { capabilities: entry.capabilities as unknown as DomainModeStaticCapabilities } : {}),
-        ...(Array.isArray(entry.quickTasks) ? { quickTasks: entry.quickTasks as DomainQuickTaskDef[] } : {}),
-        ...(Array.isArray(entry.reportPresets) ? { reportPresets: entry.reportPresets as DomainReportPresetDef[] } : {}),
-        ...(Array.isArray(entry.stageActions) ? { stageActions: entry.stageActions as DomainStageActionDef[] } : {}),
-        ...(Array.isArray(entry.stageViews) ? { stageViews: entry.stageViews as StageViewDef[] } : {}),
-      };
-      hostMetadataPatch = typed;
-      mergeHostExtensionDescriptor(typed);
-      if (typed.domainMode?.presetId) hydratedDomainModePackIds.add(typed.id);
+    } else if (typeof entry.id === 'string' && entry.id.trim() !== '') {
+      const flatLedgerRoutes = Array.isArray(entry.ledgerRoutes)
+        ? entry.ledgerRoutes.filter((r): r is DomainLedgerRouteDescriptor => isObject(r) && typeof r.id === 'string')
+        : [];
+      const flatSlashSkills = Array.isArray(entry.slashSkills)
+        ? entry.slashSkills.filter(
+            (s): s is string | DomainSlashSkillDescriptor =>
+              (typeof s === 'string' && s.trim() !== '') || (isObject(s) && typeof s.name === 'string' && s.name.trim() !== ''),
+          )
+        : [];
+      const hasFlatMetadata =
+        flatLedgerRoutes.length > 0
+        || flatSlashSkills.length > 0
+        || Array.isArray(entry.reportPresets)
+        || Array.isArray(entry.stageActions)
+        || Array.isArray(entry.stageViews)
+        || isObject(entry.domainMode)
+        || Array.isArray(entry.quickTasks);
+      if (hasFlatMetadata) {
+        const typed: DomainExtensionDescriptor = {
+          id: entry.id.trim(),
+          ...(typeof entry.name === 'string' && entry.name.trim() ? { name: entry.name.trim() } : {}),
+          ...(flatLedgerRoutes.length > 0 ? { ledgerRoutes: flatLedgerRoutes } : {}),
+          ...(flatSlashSkills.length > 0 ? { slashSkills: flatSlashSkills } : {}),
+          ...(isObject(entry.domainMode) ? { domainMode: entry.domainMode as unknown as DomainModeConfig } : {}),
+          ...(isObject(entry.capabilities) ? { capabilities: entry.capabilities as unknown as DomainModeStaticCapabilities } : {}),
+          ...(Array.isArray(entry.quickTasks) ? { quickTasks: entry.quickTasks as DomainQuickTaskDef[] } : {}),
+          ...(Array.isArray(entry.reportPresets) ? { reportPresets: entry.reportPresets as DomainReportPresetDef[] } : {}),
+          ...(Array.isArray(entry.stageActions) ? { stageActions: entry.stageActions as DomainStageActionDef[] } : {}),
+          ...(Array.isArray(entry.stageViews) ? { stageViews: entry.stageViews as StageViewDef[] } : {}),
+        };
+        hostMetadataPatch = typed;
+        mergeHostExtensionDescriptor(typed);
+        if (typed.domainMode?.presetId) hydratedDomainModePackIds.add(typed.id);
+      }
     }
     if (typeof entry.extensionModuleUrl === 'string' && entry.extensionModuleUrl.trim() !== '') {
       const url = entry.extensionModuleUrl.trim();

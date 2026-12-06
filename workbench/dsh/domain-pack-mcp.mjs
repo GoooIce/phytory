@@ -16,6 +16,7 @@ import { pathToFileURL } from 'node:url'
 import {
   DOMAIN_MCP_PROVENANCE_TAG,
   DOMAIN_MCP_SERVER_NAME_RE,
+  DOMAIN_PACK_PYTHON_ENTRY_BOOTSTRAP,
   buildDomainPackCredentialRef,
   formatMcpPublicToolName,
   isForbiddenOptionalCredentialEnvVar,
@@ -34,22 +35,7 @@ const DEFAULT_MCP_RECONNECT = Object.freeze({
   maxAttempts: 3,
 })
 
-/**
- * Under bundled CPython `-I -B`, Python strips CWD and script dir from `sys.path`
- * while keeping external `PYTHONPATH` disabled. Inject `versionDir` and the
- * entry script's directory explicitly so Python MCP servers behave identically
- * across dev and packaged builds without honoring hostile `PYTHONPATH`.
- */
-export const PYTHON_MCP_ENTRY_BOOTSTRAP = [
-  'import os, runpy, sys',
-  'pack_dir = sys.argv[1]',
-  'entry_path = sys.argv[2]',
-  'entry_dir = os.path.dirname(entry_path)',
-  'if entry_dir and entry_dir not in sys.path: sys.path.insert(0, entry_dir)',
-  'if pack_dir and pack_dir not in sys.path: sys.path.insert(0, pack_dir)',
-  'sys.argv = [entry_path, *sys.argv[3:]]',
-  "runpy.run_path(entry_path, run_name='__main__')",
-].join('\n')
+export const PYTHON_MCP_ENTRY_BOOTSTRAP = DOMAIN_PACK_PYTHON_ENTRY_BOOTSTRAP
 
 const evaluatedPreExecuteCalls = new WeakSet()
 const scopePresetByCtx = new WeakMap()

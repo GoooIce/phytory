@@ -366,7 +366,7 @@ export function createWorkflowHooksRegistry(domainExtensions = [], options = {})
 
   const ingestExtension = (ext) => {
     if (!ext || typeof ext !== 'object' || typeof ext.id !== 'string' || !ext.id.trim()) return
-    const rawHooks = ext.workflowHooks ?? ext.descriptor?.workflowHooks
+    const rawHooks = ext.workflowHooks
     if (!rawHooks) return
     const validated = validateWorkflowHooks(rawHooks, {
       packId: ext.id.trim(),

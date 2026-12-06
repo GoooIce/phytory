@@ -41,6 +41,23 @@ export const DOMAIN_MCP_TOOL_BUDGET_WARNING_THRESHOLD = 15;
 export const DOMAIN_OPTIONAL_CREDENTIAL_ENV_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
 export const DOMAIN_MCP_PROVENANCE_TAG = 'external/not_evidence';
 
+/**
+ * Under bundled CPython `-I -B`, Python strips CWD and script dir from `sys.path`
+ * while keeping external `PYTHONPATH` disabled. Inject `versionDir` and the
+ * entry script's directory explicitly so Python sidecars and MCP servers behave
+ * identically across dev and packaged builds without honoring hostile `PYTHONPATH`.
+ */
+export const DOMAIN_PACK_PYTHON_ENTRY_BOOTSTRAP = [
+  'import os, runpy, sys',
+  'pack_dir = sys.argv[1]',
+  'entry_path = sys.argv[2]',
+  'entry_dir = os.path.dirname(entry_path)',
+  'if entry_dir and entry_dir not in sys.path: sys.path.insert(0, entry_dir)',
+  'if pack_dir and pack_dir not in sys.path: sys.path.insert(0, pack_dir)',
+  'sys.argv = [entry_path, *sys.argv[3:]]',
+  "runpy.run_path(entry_path, run_name='__main__')",
+].join('\n');
+
 const MCP_TRANSPORT_SET = new Set(DOMAIN_MCP_TRANSPORTS);
 const MCP_STDIO_RUNTIME_SET = new Set(DOMAIN_MCP_STDIO_RUNTIMES);
 const MCP_LOOPBACK_HOSTS = new Set(['127.0.0.1', '[::1]', '::1']);

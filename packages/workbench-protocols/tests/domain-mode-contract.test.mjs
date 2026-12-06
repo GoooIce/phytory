@@ -10,6 +10,7 @@ import {
   DOMAIN_MODE_BASE_PRESETS,
   DOMAIN_MODE_MAX_ENVIRONMENT_NOTE_CHARS,
   DOMAIN_MODE_SKILL_MOUNTING,
+  DOMAIN_PACK_PYTHON_ENTRY_BOOTSTRAP,
   DOMAIN_QUICK_TASK_INPUT_MODES,
   DOMAIN_SKILL_MAX_ROUTE_SUMMARY_CHARS,
   DOMAIN_SKILL_NAME_RE,
@@ -39,6 +40,9 @@ test('domain-mode contract exports expected canonical enums and bounds', () => {
   assert.equal(DOMAIN_SKILL_NAME_RE.test('bad:name'), false);
   assert.ok(RETIRED_SKILL_NAMES.includes('loop-me'));
   assert.ok(RETIRED_SKILL_NAMES.includes('software-factory'));
+  assert.equal(typeof DOMAIN_PACK_PYTHON_ENTRY_BOOTSTRAP, 'string');
+  assert.match(DOMAIN_PACK_PYTHON_ENTRY_BOOTSTRAP, /sys\.path\.insert\(0, pack_dir\)/);
+  assert.match(DOMAIN_PACK_PYTHON_ENTRY_BOOTSTRAP, /runpy\.run_path\(entry_path, run_name='__main__'\)/);
 });
 
 test('validateDomainPackSkillsIndex validates canonical object & array envelopes and rejects invalid role, name, routeSummary, and undeclared dataset slots', () => {

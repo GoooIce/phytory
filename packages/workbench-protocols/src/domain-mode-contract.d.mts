@@ -145,6 +145,7 @@ export declare const DOMAIN_MCP_ENDPOINT_SCOPES: readonly DomainMcpEndpointScope
 export declare const DOMAIN_MCP_TOOL_BUDGET_WARNING_THRESHOLD: 15;
 export declare const DOMAIN_OPTIONAL_CREDENTIAL_ENV_RE: RegExp;
 export declare const DOMAIN_MCP_PROVENANCE_TAG: 'external/not_evidence';
+export declare const DOMAIN_PACK_PYTHON_ENTRY_BOOTSTRAP: string;
 
 export declare function formatMcpPublicToolName(serverName: string, toolName: string): string;
 export declare function isForbiddenOptionalCredentialEnvVar(rawEnvVar: string): boolean;

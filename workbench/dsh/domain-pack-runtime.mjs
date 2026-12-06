@@ -342,8 +342,7 @@ export function collectInlineDomainReportPresets(extraDomainExtensions = []) {
   if (!Array.isArray(extraDomainExtensions)) return out
   for (const item of extraDomainExtensions) {
     if (!isPlainObject(item) || typeof item.id !== 'string' || !PACK_ID_RE.test(item.id)) continue
-    const descriptor = isPlainObject(item.descriptor) ? item.descriptor : null
-    const presets = extractValidatedReportPresets(item.reportPresets ?? descriptor?.reportPresets, item.id)
+    const presets = extractValidatedReportPresets(item.reportPresets, item.id)
     const packName = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : item.id
     for (const preset of presets) {
       if (seen.has(preset.id)) continue
@@ -364,8 +363,7 @@ export function collectInlineDomainStageActions(extraDomainExtensions = []) {
   if (!Array.isArray(extraDomainExtensions)) return out
   for (const item of extraDomainExtensions) {
     if (!isPlainObject(item) || typeof item.id !== 'string' || !PACK_ID_RE.test(item.id)) continue
-    const descriptor = isPlainObject(item.descriptor) ? item.descriptor : null
-    const actions = extractValidatedStageActions(item.stageActions ?? descriptor?.stageActions, item.id)
+    const actions = extractValidatedStageActions(item.stageActions, item.id)
     for (const actionDef of actions) {
       if (seen.has(actionDef.name)) continue
       seen.add(actionDef.name)
@@ -381,8 +379,7 @@ export function collectInlineDomainStageViews(extraDomainExtensions = []) {
   if (!Array.isArray(extraDomainExtensions)) return out
   for (const item of extraDomainExtensions) {
     if (!isPlainObject(item) || typeof item.id !== 'string' || !PACK_ID_RE.test(item.id)) continue
-    const descriptor = isPlainObject(item.descriptor) ? item.descriptor : null
-    const views = extractValidatedStageViews(item.stageViews ?? descriptor?.stageViews)
+    const views = extractValidatedStageViews(item.stageViews)
     const packName = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : item.id
     for (const view of views) {
       if (seen.has(view.id)) continue
@@ -992,46 +989,22 @@ export function createDomainPackHostRuntime(config = {}) {
     if (byPackId.has(packId)) return null
     const packName = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : packId
 
-    const descriptor = isPlainObject(item.descriptor)
-      ? { id: packId, ...item.descriptor }
-      : null
-    const retiredFields = ['loopTemplates', 'factoryTemplates'].filter((key) => (
-      Object.hasOwn(item, key) || (descriptor && Object.hasOwn(descriptor, key))
-    ))
+    const retiredFields = ['loopTemplates', 'factoryTemplates'].filter((key) => Object.hasOwn(item, key))
     if (retiredFields.length > 0) {
       console.warn(`Domain extension "${packId}": ignored retired template fields: ${retiredFields.join(', ')}`)
-      for (const key of retiredFields) if (descriptor) delete descriptor[key]
     }
 
-    const rawHooks = item.workflowHooks ?? descriptor?.workflowHooks
-    const validatedHooksRes = rawHooks
-      ? validateWorkflowHooks(rawHooks, { packId, hasSidecar: true, requireDeclaredSidecar: false })
+    const validatedHooksRes = item.workflowHooks
+      ? validateWorkflowHooks(item.workflowHooks, { packId, hasSidecar: true, requireDeclaredSidecar: false })
       : null
     const validatedHooks = validatedHooksRes?.ok ? validatedHooksRes.hooks : null
     if (validatedHooks) {
       workflowHooks.registerValidatedHooks(packId, packName, validatedHooks)
     }
 
-    const reportPresets = extractValidatedReportPresets(
-      item.reportPresets ?? descriptor?.reportPresets,
-      packId,
-    )
-    const stageActions = extractValidatedStageActions(
-      item.stageActions ?? descriptor?.stageActions,
-      packId,
-    )
-    const stageViews = extractValidatedStageViews(
-      item.stageViews ?? descriptor?.stageViews,
-    )
-
-    if (descriptor) {
-      if (reportPresets.length > 0) descriptor.reportPresets = reportPresets
-      else delete descriptor.reportPresets
-      if (stageActions.length > 0) descriptor.stageActions = stageActions
-      else delete descriptor.stageActions
-      if (stageViews.length > 0) descriptor.stageViews = stageViews
-      else delete descriptor.stageViews
-    }
+    const reportPresets = extractValidatedReportPresets(item.reportPresets, packId)
+    const stageActions = extractValidatedStageActions(item.stageActions, packId)
+    const stageViews = extractValidatedStageViews(item.stageViews)
 
     let domainMode = null
     if (isPlainObject(item.domainMode)) {
@@ -1127,11 +1100,29 @@ export function createDomainPackHostRuntime(config = {}) {
         }
       : null
 
-    if (descriptor) {
-      if (publicDomainMode) descriptor.domainMode = publicDomainMode
-      if (publicCapabilities) descriptor.capabilities = publicCapabilities
-      if (validatedQuickTasks.length > 0) descriptor.quickTasks = validatedQuickTasks
-    }
+    const publicSlashSkills = validatedSkills.length > 0
+      ? validatedSkills.map((s) => ({
+          name: s.name,
+          role: s.role,
+          invocationPolicy: s.invocationPolicy,
+          description: s.description,
+          ...(s.titleZh ? { titleZh: s.titleZh } : {}),
+          ...(s.group ? { group: s.group } : {}),
+          ...(s.groupLabel ? { groupLabel: s.groupLabel } : {}),
+          ...(s.routeSummary ? { routeSummary: s.routeSummary } : {}),
+          ...(Array.isArray(s.requiredDatasetSlots) && s.requiredDatasetSlots.length > 0
+            ? { requiredDatasetSlots: [...s.requiredDatasetSlots] }
+            : {}),
+          ...(Array.isArray(s.requiresWorkspaceSignals) && s.requiresWorkspaceSignals.length > 0
+            ? { requiresWorkspaceSignals: [...s.requiresWorkspaceSignals] }
+            : {}),
+          domainPackId: packId,
+        }))
+      : Array.isArray(item.slashSkills)
+        ? item.slashSkills.filter(
+            (s) => (typeof s === 'string' && s.trim()) || (isPlainObject(s) && typeof s.name === 'string' && s.name.trim()),
+          )
+        : []
 
     const publicMeta = {
       id: packId,
@@ -1139,7 +1130,6 @@ export function createDomainPackHostRuntime(config = {}) {
       ...(typeof item.extensionModuleUrl === 'string' && SAFE_RELATIVE_URL_RE.test(item.extensionModuleUrl)
         ? { extensionModuleUrl: item.extensionModuleUrl }
         : {}),
-      ...(descriptor ? { descriptor } : {}),
       ledgerRoutes: Array.isArray(item.ledgerRoutes)
         ? item.ledgerRoutes.filter(
             (route) => (typeof route === 'string' && route.trim()) || (isPlainObject(route) && typeof route.id === 'string'),
@@ -1151,6 +1141,7 @@ export function createDomainPackHostRuntime(config = {}) {
       ...(publicDomainMode ? { domainMode: publicDomainMode } : {}),
       ...(publicCapabilities ? { capabilities: publicCapabilities } : {}),
       ...(validatedQuickTasks.length > 0 ? { quickTasks: validatedQuickTasks } : {}),
+      ...(publicSlashSkills.length > 0 ? { slashSkills: publicSlashSkills } : {}),
       ...(reportPresets.length > 0 ? { reportPresets } : {}),
       ...(stageActions.length > 0 ? { stageActions } : {}),
       ...(stageViews.length > 0 ? { stageViews } : {}),
@@ -1247,8 +1238,6 @@ export function createDomainPackHostRuntime(config = {}) {
           rawQuickTasksPayload = item.inlineQuickTasks
         } else if (Array.isArray(item.quickTasks)) {
           rawQuickTasksPayload = item.quickTasks
-        } else if (Array.isArray(item.descriptor?.quickTasks)) {
-          rawQuickTasksPayload = item.descriptor.quickTasks
         }
 
         const record = ingestPackRecord(item, {
@@ -1283,9 +1272,7 @@ export function createDomainPackHostRuntime(config = {}) {
           : (Array.isArray(item.skills) ? item.skills : null)
         const rawQuickTasksPayload = Array.isArray(item.inlineQuickTasks)
           ? item.inlineQuickTasks
-          : Array.isArray(item.quickTasks)
-            ? item.quickTasks
-            : (Array.isArray(item.descriptor?.quickTasks) ? item.descriptor.quickTasks : null)
+          : (Array.isArray(item.quickTasks) ? item.quickTasks : null)
 
         const record = ingestPackRecord(item, {
           realVersionDir,

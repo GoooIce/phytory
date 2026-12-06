@@ -13,7 +13,6 @@ import {
   realpath,
   rename,
   rm,
-  stat,
   writeFile,
 } from 'node:fs/promises';
 import { extname, isAbsolute, join, resolve, sep } from 'node:path';
@@ -25,7 +24,11 @@ import {
   sha256Hex,
   validateManifestAndIndexes,
 } from './manifest-validator.mjs';
-import { atomicWriteJson } from '../fs-utils.mjs';
+import {
+  atomicWriteJson,
+  readConfinedAsset,
+  resolveConfinedFile,
+} from '../fs-utils.mjs';
 import { validateArchiveEntryPath } from './zip-archive.mjs';
 
 function sha256FileStream(filePath) {
@@ -126,31 +129,20 @@ export async function savePackBindings(packagesDir, bindingsState) {
   });
 }
 
-export async function readInstalledManifest(packagesDir, packId, version) {
-  const versionDir = getPackVersionDir(packagesDir, packId, version);
-  const manifestPath = join(versionDir, 'manifest.json');
-  const lst = await lstat(manifestPath);
-  if (lst.isSymbolicLink() || !lst.isFile()) {
-    throw new PackManagerError('ERR_MANIFEST_INVALID', `Manifest is not a regular file: ${manifestPath}`);
-  }
-  return JSON.parse(await readFile(manifestPath, 'utf8'));
-}
-
 async function readVerifiedPackFileBuffer(versionDir, realVersionDir, relPath, integrityMap, { maxBytes = null } = {}) {
   const cleanRel = validateArchiveEntryPath(relPath, { allowDirectory: false }).path;
   const fullPath = resolve(versionDir, cleanRel);
   if (!fullPath.startsWith(versionDir + sep)) {
     throw new PackManagerError('ERR_MANIFEST_INVALID', `Pack file escapes version root: ${cleanRel}`);
   }
-  const lst = await lstat(fullPath);
-  if (lst.isSymbolicLink() || !lst.isFile()) {
-    throw new PackManagerError('ERR_MANIFEST_INVALID', `Pack file is not a regular file: ${cleanRel}`);
+  const confined = await readConfinedAsset(realVersionDir, cleanRel, { resolvedRoot: realVersionDir });
+  if (confined.status === 404) {
+    throw new PackManagerError('ERR_MANIFEST_INVALID', `Pack file missing on disk: ${cleanRel}`);
   }
-  const realFull = await realpath(fullPath);
-  if (!realFull.startsWith(realVersionDir + sep)) {
-    throw new PackManagerError('ERR_MANIFEST_INVALID', `Pack file escapes version root: ${cleanRel}`);
+  if (confined.status !== 200) {
+    throw new PackManagerError('ERR_MANIFEST_INVALID', `Pack file is unsafe or not a regular file: ${cleanRel}`);
   }
-  const buf = await readFile(fullPath);
+  const buf = confined.body;
   if (maxBytes !== null && buf.length > maxBytes) {
     throw new PackManagerError('ERR_MANIFEST_INVALID', `Pack file exceeds max bytes (${maxBytes}): ${cleanRel}`);
   }
@@ -168,26 +160,29 @@ async function readVerifiedPackFileBuffer(versionDir, realVersionDir, relPath, i
 }
 
 /**
- * Load an installed pack's manifest plus verified lightweight indexes
- * (`skillsIndex`, `quickTasksIndex`), checking `integrity.sha256` digests on disk
- * when present so tampered index files fail closed at boot.
+ * Sole verified installed-pack loader: loads an installed pack's manifest,
+ * lightweight indexes (`skillsIndex`, `quickTasksIndex`), and validated runtime
+ * descriptors, checking `integrity.sha256` digests on disk whenever present so
+ * tampered installed files fail closed across boot and lifecycle mutations.
  */
 export async function readInstalledPackMetadata(packagesDir, packId, version) {
   const versionDir = getPackVersionDir(packagesDir, packId, version);
+  const versionLst = await lstat(versionDir);
+  if (versionLst.isSymbolicLink() || !versionLst.isDirectory()) {
+    throw new PackManagerError('ERR_MANIFEST_INVALID', `Pack version dir is not a directory: ${versionDir}`);
+  }
   const realVersionDir = await realpath(versionDir);
 
   let integrityMap = null;
   const integrityPath = join(versionDir, 'integrity.sha256');
   if (existsSync(integrityPath)) {
-    const lst = await lstat(integrityPath);
-    if (lst.isSymbolicLink() || !lst.isFile()) {
-      throw new PackManagerError('ERR_INTEGRITY_INVALID', `integrity.sha256 is not a regular file: ${integrityPath}`);
+    const confinedIntegrity = await readConfinedAsset(realVersionDir, 'integrity.sha256', {
+      resolvedRoot: realVersionDir,
+    });
+    if (confinedIntegrity.status !== 200) {
+      throw new PackManagerError('ERR_INTEGRITY_INVALID', `integrity.sha256 is unsafe or not a regular file: ${integrityPath}`);
     }
-    const realInt = await realpath(integrityPath);
-    if (!realInt.startsWith(realVersionDir + sep)) {
-      throw new PackManagerError('ERR_INTEGRITY_INVALID', 'integrity.sha256 escapes version root');
-    }
-    integrityMap = parseIntegrityManifest(await readFile(integrityPath, 'utf8'));
+    integrityMap = parseIntegrityManifest(confinedIntegrity.body.toString('utf8'));
   }
 
   const { buf: manifestBuf } = await readVerifiedPackFileBuffer(
@@ -240,12 +235,34 @@ export async function readInstalledPackMetadata(packagesDir, packId, version) {
     }
   }
 
+  if (integrityMap) {
+    const declaredEntries = [
+      validated.manifest.dshPlugin?.entry,
+      validated.manifest.sidecar?.entry,
+      validated.manifest.workbenchExtensions?.extensionModule,
+    ];
+    for (const relEntry of declaredEntries) {
+      if (typeof relEntry === 'string' && relEntry.trim()) {
+        await readVerifiedPackFileBuffer(
+          versionDir,
+          realVersionDir,
+          relEntry.trim(),
+          integrityMap,
+        );
+      }
+    }
+  }
+
   return {
     manifest: validated.manifest,
     resolvedSkills: validated.resolvedSkills,
     resolvedQuickTasks: validated.resolvedQuickTasks,
     resolvedMcpServers: validated.resolvedMcpServers,
     resolvedOptionalCredentials: validated.resolvedOptionalCredentials,
+    resolvedReportPresets: validated.resolvedReportPresets,
+    resolvedStageActions: validated.resolvedStageActions,
+    resolvedStageViews: validated.resolvedStageViews,
+    resolvedWorkflowHooks: validated.resolvedWorkflowHooks,
     warnings: validated.warnings,
     versionDir: realVersionDir,
   };
@@ -348,6 +365,42 @@ export async function assertSafeDatasetDirectory(directoryPath) {
   return resolved;
 }
 
+async function resolveConfinedDatasetFile(dirRoot, realDirRoot, rawRelPath, label, { disallowJson = false, reqId = 'unknown' } = {}) {
+  let clean;
+  try {
+    clean = validateArchiveEntryPath(String(rawRelPath), { allowDirectory: false }).path;
+  } catch (err) {
+    return { ok: false, status: 'data_mismatch', reason: err.message };
+  }
+  if (disallowJson && clean.toLowerCase().endsWith('.json')) {
+    return {
+      ok: false,
+      status: 'data_mismatch',
+      reason: `Dataset "${reqId}" versionFile must be a Markdown file with YAML frontmatter; .json is not supported (${clean})`,
+    };
+  }
+  const target = resolve(dirRoot, clean);
+  if (!target.startsWith(dirRoot + sep)) {
+    return { ok: false, status: 'data_mismatch', reason: `${label} escapes dataset root: ${clean}` };
+  }
+  let confined;
+  try {
+    confined = await resolveConfinedFile(realDirRoot, clean, { resolvedRoot: realDirRoot });
+  } catch {
+    return { ok: false, status: 'data_missing', reason: `Missing ${label.toLowerCase()}: ${clean}` };
+  }
+  if (confined.status === 404) {
+    return { ok: false, status: 'data_missing', reason: `Missing ${label.toLowerCase()}: ${clean}` };
+  }
+  if (confined.status !== 200) {
+    if (confined.reason === 'escape') {
+      return { ok: false, status: 'data_mismatch', reason: `${label} escapes dataset root: ${clean}` };
+    }
+    return { ok: false, status: 'data_missing', reason: `${label} invalid: ${clean}` };
+  }
+  return { ok: true, clean, target: confined.target };
+}
+
 export async function validateDatasetRequirement(requirement, binding) {
   const reqId = requirement?.id || 'unknown';
   if (!binding || typeof binding.directoryPath !== 'string' || !binding.directoryPath.trim()) {
@@ -365,28 +418,8 @@ export async function validateDatasetRequirement(requirement, binding) {
 
   if (Array.isArray(requirement.requiredFiles)) {
     for (const relFile of requirement.requiredFiles) {
-      let clean;
-      try {
-        clean = validateArchiveEntryPath(String(relFile), { allowDirectory: false }).path;
-      } catch (err) {
-        return { ok: false, status: 'data_mismatch', reason: err.message };
-      }
-      const target = resolve(dirRoot, clean);
-      if (!target.startsWith(dirRoot + sep)) {
-        return { ok: false, status: 'data_mismatch', reason: `Required file escapes dataset root: ${relFile}` };
-      }
-      try {
-        const st = await lstat(target);
-        if (st.isSymbolicLink() || !st.isFile()) {
-          return { ok: false, status: 'data_missing', reason: `Required dataset file invalid: ${clean}` };
-        }
-        const realTarget = await realpath(target);
-        if (!realTarget.startsWith(realDirRoot + sep)) {
-          return { ok: false, status: 'data_mismatch', reason: `Required file escapes dataset root: ${clean}` };
-        }
-      } catch {
-        return { ok: false, status: 'data_missing', reason: `Missing required dataset file: ${clean}` };
-      }
+      const checked = await resolveConfinedDatasetFile(dirRoot, realDirRoot, relFile, 'Required dataset file');
+      if (!checked.ok) return checked;
     }
   }
 
@@ -398,51 +431,12 @@ export async function validateDatasetRequirement(requirement, binding) {
 
   if (hasExpectedSchema || hasExplicitVersionFile) {
     const versionFile = hasExplicitVersionFile ? requirement.versionFile.trim() : 'knowledge/index.md';
-    let cleanVerFile;
-    try {
-      cleanVerFile = validateArchiveEntryPath(String(versionFile), { allowDirectory: false }).path;
-    } catch (err) {
-      return { ok: false, status: 'data_mismatch', reason: err.message };
-    }
-    if (cleanVerFile.toLowerCase().endsWith('.json')) {
-      return {
-        ok: false,
-        status: 'data_mismatch',
-        reason: `Dataset "${reqId}" versionFile must be a Markdown file with YAML frontmatter; .json is not supported (${cleanVerFile})`,
-      };
-    }
-    const verPath = resolve(dirRoot, cleanVerFile);
-    if (!verPath.startsWith(dirRoot + sep)) {
-      return {
-        ok: false,
-        status: 'data_mismatch',
-        reason: `Dataset version file escapes root: ${cleanVerFile}`,
-      };
-    }
-    try {
-      const verStat = await lstat(verPath);
-      if (verStat.isSymbolicLink() || !verStat.isFile()) {
-        return {
-          ok: false,
-          status: 'data_missing',
-          reason: `Dataset version file invalid: ${cleanVerFile}`,
-        };
-      }
-      const realVerPath = await realpath(verPath);
-      if (!realVerPath.startsWith(realDirRoot + sep)) {
-        return {
-          ok: false,
-          status: 'data_mismatch',
-          reason: `Dataset version file escapes root: ${cleanVerFile}`,
-        };
-      }
-    } catch {
-      return {
-        ok: false,
-        status: 'data_missing',
-        reason: `Missing dataset version file: ${cleanVerFile}`,
-      };
-    }
+    const checkedVer = await resolveConfinedDatasetFile(dirRoot, realDirRoot, versionFile, 'Dataset version file', {
+      disallowJson: true,
+      reqId,
+    });
+    if (!checkedVer.ok) return checkedVer;
+    const { clean: cleanVerFile, target: verPath } = checkedVer;
     try {
       const rawMarkdown = await readFile(verPath, 'utf8');
       const parsed = parseMarkdownFrontmatter(rawMarkdown);
@@ -496,31 +490,11 @@ export async function validateDatasetRequirement(requirement, binding) {
 
   if (requirement.checksums && typeof requirement.checksums === 'object') {
     for (const [relFile, expectedSha] of Object.entries(requirement.checksums)) {
-      let clean;
-      try {
-        clean = validateArchiveEntryPath(relFile, { allowDirectory: false }).path;
-      } catch (err) {
-        return { ok: false, status: 'data_mismatch', reason: err.message };
-      }
-      const target = resolve(dirRoot, clean);
-      if (!target.startsWith(dirRoot + sep)) {
-        return { ok: false, status: 'data_mismatch', reason: `Checksum file escapes dataset root: ${clean}` };
-      }
-      try {
-        const st = await lstat(target);
-        if (st.isSymbolicLink() || !st.isFile()) {
-          return { ok: false, status: 'data_missing', reason: `Checksum file invalid: ${clean}` };
-        }
-        const realTarget = await realpath(target);
-        if (!realTarget.startsWith(realDirRoot + sep)) {
-          return { ok: false, status: 'data_mismatch', reason: `Checksum file escapes dataset root: ${clean}` };
-        }
-      } catch {
-        return { ok: false, status: 'data_missing', reason: `Missing checksum file: ${clean}` };
-      }
-      const actual = await sha256FileStream(target);
+      const checked = await resolveConfinedDatasetFile(dirRoot, realDirRoot, relFile, 'Checksum file');
+      if (!checked.ok) return checked;
+      const actual = await sha256FileStream(checked.target);
       if (actual !== String(expectedSha).toLowerCase()) {
-        return { ok: false, status: 'data_mismatch', reason: `Dataset checksum mismatch for ${clean}` };
+        return { ok: false, status: 'data_mismatch', reason: `Dataset checksum mismatch for ${checked.clean}` };
       }
     }
   }
@@ -554,35 +528,14 @@ export async function resolveSafePackAsset({ versionDir, panelSubdir = 'panel', 
     return null;
   }
 
-  const target = resolve(panelRoot, cleanRel);
-  if (target !== panelRoot && !target.startsWith(panelRoot + sep)) {
-    return null;
-  }
-
-  let lst;
+  let asset;
   try {
-    lst = await lstat(target);
+    asset = await readConfinedAsset(panelRoot, cleanRel, { resolvedRoot: realPanelRoot });
   } catch {
     return null;
   }
-  if (lst.isSymbolicLink() || !lst.isFile()) {
-    return null;
-  }
+  if (asset.status !== 200) return null;
 
-  let realTarget;
-  try {
-    realTarget = await realpath(target);
-  } catch {
-    return null;
-  }
-  if (!realTarget.startsWith(realPanelRoot + sep)) {
-    return null;
-  }
-
-  const st = await stat(target);
-  if (!st.isFile()) return null;
-
-  const body = await readFile(target);
-  const mimeType = PANEL_MIME_TYPES[extname(target).toLowerCase()] ?? 'application/octet-stream';
-  return { body, mimeType };
+  const mimeType = PANEL_MIME_TYPES[extname(asset.target).toLowerCase()] ?? 'application/octet-stream';
+  return { body: asset.body, mimeType };
 }

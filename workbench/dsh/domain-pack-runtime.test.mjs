@@ -44,13 +44,10 @@ test('single-pass catalog validation ignores retired templates with one warning 
   const warn = t.mock.method(console, 'warn', () => {})
   const entry = {
     id: 'legacy-pack',
+    name: 'Legacy Pack',
     loopTemplates: [{ id: 'old-loop' }],
     factoryTemplates: [{ id: 'old-factory' }],
-    descriptor: {
-      loopTemplates: [{ id: 'nested-loop' }],
-      factoryTemplates: [{ id: 'nested-factory' }],
-      extensions: { 'legacy-pack': { keep: true } },
-    },
+    protocolPresets: { 'legacy.v1': 'legacy-mode' },
   }
   const original = structuredClone(entry)
   const runtime = createDomainPackHostRuntime({ domainExtensions: [entry] })
@@ -62,11 +59,10 @@ test('single-pass catalog validation ignores retired templates with one warning 
   assert.equal(response.status, 200)
   const payload = JSON.parse(response.body.toString('utf8'))
   const [normalized] = payload.extensions
-  for (const key of ['loopTemplates', 'factoryTemplates']) {
+  for (const key of ['loopTemplates', 'factoryTemplates', 'descriptor']) {
     assert.equal(Object.hasOwn(normalized, key), false)
-    assert.equal(Object.hasOwn(normalized.descriptor, key), false)
   }
-  assert.deepEqual(normalized.descriptor.extensions, entry.descriptor.extensions)
+  assert.deepEqual(normalized.protocolPresets, { 'legacy.v1': 'legacy-mode' })
   assert.equal(warn.mock.callCount(), 1)
   assert.match(warn.mock.calls[0].arguments.join(' '), /loopTemplates.*factoryTemplates/)
   assert.deepEqual(entry, original)
@@ -274,10 +270,6 @@ test('single-pass validation populates reportPresets, stageActions, and ADR-0020
         readOnly: false,
       },
     ],
-    descriptor: {
-      id: 'metrics-pack',
-      name: 'Metrics Pack',
-    },
   }
 
   const runtimeA = createDomainPackHostRuntime({ mountPrefix: '/thoughtdag', domainExtensions: [packEntry] })
@@ -301,9 +293,7 @@ test('single-pass validation populates reportPresets, stageActions, and ADR-0020
   assert.equal(payload.extensions[0].reportPresets[0].stageViewId, 'metrics-view')
   assert.equal(payload.extensions[0].stageActions.length, 1)
   assert.equal(payload.extensions[0].stageViews.length, 1)
-  assert.equal(payload.extensions[0].descriptor.reportPresets.length, 1)
-  assert.equal(payload.extensions[0].descriptor.stageActions.length, 1)
-  assert.equal(payload.extensions[0].descriptor.stageViews.length, 1)
+  assert.equal(Object.hasOwn(payload.extensions[0], 'descriptor'), false)
 
   assert.equal(runtimeA.getReportPresets().length, 1)
   assert.equal(runtimeA.getStageActions().length, 1)
